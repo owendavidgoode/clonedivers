@@ -2738,7 +2738,7 @@ static void UltrakillSyncDirectorPatrolValve(int close_valve)
 
 static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, float dt)
 {
-    /* Sync playable radius factor on 2x generated missions (~701 m = 0.685f default). */
+    /* Sync playable radius factor on 2x generated missions (~804 m = 0.785f default, >= 0.760f floor). */
     uintptr_t ctx = 0, lg = 0;
     uint32_t mode = 0;
     if (ReadPtr(gbase + UK_CONTEXT_RVA, &ctx) && ReadPtr(ctx + UK_CONTEXT_LG_OFF, &lg) &&
@@ -2748,6 +2748,7 @@ static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, flo
             ReadMem(lg + UK_LG_BORDER_RADIUS_OFF, &border_r, 4) &&
             isfinite(cur_r) && isfinite(border_r) && border_r >= 0.60f) {
             float want_r = UltrakillResolveRadiusFactor(&g_host_opts);
+            if (want_r < UK_MIN_D12_MAP_RADIUS_FACTOR) want_r = UK_MIN_D12_MAP_RADIUS_FACTOR;
             if (want_r > border_r - 0.01f) want_r = border_r - 0.01f;
             if (fabsf(want_r - cur_r) > 0.005f) {
                 uint32_t bits = 0;

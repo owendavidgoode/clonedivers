@@ -8,7 +8,8 @@
  *   2. Wwise 512-voice uncap via AK::SoundEngine::SetMaxNumVoicesLimit(512) (vanilla Init.bnk = 140).
  *   3. Genuine 12th Difficulty Slot ("CLONE WARS" / "STORMTROOPER") configured as a clean 1-primary / 5-optional
  *      battle (<= 14 HUD/map markers < DIF_MARKER_SLOTS = 16) while leaving D11 ("HELL FORGE") 2-primary / 8-optional.
- *   4. Tighter ~700 m (~1.7x, 0.685f * 1,024 m = 701.4 m) playable battlefield radius for continuous action.
+ *   4. Tighter ~804 m (0.785f * 1,024 m = 803.8 m, ~27% smaller area than 942 m while >= D11's 0.760f 2.0x mesh floor)
+ *      playable battlefield radius for continuous action and 100% SpreadLocations / InstallClusterRings alignment.
  *   5. Hard < 1,024 GwNav::Bot Governor & Hybrid Clone Wars Theater:
  *      - 1-syscall bulk EntityManager descriptor snapshot tracking BOTH live_slots and walking_ai_slots.
  *      - Tight <= 620 walking-AI cap & <= 580 active Director patrol/reinforce valve so total GwNav::Bots
@@ -54,7 +55,8 @@
 #define UK_DIRECTOR_VALVE_STOP_WALKING  580u
 #define UK_DIRECTOR_VALVE_RESUME_WALKING 520u
 #define UK_FOREIGN_HEADROOM_SLOTS       72
-#define UK_DEFAULT_MAP_RADIUS_FACTOR    0.685f /* 701.4 m (~1.7x Super Helldive 410 m) */
+#define UK_DEFAULT_MAP_RADIUS_FACTOR    0.785f /* 803.8 m (~27% smaller area than 942 m, > D11 778.2 m 2.0x mesh floor) */
+#define UK_MIN_D12_MAP_RADIUS_FACTOR    0.760f /* 778.2 m minimum floor required by D11/D12 2.0x LargerMaps & InstallClusterRings */
 #define UK_D12_MAJOR_OBJECTIVES         1u
 #define UK_D12_OPTIONAL_OBJECTIVES      5u
 
@@ -231,12 +233,15 @@ typedef struct ChaosUltrakillState {
 static inline float UltrakillResolveRadiusFactor(const CdHostOptions* ho)
 {
     float radius_factor = UK_DEFAULT_MAP_RADIUS_FACTOR;
-    if (ho && ho->map_radius_permille >= 380 && ho->map_radius_permille <= 850) {
+    if (ho && ho->map_radius_permille >= 380 && ho->map_radius_permille <= 940 &&
+        ho->map_radius_permille != 920) {
         radius_factor = (float)ho->map_radius_permille / 1000.0f;
-    } else if (ho && ho->map_radius_permille > 850 && ho->map_radius_permille <= 940 &&
-               ho->theater_preset == CD_THEATER_LEVEL12_ULTRAKILL &&
-               ho->map_radius_permille != 920) {
-        radius_factor = (float)ho->map_radius_permille / 1000.0f;
+    }
+    /* D12 (and forced-ULTRAKILL D11) uses HellForge 0.5.0-beta's 2.0x diskBits (lg+0x2D7C),
+     * 65.8 m coarse route-cell spacing, and 0.5x InstallClusterRings: never allow user/profile
+     * overrides to drop below D11's 0.760f (778.2 m) floor or SpreadLocations can starve. */
+    if (radius_factor < UK_MIN_D12_MAP_RADIUS_FACTOR) {
+        radius_factor = UK_MIN_D12_MAP_RADIUS_FACTOR;
     }
     return radius_factor;
 }

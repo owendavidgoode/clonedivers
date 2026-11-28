@@ -2078,12 +2078,12 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     CHECK(g_ultrakill.d12_applied == 1);
     CHECK(g_mock_d11_row.encounter_points == 1500.0f && g_mock_d11_row.patrol_cap[0] == 24u);
     CHECK(g_mock_d11_row.major_objectives == 1u && g_mock_d11_row.optional_objectives == 5u);
-    CHECK(fabsf(g_mock_d11_row.map_radius[0] - 0.685f) < 0.001f);
+    CHECK(fabsf(g_mock_d11_row.map_radius[0] - 0.785f) < 0.001f);
     CHECK(strcmp(UltrakillTextDetour(0x55AA0011u, NULL, NULL, NULL), "CLONE WARS") == 0);
     CHECK(strcmp(UltrakillTextDetour(0x55AA0012u, NULL, NULL, NULL), "12") == 0);
     CHECK(strcmp(UltrakillTextDetour(0x99999999u, NULL, NULL, NULL), "HELL FORGE") == 0);
 
-    /* Run frames at 60 FPS -> verifies paced <= 4 SpawnRosterRow/frame, lg+0x2D70 -> 0.685f (~701 m), and 1,600+ virtual battalion units! */
+    /* Run frames at 60 FPS -> verifies paced <= 4 SpawnRosterRow/frame, lg+0x2D70 -> 0.785f (~804 m), and 1,600+ virtual battalion units! */
     unsigned max_roster_per_frame = 0u;
     for (int f = 0; f < 180; f++) {
         unsigned before = g_roster_calls;
@@ -2093,7 +2093,7 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     }
     float live_r = 0.0f;
     memcpy(&live_r, mock_lg + UK_LG_PLAYABLE_RADIUS_OFF, 4);
-    CHECK(fabsf(live_r - 0.685f) < 0.002f);
+    CHECK(fabsf(live_r - 0.785f) < 0.002f);
     CHECK(max_roster_per_frame <= UK_MAX_SPAWNS_PER_FRAME);
     CHECK(g_ultrakill.multi_ring_spawns_total >= 12u);
     CHECK(g_ultrakill.virtual_units_total >= 1580u && g_ultrakill.virtual_units_total <= 2200u);
@@ -2162,7 +2162,7 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     role = HF_SESSION_HOST;
     Tick(self, 1.0f / 60.0f, NULL);
     CHECK(g_ultrakill.d12_applied == 1);
-    CHECK(fabsf(g_mock_d11_row.map_radius[0] - 0.685f) < 0.001f);
+    CHECK(fabsf(g_mock_d11_row.map_radius[0] - 0.785f) < 0.001f);
     CHECK(strcmp(UltrakillTextDetour(0x55AA0011u, NULL, NULL, NULL), "CLONE WARS") == 0);
 
     /* Ship-state lobby transitions: HOST -> JOINER -> SOLO also synchronize D12 row immediately */
@@ -2173,7 +2173,7 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     CHECK(g_ultrakill.d12_applied == 0 && fabsf(g_mock_d11_row.map_radius[0] - 0.76f) < 0.001f);
     role = HF_SESSION_SOLO;
     Tick(self, 1.0f / 60.0f, NULL);
-    CHECK(g_ultrakill.d12_applied == 1 && fabsf(g_mock_d11_row.map_radius[0] - 0.685f) < 0.001f);
+    CHECK(g_ultrakill.d12_applied == 1 && fabsf(g_mock_d11_row.map_radius[0] - 0.785f) < 0.001f);
     game_state = HF_STATE_MISSION;
 
     /* Switch back to standard mode -> restores Difficulty 11 row byte-for-byte! */
@@ -2470,7 +2470,30 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     memset(hf_table, 0, 0x8000u);
     memset(hf_code, 0x90, 0x1000u);
 
-    /* Populate row 11 ("HELL FORGE") inside moved 15-row table */
+    /* Populate row 10 ("SUPER HELLDIVE") and row 11 ("HELL FORGE") inside moved 15-row table */
+    HfDifficultySettings* row10 = (HfDifficultySettings*)(hf_table + 9u * D12_ROW_BYTES);
+    row10->unlock_item = D12_SUPER_HELLDIVE_ITEM;
+    row10->level = 10u;
+    static const uint32_t kMockRow10Outposts[20] = {
+        0u, 4u, 3u, 2u, 1u,
+        0u, 5u, 3u, 2u, 1u,
+        0u, 4u, 2u, 1u, 1u,
+        0u, 0u, 0u, 0u, 0u
+    };
+    static const uint32_t kMockRow11MarathonOutposts[20] = {
+        0u, 10u, 8u, 5u, 3u,
+        0u, 13u, 8u, 5u, 3u,
+        0u, 10u, 5u, 3u, 3u,
+        0u,  0u, 0u, 0u, 0u
+    };
+    static const uint32_t kExpectedRow12Outposts[20] = {
+        0u, 5u, 4u, 2u, 1u,
+        0u, 6u, 4u, 2u, 1u,
+        0u, 5u, 2u, 1u, 1u,
+        0u, 0u, 0u, 0u, 0u
+    };
+    memcpy(row10->outposts, kMockRow10Outposts, sizeof kMockRow10Outposts);
+
     HfDifficultySettings* row11 = (HfDifficultySettings*)(hf_table + 10u * D12_ROW_BYTES);
     row11->unlock_item = 0x11111111u;
     row11->level = 11u;
@@ -2479,6 +2502,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     row11->encounter_points = 1100.0f;
     row11->guardforce_points = 900.0f;
     row11->spawner_cooldown = 14.0f;
+    memcpy(row11->outposts, kMockRow11MarathonOutposts, sizeof kMockRow11MarathonOutposts);
     for (int i = 0; i < 4; ++i) row11->map_radius[i] = 0.76f;
     ((uint8_t*)row11)[0xECu] = 11u;
 
@@ -2540,8 +2564,15 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     CdHostOptions def_opts = cd_host_options_defaults();
     CHECK(def_opts.theater_preset == CD_THEATER_CLONE_WARS);
 
-    /* 3a. Verify fail-closed prerequisite checks (including distance & bound opcode prefixes) AND full transactional rollback! */
+    /* 3a. Verify fail-closed prerequisite checks (including row10 level, distance & bound opcode prefixes) AND full transactional rollback! */
     {
+        /* Row 10 level mismatch refuses before touching anything */
+        row10->level = 9u;
+        D12NativeSlotState bad_r10 = {0};
+        CHECK(D12TryInstallNativeSlot(&bad_r10, api, self, (uintptr_t)g_arena_game, kArenaGameSize, &def_opts) == -1);
+        CHECK(bad_r10.state == -1 && bad_r10.rw_mem == NULL && bad_r10.rx_mem == NULL);
+        row10->level = 10u;
+
         /* Distance site displacement mismatch refuses before touching anything */
         int32_t bad_disp = dist_disp + 0x100;
         memcpy(g_arena_game + kD12DistanceSites[4].rva + kD12DistanceSites[4].disp_at, &bad_disp, 4u);
@@ -2655,13 +2686,34 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     CHECK(D12TryInstallNativeSlot(&d12s, api, self, (uintptr_t)g_arena_game, kArenaGameSize, &def_opts) == 1);
     CHECK(d12s.state == 1 && d12s.row12 == (HfDifficultySettings*)((uint8_t*)row11 + D12_ROW_BYTES));
 
-    /* Verify Row 11 ("HELL FORGE") is 100% UNTOUCHED while Row 12 ("CLONE WARS") is populated with 1-primary / 5-optional! */
+    /* Verify Row 11 ("HELL FORGE") is 100% UNTOUCHED while Row 12 ("CLONE WARS") is populated with 1-primary / 5-optional,
+     * 0.785f (~804 m) radius, and gentle 1.20x outposts from Row 10 (preserving 0s & 1-max fortress/megafactory slots)! */
     CHECK(row11->level == 11u && fabsf(row11->encounter_points - 1100.0f) < 0.01f && fabsf(row11->map_radius[0] - 0.76f) < 0.001f);
+    CHECK(memcmp(row11->outposts, kMockRow11MarathonOutposts, sizeof kMockRow11MarathonOutposts) == 0);
     CHECK(d12s.row12->level == 12u && d12s.row12->unlock_item == D12_UNLOCK_ITEM_ID);
     CHECK(d12s.row12->name_text == D12_NAME_TEXT_ID && d12s.row12->description_text == D12_NUM_TEXT_ID);
     CHECK(((const uint8_t*)d12s.row12)[0xECu] == 11u);
     CHECK(d12s.row12->major_objectives == 1u && d12s.row12->optional_objectives == 5u);
-    CHECK(fabsf(d12s.row12->encounter_points - 1500.0f) < 0.01f && fabsf(d12s.row12->map_radius[0] - 0.685f) < 0.001f);
+    CHECK(fabsf(d12s.row12->encounter_points - 1500.0f) < 0.01f && fabsf(d12s.row12->map_radius[0] - 0.785f) < 0.001f);
+    CHECK(memcmp(d12s.row12->outposts, kExpectedRow12Outposts, sizeof kExpectedRow12Outposts) == 0);
+    {
+        float dist12[3] = {0};
+        memcpy(dist12, d12s.rw_mem + 0x12500u + 11u * 12u, sizeof dist12);
+        CHECK(fabsf(dist12[0] - 0.785f) < 0.001f && fabsf(dist12[1] - 0.785f) < 0.001f && fabsf(dist12[2] - 0.785f) < 0.001f);
+
+        /* User/profile radius below 0.760f on D12 clamps to >= 0.760f across both row12->map_radius and d12_distance[11] */
+        CdHostOptions sub_floor_opts = def_opts;
+        sub_floor_opts.map_radius_permille = 550;
+        D12PopulateRow12(&d12s, &sub_floor_opts);
+        memcpy(dist12, d12s.rw_mem + 0x12500u + 11u * 12u, sizeof dist12);
+        CHECK(fabsf(d12s.row12->map_radius[0] - 0.760f) < 0.001f);
+        CHECK(fabsf(dist12[0] - 0.760f) < 0.001f && fabsf(dist12[1] - 0.760f) < 0.001f && fabsf(dist12[2] - 0.760f) < 0.001f);
+        CHECK(memcmp(d12s.row12->outposts, kExpectedRow12Outposts, sizeof kExpectedRow12Outposts) == 0);
+
+        D12PopulateRow12(&d12s, &def_opts);
+        memcpy(dist12, d12s.rw_mem + 0x12500u + 11u * 12u, sizeof dist12);
+        CHECK(fabsf(d12s.row12->map_radius[0] - 0.785f) < 0.001f && fabsf(dist12[0] - 0.785f) < 0.001f);
+    }
 
     /* Verify kIconStub, companion iconChecks (+0x9D0..+0xA00), & kRadiiStub flipped jne (0x85/0x75) -> jb (0x82/0x72), and bounds/ranges widened 11 -> 12 */
     CHECK(hf_code[0x040u + 4u] == 0x82u);
@@ -3295,7 +3347,16 @@ static void TestV230OvernightDeliverables(HfApi* api)
         CdHostOptions cw_opts = cd_host_options_defaults();
         UltrakillApplyDifficultyRow12(&row12_test, (const uint8_t*)&base11, &cw_opts);
         CHECK(row12_test.major_objectives == 1u && row12_test.optional_objectives == 5u);
-        CHECK(fabsf(row12_test.map_radius[0] - 0.685f) < 0.001f);
+        CHECK(fabsf(row12_test.map_radius[0] - 0.785f) < 0.001f);
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 0.785f) < 0.001f);
+        cw_opts.map_radius_permille = 685;
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 0.760f) < 0.001f);
+        cw_opts.map_radius_permille = 500;
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 0.760f) < 0.001f);
+        cw_opts.map_radius_permille = 820;
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 0.820f) < 0.001f);
+        cw_opts.map_radius_permille = 920;
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 0.785f) < 0.001f);
         CHECK(mix_stub[19u + 4u] == 0x75u); /* D11 MixMission check remains strictly == 11! */
         VirtualFree(mix_stub, 0, MEM_RELEASE);
     }
