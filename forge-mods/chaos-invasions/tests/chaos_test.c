@@ -3178,6 +3178,37 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             CHECK(strstr(vbuf, "\"mixId\":3440558350") == NULL);
         }
 
+        /* HellForge 0.5.0-beta schema: "capacity":{"items":40960,...} precedes "items":[...],
+         * and "attachments":[],"patterns":[] follow "items". Splicing MUST insert inside "items":[...]
+         * and NEVER corrupt "patterns":[] into "patterns":[,{...}]. */
+        {
+            static const char kHf05NonEmpty[] =
+                "{\"format\":1,\"capacity\":{\"items\":40960,\"packages\":1024},\"customizeCards\":127,"
+                "\"items\":[{\"kind\":\"difficulty\",\"mixId\":3369641098,\"copyOf\":2695783738,\"level\":11,"
+                "\"mod\":\"skyeshade.hell-forge\",\"name\":\"skyeshade/hell_forge/hell_forge\"}],"
+                "\"attachments\":[],\"patterns\":[]}";
+            DWORD spliced_len = 0u;
+            char* spliced = D12BuildSplicedRegistryJson(kHf05NonEmpty, (DWORD)strlen(kHf05NonEmpty), &spliced_len);
+            CHECK(spliced != NULL);
+            CHECK(strstr(spliced, "\"capacity\":{\"items\":40960,\"packages\":1024}") != NULL);
+            CHECK(strstr(spliced, "\"mixId\":3369641098") != NULL);
+            CHECK(strstr(spliced, ",{\"kind\":\"difficulty\",\"mixId\":3440558350") != NULL);
+            CHECK(strstr(spliced, "],\"attachments\":[],\"patterns\":[]}") != NULL);
+            CHECK(strstr(spliced, "\"patterns\":[,") == NULL);
+            free(spliced);
+
+            static const char kHf05Empty[] =
+                "{\"format\":1,\"capacity\":{\"items\":40960,\"packages\":1024},\"customizeCards\":127,"
+                "\"items\":[],\"attachments\":[],\"patterns\":[]}";
+            spliced_len = 0u;
+            spliced = D12BuildSplicedRegistryJson(kHf05Empty, (DWORD)strlen(kHf05Empty), &spliced_len);
+            CHECK(spliced != NULL);
+            CHECK(strstr(spliced, "\"items\":[{\"kind\":\"difficulty\",\"mixId\":3440558350") != NULL);
+            CHECK(strstr(spliced, "],\"attachments\":[],\"patterns\":[]}") != NULL);
+            CHECK(strstr(spliced, "\"items\":[,") == NULL);
+            free(spliced);
+        }
+
         api->logs_folder = NULL;
         g_mock_logs_dir[0] = '\0';
         game_state = HF_STATE_MISSION;

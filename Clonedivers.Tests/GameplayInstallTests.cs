@@ -82,9 +82,9 @@ internal static class GameplayInstallTests
             swLoc.ContentHash == "cae727ce6ecadf901fbbb4f09ac1c74028dd6c1f5851ee4e8697b1b5acd8f198" &&
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/starwars-localization-0.2.0.zip",
             "Star Wars Localization Bridge is optional with the exact 0.2.0 Death Star & Gonk Droid release pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.2" && chaos.Bytes == 98169 &&
-            chaos.Sha256 == "14e90b2f7403417d669e88f411e3e99dceaace5f652fe77e549dea4153884bb2" &&
-            chaos.ContentHash == "9a16ff78edb6275e9f89b7dd18eb105ed3abba916b07b889663bd270245e3923" &&
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.2" && chaos.Bytes == 98630 &&
+            chaos.Sha256 == "fe08feed63bb2b970030710620f6eca97e7e53b98bca205739e34b09253d9226" &&
+            chaos.ContentHash == "5d75af3b4290448bd6e125ef504914aa39e2e3c04a13186ebe903fce47e3b9d7" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/chaos-invasions-0.5.2.zip",
             "Chaos Invasions is optional with the exact 0.5.2 SDK-20 air-run & AT-TE support release pins");
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.4" && corpseCleanup.Bytes == 81710 &&

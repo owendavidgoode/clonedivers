@@ -107,9 +107,9 @@
       "Name": "Chaos Invasions",
       "Version": "0.5.2",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/chaos-invasions-0.5.2.zip",
-      "Bytes": 98169,
-      "Sha256": "14e90b2f7403417d669e88f411e3e99dceaace5f652fe77e549dea4153884bb2",
-      "ContentHash": "9a16ff78edb6275e9f89b7dd18eb105ed3abba916b07b889663bd270245e3923",
+      "Bytes": 98630,
+      "Sha256": "fe08feed63bb2b970030710620f6eca97e7e53b98bca205739e34b09253d9226",
+      "ContentHash": "5d75af3b4290448bd6e125ef504914aa39e2e3c04a13186ebe903fce47e3b9d7",
       "Source": "Project-owned gameplay SDK-16/20 code mod (0.5.2 HellForge 0.5.0 relocated 4,096-record EntityManager & <1,024 GwNav::Bot governor + right-sized Havok pools, genuine 12th Difficulty Slot 'LEVEL 12: STORMTROOPER' in EmpireDivers / 'LEVEL 12: CLONE WARS' in Clonedivers, 0.94x multi-stamp-safe battlefield radius, Eagle/Gunship air runs with beacon teardown guard, autonomous Republic AT-TE fire support, late-join peer-barriered spawn queue, and lock-free HF_EVENT_SESSION_END disarm); optional default",
       "Optional": true
     },

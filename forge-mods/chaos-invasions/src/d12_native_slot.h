@@ -365,13 +365,46 @@ static inline char* D12BuildSplicedRegistryJsonEntry(
     if (!existing) {
         out_len = snprintf(out_buf, out_cap, "{\"format\":1,\"items\":[%s]}\n", entry_json);
     } else {
-        int close_br = -1;
-        for (int i = (int)existing_len - 1; i >= 0; --i) {
-            if (existing[i] == ']') { close_br = i; break; }
-        }
+        /* HellForge 0.5.0-beta added both "capacity":{"items":40960,...} before "items":[...]
+         * and sibling arrays after "items" ("attachments":[], "patterns":[]).
+         * Loop through every "\"items\"" occurrence until we find one whose value starts with '[',
+         * then find its matching closing ']' while skipping JSON string literals. */
         int open_br = -1;
-        for (int i = 0; i < close_br; ++i) {
-            if (existing[i] == '[') { open_br = i; break; }
+        int close_br = -1;
+        for (const char* cur = existing; ; ) {
+            const char* items_key = strstr(cur, "\"items\"");
+            if (!items_key) break;
+            int p = (int)(items_key - existing) + 7;
+            while (p < (int)existing_len && (existing[p] == ' ' || existing[p] == '\t' || existing[p] == '\r' || existing[p] == '\n')) ++p;
+            if (p < (int)existing_len && existing[p] == ':') {
+                ++p;
+                while (p < (int)existing_len && (existing[p] == ' ' || existing[p] == '\t' || existing[p] == '\r' || existing[p] == '\n')) ++p;
+                if (p < (int)existing_len && existing[p] == '[') {
+                    open_br = p;
+                    break;
+                }
+            }
+            cur = items_key + 7;
+        }
+        if (open_br >= 0) {
+            int depth = 0;
+            int in_str = 0;
+            int esc = 0;
+            for (int i = open_br; i < (int)existing_len; ++i) {
+                char ch = existing[i];
+                if (in_str) {
+                    if (esc) { esc = 0; }
+                    else if (ch == '\\') { esc = 1; }
+                    else if (ch == '"') { in_str = 0; }
+                    continue;
+                }
+                if (ch == '"') { in_str = 1; continue; }
+                if (ch == '[') { ++depth; }
+                else if (ch == ']') {
+                    --depth;
+                    if (depth == 0) { close_br = i; break; }
+                }
+            }
         }
         if (open_br < 0 || close_br < 0) {
             free(out_buf);
