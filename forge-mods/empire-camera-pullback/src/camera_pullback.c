@@ -1103,6 +1103,10 @@ static void EcpBindWalkerUnit(uintptr_t u, uint32_t ref, uint64_t res)
     }
 }
 
+#define ECP_ATST_SCALED_NODES       106u
+#define ECP_ATST_SCALED_MAX_REL_Z   10.00f
+#define ECP_ATST_SELF_SKIP_M        3.60f
+
 static int EcpScoreWalkerUnit(uintptr_t u, EcpVec3 cam_pos, EcpVec3 cam_fwd, uintptr_t cur_link, float* inout_best_sq)
 {
     if (u == 0) return 0;
@@ -1126,13 +1130,13 @@ static int EcpScoreWalkerUnit(uintptr_t u, EcpVec3 cam_pos, EcpVec3 cam_fwd, uin
     int ok_low = (sq_low >= 1.44f && sq_low <= *inout_best_sq &&
                   ecp_normalize(&dir_low) && ecp_dot(dir_low, cam_fwd) >= 0.45f);
 
-    /* Also score 2.28x film-scale AT-ST head cab focus (Z +5.8m) so raised cab cameras never fail look-up dot check. */
-    EcpVec3 focus_cab = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 5.8f));
+    /* Also score 2.28x film-scale AT-ST head cab focus (Z +6.5m) so raised cab cameras never fail look-up dot check. */
+    EcpVec3 focus_cab = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 6.5f));
     EcpVec3 to_cab = ecp_sub(focus_cab, cam_pos);
     float sq_cab = ecp_dot(to_cab, to_cab);
     EcpVec3 dir_cab = to_cab;
-    int ok_cab = (sq_cab >= 1.00f && sq_cab <= *inout_best_sq &&
-                  ecp_normalize(&dir_cab) && ecp_dot(dir_cab, cam_fwd) >= 0.45f);
+    int ok_cab = (sq_cab >= 0.64f && sq_cab <= *inout_best_sq &&
+                  ecp_normalize(&dir_cab) && ecp_dot(dir_cab, cam_fwd) >= 0.35f);
 
     if (!ok_low && !ok_cab) return 0;
     float best = ok_low && ok_cab ? (sq_low < sq_cab ? sq_low : sq_cab) : (ok_low ? sq_low : sq_cab);
@@ -1308,8 +1312,10 @@ static EcpProfileKind EcpSelectActiveProfile(
         uint32_t wnodes = 0;
         uintptr_t wwposes = EcpUnitWorldPosesPtr(g_rt.walker_unit, &wnodes);
         if (wwposes != 0 && EcpUnitWorldPose(g_rt.walker_unit, 0, wm) && ecp_world_pose_valid(wm, &wroot, NULL)) {
-            int film_scale_atst = 0;
-            if (g_rt.walker_pelvis_node >= 0) {
+            /* Detect 106-node S2c AT-ST directly (empire-atst-writer scales 2.28x in private at_render48,
+             * leaving shared world_poses at 1.0x), plus keep pelvis height > 3.50m fallback. */
+            int film_scale_atst = (wnodes == ECP_ATST_SCALED_NODES) ? 1 : 0;
+            if (!film_scale_atst && g_rt.walker_pelvis_node >= 0) {
                 float pm[16];
                 EcpVec3 ppos;
                 if (EcpUnitWorldPose(g_rt.walker_unit, g_rt.walker_pelvis_node, pm) &&
@@ -1319,45 +1325,46 @@ static EcpProfileKind EcpSelectActiveProfile(
                 }
             }
 
-            EcpVec3 focus = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 2.0f));
-            EcpVec3 to_focus = ecp_sub(focus, cam_pos);
-            float dist_focus = ecp_len(to_focus);
-            EcpVec3 dir_focus = to_focus;
-            int in_front = dist_focus >= 1.20f && dist_focus <= 14.0f &&
-                           ecp_normalize(&dir_focus) && ecp_dot(dir_focus, cam_fwd) >= 0.45f;
-            if (!in_front && film_scale_atst) {
-                EcpVec3 cab_focus = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 5.80f));
-                EcpVec3 to_cab = ecp_sub(cab_focus, cam_pos);
-                float dist_cab = ecp_len(to_cab);
-                EcpVec3 dir_cab = to_cab;
-                if (dist_cab >= 1.20f && dist_cab <= 18.0f &&
-                    ecp_normalize(&dir_cab) && ecp_dot(dir_cab, cam_fwd) >= 0.35f) {
-                    in_front = 1;
-                }
-            }
-
             int local_piloting = 0;
-            if (in_front) {
-                float am[16], hm[16];
-                EcpVec3 aroot;
-                if (cur_link != 0 && cur_link == wwposes) {
-                    local_piloting = 1; /* Exact scene-graph parent link to this walker. */
-                } else if (cur_link == 0 &&
-                           EcpUnitWorldPose(g_rt.avatar_unit, 0, am) && ecp_world_pose_valid(am, &aroot, NULL)) {
-                    int sights = 0;
-                    if (g_rt.head_node >= 0 && EcpUnitWorldPose(g_rt.avatar_unit, g_rt.head_node, hm)) {
-                        EcpVec3 hpos;
-                        if (ecp_world_pose_valid(hm, &hpos, NULL) &&
-                            ecp_len(ecp_sub(hpos, cam_pos)) < g_opts.sights_distance_min) {
-                            sights = 1;
-                        }
+            if (cur_link != 0 && cur_link == wwposes) {
+                /* Authoritative scene-graph mount link: never drop to no_subject when camera sits in lifted cab. */
+                local_piloting = 1;
+            } else if (cur_link == 0) {
+                EcpVec3 focus = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 2.0f));
+                EcpVec3 to_focus = ecp_sub(focus, cam_pos);
+                float dist_focus = ecp_len(to_focus);
+                EcpVec3 dir_focus = to_focus;
+                int in_front = dist_focus >= 1.20f && dist_focus <= 14.0f &&
+                               ecp_normalize(&dir_focus) && ecp_dot(dir_focus, cam_fwd) >= 0.45f;
+                if (!in_front && film_scale_atst) {
+                    EcpVec3 cab_focus = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 6.50f));
+                    EcpVec3 to_cab = ecp_sub(cab_focus, cam_pos);
+                    float dist_cab = ecp_len(to_cab);
+                    EcpVec3 dir_cab = to_cab;
+                    if (dist_cab >= 0.80f && dist_cab <= 18.0f &&
+                        ecp_normalize(&dir_cab) && ecp_dot(dir_cab, cam_fwd) >= 0.30f) {
+                        in_front = 1;
                     }
-                    float xy = ecp_xy_dist(aroot, wroot);
-                    float dz = aroot.z - wroot.z;
-                    float max_dz = film_scale_atst ? 7.50f : 4.80f;
-                    if (!sights && ((xy <= 1.25f && dz >= -4.80f && dz <= max_dz) ||
-                                    (xy <= 1.75f && dz >= 0.75f && dz <= max_dz))) {
-                        local_piloting = 1;
+                }
+                if (in_front) {
+                    float am[16], hm[16];
+                    EcpVec3 aroot;
+                    if (EcpUnitWorldPose(g_rt.avatar_unit, 0, am) && ecp_world_pose_valid(am, &aroot, NULL)) {
+                        int sights = 0;
+                        if (g_rt.head_node >= 0 && EcpUnitWorldPose(g_rt.avatar_unit, g_rt.head_node, hm)) {
+                            EcpVec3 hpos;
+                            if (ecp_world_pose_valid(hm, &hpos, NULL) &&
+                                ecp_len(ecp_sub(hpos, cam_pos)) < g_opts.sights_distance_min) {
+                                sights = 1;
+                            }
+                        }
+                        float xy = ecp_xy_dist(aroot, wroot);
+                        float dz = aroot.z - wroot.z;
+                        float max_dz = film_scale_atst ? 7.50f : 4.80f;
+                        if (!sights && ((xy <= 1.25f && dz >= -4.80f && dz <= max_dz) ||
+                                        (xy <= 1.75f && dz >= 0.75f && dz <= max_dz))) {
+                            local_piloting = 1;
+                        }
                     }
                 }
             }
@@ -1376,10 +1383,10 @@ static EcpProfileKind EcpSelectActiveProfile(
                 if (film_scale_atst) {
                     float eff_lift = g_opts.atst_scaled_lift_z;
                     float cam_rel_z = cam_pos.z - wroot.z;
-                    if (cam_rel_z >= 5.20f && eff_lift > 0.0f) {
-                        float cap_lift = 7.60f - cam_rel_z;
+                    if (eff_lift > 0.0f && (cam_rel_z + eff_lift) > ECP_ATST_SCALED_MAX_REL_Z) {
+                        float cap_lift = ECP_ATST_SCALED_MAX_REL_Z - cam_rel_z;
                         if (cap_lift < 0.0f) cap_lift = 0.0f;
-                        if (eff_lift > cap_lift) eff_lift = cap_lift;
+                        eff_lift = cap_lift;
                     }
                     *out_pullback = g_opts.atst_scaled_pullback_distance;
                     *out_lift_z = eff_lift;
@@ -1771,12 +1778,14 @@ static void EcpApplyFrame(void)
     float out_pose[16];
     float applied_len = 0.0f;
     int ray_hit = 0;
-    int clamped_ok = ecp_compute_clamped_pose_ex(
+    float self_skip = (profile == ECP_PROFILE_WALKER_ATST_SCALED) ? ECP_ATST_SELF_SKIP_M : 0.0f;
+    int clamped_ok = ecp_compute_clamped_pose_profiled(
         game_pose,
         pullback,
         lift_z,
         g_rt.blend,
         g_opts.wall_safety_margin,
+        self_skip,
         ECP_RAYCAST_QUERY_ID,
         g_raycast,
         out_pose,
