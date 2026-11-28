@@ -482,7 +482,7 @@ public static class HellForgePack
         {
             RejectInstallationOutput(cache); FileSafety.RejectLink(cache); Directory.CreateDirectory(cache);
             using var lease = new FileStream(FileSafety.Child(cache, "download.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            PruneDownloadCache(cache, plan.Missing);
+            PruneDownloadCache(cache, plan.Missing, plan.Local.Values);
             await ExportFilesAsync(plan, download, cache, progress, ct, target => unverified = target, availableBytes, downloadFile, bytes, downloadWithProgress, richProgress);
         }
         catch
@@ -507,13 +507,17 @@ public static class HellForgePack
         return Path.Combine(parent.Name == "exports" ? parent.Parent!.FullName : parent.FullName, "appearance-downloads");
     }
     static string CachedAsset(string cache, PackFile file) => FileSafety.Child(cache, file.Sha256.ToLowerInvariant() + ".partial");
-    internal static void PruneDownloadCache(string cache, IEnumerable<PackFile> files)
+    internal static void PruneDownloadCache(string cache, IEnumerable<PackFile> files, IEnumerable<string>? localSources = null)
     {
         var wanted = files.Where(f => f.Size > 0).Select(f => f.Sha256 + ".partial").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Planning can hash a completed download as a local source. It is then
+        // absent from Missing, but must survive pruning until export copies it.
+        var preserved = (localSources ?? []).Select(Path.GetFullPath).ToHashSet(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var path in Directory.EnumerateFiles(cache, "*.partial"))
         {
             var name = Path.GetFileName(path);
-            if (!FileSafety.IsSha256(name[..^8]) || wanted.Contains(name)) continue;
+            if (!FileSafety.IsSha256(name[..^8]) || wanted.Contains(name) || preserved.Contains(Path.GetFullPath(path))) continue;
             try { FileSafety.RejectLink(path); File.Delete(path); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }

@@ -30,10 +30,10 @@
       "Name": "Empire LEGO Yoda Death & Stormtrooper Salute",
       "Version": "0.2.3",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-lego-yoda-0.2.3.zip",
-      "Bytes": 101380,
-      "Sha256": "44d6b8de840b9256cba0cc4c5804f7161c276e734861c640b5d5d58735756c8a",
-      "ContentHash": "ae37854010066ee31639b8e747fefb9548000a05692586d97968d00a75861ca7",
-      "Source": "Project-owned client-only SDK-20 code mod (0.2.3 cached Armor kit validation + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing + synthesized Stormtrooper Salute comm trigger); gameplay false, coop per-player",
+      "Bytes": 79875,
+      "Sha256": "aec700db78d0fb10a2e08528bdfe2761242b6f33c7e4050ee67df0df036b6249",
+      "ContentHash": "ca18d80c92893b2abdadbc9180876e4f07b9eec8e000f79b49dbe4e8476457f4",
+      "Source": "Project-owned client-only SDK-20 code mod (0.2.3 cached Armor kit validation + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing; unsafe pose-only greeting disabled, short original Robot Chicken audio excerpt staged); gameplay false, coop per-player",
       "Optional": true
     },
     {
@@ -107,9 +107,9 @@
       "Name": "Chaos Invasions",
       "Version": "0.5.2",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/chaos-invasions-0.5.2.zip",
-      "Bytes": 99934,
-      "Sha256": "da2e2d7a11fff10c49d51290a0095ca9b8f4188889a5656e633ad6272fc1c861",
-      "ContentHash": "bba15ec27467acd41f7646d40a9ccb8a837525de955f84ff855c44215dbe99e0",
+      "Bytes": 99931,
+      "Sha256": "6114c6d314a0e2adca51acd9126e9874c4ed4c00a510e045b913fa035f333adb",
+      "ContentHash": "e0d69d737e9603a1a1dac99c165630b5fc6edd115223cebc0e5676ddc0599c2f",
       "Source": "Project-owned gameplay SDK-16/20 code mod (0.5.2 HellForge 0.5.0 relocated 4,096-record EntityManager & <1,024 GwNav::Bot governor + right-sized Havok pools, genuine 12th Difficulty Slot 'LEVEL 12: STORMTROOPER' in EmpireDivers / 'LEVEL 12: CLONE WARS' in Clonedivers, 0.94x multi-stamp-safe battlefield radius, Eagle/Gunship air runs with beacon teardown guard, autonomous Republic AT-TE fire support, late-join peer-barriered spawn queue, and lock-free HF_EVENT_SESSION_END disarm); optional default",
       "Optional": true
     },

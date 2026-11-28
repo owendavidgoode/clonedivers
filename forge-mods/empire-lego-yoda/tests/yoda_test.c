@@ -177,6 +177,10 @@ static void RecordedMissingDown(void)
 
 static void RunSaluteTests(const wchar_t* fixtureDir)
 {
+    /* Legacy pose geometry is only reachable in this offline fixture.
+     * Production must never treat the pose as a qualified interaction. */
+    CHECK(!saluteInteractionQualified);
+    saluteInteractionQualified = 1;
     /* 1. Optional WAV loader: absent -> graceful silent fallback; corrupt -> rejected; valid -> loaded */
     CHECK(!LoadOptionalSaluteWave(fixtureDir) && !saluteReady && saluteAudio == NULL);
     wchar_t audioDir[1100], salutePath[1100];
@@ -252,6 +256,13 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
     for (int t = 0; t < 6; t++) { clockMs += 100; Observe(); }
     CHECK(saluteCalls == 0 && calls == 0);
 
+    /* A salute-like/stim-like pose without interaction proof is silent. */
+    saluteInteractionQualified = 0;
+    SetSuperEarthSalutePose(worldPoses);
+    for (int t = 0; t < 6; t++) { clockMs += 100; Observe(); }
+    CHECK(saluteCalls == 0 && calls == 0);
+    saluteInteractionQualified = 1;
+
     /* Test B: Super Earth Salute in HF_STATE_SHIP triggers once after 3 samples and latches while held */
     Reset(); ready = 0; saluteReady = 1; state = HF_STATE_SHIP; sampleEvery = 100;
     SetSuperEarthSalutePose(worldPoses);
@@ -314,6 +325,7 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
         CHECK(saluteCalls == 1);
     }
     LoadOptionalSaluteWave(NULL);
+    saluteInteractionQualified = 0;
     exeBase = 0; emCell = 0; invCell = 0; sampleEvery = 0;
     free(worldPoses); free(fakeUnit); free(umGens); free(umSlots);
     free(invRecords); free(invBuckets); free(emBuckets);

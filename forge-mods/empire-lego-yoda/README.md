@@ -14,19 +14,23 @@ Client only (`gameplay: false`, `coop: per-player`); no Lua loader, engine audio
      and the exact applied record, and sharing an 8-slot consumed `(peer, avatar, network)` deduplication ring
      across `HF_ON_PLAYER_DOWN` and the 100 ms poll route. Remote player deaths remain silent.
 
-2. **Stormtrooper Salute Trigger (`audio/stormtrooper-salute.wav`, Bundled Out of the Box & Overridable):**
+2. **Stormtrooper greeting (playback currently disabled):**
    - Vanilla Helldivers 2 Salute emotes (*Super Earth Salute* and *Casual Salute*) have no dedicated Wwise VO event.
-   - Ships out of the box with a 100% original synthesized Stormtrooper helmet-comm WAV (`audio/stormtrooper-salute.wav`,
-     24 kHz 16-bit mono PCM, `<= 80 KB`, deadpan `"Stormtrooper."` nod with light helmet click; zero copyrighted TV audio).
+   - Contains the requested short Robot Chicken excerpt (`audio/stormtrooper-salute.wav`,
+     24 kHz 16-bit mono PCM, 1.2 seconds); source, trim and hashes are recorded beside it.
      Any valid replacement RIFF/WAVE file (`<= 4 MB`, 1-2 ch PCM or IEEE float, 8-96 kHz) placed at
      `<mod_folder>\audio\stormtrooper-salute.wav` automatically overrides the default clip, and removing the file
      gracefully disables Salute polling with zero per-tick overhead.
-   - Monitors the **local** player's 107-node Helldiver avatar scene graph (`0x4D1C334D294DFA97`) read-only
+   - The previous detector monitored the **local** player's 107-node Helldiver avatar scene graph (`0x4D1C334D294DFA97`) read-only
      in both `HF_STATE_SHIP` (Star Destroyer bridge) and `HF_STATE_MISSION` (compatible with both 2,048-slot and
      relocated 4,096-slot `EntityManager` tables via `clonedivers_em_layout.h`), firing `PlaySoundW`
      (`SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOSTOP`) once per rising edge after 3 consecutive stationary
      Salute samples (~200-300 ms) with hold-latch and 1.5 s re-trigger cooldown while rejecting two-handed emotes,
      weapon aiming/reloading, sprinting, grenade/stratagem throws, and remote co-op players.
+     Live testing showed that a stim can match this pose. It also lacked mode and
+     partner checks. This detector is now unreachable in production. Re-enabling
+     greetings requires verified Empire Stormtrooper identities for both actors,
+     a real reciprocal salute interaction, proximity/facing checks, and stim rejection.
 
 ## Playback & Operational Notes
 

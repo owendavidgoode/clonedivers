@@ -764,7 +764,10 @@ def validate(
                                     continue
                                 mnx, mny, mnz, mxx, mxy, mxz, rad = struct.unpack_from("<7f", uraw, mh + 8)
                                 max_span = max(mxx - mnx, mxy - mny, mxz - mnz)
-                                if rad < 0.5 or max_span < 0.25:
+                                # Handheld weapons are legitimately smaller than
+                                # characters; inflating them breaks Armory framing.
+                                minimum_radius, minimum_span = (0.005, 0.005) if rid in B.PREVIEW_WEAPON_UNITS else (0.5, 0.25)
+                                if rad < minimum_radius or max_span < minimum_span:
                                     errors.append(
                                         f"TINY_MESH_AABB on UNIT {rid:016x} M{mi} ({p_name}): r={rad:.3f} span={max_span:.3f}"
                                     )

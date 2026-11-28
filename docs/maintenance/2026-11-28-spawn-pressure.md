@@ -86,6 +86,11 @@ The game is closed; no public release or push was performed.
 
 ## Warbonds and startup intro
 
+**Intro correction:** the observation below captured the wrong custom movie.
+The user wanted the Venator hyperspace arrival. It has now been recovered and
+staged; see the [live-feedback record](2026-11-28-live-feedback.md). Seeing a
+custom crawl was not sufficient acceptance of the intended intro.
+
 **Follow-up resolved:** a fresh official capture is now verified and imported,
 and direct account sync is integrated into the Windows launcher. See the
 [account sync record](2026-11-28-account-sync.md) for evidence and the updated

@@ -2,7 +2,7 @@
  *
  * Extends HellForge's moved 15-row difficulty table (g_difficultyTable) in place with a true 12th carousel slot
  * right after Difficulty 11 ("HELL FORGE"), leaving Difficulty 1..11 completely intact:
- *   1. Registers unlock item 0xCD12C10E (copyOf Super Helldive 0xA0AE653A, level 12) in <logs_folder>\registered-items.json
+ *   1. Registers unlock item 0xA01AE088 (copyOf Super Helldive 0xA0AE653A, level 12) in <logs_folder>\registered-items.json
  *      before client login so RegisteredItems.cs grants Difficulty 12 automatically and raises online cap 48726272 -> 12.
  *   2. Allocates near-game RW/RX pages for Difficulty 12's ExtraWidget bar slots (index 11), 12-entry band sprite &
  *      structured-map distance tables, extended 10-element array clamps (0x5E4FAF, 0x5E503F, 0x17C6AA3), and collision-free
@@ -24,7 +24,7 @@
 #include "hellforge_content.h"
 #include "ultrakill_d12.h"
 
-#define D12_UNLOCK_ITEM_ID      0xCD12C10Eu /* 3440558350 */
+#define D12_UNLOCK_ITEM_ID      0xA01AE088u /* 2686115976 */
 #define D12_SUPER_HELLDIVE_ITEM 0xA0AE653Au /* 2695783738 */
 #define D12_NAME_TEXT_ID        0xCD120001u
 #define D12_NUM_TEXT_ID         0xCD120002u
@@ -141,7 +141,7 @@ static const uint8_t kD12HfInPlace12Pin[12] = {
 
 typedef struct D12NativeSlotState {
     int state;             /* 0 = waiting for D11, 1 = installed, -1 = refused */
-    int item_registered;   /* 1 = registered-items.json verified containing mixId 3440558350 */
+    int item_registered;   /* 1 = registered-items.json verified containing mixId 2686115976 */
     int online_cap_raised; /* 1 = online override 48726272 raised to 12 */
     DWORD reg_known_bytes; /* verified byte length of registered-items.json */
     FILETIME reg_known_mtime; /* verified LastWriteTime of registered-items.json */
@@ -430,7 +430,7 @@ static inline char* D12BuildSplicedRegistryJsonEntry(
 static inline char* D12BuildSplicedRegistryJson(const char* existing, DWORD existing_len, DWORD* out_len_ptr)
 {
     static const char kD12EntryJson[] =
-        "{\"kind\":\"difficulty\",\"mixId\":3440558350,\"copyOf\":2695783738,"
+        "{\"kind\":\"difficulty\",\"mixId\":2686115976,\"copyOf\":2695783738,"
         "\"level\":12,\"mod\":\"clonedivers.chaos-invasions\",\"name\":\"clonedivers.chaos-invasions:clone_wars\"}";
     return D12BuildSplicedRegistryJsonEntry(existing, existing_len, kD12EntryJson, out_len_ptr);
 }
@@ -704,9 +704,9 @@ static inline int D12RegisterRegistryItemEx(
 static inline int D12RegisterUnlockItemEx(const char* logs_folder_utf8, BY_HANDLE_FILE_INFORMATION* out_verified_info)
 {
     static const char kD12EntryJson[] =
-        "{\"kind\":\"difficulty\",\"mixId\":3440558350,\"copyOf\":2695783738,"
+        "{\"kind\":\"difficulty\",\"mixId\":2686115976,\"copyOf\":2695783738,"
         "\"level\":12,\"mod\":\"clonedivers.chaos-invasions\",\"name\":\"clonedivers.chaos-invasions:clone_wars\"}";
-    return D12RegisterRegistryItemEx(logs_folder_utf8, "\"mixId\":3440558350", kD12EntryJson, 1, out_verified_info);
+    return D12RegisterRegistryItemEx(logs_folder_utf8, "\"mixId\":2686115976", kD12EntryJson, 1, out_verified_info);
 }
 
 static inline int D12RegisterUnlockItemInFolder(const char* logs_folder_utf8)

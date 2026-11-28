@@ -421,6 +421,24 @@ static class HellForgeTests
         check(File.ReadAllText(Path.Combine(output, "9ba626afa44a3aa3.patch_0")) == "clone" && plan.Missing.Count == 0,
             "shared exporter reuses hash-verified local bytes and verifies the complete output");
 
+        var cacheReuseRoot = Path.Combine(area, "cache-reuse");
+        var downloadCache = Path.Combine(cacheReuseRoot, "appearance-downloads");
+        Directory.CreateDirectory(downloadCache);
+        foreach (var file in selection.Files.Where(f => f.Size > 0))
+            File.Copy(Path.Combine(source, file.Sha256), Path.Combine(downloadCache, file.Sha256 + ".partial"));
+        // Local reuse is established by content, even if a cache filename is stale.
+        var renamedSource = Path.Combine(downloadCache, new string('a', 64) + ".partial");
+        File.Move(Path.Combine(downloadCache, selection.Files[0].Sha256 + ".partial"), renamedSource);
+        var staleDownload = Path.Combine(downloadCache, new string('b', 64) + ".partial");
+        File.WriteAllText(staleDownload, "unused incomplete download");
+        var cacheReuseOutput = Path.Combine(cacheReuseRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var cacheReusePlan = await HellForgePack.PlanAsync(selection, cacheReuseOutput, [downloadCache]);
+        check(cacheReusePlan.Missing.Count == 0, "completed downloads can be the only verified offline export sources");
+        await HellForgePack.ExportAsync(cacheReusePlan, false);
+        await HellForgePack.VerifyAsync(cacheReuseOutput, selection);
+        check(File.Exists(renamedSource) && !File.Exists(staleDownload),
+            "export cache pruning preserves planned local sources by path while removing unrelated stale downloads");
+
         async Task<bool> Reject(Func<Task> action)
         {
             try { await action(); return false; }
@@ -798,15 +816,15 @@ static class HellForgeTests
         var pinned = HellForgePack.PinnedSelection("commandos", "lighter");
         var pinnedClonesNoDelta = HellForgePack.PinnedSelection("clonedivers", "lighter");
         check(pinned.GameBuild == HellForgePack.SupportedBuild && pinned.Version == "2026.11.28-r26" &&
-            pinned.ManifestSha256 == "4bd64dd660226e510fe3164875abaf365874851e8479c6c20f252a47fba381b4" && pinned.Files.Count == 144 &&
+            pinned.ManifestSha256 == "5dc6c35ea1d5f4c82fafda56b9df2ca9ee282b290cecd897c959566546c469b1" && pinned.Files.Count == 144 &&
             pinned.Options["mixed-droids"] && pinned.Options["mixed-covenant"],
             "the shipped launcher carries pinned Clones r26 catalog with mixed-droids + mixed-covenant defaults independent of the live Steam feed");
         check(pinned.Options["commandos"] && !pinnedClonesNoDelta.Options["commandos"] &&
-            pinned.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "6f237cda90b360593bf9def36149cbfb7eded57eea8e678b6fb0198a833c28bd" &&
-            pinnedClonesNoDelta.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "e88d71a8b4d27ac95d6b30c9aeecaedbc006c854f87590645a0ca04507dc12aa" &&
+            pinned.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "06e3d0328a37d20cb062f5139234d263fbd845f4093ece2d88c5db3ab2e052a7" &&
+            pinnedClonesNoDelta.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "3ad1d19951a1fa780025e7d09f50ef04fa6a97ce076ef63a75ee17a2f24133e4" &&
             new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" }.All(t =>
-                HellForgePack.PinnedSelection("clonedivers", t).Files.Sum(f => f.Size) - HellForgePack.PinnedSelection("commandos", t).Files.Sum(f => f.Size) == 157857724L),
-            "turning off Delta Squad in Clones r26 selects clones-r21-delta-off across all five texture tiers despite combinedRoster=true");
+                HellForgePack.PinnedSelection("clonedivers", t).Files.Sum(f => f.Size) - HellForgePack.PinnedSelection("commandos", t).Files.Sum(f => f.Size) == 82278336L),
+            "both Delta Squad choices retain the recovered Venator intro and their distinct voice bundles across all five texture tiers");
         var oldEmpire = new HellForgePreferences { Mode = "empire", Texture = "lighter", Droids = false, Covenant = true,
             AppliedSelection = $"r48/{HellForgePack.SupportedBuild}/empire/lighter/False/False" };
         var savedEmpire = Path.Combine(area, "empire-options.json"); oldEmpire.Save(savedEmpire);
@@ -965,7 +983,7 @@ static class HellForgeTests
         oldEmpire.Texture = "lighter";
         oldEmpire.Mode = "clonedivers";
         check(oldEmpire.SelectionKey == $"r26/{HellForgePack.SupportedBuild}/commandos/lighter/False/True" &&
-            oldEmpire.Selection().Version == pinned.Version && oldEmpire.Selection().Files.Count == 129 && oldEmpire.Selection().Files.Sum(f => f.Size) == 8714796794L,
+            oldEmpire.Selection().Version == pinned.Version && oldEmpire.Selection().Files.Count == 129 && oldEmpire.Selection().Files.Sum(f => f.Size) == 8714755198L,
             "switching back to Clones selects r26 with saved textures and optional skins");
         using (var catalog = typeof(HellForgePack).Assembly.GetManifestResourceStream("Clonedivers.HellForge.Manifest.json")!)
         using (var reader = new StreamReader(catalog))

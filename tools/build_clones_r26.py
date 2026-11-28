@@ -49,6 +49,8 @@ sys.dont_write_bytecode = True
 
 TOOLS_DIR = Path(__file__).resolve().parent
 WT_ROOT = TOOLS_DIR.parent
+PREVIEW_WEAPON_UNITS = {int(uid, 16) for uid in json.loads(
+    (WT_ROOT / "build-inputs/weapon-preview-units.json").read_text(encoding="utf-8"))["units"]}
 sys.path.insert(0, str(TOOLS_DIR / "empire-forge"))
 
 import empire_port as P  # noqa: E402
@@ -1796,6 +1798,17 @@ class ClonesR26Builder:
         files = new_files
         r26["pack"]["files"] = files
 
+        # The r26 baseline inherited Clone Armory's movie from r21. Pin the
+        # recovered, shipped Venator video + soundtrack for both mode gates;
+        # missing blobs must fail staging instead of silently restoring it.
+        intro_files = json.loads((self.wt_root / "build-inputs/venator-intro-r26.json").read_text(encoding="utf-8"))["files"]
+        for entry in files:
+            if entry["name"].startswith("9ba626afa44a3aa3.patch_32"):
+                replacement = next(f for f in intro_files if f["name"] == entry["name"] and f.get("modes") == entry.get("modes"))
+                entry.update(copy.deepcopy(replacement))
+                if entry["size"]:
+                    self.new_blobs[entry["sha256"]] = entry["size"]
+
         # Step B: Rewrite MAIN CPU archives in-place (0 B `.gpu_resources`/`.stream` churn!) for:
         #   - `patch_0..31`, `patch_34`, `patch_37`, `patch_39`: Scorch `c96cb2e72d7a0525`, Clone wearables/NPCs, AT-TE weapon children
         #   - `patch_35` (`option: "droids"`): Providence Dreadnought (`2600 m`) + Vulture Droid (`26 m`) skybox bounds
@@ -1907,7 +1920,9 @@ class ClonesR26Builder:
                     if patched != raw:
                         stats["atte_weapon_units_patched"] += 1
                     return patched
-                if unit_needs_wearable_bounds_fix(raw):
+                # Armory framing uses these bounds too. A rifle is not a 3.2 m
+                # humanoid: expanding it to that sphere makes its tile tiny.
+                if uid not in PREVIEW_WEAPON_UNITS and unit_needs_wearable_bounds_fix(raw):
                     patched = patch_unit_bounds_and_matmap(
                         raw,
                         stk,
@@ -1971,6 +1986,7 @@ class ClonesR26Builder:
             "LEGO/Yoda/AT-ST runtime pins."
         )
 
+        r26["pack"]["totalSize"] = sum(entry["size"] for entry in files)
         manifest_path = self.out_dir / "hellforge-clones-r26.json"
         manifest_path.write_text(json.dumps(r26, indent=2) + "\n", encoding="utf-8")
 

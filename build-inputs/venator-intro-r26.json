@@ -1,0 +1,67 @@
+{
+  "source": "https://www.youtube.com/watch?v=hkVDSAyDkhE",
+  "recoveredFrom": "pack-2026.09.24-r12-files",
+  "seconds": 76,
+  "files": [
+    {
+      "name": "9ba626afa44a3aa3.patch_32",
+      "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/06e3d0328a37d20cb062f5139234d263fbd845f4093ece2d88c5db3ab2e052a7",
+      "size": 989792,
+      "sha256": "06e3d0328a37d20cb062f5139234d263fbd845f4093ece2d88c5db3ab2e052a7",
+      "modes": [
+        "commandos"
+      ],
+      "option": "commandos"
+    },
+    {
+      "name": "9ba626afa44a3aa3.patch_32",
+      "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/3ad1d19951a1fa780025e7d09f50ef04fa6a97ce076ef63a75ee17a2f24133e4",
+      "size": 989792,
+      "sha256": "3ad1d19951a1fa780025e7d09f50ef04fa6a97ce076ef63a75ee17a2f24133e4",
+      "modes": [
+        "clonedivers"
+      ],
+      "unlessOption": "commandos"
+    },
+    {
+      "name": "9ba626afa44a3aa3.patch_32.gpu_resources",
+      "url": "",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "modes": [
+        "commandos"
+      ],
+      "option": "commandos"
+    },
+    {
+      "name": "9ba626afa44a3aa3.patch_32.gpu_resources",
+      "url": "",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "modes": [
+        "clonedivers"
+      ],
+      "unlessOption": "commandos"
+    },
+    {
+      "name": "9ba626afa44a3aa3.patch_32.stream",
+      "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f6ec9b158e7591d4ac89506615a5e46501f0f0d57b0f6e15694c95286260221c",
+      "size": 220304960,
+      "sha256": "f6ec9b158e7591d4ac89506615a5e46501f0f0d57b0f6e15694c95286260221c",
+      "modes": [
+        "commandos"
+      ],
+      "option": "commandos"
+    },
+    {
+      "name": "9ba626afa44a3aa3.patch_32.stream",
+      "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/3627595ec5b1827e7b569e92766ca1049fa5b3a7a6ffd497e055014e438c3f2e",
+      "size": 302583232,
+      "sha256": "3627595ec5b1827e7b569e92766ca1049fa5b3a7a6ffd497e055014e438c3f2e",
+      "modes": [
+        "clonedivers"
+      ],
+      "unlessOption": "commandos"
+    }
+  ]
+}

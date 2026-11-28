@@ -13,10 +13,13 @@ $sharedStage = Join-Path $workspace 'mods\shared'
 $sdk = Join-Path $workspace 'app\sdk'
 $tools = Join-Path $workspace 'tools'
 New-Item -ItemType Directory -Force $sdk,$tools,$stage,$sharedStage,$Out | Out-Null
-Copy-Item "$Source\native\mod-sdk\*.h" $sdk -Force
+$installedSdk = Join-Path (Split-Path (Split-Path $Cli -Parent) -Parent) 'sdk'
+$sdkSource = if (Test-Path -LiteralPath (Join-Path $installedSdk 'hellforge_mod.h')) { $installedSdk } else { "$Source\native\mod-sdk" }
+Copy-Item "$sdkSource\*.h" $sdk -Force
 $compiler = Join-Path $tools 'zig'
 if (!(Test-Path -LiteralPath $compiler)) { New-Item -ItemType Junction -Path $compiler -Target $Zig | Out-Null }
-if ((Get-Item -LiteralPath $compiler).Target[0] -ne $Zig) { throw 'Compiler junction target differs; refusing build.' }
+$compilerLink = Get-Item -LiteralPath $compiler
+if ($compilerLink.LinkType -ne 'Junction' -or @($compilerLink.Target)[0] -ne $Zig) { throw 'Compiler junction target differs; refusing build.' }
 Copy-Item "$mod\src","$mod\audio","$mod\tests" $stage -Recurse -Force
 if (Test-Path -LiteralPath "$mod\..\shared\clonedivers_em_layout.h") {
     Copy-Item -LiteralPath "$mod\..\shared\clonedivers_em_layout.h" -Destination $sharedStage -Force

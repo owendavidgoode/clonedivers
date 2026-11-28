@@ -75,6 +75,11 @@ static uintptr_t game;
 static uintptr_t exeBase;
 static int proven, ready;
 static int saluteReady;
+/* A pose is not an emote event: stimming matches it too. Keep production
+ * greetings off until a verified, reciprocal two-Stormtrooper interaction
+ * supplies identity, emote and partner evidence. Offline geometry fixtures
+ * may exercise the old detector, but runtime code never arms this gate. */
+static int saluteInteractionQualified;
 static volatile LONG gameLoaded;
 static Snapshot saved;
 static SlotTracker slotStates[YODA_SLOTS];
@@ -691,7 +696,7 @@ static const char* ConfirmDeath(HfMod* mod, Snapshot* now, uint32_t lifecycle, u
 static void Tick(HfMod* mod, float dt, void* user)
 {
     (void)dt; (void)user;
-    if ((!ready && !saluteReady) || !InterlockedCompareExchange(&gameLoaded, 0, 0) || !Prove(mod))
+    if ((!ready && !(saluteReady && saluteInteractionQualified)) || !InterlockedCompareExchange(&gameLoaded, 0, 0) || !Prove(mod))
     { ClearSavedState(); ResetSaluteTracker(); return; }
 
     uint32_t gstate = hf->game_state(mod);
@@ -699,7 +704,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (clock - lastSample < sampleEvery) return;
     lastSample = clock;
 
-    if (saluteReady)
+    if (saluteReady && saluteInteractionQualified)
         PollSalute(mod, gstate, clock);
 
     if (!ready || gstate != HF_STATE_MISSION)
@@ -810,12 +815,12 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (hf_on_game_loaded(mod, Loaded, NULL) || hf_on_player_down(mod, Down, NULL, 0) ||
         hf_on_state(mod, State, NULL, 0) || hf_on_game_thread(mod, Tick, NULL)) return 1;
     hf->log(mod, "armed: version=0.2.3 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
-            ready, qualified, visualCount, saluteReady, saluteAudioSize);
-    if (ready && saluteReady)
+            ready, qualified, visualCount, saluteReady && saluteInteractionQualified, saluteAudioSize);
+    if (ready && saluteReady && saluteInteractionQualified)
         hf->set_status(mod, "armed: LEGO death + Stormtrooper Salute active");
     else if (ready)
         hf->set_status(mod, "waiting for a confirmed local LEGO death (Empire / Clonedivers)");
     else
-        hf->set_status(mod, "armed: Stormtrooper Salute active (LEGO death off)");
+        hf->set_status(mod, "greeting inactive; LEGO death assets absent");
     return 0;
 }

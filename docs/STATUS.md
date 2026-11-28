@@ -2,6 +2,13 @@
 
 ## November 28, 2026: unreleased v2.3 recovery
 
+The [live-feedback repair record](maintenance/2026-11-28-live-feedback.md) tracks
+the staged D12 identity fix, recovered Venator arrival intro, corrected weapon
+preview bounds, and disabled false greeting trigger. FRV hover audio, bridge
+enemy ships, AT-ST muzzle/debris, the LEGO stud blaster, memory-failure diagnosis,
+and actual full-mission automation remain open. These follow-up repairs are not
+yet installed or accepted in live gameplay.
+
 The HF 0.5 / SDK 20 development candidate now separates walking-AI pressure from
 map props and guards the native 512-slot director roster against exhaustion.
 See the [recovery and live-test record](maintenance/2026-11-28-spawn-pressure.md)

@@ -2460,7 +2460,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     fclose(rf);
     reg_buf[rlen] = '\0';
     CHECK(strstr(reg_buf, "\"mixId\":111111") != NULL);
-    CHECK(strstr(reg_buf, "\"mixId\":3440558350,\"copyOf\":2695783738,\"level\":12") != NULL);
+    CHECK(strstr(reg_buf, "\"mixId\":2686115976,\"copyOf\":2695783738,\"level\":12") != NULL);
 
     /* 2. Verify D12ComputeBoardSlot across standard (<=6 regions), Super Earth (7 regions), and Cyberstan (8 regions) */
     uint8_t std_regions[6 * 0x18] = {0};
@@ -2994,7 +2994,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     CHECK(config.cooldown == 10 && config.grace == 7 && config.total_cap == 560 && g_ultrakill.virtual_units_total >= 1900u);
 
     /* 5. Verify full startup sequence: HF_EVENT_GAME_LOADED -> StratagemsInstalled overwrites registered-items.json ->
-     *    Ship Tick / HF_EVENT_ENTITIES_READY automatically restores mixId=3440558350 while keeping stratagems + D11! */
+     *    Ship Tick / HF_EVENT_ENTITIES_READY automatically restores mixId=2686115976 while keeping stratagems + D11! */
     {
         snprintf(g_mock_logs_dir, sizeof g_mock_logs_dir, "%s", logs_dir);
         api->logs_folder = MockLogsFolder;
@@ -3017,7 +3017,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
               "]}\n", ow);
         fclose(ow);
 
-        /* 0.30s on Ship -> g_d12_sync_poll detects changed size/mtime and re-splices mixId=3440558350 automatically! */
+        /* 0.30s on Ship -> g_d12_sync_poll detects changed size/mtime and re-splices mixId=2686115976 automatically! */
         Tick(self, 0.30f, NULL);
         FILE* vf = fopen(reg_file, "rb");
         CHECK(vf != NULL);
@@ -3027,7 +3027,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         vbuf[vlen] = '\0';
         CHECK(strstr(vbuf, "\"mixId\":4179658842") != NULL);
         CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-        CHECK(strstr(vbuf, "\"mixId\":3440558350,\"copyOf\":2695783738,\"level\":12") != NULL);
+        CHECK(strstr(vbuf, "\"mixId\":2686115976,\"copyOf\":2695783738,\"level\":12") != NULL);
 
         /* Simulate a second rewrite of identical byte length or later mtime right before HF_EVENT_ENTITIES_READY */
         ow = fopen(reg_file, "wb");
@@ -3042,7 +3042,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         fclose(vf);
         vbuf[vlen] = '\0';
         CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-        CHECK(strstr(vbuf, "\"mixId\":3440558350,\"copyOf\":2695783738,\"level\":12") != NULL);
+        CHECK(strstr(vbuf, "\"mixId\":2686115976,\"copyOf\":2695783738,\"level\":12") != NULL);
 
         /* Simulate an atomic MoveFileExW replacement with IDENTICAL byte length & IDENTICAL forced mtime:
          * NTFS file index check MUST still detect the replacement on a normal non-forced poll (`force_read=0`)! */
@@ -3084,7 +3084,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             vlen = fread(vbuf, 1, sizeof(vbuf) - 1u, vf);
             fclose(vf);
             vbuf[vlen] = '\0';
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") != NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
 
             /* Review #3 P1a: Exclusive open failure (ERROR_SHARING_VIOLATION) on an existing registry MUST
              * fail closed (return 0) and NEVER fall through as an absent registry or overwrite existing items! */
@@ -3104,7 +3104,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             fclose(vf);
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":55443322") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") == NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") == NULL);
 
             /* Review #3 P1b: Concurrent HellForge WriteRegisteredItems() (CREATE_ALWAYS + FILE_SHARE_READ)
              * firing ONE instruction before MoveFileExW (stage == 1) MUST NOT lose mixId=99887766! */
@@ -3126,7 +3126,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":99887766") != NULL);
             CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") != NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
 
             /* Review #3 P1c & Review #5 P1: Concurrent atomic-replacement registry writers at BOTH stage 0 (mode 2)
              * AND stage 1 (modes 3 & 4) serialize via non-recursive LockFileEx on registered-items.json.lock with zero lost items! */
@@ -3153,7 +3153,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":77665544") != NULL);
             CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") != NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
 
             /* Stage 1 (mode 3): concurrent splice-and-POSIX-replace writer arriving right before D12ReplaceFilePosixAtomic */
             ow = fopen(reg_file, "wb");
@@ -3178,10 +3178,10 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":88776655") != NULL);
             CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") != NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
 
             /* Stage 1 (mode 4): concurrent full-snapshot atomic replacement arriving right before D12ReplaceFilePosixAtomic
-             * is NEVER overwritten by D12's stale snapshot, and D12SyncUnlockItemInFolder re-splices 3440558350 cleanly! */
+             * is NEVER overwritten by D12's stale snapshot, and D12SyncUnlockItemInFolder re-splices 2686115976 cleanly! */
             ow = fopen(reg_file, "wb");
             CHECK(ow != NULL);
             fputs("{\"format\":1,\"items\":[{\"kind\":\"difficulty\",\"mixId\":3369641098,\"copyOf\":2695783738,\"level\":11,\"mod\":\"skyeshade.hell-forge\",\"name\":\"hell_forge\"}]}\n", ow);
@@ -3205,7 +3205,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":44332211") != NULL);
             CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") != NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
 
             /* Review #4 P1: Forced unsupported POSIX rename (`FileRenameInfoEx` unavailable) MUST fail closed
              * without closing `hIn` prior to replacement and without overwriting existing registry items! */
@@ -3223,7 +3223,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             fclose(vf);
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":66554433") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") == NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") == NULL);
         }
 
         /* HellForge 0.5.0-beta schema: "capacity":{"items":40960,...} precedes "items":[...],
@@ -3240,7 +3240,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             CHECK(spliced != NULL);
             CHECK(strstr(spliced, "\"capacity\":{\"items\":40960,\"packages\":1024}") != NULL);
             CHECK(strstr(spliced, "\"mixId\":3369641098") != NULL);
-            CHECK(strstr(spliced, ",{\"kind\":\"difficulty\",\"mixId\":3440558350") != NULL);
+            CHECK(strstr(spliced, ",{\"kind\":\"difficulty\",\"mixId\":2686115976") != NULL);
             CHECK(strstr(spliced, "],\"attachments\":[],\"patterns\":[]}") != NULL);
             CHECK(strstr(spliced, "\"patterns\":[,") == NULL);
             free(spliced);
@@ -3251,7 +3251,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             spliced_len = 0u;
             spliced = D12BuildSplicedRegistryJson(kHf05Empty, (DWORD)strlen(kHf05Empty), &spliced_len);
             CHECK(spliced != NULL);
-            CHECK(strstr(spliced, "\"items\":[{\"kind\":\"difficulty\",\"mixId\":3440558350") != NULL);
+            CHECK(strstr(spliced, "\"items\":[{\"kind\":\"difficulty\",\"mixId\":2686115976") != NULL);
             CHECK(strstr(spliced, "],\"attachments\":[],\"patterns\":[]}") != NULL);
             CHECK(strstr(spliced, "\"items\":[,") == NULL);
             free(spliced);

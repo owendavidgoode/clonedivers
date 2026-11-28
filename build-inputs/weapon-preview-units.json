@@ -1,0 +1,431 @@
+{
+  "source": "Forge build 25480438 named weapon catalogue, weapons-audit.csv resource mapping",
+  "units": {
+    "006e44327bb953fe": [
+      "GL-15 Evictor"
+    ],
+    "0080869506299773": [
+      "flashbang"
+    ],
+    "02eecd0b1fa49630": [
+      "GL-21 Grenade Launcher"
+    ],
+    "032489cf1d439bba": [
+      "tank_mine"
+    ],
+    "03e67a19b07c6523": [
+      "R-63 Diligence"
+    ],
+    "03f31caf3a7d8f4e": [
+      "zipper_grenade"
+    ],
+    "0416984f4922757b": [
+      "G-4 Gas"
+    ],
+    "04653ab33f3ffb44": [
+      "G-10 Incendiary"
+    ],
+    "05d8d8c073b9d502": [
+      "SG-8P Punisher Plasma"
+    ],
+    "05e4e5c2db6e44a2": [
+      "P-2 Peacemaker"
+    ],
+    "0736bee2d6328726": [
+      "combat_walker_flamethrower"
+    ],
+    "075b19b068fb1045": [
+      "cluster_frag_grenade"
+    ],
+    "076dd5d4f4360204": [
+      "ARC-12 Blitzer"
+    ],
+    "08f6089289c83d22": [
+      "combat_walker_turret"
+    ],
+    "0b882808c6f498e8": [
+      "P-11 Stim Pistol"
+    ],
+    "0c197bbd8d2c725b": [
+      "AR-23P Liberator Penetrator"
+    ],
+    "0e977c49db7604f9": [
+      "E/MG-101 HMG Emplacement"
+    ],
+    "0f83639ab8c86165": [
+      "R-2124 Constitution"
+    ],
+    "11c27d3babb38956": [
+      "MG-43 Machine Gun"
+    ],
+    "11ec8e2296a3d662": [
+      "SG-20 Halt"
+    ],
+    "14368dc8784220b0": [
+      "dynamite"
+    ],
+    "14d5d4506056c7a4": [
+      "P-33 Missile Pistol"
+    ],
+    "17c5d12d8d5dee2c": [
+      "combat_walker_anti_tank_cannon"
+    ],
+    "186ea95de7306b1a": [
+      "SMG-203 Gallant"
+    ],
+    "1a437158e1b8d2a1": [
+      "P-113 Verdict"
+    ],
+    "1abbff60d26ba391": [
+      "R/40-K Hot-shot Marksman Rifle"
+    ],
+    "1b9ac59697006337": [
+      "energy_shield_grenade"
+    ],
+    "1ff81c46cc79fd34": [
+      "G-23 Stun"
+    ],
+    "2152d5147b0ac418": [
+      "MG-206 Heavy Machine Gun"
+    ],
+    "25aa2fd4643cf4ee": [
+      "FAF-14 Spear"
+    ],
+    "26e40437ea275296": [
+      "RL-77 Airburst Rocket Launcher"
+    ],
+    "27ee1ed8f6fb6356": [
+      "LAS-16 Sickle"
+    ],
+    "295beb26dc4f8ff1": [
+      "LAS-17 Double-Edge Sickle"
+    ],
+    "2968deba6d6c2f09": [
+      "caltrops_grenade"
+    ],
+    "2b28e17ffed05f7c": [
+      "SG-88 Break-Action Shotgun"
+    ],
+    "2d398d1ec35e0838": [
+      "self_destruct_drone"
+    ],
+    "2e9d0bdc48b09e60": [
+      "RS-422 Railgun"
+    ],
+    "30061f91af477f5e": [
+      "PLAS-39 Accelerator Rifle"
+    ],
+    "3575aabc5f1f9326": [
+      "P-19 Redeemer"
+    ],
+    "35a61296619cc47e": [
+      "LAS-99 Quasar Cannon"
+    ],
+    "3828e2051aa9e897": [
+      "S-11 Speargun"
+    ],
+    "39ab99895147a3bf": [
+      "FLAM-40 Flamethrower"
+    ],
+    "3c86e871923f3970": [
+      "LAS-13 Trident"
+    ],
+    "3f92ba65ef65cca9": [
+      "P-72 Crisper"
+    ],
+    "3fa94f58f596bc0b": [
+      "sticky_stun_grenade"
+    ],
+    "416d053372c4e433": [
+      "energy_revolver"
+    ],
+    "41eac4a03987faa0": [
+      "SG-8 Punisher"
+    ],
+    "43a58cb89cfa197c": [
+      "M-1000 Maxigun"
+    ],
+    "43b2d7766120203b": [
+      "TX-41 Sterilizer"
+    ],
+    "46183b50961d1328": [
+      "SG-225 Breaker"
+    ],
+    "46333fc9e3d4bd34": [
+      "at_explosive_grenade"
+    ],
+    "4ba41b6f9f405cc2": [
+      "StA-11 SMG"
+    ],
+    "4ce9eab785a79b7b": [
+      "G-6 Frag"
+    ],
+    "4d58c77087b774c5": [
+      "M6C/SOCOM Pistol"
+    ],
+    "4dbd74f49c8ffc13": [
+      "MA5C Assault Rifle"
+    ],
+    "4e4a613eb9bf5c24": [
+      "MP-98 Knight"
+    ],
+    "4fb0f8c02f55c82b": [
+      "FLAM-66 Torcher"
+    ],
+    "52e4334e6a128caf": [
+      "GP-31 Grenade Pistol"
+    ],
+    "53eebe75cd6e26df": [
+      "SG-8S Slugger"
+    ],
+    "5990123d142b16cb": [
+      "MLS-4X Commando"
+    ],
+    "5c14f27759dd3be0": [
+      "molotov_grenade"
+    ],
+    "5de8fd02a05b4b0a": [
+      "G-3 Smoke"
+    ],
+    "5fecab819f96a3e8": [
+      "BR-14 Adjudicator"
+    ],
+    "6002622114037024": [
+      "antitank_grenade"
+    ],
+    "6228d0242bde56b6": [
+      "SG-225SP Breaker Spray&Pray"
+    ],
+    "693028644d27ffef": [
+      "gas_mine"
+    ],
+    "6b11fc757618c57e": [
+      "G-12 High Explosive"
+    ],
+    "6cfcc7f8801a0266": [
+      "40-K Meltagun"
+    ],
+    "6e68194b95d60145": [
+      "R-63CS Diligence Counter Sniper"
+    ],
+    "708ea298c82093d0": [
+      "AR-59 Suppressor"
+    ],
+    "72170a55a1f37ff1": [
+      "DBS-2 Double Freedom"
+    ],
+    "7617642765ac38c7": [
+      "EAT-411 Leveller"
+    ],
+    "7686544f539bb9b7": [
+      "G-16 Impact"
+    ],
+    "78a8185f63a70795": [
+      "B/FLAM-80 Cremator"
+    ],
+    "7b06196e90154c88": [
+      "LAS-7 Dagger"
+    ],
+    "7b75e5132ffd4ca6": [
+      "R-6 Deadeye"
+    ],
+    "7e3145a5baa4b948": [
+      "VG-70 Variable"
+    ],
+    "80932fa0ed6901d3": [
+      "EAT-17 Expendable Anti-Tank"
+    ],
+    "80f1a156d9fa1e36": [
+      "JAR-5 Dominator"
+    ],
+    "824b7e0c4c879eb5": [
+      "combat_walker_missle_launcher"
+    ],
+    "84354339522c932d": [
+      "AR-61 Tenderizer"
+    ],
+    "8645f167b3c813a2": [
+      "LAS-5 Scythe"
+    ],
+    "88c2d09ad85a7c9f": [
+      "GL-28 Belt-Fed Grenade Launcher"
+    ],
+    "89c5493e08ca4207": [
+      "APW-1 Anti-Materiel Rifle"
+    ],
+    "8a307bd1811a5fe9": [
+      "SMG/FLAM-34 Stoker"
+    ],
+    "8d3d52a3b2f19402": [
+      "P-4 Senator"
+    ],
+    "8dc91f277c6096ee": [
+      "R-36 Eruptor"
+    ],
+    "8e325c933e55bf62": [
+      "at_self_destruct_drone"
+    ],
+    "90ddc374f4e3d756": [
+      "M90A Shotgun"
+    ],
+    "94bd931b5fb4ee95": [
+      "SMG-72 Pummeler"
+    ],
+    "9571ca51f0daf35b": [
+      "SMG-37 Defender"
+    ],
+    "968211c0033dce64": [
+      "AR-23 Liberator"
+    ],
+    "96de9cd50f7306e6": [
+      "ARC-3 Arc Thrower"
+    ],
+    "9eb160830321bfd6": [
+      "GP-20 Ultimatum"
+    ],
+    "9f80d67a12a7e40f": [
+      "GR-8 Recoilless Rifle"
+    ],
+    "a20683199dfc19e8": [
+      "luring_mine"
+    ],
+    "a526dc7d89ff696d": [
+      "combat_walker_missile"
+    ],
+    "a6a735accb4a327f": [
+      "M-105 Stalwart"
+    ],
+    "a7ee1ebf58fcdf1f": [
+      "AR-23 Liberator"
+    ],
+    "a8a91eb54892b6b2": [
+      "AR-2 Coyote"
+    ],
+    "a8cffb316f0b5c5f": [
+      "AC-8 Autocannon"
+    ],
+    "a955c4ea6f6d4203": [
+      "AR/GL-21 One-Two"
+    ],
+    "aa69a60d74a3ec54": [
+      "PLAS-15 Loyalist"
+    ],
+    "ab2a2b390c539f18": [
+      "AR-23C Liberator Concussive"
+    ],
+    "b16c9d490aa59b77": [
+      "MGX-42 Bullet Storm"
+    ],
+    "b2b5e0d185605f9e": [
+      "EAT-700 Expendable Napalm"
+    ],
+    "bc29613666df696b": [
+      "AR-23A Liberator Carbine"
+    ],
+    "bde1f2534280300d": [
+      "P-41 Ombudsman"
+    ],
+    "be70ee0d8d44028e": [
+      "M7S SMG"
+    ],
+    "c12a34f375bd5a87": [
+      "SG-225IE Breaker Incendiary"
+    ],
+    "c4232a0e62166d91": [
+      "SMG-32 Reprimand"
+    ],
+    "c5c05fcb5747c799": [
+      "G-123 Thermite"
+    ],
+    "c780bcd79547da0f": [
+      "P/40-K Bolt Pistol"
+    ],
+    "c85f576d5e086147": [
+      "LAS-12 Sai"
+    ],
+    "cc786f6491fe7e65": [
+      "StA-X3 W.A.S.P. Launcher"
+    ],
+    "cdf28be026bb7d84": [
+      "StA-52 Assault Rifle"
+    ],
+    "ce063aa33d95a812": [
+      "AR-32 Pacifier"
+    ],
+    "cf8934ff6567a42d": [
+      "P-92 Warrant"
+    ],
+    "d323de60855898ac": [
+      "SG-451 Cookout"
+    ],
+    "d54b9505c0f72873": [
+      "LAS-98 Laser Cannon"
+    ],
+    "dab81b0d80b511c7": [
+      "G-89 Smokescreen"
+    ],
+    "db922a7afc42894b": [
+      "G-31 Arc"
+    ],
+    "dbb6c961c59fadc1": [
+      "P-69 Veto"
+    ],
+    "dcd1c835407ef7ba": [
+      "SG-97 Sweeper"
+    ],
+    "df51fe8d62f294be": [
+      "combat_walker_flak_cannon"
+    ],
+    "e49a5ae078aad407": [
+      "incendiary_mine"
+    ],
+    "e5796355a8fd67e0": [
+      "R-4 Hyena"
+    ],
+    "e5f64dcc3bfe9dd1": [
+      "combat_walker_autocannon_left"
+    ],
+    "e6d932be83729076": [
+      "R-2 Amendment"
+    ],
+    "e8d5f49ad7780e54": [
+      "PLAS-45 Epoch"
+    ],
+    "e91f569c2ad8af01": [
+      "P-35 Re-educator"
+    ],
+    "eb725c39fc38b87c": [
+      "G-13 Incendiary Impact"
+    ],
+    "ee4c107b941ab7f4": [
+      "mine_shark"
+    ],
+    "ee89cc10d80b6afb": [
+      "contact_mine"
+    ],
+    "eea5e3cef1e12c14": [
+      "PLAS-1 Scorcher"
+    ],
+    "efdcef306cea63fe": [
+      "PLAS-101 Purifier"
+    ],
+    "f0338468dcdb6a6c": [
+      "R-72 Censor"
+    ],
+    "f49227a0630a3f7f": [
+      "CB-9 Exploding Crossbow"
+    ],
+    "f7b35a9c5ae340b6": [
+      "K-2 Throwing Knife"
+    ],
+    "f992ce97577c8a7f": [
+      "SG-22 Bushwhacker"
+    ],
+    "fe3b29b2cfa63f9b": [
+      "GL-52 De-Escalator"
+    ],
+    "ff9878576a4c543b": [
+      "combat_walker_autocannon_right"
+    ]
+  }
+}

@@ -12,3 +12,9 @@ copied byte-for-byte from dist/empire-voices-2026-11-01/library/previews in the 
 SHA-256: f5f49f73e435113295fef77add8c4941b2b6fd7f0c1958ba1a8b3a9d038f4cef.
 PCM mono, 11025 Hz, 16 bit, 14705 frames (1.334 seconds). The original WAV and authored WEM also exist
 in dist/empire-yoda-death-2026-10-08/source-v1 and audio/candidate-v1 there; they are not needed at runtime.
+
+Greeting: short excerpt (40.64–41.84 seconds) from Robot Chicken, “Emperor Escalator,”
+official Adult Swim UK upload: https://www.youtube.com/watch?v=rxzXL3hwUp8.
+Source/output pins and trim are in audio/stormtrooper-salute.source.json.
+The prior synthesized substitute is removed. Greeting playback remains disabled
+until a reciprocal, two-Stormtrooper emote interaction is qualified.
