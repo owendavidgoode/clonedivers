@@ -49,13 +49,14 @@
 #define UK_EM_DESCRIPTOR_CAP        2048u
 #define UK_EM_MAX_DESCRIPTOR_CAP    4096u
 #define UK_EM_DESCRIPTOR_STRIDE     24u
-/* Keeps live EntityManager slots <= 700 and walking AI <= 620, staying > 280 slots below the 1,024 GwNav::Bot
- * hard allocator crash at helldivers2.exe+0x801b03 (1,348 free on 2,048 table; 3,396 free on 4,096 table). */
-#define UK_EM_RESERVE_SLOTS              1348u
+/* EntityManager free-slot floor (256 free slots on both 2,048 and 4,096 EM tables) is kept strictly
+ * separate from true walking-AI counting (<= 560 walking AI, Director valve 480/430, emergency shed >= 660)
+ * so 700-850 static map entities in EntityManager never starve spawns while GwNav::Bot stays well below 1,024. */
+#define UK_EM_RESERVE_SLOTS              256u
 #define UK_MAX_WALKING_AI_CAP            560u
 #define UK_DIRECTOR_VALVE_STOP_WALKING   480u
 #define UK_DIRECTOR_VALVE_RESUME_WALKING 430u
-#define UK_EMERGENCY_SHED_WALKING_AI     740u
+#define UK_EMERGENCY_SHED_WALKING_AI     660u
 #define UK_EMERGENCY_SHED_MIN_DIST_M     95.0f
 #define UK_EMERGENCY_SHED_MAX_PER_TICK   32
 #define UK_FOREIGN_HEADROOM_SLOTS        72
@@ -141,6 +142,8 @@ typedef struct ChaosEmSnapshot {
     uint32_t gwnav_reserve;
     uint32_t invalid_entity;
     uint32_t live_slots;
+    uint32_t em_walking_ai_slots;
+    uint32_t perc_ai_slots;
     uint32_t walking_ai_slots;
     uint32_t free_slots;
     int valid;

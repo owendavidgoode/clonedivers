@@ -13,7 +13,12 @@ $compiler=Join-Path $workspace 'tools\zig'
 $out=Join-Path $mod 'dist'
 $fixture=Join-Path $mod ('build\fixture-'+[guid]::NewGuid().ToString('N'))
 
-if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+if (Test-Path -LiteralPath $stage) {
+    $stageItem = Get-Item -LiteralPath $stage -Force
+    if ($stageItem.FullName -ne [IO.Path]::GetFullPath($stage) -or
+        ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe build staging directory' }
+    Remove-Item -LiteralPath $stageItem.FullName -Recurse -Force
+}
 New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$out,$globalZigCache | Out-Null
 $cliSdk = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'
 $sdkSource = if (Test-Path -LiteralPath (Join-Path $cliSdk 'hellforge_mod.h')) { $cliSdk } else { 'D:\ClaudeWork\hellforge-src\native\mod-sdk' }
@@ -85,6 +90,10 @@ try {
     Write-Host "ContentHash=$folderHash"
 } finally {
     $env:TEMP=$oldTemp; $env:TMP=$oldTmp; $env:ZIG_GLOBAL_CACHE_DIR=$oldGlobal; $env:ZIG_LOCAL_CACHE_DIR=$oldLocal
-    if (Test-Path -LiteralPath $gameLink) { cmd /c rmdir "$gameLink" 2>$null | Out-Null }
+    if (Test-Path -LiteralPath $gameLink) {
+        $gameJunction = Get-Item -LiteralPath $gameLink -Force
+        if (!($gameJunction.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Expected game junction' }
+        $gameJunction.Delete() # Remove only the junction, never its game files.
+    }
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue }
 }

@@ -12,7 +12,7 @@ internal static class GameplayInstallTests
     {
         var catalog = HellForgeGameplayCatalog.Pinned;
         catalog.Validate();
-        check(catalog.Id == "build25480438-r17" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8720484 &&
+        check(catalog.Id == "build25480438-r17" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8724280 &&
             SquadFingerprint.Compute(catalog) == "r17-a26f",
             "the r17 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r17-a26f");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
@@ -82,17 +82,17 @@ internal static class GameplayInstallTests
             swLoc.ContentHash == "cae727ce6ecadf901fbbb4f09ac1c74028dd6c1f5851ee4e8697b1b5acd8f198" &&
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/starwars-localization-0.2.0.zip",
             "Star Wars Localization Bridge is optional with the exact 0.2.0 Death Star & Gonk Droid release pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.2" && chaos.Bytes == 98630 &&
-            chaos.Sha256 == "fe08feed63bb2b970030710620f6eca97e7e53b98bca205739e34b09253d9226" &&
-            chaos.ContentHash == "5d75af3b4290448bd6e125ef504914aa39e2e3c04a13186ebe903fce47e3b9d7" &&
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.2" && chaos.Bytes == 99934 &&
+            chaos.Sha256 == "da2e2d7a11fff10c49d51290a0095ca9b8f4188889a5656e633ad6272fc1c861" &&
+            chaos.ContentHash == "bba15ec27467acd41f7646d40a9ccb8a837525de955f84ff855c44215dbe99e0" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/chaos-invasions-0.5.2.zip",
             "Chaos Invasions is optional with the exact 0.5.2 SDK-20 air-run & AT-TE support release pins");
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.4" && corpseCleanup.Bytes == 81710 &&
             corpseCleanup.Sha256 == "8255f2ad5d25fce4a41db6da938336f5422e0b3d0f5a87b1ee7ced321128c144" &&
             corpseCleanup.ContentHash == "33383f70cc39aa524fd0e34ccf23f481e2107f38924c53256646b79b92f1ea2b" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.8" && heavySeaf.Bytes == 120663 &&
-            heavySeaf.Sha256 == "d67e32d0a3ada4a36285dcf70d6929b76ccc2c4beb5851c09ee6ae74dd102926" &&
-            heavySeaf.ContentHash == "f7371e0ac4a57111f9dee496159f037dff0a78401413310d8178a0a4df0675df",
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.8" && heavySeaf.Bytes == 123155 &&
+            heavySeaf.Sha256 == "d982403ceb86156d0827143e5ec0f8e7007abab7a24f9a1bc6a3e70a23912489" &&
+            heavySeaf.ContentHash == "94e065670649546e79f7ae136a5a1b6f28688a6ed11ca092f569d75f5fda539d",
             "Faster Corpse Cleanup (1.0.6-clonedivers.4) and Heavy SEAF Presence (1.2.0-clonedivers.8) are required in r17");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))

@@ -1159,8 +1159,64 @@ static int HeavyIsSeafSoldierResource(uint64_t res)
     return 0;
 }
 
-/* Proven non-GwNav::Bot resources (corpse wrappers, dismembered limbs, dropships/shuttles/cargo, unpiloted Exosuits).
- * Every other occupied EntityManager slot is counted conservatively toward walking_ai so we NEVER under-count GwNav::Bot! */
+/* Sorted known enemy unit resource hashes (matches chaos-invasions policy.h kChaosEnemies[157])
+ * so Heavy SEAF counts TRUE walking AI (enemies + SEAF troopers) and never miscounts 700-850 static
+ * map props/fabricators/terminals/pickups in EntityManager as GwNav::Bot walking AI. */
+static const uint64_t kHeavyEnemyHashes[] = {
+    0x0002ba767df856f3ULL, 0x089833d2880d9e06ULL, 0x08e6ffc2474287bdULL, 0x09dfb04b2e578bc3ULL,
+    0x09fe0be51a23396cULL, 0x0ab7b92b131c228cULL, 0x0adc9f9173ad8e1dULL, 0x10081acef6163ef6ULL,
+    0x137988cea16458f7ULL, 0x16023e554fee830eULL, 0x1897bdd32105d2dcULL, 0x19e18b46ec55d94aULL,
+    0x1a7fcdff98c664b0ULL, 0x1b5b9ac4f96b36e5ULL, 0x1e66ee1f6f7fd00eULL, 0x1f0a91729c0004e0ULL,
+    0x20b9c7734daead65ULL, 0x215ce160a17be4cdULL, 0x257d805caa7e10c0ULL, 0x262351741c53ff0cULL,
+    0x282eb766c1ffa6a1ULL, 0x2a12104f2853ae16ULL, 0x2cf3488c4845f8bdULL, 0x30cf04b2ec8c9bd4ULL,
+    0x30f2dee2333f227aULL, 0x31bae74d2f064d8dULL, 0x32541fc4ec7c9cdcULL, 0x32cdeada234fb8dfULL,
+    0x33b3e0ce8d179eecULL, 0x36aa99cce5e60146ULL, 0x3aff5fd7d5450b99ULL, 0x3d0e03e2d574e1caULL,
+    0x3e0537d606438feaULL, 0x4019623142351cb6ULL, 0x44458a2c52b002fbULL, 0x453fe22c634eb30fULL,
+    0x49674794a165eda8ULL, 0x4e342031a9d5c4f9ULL, 0x4e97fb073bdc7a4bULL, 0x51eea86bf6997e4eULL,
+    0x52018deb9ab6827eULL, 0x53d8919d7b8abd67ULL, 0x54e107dacf6929cbULL, 0x57eed0eac346cd9dULL,
+    0x58b2b86c11369241ULL, 0x5ca832447445c0baULL, 0x5d142c3a73ebc634ULL, 0x6021e22338333d88ULL,
+    0x604a794ec45bb820ULL, 0x611ba777783b08a2ULL, 0x63df3d07b7424588ULL, 0x64090088502435ddULL,
+    0x64ba5f030b114ec1ULL, 0x672f7da17f3ba34aULL, 0x67dc32dca4f02d33ULL, 0x6b202392f4ab605eULL,
+    0x6dab2eadf5d8b692ULL, 0x728421351d440ebcULL, 0x72a83e49ced6db3dULL, 0x746a7f3beda32699ULL,
+    0x74e2285c01da4f71ULL, 0x78e1497571012c47ULL, 0x7acb4bd753b71de0ULL, 0x7b48cacdbacb3881ULL,
+    0x7ece5304f868f6b3ULL, 0x82a87ad8d595b2baULL, 0x843d18d4b5512b63ULL, 0x856e9710e45e760fULL,
+    0x883401af2a98a5f6ULL, 0x8fb47dd28b398cf7ULL, 0x8fc2784308e9ba99ULL, 0x8ff0a839830a7692ULL,
+    0x905809a4c28d8a45ULL, 0x9076eeed17fcee35ULL, 0x91ebd77931110afcULL, 0x960b48a421a3faaaULL,
+    0x96110f9d6b010e02ULL, 0x9647b00cc3a9d36fULL, 0x965eae5a51acdd4aULL, 0x96ba14c9ebb49ce1ULL,
+    0x9926876b2375a1bbULL, 0x9a8a3aae287b230cULL, 0x9d8827fed763650eULL, 0x9e2e17f2ccccafddULL,
+    0x9f57782f00e6ed20ULL, 0xa05bd1ec67b3ac4cULL, 0xa1f37bf2a40fbde4ULL, 0xa35207c6f2150806ULL,
+    0xa381a11c07d3eb94ULL, 0xa4552f97033392f4ULL, 0xa6a68d8af177f3a1ULL, 0xa71aafd82c6ebc92ULL,
+    0xaab438596f5e8fd9ULL, 0xabdb2e2a0479d8caULL, 0xac60e78435098c9dULL, 0xae57fcdb49f74e98ULL,
+    0xae63e525853d7044ULL, 0xaeaef7a1851e6c9dULL, 0xaf0f9b3a163787a5ULL, 0xaf8529d541954e88ULL,
+    0xb056f8fc74aba02dULL, 0xb2a6fa1e4284c7e6ULL, 0xb4ed319b39f5457bULL, 0xb5dbc0c240c921adULL,
+    0xb8580cac32214fc0ULL, 0xb92435fbf60f0748ULL, 0xb940c889d77f8219ULL, 0xbc242702fb46b7e7ULL,
+    0xbe39e313a1e46bb9ULL, 0xbe743b2faa3a6e26ULL, 0xc0df2a134bd15ad5ULL, 0xc2b9eb21b06f8378ULL,
+    0xc626d2bb495a202dULL, 0xc6449ffd9ea3779cULL, 0xc9bcccb0a54a82a4ULL, 0xcbb1ba3366009c3aULL,
+    0xcc188f0c80505c6cULL, 0xcc7022fdd172089bULL, 0xccae5264acd591b7ULL, 0xcd28a27a79be53d5ULL,
+    0xd1e990baf22d5a52ULL, 0xd37e8d120d2836e3ULL, 0xd465d9c7f77a07cbULL, 0xd522fd4748d443a5ULL,
+    0xd5792f6856b06ba4ULL, 0xd63fcbff0851b7afULL, 0xd8cbc4a807a6d035ULL, 0xd9511e9f6bd62e3fULL,
+    0xda40bb347c7447f2ULL, 0xdac7d53fe0749f5fULL, 0xdb90077e76faa025ULL, 0xdb964631be1cf501ULL,
+    0xdcf8e74212fbee3bULL, 0xdfbacbd977a948dcULL, 0xe0353177f1329573ULL, 0xe2e62fdd39407fe3ULL,
+    0xe44ec9f9b3fe1d2aULL, 0xe683d2ca5618d74aULL, 0xe8f19a0aa958e46dULL, 0xeacee39fa017b495ULL,
+    0xef04cb84d097a497ULL, 0xef570293245a17c2ULL, 0xf0b26fa9258128d3ULL, 0xf1610ac48cdc5240ULL,
+    0xf196069e7e14c497ULL, 0xf22d027b37bef107ULL, 0xf540ca9d9d4a422eULL, 0xf66d0bad8693779aULL,
+    0xf79cd8bb654397dfULL, 0xf8131632aa867107ULL, 0xf8b5a81a86d5d4ebULL, 0xf96257fcae258caaULL,
+    0xfb9937035d652c43ULL, 0xfc8dec78be8ab47dULL, 0xfd5247653c897803ULL, 0xfeb484ee972469f7ULL,
+    0xff5cc825b9571052ULL
+};
+
+static int HeavyIsKnownEnemyResource(uint64_t res)
+{
+    size_t lo = 0u, hi = sizeof kHeavyEnemyHashes / sizeof kHeavyEnemyHashes[0];
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if (kHeavyEnemyHashes[mid] < res) lo = mid + 1u;
+        else hi = mid;
+    }
+    return (lo < sizeof kHeavyEnemyHashes / sizeof kHeavyEnemyHashes[0] && kHeavyEnemyHashes[lo] == res) ? 1 : 0;
+}
+
+/* Proven non-GwNav::Bot resources (corpse wrappers, dismembered limbs, dropships/shuttles, Exosuits, player avatar). */
 static int HeavyIsProvenNonWalkingResource(uint64_t res)
 {
     switch (res) {
@@ -1173,17 +1229,24 @@ static int HeavyIsProvenNonWalkingResource(uint64_t res)
         case 0xB8580CAC32214FC0ULL: /* dismembered part */
         case 0x3EC790806D0B0540ULL: /* SEAF Pelican shuttle */
         case 0xA56F9F7E8CD25D04ULL: /* Native modifier-1401 shuttle_dropship_seaf */
-        case 0x75F7E96AF7DCD303ULL: /* SEAF Pelican cargo */
         case 0xDB90077E76FAA025ULL: /* Automaton dropship */
         case 0xD84FFC32A6E640A8ULL: /* Automaton dropship alt */
         case 0x74E2285C01DA4F71ULL: /* Illuminate dropship */
         case 0x2AD2E055DAD21F6EULL: /* Illuminate invasion ship */
         case 0xC2D449ECF7FACAB1ULL: /* EXO-49 Emancipator Exosuit (AT-TE vehicle) */
-        case 0x058E6DC1D55C0720ULL: /* EXO-45 Patriot Exosuit */
+        case 0x79E4B3D2DA5E45E3ULL: /* EXO-45 Patriot Exosuit */
+        case 0x058E6DC1D55C0720ULL: /* EXO-45 Patriot Exosuit alt */
+        case 0x4D1C334D294DFA97ULL: /* Player avatar */
             return 1;
         default:
             return 0;
     }
+}
+
+static int HeavyIsWalkingAiResource(uint64_t res)
+{
+    if (!res || HeavyIsProvenNonWalkingResource(res)) return 0;
+    return HeavyIsSeafSoldierResource(res) || HeavyIsKnownEnemyResource(res);
 }
 
 static int HeavyInspectEmAndWalkingAi(uintptr_t game, CdEmLayout* out_layout, uint32_t* out_free_slots,
@@ -1218,7 +1281,7 @@ static int HeavyInspectEmAndWalkingAi(uintptr_t game, CdEmLayout* out_layout, ui
             continue;
         }
         ++live_em;
-        if (!HeavyIsProvenNonWalkingResource(res)) {
+        if (HeavyIsWalkingAiResource(res)) {
             ++walking_ai;
         }
         if (HeavyIsSeafSoldierResource(res)) {
@@ -1240,7 +1303,7 @@ static int HeavyHasEntityHeadroom(uintptr_t game, uint32_t min_free)
     uint32_t free_slots = 0u, walking_ai = 0u;
     if (!HeavyInspectEmAndWalkingAi(game, &layout, &free_slots, NULL, &walking_ai, NULL)) return 0;
     if (walking_ai >= HEAVY_MAX_WALKING_AI_GATE) return 0;
-    return free_slots >= cd_em_scale_reserve(layout.bounded_capacity, min_free);
+    return free_slots >= min_free;
 }
 #endif
 
@@ -1336,8 +1399,7 @@ static int HeavyCanAdmitSeafSpawn(uintptr_t game, int eff_ceiling, int* out_livi
 
     if (committed + shuttle_cost > cap) return 0;
     if (walking_ai + (uint32_t)inflight >= HEAVY_MAX_WALKING_AI_GATE) return 0;
-    if (live_em + (uint32_t)inflight >= HEAVY_MAX_LIVE_EM_GATE) return 0;
-    if (free_slots < cd_em_scale_reserve(layout.bounded_capacity, HEAVY_GWNAV_RESERVE_2048)) return 0;
+    if (free_slots < HEAVY_EM_FREE_RESERVE_SLOTS + (uint32_t)inflight) return 0;
     return 1;
 }
 
@@ -1439,7 +1501,7 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
         memcpy(&res, slot + 0u, 8);
         memcpy(&eid, slot + 8u, 4);
         if (res == 0ULL || eid == 0u || eid == 0xffffffffu || eid == invalid) continue;
-        if (!HeavyIsProvenNonWalkingResource(res)) ++walking_ai;
+        if (HeavyIsWalkingAiResource(res)) ++walking_ai;
         if ((flags & 2u) == 0u && HeavyIsSeafSoldierResource(res)) {
             if (seaf_count < 512) s_seaf_eids[seaf_count] = eid;
             ++seaf_count;

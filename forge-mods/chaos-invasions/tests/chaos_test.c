@@ -577,6 +577,30 @@ static void* MockSpawnRosterRow(void* dir, const void* row, const float pos[3], 
     return NULL;
 }
 
+static void TestDirectorRosterExhaustion(void)
+{
+    uint8_t director[0x36c0] = {0};
+    const float pos[3] = {1.0f, 2.0f, 3.0f};
+    unsigned calls = g_roster_calls;
+    CHECK(ChaosDirectorRosterFreeSlots((uintptr_t)director) == 512);
+    for (unsigned i = 0; i < 512; ++i) director[0x6c0 + i * 24 + 0x12] = 1;
+    CHECK(ChaosDirectorRosterFreeSlots((uintptr_t)director) == 0);
+    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CHECK(g_roster_calls == calls); /* Native would dereference NULL at game+0x953e44. */
+    for (unsigned i = 0; i < 32; ++i) director[0x6c0 + i * 24 + 0x12] = 0;
+    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CHECK(g_roster_calls == calls); /* Reserved native capacity is never consumed. */
+    director[0x6c0 + 32 * 24 + 0x12] = 0;
+    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CHECK(g_roster_calls == calls + 1);
+    g_mock_fail_read_addr = (uintptr_t)director + 0x6c0;
+    g_mock_fail_read_countdown = 0;
+    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CHECK(g_roster_calls == calls + 1); /* Unreadable admission state fails closed. */
+    g_mock_fail_read_addr = 0;
+    g_mock_fail_read_countdown = -1;
+}
+
 static void MockParticleFx(void* q, uint64_t res, const float pos[3], uint32_t fx, uint32_t se, uint32_t oe, uint64_t cr, uint32_t te)
 {
     (void)q; (void)res; (void)pos; (void)fx; (void)se; (void)oe; (void)cr; (void)te;
@@ -1259,6 +1283,30 @@ static void TestPerceptionMultiWay(void)
     CHECK(*(uint32_t*)(g_perc_records_mem + 2u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x12u);
     CHECK(*(uint32_t*)(g_perc_records_mem + 3u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x14u);
     CHECK(*(uint32_t*)(g_perc_records_mem + 4u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x18u);
+
+    /* Perception supplements the known-resource census, including unknown AI,
+     * and must clear when enemies disappear instead of starving later waves. */
+    CHECK(g_last_active_perceivers == 4u);
+    g_em_snap.valid = 1;
+    g_em_snap.em_walking_ai_slots = 2u;
+    UpdatePerceptionHostility((uintptr_t)g_arena_game);
+    CHECK(g_em_snap.walking_ai_slots == 4u && g_em_snap.perc_ai_slots == 4u);
+    for (int i = 2; i < 5; ++i) {
+        g_fac_descs_storage[i].resource = 0x1111222233334444ull;
+        g_perc_descs_storage[i].resource = 0x1111222233334444ull;
+    }
+    UpdatePerceptionHostility((uintptr_t)g_arena_game);
+    CHECK(g_last_active_perceivers == 4u); /* Census does not depend on recognized enemy factions. */
+    g_perc_descs_storage[2].entity = 0u;
+    g_perc_descs_storage[3].entity = 0xFFFFFFFFu;
+    UpdatePerceptionHostility((uintptr_t)g_arena_game);
+    CHECK(g_last_active_perceivers == 2u);
+    uint32_t zero_perceivers = 0u;
+    memcpy(g_perc_mgr_mem + 0x20u, &zero_perceivers, 4u);
+    UpdatePerceptionHostility((uintptr_t)g_arena_game);
+    CHECK(g_last_active_perceivers == 0u && g_em_snap.perc_ai_slots == 0u);
+    CHECK(g_em_snap.walking_ai_slots == 2u); /* Still retain the EM AI census. */
+    g_em_snap.valid = 0;
 }
 
 static void SetMockLobbyPeers(uint32_t count, const uint64_t peers[4])
@@ -3510,6 +3558,31 @@ static void TestV230OvernightDeliverables(HfApi* api)
     UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
     CHECK(g_d12_slot.row12->patrol_cap[0] == 24u);
 
+    /* Regression: a D12 map with 800 static props must not shut its patrols,
+     * foreign waves, or emergency shedder down as if those props were bots. */
+    for (uint32_t i = 431u; i <= 1230u; ++i) {
+        uint64_t prop = 0x1111222233334444ull;
+        uint32_t eid = 70000u + i;
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u, &prop, 8u);
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 8u, &eid, 4u);
+    }
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 13.0);
+    CHECK(g_em_snap.live_slots == 1231u && g_em_snap.walking_ai_slots == 430u);
+    CHECK(g_em_snap.free_slots == 817u && g_em_snap.gwnav_reserve == 256u);
+    UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == 24u);
+    uint64_t seaf = 0x75F7E96AF7DCD303ull; /* Trooper, NOT Pelican cargo. */
+    memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 431u * 24u, &seaf, 8u);
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 14.0);
+    CHECK(g_em_snap.walking_ai_slots == 431u);
+    /* Actual descriptor exhaustion still closes the director independently. */
+    g_em_snap.free_slots = 255u;
+    UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == 0u);
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 431u * 24u, 0, 800u * 24u);
+
     /* #82 Emergency pressure shedder: populate 745 walking enemies with 20 beyond > 95 m (at 130 m) ->
      * single 16 ms tick (< 1.0s!) recycles those > 95 m enemies via CallRemoveEntity and invalidates g_em_snap! */
     for (uint32_t i = 1u; i <= 745u; ++i) {
@@ -3738,8 +3811,11 @@ static void TestV230OvernightDeliverables(HfApi* api)
         ChaosSpawnJob bot_job = bug_job;
         bot_job.faction = CHAOS_BOTS;
         ChaosSpawnQueuePush(&g_spawn_queue, &bot_job);
+        ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age);
+        uint32_t em_ai_before_spawn = g_em_snap.em_walking_ai_slots;
         DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
         CHECK(g_roster_calls == r_before_peer + 1u);
+        CHECK(g_em_snap.em_walking_ai_slots == em_ai_before_spawn + 1u);
 
         /* Disabling Chaos (CD_CHAOS_OFF) clears g_spawn_queue immediately and prevents draining! */
         uint32_t pcount1 = 1u;
@@ -3925,9 +4001,9 @@ static void TestV052HellForge05RelocatedEmAndPools(HfApi* api)
     ChaosRefreshEmSnapshot(gbase, 10.0);
     CHECK(g_em_snap.valid == 1);
     CHECK(g_em_snap.em_cap == 4096u);
-    CHECK(g_em_snap.gwnav_reserve == 3396u);
+    CHECK(g_em_snap.gwnav_reserve == 256u);
     CHECK(g_em_snap.live_slots == 501u);
-    CHECK(g_em_snap.walking_ai_slots == 500u); /* avatar_eid excluded from walking_ai_slots */
+    CHECK(g_em_snap.walking_ai_slots == 0u); /* Static props and avatar are not walking AI. */
     CHECK(g_em_snap.free_slots == 4096u - 501u);
 
     float out_pos[4][3] = {{0}};
@@ -4009,6 +4085,7 @@ int main(int argc, char** argv)
     TestV050GenuineDifficulty12SlotAndGating(&api);
     TestV052HellForge05RelocatedEmAndPools(&api);
     TestV230OvernightDeliverables(&api);
+    TestDirectorRosterExhaustion();
 
     /* Kill switch latch & token mismatch tests */
     FILE* f = fopen(bridge, "wb"); CHECK(f != NULL);

@@ -508,8 +508,26 @@ static int ChaosIsTransportResource(uint64_t resource)
            resource == 0x2AD2E055DAD21F6Eull;   /* illuminate_invasionship */
 }
 
-/* Proven non-GwNav::Bot EntityManager resources (corpse wrappers, dismembered limbs, dropships/shuttles/cargo,
- * unpiloted Exosuits, and player avatars). Every other live EM slot is conservatively counted as walking_ai. */
+/* Known SEAF trooper unit resource hashes (MurmurHash64A seed 0 of content/fac_super_earth/cha_seaf/cha_battlefront_seaf*).
+ * All 11 variants allocate a GwNav::Bot walking-AI navigation agent and must be counted in walking_ai_slots. */
+static inline int ChaosIsSeafSoldierResource(uint64_t resource)
+{
+    return resource == 0x75F7E96AF7DCD303ull || /* cha_battlefront_seaf */
+           resource == 0x6B22AE8E5F669D4Full || /* cha_battlefront_seaf_2 */
+           resource == 0xA00331F24DEEF2EEull || /* cha_battlefront_seaf_3 */
+           resource == 0x548136F66F5C9B5Cull || /* cha_battlefront_seaf_4 */
+           resource == 0xBCFC57848F206106ull || /* cha_battlefront_seaf_leader */
+           resource == 0x78DABC7344E50234ull || /* cha_battlefront_seaf_leader_2 */
+           resource == 0x14453B8FCB040099ull || /* cha_battlefront_seaf_medic */
+           resource == 0x6FB1E73E00A84329ull || /* cha_battlefront_seaf_medic_2 */
+           resource == 0xC47287D738BE91C3ull || /* cha_battlefront_seaf_medic_3 */
+           resource == 0xBFB5C88D557595D8ull || /* cha_battlefront_seaf_specialist */
+           resource == 0xA6DCC225E1263606ull;   /* cha_battlefront_seaf_specialist_2 */
+}
+
+/* Proven non-GwNav::Bot EntityManager resources (corpse wrappers, dismembered limbs, dropships/shuttles,
+ * unpiloted Exosuits, and player avatars). Static map entities (fabricators, terminals, barrels, pickups,
+ * crates, mines, props) are also excluded because walking_ai uses a positive AI allowlist, not a denylist. */
 static inline int ChaosIsProvenNonWalkingResource(uint64_t resource)
 {
     return ChaosIsKnownCorpseWrapper(resource) ||
@@ -520,7 +538,6 @@ static inline int ChaosIsProvenNonWalkingResource(uint64_t resource)
            resource == 0xB8580CAC32214FC0ull ||
            resource == 0x3EC790806D0B0540ull || /* SEAF Pelican shuttle */
            resource == 0xA56F9F7E8CD25D04ull || /* Native 1401 SEAF Pelican */
-           resource == 0x75F7E96AF7DCD303ull || /* SEAF Pelican cargo */
            resource == 0xC2D449ECF7FACAB1ull || /* EXO-49 Emancipator (AT-TE) */
            resource == 0x79E4B3D2DA5E45E3ull || /* EXO-45 Patriot */
            resource == 0x058E6DC1D55C0720ull || /* EXO-45 alt */

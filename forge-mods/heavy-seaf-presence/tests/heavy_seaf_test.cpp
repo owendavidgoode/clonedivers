@@ -791,7 +791,7 @@ int main(int argc, char** argv)
               "Difficulty 12 activates Clone Wars (ceiling=48, SquadStep=0) while preserving explicit 75s session interval edit");
     }
 
-    /* 4e. HellForge 0.5.0-beta relocated 4,096-record EntityManager: GwNav reserve scaling (1458 -> 3506)
+    /* 4e. HellForge 0.5.0-beta relocated 4,096-record EntityManager: independent AI and descriptor reserves
      *     and ResolveLivingHostMissionGround at descriptor slot 2,800 (> 2,048). */
     {
         init_mock_world();
@@ -813,18 +813,28 @@ int main(int argc, char** argv)
             for (uint32_t i = 0; i < 4096u; ++i) {
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 8u, &inv, 4u);
             }
-            /* Populate 480 walking AI entities (< 510 walking AI & < 590 live EM -> 3,616 free >= 3,506 scaled reserve -> PASS) */
+            /* 480 known walking enemies plus 800 static map objects must allow reinforcements. */
             for (uint32_t i = 0; i < 480u; ++i) {
-                uint64_t res = 0x123456789ABCDEF0ULL;
+                uint64_t res = 0x0002BA767DF856F3ULL;
                 uint32_t eid = 0x5000u + i;
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 0u, &res, 8u);
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 8u, &eid, 4u);
             }
+            for (uint32_t i = 1000u; i < 1800u; ++i) {
+                uint64_t res = 0x123456789ABCDEF0ULL;
+                uint32_t eid = 0x6000u + i;
+                memcpy(g_mock_reloc_em_base + (size_t)i * 24u, &res, 8u);
+                memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 8u, &eid, 4u);
+            }
+            uint32_t walk = 0u, live = 0u, free_slots = 0u;
+            CHECK(HeavyInspectEmAndWalkingAi(g_fake_game, NULL, &free_slots, &live, &walk, NULL) &&
+                  walk == 480u && live == 1280u && free_slots == 2816u,
+                  "800 map props occupy descriptors but do not consume walking AI headroom");
             CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 1,
-                  "4,096-slot relocated EM allows wave with 480 walking AI (3,616 free >= 3,506 scaled reserve)");
+                  "4,096-slot relocated EM allows wave with 480 walking AI plus 800 props");
             /* Add 30 more walking AI (510 walking AI == HEAVY_MAX_WALKING_AI_GATE -> BLOCK!) */
             for (uint32_t i = 480u; i < 510u; ++i) {
-                uint64_t res = 0x123456789ABCDEF0ULL;
+                uint64_t res = 0x0002BA767DF856F3ULL;
                 uint32_t eid = 0x5000u + i;
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 0u, &res, 8u);
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 8u, &eid, 4u);

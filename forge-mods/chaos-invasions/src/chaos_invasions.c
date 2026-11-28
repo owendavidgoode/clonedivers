@@ -168,6 +168,8 @@ static int g_preload_deferred_logged = 0;
 static uint32_t g_last_faction_masks[CHAOS_FACTIONS];
 static uint32_t g_last_player_mask = 0;
 static unsigned g_perception_narrowed_total = 0;
+static uint32_t g_last_active_perceivers = 0u;
+static int ChaosEnemyFamilyEx(uint64_t resource);
 
 typedef struct ChaosPeerSync {
     uint64_t peer;
@@ -559,9 +561,29 @@ static void CallSpawnTransport(uintptr_t gbase, void* em, uint32_t eid, const ui
                                                               drop_pos, target_pos, ship);
 }
 
+/* Build 25480438 SpawnRosterRow searches 512 records at director+0x6c0,
+ * stride 24, occupied byte +0x12. If all are occupied it leaves r13=NULL,
+ * then writes through it at +0x953e44. HasHeadroom checks a DIFFERENT pool;
+ * live EM/perception counts also exclude delayed or retiring roster records.
+ * Keep 32 records for native bursts and recheck before every native call. */
+#define CHAOS_DIRECTOR_ROSTER_OFFSET 0x6c0u
+#define CHAOS_DIRECTOR_ROSTER_CAP 512u
+#define CHAOS_DIRECTOR_ROSTER_STRIDE 24u
+#define CHAOS_DIRECTOR_ROSTER_RESERVE 32u
+static int ChaosDirectorRosterFreeSlots(uintptr_t director)
+{
+    uint8_t rows[CHAOS_DIRECTOR_ROSTER_CAP * CHAOS_DIRECTOR_ROSTER_STRIDE];
+    if (!director || !ReadMem(director + CHAOS_DIRECTOR_ROSTER_OFFSET, rows, sizeof rows)) return -1;
+    int free_slots = 0;
+    for (unsigned i = 0; i < CHAOS_DIRECTOR_ROSTER_CAP; ++i)
+        if (!rows[i * CHAOS_DIRECTOR_ROSTER_STRIDE + 0x12u]) ++free_slots;
+    return free_slots;
+}
+
 static void* CallSpawnRosterRow(uintptr_t gbase, void* director, const void* row, const float pos[3],
                                 uint32_t kind, uint32_t flags, const float target_pos[3], float delay_s)
 {
+    if (ChaosDirectorRosterFreeSlots((uintptr_t)director) <= (int)CHAOS_DIRECTOR_ROSTER_RESERVE) return NULL;
 #ifdef CHAOS_UNIT_TEST
     if (g_mock.spawn_roster_row)
         return g_mock.spawn_roster_row(director, row, pos, kind, flags, target_pos, NULL, NULL, delay_s, 0u);
@@ -732,7 +754,7 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
         g_em_snap.valid = 0;
         return;
     }
-    uint32_t live = 0u, walking_ai = 0u;
+    uint32_t live = 0u, em_walking_ai = 0u;
     for (uint32_t i = 0; i < layout.bounded_capacity; i++) {
         uint32_t eid = 0;
         uint64_t res = 0;
@@ -741,8 +763,9 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
         memcpy(&eid, slot + 8u, 4);
         if (res != 0ULL && eid != 0u && eid != 0xFFFFFFFFu && eid != inv) {
             ++live;
-            if (!ChaosIsProvenNonWalkingResource(res)) {
-                ++walking_ai;
+            if (!ChaosIsProvenNonWalkingResource(res) &&
+                (ChaosEnemyFamilyEx(res) >= 0 || ChaosIsSeafSoldierResource(res))) {
+                ++em_walking_ai;
             }
         }
     }
@@ -751,17 +774,20 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
     if ((uint32_t)g_tracker.total_live > live && (uint32_t)g_tracker.total_live <= layout.bounded_capacity) {
         live = (uint32_t)g_tracker.total_live;
     }
-    if ((uint32_t)g_tracker.total_live > walking_ai && (uint32_t)g_tracker.total_live <= layout.bounded_capacity) {
-        walking_ai = (uint32_t)g_tracker.total_live;
+    if ((uint32_t)g_tracker.total_live > em_walking_ai && (uint32_t)g_tracker.total_live <= layout.bounded_capacity) {
+        em_walking_ai = (uint32_t)g_tracker.total_live;
     }
 #endif
+    uint32_t walking_ai = (g_last_active_perceivers > em_walking_ai) ? g_last_active_perceivers : em_walking_ai;
     g_em_snap.em_root = em;
     g_em_snap.desc_base = dbase;
     g_em_snap.desc_end = dbase + snap_bytes;
     g_em_snap.em_cap = layout.bounded_capacity;
-    g_em_snap.gwnav_reserve = cd_em_scale_reserve(layout.bounded_capacity, UK_EM_RESERVE_SLOTS);
+    g_em_snap.gwnav_reserve = UK_EM_RESERVE_SLOTS;
     g_em_snap.invalid_entity = inv;
     g_em_snap.live_slots = live;
+    g_em_snap.em_walking_ai_slots = em_walking_ai;
+    g_em_snap.perc_ai_slots = g_last_active_perceivers;
     g_em_snap.walking_ai_slots = walking_ai;
     g_em_snap.free_slots = (live < layout.bounded_capacity) ? (layout.bounded_capacity - live) : 0u;
     g_em_snap.captured_age = now_age;
@@ -2265,7 +2291,17 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
         !ReadPtr(fac_mgr + 0x12068u, &fac_descs) || !ReadPtr(fac_mgr + 0x12078u, &fac_masks))
         return;
 
-    if (!ReadMem(perc_mgr + 0x20u, &perc_count, 4) || perc_count == 0 || perc_count > 65536u ||
+    if (!ReadMem(perc_mgr + 0x20u, &perc_count, 4) || perc_count > 65536u)
+        return;
+    if (perc_count == 0u) {
+        g_last_active_perceivers = 0u;
+        if (g_em_snap.valid) {
+            g_em_snap.perc_ai_slots = 0u;
+            g_em_snap.walking_ai_slots = g_em_snap.em_walking_ai_slots;
+        }
+        return;
+    }
+    if (
         !ReadPtr(perc_mgr + 0x48u, &perc_descs) || !ReadPtr(perc_mgr + 0x50u, &perc_recs))
         return;
 
@@ -2303,7 +2339,6 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
     }
 
     uint32_t all_enemy_masks = observed_masks[0] | observed_masks[1] | observed_masks[2];
-    if (all_enemy_masks == 0) return;
 
     uint32_t pass_seq = ++s_perc_pass_seq;
     int force_recheck = ((pass_seq & 15u) == 1u);
@@ -2311,11 +2346,11 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
     force_recheck = 1;
 #endif
 
-    unsigned narrowed_now = 0, enemy_perceivers = 0;
+    unsigned narrowed_now = 0, enemy_perceivers = 0, active_ai_perceivers = 0;
     for (uint32_t base = 0; base < perc_count; base += CHAOS_BULK_CHUNK) {
         uint32_t chunk = (perc_count - base < CHAOS_BULK_CHUNK) ? (perc_count - base) : CHAOS_BULK_CHUNK;
         if (!ReadMem(perc_descs + (uintptr_t)base * 8u, s_bulk_desc_ptrs, (size_t)chunk * sizeof(uintptr_t))) {
-            break;
+            return; /* Do not publish a partial census as a drop in AI pressure. */
         }
         for (uint32_t k = 0; k < chunk; k++) {
             uintptr_t desc = s_bulk_desc_ptrs[k];
@@ -2323,8 +2358,12 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
             uint64_t resource = 0;
             uint32_t entity = 0;
             uint8_t desc_flags = 0, active = 0;
-            if (!ChaosReadDescFast(desc, &resource, &entity, &desc_flags) || (desc_flags & 2u))
+            if (!ChaosReadDescFast(desc, &resource, &entity, &desc_flags)) return;
+            if (!resource || !entity || entity == 0xFFFFFFFFu || (desc_flags & 2u))
                 continue;
+            if (!ChaosIsProvenNonWalkingResource(resource)) {
+                ++active_ai_perceivers;
+            }
 
             int fam = ChaosEnemyFamilyEx(resource);
             if (fam < 0 || ChaosIsTransportResource(resource)) continue;
@@ -2373,6 +2412,13 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
             ce->player_mask = player_mask;
             ce->mission_epoch = g_mission_epoch;
         }
+    }
+
+    g_last_active_perceivers = (active_ai_perceivers <= 4096u) ? active_ai_perceivers : 4096u;
+    if (g_em_snap.valid) {
+        g_em_snap.perc_ai_slots = g_last_active_perceivers;
+        g_em_snap.walking_ai_slots = g_last_active_perceivers > g_em_snap.em_walking_ai_slots
+            ? g_last_active_perceivers : g_em_snap.em_walking_ai_slots;
     }
 
     if (memcmp(observed_masks, g_last_faction_masks, sizeof observed_masks) != 0 ||
@@ -2680,6 +2726,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
     if (!CallHasHeadroom(gbase, (void*)director, 3u, 1u)) {
         return;
     }
+    if (ChaosDirectorRosterFreeSlots(director) <= (int)CHAOS_DIRECTOR_ROSTER_RESERVE) return;
 
     uint32_t budget = UK_MAX_SPAWNS_PER_FRAME;
     uint32_t avail_em = g_em_snap.free_slots - reserve_floor;
@@ -2706,6 +2753,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         if (g_em_snap.valid && g_em_snap.free_slots > 0u) {
             --g_em_snap.free_slots;
             ++g_em_snap.live_slots;
+            ++g_em_snap.em_walking_ai_slots;
             ++g_em_snap.walking_ai_slots;
         }
     }
@@ -2780,11 +2828,13 @@ static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, flo
         }
     }
 
-    /* Tight Director patrol & reinforcement valve (<= 620 walking AI):
-     * Close native patrol/traveller/straggler caps and zero reinforce_budget whenever walking AI >= 580
-     * (or live EM >= 680) so D12 3x outposts + Pelicans NEVER approach the 1,024 GwNav::Bot ceiling. */
+    /* Tight Director patrol & reinforcement valve (<= 560 true walking AI):
+     * Close native patrol/traveller/straggler caps and zero reinforce_budget whenever true walking AI >= 480
+     * (or EM free slots < 256) so D12 outposts + Pelicans NEVER approach the 1,024 GwNav::Bot ceiling
+     * while 700-850 static map entities in EntityManager never falsely choke spawns. */
     if (g_em_snap.valid &&
-        (g_em_snap.walking_ai_slots >= UK_DIRECTOR_VALVE_STOP_WALKING || g_em_snap.live_slots >= 680u)) {
+        (g_em_snap.walking_ai_slots >= UK_DIRECTOR_VALVE_STOP_WALKING ||
+         g_em_snap.free_slots < UK_EM_RESERVE_SLOTS)) {
         UltrakillSyncDirectorPatrolValve(1);
         if (director) {
             float cur_budget = 0.0f;
@@ -2796,7 +2846,7 @@ static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, flo
         }
     } else if (g_em_snap.valid &&
                g_em_snap.walking_ai_slots <= UK_DIRECTOR_VALVE_RESUME_WALKING &&
-               g_em_snap.live_slots < 620u) {
+               g_em_snap.free_slots >= UK_EM_RESERVE_SLOTS + 64u) {
         UltrakillSyncDirectorPatrolValve(0);
         g_ultrakill.budget_refresh_s -= dt;
         if (g_ultrakill.budget_refresh_s <= 0.0f) {
@@ -3568,16 +3618,18 @@ static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int nat
         g_ultrakill.telemetry_accum_s = 0.0f;
         uint32_t real_units = g_em_snap.valid ? g_em_snap.live_slots : (uint32_t)g_tracker.total_live;
         uint32_t walk_units = g_em_snap.valid ? g_em_snap.walking_ai_slots : (uint32_t)g_tracker.total_live;
-        uint32_t total_theater = real_units + g_ultrakill.virtual_units_total;
+        uint32_t total_theater = walk_units + g_ultrakill.virtual_units_total;
         float r_m = (g_ultrakill.live_radius_factor > 0.1f
                      ? g_ultrakill.live_radius_factor
                      : UltrakillResolveRadiusFactor(&g_host_opts)) * 1024.0f;
         float area_km2 = 3.14159265f * r_m * r_m * 1e-6f;
         hf->log(self,
-                "CHAOS_THEATER_TELEMETRY: preset=%s real_em_live=%u walking_ai=%u em_free=%u chaos_tracked=%d virtual_regiments=%u virtual_units=%u total_theater_units=%u queued=%u recycled=%u air_f=%u air_e=%u atte_salvos=%u radius_m=%.1f area_km2=%.2f salvos=%u promoted=%u",
+                "CHAOS_THEATER_TELEMETRY: preset=%s real_em_live=%u walking_ai=%u em_walk=%u perc=%u em_free=%u chaos_tracked=%d virtual_regiments=%u virtual_units=%u total_theater_units=%u queued=%u recycled=%u air_f=%u air_e=%u atte_salvos=%u radius_m=%.1f area_km2=%.2f salvos=%u promoted=%u",
                 cd_theater_preset_name(g_host_opts.theater_preset),
                 real_units,
                 walk_units,
+                g_em_snap.valid ? g_em_snap.em_walking_ai_slots : 0u,
+                g_em_snap.valid ? g_em_snap.perc_ai_slots : 0u,
                 g_em_snap.valid ? g_em_snap.free_slots : 0u,
                 g_tracker.total_live,
                 g_ultrakill.virtual_regiments_active,
@@ -3926,6 +3978,7 @@ static void ResetMissionState(void)
     g_preload_tokens = 0.0f;
     g_preload_deferred_logged = 0;
     g_last_player_mask = 0;
+    g_last_active_perceivers = 0u;
     g_last_sent_resident_mask = 0xFFu;
     g_last_sent_in_mission = 0xFFu;
     g_last_client_status_sent = -10.0;
@@ -3975,6 +4028,7 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
     ChaosTrackerPrune(&g_tracker, EntityAlive, NULL);
     memset(g_last_faction_masks, 0, sizeof g_last_faction_masks);
     g_last_player_mask = 0;
+    g_last_active_perceivers = 0u;
     perception_poll = 0.0f;
     g_share_poll = 0.0f;
     ++g_mission_epoch;
@@ -4409,10 +4463,13 @@ static void Tick(HfMod* mod, float dt, void* user)
     }
     if (refuse_why) {
         int fac_live = (chosen >= 0 && chosen < CHAOS_FACTIONS) ? ev.live[chosen] : 0;
-        hf->log(self, "CHAOS_SKIP: attempt=%u event=%s reason=%s faction_live=%d/%d total=%d/%d squad=%d spawned=%d/%d",
+        hf->log(self, "CHAOS_SKIP: attempt=%u event=%s reason=%s faction_live=%d/%d total=%d/%d squad=%d spawned=%d/%d walking_ai=%u em_live=%u em_free=%u",
                 clock_state.attempts, (chosen >= 0 && chosen < 3) ? chaos_names[chosen] : "none",
                 refuse_why, fac_live, config.faction_cap, ev.total_live, config.total_cap,
-                config.squad_size, ev.mission_spawned, config.mission_budget);
+                config.squad_size, ev.mission_spawned, config.mission_budget,
+                g_em_snap.valid ? g_em_snap.walking_ai_slots : 0u,
+                g_em_snap.valid ? g_em_snap.live_slots : 0u,
+                g_em_snap.valid ? g_em_snap.free_slots : 0u);
         return;
     }
 

@@ -1,5 +1,13 @@
 # Clonedivers Release and Project Status
 
+## November 28, 2026: unreleased v2.3 recovery
+
+The HF 0.5 / SDK 20 development candidate now separates walking-AI pressure from
+map props and guards the native 512-slot director roster against exhaustion.
+See the [recovery and live-test record](maintenance/2026-11-28-spawn-pressure.md)
+for package pins, Carbon harness evidence, the owned-Warbond sync requirement,
+and observed startup-intro playback. Public releases below remain unchanged.
+
 ## November 27, 2026 (`v2.2.2` / `linux-v0.11.2` live; `LEVEL 12: STORMTROOPER` on EmpireDivers, all launcher goodies enabled by default, and `build25480438-r15`)
 
 Live public feeds (`manifest.json`, `manifest-v3.json`, `manifest-v3-current.json` `"app"` blocks) and `releases/latest` now serve **Windows `2.2.2`** ([v2.2.2](https://github.com/owendavidgoode/clonedivers/releases/tag/v2.2.2), `Clonedivers.exe` `76,540,398` B, SHA-256 `77f6465438af22ca0d820b7cf132a0056bcb197527aeee23fde178a2ac9420ed`, `Clonedivers-windows-2.2.2.zip` `71,138,640` B, SHA-256 `c5e2a4189019a35b5c8c73192e098b5b77f06c4c8fe7ebac0d1660e77058b46b`) alongside **Linux Forge `0.11.2`** ([linux-v0.11.2](https://github.com/owendavidgoode/clonedivers/releases/tag/linux-v0.11.2), `.deb` `61,221,568` B, SHA-256 `46e9ae48ff71bcd12448cb20509b3db57335ad78f74b1c1538f89a96a6981415`, `.tar.gz` `67,364,946` B, SHA-256 `4d73df153fcc07268cbc533d4a3b850df6a57e32e06c490dee33d31c62d6f1ab`), backed by **EmpireDivers `2026.11.27-r54`**, **Clonedivers `2026.11.27-r25`**, and **`build25480438-r15`** (`18` archives, `8,568,853` B, `0` `hf-mod.com` URLs, Squad Match Code `r15-a05a`, [`forge-mods-2026-11-27`](https://github.com/owendavidgoode/clonedivers/releases/tag/forge-mods-2026-11-27)):
