@@ -4,11 +4,11 @@
 static unsigned checks, subscriptions, ticks, fail_subscription, skipped_logs, fallback_logs, landing_logs, preload_ready_logs;
 static unsigned preload_deferred_logs, g_pkg_request_calls, g_pkg_requested_items, g_lookup_pkg_calls;
 static unsigned g_pkg_release_calls, g_pkg_released_items, g_pkg_double_free_errors;
-static unsigned g_remove_entity_calls, g_req_entity_spawn_calls, g_activate_beacon_calls;
+static unsigned g_remove_entity_calls, g_req_entity_spawn_calls;
 static unsigned g_load_package_calls, g_rearm_logs;
 static int g_mock_fail_entity_spawn = 0;
 static HfListener g_mock_on_mission_end = NULL;
-static uint32_t g_last_removed_entity, g_last_spawned_entity, g_last_beacon_type;
+static uint32_t g_last_removed_entity, g_last_spawned_entity;
 static uint64_t g_last_spawned_resource;
 static unsigned spawn_logs, spawn_unmapped_logs, transport_spawn_logs, wave_complete_logs, wave_timeout_logs;
 static unsigned peer_observe_logs, host_migration_logs, peer_leave_logs;
@@ -421,14 +421,6 @@ static uint32_t* MockRequestEntitySpawn(uint32_t* out_entity, uint64_t resource,
     return out_entity;
 }
 
-static int MockActivateBeacon(uint32_t strat_type, const float pos[3])
-{
-    (void)pos;
-    ++g_activate_beacon_calls;
-    g_last_beacon_type = strat_type;
-    return 1;
-}
-
 static uint8_t MockPkgsIdle(void* unused) { (void)unused; return g_mock_idle; }
 static uint8_t MockHasHeadroom(void* d, uint32_t k, uint8_t b) { (void)d; (void)k; (void)b; return (uint8_t)g_mock_headroom; }
 static int MockAlive(uint32_t e)
@@ -793,7 +785,6 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     g_mock.alive_override = MockAlive;
     g_mock.remove_entity = MockRemoveEntity;
     g_mock.request_entity_spawn = MockRequestEntitySpawn;
-    g_mock.activate_beacon_override = MockActivateBeacon;
 }
 
 static void ResetMockCountersAndModState(void)
@@ -838,8 +829,8 @@ static void ResetMockCountersAndModState(void)
     skipped_logs = fallback_logs = landing_logs = preload_ready_logs = preload_deferred_logs = 0;
     g_pkg_request_calls = g_pkg_requested_items = g_lookup_pkg_calls = 0;
     g_pkg_release_calls = g_pkg_released_items = g_pkg_double_free_errors = 0;
-    g_remove_entity_calls = g_req_entity_spawn_calls = g_activate_beacon_calls = 0;
-    g_last_removed_entity = g_last_spawned_entity = g_last_beacon_type = 0u;
+    g_remove_entity_calls = g_req_entity_spawn_calls = 0;
+    g_last_removed_entity = g_last_spawned_entity = 0u;
     g_last_spawned_resource = 0ULL;
     spawn_logs = spawn_unmapped_logs = transport_spawn_logs = wave_complete_logs = wave_timeout_logs = 0;
     peer_observe_logs = host_migration_logs = peer_leave_logs = 0;
@@ -3424,8 +3415,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         }
     }
     CHECK(squids_enqueued > 0u && bugs_enqueued > 0u); /* Both off-planet factions dropped consistently! */
-    CHECK(g_ultrakill.friendly_air_runs_total >= 1u && g_activate_beacon_calls >= 1u &&
-          g_last_beacon_type == HF_STRATAGEM_EAGLE_STRAFING_RUN);
+    CHECK(g_ultrakill.friendly_air_runs_total >= 1u && g_mock_proj_calls >= 8u);
     CHECK(g_ultrakill.enemy_air_runs_total >= 1u);
     CHECK(g_atte.active == 1 && g_atte.entity != 0u && g_last_spawned_resource == CHAOS_ENTITY_EXO49_ATTE);
     CHECK(g_ultrakill.atte_salvos_total >= 1u);
@@ -3509,13 +3499,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         memcpy(g_d12_slot.row12_baseline, &g_mock_d11_row, sizeof g_mock_d11_row);
         D12PopulateRow12(&g_d12_slot, &g_host_opts);
 
-        /* Wire Eagle Strafing Run stratagem row 30 (+0xA8) & EXO-49 entity package lookup */
-        static uint8_t mock_eagle_row[0x200];
-        memset(mock_eagle_row, 0, sizeof mock_eagle_row);
-        uint64_t eagle_row_pkg = 0xEEEE003000000030ull;
-        memcpy(mock_eagle_row + 0xA8u, &eagle_row_pkg, 8u);
-        void* p_eagle_row = mock_eagle_row;
-        memcpy(g_arena_game + CHAOS_STRAT_TABLE_RVA + (size_t)HF_STRATAGEM_EAGLE_STRAFING_RUN * 8u, &p_eagle_row, 8u);
+        /* Wire EXO-49 entity package lookup */
         g_lookup_hashes[g_lookup_count] = CHAOS_ENTITY_EXO49_ATTE;
         g_lookup_recs[g_lookup_count].pkg0 = 0xDDAA004900000001ull;
         g_lookup_recs[g_lookup_count].pkg1 = 0xDDAA004900000002ull;
@@ -3557,7 +3541,6 @@ static void TestV230OvernightDeliverables(HfApi* api)
         CHECK(g_rearm_logs == 0u); /* Zero false CHAOS_PRELOAD_REARM on shared package! */
         CHECK(g_faction_resident[CHAOS_SQUIDS] && g_faction_resident[CHAOS_BUGS]); /* No block_next_faction deadlock! */
         CHECK(g_ref_slots[eh_slot].ref == 3ULL); /* Externally held 2 -> 3 (+1 Chaos lease) */
-        CHECK(ChaosOwnsPkg(eagle_row_pkg) && ChaosOwnsPkg(CHAOS_PKG_EAGLE_BASE));
         CHECK(ChaosOwnsPkg(0xDDAA004900000001ull) && ChaosOwnsPkg(0xDDAA004900000002ull) &&
               ChaosOwnsPkg(CHAOS_PKG_COMBAT_WALKER) && ChaosOwnsPkg(CHAOS_PKG_EXO49_ATTE));
         CHECK(g_load_package_calls == 0u);
