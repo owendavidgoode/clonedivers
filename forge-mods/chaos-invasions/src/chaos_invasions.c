@@ -2733,7 +2733,7 @@ static void UltrakillSyncDirectorPatrolValve(int close_valve)
 
 static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, float dt)
 {
-    /* Sync playable radius factor on 2x generated missions (~804 m = 0.785f default, >= 0.760f floor). */
+    /* Sync playable radius factor on 2x generated missions (0.940f default, >= 0.900f floor). */
     uintptr_t ctx = 0, lg = 0;
     uint32_t mode = 0;
     if (ReadPtr(gbase + UK_CONTEXT_RVA, &ctx) && ReadPtr(ctx + UK_CONTEXT_LG_OFF, &lg) &&
