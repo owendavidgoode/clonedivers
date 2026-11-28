@@ -1682,21 +1682,28 @@ static void PruneStaleTrackedUnits(uintptr_t gbase, size_t gsize,
 
 static int ChaosEnemyFamilyEx(uint64_t resource);
 
-/* Recycles enemies stranded > 260 m from ALL living players via RemoveEntity (game.dll+0xFDC310)
- * so both EntityManager and GwNav::Bot slots return to active combat around the squad. */
+/* Recycles enemies stranded > 260 m from ALL living players via RemoveEntity (game.dll+0xFDC310),
+ * plus an emergency every-tick pressure shedder (#82) when walking_ai >= 740u that recycles up to
+ * 32 non-objective mobile enemies/tick beyond > 95 m so dense 33-outpost Automaton D12 surges
+ * stay safely < 800 GwNav::Bot slots (well below helldivers2.exe+0x801b03's 1,024 ceiling). */
 static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)[3], int living_players,
                                       double now_age, float dt)
 {
     if (!Host() || !landed || living_players <= 0 || !gbase || !g_pins_ok) return;
     g_straggler_recycle_s += dt;
-    if (g_straggler_recycle_s < 1.0f) return;
-    g_straggler_recycle_s = 0.0f;
-
     ChaosRefreshEmSnapshot(gbase, now_age);
     if (!g_em_snap.valid || !g_em_snap.em_root) return;
 
-    const float max_d2 = CHAOS_STRAGGLER_MAX_R_M * CHAOS_STRAGGLER_MAX_R_M;
-    int budget = 12;
+    uint32_t walk_before = g_em_snap.walking_ai_slots;
+    int emergency_shed = (walk_before >= UK_EMERGENCY_SHED_WALKING_AI) ? 1 : 0;
+    if (!emergency_shed && g_straggler_recycle_s < 1.0f) return;
+    if (!emergency_shed) g_straggler_recycle_s = 0.0f;
+
+    const float thresh_r = emergency_shed ? UK_EMERGENCY_SHED_MIN_DIST_M : CHAOS_STRAGGLER_MAX_R_M;
+    const float max_d2 = thresh_r * thresh_r;
+    const double min_age = emergency_shed ? 1.0 : 12.0;
+    int budget = emergency_shed ? UK_EMERGENCY_SHED_MAX_PER_TICK : 12;
+    int removed_this_call = 0;
     int tracker_changed = 0;
 
     int limit = (g_tracker.high_water > 0 && g_tracker.high_water <= CHAOS_MAX_TRACKED)
@@ -1705,7 +1712,7 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
         ChaosTrackedUnit* u = &g_tracker.units[i];
         if (!u->active) continue;
         double age = now_age - u->spawn_age;
-        if (age < 12.0) continue;
+        if (age < min_age) continue;
         float pos[3] = {0.0f, 0.0f, 0.0f};
         if (!EntityPosition(gbase, u->entity, pos)) continue;
         float min_d2 = 1e30f;
@@ -1720,16 +1727,17 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
             u->active = 0u;
             tracker_changed = 1;
             --budget;
+            ++removed_this_call;
             ++g_ultrakill.stragglers_recycled_total;
         }
     }
 
-    if (ChaosIsUltrakillActiveInMission(gbase) && budget > 0 && g_em_snap.walking_ai_slots >= 260u) {
+    if ((emergency_shed || ChaosIsUltrakillActiveInMission(gbase)) && budget > 0 && g_em_snap.walking_ai_slots >= 260u) {
         static uint32_t s_scan_cursor = 0u;
         uint32_t cap = g_em_snap.em_cap;
-        uint32_t steps = cap < 512u ? cap : 512u;
+        uint32_t steps = emergency_shed ? cap : (cap < 512u ? cap : 512u);
         for (uint32_t k = 0; k < steps && budget > 0; ++k) {
-            uint32_t idx = (s_scan_cursor + k) % cap;
+            uint32_t idx = (s_scan_cursor + k) % (cap ? cap : 1u);
             const uint8_t* slot = g_em_snap.raw + (size_t)idx * UK_EM_DESCRIPTOR_STRIDE;
             uint64_t res = 0ULL;
             uint32_t eid = 0u;
@@ -1752,6 +1760,7 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
             if (min_d2 > max_d2 && EntityAuthorityAllowed(eid, 1u)) {
                 CallRemoveEntity(gbase, (void*)g_em_snap.em_root, eid);
                 --budget;
+                ++removed_this_call;
                 ++g_ultrakill.stragglers_recycled_total;
             }
         }
@@ -1759,6 +1768,17 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
     }
 
     if (tracker_changed) ChaosTrackerRecount(&g_tracker);
+    if (removed_this_call > 0) {
+        g_em_snap.valid = 0; /* Force fresh EM snapshot on next tick so removed entities are never double-removed */
+        if (emergency_shed) {
+            static double s_last_shed_log_age = -10.0;
+            if (now_age - s_last_shed_log_age >= 5.0 || now_age < s_last_shed_log_age) {
+                s_last_shed_log_age = now_age;
+                hf->log(self, "CHAOS_EMERGENCY_SHED: recycled=%d (>%.0fm) walking_ai_before=%u",
+                        removed_this_call, (double)UK_EMERGENCY_SHED_MIN_DIST_M, walk_before);
+            }
+        }
+    }
 }
 
 static int FindSafeGroundAnchorEx(uintptr_t gbase, int squad_size, float out_anchor[3], float out_player[3])
@@ -2775,7 +2795,7 @@ static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, flo
             }
         }
     } else if (g_em_snap.valid &&
-               g_em_snap.walking_ai_slots < UK_DIRECTOR_VALVE_RESUME_WALKING &&
+               g_em_snap.walking_ai_slots <= UK_DIRECTOR_VALVE_RESUME_WALKING &&
                g_em_snap.live_slots < 620u) {
         UltrakillSyncDirectorPatrolValve(0);
         g_ultrakill.budget_refresh_s -= dt;

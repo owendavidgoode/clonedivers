@@ -29,7 +29,7 @@
     "CovenantOption": true,
     "SquidSkins": ["mixed-covenant", "all-covenant", "native-squids"],
     "Catalog": "2026.11.28-r55",
-    "CatalogSha256": "4412517d2bd29e5fb766f5918a934b321c47ff5232e395a9b070436996a0a9e2",
+    "CatalogSha256": "c39cde4845eab07be5c0c952ed080bba0b601e8780efe2f6d7290c81815483ae",
     "ClonesCatalog": {
       "Modes": ["clonedivers", "commandos"],
       "TextureProfiles": ["full", "lighter", "reduced1024", "reduced512", "potato256"],
@@ -196,10 +196,10 @@
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
       "Version": "0.5.2",
-      "ArchiveSha256": "b3dc458192a41da9fdb45185171cbffe16800529c6a49f36da8f17895f35bc19",
+      "ArchiveSha256": "14e90b2f7403417d669e88f411e3e99dceaace5f652fe77e549dea4153884bb2",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/chaos-invasions-0.5.2.zip",
       "License": "Project-owned gameplay SDK-16/20 code mod (0.5.2 HellForge 0.5.0 relocated 4,096-record EntityManager & <1,024 GwNav::Bot governor + right-sized Havok pools, genuine 12th Difficulty Slot 'LEVEL 12: STORMTROOPER' in EmpireDivers / 'LEVEL 12: CLONE WARS' in Clonedivers, 0.94x multi-stamp-safe battlefield radius, Eagle/Gunship air runs with beacon teardown guard, autonomous Republic AT-TE fire support, late-join peer-barriered spawn queue, and lock-free HF_EVENT_SESSION_END disarm; gameplay: true, optional default)",
-      "NativeContentHash": "ad0dcb216ac09576c4d0921451977249d10c8ac0b5ce6eb3d0f29b6268ced801",
+      "NativeContentHash": "9a16ff78edb6275e9f89b7dd18eb105ed3abba916b07b889663bd270245e3923",
       "Optional": true,
       "Options": []
     },
@@ -247,10 +247,10 @@
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.8",
-      "ArchiveSha256": "43eda2c10d70a37ff66d5efa9f4171ea53a013059f4d77fa48c9fdc897423b5a",
+      "ArchiveSha256": "d67e32d0a3ada4a36285dcf70d6929b76ccc2c4beb5851c09ee6ae74dd102926",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.8.zip",
       "License": "MP-hardened SDK-20 compatibility distribution permitted per project owner confirmation of written author permission (NontoxicKappa, 2026-11-05; 1.2.0-clonedivers.8 HellForge 0.5.0 relocated 4,096-record EntityManager & <1,024 GwNav::Bot governor, in-flight Pelican cargo ceiling reservation, live mission difficulty >= 12 gating preserving native 12/18 SEAF caps on D1..11, 2-squad Clone Wars drops @ 50-220m, 85% 1-slot Clone Patrol + 15% 10Hz-sliced Elite squads)",
-      "NativeContentHash": "6275cde8adc7620deac926ad97c84e58e8505ee851f214b92aa80ecc748a7688",
+      "NativeContentHash": "f7371e0ac4a57111f9dee496159f037dff0a78401413310d8178a0a4df0675df",
       "Options": []
     },
     {

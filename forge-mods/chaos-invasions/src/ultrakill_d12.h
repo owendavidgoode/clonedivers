@@ -51,11 +51,14 @@
 #define UK_EM_DESCRIPTOR_STRIDE     24u
 /* Keeps live EntityManager slots <= 700 and walking AI <= 620, staying > 280 slots below the 1,024 GwNav::Bot
  * hard allocator crash at helldivers2.exe+0x801b03 (1,348 free on 2,048 table; 3,396 free on 4,096 table). */
-#define UK_EM_RESERVE_SLOTS             1348u
-#define UK_MAX_WALKING_AI_CAP           620u
-#define UK_DIRECTOR_VALVE_STOP_WALKING  580u
-#define UK_DIRECTOR_VALVE_RESUME_WALKING 520u
-#define UK_FOREIGN_HEADROOM_SLOTS       72
+#define UK_EM_RESERVE_SLOTS              1348u
+#define UK_MAX_WALKING_AI_CAP            560u
+#define UK_DIRECTOR_VALVE_STOP_WALKING   480u
+#define UK_DIRECTOR_VALVE_RESUME_WALKING 430u
+#define UK_EMERGENCY_SHED_WALKING_AI     740u
+#define UK_EMERGENCY_SHED_MIN_DIST_M     95.0f
+#define UK_EMERGENCY_SHED_MAX_PER_TICK   32
+#define UK_FOREIGN_HEADROOM_SLOTS        72
 #define UK_DEFAULT_MAP_RADIUS_FACTOR    0.940f /* 962.6 m default (0 restarts on multi-stamp D12 type 43 wilderness maps) */
 #define UK_MIN_D12_MAP_RADIUS_FACTOR    0.900f /* 921.6 m minimum D12 floor so multi-stamp SpreadLocations never starves */
 #define UK_D12_MAJOR_OBJECTIVES         1u
@@ -277,7 +280,7 @@ static inline void UltrakillApplyDifficultyRow12(HfDifficultySettings* row, cons
 
 static inline int UltrakillTargetRealAiCap(const CdHostOptions* ho, int has_remote_peers)
 {
-    int def_cap = has_remote_peers ? 600 : 610;
+    int def_cap = has_remote_peers ? 550 : 560;
     int want = (ho && ho->target_active_units > 0) ? ho->target_active_units : def_cap;
     if (want > (int)UK_MAX_WALKING_AI_CAP) want = (int)UK_MAX_WALKING_AI_CAP;
     if (want < 200) want = 200;

@@ -720,7 +720,7 @@ static void OptionsComputeEffective(
         sup = 0;
         iv = 24;
         squads = 2;
-        ex = 5;
+        ex = 0;
         ceiling = HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
     }
 
@@ -740,6 +740,9 @@ static void OptionsComputeEffective(
         if (g_session_edit_mask & MENU_EDIT_SQUADS) {
             squads = g_sess_squads;
         }
+    }
+    if (constant) {
+        ex = 0;
     }
 
     if (out_clone_wars) *out_clone_wars = cw;

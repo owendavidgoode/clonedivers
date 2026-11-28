@@ -107,9 +107,9 @@
       "Name": "Chaos Invasions",
       "Version": "0.5.2",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/chaos-invasions-0.5.2.zip",
-      "Bytes": 97439,
-      "Sha256": "b3dc458192a41da9fdb45185171cbffe16800529c6a49f36da8f17895f35bc19",
-      "ContentHash": "ad0dcb216ac09576c4d0921451977249d10c8ac0b5ce6eb3d0f29b6268ced801",
+      "Bytes": 98169,
+      "Sha256": "14e90b2f7403417d669e88f411e3e99dceaace5f652fe77e549dea4153884bb2",
+      "ContentHash": "9a16ff78edb6275e9f89b7dd18eb105ed3abba916b07b889663bd270245e3923",
       "Source": "Project-owned gameplay SDK-16/20 code mod (0.5.2 HellForge 0.5.0 relocated 4,096-record EntityManager & <1,024 GwNav::Bot governor + right-sized Havok pools, genuine 12th Difficulty Slot 'LEVEL 12: STORMTROOPER' in EmpireDivers / 'LEVEL 12: CLONE WARS' in Clonedivers, 0.94x multi-stamp-safe battlefield radius, Eagle/Gunship air runs with beacon teardown guard, autonomous Republic AT-TE fire support, late-join peer-barriered spawn queue, and lock-free HF_EVENT_SESSION_END disarm); optional default",
       "Optional": true
     },
@@ -158,9 +158,9 @@
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.8",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.8.zip",
-      "Bytes": 118508,
-      "Sha256": "43eda2c10d70a37ff66d5efa9f4171ea53a013059f4d77fa48c9fdc897423b5a",
-      "ContentHash": "6275cde8adc7620deac926ad97c84e58e8505ee851f214b92aa80ecc748a7688",
+      "Bytes": 120663,
+      "Sha256": "d67e32d0a3ada4a36285dcf70d6929b76ccc2c4beb5851c09ee6ae74dd102926",
+      "ContentHash": "f7371e0ac4a57111f9dee496159f037dff0a78401413310d8178a0a4df0675df",
       "Source": "NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.8 HellForge 0.5.0 relocated 4,096-record EntityManager & <1,024 GwNav::Bot governor, in-flight Pelican cargo ceiling reservation, live mission difficulty >= 12 gating preserving native 12/18 SEAF caps on D1..11, 2-squad Clone Wars drops @ 50-220m, 85% 1-slot Clone Patrol + 15% 10Hz-sliced Elite squads) permitted per owner written-permission confirmation"
     },
     {

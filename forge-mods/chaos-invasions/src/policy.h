@@ -57,7 +57,7 @@ static inline void ChaosApplyHostIntensity(ChaosConfig* out, const ChaosConfig* 
         out->enabled = 1;
         out->cooldown = 10;
         out->grace = 7;
-        out->total_cap = 620;
+        out->total_cap = 560;
         out->faction_cap = 380;
         out->squad_size = 24;
         out->mission_budget = 25000;

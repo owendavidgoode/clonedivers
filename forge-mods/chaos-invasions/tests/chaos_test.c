@@ -2943,7 +2943,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
 
     mock_lg[CD_LG_DIFFICULTY_OFF] = 12u; /* Playing Difficulty 12 ("CLONE WARS")! */
     for (int f = 0; f < 30; ++f) Tick(self, 1.0f / 60.0f, NULL);
-    CHECK(config.cooldown == 10 && config.grace == 7 && config.total_cap == 620 && g_ultrakill.virtual_units_total >= 1900u);
+    CHECK(config.cooldown == 10 && config.grace == 7 && config.total_cap == 560 && g_ultrakill.virtual_units_total >= 1900u);
 
     /* 5. Verify full startup sequence: HF_EVENT_GAME_LOADED -> StratagemsInstalled overwrites registered-items.json ->
      *    Ship Tick / HF_EVENT_ENTITIES_READY automatically restores mixId=3440558350 while keeping stratagems + D11! */
@@ -3215,7 +3215,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         game_state = HF_STATE_MISSION;
         mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
         for (int f = 0; f < 10; ++f) Tick(self, 1.0f / 60.0f, NULL);
-        CHECK(config.enabled == 1 && config.cooldown == 10 && config.grace == 7 && config.total_cap == 620 &&
+        CHECK(config.enabled == 1 && config.cooldown == 10 && config.grace == 7 && config.total_cap == 560 &&
               config.squad_size == 24 && config.mission_budget == 25000);
 
         /* Return D12 -> Ship -> D5: MUST restore custom `options.ini` settings (NOT retain D12 settings)! */
@@ -3246,7 +3246,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         game_state = HF_STATE_MISSION;
         mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
         Seconds(3);
-        CHECK(config.cooldown == 10 && config.total_cap == 620 && config.mission_budget == 25000);
+        CHECK(config.cooldown == 10 && config.total_cap == 560 && config.mission_budget == 25000);
 
         /* Transition D12 -> Ship -> D5: MUST restore explicit session settings (95 / 16 / 5 / 48)! */
         game_state = HF_STATE_SHIP;
@@ -3309,10 +3309,10 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
 
 static void TestV230OvernightDeliverables(HfApi* api)
 {
-    /* 1. Co-op UltrakillTargetRealAiCap high density (no 420 slash!) & <= 620 GwNav::Bot Director valve */
+    /* 1. Co-op UltrakillTargetRealAiCap high density (no 420 slash!) & <= 560 GwNav::Bot Director valve */
     CdHostOptions ho = cd_host_options_defaults();
-    CHECK(UltrakillTargetRealAiCap(&ho, 0) == 610);
-    CHECK(UltrakillTargetRealAiCap(&ho, 1) == 600);
+    CHECK(UltrakillTargetRealAiCap(&ho, 0) == 560);
+    CHECK(UltrakillTargetRealAiCap(&ho, 1) == 550);
     ho.target_active_units = 900;
     CHECK(UltrakillTargetRealAiCap(&ho, 0) == (int)UK_MAX_WALKING_AI_CAP);
     CHECK(UltrakillTargetRealAiCap(&ho, 1) == (int)UK_MAX_WALKING_AI_CAP);
@@ -3435,22 +3435,23 @@ static void TestV230OvernightDeliverables(HfApi* api)
     Seconds(2);
     CHECK(g_remove_entity_calls > rem_before && !ChaosTrackerHasEntity(&g_tracker, far_eid));
 
-    /* Verify Director patrol/reinforce valve closes at walking_ai >= 580 and hard cap blocks spawns at 620 */
+    /* Verify Director patrol/reinforce valve closes at walking_ai >= 480, reopens <= 430, hard cap blocks spawns at 560,
+     * and #82 emergency shedder at walking_ai >= 740 recycles up to 32 non-objective enemies > 95 m in one tick! */
     float init_reinf = 500.0f;
     memcpy(g_director_mem + UK_DIR_REINFORCE_BUDGET_OFF, &init_reinf, 4u);
-    /* Keep slot 0 as player avatar 101; populate slots 1..620 with walking troopers and 621..670 with corpses/Pelicans */
+    /* Keep slot 0 as player avatar 101; populate slots 1..560 with walking troopers and 561..610 with corpses/Pelicans */
     uint64_t av_res = 0x4D1C334D294DFA97ull;
     uint32_t av_eid = 101u;
     memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 0u, &av_res, 8u);
     memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 8u, &av_eid, 4u);
-    for (uint32_t i = 1u; i <= 620u; ++i) {
+    for (uint32_t i = 1u; i <= 560u; ++i) {
         uint64_t r = 0x0002ba767df856f3ull; /* Walking trooper */
         uint32_t e = 50000u + i;
         memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 0u, &r, 8u);
         memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 8u, &e, 4u);
     }
     /* Add 50 corpse wrappers + Pelicans: must NOT count as walking_ai! */
-    for (uint32_t i = 621u; i <= 670u; ++i) {
+    for (uint32_t i = 561u; i <= 610u; ++i) {
         uint64_t r = (i & 1u) ? 0x62928899DAC02979ull : 0x3EC790806D0B0540ull;
         uint32_t e = 50000u + i;
         memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 0u, &r, 8u);
@@ -3458,7 +3459,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     }
     g_em_snap.valid = 0;
     ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 10.0);
-    CHECK(g_em_snap.live_slots == 671u && g_em_snap.walking_ai_slots == 620u);
+    CHECK(g_em_snap.live_slots == 611u && g_em_snap.walking_ai_slots == 560u);
     UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
     float clamped_reinf = -1.0f;
     memcpy(&clamped_reinf, g_director_mem + UK_DIR_REINFORCE_BUDGET_OFF, 4u);
@@ -3468,7 +3469,53 @@ static void TestV230OvernightDeliverables(HfApi* api)
     ChaosSpawnQueuePush(&g_spawn_queue, &cap_job);
     unsigned r_before_cap = g_roster_calls;
     DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
-    CHECK(g_roster_calls == r_before_cap); /* Zero spawns admitted at walking_ai == 620! */
+    CHECK(g_roster_calls == r_before_cap); /* Zero spawns admitted at walking_ai == 560! */
+
+    /* Reopen check at walking_ai == 430 (<= UK_DIRECTOR_VALVE_RESUME_WALKING) */
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 431u * 24u, 0, 180u * 24u);
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 12.0);
+    CHECK(g_em_snap.walking_ai_slots == 430u);
+    UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == 24u);
+
+    /* #82 Emergency pressure shedder: populate 745 walking enemies with 20 beyond > 95 m (at 130 m) ->
+     * single 16 ms tick (< 1.0s!) recycles those > 95 m enemies via CallRemoveEntity and invalidates g_em_snap! */
+    for (uint32_t i = 1u; i <= 745u; ++i) {
+        uint64_t r = 0x0002ba767df856f3ull;
+        uint32_t e = 60000u + i;
+        uint8_t* slot = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u;
+        memcpy(slot + 0u, &r, 8u);
+        memcpy(slot + 8u, &e, 4u);
+        slot[0x14u] = 1u; /* locally owned live enemy */
+    }
+    /* Map 20 of those enemies into TransformManager at 130 m (> 95 m, < 260 m!) from player (100, 200, 10) */
+    {
+        uint8_t saved_buckets[sizeof g_tm_buckets];
+        uint8_t saved_tm_data[sizeof g_tm_data];
+        memcpy(saved_buckets, g_tm_buckets, sizeof g_tm_buckets);
+        memcpy(saved_tm_data, g_tm_data, sizeof g_tm_data);
+        for (uint32_t k = 0u; k < 20u; ++k) {
+            uint32_t b = 10u + k; /* buckets 10..29 (avoids avatar 101 % 32 == 5!) */
+            uint32_t e = 64000u + b;
+            uint8_t* slot = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)(1u + k) * 24u;
+            memcpy(slot + 8u, &e, 4u);
+            g_tm_buckets[b].k = e;
+            g_tm_buckets[b].v = b;
+            float p130[3] = {230.0f, 200.0f, 10.0f}; /* dx = 130 m (> 95 m, < 260 m) */
+            memcpy(g_tm_data[b] + 0x2E0u, p130, 12u);
+        }
+        float mock_ppos[4][3] = {{100.0f, 200.0f, 10.0f}};
+        g_em_snap.valid = 0;
+        g_straggler_recycle_s = 0.0f;
+        unsigned shed_before = g_remove_entity_calls;
+        RecycleFarEnemyStragglers((uintptr_t)g_arena_game, mock_ppos, 1, clock_state.age + 20.0, 0.016f);
+        unsigned shed_delta = g_remove_entity_calls - shed_before;
+        CHECK(shed_delta >= 20u && shed_delta <= (unsigned)UK_EMERGENCY_SHED_MAX_PER_TICK && g_em_snap.valid == 0);
+        memcpy(g_tm_buckets, saved_buckets, sizeof g_tm_buckets);
+        memcpy(g_tm_data, saved_tm_data, sizeof g_tm_data);
+    }
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 1u * 24u, 0, 745u * 24u);
 
     /* Switching to Empire mode despawns Clones AT-TE immediately; Ship transition releases ALL owned packages (0 leaks)! */
     InterlockedExchange(&g_empire_mode_active, 1L);

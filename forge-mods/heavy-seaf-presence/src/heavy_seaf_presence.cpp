@@ -155,8 +155,10 @@ extern "C" const HeavyBreadcrumb* HeavyBreadcrumbRing(unsigned* count_out, unsig
 
 #ifdef HEAVY_SEAF_UNIT_TEST
 typedef unsigned char (*HeavyTestSearchFn)(void*, uint32_t, const void*, float*, int);
+typedef void (*HeavyTestRemoveEntityFn)(void*, uint32_t);
 static HeavyTestSearchFn g_test_search_override;
 static HfFn_ActivateStratagemBeacon g_test_activate_override;
+static HeavyTestRemoveEntityFn g_test_remove_entity_override;
 static ULONGLONG g_test_now_ms_override;
 #endif
 
@@ -168,9 +170,11 @@ static ULONGLONG HeavyNowMs(void)
     return GetTickCount64();
 }
 
-/* 0 keeps the game's cap. 1..5 adds that many squads of 6 (bounded <= 48 SEAF to protect the 1,024 GwNav::Bot pool). */
+/* 0 keeps the game's cap (and is enforced whenever Constant drops owns wave pacing).
+ * 1..5 adds that many squads of 6 when Constant drops is off. */
 static int SquadStep(void)
 {
+    if (OptionsConstant()) return 0;
     int step = OptionsExtraSquads();
     const int max_step = 5;
     if (step < EXTRA_SQUADS) step = EXTRA_SQUADS;
@@ -181,6 +185,9 @@ static int SquadStep(void)
 
 static int SquadStepForDifficulty(int live_diff)
 {
+    int eff_con = 0;
+    OptionsResolveForDifficulty(live_diff, NULL, &eff_con, NULL, NULL, NULL);
+    if (eff_con) return 0;
     int step = OptionsEffectiveExtraSquads(live_diff);
     const int max_step = 5;
     if (step < EXTRA_SQUADS) step = EXTRA_SQUADS;
@@ -643,6 +650,17 @@ static uintptr_t FindTemplate(int allow_write)
 
 static int g_applied_step = 0;
 static int g_applied_gate_closed = 0;
+static uint32_t g_applied_vals[4] = {12u, 18u, 10u, 18u};
+
+static void HeavyResetTemplateState(void)
+{
+    g_applied_step = 0;
+    g_applied_gate_closed = 0;
+    g_applied_vals[0] = 12u;
+    g_applied_vals[1] = 18u;
+    g_applied_vals[2] = 10u;
+    g_applied_vals[3] = 18u;
+}
 
 static int TemplateFramingMatches(const uint8_t* p)
 {
@@ -653,11 +671,10 @@ static int TemplateFramingMatches(const uint8_t* p)
     return 1;
 }
 
-static void SyncTemplateForStepAndGate(uintptr_t at, int want_step, int gate_closed)
+static void SyncTemplateState(uintptr_t at, int want_step, int block_native, int cap_single_shuttle)
 {
     uint8_t raw[96];
     uint32_t want_add;
-    uint32_t prev_add;
     static const uint32_t expect[4] = {12u, 18u, 10u, 18u};
     uint32_t want_vals[4];
     uint32_t prev_vals[4];
@@ -666,19 +683,42 @@ static void SyncTemplateForStepAndGate(uintptr_t at, int want_step, int gate_clo
     int i;
     int matches_prev = 1;
     int matches_want = 1;
+    int is_stock_want;
 
     if (want_step < 0) want_step = 0;
     if (want_step > 5) want_step = 5;
-    gate_closed = gate_closed ? 1 : 0;
+    block_native = block_native ? 1 : 0;
+    cap_single_shuttle = cap_single_shuttle ? 1 : 0;
+
+    want_add = (uint32_t)want_step * 6u;
+    if (block_native) {
+        /* Zero BOTH per_drop OFFS[0..1] and admission OFFS[2..3] whenever gated OR Constant drops is active
+         * so native modifier 1401 can never queue a multi-Pelican wave burst! */
+        want_vals[0] = 0u;
+        want_vals[1] = 0u;
+        want_vals[2] = 0u;
+        want_vals[3] = 0u;
+    } else if (cap_single_shuttle || want_step > 0) {
+        /* Cap native per_drop OFFS[0..1] to <= 6/6 (1 shuttle per native wave) while scaling admission. */
+        want_vals[0] = 6u;
+        want_vals[1] = 6u;
+        want_vals[2] = expect[2] + want_add;
+        want_vals[3] = expect[3] + want_add;
+    } else {
+        want_vals[0] = expect[0];
+        want_vals[1] = expect[1];
+        want_vals[2] = expect[2];
+        want_vals[3] = expect[3];
+    }
+    is_stock_want = (memcmp(want_vals, expect, sizeof expect) == 0);
 
     EnterCriticalSection(&g_lock);
-    int cur_applied = g_applied_step;
-    int cur_gate = g_applied_gate_closed;
+    memcpy(prev_vals, g_applied_vals, sizeof prev_vals);
     int cur_squad = g_squad;
     LeaveCriticalSection(&g_lock);
 
-    if (want_step == cur_applied && gate_closed == cur_gate &&
-        ((want_step == 0 && !gate_closed && cur_squad == 1) || ((want_step > 0 || gate_closed) && cur_squad == 2)))
+    if (memcmp(want_vals, prev_vals, sizeof want_vals) == 0 &&
+        ((is_stock_want && cur_squad == 1) || (!is_stock_want && cur_squad == 2)))
         return;
 
     if (!ApiRd(at, raw, 96) || !TemplateFramingMatches(raw)) {
@@ -686,23 +726,10 @@ static void SyncTemplateForStepAndGate(uintptr_t at, int want_step, int gate_clo
         EnterCriticalSection(&g_lock);
         g_squad = 3;
         g_tpl = 0;
-        g_applied_step = 0;
-        g_applied_gate_closed = 0;
+        HeavyResetTemplateState();
         LeaveCriticalSection(&g_lock);
         return;
     }
-
-    want_add = (uint32_t)want_step * 6u;
-    prev_add = (uint32_t)cur_applied * 6u;
-    want_vals[0] = expect[0] + want_add;
-    want_vals[1] = expect[1] + want_add;
-    want_vals[2] = gate_closed ? 0u : (expect[2] + want_add);
-    want_vals[3] = gate_closed ? 0u : (expect[3] + want_add);
-
-    prev_vals[0] = expect[0] + prev_add;
-    prev_vals[1] = expect[1] + prev_add;
-    prev_vals[2] = cur_gate ? 0u : (expect[2] + prev_add);
-    prev_vals[3] = cur_gate ? 0u : (expect[3] + prev_add);
 
     for (i = 0; i < 4; i++) {
         memcpy(&gotv[i], raw + OFFS[i], 4);
@@ -713,8 +740,9 @@ static void SyncTemplateForStepAndGate(uintptr_t at, int want_step, int gate_clo
     if (matches_want) {
         EnterCriticalSection(&g_lock);
         g_applied_step = want_step;
-        g_applied_gate_closed = gate_closed;
-        g_squad = (want_step > 0 || gate_closed) ? 2 : 1;
+        g_applied_gate_closed = block_native;
+        memcpy(g_applied_vals, want_vals, sizeof g_applied_vals);
+        g_squad = is_stock_want ? 1 : 2;
         LeaveCriticalSection(&g_lock);
         return;
     }
@@ -749,24 +777,25 @@ static void SyncTemplateForStepAndGate(uintptr_t at, int want_step, int gate_clo
 
     EnterCriticalSection(&g_lock);
     g_applied_step = want_step;
-    g_applied_gate_closed = gate_closed;
-    g_squad = (want_step > 0 || gate_closed) ? 2 : 1;
+    g_applied_gate_closed = block_native;
+    memcpy(g_applied_vals, want_vals, sizeof g_applied_vals);
+    g_squad = is_stock_want ? 1 : 2;
     LeaveCriticalSection(&g_lock);
 
-    if (want_step == 0 && !gate_closed) {
+    if (is_stock_want) {
         Log("SEAF cap restored to native defaults 12/18, admission 10/18 (template %llx)", (unsigned long long)at);
-    } else if (gate_closed) {
-        Log("SEAF native admission gated to 0/0 (per drop %u/%u, template %llx) to protect <1,024 GwNav::Bot pool",
-            want_vals[0], want_vals[1], (unsigned long long)at);
+    } else if (block_native) {
+        Log("SEAF native template gated to per_drop 0/0, admission 0/0 (template %llx) to protect <1,024 GwNav::Bot pool",
+            (unsigned long long)at);
     } else {
-        Log("SEAF cap raised by %d squad(s): per drop %u/%u, admission %u/%u (template %llx)",
+        Log("SEAF cap configured (step=%d): per drop %u/%u (1-shuttle cap), admission %u/%u (template %llx)",
             want_step, want_vals[0], want_vals[1], want_vals[2], want_vals[3], (unsigned long long)at);
     }
 }
 
 static void SyncTemplateForStep(uintptr_t at, int want_step)
 {
-    SyncTemplateForStepAndGate(at, want_step, 0);
+    SyncTemplateState(at, want_step, 0, want_step > 0 ? 1 : 0);
 }
 
 static int WorkerStopped(void)
@@ -831,7 +860,7 @@ static DWORD WINAPI Worker(LPVOID unused)
 
         if (!g_on_game) ApplyRanges();
 
-        if (SquadStep() > 0 && squad == 0 && tpl == 0 && GetTickCount64() >= g_next_squad) {
+        if (squad == 0 && tpl == 0 && GetTickCount64() >= g_next_squad) {
             int late = tries >= 4;
             uintptr_t at = FindTemplate(late);
             g_next_squad = GetTickCount64() + 15000;
@@ -840,6 +869,7 @@ static DWORD WINAPI Worker(LPVOID unused)
                 if (at > 0x10000) {
                     g_tpl = at;
                     g_squad = 1;
+                    HeavyResetTemplateState();
                     Log("SEAF template found at %llx", (unsigned long long)at);
                 } else if (at == 1) {
                     g_squad = 3;
@@ -856,7 +886,7 @@ static DWORD WINAPI Worker(LPVOID unused)
                 }
             }
             LeaveCriticalSection(&g_lock);
-        } else if (SquadStep() > 0 && (squad == 1 || squad == 2) && tpl > 0x10000 && g_on_game == 0) {
+        } else if ((squad == 1 || squad == 2) && tpl > 0x10000 && g_on_game == 0) {
             SyncTemplateForStep(tpl, HeavyIsHostOrSolo() ? SquadStepForDifficulty(0) : 0);
         }
 
@@ -1311,6 +1341,166 @@ static int HeavyCanAdmitSeafSpawn(uintptr_t game, int eff_ceiling, int* out_livi
     return 1;
 }
 
+/* Verified RemoveEntity (game.dll+0xFDC310, build 25480438) + game-thread SEAF excess/burst culler (#82).
+ * Whenever living_seaf > eff_ceiling (48) OR walking_ai >= 700u, immediately culls excess SEAF soldiers
+ * on the game thread so runaway native unloads can NEVER push GwNav::Bot past 1,024! */
+#define HEAVY_REMOVE_ENTITY_RVA 0x0fdc310u
+static const unsigned char HEAVY_REMOVE_ENTITY_PROLOGUE[32] = {
+    0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x30, 0x3b, 0x15, 0x4c, 0x82, 0x4a, 0x02,
+    0x8b, 0xda, 0x48, 0x8b, 0xf9, 0x0f, 0x84, 0xd4, 0x00, 0x00, 0x00, 0x8b, 0xca, 0xe8, 0xbe, 0xd7
+};
+static int g_remove_entity_pin_state; /* 0 = unchecked, 1 = verified, -1 = mismatch */
+static uint32_t g_recent_seaf_spawns[64];
+static unsigned g_recent_seaf_count;
+static volatile LONG g_seaf_cull_urgent;
+static unsigned g_seaf_culled_total;
+static ULONGLONG g_seaf_cull_last_log_ms;
+
+static int HeavyVerifyRemoveEntityPin(uintptr_t game)
+{
+#ifdef HEAVY_SEAF_UNIT_TEST
+    if (g_test_remove_entity_override) return 1;
+#endif
+    if (g_remove_entity_pin_state != 0) return g_remove_entity_pin_state == 1;
+    if (game == 0 || !g_api) return 0;
+    unsigned char got[sizeof HEAVY_REMOVE_ENTITY_PROLOGUE];
+    int (*rd_code)(uintptr_t, void*, size_t) =
+        (g_api->size >= offsetof(HfApi, read_code) + sizeof(g_api->read_code) && g_api->read_code != NULL)
+        ? g_api->read_code : g_api->read;
+    if (rd_code != NULL &&
+        rd_code(game + HEAVY_REMOVE_ENTITY_RVA, got, sizeof got) == 0 &&
+        memcmp(got, HEAVY_REMOVE_ENTITY_PROLOGUE, sizeof got) == 0) {
+        g_remove_entity_pin_state = 1;
+        return 1;
+    }
+    g_remove_entity_pin_state = -1;
+    Log("HEAVY_SEAF_CULL: RemoveEntity pin at game.dll+0x%x did not match; excess SEAF culling disabled", HEAVY_REMOVE_ENTITY_RVA);
+    return 0;
+}
+
+static void HeavyCallRemoveEntity(uintptr_t game, void* em_root, uint32_t entity)
+{
+#ifdef HEAVY_SEAF_UNIT_TEST
+    if (g_test_remove_entity_override) { g_test_remove_entity_override(em_root, entity); return; }
+#endif
+    typedef void (*RemoveEntityFn)(void*, uint32_t);
+    ((RemoveEntityFn)(game + HEAVY_REMOVE_ENTITY_RVA))(em_root, entity);
+}
+
+static void HeavyClearRecentSeafSpawns(void)
+{
+    EnterCriticalSection(&g_lock);
+    g_recent_seaf_count = 0u;
+    LeaveCriticalSection(&g_lock);
+    InterlockedExchange(&g_seaf_cull_urgent, 0);
+}
+
+static void OnSeafSpawnWatch(HfMod* mod, const HfEventInfo* event, void* user)
+{
+    (void)mod; (void)user;
+    if (!g_api || !g_mod || !g_api->game_state || g_api->game_state(g_mod) != HF_STATE_MISSION) return;
+    if (!HeavyIsHostOrSolo()) return;
+    if (event == NULL || event->size < sizeof(HfSpawnEvent) || event->kind != HF_ON_SPAWN) return;
+    const HfSpawnEvent* sp = (const HfSpawnEvent*)event;
+    if (!sp->entity || sp->entity == 0xffffffffu || !HeavyIsSeafSoldierResource(sp->resource)) return;
+    EnterCriticalSection(&g_lock);
+    if (g_recent_seaf_count >= 64u) {
+        memmove(g_recent_seaf_spawns, g_recent_seaf_spawns + 1, 63u * sizeof(uint32_t));
+        g_recent_seaf_count = 63u;
+    }
+    g_recent_seaf_spawns[g_recent_seaf_count++] = sp->entity;
+    LeaveCriticalSection(&g_lock);
+    InterlockedExchange(&g_seaf_cull_urgent, 1);
+}
+
+static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
+{
+    static uint8_t s_cull_desc_buf[CD_EM_MAX_CAPACITY * CD_EM_RECORD_STRIDE];
+    static uint32_t s_seaf_eids[512];
+    uintptr_t factory = 0, desc_base = 0;
+    uint32_t invalid = 0xffffffffu;
+    uint32_t walking_ai = 0u;
+    int seaf_count = 0;
+    int cap = (eff_ceiling > 0 && eff_ceiling <= HEAVY_MAX_BOT_SAFE_SEAF_CEILING)
+              ? eff_ceiling : HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
+
+    if (game == 0 || !g_api || !ApiRd(game + 0x346bf98u, &factory, 8) || factory < 0x10000u) return 0;
+    if (!ApiRd(game + 0x348456cu, &invalid, 4)) return 0;
+    CdEmLayout layout = cd_em_resolve_hf(game, g_api->read);
+    desc_base = cd_em_records_base(factory, layout.records_offset);
+    if (!desc_base || !ApiRd(desc_base, s_cull_desc_buf, (size_t)layout.bounded_capacity * CD_EM_RECORD_STRIDE)) return 0;
+
+    HeavyEnsureSeafSoldierHashes();
+    for (uint32_t i = 0; i < layout.bounded_capacity; i++) {
+        uint64_t res = 0;
+        uint32_t eid = 0;
+        const uint8_t* slot = s_cull_desc_buf + (size_t)i * CD_EM_RECORD_STRIDE;
+        uint8_t flags = slot[0x14u];
+        memcpy(&res, slot + 0u, 8);
+        memcpy(&eid, slot + 8u, 4);
+        if (res == 0ULL || eid == 0u || eid == 0xffffffffu || eid == invalid) continue;
+        if (!HeavyIsProvenNonWalkingResource(res)) ++walking_ai;
+        if ((flags & 2u) == 0u && HeavyIsSeafSoldierResource(res)) {
+            if (seaf_count < 512) s_seaf_eids[seaf_count] = eid;
+            ++seaf_count;
+        }
+    }
+
+    int excess_cap = (seaf_count > cap) ? (seaf_count - cap) : 0;
+    int excess_walk = (walking_ai >= HEAVY_EMERGENCY_CULL_WALKING_AI)
+                      ? (int)(walking_ai - (HEAVY_EMERGENCY_CULL_WALKING_AI - 12u)) : 0;
+    int need = (excess_cap > excess_walk) ? excess_cap : excess_walk;
+    if (need <= 0 || seaf_count <= 0) return 0;
+    int avail_list = (seaf_count < 512) ? seaf_count : 512;
+    if (need > avail_list) need = avail_list;
+    if (need > 32) need = 32;
+    if (!HeavyVerifyRemoveEntityPin(game)) return 0;
+
+    uint32_t recent_snap[64];
+    unsigned recent_n = 0u;
+    EnterCriticalSection(&g_lock);
+    recent_n = g_recent_seaf_count;
+    if (recent_n > 64u) recent_n = 64u;
+    if (recent_n > 0u) memcpy(recent_snap, g_recent_seaf_spawns, recent_n * sizeof(uint32_t));
+    g_recent_seaf_count = 0u;
+    LeaveCriticalSection(&g_lock);
+
+    int culled = 0;
+    /* 1. Prefer culling newest freshly-unloaded SEAF troopers first */
+    for (int r = (int)recent_n - 1; r >= 0 && culled < need; --r) {
+        uint32_t reid = recent_snap[r];
+        for (int k = 0; k < avail_list; ++k) {
+            if (s_seaf_eids[k] == reid && reid != 0u) {
+                HeavyCallRemoveEntity(game, (void*)factory, reid);
+                s_seaf_eids[k] = 0u;
+                ++culled;
+                ++g_seaf_culled_total;
+                break;
+            }
+        }
+    }
+    /* 2. Cull any remaining excess SEAF troopers from highest descriptor slots */
+    for (int k = avail_list - 1; k >= 0 && culled < need; --k) {
+        uint32_t eid = s_seaf_eids[k];
+        if (eid != 0u) {
+            HeavyCallRemoveEntity(game, (void*)factory, eid);
+            s_seaf_eids[k] = 0u;
+            ++culled;
+            ++g_seaf_culled_total;
+        }
+    }
+
+    if (culled > 0) {
+        ULONGLONG now = HeavyNowMs();
+        if (g_seaf_cull_last_log_ms == 0ULL || now - g_seaf_cull_last_log_ms >= 5000ULL) {
+            g_seaf_cull_last_log_ms = now;
+            Log("HEAVY_SEAF_CULL: culled=%d excess SEAF trooper(s) (seaf_before=%d/%d walking_ai_before=%u total_culled=%u)",
+                culled, seaf_count, cap, walking_ai, g_seaf_culled_total);
+        }
+    }
+    return culled;
+}
+
 /* Native modifier-1401 SEAF Pelican spawner (game.dll+0x94DC20, build 25480438).
  * Synchronously blocks native Pelican drops whenever living SEAF >= ceiling (<= 48) or walking AI >= 660
  * so unloading troopers can NEVER overflow the fixed 1,024-slot GwNav::Bot pool (helldivers2.exe+0x801b03). */
@@ -1708,6 +1898,16 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (!g_squads_tick_joined) HeavyEquipBeginFrame();
     OptionsMenuPoll(dt);
     state = g_api->game_state(mod);
+    if (state == HF_STATE_MISSION && HeavyIsHostOrSolo() &&
+        InterlockedExchange(&g_seaf_cull_urgent, 0) != 0) {
+        uintptr_t urgent_game = g_api->module_base("game.dll", NULL);
+        if (urgent_game != 0) {
+            int urgent_diff = cd_read_live_mission_difficulty(g_api->read, urgent_game);
+            int u_cw = 0, u_con = 0, u_sq = 1, u_iv = 120000, u_ceil = 24;
+            OptionsResolveForDifficulty(urgent_diff, &u_cw, &u_con, &u_sq, &u_iv, &u_ceil);
+            (void)HeavyCullExcessSeafOnGameThread(urgent_game, u_ceil);
+        }
+    }
     acc += dt;
     if (acc < (state == HF_STATE_MISSION ? 0.25f : 2.0f)) return;
     acc = 0.0f;
@@ -1721,11 +1921,12 @@ static void Tick(HfMod* mod, float dt, void* user)
                 armed = 0; tries = 0; wave_left = 0; wave_held = 0; g_call_left = 0; g_have_beacon = 0;
                 was_host = 0;
                 HeavyClearInflightSeaf();
+                HeavyClearRecentSeafSpawns();
                 EnterCriticalSection(&g_lock);
                 squad = g_squad;
                 tpl = g_tpl;
                 LeaveCriticalSection(&g_lock);
-                if ((squad == 1 || squad == 2) && tpl > 0x10000) SyncTemplateForStepAndGate(tpl, 0, 0);
+                if ((squad == 1 || squad == 2) && tpl > 0x10000) SyncTemplateState(tpl, 0, 0, 0);
                 Log("mission: host role lost; SEAF director mutations and wave spawns paused");
             }
             return;
@@ -1745,6 +1946,7 @@ static void Tick(HfMod* mod, float dt, void* user)
             next_wave = 0;
             HeavyLandingGateReset(&g_landing_gate);
             HeavyClearInflightSeaf();
+            HeavyClearRecentSeafSpawns();
             was_host = 1;
         }
         if (!armed && tries < 8 && now >= mission_at && now - mission_at > 2000) {
@@ -1757,6 +1959,9 @@ static void Tick(HfMod* mod, float dt, void* user)
             int eff_clone_wars = 0, eff_constant = 0, eff_squads = 1, eff_interval_ms = 120000, eff_ceiling = 24;
             int eff_support_squads = OptionsEffectiveSupportSquads(live_diff);
             OptionsResolveForDifficulty(live_diff, &eff_clone_wars, &eff_constant, &eff_squads, &eff_interval_ms, &eff_ceiling);
+            if (game != 0) {
+                (void)HeavyCullExcessSeafOnGameThread(game, eff_ceiling);
+            }
 
             ULONGLONG eff_grace_ms = eff_clone_wars ? HEAVY_CLONE_WARS_LANDING_GRACE_MS : HEAVY_LANDING_GRACE_MS;
             int host_on_ground = (game != 0) ? ResolveLivingHostMissionGround(game, NULL, NULL, NULL) : 0;
@@ -1771,12 +1976,15 @@ static void Tick(HfMod* mod, float dt, void* user)
             int bot_admit_ok = (game != 0) ? HeavyCanAdmitSeafSpawn(game, eff_ceiling, &living_seaf, &walking_ai, &live_em) : 0;
 
             if (live_diff >= 1) {
+                int eff_step = SquadStepForDifficulty(live_diff);
+                int block_native = (!bot_admit_ok || eff_constant != 0) ? 1 : 0;
+                int cap_single = (live_diff >= 12 || eff_step > 0) ? 1 : 0;
                 EnterCriticalSection(&g_lock);
                 squad = g_squad;
                 tpl = g_tpl;
                 LeaveCriticalSection(&g_lock);
                 if ((squad == 1 || squad == 2) && tpl > 0x10000) {
-                    SyncTemplateForStepAndGate(tpl, SquadStepForDifficulty(live_diff), !bot_admit_ok);
+                    SyncTemplateState(tpl, eff_step, block_native, cap_single);
                 }
             }
 
@@ -1867,6 +2075,7 @@ static void Tick(HfMod* mod, float dt, void* user)
             g_call_left = 0;
             g_have_beacon = 0;
             HeavyClearInflightSeaf();
+            HeavyClearRecentSeafSpawns();
         }
     }
     if (state == HF_STATE_PREPARE_MISSION) return;
@@ -1876,7 +2085,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     tpl = g_tpl;
     LeaveCriticalSection(&g_lock);
     if ((squad == 1 || squad == 2) && tpl > 0x10000) {
-        SyncTemplateForStepAndGate(tpl, HeavyIsHostOrSolo() ? SquadStepForDifficulty(0) : 0, 0);
+        SyncTemplateState(tpl, 0, 0, 0);
     }
 }
 
@@ -2130,8 +2339,10 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     g_rescan = 1;
     InterlockedExchange(&g_worker_stop, 0);
     HeavyLandingGateReset(&g_landing_gate);
+    HeavyResetTemplateState();
     InitSig();
     InitializeCriticalSection(&g_lock);
+    HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
     Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.8: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
@@ -2141,6 +2352,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     /* Clonedivers local repair: the pool needs decoded game.dll; initialize in OnGameLoaded. */
     RegisterCallIn();
     if (!hf->subscribe(mod, HF_ON_STRATAGEM, OnCallIn, NULL, 0)) Log("could not listen for the SEAF Reinforcement throw");
+    if (!hf->subscribe(mod, HF_ON_SPAWN, OnSeafSpawnWatch, NULL, 0)) Log("could not listen for SEAF soldier spawns");
     if (hf->on(mod, HF_EVENT_GAME_LOADED, OnGameLoaded, NULL) != 0) Log("could not listen for game load");
     (void)hf->on(mod, HF_EVENT_SESSION_END, OnSessionEnd, NULL);
     g_on_game = tm_tick_join(hf, mod, Tick, NULL, "Heavy SEAF Presence") == 1;

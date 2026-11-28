@@ -18,9 +18,10 @@ extern "C" {
 #define HEAVY_LANDING_GRACE_MS            15000ULL
 #define HEAVY_CLONE_WARS_LANDING_GRACE_MS 7000ULL
 #define HEAVY_MAX_BOT_SAFE_SEAF_CEILING   48
-#define HEAVY_MAX_WALKING_AI_GATE         660u
-#define HEAVY_MAX_LIVE_EM_GATE            740u
-#define HEAVY_GWNAV_RESERVE_2048          (2048u - HEAVY_MAX_LIVE_EM_GATE) /* 1308u */
+#define HEAVY_MAX_WALKING_AI_GATE         510u
+#define HEAVY_MAX_LIVE_EM_GATE            590u
+#define HEAVY_EMERGENCY_CULL_WALKING_AI   700u
+#define HEAVY_GWNAV_RESERVE_2048          (2048u - HEAVY_MAX_LIVE_EM_GATE) /* 1458u */
 #define HEAVY_MAX_EQUIPS_PER_TICK         1u
 #define HEAVY_EQUIP_RETRY_BACKOFF_MS      250ULL
 #define HEAVY_EQUIP_MAX_WINDOW_MS         8000ULL
@@ -88,17 +89,17 @@ static inline void HeavyApplyHostMode(CdHeavySeafMode mode, int* out_constant, i
 {
     if (mode == CD_HEAVY_SEAF_CLONE_WARS) {
         if (out_constant) *out_constant = 1;
-        /* Use 1-slot zero-maintenance native 116u Clone Trooper squads bounded <= 48 troops inside the 1,024 GwNav::Bot budget. */
+        /* Constant drops owns all automatic waves; keep extra_squads=0 so native modifier-1401 never queues parallel Pelican bursts. */
         if (out_support_squads) *out_support_squads = 0;
         if (out_interval_seconds) *out_interval_seconds = 24;
         if (out_squads_per_wave) *out_squads_per_wave = 2;
-        if (out_extra_squads) *out_extra_squads = 5;
+        if (out_extra_squads) *out_extra_squads = 0;
     } else if (mode == CD_HEAVY_SEAF_CONSTANT) {
         if (out_constant) *out_constant = 1;
         if (out_support_squads) *out_support_squads = 1;
         if (out_interval_seconds) *out_interval_seconds = 90;
         if (out_squads_per_wave) *out_squads_per_wave = 1;
-        if (out_extra_squads) *out_extra_squads = 2;
+        if (out_extra_squads) *out_extra_squads = 0;
     } else if (mode == CD_HEAVY_SEAF_HEAVY) {
         if (out_constant) *out_constant = 0;
         if (out_support_squads) *out_support_squads = 1;

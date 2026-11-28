@@ -224,6 +224,7 @@ static void init_mock_world(void)
     memcpy(g_seaf_template + 20u, tf, 20u);
     memcpy(g_seaf_template + 40u, tadm, 8u);
     memcpy(g_seaf_template + 80u, ttail, 16u);
+    HeavyResetTemplateState();
 }
 
 static int g_mock_reloc_em_enabled = 0;
@@ -511,18 +512,18 @@ int main(int argc, char** argv)
     CHECK(OptionsConstant() == 1 && OptionsSupportSquads() == 1 && OptionsSquadsPerWave() == 1 && OptionsWaveIntervalMs() == 90000,
           "newer Launcher Apply enables constant mode");
 
-    /* Verify Clone Wars Grand Army preset ("heavySeaf":"clone-wars") -> 1-slot native 116u squads (support=0), 24s cadence, ceiling clamped <= 48, SquadStep=5 */
+    /* Verify Clone Wars Grand Army preset ("heavySeaf":"clone-wars") -> 1-slot native 116u squads (support=0), 24s cadence, ceiling clamped <= 48, extra_squads=0 (SquadStep=0) */
     CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"fasterCorpseCleanup\":true,\"seafWaveCeiling\":200}", t0 + 900000000ULL),
           "write clone-wars host options");
     OptionsMenuPoll(1.5f);
     CHECK(OptionsConstant() == 1 && OptionsSupportSquads() == 0 && OptionsCloneWars() == 1 &&
           OptionsSquadsPerWave() == 2 && OptionsWaveIntervalMs() == 24000 &&
-          OptionsWaveCeiling() == 48 && SquadStep() == 5,
-          "clone-wars preset configures 24s 2-squad native 116u Clone Trooper drops with GwNav-safe ceiling=48 and SquadStep=5");
+          OptionsWaveCeiling() == 48 && OptionsExtraSquads() == 0 && SquadStep() == 0,
+          "clone-wars preset configures 24s 2-squad native 116u Clone Trooper drops with GwNav-safe ceiling=48 and extra_squads=0");
 
-    /* Verify HeavyHasEntityHeadroom (<1,024 GwNav::Bot governor: <= 660 walking AI & <= 740 live EM) fails closed on read errors */
+    /* Verify HeavyHasEntityHeadroom (<1,024 GwNav::Bot governor: <= 510 walking AI & <= 590 live EM) fails closed on read errors */
     memset(g_factory_obj + 0xF32F18u, 0, 2048u * 24u);
-    CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 1, "empty EntityManager grants 2048 >= 1308 headroom");
+    CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 1, "empty EntityManager grants 2048 >= 1458 headroom");
     CHECK(HeavyHasEntityHeadroom(0u, HEAVY_GWNAV_RESERVE_2048) == 0, "null game base fails closed");
     g_mock_fail_factory_read = 1;
     CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 0, "failed factory pointer read fails closed");
@@ -533,21 +534,21 @@ int main(int argc, char** argv)
     g_mock_fail_desc_read = 1;
     CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 0, "failed descriptor bulk read fails closed");
     g_mock_fail_desc_read = 0;
-    for (uint32_t i = 0; i < 660u; ++i) {
+    for (uint32_t i = 0; i < 510u; ++i) {
         uint64_t res = 0x0002BA767DF856F3ULL;
         uint32_t eid = 1000u + i;
         memcpy(g_factory_obj + 0xF32F18u + (size_t)i * 24u + 0u, &res, 8);
         memcpy(g_factory_obj + 0xF32F18u + (size_t)i * 24u + 8u, &eid, 4);
     }
-    CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 0, "660 walking AI units blocks SEAF spawn before GwNav::Bot 1,024 pool");
+    CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 0, "510 walking AI units blocks SEAF spawn before GwNav::Bot 1,024 pool");
     init_mock_world();
 
     /* Restore constant mode for the wave-1 landing gate assertions below */
     CHECK(write_file_mtime(host_json, "{\"format\":1,\"chaosIntensity\":\"standard\",\"heavySeaf\":\"constant\",\"fasterCorpseCleanup\":true}", t0 + 1000000000ULL),
           "restore constant mode for landing gate test");
     OptionsMenuPoll(1.5f);
-    CHECK(OptionsCloneWars() == 0 && OptionsWaveCeiling() == 24 && SquadStep() == 2,
-          "reverting from clone-wars restores standard ceiling=24 and SquadStep<=5");
+    CHECK(OptionsCloneWars() == 0 && OptionsWaveCeiling() == 24 && SquadStep() == 0,
+          "reverting from clone-wars to constant keeps standard ceiling=24 and extra_squads=0");
 
     /* 3. Positive Mission-Ground Landing Gate & Stale Ship-Spawn Immunity + 10-arg 0x6ABDB0 ABI */
     /* On ship (state=HF_STATE_SHIP) with player life==3 (reproducing stale ship spawn!): */
@@ -673,20 +674,20 @@ int main(int argc, char** argv)
               "clone-wars preset preserves native 12/18, 10/18 SEAF template on Difficulty 10");
     }
 
-    g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12u; /* Difficulty 12: Clone Wars activates 2-squad native 116u wave AND raises template to 42/48, 40/48! */
+    g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12u; /* Difficulty 12: Clone Wars activates 2-squad native 116u wave AND zeroes native modifier-1401 template 0/0, 0/0! */
     g_test_now_ms_override = 330000ULL;
     Tick(fake_mod, 2.5f, NULL);
     g_test_now_ms_override = 333000ULL;
     Tick(fake_mod, 2.5f, NULL);
     CHECK(g_activate_calls == 2u && g_last_type == 116u, "Difficulty 12 dispatches 2-squad Clone Wars Republic SEAF wave");
     {
-        uint32_t tvals[4] = {0};
+        uint32_t tvals[4] = {99u, 99u, 99u, 99u};
         memcpy(&tvals[0], g_seaf_template + 12u, 4u);
         memcpy(&tvals[1], g_seaf_template + 16u, 4u);
         memcpy(&tvals[2], g_seaf_template + 40u, 4u);
         memcpy(&tvals[3], g_seaf_template + 44u, 4u);
-        CHECK(tvals[0] == 42u && tvals[1] == 48u && tvals[2] == 40u && tvals[3] == 48u,
-              "Difficulty 12 raises SEAF template to GwNav-safe 42/48, 40/48");
+        CHECK(tvals[0] == 0u && tvals[1] == 0u && tvals[2] == 0u && tvals[3] == 0u,
+              "Difficulty 12 Clone Wars (Constant drops=1) zeroes BOTH per_drop (0/0) and admission (0/0) so native modifier 1401 never bursts Pelicans");
     }
 
     /* Returning to Ship after Difficulty 12 restores SEAF template back to native 12/18, 10/18! */
@@ -786,11 +787,11 @@ int main(int argc, char** argv)
         /* Switching to Difficulty 12 still activates Clone Wars waves while honoring explicit 75s interval edit! */
         OptionsResolveForDifficulty(12, &ecw, &econ, &esq, &eiv, &eceil);
         CHECK(ecw == 1 && econ == 1 && esq == 2 && eiv == 75000 && eceil == 48 &&
-              OptionsEffectiveCloneWars(12) == 1 && SquadStepForDifficulty(12) == 5,
-              "Difficulty 12 activates Clone Wars (ceiling=48, SquadStep=5) while preserving explicit 75s session interval edit");
+              OptionsEffectiveCloneWars(12) == 1 && SquadStepForDifficulty(12) == 0,
+              "Difficulty 12 activates Clone Wars (ceiling=48, SquadStep=0) while preserving explicit 75s session interval edit");
     }
 
-    /* 4e. HellForge 0.5.0-beta relocated 4,096-record EntityManager: GwNav reserve scaling (1308 -> 3356)
+    /* 4e. HellForge 0.5.0-beta relocated 4,096-record EntityManager: GwNav reserve scaling (1458 -> 3506)
      *     and ResolveLivingHostMissionGround at descriptor slot 2,800 (> 2,048). */
     {
         init_mock_world();
@@ -812,24 +813,24 @@ int main(int argc, char** argv)
             for (uint32_t i = 0; i < 4096u; ++i) {
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 8u, &inv, 4u);
             }
-            /* Populate 620 walking AI entities (< 660 walking AI & < 740 live EM -> 3,476 free >= 3,356 scaled reserve -> PASS) */
-            for (uint32_t i = 0; i < 620u; ++i) {
+            /* Populate 480 walking AI entities (< 510 walking AI & < 590 live EM -> 3,616 free >= 3,506 scaled reserve -> PASS) */
+            for (uint32_t i = 0; i < 480u; ++i) {
                 uint64_t res = 0x123456789ABCDEF0ULL;
                 uint32_t eid = 0x5000u + i;
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 0u, &res, 8u);
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 8u, &eid, 4u);
             }
             CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 1,
-                  "4,096-slot relocated EM allows wave with 620 walking AI (3,476 free >= 3,356 scaled reserve)");
-            /* Add 40 more walking AI (660 walking AI == HEAVY_MAX_WALKING_AI_GATE -> BLOCK!) */
-            for (uint32_t i = 620u; i < 660u; ++i) {
+                  "4,096-slot relocated EM allows wave with 480 walking AI (3,616 free >= 3,506 scaled reserve)");
+            /* Add 30 more walking AI (510 walking AI == HEAVY_MAX_WALKING_AI_GATE -> BLOCK!) */
+            for (uint32_t i = 480u; i < 510u; ++i) {
                 uint64_t res = 0x123456789ABCDEF0ULL;
                 uint32_t eid = 0x5000u + i;
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 0u, &res, 8u);
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 8u, &eid, 4u);
             }
             CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 0,
-                  "4,096-slot relocated EM blocks wave at 660 walking AI to protect <1,024 GwNav::Bot ceiling");
+                  "4,096-slot relocated EM blocks wave at 510 walking AI to protect <1,024 GwNav::Bot ceiling");
 
             /* Move local host player's network map entry (net_id=0x33 -> char_id=0x555) to relocated slot 2,800 (> 2,048!) */
             uint32_t net_id = 0x33u, slot2800 = 2800u, char_id = 0x555u;
@@ -871,7 +872,7 @@ int main(int argc, char** argv)
         if (g_game_loaded_cb) g_game_loaded_cb(fake_mod, HF_EVENT_GAME_LOADED, NULL);
         CHECK(g_native_1401_spawn == mock_orig_1401_spawn, "native modifier-1401 Pelican spawner (0x94DC20) hooked cleanly");
 
-        CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"fasterCorpseCleanup\":true}", t0 + 6000000000ULL),
+        CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"fasterCorpseCleanup\":true}", MenuNowFileTime100ns() + 100000000ULL),
               "write clone-wars options for P0 native-1401 gate & 7s grace test");
         OptionsMenuPoll(1.5f);
 
@@ -935,10 +936,14 @@ int main(int argc, char** argv)
         CHECK(g_mock_orig_1401_calls == 1u && g_native_1401_blocked_drops == 2u,
               "native 1401 Pelican drop blocked synchronously at real_em_live=896 (prevents helldivers2.exe+0x801b03 crash!)");
 
-        /* Corpse wrappers (200 corpses + 400 walking AI = 600 EM, 400 walking AI < 660) do NOT falsely block SEAF drops,
-         * and restoring headroom re-opens template admission to 40/48! */
+        /* Corpse wrappers (200 corpses + 350 walking AI = 550 EM >= 510, 350 walking AI < 510 & 550 < 590) do NOT falsely block SEAF drops;
+         * under Constant drops=0 (heavySeaf="heavy"), per_drop is capped to 6/6 (1 shuttle) and admission opens to 22/30! */
+        CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"standard\",\"chaosIntensity\":\"standard\",\"heavySeaf\":\"heavy\",\"fasterCorpseCleanup\":true}", MenuNowFileTime100ns() + 200000000ULL),
+              "switch to heavySeaf=heavy (constant=0, extra=2) to verify 6/6 1-shuttle per_drop cap");
+        OptionsMenuPoll(1.5f);
+        g_settings_obj[CD_LG_DIFFICULTY_OFF] = 10u;
         memset(g_factory_obj + 0xF32F18u + 10u * 24u, 0, 900u * 24u);
-        for (uint32_t i = 0; i < 400u; ++i) {
+        for (uint32_t i = 0; i < 350u; ++i) {
             uint64_t eres = 0x0002BA767DF856F3ULL;
             uint32_t eid = 0x9000u + i;
             memcpy(g_factory_obj + 0xF32F18u + (size_t)(10u + i) * 24u + 0u, &eres, 8u);
@@ -947,19 +952,25 @@ int main(int argc, char** argv)
         for (uint32_t i = 0; i < 200u; ++i) {
             uint64_t cres = 0x62928899DAC02979ULL; /* Corpse wrapper */
             uint32_t eid = 0xB000u + i;
-            memcpy(g_factory_obj + 0xF32F18u + (size_t)(420u + i) * 24u + 0u, &cres, 8u);
-            memcpy(g_factory_obj + 0xF32F18u + (size_t)(420u + i) * 24u + 8u, &eid, 4u);
+            memcpy(g_factory_obj + 0xF32F18u + (size_t)(370u + i) * 24u + 0u, &cres, 8u);
+            memcpy(g_factory_obj + 0xF32F18u + (size_t)(370u + i) * 24u + 8u, &eid, 4u);
         }
         g_test_now_ms_override = 519000ULL;
         Tick(fake_mod, 0.5f, NULL);
         Native1401SpawnDetour(0x1234u, 0u, 0u, 0u);
         {
-            uint32_t adm[2] = {0u, 0u};
-            memcpy(&adm[0], g_seaf_template + 40u, 4u);
-            memcpy(&adm[1], g_seaf_template + 44u, 4u);
-            CHECK(g_mock_orig_1401_calls == 2u && adm[0] == 40u && adm[1] == 48u,
-                  "400 walking AI + 200 corpses re-opens template admission 40/48 and permits native 1401 Pelican");
+            uint32_t tvals[4] = {0u, 0u, 0u, 0u};
+            memcpy(&tvals[0], g_seaf_template + 12u, 4u);
+            memcpy(&tvals[1], g_seaf_template + 16u, 4u);
+            memcpy(&tvals[2], g_seaf_template + 40u, 4u);
+            memcpy(&tvals[3], g_seaf_template + 44u, 4u);
+            CHECK(g_mock_orig_1401_calls == 2u && tvals[0] == 6u && tvals[1] == 6u && tvals[2] == 22u && tvals[3] == 30u,
+                  "350 walking AI + 200 corpses permits native 1401 Pelican and caps per_drop to 6/6 (1 shuttle) with 22/30 admission");
         }
+        /* Restore clone-wars (ceiling=48) for 4g in-flight cargo reservation & #82 excess SEAF culling tests below */
+        CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"fasterCorpseCleanup\":true}", MenuNowFileTime100ns() + 300000000ULL),
+              "restore clone-wars for 4g & #82 culling tests"); g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12u;
+        OptionsMenuPoll(1.5f);
 
         /* 4g. In-flight Pelican cargo reservation (+6/shuttle, reconciled on troop spawn or 25s expiry, cleared on mission reset):
          *     - 47 living SEAF (< 48 ceiling, < 6 remaining) blocks a new 6-troop shuttle (no overshoot to 53!)
@@ -1020,6 +1031,66 @@ int main(int argc, char** argv)
         Tick(fake_mod, 2.5f, NULL);
         CHECK(g_inflight_last_living == -1 && g_inflight_shuttles[0].remaining_troops == 0,
               "mission exit to HF_STATE_SHIP clears all in-flight Pelican reservations");
+
+        /* 4h. #82 Game-Thread Excess SEAF Culling via RemoveEntity (0xFDC310):
+         *     - Spawning 54 SEAF soldiers (> 48 ceiling) triggers urgent next-frame cull of 6 newest soldiers -> 48 left!
+         *     - Surging walking_ai to 705 (>= 700) culls SEAF soldiers immediately on game thread! */
+        static unsigned s_mock_removed_seaf = 0u;
+        static uint32_t s_last_removed_eid = 0u;
+        struct LocalRemoveHook {
+            static void call(void* em_root, uint32_t eid) {
+                if (em_root == (void*)g_factory_obj && eid != 0u) {
+                    ++s_mock_removed_seaf;
+                    s_last_removed_eid = eid;
+                    for (uint32_t s = 0; s < 2048u; ++s) {
+                        uint32_t cur = 0u;
+                        memcpy(&cur, g_factory_obj + 0xF32F18u + (size_t)s * 24u + 8u, 4u);
+                        if (cur == eid) {
+                            memset(g_factory_obj + 0xF32F18u + (size_t)s * 24u, 0, 24u);
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        g_test_remove_entity_override = LocalRemoveHook::call;
+        g_mock_state = HF_STATE_MISSION;
+        g_mock_mission_mode = 3u;
+        g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12u;
+        memset(g_factory_obj + 0xF32F18u + 10u * 24u, 0, 900u * 24u);
+        for (uint32_t i = 0; i < 54u; ++i) {
+            uint64_t sres = g_seaf_soldier_hashes[i % 11u];
+            uint32_t eid = 0x8100u + i;
+            memcpy(g_factory_obj + 0xF32F18u + (size_t)(10u + i) * 24u + 0u, &sres, 8u);
+            memcpy(g_factory_obj + 0xF32F18u + (size_t)(10u + i) * 24u + 8u, &eid, 4u);
+            if (i >= 48u) {
+                HfSpawnEvent sev{};
+                sev.info.size = sizeof sev;
+                sev.info.kind = HF_ON_SPAWN;
+                sev.entity = eid;
+                sev.resource = sres;
+                sev.authority = 1u;
+                OnSeafSpawnWatch(fake_mod, &sev.info, NULL);
+            }
+        }
+        g_test_now_ms_override = 552000ULL;
+        Tick(fake_mod, 0.016f, NULL); /* Single 16ms frame (< 0.25s!) must still execute urgent spawn cull! */
+        CHECK(s_mock_removed_seaf == 6u && s_last_removed_eid != 0u,
+              "#82: urgent game-thread cull removes 6 excess SEAF soldiers (> 48 ceiling) on the very next 16ms frame");
+
+        /* Add 660 Automaton enemies alongside 45 SEAF -> walking_ai >= 705 (>= 700) -> culls SEAF down below 700! */
+        s_mock_removed_seaf = 0u;
+        for (uint32_t i = 0; i < 660u; ++i) {
+            uint64_t eres = 0x0002BA767DF856F3ULL;
+            uint32_t eid = 0xC000u + i;
+            memcpy(g_factory_obj + 0xF32F18u + (size_t)(80u + i) * 24u + 0u, &eres, 8u);
+            memcpy(g_factory_obj + 0xF32F18u + (size_t)(80u + i) * 24u + 8u, &eid, 4u);
+        }
+        g_test_now_ms_override = 553000ULL;
+        Tick(fake_mod, 0.30f, NULL);
+        CHECK(s_mock_removed_seaf >= 12u,
+              "#82: walking_ai >= 700 emergency game-thread cull sheds SEAF soldiers via RemoveEntity (0xFDC310)");
+        g_test_remove_entity_override = NULL;
     }
 
     /* 5. Session end stops worker flag */
