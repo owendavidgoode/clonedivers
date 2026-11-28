@@ -11,6 +11,7 @@ internal static class LauncherRedesignTests
     internal static async Task Run(string area, Action<bool, string> check)
     {
         Console.WriteLine("Launcher redesign: OperationProgress, SpeedTracker, Throttler, Drives, AccountSyncTracker, PackSizeEstimator, Recovery Pruning");
+        await AccountSyncTests.Run(area, check);
 
         // 1. OperationProgress metrics & formatting
         var p = new OperationProgress("Downloading Star Wars pack", "file.patch_0", 142, 378, 5_368_709_120, 10_737_418_240, 50 * 1024 * 1024, TimeSpan.FromSeconds(105));

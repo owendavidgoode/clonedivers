@@ -5,8 +5,10 @@
 The HF 0.5 / SDK 20 development candidate now separates walking-AI pressure from
 map props and guards the native 512-slot director roster against exhaustion.
 See the [recovery and live-test record](maintenance/2026-11-28-spawn-pressure.md)
-for package pins, Carbon harness evidence, the owned-Warbond sync requirement,
-and observed startup-intro playback. Public releases below remain unchanged.
+for package pins, Carbon harness evidence, and observed startup-intro playback.
+The owned-Warbond account snapshot has since been refreshed and verified;
+[direct official account sync](maintenance/2026-11-28-account-sync.md) is now
+integrated into the Windows launcher. Public releases below remain unchanged.
 
 ## November 27, 2026 (`v2.2.2` / `linux-v0.11.2` live; `LEVEL 12: STORMTROOPER` on EmpireDivers, all launcher goodies enabled by default, and `build25480438-r15`)
 

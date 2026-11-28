@@ -86,6 +86,11 @@ The game is closed; no public release or push was performed.
 
 ## Warbonds and startup intro
 
+**Follow-up resolved:** a fresh official capture is now verified and imported,
+and direct account sync is integrated into the Windows launcher. See the
+[account sync record](2026-11-28-account-sync.md) for evidence and the updated
+launcher hash. The findings below describe the original diagnosis.
+
 The user confirmed **owned Warbonds visible but locked**. All 16 owned tokens
 remain present. Official backend `profile import-preview` rejects the account
 snapshot: `This snapshot was sealed by an older HellForge. Sync again.`

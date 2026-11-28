@@ -1588,7 +1588,8 @@ public sealed class WindowsForgeHost : IForgeUiHost
             gameRunning: Game.IsRunning(),
             accountCaptured: lastAccount?.Captured == true,
             accountImported: lastAccount?.Imported == true,
-            syncRequested: syncRequested);
+            syncRequested: syncRequested,
+            directSync: true);
 
         var modeDesc = preferences.IsRegular
             ? "Regular Helldivers 2 + 18-mod gameplay preset"
@@ -1857,12 +1858,22 @@ public sealed class WindowsForgeHost : IForgeUiHost
             var client = CreateClient(setupInstallRoot);
             await HellForgeForm.SelectAccountAction(client, lifetime.Token);
             CreateAccount(setupInstallRoot).DisableAutoApply();
-            HellForgeForm.OpenManager(setupInstallRoot);
             syncRequested = true;
-            setupDetail = "HellForge opened. Choose Profile → Account sync → Sync Inventory, pass HD2's title screen, quit HD2, then close HellForge.";
+            setupCanCancel = false;
+            await HellForgeAccountSync.RunAsync(setupInstallRoot, new Progress<string>(text =>
+            {
+                setupDetail = text;
+                SetProgress(new(text, IsIndeterminate: true, CanCancel: false), forSetup: true);
+                Notify();
+            }), lifetime.Token);
+            await HellForgeForm.ImportAccountAction(client, lifetime.Token);
+            await HellForgeForm.TryOpenWarbondsAction(client, lifetime.Token);
+            lastAccount = await CreateAccount(setupInstallRoot).ReadAsync(lifetime.Token);
+            syncRequested = false;
+            if (lastAccount.Imported) { setupStep = 4; setupDetail = null; UiSoundEffects.PlayCompletion(); }
         }
-        catch (Exception e) { setupDetail = e.Message; }
-        finally { setupBusy = false; Notify(); }
+        catch (Exception e) { syncRequested = false; setupDetail = e.Message; }
+        finally { setupBusy = false; SetProgress(null, forSetup: true); Notify(); }
     }
 
     async Task RunSetupAccountImportAsync()
