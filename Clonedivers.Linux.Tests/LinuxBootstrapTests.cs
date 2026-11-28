@@ -200,7 +200,7 @@ internal static class LinuxBootstrapTests
         {
             (4104, "HellForge.Cli", [Path.Combine(normRoot, "app", "cli-linux", "HellForge.Cli"), "play", "--install", normRoot]),
             (4105, "proton", ["/home/deck/.steam/compatibilitytools.d/GE-Proton/proton", "waitforexitandrun"]),
-            (4106, "pressure-vessel", ["/usr/libexec/steam-runtime-tools-0/pressure-vessel-wrap", "--"]),
+            (4106, "pressure-vessel", ["/usr/libexec/steam-runtime-tools-0/pressure-vessel-wrap", "--", Path.Combine(normRoot, "hf-inner.sh")]),
             (4107, "Main", [@"C:\HellForge\game\bin\helldivers2.exe"])
         })
         {

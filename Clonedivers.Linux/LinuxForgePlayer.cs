@@ -890,6 +890,19 @@ internal static class LinuxStaleSessionGuard
     static string? IsOrphanWrapperOrInnerBridge(string comm, IReadOnlyList<string> cmdline, string? exe)
     {
         static string Leaf(string? p) => string.IsNullOrEmpty(p) ? "" : p[(p.LastIndexOfAny(['/', '\\']) + 1)..];
+        var firstLeaf = cmdline.Count > 0 ? Leaf(cmdline[0]) : "";
+        var exeLeaf = Leaf(exe);
+        foreach (var candidate in new[] { comm, exeLeaf, firstLeaf })
+        {
+            if (!string.IsNullOrEmpty(candidate) &&
+                (candidate.Equals("proton", StringComparison.OrdinalIgnoreCase) ||
+                 candidate.StartsWith("pressure-vessel", StringComparison.OrdinalIgnoreCase) ||
+                 candidate.Equals("pv-adverb", StringComparison.OrdinalIgnoreCase) ||
+                 candidate.Equals("steam-runtime-launch-client", StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+        }
         foreach (var arg in cmdline)
         {
             var leaf = Leaf(arg);
@@ -898,7 +911,6 @@ internal static class LinuxStaleSessionGuard
         }
         if (comm is "hf-inner.sh" or "hellforge-offli" or "hellforge-linux")
             return comm;
-        var exeLeaf = Leaf(exe);
         if ((exeLeaf.Equals("HellForge.Cli", StringComparison.OrdinalIgnoreCase) ||
              cmdline.Any(a => Leaf(a).Equals("HellForge.Cli", StringComparison.OrdinalIgnoreCase))) &&
             cmdline.Contains("steam-bridge", StringComparer.Ordinal) &&

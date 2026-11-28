@@ -12,7 +12,7 @@ internal static class GameplayInstallTests
     {
         var catalog = HellForgeGameplayCatalog.Pinned;
         catalog.Validate();
-        check(catalog.Id == "build25480438-r17" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8717285 &&
+        check(catalog.Id == "build25480438-r17" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8717138 &&
             SquadFingerprint.Compute(catalog) == "r17-a26f",
             "the r17 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r17-a26f");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
@@ -60,9 +60,9 @@ internal static class GameplayInstallTests
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.EmpireTieSwitch) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.EmpireTieSwitch),
             "Star Wars Per-Attack Air Wing 0.4.0 is optional and enabled across both Empire and Clonedivers mode presets");
-        check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.6" && cameraPullback.Bytes == 36423 &&
-            cameraPullback.Sha256 == "8ed5df776d87fa7a025cab804f12b36b411f85d80569cdd8169a4cefecc975b3" &&
-            cameraPullback.ContentHash == "a9769817d7414c5e3ce811e7f05e6f10b3a65990878f2ce0dd59b7d2a5c537e3" &&
+        check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.6" && cameraPullback.Bytes == 37044 &&
+            cameraPullback.Sha256 == "6c8738b0d7d2c5f62b3c1b43c67f7e21d4646fdcd5d026da59cdeaf74d9791cc" &&
+            cameraPullback.ContentHash == "6c9ecf8720eb136588e7a90d14aa97046829d1e77aa031132670924fc35bf2b0" &&
             cameraPullback.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-camera-pullback-0.1.6.zip",
             "Empire & Clone Camera Pullback is optional with the exact 0.1.6 SDK-20 1P/3P peer-handoff release pins");
         check(walkerHud.Name == "AT-TE Titanfall Tactical Cockpit HUD" && walkerHud.Version == "0.1.0" && walkerHud.Bytes == 28243 &&
@@ -82,9 +82,9 @@ internal static class GameplayInstallTests
             swLoc.ContentHash == "cae727ce6ecadf901fbbb4f09ac1c74028dd6c1f5851ee4e8697b1b5acd8f198" &&
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/starwars-localization-0.2.0.zip",
             "Star Wars Localization Bridge is optional with the exact 0.2.0 Death Star & Gonk Droid release pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.2" && chaos.Bytes == 98207 &&
-            chaos.Sha256 == "7bf62266876471bc93278f56d35b7cce039d50c898de66995758ca8bb2a98ce3" &&
-            chaos.ContentHash == "cb88ac2888784fe9002777f2aee9cd356d11d7fc33fef942129568b99dff4b9c" &&
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.2" && chaos.Bytes == 97439 &&
+            chaos.Sha256 == "b3dc458192a41da9fdb45185171cbffe16800529c6a49f36da8f17895f35bc19" &&
+            chaos.ContentHash == "ad0dcb216ac09576c4d0921451977249d10c8ac0b5ce6eb3d0f29b6268ced801" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/chaos-invasions-0.5.2.zip",
             "Chaos Invasions is optional with the exact 0.5.2 SDK-20 air-run & AT-TE support release pins");
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.4" && corpseCleanup.Bytes == 81710 &&
