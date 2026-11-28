@@ -8,7 +8,9 @@
  *   2. Wwise 512-voice uncap via AK::SoundEngine::SetMaxNumVoicesLimit(512) (vanilla Init.bnk = 140).
  *   3. Genuine 12th Difficulty Slot ("CLONE WARS" / "STORMTROOPER") configured as a clean 1-primary / 5-optional
  *      battle (<= 14 HUD/map markers < DIF_MARKER_SLOTS = 16) while leaving D11 ("HELL FORGE") 2-primary / 8-optional.
- *   4. Tighter ~700 m (~1.7x, 0.685f * 1,024 m = 701.4 m) playable battlefield radius for continuous action.
+ *   4. Full-scale 0.940f (~962.6 m, >= 0.900f D12 floor) playable battlefield radius factor so multi-stamp
+ *      wilderness missions (e.g. type 43 Orbital Cannons) pass SpreadLocations with 0 restarts while 65-185 m
+ *      outer swarms and > 260 m straggler recycling keep combat concentrated around the squad.
  *   5. Hard < 1,024 GwNav::Bot Governor & Hybrid Clone Wars Theater:
  *      - 1-syscall bulk EntityManager descriptor snapshot tracking BOTH live_slots and walking_ai_slots.
  *      - Tight <= 620 walking-AI cap & <= 580 active Director patrol/reinforce valve so total GwNav::Bots
@@ -54,7 +56,8 @@
 #define UK_DIRECTOR_VALVE_STOP_WALKING  580u
 #define UK_DIRECTOR_VALVE_RESUME_WALKING 520u
 #define UK_FOREIGN_HEADROOM_SLOTS       72
-#define UK_DEFAULT_MAP_RADIUS_FACTOR    0.685f /* 701.4 m (~1.7x Super Helldive 410 m) */
+#define UK_DEFAULT_MAP_RADIUS_FACTOR    0.940f /* 962.6 m default (0 restarts on multi-stamp D12 type 43 wilderness maps) */
+#define UK_MIN_D12_MAP_RADIUS_FACTOR    0.900f /* 921.6 m minimum D12 floor so multi-stamp SpreadLocations never starves */
 #define UK_D12_MAJOR_OBJECTIVES         1u
 #define UK_D12_OPTIONAL_OBJECTIVES      5u
 
@@ -231,12 +234,15 @@ typedef struct ChaosUltrakillState {
 static inline float UltrakillResolveRadiusFactor(const CdHostOptions* ho)
 {
     float radius_factor = UK_DEFAULT_MAP_RADIUS_FACTOR;
-    if (ho && ho->map_radius_permille >= 380 && ho->map_radius_permille <= 850) {
+    if (ho && ho->map_radius_permille >= 380 && ho->map_radius_permille <= 950 &&
+        ho->map_radius_permille != 920) {
         radius_factor = (float)ho->map_radius_permille / 1000.0f;
-    } else if (ho && ho->map_radius_permille > 850 && ho->map_radius_permille <= 940 &&
-               ho->theater_preset == CD_THEATER_LEVEL12_ULTRAKILL &&
-               ho->map_radius_permille != 920) {
-        radius_factor = (float)ho->map_radius_permille / 1000.0f;
+    }
+    /* D12 multi-stamp wilderness missions (e.g. type 43 Orbital Cannons) with HellForge 0.5.0-beta's
+     * 2.0x diskBits (lg+0x2D7C) and 65.8 m coarse route-cell spacing require >= 0.900f (0.940f default;
+     * legacy HostMutatorConfig default 920 also upgrades to 0.940f) so SpreadLocations never starves. */
+    if (radius_factor < UK_MIN_D12_MAP_RADIUS_FACTOR) {
+        radius_factor = UK_MIN_D12_MAP_RADIUS_FACTOR;
     }
     return radius_factor;
 }

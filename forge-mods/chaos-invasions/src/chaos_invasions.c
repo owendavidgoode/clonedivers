@@ -53,11 +53,9 @@
 #define CHAOS_PRELOAD_RATE_PER_S       12.0f
 #define CHAOS_PRELOAD_FACTION_WAIT_S   0.5f
 
-#define CHAOS_PKG_EAGLE_BASE       0x2C26BC4C6592FA14ull
 #define CHAOS_PKG_COMBAT_WALKER    0x22749A294788AF66ull
 #define CHAOS_PKG_EXO49_ATTE       0xE72D3E9B05C3DB0Bull
 #define CHAOS_ENTITY_EXO49_ATTE    0xC2D449ECF7FACAB1ull
-#define CHAOS_STRAT_TABLE_RVA      0x37CB600u
 #define CHAOS_MAX_OWNED_PKGS       384u
 #define CHAOS_MAX_AUX_BUNDLE_PKGS  6
 #define CHAOS_STRAGGLER_MAX_R_M    260.0f
@@ -205,8 +203,6 @@ static uint8_t s_refmap_scan_buf[4096u * 16u];
 typedef struct ChaosAirRunState {
     float friendly_cd_s;
     float enemy_cd_s;
-    int eagle_pkg_requested;
-    int eagle_pkg_resident;
     int strafe_burst_rem;
     int strafe_is_friendly;
     float strafe_step_cd_s;
@@ -297,7 +293,6 @@ typedef struct ChaosNativeMock {
     int (*alive_override)(uint32_t entity);
     void (*remove_entity)(void* em_root, uint32_t entity);
     uint32_t* (*request_entity_spawn)(uint32_t* out_entity, uint64_t resource, void* creation);
-    int (*activate_beacon_override)(uint32_t strat_type, const float pos[3]);
 } ChaosNativeMock;
 static ChaosNativeMock g_mock;
 #endif
@@ -2738,7 +2733,7 @@ static void UltrakillSyncDirectorPatrolValve(int close_valve)
 
 static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, float dt)
 {
-    /* Sync playable radius factor on 2x generated missions (~701 m = 0.685f default). */
+    /* Sync playable radius factor on 2x generated missions (0.940f default, >= 0.900f floor). */
     uintptr_t ctx = 0, lg = 0;
     uint32_t mode = 0;
     if (ReadPtr(gbase + UK_CONTEXT_RVA, &ctx) && ReadPtr(ctx + UK_CONTEXT_LG_OFF, &lg) &&
@@ -2748,6 +2743,7 @@ static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, flo
             ReadMem(lg + UK_LG_BORDER_RADIUS_OFF, &border_r, 4) &&
             isfinite(cur_r) && isfinite(border_r) && border_r >= 0.60f) {
             float want_r = UltrakillResolveRadiusFactor(&g_host_opts);
+            if (want_r < UK_MIN_D12_MAP_RADIUS_FACTOR) want_r = UK_MIN_D12_MAP_RADIUS_FACTOR;
             if (want_r > border_r - 0.01f) want_r = border_r - 0.01f;
             if (fabsf(want_r - cur_r) > 0.005f) {
                 uint32_t bits = 0;
@@ -3039,19 +3035,6 @@ static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t es
     return 0;
 }
 
-static int ChaosBuildEagleAirBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS])
-{
-    int n = 0;
-    uintptr_t srow = 0;
-    uint64_t row_pkg = 0ULL;
-    if (gbase && ReadPtr(gbase + CHAOS_STRAT_TABLE_RVA + (uintptr_t)HF_STRATAGEM_EAGLE_STRAFING_RUN * 8u, &srow) &&
-        srow != 0u && ReadMem(srow + 0xA8u, &row_pkg, 8) && row_pkg != 0ULL && row_pkg != ~0ULL) {
-        out_pkgs[n++] = row_pkg;
-    }
-    out_pkgs[n++] = CHAOS_PKG_EAGLE_BASE;
-    return n;
-}
-
 static int ChaosBuildAtteBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS])
 {
     int n = 0;
@@ -3142,114 +3125,11 @@ static int ChaosPickAirRunTarget(uintptr_t gbase, const float (*players)[3], int
     return 0;
 }
 
-static int ChaosTryDispatchNativeEagleBeacon(uintptr_t gbase, const float target_pos[3])
-{
-#ifdef CHAOS_UNIT_TEST
-    if (g_mock.activate_beacon_override) {
-        return g_mock.activate_beacon_override(HF_STRATAGEM_EAGLE_STRAFING_RUN, target_pos);
-    }
-    (void)gbase;
-    return 0;
-#else
-    static const uint8_t kSearchPin[30] = {
-        0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x48, 0x8d, 0x6c, 0x24, 0x80,
-        0x48, 0x81, 0xec, 0x80, 0x01, 0x00, 0x00, 0x48, 0x8b, 0x05, 0xf2, 0x30, 0xf9, 0x01
-    };
-    static const uint8_t kQueryPin[25] = {
-        0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x20, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
-        0x41, 0x57, 0x48, 0x8d, 0xa8, 0x48, 0xfe, 0xff, 0xff
-    };
-    static const char kDispatchPat[] =
-        "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 B0 FC FF FF 48 81 EC 50 04 00 00 48 8B 05 3A 02 F9 01";
-    static uint8_t s_ctl[0x8E8];
-    static uint8_t s_front[0x8A0];
-    static uint8_t s_mgr_raw[160];
-
-    if (!hf || !hf->read_code) return 0;
-    uint8_t sb[30], qb[25];
-    if (hf->read_code(gbase + 0x6A8F00u, sb, sizeof sb) != 0 || memcmp(sb, kSearchPin, sizeof sb) != 0 ||
-        hf->read_code(gbase + 0x13CAA80u, qb, sizeof qb) != 0 || memcmp(qb, kQueryPin, sizeof qb) != 0)
-        return 0;
-
-    int disp_ok = (hf->size >= offsetof(HfApi, code_matches) + sizeof(hf->code_matches) &&
-                   hf->code_matches != NULL && hf->code_matches(gbase + 0x6ABDB0u, kDispatchPat));
-    if (!disp_ok) return 0;
-
-    uintptr_t rec = 0, pm = 0, em = 0, player_obj = 0, manager = 0, world = 0;
-    uint32_t def_id = 0, pcount = 0, s = 0, owner = 0, character = 0, invalid = 0;
-    if (!ReadPtr(gbase + 0x37CB600u + (uintptr_t)HF_STRATAGEM_EAGLE_STRAFING_RUN * 8u, &rec) ||
-        !ReadMem(rec, &def_id, 4) || def_id != HF_STRATAGEM_EAGLE_STRAFING_RUN)
-        return 0;
-    if (!ReadMem(gbase + 0x3483C34u, &invalid, 4)) return 0;
-    if (!ReadPtr(gbase + CHAOS_PLAYERS_RVA, &pm) || !ReadMem(pm + 0x84u, &pcount, 4) || pcount == 0 || pcount > 4u ||
-        !ReadPtr(gbase + CHAOS_ENTITIES_RVA, &em))
-        return 0;
-
-    uint64_t local_peer = 0;
-    uintptr_t user_ptr = 0;
-    if (ReadPtr(gbase + CHAOS_LOCAL_USER_RVA, &user_ptr)) ReadMem(user_ptr + 0xB398u, &local_peer, 8);
-    CdEmLayout em_layout = cd_em_resolve_hf(gbase, hf->read);
-    int picked = 0;
-    for (s = 0; s < pcount && !picked; ++s) {
-        uint64_t speer = 0;
-        uint32_t slife = 0, snet = 0, sowner = 0, sidx = 0, char_id = 0;
-        if (!ReadMem(pm + 0x2C8u + (uintptr_t)s * 0x38u, &speer, 8)) continue;
-        if (local_peer != 0ULL && speer != local_peer) continue;
-        if (!ReadMem(pm + 0x2E0u + (uintptr_t)s * 0x38u, &slife, 4) || slife != 3u) continue;
-        if (!ReadMem(pm + 0x3A8u + (uintptr_t)s * 0x20u, &snet, 4) || snet == 0x7FFFu) continue;
-        if (!ReadPtr(pm + 0xE8u + (uintptr_t)s * 8u, &player_obj) || !ReadMem(player_obj + 8u, &sowner, 4)) continue;
-        if (!HashFindU32(em + 0xF22EC8u, snet, &sidx) || sidx >= em_layout.capacity) continue;
-        uintptr_t drec = cd_em_record_at(em, em_layout.records_offset, sidx);
-        if (!drec || !ReadMem(drec + 8u, &char_id, 4) || char_id == 0u || char_id == 0xFFFFFFFFu || char_id == invalid)
-            continue;
-        owner = sowner;
-        character = char_id;
-        picked = 1;
-    }
-    if (!picked) return 0;
-
-    uint8_t* mgr_copy = (uint8_t*)(((uintptr_t)s_mgr_raw + 15u) & ~(uintptr_t)15u);
-    if (!ReadPtr(gbase + 0x33266B0u, &manager) || !ReadMem(manager, mgr_copy, 128)) return 0;
-    memcpy(&world, mgr_copy + 8u, 8);
-    if (!world) return 0;
-
-    memset(s_ctl, 0, sizeof s_ctl);
-    uintptr_t ctl_va = (uintptr_t)s_ctl;
-    memcpy(mgr_copy + 0x68u, &ctl_va, 8);
-    memcpy(s_ctl + 0x30u, target_pos, 12);
-
-    uint8_t src[60];
-    memset(src, 0, sizeof src);
-    uint32_t stype = HF_STRATAGEM_EAGLE_STRAFING_RUN;
-    memcpy(src + 0u, &stype, 4);
-    memcpy(src + 8u, &invalid, 4);
-    memcpy(src + 12u, &character, 4);
-    memcpy(src + 16u, target_pos, 12);
-    memcpy(src + 28u, &invalid, 4);
-    float approach[3] = {target_pos[0], target_pos[1], target_pos[2]};
-
-    typedef unsigned char (*SearchFn)(void*, uint32_t, const void*, float*, int);
-    SearchFn search_fn = (SearchFn)(gbase + 0x6A8F00u);
-    if (!search_fn(mgr_copy, 0u, src, approach, 1) ||
-        !isfinite(approach[0]) || !isfinite(approach[1]) || !isfinite(approach[2]))
-        return 0;
-
-    memcpy(s_front, s_ctl + 0x40u, sizeof s_front);
-    memcpy(s_front + 0x3A4u, &character, 4);
-    memcpy(s_front + 0x3B4u, &invalid, 4);
-    memcpy(s_front + 0x3F8u, &invalid, 4);
-
-    HfFn_ActivateStratagemBeacon dispatch_fn =
-        (hf->size >= offsetof(HfApi, hook_function) + sizeof(void*) && hf->function != NULL)
-            ? hf_fn_ActivateStratagemBeacon(self)
-            : NULL;
-    if (!dispatch_fn) dispatch_fn = (HfFn_ActivateStratagemBeacon)(gbase + 0x6ABDB0u);
-    (void)dispatch_fn((void*)manager, -1, owner, approach, s_front, stype, 0ULL, 0ULL, 0ULL, 0ULL);
-    return 1;
-#endif
-}
-
-static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esize, int live_diff,
+/* NOTE: Never call ActivateStratagemBeacon (0x6ABDB0) with slot == -1 for Eagle hangar stratagems
+ * (e.g. HF_STRATAGEM_EAGLE_STRAFING_RUN = 30): the engine dereferences [rcx + 8] on the missing Eagle
+ * hangar loadout slot record at game.dll+0x6ACB86. Friendly & enemy air runs execute directly via
+ * hf->spawn_projectile overhead strafing tracks below. */
+static void ServiceTacticalAirRuns(uintptr_t gbase, int live_diff,
                                    const float (*living_pos)[3], int living_players, float dt)
 {
     if (!Host() || !landed || living_players <= 0 || !config.air_runs_enabled) {
@@ -3301,13 +3181,6 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
         }
     }
 
-    {
-        uint64_t eagle_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
-        int eagle_cnt = ChaosBuildEagleAirBundle(gbase, eagle_pkgs);
-        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, eagle_pkgs, eagle_cnt,
-                                        &g_air_runs.eagle_pkg_requested, &g_air_runs.eagle_pkg_resident);
-    }
-
     if (g_air_runs.friendly_cd_s <= 0.0f) {
         g_air_runs.friendly_cd_s = 12.0f + (float)(NextRand() % 8u);
     } else {
@@ -3315,22 +3188,17 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
         if (g_air_runs.friendly_cd_s <= 0.0f) {
             g_air_runs.friendly_cd_s = 32.0f + (float)(NextRand() % 14u);
             float tpos[3], tdir[2];
-            if (g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 16u &&
+            if (can_proj && g_air_runs.strafe_burst_rem == 0 &&
                 ChaosPickAirRunTarget(gbase, living_pos, living_players, 48.0f, 118.0f, 26.0f, tpos, tdir)) {
-                int native_eagle = g_air_runs.eagle_pkg_resident
-                                   ? ChaosTryDispatchNativeEagleBeacon(gbase, tpos)
-                                   : 0;
-                if (g_air_runs.strafe_burst_rem == 0) {
-                    g_air_runs.strafe_is_friendly = 1;
-                    g_air_runs.strafe_burst_rem = 8;
-                    g_air_runs.strafe_step_idx = 0;
-                    g_air_runs.strafe_step_cd_s = 0.0f;
-                    memcpy(g_air_runs.strafe_start, tpos, 12);
-                    memcpy(g_air_runs.strafe_dir, tdir, 8);
-                }
+                g_air_runs.strafe_is_friendly = 1;
+                g_air_runs.strafe_burst_rem = 8;
+                g_air_runs.strafe_step_idx = 0;
+                g_air_runs.strafe_step_cd_s = 0.0f;
+                memcpy(g_air_runs.strafe_start, tpos, 12);
+                memcpy(g_air_runs.strafe_dir, tdir, 8);
                 ++g_ultrakill.friendly_air_runs_total;
-                hf->log(self, "CHAOS_AIR_RUN: side=friendly_eagle_storm beacon=%d pos=(%.1f,%.1f,%.1f) total=%u",
-                        native_eagle, (double)tpos[0], (double)tpos[1], (double)tpos[2],
+                hf->log(self, "CHAOS_AIR_RUN: side=friendly_eagle_storm bolts=8 pos=(%.1f,%.1f,%.1f) total=%u",
+                        (double)tpos[0], (double)tpos[1], (double)tpos[2],
                         g_ultrakill.friendly_air_runs_total);
             }
         }
@@ -4453,7 +4321,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     {
         int live_diff_now = ChaosLiveMissionDifficulty(gbase);
         if (live_diff_now <= 0) live_diff_now = diff;
-        ServiceTacticalAirRuns(gbase, ebase, esize, live_diff_now, living_pos, living_players, dt);
+        ServiceTacticalAirRuns(gbase, live_diff_now, living_pos, living_players, dt);
         ServiceAutonomousAtteWalker(gbase, ebase, esize, live_diff_now, living_pos, living_players, dt);
     }
 

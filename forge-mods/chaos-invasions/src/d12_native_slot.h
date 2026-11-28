@@ -1224,6 +1224,43 @@ static inline int D12TrySyncOnlineCap(D12NativeSlotState* st, const HfApi* api, 
     return 0;
 }
 
+#define D12_OUTPOST_SCALE_FROM_D10 1.20f
+
+/* Scales vanilla Super Helldive (row 10) outpost/fortress counts (+0x34..+0x80, 20 u32s) gently (~1.20x)
+ * instead of inheriting row 11's 2.0x..3.0x marathon outpost_scale counts:
+ *   - 0 stays 0 (unused size/faction slots)
+ *   - 1 stays 1 (preserves 1-max stronghold / fortress / mega-nest / megafactory slots cleanly)
+ *   - >= 2 scales by 1.20x rounded: (uint32_t)((float)count * 1.20f + 0.5f) */
+static inline void D12ScaleOutpostsFromRow10(uint32_t out_outposts[20], const uint32_t row10_outposts[20])
+{
+    if (!out_outposts || !row10_outposts) return;
+    for (size_t k = 0u; k < 20u; ++k) {
+        uint32_t count = row10_outposts[k];
+        if (count <= 1u) {
+            out_outposts[k] = count;
+        } else {
+            out_outposts[k] = (uint32_t)((float)count * D12_OUTPOST_SCALE_FROM_D10 + 0.5f);
+        }
+    }
+}
+
+static inline void D12SyncDistanceRow12(uint8_t* d12_distance, const CdHostOptions* ho)
+{
+    if (!d12_distance) return;
+    float target_r = UltrakillResolveRadiusFactor(ho);
+    if (target_r < UK_MIN_D12_MAP_RADIUS_FACTOR) target_r = UK_MIN_D12_MAP_RADIUS_FACTOR;
+    memcpy(d12_distance + 11u * 12u, d12_distance + 10u * 12u, 12u);
+    for (uint32_t k = 0u; k < 3u; ++k) {
+        float dval = 0.0f;
+        memcpy(&dval, d12_distance + 11u * 12u + k * 4u, 4u);
+        if (dval > 0.50f) {
+            dval = dval * (target_r / 0.76f);
+            if (dval < UK_MIN_D12_MAP_RADIUS_FACTOR) dval = UK_MIN_D12_MAP_RADIUS_FACTOR;
+            memcpy(d12_distance + 11u * 12u + k * 4u, &dval, 4u);
+        }
+    }
+}
+
 static inline void D12PopulateRow12(D12NativeSlotState* st, const CdHostOptions* ho)
 {
     if (!st || !st->row12) return;
@@ -1237,6 +1274,9 @@ static inline void D12PopulateRow12(D12NativeSlotState* st, const CdHostOptions*
         eff.chaos_intensity = CD_CHAOS_CLONE_WARS;
     }
     UltrakillApplyDifficultyRow12(st->row12, st->row12_baseline, &eff);
+    if (st->rw_mem) {
+        D12SyncDistanceRow12(st->rw_mem + 0x12500u, &eff);
+    }
 
     uint32_t item = D12_UNLOCK_ITEM_ID;
     uint32_t level = 12u;
@@ -1272,13 +1312,28 @@ static inline int D12TryInstallNativeSlot(
     uint32_t row11_lvl = 0u;
     if (api->read(row11_va + 4u, &row11_lvl, 4u) != 0 || row11_lvl != 11u) return 0;
 
+    if (row11_va < D12_ROW_BYTES) {
+        st->state = -1;
+        api->log(mod, "CHAOS_D12_SLOT: refused reason=row10_table_unreadable");
+        return -1;
+    }
+    uintptr_t row10_va = row11_va - D12_ROW_BYTES;
     uintptr_t row12_va = row11_va + D12_ROW_BYTES;
+    uint8_t row10_snapshot[D12_ROW_BYTES];
     uint8_t row11_snapshot[D12_ROW_BYTES];
     uint8_t row12_orig[D12_ROW_BYTES];
-    if (api->read(row11_va, row11_snapshot, D12_ROW_BYTES) != 0 ||
+    uint32_t row10_lvl = 0u;
+    if (api->read(row10_va, row10_snapshot, D12_ROW_BYTES) != 0 ||
+        api->read(row11_va, row11_snapshot, D12_ROW_BYTES) != 0 ||
         api->read(row12_va, row12_orig, D12_ROW_BYTES) != 0) {
         st->state = -1;
         api->log(mod, "CHAOS_D12_SLOT: refused reason=row12_table_unreadable");
+        return -1;
+    }
+    memcpy(&row10_lvl, row10_snapshot + 4u, 4u);
+    if (row10_lvl != 10u) {
+        st->state = -1;
+        api->log(mod, "CHAOS_D12_SLOT: refused reason=row10_level_mismatch level=%u", (unsigned)row10_lvl);
         return -1;
     }
 
@@ -1441,18 +1496,7 @@ static inline int D12TryInstallNativeSlot(
         return -1;
     }
     memcpy(d12_bands + 11u * 8u, d12_bands + 10u * 8u, 8u);
-    memcpy(d12_distance + 11u * 12u, d12_distance + 10u * 12u, 12u);
-    {
-        float target_r = UltrakillResolveRadiusFactor(ho);
-        for (uint32_t k = 0u; k < 3u; ++k) {
-            float dval = 0.0f;
-            memcpy(&dval, d12_distance + 11u * 12u + k * 4u, 4u);
-            if (dval > 0.50f) {
-                dval = dval * (target_r / 0.76f);
-                memcpy(d12_distance + 11u * 12u + k * 4u, &dval, 4u);
-            }
-        }
-    }
+    D12SyncDistanceRow12(d12_distance, ho);
 
     /* 5. Prepare RX stubs:
      *    +0x000: relocated orig_extra (for index 10 == Difficulty 11)
@@ -1532,11 +1576,20 @@ static inline int D12TryInstallNativeSlot(
     }
     FlushInstructionCache(GetCurrentProcess(), rx_mem, 0x1000u);
 
-    /* 6. Populate Difficulty 12 row (row11 + 0x330) via checked write BEFORE touching code or bounds */
+    /* 6. Populate Difficulty 12 row (row11 + 0x330) via checked write BEFORE touching code or bounds.
+     *    Populate outposts[20] (+0x34..+0x80) from vanilla Super Helldive row 10 (~1.20x, preserving 0s & 1-max
+     *    stronghold/fortress/megafactory slots) rather than row 11's 2.0x..3.0x marathon outpost_scale counts. */
     st->rw_mem = rw_mem;
     st->rx_mem = rx_mem;
     st->row12 = (HfDifficultySettings*)row12_va;
     memcpy(st->row12_baseline, row11_snapshot, D12_ROW_BYTES);
+    {
+        uint32_t row10_outposts[20];
+        uint32_t row12_outposts[20];
+        memcpy(row10_outposts, row10_snapshot + offsetof(HfDifficultySettings, outposts), sizeof row10_outposts);
+        D12ScaleOutpostsFromRow10(row12_outposts, row10_outposts);
+        memcpy(st->row12_baseline + offsetof(HfDifficultySettings, outposts), row12_outposts, sizeof row12_outposts);
+    }
     uint8_t prepared_row12[D12_ROW_BYTES];
     {
         HfDifficultySettings* saved_ptr = st->row12;
@@ -1658,10 +1711,11 @@ static inline int D12TryInstallNativeSlot(
     (void)D12TrySyncOnlineCap(st, api, game);
 
     api->log(mod,
-             "CHAOS_D12_SLOT: installed=1 row11=0x%llx (HELL FORGE intact) row12=0x%llx item=0x%08X objs=%u ops=%u missions=%u online_cap=%d",
+             "CHAOS_D12_SLOT: installed=1 row11=0x%llx (HELL FORGE intact) row12=0x%llx item=0x%08X radius=%.3f objs=%u ops=%u missions=%u online_cap=%d",
              (unsigned long long)row11_va,
              (unsigned long long)(uintptr_t)st->row12,
              (unsigned)D12_UNLOCK_ITEM_ID,
+             (double)st->row12->map_radius[0],
              widened_objs, widened_ops, widened_missions,
              st->online_cap_raised);
     return 1;
