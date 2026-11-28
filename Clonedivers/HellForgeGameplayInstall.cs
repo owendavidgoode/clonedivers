@@ -169,7 +169,13 @@ public sealed partial class HellForgeClient
             var upgradingEnabledPriorDefault = artifact.Optional && !requiredCompanion && intent != null &&
                 intent.Catalog != HellForgeGameplayCatalog.Pinned.Id &&
                 found is { Enabled: true } && IsRetiredOptionalDefault(artifact.Id, found.Version);
-            if (artifact.Optional && !requiredCompanion && !upgradingEnabledPriorDefault && (appliedDefaults.Contains(artifact.Id) || found is { Enabled: false })) continue;
+            // An enabled current-version default still needs its content hash verified.
+            // Recording that a default was offered is not evidence that its bytes are
+            // intact. Preserve explicit opt-outs and player-kept alternate versions.
+            var verifyEnabledCurrentDefault = found is { Enabled: true } &&
+                found.Version == artifact.Version;
+            if (artifact.Optional && !requiredCompanion && !upgradingEnabledPriorDefault &&
+                !verifyEnabledCurrentDefault && (appliedDefaults.Contains(artifact.Id) || found is { Enabled: false })) continue;
             if (found == null || artifact.Version.Length > 0 && found.Version != artifact.Version || artifact.Version.Length == 0 && found.Name != artifact.Name)
             { missing.Add(artifact); continue; }
             ValidateModFolder(found.Folder);

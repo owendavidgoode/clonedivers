@@ -329,6 +329,15 @@ internal static class TurnkeySetupTests
             fake.Calls.Clear(); await client.InstallGameplayAsync(client.GameplayCache);
             check(HellForgePreset.Optional.All(id => fake.Mods.Single(m => m.Id == id).Enabled) && fake.Calls.Count(c => c[0] == "mod-add") == HellForgePreset.Optional.Length &&
                 HellForgePreset.Problem(await client.ModsAsync(), checkOrder: true) == null, "r5 setup imports, verifies, enables and orders all six optional mods by default");
+            fake.DriftedContentId = chaos.Id;
+            check((await client.MissingGameplayAsync()).Select(a => a.Id).SequenceEqual([chaos.Id]),
+                "an already-offered enabled current-version Chaos package is repaired when its content hash changes within the same catalog");
+            var chaosIndex = fake.Mods.FindIndex(m => m.Id == chaos.Id);
+            fake.Mods[chaosIndex] = fake.Mods[chaosIndex] with { Enabled = false };
+            check((await client.MissingGameplayAsync()).Count == 0,
+                "content drift does not reinstall a deliberately disabled optional package");
+            fake.Mods[chaosIndex] = fake.Mods[chaosIndex] with { Enabled = true };
+            fake.DriftedContentId = null;
             var listed = await client.ModsAsync();
             var clientLast = listed with { Mods = [.. listed.Mods.Where(m => !HellForgePreset.Optional.Contains(m.Id)), .. listed.Mods.Where(m => HellForgePreset.Optional.Contains(m.Id)).Reverse()] };
             check(HellForgePreset.Problem(clientLast, checkOrder: true) == null,
@@ -763,6 +772,7 @@ internal static class TurnkeySetupTests
         public bool Ready, Running, Sandbox = true, Runner = true;
         public string Engine = HellForgeRelease.Engine;
         public bool FailPackOnce, LoseFirstModAdd, FailAppearanceImportOnce;
+        public string? DriftedContentId;
         public Action? OnAppearanceAdd;
         public List<HellForgeMod> Mods = [];
         public List<string[]> Calls = [];
@@ -802,7 +812,7 @@ internal static class TurnkeySetupTests
                 {
                     var hashed = ReadModOrPackTarget(args[2]);
                     var pinned = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == hashed.Id);
-                    result = new { hash = hashed.Version == pinned.Version
+                    result = new { hash = hashed.Id == DriftedContentId ? new string('0', 64) : hashed.Version == pinned.Version
                         ? pinned.ContentHash
                         : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(hashed.Id + ":" + hashed.Version))).ToLowerInvariant() };
                     break;
