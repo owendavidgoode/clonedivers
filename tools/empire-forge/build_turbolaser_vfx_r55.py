@@ -284,50 +284,123 @@ def recolor_material(mraw: bytes, role: str, sraw: bytes | None = None) -> tuple
     return bytes(out), edits
 
 
-def find_color_graphs(raw: bytes) -> list[tuple[int, int]]:
+def _has_subnormal_or_nonfinite_u32(buf: bytes, start: int, end: int) -> bool:
+    """Return True if any u32 in buf[start:end] is a non-zero IEEE-754 subnormal integer or NaN/Inf."""
+    if start < 0 or end > len(buf):
+        return True
+    for (u,) in struct.iter_unpack("<I", buf[start:end]):
+        mag = u & 0x7FFFFFFF
+        if (0 < mag < 0x00800000) or (u & 0x7F800000) == 0x7F800000:
+            return True
+    return False
+
+
+def _tail_matches_color_padding(ys: list[tuple[float, float, float]], active_k: int) -> bool:
+    """True Stingray ColorGraphs pad unused RGB slots j >= active_k with either (0,0,0) or ys[active_k - 1].
+    80-byte ScalarGraphs overrun +80..+160 into adjacent particle operators and fail this check.
+    """
+    if active_k >= 10:
+        return True
+    if active_k <= 0:
+        return False
+    last = ys[active_k - 1]
+    all_zero = all(all(c == 0.0 for c in ys[j]) for j in range(active_k, 10))
+    all_last = all(all(abs(ys[j][c] - last[c]) <= 1e-4 for c in range(3)) for j in range(active_k, 10))
+    return all_zero or all_last
+
+
+def find_color_graphs(raw: bytes, sraw: bytes | None = None) -> list[tuple[int, int]]:
     """Detect Stingray 10-slot ColorGraph blocks: <10f> X + <30f> RGB in [0..255].
-    Handles all 3 Stingray ColorGraph X-array conventions:
-      A) Monotonic 10-slot X in [0..1] (unused tail padded with x=1.0)
-      B) Active monotonic prefix 0..k in [0..1] followed by unused sentinel x=10000.0 slots
-      C) Active monotonic prefix 0..k in [0..1] followed by trailing x=0.0 slots
-    Returns list of (cg_offset, active_slot_count=10).
+    Strictly rejects 80-byte ScalarGraphs (OpacityGraph / SizeGraph + adjacent operator structs):
+      1) Rejects if any u32 in raw[off : off+160] (or matching-layout sraw[off : off+160]) is a non-zero
+         IEEE-754 subnormal integer (0 < (u & 0x7fffffff) < 0x00800000) or NaN/Inf.
+      2) Verifies unused RGB slots j >= active_k are either all (0,0,0) or all equal to ys[active_k - 1]
+         (and also in matching-layout sraw when sraw has a ColorGraph at off).
+      3) Requires [0..255] ColorGraph scale (mx_all > 2.0) and rejects back-to-back 80B ScalarGraph pairs.
+    Returns list of (cg_offset, slots_to_recolor).
     """
     found: list[tuple[int, int]] = []
     off = 64
     limit = len(raw) - 160
+    same_layout = sraw is not None and len(sraw) == len(raw) and sraw[:64] == raw[:64]
     while off <= limit:
-        xs = struct.unpack_from("<10f", raw, off)
-        if all(math.isfinite(x) for x in xs) and 0.0 <= xs[0] <= 1.0:
-            ys = [struct.unpack_from("<3f", raw, off + 40 + 12 * j) for j in range(10)]
-            if all(all(math.isfinite(c) and -0.01 <= c <= 255.5 for c in rgb) for rgb in ys):
-                mx_all = max(max(rgb) for rgb in ys)
-                # Convention B: unused slots padded with 10000.0 (Stingray ColorGraph sentinel!)
-                k10k = 0
-                while k10k < 10 and 0.0 <= xs[k10k] <= 1.0001 and (k10k == 0 or xs[k10k] >= xs[k10k - 1]):
-                    k10k += 1
-                if 1 <= k10k < 10 and all(abs(xs[j] - 10000.0) < 1e-2 for j in range(k10k, 10)) and mx_all >= 0.05:
-                    found.append((off, 10))
-                    off += 160
-                    continue
-                if all(0.0 <= x <= 1.0001 for x in xs) and xs[0] <= 0.25:
-                    # Convention A: monotonic across all 10 slots in [0..1]
-                    if all(xs[i] <= xs[i + 1] for i in range(9)) and xs[9] >= 0.25:
-                        if mx_all > 1.05 or (abs(xs[9] - 1.0) < 1e-4 and xs[0] == 0.0 and mx_all >= 0.2):
-                            found.append((off, 10))
-                            off += 160
-                            continue
-                    # Convention C: active monotonic prefix 0..k followed by trailing x=0.0 slots
-                    k = 0
-                    while k + 1 < 10 and xs[k + 1] >= xs[k] and xs[k + 1] > 0.0:
-                        k += 1
-                    if all(xs[j] == 0.0 for j in range(k + 1, 10)):
-                        active_max = max(max(ys[j]) for j in range(k + 1))
-                        if (k >= 1 and xs[k] >= 0.20 and (active_max > 1.05 or (abs(xs[k] - 1.0) < 1e-4 and active_max >= 0.2))) or (
-                            k == 0 and xs[0] == 0.0 and all(all(abs(c) <= 1e-4 for c in ys[j]) for j in range(1, 10)) and active_max >= 15.0
-                        ):
-                            found.append((off, 10))
-                            off += 160
-                            continue
+        if not _has_subnormal_or_nonfinite_u32(raw, off, off + 160) and (
+            not same_layout or not _has_subnormal_or_nonfinite_u32(sraw, off, off + 160)
+        ):
+            # Reject back-to-back 80-byte ScalarGraph min/max curve pairs sharing X knots at +80B
+            if raw[off : off + 24] != raw[off + 80 : off + 104]:
+                xs = struct.unpack_from("<10f", raw, off)
+                if 0.0 <= xs[0] <= 1.0:
+                    ys = [struct.unpack_from("<3f", raw, off + 40 + 12 * j) for j in range(10)]
+                    if all(all(-0.01 <= c <= 255.5 for c in rgb) for rgb in ys):
+                        mx_all = max(max(rgb) for rgb in ys)
+                        if mx_all > 2.0:
+                            s_ys = (
+                                [struct.unpack_from("<3f", sraw, off + 40 + 12 * j) for j in range(10)]
+                                if same_layout
+                                else None
+                            )
+                            # Convention B: unused slots padded with 10000.0 (Stingray ColorGraph sentinel)
+                            k10k = 0
+                            while k10k < 10 and 0.0 <= xs[k10k] <= 1.0001 and (k10k == 0 or xs[k10k] >= xs[k10k - 1]):
+                                k10k += 1
+                            if (
+                                1 <= k10k < 10
+                                and all(abs(xs[j] - 10000.0) < 1e-2 for j in range(k10k, 10))
+                                and _tail_matches_color_padding(ys, k10k)
+                                and (s_ys is None or _tail_matches_color_padding(s_ys, k10k))
+                            ):
+                                all_last = all(
+                                    all(abs(ys[j][c] - ys[k10k - 1][c]) <= 1e-4 for c in range(3))
+                                    for j in range(k10k, 10)
+                                )
+                                found.append((off, 10 if all_last else k10k))
+                                off += 160
+                                continue
+                            if all(0.0 <= x <= 1.0001 for x in xs) and xs[0] <= 0.25:
+                                # Convention A: monotonic across all 10 slots in [0..1]
+                                if all(xs[i] <= xs[i + 1] for i in range(9)) and xs[9] >= 0.25:
+                                    k_a = 10
+                                    while (
+                                        k_a > 1
+                                        and abs(xs[k_a - 1] - xs[9]) < 1e-6
+                                        and abs(xs[k_a - 2] - xs[9]) < 1e-6
+                                    ):
+                                        k_a -= 1
+                                    if _tail_matches_color_padding(ys, k_a) and (
+                                        s_ys is None or _tail_matches_color_padding(s_ys, k_a)
+                                    ):
+                                        all_last = k_a == 10 or all(
+                                            all(abs(ys[j][c] - ys[k_a - 1][c]) <= 1e-4 for c in range(3))
+                                            for j in range(k_a, 10)
+                                        )
+                                        found.append((off, 10 if all_last else k_a))
+                                        off += 160
+                                        continue
+                                # Convention C: active monotonic prefix 0..k followed by trailing x=0.0 slots
+                                k = 0
+                                while k + 1 < 10 and xs[k + 1] >= xs[k] and xs[k + 1] > 0.0:
+                                    k += 1
+                                active_k = k + 1
+                                if (
+                                    all(xs[j] == 0.0 for j in range(active_k, 10))
+                                    and _tail_matches_color_padding(ys, active_k)
+                                    and (s_ys is None or _tail_matches_color_padding(s_ys, active_k))
+                                ):
+                                    active_max = max(max(ys[j]) for j in range(active_k))
+                                    if (k >= 1 and xs[k] >= 0.20 and active_max > 2.0) or (
+                                        k == 0
+                                        and xs[0] == 0.0
+                                        and all(all(c == 0.0 for c in ys[j]) for j in range(1, 10))
+                                        and active_max >= 15.0
+                                    ):
+                                        all_last = all(
+                                            all(abs(ys[j][c] - ys[active_k - 1][c]) <= 1e-4 for c in range(3))
+                                            for j in range(active_k, 10)
+                                        )
+                                        found.append((off, 10 if all_last else active_k))
+                                        off += 160
+                                        continue
         off += 4
     return found
 
@@ -335,6 +408,7 @@ def find_color_graphs(raw: bytes) -> list[tuple[int, int]]:
 def diff_aligned_rgb_offsets(raw: bytes, sraw: bytes, cg_ranges: set[int]) -> list[int]:
     """Find 12-byte RGB float triples modified between raw and sraw outside ColorGraphs
     when raw and sraw share the exact same ParticleEffect structure (header [:64] identical).
+    Never returns any triple containing a non-zero subnormal integer or NaN/Inf u32 in raw or sraw.
     """
     if len(raw) != len(sraw) or raw[:64] != sraw[:64]:
         return []
@@ -368,7 +442,10 @@ def diff_aligned_rgb_offsets(raw: bytes, sraw: bytes, cg_ranges: set[int]) -> li
             # Advance in 12-byte triples across this modified float region
             cur = start
             while cur <= n - 12 and cur not in cg_ranges and raw[cur : cur + 12] != sraw[cur : cur + 12]:
-                out_offs.append(cur)
+                if not _has_subnormal_or_nonfinite_u32(raw, cur, cur + 12) and not _has_subnormal_or_nonfinite_u32(
+                    sraw, cur, cur + 12
+                ):
+                    out_offs.append(cur)
                 cur += 12
             off = max(off + 4, cur)
             continue
@@ -385,7 +462,7 @@ def recolor_pfx(
     """Recolor blue-dominant ColorGraph keys and unit-scale light/tint floats in a Stingray PARTICLES resource."""
     out = bytearray(rraw)
     edits = 0
-    cgs = find_color_graphs(rraw)
+    cgs = find_color_graphs(rraw, sraw)
     cg_ranges = set()
     for cg_off, n_active in cgs:
         for b_off in range(cg_off, cg_off + 160, 4):
@@ -395,7 +472,7 @@ def recolor_pfx(
             r, g, b = struct.unpack_from("<3f", out, c_off)
             mx = max(r, g, b)
             mn = min(r, g, b)
-            if b > 1.18 * max(r, g) and b >= 0.05:
+            if b > 1.18 * max(r, g) and b >= 1.0:
                 nr, ng, nb = blue_to_role_rgb(r, g, b, role)
                 struct.pack_into("<3f", out, c_off, nr, ng, nb)
                 edits += 1
@@ -511,15 +588,15 @@ def classify_r54_blue_pfx(pk: int, pfx_name: str, archive_topics: list[str], has
 
 
 def pfx_has_blue(raw: bytes, sraw: bytes | None = None, orig_r54: bytes | None = None) -> int:
-    """Count remaining blue-dominant ColorGraph (including unit-scale [0..1]) or aligned diffed RGB triples."""
+    """Count remaining blue-dominant ColorGraph or aligned diffed RGB triples."""
     cnt = 0
-    cgs = find_color_graphs(raw)
+    cgs = find_color_graphs(raw, sraw)
     cg_ranges = {b_off for cg_off, _ in cgs for b_off in range(cg_off, cg_off + 160, 4)}
     for cg_off, n_active in cgs:
         for j in range(n_active):
             c_off = cg_off + 40 + 12 * j
             r, g, b = struct.unpack_from("<3f", raw, c_off)
-            if b > 1.2 * max(r, g) and b >= 0.08:
+            if b > 1.2 * max(r, g) and b >= 1.0:
                 if b < 8.0 and sraw is not None and len(sraw) == len(raw) and raw[c_off : c_off + 12] == sraw[c_off : c_off + 12]:
                     continue
                 cnt += 1
@@ -616,7 +693,8 @@ def build_patch_1035(
             continue
         rb = resources[(kid, tid)].parts()[0]
         g_cnt, r_cnt = 0, 0
-        for cg_off, n_active in find_color_graphs(rb):
+        sb = read_stock(kid, PARTICLES)
+        for cg_off, n_active in find_color_graphs(rb, sb):
             for j in range(n_active):
                 rr, rg, rbl = struct.unpack_from("<3f", rb, cg_off + 40 + 12 * j)
                 if rg > 1.25 * max(rr, rbl) and rg >= 20.0:
@@ -625,7 +703,6 @@ def build_patch_1035(
                     r_cnt += 1
         role = "RED" if (r_cnt > g_cnt and r_cnt > 0) else "GREEN"
         p1035_pfx_roles[kid] = role
-        sb = read_stock(kid, PARTICLES)
         fixed_b, edits = recolor_pfx(rb, role, sb, recolor_warm_stock=False)
         resources[(kid, PARTICLES)] = P.Generated((fixed_b, b"", b""))
         if edits:
@@ -738,6 +815,37 @@ def build_patch_1035(
                 residual_blue_pfx.append((d["id"], d["role"], rem))
     if residual_blue_pfx:
         raise RuntimeError(f"Residual blue RGB keys in GREEN/RED PFXs: {residual_blue_pfx}")
+
+    # 7b. Hard post-build invariant: ZERO stock/r54 integer/subnormal dwords (0 < (u & 0x7fffffff) < 0x00800000)
+    #     or NaN/Inf dwords may ever be altered across ANY patch_1035 PARTICLES resource!
+    subnormal_violations = []
+    for d in pfx_decisions:
+        pk = int(d["id"], 16)
+        nb = resources[(pk, PARTICLES)].parts()[0]
+        sb = read_stock(pk, PARTICLES)
+        if d["role"] == "RESTORE_STOCK":
+            if sb is None or nb != sb:
+                subnormal_violations.append((d["id"], "RESTORE_STOCK_MISMATCH"))
+            continue
+        inp = read_r54_parts((pk, PARTICLES))[0] if (pk, PARTICLES) in stack else sb
+        if inp is None or len(nb) != len(inp):
+            subnormal_violations.append((d["id"], "LENGTH_MISMATCH"))
+            continue
+        same_sb = sb is not None and len(sb) == len(nb) and sb[:64] == nb[:64]
+        for off in range(0, len(nb) - 3, 4):
+            u_in = struct.unpack_from("<I", inp, off)[0]
+            u_nb = struct.unpack_from("<I", nb, off)[0]
+            if u_in == u_nb:
+                continue
+            u_sb = struct.unpack_from("<I", sb, off)[0] if same_sb else 0
+            for tag, u_val in (("inp", u_in), ("stk", u_sb), ("new", u_nb)):
+                mag = u_val & 0x7FFFFFFF
+                if (0 < mag < 0x00800000) or (u_val & 0x7F800000) == 0x7F800000:
+                    subnormal_violations.append((d["id"], off, tag, hex(u_in), hex(u_sb), hex(u_nb)))
+    if subnormal_violations:
+        raise RuntimeError(
+            f"Subnormal/integer or non-finite dword altered in patch_1035 PARTICLES: {subnormal_violations[:10]}"
+        )
 
     residual_blue_mat = []
     for (mq, tid) in sorted(set(k for k in stack if k[1] == MATERIAL and stack[k][-1][0] <= 1035) | {k for k in resources if k[1] == MATERIAL}):
