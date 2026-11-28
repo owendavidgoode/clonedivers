@@ -651,9 +651,41 @@ def main() -> int:
                     raise ValueError(f"AT-ST unit {uid:016x} modified in tier {prof}!")
             units_checked += 1
 
-        # Check all patch_1035 MATERIAL texture/parent dependencies
+        # Check all patch_1035 MATERIAL texture/parent dependencies AND PARTICLES subnormal/integer invariant
         p1035_mp = sha_to_path[selected_files["9ba626afa44a3aa3.patch_1035"]["sha256"]]
+        r54_p1035_mp = args.r54_exp / "9ba626afa44a3aa3.patch_1035"
+        r54_pfx_map: dict[int, bytes] = {}
+        if prof == "full" and args.r54_exp.is_dir():
+            for p_arch in sorted(
+                args.r54_exp.iterdir(),
+                key=lambda x: int(x.name.split("_")[-1]) if P.MAIN.fullmatch(x.name) else -1,
+            ):
+                if p_arch.is_file() and P.MAIN.fullmatch(p_arch.name) and int(p_arch.name.split("_")[-1]) <= 1035:
+                    for rr in P.directory(p_arch):
+                        if rr[1] == 0xA8193123526FAD64:
+                            r54_pfx_map[rr[0]] = P.Resource(p_arch, rr, (p_arch, None, None)).parts()[0]
         for r in P.directory(p1035_mp):
+            if prof == "full" and r[1] == 0xA8193123526FAD64:
+                nb_pfx = P.Resource(p1035_mp, r, (p1035_mp, None, None)).parts()[0]
+                sb_pfx = stock_main((r[0], r[1]))
+                if sb_pfx is not None and nb_pfx == sb_pfx:
+                    continue
+                inp_pfx = r54_pfx_map.get(r[0], sb_pfx)
+                if inp_pfx is None or len(nb_pfx) != len(inp_pfx):
+                    raise ValueError(f"Unexpected PARTICLES length on {r[0]:016x} in patch_1035")
+                same_sb_pfx = sb_pfx is not None and len(sb_pfx) == len(nb_pfx) and sb_pfx[:64] == nb_pfx[:64]
+                for off_dw in range(0, len(nb_pfx) - 3, 4):
+                    u_in = struct.unpack_from("<I", inp_pfx, off_dw)[0]
+                    u_nb = struct.unpack_from("<I", nb_pfx, off_dw)[0]
+                    if u_in != u_nb:
+                        u_sb = struct.unpack_from("<I", sb_pfx, off_dw)[0] if same_sb_pfx else 0
+                        for u_val in (u_in, u_sb, u_nb):
+                            mag = u_val & 0x7FFFFFFF
+                            if (0 < mag < 0x00800000) or (u_val & 0x7F800000) == 0x7F800000:
+                                raise ValueError(
+                                    f"Subnormal/integer dword overwritten on {r[0]:016x} @{off_dw}: "
+                                    f"in={u_in:#x} stk={u_sb:#x} new={u_nb:#x}"
+                                )
             if r[1] == VC.MATERIAL:
                 mraw = P.Resource(p1035_mp, r, (p1035_mp, None, None)).parts()[0]
                 if not np.all(np.isfinite(np.frombuffer(mraw[: len(mraw) // 4 * 4], dtype="<f4"))):
