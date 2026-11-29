@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
+from slim_lua_addon import embed as embed_lua_addon
 
 sys.dont_write_bytecode = True
 
@@ -1947,6 +1948,19 @@ class ClonesR26Builder:
             else:
                 rewritten_cache[cache_key] = (orig_sha, entry["size"], 0)
 
+        # Bounds alone cannot create skybox units. Ship-only scenery is loaded
+        # exclusively with the droids appearance shard, in every texture tier.
+        fleet_source = (self.wt_root / "forge-mods/cis-fleet/src/cis_fleet.lua").read_bytes()
+        fleet_cache: dict[str, tuple[str, int]] = {}
+        for entry in files:
+            if entry["name"] != "9ba626afa44a3aa3.patch_35" or entry.get("option") != "droids":
+                continue
+            old_sha = entry["sha256"]
+            if old_sha not in fleet_cache:
+                fleet_cache[old_sha] = self.store_new_blob(embed_lua_addon(self.blob_path(old_sha).read_bytes(), fleet_source))
+            new_sha, new_sz = fleet_cache[old_sha]
+            entry.update(sha256=new_sha, size=new_sz, url=self.url_for(new_sha, new_sz))
+
         # Step C: Build contiguous new 5-tier triplet archives:
         #   - `patch_35` (`unlessOption: "droids"`): contiguous no-op placeholder for `native-bots`
         #   - `patch_40` (unconditional): 4 self-contained Eagle-rigged aircraft + 101 privatized surface/unit pins
@@ -1975,7 +1989,7 @@ class ClonesR26Builder:
             "(`patch_44` `m8..m13` -> `m_collision`), CIS droid/Electrostaff/vehicle culling bounds (`patch_43..46`), `mixed-droids` "
             "9-resource closure and zero-draw hiders for Cyborg corpses, severed limbs, gore piles, scout-walker wrecks, head spikes, "
             "and HMP Gunship death wrecks (`patch_47`); expanded AT-TE cannon culling bounds; wired CIS Providence Dreadnoughts & Vulture "
-            "Droids into orbit & surface skyboxes across `all-droids` and `mixed-droids` (`patch_35`, plus fixed `lighter` `.gpu_resources` "
+            "Droids into the destroyer bridge skybox across `all-droids` and `mixed-droids` (`patch_35`, plus fixed `lighter` `.gpu_resources` "
             "truncation and contiguous `unlessOption: droids` slot); and added 4 self-contained Eagle-rigged attack-run ships (`ARC-170`, "
             "`BTL-B Y-Wing`, `LAAT/i Gunship`, `CIS Vulture Droid`) with full 5-tier texture closure (`patch_40`)."
         )
