@@ -1,11 +1,38 @@
 {
-  "source": "Forge build 25480438 named weapon catalogue, weapons-audit.csv resource mapping",
+  "source": "Forge build 25480438 named weapon catalogue plus attachment catalogue and weapon customization audit",
   "units": {
+    "0040c16bd48573e2": [
+      "attachment: Empty Flashlight",
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/empty_flashlight"
+    ],
+    "005c2262f672caf4": [
+      "magazine: P-113 Verdict",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/magnum_pistol_magazine_standard"
+    ],
     "006e44327bb953fe": [
       "GL-15 Evictor"
     ],
     "0080869506299773": [
       "flashbang"
+    ],
+    "00895bcd459ed028": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_nacho/animation/reload"
+    ],
+    "00f924be442ac8c5": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lmg_stalwart/textures/lmg_stalwart_nac"
+    ],
+    "010f81347a972fad": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_nacho/animation/reload"
+    ],
+    "028416bc41839931": [
+      "attachment: 5mm. Muzzle brake Custom Karbin"
+    ],
+    "029cfc4c193211c3": [
+      "magazine: R-36 Eruptor",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/jet_rifle_stick_magazine_large"
+    ],
+    "02cd7321cd8445f5": [
+      "attachment: Grenade Launcher Grenadier"
     ],
     "02eecd0b1fa49630": [
       "GL-21 Grenade Launcher"
@@ -13,11 +40,21 @@
     "032489cf1d439bba": [
       "tank_mine"
     ],
+    "035d4a84d47f7195": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_plasma/animation/pump"
+    ],
+    "037c4b1bf06120fd": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lmg_stalwart/animations/reload"
+    ],
     "03e67a19b07c6523": [
-      "R-63 Diligence"
+      "R-63 Diligence",
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance/marksman_rifle_vigilance"
     ],
     "03f31caf3a7d8f4e": [
       "zipper_grenade"
+    ],
+    "040ce909939a3baa": [
+      "attachment: SHOTGUN 12g. Drum Light"
     ],
     "0416984f4922757b": [
       "G-4 Gas"
@@ -26,10 +63,14 @@
       "G-10 Incendiary"
     ],
     "05d8d8c073b9d502": [
-      "SG-8P Punisher Plasma"
+      "SG-8P Punisher Plasma",
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_plasma/pump_shotgun_plasma"
     ],
     "05e4e5c2db6e44a2": [
       "P-2 Peacemaker"
+    ],
+    "071be8993df110fc": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/animation/stock_closed"
     ],
     "0736bee2d6328726": [
       "combat_walker_flamethrower"
@@ -37,29 +78,100 @@
     "075b19b068fb1045": [
       "cluster_frag_grenade"
     ],
+    "076692fd83a83c5c": [
+      "magazine: 40-K Meltagun",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/energy_weapon_shark_magazine"
+    ],
     "076dd5d4f4360204": [
-      "ARC-12 Blitzer"
+      "ARC-12 Blitzer",
+      "resource: content/fac_helldivers/equipment/primary_weapons/arc_shotgun/arc_shotgun"
+    ],
+    "07d605bd50c98461": [
+      "magazine: R-63 Diligence",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/vigilance_magazine_extended"
+    ],
+    "0807aea5217e4767": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/personal_defense_weapon_pepper"
+    ],
+    "08755d8f453ea7ba": [
+      "attachment: Laser Heatsink (Blaster). Improved Heatcapacity"
+    ],
+    "08d878e1f28d62a5": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/triple_barrel_breakshotgun/animation/reload"
     ],
     "08f6089289c83d22": [
       "combat_walker_turret"
     ],
+    "09fb77881b4cc43e": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_nacho/materials/weapon_screen"
+    ],
+    "0a11c27d51c2462c": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_plasma/animation/fire"
+    ],
+    "0a67701fe0b40209": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/firemode_switch_l"
+    ],
+    "0aae32c4479eaa26": [
+      "attachment: 12g. Half Choke",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_12g_half_choke"
+    ],
+    "0ad9c11d2b477a06": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_shotgun/animation/reload"
+    ],
     "0b882808c6f498e8": [
       "P-11 Stim Pistol"
     ],
+    "0b97d79fab0b5ff9": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_nacho/animation/reload_onehand"
+    ],
     "0c197bbd8d2c725b": [
-      "AR-23P Liberator Penetrator"
+      "AR-23P Liberator Penetrator",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_penetrator/assault_rifle_penetrator"
+    ],
+    "0c7314742b88806c": [
+      "muzzle: SG-8P Punisher Plasma",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_plasma_choke"
+    ],
+    "0cce7ff6ab603f5c": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance/animation/reload"
+    ],
+    "0cedd62241e4bcf3": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_large_calibre_01/animation/fire"
+    ],
+    "0ceebd348ea00906": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/bolt_closed"
+    ],
+    "0d80d341f1678b9d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/idle"
     ],
     "0e977c49db7604f9": [
       "E/MG-101 HMG Emplacement"
     ],
     "0f83639ab8c86165": [
-      "R-2124 Constitution"
+      "R-2124 Constitution",
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle_ceremonial/battle_rifle_ceremonial"
+    ],
+    "105eef65954e6db6": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle/textures/laser_rifle_nac"
+    ],
+    "10e542057489d4e0": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_drake/animations/reload_fast"
     ],
     "11c27d3babb38956": [
       "MG-43 Machine Gun"
     ],
     "11ec8e2296a3d662": [
-      "SG-20 Halt"
+      "SG-20 Halt",
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_02/pump_shotgun_02"
+    ],
+    "127a775d284b2e52": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_shark/animation/fire"
+    ],
+    "129e5fb1b13c2018": [
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_lowpower_scope"
+    ],
+    "13a5fc03ec21e8fb": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_defender_extended_magazine"
     ],
     "14368dc8784220b0": [
       "dynamite"
@@ -67,26 +179,158 @@
     "14d5d4506056c7a4": [
       "P-33 Missile Pistol"
     ],
+    "151f34f6d35f3ee6": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/textures/machinegun_box_large_mra"
+    ],
+    "15491f71efac96d5": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_rhino/animation/fire"
+    ],
+    "1571a0040f41d7dc": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_nacho/animation/fire"
+    ],
+    "15763116de87ca4d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/reload_fast_l_buffer"
+    ],
+    "16051937941bb709": [
+      "muzzle: SMG-72 Pummeler",
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_rhino/smg_rhino_default_muzzle"
+    ],
+    "16374d3d2cf582d6": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_trench/animation/reload"
+    ],
+    "16ab263bc03b4f96": [
+      "attachment: Karbin Rifle Standard",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assault_rifle_karbin_magazine_standard"
+    ],
+    "177863efec0c9807": [
+      "attachment: Vertical Grip Advanced",
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/advanced_verticalgrip"
+    ],
     "17c5d12d8d5dee2c": [
       "combat_walker_anti_tank_cannon"
     ],
+    "17dcf0fa33f34f78": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/automatic_pistol_standard_magazine"
+    ],
+    "180f9c2ee48de416": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_nacho/animation/idle"
+    ],
     "186ea95de7306b1a": [
-      "SMG-203 Gallant"
+      "SMG-203 Gallant",
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_solvent/smg_solvent"
+    ],
+    "18a0a1c08b544cca": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance/animation/cover_open"
+    ],
+    "18bb65c95879365a": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/crossbow_greyfax/animation/idle"
+    ],
+    "18c7a5437e91128a": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/feed_shell"
+    ],
+    "192fbe08034556bd": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun/animation/reload"
+    ],
+    "193becdf64aa66a9": [
+      "attachment: Plasma Medium. Canister Standard",
+      "magazine: PLAS-101 Purifier",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/magazine_plasma_medium_standard"
+    ],
+    "19a58494794fbd84": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pistol_magazine_extended"
+    ],
+    "19fc5c5b031a4af2": [
+      "attachment: SNIPER SCOPE 10x"
     ],
     "1a437158e1b8d2a1": [
       "P-113 Verdict"
     ],
+    "1ab14f7461c8beef": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle/animations/idle"
+    ],
     "1abbff60d26ba391": [
-      "R/40-K Hot-shot Marksman Rifle"
+      "R/40-K Hot-shot Marksman Rifle",
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_shark/marksman_rifle_shark"
+    ],
+    "1acbc14ef92d816f": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/stock_closed"
+    ],
+    "1b1fcc0e025c1f7d": [
+      "attachment: SMG Flamer Extended Magazine",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_flamer_extended_magazine"
+    ],
+    "1b25184a83b12809": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/animation/reload_onehand"
+    ],
+    "1b257e4c6adc13ba": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/animation/fire_selector_safe"
     ],
     "1b9ac59697006337": [
       "energy_shield_grenade"
     ],
+    "1ccc1838cf7137c4": [
+      "attachment: Angled Foregrip Advanced"
+    ],
+    "1d3fa16978eab49a": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_shark/animation/reload"
+    ],
+    "1da14b9873e7a3a1": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/animation/reload_fast"
+    ],
+    "1ec5f54265a91c83": [
+      "magazine: JAR-5 Dominator",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/jet_rifle_drum_magazine"
+    ],
+    "1ec82aa3133a3b23": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/reload_fast_onehand"
+    ],
+    "1ee0864dffe9e1ea": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle_ceremonial/animations/reload_fast"
+    ],
     "1ff81c46cc79fd34": [
       "G-23 Stun"
     ],
+    "20098f0d27202222": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/lmg_box"
+    ],
+    "2036b3d29dcd98d9": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_helghast/animation/reload"
+    ],
+    "204c62e37130417d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/bolt_open"
+    ],
+    "20c03774d6e1d87f": [
+      "magazine: AR-2 Coyote"
+    ],
     "2152d5147b0ac418": [
       "MG-206 Heavy Machine Gun"
+    ],
+    "21f0b1a5e00af770": [
+      "attachment: SMG 9x20mm. Top Mounted Extended"
+    ],
+    "221563426a0b51cc": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle/animations/reload_fast"
+    ],
+    "225f6dba8fc8b7f2": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_plasma/animation/idle"
+    ],
+    "2383b0439f0bc465": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_rico/assault_rifle_rico_default_muzzle"
+    ],
+    "2392ced793dd45c0": [
+      "attachment: Iron Sights"
+    ],
+    "23b38b6b576f29b5": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/sniper_rifle_helghast/animations/idle"
+    ],
+    "23caf4a85af588ff": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_rico/animation/reload_fast"
+    ],
+    "23da03af58d22d40": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/arc_shotgun/animation/pump"
+    ],
+    "2457b559aa341cc1": [
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_support"
     ],
     "25aa2fd4643cf4ee": [
       "FAF-14 Spear"
@@ -94,26 +338,118 @@
     "26e40437ea275296": [
       "RL-77 Airburst Rocket Launcher"
     ],
+    "26ec4f9513fc6525": [
+      "attachment: 12mm. Muzzle break",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_12mm_muzzlebreak"
+    ],
+    "2774c6dda31968b9": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_helghast/animation/fire_selector_burst"
+    ],
     "27ee1ed8f6fb6356": [
-      "LAS-16 Sickle"
+      "LAS-16 Sickle",
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle/laser_rifle"
+    ],
+    "28aee9c6a2282aa3": [
+      "attachment: 5,5mm. Compensator",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_5mm_compensator"
+    ],
+    "291129acaba54101": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_double_freedom/animation/reload"
     ],
     "295beb26dc4f8ff1": [
-      "LAS-17 Double-Edge Sickle"
+      "LAS-17 Double-Edge Sickle",
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle_long_hotshot/laser_rifle_long_hotshot"
     ],
     "2968deba6d6c2f09": [
       "caltrops_grenade"
     ],
+    "298cddf86fd91c28": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_grenadier/animation/reload"
+    ],
+    "2a56fda7b3ef6700": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_trench/animation/reload_fast"
+    ],
     "2b28e17ffed05f7c": [
-      "SG-88 Break-Action Shotgun"
+      "SG-88 Break-Action Shotgun",
+      "resource: content/fac_helldivers/equipment/primary_weapons/triple_barrel_breakshotgun/triple_barrel_breakshotgun"
+    ],
+    "2bde586f13bdb73c": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_helghast/animation/eject_cover_open"
     ],
     "2d398d1ec35e0838": [
       "self_destruct_drone"
     ],
+    "2d761a80bcbfe792": [
+      "attachment: Rifle 5,5x50mm. Extended Fastreload",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assaultrifle_extended_magazine_fastreload"
+    ],
+    "2df1cfb9ed77e06c": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle/marksman_rifle"
+    ],
+    "2e05cae332f5afa4": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/sniper_rifle_helghast/animations/reload"
+    ],
+    "2e7ed7fba9e64565": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/firemode_auto"
+    ],
+    "2e83956a5dca73df": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/animation/idle"
+    ],
     "2e9d0bdc48b09e60": [
       "RS-422 Railgun"
     ],
+    "2ea1a8fbe3ce7182": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/crossbow_greyfax_standard_magazine"
+    ],
+    "2ed76d29ce509a74": [
+      "attachment: 5,5mm. Flash Hider",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_5mm_flashhider"
+    ],
+    "2fd25216d6acabee": [
+      "attachment: SMG 12x25mm. Drum Pummeler"
+    ],
     "30061f91af477f5e": [
-      "PLAS-39 Accelerator Rifle"
+      "PLAS-39 Accelerator Rifle",
+      "resource: content/fac_helldivers/equipment/primary_weapons/sniper_rifle_helghast/sniper_rifle_helghast"
+    ],
+    "309f7e645a8d2b56": [
+      "attachment: Laser Sight Flashlight",
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/standard_laser_flashlight_pistol"
+    ],
+    "3122bebe05720958": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_nacho/animation/fire"
+    ],
+    "316a396d1939a997": [
+      "attachment: 12mm. Flash Hider",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_12mm_flashhider"
+    ],
+    "319daa2f5b474655": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_nacho/animation/fire"
+    ],
+    "3204220b868f7e5c": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/firemode_safe"
+    ],
+    "334f589f840d2d50": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_plasma_volatile"
+    ],
+    "3359229e4e0f766d": [
+      "attachment: RIFLE Drake. Standard"
+    ],
+    "3376a10848589acf": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/plasma_rifle/textures/plasma_rifle_nac"
+    ],
+    "33bb947f699a6e86": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_justice/animations/reload"
+    ],
+    "343feb0c3fe7b1dc": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_grenadier/animation/idle"
+    ],
+    "344cbd588a1f8058": [
+      "attachment: Rifle 5,5x50mm. Standard Fastreload",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assaultrifle_standard_magazine_fastreload"
+    ],
+    "3563c3bb753e743a": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle_long/animation/reload_laser_rifle_long"
     ],
     "3575aabc5f1f9326": [
       "P-19 Redeemer"
@@ -121,14 +457,85 @@
     "35a61296619cc47e": [
       "LAS-99 Quasar Cannon"
     ],
+    "35ac82d756823229": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_whisper/animations/fire"
+    ],
+    "3692944f9a88fdef": [
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_highpower_scope_02"
+    ],
+    "369b53e850e72ba9": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pdw_drum_magazine_pepper"
+    ],
+    "37c2891774b38c87": [
+      "attachment: RIFLE Justice. Extended",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/marksmanrifle_extended_magazine"
+    ],
+    "37cdac7caf1067d1": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/firemode_burst"
+    ],
     "3828e2051aa9e897": [
       "S-11 Speargun"
     ],
     "39ab99895147a3bf": [
       "FLAM-40 Flamethrower"
     ],
+    "39e4aa82f3dbf1b9": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/firemode_r"
+    ],
+    "3a58b9dcb84f665d": [
+      "attachment: SMG 9x20mm. Top Mounted Standard"
+    ],
+    "3a8ad42985c52dc7": [
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_marksman_rifle_shark"
+    ],
+    "3a9de46c71b822e4": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_patriot/animation/fire_selector_burst"
+    ],
+    "3aa25ded60044564": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_nacho/animation/reload_fast"
+    ],
+    "3ae1f60c5efd2b43": [
+      "attachment: Angled Foregrip With Laser"
+    ],
+    "3ae8ba6377efe3ae": [
+      "attachment: 10g. Full Choke",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_10g_full_choke"
+    ],
+    "3b0e8a63c4d525ee": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/textures/machinegun_box_large_normal"
+    ],
+    "3bc871c78d28823c": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/triple_barrel_breakshotgun/animation/idle"
+    ],
+    "3c12b171fe1ced83": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/textures/faf_missile_standard_mra"
+    ],
+    "3c13706aaebd5f53": [
+      "attachment: SMG 12x25mm. Standard Pummeler"
+    ],
     "3c86e871923f3970": [
-      "LAS-13 Trident"
+      "LAS-13 Trident",
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_shotgun/laser_shotgun"
+    ],
+    "3cdbdb12d3f93a50": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_whisper/animations/reload"
+    ],
+    "3d18c135000c36dc": [
+      "attachment: COMBAT SCOPE 4x"
+    ],
+    "3d4d0e14458f4150": [
+      "attachment: TUBE REDDOT 2x"
+    ],
+    "3d58ea61b2b485cc": [
+      "optic: M-105 Stalwart",
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_reddot"
+    ],
+    "3db49b1d5d2e8587": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lmg_stalwart/animations/reload_fast"
+    ],
+    "3ddb9d36da22555d": [
+      "attachment: SHOTGUN 12g. Drum",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assaultshotgun_drum_magazine"
     ],
     "3f92ba65ef65cca9": [
       "P-72 Crisper"
@@ -136,11 +543,28 @@
     "3fa94f58f596bc0b": [
       "sticky_stun_grenade"
     ],
+    "3fe2c64b77b405d2": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_15mm_compensator"
+    ],
+    "40f4f95b64c05bc3": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_drake/animations/reload"
+    ],
+    "411c4fd07740a7dd": [
+      "attachment: Angled Foregrip"
+    ],
     "416d053372c4e433": [
       "energy_revolver"
     ],
     "41eac4a03987faa0": [
-      "SG-8 Punisher"
+      "SG-8 Punisher",
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/pump_shotgun"
+    ],
+    "42f5cd15d882ba2b": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_patriot/animation/reload_fast"
+    ],
+    "43639dc374b75c5f": [
+      "magazine: M7S SMG",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_nacho_mag_standard"
     ],
     "43a58cb89cfa197c": [
       "M-1000 Maxigun"
@@ -148,14 +572,88 @@
     "43b2d7766120203b": [
       "TX-41 Sterilizer"
     ],
+    "43cb1033961a2276": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/assault_rifle_ap"
+    ],
+    "44a2a59ca08ac865": [
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_midpower_scope"
+    ],
+    "4562e6597b86df73": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/stock_open"
+    ],
+    "45a517f68966f3b0": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle_ceremonial/animations/fire_selector_safe"
+    ],
+    "45be635fb904f4dc": [
+      "optic: P-11 Stim Pistol",
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_reddot_04"
+    ],
     "46183b50961d1328": [
-      "SG-225 Breaker"
+      "SG-225 Breaker",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun/assault_shotgun"
+    ],
+    "462fc89d4903b33d": [
+      "attachment: RIFLE Justice. Standard",
+      "magazine: R-72 Censor",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/marksmanrifle_standard_magazine"
     ],
     "46333fc9e3d4bd34": [
       "at_explosive_grenade"
     ],
+    "463e6ad8644d741d": [
+      "attachment: Muzzle brake Custom Drake"
+    ],
+    "46427f2630a80d88": [
+      "optic: StA-X3 W.A.S.P. Launcher"
+    ],
+    "46e522f49b999979": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_defender/textures/smg_defender_nac"
+    ],
+    "471d781aa6d6fd70": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_drake/animations/idle"
+    ],
+    "472a8a55c095fca3": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lever_action_rifle_01/animation/reload_wait"
+    ],
+    "479409fb67b6c714": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun/textures/assault_shotgun_nac"
+    ],
+    "48277f8c59dfc4fb": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/firemode_l"
+    ],
+    "4851d75853622a47": [
+      "attachment: Revolver. Medium Barrel",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_revolver_medium"
+    ],
+    "48d2ddc8e9a80b1e": [
+      "magazine: StA-11 SMG",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_helghast_magazine"
+    ],
+    "48fd06b465e8b681": [
+      "magazine: FAF-14 Spear",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/faf_missile_standard"
+    ],
+    "490c9e167b3aaf8c": [
+      "attachment: TUBE REDDOT 1,5x"
+    ],
+    "4930db93f1809f3d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lever_action_rifle_01/animation/reload_open"
+    ],
+    "493b364b37b48ae4": [
+      "attachment: Whisper Rifle 5,5x50mm. Drum"
+    ],
     "4ba41b6f9f405cc2": [
-      "StA-11 SMG"
+      "StA-11 SMG",
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/smg_helghast"
+    ],
+    "4c602efe2cbbc61d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_large_calibre_01/animation/idle"
+    ],
+    "4c786785c79d44e7": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance/marksman_rifle_vigilance_burst"
+    ],
+    "4cd2d8cd6560b63f": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle_ceremonial/animations/fire"
     ],
     "4ce9eab785a79b7b": [
       "G-6 Frag"
@@ -164,88 +662,563 @@
       "M6C/SOCOM Pistol"
     ],
     "4dbd74f49c8ffc13": [
-      "MA5C Assault Rifle"
+      "MA5C Assault Rifle",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_nacho/assault_rifle_nacho"
+    ],
+    "4e310b1fe4c52b52": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_02/pump_shotgun_stun"
     ],
     "4e4a613eb9bf5c24": [
-      "MP-98 Knight"
+      "MP-98 Knight",
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/personal_defense_weapon"
+    ],
+    "4f749e2ee26f532d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/pump_shotgun_slug"
+    ],
+    "4f839e923046e631": [
+      "attachment: Pistol 12x20mm. Standard",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pistol_magazine"
     ],
     "4fb0f8c02f55c82b": [
-      "FLAM-66 Torcher"
+      "FLAM-66 Torcher",
+      "resource: content/fac_helldivers/equipment/primary_weapons/flamethrower_ripley/flamethrower_ripley"
+    ],
+    "4ffb842ce1093f3f": [
+      "magazine: M6C/SOCOM Pistol",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pistol_nacho_mag_standard"
+    ],
+    "5000ad479d3bb4e8": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/bolt_action_rifle/animation/open_empty"
+    ],
+    "501323537db79963": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_nacho/animation/reload_fast"
+    ],
+    "503c0e01fbafa86a": [
+      "magazine: S-11 Speargun",
+      "magazine: RS-422 Railgun",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/railgun_magazine"
+    ],
+    "50cd7e9f909fe5a1": [
+      "secondary magazine: LAS-16 Sickle",
+      "magazine: LAS-7 Dagger"
+    ],
+    "511910c41a70122d": [
+      "magazine: FLAM-66 Torcher",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/flamethrower_ripley_canister"
+    ],
+    "51df2b8840b0dc66": [
+      "attachment: SMG 12x25mm. Extended"
+    ],
+    "51ec72a782539003": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/crossbow_greyfax_magazine"
+    ],
+    "5207aee5f447a3e4": [
+      "magazine: GL-21 Grenade Launcher",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/grenade_launcher_ammo_box"
+    ],
+    "52247b4885a46a6d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_justice/animations/idle"
+    ],
+    "527f11a2a9c24498": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/idle"
+    ],
+    "52c4f4f570cae301": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/animation/reload"
     ],
     "52e4334e6a128caf": [
       "GP-31 Grenade Pistol"
     ],
+    "52ff81fcba0c059d": [
+      "magazine: PLAS-45 Epoch",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/plasma_blaster_canister"
+    ],
+    "538191ecbd222856": [
+      "attachment: SMG 12x25mm. Standard"
+    ],
+    "53888e96737387e1": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/firemode_semi"
+    ],
+    "53b09c8fa95c1760": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/animation/fire"
+    ],
     "53eebe75cd6e26df": [
-      "SG-8S Slugger"
+      "SG-8S Slugger",
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_slug/pump_shotgun_slug"
+    ],
+    "53f25c1bd12e1d0e": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_double_freedom/animation/idle"
+    ],
+    "541eb319127c7484": [
+      "magazine: AR/GL-21 One-Two",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assault_rifle_grenadier_magazine_standard"
+    ],
+    "55e9f7bc3bfa32fa": [
+      "attachment: Laser Heatsink. Medium Improved Heatcapacity"
+    ],
+    "56b3c6b547428463": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/machinegun_box"
+    ],
+    "573c96d0acc79720": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_whisper/animations/reload_fast"
+    ],
+    "5759ac14adf1980d": [
+      "attachment: 5,5mm. Muzzle brake Custom Penetrator"
+    ],
+    "5797ec9948560c23": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_revolver_long"
+    ],
+    "57fd7ac3f33cef48": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_patriot/animation/fire_selector_fullauto"
+    ],
+    "58318d78a935543e": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle_phoenix/animations/cycle"
     ],
     "5990123d142b16cb": [
       "MLS-4X Commando"
     ],
+    "599a5acdb3627f79": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/animation/fire_selector_fullauto"
+    ],
+    "59f2743ece158d85": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle_long/animation/overload"
+    ],
+    "5a8316b20244e3f9": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/textures/faf_missile_standard_normal"
+    ],
+    "5b99235d276649b8": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_trench/animation/idle"
+    ],
+    "5bda18bf2163a82a": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/jet_rifle_drum_magazine_ergo"
+    ],
     "5c14f27759dd3be0": [
       "molotov_grenade"
+    ],
+    "5c1e075cba68340b": [
+      "attachment: 5,5mm. Muzzle break",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_5mm_muzzlebreak"
+    ],
+    "5ce6789364e67c57": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle_ceremonial/animations/reload"
+    ],
+    "5d19f84a278db445": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_rhino/textures/smg_rhino__array"
+    ],
+    "5d268a6f943792d4": [
+      "attachment: 8mm. Muzzle brake Custom Assault Rifle Large Calibre"
     ],
     "5de8fd02a05b4b0a": [
       "G-3 Smoke"
     ],
+    "5eb33a45b3f6aaf6": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/volley_gun/animation/idle"
+    ],
+    "5ebaea70c0d060b9": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun/assault_shotgun_bir"
+    ],
+    "5f2181e546d10f0b": [
+      "attachment: 8mm. Muzzle brake Custom Tenderdizer"
+    ],
+    "5f4b129d947d79d7": [
+      "magazine: GP-31 Grenade Pistol",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/grenade_40mm_frag"
+    ],
+    "5fd2365d80d63780": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/reload"
+    ],
     "5fecab819f96a3e8": [
-      "BR-14 Adjudicator"
+      "BR-14 Adjudicator",
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle/battle_rifle"
+    ],
+    "5fed2a27977dd783": [
+      "attachment: PISTOL REFLEX SIGHT"
     ],
     "6002622114037024": [
       "antitank_grenade"
     ],
+    "612f7f6193fb1b2b": [
+      "magazine: LAS-98 Laser Cannon",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/laser_battery_large"
+    ],
+    "616912993a29c782": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/textures/smg_helghast__array"
+    ],
+    "6177232bd872a640": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lever_action_rifle_01/animation/fire"
+    ],
+    "618c00f2f115c1fe": [
+      "magazine: SG-22 Bushwhacker",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/volley_gun_magazine"
+    ],
+    "619795f79ceda1b3": [
+      "magazine: P-69 Veto",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pistol_shark_magazine"
+    ],
+    "61a2adace89c1ee0": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance/animation/fire"
+    ],
+    "61d9b85315f9b5bb": [
+      "attachment: RIFLE Drake. Short"
+    ],
     "6228d0242bde56b6": [
-      "SG-225SP Breaker Spray&Pray"
+      "SG-225SP Breaker Spray&Pray",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun_sprayandpray/assault_shotgun_sprayandpray"
+    ],
+    "642f2be0417d0beb": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_drake"
+    ],
+    "646a78ed988658dd": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/fire"
+    ],
+    "646f126b56b8fbb8": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/reload_fast_l"
+    ],
+    "6600b5e755a21f1f": [
+      "magazine: LAS-12 Sai"
+    ],
+    "661562ea367feb80": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_rico/animation/idle"
+    ],
+    "676c58913606a8e7": [
+      "attachment: SHOTGUN 12g. Magazine Extended Light"
+    ],
+    "6773435da1c07537": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle/textures/jet_rifle__array"
+    ],
+    "677ecfcd5856efa3": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_helghast/animation/fire_selector_fullauto"
+    ],
+    "679e174bb3bcca68": [
+      "attachment: Laser. Blaster Standard"
+    ],
+    "67abd056c322b4d7": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/animation/idle"
+    ],
+    "67ba86512f587186": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/volley_gun/animation/fire"
+    ],
+    "68b8d040421e8a49": [
+      "attachment: SHOTGUN 12g. Magazine Extended",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assaultshotgun_box_magazine_extended"
+    ],
+    "692eb345969d368e": [
+      "optic: EAT-17 Expendable Anti-Tank"
     ],
     "693028644d27ffef": [
       "gas_mine"
     ],
+    "698cf376af6e3439": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lmg_stalwart/animations/fire"
+    ],
+    "69d581cfe3bec0ca": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun/animation/reload_fast"
+    ],
+    "6a0c3eb49e983efe": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle/animation/fire"
+    ],
+    "6abddd8224a3328f": [
+      "attachment: SMG 9x20mm. Top Mounted Extended Solvent",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_solvent_extended_magazine"
+    ],
     "6b11fc757618c57e": [
       "G-12 High Explosive"
+    ],
+    "6b6c3aa270574e6c": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_helghast/animation/idle"
+    ],
+    "6b88fea13ec2d78e": [
+      "muzzle: MP-98 Knight",
+      "muzzle: SMG-32 Reprimand",
+      "muzzle: P-2 Peacemaker",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_12mm_naked"
+    ],
+    "6c0b6e983bbfc1f1": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/machinegun_box_small"
+    ],
+    "6c31490585c3c125": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/crossbow_greyfax/animation/reload_onehand"
+    ],
+    "6c3e6e4cdaca87bf": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_15mm_flashhider"
+    ],
+    "6c5438a3303b8c64": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle_phoenix/animations/reload_fast"
+    ],
+    "6c6a1dba2a3e6829": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_shotgun/animation/idle"
     ],
     "6cfcc7f8801a0266": [
       "40-K Meltagun"
     ],
+    "6d2eaef1171d0e89": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/textures/pump_shotgun_nac"
+    ],
+    "6d54652ee217d712": [
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_highpower_scope"
+    ],
+    "6e165f05a49233f6": [
+      "magazine: APW-1 Anti-Materiel Rifle",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/sniperrifle_standard_magazine"
+    ],
+    "6e5fe1cb12c85d33": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun/animation/auto"
+    ],
     "6e68194b95d60145": [
-      "R-63CS Diligence Counter Sniper"
+      "R-63CS Diligence Counter Sniper",
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance_counter_sniper/marksman_rifle_vigilance_counter_sniper"
+    ],
+    "6ea64b9e34243805": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle/textures/jet_rifle_nac"
+    ],
+    "6f29992e8c34eab2": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_rico/animation/reload"
+    ],
+    "6f5afa606a4400d1": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pdw_standard_magazine_pepper"
+    ],
+    "6f9e0de4e7c97dfb": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle/animation/reload_fast"
+    ],
+    "6ff4ae37e69fe5a4": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/bolt_action_rifle/animation/idle"
     ],
     "708ea298c82093d0": [
-      "AR-59 Suppressor"
+      "AR-59 Suppressor",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_whisper/assault_rifle_whisper"
+    ],
+    "712c2afe818cbd54": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_rhino/animation/reload_fast"
+    ],
+    "719f42b7d137789c": [
+      "muzzle: R-36 Eruptor",
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle_phoenix/jet_rifle_phoenix_default_muzzle"
+    ],
+    "71a7fcce472508b2": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/close_hatch"
     ],
     "72170a55a1f37ff1": [
-      "DBS-2 Double Freedom"
+      "DBS-2 Double Freedom",
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_double_freedom/shotgun_double_freedom"
+    ],
+    "72b0c0c3a646876b": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/grenade_launcher_ammo"
+    ],
+    "72df0c30af525432": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/textures/grenade_launcher_ammo_frag_mra"
+    ],
+    "7301b3dc5b1bffb8": [
+      "attachment: SNIPER SCOPE 10x HELGHAST",
+      "optic: PLAS-39 Accelerator Rifle",
+      "resource: content/fac_helldivers/equipment/attachment/optics/sniper_rifle_helghast_scope"
+    ],
+    "7372947782b91123": [
+      "magazine: SMG-72 Pummeler",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_rhino_standard_magazine"
+    ],
+    "73a5ecad32ba599b": [
+      "magazine: M-105 Stalwart",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/lmg_box_large"
+    ],
+    "7441b048b94491fc": [
+      "attachment: Laser Sight",
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/standard_laser_pistol"
+    ],
+    "745c1623ff17b418": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_karbin/animations/reload_fast"
+    ],
+    "747718a98df32644": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/crossbow_greyfax/animation/reload"
+    ],
+    "74b9289347cc3503": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_10g_standard"
+    ],
+    "756e3fdaca41cfca": [
+      "attachment: 5.5mm. Naked",
+      "muzzle: AR-23 Liberator",
+      "muzzle: AR-23C Liberator Concussive",
+      "muzzle: AR-23A Liberator Carbine",
+      "muzzle: M-105 Stalwart",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_5mm_naked"
+    ],
+    "75713afac474d9c4": [
+      "attachment: 12g. Full Choke",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_12g_full_choke"
     ],
     "7617642765ac38c7": [
       "EAT-411 Leveller"
     ],
+    "764ea2289ac0cb49": [
+      "attachment: Laser Heatsink (Blaster). Standard"
+    ],
+    "7655f4dabb361923": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/reload_onehand"
+    ],
     "7686544f539bb9b7": [
       "G-16 Impact"
+    ],
+    "7706f9ea88a12c33": [
+      "attachment: SMG 12x25mm. Drum"
+    ],
+    "776760e3ef9d5e57": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/textures/pump_shotgun__array"
+    ],
+    "77a6a28728803af9": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_nacho/textures/assault_rifle_nacho__array"
+    ],
+    "77c5d934407114f4": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pdw_extended_magazine"
+    ],
+    "78829731a0563576": [
+      "optic: GP-31 Grenade Pistol",
+      "optic: energy_revolver"
+    ],
+    "789aff25f8ef111e": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/textures/smg_helghast_nac"
     ],
     "78a8185f63a70795": [
       "B/FLAM-80 Cremator"
     ],
+    "78e62d4d497c8183": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_nacho/animation/reload_fast"
+    ],
+    "7967114ecc95fe6d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_patriot/animation/idle"
+    ],
+    "7a1c1524785bbd1f": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_helghast/animation/fire_selector_semi"
+    ],
+    "7ae97c952419867e": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_karbin/animations/fire"
+    ],
+    "7af086e2d54d11e1": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/basepose"
+    ],
     "7b06196e90154c88": [
       "LAS-7 Dagger"
     ],
+    "7b153e02ad22d12c": [
+      "attachment: 8mm. Naked",
+      "muzzle: SMG/FLAM-34 Stoker",
+      "muzzle: SMG-203 Gallant",
+      "muzzle: R-63 Diligence",
+      "muzzle: R-63CS Diligence Counter Sniper",
+      "muzzle: SMG-37 Defender",
+      "muzzle: MG-43 Machine Gun",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_8mm_naked"
+    ],
     "7b75e5132ffd4ca6": [
-      "R-6 Deadeye"
+      "R-6 Deadeye",
+      "resource: content/fac_helldivers/equipment/primary_weapons/bolt_action_rifle/bolt_action_rifle"
+    ],
+    "7be1e04a7738e673": [
+      "attachment: Rifle 5,5x50mm. Extended",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assaultrifle_extended_magazine"
+    ],
+    "7c12297701cc7f70": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_defender/animations/reload"
+    ],
+    "7d25d7bb9a4e376a": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_nacho/textures/assault_rifle_nacho_nac"
+    ],
+    "7dc6dda584cc5223": [
+      "attachment: Laser. Charge Standard",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_laser_rifle_charge_standard"
     ],
     "7e3145a5baa4b948": [
-      "VG-70 Variable"
+      "VG-70 Variable",
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle_charge/laser_rifle_charge"
+    ],
+    "7e3f787b75fa8c62": [
+      "attachment: SMG Flamer Drum Magazine"
+    ],
+    "7e88354a2cd44b22": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/plasma_rifle/animation/reload"
+    ],
+    "7f0e355dedbdf3d5": [
+      "magazine: StA-52 Assault Rifle",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assault_rifle_helghast_magazine"
+    ],
+    "7f49b46efdd850ef": [
+      "magazine: MA5C Assault Rifle",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assault_rifle_nacho_mag_standard"
+    ],
+    "8039834a4b7489b9": [
+      "muzzle: AR-23P Liberator Penetrator",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_penetrator/assault_rifle_penetrator_default_muzzle"
+    ],
+    "803e0b0dfb2d2bab": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle/textures/battle_rifle_nac"
+    ],
+    "804e07629c059224": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_grenadier/animation/auto"
     ],
     "80932fa0ed6901d3": [
       "EAT-17 Expendable Anti-Tank"
     ],
+    "80e8335ab4042fcf": [
+      "magazine: LAS-17 Double-Edge Sickle",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/hotshot_heatsink"
+    ],
+    "80f0a339e905d2d3": [
+      "attachment: Plasma Medium. Canister Extended",
+      "magazine: PLAS-1 Scorcher",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/magazine_plasma_medium_extended"
+    ],
     "80f1a156d9fa1e36": [
-      "JAR-5 Dominator"
+      "JAR-5 Dominator",
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle/jet_rifle"
+    ],
+    "819ec78bcaf69c49": [
+      "magazine: TX-41 Sterilizer",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/chemgun_cannister"
+    ],
+    "820ac4b5db9b2585": [
+      "magazine: CB-9 Exploding Crossbow",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/crossbow_greyfax_explosive_magazine"
+    ],
+    "8217ba165b2e5491": [
+      "attachment: MORGUNSON HOLO-SIGHT"
     ],
     "824b7e0c4c879eb5": [
       "combat_walker_missle_launcher"
     ],
+    "8294a2a4633dbc4b": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_patriot/animation/fire_selector_semi"
+    ],
+    "82fa79ffa1f4dac8": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/stock_closed_pepper"
+    ],
+    "838c7f2d9d9e4bd8": [
+      "attachment: 9mm. Muzzle brake Custom Diligence Counter Sniper"
+    ],
+    "83970097f3d997ad": [
+      "optic: StA-52 Assault Rifle"
+    ],
     "84354339522c932d": [
-      "AR-61 Tenderizer"
+      "AR-61 Tenderizer",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_large_calibre_01/assault_rifle_large_calibre_01"
+    ],
+    "84683b42dd2fce7d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle/animations/overload"
+    ],
+    "84a638f2e5acf1a6": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/materials/machinegun_box_large"
+    ],
+    "85823cbe01a21bb5": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_whisper/animations/idle"
     ],
     "8645f167b3c813a2": [
-      "LAS-5 Scythe"
+      "LAS-5 Scythe",
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle_long/laser_rifle_long"
+    ],
+    "864913666ad56559": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/arc_shotgun/textures/arc_shotgun_nac"
+    ],
+    "86bccd5b35e0eea5": [
+      "attachment: Laser Heatsink. Medium Improved Cooldown"
+    ],
+    "889428ac6f4e5a5b": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_shark/animation/idle"
     ],
     "88c2d09ad85a7c9f": [
       "GL-28 Belt-Fed Grenade Launcher"
@@ -253,116 +1226,645 @@
     "89c5493e08ca4207": [
       "APW-1 Anti-Materiel Rifle"
     ],
+    "89cce4d15db88aa8": [
+      "magazine: AR-32 Pacifier",
+      "magazine: R-2124 Constitution",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assaultrifle_rico_magazine_standard"
+    ],
+    "89f8e1b8f923bdc4": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pdw_magazine"
+    ],
     "8a307bd1811a5fe9": [
-      "SMG/FLAM-34 Stoker"
+      "SMG/FLAM-34 Stoker",
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_flamer/smg_flamer"
+    ],
+    "8a35c1dc19f41870": [
+      "muzzle: SG-97 Sweeper",
+      "muzzle: R-6 Deadeye",
+      "resource: content/fac_helldivers/equipment/primary_weapons/bolt_action_rifle/bolt_action_rifle_default_muzzle"
+    ],
+    "8a7631bbb4f6f3d8": [
+      "magazine: R/40-K Hot-shot Marksman Rifle",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/marksman_rifle_shark_magazine"
+    ],
+    "8abb1b90eca12b88": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_defender/animations/fire"
+    ],
+    "8b1fc3936d11c806": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_02/textures/pump_shotgun_02__array"
+    ],
+    "8b6d8dc780a2668e": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/animation/reload"
+    ],
+    "8bafc5a98950b5de": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_patriot/animation/fire"
+    ],
+    "8c66ccac7a8dfc8f": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lmg_stalwart/textures/lmg_stalwart__array"
+    ],
+    "8cd335a5f711bb59": [
+      "attachment: 12g. Duckbill",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_12g_duckbill"
     ],
     "8d3d52a3b2f19402": [
       "P-4 Senator"
     ],
+    "8d805093f4641f4d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_helghast/animation/eject_cover_close"
+    ],
+    "8d85a0c4798af257": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_patriot/animation/fire_selector_safe"
+    ],
     "8dc91f277c6096ee": [
-      "R-36 Eruptor"
+      "R-36 Eruptor",
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle_phoenix/jet_rifle_phoenix"
     ],
     "8e325c933e55bf62": [
       "at_self_destruct_drone"
     ],
+    "8f141212b0f6f515": [
+      "attachment: SMG 9x20mm. Top Mounted Standard Solvent",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_solvent_standard_magazine"
+    ],
+    "8f6f7c8c1e4b9b6d": [
+      "runtime preview attachment: SG-8 Punisher and SG-8S Slugger"
+    ],
+    "8fc2784308e9ba99": [
+      "resource: content/fac_cyborgs/equipment/attachment/lieutenant_flag/lieutenant_flag"
+    ],
+    "90af794b5b476553": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_rico/animation/fire"
+    ],
     "90ddc374f4e3d756": [
-      "M90A Shotgun"
+      "M90A Shotgun",
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_nacho/shotgun_nacho"
+    ],
+    "917645f60cf1eb78": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_karbin/animations/idle"
+    ],
+    "91acdf6a01ee0a54": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun/animation/semi"
+    ],
+    "92279f9b8f22b395": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_shotgun/animation/fire"
+    ],
+    "9237ccec8fe86d22": [
+      "attachment: SMG Flamer Standard Magazine",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_flamer_standard_magazine"
+    ],
+    "925b08e8fad4b36b": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/laser_rifle_charge_quick_fire_heatsink"
+    ],
+    "933342b95eac5a62": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle_ceremonial/animations/fire_selector_burst"
     ],
     "94bd931b5fb4ee95": [
-      "SMG-72 Pummeler"
+      "SMG-72 Pummeler",
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_rhino/smg_rhino"
+    ],
+    "9515910f7c5eb050": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lever_action_rifle_01/animation/cycle"
+    ],
+    "9549ff64ba3fd5a1": [
+      "attachment: Vertical Grip Flashlight",
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/flashlight_verticalgrip"
     ],
     "9571ca51f0daf35b": [
-      "SMG-37 Defender"
+      "SMG-37 Defender",
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_defender/smg_defender"
+    ],
+    "95c1ea6a29e9c1ee": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lever_action_rifle_01/animation/reload_ammograb"
+    ],
+    "963aca558cd906bc": [
+      "magazine: AR-61 Tenderizer",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assault_rifle_large_calibre_mag_standard"
+    ],
+    "967d9d90a5d00e55": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/volley_gun/animation/reload"
     ],
     "968211c0033dce64": [
-      "AR-23 Liberator"
+      "AR-23 Liberator",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/assault_rifle"
     ],
     "96de9cd50f7306e6": [
       "ARC-3 Arc Thrower"
     ],
+    "96e79a8a582b741d": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/textures/grenade_launcher_ammo_frag_albedo"
+    ],
+    "9766c50abebc9314": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/flamethrower_ripley/animation/reload"
+    ],
+    "976d2406cb6a69bf": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle_charge/animations/idle"
+    ],
+    "97856895ea7a7b96": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_flamer_magazine_helical"
+    ],
+    "97f21c389dc53ce7": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_shotgun/animation/overload"
+    ],
+    "986e6696b34b8902": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/marksmanrifle_short_magazine"
+    ],
+    "990b06bf5c26bd01": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/magazine_plasma_pistol_extended"
+    ],
+    "992b6f65a5bab53d": [
+      "attachment: Flamerthrower SMG Flamer"
+    ],
+    "994b03ed8814716c": [
+      "attachment: SNIPER SCOPE 10x SHARK"
+    ],
+    "9981169b8efe3f19": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_patriot/animation/reload"
+    ],
+    "9992e382b80955cc": [
+      "attachment: Shotgun 12g. Magazine Standard",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assaultshotgun_box_magazine"
+    ],
+    "99a2b730b6c1a5a9": [
+      "attachment: 9mm. Naked"
+    ],
+    "9a7dd7818f36b47f": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun/animation/fire"
+    ],
+    "9b241de701bcbd83": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_plasma/animation/reload"
+    ],
+    "9b30d4ac39ddff10": [
+      "magazine: R-63CS Diligence Counter Sniper",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/vigilance_magazine_standard"
+    ],
+    "9b6bfb7ec13509bc": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_rhino/animation/reload"
+    ],
+    "9bc319730887bdd8": [
+      "magazine: AC-8 Autocannon"
+    ],
+    "9c22a90da9c79de3": [
+      "magazine: FLAM-40 Flamethrower",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/flamethrower_canister"
+    ],
+    "9d6b571356b923d7": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_nacho/materials/assault_rifle_nacho"
+    ],
+    "9d81323b153dc429": [
+      "magazine: MG-43 Machine Gun",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/machinegun_box_large"
+    ],
+    "9da73b5fc8ab6563": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun/textures/assault_shotgun__array"
+    ],
+    "9dbc8aa8702ac9e1": [
+      "optic: GP-20 Ultimatum",
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_reddot_02"
+    ],
+    "9dc66b9aebd7a04d": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_5mm_suppressor"
+    ],
+    "9e791d55c76a2af4": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/reload_fast"
+    ],
     "9eb160830321bfd6": [
       "GP-20 Ultimatum"
+    ],
+    "9f04973ccedf3ef2": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_nacho/animation/holster"
+    ],
+    "9f30bb7033da5e01": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle/animations/reload"
     ],
     "9f80d67a12a7e40f": [
       "GR-8 Recoilless Rifle"
     ],
+    "9fc25354657d3632": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_defender/animations/idle"
+    ],
+    "a06a7ffd0982c7e3": [
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/empty_laser"
+    ],
+    "a0b52d203e689d18": [
+      "attachment: 8mm. Compensator",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_8mm_compensator"
+    ],
+    "a134e110ef4ef865": [
+      "magazine: P-72 Crisper",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/flamer_pistol_canister"
+    ],
+    "a188cbb5913fbd63": [
+      "attachment: Laser. Blaster Focus",
+      "muzzle: LAS-12 Sai"
+    ],
+    "a1a029f7a6988c4f": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle_long/animation/idle"
+    ],
+    "a1d97592745d5bb0": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/animation/fire_selector_burst"
+    ],
     "a20683199dfc19e8": [
       "luring_mine"
+    ],
+    "a313b38037cee20b": [
+      "attachment: Laser Heatsink (Blaster). Improved Cooldown"
+    ],
+    "a347be650b430df7": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_nacho/animation/idle"
+    ],
+    "a3af33f240e2f4e9": [
+      "attachment: Shotgun 12g. Magazine Standard Light"
+    ],
+    "a4af521906f452a1": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_karbin/animations/reload"
+    ],
+    "a4fa3ef43a8cecaf": [
+      "attachment: Rifle 5,5x50mm. Standard",
+      "magazine: AR-23 Liberator",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assaultrifle_standard_magazine"
     ],
     "a526dc7d89ff696d": [
       "combat_walker_missile"
     ],
+    "a6354b204e89f6d1": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/plasma_rifle/textures/plasma_rifle__array"
+    ],
+    "a69d3d59a6afac89": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_nacho/animation/pump"
+    ],
     "a6a735accb4a327f": [
-      "M-105 Stalwart"
+      "M-105 Stalwart",
+      "resource: content/fac_helldivers/equipment/primary_weapons/lmg_stalwart/lmg_stalwart"
+    ],
+    "a6ab9590519d5ec1": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/textures/grenade_launcher_ammo_frag_normal"
+    ],
+    "a717d3a92142f5d1": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/bolt_action_rifle/animation/cycle"
+    ],
+    "a73f4a15862f05b1": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance/animation/safe"
     ],
     "a7ee1ebf58fcdf1f": [
-      "AR-23 Liberator"
+      "AR-23 Liberator",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_patriot/assault_rifle_patriot"
     ],
     "a8a91eb54892b6b2": [
-      "AR-2 Coyote"
+      "AR-2 Coyote",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_risk/assault_rifle_risk"
     ],
     "a8cffb316f0b5c5f": [
       "AC-8 Autocannon"
     ],
+    "a94efcac7a841091": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle/textures/battle_rifle__array"
+    ],
     "a955c4ea6f6d4203": [
-      "AR/GL-21 One-Two"
+      "AR/GL-21 One-Two",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_grenadier/assault_rifle_grenadier"
+    ],
+    "a9a19cffe985c468": [
+      "attachment: Bayonet",
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/standard_bayonet"
     ],
     "aa69a60d74a3ec54": [
       "PLAS-15 Loyalist"
     ],
+    "aac023fdcf5832b5": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_nacho/animation/reload_fast_onehand"
+    ],
     "ab2a2b390c539f18": [
-      "AR-23C Liberator Concussive"
+      "AR-23C Liberator Concussive",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_explosive/assault_rifle_explosive"
+    ],
+    "ab3213d502dd4f19": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle/animation/idle"
+    ],
+    "aca180fc6f846411": [
+      "attachment: Plasma Pistol. Canister Pistol",
+      "magazine: SG-8P Punisher Plasma",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/magazine_plasma_pistol_standard"
+    ],
+    "ad342ea1a6c63069": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/textures/machinegun_box_large_albedo"
+    ],
+    "ae0b12d976a8d64d": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle_ceremonial/animations/fire_selector_fire"
+    ],
+    "afb1ccd02f6e6689": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun/animation/safe"
     ],
     "b16c9d490aa59b77": [
       "MGX-42 Bullet Storm"
     ],
+    "b191a4f26558a9cc": [
+      "attachment: 8mm. Muzzle break",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_8mm_muzzlebreak"
+    ],
+    "b1bc2b7252ccbc03": [
+      "magazine: LAS-13 Trident",
+      "secondary magazine: LAS-13 Trident"
+    ],
+    "b25daef70fd17b04": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle/animations/idle"
+    ],
     "b2b5e0d185605f9e": [
       "EAT-700 Expendable Napalm"
     ],
+    "b3e8469ce50e6fa5": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance/animation/holster"
+    ],
+    "b3fef7ad6bc385b2": [
+      "attachment: Rifle 5,5x50mm. Drum Carbine"
+    ],
+    "b486c7a55519d251": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_drake/animations/fire"
+    ],
+    "b571e0428ca83b9e": [
+      "attachment: 10g. Half Choke",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_10g_half_choke"
+    ],
+    "b5927d6e182d16dd": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/animation/eject_cover_close"
+    ],
+    "b60161efd51ac456": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance/animation/reload_fast"
+    ],
+    "b61b1340b74aaa5c": [
+      "attachment: Laser Heatsink. Medium Standard"
+    ],
+    "b6aff2195568767f": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle/jet_rifle_phoenix"
+    ],
+    "b765a84ab66cb130": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_plasma_compensator"
+    ],
+    "b77315a314286a3c": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/animation/stock_open"
+    ],
+    "b7cd35e0edc15cd7": [
+      "magazine: MG-206 Heavy Machine Gun",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/heavy_mg_box_large"
+    ],
+    "b8662f61616f7f36": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/animation/eject_cover_open"
+    ],
+    "b889c472c393e06b": [
+      "attachment: Laser Heatsink (Charge). Standard Heatsink"
+    ],
+    "b93792b2b9007048": [
+      "attachment: 9mm. Flash Hider",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_9mm_flashhider"
+    ],
+    "b96cc3b704a76464": [
+      "magazine: P-4 Senator",
+      "magazine: P-41 Ombudsman"
+    ],
+    "b98f2b3d1bde24b0": [
+      "magazine: GL-21 Grenade Launcher",
+      "magazine: GL-52 De-Escalator",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/grenade_launcher_ammo_frag"
+    ],
+    "b9c209b4f99b5335": [
+      "attachment: shotgun risk"
+    ],
+    "ba3ab19682a420a5": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/bolt_action_rifle/animation/open_chambered"
+    ],
+    "baa6617d297450ca": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/animation/reload_onehand_fast"
+    ],
+    "bae475a09bb6d059": [
+      "attachment: 8mm. Muzzle brake Custom Adjudicator"
+    ],
+    "bafefa75e877fc07": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_grenadier/animation/reload_fast"
+    ],
+    "bb922b2cef2d9a79": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/sniper_rifle_helghast/animations/fire"
+    ],
+    "bbb53cc228658264": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle/textures/laser_rifle__array"
+    ],
     "bc29613666df696b": [
-      "AR-23A Liberator Carbine"
+      "AR-23A Liberator Carbine",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_karbin/assault_rifle_karbin"
+    ],
+    "bc9182001d0312bd": [
+      "muzzle: PLAS-1 Scorcher",
+      "muzzle: PLAS-101 Purifier",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_plasma_standard"
+    ],
+    "bca411d4fec22106": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_12mm_suppressor"
+    ],
+    "bcc2177439d231be": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/pump_shotgun_flm"
+    ],
+    "bd4245dcfd4b832f": [
+      "runtime preview attachment: R-63CS Diligence Counter Sniper"
+    ],
+    "bdbefa6543a75942": [
+      "magazine: R-4 Hyena",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/marksmanrifle_standard_drake_magazine"
     ],
     "bde1f2534280300d": [
       "P-41 Ombudsman"
     ],
+    "be0ac4e655b2e19f": [
+      "magazine: StA-X3 W.A.S.P. Launcher",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/faf_missile_launcher_helghast_magazine"
+    ],
+    "be4590c2f615c441": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_defender_standard_magazine"
+    ],
+    "be6c59e2c2e921e5": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/materials/faf_missile_standard"
+    ],
     "be70ee0d8d44028e": [
-      "M7S SMG"
+      "M7S SMG",
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_nacho/smg_nacho"
+    ],
+    "bf9504e95c0103a1": [
+      "muzzle: R-2124 Constitution",
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle_ceremonial/battle_rifle_ceremonial_default_muzzle"
+    ],
+    "bfc3a108c853a738": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/laser_battery_small"
+    ],
+    "bfe35746f5084222": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_karbin/assault_rifle_karbin_default_muzzle"
+    ],
+    "c0c1eee421e413ad": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_double_freedom/animation/hammer_up"
+    ],
+    "c0fa27f66523f8eb": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/animation/fire"
     ],
     "c12a34f375bd5a87": [
-      "SG-225IE Breaker Incendiary"
+      "SG-225IE Breaker Incendiary",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun_incendiary/assault_shotgun_incendiary"
+    ],
+    "c138b650d94ad5e3": [
+      "attachment: RIFLE 9x70mm. Extended"
+    ],
+    "c17eedbbc0b06dab": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lever_action_rifle_01/animation/idle"
+    ],
+    "c23a170be807588b": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_justice/animations/reload_fast"
+    ],
+    "c245c696e80677ed": [
+      "magazine: BR-14 Adjudicator",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/battle_rifle_standard_magazine"
+    ],
+    "c2b9eb21b06f8378": [
+      "resource: content/fac_cyborgs/equipment/attachment/lieutenant_flag/lieutenant_flag_ivory_legion"
+    ],
+    "c39726f138c7b997": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance/animation/cover_closed"
     ],
     "c4232a0e62166d91": [
-      "SMG-32 Reprimand"
+      "SMG-32 Reprimand",
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon_pepper/personal_defense_weapon_pepper"
+    ],
+    "c547d45ce996e70a": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/jet_rifle_drum_magazine_large"
+    ],
+    "c56ef91df02ab744": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle/animations/fire"
     ],
     "c5c05fcb5747c799": [
       "G-123 Thermite"
     ],
+    "c61c59b6b987bc27": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/marksmanrifle_short_drake_magazine"
+    ],
+    "c6ec3c6a02bc3f11": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_justice/animations/fire"
+    ],
+    "c70345c3342ca205": [
+      "attachment: 10g. Duckbill",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_10g_duckbill"
+    ],
+    "c77429f2f93fead5": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle/animation/reload"
+    ],
     "c780bcd79547da0f": [
       "P/40-K Bolt Pistol"
+    ],
+    "c7d02c95cb12bb43": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/bolt_action_rifle/animation/load"
+    ],
+    "c7d2cbc8c87ddf53": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_nacho/animation/reload"
     ],
     "c85f576d5e086147": [
       "LAS-12 Sai"
     ],
+    "c891acf9e8dbda97": [
+      "attachment: Pistol 9x20mm. Extended",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/automatic_pistol_extended_magazine"
+    ],
+    "ca3816ea5894496a": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_9mm_suppressor"
+    ],
+    "cb27b34c85b52242": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/open_hatch"
+    ],
+    "cc4cd9593abb87be": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pdw_standard_magazine"
+    ],
     "cc786f6491fe7e65": [
       "StA-X3 W.A.S.P. Launcher"
     ],
+    "cc944f51090c682b": [
+      "attachment: SMG 12x25mm. Extended Pummeler"
+    ],
     "cdf28be026bb7d84": [
-      "StA-52 Assault Rifle"
+      "StA-52 Assault Rifle",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_helghast/assault_rifle_helghast"
+    ],
+    "cdf733b0106a23c3": [
+      "muzzle: SG-225IE Breaker Incendiary",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_shotgun_incendiary/assault_shotgun_incendiary_default_muzzle"
     ],
     "ce063aa33d95a812": [
-      "AR-32 Pacifier"
+      "AR-32 Pacifier",
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_rico/assault_rifle_rico"
+    ],
+    "ce5a33e0063824f1": [
+      "attachment: Vertical Grip 45 Degree",
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/45degree_verticalgrip"
+    ],
+    "cebd25f8778bfdee": [
+      "attachment: Laser. Standard Prism"
+    ],
+    "cf5f176e0e322be1": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/assault_rifle_exp"
     ],
     "cf8934ff6567a42d": [
       "P-92 Warrant"
     ],
+    "cfd369b163faa043": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle/animation/fire_selector_semi"
+    ],
+    "d0e225aad63fde08": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_rhino/textures/smg_rhino_nac"
+    ],
+    "d160c289452d1c6f": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_helghast/animation/fire"
+    ],
+    "d246831efd370fa8": [
+      "attachment: Jet Assisted Rifle 15mm. Drum Standard"
+    ],
+    "d30610af12a0c671": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/bolt_action_rifle/animation/fire"
+    ],
     "d323de60855898ac": [
-      "SG-451 Cookout"
+      "SG-451 Cookout",
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_dragon/pump_shotgun_dragon"
+    ],
+    "d44c25420aa3e2ff": [
+      "magazine: VG-70 Variable",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/laser_rifle_charge_magazine"
     ],
     "d54b9505c0f72873": [
       "LAS-98 Laser Cannon"
     ],
+    "d5cb9b5401b261f9": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smg_flamer_cannister"
+    ],
+    "d5de16febcccb43b": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_helghast/animation/reload_fast"
+    ],
+    "d7b18d26c128408e": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_double_freedom/animation/reload_fast"
+    ],
+    "d8cf7fe059b4bf1e": [
+      "attachment: 12g. Standard Choke",
+      "muzzle: SG-225 Breaker",
+      "muzzle: SG-225SP Breaker Spray&Pray",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_12g_standard"
+    ],
+    "d99ce7b7d6ac6736": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lever_action_rifle_01/animation/hammer_down"
+    ],
+    "d9a9d14af38c47aa": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/plasma_rifle/animation/idle"
+    ],
+    "d9f556b2e21242b9": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/personal_defense_weapon/animation/fire"
+    ],
     "dab81b0d80b511c7": [
       "G-89 Smokescreen"
+    ],
+    "dad11d34b3b5b3bc": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_large_calibre_01/animation/reload_fast"
+    ],
+    "db50297b40133d12": [
+      "magazine: GR-8 Recoilless Rifle",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/recoilless_grenade_standard"
     ],
     "db922a7afc42894b": [
       "G-31 Arc"
@@ -370,62 +1872,291 @@
     "dbb6c961c59fadc1": [
       "P-69 Veto"
     ],
+    "dc8fc9b3d4e7590f": [
+      "attachment: 9mm. Compensator",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_9mm_compensator"
+    ],
     "dcd1c835407ef7ba": [
-      "SG-97 Sweeper"
+      "SG-97 Sweeper",
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_trench/pump_shotgun_trench"
+    ],
+    "dd8cbbac49f7c628": [
+      "magazine: PLAS-39 Accelerator Rifle",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/sniper_rifle_helghast_magazine"
     ],
     "df51fe8d62f294be": [
       "combat_walker_flak_cannon"
     ],
+    "dfa1f7de9d4985c3": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pistol_magazine_fastreload"
+    ],
+    "e165ba023cad64e9": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lever_action_rifle_01/animation/reload_fast"
+    ],
+    "e19f38934a6be7ea": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle/animations/reload"
+    ],
+    "e212bafd1f2d44d4": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/laser_rifle_charge/animations/reload"
+    ],
+    "e2177e205d9a7a55": [
+      "magazine: P-11 Stim Pistol"
+    ],
+    "e3541de70b7ec1c0": [
+      "magazine: LAS-5 Scythe",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/laser_battery_medium"
+    ],
+    "e399482aa967bf6c": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle_ceremonial/animations/idle"
+    ],
+    "e478a2fb566c818a": [
+      "attachment: HOLOGRAPHIC SIGHT"
+    ],
+    "e478f9b35885cc77": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/arc_shotgun/textures/arc_shotgun__array"
+    ],
     "e49a5ae078aad407": [
       "incendiary_mine"
     ],
+    "e4b63990d1feb4c3": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/laser_rifle_charge_extended_heatsink"
+    ],
+    "e53e4b0c20563d21": [
+      "magazine: energy_revolver",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/magazine_heatsink_revolver"
+    ],
     "e5796355a8fd67e0": [
-      "R-4 Hyena"
+      "R-4 Hyena",
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_drake/marksman_rifle_drake"
+    ],
+    "e58d7e4dcd146924": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/triple_barrel_breakshotgun/animation/reload_onehand"
+    ],
+    "e5d004d4938b662c": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_rhino/animation/idle"
+    ],
+    "e5eb2bcabc89707a": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_helghast/animation/reload_fast"
     ],
     "e5f64dcc3bfe9dd1": [
       "combat_walker_autocannon_left"
     ],
+    "e6274c57f3dde956": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_defender/animations/reload_onehand"
+    ],
+    "e69567209a83df39": [
+      "attachment: Empty Laser Flashlight",
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/empty_laser_flashlight"
+    ],
+    "e6b6467135035059": [
+      "attachment: Flashlight",
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/standard_flashlight_pistol"
+    ],
     "e6d932be83729076": [
-      "R-2 Amendment"
+      "R-2 Amendment",
+      "resource: content/fac_helldivers/equipment/primary_weapons/lever_action_rifle_01/lever_action_rifle_01"
+    ],
+    "e77897b40ac50268": [
+      "attachment: REFLEX SIGHT MKII"
     ],
     "e8d5f49ad7780e54": [
       "PLAS-45 Epoch"
     ],
+    "e8de5e95b9635c21": [
+      "attachment: Rifle 5,5x50mm. Drum",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/assaultrifle_drum_magazine"
+    ],
+    "e8e18735416d8a2f": [
+      "attachment: RIFLE 9x70mm. Standard"
+    ],
+    "e9159bc3dd148bab": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/reload"
+    ],
     "e91f569c2ad8af01": [
       "P-35 Re-educator"
+    ],
+    "eadc936fa89e4009": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/shotgun_nacho/animation/idle"
+    ],
+    "eaf4ccfd27fb8b71": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_grenadier/animation/semi"
     ],
     "eb725c39fc38b87c": [
       "G-13 Incendiary Impact"
     ],
+    "ebea92acf20a8fa8": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/reload_fast_r_buffer"
+    ],
+    "ec095774159d77f0": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/pump"
+    ],
+    "ec824b9d8b7f7b58": [
+      "attachment: 12mm. Compensator",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_12mm_compensator"
+    ],
+    "ecf2df2da4daa259": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_trench/animation/fire"
+    ],
     "ee4c107b941ab7f4": [
       "mine_shark"
+    ],
+    "ee629cc8c33c1fb1": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun_02/textures/pump_shotgun_02_nac"
     ],
     "ee89cc10d80b6afb": [
       "contact_mine"
     ],
+    "ee89d98cbe33e976": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pdw_drum_magazine"
+    ],
     "eea5e3cef1e12c14": [
-      "PLAS-1 Scorcher"
+      "PLAS-1 Scorcher",
+      "resource: content/fac_helldivers/equipment/primary_weapons/plasma_rifle/plasma_rifle"
     ],
     "efdcef306cea63fe": [
-      "PLAS-101 Purifier"
+      "PLAS-101 Purifier",
+      "resource: content/fac_helldivers/equipment/primary_weapons/plasma_rifle_charge/plasma_rifle_charge"
     ],
     "f0338468dcdb6a6c": [
-      "R-72 Censor"
+      "R-72 Censor",
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_justice/marksman_rifle_justice"
+    ],
+    "f045edc1621856aa": [
+      "magazine: M-105 Stalwart",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/lmg_box_small"
+    ],
+    "f09ee4fd5c618424": [
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_revolver_short"
+    ],
+    "f1a56abd6ee8ca50": [
+      "attachment: 9mm. Muzzle break"
+    ],
+    "f32b0fd502bc43e6": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/crossbow_greyfax/animation/fire"
+    ],
+    "f40dea68b213b005": [
+      "attachment: Trenchgun Bayonet"
     ],
     "f49227a0630a3f7f": [
-      "CB-9 Exploding Crossbow"
+      "CB-9 Exploding Crossbow",
+      "resource: content/fac_helldivers/equipment/primary_weapons/crossbow_greyfax/crossbow_greyfax"
+    ],
+    "f539d1f8086b6bfe": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_defender/textures/smg_defender__array"
+    ],
+    "f5a71b4f1ad3aea0": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_rhino/animation/bolt_open"
+    ],
+    "f5c63c9df3c67d0f": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lmg_stalwart/animations/idle"
+    ],
+    "f5e1e4bd4ecdc192": [
+      "optic: ARC-3 Arc Thrower",
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_railgun"
+    ],
+    "f60a337bc8a399c4": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_large_calibre_01/animation/reload"
     ],
     "f7b35a9c5ae340b6": [
       "K-2 Throwing Knife"
     ],
     "f992ce97577c8a7f": [
-      "SG-22 Bushwhacker"
+      "SG-22 Bushwhacker",
+      "resource: content/fac_helldivers/equipment/primary_weapons/volley_gun/volley_gun"
+    ],
+    "f9b432e9a0d57ded": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/lever_action_rifle_01/animation/reload_empty"
+    ],
+    "f9c6092b665018b8": [
+      "attachment: 8mm. Flash Hider",
+      "resource: content/fac_helldivers/equipment/attachment/muzzle/muzzle_8mm_flashhider"
+    ],
+    "f9df21c8e52cac95": [
+      "attachment: Vertical Grip",
+      "resource: content/fac_helldivers/equipment/attachment/underbarrel/standard_verticalgrip"
+    ],
+    "f9e6a896a7a2eb65": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/bolt_action_rifle/animation/load_wait"
+    ],
+    "f9f37dcce764fad6": [
+      "optic: AR-23 Liberator",
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_ironsight"
+    ],
+    "fa31a639da53ba90": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_defender/animations/reload_fast_onehand"
+    ],
+    "fa3873f5ae25ba6e": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/firemode_switch_r"
+    ],
+    "fa59294f01c169bd": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/jet_rifle_phoenix/animations/reload"
+    ],
+    "fa6c1158a93b8ec4": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/pdw_extended_magazine_pepper"
+    ],
+    "fa6f926a77b78b55": [
+      "optic: GL-21 Grenade Launcher",
+      "optic: GL-52 De-Escalator",
+      "resource: content/fac_helldivers/equipment/attachment/optics/optics_reddot_03"
+    ],
+    "fa994cd576b2f912": [
+      "attachment: REFLEX SIGHT"
+    ],
+    "fb3a19078694708a": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/plasma_rifle/plasma_rifle_charge"
+    ],
+    "fb4c50ce6dda82f2": [
+      "resource: content/fac_helldivers/equipment/attachment/magazine/textures/faf_missile_standard_albedo"
+    ],
+    "fb52c12c4af1f97f": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/pump_shotgun/animations/reload_fast_r"
+    ],
+    "fc1f0a3b3fc97238": [
+      "magazine: P-92 Warrant",
+      "magazine: P-35 Re-educator",
+      "resource: content/fac_helldivers/equipment/attachment/magazine/smart_pistol_magazine_standard"
+    ],
+    "fd5b6104526745d2": [
+      "attachment: Whisper Rifle 5,5x50mm. Standard"
+    ],
+    "fd691ebbe714292b": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/bolt_action_rifle/animation/close"
+    ],
+    "fd9fcc91a42f7a98": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/assault_rifle_grenadier/animation/fire"
     ],
     "fe3b29b2cfa63f9b": [
       "GL-52 De-Escalator"
     ],
+    "ff7ab5783de57c45": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/marksman_rifle_vigilance/animation/idle"
+    ],
     "ff9878576a4c543b": [
       "combat_walker_autocannon_right"
+    ],
+    "ffa8b3aa2b6bca20": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/smg_defender/animations/reload_fast"
+    ],
+    "ffc18b2ce10ca381": [
+      "resource: content/fac_helldivers/equipment/primary_weapons/battle_rifle/battle_rifle_default_muzzle"
     ]
-  }
+  },
+  "attachmentSources": [
+    {
+      "file": "HellForge mappings/attachments.json",
+      "sha256": "344aff4665e472065ec2b61b2b0a96d62a30636e35800ad4215caa92fc2ae146"
+    },
+    {
+      "file": "weapons-audit.csv",
+      "sha256": "0f7d6868f53a7e4cb96994a047489f71afede3fc1d0b7ae6a4e31419fbcb089b"
+    },
+    {
+      "file": "triage-r45/resource-names.json",
+      "sha256": "bb643474d75552cb07d84b85052e6599e0f37891d53d9b5ee0783f706ebeb4aa"
+    },
+    {
+      "file": "weapon-preview-spawns-20261129.log",
+      "sha256": "c05fb2ad96097d60631a429cf6f90672a0a9dac8c2c159dd4722d3ea3ea4441f"
+    }
+  ]
 }

@@ -70,7 +70,14 @@ def main() -> None:
     receipts = []
     for entry in manifest['pack']['files']:
         match = re.fullmatch(r'9ba626afa44a3aa3\.patch_(\d+)', entry['name'])
-        if not match or int(match[1]) > 31:
+        # r25's shared base and weapon-override shards are 0..34. Later
+        # r26-only grafts have no same-shape baseline and are built separately.
+        if not match or int(match[1]) > 34:
+            continue
+        current = read(entry)
+        _, nt, nf = struct.unpack_from('<III', current)
+        rows = list(B.P.ROW.iter_unpack(current[72+32*nt:72+32*nt+80*nf]))
+        if not any(r[1] == B.UNIT_T and r[0] in B.PREVIEW_WEAPON_UNITS for r in rows):
             continue
         prior = next(e for e in baseline['pack']['files'] if key(e) == key(entry))
         pair = entry['sha256'], prior['sha256']

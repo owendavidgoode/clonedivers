@@ -58,6 +58,12 @@ class LiveFeedbackTests(unittest.TestCase):
         self.assertEqual(len(repaired),len(expanded))
         self.assertTrue(all(a==b or i in allowed for i,(a,b) in enumerate(zip(repaired,expanded,strict=True))))
         self.assertIn(0x968211C0033DCE64,B.PREVIEW_WEAPON_UNITS)
+        # A correctly bounded rifle still renders tiny when its attached muzzle,
+        # magazine or optic retains the generic wearable bounds.
+        for attachment in (0x756E3FDACA41CFCA, 0xA4FA3EF43A8CECAF, 0xF9F37DCCE764FAD6,
+                           0x129E5FB1B13C2018, 0x2457B559AA341CC1, 0xCC4CD9593ABB87BE,
+                           0xBD4245DCFD4B832F, 0x8F6F7C8C1E4B9B6D):
+            self.assertIn(attachment, B.PREVIEW_WEAPON_UNITS)
         self.assertNotIn(0x7DCB6F44AF36ADA1,B.PREVIEW_WEAPON_UNITS)
 
     def test_intro_keeps_unrelated_events_and_resources(self):

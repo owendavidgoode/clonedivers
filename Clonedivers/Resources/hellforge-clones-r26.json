@@ -89,9 +89,9 @@
     "files": [
       {
         "name": "9ba626afa44a3aa3.patch_0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/9d42ecbca3b918ac393ff86ae95c0b3c091759c22437275f098c33bafd072359",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/9ce56ca8aac304d8a033afb7ab36bc715290ad9e535c6250e9b942f7a7cabab9",
         "size": 11880672,
-        "sha256": "9d42ecbca3b918ac393ff86ae95c0b3c091759c22437275f098c33bafd072359",
+        "sha256": "9ce56ca8aac304d8a033afb7ab36bc715290ad9e535c6250e9b942f7a7cabab9",
         "modes": [
           "clonedivers",
           "commandos"
@@ -102,9 +102,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/15fb7df313c733558f53970a07cba6531ed99ea145d69b1d61be5727249dfb05",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f509a8a45102ca74ff1e91fd9975635ae10ec006623d0d98b023dd9504e1ccb4",
         "size": 11880672,
-        "sha256": "15fb7df313c733558f53970a07cba6531ed99ea145d69b1d61be5727249dfb05",
+        "sha256": "f509a8a45102ca74ff1e91fd9975635ae10ec006623d0d98b023dd9504e1ccb4",
         "modes": [
           "clonedivers",
           "commandos"
@@ -115,9 +115,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/820352c5de90cfb1874840bea459fbb8e028afaf99bfe249b76fca632a808edb",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f737383d2781127ae599c8c7fce53298c1cd6980446dbbffa8e8b02fa00d1f2d",
         "size": 11880672,
-        "sha256": "820352c5de90cfb1874840bea459fbb8e028afaf99bfe249b76fca632a808edb",
+        "sha256": "f737383d2781127ae599c8c7fce53298c1cd6980446dbbffa8e8b02fa00d1f2d",
         "modes": [
           "clonedivers",
           "commandos"
@@ -128,9 +128,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e5157212ec4183ba9de96efcc52d4ab0636230df27f8ed71379a2b89377f862d",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ff49c05c3dc73e0b483279264091b98aaa77b8e81cb7f7ab2f635d64bf0f2cc5",
         "size": 11880672,
-        "sha256": "e5157212ec4183ba9de96efcc52d4ab0636230df27f8ed71379a2b89377f862d",
+        "sha256": "ff49c05c3dc73e0b483279264091b98aaa77b8e81cb7f7ab2f635d64bf0f2cc5",
         "modes": [
           "clonedivers",
           "commandos"
@@ -141,9 +141,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/10fdc7f13383ee7f5052a55be837d43b160066b12fb24c2fbce741739d71b439",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/20e0ba06baf52b88d6d44b115d9211f7fe1d464e9045dd8c2974bdf6ec04858f",
         "size": 11953968,
-        "sha256": "10fdc7f13383ee7f5052a55be837d43b160066b12fb24c2fbce741739d71b439",
+        "sha256": "20e0ba06baf52b88d6d44b115d9211f7fe1d464e9045dd8c2974bdf6ec04858f",
         "modes": [
           "clonedivers",
           "commandos"
@@ -272,9 +272,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2cfb293796c06b2af9f3730a2c06ff74b2290c3856102f657c8550b209870317",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/9cdf40e4467d0c96b5a9f473b6ca870135ca49e75ef625ed8b9f0d3acc65b02c",
         "size": 13240176,
-        "sha256": "2cfb293796c06b2af9f3730a2c06ff74b2290c3856102f657c8550b209870317",
+        "sha256": "9cdf40e4467d0c96b5a9f473b6ca870135ca49e75ef625ed8b9f0d3acc65b02c",
         "modes": [
           "clonedivers",
           "commandos"
@@ -285,9 +285,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/bbb03f6e899f2278d26615dac200c3c3d02a55a3312b8bd21ad6c3cfbbf0c031",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/6cd1ecb59f6d24dac31b817e83f7fdffb8ff502da94a64f63421f8aab58affd8",
         "size": 13240176,
-        "sha256": "bbb03f6e899f2278d26615dac200c3c3d02a55a3312b8bd21ad6c3cfbbf0c031",
+        "sha256": "6cd1ecb59f6d24dac31b817e83f7fdffb8ff502da94a64f63421f8aab58affd8",
         "modes": [
           "clonedivers",
           "commandos"
@@ -298,9 +298,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/25fe42da0aa087eca8089a28fe5e88ac5e9285baf240bcf9825b140c2e1f74bc",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/778d29e1c805ea6145b531cd0df85e1f26e4f88ede66d3f6bf8cb0504d03983a",
         "size": 13240176,
-        "sha256": "25fe42da0aa087eca8089a28fe5e88ac5e9285baf240bcf9825b140c2e1f74bc",
+        "sha256": "778d29e1c805ea6145b531cd0df85e1f26e4f88ede66d3f6bf8cb0504d03983a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -311,9 +311,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7cca834f5a53b7e94699464385364a56f558629e13b4feb2068a842f775c4581",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/de51397a684563270b2cb6614aece0d3588df2be7ff7223d99236a497136461b",
         "size": 13240176,
-        "sha256": "7cca834f5a53b7e94699464385364a56f558629e13b4feb2068a842f775c4581",
+        "sha256": "de51397a684563270b2cb6614aece0d3588df2be7ff7223d99236a497136461b",
         "modes": [
           "clonedivers",
           "commandos"
@@ -324,9 +324,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/6c1e577ffebd100edc9dca0880d52346dda2dd424bb635276655f5bbcbb9ee05",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d8d27f66c7f190e8d41ae0bcd39c64a01ee6d75c4b6d0809d3d44742511d84ba",
         "size": 13321040,
-        "sha256": "6c1e577ffebd100edc9dca0880d52346dda2dd424bb635276655f5bbcbb9ee05",
+        "sha256": "d8d27f66c7f190e8d41ae0bcd39c64a01ee6d75c4b6d0809d3d44742511d84ba",
         "modes": [
           "clonedivers",
           "commandos"
@@ -455,9 +455,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_2",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/bf309a96a080d033f07b3c7962906ae11687fae098f1edbe6fbecd1f22257cde",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e1397e735fb15f12a9c3d868bd5dc42379d9face9b93a6725f28d23182b8a0e2",
         "size": 2252688,
-        "sha256": "bf309a96a080d033f07b3c7962906ae11687fae098f1edbe6fbecd1f22257cde",
+        "sha256": "e1397e735fb15f12a9c3d868bd5dc42379d9face9b93a6725f28d23182b8a0e2",
         "modes": [
           "clonedivers",
           "commandos"
@@ -468,9 +468,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_2",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/c6142e03b70bd63cfa1b9d486539e6e8bbd8e503448fb654a2e196d2a09b52c1",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f29ac26d33394e0516c37e2ac3cdf2e8554234b0a31b20efeaae148a22cf2933",
         "size": 2252688,
-        "sha256": "c6142e03b70bd63cfa1b9d486539e6e8bbd8e503448fb654a2e196d2a09b52c1",
+        "sha256": "f29ac26d33394e0516c37e2ac3cdf2e8554234b0a31b20efeaae148a22cf2933",
         "modes": [
           "clonedivers",
           "commandos"
@@ -481,9 +481,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_2",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2d07ee065d47f63bfffa22f2c5ea96ef8e111776246443c206090723c1cafc61",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2c84f62d335a93c4d2ddfc4dd2ca1ec612b83d674dc9eeb49b13f48d8e5779e6",
         "size": 2252688,
-        "sha256": "2d07ee065d47f63bfffa22f2c5ea96ef8e111776246443c206090723c1cafc61",
+        "sha256": "2c84f62d335a93c4d2ddfc4dd2ca1ec612b83d674dc9eeb49b13f48d8e5779e6",
         "modes": [
           "clonedivers",
           "commandos"
@@ -494,9 +494,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_2",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/967ca8b47d57f9d6b5097db6512f173b0ab61fe9fb170c0e48d307a8aaefa71f",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/76568d12fc8e04bbb253456e232139a956d47cf221c19814fe870a02be5e434c",
         "size": 2252688,
-        "sha256": "967ca8b47d57f9d6b5097db6512f173b0ab61fe9fb170c0e48d307a8aaefa71f",
+        "sha256": "76568d12fc8e04bbb253456e232139a956d47cf221c19814fe870a02be5e434c",
         "modes": [
           "clonedivers",
           "commandos"
@@ -507,9 +507,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_2",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/83a4ceeb34679026f8b9d50348192146e1a159096cdd36407c8aaa5b5a915e0b",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/b9f1914d9be5a82a12a95095b82aa8e71998dcfdc13b5584a53f8bdceeaa9b9b",
         "size": 2324176,
-        "sha256": "83a4ceeb34679026f8b9d50348192146e1a159096cdd36407c8aaa5b5a915e0b",
+        "sha256": "b9f1914d9be5a82a12a95095b82aa8e71998dcfdc13b5584a53f8bdceeaa9b9b",
         "modes": [
           "clonedivers",
           "commandos"
@@ -638,9 +638,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_3",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/984b312a5f3d1f18648b1ec44043358ef14df637e0ee3746b7062b1a315bafbb",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/efdc4df5e0591a3a89ab726e2ecd2c2c75f7c65a8829a2ba0a3726181d84166d",
         "size": 10203104,
-        "sha256": "984b312a5f3d1f18648b1ec44043358ef14df637e0ee3746b7062b1a315bafbb",
+        "sha256": "efdc4df5e0591a3a89ab726e2ecd2c2c75f7c65a8829a2ba0a3726181d84166d",
         "modes": [
           "clonedivers",
           "commandos"
@@ -651,9 +651,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_3",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/1a0cb81ed39b28ea6a27e7abcbac318e03d7b97247177f1835e0d7c14570c7e8",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/eeb4544833339e080e569eb1e14d2b58c2c34a6a8a01e5df387ad9d3b2136159",
         "size": 10203104,
-        "sha256": "1a0cb81ed39b28ea6a27e7abcbac318e03d7b97247177f1835e0d7c14570c7e8",
+        "sha256": "eeb4544833339e080e569eb1e14d2b58c2c34a6a8a01e5df387ad9d3b2136159",
         "modes": [
           "clonedivers",
           "commandos"
@@ -664,9 +664,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_3",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/995f1786caefb676a4c5bce8e14755ed09681901d78b7e1107a1b9e9f8aebc34",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7458b18771f4384f5ce52ab2bfe2663fc37dcacc45f5f861e43977fdbdcafcb5",
         "size": 10203104,
-        "sha256": "995f1786caefb676a4c5bce8e14755ed09681901d78b7e1107a1b9e9f8aebc34",
+        "sha256": "7458b18771f4384f5ce52ab2bfe2663fc37dcacc45f5f861e43977fdbdcafcb5",
         "modes": [
           "clonedivers",
           "commandos"
@@ -677,9 +677,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_3",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d465c8feb2f58e99990a66387695974f9111c9daf2f0fc0a851937f7270f52b7",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/29bc9214d916f0124f967a7723cb9e94aa90a39abaa68b20c18083ec9be9eb24",
         "size": 10203104,
-        "sha256": "d465c8feb2f58e99990a66387695974f9111c9daf2f0fc0a851937f7270f52b7",
+        "sha256": "29bc9214d916f0124f967a7723cb9e94aa90a39abaa68b20c18083ec9be9eb24",
         "modes": [
           "clonedivers",
           "commandos"
@@ -690,9 +690,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_3",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/82958e4d0876b8efe584d48bb1792949e2769c4903fdafb585ad1d8d44009068",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/20df555b3ebb6fc51615373d973dbb6086f62db9244c92399dde5442ce49c3b4",
         "size": 10253232,
-        "sha256": "82958e4d0876b8efe584d48bb1792949e2769c4903fdafb585ad1d8d44009068",
+        "sha256": "20df555b3ebb6fc51615373d973dbb6086f62db9244c92399dde5442ce49c3b4",
         "modes": [
           "clonedivers",
           "commandos"
@@ -821,9 +821,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_4",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/b58feb6097a40758a2180f10399bf4baf3dc6a873b07572d77b9694ea58aec40",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/9ff48cba1c2fb6008fd03a8cddfe29eb48964c6360db7fe63dc1022337b4eec7",
         "size": 21045328,
-        "sha256": "b58feb6097a40758a2180f10399bf4baf3dc6a873b07572d77b9694ea58aec40",
+        "sha256": "9ff48cba1c2fb6008fd03a8cddfe29eb48964c6360db7fe63dc1022337b4eec7",
         "modes": [
           "clonedivers",
           "commandos"
@@ -834,9 +834,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_4",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d022d06f300f6a5644ad582d753a868f7da7b12d9ce55b4c990e4bbe50a75b8f",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/cd39f8e11617d9cc27a9e207635adbc3bb434944a2ab5f7d65ba57294513cf87",
         "size": 21045328,
-        "sha256": "d022d06f300f6a5644ad582d753a868f7da7b12d9ce55b4c990e4bbe50a75b8f",
+        "sha256": "cd39f8e11617d9cc27a9e207635adbc3bb434944a2ab5f7d65ba57294513cf87",
         "modes": [
           "clonedivers",
           "commandos"
@@ -847,9 +847,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_4",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/48d4699357ab154e5054218b886fd1b742dbb04001cbcde7d364972d0e990ab4",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f4055e64d7ebe67cd0fb626edf36a1ff7e1b8b0cf217cc40db30e39943c8d20a",
         "size": 21045328,
-        "sha256": "48d4699357ab154e5054218b886fd1b742dbb04001cbcde7d364972d0e990ab4",
+        "sha256": "f4055e64d7ebe67cd0fb626edf36a1ff7e1b8b0cf217cc40db30e39943c8d20a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -860,9 +860,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_4",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/eccc419ae49516aa8652ca513451218a5b2850affd4124f058fc03d881548b90",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/8802a2b6f28a04381781d2883fb1393b3b55e52ff42758fa501178603bb53073",
         "size": 21045328,
-        "sha256": "eccc419ae49516aa8652ca513451218a5b2850affd4124f058fc03d881548b90",
+        "sha256": "8802a2b6f28a04381781d2883fb1393b3b55e52ff42758fa501178603bb53073",
         "modes": [
           "clonedivers",
           "commandos"
@@ -873,9 +873,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_4",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/de2f34d9da857ca7cd2cd314735cbc54f7fcbf6709b889165b23a5d56aacb3d9",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2e875998aab0b5a008d62c6518a6f75762aec2a3c2aafb9db1b5fd48580c98ea",
         "size": 21105296,
-        "sha256": "de2f34d9da857ca7cd2cd314735cbc54f7fcbf6709b889165b23a5d56aacb3d9",
+        "sha256": "2e875998aab0b5a008d62c6518a6f75762aec2a3c2aafb9db1b5fd48580c98ea",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1004,9 +1004,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_5",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4a60b89063edbe0df36116bade6595f20f43ffef5d27af57ed2d9976c5e447ac",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/dc3135f8d0a46afa7595b522f71e36bbbbbbd2316138d779dfdc30295ebf274b",
         "size": 14346896,
-        "sha256": "4a60b89063edbe0df36116bade6595f20f43ffef5d27af57ed2d9976c5e447ac",
+        "sha256": "dc3135f8d0a46afa7595b522f71e36bbbbbbd2316138d779dfdc30295ebf274b",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1017,9 +1017,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_5",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/3e50ddc9c7fe55bc76e8c1455c37802a30334a8c6ffd83974cd48d33beb8c746",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/30764ad598e68b3d316e81d7c13e8588507cc4cd97d75fb707569d52a700e5cc",
         "size": 14346896,
-        "sha256": "3e50ddc9c7fe55bc76e8c1455c37802a30334a8c6ffd83974cd48d33beb8c746",
+        "sha256": "30764ad598e68b3d316e81d7c13e8588507cc4cd97d75fb707569d52a700e5cc",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1030,9 +1030,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_5",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f2c40bf2d1b3f663cb21f07598493920cce195088db985380ad915e6d3d986dc",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/10a3ac52f5c952c89efe5a69008b93f6bcf18e062369b54431a65bb1708d08a8",
         "size": 14346896,
-        "sha256": "f2c40bf2d1b3f663cb21f07598493920cce195088db985380ad915e6d3d986dc",
+        "sha256": "10a3ac52f5c952c89efe5a69008b93f6bcf18e062369b54431a65bb1708d08a8",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1043,9 +1043,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_5",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e464864adf4060566d38f42bf838b8ba8c3ae97f44f84e494490458f97d9a888",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5615d1abe180a323660ad880f589791f18c35dad3a9195fd6058e20367c7fccf",
         "size": 14346896,
-        "sha256": "e464864adf4060566d38f42bf838b8ba8c3ae97f44f84e494490458f97d9a888",
+        "sha256": "5615d1abe180a323660ad880f589791f18c35dad3a9195fd6058e20367c7fccf",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1056,9 +1056,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_5",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/da501a288c715939ae38b27339d6bbf6697d7f0a596cfb5240c92db17bd20b6e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/11e96f578158b73b88253baebbb276ef1a33ed5cc08634c2567b5ffdfb9ac799",
         "size": 14414672,
-        "sha256": "da501a288c715939ae38b27339d6bbf6697d7f0a596cfb5240c92db17bd20b6e",
+        "sha256": "11e96f578158b73b88253baebbb276ef1a33ed5cc08634c2567b5ffdfb9ac799",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1187,9 +1187,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5f0f6b29f4d6b47822463e255549cc5919f7866a9fd754f137fb24c4fbdd538a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/45547791d073cab7da26ae155aeee821456b163e7b20ca060c6cfadc2477ef04",
         "size": 6398352,
-        "sha256": "5f0f6b29f4d6b47822463e255549cc5919f7866a9fd754f137fb24c4fbdd538a",
+        "sha256": "45547791d073cab7da26ae155aeee821456b163e7b20ca060c6cfadc2477ef04",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1200,9 +1200,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/653a75da1cf84379df5b8bf44f494241f07943097df10f13cf2def41c585fb2d",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d9a19d3464dbe19edcd9d46c52759ca4ed290a6c783d0f447b3ff77a32972c2e",
         "size": 6398352,
-        "sha256": "653a75da1cf84379df5b8bf44f494241f07943097df10f13cf2def41c585fb2d",
+        "sha256": "d9a19d3464dbe19edcd9d46c52759ca4ed290a6c783d0f447b3ff77a32972c2e",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1213,9 +1213,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/6eaf39dfae5ebbae0bfa2ae59b0c81c548c0adeeb3d86a29f4a9cf0e18b9bef6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4682f90572d8a23545449ee318f580e4b00f776d4db11f09cbecefaed42ea29f",
         "size": 6398352,
-        "sha256": "6eaf39dfae5ebbae0bfa2ae59b0c81c548c0adeeb3d86a29f4a9cf0e18b9bef6",
+        "sha256": "4682f90572d8a23545449ee318f580e4b00f776d4db11f09cbecefaed42ea29f",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1226,9 +1226,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/83ee205a59df1d49e389e6e5ec68eb5051b30d925d4d402fcbd498b8d42ea369",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/89ea6acdf210fadd7645499e4e82dede45a6081be46250ce9dfc024e3fb7e803",
         "size": 6398352,
-        "sha256": "83ee205a59df1d49e389e6e5ec68eb5051b30d925d4d402fcbd498b8d42ea369",
+        "sha256": "89ea6acdf210fadd7645499e4e82dede45a6081be46250ce9dfc024e3fb7e803",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1239,9 +1239,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/cb77aa30d098f1daf2ceb8890477998888559e37cd14860312cde21e422c2bc1",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2094a5620982965c93f30fa9da08d84a72fad2d0e9b4346b87821d30fbb19aae",
         "size": 6469776,
-        "sha256": "cb77aa30d098f1daf2ceb8890477998888559e37cd14860312cde21e422c2bc1",
+        "sha256": "2094a5620982965c93f30fa9da08d84a72fad2d0e9b4346b87821d30fbb19aae",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1370,9 +1370,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/cf9a4c684876ca22a8da83000614d5a25201e92433b9f26d977b199d10cc0527",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/00faefd2b871f5e01b31d4f932343d15d298fb6f5e29d07266433d0f61d10f3d",
         "size": 6938352,
-        "sha256": "cf9a4c684876ca22a8da83000614d5a25201e92433b9f26d977b199d10cc0527",
+        "sha256": "00faefd2b871f5e01b31d4f932343d15d298fb6f5e29d07266433d0f61d10f3d",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1383,9 +1383,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/8876ebbbc13c80d0c5d074ab3363285c4ab868352d11554a2e611af0fb999cae",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5b8055d60fae415b646a5fb948aa5213c4ff8678a10f23e818504d7e233cb6d4",
         "size": 6938352,
-        "sha256": "8876ebbbc13c80d0c5d074ab3363285c4ab868352d11554a2e611af0fb999cae",
+        "sha256": "5b8055d60fae415b646a5fb948aa5213c4ff8678a10f23e818504d7e233cb6d4",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1396,9 +1396,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/a5d32dd39b1c969c2a027c44b7dbde2046b1369077a42f9babda649ea1a9e870",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/476200e7111df7e970350cd216bcbbaa87afde77621dda6c5fd840f3ca3a96e0",
         "size": 6938352,
-        "sha256": "a5d32dd39b1c969c2a027c44b7dbde2046b1369077a42f9babda649ea1a9e870",
+        "sha256": "476200e7111df7e970350cd216bcbbaa87afde77621dda6c5fd840f3ca3a96e0",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1409,9 +1409,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7f5b4ab80789114d9043e431e0535d30ecf64d97b0827ffb6648c3cac9493456",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e1e97010201b2c572f9f84ed86acf2856619d6c500797e60c3ee5e50826fb35d",
         "size": 6938352,
-        "sha256": "7f5b4ab80789114d9043e431e0535d30ecf64d97b0827ffb6648c3cac9493456",
+        "sha256": "e1e97010201b2c572f9f84ed86acf2856619d6c500797e60c3ee5e50826fb35d",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1422,9 +1422,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/84eab86ff7b19ebc4435ff18b62efcb88c6aecbadfb7dd8dc68e4d166b01229c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/b236cf6dff79ecd4aa63535609882aee480ab66a0c38240018feb1edc7ff66d2",
         "size": 6999104,
-        "sha256": "84eab86ff7b19ebc4435ff18b62efcb88c6aecbadfb7dd8dc68e4d166b01229c",
+        "sha256": "b236cf6dff79ecd4aa63535609882aee480ab66a0c38240018feb1edc7ff66d2",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1553,9 +1553,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_8",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/3ada8bb0511e4a41172488bb0ed68c9c7d2a8ec2f6df6770c367434daf2a95ad",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/b0555616673f4abfa26e18aa3b38b9c5e12e71bb6b57bf2a88ab86cf559275f6",
         "size": 5597712,
-        "sha256": "3ada8bb0511e4a41172488bb0ed68c9c7d2a8ec2f6df6770c367434daf2a95ad",
+        "sha256": "b0555616673f4abfa26e18aa3b38b9c5e12e71bb6b57bf2a88ab86cf559275f6",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1566,9 +1566,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_8",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/c49b16b244a9e03f071225c74cade1f0f51a051908320f58a7a8074be04b15e4",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/9eb5bbf03953d68fd0c986dd0200b83c1ac91d12b460b522bc0e02ef1bda7e18",
         "size": 5597712,
-        "sha256": "c49b16b244a9e03f071225c74cade1f0f51a051908320f58a7a8074be04b15e4",
+        "sha256": "9eb5bbf03953d68fd0c986dd0200b83c1ac91d12b460b522bc0e02ef1bda7e18",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1579,9 +1579,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_8",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d164f25c37174c90cb9bff68b2bbc6bdeab24380d7479fd32fd18fea55eb2bc3",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/45ad061ce497daab297548980334bb7085210056cd666aa080f3989c10f8dc3a",
         "size": 5597712,
-        "sha256": "d164f25c37174c90cb9bff68b2bbc6bdeab24380d7479fd32fd18fea55eb2bc3",
+        "sha256": "45ad061ce497daab297548980334bb7085210056cd666aa080f3989c10f8dc3a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1592,9 +1592,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_8",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/548b3823818a99e1017ac293153ffdcff6d8befca80cb90f431f5df600d5b5a4",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/738449841f1d2bbd8d1cb983cea6b1d71cf825a93bdcb374826635950581cbe1",
         "size": 5597712,
-        "sha256": "548b3823818a99e1017ac293153ffdcff6d8befca80cb90f431f5df600d5b5a4",
+        "sha256": "738449841f1d2bbd8d1cb983cea6b1d71cf825a93bdcb374826635950581cbe1",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1605,9 +1605,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_8",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/8cac6c4280e1d04907d6e59bc9fb51c2a2a5978d420b7fe07a0d86c746a69252",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7208672f73f50661c4f1d08a498c18428f74ca8ebcf4c96d7903b09da141927b",
         "size": 5686592,
-        "sha256": "8cac6c4280e1d04907d6e59bc9fb51c2a2a5978d420b7fe07a0d86c746a69252",
+        "sha256": "7208672f73f50661c4f1d08a498c18428f74ca8ebcf4c96d7903b09da141927b",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1736,9 +1736,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_9",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/347a7cefe70db0da171cb0f17382899647e7ff64ba65bfb066efeaf192ecc554",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/3730770c39a299bde3b159acce8de2e9489b1bae750b983af36dc2a3a65b5fb4",
         "size": 22728064,
-        "sha256": "347a7cefe70db0da171cb0f17382899647e7ff64ba65bfb066efeaf192ecc554",
+        "sha256": "3730770c39a299bde3b159acce8de2e9489b1bae750b983af36dc2a3a65b5fb4",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1749,9 +1749,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_9",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/fec00e512373b1d3ec112415a03bce01b970df842af944b3230902f1e23dfcec",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/43e04600e5fc1076740d268d35392d65c1979df3e498d32e6a5a0bb6ebc19116",
         "size": 22728064,
-        "sha256": "fec00e512373b1d3ec112415a03bce01b970df842af944b3230902f1e23dfcec",
+        "sha256": "43e04600e5fc1076740d268d35392d65c1979df3e498d32e6a5a0bb6ebc19116",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1762,9 +1762,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_9",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/550e1bd98c08c0815737b654da0d1f1d862bc0af91ad0e7d9a08b96847ef83eb",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/476e97c8b937713aadfba8ac2fbaa35c0957802db4324f3addee3200ac692d37",
         "size": 22728064,
-        "sha256": "550e1bd98c08c0815737b654da0d1f1d862bc0af91ad0e7d9a08b96847ef83eb",
+        "sha256": "476e97c8b937713aadfba8ac2fbaa35c0957802db4324f3addee3200ac692d37",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1775,9 +1775,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_9",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/183e2f8dd2729183a007077acfdccaf86561f73bd227a625a03fc3e6448cf23c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/fb9cf026ce70623220daa0f10526c009e7072490423b2d0349b819b25c504b8a",
         "size": 22728064,
-        "sha256": "183e2f8dd2729183a007077acfdccaf86561f73bd227a625a03fc3e6448cf23c",
+        "sha256": "fb9cf026ce70623220daa0f10526c009e7072490423b2d0349b819b25c504b8a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1788,9 +1788,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_9",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/cb8711022ed941bd4f7ebd4578f692e9c28bf4f872ea8bbd989123622a254b39",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/86bc6f2a657ea78d6104ad7209452df94b2fa1f9afbf016771c9feb114a620fa",
         "size": 22776928,
-        "sha256": "cb8711022ed941bd4f7ebd4578f692e9c28bf4f872ea8bbd989123622a254b39",
+        "sha256": "86bc6f2a657ea78d6104ad7209452df94b2fa1f9afbf016771c9feb114a620fa",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1919,9 +1919,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_10",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d4c82b8104585edb37ea17ba4b286f1862ac1e775bd87055298bd2d4a5feb74d",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e87da592b1426105526377044385e2880c94de693133cf5931952108c9ebef71",
         "size": 12887184,
-        "sha256": "d4c82b8104585edb37ea17ba4b286f1862ac1e775bd87055298bd2d4a5feb74d",
+        "sha256": "e87da592b1426105526377044385e2880c94de693133cf5931952108c9ebef71",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1932,9 +1932,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_10",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f4289fd61296fae621888a10e146f68032be4aa2a66ebe871cb9fd5795a6f6f3",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4f876cb7dc65f80a0826b4dbc7f1d218d734f2ebeb8ca77dd8059b2367b528c0",
         "size": 12887184,
-        "sha256": "f4289fd61296fae621888a10e146f68032be4aa2a66ebe871cb9fd5795a6f6f3",
+        "sha256": "4f876cb7dc65f80a0826b4dbc7f1d218d734f2ebeb8ca77dd8059b2367b528c0",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1945,9 +1945,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_10",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/8737ae9c81d34313c9bd2b650d4709fd67c392041e3b2e9611cdadfc65714b20",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/387b71cbccfb3760a662fa6cb5366291d4dc226ac045bcbfc620de2ca227cb68",
         "size": 12887184,
-        "sha256": "8737ae9c81d34313c9bd2b650d4709fd67c392041e3b2e9611cdadfc65714b20",
+        "sha256": "387b71cbccfb3760a662fa6cb5366291d4dc226ac045bcbfc620de2ca227cb68",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1958,9 +1958,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_10",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2cc329bef2809016f44d37c45cdc1d03b2fcf536836a03fc0e79bf3ba2ee5293",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2d0772ae057acc16ca772e4ee36664b294e8ea5b75afbf3c0ba128bf6b3f6242",
         "size": 12887184,
-        "sha256": "2cc329bef2809016f44d37c45cdc1d03b2fcf536836a03fc0e79bf3ba2ee5293",
+        "sha256": "2d0772ae057acc16ca772e4ee36664b294e8ea5b75afbf3c0ba128bf6b3f6242",
         "modes": [
           "clonedivers",
           "commandos"
@@ -1971,9 +1971,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_10",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/eb8b302544a4bb091a2785dce40ddbbc9924a3b417cd7162ce9b8b7106abbd06",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/32af190f87db3a08cbb0d1db42ebf20aca52a8284811188436aa85b9f7bb89da",
         "size": 12924944,
-        "sha256": "eb8b302544a4bb091a2785dce40ddbbc9924a3b417cd7162ce9b8b7106abbd06",
+        "sha256": "32af190f87db3a08cbb0d1db42ebf20aca52a8284811188436aa85b9f7bb89da",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2102,9 +2102,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_11",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/50d2ee2e6c971cdcda38a614c39871419380dc570f90a7991e9bb05d5a15fc52",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/8ec5b2aeb7f80591993fc218f2eafed6d80ff092a0428b46e35d41ca9bd16e40",
         "size": 96934448,
-        "sha256": "50d2ee2e6c971cdcda38a614c39871419380dc570f90a7991e9bb05d5a15fc52",
+        "sha256": "8ec5b2aeb7f80591993fc218f2eafed6d80ff092a0428b46e35d41ca9bd16e40",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2115,9 +2115,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_11",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/c3f16e8e0302edd0eff87d2cbf61ff12a63a1a21d687df977634fa32c7993515",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/fee4eabbf367398d89e5da84e749be0a6442148cf788f83e849a95baa614ed31",
         "size": 96934448,
-        "sha256": "c3f16e8e0302edd0eff87d2cbf61ff12a63a1a21d687df977634fa32c7993515",
+        "sha256": "fee4eabbf367398d89e5da84e749be0a6442148cf788f83e849a95baa614ed31",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2128,9 +2128,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_11",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/b1fd588c6a041723a1213322dd684db2aaec647b1eb18c8cdc8ca7690863e51a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/62b7cb596646a76117fca795549df52e59a37c37ff42b583214bb86db7036604",
         "size": 96934448,
-        "sha256": "b1fd588c6a041723a1213322dd684db2aaec647b1eb18c8cdc8ca7690863e51a",
+        "sha256": "62b7cb596646a76117fca795549df52e59a37c37ff42b583214bb86db7036604",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2141,9 +2141,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_11",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/923914d34a98ac4f134b06f8a121aa38659b66fb6bf33de253bace65c1f7dcf0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/bd40115490a3c535ec4429b4630c2265691001f17988dbe69f848175b6b9052f",
         "size": 96934448,
-        "sha256": "923914d34a98ac4f134b06f8a121aa38659b66fb6bf33de253bace65c1f7dcf0",
+        "sha256": "bd40115490a3c535ec4429b4630c2265691001f17988dbe69f848175b6b9052f",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2154,9 +2154,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_11",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/93627929a7cac6a0e9b0ac91ff21bbda808ec9a938c6b18a45bddcae58786894",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/023b278b9af7c3c7d2fc0cadd56993826fe2b1b478f8275b3186db1d59f41dc4",
         "size": 97001376,
-        "sha256": "93627929a7cac6a0e9b0ac91ff21bbda808ec9a938c6b18a45bddcae58786894",
+        "sha256": "023b278b9af7c3c7d2fc0cadd56993826fe2b1b478f8275b3186db1d59f41dc4",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2285,9 +2285,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_12",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d6a8b11ff56276725b756937e3cb03faa9069a55b9fc546d24886d40e038fc0e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/20c12667f1b922eefad8e258fa1b1b61e17b03af76a2b86a6e44cfe0e2e7ec63",
         "size": 26029200,
-        "sha256": "d6a8b11ff56276725b756937e3cb03faa9069a55b9fc546d24886d40e038fc0e",
+        "sha256": "20c12667f1b922eefad8e258fa1b1b61e17b03af76a2b86a6e44cfe0e2e7ec63",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2298,9 +2298,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_12",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/49edf76b60120bcd85817bda4635def953ccd951b4a54f12a91fd815f2726890",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/be3b9f564d5b13686cb553e80c2272d54121f12afe1cfaf67af033111e1f326c",
         "size": 26029200,
-        "sha256": "49edf76b60120bcd85817bda4635def953ccd951b4a54f12a91fd815f2726890",
+        "sha256": "be3b9f564d5b13686cb553e80c2272d54121f12afe1cfaf67af033111e1f326c",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2311,9 +2311,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_12",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/06bac54a13f2c754278b34ff742d173caa62221fc589a6fa924643704df5fc90",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/65d2cdd706ad822e8f47c1ed3f4f45fc256f02d1c260bef98242e2f14e1f1886",
         "size": 26029200,
-        "sha256": "06bac54a13f2c754278b34ff742d173caa62221fc589a6fa924643704df5fc90",
+        "sha256": "65d2cdd706ad822e8f47c1ed3f4f45fc256f02d1c260bef98242e2f14e1f1886",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2324,9 +2324,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_12",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/6c631623949460a29c8dadd257c11e48d54cbc293ee2d6ffc266c7c6cc9c2c8a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5f4a2bcc53c891acbd46ee2085abb584818007a1cc77b724d6c1613aed152040",
         "size": 26029200,
-        "sha256": "6c631623949460a29c8dadd257c11e48d54cbc293ee2d6ffc266c7c6cc9c2c8a",
+        "sha256": "5f4a2bcc53c891acbd46ee2085abb584818007a1cc77b724d6c1613aed152040",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2337,9 +2337,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_12",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/75de313aa1767587003594dd1335ebb2758c6d6ea1fdd527269e08425e83116f",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5f20ca51bd967501e5f83fe1ce1a01a080a0df10a0e1efc33b4d2b05fae0e19b",
         "size": 26089488,
-        "sha256": "75de313aa1767587003594dd1335ebb2758c6d6ea1fdd527269e08425e83116f",
+        "sha256": "5f20ca51bd967501e5f83fe1ce1a01a080a0df10a0e1efc33b4d2b05fae0e19b",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2468,9 +2468,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_13",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/72369fa3c2e938cbfd3ae813be7d4c1c58c39683524afa2e1f50e85beea95a41",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7bd0c76a3f271aea04236305185af292932fb8331e40c21d14a4861a9d465e67",
         "size": 7817584,
-        "sha256": "72369fa3c2e938cbfd3ae813be7d4c1c58c39683524afa2e1f50e85beea95a41",
+        "sha256": "7bd0c76a3f271aea04236305185af292932fb8331e40c21d14a4861a9d465e67",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2481,9 +2481,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_13",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/90e34baaca25274bc6a87fcc9849ab61ef8d672ff0fbad137de6c09e19f4a2fa",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d37121d342c23cccf54f4d158e882d5aed8b1c0411f2c20f01049f1203353120",
         "size": 7817584,
-        "sha256": "90e34baaca25274bc6a87fcc9849ab61ef8d672ff0fbad137de6c09e19f4a2fa",
+        "sha256": "d37121d342c23cccf54f4d158e882d5aed8b1c0411f2c20f01049f1203353120",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2494,9 +2494,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_13",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e07580c1a25c6f138674eb71b62f5931a53c64937c6b85ffb78343841090e7f4",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/25e88ecb8d2c94c824d923fe8dec30de7df485ff36da7afc28ff7ebcd3b3b21e",
         "size": 7817584,
-        "sha256": "e07580c1a25c6f138674eb71b62f5931a53c64937c6b85ffb78343841090e7f4",
+        "sha256": "25e88ecb8d2c94c824d923fe8dec30de7df485ff36da7afc28ff7ebcd3b3b21e",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2507,9 +2507,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_13",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/32bdb11ab17aa7a406329c22256d03749ffb152d8e4bf42b275c453590f934c8",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/09aa1d65adf98b61677115257f029c9e09c71992fb6553f6a00a94b9f0676f04",
         "size": 7817584,
-        "sha256": "32bdb11ab17aa7a406329c22256d03749ffb152d8e4bf42b275c453590f934c8",
+        "sha256": "09aa1d65adf98b61677115257f029c9e09c71992fb6553f6a00a94b9f0676f04",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2520,9 +2520,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_13",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/6abfb1d82c2fb5a43c2f233de0d7c09064aac73fddb5a5f1de42563d6e273478",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ef7a07068da4e43cda9c85241ecdda2184de0f75ab5b345efe11db70ba3117ea",
         "size": 7889872,
-        "sha256": "6abfb1d82c2fb5a43c2f233de0d7c09064aac73fddb5a5f1de42563d6e273478",
+        "sha256": "ef7a07068da4e43cda9c85241ecdda2184de0f75ab5b345efe11db70ba3117ea",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2651,9 +2651,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_14",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/a73bc90fbf47b011f5dcd39e40c6cabc78bb2e2dcd9b9db18fff218ef83390b3",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/85729243a27a93203692fc541f8ba64bf04f1455c48e0ce8ccf28ac56d198500",
         "size": 13691744,
-        "sha256": "a73bc90fbf47b011f5dcd39e40c6cabc78bb2e2dcd9b9db18fff218ef83390b3",
+        "sha256": "85729243a27a93203692fc541f8ba64bf04f1455c48e0ce8ccf28ac56d198500",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2664,9 +2664,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_14",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/a69b313953324f9913a9b36524aa76d70b3a9c2a1b4c891836db7940e2cd27f8",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/1d7d92cc44c910ebc28080937bc7e0ca631360e13143d5daa2cd6be1e127cb75",
         "size": 13691744,
-        "sha256": "a69b313953324f9913a9b36524aa76d70b3a9c2a1b4c891836db7940e2cd27f8",
+        "sha256": "1d7d92cc44c910ebc28080937bc7e0ca631360e13143d5daa2cd6be1e127cb75",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2677,9 +2677,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_14",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e7609f684de41ab9bf44a36b863039f2a596c788bf047bf7810c979971ed212d",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/6ae73283349666437c789a162a46fc7a9bd474015951c91d0f7d4a514ff5205a",
         "size": 13691744,
-        "sha256": "e7609f684de41ab9bf44a36b863039f2a596c788bf047bf7810c979971ed212d",
+        "sha256": "6ae73283349666437c789a162a46fc7a9bd474015951c91d0f7d4a514ff5205a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2690,9 +2690,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_14",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/24f9751aff2ffd83ff33ace5e9a1aa6de239318c0d14b74f9aaad1dc6bcbef41",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/71e45580735caa5db244bd2891cc202f594799d19c1db8813ee1326ca5693c4c",
         "size": 13691744,
-        "sha256": "24f9751aff2ffd83ff33ace5e9a1aa6de239318c0d14b74f9aaad1dc6bcbef41",
+        "sha256": "71e45580735caa5db244bd2891cc202f594799d19c1db8813ee1326ca5693c4c",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2703,9 +2703,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_14",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/0bee1fb246c0218a92462cdeecc0ef1672c56f056f98d1d4dd32c52c7bfafb6a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d52372b0e9151d82aad1d2e4f451b23d9db6f77f312efca7cc4902d02631b5c8",
         "size": 13764480,
-        "sha256": "0bee1fb246c0218a92462cdeecc0ef1672c56f056f98d1d4dd32c52c7bfafb6a",
+        "sha256": "d52372b0e9151d82aad1d2e4f451b23d9db6f77f312efca7cc4902d02631b5c8",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2834,9 +2834,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_15",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/342d271975325ab3b64d8d6263545558920b74e76db31059ab5510027ceddd0e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/bcf4c06634df475acd0838d659dc0af89b6cb3cc7f48ca33a74f648d4ecf4639",
         "size": 21177552,
-        "sha256": "342d271975325ab3b64d8d6263545558920b74e76db31059ab5510027ceddd0e",
+        "sha256": "bcf4c06634df475acd0838d659dc0af89b6cb3cc7f48ca33a74f648d4ecf4639",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2847,9 +2847,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_15",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/66976529c058848a7f6262a311ae701a948c9de63167d6b79ae1c89c50e2517a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/bd8cdb28654dd4e1c63117638f1c5ea0d94a9e89b781e11860f53fbc58c2ece8",
         "size": 21177552,
-        "sha256": "66976529c058848a7f6262a311ae701a948c9de63167d6b79ae1c89c50e2517a",
+        "sha256": "bd8cdb28654dd4e1c63117638f1c5ea0d94a9e89b781e11860f53fbc58c2ece8",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2860,9 +2860,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_15",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/159baa285533b5032a0cf372b9c20f59d739904d34e727252d9123f295051c01",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7c0711fb0ffd12ad74b57519f8a5259bb91cc1cb5e3f853f2c9beb5896de36dc",
         "size": 21177552,
-        "sha256": "159baa285533b5032a0cf372b9c20f59d739904d34e727252d9123f295051c01",
+        "sha256": "7c0711fb0ffd12ad74b57519f8a5259bb91cc1cb5e3f853f2c9beb5896de36dc",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2873,9 +2873,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_15",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d28d85968cfe0841c19cd88861420a412faf5ca340dd90b2535c505affd65f4c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4da523ec065344a339e3e7d5e0edd3f7680e0781a135c5d694f6f2c8324d9a4a",
         "size": 21177552,
-        "sha256": "d28d85968cfe0841c19cd88861420a412faf5ca340dd90b2535c505affd65f4c",
+        "sha256": "4da523ec065344a339e3e7d5e0edd3f7680e0781a135c5d694f6f2c8324d9a4a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -2886,9 +2886,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_15",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d11fc490312e22ac715f6b7f0cee04f1f0d93abf4641746fd222cde5283c9876",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/00ad57fcd8906490d3a873cfd8b6a24ee42f2bcfdc9d6b42e053c1d836b115c7",
         "size": 21238320,
-        "sha256": "d11fc490312e22ac715f6b7f0cee04f1f0d93abf4641746fd222cde5283c9876",
+        "sha256": "00ad57fcd8906490d3a873cfd8b6a24ee42f2bcfdc9d6b42e053c1d836b115c7",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3017,9 +3017,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_16",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/abc5137fbe67af6ac21998e0cff73339f20e03483e7bb12e56920708e3f3b464",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/51361de93c4e6d29a727d0cf7baadd7935b038caaff20e5a3a1b8ae6e8eecdaf",
         "size": 21836816,
-        "sha256": "abc5137fbe67af6ac21998e0cff73339f20e03483e7bb12e56920708e3f3b464",
+        "sha256": "51361de93c4e6d29a727d0cf7baadd7935b038caaff20e5a3a1b8ae6e8eecdaf",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3030,9 +3030,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_16",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/702d81ce8ee0a128895a04b28f67c37cd18a7bc5785b2ba1477073157e7a48c6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/fda3e5851109295725fd7c28efd4b88ca0bf6360cfe62c6db0f0d5e31b2cea6e",
         "size": 21836816,
-        "sha256": "702d81ce8ee0a128895a04b28f67c37cd18a7bc5785b2ba1477073157e7a48c6",
+        "sha256": "fda3e5851109295725fd7c28efd4b88ca0bf6360cfe62c6db0f0d5e31b2cea6e",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3043,9 +3043,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_16",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2d7c5c2e6030088b837f0f926c3f704006112fa6b7b21f34e9f9d16dcdbf0469",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/75911f14eed3f5598cb01d59bbfbf21aeb5a146f7f9eb229c890f1042d4ceb61",
         "size": 21836816,
-        "sha256": "2d7c5c2e6030088b837f0f926c3f704006112fa6b7b21f34e9f9d16dcdbf0469",
+        "sha256": "75911f14eed3f5598cb01d59bbfbf21aeb5a146f7f9eb229c890f1042d4ceb61",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3056,9 +3056,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_16",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/468f86d597f70dc311dfe686e17020851239394a23c36fac8a707fce4327c70a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ca7d1c8f2afd89dd48aa521d2312e3d2e94e746183ae2cca6edb82e2fb3b0fa4",
         "size": 21836816,
-        "sha256": "468f86d597f70dc311dfe686e17020851239394a23c36fac8a707fce4327c70a",
+        "sha256": "ca7d1c8f2afd89dd48aa521d2312e3d2e94e746183ae2cca6edb82e2fb3b0fa4",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3069,9 +3069,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_16",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d527812453a33f592e5a7025501eb97a7145a0a3907545346dcf29a0d7224cff",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/3b6d8046b4d047b5ffb793de63f9805db7f35248615db54512e4e0e0d5d7d6ed",
         "size": 21892272,
-        "sha256": "d527812453a33f592e5a7025501eb97a7145a0a3907545346dcf29a0d7224cff",
+        "sha256": "3b6d8046b4d047b5ffb793de63f9805db7f35248615db54512e4e0e0d5d7d6ed",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3200,9 +3200,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_17",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/b929ef28f4b92c82fa19d9598cd981df109012852df694d1cd303f1a80286834",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/0cb4a09c53e027f1c4ef6f3f1b8fd8617914f60d7afa99165cb5e8b439480b05",
         "size": 4828480,
-        "sha256": "b929ef28f4b92c82fa19d9598cd981df109012852df694d1cd303f1a80286834",
+        "sha256": "0cb4a09c53e027f1c4ef6f3f1b8fd8617914f60d7afa99165cb5e8b439480b05",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3213,9 +3213,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_17",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5f30575487b3f1f1e1a1d15a2689443e6be56c2503a06d63034535055cc05033",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/86b0181e4e46bf4099c9ccada43a39e1f2e901f8a1bf46a24c3fdaacf8112e46",
         "size": 4828480,
-        "sha256": "5f30575487b3f1f1e1a1d15a2689443e6be56c2503a06d63034535055cc05033",
+        "sha256": "86b0181e4e46bf4099c9ccada43a39e1f2e901f8a1bf46a24c3fdaacf8112e46",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3226,9 +3226,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_17",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7289ed087eda53882e2c0165c42a8f8a816cb62561b6d601e236827ccfaafffd",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/9124b1a3913f8f4bdf332368c62886367a14489586966ea56086f74332c34b98",
         "size": 4828480,
-        "sha256": "7289ed087eda53882e2c0165c42a8f8a816cb62561b6d601e236827ccfaafffd",
+        "sha256": "9124b1a3913f8f4bdf332368c62886367a14489586966ea56086f74332c34b98",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3239,9 +3239,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_17",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2ef4b1a204b24b021f839c63a4c1f9d8e1c824c3d87ad57c9b6862884ce697cc",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4451676efe6980e00abb4ed35463a65be0f5dc95e36446a658b551bbb04ff76e",
         "size": 4828480,
-        "sha256": "2ef4b1a204b24b021f839c63a4c1f9d8e1c824c3d87ad57c9b6862884ce697cc",
+        "sha256": "4451676efe6980e00abb4ed35463a65be0f5dc95e36446a658b551bbb04ff76e",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3252,9 +3252,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_17",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2d491337379c06369311deb5871e07b41c0b01e5847c8ddc224884dd3478f2c9",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e26cb5025c73174b60f739d064a88e757729015fc5f45c0732c7f6e9e3e5ec73",
         "size": 4889872,
-        "sha256": "2d491337379c06369311deb5871e07b41c0b01e5847c8ddc224884dd3478f2c9",
+        "sha256": "e26cb5025c73174b60f739d064a88e757729015fc5f45c0732c7f6e9e3e5ec73",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3383,9 +3383,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_18",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e282040902894369b4bc7fd64c92ef853b0627390a3e3791cb075f6da49d7e3e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/87a941bc9efc25dd424078d3c4292d090d08eea252d64f92b9d4efd464417d91",
         "size": 19064160,
-        "sha256": "e282040902894369b4bc7fd64c92ef853b0627390a3e3791cb075f6da49d7e3e",
+        "sha256": "87a941bc9efc25dd424078d3c4292d090d08eea252d64f92b9d4efd464417d91",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3396,9 +3396,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_18",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/28ee8523ae20634c73b8d9a1d0f5827b3ea565af4c2bb10f47d5de27d3748b31",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f2b91d007ed4d9deb0df2962b27513b6bb857030011379a0653b1fe8e7ebc8d8",
         "size": 19064160,
-        "sha256": "28ee8523ae20634c73b8d9a1d0f5827b3ea565af4c2bb10f47d5de27d3748b31",
+        "sha256": "f2b91d007ed4d9deb0df2962b27513b6bb857030011379a0653b1fe8e7ebc8d8",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3409,9 +3409,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_18",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2667740dc1754318e72e7ace3882b5f8741fe1e824f6a2a390d9c942860a0aba",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/109e1cd5c187ead2dd30e2fc1e0332143ac8e1920dd1a7c4f9091fcd8d0f62d4",
         "size": 19064160,
-        "sha256": "2667740dc1754318e72e7ace3882b5f8741fe1e824f6a2a390d9c942860a0aba",
+        "sha256": "109e1cd5c187ead2dd30e2fc1e0332143ac8e1920dd1a7c4f9091fcd8d0f62d4",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3422,9 +3422,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_18",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/845c5261cd693735fb8db3054d3ba30708ad46f87a7f2afb8270c79e35f7a18a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/43410643654c206e13c6f8ced618471f32599238ca4264ae08860da711112a5f",
         "size": 19064160,
-        "sha256": "845c5261cd693735fb8db3054d3ba30708ad46f87a7f2afb8270c79e35f7a18a",
+        "sha256": "43410643654c206e13c6f8ced618471f32599238ca4264ae08860da711112a5f",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3435,9 +3435,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_18",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5ddf553510f44c0f8a25343a8283a960444b8600dff847e9a233826df50f0e23",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ced90662fa5d4bd05fa8e3d78bc552f9c3e23ea4d20043534c0cce98c569273f",
         "size": 19135440,
-        "sha256": "5ddf553510f44c0f8a25343a8283a960444b8600dff847e9a233826df50f0e23",
+        "sha256": "ced90662fa5d4bd05fa8e3d78bc552f9c3e23ea4d20043534c0cce98c569273f",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3566,9 +3566,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_19",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/29b41814ca203b7956c96c1589e0cd8518d3f6ec654cce5abcea93b70a013198",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/c8cfaf8083444256536a758cbf0b85b728f4b5eb7e6f6f1d9eae4f1fbb56f2a6",
         "size": 27542080,
-        "sha256": "29b41814ca203b7956c96c1589e0cd8518d3f6ec654cce5abcea93b70a013198",
+        "sha256": "c8cfaf8083444256536a758cbf0b85b728f4b5eb7e6f6f1d9eae4f1fbb56f2a6",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3579,9 +3579,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_19",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f57460726b2801166227ba4ff18c700d97189b3dbad592f35f555edf6555af46",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d49f7d8ce1e62a87e44441e71bc1d93248163fa3ef055512887f3aac6cde706f",
         "size": 27542080,
-        "sha256": "f57460726b2801166227ba4ff18c700d97189b3dbad592f35f555edf6555af46",
+        "sha256": "d49f7d8ce1e62a87e44441e71bc1d93248163fa3ef055512887f3aac6cde706f",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3592,9 +3592,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_19",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f82db733472b4116592b1933c199e6864defdd6db5451e57db5b0402cc2ca000",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/54ed38fa1dc46b3fa3d7e88549d8133abe6db40bdc6add83cae12aaa3bebe186",
         "size": 27542080,
-        "sha256": "f82db733472b4116592b1933c199e6864defdd6db5451e57db5b0402cc2ca000",
+        "sha256": "54ed38fa1dc46b3fa3d7e88549d8133abe6db40bdc6add83cae12aaa3bebe186",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3605,9 +3605,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_19",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2754474a42f858f46c7bb3038a46216d091eb06e2442fdef17f6b2777737f0a5",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f20747e2e438b35b8b96a7968a312b3edec4588d6dd29e85ab9387130c279181",
         "size": 27542080,
-        "sha256": "2754474a42f858f46c7bb3038a46216d091eb06e2442fdef17f6b2777737f0a5",
+        "sha256": "f20747e2e438b35b8b96a7968a312b3edec4588d6dd29e85ab9387130c279181",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3618,9 +3618,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_19",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/fb559de52a5986b83c37d0ed4118183cdedce204f21401f20f1e7329a53a7ac6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/1275e3db631e81033650b3f4f7446b7dc70de33bcf4d10442e8df807738e3bba",
         "size": 27602656,
-        "sha256": "fb559de52a5986b83c37d0ed4118183cdedce204f21401f20f1e7329a53a7ac6",
+        "sha256": "1275e3db631e81033650b3f4f7446b7dc70de33bcf4d10442e8df807738e3bba",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3749,9 +3749,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_20",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/35b2e07c35e90617a8bd16a0827ed6a6a08c768d2fdea9fe18f4c513d345ae6f",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2ad9b544b638257b70e24fb1eee6632d3fbc4f448c80cca2ce511ee9a8bf94f0",
         "size": 11361664,
-        "sha256": "35b2e07c35e90617a8bd16a0827ed6a6a08c768d2fdea9fe18f4c513d345ae6f",
+        "sha256": "2ad9b544b638257b70e24fb1eee6632d3fbc4f448c80cca2ce511ee9a8bf94f0",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3762,9 +3762,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_20",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/1f36ffdc643433e908dde18a2162496db454f2a115cafab1754b30a624099e94",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/257ebdc02a4f6a8f7a40fe87dfbe983ae7db2729846f76aef915951a5c0887bc",
         "size": 11361664,
-        "sha256": "1f36ffdc643433e908dde18a2162496db454f2a115cafab1754b30a624099e94",
+        "sha256": "257ebdc02a4f6a8f7a40fe87dfbe983ae7db2729846f76aef915951a5c0887bc",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3775,9 +3775,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_20",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/c13ad47e58020d5fbe6e86aa49c450f6c41f4a2757d429e29819e9dfbfe8f529",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/b292ce18e990558551bbb287648bd4745dfd0d08949a0ff8ce6ca7f54fe5e309",
         "size": 11361664,
-        "sha256": "c13ad47e58020d5fbe6e86aa49c450f6c41f4a2757d429e29819e9dfbfe8f529",
+        "sha256": "b292ce18e990558551bbb287648bd4745dfd0d08949a0ff8ce6ca7f54fe5e309",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3788,9 +3788,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_20",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5f43604bbe1a85c51a208ae77a6fb1a6980664d0fc0a1ebbe1d35e07660a245e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5651aef278741494fc275c9882593d8e5f65b448d0b9a8e505ecd1558282c390",
         "size": 11361664,
-        "sha256": "5f43604bbe1a85c51a208ae77a6fb1a6980664d0fc0a1ebbe1d35e07660a245e",
+        "sha256": "5651aef278741494fc275c9882593d8e5f65b448d0b9a8e505ecd1558282c390",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3801,9 +3801,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_20",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/1c2b2805b2b11785bfa8ede77406ad34b1acde70d42bff9bb3f28ce036d3e106",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5ad916dfc51c4ccb730fde2990be28b80ae9ac714bd423344815ee3bf7ecc7d2",
         "size": 11419328,
-        "sha256": "1c2b2805b2b11785bfa8ede77406ad34b1acde70d42bff9bb3f28ce036d3e106",
+        "sha256": "5ad916dfc51c4ccb730fde2990be28b80ae9ac714bd423344815ee3bf7ecc7d2",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3932,9 +3932,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_21",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e892aec1c7ef88794b9ccf1d182f1d06712b1c0189511e4f0ce5348b71193613",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/89970389265ae5d9566517f5295a2a69a64ff032334e917e1081b8a4e7b1f589",
         "size": 9795344,
-        "sha256": "e892aec1c7ef88794b9ccf1d182f1d06712b1c0189511e4f0ce5348b71193613",
+        "sha256": "89970389265ae5d9566517f5295a2a69a64ff032334e917e1081b8a4e7b1f589",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3945,9 +3945,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_21",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/c3890470193d0db62b398e1da7f0ecdd32ac2285f4c56de9fe652af6d2bd7759",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/21d5e01f1faf029eea2a0468b0926f822e4ae493f0f8055263e841960c6a22fd",
         "size": 9795344,
-        "sha256": "c3890470193d0db62b398e1da7f0ecdd32ac2285f4c56de9fe652af6d2bd7759",
+        "sha256": "21d5e01f1faf029eea2a0468b0926f822e4ae493f0f8055263e841960c6a22fd",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3958,9 +3958,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_21",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/67f0f5edff33ee1d7b7787fb0ea24717f753c8e33f1887449e97c4a7bcb0e442",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/dbbbc7831f30475681b05280ec0a88c20ded91da1c988a978bb45f52430cd879",
         "size": 9795344,
-        "sha256": "67f0f5edff33ee1d7b7787fb0ea24717f753c8e33f1887449e97c4a7bcb0e442",
+        "sha256": "dbbbc7831f30475681b05280ec0a88c20ded91da1c988a978bb45f52430cd879",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3971,9 +3971,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_21",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/0da71629feaef444530362ed7f084e0151e4a24d15c0163c989f4d46cc1a1bc8",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/406cf2db54802bfdf0fae4b17c4844cd8cc0105da52f34fd3a031f8ed6a28008",
         "size": 9795344,
-        "sha256": "0da71629feaef444530362ed7f084e0151e4a24d15c0163c989f4d46cc1a1bc8",
+        "sha256": "406cf2db54802bfdf0fae4b17c4844cd8cc0105da52f34fd3a031f8ed6a28008",
         "modes": [
           "clonedivers",
           "commandos"
@@ -3984,9 +3984,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_21",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/15e05b2775a51419af6f58e92e851d2abfd6680101db33695d6ae6cd6cf4cc0e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/32bf28b32df5fe16c99dcf9039e3de67ad14749c7d400fb27dfa14967a9a1ff3",
         "size": 9848176,
-        "sha256": "15e05b2775a51419af6f58e92e851d2abfd6680101db33695d6ae6cd6cf4cc0e",
+        "sha256": "32bf28b32df5fe16c99dcf9039e3de67ad14749c7d400fb27dfa14967a9a1ff3",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4115,9 +4115,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_22",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/0adbbc30f1aa16c823a929449c686d0c12e398b0bee1641b27e081d38dded392",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5eafacff860185d468099bdd3c502ec5cf093db04773aee245154b0d2ebc59f7",
         "size": 16992432,
-        "sha256": "0adbbc30f1aa16c823a929449c686d0c12e398b0bee1641b27e081d38dded392",
+        "sha256": "5eafacff860185d468099bdd3c502ec5cf093db04773aee245154b0d2ebc59f7",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4128,9 +4128,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_22",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/45e7cdb7dd8885959ed61e8b5a089e4d5e4dafec52c4ed60361bf52ed0b8b6fe",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e1261c1b5e5d0aab17b8fb67b052025b51034a2e8a9879618394f77c0477c987",
         "size": 16992432,
-        "sha256": "45e7cdb7dd8885959ed61e8b5a089e4d5e4dafec52c4ed60361bf52ed0b8b6fe",
+        "sha256": "e1261c1b5e5d0aab17b8fb67b052025b51034a2e8a9879618394f77c0477c987",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4141,9 +4141,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_22",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5e06bbfbdb6d0fd00a15d4e31ba3df7f77dae54eb0cb12a820f68b9540683907",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/fe823be7f155b4556b1ddaea8236605bef29c539ce757cf9fcef005ce8fbeb99",
         "size": 16992432,
-        "sha256": "5e06bbfbdb6d0fd00a15d4e31ba3df7f77dae54eb0cb12a820f68b9540683907",
+        "sha256": "fe823be7f155b4556b1ddaea8236605bef29c539ce757cf9fcef005ce8fbeb99",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4154,9 +4154,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_22",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/34f5b647855b2aec0aa404c844c3abc97be99c1465e1f86ebec064b979e5c410",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ca0cbfa68f5664bde4d01a5732e94b9b3363919530956451afcef0322e87a2cc",
         "size": 16992432,
-        "sha256": "34f5b647855b2aec0aa404c844c3abc97be99c1465e1f86ebec064b979e5c410",
+        "sha256": "ca0cbfa68f5664bde4d01a5732e94b9b3363919530956451afcef0322e87a2cc",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4167,9 +4167,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_22",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/a71ffdfccd1a38cc7e4dea59578a7fad16e1c2a7724ea4ffa73ea3ce9b7d871b",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/430abf9a2d51a4ce958bdcd872570c94b48f57e247a26b4c7cbb1272119c229f",
         "size": 17062976,
-        "sha256": "a71ffdfccd1a38cc7e4dea59578a7fad16e1c2a7724ea4ffa73ea3ce9b7d871b",
+        "sha256": "430abf9a2d51a4ce958bdcd872570c94b48f57e247a26b4c7cbb1272119c229f",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4298,9 +4298,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_23",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/51150a7d192a34c0434b28cb0beace7162b1afcd4e06d02b5c755f5f448ab08a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/454425b170e5313aa564884533147d227e227dcd153d1b92f9a2897909b48787",
         "size": 19335440,
-        "sha256": "51150a7d192a34c0434b28cb0beace7162b1afcd4e06d02b5c755f5f448ab08a",
+        "sha256": "454425b170e5313aa564884533147d227e227dcd153d1b92f9a2897909b48787",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4311,9 +4311,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_23",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/46d4af03d5b27772d3633490e52da8df68dd59ced64f446fa28b94b507b13364",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/25d64b1014bf2cf927a293ef89c6ad0ff12ceaef931c20776f31daf31417ddbc",
         "size": 19335440,
-        "sha256": "46d4af03d5b27772d3633490e52da8df68dd59ced64f446fa28b94b507b13364",
+        "sha256": "25d64b1014bf2cf927a293ef89c6ad0ff12ceaef931c20776f31daf31417ddbc",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4324,9 +4324,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_23",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/06111b35e50b768c2f4cce89c87cee67b41c4c3ec2b9fd3e4a3fe99a12529878",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/6f297e192bbeef0883bef01cd2d1bbe21d8b6d3bc14c636afe61de9dbe72c6b0",
         "size": 19335440,
-        "sha256": "06111b35e50b768c2f4cce89c87cee67b41c4c3ec2b9fd3e4a3fe99a12529878",
+        "sha256": "6f297e192bbeef0883bef01cd2d1bbe21d8b6d3bc14c636afe61de9dbe72c6b0",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4337,9 +4337,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_23",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/51993ed2812d842e82a2f1d2497f02578212cfcbc3acf11daf7cf555ea146f12",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/681d6bda62baa7cddc086999a65bc4dd8974c41480c53bbc495d39bd5666436e",
         "size": 19335440,
-        "sha256": "51993ed2812d842e82a2f1d2497f02578212cfcbc3acf11daf7cf555ea146f12",
+        "sha256": "681d6bda62baa7cddc086999a65bc4dd8974c41480c53bbc495d39bd5666436e",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4350,9 +4350,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_23",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d69b4c41b8491c4736e8379d876d967e9d3913ec501ef76c5e1d69b342b58548",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/8d65a0811b0e2600784e8c4569d2ba37e6206c4c59fbbfedba55b3a082ad62a8",
         "size": 19400608,
-        "sha256": "d69b4c41b8491c4736e8379d876d967e9d3913ec501ef76c5e1d69b342b58548",
+        "sha256": "8d65a0811b0e2600784e8c4569d2ba37e6206c4c59fbbfedba55b3a082ad62a8",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4481,9 +4481,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_24",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/286a30385e712c4033c78d45ef2b430d4ab730b65aea1d033b3609577c623d82",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/815de35e3ca5d9ee25a110150ace869f8c4af61310dc736f7f763076ab35d11a",
         "size": 17698624,
-        "sha256": "286a30385e712c4033c78d45ef2b430d4ab730b65aea1d033b3609577c623d82",
+        "sha256": "815de35e3ca5d9ee25a110150ace869f8c4af61310dc736f7f763076ab35d11a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4494,9 +4494,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_24",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/56f8a13e30cf661c2d327dbc0518c0f14e38ecb1b4bc2f13f974b15eb724cc4d",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/748716c42a7e06be2cb70ef231537bb31b31922cfa0dbf08ad537ab1a44c27d6",
         "size": 17698624,
-        "sha256": "56f8a13e30cf661c2d327dbc0518c0f14e38ecb1b4bc2f13f974b15eb724cc4d",
+        "sha256": "748716c42a7e06be2cb70ef231537bb31b31922cfa0dbf08ad537ab1a44c27d6",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4507,9 +4507,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_24",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/00092c7b3f632cbad634b48e4c17fa9bf16e40e6944d14262b8e6e417ab8f5a2",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/97940f2b8beaef6f69a53ed240437c53f4a83803b1e4ec50f049fd0900f77086",
         "size": 17698624,
-        "sha256": "00092c7b3f632cbad634b48e4c17fa9bf16e40e6944d14262b8e6e417ab8f5a2",
+        "sha256": "97940f2b8beaef6f69a53ed240437c53f4a83803b1e4ec50f049fd0900f77086",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4520,9 +4520,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_24",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/aaa7f56d5dcf316808ac8d1a552ec5ad133dd8152791d0c586b2b0a6725ecc92",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/850858a82a8df44e4f12468c9b65b9f05582c83736ba44b3cda582cb7b3e8710",
         "size": 17698624,
-        "sha256": "aaa7f56d5dcf316808ac8d1a552ec5ad133dd8152791d0c586b2b0a6725ecc92",
+        "sha256": "850858a82a8df44e4f12468c9b65b9f05582c83736ba44b3cda582cb7b3e8710",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4533,9 +4533,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_24",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/1f7ce2674a9f12491e1cd56925fe35ad9cdde9cac34870c7ab5e1c5fa74b32f0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/fb449d5db484a7065c1f08a5db9a6e5825be5dd5a93ae481d94a49302de1e60a",
         "size": 17768512,
-        "sha256": "1f7ce2674a9f12491e1cd56925fe35ad9cdde9cac34870c7ab5e1c5fa74b32f0",
+        "sha256": "fb449d5db484a7065c1f08a5db9a6e5825be5dd5a93ae481d94a49302de1e60a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4664,9 +4664,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_25",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2b756e7d175e78d58e6e378102b7f5016fb1111f576350a2da93acec9050d657",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/af230837ab25fd8171f8e6f3174578c09d4e653b0d9e539824757b6b4093a9f5",
         "size": 17095808,
-        "sha256": "2b756e7d175e78d58e6e378102b7f5016fb1111f576350a2da93acec9050d657",
+        "sha256": "af230837ab25fd8171f8e6f3174578c09d4e653b0d9e539824757b6b4093a9f5",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4677,9 +4677,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_25",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e82d12e313054ffa02ed4e613d3f4f4e43f3f155644ecd578488e132ee2c2c92",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d0557b634b6216d310b6c39ae00841cf32bcc3f8fa58ec60355f16e60a45624c",
         "size": 17095808,
-        "sha256": "e82d12e313054ffa02ed4e613d3f4f4e43f3f155644ecd578488e132ee2c2c92",
+        "sha256": "d0557b634b6216d310b6c39ae00841cf32bcc3f8fa58ec60355f16e60a45624c",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4690,9 +4690,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_25",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/9e345f3c40b5525ef20b55e5ce9bff2c494dec0e20bd41254a100806f8305594",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/9b4aba6d95d76aa33897debb969151c722e30f1076cf3a7557e57b191ae50f4d",
         "size": 17095808,
-        "sha256": "9e345f3c40b5525ef20b55e5ce9bff2c494dec0e20bd41254a100806f8305594",
+        "sha256": "9b4aba6d95d76aa33897debb969151c722e30f1076cf3a7557e57b191ae50f4d",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4703,9 +4703,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_25",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/787179156f54cc9b6e511fcf80f890fffdcfccfcf1ceafed3976432a611c79a6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/15ef17313bf7371d20e646bba4c340b6d4a5b0efc46640212704e782277880b7",
         "size": 17095808,
-        "sha256": "787179156f54cc9b6e511fcf80f890fffdcfccfcf1ceafed3976432a611c79a6",
+        "sha256": "15ef17313bf7371d20e646bba4c340b6d4a5b0efc46640212704e782277880b7",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4716,9 +4716,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_25",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/bf2729d38f568cf47d11edac5d60f20fce5c3b356f9ddc9cdbd9c61074b59a13",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5a66875d28e207668787b90927737d045794a9380766cc44e21620bde344024e",
         "size": 17164752,
-        "sha256": "bf2729d38f568cf47d11edac5d60f20fce5c3b356f9ddc9cdbd9c61074b59a13",
+        "sha256": "5a66875d28e207668787b90927737d045794a9380766cc44e21620bde344024e",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5030,9 +5030,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_27",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/36630973fe9c1398bca41ae03877367409c69f6592eef30ba26f510c8a338ecb",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5aa40aea4fb2a33d11520309595dcecf1c0e24abb791ab1bd0ceaacb9c62915a",
         "size": 15625392,
-        "sha256": "36630973fe9c1398bca41ae03877367409c69f6592eef30ba26f510c8a338ecb",
+        "sha256": "5aa40aea4fb2a33d11520309595dcecf1c0e24abb791ab1bd0ceaacb9c62915a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5043,9 +5043,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_27",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/c949c88f608b6f506af6cf1bf1d7c3ceeb03a64c6cdd861eff8da24a3dd32f70",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/cd5a97e2506b0b2dc1e08883ae7ed21bc300f50ed65ef34696352bc1f963a72c",
         "size": 15625392,
-        "sha256": "c949c88f608b6f506af6cf1bf1d7c3ceeb03a64c6cdd861eff8da24a3dd32f70",
+        "sha256": "cd5a97e2506b0b2dc1e08883ae7ed21bc300f50ed65ef34696352bc1f963a72c",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5056,9 +5056,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_27",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5fadd231e4eab20a17eeb6ff6e50e4a5cf2527023c5d82d685cc4a0a8fe20eab",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/41cfe69c13d7dd9f85ad186297beddcdd7e101cf3543db09291dc9be2654848f",
         "size": 15625392,
-        "sha256": "5fadd231e4eab20a17eeb6ff6e50e4a5cf2527023c5d82d685cc4a0a8fe20eab",
+        "sha256": "41cfe69c13d7dd9f85ad186297beddcdd7e101cf3543db09291dc9be2654848f",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5069,9 +5069,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_27",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/68825fbe27cec12b3adc9073a839a63ffe4eccf89aec6e28461b7143fa72d37d",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/c8be9084d852f9e0239852f5d14bda36c90991282ff9e4617e91aa1ad8689f4d",
         "size": 15625392,
-        "sha256": "68825fbe27cec12b3adc9073a839a63ffe4eccf89aec6e28461b7143fa72d37d",
+        "sha256": "c8be9084d852f9e0239852f5d14bda36c90991282ff9e4617e91aa1ad8689f4d",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5082,9 +5082,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_27",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/45eae9a4f555ccd868a7b3ff7115e489414ec2ccea5a61170a8300e5e904a48a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/51d786db20a7b1ca781ac4b8c75334be08e4842d1a24b8201157c2a1cef0f71a",
         "size": 15688720,
-        "sha256": "45eae9a4f555ccd868a7b3ff7115e489414ec2ccea5a61170a8300e5e904a48a",
+        "sha256": "51d786db20a7b1ca781ac4b8c75334be08e4842d1a24b8201157c2a1cef0f71a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5213,9 +5213,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_28",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/337a670339c4f8dc0b326d951d8f96047118d409310ed4ff4ea59fd2aa28c366",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/8ed4438986ccc9ffa2ceeb3068b37f4b0a71a83e100286c3d8ba36959f592a09",
         "size": 16980320,
-        "sha256": "337a670339c4f8dc0b326d951d8f96047118d409310ed4ff4ea59fd2aa28c366",
+        "sha256": "8ed4438986ccc9ffa2ceeb3068b37f4b0a71a83e100286c3d8ba36959f592a09",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5226,9 +5226,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_28",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/64e44f796191d1c4b34d52f769e8dc26e3c0cae8f83c032581a3efff91060e55",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e27fc723dd836c88245bbfa829eb74fbb8efad435ac717a606497e895baa66ac",
         "size": 16980320,
-        "sha256": "64e44f796191d1c4b34d52f769e8dc26e3c0cae8f83c032581a3efff91060e55",
+        "sha256": "e27fc723dd836c88245bbfa829eb74fbb8efad435ac717a606497e895baa66ac",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5239,9 +5239,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_28",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ace6281b3b6ddda7213e7e5ee8a3bf4b98ad7e2d9f607778d03dd9fd304a9e07",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4467eec283b7fc28525c52476699c59bc95bb3ad91c85f714186543b36d622e6",
         "size": 16980320,
-        "sha256": "ace6281b3b6ddda7213e7e5ee8a3bf4b98ad7e2d9f607778d03dd9fd304a9e07",
+        "sha256": "4467eec283b7fc28525c52476699c59bc95bb3ad91c85f714186543b36d622e6",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5252,9 +5252,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_28",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/3b122f95c119bc7184bbe1070b0839eebbcfb09c1afc01d51ddffa0c1722d4b7",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/09afe89558116d280e2705e4a26089083457ff9454eeab49c65f8f4c31393788",
         "size": 16980320,
-        "sha256": "3b122f95c119bc7184bbe1070b0839eebbcfb09c1afc01d51ddffa0c1722d4b7",
+        "sha256": "09afe89558116d280e2705e4a26089083457ff9454eeab49c65f8f4c31393788",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5265,9 +5265,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_28",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d6101a81d01ac10fb001af1efae3674abefc69d38b233cb49db80a6f0baa0557",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/a2595bd85bac0d72ba431a4042c6c98a14b0db125f35c8aa01031e980c43ee11",
         "size": 17067376,
-        "sha256": "d6101a81d01ac10fb001af1efae3674abefc69d38b233cb49db80a6f0baa0557",
+        "sha256": "a2595bd85bac0d72ba431a4042c6c98a14b0db125f35c8aa01031e980c43ee11",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5396,9 +5396,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_29",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ee33cd2c520a17e708b21d1740a63e83eba56960174d90b6bf37476ed609ec92",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/181ecfa9c5135dc99f4dd12d10764d20236ed5ad609ed9b1d7f3863163d782fb",
         "size": 24637376,
-        "sha256": "ee33cd2c520a17e708b21d1740a63e83eba56960174d90b6bf37476ed609ec92",
+        "sha256": "181ecfa9c5135dc99f4dd12d10764d20236ed5ad609ed9b1d7f3863163d782fb",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5409,9 +5409,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_29",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/725feccfe8a74a05fad118696880ef9633c35cffede3def50f27b565831b8c43",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/a2f6a7642b3a36d3dbc05334db1121c3f8646ded11015203ce1de7741f946c5a",
         "size": 24637376,
-        "sha256": "725feccfe8a74a05fad118696880ef9633c35cffede3def50f27b565831b8c43",
+        "sha256": "a2f6a7642b3a36d3dbc05334db1121c3f8646ded11015203ce1de7741f946c5a",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5422,9 +5422,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_29",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/01a162e69ba4ba9b9a6c8c732aa0c48af240b380f8089bdbf0c01a9073c6437a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/47f635888a95b06cc122313af3e184acc99c5065e1d3c3cfbf07f3aed750972b",
         "size": 24637376,
-        "sha256": "01a162e69ba4ba9b9a6c8c732aa0c48af240b380f8089bdbf0c01a9073c6437a",
+        "sha256": "47f635888a95b06cc122313af3e184acc99c5065e1d3c3cfbf07f3aed750972b",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5435,9 +5435,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_29",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/cc65523679dfc4e3f389306fbe1721642fb64c93fafa374f651103579d3dc44d",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2f533b3bbbd13cddb6bd9017753d3facbad63ff1c1ba7f6bce3426c3ca2e3269",
         "size": 24637376,
-        "sha256": "cc65523679dfc4e3f389306fbe1721642fb64c93fafa374f651103579d3dc44d",
+        "sha256": "2f533b3bbbd13cddb6bd9017753d3facbad63ff1c1ba7f6bce3426c3ca2e3269",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5448,9 +5448,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_29",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/43081053d4ee65a61a22002c8072cb314635357629e690aafaed068d7d2026bf",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/29c27289fc87c177b824d284c956fecb0670d03d7ae5d6eae2f3e477888000cb",
         "size": 24698304,
-        "sha256": "43081053d4ee65a61a22002c8072cb314635357629e690aafaed068d7d2026bf",
+        "sha256": "29c27289fc87c177b824d284c956fecb0670d03d7ae5d6eae2f3e477888000cb",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5579,9 +5579,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_30",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/c1512db200436f21dd1986c4e73165e7acfc68580e9eeeb1a88797c183e32459",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/b87fe9fc2978404b5f1867152c2244c1ab2ab0df46fc6e55a368678a96e21c07",
         "size": 10790160,
-        "sha256": "c1512db200436f21dd1986c4e73165e7acfc68580e9eeeb1a88797c183e32459",
+        "sha256": "b87fe9fc2978404b5f1867152c2244c1ab2ab0df46fc6e55a368678a96e21c07",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5592,9 +5592,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_30",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7fa3d19baab313b25b8520a050356879a8b85cfed3c529811e596603791ddd16",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/92cb85b17f4019dcc4a6832fa090ea801867f86f4da0746a0e4ebdf93a683a39",
         "size": 10790160,
-        "sha256": "7fa3d19baab313b25b8520a050356879a8b85cfed3c529811e596603791ddd16",
+        "sha256": "92cb85b17f4019dcc4a6832fa090ea801867f86f4da0746a0e4ebdf93a683a39",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5605,9 +5605,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_30",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f7cdd4d9d9799efd3a6c889940701a992f576a436bf069419b7660bdf3d3ccf7",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d139688285561b95d8fb8a4e1f55be17c73dd27cf5b70f242fe3bd4c87019824",
         "size": 10790160,
-        "sha256": "f7cdd4d9d9799efd3a6c889940701a992f576a436bf069419b7660bdf3d3ccf7",
+        "sha256": "d139688285561b95d8fb8a4e1f55be17c73dd27cf5b70f242fe3bd4c87019824",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5618,9 +5618,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_30",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/9a54c2143ba42c04eee9e6e550d37aff901303112cda8b095160c229c05a69a0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/9e6e1371481811722a35f7753a67d5413d32c0f0eab0a3d65e47e14fb85179d6",
         "size": 10790160,
-        "sha256": "9a54c2143ba42c04eee9e6e550d37aff901303112cda8b095160c229c05a69a0",
+        "sha256": "9e6e1371481811722a35f7753a67d5413d32c0f0eab0a3d65e47e14fb85179d6",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5631,9 +5631,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_30",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/1827887aa9f5ccd4cc7b7741fbb08936eb8fefd559904d6777860a3b98091aae",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/04cb7fa23cea8eb5361cc9e229a53583caf2cc0c6db6b01e6f803b399094f91d",
         "size": 10849568,
-        "sha256": "1827887aa9f5ccd4cc7b7741fbb08936eb8fefd559904d6777860a3b98091aae",
+        "sha256": "04cb7fa23cea8eb5361cc9e229a53583caf2cc0c6db6b01e6f803b399094f91d",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5762,9 +5762,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_31",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7b9b8bc2e9f956c5fd17b4f45bd96d5c654f4144b5006be97953137027ea2f08",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5cabc2e0e901a64974df1bd4771692d94ea3448c369e3bf69639a2d3901a4cc9",
         "size": 9064624,
-        "sha256": "7b9b8bc2e9f956c5fd17b4f45bd96d5c654f4144b5006be97953137027ea2f08",
+        "sha256": "5cabc2e0e901a64974df1bd4771692d94ea3448c369e3bf69639a2d3901a4cc9",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5775,9 +5775,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_31",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/8e94cfaf14be89efed2acbe2d504fd15907be8fd8950ff5e3cf4e0efddc9af7c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/da50f5f5e95fb160e6a5f17863995048a011106b131c8d495e86ef446e3089be",
         "size": 9064624,
-        "sha256": "8e94cfaf14be89efed2acbe2d504fd15907be8fd8950ff5e3cf4e0efddc9af7c",
+        "sha256": "da50f5f5e95fb160e6a5f17863995048a011106b131c8d495e86ef446e3089be",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5788,9 +5788,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_31",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/807541372e0c6813810048505f39f563bcacf1bee0d9f4462910fe1730dc1728",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/022f373b0f22576c58d3eafc3d66e77d1303198d694810c9161371b9e02bc9a1",
         "size": 9064624,
-        "sha256": "807541372e0c6813810048505f39f563bcacf1bee0d9f4462910fe1730dc1728",
+        "sha256": "022f373b0f22576c58d3eafc3d66e77d1303198d694810c9161371b9e02bc9a1",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5801,9 +5801,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_31",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ed6eb9d492d6e27b983838ba5e05925e84618cdb71566c71e6046c90f5aa67f3",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/34f922272cbba99dbc30d13056640f395789728e982b0dfe92bfd86fe6ddaf60",
         "size": 9064624,
-        "sha256": "ed6eb9d492d6e27b983838ba5e05925e84618cdb71566c71e6046c90f5aa67f3",
+        "sha256": "34f922272cbba99dbc30d13056640f395789728e982b0dfe92bfd86fe6ddaf60",
         "modes": [
           "clonedivers",
           "commandos"
@@ -5814,9 +5814,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_31",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2130c37e9f93a5ebb239eb17c6a310f7d7dc0cc1e37365b2c4ba1f18520d44f0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ee415836bcf24f3408e7d88947a22680191fb6b8f4b7e1192fe64f1c62ab88d5",
         "size": 9121680,
-        "sha256": "2130c37e9f93a5ebb239eb17c6a310f7d7dc0cc1e37365b2c4ba1f18520d44f0",
+        "sha256": "ee415836bcf24f3408e7d88947a22680191fb6b8f4b7e1192fe64f1c62ab88d5",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6035,9 +6035,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_34",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/43aa65480172d152645caf6718f7c2e7f32403314575cecf8cd27fbf0b81e0b5",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/a7f18a63d5e757d392c52e30d2eedd9328b0c7fdfcbb5469a4a9bf719725776e",
         "size": 8188496,
-        "sha256": "43aa65480172d152645caf6718f7c2e7f32403314575cecf8cd27fbf0b81e0b5",
+        "sha256": "a7f18a63d5e757d392c52e30d2eedd9328b0c7fdfcbb5469a4a9bf719725776e",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6051,9 +6051,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_34",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4b7435f449841946056ff8030f539a375362d5b6d2211526156405d22d099fc5",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/0dbba25671dfa1b1cb8fac2d156b719b1fe7a2f7d366ee4a9167b659d87a0ce6",
         "size": 8510352,
-        "sha256": "4b7435f449841946056ff8030f539a375362d5b6d2211526156405d22d099fc5",
+        "sha256": "0dbba25671dfa1b1cb8fac2d156b719b1fe7a2f7d366ee4a9167b659d87a0ce6",
         "modes": [
           "clonedivers",
           "commandos"
