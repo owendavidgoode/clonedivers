@@ -377,6 +377,8 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "Clonedivers topmost scan succeeds");
     CHECK(rep.status == SW_LOC_CURATED_LOADED && rep.mode == SW_LOC_MODE_CLONES, "Clonedivers topmost loads curated overrides");
     CHECK(rep.curated_applied == SW_CLONES_CURATED_COUNT, "all Clones curated overrides loaded");
+    CHECK(SwLocLookup(&tbl, 0xE7E443A0u) != NULL && SwLocLookup(&tbl, 0xE7E443A0u)[0] == 0,
+        "replacement Venator intro suppresses unrelated vanilla narration subtitles");
     CHECK(SwLocLookup(&tbl, 0x0772BEDBu) != NULL && strcmp(SwLocLookup(&tbl, 0x0772BEDBu), "Overloaded Gonk Droid") == 0,
         "Clonedivers Hellbomb title overridden from Proton Bomb to Overloaded Gonk Droid");
     CHECK(SwLocLookup(&tbl, 0xEDC80AFCu) != NULL && strcmp(SwLocLookup(&tbl, 0xEDC80AFCu), "OVERLOADED GONK DROID") == 0,
@@ -419,6 +421,8 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(WriteSyntheticTextPatch(p_pack, empire_ui, 4u, 1) == 0, "wrote EmpireDivers patch_38");
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers clobbered loads diff + curated");
+    CHECK(SwLocLookup(&tbl, 0xE7E443A0u) != NULL && SwLocLookup(&tbl, 0xE7E443A0u)[0] == 0,
+        "replacement Empire intro suppresses unrelated vanilla narration subtitles");
     CHECK(SwLocLookup(&tbl, 0x0772BEDBu) != NULL && strcmp(SwLocLookup(&tbl, 0x0772BEDBu), "Proton Bomb") == 0,
         "EmpireDivers keeps Proton Bomb display title");
     CHECK(SwLocLookup(&tbl, 0xC9B6BF68u) != NULL && strstr(SwLocLookup(&tbl, 0xC9B6BF68u), "[Vanilla: NUX-223 Hellbomb]") != NULL,

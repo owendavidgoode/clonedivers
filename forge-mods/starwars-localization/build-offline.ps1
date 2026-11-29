@@ -32,15 +32,28 @@ $zigLocal = Join-Path $mod 'build\zig-local'
 $tmpDir = Join-Path $mod 'build\tmp'
 $fixture = Join-Path $mod ('build\fixture-' + [guid]::NewGuid().ToString('N'))
 
-if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-if (Test-Path -LiteralPath $compiler) {
-    $item = Get-Item -LiteralPath $compiler -Force
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        cmd /c rmdir "`"$compiler`"" 2>$null | Out-Null
-    } else {
-        Remove-Item -LiteralPath $compiler -Recurse -Force
+function Remove-BuildDirectory([string]$Path) {
+    $buildRoot = [IO.Path]::GetFullPath((Join-Path $mod 'build')).TrimEnd('\') + '\'
+    $absolute = [IO.Path]::GetFullPath($Path)
+    if (-not $absolute.StartsWith($buildRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Cleanup target escaped the mod build directory: $absolute"
+    }
+    if (Test-Path -LiteralPath $absolute) {
+        $item = Get-Item -LiteralPath $absolute -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            # Delete only the junction, never the external compiler it targets.
+            $item.Delete()
+        } else {
+            $resolved = (Resolve-Path -LiteralPath $absolute).Path
+            if (-not $resolved.StartsWith($buildRoot, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Resolved cleanup target escaped the mod build directory: $resolved"
+            }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
     }
 }
+Remove-BuildDirectory $stage
+Remove-BuildDirectory $compiler
 New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$out,$zigGlobal,$zigLocal,$tmpDir | Out-Null
 Copy-Item (Join-Path $sdkSource '*.h') $sdk -Force
 New-Item -ItemType Junction -Path $compiler -Target $zigRoot | Out-Null
@@ -80,7 +93,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Unit test execution failed' }
 
     # 4. Package & mod-hash (byte-identical to ModPackage.Create & ModSets.ContentHash)
-    Get-ChildItem -LiteralPath $out -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
     $zipPath = Join-Path $out ("starwars-localization-$ver.zip")
     if ($CliPath -and (Test-Path -LiteralPath $CliPath)) {
         & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"
@@ -141,6 +153,6 @@ try {
     Write-Host "ContentHash=$folderHash"
 } finally {
     $env:TEMP = $oldTemp; $env:TMP = $oldTmp; $env:ZIG_GLOBAL_CACHE_DIR = $oldGlobal; $env:ZIG_LOCAL_CACHE_DIR = $oldLocal
-    if (Test-Path -LiteralPath $compiler) { cmd /c rmdir "`"$compiler`"" 2>$null | Out-Null }
-    if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-BuildDirectory $compiler
+    Remove-BuildDirectory $fixture
 }

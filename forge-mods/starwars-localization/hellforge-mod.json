@@ -2,7 +2,7 @@
   "format": 1,
   "id": "clonedivers.starwars-localization",
   "name": "Star Wars Localization Bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Restores and completes EmpireDivers and Clonedivers US English TEXT overrides across all 14 US tables: preserves Forge Credits labels, adds 100% vanilla HD2 item/weapon/booster/stratagem references, renames Clonedivers Hellbomb to Overloaded Gonk Droid, and converts EmpireDivers DSS strings to DS-1 Death Star.",
   "gameplay": false,
   "coop": "per-player",
