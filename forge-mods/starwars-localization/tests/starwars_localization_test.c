@@ -199,6 +199,19 @@ static void TestFilenameParsing(void) {
     CHECK(SwLocParsePatchFilename("otherhash.patch_0") == -1, "other archive rejected");
 }
 
+static void TestFrvCounterparts(const SwLocTable* tbl) {
+    /* Build25480438 SDK20 distinguishes the Gunner, Supply and Incinerator FRVs. */
+    const KvPair expected[] = {
+        { 0x07C64326u, "(Replaces M-102 Gunner FRV)" },
+        { 0xD3A0BC9Cu, "(Replaces M-104 Incinerator FRV)" },
+        { 0xD44D6BAFu, "(Replaces M-103 Supply FRV)" },
+    };
+    for (size_t i = 0; i < sizeof expected / sizeof expected[0]; i++) {
+        const char* text = SwLocLookup(tbl, expected[i].id);
+        CHECK(text != NULL && strstr(text, expected[i].text) != NULL, expected[i].text);
+    }
+}
+
 static void TestCuratedTablesInvariants(void) {
     CHECK(SW_EMPIRE_CURATED_COUNT >= 100u, "Empire curated table covers DSS, TIE, E-Web, boosters, and Hellbombs");
     CHECK(SW_CLONES_CURATED_COUNT >= 20u, "Clones curated table covers Gonk Droid Hellbomb, boosters, walkers, and FRV");
@@ -377,6 +390,20 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "Clonedivers topmost scan succeeds");
     CHECK(rep.status == SW_LOC_CURATED_LOADED && rep.mode == SW_LOC_MODE_CLONES, "Clonedivers topmost loads curated overrides");
     CHECK(rep.curated_applied == SW_CLONES_CURATED_COUNT, "all Clones curated overrides loaded");
+    TestFrvCounterparts(&tbl);
+    CHECK(SwLocLookup(&tbl, 0x4A6BFA7Du) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x4A6BFA7Du), "ENEMY RESISTANCE") == 0,
+        "Clones resistance label has no unbound grade/percent placeholders");
+    CHECK(SwLocLookup(&tbl, 0x01B7B0B4u) != NULL &&
+          strstr(SwLocLookup(&tbl, 0x01B7B0B4u), "#V_ONE%") != NULL &&
+          strstr(SwLocLookup(&tbl, 0x01B7B0B4u), "#AMOUNT") == NULL,
+        "Clones ammo modifier preserves supported-build V_ONE substitution");
+    CHECK(SwLocLookup(&tbl, 0x511801EFu) != NULL &&
+          strstr(SwLocLookup(&tbl, 0x511801EFu), "#LOCATION_PRE#LOCATION#LOCATION_POST") != NULL,
+        "Clones faction Operation order retains location qualification");
+    CHECK(SwLocLookup(&tbl, 0x9101EF05u) != NULL &&
+          strstr(SwLocLookup(&tbl, 0x9101EF05u), "#LOCATION_PRE#LOCATION#LOCATION_POST") != NULL,
+        "Clones generic Operation order retains location qualification");
     CHECK(SwLocLookup(&tbl, 0xE7E443A0u) != NULL && SwLocLookup(&tbl, 0xE7E443A0u)[0] == 0,
         "replacement Venator intro suppresses unrelated vanilla narration subtitles");
     CHECK(SwLocLookup(&tbl, 0x0772BEDBu) != NULL && strcmp(SwLocLookup(&tbl, 0x0772BEDBu), "Overloaded Gonk Droid") == 0,
@@ -421,6 +448,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(WriteSyntheticTextPatch(p_pack, empire_ui, 4u, 1) == 0, "wrote EmpireDivers patch_38");
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers clobbered loads diff + curated");
+    TestFrvCounterparts(&tbl);
     CHECK(SwLocLookup(&tbl, 0xE7E443A0u) != NULL && SwLocLookup(&tbl, 0xE7E443A0u)[0] == 0,
         "replacement Empire intro suppresses unrelated vanilla narration subtitles");
     CHECK(SwLocLookup(&tbl, 0x0772BEDBu) != NULL && strcmp(SwLocLookup(&tbl, 0x0772BEDBu), "Proton Bomb") == 0,

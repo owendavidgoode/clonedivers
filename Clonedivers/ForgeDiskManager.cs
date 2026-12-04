@@ -27,9 +27,7 @@ public static class ForgeDiskManager
         if (string.IsNullOrWhiteSpace(installRoot)) return null;
         try
         {
-            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
-            var parent = Path.GetDirectoryName(full);
-            return string.IsNullOrWhiteSpace(parent) ? null : Path.Combine(parent, "Clonedivers-HellForge-cache");
+            return HellForgeCacheLocation.Resolve(installRoot);
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
         {

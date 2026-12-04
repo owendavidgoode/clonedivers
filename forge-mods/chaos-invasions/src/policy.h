@@ -207,14 +207,14 @@ static inline int ChaosEffectiveSquadSize(const ChaosConfig* c, const ChaosEvide
     return sq > 0 ? sq : 0;
 }
 
-static inline const char* ChaosRefuse(const ChaosConfig* c, const ChaosEvidence* e, int type)
+static inline const char* ChaosRefuseEx(const ChaosConfig* c, const ChaosEvidence* e, int type, int allow_native)
 {
     if (!c->enabled) return "disabled";
     if (!e->host) return "not_host";
     if (!e->mission || !e->players) return "no_live_mission_players";
     if (e->native_faction < 0 || e->native_faction >= 3 || e->difficulty < 1 || e->difficulty > 12)
         return "mission_context_unqualified";
-    if (type < 0 || type >= 3 || type == e->native_faction) return "not_foreign_faction";
+    if (type < 0 || type >= 3 || (!allow_native && type == e->native_faction)) return "not_foreign_faction";
     if (!e->closure) return "faction_package_closure_unqualified";
     if (!e->resident) return "faction_packages_not_resident";
     if (!e->peers) return "peer_and_late_join_barrier_unqualified";
@@ -229,6 +229,11 @@ static inline const char* ChaosRefuse(const ChaosConfig* c, const ChaosEvidence*
     if (!e->constructor) return "networked_enemy_constructor_unqualified";
     if (!e->arrival) return "faction_arrival_unqualified";
     return NULL;
+}
+
+static inline const char* ChaosRefuse(const ChaosConfig* c, const ChaosEvidence* e, int type)
+{
+    return ChaosRefuseEx(c, e, type, 0);
 }
 
 static int ChaosFactionFromDirectorMask(uint32_t mask)
@@ -541,6 +546,10 @@ static inline int ChaosIsProvenNonWalkingResource(uint64_t resource)
            resource == 0xC2D449ECF7FACAB1ull || /* EXO-49 Emancipator (AT-TE) */
            resource == 0x79E4B3D2DA5E45E3ull || /* EXO-45 Patriot */
            resource == 0x058E6DC1D55C0720ull || /* EXO-45 alt */
+           resource == 0x282EB766C1FFA6A1ull || /* Automaton / CIS HMP Gunship (flying aircraft) */
+           resource == 0x19E18B46EC55D94Aull || /* Illuminate Stingray fighter (flying aircraft) */
+           resource == 0x0BD0F9D59048E9D1ull || /* DSS Eagle Storm fighter */
+           resource == 0x7DA414FB24E482DBull || /* Custom CIS Vulture Droid strafing fighter */
            resource == 0x4D1C334D294DFA97ull;   /* Player avatar */
 }
 
@@ -751,6 +760,11 @@ static uint32_t ChaosNarrowIgnoreMask(uint32_t cur_ignore, uint32_t own_mask,
 #define CHAOS_PEER_PREPARE_GRACE_S 120.0
 #define CHAOS_PEER_PRELOAD_GRACE_S 30.0
 
+/* Auxiliary mission-bundle residency bits carried in ChaosPeerMsg.resident_mask alongside faction bits 0..2 */
+#define CHAOS_RES_MASK_EAGLE       0x08u
+#define CHAOS_RES_MASK_ATTE        0x10u
+#define CHAOS_RES_MASK_GUNSHIP     0x20u
+
 enum {
     CHAOS_MSG_PEER_STATUS = 1u
 };
@@ -767,7 +781,9 @@ typedef struct ChaosSharedState {
     uint32_t last_wave_seq;
     uint8_t active_wave;
     uint8_t active_faction;
-    uint8_t reserved_pad[6];
+    uint8_t empire_mode;
+    uint8_t reserved_pad[5];
+    uint32_t gunship_net_ids[2];
 } ChaosSharedState;
 
 typedef struct ChaosPeerMsg {
@@ -781,7 +797,7 @@ typedef struct ChaosPeerMsg {
 } ChaosPeerMsg;
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(ChaosSharedState) == 32, "ChaosSharedState must fit HF_SHARE_VALUE_MAX (64)");
+_Static_assert(sizeof(ChaosSharedState) == 40, "ChaosSharedState must fit HF_SHARE_VALUE_MAX (64)");
 _Static_assert(sizeof(ChaosPeerMsg) == 16, "ChaosPeerMsg fixed wire layout");
 #endif
 

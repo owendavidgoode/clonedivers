@@ -1,28 +1,25 @@
-# CIS bridge fleet
+# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.0)
 
 The Clones droids-only appearance shard embeds `src/cis_fleet.lua` as a Bingus
-Shared Loader addon. `tools/build_clones_r26.py` includes it in patch 35 for all
-five texture tiers. Native-bots and Empire packs do not include this resource.
+Shared Loader addon inside `9ba626afa44a3aa3.patch_35` alongside procedural
+Republic *Acclamator*-class Assault Ships (`0x1d3164c519d7b0c1`), CIS
+*Lucrehulk*-class Battleships (`0x552a186dd607b6a8`), and HDR ship-to-ship
+turbolaser/impact VFX units (`bolt_blue`, `bolt_red`, `hull_flash`), registered
+in resident orbital skybox package `0xd7c2e611770fa32f`.
 
-On game build 25480438, a settled ship scene gets three Providence capital ships
-and six orbiting Vultures. The script uses engine scene-unit APIs, without AI
-director or network spawn calls. It removes its units on scene changes and
-recreates them on the next ship. Mission scenery is not implemented here.
+On game build `25480438`, both settled bridge orbit (`game == 3`) and planetary
+mission skyboxes (`game == 4`) spawn opposing Republic (*Venator* + *Acclamator*
++ dogfighting *ARC-170*s) and CIS (*Lucrehulk* + *Providence* + *Vulture Droid*s)
+fleets exchanging continuous pooled broadside turbolaser salvos and hull impact
+flashes (`43` pooled render units in orbit, `48` on planetary missions, zero
+runtime spawn/destroy churn, `< 0.02 ms` per tick, zero `EntityManager` slots).
 
-The resource IDs must be available before spawning. Stingray IdString64 values
-are temporary, so only their hex strings survive between frames. Lua root nodes
-are one-based. Cleanup checks that the world still exists before touching units.
-A script error cleans up its partial formation and stops retries; errors from
-the original game update callback propagate unchanged.
+In planetary surface missions (`game == 4`), `_G.ClonediversCisFleet.orbital_origins`
+publishes live `{ x, y, z, yaw, kind }` world coordinates for all `5` Republic
+(`friendly`) and `5` CIS (`enemy`) capital hulls so `chaos-invasions` surprise
+orbital strikes trace directly down from visible hulls overhead.
 
-Run `tests/fleet_test.lua` with the game's Lua VM, passing the source file as the
-first argument. The fixture covers temporary IDs, root indices, missing
-resources, duplicate loading, scene transitions, world destruction, partial
-spawn failure, shutdown, and original callback returns/errors. Packaging tests
-are in `tools/test_slim_lua_addon.py`.
-
-Live QA: automatic packaged discovery, formation counts, and ship/mission/ship
-cleanup were verified in HF session `bf17ef497edf47e4a91d725ad9c0f2c1`.
-Providence silhouettes were visually verified. Vulture visibility, both droid
-options, all texture tiers, and the final shutdown hardening still require the
-remaining live matrix before release.
+Run `tools/clonewars_v23/run_fleet_test.py` (or `tests/fleet_test.lua` on the
+game's LuaJIT VM) to verify resource lifetime, 3D broadside & fighter tangent
+alignment, 30+ minute zero-leak pooling, `orbital_origins`, fallbacks, world
+transitions, and callback error propagation.

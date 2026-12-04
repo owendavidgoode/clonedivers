@@ -24,6 +24,10 @@ $cliSdk = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'
 $sdkSource = if (Test-Path -LiteralPath (Join-Path $cliSdk 'hellforge_mod.h')) { $cliSdk } else { 'D:\ClaudeWork\hellforge-src\native\mod-sdk' }
 Copy-Item (Join-Path $sdkSource '*.h') $sdk -Force
 if (Test-Path -LiteralPath (Join-Path $sdkSource 'tools.json')) { Copy-Item -LiteralPath (Join-Path $sdkSource 'tools.json') -Destination $sdk -Force }
+if ((Test-Path -LiteralPath $compiler) -and !(Test-Path -LiteralPath (Join-Path $compiler 'zig.exe'))) {
+    $staleCompiler = Get-Item -LiteralPath $compiler -Force
+    if ($staleCompiler.Attributes -band [IO.FileAttributes]::ReparsePoint) { $staleCompiler.Delete() }
+}
 if (!(Test-Path -LiteralPath $compiler)) {
     New-Item -ItemType Junction -Path $compiler -Target $zigRoot | Out-Null
 }

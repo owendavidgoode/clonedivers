@@ -18,6 +18,24 @@
 #define CC_EM_HT_SIZE 8192u
 #define CC_EM_HT_MASK (CC_EM_HT_SIZE - 1u)
 
+#define CC_TIER1_LIVE_ENTITIES   2200u
+#define CC_TIER1_EM_FREE_MIN     1400u
+#define CC_TIER1_TRACKED_CORPSES 320u
+#define CC_TIER1_DELAY_S         8.0f
+
+#define CC_TIER2_LIVE_ENTITIES   2700u
+#define CC_TIER2_EM_FREE_MIN     1050u
+#define CC_TIER2_TRACKED_CORPSES 600u
+#define CC_TIER2_DELAY_S         2.5f
+
+#define CC_TIER3_LIVE_ENTITIES   3200u
+#define CC_TIER3_EM_FREE_MIN     700u
+#define CC_TIER3_TRACKED_CORPSES 900u
+#define CC_TIER3_DELAY_S         0.35f
+
+#define CC_CRITICAL_EM_FREE_MIN  350u
+#define CC_REPORT_INTERVAL_S     30.0
+
 typedef struct CcFactoryLife {
     uint32_t unit,entity,stamp;
     uintptr_t descriptor;
@@ -37,9 +55,14 @@ static uint16_t s_em_entity_ht[CC_EM_HT_SIZE];
 static uintptr_t s_em_desc_base;
 static uint32_t s_em_desc_cap = CC_EM_DESC_CAP;
 static int s_em_bulk_valid;
+static int s_have_em_metrics;
+static int s_was_critical_exhaustion;
 static uint32_t s_live_entity_count;
+static uint32_t s_em_free_slots = CC_EM_MAX_DESC_CAP;
 static uint32_t s_last_wreck_count;
+static uint32_t s_tracked_corpses;
 static unsigned s_active_reaper_tier;
+static unsigned s_report_max_tier;
 static unsigned s_removals_this_frame;
 static float s_effective_delay_s = 5.0f;
 
@@ -52,7 +75,7 @@ static unsigned factory_observed,factory_expired,removal_budget;
 #define CC_READS_PER_UPDATE 256u
 static unsigned factory_resolves_left,factory_reads_left=CC_READS_PER_UPDATE,factory_cursor;
 static float factory_credit;
-static double factory_time,factory_next_report=10.0;
+static double factory_time,factory_next_report=CC_REPORT_INTERVAL_S;
 static unsigned factory_reported_observed,factory_reported_expired;
 static int pending_state;
 static uintptr_t pending_root,pending_list;
@@ -89,6 +112,12 @@ static void cc_clear_factory_lives(void)
     memset(factory_lives,0,sizeof factory_lives);
     memset(factory_unit_ht,0,sizeof factory_unit_ht);
     factory_free_cursor=0;
+    s_have_em_metrics=0;
+    s_was_critical_exhaustion=0;
+    s_live_entity_count=0;
+    s_em_free_slots=CC_EM_MAX_DESC_CAP;
+    s_tracked_corpses=0;
+    s_report_max_tier=0;
 }
 
 static void cc_unit_ht_insert(uint32_t unit,unsigned idx)
@@ -143,11 +172,22 @@ static uint32_t cc_em_cap_for(uintptr_t root)
 
 static void cc_snapshot_em_descriptors(uintptr_t root)
 {
-    s_em_bulk_valid=0;
-    s_live_entity_count=0;
     uintptr_t em_base=cc_em_base_for(root);
     uint32_t em_cap=cc_em_cap_for(root);
+    s_em_bulk_valid=0;
+    s_have_em_metrics=0;
+    s_live_entity_count=0u;
+    s_em_free_slots=em_cap;
     if(!root||!em_base||!cc_memory(em_base,s_em_desc_buf,(size_t)em_cap*24u))return;
+    uint32_t empty_id=UINT32_MAX;
+    if(factory_game&&cc_memory(factory_game+0x348456Cu,&empty_id,4))
+    {
+        if(!empty_id)empty_id=UINT32_MAX;
+    }
+    else
+    {
+        empty_id=UINT32_MAX;
+    }
     memset(s_em_entity_ht,0,sizeof s_em_entity_ht);
     uint32_t live=0;
     for(unsigned idx=0;idx<em_cap;++idx)
@@ -155,7 +195,7 @@ static void cc_snapshot_em_descriptors(uintptr_t root)
         const uint8_t *d=s_em_desc_buf+idx*24u;
         uint64_t res=cc_u64(d);
         uint32_t ent=cc_u32(d+8);
-        if(!res||!ent||ent==UINT32_MAX)continue;
+        if(!res||!ent||ent==UINT32_MAX||ent==empty_id)continue;
         ++live;
         uint32_t h=cc_hash_u32(ent)&CC_EM_HT_MASK;
         for(unsigned p=0;p<64u;++p)
@@ -165,7 +205,9 @@ static void cc_snapshot_em_descriptors(uintptr_t root)
         }
     }
     s_live_entity_count=live;
+    s_em_free_slots=(em_cap>live)?(em_cap-live):0u;
     s_em_bulk_valid=1;
+    s_have_em_metrics=1;
 }
 
 static int cc_factory_descriptor(uintptr_t root,uint32_t entity,uint8_t out[24],uintptr_t *address)
@@ -369,42 +411,62 @@ static void cc_factory_before(uintptr_t queue,float dt)
     if(!cc_memory(queue+0x818,&raw_count,4)||raw_count>65536u)return;
     s_last_wreck_count=raw_count;
 
-    if(cc_turbo_reaper_active()||raw_count>=1u||(factory_stamp&3u)==0u)
+    if(cc_theater_active_now()||raw_count>=1u||!s_have_em_metrics||
+       s_em_free_slots<CC_CRITICAL_EM_FREE_MIN||s_was_critical_exhaustion||(factory_stamp&3u)==0u)
         cc_snapshot_em_descriptors(registry);
+
+    uint32_t active_supported=0u;
+    for(unsigned i=0;i<CC_MAX_LIVES;++i)
+        if(factory_lives[i].used&&factory_lives[i].supported)++active_supported;
+    s_tracked_corpses=raw_count>active_supported?raw_count:active_supported;
+
+    uint32_t em_cap=cc_em_cap_for(registry);
+    uint32_t live_entities=s_have_em_metrics?s_live_entity_count:0u;
+    uint32_t em_free=s_have_em_metrics?s_em_free_slots:em_cap;
+    uint32_t tracked_corpses=s_tracked_corpses;
 
     float base_delay_s=cc_effective_reaper_base_seconds();
     int explicit_pos_delay=(cc_explicit_delay_seconds()>0);
-    unsigned max_budget=1u;
-    float rate_per_s=60.f;
-    if(cc_turbo_reaper_active()||s_live_entity_count>=620u||raw_count>=220u)
+    int critical_exhaustion=(s_em_bulk_valid&&s_have_em_metrics&&em_free<CC_CRITICAL_EM_FREE_MIN);
+    unsigned max_budget=2u;
+    float rate_per_s=24.f;
+    if(critical_exhaustion)
     {
         s_active_reaper_tier=3u;
-        s_effective_delay_s=explicit_pos_delay?base_delay_s:0.0f;
-        max_budget=16u;rate_per_s=960.f;factory_resolves_left=512u;factory_reads_left=2048u;
+        s_effective_delay_s=0.0f;
+        max_budget=12u;rate_per_s=360.f;factory_resolves_left=384u;factory_reads_left=1536u;
     }
-    else if(s_live_entity_count>=500u||raw_count>=140u)
+    else if((s_have_em_metrics&&em_free<=CC_TIER3_EM_FREE_MIN)||live_entities>=CC_TIER3_LIVE_ENTITIES||tracked_corpses>=CC_TIER3_TRACKED_CORPSES)
+    {
+        s_active_reaper_tier=3u;
+        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,CC_TIER3_DELAY_S);
+        max_budget=10u;rate_per_s=180.f;factory_resolves_left=256u;factory_reads_left=1280u;
+    }
+    else if((s_have_em_metrics&&em_free<=CC_TIER2_EM_FREE_MIN)||live_entities>=CC_TIER2_LIVE_ENTITIES||tracked_corpses>=CC_TIER2_TRACKED_CORPSES)
     {
         s_active_reaper_tier=2u;
-        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,0.25f);
-        max_budget=12u;rate_per_s=720.f;factory_resolves_left=192u;factory_reads_left=1024u;
+        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,CC_TIER2_DELAY_S);
+        max_budget=4u;rate_per_s=48.f;factory_resolves_left=128u;factory_reads_left=768u;
     }
-    else if(s_live_entity_count>=380u||raw_count>=64u)
+    else if((s_have_em_metrics&&em_free<=CC_TIER1_EM_FREE_MIN)||live_entities>=CC_TIER1_LIVE_ENTITIES||tracked_corpses>=CC_TIER1_TRACKED_CORPSES)
     {
         s_active_reaper_tier=1u;
-        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,1.0f);
-        max_budget=6u;rate_per_s=360.f;factory_resolves_left=96u;factory_reads_left=512u;
+        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,CC_TIER1_DELAY_S);
+        max_budget=4u;rate_per_s=32.f;factory_resolves_left=64u;factory_reads_left=512u;
     }
     else
     {
         s_active_reaper_tier=0u;
         s_effective_delay_s=base_delay_s;
-        max_budget=1u;rate_per_s=60.f;factory_resolves_left=16u;factory_reads_left=256u;
+        max_budget=cc_theater_active_now()?4u:2u;rate_per_s=24.f;factory_resolves_left=32u;factory_reads_left=384u;
     }
+    if(s_active_reaper_tier>s_report_max_tier)s_report_max_tier=s_active_reaper_tier;
 
     factory_time+=dt;
     factory_credit=fminf((float)max_budget,factory_credit+dt*rate_per_s);
-    if(cc_turbo_reaper_active()&&max_budget>1u&&factory_credit<1.f)
-        factory_credit=(float)max_budget;
+    if(critical_exhaustion&&!s_was_critical_exhaustion&&factory_credit<4.f)
+        factory_credit=4.f;
+    s_was_critical_exhaustion=critical_exhaustion;
     if(factory_credit>=1.f&&cc_extra_enabled())
         removal_budget=(unsigned)factory_credit;
 
@@ -420,12 +482,15 @@ static void cc_factory_before(uintptr_t queue,float dt)
 
     if(factory_time>=factory_next_report)
     {
-        factory_next_report=factory_time+10.0;
+        factory_next_report=factory_time+CC_REPORT_INTERVAL_S;
         if(factory_observed!=factory_reported_observed||factory_expired!=factory_reported_expired)
         {
-            hf->log(self,"Cleanup activity: tracked=%u native_requests=%u tier=%u live_em=%u wrecks=%u delay=%.2fs max_per_update=%u",
-                factory_observed,factory_expired,s_active_reaper_tier,s_live_entity_count,raw_count,s_effective_delay_s,max_budget);
+            hf->log(self,"Cleanup summary (30s): tracked=%u removed=%u (+%u) tier=%u (peak=%u) live_em=%u em_free=%u/%u wrecks=%u delay=%.2fs max_per_tick=%u turbo=%d",
+                factory_observed,factory_expired,factory_expired-factory_reported_expired,
+                s_active_reaper_tier,s_report_max_tier,live_entities,em_free,em_cap,
+                tracked_corpses,s_effective_delay_s,max_budget,cc_turbo_reaper_active());
             factory_reported_observed=factory_observed;factory_reported_expired=factory_expired;
+            s_report_max_tier=s_active_reaper_tier;
         }
     }
 }
@@ -473,6 +538,6 @@ static void cc_factory_loaded(HfMod *mod,HfEvent event,void *user)
     native_remove_entity=(CcRemoveEntity)(game+0xFDC310);
     if(hf->hook(self,game+0x13BE660,(void *)cc_factory_update,(void **)&original_queue_update))
     {factory_game=0;native_remove_entity=NULL;hf->log(self,"Corpse lifecycle hook unavailable");return;}
-    hf->log(self,"Corpse lifecycle hook installed; 2048-row wreck scan + 4-tier ULTRAKILL turbo-reaper ready");
+    hf->log(self,"Corpse lifecycle hook installed; 2048-row wreck scan + 4096-EM adaptive headroom reaper ready");
 }
 #endif

@@ -33,7 +33,7 @@ internal sealed class LauncherUpdates
     readonly Func<DateTimeOffset> now;
     readonly bool allowLegacyChannel;
     readonly SemaphoreSlim gate = new(1, 1);
-    internal sealed record Cache(DateTimeOffset CheckedUtc, string? LatestVersion, bool Succeeded);
+    internal sealed record Cache(DateTimeOffset CheckedUtc, string? LatestVersion, bool Succeeded, string? Architecture = null);
 
     internal LauncherUpdates(HttpClient? client = null, string? endpoint = null, string? directory = null, string? architecture = null, Func<DateTimeOffset>? now = null, bool? allowLegacyChannel = null)
     {
@@ -78,7 +78,10 @@ internal sealed class LauncherUpdates
             var path = FileSafety.Child(directory, allowLegacyChannel ? CacheName : ForgeCacheName);
             if (!File.Exists(path) || new FileInfo(path).Length > 4096) return null;
             var cache = JsonSerializer.Deserialize<Cache>(File.ReadAllText(path));
-            return cache is not null && (ValidVersion(cache.LatestVersion) || !cache.Succeeded && cache.LatestVersion is null) ? cache : null;
+            // A release offer is only valid for the architecture checked against its uploaded assets.
+            // Older unscoped caches must be checked once again before showing an offer.
+            return cache is not null && cache.Architecture == architecture &&
+                (ValidVersion(cache.LatestVersion) || !cache.Succeeded && cache.LatestVersion is null) ? cache : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException) { return null; }
     }
@@ -98,11 +101,11 @@ internal sealed class LauncherUpdates
                 var json = await client.GetStringAsync(endpoint, ct);
                 if (json.Length > MaxMetadataBytes) throw new InvalidDataException("Release list is too large.");
                 var latest = SelectRelease(json, architecture, forgeOnly: !allowLegacyChannel) ?? throw new InvalidDataException("No matching Linux launcher release available.");
-                result = new Cache(now(), latest.Version, true);
+                result = new Cache(now(), latest.Version, true, architecture);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or OperationCanceledException or InvalidOperationException or InvalidDataException)
-            { result = new Cache(now(), cached?.LatestVersion, false); }
+            { result = new Cache(now(), cached?.LatestVersion, false, architecture); }
             try
             {
                 Directory.CreateDirectory(directory);

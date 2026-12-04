@@ -203,10 +203,9 @@ public sealed class HellForgeAccount
     {
         get
         {
-            var parent = Path.GetDirectoryName(root) ?? throw new InvalidDataException("Choose a separate HellForge folder, not a drive root.");
             var identity = OperatingSystem.IsWindows() ? root.ToUpperInvariant() : root;
             var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity + ":" + Profile))).ToLowerInvariant();
-            return Path.Combine(parent, "Clonedivers-HellForge-cache", "accounts", key + ".lock");
+            return Path.Combine(HellForgeCacheLocation.Resolve(root), "accounts", key + ".lock");
         }
     }
     internal FileStream Lease(bool review = false)

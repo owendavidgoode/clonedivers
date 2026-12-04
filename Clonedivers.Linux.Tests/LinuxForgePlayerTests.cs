@@ -144,7 +144,7 @@ internal static class LinuxForgePlayerTests
         }
         check(SquadFingerprint.Compute(HellForgeGameplayCatalog.Current).StartsWith("r17-", StringComparison.Ordinal) &&
             PerformanceTierAdvisor.Tiers.Count == 5 &&
-            DiscordReportFormatter.Format("0.12.0", "r17-a26f", "clonedivers", "mixed-droids", true, true, "auto", "lighter",
+            DiscordReportFormatter.Format("0.12.0", "r17-7bf2", "clonedivers", "mixed-droids", true, true, "auto", "lighter",
                 PerformanceTierAdvisor.Recommend("AMD Radeon GPU", 8.0, 16.0), "/home/deck/HellForge", null).Split('\n').Length is >= 10 and <= 14,
             "Linux shares SquadFingerprint, 5-tier PerformanceTierAdvisor, and 10–14 line DiscordReportFormatter");
         foreach (var texture in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
@@ -259,9 +259,10 @@ internal static class LinuxForgePlayerTests
         var v2Prefs = new LinuxForgePreferences { Mode = "clonedivers", Texture = "reduced512", EnemySkin = "mixed-droids", DeltaSquad = true, Covenant = false };
         var v2Sel = v2Prefs.PackSelection();
         check(v2Prefs.Droids && v2Prefs.EnemySkin == "mixed-droids" && v2Sel.Version == "2026.11.28-r26" && v2Sel.Texture == "reduced512" &&
-            v2Sel.Options["commandos"] && v2Sel.Options["droids"] && v2Sel.Options["mixed-droids"] && v2Sel.Files.Count == 144 && v2Sel.Files.Sum(f => f.Size) == 5354108448L &&
+            v2Sel.Options["commandos"] && v2Sel.Options["droids"] && v2Sel.Options["mixed-droids"] && v2Sel.Files.Count == 144 && v2Sel.Files.Sum(f => f.Size) == 5394192168L &&
+            v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_35").Sha256 == "695614a958e19348a6efd9311e5d574811f13a1e77e313e6a9c1f2cb3e1ada99" &&
             v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "06e3d0328a37d20cb062f5139234d263fbd845f4093ece2d88c5db3ab2e052a7",
-            "Linux v2.1 EnemySkin and reduced512 resolve natively against Clones r26 Delta Squad");
+            $"Linux v2.1 EnemySkin and reduced512 resolve natively against Clones r26 Delta Squad (files={v2Sel.Files.Count}, bytes={v2Sel.Files.Sum(f => f.Size)}, intro={v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256})");
         v2Prefs.DeltaSquad = false;
         var v2NoDelta = v2Prefs.PackSelection();
         check(v2NoDelta.Mode == "clonedivers" && !v2NoDelta.Options["commandos"] && v2NoDelta.Files.Count == 144 &&

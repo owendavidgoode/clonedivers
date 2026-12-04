@@ -1,5 +1,6 @@
 -- HD2-Addon: mods/clonedivers/chaos_invasions
 -- Session menu bridge via ModOptionsMenu + %LOCALAPPDATA%/Clonedivers/ChaosInvasions.values
+-- Plus crash-proof Stingray World.spawn_unit 3D low-altitude aircraft dive sorties (ChaosAirSorties.values)
 local rows = {
     {'enabled','ENABLE CHAOS INVASIONS',1,0,1,'Toggle cross-faction Chaos waves during missions (150s default cooldown, 45s landing grace).'},
     {'cooldown_seconds','EVENT COOLDOWN (SECONDS)',150,10,900,'Seconds between foreign Chaos waves after landing grace expires.'},
@@ -14,8 +15,276 @@ local rows = {
     {'air_runs_enabled','TACTICAL AIR & GUNSHIP RUNS (D11/D12)',1,0,1,'Enable periodic friendly Eagle Storm fighter runs and enemy gunship strafing runs on Difficulty 11 & 12.'},
     {'atte_walker_support','AUTONOMOUS REPUBLIC AT-TE SUPPORT (D12 CLONES)',1,0,1,'Deploy an autonomous outer-perimeter Republic AT-TE fire-support walker prototype on Level 12 Clone Wars.'},
 }
+local SORTIE_UNITS = {
+    arc170      = {'fb909f602a347374', 'ca136dae685558c3', '4e401cc877093220'},
+    ywing       = {'21f2f1745df2d0b9', '4e401cc877093220'},
+    vulture     = {'5da3526b21f1dc24', 'bb81ac6eceb5273a', '4e401cc877093220'},
+    tie_fighter = {'f62538008a0edc18', '4e401cc877093220'},
+    tie_bomber  = {'81787742b65c43f4', '4e401cc877093220'},
+}
 local base = os and os.getenv and os.getenv('LOCALAPPDATA')
 local path = base and (base .. '/Clonedivers/ChaosInvasions.values')
+local skybox_path = base and (base .. '/Clonedivers/ChaosSkyboxOrigins.values')
+local air_sorties_path = base and (base .. '/Clonedivers/ChaosAirSorties.values')
+local active_session = nil
+local skybox_tick = 0
+local last_skybox_payload = nil
+local sortie_poll_tick = 0
+local last_sortie_seq = 0
+local last_sortie_session = nil
+local active_sortie_world = nil
+local active_sorties = {}
+local function format_origin_list(prefix, list, out)
+    if type(list)~='table' then return 0 end
+    local count=0
+    for i=1,8 do
+        local entry=list[i]
+        if type(entry)~='table' then break end
+        local x,y,z=entry[1],entry[2],entry[3]
+        if type(x)=='number' and type(y)=='number' and type(z)=='number' and
+           x==x and y==y and z==z and
+           math.abs(x)<50000 and math.abs(y)<50000 and z>100 and z<20000 then
+            local kind=type(entry.kind)=='string' and entry.kind:gsub('[^%w_%-]','') or 'capital'
+            if kind=='' then kind='capital' end
+            out[#out+1]=string.format('%s=%.1f,%.1f,%.1f,%s\n',prefix,x,y,z,kind)
+            count=count+1
+        end
+    end
+    return count
+end
+local function write_skybox_payload(payload)
+    if payload==last_skybox_payload then return end
+    local f=io.open(skybox_path,'wb')
+    if not f then return end
+    f:write(payload)
+    f:close()
+    last_skybox_payload=payload
+end
+local function sync_skybox_origins()
+    if not skybox_path then return end
+    local fleet=rawget(_G,'ClonediversCisFleet')
+    local origins=(type(fleet)=='table') and fleet.orbital_origins or nil
+    if type(origins)~='table' then
+        if last_skybox_payload~=nil then
+            write_skybox_payload('session='..tostring(active_session or 0)..'\n')
+        end
+        return
+    end
+    local lines={'session='..tostring(active_session or 0)..'\n'}
+    local nf=format_origin_list('f',origins.friendly,lines)
+    local ne=format_origin_list('e',origins.enemy,lines)
+    if nf==0 and ne==0 then
+        if last_skybox_payload~=nil then
+            write_skybox_payload('session='..tostring(active_session or 0)..'\n')
+        end
+        return
+    end
+    skybox_tick=skybox_tick+1
+    if last_skybox_payload~=nil and last_skybox_payload:find('\n[fe]=',1)~=nil and (skybox_tick%180)~=1 then return end
+    write_skybox_payload(table.concat(lines))
+end
+local function make_flight_quat(s, vx, vy, vz, bank_rad)
+    local flen=math.sqrt(vx*vx+vy*vy+vz*vz)
+    local fx,fy,fz=0,1,0
+    if flen>1e-4 then fx,fy,fz=vx/flen,vy/flen,vz/flen end
+    local rx,ry,rz=fy,-fx,0
+    local rlen=math.sqrt(rx*rx+ry*ry)
+    if rlen>1e-4 then rx,ry=rx/rlen,ry/rlen else rx,ry,rz=1,0,0 end
+    local ux=ry*fz-rz*fy
+    local uy=rz*fx-rx*fz
+    local uz=rx*fy-ry*fx
+    if bank_rad~=0 then
+        local cr,sr=math.cos(bank_rad),math.sin(bank_rad)
+        rx,ry,rz,ux,uy,uz = rx*cr+ux*sr, ry*cr+uy*sr, rz*cr+uz*sr, ux*cr-rx*sr, uy*cr-ry*sr, uz*cr-rz*sr
+    end
+    local m00,m01,m02=rx,fx,ux
+    local m10,m11,m12=ry,fy,uy
+    local m20,m21,m22=rz,fz,uz
+    local tr=m00+m11+m22
+    local qx,qy,qz,qw
+    if tr>0 then
+        local q=math.sqrt(tr+1)*2
+        qw=0.25*q; qx=(m21-m12)/q; qy=(m02-m20)/q; qz=(m10-m01)/q
+    elseif m00>m11 and m00>m22 then
+        local q=math.sqrt(1+m00-m11-m22)*2
+        qw=(m21-m12)/q; qx=0.25*q; qy=(m01+m10)/q; qz=(m02+m20)/q
+    elseif m11>m22 then
+        local q=math.sqrt(1+m11-m00-m22)*2
+        qw=(m02-m20)/q; qx=(m01+m10)/q; qy=0.25*q; qz=(m12+m21)/q
+    else
+        local q=math.sqrt(1+m22-m00-m11)*2
+        qw=(m10-m01)/q; qx=(m02+m20)/q; qy=(m12+m21)/q; qz=0.25*q
+    end
+    local qn=math.sqrt(qx*qx+qy*qy+qz*qz+qw*qw)
+    if qn>1e-6 then qx,qy,qz,qw=qx/qn,qy/qn,qz/qn,qw/qn else qx,qy,qz,qw=0,0,0,1 end
+    if type(s.Quaternion.from_elements)=='function' then
+        return s.Quaternion.from_elements(qx,qy,qz,qw)
+    end
+    return s.Quaternion(qx,qy,qz,qw)
+end
+-- A world handle is only touched while Application.worlds() still lists it (mirrors cis_fleet.lua world_exists);
+-- without that API we fail closed and never dereference possibly-destroyed native handles.
+local function world_exists(s, w)
+    if w==nil or type(s)~='table' or type(s.Application)~='table' or type(s.Application.worlds)~='function' then
+        return false
+    end
+    local ok,list=pcall(s.Application.worlds)
+    if not ok or type(list)~='table' then return false end
+    for _,x in pairs(list) do if x==w then return true end end
+    return false
+end
+local function destroy_all_sortie_units(s)
+    if #active_sorties==0 then return end
+    for i=1,#active_sorties do
+        local a=active_sorties[i]
+        if a and a.world and a.unit and type(s)=='table' and type(s.World)=='table' and type(s.Unit)=='table' and
+           world_exists(s,a.world) then
+            local ok_a,alive=pcall(s.Unit.alive,a.unit)
+            if ok_a and alive then pcall(s.World.destroy_unit,a.world,a.unit) end
+        end
+    end
+    active_sorties={}
+end
+-- Resource IDs must be IdString64 objects (cis_fleet.lua: IdString64.from_hex); a raw hex string would be
+-- re-hashed as a resource NAME. Fail closed (nil) when from_hex or can_get is unavailable.
+local function pick_resident_sortie_unit(s, kind)
+    local cands=SORTIE_UNITS[kind] or SORTIE_UNITS.arc170
+    local ids=(type(s.IdString64)=='table') and s.IdString64 or nil
+    local from_hex=ids and ids.from_hex or nil
+    local can_get=(type(s.Application)=='table') and s.Application.can_get or nil
+    if type(from_hex)~='function' or type(can_get)~='function' then return nil end
+    for i=1,#cands do
+        local ok_id,id=pcall(from_hex,cands[i])
+        if ok_id and id~=nil then
+            local ok,avail=pcall(can_get,'unit',id)
+            if ok and avail==true then return id end
+        end
+    end
+    return nil
+end
+local function spawn_sortie_aircraft(s, w, cmd)
+    local unit_hash=pick_resident_sortie_unit(s,cmd.kind)
+    if not unit_hash then return nil end
+    local cx=2*cmd.xm-0.5*(cmd.x0+cmd.x1)
+    local cy=2*cmd.ym-0.5*(cmd.y0+cmd.y1)
+    local cz=2*cmd.zm-0.5*(cmd.z0+cmd.z1)
+    local pos=s.Vector3(cmd.x0,cmd.y0,cmd.z0)
+    local rot=make_flight_quat(s,2*(cx-cmd.x0),2*(cy-cmd.y0),2*(cz-cmd.z0),0)
+    local ok,unit=false,nil
+    if type(s.Matrix4x4)=='table' and type(s.Matrix4x4.from_quaternion_position)=='function' then
+        local ok_p,pose=pcall(s.Matrix4x4.from_quaternion_position,rot,pos)
+        if ok_p and pose~=nil then ok,unit=pcall(s.World.spawn_unit,w,unit_hash,pose) end
+    end
+    if not ok or not unit then
+        ok,unit=pcall(s.World.spawn_unit,w,unit_hash,pos,rot)
+    end
+    if not ok or not unit then return nil end
+    if type(s.Unit.num_scene_graph_items)=='function' then
+        local ok_n,n_items=pcall(s.Unit.num_scene_graph_items,unit)
+        if not ok_n or type(n_items)~='number' or n_items<=0 then
+            pcall(s.World.destroy_unit,w,unit)
+            return nil
+        end
+    end
+    -- Stingray's Lua Unit scene-graph bindings are 1-based (cis_fleet.lua); never pass 0.
+    return {
+        world=w,unit=unit,node=1,seq=cmd.seq,kind=cmd.kind,
+        x0=cmd.x0,y0=cmd.y0,z0=cmd.z0,cx=cx,cy=cy,cz=cz,x1=cmd.x1,y1=cmd.y1,z1=cmd.z1,
+        dur=cmd.dur,elapsed=0,bank=((cmd.seq%2)==0 and 0.36 or -0.36),
+    }
+end
+local function service_air_sorties(dt)
+    local s=rawget(_G,'stingray')
+    if not air_sorties_path or type(s)~='table' or type(s.World)~='table' or
+       type(s.Unit)~='table' or (type(s.Vector3)~='table' and type(s.Vector3)~='function') or
+       type(s.Quaternion)~='table' then
+        return
+    end
+    local w=nil
+    if type(s.Application)=='table' and type(s.Application.main_world)=='function' then
+        local ok_w,mw=pcall(s.Application.main_world)
+        if ok_w and mw then w=mw end
+    end
+    if not w then
+        local fleet=rawget(_G,'ClonediversCisFleet')
+        if type(fleet)=='table' and fleet.world then w=fleet.world end
+    end
+    if w~=nil and not world_exists(s,w) then w=nil end
+    if w~=active_sortie_world then
+        destroy_all_sortie_units(s)
+        active_sortie_world=w
+    end
+    if not w then return end
+    sortie_poll_tick=sortie_poll_tick+1
+    if (sortie_poll_tick%6)==1 then
+        if active_session~=last_sortie_session then
+            last_sortie_session=active_session
+            last_sortie_seq=0
+        end
+        local f=(active_session~=nil) and io.open(air_sorties_path,'rb') or nil
+        if f then
+            local raw=f:read(2048) or ''
+            f:close()
+            local f_sess=tonumber(raw:match('^session=(%d+)\n'))
+            local f_state=tonumber(raw:match('\nstate=(%d+)\n'))
+            -- Only a complete header with a matching registered session token and an explicit state= line is authoritative.
+            if f_sess and f_state and f_sess==active_session then
+                if f_state~=4 then
+                    destroy_all_sortie_units(s)
+                else
+                    for seq_s,kind,x0,y0,z0,xm,ym,zm,x1,y1,z1,dur in raw:gmatch(
+                        's=(%d+),([%w_]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+)') do
+                        local seq=tonumber(seq_s)
+                        local d=tonumber(dur)
+                        if seq and d and d>=0.4 and d<=8.0 and seq>last_sortie_seq then
+                            last_sortie_seq=seq
+                            if #active_sorties<4 then
+                                local spawned=spawn_sortie_aircraft(s,w,{
+                                    seq=seq,kind=kind,
+                                    x0=tonumber(x0) or 0,y0=tonumber(y0) or 0,z0=tonumber(z0) or 60,
+                                    xm=tonumber(xm) or 0,ym=tonumber(ym) or 0,zm=tonumber(zm) or 35,
+                                    x1=tonumber(x1) or 0,y1=tonumber(y1) or 0,z1=tonumber(z1) or 60,
+                                    dur=d,
+                                })
+                                if spawned then active_sorties[#active_sorties+1]=spawned end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local keep=1
+    for i=1,#active_sorties do
+        local a=active_sorties[i]
+        a.elapsed=a.elapsed+dt
+        local ok_a,alive=pcall(s.Unit.alive,a.unit)
+        if not ok_a or not alive then
+            -- already destroyed by engine
+        elseif a.elapsed>=a.dur then
+            pcall(s.World.destroy_unit,a.world,a.unit)
+        else
+            local u=a.elapsed/a.dur
+            local om=1-u
+            local px=om*om*a.x0+2*om*u*a.cx+u*u*a.x1
+            local py=om*om*a.y0+2*om*u*a.cy+u*u*a.y1
+            local pz=om*om*a.z0+2*om*u*a.cz+u*u*a.z1
+            local vx=2*om*(a.cx-a.x0)+2*u*(a.x1-a.cx)
+            local vy=2*om*(a.cy-a.y0)+2*u*(a.y1-a.cy)
+            local vz=2*om*(a.cz-a.z0)+2*u*(a.z1-a.cz)
+            local pos=s.Vector3(px,py,pz)
+            local rot=make_flight_quat(s,vx,vy,vz,a.bank*math.sin(u*math.pi))
+            local ok_pos=pcall(s.Unit.set_local_position,a.unit,a.node,pos)
+            if ok_pos then
+                pcall(s.Unit.set_local_rotation,a.unit,a.node,rot)
+                if type(s.World.update_unit)=='function' then pcall(s.World.update_unit,a.world,a.unit) end
+            end
+            active_sorties[keep]=a
+            keep=keep+1
+        end
+    end
+    for j=#active_sorties,keep,-1 do active_sorties[j]=nil end
+end
 local function read()
     if not path then return nil end
     local f = io.open(path,'rb')
@@ -41,6 +310,7 @@ local function step()
     if not initial then return end
     -- All closures retain this session token; stale UI cannot change another session.
     local session=initial.session
+    active_session=session
     registered=true
     for _,row in ipairs(rows) do
         local key,label,default,lo,hi,description=unpack(row)
@@ -79,6 +349,10 @@ local loader=rawget(_G,'CowboyBingusModLoader')
 if type(loader)=='table' and type(loader.after_startup)=='function' then loader.after_startup(step) end
 local previous=rawget(_G,'update')
 update=function(...)
+    local dt=select(1,...)
+    if type(dt)~='number' or dt~=dt or dt<=0 or dt>0.25 then dt=1/60 end
     if not registered then pcall(step) end
+    pcall(sync_skybox_origins)
+    pcall(service_air_sorties,dt)
     if type(previous)=='function' then return previous(...) end
 end

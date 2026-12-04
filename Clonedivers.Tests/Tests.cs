@@ -32,6 +32,78 @@ static class TestProgram
     static int Main(string[] args)
     {
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine("UNHANDLED TEST EXCEPTION: " + e.ExceptionObject); Environment.Exit(3); };
+        if (args is ["--cache-location-only"])
+        {
+            CacheLocationTests.Run(Check);
+            Console.WriteLine(failures == 0 ? "ALL CACHE LOCATION TESTS PASSED" : $"{failures} CACHE LOCATION TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
+        if (args is ["--accessibility-integration-only"])
+        {
+            AccessibilityIntegrationTests.Keyboard(Check);
+            Task.Run(async () => {
+                await AccessibilityIntegrationTests.Discord(Check);
+                await Milestone1CoreTests.TestDiscordRpcClientAsync(Check);
+            }).GetAwaiter().GetResult();
+            Console.WriteLine(failures == 0 ? "ALL ACCESSIBILITY/INTEGRATION TESTS PASSED" : $"{failures} ACCESSIBILITY/INTEGRATION TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
+        if (args is ["--gameplay-integrity-only"])
+        {
+            var fixtures = Directory.CreateTempSubdirectory("clonedivers-gameplay-integrity-");
+            try
+            {
+                Game.IsRunningCheck = () => false;
+                GameplayIntegrityReviewTests.Run(fixtures.FullName, Check).GetAwaiter().GetResult();
+                GameplayInstallTests.PackArchiveNullRegressionTests(Path.Combine(fixtures.FullName, "unpacked"), Check).GetAwaiter().GetResult();
+                GameplayInstallTests.PackArchiveNullRegressionTests(Path.Combine(fixtures.FullName, "retained"), Check, retainArchives: true).GetAwaiter().GetResult();
+            }
+            finally { fixtures.Delete(recursive: true); }
+            Console.WriteLine(failures == 0 ? "ALL GAMEPLAY INTEGRITY TESTS PASSED" : $"{failures} GAMEPLAY INTEGRITY TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
+        if (args is ["--mode-rollback-only"])
+        {
+            Game.IsRunningCheck = () => false;
+            var fixtures = Directory.CreateTempSubdirectory("clonedivers-mode-rollback-");
+            try { ModeRollbackTests.Run(fixtures.FullName, Check).GetAwaiter().GetResult(); }
+            finally { fixtures.Delete(recursive: true); }
+            Console.WriteLine(failures == 0 ? "ALL MODE ROLLBACK TESTS PASSED" : $"{failures} MODE ROLLBACK TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
+        if (args is ["--update-recovery-only"])
+        {
+            var fixtures = Directory.CreateTempSubdirectory("clonedivers-update-recovery-");
+            try { UpdateRecoveryTests.Run(fixtures.FullName, Check); }
+            finally { fixtures.Delete(recursive: true); }
+            Console.WriteLine(failures == 0 ? "ALL UPDATE RECOVERY TESTS PASSED" : $"{failures} UPDATE RECOVERY TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
+        if (args is ["--no-session-only"])
+        {
+            NoSessionTests.Run(Check).GetAwaiter().GetResult();
+            Console.WriteLine(failures == 0 ? "ALL NO-SESSION CONSUMER TESTS PASSED" : $"{failures} NO-SESSION TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
+        if (args is ["--support-collection-only"])
+        {
+            SupportCollectionDiagnosticsTests.Run(Check);
+            Milestone1CoreTests.TestDiscordReportFormatter(Check);
+            Console.WriteLine(failures == 0 ? "ALL SUPPORT COLLECTION TESTS PASSED" : $"{failures} SUPPORT COLLECTION TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
+        if (args is ["--crash-diagnostics-only"])
+        {
+            var fixtures = Directory.CreateTempSubdirectory("clonedivers-crash-diagnostics-");
+            try
+            {
+                HellForgeTests.CrashDiagnosticsTests(fixtures.FullName, Check).GetAwaiter().GetResult();
+                Milestone1CoreTests.TestCrashTriage(Path.Combine(fixtures.FullName, "existing-triage"), Check);
+            }
+            finally { fixtures.Delete(recursive: true); }
+            Console.WriteLine(failures == 0 ? "ALL CRASH DIAGNOSTICS TESTS PASSED" : $"{failures} CRASH DIAGNOSTICS TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
         if (args is ["--forge-form-recovery-only"])
         {
             var recovery = Path.Combine(Path.GetTempPath(), "forge-form-recovery-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(recovery);
@@ -188,6 +260,7 @@ static class TestProgram
             SessionLogTests.Run(root, Check);
             TelemetryTests.Run(root, Check);
             Task.Run(() => HellForgeTests.Run(root, Check)).GetAwaiter().GetResult();
+            Task.Run(() => HellForgeTests.CrashDiagnosticsTests(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => ForgeFormRecoveryTests.Run(root, Check)).GetAwaiter().GetResult();
             ForgeClarityTests.Run(root, Check);
             Task.Run(() => AccountLeaseTests.Run(Check)).GetAwaiter().GetResult();
@@ -196,13 +269,17 @@ static class TestProgram
             Task.Run(() => ForgeSetupTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => DownloadCacheTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => StorageTests.Run(root, Check)).GetAwaiter().GetResult();
+            Task.Run(() => ModeRollbackTests.Run(Path.Combine(root, "mode-rollback"), Check)).GetAwaiter().GetResult();
             Task.Run(() => GameplayInstallTests.Run(root, Check)).GetAwaiter().GetResult();
+            Task.Run(() => GameplayIntegrityReviewTests.Run(Path.Combine(root, "gameplay-integrity"), Check)).GetAwaiter().GetResult();
+            Task.Run(() => GameplayInstallTests.PackArchiveNullRegressionTests(Path.Combine(root, "retained-integrity"), Check, retainArchives: true)).GetAwaiter().GetResult();
             Task.Run(() => TurnkeySetupTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => LauncherRedesignTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => Milestone1CoreTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => Milestone2Tests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => UltrakillPerfTests.Run(root, Check)).GetAwaiter().GetResult();
             FpvDefaultsTests.Run(root, Check);
+            CacheLocationTests.Run(Check);
             SelfUpdateAndAcfTests(root);
         }
         finally
@@ -1100,6 +1177,7 @@ static class TestProgram
 
     static void SelfUpdateAndAcfTests(string root)
     {
+        UpdateRecoveryTests.Run(Path.Combine(root, "update-recovery"), Check);
         Console.WriteLine("Self-update paths and swap; Steam acf parsing");
         var (exe, upd, old) = SelfUpdate.Paths(@"C:\Users\José\Desktop\Clonedivers (1).exe");
         Check(upd == @"C:\Users\José\Desktop\Clonedivers (1).update.exe" && old == @"C:\Users\José\Desktop\Clonedivers (1).old.exe", "update/old paths derive from the stem, same folder");

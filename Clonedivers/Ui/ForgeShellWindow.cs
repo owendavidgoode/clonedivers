@@ -45,6 +45,17 @@ public sealed class ForgeShellWindow : Window
         [PerformanceTierAdvisor.UltraPotato] = "256px + Decimated Meshes (Ultra-Potato)"
     };
 
+    // Keep setup and Customize guidance together; tier selection and manual overrides
+    // remain governed by PerformanceTierAdvisor and the existing host actions.
+    static readonly IReadOnlyDictionary<string, string> TierMemoryHints = new Dictionary<string, string>
+    {
+        [PerformanceTierAdvisor.Ultra] = "> 18 GB VRAM · 40+ GB RAM",
+        [PerformanceTierAdvisor.High] = "8–18 GB VRAM · Streamed",
+        [PerformanceTierAdvisor.Balanced] = "6–8 GB VRAM · 1024px",
+        [PerformanceTierAdvisor.Low512] = "4–6 GB VRAM · 512px",
+        [PerformanceTierAdvisor.UltraPotato] = "≤ 4 GB / iGPU · 256px"
+    };
+
     readonly IForgeUiHost host;
     bool showingSetup;
     bool showingCustomize;
@@ -244,6 +255,7 @@ public sealed class ForgeShellWindow : Window
     readonly Border setupSpacePill = new() { CornerRadius = new CornerRadius(999), Padding = new Thickness(10, 4), BorderThickness = new Thickness(1) };
     readonly TextBlock setupSpacePillText = ForgeTheme.Label("", 12, ForgeTheme.TextPrimary, FontWeight.SemiBold, wrap: false);
     readonly StackPanel setupDrivesList = new() { Spacing = 8 };
+    readonly Dictionary<string, ActionCardBorder> setupDriveCards = new(StringComparer.OrdinalIgnoreCase);
     readonly TextBlock setupFolderDisplay = ForgeTheme.Label("", 12, ForgeTheme.TextSecondary);
     readonly Button setupBrowseCustomButton = ForgeTheme.GhostButton("Custom Folder…", 12, new Thickness(12, 7));
     readonly Button setupUseExistingButton = ForgeTheme.GhostButton("Use Existing Forge…", 12, new Thickness(12, 7));
@@ -1164,15 +1176,6 @@ public sealed class ForgeShellWindow : Window
         };
 
         var tierListStack = new StackPanel { Spacing = 4 };
-        var vramHints = new Dictionary<string, string>
-        {
-            [PerformanceTierAdvisor.Ultra] = "> 18 GB VRAM · 40+ GB RAM",
-            [PerformanceTierAdvisor.High] = "8–18 GB VRAM · Streamed",
-            [PerformanceTierAdvisor.Balanced] = "6–8 GB VRAM · 1024px",
-            [PerformanceTierAdvisor.Low512] = "4–6 GB VRAM · 512px",
-            [PerformanceTierAdvisor.UltraPotato] = "≤ 4 GB / iGPU · 256px"
-        };
-
         foreach (var tier in PerformanceTierAdvisor.Tiers)
         {
             var dot = new Border
@@ -1223,7 +1226,7 @@ public sealed class ForgeShellWindow : Window
                 Children = { dot, leftTextStack }
             };
 
-            var rightHint = ForgeTheme.Label(vramHints.GetValueOrDefault(tier.Id, ""), 11, ForgeTheme.TextSecondary, alignment: TextAlignment.Right, wrap: false);
+            var rightHint = ForgeTheme.Label(TierMemoryHints.GetValueOrDefault(tier.Id, ""), 11, ForgeTheme.TextSecondary, alignment: TextAlignment.Right, wrap: false);
             rightHint.VerticalAlignment = VerticalAlignment.Center;
 
             var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
@@ -1757,11 +1760,11 @@ public sealed class ForgeShellWindow : Window
         var step4BottomGrid = new UniformGrid { Columns = 2 };
         var step4Specs = new[]
         {
-            ("full", "Full (Ultra)", "12 GB+ VRAM · Sharpest"),
-            ("lighter", "High (Streamed)", "8–11 GB VRAM · Streamed"),
-            ("reduced1024", "1024px (Medium)", "6–8 GB VRAM · 1024px"),
-            ("reduced512", "512px (Low / Deck)", "4–6 GB VRAM · 512px"),
-            ("potato256", "256px + Decimated Meshes (Ultra-Potato)", "≤ 4 GB / iGPU · Fastest")
+            ("full", "Full (Ultra)", TierMemoryHints[PerformanceTierAdvisor.Ultra]),
+            ("lighter", "High (Streamed)", TierMemoryHints[PerformanceTierAdvisor.High]),
+            ("reduced1024", "1024px (Medium)", TierMemoryHints[PerformanceTierAdvisor.Balanced]),
+            ("reduced512", "512px (Low / Deck)", TierMemoryHints[PerformanceTierAdvisor.Low512]),
+            ("potato256", "256px + Decimated Meshes (Ultra-Potato)", TierMemoryHints[PerformanceTierAdvisor.UltraPotato])
         };
         for (int idx = 0; idx < step4Specs.Length; idx++)
         {
@@ -2474,7 +2477,9 @@ public sealed class ForgeShellWindow : Window
                 badge.Background = Brushes.Transparent;
                 badge.BorderBrush = Brushes.Transparent;
                 badgeText.Foreground = hovered ? ForgeTheme.TextSecondary : ForgeTheme.TextMuted;
-                badgeText.Text = "CLICK TO SELECT";
+                badgeText.Text = s.ControlsLocked
+                    ? s.IsSessionRunning ? "LOCKED WHILE PLAYING" : "BUSY"
+                    : "CLICK TO SELECT";
             }
         }
     }
@@ -2748,7 +2753,13 @@ public sealed class ForgeShellWindow : Window
             setupBrowseCustomButton.IsEnabled = !st.IsBusy;
             setupUseExistingButton.IsEnabled = !st.IsBusy;
 
-            setupDrivesList.Children.Clear();
+            var currentRoots = st.Drives.Select(d => d.Root).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var root in setupDriveCards.Keys.Where(root => !currentRoots.Contains(root)).ToArray())
+            {
+                setupDrivesList.Children.Remove(setupDriveCards[root]);
+                setupDriveCards.Remove(root);
+            }
+            var driveIndex = 0;
             foreach (var d in st.Drives)
             {
                 bool selected = string.Equals(d.Root, st.SelectedDriveRoot, StringComparison.OrdinalIgnoreCase);
@@ -2775,19 +2786,33 @@ public sealed class ForgeShellWindow : Window
                 Grid.SetColumn(badge, 1);
                 top.Children.Add(badge);
 
-                var card = new Border
-                {
-                    Background = selected ? ForgeTheme.BgSelected : ForgeTheme.BgSurface,
-                    BorderBrush = selected ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle,
-                    BorderThickness = new Thickness(selected ? 2 : 1),
-                    CornerRadius = new CornerRadius(9),
-                    Padding = new Thickness(12, 9),
-                    Cursor = new Cursor(StandardCursorType.Hand),
-                    Child = new StackPanel { Spacing = 6, Children = { top, bar } }
-                };
                 var rootCopy = d.Root;
-                card.PointerPressed += (_, _) => { if (!st.IsBusy) { UiSoundEffects.PlayButtonBlip(); host.SelectSetupDrive(rootCopy); } };
-                setupDrivesList.Children.Add(card);
+                Task SelectDriveAsync()
+                {
+                    if (!host.GetSetupState().IsBusy) { UiSoundEffects.PlayButtonBlip(); host.SelectSetupDrive(rootCopy); }
+                    return Task.CompletedTask;
+                }
+                if (!setupDriveCards.TryGetValue(d.Root, out var card))
+                {
+                    card = new ActionCardBorder(SelectDriveAsync)
+                    {
+                        CornerRadius = new CornerRadius(9),
+                        Padding = new Thickness(12, 9),
+                        Cursor = new Cursor(StandardCursorType.Hand)
+                    };
+                    card.PointerPressed += async (_, _) => await SelectDriveAsync();
+                    setupDriveCards.Add(d.Root, card);
+                    setupDrivesList.Children.Insert(driveIndex, card);
+                }
+                else if (setupDrivesList.Children.IndexOf(card) != driveIndex)
+                    setupDrivesList.Children.Move(setupDrivesList.Children.IndexOf(card), driveIndex);
+                driveIndex++;
+                card.Background = selected ? ForgeTheme.BgSelected : ForgeTheme.BgSurface;
+                card.BorderBrush = selected ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
+                card.BorderThickness = new Thickness(selected ? 2 : 1);
+                card.IsEnabled = !st.IsBusy;
+                card.Child = new StackPanel { Spacing = 6, Children = { top, bar } };
+                AutomationProperties.SetName(card, $"Install drive {d.Root} — {Pack.FormatBytes(d.FreeBytes)} free — {badgeText}");
             }
         }
 
@@ -2964,8 +2989,41 @@ public sealed class ForgeShellWindow : Window
         }
     }
 
-    sealed class ActionCardBorder(Func<Task> onInvoke) : Border
+    sealed class ActionCardBorder : Border
     {
+        readonly Func<Task> onInvoke;
+        bool spacePressed;
+        public ActionCardBorder(Func<Task> onInvoke)
+        {
+            this.onInvoke = onInvoke;
+            Focusable = true;
+            FocusAdorner = new Avalonia.Controls.Templates.FuncTemplate<Control>(() => new Border
+            {
+                BorderBrush = ForgeTheme.TextPrimary, BorderThickness = new Thickness(2),
+                CornerRadius = new CornerRadius(6), Margin = new Thickness(3), IsHitTestVisible = false
+            });
+            KeyDown += async (_, e) =>
+            {
+                if (!IsEffectivelyEnabled || e.KeyModifiers != KeyModifiers.None || e.Key is not (Key.Enter or Key.Space)) return;
+                e.Handled = true;
+                if (e.Key == Key.Space) { spacePressed = true; return; }
+                await onInvoke();
+            };
+            KeyUp += async (_, e) =>
+            {
+                if (e.Key != Key.Space) return;
+                var invoke = spacePressed && IsEffectivelyEnabled && e.KeyModifiers == KeyModifiers.None;
+                spacePressed = false;
+                if (!invoke) return;
+                e.Handled = true;
+                await onInvoke();
+            };
+            LostFocus += (_, _) => spacePressed = false;
+            PropertyChanged += (_, e) =>
+            {
+                if (e.Property == IsEffectivelyEnabledProperty && !IsEffectivelyEnabled) spacePressed = false;
+            };
+        }
         protected override AutomationPeer OnCreateAutomationPeer() => new ActionCardBorderPeer(this, onInvoke);
     }
 
@@ -2976,10 +3034,10 @@ public sealed class ForgeShellWindow : Window
         protected override bool IsControlElementCore() => true;
         public void Invoke()
         {
-            if (!owner.IsEnabled) return;
+            if (!owner.IsEffectivelyEnabled) return;
             Dispatcher.UIThread.Post(async () =>
             {
-                if (owner.IsEnabled) await onInvoke();
+                if (owner.IsEffectivelyEnabled) await onInvoke();
             });
         }
     }

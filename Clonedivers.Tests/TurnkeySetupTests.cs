@@ -427,14 +427,14 @@ internal static class TurnkeySetupTests
                 (await postRecovery.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR4Upgrade),
                 "RecoverGameplayAsync after an interrupted r4->r8 upgrade restores 0.0.9/0.2.0 and still offers the enabled retired-default upgrades on retry");
             fake.Calls.Clear(); await postRecovery.InstallGameplayAsync(postRecovery.GameplayCache);
-            check(fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.4" } &&
-                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.2" } &&
+            check(fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.5" } &&
+                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.22" } &&
                 fake.Mods.Single(m => m.Id == atst.Id) is { Enabled: true, Version: "0.2.7" } &&
                 newInR5.All(id => fake.Mods.Single(m => m.Id == id).Enabled) &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.1.2" } &&
                 fake.Mods.All(m => m.Id != cleanExit.Id) &&
                 fake.Calls.Count(c => c[0] == "mod-add") == expectedR4Upgrade.Count,
-                "r4->r17 retry after RecoverGameplayAsync imports 0.2.4/0.2.7/0.5.2 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
+                "r4->r17 retry after RecoverGameplayAsync imports 0.2.5/0.2.7/0.5.22 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
 
             // Upgrading from r5 upgrades enabled 0.1.0 LEGO leaf writer and AT-ST writer while offering Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
             var r5OptionalIds = new[] { cleanExit.Id, leafWriter.Id, yoda.Id, atst.Id, tieSwitch.Id, chaos.Id };
@@ -536,6 +536,43 @@ internal static class TurnkeySetupTests
             var expectedR15Upgrade = new[] { leafWriter.Id, atst.Id, cameraPullback.Id, walkerHud.Id, dedicatedMelee.Id, chaos.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR15Upgrade),
                 "an r15 (v2.2.2) installation upgrades all 5 enabled SDK-20 optionals and offers Walker HUD while keeping unchanged Clean Exit 0.2.1 and disabled/removed optionals untouched");
+
+            // Same-catalog build25480438-r17 installations must upgrade retired intra-r17 enabled defaults (Chaos 0.5.2, Dedicated Melee .5, Leaf Writer 0.2.4, Star Wars Localization 0.2.1) across rollback + retry while keeping disabled/removed optionals opted out.
+            fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
+            fake.Mods.Add(new(cleanExit.Id, cleanExit.Name, true, MakeOldDir(cleanExit, cleanExit.Version), ["code"], cleanExit.Version));
+            fake.Mods.Add(new(leafWriter.Id, leafWriter.Name, true, MakeOldDir(leafWriter, "0.2.4"), ["code"], "0.2.4"));
+            fake.Mods.Add(new(yoda.Id, yoda.Name, false, MakeOldDir(yoda, "0.2.2"), ["code"], "0.2.2"));
+            fake.Mods.Add(new(atst.Id, atst.Name, true, MakeOldDir(atst, atst.Version), ["code"], atst.Version));
+            fake.Mods.Add(new(tieSwitch.Id, tieSwitch.Name, true, MakeOldDir(tieSwitch, tieSwitch.Version), ["code"], tieSwitch.Version));
+            fake.Mods.Add(new(cameraPullback.Id, cameraPullback.Name, true, MakeOldDir(cameraPullback, cameraPullback.Version), ["code"], cameraPullback.Version));
+            fake.Mods.Add(new(swLoc.Id, swLoc.Name, true, MakeOldDir(swLoc, "0.2.1"), ["code"], "0.2.1"));
+            fake.Mods.Add(new(dedicatedMelee.Id, dedicatedMelee.Name, true, MakeOldDir(dedicatedMelee, "1.5.2-clonedivers.5"), ["code"], "1.5.2-clonedivers.5"));
+            fake.Mods.Add(new(chaos.Id, chaos.Name, true, MakeOldDir(chaos, "0.5.2"), ["gameplay", "code"], "0.5.2"));
+            WriteRecord(HellForgeGameplayCatalog.Pinned.Id, "applied", true, HellForgePreset.Optional);
+            var expectedSameR17Upgrade = new[] { leafWriter.Id, swLoc.Id, dedicatedMelee.Id, chaos.Id }.ToHashSet(StringComparer.Ordinal);
+            check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedSameR17Upgrade),
+                "an applied build25480438-r17 installation upgrades enabled retired intra-r17 optionals (Chaos 0.5.2, Dedicated Melee .5, Leaf Writer 0.2.4, Star Wars Localization 0.2.1) while keeping disabled Yoda and removed Walker HUD opted out");
+            fake.FailPackOnce = true;
+            try { await restarted.InstallGameplayAsync(restarted.GameplayCache); check(false, "failed intra-r17 optional upgrade must roll back"); }
+            catch (IOException error) { check(error.Message.Contains("previous mod selection was restored"), "failed intra-r17 optional upgrade rolls back cleanly"); }
+            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.2" } &&
+                fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.5" } &&
+                fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.4" } &&
+                fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.1" } &&
+                fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.2.2" } &&
+                fake.Mods.All(m => m.Id != walkerHud.Id) &&
+                (await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedSameR17Upgrade),
+                "intra-r17 upgrade rollback restores retired intra-r17 versions and still offers all four upgrades on retry while keeping disabled/removed optionals opted out");
+            fake.Calls.Clear(); await restarted.InstallGameplayAsync(restarted.GameplayCache);
+            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.22" } &&
+                fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.7" } &&
+                fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.5" } &&
+                fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.3" } &&
+                fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.2.2" } &&
+                fake.Mods.All(m => m.Id != walkerHud.Id) &&
+                fake.Calls.Count(c => c[0] == "mod-add") == expectedSameR17Upgrade.Count &&
+                (await restarted.MissingGameplayAsync()).Count == 0,
+                "intra-r17 upgrade retry installs 0.5.22/1.5.2-clonedivers.7/0.2.5/0.2.3 while preserving disabled Yoda and removed Walker HUD");
 
             // Upgrading from an earlier record with partial OptionalDefaults offers newly added optionals while preserving prior opt-outs and player-kept versions across rollback.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));

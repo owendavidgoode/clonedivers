@@ -1,0 +1,42 @@
+{
+  "asset": "content/art_shared/textures/black_all_channels_dummy.texture",
+  "resource": "f37a4e756300ab32.cd4238c6a0c69e32",
+  "bindingUsage": "05a27dd5",
+  "selected": "D:\\Clonedivers-HellForge-cache\\exports\\attachment-fix-1e65a9494efa4755bf674bf13dab7868\\9ba626afa44a3aa3.patch_1018",
+  "nativeProvider": "0ce5ae89049afa50",
+  "parts": [
+    {
+      "part": "main",
+      "nativeSize": 340,
+      "selectedSize": 340,
+      "nativeSha256": "6ad89de37b8342c3fda9c1ea47e0676ec125c73df0dd9234d88f756fd7c8c4fc",
+      "selectedSha256": "6ad89de37b8342c3fda9c1ea47e0676ec125c73df0dd9234d88f756fd7c8c4fc",
+      "identical": true,
+      "differingCommonBytes": 0,
+      "firstDifferentOffsets": []
+    },
+    {
+      "part": "stream",
+      "nativeSize": 0,
+      "selectedSize": 0,
+      "nativeSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "selectedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "identical": true,
+      "differingCommonBytes": 0,
+      "firstDifferentOffsets": []
+    },
+    {
+      "part": "gpu",
+      "nativeSize": 4,
+      "selectedSize": 4,
+      "nativeSha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+      "selectedSha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+      "identical": true,
+      "differingCommonBytes": 0,
+      "firstDifferentOffsets": []
+    }
+  ],
+  "runtimeCalls": false,
+  "assetWrites": false,
+  "conclusion": "Exact byte comparison only; no residency/render cause inferred."
+}

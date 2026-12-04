@@ -187,6 +187,7 @@ internal static class LauncherRedesignTests
 
         // 13. Headless Avalonia ForgeShellWindow keyboard shortcuts (QA Bugfix #3), WindowIcon & error toast (QA Bugfix #4)
         Avalonia.AppBuilder.Configure<ForgeAvaloniaApp>().UsePlatformDetect().SetupWithoutStarting();
+        AccessibilityIntegrationTests.Keyboard(check);
         var uiHost = new PreviewForgeHost("customize");
         ForgeConfirmRequest? seenReq = null;
         Func<ForgeConfirmRequest, Task<bool>>? capturedConfirm = null;

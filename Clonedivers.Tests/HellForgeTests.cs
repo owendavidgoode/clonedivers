@@ -7,6 +7,89 @@ namespace Clonedivers.Tests;
 
 static class HellForgeTests
 {
+    public static async Task CrashDiagnosticsTests(string root, Action<bool, string> check)
+    {
+        async Task Session(string label, string result, string? log, bool dump,
+            CrashKind kind, bool failure, bool notice = false, string? build = null, string? engineLog = null)
+        {
+            var install = Path.Combine(root, Guid.NewGuid().ToString("N"));
+            var run = Path.Combine(install, "logs", "sessions", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(run);
+            File.WriteAllText(Path.Combine(run, "result.json"), result);
+            if (log != null) File.WriteAllText(Path.Combine(run, "modloader.log"), log);
+            if (engineLog != null)
+            {
+                Directory.CreateDirectory(Path.Combine(run, "engine-logs"));
+                File.WriteAllText(Path.Combine(run, "engine-logs", "console.txt"), engineLog);
+            }
+            if (dump) File.WriteAllBytes(Path.Combine(run, "crash-123.dmp"), [1]);
+            var client = new HellForgeClient(install, new FakeCommands(install) { LastRun = run, Build = build ?? HellForgePack.SupportedBuild });
+            var status = await client.StatusAsync();
+            check((status.LastFailure != null) == failure && (status.LastNotice != null) == notice,
+                label + ": launcher status preserves the evidence");
+            check(CrashTriage.AnalyzeLastSession(install, status).Kind == kind,
+                label + ": detailed triage agrees");
+        }
+        const string completed = "\"completedUtc\":\"2026-11-29T11:21:33Z\"";
+        const string crash = "11:20:59.076 crash: c0000005 on thread 1 at helldivers2.exe+0xd3e4ac (0x1234)\n";
+        const string quit = "11:20:59.076 crash: c0000005 on thread 1 at helldivers2.exe+0x626296 (0x1234)\n";
+        await Session("root dump with zero exit", "{" + completed + ",\"exitCode\":0}", null, true, CrashKind.UnexpectedCrash, true);
+        await Session("root log with zero exit", "{" + completed + ",\"exitCode\":0}", crash, false, CrashKind.UnexpectedCrash, true);
+        await Session("old join mismatch cannot hide a later native crash", "{" + completed + ",\"exitCode\":0}", "ALAMO041 mod mismatch\n" + crash, false, CrashKind.UnexpectedCrash, true);
+        await Session("network prerequisite cannot hide a native dump", "{" + completed + ",\"exitCode\":0}", "pasta is missing\n", true, CrashKind.UnexpectedCrash, true);
+        await Session("long root log with zero exit", "{" + completed + ",\"exitCode\":0}", new string('x', 300) + crash, false, CrashKind.UnexpectedCrash, true);
+        await Session("long engine log with zero exit", "{" + completed + ",\"exitCode\":0}", null, false, CrashKind.UnexpectedCrash, true,
+            engineLog: new string('x', 300) + " Access violation in game");
+        await Session("long GPU fault with zero exit", "{" + completed + ",\"exitCode\":0}", new string('x', 300) + " DXGI_ERROR_DEVICE_HUNG", false, CrashKind.OutOfVram, false);
+        await Session("CPU scratch exhaustion is not VRAM", "{" + completed + ",\"exitCode\":1}", "fatal: out of memory reserving CPU scratch arena", false, CrashKind.UnexpectedCrash, true);
+        await Session("unattributed allocation HRESULT is not VRAM", "{" + completed + ",\"exitCode\":1}", "E_OUTOFMEMORY (0x8007000e)", false, CrashKind.UnexpectedCrash, true);
+        await Session("explicit video allocation failure", "{" + completed + ",\"exitCode\":1}", "renderer: out of video memory", false, CrashKind.OutOfVram, true);
+        await Session("D3D12 allocation HRESULT retains GPU advice", "{" + completed + ",\"exitCode\":1}", "E_OUTOFMEMORY (0x8007000e) creating a D3D12 resource", false, CrashKind.OutOfVram, true);
+        await Session("ordinary zero exit", "{" + completed + ",\"exitCode\":0}", null, false, CrashKind.Clean, false);
+        await Session("installed pasta is not missing", "{" + completed + ",\"exitCode\":0}", "pasta installed successfully", false, CrashKind.Clean, false);
+        await Session("verified passt installation is not missing", "{" + completed + ",\"exitCode\":0}", "passt installation verified", false, CrashKind.Clean, false);
+        await Session("unsigned numeric Windows crash", "{" + completed + ",\"gameExitCode\":3221225477}", null, false, CrashKind.UnexpectedCrash, true);
+        await Session("unsigned decimal Windows crash", "{" + completed + ",\"gameExitCode\":\"3221225477\"}", null, false, CrashKind.UnexpectedCrash, true);
+        await Session("normal recorded job stop", "{" + completed + ",\"exitCode\":-1219362813}", null, false, CrashKind.Clean, false);
+        await Session("job stop after root crash", "{" + completed + ",\"exitCode\":-1219362813}", crash, false, CrashKind.UnexpectedCrash, true);
+        await Session("root documented quit", "{" + completed + ",\"exitCode\":1}", quit, true, CrashKind.HarmlessQuit, false, true);
+        await Session("engine crash before documented quit", "{" + completed + ",\"exitCode\":1}", quit, true, CrashKind.UnexpectedCrash, true,
+            engineLog: "[Crash] Access violation at helldivers2.exe+0xd3e4ac");
+        await Session("unattributed engine fault before documented quit", "{" + completed + ",\"exitCode\":1}", quit, true, CrashKind.UnexpectedCrash, true,
+            engineLog: "[Crash] Access violation; address unavailable");
+        await Session("same engine and modloader documented quit", "{" + completed + ",\"exitCode\":1}", quit, true, CrashKind.HarmlessQuit, false, true,
+            engineLog: "[Crash] Access violation at helldivers2.exe+0x626296");
+        await Session("same quit address on another build", "{" + completed + ",\"exitCode\":1}", quit, true, CrashKind.UnexpectedCrash, true, build: "26251122");
+        await Session("same quit address on unknown build", "{" + completed + ",\"exitCode\":1}", quit, true, CrashKind.UnexpectedCrash, true, build: "unknown");
+        await Session("different exception at known quit address", "{" + completed + ",\"exitCode\":1}",
+            quit.Replace("c0000005", "c0000409"), true, CrashKind.UnexpectedCrash, true);
+        await Session("different engine exception at known quit address", "{" + completed + ",\"exitCode\":1}",
+            quit, true, CrashKind.UnexpectedCrash, true,
+            engineLog: "[Crash] Integer divide by zero (c0000094) at helldivers2.exe+0x626296");
+        await Session("distinct crash before quit", "{" + completed + ",\"exitCode\":1}", crash + quit, true, CrashKind.UnexpectedCrash, true);
+        foreach (var signal in new[] { "\"15\"", "null", "true", "{}" })
+        {
+            using var doc = JsonDocument.Parse("{\"sandboxExit\":{\"signal\":" + signal + "}}");
+            try { check(CrashTriage.ParseSessionExitCode(doc.RootElement) == null, "malformed sandbox signal is ignored: " + signal); }
+            catch (Exception e) { check(false, "malformed sandbox signal throws " + e.GetType().Name + ": " + signal); }
+        }
+        foreach (var (json, expected) in new (string, int?)[]
+        {
+            ("{\"exitCode\":0,\"gameExitCode\":3221225477}", unchecked((int)0xC0000005)),
+            ("{\"gameExitCode\":\"3221225477\"}", unchecked((int)0xC0000005)),
+            ("{\"exitCode\":-1073741819}", unchecked((int)0xC0000005)),
+            ("{\"gameExitCode\":4294967296}", null),
+            ("{\"gameExitCode\":\"4294967296\"}", null),
+            ("{\"sandboxExit\":{\"signal\":15}}", 143),
+            ("{\"sandboxExit\":{\"signal\":2147483647}}", null),
+        })
+        {
+            using var doc = JsonDocument.Parse(json);
+            check(CrashTriage.ParseSessionExitCode(doc.RootElement) == expected,
+                "exit-code representation and bounds: " + json);
+        }
+    }
+
     internal static async Task FormLifecycleTests(Action<bool, string> check)
     {
         using (var firstRun = new HellForgeForm(new HellForgePreferences()))
@@ -631,15 +714,15 @@ static class HellForgeTests
         }
         commands.Mods.Add(SeedModOnDisk(install, "skyeshade.vanilla-plus", "Vanilla Plus", "vanilla-plus", ["code"]));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.CleanExit, "Clonedivers Clean Exit", "clean-exit", ["code"], "0.2.1"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.LegoCompactLeafWriter, "LEGO Compact Leaf Writer", "lego-compact-leaf-writer", ["code"], "0.2.4"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.LegoCompactLeafWriter, "LEGO Compact Leaf Writer", "lego-compact-leaf-writer", ["code"], "0.2.5"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireLegoYoda, "Empire LEGO Yoda Death & Stormtrooper Salute", "empire-lego-yoda", ["code"], "0.2.3"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireAtstWriter, "Empire AT-ST Film-Scale Leaf Writer", "empire-atst-writer", ["code"], "0.2.7"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireTieSwitch, "Star Wars Per-Attack Air Wing (TIE & Republic)", "empire-tie-switch", ["code"], "0.4.0"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireCameraPullback, "Empire & Clone Camera Pullback", "empire-camera-pullback", ["code"], "0.1.6"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.TitanfallWalkerHud, "AT-TE Titanfall Tactical Cockpit HUD", "titanfall-walker-hud", ["code"], "0.1.0"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.StarWarsLocalization, "Star Wars Localization Bridge", "starwars-localization", ["code"], "0.2.0"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.DedicatedMeleeSlot, "Dedicated Melee Slot", "dedicated-melee-slot", ["code"], "1.5.2-clonedivers.5"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.ChaosInvasions, "Chaos Invasions", "chaos-invasions", ["gameplay", "code"], "0.5.2"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.StarWarsLocalization, "Star Wars Localization Bridge", "starwars-localization", ["code"], "0.2.3"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.DedicatedMeleeSlot, "Dedicated Melee Slot", "dedicated-melee-slot", ["code"], "1.5.2-clonedivers.7"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.ChaosInvasions, "Chaos Invasions", "chaos-invasions", ["gameplay", "code"], "0.5.22"));
         commands.Mods.Add(SeedModOnDisk(install, "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91", "Reinforcement Beacons Fixed", "beacons", ["data"]));
         var conflictPlays = commands.Calls.Count(c => c[0] == "play");
         check(await Reject(() => client.PlayAsync(selection)) && conflictPlays == commands.Calls.Count(c => c[0] == "play"),
@@ -816,7 +899,7 @@ static class HellForgeTests
         var pinned = HellForgePack.PinnedSelection("commandos", "lighter");
         var pinnedClonesNoDelta = HellForgePack.PinnedSelection("clonedivers", "lighter");
         check(pinned.GameBuild == HellForgePack.SupportedBuild && pinned.Version == "2026.11.28-r26" &&
-            pinned.ManifestSha256 == "5dc6c35ea1d5f4c82fafda56b9df2ca9ee282b290cecd897c959566546c469b1" && pinned.Files.Count == 144 &&
+            pinned.ManifestSha256 == "2beba744c7998b367dd8b86336601c12e5895fa760a5108f93e32aa24c8f1b4c" && pinned.Files.Count == 144 &&
             pinned.Options["mixed-droids"] && pinned.Options["mixed-covenant"],
             "the shipped launcher carries pinned Clones r26 catalog with mixed-droids + mixed-covenant defaults independent of the live Steam feed");
         check(pinned.Options["commandos"] && !pinnedClonesNoDelta.Options["commandos"] &&
@@ -983,7 +1066,7 @@ static class HellForgeTests
         oldEmpire.Texture = "lighter";
         oldEmpire.Mode = "clonedivers";
         check(oldEmpire.SelectionKey == $"r26/{HellForgePack.SupportedBuild}/commandos/lighter/False/True" &&
-            oldEmpire.Selection().Version == pinned.Version && oldEmpire.Selection().Files.Count == 129 && oldEmpire.Selection().Files.Sum(f => f.Size) == 8714755198L,
+            oldEmpire.Selection().Version == pinned.Version && oldEmpire.Selection().Files.Count == 129 && oldEmpire.Selection().Files.Sum(f => f.Size) == 8714758814L,
             "switching back to Clones selects r26 with saved textures and optional skins");
         using (var catalog = typeof(HellForgePack).Assembly.GetManifestResourceStream("Clonedivers.HellForge.Manifest.json")!)
         using (var reader = new StreamReader(catalog))

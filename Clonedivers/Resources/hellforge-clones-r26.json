@@ -3,7 +3,7 @@
   "pack": {
     "version": "2026.11.28-r26",
     "name": "Clonedivers Forge",
-    "notes": "Clonedivers r26: Restored Republic Commando Scorch/Fixer/Sev Katarn helmets across both `clonedivers` and `commandos` modes (`patch_41`, grafted onto stock rigs with `unit_safe` parity) and expanded ankle-culled Clone wearables; folded 49 GAR Clone voice pronunciation fixes (`patch_42`); fixed IG-100 MagnaGuard Cyborg ragdoll capsule material leak (`patch_44` `m8..m13` -> `m_collision`), CIS droid/Electrostaff/vehicle culling bounds (`patch_43..46`), `mixed-droids` 9-resource closure and zero-draw hiders for Cyborg corpses, severed limbs, gore piles, scout-walker wrecks, head spikes, and HMP Gunship death wrecks (`patch_47`); expanded AT-TE cannon culling bounds; wired CIS Providence Dreadnoughts & Vulture Droids into orbit & surface skyboxes across `all-droids` and `mixed-droids` (`patch_35`, plus fixed `lighter` `.gpu_resources` truncation and contiguous `unlessOption: droids` slot); and added 4 self-contained Eagle-rigged attack-run ships (`ARC-170`, `BTL-B Y-Wing`, `LAAT/i Gunship`, `CIS Vulture Droid`) with full 5-tier texture closure (`patch_40`).",
+    "notes": "Clonedivers r26: Restored Republic Commando Scorch/Fixer/Sev Katarn helmets across both `clonedivers` and `commandos` modes (`patch_41`, grafted onto stock rigs with `unit_safe` parity) and expanded ankle-culled Clone wearables; folded 49 GAR Clone voice pronunciation fixes (`patch_42`); fixed IG-100 MagnaGuard Cyborg ragdoll capsule material leak (`patch_44` `m8..m13` -> `m_collision`), CIS droid/Electrostaff/vehicle culling bounds (`patch_43..46`), `mixed-droids` 9-resource closure and zero-draw hiders for Cyborg corpses, severed limbs, gore piles, scout-walker wrecks, head spikes, and HMP Gunship death wrecks (`patch_47`); expanded AT-TE cannon culling bounds; wired CIS Providence Dreadnoughts & Vulture Droids into orbit & surface skyboxes across `all-droids` and `mixed-droids` (`patch_35`, plus fixed `lighter` `.gpu_resources` truncation and contiguous `unlessOption: droids` slot); and added 4 self-contained Eagle-rigged attack-run ships (`ARC-170`, `BTL-B Y-Wing`, `LAAT/i Gunship`, `CIS Vulture Droid`) with full 5-tier texture closure (`patch_40`). v2.3 fold (`clones-full-v8`, all 5 tiers): Republic `Acclamator` and CIS `Lucrehulk` capital ships with `bolt_blue`/`bolt_red`/`hull_flash` skybox units for active orbital broadsides plus `cis_fleet.lua` v0.3.1 (`patch_35`); CIS HMP Gunship `0x282eb766c1ffa6a1` material/texture closure for `mixed-droids` (`patch_47`); and the FX-12 Shield Generator Relay bank rebased onto build `25480438` (`patch_22`).",
     "gameBuild": "25480438",
     "gameDepots": [
       "1883032874832282552",
@@ -13,7 +13,7 @@
       "3382210389809902281"
     ],
     "status": "ok",
-    "statusNotes": "Verified across all 180 mode/option/tier combinations (full, lighter, reduced1024, reduced512, potato256) with strict patch contiguity (`0..42` native-bots, `0..47` all-droids/mixed-droids), 0 archive preflight issues, 0 missing dependencies, 0 TINY_MESH_AABB, <= 64 bones per compact skin, 0 NaN floats, full `asset_gate.h` directory scan parity, and 100% preserved LEGO/Yoda/AT-ST runtime pins.",
+    "statusNotes": "Verified across all 180 mode/option/tier combinations (full, lighter, reduced1024, reduced512, potato256) with strict patch contiguity (`0..42` native-bots, `0..47` all-droids/mixed-droids), 0 archive preflight issues, 0 missing dependencies, 0 TINY_MESH_AABB, <= 64 bones per compact skin, 0 NaN floats, full `asset_gate.h` directory scan parity, and 100% preserved LEGO/Yoda/AT-ST runtime pins. v2.3 fold re-verified after adding the `clones-full-v8` `patch_22`/`patch_35`/`patch_47` changes to every tier; the `full` tier is byte-identical to the played `clones-full-v8` candidate.",
     "combinedRoster": true,
     "textureProfiles": [
       {
@@ -4115,9 +4115,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_22",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5eafacff860185d468099bdd3c502ec5cf093db04773aee245154b0d2ebc59f7",
-        "size": 16992432,
-        "sha256": "5eafacff860185d468099bdd3c502ec5cf093db04773aee245154b0d2ebc59f7",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/fbc1bf6dd540c70e35077b191912c6d73fcf6f9e4be821d64462287ff59f64a2",
+        "size": 16996048,
+        "sha256": "fbc1bf6dd540c70e35077b191912c6d73fcf6f9e4be821d64462287ff59f64a2",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4128,9 +4128,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_22",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e1261c1b5e5d0aab17b8fb67b052025b51034a2e8a9879618394f77c0477c987",
-        "size": 16992432,
-        "sha256": "e1261c1b5e5d0aab17b8fb67b052025b51034a2e8a9879618394f77c0477c987",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d50fba07ed6c27e83a610a7efb193404568dee57411efeab71b2b1f94cda03bc",
+        "size": 16996048,
+        "sha256": "d50fba07ed6c27e83a610a7efb193404568dee57411efeab71b2b1f94cda03bc",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4141,9 +4141,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_22",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/fe823be7f155b4556b1ddaea8236605bef29c539ce757cf9fcef005ce8fbeb99",
-        "size": 16992432,
-        "sha256": "fe823be7f155b4556b1ddaea8236605bef29c539ce757cf9fcef005ce8fbeb99",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4775dfd84187591599d3fc993e53d2200093872dc4bb5d3a6fc702fbb75c1640",
+        "size": 16996048,
+        "sha256": "4775dfd84187591599d3fc993e53d2200093872dc4bb5d3a6fc702fbb75c1640",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4154,9 +4154,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_22",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ca0cbfa68f5664bde4d01a5732e94b9b3363919530956451afcef0322e87a2cc",
-        "size": 16992432,
-        "sha256": "ca0cbfa68f5664bde4d01a5732e94b9b3363919530956451afcef0322e87a2cc",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f1f124ec053dfcd1fa61b17b947ddf08012ec9ea33ba19de8b8c2ed357e79d73",
+        "size": 16996048,
+        "sha256": "f1f124ec053dfcd1fa61b17b947ddf08012ec9ea33ba19de8b8c2ed357e79d73",
         "modes": [
           "clonedivers",
           "commandos"
@@ -4167,9 +4167,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_22",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/430abf9a2d51a4ce958bdcd872570c94b48f57e247a26b4c7cbb1272119c229f",
-        "size": 17062976,
-        "sha256": "430abf9a2d51a4ce958bdcd872570c94b48f57e247a26b4c7cbb1272119c229f",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/309c4f11bc11da0f87d853085eaf8ac1998c480da9504001e140cad0fedf3c1d",
+        "size": 17066592,
+        "sha256": "309c4f11bc11da0f87d853085eaf8ac1998c480da9504001e140cad0fedf3c1d",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6103,24 +6103,37 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/fffd669a771c34fd1e15114c8307a809ceffa95ded0e991abcb43d47d23d1eef",
-        "size": 72768,
-        "sha256": "fffd669a771c34fd1e15114c8307a809ceffa95ded0e991abcb43d47d23d1eef",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/766d52dedfa3209e5e5ed89a01d4c3a23b8a11262e6d8c1cde3a82ab3f5ab1e9",
+        "size": 148112,
+        "sha256": "766d52dedfa3209e5e5ed89a01d4c3a23b8a11262e6d8c1cde3a82ab3f5ab1e9",
         "modes": [
           "clonedivers",
           "commandos"
         ],
         "textureProfiles": [
-          "full",
+          "full"
+        ],
+        "option": "droids"
+      },
+      {
+        "name": "9ba626afa44a3aa3.patch_35",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7d09097169702dd666c7b26945c89a0188abd4f98d6b6cd8092321814038b3c8",
+        "size": 148112,
+        "sha256": "7d09097169702dd666c7b26945c89a0188abd4f98d6b6cd8092321814038b3c8",
+        "modes": [
+          "clonedivers",
+          "commandos"
+        ],
+        "textureProfiles": [
           "lighter"
         ],
         "option": "droids"
       },
       {
         "name": "9ba626afa44a3aa3.patch_35",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/82ada4d9988e5f1690fcd2ca203527886a6b6af73e5529c81ec4949756a40a50",
-        "size": 72768,
-        "sha256": "82ada4d9988e5f1690fcd2ca203527886a6b6af73e5529c81ec4949756a40a50",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/73a99845e399cf14db6e3c0561391f41808e06b0e782fa12527271298a84a6de",
+        "size": 148112,
+        "sha256": "73a99845e399cf14db6e3c0561391f41808e06b0e782fa12527271298a84a6de",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6132,9 +6145,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/a496082889184d7cd6d2a8a6f98ea23eff635455a677cc587201f60136ecf653",
-        "size": 72768,
-        "sha256": "a496082889184d7cd6d2a8a6f98ea23eff635455a677cc587201f60136ecf653",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/695614a958e19348a6efd9311e5d574811f13a1e77e313e6a9c1f2cb3e1ada99",
+        "size": 148112,
+        "sha256": "695614a958e19348a6efd9311e5d574811f13a1e77e313e6a9c1f2cb3e1ada99",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6146,9 +6159,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4d41bda34dd32579349b2c61743aa210c60d111f959de2bd873989ff3816d698",
-        "size": 76512,
-        "sha256": "4d41bda34dd32579349b2c61743aa210c60d111f959de2bd873989ff3816d698",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d2fb3c238384e40c26ff626b8934e7a5e9216be941264b00d1374b1a434b9a59",
+        "size": 151856,
+        "sha256": "d2fb3c238384e40c26ff626b8934e7a5e9216be941264b00d1374b1a434b9a59",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6171,9 +6184,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35.gpu_resources",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.23-r22-files/3c32e0039ee7ed07c2687514349380cd7f3703c2da7c6ad6745067b44886a043",
-        "size": 29404928,
-        "sha256": "3c32e0039ee7ed07c2687514349380cd7f3703c2da7c6ad6745067b44886a043",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/44dc33b232f165b55b88255b8c55580bbe037121be16e96f41cc376bfb36ea87",
+        "size": 29676928,
+        "sha256": "44dc33b232f165b55b88255b8c55580bbe037121be16e96f41cc376bfb36ea87",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6186,9 +6199,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35.gpu_resources",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.23-r22-files/3137dd8c48f9a13b63aa84ef3845bf060a5d6812d97c56b27430c48bd2a6380c",
-        "size": 27438808,
-        "sha256": "3137dd8c48f9a13b63aa84ef3845bf060a5d6812d97c56b27430c48bd2a6380c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4d6b51516fbe084f8c479609f49c88a7242f70f4b551ab698da110f77fd14716",
+        "size": 27710848,
+        "sha256": "4d6b51516fbe084f8c479609f49c88a7242f70f4b551ab698da110f77fd14716",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6201,9 +6214,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35.gpu_resources",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.23-r22-files/2173fb2a9c819558f866e354f10b230870007c9650f88c36bdb7f12a0ce979e8",
-        "size": 27261400,
-        "sha256": "2173fb2a9c819558f866e354f10b230870007c9650f88c36bdb7f12a0ce979e8",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/49a2ea3ed79aa3e9d262a0660aa2d0ac679e15329f95b47215ec72f97da4d7fd",
+        "size": 27533440,
+        "sha256": "49a2ea3ed79aa3e9d262a0660aa2d0ac679e15329f95b47215ec72f97da4d7fd",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6226,6 +6239,20 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35.stream",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/208a69a8312fcff1e3b9222707d75706624ada3b4c572f215f14f46c21abcddb",
+        "size": 144703664,
+        "sha256": "208a69a8312fcff1e3b9222707d75706624ada3b4c572f215f14f46c21abcddb",
+        "modes": [
+          "clonedivers",
+          "commandos"
+        ],
+        "textureProfiles": [
+          "full"
+        ],
+        "option": "droids"
+      },
+      {
+        "name": "9ba626afa44a3aa3.patch_35.stream",
         "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.23-r22-files/81a555f6c5d86c7cc1e4f2b5fc20cd65fc9bcb3620e2d1ac6c8aa6d0d5cf0208",
         "size": 144703744,
         "sha256": "81a555f6c5d86c7cc1e4f2b5fc20cd65fc9bcb3620e2d1ac6c8aa6d0d5cf0208",
@@ -6234,16 +6261,15 @@
           "commandos"
         ],
         "textureProfiles": [
-          "full",
           "lighter"
         ],
         "option": "droids"
       },
       {
         "name": "9ba626afa44a3aa3.patch_35.stream",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.23-r22-files/94ca8cb3d7b89d40d0fb13f3d5dd45a174751786ad0399fa3b2158f29d34f54e",
-        "size": 8388848,
-        "sha256": "94ca8cb3d7b89d40d0fb13f3d5dd45a174751786ad0399fa3b2158f29d34f54e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7c6da8ddff2cb55d18f3beb0708ac8882f083f6950a1b7defbfa7a7bb4b06db8",
+        "size": 8388864,
+        "sha256": "7c6da8ddff2cb55d18f3beb0708ac8882f083f6950a1b7defbfa7a7bb4b06db8",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6255,9 +6281,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35.stream",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.23-r22-files/a9dea2b3dbbc3b6baa4f7f8f52603134e6b9f638e71e714402013b636a86b322",
-        "size": 2097392,
-        "sha256": "a9dea2b3dbbc3b6baa4f7f8f52603134e6b9f638e71e714402013b636a86b322",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e103937208750a328151c8a19f5b9ad02c4aee29efaa9ac12d1be4c2926e21fb",
+        "size": 2097408,
+        "sha256": "e103937208750a328151c8a19f5b9ad02c4aee29efaa9ac12d1be4c2926e21fb",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6269,9 +6295,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35.stream",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.23-r22-files/8fc3c6b90583a3addd366a80daedb9ae4618de09495708c43d334037cd82a8c0",
-        "size": 524528,
-        "sha256": "8fc3c6b90583a3addd366a80daedb9ae4618de09495708c43d334037cd82a8c0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7f01843cd8cd9e9ec8f9e12f8b3c4aeabe5830f293eaea85d58a0a972afd31e8",
+        "size": 524544,
+        "sha256": "7f01843cd8cd9e9ec8f9e12f8b3c4aeabe5830f293eaea85d58a0a972afd31e8",
         "modes": [
           "clonedivers",
           "commandos"
@@ -8933,9 +8959,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/ac998636b6fa3cade19c20b0eb5fe5c43dd976b4e42090f42ac06777920deca0",
-        "size": 155264,
-        "sha256": "ac998636b6fa3cade19c20b0eb5fe5c43dd976b4e42090f42ac06777920deca0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/7bf2abe4c3e031b4dbfcd7b8704f72aa88ed8c2d2dcc17d56b1ba014e494f0aa",
+        "size": 209296,
+        "sha256": "7bf2abe4c3e031b4dbfcd7b8704f72aa88ed8c2d2dcc17d56b1ba014e494f0aa",
         "modes": [
           "clonedivers",
           "commandos"
@@ -8947,9 +8973,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e456e6f5fa6d88cb828402a15f468cdd0e9b3896bfe265b86b2d170562680ebe",
-        "size": 155264,
-        "sha256": "e456e6f5fa6d88cb828402a15f468cdd0e9b3896bfe265b86b2d170562680ebe",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/49e849398b497be7689bc0c66cdb8ea26e6f35d18e01197bc61866d416aefca8",
+        "size": 209296,
+        "sha256": "49e849398b497be7689bc0c66cdb8ea26e6f35d18e01197bc61866d416aefca8",
         "modes": [
           "clonedivers",
           "commandos"
@@ -8961,9 +8987,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/662f0d4cb2d4c913eb75071d4bc505e2f033dfd0ff53b3d564377e4eca05f91e",
-        "size": 155264,
-        "sha256": "662f0d4cb2d4c913eb75071d4bc505e2f033dfd0ff53b3d564377e4eca05f91e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/95b89c599130eb1c152bee29a19687c1c74e9c2ad5e9835476fff0fa69b26d5e",
+        "size": 209296,
+        "sha256": "95b89c599130eb1c152bee29a19687c1c74e9c2ad5e9835476fff0fa69b26d5e",
         "modes": [
           "clonedivers",
           "commandos"
@@ -8975,9 +9001,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/344b83ef49ad7af59275ebe53e4bc1d59d11f0b981efc42a08fa41572537471a",
-        "size": 155264,
-        "sha256": "344b83ef49ad7af59275ebe53e4bc1d59d11f0b981efc42a08fa41572537471a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/759f7184d76bc6ec80964870dad00f4df7b93d3723c6748c0ab9e7a4aa1cea01",
+        "size": 209296,
+        "sha256": "759f7184d76bc6ec80964870dad00f4df7b93d3723c6748c0ab9e7a4aa1cea01",
         "modes": [
           "clonedivers",
           "commandos"
@@ -8989,9 +9015,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d02a9e68880158f5437cbe0a209e296e226c9a7789d7e437f96b4e3baf623491",
-        "size": 157056,
-        "sha256": "d02a9e68880158f5437cbe0a209e296e226c9a7789d7e437f96b4e3baf623491",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/c5138ec820baf212f9fc8210b79e4ae6fe9d2285ebe47ca9a5f1037e8c7d0a91",
+        "size": 215840,
+        "sha256": "c5138ec820baf212f9fc8210b79e4ae6fe9d2285ebe47ca9a5f1037e8c7d0a91",
         "modes": [
           "clonedivers",
           "commandos"
@@ -9015,9 +9041,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47.gpu_resources",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/e7a68978b411e4a599828c910ebea8b4a7ff76e37993df14ee35248f1c97c048",
-        "size": 5401088,
-        "sha256": "e7a68978b411e4a599828c910ebea8b4a7ff76e37993df14ee35248f1c97c048",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/b7b27a1e686c75103660bfcc6febd44d13c44e2f8f2635b160f2848a967aaded",
+        "size": 116808576,
+        "sha256": "b7b27a1e686c75103660bfcc6febd44d13c44e2f8f2635b160f2848a967aaded",
         "modes": [
           "clonedivers",
           "commandos"
@@ -9029,9 +9055,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47.gpu_resources",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f0b88cb9183acc8543b63b215b2072a9877e7a07307b0af276b5d32371bae20d",
-        "size": 2255360,
-        "sha256": "f0b88cb9183acc8543b63b215b2072a9877e7a07307b0af276b5d32371bae20d",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/4731f5bdd5d26d9b20ad677c119b12990818d5327f47dfe0355b74f0242f20a5",
+        "size": 41910720,
+        "sha256": "4731f5bdd5d26d9b20ad677c119b12990818d5327f47dfe0355b74f0242f20a5",
         "modes": [
           "clonedivers",
           "commandos"
@@ -9043,9 +9069,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47.gpu_resources",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/5ff6b291cb9ab3a32df08f410d04d7abc8334c247bc7f5e662ccac26c56c0965",
-        "size": 1272320,
-        "sha256": "5ff6b291cb9ab3a32df08f410d04d7abc8334c247bc7f5e662ccac26c56c0965",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f56fefa273c1e670e868a37b904e0966c7d4a74db38a3b9f727c025a2de66c50",
+        "size": 40659840,
+        "sha256": "f56fefa273c1e670e868a37b904e0966c7d4a74db38a3b9f727c025a2de66c50",
         "modes": [
           "clonedivers",
           "commandos"
@@ -9058,9 +9084,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47.gpu_resources",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/f2e1bf86f8039504410573009003d226f48a4d057809bfa6d666a844b24ddb42",
-        "size": 1138688,
-        "sha256": "f2e1bf86f8039504410573009003d226f48a4d057809bfa6d666a844b24ddb42",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/50f3c7a1a852689505fc708d654fd0ce9183064ecc15ebed3d9c8f6bb2b3bc60",
+        "size": 14395584,
+        "sha256": "50f3c7a1a852689505fc708d654fd0ce9183064ecc15ebed3d9c8f6bb2b3bc60",
         "modes": [
           "clonedivers",
           "commandos"
@@ -9098,24 +9124,37 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47.stream",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/a804e249cfebdfeb0ed251861c870ee255a5e3c3b6a0843dc4d5b8196c97fb39",
-        "size": 4194432,
-        "sha256": "a804e249cfebdfeb0ed251861c870ee255a5e3c3b6a0843dc4d5b8196c97fb39",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/2106dc21de908e2de79f18ef2df67a6e5d3e5f29a7ffa97c42ac242b5dce29e1",
+        "size": 76232192,
+        "sha256": "2106dc21de908e2de79f18ef2df67a6e5d3e5f29a7ffa97c42ac242b5dce29e1",
         "modes": [
           "clonedivers",
           "commandos"
         ],
         "option": "mixed-droids",
         "textureProfiles": [
-          "lighter",
+          "lighter"
+        ]
+      },
+      {
+        "name": "9ba626afa44a3aa3.patch_47.stream",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/44870e48ba83cdd46870e1833981552cf78930069870e06cbd23adae48d8dd9a",
+        "size": 5332672,
+        "sha256": "44870e48ba83cdd46870e1833981552cf78930069870e06cbd23adae48d8dd9a",
+        "modes": [
+          "clonedivers",
+          "commandos"
+        ],
+        "option": "mixed-droids",
+        "textureProfiles": [
           "reduced1024"
         ]
       },
       {
         "name": "9ba626afa44a3aa3.patch_47.stream",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/d12bf3e1ab7e8923a59c27ba3d15a0ff0f5adb3d5b1042c6b74b0bae74864688",
-        "size": 1048704,
-        "sha256": "d12bf3e1ab7e8923a59c27ba3d15a0ff0f5adb3d5b1042c6b74b0bae74864688",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/194f9a7a49a6a837dc47b14a9fe8f5754943b5afc831bdf9a20f94337a2a2835",
+        "size": 1334336,
+        "sha256": "194f9a7a49a6a837dc47b14a9fe8f5754943b5afc831bdf9a20f94337a2a2835",
         "modes": [
           "clonedivers",
           "commandos"
@@ -9127,9 +9166,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_47.stream",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/6cc2f1f86a264f762d2808a18fbd0ca021a80eb98516eb991f30820b327bcb35",
-        "size": 262272,
-        "sha256": "6cc2f1f86a264f762d2808a18fbd0ca021a80eb98516eb991f30820b327bcb35",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.11.28-r26-files/6904fd84d15969dab79926faad843de52f944698548ad09a6fc3df8d61b076ad",
+        "size": 334784,
+        "sha256": "6904fd84d15969dab79926faad843de52f944698548ad09a6fc3df8d61b076ad",
         "modes": [
           "clonedivers",
           "commandos"
@@ -9140,6 +9179,6 @@
         ]
       }
     ],
-    "totalSize": 36908052135
+    "totalSize": 37335750247
   }
 }

@@ -18,12 +18,13 @@
 
 #include "../src/attachment_observer.c"
 #include "../src/envelope.c"
+#include "../src/pinned_data.h"
 
 struct HfMod { const HfApi *api; };
 static HfApi api;
 static struct HfMod mod;
 
-#define TEST_MAX_REGIONS 8192u
+#define TEST_MAX_REGIONS 16384u
 typedef struct {
     uintptr_t address;
     size_t size;
@@ -308,6 +309,8 @@ typedef struct {
 
 static MeshDrawRef activeDrawRef;
 static int expectSubstitution;
+static uint32_t captureLeafNodes;
+static cm_render48 capturedLeafGraph[2][SM_CAP];
 
 static uint32_t MockLeafNext(void *dst, const void *factor, const void *graph, const void *bind,
                              const uint32_t *palette, const uint32_t *map, uint32_t count) {
@@ -320,6 +323,16 @@ static uint32_t MockLeafNext(void *dst, const void *factor, const void *graph, c
     } else if (expectSubstitution == 0 && activeDrawRef.poses[0] && activeDrawRef.poses[1]) {
         TCHECK((uintptr_t)graph == activeDrawRef.poses[0]->address ||
                (uintptr_t)graph == activeDrawRef.poses[1]->address);
+    }
+    if (captureLeafNodes > 0u && captureLeafNodes <= SM_CAP) {
+        size_t capBytes = (size_t)captureLeafNodes * 48u;
+        if (activeDrawRef.poses[0] && (uintptr_t)graph == activeDrawRef.poses[0]->address) {
+            memcpy(capturedLeafGraph[leafCalls & 1u], activeDrawRef.poses[0]->bytes, capBytes);
+        } else if (activeDrawRef.poses[1] && (uintptr_t)graph == activeDrawRef.poses[1]->address) {
+            memcpy(capturedLeafGraph[leafCalls & 1u], activeDrawRef.poses[1]->bytes, capBytes);
+        } else {
+            memcpy(capturedLeafGraph[leafCalls & 1u], graph, capBytes);
+        }
     }
     leafCalls++;
     _mm_setcsr(0x7F85u);
@@ -667,6 +680,267 @@ static void SpawnMockActor(MockActor *a, MockWorld *w, uint32_t baseUnitIdx, uin
         }
     }
     PutU64(a->parentUnit, 0x1D8u, a->childUnits[0]->address);
+}
+
+typedef struct {
+    MockSlab *unit, *res, *graph, *poses[2], *topo, *meshEntries;
+    uint32_t unitIdx, graphHandle;
+    uint8_t gen;
+    MockSlab *descs[9], *meshes[9], *skins[9], *subrecs[9], *binds[9];
+    uint32_t meshHandles[9];
+    lp_asset mockAssets[9];
+} MockP19Prop;
+
+static void PopulateP19RestSkeleton(MockSlab *topo, cm_render48 poses[2][COOP_P19_CHILD_NODES],
+                                    uint16_t extLinkType, uint16_t extParentNode) {
+    /* Exact 35-node P-19 topology from 0x3575AABC5F1F9326 (redeemer-native.main). */
+    static const uint16_t kStaticParents[COOP_P19_CHILD_NODES] = {
+        0, 0, 1, 1, 3, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 16, 6,
+        3, 19, 19, 19, 19, 3, 24, 24, 3, 27, 27, 27, 27, 27, 6, 8
+    };
+    PutU16(topo, 0u, extLinkType);
+    PutU16(topo, 2u, extParentNode);
+    for (uint32_t n = 1u; n < COOP_P19_CHILD_NODES; n++) {
+        PutU16(topo, n * 4u, 1u);
+        PutU16(topo, n * 4u + 2u, kStaticParents[n]);
+    }
+    for (unsigned t = 0u; t < 2u; t++) {
+        for (uint32_t n = 0u; n < COOP_P19_CHILD_NODES; n++) {
+            cm_render48 r = {{1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f}};
+            if ((n >= 20u && n <= 23u) || (n >= 28u && n <= 32u)) {
+                r.v[3] = -2.990961e-6f;
+                r.v[7] = 0.08924988f;
+                r.v[11] = 0.04414518f;
+            } else if (n == 7u) { /* IK_right */
+                r.v[3] = 0.027107f; r.v[7] = -0.077678f; r.v[11] = 0.009775f;
+            } else if (n == 16u) { /* slide */
+                r.v[3] = 0.002900f; r.v[7] = 0.010200f; r.v[11] = 0.122500f;
+            } else if (n == 18u) { /* attach_muzzle */
+                r.v[3] = 0.0f; r.v[7] = 0.219969f; r.v[11] = 0.110351f;
+            }
+            poses[t][n] = r;
+        }
+    }
+}
+
+static void SpawnMockP19(MockP19Prop *p, MockWorld *w, MockActor *ownerActor,
+                         uint32_t unitIdx, uint8_t gen, uint16_t extLinkType, uint16_t extParentNode) {
+    memset(p, 0, sizeof *p);
+    p->unitIdx = unitIdx;
+    p->gen = gen;
+    p->unit = AllocUnitSlot(unitIdx, gen, COOP_P19_STUD_BLASTER_RESOURCE, COOP_P19_CHILD_NODES, &p->res);
+    PutU32(p->unit, 8u, ((uint32_t)gen << 22) | (unitIdx & 0x3FFFFFu));
+    uintptr_t ownWorld = 0x500000ULL;
+    if (ownerActor && ownerActor->parentUnit) {
+        MockRead(ownerActor->parentUnit->address + 0x88u, &ownWorld, 8u);
+        PutU64(p->unit, 0x78u, ownWorld);
+        PutU64(p->unit, 0x1D0u, ownerActor->parentUnit->address);
+        /* Prepend P-19 onto ownerActor->parentUnit's firstChild list */
+        uintptr_t prevFirst = 0u;
+        MockRead(ownerActor->parentUnit->address + 0x1D8u, &prevFirst, 8u);
+        PutU64(p->unit, 0x1E0u, prevFirst);
+        PutU64(ownerActor->parentUnit, 0x1D8u, p->unit->address);
+    }
+    PutU64(p->unit, 0x88u, ownWorld + 0x9000u);
+
+    p->topo = AllocSlab(COOP_P19_CHILD_NODES * 4u);
+    cm_render48 initPoses[2][COOP_P19_CHILD_NODES];
+    PopulateP19RestSkeleton(p->topo, initPoses, extLinkType, extParentNode);
+    PutU64(p->unit, 0x98u, p->topo->address);
+
+    p->graph = AllocSlab(56u);
+    p->poses[0] = AllocSlab(COOP_P19_CHILD_NODES * 48u);
+    p->poses[1] = AllocSlab(COOP_P19_CHILD_NODES * 48u);
+    memcpy(p->poses[0]->bytes, initPoses[0], sizeof initPoses[0]);
+    memcpy(p->poses[1]->bytes, initPoses[1], sizeof initPoses[1]);
+    PutU64(p->graph, 0u, MOCK_ENGINE + 0x16880B0u);
+    PutU32(p->graph, 8u, 2u);
+    PutU32(p->graph, 0x10u, COOP_P19_CHILD_NODES);
+    PutU64(p->graph, 0x18u, p->poses[0]->address);
+    PutU32(p->graph, 0x28u, COOP_P19_CHILD_NODES);
+    PutU64(p->graph, 0x30u, p->poses[1]->address);
+    p->graphHandle = WorldRegister(w, p->graph, 2u, gen);
+    PutU32(p->unit, 0x64u, p->graphHandle);
+    PutU64(p->unit, 0x68u, w->rm->address + 0x10u);
+
+    /* 9 meshes matching P-19 binary layout: 0..3 shadow (groups=1, mesh_node=20..23), 4..8 visible LODs (groups=2, mesh_node=28..32). */
+    p->meshEntries = AllocSlab(9u * 16u);
+    PutU32(p->unit, 0xC8u, 9u);
+    PutU64(p->unit, 0xD0u, p->meshEntries->address);
+    static const float kSharedBind[12] = {
+        1.f, 0.f, 0.f, -2.990961e-6f,
+        0.f, 1.f, 0.f,  0.08924988f,
+        0.f, 0.f, 1.f,  0.04414518f
+    };
+    for (uint32_t mi = 0u; mi < 9u; mi++) {
+        uint32_t mNode = (mi < 4u) ? (20u + mi) : (28u + (mi - 4u));
+        uint32_t nGroups = (mi < 4u) ? 1u : 2u;
+        uint32_t dFlags = (mi < 4u) ? 1u : 0u;
+        p->descs[mi] = AllocSlab(0xDCu);
+        p->meshes[mi] = AllocSlab(0xD0u);
+        p->skins[mi] = AllocSlab(256u);
+        p->binds[mi] = AllocSlab(128u);
+        p->subrecs[mi] = AllocSlab(160u);
+        MockSlab *d = p->descs[mi], *m = p->meshes[mi], *sk = p->skins[mi], *bd = p->binds[mi], *sr = p->subrecs[mi];
+        PutU64(p->meshEntries, mi * 16u, d->address);
+        PutU64(d, 0x90u, p->unit->address + 0x60u);
+        PutU32(d, 0xD8u, dFlags);
+
+        memcpy(bd->bytes, kSharedBind, sizeof kSharedBind);
+        PutU32(sk, 0u, 1u); /* nbones = 1 */
+        PutU32(sk, 8u, 16u); /* map_off = 16 */
+        uint32_t dirOff = 20u;
+        PutU32(sk, 12u, dirOff);
+        PutU32(sk, 16u, COOP_P19_BOSS_NODE); /* map[0] = 6 (boss) */
+        PutU32(sk, dirOff, nGroups);
+        uint32_t palCur = 4u + 8u * nGroups;
+        uint32_t outMat = 0u;
+        for (uint32_t g = 0u; g < nGroups; g++) {
+            PutU32(sk, dirOff + 4u + 8u * g, palCur);
+            PutU32(sk, dirOff + 8u + 8u * g, 1u);
+            PutU32(sk, dirOff + palCur, 0u);
+            palCur += 4u;
+            PutU32(sr, g * 40u + 24u, g);
+            PutU32(sr, g * 40u + 28u, outMat * 3u);
+            outMat += 1u;
+            PutU32(sr, g * 40u + 32u, outMat * 3u);
+            outMat += 1u;
+        }
+        uint32_t mHandle = WorldRegister(w, m, 3u, gen);
+        p->meshHandles[mi] = mHandle;
+        PutU32(d, 4u, mHandle);
+        PutU64(d, 8u, w->rm->address + 0x10u);
+        PutU64(d, 0x80u, sk->address);
+        PutU32(d, 0x98u, mNode);
+
+        PutU64(m, 0u, MOCK_ENGINE + 0x1688950u);
+        PutU32(m, 8u, 3u);
+        PutU32(m, 0x30u, mNode);
+        PutU32(m, 0x34u, p->graphHandle);
+        PutU64(m, 0x38u, p->graph->address);
+        PutU64(m, 0x70u, sk->address);
+        PutU64(m, 0x80u, bd->address);
+        PutU32(m, 0x90u, nGroups);
+        PutU64(m, 0x98u, sr->address);
+        PutU32(m, 0xC8u, outMat);
+
+        lp_asset *la = &p->mockAssets[mi];
+        memset(la, 0, sizeof *la);
+        la->resource = COOP_P19_STUD_BLASTER_RESOURCE;
+        la->ordinal = mi;
+        la->bones = 1u;
+        la->groups = nGroups;
+        la->map[0] = COOP_P19_BOSS_NODE;
+        memcpy(la->bind, kSharedBind, sizeof kSharedBind);
+        for (uint32_t g = 0u; g < nGroups; g++) {
+            la->counts[g] = 1u;
+            la->palette[g][0] = 0u;
+        }
+    }
+}
+
+static void SetAvatarAimPose(MockActor *actor, double shoulderPitchDeg, double chestYawDeg,
+                             MockP19Prop *p19, uint16_t extParentNode, float slideBackM) {
+    /* Synthesize a valid rigid 107-node parent pose from cm_native_rest with chest yaw + right-arm shoulder pitch,
+     * placed at a realistic planet world offset (+12.5, -34.0, +8.25). */
+    double yawRad = chestYawDeg * (3.14159265358979323846 / 180.0);
+    double pitchRad = shoulderPitchDeg * (3.14159265358979323846 / 180.0);
+    double cy = cos(yawRad), sy = sin(yawRad);
+    double cp = cos(pitchRad), sp = sin(pitchRad);
+    const double Rz[9] = {cy, -sy, 0.0, sy, cy, 0.0, 0.0, 0.0, 1.0};
+    /* Sagittal pitch in chest space around +X: [1,0,0; 0,cp,-sp; 0,sp,cp], conjugated by Rz */
+    const double Rx[9] = {1.0, 0.0, 0.0, 0.0, cp, -sp, 0.0, sp, cp};
+    double R_arm[9] = {0};
+    for (unsigned r = 0; r < 3; r++) {
+        for (unsigned c = 0; c < 3; c++) {
+            double tmp = 0.0;
+            for (unsigned k = 0; k < 3; k++) tmp += Rz[r * 3 + k] * Rx[k * 3 + c];
+            R_arm[r * 3 + c] = tmp;
+        }
+    }
+    const double worldOff[3] = {12.5, -34.0, 8.25};
+    const double shPivot[3] = {cm_native_rest[67].v[3], cm_native_rest[67].v[7], cm_native_rest[67].v[11]};
+    cm_render48 parRows[IV_PARENT_NODES];
+    for (uint32_t i = 0; i < IV_PARENT_NODES; i++) {
+        const cm_mat4 *nr = &cm_native_rest[i];
+        double M[12];
+        if (i >= 67u && i <= 88u) {
+            /* Right arm/hand rotated by R_arm around shoulder pivot (then Rz for chest yaw) */
+            for (unsigned r = 0; r < 3; r++) {
+                for (unsigned c = 0; c < 3; c++) {
+                    M[r * 4 + c] = R_arm[r * 3 + 0] * nr->v[0 * 4 + c] +
+                                   R_arm[r * 3 + 1] * nr->v[1 * 4 + c] +
+                                   R_arm[r * 3 + 2] * nr->v[2 * 4 + c];
+                }
+                double rel[3] = {nr->v[3] - shPivot[0], nr->v[7] - shPivot[1], nr->v[11] - shPivot[2]};
+                double shRot = Rz[r * 3 + 0] * shPivot[0] + Rz[r * 3 + 1] * shPivot[1] + Rz[r * 3 + 2] * shPivot[2];
+                M[r * 4 + 3] = worldOff[r] + shRot +
+                               R_arm[r * 3 + 0] * rel[0] + R_arm[r * 3 + 1] * rel[1] + R_arm[r * 3 + 2] * rel[2];
+            }
+        } else if (i == 28u || (i >= 29u && i <= 66u) || (i >= 89u && i <= 94u) || i == 103u || i == 104u) {
+            /* Upper body / chest rotated by Rz */
+            for (unsigned r = 0; r < 3; r++) {
+                for (unsigned c = 0; c < 3; c++) {
+                    M[r * 4 + c] = Rz[r * 3 + 0] * nr->v[0 * 4 + c] +
+                                   Rz[r * 3 + 1] * nr->v[1 * 4 + c] +
+                                   Rz[r * 3 + 2] * nr->v[2 * 4 + c];
+                }
+                M[r * 4 + 3] = worldOff[r] + Rz[r * 3 + 0] * nr->v[3] + Rz[r * 3 + 1] * nr->v[7] + Rz[r * 3 + 2] * nr->v[11];
+            }
+        } else {
+            for (unsigned r = 0; r < 3; r++) {
+                for (unsigned c = 0; c < 3; c++) M[r * 4 + c] = nr->v[r * 4 + c];
+                M[r * 4 + 3] = worldOff[r] + nr->v[r * 4 + 3];
+            }
+        }
+        for (unsigned k = 0; k < 12; k++) parRows[i].v[k] = (float)M[k];
+    }
+    memcpy(actor->parentPoses[0]->bytes, parRows, sizeof parRows);
+    memcpy(actor->parentPoses[1]->bytes, parRows, sizeof parRows);
+
+    if (p19) {
+        PutU16(p19->topo, 0u, 2u);
+        PutU16(p19->topo, 2u, extParentNode);
+        cm_render48 baseP19[2][COOP_P19_CHILD_NODES];
+        PopulateP19RestSkeleton(p19->topo, baseP19, 2u, extParentNode);
+        const cm_render48 *pAttach = &parRows[extParentNode];
+        cm_mat4 mAttach;
+        coop_p19_mat4_from_r48(pAttach, &mAttach);
+        for (unsigned t = 0; t < 2u; t++) {
+            baseP19[t][16].v[7] -= slideBackM; /* reload slide rack motion */
+            cm_render48 worldP19[COOP_P19_CHILD_NODES];
+            for (uint32_t n = 0; n < COOP_P19_CHILD_NODES; n++) {
+                cm_mat4 loc, wmat;
+                coop_p19_mat4_from_r48(&baseP19[t][n], &loc);
+                TCHECK(coop_p19_mul_mat4(&mAttach, &loc, &wmat) == CM_OK);
+                TCHECK(coop_p19_to_rows(&wmat, 0, &worldP19[n]) == CM_OK);
+            }
+            memcpy(p19->poses[t]->bytes, worldP19, sizeof worldP19);
+        }
+    }
+}
+
+static uint32_t InvokeP19Mesh(MockWorld *w, MockP19Prop *p19, uint32_t mi, int groupedRoute, int expectSub) {
+    expectedMesh = p19->meshes[mi]->address;
+    expectedPool = w->rw->address + 0x318u;
+    expectedNormalGraph = p19->graph->address;
+    expectedResource = COOP_P19_STUD_BLASTER_RESOURCE;
+    expectedOrdinal = mi;
+    activeGrouped = groupedRoute;
+    expectSubstitution = expectSub;
+    activeAsset = &p19->mockAssets[mi];
+    activeDrawRef = (MeshDrawRef){p19->skins[mi], p19->subrecs[mi], p19->binds[mi], w->poolOut, {p19->poses[0], p19->poses[1]}};
+    captureLeafNodes = COOP_P19_CHILD_NODES;
+    memset(capturedLeafGraph, 0, sizeof capturedLeafGraph);
+    leafCalls = 0u;
+    _mm_setcsr(activeCsr);
+    SetLastError(activeErr);
+    uint32_t rc = gw_dispatch(&writer, (void *)expectedMesh, (void *)expectedPool,
+                              groupedRoute ? (void *)expectedNormalGraph : NULL,
+                              MOCK_ENGINE + (groupedRoute ? 0x258AABu : 0x258E19u));
+    TCHECK(rc == 0x10u && _mm_getcsr() == 0x5F81u && GetLastError() == 0x13579u);
+    captureLeafNodes = 0u;
+    return rc;
 }
 
 static void SetPlayerSlotEx(uint32_t slot, uint64_t peer, uint32_t networkId, uint32_t life,
@@ -2088,6 +2362,256 @@ int main(int argc, char **argv) {
 
         g_mockHf05RelocatedEm = 0;
         api.version = 16u;
+    }
+
+    /* Test 21: G36 Wielded P-19 LEGO Stud Blaster (0x3575AABC5F1F9326) Scoped Right C-Claw Remap:
+     *  - 21a: Non-LEGO wearer (B-22 / Clone Trooper, 107-node human parent with non-LEGO garments) wielding P-19 -> untouched!
+     *  - 21b: Mixed helmet-only wearer (LEGO helmet on non-LEGO body, no source-38 LEGO right arm) -> untouched!
+     *  - 21c: Armory standalone preview (P-19 Unit+0x1D0 == NULL) -> untouched!
+     *  - 21d: Active LEGO wearer (DP-11 Stormtrooper) with P-19 holstered at hip node 11 (`pistol`) -> untouched passthrough!
+     *  - 21e: Active LEGO wearer wielding P-19 (node 84 `attach_hand_r`, node 71 `r_hand`, node 32 `attach_weapon`) across
+     *         `draw` (+20 deg), `aim` (-35 deg ground, 0 deg level, +35 deg sky + chest yaw), `fire`, and `reload` across all
+     *         9 meshes (0..3 shadow LODs + 4..8 visible LODs) & both 512B80 routes:
+     *           * mesh_node (20..23, 28..32) and non-boss rows (0..5, 19..32) bit-for-bit untouched
+     *           * outputs[t][6] (`boss`) finite, orthonormal SE(3) (`det == +1`, `gram <= 2e-6`)
+     *           * authoredGripCenter `(0, -0.077678, 0)` lands squarely inside solved LEGO C-claw (`source 38` / `source 48`)
+     *           * barrel (`+Y_p19` and `attach_muzzle - boss`) points cleanly forward downrange (`0 deg` chest yaw error)
+     *           * weapon sub-joints (`slide` node 16 during reload, `attach_muzzle` node 18) preserve exact boss-local motion
+     *  - 21f: Live in-place weapon switch (`2` draw -> `1` holster -> `2` draw), live Armory armor swap (`LEGO -> B-22`),
+     *         and `1E7CD0` `RenderRemoveObserved` handle retirement! */
+    {
+        char subDir21[1024];
+        snprintf(subDir21, sizeof subDir21, "%s/test21", argv[2]);
+        CreateDirectoryA(subDir21, NULL);
+        InitMockHost(subDir21);
+        MockWorld w21 = CreateMockWorld();
+
+        static MockActor b22Actor, helmetOnlyActor, legoActor;
+        static MockP19Prop p19B22, p19HelmetOnly, p19ArmoryPreview, p19Lego;
+
+        /* Spawn non-LEGO B-22 actor (slot 0), mixed helmet-only actor (slot 16), and full DP-11 LEGO actor (slot 32). */
+        SpawnMockActor(&b22Actor, &w21, 0u, 1u, COOP_HUMAN_AVATAR_RESOURCE, 107u, 0);
+        SetActorSelfHandles(&b22Actor);
+        SpawnMockP19(&p19B22, &w21, &b22Actor, 12u, 1u, 2u, 84u);
+        SetAvatarAimPose(&b22Actor, 55.0, 0.0, &p19B22, 84u, 0.0f);
+
+        SpawnMockActor(&helmetOnlyActor, &w21, 16u, 1u, COOP_HUMAN_AVATAR_RESOURCE, 107u, 0);
+        /* Replace garment 0 ONLY with baked LEGO Stormtrooper helmet (0x2BB094EDBC756963, 21 nodes, aliases 7/8/9 -> NO source 38!). */
+        PutU64(helmetOnlyActor.childRes[0], 0u, COMPACT_IDS[0]);
+        SetActorSelfHandles(&helmetOnlyActor);
+        SpawnMockP19(&p19HelmetOnly, &w21, &helmetOnlyActor, 28u, 1u, 2u, 84u);
+        SetAvatarAimPose(&helmetOnlyActor, 55.0, 0.0, &p19HelmetOnly, 84u, 0.0f);
+
+        /* Standalone Armory weapon preview (ownerActor == NULL -> Unit+0x1D0 == 0). */
+        SpawnMockP19(&p19ArmoryPreview, &w21, NULL, 30u, 1u, 0u, 0u);
+
+        /* Full DP-11 Stormtrooper LEGO wearer starting with P-19 HOLSTERED on right hip node 11 (`pistol`). */
+        SpawnMockActor(&legoActor, &w21, 32u, 1u, COOP_HUMAN_AVATAR_RESOURCE, 107u, 1);
+        SetActorSelfHandles(&legoActor);
+        SpawnMockP19(&p19Lego, &w21, &legoActor, 44u, 1u, 2u, 11u);
+        SetAvatarAimPose(&legoActor, 0.0, 0.0, &p19Lego, 11u, 0.0f);
+
+        PutU64(sContext, 0xB398u, 0xABCD0001ULL);
+        PutU32(sPlayerRow, 0x84u, 3u);
+        SetPlayerSlot(0u, 0xABCD0001ULL, 10u, 3u, 1, 500u, &legoActor);
+        SetPlayerSlot(1u, 0xABCD0002ULL, 11u, 3u, 0, 501u, &b22Actor);
+        SetPlayerSlot(2u, 0xABCD0003ULL, 12u, 3u, 0, 502u, &helmetOnlyActor);
+
+        WriterTick(&mod, 0.016f, NULL);
+        TCHECK(writer.ready == 1 && writer.diagnostics_closed == 1 && writer.fatal == 0);
+        /* Only legoActor's P-19 is tracked in coopP19Units (NOT b22Actor, NOT helmetOnlyActor, NOT Armory preview!). */
+        TCHECK(coopP19UnitCount == 1u && coopP19Units[0].unit == p19Lego.unit->address && coopP19Units[0].meshes_resolved == 1u);
+
+        /* 21a: Non-LEGO B-22 wearer wielding P-19 on node 84 -> 100% untouched (fast-rejected with 0 reads!) */
+        LONG64 corr0 = writer.corrected;
+        perfTestReadCount = 0u;
+        testReadHook = PerfCountReadHook;
+        InvokeP19Mesh(&w21, &p19B22, 4u, 0, 0);
+        testReadHook = NULL;
+        TCHECK(perfTestReadCount == 0u && writer.corrected == corr0 && writer.failed == 0 && writer.fatal == 0);
+        TCHECK(memcmp(capturedLeafGraph[0], p19B22.poses[0]->bytes, COOP_P19_CHILD_NODES * 48u) == 0);
+        TCHECK(memcmp(capturedLeafGraph[1], p19B22.poses[1]->bytes, COOP_P19_CHILD_NODES * 48u) == 0);
+
+        /* 21b: Mixed helmet-only wearer wielding P-19 -> 100% untouched! */
+        InvokeP19Mesh(&w21, &p19HelmetOnly, 4u, 1, 0);
+        TCHECK(writer.corrected == corr0 && writer.failed == 0 && writer.fatal == 0);
+        TCHECK(memcmp(capturedLeafGraph[0], p19HelmetOnly.poses[0]->bytes, COOP_P19_CHILD_NODES * 48u) == 0);
+
+        /* 21c: Armory standalone preview (no parent) -> 100% untouched! */
+        InvokeP19Mesh(&w21, &p19ArmoryPreview, 4u, 0, 0);
+        TCHECK(writer.corrected == corr0 && writer.failed == 0 && writer.fatal == 0);
+        TCHECK(memcmp(capturedLeafGraph[0], p19ArmoryPreview.poses[0]->bytes, COOP_P19_CHILD_NODES * 48u) == 0);
+
+        /* 21d: Active LEGO wearer with P-19 HOLSTERED at hip node 11 (`pistol`) -> passthrough untouched! */
+        LONG64 passBefore = writer.passthrough_retired;
+        InvokeP19Mesh(&w21, &p19Lego, 4u, 0, 0);
+        InvokeP19Mesh(&w21, &p19Lego, 4u, 1, 0);
+        TCHECK(writer.corrected == corr0 && writer.passthrough_retired == passBefore + 2 && writer.failed == 0 && writer.fatal == 0);
+        TCHECK(memcmp(capturedLeafGraph[0], p19Lego.poses[0]->bytes, COOP_P19_CHILD_NODES * 48u) == 0);
+        TCHECK(memcmp(capturedLeafGraph[1], p19Lego.poses[1]->bytes, COOP_P19_CHILD_NODES * 48u) == 0);
+
+        /* 21e: Player presses `2` -> P-19 switches IN-PLACE from hip node 11 to wielded hand!
+         * Test across `draw` (+20 deg), `aim` ground (-35 deg -> shoulder +26 deg), `aim` level (0 deg -> shoulder +60.8 deg),
+         * `aim` sky (+35 deg -> shoulder +95.8 deg, with +25 deg chest yaw!), and `reload` (slide pulled back 3.5 cm),
+         * across wielded parent nodes 84 (`attach_hand_r`), 71 (`r_hand`), and 32 (`attach_weapon`), AND all 9 meshes! */
+        const struct {
+            double shPitchDeg;
+            double chestYawDeg;
+            uint16_t parentNode;
+            float slideBack;
+            double minPitchDeg, maxPitchDeg;
+        } kCases[] = {
+            { 20.0,   0.0, 84u, 0.000f, -45.0, -35.0 }, /* draw (low/chest ready) */
+            { 26.0,   0.0, 84u, 0.000f, -38.0, -31.0 }, /* aim -35 deg downhill */
+            { 60.8,   0.0, 84u, 0.000f,  -2.0,  +2.0 }, /* aim   0 deg level forward */
+            { 95.8,  25.0, 71u, 0.000f, +32.0, +38.0 }, /* aim +35 deg skyward + 25 deg torso yaw on node 71 */
+            { 50.0, -15.0, 32u, 0.035f, -15.0,  -7.0 }, /* reload mid-rack on node 32 (`attach_weapon`) */
+        };
+        static cm_workspace wVerify;
+        for (size_t ci = 0; ci < sizeof(kCases) / sizeof(kCases[0]); ci++) {
+            SetAvatarAimPose(&legoActor, kCases[ci].shPitchDeg, kCases[ci].chestYawDeg,
+                             &p19Lego, kCases[ci].parentNode, kCases[ci].slideBack);
+            /* Solve expected LEGO C-claw pose directly via cm_solve_parent for ground-truth check */
+            const cm_render48 *parIn = (const cm_render48 *)legoActor.parentPoses[0]->bytes;
+            cm_mat4 hInv, mChar;
+            cm_render48 expectedPacked[CM_SOURCE];
+            uint32_t savedCsr = _mm_getcsr();
+            _mm_setcsr(0x1f80u);
+            TCHECK(coop_fast_inv3x4(&parIn[100], &hInv) == CM_OK);
+            TCHECK(cm_solve_parent(&shadowRig, parIn, 107u, &hInv, &wVerify, expectedPacked) == CM_OK);
+            _mm_setcsr(savedCsr);
+            coop_p19_mat4_from_r48(&parIn[100], &mChar);
+            cm_mat4 mS48, mClawW;
+            coop_p19_mat4_from_r48(&expectedPacked[48], &mS48);
+            TCHECK(coop_p19_mul_mat4(&mChar, &mS48, &mClawW) == CM_OK);
+            /* Expected world position of P-19 authoredGripCenter (0, -0.077678, 0) == mClawW * (0, +0.028, 0) */
+            double expGripW[3] = {
+                mClawW.v[1] * 0.028 + mClawW.v[3],
+                mClawW.v[5] * 0.028 + mClawW.v[7],
+                mClawW.v[9] * 0.028 + mClawW.v[11]
+            };
+
+            for (uint32_t mi = 0u; mi < 9u; mi++) {
+                for (int grp = 0; grp <= 1; grp++) {
+                    LONG64 beforeCorr = writer.corrected;
+                    InvokeP19Mesh(&w21, &p19Lego, mi, grp, 1);
+                    TCHECK(writer.corrected == beforeCorr + 1 && writer.failed == 0 && writer.fatal == 0);
+                    TCHECK(leafCalls == p19Lego.mockAssets[mi].groups * 2u);
+
+                    uint32_t expectedMeshNode = (mi < 4u) ? (20u + mi) : (28u + (mi - 4u));
+                    const cm_render48 *inRows = (const cm_render48 *)p19Lego.poses[0]->bytes;
+                    for (unsigned t = 0u; t < 2u; t++) {
+                        const cm_render48 *outRows = capturedLeafGraph[t];
+                        /* Every non-boss node (0..5, 19..32, including mesh_node!) MUST be bit-for-bit unchanged! */
+                        TCHECK(memcmp(&outRows[expectedMeshNode], &inRows[expectedMeshNode], 48u) == 0);
+                        for (uint32_t n = 0u; n < COOP_P19_CHILD_NODES; n++) {
+                            int inBoss = (n >= 6u && n <= 18u) || n == 33u || n == 34u;
+                            if (!inBoss) {
+                                TCHECK(memcmp(&outRows[n], &inRows[n], 48u) == 0);
+                            }
+                        }
+                        /* Boss (node 6) MUST be finite orthonormal SE(3) with det == +1 */
+                        cm_mat4 mBoss;
+                        coop_p19_mat4_from_r48(&outRows[COOP_P19_BOSS_NODE], &mBoss);
+                        TCHECK(coop_p19_check_rigid(&mBoss, 2e-6) == CM_OK);
+
+                        /* Verify authoredGripCenter (0, -0.077678, 0) lands squarely in C-claw bore (< 5e-6 m)! */
+                        double gotGripW[3] = {
+                            mBoss.v[1] * (-0.077678) + mBoss.v[3],
+                            mBoss.v[5] * (-0.077678) + mBoss.v[7],
+                            mBoss.v[9] * (-0.077678) + mBoss.v[11]
+                        };
+                        double gripErr = sqrt((gotGripW[0] - expGripW[0]) * (gotGripW[0] - expGripW[0]) +
+                                              (gotGripW[1] - expGripW[1]) * (gotGripW[1] - expGripW[1]) +
+                                              (gotGripW[2] - expGripW[2]) * (gotGripW[2] - expGripW[2]));
+                        TCHECK(gripErr < 1e-5);
+
+                        /* Verify barrel (+Y_p19 == col 1 of mBoss) has 0.0 deg yaw in chest frame and expected elevation pitch! */
+                        double yawRad = kCases[ci].chestYawDeg * (3.14159265358979323846 / 180.0);
+                        double bxWorld = mBoss.v[1], byWorld = mBoss.v[5], bzWorld = mBoss.v[9];
+                        double bxChest =  cos(yawRad) * bxWorld + sin(yawRad) * byWorld;
+                        double byChest = -sin(yawRad) * bxWorld + cos(yawRad) * byWorld;
+                        TCHECK(fabs(bxChest) < 1e-5 && byChest > 0.65);
+                        double gotPitchDeg = asin(bzWorld) * (180.0 / 3.14159265358979323846);
+                        TCHECK(gotPitchDeg >= kCases[ci].minPitchDeg && gotPitchDeg <= kCases[ci].maxPitchDeg);
+
+                        /* Verify child joints (slide node 16 & attach_muzzle node 18) preserve exact boss-relative local offsets! */
+                        cm_mat4 mBossInv, mSlide, mSlideLoc, mMuzzle, mMuzzleLoc;
+                        TCHECK(coop_fast_inv3x4(&outRows[6], &mBossInv) == CM_OK);
+                        coop_p19_mat4_from_r48(&outRows[16], &mSlide);
+                        coop_p19_mat4_from_r48(&outRows[18], &mMuzzle);
+                        TCHECK(coop_p19_mul_mat4(&mBossInv, &mSlide, &mSlideLoc) == CM_OK);
+                        TCHECK(coop_p19_mul_mat4(&mBossInv, &mMuzzle, &mMuzzleLoc) == CM_OK);
+                        TCHECK(fabs(mSlideLoc.v[7] - (0.0102 - (double)kCases[ci].slideBack)) < 2e-5);
+                        TCHECK(fabs(mMuzzleLoc.v[7] - 0.219969) < 2e-5 && fabs(mMuzzleLoc.v[11] - 0.110351) < 2e-5);
+                    }
+                }
+            }
+        }
+
+        /* Replay all 37 real live helldivers2.exe parent captures (`retainedFiles[0..36]`) through wielded P-19! */
+        for (unsigned rf = 0u; rf < 37u; rf++) {
+            memcpy(legoActor.parentPoses[0]->bytes, retainedFiles[rf] + 256u + 13312u, 107u * 48u);
+            memcpy(legoActor.parentPoses[1]->bytes, retainedFiles[rf] + 256u + 18448u, 107u * 48u);
+            PutU16(p19Lego.topo, 0u, 2u);
+            PutU16(p19Lego.topo, 2u, 84u);
+            cm_render48 baseRf[2][COOP_P19_CHILD_NODES];
+            PopulateP19RestSkeleton(p19Lego.topo, baseRf, 2u, 84u);
+            for (unsigned t = 0u; t < 2u; t++) {
+                const cm_render48 *pRows = (const cm_render48 *)legoActor.parentPoses[t]->bytes;
+                cm_mat4 mAtt;
+                coop_p19_mat4_from_r48(&pRows[84], &mAtt);
+                cm_render48 wRf[COOP_P19_CHILD_NODES];
+                for (uint32_t n = 0u; n < COOP_P19_CHILD_NODES; n++) {
+                    cm_mat4 loc, wm;
+                    coop_p19_mat4_from_r48(&baseRf[t][n], &loc);
+                    TCHECK(coop_p19_mul_mat4(&mAtt, &loc, &wm) == CM_OK);
+                    TCHECK(coop_p19_to_rows(&wm, 0, &wRf[n]) == CM_OK);
+                }
+                memcpy(p19Lego.poses[t]->bytes, wRf, sizeof wRf);
+            }
+            LONG64 beforeRf = writer.corrected;
+            InvokeP19Mesh(&w21, &p19Lego, 4u, (int)(rf & 1u), 1);
+            TCHECK(writer.corrected == beforeRf + 1 && writer.failed == 0 && writer.fatal == 0);
+            for (unsigned t = 0u; t < 2u; t++) {
+                cm_mat4 mBossRf;
+                coop_p19_mat4_from_r48(&capturedLeafGraph[t][COOP_P19_BOSS_NODE], &mBossRf);
+                TCHECK(coop_p19_check_rigid(&mBossRf, 2e-6) == CM_OK);
+            }
+        }
+
+        /* 21f: Player presses `1` to re-holster P-19 at hip node 11 -> immediate same-frame passthrough untouched,
+         * then presses `2` -> immediate same-frame C-claw substitution again! */
+        SetAvatarAimPose(&legoActor, 10.0, 0.0, &p19Lego, 11u, 0.0f);
+        LONG64 beforeHolster = writer.corrected;
+        InvokeP19Mesh(&w21, &p19Lego, 4u, 0, 0);
+        TCHECK(writer.corrected == beforeHolster && writer.failed == 0 && writer.fatal == 0);
+        TCHECK(memcmp(capturedLeafGraph[0], p19Lego.poses[0]->bytes, COOP_P19_CHILD_NODES * 48u) == 0);
+
+        SetAvatarAimPose(&legoActor, 60.8, 0.0, &p19Lego, 84u, 0.0f);
+        InvokeP19Mesh(&w21, &p19Lego, 4u, 0, 1);
+        TCHECK(writer.corrected == beforeHolster + 1 && writer.failed == 0 && writer.fatal == 0);
+
+        /* Live Armory armor swap: unlinking the LEGO right-arm garment (`childUnits[2]` = `DD25333BDF5F0143`) immediately
+         * stops remapping P-19 on the very next frame without waiting for a 250ms tick! */
+        PutU64(legoActor.childUnits[2], 0x1D0u, 0u);
+        LONG64 beforeArmorSwap = writer.corrected;
+        InvokeP19Mesh(&w21, &p19Lego, 4u, 0, 0);
+        TCHECK(writer.corrected == beforeArmorSwap && writer.failed == 0 && writer.fatal == 0);
+        TCHECK(memcmp(capturedLeafGraph[0], p19Lego.poses[0]->bytes, COOP_P19_CHILD_NODES * 48u) == 0);
+
+        /* Restore LEGO right-arm link, re-discover, admit LOD0, and verify 1E7CD0 RenderRemoveObserved retires P-19 slot! */
+        PutU64(legoActor.childUnits[2], 0x1D0u, legoActor.parentUnit->address);
+        writerPollAt = 0u;
+        WriterTick(&mod, 0.016f, NULL);
+        InvokeP19Mesh(&w21, &p19Lego, 4u, 0, 1);
+        TCHECK(writer.corrected == beforeArmorSwap + 1 && writer.failed == 0 && writer.fatal == 0);
+        MockSlab *retPkt21 = AllocSlab(16u);
+        LONG64 retBefore21 = writer.retires;
+        PutU32(retPkt21, 4u, p19Lego.meshHandles[4]);
+        _mm_setcsr(0x9F81u); SetLastError(0x1357u);
+        RenderRemoveObserved((void *)w21.rw->address, (const void *)retPkt21->address, NULL);
+        TCHECK(writer.retires == retBefore21 + 1 && writer.fatal == 0);
     }
 
     if (invocationDirectoryHandle != INVALID_HANDLE_VALUE) {

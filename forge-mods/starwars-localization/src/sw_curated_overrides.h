@@ -22,11 +22,12 @@ typedef struct SwCuratedOverride {
     const char* text;
 } SwCuratedOverride;
 
-static const SwCuratedOverride kSwEmpireCuratedOverrides[112] = {
+static const SwCuratedOverride kSwEmpireCuratedOverrides[115] = {
     { 0x03AF2CDAu, "DEATH STAR CONSTRUCTION SITE - PHASE 3" },
     { 0x045386A0u, "The TIE Napalm Airstrike stratagem is temporarily available to all Stormtroopers. (Replaces Eagle Napalm Airstrike)" },
     { 0x051396EFu, "Additional bomb mounts allow one more strike before the TIE flight returns to the Star Destroyer to rearm. (Replaces Eagle Rearm)" },
     { 0x07521031u, "The E-Web Emplacement stratagem is temporarily available to all Stormtroopers. (Replaces E/MG-101 HMG Emplacement)" },
+    { 0x07C64326u, "A lightly-armored Fast Recon Vehicle mounted with a heavy machinegun. (Replaces M-102 Gunner FRV)" },
     { 0x0D1998AEu, "TIE SQUADRON SWEEP\xe2""\x80""\x94""DIOXIS GAS" },
     { 0x0D289208u, "Death Star Turbolaser Bombardment Active" },
     { 0x0F56038Fu, "Components for the DS-1 Death Star are prefabricated across Imperial shipyards throughout the Galaxy, then shipped here under Star Destroyer escort to await assembly." },
@@ -120,6 +121,8 @@ static const SwCuratedOverride kSwEmpireCuratedOverrides[112] = {
     { 0xC6705196u, "When enemy infrastructure is in need of destruction, the Galactic Empire provides a Proton Bomb stratagem to all Stormtroopers, free of charge. [Vanilla: NUX-223 Hellbomb]" },
     { 0xC9B6BF68u, "The Proton Bomb is a tactical nuke powerful enough to destroy any perceivable target in its blast zone. For safety and budgetary reasons, it has to be armed manually once deployed. [Vanilla: NUX-223 Hellbomb]" },
     { 0xCFFC99DDu, "Reduces <i=1>TIE</i> Rearm time by <i=1>#VALUE%</i>." },
+    { 0xD3A0BC9Cu, "A specialized Fast Recon Vehicle equipped with heavier armor, a spiked ramming grille, and a roof-mounted heavy flamethrower at the expense of seating; this FRV can enable up to three Stormtroopers to deliver high-speed Justice, and forcefully clear obstructed transport routes. (Replaces M-104 Incinerator FRV)" },
+    { 0xD44D6BAFu, "A high-speed Fast Recon Vehicle equipped with an automated defense turret and a mounted supply rack, allowing frontline personnel to fully replenish ammunition and medical supplies on the move. (Replaces M-103 Supply FRV)" },
     { 0xD87E56E1u, "The Death Star activates low-power atmospheric sterilization pulses, burning away 50 km\xc2""\xb3"" of Gloom Spores per minute and exposing photosensitive Xeno variants to orbital UV radiation." },
     { 0xDC7F7DD0u, "Incoming Death Star TIE Strike" },
     { 0xDD31F8D7u, "<i=1>TIE Rearm</i> time is <i=1>#V_ONE%</i> slower." },
@@ -137,27 +140,31 @@ static const SwCuratedOverride kSwEmpireCuratedOverrides[112] = {
     { 0xF8DCE1DEu, "TIE SQUADRON SWEEP\xe2""\x80""\x94""DIOXIS GAS" },
     { 0xFEDB3183u, "The Death Star is currently unavailable." },
 };
-#define SW_EMPIRE_CURATED_COUNT (112u)
+#define SW_EMPIRE_CURATED_COUNT (115u)
 
-static const SwCuratedOverride kSwClonesCuratedOverrides[25] = {
+static const SwCuratedOverride kSwClonesCuratedOverrides[29] = {
+    { 0x01B7B0B4u, "Battlefield pickups contain <i=1>#V_ONE%</i> less ammo." },
     { 0x0772BEDBu, "Overloaded Gonk Droid" },
-    { 0x07C64326u, "A lightly-armored Fast Recon Vehicle mounted with a heavy repeating blaster. (Replaces M-102 Fast Recon Vehicle)" },
+    { 0x07C64326u, "A lightly-armored Fast Recon Vehicle mounted with a heavy repeating blaster. (Replaces M-102 Gunner FRV)" },
     { 0x101612BBu, "Call down an Overloaded Gonk Droid to destroy the Laser Obelisk" },
     { 0x2AED2326u, "A squad of Republic Troopers is dropped off at the designated location, armed and ready to aid in the completion of your objective. While Republic Troops are not usually cleared for insertion behind enemy lines thanks to their 1.2% survival rate, certain Clone Trooper objectives are mission critical.\n\nNote: the aforementioned soldiers have all signed enlistment addendum 2201B, so Clone Troopers needn't fear reprisal for troops lost during missions. (Replaces SEAF Squad)" },
     { 0x2B5826F1u, "Clone Troopers deploy from the Drop Pod fully stocked on Ammo, Grenades and Stims. (Replaces Hellpod Space Optimization)" },
     { 0x4A31736Du, "A heavy Republic AT-TE walker platform equipped with anti-armor ordnance and rapid-fire antipersonnel cannons for versatile frontline fire support. [Vanilla: EXO-45 Patriot Exosuit]" },
+    { 0x4A6BFA7Du, "ENEMY RESISTANCE" },
     { 0x4B391232u, "For budgetary reasons, Overloaded Gonk Droids require manual arming. Clear the blast radius immediately once the power core begins to whine. [Vanilla: NUX-223 Hellbomb]" },
     { 0x4CE45ABAu, "Call down an Overloaded Gonk Droid to destroy the Cannon" },
+    { 0x511801EFu, "Complete an <c=FFFFE900>Operation</c>#RACE_PRE#RACE#RACE_POST#DIFF_PRE#DIFF#DIFF_POST#COUNT_PRE#COUNT#COUNT_POST#MULTI#LOCATION_PRE#LOCATION#LOCATION_POST" },
     { 0x7A343F36u, "Lines all Drop Pods with volatile incendiaries that detonate upon impact, igniting any units in vicinity of the drop site. (Replaces Firebomb Hellpods)" },
     { 0x83889CE8u, "An Orbital Cannon is located here. Infiltrate the site and use an Overloaded Gonk Droid to destroy it." },
     { 0x83BAA715u, "A backpack-mounted Proton Bomb that can be armed by the wearer or an ally, starting a countdown. Users are recommended to remove the backpack before the countdown reaches zero. (Replaces B-100 Portable Hellbomb)" },
+    { 0x9101EF05u, "Complete an <c=FFFFE900>Operation</c>#DIFF_PRE#DIFF#DIFF_POST#COUNT_PRE#COUNT#COUNT_POST#MULTI#LOCATION_PRE#LOCATION#LOCATION_POST" },
     { 0xB7EA95AFu, "A heavy Republic AT-TE walker platform equipped with dual heavy mass-driver autocannons, designed for sustained armored firepower. [Vanilla: EXO-49 Emancipator Exosuit]" },
     { 0xC6705196u, "When enemy infrastructure is in need of destruction, the Republic provides an Overloaded Gonk Droid stratagem to all Clone Troopers, free of charge. [Vanilla: NUX-223 Hellbomb]" },
     { 0xC9B6BF68u, "An overloaded GNK power droid rigged into a tactical fusion charge powerful enough to obliterate any target in its blast zone. Requires manual arming once deployed. [Vanilla: NUX-223 Hellbomb]" },
     { 0xCC64098Cu, "Call down an Overloaded Gonk Droid to destroy the Gazer Spire" },
     { 0xD051E910u, "Call down an Overloaded Gonk Droid and use it to destroy the monolith" },
-    { 0xD3A0BC9Cu, "A specialized Fast Recon Vehicle equipped with heavier armor, a spiked ramming grille, and a roof-mounted heavy flamethrower at the expense of seating; this FRV enables up to three Clone Troopers to clear obstructed transport routes. (Replaces M-102 Gunner FRV)" },
-    { 0xD44D6BAFu, "A high-speed Fast Recon Vehicle equipped with an automated defense turret and a mounted supply rack, allowing frontline Clone Troopers to replenish ammunition and medical supplies on the move. (Replaces M-102 Gunner FRV)" },
+    { 0xD3A0BC9Cu, "A specialized Fast Recon Vehicle equipped with heavier armor, a spiked ramming grille, and a roof-mounted heavy flamethrower at the expense of seating; this FRV enables up to three Clone Troopers to clear obstructed transport routes. (Replaces M-104 Incinerator FRV)" },
+    { 0xD44D6BAFu, "A high-speed Fast Recon Vehicle equipped with an automated defense turret and a mounted supply rack, allowing frontline Clone Troopers to replenish ammunition and medical supplies on the move. (Replaces M-103 Supply FRV)" },
     { 0xDE508181u, "Call down an Overloaded Gonk Droid to destroy the Cooling Tower" },
     { 0xE5C270E2u, "We have identified the source of the Gloom: large subterranean fruiting bodies known as Spore Lungs. Larval Geonosians within the Lungs appear to produce the Gloom spores, while the Lung itself pumps it into the exosphere.\n\nThe exact biology is unimportant. Delve deep into the Hive and detonate an Overloaded Gonk Droid within to eradicate the Spore Lung." },
     /* Venator arrival has no original Helldivers recruitment narration. */
@@ -167,6 +174,6 @@ static const SwCuratedOverride kSwClonesCuratedOverrides[25] = {
     { 0xF368DC20u, "Call down an Overloaded Gonk Droid to destroy the Counter-Orbital Cannon" },
     { 0xF85AE9E0u, "Abandoned Republic Artillery can be reactivated for ground-based fire support. (Replaces SEAF Artillery)" },
 };
-#define SW_CLONES_CURATED_COUNT (25u)
+#define SW_CLONES_CURATED_COUNT (29u)
 
 #endif /* SW_CURATED_OVERRIDES_H */

@@ -1,0 +1,17 @@
+# Driver attempt evidence preservation
+
+Three fake cases reproduced `mission_driver.drive()` replacing a previous result when its label was reused: second success/timeout, failed retry erasing a success, and reuse of an orphan JSONL trace. The driver now exclusively reserves a result before invoking movement logic. Unused labels keep their original names; repeated labels receive a unique suffix shared by trace, result and snapshot label. A failed reservation prevents driver execution. Five focused controls pass.
+
+`holistic_qa.snapshot()` already uses `observation_path()`, which checks existing PNG/JSON files and exclusively creates a `.reserved` marker before choosing a stem. An orphan screenshot is therefore protected by existing code; no extra collision patch or repeated test was added.
+
+The change preserves attempts under the current single-owner session constraint. It does not claim full session binding: outer receipt reservation, inner `_drive_loop`, and final snapshot obtain the active manifest separately. A switch between those reads remains a separate review topic. Root accepted and froze source SHA `09e03799ad803ab6eac646b2eae1ecab970a03a9a69a4fd209ab9438fe99ce5a` for run60 preparation; no gameplay or timing boundary logic changed.
+
+Evidence: `C:/Users/goode/Clonedivers-QA/driver-receipt-identity-review.json`, with source/test/log hashes, three original failures and five final passing tests. No runtime action or deployment was performed.
+
+## Follow-up after run60 restoration
+
+The separate active-session race was reproduced with fake adapters: a change between the outer call and inner loop could construct inputs for another session; a change during focus could still send a press; the final `qa.snapshot()` could capture the new active PID. Root authorized a source-only follow-up after run60 was stopped/restored.
+
+The driver now passes the original manifest into its loop, revalidates PID/run/backend at input boundaries (including after focus), and retains that original identity in the final receipt. The final image targets the original PID and original observations directory directly, using existing capture/reservation APIs. A session change before capture skips it; a change during capture preserves the image with explicitly unqualified metadata. The final driver image metadata contains identity, timestamp and image information; it no longer adds `qa.snapshot()`'s board/control fields. Tactical observations remain in the driver JSONL.
+
+Six new session controls plus five receipt controls and twenty existing driver regressions pass (31 total) in `driver-session-binding-focused.log`. `driver-session-binding-review.json` binds source/tests and the before/after evidence. Run59 pinned `9722b3f9c3fc16bfae5feacffdc4061f67c1c43c547e9c3a0db6684e3ffd492c`; those exact bytes were found and rehashed in `C:/Users/goode/Clonedivers-QA/mission_driver-postfocus-candidate.py`. Run60 pinned `09e03799ad803ab6eac646b2eae1ecab970a03a9a69a4fd209ab9438fe99ce5a`, preserved in the same directory's legacy-named `mission_driver-run59-60-09e03799.py`. Despite its filename, that latter copy represents run60 only; the earlier shared-source claim was incorrect. Both historical plan pins were verified without rewriting them. New source SHA is `5c9236dd88a14a3de1614a81d29fe2974e2761b4173ef408f106bc58a349e5ba`; future runtime plans need its reviewed pin. No runtime test or deployment occurred.

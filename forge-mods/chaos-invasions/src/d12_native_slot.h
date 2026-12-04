@@ -1277,18 +1277,19 @@ static inline void D12ScaleOutpostsFromRow10(uint32_t out_outposts[20], const ui
     }
 }
 
-static inline void D12SyncDistanceRow12(uint8_t* d12_distance, const CdHostOptions* ho)
+static inline void D12SyncDistanceRow12(uint8_t* d12_distance, float baseline_r, const CdHostOptions* ho)
 {
     if (!d12_distance) return;
     float target_r = UltrakillResolveRadiusFactor(ho);
     if (target_r < UK_MIN_D12_MAP_RADIUS_FACTOR) target_r = UK_MIN_D12_MAP_RADIUS_FACTOR;
     memcpy(d12_distance + 11u * 12u, d12_distance + 10u * 12u, 12u);
+    float ref_r = (baseline_r >= UK_MIN_D12_MAP_RADIUS_FACTOR) ? baseline_r : 1.00f;
+    float ratio = target_r / ref_r;
     for (uint32_t k = 0u; k < 3u; ++k) {
         float dval = 0.0f;
         memcpy(&dval, d12_distance + 11u * 12u + k * 4u, 4u);
-        if (dval > 0.50f) {
-            dval = dval * (target_r / 0.76f);
-            if (dval < UK_MIN_D12_MAP_RADIUS_FACTOR) dval = UK_MIN_D12_MAP_RADIUS_FACTOR;
+        if (dval > 0.40f) {
+            dval = dval * ratio;
             memcpy(d12_distance + 11u * 12u + k * 4u, &dval, 4u);
         }
     }
@@ -1308,7 +1309,8 @@ static inline void D12PopulateRow12(D12NativeSlotState* st, const CdHostOptions*
     }
     UltrakillApplyDifficultyRow12(st->row12, st->row12_baseline, &eff);
     if (st->rw_mem) {
-        D12SyncDistanceRow12(st->rw_mem + 0x12500u, &eff);
+        float base_r = ((const HfDifficultySettings*)st->row12_baseline)->map_radius[0];
+        D12SyncDistanceRow12(st->rw_mem + 0x12500u, base_r, &eff);
     }
 
     uint32_t item = D12_UNLOCK_ITEM_ID;
@@ -1452,9 +1454,10 @@ static inline int D12TryInstallNativeSlot(
     static const uint8_t kCmpR13F9_11Jne[9]   = {0x41, 0x80, 0xBD, 0xF9, 0x00, 0x00, 0x00, 0x0B, 0x75};
 
     /* NOTE: D12_SELECTION_END_RVA (0x175784F, HellForge's MixMission HF_DIFFICULTY_SECOND_PRIMARY hook)
-     * is intentionally NOT flipped to >= 11 so D11 ("HELL FORGE") keeps its 2-primary / 8-optional marathon
-     * layout while D12 ("CLONE WARS" / "STORMTROOPER") runs as a clean 1-primary / 5-optional battle
-     * keeping total HUD/map markers <= 14 (< DIF_MARKER_SLOTS = 16). */
+     * is intentionally NOT flipped to >= 11: D11 ("HELL FORGE") retains partner-mission mixing, while D12
+     * ("CLONE WARS" / "STORMTROOPER") keeps only its base mission. This does not reduce that base's main
+     * instances (city ICBM has three silos). Row12 requests one secondary and five optional objectives;
+     * the actual HUD/map marker total also depends on the base mission's main instances and steps. */
     D12StubFlipTarget flips[13];
     if (!D12ValidateCodeSlotFlip(api, d_code + 0x040u, 0u,  kCmpEsi11Jne,      sizeof kCmpEsi11Jne,      0x82u, &flips[0]) ||
         !D12ValidateCodeSlotFlip(api, d_code + 0x940u, 0u,  kCmpEsi11Jne,      sizeof kCmpEsi11Jne,      0x82u, &flips[1]) ||
@@ -1529,7 +1532,7 @@ static inline int D12TryInstallNativeSlot(
         return -1;
     }
     memcpy(d12_bands + 11u * 8u, d12_bands + 10u * 8u, 8u);
-    D12SyncDistanceRow12(d12_distance, ho);
+    D12SyncDistanceRow12(d12_distance, ((const HfDifficultySettings*)row11_snapshot)->map_radius[0], ho);
 
     /* 5. Prepare RX stubs:
      *    +0x000: relocated orig_extra (for index 10 == Difficulty 11)

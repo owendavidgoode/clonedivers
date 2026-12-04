@@ -21,21 +21,31 @@
 
 #define FLIGHT 0x4e401cc877093220ull
 #define EAGLE_PACKAGE 0x2c26bc4c6592fa14ull
+#define EAGLE_STORM_ENTITY 0x0bd0f9d59048e9d1ull
+#define ENEMY_VULTURE_STRAFE_NAME "clonedivers/chaos/v1/enemy_vulture_strafe"
+#define ENEMY_VULTURE_STRAFE_ENTITY 0x7da414fb24e482dbull
 #define UNIT "UnitComponentData"
 #define EAGLE "EagleComponentData"
 
-typedef struct Delivery { const char* name; uint64_t entity, model, cloneModel; } Delivery;
+typedef struct Delivery {
+    const char* name;
+    const char* modEntityName;
+    uint64_t entity, model, cloneModel;
+} Delivery;
 static const Delivery deliveries[] = {
-    {"strafe",    0x23a60681dd4383ecull, TIE_FIGHTER, CLONE_FIGHTER},
-    {"airstrike", 0x2ea01cb1676aca29ull, TIE_BOMBER,  CLONE_BOMBER},
-    {"smoke",     0x1b3bcadabc7ef8d6ull, TIE_BOMBER,  CLONE_GUNSHIP},
-    {"500kg",     0xe44b691dc039a505ull, TIE_BOMBER,  CLONE_BOMBER},
-    {"cluster",   0x9d4f7cb4eb34515dull, TIE_BOMBER,  CLONE_BOMBER},
-    {"gas",       0xdbb286ad7ed9df96ull, TIE_BOMBER,  CLONE_GUNSHIP},
-    {"napalm",    0x27bb558c893383ccull, TIE_BOMBER,  CLONE_GUNSHIP},
-    {"110mm",     0x397792815583da29ull, TIE_FIGHTER, CLONE_FIGHTER}
+    {"strafe",               NULL,                      0x23a60681dd4383ecull, TIE_FIGHTER, CLONE_FIGHTER},
+    {"airstrike",            NULL,                      0x2ea01cb1676aca29ull, TIE_BOMBER,  CLONE_BOMBER},
+    {"smoke",                NULL,                      0x1b3bcadabc7ef8d6ull, TIE_BOMBER,  CLONE_GUNSHIP},
+    {"500kg",                NULL,                      0xe44b691dc039a505ull, TIE_BOMBER,  CLONE_BOMBER},
+    {"cluster",              NULL,                      0x9d4f7cb4eb34515dull, TIE_BOMBER,  CLONE_BOMBER},
+    {"gas",                  NULL,                      0xdbb286ad7ed9df96ull, TIE_BOMBER,  CLONE_GUNSHIP},
+    {"napalm",               NULL,                      0x27bb558c893383ccull, TIE_BOMBER,  CLONE_GUNSHIP},
+    {"110mm",                NULL,                      0x397792815583da29ull, TIE_FIGHTER, CLONE_FIGHTER},
+    {"eagle_storm",          NULL,                      EAGLE_STORM_ENTITY,    TIE_FIGHTER, CLONE_FIGHTER},
+    {"enemy_vulture_strafe", ENEMY_VULTURE_STRAFE_NAME, ENEMY_VULTURE_STRAFE_ENTITY, TIE_FIGHTER, CIS_FIGHTER}
 };
 #define DELIVERY_COUNT (sizeof deliveries / sizeof deliveries[0])
+#define REQUIRED_DELIVERY_COUNT 9u
 
 static uint64_t DeliveryModel(size_t i)
 {
@@ -49,7 +59,7 @@ static const char* IdleReadyStatus(void)
         : "Fighter strafe/110mm, Bomber bombing; package resident";
 }
 
-typedef struct Snapshot { uintptr_t unitAt, eagleAt; unsigned char unit[136], eagle[152]; } Snapshot;
+typedef struct Snapshot { int present; uintptr_t unitAt, eagleAt; unsigned char unit[136], eagle[152]; } Snapshot;
 
 typedef struct TieSortie {
     int active;
@@ -102,17 +112,35 @@ static unsigned g_beaconCursor;
 static unsigned g_activeSortieCount;
 static unsigned g_peakConcurrentSorties;
 
+static uint32_t g_presentDeliveriesMask;
+
+static int IsModDeliveryExpected(size_t i)
+{
+    if (!deliveries[i].modEntityName) return 1;
+    if (hf && hf->size >= offsetof(HfApi, find) + sizeof hf->find && hf->find)
+        return hf->find(HF_KIND_ENTITY, deliveries[i].modEntityName) == deliveries[i].entity;
+    return 0;
+}
+
 static int SnapshotAll(Snapshot out[DELIVERY_COUNT])
 {
     for (size_t i = 0; i < DELIVERY_COUNT; i++)
     {
         uint32_t unitStride = 0, eagleStride = 0;
+        memset(&out[i], 0, sizeof out[i]);
         out[i].unitAt = hf->component_record(UNIT, deliveries[i].entity, &unitStride);
         out[i].eagleAt = hf->component_record(EAGLE, deliveries[i].entity, &eagleStride);
+        if (deliveries[i].modEntityName && !IsModDeliveryExpected(i) && !out[i].unitAt && !out[i].eagleAt)
+        {
+            out[i].present = 0;
+            continue;
+        }
         /* component_record refuses shared records. Also require disjoint delivery storage. */
         if (!out[i].unitAt || !out[i].eagleAt || unitStride != 136 || eagleStride != 152 ||
             hf->read(out[i].unitAt, out[i].unit, 136) || hf->read(out[i].eagleAt, out[i].eagle, 152)) return 0;
-        for (size_t j = 0; j < i; j++) if (out[i].unitAt == out[j].unitAt || out[i].eagleAt == out[j].eagleAt) return 0;
+        for (size_t j = 0; j < i; j++)
+            if (out[j].present && (out[i].unitAt == out[j].unitAt || out[i].eagleAt == out[j].eagleAt)) return 0;
+        out[i].present = 1;
     }
     return 1;
 }
@@ -120,7 +148,7 @@ static int SnapshotAll(Snapshot out[DELIVERY_COUNT])
 static uint64_t Model(const Snapshot* s) { uint64_t value; memcpy(&value, s->unit, 8); return value; }
 static int ModelsCorrect(const Snapshot all[DELIVERY_COUNT])
 {
-    for (size_t i = 0; i < DELIVERY_COUNT; i++) if (Model(&all[i]) != DeliveryModel(i)) return 0;
+    for (size_t i = 0; i < DELIVERY_COUNT; i++) if (all[i].present && Model(&all[i]) != DeliveryModel(i)) return 0;
     return 1;
 }
 
@@ -129,7 +157,16 @@ static int ClearAll(HfMod* mod)
     if (!bridgeMod || !bridgeClear) return 1;
     int ok = 1;
     for (size_t i = 0; i < DELIVERY_COUNT; i++)
+    {
+        if (deliveries[i].modEntityName && !(g_presentDeliveriesMask & (1u << i)) && !IsModDeliveryExpected(i))
+        {
+            uint32_t dummy = 0;
+            if (!hf || !hf->component_record || !hf->component_record(UNIT, deliveries[i].entity, &dummy))
+                continue;
+        }
         if (!bridgeClear(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64)) ok = 0;
+    }
+    g_presentDeliveriesMask = 0;
     hf->log(mod, "cleared bridge model edits result=%d", ok);
     return ok;
 }
@@ -215,18 +252,23 @@ static int Apply(HfMod* mod)
     Snapshot before[DELIVERY_COUNT], after[DELIVERY_COUNT];
     if (!SnapshotAll(before))
     { Fail(mod, "delivery records absent, shared or wrong stride"); return 0; }
+    uint32_t presentMask = 0;
     for (size_t i = 0; i < DELIVERY_COUNT; i++)
     {
+        if (!before[i].present) continue;
+        presentMask |= (uint32_t)(1u << i);
         uint64_t target = DeliveryModel(i);
         uint64_t current = Model(&before[i]);
         HfLuaValue live;
         memset(&live, 0, sizeof live);
         if (!bridgeGet(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64, &live) || live.now_u64 != current ||
-            (current != FLIGHT && !(applied && current == target)))
+            (current != FLIGHT && !((applied || deliveries[i].modEntityName) && current == target)))
         { Fail(mod, "delivery model conflict or unreadable bridge field"); return 0; }
     }
+    g_presentDeliveriesMask = presentMask;
     for (size_t i = 0; i < DELIVERY_COUNT; i++)
     {
+        if (!before[i].present) continue;
         uint64_t target = DeliveryModel(i);
         if (!bridgeSet(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64, 0, target, 0))
         { Fail(mod, "model assignment refused, rollback requested"); return 0; }
@@ -235,8 +277,13 @@ static int Apply(HfMod* mod)
     { Fail(mod, "model readback failed, rollback requested"); return 0; }
     for (size_t i = 0; i < DELIVERY_COUNT; i++)
     {
+        if (!before[i].present)
+        {
+            if (after[i].present) { Fail(mod, "delivery presence changed mid-apply"); return 0; }
+            continue;
+        }
         uint64_t target = DeliveryModel(i);
-        if (after[i].unitAt != before[i].unitAt || after[i].eagleAt != before[i].eagleAt ||
+        if (!after[i].present || after[i].unitAt != before[i].unitAt || after[i].eagleAt != before[i].eagleAt ||
             memcmp(after[i].unit+8, before[i].unit+8, 128) || memcmp(after[i].eagle, before[i].eagle, 152))
         { Fail(mod, "delivery storage or non-model controls changed"); return 0; }
         hf->log(mod, "assigned delivery=%s entity=%016llx model=%016llx unit=%p eagle=%p controls=exact package=resident",
@@ -432,7 +479,13 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (!inMission && !AssetsUnchanged()) { Fail(mod, assetError); return; }
     if (!armed) { Apply(mod); return; }
     Snapshot current[DELIVERY_COUNT];
-    if (!SnapshotAll(current) || !ModelsCorrect(current)) Fail(mod, "delivery model ownership lost");
+    if (!SnapshotAll(current)) { Fail(mod, "delivery model ownership lost"); return; }
+    for (size_t i = 0; i < DELIVERY_COUNT; i++)
+    {
+        if (deliveries[i].modEntityName && current[i].present && !(g_presentDeliveriesMask & (1u << i)))
+        { Apply(mod); return; }
+    }
+    if (!ModelsCorrect(current)) Fail(mod, "delivery model ownership lost");
 }
 
 static void Spawn(HfMod* mod, const HfSpawnEvent* event, void* user)

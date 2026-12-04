@@ -35,10 +35,7 @@ public static class UltrakillRuntimeProfile
     public static string GetBackupDirectory(string installRoot)
     {
         var root = NormalizeSafeInstallRoot(installRoot);
-        var parent = Path.GetDirectoryName(root)
-            ?? throw new InvalidDataException("Choose a HellForge folder, not a drive root.");
-        var cacheRoot = Path.Combine(parent, "Clonedivers-HellForge-cache");
-        FileSafety.RejectLink(cacheRoot);
+        var cacheRoot = HellForgeCacheLocation.Resolve(root);
         var ultrakillRoot = Path.Combine(cacheRoot, "ultrakill");
         if (Directory.Exists(ultrakillRoot)) FileSafety.RejectLink(ultrakillRoot);
         var identitySource = OperatingSystem.IsWindows() ? root.ToLowerInvariant() : root;

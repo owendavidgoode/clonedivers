@@ -1,0 +1,161 @@
+using System.Buffers.Binary;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Clonedivers.Ui;
+
+namespace Clonedivers.Tests;
+
+internal static class AccessibilityIntegrationTests
+{
+    internal static void Keyboard(Action<bool, string> check)
+    {
+        if (Avalonia.Application.Current == null)
+            AppBuilder.Configure<ForgeAvaloniaApp>().UsePlatformDetect().SetupWithoutStarting();
+        var type = typeof(ForgeShellWindow).GetNestedType("ActionCardBorder", BindingFlags.NonPublic)!;
+        int invoked = 0;
+        var card = (Avalonia.Controls.Control)Activator.CreateInstance(type,
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+            new object[] { (Func<Task>)(() => { invoked++; return Task.CompletedTask; }) }, null)!;
+        check(card.Focusable, "performance/Advanced action cards participate in keyboard focus navigation");
+        check(card.FocusAdorner != null, "action cards provide a visible keyboard focus adorner");
+        void Press(Avalonia.Input.Key key, KeyModifiers modifiers = KeyModifiers.None) => card.RaiseEvent(
+            new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers });
+        void Release(Avalonia.Input.Key key) => card.RaiseEvent(
+            new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = key });
+        Press(Avalonia.Input.Key.Enter); Press(Avalonia.Input.Key.Space); Release(Avalonia.Input.Key.Space);
+        check(invoked == 2, "Enter and Space activate an action card without pointer input");
+        var beforeHold = invoked;
+        Press(Avalonia.Input.Key.Space); Press(Avalonia.Input.Key.Space); Press(Avalonia.Input.Key.Space);
+        check(invoked == beforeHold, "holding Space does not repeatedly activate an action card");
+        Release(Avalonia.Input.Key.Space);
+        check(invoked == beforeHold + 1, "Space release activates an action card exactly once");
+        var beforeLostFocus = invoked;
+        Press(Avalonia.Input.Key.Space);
+        card.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(InputElement.LostFocusEvent));
+        Release(Avalonia.Input.Key.Space);
+        check(invoked == beforeLostFocus, "Space activation is cancelled when the card loses focus");
+        var beforeBlockedInput = invoked;
+        Press(Avalonia.Input.Key.Enter, KeyModifiers.Control);
+        card.IsEnabled = false; Press(Avalonia.Input.Key.Space);
+        check(invoked == beforeBlockedInput, "modified keys and disabled action cards do not activate");
+        card.IsEnabled = true;
+        var disabledParent = new Avalonia.Controls.StackPanel();
+        disabledParent.Children.Add(card);
+        disabledParent.IsEnabled = false;
+        var peer = (Avalonia.Automation.Provider.IInvokeProvider)type.GetMethod("OnCreateAutomationPeer", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(card, null)!;
+        peer.Invoke();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        check(invoked == beforeBlockedInput, "automation cannot activate a card inside a disabled parent");
+        var beforeQueuedInput = invoked;
+        disabledParent.IsEnabled = true;
+        peer.Invoke();
+        disabledParent.IsEnabled = false;
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        check(invoked == beforeQueuedInput, "queued automation respects a parent disabled before dispatch");
+
+        var host = new PreviewForgeHost("setup-step1");
+        var shell = new ForgeShellWindow(host, host.InitialOverlay);
+        try
+        {
+            typeof(ForgeShellWindow).GetMethod("RefreshSetup", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(shell, [host.GetSetupState()]);
+            var list = (Avalonia.Controls.Panel)typeof(ForgeShellWindow).GetField("setupDrivesList", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(shell)!;
+            var drive = host.GetSetupState().Drives.Select((d, i) => (d, i))
+                .First(x => x.d.Root != host.GetSetupState().SelectedDriveRoot);
+            var first = list.Children[drive.i];
+            check(list.Children.All(c => c.Focusable && !string.IsNullOrWhiteSpace(AutomationProperties.GetName(c))),
+                "setup drive choices are keyboard-focusable and expose accessible labels");
+            first.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+            check(host.GetSetupState().SelectedDriveRoot == drive.d.Root,
+                "setup drive can be selected with Enter in an unshown preview");
+            typeof(ForgeShellWindow).GetMethod("RefreshSetup", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(shell, [host.GetSetupState()]);
+            check(ReferenceEquals(first, list.Children[drive.i]),
+                "setup selection refresh preserves the keyboard target control rather than detaching it");
+            var beforeReorder = list.Children.ToArray();
+            var reordered = host.GetSetupState() with { Drives = host.GetSetupState().Drives.Reverse().ToArray(), IsBusy = true };
+            typeof(ForgeShellWindow).GetMethod("RefreshSetup", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(shell, [reordered]);
+            check(list.Children.SequenceEqual(beforeReorder.Reverse()) && list.Children.All(c => !c.IsEnabled),
+                "drive reorder keeps existing controls and busy refresh disables activation");
+            typeof(ForgeShellWindow).GetMethod("RefreshSetup", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(shell,
+                [reordered with { Drives = reordered.Drives.Skip(1).ToArray(), IsBusy = false }]);
+            check(list.Children.Count == beforeReorder.Length - 1 && !list.Children.Contains(beforeReorder[^1]) && list.Children.All(c => c.IsEnabled),
+                "removed drives disappear while retained controls re-enable after setup work");
+        }
+        finally { shell.Close(); }
+    }
+
+    internal static async Task Discord(Action<bool, string> check)
+    {
+        foreach (var scenario in new[] { "bad-handshake", "error-handshake", "error-set", "malformed-set", "wrong-nonce", "ping-only" })
+        {
+            using var wire = new FakeIpc(scenario);
+            using var rpc = new DiscordRpcClient("123456789012345678", _ => Task.FromResult<Stream?>(wire));
+            check(!await rpc.SetPresenceAsync("fixture", "offline") && !rpc.IsConnected,
+                "Discord refuses unacknowledged activity: " + scenario);
+        }
+        using (var wire = new FakeIpc("ping-valid"))
+        using (var rpc = new DiscordRpcClient("123456789012345678", _ => Task.FromResult<Stream?>(wire)))
+            check(await rpc.SetPresenceAsync("fixture", "offline") && wire.Pongs == 1,
+                "Discord answers Ping and waits for its matching activity acknowledgement");
+        using (var wire = new FakeIpc("error-clear"))
+        using (var rpc = new DiscordRpcClient("123456789012345678", _ => Task.FromResult<Stream?>(wire)))
+        {
+            check(await rpc.SetPresenceAsync("fixture", "offline"), "Discord accepts a valid matching activity response");
+            check(!await rpc.ClearPresenceAsync() && !rpc.IsConnected, "Discord does not report a rejected clear as successful");
+        }
+    }
+
+    sealed class FakeIpc(string scenario) : Stream
+    {
+        readonly Queue<byte> incoming = new();
+        int commands;
+        internal int Pongs;
+        void Reply(int opcode, string json)
+        {
+            var bytes = Encoding.UTF8.GetBytes(json); var header = new byte[8];
+            BinaryPrimitives.WriteInt32LittleEndian(header, opcode);
+            BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(4), bytes.Length);
+            foreach (var b in header.Concat(bytes)) incoming.Enqueue(b);
+        }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            var opcode = BinaryPrimitives.ReadInt32LittleEndian(buffer.Span);
+            if (opcode == DiscordRpcClient.OpcodePong) { Pongs++; return ValueTask.CompletedTask; }
+            if (opcode == DiscordRpcClient.OpcodeHandshake)
+                Reply(1, scenario switch { "bad-handshake" => "{}", "error-handshake" => "{\"evt\":\"ERROR\"}",
+                    _ => "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\"}" });
+            else
+            {
+                commands++;
+                using var request = JsonDocument.Parse(buffer[8..]);
+                var nonce = request.RootElement.GetProperty("nonce").GetString();
+                if (scenario is "ping-only" or "ping-valid") Reply(3, "{}");
+                if (scenario == "ping-only") return ValueTask.CompletedTask;
+                Reply(1, scenario == "malformed-set" ? "{invalid" : JsonSerializer.Serialize(new {
+                    cmd = "SET_ACTIVITY", evt = scenario == "error-set" || scenario == "error-clear" && commands == 2 ? "ERROR" : null,
+                    nonce = scenario == "wrong-nonce" ? "other-request" : nonce, data = new { } }));
+            }
+            return ValueTask.CompletedTask;
+        }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            int read = Math.Min(buffer.Length, incoming.Count);
+            for (int i = 0; i < read; i++) buffer.Span[i] = incoming.Dequeue();
+            return ValueTask.FromResult(read);
+        }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+}

@@ -1,5 +1,9 @@
 # Clonedivers Release and Project Status
 
+## December 3, 2026 (`v2.3.0` / `linux-v0.12.0` staged; HellForge `0.5.0-beta`, Clone Wars Difficulty 12 overhaul, `build25480438-r17`, Clonedivers `r26`, EmpireDivers `r55`)
+
+**Windows `2.3.0`** ([v2.3.0](releases/v2.3.0.md)) and **Linux Forge `0.12.0`** ([linux-v0.12.0](releases/linux-v0.12.0.md)) target HellForge `0.5.0-beta` (engine `0.1.58`, SDK `20`, game `25480438`) with **`build25480438-r17`** (`19` archives, `8,840,002` B, Squad Match Code `r17-7bf2`, [`forge-mods-2026-11-28`](https://github.com/owendavidgoode/clonedivers/releases/tag/forge-mods-2026-11-28)), **Clonedivers `2026.11.28-r26`** ([`pack-2026.11.28-r26-files`](https://github.com/owendavidgoode/clonedivers/releases/tag/pack-2026.11.28-r26-files)) and **EmpireDivers `2026.11.28-r55`** ([`pack-2026.11.28-r55-files`](https://github.com/owendavidgoode/clonedivers/releases/tag/pack-2026.11.28-r55-files)). Clonedivers `r26` includes the approved `clones-full-v8` additions (Acclamator and Lucrehulk skybox ships with turbolaser broadsides, `cis_fleet.lua` `0.3.1`, CIS HMP Gunship closure in Mixed Bots + CIS Droids, and the rebased FX-12 Shield Generator Relay bank) across all 5 texture tiers. Live play covered the Full tier; the other tiers are covered by the 180-combination pack validator. The LEGO stud blaster reskin and FRV hover audio are not in `r55` and remain open. Live evidence is summarized in the [v2.3 handoff](2026-12-03-v23-clonewars-g36-handoff.md).
+
 ## November 28, 2026: unreleased v2.3 recovery
 
 The [live-feedback repair record](maintenance/2026-11-28-live-feedback.md) tracks

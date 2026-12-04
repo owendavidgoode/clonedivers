@@ -271,6 +271,11 @@ public sealed class WindowsForgeHost : IForgeUiHost
         var currentTier = CurrentConcreteTier();
         var triage = CrashTriage.AnalyzeLastSession(installRoot, status, currentTier);
         lastTriage = triage;
+        if (!SquadReportClient.ShouldReportSessionCompletion(triage))
+        {
+            toastNotice = triage.Summary;
+            return;
+        }
 
         var sessionKey = $"{triage.SessionId ?? "none"}|{triage.CompletedUtc?.ToUnixTimeSeconds() ?? 0}|{triage.ExitCode ?? 0}";
         if (string.Equals(sessionKey, lastProcessedSessionKey, StringComparison.Ordinal))
@@ -776,7 +781,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
             return ("Forge 0.5.0 · Ready", ForgeHeroTone.Ready, "Ready to play",
                 CrashTriage.HarmlessQuitMessage, playLabel, true, ForgeHeroTone.Ready, syncLaterSecondary);
         }
-        if (lastTriage != null && lastTriage.Kind != CrashKind.Clean)
+        if (lastTriage != null && lastTriage.Kind is not (CrashKind.Clean or CrashKind.NoSession))
         {
             var msg = string.IsNullOrWhiteSpace(lastTriage.RecommendedAction)
                 ? lastTriage.Summary

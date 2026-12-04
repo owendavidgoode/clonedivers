@@ -104,7 +104,9 @@ jobs:
           $exe = Get-Item -LiteralPath artifacts/windows/Clonedivers.exe
           $files = @(Get-ChildItem artifacts/windows -File | Select-Object -ExpandProperty FullName)
           Compress-Archive -LiteralPath $files -DestinationPath artifacts/windows/Clonedivers-windows-2.3.0.zip
-          (Get-FileHash $exe.FullName).Hash.ToLowerInvariant() + '  Clonedivers.exe' | Set-Content artifacts/windows/SHA256SUMS -Encoding utf8
+          Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName, 'artifacts/windows/Clonedivers-windows-2.3.0.zip' |
+            ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($_.Path) } |
+            Set-Content artifacts/windows/SHA256SUMS -Encoding utf8
       - uses: actions/upload-artifact@v4
         with:
           name: Forge-Windows-migration
@@ -118,6 +120,9 @@ jobs:
         with: {dotnet-version: '8.0.x'}
       - name: Test Snap ownership and real Linux metadata
         run: dotnet run --project Clonedivers.Linux.Tests -c Release -p:ForgeEdition=true -- --linux-feedback-only
+      - name: Test companion platform and copy integrity
+        shell: pwsh
+        run: ./tools/test-forge-companion.ps1 -OutputRoot (Join-Path $env:RUNNER_TEMP 'forge-companion-tests')
       - name: Build the complete pinned Forge package
         shell: bash
         run: |

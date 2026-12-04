@@ -10,6 +10,7 @@ public sealed class HellForgePreferences
     bool squidSkinExplicit;
     public int Format { get; set; } = 1;
     public string? InstallRoot { get; set; }
+    public Dictionary<string, string> CacheLocations { get; set; } = [];
     public string Mode { get; set; } = "clonedivers";
     // Read old launcher preferences, but only the imported account is offered to players.
     public string Loadout { get; set; } = "account";
@@ -525,7 +526,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             running, Bool(settings, "multiplayer"), Bool(settings, "localPlayFab"), lastStatus, failure, notice, InterruptedGameplayProblem() ?? InterruptedPackProblem(), PinnedProblem(json, LinuxNamespace),
             OptionalText(json, "engine"), json.TryGetProperty("modSdk", out var sdk) && sdk.ValueKind == JsonValueKind.Number && sdk.TryGetInt32(out var number) ? number : null,
             HasRun: !string.IsNullOrWhiteSpace(lastRun) || !string.IsNullOrWhiteSpace(lastStatus), GameLaunched: gameLaunched,
-            GalacticWar: OptionalText(settings, "war"));
+            GalacticWar: OptionalText(settings, "war"),
+            SteamUdp: settings.TryGetProperty("steamUdp", out var steamUdp) && steamUdp.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? steamUdp.GetBoolean() : null);
     }
 
     (string? Failure, string? Notice) CompletedGameDiagnostic(string? run, string build)
@@ -548,7 +551,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             if (json.ValueKind == JsonValueKind.Object && json.TryGetProperty("completedUtc", out var completed) &&
                 completed.ValueKind == JsonValueKind.String) {
                 var exit = CrashTriage.ParseSessionExitCode(json);
-                var hasCrashArtifact = HasSessionCrashArtifacts(folder);
+                var hasCrashArtifact = HasSessionCrashArtifacts(folder) || HasAnyModloaderCrashLine(folder);
                 if (exit is { } nonZero && nonZero != 0)
                 {
                     // The pinned upstream debugging guide documents this exact game's quit-time fault.
@@ -580,7 +583,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         try
         {
             FileSafety.RejectLink(sessionDir);
-            foreach (var sub in new[] { Path.Combine(sessionDir, "game"), Path.Combine(sessionDir, "game", "userdata") })
+            foreach (var sub in new[] { sessionDir, Path.Combine(sessionDir, "game"), Path.Combine(sessionDir, "game", "userdata") })
             {
                 if (!Directory.Exists(sub)) continue;
                 FileSafety.RejectLink(sub);
@@ -621,22 +624,15 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     }
 
     static bool HasAnyModloaderCrashLine(string folder) =>
-        CrashTriage.ReadBoundedModloaderTail(folder).Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
+        CrashTriage.ReadBoundedModloaderEvidence(folder).Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
 
     static bool HasDocumentedQuitCrash(string folder)
     {
         try {
-            var game = Path.Combine(folder, "game");
-            var path = Path.Combine(game, "modloader.log");
-            FileSafety.RejectLink(game); FileSafety.RejectLink(path);
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var start = Math.Max(0, stream.Length - 64 * 1024);
-            stream.Position = start;
-            using var reader = new StreamReader(stream);
-            // Discard a partial first line when reading a bounded tail.
-            if (start > 0) reader.ReadLine();
+            if (CrashTriage.ReadBoundedEngineLogTail(folder).Any(line =>
+                CrashTriage.HasEngineCrashLine(line) && !CrashTriage.HasKnownQuitFault(line))) return false;
             var found = false;
-            while (reader.ReadLine() is { } line) {
+            foreach (var line in CrashTriage.ReadBoundedModloaderEvidence(folder)) {
                 var marker = line.IndexOf(" crash: ", StringComparison.Ordinal);
                 if (marker < 0) continue;
                 var crash = line[(marker + 8)..];
@@ -945,7 +941,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         await File.WriteAllTextAsync(Path.Combine(backup, "before.json"), JsonSerializer.Serialize(new { mods = before, status = beforeStatus, files = evidence }, HellForgePack.Json), ct);
         await RequireIdleAsync(ct);
         var checkpoint = await StatusAsync(ct);
-        if (checkpoint.Running || Game.IsRunning() || PackState(before) != PackState(await ModsAsync(ct)) || checkpoint.Multiplayer != beforeStatus.Multiplayer || checkpoint.LocalBackend != beforeStatus.LocalBackend ||
+        if (checkpoint.Running || Game.IsRunning() || PackState(before) != PackState(await ModsAsync(ct)) || !SamePackSettings(checkpoint, beforeStatus) ||
             old != null && !await MatchesPackBackupAsync(old.Folder, evidence, ct))
             throw new InvalidOperationException("The mod selection changed while its backup was being prepared. Nothing was imported; review your selection and try again.");
         var intent = await BeginPackIntentAsync(backup, selection.Mode, ct);
@@ -1037,6 +1033,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         PackArtifactEngine.EnsureStagingAndInstallCapacity(Root, CacheRoot, plan, oldBytes, AvailablePackBytes, ct);
     }
     static string PackState(HellForgeMods mods) => JsonSerializer.Serialize(mods.Mods.Select(m => new { m.Id, m.Enabled, m.Name, m.Version, m.Options }).OrderBy(m => m.Id, StringComparer.Ordinal));
+    static bool SamePackSettings(HellForgeStatus current, HellForgeStatus saved) =>
+        current.Multiplayer == saved.Multiplayer && current.LocalBackend == saved.LocalBackend &&
+        (saved.SteamUdp is null || current.SteamUdp == saved.SteamUdp);
     static void SavePackOutcome(string backup, string outcome)
     {
         try { File.WriteAllText(Path.Combine(backup, "outcome.json"), JsonSerializer.Serialize(new { outcome, utc = DateTimeOffset.UtcNow })); }
@@ -1219,10 +1218,15 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             await commands.RunAsync(["mod-switch", "--id", previous.Id, "--on", previous.Enabled ? "yes" : "no"], ct);
         }
         var status = await StatusAsync(ct);
-        if (status.Multiplayer != beforeStatus.Multiplayer || status.LocalBackend != beforeStatus.LocalBackend)
+        if (!SamePackSettings(status, beforeStatus))
         {
             await RequireIdleAsync(ct);
-            await commands.RunAsync(["settings", "--multiplayer", beforeStatus.Multiplayer ? "yes" : "no", "--local-playfab", beforeStatus.LocalBackend ? "yes" : "no"], ct);
+            var settings = new List<string> { "settings", "--multiplayer", beforeStatus.Multiplayer ? "yes" : "no",
+                "--local-playfab", beforeStatus.LocalBackend ? "yes" : "no" };
+            // Older saved recovery records did not capture this setting. Do not
+            // invent a preference when restoring one of those records.
+            if (beforeStatus.SteamUdp is { } steamUdp) settings.AddRange(["--steam-udp", steamUdp ? "yes" : "no"]);
+            await commands.RunAsync(settings, ct);
         }
         current = await ModsAsync(ct);
         if (PackState(current) != PackState(before)) throw new InvalidDataException("The mod catalog changed beyond this appearance operation; review it before continuing.");
@@ -1234,7 +1238,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         current = await ModsAsync(ct);
         status = await StatusAsync(ct);
         if (PackState(current) != PackState(before) || !current.Mods.Select(m => m.Id).SequenceEqual(before.Mods.Select(m => m.Id)) ||
-            status.Multiplayer != beforeStatus.Multiplayer || status.LocalBackend != beforeStatus.LocalBackend)
+            !SamePackSettings(status, beforeStatus))
             throw new InvalidDataException("The previous selection/settings could not be confirmed restored.");
         if (old != null)
         {
@@ -1408,9 +1412,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     {
         get
         {
-            var cache = Path.Combine(Path.GetDirectoryName(Root) ?? throw new InvalidDataException("Choose a HellForge folder, not a drive root."), "Clonedivers-HellForge-cache");
-            FileSafety.RejectLink(cache);
-            return cache;
+            return HellForgeCacheLocation.Resolve(Root);
         }
     }
     public static string? Detect() => HellForgePreferences.CustomPreferencesPath() != null ? null : Detect(null);

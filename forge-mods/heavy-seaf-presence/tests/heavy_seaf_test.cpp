@@ -51,11 +51,66 @@ static int g_mock_fail_desc_read = 0;
 static uint32_t g_net_map_buckets[16 * 2];
 static uint8_t g_user_obj[0xC000];
 static uint8_t g_transform_src[0x4900];
-static uint32_t g_transform_buckets[16 * 2];
-static uint8_t g_transform_rows[4 * 0xA4];
+static uint32_t g_transform_buckets[256 * 2];
+static uint8_t g_transform_rows[128 * 0xA4];
+static uint8_t g_transform_records[128 * 0x84];
+static uint8_t g_transform_sources[128 * 0x2C];
+static const uint8_t* g_transform_descs[128];
 static uint8_t g_health_mgr[0x1100];
-static uint32_t g_health_buckets[16 * 2];
-static uint8_t g_health_rows[4 * 0x1B8];
+static uint32_t g_health_buckets[256 * 2];
+static uint8_t g_health_rows[128 * 0x1B8];
+static uint8_t g_bhv_mgr[0x100];
+static uint32_t g_bhv_buckets[256 * 2];
+static uint8_t g_bhv_rows[32 * 0x1F8];
+static uint8_t g_anchors_mgr[0x100];
+static uint32_t g_anchor_buckets[256 * 2];
+static uint8_t g_anchor_rows[32 * 0x20];
+static uint8_t g_bhv_flags_mgr[0x80];
+static uint32_t g_bhv_flags_buckets[256 * 2];
+static uint64_t g_bhv_flags_vals[32];
+static uint8_t g_passenger_mgr[0x80];
+static uint32_t g_passenger_buckets[256 * 2];
+static uint8_t g_passenger_rows[16 * 0x3D8];
+static uint8_t g_ride_mgr[0x80];
+static uint32_t g_ride_buckets[256 * 2];
+static uint8_t g_ride_rows[32 * 8];
+static uint8_t g_hcd_strat116[HEAVY_LAAT_HEALTH_STRIDE];
+static uint8_t g_hcd_mod1401[HEAVY_LAAT_HEALTH_STRIDE];
+static uint8_t g_hcd_extraction[HEAVY_LAAT_HEALTH_STRIDE];
+static uint8_t g_hcd_vehicle[HEAVY_LAAT_HEALTH_STRIDE];
+static uint8_t g_hcd_turret[HEAVY_LAAT_HEALTH_STRIDE];
+static int g_mock_share_ext_hcd = 0;
+static int g_mock_share_tur_hcd = 0;
+static int g_mock_fail_hcd_write = 0;
+static int g_mock_fail_bhv_flags_write = 0;
+static int g_mock_fail_passenger_read = 0;
+static int g_mock_fail_motion_row = -1;
+static int g_mock_fail_parent_row = -1;
+
+struct MockExplosionCall { uint32_t type; float pos[3]; };
+struct MockProjectileCall { uint32_t type; float from[3]; float dir[3]; };
+static MockExplosionCall g_mock_explosions[128];
+static unsigned g_mock_explosion_count = 0;
+static int g_mock_refuse_exp130 = 0;
+static MockProjectileCall g_mock_projectiles[256];
+static unsigned g_mock_projectile_count = 0;
+
+static void mock_map_clear(uint32_t* buckets, uint32_t cap)
+{
+    for (uint32_t i = 0; i < cap * 2u; ++i) buckets[i] = 0xFFFFFFFFu;
+}
+
+static void mock_map_put(uint32_t* buckets, uint32_t cap, uint32_t key, uint32_t val)
+{
+    for (uint32_t n = 0; n < cap; ++n) {
+        uint32_t slot = ((key + n) & (cap - 1u)) * 2u;
+        if (buckets[slot] == 0xFFFFFFFFu || buckets[slot] == key) {
+            buckets[slot] = key;
+            buckets[slot + 1u] = val;
+            return;
+        }
+    }
+}
 static uint8_t g_strat_def_116[0x200];
 static uint8_t g_strat_row_custom[0x200];
 static uint64_t g_strat_payload_buf[2] = { 0x1122334455667788ULL, 0ULL };
@@ -173,31 +228,116 @@ static void init_mock_world(void)
     memcpy(g_factory_obj + 0xF32F18u + 5u * 24u + 16u, &net_id, 4);
 
     /* Transform map for char_id=0x555 -> position (100, 200, 15) */
-    for (int i = 0; i < 32; ++i) g_transform_buckets[i] = 0xFFFFFFFFu;
-    g_transform_buckets[(char_id & 15u) * 2u] = char_id;
-    g_transform_buckets[(char_id & 15u) * 2u + 1u] = 1u;
+    uint32_t map256_meta[3] = { 256u, 0xFFFFFFFFu, 1u };
+    memset(g_transform_records, 0, sizeof g_transform_records);
+    memset(g_transform_sources, 0, sizeof g_transform_sources);
+    memset(g_transform_descs, 0, sizeof g_transform_descs);
+    for (uint32_t i = 0; i < 128u; ++i) {
+        int32_t no_parent = -1;
+        memcpy(g_transform_records + (size_t)i * 0x84u + 0x3Cu, &no_parent, 4u);
+    }
+    mock_map_clear(g_transform_buckets, 256u);
+    mock_map_put(g_transform_buckets, 256u, char_id, 1u);
+    uint32_t tcap = 128u;
     uintptr_t tmap_ptr = (uintptr_t)g_transform_buckets;
+    uintptr_t tdescs_ptr = (uintptr_t)g_transform_descs;
+    uintptr_t trecs_ptr = (uintptr_t)g_transform_records;
     uintptr_t trows_ptr = (uintptr_t)g_transform_rows;
+    uintptr_t tsrcs_ptr = (uintptr_t)g_transform_sources;
+    memcpy(g_transform_src + 0x4880u, &tcap, 4);
     memcpy(g_transform_src + 0x48A0u, &tmap_ptr, 8);
-    memcpy(g_transform_src + 0x48A8u, map_meta, 12);
+    memcpy(g_transform_src + 0x48A8u, map256_meta, 12);
+    memcpy(g_transform_src + 0x48B8u, &tdescs_ptr, 8);
+    memcpy(g_transform_src + 0x48C8u, &trecs_ptr, 8);
     memcpy(g_transform_src + 0x48D0u, &trows_ptr, 8);
+    memcpy(g_transform_src + 0x48D8u, &tsrcs_ptr, 8);
     float pos[3] = { 100.0f, 200.0f, 15.0f };
     memcpy(g_transform_rows + 1u * 0xA4u, pos, 12);
 
     /* HealthManager for char_id=0x555 */
-    for (int i = 0; i < 32; ++i) g_health_buckets[i] = 0xFFFFFFFFu;
-    g_health_buckets[(char_id & 15u) * 2u] = char_id;
-    g_health_buckets[(char_id & 15u) * 2u + 1u] = 1u;
-    uint32_t hcap = 4u;
+    mock_map_clear(g_health_buckets, 256u);
+    mock_map_put(g_health_buckets, 256u, char_id, 1u);
+    uint32_t hcap = 128u;
     uintptr_t hmap_ptr = (uintptr_t)g_health_buckets;
     uintptr_t hrows_ptr = (uintptr_t)g_health_rows;
     memcpy(g_health_mgr + 0x1020u, &hcap, 4);
     memcpy(g_health_mgr + 0x1030u, &hmap_ptr, 8);
-    memcpy(g_health_mgr + 0x1038u, map_meta, 12);
+    memcpy(g_health_mgr + 0x1038u, map256_meta, 12);
     memcpy(g_health_mgr + 0x1058u, &hrows_ptr, 8);
     uint32_t hlife = 0u;
     memcpy(g_health_rows + 1u * 0x1B8u + 0x14u, &g_mock_avatar_hp, 4);
     memcpy(g_health_rows + 1u * 0x1B8u + 0x19Cu, &hlife, 4);
+
+    /* BehaviorManager (0x3326740), BHV_ANCHORS (0x3326658), BHV_FLAGS (0x3326430),
+     * PassengerComponent (0x3326CC0), and RideManager (0x3326A88) */
+    memset(g_bhv_mgr, 0, sizeof g_bhv_mgr);
+    memset(g_bhv_rows, 0, sizeof g_bhv_rows);
+    mock_map_clear(g_bhv_buckets, 256u);
+    uintptr_t bmap_ptr = (uintptr_t)g_bhv_buckets, brows_ptr = (uintptr_t)g_bhv_rows;
+    memcpy(g_bhv_mgr + 0x40u, &bmap_ptr, 8);
+    memcpy(g_bhv_mgr + 0x48u, map256_meta, 12);
+    memcpy(g_bhv_mgr + 0x60u, &brows_ptr, 8);
+
+    memset(g_anchors_mgr, 0, sizeof g_anchors_mgr);
+    memset(g_anchor_rows, 0, sizeof g_anchor_rows);
+    mock_map_clear(g_anchor_buckets, 256u);
+    uintptr_t amap_ptr = (uintptr_t)g_anchor_buckets, arows_ptr = (uintptr_t)g_anchor_rows;
+    memcpy(g_anchors_mgr + 0x30u, &amap_ptr, 8);
+    memcpy(g_anchors_mgr + 0x38u, map256_meta, 12);
+    memcpy(g_anchors_mgr + 0x60u, &arows_ptr, 8);
+
+    memset(g_bhv_flags_mgr, 0, sizeof g_bhv_flags_mgr);
+    memset(g_bhv_flags_vals, 0, sizeof g_bhv_flags_vals);
+    mock_map_clear(g_bhv_flags_buckets, 256u);
+    uintptr_t fmap_ptr = (uintptr_t)g_bhv_flags_buckets, fvals_ptr = (uintptr_t)g_bhv_flags_vals;
+    memcpy(g_bhv_flags_mgr + 0x18u, &fmap_ptr, 8);
+    memcpy(g_bhv_flags_mgr + 0x20u, map256_meta, 12);
+    memcpy(g_bhv_flags_mgr + 0x38u, &fvals_ptr, 8);
+
+    memset(g_passenger_mgr, 0, sizeof g_passenger_mgr);
+    memset(g_passenger_rows, 0xFF, sizeof g_passenger_rows);
+    mock_map_clear(g_passenger_buckets, 256u);
+    uintptr_t pass_map_ptr = (uintptr_t)g_passenger_buckets, pass_rows_ptr = (uintptr_t)g_passenger_rows;
+    memcpy(g_passenger_mgr + 0x20u, &pass_map_ptr, 8);
+    memcpy(g_passenger_mgr + 0x28u, map256_meta, 12);
+    memcpy(g_passenger_mgr + 0x48u, &pass_rows_ptr, 8);
+
+    memset(g_ride_mgr, 0, sizeof g_ride_mgr);
+    memset(g_ride_rows, 0, sizeof g_ride_rows);
+    mock_map_clear(g_ride_buckets, 256u);
+    uintptr_t rmap_ptr = (uintptr_t)g_ride_buckets, rrows_ptr = (uintptr_t)g_ride_rows;
+    memcpy(g_ride_mgr + 0x18u, &rmap_ptr, 8);
+    memcpy(g_ride_mgr + 0x20u, map256_meta, 12);
+    memcpy(g_ride_mgr + 0x38u, &rrows_ptr, 8);
+
+    auto init_hcd = [](uint8_t* rec) {
+        memset(rec, 0, HEAVY_LAAT_HEALTH_STRIDE);
+        int32_t hp = 5000;
+        uint32_t armor = 5u;
+        float exp_pct = 0.0f;
+        memcpy(rec + 0x00u, &hp, 4u);
+        memcpy(rec + 0x118u, &armor, 4u);
+        memcpy(rec + 0x184u, &exp_pct, 4u);
+        for (unsigned z = 0; z < 4u; ++z) {
+            uintptr_t zb = (uintptr_t)z * 0x228u + 0x2CCu;
+            uint32_t zarmor = 5u;
+            float zshare = 0.25f;
+            memcpy(rec + zb + 0x14u, &zarmor, 4u);
+            memcpy(rec + zb + 0x34u, &zshare, 4u);
+        }
+    };
+    init_hcd(g_hcd_strat116);
+    init_hcd(g_hcd_mod1401);
+    init_hcd(g_hcd_extraction);
+    init_hcd(g_hcd_vehicle);
+    init_hcd(g_hcd_turret);
+    g_mock_share_ext_hcd = 0;
+    g_mock_share_tur_hcd = 0;
+    g_mock_fail_hcd_write = 0;
+    g_mock_fail_bhv_flags_write = 0;
+    g_mock_fail_passenger_read = 0;
+    g_mock_fail_motion_row = -1;
+    g_mock_fail_parent_row = -1;
 
     /* Stratagem 116 definition & StratagemManager */
     uint32_t stype = 116u, sdeliv = 6u, smark = 0xC0u, swaves = 0u, spcount = 1u;
@@ -306,6 +446,14 @@ static int mock_read(uintptr_t at, void* out, size_t n)
     if (at == g_fake_game + 0x347CEF0u && n == 8) { uintptr_t p = (uintptr_t)g_user_obj; memcpy(out, &p, 8); return 0; }
     if (at == g_fake_game + 0x3326558u && n == 8) { uintptr_t p = (uintptr_t)g_transform_src; memcpy(out, &p, 8); return 0; }
     if (at == g_fake_game + 0x3326688u && n == 8) { uintptr_t p = (uintptr_t)g_health_mgr; memcpy(out, &p, 8); return 0; }
+    if (at == g_fake_game + 0x3326740u && n == 8) { uintptr_t p = (uintptr_t)g_bhv_mgr; memcpy(out, &p, 8); return 0; }
+    if (at == g_fake_game + 0x3326658u && n == 8) { uintptr_t p = (uintptr_t)g_anchors_mgr; memcpy(out, &p, 8); return 0; }
+    if (at == g_fake_game + 0x3326430u && n == 8) { uintptr_t p = (uintptr_t)g_bhv_flags_mgr; memcpy(out, &p, 8); return 0; }
+    if (at == g_fake_game + 0x3326CC0u && n == 8) {
+        if (g_mock_fail_passenger_read) return 1;
+        uintptr_t p = (uintptr_t)g_passenger_mgr; memcpy(out, &p, 8); return 0;
+    }
+    if (at == g_fake_game + 0x3326A88u && n == 8) { uintptr_t p = (uintptr_t)g_ride_mgr; memcpy(out, &p, 8); return 0; }
     if (at == g_fake_game + 0x37CB600u + 116u * 8u && n == 8) { uintptr_t p = (uintptr_t)g_strat_def_116; memcpy(out, &p, 8); return 0; }
     if (at == g_fake_game + 0x33266B0u && n == 8) { uintptr_t p = (uintptr_t)g_strat_manager; memcpy(out, &p, 8); return 0; }
 
@@ -323,15 +471,45 @@ static int mock_read(uintptr_t at, void* out, size_t n)
         { (uintptr_t)g_transform_src, sizeof g_transform_src },
         { (uintptr_t)g_transform_buckets, sizeof g_transform_buckets },
         { (uintptr_t)g_transform_rows, sizeof g_transform_rows },
+        { (uintptr_t)g_transform_records, sizeof g_transform_records },
+        { (uintptr_t)g_transform_sources, sizeof g_transform_sources },
         { (uintptr_t)g_health_mgr, sizeof g_health_mgr },
         { (uintptr_t)g_health_buckets, sizeof g_health_buckets },
         { (uintptr_t)g_health_rows, sizeof g_health_rows },
+        { (uintptr_t)g_bhv_mgr, sizeof g_bhv_mgr },
+        { (uintptr_t)g_bhv_buckets, sizeof g_bhv_buckets },
+        { (uintptr_t)g_bhv_rows, sizeof g_bhv_rows },
+        { (uintptr_t)g_anchors_mgr, sizeof g_anchors_mgr },
+        { (uintptr_t)g_anchor_buckets, sizeof g_anchor_buckets },
+        { (uintptr_t)g_anchor_rows, sizeof g_anchor_rows },
+        { (uintptr_t)g_bhv_flags_mgr, sizeof g_bhv_flags_mgr },
+        { (uintptr_t)g_bhv_flags_buckets, sizeof g_bhv_flags_buckets },
+        { (uintptr_t)g_bhv_flags_vals, sizeof g_bhv_flags_vals },
+        { (uintptr_t)g_passenger_mgr, sizeof g_passenger_mgr },
+        { (uintptr_t)g_passenger_buckets, sizeof g_passenger_buckets },
+        { (uintptr_t)g_passenger_rows, sizeof g_passenger_rows },
+        { (uintptr_t)g_ride_mgr, sizeof g_ride_mgr },
+        { (uintptr_t)g_ride_buckets, sizeof g_ride_buckets },
+        { (uintptr_t)g_ride_rows, sizeof g_ride_rows },
+        { (uintptr_t)g_hcd_strat116, sizeof g_hcd_strat116 },
+        { (uintptr_t)g_hcd_mod1401, sizeof g_hcd_mod1401 },
+        { (uintptr_t)g_hcd_extraction, sizeof g_hcd_extraction },
+        { (uintptr_t)g_hcd_vehicle, sizeof g_hcd_vehicle },
+        { (uintptr_t)g_hcd_turret, sizeof g_hcd_turret },
         { (uintptr_t)g_strat_def_116, sizeof g_strat_def_116 },
         { (uintptr_t)g_strat_row_custom, sizeof g_strat_row_custom },
         { (uintptr_t)g_strat_payload_buf, sizeof g_strat_payload_buf },
         { (uintptr_t)g_strat_manager, sizeof g_strat_manager },
         { (uintptr_t)g_seaf_template, sizeof g_seaf_template },
     };
+    if (g_mock_fail_motion_row >= 0) {
+        uintptr_t bad_row = (uintptr_t)g_transform_rows + (size_t)g_mock_fail_motion_row * 0xA4u;
+        if (at >= bad_row && at < bad_row + 0xA4u) return 1;
+    }
+    if (g_mock_fail_parent_row >= 0) {
+        uintptr_t bad_par = (uintptr_t)g_transform_records + (size_t)g_mock_fail_parent_row * 0x84u + 0x3Cu;
+        if (at <= bad_par && at + n > bad_par) return 1;
+    }
     for (const auto& r : regions) {
         if (at >= r.base && at + n <= r.base + r.size) {
             memcpy(out, (const void*)at, n);
@@ -343,13 +521,37 @@ static int mock_read(uintptr_t at, void* out, size_t n)
 
 static int mock_write(uintptr_t at, const void* src, size_t n)
 {
-    if (at >= (uintptr_t)g_strat_row_custom && at + n <= (uintptr_t)g_strat_row_custom + sizeof g_strat_row_custom) {
-        memcpy((void*)at, src, n);
-        return 0;
+    if (g_mock_fail_hcd_write &&
+        ((at >= (uintptr_t)g_hcd_strat116 && at < (uintptr_t)g_hcd_strat116 + sizeof g_hcd_strat116) ||
+         (at >= (uintptr_t)g_hcd_mod1401 && at < (uintptr_t)g_hcd_mod1401 + sizeof g_hcd_mod1401))) {
+        return 1;
     }
-    if (at >= (uintptr_t)g_ai_director && at + n <= (uintptr_t)g_ai_director + sizeof g_ai_director) {
-        memcpy((void*)at, src, n);
-        return 0;
+    if (g_mock_fail_bhv_flags_write &&
+        at >= (uintptr_t)g_bhv_flags_vals &&
+        at < (uintptr_t)g_bhv_flags_vals + sizeof g_bhv_flags_vals) {
+        return 1;
+    }
+    struct WrRegion { uintptr_t base; size_t size; };
+    const WrRegion wregions[] = {
+        { (uintptr_t)g_strat_row_custom, sizeof g_strat_row_custom },
+        { (uintptr_t)g_ai_director, sizeof g_ai_director },
+        { (uintptr_t)g_transform_rows, sizeof g_transform_rows },
+        { (uintptr_t)g_transform_sources, sizeof g_transform_sources },
+        { (uintptr_t)g_health_rows, sizeof g_health_rows },
+        { (uintptr_t)g_bhv_rows, sizeof g_bhv_rows },
+        { (uintptr_t)g_bhv_flags_vals, sizeof g_bhv_flags_vals },
+        { (uintptr_t)g_passenger_rows, sizeof g_passenger_rows },
+        { (uintptr_t)g_hcd_strat116, sizeof g_hcd_strat116 },
+        { (uintptr_t)g_hcd_mod1401, sizeof g_hcd_mod1401 },
+        { (uintptr_t)g_hcd_extraction, sizeof g_hcd_extraction },
+        { (uintptr_t)g_hcd_vehicle, sizeof g_hcd_vehicle },
+        { (uintptr_t)g_hcd_turret, sizeof g_hcd_turret },
+    };
+    for (const auto& r : wregions) {
+        if (at >= r.base && at + n <= r.base + r.size) {
+            memcpy((void*)at, src, n);
+            return 0;
+        }
     }
     return 1;
 }
@@ -382,13 +584,54 @@ static uintptr_t mock_stratagem_row(uint32_t id) { return id == 501u ? (uintptr_
 static int mock_subscribe(HfMod*, uint32_t, HfListener, void*, int32_t) { return 1; }
 static HfEventCallback g_session_end_cb = NULL;
 static HfEventCallback g_game_loaded_cb = NULL;
+static HfEventCallback g_entities_ready_cb = NULL;
 static unsigned g_mock_orig_1401_calls = 0;
 static void mock_orig_1401_spawn(uintptr_t, uintptr_t, uintptr_t, uintptr_t) { ++g_mock_orig_1401_calls; }
+static uintptr_t mock_component_record(const char* component, uint64_t entity, uint32_t* out_stride)
+{
+    if (component == NULL || strcmp(component, "HealthComponentData") != 0) return 0u;
+    if (out_stride) *out_stride = HEAVY_LAAT_HEALTH_STRIDE;
+    if (entity == HEAVY_RES_EXTRACTION_PELICAN) return (uintptr_t)g_hcd_extraction;
+    if (entity == HEAVY_RES_VEHICLE_TRANSPORT) return (uintptr_t)g_hcd_vehicle;
+    if (entity == HEAVY_RES_PELICAN_TURRET) return (uintptr_t)g_hcd_turret;
+    if (entity == HEAVY_LAAT_RES_STRAT116) {
+        if (g_mock_share_ext_hcd) return (uintptr_t)g_hcd_extraction;
+        if (g_mock_share_tur_hcd) return (uintptr_t)g_hcd_turret;
+        return (uintptr_t)g_hcd_strat116;
+    }
+    if (entity == HEAVY_LAAT_RES_MOD1401) return (uintptr_t)g_hcd_mod1401;
+    return 0u;
+}
+static int mock_spawn_explosion(HfMod*, uint32_t type, const float* pos)
+{
+    if (type == HF_EXPLOSION_DROPSHIPCRASH && g_mock_refuse_exp130) return 0;
+    if (g_mock_explosion_count < 128u) {
+        g_mock_explosions[g_mock_explosion_count].type = type;
+        if (pos) memcpy(g_mock_explosions[g_mock_explosion_count].pos, pos, 12u);
+        ++g_mock_explosion_count;
+    }
+    return 1;
+}
+static int mock_spawn_projectile(HfMod*, uint32_t type, const float* pos, const float* dir)
+{
+    if (g_mock_projectile_count < 256u) {
+        g_mock_projectiles[g_mock_projectile_count].type = type;
+        if (pos) memcpy(g_mock_projectiles[g_mock_projectile_count].from, pos, 12u);
+        if (dir) memcpy(g_mock_projectiles[g_mock_projectile_count].dir, dir, 12u);
+        ++g_mock_projectile_count;
+    }
+    return 1;
+}
+static void mock_orig_move_object(void*, uint32_t, float, uint64_t, uint64_t, uint64_t) {}
 static int mock_hook(HfMod*, uintptr_t target, void* detour, void** orig)
 {
     (void)detour;
     if (target == g_fake_game + NATIVE_1401_SPAWN_RVA) {
         *orig = (void*)mock_orig_1401_spawn;
+        return 0;
+    }
+    if (target == g_fake_game + HEAVY_MOVE_OBJECT_RVA) {
+        *orig = (void*)mock_orig_move_object;
         return 0;
     }
     return 1;
@@ -401,6 +644,7 @@ static int mock_on(HfMod*, HfEvent ev, HfEventCallback cb, void*)
 {
     if (ev == HF_EVENT_SESSION_END) g_session_end_cb = cb;
     else if (ev == HF_EVENT_GAME_LOADED) g_game_loaded_cb = cb;
+    else if (ev == HF_EVENT_ENTITIES_READY) g_entities_ready_cb = cb;
     return 0;
 }
 static HfTickCallback g_tick_cb = NULL;
@@ -473,6 +717,9 @@ int main(int argc, char** argv)
     api.subscribe = mock_subscribe;
     api.on = mock_on;
     api.on_game_thread = mock_on_game_thread;
+    api.component_record = mock_component_record;
+    api.spawn_explosion = mock_spawn_explosion;
+    api.spawn_projectile = mock_spawn_projectile;
 
     const HfApi* api_ptr = &api;
     HfMod* fake_mod = (HfMod*)&api_ptr;
@@ -1100,6 +1347,989 @@ int main(int argc, char** argv)
         Tick(fake_mod, 0.30f, NULL);
         CHECK(s_mock_removed_seaf >= 12u,
               "#82: walking_ai >= 700 emergency game-thread cull sheds SEAF soldiers via RemoveEntity (0xFDC310)");
+        g_test_remove_entity_override = NULL;
+    }
+
+    /* 5a. Strict Non-Extraction & Vehicle Cargo Exclusion Guard:
+     *     - Only 0x3EC790806D0B0540 (Stratagem 116) and 0xA56F9F7E8CD25D04 (Modifier 1401) are shootable.
+     *     - Extraction Pelican (0xEF3A4136B21592CB / behaviour 202), Vehicle LAAT/c (0x75BE82ED8592A6B3),
+     *       Pelican Chin Turret (0x8365609B35EF6672), and extraction beacons (7, 98, 111, 148) are NEVER touched! */
+    {
+        g_mock_state = HF_STATE_SHIP;
+        g_mock_role = HF_SESSION_SOLO;
+        g_test_now_ms_override = 560000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+        init_mock_world();
+
+        CHECK(HeavyIsShootableSeafLaatResource(HEAVY_LAAT_RES_STRAT116) == 1 &&
+              HeavyIsShootableSeafLaatResource(HEAVY_LAAT_RES_MOD1401) == 1,
+              "Stratagem-116 and Modifier-1401 SEAF reinforcement shuttles are shootable");
+        CHECK(HeavyIsShootableSeafLaatResource(HEAVY_RES_EXTRACTION_PELICAN) == 0 &&
+              HeavyIsShootableSeafLaatResource(HEAVY_RES_VEHICLE_TRANSPORT) == 0 &&
+              HeavyIsShootableSeafLaatResource(HEAVY_RES_PELICAN_TURRET) == 0 &&
+              HeavyIsShootableSeafLaatResource(0ULL) == 0 &&
+              HeavyIsShootableSeafLaatResource(0xDB90077E76FAA025ULL) == 0,
+              "Extraction Pelican, Vehicle Cargo LAAT/c, Pelican Turret, and other dropships strictly excluded");
+        CHECK(HeavyIsExcludedExtractionStratagem(7u) == 1 &&
+              HeavyIsExcludedExtractionStratagem(98u) == 1 &&
+              HeavyIsExcludedExtractionStratagem(111u) == 1 &&
+              HeavyIsExcludedExtractionStratagem(148u) == 1 &&
+              HeavyIsExcludedExtractionStratagem(116u) == 0 &&
+              HeavyIsExcludedExtractionStratagem(501u) == 0,
+              "Extraction stratagem beacons (7, 98, 111, 148) strictly excluded");
+
+        /* Hard shared-record guard: if HealthComponentData ever aliased Extraction Pelican, refuse to write! */
+        g_mock_share_ext_hcd = 1;
+        HeavyLaatSyncHealthTemplates(1);
+        uint32_t ext_armor = 0u;
+        int32_t ext_hp = 0;
+        memcpy(&ext_hp, g_hcd_extraction + 0x00u, 4u);
+        memcpy(&ext_armor, g_hcd_extraction + 0x118u, 4u);
+        CHECK(ext_hp == 5000 && ext_armor == 5u,
+              "shared-record guard refuses to touch HealthComponentData aliased with Extraction Pelican");
+        g_mock_share_ext_hcd = 0;
+
+        CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"standard\",\"chaosIntensity\":\"standard\",\"heavySeaf\":\"standard\",\"fasterCorpseCleanup\":true}", MenuNowFileTime100ns() + 400000000ULL),
+              "write standard host options for LAAT isolation tests");
+        OptionsMenuPoll(1.5f);
+
+        /* Enter mission as host -> lowers armor on 116 & 1401 ONLY; leaves Extraction & Vehicle records untouched */
+        g_mock_state = HF_STATE_MISSION;
+        g_mock_mission_mode = 3u;
+        g_mock_player_life = 3u;
+        g_test_now_ms_override = 565000ULL;
+        Tick(fake_mod, 0.05f, NULL);
+        {
+            uint32_t a116 = 99u, a1401 = 99u, aext = 0u, aveh = 0u, z0_116 = 99u;
+            int32_t hp116 = 0, hpext = 0, hpveh = 0;
+            float exp116 = 0.0f, expext = 99.0f;
+            memcpy(&hp116, g_hcd_strat116 + 0x00u, 4u);
+            memcpy(&a116, g_hcd_strat116 + 0x118u, 4u);
+            memcpy(&exp116, g_hcd_strat116 + 0x184u, 4u);
+            memcpy(&z0_116, g_hcd_strat116 + 0x2CCu + 0x14u, 4u);
+            memcpy(&a1401, g_hcd_mod1401 + 0x118u, 4u);
+            memcpy(&hpext, g_hcd_extraction + 0x00u, 4u);
+            memcpy(&aext, g_hcd_extraction + 0x118u, 4u);
+            memcpy(&expext, g_hcd_extraction + 0x184u, 4u);
+            memcpy(&hpveh, g_hcd_vehicle + 0x00u, 4u);
+            memcpy(&aveh, g_hcd_vehicle + 0x118u, 4u);
+            CHECK(hp116 == HEAVY_LAAT_COMBAT_MAX_HP && a116 == 2u && z0_116 == 2u && exp116 == 1.0f && a1401 == 2u,
+                  "SEAF LAAT HealthComponentData lowered to armor=2, hp=1800, explosive=1.0 on mission host");
+            CHECK(hpext == 5000 && aext == 5u && expext == 0.0f && hpveh == 5000 && aveh == 5u,
+                  "Extraction Pelican and Vehicle LAAT/c HealthComponentData remain 100% untouched");
+        }
+
+        /* Demoting HOST -> JOINER restores SEAF LAAT HealthComponentData back to vanilla armor=5, hp=5000 */
+        g_mock_role = HF_SESSION_JOINER;
+        Tick(fake_mod, 0.05f, NULL);
+        {
+            uint32_t a116 = 0u, a1401 = 0u;
+            int32_t hp116 = 0;
+            memcpy(&hp116, g_hcd_strat116 + 0x00u, 4u);
+            memcpy(&a116, g_hcd_strat116 + 0x118u, 4u);
+            memcpy(&a1401, g_hcd_mod1401 + 0x118u, 4u);
+            CHECK(hp116 == 5000 && a116 == 5u && a1401 == 5u,
+                  "HOST -> JOINER demotion restores SEAF LAAT HealthComponentData");
+        }
+        g_mock_role = HF_SESSION_SOLO;
+        Tick(fake_mod, 0.05f, NULL);
+
+        /* Spawn live Extraction Pelican (0xEF3A4136B21592CB), Vehicle Cargo LAAT/c (0x75BE82ED8592A6B3),
+         * AND a shuttle bearing extraction behaviour_id == 202 at critical HP=10 amidst 32 live enemies:
+         * ZERO AA bolts, ZERO explosions, ZERO motion edits, ZERO flag edits, and ZERO removals may occur! */
+        static unsigned s_excl_removed = 0u;
+        static unsigned s_excl_vel = 0u;
+        static unsigned s_excl_move = 0u;
+        static unsigned s_excl_rep = 0u;
+        struct ExclHooks {
+            static void rem(void*, uint32_t) { ++s_excl_removed; }
+            static void vel(void*, uint32_t, const float*) { ++s_excl_vel; }
+            static void mov(void*, uint32_t, float, uint64_t, uint64_t, uint64_t) { ++s_excl_move; }
+            static void rep(void*, uint32_t, uint32_t) { ++s_excl_rep; }
+        };
+        g_test_remove_entity_override = ExclHooks::rem;
+        g_test_set_velocity_override = ExclHooks::vel;
+        g_test_move_object_override = ExclHooks::mov;
+        g_test_mark_replicated_override = ExclHooks::rep;
+        g_mock_explosion_count = 0u;
+        g_mock_projectile_count = 0u;
+
+        auto put_live_unit = [](uint32_t em_slot, uint32_t eid, uint64_t res, uint32_t mrow,
+                                float x, float y, float z, int32_t hp, int32_t bhv_id, uint32_t brow) {
+            uint8_t* d = g_factory_obj + 0xF32F18u + (size_t)em_slot * 24u;
+            memset(d, 0, 24u);
+            memcpy(d + 0u, &res, 8u);
+            memcpy(d + 8u, &eid, 4u);
+            d[20u] = 1u; /* host authority */
+            mock_map_put(g_transform_buckets, 256u, eid, mrow);
+            float p[3] = { x, y, z };
+            memcpy(g_transform_rows + (size_t)mrow * 0xA4u, p, 12u);
+            g_transform_descs[mrow] = d;
+            mock_map_put(g_health_buckets, 256u, eid, mrow);
+            uint32_t life = 0u;
+            memcpy(g_health_rows + (size_t)mrow * 0x1B8u + 0x14u, &hp, 4u);
+            memcpy(g_health_rows + (size_t)mrow * 0x1B8u + 0x19Cu, &life, 4u);
+            if (bhv_id > 0) {
+                mock_map_put(g_bhv_buckets, 256u, eid, brow);
+                int32_t stg = 2;
+                memcpy(g_bhv_rows + (size_t)brow * 0x1F8u + 0x00u, &bhv_id, 4u);
+                memcpy(g_bhv_rows + (size_t)brow * 0x1F8u + 0x08u, &stg, 4u);
+                mock_map_put(g_bhv_flags_buckets, 256u, eid, brow);
+                g_bhv_flags_vals[brow] = HEAVY_LAAT_UNTARGETED_BIT | 0x55ULL;
+            }
+        };
+
+        put_live_unit(20u, 0xE001u, HEAVY_RES_EXTRACTION_PELICAN, 2u, 110.0f, 205.0f, 65.0f, 10, 202, 0u);
+        put_live_unit(21u, 0xE002u, HEAVY_RES_VEHICLE_TRANSPORT,  3u, 115.0f, 210.0f, 65.0f, 10, 667, 1u);
+        put_live_unit(22u, 0xE003u, HEAVY_LAAT_RES_STRAT116,      4u, 118.0f, 212.0f, 65.0f, 10, 202, 2u);
+        for (uint32_t e = 0u; e < 32u; ++e) {
+            put_live_unit(40u + e, 0xD000u + e, 0x0002BA767DF856F3ULL, 10u + e,
+                          135.0f + (float)(e % 8u) * 3.0f, 225.0f + (float)(e / 8u) * 3.0f, 15.0f, 150, 0, 0u);
+        }
+
+        uint32_t excl_eids[3] = { 0xE001u, 0xE002u, 0xE003u };
+        uint64_t excl_res[3]  = { HEAVY_RES_EXTRACTION_PELICAN, HEAVY_RES_VEHICLE_TRANSPORT, HEAVY_LAAT_RES_STRAT116 };
+        for (unsigned k = 0u; k < 3u; ++k) {
+            HfSpawnEvent sev{};
+            sev.info.size = sizeof sev;
+            sev.info.kind = HF_ON_SPAWN;
+            sev.entity = excl_eids[k];
+            sev.resource = excl_res[k];
+            sev.authority = 1u;
+            OnSeafSpawnWatch(fake_mod, &sev.info, NULL);
+        }
+        for (unsigned step = 0u; step < 30u; ++step) {
+            Tick(fake_mod, 0.05f, NULL);
+        }
+        CHECK(g_mock_projectile_count == 0u && g_mock_explosion_count == 0u &&
+              s_excl_removed == 0u && s_excl_vel == 0u && s_excl_move == 0u && s_excl_rep == 0u,
+              "Extraction Pelican, Vehicle LAAT/c, and behaviour-202 shuttle receive ZERO AA fire, ZERO explosions, ZERO motion edits, and ZERO removals");
+        CHECK((g_bhv_flags_vals[0] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL &&
+              (g_bhv_flags_vals[1] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL &&
+              (g_bhv_flags_vals[2] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL,
+              "BHV_FLAGS bit 35 untouched on Extraction Pelican, Vehicle LAAT/c, and behaviour-202 shuttle");
+
+        g_test_remove_entity_override = NULL;
+        g_test_set_velocity_override = NULL;
+        g_test_move_object_override = NULL;
+        g_test_mark_replicated_override = NULL;
+    }
+
+    /* 5b. Airborne SEAF LAAT Vulnerability, Enemy AA Engagement, Multi-Stage Crash & Ordered Passenger Cleanup:
+     *     - Case 1 (0x3EC790806D0B0540 Stratagem 116): BHV_FLAGS bit 35 cleared while airborne, enemy AA fires
+     *       visible upward HF_PROJECTILE_LAS58_TALON (144u) bolts, mid-air HP drop <= 360 fires 43u ThrusterExplosion,
+     *       drives 1.5-2.2s spinning ballistic descent via SetVelocity (0x4A7550) + MoveObject (0x59FED0) +
+     *       MarkReplicated(0xE00), spawns 39u + 130u impact blasts, and removes 5 seated PassengerComponent troopers
+     *       strictly BEFORE RemoveEntity on the shuttle hull while preserving 1 already-unloaded ground trooper!
+     *     - Case 2 (0xA56F9F7E8CD25D04 Modifier 1401): 100% autonomous enemy-AA flak shootdown under heavy enemy
+     *       presence + fallback to catalogued 153u + 81u crash explosions when 130u returns 0! */
+    {
+        g_mock_state = HF_STATE_SHIP;
+        g_mock_role = HF_SESSION_SOLO;
+        g_test_now_ms_override = 570000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+        init_mock_world();
+
+        g_mock_state = HF_STATE_MISSION;
+        g_mock_mission_mode = 3u;
+        g_mock_player_life = 3u;
+        g_mock_explosion_count = 0u;
+        g_mock_projectile_count = 0u;
+        g_mock_refuse_exp130 = 0;
+        g_exp130_support_state = 0;
+
+        static uint32_t s_removed_order[32];
+        static unsigned s_removed_count = 0u;
+        static unsigned s_vel_calls = 0u;
+        static float s_last_vel[3] = {0};
+        static unsigned s_move_calls = 0u;
+        static unsigned s_rep_calls = 0u;
+        static uint32_t s_last_rep_mask = 0u;
+        static unsigned s_face_calls = 0u;
+        static uintptr_t s_last_face_desc = 0u;
+        static uintptr_t s_last_face_p = 0u;
+        memset(s_removed_order, 0, sizeof s_removed_order);
+        s_removed_count = 0u;
+        s_vel_calls = 0u;
+        s_move_calls = 0u;
+        s_rep_calls = 0u;
+        s_last_rep_mask = 0u;
+        s_face_calls = 0u;
+        s_last_face_desc = 0u;
+        s_last_face_p = 0u;
+
+        struct CrashHooks {
+            static void rem(void* em_root, uint32_t eid) {
+                if (em_root == (void*)g_factory_obj && eid != 0u) {
+                    if (s_removed_count < 32u) s_removed_order[s_removed_count++] = eid;
+                    for (uint32_t s = 0; s < 2048u; ++s) {
+                        uint32_t cur = 0u;
+                        memcpy(&cur, g_factory_obj + 0xF32F18u + (size_t)s * 24u + 8u, 4u);
+                        if (cur == eid) {
+                            memset(g_factory_obj + 0xF32F18u + (size_t)s * 24u, 0, 24u);
+                            break;
+                        }
+                    }
+                }
+            }
+            static void vel(void*, uint32_t, const float* v) {
+                ++s_vel_calls;
+                if (v) memcpy(s_last_vel, v, 12u);
+            }
+            static void mov(void*, uint32_t, float, uint64_t, uint64_t, uint64_t) {
+                ++s_move_calls;
+            }
+            static void rep(void*, uint32_t, uint32_t mask) {
+                ++s_rep_calls;
+                s_last_rep_mask = mask;
+            }
+            static void face(HeavyBehaviourCtx* ctx, const float*) {
+                ++s_face_calls;
+                if (ctx) {
+                    s_last_face_desc = (uintptr_t)ctx->entity;
+                    s_last_face_p = (uintptr_t)ctx->p;
+                }
+            }
+        };
+        g_test_remove_entity_override = CrashHooks::rem;
+        g_test_set_velocity_override = CrashHooks::vel;
+        g_test_move_object_override = CrashHooks::mov;
+        g_test_mark_replicated_override = CrashHooks::rep;
+        g_test_behaviour_face_override = CrashHooks::face;
+
+        HeavyEnsureSeafSoldierHashes();
+        /* Populate 32 live nearby enemies at z=15.0 within 40-60m horizontal distance */
+        for (uint32_t e = 0u; e < 32u; ++e) {
+            uint32_t eid = 0xD200u + e;
+            uint64_t eres = 0x0002BA767DF856F3ULL;
+            uint8_t* d = g_factory_obj + 0xF32F18u + (size_t)(50u + e) * 24u;
+            memcpy(d + 0u, &eres, 8u);
+            memcpy(d + 8u, &eid, 4u);
+            d[20u] = 1u;
+            uint32_t mrow = 20u + e;
+            mock_map_put(g_transform_buckets, 256u, eid, mrow);
+            float ep[3] = { 140.0f + (float)(e % 8u) * 3.0f, 230.0f + (float)(e / 8u) * 3.0f, 15.0f };
+            memcpy(g_transform_rows + (size_t)mrow * 0xA4u, ep, 12u);
+            g_transform_descs[mrow] = d;
+            mock_map_put(g_health_buckets, 256u, eid, mrow);
+            int32_t ehp = 150;
+            uint32_t elife = 0u;
+            memcpy(g_health_rows + (size_t)mrow * 0x1B8u + 0x14u, &ehp, 4u);
+            memcpy(g_health_rows + (size_t)mrow * 0x1B8u + 0x19Cu, &elife, 4u);
+        }
+
+        /* Spawn airborne Stratagem-116 SEAF LAAT (eid = 0xE116u) at z=75.0 over anchor z=15.0 */
+        const uint32_t shuttle_eid = 0xE116u;
+        {
+            uint64_t sres = HEAVY_LAAT_RES_STRAT116;
+            uint8_t* sd = g_factory_obj + 0xF32F18u + 15u * 24u;
+            memcpy(sd + 0u, &sres, 8u);
+            memcpy(sd + 8u, &shuttle_eid, 4u);
+            sd[20u] = 1u;
+            mock_map_put(g_transform_buckets, 256u, shuttle_eid, 2u);
+            float spos[3] = { 112.0f, 208.0f, 75.0f };
+            float svel[3] = { -10.0f, -6.0f, -2.0f };
+            memcpy(g_transform_rows + 2u * 0xA4u, spos, 12u);
+            memcpy(g_transform_records + 2u * 0x84u, svel, 12u);
+            g_transform_descs[2u] = sd;
+
+            mock_map_put(g_anchor_buckets, 256u, shuttle_eid, 0u);
+            float anc[3] = { 102.0f, 202.0f, 15.0f };
+            memcpy(g_anchor_rows + 0u * 0x20u, anc, 12u);
+
+            mock_map_put(g_bhv_buckets, 256u, shuttle_eid, 0u);
+            int32_t bid = 667, bstg = 2;
+            uint32_t bpflags = 0u;
+            memcpy(g_bhv_rows + 0u * 0x1F8u + 0x00u, &bid, 4u);
+            memcpy(g_bhv_rows + 0u * 0x1F8u + 0x08u, &bstg, 4u);
+            memcpy(g_bhv_rows + 0u * 0x1F8u + 0x1E8u, &bpflags, 4u);
+
+            mock_map_put(g_bhv_flags_buckets, 256u, shuttle_eid, 0u);
+            g_bhv_flags_vals[0] = HEAVY_LAAT_UNTARGETED_BIT | 0x77ULL;
+
+            mock_map_put(g_health_buckets, 256u, shuttle_eid, 2u);
+            int32_t shp = HEAVY_LAAT_COMBAT_MAX_HP;
+            uint32_t slife = 0u;
+            memcpy(g_health_rows + 2u * 0x1B8u + 0x14u, &shp, 4u);
+            memcpy(g_health_rows + 2u * 0x1B8u + 0x19Cu, &slife, 4u);
+
+            /* 6 SEAF passengers in PassengerComponent: 5 seated (0xE201..0xE205) + 1 unloaded on ground (0xE206) */
+            mock_map_put(g_passenger_buckets, 256u, shuttle_eid, 0u);
+            for (uint32_t p = 0u; p < 6u; ++p) {
+                uint32_t peid = 0xE201u + p;
+                uint64_t pres = g_seaf_soldier_hashes[p];
+                uint8_t* pd = g_factory_obj + 0xF32F18u + (size_t)(25u + p) * 24u;
+                memcpy(pd + 0u, &pres, 8u);
+                memcpy(pd + 8u, &peid, 4u);
+                pd[20u] = 1u;
+                uint32_t pmrow = 4u + p;
+                mock_map_put(g_transform_buckets, 256u, peid, pmrow);
+                /* Place unloaded ground trooper 0xE206 uphill at z = 23.0f (ground_z + 8.0f > +3.5f!) with ride_val == 0x7FFF */
+                float ppos[3] = { 102.0f, 202.0f, (p < 5u) ? 75.0f : 23.0f };
+                memcpy(g_transform_rows + (size_t)pmrow * 0xA4u, ppos, 12u);
+                g_transform_descs[pmrow] = pd;
+                mock_map_put(g_health_buckets, 256u, peid, pmrow);
+                int32_t php = 100;
+                uint32_t plife = 0u;
+                memcpy(g_health_rows + (size_t)pmrow * 0x1B8u + 0x14u, &php, 4u);
+                memcpy(g_health_rows + (size_t)pmrow * 0x1B8u + 0x19Cu, &plife, 4u);
+                memcpy(g_passenger_rows + 0x280u + (size_t)p * 4u, &peid, 4u);
+                mock_map_put(g_ride_buckets, 256u, peid, p);
+                uint32_t rval = (p < 5u) ? 1u : 0x7FFFu;
+                memcpy(g_ride_rows + (size_t)p * 8u, &rval, 4u);
+            }
+        }
+
+        HeavyClearInflightSeaf();
+        g_test_now_ms_override = 575000ULL;
+        HeavyRecordAdmittedSeafShuttle(575000ULL, 6);
+        CHECK(g_inflight_shuttles[0].remaining_troops == 6, "in-flight cargo reservation armed before shootdown");
+
+        g_test_now_ms_override = 575050ULL;
+        HfSpawnEvent laat_sp{};
+        laat_sp.info.size = sizeof laat_sp;
+        laat_sp.info.kind = HF_ON_SPAWN;
+        laat_sp.entity = shuttle_eid;
+        laat_sp.resource = HEAVY_LAAT_RES_STRAT116;
+        laat_sp.authority = 1u;
+        OnSeafSpawnWatch(fake_mod, &laat_sp.info, NULL);
+
+        g_test_now_ms_override = 575100ULL;
+        Tick(fake_mod, 0.05f, NULL);
+        g_tracked_laats[0].aa_doomed = 0; /* Test grazing AA + direct weapon HP threshold first */
+        CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_AIRBORNE && g_tracked_laats[0].entity == shuttle_eid,
+              "Stratagem-116 SEAF LAAT enrolled as airborne");
+        CHECK((g_bhv_flags_vals[0] & HEAVY_LAAT_UNTARGETED_BIT) == 0ULL &&
+              (g_bhv_flags_vals[0] & 0x77ULL) == 0x77ULL,
+              "BHV_FLAGS bit 35 cleared while airborne so enemy cannons/rockets can target SEAF LAAT");
+
+        for (unsigned step = 0u; step < 19u; ++step) {
+            Tick(fake_mod, 0.05f, NULL);
+        }
+        CHECK(g_mock_projectile_count >= 6u, "nearby enemies fire visible AA bolt volleys at airborne SEAF LAAT");
+        {
+            int all_talon_up = 1;
+            for (unsigned b = 0u; b < g_mock_projectile_count; ++b) {
+                if (g_mock_projectiles[b].type != HF_PROJECTILE_LAS58_TALON ||
+                    g_mock_projectiles[b].dir[2] <= 0.15f) {
+                    all_talon_up = 0;
+                    break;
+                }
+            }
+            CHECK(all_talon_up == 1, "all enemy AA bolts use HF_PROJECTILE_LAS58_TALON (144u) aimed upward at shuttle");
+        }
+        CHECK(g_tracked_laats[0].combat_hp < HEAVY_LAAT_COMBAT_MAX_HP,
+              "enemy AA volleys inflict real combat HP damage on airborne SEAF LAAT");
+
+        /* Drop HealthManager HP below threshold (240 <= 360) -> Stage (a) mid-air ThrusterExplosion (43u) */
+        int32_t hit_hp = 240;
+        memcpy(g_health_rows + 2u * 0x1B8u + 0x14u, &hit_hp, 4u);
+        Tick(fake_mod, 0.05f, NULL);
+        CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_CRASHING,
+              "HP <= 360 transitions airborne SEAF LAAT into crashing state");
+        CHECK(g_tracked_laats[0].crash_duration_s >= 1.50f && g_tracked_laats[0].crash_duration_s <= 2.20f,
+              "crash ballistic descent duration lies strictly inside 1.5s..2.2s");
+        CHECK(g_mock_explosion_count >= 1u && g_mock_explosions[0].type == HF_EXPLOSION_GUNSHIP_BEHAVIOR_2 &&
+              g_mock_explosions[0].pos[2] > 65.0f,
+              "Stage (a): mid-air engine hit spawns 43u ThrusterExplosion at airborne shuttle altitude");
+        {
+            int32_t held_hp = 0;
+            memcpy(&held_hp, g_health_rows + 2u * 0x1B8u + 0x14u, 4u);
+            CHECK(held_hp == 1, "live HealthManager HP held at 1 during crash dive so hull stays visible until impact");
+        }
+
+        /* Step Stage (b) descent + verify MoveObject detour gates & transient PassengerComponent retry before hull removal */
+        unsigned dive_steps = 0u;
+        int injected_pass_fail = 0;
+        for (; dive_steps < 55u && g_tracked_laats[0].state == HEAVY_LAAT_SLOT_CRASHING; ++dive_steps) {
+            /* Inject a 1-frame PassengerComponent read failure right when shuttle nears ground impact */
+            if (!injected_pass_fail && g_tracked_laats[0].crash_pos[2] <= 21.0f) {
+                g_mock_fail_passenger_read = 1;
+            }
+            Tick(fake_mod, 0.05f, NULL);
+            if (g_mock_fail_passenger_read && g_tracked_laats[0].impact_fx_spawned) {
+                injected_pass_fail = 1;
+                unsigned exp_at_defer = g_mock_explosion_count;
+                CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_CRASHING && s_removed_count == 0u,
+                      "transient PassengerComponent read failure defers hull RemoveEntity and retains crash state");
+                g_mock_fail_passenger_read = 0;
+                Tick(fake_mod, 0.05f, NULL);
+                CHECK(g_mock_explosion_count == exp_at_defer,
+                      "deferred retry does not duplicate ground impact explosions");
+                ++dive_steps;
+                break;
+            }
+            if (g_tracked_laats[0].state == HEAVY_LAAT_SLOT_CRASHING) {
+                /* Verify MoveObject detour pins valid host mission LAAT, and rejects joiner / non-owned / behaviour-202 */
+                float bogus[3] = { 0.0f, 0.0f, 999.0f };
+                memcpy(g_transform_rows + 2u * 0xA4u, bogus, 12u);
+                g_mock_role = HF_SESSION_JOINER;
+                HeavyLaatMoveObjectDetour(g_transform_src, 2u, 0.016f, 0ULL, 0ULL, 0ULL);
+                float untouched[3] = {0};
+                memcpy(untouched, g_transform_rows + 2u * 0xA4u, 12u);
+                CHECK(untouched[2] == 999.0f, "MoveObject detour refuses to write on HF_SESSION_JOINER");
+                g_mock_role = HF_SESSION_SOLO;
+
+                uint8_t* sd = g_factory_obj + 0xF32F18u + 15u * 24u;
+                sd[20u] = 0u; /* clear authority bit */
+                HeavyLaatMoveObjectDetour(g_transform_src, 2u, 0.016f, 0ULL, 0ULL, 0ULL);
+                memcpy(untouched, g_transform_rows + 2u * 0xA4u, 12u);
+                CHECK(untouched[2] == 999.0f, "MoveObject detour refuses to write when authority bit 0 is clear");
+                sd[20u] = 1u;
+
+                int32_t ext_bid = 202, ok_bid = 667;
+                memcpy(g_bhv_rows + 0u * 0x1F8u + 0x00u, &ext_bid, 4u);
+                HeavyLaatMoveObjectDetour(g_transform_src, 2u, 0.016f, 0ULL, 0ULL, 0ULL);
+                memcpy(untouched, g_transform_rows + 2u * 0xA4u, 12u);
+                CHECK(untouched[2] == 999.0f, "MoveObject detour refuses to write when live behaviour_id == 202");
+                memcpy(g_bhv_rows + 0u * 0x1F8u + 0x00u, &ok_bid, 4u);
+
+                HeavyLaatMoveObjectDetour(g_transform_src, 2u, 0.016f, 0ULL, 0ULL, 0ULL);
+                float pinned[3] = {0};
+                memcpy(pinned, g_transform_rows + 2u * 0xA4u, 12u);
+                CHECK(pinned[2] < 90.0f, "MoveObject detour pins crashing SEAF LAAT position under SRWLOCK");
+            }
+        }
+        g_mock_fail_passenger_read = 0;
+        float dive_seconds = (float)dive_steps * 0.05f;
+        CHECK(injected_pass_fail == 1, "transient PassengerComponent failure & retry path exercised");
+        CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_FREE && dive_seconds >= 1.45f && dive_seconds <= 2.35f,
+              "Stage (b): crashing SEAF LAAT completes ballistic descent to ground impact in ~1.5-2.2s");
+        CHECK(s_vel_calls > 10u && s_last_vel[2] < -10.0f && s_move_calls > 10u &&
+              s_rep_calls > 10u && s_last_rep_mask == 0xE00u,
+              "Stage (b): SetVelocity (0x4A7550), MoveObject (0x59FED0), and MarkReplicated(0xE00) driven throughout descent");
+        CHECK(s_face_calls > 10u &&
+              s_last_face_desc == (uintptr_t)(g_factory_obj + 0xF32F18u + 15u * 24u) &&
+              s_last_face_p == (uintptr_t)(g_bhv_rows + 0u * 0x1F8u + 8u),
+              "Stage (b): BehaviourFace (0x4C1530) receives verified {EntityDescriptor*, bhv_rec + 8}");
+
+        int saw_trail_133 = 0, saw_impact_39 = 0, saw_impact_130 = 0;
+        for (unsigned e = 1u; e < g_mock_explosion_count; ++e) {
+            if (g_mock_explosions[e].type == HF_EXPLOSION_CONSCRIPT_JUMPPACK_DETONATION) saw_trail_133 = 1;
+            if (g_mock_explosions[e].type == HF_EXPLOSION_GUNSHIP_BEHAVIOR) saw_impact_39 = 1;
+            if (g_mock_explosions[e].type == HF_EXPLOSION_DROPSHIPCRASH) saw_impact_130 = 1;
+        }
+        CHECK(saw_trail_133 == 1 && saw_impact_39 == 1 && saw_impact_130 == 1,
+              "Stage (c): trailing smoke/fire bursts (133u) + ground impact fireball (39u + 130u) spawned");
+
+        CHECK(s_removed_count == 6u &&
+              s_removed_order[0] == 0xE201u && s_removed_order[1] == 0xE202u &&
+              s_removed_order[2] == 0xE203u && s_removed_order[3] == 0xE204u &&
+              s_removed_order[4] == 0xE205u && s_removed_order[5] == shuttle_eid,
+              "Stage (d): all 5 seated PassengerComponent troopers removed strictly BEFORE RemoveEntity on shuttle hull (unloaded ground trooper 0xE206 preserved!)");
+        CHECK(g_inflight_shuttles[0].remaining_troops == 0,
+              "Stage (d): HeavyExpireOneInflightShuttle immediately reconciles in-flight cargo reservation on crash");
+
+        /* Case 2: Native Modifier-1401 SEAF shuttle (0xA56F9F7E8CD25D04) shot down autonomously by heavy enemy AA
+         *         + catalogued fallback (153u + 81u) when 130u returns 0! */
+        s_removed_count = 0u;
+        g_mock_explosion_count = 0u;
+        g_mock_refuse_exp130 = 1;
+        g_exp130_support_state = 0;
+        g_consecutive_laat_shootdowns = 0u;
+
+        const uint32_t mod1401_eid = 0xE401u;
+        {
+            uint64_t mres = HEAVY_LAAT_RES_MOD1401;
+            uint8_t* md = g_factory_obj + 0xF32F18u + 16u * 24u;
+            memcpy(md + 0u, &mres, 8u);
+            memcpy(md + 8u, &mod1401_eid, 4u);
+            md[20u] = 1u;
+            mock_map_put(g_transform_buckets, 256u, mod1401_eid, 3u);
+            float mpos[3] = { 114.0f, 210.0f, 70.0f };
+            float mvel[3] = { -12.0f, -5.0f, -1.5f };
+            memcpy(g_transform_rows + 3u * 0xA4u, mpos, 12u);
+            memcpy(g_transform_records + 3u * 0x84u, mvel, 12u);
+            g_transform_descs[3u] = md;
+            mock_map_put(g_anchor_buckets, 256u, mod1401_eid, 1u);
+            float manc[3] = { 104.0f, 204.0f, 15.0f };
+            memcpy(g_anchor_rows + 1u * 0x20u, manc, 12u);
+            mock_map_put(g_bhv_buckets, 256u, mod1401_eid, 1u);
+            int32_t bid = 667, bstg = 2;
+            memcpy(g_bhv_rows + 1u * 0x1F8u + 0x00u, &bid, 4u);
+            memcpy(g_bhv_rows + 1u * 0x1F8u + 0x08u, &bstg, 4u);
+            mock_map_put(g_health_buckets, 256u, mod1401_eid, 3u);
+            int32_t mhp = HEAVY_LAAT_COMBAT_MAX_HP;
+            memcpy(g_health_rows + 3u * 0x1B8u + 0x14u, &mhp, 4u);
+        }
+
+        /* Let 0.30s periodic EM sweep auto-discover Modifier-1401 shuttle even without HF_ON_SPAWN */
+        for (unsigned step = 0u; step < 8u; ++step) {
+            Tick(fake_mod, 0.05f, NULL);
+        }
+        CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_AIRBORNE && g_tracked_laats[0].entity == mod1401_eid,
+              "0.30s EM sweep auto-enrolls Modifier-1401 SEAF dropship (0xA56F9F7E8CD25D04)");
+        g_tracked_laats[0].aa_doomed = 1;
+
+        for (unsigned step = 0u; step < 120u && g_tracked_laats[0].state != HEAVY_LAAT_SLOT_FREE; ++step) {
+            Tick(fake_mod, 0.05f, NULL);
+        }
+        int saw_fb_39 = 0, saw_fb_153 = 0, saw_fb_81 = 0;
+        for (unsigned e = 0u; e < g_mock_explosion_count; ++e) {
+            if (g_mock_explosions[e].type == HF_EXPLOSION_GUNSHIP_BEHAVIOR) saw_fb_39 = 1;
+            if (g_mock_explosions[e].type == HF_EXPLOSION_DROPSHIP_BEHAVIOR) saw_fb_153 = 1;
+            if (g_mock_explosions[e].type == HF_EXPLOSION_DROPSHIP_VEHICLE_CRASH) saw_fb_81 = 1;
+        }
+        CHECK(s_removed_count == 1u && s_removed_order[0] == mod1401_eid &&
+              saw_fb_39 == 1 && saw_fb_153 == 1 && saw_fb_81 == 1,
+              "Modifier-1401 SEAF shuttle shot down autonomously by heavy enemy AA and fires 39u + catalogued 153u/81u crash blasts");
+
+        g_mock_refuse_exp130 = 0;
+        g_test_remove_entity_override = NULL;
+        g_test_set_velocity_override = NULL;
+        g_test_move_object_override = NULL;
+        g_test_mark_replicated_override = NULL;
+        g_test_behaviour_face_override = NULL;
+    }
+
+    /* 5c. Review #108 Regression Suite:
+     *     - Pelican Turret shared-record guard + OnEntitiesReadyLaat pre-tick demotion & transient restore-write retry
+     *     - Fail-closed missing BehaviorManager entry on allowlisted SEAF LAAT
+     *     - Re-resolved BHV_FLAGS map address on restore after component row relocation
+     *     - d2 < 10m zero-origin AA (nearby_enemies >= 4, stored_origins == 0 -> zero uninitialized reads / zero bolts)
+     *     - Bound in-flight reservation isolation against unreserved & departing shuttle crashes */
+    {
+        g_mock_state = HF_STATE_SHIP;
+        g_mock_role = HF_SESSION_SOLO;
+        g_test_now_ms_override = 590000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+        init_mock_world();
+
+        /* 1. Turret shared-record guard */
+        g_mock_share_tur_hcd = 1;
+        HeavyLaatSyncHealthTemplates(1);
+        uint32_t tur_armor = 0u;
+        memcpy(&tur_armor, g_hcd_turret + 0x118u, 4u);
+        CHECK(tur_armor == 5u && g_laat_tpl_backups[0].held == 0,
+              "shared-record guard refuses to modify HealthComponentData aliased with Pelican Chin Turret");
+        g_mock_share_tur_hcd = 0;
+        HeavyLaatSyncHealthTemplates(0);
+
+        /* 2. OnEntitiesReadyLaat applies template BEFORE first mission Tick, then immediate demotion + transient write failure retries until restored! */
+        CHECK(g_entities_ready_cb != NULL, "HF_EVENT_ENTITIES_READY callback registered");
+        g_mock_state = HF_STATE_MISSION;
+        g_mock_role = HF_SESSION_SOLO;
+        if (g_entities_ready_cb) g_entities_ready_cb(fake_mod, HF_EVENT_ENTITIES_READY, NULL);
+        uint32_t cur_a116 = 0u;
+        memcpy(&cur_a116, g_hcd_strat116 + 0x118u, 4u);
+        CHECK(cur_a116 == 2u && HeavyLaatAnyTemplateHeld() == 1,
+              "OnEntitiesReadyLaat lowers SEAF LAAT armor on mission host before first combat tick");
+
+        /* Demote BEFORE any host mission Tick + fail first restore write -> must retain held=1 and succeed on retry! */
+        g_mock_role = HF_SESSION_JOINER;
+        g_mock_fail_hcd_write = 1;
+        Tick(fake_mod, 0.05f, NULL);
+        memcpy(&cur_a116, g_hcd_strat116 + 0x118u, 4u);
+        CHECK(cur_a116 == 2u && HeavyLaatAnyTemplateHeld() == 1,
+              "failed restore write retains b.held=1 even when demoted before first active mission tick");
+        g_mock_fail_hcd_write = 0;
+        Tick(fake_mod, 0.05f, NULL);
+        memcpy(&cur_a116, g_hcd_strat116 + 0x118u, 4u);
+        CHECK(cur_a116 == 5u && HeavyLaatAnyTemplateHeld() == 0,
+              "subsequent tick retries and restores HealthComponentData cleanly after write recovery");
+
+        /* 3. Fail-closed missing BehaviorManager entry */
+        g_mock_role = HF_SESSION_SOLO;
+        g_mock_mission_mode = 3u;
+        g_mock_player_life = 3u;
+        g_test_now_ms_override = 591000ULL;
+        Tick(fake_mod, 0.30f, NULL); /* Complete Tick's initial mission-entry reset before reservation tests */
+        g_mock_projectile_count = 0u;
+        g_mock_explosion_count = 0u;
+        {
+            uint32_t no_bhv_eid = 0xE501u;
+            uint64_t sres = HEAVY_LAAT_RES_STRAT116;
+            uint8_t* nd = g_factory_obj + 0xF32F18u + 17u * 24u;
+            memcpy(nd + 0u, &sres, 8u);
+            memcpy(nd + 8u, &no_bhv_eid, 4u);
+            nd[20u] = 1u;
+            mock_map_put(g_transform_buckets, 256u, no_bhv_eid, 6u);
+            float npos[3] = { 105.0f, 205.0f, 70.0f };
+            memcpy(g_transform_rows + 6u * 0xA4u, npos, 12u);
+            g_transform_descs[6u] = nd;
+            mock_map_put(g_health_buckets, 256u, no_bhv_eid, 6u);
+            int32_t nhp = 10;
+            memcpy(g_health_rows + 6u * 0x1B8u + 0x14u, &nhp, 4u);
+            CHECK(HeavyVerifyLiveShootableLaat(g_fake_game, no_bhv_eid, NULL, NULL, NULL, NULL, NULL, NULL) == 0,
+                  "missing BehaviorManager entry fails closed on allowlisted SEAF LAAT");
+            memset(nd, 0, 24u);
+        }
+
+        /* 4. d2 < 10m zero-origin AA + BHV_FLAGS row relocation on restore + bound reservation isolation */
+        static unsigned s_c5_removed = 0u;
+        struct C5Rem {
+            static void call(void* em_root, uint32_t eid) {
+                if (em_root == (void*)g_factory_obj && eid != 0u) {
+                    ++s_c5_removed;
+                    for (uint32_t s = 0; s < 2048u; ++s) {
+                        uint32_t cur = 0u;
+                        memcpy(&cur, g_factory_obj + 0xF32F18u + (size_t)s * 24u + 8u, 4u);
+                        if (cur == eid) { memset(g_factory_obj + 0xF32F18u + (size_t)s * 24u, 0, 24u); break; }
+                    }
+                }
+            }
+        };
+        g_test_remove_entity_override = C5Rem::call;
+
+        /* Place 8 enemies directly under x=102, y=202 (dx=2, dy=2 -> d2=8 < 100 -> stored_origins == 0!) */
+        for (uint32_t e = 0u; e < 8u; ++e) {
+            uint32_t eid = 0xD600u + e;
+            uint64_t eres = 0x0002BA767DF856F3ULL;
+            uint8_t* d = g_factory_obj + 0xF32F18u + (size_t)(90u + e) * 24u;
+            memcpy(d + 0u, &eres, 8u);
+            memcpy(d + 8u, &eid, 4u);
+            d[20u] = 1u;
+            uint32_t mrow = 70u + e;
+            mock_map_put(g_transform_buckets, 256u, eid, mrow);
+            float ep[3] = { 103.5f, 203.5f, 15.0f };
+            memcpy(g_transform_rows + (size_t)mrow * 0xA4u, ep, 12u);
+            g_transform_descs[mrow] = d;
+            mock_map_put(g_health_buckets, 256u, eid, mrow);
+            int32_t ehp = 150;
+            memcpy(g_health_rows + (size_t)mrow * 0x1B8u + 0x14u, &ehp, 4u);
+        }
+
+        const uint32_t reloc_shuttle = 0xE601u;
+        {
+            uint64_t sres = HEAVY_LAAT_RES_STRAT116;
+            uint8_t* sd = g_factory_obj + 0xF32F18u + 18u * 24u;
+            memcpy(sd + 0u, &sres, 8u);
+            memcpy(sd + 8u, &reloc_shuttle, 4u);
+            sd[20u] = 1u;
+            mock_map_put(g_transform_buckets, 256u, reloc_shuttle, 7u);
+            float spos[3] = { 102.0f, 202.0f, 70.0f };
+            memcpy(g_transform_rows + 7u * 0xA4u, spos, 12u);
+            g_transform_descs[7u] = sd;
+            mock_map_put(g_anchor_buckets, 256u, reloc_shuttle, 2u);
+            float anc[3] = { 102.0f, 202.0f, 15.0f };
+            memcpy(g_anchor_rows + 2u * 0x20u, anc, 12u);
+            mock_map_put(g_bhv_buckets, 256u, reloc_shuttle, 2u);
+            int32_t bid = 667, bstg = 2;
+            memcpy(g_bhv_rows + 2u * 0x1F8u + 0x00u, &bid, 4u);
+            memcpy(g_bhv_rows + 2u * 0x1F8u + 0x08u, &bstg, 4u);
+            mock_map_put(g_bhv_flags_buckets, 256u, reloc_shuttle, 3u);
+            g_bhv_flags_vals[3] = HEAVY_LAAT_UNTARGETED_BIT | 0x33ULL;
+            mock_map_put(g_health_buckets, 256u, reloc_shuttle, 7u);
+            int32_t shp = HEAVY_LAAT_COMBAT_MAX_HP;
+            memcpy(g_health_rows + 7u * 0x1B8u + 0x14u, &shp, 4u);
+        }
+
+        HeavyClearInflightSeaf();
+        /* Reserve +6 for Stratagem-116 shuttle `reloc_shuttle` */
+        g_test_now_ms_override = 595000ULL;
+        HeavyRecordAdmittedSeafShuttle(595000ULL, 0, HEAVY_LAAT_RES_STRAT116);
+        HfSpawnEvent sp6{};
+        sp6.info.size = sizeof sp6;
+        sp6.info.kind = HF_ON_SPAWN;
+        sp6.entity = reloc_shuttle;
+        sp6.resource = HEAVY_LAAT_RES_STRAT116;
+        sp6.authority = 1u;
+        OnSeafSpawnWatch(fake_mod, &sp6.info, NULL);
+
+        g_mock_projectile_count = 0u;
+        g_test_now_ms_override = 595100ULL;
+        poison_stack();
+        for (unsigned step = 0u; step < 12u; ++step) {
+            Tick(fake_mod, 0.05f, NULL);
+        }
+        CHECK(g_mock_projectile_count == 0u,
+              "d2 < 10m enemies (stored_origins == 0) fire ZERO AA bolts and never read uninitialized origins");
+        CHECK(g_inflight_shuttles[0].bound_entity == reloc_shuttle && g_inflight_shuttles[0].remaining_troops == 6,
+              "Stratagem-116 reservation binds specifically to enrolled Stratagem-116 shuttle");
+
+        /* Relocate reloc_shuttle's BHV_FLAGS entry from row 3 -> row 9 (put unrelated 0xABCDULL in old row 3),
+         * AND fail BHV_FLAGS write across DEPARTING transition AND HOST->JOINER demotion to prove retention! */
+        g_bhv_flags_vals[9] = g_bhv_flags_vals[3];
+        g_bhv_flags_vals[3] = 0xABCDULL;
+        mock_map_put(g_bhv_flags_buckets, 256u, reloc_shuttle, 9u);
+
+        int32_t released_stg = 8;
+        memcpy(g_bhv_rows + 2u * 0x1F8u + 0x08u, &released_stg, 4u);
+        g_mock_fail_bhv_flags_write = 1;
+        Tick(fake_mod, 0.05f, NULL);
+        CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_DEPARTING &&
+              g_tracked_laats[0].untargeted_cleared == 1 &&
+              HeavyLaatAnyFlagRestorePending() == 1 &&
+              (g_bhv_flags_vals[9] & HEAVY_LAAT_UNTARGETED_BIT) == 0ULL,
+              "failed BHV_FLAGS restore on touchdown retains untargeted_cleared=1 and pending restore entry");
+
+        /* Demote HOST -> JOINER while write still fails: HeavyLaatResetAll clears tracked slots yet retains pending flag restore! */
+        g_mock_role = HF_SESSION_JOINER;
+        Tick(fake_mod, 0.05f, NULL);
+        CHECK(HeavyLaatAnyFlagRestorePending() == 1 &&
+              (g_bhv_flags_vals[9] & HEAVY_LAAT_UNTARGETED_BIT) == 0ULL,
+              "pending BHV_FLAGS restore survives HOST->JOINER ResetAll when write transiently fails");
+
+        /* Recover BHV_FLAGS write on next inactive tick -> restores relocated row 9 and clears pending state! */
+        g_mock_fail_bhv_flags_write = 0;
+        Tick(fake_mod, 0.05f, NULL);
+        CHECK(g_bhv_flags_vals[3] == 0xABCDULL &&
+              (g_bhv_flags_vals[9] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL &&
+              HeavyLaatAnyFlagRestorePending() == 0,
+              "HeavyLaatRestoreUntargetedFlag retries and restores relocated BHV_FLAGS row 9 without corrupting old row 3");
+
+        /* Re-enter mission host and re-enroll departing reloc_shuttle */
+        g_mock_role = HF_SESSION_SOLO;
+        g_test_now_ms_override = 595500ULL;
+        Tick(fake_mod, 0.35f, NULL);
+
+        /* 5. Same-resource (0x3EC790806D0B0540) unreserved isolation + delayed-enrollment correlation +
+         *    absent-RideManager 1-frame passenger motion-read failure retry: */
+        HeavyClearInflightSeaf();
+        s_c5_removed = 0u;
+        float expected_anc[3] = { 102.0f, 202.0f, 15.0f };
+        g_test_now_ms_override = 596000ULL;
+        HeavyRecordAdmittedSeafShuttle(596000ULL, 0, HEAVY_LAAT_RES_STRAT116, expected_anc, 0);
+        g_test_now_ms_override = 596100ULL;
+
+        /* Spawn THREE non-reserved shuttles and crash them ALL:
+         *  (a) departing unloaded `reloc_shuttle` (0xE601, same resource, cargo_released == 1),
+         *  (b) same-resource `sweep_116` (0xE603, HEAVY_LAAT_RES_STRAT116 at SAME anchor, discovered ONLY by 0.30s EM sweep, no HF_ON_SPAWN!),
+         *  (c) same-resource `other_anc_116` (0xE604, HEAVY_LAAT_RES_STRAT116 via HF_ON_SPAWN at unrelated beacon {185, 275, 15})!
+         * NONE of the three may bind or release the admitted +6 reservation for {102, 202, 15}! */
+        const uint32_t sweep_116 = 0xE603u;
+        const uint32_t other_anc_116 = 0xE604u;
+        {
+            int32_t low_hp = 100, bid = 667, bstg = 2;
+            memcpy(g_health_rows + 7u * 0x1B8u + 0x14u, &low_hp, 4u); /* shoot down departing reloc_shuttle */
+
+            /* (b) sweep_116: same resource + same anchor, NO HF_ON_SPAWN */
+            uint64_t sres = HEAVY_LAAT_RES_STRAT116;
+            uint8_t* d1 = g_factory_obj + 0xF32F18u + 19u * 24u;
+            memcpy(d1 + 0u, &sres, 8u);
+            memcpy(d1 + 8u, &sweep_116, 4u);
+            d1[20u] = 1u;
+            mock_map_put(g_transform_buckets, 256u, sweep_116, 8u);
+            float p1[3] = { 105.0f, 205.0f, 62.0f };
+            memcpy(g_transform_rows + 8u * 0xA4u, p1, 12u);
+            g_transform_descs[8u] = d1;
+            mock_map_put(g_anchor_buckets, 256u, sweep_116, 3u);
+            memcpy(g_anchor_rows + 3u * 0x20u, expected_anc, 12u);
+            mock_map_put(g_bhv_buckets, 256u, sweep_116, 3u);
+            memcpy(g_bhv_rows + 3u * 0x1F8u + 0x00u, &bid, 4u);
+            memcpy(g_bhv_rows + 3u * 0x1F8u + 0x08u, &bstg, 4u);
+            mock_map_put(g_health_buckets, 256u, sweep_116, 8u);
+            memcpy(g_health_rows + 8u * 0x1B8u + 0x14u, &low_hp, 4u);
+
+            /* (c) other_anc_116: same resource + HF_ON_SPAWN, different beacon {185, 275, 15} */
+            uint8_t* d2 = g_factory_obj + 0xF32F18u + 20u * 24u;
+            memcpy(d2 + 0u, &sres, 8u);
+            memcpy(d2 + 8u, &other_anc_116, 4u);
+            d2[20u] = 1u;
+            mock_map_put(g_transform_buckets, 256u, other_anc_116, 9u);
+            float p2[3] = { 185.0f, 275.0f, 62.0f };
+            float anc2[3] = { 185.0f, 275.0f, 15.0f };
+            memcpy(g_transform_rows + 9u * 0xA4u, p2, 12u);
+            g_transform_descs[9u] = d2;
+            mock_map_put(g_anchor_buckets, 256u, other_anc_116, 4u);
+            memcpy(g_anchor_rows + 4u * 0x20u, anc2, 12u);
+            mock_map_put(g_bhv_buckets, 256u, other_anc_116, 4u);
+            memcpy(g_bhv_rows + 4u * 0x1F8u + 0x00u, &bid, 4u);
+            memcpy(g_bhv_rows + 4u * 0x1F8u + 0x08u, &bstg, 4u);
+            mock_map_put(g_health_buckets, 256u, other_anc_116, 9u);
+            memcpy(g_health_rows + 9u * 0x1B8u + 0x14u, &low_hp, 4u);
+        }
+        HfSpawnEvent sp_other{};
+        sp_other.info.size = sizeof sp_other;
+        sp_other.info.kind = HF_ON_SPAWN;
+        sp_other.entity = other_anc_116;
+        sp_other.resource = HEAVY_LAAT_RES_STRAT116;
+        sp_other.authority = 1u;
+        OnSeafSpawnWatch(fake_mod, &sp_other.info, NULL);
+
+        for (unsigned step = 0u; step < 55u; ++step) {
+            Tick(fake_mod, 0.05f, NULL);
+        }
+        CHECK(s_c5_removed == 3u &&
+              g_inflight_shuttles[0].remaining_troops == 6 &&
+              g_inflight_shuttles[0].bound_entity == 0u,
+              "crashing departing shuttle + same-resource sweep shuttle + same-resource other-anchor shuttle preserves admitted +6 reservation");
+
+        /* Now test DELAYED ENROLLMENT of the actual admitted Stratagem-116 shuttle (`admitted_116` = 0xE605)
+         * PLUS a passenger (`0xE615`) ABSENT from RideManager with a 1-frame motion-read failure at impact! */
+        s_c5_removed = 0u;
+        static uint32_t s_c5_order[8];
+        static unsigned s_c5_order_n = 0u;
+        s_c5_order_n = 0u;
+        struct C5OrderRem {
+            static void call(void* em_root, uint32_t eid) {
+                if (em_root == (void*)g_factory_obj && eid != 0u) {
+                    if (s_c5_order_n < 8u) s_c5_order[s_c5_order_n++] = eid;
+                    for (uint32_t s = 0; s < 2048u; ++s) {
+                        uint32_t cur = 0u;
+                        memcpy(&cur, g_factory_obj + 0xF32F18u + (size_t)s * 24u + 8u, 4u);
+                        if (cur == eid) { memset(g_factory_obj + 0xF32F18u + (size_t)s * 24u, 0, 24u); break; }
+                    }
+                }
+            }
+        };
+        g_test_remove_entity_override = C5OrderRem::call;
+
+        const uint32_t admitted_116 = 0xE605u;
+        const uint32_t no_ride_pass = 0xE615u;
+        {
+            uint64_t sres = HEAVY_LAAT_RES_STRAT116;
+            uint8_t* da = g_factory_obj + 0xF32F18u + 21u * 24u;
+            memcpy(da + 0u, &sres, 8u);
+            memcpy(da + 8u, &admitted_116, 4u);
+            da[20u] = 1u;
+            mock_map_put(g_transform_buckets, 256u, admitted_116, 10u);
+            float pa[3] = { 104.0f, 204.0f, 65.0f };
+            memcpy(g_transform_rows + 10u * 0xA4u, pa, 12u);
+            g_transform_descs[10u] = da;
+            mock_map_put(g_health_buckets, 256u, admitted_116, 10u);
+            int32_t hp = HEAVY_LAAT_COMBAT_MAX_HP;
+            memcpy(g_health_rows + 10u * 0x1B8u + 0x14u, &hp, 4u);
+            /* Intentionally omit BehaviorManager & BHV_ANCHORS on frame 1 to test delayed enrollment! */
+
+            /* Passenger 0xE615 in PassengerComponent row 1, ABSENT from RideManager, parented (parent=10) inside shuttle */
+            uint64_t pres = g_seaf_soldier_hashes[0];
+            uint8_t* dp = g_factory_obj + 0xF32F18u + 22u * 24u;
+            memcpy(dp + 0u, &pres, 8u);
+            memcpy(dp + 8u, &no_ride_pass, 4u);
+            dp[20u] = 1u;
+            mock_map_put(g_transform_buckets, 256u, no_ride_pass, 11u);
+            memcpy(g_transform_rows + 11u * 0xA4u, pa, 12u);
+            int32_t parent_idx = 10;
+            memcpy(g_transform_records + 11u * 0x84u + 0x3Cu, &parent_idx, 4u);
+            g_transform_descs[11u] = dp;
+            mock_map_put(g_health_buckets, 256u, no_ride_pass, 11u);
+            int32_t php = 100;
+            memcpy(g_health_rows + 11u * 0x1B8u + 0x14u, &php, 4u);
+            mock_map_put(g_passenger_buckets, 256u, admitted_116, 1u);
+            memcpy(g_passenger_rows + 1u * 0x3D8u + 0x280u, &no_ride_pass, 4u);
+        }
+
+        g_test_now_ms_override = 596300ULL;
+        HfSpawnEvent sp_adm{};
+        sp_adm.info.size = sizeof sp_adm;
+        sp_adm.info.kind = HF_ON_SPAWN;
+        sp_adm.entity = admitted_116;
+        sp_adm.resource = HEAVY_LAAT_RES_STRAT116;
+        sp_adm.authority = 1u;
+        OnSeafSpawnWatch(fake_mod, &sp_adm.info, NULL);
+
+        /* Frame 1: BehaviorManager not populated yet -> pending spawn retained, not enrolled yet */
+        g_test_now_ms_override = 596350ULL;
+        Tick(fake_mod, 0.05f, NULL);
+        CHECK(g_pending_laat_count == 1u && g_inflight_shuttles[0].bound_entity == 0u,
+              "delayed BehaviorManager retains HF_ON_SPAWN entry in pending queue for retry");
+
+        /* Frame 2: Populate BehaviorManager ( omits BHV_ANCHORS for one more frame! ) */
+        {
+            mock_map_put(g_bhv_buckets, 256u, admitted_116, 5u);
+            int32_t bid = 667, bstg = 2;
+            memcpy(g_bhv_rows + 5u * 0x1F8u + 0x00u, &bid, 4u);
+            memcpy(g_bhv_rows + 5u * 0x1F8u + 0x08u, &bstg, 4u);
+        }
+        g_test_now_ms_override = 596400ULL;
+        Tick(fake_mod, 0.05f, NULL);
+        CHECK(g_pending_laat_count == 0u && g_inflight_shuttles[0].bound_entity == 0u,
+              "enrolled shuttle waits for BHV_ANCHORS before binding anchor-correlated reservation");
+
+        /* Frame 3: Populate BHV_ANCHORS matching expected_anc -> binds reservation! */
+        mock_map_put(g_anchor_buckets, 256u, admitted_116, 5u);
+        memcpy(g_anchor_rows + 5u * 0x20u, expected_anc, 12u);
+        g_test_now_ms_override = 596450ULL;
+        Tick(fake_mod, 0.05f, NULL);
+        CHECK(g_inflight_shuttles[0].bound_entity == admitted_116 && g_inflight_shuttles[0].remaining_troops == 6,
+              "delayed enrollment + delayed BHV_ANCHORS binds admitted shuttle reservation cleanly");
+
+        /* Shoot down `admitted_116` and inject 1-frame motion-read failure on absent-RideManager passenger `no_ride_pass` (row 11) */
+        {
+            int32_t low_hp = 100;
+            memcpy(g_health_rows + 10u * 0x1B8u + 0x14u, &low_hp, 4u);
+        }
+        int deferred_no_ride = 0;
+        for (unsigned step = 0u; step < 55u; ++step) {
+            int slot_idx = -1;
+            for (unsigned s = 0u; s < HEAVY_MAX_TRACKED_LAATS; ++s) {
+                if (g_tracked_laats[s].state == HEAVY_LAAT_SLOT_CRASHING &&
+                    g_tracked_laats[s].entity == admitted_116) {
+                    slot_idx = (int)s;
+                    break;
+                }
+            }
+            if (!deferred_no_ride && slot_idx >= 0 && g_tracked_laats[slot_idx].crash_pos[2] <= 21.0f) {
+                g_mock_fail_motion_row = 11; /* Fail motion read ONLY for passenger 0xE615 */
+            }
+            Tick(fake_mod, 0.05f, NULL);
+            if (g_mock_fail_motion_row == 11 && slot_idx >= 0 && g_tracked_laats[slot_idx].impact_fx_spawned) {
+                deferred_no_ride = 1;
+                CHECK(s_c5_order_n == 0u && g_tracked_laats[slot_idx].state == HEAVY_LAAT_SLOT_CRASHING,
+                      "1-frame motion-read failure on absent-RideManager passenger defers hull RemoveEntity");
+                /* Next frame: allow mrows (> 6m from impact) but fail mrecords+midx*0x84+0x3C parent-link read! */
+                g_mock_fail_motion_row = -1;
+                g_mock_fail_parent_row = 11;
+                Tick(fake_mod, 0.05f, NULL);
+                CHECK(s_c5_order_n == 0u && g_tracked_laats[slot_idx].state == HEAVY_LAAT_SLOT_CRASHING,
+                      "1-frame parent-link read failure on >6m absent-RideManager passenger also defers hull RemoveEntity");
+                g_mock_fail_parent_row = -1;
+                Tick(fake_mod, 0.05f, NULL);
+                break;
+            }
+        }
+        g_mock_fail_motion_row = -1;
+        g_mock_fail_parent_row = -1;
+        CHECK(deferred_no_ride == 1 && s_c5_order_n == 2u &&
+              s_c5_order[0] == no_ride_pass && s_c5_order[1] == admitted_116 &&
+              g_inflight_shuttles[0].remaining_troops == 0,
+              "after motion+parent read recovery, absent-RideManager passenger is removed BEFORE hull and bound reservation clears");
+
+        /* 6. Restore-ledger exhaustion safety (#119 #2):
+         *    - When all g_laat_flag_restores slots are full, HeavyLaatClearUntargetedFlag refuses to clear bit 35!
+         *    - HeavyLaatRestoreUntargetedFlag when ledger is full never clears slot.untargeted_cleared on failed write,
+         *      and restores bit 35 directly once write succeeds! */
+        {
+            const uint32_t full_eid = 0xE699u;
+            uint64_t sres = HEAVY_LAAT_RES_STRAT116;
+            uint8_t* df = g_factory_obj + 0xF32F18u + 23u * 24u;
+            memcpy(df + 0u, &sres, 8u);
+            memcpy(df + 8u, &full_eid, 4u);
+            df[20u] = 1u;
+            mock_map_put(g_bhv_buckets, 256u, full_eid, 6u);
+            int32_t bid = 667, bstg = 2;
+            memcpy(g_bhv_rows + 6u * 0x1F8u + 0x00u, &bid, 4u);
+            memcpy(g_bhv_rows + 6u * 0x1F8u + 0x08u, &bstg, 4u);
+            mock_map_put(g_bhv_flags_buckets, 256u, full_eid, 10u);
+            g_bhv_flags_vals[10] = HEAVY_LAAT_UNTARGETED_BIT | 0x99ULL;
+
+            for (unsigned fi = 0u; fi < sizeof(g_laat_flag_restores) / sizeof(g_laat_flag_restores[0]); ++fi) {
+                g_laat_flag_restores[fi].active = 1;
+                g_laat_flag_restores[fi].entity = 0xF000u + fi;
+                g_laat_flag_restores[fi].resource = HEAVY_LAAT_RES_STRAT116;
+                g_laat_flag_restores[fi].orig_bit = HEAVY_LAAT_UNTARGETED_BIT;
+            }
+            CHECK(HeavyRecordPendingFlagRestore(full_eid, sres, HEAVY_LAAT_UNTARGETED_BIT) == 0,
+                  "HeavyRecordPendingFlagRestore returns 0 when restore ledger is full");
+
+            HeavyTrackedLaat dummy_slot{};
+            dummy_slot.state = HEAVY_LAAT_SLOT_AIRBORNE;
+            dummy_slot.entity = full_eid;
+            dummy_slot.resource = sres;
+            HeavyLaatClearUntargetedFlag(g_fake_game, dummy_slot);
+            CHECK(dummy_slot.untargeted_cleared == 0 &&
+                  (g_bhv_flags_vals[10] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL,
+                  "HeavyLaatClearUntargetedFlag refuses to clear bit 35 when restore ledger is full");
+
+            /* Force cleared state while ledger remains full: failed write must return 0 & retain untargeted_cleared=1! */
+            g_bhv_flags_vals[10] = 0x99ULL;
+            dummy_slot.untargeted_cleared = 1;
+            dummy_slot.orig_bhv_flags = HEAVY_LAAT_UNTARGETED_BIT | 0x99ULL;
+            g_mock_fail_bhv_flags_write = 1;
+            CHECK(HeavyLaatRestoreUntargetedFlag(g_fake_game, dummy_slot) == 0 &&
+                  dummy_slot.untargeted_cleared == 1,
+                  "HeavyLaatRestoreUntargetedFlag retains untargeted_cleared=1 when ledger is full and write fails");
+            g_mock_fail_bhv_flags_write = 0;
+            CHECK(HeavyLaatRestoreUntargetedFlag(g_fake_game, dummy_slot) == 1 &&
+                  dummy_slot.untargeted_cleared == 0 &&
+                  (g_bhv_flags_vals[10] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL,
+                  "HeavyLaatRestoreUntargetedFlag directly verifies and restores bit 35 even when ledger is full");
+
+            memset(g_laat_flag_restores, 0, sizeof g_laat_flag_restores);
+            memset(df, 0, 24u);
+        }
+
         g_test_remove_entity_override = NULL;
     }
 

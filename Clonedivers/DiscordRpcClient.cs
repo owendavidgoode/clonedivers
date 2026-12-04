@@ -116,6 +116,7 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
                 };
             }
 
+            var nonce = Guid.NewGuid().ToString("N");
             var payload = JsonSerializer.Serialize(new
             {
                 cmd = "SET_ACTIVITY",
@@ -124,12 +125,11 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
                     pid = Environment.ProcessId,
                     activity
                 },
-                nonce = Guid.NewGuid().ToString("N")
+                nonce
             });
 
             await WriteFrameAsync(transport!, OpcodeFrame, payload, timeout.Token).ConfigureAwait(false);
-            var reply = await ReadFrameAsync(transport!, timeout.Token).ConfigureAwait(false);
-            if (reply == null || reply.Value.Opcode == OpcodeClose)
+            if (!await ReadReplyAsync(transport!, nonce, timeout.Token).ConfigureAwait(false))
             {
                 ResetConnection();
                 return false;
@@ -179,6 +179,7 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
             if (transport == null || !handshakeCompleted)
                 return true; // Already cleared / not connected
 
+            var nonce = Guid.NewGuid().ToString("N");
             var payload = JsonSerializer.Serialize(new
             {
                 cmd = "SET_ACTIVITY",
@@ -187,12 +188,11 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
                     pid = Environment.ProcessId,
                     activity = (object?)null
                 },
-                nonce = Guid.NewGuid().ToString("N")
+                nonce
             });
 
             await WriteFrameAsync(transport, OpcodeFrame, payload, timeout.Token).ConfigureAwait(false);
-            var reply = await ReadFrameAsync(transport, timeout.Token).ConfigureAwait(false);
-            if (reply == null || reply.Value.Opcode == OpcodeClose)
+            if (!await ReadReplyAsync(transport, nonce, timeout.Token).ConfigureAwait(false))
             {
                 ResetConnection();
                 return false;
@@ -225,8 +225,7 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
 
         var handshakeJson = JsonSerializer.Serialize(new { v = 1, client_id = appId });
         await WriteFrameAsync(stream, OpcodeHandshake, handshakeJson, ct).ConfigureAwait(false);
-        var response = await ReadFrameAsync(stream, ct).ConfigureAwait(false);
-        if (response == null || response.Value.Opcode == OpcodeClose)
+        if (!await ReadReplyAsync(stream, null, ct).ConfigureAwait(false))
         {
             ResetConnection();
             return false;
@@ -234,6 +233,35 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
 
         Volatile.Write(ref handshakeCompleted, true);
         return true;
+    }
+
+    static async Task<bool> ReadReplyAsync(Stream stream, string? nonce, CancellationToken ct)
+    {
+        // Discord can send lifecycle events or liveness checks between replies.
+        // Neither is an acknowledgement of the command we just submitted.
+        for (int frames = 0; frames < 64; frames++)
+        {
+            var reply = await ReadFrameAsync(stream, ct).ConfigureAwait(false);
+            if (reply == null || reply.Value.Opcode == OpcodeClose) return false;
+            if (reply.Value.Opcode == OpcodePing)
+            {
+                await WriteFrameAsync(stream, OpcodePong, reply.Value.Json, ct).ConfigureAwait(false);
+                continue;
+            }
+            if (reply.Value.Opcode == OpcodePong) continue;
+            if (reply.Value.Opcode != OpcodeFrame) return false;
+            using var document = JsonDocument.Parse(reply.Value.Json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            static string? Text(JsonElement json, string key) => json.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            var command = Text(root, "cmd");
+            var eventName = Text(root, "evt");
+            if (eventName == "ERROR") return false;
+            if (nonce == null) return command == "DISPATCH" && eventName == "READY";
+            if (command != "SET_ACTIVITY" || Text(root, "nonce") != nonce) continue;
+            return !root.TryGetProperty("evt", out var evt) || evt.ValueKind == JsonValueKind.Null;
+        }
+        return false;
     }
 
     static async Task<Stream?> OpenLocalIpcStreamAsync(CancellationToken ct)

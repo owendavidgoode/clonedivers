@@ -24,6 +24,7 @@
     <Compile Include="../Clonedivers/HellForgePack.cs" Link="Core/HellForgePack.cs" />
     <Compile Include="../Clonedivers/OperationProgress.cs" Link="Core/OperationProgress.cs" />
     <Compile Include="../Clonedivers/HellForgeClient.cs" Link="Core/HellForgeClient.cs" />
+    <Compile Include="../Clonedivers/HellForgeCacheLocation.cs" Link="Core/HellForgeCacheLocation.cs" />
     <Compile Include="../Clonedivers/HellForgeRecovery.cs" Link="Core/HellForgeRecovery.cs" />
     <Compile Include="../Clonedivers/HellForgeModels.cs" Link="Core/HellForgeModels.cs" />
     <Compile Include="../Clonedivers/HellForgePreset.cs" Link="Core/HellForgePreset.cs" />

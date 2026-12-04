@@ -1,0 +1,203 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace Clonedivers.Tests;
+
+internal static class ModeRollbackTests
+{
+    internal static async Task Run(string area, Action<bool, string> check)
+    {
+        foreach (var mode in new[] { "clonedivers", "empire", "regular" })
+        {
+            var root = Path.Combine(area, mode, "Forge");
+            Directory.CreateDirectory(Path.Combine(root, "mods"));
+            var commands = new Commands(root, mode == "clonedivers" ? "empire" : "clonedivers");
+            var client = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { }, AvailablePackBytes = _ => long.MaxValue };
+            var before = commands.Mods.Select(m => (m.Id, m.Enabled)).ToArray();
+            IOException? failure = null;
+            try
+            {
+                if (mode == "regular") await client.PrepareRegularAsync();
+                else
+                {
+                    var source = Path.Combine(area, mode, "source");
+                    await File.WriteAllTextAsync(source, "mode rollback fixture");
+                    var sha = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(source))).ToLowerInvariant();
+                    var file = new PackFile { Name = "appearance.patch_0", Size = new FileInfo(source).Length, Sha256 = sha };
+                    var selected = new HellForgePack.Selection(mode, "full", "fixture", HellForgePack.SupportedBuild, sha, new(), [file]);
+                    var export = Path.Combine(area, mode, "export");
+                    await HellForgePack.ExportAsync(new(selected, export, new() { [sha] = source }), false);
+                    await client.InstallPackAsync(export, selected);
+                }
+            }
+            catch (IOException error) { failure = error; }
+            check(failure != null && failure.Message.Contains("restored", StringComparison.OrdinalIgnoreCase), mode + " reports failed apply after successful recovery" +
+                (failure != null && !failure.Message.Contains("restored", StringComparison.OrdinalIgnoreCase) ? ": " + failure.Message : ""));
+            check(commands.Mods.Select(m => (m.Id, m.Enabled)).SequenceEqual(before), mode + " rollback restores appearance, optional companions and order");
+            check(!commands.Multiplayer && !commands.LocalBackend && !commands.SteamUdp, mode + " rollback restores all three settings changed by apply");
+            if (!File.Exists(client.PackIntentPath)) { check(false, mode + " recovery intent must exist"); continue; }
+            using var intent = JsonDocument.Parse(await File.ReadAllTextAsync(client.PackIntentPath));
+            check(intent.RootElement.GetProperty("State").GetString() == "restored", mode + " rollback durably records restored outcome");
+        }
+        foreach (var scenario in new[] { "relay-only", "already-enabled", "legacy-status", "restore-not-applied" })
+        {
+            var root = Path.Combine(area, scenario, "Forge"); Directory.CreateDirectory(Path.Combine(root, "mods"));
+            var commands = new Commands(root, "clonedivers")
+            {
+                Multiplayer = scenario == "relay-only", LocalBackend = scenario == "relay-only",
+                SteamUdp = scenario == "already-enabled", EmitSteamUdp = scenario != "legacy-status",
+                IgnoreRestoreSteamUdp = scenario == "restore-not-applied"
+            };
+            var client = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { } };
+            IOException? failure = null;
+            try { await client.PrepareRegularAsync(); } catch (IOException error) { failure = error; }
+            using var intent = JsonDocument.Parse(await File.ReadAllTextAsync(client.PackIntentPath));
+            var state = intent.RootElement.GetProperty("State").GetString();
+            switch (scenario)
+            {
+                case "relay-only":
+                    check(failure != null && state == "restored" && commands.Multiplayer && commands.LocalBackend && !commands.SteamUdp,
+                        "relay-only drift triggers recovery even when multiplayer/backend already match"); break;
+                case "already-enabled":
+                    check(state == "restored" && commands.SteamUdp && !commands.Multiplayer && !commands.LocalBackend,
+                        "rollback preserves a previously enabled relay preference"); break;
+                case "legacy-status":
+                    check(state == "restored" && commands.SteamUdp && (await client.StatusAsync()).SteamUdp == null &&
+                        commands.SettingsCalls[1].All(arg => arg != "--steam-udp"),
+                        "legacy status without relay evidence does not invent a rollback preference"); break;
+                case "restore-not-applied":
+                    check(failure != null && failure.Message.Contains("recovery needs attention") && state == "pending",
+                        "rollback cannot report restored when relay settings acknowledgement did not apply");
+                    commands.IgnoreRestoreSteamUdp = false;
+                    var recoveryClient = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { } };
+                    await recoveryClient.RecoverInterruptedPackAsync();
+                    using (var recovered = JsonDocument.Parse(await File.ReadAllTextAsync(client.PackIntentPath)))
+                        check(!commands.SteamUdp && recovered.RootElement.GetProperty("State").GetString() == "restored",
+                            "new client restores relay preference from durable interrupted recovery snapshot");
+                    break;
+            }
+        }
+        foreach (var mode in new[] { "clonedivers", "empire", "regular" })
+        {
+            var root = Path.Combine(area, "interrupted-" + mode, "Forge"); Directory.CreateDirectory(Path.Combine(root, "mods"));
+            var commands = new Commands(root, mode == "clonedivers" ? "empire" : "clonedivers") { ThrowUnknownOutcome = true };
+            var client = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { }, AvailablePackBytes = _ => long.MaxValue };
+            var before = commands.Mods.Select(m => (m.Id, m.Enabled)).ToArray();
+            try
+            {
+                if (mode == "regular") await client.PrepareRegularAsync();
+                else
+                {
+                    var source = Path.Combine(area, "interrupted-" + mode, "source"); await File.WriteAllTextAsync(source, "fixture");
+                    var sha = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(source))).ToLowerInvariant();
+                    var selected = new HellForgePack.Selection(mode, "full", "fixture", HellForgePack.SupportedBuild, sha, new(),
+                        [new PackFile { Name = "appearance.patch_0", Size = new FileInfo(source).Length, Sha256 = sha }]);
+                    var export = Path.Combine(area, "interrupted-" + mode, "export");
+                    await HellForgePack.ExportAsync(new(selected, export, new() { [sha] = source }), false);
+                    await client.InstallPackAsync(export, selected);
+                }
+                check(false, mode + " fixture must interrupt after saving settings");
+            }
+            catch (HellForgeCommandOutcomeUnknownException) { }
+            var recovery = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { } };
+            // A real independent player choice must still prevent automatic recovery.
+            var optional = commands.Mods.FindIndex(m => m.Id == HellForgePreset.CleanExit);
+            commands.Mods[optional] = commands.Mods[optional] with { Enabled = true };
+            InvalidDataException? conflict = null;
+            try { await recovery.RecoverInterruptedPackAsync(); } catch (InvalidDataException error) { conflict = error; }
+            check(conflict != null && commands.Mods[optional].Enabled, mode + " interrupted recovery preserves an unrelated optional choice");
+            commands.Mods[optional] = commands.Mods[optional] with { Enabled = false };
+            var companion = commands.Mods.FindIndex(m => m.Id == HellForgePreset.EmpireAtstWriter);
+            var priorCompanion = commands.Mods[companion];
+            commands.Mods[companion] = priorCompanion with { Version = "player-changed-version" };
+            conflict = null;
+            try { await recovery.RecoverInterruptedPackAsync(); } catch (InvalidDataException error) { conflict = error; }
+            check(conflict != null && commands.Mods[companion].Version == "player-changed-version",
+                mode + " interrupted recovery still protects a changed companion version");
+            commands.Mods[companion] = priorCompanion;
+            Exception? failed = null;
+            try { await recovery.RecoverInterruptedPackAsync(); } catch (InvalidDataException error) { failed = error; }
+            check(failed == null && commands.Mods.Select(m => (m.Id, m.Enabled)).SequenceEqual(before) && !commands.SteamUdp,
+                mode + " interrupted recovery accepts its own companion toggles and restores the prior selection" + (failed == null ? "" : ": " + failed.Message));
+        }
+    }
+
+    sealed class Commands : IHellForgeCommands
+    {
+        readonly string root;
+        internal readonly List<HellForgeMod> Mods = [];
+        internal bool Multiplayer, LocalBackend, SteamUdp;
+        internal bool EmitSteamUdp = true, IgnoreRestoreSteamUdp, ThrowUnknownOutcome;
+        internal readonly List<string[]> SettingsCalls = [];
+        bool failSettings = true;
+
+        internal Commands(string root, string priorMode)
+        {
+            this.root = root;
+            foreach (var (id, enabled) in new[] { (HellForgePack.PackId(priorMode), true),
+                (HellForgeClient.DifficultyId, false), (HellForgePreset.EmpireAtstWriter, true),
+                (HellForgePreset.StarWarsLocalization, false), (HellForgePreset.CleanExit, false) })
+            {
+                var folder = Path.Combine(root, "mods", id);
+                Directory.CreateDirectory(folder);
+                File.WriteAllText(Path.Combine(folder, "sentinel"), id);
+                Mods.Add(new(id, id, enabled, folder, []));
+            }
+        }
+
+        public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            object result;
+            switch (args[0])
+            {
+                case "status":
+                    var settings = new Dictionary<string, bool> { ["multiplayer"] = Multiplayer, ["localPlayFab"] = LocalBackend, ["sandbox"] = true };
+                    if (EmitSteamUdp) settings["steamUdp"] = SteamUdp;
+                    result = new { install = root, hellforge = HellForgeRelease.Version, engine = HellForgeRelease.Engine,
+                        modSdk = HellForgeRelease.Sdk, gameBuild = HellForgePack.SupportedBuild, networkBlock = "wfp",
+                        ready = new { gameCopy = true, sessionRunner = true }, session = new { running = false },
+                        settings };
+                    break;
+                case "mods":
+                    result = new { mods = Mods.Select(m => new { id = m.Id, name = m.Name, enabled = m.Enabled,
+                        folder = m.Folder, tags = m.Tags, version = m.Version }), problems = Array.Empty<string>() };
+                    break;
+                case "mod-add":
+                    using (var manifest = JsonDocument.Parse(File.ReadAllText(args[2])))
+                    {
+                        var id = "pack." + manifest.RootElement.GetProperty("Guid").GetString();
+                        var folder = Path.Combine(root, "mods", id); Directory.CreateDirectory(folder);
+                        foreach (var path in Directory.GetFiles(Path.GetDirectoryName(args[2])!)) File.Copy(path, Path.Combine(folder, Path.GetFileName(path)), true);
+                        Mods.Add(new(id, id, true, folder, [])); result = new { id };
+                    }
+                    break;
+                case "mod-remove": Mods.RemoveAll(m => m.Id == args[2]); result = new { ok = true }; break;
+                case "mod-switch":
+                    var index = Mods.FindIndex(m => m.Id == args[2]); Mods[index] = Mods[index] with { Enabled = args[4] == "yes" };
+                    result = new { ok = true }; break;
+                case "mod-order":
+                    var ordered = args[2].Split(',').Select(id => Mods.Single(m => m.Id == id)).ToArray();
+                    Mods.Clear(); Mods.AddRange(ordered); result = new { ok = true }; break;
+                case "settings":
+                    SettingsCalls.Add(args.ToArray());
+                    for (int i = 1; i < args.Count; i += 2)
+                        switch (args[i])
+                        {
+                            case "--multiplayer": Multiplayer = args[i + 1] == "yes"; break;
+                            case "--local-playfab": LocalBackend = args[i + 1] == "yes"; break;
+                            case "--steam-udp": if (!IgnoreRestoreSteamUdp || failSettings) SteamUdp = args[i + 1] == "yes"; break;
+                        }
+                    if (failSettings)
+                    {
+                        failSettings = false;
+                        if (ThrowUnknownOutcome) throw new HellForgeCommandOutcomeUnknownException("fixture interrupted after settings saved");
+                        throw new IOException("fixture failure after settings saved");
+                    }
+                    result = new { ok = true }; break;
+                default: throw new InvalidOperationException("Unexpected mode rollback fixture command: " + args[0]);
+            }
+            return Task.FromResult(JsonSerializer.SerializeToElement(result));
+        }
+    }
+}

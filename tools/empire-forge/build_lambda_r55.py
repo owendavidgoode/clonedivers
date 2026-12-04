@@ -45,6 +45,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import empire_port as P
 import verify_candidate as VC
+from build_turbolaser_vfx_r55 import DEFAULT_NATIVE_DATA, verify_native_build
 
 ANIMATION = 0x931E336D7646CC26
 UNIT = 0xE0A48D0BE9A7453F
@@ -52,7 +53,6 @@ DELTA_Y = 2.68
 
 DEFAULT_R54_EXP = Path(r"D:\Clonedivers-HellForge-cache\exports\empire-017fd5e5140344768bd55de41dcd6789")
 DEFAULT_BLOB_CACHE = Path(r"D:\ClaudeWork\cache\r54-blobs")
-DEFAULT_STEAM_DATA = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Helldivers 2\data")
 DEFAULT_NAT_IDX = Path(r"D:\ClaudeWork\empire-forge\native-index-25480438.json")
 DEFAULT_BK_TOOLS = Path(r"D:\ClaudeWork\backups\c-checkout-20261109-172437\files\tools")
 DEFAULT_OUT_ROOT = Path(r"D:\ClaudeWork\swarm-packs\empire-r55\patches")
@@ -531,6 +531,9 @@ def build_all(
     bk_tools: Path,
     out_root: Path,
 ) -> dict:
+    # This rig/index was authored against 25480438, not a moving Steam install.
+    # Refuse mismatches before importing legacy readers or producing any files.
+    native_build_sha = verify_native_build(steam_data)
     LC = load_mod("lambda_core", bk_tools / "remaining-vehicles-lambda-core.py")
     GEO = load_mod("cargo_geo", bk_tools / "r25-cargo-geometry-core.py")
     NS = load_mod("walker_ns", bk_tools / "walker-next-native.py")
@@ -671,6 +674,8 @@ def build_all(
         }
 
     summary = {
+        "native_data": str(steam_data),
+        "native_bundles_sha256": native_build_sha,
         "delta_y_meters": DELTA_Y,
         "patch_1036_animation_summary": anim_meta,
         "patch_1036_mains": p1036_outputs,
@@ -686,7 +691,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--r54-exp", type=Path, default=DEFAULT_R54_EXP)
     ap.add_argument("--blob-cache", type=Path, default=DEFAULT_BLOB_CACHE)
-    ap.add_argument("--steam-data", type=Path, default=DEFAULT_STEAM_DATA)
+    ap.add_argument("--native-data", "--steam-data", dest="steam_data", type=Path,
+                    default=DEFAULT_NATIVE_DATA)
     ap.add_argument("--nat-idx", type=Path, default=DEFAULT_NAT_IDX)
     ap.add_argument("--bk-tools", type=Path, default=DEFAULT_BK_TOOLS)
     ap.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)

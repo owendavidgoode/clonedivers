@@ -1,13 +1,14 @@
-/* Level 12 — CLONE WARS / STORMTROOPER Theater Engine Extensions (Chaos Invasions 0.5.2 / v2.3)
+/* Level 12 — CLONE WARS / STORMTROOPER Theater Engine Extensions (Chaos Invasions 0.5.5 / v2.3)
  * Target: Helldivers 2 Steam build 25480438, HellForge 0.5.0-beta, Mod SDK 20.
  *
  * Responsibilities:
- *   1. Boot-time Havok kPhysicsPools right-sizing (aligned with HellForge 0.5's 2,048 ragdolls / 262,144 bodies):
+ *   1. Boot-time Havok kPhysicsPools right-sizing (bounded combat pools, larger static city capacity):
  *      ragdolls -> 2,048 (0x800), ragdoll_actors -> 65,536 (0x10000), motions -> 131,072 (0x20000),
- *      bodies -> 262,144 (0x40000), dynamic_actors -> 131,072 (0x20000), keyframed_actors -> 32,768 (0x8000).
+ *      bodies and static actors -> 524,288 (0x80000), dynamic_actors -> 131,072 (0x20000), keyframed_actors -> 32,768 (0x8000).
  *   2. Wwise 512-voice uncap via AK::SoundEngine::SetMaxNumVoicesLimit(512) (vanilla Init.bnk = 140).
- *   3. Genuine 12th Difficulty Slot ("CLONE WARS" / "STORMTROOPER") configured as a clean 1-primary / 5-optional
- *      battle (<= 14 HUD/map markers < DIF_MARKER_SLOTS = 16) while leaving D11 ("HELL FORGE") 2-primary / 8-optional.
+ *   3. Genuine 12th Difficulty Slot ("CLONE WARS" / "STORMTROOPER") with no mixed partner mission,
+ *      one secondary and five optional draws. D11 retains its partner policy and eight optional draws.
+ *      A base mission can still have multiple main instances (city ICBM has three silos) and prerequisite steps.
  *   4. Full-scale 0.940f (~962.6 m, >= 0.900f D12 floor) playable battlefield radius factor so multi-stamp
  *      wilderness missions (e.g. type 43 Orbital Cannons) pass SpreadLocations with 0 restarts while 65-185 m
  *      outer swarms and > 260 m straggler recycling keep combat concentrated around the squad.
@@ -60,13 +61,14 @@
 #define UK_EMERGENCY_SHED_MIN_DIST_M     95.0f
 #define UK_EMERGENCY_SHED_MAX_PER_TICK   32
 #define UK_FOREIGN_HEADROOM_SLOTS        72
-#define UK_DEFAULT_MAP_RADIUS_FACTOR    0.940f /* 962.6 m default (0 restarts on multi-stamp D12 type 43 wilderness maps) */
-#define UK_MIN_D12_MAP_RADIUS_FACTOR    0.900f /* 921.6 m minimum D12 floor so multi-stamp SpreadLocations never starves */
+#define UK_DROPSHIP_WALKING_RESERVE      14u    /* Keep background ground surges <= 546 so ChaosDue dropship waves pass < 560 */
+#define UK_DEFAULT_MAP_RADIUS_FACTOR    2.000f /* Preserve HellForge Level 11 2.0x (~780 m playable / 1,022 m border) on D12 */
+#define UK_MIN_D12_MAP_RADIUS_FACTOR    1.900f /* Minimum D12 2.0x map scale floor */
 #define UK_D12_MAJOR_OBJECTIVES         1u
 #define UK_D12_OPTIONAL_OBJECTIVES      5u
 
 #define UK_SPAWN_QUEUE_CAP          256u
-#define UK_MAX_SPAWNS_PER_FRAME     4u
+#define UK_MAX_SPAWNS_PER_FRAME     2u
 #define UK_MAX_VIRTUAL_BATTALIONS   225u
 #define UK_WWISE_VOICES             512u
 
@@ -82,27 +84,32 @@ typedef struct UkPhysicsPoolPatch {
     uint32_t ultrakill_val;
 } UkPhysicsPoolPatch;
 
-/* Right-sized to HellForge 0.5's 2,048 ragdolls / 262,144 bodies to prevent ~380 MB Havok arena bloat (#43). */
-static const UkPhysicsPoolPatch kUkPhysicsPools[6] = {
+/* Large cities exhaust 262,144 bodies during loading. Expand bodies and static
+ * actors together; keep combat/ragdoll allocations at HellForge's bounded sizes. */
+static const UkPhysicsPoolPatch kUkPhysicsPools[] = {
     /* config +0x2C ragdoll_actors: 8,192 -> 65,536 (0x10000) */
     {0x4EE32Bu, 7u,  3u, {0xC7, 0x45, 0x9C, 0, 0, 0},       0x00002000u, 0x00008000u, 0x00010000u, 0x00040000u, 0x00010000u},
     /* config +0x3C ragdolls: 512 -> 2,048 (0x800) */
     {0x4EE35Cu, 7u,  3u, {0xC7, 0x45, 0xAC, 0, 0, 0},       0x00000200u, 0x00000400u, 0x00000800u, 0x00002000u, 0x00000800u},
     /* Havok world motions: 36,864 -> 131,072 (0x20000) */
     {0xAB19F8u, 10u, 6u, {0xC7, 0x85, 0x20, 0x05, 0x00, 0x00}, 0x00009000u, 0x00020000u, 0x00020000u, 0x00040000u, 0x00020000u},
-    /* Havok world bodies (< 2^21 bit-width cap): 131,072 -> 262,144 (0x40000) */
-    {0xAB19EEu, 10u, 6u, {0xC7, 0x85, 0x1C, 0x05, 0x00, 0x00}, 0x00020000u, 0x00040000u, 0x00040000u, 0x00080000u, 0x00040000u},
+    /* Havok world bodies stay below the 2^21 body-ID flag boundary. */
+    {0xAB19EEu, 10u, 6u, {0xC7, 0x85, 0x1C, 0x05, 0x00, 0x00}, 0x00020000u, 0x00040000u, 0x00040000u, 0x00080000u, 0x00080000u},
     /* config +0x24 dynamic_actors: 32,768 -> 131,072 (0x20000) */
     {0x4EE31Du, 7u,  3u, {0xC7, 0x45, 0x94, 0, 0, 0},       0x00008000u, 0x00020000u, 0x00020000u, 0x00040000u, 0x00020000u},
     /* config +0x20 keyframed_actors: 8,192 -> 32,768 (0x8000) */
     {0x4EE332u, 7u,  3u, {0xC7, 0x45, 0x90, 0, 0, 0},       0x00002000u, 0x00008000u, 0x00008000u, 0x00010000u, 0x00008000u},
+    /* config +0x28 static actors: one coherent capacity with city bodies. */
+    {0x4EE324u, 7u,  3u, {0xC7, 0x45, 0x98, 0, 0, 0},       0x00020000u, 0x00040000u, 0x00040000u, 0x00080000u, 0x00080000u},
 };
+#define UK_PHYSICS_POOL_COUNT (sizeof kUkPhysicsPools / sizeof kUkPhysicsPools[0])
 
 typedef int (*UkReadFn)(uintptr_t address, void* buffer, size_t size);
 typedef int (*UkWriteFn)(uintptr_t address, const void* data, size_t size);
+#include "city_scratch.h"
 typedef const char* (*UkEngineTextFn)(uint32_t id, void* a, void* b, void* c);
 
-/* Returns: 1 = patched all 6 Havok pools, 0 = setup already ran ([+0x3326380] != 0), -1 = pin/write mismatch. */
+/* Returns 1 on success, 0 after setup, -1 on refusal/exact rollback, -2 if rollback fails. */
 static inline int UltrakillPatchPoolsWithOps(uintptr_t gbase, size_t gsize, UkReadFn read_fn, UkWriteFn write_fn)
 {
     if (!gbase || gsize < UK_PHYSICS_SETUP_RVA + 8u || !read_fn || !write_fn) return -1;
@@ -110,7 +117,8 @@ static inline int UltrakillPatchPoolsWithOps(uintptr_t gbase, size_t gsize, UkRe
     if (read_fn(gbase + UK_PHYSICS_SETUP_RVA, &setup_ptr, sizeof setup_ptr) != 0) return -1;
     if (setup_ptr != 0ULL) return 0;
 
-    for (unsigned i = 0; i < 6u; ++i) {
+    uint32_t original[UK_PHYSICS_POOL_COUNT];
+    for (unsigned i = 0; i < UK_PHYSICS_POOL_COUNT; ++i) {
         const UkPhysicsPoolPatch* p = &kUkPhysicsPools[i];
         uint8_t insn[10];
         uint32_t cur_val = 0u;
@@ -118,6 +126,7 @@ static inline int UltrakillPatchPoolsWithOps(uintptr_t gbase, size_t gsize, UkRe
         if (read_fn(gbase + p->rva, insn, p->length) != 0) return -1;
         if (memcmp(insn, p->prefix, p->value_off) != 0) return -1;
         memcpy(&cur_val, insn + p->value_off, 4u);
+        original[i] = cur_val;
         if (cur_val != p->vanilla_val && cur_val != p->hf0147_val &&
             cur_val != p->hf0158_val && cur_val != p->legacy_uk_val &&
             cur_val != p->ultrakill_val) {
@@ -125,10 +134,22 @@ static inline int UltrakillPatchPoolsWithOps(uintptr_t gbase, size_t gsize, UkRe
         }
     }
 
-    for (unsigned i = 0; i < 6u; ++i) {
+    if (read_fn(gbase + UK_PHYSICS_SETUP_RVA, &setup_ptr, sizeof setup_ptr) != 0) return -1;
+    if (setup_ptr != 0ULL) return 0;
+    for (unsigned i = 0; i < UK_PHYSICS_POOL_COUNT; ++i) {
         const UkPhysicsPoolPatch* p = &kUkPhysicsPools[i];
-        if (write_fn(gbase + p->rva + p->value_off, &p->ultrakill_val, 4u) != 0) {
-            return -1;
+        uint32_t observed = 0;
+        if (write_fn(gbase + p->rva + p->value_off, &p->ultrakill_val, 4u) != 0 ||
+            read_fn(gbase + p->rva + p->value_off, &observed, 4u) != 0 || observed != p->ultrakill_val) {
+            int result = -1;
+            /* Include the failed write: a writer may fail after changing bytes. */
+            for (unsigned j = 0; j <= i; ++j) {
+                const UkPhysicsPoolPatch* prior = &kUkPhysicsPools[j];
+                uintptr_t at = gbase + prior->rva + prior->value_off;
+                if (write_fn(at, &original[j], 4u) != 0 || read_fn(at, &observed, 4u) != 0 ||
+                    observed != original[j]) result = -2;
+            }
+            return result;
         }
     }
     return 1;
@@ -154,7 +175,8 @@ typedef struct ChaosEmSnapshot {
 typedef struct ChaosSpawnJob {
     uint8_t faction;
     uint8_t row_slot;
-    uint16_t pad;
+    uint8_t is_wave_overflow;
+    uint8_t pad;
     uint32_t flags;
     float pos[3];
     float target[3];
@@ -192,6 +214,31 @@ static inline int ChaosSpawnQueuePop(ChaosSpawnQueue* q, ChaosSpawnJob* out)
     q->head = (q->head + 1u) % UK_SPAWN_QUEUE_CAP;
     --q->count;
     return 1;
+}
+
+/* Pops the next eligible job: when allow_background != 0, pops head in O(1); when allow_background == 0
+ * (walking_ai >= 546 reserve), leaves background jobs queued and extracts only wave-overflow jobs (is_wave_overflow != 0). */
+static inline int ChaosSpawnQueuePopEligible(ChaosSpawnQueue* q, int allow_background, ChaosSpawnJob* out)
+{
+    if (!q || !out || q->count == 0u) return 0;
+    if (allow_background || q->jobs[q->head].is_wave_overflow != 0u) {
+        return ChaosSpawnQueuePop(q, out);
+    }
+    for (uint32_t k = 1u; k < q->count; ++k) {
+        uint32_t idx = (q->head + k) % UK_SPAWN_QUEUE_CAP;
+        if (q->jobs[idx].is_wave_overflow != 0u) {
+            *out = q->jobs[idx];
+            for (uint32_t m = k; m > 0u; --m) {
+                uint32_t dst = (q->head + m) % UK_SPAWN_QUEUE_CAP;
+                uint32_t src = (q->head + m - 1u) % UK_SPAWN_QUEUE_CAP;
+                q->jobs[dst] = q->jobs[src];
+            }
+            q->head = (q->head + 1u) % UK_SPAWN_QUEUE_CAP;
+            --q->count;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* Outer-ring Virtual Battalion (0 EntityManager slots, 0 Havok ragdolls).
@@ -233,22 +280,27 @@ typedef struct ChaosUltrakillState {
     uint32_t stragglers_recycled_total;
     uint32_t friendly_air_runs_total;
     uint32_t enemy_air_runs_total;
+    uint32_t enemy_gunships_spawned_total;
+    uint32_t friendly_orbitals_total;
+    uint32_t enemy_orbitals_total;
     uint32_t atte_salvos_total;
     ChaosVirtualBattalion battalions[UK_MAX_VIRTUAL_BATTALIONS];
 } ChaosUltrakillState;
 
 static inline float UltrakillResolveRadiusFactor(const CdHostOptions* ho)
 {
-    float radius_factor = UK_DEFAULT_MAP_RADIUS_FACTOR;
-    if (ho && ho->map_radius_permille >= 380 && ho->map_radius_permille <= 950 &&
-        ho->map_radius_permille != 920) {
-        radius_factor = (float)ho->map_radius_permille / 1000.0f;
+    if (!ho || ho->map_radius_permille <= 0 ||
+        ho->map_radius_permille == 920 || ho->map_radius_permille == 940) {
+        return UK_DEFAULT_MAP_RADIUS_FACTOR;
     }
-    /* D12 multi-stamp wilderness missions (e.g. type 43 Orbital Cannons) with HellForge 0.5.0-beta's
-     * 2.0x diskBits (lg+0x2D7C) and 65.8 m coarse route-cell spacing require >= 0.900f (0.940f default;
-     * legacy HostMutatorConfig default 920 also upgrades to 0.940f) so SpreadLocations never starves. */
+    float radius_factor = (float)ho->map_radius_permille / 1000.0f;
+    /* Preserve HellForge 0.5.0-beta Level 11 2.0x map scale (~780 m playable / 1,022 m border, larger-map
+     * SEAF artillery & towns); clamp explicit overrides to [1.900f, 2.000f]. */
     if (radius_factor < UK_MIN_D12_MAP_RADIUS_FACTOR) {
         radius_factor = UK_MIN_D12_MAP_RADIUS_FACTOR;
+    }
+    if (radius_factor > 2.000f) {
+        radius_factor = 2.000f;
     }
     return radius_factor;
 }
@@ -261,14 +313,21 @@ static inline void UltrakillApplyDifficultyRow12(HfDifficultySettings* row, cons
     if (!ho || !cd_host_options_is_ultrakill(ho)) return;
 
     float radius_factor = UltrakillResolveRadiusFactor(ho);
+    int is_default_or_legacy = (ho->map_radius_permille <= 0 ||
+                                ho->map_radius_permille == 920 ||
+                                ho->map_radius_permille == 940);
 
-    /* Clean 1-primary / 5-optional layout (<= 14 total HUD/map markers < DIF_MARKER_SLOTS = 16). */
+    /* SDK major_objectives means secondary draws, not main objectives. The base mission's main instances and
+     * prerequisite steps remain; actual HUD/map marker counts require current-mission qualification. */
     row->optional_objectives = UK_D12_OPTIONAL_OBJECTIVES;
     row->major_objectives = UK_D12_MAJOR_OBJECTIVES;
     row->encounter_points = 1500.0f;
     row->guardforce_points = 1150.0f;
     row->spawner_cooldown = 10.0f;
     for (int i = 0; i < 4; ++i) {
+        if (is_default_or_legacy && row->map_radius[i] >= UK_MIN_D12_MAP_RADIUS_FACTOR) {
+            continue; /* Preserve HellForge Level 11's native >= 1.90x map_radius untouched */
+        }
         if (row->map_radius[i] > 0.50f) {
             row->map_radius[i] = radius_factor;
         }

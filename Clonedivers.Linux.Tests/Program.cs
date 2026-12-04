@@ -23,6 +23,13 @@ void Throws<T>(Action action, string name) where T : Exception
 }
 try
 {
+    await LinuxUpdateCacheTests.Run(root, Check);
+    await LinuxUpdateCacheEdgeTests.Run(root, Check);
+    if (args.Contains("--linux-update-cache-only"))
+    {
+        Console.WriteLine($"ALL {passed} LINUX UPDATE CACHE FIXTURES PASSED (in-memory feed; no Linux runtime qualification)");
+        return 0;
+    }
     ForgePresentationTests.Run(Check);
     await ForgeFlowRegressionTests.Run(Check);
     await ForgePolishTests.Run(root, Check);
@@ -199,7 +206,7 @@ try
     Check(!unavailableUpdate.CheckSucceeded && unavailableUpdate.Available is null, "invalid release responses remain an optional unavailable notice");
     var unmarkedForge = await new LauncherUpdates(updateClient, releaseFeed, Path.Combine(root, "unmarked-forge-config"), "x64", allowLegacyChannel: false).CheckAsync(force: true);
     Check(!unmarkedForge.CheckSucceeded && unmarkedForge.Available is null, "a Forge channel with no matching marked release is an unavailable notice, not a crash");
-    File.WriteAllText(Path.Combine(updateDirectory, LauncherUpdates.CacheName), JsonSerializer.Serialize(new LauncherUpdates.Cache(updateTime, "https://untrusted.invalid", true)));
+    File.WriteAllText(Path.Combine(updateDirectory, LauncherUpdates.CacheName), JsonSerializer.Serialize(new LauncherUpdates.Cache(updateTime, "https://untrusted.invalid", true, "x64")));
     Check((await updateService.CheckAsync()).Available?.Version == "1.12.0", "an invalid cached version cannot inject an external download link");
     PackFile Entry(string name, byte[] bytes, string route) => new() { Name = name, Size = bytes.Length,
         Sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), Url = server.Add(route, bytes) };
@@ -378,7 +385,8 @@ try
         Check(ModFiles.GetState(cliGame) == ModState.Off, "repair keeps vanilla selected even when every parked patch was deleted");
 
         var cliConfig = Path.Combine(root, "config", "clonedivers");
-        File.WriteAllText(Path.Combine(cliConfig, LauncherUpdates.CacheName), JsonSerializer.Serialize(new LauncherUpdates.Cache(DateTimeOffset.UtcNow, "99.0.0", true)));
+        File.WriteAllText(Path.Combine(cliConfig, LauncherUpdates.CacheName), JsonSerializer.Serialize(new LauncherUpdates.Cache(DateTimeOffset.UtcNow, "99.0.0", true,
+            System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64")));
         var cliReceipt = Directory.EnumerateFiles(Path.Combine(cliConfig, "receipts")).Single();
         var saved = new { Format = 2, GameDir = cliGame, PackVersion = "fixture", GameBuild = "25480438", TargetActive = true,
             TextureProfile = "full", Options = new Dictionary<string, bool> { ["empire"] = false }, TargetFiles = new[] { clone, empty }, Actions = Array.Empty<object>() };
@@ -605,7 +613,9 @@ try
         Check(File.ReadAllText(updateLinkFile) == "https://github.com/owendavidgoode/clonedivers/releases/tag/linux-v99.0.0", "desktop update button opens only the selected Linux release page");
         Check(File.ReadAllText(uriFile) == "steam://rungameid/553850" && File.ReadAllText(clientFile) == "snap", "native GUI Launch button uses the game's Snap Steam client despite a different default handler");
     }
-    var repository = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../.."));
+    // --artifacts-path can put the executable on another drive. Locate source
+    // fixtures from the invocation directory as well as ordinary in-tree output.
+    var repository = FindRepository();
     var published = Manifest.Parse(File.ReadAllText(Path.Combine(repository, "manifest-v3-current.json"))).Pack!;
     foreach (var mode in new[] { LauncherMode.Clonedivers, LauncherMode.EmpireDivers })
     foreach (var profile in PackProfiles.Supported(published))
@@ -626,6 +636,16 @@ finally
         !Path.GetFileName(resolvedRoot).StartsWith("clonedivers-linux-tests-", StringComparison.Ordinal))
         throw new IOException("Fixture cleanup path escaped the intended temporary root.");
     Directory.Delete(resolvedRoot, true);
+}
+
+static string FindRepository()
+{
+    foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+    for (var directory = new DirectoryInfo(start); directory != null; directory = directory.Parent)
+        if (File.Exists(Path.Combine(directory.FullName, "manifest-v3-current.json")) &&
+            File.Exists(Path.Combine(directory.FullName, "Clonedivers.Linux.Tests", "Clonedivers.Linux.Tests.csproj")))
+            return directory.FullName;
+    throw new DirectoryNotFoundException("Run these source fixtures from the repository or a child directory; manifest-v3-current.json was not found.");
 }
 
 sealed class FixtureServer : IDisposable

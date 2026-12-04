@@ -40,7 +40,8 @@ MATERIAL = 0xEAC0B497876ADEDF
 TEXTURE = 0xCD4238C6A0C69E32
 
 DEFAULT_R54_EXP = Path(r"D:\Clonedivers-HellForge-cache\exports\empire-017fd5e5140344768bd55de41dcd6789")
-DEFAULT_STEAM_DATA = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Helldivers 2\data")
+DEFAULT_NATIVE_DATA = Path(r"D:\HellForge\game\data")
+SUPPORTED_BUNDLES_SHA256 = "6e3a4e8c89be8d376f34b8118fafe3048756b96b7bdf3f3110306193b7b0945f"
 DEFAULT_NAT_IDX = Path(r"D:\ClaudeWork\empire-forge\native-index-25480438.json")
 DEFAULT_RNAMES = Path(r"D:\ClaudeWork\empire-forge\triage-r45\resource-names.json")
 DEFAULT_BK_ROOT = Path(r"D:\ClaudeWork\backups\c-checkout-20261109-172437\files")
@@ -611,6 +612,18 @@ def pfx_has_blue(raw: bytes, sraw: bytes | None = None, orig_r54: bytes | None =
     return cnt
 
 
+def verify_native_build(native_data: Path) -> str:
+    """Reject stock sources outside the supported 25480438 asset catalogue."""
+    with (native_data / "bundles.nxa").open("rb") as source:
+        actual = hashlib.file_digest(source, "sha256").hexdigest()
+    if actual != SUPPORTED_BUNDLES_SHA256:
+        raise ValueError(
+            f"Unsupported native asset catalogue at {native_data}: {actual}; "
+            f"expected build 25480438 catalogue {SUPPORTED_BUNDLES_SHA256}"
+        )
+    return actual
+
+
 def build_patch_1035(
     r54_exp: Path,
     steam_data: Path,
@@ -619,6 +632,7 @@ def build_patch_1035(
     bk_root: Path,
     out_dir: Path,
 ) -> dict:
+    native_bundles_sha256 = verify_native_build(steam_data)
     ns_mod = load_mod("walker_next_native", bk_root / "tools" / "walker-next-native.py")
     ns = ns_mod.NativeSlim(steam_data)
     ns.chunk = functools.lru_cache(maxsize=128)(ns.chunk)
@@ -887,6 +901,8 @@ def build_patch_1035(
 
     main_sha = hashlib.file_digest(out_main.open("rb"), "sha256").hexdigest()
     summary = {
+        "native_data": str(steam_data),
+        "native_bundles_sha256": native_bundles_sha256,
         "patch": out_main.name,
         "path": str(out_main),
         "size": out_main.stat().st_size,
@@ -908,7 +924,9 @@ def build_patch_1035(
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--r54-exp", type=Path, default=DEFAULT_R54_EXP)
-    ap.add_argument("--steam-data", type=Path, default=DEFAULT_STEAM_DATA)
+    ap.add_argument("--native-data", "--steam-data", dest="steam_data", type=Path,
+                    default=DEFAULT_NATIVE_DATA,
+                    help="Supported build 25480438 data; --steam-data is a legacy alias")
     ap.add_argument("--nat-idx", type=Path, default=DEFAULT_NAT_IDX)
     ap.add_argument("--rnames", type=Path, default=DEFAULT_RNAMES)
     ap.add_argument("--bk-root", type=Path, default=DEFAULT_BK_ROOT)

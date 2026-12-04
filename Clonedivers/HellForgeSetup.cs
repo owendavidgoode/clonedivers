@@ -48,7 +48,7 @@ internal static partial class HellForgeSetup
     internal static string CacheRoot => HellForgePreferences.CustomPreferencesPath() is { } prefs
         ? Path.Combine(Path.GetDirectoryName(prefs)!, "installers")
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Clonedivers", "installers");
-    internal static string InstallCache(string target) => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target))!, "Clonedivers-HellForge-cache", "installers");
+    internal static string InstallCache(string target) => Path.Combine(HellForgeCacheLocation.Resolve(target), "installers");
     internal static PackFile Installer => new() { Name = "HellForge-Setup.exe", Url = InstallerUrl, Size = InstallerBytes, Sha256 = InstallerSha256 };
     internal static bool SupportsVersion(string version) => HellForgeRelease.Supports(version);
 

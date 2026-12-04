@@ -1,0 +1,4 @@
+# Embedded Lua bytes are content-addressed release inputs.
+forge-mods/cis-fleet/**/*.lua text eol=lf
+# Embedded pack manifests are hashed directly as packaged bytes on Windows and Linux.
+Clonedivers/Resources/*.json text eol=crlf

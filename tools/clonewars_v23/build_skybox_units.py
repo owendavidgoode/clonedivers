@@ -1,0 +1,541 @@
+#!/usr/bin/env python3
+"""Compile procedural Star Wars skybox UNITs, MATERIALs, and TEXTUREs for HD2 25480438.
+
+Clones native static skybox UNIT `0x0f3f333c23700d53` so `empire_port.unit_safe`
+passes 100%, embeds inline 64-byte-aligned VB/IB buffers in `.gpu_resources`
+(`UNIT+0x10 == 0`), sets `(-1500..1500 m, r=2600 m)` bounds on BOTH `@48` LODData
+and `@100` MeshObject, and binds self-contained private PBR/emissive materials.
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+from pathlib import Path
+import struct
+import sys
+from typing import Any
+
+TOOLS_DIR = Path(__file__).resolve().parents[1]
+if str(TOOLS_DIR / "empire-forge") not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR / "empire-forge"))
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import empire_port as P  # noqa: E402
+import verify_candidate as VC  # noqa: E402
+from clonewars_v23.skybox_meshes import (  # noqa: E402
+    SkyboxMesh,
+    make_acclamator_mesh,
+    make_bolt_mesh,
+    make_hull_flash_mesh,
+    make_lucrehulk_mesh,
+    validate_skybox_mesh,
+)
+
+MASK64 = (1 << 64) - 1
+MIX64 = 0xC6A4A7935BD1E995
+
+UNIT_T = P.UNIT
+MAT_T = VC.MATERIAL
+TEX_T = VC.TEXTURE
+PACKAGE_T = 0xAD9C6D9ED1E5E77A
+M_COLLISION = 0x84B327056BAF1C6D
+TEMPLATE_SKYBOX_UNIT = 0x0F3F333C23700D53
+TEMPLATE_EMIS_MAT = 0x77D4A56077478FE3
+TEMPLATE_1X1_TEX = 0xF4EF9BEF746C4944
+SKYBOX_PACKAGE_ID = 0xD7C2E611770FA32F
+
+SKYBOX_BOUNDS_BOX = (-1500.0, -1500.0, -1500.0, 1500.0, 1500.0, 1500.0)
+SKYBOX_BOUNDS_RAD = 2600.0
+
+
+def murmur64a(text: str) -> int:
+    data = text.encode("utf-8")
+    h = (len(data) * MIX64) & MASK64
+    n8 = (len(data) // 8) * 8
+    for (word,) in struct.iter_unpack("<Q", data[:n8]):
+        word = (word * MIX64) & MASK64
+        word ^= word >> 47
+        h = ((h ^ ((word * MIX64) & MASK64)) * MIX64) & MASK64
+    if n8 != len(data):
+        h = ((h ^ int.from_bytes(data[n8:], "little")) * MIX64) & MASK64
+    h ^= h >> 47
+    h = (h * MIX64) & MASK64
+    return h ^ (h >> 47)
+
+
+ACCLAMATOR_UID = murmur64a("clonedivers/skybox/v1/acclamator")
+LUCREHULK_UID = murmur64a("clonedivers/skybox/v1/lucrehulk")
+BOLT_BLUE_UID = murmur64a("clonedivers/skybox/v1/bolt_blue")
+BOLT_RED_UID = murmur64a("clonedivers/skybox/v1/bolt_red")
+HULL_FLASH_UID = murmur64a("clonedivers/skybox/v1/hull_flash")
+
+SKYBOX_UNIT_NAMES = {
+    "acclamator": ("clonedivers/skybox/v1/acclamator", ACCLAMATOR_UID),
+    "lucrehulk": ("clonedivers/skybox/v1/lucrehulk", LUCREHULK_UID),
+    "bolt_blue": ("clonedivers/skybox/v1/bolt_blue", BOLT_BLUE_UID),
+    "bolt_red": ("clonedivers/skybox/v1/bolt_red", BOLT_RED_UID),
+    "hull_flash": ("clonedivers/skybox/v1/hull_flash", HULL_FLASH_UID),
+}
+
+# Material style palette:
+#   rgba8: 1x1 DXGI_FORMAT_R8G8B8A8_UNORM albedo texel
+#   tint: linear RGB multiplier (`0xc3befbff`)
+#   roughness / metallic: PBR surface response (`0x38dae7bd` / `0x6a0b8014`)
+#   emis_rgb / emis_int: emissive color (`0xc985395a`) and intensity (`0x02f6dc5b`)
+MATERIAL_STYLES: dict[str, dict[str, Any]] = {
+    # Republic Acclamator palette
+    "rep_hull_grey": {
+        "rgba8": (214, 212, 206, 255),
+        "tint": (0.86, 0.85, 0.82),
+        "roughness": 0.44,
+        "metallic": 0.28,
+        "emis_rgb": (0.78, 0.77, 0.74),
+        "emis_int": 0.55,
+    },
+    "rep_crimson": {
+        "rgba8": (168, 28, 32, 255),
+        "tint": (0.76, 0.08, 0.09),
+        "roughness": 0.38,
+        "metallic": 0.18,
+        "emis_rgb": (0.85, 0.10, 0.11),
+        "emis_int": 0.85,
+    },
+    "rep_gold": {
+        "rgba8": (218, 172, 54, 255),
+        "tint": (0.90, 0.66, 0.16),
+        "roughness": 0.32,
+        "metallic": 0.52,
+        "emis_rgb": (0.95, 0.70, 0.18),
+        "emis_int": 0.80,
+    },
+    "rep_dark_trench": {
+        "rgba8": (68, 72, 78, 255),
+        "tint": (0.22, 0.24, 0.27),
+        "roughness": 0.56,
+        "metallic": 0.42,
+        "emis_rgb": (0.18, 0.22, 0.28),
+        "emis_int": 0.25,
+    },
+    "rep_bridge_glow": {
+        "rgba8": (255, 240, 196, 255),
+        "tint": (1.0, 0.94, 0.76),
+        "roughness": 0.18,
+        "metallic": 0.05,
+        "emis_rgb": (1.0, 0.88, 0.58),
+        "emis_int": 42.0,
+    },
+    "rep_engine_blue": {
+        "rgba8": (140, 228, 255, 255),
+        "tint": (0.55, 0.90, 1.0),
+        "roughness": 0.10,
+        "metallic": 0.0,
+        "emis_rgb": (0.16, 0.72, 1.0),
+        "emis_int": 165.0,
+    },
+    # CIS Lucrehulk palette
+    "cis_hull_grey": {
+        "rgba8": (166, 176, 190, 255),
+        "tint": (0.64, 0.69, 0.76),
+        "roughness": 0.42,
+        "metallic": 0.38,
+        "emis_rgb": (0.56, 0.62, 0.70),
+        "emis_int": 0.52,
+    },
+    "cis_blue_stripe": {
+        "rgba8": (52, 92, 162, 255),
+        "tint": (0.16, 0.34, 0.68),
+        "roughness": 0.38,
+        "metallic": 0.30,
+        "emis_rgb": (0.18, 0.40, 0.82),
+        "emis_int": 0.85,
+    },
+    "cis_dark_trench": {
+        "rgba8": (58, 64, 76, 255),
+        "tint": (0.18, 0.21, 0.26),
+        "roughness": 0.54,
+        "metallic": 0.46,
+        "emis_rgb": (0.16, 0.20, 0.28),
+        "emis_int": 0.25,
+    },
+    "cis_hangar_glow": {
+        "rgba8": (255, 206, 124, 255),
+        "tint": (1.0, 0.78, 0.42),
+        "roughness": 0.16,
+        "metallic": 0.05,
+        "emis_rgb": (1.0, 0.68, 0.24),
+        "emis_int": 55.0,
+    },
+    "cis_engine_glow": {
+        "rgba8": (165, 215, 255, 255),
+        "tint": (0.65, 0.85, 1.0),
+        "roughness": 0.10,
+        "metallic": 0.0,
+        "emis_rgb": (0.30, 0.68, 1.0),
+        "emis_int": 160.0,
+    },
+    # Combat VFX (turbolaser bolts & hull impact flash)
+    "vfx_bolt_blue": {
+        "rgba8": (160, 238, 255, 255),
+        "tint": (0.65, 0.94, 1.0),
+        "roughness": 0.05,
+        "metallic": 0.0,
+        "emis_rgb": (0.12, 0.68, 1.0),
+        "emis_int": 230.0,
+    },
+    "vfx_bolt_red": {
+        "rgba8": (255, 110, 96, 255),
+        "tint": (1.0, 0.35, 0.28),
+        "roughness": 0.05,
+        "metallic": 0.0,
+        "emis_rgb": (1.0, 0.10, 0.06),
+        "emis_int": 230.0,
+    },
+    "flash_gold": {
+        "rgba8": (255, 232, 168, 255),
+        "tint": (1.0, 0.90, 0.62),
+        "roughness": 0.05,
+        "metallic": 0.0,
+        "emis_rgb": (1.0, 0.76, 0.28),
+        "emis_int": 250.0,
+    },
+}
+
+
+def packed_oct_normal(normal: tuple[float, float, float]) -> int:
+    """Pack unit normal into Stingray 10:10 octahedral uint32."""
+    l1 = abs(normal[0]) + abs(normal[1]) + abs(normal[2])
+    if l1 < 1e-12:
+        raise ValueError("Zero normal in packed_oct_normal")
+    x, y = normal[0] / l1, normal[1] / l1
+    if normal[2] < 0.0:
+        x, y = (
+            (1.0 - abs(y)) * (1.0 if x >= 0.0 else -1.0),
+            (1.0 - abs(x)) * (1.0 if y >= 0.0 else -1.0),
+        )
+    qx = max(0, min(1023, round((x + 1.0) * 1023.0 / 2.0)))
+    qy = max(0, min(1023, round((y + 1.0) * 1023.0 / 2.0)))
+    return qx | (qy << 10)
+
+
+def unpack_oct_normal(word: int) -> tuple[float, float, float]:
+    """Decode Stingray 10:10 octahedral uint32 back to unit float3 normal."""
+    qx = word & 0x3FF
+    qy = (word >> 10) & 0x3FF
+    ox = (qx / 1023.0) * 2.0 - 1.0
+    oy = (qy / 1023.0) * 2.0 - 1.0
+    oz = 1.0 - abs(ox) - abs(oy)
+    if oz < 0.0:
+        nx = (1.0 - abs(oy)) * (1.0 if ox >= 0.0 else -1.0)
+        ny = (1.0 - abs(ox)) * (1.0 if oy >= 0.0 else -1.0)
+        ox, oy = nx, ny
+    ln = math.sqrt(ox * ox + oy * oy + oz * oz)
+    if ln < 1e-12:
+        raise ValueError(f"Degenerate unpacked octahedral normal 0x{word:08x}")
+    return (ox / ln, oy / ln, oz / ln)
+
+
+def _pack_pointer_table(records: list[bytes]) -> bytes:
+    count = len(records)
+    out = bytearray(4 + 4 * count)
+    struct.pack_into("<I", out, 0, count)
+    for idx, rec in enumerate(records):
+        out.extend(bytes(-len(out) % 16))
+        struct.pack_into("<I", out, 4 + 4 * idx, len(out))
+        out.extend(rec)
+    return bytes(out)
+
+
+def _pack_mesh_info_table(records: list[bytes], name_hashes: list[int]) -> bytes:
+    count = len(records)
+    if len(name_hashes) != count:
+        raise ValueError("MeshObject count vs name_hashes mismatch")
+    out = bytearray(4 + 8 * count)
+    struct.pack_into("<I", out, 0, count)
+    struct.pack_into(f"<{count}I", out, 4 + 4 * count, *name_hashes)
+    for idx, rec in enumerate(records):
+        out.extend(bytes(-len(out) % 16))
+        struct.pack_into("<I", out, 4 + 4 * idx, len(out))
+        out.extend(rec)
+    return bytes(out)
+
+
+def build_private_materials_and_textures(
+    template_emis_mat: bytes,
+    template_1x1_tex_main: bytes,
+    native_index: dict[str, Any],
+    existing_keys: set[tuple[int, int]],
+) -> tuple[dict[str, int], dict[tuple[int, int], P.Generated], set[tuple[int, int]]]:
+    """Synthesize private skybox MATERIALs and 1x1 RGBA8 TEXTUREs from patch_35 templates."""
+    if (
+        len(template_1x1_tex_main) != 340
+        or template_1x1_tex_main[192:196] != b"DDS "
+        or template_1x1_tex_main[276:280] != b"DX10"
+        or struct.unpack_from("<II", template_1x1_tex_main, 204) != (1, 1)
+        or struct.unpack_from("<I", template_1x1_tex_main, 320)[0] != 28
+    ):
+        raise ValueError("Expected 1x1 DXGI_FORMAT_R8G8B8A8_UNORM DDS template")
+
+    if len(template_emis_mat) != 1408:
+        raise ValueError(f"Expected 1408-byte template_emis_mat, got {len(template_emis_mat)}")
+    parent_shader = struct.unpack_from("<Q", template_emis_mat, 24)[0]
+    if parent_shader != 0xEF9B3FC2FC1BA61E:
+        raise ValueError(f"Unexpected template shader parent 0x{parent_shader:016x}")
+
+    tcnt = struct.unpack_from("<I", template_emis_mat, 64)[0]
+    tex_slot_offsets: dict[int, int] = {}
+    retained_native_deps: set[tuple[int, int]] = {(parent_shader, MAT_T), (M_COLLISION, MAT_T)}
+    for i in range(tcnt):
+        k = struct.unpack_from("<I", template_emis_mat, 136 + 4 * i)[0]
+        off = 136 + 4 * tcnt + 8 * i
+        tid = struct.unpack_from("<Q", template_emis_mat, off)[0]
+        tex_slot_offsets[k] = off
+        if k not in (0x4C567810, 0x90B84A53, 0xE67AC0C7) and tid:
+            retained_native_deps.add((tid, TEX_T))
+
+    for req_k in (0x4C567810, 0x90B84A53, 0xE67AC0C7):
+        if req_k not in tex_slot_offsets:
+            raise ValueError(f"Missing texture slot 0x{req_k:08x} in template material")
+
+    resources: dict[tuple[int, int], P.Generated] = {}
+
+    def _register_tex(label: str, rgba: tuple[int, int, int, int]) -> int:
+        tid = murmur64a(f"clonedivers/skybox/v1/tex/{label}")
+        if f"{tid:016x}.{TEX_T:016x}" in native_index or (tid, TEX_T) in existing_keys:
+            raise ValueError(f"Private texture collision for {label}: 0x{tid:016x}")
+        resources[(tid, TEX_T)] = P.Generated((template_1x1_tex_main, b"", struct.pack("<4B", *rgba)))
+        return tid
+
+    flat_normal_tid = _register_tex("flat_normal", (128, 128, 255, 255))
+    white_mask_tid = _register_tex("white_mask", (255, 255, 255, 255))
+
+    mat_ids_by_style: dict[str, int] = {}
+    for style_name, spec in sorted(MATERIAL_STYLES.items()):
+        albedo_tid = _register_tex(f"{style_name}_albedo", spec["rgba8"])
+        mid = murmur64a(f"clonedivers/skybox/v1/mat/{style_name}")
+        if f"{mid:016x}.{MAT_T:016x}" in native_index or (mid, MAT_T) in existing_keys:
+            raise ValueError(f"Private material collision for {style_name}: 0x{mid:016x}")
+
+        mbuf = bytearray(template_emis_mat)
+        struct.pack_into("<Q", mbuf, tex_slot_offsets[0x4C567810], albedo_tid)
+        struct.pack_into("<Q", mbuf, tex_slot_offsets[0x90B84A53], flat_normal_tid)
+        struct.pack_into("<Q", mbuf, tex_slot_offsets[0xE67AC0C7], white_mask_tid)
+
+        # Verified uniform offsets in 0x77d4a56077478fe3 (1408 B):
+        #   1324: vec3 emissive_color (0xc985395a)
+        #   1336: f32  roughness      (0x38dae7bd)
+        #   1344: vec3 albedo_tint    (0xc3befbff)
+        #   1372: f32  emissive_int   (0x02f6dc5b)
+        #   1388: f32  metallic       (0x6a0b8014)
+        struct.pack_into("<3f", mbuf, 1324, *spec["emis_rgb"])
+        struct.pack_into("<f", mbuf, 1336, float(spec["roughness"]))
+        struct.pack_into("<3f", mbuf, 1344, *spec["tint"])
+        struct.pack_into("<f", mbuf, 1372, float(spec["emis_int"]))
+        struct.pack_into("<f", mbuf, 1388, float(spec["metallic"]))
+
+        resources[(mid, MAT_T)] = P.Generated((bytes(mbuf), b"", b""))
+        mat_ids_by_style[style_name] = mid
+
+    return mat_ids_by_style, resources, retained_native_deps
+
+
+def compile_skybox_unit(
+    stk_prov_main: bytes,
+    v7_prov_main: bytes,
+    v7_prov_gpu: bytes,
+    mesh: SkyboxMesh,
+    mat_ids_by_style: dict[str, int],
+    unit_label: str,
+) -> tuple[bytes, bytes, dict[str, Any]]:
+    """Compile a procedural SkyboxMesh onto native static skybox header `stk_prov_main`."""
+    geom_info = validate_skybox_mesh(mesh, unit_label)
+
+    # Extract layout[0] (24v/36i helper collision box) and layout[1] template from v7_prov
+    v7_lps = VC.pointers(v7_prov_main, 92)
+    v7_mps = VC.pointers(v7_prov_main, 100)
+    if len(v7_lps) != 2 or len(v7_mps) != 2:
+        raise ValueError("Unexpected v7_prov layout/mesh count")
+
+    lay0_tmpl = bytearray(v7_prov_main[v7_lps[0] : v7_lps[0] + 448])
+    lay1_tmpl = bytearray(v7_prov_main[v7_lps[1] : v7_lps[1] + 448])
+    vc0, st0 = struct.unpack_from("<II", lay0_tmpl, 352)
+    ic0, _ = struct.unpack_from("<II", lay0_tmpl, 392)
+    vo0, vb0, io0, ib0 = struct.unpack_from("<4I", lay0_tmpl, 416)
+    if (vc0, st0, ic0, vb0, ib0) != (24, 32, 36, 24 * 32, 36 * 2):
+        raise ValueError("Unexpected v7_prov layout[0] helper geometry")
+    if vo0 + vb0 > len(v7_prov_gpu) or io0 + ib0 > len(v7_prov_gpu):
+        raise ValueError("v7_prov layout[0] VB/IB slice exceeds v7_prov_gpu length")
+
+    # Order triangles deterministically by style name so each style forms 1 contiguous IB group
+    used_styles = sorted({f["material"] for f in mesh.faces})
+    for st in used_styles:
+        if st not in mat_ids_by_style:
+            raise ValueError(f"{unit_label}: unknown material style {st}")
+
+    indices: list[int] = []
+    groups: list[tuple[int, int, int, int, int, int]] = []
+    thin_keys: list[int] = []
+    vc1 = len(mesh.positions)
+    for gi, st in enumerate(used_styles):
+        tk = (murmur64a(f"m_sky_{unit_label}_{st}") >> 32) & 0xFFFFFFFF
+        if tk in thin_keys or tk == 0xE9871763:
+            raise ValueError(f"{unit_label}: duplicate 32-bit material thin key 0x{tk:08x}")
+        thin_keys.append(tk)
+        start_idx = len(indices)
+        for face in mesh.faces:
+            if face["material"] == st:
+                indices.extend(face["indices"])
+        cnt_idx = len(indices) - start_idx
+        if cnt_idx <= 0 or cnt_idx % 3 != 0:
+            raise ValueError(f"{unit_label}: invalid group index count {cnt_idx} for {st}")
+        groups.append((gi, 0, vc1, start_idx, cnt_idx, gi))
+
+    # Pack 32-byte unskinned vertices: RGBA8(4) + float3 pos(12) + oct10_10 normal(4) + 3x f16x2 UV(12)
+    uv_half6 = struct.pack("<6e", 0.5, 0.5, 0.5, 0.5, 0.5, 0.5)
+    vbytes1 = b"".join(
+        struct.pack("<4B3fI", 255, 255, 255, 255, p[0], p[1], p[2], packed_oct_normal(n)) + uv_half6
+        for p, n in zip(mesh.positions, mesh.normals, strict=True)
+    )
+    ibytes1 = struct.pack(f"<{len(indices)}H", *indices)
+
+    gpu = bytearray()
+    gpu.extend(v7_prov_gpu[vo0 : vo0 + vb0])
+    gpu.extend(bytes(-len(gpu) % 64))
+    new_io0 = len(gpu)
+    gpu.extend(v7_prov_gpu[io0 : io0 + ib0])
+    for off, val in ((416, 0), (420, vb0), (424, new_io0), (428, ib0)):
+        struct.pack_into("<I", lay0_tmpl, off, val)
+
+    gpu.extend(bytes(-len(gpu) % 64))
+    new_vo1 = len(gpu)
+    gpu.extend(vbytes1)
+    gpu.extend(bytes(-len(gpu) % 64))
+    new_io1 = len(gpu)
+    gpu.extend(ibytes1)
+    for off, val in (
+        (352, vc1),
+        (356, 32),
+        (392, len(indices)),
+        (396, 0),
+        (416, new_vo1),
+        (420, len(vbytes1)),
+        (424, new_io1),
+        (428, len(ibytes1)),
+    ):
+        struct.pack_into("<I", lay1_tmpl, off, val)
+
+    # Build @100 MeshObject records (mesh[0] = helper m_collision, mesh[1] = authored model)
+    at100_v7 = struct.unpack_from("<I", v7_prov_main, 100)[0]
+    mnames_v7 = list(struct.unpack_from("<2I", v7_prov_main, at100_v7 + 4 + 4 * 2))
+
+    mh0_len = 128 + 4 + 24
+    mesh0_rec = bytearray(v7_prov_main[v7_mps[0] : v7_mps[0] + mh0_len])
+    struct.pack_into("<7f", mesh0_rec, 8, *SKYBOX_BOUNDS_BOX, SKYBOX_BOUNDS_RAD)
+
+    mesh1_hdr = bytearray(v7_prov_main[v7_mps[1] : v7_mps[1] + 128])
+    struct.pack_into("<7f", mesh1_hdr, 8, *SKYBOX_BOUNDS_BOX, SKYBOX_BOUNDS_RAD)
+    # mtype = 137 (0x89 = skybox/large-object LOD-driven visible mesh, matching native 0623003b33f7f5ce & prov4)
+    struct.pack_into("<I", mesh1_hdr, 36, 137)
+    struct.pack_into("<2I", mesh1_hdr, 104, len(thin_keys), 128)
+    struct.pack_into("<2I", mesh1_hdr, 120, len(groups), 128 + 4 * len(thin_keys))
+    mesh1_rec = (
+        bytes(mesh1_hdr)
+        + struct.pack(f"<{len(thin_keys)}I", *thin_keys)
+        + b"".join(struct.pack("<6I", *g) for g in groups)
+    )
+
+    # Build @48 LODData record selecting mesh[1] across [100.0 .. 0.0] screen coverage with r=2600m footer
+    lod_rec = (
+        struct.pack("<5I", 0x181, mnames_v7[1], 0, 1, 1)
+        + struct.pack("<2I", 28, 44)
+        + struct.pack("<ffII", 100.0, 0.0, 1, 1)
+        + struct.pack("<7fIfI", *SKYBOX_BOUNDS_BOX, SKYBOX_BOUNDS_RAD, 13, 1.0, 0)
+    )
+
+    # Assemble onto exact stk_prov_main prefix so P.unit_safe is 100% preserved
+    out = bytearray(stk_prov_main)
+    if struct.unpack_from("<Q", out, 8)[0] != 0 or struct.unpack_from("<Q", out, 16)[0] != 0 or struct.unpack_from("<Q", out, 32)[0] != 0:
+        raise ValueError("Expected zero external bones/gg/sm on stk_prov_main")
+
+    def _append_section(field_off: int, blob: bytes) -> None:
+        out.extend(bytes(-len(out) % 16))
+        struct.pack_into("<I", out, field_off, len(out))
+        out.extend(blob)
+
+    _append_section(48, _pack_pointer_table([lod_rec]))
+    _append_section(92, _pack_pointer_table([bytes(lay0_tmpl), bytes(lay1_tmpl)]))
+    _append_section(100, _pack_mesh_info_table([bytes(mesh0_rec), mesh1_rec], mnames_v7))
+
+    merged_mm = dict(VC.material_map(stk_prov_main))
+    merged_mm[0xE9871763] = M_COLLISION
+    for tk, st in zip(thin_keys, used_styles, strict=True):
+        merged_mm[tk] = mat_ids_by_style[st]
+    mm_keys = list(merged_mm.keys())
+    mm_blob = (
+        struct.pack("<I", len(mm_keys))
+        + struct.pack(f"<{len(mm_keys)}I", *mm_keys)
+        + struct.pack(f"<{len(mm_keys)}Q", *(merged_mm[k] for k in mm_keys))
+    )
+    _append_section(112, mm_blob)
+
+    unit_bytes = bytes(out)
+    gpu_bytes = bytes(gpu)
+
+    # Hard verification invariants
+    if not P.unit_safe((unit_bytes, b"", gpu_bytes), stk_prov_main):
+        raise RuntimeError(f"{unit_label}: failed empire_port.unit_safe")
+    lods = VC.lod_descriptors(unit_bytes)
+    if lods != [[1]]:
+        raise RuntimeError(f"{unit_label}: unexpected lod_descriptors {lods}")
+
+    geom_info.update({
+        "unitBytes": len(unit_bytes),
+        "gpuBytes": len(gpu_bytes),
+        "unitSha256": hashlib.sha256(unit_bytes).hexdigest(),
+        "gpuSha256": hashlib.sha256(gpu_bytes).hexdigest(),
+        "unitSafe": True,
+        "lodDescriptors": lods,
+        "cullRadiusM": SKYBOX_BOUNDS_RAD,
+    })
+    return unit_bytes, gpu_bytes, geom_info
+
+
+def build_all_skybox_assets(
+    stk_prov_main: bytes,
+    v7_prov_main: bytes,
+    v7_prov_gpu: bytes,
+    template_emis_mat: bytes,
+    template_1x1_tex_main: bytes,
+    native_index: dict[str, Any],
+    existing_keys: set[tuple[int, int]],
+) -> tuple[dict[tuple[int, int], P.Generated], set[tuple[int, int]], dict[str, Any]]:
+    """Build all 5 procedural Star Wars skybox UNITs + private MATERIALs + private TEXTUREs."""
+    mat_ids, surf_resources, retained_native_deps = build_private_materials_and_textures(
+        template_emis_mat, template_1x1_tex_main, native_index, existing_keys
+    )
+    resources = dict(surf_resources)
+    unit_reports: dict[str, Any] = {}
+
+    specs = [
+        ("acclamator", ACCLAMATOR_UID, make_acclamator_mesh()),
+        ("lucrehulk", LUCREHULK_UID, make_lucrehulk_mesh()),
+        ("bolt_blue", BOLT_BLUE_UID, make_bolt_mesh("vfx_bolt_blue")),
+        ("bolt_red", BOLT_RED_UID, make_bolt_mesh("vfx_bolt_red")),
+        ("hull_flash", HULL_FLASH_UID, make_hull_flash_mesh()),
+    ]
+    for label, uid, mesh in specs:
+        if f"{uid:016x}.{UNIT_T:016x}" in native_index or (uid, UNIT_T) in existing_keys:
+            raise ValueError(f"Private skybox UNIT collision for {label}: 0x{uid:016x}")
+        um, ug, rep = compile_skybox_unit(
+            stk_prov_main, v7_prov_main, v7_prov_gpu, mesh, mat_ids, label
+        )
+        resources[(uid, UNIT_T)] = P.Generated((um, b"", ug))
+        rep["idHex"] = f"0x{uid:016x}"
+        rep["murmurPath"] = SKYBOX_UNIT_NAMES[label][0]
+        unit_reports[label] = rep
+
+    return resources, retained_native_deps, {
+        "units": unit_reports,
+        "materialCount": len(mat_ids),
+        "resourceCount": len(resources),
+    }

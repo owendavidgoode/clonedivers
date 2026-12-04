@@ -26,11 +26,14 @@ internal static class Milestone1CoreTests
         await TestForgeVerifierAsync(Path.Combine(area, "verifier"), check);
         TestHostMutatorConfig(Path.Combine(area, "mutators"), check);
         await TestDiscordRpcClientAsync(check);
+        await AccessibilityIntegrationTests.Discord(check);
         TestSelfInstallHelper(Path.Combine(area, "self-install"), check);
         await TestSquadReportClientAsync(check);
         await TestWhatsNewFetcherAsync(check);
         TestUiSoundEffects(check);
         TestDiscordReportFormatter(check);
+        SupportCollectionDiagnosticsTests.Run(check);
+        await NoSessionTests.Run(check);
     }
 
     static void TestPreferencesDefaultsAndMigration(string dir, Action<bool, string> check)
@@ -345,7 +348,7 @@ internal static class Milestone1CoreTests
             foreach (var req in HellForgePreset.Required)
                 list.Add(new(req.Id, req.Name, true, "fixture", ["gameplay"], req.Id == "skyeshade.hell-forge" ? difficultyVersion : req.Version));
             list.Add(new("skyeshade.vanilla-plus", "Vanilla Plus", true, "fixture", ["gameplay"], ""));
-            list.Add(new(HellForgePreset.ChaosInvasions, "Chaos Invasions", enableChaos, "fixture", ["gameplay", "code"], "0.5.2"));
+            list.Add(new(HellForgePreset.ChaosInvasions, "Chaos Invasions", enableChaos, "fixture", ["gameplay", "code"], "0.5.22"));
 
             foreach (var clientId in new[] { HellForgePreset.CleanExit, HellForgePreset.LegoCompactLeafWriter, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireTieSwitch, HellForgePreset.EmpireCameraPullback, HellForgePreset.TitanfallWalkerHud, HellForgePreset.StarWarsLocalization, HellForgePreset.DedicatedMeleeSlot })
                 list.Add(new(clientId, clientId, enableClientCodeMods, "fixture", ["code"], "0.2.1"));
@@ -383,7 +386,7 @@ internal static class Milestone1CoreTests
               "custom mod declaring gameplay:false in hellforge-mod.json is excluded from co-op match code");
     }
 
-    static void TestCrashTriage(string dir, Action<bool, string> check)
+    internal static void TestCrashTriage(string dir, Action<bool, string> check)
     {
         static HellForgeStatus MakeStatus(string root, string? failure = null, string? notice = null) =>
             new(root, HellForgeRelease.Version, HellForgePack.SupportedBuild, true, true, false, true, true, "observed", failure, notice);
@@ -398,6 +401,18 @@ internal static class Milestone1CoreTests
             File.WriteAllText(Path.Combine(sess, "game", "modloader.log"), modloaderContent);
             return root;
         }
+
+        // Missing history is not evidence of a successful process exit.
+        var noHistory = CrashTriage.AnalyzeLastSession(null, null, "ultra");
+        check(noHistory.Kind == CrashKind.NoSession && noHistory.ExitCode is null && noHistory.SessionId is null &&
+              noHistory.Summary == "No session record is available yet." && !noHistory.ShouldUploadCrash,
+              "CrashTriage does not invent a clean exit when no installation/session exists");
+        var emptyRoot = Path.Combine(dir, "empty-history");
+        Directory.CreateDirectory(Path.Combine(emptyRoot, "logs", "sessions"));
+        var emptyHistory = CrashTriage.AnalyzeLastSession(emptyRoot, MakeStatus(emptyRoot), "ultra");
+        check(emptyHistory.Kind == CrashKind.NoSession && emptyHistory.ExitCode is null && emptyHistory.CompletedUtc is null &&
+              emptyHistory.Summary == "No session record is available yet." && !emptyHistory.SuggestStepDown,
+              "CrashTriage reports an empty session history without a fabricated success");
 
         // 1. Clean exit (exit 0 and HellForge 0xB7520003 HostBoundedProcess.Stop / stuckQuitting cleanup without crash lines)
         var cleanRoot = WriteSession(dir, "clean", 0, "[info] session ended normally\n");
@@ -421,7 +436,7 @@ internal static class Milestone1CoreTests
             "2026-11-21 22:00:00 [error] crash: c0000005 on thread 1420 at helldivers2.exe+0x626296 (access violation)\n");
         var quit = CrashTriage.AnalyzeLastSession(quitRoot, MakeStatus(quitRoot), "ultra");
         check(quit.Kind == CrashKind.HarmlessQuit &&
-              quit.Summary == "Harmless game-exit bug — your mission saved fine." &&
+              quit.Summary == "Known game-exit fault — check the mission result." &&
               !quit.ShouldUploadCrash && !quit.SuggestStepDown,
               "CrashTriage classifies helldivers2.exe+0x626296 exit 1 as HarmlessQuit with exact plain-English message and ShouldUploadCrash=false");
 
@@ -580,10 +595,16 @@ internal static class Milestone1CoreTests
               "HostMutatorConfig.Read round-trips written options");
     }
 
-    static async Task TestDiscordRpcClientAsync(Action<bool, string> check)
+    internal static async Task TestDiscordRpcClientAsync(Action<bool, string> check)
     {
+        static string Ack(string request)
+        {
+            using var json = JsonDocument.Parse(request);
+            return JsonSerializer.Serialize(new { cmd = "SET_ACTIVITY", evt = (string?)null,
+                nonce = json.RootElement.GetProperty("nonce").GetString(), data = new { } });
+        }
         // 1. Empty App ID gracefully no-ops without throwing
-        using (var noopRpc = new DiscordRpcClient(appId: ""))
+        using (var noopRpc = new DiscordRpcClient(appId: "", connectOverride: _ => Task.FromResult<Stream?>(null)))
         {
             noopRpc.SetPresence("In Orbit", "Clonedivers");
             noopRpc.ClearPresence();
@@ -607,12 +628,12 @@ internal static class Milestone1CoreTests
             // Frame 2: SetPresence
             var set = await DiscordRpcClient.ReadFrameAsync(server);
             if (set != null) receivedFrames.Add(set.Value);
-            await DiscordRpcClient.WriteFrameAsync(server, DiscordRpcClient.OpcodeFrame, """{"cmd":"SET_ACTIVITY","evt":null,"data":{}}""");
+            await DiscordRpcClient.WriteFrameAsync(server, DiscordRpcClient.OpcodeFrame, Ack(set!.Value.Json));
 
             // Frame 3: ClearPresence
             var clr = await DiscordRpcClient.ReadFrameAsync(server);
             if (clr != null) receivedFrames.Add(clr.Value);
-            await DiscordRpcClient.WriteFrameAsync(server, DiscordRpcClient.OpcodeFrame, """{"cmd":"SET_ACTIVITY","evt":null,"data":null}""");
+            await DiscordRpcClient.WriteFrameAsync(server, DiscordRpcClient.OpcodeFrame, Ack(clr!.Value.Json));
         });
 
         await using (var rpc = new DiscordRpcClient("123456789012345678", async ct =>
@@ -657,12 +678,12 @@ internal static class Milestone1CoreTests
             if (firstSet != null) m6Frames.Add(firstSet.Value);
             serverReceivedFirstSet.TrySetResult();
             await holdReply.Task;
-            await DiscordRpcClient.WriteFrameAsync(serverM6, DiscordRpcClient.OpcodeFrame, """{"cmd":"SET_ACTIVITY","evt":null,"data":{}}""");
+            await DiscordRpcClient.WriteFrameAsync(serverM6, DiscordRpcClient.OpcodeFrame, Ack(firstSet!.Value.Json));
 
             // Next frame MUST be ClearPresence ("activity":null) because superseded SetPresence("Superseded") was dropped!
             var nextFrame = await DiscordRpcClient.ReadFrameAsync(serverM6);
             if (nextFrame != null) m6Frames.Add(nextFrame.Value);
-            await DiscordRpcClient.WriteFrameAsync(serverM6, DiscordRpcClient.OpcodeFrame, """{"cmd":"SET_ACTIVITY","evt":null,"data":null}""");
+            await DiscordRpcClient.WriteFrameAsync(serverM6, DiscordRpcClient.OpcodeFrame, Ack(nextFrame!.Value.Json));
             serverReceivedFinalClear.TrySetResult();
         });
 
@@ -921,7 +942,7 @@ internal static class Milestone1CoreTests
         }
     }
 
-    static void TestDiscordReportFormatter(Action<bool, string> check)
+    internal static void TestDiscordReportFormatter(Action<bool, string> check)
     {
         var hw = new HardwarePerformanceRecommendation("NVIDIA GeForce RTX 4070", 12.0, 32.0, "ultra", "12 GB VRAM");
 

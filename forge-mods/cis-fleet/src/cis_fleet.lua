@@ -1,6 +1,6 @@
 -- HD2-Addon: mods/clonedivers/cis_fleet
 -- Included only in the Clones all-droids/mixed-droids appearance shard.
--- Cosmetic scene units; no damage, AI director, or network spawn calls.
+-- Cosmetic scene render units; zero EntityManager gameplay entities, damage, or network calls.
 if rawget(_G, 'ClonediversCisFleet') then return true end
 local s = assert(rawget(_G, 'stingray'), 'Stingray is unavailable')
 local ffi = require('ffi')
@@ -20,97 +20,624 @@ if hf.hellforge_lua_info(info) == 0 or info.build == nil or ffi.string(info.buil
     or info.bridge < 3 or info.sdk < 16 then return true end
 local mod = hf.hellforge_lua_mod('clonedivers.cis-fleet')
 if mod == nil then return true end
-local state = {revision='0.1.0', status='waiting', units={}, count=0, world=nil, elapsed=0}
+
+local state = {
+    revision = '0.3.1',
+    status = 'waiting',
+    units = {},
+    count = 0,
+    world = nil,
+    scene = nil,
+    elapsed = 0,
+    friendly_caps = {},
+    enemy_caps = {},
+    fighters = {},
+    bolts = {},
+    flashes = {},
+    orbital_origins = { friendly = {}, enemy = {} },
+}
 rawset(_G, 'ClonediversCisFleet', state)
+
 local function log(text)
     state.status = text
     hf.hellforge_lua_log(mod, text)
 end
+
 -- IdString64 values from Stingray are frame-temporary; retain hex strings only.
-local capital_hex, fighter_hex = '0f3f333c23700d53', 'bb81ac6eceb5273a'
-local formations = {
-    {-850,1800,-220,-1.0}, {500,1400,-150,1.15}, {1500,2600,-300,2.4},
+local HEX = {
+    venator = '7dcb6f44af36ada1',
+    venator_alt = '0c6567f9e37920e1',
+    acclamator = '1d3164c519d7b0c1',
+    lucrehulk = '552a186dd607b6a8',
+    providence = {
+        '0f3f333c23700d53',
+        '8632d5a8ded8ce5b',
+        'bc33d5d03df85297',
+        '99cb7f36f9a951f9',
+    },
+    arc170 = 'ca136dae685558c3',
+    vulture = 'bb81ac6eceb5273a',
+    bolt_blue = '75b8932f980dd39c',
+    bolt_red = '07e40fd5ccb24748',
+    hull_flash = 'e455b055ad9dcf33',
 }
+
+local HIDE_Z = -25000.0
+local BOLT_SPEED = 1350.0
+local BOLTS_PER_SIDE = 8
+local FLASH_POOL_SIZE = 6
+
+local scenes = {
+    -- Bridge orbit (game state 3, MissionId == 0): Republic escort on port/bow trading
+    -- broadsides with CIS Lucrehulks and Providence dreadnoughts across the front viewport.
+    [3] = {
+        name = 'ship',
+        friendly = {
+            { x = -620.0,  y = 1280.0, z = -110.0, yaw = -0.55, kind = 'acclamator' },
+            { x = -1180.0, y = 1950.0, z = -60.0,  yaw = -0.68, kind = 'venator' },
+            { x = -260.0,  y = 2150.0, z =  95.0,  yaw = -0.42, kind = 'acclamator' },
+            { x = -1450.0, y = 1350.0, z =  120.0, yaw = -0.75, kind = 'venator' },
+        },
+        enemy = {
+            { x =  680.0, y = 1920.0, z = -40.0,  yaw = 2.38, kind = 'lucrehulk' },
+            { x =  240.0, y = 1420.0, z = -165.0, yaw = 2.15, kind = 'providence', variant = 1 },
+            { x =  980.0, y = 1480.0, z = -190.0, yaw = 2.48, kind = 'providence', variant = 2 },
+            { x =  420.0, y = 2480.0, z =  110.0, yaw = 2.25, kind = 'providence', variant = 3 },
+            { x = 1380.0, y = 2380.0, z =   85.0, yaw = 2.55, kind = 'lucrehulk' },
+        },
+        fighter_pairs = 6,
+        cx = -40.0,
+        cy = 1080.0,
+        rx = 420.0,
+        ry = 220.0,
+        z_base = -55.0,
+        z_step = 18.0,
+        rz = 28.0,
+        omega = 0.22,
+    },
+    -- Planetary mission skybox (game state 4, MissionId ~= 0): elevated overhead battle lines
+    -- (z = 780..1220 m, radial 645..1450 m) matching chaos-invasions Item #7 orbital origins.
+    [4] = {
+        name = 'surface',
+        export_origins = true,
+        friendly = {
+            { x = -560.0, y =  620.0, z =  820.0, yaw = -2.28, kind = 'venator' },
+            { x = -980.0, y =  220.0, z =  780.0, yaw = -1.95, kind = 'acclamator' },
+            { x = -140.0, y =  960.0, z =  860.0, yaw = -2.55, kind = 'acclamator' },
+            { x = -920.0, y =  880.0, z = 1080.0, yaw = -2.32, kind = 'venator' },
+            { x = -520.0, y = 1180.0, z = 1160.0, yaw = -2.42, kind = 'acclamator' },
+        },
+        enemy = {
+            { x =  760.0, y = -720.0, z =  980.0, yaw = 0.82, kind = 'lucrehulk' },
+            { x =  560.0, y = -320.0, z =  800.0, yaw = 1.10, kind = 'providence', variant = 1 },
+            { x =  180.0, y = -820.0, z =  840.0, yaw = 0.52, kind = 'providence', variant = 2 },
+            { x = 1120.0, y = -180.0, z = 1180.0, yaw = 1.25, kind = 'lucrehulk' },
+            { x =  920.0, y = -1120.0, z = 1220.0, yaw = 0.72, kind = 'providence', variant = 3 },
+        },
+        fighter_pairs = 8,
+        cx = 40.0,
+        cy = 60.0,
+        rx = 460.0,
+        ry = 340.0,
+        z_base = 600.0,
+        z_step = 24.0,
+        rz = 38.0,
+        omega = 0.25,
+    },
+}
+
+local rng_state = 0x5A17C3D9
+local function next_rand()
+    rng_state = (rng_state * 1664525 + 1013904223) % 4294967296
+    return rng_state / 4294967296.0
+end
+
+-- Map local +Y (0, 1, 0) onto arbitrary 3D direction (dx, dy, dz) via single axis-angle.
+local function dir_quat(dx, dy, dz)
+    local len = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if len < 1e-6 then
+        return s.Quaternion.axis_angle(s.Vector3(0, 0, 1), 0.0)
+    end
+    local ux, uy, uz = dx / len, dy / len, dz / len
+    if uy > 1.0 then uy = 1.0 elseif uy < -1.0 then uy = -1.0 end
+    local cx, cz = uz, -ux
+    local slen = math.sqrt(cx * cx + cz * cz)
+    if slen < 1e-6 then
+        return s.Quaternion.axis_angle(s.Vector3(0, 0, 1), uy >= 0.0 and 0.0 or math.pi)
+    end
+    return s.Quaternion.axis_angle(s.Vector3(cx / slen, 0.0, cz / slen), math.acos(uy))
+end
+
+local function yaw_quat(yaw)
+    return s.Quaternion.axis_angle(s.Vector3(0, 0, 1), yaw)
+end
+
 local function world_exists(world)
     if not world then return false end
-    for _, current in ipairs(s.Application.worlds()) do if current == world then return true end end
+    for _, current in ipairs(s.Application.worlds()) do
+        if current == world then return true end
+    end
     return false
 end
+
 local function clear()
     -- Never dereference units from a world the engine has already destroyed.
     if world_exists(state.world) then
         for _, row in ipairs(state.units) do
-            if s.Unit.alive(row.unit) then s.World.destroy_unit(state.world,row.unit) end
+            if s.Unit.alive(row.unit) then
+                s.World.destroy_unit(state.world, row.unit)
+            end
         end
     end
-    state.units, state.world, state.count = {}, nil, 0
+    state.units = {}
+    state.friendly_caps = {}
+    state.enemy_caps = {}
+    state.fighters = {}
+    state.bolts = {}
+    state.flashes = {}
+    state.orbital_origins = { friendly = {}, enemy = {} }
+    state.world = nil
+    state.count = 0
+    state.scene = nil
 end
-local function spawn(world, resource, x,y,z, angle, orbit)
-    local pose=s.Matrix4x4.from_quaternion_position(s.Quaternion.axis_angle(s.Vector3(0,0,1),angle),s.Vector3(x,y,z))
-    local unit=s.World.spawn_unit(world,resource,pose)
-    assert(unit and s.Unit.alive(unit), 'CIS scenery spawn failed')
-    state.units[#state.units+1]={unit=unit,orbit=orbit}
-    state.count=#state.units
+
+local function can_spawn_hex(hex_list)
+    for i = 1, #hex_list do
+        local entry = hex_list[i]
+        local h = type(entry) == 'table' and entry[1] or entry
+        local k = type(entry) == 'table' and entry[2] or nil
+        local id = s.IdString64.from_hex(h)
+        if s.Application.can_get('unit', id) then
+            return id, h, k
+        end
+    end
+    return nil, nil, nil
+end
+
+local function spawn_raw(world, id, hex, x, y, z, quat, role, active)
+    local pose = s.Matrix4x4.from_quaternion_position(quat, s.Vector3(x, y, z))
+    local unit = s.World.spawn_unit(world, id, pose)
+    assert(unit and s.Unit.alive(unit), 'Skybox unit spawn failed')
+    local row = { unit = unit, hex = hex, role = role, active = active }
+    state.units[#state.units + 1] = row
+    state.count = #state.units
     -- Lua node numbers are one-based. Native UnitNodeWorldPosition uses zero.
-    assert(s.Unit.num_scene_graph_items(unit)>0, 'CIS scenery has no root')
+    assert(s.Unit.num_scene_graph_items(unit) > 0, 'Skybox unit has no root')
+    return row
 end
+
+local function resolve_capital_candidates(spec)
+    local fallback_prov = HEX.providence[1]
+    if spec.kind == 'venator' then
+        return {
+            { HEX.venator, 'venator' },
+            { HEX.venator_alt, 'venator' },
+            { HEX.acclamator, 'acclamator' },
+            { fallback_prov, 'providence' },
+        }
+    elseif spec.kind == 'acclamator' then
+        return {
+            { HEX.acclamator, 'acclamator' },
+            { HEX.venator, 'venator' },
+            { fallback_prov, 'providence' },
+        }
+    elseif spec.kind == 'lucrehulk' then
+        return {
+            { HEX.lucrehulk, 'lucrehulk' },
+            { fallback_prov, 'providence' },
+        }
+    else
+        local v = spec.variant or 1
+        local picked = HEX.providence[v] or fallback_prov
+        if picked == fallback_prov then
+            return { { fallback_prov, 'providence' } }
+        end
+        return { { picked, 'providence' }, { fallback_prov, 'providence' } }
+    end
+end
+
+local flash_cursor = 0
+local function trigger_flash(world, x, y, z)
+    local n = #state.flashes
+    if n == 0 then return end
+    flash_cursor = (flash_cursor % n) + 1
+    local fl = state.flashes[flash_cursor]
+    fl.x, fl.y, fl.z = x, y, z
+    fl.timer = 0.34
+    fl.row.active = true
+    if s.Unit.alive(fl.row.unit) then
+        local q = dir_quat(next_rand() - 0.5, next_rand() - 0.5, next_rand() - 0.5)
+        s.Unit.set_local_position(fl.row.unit, 1, s.Vector3(x, y, z))
+        s.Unit.set_local_rotation(fl.row.unit, 1, q)
+        s.World.update_unit(world, fl.row.unit)
+    end
+end
+
+local function hull_offset_world(cap, along_span, beam_span, z_lo, z_hi)
+    local along = (next_rand() * 2.0 - 1.0) * along_span
+    local across = (next_rand() * 2.0 - 1.0) * beam_span
+    local up = z_lo + next_rand() * (z_hi - z_lo)
+    local sy, cy = math.sin(cap.yaw), math.cos(cap.yaw)
+    -- Local +Y = (-sin(yaw), cos(yaw)), local +X = (cos(yaw), sin(yaw))
+    local wx = cap.x + across * cy - along * sy
+    local wy = cap.y + across * sy + along * cy
+    local wz = cap.z + up
+    return wx, wy, wz
+end
+
+local function launch_bolt(bolt)
+    local src_list = bolt.side == 'friendly' and state.friendly_caps or state.enemy_caps
+    local dst_list = bolt.side == 'friendly' and state.enemy_caps or state.friendly_caps
+    if #src_list == 0 or #dst_list == 0 then return false end
+    local si = math.min(#src_list, math.floor(next_rand() * #src_list) + 1)
+    local di = math.min(#dst_list, math.floor(next_rand() * #dst_list) + 1)
+    local src = src_list[si]
+    local dst = dst_list[di]
+    local sx, sy, sz = hull_offset_world(src, 135.0, 48.0, -8.0, 28.0)
+    local ex, ey, ez = hull_offset_world(dst, 155.0, 58.0, -14.0, 34.0)
+    local dx, dy, dz = ex - sx, ey - sy, ez - sz
+    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if dist < 20.0 then dist = 20.0 end
+    bolt.sx, bolt.sy, bolt.sz = sx, sy, sz
+    bolt.ex, bolt.ey, bolt.ez = ex, ey, ez
+    bolt.dur = dist / BOLT_SPEED
+    bolt.t = 0.0
+    bolt.delay = 0.0
+    bolt.row.active = true
+    -- Gentle broadside recoil impulse away from target
+    src.rx = src.rx - (dx / dist) * 2.4
+    src.ry = src.ry - (dy / dist) * 2.4
+    return true
+end
+
+local function build_scene_formation(world, scene)
+    -- Verify core skybox resources before allocating formation
+    local base_prov = s.IdString64.from_hex(HEX.providence[1])
+    local base_vult = s.IdString64.from_hex(HEX.vulture)
+    if not s.Application.can_get('unit', base_prov) or not s.Application.can_get('unit', base_vult) then
+        return false
+    end
+
+    state.world = world
+    state.scene = scene.name
+    state.orbital_origins = { friendly = {}, enemy = {} }
+    rng_state = scene.export_origins and 0x71E3A91B or 0x5A17C3D9
+    flash_cursor = 0
+
+    local function spawn_capital_group(specs, dst_caps, dst_origins)
+        for i, spec in ipairs(specs) do
+            local id, hex, resolved_kind = can_spawn_hex(resolve_capital_candidates(spec))
+            assert(id ~= nil, 'Missing skybox capital ship resource')
+            resolved_kind = resolved_kind or spec.kind
+            local row = spawn_raw(world, id, hex, spec.x, spec.y, spec.z, yaw_quat(spec.yaw), 'capital', true)
+            local origin_entry = nil
+            if dst_origins then
+                -- Populate both 1-based array slots (for chaos-invasions menu_bridge.lua)
+                -- and named hash keys (x, y, z, yaw, kind).
+                origin_entry = {
+                    spec.x,
+                    spec.y,
+                    spec.z,
+                    x = spec.x,
+                    y = spec.y,
+                    z = spec.z,
+                    yaw = spec.yaw,
+                    kind = resolved_kind,
+                }
+                dst_origins[#dst_origins + 1] = origin_entry
+            end
+            dst_caps[#dst_caps + 1] = {
+                row = row,
+                ax = spec.x,
+                ay = spec.y,
+                az = spec.z,
+                ayaw = spec.yaw,
+                x = spec.x,
+                y = spec.y,
+                z = spec.z,
+                yaw = spec.yaw,
+                rx = 0.0,
+                ry = 0.0,
+                phase = i * 1.37 + (dst_origins and 0.4 or 1.9),
+                kind = resolved_kind,
+                origin = origin_entry,
+            }
+        end
+    end
+
+    spawn_capital_group(scene.friendly, state.friendly_caps, scene.export_origins and state.orbital_origins.friendly or nil)
+    spawn_capital_group(scene.enemy, state.enemy_caps, scene.export_origins and state.orbital_origins.enemy or nil)
+
+    -- Dogfighting starfighter wings: ARC-170s pursuing Vulture Droids in 3D banked loops
+    for i = 1, scene.fighter_pairs do
+        local base_phase = (i - 1) * (2.0 * math.pi / scene.fighter_pairs)
+        local z_lane = scene.z_base + i * scene.z_step
+        for _, fspec in ipairs({
+            { side = 'friendly', cands = { HEX.arc170, HEX.vulture }, dp = -0.16, roff = 24.0 },
+            { side = 'enemy',    cands = { HEX.vulture },             dp =  0.00, roff =  0.0 },
+        }) do
+            local fid, fhex = can_spawn_hex(fspec.cands)
+            assert(fid ~= nil, 'Missing skybox fighter resource')
+            local dir = (i % 2 == 0) and -1.0 or 1.0
+            local p0 = base_phase + fspec.dp * dir
+            local rx = scene.rx + fspec.roff + (i % 3) * 35.0
+            local ry = scene.ry + fspec.roff + ((i + 1) % 3) * 28.0
+            local zp = i * 0.85
+            local fx = scene.cx + rx * math.cos(p0)
+            local fy = scene.cy + ry * math.sin(p0)
+            local fz = z_lane + scene.rz * math.sin(2.0 * p0 + zp)
+            local vx = -rx * math.sin(p0) * dir
+            local vy =  ry * math.cos(p0) * dir
+            local vz =  2.0 * scene.rz * math.cos(2.0 * p0 + zp) * dir
+            local frow = spawn_raw(world, fid, fhex, fx, fy, fz, dir_quat(vx, vy, vz), 'fighter', true)
+            state.fighters[#state.fighters + 1] = {
+                row = frow,
+                side = fspec.side,
+                phase0 = p0,
+                dir = dir,
+                rx = rx,
+                ry = ry,
+                z0 = z_lane,
+                rz = scene.rz,
+                zphase = zp,
+                omega = scene.omega * (0.92 + (i % 4) * 0.06),
+            }
+        end
+    end
+
+    -- Pooled ship-to-ship broadside turbolaser bolts (zero runtime spawn/destroy churn)
+    local blue_id = can_spawn_hex({ HEX.bolt_blue })
+    local red_id = can_spawn_hex({ HEX.bolt_red })
+    if blue_id and red_id then
+        for i = 1, BOLTS_PER_SIDE do
+            for _, bspec in ipairs({
+                { side = 'friendly', hex = HEX.bolt_blue },
+                { side = 'enemy',    hex = HEX.bolt_red },
+            }) do
+                local bid = s.IdString64.from_hex(bspec.hex)
+                local brow = spawn_raw(
+                    world, bid, bspec.hex, 0.0, 0.0, HIDE_Z, yaw_quat(0.0), 'bolt', false
+                )
+                local b = {
+                    row = brow,
+                    side = bspec.side,
+                    sx = 0.0, sy = 0.0, sz = HIDE_Z,
+                    ex = 0.0, ey = 0.0, ez = HIDE_Z,
+                    dur = 1.0,
+                    t = 0.0,
+                    delay = (i - 1) * 0.14 + (bspec.side == 'enemy' and 0.07 or 0.0),
+                }
+                if b.delay <= 0.001 and launch_bolt(b) then
+                    local q = dir_quat(b.ex - b.sx, b.ey - b.sy, b.ez - b.sz)
+                    s.Unit.set_local_position(brow.unit, 1, s.Vector3(b.sx, b.sy, b.sz))
+                    s.Unit.set_local_rotation(brow.unit, 1, q)
+                    s.World.update_unit(world, brow.unit)
+                end
+                state.bolts[#state.bolts + 1] = b
+            end
+        end
+    end
+
+    -- Pooled hull impact flashes
+    local flash_id, flash_hex = can_spawn_hex({ HEX.hull_flash })
+    if flash_id then
+        for _ = 1, FLASH_POOL_SIZE do
+            local fid = s.IdString64.from_hex(flash_hex)
+            local flrow = spawn_raw(
+                world, fid, flash_hex, 0.0, 0.0, HIDE_Z, yaw_quat(0.0), 'flash', false
+            )
+            state.flashes[#state.flashes + 1] = {
+                row = flrow,
+                x = 0.0, y = 0.0, z = HIDE_Z,
+                timer = 0.0,
+            }
+        end
+    end
+
+    log(string.format(
+        '%s battle ready: %d Republic caps, %d CIS caps, %d fighters, %d bolts, %d flashes (%d total)',
+        scene.name, #state.friendly_caps, #state.enemy_caps, #state.fighters,
+        #state.bolts, #state.flashes, state.count
+    ))
+    return true
+end
+
+local function step_simulation(world, scene, dt)
+    local t = state.elapsed
+    local decay = math.exp(-dt * 3.2)
+
+    -- 1. Gentle capital-ship station-keeping drift + recoil + dead-unit pruning + orbital_origins sync
+    local function update_caps(caps, origins_list)
+        local write_i = 0
+        local pruned = false
+        for i = 1, #caps do
+            local c = caps[i]
+            local u = c.row.unit
+            if s.Unit.alive(u) then
+                write_i = write_i + 1
+                caps[write_i] = c
+                c.rx = c.rx * decay
+                c.ry = c.ry * decay
+                c.x = c.ax + math.sin(t * 0.11 + c.phase) * 8.5 + c.rx
+                c.y = c.ay + math.cos(t * 0.09 + c.phase) * 8.5 + c.ry
+                c.z = c.az + math.sin(t * 0.14 + c.phase) * 4.0
+                c.yaw = c.ayaw + math.sin(t * 0.07 + c.phase) * 0.022
+                s.Unit.set_local_position(u, 1, s.Vector3(c.x, c.y, c.z))
+                s.Unit.set_local_rotation(u, 1, yaw_quat(c.yaw))
+                s.World.update_unit(world, u)
+                if c.origin then
+                    c.origin[1], c.origin[2], c.origin[3] = c.x, c.y, c.z
+                    c.origin.x, c.origin.y, c.origin.z = c.x, c.y, c.z
+                    c.origin.yaw = c.yaw
+                end
+            else
+                c.row.active = false
+                pruned = true
+            end
+        end
+        for k = write_i + 1, #caps do
+            caps[k] = nil
+        end
+        if pruned and origins_list then
+            for i = 1, write_i do
+                origins_list[i] = caps[i].origin
+            end
+            for k = write_i + 1, #origins_list do
+                origins_list[k] = nil
+            end
+        end
+    end
+    update_caps(state.friendly_caps, scene.export_origins and state.orbital_origins.friendly or nil)
+    update_caps(state.enemy_caps, scene.export_origins and state.orbital_origins.enemy or nil)
+
+    -- 2. Dogfighting ARC-170 & Vulture pursuit orbits
+    for i = 1, #state.fighters do
+        local f = state.fighters[i]
+        local u = f.row.unit
+        if s.Unit.alive(u) then
+            local p = f.phase0 + t * f.omega * f.dir
+            local sp, cp = math.sin(p), math.cos(p)
+            local fx = scene.cx + f.rx * cp
+            local fy = scene.cy + f.ry * sp
+            local fz = f.z0 + f.rz * math.sin(2.0 * p + f.zphase)
+            local vx = -f.rx * sp * f.dir
+            local vy =  f.ry * cp * f.dir
+            local vz =  2.0 * f.rz * math.cos(2.0 * p + f.zphase) * f.dir
+            s.Unit.set_local_position(u, 1, s.Vector3(fx, fy, fz))
+            s.Unit.set_local_rotation(u, 1, dir_quat(vx, vy, vz))
+            s.World.update_unit(world, u)
+        end
+    end
+
+    -- 3. Active hull impact flashes
+    for i = 1, #state.flashes do
+        local fl = state.flashes[i]
+        if fl.timer > 0.0 then
+            fl.timer = fl.timer - dt
+            if fl.timer <= 0.0 then
+                fl.timer = 0.0
+                fl.row.active = false
+                if s.Unit.alive(fl.row.unit) then
+                    s.Unit.set_local_position(fl.row.unit, 1, s.Vector3(0.0, 0.0, HIDE_Z))
+                    s.World.update_unit(world, fl.row.unit)
+                end
+            end
+        end
+    end
+
+    -- 4. Continuous broadside turbolaser salvos
+    for i = 1, #state.bolts do
+        local b = state.bolts[i]
+        local u = b.row.unit
+        if s.Unit.alive(u) then
+            if b.delay > 0.0 then
+                b.delay = b.delay - dt
+                if b.delay <= 0.0 then
+                    if launch_bolt(b) then
+                        local q = dir_quat(b.ex - b.sx, b.ey - b.sy, b.ez - b.sz)
+                        s.Unit.set_local_position(u, 1, s.Vector3(b.sx, b.sy, b.sz))
+                        s.Unit.set_local_rotation(u, 1, q)
+                        s.World.update_unit(world, u)
+                    else
+                        b.delay = 0.25
+                        b.row.active = false
+                    end
+                end
+            else
+                b.t = b.t + dt
+                if b.t >= b.dur then
+                    trigger_flash(world, b.ex, b.ey, b.ez)
+                    b.delay = 0.06 + next_rand() * 0.28
+                    b.row.active = false
+                    s.Unit.set_local_position(u, 1, s.Vector3(0.0, 0.0, HIDE_Z))
+                    s.World.update_unit(world, u)
+                else
+                    local frac = b.t / b.dur
+                    local px = b.sx + (b.ex - b.sx) * frac
+                    local py = b.sy + (b.ey - b.sy) * frac
+                    local pz = b.sz + (b.ez - b.sz) * frac
+                    local q = dir_quat(b.ex - b.sx, b.ey - b.sy, b.ez - b.sz)
+                    s.Unit.set_local_position(u, 1, s.Vector3(px, py, pz))
+                    s.Unit.set_local_rotation(u, 1, q)
+                    s.World.update_unit(world, u)
+                end
+            end
+        end
+    end
+end
+
 local last_state, settle, poll = 0, 0, 0
 local dead = false
 local function tick(dt)
     if dead then return end
-    dt=tonumber(dt) or 0
-    if dt < 0 or dt > 1 then dt=0 end
-    state.elapsed=state.elapsed+dt
-    local game=hf.hellforge_lua_game_state()
-    if game ~= 3 then
-        if state.world then clear();log('scene cleared on ship exit') end
-        last_state,settle,poll=game,0,0
+    dt = tonumber(dt) or 0
+    if dt < 0 or dt > 1 then dt = 0 end
+    state.elapsed = state.elapsed + dt
+    local game = hf.hellforge_lua_game_state()
+    local scene = scenes[game]
+    if not scene then
+        if state.world then
+            clear()
+            log('scene cleared on level transition')
+        end
+        last_state, settle, poll = game, 0, 0
         return
     end
-    if last_state ~= 3 then settle=0;last_state=3 end
-    settle=settle+dt
+    if last_state ~= game then
+        if state.world then clear() end
+        settle, poll, last_state = 0, 0, game
+    end
+    settle = settle + dt
     if settle < 3 then return end
-    poll=poll+dt
-    if poll < .1 then return end
-    poll=0
-    local world=s.Application.main_world()
+
+    -- Validate world existence first; if an active world disappeared or changed, clear immediately
+    -- so stale orbital_origins are never left exposed during same-state world transitions.
+    local world = s.Application.main_world()
+    if state.world and (not world or world ~= state.world or not world_exists(state.world)) then
+        clear()
+        settle = 0
+        return
+    end
     if not world or not world_exists(world) then return end
-    if state.world and state.world ~= world then clear();settle=0;return end
+
     if not state.world then
-        local capital=s.IdString64.from_hex(capital_hex)
-        local fighter=s.IdString64.from_hex(fighter_hex)
-        -- can_get checks the engine resource manager; never spawn an unavailable resource.
-        if not s.Application.can_get('unit',capital) or not s.Application.can_get('unit',fighter) then return end
-        state.world=world
-        for _,p in ipairs(formations) do spawn(world,capital,p[1],p[2],p[3],p[4]) end
-        for i=1,6 do
-            local phase=(i-1)*math.pi/3
-            spawn(world,fighter,math.cos(phase)*450,800+math.sin(phase)*180,-45+i*8,phase,i)
-        end
-        log('ship formation ready: 3 Providence, 6 Vulture units')
+        poll = poll + dt
+        if poll < 0.1 then return end
+        poll = 0
+        if not build_scene_formation(world, scene) then return end
     end
-    for _,row in ipairs(state.units) do
-        if row.orbit and s.Unit.alive(row.unit) then
-            local phase=(row.orbit-1)*math.pi/3+state.elapsed*.035
-            s.Unit.set_local_position(row.unit,1,s.Vector3(math.cos(phase)*450,800+math.sin(phase)*180,-45+row.orbit*8))
-            s.Unit.set_local_rotation(row.unit,1,s.Quaternion.axis_angle(s.Vector3(0,0,1),-phase))
-            s.World.update_unit(world,row.unit)
-        end
-    end
+
+    step_simulation(world, scene, dt)
 end
-local previous=rawget(_G,'update')
-if type(previous) ~= 'function' then log('stopped: no update callback');return true end
+
+local previous = rawget(_G, 'update')
+if type(previous) ~= 'function' then
+    log('stopped: no update callback')
+    return true
+end
 -- Preserve every original return value: pcall must remain the final argument.
-rawset(_G,'update',function(dt,...)
-    local function finish(ok,...)
-        if not ok then error((...),0) end
-        local fine,err=pcall(tick,dt)
-        if not fine then dead=true;pcall(clear);log('stopped: '..tostring(err)) end
+rawset(_G, 'update', function(dt, ...)
+    local function finish(ok, ...)
+        if not ok then error((...), 0) end
+        local fine, err = pcall(tick, dt)
+        if not fine then
+            dead = true
+            pcall(clear)
+            log('stopped: ' .. tostring(err))
+        end
         return ...
     end
-    return finish(pcall(previous,dt,...))
+    return finish(pcall(previous, dt, ...))
 end)
-local shutdown=rawget(_G,'shutdown')
-if type(shutdown)=='function' then rawset(_G,'shutdown',function(...) dead=true;pcall(clear);return shutdown(...) end) end
-log('waiting for Clones ship scene')
+
+local shutdown = rawget(_G, 'shutdown')
+if type(shutdown) == 'function' then
+    rawset(_G, 'shutdown', function(...)
+        dead = true
+        pcall(clear)
+        return shutdown(...)
+    end)
+end
+
+log('waiting for Clones ship or surface scene')
 return true

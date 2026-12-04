@@ -246,6 +246,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         var currentTier = CurrentConcreteTier();
         var triage = CrashTriage.AnalyzeLastSession(installRoot, status, currentTier);
         lastTriage = triage;
+        if (!SquadReportClient.ShouldReportSessionCompletion(triage))
+        {
+            toastNotice = triage.Summary;
+            return;
+        }
 
         var sessionKey = $"{triage.SessionId ?? "none"}|{triage.CompletedUtc?.ToUnixTimeSeconds() ?? 0}|{triage.ExitCode ?? 0}";
         if (string.Equals(sessionKey, lastProcessedSessionKey, StringComparison.Ordinal))
@@ -510,7 +515,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         {
             if (lastTriage is { Kind: CrashKind.HarmlessQuit })
                 detail = CrashTriage.HarmlessQuitMessage;
-            else if (lastTriage != null && lastTriage.Kind != CrashKind.Clean)
+            else if (lastTriage != null && lastTriage.Kind is not (CrashKind.Clean or CrashKind.NoSession))
                 detail = string.IsNullOrWhiteSpace(lastTriage.RecommendedAction) ? lastTriage.Summary : $"{lastTriage.Summary} {lastTriage.RecommendedAction}";
             else
                 detail = ForgeTacticalCopy.ReadyDetail(preferences.Mode, hostTheaterPreset: preferences.HostTheaterPreset);

@@ -1314,11 +1314,19 @@ static int HeavyHasEntityHeadroom(uintptr_t game, uint32_t min_free)
 struct HeavyInflightShuttle {
     ULONGLONG admitted_ms;
     ULONGLONG expires_ms;
+    uint64_t expected_resource;
+    uint32_t bound_entity;
+    int have_expected_anchor;
+    int require_admitted_scope;
+    float expected_anchor[3];
     int remaining_troops;
 };
 
 static HeavyInflightShuttle g_inflight_shuttles[HEAVY_MAX_INFLIGHT_SHUTTLES];
 static int g_inflight_last_living = -1;
+static volatile LONG g_in_admitted_1401_spawn_scope = 0;
+static float g_last_seaf_landing[3];
+static int g_have_last_seaf_landing = 0;
 
 static void HeavyClearInflightSeaf(void)
 {
@@ -1337,7 +1345,7 @@ static int HeavyReconcileInflightSeaf(ULONGLONG now_ms, int current_living)
         HeavyInflightShuttle& s = g_inflight_shuttles[i];
         if (s.remaining_troops <= 0) continue;
         if (now_ms >= s.expires_ms || now_ms < s.admitted_ms) {
-            s.remaining_troops = 0;
+            memset(&s, 0, sizeof s);
             continue;
         }
         if (newly_spawned > 0) {
@@ -1345,7 +1353,7 @@ static int HeavyReconcileInflightSeaf(ULONGLONG now_ms, int current_living)
             s.remaining_troops -= take;
             newly_spawned -= take;
             if (s.remaining_troops <= 0) {
-                s.remaining_troops = 0;
+                memset(&s, 0, sizeof s);
                 continue;
             }
         }
@@ -1354,7 +1362,10 @@ static int HeavyReconcileInflightSeaf(ULONGLONG now_ms, int current_living)
     return total_inflight;
 }
 
-static void HeavyRecordAdmittedSeafShuttle(ULONGLONG now_ms, int current_living)
+static void HeavyRecordAdmittedSeafShuttle(ULONGLONG now_ms, int current_living,
+                                           uint64_t expected_resource = 0x3EC790806D0B0540ULL,
+                                           const float* expected_anchor = NULL,
+                                           int require_admitted_scope = 0)
 {
     if (g_inflight_last_living < 0) g_inflight_last_living = current_living;
     int victim = 0;
@@ -1369,9 +1380,73 @@ static void HeavyRecordAdmittedSeafShuttle(ULONGLONG now_ms, int current_living)
             victim = i;
         }
     }
-    g_inflight_shuttles[victim].admitted_ms = now_ms;
-    g_inflight_shuttles[victim].expires_ms = now_ms + HEAVY_PELICAN_INFLIGHT_MS;
-    g_inflight_shuttles[victim].remaining_troops = HEAVY_PELICAN_CARGO_TROOPS;
+    HeavyInflightShuttle& dst = g_inflight_shuttles[victim];
+    memset(&dst, 0, sizeof dst);
+    dst.admitted_ms = now_ms;
+    dst.expires_ms = now_ms + HEAVY_PELICAN_INFLIGHT_MS;
+    dst.expected_resource = expected_resource;
+    dst.require_admitted_scope = require_admitted_scope ? 1 : 0;
+    if (expected_anchor != NULL && Finite3(expected_anchor)) {
+        memcpy(dst.expected_anchor, expected_anchor, 12u);
+        dst.have_expected_anchor = 1;
+    }
+    dst.remaining_troops = HEAVY_PELICAN_CARGO_TROOPS;
+}
+
+/* Returns 1 when `entity` is already bound or uniquely bound to an admitted reservation,
+ * or 0 when unbound / ambiguous (leaving any ambiguous reservation conservatively intact). */
+static int HeavyBindInflightShuttleEntity(uint32_t entity, uint64_t resource,
+                                          int from_spawn_event, ULONGLONG spawn_ms,
+                                          int in_admitted_scope, int have_anchor,
+                                          const float* anchor_pos, int ambiguous_same_res_spawns)
+{
+    if (entity == 0u || entity == 0xFFFFFFFFu || resource == 0ULL) return 0;
+    for (int i = 0; i < HEAVY_MAX_INFLIGHT_SHUTTLES; ++i) {
+        if (g_inflight_shuttles[i].remaining_troops > 0 &&
+            g_inflight_shuttles[i].bound_entity == entity) {
+            return 1;
+        }
+    }
+    /* Periodic EM sweep discoveries (from_spawn_event == 0) never bind reservations */
+    if (!from_spawn_event) return 0;
+
+    int matches[HEAVY_MAX_INFLIGHT_SHUTTLES];
+    int match_count = 0;
+    for (int i = 0; i < HEAVY_MAX_INFLIGHT_SHUTTLES; ++i) {
+        const HeavyInflightShuttle& s = g_inflight_shuttles[i];
+        if (s.remaining_troops <= 0 || s.bound_entity != 0u) continue;
+        if (s.expected_resource != resource) continue;
+        if (spawn_ms < s.admitted_ms || spawn_ms > s.expires_ms) continue;
+        if (s.require_admitted_scope && !in_admitted_scope) continue;
+        if (s.have_expected_anchor) {
+            if (!have_anchor || anchor_pos == NULL || !Finite3(anchor_pos)) continue;
+            float dx = anchor_pos[0] - s.expected_anchor[0];
+            float dy = anchor_pos[1] - s.expected_anchor[1];
+            if ((dx * dx + dy * dy) > 6.0f * 6.0f) continue;
+        } else if (ambiguous_same_res_spawns && !in_admitted_scope) {
+            /* Multiple concurrent same-resource spawns without anchor/scope correlation -> leave unbound conservatively */
+            continue;
+        }
+        matches[match_count++] = i;
+    }
+    if (match_count != 1) {
+        /* Zero matches (unreserved) or >1 indistinguishable reservations -> leave conservatively unbound */
+        return 0;
+    }
+    g_inflight_shuttles[matches[0]].bound_entity = entity;
+    return 1;
+}
+
+static void HeavyReleaseInflightShuttleForEntity(uint32_t entity)
+{
+    if (entity == 0u || entity == 0xFFFFFFFFu) return;
+    for (int i = 0; i < HEAVY_MAX_INFLIGHT_SHUTTLES; ++i) {
+        if (g_inflight_shuttles[i].remaining_troops > 0 &&
+            g_inflight_shuttles[i].bound_entity == entity) {
+            memset(&g_inflight_shuttles[i], 0, sizeof g_inflight_shuttles[i]);
+            return;
+        }
+    }
 }
 
 static int HeavyCanAdmitSeafSpawn(uintptr_t game, int eff_ceiling, int* out_living_seaf,
@@ -1457,6 +1532,9 @@ static void HeavyClearRecentSeafSpawns(void)
     InterlockedExchange(&g_seaf_cull_urgent, 0);
 }
 
+static inline int HeavyIsShootableSeafLaatResource(uint64_t res);
+static inline void HeavyLaatNotifySpawn(uint32_t entity, uint64_t resource);
+
 static void OnSeafSpawnWatch(HfMod* mod, const HfEventInfo* event, void* user)
 {
     (void)mod; (void)user;
@@ -1464,7 +1542,12 @@ static void OnSeafSpawnWatch(HfMod* mod, const HfEventInfo* event, void* user)
     if (!HeavyIsHostOrSolo()) return;
     if (event == NULL || event->size < sizeof(HfSpawnEvent) || event->kind != HF_ON_SPAWN) return;
     const HfSpawnEvent* sp = (const HfSpawnEvent*)event;
-    if (!sp->entity || sp->entity == 0xffffffffu || !HeavyIsSeafSoldierResource(sp->resource)) return;
+    if (!sp->entity || sp->entity == 0xffffffffu) return;
+    if (sp->authority != 0 && HeavyIsShootableSeafLaatResource(sp->resource)) {
+        HeavyLaatNotifySpawn(sp->entity, sp->resource);
+        return;
+    }
+    if (!HeavyIsSeafSoldierResource(sp->resource)) return;
     EnterCriticalSection(&g_lock);
     if (g_recent_seaf_count >= 64u) {
         memmove(g_recent_seaf_spawns, g_recent_seaf_spawns + 1, 63u * sizeof(uint32_t));
@@ -1598,8 +1681,17 @@ static void Native1401SpawnDetour(uintptr_t a, uintptr_t b, uintptr_t c, uintptr
             }
             return;
         }
-        HeavyRecordAdmittedSeafShuttle(HeavyNowMs(), g_inflight_last_living >= 0 ? g_inflight_last_living : 0);
+        HeavyRecordAdmittedSeafShuttle(
+            HeavyNowMs(),
+            g_inflight_last_living >= 0 ? g_inflight_last_living : 0,
+            0xA56F9F7E8CD25D04ULL,
+            NULL,
+            1);
         ++g_native_1401_allowed_drops;
+        InterlockedIncrement(&g_in_admitted_1401_spawn_scope);
+        if (g_native_1401_spawn) g_native_1401_spawn(a, b, c, d);
+        InterlockedDecrement(&g_in_admitted_1401_spawn_scope);
+        return;
     }
     if (g_native_1401_spawn) g_native_1401_spawn(a, b, c, d);
 }
@@ -1764,6 +1856,8 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         }
     }
     if (!ok) return 3;
+    memcpy(g_last_seaf_landing, controller + 0x650, 12);
+    g_have_last_seaf_landing = 1;
     if (g_wave_sites < 6) memcpy(g_wave_site[g_wave_sites++], controller + 0x650, 12);
     memcpy(front, controller + 0x40, sizeof front);
     memcpy(front + 0x3a4, &character, 4);
@@ -1906,6 +2000,8 @@ static int HeavyIsHostOrSolo(void)
     return s.role == HF_SESSION_SOLO || s.role == HF_SESSION_HOST;
 }
 
+#include "seaf_laat_combat.h"
+
 static void OnCallIn(HfMod* mod, const HfEventInfo* event, void* user)
 {
     const HfStratagemEvent* thrown;
@@ -1915,6 +2011,7 @@ static void OnCallIn(HfMod* mod, const HfEventInfo* event, void* user)
     if (!HeavyIsHostOrSolo()) return;
     if (event == NULL || event->size < sizeof(HfStratagemEvent) || event->kind != HF_ON_STRATAGEM) return;
     thrown = (const HfStratagemEvent*)event;
+    if (HeavyIsExcludedExtractionStratagem(thrown->type)) return;
     if (!Finite3(thrown->position)) return;
     for (n = 0; n < 4; n++) {
         if (g_support_types[n] == 0 || thrown->type != g_support_types[n]) continue;
@@ -1970,6 +2067,7 @@ static void Tick(HfMod* mod, float dt, void* user)
             (void)HeavyCullExcessSeafOnGameThread(urgent_game, u_ceil);
         }
     }
+    HeavyLaatCombatTick(mod, dt, state);
     acc += dt;
     if (acc < (state == HF_STATE_MISSION ? 0.25f : 2.0f)) return;
     acc = 0.0f;
@@ -2078,9 +2176,15 @@ static void Tick(HfMod* mod, float dt, void* user)
                         next_wave = now + 4000ULL;
                     } else {
                         uint32_t call_type = eff_clone_wars ? 116u : WaveCallTypeFor(eff_support_squads);
+                        g_have_last_seaf_landing = 0;
                         rc = TimedCallSeaf(game, squad_k, call_type, NULL);
                         if (rc == 0) {
-                            HeavyRecordAdmittedSeafShuttle(now, g_inflight_last_living >= 0 ? g_inflight_last_living : 0);
+                            HeavyRecordAdmittedSeafShuttle(
+                                now,
+                                g_inflight_last_living >= 0 ? g_inflight_last_living : 0,
+                                0x3EC790806D0B0540ULL,
+                                g_have_last_seaf_landing ? g_last_seaf_landing : NULL,
+                                0);
                             sent++;
                             squad_k++;
                             wave_left--;
@@ -2108,9 +2212,15 @@ static void Tick(HfMod* mod, float dt, void* user)
                 Log("SEAF Reinforcement held: field at SEAF ceiling or GwNav::Bot safety gate");
             } else {
                 uint32_t call_type = WaveCallTypeFor(OptionsEffectiveSupportSquads(beacon_diff));
+                g_have_last_seaf_landing = 0;
                 int rc = TimedCallSeaf(game, g_call_k, call_type, g_beacon);
                 if (rc == 0) {
-                    HeavyRecordAdmittedSeafShuttle(now, g_inflight_last_living >= 0 ? g_inflight_last_living : 0);
+                    HeavyRecordAdmittedSeafShuttle(
+                        now,
+                        g_inflight_last_living >= 0 ? g_inflight_last_living : 0,
+                        0x3EC790806D0B0540ULL,
+                        g_have_last_seaf_landing ? g_last_seaf_landing : NULL,
+                        0);
                     g_call_k++;
                     g_call_left--;
                     Log("SEAF Reinforcement wave squad %d of 3 (%s)", g_call_k, call_type == 116u ? "regular SEAF" : "SEAF support squad");
@@ -2363,6 +2473,8 @@ static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
         }
     }
 
+    HeavyLaatInstallHooks(mod, game);
+
     target = game + STATUS_RVA;
     if (g_api->read(target, now, sizeof now) != 0 || memcmp(now, STATUS_PROLOGUE, sizeof now) != 0) {
         Log("war-status parser at game.dll+0x%x does not match this build; the map tag is not hooked", STATUS_RVA);
@@ -2380,6 +2492,17 @@ static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
     Log("effect-catalog parser hook: %s", rc == 0 ? "installed" : "failed");
 }
 
+static void OnEntitiesReadyLaat(HfMod* mod, HfEvent event, void* user)
+{
+    (void)mod;
+    (void)event;
+    (void)user;
+    if (g_api && g_mod && g_api->game_state &&
+        g_api->game_state(g_mod) == HF_STATE_MISSION && HeavyIsHostOrSolo()) {
+        HeavyLaatSyncHealthTemplates(1);
+    }
+}
+
 static void OnSessionEnd(HfMod* mod, HfEvent event, void* user)
 {
     (void)mod;
@@ -2388,6 +2511,7 @@ static void OnSessionEnd(HfMod* mod, HfEvent event, void* user)
 #ifdef HEAVY_SEAF_UNIT_TEST
     (void)Worker;
 #endif
+    HeavyLaatOnSessionEnd();
     InterlockedExchange(&g_worker_stop, 1);
 }
 
@@ -2416,6 +2540,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     if (!hf->subscribe(mod, HF_ON_STRATAGEM, OnCallIn, NULL, 0)) Log("could not listen for the SEAF Reinforcement throw");
     if (!hf->subscribe(mod, HF_ON_SPAWN, OnSeafSpawnWatch, NULL, 0)) Log("could not listen for SEAF soldier spawns");
     if (hf->on(mod, HF_EVENT_GAME_LOADED, OnGameLoaded, NULL) != 0) Log("could not listen for game load");
+    (void)hf->on(mod, HF_EVENT_ENTITIES_READY, OnEntitiesReadyLaat, NULL);
     (void)hf->on(mod, HF_EVENT_SESSION_END, OnSessionEnd, NULL);
     g_on_game = tm_tick_join(hf, mod, Tick, NULL, "Heavy SEAF Presence") == 1;
     if (!g_on_game) Log("game-thread update was not hooked; planet writes run from the search thread");
