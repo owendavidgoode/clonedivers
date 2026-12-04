@@ -7,13 +7,34 @@
 #ifndef CC_FACTORY_CLEANUP_H
 #define CC_FACTORY_CLEANUP_H
 
+#include "clonedivers_em_layout.h"
+
 #define CC_MAX_LIVES 2048u
 #define CC_UNIT_HT_SIZE 4096u
 #define CC_UNIT_HT_MASK (CC_UNIT_HT_SIZE - 1u)
 #define CC_MAX_WRECK_ROWS 2048u
 #define CC_EM_DESC_CAP 2048u
-#define CC_EM_HT_SIZE 4096u
+#define CC_EM_MAX_DESC_CAP 4096u
+#define CC_EM_HT_SIZE 8192u
 #define CC_EM_HT_MASK (CC_EM_HT_SIZE - 1u)
+
+#define CC_TIER1_LIVE_ENTITIES   2200u
+#define CC_TIER1_EM_FREE_MIN     1400u
+#define CC_TIER1_TRACKED_CORPSES 320u
+#define CC_TIER1_DELAY_S         8.0f
+
+#define CC_TIER2_LIVE_ENTITIES   2700u
+#define CC_TIER2_EM_FREE_MIN     1050u
+#define CC_TIER2_TRACKED_CORPSES 600u
+#define CC_TIER2_DELAY_S         2.5f
+
+#define CC_TIER3_LIVE_ENTITIES   3200u
+#define CC_TIER3_EM_FREE_MIN     700u
+#define CC_TIER3_TRACKED_CORPSES 900u
+#define CC_TIER3_DELAY_S         0.35f
+
+#define CC_CRITICAL_EM_FREE_MIN  350u
+#define CC_REPORT_INTERVAL_S     30.0
 
 typedef struct CcFactoryLife {
     uint32_t unit,entity,stamp;
@@ -29,12 +50,19 @@ static uint16_t factory_unit_ht[CC_UNIT_HT_SIZE];
 static unsigned factory_free_cursor;
 static uint8_t s_initial_rows[32][64];
 static uint8_t s_wreck_rows[CC_MAX_WRECK_ROWS][64];
-static uint8_t s_em_desc_buf[CC_EM_DESC_CAP * 24u];
+static uint8_t s_em_desc_buf[CC_EM_MAX_DESC_CAP * 24u];
 static uint16_t s_em_entity_ht[CC_EM_HT_SIZE];
+static uintptr_t s_em_desc_base;
+static uint32_t s_em_desc_cap = CC_EM_DESC_CAP;
 static int s_em_bulk_valid;
+static int s_have_em_metrics;
+static int s_was_critical_exhaustion;
 static uint32_t s_live_entity_count;
+static uint32_t s_em_free_slots = CC_EM_MAX_DESC_CAP;
 static uint32_t s_last_wreck_count;
+static uint32_t s_tracked_corpses;
 static unsigned s_active_reaper_tier;
+static unsigned s_report_max_tier;
 static unsigned s_removals_this_frame;
 static float s_effective_delay_s = 5.0f;
 
@@ -47,12 +75,12 @@ static unsigned factory_observed,factory_expired,removal_budget;
 #define CC_READS_PER_UPDATE 256u
 static unsigned factory_resolves_left,factory_reads_left=CC_READS_PER_UPDATE,factory_cursor;
 static float factory_credit;
-static double factory_time,factory_next_report=10.0;
+static double factory_time,factory_next_report=CC_REPORT_INTERVAL_S;
 static unsigned factory_reported_observed,factory_reported_expired;
 static int pending_state;
 static uintptr_t pending_root,pending_list;
 static uint32_t pending_count_snapshot;
-static uint8_t pending_bits[2048/8];
+static uint8_t pending_bits[CC_EM_MAX_DESC_CAP/8];
 typedef void (*CcQueueUpdate)(uintptr_t,float);
 typedef void (*CcRemoveEntity)(uintptr_t,uint32_t);
 static CcQueueUpdate original_queue_update;
@@ -84,6 +112,12 @@ static void cc_clear_factory_lives(void)
     memset(factory_lives,0,sizeof factory_lives);
     memset(factory_unit_ht,0,sizeof factory_unit_ht);
     factory_free_cursor=0;
+    s_have_em_metrics=0;
+    s_was_critical_exhaustion=0;
+    s_live_entity_count=0;
+    s_em_free_slots=CC_EM_MAX_DESC_CAP;
+    s_tracked_corpses=0;
+    s_report_max_tier=0;
 }
 
 static void cc_unit_ht_insert(uint32_t unit,unsigned idx)
@@ -125,19 +159,43 @@ static int cc_factory_resource(uint64_t resource)
     return 0;
 }
 
+static uintptr_t cc_em_base_for(uintptr_t root)
+{
+    return (s_em_desc_base && root==factory_registry) ? s_em_desc_base : (root+0xF32F18u);
+}
+
+static uint32_t cc_em_cap_for(uintptr_t root)
+{
+    uint32_t cap=(s_em_desc_base && root==factory_registry) ? s_em_desc_cap : CC_EM_DESC_CAP;
+    return (cap>0u && cap<=CC_EM_MAX_DESC_CAP) ? cap : CC_EM_DESC_CAP;
+}
+
 static void cc_snapshot_em_descriptors(uintptr_t root)
 {
+    uintptr_t em_base=cc_em_base_for(root);
+    uint32_t em_cap=cc_em_cap_for(root);
     s_em_bulk_valid=0;
-    s_live_entity_count=0;
-    if(!root||!cc_memory(root+0xF32F18,s_em_desc_buf,sizeof s_em_desc_buf))return;
+    s_have_em_metrics=0;
+    s_live_entity_count=0u;
+    s_em_free_slots=em_cap;
+    if(!root||!em_base||!cc_memory(em_base,s_em_desc_buf,(size_t)em_cap*24u))return;
+    uint32_t empty_id=UINT32_MAX;
+    if(factory_game&&cc_memory(factory_game+0x348456Cu,&empty_id,4))
+    {
+        if(!empty_id)empty_id=UINT32_MAX;
+    }
+    else
+    {
+        empty_id=UINT32_MAX;
+    }
     memset(s_em_entity_ht,0,sizeof s_em_entity_ht);
     uint32_t live=0;
-    for(unsigned idx=0;idx<CC_EM_DESC_CAP;++idx)
+    for(unsigned idx=0;idx<em_cap;++idx)
     {
         const uint8_t *d=s_em_desc_buf+idx*24u;
         uint64_t res=cc_u64(d);
         uint32_t ent=cc_u32(d+8);
-        if(!res||!ent||ent==UINT32_MAX)continue;
+        if(!res||!ent||ent==UINT32_MAX||ent==empty_id)continue;
         ++live;
         uint32_t h=cc_hash_u32(ent)&CC_EM_HT_MASK;
         for(unsigned p=0;p<64u;++p)
@@ -147,12 +205,17 @@ static void cc_snapshot_em_descriptors(uintptr_t root)
         }
     }
     s_live_entity_count=live;
+    s_em_free_slots=(em_cap>live)?(em_cap-live):0u;
     s_em_bulk_valid=1;
+    s_have_em_metrics=1;
 }
 
 static int cc_factory_descriptor(uintptr_t root,uint32_t entity,uint8_t out[24],uintptr_t *address)
 {
     if(!root||!entity||entity==UINT32_MAX)return 0;
+    uintptr_t em_base=cc_em_base_for(root);
+    uint32_t em_cap=cc_em_cap_for(root);
+    if(!em_base)return 0;
     if(s_em_bulk_valid)
     {
         uint32_t h=cc_hash_u32(entity)&CC_EM_HT_MASK;
@@ -161,10 +224,11 @@ static int cc_factory_descriptor(uintptr_t root,uint32_t entity,uint8_t out[24],
             uint16_t slot=s_em_entity_ht[(h+p)&CC_EM_HT_MASK];
             if(!slot)break;
             unsigned idx=(unsigned)slot-1u;
+            if(idx>=em_cap)continue;
             const uint8_t *d=s_em_desc_buf+idx*24u;
             if(cc_u32(d+8)==entity)
             {
-                *address=root+0xF32F18+24u*(uintptr_t)idx;
+                *address=em_base+24u*(uintptr_t)idx;
                 memcpy(out,d,24);
                 return 1;
             }
@@ -180,8 +244,8 @@ static int cc_factory_descriptor(uintptr_t root,uint32_t entity,uint8_t out[24],
         if(!cc_memory(entries+8u*((entity*mult+probe)&(count-1)),row,8))return 0;
         if(cc_u32(row)==entity)
         {
-            uint32_t index=cc_u32(row+4);if(index>=2048)return 0;
-            *address=root+0xF32F18+24u*index;
+            uint32_t index=cc_u32(row+4);if(index>=em_cap)return 0;
+            *address=em_base+24u*(uintptr_t)index;
             return cc_memory(*address,out,24)&&cc_u32(out+8)==entity;
         }
         if(cc_u32(row)==empty)return 0;
@@ -225,6 +289,8 @@ static int cc_corpse_wrapper(uint64_t resource)
  * this update. An existing request is a backoff, not more work per frame. */
 static int cc_factory_pending(uintptr_t root,uint32_t index)
 {
+    uint32_t em_cap=cc_em_cap_for(root);
+    if(index>=em_cap)return -1;
     if(pending_state&&pending_root!=root)return -1;
     if(!pending_state)
     {
@@ -234,7 +300,7 @@ static int cc_factory_pending(uintptr_t root,uint32_t index)
         if(!pending_list||(pending_count_snapshot&&!cc_memory(pending_list,rows,(size_t)pending_count_snapshot*4)))return -1;
         memset(pending_bits,0,sizeof pending_bits);
         for(unsigned i=0;i<pending_count_snapshot;++i)
-        {if(rows[i]>=2048)return -1;pending_bits[rows[i]/8]|=(uint8_t)(1u<<(rows[i]%8));}
+        {if(rows[i]>=em_cap)return -1;pending_bits[rows[i]/8]|=(uint8_t)(1u<<(rows[i]%8));}
         pending_state=1;
     }
     if(pending_state<0)return -1;
@@ -258,10 +324,13 @@ static void cc_factory_row(uintptr_t root,uintptr_t queue,uintptr_t at,const uin
     if(!changed&&life->elapsed<life->next_check&&!(due&&removal_budget))return;
     if(!factory_resolves_left)return;
     --factory_resolves_left;
+    uintptr_t em_base=cc_em_base_for(root);
+    uint32_t em_cap=cc_em_cap_for(root);
+    uintptr_t em_end=em_base+(uintptr_t)em_cap*24u;
     uint8_t identity[24];uintptr_t descriptor=life->descriptor;
-    int cached=life->classified&&life->entity==entity&&descriptor&&
-        ((s_em_bulk_valid&&descriptor>=root+0xF32F18&&descriptor<root+0xF3EF18&&((descriptor-root-0xF32F18)%24u==0u))
-            ?(memcpy(identity,s_em_desc_buf+(descriptor-root-0xF32F18),24),1)
+    int cached=life->classified&&life->entity==entity&&descriptor&&em_base&&
+        ((s_em_bulk_valid&&descriptor>=em_base&&descriptor<em_end&&((descriptor-em_base)%24u==0u))
+            ?(memcpy(identity,s_em_desc_buf+(descriptor-em_base),24),1)
             :cc_memory(descriptor,identity,24))&&
         cc_u32(identity+8)==entity&&cc_u32(identity+12)==unit;
     if(!cached&&(!cc_factory_descriptor(root,entity,identity,&descriptor)||cc_u32(identity+12)!=unit))
@@ -280,9 +349,9 @@ static void cc_factory_row(uintptr_t root,uintptr_t queue,uintptr_t at,const uin
     /* Phase 1 contributes to age; only phase 2 on SOLO/HOST may request removal. */
     if(!cc_is_host_or_solo()||!cc_extra_enabled()||!supported||kind!=2||life->elapsed<s_effective_delay_s||!native_remove_entity||!removal_budget||
        life->elapsed<life->retry_at||!(identity[20]&1))return;
-    if(!root||descriptor<root+0xF32F18||descriptor>=root+0xF3EF18||
-       (descriptor-root-0xF32F18)%24)return;
-    uint32_t index=(uint32_t)((descriptor-root-0xF32F18)/24);
+    if(!root||!em_base||descriptor<em_base||descriptor>=em_end||
+       (descriptor-em_base)%24u)return;
+    uint32_t index=(uint32_t)((descriptor-em_base)/24u);
     int queued=cc_factory_pending(root,index);
     if(queued){life->retry_at=life->elapsed+(queued>0?1.f:.25f);life->next_check=life->retry_at;return;}
     uint8_t again[24],current[64];uint32_t count;
@@ -333,47 +402,71 @@ static void cc_factory_before(uintptr_t queue,float dt)
     if(!registry){cc_clear_factory_lives();factory_credit=0;return;}
     if(registry!=factory_registry)
     {cc_clear_factory_lives();factory_registry=registry;factory_cursor=0;}
+    CdEmLayout em_layout=cd_em_resolve_hf(factory_game,hf?hf->read:NULL);
+    uintptr_t next_em_base=cd_em_records_base(registry,em_layout.records_offset);
+    if(next_em_base!=s_em_desc_base||em_layout.bounded_capacity!=s_em_desc_cap)
+    {cc_clear_factory_lives();s_em_desc_base=next_em_base;s_em_desc_cap=em_layout.bounded_capacity;factory_cursor=0;}
 
     uint32_t raw_count=0;
     if(!cc_memory(queue+0x818,&raw_count,4)||raw_count>65536u)return;
     s_last_wreck_count=raw_count;
 
-    if(cc_turbo_reaper_active()||raw_count>=8u)
+    if(cc_theater_active_now()||raw_count>=1u||!s_have_em_metrics||
+       s_em_free_slots<CC_CRITICAL_EM_FREE_MIN||s_was_critical_exhaustion||(factory_stamp&3u)==0u)
         cc_snapshot_em_descriptors(registry);
+
+    uint32_t active_supported=0u;
+    for(unsigned i=0;i<CC_MAX_LIVES;++i)
+        if(factory_lives[i].used&&factory_lives[i].supported)++active_supported;
+    s_tracked_corpses=raw_count>active_supported?raw_count:active_supported;
+
+    uint32_t em_cap=cc_em_cap_for(registry);
+    uint32_t live_entities=s_have_em_metrics?s_live_entity_count:0u;
+    uint32_t em_free=s_have_em_metrics?s_em_free_slots:em_cap;
+    uint32_t tracked_corpses=s_tracked_corpses;
 
     float base_delay_s=cc_effective_reaper_base_seconds();
     int explicit_pos_delay=(cc_explicit_delay_seconds()>0);
-    unsigned max_budget=1u;
-    float rate_per_s=60.f;
-    if(cc_turbo_reaper_active()||s_live_entity_count>=1550u||raw_count>=320u)
+    int critical_exhaustion=(s_em_bulk_valid&&s_have_em_metrics&&em_free<CC_CRITICAL_EM_FREE_MIN);
+    unsigned max_budget=2u;
+    float rate_per_s=24.f;
+    if(critical_exhaustion)
     {
         s_active_reaper_tier=3u;
-        s_effective_delay_s=explicit_pos_delay?base_delay_s:0.0f;
-        max_budget=16u;rate_per_s=960.f;factory_resolves_left=512u;factory_reads_left=2048u;
+        s_effective_delay_s=0.0f;
+        max_budget=12u;rate_per_s=360.f;factory_resolves_left=384u;factory_reads_left=1536u;
     }
-    else if(s_live_entity_count>=1300u||raw_count>=192u)
+    else if((s_have_em_metrics&&em_free<=CC_TIER3_EM_FREE_MIN)||live_entities>=CC_TIER3_LIVE_ENTITIES||tracked_corpses>=CC_TIER3_TRACKED_CORPSES)
+    {
+        s_active_reaper_tier=3u;
+        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,CC_TIER3_DELAY_S);
+        max_budget=10u;rate_per_s=180.f;factory_resolves_left=256u;factory_reads_left=1280u;
+    }
+    else if((s_have_em_metrics&&em_free<=CC_TIER2_EM_FREE_MIN)||live_entities>=CC_TIER2_LIVE_ENTITIES||tracked_corpses>=CC_TIER2_TRACKED_CORPSES)
     {
         s_active_reaper_tier=2u;
-        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,0.25f);
-        max_budget=12u;rate_per_s=720.f;factory_resolves_left=192u;factory_reads_left=1024u;
+        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,CC_TIER2_DELAY_S);
+        max_budget=4u;rate_per_s=48.f;factory_resolves_left=128u;factory_reads_left=768u;
     }
-    else if(s_live_entity_count>=900u||raw_count>=96u)
+    else if((s_have_em_metrics&&em_free<=CC_TIER1_EM_FREE_MIN)||live_entities>=CC_TIER1_LIVE_ENTITIES||tracked_corpses>=CC_TIER1_TRACKED_CORPSES)
     {
         s_active_reaper_tier=1u;
-        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,1.5f);
-        max_budget=6u;rate_per_s=360.f;factory_resolves_left=96u;factory_reads_left=512u;
+        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,CC_TIER1_DELAY_S);
+        max_budget=4u;rate_per_s=32.f;factory_resolves_left=64u;factory_reads_left=512u;
     }
     else
     {
         s_active_reaper_tier=0u;
         s_effective_delay_s=base_delay_s;
-        max_budget=1u;rate_per_s=60.f;factory_resolves_left=16u;factory_reads_left=256u;
+        max_budget=cc_theater_active_now()?4u:2u;rate_per_s=24.f;factory_resolves_left=32u;factory_reads_left=384u;
     }
+    if(s_active_reaper_tier>s_report_max_tier)s_report_max_tier=s_active_reaper_tier;
 
     factory_time+=dt;
     factory_credit=fminf((float)max_budget,factory_credit+dt*rate_per_s);
-    if(cc_turbo_reaper_active()&&max_budget>1u&&factory_credit<1.f)
-        factory_credit=(float)max_budget;
+    if(critical_exhaustion&&!s_was_critical_exhaustion&&factory_credit<4.f)
+        factory_credit=4.f;
+    s_was_critical_exhaustion=critical_exhaustion;
     if(factory_credit>=1.f&&cc_extra_enabled())
         removal_budget=(unsigned)factory_credit;
 
@@ -389,12 +482,15 @@ static void cc_factory_before(uintptr_t queue,float dt)
 
     if(factory_time>=factory_next_report)
     {
-        factory_next_report=factory_time+10.0;
+        factory_next_report=factory_time+CC_REPORT_INTERVAL_S;
         if(factory_observed!=factory_reported_observed||factory_expired!=factory_reported_expired)
         {
-            hf->log(self,"Cleanup activity: tracked=%u native_requests=%u tier=%u live_em=%u wrecks=%u delay=%.2fs max_per_update=%u",
-                factory_observed,factory_expired,s_active_reaper_tier,s_live_entity_count,raw_count,s_effective_delay_s,max_budget);
+            hf->log(self,"Cleanup summary (30s): tracked=%u removed=%u (+%u) tier=%u (peak=%u) live_em=%u em_free=%u/%u wrecks=%u delay=%.2fs max_per_tick=%u turbo=%d",
+                factory_observed,factory_expired,factory_expired-factory_reported_expired,
+                s_active_reaper_tier,s_report_max_tier,live_entities,em_free,em_cap,
+                tracked_corpses,s_effective_delay_s,max_budget,cc_turbo_reaper_active());
             factory_reported_observed=factory_observed;factory_reported_expired=factory_expired;
+            s_report_max_tier=s_active_reaper_tier;
         }
     }
 }
@@ -442,6 +538,6 @@ static void cc_factory_loaded(HfMod *mod,HfEvent event,void *user)
     native_remove_entity=(CcRemoveEntity)(game+0xFDC310);
     if(hf->hook(self,game+0x13BE660,(void *)cc_factory_update,(void **)&original_queue_update))
     {factory_game=0;native_remove_entity=NULL;hf->log(self,"Corpse lifecycle hook unavailable");return;}
-    hf->log(self,"Corpse lifecycle hook installed; 2048-row wreck scan + 4-tier ULTRAKILL turbo-reaper ready");
+    hf->log(self,"Corpse lifecycle hook installed; 2048-row wreck scan + 4096-EM adaptive headroom reaper ready");
 }
 #endif

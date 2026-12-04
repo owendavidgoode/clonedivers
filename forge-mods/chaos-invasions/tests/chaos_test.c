@@ -3,7 +3,17 @@
 
 static unsigned checks, subscriptions, ticks, fail_subscription, skipped_logs, fallback_logs, landing_logs, preload_ready_logs;
 static unsigned preload_deferred_logs, g_pkg_request_calls, g_pkg_requested_items, g_lookup_pkg_calls;
-static unsigned spawn_logs, spawn_unmapped_logs, transport_spawn_logs, wave_complete_logs, wave_timeout_logs;
+static unsigned g_pkg_release_calls, g_pkg_released_items, g_pkg_double_free_errors;
+static unsigned g_remove_entity_calls, g_req_entity_spawn_calls;
+static unsigned g_load_package_calls, g_rearm_logs;
+static int g_mock_fail_entity_spawn = 0;
+static HfListener g_mock_on_mission_end = NULL;
+static uint32_t g_last_removed_entity, g_last_spawned_entity;
+static uint64_t g_last_spawned_resource;
+static float g_last_spawned_pose[3];
+static unsigned g_atte_spawn_seen, g_gunship_spawn_seen;
+static unsigned spawn_logs, spawn_summary_logs, spawn_unmapped_logs, transport_spawn_logs, wave_complete_logs, wave_timeout_logs;
+static unsigned air_run_logs, gunship_spawn_logs, skybox_orbital_logs;
 static unsigned peer_observe_logs, host_migration_logs, peer_leave_logs;
 static unsigned role = HF_SESSION_SOLO, game_state = HF_STATE_MISSION;
 static char fixture[1800];
@@ -34,11 +44,20 @@ static unsigned g_mock_write_calls_seen = 0;
 static char g_mock_logs_dir[1700] = {0};
 static HfEventCallback g_mock_on_game_loaded = NULL;
 static HfEventCallback g_mock_on_entities_ready = NULL;
+static HfEventCallback g_mock_on_session_end = NULL;
+static uintptr_t g_mock_fail_read_addr = 0u;
+static int g_mock_fail_read_countdown = -1;
 
 static int MockRead(uintptr_t address, void* buffer, size_t size)
 {
     if (!address || !buffer) return 1;
-    if (g_mock_fail_em_bulk_read && size == UK_EM_DESCRIPTOR_CAP * UK_EM_DESCRIPTOR_STRIDE) return 1;
+    if (g_mock_fail_read_addr != 0u && address == g_mock_fail_read_addr && g_mock_fail_read_countdown >= 0) {
+        if (g_mock_fail_read_countdown == 0) return 1;
+        --g_mock_fail_read_countdown;
+    }
+    if (g_mock_fail_em_bulk_read &&
+        (size == UK_EM_DESCRIPTOR_CAP * UK_EM_DESCRIPTOR_STRIDE ||
+         size == UK_EM_MAX_DESCRIPTOR_CAP * UK_EM_DESCRIPTOR_STRIDE)) return 1;
     memcpy(buffer, (const void*)address, size);
     if (g_mock_corrupt_readback_once == 1 && address == g_mock_corrupt_readback_addr && size > 0u) {
         ((uint8_t*)buffer)[0] ^= 0xFFu;
@@ -97,9 +116,14 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_LANDING")) ++landing_logs;
     if (strstr(buf, "CHAOS_PRELOAD_READY")) ++preload_ready_logs;
     if (strstr(buf, "CHAOS_PRELOAD_DEFERRED")) ++preload_deferred_logs;
+    if (strstr(buf, "CHAOS_PRELOAD_REARM:")) ++g_rearm_logs;
     if (strstr(buf, "CHAOS_SPAWN:")) ++spawn_logs;
+    if (strstr(buf, "CHAOS_SPAWN_SUMMARY:")) ++spawn_summary_logs;
     if (strstr(buf, "CHAOS_SPAWN_UNMAPPED:")) ++spawn_unmapped_logs;
     if (strstr(buf, "CHAOS_TRANSPORT_SPAWN:")) ++transport_spawn_logs;
+    if (strstr(buf, "CHAOS_AIR_RUN:")) ++air_run_logs;
+    if (strstr(buf, "CHAOS_GUNSHIP_SPAWN:")) ++gunship_spawn_logs;
+    if (strstr(buf, "CHAOS_SKYBOX_ORBITAL:")) ++skybox_orbital_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -111,7 +135,8 @@ static void Status(HfMod* m, const char* s) { (void)m; (void)s; }
 
 static int Subscribe(HfMod* m, uint32_t k, HfListener cb, void* u, int32_t p)
 {
-    (void)m; (void)k; (void)cb; (void)u; (void)p;
+    (void)m; (void)u; (void)p;
+    if (k == HF_ON_MISSION_END) g_mock_on_mission_end = cb;
     ++subscriptions;
     return subscriptions == fail_subscription ? 0 : 1;
 }
@@ -121,6 +146,7 @@ static int OnEvent(HfMod* m, HfEvent e, HfEventCallback cb, void* u)
     (void)m; (void)u;
     if (e == HF_EVENT_GAME_LOADED) g_mock_on_game_loaded = cb;
     else if (e == HF_EVENT_ENTITIES_READY) g_mock_on_entities_ready = cb;
+    else if (e == HF_EVENT_SESSION_END) g_mock_on_session_end = cb;
     return 0;
 }
 
@@ -138,6 +164,7 @@ static uint32_t g_mock_explosion_type = 0;
 static int MockLoadPackage(HfMod* m, uint64_t pkg)
 {
     (void)m;
+    ++g_load_package_calls;
     if (pkg == CHAOS_PKG_G3_SMOKE) {
         g_mock_smoke_state = 1;
         return HF_PACKAGE_RESIDENT;
@@ -176,6 +203,7 @@ static uint8_t* g_director_mem;
 static uint8_t* g_em_mem;
 static uint8_t* g_exp_queue_mem;
 static uint8_t* g_pm_mem;
+static uint8_t* g_avatar_controller_mem;
 static uint8_t* g_emgr_mem;
 static uint8_t* g_tm_mem;
 static uint8_t* g_hm_mem;
@@ -218,6 +246,7 @@ static uint8_t g_exe_res_mem[0x100];
 typedef struct KV32 { uint32_t k; uint32_t v; } KV32;
 static KV32 g_em_net_buckets[32];
 static KV32 g_tm_buckets[32];
+static KV32 g_avatar_controller_buckets[32];
 static KV32 g_fac_buckets[32];
 static KV32 g_pass_buckets[32];
 static uint8_t g_tm_data[32][0x308];
@@ -248,6 +277,7 @@ static uint8_t g_mock_idle = 1;
 static int g_mock_headroom = 1;
 static int g_mock_alive = 1;
 static int g_force_anchor_z_bad = 0;
+static int g_force_anchor_missing = 0;
 
 static const uint8_t* MockLookupEntityPkgs(uint64_t hash)
 {
@@ -312,11 +342,107 @@ static void MockPkgRequest(void* sys, const uint64_t* ids, uint32_t count)
                 }
             }
         }
-        /* Match RefcountedPackageRequest (game.dll+0x12fe47f): PackageManager->Load() runs ONLY when ref == 1! */
+        /* Match RefcountedPackageRequest (game.dll+0x12fe47f): PackageManager->Load() runs ONLY when ref == 1!
+         * Preserve any pre-seeded in-flight/corrupt FakeExePkg fixture (state != 0) when already present. */
         if (new_ref == 1ULL) {
-            AddExeResidentPkg(pkg, 2u, 4u);
+            int already_in_mgr = 0;
+            for (uint32_t ei = 0; ei < g_exe_pkg_count; ei++) {
+                if (g_exe_pkgs[ei].id == pkg && g_exe_pkgs[ei].parts > 0u &&
+                    g_exe_pkgs[ei].part_storage[0].state != 0u) {
+                    already_in_mgr = 1;
+                    break;
+                }
+            }
+            if (!already_in_mgr) {
+                AddExeResidentPkg(pkg, 2u, 4u);
+            }
         }
     }
+}
+
+static void MockPkgRelease(void* sys, const uint64_t* ids, uint32_t count)
+{
+    (void)sys;
+    ++g_pkg_release_calls;
+    g_pkg_released_items += count;
+    for (uint32_t k = 0; k < count; k++) {
+        uint64_t pkg = ids[k];
+        int found = 0;
+        for (int i = 0; i < 256; i++) {
+            if (g_ref_slots[i].key == pkg) {
+                found = 1;
+                if (g_ref_slots[i].ref == 0ULL) {
+                    ++g_pkg_double_free_errors;
+                } else {
+                    --g_ref_slots[i].ref;
+                    if (g_ref_slots[i].ref == 0ULL) {
+                        AddExeResidentPkg(pkg, 2u, 0u); /* Unloaded when ref_count reaches 0 */
+                    }
+                }
+                break;
+            }
+        }
+        if (!found) {
+            ++g_pkg_double_free_errors;
+        }
+    }
+}
+
+static void MockRemoveEntity(void* em_root, uint32_t entity)
+{
+    ++g_remove_entity_calls;
+    g_last_removed_entity = entity;
+    if (g_mock_dead_count < 32) {
+        g_mock_dead_entities[g_mock_dead_count++] = entity;
+    }
+    if (em_root) {
+        for (uint32_t i = 0; i < 2048u; ++i) {
+            uint8_t* slot = (uint8_t*)em_root + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u;
+            uint32_t eid = 0u;
+            memcpy(&eid, slot + 8u, 4u);
+            if (eid == entity) {
+                memset(slot, 0, 24u);
+                break;
+            }
+        }
+    }
+}
+
+static uint32_t* MockRequestEntitySpawn(uint32_t* out_entity, uint64_t resource, void* creation)
+{
+    ++g_req_entity_spawn_calls;
+    g_last_spawned_resource = resource;
+    if (g_mock_fail_entity_spawn) {
+        g_last_spawned_entity = 0u;
+        if (out_entity) *out_entity = 0u;
+        return out_entity;
+    }
+    uint32_t bucket = 11u + ((uint32_t)g_req_entity_spawn_calls % 16u);
+    uint32_t eid = 44000u + ((uint32_t)g_req_entity_spawn_calls * 32u) + bucket;
+    g_last_spawned_entity = eid;
+    if (resource == CHAOS_ENTITY_EXO49_ATTE) ++g_atte_spawn_seen;
+    if (resource == CHAOS_ENTITY_GUNSHIP) ++g_gunship_spawn_seen;
+    if (out_entity) *out_entity = eid;
+    if (creation) {
+        float pos[3] = {0.0f, 0.0f, 0.0f};
+        memcpy(pos, (const uint8_t*)creation + 8u + 48u, 12u);
+        memcpy(g_last_spawned_pose, pos, 12u);
+        uint32_t tslot = eid % 32u;
+        g_tm_buckets[tslot].k = eid;
+        g_tm_buckets[tslot].v = tslot;
+        memcpy(g_tm_data[tslot] + 0x2E0u, pos, 12u);
+    }
+    if (resource == CHAOS_ENTITY_GUNSHIP && g_fire_sync_transport_onspawn && hf && self) {
+        HfSpawnEvent gs_ev = {0};
+        gs_ev.info.size = sizeof gs_ev;
+        gs_ev.info.kind = HF_ON_SPAWN;
+        gs_ev.entity = eid;
+        gs_ev.network = 500u + (uint32_t)g_req_entity_spawn_calls;
+        gs_ev.resource = resource;
+        gs_ev.authority = Host() ? 1u : 0u;
+        OnSpawn(self, (const HfEventInfo*)&gs_ev, NULL);
+    }
+    return out_entity;
 }
 
 static uint8_t MockPkgsIdle(void* unused) { (void)unused; return g_mock_idle; }
@@ -335,6 +461,22 @@ static int MockIsAuthority(HfMod* m, uint32_t entity)
     (void)m;
     if (g_mock_auth_deny_entity && entity == (uint32_t)g_mock_auth_deny_entity) return 0;
     return Host() ? 1 : 0;
+}
+
+static uint32_t MockEntityOfNetwork(HfMod* m, uint32_t network)
+{
+    (void)m;
+    if (network == 0u || network == 0x7FFFu || network == 0xFFFFFFFFu) return 0xFFFFFFFFu;
+    uint32_t bslot = network % 32u;
+    if (g_em_net_buckets[bslot].k == network) {
+        uint32_t dslot = g_em_net_buckets[bslot].v;
+        if (g_emgr_mem && dslot < 2048u) {
+            uint32_t eid = 0u;
+            memcpy(&eid, g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)dslot * 24u + 8u, 4u);
+            if (eid != 0u && eid != 0xFFFFFFFFu) return eid;
+        }
+    }
+    return 0xFFFFFFFFu;
 }
 
 static int MockSend(HfMod* m, uint64_t to, const void* data, uint32_t bytes)
@@ -387,9 +529,22 @@ static int MockShareRow(HfMod* m, uint32_t index, uint64_t* key, void* value, ui
 static float* MockProjectAnchor(void* em, float out[3], const float in[3], int radius)
 {
     (void)em; (void)radius;
+    if (g_force_anchor_missing) {
+        memset(out, 0, 3u * sizeof(float));
+        return out;
+    }
     out[0] = in[0];
     out[1] = in[1];
     out[2] = g_force_anchor_z_bad ? (in[2] + 40.0f) : (in[2] + 2.0f);
+    return out;
+}
+
+static float* MockProjectGroundBelowDrop(void* em, float out[3], const float in[3], int radius)
+{
+    (void)em; (void)radius;
+    out[0] = in[0];
+    out[1] = in[1];
+    out[2] = 12.0f;
     return out;
 }
 
@@ -475,6 +630,30 @@ static void* MockSpawnRosterRow(void* dir, const void* row, const float pos[3], 
     return NULL;
 }
 
+static void TestDirectorRosterExhaustion(void)
+{
+    uint8_t director[0x36c0] = {0};
+    const float pos[3] = {1.0f, 2.0f, 3.0f};
+    unsigned calls = g_roster_calls;
+    CHECK(ChaosDirectorRosterFreeSlots((uintptr_t)director) == 512);
+    for (unsigned i = 0; i < 512; ++i) director[0x6c0 + i * 24 + 0x12] = 1;
+    CHECK(ChaosDirectorRosterFreeSlots((uintptr_t)director) == 0);
+    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CHECK(g_roster_calls == calls); /* Native would dereference NULL at game+0x953e44. */
+    for (unsigned i = 0; i < 32; ++i) director[0x6c0 + i * 24 + 0x12] = 0;
+    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CHECK(g_roster_calls == calls); /* Reserved native capacity is never consumed. */
+    director[0x6c0 + 32 * 24 + 0x12] = 0;
+    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CHECK(g_roster_calls == calls + 1);
+    g_mock_fail_read_addr = (uintptr_t)director + 0x6c0;
+    g_mock_fail_read_countdown = 0;
+    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CHECK(g_roster_calls == calls + 1); /* Unreadable admission state fails closed. */
+    g_mock_fail_read_addr = 0;
+    g_mock_fail_read_countdown = -1;
+}
+
 static void MockParticleFx(void* q, uint64_t res, const float pos[3], uint32_t fx, uint32_t se, uint32_t oe, uint64_t cr, uint32_t te)
 {
     (void)q; (void)res; (void)pos; (void)fx; (void)se; (void)oe; (void)cr; (void)te;
@@ -502,6 +681,8 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     else memset(g_exp_queue_mem, 0, 0x100u);
     if (!g_pm_mem) g_pm_mem = (uint8_t*)calloc(1, 0x1000u);
     else memset(g_pm_mem, 0, 0x1000u);
+    if (!g_avatar_controller_mem) g_avatar_controller_mem = (uint8_t*)calloc(1, 0x550000u);
+    else memset(g_avatar_controller_mem, 0, 0x550000u);
     if (!g_emgr_mem) g_emgr_mem = (uint8_t*)calloc(1, 0xF50000u);
     else memset(g_emgr_mem, 0, 0xF50000u);
     if (!g_tm_mem) g_tm_mem = (uint8_t*)calloc(1, 0x200u);
@@ -653,6 +834,18 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     memcpy(g_emgr_mem + 0xF22EC8u + 16, &mult32, 4);
     memcpy(g_emgr_mem + 0xF32F20u, &pavatar, 4);
 
+    /* Same avatar readiness source already exercised by the gameplay harness. */
+    p = g_avatar_controller_mem; memcpy(g_arena_game + 0x3326D20u, &p, 8);
+    memset(g_avatar_controller_buckets, 0xFF, sizeof g_avatar_controller_buckets);
+    g_avatar_controller_buckets[pavatar % 32u].k = pavatar;
+    g_avatar_controller_buckets[pavatar % 32u].v = 0;
+    void* abptr = g_avatar_controller_buckets;
+    memcpy(g_avatar_controller_mem + 0xF8u, &abptr, 8);
+    memcpy(g_avatar_controller_mem + 0x100u, &cap32, 4);
+    memcpy(g_avatar_controller_mem + 0x104u, &empty32, 4);
+    memcpy(g_avatar_controller_mem + 0x108u, &mult32, 4);
+    memcpy(g_avatar_controller_mem + 0x6Cu, &pcount, 4);
+
     p = g_tm_mem; memcpy(g_arena_game + CHAOS_TRANSFORM_RVA, &p, 8);
     void* tbptr = g_tm_buckets; void* tdptr = g_tm_data;
     g_tm_buckets[pavatar % 32u].k = pavatar; g_tm_buckets[pavatar % 32u].v = 0u;
@@ -672,6 +865,7 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     g_mock.exe_size = kArenaExeSize;
     g_mock.lookup_entity_pkgs = MockLookupEntityPkgs;
     g_mock.pkg_request = MockPkgRequest;
+    g_mock.pkg_release = MockPkgRelease;
     g_mock.pkgs_idle = MockPkgsIdle;
     g_mock.has_headroom = MockHasHeadroom;
     g_mock.project_anchor = MockProjectAnchor;
@@ -680,10 +874,20 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     g_mock.particle_fx = MockParticleFx;
     g_mock.breach_burst = MockBreachBurst;
     g_mock.alive_override = MockAlive;
+    g_mock.remove_entity = MockRemoveEntity;
+    g_mock.request_entity_spawn = MockRequestEntitySpawn;
 }
 
 static void ResetMockCountersAndModState(void)
 {
+    ResetMissionState();
+    g_ultrakill.salvos_fired_total = 0u;
+    g_ultrakill.friendly_air_runs_total = 0u;
+    g_ultrakill.enemy_air_runs_total = 0u;
+    g_ultrakill.enemy_gunships_spawned_total = 0u;
+    g_ultrakill.friendly_orbitals_total = 0u;
+    g_ultrakill.enemy_orbitals_total = 0u;
+    g_ultrakill.atte_salvos_total = 0u;
     g_pins_checked = g_pins_ok = g_exe_pins_ok = 0;
     g_native_faction = -1;
     memset(g_rosters_loaded, 0, sizeof g_rosters_loaded);
@@ -693,9 +897,14 @@ static void ResetMockCountersAndModState(void)
     memset(g_preload_built, 0, sizeof g_preload_built);
     memset(g_faction_resident, 0, sizeof g_faction_resident);
     memset(g_chaos_owned_pkgs, 0, sizeof g_chaos_owned_pkgs);
+    memset(g_chaos_owned_pkg_evicted, 0, sizeof g_chaos_owned_pkg_evicted);
     g_chaos_owned_pkg_count = 0u;
+    g_bot_smoke_requested = 0;
     g_bot_smoke_resident = 0;
     g_mock_smoke_state = 0;
+    g_load_package_calls = 0u;
+    g_rearm_logs = 0u;
+    g_mock_fail_entity_spawn = 0;
     g_mock_explosion_calls = 0;
     g_mock_explosion_type = 0;
     g_transport_calls = g_roster_calls = g_fx_calls = g_burst_calls = 0;
@@ -713,7 +922,14 @@ static void ResetMockCountersAndModState(void)
     g_force_anchor_z_bad = 0;
     skipped_logs = fallback_logs = landing_logs = preload_ready_logs = preload_deferred_logs = 0;
     g_pkg_request_calls = g_pkg_requested_items = g_lookup_pkg_calls = 0;
-    spawn_logs = spawn_unmapped_logs = transport_spawn_logs = wave_complete_logs = wave_timeout_logs = 0;
+    g_pkg_release_calls = g_pkg_released_items = g_pkg_double_free_errors = 0;
+    g_remove_entity_calls = g_req_entity_spawn_calls = 0;
+    g_last_removed_entity = g_last_spawned_entity = 0u;
+    g_last_spawned_resource = 0ULL;
+    memset(g_last_spawned_pose, 0, sizeof g_last_spawned_pose);
+    g_atte_spawn_seen = g_gunship_spawn_seen = 0u;
+    spawn_logs = spawn_summary_logs = spawn_unmapped_logs = transport_spawn_logs = wave_complete_logs = wave_timeout_logs = 0;
+    air_run_logs = gunship_spawn_logs = skybox_orbital_logs = 0;
     peer_observe_logs = host_migration_logs = peer_leave_logs = 0;
     g_mock_dead_count = 0;
     g_mock_auth_deny_entity = 0;
@@ -758,18 +974,26 @@ static void TestPolicyAndGuards(void)
     CHECK(c.enabled == 1 && c.cooldown == 150 && c.grace == 45);
     CHECK(c.total_cap == 12 && c.faction_cap == 6 && c.squad_size == 4 && c.mission_budget == 36);
     CHECK(c.bots_weight == 100 && c.squids_weight == 80 && c.bugs_weight == 100);
+    CHECK(c.air_runs_enabled == 1 && c.atte_walker_support == 1);
 
     const char* invalid[] = {
-        "enabled=2", "total_cap=25", "squad_size=0", "bug_weight=-1", "squid_weight=201",
-        "cooldown_seconds=29", "cooldown_seconds=901", "landing_grace_seconds=14", "landing_grace_seconds=301",
-        "mission_budget=0", "unknown=1", "enabled=1junk", "enabled=99999999999999999999999", "enabled=", "=1"
+        "enabled=2", "total_cap=641", "squad_size=0", "squad_size=33", "bug_weight=-1", "squid_weight=201",
+        "cooldown_seconds=9", "cooldown_seconds=901", "landing_grace_seconds=5", "landing_grace_seconds=301",
+        "mission_budget=0", "mission_budget=25001", "air_runs_enabled=2", "atte_walker_support=2",
+        "unknown=1", "enabled=1junk", "enabled=99999999999999999999999", "enabled=", "=1"
     };
     for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; i++) {
         CHECK(!ChaosParse(&c, invalid[i]));
         CHECK(!memcmp(&c, &before, sizeof c));
     }
-    CHECK(ChaosParse(&c, "cooldown_seconds=30\r\n") && c.cooldown == 30);
-    CHECK(ChaosParse(&c, "landing_grace_seconds=15\n") && c.grace == 15);
+    CHECK(ChaosParse(&c, "cooldown_seconds=10\r\n") && c.cooldown == 10);
+    CHECK(ChaosParse(&c, "landing_grace_seconds=6\n") && c.grace == 6);
+    CHECK(ChaosParse(&c, "squad_size=24\n") && c.squad_size == 24);
+    CHECK(ChaosParse(&c, "mission_budget=25000\n") && c.mission_budget == 25000);
+    CHECK(ChaosParse(&c, "air_runs_enabled=0\n") && c.air_runs_enabled == 0);
+    CHECK(ChaosParse(&c, "atte_walker_support=0\n") && c.atte_walker_support == 0);
+    CHECK(ChaosParse(&c, "air_runs_enabled=1\n") && c.air_runs_enabled == 1);
+    CHECK(ChaosParse(&c, "atte_walker_support=1\n") && c.atte_walker_support == 1);
     CHECK(ChaosParse(&c, "cooldown_seconds=900") && c.cooldown == 900);
     CHECK(ChaosParse(&c, "landing_grace_seconds=300") && c.grace == 300);
 
@@ -1019,20 +1243,24 @@ static void TestSpawnersFallbacksAndJoiner(void)
         tr_ev.authority = 1;
         OnSpawn(self, (const HfEventInfo*)&tr_ev, NULL);
     }
-    CHECK(spawn_logs == 4u && g_pending.unloaded_count == 4 && g_tracker.live[CHAOS_SQUIDS] == 4);
+    CHECK(spawn_logs == 0u && g_spawn_log_agg.window_total == 4u && g_spawn_log_agg.window_wave == 4u &&
+          g_pending.unloaded_count == 4 && g_tracker.live[CHAOS_SQUIDS] == 4);
     Seconds(1);
-    CHECK(!g_pending.active && wave_complete_logs == 1u && wave_timeout_logs == 0u && fallback_logs == 0u);
+    CHECK(!g_pending.active && spawn_summary_logs == 1u && g_spawn_log_agg.window_total == 0u &&
+          wave_complete_logs == 1u && wave_timeout_logs == 0u && fallback_logs == 0u);
 
-    /* Late foreign spawn logs mode=late cleanly without active wave */
+    /* Late foreign spawn aggregates cleanly without per-unit CHAOS_SPAWN disk spam */
     HfSpawnEvent late_ev = {0};
     late_ev.info.size = sizeof late_ev;
     late_ev.entity = 1300u; late_ev.resource = 0x4019623142351cb6ULL; late_ev.authority = 1;
     OnSpawn(self, (const HfEventInfo*)&late_ev, NULL);
-    CHECK(spawn_logs == 5u && g_tracker.live[CHAOS_BOTS] == 1 && g_tracker.mission_spawned == 5);
+    CHECK(spawn_logs == 0u && g_spawn_log_agg.window_total == 1u && g_spawn_log_agg.window_late == 1u &&
+          g_tracker.live[CHAOS_BOTS] == 1 && g_tracker.mission_spawned == 5);
 
-    /* Leaving mission to ship resets landed and latched residency safely on game thread */
+    /* Leaving mission to ship flushes mission_reset summary and resets landed + latched residency safely */
     game_state = HF_STATE_SHIP;
     Seconds(1);
+    CHECK(spawn_summary_logs == 2u && g_spawn_log_agg.window_total == 0u);
     CHECK(!landed && !g_faction_resident[CHAOS_BOTS] && !g_faction_resident[CHAOS_SQUIDS]);
     game_state = HF_STATE_MISSION;
 
@@ -1132,6 +1360,30 @@ static void TestPerceptionMultiWay(void)
     CHECK(*(uint32_t*)(g_perc_records_mem + 2u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x12u);
     CHECK(*(uint32_t*)(g_perc_records_mem + 3u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x14u);
     CHECK(*(uint32_t*)(g_perc_records_mem + 4u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x18u);
+
+    /* Perception supplements the known-resource census, including unknown AI,
+     * and must clear when enemies disappear instead of starving later waves. */
+    CHECK(g_last_active_perceivers == 4u);
+    g_em_snap.valid = 1;
+    g_em_snap.em_walking_ai_slots = 2u;
+    UpdatePerceptionHostility((uintptr_t)g_arena_game);
+    CHECK(g_em_snap.walking_ai_slots == 4u && g_em_snap.perc_ai_slots == 4u);
+    for (int i = 2; i < 5; ++i) {
+        g_fac_descs_storage[i].resource = 0x1111222233334444ull;
+        g_perc_descs_storage[i].resource = 0x1111222233334444ull;
+    }
+    UpdatePerceptionHostility((uintptr_t)g_arena_game);
+    CHECK(g_last_active_perceivers == 4u); /* Census does not depend on recognized enemy factions. */
+    g_perc_descs_storage[2].entity = 0u;
+    g_perc_descs_storage[3].entity = 0xFFFFFFFFu;
+    UpdatePerceptionHostility((uintptr_t)g_arena_game);
+    CHECK(g_last_active_perceivers == 2u);
+    uint32_t zero_perceivers = 0u;
+    memcpy(g_perc_mgr_mem + 0x20u, &zero_perceivers, 4u);
+    UpdatePerceptionHostility((uintptr_t)g_arena_game);
+    CHECK(g_last_active_perceivers == 0u && g_em_snap.perc_ai_slots == 0u);
+    CHECK(g_em_snap.walking_ai_slots == 2u); /* Still retain the EM AI census. */
+    g_em_snap.valid = 0;
 }
 
 static void SetMockLobbyPeers(uint32_t count, const uint64_t peers[4])
@@ -1159,13 +1411,12 @@ static void TestHostClientSplitAndLateJoin(HfApi* channel_api)
     role = HF_SESSION_JOINER;
     game_state = HF_STATE_PREPARE_MISSION;
     Seconds(5);
-    CHECK(g_pkg_request_calls == 0u && g_lookup_pkg_calls == 0u && preload_deferred_logs == 1u);
-    CHECK(!g_faction_resident[CHAOS_BOTS] && !g_faction_resident[CHAOS_SQUIDS]);
+    CHECK(g_pkg_request_calls > 0u && g_lookup_pkg_calls > 0u);
     CHECK(g_mock_send_calls >= 1u && g_mock_last_send_to == HF_TO_HOST);
     ChaosPeerMsg sent_msg;
     memcpy(&sent_msg, g_mock_last_send_buf, sizeof sent_msg);
     CHECK(ChaosPeerMsgValid(&sent_msg));
-    CHECK(sent_msg.resident_mask == 0u && sent_msg.in_mission == 0u);
+    CHECK(sent_msg.in_mission == 0u);
     CHECK(g_transport_calls == 0 && g_roster_calls == 0);
 
     /* Entering active mission as Joiner paces foreign package preload cleanly and reports in_mission=1 */
@@ -1413,22 +1664,24 @@ static void TestHostOptionsPresetsAndPrecedence(HfApi* api)
         "{\"format\":1,\"chaosIntensity\":\"total-war\",\"heavySeaf\":\"standard\",\"fasterCorpseCleanup\":true}",
         t0 + 10000000ULL));
     Seconds(2);
-    CHECK(config.enabled == 1 && config.cooldown == 75 && config.grace == 30 &&
-          config.total_cap == 20 && config.faction_cap == 12 &&
-          config.squad_size == 6 && config.mission_budget == 72 &&
+    CHECK(config.enabled == 1 && config.cooldown == 45 && config.grace == 8 &&
+          config.total_cap == 64 && config.faction_cap == 40 &&
+          config.squad_size == 20 && config.mission_budget == 960 &&
           config.squids_weight == 100);
-    /* Verify 30s grace triggers a 6-unit total-war wave! */
+    /* Verify 8s grace triggers a 20-unit Bot assault wave (2x 6-troop CIS HMP Dropships + 8 queued outer platoon)! */
     config.bots_weight = 100; config.squids_weight = 0; Publish();
     g_bridge_user_edit_mtime = 0ULL;
     ChaosReset(&clock_state, &config);
-    Seconds(30);
-    CHECK(g_transport_calls == 1u && g_pending.squad_size == 6 && g_tracker.reserved[CHAOS_BOTS] == 6);
+    Seconds(8);
+    CHECK(g_transport_calls == 2u && g_pending.is_transport == 1 &&
+          g_pending.squad_size == 12 && (g_spawn_queue.count + g_roster_calls) == 8u);
 
     /* 3. Verify mtime precedence: newer in-game Mod Options Menu edit in ChaosInvasions.values wins */
     char bridge_edit[512];
     snprintf(bridge_edit, sizeof bridge_edit,
              "session=%lu\nenabled=1\ncooldown_seconds=120\nlanding_grace_seconds=45\ntotal_cap=12\n"
-             "faction_cap=6\nsquad_size=4\nmission_budget=36\ndroid_weight=100\nsquid_weight=80\nbug_weight=100\n",
+             "faction_cap=6\nsquad_size=4\nmission_budget=36\ndroid_weight=100\nsquid_weight=80\nbug_weight=100\n"
+             "air_runs_enabled=1\natte_walker_support=1\n",
              token);
     CHECK(WriteTextWithMtime(bridge, bridge_edit, t0 + 50000000ULL));
     Seconds(2);
@@ -1463,50 +1716,39 @@ static void TestHostOptionsPresetsAndPrecedence(HfApi* api)
 
 static void TestPrepareMissionZeroPreloadAndPacedMissionQueue(void)
 {
-    /* Simulate Owen's exact D11 Mega City Bots scenario: total-war intensity, difficulty 11, native = Bots. */
-    unsigned roles_to_test[3] = {HF_SESSION_SOLO, HF_SESSION_HOST, HF_SESSION_JOINER};
-    for (int r = 0; r < 3; r++) {
-        InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 11u);
-        role = roles_to_test[r];
-        game_state = HF_STATE_SHIP;
-        ResetMockCountersAndModState();
-        ChaosApplyHostIntensity(&config, &g_ini_config, CD_CHAOS_TOTAL_WAR);
-        Publish();
+    /* v2.3: Verify disabled Host ("off") performs 0 preloads during HF_STATE_PREPARE_MISSION,
+     * while active Solo/Host/Joiner pre-stream foreign packages during HF_STATE_PREPARE_MISSION (Hellpod drop)
+     * after 1.5s settle at <= 2 requests/frame and preserve residency seamlessly into HF_STATE_MISSION! */
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 11u);
+    role = HF_SESSION_SOLO;
+    game_state = HF_STATE_SHIP;
+    ResetMockCountersAndModState();
+    ChaosApplyHostIntensity(&config, &g_ini_config, CD_CHAOS_OFF);
+    Publish();
+    game_state = HF_STATE_PREPARE_MISSION;
+    Seconds(15);
+    CHECK(g_pkg_request_calls == 0u && g_pkg_requested_items == 0u && g_lookup_pkg_calls == 0u);
 
-        /* Spend 60 full seconds inside HF_STATE_PREPARE_MISSION (Mega City generation + RenderTerrainLightingMaps). */
-        game_state = HF_STATE_PREPARE_MISSION;
-        Seconds(60);
-        CHECK(g_pkg_request_calls == 0u && g_pkg_requested_items == 0u && g_lookup_pkg_calls == 0u);
-        CHECK(g_mock_smoke_state == 0 && preload_deferred_logs == 1u);
-        CHECK(!g_preload_built[CHAOS_SQUIDS] && !g_preload_built[CHAOS_BUGS]);
-        CHECK(!g_faction_resident[CHAOS_SQUIDS] && !g_faction_resident[CHAOS_BUGS]);
-
-        /* Even a direct helper call with HF_STATE_PREPARE_MISSION must fail closed with 0 requests. */
-        PreloadForeignFactionPackages((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 1.0f, HF_STATE_PREPARE_MISSION);
-        CHECK(g_pkg_request_calls == 0u && !g_preload_built[CHAOS_SQUIDS]);
-    }
-
-    /* Now transition Host from HF_STATE_PREPARE_MISSION -> HF_STATE_MISSION at real 60 FPS (dt = 1/60s)
-     * and verify: (a) 0 requests during 1.0s settle, (b) <= 2 requests/tick, (c) Squids completes before Bugs starts! */
+    /* Now test active Host pre-streaming during HF_STATE_PREPARE_MISSION at real 60 FPS (dt = 1/60s):
+     * (a) 0 requests during 1.5s settle, (b) <= 2 requests/tick, (c) Squids completes before Bugs starts,
+     * (d) transitioning HF_STATE_PREPARE_MISSION -> HF_STATE_MISSION keeps both foreign factions resident immediately! */
     InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 11u);
     role = HF_SESSION_HOST;
-    game_state = HF_STATE_PREPARE_MISSION;
+    game_state = HF_STATE_SHIP;
     ResetMockCountersAndModState();
     ChaosApplyHostIntensity(&config, &g_ini_config, CD_CHAOS_TOTAL_WAR);
     Publish();
-    Seconds(5);
-    CHECK(g_pkg_request_calls == 0u);
 
-    game_state = HF_STATE_MISSION;
+    game_state = HF_STATE_PREPARE_MISSION;
     const float dt60 = 1.0f / 60.0f;
-    for (int f = 0; f < 58; f++) {
+    for (int f = 0; f < 88; f++) {
         Tick(self, dt60, NULL);
     }
     CHECK(g_pkg_request_calls == 0u && !g_preload_built[CHAOS_SQUIDS] && !g_preload_built[CHAOS_BUGS]);
 
     unsigned max_per_tick = 0u;
     int saw_squids_before_bugs = 0;
-    for (int f = 0; f < 360; f++) {
+    for (int f = 0; f < 420; f++) {
         unsigned before = g_pkg_request_calls;
         Tick(self, dt60, NULL);
         unsigned delta = g_pkg_request_calls - before;
@@ -1518,12 +1760,17 @@ static void TestPrepareMissionZeroPreloadAndPacedMissionQueue(void)
     CHECK(max_per_tick >= 1u && max_per_tick <= 2u);
     CHECK(saw_squids_before_bugs == 1);
     CHECK(g_faction_resident[CHAOS_SQUIDS] && g_faction_resident[CHAOS_BUGS]);
+    CHECK(g_bot_smoke_requested == 0 && g_bot_smoke_resident == 0 && g_load_package_calls == 0u); /* Smoke flare deferred until HF_STATE_MISSION, zero hf->load_package */
+
+    game_state = HF_STATE_MISSION;
+    Tick(self, dt60, NULL);
+    CHECK(g_faction_resident[CHAOS_SQUIDS] && g_faction_resident[CHAOS_BUGS]);
 }
 
 static void TestH4SlowD11JoinerBarrierAndImmediateMissionSync(void)
 {
     /* 1. H4 Joiner: Immediate in_mission: 0 -> 1 transmission on the VERY FIRST 60Hz tick in HF_STATE_MISSION
-     *    (even while resident_mask == 0 during the 1.0s settle window, and even if Director is momentarily NULL). */
+     *    (even if Director is momentarily NULL). */
     InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 11u);
     role = HF_SESSION_JOINER;
     game_state = HF_STATE_PREPARE_MISSION;
@@ -1534,12 +1781,18 @@ static void TestH4SlowD11JoinerBarrierAndImmediateMissionSync(void)
     uint64_t peers2[4] = {1001ULL, 2002ULL, 0ULL, 0ULL};
     SetMockLobbyPeers(2u, peers2);
 
-    /* Spend 45s in HF_STATE_PREPARE_MISSION (slow D11 Mega City level gen) -> sends {resident_mask=0, in_mission=0} once */
-    Seconds(45);
+    /* Spend 1s in HF_STATE_PREPARE_MISSION (within 1.5s settle) -> sends {resident_mask=0, in_mission=0} once */
+    Seconds(1);
     CHECK(g_mock_send_calls == 1u);
     ChaosPeerMsg msg;
     memcpy(&msg, g_mock_last_send_buf, sizeof msg);
     CHECK(ChaosPeerMsgValid(&msg) && msg.resident_mask == 0u && msg.in_mission == 0u);
+
+    /* Spend another 44s in PrepareMission -> preloads foreign packages while keeping in_mission == 0 */
+    Seconds(44);
+    memcpy(&msg, g_mock_last_send_buf, sizeof msg);
+    CHECK(ChaosPeerMsgValid(&msg) && msg.in_mission == 0u);
+    unsigned sends_before_mission = g_mock_send_calls;
 
     /* Temporarily zero Director pointer on Frame 1 of HF_STATE_MISSION to prove Tick 1 STILL sends in_mission=1! */
     void* saved_dir = NULL;
@@ -1549,9 +1802,9 @@ static void TestH4SlowD11JoinerBarrierAndImmediateMissionSync(void)
 
     game_state = HF_STATE_MISSION;
     Tick(self, 1.0f / 60.0f, NULL); /* Single 16.6ms frame! */
-    CHECK(g_mock_send_calls == 2u);
+    CHECK(g_mock_send_calls == sends_before_mission + 1u);
     memcpy(&msg, g_mock_last_send_buf, sizeof msg);
-    CHECK(ChaosPeerMsgValid(&msg) && msg.resident_mask == 0u && msg.in_mission == 1u);
+    CHECK(ChaosPeerMsgValid(&msg) && msg.in_mission == 1u);
     memcpy(g_arena_game + CHAOS_DIRECTOR_RVA, &saved_dir, 8);
 
     /* 2. H4 Host: Slow D11 Mega City joiner spending 55s (> 30s!) in PrepareMission (in_mission=0) MUST NOT expire at 30s,
@@ -1563,7 +1816,8 @@ static void TestH4SlowD11JoinerBarrierAndImmediateMissionSync(void)
     game_state = HF_STATE_MISSION;
     ResetMockCountersAndModState();
     config = ChaosDefaults();
-    ChaosApplyHostIntensity(&config, &config, CD_CHAOS_TOTAL_WAR); /* grace=30s, cooldown=30s below */
+    ChaosApplyHostIntensity(&config, &config, CD_CHAOS_TOTAL_WAR);
+    config.grace = 30;
     config.cooldown = 30;
     config.bots_weight = 100;
     config.squids_weight = 0;
@@ -1634,26 +1888,26 @@ static void TestH4SlowD11JoinerBarrierAndImmediateMissionSync(void)
 
 static void TestV034BotDropDeadlockAndCityHardening(void)
 {
-    /* 1. Partial headroom & alternate-faction fallback on native Squids (total-war: faction_cap=12, squad_size=6) */
+    /* 1. Partial headroom & alternate-faction fallback on native Squids (total-war: faction_cap=40, total_cap=64, squad_size=20) */
     ChaosConfig tw = ChaosDefaults();
     ChaosApplyHostIntensity(&tw, &tw, CD_CHAOS_TOTAL_WAR);
-    CHECK(tw.faction_cap == 12 && tw.total_cap == 20 && tw.squad_size == 6);
+    CHECK(tw.faction_cap == 40 && tw.total_cap == 64 && tw.squad_size == 20);
     ChaosEvidence ev = {0};
     ev.host = ev.mission = ev.players = ev.closure = ev.resident = ev.peers = 1;
     ev.placement = ev.constructor = ev.arrival = ev.population_known = 1;
     ev.native_faction = CHAOS_SQUIDS;
     ev.difficulty = 11;
-    ev.live[CHAOS_BOTS] = 5; ev.total_live = 5; ev.mission_spawned = 26;
+    ev.live[CHAOS_BOTS] = 15; ev.total_live = 15; ev.mission_spawned = 26;
     CHECK(ChaosRefuse(&tw, &ev, CHAOS_BOTS) == NULL);
-    CHECK(ChaosEffectiveSquadSize(&tw, &ev, CHAOS_BOTS) == 6);
-    ev.live[CHAOS_BOTS] = 8; ev.total_live = 8;
+    CHECK(ChaosEffectiveSquadSize(&tw, &ev, CHAOS_BOTS) == 20);
+    ev.live[CHAOS_BOTS] = 36; ev.total_live = 36;
     CHECK(ChaosRefuse(&tw, &ev, CHAOS_BOTS) == NULL);
     CHECK(ChaosEffectiveSquadSize(&tw, &ev, CHAOS_BOTS) == 4);
-    ev.live[CHAOS_BOTS] = 11; ev.total_live = 11; /* rem=1 < min_wave=2 -> refuses Bots, allows Bugs */
+    ev.live[CHAOS_BOTS] = 39; ev.total_live = 39; /* rem=1 < min_wave=2 -> refuses Bots, allows Bugs */
     CHECK(strcmp(ChaosRefuse(&tw, &ev, CHAOS_BOTS), "population_cap") == 0);
     CHECK(ChaosRefuse(&tw, &ev, CHAOS_BUGS) == NULL);
 
-    /* Live Tick() fallback: Bots capped at 11/12 on native Squids with both weights>0 -> falls back to Bug breach! */
+    /* Live Tick() fallback: Bots capped at 39/40 on native Squids with both weights>0 -> falls back to Bug swarm! */
     InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 11u);
     role = HF_SESSION_SOLO;
     game_state = HF_STATE_MISSION;
@@ -1663,11 +1917,11 @@ static void TestV034BotDropDeadlockAndCityHardening(void)
     config.bots_weight = 199; config.bugs_weight = 1; /* strongly favors Bots */
     Publish();
     ChaosReset(&clock_state, &config);
-    for (uint32_t i = 0; i < 11u; i++) {
+    for (uint32_t i = 0; i < 39u; i++) {
         CHECK(ChaosTrackerRecordSpawnAt(&g_tracker, CHAOS_BOTS, 8000u + i, 0, 10.0));
     }
     Seconds(16);
-    CHECK(g_fx_calls == 1 && g_roster_calls == 6 && g_transport_calls == 0);
+    CHECK(g_roster_calls >= 6 && g_transport_calls == 0);
 
     /* 2. Paired sub-entity 0x426b3df007be9f18 is NOT double-counted & corpse wrapper 0x62928899dac02979 suppressed */
     CHECK(ChaosEnemyFamily(0x426b3df007be9f18ull) == -1);
@@ -1677,7 +1931,7 @@ static void TestV034BotDropDeadlockAndCityHardening(void)
     game_state = HF_STATE_MISSION;
     ResetMockCountersAndModState();
     ChaosApplyHostIntensity(&config, &g_ini_config, CD_CHAOS_TOTAL_WAR);
-    config.grace = 15; config.cooldown = 30;
+    config.grace = 15; config.cooldown = 30; config.squad_size = 6;
     config.bots_weight = 100; config.bugs_weight = 0;
     Publish();
     ChaosReset(&clock_state, &config);
@@ -1734,51 +1988,64 @@ static void TestV035Mission2PreloadRearmAndCoopSafeRoster(void)
     CHECK(ChaosRefMapInspect(entries, 16u, empty_k, pkg_b, &used, &pres_b, &slot_b, &rc_b));
     CHECK(used == 2u && pres_b == 1 && slot_b == 4u && rc_b == 1ULL);
 
-    /* 2. Full Mission-1 -> Ship teardown (unloading 6 packages behind RefcountedPackageSystem's back) -> Mission-2 re-arm */
+    /* 2. v2.3 Symmetric RefcountedPackageRelease on ResetMissionState (#43/#45/#46) + Mission-2 reload + mid-mission re-arm */
     InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 11u);
     role = HF_SESSION_SOLO;
     game_state = HF_STATE_MISSION;
     ResetMockCountersAndModState();
     ChaosApplyHostIntensity(&config, &g_ini_config, CD_CHAOS_TOTAL_WAR);
+    config.air_runs_enabled = 0;
     Publish();
     Seconds(6);
     CHECK(g_faction_resident[CHAOS_BOTS] && g_faction_resident[CHAOS_BUGS]);
     int bots_pkgs = g_preload_count[CHAOS_BOTS];
     int bugs_pkgs = g_preload_count[CHAOS_BUGS];
     CHECK(bots_pkgs >= 4 && bugs_pkgs >= 4);
-    uint64_t saved_unloaded[6] = {
-        g_preload_pkgs[CHAOS_BOTS][0], g_preload_pkgs[CHAOS_BOTS][1], g_preload_pkgs[CHAOS_BOTS][2],
-        g_preload_pkgs[CHAOS_BUGS][0], g_preload_pkgs[CHAOS_BUGS][1], g_preload_pkgs[CHAOS_BUGS][2]
-    };
+    uint32_t owned_m1 = g_chaos_owned_pkg_count;
+    CHECK(owned_m1 == (uint32_t)(bots_pkgs + bugs_pkgs + 1)); /* +1 for CHAOS_PKG_G3_SMOKE managed symmetrically via Chaos refmap */
+    CHECK(g_load_package_calls == 0u);
 
-    /* Return to Ship: simulate Stingray PackageLoader unloading 3 Bots + 3 Bugs packages (pstate=0)
-     * WITHOUT releasing their g_ref_slots entries (ref remains 1ULL)! */
-    game_state = HF_STATE_SHIP;
-    Seconds(1);
-    CHECK(!g_faction_resident[CHAOS_BOTS] && !g_faction_resident[CHAOS_BUGS]);
-    for (int i = 0; i < 6; i++) {
-        AddExeResidentPkg(saved_unloaded[i], 2u, 0u); /* state 0 != 4 (unloaded!) */
+    /* Simulate one shared package (ref == 2) held by an external engine system before mission teardown */
+    uint64_t shared_pkg = g_preload_pkgs[CHAOS_BOTS][0];
+    for (uint32_t s = 0; s < 256u; s++) {
+        if (g_ref_slots[s].key == shared_pkg) g_ref_slots[s].ref = 2ULL;
     }
 
-    /* Enter Mission 2: resident packages skip CallPkgRequest (0 tokens), while the 6 unloaded Chaos-owned ref==1 packages
-     * reset ref 1 -> 0 in-place and call CallPkgRequest (0 -> 1 -> Load()), restoring full residency! */
+    /* Return to Ship: ResetMissionState() MUST call RefcountedPackageRelease (0x12FE4E0) on all owned packages!
+     * Exclusive packages go 1 -> 0 (unloaded), shared_pkg goes 2 -> 1 (preserved), and repeated ResetMissionState() has 0 double-frees! */
+    g_pkg_release_calls = 0u;
+    g_pkg_double_free_errors = 0u;
+    game_state = HF_STATE_SHIP;
+    Seconds(1);
+    ResetMissionState(); /* second reset must be a safe no-op */
+    CHECK(!g_faction_resident[CHAOS_BOTS] && !g_faction_resident[CHAOS_BUGS]);
+    CHECK(g_chaos_owned_pkg_count == 0u);
+    CHECK(g_pkg_release_calls == owned_m1 && g_pkg_double_free_errors == 0u);
+    for (uint32_t s = 0; s < 256u; s++) {
+        if (g_ref_slots[s].key == shared_pkg) CHECK(g_ref_slots[s].ref == 1ULL);
+        else if (g_ref_slots[s].key != 0ULL) CHECK(g_ref_slots[s].ref == 0ULL);
+    }
+
+    /* Enter Mission 2: shared_pkg is still resident (skips CallPkgRequest), while the (owned_m1 - 1) unloaded packages request cleanly! */
     g_pkg_request_calls = 0;
     g_pkg_requested_items = 0;
     game_state = HF_STATE_MISSION;
     Seconds(6);
-    CHECK(g_pkg_request_calls == 6u && g_pkg_requested_items == 6u);
+    CHECK(g_pkg_request_calls == owned_m1 - 1u && g_pkg_requested_items == owned_m1 - 1u);
     CHECK(g_faction_resident[CHAOS_BOTS] && g_faction_resident[CHAOS_BUGS]);
 
-    /* 3. Safety guards: inconclusive PackageStateExe (-1), shared refcnt > 1, or unowned package must NEVER overwrite ref_count! */
-    game_state = HF_STATE_SHIP;
-    Seconds(1);
-    AddExeResidentPkg(saved_unloaded[0], 2u, 0u); /* unloaded */
-    AddExeResidentPkg(saved_unloaded[1], 2u, 0u); /* unloaded, shared ref=2 */
-    AddExeResidentPkg(saved_unloaded[2], 2u, 0u); /* unloaded, unowned */
+    /* 3. Mid-mission eviction watchdog + safety guards: inconclusive PackageStateExe (-1), shared refcnt > 1, or unowned package must NEVER overwrite ref_count! */
+    uint64_t saved_unloaded[3] = {
+        g_preload_pkgs[CHAOS_BOTS][1],
+        g_preload_pkgs[CHAOS_BOTS][2],
+        g_preload_pkgs[CHAOS_BUGS][0]
+    };
+    AddExeResidentPkg(saved_unloaded[0], 2u, 0u); /* mid-mission evicted, Chaos-owned ref=1 */
+    AddExeResidentPkg(saved_unloaded[1], 2u, 0u); /* mid-mission evicted, shared ref=2 */
+    AddExeResidentPkg(saved_unloaded[2], 2u, 0u); /* mid-mission evicted, unowned */
     for (uint32_t s = 0; s < 256u; s++) {
         if (g_ref_slots[s].key == saved_unloaded[1]) g_ref_slots[s].ref = 2ULL;
     }
-    /* Remove saved_unloaded[2] from g_chaos_owned_pkgs to simulate external engine owner */
     for (uint32_t oi = 0; oi < g_chaos_owned_pkg_count; oi++) {
         if (g_chaos_owned_pkgs[oi] == saved_unloaded[2]) {
             g_chaos_owned_pkgs[oi] = g_chaos_owned_pkgs[--g_chaos_owned_pkg_count];
@@ -1790,30 +2057,124 @@ static void TestV035Mission2PreloadRearmAndCoopSafeRoster(void)
     memcpy(&saved_res_ptr, g_exe_mgr_mem + 0x208u, 8);
     uintptr_t zero_ptr = 0;
     memcpy(g_exe_mgr_mem + 0x208u, &zero_ptr, 8);
-    CHECK(PackageStateExe((uintptr_t)g_arena_exe, sizeof g_arena_exe, saved_unloaded[0]) == -1);
+    CHECK(PackageStateExe((uintptr_t)g_arena_exe, kArenaExeSize, saved_unloaded[0]) == -1);
     g_pkg_request_calls = 0;
-    game_state = HF_STATE_MISSION;
-    Seconds(2);
-    /* Zero requests and zero ref_count clobbers while PackageStateExe == -1! */
+    Seconds(6); /* crosses 5.0s residency watchdog while PackageStateExe == -1 */
     CHECK(g_pkg_request_calls == 0u);
     for (uint32_t s = 0; s < 256u; s++) {
         if (g_ref_slots[s].key == saved_unloaded[0]) CHECK(g_ref_slots[s].ref == 1ULL);
         if (g_ref_slots[s].key == saved_unloaded[1]) CHECK(g_ref_slots[s].ref == 2ULL);
         if (g_ref_slots[s].key == saved_unloaded[2]) CHECK(g_ref_slots[s].ref == 1ULL);
     }
-    /* Restore valid resources pointer: ONLY saved_unloaded[0] (Chaos-owned & ref==1) re-arms; ref==2 and unowned stay intact! */
+    /* Restore valid resources pointer: 5.0s watchdog catches eviction:
+     *   - saved_unloaded[0] (Chaos-owned & ref==1) re-arms in-place (1 -> 0 -> 1)
+     *   - saved_unloaded[1] (Chaos-owned & ref==2) preserves external ref==2 without deadlocking
+     *   - saved_unloaded[2] (unowned, externally held ref==1) acquires Chaos's +1 ref (1 -> 2) */
     memcpy(g_exe_mgr_mem + 0x208u, &saved_res_ptr, 8);
-    Seconds(3);
-    CHECK(g_pkg_request_calls == 1u);
+    Seconds(6);
+    CHECK(g_pkg_request_calls == 2u);
     for (uint32_t s = 0; s < 256u; s++) {
+        if (g_ref_slots[s].key == saved_unloaded[0]) CHECK(g_ref_slots[s].ref == 1ULL);
         if (g_ref_slots[s].key == saved_unloaded[1]) CHECK(g_ref_slots[s].ref == 2ULL);
-        if (g_ref_slots[s].key == saved_unloaded[2]) CHECK(g_ref_slots[s].ref == 1ULL);
+        if (g_ref_slots[s].key == saved_unloaded[2]) CHECK(g_ref_slots[s].ref == 2ULL);
     }
 }
 
 static HfDifficultySettings g_mock_d11_row;
 static uintptr_t g_mock_d11_ptr_override = 0u;
 static unsigned g_mock_proj_calls = 0;
+static int g_mock_proj_result = HF_ACT_DONE;
+static uint32_t g_last_proj_type = 0u;
+static float g_last_proj_pos[3] = {0};
+static float g_last_proj_dir[3] = {0};
+typedef struct RecordedProj {
+    uint32_t type;
+    float pos[3];
+    float dir[3];
+} RecordedProj;
+static RecordedProj g_recent_projs[32];
+static unsigned g_recent_proj_count = 0u;
+
+static HfStratagemSettings g_mock_strat_rows[8];
+static uint64_t g_mock_strat_payloads[8];
+static uint32_t g_mock_strat_count = 0u;
+static unsigned g_mock_add_entity_calls = 0u;
+static uint64_t g_mock_last_entity_base = 0ULL;
+static char g_mock_last_entity_name[128] = {0};
+static unsigned g_mock_beacon_calls = 0u;
+static uint32_t g_mock_last_beacon_stype = 0u;
+static float g_mock_last_beacon_pos[3] = {0};
+
+static uint64_t Murmur64ATest_(const char* s)
+{
+    const uint64_t m = 0xc6a4a7935bd1e995ULL;
+    const int r = 47;
+    size_t len = strlen(s);
+    uint64_t h = len * m;
+    const uint8_t* data = (const uint8_t*)s;
+    const uint8_t* end = data + (len & ~(size_t)7u);
+    while (data != end) {
+        uint64_t k = 0;
+        memcpy(&k, data, 8);
+        k *= m; k ^= k >> r; k *= m;
+        h ^= k; h *= m;
+        data += 8;
+    }
+    switch (len & 7u) {
+        case 7: h ^= (uint64_t)data[6] << 48; /* fallthrough */
+        case 6: h ^= (uint64_t)data[5] << 40; /* fallthrough */
+        case 5: h ^= (uint64_t)data[4] << 32; /* fallthrough */
+        case 4: h ^= (uint64_t)data[3] << 24; /* fallthrough */
+        case 3: h ^= (uint64_t)data[2] << 16; /* fallthrough */
+        case 2: h ^= (uint64_t)data[1] << 8;  /* fallthrough */
+        case 1: h ^= (uint64_t)data[0]; h *= m;
+    }
+    h ^= h >> r; h *= m; h ^= h >> r;
+    return h;
+}
+
+static uint64_t MockAddEntity(HfMod* m, const HfEntity* ent)
+{
+    (void)m;
+    if (!ent || ent->size != sizeof(HfEntity) || !ent->name) return 0ULL;
+    ++g_mock_add_entity_calls;
+    g_mock_last_entity_base = ent->base;
+    snprintf(g_mock_last_entity_name, sizeof g_mock_last_entity_name, "%s", ent->name);
+    return Murmur64ATest_(ent->name);
+}
+
+static uint32_t MockAddStratagem(HfMod* m, const HfStratagem* st)
+{
+    (void)m;
+    if (!st || st->size != sizeof(HfStratagem) || !st->name || g_mock_strat_count >= 8u) return 0u;
+    uint32_t idx = g_mock_strat_count++;
+    uint32_t stype = 150u + idx;
+    HfStratagemSettings* row = &g_mock_strat_rows[idx];
+    memset(row, 0, sizeof *row);
+    row->type = stype;
+    /* Simulate Eagle base inheriting HF_TRAIT_EAGLE & Eagle Rearm linked_type before sanitization */
+    row->traits = (st->flags ? st->flags : HF_TRAIT_ARMOR_PIERCING) | HF_TRAIT_EAGLE;
+    row->linked_type = HF_STRATAGEM_EAGLE_REARM;
+    row->call_in_time = 2.5f;
+    row->package = CHAOS_PKG_EAGLE_BASE;
+    g_mock_strat_payloads[idx] = (st->payload && st->payload_count > 0u) ? st->payload[0] : 0ULL;
+    return stype;
+}
+
+static uintptr_t MockStratagemRow(uint32_t type)
+{
+    if (type < 150u || type >= 150u + g_mock_strat_count) return 0u;
+    return (uintptr_t)&g_mock_strat_rows[type - 150u];
+}
+
+static int MockActivateBeacon(uint32_t stype, const float pos[3])
+{
+    ++g_mock_beacon_calls;
+    g_mock_last_beacon_stype = stype;
+    if (pos) memcpy(g_mock_last_beacon_pos, pos, 12);
+    return 1;
+}
+
 static uintptr_t MockDifficultyRow(uint32_t level)
 {
     if (level == 11u) return g_mock_d11_ptr_override ? g_mock_d11_ptr_override : (uintptr_t)&g_mock_d11_row;
@@ -1821,9 +2182,18 @@ static uintptr_t MockDifficultyRow(uint32_t level)
 }
 static int MockSpawnProjectile(HfMod* m, uint32_t type, const float pos[3], const float dir[3])
 {
-    (void)m; (void)type; (void)pos; (void)dir;
+    (void)m;
     ++g_mock_proj_calls;
-    return 1;
+    g_last_proj_type = type;
+    if (pos) memcpy(g_last_proj_pos, pos, 12);
+    if (dir) memcpy(g_last_proj_dir, dir, 12);
+    if (g_recent_proj_count < 32u) {
+        RecordedProj* rp = &g_recent_projs[g_recent_proj_count++];
+        rp->type = type;
+        if (pos) memcpy(rp->pos, pos, 12);
+        if (dir) memcpy(rp->dir, dir, 12);
+    }
+    return g_mock_proj_result;
 }
 static const char* MockOrigText(uint32_t id, void* a, void* b, void* c)
 {
@@ -1836,7 +2206,7 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     /* 1. Havok kPhysicsPools uncap: verifies vanilla & HellForge 0.1.47 pins, setup-already-ran guard, & pin corruption fail-closed */
     InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 11u);
     ResetMockCountersAndModState();
-    for (unsigned i = 0; i < 6u; i++) {
+    for (unsigned i = 0; i < UK_PHYSICS_POOL_COUNT; i++) {
         const UkPhysicsPoolPatch* p = &kUkPhysicsPools[i];
         memcpy(g_arena_game + p->rva, p->prefix, p->value_off);
         uint32_t v = (i & 1u) ? p->hf0147_val : p->vanilla_val;
@@ -1845,7 +2215,7 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     uint64_t zero_setup = 0ULL;
     memcpy(g_arena_game + UK_PHYSICS_SETUP_RVA, &zero_setup, 8u);
     CHECK(UltrakillPatchPoolsWithOps((uintptr_t)g_arena_game, kArenaGameSize, MockRead, MockWrite) == 1);
-    for (unsigned i = 0; i < 6u; i++) {
+    for (unsigned i = 0; i < UK_PHYSICS_POOL_COUNT; i++) {
         uint32_t got = 0u;
         memcpy(&got, g_arena_game + kUkPhysicsPools[i].rva + kUkPhysicsPools[i].value_off, 4u);
         CHECK(got == kUkPhysicsPools[i].ultrakill_val);
@@ -1897,7 +2267,7 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     void* p_ctx = mock_ctx;
     void* p_lg = mock_lg;
     uint32_t lg_mode = 3u;
-    float r_init = 0.76f, r_border = 0.93f;
+    float r_init = 0.76f, r_border = 0.98f;
     memcpy(g_arena_game + UK_CONTEXT_RVA, &p_ctx, 8);
     memcpy(mock_ctx + UK_CONTEXT_LG_OFF, &p_lg, 8);
     memcpy(mock_lg + UK_LG_MODE_OFF, &lg_mode, 4);
@@ -1924,13 +2294,14 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
 
     CHECK(g_ultrakill.d12_applied == 1);
-    CHECK(g_mock_d11_row.encounter_points == 1500.0f && g_mock_d11_row.patrol_cap[0] == 32u);
-    CHECK(fabsf(g_mock_d11_row.map_radius[0] - 0.92f) < 0.001f);
-    CHECK(strcmp(UltrakillTextDetour(0x55AA0011u, NULL, NULL, NULL), "LEVEL 12: CLONE WARS") == 0);
+    CHECK(g_mock_d11_row.encounter_points == 1500.0f && g_mock_d11_row.patrol_cap[0] == 24u);
+    CHECK(g_mock_d11_row.major_objectives == 1u && g_mock_d11_row.optional_objectives == 5u);
+    CHECK(fabsf(g_mock_d11_row.map_radius[0] - 2.000f) < 0.001f);
+    CHECK(strcmp(UltrakillTextDetour(0x55AA0011u, NULL, NULL, NULL), "CLONE WARS") == 0);
     CHECK(strcmp(UltrakillTextDetour(0x55AA0012u, NULL, NULL, NULL), "12") == 0);
     CHECK(strcmp(UltrakillTextDetour(0x99999999u, NULL, NULL, NULL), "HELL FORGE") == 0);
 
-    /* Run 25 frames at 60 FPS -> verifies paced <= 4 SpawnRosterRow/frame, lg+0x2D70 -> 0.92f, and 1,600+ virtual battalion units! */
+    /* Run frames at 60 FPS -> verifies paced <= 2 SpawnRosterRow/frame, preserved lg+0x2D70 (0.76f), and 1,600+ virtual battalion units! */
     unsigned max_roster_per_frame = 0u;
     for (int f = 0; f < 180; f++) {
         unsigned before = g_roster_calls;
@@ -1940,8 +2311,8 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     }
     float live_r = 0.0f;
     memcpy(&live_r, mock_lg + UK_LG_PLAYABLE_RADIUS_OFF, 4);
-    CHECK(fabsf(live_r - 0.92f) < 0.002f);
-    CHECK(max_roster_per_frame <= UK_MAX_SPAWNS_PER_FRAME);
+    CHECK(fabsf(live_r - 0.76f) < 0.002f && fabsf(g_ultrakill.live_radius_factor - 0.76f) < 0.002f);
+    CHECK(max_roster_per_frame <= UK_MAX_SPAWNS_PER_FRAME && UK_MAX_SPAWNS_PER_FRAME == 2u);
     CHECK(g_ultrakill.multi_ring_spawns_total >= 12u);
     CHECK(g_ultrakill.virtual_units_total >= 1580u && g_ultrakill.virtual_units_total <= 2200u);
 
@@ -2009,8 +2380,8 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     role = HF_SESSION_HOST;
     Tick(self, 1.0f / 60.0f, NULL);
     CHECK(g_ultrakill.d12_applied == 1);
-    CHECK(fabsf(g_mock_d11_row.map_radius[0] - 0.92f) < 0.001f);
-    CHECK(strcmp(UltrakillTextDetour(0x55AA0011u, NULL, NULL, NULL), "LEVEL 12: CLONE WARS") == 0);
+    CHECK(fabsf(g_mock_d11_row.map_radius[0] - 2.000f) < 0.001f);
+    CHECK(strcmp(UltrakillTextDetour(0x55AA0011u, NULL, NULL, NULL), "CLONE WARS") == 0);
 
     /* Ship-state lobby transitions: HOST -> JOINER -> SOLO also synchronize D12 row immediately */
     game_state = HF_STATE_SHIP;
@@ -2020,7 +2391,7 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     CHECK(g_ultrakill.d12_applied == 0 && fabsf(g_mock_d11_row.map_radius[0] - 0.76f) < 0.001f);
     role = HF_SESSION_SOLO;
     Tick(self, 1.0f / 60.0f, NULL);
-    CHECK(g_ultrakill.d12_applied == 1 && fabsf(g_mock_d11_row.map_radius[0] - 0.92f) < 0.001f);
+    CHECK(g_ultrakill.d12_applied == 1 && fabsf(g_mock_d11_row.map_radius[0] - 2.000f) < 0.001f);
     game_state = HF_STATE_MISSION;
 
     /* Switch back to standard mode -> restores Difficulty 11 row byte-for-byte! */
@@ -2268,7 +2639,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     fclose(rf);
     reg_buf[rlen] = '\0';
     CHECK(strstr(reg_buf, "\"mixId\":111111") != NULL);
-    CHECK(strstr(reg_buf, "\"mixId\":3440558350,\"copyOf\":2695783738,\"level\":12") != NULL);
+    CHECK(strstr(reg_buf, "\"mixId\":2686115976,\"copyOf\":2695783738,\"level\":12") != NULL);
 
     /* 2. Verify D12ComputeBoardSlot across standard (<=6 regions), Super Earth (7 regions), and Cyberstan (8 regions) */
     uint8_t std_regions[6 * 0x18] = {0};
@@ -2317,7 +2688,30 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     memset(hf_table, 0, 0x8000u);
     memset(hf_code, 0x90, 0x1000u);
 
-    /* Populate row 11 ("HELL FORGE") inside moved 15-row table */
+    /* Populate row 10 ("SUPER HELLDIVE") and row 11 ("HELL FORGE") inside moved 15-row table */
+    HfDifficultySettings* row10 = (HfDifficultySettings*)(hf_table + 9u * D12_ROW_BYTES);
+    row10->unlock_item = D12_SUPER_HELLDIVE_ITEM;
+    row10->level = 10u;
+    static const uint32_t kMockRow10Outposts[20] = {
+        0u, 4u, 3u, 2u, 1u,
+        0u, 5u, 3u, 2u, 1u,
+        0u, 4u, 2u, 1u, 1u,
+        0u, 0u, 0u, 0u, 0u
+    };
+    static const uint32_t kMockRow11MarathonOutposts[20] = {
+        0u, 10u, 8u, 5u, 3u,
+        0u, 13u, 8u, 5u, 3u,
+        0u, 10u, 5u, 3u, 3u,
+        0u,  0u, 0u, 0u, 0u
+    };
+    static const uint32_t kExpectedRow12Outposts[20] = {
+        0u, 5u, 4u, 2u, 1u,
+        0u, 6u, 4u, 2u, 1u,
+        0u, 5u, 2u, 1u, 1u,
+        0u, 0u, 0u, 0u, 0u
+    };
+    memcpy(row10->outposts, kMockRow10Outposts, sizeof kMockRow10Outposts);
+
     HfDifficultySettings* row11 = (HfDifficultySettings*)(hf_table + 10u * D12_ROW_BYTES);
     row11->unlock_item = 0x11111111u;
     row11->level = 11u;
@@ -2326,15 +2720,16 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     row11->encounter_points = 1100.0f;
     row11->guardforce_points = 900.0f;
     row11->spawner_cooldown = 14.0f;
-    for (int i = 0; i < 4; ++i) row11->map_radius[i] = 0.76f;
+    memcpy(row11->outposts, kMockRow11MarathonOutposts, sizeof kMockRow11MarathonOutposts);
+    for (int i = 0; i < 4; ++i) row11->map_radius[i] = 2.00f;
     ((uint8_t*)row11)[0xECu] = 11u;
 
-    /* Populate moved bands & distance after 15 rows */
+    /* Populate moved bands & distance after 15 rows (HellForge Level 11 2.0x scaled distance row: 0.76 * 2.0 = 1.52f) */
     uint8_t* hf_bands = hf_table + 15u * D12_ROW_BYTES;
     uint8_t* hf_dist  = hf_bands + 11u * 8u;
     uint64_t sh_band = 0xCAFEBABE12345678ULL;
     memcpy(hf_bands + 10u * 8u, &sh_band, 8u);
-    float d11_dist[3] = {0.76f, 0.76f, 0.76f};
+    float d11_dist[3] = {1.52f, 1.52f, 1.52f};
     memcpy(hf_dist + 10u * 12u, d11_dist, 12u);
 
     int32_t band_disp = (int32_t)((int64_t)(uintptr_t)hf_bands - (int64_t)(uintptr_t)g_arena_game);
@@ -2387,8 +2782,15 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     CdHostOptions def_opts = cd_host_options_defaults();
     CHECK(def_opts.theater_preset == CD_THEATER_CLONE_WARS);
 
-    /* 3a. Verify fail-closed prerequisite checks (including distance & bound opcode prefixes) AND full transactional rollback! */
+    /* 3a. Verify fail-closed prerequisite checks (including row10 level, distance & bound opcode prefixes) AND full transactional rollback! */
     {
+        /* Row 10 level mismatch refuses before touching anything */
+        row10->level = 9u;
+        D12NativeSlotState bad_r10 = {0};
+        CHECK(D12TryInstallNativeSlot(&bad_r10, api, self, (uintptr_t)g_arena_game, kArenaGameSize, &def_opts) == -1);
+        CHECK(bad_r10.state == -1 && bad_r10.rw_mem == NULL && bad_r10.rx_mem == NULL);
+        row10->level = 10u;
+
         /* Distance site displacement mismatch refuses before touching anything */
         int32_t bad_disp = dist_disp + 0x100;
         memcpy(g_arena_game + kD12DistanceSites[4].rva + kD12DistanceSites[4].disp_at, &bad_disp, 4u);
@@ -2502,12 +2904,34 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     CHECK(D12TryInstallNativeSlot(&d12s, api, self, (uintptr_t)g_arena_game, kArenaGameSize, &def_opts) == 1);
     CHECK(d12s.state == 1 && d12s.row12 == (HfDifficultySettings*)((uint8_t*)row11 + D12_ROW_BYTES));
 
-    /* Verify Row 11 ("HELL FORGE") is 100% UNTOUCHED while Row 12 ("LEVEL 12: CLONE WARS") is populated! */
-    CHECK(row11->level == 11u && fabsf(row11->encounter_points - 1100.0f) < 0.01f && fabsf(row11->map_radius[0] - 0.76f) < 0.001f);
+    /* Verify Row 11 ("HELL FORGE") is 100% UNTOUCHED while Row 12 ("CLONE WARS") preserves HellForge Level 11's
+     * 2.000f (>= 1.900f floor) map_radius without double-scaling SpreadLocations distance[11], and keeps 1.20x outposts! */
+    CHECK(row11->level == 11u && fabsf(row11->encounter_points - 1100.0f) < 0.01f && fabsf(row11->map_radius[0] - 2.00f) < 0.001f);
+    CHECK(memcmp(row11->outposts, kMockRow11MarathonOutposts, sizeof kMockRow11MarathonOutposts) == 0);
     CHECK(d12s.row12->level == 12u && d12s.row12->unlock_item == D12_UNLOCK_ITEM_ID);
     CHECK(d12s.row12->name_text == D12_NAME_TEXT_ID && d12s.row12->description_text == D12_NUM_TEXT_ID);
     CHECK(((const uint8_t*)d12s.row12)[0xECu] == 11u);
-    CHECK(fabsf(d12s.row12->encounter_points - 1500.0f) < 0.01f && fabsf(d12s.row12->map_radius[0] - 0.92f) < 0.001f);
+    CHECK(d12s.row12->major_objectives == 1u && d12s.row12->optional_objectives == 5u);
+    CHECK(fabsf(d12s.row12->encounter_points - 1500.0f) < 0.01f && fabsf(d12s.row12->map_radius[0] - 2.000f) < 0.001f);
+    CHECK(memcmp(d12s.row12->outposts, kExpectedRow12Outposts, sizeof kExpectedRow12Outposts) == 0);
+    {
+        float dist12[3] = {0};
+        memcpy(dist12, d12s.rw_mem + 0x12500u + 11u * 12u, sizeof dist12);
+        CHECK(fabsf(dist12[0] - 1.520f) < 0.001f && fabsf(dist12[1] - 1.520f) < 0.001f && fabsf(dist12[2] - 1.520f) < 0.001f);
+
+        /* User/profile radius below 1.900f on D12 clamps to >= 1.900f and scales d12_distance[11] proportionally (1.52 * 0.95 = 1.444) */
+        CdHostOptions sub_floor_opts = def_opts;
+        sub_floor_opts.map_radius_permille = 785;
+        D12PopulateRow12(&d12s, &sub_floor_opts);
+        memcpy(dist12, d12s.rw_mem + 0x12500u + 11u * 12u, sizeof dist12);
+        CHECK(fabsf(d12s.row12->map_radius[0] - 1.900f) < 0.001f);
+        CHECK(fabsf(dist12[0] - 1.444f) < 0.002f && fabsf(dist12[1] - 1.444f) < 0.002f && fabsf(dist12[2] - 1.444f) < 0.002f);
+        CHECK(memcmp(d12s.row12->outposts, kExpectedRow12Outposts, sizeof kExpectedRow12Outposts) == 0);
+
+        D12PopulateRow12(&d12s, &def_opts);
+        memcpy(dist12, d12s.rw_mem + 0x12500u + 11u * 12u, sizeof dist12);
+        CHECK(fabsf(d12s.row12->map_radius[0] - 2.000f) < 0.001f && fabsf(dist12[0] - 1.520f) < 0.001f);
+    }
 
     /* Verify kIconStub, companion iconChecks (+0x9D0..+0xA00), & kRadiiStub flipped jne (0x85/0x75) -> jb (0x82/0x72), and bounds/ranges widened 11 -> 12 */
     CHECK(hf_code[0x040u + 4u] == 0x82u);
@@ -2527,11 +2951,11 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
      * and serves "LEVEL 12: STORMTROOPER" in EmpireDivers vs "LEVEL 12: CLONE WARS" in Clonedivers / Regular! */
     g_d12_slot.state = 1;
     role = HF_SESSION_JOINER;
-    CHECK(strcmp(UltrakillTextDetour(D12_NAME_TEXT_ID, NULL, NULL, NULL), "LEVEL 12: CLONE WARS") == 0);
+    CHECK(strcmp(UltrakillTextDetour(D12_NAME_TEXT_ID, NULL, NULL, NULL), "CLONE WARS") == 0);
     CHECK(strcmp(UltrakillTextDetour(D12_NUM_TEXT_ID, NULL, NULL, NULL), "12") == 0);
     CHECK(strcmp(UltrakillTextDetour(0x55AA0011u, NULL, NULL, NULL), "HELL FORGE") == 0);
 
-    /* Explicit activeMode="empire" in CdHostOptions -> "LEVEL 12: STORMTROOPER" on both Joiner & Host */
+    /* Explicit activeMode="empire" in CdHostOptions -> "STORMTROOPER" on both Joiner & Host */
     {
         CdHostOptions parsed_emp;
         const char* emp_json = "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"total-war\",\"heavySeaf\":\"constant\",\"activeMode\":\"empire\",\"fasterCorpseCleanup\":true}";
@@ -2548,11 +2972,11 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
 
         g_host_opts = parsed_emp;
         RefreshActivePackMode(0);
-        CHECK(strcmp(UltrakillTextDetour(D12_NAME_TEXT_ID, NULL, NULL, NULL), "LEVEL 12: STORMTROOPER") == 0);
+        CHECK(strcmp(UltrakillTextDetour(D12_NAME_TEXT_ID, NULL, NULL, NULL), "STORMTROOPER") == 0);
 
-        /* Forced level12-ultrakill still displays "LEVEL 12: ULTRAKILL" */
+        /* Forced level12-ultrakill displays "ULTRAKILL" */
         g_host_opts.theater_preset = CD_THEATER_LEVEL12_ULTRAKILL;
-        CHECK(strcmp(UltrakillTextDetour(D12_NAME_TEXT_ID, NULL, NULL, NULL), "LEVEL 12: ULTRAKILL") == 0);
+        CHECK(strcmp(UltrakillTextDetour(D12_NAME_TEXT_ID, NULL, NULL, NULL), "ULTRAKILL") == 0);
 
         /* hellforge-mods.json auto-detection (including stray disabled demo Empire pack + enabled r54 Empire pack) */
         CdActiveMode det_mode = CD_MODE_AUTO;
@@ -2573,7 +2997,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
 
         g_host_opts = cd_host_options_defaults();
         RefreshActivePackMode(0);
-        CHECK(strcmp(UltrakillTextDetour(D12_NAME_TEXT_ID, NULL, NULL, NULL), "LEVEL 12: CLONE WARS") == 0);
+        CHECK(strcmp(UltrakillTextDetour(D12_NAME_TEXT_ID, NULL, NULL, NULL), "CLONE WARS") == 0);
     }
     g_d12_slot.state = 0;
 
@@ -2744,12 +3168,12 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     Tick(self, 1.0f / 60.0f, NULL);
     CHECK(config.cooldown == 150 && config.total_cap == 12 && g_ultrakill.virtual_units_total == 0u);
 
-    mock_lg[CD_LG_DIFFICULTY_OFF] = 12u; /* Playing Difficulty 12 ("LEVEL 12: CLONE WARS")! */
+    mock_lg[CD_LG_DIFFICULTY_OFF] = 12u; /* Playing Difficulty 12 ("CLONE WARS")! */
     for (int f = 0; f < 30; ++f) Tick(self, 1.0f / 60.0f, NULL);
-    CHECK(config.cooldown == 12 && config.total_cap == 820 && g_ultrakill.virtual_units_total >= 1900u);
+    CHECK(config.cooldown == 10 && config.grace == 7 && config.total_cap == 560 && g_ultrakill.virtual_units_total >= 1900u);
 
     /* 5. Verify full startup sequence: HF_EVENT_GAME_LOADED -> StratagemsInstalled overwrites registered-items.json ->
-     *    Ship Tick / HF_EVENT_ENTITIES_READY automatically restores mixId=3440558350 while keeping stratagems + D11! */
+     *    Ship Tick / HF_EVENT_ENTITIES_READY automatically restores mixId=2686115976 while keeping stratagems + D11! */
     {
         snprintf(g_mock_logs_dir, sizeof g_mock_logs_dir, "%s", logs_dir);
         api->logs_folder = MockLogsFolder;
@@ -2772,7 +3196,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
               "]}\n", ow);
         fclose(ow);
 
-        /* 0.30s on Ship -> g_d12_sync_poll detects changed size/mtime and re-splices mixId=3440558350 automatically! */
+        /* 0.30s on Ship -> g_d12_sync_poll detects changed size/mtime and re-splices mixId=2686115976 automatically! */
         Tick(self, 0.30f, NULL);
         FILE* vf = fopen(reg_file, "rb");
         CHECK(vf != NULL);
@@ -2782,7 +3206,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         vbuf[vlen] = '\0';
         CHECK(strstr(vbuf, "\"mixId\":4179658842") != NULL);
         CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-        CHECK(strstr(vbuf, "\"mixId\":3440558350,\"copyOf\":2695783738,\"level\":12") != NULL);
+        CHECK(strstr(vbuf, "\"mixId\":2686115976,\"copyOf\":2695783738,\"level\":12") != NULL);
 
         /* Simulate a second rewrite of identical byte length or later mtime right before HF_EVENT_ENTITIES_READY */
         ow = fopen(reg_file, "wb");
@@ -2797,7 +3221,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         fclose(vf);
         vbuf[vlen] = '\0';
         CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-        CHECK(strstr(vbuf, "\"mixId\":3440558350,\"copyOf\":2695783738,\"level\":12") != NULL);
+        CHECK(strstr(vbuf, "\"mixId\":2686115976,\"copyOf\":2695783738,\"level\":12") != NULL);
 
         /* Simulate an atomic MoveFileExW replacement with IDENTICAL byte length & IDENTICAL forced mtime:
          * NTFS file index check MUST still detect the replacement on a normal non-forced poll (`force_read=0`)! */
@@ -2839,7 +3263,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             vlen = fread(vbuf, 1, sizeof(vbuf) - 1u, vf);
             fclose(vf);
             vbuf[vlen] = '\0';
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") != NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
 
             /* Review #3 P1a: Exclusive open failure (ERROR_SHARING_VIOLATION) on an existing registry MUST
              * fail closed (return 0) and NEVER fall through as an absent registry or overwrite existing items! */
@@ -2859,7 +3283,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             fclose(vf);
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":55443322") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") == NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") == NULL);
 
             /* Review #3 P1b: Concurrent HellForge WriteRegisteredItems() (CREATE_ALWAYS + FILE_SHARE_READ)
              * firing ONE instruction before MoveFileExW (stage == 1) MUST NOT lose mixId=99887766! */
@@ -2881,7 +3305,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":99887766") != NULL);
             CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") != NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
 
             /* Review #3 P1c & Review #5 P1: Concurrent atomic-replacement registry writers at BOTH stage 0 (mode 2)
              * AND stage 1 (modes 3 & 4) serialize via non-recursive LockFileEx on registered-items.json.lock with zero lost items! */
@@ -2908,7 +3332,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":77665544") != NULL);
             CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") != NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
 
             /* Stage 1 (mode 3): concurrent splice-and-POSIX-replace writer arriving right before D12ReplaceFilePosixAtomic */
             ow = fopen(reg_file, "wb");
@@ -2933,10 +3357,10 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":88776655") != NULL);
             CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") != NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
 
             /* Stage 1 (mode 4): concurrent full-snapshot atomic replacement arriving right before D12ReplaceFilePosixAtomic
-             * is NEVER overwritten by D12's stale snapshot, and D12SyncUnlockItemInFolder re-splices 3440558350 cleanly! */
+             * is NEVER overwritten by D12's stale snapshot, and D12SyncUnlockItemInFolder re-splices 2686115976 cleanly! */
             ow = fopen(reg_file, "wb");
             CHECK(ow != NULL);
             fputs("{\"format\":1,\"items\":[{\"kind\":\"difficulty\",\"mixId\":3369641098,\"copyOf\":2695783738,\"level\":11,\"mod\":\"skyeshade.hell-forge\",\"name\":\"hell_forge\"}]}\n", ow);
@@ -2960,7 +3384,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":44332211") != NULL);
             CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") != NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
 
             /* Review #4 P1: Forced unsupported POSIX rename (`FileRenameInfoEx` unavailable) MUST fail closed
              * without closing `hIn` prior to replacement and without overwriting existing registry items! */
@@ -2978,7 +3402,38 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             fclose(vf);
             vbuf[vlen] = '\0';
             CHECK(strstr(vbuf, "\"mixId\":66554433") != NULL);
-            CHECK(strstr(vbuf, "\"mixId\":3440558350") == NULL);
+            CHECK(strstr(vbuf, "\"mixId\":2686115976") == NULL);
+        }
+
+        /* HellForge 0.5.0-beta schema: "capacity":{"items":40960,...} precedes "items":[...],
+         * and "attachments":[],"patterns":[] follow "items". Splicing MUST insert inside "items":[...]
+         * and NEVER corrupt "patterns":[] into "patterns":[,{...}]. */
+        {
+            static const char kHf05NonEmpty[] =
+                "{\"format\":1,\"capacity\":{\"items\":40960,\"packages\":1024},\"customizeCards\":127,"
+                "\"items\":[{\"kind\":\"difficulty\",\"mixId\":3369641098,\"copyOf\":2695783738,\"level\":11,"
+                "\"mod\":\"skyeshade.hell-forge\",\"name\":\"skyeshade/hell_forge/hell_forge\"}],"
+                "\"attachments\":[],\"patterns\":[]}";
+            DWORD spliced_len = 0u;
+            char* spliced = D12BuildSplicedRegistryJson(kHf05NonEmpty, (DWORD)strlen(kHf05NonEmpty), &spliced_len);
+            CHECK(spliced != NULL);
+            CHECK(strstr(spliced, "\"capacity\":{\"items\":40960,\"packages\":1024}") != NULL);
+            CHECK(strstr(spliced, "\"mixId\":3369641098") != NULL);
+            CHECK(strstr(spliced, ",{\"kind\":\"difficulty\",\"mixId\":2686115976") != NULL);
+            CHECK(strstr(spliced, "],\"attachments\":[],\"patterns\":[]}") != NULL);
+            CHECK(strstr(spliced, "\"patterns\":[,") == NULL);
+            free(spliced);
+
+            static const char kHf05Empty[] =
+                "{\"format\":1,\"capacity\":{\"items\":40960,\"packages\":1024},\"customizeCards\":127,"
+                "\"items\":[],\"attachments\":[],\"patterns\":[]}";
+            spliced_len = 0u;
+            spliced = D12BuildSplicedRegistryJson(kHf05Empty, (DWORD)strlen(kHf05Empty), &spliced_len);
+            CHECK(spliced != NULL);
+            CHECK(strstr(spliced, "\"items\":[{\"kind\":\"difficulty\",\"mixId\":2686115976") != NULL);
+            CHECK(strstr(spliced, "],\"attachments\":[],\"patterns\":[]}") != NULL);
+            CHECK(strstr(spliced, "\"items\":[,") == NULL);
+            free(spliced);
         }
 
         api->logs_folder = NULL;
@@ -3018,8 +3473,8 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         game_state = HF_STATE_MISSION;
         mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
         for (int f = 0; f < 10; ++f) Tick(self, 1.0f / 60.0f, NULL);
-        CHECK(config.enabled == 1 && config.cooldown == 12 && config.total_cap == 820 &&
-              config.squad_size == 6 && config.mission_budget == 15000);
+        CHECK(config.enabled == 1 && config.cooldown == 10 && config.grace == 7 && config.total_cap == 560 &&
+              config.squad_size == 24 && config.mission_budget == 25000);
 
         /* Return D12 -> Ship -> D5: MUST restore custom `options.ini` settings (NOT retain D12 settings)! */
         game_state = HF_STATE_SHIP;
@@ -3036,7 +3491,8 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         char session_edit[512];
         snprintf(session_edit, sizeof session_edit,
                  "session=%lu\nenabled=1\ncooldown_seconds=95\nlanding_grace_seconds=35\ntotal_cap=16\n"
-                 "faction_cap=10\nsquad_size=5\nmission_budget=48\ndroid_weight=110\nsquid_weight=70\nbug_weight=90\n",
+                 "faction_cap=10\nsquad_size=5\nmission_budget=48\ndroid_weight=110\nsquid_weight=70\nbug_weight=90\n"
+                 "air_runs_enabled=1\natte_walker_support=1\n",
                  token);
         CHECK(WriteTextWithMtime(bridge, session_edit, 134600000000000000ULL));
         Seconds(2);
@@ -3048,7 +3504,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         game_state = HF_STATE_MISSION;
         mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
         Seconds(3);
-        CHECK(config.cooldown == 12 && config.total_cap == 820 && config.mission_budget == 15000);
+        CHECK(config.cooldown == 10 && config.total_cap == 560 && config.mission_budget == 25000);
 
         /* Transition D12 -> Ship -> D5: MUST restore explicit session settings (95 / 16 / 5 / 48)! */
         game_state = HF_STATE_SHIP;
@@ -3070,7 +3526,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
         CHECK(config.enabled == 0 && config.cooldown == 200);
         for (int f = 0; f < 5; ++f) Tick(self, 1.0f / 60.0f, NULL);
-        CHECK(config.enabled == 1 && config.cooldown == 12);
+        CHECK(config.enabled == 1 && config.cooldown == 10);
         game_state = HF_STATE_SHIP;
         Tick(self, 1.0f / 60.0f, NULL);
         game_state = HF_STATE_MISSION;
@@ -3109,6 +3565,1944 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     VirtualFree(hf_table, 0, MEM_RELEASE);
 }
 
+static void TestV230OvernightDeliverables(HfApi* api)
+{
+    /* 1. Co-op UltrakillTargetRealAiCap high density (no 420 slash!) & <= 560 GwNav::Bot Director valve */
+    CdHostOptions ho = cd_host_options_defaults();
+    CHECK(UltrakillTargetRealAiCap(&ho, 0) == 560);
+    CHECK(UltrakillTargetRealAiCap(&ho, 1) == 550);
+    ho.target_active_units = 900;
+    CHECK(UltrakillTargetRealAiCap(&ho, 0) == (int)UK_MAX_WALKING_AI_CAP);
+    CHECK(UltrakillTargetRealAiCap(&ho, 1) == (int)UK_MAX_WALKING_AI_CAP);
+
+    /* 2. Verify D12_SELECTION_END_RVA (0x175784F, HellForge MixMission partner hook) stays == 11 (0x75 jne)
+     *    while D12 row requests 1-secondary / 5-optional. This does not assert a generated main/marker count. */
+    {
+        InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 11u);
+        ResetMockCountersAndModState();
+        uint8_t* mix_stub = D12AllocNearGame((uintptr_t)g_arena_game, kArenaGameSize, 0x1000u, 0u);
+        CHECK(mix_stub != NULL);
+        memset(mix_stub, 0x90, 0x1000u);
+        static const uint8_t kMixCheck[5] = {0x83, 0x79, 0x10, 0x0B, 0x75}; /* cmp dword [rcx+0x10], 11; jne */
+        memcpy(mix_stub + 19u, kMixCheck, sizeof kMixCheck);
+        CHECK(D12WriteE9JumpPad(api, (uintptr_t)g_arena_game + D12_SELECTION_END_RVA, (uintptr_t)mix_stub, 7u) == 1);
+
+        HfDifficultySettings base11 = {0};
+        base11.level = 11u;
+        base11.major_objectives = 1u;
+        base11.optional_objectives = 8u;
+        for (int i = 0; i < 4; ++i) base11.map_radius[i] = 2.00f;
+        HfDifficultySettings row12_test = {0};
+        CdHostOptions cw_opts = cd_host_options_defaults();
+        UltrakillApplyDifficultyRow12(&row12_test, (const uint8_t*)&base11, &cw_opts);
+        CHECK(row12_test.major_objectives == 1u && row12_test.optional_objectives == 5u);
+        CHECK(fabsf(row12_test.map_radius[0] - 2.000f) < 0.001f);
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 2.000f) < 0.001f);
+        cw_opts.map_radius_permille = 785;
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 1.900f) < 0.001f);
+        cw_opts.map_radius_permille = 500;
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 1.900f) < 0.001f);
+        cw_opts.map_radius_permille = 920;
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 2.000f) < 0.001f);
+        cw_opts.map_radius_permille = 940;
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 2.000f) < 0.001f);
+        cw_opts.map_radius_permille = 1950;
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 1.950f) < 0.001f);
+        cw_opts.map_radius_permille = 2000;
+        CHECK(fabsf(UltrakillResolveRadiusFactor(&cw_opts) - 2.000f) < 0.001f);
+        CHECK(mix_stub[19u + 4u] == 0x75u); /* D11 MixMission check remains strictly == 11! */
+        VirtualFree(mix_stub, 0, MEM_RELEASE);
+    }
+
+    /* 3. End-to-end D12 Clone Wars simulation:
+     *    - PREPARE_MISSION preloading + 7s grace
+     *    - Tight <= 580/620 walking-AI Director patrol/reinforce valve
+     *    - Outer cohesive SWARM clusters (18-32 units at 95-185 m) & multi-faction foreign rotation
+     *    - > 260 m straggler recycling via RemoveEntity (0xFDC310)
+     *    - 140-380 m virtual laser salvos
+     *    - Periodic friendly Eagle Storm (30u) + enemy gunship strafing runs
+     *    - Autonomous friendly Republic AT-TE walker (EXO-49 0xC2D449ECF7FACAB1) on D12 Clones + clean Empire/Ship teardown! */
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 12u);
+    ResetMockCountersAndModState();
+    memset(&g_mock_d11_row, 0, sizeof g_mock_d11_row);
+    g_mock_d11_row.level = 11u;
+    g_mock_d11_row.major_objectives = 1u;
+    g_mock_d11_row.optional_objectives = 8u;
+    for (int i = 0; i < 4; ++i) g_mock_d11_row.map_radius[i] = 0.76f;
+    for (int f = 0; f < 3; ++f) {
+        g_mock_d11_row.patrol_cap[f] = 24u;
+        g_mock_d11_row.patrol_interval[f] = 30.0f;
+    }
+    api->difficulty_row = MockDifficultyRow;
+    api->spawn_projectile = MockSpawnProjectile;
+
+    uint8_t* mock_ctx = (uint8_t*)calloc(1, 0xAF000u);
+    uint8_t* mock_lg  = (uint8_t*)calloc(1, 0x3000u);
+    void* p_ctx = mock_ctx;
+    void* p_lg  = mock_lg;
+    uint32_t lg_mode = 3u;
+    float r_init = 0.76f, r_border = 0.93f;
+    memcpy(g_arena_game + UK_CONTEXT_RVA, &p_ctx, 8u);
+    memcpy(mock_ctx + UK_CONTEXT_LG_OFF, &p_lg, 8u);
+    memcpy(mock_lg + UK_LG_MODE_OFF, &lg_mode, 4u);
+    memcpy(mock_lg + UK_LG_PLAYABLE_RADIUS_OFF, &r_init, 4u);
+    memcpy(mock_lg + UK_LG_BORDER_RADIUS_OFF, &r_border, 4u);
+    mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
+
+    role = HF_SESSION_SOLO;
+    game_state = HF_STATE_PREPARE_MISSION;
+    subscriptions = ticks = 0u;
+    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+    g_d12_slot.state = 1;
+    g_d12_slot.row12 = &g_mock_d11_row;
+    memcpy(g_d12_slot.row12_baseline, &g_mock_d11_row, sizeof g_mock_d11_row);
+    D12PopulateRow12(&g_d12_slot, &g_host_opts);
+
+    /* The fixture must not inherit the live initializer's process-ID-based random seed. */
+    g_prng_state = 0x9E3779B9u;
+    /* Pre-stream foreign packages (Squids + Bugs) during Hellpod drop (HF_STATE_PREPARE_MISSION) */
+    for (int f = 0; f < 420; ++f) Tick(self, 1.0f / 60.0f, NULL);
+    CHECK(g_faction_resident[CHAOS_SQUIDS] && g_faction_resident[CHAOS_BUGS]);
+
+    /* Touch down in HF_STATE_MISSION -> 7s grace, autonomous AT-TE deploys, air runs fire, both foreign factions rotate! */
+    game_state = HF_STATE_MISSION;
+    g_mock_proj_calls = 0u;
+    uint32_t squids_enqueued = 0u, bugs_enqueued = 0u;
+    for (int sec = 0; sec < 45; ++sec) {
+        for (int f = 0; f < 10; ++f) {
+            Tick(self, 0.1f, NULL);
+            for (uint32_t q = 0; q < g_spawn_queue.count; ++q) {
+                uint8_t fac = g_spawn_queue.jobs[(g_spawn_queue.head + q) % UK_SPAWN_QUEUE_CAP].faction;
+                if (fac == CHAOS_SQUIDS) ++squids_enqueued;
+                else if (fac == CHAOS_BUGS) ++bugs_enqueued;
+            }
+        }
+    }
+    CHECK(squids_enqueued > 0u && bugs_enqueued > 0u); /* Both off-planet factions dropped consistently! */
+    CHECK(g_ultrakill.friendly_air_runs_total >= 1u && g_mock_proj_calls >= 8u);
+    CHECK(g_ultrakill.enemy_air_runs_total >= 1u);
+    CHECK(g_atte.active == 1 && g_atte.entity != 0u && g_atte_spawn_seen >= 1u);
+    CHECK(g_ultrakill.enemy_gunships_spawned_total >= 1u && g_gunship_spawn_seen >= 1u);
+    CHECK(g_ultrakill.atte_salvos_total >= 1u);
+    CHECK(g_ultrakill.salvos_fired_total >= 1u);
+
+    /* Verify straggler > 260 m from player (100, 200, 10) is recycled via RemoveEntity (0xFDC310) */
+    uint32_t far_eid = 30015u;
+    uint32_t fslot = far_eid % 32u;
+    g_tm_buckets[fslot].k = far_eid;
+    g_tm_buckets[fslot].v = fslot;
+    float far_pos[3] = {420.0f, 200.0f, 10.0f}; /* 320 m > 260 m */
+    memcpy(g_tm_data[fslot] + 0x2E0u, far_pos, 12u);
+    CHECK(ChaosTrackerRecordSpawnAt(&g_tracker, CHAOS_BUGS, far_eid, 0, 0.0) == 1);
+    unsigned rem_before = g_remove_entity_calls;
+    Seconds(2);
+    CHECK(g_remove_entity_calls > rem_before && !ChaosTrackerHasEntity(&g_tracker, far_eid));
+
+    /* Verify Director patrol/reinforce valve closes at walking_ai >= 480, reopens <= 430, hard cap blocks spawns at 560,
+     * and #82 emergency shedder at walking_ai >= 740 recycles up to 32 non-objective enemies > 95 m in one tick! */
+    float init_reinf = 500.0f;
+    memcpy(g_director_mem + UK_DIR_REINFORCE_BUDGET_OFF, &init_reinf, 4u);
+    /* Keep slot 0 as player avatar 101; populate slots 1..560 with walking troopers and 561..610 with corpses/Pelicans */
+    uint64_t av_res = 0x4D1C334D294DFA97ull;
+    uint32_t av_eid = 101u;
+    memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 0u, &av_res, 8u);
+    memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 8u, &av_eid, 4u);
+    for (uint32_t i = 1u; i <= 560u; ++i) {
+        uint64_t r = 0x0002ba767df856f3ull; /* Walking trooper */
+        uint32_t e = 50000u + i;
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 0u, &r, 8u);
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 8u, &e, 4u);
+    }
+    /* Add 50 corpse wrappers + Pelicans: must NOT count as walking_ai! */
+    for (uint32_t i = 561u; i <= 610u; ++i) {
+        uint64_t r = (i & 1u) ? 0x62928899DAC02979ull : 0x3EC790806D0B0540ull;
+        uint32_t e = 50000u + i;
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 0u, &r, 8u);
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 8u, &e, 4u);
+    }
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 10.0);
+    CHECK(g_em_snap.live_slots == 611u && g_em_snap.walking_ai_slots == 560u);
+    UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
+    float clamped_reinf = -1.0f;
+    memcpy(&clamped_reinf, g_director_mem + UK_DIR_REINFORCE_BUDGET_OFF, 4u);
+    CHECK(clamped_reinf == 0.0f && g_d12_slot.row12->patrol_cap[0] == 0u);
+    ChaosSpawnJob cap_job = {0};
+    cap_job.faction = CHAOS_BUGS; cap_job.row_slot = 0u; cap_job.flags = 0x24u;
+    ChaosSpawnQueuePush(&g_spawn_queue, &cap_job);
+    unsigned r_before_cap = g_roster_calls;
+    DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
+    CHECK(g_roster_calls == r_before_cap); /* Zero spawns admitted at walking_ai == 560! */
+
+    /* Reopen check at walking_ai == 430 (<= UK_DIRECTOR_VALVE_RESUME_WALKING) */
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 431u * 24u, 0, 180u * 24u);
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 12.0);
+    CHECK(g_em_snap.walking_ai_slots == 430u);
+    UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == 24u);
+
+    /* Regression: a D12 map with 800 static props must not shut its patrols,
+     * foreign waves, or emergency shedder down as if those props were bots. */
+    for (uint32_t i = 431u; i <= 1230u; ++i) {
+        uint64_t prop = 0x1111222233334444ull;
+        uint32_t eid = 70000u + i;
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u, &prop, 8u);
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 8u, &eid, 4u);
+    }
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 13.0);
+    CHECK(g_em_snap.live_slots == 1231u && g_em_snap.walking_ai_slots == 430u);
+    CHECK(g_em_snap.free_slots == 817u && g_em_snap.gwnav_reserve == 256u);
+    UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == 24u);
+    uint64_t seaf = 0x75F7E96AF7DCD303ull; /* Trooper, NOT Pelican cargo. */
+    memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 431u * 24u, &seaf, 8u);
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 14.0);
+    CHECK(g_em_snap.walking_ai_slots == 431u);
+    /* Actual descriptor exhaustion still closes the director independently. */
+    g_em_snap.free_slots = 255u;
+    UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == 0u);
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 431u * 24u, 0, 800u * 24u);
+
+    /* #82 Emergency pressure shedder: populate 745 walking enemies with 20 beyond > 95 m (at 130 m) ->
+     * single 16 ms tick (< 1.0s!) recycles those > 95 m enemies via CallRemoveEntity and invalidates g_em_snap! */
+    for (uint32_t i = 1u; i <= 745u; ++i) {
+        uint64_t r = 0x0002ba767df856f3ull;
+        uint32_t e = 60000u + i;
+        uint8_t* slot = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u;
+        memcpy(slot + 0u, &r, 8u);
+        memcpy(slot + 8u, &e, 4u);
+        slot[0x14u] = 1u; /* locally owned live enemy */
+    }
+    /* Map 20 of those enemies into TransformManager at 130 m (> 95 m, < 260 m!) from player (100, 200, 10) */
+    {
+        uint8_t saved_buckets[sizeof g_tm_buckets];
+        uint8_t saved_tm_data[sizeof g_tm_data];
+        memcpy(saved_buckets, g_tm_buckets, sizeof g_tm_buckets);
+        memcpy(saved_tm_data, g_tm_data, sizeof g_tm_data);
+        for (uint32_t k = 0u; k < 20u; ++k) {
+            uint32_t b = 10u + k; /* buckets 10..29 (avoids avatar 101 % 32 == 5!) */
+            uint32_t e = 64000u + b;
+            uint8_t* slot = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)(1u + k) * 24u;
+            memcpy(slot + 8u, &e, 4u);
+            g_tm_buckets[b].k = e;
+            g_tm_buckets[b].v = b;
+            float p130[3] = {230.0f, 200.0f, 10.0f}; /* dx = 130 m (> 95 m, < 260 m) */
+            memcpy(g_tm_data[b] + 0x2E0u, p130, 12u);
+        }
+        float mock_ppos[4][3] = {{100.0f, 200.0f, 10.0f}};
+        g_em_snap.valid = 0;
+        g_straggler_recycle_s = 0.0f;
+        unsigned shed_before = g_remove_entity_calls;
+        RecycleFarEnemyStragglers((uintptr_t)g_arena_game, mock_ppos, 1, clock_state.age + 20.0, 0.016f);
+        unsigned shed_delta = g_remove_entity_calls - shed_before;
+        CHECK(shed_delta >= 20u && shed_delta <= (unsigned)UK_EMERGENCY_SHED_MAX_PER_TICK && g_em_snap.valid == 0);
+        memcpy(g_tm_buckets, saved_buckets, sizeof g_tm_buckets);
+        memcpy(g_tm_data, saved_tm_data, sizeof g_tm_data);
+    }
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 1u * 24u, 0, 745u * 24u);
+
+    /* Switching to Empire mode despawns Clones AT-TE immediately; Ship transition releases ALL owned packages (0 leaks)! */
+    InterlockedExchange(&g_empire_mode_active, 1L);
+    Tick(self, 0.1f, NULL);
+    CHECK(g_atte.active == 0 && g_atte.entity == 0u);
+    InterlockedExchange(&g_empire_mode_active, 0L);
+
+    g_pkg_double_free_errors = 0u;
+    CHECK(g_load_package_calls == 0u); /* Zero hf->load_package calls across entire PREPARE + MISSION run! */
+    game_state = HF_STATE_SHIP;
+    Tick(self, 0.2f, NULL);
+    CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
+    for (uint32_t s = 0; s < 256u; ++s) {
+        if (g_ref_slots[s].key != 0ULL) CHECK(g_ref_slots[s].ref == 0ULL);
+    }
+
+    /* 4. Verifier regressions:
+     *    (a) Shared foreign package across f0 & f1 while pkg_state == 0 triggers 0 false REARM,
+     *        and externally held refcnt >= 2 at pkg_state == 0 acquires N -> N+1 without deadlocking block_next_faction.
+     *    (b) Direct HF_STATE_MISSION -> HF_STATE_PREPARE_MISSION retry AND HF_ON_MISSION_END both release owned packages.
+     *    (c) Mid-mission chaos.stop releases owned packages, despawns AT-TE, and reopens director_valve_closed.
+     *    (d) Failed AT-TE hull spawn (eid == 0) fires 0 disembodied salvos; live hull leapfrog-redeploys when squad moves > 165 m.
+     *    (e) Co-op ChaosPickAirRunTarget selects enemy cluster near separated teammate players[1]. */
+    {
+        InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 12u);
+        ResetMockCountersAndModState();
+        memcpy(g_arena_game + UK_CONTEXT_RVA, &p_ctx, 8u);
+        g_d12_slot.state = 1;
+        g_d12_slot.row12 = &g_mock_d11_row;
+        memcpy(g_d12_slot.row12_baseline, &g_mock_d11_row, sizeof g_mock_d11_row);
+        D12PopulateRow12(&g_d12_slot, &g_host_opts);
+
+        /* Wire EXO-49 entity package lookup */
+        g_lookup_hashes[g_lookup_count] = CHAOS_ENTITY_EXO49_ATTE;
+        g_lookup_recs[g_lookup_count].pkg0 = 0xDDAA004900000001ull;
+        g_lookup_recs[g_lookup_count].pkg1 = 0xDDAA004900000002ull;
+        ++g_lookup_count;
+
+        /* Share a queued package across Squids & Bugs AND pre-seed an externally-held refcnt=2 package at pkg_state=0 */
+        const uint64_t cross_shared_pkg = 0x5555AAAABBBBCCCCull;
+        const uint64_t ext_held_pkg = 0x6666DDDDEEEEFFFFull;
+        g_lookup_hashes[g_lookup_count] = 0x905809a4c28d8a45ull + 5u; /* Squid curated row 5 */
+        g_lookup_recs[g_lookup_count].pkg0 = cross_shared_pkg;
+        g_lookup_recs[g_lookup_count].pkg1 = ext_held_pkg;
+        ++g_lookup_count;
+        g_lookup_hashes[g_lookup_count] = 0x51eea86bf6997e4eull + 2u; /* Bug row 2 */
+        g_lookup_recs[g_lookup_count].pkg0 = cross_shared_pkg;
+        g_lookup_recs[g_lookup_count].pkg1 = 0ULL;
+        ++g_lookup_count;
+        /* Put ext_held_pkg in refmap with ref == 2, state == 0 (unloaded / queued externally) */
+        uint32_t eh_slot = (uint32_t)(ext_held_pkg & 255ULL);
+        g_ref_slots[eh_slot].key = ext_held_pkg;
+        g_ref_slots[eh_slot].ref = 2ULL;
+        AddExeResidentPkg(ext_held_pkg, 2u, 0u);
+
+        game_state = HF_STATE_MISSION;
+        state = HF_STATE_MISSION;
+        g_mock_fail_entity_spawn = 1; /* Force AT-TE hull spawn failure first! */
+        g_rearm_logs = 0u;
+        for (int s = 0; s < 12; ++s) {
+            for (int f = 0; f < 10; ++f) {
+                Tick(self, 0.1f, NULL);
+                /* Simulate f0 requesting cross_shared_pkg while still queued (state 0) before f1 inspects it */
+                if (s == 1 && f == 0) {
+                    AddExeResidentPkg(cross_shared_pkg, 2u, 0u);
+                } else if (s == 3 && f == 0) {
+                    AddExeResidentPkg(cross_shared_pkg, 2u, 4u);
+                    AddExeResidentPkg(ext_held_pkg, 2u, 4u);
+                }
+            }
+        }
+        CHECK(g_rearm_logs == 0u); /* Zero false CHAOS_PRELOAD_REARM on shared package! */
+        CHECK(g_faction_resident[CHAOS_SQUIDS] && g_faction_resident[CHAOS_BUGS]); /* No block_next_faction deadlock! */
+        CHECK(g_ref_slots[eh_slot].ref == 3ULL); /* Externally held 2 -> 3 (+1 Chaos lease) */
+        CHECK(ChaosOwnsPkg(0xDDAA004900000001ull) && ChaosOwnsPkg(0xDDAA004900000002ull) &&
+              ChaosOwnsPkg(CHAOS_PKG_COMBAT_WALKER) && ChaosOwnsPkg(CHAOS_PKG_EXO49_ATTE));
+        CHECK(g_load_package_calls == 0u);
+        /* Hull spawn was forced to fail: MUST NOT latch g_atte.active or fire disembodied ghost salvos! */
+        CHECK(g_atte.active == 0 && g_atte.entity == 0u && g_ultrakill.atte_salvos_total == 0u);
+
+        /* A missing ground projection during the drop must not spawn a hull at pod altitude. */
+        ChaosTrackerReset(&g_tracker);
+        float dropping_players[1][3] = {{100.0f, 200.0f, 1500.0f}};
+        unsigned before_missing_ground = g_req_entity_spawn_calls;
+        g_force_anchor_missing = 1;
+        g_atte.spawn_retry_s = 0.0f;
+        ServiceAutonomousAtteWalker((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
+                                    kArenaExeSize, 12, dropping_players, 1, 0.1f);
+        CHECK(g_req_entity_spawn_calls == before_missing_ground);
+        CHECK(g_atte.active == 0);
+        g_force_anchor_missing = 0;
+        g_mock.project_anchor = MockProjectGroundBelowDrop;
+        g_atte.spawn_retry_s = 0.0f;
+        ServiceAutonomousAtteWalker((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
+                                    kArenaExeSize, 12, dropping_players, 1, 0.1f);
+        CHECK(g_req_entity_spawn_calls == before_missing_ground);
+        g_mock.project_anchor = MockProjectAnchor;
+
+        /* Re-enable entity spawn -> AT-TE hull deploys cleanly, fires salvos, and leapfrog-redeploys when squad moves > 165 m! */
+        g_mock_fail_entity_spawn = 0;
+        Seconds(7);
+        CHECK(g_atte.active == 1 && g_atte.entity != 0u && g_ultrakill.atte_salvos_total >= 1u);
+        CHECK(fabsf(g_atte.pos[2] - 12.0f) < 0.01f);
+        /* Loading/refused/queued projectiles must not count as an executed salvo. */
+        float salvo_players[1][3] = {{100.0f, 200.0f, 10.0f}};
+        const int unconfirmed_results[] = {0, HF_ACT_WAITING, HF_ACT_QUEUED};
+        for (unsigned result = 0; result < sizeof unconfirmed_results / sizeof unconfirmed_results[0]; ++result) {
+            uint32_t old_salvos = g_ultrakill.atte_salvos_total;
+            unsigned old_calls = g_mock_proj_calls;
+            g_mock_proj_result = unconfirmed_results[result];
+            g_atte.fire_cd_s = 0.0f;
+            ServiceAutonomousAtteWalker((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
+                                        kArenaExeSize, 12, salvo_players, 1, 0.1f);
+            CHECK(g_mock_proj_calls > old_calls);
+            CHECK(g_ultrakill.atte_salvos_total == old_salvos);
+        }
+        g_mock_proj_result = HF_ACT_DONE;
+
+        /* A loading air-run bolt stays pending, then fires once when resident. */
+        ChaosAirRunState saved_air = g_air_runs;
+        memset(&g_air_runs, 0, sizeof g_air_runs);
+        g_air_runs.friendly_cd_s = g_air_runs.enemy_cd_s = 100.0f;
+        g_air_runs.strafe_burst_rem = 1;
+        g_air_runs.strafe_is_friendly = 1;
+        g_air_runs.strafe_start[0] = 200.0f;
+        g_air_runs.strafe_start[1] = 200.0f;
+        g_air_runs.strafe_start[2] = 10.0f;
+        g_air_runs.strafe_dir[1] = 1.0f;
+        g_mock_proj_result = HF_ACT_WAITING;
+        unsigned before_wait = g_mock_proj_calls;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, salvo_players, 1, 0.1f);
+        CHECK(g_mock_proj_calls == before_wait + 1u);
+        CHECK(g_air_runs.strafe_burst_rem == 1 && g_air_runs.strafe_step_idx == 0);
+        g_mock_proj_result = HF_ACT_DONE;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, salvo_players, 1, 0.1f);
+        CHECK(g_mock_proj_calls == before_wait + 2u);
+        CHECK(g_air_runs.strafe_burst_rem == 0 && g_air_runs.strafe_step_idx == 1);
+        g_air_runs.strafe_burst_rem = 1;
+        g_air_runs.strafe_step_idx = 0;
+        g_air_runs.strafe_age_s = 0.0f;
+        g_mock_proj_result = HF_ACT_WAITING;
+        unsigned before_stall = g_mock_proj_calls;
+        for (int i = 0; i < 60; ++i)
+            ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, salvo_players, 1, 0.1f);
+        CHECK(g_air_runs.strafe_burst_rem == 0);
+        CHECK(g_mock_proj_calls > before_stall && g_mock_proj_calls <= before_stall + 50u);
+        unsigned after_stall = g_mock_proj_calls;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, salvo_players, 1, 0.1f);
+        CHECK(g_mock_proj_calls == after_stall);
+        g_mock_proj_result = HF_ACT_DONE;
+        g_air_runs = saved_air;
+        /* Virtual battalion telemetry follows the same SDK result contract. */
+        ChaosUltrakillState saved_theater = g_ultrakill;
+        const int projectile_results[] = {0, HF_ACT_WAITING, HF_ACT_QUEUED, HF_ACT_DONE, HF_ACT_REQUESTED};
+        for (unsigned result = 0; result < sizeof projectile_results / sizeof projectile_results[0]; ++result) {
+            memset(g_ultrakill.battalions, 0, sizeof g_ultrakill.battalions);
+            for (int b = 0; b < 2; ++b) {
+                g_ultrakill.battalions[b].active = 1;
+                g_ultrakill.battalions[b].unit_count = 20;
+                g_ultrakill.battalions[b].ttl = 100.0f;
+                g_ultrakill.battalions[b].faction = b ? UK_VIRTUAL_FACTION_CLONES : CHAOS_BOTS;
+                g_ultrakill.battalions[b].pos[0] = 300.0f;
+                g_ultrakill.battalions[b].pos[1] = b ? 250.0f : 150.0f;
+            }
+            g_ultrakill.salvo_budget_tokens = 3.0f;
+            g_ultrakill.salvos_fired_total = 0;
+            g_mock_proj_result = projectile_results[result];
+            unsigned old_calls = g_mock_proj_calls;
+            ServiceVirtualBattalions((uintptr_t)g_arena_game, CHAOS_BOTS, 12, salvo_players, 1, 0.1f);
+            CHECK(g_mock_proj_calls == old_calls + 1u);
+            CHECK(g_ultrakill.salvos_fired_total == (result >= 3u ? 1u : 0u));
+        }
+        g_ultrakill = saved_theater;
+        g_mock_proj_result = HF_ACT_DONE;
+        uint32_t first_atte_eid = g_atte.entity;
+        /* Measure from the hull: its randomized 78..112 m deployment can put
+         * it within 165 m of a fixed destination 220 m from the old player. */
+        float moved_ppos[3] = {g_atte.pos[0] + 220.0f, g_atte.pos[1], 10.0f};
+        memcpy(g_tm_data[0] + 0x2E0u, moved_ppos, 12u);
+        Seconds(22);
+        CHECK(g_atte.active == 1 && g_atte.entity != 0u && g_atte.entity != first_atte_eid);
+        float RestorePpos[3] = {100.0f, 200.0f, 10.0f};
+        memcpy(g_tm_data[0] + 0x2E0u, RestorePpos, 12u);
+
+        /* Co-op ChaosPickAirRunTarget nearest-player check: enemy 65 m from players[1] (365 m from players[0]) */
+        ChaosTrackerReset(&g_tracker);
+        uint32_t coop_enemy = 31007u;
+        g_tm_buckets[coop_enemy % 32u].k = coop_enemy;
+        g_tm_buckets[coop_enemy % 32u].v = coop_enemy % 32u;
+        float coop_epos[3] = {465.0f, 200.0f, 10.0f};
+        memcpy(g_tm_data[coop_enemy % 32u] + 0x2E0u, coop_epos, 12u);
+        CHECK(ChaosTrackerRecordSpawnAt(&g_tracker, CHAOS_BUGS, coop_enemy, 0, clock_state.age) == 1);
+        float coop_players[2][3] = {{100.0f, 200.0f, 10.0f}, {400.0f, 200.0f, 10.0f}};
+        float picked_pos[3] = {0}, picked_dir[2] = {0};
+        CHECK(ChaosPickAirRunTarget((uintptr_t)g_arena_game, coop_players, 2, 48.0f, 118.0f, 26.0f, picked_pos, picked_dir) == 1);
+        CHECK(fabsf(picked_pos[0] - 465.0f) < 0.01f);
+
+        /* Direct HF_STATE_MISSION -> HF_STATE_PREPARE_MISSION transition releases Mission 1's owned packages (3 -> 2 on ext_held_pkg)! */
+        g_pkg_double_free_errors = 0u;
+        game_state = HF_STATE_PREPARE_MISSION;
+        Tick(self, 0.016f, NULL); /* settles in PREPARE_MISSION after ResetMissionState */
+        CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
+        CHECK(g_ref_slots[eh_slot].ref == 2ULL); /* External 2 refs preserved! */
+
+        /* Stream again in Mission 2, then verify HF_ON_MISSION_END listener releases cleanly */
+        game_state = HF_STATE_MISSION;
+        Seconds(5);
+        CHECK(g_chaos_owned_pkg_count > 0u && g_mock_on_mission_end != NULL);
+        HfStateEvent mend_ev = {0};
+        mend_ev.info.size = sizeof(HfStateEvent);
+        mend_ev.info.kind = HF_ON_MISSION_END;
+        game_state = HF_STATE_SHIP;
+        g_mock_on_mission_end(self, (const HfEventInfo*)&mend_ev, NULL);
+        CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
+        CHECK(g_ref_slots[eh_slot].ref == 2ULL);
+
+        /* Mid-mission chaos.stop kill switch releases packages, despawns AT-TE, and reopens director_valve_closed! */
+        game_state = HF_STATE_MISSION;
+        Seconds(10);
+        UltrakillSyncDirectorPatrolValve(1);
+        CHECK(g_chaos_owned_pkg_count > 0u && g_atte.active == 1 && g_ultrakill.director_valve_closed == 1);
+        FILE* sf = fopen(stop_file, "wb"); CHECK(sf != NULL); fclose(sf);
+        Tick(self, 0.1f, NULL);
+        CHECK(stopped == 1 && g_chaos_owned_pkg_count == 0u && g_atte.active == 0 && g_atte.entity == 0u &&
+              g_ultrakill.director_valve_closed == 0);
+        CHECK(DeleteFileA(stop_file));
+        stopped = 0;
+        g_ref_slots[eh_slot].key = 0ULL;
+        g_ref_slots[eh_slot].ref = 0ULL;
+
+        /* 5. Codex Wave-3b review regressions (Findings 1, 5, 6, 7): */
+        ResetMissionState();
+        game_state = HF_STATE_MISSION;
+        state = HF_STATE_MISSION;
+        role = HF_SESSION_HOST;
+        previous_role = 1u;
+        g_native_faction = CHAOS_BOTS;
+        ResolveCuratedRosterForFaction((uintptr_t)g_arena_game, CHAOS_BOTS);
+        ResolveCuratedRosterForFaction((uintptr_t)g_arena_game, CHAOS_BUGS);
+        g_faction_resident[CHAOS_BOTS] = 1;
+        g_faction_resident[CHAOS_BUGS] = 1;
+        g_em_snap.valid = 0;
+        ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 1.0);
+
+        /* (5a) Finding 5: Late-joiner with resident_mask == 0 blocks DrainTheaterSpawnQueue & ServiceVirtualBattalions for foreign factions! */
+        uint32_t pcount2 = 2u;
+        uint64_t host_peer = 0x1111ULL, joiner_peer = 0x2222ULL;
+        void* p_luser = g_mock_local_user_mem;
+        memcpy(g_arena_game + CHAOS_LOCAL_USER_RVA, &p_luser, 8u);
+        memcpy(g_mock_local_user_mem + 0xB398u, &host_peer, 8u);
+        memcpy(g_pm_mem + 0x84u, &pcount2, 4u);
+        memcpy(g_pm_mem + 0x2C8u + 0u * 0x38u, &host_peer, 8u);
+        memcpy(g_pm_mem + 0x2C8u + 1u * 0x38u, &joiner_peer, 8u);
+        ReconcilePeers((uintptr_t)g_arena_game);
+        CHECK(!PeersReadyForFaction((uintptr_t)g_arena_game, CHAOS_BUGS));
+
+        ChaosSpawnJob bug_job = {0};
+        bug_job.faction = CHAOS_BUGS; bug_job.row_slot = 0u; bug_job.flags = 0x24u;
+        bug_job.pos[0] = 180.0f; bug_job.pos[1] = 200.0f; bug_job.pos[2] = 10.0f;
+        bug_job.target[0] = 100.0f; bug_job.target[1] = 200.0f; bug_job.target[2] = 10.0f;
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        ChaosSpawnQueuePush(&g_spawn_queue, &bug_job);
+        unsigned r_before_peer = g_roster_calls;
+        DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
+        CHECK(g_roster_calls == r_before_peer); /* Foreign job blocked while joiner is still loading! */
+
+        memset(g_ultrakill.battalions, 0, sizeof g_ultrakill.battalions);
+        g_ultrakill.battalions[0].active = 1u;
+        g_ultrakill.battalions[0].faction = CHAOS_BUGS;
+        g_ultrakill.battalions[0].unit_count = 20u;
+        g_ultrakill.battalions[0].pos[0] = 180.0f; /* 80m < 135m promotion threshold */
+        g_ultrakill.battalions[0].pos[1] = 200.0f;
+        g_ultrakill.battalions[0].pos[2] = 10.0f;
+        g_ultrakill.battalions[0].ttl = 30.0f;
+        uint32_t promo_before = g_ultrakill.promotions_total;
+        float host_ppos[1][3] = {{100.0f, 200.0f, 10.0f}};
+        ServiceVirtualBattalions((uintptr_t)g_arena_game, CHAOS_BOTS, 12, host_ppos, 1, 0.1f);
+        CHECK(g_ultrakill.promotions_total == promo_before && g_ultrakill.battalions[0].active == 1u);
+
+        /* Native faction job IS allowed through DrainTheaterSpawnQueue even while late-joiner loads foreign packages */
+        ChaosSpawnJob bot_job = bug_job;
+        bot_job.faction = CHAOS_BOTS;
+        ChaosSpawnQueuePush(&g_spawn_queue, &bot_job);
+        ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age);
+        uint32_t em_ai_before_spawn = g_em_snap.em_walking_ai_slots;
+        DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
+        CHECK(g_roster_calls == r_before_peer + 1u);
+        CHECK(g_em_snap.em_walking_ai_slots == em_ai_before_spawn + 1u);
+
+        /* Disabling Chaos (CD_CHAOS_OFF) clears g_spawn_queue immediately and prevents draining! */
+        uint32_t pcount1 = 1u;
+        memcpy(g_pm_mem + 0x84u, &pcount1, 4u);
+        memset(g_peer_sync, 0, sizeof g_peer_sync);
+        role = HF_SESSION_SOLO;
+        ChaosSpawnQueuePush(&g_spawn_queue, &bug_job);
+        CHECK(g_spawn_queue.count == 1u);
+        g_host_opts.chaos_intensity = CD_CHAOS_OFF;
+        g_host_opts.theater_preset = CD_THEATER_STANDARD;
+        ChaosApplyEffectiveHostConfig(5, 0, "TEST_OFF");
+        CHECK(config.enabled == 0 && g_spawn_queue.count == 0u);
+        ChaosSpawnQueuePush(&g_spawn_queue, &bug_job);
+        unsigned r_before_off = g_roster_calls;
+        DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
+        CHECK(g_roster_calls == r_before_off && g_spawn_queue.count == 0u);
+        g_host_opts = cd_host_options_defaults();
+        ChaosApplyEffectiveHostConfig(12, 0, "TEST_ON");
+
+        /* (5b) Finding 6: ReleaseChaosOwnedPackages retains unreleased entries on initial or mid-loop ReadMem failure */
+        g_chaos_owned_pkg_count = 0u;
+        memset(g_chaos_owned_pkgs, 0, sizeof g_chaos_owned_pkgs);
+        uint64_t rpkgs[3] = {0x7777000000000001ull, 0x7777000000000002ull, 0x7777000000000003ull};
+        for (int k = 0; k < 3; ++k) {
+            MockPkgRequest(NULL, &rpkgs[k], 1u);
+            ChaosRecordOwnedPkg(rpkgs[k]);
+        }
+        CHECK(g_chaos_owned_pkg_count == 3u);
+        g_pkg_release_calls = 0u;
+        g_pkg_double_free_errors = 0u;
+        g_mock_fail_read_addr = (uintptr_t)g_ref_slots;
+        g_mock_fail_read_countdown = 0; /* Initial ChaosReadRefMapBuffer fails */
+        ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+        CHECK(g_pkg_release_calls == 0u && g_chaos_owned_pkg_count == 3u);
+
+        g_mock_fail_read_countdown = 1; /* Initial read ok, 1st release ok, post-release ReadMem fails mid-loop! */
+        ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+        CHECK(g_pkg_release_calls == 1u && g_chaos_owned_pkg_count == 2u &&
+              g_chaos_owned_pkgs[0] == rpkgs[1] && g_chaos_owned_pkgs[1] == rpkgs[2]);
+
+        g_mock_fail_read_addr = 0u;
+        g_mock_fail_read_countdown = -1;
+        ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+        CHECK(g_pkg_release_calls == 3u && g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
+
+        /* (5c) Finding 7: HandleHostMigration (1 -> 0) zeroes g_atte without calling CallRemoveEntity */
+        g_atte.active = 1;
+        g_atte.entity = 44999u;
+        unsigned rem_before_mig = g_remove_entity_calls;
+        HandleHostMigration(1u, 0u);
+        CHECK(g_atte.active == 0 && g_atte.entity == 0u && g_remove_entity_calls == rem_before_mig);
+
+        /* (5d) Finding 1: OnSessionEnd (HF_EVENT_SESSION_END) sets PHASE_ENDED and calls ZERO game.dll functions! */
+        CHECK(g_mock_on_session_end != NULL);
+        MockPkgRequest(NULL, &rpkgs[0], 1u);
+        ChaosRecordOwnedPkg(rpkgs[0]);
+        g_atte.active = 1;
+        g_atte.entity = 44998u;
+        g_pkg_release_calls = 0u;
+        unsigned rem_before_se = g_remove_entity_calls;
+        g_mock_on_session_end(self, HF_EVENT_SESSION_END, NULL);
+        CHECK(InterlockedCompareExchange(&g_phase, PHASE_ENDED, PHASE_ENDED) == PHASE_ENDED);
+        CHECK(g_pkg_release_calls == 0u && g_remove_entity_calls == rem_before_se && g_chaos_owned_pkg_count == 1u);
+        InterlockedExchange(&g_phase, PHASE_ACTIVE);
+        ResetMissionState(); /* Game-thread cleanup releases cleanly */
+        CHECK(g_chaos_owned_pkg_count == 0u && g_atte.active == 0);
+    }
+
+    g_d12_slot.state = 0;
+    g_d12_slot.row12 = NULL;
+    memset(g_arena_game + UK_CONTEXT_RVA, 0, 8u);
+    free(mock_ctx);
+    free(mock_lg);
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
+    ResetMockCountersAndModState();
+    subscriptions = ticks = 0u;
+    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+}
+
+static void TestV052HellForge05RelocatedEmAndPools(HfApi* api)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 11u);
+    ResetMockCountersAndModState();
+
+    /* 1. Verify SDK 20 handshake */
+    api->version = 20u;
+    subscriptions = ticks = 0u;
+    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+
+    /* 2. Verify Engine 0.1.58 physics pool values (0x10000 ragdoll_actors, 0x800 ragdolls) patch cleanly */
+    uintptr_t gbase = (uintptr_t)g_arena_game;
+    uint64_t zero_setup = 0ULL;
+    memcpy(g_arena_game + UK_PHYSICS_SETUP_RVA, &zero_setup, sizeof zero_setup);
+    for (unsigned i = 0; i < UK_PHYSICS_POOL_COUNT; ++i) {
+        const UkPhysicsPoolPatch* p = &kUkPhysicsPools[i];
+        memcpy(g_arena_game + p->rva, p->prefix, p->value_off);
+        memcpy(g_arena_game + p->rva + p->value_off, &p->hf0158_val, 4u);
+    }
+    CHECK(UltrakillPatchPoolsWithOps(gbase, kArenaGameSize, MockRead, MockWrite) == 1);
+    for (unsigned i = 0; i < UK_PHYSICS_POOL_COUNT; ++i) {
+        const UkPhysicsPoolPatch* p = &kUkPhysicsPools[i];
+        uint32_t after = 0u;
+        memcpy(&after, g_arena_game + p->rva + p->value_off, 4u);
+        CHECK(after == p->ultrakill_val);
+    }
+
+    CHECK(kUkPhysicsPools[3].ultrakill_val == 524288u);
+    CHECK(kUkPhysicsPools[6].ultrakill_val == 524288u);
+    CHECK(kUkPhysicsPools[0].ultrakill_val == 65536u);
+    CHECK(kUkPhysicsPools[1].ultrakill_val == 2048u);
+    for (unsigned failure = 0; failure < UK_PHYSICS_POOL_COUNT; ++failure) {
+        for (unsigned scenario = 0; scenario < 3; ++scenario) {
+            for (unsigned i = 0; i < UK_PHYSICS_POOL_COUNT; ++i) {
+                const UkPhysicsPoolPatch* p = &kUkPhysicsPools[i];
+                memcpy(g_arena_game + p->rva, p->prefix, p->value_off);
+                memcpy(g_arena_game + p->rva + p->value_off, &p->hf0158_val, 4u);
+            }
+            const UkPhysicsPoolPatch* bad = &kUkPhysicsPools[failure];
+            g_mock_write_calls_seen = 0;
+            if (scenario == 0) g_arena_game[bad->rva] ^= 0xff;
+            if (scenario == 1) g_mock_fail_write_countdown = (int)failure;
+            if (scenario == 2) {
+                g_mock_corrupt_readback_addr = gbase + bad->rva + bad->value_off;
+                g_mock_corrupt_readback_once = 2;
+            }
+            CHECK(UltrakillPatchPoolsWithOps(gbase, kArenaGameSize, MockRead, MockWrite) == -1);
+            if (scenario == 0) {
+                CHECK(g_mock_write_calls_seen == 0);
+                g_arena_game[bad->rva] ^= 0xff;
+            }
+            for (unsigned i = 0; i < UK_PHYSICS_POOL_COUNT; ++i) {
+                const UkPhysicsPoolPatch* p = &kUkPhysicsPools[i];
+                uint32_t after;
+                memcpy(&after, g_arena_game + p->rva + p->value_off, 4u);
+                CHECK(after == p->hf0158_val);
+            }
+            g_mock_fail_write_countdown = -1;
+            g_mock_corrupt_readback_addr = 0;
+            g_mock_corrupt_readback_once = 0;
+        }
+    }
+
+    /* 3. Verify relocated 4,096-record EntityManager (negative & positive offsets), GwNav reserve scaling (3,228),
+     *    and player avatar resolution at descriptor slot 3,000 (> 2,048). */
+    uint8_t* big_block = (uint8_t*)calloc(1, 0x1200000u);
+    CHECK(big_block != NULL);
+    uint8_t* em_root = big_block + 0x100000u; /* records relocated at -0x80000 (-524,288, multiple of 24? align!) */
+    int32_t neg_off = -((int32_t)(24 * 16384)); /* -393,216: exact multiple of 24 and 8 */
+    uint8_t* reloc_recs = em_root + neg_off;
+    void* p_em = em_root;
+    memcpy(g_arena_game + CHAOS_ENTITIES_RVA, &p_em, 8u);
+    uint32_t inv_ent = 0xFFFFFFFFu;
+    memcpy(g_arena_game + UK_INVALID_ENTITY_RVA, &inv_ent, 4u);
+
+    /* Populate the 4 SDK-20 moved-EntityManager witness sites */
+    int32_t neg_off8 = neg_off / 8;
+    uint32_t cap4096 = 4096u;
+    uint8_t s_rec8[7] = {0x48u, 0x8Du, 0x80u, 0, 0, 0, 0};
+    uint8_t s_rec1[7] = {0x49u, 0x8Du, 0x85u, 0, 0, 0, 0};
+    uint8_t s_cnt1[7] = {0x8Bu, 0xD0u, 0xBAu, 0, 0, 0, 0};
+    uint8_t s_cnt2[7] = {0xF3u, 0x00u, 0x3Du, 0, 0, 0, 0};
+    memcpy(s_rec8 + 3u, &neg_off8, 4u);
+    memcpy(s_rec1 + 3u, &neg_off, 4u);
+    memcpy(s_cnt1 + 3u, &cap4096, 4u);
+    memcpy(s_cnt2 + 3u, &cap4096, 4u);
+    memcpy(g_arena_game + CD_EM_SITE_REC8_RVA, s_rec8, 7u);
+    memcpy(g_arena_game + CD_EM_SITE_REC1_RVA, s_rec1, 7u);
+    memcpy(g_arena_game + CD_EM_SITE_CNT1_RVA, s_cnt1, 7u);
+    memcpy(g_arena_game + CD_EM_SITE_CNT2_RVA, s_cnt2, 7u);
+
+    for (uint32_t i = 0; i < 4096u; ++i) {
+        memcpy(reloc_recs + (size_t)i * 24u + 8u, &inv_ent, 4u);
+    }
+    for (uint32_t i = 0; i < 500u; ++i) {
+        uint64_t r = 0x1111222233334444ULL;
+        uint32_t e = 0x2000u + i;
+        memcpy(reloc_recs + (size_t)i * 24u + 0u, &r, 8u);
+        memcpy(reloc_recs + (size_t)i * 24u + 8u, &e, 4u);
+    }
+    /* Put living player avatar at descriptor slot 3,000 (> 2,048!) via 8,192-slot network map */
+    uint8_t* net_buckets = (uint8_t*)calloc(8192u, 8u);
+    CHECK(net_buckets != NULL);
+    memset(net_buckets, 0xFF, 8192u * 8u);
+    uint32_t net_id = 0x77u, slot3000 = 3000u, avatar_eid = 0x4242u;
+    uint64_t av_res = 0x4D1C334D294DFA97ULL;
+    memcpy(reloc_recs + (size_t)slot3000 * 24u + 0u, &av_res, 8u);
+    memcpy(reloc_recs + (size_t)slot3000 * 24u + 8u, &avatar_eid, 4u);
+    memcpy(reloc_recs + (size_t)slot3000 * 24u + 16u, &net_id, 4u);
+    memcpy(net_buckets + (size_t)(net_id & 8191u) * 8u + 0u, &net_id, 4u);
+    memcpy(net_buckets + (size_t)(net_id & 8191u) * 8u + 4u, &slot3000, 4u);
+    uintptr_t nb_ptr = (uintptr_t)net_buckets;
+    uint32_t nb_cap = 8192u, nb_empty = 0xFFFFFFFFu, nb_mult = 1u;
+    memcpy(em_root + 0xF22EC8u + 0u, &nb_ptr, 8u);
+    memcpy(em_root + 0xF22EC8u + 8u, &nb_cap, 4u);
+    memcpy(em_root + 0xF22EC8u + 12u, &nb_empty, 4u);
+    memcpy(em_root + 0xF22EC8u + 16u, &nb_mult, 4u);
+
+    /* Configure PlayerManager slot 0 -> net_id 0x77 and TransformManager for avatar_eid */
+    uintptr_t pm = 0, tm = 0, tm_buckets = 0, tm_rows = 0;
+    memcpy(&pm, g_arena_game + CHAOS_PLAYERS_RVA, 8u);
+    memcpy(&tm, g_arena_game + CHAOS_TRANSFORM_RVA, 8u);
+    uint32_t pcnt = 1u, plife = 3u;
+    memcpy((void*)(pm + 0x84u), &pcnt, 4u);
+    memcpy((void*)(pm + 0x2E0u), &plife, 4u);
+    memcpy((void*)(pm + 0x3A8u), &net_id, 4u);
+    memcpy(&tm_buckets, (const void*)(tm + 0x40u), 8u);
+    memcpy(&tm_rows, (const void*)(tm + 0x68u), 8u);
+    uint32_t tm_cap = 0u, tm_mult = 0u, tm_idx = 0u;
+    memcpy(&tm_cap, (const void*)(tm + 0x48u), 4u);
+    memcpy(&tm_mult, (const void*)(tm + 0x50u), 4u);
+    uint32_t bslot = (avatar_eid * tm_mult) & (tm_cap - 1u);
+    memcpy((void*)(tm_buckets + (size_t)bslot * 8u + 0u), &avatar_eid, 4u);
+    memcpy((void*)(tm_buckets + (size_t)bslot * 8u + 4u), &tm_idx, 4u);
+    float av_pos[3] = {12.0f, -34.0f, 5.0f};
+    memcpy((void*)(tm_rows + 0x2E0u), av_pos, 12u);
+    g_avatar_controller_buckets[avatar_eid % 32u].k = avatar_eid;
+    g_avatar_controller_buckets[avatar_eid % 32u].v = 0;
+
+    memset(&g_em_snap, 0, sizeof g_em_snap);
+    g_tracker.total_live = 0;
+    ChaosRefreshEmSnapshot(gbase, 10.0);
+    CHECK(g_em_snap.valid == 1);
+    CHECK(g_em_snap.em_cap == 4096u);
+    CHECK(g_em_snap.gwnav_reserve == 256u);
+    CHECK(g_em_snap.live_slots == 501u);
+    CHECK(g_em_snap.walking_ai_slots == 0u); /* Static props and avatar are not walking AI. */
+    CHECK(g_em_snap.free_slots == 4096u - 501u);
+
+    float out_pos[4][3] = {{0}};
+    uint32_t out_av[4] = {0};
+    int living = CollectLivingPlayers(gbase, out_pos, out_av);
+    CHECK(living == 1 && out_av[0] == avatar_eid && fabsf(out_pos[0][0] - 12.0f) < 1e-3f);
+
+    /* Life==3 also holds during pod descent: spawning avatars are not anchors. */
+    uint32_t spawning = 0x00800000u;
+    memcpy(g_avatar_controller_mem + 0x53D900u + 0xF8Cu, &spawning, 4);
+    CHECK(CollectLivingPlayers(gbase, out_pos, out_av) == 0);
+    spawning = 0;
+    memcpy(g_avatar_controller_mem + 0x53D900u + 0xF8Cu, &spawning, 4);
+    CHECK(CollectLivingPlayers(gbase, out_pos, out_av) == 1);
+    uintptr_t absent_controller = 0;
+    memcpy(g_arena_game + 0x3326D20u, &absent_controller, 8);
+    CHECK(CollectLivingPlayers(gbase, out_pos, out_av) == 0);
+    absent_controller = (uintptr_t)g_avatar_controller_mem;
+    memcpy(g_arena_game + 0x3326D20u, &absent_controller, 8);
+    g_avatar_controller_buckets[avatar_eid % 32u].v = 64;
+    CHECK(CollectLivingPlayers(gbase, out_pos, out_av) == 0);
+    g_avatar_controller_buckets[avatar_eid % 32u].v = 0;
+
+    memset(g_arena_game + CD_EM_SITE_REC8_RVA, 0, 7u);
+    memset(g_arena_game + CD_EM_SITE_REC1_RVA, 0, 7u);
+    memset(g_arena_game + CD_EM_SITE_CNT1_RVA, 0, 7u);
+    memset(g_arena_game + CD_EM_SITE_CNT2_RVA, 0, 7u);
+    api->version = 16u;
+    free(net_buckets);
+    free(big_block);
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
+    ResetMockCountersAndModState();
+    subscriptions = ticks = 0u;
+    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+}
+
+static void TestMixedPlayerSpawnEligibility(void)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 12u);
+    ResetMockCountersAndModState();
+    uint32_t count = 2, life = 3, network = 2, avatar = 202;
+    memcpy(g_pm_mem + 0x84u, &count, 4);
+    memcpy(g_pm_mem + 0x2E0u + 0x38u, &life, 4);
+    memcpy(g_pm_mem + 0x3A8u + 0x20u, &network, 4);
+    g_em_net_buckets[network % 32u].k = network;
+    g_em_net_buckets[network % 32u].v = 1;
+    memcpy(g_emgr_mem + 0xF32F20u + 24u, &avatar, 4);
+    g_tm_buckets[avatar % 32u].k = avatar;
+    g_tm_buckets[avatar % 32u].v = 1;
+    float position[3] = {300.0f, 200.0f, 10.0f};
+    memcpy(g_tm_data[1] + 0x2E0u, position, 12);
+    g_avatar_controller_buckets[avatar % 32u].k = avatar;
+    g_avatar_controller_buckets[avatar % 32u].v = 1;
+    memcpy(g_avatar_controller_mem + 0x6Cu, &count, 4);
+    float positions[4][3]; uint32_t avatars[4];
+    uint32_t spawning = 0x00800000u, ready = 0;
+    memcpy(g_avatar_controller_mem + 0x53D900u + 0xF8Cu, &spawning, 4);
+    CHECK(CollectLivingPlayers((uintptr_t)g_arena_game, positions, avatars) == 1 && avatars[0] == avatar);
+    memcpy(g_avatar_controller_mem + 0x53D900u + 0xF8Cu, &ready, 4);
+    CHECK(CollectLivingPlayers((uintptr_t)g_arena_game, positions, avatars) == 2);
+    memcpy(g_avatar_controller_mem + 0x53D900u + 0x1238u + 0xF8Cu, &spawning, 4);
+    CHECK(CollectLivingPlayers((uintptr_t)g_arena_game, positions, avatars) == 1 && avatars[0] == 101u);
+    memcpy(g_avatar_controller_mem + 0x53D900u + 0xF8Cu, &spawning, 4);
+    CHECK(CollectLivingPlayers((uintptr_t)g_arena_game, positions, avatars) == 0);
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
+    ResetMockCountersAndModState();
+}
+
+static void TestCityScratchReservation(void)
+{
+    uintptr_t base = (uintptr_t)g_arena_exe;
+    uint8_t* code = g_arena_exe + UK_SCRATCH_RESERVE_RVA;
+    memcpy(code, kUkScratchReservePin, sizeof kUkScratchReservePin);
+    CHECK(UltrakillPatchScratchWithOps(base, kArenaExeSize, MockRead, MockWrite) == 1);
+    uint32_t value = 0;
+    memcpy(&value, code + 1, 4);
+    CHECK(value == 512u * 1024u * 1024u);
+    g_mock_write_calls_seen = 0;
+    CHECK(UltrakillPatchScratchWithOps(base, kArenaExeSize, MockRead, MockWrite) == 1);
+    CHECK(g_mock_write_calls_seen == 0);
+    for (unsigned i = 0; i < sizeof kUkScratchReservePin; ++i) {
+        memcpy(code, kUkScratchReservePin, sizeof kUkScratchReservePin);
+        code[i] ^= 0xff;
+        g_mock_write_calls_seen = 0;
+        CHECK(UltrakillPatchScratchWithOps(base, kArenaExeSize, MockRead, MockWrite) == -1);
+        CHECK(g_mock_write_calls_seen == 0);
+    }
+    memcpy(code, kUkScratchReservePin, sizeof kUkScratchReservePin);
+    CHECK(UltrakillPatchScratchWithOps(base, UK_SCRATCH_RESERVE_RVA + 36, MockRead, MockWrite) == -1);
+    for (unsigned failure = 0; failure < 2; ++failure) {
+        if (failure == 0) g_mock_fail_write_countdown = 0;
+        else {
+            g_mock_corrupt_readback_addr = base + UK_SCRATCH_RESERVE_RVA + 1;
+            g_mock_corrupt_readback_once = 2;
+        }
+        CHECK(UltrakillPatchScratchWithOps(base, kArenaExeSize, MockRead, MockWrite) == -1);
+        CHECK(memcmp(code, kUkScratchReservePin, sizeof kUkScratchReservePin) == 0);
+        g_mock_fail_write_countdown = -1;
+        g_mock_corrupt_readback_addr = 0;
+        g_mock_corrupt_readback_once = 0;
+    }
+}
+
+static void TestNetworkListExpansion(void)
+{
+    uintptr_t base = (uintptr_t)g_arena_game;
+    memcpy(g_arena_game+UK_NETWORK_LIST_COMPONENTS, kUkNetworkListComponentsPin, sizeof kUkNetworkListComponentsPin);
+    CHECK(UkNetworkListFunctionPinned(base, kArenaGameSize, UK_NETWORK_LIST_COMPONENTS,
+          kUkNetworkListComponentsPin, sizeof kUkNetworkListComponentsPin, MockRead));
+    CHECK(!UkNetworkListFunctionPinned(base, UK_NETWORK_LIST_COMPONENTS+sizeof kUkNetworkListComponentsPin-1,
+          UK_NETWORK_LIST_COMPONENTS, kUkNetworkListComponentsPin, sizeof kUkNetworkListComponentsPin, MockRead));
+    g_arena_game[UK_NETWORK_LIST_COMPONENTS+sizeof kUkNetworkListComponentsPin-1] ^= 1;
+    CHECK(!UkNetworkListFunctionPinned(base, kArenaGameSize, UK_NETWORK_LIST_COMPONENTS,
+          kUkNetworkListComponentsPin, sizeof kUkNetworkListComponentsPin, MockRead));
+    g_arena_game[UK_NETWORK_LIST_COMPONENTS+sizeof kUkNetworkListComponentsPin-1] ^= 1;
+    for (size_t i = 0; i < UK_NETWORK_LIST_SITES; ++i) {
+        const UkNetworkListSite* s = &kUkNetworkListSites[i];
+        memcpy(g_arena_game+s->rva, s->code, s->length);
+    }
+    CHECK(UkNetworkListPinned(base, kArenaGameSize, MockRead));
+    CHECK(!UkNetworkListPinned(base, 1, MockRead));
+    for (size_t i = 0; i < UK_NETWORK_LIST_SITES; ++i) {
+        const UkNetworkListSite* s = &kUkNetworkListSites[i];
+        g_arena_game[s->rva] ^= 1;
+        g_mock_write_calls_seen = 0;
+        CHECK(UkNetworkListPatch(base, kArenaGameSize, MockRead, MockWrite) == -1);
+        CHECK(g_mock_write_calls_seen == 0);
+        g_arena_game[s->rva] ^= 1;
+    }
+    const int failures[] = {0, (int)UK_NETWORK_LIST_SITES/2, (int)UK_NETWORK_LIST_SITES-1};
+    for (size_t i = 0; i < sizeof failures/sizeof failures[0]; ++i) {
+        g_mock_fail_write_countdown = failures[i];
+        CHECK(UkNetworkListPatch(base, kArenaGameSize, MockRead, MockWrite) == -1);
+        CHECK(UkNetworkListPinned(base, kArenaGameSize, MockRead));
+    }
+    g_mock_fail_write_countdown = -1;
+    CHECK(UkNetworkListPatch(base, kArenaGameSize, MockRead, MockWrite) == 1);
+    for (size_t i = 0; i < UK_NETWORK_LIST_SITES; ++i) {
+        const UkNetworkListSite* s = &kUkNetworkListSites[i];
+        uint32_t value = 0;
+        memcpy(&value, g_arena_game+s->rva+s->offset, 4);
+        CHECK(value == s->wanted);
+    }
+    CHECK(UkNetworkListRestore(base, UK_NETWORK_LIST_SITES, MockRead, MockWrite) == 1);
+    CHECK(UkNetworkListPinned(base, kArenaGameSize, MockRead));
+
+    uint8_t* queue = malloc(0xB038u+16u);
+    uint64_t* table = malloc(UK_NETWORK_LIST_MAP_SLOTS*sizeof *table);
+    CHECK(queue && table);
+    memset(queue, 0xA5, 0xB038u+16u);
+    UkNetworkListInitialize(queue, table);
+    uintptr_t table_at = 0;
+    memcpy(&table_at, queue+UK_NETWORK_LIST_MAP, sizeof table_at);
+    CHECK(table_at == (uintptr_t)table);
+    CHECK(queue[UK_NETWORK_LIST_FLAGS] == 0 && queue[UK_NETWORK_LIST_FLAGS+1] == 0);
+    CHECK(queue[0xB02C] == 0xA5 && queue[0xB030] == 0xA5); /* native sentinel and multiplier preserved */
+    /* Regression: appending entry 2048 used to overwrite flag A[0], while
+     * writing flag B[2048] overwrote the batching flag and later hash keys. */
+    queue[UK_NETWORK_LIST_FLAGS] = 1;
+    for (uint32_t i = 0; i < UK_NETWORK_LIST_CAPACITY; ++i) {
+        uint32_t id = i+300u;
+        memcpy(queue+0x1Cu+4u*i, &id, 4);
+        queue[UK_NETWORK_LIST_FLAG_A+i] = (uint8_t)(i%2u);
+        queue[UK_NETWORK_LIST_FLAG_B+i] = (uint8_t)((i+1u)%2u);
+    }
+    for (uint32_t i = 0; i < UK_NETWORK_LIST_CAPACITY; ++i) {
+        uint32_t id = 0;
+        memcpy(&id, queue+0x1Cu+4u*i, 4);
+        CHECK(id == i+300u);
+        CHECK(queue[UK_NETWORK_LIST_FLAG_A+i] == i%2u);
+        CHECK(queue[UK_NETWORK_LIST_FLAG_B+i] == (i+1u)%2u);
+    }
+    CHECK(queue[UK_NETWORK_LIST_FLAGS] == 1 && queue[UK_NETWORK_LIST_FLAGS+1] == 0);
+    for (uint32_t i = 0; i < UK_NETWORK_LIST_MAP_SLOTS; ++i) CHECK(table[i] == 0x7FFFu);
+    for (unsigned i = 0; i < 16; ++i) CHECK(queue[0xB038u+i] == 0xA5);
+    memset(queue, 0, 0xB038u);
+    const uint32_t original_ids[] = {0, 4096, 8192, 12}; /* deliberate hash collisions */
+    uint32_t count = 4, slots = 4096, empty = 0x7FFF, multiplier = 2;
+    uintptr_t inline_table = (uintptr_t)queue+0x3020u;
+    memcpy(queue+0x18, &count, 4);
+    memcpy(queue+0x1C, original_ids, sizeof original_ids);
+    memcpy(queue+UK_NETWORK_LIST_MAP, &inline_table, sizeof inline_table);
+    memcpy(queue+UK_NETWORK_LIST_MAP+8, &slots, 4);
+    memcpy(queue+UK_NETWORK_LIST_MAP+12, &empty, 4);
+    memcpy(queue+UK_NETWORK_LIST_MAP+16, &multiplier, 4);
+    queue[UK_NETWORK_LIST_FLAGS] = 1;
+    queue[UK_NETWORK_LIST_FLAG_A] = 1;
+    uint8_t* before = malloc(0xB038u);
+    CHECK(before != NULL);
+    memcpy(before, queue, 0xB038u);
+    CHECK(UkNetworkListAdopt(queue, table));
+    CHECK((uint32_t)table[0] == 0 && (uint32_t)(table[0] >> 32) == 0);
+    CHECK((uint32_t)table[1] == 4096 && (uint32_t)(table[1] >> 32) == 1);
+    CHECK((uint32_t)table[2] == 8192 && (uint32_t)(table[2] >> 32) == 2);
+    CHECK((uint32_t)table[24] == 12 && (uint32_t)(table[24] >> 32) == 3);
+    CHECK(memcmp(queue, before, UK_NETWORK_LIST_MAP) == 0); /* ids, count, flags unchanged */
+    CHECK(memcmp(queue+UK_NETWORK_LIST_MAP+12, before+UK_NETWORK_LIST_MAP+12, 12) == 0);
+    memcpy(queue, before, 0xB038u);
+    uint32_t duplicate = 0;
+    memcpy(queue+0x20, &duplicate, 4);
+    memcpy(before, queue, 0xB038u);
+    CHECK(!UkNetworkListAdopt(queue, table));
+    CHECK(memcmp(queue, before, 0xB038u) == 0);
+    count = 2049;
+    memcpy(queue+0x18, &count, 4);
+    memcpy(before, queue, 0xB038u);
+    CHECK(!UkNetworkListAdopt(queue, table));
+    CHECK(memcmp(queue, before, 0xB038u) == 0);
+    free(before);
+    free(table);
+    free(queue);
+}
+
+static void TestNetworkStateAvailability(void)
+{
+    uint8_t data = 0;
+    UkNetworkState state = {&data, 123, 456};
+    CHECK(sizeof state == 16);
+    CHECK(UkNetworkStateResult(1, &state) == 1);
+    CHECK(UkNetworkStateResult(0, &state) == 0);
+    CHECK(UkNetworkStateResult(7, &state) == 7);
+    CHECK(state.buffer == &data && state.type == 123 && state.metadata == 456);
+    state.buffer = NULL;
+    CHECK(UkNetworkStateResult(1, &state) == 0);
+    CHECK(UkNetworkStateResult(0, &state) == 0);
+    CHECK(state.type == 123 && state.metadata == 456);
+    uint8_t* code = g_arena_exe + UK_NETWORK_READ_RVA;
+    memcpy(code, kUkNetworkReadPin, sizeof kUkNetworkReadPin);
+    CHECK(UkNetworkReadPinned((uintptr_t)g_arena_exe, kArenaExeSize, MockRead));
+    CHECK(!UkNetworkReadPinned((uintptr_t)g_arena_exe, UK_NETWORK_READ_RVA + 31, MockRead));
+    for (unsigned i = 0; i < sizeof kUkNetworkReadPin; ++i) {
+        code[i] ^= 0xff;
+        CHECK(!UkNetworkReadPinned((uintptr_t)g_arena_exe, kArenaExeSize, MockRead));
+        code[i] ^= 0xff;
+    }
+}
+
+static unsigned ray_calls;
+static const float *ray_origin, *ray_direction;
+static float ray_length;
+static uint32_t RayProbe(uint32_t world, const float* origin, const float* direction,
+    float length, uint32_t filter, void* hits, uint32_t capacity)
+{
+    ++ray_calls;
+    CHECK(world == 0x80000011u && filter == 4349600 && capacity == 1);
+    CHECK(origin == ray_origin && direction == ray_direction && length == ray_length);
+    *(uint32_t*)hits = 123;
+    return 7; /* Preserve native return value, including counts above capacity. */
+}
+
+static unsigned tree_calls;
+static void* tree_args[6];
+static void TreeProbe(void* shape, void* a2, const void* query, void* a4, void* a5, void* collector)
+{
+    ++tree_calls;
+    CHECK(shape == tree_args[0] && a2 == tree_args[1] && query == tree_args[2]);
+    CHECK(a4 == tree_args[3] && a5 == tree_args[4] && collector == tree_args[5]);
+    *(unsigned*)collector = 42;
+}
+
+static void TestInternalTreeQuery(void)
+{
+    float query[24] = {0};
+    unsigned collector = 99;
+    tree_args[0] = query+1; tree_args[1] = query+2; tree_args[2] = query;
+    tree_args[3] = query+3; tree_args[4] = query+4; tree_args[5] = &collector;
+    query[12] = -7.0899496f; query[13] = -1.0079781f; query[14] = 4.2190266f;
+    query[16] = 1; query[20] = 1; query[21] = INFINITY; query[22] = -INFINITY;
+    /* Axis-aligned rays legitimately have infinite inverse components. */
+    UkTreeQueryChecked(TreeProbe, tree_args[0], tree_args[1], query, tree_args[3], tree_args[4], &collector);
+    CHECK(tree_calls == 1 && collector == 42);
+    collector = 99;
+    for (unsigned field = 0; field < 3; ++field) for (unsigned axis = 0; axis < 3; ++axis) {
+        unsigned index = 12+4*field+axis;
+        float saved = query[index];
+        query[index] = NAN;
+        CHECK(UkTreeQueryInvalid(query) == (1u << (3*field+axis)));
+        UkTreeQueryChecked(TreeProbe, tree_args[0], tree_args[1], query, tree_args[3], tree_args[4], &collector);
+        CHECK(tree_calls == 1 && collector == 99);
+        if (field < 2) {
+            query[index] = INFINITY;
+            CHECK(UkTreeQueryInvalid(query));
+            query[index] = -INFINITY;
+            CHECK(UkTreeQueryInvalid(query));
+        }
+        query[index] = saved;
+    }
+    /* Run 34's preserved inverse vectors, not packed integer fields. */
+    query[20] = query[21] = query[22] = NAN;
+    CHECK(UkTreeQueryInvalid(query) == 0x1c0u);
+    UkTreeQueryChecked(TreeProbe, tree_args[0], tree_args[1], query, tree_args[3], tree_args[4], &collector);
+    UkTreeQueryChecked(TreeProbe, tree_args[0], tree_args[1], NULL, tree_args[3], tree_args[4], &collector);
+    CHECK(tree_calls == 1 && collector == 99);
+    uintptr_t base = (uintptr_t)g_arena_exe;
+    memcpy(g_arena_exe+UK_TREE_QUERY_RVA, kUkTreeQueryPin, sizeof kUkTreeQueryPin);
+    CHECK(UkNetworkListFunctionPinned(base, kArenaExeSize, UK_TREE_QUERY_RVA, kUkTreeQueryPin, sizeof kUkTreeQueryPin, MockRead));
+    g_arena_exe[UK_TREE_QUERY_RVA+sizeof kUkTreeQueryPin-1] ^= 1;
+    CHECK(!UkNetworkListFunctionPinned(base, kArenaExeSize, UK_TREE_QUERY_RVA, kUkTreeQueryPin, sizeof kUkTreeQueryPin, MockRead));
+}
+
+static void TestNonFiniteRayBoundary(void)
+{
+    float origin[3] = {13.4287958f, -176.0296631f, 2};
+    float direction[3] = {-0.0f, -0.0f, -1};
+    float bad[3] = {NAN, INFINITY, -INFINITY};
+    uint32_t crash_bits = 0xfffffffeu;
+    memcpy(&bad[0], &crash_bits, sizeof crash_bits);
+    ray_origin = origin; ray_direction = direction; ray_length = 17;
+    uint32_t hit = 99;
+    CHECK(UkRaycastChecked(RayProbe, 0x80000011u, origin, direction, ray_length, 4349600, &hit, 1) == 7);
+    CHECK(ray_calls == 1 && hit == 123);
+    ray_calls = 0; hit = 99;
+    for (unsigned b = 0; b < 3; ++b) {
+        for (unsigned component = 0; component < 7; ++component) {
+            float* value = component < 3 ? &origin[component] : component < 6 ? &direction[component-3] : &ray_length;
+            float saved = *value; *value = bad[b];
+            CHECK(UkRaycastChecked(RayProbe, 0x80000011u, origin, direction, ray_length, 4349600, &hit, 1) == 0);
+            CHECK(ray_calls == 0 && hit == 99);
+            *value = saved;
+        }
+    }
+    CHECK(UkRaycastChecked(RayProbe, 0, NULL, direction, 1, 0, &hit, 1) == 0);
+    CHECK(UkRaycastChecked(RayProbe, 0, origin, NULL, 1, 0, &hit, 1) == 0);
+    CHECK(ray_calls == 0 && hit == 99);
+    /* Finite zero/negative lengths retain native semantics. */
+    for (int length = -1; length <= 0; ++length) {
+        ray_length = (float)length;
+        CHECK(UkRaycastChecked(RayProbe, 0x80000011u, origin, direction, ray_length, 4349600, &hit, 1) == 7);
+    }
+    const uint8_t* pins[] = {kUkRaycastPin, kUkRayEnqueuePin, kUkSensorPositionPin, kUkUnitAlivePin, kUkUnitNodeCountPin};
+    const size_t sizes[] = {sizeof kUkRaycastPin, sizeof kUkRayEnqueuePin, sizeof kUkSensorPositionPin, sizeof kUkUnitAlivePin, sizeof kUkUnitNodeCountPin};
+    for (unsigned p = 0; p < sizeof pins/sizeof pins[0]; ++p) {
+        uint8_t* code = g_arena_exe + UK_RAYCAST_RVA;
+        memcpy(code, pins[p], sizes[p]);
+        CHECK(UkRayCodePinned((uintptr_t)g_arena_exe, kArenaExeSize, UK_RAYCAST_RVA, pins[p], sizes[p], MockRead));
+        CHECK(!UkRayCodePinned((uintptr_t)g_arena_exe, UK_RAYCAST_RVA+sizes[p]-1, UK_RAYCAST_RVA, pins[p], sizes[p], MockRead));
+        CHECK(!UkRayCodePinned((uintptr_t)g_arena_exe, 1, UK_RAYCAST_RVA, pins[p], sizes[p], MockRead));
+        CHECK(!UkRayCodePinned(0, kArenaExeSize, UK_RAYCAST_RVA, pins[p], sizes[p], MockRead));
+        CHECK(!UkRayCodePinned((uintptr_t)g_arena_exe, kArenaExeSize, UK_RAYCAST_RVA, pins[p], sizes[p], NULL));
+        for (size_t i = 0; i < sizes[p]; ++i) {
+            code[i] ^= 0xff;
+            CHECK(!UkRayCodePinned((uintptr_t)g_arena_exe, kArenaExeSize, UK_RAYCAST_RVA, pins[p], sizes[p], MockRead));
+            code[i] ^= 0xff;
+        }
+    }
+}
+
+static int32_t sensor_expected_node;
+static unsigned sensor_position_calls;
+static const float sensor_position_result[3] = {13.5f, -176.0f, 2.0f};
+static const float* SensorPositionProbe(uint32_t unit, int32_t node)
+{
+    CHECK(unit == 4214146u && node == sensor_expected_node);
+    ++sensor_position_calls;
+    return sensor_position_result;
+}
+
+static void TestSensorNodeBounds(void)
+{
+    sensor_position_calls = 0;
+    sensor_expected_node = 0;
+    CHECK(UkSensorPositionChecked(SensorPositionProbe, 4214146u, -1, 1, 1) == sensor_position_result);
+    CHECK(UkSensorPositionChecked(SensorPositionProbe, 4214146u, INT32_MIN, 1, 1) == sensor_position_result);
+    CHECK(UkSensorPositionChecked(SensorPositionProbe, 4214146u, 1, 1, 1) == sensor_position_result);
+    CHECK(UkSensorPositionChecked(SensorPositionProbe, 4214146u, INT32_MAX, 1, 1) == sensor_position_result);
+    CHECK(UkSensorPositionChecked(SensorPositionProbe, 4214146u, 0, 1, 1) == sensor_position_result);
+    sensor_expected_node = 17;
+    CHECK(UkSensorPositionChecked(SensorPositionProbe, 4214146u, 17, 1, 18) == sensor_position_result);
+    CHECK(sensor_position_calls == 6);
+    const float direction[3] = {0, 0, -1};
+    uint32_t untouched = 99;
+    const float* unavailable = UkSensorPositionChecked(SensorPositionProbe, 4214146u, 17, 0, 18);
+    CHECK(sensor_position_calls == 6 && UkRayInvalid(unavailable, direction, 1) == 7);
+    CHECK(UkRaycastChecked(NULL, 0, unavailable, direction, 1, 0, &untouched, 1) == 0);
+    CHECK(untouched == 99);
+    unavailable = UkSensorPositionChecked(SensorPositionProbe, 4214146u, 0, 1, 0);
+    CHECK(sensor_position_calls == 6 && UkRayInvalid(unavailable, direction, 1) == 7);
+
+    /* Live Run 1 + 0.5.22 P2: 256-slot open-addressed linear-probe table logs each unique unit
+     * strictly ONCE per mission (no colliding-slot overwrite, no >= 1024 repeat log, bounded at 256). */
+    volatile LONG seen[UK_SENSOR_SEEN_SLOTS] = {0};
+    volatile LONG uniq = 0;
+    unsigned logged = 0;
+    for (unsigned obs = 1; obs <= 5000u; ++obs) logged += (unsigned)UkSensorShouldLogUnit(seen, &uniq, 4216784u);
+    CHECK(logged == 1u && uniq == 1);
+    uint32_t bucket0 = ((4216784u * 0x9E3779B1u) >> 24) & (UK_SENSOR_SEEN_SLOTS - 1u);
+    uint32_t u_collide = 0u;
+    for (uint32_t cand = 4216785u; ; ++cand) {
+        if ((((cand * 0x9E3779B1u) >> 24) & (UK_SENSOR_SEEN_SLOTS - 1u)) == bucket0) {
+            u_collide = cand;
+            break;
+        }
+    }
+    CHECK(UkSensorShouldLogUnit(seen, &uniq, u_collide) == 1 && uniq == 2);
+    CHECK(UkSensorShouldLogUnit(seen, &uniq, 4216784u) == 0);
+    CHECK(UkSensorShouldLogUnit(seen, &uniq, u_collide) == 0);
+    for (uint32_t fill = 1u; uniq < (LONG)UK_SENSOR_SEEN_SLOTS; ++fill) {
+        (void)UkSensorShouldLogUnit(seen, &uniq, 900000u + fill);
+    }
+    CHECK(uniq == (LONG)UK_SENSOR_SEEN_SLOTS);
+    CHECK(UkSensorShouldLogUnit(seen, &uniq, 999999u) == 0 && uniq == (LONG)UK_SENSOR_SEEN_SLOTS);
+}
+
+static void TestV231PlaytestDeliverables(HfApi* api)
+{
+    /* 1. Items #2 & #3: Custom Vulture Droid entity (0x7da414fb24e482db) + 3 slotless mod air stratagems
+     *    (HF_TRAIT_EAGLE 0x80 & linked_type=0 stripped in OnEntitiesReady / ChaosTryDispatchNativeAirSortie) */
+    InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);
+    ResetMockCountersAndModState();
+    memset(&g_mock_d11_row, 0, sizeof g_mock_d11_row);
+    g_mock_d11_row.level = 11u;
+    g_mock_d11_row.major_objectives = 1u;
+    g_mock_d11_row.optional_objectives = 8u;
+    for (int i = 0; i < 4; ++i) g_mock_d11_row.map_radius[i] = 2.00f;
+    for (int f = 0; f < 3; ++f) {
+        g_mock_d11_row.patrol_cap[f] = 24u;
+        g_mock_d11_row.patrol_interval[f] = 30.0f;
+    }
+
+    uint8_t* mock_ctx = (uint8_t*)calloc(1, 0xAF000u);
+    uint8_t* mock_lg  = (uint8_t*)calloc(1, 0x3000u);
+    CHECK(mock_ctx != NULL && mock_lg != NULL);
+    void* p_ctx = mock_ctx;
+    void* p_lg  = mock_lg;
+    uint32_t lg_mode = 3u;
+    float r_play = 0.762f, r_bord = 0.998f;
+    memcpy(g_arena_game + UK_CONTEXT_RVA, &p_ctx, 8u);
+    memcpy(mock_ctx + UK_CONTEXT_LG_OFF, &p_lg, 8u);
+    memcpy(mock_lg + UK_LG_MODE_OFF, &lg_mode, 4u);
+    memcpy(mock_lg + UK_LG_PLAYABLE_RADIUS_OFF, &r_play, 4u);
+    memcpy(mock_lg + UK_LG_BORDER_RADIUS_OFF, &r_bord, 4u);
+    mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
+
+    g_mock_strat_count = 0u;
+    g_mock_add_entity_calls = 0u;
+    g_mock_beacon_calls = 0u;
+    api->difficulty_row = MockDifficultyRow;
+    api->spawn_projectile = MockSpawnProjectile;
+    api->add_entity = MockAddEntity;
+    api->add_stratagem = MockAddStratagem;
+    api->stratagem_row = MockStratagemRow;
+    g_mock.activate_beacon_override = MockActivateBeacon;
+
+    role = HF_SESSION_SOLO;
+    game_state = HF_STATE_MISSION;
+    subscriptions = ticks = 0u;
+    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+    g_mock.activate_beacon_override = MockActivateBeacon;
+    CHECK(g_mock_add_entity_calls == 1u);
+    CHECK(strcmp(g_mock_last_entity_name, CHAOS_ENEMY_VULTURE_NAME) == 0);
+    CHECK(g_mock_last_entity_base == CHAOS_ENTITY_EAGLE_STRAFE);
+    CHECK(g_vulture_entity_id == CHAOS_ENTITY_ENEMY_VULTURE);
+    /* Live Run 1 crash fix: ZERO slotless Eagle stratagems registered (no 150/151/152 -> no ActivateStratagemBeacon
+     * slot=-1 path into game.dll+0x6abdb0 -> 0x6a8f00 -> 0x6aa1a2 -> 0x6acb86 [rcx+8] Eagle hangar AV)! */
+    CHECK(g_mock_strat_count == 0u);
+    CHECK(air_sorties_path[0] != 0 && strstr(air_sorties_path, "ChaosAirSorties.values") != NULL);
+
+    CHECK(g_mock_on_entities_ready != NULL);
+    g_mock_on_entities_ready((HfMod*)1, HF_EVENT_ENTITIES_READY, NULL);
+    CHECK(g_mock_strat_count == 0u && g_mock_beacon_calls == 0u);
+
+    g_d12_slot.state = 1;
+    g_d12_slot.row12 = &g_mock_d11_row;
+    memcpy(g_d12_slot.row12_baseline, &g_mock_d11_row, sizeof g_mock_d11_row);
+    D12PopulateRow12(&g_d12_slot, &g_host_opts);
+    CHECK(fabsf(g_d12_slot.row12->map_radius[0] - 2.000f) < 0.001f);
+
+    /* 2. Item #10: UK_MAX_SPAWNS_PER_FRAME == 2u, frame-time > 22ms drops to 1u, and 0 per-unit CHAOS_SPAWN disk flushes! */
+    g_prng_state = 0x13579BDFu;
+    ProveChaosRuntime();
+    for (int f = 0; f < CHAOS_FACTIONS; ++f) {
+        CHECK(ResolveCuratedRosterForFaction((uintptr_t)g_arena_game, f) == 1);
+        g_faction_resident[f] = 1;
+    }
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    for (int j = 0; j < 8; ++j) {
+        ChaosSpawnJob jb = {0};
+        jb.faction = CHAOS_BOTS;
+        jb.row_slot = (uint8_t)(j % CHAOS_CURATED_PER_FACTION);
+        jb.flags = 0x3Cu;
+        jb.pos[0] = 220.0f; jb.pos[1] = 200.0f; jb.pos[2] = 12.0f;
+        jb.target[0] = 100.0f; jb.target[1] = 200.0f; jb.target[2] = 10.0f;
+        CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &jb) == 1);
+    }
+    g_recent_frame_dt = 0.016f;
+    g_em_snap.valid = 0;
+    unsigned r0 = g_roster_calls;
+    DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
+    CHECK(g_roster_calls - r0 == 2u && g_spawn_queue.count == 6u);
+
+    g_recent_frame_dt = 0.030f; /* 30 ms hitch frame -> throttles to 1 spawn/frame! */
+    g_em_snap.valid = 0;
+    unsigned r1 = g_roster_calls;
+    DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
+    CHECK(g_roster_calls - r1 == 1u && g_spawn_queue.count == 5u);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    g_recent_frame_dt = 0.016f;
+
+    /* 3. Item #5: 546 walking-AI surge reserve leaves 14 slots below 560 so ChaosDue dispatches 2x real 6-troop
+     *    flying CIS HMP Dropships (0xDB90077E76FAA025) + 12 queued platoon troops instead of ground pop-in! */
+    uint64_t av_res = 0x4D1C334D294DFA97ull;
+    uint32_t av_eid = 101u;
+    memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 0u, &av_res, 8u);
+    memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 8u, &av_eid, 4u);
+    for (uint32_t i = 1u; i <= 546u; ++i) {
+        uint64_t r = 0x905809a4c28d8a45ull; /* Native Squid Voteless walking AI */
+        uint32_t e = 71000u + i;
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 0u, &r, 8u);
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 8u, &e, 4u);
+    }
+    /* Warm up one mission tick so ChaosSyncLiveDifficultyConfig latches live_diff=12, then mark factions resident */
+    Tick(self, 0.1f, NULL);
+    for (int f = 0; f < CHAOS_FACTIONS; ++f) {
+        CHECK(ResolveCuratedRosterForFaction((uintptr_t)g_arena_game, f) == 1);
+        g_preload_built[f] = 1;
+        g_faction_resident[f] = 1;
+    }
+    g_preload_watchdog_s = 0.0f;
+    landed = 1u;
+    g_native_faction = CHAOS_SQUIDS;
+    config.enabled = 1;
+    config.squad_size = 24;
+    config.total_cap = 580;
+    config.faction_cap = 435;
+    config.mission_budget = 25000;
+    config.bots_weight = 100;
+    config.bugs_weight = 0;
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 1.0);
+    CHECK(g_em_snap.walking_ai_slots == 546u);
+
+    float live_players[4][3] = {{100.0f, 200.0f, 10.0f}};
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    g_ultrakill.surge_accum_s = 2.0f;
+    ServiceUltrakillTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem,
+                            CHAOS_SQUIDS, 12, live_players, 1, 0.1f);
+    CHECK(g_spawn_queue.count == 0u); /* Background ground surge capped at 546, preserving 14 slots for dropships! */
+
+    g_transport_calls = 0u;
+    clock_state.next = clock_state.age; /* Trigger due wave while walking_ai == 546 (< 560)! */
+    Tick(self, 0.1f, NULL);
+    CHECK(g_transport_calls == 2u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
+    CHECK(g_pending.active == 1 && g_pending.is_transport == 1 && g_pending.squad_size == 12);
+    CHECK((g_spawn_queue.count + 2u) >= 12u); /* Remainder (24 - 12 = 12) queued smoothly around outer LZ! */
+
+    /* Also verify D12 Co-op native Bot dropship wave on Attempt 3 (safe with remote peers because faction == native!) */
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 1u * 24u, 0, 546u * 24u);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    if (g_pending.active) {
+        ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
+        memset(&g_pending, 0, sizeof g_pending);
+    }
+    uint32_t bot_mask = CHAOS_NATIVE_BOTS_BIT;
+    memcpy(g_director_mem + 0x518BCu, &bot_mask, 4u);
+    g_native_faction = CHAOS_BOTS;
+    for (int f = 0; f < CHAOS_FACTIONS; ++f) {
+        g_preload_built[f] = 1;
+        g_faction_resident[f] = 1;
+    }
+    g_preload_watchdog_s = 0.0f;
+    role = HF_SESSION_HOST;
+    previous_role = 1u;
+    g_peer_sync[0].active = 1u;
+    g_peer_sync[0].peer = 9009ULL;
+    g_peer_sync[0].hello_seen = 1u;
+    g_peer_sync[0].in_mission = 1u;
+    g_peer_sync[0].resident_mask = 0x7u;
+    config.bots_weight = 100;
+    config.squids_weight = 100;
+    config.bugs_weight = 100;
+    clock_state.attempts = 2u; /* Next ChaosDue increments attempts -> 3u (3 % 3 == 0 -> native CIS HMP Dropship assault!) */
+    clock_state.next = clock_state.age;
+    g_transport_calls = 0u;
+    g_em_snap.valid = 0;
+    Tick(self, 0.1f, NULL);
+    CHECK(clock_state.attempts == 3u && g_transport_calls == 2u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
+    CHECK(g_pending.faction == CHAOS_BOTS && g_pending.is_transport == 1);
+    memset(g_peer_sync, 0, sizeof g_peer_sync);
+    role = HF_SESSION_SOLO;
+    ChaosSpawnQueueReset(&g_spawn_queue);
+
+    /* 4. Items #2 & #3 Runtime: Friendly ARC-170 + Y-Wing sorties, Enemy CIS Vulture sortie, and <= 2 airborne Gunships */
+    g_air_runs.eagle_pkg_requested = g_air_runs.eagle_pkg_resident = 1;
+    g_air_runs.gunship_pkg_requested = g_air_runs.gunship_pkg_resident = 1;
+    g_air_runs.friendly_cd_s = 0.05f;
+    g_air_runs.enemy_cd_s = 0.05f;
+    g_air_runs.gunship_cd_s = 0.05f;
+    g_ultrakill.friendly_air_runs_total = 0u;
+    g_ultrakill.enemy_air_runs_total = 0u;
+    g_ultrakill.enemy_gunships_spawned_total = 0u;
+    memset(g_air_runs.gunship_entities, 0, sizeof g_air_runs.gunship_entities);
+    g_mock_beacon_calls = 0u;
+    uint32_t seq_before_air = g_air_sortie_seq;
+
+    ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+    CHECK(g_ultrakill.friendly_air_runs_total == 1u && g_ultrakill.enemy_air_runs_total == 1u);
+    /* Crash-proof: 2 Lua 3D dive sorties published (ARC-170 + Vulture), ZERO ActivateStratagemBeacon calls! */
+    CHECK(g_mock_beacon_calls == 0u && g_air_sortie_seq == seq_before_air + 2u);
+    CHECK(g_air_runs.sortie_ring_count == 2 &&
+          g_air_runs.sortie_ring[0].kind == CHAOS_SORTIE_ARC170 &&
+          g_air_runs.sortie_ring[1].kind == CHAOS_SORTIE_VULTURE);
+    {
+        const ChaosAirSortieCmd* c0 = &g_air_runs.sortie_ring[0];
+        /* Low-altitude dive: entry z+56 -> pass z+32 -> pull-up z+58, ~320 m track in 1.75 s (~183 m/s) */
+        CHECK(c0->p0[2] > c0->pm[2] && c0->p1[2] > c0->pm[2] && c0->dur_s > 1.5f && c0->dur_s < 2.1f);
+        float tdx = c0->p1[0] - c0->p0[0], tdy = c0->p1[1] - c0->p0[1];
+        float spd = sqrtf(tdx * tdx + tdy * tdy) / c0->dur_s;
+        CHECK(spd >= 160.0f && spd <= 205.0f);
+        char sortie_file[2048];
+        snprintf(sortie_file, sizeof sortie_file, "%s\\Clonedivers\\ChaosAirSorties.values", fixture);
+        FILE* sf = fopen(sortie_file, "rb");
+        CHECK(sf != NULL);
+        char sbuf[2048] = {0};
+        size_t sgot = fread(sbuf, 1, sizeof sbuf - 1u, sf);
+        fclose(sf);
+        sbuf[sgot] = 0;
+        char want_sess[64];
+        snprintf(want_sess, sizeof want_sess, "session=%lu\nstate=4\n", token);
+        CHECK(strncmp(sbuf, want_sess, strlen(want_sess)) == 0);
+        CHECK(strstr(sbuf, ",arc170,") != NULL && strstr(sbuf, ",vulture,") != NULL);
+    }
+    CHECK(g_ultrakill.enemy_gunships_spawned_total == 1u && g_air_runs.gunship_entities[0] != 0u);
+    /* Gunship spawns airborne at ground_z (12.0f) + 35.0f = 47.0f! */
+    CHECK(fabsf(g_last_spawned_pose[2] - 47.0f) < 0.05f);
+
+    /* Gunship OnSpawn must NEVER consume g_pending ground-wave seats or increment infantry tracker! */
+    int live_bots_before_gs = g_tracker.live[CHAOS_BOTS];
+    HfSpawnEvent gs_ev = {0};
+    gs_ev.info.size = sizeof gs_ev;
+    gs_ev.entity = g_air_runs.gunship_entities[0];
+    gs_ev.resource = CHAOS_ENTITY_GUNSHIP;
+    gs_ev.authority = 1;
+    OnSpawn(self, (const HfEventInfo*)&gs_ev, NULL);
+    CHECK(g_tracker.live[CHAOS_BOTS] == live_bots_before_gs);
+
+    /* Second friendly sortie alternates to BTL-B Y-Wing: muzzles ride the 3D spline and a 4-bomb stick detonates
+     * along the ground track (1:1 with Lua visuals), and concurrent gunships cap strictly at 2! */
+    g_air_runs.strafe_burst_rem = 0;
+    g_air_runs.friendly_cd_s = 0.05f;
+    g_air_runs.gunship_cd_s = 0.05f;
+    g_recent_proj_count = 0u;
+    ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+    CHECK(g_ultrakill.friendly_air_runs_total == 2u && g_air_runs.strafe_kind == CHAOS_SORTIE_YWING);
+    CHECK(g_air_runs.sortie_ring[g_air_runs.sortie_ring_count - 1].kind == CHAOS_SORTIE_YWING);
+    CHECK(g_mock_beacon_calls == 0u);
+    {
+        unsigned expl_before_bombs = g_mock_explosion_calls;
+        /* >250 ms frame hitch clamps sortie_dt to 1/60s to stay locked to menu_bridge.lua's spline clock */
+        float cd_before_hitch = g_air_runs.strafe_step_cd_s;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.80f);
+        CHECK(fabsf(g_air_runs.strafe_age_s - (1.0f / 60.0f)) < 1e-4f);
+        CHECK(fabsf(g_air_runs.strafe_step_cd_s - (cd_before_hitch - (1.0f / 60.0f))) < 1e-4f);
+        for (int k = 0; k < 20; ++k) {
+            ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        }
+        CHECK(g_air_runs.strafe_burst_rem == 0);
+        CHECK(g_mock_explosion_calls >= expl_before_bombs + 1u);
+        CHECK(g_recent_proj_count >= 1u);
+        /* Cannon muzzle sits on the dive spline (z >= pass altitude ~ +30 m above target), not a fixed offset */
+        CHECK(g_recent_projs[0].pos[2] >= g_air_runs.strafe_pm[2] - 6.0f && g_recent_projs[0].dir[2] < 0.0f);
+    }
+    CHECK(g_ultrakill.enemy_gunships_spawned_total == 2u &&
+          g_air_runs.gunship_entities[0] != 0u && g_air_runs.gunship_entities[1] != 0u);
+    g_air_runs.gunship_cd_s = 0.05f;
+    ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+    CHECK(g_ultrakill.enemy_gunships_spawned_total == 2u); /* Capped at 2 concurrent gunships! */
+
+    /* Sortie ring caps at 4 entries and ResetMissionState publishes state=0 so Lua tears down every aircraft */
+    for (int k = 0; k < 6; ++k) {
+        float tp[3] = {150.0f + (float)k, 200.0f, 12.0f}, td[2] = {1.0f, 0.0f};
+        CHECK(ChaosDispatchLuaAirSortie(CHAOS_SORTIE_ARC170, tp, td, NULL, NULL, NULL) == 1);
+    }
+    CHECK(g_air_runs.sortie_ring_count == CHAOS_SORTIE_RING_CAP &&
+          g_air_runs.sortie_ring[CHAOS_SORTIE_RING_CAP - 1].seq == g_air_sortie_seq);
+    {
+        /* Atomic publish: no leftover .tmp, and an unwritable path fails closed (returns 0, ring untouched) */
+        char tmp_left[2100];
+        snprintf(tmp_left, sizeof tmp_left, "%s.tmp", air_sorties_path);
+        CHECK(GetFileAttributesA(tmp_left) == INVALID_FILE_ATTRIBUTES);
+        char saved_path[2048];
+        strcpy(saved_path, air_sorties_path);
+        uint32_t ring_seq_before = g_air_runs.sortie_ring[CHAOS_SORTIE_RING_CAP - 1].seq;
+        snprintf(air_sorties_path, sizeof air_sorties_path, "%s\\no-such-dir-xyz\\ChaosAirSorties.values", fixture);
+        float tp[3] = {150.0f, 200.0f, 12.0f}, td[2] = {1.0f, 0.0f};
+        CHECK(ChaosDispatchLuaAirSortie(CHAOS_SORTIE_VULTURE, tp, td, NULL, NULL, NULL) == 0);
+        CHECK(g_air_runs.sortie_ring_count == CHAOS_SORTIE_RING_CAP &&
+              g_air_runs.sortie_ring[CHAOS_SORTIE_RING_CAP - 1].seq == ring_seq_before);
+        strcpy(air_sorties_path, saved_path);
+    }
+
+    /* 5. Item #7: Surprise Friendly & Enemy Skybox Capital Ship Orbitals (ZERO Beacon, Exact 3D Ship Vector + Ground Blast) */
+    {
+        char sky_file[2048];
+        snprintf(sky_file, sizeof sky_file, "%s\\Clonedivers\\ChaosSkyboxOrigins.values", fixture);
+        char sky_payload[512];
+        snprintf(sky_payload, sizeof sky_payload,
+                 "session=%lu\nf=-610.0,640.0,850.0,venator\ne=790.0,-740.0,1010.0,lucrehulk\n",
+                 token);
+        CHECK(WriteTextWithMtime(sky_file, sky_payload, 134500000000000000ULL));
+        g_skybox_orbitals.file_mtime = 0ULL;
+        LoadSkyboxOriginsFile();
+        CHECK(g_skybox_orbitals.live_friendly_count == 1 && g_skybox_orbitals.live_enemy_count == 1);
+        CHECK(strcmp(g_skybox_orbitals.live_friendly[0].kind, "venator") == 0);
+        CHECK(strcmp(g_skybox_orbitals.live_enemy[0].kind, "lucrehulk") == 0);
+
+        /* Trigger friendly Venator orbital salvo (zero beacon!) */
+        memset(g_skybox_orbitals.rounds, 0, sizeof g_skybox_orbitals.rounds);
+        g_skybox_orbitals.cooldown_s = 0.05f;
+        g_skybox_orbitals.next_side_friendly = 1;
+        g_recent_proj_count = 0u;
+        g_mock_explosion_calls = 0u;
+        unsigned beacons_before_orb = g_mock_beacon_calls;
+
+        ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
+        CHECK(g_ultrakill.friendly_orbitals_total == 1u && g_mock_beacon_calls == beacons_before_orb);
+        CHECK(g_skybox_orbitals.rounds[0].active == 1);
+        float imp0[3];
+        memcpy(imp0, g_skybox_orbitals.rounds[0].impact, 12);
+        /* Friendly orbital target must clear player (100, 200) by >= 36 m */
+        float fdx = imp0[0] - 100.0f, fdy = imp0[1] - 200.0f;
+        CHECK(sqrtf(fdx * fdx + fdy * fdy) >= 35.9f);
+
+        /* Advance through round firing + ground shell impacts */
+        for (int step = 0; step < 20; ++step) {
+            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
+        }
+        CHECK(g_mock_beacon_calls == beacons_before_orb); /* ZERO beacon calls! */
+        CHECK(g_recent_proj_count >= 3u);
+        /* Round 0 main bolt originates at exact Venator skybox coordinate (-610, 640, 850) along unit vector (imp0 - origin) */
+        CHECK(g_recent_projs[0].type == HF_PROJECTILE_PLAS39_ACCELERATOR_RIFLE);
+        CHECK(fabsf(g_recent_projs[0].pos[0] - (-610.0f)) < 0.05f &&
+              fabsf(g_recent_projs[0].pos[1] - 640.0f) < 0.05f &&
+              fabsf(g_recent_projs[0].pos[2] - 850.0f) < 0.05f);
+        {
+            float vx = imp0[0] - (-610.0f), vy = imp0[1] - 640.0f, vz = imp0[2] - 850.0f;
+            float vd = sqrtf(vx * vx + vy * vy + vz * vz);
+            CHECK(fabsf(g_recent_projs[0].dir[0] - vx / vd) < 1e-4f &&
+                  fabsf(g_recent_projs[0].dir[1] - vy / vd) < 1e-4f &&
+                  fabsf(g_recent_projs[0].dir[2] - vz / vd) < 1e-4f &&
+                  g_recent_projs[0].dir[2] < -0.6f);
+        }
+        CHECK(g_mock_explosion_calls >= 3u &&
+              g_mock_explosion_type == HF_EXPLOSION_ORBITAL_PRECISION_STRIKE_SHELL_IMPACT);
+
+        /* Trigger enemy Lucrehulk orbital salvo (zero beacon, red LAS-58 turbolasers from (790, -740, 1010)!) */
+        g_skybox_orbitals.cooldown_s = 0.05f;
+        g_recent_proj_count = 0u;
+        g_mock_explosion_calls = 0u;
+        ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
+        CHECK(g_ultrakill.enemy_orbitals_total == 1u && g_mock_beacon_calls == beacons_before_orb);
+        float eimp0[3];
+        memcpy(eimp0, g_skybox_orbitals.rounds[0].impact, 12);
+        float edx = eimp0[0] - 100.0f, edy = eimp0[1] - 200.0f;
+        CHECK(sqrtf(edx * edx + edy * edy) >= 21.9f); /* Survivable scatter >= 22 m! */
+        for (int step = 0; step < 20; ++step) {
+            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
+        }
+        CHECK(g_recent_proj_count >= 3u && g_recent_projs[0].type == HF_PROJECTILE_LAS58_TALON);
+        CHECK(fabsf(g_recent_projs[0].pos[0] - 790.0f) < 0.05f &&
+              fabsf(g_recent_projs[0].pos[1] - (-740.0f)) < 0.05f &&
+              fabsf(g_recent_projs[0].pos[2] - 1010.0f) < 0.05f);
+        CHECK(g_mock_explosion_calls >= 3u && skybox_orbital_logs >= 2u);
+
+        /* Clearing ChaosSkyboxOrigins.values to session=<token> resets live_friendly_count & live_enemy_count to 0 */
+        char sky_clear[128];
+        snprintf(sky_clear, sizeof sky_clear, "session=%lu\n", token);
+        CHECK(WriteTextWithMtime(sky_file, sky_clear, 134500000050000000ULL));
+        LoadSkyboxOriginsFile();
+        CHECK(g_skybox_orbitals.live_friendly_count == 0 && g_skybox_orbitals.live_enemy_count == 0);
+
+        /* Re-load live origins, then verify ResetMissionState zeroes live_friendly_count, live_enemy_count, and file_mtime */
+        CHECK(WriteTextWithMtime(sky_file, sky_payload, 134500000090000000ULL));
+        LoadSkyboxOriginsFile();
+        CHECK(g_skybox_orbitals.live_friendly_count == 1 && g_skybox_orbitals.live_enemy_count == 1 &&
+              g_skybox_orbitals.file_mtime != 0ULL);
+        DeleteFileA(sky_file);
+    }
+
+    /* ResetMissionState despawns active Gunships AND zeroes skybox live_friendly_count/live_enemy_count/file_mtime */
+    unsigned rem_gs_before = g_remove_entity_calls;
+    ResetMissionState();
+    CHECK(g_remove_entity_calls >= rem_gs_before + 2u);
+    CHECK(g_air_runs.gunship_entities[0] == 0u && g_air_runs.gunship_entities[1] == 0u);
+    CHECK(g_air_runs.sortie_ring_count == 0);
+    {
+        char sortie_file[2048];
+        snprintf(sortie_file, sizeof sortie_file, "%s\\Clonedivers\\ChaosAirSorties.values", fixture);
+        FILE* sf = fopen(sortie_file, "rb");
+        CHECK(sf != NULL);
+        char sbuf[256] = {0};
+        size_t sgot = fread(sbuf, 1, sizeof sbuf - 1u, sf);
+        fclose(sf);
+        sbuf[sgot] = 0;
+        char want_reset[64];
+        snprintf(want_reset, sizeof want_reset, "session=%lu\nstate=0\n", token);
+        CHECK(strcmp(sbuf, want_reset) == 0); /* Lua destroys every live sortie aircraft on teardown */
+    }
+    CHECK(g_skybox_orbitals.live_friendly_count == 0 &&
+          g_skybox_orbitals.live_enemy_count == 0 &&
+          g_skybox_orbitals.file_mtime == 0ULL);
+
+    /* 6. Review Item #2: Multi-battalion promotion + DrainTheaterSpawnQueue strictly preserve 546 reserve! */
+    {
+        ProveChaosRuntime();
+        for (int f = 0; f < CHAOS_FACTIONS; ++f) {
+            CHECK(ResolveCuratedRosterForFaction((uintptr_t)g_arena_game, f) == 1);
+            g_preload_built[f] = 1;
+            g_faction_resident[f] = 1;
+        }
+        g_native_faction = CHAOS_SQUIDS;
+        landed = 1u;
+        config.enabled = 1;
+        memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF, 0, 600u * 24u);
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 0u, &av_res, 8u);
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 8u, &av_eid, 4u);
+        for (uint32_t i = 1u; i <= 515u; ++i) {
+            uint64_t r = 0x905809a4c28d8a45ull;
+            uint32_t e = 72000u + i;
+            memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 0u, &r, 8u);
+            memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 8u, &e, 4u);
+        }
+        g_em_snap.valid = 0;
+        ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 2.0);
+        CHECK(g_em_snap.walking_ai_slots == 515u);
+
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        memset(g_ultrakill.battalions, 0, sizeof g_ultrakill.battalions);
+        for (int b = 0; b < 2; ++b) {
+            g_ultrakill.battalions[b].active = 1u;
+            g_ultrakill.battalions[b].faction = CHAOS_BOTS;
+            g_ultrakill.battalions[b].unit_count = 20u;
+            g_ultrakill.battalions[b].ttl = 60.0f;
+            g_ultrakill.battalions[b].pos[0] = 180.0f; /* 80 m < 135 m from player (100, 200) */
+            g_ultrakill.battalions[b].pos[1] = 200.0f;
+            g_ultrakill.battalions[b].pos[2] = 10.0f;
+        }
+        ServiceVirtualBattalions((uintptr_t)g_arena_game, CHAOS_SQUIDS, 12, live_players, 1, 0.1f);
+        /* Battalion 0 promotes (515 + 0 + 24 <= 546 -> 20 queued); Battalion 1 sees 515 + 20 + 24 = 559 > 546 and holds! */
+        CHECK(g_ultrakill.battalions[0].active == 0u && g_ultrakill.battalions[1].active == 1u);
+        CHECK(g_spawn_queue.count == 20u);
+
+        /* Populate up to 544 walking AI with 6 background jobs + 4 wave-overflow jobs behind them:
+         * DrainTheaterSpawnQueue drains 2 background jobs (544 -> 546), holds the remaining 4 background jobs,
+         * and drains all 4 wave-overflow jobs (546 -> 550 < 560)! */
+        for (uint32_t i = 516u; i <= 544u; ++i) {
+            uint64_t r = 0x905809a4c28d8a45ull;
+            uint32_t e = 72000u + i;
+            memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 0u, &r, 8u);
+            memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)i * 24u + 8u, &e, 4u);
+        }
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        float anch_bg[3] = {210.0f, 200.0f, 12.0f};
+        CHECK(EnqueueTheaterPlatoon(CHAOS_BOTS, 12, 6, 0x3Cu, anch_bg, live_players[0]) == 6);
+        CHECK(EnqueueTheaterPlatoonEx(CHAOS_BOTS, 12, 4, 0x3Cu, anch_bg, live_players[0], 1u) == 4);
+        CHECK(g_spawn_queue.count == 10u);
+
+        unsigned r_before_mix = g_roster_calls;
+        g_recent_frame_dt = 0.016f;
+        /* Keep snapshot live across frames without overwriting with mock descriptors mid-drain */
+        g_em_snap.valid = 0;
+        ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 5.0);
+        CHECK(g_em_snap.walking_ai_slots == 544u);
+        for (int step = 0; step < 5; ++step) {
+            g_em_snap.captured_age = clock_state.age; /* keep cached EM counters advancing cleanly across steps */
+            DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
+        }
+        CHECK(g_roster_calls - r_before_mix == 6u); /* 2 background (544->546) + 4 wave_overflow (546->550)! */
+        CHECK(g_em_snap.walking_ai_slots == 550u && g_spawn_queue.count == 4u); /* 4 background jobs preserved in queue! */
+        for (uint32_t qi = 0u; qi < g_spawn_queue.count; ++qi) {
+            uint32_t qidx = (g_spawn_queue.head + qi) % UK_SPAWN_QUEUE_CAP;
+            CHECK(g_spawn_queue.jobs[qidx].is_wave_overflow == 0u);
+        }
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 1u * 24u, 0, 560u * 24u);
+    }
+
+    /* 7. Review Item #1 (P1): Co-op joiner aux preloading (CHAOS_ENTITY_GUNSHIP in BuildPreloadList + 0x08/0x10/0x20 bits)
+     *    and Host late-joiner barrier gating native air sorties, Gunships, and AT-TE while keeping cannon rakes active! */
+    {
+        /* Wire CHAOS_ENTITY_GUNSHIP & CHAOS_ENTITY_EXO49_ATTE package lookups */
+        g_lookup_hashes[g_lookup_count] = CHAOS_ENTITY_GUNSHIP;
+        g_lookup_recs[g_lookup_count].pkg0 = 0xAA77000100000001ULL;
+        g_lookup_recs[g_lookup_count].pkg1 = 0xAA77000100000002ULL;
+        ++g_lookup_count;
+        g_lookup_hashes[g_lookup_count] = CHAOS_ENTITY_EXO49_ATTE;
+        g_lookup_recs[g_lookup_count].pkg0 = 0xEE49000100000001ULL;
+        g_lookup_recs[g_lookup_count].pkg1 = 0ULL;
+        ++g_lookup_count;
+
+        /* Verify BuildPreloadList(CHAOS_BOTS) includes both gunship packages */
+        memset(g_preload_built, 0, sizeof g_preload_built);
+        memset(g_preload_count, 0, sizeof g_preload_count);
+        BuildPreloadList((uintptr_t)g_arena_game, CHAOS_BOTS);
+        int found_gs0 = 0, found_gs1 = 0;
+        for (int pi = 0; pi < g_preload_count[CHAOS_BOTS]; ++pi) {
+            if (g_preload_pkgs[CHAOS_BOTS][pi] == 0xAA77000100000001ULL) found_gs0 = 1;
+            if (g_preload_pkgs[CHAOS_BOTS][pi] == 0xAA77000100000002ULL) found_gs1 = 1;
+        }
+        CHECK(found_gs0 == 1 && found_gs1 == 1);
+
+        /* Verify Joiner preloads foreign + aux bundles unconditionally in HF_STATE_MISSION EVEN when joiner-local
+         * config.enabled, air_runs_enabled, and atte_walker_support are all 0, advertising 0x08 | 0x10 | 0x20! */
+        ResetMissionState();
+        uint64_t peers_coop[4] = {1001ULL, 2002ULL, 0ULL, 0ULL};
+        SetMockLobbyPeers(2u, peers_coop);
+        role = HF_SESSION_JOINER;
+        previous_role = 0u;
+        state = game_state = HF_STATE_MISSION;
+        config.enabled = 0;
+        config.air_runs_enabled = 0;
+        config.atte_walker_support = 0;
+        g_mock_send_calls = 0u;
+        Seconds(12);
+        CHECK(g_air_runs.eagle_pkg_resident == 1 && g_air_runs.gunship_pkg_resident == 1 && g_atte.pkg_resident == 1);
+        ChaosPeerMsg jmsg = {0};
+        memcpy(&jmsg, g_mock_last_send_buf, sizeof jmsg);
+        uint8_t want_aux = CHAOS_RES_MASK_EAGLE | CHAOS_RES_MASK_ATTE | CHAOS_RES_MASK_GUNSHIP;
+        CHECK(ChaosPeerMsgValid(&jmsg) && jmsg.in_mission == 1u && (jmsg.resident_mask & want_aux) == want_aux);
+
+        /* Verify Co-op Host strictly fail-closed holds native air sorties, Gunship hull, and AT-TE hull
+         * BOTH initially AND past >35s (45s > 30s preload grace & > 10s hello grace) while a connected peer lacks aux bits! */
+        ResetMissionState();
+        SetMockLobbyPeers(2u, peers_coop);
+        role = HF_SESSION_HOST;
+        previous_role = 1u;
+        state = game_state = HF_STATE_MISSION;
+        ProveChaosRuntime();
+        for (int f = 0; f < CHAOS_FACTIONS; ++f) {
+            ResolveCuratedRosterForFaction((uintptr_t)g_arena_game, f);
+            g_preload_built[f] = 1;
+            g_faction_resident[f] = 1;
+        }
+        landed = 1u;
+        g_native_faction = CHAOS_SQUIDS;
+        config.enabled = 1;
+        config.air_runs_enabled = 1;
+        config.atte_walker_support = 1;
+        g_air_runs.eagle_pkg_requested = g_air_runs.eagle_pkg_resident = 1;
+        g_air_runs.gunship_pkg_requested = g_air_runs.gunship_pkg_resident = 1;
+        g_atte.pkg_requested = g_atte.pkg_resident = 1;
+        g_em_snap.valid = 0;
+
+        /* Late-joiner 2002 enters mission with faction bits 0x7 set, but aux bits 0x38 NOT resident yet */
+        HfMessageEvent pev = {0};
+        pev.info.size = sizeof pev;
+        pev.info.kind = HF_ON_MESSAGE;
+        pev.from = 2002ULL;
+        ChaosPeerMsg pm_no_aux = {CHAOS_SYNC_MAGIC, CHAOS_SYNC_VERSION, CHAOS_MSG_PEER_STATUS, 0x07u, 1u, {0}, g_mission_epoch};
+        memcpy(pev.data, &pm_no_aux, sizeof pm_no_aux);
+        pev.bytes = sizeof pm_no_aux;
+        OnMessage(self, (const HfEventInfo*)&pev, NULL);
+
+        g_air_runs.friendly_cd_s = 0.05f;
+        g_air_runs.enemy_cd_s = 0.05f;
+        g_air_runs.gunship_cd_s = 0.05f;
+        g_atte.spawn_retry_s = 0.0f;
+        g_mock_beacon_calls = 0u;
+        g_ultrakill.enemy_gunships_spawned_total = 0u;
+        unsigned proj_before_hold = g_mock_proj_calls;
+        uint32_t seq_hold = g_air_sortie_seq;
+
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        ServiceAutonomousAtteWalker((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        CHECK(g_mock_beacon_calls == 0u && g_air_sortie_seq == seq_hold);
+        CHECK(g_ultrakill.enemy_gunships_spawned_total == 0u);
+        CHECK(g_atte.active == 0 && g_atte.entity == 0u);
+        CHECK(g_mock_proj_calls > proj_before_hold);
+
+        /* Advance clock >35s (45s > CHAOS_PEER_PRELOAD_GRACE_S 30s & > CHAOS_LATE_JOIN_HELLO_S 10s):
+         * PeersReadyForAuxMask MUST stay strictly fail-closed with NO fail-open timeout while projectile rakes continue! */
+        clock_state.age += 45.0;
+        g_em_snap.valid = 0;
+        g_air_runs.strafe_burst_rem = 0;
+        g_air_runs.friendly_cd_s = 0.05f;
+        g_air_runs.enemy_cd_s = 0.05f;
+        g_air_runs.gunship_cd_s = 0.05f;
+        g_atte.spawn_retry_s = 0.0f;
+        unsigned proj_before_45s = g_mock_proj_calls;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        ServiceAutonomousAtteWalker((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        CHECK(g_mock_beacon_calls == 0u && g_air_sortie_seq == seq_hold);
+        CHECK(g_ultrakill.enemy_gunships_spawned_total == 0u);
+        CHECK(g_atte.active == 0 && g_atte.entity == 0u);
+        CHECK(g_mock_proj_calls > proj_before_45s);
+
+        /* Also verify a silent connected peer (!hello_seen) past 45s fails closed for aux bundles */
+        uint64_t peers_silent[4] = {1001ULL, 2002ULL, 3003ULL, 0ULL};
+        SetMockLobbyPeers(3u, peers_silent);
+        ReconcilePeers((uintptr_t)g_arena_game);
+        clock_state.age += 45.0;
+        CHECK(PeersReadyForAuxMask((uintptr_t)g_arena_game, CHAOS_RES_MASK_EAGLE) == 0);
+        SetMockLobbyPeers(2u, peers_coop);
+        ReconcilePeers((uintptr_t)g_arena_game);
+
+        /* Joiner finishes aux bundle preload -> sends 0x07 | 0x38 -> Host immediately dispatches all three! */
+        ChaosPeerMsg pm_all_ready = {CHAOS_SYNC_MAGIC, CHAOS_SYNC_VERSION, CHAOS_MSG_PEER_STATUS,
+                                     (uint8_t)(0x07u | want_aux), 1u, {0}, g_mission_epoch};
+        memcpy(pev.data, &pm_all_ready, sizeof pm_all_ready);
+        OnMessage(self, (const HfEventInfo*)&pev, NULL);
+
+        g_air_runs.strafe_burst_rem = 0;
+        g_air_runs.friendly_cd_s = 0.05f;
+        g_air_runs.enemy_cd_s = 0.05f;
+        g_air_runs.gunship_cd_s = 0.05f;
+        g_atte.spawn_retry_s = 0.0f;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        ServiceAutonomousAtteWalker((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        CHECK(g_mock_beacon_calls == 0u && g_air_sortie_seq == seq_hold + 2u);
+        CHECK(g_ultrakill.enemy_gunships_spawned_total == 1u &&
+              g_air_runs.gunship_entities[0] != 0u &&
+              g_air_runs.gunship_net_ids[0] != 0u);
+        PublishSharedState(0);
+        ChaosSharedState pub_gs_st = {0};
+        memcpy(&pub_gs_st, g_mock_share_val, sizeof pub_gs_st);
+        CHECK(ChaosSharedStateValid(&pub_gs_st) &&
+              pub_gs_st.gunship_net_ids[0] == g_air_runs.gunship_net_ids[0]);
+        CHECK(g_atte.active == 1 && g_atte.entity != 0u);
+        DespawnActiveGunships((uintptr_t)g_arena_game);
+        DespawnAtteWalkerIfActive((uintptr_t)g_arena_game);
+        uint64_t solo_peers[4] = {1001ULL, 0ULL, 0ULL, 0ULL};
+        SetMockLobbyPeers(1u, solo_peers);
+    }
+
+    /* 8. Review Round-2/3: Host migration resolves ONLY cross-machine gunship_net_ids via entity_of_network
+     *    (strictly fail-closed on net_id==0 / unmapped net_id so colliding native Automaton Gunships are NEVER
+     *    adopted or deleted), supports lazy net_id resolution, and passive client ResetMissionState() does 0 removals! */
+    {
+        ResetMissionState();
+        role = HF_SESSION_JOINER;
+        previous_role = 0u;
+        state = game_state = HF_STATE_MISSION;
+        ProveChaosRuntime();
+        landed = 1u;
+        config.enabled = 1;
+        config.air_runs_enabled = 1;
+
+        /* Populate 2 Chaos-owned gunships (81001 via net_id 19, 81002 via delayed net_id 20) +
+         * 1 NATIVE Automaton Gunship (81999) in EM whose integer ID matches an old-host local entity ID! */
+        const uint32_t gs_all[3] = {81001u, 81002u, 81999u};
+        for (int k = 0; k < 3; ++k) {
+            uint64_t r = CHAOS_ENTITY_GUNSHIP;
+            uint32_t e = gs_all[k];
+            memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)(10 + k) * 24u + 0u, &r, 8u);
+            memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)(10 + k) * 24u + 8u, &e, 4u);
+        }
+        g_em_net_buckets[19u % 32u].k = 19u;
+        g_em_net_buckets[19u % 32u].v = 10u; /* net_id 19 -> EM slot 10 -> client local entity 81001u */
+        g_em_net_buckets[20u % 32u].k = 0xFFFFFFFFu;
+        g_em_net_buckets[20u % 32u].v = 0xFFFFFFFFu; /* net_id 20 not yet replicated at migration instant */
+        g_em_net_buckets[28u % 32u].k = 0xFFFFFFFFu;
+        g_em_net_buckets[28u % 32u].v = 0xFFFFFFFFu; /* unmapped net_id 28 */
+
+        CHECK(ResolveSharedGunshipEntity(0u) == 0u);
+        CHECK(ResolveSharedGunshipEntity(0x7FFFu) == 0u);
+        CHECK(ResolveSharedGunshipEntity(0xFFFFFFFFu) == 0u);
+        CHECK(ResolveSharedGunshipEntity(28u) == 0u);
+        CHECK(ResolveSharedGunshipEntity(19u) == 81001u);
+
+        /* Client OnSpawn for native Automaton Gunship 81999 MUST NOT adopt it! */
+        HfSpawnEvent native_gev = {0};
+        native_gev.info.size = sizeof native_gev;
+        native_gev.entity = 81999u;
+        native_gev.network = 29u;
+        native_gev.resource = CHAOS_ENTITY_GUNSHIP;
+        native_gev.authority = 0;
+        OnSpawn(self, (const HfEventInfo*)&native_gev, NULL);
+        CHECK(g_air_runs.gunship_entities[0] == 0u && g_air_runs.gunship_entities[1] == 0u);
+
+        /* Sub-case A: shared_net_id == 0 (or unmapped) while native gunship 81999 is live in EM ->
+         * strictly fail-closed: NEITHER adoption NOR CallRemoveEntity occurs even under Empire-mode cleanup! */
+        ChaosSharedState zero_st = {0};
+        zero_st.magic = CHAOS_SYNC_MAGIC;
+        zero_st.version = CHAOS_SYNC_VERSION;
+        zero_st.native_faction = CHAOS_BOTS;
+        zero_st.landed = 1u;
+        zero_st.epoch = g_mission_epoch;
+        zero_st.gunship_net_ids[0] = 0u;
+        zero_st.gunship_net_ids[1] = 28u; /* unmapped */
+        HfShareEvent mig_sev = {0};
+        mig_sev.info.size = sizeof mig_sev;
+        mig_sev.info.kind = HF_ON_SHARE;
+        mig_sev.key = CHAOS_SHARE_KEY_STATE;
+        mig_sev.bytes = sizeof zero_st;
+        memcpy(mig_sev.value, &zero_st, sizeof zero_st);
+        OnShare(self, (const HfEventInfo*)&mig_sev, NULL);
+        CHECK(g_air_runs.gunship_entities[0] == 0u && g_air_runs.gunship_entities[1] == 0u);
+
+        unsigned rem_before_zero_mig = g_remove_entity_calls;
+        role = HF_SESSION_SOLO;
+        HandleHostMigration(0u, 1u);
+        previous_role = 1u;
+        CHECK(g_air_runs.gunship_entities[0] == 0u && g_air_runs.gunship_entities[1] == 0u);
+        CHECK(g_remove_entity_calls == rem_before_zero_mig);
+        InterlockedExchange(&g_empire_mode_active, 1L);
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        CHECK(g_remove_entity_calls == rem_before_zero_mig); /* Native 81999 untouched! */
+        CHECK(EntityAlive(81999u, NULL) == 1);
+        InterlockedExchange(&g_empire_mode_active, 0L);
+
+        /* Sub-case B: net_id 19 resolved immediately (81001) + net_id 20 resolved lazily 1 tick after migration (81002),
+         * while native gunship 81999 remains completely untouched! */
+        role = HF_SESSION_JOINER;
+        HandleHostMigration(1u, 0u);
+        previous_role = 0u;
+        ChaosSharedState mig_st = {0};
+        mig_st.magic = CHAOS_SYNC_MAGIC;
+        mig_st.version = CHAOS_SYNC_VERSION;
+        mig_st.native_faction = CHAOS_BOTS;
+        mig_st.landed = 1u;
+        mig_st.epoch = g_mission_epoch;
+        mig_st.gunship_net_ids[0] = 19u; /* resolved immediately to 81001u */
+        mig_st.gunship_net_ids[1] = 20u; /* resolves lazily next tick to 81002u */
+        mig_sev.bytes = sizeof mig_st;
+        memcpy(mig_sev.value, &mig_st, sizeof mig_st);
+        OnShare(self, (const HfEventInfo*)&mig_sev, NULL);
+        CHECK(g_air_runs.gunship_entities[0] == 81001u && g_air_runs.gunship_entities[1] == 0u);
+
+        unsigned rem_before_mig = g_remove_entity_calls;
+        role = HF_SESSION_SOLO;
+        HandleHostMigration(0u, 1u);
+        previous_role = 1u;
+        CHECK(g_air_runs.gunship_entities[0] == 81001u &&
+              g_air_runs.gunship_entities[1] == 0u &&
+              g_air_runs.gunship_net_ids[1] == 20u);
+        CHECK(g_remove_entity_calls == rem_before_mig);
+
+        /* Replication finishes for net_id 20 -> EM slot 11 (81002u): lazy resolution adopts 81002u on next tick! */
+        g_em_net_buckets[20u % 32u].k = 20u;
+        g_em_net_buckets[20u % 32u].v = 11u;
+        g_air_runs.gunship_pkg_requested = g_air_runs.gunship_pkg_resident = 1;
+        g_air_runs.gunship_cd_s = 0.05f;
+        uint32_t spawned_before_mig_tick = g_ultrakill.enemy_gunships_spawned_total;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        CHECK(g_air_runs.gunship_entities[0] == 81001u && g_air_runs.gunship_entities[1] == 81002u);
+        CHECK(g_ultrakill.enemy_gunships_spawned_total == spawned_before_mig_tick); /* Cap of 2 enforced! */
+        CHECK(EntityAlive(81999u, NULL) == 1);
+
+        /* Switching to Empire mode despawns ONLY the 2 Chaos-owned gunships (81001, 81002) — native 81999 stays alive! */
+        unsigned rem_before_emp = g_remove_entity_calls;
+        InterlockedExchange(&g_empire_mode_active, 1L);
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        CHECK(g_remove_entity_calls == rem_before_emp + 2u);
+        CHECK(g_air_runs.gunship_entities[0] == 0u && g_air_runs.gunship_entities[1] == 0u);
+        CHECK(EntityAlive(81999u, NULL) == 1);
+        uint32_t native_slot_eid = 0u;
+        memcpy(&native_slot_eid, g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 12u * 24u + 8u, 4u);
+        CHECK(native_slot_eid == 81999u);
+        InterlockedExchange(&g_empire_mode_active, 0L);
+
+        /* Passive client ResetMissionState() MUST NOT call CallRemoveEntity on replicated gunships or AT-TE! */
+        role = HF_SESSION_JOINER;
+        previous_role = 0u;
+        g_air_runs.gunship_entities[0] = 81999u;
+        g_air_runs.gunship_entities[1] = 81002u;
+        g_atte.active = 1;
+        g_atte.entity = 44011u;
+        unsigned rem_client_reset = g_remove_entity_calls;
+        ResetMissionState();
+        CHECK(g_remove_entity_calls == rem_client_reset);
+        CHECK(g_air_runs.gunship_entities[0] == 0u && g_air_runs.gunship_entities[1] == 0u);
+        CHECK(g_atte.active == 0 && g_atte.entity == 0u);
+        CHECK(EntityAlive(81999u, NULL) == 1);
+
+        role = HF_SESSION_SOLO;
+        previous_role = 1u;
+        g_em_net_buckets[19u % 32u].k = 0xFFFFFFFFu;
+        g_em_net_buckets[19u % 32u].v = 0xFFFFFFFFu;
+        g_em_net_buckets[20u % 32u].k = 0xFFFFFFFFu;
+        g_em_net_buckets[20u % 32u].v = 0xFFFFFFFFu;
+        memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 10u * 24u, 0, 3u * 24u);
+        ResetMissionState();
+    }
+
+    api->add_entity = NULL;
+    api->add_stratagem = NULL;
+    api->stratagem_row = NULL;
+    g_mock.activate_beacon_override = NULL;
+    memset(g_arena_game + UK_CONTEXT_RVA, 0, 8u);
+    free(mock_ctx);
+    free(mock_lg);
+}
+
 int main(int argc, char** argv)
 {
     CHECK(argc == 2 && strlen(argv[1]) < sizeof fixture);
@@ -3143,8 +5537,9 @@ int main(int argc, char** argv)
     api.version = 15; CHECK(hellforge_mod_init(&api, (HfMod*)1) == 1); api.version = 16;
     api.size = offsetof(HfApi, set_status); CHECK(hellforge_mod_init(&api, (HfMod*)1) == 1); api.size = sizeof api;
     fail_subscription = 1; CHECK(hellforge_mod_init(&api, (HfMod*)1) == 1 && !ticks);
+    subscriptions = 0; fail_subscription = 2; CHECK(hellforge_mod_init(&api, (HfMod*)1) == 1 && !ticks);
     subscriptions = fail_subscription = 0;
-    CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 1 && ticks == 1);
+    CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 2 && ticks == 1);
 
     TestFailClosedPinsAndResidencyGate();
     TestSpawnersFallbacksAndJoiner();
@@ -3152,12 +5547,13 @@ int main(int argc, char** argv)
 
     /* Re-init with full SDK 16 mod channel + authority callbacks for co-op & migration tests */
     api.is_authority = MockIsAuthority;
+    api.entity_of_network = MockEntityOfNetwork;
     api.send = MockSend;
     api.share_set = MockShareSet;
     api.share_get = MockShareGet;
     api.share_row = MockShareRow;
     subscriptions = ticks = 0;
-    CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 3 && ticks == 1);
+    CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 4 && ticks == 1);
     TestHostClientSplitAndLateJoin(&api);
     TestMidMissionHostMigration();
     TestHostOptionsPresetsAndPrecedence(&api);
@@ -3167,6 +5563,17 @@ int main(int argc, char** argv)
     TestV035Mission2PreloadRearmAndCoopSafeRoster();
     TestV040UltrakillD12PoolsAndCloneWarsTheater(&api);
     TestV050GenuineDifficulty12SlotAndGating(&api);
+    TestV052HellForge05RelocatedEmAndPools(&api);
+    TestMixedPlayerSpawnEligibility();
+    TestCityScratchReservation();
+    TestNetworkStateAvailability();
+    TestNetworkListExpansion();
+    TestNonFiniteRayBoundary();
+    TestInternalTreeQuery();
+    TestSensorNodeBounds();
+    TestV230OvernightDeliverables(&api);
+    TestV231PlaytestDeliverables(&api);
+    TestDirectorRosterExhaustion();
 
     /* Kill switch latch & token mismatch tests */
     FILE* f = fopen(bridge, "wb"); CHECK(f != NULL);

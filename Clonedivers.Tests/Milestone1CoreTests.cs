@@ -26,11 +26,14 @@ internal static class Milestone1CoreTests
         await TestForgeVerifierAsync(Path.Combine(area, "verifier"), check);
         TestHostMutatorConfig(Path.Combine(area, "mutators"), check);
         await TestDiscordRpcClientAsync(check);
+        await AccessibilityIntegrationTests.Discord(check);
         TestSelfInstallHelper(Path.Combine(area, "self-install"), check);
         await TestSquadReportClientAsync(check);
         await TestWhatsNewFetcherAsync(check);
         TestUiSoundEffects(check);
         TestDiscordReportFormatter(check);
+        SupportCollectionDiagnosticsTests.Run(check);
+        await NoSessionTests.Run(check);
     }
 
     static void TestPreferencesDefaultsAndMigration(string dir, Action<bool, string> check)
@@ -46,8 +49,8 @@ internal static class Milestone1CoreTests
                   p.EnemySkin == "mixed-droids" &&
                   p.Droids &&
                   p.Covenant &&
+                  p.SquidSkin == "mixed-covenant" &&
                   p.DeltaSquad &&
-                  p.DeathTrooperVoice &&
                   p.AutoPerformanceTier &&
                   p.PerformanceTier == "auto" &&
                   p.SoundEffectsEnabled &&
@@ -59,28 +62,30 @@ internal static class Milestone1CoreTests
                   p.HostHeavySeaf == "constant" &&
                   p.HostFasterCorpseCleanup &&
                   p.HostTheaterPreset == "clone-wars" &&
-                  p.HostTheaterDefaultVersion == 3 &&
+                  p.HostTheaterDefaultVersion == 4 &&
                   p.PlayerLabel == null,
-                  $"{label} defaults to all Star Wars & host goodies on (mixed-droids, mixed-covenant, DeltaSquad, DeathTrooperVoice, total-war, constant, clone-wars) and AutoPerformanceTier=true");
+                  $"{label} defaults to all Star Wars & host goodies on (mixed-droids, mixed-covenant, DeltaSquad, total-war, constant, clone-wars, v4) and AutoPerformanceTier=true");
         }
 
-        // 2. Existing pre-v2.0 hellforge.json preserves legacy defaults without turning on Covenant, mixed-droids, or AutoPerformanceTier
+        // 2. Existing pre-v4 hellforge.json migrates default all-droids/native-squids once to mixed-droids/mixed-covenant without mutating disk file
         var v1Path = Path.Combine(dir, "existing-v1.json");
         const string v1Json = """{"Format":1,"Mode":"clonedivers","Texture":"lighter"}""";
         File.WriteAllText(v1Path, v1Json);
         var loadedV1 = HellForgePreferences.Load(v1Path);
-        check(loadedV1.EnemySkin == "all-droids" && !loadedV1.Covenant && !loadedV1.AutoPerformanceTier &&
-              loadedV1.PerformanceTier == "high" && loadedV1.Texture == "lighter" &&
+        check(loadedV1.EnemySkin == "mixed-droids" && loadedV1.SquidSkin == "mixed-covenant" && loadedV1.Covenant &&
+              !loadedV1.AutoPerformanceTier && loadedV1.PerformanceTier == "high" && loadedV1.Texture == "lighter" &&
+              loadedV1.HostTheaterDefaultVersion == 4 &&
               File.ReadAllText(v1Path) == v1Json,
-              "existing v1 hellforge.json preserves saved choices cleanly without mutating disk file");
+              "existing pre-v4 hellforge.json migrates all-droids/native-squids to mixed-droids/mixed-covenant without mutating disk file");
 
-        // 3. Existing v2.0.2 hellforge.json preserves explicit saved choices and AutoPerformanceTier=false
+        // 3. Existing v2.0.2 hellforge.json preserves explicit native-automatons while migrating legacy Covenant=false once to mixed-covenant, and post-v4 preserves explicit native-squids
         var v202Path = Path.Combine(dir, "existing-v202.json");
         File.WriteAllText(v202Path, """{"Format":1,"Mode":"empire","Texture":"reduced512","Droids":false,"EnemySkin":"native-automatons","Covenant":false}""");
         var loadedV202 = HellForgePreferences.Load(v202Path);
         check(loadedV202.Mode == "empire" && loadedV202.EnemySkin == "native-automatons" && !loadedV202.Droids &&
-              !loadedV202.Covenant && !loadedV202.AutoPerformanceTier && loadedV202.PerformanceTier == "low-512",
-              "existing v2.0.2 hellforge.json preserves native-automatons, Covenant=false, and maps reduced512 to low-512");
+              loadedV202.SquidSkin == "mixed-covenant" && !loadedV202.AutoPerformanceTier && loadedV202.PerformanceTier == "low-512" &&
+              loadedV202.HostTheaterDefaultVersion == 4,
+              "existing pre-v4 hellforge.json preserves native-automatons, migrates native-squids to mixed-covenant, and maps reduced512 to low-512");
 
         // 4. Full round-trip of all new Milestone 1 fields
         var m1Path = Path.Combine(dir, "m1-full.json");
@@ -122,7 +127,7 @@ internal static class Milestone1CoreTests
         check(rejectedTier && rejectedChaos && rejectedSeaf && rejectedLabel,
               "HellForgePreferences.Validate rejects unsupported tier, mutator enums, and oversized player labels");
 
-        // 6. L8: Legacy config.json with TextureProfile="reduced512" migrates cleanly to Texture="reduced512" / PerformanceTier="low-512"
+        // 6. L8: Legacy config.json with TextureProfile="reduced512" migrates cleanly to Texture="reduced512" / PerformanceTier="low-512" and mixed factions
         var legacy512Dir = Path.Combine(dir, "legacy-reduced512");
         Directory.CreateDirectory(legacy512Dir);
         File.WriteAllText(Path.Combine(legacy512Dir, "config.json"),
@@ -132,8 +137,9 @@ internal static class Milestone1CoreTests
               migrated512.Texture == "reduced512" &&
               !migrated512.AutoPerformanceTier &&
               migrated512.PerformanceTier == PerformanceTierAdvisor.Low512 &&
-              !migrated512.Covenant,
-              "legacy config.json TextureProfile='reduced512' migrates to Texture='reduced512' and PerformanceTier='low-512' (L8)");
+              migrated512.EnemySkin == "mixed-droids" &&
+              migrated512.SquidSkin == "mixed-covenant",
+              "legacy config.json TextureProfile='reduced512' migrates to Texture='reduced512', PerformanceTier='low-512', and mixed-droids/mixed-covenant (L8/v2.3)");
     }
 
     static void TestPerformanceTierAdvisor(string dir, Action<bool, string> check)
@@ -156,14 +162,17 @@ internal static class Milestone1CoreTests
               PerformanceTierAdvisor.NextLowerTier("ultra-potato") == null,
               "PerformanceTierAdvisor.NextLowerTier steps down one notch at a time and stops at ultra-potato");
 
-        check(PerformanceTierAdvisor.Recommend("NVIDIA GeForce RTX 4080", 15.8, 32.0).RecommendedTierId == "ultra" &&
+        check(PerformanceTierAdvisor.Recommend("NVIDIA GeForce RTX 4090", 24.0, 64.0).RecommendedTierId == "ultra" &&
+              PerformanceTierAdvisor.Recommend("NVIDIA GeForce RTX 4090", 24.0, 32.0).RecommendedTierId == "high" &&
+              PerformanceTierAdvisor.Recommend("NVIDIA GeForce RTX 4080", 15.8, 32.0).RecommendedTierId == "high" &&
+              PerformanceTierAdvisor.Recommend("AMD Radeon RX 9070", 16.0, 30.2, false, swapGb: 8.0, isLinux: true).RecommendedTierId == "high" &&
               PerformanceTierAdvisor.Recommend("NVIDIA GeForce RTX 3070", 7.85, 16.0).RecommendedTierId == "high" &&
               PerformanceTierAdvisor.Recommend("NVIDIA GeForce RTX 2060", 5.85, 16.0).RecommendedTierId == "balanced" &&
               PerformanceTierAdvisor.Recommend("NVIDIA GeForce GTX 1650", 3.85, 16.0).RecommendedTierId == "low-512" &&
               PerformanceTierAdvisor.Recommend("NVIDIA GeForce MX150", 1.95, 8.0).RecommendedTierId == "ultra-potato" &&
               PerformanceTierAdvisor.Recommend("Intel(R) UHD Graphics 620", 0.12, 8.0, true).RecommendedTierId == "ultra-potato" &&
               PerformanceTierAdvisor.Recommend("Unknown GPU", 0, 16.0).RecommendedTierId == "balanced",
-              "PerformanceTierAdvisor.Recommend classifies 16GB/8GB/6GB/4GB/2GB/iGPU/unknown-VRAM hardware accurately");
+              "PerformanceTierAdvisor.Recommend requires >18GB VRAM & >=40GB RAM for Ultra and assigns High (lighter) to 8–18GB GPUs");
 
         // Linux /proc/meminfo + /sys/class/drm fixture test
         var memInfo = Path.Combine(dir, "meminfo");
@@ -327,21 +336,21 @@ internal static class Milestone1CoreTests
         Directory.CreateDirectory(dir);
 
         var catalogCode = SquadFingerprint.Compute(HellForgeGameplayCatalog.Current);
-        check(System.Text.RegularExpressions.Regex.IsMatch(catalogCode, @"^r15-[0-9a-f]{4}$"),
-              $"SquadFingerprint.Compute(Current) produces short deterministic r15 match code ({catalogCode})");
+        check(System.Text.RegularExpressions.Regex.IsMatch(catalogCode, @"^r17-[0-9a-f]{4}$"),
+              $"SquadFingerprint.Compute(Current) produces short deterministic r17 match code ({catalogCode})");
 
         // Build two player mod lists:
-        // Player A: Clonedivers pack + all gameplay:false client code mods enabled + r15 gameplay preset
-        // Player B: EmpireDivers pack + 0 gameplay:false client code mods enabled + r15 gameplay preset (reversed order)
+        // Player A: Clonedivers pack + all gameplay:false client code mods enabled + r16 gameplay preset
+        // Player B: EmpireDivers pack + 0 gameplay:false client code mods enabled + r16 gameplay preset (reversed order)
         HellForgeMods BuildPlayerMods(string? starWarsMode, bool enableClientCodeMods, string difficultyVersion = "0.16.1", bool enableChaos = true)
         {
             var list = new List<HellForgeMod>();
             foreach (var req in HellForgePreset.Required)
                 list.Add(new(req.Id, req.Name, true, "fixture", ["gameplay"], req.Id == "skyeshade.hell-forge" ? difficultyVersion : req.Version));
             list.Add(new("skyeshade.vanilla-plus", "Vanilla Plus", true, "fixture", ["gameplay"], ""));
-            list.Add(new(HellForgePreset.ChaosInvasions, "Chaos Invasions", enableChaos, "fixture", ["gameplay", "code"], "0.5.1"));
+            list.Add(new(HellForgePreset.ChaosInvasions, "Chaos Invasions", enableChaos, "fixture", ["gameplay", "code"], "0.5.22"));
 
-            foreach (var clientId in new[] { HellForgePreset.CleanExit, HellForgePreset.LegoCompactLeafWriter, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireTieSwitch, HellForgePreset.EmpireCameraPullback, HellForgePreset.StarWarsLocalization, HellForgePreset.DedicatedMeleeSlot })
+            foreach (var clientId in new[] { HellForgePreset.CleanExit, HellForgePreset.LegoCompactLeafWriter, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireTieSwitch, HellForgePreset.EmpireCameraPullback, HellForgePreset.TitanfallWalkerHud, HellForgePreset.StarWarsLocalization, HellForgePreset.DedicatedMeleeSlot })
                 list.Add(new(clientId, clientId, enableClientCodeMods, "fixture", ["code"], "0.2.1"));
 
             if (starWarsMode != null)
@@ -377,7 +386,7 @@ internal static class Milestone1CoreTests
               "custom mod declaring gameplay:false in hellforge-mod.json is excluded from co-op match code");
     }
 
-    static void TestCrashTriage(string dir, Action<bool, string> check)
+    internal static void TestCrashTriage(string dir, Action<bool, string> check)
     {
         static HellForgeStatus MakeStatus(string root, string? failure = null, string? notice = null) =>
             new(root, HellForgeRelease.Version, HellForgePack.SupportedBuild, true, true, false, true, true, "observed", failure, notice);
@@ -392,6 +401,18 @@ internal static class Milestone1CoreTests
             File.WriteAllText(Path.Combine(sess, "game", "modloader.log"), modloaderContent);
             return root;
         }
+
+        // Missing history is not evidence of a successful process exit.
+        var noHistory = CrashTriage.AnalyzeLastSession(null, null, "ultra");
+        check(noHistory.Kind == CrashKind.NoSession && noHistory.ExitCode is null && noHistory.SessionId is null &&
+              noHistory.Summary == "No session record is available yet." && !noHistory.ShouldUploadCrash,
+              "CrashTriage does not invent a clean exit when no installation/session exists");
+        var emptyRoot = Path.Combine(dir, "empty-history");
+        Directory.CreateDirectory(Path.Combine(emptyRoot, "logs", "sessions"));
+        var emptyHistory = CrashTriage.AnalyzeLastSession(emptyRoot, MakeStatus(emptyRoot), "ultra");
+        check(emptyHistory.Kind == CrashKind.NoSession && emptyHistory.ExitCode is null && emptyHistory.CompletedUtc is null &&
+              emptyHistory.Summary == "No session record is available yet." && !emptyHistory.SuggestStepDown,
+              "CrashTriage reports an empty session history without a fabricated success");
 
         // 1. Clean exit (exit 0 and HellForge 0xB7520003 HostBoundedProcess.Stop / stuckQuitting cleanup without crash lines)
         var cleanRoot = WriteSession(dir, "clean", 0, "[info] session ended normally\n");
@@ -415,7 +436,7 @@ internal static class Milestone1CoreTests
             "2026-11-21 22:00:00 [error] crash: c0000005 on thread 1420 at helldivers2.exe+0x626296 (access violation)\n");
         var quit = CrashTriage.AnalyzeLastSession(quitRoot, MakeStatus(quitRoot), "ultra");
         check(quit.Kind == CrashKind.HarmlessQuit &&
-              quit.Summary == "Harmless game-exit bug — your mission saved fine." &&
+              quit.Summary == "Known game-exit fault — check the mission result." &&
               !quit.ShouldUploadCrash && !quit.SuggestStepDown,
               "CrashTriage classifies helldivers2.exe+0x626296 exit 1 as HarmlessQuit with exact plain-English message and ShouldUploadCrash=false");
 
@@ -512,14 +533,14 @@ internal static class Milestone1CoreTests
             extraSearchFolders: [localSourceDir]);
 
         check(report.Healthy && report.Steps.Count == 5 && report.Steps.All(s => s.Passed) &&
-              report.Steps[2].Name == "Gameplay preset (r15)" &&
+              report.Steps[2].Name == "Gameplay preset (r17)" &&
               !report.Steps[2].Detail.Contains("r8", StringComparison.OrdinalIgnoreCase) &&
               report.GameplayModsRepaired >= 1 && report.PackVerified && report.PackRepaired &&
               report.BytesReclaimed >= 512 && !File.Exists(stalePartial) &&
               File.ReadAllText(profilePath) == profileBytes &&
               File.ReadAllText(sealPath) == sealBytes &&
               progressEvents.Count >= 5,
-              "ForgeVerifier runs all 5 check & repair steps, labels Step 3 with dynamic r15 tag, repairs drifted preset & pack, reclaims stale cache, and leaves saves/account untouched");
+              "ForgeVerifier runs all 5 check & repair steps, labels Step 3 with dynamic r17 tag, repairs drifted preset & pack, reclaims stale cache, and leaves saves/account untouched");
 
         // Second run when already healthy performs 0 repairs
         var second = await ForgeVerifier.VerifyAndRepairCoreAsync(
@@ -532,9 +553,9 @@ internal static class Milestone1CoreTests
             selectionOverride: () => fixtureSelection,
             extraSearchFolders: [localSourceDir]);
         check(second.Healthy && second.Steps.Count == 5 && second.GameplayModsRepaired == 0 && !second.PackRepaired &&
-              second.Summary.Contains("r15 gameplay preset", StringComparison.Ordinal) &&
+              second.Summary.Contains("r17 gameplay preset", StringComparison.Ordinal) &&
               !second.Summary.Contains("r8", StringComparison.OrdinalIgnoreCase),
-              "ForgeVerifier second pass confirms clean state with zero redundant repairs and dynamic r15 summary");
+              "ForgeVerifier second pass confirms clean state with zero redundant repairs and dynamic r17 summary");
 
         // Step 2 capture block stops safely before mutating mods
         var blocked = await ForgeVerifier.VerifyAndRepairCoreAsync(
@@ -574,10 +595,16 @@ internal static class Milestone1CoreTests
               "HostMutatorConfig.Read round-trips written options");
     }
 
-    static async Task TestDiscordRpcClientAsync(Action<bool, string> check)
+    internal static async Task TestDiscordRpcClientAsync(Action<bool, string> check)
     {
+        static string Ack(string request)
+        {
+            using var json = JsonDocument.Parse(request);
+            return JsonSerializer.Serialize(new { cmd = "SET_ACTIVITY", evt = (string?)null,
+                nonce = json.RootElement.GetProperty("nonce").GetString(), data = new { } });
+        }
         // 1. Empty App ID gracefully no-ops without throwing
-        using (var noopRpc = new DiscordRpcClient(appId: ""))
+        using (var noopRpc = new DiscordRpcClient(appId: "", connectOverride: _ => Task.FromResult<Stream?>(null)))
         {
             noopRpc.SetPresence("In Orbit", "Clonedivers");
             noopRpc.ClearPresence();
@@ -601,12 +628,12 @@ internal static class Milestone1CoreTests
             // Frame 2: SetPresence
             var set = await DiscordRpcClient.ReadFrameAsync(server);
             if (set != null) receivedFrames.Add(set.Value);
-            await DiscordRpcClient.WriteFrameAsync(server, DiscordRpcClient.OpcodeFrame, """{"cmd":"SET_ACTIVITY","evt":null,"data":{}}""");
+            await DiscordRpcClient.WriteFrameAsync(server, DiscordRpcClient.OpcodeFrame, Ack(set!.Value.Json));
 
             // Frame 3: ClearPresence
             var clr = await DiscordRpcClient.ReadFrameAsync(server);
             if (clr != null) receivedFrames.Add(clr.Value);
-            await DiscordRpcClient.WriteFrameAsync(server, DiscordRpcClient.OpcodeFrame, """{"cmd":"SET_ACTIVITY","evt":null,"data":null}""");
+            await DiscordRpcClient.WriteFrameAsync(server, DiscordRpcClient.OpcodeFrame, Ack(clr!.Value.Json));
         });
 
         await using (var rpc = new DiscordRpcClient("123456789012345678", async ct =>
@@ -651,12 +678,12 @@ internal static class Milestone1CoreTests
             if (firstSet != null) m6Frames.Add(firstSet.Value);
             serverReceivedFirstSet.TrySetResult();
             await holdReply.Task;
-            await DiscordRpcClient.WriteFrameAsync(serverM6, DiscordRpcClient.OpcodeFrame, """{"cmd":"SET_ACTIVITY","evt":null,"data":{}}""");
+            await DiscordRpcClient.WriteFrameAsync(serverM6, DiscordRpcClient.OpcodeFrame, Ack(firstSet!.Value.Json));
 
             // Next frame MUST be ClearPresence ("activity":null) because superseded SetPresence("Superseded") was dropped!
             var nextFrame = await DiscordRpcClient.ReadFrameAsync(serverM6);
             if (nextFrame != null) m6Frames.Add(nextFrame.Value);
-            await DiscordRpcClient.WriteFrameAsync(serverM6, DiscordRpcClient.OpcodeFrame, """{"cmd":"SET_ACTIVITY","evt":null,"data":null}""");
+            await DiscordRpcClient.WriteFrameAsync(serverM6, DiscordRpcClient.OpcodeFrame, Ack(nextFrame!.Value.Json));
             serverReceivedFinalClear.TrySetResult();
         });
 
@@ -915,7 +942,7 @@ internal static class Milestone1CoreTests
         }
     }
 
-    static void TestDiscordReportFormatter(Action<bool, string> check)
+    internal static void TestDiscordReportFormatter(Action<bool, string> check)
     {
         var hw = new HardwarePerformanceRecommendation("NVIDIA GeForce RTX 4070", 12.0, 32.0, "ultra", "12 GB VRAM");
 
@@ -1020,10 +1047,11 @@ internal static class Milestone1CoreTests
             {
                 var f = Path.Combine(modsDir, id);
                 Directory.CreateDirectory(f);
+                File.WriteAllText(Path.Combine(f, "hellforge-mod.json"), JsonSerializer.Serialize(new { id, name, version = ver }));
                 Mods.Add(new(id, name, true, f, ["gameplay"], ver));
             }
 
-            // All 14 r7 catalog artifacts with matching archives/folders and hashes
+            // All r17 catalog artifacts with real 0.5.0-beta parity (pack.* extracted to folder with archive: null)
             foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts)
             {
                 var folder = Path.Combine(modsDir, artifact.Id);
@@ -1031,9 +1059,15 @@ internal static class Milestone1CoreTests
                 string? archive = null;
                 if (artifact.Id.StartsWith("pack.", StringComparison.Ordinal))
                 {
-                    // Create a matching tiny zip? Wait: InstalledGameplayHashAsync verifies exact artifact.Bytes & Sha256 for pack.* when Archive != null!
-                    // Leaving Archive == null makes InstalledGameplayHashAsync call `mod-hash --mod folder` directly, which returns artifact.ContentHash!
+                    File.WriteAllText(Path.Combine(folder, "manifest.json"),
+                        JsonSerializer.Serialize(new { Version = 1, Guid = artifact.Id["pack.".Length..], Name = artifact.Name }));
+                    File.WriteAllBytes(Path.Combine(folder, "0000000000000001.patch_0"), [1, 2, 3, 4]);
                     archive = null;
+                }
+                else
+                {
+                    File.WriteAllText(Path.Combine(folder, "hellforge-mod.json"),
+                        JsonSerializer.Serialize(new { id = artifact.Id, name = artifact.Name, version = artifact.Version }));
                 }
                 hashesByFolder[folder] = artifact.ContentHash;
 
@@ -1044,8 +1078,9 @@ internal static class Milestone1CoreTests
                         new("Sentries", true),
                         new("Intelligence", true),
                         new("Safety", true),
-                        new("Sentry Safety", true),
-                        new("SEAF Safety", true),
+                        new("Sentry Safety", false),
+                        new("SEAF Safety", false),
+                        new("Targeting Laser", false),
                         new("Targeting Marker", false)
                     ]
                     : null;
@@ -1099,10 +1134,37 @@ internal static class Milestone1CoreTests
                     break;
 
                 case "mod-hash":
+                {
                     var target = args[2];
-                    var hash = hashesByFolder.TryGetValue(target, out var known) ? known : new string('0', 64);
+                    string hash;
+                    if (target.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using var zip = System.IO.Compression.ZipFile.OpenRead(target);
+                        string id;
+                        if (zip.GetEntry("hellforge-mod.json") is { } hfEntry)
+                        {
+                            using var s = hfEntry.Open();
+                            using var doc = JsonDocument.Parse(s);
+                            id = doc.RootElement.GetProperty("id").GetString()!;
+                        }
+                        else if (zip.GetEntry("manifest.json") is { } packEntry)
+                        {
+                            using var s = packEntry.Open();
+                            using var doc = JsonDocument.Parse(s);
+                            id = "pack." + doc.RootElement.GetProperty("Guid").GetString()!;
+                        }
+                        else throw new InvalidDataException("Archive holds no mod.");
+                        hash = HellForgeGameplayCatalog.Pinned.Artifacts.FirstOrDefault(a => a.Id == id)?.ContentHash ?? new string('0', 64);
+                    }
+                    else
+                    {
+                        var mf = Path.Combine(target, "hellforge-mod.json");
+                        if (!File.Exists(mf)) throw new FileNotFoundException($"HellForge: Could not find file '{mf}'.");
+                        hash = hashesByFolder.TryGetValue(target, out var known) ? known : new string('0', 64);
+                    }
                     response = new { hash };
                     break;
+                }
 
                 case "mod-switch":
                 {

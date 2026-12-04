@@ -2,7 +2,7 @@
  *
  * Extends HellForge's moved 15-row difficulty table (g_difficultyTable) in place with a true 12th carousel slot
  * right after Difficulty 11 ("HELL FORGE"), leaving Difficulty 1..11 completely intact:
- *   1. Registers unlock item 0xCD12C10E (copyOf Super Helldive 0xA0AE653A, level 12) in <logs_folder>\registered-items.json
+ *   1. Registers unlock item 0xA01AE088 (copyOf Super Helldive 0xA0AE653A, level 12) in <logs_folder>\registered-items.json
  *      before client login so RegisteredItems.cs grants Difficulty 12 automatically and raises online cap 48726272 -> 12.
  *   2. Allocates near-game RW/RX pages for Difficulty 12's ExtraWidget bar slots (index 11), 12-entry band sprite &
  *      structured-map distance tables, extended 10-element array clamps (0x5E4FAF, 0x5E503F, 0x17C6AA3), and collision-free
@@ -24,7 +24,7 @@
 #include "hellforge_content.h"
 #include "ultrakill_d12.h"
 
-#define D12_UNLOCK_ITEM_ID      0xCD12C10Eu /* 3440558350 */
+#define D12_UNLOCK_ITEM_ID      0xA01AE088u /* 2686115976 */
 #define D12_SUPER_HELLDIVE_ITEM 0xA0AE653Au /* 2695783738 */
 #define D12_NAME_TEXT_ID        0xCD120001u
 #define D12_NUM_TEXT_ID         0xCD120002u
@@ -141,7 +141,7 @@ static const uint8_t kD12HfInPlace12Pin[12] = {
 
 typedef struct D12NativeSlotState {
     int state;             /* 0 = waiting for D11, 1 = installed, -1 = refused */
-    int item_registered;   /* 1 = registered-items.json verified containing mixId 3440558350 */
+    int item_registered;   /* 1 = registered-items.json verified containing mixId 2686115976 */
     int online_cap_raised; /* 1 = online override 48726272 raised to 12 */
     DWORD reg_known_bytes; /* verified byte length of registered-items.json */
     FILETIME reg_known_mtime; /* verified LastWriteTime of registered-items.json */
@@ -365,13 +365,46 @@ static inline char* D12BuildSplicedRegistryJsonEntry(
     if (!existing) {
         out_len = snprintf(out_buf, out_cap, "{\"format\":1,\"items\":[%s]}\n", entry_json);
     } else {
-        int close_br = -1;
-        for (int i = (int)existing_len - 1; i >= 0; --i) {
-            if (existing[i] == ']') { close_br = i; break; }
-        }
+        /* HellForge 0.5.0-beta added both "capacity":{"items":40960,...} before "items":[...]
+         * and sibling arrays after "items" ("attachments":[], "patterns":[]).
+         * Loop through every "\"items\"" occurrence until we find one whose value starts with '[',
+         * then find its matching closing ']' while skipping JSON string literals. */
         int open_br = -1;
-        for (int i = 0; i < close_br; ++i) {
-            if (existing[i] == '[') { open_br = i; break; }
+        int close_br = -1;
+        for (const char* cur = existing; ; ) {
+            const char* items_key = strstr(cur, "\"items\"");
+            if (!items_key) break;
+            int p = (int)(items_key - existing) + 7;
+            while (p < (int)existing_len && (existing[p] == ' ' || existing[p] == '\t' || existing[p] == '\r' || existing[p] == '\n')) ++p;
+            if (p < (int)existing_len && existing[p] == ':') {
+                ++p;
+                while (p < (int)existing_len && (existing[p] == ' ' || existing[p] == '\t' || existing[p] == '\r' || existing[p] == '\n')) ++p;
+                if (p < (int)existing_len && existing[p] == '[') {
+                    open_br = p;
+                    break;
+                }
+            }
+            cur = items_key + 7;
+        }
+        if (open_br >= 0) {
+            int depth = 0;
+            int in_str = 0;
+            int esc = 0;
+            for (int i = open_br; i < (int)existing_len; ++i) {
+                char ch = existing[i];
+                if (in_str) {
+                    if (esc) { esc = 0; }
+                    else if (ch == '\\') { esc = 1; }
+                    else if (ch == '"') { in_str = 0; }
+                    continue;
+                }
+                if (ch == '"') { in_str = 1; continue; }
+                if (ch == '[') { ++depth; }
+                else if (ch == ']') {
+                    --depth;
+                    if (depth == 0) { close_br = i; break; }
+                }
+            }
         }
         if (open_br < 0 || close_br < 0) {
             free(out_buf);
@@ -397,7 +430,7 @@ static inline char* D12BuildSplicedRegistryJsonEntry(
 static inline char* D12BuildSplicedRegistryJson(const char* existing, DWORD existing_len, DWORD* out_len_ptr)
 {
     static const char kD12EntryJson[] =
-        "{\"kind\":\"difficulty\",\"mixId\":3440558350,\"copyOf\":2695783738,"
+        "{\"kind\":\"difficulty\",\"mixId\":2686115976,\"copyOf\":2695783738,"
         "\"level\":12,\"mod\":\"clonedivers.chaos-invasions\",\"name\":\"clonedivers.chaos-invasions:clone_wars\"}";
     return D12BuildSplicedRegistryJsonEntry(existing, existing_len, kD12EntryJson, out_len_ptr);
 }
@@ -671,9 +704,9 @@ static inline int D12RegisterRegistryItemEx(
 static inline int D12RegisterUnlockItemEx(const char* logs_folder_utf8, BY_HANDLE_FILE_INFORMATION* out_verified_info)
 {
     static const char kD12EntryJson[] =
-        "{\"kind\":\"difficulty\",\"mixId\":3440558350,\"copyOf\":2695783738,"
+        "{\"kind\":\"difficulty\",\"mixId\":2686115976,\"copyOf\":2695783738,"
         "\"level\":12,\"mod\":\"clonedivers.chaos-invasions\",\"name\":\"clonedivers.chaos-invasions:clone_wars\"}";
-    return D12RegisterRegistryItemEx(logs_folder_utf8, "\"mixId\":3440558350", kD12EntryJson, 1, out_verified_info);
+    return D12RegisterRegistryItemEx(logs_folder_utf8, "\"mixId\":2686115976", kD12EntryJson, 1, out_verified_info);
 }
 
 static inline int D12RegisterUnlockItemInFolder(const char* logs_folder_utf8)
@@ -1224,6 +1257,44 @@ static inline int D12TrySyncOnlineCap(D12NativeSlotState* st, const HfApi* api, 
     return 0;
 }
 
+#define D12_OUTPOST_SCALE_FROM_D10 1.20f
+
+/* Scales vanilla Super Helldive (row 10) outpost/fortress counts (+0x34..+0x80, 20 u32s) gently (~1.20x)
+ * instead of inheriting row 11's 2.0x..3.0x marathon outpost_scale counts:
+ *   - 0 stays 0 (unused size/faction slots)
+ *   - 1 stays 1 (preserves 1-max stronghold / fortress / mega-nest / megafactory slots cleanly)
+ *   - >= 2 scales by 1.20x rounded: (uint32_t)((float)count * 1.20f + 0.5f) */
+static inline void D12ScaleOutpostsFromRow10(uint32_t out_outposts[20], const uint32_t row10_outposts[20])
+{
+    if (!out_outposts || !row10_outposts) return;
+    for (size_t k = 0u; k < 20u; ++k) {
+        uint32_t count = row10_outposts[k];
+        if (count <= 1u) {
+            out_outposts[k] = count;
+        } else {
+            out_outposts[k] = (uint32_t)((float)count * D12_OUTPOST_SCALE_FROM_D10 + 0.5f);
+        }
+    }
+}
+
+static inline void D12SyncDistanceRow12(uint8_t* d12_distance, float baseline_r, const CdHostOptions* ho)
+{
+    if (!d12_distance) return;
+    float target_r = UltrakillResolveRadiusFactor(ho);
+    if (target_r < UK_MIN_D12_MAP_RADIUS_FACTOR) target_r = UK_MIN_D12_MAP_RADIUS_FACTOR;
+    memcpy(d12_distance + 11u * 12u, d12_distance + 10u * 12u, 12u);
+    float ref_r = (baseline_r >= UK_MIN_D12_MAP_RADIUS_FACTOR) ? baseline_r : 1.00f;
+    float ratio = target_r / ref_r;
+    for (uint32_t k = 0u; k < 3u; ++k) {
+        float dval = 0.0f;
+        memcpy(&dval, d12_distance + 11u * 12u + k * 4u, 4u);
+        if (dval > 0.40f) {
+            dval = dval * ratio;
+            memcpy(d12_distance + 11u * 12u + k * 4u, &dval, 4u);
+        }
+    }
+}
+
 static inline void D12PopulateRow12(D12NativeSlotState* st, const CdHostOptions* ho)
 {
     if (!st || !st->row12) return;
@@ -1237,6 +1308,10 @@ static inline void D12PopulateRow12(D12NativeSlotState* st, const CdHostOptions*
         eff.chaos_intensity = CD_CHAOS_CLONE_WARS;
     }
     UltrakillApplyDifficultyRow12(st->row12, st->row12_baseline, &eff);
+    if (st->rw_mem) {
+        float base_r = ((const HfDifficultySettings*)st->row12_baseline)->map_radius[0];
+        D12SyncDistanceRow12(st->rw_mem + 0x12500u, base_r, &eff);
+    }
 
     uint32_t item = D12_UNLOCK_ITEM_ID;
     uint32_t level = 12u;
@@ -1272,13 +1347,28 @@ static inline int D12TryInstallNativeSlot(
     uint32_t row11_lvl = 0u;
     if (api->read(row11_va + 4u, &row11_lvl, 4u) != 0 || row11_lvl != 11u) return 0;
 
+    if (row11_va < D12_ROW_BYTES) {
+        st->state = -1;
+        api->log(mod, "CHAOS_D12_SLOT: refused reason=row10_table_unreadable");
+        return -1;
+    }
+    uintptr_t row10_va = row11_va - D12_ROW_BYTES;
     uintptr_t row12_va = row11_va + D12_ROW_BYTES;
+    uint8_t row10_snapshot[D12_ROW_BYTES];
     uint8_t row11_snapshot[D12_ROW_BYTES];
     uint8_t row12_orig[D12_ROW_BYTES];
-    if (api->read(row11_va, row11_snapshot, D12_ROW_BYTES) != 0 ||
+    uint32_t row10_lvl = 0u;
+    if (api->read(row10_va, row10_snapshot, D12_ROW_BYTES) != 0 ||
+        api->read(row11_va, row11_snapshot, D12_ROW_BYTES) != 0 ||
         api->read(row12_va, row12_orig, D12_ROW_BYTES) != 0) {
         st->state = -1;
         api->log(mod, "CHAOS_D12_SLOT: refused reason=row12_table_unreadable");
+        return -1;
+    }
+    memcpy(&row10_lvl, row10_snapshot + 4u, 4u);
+    if (row10_lvl != 10u) {
+        st->state = -1;
+        api->log(mod, "CHAOS_D12_SLOT: refused reason=row10_level_mismatch level=%u", (unsigned)row10_lvl);
         return -1;
     }
 
@@ -1362,9 +1452,13 @@ static inline int D12TryInstallNativeSlot(
     static const uint8_t kCmpRaxF9_11Jne[8]   = {0x80, 0xB8, 0xF9, 0x00, 0x00, 0x00, 0x0B, 0x75};
     static const uint8_t kCmpRsi9_11Jne[5]    = {0x80, 0x7E, 0x09, 0x0B, 0x75};
     static const uint8_t kCmpR13F9_11Jne[9]   = {0x41, 0x80, 0xBD, 0xF9, 0x00, 0x00, 0x00, 0x0B, 0x75};
-    static const uint8_t kCmpRcx10_11Jne[5]   = {0x83, 0x79, 0x10, 0x0B, 0x75};
 
-    D12StubFlipTarget flips[14];
+    /* NOTE: D12_SELECTION_END_RVA (0x175784F, HellForge's MixMission HF_DIFFICULTY_SECOND_PRIMARY hook)
+     * is intentionally NOT flipped to >= 11: D11 ("HELL FORGE") retains partner-mission mixing, while D12
+     * ("CLONE WARS" / "STORMTROOPER") keeps only its base mission. This does not reduce that base's main
+     * instances (city ICBM has three silos). Row12 requests one secondary and five optional objectives;
+     * the actual HUD/map marker total also depends on the base mission's main instances and steps. */
+    D12StubFlipTarget flips[13];
     if (!D12ValidateCodeSlotFlip(api, d_code + 0x040u, 0u,  kCmpEsi11Jne,      sizeof kCmpEsi11Jne,      0x82u, &flips[0]) ||
         !D12ValidateCodeSlotFlip(api, d_code + 0x940u, 0u,  kCmpEsi11Jne,      sizeof kCmpEsi11Jne,      0x82u, &flips[1]) ||
         !D12ValidateCodeSlotFlip(api, d_code + 0x9D0u, 0u,  kCmpRdi4_11Jne,    sizeof kCmpRdi4_11Jne,    0x82u, &flips[2]) ||
@@ -1375,10 +1469,9 @@ static inline int D12TryInstallNativeSlot(
         !D12ValidateCodeSlotFlip(api, d_code + 0x7E0u, 0u,  kCmpRsi9_11Jne,  sizeof kCmpRsi9_11Jne,  0x72u, &flips[7]) ||
         !D12ValidateCodeSlotFlip(api, d_code + 0x810u, 31u, kCmpRaxF9_11Jne, sizeof kCmpRaxF9_11Jne, 0x72u, &flips[8]) ||
         !D12ValidateCodeSlotFlip(api, d_code + 0xC40u, 14u, kCmpR13F9_11Jne, sizeof kCmpR13F9_11Jne, 0x72u, &flips[9]) ||
-        !D12ValidateHookSiteFlip(api, game + D12_SELECTION_END_RVA, 19u, kCmpRcx10_11Jne, sizeof kCmpRcx10_11Jne, 0x72u, &flips[10]) ||
-        !D12ValidateHookSiteFlip(api, game + D12_GRANT_SITE_RVA,    30u, kCmpRaxF9_11Jne, sizeof kCmpRaxF9_11Jne, 0x72u, &flips[11]) ||
-        !D12ValidateHookSiteFlip(api, game + D12_RADAR_STATE_RVA,   44u, kCmpRaxF9_11Jne, sizeof kCmpRaxF9_11Jne, 0x72u, &flips[12]) ||
-        !D12ValidateHookSiteFlip(api, game + D12_SHELL_WEIGHT_RVA,  38u, kCmpRaxF9_11Jne, sizeof kCmpRaxF9_11Jne, 0x72u, &flips[13])) {
+        !D12ValidateHookSiteFlip(api, game + D12_GRANT_SITE_RVA,    30u, kCmpRaxF9_11Jne, sizeof kCmpRaxF9_11Jne, 0x72u, &flips[10]) ||
+        !D12ValidateHookSiteFlip(api, game + D12_RADAR_STATE_RVA,   44u, kCmpRaxF9_11Jne, sizeof kCmpRaxF9_11Jne, 0x72u, &flips[11]) ||
+        !D12ValidateHookSiteFlip(api, game + D12_SHELL_WEIGHT_RVA,  38u, kCmpRaxF9_11Jne, sizeof kCmpRaxF9_11Jne, 0x72u, &flips[12])) {
         st->state = -1;
         api->log(mod, "CHAOS_D12_SLOT: refused reason=companion_stub_pin_mismatch");
         return -1;
@@ -1439,7 +1532,7 @@ static inline int D12TryInstallNativeSlot(
         return -1;
     }
     memcpy(d12_bands + 11u * 8u, d12_bands + 10u * 8u, 8u);
-    memcpy(d12_distance + 11u * 12u, d12_distance + 10u * 12u, 12u);
+    D12SyncDistanceRow12(d12_distance, ((const HfDifficultySettings*)row11_snapshot)->map_radius[0], ho);
 
     /* 5. Prepare RX stubs:
      *    +0x000: relocated orig_extra (for index 10 == Difficulty 11)
@@ -1519,11 +1612,20 @@ static inline int D12TryInstallNativeSlot(
     }
     FlushInstructionCache(GetCurrentProcess(), rx_mem, 0x1000u);
 
-    /* 6. Populate Difficulty 12 row (row11 + 0x330) via checked write BEFORE touching code or bounds */
+    /* 6. Populate Difficulty 12 row (row11 + 0x330) via checked write BEFORE touching code or bounds.
+     *    Populate outposts[20] (+0x34..+0x80) from vanilla Super Helldive row 10 (~1.20x, preserving 0s & 1-max
+     *    stronghold/fortress/megafactory slots) rather than row 11's 2.0x..3.0x marathon outpost_scale counts. */
     st->rw_mem = rw_mem;
     st->rx_mem = rx_mem;
     st->row12 = (HfDifficultySettings*)row12_va;
     memcpy(st->row12_baseline, row11_snapshot, D12_ROW_BYTES);
+    {
+        uint32_t row10_outposts[20];
+        uint32_t row12_outposts[20];
+        memcpy(row10_outposts, row10_snapshot + offsetof(HfDifficultySettings, outposts), sizeof row10_outposts);
+        D12ScaleOutpostsFromRow10(row12_outposts, row10_outposts);
+        memcpy(st->row12_baseline + offsetof(HfDifficultySettings, outposts), row12_outposts, sizeof row12_outposts);
+    }
     uint8_t prepared_row12[D12_ROW_BYTES];
     {
         HfDifficultySettings* saved_ptr = st->row12;
@@ -1576,7 +1678,7 @@ static inline int D12TryInstallNativeSlot(
         !D12ApplyCheckedPatch(api, patches, &patch_count, patch_cap, game + D12_BOARD_REG_MAX_RVA + 1u, &twelve, 4u, 1))) {
         fail_reason = "stub_redirect_failed";
     }
-    for (size_t i = 0u; !fail_reason && i < 14u; ++i) {
+    for (size_t i = 0u; !fail_reason && i < 13u; ++i) {
         if (!flips[i].active) continue;
         if (!D12ApplyCheckedPatch(api, patches, &patch_count, patch_cap, flips[i].patch_addr, &flips[i].new_jcc, 1u, 1))
             fail_reason = "companion_flip_write_failed";
@@ -1645,10 +1747,11 @@ static inline int D12TryInstallNativeSlot(
     (void)D12TrySyncOnlineCap(st, api, game);
 
     api->log(mod,
-             "CHAOS_D12_SLOT: installed=1 row11=0x%llx (HELL FORGE intact) row12=0x%llx item=0x%08X objs=%u ops=%u missions=%u online_cap=%d",
+             "CHAOS_D12_SLOT: installed=1 row11=0x%llx (HELL FORGE intact) row12=0x%llx item=0x%08X radius=%.3f objs=%u ops=%u missions=%u online_cap=%d",
              (unsigned long long)row11_va,
              (unsigned long long)(uintptr_t)st->row12,
              (unsigned)D12_UNLOCK_ITEM_ID,
+             (double)st->row12->map_radius[0],
              widened_objs, widened_ops, widened_missions,
              st->online_cap_raised);
     return 1;

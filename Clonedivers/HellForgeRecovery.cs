@@ -37,8 +37,22 @@ public sealed partial class HellForgeClient
             intent.State is not ("pending" or "applied" or "restored") || intent.BeforeSha256.Length != 64 || !intent.BeforeSha256.All(Uri.IsHexDigit))
             throw new InvalidDataException("Appearance recovery record does not match this installation or format.");
         var backup = Path.GetFullPath(intent.Backup);
-        if (!backup.Equals(intent.Backup, RecoveryPathComparison) || !Path.Combine(CacheRoot, "backups").Equals(Path.GetDirectoryName(backup), RecoveryPathComparison))
+        var backupsRoot = Path.Combine(CacheRoot, "backups");
+        if (!backup.Equals(intent.Backup, RecoveryPathComparison))
             throw new InvalidDataException("Appearance recovery backup is outside this installation's cache.");
+        if (!backupsRoot.Equals(Path.GetDirectoryName(backup), RecoveryPathComparison))
+        {
+            var backupParent = Path.GetDirectoryName(backup);
+            var backupName = Path.GetFileName(backup);
+            if (string.IsNullOrEmpty(backupParent) || !string.Equals(Path.GetFileName(backupParent), "backups", RecoveryPathComparison) ||
+                string.IsNullOrEmpty(backupName) || backupName is "." or "..")
+                throw new InvalidDataException("Appearance recovery backup is outside this installation's cache.");
+            var relocated = Path.Combine(backupsRoot, backupName);
+            if (intent.State == "pending" && !File.Exists(Path.Combine(relocated, "before.json")))
+                throw new InvalidDataException("Appearance recovery backup is outside this installation's cache.");
+            backup = relocated;
+            intent = intent with { Backup = relocated };
+        }
         RejectAncestors(Path.Combine(backup, "before.json"));
         return intent;
     }
@@ -77,7 +91,9 @@ public sealed partial class HellForgeClient
         if (InterruptedPackProblem() is { } problem) throw new InvalidOperationException(problem);
     }
 
-    internal Action RequireCliQuiescent { get; set; } = () =>
+    internal static Action? DefaultCliQuiescentOverride { get; set; }
+    internal Action RequireCliQuiescent { get; set; } = DefaultCliQuiescentOverride ?? CheckCliQuiescent;
+    static void CheckCliQuiescent()
     {
         // A CLI orphaned by a crashed frontend can still be copying files. Never
         // recover over it or kill it blindly; all matching CLIs must finish first.
@@ -91,7 +107,7 @@ public sealed partial class HellForgeClient
                 throw new InvalidOperationException("A Forge CLI is still running. Wait for it to finish before changing or recovering mods.");
             }
         }
-    };
+    }
     // Official linux.md has users leave `HellForge.Cli steam-bridge host` (hf-bridge-host.sh) running; the relay
     // never touches mods, and the official pre-PLAY check exempts it too. An unreadable command line stays busy.
     internal static bool SteamRelay(IReadOnlyList<string>? argv) => argv is [_, "steam-bridge", "host" or "inner" or "check", ..];
@@ -131,7 +147,12 @@ public sealed partial class HellForgeClient
         }
         else if (snapshot.Files.Count != 0) throw new InvalidDataException("The saved appearance backup does not match its selection.");
         var current = await ModsAsync(ct);
-        HellForgeMods Unrelated(HellForgeMods catalog) => catalog with { Mods = catalog.Mods.Where(m => !HellForgePack.IsStarWarsOverhaulMod(m) && m.Id != DifficultyId).ToList() };
+        // Appearance configuration owns companion enablement, so an interrupted
+        // change may have toggled those bits itself. Still compare each companion's
+        // identity, version and options before restoring; unrelated edits stay protected.
+        HellForgeMods Unrelated(HellForgeMods catalog) => catalog with { Mods = catalog.Mods
+            .Where(m => !HellForgePack.IsStarWarsOverhaulMod(m) && m.Id != DifficultyId)
+            .Select(m => HellForgePreset.IsModeCompanion(m.Id) ? m with { Enabled = false } : m).ToList() };
         if (current.Problems.Length != 0 || PackState(Unrelated(current)) != PackState(Unrelated(snapshot.Mods)))
             throw new InvalidDataException("Other gameplay mods changed after the interrupted appearance operation. Review the saved snapshot before recovering; those choices were not overwritten.");
         await RequireIdleAsync(ct);

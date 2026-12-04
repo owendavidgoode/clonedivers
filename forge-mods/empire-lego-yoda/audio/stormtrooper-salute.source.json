@@ -1,0 +1,13 @@
+{
+  "source": "https://www.youtube.com/watch?v=rxzXL3hwUp8",
+  "credit": "Robot Chicken / Adult Swim UK, Emperor Escalator",
+  "sourceSha256": "6dc20c4b0c194e583a17dbc1d50ac6e862b798385cbf2c828c5e72dc2d9ba510",
+  "startSeconds": 40.64,
+  "durationSeconds": 1.2,
+  "sampleRate": 24000,
+  "channels": 1,
+  "bits": 16,
+  "sha256": "18fb99c0fd67afce6b327ea0fcd727d63feee7dbdc860587cb4cb3127e0ce40c",
+  "runtimeEnabled": false,
+  "qualification": "Two-Stormtrooper emote trigger pending"
+}

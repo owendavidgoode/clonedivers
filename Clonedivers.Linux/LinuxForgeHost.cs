@@ -18,6 +18,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
     readonly ForgeSyncHandoff syncHandoff = new();
     readonly DiscordRpcClient discordRpc = new();
     readonly SquadReportClient squadReporter = new();
+    readonly SessionMemoryTracker memoryTracker = new();
     readonly HardwarePerformanceRecommendation cachedHardware;
 
     CancellationTokenSource? workCts;
@@ -68,11 +69,36 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         resources = Path.Combine(AppContext.BaseDirectory, "forge");
 
         cachedHardware = preview
-            ? PerformanceTierAdvisor.Recommend("AMD Radeon RX 7800 XT", 16.0, 32.0)
+            ? PerformanceTierAdvisor.Recommend("AMD Radeon RX 7800 XT", 16.0, 32.0, swapGb: 8.0, isLinux: true)
             : PerformanceTierAdvisor.ScanHardware();
 
-        if (!preview && preferences.AutoPerformanceTier)
-            preferences.Texture = PerformanceTierAdvisor.ResolvePackTexture(PerformanceTierAdvisor.Auto, cachedHardware);
+        if (!preview)
+        {
+            var previousTexture = preferences.Texture;
+            if (preferences.AutoPerformanceTier)
+            {
+                preferences.Texture = PerformanceTierAdvisor.ResolvePackTexture(PerformanceTierAdvisor.Auto, cachedHardware);
+                if (preferences.VramTierAdvisoryVersion < 1 &&
+                    string.Equals(previousTexture, "full", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(preferences.Texture, "full", StringComparison.OrdinalIgnoreCase))
+                {
+                    var recTier = PerformanceTierAdvisor.GetTier(cachedHardware.RecommendedTierId, cachedHardware);
+                    toastNotice = $"Auto selected {recTier.DisplayName} streamed textures ({cachedHardware.VramGb:0.#} GB VRAM / {cachedHardware.RamGb:0.#} GB RAM) to prevent Full (Ultra) VRAM/GTT and swap spillover.";
+                }
+                preferences.VramTierAdvisoryVersion = 1;
+            }
+            else if (preferences.VramTierAdvisoryVersion < 1)
+            {
+                if (string.Equals(preferences.Texture, "full", StringComparison.OrdinalIgnoreCase) &&
+                    PerformanceTierAdvisor.ShouldWarnAboutLegacyFullTier(cachedHardware, isLinux: true))
+                {
+                    var (suggested, warning) = PerformanceTierAdvisor.BuildLegacyFullSpilloverAdvisory(cachedHardware);
+                    preferences.LastStepDownSuggestedTier = suggested;
+                    preferences.PendingStepDownReason = warning;
+                }
+                preferences.VramTierAdvisoryVersion = 1;
+            }
+        }
 
         UiSoundEffects.Enabled = !preview && preferences.SoundEffectsEnabled;
         discordRpc.Enabled = !preview && preferences.DiscordRpcEnabled;
@@ -202,6 +228,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost
 
     void HandleSessionEnded(string? installRoot, HellForgeStatus? status)
     {
+        if (!preview)
+        {
+            memoryTracker.TrySample(force: true);
+            LinuxSupport.Record("session-memory", memoryTracker.FormatSummaryLine());
+        }
         double? durationSec = sessionStartUtc is { } started
             ? Math.Max(0d, (DateTimeOffset.UtcNow - started).TotalSeconds)
             : null;
@@ -215,6 +246,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         var currentTier = CurrentConcreteTier();
         var triage = CrashTriage.AnalyzeLastSession(installRoot, status, currentTier);
         lastTriage = triage;
+        if (!SquadReportClient.ShouldReportSessionCompletion(triage))
+        {
+            toastNotice = triage.Summary;
+            return;
+        }
 
         var sessionKey = $"{triage.SessionId ?? "none"}|{triage.CompletedUtc?.ToUnixTimeSeconds() ?? 0}|{triage.ExitCode ?? 0}";
         if (string.Equals(sessionKey, lastProcessedSessionKey, StringComparison.Ordinal))
@@ -396,7 +432,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         var viewState = player?.State;
         if (preview && previewState is "sync" or "recovery")
         {
-            viewState = new(new("/home/player/forge/pfx/drive_c/HellForge", "0.4.0-beta", "25480438", true, true, false, true, true, null, null,
+            viewState = new(new("/home/player/forge/pfx/drive_c/HellForge", "0.5.0-beta", "25480438", true, true, false, true, true, null, null,
                 RecoveryProblem: previewState == "recovery" ? "Gameplay installation interrupted" : null),
                 false, "", new(false, false, ""), null);
         }
@@ -445,7 +481,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
             : active ? "Session Active"
             : lost ? "Disconnected"
             : isUpdateAndLaunch ? "Update & Launch"
-            : view.Action == ForgeAction.Launch ? "Forge 0.4.0 · Ready"
+            : view.Action == ForgeAction.Launch ? "Forge 0.5.0 · Ready"
             : view.Action == ForgeAction.Setup ? "Setup Needed"
             : "Action Needed";
 
@@ -479,7 +515,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         {
             if (lastTriage is { Kind: CrashKind.HarmlessQuit })
                 detail = CrashTriage.HarmlessQuitMessage;
-            else if (lastTriage != null && lastTriage.Kind != CrashKind.Clean)
+            else if (lastTriage != null && lastTriage.Kind is not (CrashKind.Clean or CrashKind.NoSession))
                 detail = string.IsNullOrWhiteSpace(lastTriage.RecommendedAction) ? lastTriage.Summary : $"{lastTriage.Summary} {lastTriage.RecommendedAction}";
             else
                 detail = ForgeTacticalCopy.ReadyDetail(preferences.Mode, hostTheaterPreset: preferences.HostTheaterPreset);
@@ -557,8 +593,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost
             SelfInstallBanner: null,
             MinimizeToTray: preferences.MinimizeToTray,
             SquidSkin: preferences.SquidSkin,
-            DeathTrooperVoice: preferences.DeathTrooperVoice,
-            HostTheaterPreset: preferences.HostTheaterPreset);
+            HostTheaterPreset: preferences.HostTheaterPreset,
+            PlayWithoutAccountSync: preferences.PlayWithoutAccountSync,
+            GalacticWar: viewState?.Status.GalacticWar ?? preferences.GalacticWar ?? "hellforge");
     }
 
     public ForgeSetupState GetSetupState() => throw new NotSupportedException("Linux uses native official setup.");
@@ -576,7 +613,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         });
     }
 
-    public async Task UpdateCustomizationAsync(string enemySkin, bool deltaSquad, bool covenant, string texture, string? squidSkin = null, bool? deathTrooperVoice = null)
+    public async Task UpdateCustomizationAsync(string enemySkin, bool deltaSquad, bool covenant, string texture, string? squidSkin = null)
     {
         if (preview || operations.Busy || player?.SessionActive == true) return;
         await RunOpAsync(async ct =>
@@ -585,7 +622,6 @@ internal sealed class LinuxForgeHost : IForgeUiHost
             preferences.DeltaSquad = deltaSquad;
             if (squidSkin != null) preferences.SquidSkin = squidSkin;
             else preferences.Covenant = covenant;
-            if (deathTrooperVoice is { } dt) preferences.DeathTrooperVoice = dt;
             if (!string.Equals(preferences.Texture, texture, StringComparison.OrdinalIgnoreCase))
             {
                 preferences.Texture = texture;
@@ -630,6 +666,21 @@ internal sealed class LinuxForgeHost : IForgeUiHost
                 await RunOpAsync(ct => player.ApplySelectionAsync(ct));
         }
         catch (Exception e) { toastNotice = "Couldn't save host rules: " + e.Message; }
+        Notify();
+    }
+
+    public async Task SetGalacticWarAsync(string warMode)
+    {
+        if (preview || operations.Busy || player?.SessionActive == true) return;
+        if (warMode is not ("hellforge" or "open" or "live" or "custom" or "frozen")) return;
+        try
+        {
+            preferences.GalacticWar = warMode;
+            preferences.Save();
+            if (player != null)
+                await RunOpAsync(ct => player.SetGalacticWarAsync(warMode, ct));
+        }
+        catch (Exception e) { toastNotice = "Couldn't update Galactic War mode: " + e.Message; }
         Notify();
     }
 
@@ -747,6 +798,14 @@ internal sealed class LinuxForgeHost : IForgeUiHost
     async Task LaunchCoreAsync(CancellationToken ct)
     {
         if (player == null) return;
+        if (!preview && !string.IsNullOrWhiteSpace(player.ResolvedInstallRoot) &&
+            player.State?.Status.Running != true && !IsGameProcessRunning() &&
+            LinuxStaleSessionGuard.HasCrashedIncompleteSession(player.ResolvedInstallRoot))
+        {
+            var preCleaned = LinuxStaleSessionGuard.CleanupStaleOrphans(player.ResolvedInstallRoot);
+            if (preCleaned.Count > 0)
+                LinuxSupport.Record("stale-session-cleanup", $"Cleaned {preCleaned.Count} post-crash orphaned session wrapper(s) before launch: {string.Join(", ", preCleaned)}");
+        }
         TrySyncHostMutatorFile();
         SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
         await player.LaunchAsync(ct);
@@ -755,6 +814,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         timer.Interval = launchedNow ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(1500);
         sessionWasActive = true;
         sessionStartUtc = DateTimeOffset.UtcNow;
+        memoryTracker.Reset();
+        memoryTracker.TrySample(force: true);
         UpdateDiscordPresence(running: true);
     }
 
@@ -809,6 +870,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         {
             sessionWasActive = true;
             sessionStartUtc ??= DateTimeOffset.UtcNow;
+            memoryTracker.Reset();
+            memoryTracker.TrySample(force: true);
             UpdateDiscordPresence(running: true);
         }
         else if (player?.State?.Status is { HasRun: true } st)
@@ -848,7 +911,13 @@ internal sealed class LinuxForgeHost : IForgeUiHost
             {
                 sessionWasActive = true;
                 sessionStartUtc ??= DateTimeOffset.UtcNow;
+                memoryTracker.Reset();
+                memoryTracker.TrySample(force: true);
                 UpdateDiscordPresence(running: true);
+            }
+            else
+            {
+                memoryTracker.TrySample(force: false);
             }
         }
         else if (sessionWasActive)
@@ -961,7 +1030,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         await RunOpAsync(async ct =>
         {
             var throttler = new ProgressThrottler(p => SetProgress(p));
-            throttler.Report(new("Verifying Forge installation", "Checking HellForge 0.4.0-beta & build 25480438…", 1, 5, CanCancel: true));
+            throttler.Report(new("Verifying Forge installation", "Checking HellForge 0.5.0-beta & build 25480438…", 1, 5, CanCancel: true));
             await player.RefreshAsync(ct);
 
             if (player.State?.Status.RecoveryProblem != null)
@@ -1009,6 +1078,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
     public Task BrowseSetupFolderAsync(bool existing) => Task.CompletedTask;
     public Task SetSetupTextureAsync(string texture) => Task.CompletedTask;
     public Task TriggerSetupPrimaryActionAsync() => Task.CompletedTask;
+    public Task SkipSetupAccountSyncAsync() => Task.CompletedTask;
     public void CancelSetupWork() { }
     public Task OpenOfficialSetupFallbackAsync() => Task.CompletedTask;
 
@@ -1099,7 +1169,6 @@ internal sealed class LinuxForgeHost : IForgeUiHost
             Triage: triage,
             RedactUserPaths: true,
             SquidSkin: preferences.SquidSkin,
-            DeathTrooperVoice: preferences.DeathTrooperVoice,
             HostTheaterPreset: preferences.HostTheaterPreset));
 
         var health = new List<ForgeHealthItem>
@@ -1116,8 +1185,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         sb.AppendLine($"Squad Match: {matchHash}");
         sb.AppendLine($"Installation: {installRoot ?? "Not connected"}");
         sb.AppendLine($"Disk Usage: {diskSummary}");
-        sb.AppendLine($"Mode: {preferences.Mode} · EnemySkin={preferences.EnemySkin} · SquidSkin={preferences.SquidSkin} · Delta={preferences.DeltaSquad} · DeathTrooperVoice={preferences.DeathTrooperVoice} · PerfTier={preferences.PerformanceTier} · Texture={preferences.Texture}");
+        sb.AppendLine($"Mode: {preferences.Mode} · EnemySkin={preferences.EnemySkin} · SquidSkin={preferences.SquidSkin} · Delta={preferences.DeltaSquad} · PerfTier={preferences.PerformanceTier} · Texture={preferences.Texture}");
         sb.AppendLine($"Host Rules: Theater={preferences.HostTheaterPreset} · Chaos={preferences.HostChaosIntensity} · HeavySeaf={preferences.HostHeavySeaf} · FasterCorpseCleanup={preferences.HostFasterCorpseCleanup}");
+        var swapPart = cachedHardware.SwapGb > 0 ? $", {cachedHardware.SwapGb:0.#} GB Swap" : "";
+        sb.AppendLine($"Hardware: {cachedHardware.GpuName} ({cachedHardware.VramGb:0.#} GB VRAM, {cachedHardware.RamGb:0.#} GB RAM{swapPart})");
+        if (!preview) sb.AppendLine($"Memory Telemetry: {memoryTracker.FormatSummaryLine()}");
         sb.AppendLine($"Diagnostics: {operations.FailureDetail ?? failureDetail ?? operations.Error ?? player?.Error ?? st?.LastFailure ?? st?.LastNotice ?? player?.State?.Detail ?? "none"}");
         if (reportPath != null) sb.AppendLine("Support report saved: " + reportPath);
 
@@ -1149,7 +1221,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         if (preview) return Task.FromResult<string?>(null);
         var output = LinuxSupport.SaveReport(null, new Settings(), forge: new LinuxSupport.ForgeReport(
             preferences.InstallRoot, preferences.Mode, player?.State,
-            operations.FailureDetail ?? failureDetail ?? operations.Error ?? player?.Error));
+            operations.FailureDetail ?? failureDetail ?? operations.Error ?? player?.Error,
+            memoryTracker.ToDiagnosticObject()));
         reportPath = output;
         Notify();
         return Task.FromResult<string?>(output);

@@ -1,4 +1,22 @@
-# Dedicated Melee Slot (`1.5.2-clonedivers.2`)
+# Dedicated Melee Slot (`1.5.2-clonedivers.7` candidate)
+
+The picker supports keyboard opening: hover the actual `MELEE:` box,
+release Space, then press Space to open it. Release again before W/S navigation
+and a fresh Space press to choose. The existing mouse route remains available.
+It also compares both FILETIME halves exactly and prefers Documents on ties,
+matching the native choice reader. No native C behavior changed.
+
+The `.7` candidate checks open, write and close/flush results before reporting
+a successful save. On failure the box says `MELEE: SAVE FAILED`, keeps the list
+available for a fresh retry, and does not claim a new selection. Success requires
+at least one completed write/close and matching effective-choice readback. The
+two preference writes are not transactional; this does not guarantee recovery
+from every partial write, disk failure or concurrent writer.
+
+These changes have source-only offline controls; `.7` awaits live acceptance.
+The prior `.6` has one observed ordinary picker/Machete outdoor case. Full co-op
+and outdoor coverage for every melee class remain unqualified. Historical
+descriptions below are provenance, not new `.7` runtime test claims.
 
 Carry a secondary firearm **and** an extra melee weapon at the same time on **Helldivers 2** build `25480438` (**HellForge Mod SDK 16**).
 

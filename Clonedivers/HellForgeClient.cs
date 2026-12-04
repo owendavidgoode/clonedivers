@@ -10,6 +10,7 @@ public sealed class HellForgePreferences
     bool squidSkinExplicit;
     public int Format { get; set; } = 1;
     public string? InstallRoot { get; set; }
+    public Dictionary<string, string> CacheLocations { get; set; } = [];
     public string Mode { get; set; } = "clonedivers";
     // Read old launcher preferences, but only the imported account is offered to players.
     public string Loadout { get; set; } = "account";
@@ -35,7 +36,6 @@ public sealed class HellForgePreferences
         get => squidSkin;
         set { squidSkin = value; squidSkinExplicit = true; }
     }
-    public bool DeathTrooperVoice { get; set; } = true;
     public bool AutoPerformanceTier { get; set; } = true;
     public string PerformanceTier { get; set; } = PerformanceTierAdvisor.Auto;
     public bool SoundEffectsEnabled { get; set; } = true;
@@ -43,11 +43,14 @@ public sealed class HellForgePreferences
     public bool MinimizeToTray { get; set; }
     public string? LastStepDownSuggestedTier { get; set; }
     public string? PendingStepDownReason { get; set; }
+    public int VramTierAdvisoryVersion { get; set; } = 1;
     public string HostChaosIntensity { get; set; } = "total-war";
     public string HostHeavySeaf { get; set; } = "constant";
     public bool HostFasterCorpseCleanup { get; set; } = true;
     public string HostTheaterPreset { get; set; } = "clone-wars";
-    public int HostTheaterDefaultVersion { get; set; } = 3;
+    public int HostTheaterDefaultVersion { get; set; } = 4;
+    public bool PlayWithoutAccountSync { get; set; }
+    public string? GalacticWar { get; set; }
     public string? PlayerLabel { get; set; }
     public string? PreparedPack { get; set; }
     public string? AppliedSelection { get; set; }
@@ -55,10 +58,9 @@ public sealed class HellForgePreferences
     public string PackMode => IsRegular ? "regular" : Mode == "empire" ? "empire" : DeltaSquad ? "commandos" : "clonedivers";
     string EnemyKeySegment => enemySkin == "mixed-droids" ? "mixed-droids" : Droids.ToString();
     string SquidKeySegment => squidSkin == "mixed-covenant" ? "mixed-covenant" : Covenant.ToString();
-    string EmpireVoiceSuffix => DeathTrooperVoice ? "/deathtrooper" : "";
     public string SelectionKey => IsRegular ? $"regular/{HellForgePack.SupportedBuild}" :
-        Mode == "empire" ? $"r54/{HellForgePack.SupportedBuild}/empire/{Texture}/{EnemyKeySegment}/{SquidKeySegment}{EmpireVoiceSuffix}" :
-        $"r25/{HellForgePack.SupportedBuild}/{PackMode}/{Texture}/{EnemyKeySegment}/{SquidKeySegment}";
+        Mode == "empire" ? $"r55/{HellForgePack.SupportedBuild}/empire/{Texture}/{EnemyKeySegment}/{SquidKeySegment}" :
+        $"r26/{HellForgePack.SupportedBuild}/{PackMode}/{Texture}/{EnemyKeySegment}/{SquidKeySegment}";
     internal static string? CustomPreferencesPath()
     {
         var custom = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
@@ -118,11 +120,12 @@ public sealed class HellForgePreferences
             {
                 Mode = legacy.Options.GetValueOrDefault("empire") ? "empire" : "clonedivers",
                 DeltaSquad = legacy.Options.GetValueOrDefault("commandos", true),
-                EnemySkin = legacy.Options.TryGetValue("droids", out var legacyDroids) ? (legacyDroids ? "all-droids" : "native-automatons") : "mixed-droids",
-                SquidSkin = legacy.Options.TryGetValue("covenant", out var legacyCov) ? (legacyCov ? "all-covenant" : "native-squids") : "mixed-covenant",
+                EnemySkin = legacy.Options.TryGetValue("droids", out var legacyDroids) ? (legacyDroids ? "mixed-droids" : "native-automatons") : "mixed-droids",
+                SquidSkin = legacy.Options.TryGetValue("covenant", out var legacyCov) ? (legacyCov ? "all-covenant" : "mixed-covenant") : "mixed-covenant",
                 Texture = legacyTexture ?? "full",
                 AutoPerformanceTier = !hasExplicitTexture,
-                PerformanceTier = !hasExplicitTexture ? PerformanceTierAdvisor.Auto : PerformanceTierAdvisor.TierFromPackTexture(legacyTexture)
+                PerformanceTier = !hasExplicitTexture ? PerformanceTierAdvisor.Auto : PerformanceTierAdvisor.TierFromPackTexture(legacyTexture),
+                VramTierAdvisoryVersion = hasExplicitTexture && legacyTexture == "full" ? 0 : 1
             };
         }
         if (new FileInfo(path).Length > 64 * 1024) throw new InvalidDataException("HellForge preferences are oversized.");
@@ -132,6 +135,16 @@ public sealed class HellForgePreferences
             ?? throw new InvalidDataException("HellForge preferences are empty.");
         if (doc.RootElement.ValueKind == JsonValueKind.Object)
         {
+            if (!TryGetJsonProperty(doc.RootElement, "VramTierAdvisoryVersion", out var vramVerProp) ||
+                vramVerProp.ValueKind != JsonValueKind.Number ||
+                !vramVerProp.TryGetInt32(out var vramVer))
+            {
+                preferences.VramTierAdvisoryVersion = 0;
+            }
+            else
+            {
+                preferences.VramTierAdvisoryVersion = vramVer;
+            }
             if (!TryGetJsonProperty(doc.RootElement, "EnemySkin", out _))
             {
                 preferences.EnemySkin = TryGetJsonProperty(doc.RootElement, "Droids", out var droidsProp) && droidsProp.ValueKind is JsonValueKind.True or JsonValueKind.False
@@ -182,8 +195,21 @@ public sealed class HellForgePreferences
                 {
                     preferences.HostHeavySeaf = "constant";
                 }
-                preferences.DeathTrooperVoice = true;
                 preferences.HostTheaterDefaultVersion = 3;
+            }
+            if (thVer < 4)
+            {
+                if (string.IsNullOrWhiteSpace(preferences.EnemySkin) ||
+                    string.Equals(preferences.EnemySkin, "all-droids", StringComparison.OrdinalIgnoreCase))
+                {
+                    preferences.EnemySkin = "mixed-droids";
+                }
+                if (string.IsNullOrWhiteSpace(preferences.SquidSkin) ||
+                    string.Equals(preferences.SquidSkin, "native-squids", StringComparison.OrdinalIgnoreCase))
+                {
+                    preferences.SquidSkin = "mixed-covenant";
+                }
+                preferences.HostTheaterDefaultVersion = 4;
             }
         }
         preferences.Validate();
@@ -200,6 +226,7 @@ public sealed class HellForgePreferences
         if (string.IsNullOrWhiteSpace(PendingStepDownReason)) PendingStepDownReason = null;
         if (string.IsNullOrWhiteSpace(PlayerLabel)) PlayerLabel = null;
         else PlayerLabel = PlayerLabel.Trim();
+        if (string.IsNullOrWhiteSpace(GalacticWar)) GalacticWar = null;
 
         if (Format != 1 || Mode is not ("regular" or "clonedivers" or "empire") ||
             Loadout is not ("account" or "armory" or "progression") ||
@@ -212,6 +239,7 @@ public sealed class HellForgePreferences
             !HostMutatorConfig.IsValidChaosIntensity(HostChaosIntensity) ||
             !HostMutatorConfig.IsValidHeavySeaf(HostHeavySeaf) ||
             !HostMutatorConfig.IsValidTheaterPreset(HostTheaterPreset) ||
+            (GalacticWar != null && !HellForgeClient.IsValidWarMode(GalacticWar)) ||
             (PlayerLabel != null && PlayerLabel.Length > 40))
             throw new InvalidDataException("Unsupported HellForge preferences. Restore hellforge.json from backup.");
         Loadout = "account";
@@ -237,8 +265,6 @@ public sealed class HellForgePreferences
             ["mixed-droids"] = EnemySkin == "mixed-droids",
             ["mixed-covenant"] = SquidSkin == "mixed-covenant"
         };
-        if (Mode == "empire")
-            options["deathtrooper"] = DeathTrooperVoice;
         return HellForgePack.PinnedSelection(PackMode, Texture, options);
     }
 }
@@ -499,7 +525,10 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         return new(returned, Text(json, "hellforge"), Text(json, "gameBuild"), Bool(ready, "gameCopy"), Bool(ready, "sessionRunner"),
             running, Bool(settings, "multiplayer"), Bool(settings, "localPlayFab"), lastStatus, failure, notice, InterruptedGameplayProblem() ?? InterruptedPackProblem(), PinnedProblem(json, LinuxNamespace),
             OptionalText(json, "engine"), json.TryGetProperty("modSdk", out var sdk) && sdk.ValueKind == JsonValueKind.Number && sdk.TryGetInt32(out var number) ? number : null,
-            HasRun: !string.IsNullOrWhiteSpace(lastRun) || !string.IsNullOrWhiteSpace(lastStatus), GameLaunched: gameLaunched);
+            HasRun: !string.IsNullOrWhiteSpace(lastRun) || !string.IsNullOrWhiteSpace(lastStatus), GameLaunched: gameLaunched,
+            GalacticWar: OptionalText(settings, "war"),
+            SteamUdp: settings.TryGetProperty("steamUdp", out var steamUdp) && steamUdp.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? steamUdp.GetBoolean() : null);
     }
 
     (string? Failure, string? Notice) CompletedGameDiagnostic(string? run, string build)
@@ -522,7 +551,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             if (json.ValueKind == JsonValueKind.Object && json.TryGetProperty("completedUtc", out var completed) &&
                 completed.ValueKind == JsonValueKind.String) {
                 var exit = CrashTriage.ParseSessionExitCode(json);
-                var hasCrashArtifact = HasSessionCrashArtifacts(folder);
+                var hasCrashArtifact = HasSessionCrashArtifacts(folder) || HasAnyModloaderCrashLine(folder);
                 if (exit is { } nonZero && nonZero != 0)
                 {
                     // The pinned upstream debugging guide documents this exact game's quit-time fault.
@@ -554,7 +583,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         try
         {
             FileSafety.RejectLink(sessionDir);
-            foreach (var sub in new[] { Path.Combine(sessionDir, "game"), Path.Combine(sessionDir, "game", "userdata") })
+            foreach (var sub in new[] { sessionDir, Path.Combine(sessionDir, "game"), Path.Combine(sessionDir, "game", "userdata") })
             {
                 if (!Directory.Exists(sub)) continue;
                 FileSafety.RejectLink(sub);
@@ -595,22 +624,15 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     }
 
     static bool HasAnyModloaderCrashLine(string folder) =>
-        CrashTriage.ReadBoundedModloaderTail(folder).Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
+        CrashTriage.ReadBoundedModloaderEvidence(folder).Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
 
     static bool HasDocumentedQuitCrash(string folder)
     {
         try {
-            var game = Path.Combine(folder, "game");
-            var path = Path.Combine(game, "modloader.log");
-            FileSafety.RejectLink(game); FileSafety.RejectLink(path);
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var start = Math.Max(0, stream.Length - 64 * 1024);
-            stream.Position = start;
-            using var reader = new StreamReader(stream);
-            // Discard a partial first line when reading a bounded tail.
-            if (start > 0) reader.ReadLine();
+            if (CrashTriage.ReadBoundedEngineLogTail(folder).Any(line =>
+                CrashTriage.HasEngineCrashLine(line) && !CrashTriage.HasKnownQuitFault(line))) return false;
             var found = false;
-            while (reader.ReadLine() is { } line) {
+            foreach (var line in CrashTriage.ReadBoundedModloaderEvidence(folder)) {
                 var marker = line.IndexOf(" crash: ", StringComparison.Ordinal);
                 if (marker < 0) continue;
                 var crash = line[(marker + 8)..];
@@ -702,11 +724,20 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         { hostingProblem = "Could not verify HellForge mod-sharing settings: " + e.Message; }
         return new(mods, json.GetProperty("problems").EnumerateArray().Select(p => p.ToString()).ToArray(), OptionalText(json, "modlist"), hostingProblem);
     }
+    public static bool IsValidWarMode(string? value) => value is "hellforge" or "open" or "live" or "custom" or "frozen";
+
+    public async Task SetGalacticWarAsync(string warMode, CancellationToken ct = default)
+    {
+        if (!IsValidWarMode(warMode)) throw new ArgumentException($"Unsupported Galactic War mode: {warMode}", nameof(warMode));
+        await RequireIdleAsync(ct);
+        await commands.RunAsync(["settings", "--war", warMode], ct);
+    }
+
     internal static string? PinnedProblem(JsonElement json, bool linuxNamespace = false)
     {
         if (!HellForgeRelease.Supports(OptionalText(json, "hellforge")) || OptionalText(json, "engine") != HellForgeRelease.Engine ||
             !json.TryGetProperty("modSdk", out var sdk) || sdk.ValueKind != JsonValueKind.Number || !sdk.TryGetInt32(out var sdkNumber) || sdkNumber != HellForgeRelease.Sdk)
-            return "This preset requires HellForge 0.4.0-beta, engine0.1.47 and SDK16. Review the installed version in official HellForge before preparing or launching; the launcher will not change engines.";
+            return "This preset requires HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Use Upgrade HellForge or review the installed version in official HellForge before preparing or launching.";
         static bool True(JsonElement parent, string key) => parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
         if (!json.TryGetProperty("settings", out var settings) || !True(settings, "sandbox") ||
             (linuxNamespace ? OptionalText(json, "networkBlock") != "linux-netns" : OptionalText(json, "networkBlock") is not ("wfp" or "firewall")) ||
@@ -799,7 +830,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         if (HellForgeAccount.CaptureBlock() is { } capture) throw new InvalidOperationException(capture);
         var profiles = await commands.RunAsync(["profiles"], ct);
         var account = profiles.GetProperty("profiles").EnumerateArray().FirstOrDefault(p => Text(p, "name") == HellForgeAccount.Profile);
-        if (account.ValueKind == JsonValueKind.Undefined || Text(account, "template") != "starter")
+        if (account.ValueKind == JsonValueKind.Undefined || !HellForgeAccount.IsSupportedAccountTemplate(Text(account, "template")))
             throw new InvalidDataException("The default account profile is missing or uses a test template. Restore it in HellForge before syncing; existing characters will not be reset.");
         if (reviewCapture) await new HellForgeAccount(Root).BindLegacyReceiptAsync(ct);
         else new HellForgeAccount(Root).DisableAutoApply();
@@ -812,6 +843,21 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         await SelectAccountAsync(ct);
         var account = await new HellForgeAccount(Root).ReadAsync(ct);
         if (!account.Imported) throw new InvalidOperationException(account.Message);
+        return HellForgeAccount.Profile;
+    }
+
+    public async Task<string> EnsureStarterOrImportedAccountAsync(CancellationToken ct = default)
+    {
+        var acct = new HellForgeAccount(Root);
+        if (!HellForgeAccount.CanPlayWithoutSync(Root))
+            return await EnsureAccountAsync(ct);
+        if (acct.HasPendingJournal())
+        {
+            var pendingState = await acct.ReadAsync(ct);
+            if (!pendingState.Imported) throw new InvalidOperationException(pendingState.Message);
+            return HellForgeAccount.Profile;
+        }
+        await SelectAccountAsync(ct, reviewCapture: false);
         return HellForgeAccount.Profile;
     }
 
@@ -895,7 +941,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         await File.WriteAllTextAsync(Path.Combine(backup, "before.json"), JsonSerializer.Serialize(new { mods = before, status = beforeStatus, files = evidence }, HellForgePack.Json), ct);
         await RequireIdleAsync(ct);
         var checkpoint = await StatusAsync(ct);
-        if (checkpoint.Running || Game.IsRunning() || PackState(before) != PackState(await ModsAsync(ct)) || checkpoint.Multiplayer != beforeStatus.Multiplayer || checkpoint.LocalBackend != beforeStatus.LocalBackend ||
+        if (checkpoint.Running || Game.IsRunning() || PackState(before) != PackState(await ModsAsync(ct)) || !SamePackSettings(checkpoint, beforeStatus) ||
             old != null && !await MatchesPackBackupAsync(old.Folder, evidence, ct))
             throw new InvalidOperationException("The mod selection changed while its backup was being prepared. Nothing was imported; review your selection and try again.");
         var intent = await BeginPackIntentAsync(backup, selection.Mode, ct);
@@ -987,6 +1033,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         PackArtifactEngine.EnsureStagingAndInstallCapacity(Root, CacheRoot, plan, oldBytes, AvailablePackBytes, ct);
     }
     static string PackState(HellForgeMods mods) => JsonSerializer.Serialize(mods.Mods.Select(m => new { m.Id, m.Enabled, m.Name, m.Version, m.Options }).OrderBy(m => m.Id, StringComparer.Ordinal));
+    static bool SamePackSettings(HellForgeStatus current, HellForgeStatus saved) =>
+        current.Multiplayer == saved.Multiplayer && current.LocalBackend == saved.LocalBackend &&
+        (saved.SteamUdp is null || current.SteamUdp == saved.SteamUdp);
     static void SavePackOutcome(string backup, string outcome)
     {
         try { File.WriteAllText(Path.Combine(backup, "outcome.json"), JsonSerializer.Serialize(new { outcome, utc = DateTimeOffset.UtcNow })); }
@@ -1169,10 +1218,15 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             await commands.RunAsync(["mod-switch", "--id", previous.Id, "--on", previous.Enabled ? "yes" : "no"], ct);
         }
         var status = await StatusAsync(ct);
-        if (status.Multiplayer != beforeStatus.Multiplayer || status.LocalBackend != beforeStatus.LocalBackend)
+        if (!SamePackSettings(status, beforeStatus))
         {
             await RequireIdleAsync(ct);
-            await commands.RunAsync(["settings", "--multiplayer", beforeStatus.Multiplayer ? "yes" : "no", "--local-playfab", beforeStatus.LocalBackend ? "yes" : "no"], ct);
+            var settings = new List<string> { "settings", "--multiplayer", beforeStatus.Multiplayer ? "yes" : "no",
+                "--local-playfab", beforeStatus.LocalBackend ? "yes" : "no" };
+            // Older saved recovery records did not capture this setting. Do not
+            // invent a preference when restoring one of those records.
+            if (beforeStatus.SteamUdp is { } steamUdp) settings.AddRange(["--steam-udp", steamUdp ? "yes" : "no"]);
+            await commands.RunAsync(settings, ct);
         }
         current = await ModsAsync(ct);
         if (PackState(current) != PackState(before)) throw new InvalidDataException("The mod catalog changed beyond this appearance operation; review it before continuing.");
@@ -1184,7 +1238,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         current = await ModsAsync(ct);
         status = await StatusAsync(ct);
         if (PackState(current) != PackState(before) || !current.Mods.Select(m => m.Id).SequenceEqual(before.Mods.Select(m => m.Id)) ||
-            status.Multiplayer != beforeStatus.Multiplayer || status.LocalBackend != beforeStatus.LocalBackend)
+            !SamePackSettings(status, beforeStatus))
             throw new InvalidDataException("The previous selection/settings could not be confirmed restored.");
         if (old != null)
         {
@@ -1358,9 +1412,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     {
         get
         {
-            var cache = Path.Combine(Path.GetDirectoryName(Root) ?? throw new InvalidDataException("Choose a HellForge folder, not a drive root."), "Clonedivers-HellForge-cache");
-            FileSafety.RejectLink(cache);
-            return cache;
+            return HellForgeCacheLocation.Resolve(Root);
         }
     }
     public static string? Detect() => HellForgePreferences.CustomPreferencesPath() != null ? null : Detect(null);
@@ -1400,6 +1452,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             var version = OptionalText(doc.RootElement, "version");
             var engine = OptionalText(doc.RootElement, "engine");
             return HellForgeRelease.Supports(version) && engine == HellForgeRelease.Engine ||
+                version != null && System.Text.RegularExpressions.Regex.IsMatch(version, @"^0\.4\.0-beta(?: \([0-9a-f]{7,40}\))?$") && engine == "0.1.47" ||
                 version != null && (version == "0.3.0-beta" || System.Text.RegularExpressions.Regex.IsMatch(version, @"^0\.3\.0-beta \([0-9a-f]{7,40}\)$")) && engine == "0.1.41";
         }
         var engineJson = Path.Combine(root, "app", "engine.json");
@@ -1410,7 +1463,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             using var doc = JsonDocument.Parse(File.ReadAllText(engineJson));
             var version = OptionalText(doc.RootElement, "version");
             var build = OptionalText(doc.RootElement, "build");
-            return version is HellForgeRelease.Engine or "0.1.41" && (build == null || build == HellForgePack.SupportedBuild);
+            return version is HellForgeRelease.Engine or "0.1.47" or "0.1.41" && (build == null || build == HellForgePack.SupportedBuild);
         }
         return false;
     }

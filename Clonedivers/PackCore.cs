@@ -1462,14 +1462,40 @@ public static class SelfUpdate
     /// If the second move fails the first is rolled back so the app keeps working.</summary>
     public static void Swap(string exe, string update, string old, TimeSpan retryFor)
     {
-        Retry(() => { if (File.Exists(old)) File.Delete(old); }, retryFor);
-        Retry(() => File.Move(exe, old), retryFor);
-        try { Retry(() => File.Move(update, exe), retryFor); }
+        // Refuse incomplete inputs before consuming a possibly sole recovery copy.
+        // Hash verification belongs to the download path; this also protects interrupted swaps.
+        FileSafety.RejectLink(exe);
+        FileSafety.RejectLink(update);
+        FileSafety.RejectLink(old);
+        if (!File.Exists(exe)) throw new FileNotFoundException("Current launcher is missing; the previous executable was preserved.", exe);
+        if (!File.Exists(update)) throw new FileNotFoundException("Downloaded launcher is missing; the previous executable was preserved.", update);
+        if (new FileInfo(exe).Length == 0 || new FileInfo(update).Length == 0)
+            throw new InvalidDataException("A launcher executable is empty; the previous executable was preserved.");
+        // Keep the previous rollback until both moves succeed. A sharing failure
+        // on the first move must not discard it when no update was installed.
+        var retained = old + "." + Guid.NewGuid().ToString("N") + ".retained";
+        bool previousMoved = false, currentMoved = false;
+        try
+        {
+            if (File.Exists(old))
+            {
+                Retry(() => File.Move(old, retained), retryFor);
+                previousMoved = true;
+            }
+            Retry(() => File.Move(exe, old), retryFor);
+            currentMoved = true;
+            Retry(() => File.Move(update, exe), retryFor);
+        }
         catch
         {
-            try { Retry(() => File.Move(old, exe), retryFor); } catch { /* the original is still there under .old.exe */ }
+            if (currentMoved)
+                try { Retry(() => File.Move(old, exe), retryFor); } catch { /* current launcher remains under .old.exe */ }
+            if (previousMoved && !File.Exists(old))
+                try { Retry(() => File.Move(retained, old), retryFor); } catch { /* previous rollback remains under .retained */ }
             throw;
         }
+        if (previousMoved)
+            try { File.Delete(retained); } catch { /* successful update; harmless extra recovery copy */ }
     }
 
     static void Retry(Action work, TimeSpan retryFor)
@@ -1486,18 +1512,24 @@ public static class SelfUpdate
         }
     }
 
-    /// <summary>Best-effort removal of the previous exe left behind by the last swap; retried in the background because Defender may still be scanning it.</summary>
+    /// <summary>Capture the previous executable before startup exposes update actions.
+    /// Retry deletion only under its unique cleanup name, never the shared rollback path.</summary>
     public static void CleanupOld(string exePath)
+        => _ = CleanupOldAsync(exePath);
+
+    internal static async Task CleanupOldAsync(string exePath, Func<int, Task>? delay = null)
     {
         var (_, _, old) = Paths(exePath);
         if (!File.Exists(old)) return;
-        _ = Task.Run(async () =>
+        var captured = old + "." + Guid.NewGuid().ToString("N") + ".cleanup";
+        // This rename runs synchronously before the first await. If locked, retain
+        // the rollback for a later startup/update rather than retrying a reused name.
+        try { File.Move(old, captured); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
+        for (int i = 0; i < 20; i++)
         {
-            for (int i = 0; i < 20; i++)
-            {
-                try { File.Delete(old); return; } catch { await Task.Delay(500); }
-            }
-        });
+            try { File.Delete(captured); return; } catch { await (delay?.Invoke(500) ?? Task.Delay(500)); }
+        }
     }
 }
 

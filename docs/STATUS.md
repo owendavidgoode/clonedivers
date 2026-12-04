@@ -1,5 +1,26 @@
 # Clonedivers Release and Project Status
 
+## December 3, 2026 (`v2.3.0` / `linux-v0.12.0` staged; HellForge `0.5.0-beta`, Clone Wars Difficulty 12 overhaul, `build25480438-r17`, Clonedivers `r26`, EmpireDivers `r55`)
+
+**Windows `2.3.0`** ([v2.3.0](releases/v2.3.0.md)) and **Linux Forge `0.12.0`** ([linux-v0.12.0](releases/linux-v0.12.0.md)) target HellForge `0.5.0-beta` (engine `0.1.58`, SDK `20`, game `25480438`) with **`build25480438-r17`** (`19` archives, `8,840,002` B, Squad Match Code `r17-7bf2`, [`forge-mods-2026-11-28`](https://github.com/owendavidgoode/clonedivers/releases/tag/forge-mods-2026-11-28)), **Clonedivers `2026.11.28-r26`** ([`pack-2026.11.28-r26-files`](https://github.com/owendavidgoode/clonedivers/releases/tag/pack-2026.11.28-r26-files)) and **EmpireDivers `2026.11.28-r55`** ([`pack-2026.11.28-r55-files`](https://github.com/owendavidgoode/clonedivers/releases/tag/pack-2026.11.28-r55-files)). Clonedivers `r26` includes the approved `clones-full-v8` additions (Acclamator and Lucrehulk skybox ships with turbolaser broadsides, `cis_fleet.lua` `0.3.1`, CIS HMP Gunship closure in Mixed Bots + CIS Droids, and the rebased FX-12 Shield Generator Relay bank) across all 5 texture tiers. Live play covered the Full tier; the other tiers are covered by the 180-combination pack validator. The LEGO stud blaster reskin and FRV hover audio are not in `r55` and remain open. Live evidence is summarized in the [v2.3 handoff](2026-12-03-v23-clonewars-g36-handoff.md).
+
+## November 28, 2026: unreleased v2.3 recovery
+
+The [live-feedback repair record](maintenance/2026-11-28-live-feedback.md) tracks
+the staged D12 identity fix, recovered Venator arrival intro, corrected weapon
+preview bounds, and disabled false greeting trigger. FRV hover audio, bridge
+enemy ships, AT-ST muzzle/debris, the LEGO stud blaster, memory-failure diagnosis,
+and actual full-mission automation remain open. These follow-up repairs are not
+yet installed or accepted in live gameplay.
+
+The HF 0.5 / SDK 20 development candidate now separates walking-AI pressure from
+map props and guards the native 512-slot director roster against exhaustion.
+See the [recovery and live-test record](maintenance/2026-11-28-spawn-pressure.md)
+for package pins, Carbon harness evidence, and observed startup-intro playback.
+The owned-Warbond account snapshot has since been refreshed and verified;
+[direct official account sync](maintenance/2026-11-28-account-sync.md) is now
+integrated into the Windows launcher. Public releases below remain unchanged.
+
 ## November 27, 2026 (`v2.2.2` / `linux-v0.11.2` live; `LEVEL 12: STORMTROOPER` on EmpireDivers, all launcher goodies enabled by default, and `build25480438-r15`)
 
 Live public feeds (`manifest.json`, `manifest-v3.json`, `manifest-v3-current.json` `"app"` blocks) and `releases/latest` now serve **Windows `2.2.2`** ([v2.2.2](https://github.com/owendavidgoode/clonedivers/releases/tag/v2.2.2), `Clonedivers.exe` `76,540,398` B, SHA-256 `77f6465438af22ca0d820b7cf132a0056bcb197527aeee23fde178a2ac9420ed`, `Clonedivers-windows-2.2.2.zip` `71,138,640` B, SHA-256 `c5e2a4189019a35b5c8c73192e098b5b77f06c4c8fe7ebac0d1660e77058b46b`) alongside **Linux Forge `0.11.2`** ([linux-v0.11.2](https://github.com/owendavidgoode/clonedivers/releases/tag/linux-v0.11.2), `.deb` `61,221,568` B, SHA-256 `46e9ae48ff71bcd12448cb20509b3db57335ad78f74b1c1538f89a96a6981415`, `.tar.gz` `67,364,946` B, SHA-256 `4d73df153fcc07268cbc533d4a3b850df6a57e32e06c490dee33d31c62d6f1ab`), backed by **EmpireDivers `2026.11.27-r54`**, **Clonedivers `2026.11.27-r25`**, and **`build25480438-r15`** (`18` archives, `8,568,853` B, `0` `hf-mod.com` URLs, Squad Match Code `r15-a05a`, [`forge-mods-2026-11-27`](https://github.com/owendavidgoode/clonedivers/releases/tag/forge-mods-2026-11-27)):

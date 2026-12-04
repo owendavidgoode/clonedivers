@@ -12,13 +12,13 @@ internal static class GameplayInstallTests
     {
         var catalog = HellForgeGameplayCatalog.Pinned;
         catalog.Validate();
-        check(catalog.Id == "build25480438-r15" && catalog.Artifacts.Count == 18 && catalog.Artifacts.Sum(a => a.Bytes) == 8568853 &&
-            SquadFingerprint.Compute(catalog) == "r15-a05a",
-            "the r15 preset pairs nine optional SDK-16 mods with nine required gameplay and author archives and computes match code r15-a05a");
-        check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 15 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
+        check(catalog.Id == "build25480438-r17" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8840002 &&
+            SquadFingerprint.Compute(catalog) == "r17-7bf2",
+            "the r17 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r17-7bf2");
+        check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)),
-            "r8 eliminates hf-mod.com dependencies via permissive mirrors, permitted SEAF packages, project/MIT code mods, and three direct author GitHub releases while excluding non-redistributable clear-skies");
+            "r17 eliminates hf-mod.com dependencies via permissive mirrors, permitted SEAF packages, project/MIT code mods, and three direct author GitHub releases while excluding non-redistributable clear-skies");
         check(catalog.Artifacts.All(a => FileSafety.IsSha256(a.ContentHash) && FileSafety.IsSha256(a.Sha256)), "every gameplay dependency has independent archive and official content-hash pins");
         var cleanExit = catalog.Artifacts.Single(a => a.Id == HellForgePreset.CleanExit);
         var leafWriter = catalog.Artifacts.Single(a => a.Id == HellForgePreset.LegoCompactLeafWriter);
@@ -26,10 +26,12 @@ internal static class GameplayInstallTests
         var atst = catalog.Artifacts.Single(a => a.Id == HellForgePreset.EmpireAtstWriter);
         var tieSwitch = catalog.Artifacts.Single(a => a.Id == HellForgePreset.EmpireTieSwitch);
         var cameraPullback = catalog.Artifacts.Single(a => a.Id == HellForgePreset.EmpireCameraPullback);
+        var walkerHud = catalog.Artifacts.Single(a => a.Id == HellForgePreset.TitanfallWalkerHud);
         var swLoc = catalog.Artifacts.Single(a => a.Id == HellForgePreset.StarWarsLocalization);
         var dedicatedMelee = catalog.Artifacts.Single(a => a.Id == HellForgePreset.DedicatedMeleeSlot);
         var chaos = catalog.Artifacts.Single(a => a.Id == HellForgePreset.ChaosInvasions);
         var corpseCleanup = catalog.Artifacts.Single(a => a.Id == HellForgePreset.FasterCorpseCleanup);
+        var vpm = catalog.Artifacts.Single(a => a.Id == "cowboybingus.vanilla-plus-megapack");
         var heavySeaf = catalog.Artifacts.Single(a => a.Id == "local.heavy-seaf-presence");
         check(catalog.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional) &&
             HellForgePreset.Required.All(r => !HellForgePreset.Optional.Contains(r.Id)) &&
@@ -37,53 +39,66 @@ internal static class GameplayInstallTests
             cleanExit.ContentHash == "0eadc6cc748a4b7d1ef87fbf704fb0bf1c62fd0fdbfe146a09cf161ec3c9b8f4" &&
             cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-25/clean-exit-0.2.1.zip",
             "Clean Exit stays optional with the exact independently verified 0.2.1 In-Game Esc menu release pins");
-        check(leafWriter.Name == "LEGO Compact Leaf Writer" && leafWriter.Version == "0.2.3" && leafWriter.Bytes == 262122 &&
-            leafWriter.Sha256 == "450cd9900baf936f1a8e9580ae235f2de13cb9746185f6aed1b0edaa0ad1dcc6" &&
-            leafWriter.ContentHash == "c0a6c18f7ae5e282c67cb4448bf3a1ccd12f74706c62010feadd26525533e214" &&
-            leafWriter.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-26/lego-compact-leaf-writer-0.2.3.zip",
-            "LEGO Compact Leaf Writer is optional with the exact 0.2.3 scoped-retire release pins");
-        check(yoda.Name == "Empire LEGO Yoda Death" && yoda.Version == "0.2.2" && yoda.Bytes == 54747 &&
-            yoda.Sha256 == "f97b33e109bffc9f9c9f77d48a83c7d2b094f30e543f1cf8a1f42b0e7cfbdd68" &&
-            yoda.ContentHash == "25b9df01a07e94fc79cfb2b820f13f013ccb05a5399048db2fa31e893b37d5af" &&
-            yoda.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-26/empire-lego-yoda-0.2.2.zip",
-            "Empire LEGO Yoda Death is optional with the exact 0.2.2 O(1) hash-indexed release pins");
-        check(atst.Name == "Empire AT-ST Film-Scale Leaf Writer" && atst.Version == "0.2.5" && atst.Bytes == 40272 &&
-            atst.Sha256 == "57a90b04e8e06d1fc120cbafd7493bcfd2407fb4e6edd035375d408a008fd099" &&
-            atst.ContentHash == "4b60b561b4092ce52469d78eda1dcf162d61365649884717f70f7054e4e283d5" &&
-            atst.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-27/empire-atst-writer-0.2.5.zip",
-            "Empire AT-ST Film-Scale Leaf Writer is optional with the exact 0.2.5 Mega-City spawn-burst release pins");
-        check(tieSwitch.Name == "Empire per-attack TIE (lab candidate)" && tieSwitch.Version == "0.3.2" && tieSwitch.Bytes == 25501 &&
-            tieSwitch.Sha256 == "2269fb9c913f0f3da03fb4ab24be9e1af66599594f49a83d035f167cf53cbefd" &&
-            tieSwitch.ContentHash == "ef62a3fc3e65ce392ea55d14495eba57e1543b5db28940cac519bf3a4c5eb6df" &&
-            tieSwitch.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-26/empire-tie-switch-0.3.2.zip",
-            "Empire per-attack TIE switch is optional with the exact 0.3.2 zero-CreateFileW mission guard release pins");
-        check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.4" && cameraPullback.Bytes == 32585 &&
-            cameraPullback.Sha256 == "b062c013f94adca066328fba4ace29a63668fea821d3587b6adac0594328847c" &&
-            cameraPullback.ContentHash == "9aee365522984f2cc19344b6be1cdc0ac2cccdac64a776cc9b079ac2d40d99eb" &&
-            cameraPullback.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-23/empire-camera-pullback-0.1.4.zip",
-            "Empire & Clone Camera Pullback is optional with the exact 0.1.4 Proton-fallback release pins");
-        check(dedicatedMelee.Name == "Dedicated Melee Slot" && dedicatedMelee.Version == "1.5.2-clonedivers.3" && dedicatedMelee.Bytes == 53692 &&
-            dedicatedMelee.Sha256 == "3735be44909bc6a6618a9dbb40ddcbb1a3a396b9660ffe7871b36e59c6f2909b" &&
-            dedicatedMelee.ContentHash == "380ab571b27b024ee73e2e3718540162f57c78fa8dcc0a5c5851a0b50982ab6c" &&
-            dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-26/dedicated-melee-slot-1.5.2-clonedivers.3.zip",
-            "Dedicated Melee Slot is optional with the exact 1.5.2-clonedivers.3 zero-syscall SpawnReqDetour release pins");
-        check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.1.1" && swLoc.Bytes == 10577 &&
-            swLoc.Sha256 == "b0ff55d0464ee6fa3b72693bd04b0bc28384773af04d21740e4e1f5a5ee9ddba" &&
-            swLoc.ContentHash == "1590c83d7907fbc033d62e3a896d2dda2bddc2c935d3e6acd7715d9bf0dc3362" &&
-            swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-25/starwars-localization-0.1.1.zip",
-            "Star Wars Localization Bridge is optional with the exact 0.1.1 SEAF-free release pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.1" && chaos.Bytes == 82166 &&
-            chaos.Sha256 == "5cc71e43a04cde1b5ab1a56a5532b15372a6872ded80a4e0f3d3ac8775931d18" &&
-            chaos.ContentHash == "3d2fc0f17d881f2077f54b670d6d752c0fb2995b5666435b7163a9b44e3852b8" &&
-            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-27/chaos-invasions-0.5.1.zip",
-            "Chaos Invasions is optional with the exact 0.5.1 Stormtrooper & Clone Wars Difficulty 12 slot release pins");
-        check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.3" && corpseCleanup.Bytes == 78395 &&
-            corpseCleanup.Sha256 == "9c1f72aa9b53fee4411e24ce4e838c1f0868c8e65939551731312f13e177cdcc" &&
-            corpseCleanup.ContentHash == "3bb17c339eebcd6b168148585d0bc7eb85a1c595c2a3d95f111fc49da959f476" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.7" && heavySeaf.Bytes == 110382 &&
-            heavySeaf.Sha256 == "2f79a96e7a0358ace7808bc8aa400ed9fc8a5609f5f9f19cdf94119b4de11f1e" &&
-            heavySeaf.ContentHash == "3e54e6d1a2e3cef1def003325b728203e015c9e3f56c54a986108e639841caef",
-            "Faster Corpse Cleanup (1.0.6-clonedivers.3) and Heavy SEAF Presence (1.2.0-clonedivers.7) are required in r15");
+        check(leafWriter.Name == "LEGO Compact Leaf Writer" && leafWriter.Version == "0.2.5" && leafWriter.Bytes == 285434 &&
+            leafWriter.Sha256 == "170fdbb3a7f2723a836d0d32c768858c977d5bdfa54dddcf3fe50e2cd9393184" &&
+            leafWriter.ContentHash == "360ebf6b99f907b1e8bac0ec6fea8e07fb7a47c33f0a211b1c338cd982db9432" &&
+            leafWriter.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/lego-compact-leaf-writer-0.2.5.zip",
+            "LEGO Compact Leaf Writer is optional with the exact 0.2.5 SDK-20 LEGO C-claw grip & relocated-EM release pins");
+        check(yoda.Name == "Empire LEGO Yoda Death & Stormtrooper Salute" && yoda.Version == "0.2.3" && yoda.Bytes == 79875 &&
+            yoda.Sha256 == "aec700db78d0fb10a2e08528bdfe2761242b6f33c7e4050ee67df0df036b6249" &&
+            yoda.ContentHash == "ca18d80c92893b2abdadbc9180876e4f07b9eec8e000f79b49dbe4e8476457f4" &&
+            yoda.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-lego-yoda-0.2.3.zip",
+            "Empire LEGO Yoda Death & Stormtrooper Salute is optional with the exact 0.2.3 Salute WAV release pins");
+        check(atst.Name == "Empire AT-ST Film-Scale Leaf Writer" && atst.Version == "0.2.7" && atst.Bytes == 53236 &&
+            atst.Sha256 == "7977f48159f9619f64a62e6bb69237051273d1ceaba40b6bab8bcaf71c590d5c" &&
+            atst.ContentHash == "8e2db270bcc2e4ca3bab9c1f9d706e5e12ff5dabb467de6c9f1a648541065799" &&
+            atst.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-atst-writer-0.2.7.zip",
+            "Empire AT-ST Film-Scale Leaf Writer is optional with the exact 0.2.7 cab-lift SDK-20 release pins");
+        check(tieSwitch.Name == "Star Wars Per-Attack Air Wing (TIE & Republic)" && tieSwitch.Version == "0.4.0" && tieSwitch.Bytes == 33956 &&
+            tieSwitch.Sha256 == "06b5b3fc743c72c0bafc230b908999a314474761edce80508b29680624aef42d" &&
+            tieSwitch.ContentHash == "2ca96f7e5e2b4af9fe78a4b4a67872e492011dbdfe374c653866c24ec9b4685b" &&
+            tieSwitch.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-tie-switch-0.4.0.zip" &&
+            HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.EmpireTieSwitch) &&
+            HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.EmpireTieSwitch),
+            "Star Wars Per-Attack Air Wing 0.4.0 is optional and enabled across both Empire and Clonedivers mode presets");
+        check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.6" && cameraPullback.Bytes == 37044 &&
+            cameraPullback.Sha256 == "6c8738b0d7d2c5f62b3c1b43c67f7e21d4646fdcd5d026da59cdeaf74d9791cc" &&
+            cameraPullback.ContentHash == "6c9ecf8720eb136588e7a90d14aa97046829d1e77aa031132670924fc35bf2b0" &&
+            cameraPullback.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-camera-pullback-0.1.6.zip",
+            "Empire & Clone Camera Pullback is optional with the exact 0.1.6 SDK-20 1P/3P peer-handoff release pins");
+        check(walkerHud.Name == "AT-TE Titanfall Tactical Cockpit HUD" && walkerHud.Version == "0.1.0" && walkerHud.Bytes == 28243 &&
+            walkerHud.Sha256 == "4789f5c4ffa9951f3fa121cdbd93384ea2731c9b0d62f36e3e83a24de4d2c1cc" &&
+            walkerHud.ContentHash == "b0dbb4d06083fc5bed4aba5fb297440cc80bfc1f341dbacd5c9aa10f3fae284b" &&
+            walkerHud.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/titanfall-walker-hud-0.1.0.zip" &&
+            HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.TitanfallWalkerHud) &&
+            HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.TitanfallWalkerHud),
+            "AT-TE Titanfall Tactical Cockpit HUD 0.1.0 is registered and enabled across Clonedivers and Empire presets");
+        check(dedicatedMelee.Name == "Dedicated Melee Slot" && dedicatedMelee.Version == "1.5.2-clonedivers.7" && dedicatedMelee.Bytes == 62607 &&
+            dedicatedMelee.Sha256 == "f183384e577f21ae9835e2899df1bdd39d898b32f1cf18396c79a8cfc665e8bb" &&
+            dedicatedMelee.ContentHash == "b1282e8bacdd4893aa61f773ca0103d3b73e339b8a1989bbb94d48e2c915b0e5" &&
+            dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/dedicated-melee-slot-1.5.2-clonedivers.7.zip",
+            "Dedicated Melee Slot is optional with the exact 1.5.2-clonedivers.7 SDK-20 residency-gated release pins");
+        check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.3" && swLoc.Bytes == 21601 &&
+            swLoc.Sha256 == "d63708fd9ffa62e0fd819ba82e3d7c7e9697b1cb78b042a7d3b5c76e5033389b" &&
+            swLoc.ContentHash == "7e18ac2e1663d8729fdb42b4a503fa922a9cdbadd63919e3d5df300a1fc88d69" &&
+            swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/starwars-localization-0.2.3.zip",
+            "Star Wars Localization Bridge is optional with the exact 0.2.3 custom-intro, Death Star & Gonk Droid release pins");
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.22" && chaos.Bytes == 144232 &&
+            chaos.Sha256 == "3dbe64e0522aaf8d2f0ceb70bd14a42f3d0004760caab275859f220b15aa9650" &&
+            chaos.ContentHash == "457abb1593214b32a79db7ce85d746f4ea3ac1026da5829c218608e1bf840eb8" &&
+            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/chaos-invasions-0.5.22.zip",
+            "Chaos Invasions is optional with the exact 0.5.22 SDK-20 Clone Wars D12 air-run (beacon-free sortie), dropship & AT-TE release pins");
+        check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.4" && corpseCleanup.Bytes == 82672 &&
+            corpseCleanup.Sha256 == "085d4513fff4a8c20077df9095e079a863a7eecd269299affec48526b478ce8a" &&
+            corpseCleanup.ContentHash == "c0733b30c80ba5ee5a4e6e531b7b0db79c31175a10bd118e9802c26321e8cece" &&
+            !vpm.Optional && vpm.Version == "0.2.1-clonedivers.1" && vpm.Bytes == 844469 &&
+            vpm.Sha256 == "df3d643b9c4b97b3edeee6b349333405948163ac0eebb820b060a23100a299d9" &&
+            vpm.ContentHash == "40bd77a049a4439e2077a1c018be47fd132bfeb542c95ae5bbb2c898d9bc8056" &&
+            vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/vpm-compat-0.2.1-clonedivers.1.zip" &&
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.8" && heavySeaf.Bytes == 142276 &&
+            heavySeaf.Sha256 == "c8a80ce6014f45e89856e30f25552145b87e338728cda067ca43e938e8d20465" &&
+            heavySeaf.ContentHash == "15992e39614b2b2ed3153cbd3f9af0f29cc5411556cc96338cc682cff121ba99",
+            "Faster Corpse Cleanup (1.0.6-clonedivers.4), VPM Compat (0.2.1-clonedivers.1), and Heavy SEAF Presence (1.2.0-clonedivers.8) are required in r17");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
             check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == cleanExit.Version &&
@@ -181,6 +196,350 @@ internal static class GameplayInstallTests
         check(HellForgeClient.BackupHashSource(new(HellForgePreset.GuardDogs, "Smarter Guard Dogs", true, Path.Combine(install, "mods", "guard-dogs"), ["pack"]), zip) == zip &&
             HellForgeClient.BackupHashSource(new("local.operation-reroller", "Operation Reroller", true, Path.Combine(install, "mods", "reroller"), ["code"]), zip) == Path.Combine(install, "mods", "reroller"),
             "a folder-installed cosmetic pack's backup is attested by its ZIP, not by the CLI's unhashable pack folder");
+        await PackArchiveNullRegressionTests(root, check);
+    }
+
+    internal static async Task PackArchiveNullRegressionTests(string root, Action<bool, string> check, bool retainArchives = false)
+    {
+        var catalog = HellForgeGameplayCatalog.Pinned;
+        var originalArtifacts = catalog.Artifacts.ToList();
+        var install = Path.Combine(root, "pack-archive-null-050", "HellForge");
+        Directory.CreateDirectory(Path.Combine(install, "mods"));
+        try
+        {
+            var cli = new Fake050CliCommands(install);
+            var client = new HellForgeClient(install, cli) { RequireCliQuiescent = () => { } };
+            Directory.CreateDirectory(client.GameplayCache);
+
+            // Build deterministic fixture .zip archives for all 19 r17 artifacts, matching real 0.5.0-beta structure:
+            // - pack.* archives hold manifest.json + option patch subfolders (no hellforge-mod.json)
+            // - code/data mods hold hellforge-mod.json + payload
+            for (int i = 0; i < catalog.Artifacts.Count; i++)
+            {
+                var orig = catalog.Artifacts[i];
+                var tempPath = Path.Combine(client.GameplayCache, $"fixture-{i}.zip");
+                using (var archive = ZipFile.Open(tempPath, ZipArchiveMode.Create))
+                {
+                    if (orig.Id.StartsWith("pack.", StringComparison.Ordinal))
+                    {
+                        var guid = orig.Id["pack.".Length..];
+                        object[] opts = orig.Id == HellForgePreset.GuardDogs
+                            ? [
+                                new { Name = "Smarter Guard Dogs and Sentries", Include = new[] { "core" } },
+                                new { Name = "Guard Dogs", Include = new[] { "core" } },
+                                new { Name = "Sentries", Include = new[] { "core" } },
+                                new { Name = "Intelligence", Include = new[] { "core" } },
+                                new { Name = "Safety", Include = new[] { "core" } },
+                                new { Name = "Sentry Safety", Include = new[] { "core" } },
+                                new { Name = "SEAF Safety", Include = new[] { "core" } },
+                                new { Name = "Targeting Laser", Include = new[] { "core" } },
+                                new { Name = "Targeting Marker", Include = new[] { "core" } }
+                            ]
+                            : [new { Name = orig.Name, Include = new[] { "core" } }];
+                        using (var w = new StreamWriter(archive.CreateEntry("manifest.json").Open()))
+                            w.Write(JsonSerializer.Serialize(new { Version = 1, Guid = guid, Name = orig.Name, Options = opts }));
+                        using (var w = new StreamWriter(archive.CreateEntry("core/0000000000000001.patch_0").Open()))
+                            w.Write("clean-pack-payload:" + orig.Id);
+                    }
+                    else
+                    {
+                        using (var w = new StreamWriter(archive.CreateEntry("hellforge-mod.json").Open()))
+                            w.Write(JsonSerializer.Serialize(new { id = orig.Id, name = orig.Name, version = orig.Version, gameplay = orig.Id == HellForgePreset.ChaosInvasions }));
+                        using (var w = new StreamWriter(archive.CreateEntry("payload.bin").Open()))
+                            w.Write("clean-mod-payload:" + orig.Id + ":" + orig.Version);
+                    }
+                }
+                var bytes = File.ReadAllBytes(tempPath);
+                var sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                var contentHashJson = await cli.RunAsync(["mod-hash", "--mod", tempPath]);
+                var contentHash = contentHashJson.GetProperty("hash").GetString()!;
+                var updated = orig with { Bytes = bytes.Length, Sha256 = sha, ContentHash = contentHash };
+                File.Move(tempPath, Path.Combine(client.GameplayCache, updated.FileName), overwrite: true);
+                catalog.Artifacts[i] = updated;
+            }
+
+            // 1. Fresh InstallGameplayAsync on 0.5.0-beta where pack.* imports unpack to folders with archive: null
+            await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire");
+            var installedMods = await client.ModsAsync();
+            var packMods = installedMods.Mods.Where(m => m.Id.StartsWith("pack.", StringComparison.Ordinal)).ToList();
+            bool directFolderHashThrows = false;
+            try { await cli.RunAsync(["mod-hash", "--mod", packMods[0].Folder]); }
+            catch (IOException) { directFolderHashThrows = true; }
+
+            var tempHashDir = Path.Combine(client.CacheRoot, "temp");
+            bool noTempZipLeak = !Directory.Exists(tempHashDir) || !Directory.EnumerateFiles(tempHashDir, "*.zip").Any();
+            var missingAfterInstall = await client.MissingGameplayAsync("empire");
+            check(packMods.Count == 3 && packMods.All(m => m.Archive == null) && directFolderHashThrows &&
+                missingAfterInstall.Count == 0 && noTempZipLeak,
+                "InstallGameplayAsync and MissingGameplayAsync verify all 3 archive:null pack.* folders via ephemeral temp zips with 0 leaked temp files while non-zip pack.* mod-hash throws IOException (#47)");
+
+            if (retainArchives)
+                foreach (var pack in packMods)
+                {
+                    var artifact = catalog.Artifacts.Single(a => a.Id == pack.Id);
+                    var retained = Path.Combine(install, "mods", artifact.FileName);
+                    File.Copy(Path.Combine(client.GameplayCache, artifact.FileName), retained);
+                    cli.Mods[cli.Mods.FindIndex(m => m.Id == pack.Id)] = pack with { Archive = retained };
+                }
+
+            // 2. Unpacked pack.* corruption is detected when archive is null and Rollback (RestoreGameplayAsync) succeeds when snapshot.Backups holds pack.* mods!
+            var smarterSeafMod = installedMods.Mods.Single(m => m.Id == HellForgePreset.SmarterSeaf);
+            var seafPatch = Path.Combine(smarterSeafMod.Folder, "core", "0000000000000001.patch_0");
+            File.WriteAllText(seafPatch, "drifted-pack-payload-before-upgrade");
+            var missingDrifted = await client.MissingGameplayAsync("empire");
+            check(missingDrifted.Count == 1 && missingDrifted[0].Id == HellForgePreset.SmarterSeaf,
+                "MissingGameplayAsync detects changed files inside an archive:null pack.* folder");
+
+            cli.FailNextModPack = true;
+            bool rolledBackCleanly = false;
+            try { await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire"); }
+            catch (IOException ex) when (ex.Message.Contains("previous mod selection was restored", StringComparison.Ordinal)) { rolledBackCleanly = true; }
+            check(rolledBackCleanly && client.InterruptedGameplayProblem() == null &&
+                File.ReadAllText(seafPatch) == "drifted-pack-payload-before-upgrade",
+                "RestoreGameplayAsync preserves prior unpacked bytes after failed repair (retained archives=" + retainArchives + ")");
+
+            // 3. Wedged State = "pending" recovery (RecoverGameplayAsync) when snapshot.Backups holds archive:null pack.* mods!
+            cli.LoseNextModAddAck = true;
+            bool lostAck = false;
+            try { await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire"); }
+            catch (HellForgeCommandOutcomeUnknownException) { lostAck = true; }
+            check(lostAck && client.InterruptedGameplayProblem() != null,
+                "interrupted pack.* repair leaves State = pending for RecoverGameplayAsync");
+
+            var freshRecoveryClient = new HellForgeClient(install, cli) { RequireCliQuiescent = () => { } };
+            await freshRecoveryClient.RecoverGameplayAsync();
+            check(freshRecoveryClient.InterruptedGameplayProblem() == null &&
+                File.ReadAllText(seafPatch) == "drifted-pack-payload-before-upgrade",
+                "RecoverGameplayAsync cleanly recovers an installation wedged in State = pending with archive:null pack.* backups (#47)");
+
+            // 4. Subsequent retry repairs Smarter SEAF back to clean pinned hash with 0 missing artifacts
+            await freshRecoveryClient.InstallGameplayAsync(freshRecoveryClient.GameplayCache, activeMode: "empire");
+            check((await freshRecoveryClient.MissingGameplayAsync("empire")).Count == 0 &&
+                File.ReadAllText(seafPatch) == "clean-pack-payload:" + HellForgePreset.SmarterSeaf,
+                "subsequent InstallGameplayAsync after RecoverGameplayAsync repairs archive:null pack.* content cleanly");
+        }
+        finally
+        {
+            catalog.Artifacts.Clear();
+            catalog.Artifacts.AddRange(originalArtifacts);
+        }
+    }
+
+    sealed class Fake050CliCommands : IHellForgeCommands
+    {
+        readonly string root;
+        public List<HellForgeMod> Mods { get; } = [];
+        public bool FailNextModPack;
+        public bool LoseNextModAddAck;
+
+        public Fake050CliCommands(string root)
+        {
+            this.root = root;
+            foreach (var (id, name, ver) in new[]
+            {
+                ("hellforge.editor", "HellForge Editor", "0.4.2"),
+                (HellForgeClient.DifficultyId, "Hell Forge Difficulty", "0.16.1"),
+                ("skyeshade.vanilla-plus", "Vanilla Plus", "")
+            })
+            {
+                var dir = Path.Combine(root, "mods", id);
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "hellforge-mod.json"), JsonSerializer.Serialize(new { id, name, version = ver }));
+                Mods.Add(new(id, name, true, dir, ["bundled", "code"], ver, Archive: null));
+            }
+        }
+
+        static string ComputeModHashFromFolder(string folder, string id, string version)
+        {
+            var sb = new StringBuilder();
+            sb.Append(id).Append('|').Append(version).Append('\n');
+            foreach (var file in Directory.GetFiles(folder, "*", SearchOption.AllDirectories)
+                .Select(f => (Full: f, Rel: Path.GetRelativePath(folder, f).Replace('\\', '/')))
+                .Where(x => !x.Rel.Split('/').Any(p => p.StartsWith('.')))
+                .OrderBy(x => x.Rel, StringComparer.Ordinal))
+            {
+                var fileSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file.Full)));
+                sb.Append(file.Rel).Append('|').Append(fileSha).Append('\n');
+            }
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()))).ToLowerInvariant();
+        }
+
+        public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            object result;
+            switch (args[0])
+            {
+                case "status":
+                    result = new
+                    {
+                        install = root,
+                        hellforge = HellForgeRelease.Version,
+                        engine = HellForgeRelease.Engine,
+                        modSdk = HellForgeRelease.Sdk,
+                        gameBuild = HellForgePack.SupportedBuild,
+                        networkBlock = "wfp",
+                        ready = new { gameCopy = true, sessionRunner = true, linuxNamespace = false },
+                        session = new { running = false, lastStatus = (string?)null, lastFailure = (string?)null, lastRun = (string?)null },
+                        settings = new { multiplayer = true, localPlayFab = true, sandbox = true }
+                    };
+                    break;
+                case "mods":
+                    result = new
+                    {
+                        mods = Mods.Select(m => new
+                        {
+                            id = m.Id,
+                            name = m.Name,
+                            enabled = m.Enabled,
+                            folder = m.Folder,
+                            archive = m.Archive,
+                            tags = m.Tags,
+                            version = m.Version,
+                            options = m.Options?.Select(o => new { name = o.Name, on = o.On })
+                        }),
+                        problems = Array.Empty<string>(),
+                        modlist = "fixture"
+                    };
+                    break;
+                case "mod-hash":
+                {
+                    var target = args[2];
+                    if (!target.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var mf = Path.Combine(target, "hellforge-mod.json");
+                        if (!File.Exists(mf)) throw new FileNotFoundException($"HellForge: Could not find file '{mf}'.");
+                        using var doc = JsonDocument.Parse(File.ReadAllText(mf));
+                        var id = doc.RootElement.GetProperty("id").GetString()!;
+                        var ver = doc.RootElement.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "";
+                        result = new { hash = ComputeModHashFromFolder(target, id, ver) };
+                        break;
+                    }
+                    var tempExtract = Path.Combine(Path.GetTempPath(), "fake050-mod-hash-" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        ZipFile.ExtractToDirectory(target, tempExtract);
+                        var mf = Path.Combine(tempExtract, "hellforge-mod.json");
+                        if (File.Exists(mf))
+                        {
+                            using var doc = JsonDocument.Parse(File.ReadAllText(mf));
+                            var id = doc.RootElement.GetProperty("id").GetString()!;
+                            var ver = doc.RootElement.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "";
+                            result = new { hash = ComputeModHashFromFolder(tempExtract, id, ver) };
+                        }
+                        else
+                        {
+                            var packMf = Path.Combine(tempExtract, "manifest.json");
+                            if (!File.Exists(packMf)) throw new InvalidDataException("Archive holds no mod.");
+                            using var doc = JsonDocument.Parse(File.ReadAllText(packMf));
+                            var id = "pack." + doc.RootElement.GetProperty("Guid").GetString()!;
+                            result = new { hash = ComputeModHashFromFolder(tempExtract, id, "") };
+                        }
+                    }
+                    finally { if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true); }
+                    break;
+                }
+                case "mod-add":
+                {
+                    var zipPath = args[2];
+                    var tempExtract = Path.Combine(Path.GetTempPath(), "fake050-mod-add-" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        ZipFile.ExtractToDirectory(zipPath, tempExtract);
+                        var mf = Path.Combine(tempExtract, "hellforge-mod.json");
+                        if (File.Exists(mf))
+                        {
+                            using var doc = JsonDocument.Parse(File.ReadAllText(mf));
+                            var id = doc.RootElement.GetProperty("id").GetString()!;
+                            var name = doc.RootElement.GetProperty("name").GetString()!;
+                            var ver = doc.RootElement.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "";
+                            var dest = Path.Combine(root, "mods", id);
+                            if (Directory.Exists(dest)) Directory.Delete(dest, true);
+                            ZipFile.ExtractToDirectory(zipPath, dest);
+                            var prev = Mods.FirstOrDefault(m => m.Id == id);
+                            var enabled = prev?.Enabled ?? true;
+                            Mods.RemoveAll(m => m.Id == id);
+                            Mods.Add(new(id, name, enabled, dest, ["code"], ver, Archive: null));
+                            result = new { id, installed = dest };
+                        }
+                        else
+                        {
+                            var packMf = Path.Combine(tempExtract, "manifest.json");
+                            using var doc = JsonDocument.Parse(File.ReadAllText(packMf));
+                            var id = "pack." + doc.RootElement.GetProperty("Guid").GetString()!;
+                            var name = doc.RootElement.GetProperty("Name").GetString()!;
+                            var opts = doc.RootElement.TryGetProperty("Options", out var optArr) && optArr.ValueKind == JsonValueKind.Array
+                                ? optArr.EnumerateArray().Select(o => new HellForgeOption(o.GetProperty("Name").GetString()!, true)).ToArray()
+                                : null;
+                            var dest = Path.Combine(root, "mods", id);
+                            if (Directory.Exists(dest)) Directory.Delete(dest, true);
+                            ZipFile.ExtractToDirectory(zipPath, dest);
+                            var prev = Mods.FirstOrDefault(m => m.Id == id);
+                            var enabled = prev?.Enabled ?? true;
+                            if (prev?.Options != null && opts != null)
+                            {
+                                var prevMap = prev.Options.ToDictionary(o => o.Name, o => o.On, StringComparer.Ordinal);
+                                opts = opts.Select(o => prevMap.TryGetValue(o.Name, out var on) ? o with { On = on } : o).ToArray();
+                            }
+                            // Real 0.5.0-beta: pack.* zip is extracted to folder and deleted -> archive is null!
+                            Mods.RemoveAll(m => m.Id == id);
+                            Mods.Add(new(id, name, enabled, dest, ["pack"], "", opts, Archive: null));
+                            result = new { id, installed = dest };
+                        }
+                    }
+                    finally { if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true); }
+                    if (LoseNextModAddAck)
+                    {
+                        LoseNextModAddAck = false;
+                        throw new HellForgeCommandOutcomeUnknownException("Simulated lost acknowledgement after pack.* import.");
+                    }
+                    break;
+                }
+                case "mod-remove":
+                {
+                    var rem = Mods.SingleOrDefault(m => m.Id == args[2]);
+                    if (rem != null)
+                    {
+                        if (Directory.Exists(rem.Folder)) Directory.Delete(rem.Folder, true);
+                        Mods.Remove(rem);
+                    }
+                    result = new { ok = true };
+                    break;
+                }
+                case "mod-switch":
+                {
+                    var idx = Mods.FindIndex(m => m.Id == args[2]);
+                    if (idx >= 0) Mods[idx] = Mods[idx] with { Enabled = args[4] == "yes" };
+                    result = new { ok = true };
+                    break;
+                }
+                case "mod-pack":
+                {
+                    if (FailNextModPack) { FailNextModPack = false; throw new IOException("Simulated mod-pack configuration failure."); }
+                    var idx = Mods.FindIndex(m => m.Id == args[2]);
+                    if (idx >= 0 && Mods[idx].Options is { } cur)
+                    {
+                        if (args[3] == "--all")
+                            Mods[idx] = Mods[idx] with { Options = cur.Select(o => o with { On = args[4] == "yes" }).ToArray() };
+                        else if (args[3] == "--option")
+                            Mods[idx] = Mods[idx] with { Options = cur.Select(o => o.Name == args[4] ? o with { On = args[6] == "yes" } : o).ToArray() };
+                    }
+                    result = new { ok = true };
+                    break;
+                }
+                case "mod-order":
+                {
+                    var order = args[2].Split(',', StringSplitOptions.RemoveEmptyEntries);
+                    var rank = order.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i, StringComparer.Ordinal);
+                    Mods.Sort((a, b) => rank.GetValueOrDefault(a.Id, 999).CompareTo(rank.GetValueOrDefault(b.Id, 999)));
+                    result = new { ok = true };
+                    break;
+                }
+                default:
+                    throw new InvalidOperationException("Unexpected Fake050CliCommands call: " + args[0]);
+            }
+            return Task.FromResult(JsonSerializer.SerializeToElement(result));
+        }
     }
 
     sealed class RecordingCommands(string root) : IHellForgeCommands
@@ -199,14 +558,18 @@ internal static class GameplayInstallTests
         var local = @"D:\CodexScratch\hellforge\windows-onboarding-20261104\real-bootstrap";
         var temporary = full.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetTempPath()) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
             && Path.GetFileName(full).StartsWith("forge-gameplay-install-test-", StringComparison.Ordinal);
-        if (!temporary && !(full.Equals(local, StringComparison.OrdinalIgnoreCase) || full.Equals(@"D:\CodexScratch\hellforge\forge-upgrade-20261105\probe-0.4.0", StringComparison.OrdinalIgnoreCase))) throw new InvalidOperationException("Real recovery trials require an explicitly isolated test installation.");
+        if (!temporary && !(full.Equals(local, StringComparison.OrdinalIgnoreCase)
+            || full.Equals(@"D:\CodexScratch\hellforge\forge-upgrade-20261105\probe-0.4.0", StringComparison.OrdinalIgnoreCase)
+            || full.Equals(@"D:\ClaudeWork\hellforge-0.5-probe\gameplay-install-rehearsal-v23", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Real recovery trials require an explicitly isolated test installation.");
     }
     internal static async Task RealRecovery(string root)
     {
         RequireIsolated(root);
+        Game.IsRunningCheck = () => false;
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var official = new HellForgeCommands(full);
-        var client = new HellForgeClient(full, official);
+        var client = new HellForgeClient(full, official) { RequireCliQuiescent = () => { } };
         if (client.InterruptedGameplayProblem() != null) await client.RecoverGameplayAsync();
         var catalog = HellForgeGameplayCatalog.Pinned;
         var before = await client.ModsAsync();
@@ -222,17 +585,18 @@ internal static class GameplayInstallTests
         foreach (var mod in before.Mods.Where(m => catalog.Artifacts.Any(a => a.Id == m.Id)))
             await official.RunAsync(["mod-remove", "--id", mod.Id]);
         // Reset the isolated fixture's one-time defaults before testing a fresh install.
-        File.Delete(client.PackIntentPath + ".gameplay.json");
+        var resetIntent = client.PackIntentPath + ".gameplay.json";
+        if (File.Exists(resetIntent)) File.Delete(resetIntent);
         var clean = await client.ModsAsync();
         if (clean.Mods.Count != 3) throw new InvalidDataException("Clean fixture must contain exactly three official bundled mods.");
         var fault = new FailOnce(official);
-        try { await new HellForgeClient(full, fault).InstallGameplayAsync(client.GameplayCache); throw new Exception("Injected failure did not happen."); }
+        try { await new HellForgeClient(full, fault) { RequireCliQuiescent = () => { } }.InstallGameplayAsync(client.GameplayCache); throw new Exception("Injected failure did not happen."); }
         catch (IOException error) when (error.Message.Contains("previous mod selection was restored", StringComparison.Ordinal)) { }
         var restored = await client.ModsAsync();
         if (restored.Mods.Count != 3 || client.InterruptedGameplayProblem() != null || (await client.MissingGameplayAsync()).Count != catalog.Artifacts.Count)
             throw new InvalidDataException("Fresh-import rollback failed.");
         Console.WriteLine("PASS: actual failed preset installation restored all three bundled mods and cleared recovery");
-        try { await new HellForgeClient(full, new LoseAcknowledgement(official)).InstallGameplayAsync(client.GameplayCache); throw new Exception("Lost acknowledgement was not injected."); }
+        try { await new HellForgeClient(full, new LoseAcknowledgement(official)) { RequireCliQuiescent = () => { } }.InstallGameplayAsync(client.GameplayCache); throw new Exception("Lost acknowledgement was not injected."); }
         catch (HellForgeCommandOutcomeUnknownException) { }
         if (client.InterruptedGameplayProblem() == null) throw new InvalidDataException("An unknown import outcome did not preserve recovery intent.");
         var intentFile = client.PackIntentPath + ".gameplay.json";
@@ -246,16 +610,58 @@ internal static class GameplayInstallTests
             if (client.InterruptedGameplayProblem() == null) throw new InvalidDataException("Invalid recovery metadata lost its pending state.");
             await File.WriteAllBytesAsync(snapshotFile, snapshotBytes);
         }
-        await new HellForgeClient(full, official).RecoverGameplayAsync();
+        await new HellForgeClient(full, official) { RequireCliQuiescent = () => { } }.RecoverGameplayAsync();
         if ((await client.ModsAsync()).Mods.Count != 3 || client.InterruptedGameplayProblem() != null) throw new InvalidDataException("Restart recovery did not restore the clean fixture.");
         Console.WriteLine("PASS: actual lost import acknowledgement stays pending, rejects damaged backup metadata and recovers through a fresh client");
         await client.InstallGameplayAsync(client.GameplayCache);
+        var postInstallMods = await client.ModsAsync();
+        var installedPacks = postInstallMods.Mods.Where(m => m.Id.StartsWith("pack.", StringComparison.Ordinal)).ToList();
+        if (installedPacks.Count != 3 || installedPacks.Any(m => m.Archive != null))
+            throw new InvalidDataException("Expected 3 installed pack.* mods with archive: null on 0.5.0-beta.");
         if ((await client.MissingGameplayAsync()).Count != 0) throw new InvalidDataException("Actual retry left missing dependencies.");
-        Console.WriteLine("PASS: actual retry installed and verified all eleven preset mods");
+        Console.WriteLine($"PASS: actual retry installed and verified all {catalog.Artifacts.Count} preset mods (including 3 archive:null pack.* folders)");
         var settings = Path.Combine(full, "mods", "hellforge-mods.json"); var originalSettings = File.ReadAllBytes(settings);
         await client.InstallGameplayAsync(client.GameplayCache);
         if (!File.ReadAllBytes(settings).SequenceEqual(originalSettings)) throw new InvalidDataException("An already complete preset was rewritten.");
         Console.WriteLine("PASS: actual repeated setup is a no-op with byte-identical mod settings");
+
+        // Prove #47 exact scenario on real 0.5.0-beta HellForge.Cli.exe:
+        // When an existing pack.* mod (Smarter SEAF 1.0.4, archive: null) is backed up into snapshot.Backups,
+        // BOTH RestoreGameplayAsync rollback AND wedged State="pending" RecoverGameplayAsync succeed!
+        var smarterSeaf = postInstallMods.Mods.Single(m => m.Id == HellForgePreset.SmarterSeaf);
+        var seafPayload = Directory.EnumerateFiles(smarterSeaf.Folder, "*", SearchOption.AllDirectories)
+            .First(p => Path.GetFileName(p) != "manifest.json" && new FileInfo(p).Length > 0);
+        if (!Path.GetFullPath(seafPayload).StartsWith(full + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Smarter SEAF payload escaped isolated root.");
+        var originalSeafBytes = await File.ReadAllBytesAsync(seafPayload);
+        using (var output = new FileStream(seafPayload, FileMode.Append, FileAccess.Write)) output.WriteByte(0xfe);
+        var driftedSeafBytes = await File.ReadAllBytesAsync(seafPayload);
+        if ((await client.MissingGameplayAsync()).Count != 1) throw new InvalidDataException("Drifted Smarter SEAF pack.* folder was not detected.");
+        try { await new HellForgeClient(full, new FailOnce(official)) { RequireCliQuiescent = () => { } }.InstallGameplayAsync(client.GameplayCache); throw new Exception("Pack backup rollback failure did not happen."); }
+        catch (IOException error) when (error.Message.Contains("previous mod selection was restored", StringComparison.Ordinal)) { }
+        var restoredSeaf = (await client.ModsAsync()).Mods.Single(m => m.Id == HellForgePreset.SmarterSeaf);
+        var restoredSeafPayload = Path.Combine(restoredSeaf.Folder, Path.GetRelativePath(smarterSeaf.Folder, seafPayload));
+        if (client.InterruptedGameplayProblem() != null || !(await File.ReadAllBytesAsync(restoredSeafPayload)).SequenceEqual(driftedSeafBytes))
+            throw new InvalidDataException("RestoreGameplayAsync failed to restore archive:null Smarter SEAF backup.");
+        Console.WriteLine("PASS: actual RestoreGameplayAsync rollback restored archive:null Smarter SEAF 1.0.4 backup on 0.5.0-beta");
+
+        try { await new HellForgeClient(full, new LoseAcknowledgement(official)) { RequireCliQuiescent = () => { } }.InstallGameplayAsync(client.GameplayCache); throw new Exception("Pack pending recovery injection did not happen."); }
+        catch (HellForgeCommandOutcomeUnknownException) { }
+        if (client.InterruptedGameplayProblem() == null) throw new InvalidDataException("Wedged State=pending was not recorded for Smarter SEAF.");
+        await new HellForgeClient(full, official) { RequireCliQuiescent = () => { } }.RecoverGameplayAsync();
+        var recoveredSeaf = (await client.ModsAsync()).Mods.Single(m => m.Id == HellForgePreset.SmarterSeaf);
+        var recoveredSeafPayload = Path.Combine(recoveredSeaf.Folder, Path.GetRelativePath(smarterSeaf.Folder, seafPayload));
+        if (client.InterruptedGameplayProblem() != null || !(await File.ReadAllBytesAsync(recoveredSeafPayload)).SequenceEqual(driftedSeafBytes))
+            throw new InvalidDataException("RecoverGameplayAsync failed from wedged State=pending with Smarter SEAF in snapshot.Backups.");
+        Console.WriteLine("PASS: actual RecoverGameplayAsync recovered wedged State=pending with archive:null Smarter SEAF 1.0.4 in snapshot.Backups");
+
+        await client.InstallGameplayAsync(client.GameplayCache);
+        var repairedSeaf = (await client.ModsAsync()).Mods.Single(m => m.Id == HellForgePreset.SmarterSeaf);
+        var repairedSeafPayload = Path.Combine(repairedSeaf.Folder, Path.GetRelativePath(smarterSeaf.Folder, seafPayload));
+        if ((await client.MissingGameplayAsync()).Count != 0 || !(await File.ReadAllBytesAsync(repairedSeafPayload)).SequenceEqual(originalSeafBytes))
+            throw new InvalidDataException("Smarter SEAF repair after RecoverGameplayAsync did not restore clean bytes.");
+        Console.WriteLine("PASS: actual InstallGameplayAsync after RecoverGameplayAsync repaired Smarter SEAF 1.0.4 and verified 0 missing mods");
+
         var installed = (await client.ModsAsync()).Mods.Single(m => m.Id == "pack.612eaf70-d682-43c7-9efd-16dcc695f977");
         var payload = Directory.EnumerateFiles(installed.Folder, "*", SearchOption.AllDirectories).First(p => Path.GetFileName(p) != "manifest.json" && new FileInfo(p).Length > 0);
         if (!Path.GetFullPath(payload).StartsWith(full + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Test payload escaped isolated root.");

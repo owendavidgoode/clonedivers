@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the shipped Chaos 0.3.0 Lua bridge with the installed standalone LuaJIT DLL."""
+"""Exercise the shipped Chaos 0.5.22 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
 from __future__ import annotations
 
 import ctypes
@@ -9,7 +9,8 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-DLL = Path('D:/HellForge/game/bin/lua51.dll')
+LAB_DLL = Path('D:/ClaudeWork/clonedivers-lab/hang-integration-reviewed-astra/inputs/lua-vm/lua51.dll')
+DLL = LAB_DLL if LAB_DLL.exists() else Path('D:/HellForge/game/bin/lua51.dll')
 
 
 def main() -> int:
@@ -27,10 +28,15 @@ def main() -> int:
     source = (ROOT / 'src/menu_bridge.lua').read_text(encoding='utf-8')
     harness = r'''
 local checks=0
-local function check(v) checks=checks+1; assert(v,'menu check '..checks) end
-local text='session=123\nenabled=1\ncooldown_seconds=150\nlanding_grace_seconds=45\ntotal_cap=12\nfaction_cap=6\nsquad_size=4\nmission_budget=36\ndroid_weight=100\nsquid_weight=80\nbug_weight=100\n'
+local function check(v) checks=checks+1; assert(v,'menu check '..checks..' (harness line '..debug.getinfo(2,'l').currentline..')') end
+local text='session=123\nenabled=1\ncooldown_seconds=150\nlanding_grace_seconds=45\ntotal_cap=12\nfaction_cap=6\nsquad_size=4\nmission_budget=36\ndroid_weight=100\nsquid_weight=80\nbug_weight=100\nair_runs_enabled=1\natte_walker_support=1\n'
 local specs,values,callbacks={},{},{}
 local writes=0
+local skybox_writes=0
+local skybox_text=''
+local allow_skybox_io=false
+local allow_sortie_io=false
+local sortie_text=nil
 local old_calls=0
 local function env()
     local e={}
@@ -38,6 +44,17 @@ local function env()
     e._G=e
     e.os={getenv=function(k) check(k=='LOCALAPPDATA'); return 'X:/fixture' end}
     e.io={open=function(path,mode)
+        if allow_sortie_io and path=='X:/fixture/Clonedivers/ChaosAirSorties.values' then
+            check(mode=='rb')
+            if sortie_text==nil then return nil end
+            return {read=function(_,n) check(n==2048); return sortie_text end,close=function() end}
+        end
+        if allow_skybox_io and path=='X:/fixture/Clonedivers/ChaosSkyboxOrigins.values' then
+            check(mode=='wb'); skybox_writes=skybox_writes+1; skybox_text=''
+            return {write=function(_,...)
+                for i=1,select('#',...) do skybox_text=skybox_text..tostring(select(i,...)) end
+            end,close=function() end}
+        end
         check(path=='X:/fixture/Clonedivers/ChaosInvasions.values')
         if mode=='rb' then
             return {read=function(_,n) check(n==2048); return text end,close=function() end}
@@ -59,14 +76,17 @@ local e=env()
 local chunk=assert(loadstring(SOURCE,'chaos-menu')); setfenv(chunk,e); chunk()
 e.update()
 local n=0; for _ in pairs(specs) do n=n+1 end
-check(n==10); check(old_calls==1)
+check(n==12); check(old_calls==1)
 check(specs['chaos_invasions.enabled'].label=='ENABLE CHAOS INVASIONS')
 check(specs['chaos_invasions.enabled'].mod=='Chaos Invasions')
 check(specs['chaos_invasions.enabled'].mod_id=='clonedivers.chaos-invasions')
 check(specs['chaos_invasions.enabled'].default==true)
 check(values['chaos_invasions.enabled']==true)
-check(specs['chaos_invasions.cooldown_seconds'].min==30 and specs['chaos_invasions.cooldown_seconds'].max==900)
-check(specs['chaos_invasions.landing_grace_seconds'].min==15 and specs['chaos_invasions.landing_grace_seconds'].max==300)
+check(specs['chaos_invasions.air_runs_enabled'].type=='toggle' and values['chaos_invasions.air_runs_enabled']==true)
+check(specs['chaos_invasions.atte_walker_support'].type=='toggle' and values['chaos_invasions.atte_walker_support']==true)
+check(specs['chaos_invasions.cooldown_seconds'].min==10 and specs['chaos_invasions.cooldown_seconds'].max==900)
+check(specs['chaos_invasions.landing_grace_seconds'].min==6 and specs['chaos_invasions.landing_grace_seconds'].max==300)
+check(specs['chaos_invasions.squad_size'].max==32 and specs['chaos_invasions.mission_budget'].max==25000)
 check(values['chaos_invasions.cooldown_seconds']==150)
 check(values['chaos_invasions.landing_grace_seconds']==45)
 check(values['chaos_invasions.squad_size']==4)
@@ -75,23 +95,193 @@ check(values['chaos_invasions.squid_weight']==80)
 check(not specs['chaos_invasions.enabled'].description:find('BLOCKED',1,true))
 callbacks['chaos_invasions.enabled'](false)
 check(text:find('enabled=0',1,true)~=nil); check(writes==1)
-callbacks['chaos_invasions.cooldown_seconds']('chaos_invasions.cooldown_seconds',30)
-check(text:find('cooldown_seconds=30',1,true)~=nil); check(writes==2)
-callbacks['chaos_invasions.landing_grace_seconds'](15)
-check(text:find('landing_grace_seconds=15',1,true)~=nil); check(writes==3)
+callbacks['chaos_invasions.cooldown_seconds']('chaos_invasions.cooldown_seconds',10)
+check(text:find('cooldown_seconds=10',1,true)~=nil); check(writes==2)
+callbacks['chaos_invasions.landing_grace_seconds'](6)
+check(text:find('landing_grace_seconds=6',1,true)~=nil); check(writes==3)
+callbacks['chaos_invasions.air_runs_enabled'](false)
+check(text:find('air_runs_enabled=0',1,true)~=nil); check(writes==4)
+callbacks['chaos_invasions.atte_walker_support'](false)
+check(text:find('atte_walker_support=0',1,true)~=nil); check(writes==5)
 local before=text
-callbacks['chaos_invasions.cooldown_seconds'](29)
-callbacks['chaos_invasions.landing_grace_seconds'](14)
-callbacks['chaos_invasions.total_cap'](25)
+callbacks['chaos_invasions.cooldown_seconds'](9)
+callbacks['chaos_invasions.landing_grace_seconds'](5)
+callbacks['chaos_invasions.total_cap'](641)
 callbacks['chaos_invasions.squad_size'](2.5)
 callbacks['chaos_invasions.bug_weight'](0/0)
-check(text==before and writes==3)
+check(text==before and writes==5)
 text=text:gsub('session=123','session=456')
 callbacks['chaos_invasions.enabled'](true)
-check(writes==3)
+check(writes==5)
 local other=env(); other.ModOptionsMenu=nil
 chunk=assert(loadstring(SOURCE,'chaos-menu-absent')); setfenv(chunk,other); chunk(); other.update()
-check(old_calls==2)
+check(old_calls==2 and skybox_writes==0)
+allow_skybox_io=true
+e.ClonediversCisFleet={orbital_origins={
+    friendly={{-560,620,820,kind='venator'},{-980,220,780,kind='acclamator'}},
+    enemy={{760,-720,980,kind='lucrehulk'},{560,-320,800,kind='providence'}},
+}}
+e.update()
+check(skybox_writes==1)
+check(skybox_text:find('session=123\n',1,true)~=nil)
+check(skybox_text:find('f=-560.0,620.0,820.0,venator\n',1,true)~=nil)
+check(skybox_text:find('e=760.0,-720.0,980.0,lucrehulk\n',1,true)~=nil)
+for _=1,200 do e.update() end
+check(skybox_writes==1)
+e.ClonediversCisFleet.orbital_origins.friendly[1][1]=-610
+for _=1,180 do e.update() end
+check(skybox_writes==2 and skybox_text:find('f=-610.0,620.0,820.0,venator\n',1,true)~=nil)
+-- Clearing orbital_origins to empty tables immediately writes session=<tok> once (zero stale cache!)
+e.ClonediversCisFleet.orbital_origins={friendly={},enemy={}}
+e.update()
+check(skybox_writes==3 and skybox_text=='session=123\n')
+for _=1,200 do e.update() end
+check(skybox_writes==3)
+-- Re-populating orbital_origins writes immediately, and setting ClonediversCisFleet=nil clears immediately once!
+e.ClonediversCisFleet.orbital_origins={friendly={{-520,1180,1160,kind='acclamator'}},enemy={}}
+e.update()
+check(skybox_writes==4 and skybox_text:find('f=-520.0,1180.0,1160.0,acclamator\n',1,true)~=nil)
+e.ClonediversCisFleet=nil
+e.update()
+check(skybox_writes==5 and skybox_text=='session=123\n')
+for _=1,200 do e.update() end
+check(skybox_writes==5)
+-- Crash-proof 3D low-altitude aircraft dive sorties: Stingray World.spawn_unit + 1-based scene-graph spline animation
+local spawned,destroyed,moves,rotations={},0,0,0
+local live={}
+local main_world='W1'
+local worlds_list={'W1'}
+local next_unit_nodes=3
+local sortie_opens=0
+local stale_touches=0
+local function is_listed(w) for _,x in ipairs(worlds_list) do if x==w then return true end end return false end
+local RESIDENT={fb909f602a347374=true,['4e401cc877093220']=true,['5da3526b21f1dc24']=true}
+local orig_open=e.io.open
+e.io.open=function(p,m)
+    if p=='X:/fixture/Clonedivers/ChaosAirSorties.values' then sortie_opens=sortie_opens+1 end
+    return orig_open(p,m)
+end
+e.stingray={
+    Vector3=setmetatable({},{__call=function(_,x,y,z) return {x,y,z} end}),
+    Quaternion=setmetatable({from_elements=function(x,y,z,w)
+        check(math.abs(x*x+y*y+z*z+w*w-1)<1e-3); return {x,y,z,w} end},
+        {__call=function(_,x,y,z,w) return {x,y,z,w} end}),
+    Matrix4x4={from_quaternion_position=function(q,p) return {q=q,p=p} end},
+    IdString64={from_hex=function(h) check(type(h)=='string' and #h==16); return {id64=h} end},
+    Application={
+        main_world=function() return main_world end,
+        worlds=function() local out={} for i,x in ipairs(worlds_list) do out[i]=x end return out end,
+        -- Real engine re-hashes a plain string as a NAME: only IdString64 objects resolve to resident units
+        can_get=function(kind,h) check(kind=='unit')
+            return type(h)=='table' and RESIDENT[h.id64]==true end,
+    },
+    World={
+        spawn_unit=function(w,h,pose)
+            if not is_listed(w) then stale_touches=stale_touches+1 end
+            check(w==main_world and type(h)=='table' and h.id64 and type(pose)=='table' and pose.p and pose.q)
+            local u={hash=h.id64,w=w,pos=pose.p,nodes=next_unit_nodes}
+            spawned[#spawned+1]=u; live[u]=true; return u end,
+        destroy_unit=function(w,u) if not is_listed(w) then stale_touches=stale_touches+1 end
+            check(live[u]==true); destroyed=destroyed+1; live[u]=nil end,
+    },
+    Unit={
+        alive=function(u) if not is_listed(u.w) then stale_touches=stale_touches+1 end return live[u]==true end,
+        num_scene_graph_items=function(u) if not is_listed(u.w) then stale_touches=stale_touches+1 end return u.nodes end,
+        -- Stingray Lua Unit scene-graph nodes are 1-based (passing 0 faults SceneGraph with index=-1!)
+        set_local_position=function(u,n,p) check(type(n)=='number' and n>=1); moves=moves+1; u.pos=p end,
+        set_local_rotation=function(u,n,q) check(type(n)=='number' and n>=1); rotations=rotations+1; u.rot=q end,
+    },
+}
+allow_sortie_io=true
+-- Pre-registration (active_session == nil): must NOT open ChaosAirSorties.values or fall back to disk read()
+other.stingray=e.stingray
+sortie_text='session=456\nstate=4\ns=1,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,1.75\n'
+for _=1,6 do other.update(1/60) end
+check(#spawned==0 and sortie_opens==0)
+sortie_text=nil
+e.update(1/60)
+check(#spawned==0)
+sortie_text='session=123\nstate=4\n'..
+    's=1,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,1.75\n'..
+    's=2,vulture,0.0,-170.0,66.0,0.0,0.0,42.0,0.0,150.0,68.0,1.75\n'..
+    's=3,ywing,170.0,0.0,64.0,0.0,0.0,46.0,-150.0,0.0,68.0,1.95\n'
+for _=1,6 do e.update(1/60) end
+check(#spawned==3)
+check(spawned[1].hash=='fb909f602a347374')
+check(spawned[2].hash=='5da3526b21f1dc24')
+check(spawned[3].hash=='4e401cc877093220') -- Y-Wing falls back to the resident stock Eagle-1 BTL-B unit
+for _=1,25 do e.update(1/60) end
+check(moves>=75 and rotations>=75) -- 3 aircraft x 26 animated frames each (1-based node=1)
+local p1=spawned[1].pos
+check(p1[1]>-170 and p1[1]<150 and p1[3]<66 and p1[3]>30) -- diving along the low-altitude spline
+check(#spawned==3) -- already-seen seqs never respawn
+for _=1,120 do e.update(1/60) end
+check(destroyed==3) -- each aircraft auto-destroys after dur_s
+check(#spawned==3)
+-- Zero-node unit (num_scene_graph_items <= 0) is destroyed immediately on spawn and never passed to set_local_position
+local moves_before_zero=moves
+next_unit_nodes=0
+sortie_text='session=123\nstate=4\ns=4,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,5.0\n'
+for _=1,6 do e.update(1/60) end
+check(#spawned==4 and destroyed==4 and live[spawned[4]]==nil and moves==moves_before_zero)
+next_unit_nodes=3
+-- A new seq spawns; a truncated header (no state= line) is NOT authoritative; state=0 tears down immediately
+sortie_text='session=123\nstate=4\ns=5,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,5.0\n'
+for _=1,6 do e.update(1/60) end
+check(#spawned==5 and live[spawned[5]]==true)
+sortie_text='session=123\n'
+for _=1,12 do e.update(1/60) end
+check(destroyed==4 and live[spawned[5]]==true)
+sortie_text=''
+for _=1,12 do e.update(1/60) end
+check(destroyed==4 and live[spawned[5]]==true)
+sortie_text='session=123\nstate=0\n'
+for _=1,6 do e.update(1/60) end
+check(destroyed==5 and live[spawned[5]]==nil)
+-- World switch while old world still exists: aircraft destroyed in their (listed) world
+sortie_text='session=123\nstate=4\ns=6,vulture,0.0,-170.0,66.0,0.0,0.0,42.0,0.0,150.0,68.0,5.0\n'
+for _=1,6 do e.update(1/60) end
+check(#spawned==6 and live[spawned[6]]==true)
+worlds_list={'W1','W2'}
+main_world='W2'
+e.update(1/60)
+check(destroyed==6 and stale_touches==0)
+-- World destroyed WHILE ClonediversCisFleet.world still holds stale 'W2' and main_world==nil:
+-- world_exists(s, w) rejects 'W2' BEFORE w~=active_sortie_world, dropping handles with ZERO native touches!
+sortie_text='session=123\nstate=4\ns=7,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,5.0\n'
+for _=1,12 do e.update(1/60) end
+check(#spawned==7 and live[spawned[7]]==true and spawned[7].w=='W2')
+e.ClonediversCisFleet={world='W2'}
+worlds_list={}
+main_world=nil
+sortie_text='session=123\nstate=4\ns=8,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,5.0\n'
+for _=1,12 do e.update(1/60) end
+check(destroyed==6 and #spawned==7 and stale_touches==0 and live[spawned[7]]==true)
+e.ClonediversCisFleet=nil
+-- Stale session token is ignored
+worlds_list={'W3'}
+main_world='W3'
+sortie_text='session=999\nstate=4\ns=9,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,5.0\n'
+for _=1,12 do e.update(1/60) end
+check(#spawned==7)
+-- Fail closed: no IdString64.from_hex, or no can_get -> zero spawns (never an unverified resource)
+local saved_ids=e.stingray.IdString64
+e.stingray.IdString64=nil
+sortie_text='session=123\nstate=4\ns=10,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,1.75\n'
+for _=1,12 do e.update(1/60) end
+check(#spawned==7)
+e.stingray.IdString64=saved_ids
+local saved_can_get=e.stingray.Application.can_get
+e.stingray.Application.can_get=nil
+sortie_text='session=123\nstate=4\ns=11,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,1.75\n'
+for _=1,12 do e.update(1/60) end
+check(#spawned==7)
+e.stingray.Application.can_get=saved_can_get
+-- Malformed durations and non-resident units are refused without spawning
+e.stingray.Application.can_get=function() return false end
+sortie_text='session=123\nstate=4\ns=12,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,1.75\ns=13,vulture,0,0,60,0,0,40,1,1,60,99.0\n'
+for _=1,12 do e.update(1/60) end
+check(#spawned==7)
 return checks
 '''
     program = 'local SOURCE=' + json.dumps(source) + '\n' + harness
@@ -111,18 +301,20 @@ return checks
     finally:
         lib.lua_close(state)
 
+    out_dir = ROOT / 'build'
+    out_dir.mkdir(parents=True, exist_ok=True)
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.3.3',
+        'version': '0.5.22',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
         'io_mocked': True,
         'game_launched': False,
     }
-    (ROOT / 'build/menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.3.3); mocked IO; no game launch')
+    (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
+    print(f'PASS {count} LuaJIT menu checks (0.5.22); mocked IO; no game launch')
     return 0
 
 

@@ -16,16 +16,17 @@ public static class HellForgePreset
     public const string EmpireAtstWriter = "clonedivers.empire-atst-writer";
     public const string EmpireTieSwitch = "clonedivers.empire-tie-switch";
     public const string EmpireCameraPullback = "clonedivers.empire-camera-pullback";
+    public const string TitanfallWalkerHud = "clonedivers.titanfall-walker-hud";
     public const string StarWarsLocalization = "clonedivers.starwars-localization";
     public const string DedicatedMeleeSlot = "vibeslacker.dedicated-melee-slot";
     public const string FasterCorpseCleanup = "local.faster-corpse-cleanup";
     public const string ChaosInvasions = "clonedivers.chaos-invasions";
-    public static readonly string[] Optional = [CleanExit, LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, StarWarsLocalization, DedicatedMeleeSlot, ChaosInvasions];
-    public static readonly string[] AllModeCompanions = [LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, StarWarsLocalization];
+    public static readonly string[] Optional = [CleanExit, LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization, DedicatedMeleeSlot, ChaosInvasions];
+    public static readonly string[] AllModeCompanions = [LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization];
     public static string[] RequiredCompanionsForMode(string mode) => mode switch
     {
-        "empire" => [LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, StarWarsLocalization],
-        "clonedivers" or "commandos" => [LegoCompactLeafWriter, EmpireLegoYoda, EmpireCameraPullback, StarWarsLocalization],
+        "empire" => [LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization],
+        "clonedivers" or "commandos" => [LegoCompactLeafWriter, EmpireLegoYoda, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization],
         "regular" => [],
         _ => []
     };
@@ -49,17 +50,27 @@ public static class HellForgePreset
         ("skyeshade.hell-forge", "Hell Forge Difficulty", "0.16.1"),
         ("local.hf-shared-dispatcher", "Shared Callback Manager", "0.1.0"),
         ("local.operation-reroller", "Operation Reroller", "0.1.6"),
-        (FasterCorpseCleanup, "Faster Corpse Cleanup", "1.0.6-clonedivers.3"),
-        ("cowboybingus.vanilla-plus-megapack", "Vanilla Plus Megapack", "0.2.1"),
-        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.7"),
+        (FasterCorpseCleanup, "Faster Corpse Cleanup", "1.0.6-clonedivers.4"),
+        ("cowboybingus.vanilla-plus-megapack", "Vanilla Plus Megapack", "0.2.1-clonedivers.1"),
+        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.8"),
         ("local.mod-9fd7880666f6", "SEAF Squad Stratagems", "0.1.4-clonedivers.3"),
         (BingusSharedLoader, "Bingus Shared Loader - v20", ""),
         (SmarterSeaf, "Smarter SEAF 1.0.4", ""),
         (GuardDogs, "Smarter Guard Dogs & Sentries 5.2.0", "")
     ];
 
+    public static readonly string[] GuardDogsRequiredOnOptions =
+        ["Smarter Guard Dogs and Sentries", "Guard Dogs", "Sentries", "Intelligence", "Safety"];
+
+    public static readonly string[] GuardDogsRequiredOffOptions =
+        ["Sentry Safety", "SEAF Safety", "Targeting Laser", "Targeting Marker"];
+
+    public static readonly string[] GuardDogsAuxiliaryOffOptions =
+        ["Laser Color", "Laser Brightness", "Marker Opacity", "Marker Size"];
+
     public static string? Problem(HellForgeMods catalog, bool checkOrder = false, bool ultrakillTheaterActive = false)
     {
+        _ = ultrakillTheaterActive;
         if (catalog.HostingProblem != null) return catalog.HostingProblem;
         var issues = new List<string>();
         foreach (var conflict in catalog.Mods.Where(m => m.Enabled && IsConflictingAlternative(m))) issues.Add("Disable conflicting " + conflict.Name);
@@ -85,12 +96,13 @@ public static class HellForgePreset
         var dogs = catalog.Mods.SingleOrDefault(m => m.Id == GuardDogs && m.Enabled);
         if (dogs != null)
         {
-            if (dogs.Options?.SingleOrDefault(o => o.Name == "Targeting Marker") is not { On: false })
-                issues.Add("Turn off the Guard Dogs Targeting Marker");
-            var requiredDogOptions = ultrakillTheaterActive
-                ? new[] { "Smarter Guard Dogs and Sentries", "Guard Dogs", "Sentries", "Intelligence", "Safety", "Sentry Safety" }
-                : new[] { "Smarter Guard Dogs and Sentries", "Guard Dogs", "Sentries", "Intelligence", "Safety", "Sentry Safety", "SEAF Safety" };
-            foreach (var name in requiredDogOptions)
+            foreach (var name in GuardDogsRequiredOffOptions)
+                if (dogs.Options?.SingleOrDefault(o => o.Name == name) is not { On: false })
+                    issues.Add("Turn off Guard Dogs option: " + name);
+            foreach (var aux in GuardDogsAuxiliaryOffOptions)
+                if (dogs.Options?.SingleOrDefault(o => o.Name == aux) is { On: true })
+                    issues.Add("Turn off Guard Dogs option: " + aux);
+            foreach (var name in GuardDogsRequiredOnOptions)
                 if (dogs.Options?.SingleOrDefault(o => o.Name == name) is not { On: true })
                     issues.Add("Enable Guard Dogs option: " + name);
         }

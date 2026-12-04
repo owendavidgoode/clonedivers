@@ -1,0 +1,126 @@
+"""Summarize observed mission, director and memory evidence without claiming QA passes."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+
+
+def native_crashes(session: Path) -> list[dict]:
+    """Keep recorded faults separate from later runner/cleanup failures."""
+    faults = []
+    seen: set[str] = set()
+    pattern = re.compile(r'\bcrash:\s+([0-9a-f]{8}) on thread (\d+) at (\S+)', re.IGNORECASE)
+    for path in (session/'modloader.log', session/'game/modloader.log'):
+        if not path.exists():
+            continue
+        # A later cleanup/diagnostic burst must not hide an earlier fault.
+        # Stream text lines so normal log volume does not accumulate in memory.
+        with path.open('r', encoding='utf-8-sig', errors='replace') as stream:
+            for raw in stream:
+                line = raw.rstrip('\r\n')
+                match = pattern.search(line)
+                if match and line not in seen:
+                    seen.add(line)
+                    faults.append({'source': str(path), 'line': line,
+                                   'exceptionCode': match[1].lower(),
+                                   'thread': int(match[2]), 'location': match[3]})
+    return faults
+
+
+def json_lines(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding='utf-8-sig').splitlines(keepends=True)
+    result = []
+    for index, line in enumerate(lines):
+        try:
+            result.append(json.loads(line))
+        except json.JSONDecodeError:
+            # A live producer may be halfway through its final record.
+            if index != len(lines)-1 or line.endswith('\n'):
+                raise
+    return result
+
+
+def summarize(session: Path, memory: Path | None) -> dict:
+    requests = json_lines(session / 'backend/requests.jsonl')
+    lifecycle = [{k: event[k] for k in ('timeUtc', 'path', 'status', 'outcome') if k in event}
+                 for event in requests if event.get('path') in
+                 ('/Operation/Mission/Start', '/Operation/Mission/end', '/Operation/Abandon')]
+    missions = []
+    for path in sorted((session / 'backend/mission-bodies').glob('*Mission_end.json')):
+        body = json.loads(path.read_text(encoding='utf-8-sig'))
+        missions.append({
+            'source': str(path), 'missionId': body.get('missionId'),
+            'difficulty': body.get('difficultyType'), 'planet': body.get('planetIndex'),
+            'territory': body.get('territoryIndex'), 'success': body.get('missionSuccess'),
+            'objectives': body.get('objectives', []),
+            'extractedPlayers': sum(p.get('extracted') is True for p in body.get('participants', [])),
+        })
+    log = session / 'mod-clonedivers.chaos-invasions.log'
+    text = log.read_text(encoding='utf-8-sig', errors='replace') if log.exists() else ''
+    telemetry = []
+    spawns: Counter[str] = Counter()
+    skipped: Counter[str] = Counter()
+    releases = []
+    for line in text.splitlines():
+        fields = dict(re.findall(r'(\w+)=([^\s]+)', line))
+        if 'CHAOS_THEATER_TELEMETRY:' in line:
+            telemetry.append({key: int(fields[key]) for key in
+                              ('walking_ai', 'real_em_live', 'em_free', 'air_f', 'air_e') if key in fields})
+        if 'CHAOS_SPAWN:' in line:
+            spawns[fields.get('faction', 'unknown')] += 1
+        if 'CHAOS_SKIP:' in line:
+            skipped[fields.get('reason', 'unknown')] += 1
+        if 'released=' in line and 'owned=' in line:
+            releases.append(line)
+    samples = json_lines(memory) if memory else []
+    phases = []
+    accepted = [e for e in lifecycle if e.get('status') == 200]
+    for i, event in enumerate(accepted):
+        start = datetime.fromisoformat(event['timeUtc'])
+        end = datetime.fromisoformat(accepted[i+1]['timeUtc']) if i+1 < len(accepted) else None
+        rows = [s for s in samples if datetime.fromisoformat(s['utc']) >= start
+                and (end is None or datetime.fromisoformat(s['utc']) < end)]
+        if not rows:
+            continue
+        counters = {}
+        for key in ('privateBytes', 'gpuDedicatedBytes', 'gpuSharedBytes'):
+            valid = [r for r in rows if isinstance(r.get(key), (int, float))]
+            counters[key] = ({'first': valid[0][key], 'last': valid[-1][key],
+                              'min': min(r[key] for r in valid), 'max': max(r[key] for r in valid),
+                              'lastSampleUtc': valid[-1]['utc'], 'sampleCount': len(valid),
+                              'missingSamples': len(rows)-len(valid)} if valid else
+                             {'sampleCount': 0, 'missingSamples': len(rows)})
+        phases.append({'afterEvent': event, 'lastSampleUtc': rows[-1]['utc'], 'sampleCount': len(rows),
+                       'bytes': counters})
+    return {'session': str(session), 'lifecycle': lifecycle, 'missionReports': missions,
+            'director': {'samples': len(telemetry),
+                         'max': {k: max(t[k] for t in telemetry if k in t)
+                                 for k in sorted({k for t in telemetry for k in t})},
+                         'spawnLogCounts': dict(spawns), 'skipReasons': dict(skipped),
+                         'packageReleaseLines': releases},
+            'memoryPhases': phases, 'crashDumps': [str(p) for p in session.rglob('*.dmp')],
+            'nativeCrashes': native_crashes(session),
+            'qualification': 'Observed evidence only. Logged spawns do not prove visual identity; no automatic QA pass.'}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--session', type=Path, required=True)
+    parser.add_argument('--memory', type=Path)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    report = summarize(args.session, args.memory)
+    args.out.write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
+    print(json.dumps({'report': str(args.out), 'missions': len(report['missionReports']),
+                      'director': report['director']['max'], 'crashDumps': len(report['crashDumps']),
+                      'nativeCrashes': report['nativeCrashes']}))
+
+
+if __name__ == '__main__':
+    main()

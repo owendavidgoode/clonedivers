@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Clonedivers;
@@ -19,7 +20,6 @@ public sealed record DiscordReportInput(
     CrashTriageResult? Triage,
     bool RedactUserPaths = true,
     string? SquidSkin = null,
-    bool DeathTrooperVoice = false,
     string? HostTheaterPreset = null);
 
 /// <summary>
@@ -50,7 +50,7 @@ public static class DiscordReportFormatter
         var vramText = hw.VramGb > 0 ? $"{hw.VramGb:0.#} GB VRAM" : "VRAM n/a";
         var ramText = hw.RamGb > 0 ? $"{hw.RamGb:0.#} GB RAM" : "RAM n/a";
 
-        var modeSummary = FormatModeSummary(input.Mode, input.EnemySkin, input.Covenant, input.DeltaSquad, input.SquidSkin, input.DeathTrooperVoice, input.HostTheaterPreset);
+        var modeSummary = FormatModeSummary(input.Mode, input.EnemySkin, input.Covenant, input.DeltaSquad, input.SquidSkin, input.HostTheaterPreset);
         var tierSummary = FormatTierSummary(input.PerformanceTier, input.PackTexture, hw);
         var rootText = FormatInstallRoot(input.InstallRoot, input.RedactUserPaths);
         var sessionSummary = FormatTriageSummary(input.Triage);
@@ -69,15 +69,26 @@ public static class DiscordReportFormatter
             "```text"
         };
 
+        // Collection failures limit available evidence without changing exit classification.
+        // Read only the session named by triage; never silently substitute a newer session.
+        var collectionLines = ReadCollectionDiagnostics(input);
+        var collectionSlots = collectionLines.Count == 0 ? 0 : collectionLines.Count + 1;
         var errorLines = (input.Triage?.RelevantLogLines ?? [])
             .Select(l => SquadReportClient.ScrubSensitiveText(l, 140))
             .Where(l => !string.IsNullOrWhiteSpace(l))
-            .TakeLast(MaxTailErrorLines)
+            .TakeLast(MaxTailErrorLines - collectionSlots)
             .ToList();
+        if (collectionLines.Count > 0)
+        {
+            errorLines.Insert(0, "Diagnostic collection incomplete; exit cause not established.");
+            errorLines.InsertRange(1, collectionLines);
+        }
 
         if (errorLines.Count == 0)
         {
-            lines.Add(input.Triage is { Kind: CrashKind.Clean }
+            lines.Add(input.Triage is null or { Kind: CrashKind.NoSession }
+                ? "No session record is available yet."
+                : input.Triage is { Kind: CrashKind.Clean }
                 ? "No error lines recorded (clean session)."
                 : "No modloader error lines recorded.");
         }
@@ -98,6 +109,50 @@ public static class DiscordReportFormatter
         return sb.ToString();
     }
 
+    static IReadOnlyList<string> ReadCollectionDiagnostics(DiscordReportInput input)
+    {
+        if (string.IsNullOrWhiteSpace(input.InstallRoot) ||
+            input.Triage is null or { Kind: CrashKind.NoSession } ||
+            input.Triage.SessionId is not { Length: > 0 } sessionId ||
+            input.Triage.CompletedUtc is not { } completedUtc)
+            return [];
+        try
+        {
+            // Reject either platform's separators, and every existing ancestor link.
+            if (sessionId.IndexOfAny(['/', '\\']) >= 0) return [];
+            FileSafety.ValidateLeaf(sessionId);
+            var root = Path.GetFullPath(input.InstallRoot);
+            var path = Path.Combine(root, "logs", "sessions", sessionId, "result.json");
+            for (var current = path; current != null; current = Path.GetDirectoryName(current))
+                FileSafety.RejectLink(current);
+            const int maxBytes = 1024 * 1024;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length > maxBytes) return [];
+            // Bounded even if an unfinished result grows between length/read checks.
+            var bytes = new byte[maxBytes + 1];
+            var count = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
+            if (count > maxBytes) return [];
+            var offset = count >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
+            using var doc = JsonDocument.Parse(bytes.AsMemory(offset, count - offset));
+            var record = doc.RootElement;
+            if (record.ValueKind != JsonValueKind.Object ||
+                !record.TryGetProperty("completedUtc", out var stamp) || stamp.ValueKind != JsonValueKind.String ||
+                !DateTimeOffset.TryParse(stamp.GetString(), out var recordedUtc) || recordedUtc != completedUtc)
+                return [];
+            var lines = new List<string>(2);
+            foreach (var key in new[] { "engineLogError", "networkCensusError" })
+                if (record.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(value.GetString()))
+                    lines.Add(SquadReportClient.ScrubSensitiveText($"{key}: {value.GetString()}", 140));
+            return lines;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
+        {
+            // Local diagnostics must not prevent copying the remaining support report.
+            return [];
+        }
+    }
+
     public static string Format(
         string? appVersion,
         string? squadMatchCode,
@@ -112,7 +167,6 @@ public static class DiscordReportFormatter
         CrashTriageResult? triage,
         bool redactUserPaths = true,
         string? squidSkin = null,
-        bool deathTrooperVoice = false,
         string? hostTheaterPreset = null) =>
         Format(new DiscordReportInput(
             AppVersion: appVersion,
@@ -130,10 +184,9 @@ public static class DiscordReportFormatter
             Triage: triage,
             RedactUserPaths: redactUserPaths,
             SquidSkin: squidSkin,
-            DeathTrooperVoice: deathTrooperVoice,
             HostTheaterPreset: hostTheaterPreset));
 
-    static string FormatModeSummary(string mode, string enemySkin, bool covenant, bool deltaSquad, string? squidSkin, bool deathTrooperVoice, string? hostTheaterPreset)
+    static string FormatModeSummary(string mode, string enemySkin, bool covenant, bool deltaSquad, string? squidSkin, string? hostTheaterPreset)
     {
         bool isEmpire = string.Equals(mode, "empire", StringComparison.OrdinalIgnoreCase);
         var theaterSuffix = HostMutatorConfig.IsUltrakillTheater(hostTheaterPreset)
@@ -143,7 +196,7 @@ public static class DiscordReportFormatter
             return "Regular HellForge (Vanilla visuals)" + theaterSuffix;
 
         var universe = isEmpire
-            ? (deathTrooperVoice ? "EmpireDivers (Death Trooper VO)" : "EmpireDivers")
+            ? "EmpireDivers"
             : (deltaSquad ? "Clonedivers (Delta Squad)" : "Clonedivers");
 
         var bots = enemySkin switch
@@ -191,8 +244,8 @@ public static class DiscordReportFormatter
 
     static string FormatTriageSummary(CrashTriageResult? triage)
     {
-        if (triage == null)
-            return "Clean (no session crashes recorded)";
+        if (triage is null or { Kind: CrashKind.NoSession })
+            return "No session record is available yet.";
 
         var exitPart = triage.ExitCode is { } code ? $"exit {code}" : "no exit code";
         var summary = SingleLine(SquadReportClient.ScrubSensitiveText(triage.Summary, 110), 110);

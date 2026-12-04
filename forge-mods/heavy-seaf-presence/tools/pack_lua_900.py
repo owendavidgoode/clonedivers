@@ -9,7 +9,7 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-ORIG = Path('D:/ClaudeWork/workstreams-v21/code-mods/refs/heavy-seaf-1.2.0-clonedivers.4-orig/heavy/data/9ba626afa44a3aa3.patch_900')
+ORIG = next((p for p in (Path('D:/ClaudeWork/workstreams-v21/code-mods/refs/heavy-seaf-1.2.0-clonedivers.4-orig/heavy/data/9ba626afa44a3aa3.patch_900'), Path('D:/ClaudeWork/mixing/heavy-seaf-src/heavy-seaf-presence/data/9ba626afa44a3aa3.patch_900'), ROOT / 'data/9ba626afa44a3aa3.patch_900') if p.is_file()), ROOT / 'data/9ba626afa44a3aa3.patch_900')
 OUT = ROOT / 'data/9ba626afa44a3aa3.patch_900'
 LUA_SRC = ROOT / 'src/menu_bridge.lua'
 LUA_DLL = Path('D:/HellForge/game/bin/lua51.dll')

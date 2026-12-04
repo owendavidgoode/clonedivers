@@ -192,25 +192,24 @@ internal static class PlayerReviewTests
             check(backendCalls == backendBeforeDefault + 1 && official.StatusCalls == 3,
                 "default OpenOwnedWarbondsAsync wrapper retries Warbonds on cached polls without re-running backend review");
 
-            // v2.0/v2.1 select-mode accepts all 5 texture tiers, --enemy-skin, --squid-skin, and --deathtrooper while retaining 5-arg backwards compatibility.
+            // v2.0/v2.3 select-mode accepts all 5 texture tiers, --enemy-skin, and --squid-skin (with --deathtrooper removed) while retaining 5-arg backwards compatibility.
             var v2Resp = await playPlayer.RunAsync(["select-mode", "--mode", "clonedivers", "--delta", "yes", "--texture", "reduced512", "--droids", "yes", "--covenant", "yes", "--enemy-skin", "mixed-droids"], CancellationToken.None);
             var v2Prefs = new HellForgePreferences { Mode = v2Resp.GetProperty("Mode").GetString()!, Texture = v2Resp.GetProperty("Texture").GetString()!, EnemySkin = v2Resp.GetProperty("EnemySkin").GetString()!, Droids = v2Resp.GetProperty("Droids").GetBoolean(), Covenant = v2Resp.GetProperty("Covenant").GetBoolean() };
             var v2Selected = v2Prefs.Selection();
             check(v2Prefs.Mode == "clonedivers" && v2Prefs.Texture == "reduced512" && v2Prefs.EnemySkin == "mixed-droids" && v2Prefs.Droids && v2Prefs.Covenant &&
-                v2Selected.Version == "2026.11.27-r25" && v2Selected.Texture == "reduced512" && v2Selected.Options["mixed-droids"] && v2Selected.Options["droids"] && v2Selected.Options["covenant"] && v2Selected.Files.Count == 132,
-                "bridge select-mode resolves reduced512, mixed-droids, and covenant natively against Clones r25");
-            var v21EmpResp = await playPlayer.RunAsync(["select-mode", "--mode", "empire", "--delta", "no", "--texture", "potato256", "--droids", "yes", "--covenant", "yes", "--enemy-skin", "mixed-droids", "--squid-skin", "mixed-covenant", "--deathtrooper", "no"], CancellationToken.None);
+                v2Selected.Version == "2026.11.28-r26" && v2Selected.Texture == "reduced512" && v2Selected.Options["mixed-droids"] && v2Selected.Options["droids"] && v2Selected.Options["covenant"] && v2Selected.Files.Count == 144,
+                "bridge select-mode resolves reduced512, mixed-droids, and covenant natively against Clones r26");
+            var v21EmpResp = await playPlayer.RunAsync(["select-mode", "--mode", "empire", "--delta", "no", "--texture", "potato256", "--droids", "yes", "--covenant", "yes", "--enemy-skin", "mixed-droids", "--squid-skin", "mixed-covenant"], CancellationToken.None);
             var v21EmpPrefs = new HellForgePreferences
             {
                 Mode = v21EmpResp.GetProperty("Mode").GetString()!,
                 Texture = v21EmpResp.GetProperty("Texture").GetString()!,
                 EnemySkin = v21EmpResp.GetProperty("EnemySkin").GetString()!,
-                SquidSkin = v21EmpResp.GetProperty("SquidSkin").GetString()!,
-                DeathTrooperVoice = v21EmpResp.GetProperty("DeathTrooperVoice").GetBoolean()
+                SquidSkin = v21EmpResp.GetProperty("SquidSkin").GetString()!
             };
             var v21EmpSel = v21EmpPrefs.Selection();
-            check(v21EmpSel.Version == "2026.11.27-r54" && v21EmpSel.Texture == "potato256" && v21EmpSel.Options["mixed-covenant"] && v21EmpSel.Options["covenant"] && !v21EmpSel.Options["deathtrooper"] && v21EmpSel.Files.Count == 144,
-                "bridge select-mode resolves potato256, mixed-covenant, and deathtrooper=false natively against Empire r54");
+            check(v21EmpSel.Version == "2026.11.28-r55" && v21EmpSel.Texture == "potato256" && v21EmpSel.Options["mixed-covenant"] && v21EmpSel.Options["covenant"] && !v21EmpSel.Options.GetValueOrDefault("deathtrooper") && v21EmpSel.Files.Count == 144,
+                "bridge select-mode resolves potato256, mixed-covenant, and strips deathtrooper against Empire r55");
             var backResp = await playPlayer.RunAsync(["select-mode", "--mode", "empire", "--delta", "no", "--texture", "lighter", "--droids", "no", "--covenant", "no"], CancellationToken.None);
             check(backResp.GetProperty("Mode").GetString() == "empire" && backResp.GetProperty("Texture").GetString() == "lighter" &&
                 !backResp.GetProperty("Droids").GetBoolean() && backResp.GetProperty("EnemySkin").GetString() == "native-automatons",
@@ -317,10 +316,12 @@ internal static class PlayerReviewTests
             }
             finally { HellForgeWarbonds.AnyProcessNamed = prevProcProbe; }
 
-            // v2.2.0 Linux theater switching synchronizes Smarter SEAF & Guard Dogs SEAF Safety companion options symmetrically.
+            // v2.3 Linux theater switching synchronizes Smarter SEAF while keeping Guard Dogs SEAF Safety, Sentry Safety, Targeting Laser, and Targeting Marker OFF across both theaters!
             official.IncludeGameplayMods = true;
             official.SmarterSeafAllOn = true;
             official.GuardDogsSeafSafetyOn = true;
+            official.GuardDogsSentrySafetyOn = true;
+            official.GuardDogsTargetingLaserOn = true;
             official.ModPackCalls.Clear();
             var ukPlayer = new PlayerCommands(root, official, backend: Backend, reviewWarbondsWithStatus: _ => Task.FromResult<int?>(0))
             {
@@ -329,19 +330,22 @@ internal static class PlayerReviewTests
             await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no", "--theater", "clone-wars"], CancellationToken.None);
             var ukStatus = await ukPlayer.RunAsync(["player-status"], CancellationToken.None);
             check(!official.SmarterSeafAllOn && !official.GuardDogsSeafSafetyOn &&
+                  !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn &&
                   official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.SmarterSeaf} --all no") &&
                   official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.GuardDogs} --option SEAF Safety --on no") &&
+                  official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.GuardDogs} --option Sentry Safety --on no") &&
+                  official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.GuardDogs} --option Targeting Laser --on no") &&
                   ukStatus.GetProperty("ready").GetBoolean(),
-                  "v2.2.0 Linux select-mode --theater clone-wars suppresses Smarter SEAF & Guard Dogs SEAF Safety and stays ready");
+                  "v2.3 Linux select-mode --theater clone-wars suppresses Smarter SEAF & turns off Guard Dogs SEAF Safety, Sentry Safety, and Targeting Laser");
 
             official.ModPackCalls.Clear();
             await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no"], CancellationToken.None);
             var stdStatus = await ukPlayer.RunAsync(["player-status"], CancellationToken.None);
-            check(official.SmarterSeafAllOn && official.GuardDogsSeafSafetyOn &&
+            check(official.SmarterSeafAllOn && !official.GuardDogsSeafSafetyOn &&
+                  !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn &&
                   official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.SmarterSeaf} --all yes") &&
-                  official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.GuardDogs} --option SEAF Safety --on yes") &&
                   stdStatus.GetProperty("ready").GetBoolean(),
-                  "v2.2.0 Linux select-mode returning to Standard restores Smarter SEAF & Guard Dogs SEAF Safety and stays ready");
+                  "v2.3 Linux select-mode returning to Standard restores Smarter SEAF while keeping Guard Dogs SEAF Safety, Sentry Safety, and Targeting Laser OFF");
 
             // Injected failure during Clone Wars -> Standard restoration retries cleanly on repeated Standard select-mode AND across fresh bridge restart + play!
             await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no", "--theater", "clone-wars"], CancellationToken.None);
@@ -349,23 +353,31 @@ internal static class PlayerReviewTests
             var failedDisarm = false;
             try { await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no"], CancellationToken.None); }
             catch (IOException) { failedDisarm = true; }
-            check(failedDisarm && !official.GuardDogsSeafSafetyOn, "injected mod-pack failure leaves Standard companion restoration incomplete");
+            check(failedDisarm && !official.SmarterSeafAllOn, "injected mod-pack failure leaves Standard Smarter SEAF restoration incomplete");
             await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no"], CancellationToken.None);
-            check(official.SmarterSeafAllOn && official.GuardDogsSeafSafetyOn,
+            check(official.SmarterSeafAllOn && !official.GuardDogsSeafSafetyOn,
                 "repeating Standard select-mode after failed disarm retries companion restoration until reconciled");
 
-            // Simulate bridge restart while companions are still suppressed on disk -> Standard play repairs before PlayRegularAsync!
+            // Simulate bridge restart while companions are still suppressed/legacy-enabled on disk -> Standard play repairs before PlayRegularAsync!
             official.SmarterSeafAllOn = false;
-            official.GuardDogsSeafSafetyOn = false;
+            official.GuardDogsSeafSafetyOn = true;
+            official.GuardDogsSentrySafetyOn = true;
+            official.GuardDogsTargetingLaserOn = true;
             var restartedBridge = new PlayerCommands(root, official, backend: Backend, reviewWarbondsWithStatus: _ => Task.FromResult<int?>(0))
             {
                 UtcNow = () => now, CaptureBlockCheck = () => null, SteamUserProbe = () => "active:111",
                 EnsureAccount = _ => Task.FromResult(HellForgeAccount.Profile)
             };
             await restartedBridge.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no"], CancellationToken.None);
+            var gameplayMissing = await restartedBridge.RunAsync(["gameplay-status"], CancellationToken.None);
+            bool packFolderHashRejected = false;
+            try { await official.RunAsync(["mod-hash", "--mod", Path.Combine(root, "mods", HellForgePreset.SmarterSeaf)]); }
+            catch (IOException) { packFolderHashRejected = true; }
+            check(packFolderHashRejected && gameplayMissing.GetArrayLength() == 0,
+                "ForgeBridge gameplay-status hashes archive:null pack.* folders via temporary zip while non-zip pack.* directory mod-hash fails like real 0.5.0-beta");
             await restartedBridge.RunAsync(["play", "--profile", "default"], CancellationToken.None);
-            check(official.SmarterSeafAllOn && official.GuardDogsSeafSafetyOn && official.Running,
-                "fresh bridge restart in Standard mode repairs suppressed ULTRAKILL companions during play before preset validation");
+            check(official.SmarterSeafAllOn && !official.GuardDogsSeafSafetyOn && !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn && official.Running,
+                "fresh bridge restart in Standard mode repairs Smarter SEAF and clears Guard Dogs SEAF Safety / Sentry Safety / Targeting Laser during play before preset validation");
             official.Running = false;
             official.IncludeGameplayMods = false;
         }
@@ -374,7 +386,7 @@ internal static class PlayerReviewTests
 
     sealed class Commands(string root) : IHellForgeCommands
     {
-        internal bool Running, BadProfile, IncludeGameplayMods, SmarterSeafAllOn = true, GuardDogsSeafSafetyOn = true;
+        internal bool Running, BadProfile, IncludeGameplayMods, SmarterSeafAllOn = true, GuardDogsSeafSafetyOn = false, GuardDogsSentrySafetyOn = false, GuardDogsTargetingLaserOn = false;
         internal int FailModPackRemaining;
         internal readonly List<string> ModPackCalls = [];
         internal int Calls, StatusCalls, PlayCalls, StatusRunningOnCall;
@@ -390,6 +402,10 @@ internal static class PlayerReviewTests
                     SmarterSeafAllOn = args[4] == "yes";
                 else if (args.Count >= 7 && args[2] == HellForgePreset.GuardDogs && args[4] == "SEAF Safety")
                     GuardDogsSeafSafetyOn = args[6] == "yes";
+                else if (args.Count >= 7 && args[2] == HellForgePreset.GuardDogs && args[4] == "Sentry Safety")
+                    GuardDogsSentrySafetyOn = args[6] == "yes";
+                else if (args.Count >= 7 && args[2] == HellForgePreset.GuardDogs && args[4] == "Targeting Laser")
+                    GuardDogsTargetingLaserOn = args[6] == "yes";
                 return Task.FromResult(JsonSerializer.SerializeToElement(new { ok = true }));
             }
             if (args[0] == "profiles")
@@ -398,7 +414,32 @@ internal static class PlayerReviewTests
                 return Task.FromResult(JsonSerializer.SerializeToElement(new { ok = true }));
             if (args[0] == "mod-hash")
             {
-                var id = Path.GetFileName(args[2]);
+                var target = args[2];
+                string id;
+                if (target.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var zip = System.IO.Compression.ZipFile.OpenRead(target);
+                    if (zip.GetEntry("hellforge-mod.json") is { } hfEntry)
+                    {
+                        using var s = hfEntry.Open();
+                        using var doc = JsonDocument.Parse(s);
+                        id = doc.RootElement.GetProperty("id").GetString()!;
+                    }
+                    else if (zip.GetEntry("manifest.json") is { } packEntry)
+                    {
+                        using var s = packEntry.Open();
+                        using var doc = JsonDocument.Parse(s);
+                        id = "pack." + doc.RootElement.GetProperty("Guid").GetString()!;
+                    }
+                    else throw new InvalidDataException("Archive holds no mod.");
+                }
+                else
+                {
+                    var mf = Path.Combine(target, "hellforge-mod.json");
+                    if (!File.Exists(mf)) throw new FileNotFoundException($"HellForge: Could not find file '{mf}'.");
+                    using var doc = JsonDocument.Parse(File.ReadAllText(mf));
+                    id = doc.RootElement.GetProperty("id").GetString()!;
+                }
                 var hash = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == id).ContentHash;
                 return Task.FromResult(JsonSerializer.SerializeToElement(new { hash }));
             }
@@ -410,7 +451,7 @@ internal static class PlayerReviewTests
             }
             object result = args[0] == "mods"
                 ? new { mods = IncludeGameplayMods ? ReadyMods() : Array.Empty<object>(), problems = Array.Empty<string>(), modlist = (string?)null }
-                : new { install = root, gameBuild = "25480438", hellforge = "0.4.0-beta", engine = "0.1.47", modSdk = 16,
+                : new { install = root, gameBuild = "25480438", hellforge = "0.5.0-beta", engine = "0.1.58", modSdk = 20,
                     networkBlock = "linux-netns", ready = new { linuxNamespace = true, gameCopy = true, sessionRunner = true },
                     settings = new { sandbox = true, multiplayer = true, localPlayFab = true },
                     session = new { running = statusRunning, lastRun = (string?)null, lastStatus = (string?)null, lastFailure = (string?)null } };
@@ -424,22 +465,38 @@ internal static class PlayerReviewTests
             var version = artifact?.Version ?? req.Version ?? "";
             var folder = Path.Combine(root, "mods", id);
             Directory.CreateDirectory(folder);
+            if (id.StartsWith("pack.", StringComparison.Ordinal))
+            {
+                var manifestPath = Path.Combine(folder, "manifest.json");
+                if (!File.Exists(manifestPath))
+                    File.WriteAllText(manifestPath, JsonSerializer.Serialize(new { Version = 1, Guid = id["pack.".Length..], Name = name }));
+                var patchPath = Path.Combine(folder, "0000000000000001.patch_0");
+                if (!File.Exists(patchPath))
+                    File.WriteAllBytes(patchPath, [1, 2, 3, 4]);
+            }
+            else
+            {
+                var modJson = Path.Combine(folder, "hellforge-mod.json");
+                if (!File.Exists(modJson))
+                    File.WriteAllText(modJson, JsonSerializer.Serialize(new { id, name, version }));
+            }
             object[]? options = id == HellForgePreset.GuardDogs
                 ? new object[]
                 {
                     new { name = "Targeting Marker", on = false },
+                    new { name = "Targeting Laser", on = GuardDogsTargetingLaserOn },
                     new { name = "Smarter Guard Dogs and Sentries", on = true },
                     new { name = "Guard Dogs", on = true },
                     new { name = "Sentries", on = true },
                     new { name = "Intelligence", on = true },
                     new { name = "Safety", on = true },
-                    new { name = "Sentry Safety", on = true },
+                    new { name = "Sentry Safety", on = GuardDogsSentrySafetyOn },
                     new { name = "SEAF Safety", on = GuardDogsSeafSafetyOn }
                 }
                 : id == HellForgePreset.SmarterSeaf
                     ? new object[] { new { name = "Smarter SEAF", on = SmarterSeafAllOn } }
                     : null;
-            return (object)new { id, name, enabled = true, folder, tags = new[] { "gameplay" }, version, options };
+            return (object)new { id, name, enabled = true, folder, archive = (string?)null, tags = new[] { "gameplay" }, version, options };
         }).ToArray();
     }
 }

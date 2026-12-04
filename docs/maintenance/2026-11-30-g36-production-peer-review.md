@@ -1,0 +1,9 @@
+# G36 production authoring peer review
+
+Read-only source review found no concrete defect in `tools/build-lego-stud-blaster-production.py` or its five focused tests. Evidence: `C:/Users/goode/Clonedivers-QA/g36-production-peer-review.json`, including source hashes, saved author-test log provenance, and independently recomputed artifact hashes. The author ran the five tests successfully; this review did not repeat them.
+
+The CLI reads four pinned supported native resources, regenerates the authored mesh, restores native material keys, and applies the working v2 native-parent material/LUT scheme without consuming a prior QA candidate. Composition checks native source tuples and parent shape. The CLI validates the native build before output, requires external dependencies in the supplied index, rejects private-native resource collisions, requires a fresh output directory and explicit patch slot, and reads the archive back before requiring exact v2 triplet hashes.
+
+Independent hashing of `C:/Users/goode/Clonedivers-QA/g36-production-repro-slot1199` confirms the regenerated MAIN, empty stream and GPU payloads exactly equal reviewed patch1102: MAIN `0e586986dabfee0723f7dbd250bfe5ed708bf30c9cd1eb61bf7a02184c6cc0c5`, stream `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`, GPU `527a864a5a0204c559dfccc1e22ce3e406fbc75ebb72782b91cf3fd3e451d0a2`. Builder SHA matches its production report: `0856bee3caa41df1ccafb0e7b17bfa6d0420b3041a02201dc3cc203b73b8eb31`.
+
+This is reproducibility evidence, not manifest or runtime acceptance. Final integration must allocate a contiguous available slot and check selected-pack overrides; external provider existence is trusted from the supplied supported native index rather than exhaustively reread. Failed output validation deliberately preserves the newly created files for review. No installation, staged files, manifest, localization or release pins were changed by this review.

@@ -3,6 +3,13 @@
 #include <psapi.h>
 #include "policy.h"
 #include "ultrakill_d12.h"
+#include "network_state_guard.h"
+#include "network_list.h"
+#include "ray_query_guard.h"
+#include "tree_query_guard.h"
+#include "tree_query_pins.h"
+#include "sensor_node_pins.h"
+#include "sensor_node_guard.h"
 #include "d12_native_slot.h"
 
 /* ---- Build 25480438 Native Offsets & Constants ----------------------------------------------------------------- */
@@ -13,6 +20,7 @@
 #define CHAOS_INVALID_SPAWN_RVA 0x3483C4Cu
 #define CHAOS_PKG_SYSTEM_RVA    0x347CEB0u
 #define CHAOS_PLAYERS_RVA       0x3326468u
+#define CHAOS_AVATAR_CONTROLLER_RVA 0x3326D20u
 #define CHAOS_LOCAL_USER_RVA    0x347CEF0u
 #define CHAOS_ENTITIES_RVA      0x346BF98u
 #define CHAOS_HEALTH_RVA        0x3326688u
@@ -47,9 +55,31 @@
 #define CHAOS_BREACH_TIMEOUT_S    8.0
 #define CHAOS_BREACH_STAGGER_S    3.5f
 
-#define CHAOS_PRELOAD_SETTLE_S       1.0f
-#define CHAOS_PRELOAD_RATE_PER_S     6.0f
-#define CHAOS_PRELOAD_FACTION_WAIT_S 8.0f
+#define CHAOS_PRELOAD_SETTLE_PREPARE_S 1.5f
+#define CHAOS_PRELOAD_SETTLE_S         0.5f
+#define CHAOS_PRELOAD_RATE_PREPARE_S   4.0f
+#define CHAOS_PRELOAD_RATE_PER_S       12.0f
+#define CHAOS_PRELOAD_FACTION_WAIT_S   0.5f
+
+#define CHAOS_PKG_COMBAT_WALKER    0x22749A294788AF66ull
+#define CHAOS_PKG_EXO49_ATTE       0xE72D3E9B05C3DB0Bull
+#define CHAOS_ENTITY_EXO49_ATTE    0xC2D449ECF7FACAB1ull
+#define CHAOS_PKG_EAGLE_BASE       0x2C26BC4C6592FA14ull
+#define CHAOS_ENTITY_EAGLE_STRAFE  0x23A60681DD4383ECull
+#define CHAOS_ENTITY_EAGLE_AIRSTRIKE 0x2EA01CB1676ACA29ull
+#define CHAOS_ENTITY_EAGLE_STORM   0x0BD0F9D59048E9D1ull
+#define CHAOS_ENTITY_ENEMY_VULTURE 0x7DA414FB24E482DBull
+#define CHAOS_ENTITY_GUNSHIP       0x282EB766C1FFA6A1ull
+#define CHAOS_ENEMY_VULTURE_NAME   "clonedivers/chaos/v1/enemy_vulture_strafe"
+#define CHAOS_STRAT_ARC170_NAME    "clonedivers/chaos/v1/friendly_arc170_strafe"
+#define CHAOS_STRAT_YWING_NAME     "clonedivers/chaos/v1/friendly_ywing_airstrike"
+#define CHAOS_STRAT_VULTURE_NAME   "clonedivers/chaos/v1/enemy_vulture_sortie"
+#define CHAOS_MAX_CONCURRENT_GUNSHIPS 2
+#define CHAOS_MAX_SKYBOX_ORIGINS      8
+#define CHAOS_MAX_ORBITAL_ROUNDS      3
+#define CHAOS_MAX_OWNED_PKGS       384u
+#define CHAOS_MAX_AUX_BUNDLE_PKGS  8
+#define CHAOS_STRAGGLER_MAX_R_M    260.0f
 
 enum { PHASE_INACTIVE = 0, PHASE_ACTIVE = 1, PHASE_ENDED = 2 };
 
@@ -149,6 +179,7 @@ static int g_preload_built[CHAOS_FACTIONS];
 static int g_faction_resident[CHAOS_FACTIONS];
 static int g_preload_ready_logged[CHAOS_FACTIONS];
 static int g_preload_refmap_warned[CHAOS_FACTIONS];
+static int g_bot_smoke_requested = 0;
 static int g_bot_smoke_resident = 0;
 static float g_preload_mission_time = 0.0f;
 static float g_preload_tokens = 0.0f;
@@ -158,6 +189,8 @@ static int g_preload_deferred_logged = 0;
 static uint32_t g_last_faction_masks[CHAOS_FACTIONS];
 static uint32_t g_last_player_mask = 0;
 static unsigned g_perception_narrowed_total = 0;
+static uint32_t g_last_active_perceivers = 0u;
+static int ChaosEnemyFamilyEx(uint64_t resource);
 
 typedef struct ChaosPeerSync {
     uint64_t peer;
@@ -180,10 +213,132 @@ static float g_share_poll = 0.0f;
 static int g_shared_dirty = 0;
 static int g_shared_applied = 0;
 static double g_last_foreign_spawn_age = -1000.0;
+static int g_last_foreign_faction = -1;
+static float g_preload_watchdog_s = 0.0f;
+static float g_straggler_recycle_s = 0.0f;
 static float g_last_wave_anchor[3] = {0.0f, 0.0f, 0.0f};
 static int g_has_last_wave_anchor = 0;
-static uint64_t g_chaos_owned_pkgs[128];
+static uint64_t g_chaos_owned_pkgs[CHAOS_MAX_OWNED_PKGS];
+static uint8_t g_chaos_owned_pkg_evicted[CHAOS_MAX_OWNED_PKGS];
 static uint32_t g_chaos_owned_pkg_count = 0u;
+static uint8_t s_refmap_scan_buf[4096u * 16u];
+
+enum {
+    CHAOS_SORTIE_NONE        = 0,
+    CHAOS_SORTIE_ARC170      = 1,
+    CHAOS_SORTIE_YWING       = 2,
+    CHAOS_SORTIE_VULTURE     = 3,
+    CHAOS_SORTIE_TIE_FIGHTER = 4,
+    CHAOS_SORTIE_TIE_BOMBER  = 5
+};
+
+#define CHAOS_SORTIE_RING_CAP 4
+#define CHAOS_SORTIE_LUA_LATENCY_S 0.06f  /* menu_bridge.lua polls every 6 frames (~0.05 s) before spawning */
+#define CHAOS_SORTIE_FIRE_START_U  0.30f  /* open fire ~30% along the dive so rakes bracket the low pass */
+
+typedef struct ChaosAirSortieCmd {
+    uint32_t seq;
+    int kind;
+    float p0[3];
+    float pm[3];
+    float p1[3];
+    float dur_s;
+} ChaosAirSortieCmd;
+
+typedef struct ChaosAirRunState {
+    int eagle_pkg_requested;
+    int eagle_pkg_resident;
+    int gunship_pkg_requested;
+    int gunship_pkg_resident;
+    float friendly_cd_s;
+    float enemy_cd_s;
+    float gunship_cd_s;
+    uint32_t gunship_entities[CHAOS_MAX_CONCURRENT_GUNSHIPS];
+    uint32_t gunship_net_ids[CHAOS_MAX_CONCURRENT_GUNSHIPS];
+    float gunship_net_ttl_s[CHAOS_MAX_CONCURRENT_GUNSHIPS];
+    int strafe_burst_rem;
+    int strafe_is_friendly;
+    int strafe_kind;
+    float strafe_step_cd_s;
+    float strafe_age_s;
+    float strafe_start[3];
+    float strafe_dir[2];
+    float strafe_p0[3];
+    float strafe_pm[3];
+    float strafe_p1[3];
+    float strafe_dur_s;
+    int strafe_step_idx;
+    int sortie_ring_count;
+    ChaosAirSortieCmd sortie_ring[CHAOS_SORTIE_RING_CAP];
+} ChaosAirRunState;
+
+typedef struct ChaosSkyboxShipOrigin {
+    float pos[3];
+    char kind[24];
+} ChaosSkyboxShipOrigin;
+
+typedef struct ChaosOrbitalSalvoRound {
+    int active;
+    int bolts_fired;
+    int is_friendly;
+    uint32_t explosion_type;
+    float fire_delay_s;
+    float impact_delay_s;
+    float origin[3];
+    float impact[3];
+} ChaosOrbitalSalvoRound;
+
+typedef struct ChaosSkyboxOrbitalState {
+    float cooldown_s;
+    int next_side_friendly;
+    uint64_t file_mtime;
+    int live_friendly_count;
+    int live_enemy_count;
+    ChaosSkyboxShipOrigin live_friendly[CHAOS_MAX_SKYBOX_ORIGINS];
+    ChaosSkyboxShipOrigin live_enemy[CHAOS_MAX_SKYBOX_ORIGINS];
+    ChaosOrbitalSalvoRound rounds[CHAOS_MAX_ORBITAL_ROUNDS];
+} ChaosSkyboxOrbitalState;
+
+typedef struct ChaosSpawnLogAgg {
+    uint32_t window_total;
+    uint32_t window_wave;
+    uint32_t window_late;
+    uint32_t by_faction[CHAOS_FACTIONS];
+    float accum_s;
+} ChaosSpawnLogAgg;
+
+typedef struct ChaosAtteWalkerState {
+    int pkg_requested;
+    int pkg_resident;
+    int active;
+    uint32_t entity;
+    float pos[3];
+    float heading_rad;
+    float fire_cd_s;
+    float redeploy_cd_s;
+    float spawn_retry_s;
+} ChaosAtteWalkerState;
+
+static ChaosAirRunState g_air_runs;
+static ChaosSkyboxOrbitalState g_skybox_orbitals;
+static ChaosSpawnLogAgg g_spawn_log_agg;
+static ChaosAtteWalkerState g_atte;
+static char skybox_origins_path[2048];
+static char air_sorties_path[2048];
+static uint32_t g_air_sortie_seq = 0u;
+static int g_air_sorties_file_dirty = 0;
+static float g_recent_frame_dt = 0.016f;
+static float g_client_aux_time_s = 0.0f;
+static int g_client_host_empire_mode = -1;
+static int g_spawning_gunship_slot = -1;
+static uint64_t g_vulture_entity_id = CHAOS_ENTITY_ENEMY_VULTURE;
+#if defined(__GNUC__) || defined(__clang__)
+static uint8_t s_atte_spawn_ctx[0x8A0] __attribute__((aligned(16)));
+static uint8_t s_atte_spawn_creation[0x58] __attribute__((aligned(8)));
+#else
+static __declspec(align(16)) uint8_t s_atte_spawn_ctx[0x8A0];
+static __declspec(align(8)) uint8_t s_atte_spawn_creation[0x58];
+#endif
 
 static int ChaosOwnsPkg(uint64_t pkg_id)
 {
@@ -197,8 +352,29 @@ static int ChaosOwnsPkg(uint64_t pkg_id)
 static void ChaosRecordOwnedPkg(uint64_t pkg_id)
 {
     if (!pkg_id || ChaosOwnsPkg(pkg_id)) return;
-    if (g_chaos_owned_pkg_count < (uint32_t)(sizeof(g_chaos_owned_pkgs) / sizeof(g_chaos_owned_pkgs[0]))) {
+    if (g_chaos_owned_pkg_count < CHAOS_MAX_OWNED_PKGS) {
+        g_chaos_owned_pkg_evicted[g_chaos_owned_pkg_count] = 0u;
         g_chaos_owned_pkgs[g_chaos_owned_pkg_count++] = pkg_id;
+    }
+}
+
+static int ChaosOwnedPkgEvicted(uint64_t pkg_id)
+{
+    if (!pkg_id) return 0;
+    for (uint32_t i = 0; i < g_chaos_owned_pkg_count; i++) {
+        if (g_chaos_owned_pkgs[i] == pkg_id) return g_chaos_owned_pkg_evicted[i] != 0u;
+    }
+    return 0;
+}
+
+static void ChaosSetOwnedPkgEvicted(uint64_t pkg_id, uint8_t evicted)
+{
+    if (!pkg_id) return;
+    for (uint32_t i = 0; i < g_chaos_owned_pkg_count; i++) {
+        if (g_chaos_owned_pkgs[i] == pkg_id) {
+            g_chaos_owned_pkg_evicted[i] = evicted;
+            return;
+        }
     }
 }
 
@@ -219,8 +395,12 @@ typedef struct ChaosNativeMock {
     void (*breach_burst)(void* q, const float pos[3], uint32_t fx, uint32_t se, uint32_t oe, uint64_t z, uint32_t te);
     const uint8_t* (*lookup_entity_pkgs)(uint64_t entity_hash);
     void (*pkg_request)(void* sys, const uint64_t* ids, uint32_t count);
+    void (*pkg_release)(void* sys, const uint64_t* ids, uint32_t count);
     uint8_t (*pkgs_idle)(void* unused);
     int (*alive_override)(uint32_t entity);
+    void (*remove_entity)(void* em_root, uint32_t entity);
+    uint32_t* (*request_entity_spawn)(uint32_t* out_entity, uint64_t resource, void* creation);
+    int (*activate_beacon_override)(uint32_t stratagem_type, const float pos[3]);
 } ChaosNativeMock;
 static ChaosNativeMock g_mock;
 #endif
@@ -417,6 +597,33 @@ static void CallPkgRequest(uintptr_t gbase, void* sys, const uint64_t* ids, uint
     ((Fn)(gbase + kChaosCodePins[CPIN_PKG_REQUEST].rva))(sys, ids, count);
 }
 
+static void CallPkgRelease(uintptr_t gbase, void* sys, const uint64_t* ids, uint32_t count)
+{
+#ifdef CHAOS_UNIT_TEST
+    if (g_mock.pkg_release) { g_mock.pkg_release(sys, ids, count); return; }
+#endif
+    typedef void (*Fn)(void*, const uint64_t*, uint32_t);
+    ((Fn)(gbase + kChaosCodePins[CPIN_PKG_RELEASE].rva))(sys, ids, count);
+}
+
+static void CallRemoveEntity(uintptr_t gbase, void* em_root, uint32_t entity)
+{
+#ifdef CHAOS_UNIT_TEST
+    if (g_mock.remove_entity) { g_mock.remove_entity(em_root, entity); return; }
+#endif
+    typedef void (*Fn)(void*, uint32_t);
+    ((Fn)(gbase + kChaosCodePins[CPIN_REMOVE_ENTITY].rva))(em_root, entity);
+}
+
+static uint32_t* CallRequestEntitySpawn(uintptr_t gbase, uint32_t* out_entity, uint64_t resource, void* creation)
+{
+#ifdef CHAOS_UNIT_TEST
+    if (g_mock.request_entity_spawn) return g_mock.request_entity_spawn(out_entity, resource, creation);
+#endif
+    typedef uint32_t* (*Fn)(uint32_t*, uint64_t, void*);
+    return ((Fn)(gbase + kChaosCodePins[CPIN_REQUEST_ENTITY_SPAWN].rva))(out_entity, resource, creation);
+}
+
 static int CallPkgsIdle(uintptr_t gbase)
 {
 #ifdef CHAOS_UNIT_TEST
@@ -460,9 +667,29 @@ static void CallSpawnTransport(uintptr_t gbase, void* em, uint32_t eid, const ui
                                                               drop_pos, target_pos, ship);
 }
 
+/* Build 25480438 SpawnRosterRow searches 512 records at director+0x6c0,
+ * stride 24, occupied byte +0x12. If all are occupied it leaves r13=NULL,
+ * then writes through it at +0x953e44. HasHeadroom checks a DIFFERENT pool;
+ * live EM/perception counts also exclude delayed or retiring roster records.
+ * Keep 32 records for native bursts and recheck before every native call. */
+#define CHAOS_DIRECTOR_ROSTER_OFFSET 0x6c0u
+#define CHAOS_DIRECTOR_ROSTER_CAP 512u
+#define CHAOS_DIRECTOR_ROSTER_STRIDE 24u
+#define CHAOS_DIRECTOR_ROSTER_RESERVE 32u
+static int ChaosDirectorRosterFreeSlots(uintptr_t director)
+{
+    uint8_t rows[CHAOS_DIRECTOR_ROSTER_CAP * CHAOS_DIRECTOR_ROSTER_STRIDE];
+    if (!director || !ReadMem(director + CHAOS_DIRECTOR_ROSTER_OFFSET, rows, sizeof rows)) return -1;
+    int free_slots = 0;
+    for (unsigned i = 0; i < CHAOS_DIRECTOR_ROSTER_CAP; ++i)
+        if (!rows[i * CHAOS_DIRECTOR_ROSTER_STRIDE + 0x12u]) ++free_slots;
+    return free_slots;
+}
+
 static void* CallSpawnRosterRow(uintptr_t gbase, void* director, const void* row, const float pos[3],
                                 uint32_t kind, uint32_t flags, const float target_pos[3], float delay_s)
 {
+    if (ChaosDirectorRosterFreeSlots((uintptr_t)director) <= (int)CHAOS_DIRECTOR_ROSTER_RESERVE) return NULL;
 #ifdef CHAOS_UNIT_TEST
     if (g_mock.spawn_roster_row)
         return g_mock.spawn_roster_row(director, row, pos, kind, flags, target_pos, NULL, NULL, delay_s, 0u);
@@ -626,13 +853,15 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
         return;
     }
     uint32_t inv = ReadU32(gbase + UK_INVALID_ENTITY_RVA, 0xFFFFFFFFu);
-    uintptr_t dbase = em + UK_EM_DESCRIPTORS_OFF;
-    if (!ReadMem(dbase, g_em_snap.raw, sizeof g_em_snap.raw)) {
+    CdEmLayout layout = cd_em_resolve_hf(gbase, hf ? hf->read : NULL);
+    uintptr_t dbase = cd_em_records_base(em, layout.records_offset);
+    size_t snap_bytes = (size_t)layout.bounded_capacity * UK_EM_DESCRIPTOR_STRIDE;
+    if (!dbase || !ReadMem(dbase, g_em_snap.raw, snap_bytes)) {
         g_em_snap.valid = 0;
         return;
     }
-    uint32_t live = 0u;
-    for (uint32_t i = 0; i < UK_EM_DESCRIPTOR_CAP; i++) {
+    uint32_t live = 0u, em_walking_ai = 0u;
+    for (uint32_t i = 0; i < layout.bounded_capacity; i++) {
         uint32_t eid = 0;
         uint64_t res = 0;
         const uint8_t* slot = g_em_snap.raw + (size_t)i * UK_EM_DESCRIPTOR_STRIDE;
@@ -640,20 +869,33 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
         memcpy(&eid, slot + 8u, 4);
         if (res != 0ULL && eid != 0u && eid != 0xFFFFFFFFu && eid != inv) {
             ++live;
+            if (!ChaosIsProvenNonWalkingResource(res) &&
+                (ChaosEnemyFamilyEx(res) >= 0 || ChaosIsSeafSoldierResource(res))) {
+                ++em_walking_ai;
+            }
         }
     }
 #ifdef CHAOS_UNIT_TEST
     /* In synthetic arenas where descriptors[] aren't populated per spawn, conservatively fold in tracked live count. */
-    if ((uint32_t)g_tracker.total_live > live && (uint32_t)g_tracker.total_live <= UK_EM_DESCRIPTOR_CAP) {
+    if ((uint32_t)g_tracker.total_live > live && (uint32_t)g_tracker.total_live <= layout.bounded_capacity) {
         live = (uint32_t)g_tracker.total_live;
     }
+    if ((uint32_t)g_tracker.total_live > em_walking_ai && (uint32_t)g_tracker.total_live <= layout.bounded_capacity) {
+        em_walking_ai = (uint32_t)g_tracker.total_live;
+    }
 #endif
+    uint32_t walking_ai = (g_last_active_perceivers > em_walking_ai) ? g_last_active_perceivers : em_walking_ai;
     g_em_snap.em_root = em;
     g_em_snap.desc_base = dbase;
-    g_em_snap.desc_end = dbase + sizeof(g_em_snap.raw);
+    g_em_snap.desc_end = dbase + snap_bytes;
+    g_em_snap.em_cap = layout.bounded_capacity;
+    g_em_snap.gwnav_reserve = UK_EM_RESERVE_SLOTS;
     g_em_snap.invalid_entity = inv;
     g_em_snap.live_slots = live;
-    g_em_snap.free_slots = (live < UK_EM_DESCRIPTOR_CAP) ? (UK_EM_DESCRIPTOR_CAP - live) : 0u;
+    g_em_snap.em_walking_ai_slots = em_walking_ai;
+    g_em_snap.perc_ai_slots = g_last_active_perceivers;
+    g_em_snap.walking_ai_slots = walking_ai;
+    g_em_snap.free_slots = (live < layout.bounded_capacity) ? (layout.bounded_capacity - live) : 0u;
     g_em_snap.captured_age = now_age;
     g_em_snap.valid = 1;
 }
@@ -670,6 +912,21 @@ static int EntityPosition(uintptr_t gbase, uint32_t entity, float pos_out[3])
     return isfinite(pos_out[0]) && isfinite(pos_out[1]) && isfinite(pos_out[2]);
 }
 
+static int AvatarFinishedSpawning(uintptr_t gbase, uint32_t avatar)
+{
+    /* Build25480438 readiness used by the qualified harness controls.lua in_control.
+     * Player lifecycle3 already holds during descent; its transform is not a ground anchor yet. */
+    uintptr_t controllers = 0;
+    uint32_t capacity = 0, count = 0, index = 0, flags = 0;
+    if (!ReadPtr(gbase + CHAOS_AVATAR_CONTROLLER_RVA, &controllers) ||
+        !ReadMem(controllers + 0x100u, &capacity, 4) || capacity == 0 || capacity > 64u ||
+        !ReadMem(controllers + 0x6Cu, &count, 4) || count == 0 || count > 64u ||
+        !HashFindU32(controllers + 0xF8u, avatar, &index) || index >= count ||
+        !ReadMem(controllers + 0x53D900u + (uintptr_t)index * 0x1238u + 0xF8Cu, &flags, 4))
+        return 0;
+    return (flags & 0x00800000u) == 0;
+}
+
 static int CollectLivingPlayers(uintptr_t gbase, float positions_out[4][3], uint32_t avatars_out[4])
 {
     uintptr_t pm = 0, em = 0;
@@ -678,14 +935,18 @@ static int CollectLivingPlayers(uintptr_t gbase, float positions_out[4][3], uint
     if (!ReadPtr(gbase + CHAOS_PLAYERS_RVA, &pm) || !ReadMem(pm + 0x84u, &count, 4) || count == 0 || count > 4u)
         return 0;
     ReadPtr(gbase + CHAOS_ENTITIES_RVA, &em);
+    CdEmLayout layout = cd_em_resolve_hf(gbase, hf ? hf->read : NULL);
     for (uint32_t i = 0; i < count; i++) {
         uint32_t life = ReadU32(pm + 0x2E0u + 0x38u * i, 0u);
         uint32_t net = ReadU32(pm + 0x3A8u + 0x20u * i, 0x7FFFu);
         uint32_t slot = 0, avatar = 0;
+        uintptr_t rec = 0;
         if (life != 3u || net == 0x7FFFu || !em) continue;
-        if (!HashFindU32(em + 0xF22EC8u, net, &slot)) continue;
-        avatar = ReadU32(em + 0xF32F20u + (uintptr_t)slot * 24u, 0u);
-        if (!avatar || !EntityAlive(avatar, NULL)) continue;
+        if (!HashFindU32(em + 0xF22EC8u, net, &slot) || slot >= layout.capacity) continue;
+        rec = cd_em_record_at(em, layout.records_offset, slot);
+        if (!rec) continue;
+        avatar = ReadU32(rec + 8u, 0u);
+        if (!avatar || !EntityAlive(avatar, NULL) || !AvatarFinishedSpawning(gbase, avatar)) continue;
         float pos[3];
         if (!EntityPosition(gbase, avatar, pos)) continue;
         if (avatars_out) avatars_out[living] = avatar;
@@ -853,6 +1114,16 @@ static void BuildPreloadList(uintptr_t gbase, int faction)
             AddPreloadPkg(faction, p0);
             AddPreloadPkg(faction, p1);
         }
+        if (faction == CHAOS_BOTS) {
+            const uint8_t* grec = CallLookupEntityPkgs(gbase, CHAOS_ENTITY_GUNSHIP);
+            if (grec) {
+                uint64_t gp0 = 0, gp1 = 0;
+                ReadMem((uintptr_t)grec + 8u, &gp0, 8);
+                ReadMem((uintptr_t)grec + 16u, &gp1, 8);
+                AddPreloadPkg(faction, gp0);
+                AddPreloadPkg(faction, gp1);
+            }
+        }
     }
 
     for (int i = 0; i < CHAOS_CURATED_PER_FACTION; i++) {
@@ -933,6 +1204,39 @@ static uint8_t CurrentForeignResidentMask(void)
     for (int f = 0; f < CHAOS_FACTIONS; f++) {
         if (g_faction_resident[f]) m |= (uint8_t)(1u << f);
     }
+    if (g_air_runs.eagle_pkg_resident) m |= CHAOS_RES_MASK_EAGLE;
+    if (g_atte.pkg_resident) m |= CHAOS_RES_MASK_ATTE;
+    if (g_air_runs.gunship_pkg_resident) m |= CHAOS_RES_MASK_GUNSHIP;
+    return m;
+}
+
+static int EffectiveClientEmpireMode(void)
+{
+    if (g_client_host_empire_mode >= 0) return g_client_host_empire_mode;
+    return (InterlockedCompareExchange(&g_empire_mode_active, 0, 0) != 0);
+}
+
+static uint32_t ResolveSharedGunshipEntity(uint32_t shared_net_id)
+{
+    /* Strictly fail-closed cross-machine resolution: NEVER fall back to another machine's local entity ID! */
+    if (shared_net_id != 0u && shared_net_id != 0x7FFFu && shared_net_id != 0xFFFFFFFFu &&
+        hf && hf->size >= offsetof(HfApi, entity_of_network) + sizeof(hf->entity_of_network) &&
+        hf->entity_of_network != NULL) {
+        uint32_t mapped = hf->entity_of_network(self, shared_net_id);
+        if (mapped != 0u && mapped != 0xFFFFFFFFu) return mapped;
+    }
+    return 0u;
+}
+
+static uint8_t ChaosRequiredClientMask(int native_faction)
+{
+    uint8_t m = (native_faction >= 0 && native_faction < CHAOS_FACTIONS)
+                ? ChaosRequiredForeignMask(native_faction) : 0u;
+    int empire_mode = EffectiveClientEmpireMode();
+    m |= CHAOS_RES_MASK_EAGLE;
+    if (!empire_mode) {
+        m |= CHAOS_RES_MASK_GUNSHIP | CHAOS_RES_MASK_ATTE;
+    }
     return m;
 }
 
@@ -985,6 +1289,10 @@ static void PublishSharedState(int force)
     st.last_wave_seq = g_wave_seq;
     st.active_wave = g_pending.active ? 1u : 0u;
     st.active_faction = g_pending.active ? (uint8_t)g_pending.faction : 0xFFu;
+    st.empire_mode = (InterlockedCompareExchange(&g_empire_mode_active, 0, 0) != 0) ? 1u : 0u;
+    for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
+        st.gunship_net_ids[i] = g_air_runs.gunship_net_ids[i];
+    }
 
     hf->share_set(self, CHAOS_SHARE_KEY_STATE, &st, sizeof st);
     g_shared_dirty = 0;
@@ -1009,6 +1317,14 @@ static void ApplySharedState(const ChaosSharedState* st)
     if (st->landed) {
         double rem_s = (st->cooldown_rem_ms > 0) ? ((double)st->cooldown_rem_ms / 1000.0) : 0.0;
         clock_state.next = clock_state.age + rem_s;
+    }
+    g_client_host_empire_mode = st->empire_mode ? 1 : 0;
+    for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
+        uint32_t net_id = st->gunship_net_ids[i];
+        uint32_t resolved = ResolveSharedGunshipEntity(net_id);
+        g_air_runs.gunship_net_ids[i] = net_id;
+        g_air_runs.gunship_entities[i] = resolved;
+        g_air_runs.gunship_net_ttl_s[i] = (net_id != 0u && resolved == 0u) ? 5.0f : 0.0f;
     }
     g_shared_applied = 1;
 }
@@ -1057,9 +1373,9 @@ static void ReconcilePeers(uintptr_t gbase)
     }
 }
 
-static int PeersReadyForFaction(uintptr_t gbase, int chosen)
+static int PeersReadyForMask(uintptr_t gbase, uint8_t req_mask)
 {
-    if (!IsCoopHost() || !HasChannelSend() || chosen < 0 || chosen >= CHAOS_FACTIONS) return 1;
+    if (!IsCoopHost() || !HasChannelSend() || req_mask == 0u) return 1;
     ReconcilePeers(gbase);
 
     for (int i = 0; i < CHAOS_MAX_PEERS; i++) {
@@ -1073,16 +1389,54 @@ static int PeersReadyForFaction(uintptr_t gbase, int chosen)
         }
         if (!p->in_mission) {
             /* H4: Joiner is still in HF_STATE_PREPARE_MISSION (e.g. slow D11 Mega City level gen > 30s):
-             * hold foreign spawns up to CHAOS_PEER_PREPARE_GRACE_S (120s safety cap). */
+             * hold spawns up to CHAOS_PEER_PREPARE_GRACE_S (120s safety cap). */
             if (since_join < CHAOS_PEER_PREPARE_GRACE_S) return 0;
             continue;
         }
         double since_mission = clock_state.age - p->mission_entered_age;
         if (since_mission < 0.0) since_mission = 0.0;
-        if (((p->resident_mask & (uint8_t)(1u << chosen)) == 0u) &&
+        if (((p->resident_mask & req_mask) != req_mask) &&
             since_mission < CHAOS_PEER_PRELOAD_GRACE_S) {
             return 0;
         }
+    }
+    return 1;
+}
+
+static int PeersReadyForFaction(uintptr_t gbase, int chosen)
+{
+    if (chosen < 0 || chosen >= CHAOS_FACTIONS) return 1;
+    return PeersReadyForMask(gbase, (uint8_t)(1u << chosen));
+}
+
+/* Strict fail-closed peer barrier for auxiliary mod stratagems & hull entities (Eagle/Vulture, Gunships, AT-TE):
+ * while ANY active remote peer is connected, require hello_seen && in_mission && (resident_mask & aux_mask) == aux_mask
+ * with NO fail-open grace timeout so missing custom packages on a connected joiner are never spawned against. */
+static int PeersReadyForAuxMask(uintptr_t gbase, uint8_t aux_mask)
+{
+    if (!IsCoopHost() || aux_mask == 0u) return 1;
+    uint64_t remote[CHAOS_MAX_PEERS] = {0};
+    int rc = CollectRemotePeers(gbase, remote);
+    if (rc < 0) return 0;
+    ReconcilePeers(gbase);
+    if (rc == 0) return 1;
+    if (!HasChannelSend()) return 0;
+
+    for (int j = 0; j < rc; ++j) {
+        int matched = 0;
+        for (int i = 0; i < CHAOS_MAX_PEERS; ++i) {
+            if (g_peer_sync[i].active && g_peer_sync[i].peer == remote[j]) {
+                matched = 1;
+                break;
+            }
+        }
+        if (!matched) return 0;
+    }
+    for (int i = 0; i < CHAOS_MAX_PEERS; ++i) {
+        const ChaosPeerSync* p = &g_peer_sync[i];
+        if (!p->active) continue;
+        if (!p->hello_seen || !p->in_mission) return 0;
+        if ((p->resident_mask & aux_mask) != aux_mask) return 0;
     }
     return 1;
 }
@@ -1114,6 +1468,128 @@ static void SendClientStatusIfNeeded(unsigned now, uint8_t required_mask)
 }
 
 static int ChaosIsUltrakillActiveInMission(uintptr_t gbase);
+static int EnqueueTheaterPlatoon(int faction, int diff, int count, uint32_t flags,
+                                 const float anchor[3], const float target[3]);
+static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t flags,
+                                   const float anchor[3], const float target[3], uint8_t is_wave_overflow);
+static int ChaosBuildEagleAirBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS]);
+static int ChaosBuildGunshipBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS]);
+static int ChaosBuildAtteBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS]);
+
+static uint8_t* ChaosReadRefMapBuffer(uintptr_t gbase, uintptr_t* out_pkg_sys, uintptr_t* out_entries_addr,
+                                      uint32_t* out_cap, uint64_t* out_empty_key, int* out_heap_owned)
+{
+    if (out_pkg_sys) *out_pkg_sys = 0u;
+    if (out_entries_addr) *out_entries_addr = 0u;
+    if (out_cap) *out_cap = 0u;
+    if (out_empty_key) *out_empty_key = 0ULL;
+    if (out_heap_owned) *out_heap_owned = 0;
+
+    uintptr_t pkg_sys = 0, map_entries_addr = 0;
+    uint32_t map_cap = 0;
+    uint64_t empty_key = 0;
+    if (!gbase ||
+        !ReadPtr(gbase + CHAOS_PKG_SYSTEM_RVA, &pkg_sys) ||
+        !ReadPtr(pkg_sys + 0x00u, &map_entries_addr) ||
+        !ReadMem(pkg_sys + 0x08u, &map_cap, 4) ||
+        !ReadMem(pkg_sys + 0x10u, &empty_key, 8) ||
+        map_cap < 16u || map_cap > 65536u || (map_cap & (map_cap - 1u)) != 0u) {
+        return NULL;
+    }
+
+    size_t bytes = (size_t)map_cap * 16u;
+    uint8_t* buf = NULL;
+    int heap_owned = 0;
+    if (bytes <= sizeof(s_refmap_scan_buf)) {
+        buf = s_refmap_scan_buf;
+    } else {
+        buf = (uint8_t*)malloc(bytes);
+        heap_owned = 1;
+    }
+    if (!buf) return NULL;
+    if (!ReadMem(map_entries_addr, buf, bytes)) {
+        if (heap_owned) free(buf);
+        return NULL;
+    }
+    if (out_pkg_sys) *out_pkg_sys = pkg_sys;
+    if (out_entries_addr) *out_entries_addr = map_entries_addr;
+    if (out_cap) *out_cap = map_cap;
+    if (out_empty_key) *out_empty_key = empty_key;
+    if (out_heap_owned) *out_heap_owned = heap_owned;
+    return buf;
+}
+
+static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t esize,
+                                     const uint64_t* pkgs, int pkg_count,
+                                     int* io_requested, int* io_resident);
+
+/* Releases every engine package ref_count acquired by Chaos during the ending mission (#43/#45/#46).
+ * Inspects pkg_sys before each RefcountedPackageRelease (game.dll+0x12FE4E0) so only present entries
+ * with refcnt >= 1 are decremented (1 -> 0 unloads; >=2 -> N-1 preserves external engine owners; 0 double-free).
+ * Retains any unreleased entries in g_chaos_owned_pkgs if refmap reads fail initially or mid-loop. */
+static void ReleaseChaosOwnedPackages(uintptr_t gbase)
+{
+    if (g_chaos_owned_pkg_count == 0u) return;
+    if (!gbase || !g_pins_ok || !hf || !hf->read) {
+        return;
+    }
+
+    uintptr_t pkg_sys = 0, map_entries_addr = 0;
+    uint32_t map_cap = 0;
+    uint64_t empty_key = 0;
+    int heap_owned = 0;
+    uint8_t* map_buf = ChaosReadRefMapBuffer(gbase, &pkg_sys, &map_entries_addr, &map_cap, &empty_key, &heap_owned);
+    if (!map_buf || !pkg_sys) {
+        if (heap_owned && map_buf) free(map_buf);
+        return;
+    }
+
+    uint32_t owned_before = g_chaos_owned_pkg_count;
+    uint32_t released = 0u, skipped = 0u;
+    size_t map_bytes = (size_t)map_cap * 16u;
+
+    for (uint32_t i = 0; i < g_chaos_owned_pkg_count; ++i) {
+        uint64_t pkg_id = g_chaos_owned_pkgs[i];
+        if (!pkg_id) continue;
+        uint32_t used = 0u, slot_idx = 0xFFFFFFFFu;
+        uint64_t refcnt = 0ULL;
+        int present = 0;
+        (void)ChaosRefMapInspect(map_buf, map_cap, empty_key, pkg_id, &used, &present, &slot_idx, &refcnt);
+        if (present && refcnt >= 1ULL) {
+            CallPkgRelease(gbase, (void*)pkg_sys, &pkg_id, 1u);
+            g_chaos_owned_pkgs[i] = 0ULL;
+            g_chaos_owned_pkg_evicted[i] = 0u;
+            ++released;
+            if ((i + 1u < g_chaos_owned_pkg_count) && !ReadMem(map_entries_addr, map_buf, map_bytes)) {
+                break;
+            }
+        } else {
+            g_chaos_owned_pkgs[i] = 0ULL;
+            g_chaos_owned_pkg_evicted[i] = 0u;
+            ++skipped;
+        }
+    }
+    if (heap_owned && map_buf) free(map_buf);
+
+    uint32_t remaining = 0u;
+    for (uint32_t i = 0; i < g_chaos_owned_pkg_count; ++i) {
+        if (g_chaos_owned_pkgs[i] != 0ULL) {
+            g_chaos_owned_pkgs[remaining] = g_chaos_owned_pkgs[i];
+            g_chaos_owned_pkg_evicted[remaining] = g_chaos_owned_pkg_evicted[i];
+            ++remaining;
+        }
+    }
+    for (uint32_t i = remaining; i < CHAOS_MAX_OWNED_PKGS; ++i) {
+        g_chaos_owned_pkgs[i] = 0ULL;
+        g_chaos_owned_pkg_evicted[i] = 0u;
+    }
+    g_chaos_owned_pkg_count = remaining;
+
+    if (hf && self && hf->log && (released > 0u || skipped > 0u || remaining > 0u)) {
+        hf->log(self, "CHAOS_PKG_RELEASE: owned=%u released=%u skipped=%u retained=%u",
+                owned_before, released, skipped, remaining);
+    }
+}
 
 static void PreloadForeignFactionPackagesPaced(
     uintptr_t gbase,
@@ -1123,12 +1599,12 @@ static void PreloadForeignFactionPackagesPaced(
     unsigned cur_state,
     int pace_requests)
 {
-    /* NEVER preload foreign enemy packages during HF_STATE_PREPARE_MISSION (or outside active HF_STATE_MISSION):
-     * D11 Mega City generation + RenderTerrainLightingMaps peak-allocates 45.6 MB VirtualAlloc buffers during PrepareMission. */
-    if (cur_state != HF_STATE_MISSION) return;
+    /* Stream foreign faction packages during BOTH HF_STATE_PREPARE_MISSION (Hellpod drop, gently paced at 4 pkgs/s)
+     * and HF_STATE_MISSION (12 pkgs/s) so off-planet Chaos swarms are resident right as landing grace expires. */
+    if (cur_state != HF_STATE_MISSION && cur_state != HF_STATE_PREPARE_MISSION) return;
 
     /* On Solo / Host, skip foreign package preloading entirely while Chaos is disabled ("off" preset).
-     * Joined clients still preload in HF_STATE_MISSION so they stay ready for the Host's active config. */
+     * Joined clients still preload so they stay ready for the Host's active config. */
     if (pace_requests && Host() && !config.enabled) {
         preload_log_poll -= dt;
         if (preload_log_poll <= 0.0f) {
@@ -1143,19 +1619,68 @@ static void PreloadForeignFactionPackagesPaced(
     if (g_native_faction != native) {
         g_native_faction = native;
         g_shared_dirty = 1;
-        hf->log(self, "CHAOS_MISSION_CONTEXT: native_faction=%s difficulty=%d host=%d",
-                chaos_faction_names[native], diff, Host());
+        hf->log(self, "CHAOS_MISSION_CONTEXT: native_faction=%s difficulty=%d host=%d state=%u",
+                chaos_faction_names[native], diff, Host(), cur_state);
     }
 
-    int req_budget = CHAOS_MAX_PRELOAD_PKGS * CHAOS_FACTIONS;
-    if (pace_requests) {
-        g_preload_mission_time += dt;
-        if (g_preload_mission_time < CHAOS_PRELOAD_SETTLE_S) {
+    if (ChaosIsUltrakillActiveInMission(gbase) && native >= 0 && native < CHAOS_FACTIONS) {
+        if (ResolveCuratedRosterForFaction(gbase, native)) {
+            g_faction_resident[native] = 1;
+        }
+    }
+
+    /* Fast path + 5.0s residency watchdog: zero per-tick refmap reads once both foreign factions are resident,
+     * while catching & re-streaming any package evicted mid-mission so foreign waves never stop dropping! */
+    int all_foreign_resident = 1;
+    for (int f = 0; f < CHAOS_FACTIONS; f++) {
+        if (f != native && !g_faction_resident[f]) {
+            all_foreign_resident = 0;
+            break;
+        }
+    }
+    if (all_foreign_resident && pace_requests) {
+        g_preload_watchdog_s += dt;
+        if (g_preload_watchdog_s < 5.0f) {
             SendClientStatusIfNeeded(cur_state, ChaosRequiredForeignMask(native));
             return;
         }
-        g_preload_tokens += dt * CHAOS_PRELOAD_RATE_PER_S;
-        float max_burst = (dt >= 0.25f) ? 4.0f : 2.0f;
+        g_preload_watchdog_s = 0.0f;
+        for (int f = 0; f < CHAOS_FACTIONS; f++) {
+            if (f == native || !g_preload_built[f]) continue;
+            int evicted = 0;
+            for (int i = 0; i < g_preload_count[f]; i++) {
+                uint64_t wpkg = g_preload_pkgs[f][i];
+                if (PackageStateExe(ebase, esize, wpkg) == 0) {
+                    ChaosSetOwnedPkgEvicted(wpkg, 1u);
+                    g_preload_requested[f][i] = 0;
+                    evicted = 1;
+                }
+            }
+            if (evicted) {
+                g_faction_resident[f] = 0;
+                all_foreign_resident = 0;
+                hf->log(self, "CHAOS_PRELOAD_WATCHDOG: faction=%s package_evicted=1 re_streaming=1",
+                        chaos_faction_names[f]);
+            }
+        }
+        if (all_foreign_resident) {
+            SendClientStatusIfNeeded(cur_state, ChaosRequiredForeignMask(native));
+            return;
+        }
+    }
+
+    int is_prepare = (cur_state == HF_STATE_PREPARE_MISSION);
+    int req_budget = CHAOS_MAX_PRELOAD_PKGS * CHAOS_FACTIONS;
+    if (pace_requests) {
+        float settle_s = is_prepare ? CHAOS_PRELOAD_SETTLE_PREPARE_S : CHAOS_PRELOAD_SETTLE_S;
+        float rate_s   = is_prepare ? CHAOS_PRELOAD_RATE_PREPARE_S   : CHAOS_PRELOAD_RATE_PER_S;
+        g_preload_mission_time += dt;
+        if (g_preload_mission_time < settle_s) {
+            SendClientStatusIfNeeded(cur_state, ChaosRequiredForeignMask(native));
+            return;
+        }
+        g_preload_tokens += dt * rate_s;
+        float max_burst = is_prepare ? 2.0f : ((dt >= 0.25f) ? 6.0f : 3.0f);
         if (g_preload_tokens > max_burst) g_preload_tokens = max_burst;
         req_budget = (int)g_preload_tokens;
     }
@@ -1163,36 +1688,29 @@ static void PreloadForeignFactionPackagesPaced(
     uintptr_t pkg_sys = 0, map_entries_addr = 0;
     uint32_t map_cap = 0;
     uint64_t empty_key = 0;
-    uint8_t* map_buf = NULL;
-    if (ReadPtr(gbase + CHAOS_PKG_SYSTEM_RVA, &pkg_sys) &&
-        ReadPtr(pkg_sys + 0x00u, &map_entries_addr) &&
-        ReadMem(pkg_sys + 0x08u, &map_cap, 4) &&
-        ReadMem(pkg_sys + 0x10u, &empty_key, 8) &&
-        map_cap >= 16u && map_cap <= 65536u && (map_cap & (map_cap - 1u)) == 0u) {
-        map_buf = (uint8_t*)malloc((size_t)map_cap * 16u);
-        if (map_buf && !ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u)) {
-            free(map_buf);
-            map_buf = NULL;
-        }
-    }
+    int map_heap_owned = 0;
+    uint8_t* map_buf = ChaosReadRefMapBuffer(gbase, &pkg_sys, &map_entries_addr, &map_cap, &empty_key, &map_heap_owned);
 
     int ready_count = 0;
     int block_next_faction = 0;
-    if (ChaosIsUltrakillActiveInMission(gbase) && native >= 0 && native < CHAOS_FACTIONS) {
-        if (ResolveCuratedRosterForFaction(gbase, native)) {
-            g_faction_resident[native] = 1;
-        }
-    }
     for (int f = 0; f < CHAOS_FACTIONS; f++) {
         if (f == native) continue;
 
         if (!block_next_faction) {
             BuildPreloadList(gbase, f);
 
-            /* Best-effort catalogue smoke flare package for Bot dropship arrivals (in HF_STATE_MISSION only). */
-            if (f == CHAOS_BOTS && !g_bot_smoke_resident && hf->load_package) {
-                int ls = hf->load_package(self, CHAOS_PKG_G3_SMOKE);
-                if (ls == HF_PACKAGE_RESIDENT) g_bot_smoke_resident = 1;
+            /* Smoke flare package for Bot dropship arrivals (in HF_STATE_MISSION only; managed via Chaos refmap, never hf->load_package). */
+            if (!is_prepare && f == CHAOS_BOTS && !g_bot_smoke_resident) {
+                uint64_t smoke_pkg = CHAOS_PKG_G3_SMOKE;
+                if (ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, &smoke_pkg, 1,
+                                              &g_bot_smoke_requested, &g_bot_smoke_resident)) {
+                    /* Refresh local map_buf view if ChaosEnsureOwnedAuxBundle mutated pkg_sys */
+                    if (map_buf && map_entries_addr) {
+                        (void)ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u);
+                    }
+                } else if (map_buf && map_entries_addr) {
+                    (void)ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u);
+                }
             }
 
             if (map_buf && g_preload_built[f]) {
@@ -1202,6 +1720,13 @@ static void PreloadForeignFactionPackagesPaced(
                     int pkg_state = PackageStateExe(ebase, esize, pkg_id);
                     /* Already resident in Stingray PackageManager: no request or token needed. */
                     if (pkg_state == 2) {
+                        ChaosSetOwnedPkgEvicted(pkg_id, 0u);
+                        g_preload_requested[f][i] = 1;
+                        continue;
+                    }
+                    /* Shared package already requested by an earlier Chaos faction in this mission and not evicted:
+                     * mark requested without touching pkg_sys or falsely triggering REARM while still queued! */
+                    if (ChaosOwnsPkg(pkg_id) && !ChaosOwnedPkgEvicted(pkg_id)) {
                         g_preload_requested[f][i] = 1;
                         continue;
                     }
@@ -1218,7 +1743,48 @@ static void PreloadForeignFactionPackagesPaced(
                         }
                         break;
                     }
-                    if (!already || (pkg_state == 0 && refcnt == 0ULL)) {
+                    if (ChaosOwnsPkg(pkg_id)) {
+                        /* Flagged evicted mid-mission by the 5.0s post-ready watchdog: */
+                        ChaosSetOwnedPkgEvicted(pkg_id, 0u);
+                        if (pkg_state == 0 && already && refcnt == 1ULL && slot_idx < map_cap) {
+                            /* Confirmed unloaded (pkg_state == 0) while still held exclusively by Chaos: reset 1 -> 0
+                             * in-place and re-request so mid-mission eviction recovers cleanly. */
+                            if (!WriteU64(map_entries_addr + (uintptr_t)slot_idx * 16u + 8u, 0ULL)) {
+                                break;
+                            }
+                            hf->log(self, "CHAOS_PRELOAD_REARM: faction=%s pkg=%016llx slot=%u stale_ref=%llu",
+                                    chaos_faction_names[f], (unsigned long long)pkg_id, slot_idx,
+                                    (unsigned long long)refcnt);
+                            CallPkgRequest(gbase, (void*)pkg_sys, &pkg_id, 1u);
+                            if (pace_requests) {
+                                --req_budget;
+                                g_preload_tokens -= 1.0f;
+                                if (g_preload_tokens < 0.0f) g_preload_tokens = 0.0f;
+                            }
+                            if (!ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u)) {
+                                if (map_heap_owned) free(map_buf);
+                                map_buf = NULL;
+                                map_heap_owned = 0;
+                                break;
+                            }
+                        } else if (pkg_state == 0 && (!already || refcnt == 0ULL)) {
+                            CallPkgRequest(gbase, (void*)pkg_sys, &pkg_id, 1u);
+                            if (pace_requests) {
+                                --req_budget;
+                                g_preload_tokens -= 1.0f;
+                                if (g_preload_tokens < 0.0f) g_preload_tokens = 0.0f;
+                            }
+                            if (!ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u)) {
+                                if (map_heap_owned) free(map_buf);
+                                map_buf = NULL;
+                                map_heap_owned = 0;
+                                break;
+                            }
+                        }
+                        g_preload_requested[f][i] = 1;
+                    } else {
+                        /* Acquire Chaos's own +1 ref (whether refcnt == 0 or already >= 1 from an external holder)
+                         * so mission-end ReleaseChaosOwnedPackages symmetrically decrements N+1 -> N and never deadlocks. */
                         ChaosRecordOwnedPkg(pkg_id);
                         CallPkgRequest(gbase, (void*)pkg_sys, &pkg_id, 1u);
                         if (pace_requests) {
@@ -1227,39 +1793,13 @@ static void PreloadForeignFactionPackagesPaced(
                             if (g_preload_tokens < 0.0f) g_preload_tokens = 0.0f;
                         }
                         if (!ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u)) {
-                            free(map_buf);
+                            if (map_heap_owned) free(map_buf);
                             map_buf = NULL;
+                            map_heap_owned = 0;
                             break;
                         }
-                        g_preload_requested[f][i] = 1;
-                    } else if (pkg_state == 0 && refcnt == 1ULL && ChaosOwnsPkg(pkg_id) && slot_idx < map_cap) {
-                        /* Confirmed unloaded (pkg_state == 0, zero read errors) AND exclusively held by Chaos's
-                         * own prior mission request (refcnt == 1 && ChaosOwnsPkg): reset ref_count -> 0 in-place
-                         * (preserving open-addressing probe chain) so RefcountedPackageRequest transitions 0 -> 1. */
-                        if (!WriteU64(map_entries_addr + (uintptr_t)slot_idx * 16u + 8u, 0ULL)) {
-                            break;
-                        }
-                        hf->log(self, "CHAOS_PRELOAD_REARM: faction=%s pkg=%016llx slot=%u stale_ref=%llu",
-                                chaos_faction_names[f], (unsigned long long)pkg_id, slot_idx,
-                                (unsigned long long)refcnt);
-                        CallPkgRequest(gbase, (void*)pkg_sys, &pkg_id, 1u);
-                        if (pace_requests) {
-                            --req_budget;
-                            g_preload_tokens -= 1.0f;
-                            if (g_preload_tokens < 0.0f) g_preload_tokens = 0.0f;
-                        }
-                        if (!ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u)) {
-                            free(map_buf);
-                            map_buf = NULL;
-                            break;
-                        }
-                        g_preload_requested[f][i] = 1;
-                    } else if (pkg_state >= 1) {
-                        /* Streaming or resident in PackageManager with existing refmap entry; wait for residency. */
                         g_preload_requested[f][i] = 1;
                     }
-                    /* When pkg_state == -1 (transient read failure) or refcnt > 1 / unowned, leave refmap untouched
-                     * and keep g_preload_requested[f][i] == 0 so a clean later tick re-evaluates safely. */
                 }
             }
         }
@@ -1270,8 +1810,8 @@ static void PreloadForeignFactionPackagesPaced(
                 g_faction_resident[f] = 1;
                 if (!g_preload_ready_logged[f]) {
                     g_preload_ready_logged[f] = 1;
-                    hf->log(self, "CHAOS_PRELOAD_READY: faction=%s resident=%d/%d idle=%d host=%d",
-                            chaos_faction_names[f], res, g_preload_count[f], idle, Host());
+                    hf->log(self, "CHAOS_PRELOAD_READY: faction=%s resident=%d/%d idle=%d host=%d state=%u",
+                            chaos_faction_names[f], res, g_preload_count[f], idle, Host(), cur_state);
                 }
             }
         }
@@ -1294,7 +1834,7 @@ static void PreloadForeignFactionPackagesPaced(
         }
     }
 
-    if (map_buf) free(map_buf);
+    if (map_heap_owned && map_buf) free(map_buf);
 
     SendClientStatusIfNeeded(cur_state, ChaosRequiredForeignMask(native));
 
@@ -1385,20 +1925,128 @@ static void PruneStaleTrackedUnits(uintptr_t gbase, size_t gsize,
     if (changed) ChaosTrackerRecount(&g_tracker);
 }
 
-static int FindSafeGroundAnchor(uintptr_t gbase, float out_anchor[3], float out_player[3])
+static int ChaosEnemyFamilyEx(uint64_t resource);
+
+/* Recycles enemies stranded > 260 m from ALL living players via RemoveEntity (game.dll+0xFDC310),
+ * plus an emergency every-tick pressure shedder (#82) when walking_ai >= 740u that recycles up to
+ * 32 non-objective mobile enemies/tick beyond > 95 m so dense 33-outpost Automaton D12 surges
+ * stay safely < 800 GwNav::Bot slots (well below helldivers2.exe+0x801b03's 1,024 ceiling). */
+static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)[3], int living_players,
+                                      double now_age, float dt)
+{
+    if (!Host() || !landed || living_players <= 0 || !gbase || !g_pins_ok) return;
+    g_straggler_recycle_s += dt;
+    ChaosRefreshEmSnapshot(gbase, now_age);
+    if (!g_em_snap.valid || !g_em_snap.em_root) return;
+
+    uint32_t walk_before = g_em_snap.walking_ai_slots;
+    int emergency_shed = (walk_before >= UK_EMERGENCY_SHED_WALKING_AI) ? 1 : 0;
+    if (!emergency_shed && g_straggler_recycle_s < 1.0f) return;
+    if (!emergency_shed) g_straggler_recycle_s = 0.0f;
+
+    const float thresh_r = emergency_shed ? UK_EMERGENCY_SHED_MIN_DIST_M : CHAOS_STRAGGLER_MAX_R_M;
+    const float max_d2 = thresh_r * thresh_r;
+    const double min_age = emergency_shed ? 1.0 : 12.0;
+    int budget = emergency_shed ? UK_EMERGENCY_SHED_MAX_PER_TICK : 12;
+    int removed_this_call = 0;
+    int tracker_changed = 0;
+
+    int limit = (g_tracker.high_water > 0 && g_tracker.high_water <= CHAOS_MAX_TRACKED)
+                ? g_tracker.high_water : CHAOS_MAX_TRACKED;
+    for (int i = 0; i < limit && budget > 0; ++i) {
+        ChaosTrackedUnit* u = &g_tracker.units[i];
+        if (!u->active) continue;
+        double age = now_age - u->spawn_age;
+        if (age < min_age) continue;
+        float pos[3] = {0.0f, 0.0f, 0.0f};
+        if (!EntityPosition(gbase, u->entity, pos)) continue;
+        float min_d2 = 1e30f;
+        for (int p = 0; p < living_players; ++p) {
+            float dx = pos[0] - living_pos[p][0];
+            float dy = pos[1] - living_pos[p][1];
+            float d2 = dx * dx + dy * dy;
+            if (d2 < min_d2) min_d2 = d2;
+        }
+        if (min_d2 > max_d2 && EntityAuthorityAllowed(u->entity, 1u)) {
+            CallRemoveEntity(gbase, (void*)g_em_snap.em_root, u->entity);
+            u->active = 0u;
+            tracker_changed = 1;
+            --budget;
+            ++removed_this_call;
+            ++g_ultrakill.stragglers_recycled_total;
+        }
+    }
+
+    if ((emergency_shed || ChaosIsUltrakillActiveInMission(gbase)) && budget > 0 && g_em_snap.walking_ai_slots >= 260u) {
+        static uint32_t s_scan_cursor = 0u;
+        uint32_t cap = g_em_snap.em_cap;
+        uint32_t steps = emergency_shed ? cap : (cap < 512u ? cap : 512u);
+        for (uint32_t k = 0; k < steps && budget > 0; ++k) {
+            uint32_t idx = (s_scan_cursor + k) % (cap ? cap : 1u);
+            const uint8_t* slot = g_em_snap.raw + (size_t)idx * UK_EM_DESCRIPTOR_STRIDE;
+            uint64_t res = 0ULL;
+            uint32_t eid = 0u;
+            uint8_t flags = slot[0x14u];
+            memcpy(&res, slot + 0u, 8);
+            memcpy(&eid, slot + 8u, 4);
+            if (!res || !eid || eid == 0xFFFFFFFFu || eid == g_em_snap.invalid_entity) continue;
+            if ((flags & 1u) == 0u || (flags & 2u) != 0u) continue; /* locally owned live enemy only */
+            if (ChaosIsProvenNonWalkingResource(res) || ChaosEnemyFamilyEx(res) < 0) continue;
+            if (ChaosTrackerHasEntity(&g_tracker, eid)) continue;
+            float pos[3] = {0.0f, 0.0f, 0.0f};
+            if (!EntityPosition(gbase, eid, pos)) continue;
+            float min_d2 = 1e30f;
+            for (int p = 0; p < living_players; ++p) {
+                float dx = pos[0] - living_pos[p][0];
+                float dy = pos[1] - living_pos[p][1];
+                float d2 = dx * dx + dy * dy;
+                if (d2 < min_d2) min_d2 = d2;
+            }
+            if (min_d2 > max_d2 && EntityAuthorityAllowed(eid, 1u)) {
+                CallRemoveEntity(gbase, (void*)g_em_snap.em_root, eid);
+                --budget;
+                ++removed_this_call;
+                ++g_ultrakill.stragglers_recycled_total;
+            }
+        }
+        s_scan_cursor = (s_scan_cursor + steps) % (cap ? cap : 1u);
+    }
+
+    if (tracker_changed) ChaosTrackerRecount(&g_tracker);
+    if (removed_this_call > 0) {
+        g_em_snap.valid = 0; /* Force fresh EM snapshot on next tick so removed entities are never double-removed */
+        if (emergency_shed) {
+            static double s_last_shed_log_age = -10.0;
+            if (now_age - s_last_shed_log_age >= 5.0 || now_age < s_last_shed_log_age) {
+                s_last_shed_log_age = now_age;
+                hf->log(self, "CHAOS_EMERGENCY_SHED: recycled=%d (>%.0fm) walking_ai_before=%u",
+                        removed_this_call, (double)UK_EMERGENCY_SHED_MIN_DIST_M, walk_before);
+            }
+        }
+    }
+}
+
+static int FindSafeGroundAnchorEx(uintptr_t gbase, int squad_size, float out_anchor[3], float out_player[3])
 {
     float players[4][3];
     int living = CollectLivingPlayers(gbase, players, NULL);
     uintptr_t em = 0;
     if (living <= 0 || !ReadPtr(gbase + CHAOS_ENCOUNTER_RVA, &em)) return 0;
 
+    int outer_swarm = (squad_size >= 12) || ChaosIsUltrakillActiveInMission(gbase);
+    float probe_min_r = outer_swarm ? 98.0f  : 40.0f;
+    float probe_max_r = outer_swarm ? 182.0f : 60.0f;
+    float valid_min_r = outer_swarm ? 95.0f  : 38.0f;
+    float valid_max_r = outer_swarm ? 185.0f : 62.0f;
+    float min_all_r   = outer_swarm ? 70.0f  : 28.0f;
+
     int start_p = (int)(NextRand() % (uint32_t)living);
     for (int attempt = 0; attempt < 16; attempt++) {
         int strict = (attempt < 10);
-        float max_dz = strict ? 6.0f : 12.0f;
+        float max_dz = outer_swarm ? (strict ? 18.0f : 32.0f) : (strict ? 6.0f : 12.0f);
         int pi = (start_p + attempt) % living;
         float angle = (float)(NextRand() % 3600u) * (3.14159265f / 1800.0f);
-        float radius = 40.0f + (float)(NextRand() % 200u) * 0.1f; /* 40..60m probe center */
+        float radius = probe_min_r + (float)(NextRand() % 1000u) * 0.001f * (probe_max_r - probe_min_r);
         float seed[3] = {
             players[pi][0] + radius * cosf(angle),
             players[pi][1] + radius * sinf(angle),
@@ -1406,7 +2054,9 @@ static int FindSafeGroundAnchor(uintptr_t gbase, float out_anchor[3], float out_
         };
         float candidate[3] = {0.0f, 0.0f, 0.0f};
         CallProjectAnchor(gbase, (void*)em, candidate, seed);
-        if (!ChaosAnchorValidEx(candidate, players[pi], players, living, max_dz)) continue;
+        if (!ChaosAnchorValidRange(candidate, players[pi], players, living,
+                                   valid_min_r, valid_max_r, min_all_r, max_dz))
+            continue;
         if (strict && g_has_last_wave_anchor) {
             float ldx = candidate[0] - g_last_wave_anchor[0];
             float ldy = candidate[1] - g_last_wave_anchor[1];
@@ -1583,14 +2233,38 @@ static void DispatchStaggeredRoster(uintptr_t gbase, uintptr_t director, int fac
             chaos_faction_names[faction], flags, count, dispatched, anchor[0], anchor[1], anchor[2]);
 }
 
+static void FlushChaosSpawnSummary(const char* reason)
+{
+    if (!hf || !hf->log || g_spawn_log_agg.window_total == 0u) return;
+    hf->log(self,
+            "CHAOS_SPAWN_SUMMARY: reason=%s window_spawns=%u wave_spawns=%u theater_spawns=%u bots=%u squids=%u bugs=%u live_total=%d mission_spawned=%d",
+            reason ? reason : "periodic",
+            g_spawn_log_agg.window_total,
+            g_spawn_log_agg.window_wave,
+            g_spawn_log_agg.window_late,
+            g_spawn_log_agg.by_faction[CHAOS_BOTS],
+            g_spawn_log_agg.by_faction[CHAOS_SQUIDS],
+            g_spawn_log_agg.by_faction[CHAOS_BUGS],
+            g_tracker.total_live,
+            g_tracker.mission_spawned);
+    g_spawn_log_agg.window_total = 0u;
+    g_spawn_log_agg.window_wave = 0u;
+    g_spawn_log_agg.window_late = 0u;
+    memset(g_spawn_log_agg.by_faction, 0, sizeof g_spawn_log_agg.by_faction);
+    g_spawn_log_agg.accum_s = 0.0f;
+}
+
 static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, int diff,
                               int squad_count, const float anchor[3], const float player_pos[3])
 {
     int sq = squad_count > 0 ? squad_count : config.squad_size;
     if (sq < 1) sq = 1;
-    if (sq > 6) sq = 6;
+    if (sq > 32) sq = 32;
     memcpy(g_last_wave_anchor, anchor, 12);
     g_has_last_wave_anchor = 1;
+    if (faction >= 0 && faction < CHAOS_FACTIONS && faction != g_native_faction) {
+        g_last_foreign_faction = faction;
+    }
 
     if (g_pending.active) ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
     memset(&g_pending, 0, sizeof g_pending);
@@ -1600,7 +2274,6 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
     g_pending.squad_size = sq;
     memcpy(g_pending.anchor, anchor, 12);
     memcpy(g_pending.target, player_pos, 12);
-    ChaosTrackerReserveWave(&g_tracker, faction, sq);
 
     if (faction == CHAOS_BOTS || faction == CHAOS_SQUIDS) {
         uintptr_t em = 0, orig_dir_roster = 0, pass_comp = 0;
@@ -1618,14 +2291,13 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
                 if (CollectRemotePeers(gbase, remote_tmp) > 0) has_remote_peers = 1;
             }
         }
-        /* In active co-op, foreign transport cargo_slot->cargo_faction is host-local and unreplicated while
-         * passenger seat row indices replicate, causing joiner PassengerSetupSlot (+0x684a70) to index the
-         * native roster and dereference NULL. DispatchStaggeredRoster replicates 64-bit entity hashes cleanly.
-         * In ULTRAKILL theater mode, ground surges also prevent uncounted transport/breach bursts from exceeding
-         * the governed EntityManager ceiling. */
-        int is_ultrakill = ChaosIsUltrakillActiveInMission(gbase);
-        int can_transport = !has_remote_peers &&
-                            !is_ultrakill &&
+        /* Real flying, shootable CIS HMP Dropships (0xDB90077E76FAA025) & Warp Ships (0x74E2285C01DA4F71):
+         * Safe in Solo for ALL Bot/Squid waves AND in Co-op whenever faction == g_native_faction (no foreign
+         * host-local cargo_faction override needed on joiners!). Dispatches 1-2 6-troop dropships via
+         * CallSpawnTransport and streams any remainder (sq - transport_troops) via EnqueueTheaterPlatoon
+         * around the outer landing zone out of point-blank sight. */
+        int cargo_safe_for_peers = (!has_remote_peers || faction == g_native_faction);
+        int can_transport = cargo_safe_for_peers &&
                             cargo_faction != 0u &&
                             ReadPtr(gbase + CHAOS_ENCOUNTER_RVA, &em) &&
                             ReadMem(em + 0x918u, &q_transports, 4) && q_transports < 8u &&
@@ -1633,16 +2305,15 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
                             ReadPtr(director + 0x660u, &orig_dir_roster);
 
         if (can_transport) {
-            uint32_t roles[6] = {0};
-            int idxs[6] = {0};
+            int ship_count = (sq >= 12 && q_transports + 1u < 8u) ? 2 : 1;
+            int transport_troops = (sq <= 6) ? sq : (ship_count * 6);
+            int stream_rest = sq - transport_troops;
             float spacing = 4.0f;
             ReadMem(em + 0x91Cu, &spacing, 4);
             if (!isfinite(spacing) || spacing < 1.0f || spacing > 30.0f) spacing = 4.0f;
-            PickRoleArrayAndRows(faction, diff, sq, roles, idxs);
 
-            if (ReadPtr(gbase + CHAOS_PASSENGER_RVA, &pass_comp)) {
-                prev_pass_active = ReadU32(pass_comp + 0x10u, 0u);
-            }
+            ChaosTrackerReserveWave(&g_tracker, faction, transport_troops);
+            g_pending.squad_size = transport_troops;
 
             if (faction == CHAOS_BOTS && g_bot_smoke_resident && hf->spawn_explosion) {
                 hf->spawn_explosion(self, CHAOS_EXPLOSION_G3_SMOKE, anchor);
@@ -1650,42 +2321,82 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
 
             uint64_t ship = (faction == CHAOS_BOTS) ? CHAOS_ENTITY_DROPSHIP : CHAOS_ENTITY_WARPSHIP;
             uint32_t scoped_mask = ChaosDirectorMaskFromFaction(faction);
-            WriteU32(director + 0x518BCu, scoped_mask);
-            WriteU64(director + 0x660u, (uint64_t)scoped_roster);
-            CallSpawnTransport(gbase, (void*)em, 0u, roles, (uint32_t)sq, anchor, spacing,
-                               anchor, player_pos, ship);
-            WriteU64(director + 0x660u, (uint64_t)orig_dir_roster);
-            WriteU32(director + 0x518BCu, orig_dir_faction);
+            float dx = player_pos[0] - anchor[0];
+            float dy = player_pos[1] - anchor[1];
+            float dl = sqrtf(dx * dx + dy * dy);
+            float lat_x = (dl > 1.0f) ? (-dy / dl) : 1.0f;
+            float lat_y = (dl > 1.0f) ? ( dx / dl) : 0.0f;
 
-            FixTransportCargoSlot(gbase, faction, cargo_faction, prev_pass_active,
-                                  g_pending.ship_entity, idxs, sq);
+            for (int s = 0; s < ship_count; ++s) {
+                int ship_n = (ship_count == 1) ? transport_troops : 6;
+                uint32_t roles[6] = {0};
+                int idxs[6] = {0};
+                PickRoleArrayAndRows(faction, diff, ship_n, roles, idxs);
+
+                float drop_pt[3] = {
+                    anchor[0] + (s == 0 ? 0.0f : lat_x * 16.0f),
+                    anchor[1] + (s == 0 ? 0.0f : lat_y * 16.0f),
+                    anchor[2]
+                };
+
+                prev_pass_active = 0u;
+                if (ReadPtr(gbase + CHAOS_PASSENGER_RVA, &pass_comp)) {
+                    prev_pass_active = ReadU32(pass_comp + 0x10u, 0u);
+                }
+
+                WriteU32(director + 0x518BCu, scoped_mask);
+                WriteU64(director + 0x660u, (uint64_t)scoped_roster);
+                CallSpawnTransport(gbase, (void*)em, 0u, roles, (uint32_t)ship_n, drop_pt, spacing,
+                                   drop_pt, player_pos, ship);
+                WriteU64(director + 0x660u, (uint64_t)orig_dir_roster);
+                WriteU32(director + 0x518BCu, orig_dir_faction);
+
+                if (faction != g_native_faction) {
+                    FixTransportCargoSlot(gbase, faction, cargo_faction, prev_pass_active,
+                                          g_pending.ship_entity, idxs, ship_n);
+                } else {
+                    g_pending.cargo_patched = 1;
+                }
+            }
+
+            int queued = 0;
+            if (stream_rest > 0) {
+                queued = EnqueueTheaterPlatoonEx(faction, diff, stream_rest, 0x3Cu, anchor, player_pos, 1u);
+            }
 
             g_pending.is_transport = 1;
             g_pending.timeout = CHAOS_TRANSPORT_TIMEOUT_S;
             ++g_wave_seq;
             g_shared_dirty = 1;
             PublishSharedState(1);
-            hf->log(self, "CHAOS_WAVE_DISPATCH: event=%s mode=transport ship=%016llx q=%u count=%d cargo_patched=%d anchor=(%.1f,%.1f,%.1f)",
-                    chaos_names[faction], (unsigned long long)ship, q_transports, sq,
+            hf->log(self, "CHAOS_WAVE_DISPATCH: event=%s mode=transport ship=%016llx ships=%d q=%u count=%d queued=%d cargo_patched=%d anchor=(%.1f,%.1f,%.1f)",
+                    chaos_names[faction], (unsigned long long)ship, ship_count, q_transports, transport_troops, queued,
                     g_pending.cargo_patched, anchor[0], anchor[1], anchor[2]);
             return;
         }
 
-        /* Transport slot busy or unreadable: fall back immediately to staggered SpawnRosterRow (0x3C) */
-        g_pending.is_transport = 0;
-        g_pending.used_fallback = 1;
-        g_pending.timeout = CHAOS_BREACH_TIMEOUT_S;
-        DispatchStaggeredRoster(gbase, director, faction, diff, sq, 0x3Cu, anchor, player_pos, 2.0f);
-        ++g_wave_seq;
-        g_shared_dirty = 1;
-        PublishSharedState(1);
-        hf->log(self, "CHAOS_WAVE_DISPATCH: event=%s mode=fallback_immediate count=%d anchor=(%.1f,%.1f,%.1f)",
-                chaos_names[faction], sq, anchor[0], anchor[1], anchor[2]);
-        return;
+        /* Foreign co-op cargo or transport queue full: stagger up to 6 and stream remainder smoothly at outer anchor */
+        {
+            int lead = (sq > 6) ? 6 : sq;
+            int rest = sq - lead;
+            ChaosTrackerReserveWave(&g_tracker, faction, lead);
+            g_pending.squad_size = lead;
+            g_pending.is_transport = 0;
+            g_pending.used_fallback = 1;
+            g_pending.timeout = CHAOS_BREACH_TIMEOUT_S;
+            DispatchStaggeredRoster(gbase, director, faction, diff, lead, 0x3Cu, anchor, player_pos, 2.0f);
+            int queued = (rest > 0) ? EnqueueTheaterPlatoonEx(faction, diff, rest, 0x3Cu, anchor, player_pos, 1u) : 0;
+            ++g_wave_seq;
+            g_shared_dirty = 1;
+            PublishSharedState(1);
+            hf->log(self, "CHAOS_WAVE_DISPATCH: event=%s mode=fallback_immediate count=%d queued=%d anchor=(%.1f,%.1f,%.1f)",
+                    chaos_names[faction], lead, queued, anchor[0], anchor[1], anchor[2]);
+            return;
+        }
     }
 
-    /* Terminids: staggered SpawnRosterRow (flags=0x24, kind=3). Skip native TriggerBreachBurst in ULTRAKILL
-     * so native breach emitters cannot pour 30+ uncounted extra entities past the EntityManager governor. */
+    /* Terminids: staggered SpawnRosterRow (flags=0x24, kind=3) + paced outer swarm stream when sq > 6.
+     * Skip native TriggerBreachBurst in ULTRAKILL so native breach emitters cannot exceed the governor. */
     if (!ChaosIsUltrakillActiveInMission(gbase)) {
         uintptr_t exp_q = 0;
         uint32_t invalid_ent = ReadU32(gbase + CHAOS_INVALID_SPAWN_RVA, 0xFFFFFFFFu);
@@ -1694,14 +2405,21 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
             CallTriggerBreachBurst(gbase, (void*)exp_q, anchor, CHAOS_BREACH_FX_ID, invalid_ent);
         }
     }
-    g_pending.is_transport = 0;
-    g_pending.timeout = CHAOS_BREACH_TIMEOUT_S;
-    DispatchStaggeredRoster(gbase, director, CHAOS_BUGS, diff, sq, 0x24u, anchor, player_pos, CHAOS_BREACH_STAGGER_S);
-    ++g_wave_seq;
-    g_shared_dirty = 1;
-    PublishSharedState(1);
-    hf->log(self, "CHAOS_WAVE_DISPATCH: event=bug_breach mode=breach_fx count=%d anchor=(%.1f,%.1f,%.1f)",
-            sq, anchor[0], anchor[1], anchor[2]);
+    {
+        int lead = (sq > 6) ? 6 : sq;
+        int rest = sq - lead;
+        ChaosTrackerReserveWave(&g_tracker, CHAOS_BUGS, lead);
+        g_pending.squad_size = lead;
+        g_pending.is_transport = 0;
+        g_pending.timeout = CHAOS_BREACH_TIMEOUT_S;
+        DispatchStaggeredRoster(gbase, director, CHAOS_BUGS, diff, lead, 0x24u, anchor, player_pos, CHAOS_BREACH_STAGGER_S);
+        int queued = (rest > 0) ? EnqueueTheaterPlatoonEx(CHAOS_BUGS, diff, rest, 0x24u, anchor, player_pos, 1u) : 0;
+        ++g_wave_seq;
+        g_shared_dirty = 1;
+        PublishSharedState(1);
+        hf->log(self, "CHAOS_WAVE_DISPATCH: event=bug_breach mode=breach_fx count=%d queued=%d anchor=(%.1f,%.1f,%.1f)",
+                lead, queued, anchor[0], anchor[1], anchor[2]);
+    }
 }
 
 static void ServicePendingWave(uintptr_t gbase, uintptr_t director, float dt)
@@ -1710,6 +2428,7 @@ static void ServicePendingWave(uintptr_t gbase, uintptr_t director, float dt)
     g_pending.elapsed += (double)dt;
     if (g_pending.unloaded_count >= g_pending.squad_size) {
         ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
+        FlushChaosSpawnSummary("wave_complete");
         hf->log(self,
                 "CHAOS_WAVE_COMPLETE: faction=%s mode=%s unloaded=%d/%d ship_seen=%d elapsed=%.1fs live=%d mission_spawned=%d result=complete",
                 chaos_faction_names[g_pending.faction], PendingWaveMode(&g_pending),
@@ -1734,6 +2453,7 @@ static void ServicePendingWave(uintptr_t gbase, uintptr_t director, float dt)
 
     int released = g_tracker.reserved[g_pending.faction];
     ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
+    FlushChaosSpawnSummary("wave_timeout");
     hf->log(self,
             "CHAOS_WAVE_COMPLETE: faction=%s mode=%s unloaded=%d/%d ship_seen=%d elapsed=%.1fs released=%d live=%d mission_spawned=%d result=timeout",
             chaos_faction_names[g_pending.faction], PendingWaveMode(&g_pending),
@@ -1835,7 +2555,17 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
         !ReadPtr(fac_mgr + 0x12068u, &fac_descs) || !ReadPtr(fac_mgr + 0x12078u, &fac_masks))
         return;
 
-    if (!ReadMem(perc_mgr + 0x20u, &perc_count, 4) || perc_count == 0 || perc_count > 65536u ||
+    if (!ReadMem(perc_mgr + 0x20u, &perc_count, 4) || perc_count > 65536u)
+        return;
+    if (perc_count == 0u) {
+        g_last_active_perceivers = 0u;
+        if (g_em_snap.valid) {
+            g_em_snap.perc_ai_slots = 0u;
+            g_em_snap.walking_ai_slots = g_em_snap.em_walking_ai_slots;
+        }
+        return;
+    }
+    if (
         !ReadPtr(perc_mgr + 0x48u, &perc_descs) || !ReadPtr(perc_mgr + 0x50u, &perc_recs))
         return;
 
@@ -1873,7 +2603,6 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
     }
 
     uint32_t all_enemy_masks = observed_masks[0] | observed_masks[1] | observed_masks[2];
-    if (all_enemy_masks == 0) return;
 
     uint32_t pass_seq = ++s_perc_pass_seq;
     int force_recheck = ((pass_seq & 15u) == 1u);
@@ -1881,11 +2610,11 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
     force_recheck = 1;
 #endif
 
-    unsigned narrowed_now = 0, enemy_perceivers = 0;
+    unsigned narrowed_now = 0, enemy_perceivers = 0, active_ai_perceivers = 0;
     for (uint32_t base = 0; base < perc_count; base += CHAOS_BULK_CHUNK) {
         uint32_t chunk = (perc_count - base < CHAOS_BULK_CHUNK) ? (perc_count - base) : CHAOS_BULK_CHUNK;
         if (!ReadMem(perc_descs + (uintptr_t)base * 8u, s_bulk_desc_ptrs, (size_t)chunk * sizeof(uintptr_t))) {
-            break;
+            return; /* Do not publish a partial census as a drop in AI pressure. */
         }
         for (uint32_t k = 0; k < chunk; k++) {
             uintptr_t desc = s_bulk_desc_ptrs[k];
@@ -1893,8 +2622,12 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
             uint64_t resource = 0;
             uint32_t entity = 0;
             uint8_t desc_flags = 0, active = 0;
-            if (!ChaosReadDescFast(desc, &resource, &entity, &desc_flags) || (desc_flags & 2u))
+            if (!ChaosReadDescFast(desc, &resource, &entity, &desc_flags)) return;
+            if (!resource || !entity || entity == 0xFFFFFFFFu || (desc_flags & 2u))
                 continue;
+            if (!ChaosIsProvenNonWalkingResource(resource)) {
+                ++active_ai_perceivers;
+            }
 
             int fam = ChaosEnemyFamilyEx(resource);
             if (fam < 0 || ChaosIsTransportResource(resource)) continue;
@@ -1945,6 +2678,13 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
         }
     }
 
+    g_last_active_perceivers = (active_ai_perceivers <= 4096u) ? active_ai_perceivers : 4096u;
+    if (g_em_snap.valid) {
+        g_em_snap.perc_ai_slots = g_last_active_perceivers;
+        g_em_snap.walking_ai_slots = g_last_active_perceivers > g_em_snap.em_walking_ai_slots
+            ? g_last_active_perceivers : g_em_snap.em_walking_ai_slots;
+    }
+
     if (memcmp(observed_masks, g_last_faction_masks, sizeof observed_masks) != 0 ||
         player_mask != g_last_player_mask || narrowed_now > 0) {
         memcpy(g_last_faction_masks, observed_masks, sizeof observed_masks);
@@ -1975,11 +2715,11 @@ static const char* ChaosD12DisplayName(void)
     if (g_host_opts.chaos_intensity == CD_CHAOS_ULTRAKILL ||
         (g_host_opts.theater_preset == CD_THEATER_LEVEL12_ULTRAKILL &&
          g_host_opts.chaos_intensity != CD_CHAOS_CLONE_WARS)) {
-        return "LEVEL 12: ULTRAKILL";
+        return "ULTRAKILL";
     }
     return (InterlockedCompareExchange(&g_empire_mode_active, 0, 0) != 0)
-           ? "LEVEL 12: STORMTROOPER"
-           : "LEVEL 12: CLONE WARS";
+           ? "STORMTROOPER"
+           : "CLONE WARS";
 }
 
 static const char* UltrakillTextDetour(uint32_t id, void* a, void* b, void* c)
@@ -1997,7 +2737,7 @@ static const char* UltrakillTextDetour(uint32_t id, void* a, void* b, void* c)
         if (id == g_ultrakill.d11_name_text_id && Host()) {
             return (cd_effective_chaos_intensity(&g_host_opts) == CD_CHAOS_CLONE_WARS)
                    ? ChaosD12DisplayName()
-                   : "LEVEL 12: ULTRAKILL";
+                   : "ULTRAKILL";
         }
     }
     return g_ultrakill.orig_text ? g_ultrakill.orig_text(id, a, b, c) : "";
@@ -2110,6 +2850,326 @@ static void UltrakillSyncDifficulty12(void)
 }
 
 #ifndef CHAOS_UNIT_TEST
+static UkRaycastFn g_ray_original;
+static UkRayEnqueueFn g_ray_enqueue_original;
+static uintptr_t g_ray_game_base;
+static size_t g_ray_game_size;
+static uintptr_t g_ray_exe_base;
+static size_t g_ray_exe_size;
+static volatile LONG g_ray_rejected, g_ray_invalid_enqueues;
+static HfFn_UnitNodeWorldPosition g_sensor_position_original;
+static HfFn_UnitAlive g_sensor_unit_alive;
+static HfFn_UnitNumSceneGraphItems g_sensor_node_count;
+static volatile LONG g_sensor_bad_nodes;
+static volatile LONG g_sensor_unique_logged;
+static volatile LONG s_sensor_seen_units[UK_SENSOR_SEEN_SLOTS];
+static UkTreeQueryFn g_tree_query_original;
+static volatile LONG g_tree_query_rejected;
+static volatile LONG g_tree_query_observed;
+
+static void TraceTreeCaller(LONG rejected)
+{
+    void* frames[12];
+    USHORT n = CaptureStackBackTrace(0, 12, frames, NULL);
+    for (USHORT i = 0; i < n; ++i) {
+        uintptr_t at = (uintptr_t)frames[i], rva = at;
+        const char* module = "unknown";
+        if (at >= g_ray_exe_base && at-g_ray_exe_base < g_ray_exe_size) {
+            module = "exe"; rva = at-g_ray_exe_base;
+        } else if (at >= g_ray_game_base && at-g_ray_game_base < g_ray_game_size) {
+            module = "game"; rva = at-g_ray_game_base;
+        }
+        hf->log(self, "CHAOS_TREE_CALLER: rejected=%ld frame=%u module=%s rva=0x%llx",
+            rejected, (unsigned)i, module, (unsigned long long)rva);
+    }
+}
+
+static void CheckedTreeQuery(void* shape, void* a2, const void* query,
+    void* a4, void* a5, void* collector)
+{
+    unsigned invalid = UkTreeQueryInvalid(query);
+    if (!g_tree_query_observed && InterlockedCompareExchange(&g_tree_query_observed, 1, 0) == 0) {
+        hf->log(self, "CHAOS_TREE_QUERY: observed=1 initial_invalid=0x%x", invalid);
+        TraceTreeCaller(0); /* First entry, not an invalid-query rejection. */
+    }
+    if (invalid) {
+        LONG count = InterlockedIncrement(&g_tree_query_rejected);
+        if (count <= 8 || (count > 0 && !(count & (count-1)))) {
+            uint32_t bits[12] = {0};
+            if (query) memcpy(bits, (const uint8_t*)query+0x30, sizeof bits);
+            hf->log(self, "CHAOS_TREE_QUERY: rejected=%ld mask=0x%x shape=%p query=%p origin=%08x,%08x,%08x direction=%08x,%08x,%08x inverse=%08x,%08x,%08x",
+                count, invalid, shape, query, bits[0], bits[1], bits[2],
+                bits[4], bits[5], bits[6], bits[8], bits[9], bits[10]);
+            if (count <= 8) TraceTreeCaller(count);
+        }
+        return;
+    }
+    g_tree_query_original(shape, a2, query, a4, a5, collector);
+}
+
+static const float* CheckedSensorPosition(uint32_t unit, int32_t node)
+{
+    uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+    if (caller == g_ray_game_base + 0x7e5695u) {
+        int alive = g_sensor_unit_alive(unit) != 0;
+        uint32_t count = alive ? g_sensor_node_count(unit) : 0;
+        if (!alive || node < 0 || (uint32_t)node >= count) {
+            LONG observed = InterlockedIncrement(&g_sensor_bad_nodes);
+            if (UkSensorShouldLogUnit(s_sensor_seen_units, &g_sensor_unique_logged, unit)) {
+                uint64_t resource = 0;
+                uint32_t entity = 0;
+                /* A cached match is re-read before reporting its current owner. */
+                if (g_em_snap.valid) for (uint32_t i = 0; i < g_em_snap.em_cap; ++i) {
+                    uint32_t candidate = 0;
+                    memcpy(&candidate, g_em_snap.raw+i*24u+12u, 4);
+                    if (candidate != unit) continue;
+                    uint8_t current[24];
+                    if (hf->read(g_em_snap.desc_base+i*24u, current, sizeof current)) break;
+                    memcpy(&candidate, current+12, 4);
+                    if (candidate == unit) {
+                        memcpy(&resource, current, 8);
+                        memcpy(&entity, current+8, 4);
+                    }
+                    break;
+                }
+                hf->log(self, "CHAOS_SENSOR_NODE: corrected=%ld unit=%u node=%d count=%u alive=%d entity=%u resource=%016llx action=%s",
+                        observed, unit, node, count, alive, entity, (unsigned long long)resource,
+                        alive && count ? "root" : "unavailable");
+            }
+        }
+        return UkSensorPositionChecked(g_sensor_position_original, unit, node, alive, count);
+    }
+    return g_sensor_position_original(unit, node);
+}
+
+static uint32_t CheckedRaycast(uint32_t world, const float* origin, const float* direction,
+    float length, uint32_t filter, void* hits, uint32_t capacity)
+{
+    unsigned invalid = UkRayInvalid(origin, direction, length);
+    if (invalid) {
+        LONG count = InterlockedIncrement(&g_ray_rejected);
+        if (count <= 8 || (count > 0 && !(count & (count-1)))) {
+            uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+            const char* module = "unknown";
+            uintptr_t rva = caller;
+            if (caller >= g_ray_game_base && caller-g_ray_game_base < g_ray_game_size) {
+                module = "game"; rva = caller-g_ray_game_base;
+            } else if (caller >= g_ray_exe_base && caller-g_ray_exe_base < g_ray_exe_size) {
+                module = "exe"; rva = caller-g_ray_exe_base;
+            }
+            uint32_t bits[7] = {0};
+            if (origin) memcpy(bits, origin, 12);
+            if (direction) memcpy(bits+3, direction, 12);
+            memcpy(bits+6, &length, 4);
+            hf->log(self, "CHAOS_RAY_QUERY: rejected=%ld invalid=0x%x world=%u filter=%u capacity=%u",
+                    count, invalid, world, filter, capacity);
+            hf->log(self, "CHAOS_RAY_CALLER: rejected=%ld module=%s rva=0x%llx origin=%08x,%08x,%08x direction=%08x,%08x,%08x length=%08x",
+                    count, module, (unsigned long long)rva,
+                    bits[0], bits[1], bits[2], bits[3], bits[4], bits[5], bits[6]);
+        }
+    }
+    return UkRaycastChecked(g_ray_original, world, origin, direction, length, filter, hits, capacity);
+}
+
+static uint32_t ObserveRayEnqueue(void* queue, uint32_t world, const float* origin,
+    const float* direction, float length, uint32_t filter, uint32_t capacity, void* hits)
+{
+    unsigned invalid = UkRayInvalid(origin, direction, length);
+    if (invalid) {
+        uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+        LONG count = InterlockedIncrement(&g_ray_invalid_enqueues);
+        if (count <= 8 || (count > 0 && !(count & (count-1))))
+            hf->log(self, "CHAOS_RAY_PRODUCER: invalid=%ld mask=0x%x caller_game_rva=0x%llx world=%u filter=%u capacity=%u",
+                    count, invalid, (unsigned long long)(caller >= g_ray_game_base &&
+                    caller-g_ray_game_base < g_ray_game_size ? caller-g_ray_game_base : 0), world, filter, capacity);
+    }
+    /* Keep the native query handle and lifecycle; the physics boundary rejects invalid rays. */
+    return g_ray_enqueue_original(queue, world, origin, direction, length, filter, capacity, hits);
+}
+
+static void InstallRayQueryGuard(void)
+{
+    size_t es = 0, gs = 0;
+    uintptr_t eb = ExeBase(&es), gb = GameBase(&gs);
+    if (g_ray_original || !hf || !hf->hook) return;
+    if (!UkRayCodePinned(eb, es, UK_RAYCAST_RVA, kUkRaycastPin, sizeof kUkRaycastPin, hf->read_code) ||
+        !UkRayCodePinned(gb, gs, UK_RAY_ENQUEUE_RVA, kUkRayEnqueuePin, sizeof kUkRayEnqueuePin, hf->read_code)) {
+        hf->log(self, "CHAOS_RAY_QUERY: installed=0 reason=code_pin");
+        return;
+    }
+    g_ray_game_base = gb;
+    g_ray_game_size = gs;
+    g_ray_exe_base = eb;
+    g_ray_exe_size = es;
+    if (UkNetworkListFunctionPinned(eb, es, UK_TREE_QUERY_RVA, kUkTreeQueryPin, sizeof kUkTreeQueryPin, hf->read_code)) {
+        int tree_result = hf->hook(self, eb+UK_TREE_QUERY_RVA, (void*)CheckedTreeQuery, (void**)&g_tree_query_original);
+        hf->log(self, "CHAOS_TREE_QUERY: installed=%d result=%d", tree_result == 0, tree_result);
+    } else {
+        hf->log(self, "CHAOS_TREE_QUERY: installed=0 reason=code_pin");
+    }
+    int result = hf->hook(self, eb+UK_RAYCAST_RVA, (void*)CheckedRaycast, (void**)&g_ray_original);
+    hf->log(self, "CHAOS_RAY_QUERY: installed=%d result=%d", result == 0, result);
+    if (result != 0) return;
+    result = hf->hook(self, gb+UK_RAY_ENQUEUE_RVA, (void*)ObserveRayEnqueue, (void**)&g_ray_enqueue_original);
+    hf->log(self, "CHAOS_RAY_PRODUCER: installed=%d result=%d", result == 0, result);
+    /* The installed runtime predates the SDK's names for these functions.
+     * Verify each complete implementation before using the SDK's raw hook. */
+    if (!UkRayCodePinned(eb, es, UK_SENSORPOSITION_RVA, kUkSensorPositionPin, sizeof kUkSensorPositionPin, hf->read_code) ||
+        !UkRayCodePinned(eb, es, UK_UNITALIVE_RVA, kUkUnitAlivePin, sizeof kUkUnitAlivePin, hf->read_code) ||
+        !UkRayCodePinned(eb, es, UK_UNITNODECOUNT_RVA, kUkUnitNodeCountPin, sizeof kUkUnitNodeCountPin, hf->read_code)) {
+        hf->log(self, "CHAOS_SENSOR_NODE: installed=0 reason=code_pin");
+        return;
+    }
+    g_sensor_unit_alive = (HfFn_UnitAlive)(eb+UK_UNITALIVE_RVA);
+    g_sensor_node_count = (HfFn_UnitNumSceneGraphItems)(eb+UK_UNITNODECOUNT_RVA);
+    result = hf->hook(self, eb+UK_SENSORPOSITION_RVA, (void*)CheckedSensorPosition, (void**)&g_sensor_position_original);
+    hf->log(self, "CHAOS_SENSOR_NODE: installed=%d result=%d", result == 0, result);
+}
+
+static UkNetworkReadFn g_network_read_original;
+static volatile LONG g_network_empty_states;
+
+typedef uintptr_t (*UkNetworkListLifecycleFn)(void*);
+static UkNetworkListLifecycleFn g_network_list_ctor, g_network_list_dtor;
+typedef uintptr_t (*UkNetworkListAppendFn)(void*, uint32_t);
+static UkNetworkListAppendFn g_network_list_append;
+static HfFn_SpawnEntityAddComponents g_network_list_components;
+static int g_network_list_ready;
+
+static int EnsureNetworkList(void* queue, const char* path)
+{
+    if (!queue || !g_network_list_ready) return 1;
+    uint32_t slots = 0;
+    memcpy(&slots, (uint8_t*)queue+UK_NETWORK_LIST_MAP+8, 4);
+    if (slots == 0) return 1; /* native non-networked component pass */
+    if (slots != UK_NETWORK_LIST_MAP_SLOTS) {
+        uint64_t* entries = HeapAlloc(GetProcessHeap(), HEAP_GENERATE_EXCEPTIONS,
+                                      UK_NETWORK_LIST_MAP_SLOTS * sizeof(uint64_t));
+        uint32_t count = 0;
+        memcpy(&count, (uint8_t*)queue+0x18, 4);
+        if (!UkNetworkListAdopt(queue, entries)) {
+            HeapFree(GetProcessHeap(), 0, entries);
+            hf->log(self, "CHAOS_NETWORK_LIST: registration_refused=1 count=%u map_slots=%u", count, slots);
+            return 0;
+        }
+        hf->log(self, "CHAOS_NETWORK_LIST: initialized=1 path=%s prior_count=%u queue=0x%llx capacity=4096 map_slots=8192",
+                path, count, (unsigned long long)(uintptr_t)queue);
+    }
+    return 1;
+}
+
+static uintptr_t RegisterNetworkEntity(void* queue, uint32_t network_id)
+{
+    if (!EnsureNetworkList(queue, "registration")) return 0;
+    return g_network_list_append(queue, network_id);
+}
+
+static void AddNetworkComponents(void* components, uint8_t* record, const uint8_t* info, void* ids)
+{
+    /* This documented SDK callback contains the active inlined network-register
+     * block at 5816A6. The ids argument is precisely EntityManager+8. */
+    if (!EnsureNetworkList(ids, "component_spawn")) return;
+    g_network_list_components(components, record, info, ids);
+}
+
+static uintptr_t InitializeNetworkList(void* queue)
+{
+    if (!g_network_list_ready) return g_network_list_ctor(queue);
+    /* Fail with the allocator's normal exception on OOM; never run with an
+     * overlapping fallback map after the layout has been changed. */
+    uint64_t* entries = HeapAlloc(GetProcessHeap(), HEAP_GENERATE_EXCEPTIONS,
+                                  UK_NETWORK_LIST_MAP_SLOTS * sizeof(uint64_t));
+    uintptr_t result = g_network_list_ctor(queue);
+    UkNetworkListInitialize(queue, entries);
+    hf->log(self, "CHAOS_NETWORK_LIST: initialized=1 queue=0x%llx capacity=4096 map_slots=8192",
+            (unsigned long long)(uintptr_t)queue);
+    return result;
+}
+
+static uintptr_t DestroyNetworkList(void* queue)
+{
+    uintptr_t table = 0;
+    uint32_t slots = 0;
+    memcpy(&table, (uint8_t*)queue+UK_NETWORK_LIST_MAP, sizeof table);
+    memcpy(&slots, (uint8_t*)queue+UK_NETWORK_LIST_MAP+8, sizeof slots);
+    uintptr_t result = g_network_list_dtor(queue);
+    if (g_network_list_ready && slots == UK_NETWORK_LIST_MAP_SLOTS &&
+        table != (uintptr_t)queue+0x3020u) {
+        HeapFree(GetProcessHeap(), 0, (void*)table);
+        table = (uintptr_t)queue+0x3020u;
+        slots = 4096u;
+        memcpy((uint8_t*)queue+UK_NETWORK_LIST_MAP, &table, sizeof table);
+        memcpy((uint8_t*)queue+UK_NETWORK_LIST_MAP+8, &slots, sizeof slots);
+    }
+    return result;
+}
+
+static void InstallNetworkListLayout(void)
+{
+    size_t size = 0;
+    uintptr_t base = GameBase(&size), em = 0;
+    if (g_network_list_ready || !hf || !hf->hook || !hf->unhook) return;
+    if (!base || !ReadMem(base+0x346BF98u, &em, sizeof em) || em ||
+        !UkNetworkListFunctionPinned(base, size, UK_NETWORK_LIST_CTOR, kUkNetworkListCtorPin, sizeof kUkNetworkListCtorPin, hf->read_code) ||
+        !UkNetworkListFunctionPinned(base, size, UK_NETWORK_LIST_APPEND, kUkNetworkListAppendPin, sizeof kUkNetworkListAppendPin, hf->read_code) ||
+        !UkNetworkListFunctionPinned(base, size, UK_NETWORK_LIST_COMPONENTS, kUkNetworkListComponentsPin, sizeof kUkNetworkListComponentsPin, hf->read_code) ||
+        !UkNetworkListFunctionPinned(base, size, UK_NETWORK_LIST_DTOR, kUkNetworkListDtorPin, sizeof kUkNetworkListDtorPin, hf->read_code)) {
+        hf->log(self, "CHAOS_NETWORK_LIST: installed=0 reason=late_or_code_pin");
+        return;
+    }
+    int result = UkNetworkListPatch(base, size, hf->read_code, hf->write);
+    if (result != 1) {
+        hf->log(self, "CHAOS_NETWORK_LIST: installed=0 patch_result=%d", result);
+        return;
+    }
+    int dtor = hf->hook(self, base+UK_NETWORK_LIST_DTOR, (void*)DestroyNetworkList, (void**)&g_network_list_dtor);
+    int ctor = dtor == 0 ? hf->hook(self, base+UK_NETWORK_LIST_CTOR, (void*)InitializeNetworkList, (void**)&g_network_list_ctor) : -1;
+    int append = ctor == 0 ? hf->hook(self, base+UK_NETWORK_LIST_APPEND, (void*)RegisterNetworkEntity, (void**)&g_network_list_append) : -1;
+    int components = append == 0 ? hf->hook(self, base+UK_NETWORK_LIST_COMPONENTS, (void*)AddNetworkComponents, (void**)&g_network_list_components) : -1;
+    if (dtor != 0 || ctor != 0 || append != 0 || components != 0) {
+        int unhook_append = append == 0 ? hf->unhook(self, base+UK_NETWORK_LIST_APPEND) : 0;
+        int unhook_ctor = ctor == 0 ? hf->unhook(self, base+UK_NETWORK_LIST_CTOR) : 0;
+        int unhook = dtor == 0 ? hf->unhook(self, base+UK_NETWORK_LIST_DTOR) : 0;
+        int rollback = UkNetworkListRestore(base, UK_NETWORK_LIST_SITES, hf->read, hf->write);
+        hf->log(self, "CHAOS_NETWORK_LIST: installed=0 ctor=%d dtor=%d append=%d components=%d unhook=%d/%d/%d rollback=%d", ctor, dtor, append, components, unhook_append, unhook_ctor, unhook, rollback);
+        return;
+    }
+    g_network_list_ready = 1;
+    hf->log(self, "CHAOS_NETWORK_LIST: installed=1 references=%u capacity=4096 map_slots=8192", (unsigned)UK_NETWORK_LIST_SITES);
+}
+
+static uint8_t ReadNetworkState(void* source, uint32_t network_id, UkNetworkState* state)
+{
+    uint8_t result = g_network_read_original(source, network_id, state);
+    uint8_t checked = UkNetworkStateResult(result, state);
+    if (result != checked) {
+        LONG count = InterlockedIncrement(&g_network_empty_states);
+        if (count <= 8 || (count > 0 && !(count & (count - 1)))) {
+            uintptr_t vtable = 0;
+            ReadPtr((uintptr_t)source, &vtable);
+            hf->log(self, "CHAOS_NETWORK_STATE: unavailable_payload=%ld network_id=%u source=0x%llx vtable=0x%llx type=%u map_count=%u map_capacity=%u",
+                    count, network_id, (unsigned long long)(uintptr_t)source,
+                    (unsigned long long)vtable, state ? state->type : 0,
+                    ReadU32((uintptr_t)source + 0x658u, 0), ReadU32((uintptr_t)source + 0x65Cu, 0));
+        }
+    }
+    return checked;
+}
+
+static void InstallNetworkStateGuard(void)
+{
+    size_t size = 0;
+    uintptr_t base = ExeBase(&size);
+    if (g_network_read_original || !hf || !hf->hook) return;
+    if (!UkNetworkReadPinned(base, size, hf->read_code)) {
+        hf->log(self, "CHAOS_NETWORK_STATE: installed=0 reason=code_pin");
+        return;
+    }
+    int result = hf->hook(self, base + UK_NETWORK_READ_RVA, (void*)ReadNetworkState,
+                          (void**)&g_network_read_original);
+    hf->log(self, "CHAOS_NETWORK_STATE: installed=%d result=%d", result == 0, result);
+}
+
 static void UltrakillTryEnlargePhysicsPools(void)
 {
     if (g_ultrakill.pools_status != 0 || !hf || !hf->read || !hf->write) return;
@@ -2120,13 +3180,13 @@ static void UltrakillTryEnlargePhysicsPools(void)
     if (rc == 1) {
         g_ultrakill.pools_status = 1;
         hf->log(self,
-                "CHAOS_ULTRAKILL_POOLS: enlarged=1 ragdolls=8192 ragdoll_actors=262144 motions=262144 bodies=524288 dynamic=262144 keyframed=65536");
+                "CHAOS_ULTRAKILL_POOLS: enlarged=1 ragdolls=2048 ragdoll_actors=65536 motions=131072 bodies=524288 static=524288 dynamic=131072 keyframed=32768");
     } else if (rc == 0) {
         g_ultrakill.pools_status = -1;
         hf->log(self, "CHAOS_ULTRAKILL_POOLS: enlarged=0 reason=physics_setup_already_ran");
     } else {
         g_ultrakill.pools_status = -1;
-        hf->log(self, "CHAOS_ULTRAKILL_POOLS: enlarged=0 reason=pin_mismatch_left_default");
+        hf->log(self, "CHAOS_ULTRAKILL_POOLS: enlarged=0 reason=pin_or_write_failure_rollback_status=%d", rc);
     }
 }
 
@@ -2156,6 +3216,13 @@ static void OnGameLoaded(HfMod* mod, HfEvent ev, void* user)
     (void)mod; (void)ev; (void)user;
 #ifndef CHAOS_UNIT_TEST
     UltrakillTryEnlargePhysicsPools();
+    size_t scratch_size = 0;
+    uintptr_t scratch_base = ExeBase(&scratch_size);
+    int scratch_result = UltrakillPatchScratchWithOps(scratch_base, scratch_size, hf->read, hf->write);
+    hf->log(self, "CHAOS_CITY_SCRATCH: result=%d reserve_mib=512 commit=on_demand", scratch_result);
+    InstallNetworkStateGuard();
+    InstallRayQueryGuard();
+    InstallNetworkListLayout();
 #endif
     UltrakillTryInstallTextHook("HF_EVENT_GAME_LOADED");
     ChaosEnsureD12SlotAndItemEx(1);
@@ -2179,7 +3246,8 @@ static int FindTheaterRingAnchor(uintptr_t gbase, const float (*players)[3], int
     if (living <= 0 || !ReadPtr(gbase + CHAOS_ENCOUNTER_RVA, &em)) return 0;
     int start_p = (int)(NextRand() % (uint32_t)living);
     float span = (max_r > min_r) ? (max_r - min_r) : 20.0f;
-    for (int attempt = 0; attempt < 12; attempt++) {
+    float min_all = (min_r >= 90.0f) ? 68.0f : 42.0f;
+    for (int attempt = 0; attempt < 14; attempt++) {
         int pi = (start_p + attempt) % living;
         float angle = (float)(NextRand() % 3600u) * (3.14159265f / 1800.0f);
         float radius = min_r + (float)(NextRand() % 1000u) * 0.001f * span;
@@ -2191,7 +3259,7 @@ static int FindTheaterRingAnchor(uintptr_t gbase, const float (*players)[3], int
         float candidate[3] = {0.0f, 0.0f, 0.0f};
         CallProjectAnchor(gbase, (void*)em, candidate, seed);
         if (!ChaosAnchorValidRange(candidate, players[pi], players, living,
-                                   min_r - 6.0f, max_r + 12.0f, 32.0f, 42.0f))
+                                   min_r - 6.0f, max_r + 12.0f, min_all, 42.0f))
             continue;
         memcpy(out_anchor, candidate, 12);
         memcpy(out_player, players[pi], 12);
@@ -2200,8 +3268,8 @@ static int FindTheaterRingAnchor(uintptr_t gbase, const float (*players)[3], int
     return 0;
 }
 
-static int EnqueueTheaterPlatoon(int faction, int diff, int count, uint32_t flags,
-                                 const float anchor[3], const float target[3])
+static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t flags,
+                                   const float anchor[3], const float target[3], uint8_t is_wave_overflow)
 {
     if (faction < 0 || faction >= CHAOS_FACTIONS || !g_rosters_loaded[faction] || count <= 0) return 0;
     int enqueued = 0;
@@ -2214,17 +3282,18 @@ static int EnqueueTheaterPlatoon(int faction, int diff, int count, uint32_t flag
             const ChaosRosterUnit* u = &g_rosters[faction][idxs[i]];
             if (!u->valid || !u->row_addr) continue;
             float angle = (float)(base + i) * (6.2831853f / (float)count);
-            float rad = 2.0f + 1.2f * (float)((base + i) % 4);
+            float rad = 2.4f + 1.35f * (float)((base + i) % 6); /* Cohesive 2.4..9.2m swarm cluster */
             ChaosSpawnJob job;
             memset(&job, 0, sizeof job);
             job.faction = (uint8_t)faction;
             job.row_slot = (uint8_t)idxs[i];
+            job.is_wave_overflow = is_wave_overflow;
             job.flags = flags;
             job.pos[0] = anchor[0] + rad * cosf(angle);
             job.pos[1] = anchor[1] + rad * sinf(angle);
             job.pos[2] = anchor[2];
             memcpy(job.target, target, 12);
-            job.delay_s = 0.05f * (float)((base + i) & 7);
+            job.delay_s = 0.04f * (float)((base + i) & 7);
             if (!ChaosSpawnQueuePush(&g_spawn_queue, &job)) return enqueued;
             ++enqueued;
         }
@@ -2232,24 +3301,47 @@ static int EnqueueTheaterPlatoon(int faction, int diff, int count, uint32_t flag
     return enqueued;
 }
 
+static int EnqueueTheaterPlatoon(int faction, int diff, int count, uint32_t flags,
+                                 const float anchor[3], const float target[3])
+{
+    return EnqueueTheaterPlatoonEx(faction, diff, count, flags, anchor, target, 0u);
+}
+
 static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
 {
+    if (!config.enabled) {
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        return;
+    }
     if (g_spawn_queue.count == 0u) return;
     ChaosRefreshEmSnapshot(gbase, clock_state.age);
-    if (!g_em_snap.valid || g_em_snap.free_slots < UK_EM_RESERVE_SLOTS) {
-        return; /* Hard 2,048-slot / <1,024-GwNav::Bot safety floor: fail closed on invalid read or low headroom! */
+    uint32_t reserve_floor = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
+    if (!g_em_snap.valid ||
+        g_em_snap.free_slots < reserve_floor ||
+        g_em_snap.walking_ai_slots >= UK_MAX_WALKING_AI_CAP) {
+        return; /* Hard <= 560 walking AI & EntityManager safety floor (< 1,024 GwNav::Bot)! */
     }
     if (!CallHasHeadroom(gbase, (void*)director, 3u, 1u)) {
         return;
     }
+    if (ChaosDirectorRosterFreeSlots(director) <= (int)CHAOS_DIRECTOR_ROSTER_RESERVE) return;
 
-    uint32_t budget = UK_MAX_SPAWNS_PER_FRAME;
-    uint32_t avail = g_em_snap.free_slots - UK_EM_RESERVE_SLOTS;
-    if (avail < budget) budget = avail;
+    uint32_t budget = (g_recent_frame_dt > 0.022f) ? 1u : UK_MAX_SPAWNS_PER_FRAME;
+    uint32_t avail_em = g_em_snap.free_slots - reserve_floor;
+    uint32_t avail_walk = UK_MAX_WALKING_AI_CAP - g_em_snap.walking_ai_slots;
+    if (avail_em < budget) budget = avail_em;
+    if (avail_walk < budget) budget = avail_walk;
 
+    const uint32_t bg_walk_cap = UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE;
     ChaosSpawnJob job;
-    for (uint32_t n = 0; n < budget && ChaosSpawnQueuePop(&g_spawn_queue, &job); ++n) {
+    for (uint32_t n = 0; n < budget; ++n) {
+        int allow_bg = (g_em_snap.walking_ai_slots < bg_walk_cap) ? 1 : 0;
+        if (!ChaosSpawnQueuePopEligible(&g_spawn_queue, allow_bg, &job)) break;
         if (job.faction >= CHAOS_FACTIONS || job.row_slot >= CHAOS_CURATED_PER_FACTION) continue;
+        if (!((int)job.faction == g_native_faction ||
+              (g_faction_resident[job.faction] && PeersReadyForFaction(gbase, (int)job.faction)))) {
+            continue;
+        }
         const ChaosRosterUnit* u = &g_rosters[job.faction][job.row_slot];
         if (!u->valid || !u->row_addr) continue;
         void* slot = CallSpawnRosterRow(gbase, (void*)director, (const void*)u->row_addr,
@@ -2262,13 +3354,56 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         if (g_em_snap.valid && g_em_snap.free_slots > 0u) {
             --g_em_snap.free_slots;
             ++g_em_snap.live_slots;
+            ++g_em_snap.em_walking_ai_slots;
+            ++g_em_snap.walking_ai_slots;
         }
+    }
+}
+
+static void UltrakillSyncDirectorPatrolValve(int close_valve)
+{
+    HfDifficultySettings* active_row = NULL;
+    const HfDifficultySettings* base_row = NULL;
+    if (g_d12_slot.state == 1 && g_d12_slot.row12 != NULL) {
+        active_row = g_d12_slot.row12;
+        base_row = (const HfDifficultySettings*)g_d12_slot.row12_baseline;
+    } else if (g_ultrakill.d12_applied && g_ultrakill.d11_snapshot_valid &&
+               hf && hf->size >= offsetof(HfApi, difficulty_row) + sizeof(hf->difficulty_row) && hf->difficulty_row) {
+        active_row = (HfDifficultySettings*)hf->difficulty_row(11u);
+        base_row = (const HfDifficultySettings*)g_ultrakill.d11_baseline;
+    }
+    if (!active_row) return;
+
+    (void)base_row;
+    if (close_valve) {
+        if (!g_ultrakill.director_valve_closed) {
+            for (int f = 0; f < 3; ++f) {
+                active_row->patrol_cap[f] = 0u;
+                active_row->patrol_interval[f] = 9999.0f;
+            }
+            active_row->encounter_points = 0.0f;
+            active_row->spawner_cooldown = 9999.0f;
+            uint32_t zero_reinf = 0u;
+            memcpy((uint8_t*)active_row + UK_DIFF_REINFORCE_CAP_OFF, &zero_reinf, sizeof zero_reinf);
+            g_ultrakill.director_valve_closed = 1;
+        }
+    } else if (g_ultrakill.director_valve_closed) {
+        for (int f = 0; f < 3; ++f) {
+            active_row->patrol_cap[f] = 24u;
+            active_row->patrol_interval[f] = 30.0f;
+        }
+        active_row->encounter_points = 1500.0f;
+        active_row->spawner_cooldown = 10.0f;
+        uint32_t reinf_cap = 96u;
+        memcpy((uint8_t*)active_row + UK_DIFF_REINFORCE_CAP_OFF, &reinf_cap, sizeof reinf_cap);
+        g_ultrakill.director_valve_closed = 0;
     }
 }
 
 static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, float dt)
 {
-    /* Expand playable radius factor on 2x generated missions (lg+0x2D70: 0.76 -> 0.92 = 942 m). */
+    /* Observe HellForge Level 11/12 2.0x generated playable & border radii (~780 m playable / 1,022 m border)
+     * without shrinking or overwriting lg+0x2D70! */
     uintptr_t ctx = 0, lg = 0;
     uint32_t mode = 0;
     if (ReadPtr(gbase + UK_CONTEXT_RVA, &ctx) && ReadPtr(ctx + UK_CONTEXT_LG_OFF, &lg) &&
@@ -2276,46 +3411,45 @@ static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, flo
         float cur_r = 0.0f, border_r = 0.0f;
         if (ReadMem(lg + UK_LG_PLAYABLE_RADIUS_OFF, &cur_r, 4) &&
             ReadMem(lg + UK_LG_BORDER_RADIUS_OFF, &border_r, 4) &&
-            isfinite(cur_r) && isfinite(border_r) && border_r >= 0.82f) {
-            float want_r = 0.92f;
-            if (g_host_opts.map_radius_permille >= 380 && g_host_opts.map_radius_permille <= 940) {
-                want_r = (float)g_host_opts.map_radius_permille / 1000.0f;
-            }
-            if (want_r > border_r - 0.01f) want_r = border_r - 0.01f;
-            if (want_r > cur_r + 0.005f) {
-                uint32_t bits = 0;
-                memcpy(&bits, &want_r, 4);
-                if (ChaosWriteDataU32(lg + UK_LG_PLAYABLE_RADIUS_OFF, bits)) {
-                    cur_r = want_r;
-                    float rm = cur_r * 1024.0f;
-                    float area = 3.14159265f * rm * rm * 1e-6f;
-                    hf->log(self, "CHAOS_ULTRAKILL_AREA: radius_factor=%.3f radius_m=%.1f area_km2=%.2f border_m=%.1f",
-                            (double)cur_r, (double)rm, (double)area, (double)(border_r * 1024.0f));
-                }
+            isfinite(cur_r) && isfinite(border_r) && cur_r > 0.25f && border_r >= 0.45f) {
+            if (fabsf(cur_r - g_ultrakill.live_radius_factor) > 0.005f) {
+                float rm = cur_r * 1024.0f;
+                float area = 3.14159265f * rm * rm * 1e-6f;
+                hf->log(self, "CHAOS_ULTRAKILL_AREA: radius_factor=%.3f radius_m=%.1f area_km2=%.2f border_m=%.1f",
+                        (double)cur_r, (double)rm, (double)area, (double)(border_r * 1024.0f));
             }
             g_ultrakill.live_radius_factor = cur_r;
         }
     }
 
-    /* Active Director reinforcement valve: clamp native reinforcement_budget to 0 immediately when live
-     * EntityManager occupancy reaches 780 so native spawners + SEAF never approach the 1,024 GwNav::Bot
-     * ceiling (~1,175 EM slots at helldivers2.exe+0x801b03), and gently replenish when below 680. */
-    if (director && g_em_snap.valid && g_em_snap.live_slots >= 780u) {
-        float cur_budget = 0.0f;
-        if (ReadMem(director + UK_DIR_REINFORCE_BUDGET_OFF, &cur_budget, 4) &&
-            isfinite(cur_budget) && cur_budget > 0.0f) {
-            uint32_t zero_bits = 0u;
-            ChaosWriteDataU32(director + UK_DIR_REINFORCE_BUDGET_OFF, zero_bits);
+    /* Tight Director patrol & reinforcement valve (<= 560 true walking AI):
+     * Close native patrol/traveller/straggler caps and zero reinforce_budget whenever true walking AI >= 480
+     * (or EM free slots < 256) so D12 outposts + Pelicans NEVER approach the 1,024 GwNav::Bot ceiling
+     * while 700-850 static map entities in EntityManager never falsely choke spawns. */
+    if (g_em_snap.valid &&
+        (g_em_snap.walking_ai_slots >= UK_DIRECTOR_VALVE_STOP_WALKING ||
+         g_em_snap.free_slots < UK_EM_RESERVE_SLOTS)) {
+        UltrakillSyncDirectorPatrolValve(1);
+        if (director) {
+            float cur_budget = 0.0f;
+            if (ReadMem(director + UK_DIR_REINFORCE_BUDGET_OFF, &cur_budget, 4) &&
+                isfinite(cur_budget) && cur_budget > 0.0f) {
+                uint32_t zero_bits = 0u;
+                ChaosWriteDataU32(director + UK_DIR_REINFORCE_BUDGET_OFF, zero_bits);
+            }
         }
-    } else {
+    } else if (g_em_snap.valid &&
+               g_em_snap.walking_ai_slots <= UK_DIRECTOR_VALVE_RESUME_WALKING &&
+               g_em_snap.free_slots >= UK_EM_RESERVE_SLOTS + 64u) {
+        UltrakillSyncDirectorPatrolValve(0);
         g_ultrakill.budget_refresh_s -= dt;
         if (g_ultrakill.budget_refresh_s <= 0.0f) {
             g_ultrakill.budget_refresh_s = 4.0f;
             float cur_budget = 0.0f;
-            if (director && g_em_snap.valid && g_em_snap.live_slots < 680u &&
+            if (director &&
                 ReadMem(director + UK_DIR_REINFORCE_BUDGET_OFF, &cur_budget, 4) &&
-                isfinite(cur_budget) && cur_budget < 600.0f) {
-                float topup = 900.0f;
+                isfinite(cur_budget) && cur_budget < 500.0f) {
+                float topup = 750.0f;
                 uint32_t bits = 0;
                 memcpy(&bits, &topup, 4);
                 ChaosWriteDataU32(director + UK_DIR_REINFORCE_BUDGET_OFF, bits);
@@ -2324,21 +3458,30 @@ static void UltrakillSyncMissionTheater(uintptr_t gbase, uintptr_t director, flo
     }
 }
 
+static int ProjectileExecuted(int result)
+{
+    /* WAITING must be retried; QUEUED has no synchronous execution result. */
+    return result == HF_ACT_DONE || result == HF_ACT_REQUESTED;
+}
+
 static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
                                      const float (*players)[3], int living, float dt)
 {
     if (living <= 0) return;
     int live_diff = ChaosLiveMissionDifficulty(gbase);
     int want_virtual = UltrakillTargetVirtualUnitsForDiff(&g_host_opts, live_diff);
-    float max_map_r = (g_ultrakill.live_radius_factor > 0.40f ? g_ultrakill.live_radius_factor : 0.92f) * 1024.0f - 35.0f;
+    float max_map_r = (g_ultrakill.live_radius_factor > 0.40f && g_ultrakill.live_radius_factor <= 1.05f)
+                      ? (g_ultrakill.live_radius_factor * 1024.0f - 25.0f)
+                      : 755.0f;
     if (max_map_r < 320.0f) max_map_r = 320.0f;
-    if (max_map_r > 920.0f) max_map_r = 920.0f;
+    if (max_map_r > 960.0f) max_map_r = 960.0f;
 
-    g_ultrakill.salvo_budget_tokens += dt * 3.0f;
-    if (g_ultrakill.salvo_budget_tokens > 2.0f) g_ultrakill.salvo_budget_tokens = 2.0f;
+    g_ultrakill.salvo_budget_tokens += dt * 3.5f;
+    if (g_ultrakill.salvo_budget_tokens > 3.0f) g_ultrakill.salvo_budget_tokens = 3.0f;
+    uint32_t reserve_floor = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
     int can_fire_proj = (hf && hf->size >= offsetof(HfApi, spawn_projectile) + sizeof(hf->spawn_projectile) &&
                          hf->spawn_projectile != NULL &&
-                         g_em_snap.valid && g_em_snap.free_slots >= UK_EM_RESERVE_SLOTS);
+                         g_em_snap.valid && g_em_snap.free_slots >= reserve_floor);
 
     uint32_t active_regs = 0u, active_units = 0u;
     int first_free = -1;
@@ -2379,29 +3522,38 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
             if (d2 < nearest_d2) { nearest_d2 = d2; nearest_p = p; }
         }
 
-        /* Promote outer enemy regiment into real EntityManager AI when players close within 185m! */
-        if (b->faction < CHAOS_FACTIONS && nearest_d2 < 185.0f * 185.0f &&
-            g_rosters_loaded[b->faction] && g_faction_resident[b->faction] &&
-            g_spawn_queue.count + b->unit_count < UK_SPAWN_QUEUE_CAP &&
-            g_em_snap.valid && g_em_snap.free_slots >= UK_EM_RESERVE_SLOTS + 36u) {
-            uint32_t flags = (b->faction == CHAOS_BUGS) ? 0x24u : 0x3Cu;
-            int promoted = EnqueueTheaterPlatoon((int)b->faction, diff, (int)b->unit_count, flags,
-                                                 b->pos, players[nearest_p]);
-            if (promoted > 0) {
-                g_ultrakill.promotions_total += (uint32_t)promoted;
-                b->active = 0u;
-                continue;
+        /* Promote outer enemy regiment into a cohesive 18-24 unit real swarm when players close within 135 m! */
+        {
+            int eff_native = (native >= 0) ? native : g_native_faction;
+            int fac_ready = (b->faction < CHAOS_FACTIONS) &&
+                            g_rosters_loaded[b->faction] &&
+                            (((int)b->faction == eff_native) ||
+                             (g_faction_resident[b->faction] && PeersReadyForFaction(gbase, (int)b->faction)));
+            if (config.enabled && fac_ready && nearest_d2 < 135.0f * 135.0f &&
+                g_spawn_queue.count + 24u < UK_SPAWN_QUEUE_CAP &&
+                g_em_snap.valid &&
+                g_em_snap.free_slots >= reserve_floor + 28u &&
+                g_em_snap.walking_ai_slots + g_spawn_queue.count + 24u <= (UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE)) {
+                uint32_t flags = (b->faction == CHAOS_BUGS) ? 0x24u : 0x3Cu;
+                int swarm_n = (b->unit_count >= 18u) ? (int)b->unit_count : 20;
+                int promoted = EnqueueTheaterPlatoon((int)b->faction, diff, swarm_n, flags,
+                                                     b->pos, players[nearest_p]);
+                if (promoted > 0) {
+                    g_ultrakill.promotions_total += (uint32_t)promoted;
+                    b->active = 0u;
+                    continue;
+                }
             }
         }
 
-        /* Steer gently toward combat ring around players (240..520m) */
+        /* Steer into the visible 150..365 m battle ring framing the squad */
         if (nearest_d2 > 1.0f) {
             float dist = sqrtf(nearest_d2);
             float dir_x = (players[nearest_p][0] - b->pos[0]) / dist;
             float dir_y = (players[nearest_p][1] - b->pos[1]) / dist;
             float tangent_x = -dir_y;
             float tangent_y = dir_x;
-            float radial = (dist > 480.0f) ? 2.4f : (dist < 220.0f ? -2.2f : 0.4f);
+            float radial = (dist > 365.0f) ? 3.2f : (dist < 150.0f ? -2.6f : 0.4f);
             float swirl = (b->faction == UK_VIRTUAL_FACTION_CLONES) ? 2.2f : -2.2f;
             b->vel[0] = dir_x * radial + tangent_x * swirl;
             b->vel[1] = dir_y * radial + tangent_y * swirl;
@@ -2411,29 +3563,27 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
         if (b->faction == UK_VIRTUAL_FACTION_CLONES) last_clone_idx = (int)i;
         else last_enemy_idx = (int)i;
 
-        /* Exchange non-explosive sky-arc laser salvos between CIS & Republic regiments within resident range */
+        /* Exchange visible non-explosive laser salvos strictly inside 140..380 m around the squad */
         if (can_fire_proj && b->fire_cooldown <= 0.0f && g_ultrakill.salvo_budget_tokens >= 1.0f &&
-            nearest_d2 >= 90.0f * 90.0f && nearest_d2 <= 360.0f * 360.0f) {
+            nearest_d2 >= 140.0f * 140.0f && nearest_d2 <= 380.0f * 380.0f) {
             int opp_idx = (b->faction == UK_VIRTUAL_FACTION_CLONES) ? last_enemy_idx : last_clone_idx;
             if (opp_idx >= 0 && g_ultrakill.battalions[opp_idx].active) {
                 const ChaosVirtualBattalion* opp = &g_ultrakill.battalions[opp_idx];
                 float dx = opp->pos[0] - b->pos[0];
                 float dy = opp->pos[1] - b->pos[1];
                 float len2d = sqrtf(dx * dx + dy * dy);
-                if (len2d >= 25.0f && len2d <= 340.0f) {
-                    float base_z = players[nearest_p][2] + 26.0f;
-                    if (base_z < 30.0f) base_z = 30.0f;
+                if (len2d >= 20.0f && len2d <= 280.0f) {
+                    float base_z = players[nearest_p][2] + 12.0f;
+                    if (base_z < 16.0f) base_z = 16.0f;
                     float muzzle[3] = {b->pos[0], b->pos[1], base_z};
-                    float dir[3] = {dx / len2d, dy / len2d, 0.08f};
-                    /* Pure non-explosive laser bolts ONLY (never explosive plasma that invokes RequestExplosion
-                     * at game.dll+0x144c414 against far unloaded Havok broadphase terrain). */
+                    float dir[3] = {dx / len2d, dy / len2d, -0.03f};
                     uint32_t proj = (b->faction == UK_VIRTUAL_FACTION_CLONES)
                                     ? HF_PROJECTILE_LAS12_SAI
                                     : HF_PROJECTILE_LAS58_TALON;
-                    hf->spawn_projectile(self, proj, muzzle, dir);
+                    int fired = hf->spawn_projectile(self, proj, muzzle, dir);
                     g_ultrakill.salvo_budget_tokens -= 1.0f;
-                    ++g_ultrakill.salvos_fired_total;
-                    b->fire_cooldown = 1.25f + (float)(NextRand() % 900u) * 0.001f;
+                    if (ProjectileExecuted(fired)) ++g_ultrakill.salvos_fired_total;
+                    b->fire_cooldown = 1.05f + (float)(NextRand() % 800u) * 0.001f;
                 }
             }
         }
@@ -2442,7 +3592,7 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
         active_units += b->unit_count;
     }
 
-    /* Spawn up to 8 new outer-ring regiments per tick until outer virtual force meets theater target */
+    /* Spawn up to 8 new outer-ring regiments per tick in the 145..375 m ring until virtual force meets target */
     int spawns_left = 8;
     while ((int)active_units < want_virtual && spawns_left-- > 0) {
         int slot = -1;
@@ -2453,7 +3603,7 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
 
         int pi = (int)(NextRand() % (uint32_t)living);
         float angle = (float)(NextRand() % 3600u) * (3.14159265f / 1800.0f);
-        float radius = 235.0f + (float)(NextRand() % 560u); /* 235..795m across the 942m theater */
+        float radius = 145.0f + (float)(NextRand() % 230u); /* 145..375 m visible horizon ring */
         float px = players[pi][0] + radius * cosf(angle);
         float py = players[pi][1] + radius * sinf(angle);
         float r2 = px * px + py * py;
@@ -2466,25 +3616,1141 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
         ChaosVirtualBattalion* nb = &g_ultrakill.battalions[slot];
         memset(nb, 0, sizeof *nb);
         nb->active = 1u;
-        if ((NextRand() % 100u) < 38u) {
-            nb->faction = UK_VIRTUAL_FACTION_CLONES; /* Grand Army of the Republic outer battalion */
+        if ((NextRand() % 100u) < 40u) {
+            nb->faction = UK_VIRTUAL_FACTION_CLONES;
         } else {
-            int ef = ChaosChooseEx(&config, native, diff, 1, NextRand());
-            nb->faction = (uint8_t)((ef >= 0 && ef < CHAOS_FACTIONS) ? ef : native);
+            int ef = ChaosChooseForeignRotated(&config, native, diff, g_last_foreign_faction, NextRand());
+            if (ef < 0 || (NextRand() % 100u) < 35u) ef = native;
+            nb->faction = (uint8_t)((ef >= 0 && ef < CHAOS_FACTIONS) ? ef : 0);
         }
-        nb->unit_count = (uint8_t)(10u + (NextRand() % 3u)); /* 10..12 troopers/regiment */
+        nb->unit_count = (uint8_t)(10u + (NextRand() % 5u));
         nb->pos[0] = px;
         nb->pos[1] = py;
         nb->pos[2] = players[pi][2] + 2.0f;
-        nb->fire_cooldown = 0.35f + (float)(NextRand() % 1000u) * 0.001f;
-        nb->ttl = 75.0f + (float)(NextRand() % 45u);
+        nb->fire_cooldown = 0.25f + (float)(NextRand() % 900u) * 0.001f;
+        nb->ttl = 65.0f + (float)(NextRand() % 40u);
         ++active_regs;
         active_units += nb->unit_count;
     }
 
     g_ultrakill.virtual_regiments_active = active_regs;
     g_ultrakill.virtual_units_total = active_units;
-    (void)gbase;
+}
+
+/* ---- Deliverable 5A: Periodic Friendly Eagle Storm & Enemy Gunship Strafing Runs (D11 & D12) ------------------- */
+
+/* Requests & verifies auxiliary mission package bundles strictly via refmap-checked CallPkgRequest + ChaosRecordOwnedPkg
+ * (never hf->load_package, avoiding both 60 Hz non-catalogue log floods and permanent session package leaks). */
+static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t esize,
+                                     const uint64_t* pkgs, int pkg_count,
+                                     int* io_requested, int* io_resident)
+{
+    if (*io_resident) return 1;
+    uint64_t unique_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
+    int unique_cnt = 0;
+    for (int i = 0; i < pkg_count; ++i) {
+        uint64_t pid = pkgs[i];
+        if (pid == 0ULL || pid == ~0ULL) continue;
+        int dup = 0;
+        for (int j = 0; j < unique_cnt; ++j) {
+            if (unique_pkgs[j] == pid) { dup = 1; break; }
+        }
+        if (!dup && unique_cnt < CHAOS_MAX_AUX_BUNDLE_PKGS) {
+            unique_pkgs[unique_cnt++] = pid;
+        }
+    }
+    if (unique_cnt == 0) return 0;
+
+    if (!*io_requested && gbase && g_pins_ok) {
+        uintptr_t pkg_sys = 0, map_addr = 0;
+        uint32_t map_cap = 0;
+        uint64_t empty_key = 0;
+        int heap_owned = 0;
+        uint8_t* map_buf = ChaosReadRefMapBuffer(gbase, &pkg_sys, &map_addr, &map_cap, &empty_key, &heap_owned);
+        if (map_buf && pkg_sys) {
+            int all_handled = 1;
+            for (int k = 0; k < unique_cnt; ++k) {
+                uint64_t pid = unique_pkgs[k];
+                if (ChaosOwnsPkg(pid)) continue;
+                uint32_t used = 0, slot_idx = 0xFFFFFFFFu;
+                uint64_t refcnt = 0ULL;
+                int already = 0;
+                if (!ChaosRefMapInspect(map_buf, map_cap, empty_key, pid, &used, &already, &slot_idx, &refcnt)) {
+                    all_handled = 0;
+                    break;
+                }
+                ChaosRecordOwnedPkg(pid);
+                CallPkgRequest(gbase, (void*)pkg_sys, &pid, 1u);
+                if (!ReadMem(map_addr, map_buf, (size_t)map_cap * 16u)) {
+                    all_handled = 0;
+                    break;
+                }
+            }
+            if (all_handled) *io_requested = 1;
+        }
+        if (heap_owned && map_buf) free(map_buf);
+    }
+
+    if (*io_requested) {
+        int ready = CallPkgsIdle(gbase) != 0;
+        for (int k = 0; ready && k < unique_cnt; ++k) {
+            if (PackageStateExe(ebase, esize, unique_pkgs[k]) != 2) ready = 0;
+        }
+        if (ready) {
+            *io_resident = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ChaosBuildAtteBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS])
+{
+    int n = 0;
+    if (gbase && g_pins_ok) {
+        const uint8_t* rec = CallLookupEntityPkgs(gbase, CHAOS_ENTITY_EXO49_ATTE);
+        if (rec) {
+            uint64_t p0 = 0ULL, p1 = 0ULL;
+            if (ReadMem((uintptr_t)rec + 8u, &p0, 8) && p0 != 0ULL && p0 != ~0ULL) out_pkgs[n++] = p0;
+            if (ReadMem((uintptr_t)rec + 16u, &p1, 8) && p1 != 0ULL && p1 != ~0ULL) out_pkgs[n++] = p1;
+        }
+    }
+    out_pkgs[n++] = CHAOS_PKG_COMBAT_WALKER;
+    out_pkgs[n++] = CHAOS_PKG_EXO49_ATTE;
+    return n;
+}
+
+static int ChaosPointClearOfPlayers(const float pt[3], const float (*players)[3], int living, float min_r)
+{
+    float r2 = min_r * min_r;
+    for (int i = 0; i < living; ++i) {
+        float dx = pt[0] - players[i][0];
+        float dy = pt[1] - players[i][1];
+        if (dx * dx + dy * dy < r2) return 0;
+    }
+    return 1;
+}
+
+static int ChaosPickAirRunTarget(uintptr_t gbase, const float (*players)[3], int living,
+                                 float min_r, float max_r, float min_clear_r,
+                                 float out_pos[3], float out_dir[2])
+{
+    if (living <= 0) return 0;
+    /* Prefer a live tracked enemy inside min_r..max_r relative to the NEAREST living co-op player */
+    int limit = (g_tracker.high_water > 0 && g_tracker.high_water <= CHAOS_MAX_TRACKED)
+                ? g_tracker.high_water : CHAOS_MAX_TRACKED;
+    for (int i = 0; i < limit; ++i) {
+        if (!g_tracker.units[i].active) continue;
+        float epos[3];
+        if (!EntityPosition(gbase, g_tracker.units[i].entity, epos)) continue;
+        if (!ChaosPointClearOfPlayers(epos, players, living, min_clear_r)) continue;
+        float best_d2 = 1e30f;
+        int best_p = 0;
+        for (int p = 0; p < living; ++p) {
+            float pdx = epos[0] - players[p][0];
+            float pdy = epos[1] - players[p][1];
+            float pd2 = pdx * pdx + pdy * pdy;
+            if (pd2 < best_d2) {
+                best_d2 = pd2;
+                best_p = p;
+            }
+        }
+        if (best_d2 >= min_r * min_r && best_d2 <= max_r * max_r && best_d2 > 1.0f) {
+            float dx = epos[0] - players[best_p][0];
+            float dy = epos[1] - players[best_p][1];
+            float d = sqrtf(best_d2);
+            memcpy(out_pos, epos, 12);
+            out_dir[0] = -dy / d;
+            out_dir[1] = dx / d;
+            return 1;
+        }
+    }
+
+    uintptr_t em = 0;
+    int has_em = ReadPtr(gbase + CHAOS_ENCOUNTER_RVA, &em);
+    int pi = (int)(NextRand() % (uint32_t)living);
+    for (int attempt = 0; attempt < 12; ++attempt) {
+        float ang = (float)(NextRand() % 3600u) * (3.14159265f / 1800.0f);
+        float rad = min_r + (float)(NextRand() % 1000u) * 0.001f * (max_r - min_r);
+        float cand[3] = {
+            players[pi][0] + rad * cosf(ang),
+            players[pi][1] + rad * sinf(ang),
+            players[pi][2]
+        };
+        if (has_em) {
+            float proj[3] = {0.0f, 0.0f, 0.0f};
+            CallProjectAnchor(gbase, (void*)em, proj, cand);
+            if (isfinite(proj[0]) && isfinite(proj[1]) && isfinite(proj[2]) &&
+                !(proj[0] == 0.0f && proj[1] == 0.0f && proj[2] == 0.0f)) {
+                memcpy(cand, proj, 12);
+            }
+        }
+        if (!ChaosPointClearOfPlayers(cand, players, living, min_clear_r)) continue;
+        memcpy(out_pos, cand, 12);
+        out_dir[0] = -sinf(ang);
+        out_dir[1] = cosf(ang);
+        return 1;
+    }
+    return 0;
+}
+
+static int ChaosBuildEagleAirBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS])
+{
+    int n = 0;
+    out_pkgs[n++] = CHAOS_PKG_EAGLE_BASE;
+    if (gbase && g_pins_ok) {
+        const uint64_t ents[2] = {CHAOS_ENTITY_EAGLE_STORM, CHAOS_ENTITY_EAGLE_AIRSTRIKE};
+        for (int e = 0; e < 2 && n + 1 < CHAOS_MAX_AUX_BUNDLE_PKGS; ++e) {
+            const uint8_t* rec = CallLookupEntityPkgs(gbase, ents[e]);
+            if (!rec) continue;
+            uint64_t p0 = 0ULL, p1 = 0ULL;
+            if (ReadMem((uintptr_t)rec + 8u, &p0, 8) && p0 != 0ULL && p0 != ~0ULL && n < CHAOS_MAX_AUX_BUNDLE_PKGS)
+                out_pkgs[n++] = p0;
+            if (ReadMem((uintptr_t)rec + 16u, &p1, 8) && p1 != 0ULL && p1 != ~0ULL && n < CHAOS_MAX_AUX_BUNDLE_PKGS)
+                out_pkgs[n++] = p1;
+        }
+    }
+    return n;
+}
+
+static int ChaosBuildGunshipBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS])
+{
+    int n = 0;
+    if (gbase && g_pins_ok) {
+        const uint8_t* rec = CallLookupEntityPkgs(gbase, CHAOS_ENTITY_GUNSHIP);
+        if (rec) {
+            uint64_t p0 = 0ULL, p1 = 0ULL;
+            if (ReadMem((uintptr_t)rec + 8u, &p0, 8) && p0 != 0ULL && p0 != ~0ULL) out_pkgs[n++] = p0;
+            if (ReadMem((uintptr_t)rec + 16u, &p1, 8) && p1 != 0ULL && p1 != ~0ULL) out_pkgs[n++] = p1;
+        }
+    }
+    out_pkgs[n++] = kBaseFactionPackages[CHAOS_BOTS][0];
+    out_pkgs[n++] = kBaseFactionPackages[CHAOS_BOTS][1];
+    return n;
+}
+
+static int SpawnEntityHullAtPose(uintptr_t gbase, uint64_t resource_id,
+                                 const float pos[3], float heading_rad, uint32_t* out_eid)
+{
+    if (out_eid) *out_eid = 0u;
+    if (!gbase || !g_pins_ok || !g_em_snap.valid || !g_em_snap.em_root || !resource_id) return 0;
+
+    uint16_t ctor_ready = 1u;
+#ifndef CHAOS_UNIT_TEST
+    if (!ReadMem(g_em_snap.em_root + 0xF3F828u, &ctor_ready, sizeof ctor_ready) || ctor_ready != 1u) {
+        return 0;
+    }
+#else
+    (void)ctor_ready;
+#endif
+    memset(s_atte_spawn_ctx, 0, sizeof s_atte_spawn_ctx);
+    memset(s_atte_spawn_creation, 0, sizeof s_atte_spawn_creation);
+    s_atte_spawn_creation[0] = 1u;
+    uint32_t unit_sentinel = 0x7FFFu;
+    memcpy(s_atte_spawn_creation + 4u, &unit_sentinel, 4u);
+
+    float c = cosf(heading_rad);
+    float s = sinf(heading_rad);
+    float transform[16] = {
+        c,    s,    0.0f, 0.0f,
+       -s,    c,    0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        pos[0], pos[1], pos[2], 1.0f
+    };
+    memcpy(s_atte_spawn_creation + 8u, transform, sizeof transform);
+    void* ctx_ptr = s_atte_spawn_ctx;
+    memcpy(s_atte_spawn_creation + 0x48u, &ctx_ptr, sizeof ctx_ptr);
+
+    uint32_t spawned_eid = 0u;
+    CallRequestEntitySpawn(gbase, &spawned_eid, resource_id, s_atte_spawn_creation);
+    if (spawned_eid == 0u || spawned_eid == 0xFFFFFFFFu) return 0;
+    if (out_eid) *out_eid = spawned_eid;
+    return 1;
+}
+
+static int EntityHasResourceInEm(uint32_t eid, uint64_t expected_res);
+
+static void ResolvePendingMigratedGunships(uintptr_t gbase, float dt)
+{
+    if (!Host()) return;
+    for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
+        if (g_air_runs.gunship_entities[i] == 0u && g_air_runs.gunship_net_ids[i] != 0u) {
+            uint32_t resolved = ResolveSharedGunshipEntity(g_air_runs.gunship_net_ids[i]);
+            if (resolved != 0u && EntityAlive(resolved, NULL)) {
+                ChaosRefreshEmSnapshot(gbase, clock_state.age);
+                if (g_em_snap.valid && EntityHasResourceInEm(resolved, CHAOS_ENTITY_GUNSHIP)) {
+                    g_air_runs.gunship_entities[i] = resolved;
+                    g_air_runs.gunship_net_ttl_s[i] = 0.0f;
+                    g_shared_dirty = 1;
+                    continue;
+                }
+            }
+            g_air_runs.gunship_net_ttl_s[i] -= dt;
+            if (g_air_runs.gunship_net_ttl_s[i] <= 0.0f) {
+                g_air_runs.gunship_net_ids[i] = 0u;
+                g_air_runs.gunship_net_ttl_s[i] = 0.0f;
+                g_shared_dirty = 1;
+            }
+        }
+    }
+}
+
+static void DespawnActiveGunships(uintptr_t gbase)
+{
+    uintptr_t em = 0;
+    int is_host = Host();
+    int have_em = (is_host && gbase && g_pins_ok && hf && hf->read && ReadPtr(gbase + CHAOS_ENTITIES_RVA, &em));
+    int changed = 0;
+    for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
+        uint32_t eid = g_air_runs.gunship_entities[i];
+        if (eid != 0u && eid != 0xFFFFFFFFu) {
+            if (have_em && EntityAuthorityAllowed(eid, 1u)) {
+                CallRemoveEntity(gbase, (void*)em, eid);
+            }
+            g_air_runs.gunship_entities[i] = 0u;
+            g_air_runs.gunship_net_ids[i] = 0u;
+            g_air_runs.gunship_net_ttl_s[i] = 0.0f;
+            changed = 1;
+        } else if (!is_host) {
+            g_air_runs.gunship_entities[i] = 0u;
+            g_air_runs.gunship_net_ids[i] = 0u;
+            g_air_runs.gunship_net_ttl_s[i] = 0.0f;
+        }
+    }
+    if (is_host && changed) {
+        g_shared_dirty = 1;
+    }
+}
+
+static const char* ChaosSortieKindName(int kind)
+{
+    switch (kind) {
+        case CHAOS_SORTIE_ARC170:      return "arc170";
+        case CHAOS_SORTIE_YWING:       return "ywing";
+        case CHAOS_SORTIE_VULTURE:     return "vulture";
+        case CHAOS_SORTIE_TIE_FIGHTER: return "tie_fighter";
+        case CHAOS_SORTIE_TIE_BOMBER:  return "tie_bomber";
+        default:                       return "arc170";
+    }
+}
+
+static float ChaosSortieDuration(int kind)
+{
+    return (kind == CHAOS_SORTIE_YWING || kind == CHAOS_SORTIE_TIE_BOMBER) ? 1.95f : 1.75f;
+}
+
+/* Atomically publishes the sortie file (temp write + MoveFileExA REPLACE_EXISTING) so menu_bridge.lua never
+ * reads a truncated payload. Returns 1 only when every write, fclose and the rename succeeded. */
+static int ChaosWriteAirSortiesState(unsigned mission_state)
+{
+    if (!air_sorties_path[0]) return 0;
+    if (mission_state == 0u && !g_air_sorties_file_dirty) return 1;
+    char tmp_path[2100];
+    int tn = snprintf(tmp_path, sizeof tmp_path, "%s.tmp", air_sorties_path);
+    if (tn <= 0 || (size_t)tn >= sizeof tmp_path) return 0;
+    FILE* f = fopen(tmp_path, "wb");
+    if (!f) return 0;
+    int ok = fprintf(f, "session=%lu\nstate=%u\n", token, mission_state) > 0;
+    if (ok && mission_state == HF_STATE_MISSION) {
+        for (int i = 0; ok && i < g_air_runs.sortie_ring_count; ++i) {
+            const ChaosAirSortieCmd* c = &g_air_runs.sortie_ring[i];
+            if (c->seq == 0u || c->kind == CHAOS_SORTIE_NONE) continue;
+            ok = fprintf(f, "s=%u,%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.2f\n",
+                         c->seq, ChaosSortieKindName(c->kind),
+                         (double)c->p0[0], (double)c->p0[1], (double)c->p0[2],
+                         (double)c->pm[0], (double)c->pm[1], (double)c->pm[2],
+                         (double)c->p1[0], (double)c->p1[1], (double)c->p1[2],
+                         (double)c->dur_s) > 0;
+        }
+    }
+    if (fflush(f) != 0) ok = 0;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok || !MoveFileExA(tmp_path, air_sorties_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileA(tmp_path);
+        return 0;
+    }
+    g_air_sorties_file_dirty = (mission_state == HF_STATE_MISSION) ? 1 : 0;
+    return 1;
+}
+
+/* Publishes a 100% crash-proof 3D low-altitude aircraft dive spline to ChaosAirSorties.values
+ * (spawned & animated in Stingray surface World by menu_bridge.lua, eliminating ActivateStratagemBeacon
+ * slot=-1 [rcx+8] Eagle hangar controller dereference at game.dll+0x6acb86!). Returns 0 (and leaves the
+ * sortie ring untouched) when the file could not be published. */
+static int ChaosDispatchLuaAirSortie(int kind, const float target_pos[3], const float dir2d[2],
+                                     float out_p0[3], float out_pm[3], float out_p1[3])
+{
+    if (!isfinite(target_pos[0]) || !isfinite(target_pos[1]) || !isfinite(target_pos[2]) ||
+        !isfinite(dir2d[0]) || !isfinite(dir2d[1]))
+        return 0;
+    float dlen = sqrtf(dir2d[0] * dir2d[0] + dir2d[1] * dir2d[1]);
+    float dx = (dlen > 0.01f) ? (dir2d[0] / dlen) : 1.0f;
+    float dy = (dlen > 0.01f) ? (dir2d[1] / dlen) : 0.0f;
+    int is_bomber = (kind == CHAOS_SORTIE_YWING || kind == CHAOS_SORTIE_TIE_BOMBER);
+    float entry_alt = is_bomber ? 54.0f : 56.0f;
+    float low_alt   = is_bomber ? 36.0f : 32.0f;
+    float exit_alt  = 58.0f;
+    float dur_s     = ChaosSortieDuration(kind);
+
+    ChaosAirSortieCmd cmd;
+    memset(&cmd, 0, sizeof cmd);
+    cmd.seq = ++g_air_sortie_seq;
+    if (cmd.seq == 0u) cmd.seq = ++g_air_sortie_seq;
+    cmd.kind = kind;
+    cmd.p0[0] = target_pos[0] - dx * 170.0f;
+    cmd.p0[1] = target_pos[1] - dy * 170.0f;
+    cmd.p0[2] = target_pos[2] + entry_alt;
+    cmd.pm[0] = target_pos[0];
+    cmd.pm[1] = target_pos[1];
+    cmd.pm[2] = target_pos[2] + low_alt;
+    cmd.p1[0] = target_pos[0] + dx * 150.0f;
+    cmd.p1[1] = target_pos[1] + dy * 150.0f;
+    cmd.p1[2] = target_pos[2] + exit_alt;
+    cmd.dur_s = dur_s;
+
+    ChaosAirSortieCmd saved_ring[CHAOS_SORTIE_RING_CAP];
+    int saved_count = g_air_runs.sortie_ring_count;
+    memcpy(saved_ring, g_air_runs.sortie_ring, sizeof saved_ring);
+    if (g_air_runs.sortie_ring_count < CHAOS_SORTIE_RING_CAP) {
+        g_air_runs.sortie_ring[g_air_runs.sortie_ring_count++] = cmd;
+    } else {
+        for (int i = 1; i < CHAOS_SORTIE_RING_CAP; ++i) {
+            g_air_runs.sortie_ring[i - 1] = g_air_runs.sortie_ring[i];
+        }
+        g_air_runs.sortie_ring[CHAOS_SORTIE_RING_CAP - 1] = cmd;
+    }
+    if (!ChaosWriteAirSortiesState(HF_STATE_MISSION)) {
+        memcpy(g_air_runs.sortie_ring, saved_ring, sizeof saved_ring);
+        g_air_runs.sortie_ring_count = saved_count;
+        return 0;
+    }
+
+    if (out_p0) memcpy(out_p0, cmd.p0, 12);
+    if (out_pm) memcpy(out_pm, cmd.pm, 12);
+    if (out_p1) memcpy(out_p1, cmd.p1, 12);
+    return 1;
+}
+
+static void ChaosEvalAirSplinePos(const float p0[3], const float pm[3], const float p1[3],
+                                  float u, float out[3])
+{
+    if (u < 0.0f) u = 0.0f;
+    if (u > 1.0f) u = 1.0f;
+    float om = 1.0f - u;
+    for (int a = 0; a < 3; ++a) {
+        float c = 2.0f * pm[a] - 0.5f * (p0[a] + p1[a]);
+        out[a] = om * om * p0[a] + 2.0f * om * u * c + u * u * p1[a];
+    }
+}
+
+static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esize, int live_diff,
+                                   const float (*living_pos)[3], int living_players, float dt)
+{
+    int is_host = Host();
+    int empire_mode = (InterlockedCompareExchange(&g_empire_mode_active, 0, 0) != 0);
+    if (is_host && landed) {
+        ResolvePendingMigratedGunships(gbase, dt);
+    }
+    if (!is_host || !landed || living_players <= 0 || !config.air_runs_enabled) {
+        g_air_runs.strafe_burst_rem = 0;
+        if (is_host && !config.air_runs_enabled) {
+            DespawnActiveGunships(gbase);
+        }
+        return;
+    }
+    if (live_diff < 11 && !ChaosIsUltrakillActiveInMission(gbase)) {
+        DespawnActiveGunships(gbase);
+        return;
+    }
+    if (empire_mode) {
+        DespawnActiveGunships(gbase);
+    }
+
+    ChaosRefreshEmSnapshot(gbase, clock_state.age);
+    uint32_t reserve_floor = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
+    int can_proj = (hf && hf->size >= offsetof(HfApi, spawn_projectile) + sizeof(hf->spawn_projectile) &&
+                    hf->spawn_projectile != NULL &&
+                    g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 8u);
+    int can_expl = (hf && hf->size >= offsetof(HfApi, spawn_explosion) + sizeof(hf->spawn_explosion) &&
+                    hf->spawn_explosion != NULL &&
+                    g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 8u);
+
+    {
+        uint64_t eagle_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
+        int eagle_cnt = ChaosBuildEagleAirBundle(gbase, eagle_pkgs);
+        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, eagle_pkgs, eagle_cnt,
+                                        &g_air_runs.eagle_pkg_requested, &g_air_runs.eagle_pkg_resident);
+
+        if (!empire_mode) {
+            uint64_t gs_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
+            int gs_cnt = ChaosBuildGunshipBundle(gbase, gs_pkgs);
+            (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, gs_pkgs, gs_cnt,
+                                            &g_air_runs.gunship_pkg_requested, &g_air_runs.gunship_pkg_resident);
+        }
+    }
+
+    /* Prune destroyed / shot-down CIS HMP Gunships so replacements can patrol in */
+    int active_gunships = 0;
+    int free_gs_slot = -1;
+    for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
+        uint32_t eid = g_air_runs.gunship_entities[i];
+        if (eid != 0u && eid != 0xFFFFFFFFu && EntityAlive(eid, NULL)) {
+            ++active_gunships;
+        } else if (eid == 0u && g_air_runs.gunship_net_ids[i] != 0u && g_air_runs.gunship_net_ttl_s[i] > 0.0f) {
+            ++active_gunships;
+        } else {
+            if (eid != 0u || g_air_runs.gunship_net_ids[i] != 0u) g_shared_dirty = 1;
+            g_air_runs.gunship_entities[i] = 0u;
+            g_air_runs.gunship_net_ids[i] = 0u;
+            g_air_runs.gunship_net_ttl_s[i] = 0.0f;
+            if (free_gs_slot < 0) free_gs_slot = i;
+        }
+    }
+
+    /* Drain 1:1 synchronized fighter cannon rakes + Y-Wing / Vulture ground blasts along the 3D dive spline.
+     * Match menu_bridge.lua's frame-dt guard (dt <= 0 || dt > 0.25 -> 1/60s) so >250 ms hitches cannot separate muzzles. */
+    float sortie_dt = (isfinite(dt) && dt > 0.0f && dt <= 0.25f) ? dt : (1.0f / 60.0f);
+    if (g_air_runs.strafe_burst_rem > 0) {
+        g_air_runs.strafe_age_s += sortie_dt;
+        if (g_air_runs.strafe_age_s > 5.0f) g_air_runs.strafe_burst_rem = 0;
+    }
+    if (g_air_runs.strafe_burst_rem > 0) {
+        g_air_runs.strafe_step_cd_s -= sortie_dt;
+        while (g_air_runs.strafe_burst_rem > 0 && g_air_runs.strafe_step_cd_s <= 0.0f) {
+            int step = g_air_runs.strafe_step_idx;
+            int is_bomber = (g_air_runs.strafe_kind == CHAOS_SORTIE_YWING ||
+                             g_air_runs.strafe_kind == CHAOS_SORTIE_TIE_BOMBER);
+            g_air_runs.strafe_step_cd_s += is_bomber ? 0.11f : 0.08f;
+            float along = ((float)step - 3.5f) * (is_bomber ? 6.5f : 4.5f);
+            float impact[3] = {
+                g_air_runs.strafe_start[0] + g_air_runs.strafe_dir[0] * along,
+                g_air_runs.strafe_start[1] + g_air_runs.strafe_dir[1] * along,
+                g_air_runs.strafe_start[2]
+            };
+            if (ChaosPointClearOfPlayers(impact, living_pos, living_players, 22.0f)) {
+                float muzzle[3];
+                if (g_air_runs.strafe_kind != CHAOS_SORTIE_NONE) {
+                    /* Muzzle rides the aircraft: same elapsed-time parameter Lua animates with (minus its poll latency) */
+                    float dur = (g_air_runs.strafe_dur_s > 0.1f) ? g_air_runs.strafe_dur_s : 1.75f;
+                    float u_flt = (g_air_runs.strafe_age_s - CHAOS_SORTIE_LUA_LATENCY_S) / dur;
+                    ChaosEvalAirSplinePos(g_air_runs.strafe_p0, g_air_runs.strafe_pm, g_air_runs.strafe_p1,
+                                          u_flt, muzzle);
+                } else {
+                    float alt = g_air_runs.strafe_is_friendly ? 36.0f : 40.0f;
+                    muzzle[0] = impact[0] - g_air_runs.strafe_dir[0] * 28.0f;
+                    muzzle[1] = impact[1] - g_air_runs.strafe_dir[1] * 28.0f;
+                    muzzle[2] = impact[2] + alt;
+                }
+                if (can_proj) {
+                    float dx = impact[0] - muzzle[0];
+                    float dy = impact[1] - muzzle[1];
+                    float dz = (impact[2] + 0.8f) - muzzle[2];
+                    float len = sqrtf(dx * dx + dy * dy + dz * dz);
+                    if (len > 1.0f) {
+                        float dir[3] = {dx / len, dy / len, dz / len};
+                        uint32_t proj = g_air_runs.strafe_is_friendly
+                                        ? ((step & 1)
+                                           ? HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN
+                                           : HF_PROJECTILE_LAS12_SAI)
+                                        : HF_PROJECTILE_LAS58_TALON;
+                        int fired = hf->spawn_projectile(self, proj, muzzle, dir);
+                        if (fired == HF_ACT_WAITING) {
+                            g_air_runs.strafe_step_cd_s = 0.1f;
+                            break;
+                        }
+                    }
+                }
+                /* Y-Wing / TIE Bomber carpet bombing stick (4 HE blasts) + Vulture heavy strafe impacts (2 blasts) */
+                if (can_expl) {
+                    int drop_bomb = is_bomber && (step == 2 || step == 4 || step == 6 || step == 7) &&
+                                    ChaosPointClearOfPlayers(impact, living_pos, living_players, 28.0f);
+                    int vulture_blast = (g_air_runs.strafe_kind == CHAOS_SORTIE_VULTURE) && (step == 4 || step == 8) &&
+                                        ChaosPointClearOfPlayers(impact, living_pos, living_players, 26.0f);
+                    if (drop_bomb || vulture_blast) {
+                        (void)hf->spawn_explosion(self, HF_EXPLOSION_ORBITAL_120MM_HE_BARRAGE_SHELL_IMPACT_2, impact);
+                    }
+                }
+            }
+            ++g_air_runs.strafe_step_idx;
+            --g_air_runs.strafe_burst_rem;
+        }
+    }
+
+    /* Friendly Eagle Storm: alternate real flying Republic ARC-170 strafes & BTL-B Y-Wing bombing runs */
+    if (g_air_runs.friendly_cd_s <= 0.0f) {
+        g_air_runs.friendly_cd_s = 11.0f + (float)(NextRand() % 7u);
+    } else {
+        g_air_runs.friendly_cd_s -= dt;
+        if (g_air_runs.friendly_cd_s <= 0.0f) {
+            g_air_runs.friendly_cd_s = 28.0f + (float)(NextRand() % 14u);
+            float tpos[3], tdir[2];
+            if ((can_proj || g_air_runs.eagle_pkg_resident) &&
+                g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 12u &&
+                ChaosPickAirRunTarget(gbase, living_pos, living_players, 48.0f, 118.0f, 36.0f, tpos, tdir)) {
+                int use_bomber = ((g_ultrakill.friendly_air_runs_total & 1u) != 0u);
+                int skind = empire_mode
+                            ? (use_bomber ? CHAOS_SORTIE_TIE_BOMBER : CHAOS_SORTIE_TIE_FIGHTER)
+                            : (use_bomber ? CHAOS_SORTIE_YWING : CHAOS_SORTIE_ARC170);
+                float sp0[3] = {0}, spm[3] = {0}, sp1[3] = {0};
+                int sortie_ok = (g_air_runs.eagle_pkg_resident &&
+                                 PeersReadyForAuxMask(gbase, CHAOS_RES_MASK_EAGLE))
+                                ? ChaosDispatchLuaAirSortie(skind, tpos, tdir, sp0, spm, sp1)
+                                : 0;
+                if ((can_proj || can_expl) && g_air_runs.strafe_burst_rem == 0) {
+                    g_air_runs.strafe_is_friendly = 1;
+                    g_air_runs.strafe_kind = sortie_ok ? skind : CHAOS_SORTIE_NONE;
+                    g_air_runs.strafe_dur_s = ChaosSortieDuration(skind);
+                    g_air_runs.strafe_burst_rem = 8;
+                    g_air_runs.strafe_age_s = 0.0f;
+                    g_air_runs.strafe_step_idx = 0;
+                    g_air_runs.strafe_step_cd_s = sortie_ok ? CHAOS_SORTIE_FIRE_START_U * g_air_runs.strafe_dur_s : 0.0f;
+                    memcpy(g_air_runs.strafe_start, tpos, 12);
+                    memcpy(g_air_runs.strafe_dir, tdir, 8);
+                    if (sortie_ok) {
+                        memcpy(g_air_runs.strafe_p0, sp0, 12);
+                        memcpy(g_air_runs.strafe_pm, spm, 12);
+                        memcpy(g_air_runs.strafe_p1, sp1, 12);
+                    }
+                }
+                ++g_ultrakill.friendly_air_runs_total;
+                hf->log(self, "CHAOS_AIR_RUN: side=friendly_eagle_storm aircraft=%s sortie=%d pos=(%.1f,%.1f,%.1f) total=%u",
+                        ChaosSortieKindName(skind), sortie_ok,
+                        (double)tpos[0], (double)tpos[1], (double)tpos[2],
+                        g_ultrakill.friendly_air_runs_total);
+            }
+        }
+    }
+
+    /* Enemy Air Presence: real diving CIS Vulture Droid strafing sorties + synchronized red LAS-58 cannon rakes */
+    if (g_air_runs.enemy_cd_s <= 0.0f) {
+        g_air_runs.enemy_cd_s = 16.0f + (float)(NextRand() % 8u);
+    } else {
+        g_air_runs.enemy_cd_s -= dt;
+        if (g_air_runs.enemy_cd_s <= 0.0f) {
+            g_air_runs.enemy_cd_s = 30.0f + (float)(NextRand() % 14u);
+            float tpos[3], tdir[2];
+            if ((can_proj || g_air_runs.eagle_pkg_resident) &&
+                g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 12u &&
+                ChaosPickAirRunTarget(gbase, living_pos, living_players, 38.0f, 105.0f, 24.0f, tpos, tdir)) {
+                float vp0[3] = {0}, vpm[3] = {0}, vp1[3] = {0};
+                int vulture_ok = (!empire_mode && g_air_runs.eagle_pkg_resident &&
+                                  PeersReadyForAuxMask(gbase, CHAOS_RES_MASK_EAGLE))
+                                 ? ChaosDispatchLuaAirSortie(CHAOS_SORTIE_VULTURE, tpos, tdir, vp0, vpm, vp1)
+                                 : 0;
+                if ((can_proj || can_expl) && g_air_runs.strafe_burst_rem == 0) {
+                    g_air_runs.strafe_is_friendly = 0;
+                    g_air_runs.strafe_kind = vulture_ok ? CHAOS_SORTIE_VULTURE : CHAOS_SORTIE_NONE;
+                    g_air_runs.strafe_dur_s = ChaosSortieDuration(CHAOS_SORTIE_VULTURE);
+                    g_air_runs.strafe_burst_rem = 10;
+                    g_air_runs.strafe_age_s = 0.0f;
+                    g_air_runs.strafe_step_idx = 0;
+                    g_air_runs.strafe_step_cd_s = vulture_ok ? CHAOS_SORTIE_FIRE_START_U * g_air_runs.strafe_dur_s : 0.0f;
+                    memcpy(g_air_runs.strafe_start, tpos, 12);
+                    memcpy(g_air_runs.strafe_dir, tdir, 8);
+                    if (vulture_ok) {
+                        memcpy(g_air_runs.strafe_p0, vp0, 12);
+                        memcpy(g_air_runs.strafe_pm, vpm, 12);
+                        memcpy(g_air_runs.strafe_p1, vp1, 12);
+                    }
+                }
+                ++g_ultrakill.enemy_air_runs_total;
+                hf->log(self, "CHAOS_AIR_RUN: side=enemy_vulture_strafe sortie=%d active_gunships=%d pos=(%.1f,%.1f,%.1f) total=%u",
+                        vulture_ok, active_gunships,
+                        (double)tpos[0], (double)tpos[1], (double)tpos[2],
+                        g_ultrakill.enemy_air_runs_total);
+            }
+        }
+    }
+
+    /* Periodic shootable airborne CIS HMP Gunships (0x282EB766C1FFA6A1, capped at 2 concurrent) */
+    if (g_air_runs.gunship_cd_s <= 0.0f) {
+        g_air_runs.gunship_cd_s = 14.0f + (float)(NextRand() % 8u);
+    } else {
+        g_air_runs.gunship_cd_s -= dt;
+        if (g_air_runs.gunship_cd_s <= 0.0f) {
+            g_air_runs.gunship_cd_s = 28.0f + (float)(NextRand() % 12u);
+            uint8_t gs_peer_mask = CHAOS_RES_MASK_GUNSHIP |
+                                   (g_native_faction == CHAOS_BOTS ? 0u : (uint8_t)(1u << CHAOS_BOTS));
+            if (free_gs_slot >= 0 && g_air_runs.gunship_pkg_resident &&
+                g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 16u &&
+                InterlockedCompareExchange(&g_empire_mode_active, 0, 0) == 0 &&
+                PeersReadyForAuxMask(gbase, gs_peer_mask) &&
+                (g_native_faction == CHAOS_BOTS || PeersReadyForFaction(gbase, CHAOS_BOTS))) {
+                float gpos[3], gdir[2];
+                if (ChaosPickAirRunTarget(gbase, living_pos, living_players, 62.0f, 125.0f, 38.0f, gpos, gdir)) {
+                    float air_pos[3] = {gpos[0], gpos[1], gpos[2] + 35.0f};
+                    float hdg = atan2f(living_pos[0][1] - gpos[1], living_pos[0][0] - gpos[0]);
+                    uint32_t gs_eid = 0u;
+                    g_air_runs.gunship_entities[free_gs_slot] = 0u;
+                    g_air_runs.gunship_net_ids[free_gs_slot] = 0u;
+                    g_air_runs.gunship_net_ttl_s[free_gs_slot] = 0.0f;
+                    g_spawning_gunship_slot = free_gs_slot;
+                    int gs_spawned = SpawnEntityHullAtPose(gbase, CHAOS_ENTITY_GUNSHIP, air_pos, hdg, &gs_eid);
+                    g_spawning_gunship_slot = -1;
+                    if (gs_spawned) {
+                        g_air_runs.gunship_entities[free_gs_slot] = gs_eid;
+                        g_shared_dirty = 1;
+                        ++active_gunships;
+                        ++g_ultrakill.enemy_gunships_spawned_total;
+                        hf->log(self, "CHAOS_GUNSHIP_SPAWN: entity=%u resource=%016llx active=%d pos=(%.1f,%.1f,%.1f) total=%u",
+                                gs_eid, (unsigned long long)CHAOS_ENTITY_GUNSHIP, active_gunships,
+                                (double)air_pos[0], (double)air_pos[1], (double)air_pos[2],
+                                g_ultrakill.enemy_gunships_spawned_total);
+                    } else {
+                        g_air_runs.gunship_entities[free_gs_slot] = 0u;
+                        g_air_runs.gunship_net_ids[free_gs_slot] = 0u;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ---- Deliverable 5C (Item #7): Totally Surprise Skybox Capital Ship Orbitals (Friendly & Enemy, Zero Beacon) ---- */
+
+static const ChaosSkyboxShipOrigin kDefaultFriendlySkyboxShips[5] = {
+    {{-560.0f,  620.0f,  820.0f}, "venator"},
+    {{-980.0f,  220.0f,  780.0f}, "acclamator"},
+    {{-140.0f,  960.0f,  860.0f}, "acclamator"},
+    {{-920.0f,  880.0f, 1080.0f}, "venator"},
+    {{-520.0f, 1180.0f, 1160.0f}, "acclamator"},
+};
+
+static const ChaosSkyboxShipOrigin kDefaultEnemySkyboxShips[5] = {
+    {{ 760.0f, -720.0f,  980.0f}, "lucrehulk"},
+    {{ 560.0f, -320.0f,  800.0f}, "providence"},
+    {{ 180.0f, -820.0f,  840.0f}, "providence"},
+    {{1120.0f, -180.0f, 1180.0f}, "lucrehulk"},
+    {{ 920.0f, -1120.0f, 1220.0f}, "providence"},
+};
+
+static void LoadSkyboxOriginsFile(void)
+{
+    if (!skybox_origins_path[0]) return;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExA(skybox_origins_path, GetFileExInfoStandard, &fad)) return;
+    if ((fad.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+        fad.nFileSizeHigh != 0 || fad.nFileSizeLow == 0 || fad.nFileSizeLow > 4096u)
+        return;
+    uint64_t mtime = ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) |
+                     (uint64_t)fad.ftLastWriteTime.dwLowDateTime;
+    if (mtime == g_skybox_orbitals.file_mtime) return;
+
+    HANDLE h = CreateFileA(skybox_origins_path, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    char buf[4097];
+    DWORD got = 0;
+    BOOL ok = ReadFile(h, buf, fad.nFileSizeLow, &got, NULL);
+    CloseHandle(h);
+    if (!ok || got == 0 || got > 4096u) return;
+    buf[got] = '\0';
+    g_skybox_orbitals.file_mtime = mtime;
+
+    unsigned long file_session = 0ul;
+    ChaosSkyboxShipOrigin f_tmp[CHAOS_MAX_SKYBOX_ORIGINS];
+    ChaosSkyboxShipOrigin e_tmp[CHAOS_MAX_SKYBOX_ORIGINS];
+    int nf = 0, ne = 0;
+
+    char* cur = buf;
+    while (*cur) {
+        char* nl = strchr(cur, '\n');
+        if (nl) *nl = '\0';
+        size_t l = strlen(cur);
+        while (l > 0 && (cur[l - 1] == '\r' || cur[l - 1] == ' ' || cur[l - 1] == '\t')) cur[--l] = '\0';
+        if (strncmp(cur, "session=", 8) == 0) {
+            file_session = strtoul(cur + 8, NULL, 10);
+        } else if ((cur[0] == 'f' || cur[0] == 'e') && cur[1] == '=') {
+            int is_f = (cur[0] == 'f');
+            char* p = cur + 2;
+            char* end1 = NULL;
+            float ox = strtof(p, &end1);
+            if (end1 && *end1 == ',') {
+                char* end2 = NULL;
+                float oy = strtof(end1 + 1, &end2);
+                if (end2 && *end2 == ',') {
+                    char* end3 = NULL;
+                    float oz = strtof(end2 + 1, &end3);
+                    if (end3 && isfinite(ox) && isfinite(oy) && isfinite(oz) &&
+                        fabsf(ox) < 50000.0f && fabsf(oy) < 50000.0f && oz > 100.0f && oz < 20000.0f) {
+                        const char* kstr = (*end3 == ',' && end3[1]) ? (end3 + 1) : "capital";
+                        ChaosSkyboxShipOrigin* dst = NULL;
+                        if (is_f && nf < CHAOS_MAX_SKYBOX_ORIGINS) dst = &f_tmp[nf++];
+                        else if (!is_f && ne < CHAOS_MAX_SKYBOX_ORIGINS) dst = &e_tmp[ne++];
+                        if (dst) {
+                            dst->pos[0] = ox;
+                            dst->pos[1] = oy;
+                            dst->pos[2] = oz;
+                            snprintf(dst->kind, sizeof dst->kind, "%s", kstr);
+                        }
+                    }
+                }
+            }
+        }
+        if (!nl) break;
+        cur = nl + 1;
+    }
+
+    if (file_session != 0ul && token != 0ul && file_session != token) return;
+    g_skybox_orbitals.live_friendly_count = nf;
+    if (nf > 0) {
+        memcpy(g_skybox_orbitals.live_friendly, f_tmp, (size_t)nf * sizeof(ChaosSkyboxShipOrigin));
+    } else {
+        memset(g_skybox_orbitals.live_friendly, 0, sizeof g_skybox_orbitals.live_friendly);
+    }
+    g_skybox_orbitals.live_enemy_count = ne;
+    if (ne > 0) {
+        memcpy(g_skybox_orbitals.live_enemy, e_tmp, (size_t)ne * sizeof(ChaosSkyboxShipOrigin));
+    } else {
+        memset(g_skybox_orbitals.live_enemy, 0, sizeof g_skybox_orbitals.live_enemy);
+    }
+}
+
+static void PickSkyboxOrbitalOrigin(int is_friendly, ChaosSkyboxShipOrigin* out)
+{
+    if (is_friendly) {
+        if (g_skybox_orbitals.live_friendly_count > 0) {
+            uint32_t idx = NextRand() % (uint32_t)g_skybox_orbitals.live_friendly_count;
+            *out = g_skybox_orbitals.live_friendly[idx];
+            return;
+        }
+        *out = kDefaultFriendlySkyboxShips[NextRand() % 5u];
+    } else {
+        if (g_skybox_orbitals.live_enemy_count > 0) {
+            uint32_t idx = NextRand() % (uint32_t)g_skybox_orbitals.live_enemy_count;
+            *out = g_skybox_orbitals.live_enemy[idx];
+            return;
+        }
+        *out = kDefaultEnemySkyboxShips[NextRand() % 5u];
+    }
+}
+
+static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
+                                        const float (*living_pos)[3], int living_players, float dt)
+{
+    if (!Host() || !landed || living_players <= 0 || !config.air_runs_enabled) {
+        memset(g_skybox_orbitals.rounds, 0, sizeof g_skybox_orbitals.rounds);
+        return;
+    }
+    if (live_diff < 11 && !ChaosIsUltrakillActiveInMission(gbase)) return;
+
+    ChaosRefreshEmSnapshot(gbase, clock_state.age);
+    uint32_t reserve_floor = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
+    int can_proj = (hf && hf->size >= offsetof(HfApi, spawn_projectile) + sizeof(hf->spawn_projectile) &&
+                    hf->spawn_projectile != NULL &&
+                    g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 8u);
+    int can_exp = (hf && hf->size >= offsetof(HfApi, spawn_explosion) + sizeof(hf->spawn_explosion) &&
+                   hf->spawn_explosion != NULL);
+
+    /* Service in-flight 3D turbolaser salvos & timed ground orbital impact blasts (ZERO ground beacon!) */
+    int any_active_round = 0;
+    for (int r = 0; r < CHAOS_MAX_ORBITAL_ROUNDS; ++r) {
+        ChaosOrbitalSalvoRound* rd = &g_skybox_orbitals.rounds[r];
+        if (!rd->active) continue;
+        any_active_round = 1;
+        if (!rd->bolts_fired) {
+            rd->fire_delay_s -= dt;
+            if (rd->fire_delay_s <= 0.0f) {
+                rd->bolts_fired = 1;
+                if (can_proj) {
+                    float vx = rd->impact[0] - rd->origin[0];
+                    float vy = rd->impact[1] - rd->origin[1];
+                    float vz = rd->impact[2] - rd->origin[2];
+                    float dist3d = sqrtf(vx * vx + vy * vy + vz * vz);
+                    if (dist3d > 10.0f) {
+                        float dir[3] = {vx / dist3d, vy / dist3d, vz / dist3d};
+                        uint32_t main_proj = rd->is_friendly
+                                             ? HF_PROJECTILE_PLAS39_ACCELERATOR_RIFLE
+                                             : HF_PROJECTILE_LAS58_TALON;
+                        uint32_t streak_proj = rd->is_friendly
+                                               ? HF_PROJECTILE_LAS12_SAI
+                                               : HF_PROJECTILE_LAS58_TALON;
+                        /* Fire directly from the skybox vessel's exact 3D coordinates + collinear mid-sky streak
+                         * points along the identical 3D unit vector so the bolt is visible from ship to ground! */
+                        (void)hf->spawn_projectile(self, main_proj, rd->origin, dir);
+                        const float seg_dists[2] = {240.0f, 110.0f};
+                        for (int k = 0; k < 2; ++k) {
+                            if (dist3d > seg_dists[k] + 20.0f) {
+                                float mid[3] = {
+                                    rd->impact[0] - dir[0] * seg_dists[k],
+                                    rd->impact[1] - dir[1] * seg_dists[k],
+                                    rd->impact[2] - dir[2] * seg_dists[k]
+                                };
+                                (void)hf->spawn_projectile(self, streak_proj, mid, dir);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            rd->impact_delay_s -= dt;
+            if (rd->impact_delay_s <= 0.0f) {
+                float min_clear = rd->is_friendly ? 28.0f : 18.0f;
+                if (can_exp && ChaosPointClearOfPlayers(rd->impact, living_pos, living_players, min_clear)) {
+                    (void)hf->spawn_explosion(self, rd->explosion_type, rd->impact);
+                }
+                rd->active = 0;
+            }
+        }
+    }
+
+    if (g_skybox_orbitals.cooldown_s <= 0.0f) {
+        g_skybox_orbitals.cooldown_s = 20.0f + (float)(NextRand() % 11u);
+        g_skybox_orbitals.next_side_friendly = 1;
+        return;
+    }
+
+    g_skybox_orbitals.cooldown_s -= dt;
+    if (g_skybox_orbitals.cooldown_s > 0.0f || any_active_round || !can_proj) return;
+
+    /* Next surprise orbital salvo in 35..65s */
+    g_skybox_orbitals.cooldown_s = 35.0f + (float)(NextRand() % 31u);
+    int is_friendly = g_skybox_orbitals.next_side_friendly ? 1 : 0;
+    g_skybox_orbitals.next_side_friendly = !is_friendly;
+
+    ChaosSkyboxShipOrigin ship;
+    PickSkyboxOrbitalOrigin(is_friendly, &ship);
+
+    float center_t[3], unused_dir[2];
+    float min_r = is_friendly ? 45.0f : 24.0f;
+    float max_r = is_friendly ? 135.0f : 68.0f;
+    float clear_r = is_friendly ? 36.0f : 22.0f;
+    if (!ChaosPickAirRunTarget(gbase, living_pos, living_players, min_r, max_r, clear_r, center_t, unused_dir))
+        return;
+
+    int heavy_hull = (strcmp(ship.kind, "venator") == 0 || strcmp(ship.kind, "lucrehulk") == 0);
+    for (int r = 0; r < CHAOS_MAX_ORBITAL_ROUNDS; ++r) {
+        ChaosOrbitalSalvoRound* rd = &g_skybox_orbitals.rounds[r];
+        memset(rd, 0, sizeof *rd);
+        float jitter_ang = (float)(NextRand() % 3600u) * (3.14159265f / 1800.0f);
+        float jitter_rad = (r == 0) ? 0.0f : (4.0f + (float)(NextRand() % 7u));
+        float cand_imp[3] = {
+            center_t[0] + jitter_rad * cosf(jitter_ang),
+            center_t[1] + jitter_rad * sinf(jitter_ang),
+            center_t[2]
+        };
+        if (!ChaosPointClearOfPlayers(cand_imp, living_pos, living_players, clear_r - 2.0f)) {
+            memcpy(cand_imp, center_t, 12);
+        }
+        rd->active = 1;
+        rd->bolts_fired = 0;
+        rd->is_friendly = is_friendly;
+        rd->explosion_type = (heavy_hull && r == CHAOS_MAX_ORBITAL_ROUNDS - 1)
+                             ? HF_EXPLOSION_ORBITAL_PRECISION_STRIKE_SHELL_IMPACT
+                             : HF_EXPLOSION_ORBITAL_120MM_HE_BARRAGE_SHELL_IMPACT_2;
+        rd->fire_delay_s = 0.40f * (float)r;
+        rd->impact_delay_s = 0.28f;
+        memcpy(rd->origin, ship.pos, 12);
+        memcpy(rd->impact, cand_imp, 12);
+    }
+
+    if (is_friendly) ++g_ultrakill.friendly_orbitals_total;
+    else ++g_ultrakill.enemy_orbitals_total;
+
+    hf->log(self,
+            "CHAOS_SKYBOX_ORBITAL: side=%s ship=%s beacon=0 origin=(%.1f,%.1f,%.1f) target=(%.1f,%.1f,%.1f) rounds=%d f_total=%u e_total=%u",
+            is_friendly ? "friendly_republic" : "enemy_cis",
+            ship.kind,
+            (double)ship.pos[0], (double)ship.pos[1], (double)ship.pos[2],
+            (double)center_t[0], (double)center_t[1], (double)center_t[2],
+            CHAOS_MAX_ORBITAL_ROUNDS,
+            g_ultrakill.friendly_orbitals_total,
+            g_ultrakill.enemy_orbitals_total);
+}
+
+/* ---- Deliverable 5B: Autonomous Friendly Republic AT-TE Fire-Support Walker Prototype (D12 Clones) ------------ */
+
+static void DespawnAtteWalkerIfActive(uintptr_t gbase)
+{
+    uint32_t eid = g_atte.entity;
+    if (Host() && eid != 0u && eid != 0xFFFFFFFFu && EntityAuthorityAllowed(eid, 1u) &&
+        gbase && g_pins_ok && hf && hf->read) {
+        uintptr_t em = 0;
+        if (ReadPtr(gbase + CHAOS_ENTITIES_RVA, &em)) {
+            CallRemoveEntity(gbase, (void*)em, eid);
+        }
+    }
+    g_atte.active = 0;
+    g_atte.entity = 0u;
+}
+
+static int SpawnAutonomousAtteHull(uintptr_t gbase, const float pos[3], float heading_rad, uint32_t* out_eid)
+{
+    return SpawnEntityHullAtPose(gbase, CHAOS_ENTITY_EXO49_ATTE, pos, heading_rad, out_eid);
+}
+
+static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t esize, int live_diff,
+                                        const float (*living_pos)[3], int living_players, float dt)
+{
+    int want_atte = Host() &&
+                    landed &&
+                    living_players > 0 &&
+                    live_diff >= 12 &&
+                    config.atte_walker_support != 0 &&
+                    InterlockedCompareExchange(&g_empire_mode_active, 0, 0) == 0;
+    if (!want_atte) {
+        if (g_atte.active || g_atte.entity != 0u) {
+            DespawnAtteWalkerIfActive(gbase);
+        }
+        return;
+    }
+
+    ChaosRefreshEmSnapshot(gbase, clock_state.age);
+    uint32_t reserve_floor = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
+    {
+        uint64_t atte_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
+        int atte_cnt = ChaosBuildAtteBundle(gbase, atte_pkgs);
+        if (!ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, atte_pkgs, atte_cnt,
+                                       &g_atte.pkg_requested, &g_atte.pkg_resident)) {
+            return;
+        }
+    }
+
+    if (g_atte.redeploy_cd_s > 0.0f) g_atte.redeploy_cd_s -= dt;
+    if (g_atte.spawn_retry_s > 0.0f) g_atte.spawn_retry_s -= dt;
+
+    /* Deploy or leapfrog-redeploy outer-perimeter Republic AT-TE fire-support walker (78..112 m from squad).
+     * Never latches g_atte.active or fires salvos unless SpawnAutonomousAtteHull yields a valid live hull entity! */
+    if (!g_atte.active && g_atte.spawn_retry_s <= 0.0f &&
+        g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 16u &&
+        PeersReadyForAuxMask(gbase, CHAOS_RES_MASK_ATTE)) {
+        g_atte.spawn_retry_s = 3.0f;
+        float wpos[3], target_player[3];
+        /* A ground vehicle cannot use the air-target helper's unprojected player-height fallback. */
+        if (FindTheaterRingAnchor(gbase, living_pos, living_players, 78.0f, 112.0f, wpos, target_player) &&
+            ChaosPointClearOfPlayers(wpos, living_pos, living_players, 46.0f)) {
+            int near_p = 0;
+            float near_d2 = 1e30f;
+            for (int p = 0; p < living_players; ++p) {
+                float pdx = living_pos[p][0] - wpos[0];
+                float pdy = living_pos[p][1] - wpos[1];
+                float pd2 = pdx * pdx + pdy * pdy;
+                if (pd2 < near_d2) { near_d2 = pd2; near_p = p; }
+            }
+            float hdg = atan2f(living_pos[near_p][1] - wpos[1], living_pos[near_p][0] - wpos[0]);
+            uint32_t eid = 0u;
+            if (SpawnAutonomousAtteHull(gbase, wpos, hdg, &eid) && eid != 0u && eid != 0xFFFFFFFFu) {
+                g_atte.active = 1;
+                g_atte.entity = eid;
+                memcpy(g_atte.pos, wpos, 12);
+                g_atte.heading_rad = hdg;
+                g_atte.fire_cd_s = 2.0f;
+                g_atte.redeploy_cd_s = 20.0f;
+                hf->log(self, "CHAOS_ATTE_DEPLOY: entity=%u pos=(%.1f,%.1f,%.1f) mode=autonomous_perimeter_leapfrog",
+                        eid, (double)wpos[0], (double)wpos[1], (double)wpos[2]);
+            }
+        }
+    }
+    if (!g_atte.active || g_atte.entity == 0u || g_atte.entity == 0xFFFFFFFFu) return;
+
+    /* Require a live physical hull with a valid world transform every tick before firing any salvo */
+    if (!EntityAlive(g_atte.entity, NULL)) {
+        g_atte.active = 0;
+        g_atte.entity = 0u;
+        g_atte.spawn_retry_s = 18.0f;
+        return;
+    }
+    {
+        float live_hull[3];
+        if (!EntityPosition(gbase, g_atte.entity, live_hull)) {
+            DespawnAtteWalkerIfActive(gbase);
+            g_atte.spawn_retry_s = 6.0f;
+            return;
+        }
+        memcpy(g_atte.pos, live_hull, 12);
+    }
+
+    float min_player_d2 = 1e30f;
+    for (int p = 0; p < living_players; ++p) {
+        float dx = g_atte.pos[0] - living_pos[p][0];
+        float dy = g_atte.pos[1] - living_pos[p][1];
+        float d2 = dx * dx + dy * dy;
+        if (d2 < min_player_d2) min_player_d2 = d2;
+    }
+
+    /* Yield immediately if any player approaches within 18m (inspecting / boarding safety) */
+    if (min_player_d2 < 18.0f * 18.0f) return;
+
+    /* When the squad advances > 165m away from the stationary fire-support hull, leapfrog AT-TE forward on perimeter */
+    if (min_player_d2 > 165.0f * 165.0f && g_atte.redeploy_cd_s <= 0.0f) {
+        DespawnAtteWalkerIfActive(gbase);
+        g_atte.spawn_retry_s = 0.25f;
+        return;
+    }
+
+    /* Fire heavy dorsal cannon + quad laser turret salvos from the live hull transform every 3.6..4.8s */
+    g_atte.fire_cd_s -= dt;
+    if (g_atte.fire_cd_s <= 0.0f &&
+        hf && hf->size >= offsetof(HfApi, spawn_projectile) + sizeof(hf->spawn_projectile) &&
+        hf->spawn_projectile != NULL &&
+        g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 8u) {
+        g_atte.fire_cd_s = 3.6f + (float)(NextRand() % 1200u) * 0.001f;
+
+        float target[3] = {0.0f, 0.0f, 0.0f};
+        int have_target = 0;
+        int limit = (g_tracker.high_water > 0 && g_tracker.high_water <= CHAOS_MAX_TRACKED)
+                    ? g_tracker.high_water : CHAOS_MAX_TRACKED;
+        for (int i = 0; i < limit; ++i) {
+            if (!g_tracker.units[i].active) continue;
+            float epos[3];
+            if (!EntityPosition(gbase, g_tracker.units[i].entity, epos)) continue;
+            if (!ChaosPointClearOfPlayers(epos, living_pos, living_players, 22.0f)) continue;
+            float dx = epos[0] - g_atte.pos[0];
+            float dy = epos[1] - g_atte.pos[1];
+            float d2 = dx * dx + dy * dy;
+            if (d2 >= 28.0f * 28.0f && d2 <= 205.0f * 205.0f) {
+                memcpy(target, epos, 12);
+                have_target = 1;
+                break;
+            }
+        }
+        if (!have_target && g_has_last_wave_anchor &&
+            ChaosPointClearOfPlayers(g_last_wave_anchor, living_pos, living_players, 24.0f)) {
+            float dx = g_last_wave_anchor[0] - g_atte.pos[0];
+            float dy = g_last_wave_anchor[1] - g_atte.pos[1];
+            float d2 = dx * dx + dy * dy;
+            if (d2 >= 25.0f * 25.0f && d2 <= 220.0f * 220.0f) {
+                memcpy(target, g_last_wave_anchor, 12);
+                have_target = 1;
+            }
+        }
+        if (!have_target) {
+            float tdir[2];
+            if (ChaosPickAirRunTarget(gbase, living_pos, living_players, 95.0f, 165.0f, 32.0f, target, tdir)) {
+                float dx = target[0] - g_atte.pos[0];
+                float dy = target[1] - g_atte.pos[1];
+                if (dx * dx + dy * dy >= 25.0f * 25.0f) have_target = 1;
+            }
+        }
+
+        if (have_target) {
+            float dorsal_muzzle[3] = {g_atte.pos[0], g_atte.pos[1], g_atte.pos[2] + 4.8f};
+            float dx = target[0] - dorsal_muzzle[0];
+            float dy = target[1] - dorsal_muzzle[1];
+            float dz = (target[2] + 1.0f) - dorsal_muzzle[2];
+            float len = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (len > 5.0f) {
+                float dir[3] = {dx / len, dy / len, dz / len};
+                float side_x = -dir[1], side_y = dir[0];
+                /* 2 dorsal heavy mass-driver kinetic slugs + 4 forward anti-personnel Republic laser bolts */
+                unsigned fired = ProjectileExecuted(hf->spawn_projectile(self, HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN, dorsal_muzzle, dir));
+                dorsal_muzzle[2] += 0.25f;
+                fired += ProjectileExecuted(hf->spawn_projectile(self, HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN, dorsal_muzzle, dir));
+                for (int b = 0; b < 4; ++b) {
+                    float off = ((b & 1) ? 1.35f : -1.35f);
+                    float zoff = (b < 2) ? 2.9f : 3.3f;
+                    float ball_muzzle[3] = {
+                        g_atte.pos[0] + side_x * off,
+                        g_atte.pos[1] + side_y * off,
+                        g_atte.pos[2] + zoff
+                    };
+                    fired += ProjectileExecuted(hf->spawn_projectile(self, HF_PROJECTILE_LAS12_SAI, ball_muzzle, dir));
+                }
+                if (fired > 0u) ++g_ultrakill.atte_salvos_total;
+            }
+        }
+    }
 }
 
 static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int native, int diff,
@@ -2510,36 +4776,73 @@ static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int nat
     }
 
     int target_real = UltrakillTargetRealAiCap(&g_host_opts, has_remote);
-    int cur_real = g_em_snap.valid ? (int)g_em_snap.live_slots : g_tracker.total_live;
+    int surge_cap = target_real;
+    int reserve_walk_cap = (int)(UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE);
+    if (surge_cap > reserve_walk_cap) surge_cap = reserve_walk_cap;
+    int cur_walking = g_em_snap.valid ? (int)g_em_snap.walking_ai_slots : g_tracker.total_live;
+    int committed_walking = cur_walking + (int)g_spawn_queue.count;
 
     g_ultrakill.surge_accum_s += dt;
-    if (g_ultrakill.surge_accum_s >= 0.65f && living_players > 0) {
+    if (g_ultrakill.surge_accum_s >= 1.05f && living_players > 0) {
         g_ultrakill.surge_accum_s = 0.0f;
+        uint32_t surge_reserve = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
         if (g_em_snap.valid &&
-            cur_real < target_real &&
-            g_spawn_queue.count < 96u &&
-            g_em_snap.free_slots >= UK_EM_RESERVE_SLOTS + 24u) {
-            int chosen = ChaosChooseEx(&config, native, diff, 1, NextRand());
-            if (chosen >= 0 && chosen < CHAOS_FACTIONS && chosen != native &&
-                (!g_rosters_loaded[chosen] || !g_faction_resident[chosen] || !PeersReadyForFaction(gbase, chosen))) {
-                if (native >= 0 && native < CHAOS_FACTIONS &&
-                    ChaosWeight(&config, native, diff) > 0 && g_rosters_loaded[native]) {
-                    chosen = native;
+            committed_walking < surge_cap &&
+            (uint32_t)committed_walking < (UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE) &&
+            g_spawn_queue.count < 128u &&
+            g_em_snap.free_slots >= surge_reserve + 24u) {
+
+            /* Reserve top 72 walking-AI slots exclusively for foreign Chaos swarms, and draw rotated foreign
+             * factions 70% of the time overall so off-planet factions drop consistently all mission long! */
+            int native_headroom_full = (committed_walking >= surge_cap - UK_FOREIGN_HEADROOM_SLOTS);
+            int prefer_foreign = native_headroom_full || ((NextRand() % 100u) < 70u);
+            int chosen = -1;
+            if (prefer_foreign) {
+                chosen = ChaosChooseForeignRotated(&config, native, diff, g_last_foreign_faction, NextRand());
+                if (chosen >= 0 && chosen < CHAOS_FACTIONS &&
+                    (!g_rosters_loaded[chosen] || !g_faction_resident[chosen] || !PeersReadyForFaction(gbase, chosen))) {
+                    int alt = 3 - native - chosen;
+                    if (alt >= 0 && alt < CHAOS_FACTIONS && alt != native &&
+                        ChaosWeight(&config, alt, diff) > 0 &&
+                        g_rosters_loaded[alt] && g_faction_resident[alt] && PeersReadyForFaction(gbase, alt)) {
+                        chosen = alt;
+                    } else if (!native_headroom_full && native >= 0 && native < CHAOS_FACTIONS &&
+                               ChaosWeight(&config, native, diff) > 0 && g_rosters_loaded[native]) {
+                        chosen = native;
+                    } else {
+                        chosen = -1;
+                    }
+                }
+            } else {
+                chosen = native;
+                if (chosen < 0 || chosen >= CHAOS_FACTIONS || !g_rosters_loaded[chosen]) {
+                    chosen = ChaosChooseForeignRotated(&config, native, diff, g_last_foreign_faction, NextRand());
                 }
             }
+
             if (chosen >= 0 && chosen < CHAOS_FACTIONS &&
                 g_rosters_loaded[chosen] && (chosen == native || g_faction_resident[chosen]) &&
                 (chosen == native || PeersReadyForFaction(gbase, chosen))) {
-                uint32_t ring_sel = NextRand() % 3u;
-                float min_r = (ring_sel == 0u) ? 55.0f : (ring_sel == 1u ? 115.0f : 225.0f);
-                float max_r = (ring_sel == 0u) ? 115.0f : (ring_sel == 1u ? 225.0f : 365.0f);
+                /* 65% outer cohesive SWARM ring (95..185 m marching inward past SEAF), 35% active combat flank (65..165 m) */
+                int outer_swarm = ((NextRand() % 100u) < 65u);
+                float min_r = outer_swarm ? 95.0f  : 65.0f;
+                float max_r = outer_swarm ? 185.0f : 165.0f;
                 if (g_host_opts.spawn_radius_min_m > 0) min_r = (float)g_host_opts.spawn_radius_min_m;
                 if (g_host_opts.spawn_radius_max_m > 0 && (float)g_host_opts.spawn_radius_max_m > min_r)
                     max_r = (float)g_host_opts.spawn_radius_max_m;
+
                 float anchor[3], target_p[3];
                 if (FindTheaterRingAnchor(gbase, living_pos, living_players, min_r, max_r, anchor, target_p)) {
-                    uint32_t flags = (chosen == CHAOS_BUGS) ? 0x24u : 0x3Cu;
-                    EnqueueTheaterPlatoon(chosen, diff, 12, flags, anchor, target_p);
+                    int swarm_count = 18 + (int)(NextRand() % 15u); /* 18..32 cohesive swarm cluster! */
+                    int rem_walk = surge_cap - committed_walking;
+                    if (swarm_count > rem_walk) swarm_count = rem_walk;
+                    if (swarm_count >= 6) {
+                        uint32_t flags = (chosen == CHAOS_BUGS) ? 0x24u : 0x3Cu;
+                        if (EnqueueTheaterPlatoon(chosen, diff, swarm_count, flags, anchor, target_p) > 0 &&
+                            chosen != native) {
+                            g_last_foreign_faction = chosen;
+                        }
+                    }
                 }
             }
         }
@@ -2551,19 +4854,32 @@ static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int nat
     if (g_ultrakill.telemetry_accum_s >= 5.0f) {
         g_ultrakill.telemetry_accum_s = 0.0f;
         uint32_t real_units = g_em_snap.valid ? g_em_snap.live_slots : (uint32_t)g_tracker.total_live;
-        uint32_t total_theater = real_units + g_ultrakill.virtual_units_total;
-        float r_m = (g_ultrakill.live_radius_factor > 0.1f ? g_ultrakill.live_radius_factor : 0.92f) * 1024.0f;
+        uint32_t walk_units = g_em_snap.valid ? g_em_snap.walking_ai_slots : (uint32_t)g_tracker.total_live;
+        uint32_t total_theater = walk_units + g_ultrakill.virtual_units_total;
+        float r_m = (g_ultrakill.live_radius_factor > 0.1f
+                     ? g_ultrakill.live_radius_factor * 1024.0f
+                     : 390.0f * UltrakillResolveRadiusFactor(&g_host_opts));
         float area_km2 = 3.14159265f * r_m * r_m * 1e-6f;
         hf->log(self,
-                "CHAOS_THEATER_TELEMETRY: preset=%s real_em_live=%u em_free=%u chaos_tracked=%d virtual_regiments=%u virtual_units=%u total_theater_units=%u queued=%u radius_m=%.1f area_km2=%.2f salvos=%u promoted=%u",
+                "CHAOS_THEATER_TELEMETRY: preset=%s real_em_live=%u walking_ai=%u em_walk=%u perc=%u em_free=%u chaos_tracked=%d virtual_regiments=%u virtual_units=%u total_theater_units=%u queued=%u recycled=%u air_f=%u air_e=%u gunships=%u orb_f=%u orb_e=%u atte_salvos=%u radius_m=%.1f area_km2=%.2f salvos=%u promoted=%u",
                 cd_theater_preset_name(g_host_opts.theater_preset),
                 real_units,
+                walk_units,
+                g_em_snap.valid ? g_em_snap.em_walking_ai_slots : 0u,
+                g_em_snap.valid ? g_em_snap.perc_ai_slots : 0u,
                 g_em_snap.valid ? g_em_snap.free_slots : 0u,
                 g_tracker.total_live,
                 g_ultrakill.virtual_regiments_active,
                 g_ultrakill.virtual_units_total,
                 total_theater,
                 g_spawn_queue.count,
+                g_ultrakill.stragglers_recycled_total,
+                g_ultrakill.friendly_air_runs_total,
+                g_ultrakill.enemy_air_runs_total,
+                g_ultrakill.enemy_gunships_spawned_total,
+                g_ultrakill.friendly_orbitals_total,
+                g_ultrakill.enemy_orbitals_total,
+                g_ultrakill.atte_salvos_total,
                 (double)r_m,
                 (double)area_km2,
                 g_ultrakill.salvos_fired_total,
@@ -2583,18 +4899,20 @@ static void FormatBridgeValues(char* out, size_t cap)
     snprintf(out, cap,
              "session=%lu\nenabled=%d\ncooldown_seconds=%d\nlanding_grace_seconds=%d\ntotal_cap=%d\n"
              "faction_cap=%d\nsquad_size=%d\nmission_budget=%d\ndroid_weight=%d\n"
-             "squid_weight=%d\nbug_weight=%d\n",
+             "squid_weight=%d\nbug_weight=%d\nair_runs_enabled=%d\natte_walker_support=%d\n",
              token,
              config.enabled ? 1 : 0,
-             ClampInt_(config.cooldown, 30, 900),
-             ClampInt_(config.grace, 15, 300),
-             ClampInt_(config.total_cap, 1, 24),
-             ClampInt_(config.faction_cap, 1, 16),
-             ClampInt_(config.squad_size, 1, 6),
-             ClampInt_(config.mission_budget, 1, 96),
+             ClampInt_(config.cooldown, 10, 900),
+             ClampInt_(config.grace, 6, 300),
+             ClampInt_(config.total_cap, 1, 640),
+             ClampInt_(config.faction_cap, 1, 400),
+             ClampInt_(config.squad_size, 1, 32),
+             ClampInt_(config.mission_budget, 1, 25000),
              ClampInt_(config.bots_weight, 0, 200),
              ClampInt_(config.squids_weight, 0, 200),
-             ClampInt_(config.bugs_weight, 0, 200));
+             ClampInt_(config.bugs_weight, 0, 200),
+             config.air_runs_enabled ? 1 : 0,
+             config.atte_walker_support ? 1 : 0);
 }
 
 static void Publish(void)
@@ -2653,7 +4971,7 @@ static void LoadOptions(const char* path, int session_required)
         if (!ChaosParse(&next, line)) { fclose(f); return; }
         ++count;
     }
-    int valid = !ferror(f) && (!session_required || count == 10);
+    int valid = !ferror(f) && (!session_required || count == 12);
     fclose(f);
     if (!valid) return;
     if (!session_required) {
@@ -2676,9 +4994,12 @@ static void LoadOptions(const char* path, int session_required)
     }
     if (memcmp(&config, &next, sizeof next) != 0) {
         config = next;
-        if (!config.enabled && g_pending.active) {
-            ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
-            memset(&g_pending, 0, sizeof g_pending);
+        if (!config.enabled) {
+            ChaosSpawnQueueReset(&g_spawn_queue);
+            if (g_pending.active) {
+                ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
+                memset(&g_pending, 0, sizeof g_pending);
+            }
         }
         ChaosReset(&clock_state, &config);
         g_shared_dirty = 1;
@@ -2701,9 +5022,12 @@ static void ChaosApplyEffectiveHostConfig(int live_diff, int is_poll, const char
     UltrakillSyncDifficulty12();
     if (memcmp(&config, &next, sizeof next) != 0) {
         config = next;
-        if (!config.enabled && g_pending.active) {
-            ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
-            memset(&g_pending, 0, sizeof g_pending);
+        if (!config.enabled) {
+            ChaosSpawnQueueReset(&g_spawn_queue);
+            if (g_pending.active) {
+                ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
+                memset(&g_pending, 0, sizeof g_pending);
+            }
         }
         ChaosReset(&clock_state, &config);
         g_shared_dirty = 1;
@@ -2734,9 +5058,12 @@ static void ChaosRestoreNonD12Config(int live_diff, const char* log_tag)
     UltrakillSyncDifficulty12();
     if (memcmp(&config, &target, sizeof target) != 0) {
         config = target;
-        if (!config.enabled && g_pending.active) {
-            ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
-            memset(&g_pending, 0, sizeof g_pending);
+        if (!config.enabled) {
+            ChaosSpawnQueueReset(&g_spawn_queue);
+            if (g_pending.active) {
+                ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
+                memset(&g_pending, 0, sizeof g_pending);
+            }
         }
         ChaosReset(&clock_state, &config);
         g_shared_dirty = 1;
@@ -2840,12 +5167,15 @@ static void LoadHostOptions(int is_poll)
     ChaosApplyEffectiveHostConfig(live_diff, is_poll, "CHAOS_HOST_OPTIONS");
 }
 
+static void ResetMissionState(void);
+
 static int Killed(void)
 {
     if (!stopped && stop_file[0]) {
         DWORD a = GetFileAttributesA(stop_file);
         if (a != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) {
             stopped = 1;
+            ResetMissionState();
             hf->log(self, "CHAOS_STOP: latched until session restart");
             SetStatusOnce("Chaos stopped until next session");
         }
@@ -2860,8 +5190,28 @@ static int ReadyPhase(void)
 
 static void ResetMissionState(void)
 {
+    uintptr_t cur_gbase = GameBase(NULL);
+    FlushChaosSpawnSummary("mission_reset");
+    UltrakillSyncDirectorPatrolValve(0);
+    DespawnActiveGunships(cur_gbase);
+    DespawnAtteWalkerIfActive(cur_gbase);
+    ReleaseChaosOwnedPackages(cur_gbase);
+    memset(&g_air_runs, 0, sizeof g_air_runs);
+    ChaosWriteAirSortiesState(0u);
+#ifndef CHAOS_UNIT_TEST
+    memset((void*)s_sensor_seen_units, 0, sizeof s_sensor_seen_units);
+    InterlockedExchange(&g_sensor_unique_logged, 0L);
+#endif
+    memset(&g_skybox_orbitals, 0, sizeof g_skybox_orbitals);
+    memset(&g_spawn_log_agg, 0, sizeof g_spawn_log_agg);
+    memset(&g_atte, 0, sizeof g_atte);
     landed = 0;
     g_native_faction = -1;
+    g_last_foreign_faction = -1;
+    g_preload_watchdog_s = 0.0f;
+    g_straggler_recycle_s = 0.0f;
+    g_bot_smoke_requested = 0;
+    g_bot_smoke_resident = 0;
     memset(&g_pending, 0, sizeof g_pending);
     memset(g_last_faction_masks, 0, sizeof g_last_faction_masks);
     memset(g_faction_resident, 0, sizeof g_faction_resident);
@@ -2874,9 +5224,13 @@ static void ResetMissionState(void)
     memset(g_peer_sync, 0, sizeof g_peer_sync);
     memset(g_preload_faction_wait, 0, sizeof g_preload_faction_wait);
     g_preload_mission_time = 0.0f;
+    g_client_aux_time_s = 0.0f;
+    g_client_host_empire_mode = -1;
+    g_spawning_gunship_slot = -1;
     g_preload_tokens = 0.0f;
     g_preload_deferred_logged = 0;
     g_last_player_mask = 0;
+    g_last_active_perceivers = 0u;
     g_last_sent_resident_mask = 0xFFu;
     g_last_sent_in_mission = 0xFFu;
     g_last_client_status_sent = -10.0;
@@ -2914,6 +5268,91 @@ static int ChaosIsInMissionFlow(unsigned s)
     return s == HF_STATE_MISSION || s == HF_STATE_PREPARE_MISSION;
 }
 
+static int EntityHasResourceInEm(uint32_t eid, uint64_t expected_res)
+{
+    if (!g_em_snap.valid || g_em_snap.desc_end <= g_em_snap.desc_base) return 0;
+    uint32_t cap = (uint32_t)((g_em_snap.desc_end - g_em_snap.desc_base) / UK_EM_DESCRIPTOR_STRIDE);
+    if (cap > UK_EM_MAX_DESCRIPTOR_CAP) cap = UK_EM_MAX_DESCRIPTOR_CAP;
+    for (uint32_t s = 0u; s < cap; ++s) {
+        const uint8_t* p = g_em_snap.raw + (size_t)s * UK_EM_DESCRIPTOR_STRIDE;
+        uint64_t res = 0ULL;
+        uint32_t slot_eid = 0u;
+        memcpy(&res, p + 0u, 8u);
+        if (res != expected_res) continue;
+        memcpy(&slot_eid, p + 8u, 4u);
+        if (slot_eid == eid) return 1;
+    }
+    return 0;
+}
+
+static void ReconcileMigratedGunships(uintptr_t gbase)
+{
+    uint32_t found[CHAOS_MAX_CONCURRENT_GUNSHIPS];
+    uint32_t found_net[CHAOS_MAX_CONCURRENT_GUNSHIPS];
+    uint32_t pending_net[CHAOS_MAX_CONCURRENT_GUNSHIPS];
+    int found_cnt = 0;
+    int pending_cnt = 0;
+
+    uintptr_t em = 0;
+    int have_em = 0;
+    uint32_t invalid_eid = 0xFFFFFFFFu;
+    if (gbase && ProveChaosRuntime() && hf && hf->read) {
+        have_em = ReadPtr(gbase + CHAOS_ENTITIES_RVA, &em);
+        invalid_eid = ReadU32(gbase + UK_INVALID_ENTITY_RVA, 0xFFFFFFFFu);
+        g_em_snap.valid = 0;
+        ChaosRefreshEmSnapshot(gbase, clock_state.age);
+    }
+
+    /* Reconcile ONLY Chaos-owned gunship_net_ids[] replicated via ChaosSharedState — strictly fail-closed via
+     * entity_of_network so host-local entity IDs or native Automaton Gunship Facility spawns are NEVER touched! */
+    for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
+        uint32_t net_id = g_air_runs.gunship_net_ids[i];
+        if (net_id == 0u || net_id == 0x7FFFu || net_id == 0xFFFFFFFFu) continue;
+        uint32_t eid = ResolveSharedGunshipEntity(net_id);
+        if (eid == 0u) {
+            int pdup = 0;
+            for (int j = 0; j < pending_cnt; ++j) {
+                if (pending_net[j] == net_id) { pdup = 1; break; }
+            }
+            if (!pdup && pending_cnt < CHAOS_MAX_CONCURRENT_GUNSHIPS) {
+                pending_net[pending_cnt++] = net_id;
+            }
+            continue;
+        }
+        if (eid == 0xFFFFFFFFu || eid == invalid_eid) continue;
+        int dup = 0;
+        for (int j = 0; j < found_cnt; ++j) {
+            if (found[j] == eid) { dup = 1; break; }
+        }
+        if (dup) continue;
+        if (!EntityAlive(eid, NULL)) continue;
+        if (!g_em_snap.valid || !EntityHasResourceInEm(eid, CHAOS_ENTITY_GUNSHIP)) continue;
+        found[found_cnt] = eid;
+        found_net[found_cnt] = net_id;
+        ++found_cnt;
+    }
+
+    memset(g_air_runs.gunship_entities, 0, sizeof g_air_runs.gunship_entities);
+    memset(g_air_runs.gunship_net_ids, 0, sizeof g_air_runs.gunship_net_ids);
+    memset(g_air_runs.gunship_net_ttl_s, 0, sizeof g_air_runs.gunship_net_ttl_s);
+    int keep_allowed = config.air_runs_enabled && (InterlockedCompareExchange(&g_empire_mode_active, 0, 0) == 0);
+    int adopted = 0;
+    for (int k = 0; k < found_cnt; ++k) {
+        if (keep_allowed && adopted < CHAOS_MAX_CONCURRENT_GUNSHIPS) {
+            g_air_runs.gunship_entities[adopted] = found[k];
+            g_air_runs.gunship_net_ids[adopted] = found_net[k];
+            ++adopted;
+        } else if (have_em && Host() && EntityAuthorityAllowed(found[k], 1u)) {
+            CallRemoveEntity(gbase, (void*)em, found[k]);
+        }
+    }
+    for (int p = 0; p < pending_cnt && adopted < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++p) {
+        g_air_runs.gunship_net_ids[adopted] = pending_net[p];
+        g_air_runs.gunship_net_ttl_s[adopted] = 5.0f;
+        ++adopted;
+    }
+}
+
 static void HandleHostMigration(unsigned old_host, unsigned new_host)
 {
     int released = 0;
@@ -2926,11 +5365,27 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
     ChaosTrackerPrune(&g_tracker, EntityAlive, NULL);
     memset(g_last_faction_masks, 0, sizeof g_last_faction_masks);
     g_last_player_mask = 0;
+    g_last_active_perceivers = 0u;
     perception_poll = 0.0f;
     g_share_poll = 0.0f;
     ++g_mission_epoch;
 
     if (!old_host && new_host) {
+        if (!g_shared_applied && HasChannelShare()) {
+            ChaosSharedState st;
+            if (hf->share_get(self, CHAOS_SHARE_KEY_STATE, &st, sizeof st) >= sizeof st &&
+                ChaosSharedStateValid(&st)) {
+                for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
+                    uint32_t net_id = st.gunship_net_ids[i];
+                    uint32_t resolved = ResolveSharedGunshipEntity(net_id);
+                    g_air_runs.gunship_net_ids[i] = net_id;
+                    g_air_runs.gunship_entities[i] = resolved;
+                    g_air_runs.gunship_net_ttl_s[i] = (net_id != 0u && resolved == 0u) ? 5.0f : 0.0f;
+                }
+                g_shared_applied = 1;
+            }
+        }
+        ReconcileMigratedGunships(GameBase(NULL));
         g_shared_dirty = 1;
         PublishSharedState(1);
     } else if (old_host && !new_host) {
@@ -2941,6 +5396,15 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
         memset(g_ultrakill.battalions, 0, sizeof g_ultrakill.battalions);
         g_ultrakill.virtual_units_total = 0u;
         g_ultrakill.virtual_regiments_active = 0u;
+        memset(g_air_runs.gunship_entities, 0, sizeof g_air_runs.gunship_entities);
+        memset(g_air_runs.gunship_net_ids, 0, sizeof g_air_runs.gunship_net_ids);
+        memset(g_air_runs.gunship_net_ttl_s, 0, sizeof g_air_runs.gunship_net_ttl_s);
+        memset(g_skybox_orbitals.rounds, 0, sizeof g_skybox_orbitals.rounds);
+        g_atte.active = 0;
+        g_atte.entity = 0u;
+        g_atte.fire_cd_s = 0.0f;
+        g_atte.redeploy_cd_s = 0.0f;
+        g_atte.spawn_retry_s = 0.0f;
     }
     UltrakillSyncDifficulty12();
 
@@ -3013,8 +5477,10 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
     int fam = ChaosEnemyFamilyEx(e->resource);
 
     if (!Host()) {
-        /* Read-only client / late-joiner passive tracking for host-migration budget/population continuity. */
-        if (fam < 0 || ChaosIsTransportResource(e->resource)) return;
+        /* Read-only client / late-joiner passive tracking for host-migration budget & population continuity.
+         * Chaos-owned gunships are carried explicitly via ChaosSharedState so native Gunships are never adopted. */
+        if (fam < 0 || ChaosIsTransportResource(e->resource) ||
+            e->resource == CHAOS_ENTITY_GUNSHIP || e->resource == 0x19E18B46EC55D94Aull) return;
         if (g_native_faction < 0) {
             uintptr_t gbase = GameBase(NULL);
             int native = -1, diff = 0;
@@ -3053,6 +5519,25 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
         return;
     }
 
+    if (e->resource == CHAOS_ENTITY_GUNSHIP) {
+        if (e->entity != 0u && e->entity != 0xFFFFFFFFu &&
+            e->network != 0u && e->network != 0x7FFFu && e->network != 0xFFFFFFFFu) {
+            if (g_spawning_gunship_slot >= 0 && g_spawning_gunship_slot < CHAOS_MAX_CONCURRENT_GUNSHIPS) {
+                g_air_runs.gunship_entities[g_spawning_gunship_slot] = e->entity;
+                g_air_runs.gunship_net_ids[g_spawning_gunship_slot] = e->network;
+                g_shared_dirty = 1;
+            } else {
+                for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
+                    if (g_air_runs.gunship_entities[i] == e->entity && g_air_runs.gunship_net_ids[i] != e->network) {
+                        g_air_runs.gunship_net_ids[i] = e->network;
+                        g_shared_dirty = 1;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     if (fam < 0) {
         if (g_pending.active && e->resource != CHAOS_ENTITY_AVATAR && g_pending.unmapped_logged < 2) {
             ++g_pending.unmapped_logged;
@@ -3084,40 +5569,88 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
         }
         return;
     }
+    if (e->resource == 0x19E18B46EC55D94Aull) return;
 
+    /* Aggregate spawn telemetry in-memory (flushed every ~12s, on wave completion, and on mission reset)
+     * instead of synchronous per-unit main-thread disk flushes that caused hitch spikes under heavy waves! */
     if (g_pending.active && g_pending.faction == fam) {
         if (ChaosTrackerRecordSpawnAt(&g_tracker, fam, e->entity, 1, clock_state.age)) {
             ++g_pending.unloaded_count;
             g_shared_dirty = 1;
-            hf->log(self,
-                    "CHAOS_SPAWN: faction=%s entity=%u resource=%016llx mode=%s wave_unloaded=%d/%d elapsed=%.1fs live=%d mission_spawned=%d",
-                    chaos_faction_names[fam], e->entity, (unsigned long long)e->resource,
-                    PendingWaveMode(&g_pending),
-                    g_pending.unloaded_count, g_pending.squad_size, g_pending.elapsed,
-                    g_tracker.live[fam], g_tracker.mission_spawned);
+            ++g_spawn_log_agg.window_total;
+            ++g_spawn_log_agg.window_wave;
+            if (fam >= 0 && fam < CHAOS_FACTIONS) ++g_spawn_log_agg.by_faction[fam];
         }
     } else if (g_native_faction >= 0 && fam != g_native_faction) {
         if (ChaosTrackerRecordSpawnAt(&g_tracker, fam, e->entity, 0, clock_state.age)) {
             g_shared_dirty = 1;
-            hf->log(self,
-                    "CHAOS_SPAWN: faction=%s entity=%u resource=%016llx mode=late wave_unloaded=0/0 elapsed=%.1fs live=%d mission_spawned=%d",
-                    chaos_faction_names[fam], e->entity, (unsigned long long)e->resource,
-                    g_pending.active ? g_pending.elapsed : 0.0,
-                    g_tracker.live[fam], g_tracker.mission_spawned);
+            ++g_spawn_log_agg.window_total;
+            ++g_spawn_log_agg.window_late;
+            if (fam >= 0 && fam < CHAOS_FACTIONS) ++g_spawn_log_agg.by_faction[fam];
         }
+    }
+}
+
+static void OnMissionEnd(HfMod* mod, const HfEventInfo* info, void* user)
+{
+    (void)mod; (void)info; (void)user;
+    if (InterlockedCompareExchange(&g_phase, PHASE_ACTIVE, PHASE_ACTIVE) != PHASE_ACTIVE) return;
+    ResetMissionState();
+    if (hf && self && hf->game_state) {
+        state = hf->game_state(self);
     }
 }
 
 static void OnSessionEnd(HfMod* mod, HfEvent ev, void* user)
 {
+    /* SDK v20 contract (hellforge_mod.h:60-65): HF_EVENT_SESSION_END runs on the loader watch thread
+     * or under Windows process-exit loader lock — never call game.dll functions here.
+     * In-session mission teardown is handled on the game thread via ResetMissionState(). */
     (void)mod; (void)ev; (void)user;
     InterlockedExchange(&g_phase, PHASE_ENDED);
+}
+
+static void PreloadClientAuxBundles(uintptr_t gbase, uintptr_t ebase, size_t esize, float dt, unsigned cur_state)
+{
+    /* Unconditionally preload Eagle, Gunship (!empire_mode), and AT-TE (!empire_mode) bundles on joiners (!Host())
+     * regardless of joiner-local config.enabled / air_runs_enabled / atte_walker_support toggles so the host's
+     * active configuration never stalls on a joiner's local settings. */
+    if (Host() || !gbase || !g_pins_ok) return;
+    float settle_s = (cur_state == HF_STATE_PREPARE_MISSION) ? CHAOS_PRELOAD_SETTLE_PREPARE_S : CHAOS_PRELOAD_SETTLE_S;
+    g_client_aux_time_s += dt;
+    if (g_client_aux_time_s < settle_s) return;
+    if (cur_state == HF_STATE_PREPARE_MISSION) {
+        if (g_native_faction < 0 || g_native_faction >= CHAOS_FACTIONS) return;
+        for (int f = 0; f < CHAOS_FACTIONS; ++f) {
+            if (f != g_native_faction && !g_faction_resident[f]) return;
+        }
+    }
+
+    int empire_mode = EffectiveClientEmpireMode();
+    {
+        uint64_t eagle_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
+        int eagle_cnt = ChaosBuildEagleAirBundle(gbase, eagle_pkgs);
+        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, eagle_pkgs, eagle_cnt,
+                                        &g_air_runs.eagle_pkg_requested, &g_air_runs.eagle_pkg_resident);
+    }
+    if (!empire_mode) {
+        uint64_t gs_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
+        int gs_cnt = ChaosBuildGunshipBundle(gbase, gs_pkgs);
+        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, gs_pkgs, gs_cnt,
+                                        &g_air_runs.gunship_pkg_requested, &g_air_runs.gunship_pkg_resident);
+
+        uint64_t atte_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
+        int atte_cnt = ChaosBuildAtteBundle(gbase, atte_pkgs);
+        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, atte_pkgs, atte_cnt,
+                                        &g_atte.pkg_requested, &g_atte.pkg_resident);
+    }
 }
 
 static void Tick(HfMod* mod, float dt, void* user)
 {
     (void)mod; (void)user;
     if (!ReadyPhase() || !isfinite(dt) || dt < 0.0f || dt > 5.0f) return;
+    g_recent_frame_dt = dt;
 
     unsigned now = hf->game_state(self);
     unsigned host = (unsigned)Host();
@@ -3140,7 +5673,9 @@ static void Tick(HfMod* mod, float dt, void* user)
         unsigned prev_state = state;
         state = now;
         previous_role = host;
-        if (prev_state == HF_STATE_PREPARE_MISSION && now == HF_STATE_MISSION && !g_shared_applied) {
+        if (prev_state == HF_STATE_MISSION && now == HF_STATE_PREPARE_MISSION) {
+            ResetMissionState();
+        } else if (prev_state == HF_STATE_PREPARE_MISSION && now == HF_STATE_MISSION && !g_shared_applied) {
             landed = 0;
             memset(&g_pending, 0, sizeof g_pending);
             ChaosReset(&clock_state, &config);
@@ -3161,6 +5696,7 @@ static void Tick(HfMod* mod, float dt, void* user)
         options_poll = 1.0f;
         LoadOptions(bridge, 1);
         LoadHostOptions(1);
+        LoadSkyboxOriginsFile();
     }
 
     if (!in_flow_now) {
@@ -3172,15 +5708,19 @@ static void Tick(HfMod* mod, float dt, void* user)
         return;
     }
 
-    /* v0.3.2 D11 Mega City OOM Fix: NEVER touch native Director/rosters or preload foreign packages during
-     * HF_STATE_PREPARE_MISSION while level generation & RenderTerrainLightingMaps allocate 45.6 MB buffers. */
+    /* Pre-stream foreign faction packages during HF_STATE_PREPARE_MISSION (Hellpod drop, gently paced at 4 pkgs/s)
+     * so off-planet Chaos waves are resident and ready right as the 6-8s landing grace expires! */
     if (now == HF_STATE_PREPARE_MISSION) {
-        if (!g_preload_deferred_logged) {
-            g_preload_deferred_logged = 1;
-            hf->log(self, "CHAOS_PRELOAD_DEFERRED: state=PREPARE_MISSION reason=defer_until_mission");
+        if (ProveChaosRuntime()) {
+            size_t pgsize = 0, pesize = 0;
+            uintptr_t pgbase = GameBase(&pgsize), pebase = ExeBase(&pesize);
+            if (pgbase) {
+                PreloadForeignFactionPackagesPaced(pgbase, pebase, pesize, dt, now, 1);
+                if (!host) PreloadClientAuxBundles(pgbase, pebase, pesize, dt, now);
+            }
         }
         if (!host) {
-            SendClientStatusIfNeeded(now, 0u);
+            SendClientStatusIfNeeded(now, ChaosRequiredClientMask(g_native_faction));
         }
         return;
     }
@@ -3192,8 +5732,11 @@ static void Tick(HfMod* mod, float dt, void* user)
     uintptr_t gbase = GameBase(&gsize), ebase = ExeBase(&esize);
     if (!gbase) return;
 
-    /* All-peer curated foreign package preloading (strictly in HF_STATE_MISSION, smoothly paced) */
+    /* All-peer curated foreign package preloading (smoothly paced, with 5.0s residency watchdog) */
     PreloadForeignFactionPackagesPaced(gbase, ebase, esize, dt, now, 1);
+    if (!host) {
+        PreloadClientAuxBundles(gbase, ebase, esize, dt, now);
+    }
 
     g_prune_accum_s += dt;
     if (g_tracker.total_live <= 32 || g_prune_accum_s >= 0.25f) {
@@ -3207,9 +5750,7 @@ static void Tick(HfMod* mod, float dt, void* user)
 
     if (!host) {
         /* H4: Transmit in_mission: 0 -> 1 immediately on Tick 1 in HF_STATE_MISSION (even if Director context is still settling). */
-        SendClientStatusIfNeeded(
-            now,
-            (g_native_faction >= 0 && g_native_faction < CHAOS_FACTIONS) ? ChaosRequiredForeignMask(g_native_faction) : 0u);
+        SendClientStatusIfNeeded(now, ChaosRequiredClientMask(g_native_faction));
         /* Client / late-joiner: consume host state snapshot & keep clock aligned cleanly, NEVER spawn/mutate */
         if (landed) clock_state.age += (double)dt;
         g_share_poll -= dt;
@@ -3231,6 +5772,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (g_prune_accum_s == 0.0f) {
         PruneStaleTrackedUnits(gbase, gsize, living_pos, living_players, clock_state.age);
     }
+    RecycleFarEnemyStragglers(gbase, living_pos, living_players, clock_state.age, dt);
     ReconcilePeers(gbase);
 
     /* 250ms Host/Solo mutual-hostility perception narrowing */
@@ -3259,6 +5801,23 @@ static void Tick(HfMod* mod, float dt, void* user)
 
     if (ChaosIsUltrakillActiveInMission(gbase)) {
         ServiceUltrakillTheater(gbase, director, native, diff, living_pos, living_players, dt);
+    } else if (config.enabled && g_spawn_queue.count > 0u) {
+        DrainTheaterSpawnQueue(gbase, director);
+    }
+
+    if (g_spawn_log_agg.window_total > 0u) {
+        g_spawn_log_agg.accum_s += dt;
+        if (g_spawn_log_agg.accum_s >= 12.0f) {
+            FlushChaosSpawnSummary("periodic");
+        }
+    }
+
+    {
+        int live_diff_now = ChaosLiveMissionDifficulty(gbase);
+        if (live_diff_now <= 0) live_diff_now = diff;
+        ServiceTacticalAirRuns(gbase, ebase, esize, live_diff_now, living_pos, living_players, dt);
+        ServiceSkyboxOrbitalStrikes(gbase, live_diff_now, living_pos, living_players, dt);
+        ServiceAutonomousAtteWalker(gbase, ebase, esize, live_diff_now, living_pos, living_players, dt);
     }
 
     g_share_poll -= dt;
@@ -3270,7 +5829,20 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (!ChaosDue(&clock_state, &config, dt, landed != 0)) return;
     g_shared_dirty = 1;
 
-    int chosen = ChaosChoose(&config, native, diff, NextRand());
+    int is_uk_wave = ChaosIsUltrakillActiveInMission(gbase);
+    int allow_native_wave = 0;
+    int chosen = -1;
+    if (is_uk_wave &&
+        (native == CHAOS_BOTS || native == CHAOS_SQUIDS) &&
+        ChaosWeight(&config, native, diff) > 0 &&
+        g_rosters_loaded[native] &&
+        clock_state.attempts > 0u &&
+        (clock_state.attempts % 3u) == 0u) {
+        chosen = native;
+        allow_native_wave = 1;
+    } else {
+        chosen = ChaosChooseForeignRotated(&config, native, diff, g_last_foreign_faction, NextRand());
+    }
 
     ChaosEvidence ev = {0};
     ev.host = (int)host;
@@ -3279,20 +5851,22 @@ static void Tick(HfMod* mod, float dt, void* user)
     ev.native_faction = native;
     ev.difficulty = diff;
     ev.closure = (chosen >= 0 && g_rosters_loaded[chosen]);
-    ev.resident = (chosen >= 0 && g_faction_resident[chosen]);
-    ev.peers = PeersReadyForFaction(gbase, chosen);
+    ev.resident = (chosen >= 0 && (allow_native_wave || g_faction_resident[chosen]));
+    ev.peers = allow_native_wave ? 1 : PeersReadyForFaction(gbase, chosen);
     ev.placement = 1;
     {
         uint8_t bypass_hr = 0u;
-        int is_uk = ChaosIsUltrakillActiveInMission(gbase);
-        uint32_t min_free = is_uk ? UK_EM_RESERVE_SLOTS : 32u;
         ChaosRefreshEmSnapshot(gbase, clock_state.age);
-        if (is_uk && g_em_snap.valid && g_em_snap.free_slots >= UK_EM_RESERVE_SLOTS) {
+        uint32_t uk_reserve = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
+        uint32_t min_free = is_uk_wave ? uk_reserve : 32u;
+        if (is_uk_wave && g_em_snap.valid && g_em_snap.free_slots >= uk_reserve &&
+            g_em_snap.walking_ai_slots < UK_MAX_WALKING_AI_CAP) {
             bypass_hr = 1u;
         }
         ev.constructor = (chosen >= 0) &&
                          g_em_snap.valid &&
                          (g_em_snap.free_slots >= min_free) &&
+                         (g_em_snap.walking_ai_slots < UK_MAX_WALKING_AI_CAP) &&
                          CallHasHeadroom(gbase, (void*)director, 3u, bypass_hr);
     }
     ev.arrival = g_pins_ok;
@@ -3301,7 +5875,15 @@ static void Tick(HfMod* mod, float dt, void* user)
     ev.total_live = ChaosEffectiveLiveTotal(&g_tracker);
     ev.mission_spawned = g_tracker.mission_spawned;
 
-    const char* refuse_why = ChaosRefuse(&config, &ev, chosen);
+    const char* refuse_why = ChaosRefuseEx(&config, &ev, chosen, allow_native_wave);
+    if (refuse_why && allow_native_wave) {
+        allow_native_wave = 0;
+        chosen = ChaosChooseForeignRotated(&config, native, diff, g_last_foreign_faction, NextRand());
+        ev.closure = (chosen >= 0 && g_rosters_loaded[chosen]);
+        ev.resident = (chosen >= 0 && g_faction_resident[chosen]);
+        ev.peers = PeersReadyForFaction(gbase, chosen);
+        refuse_why = ChaosRefuse(&config, &ev, chosen);
+    }
     if (refuse_why && chosen >= 0 && chosen < CHAOS_FACTIONS && native >= 0 && native < CHAOS_FACTIONS &&
         (strcmp(refuse_why, "population_cap") == 0 ||
          strcmp(refuse_why, "faction_packages_not_resident") == 0 ||
@@ -3322,10 +5904,13 @@ static void Tick(HfMod* mod, float dt, void* user)
     }
     if (refuse_why) {
         int fac_live = (chosen >= 0 && chosen < CHAOS_FACTIONS) ? ev.live[chosen] : 0;
-        hf->log(self, "CHAOS_SKIP: attempt=%u event=%s reason=%s faction_live=%d/%d total=%d/%d squad=%d spawned=%d/%d",
+        hf->log(self, "CHAOS_SKIP: attempt=%u event=%s reason=%s faction_live=%d/%d total=%d/%d squad=%d spawned=%d/%d walking_ai=%u em_live=%u em_free=%u",
                 clock_state.attempts, (chosen >= 0 && chosen < 3) ? chaos_names[chosen] : "none",
                 refuse_why, fac_live, config.faction_cap, ev.total_live, config.total_cap,
-                config.squad_size, ev.mission_spawned, config.mission_budget);
+                config.squad_size, ev.mission_spawned, config.mission_budget,
+                g_em_snap.valid ? g_em_snap.walking_ai_slots : 0u,
+                g_em_snap.valid ? g_em_snap.live_slots : 0u,
+                g_em_snap.valid ? g_em_snap.free_slots : 0u);
         return;
     }
 
@@ -3333,7 +5918,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (eff_sq <= 0) return;
 
     float anchor[3], target[3];
-    if (!FindSafeGroundAnchor(gbase, anchor, target)) {
+    if (!FindSafeGroundAnchorEx(gbase, eff_sq, anchor, target)) {
         hf->log(self, "CHAOS_SKIP: attempt=%u event=%s reason=all_player_clearance_and_navmesh_unqualified",
                 clock_state.attempts, chaos_names[chosen]);
         return;
@@ -3373,6 +5958,17 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     g_bridge_user_edit_mtime = 0ULL;
     g_host_opts = cd_host_options_defaults();
     memset(&g_d12_slot, 0, sizeof g_d12_slot);
+    memset(&g_skybox_orbitals, 0, sizeof g_skybox_orbitals);
+    memset(&g_spawn_log_agg, 0, sizeof g_spawn_log_agg);
+    skybox_origins_path[0] = 0;
+    air_sorties_path[0] = 0;
+    g_air_sortie_seq = 0u;
+    g_air_sorties_file_dirty = 0;
+    g_recent_frame_dt = 0.016f;
+    g_client_aux_time_s = 0.0f;
+    g_client_host_empire_mode = -1;
+    g_spawning_gunship_slot = -1;
+    g_vulture_entity_id = CHAOS_ENTITY_ENEMY_VULTURE;
     g_d12_sync_poll = 0.0f;
     g_last_mission_live_diff = 0;
     status_text[0] = 0;
@@ -3394,16 +5990,35 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
         snprintf(directory, sizeof directory, "%s\\Clonedivers", base);
         CreateDirectoryA(directory, NULL);
         snprintf(bridge, sizeof bridge, "%s\\ChaosInvasions.values", directory);
+        snprintf(skybox_origins_path, sizeof skybox_origins_path, "%s\\ChaosSkyboxOrigins.values", directory);
+        snprintf(air_sorties_path, sizeof air_sorties_path, "%s\\ChaosAirSorties.values", directory);
     }
 
     token = GetCurrentProcessId();
     g_prng_state ^= (uint32_t)token ^ 0xA5A55A5Au;
+    LoadSkyboxOriginsFile();
     Publish();
+    g_air_sorties_file_dirty = 1;
     ResetMissionState();
     state = api->game_state(mod);
     previous_role = (unsigned)Host();
 
     if (Killed()) return 0;
+
+    /* Register custom CIS Vulture Droid Eagle delivery entity for empire-tie-switch binding compatibility.
+     * Autonomous air sorties NEVER call add_stratagem or ActivateStratagemBeacon (slot=-1), avoiding [rcx+8] AV! */
+    if (api->size >= offsetof(HfApi, add_entity) + sizeof(api->add_entity) &&
+        api->add_entity != NULL) {
+        static const char* const kVultureOwnComps[] = {"UnitComponentData", "EagleComponentData", NULL};
+        HfEntity vulture_ent = {sizeof vulture_ent};
+        vulture_ent.base = CHAOS_ENTITY_EAGLE_STRAFE;
+        vulture_ent.name = CHAOS_ENEMY_VULTURE_NAME;
+        vulture_ent.own_components = kVultureOwnComps;
+        uint64_t reg_vulture = api->add_entity(mod, &vulture_ent);
+        if (reg_vulture != 0ULL) {
+            g_vulture_entity_id = reg_vulture;
+        }
+    }
 
     if (api->on(mod, HF_EVENT_SESSION_END, OnSessionEnd, NULL) != 0) {
         InterlockedExchange(&g_phase, PHASE_ENDED);
@@ -3413,6 +6028,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     (void)api->on(mod, HF_EVENT_ENTITIES_READY, OnEntitiesReady, NULL);
     ChaosEnsureD12SlotAndItemEx(1);
     if (!api->subscribe(mod, HF_ON_SPAWN, OnSpawn, NULL, 0) ||
+        !api->subscribe(mod, HF_ON_MISSION_END, OnMissionEnd, NULL, 0) ||
         !api->on_game_thread(mod, Tick, NULL)) {
         InterlockedExchange(&g_phase, PHASE_ENDED);
         return 1;
@@ -3420,8 +6036,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (HasChannelSend()) api->subscribe(mod, HF_ON_MESSAGE, OnMessage, NULL, 0);
     if (HasChannelShare()) api->subscribe(mod, HF_ON_SHARE, OnShare, NULL, 0);
 
-    SetStatusOnce("Chaos Invasions 0.5.1 ready");
-    api->log(mod, "CHAOS_INIT: version=0.5.1 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
+    SetStatusOnce("Chaos Invasions 0.5.22 ready");
+    api->log(mod, "CHAOS_INIT: version=0.5.22 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
              cd_theater_preset_name(g_host_opts.theater_preset),
              ChaosD12DisplayName(),
              config.enabled, config.cooldown, config.grace, config.total_cap, config.faction_cap,

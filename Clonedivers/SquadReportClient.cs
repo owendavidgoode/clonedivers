@@ -69,29 +69,36 @@ public sealed class SquadReportClient
     public static bool ShouldUploadCrash(CrashTriageResult? triage) =>
         triage != null &&
         triage.ShouldUploadCrash &&
-        triage.Kind is not (CrashKind.Clean or CrashKind.HarmlessQuit or CrashKind.ModMismatch or CrashKind.MissingLinuxNetwork);
+        triage.Kind is not (CrashKind.Clean or CrashKind.NoSession or CrashKind.HarmlessQuit or CrashKind.ModMismatch or CrashKind.MissingLinuxNetwork);
+
+    public static bool ShouldReportSessionCompletion(CrashTriageResult? triage) =>
+        triage?.Kind != CrashKind.NoSession;
 
     /// <summary>Fire-and-forget post-session upload: sends /session, and sends /crash ONLY on real unexpected crashes (never HarmlessQuit).</summary>
     public void ReportSessionCompletedFireAndForget(
         SquadSessionReport session,
         CrashTriageResult? triage = null)
     {
-        _ = Task.Run(async () =>
+        if (!ShouldReportSessionCompletion(triage)) return;
+        _ = Task.Run(() => ReportSessionCompletedAsync(session, triage));
+    }
+
+    internal async Task ReportSessionCompletedAsync(SquadSessionReport session, CrashTriageResult? triage)
+    {
+        if (!ShouldReportSessionCompletion(triage)) return;
+        try
         {
-            try
+            await SendSessionAsync(session).ConfigureAwait(false);
+            if (ShouldUploadCrash(triage))
             {
-                await SendSessionAsync(session).ConfigureAwait(false);
-                if (ShouldUploadCrash(triage))
-                {
-                    var crash = BuildCrashReportFromSession(session, triage!);
-                    await SendCrashAsync(crash, triage).ConfigureAwait(false);
-                }
+                var crash = BuildCrashReportFromSession(session, triage!);
+                await SendCrashAsync(crash, triage).ConfigureAwait(false);
             }
-            catch
-            {
-                // Fire-and-forget: never propagate telemetry errors.
-            }
-        });
+        }
+        catch
+        {
+            // Fire-and-forget: never propagate telemetry errors.
+        }
     }
 
     public async Task<bool> SendSessionAsync(SquadSessionReport report, CancellationToken ct = default)
@@ -107,7 +114,8 @@ public sealed class SquadReportClient
         if (triageGuard != null && !ShouldUploadCrash(triageGuard))
             return false;
         if (string.Equals(report.CrashClass, nameof(CrashKind.HarmlessQuit), StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(report.CrashClass, nameof(CrashKind.Clean), StringComparison.OrdinalIgnoreCase))
+            string.Equals(report.CrashClass, nameof(CrashKind.Clean), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(report.CrashClass, nameof(CrashKind.NoSession), StringComparison.OrdinalIgnoreCase))
             return false;
 
         var sanitized = SanitizeCrashReport(report);

@@ -45,6 +45,17 @@ public sealed class ForgeShellWindow : Window
         [PerformanceTierAdvisor.UltraPotato] = "256px + Decimated Meshes (Ultra-Potato)"
     };
 
+    // Keep setup and Customize guidance together; tier selection and manual overrides
+    // remain governed by PerformanceTierAdvisor and the existing host actions.
+    static readonly IReadOnlyDictionary<string, string> TierMemoryHints = new Dictionary<string, string>
+    {
+        [PerformanceTierAdvisor.Ultra] = "> 18 GB VRAM · 40+ GB RAM",
+        [PerformanceTierAdvisor.High] = "8–18 GB VRAM · Streamed",
+        [PerformanceTierAdvisor.Balanced] = "6–8 GB VRAM · 1024px",
+        [PerformanceTierAdvisor.Low512] = "4–6 GB VRAM · 512px",
+        [PerformanceTierAdvisor.UltraPotato] = "≤ 4 GB / iGPU · 256px"
+    };
+
     readonly IForgeUiHost host;
     bool showingSetup;
     bool showingCustomize;
@@ -207,16 +218,16 @@ public sealed class ForgeShellWindow : Window
     readonly StackPanel drawerVisualExtrasSection = new() { Spacing = 8 };
     readonly Dictionary<string, ToggleButton> enemyPills = new();
     readonly Dictionary<string, ToggleButton> squidPills = new();
+    readonly TextBlock extrasHeaderLabel = ForgeTheme.Label("EXTRAS", 10.5, ForgeTheme.TextMuted, FontWeight.Bold);
     readonly ToggleSwitch deltaToggle = new() { OnContent = "On", OffContent = "Off" };
     readonly Border deltaRow = new();
-    readonly ToggleSwitch deathTrooperToggle = new() { OnContent = "On", OffContent = "Off" };
-    readonly Border deathTrooperRow = new();
 
     // Host Gameplay Controls (#20 + v2.2 Level 12 ULTRAKILL Theater Scale)
     readonly Dictionary<string, ToggleButton> theaterPills = new();
     readonly TextBlock theaterDescLabel = ForgeTheme.Label("Difficulty 12 ('LEVEL 12: CLONE WARS') unlocks a 2.79 km² map, 2–3k hybrid Clone Wars battalions, and 0.0s turbo corpse cleanup.", 10.5, ForgeTheme.TextSecondary);
     readonly Dictionary<string, ToggleButton> chaosPills = new();
     readonly Dictionary<string, ToggleButton> seafPills = new();
+    readonly Dictionary<string, ToggleButton> warPills = new();
     readonly ToggleSwitch corpseCleanupToggle = new() { OnContent = "On", OffContent = "Off" };
 
     readonly Border drawerPreviewBox = new()
@@ -244,6 +255,7 @@ public sealed class ForgeShellWindow : Window
     readonly Border setupSpacePill = new() { CornerRadius = new CornerRadius(999), Padding = new Thickness(10, 4), BorderThickness = new Thickness(1) };
     readonly TextBlock setupSpacePillText = ForgeTheme.Label("", 12, ForgeTheme.TextPrimary, FontWeight.SemiBold, wrap: false);
     readonly StackPanel setupDrivesList = new() { Spacing = 8 };
+    readonly Dictionary<string, ActionCardBorder> setupDriveCards = new(StringComparer.OrdinalIgnoreCase);
     readonly TextBlock setupFolderDisplay = ForgeTheme.Label("", 12, ForgeTheme.TextSecondary);
     readonly Button setupBrowseCustomButton = ForgeTheme.GhostButton("Custom Folder…", 12, new Thickness(12, 7));
     readonly Button setupUseExistingButton = ForgeTheme.GhostButton("Use Existing Forge…", 12, new Thickness(12, 7));
@@ -304,6 +316,7 @@ public sealed class ForgeShellWindow : Window
         Foreground = ForgeTheme.ClonesAccent
     };
     readonly Button setupPrimaryButton = ForgeTheme.PrimaryButton("CONTINUE", 48, 15);
+    readonly Button setupSkipSyncButton = ForgeTheme.GhostButton("Play Now, Sync Later", 12.5, new Thickness(16, 12));
     readonly Button setupCancelWorkButton = ForgeTheme.GhostButton("Pause Download", 12.5, new Thickness(16, 12));
 
     // Settings & Diagnostics Modal (#3 Disk Usage, #13 Verify & Repair, #12 Discord Copy Report, #6/#7/#15 toggles)
@@ -339,7 +352,7 @@ public sealed class ForgeShellWindow : Window
     readonly Button settingsGuidedSetupButton = ForgeTheme.GhostButton("Guided Setup…", 11.5, new Thickness(9, 5));
     readonly Button settingsCleanCacheButton = ForgeTheme.GhostButton("Clean Cache", 11.5, new Thickness(9, 5));
     readonly Button settingsVerifyRepairButton = ForgeTheme.GhostButton("Verify & Repair", 11.5, new Thickness(10, 5));
-    readonly Button settingsSyncAccountButton = ForgeTheme.GhostButton("Sync Account", 11.5, new Thickness(11, 5));
+    readonly Button settingsSyncAccountButton = ForgeTheme.GhostButton("Sync HD2 Warbonds", 11.5, new Thickness(11, 5));
     readonly Button settingsCheckUpdatesButton = ForgeTheme.GhostButton("Check Updates", 11.5, new Thickness(11, 5));
 
     // What's New Dark Overlay (#5)
@@ -1163,15 +1176,6 @@ public sealed class ForgeShellWindow : Window
         };
 
         var tierListStack = new StackPanel { Spacing = 4 };
-        var vramHints = new Dictionary<string, string>
-        {
-            [PerformanceTierAdvisor.Ultra] = "12 GB+ VRAM · Resident",
-            [PerformanceTierAdvisor.High] = "8–11 GB VRAM · Streamed",
-            [PerformanceTierAdvisor.Balanced] = "6–8 GB VRAM · 1024px",
-            [PerformanceTierAdvisor.Low512] = "4–6 GB VRAM · 512px",
-            [PerformanceTierAdvisor.UltraPotato] = "≤ 4 GB / iGPU · 256px"
-        };
-
         foreach (var tier in PerformanceTierAdvisor.Tiers)
         {
             var dot = new Border
@@ -1222,7 +1226,7 @@ public sealed class ForgeShellWindow : Window
                 Children = { dot, leftTextStack }
             };
 
-            var rightHint = ForgeTheme.Label(vramHints.GetValueOrDefault(tier.Id, ""), 11, ForgeTheme.TextSecondary, alignment: TextAlignment.Right, wrap: false);
+            var rightHint = ForgeTheme.Label(TierMemoryHints.GetValueOrDefault(tier.Id, ""), 11, ForgeTheme.TextSecondary, alignment: TextAlignment.Right, wrap: false);
             rightHint.VerticalAlignment = VerticalAlignment.Center;
 
             var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
@@ -1300,7 +1304,7 @@ public sealed class ForgeShellWindow : Window
                 if (updatingControls) return;
                 UiSoundEffects.PlayButtonBlip();
                 var s = host.GetHomeState();
-                await host.UpdateCustomizationAsync(id, s.DeltaSquad, s.Covenant, s.Texture, s.SquidSkin, s.DeathTrooperVoice);
+                await host.UpdateCustomizationAsync(id, s.DeltaSquad, s.Covenant, s.Texture, s.SquidSkin);
             };
             enemyPills[id] = pill;
             enemyWrap.Children.Add(pill);
@@ -1323,13 +1327,13 @@ public sealed class ForgeShellWindow : Window
                 if (updatingControls) return;
                 UiSoundEffects.PlayButtonBlip();
                 var s = host.GetHomeState();
-                await host.UpdateCustomizationAsync(s.EnemySkin, s.DeltaSquad, id != "native-squids", s.Texture, id, s.DeathTrooperVoice);
+                await host.UpdateCustomizationAsync(s.EnemySkin, s.DeltaSquad, id != "native-squids", s.Texture, id);
             };
             squidPills[id] = pill;
             squidWrap.Children.Add(pill);
         }
 
-        // Advanced 2: Faction-specific Extras (Clones Delta Squad & Empire Encrypted Death Trooper Voice)
+        // Advanced 2: Faction-specific Extras (Clones Delta Squad)
         deltaRow.Background = ForgeTheme.BgElevated;
         deltaRow.BorderBrush = ForgeTheme.BorderSubtle;
         deltaRow.BorderThickness = new Thickness(1);
@@ -1341,30 +1345,15 @@ public sealed class ForgeShellWindow : Window
             if (updatingControls) return;
             UiSoundEffects.PlayButtonBlip();
             var s = host.GetHomeState();
-            await host.UpdateCustomizationAsync(s.EnemySkin, deltaToggle.IsChecked == true, s.Covenant, s.Texture, s.SquidSkin, s.DeathTrooperVoice);
-        };
-
-        deathTrooperRow.Background = ForgeTheme.BgElevated;
-        deathTrooperRow.BorderBrush = ForgeTheme.BorderSubtle;
-        deathTrooperRow.BorderThickness = new Thickness(1);
-        deathTrooperRow.CornerRadius = new CornerRadius(9);
-        deathTrooperRow.Padding = new Thickness(11, 7);
-        deathTrooperRow.Child = BuildSwitchRow("Encrypted Death Trooper Voice", "Rogue One scrambled comms on Imperial voice slot 4.", deathTrooperToggle);
-        deathTrooperToggle.IsCheckedChanged += async (_, _) =>
-        {
-            if (updatingControls) return;
-            UiSoundEffects.PlayButtonBlip();
-            var s = host.GetHomeState();
-            await host.UpdateCustomizationAsync(s.EnemySkin, s.DeltaSquad, s.Covenant, s.Texture, s.SquidSkin, deathTrooperToggle.IsChecked == true);
+            await host.UpdateCustomizationAsync(s.EnemySkin, deltaToggle.IsChecked == true, s.Covenant, s.Texture, s.SquidSkin);
         };
 
         drawerVisualExtrasSection.Children.Add(ForgeTheme.Label("ENEMY SKIN", 10.5, ForgeTheme.TextMuted, FontWeight.Bold));
         drawerVisualExtrasSection.Children.Add(enemyWrap);
         drawerVisualExtrasSection.Children.Add(ForgeTheme.Label("SQUID SKIN", 10.5, ForgeTheme.TextMuted, FontWeight.Bold));
         drawerVisualExtrasSection.Children.Add(squidWrap);
-        drawerVisualExtrasSection.Children.Add(ForgeTheme.Label("EXTRAS", 10.5, ForgeTheme.TextMuted, FontWeight.Bold));
+        drawerVisualExtrasSection.Children.Add(extrasHeaderLabel);
         drawerVisualExtrasSection.Children.Add(deltaRow);
-        drawerVisualExtrasSection.Children.Add(deathTrooperRow);
 
         // Advanced 3: Host Gameplay Controls (#20 + v2.2 Level 12 ULTRAKILL Theater Scale)
         var theaterWrap = new UniformGrid { Columns = 2 };
@@ -1432,6 +1421,31 @@ public sealed class ForgeShellWindow : Window
             await host.UpdateHostMutatorsAsync(s.HostChaosIntensity, s.HostHeavySeaf, corpseCleanupToggle.IsChecked == true, s.HostTheaterPreset);
         };
 
+        var warWrap = new UniformGrid { Columns = 2, Rows = 2 };
+        var warSpecs = new[]
+        {
+            ("hellforge", "HellForge War"),
+            ("open", "All Planets Open"),
+            ("live", "Live Mirror"),
+            ("custom", "Custom")
+        };
+        for (int i = 0; i < warSpecs.Length; i++)
+        {
+            var (id, label) = warSpecs[i];
+            var pill = BuildSegmentedPill(label, (i % 2) == 0);
+            pill.FontSize = 11;
+            if (i < 2) pill.Margin = new Thickness(0, 0, (i % 2) == 0 ? 5 : 0, 5);
+            AutomationProperties.SetAutomationId(pill, $"WarPill-{id}");
+            pill.Click += async (_, _) =>
+            {
+                if (updatingControls) return;
+                UiSoundEffects.PlayButtonBlip();
+                await host.SetGalacticWarAsync(id);
+            };
+            warPills[id] = pill;
+            warWrap.Children.Add(pill);
+        }
+
         var hostCard = new Border
         {
             Background = ForgeTheme.BgElevated,
@@ -1445,6 +1459,8 @@ public sealed class ForgeShellWindow : Window
                 Children =
                 {
                     ForgeTheme.Label("Applies when you host missions · Squad match code stays identical.", 11, ForgeTheme.TextSecondary),
+                    ForgeTheme.Label("Galactic War Campaign", 11.5, ForgeTheme.TextPrimary, FontWeight.SemiBold),
+                    warWrap,
                     ForgeTheme.Label("Theater Scale (Experimental)", 11.5, ForgeTheme.ClonesAccent, FontWeight.SemiBold),
                     theaterWrap,
                     theaterDescLabel,
@@ -1653,7 +1669,7 @@ public sealed class ForgeShellWindow : Window
             Padding = new Thickness(14, 10)
         };
         var substepStack = new StackPanel { Spacing = 5 };
-        string[] substepNames = ["Download & install HellForge 0.4.0 (502 MB)", "Copy or download Helldivers 2 build 25480438", "Enable isolated sandbox & verify runner"];
+        string[] substepNames = ["Download & install HellForge 0.5.0 (518 MB)", "Copy or download Helldivers 2 build 25480438", "Enable isolated sandbox & verify runner"];
         for (int i = 0; i < 3; i++)
         {
             var dot = new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(5), Background = ForgeTheme.BorderStrong, VerticalAlignment = VerticalAlignment.Center };
@@ -1744,11 +1760,11 @@ public sealed class ForgeShellWindow : Window
         var step4BottomGrid = new UniformGrid { Columns = 2 };
         var step4Specs = new[]
         {
-            ("full", "Full (Ultra)", "12 GB+ VRAM · Sharpest"),
-            ("lighter", "High (Streamed)", "8–11 GB VRAM · Streamed"),
-            ("reduced1024", "1024px (Medium)", "6–8 GB VRAM · 1024px"),
-            ("reduced512", "512px (Low / Deck)", "4–6 GB VRAM · 512px"),
-            ("potato256", "256px + Decimated Meshes (Ultra-Potato)", "≤ 4 GB / iGPU · Fastest")
+            ("full", "Full (Ultra)", TierMemoryHints[PerformanceTierAdvisor.Ultra]),
+            ("lighter", "High (Streamed)", TierMemoryHints[PerformanceTierAdvisor.High]),
+            ("reduced1024", "1024px (Medium)", TierMemoryHints[PerformanceTierAdvisor.Balanced]),
+            ("reduced512", "512px (Low / Deck)", TierMemoryHints[PerformanceTierAdvisor.Low512]),
+            ("potato256", "256px + Decimated Meshes (Ultra-Potato)", TierMemoryHints[PerformanceTierAdvisor.UltraPotato])
         };
         for (int idx = 0; idx < step4Specs.Length; idx++)
         {
@@ -1807,6 +1823,15 @@ public sealed class ForgeShellWindow : Window
             UiSoundEffects.PlayButtonBlip();
             await host.TriggerSetupPrimaryActionAsync();
         };
+        AutomationProperties.SetAutomationId(setupSkipSyncButton, "SetupPlayNowSyncLaterButton");
+        setupSkipSyncButton.Click += async (_, _) =>
+        {
+            UiSoundEffects.PlayButtonBlip();
+            await host.SkipSetupAccountSyncAsync();
+        };
+        setupSkipSyncButton.IsVisible = false;
+        setupSkipSyncButton.Margin = new Thickness(10, 0, 0, 0);
+
         setupCancelWorkButton.Click += (_, _) =>
         {
             UiSoundEffects.PlayButtonBlip();
@@ -1815,9 +1840,11 @@ public sealed class ForgeShellWindow : Window
         setupCancelWorkButton.IsVisible = false;
         setupCancelWorkButton.Margin = new Thickness(10, 0, 0, 0);
 
-        var ctaGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        var ctaGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
         ctaGrid.Children.Add(setupPrimaryButton);
-        Grid.SetColumn(setupCancelWorkButton, 1);
+        Grid.SetColumn(setupSkipSyncButton, 1);
+        ctaGrid.Children.Add(setupSkipSyncButton);
+        Grid.SetColumn(setupCancelWorkButton, 2);
         ctaGrid.Children.Add(setupCancelWorkButton);
 
         var topRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 12, Margin = new Thickness(28, 2, 28, 10) };
@@ -2450,7 +2477,9 @@ public sealed class ForgeShellWindow : Window
                 badge.Background = Brushes.Transparent;
                 badge.BorderBrush = Brushes.Transparent;
                 badgeText.Foreground = hovered ? ForgeTheme.TextSecondary : ForgeTheme.TextMuted;
-                badgeText.Text = "CLICK TO SELECT";
+                badgeText.Text = s.ControlsLocked
+                    ? s.IsSessionRunning ? "LOCKED WHILE PLAYING" : "BUSY"
+                    : "CLICK TO SELECT";
             }
         }
     }
@@ -2477,7 +2506,6 @@ public sealed class ForgeShellWindow : Window
             s.HostHeavySeaf,
             s.HostFasterCorpseCleanup,
             s.SquidSkin,
-            s.DeathTrooperVoice,
             s.HostTheaterPreset);
         customizeOpenButton.Content = s.Mode == "regular" ? "Host Rules ▸" : "Customize ▸";
         customizeOpenButton.IsVisible = true;
@@ -2605,13 +2633,10 @@ public sealed class ForgeShellWindow : Window
                 pill.IsEnabled = !s.ControlsLocked;
             }
 
+            extrasHeaderLabel.IsVisible = s.Mode == "clonedivers";
             deltaRow.IsVisible = s.Mode == "clonedivers";
             deltaToggle.IsChecked = s.DeltaSquad;
             deltaToggle.IsEnabled = !s.ControlsLocked;
-
-            deathTrooperRow.IsVisible = s.Mode == "empire";
-            deathTrooperToggle.IsChecked = s.DeathTrooperVoice;
-            deathTrooperToggle.IsEnabled = !s.ControlsLocked;
 
             bool isEmpireMode = string.Equals(s.Mode, "empire", StringComparison.OrdinalIgnoreCase);
             var d12PillLabel = isEmpireMode ? "L12 ULTRAKILL · Stormtrooper" : "L12 ULTRAKILL · Clone Wars";
@@ -2646,6 +2671,15 @@ public sealed class ForgeShellWindow : Window
             foreach (var (id, pill) in seafPills)
             {
                 bool on = string.Equals(s.HostHeavySeaf, id, StringComparison.OrdinalIgnoreCase);
+                pill.IsChecked = on;
+                pill.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgCanvas;
+                pill.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
+                pill.IsEnabled = !s.ControlsLocked;
+            }
+
+            foreach (var (id, pill) in warPills)
+            {
+                bool on = string.Equals(s.GalacticWar, id, StringComparison.OrdinalIgnoreCase);
                 pill.IsChecked = on;
                 pill.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgCanvas;
                 pill.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
@@ -2719,7 +2753,13 @@ public sealed class ForgeShellWindow : Window
             setupBrowseCustomButton.IsEnabled = !st.IsBusy;
             setupUseExistingButton.IsEnabled = !st.IsBusy;
 
-            setupDrivesList.Children.Clear();
+            var currentRoots = st.Drives.Select(d => d.Root).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var root in setupDriveCards.Keys.Where(root => !currentRoots.Contains(root)).ToArray())
+            {
+                setupDrivesList.Children.Remove(setupDriveCards[root]);
+                setupDriveCards.Remove(root);
+            }
+            var driveIndex = 0;
             foreach (var d in st.Drives)
             {
                 bool selected = string.Equals(d.Root, st.SelectedDriveRoot, StringComparison.OrdinalIgnoreCase);
@@ -2746,19 +2786,33 @@ public sealed class ForgeShellWindow : Window
                 Grid.SetColumn(badge, 1);
                 top.Children.Add(badge);
 
-                var card = new Border
-                {
-                    Background = selected ? ForgeTheme.BgSelected : ForgeTheme.BgSurface,
-                    BorderBrush = selected ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle,
-                    BorderThickness = new Thickness(selected ? 2 : 1),
-                    CornerRadius = new CornerRadius(9),
-                    Padding = new Thickness(12, 9),
-                    Cursor = new Cursor(StandardCursorType.Hand),
-                    Child = new StackPanel { Spacing = 6, Children = { top, bar } }
-                };
                 var rootCopy = d.Root;
-                card.PointerPressed += (_, _) => { if (!st.IsBusy) { UiSoundEffects.PlayButtonBlip(); host.SelectSetupDrive(rootCopy); } };
-                setupDrivesList.Children.Add(card);
+                Task SelectDriveAsync()
+                {
+                    if (!host.GetSetupState().IsBusy) { UiSoundEffects.PlayButtonBlip(); host.SelectSetupDrive(rootCopy); }
+                    return Task.CompletedTask;
+                }
+                if (!setupDriveCards.TryGetValue(d.Root, out var card))
+                {
+                    card = new ActionCardBorder(SelectDriveAsync)
+                    {
+                        CornerRadius = new CornerRadius(9),
+                        Padding = new Thickness(12, 9),
+                        Cursor = new Cursor(StandardCursorType.Hand)
+                    };
+                    card.PointerPressed += async (_, _) => await SelectDriveAsync();
+                    setupDriveCards.Add(d.Root, card);
+                    setupDrivesList.Children.Insert(driveIndex, card);
+                }
+                else if (setupDrivesList.Children.IndexOf(card) != driveIndex)
+                    setupDrivesList.Children.Move(setupDrivesList.Children.IndexOf(card), driveIndex);
+                driveIndex++;
+                card.Background = selected ? ForgeTheme.BgSelected : ForgeTheme.BgSurface;
+                card.BorderBrush = selected ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
+                card.BorderThickness = new Thickness(selected ? 2 : 1);
+                card.IsEnabled = !st.IsBusy;
+                card.Child = new StackPanel { Spacing = 6, Children = { top, bar } };
+                AutomationProperties.SetName(card, $"Install drive {d.Root} — {Pack.FormatBytes(d.FreeBytes)} free — {badgeText}");
             }
         }
 
@@ -2848,6 +2902,9 @@ public sealed class ForgeShellWindow : Window
         setupPrimaryButton.IsEnabled = st.PrimaryActionEnabled;
         ApplyCtaTone(setupPrimaryButton, st.PackReady ? ForgeHeroTone.Ready : ForgeHeroTone.Action, "clonedivers", st.PrimaryActionEnabled);
 
+        setupSkipSyncButton.IsVisible = st.Step == 3 && st.CanSkipAccountSync;
+        setupSkipSyncButton.IsEnabled = !st.IsBusy && st.CanSkipAccountSync;
+
         setupCancelWorkButton.IsVisible = st.IsBusy && st.CanCancel;
         setupCancelWorkButton.IsEnabled = st.IsBusy && st.CanCancel;
     }
@@ -2932,8 +2989,41 @@ public sealed class ForgeShellWindow : Window
         }
     }
 
-    sealed class ActionCardBorder(Func<Task> onInvoke) : Border
+    sealed class ActionCardBorder : Border
     {
+        readonly Func<Task> onInvoke;
+        bool spacePressed;
+        public ActionCardBorder(Func<Task> onInvoke)
+        {
+            this.onInvoke = onInvoke;
+            Focusable = true;
+            FocusAdorner = new Avalonia.Controls.Templates.FuncTemplate<Control>(() => new Border
+            {
+                BorderBrush = ForgeTheme.TextPrimary, BorderThickness = new Thickness(2),
+                CornerRadius = new CornerRadius(6), Margin = new Thickness(3), IsHitTestVisible = false
+            });
+            KeyDown += async (_, e) =>
+            {
+                if (!IsEffectivelyEnabled || e.KeyModifiers != KeyModifiers.None || e.Key is not (Key.Enter or Key.Space)) return;
+                e.Handled = true;
+                if (e.Key == Key.Space) { spacePressed = true; return; }
+                await onInvoke();
+            };
+            KeyUp += async (_, e) =>
+            {
+                if (e.Key != Key.Space) return;
+                var invoke = spacePressed && IsEffectivelyEnabled && e.KeyModifiers == KeyModifiers.None;
+                spacePressed = false;
+                if (!invoke) return;
+                e.Handled = true;
+                await onInvoke();
+            };
+            LostFocus += (_, _) => spacePressed = false;
+            PropertyChanged += (_, e) =>
+            {
+                if (e.Property == IsEffectivelyEnabledProperty && !IsEffectivelyEnabled) spacePressed = false;
+            };
+        }
         protected override AutomationPeer OnCreateAutomationPeer() => new ActionCardBorderPeer(this, onInvoke);
     }
 
@@ -2944,10 +3034,10 @@ public sealed class ForgeShellWindow : Window
         protected override bool IsControlElementCore() => true;
         public void Invoke()
         {
-            if (!owner.IsEnabled) return;
+            if (!owner.IsEffectivelyEnabled) return;
             Dispatcher.UIThread.Post(async () =>
             {
-                if (owner.IsEnabled) await onInvoke();
+                if (owner.IsEffectivelyEnabled) await onInvoke();
             });
         }
     }

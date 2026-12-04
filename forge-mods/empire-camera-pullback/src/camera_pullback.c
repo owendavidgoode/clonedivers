@@ -66,7 +66,8 @@ typedef enum EcpBypassReason {
     ECP_BYPASS_SIGHTS_DISTANCE = 13,
     ECP_BYPASS_PARENT_LINK = 14,
     ECP_BYPASS_ARMORY_PREVIEW = 15,
-    ECP_BYPASS_WALL_BLOCKED = 16
+    ECP_BYPASS_WALL_BLOCKED = 16,
+    ECP_BYPASS_PEER_FIRST_PERSON = 17
 } EcpBypassReason;
 
 /* 24-byte EntityManager descriptor at em + 0xF32F18 + slot * 24 (hellforge_globals.h:78-88). */
@@ -221,6 +222,7 @@ static const char* EcpBypassReasonName(EcpBypassReason reason)
         case ECP_BYPASS_PARENT_LINK: return "parent_link";
         case ECP_BYPASS_ARMORY_PREVIEW: return "armory_preview";
         case ECP_BYPASS_WALL_BLOCKED: return "wall_blocked";
+        case ECP_BYPASS_PEER_FIRST_PERSON: return "peer_1p_canopy";
         default: return "unknown";
     }
 }
@@ -475,6 +477,70 @@ static void EcpRestoreBasePoseIfNeeded(void)
     }
 }
 
+/* ---- Peer First-Person Walker HUD Coordination (titanfall-walker-hud -20 <-> empire-camera-pullback -10) -------- */
+
+typedef int (*EcpPeerIsFirstPersonFn)(void);
+static HMODULE g_peerTfhMod = NULL;
+static EcpPeerIsFirstPersonFn g_peerTfhIsFp = NULL;
+#ifdef ECP_UNIT_TEST
+static EcpPeerIsFirstPersonFn g_testPeerIsFpOverride = NULL;
+#endif
+
+static int EcpIsPeerFirstPersonActive(void)
+{
+#ifdef ECP_UNIT_TEST
+    if (g_testPeerIsFpOverride != NULL) return g_testPeerIsFpOverride() != 0 ? 1 : 0;
+#endif
+    HMODULE cur = GetModuleHandleA("titanfall_walker_hud.dll");
+    if (cur == NULL) {
+        g_peerTfhMod = NULL;
+        g_peerTfhIsFp = NULL;
+        return 0;
+    }
+    if (cur != g_peerTfhMod) {
+        g_peerTfhMod = cur;
+        g_peerTfhIsFp = (EcpPeerIsFirstPersonFn)(uintptr_t)GetProcAddress(cur, "hellforge_tfh_is_first_person_active");
+    }
+    return (g_peerTfhIsFp != NULL && g_peerTfhIsFp() != 0) ? 1 : 0;
+}
+
+/* Exported for titanfall-walker-hud (-20) so on a 3P -> 1P toggle frame (where Ecp at -10 already wrote out_pose),
+ * Tfh captures the true pre-pullback engine base_pose instead of Ecp's pulled-back pose, and clears Ecp's ownership
+ * when consume != 0. */
+HF_MOD_EXPORT int hellforge_ecp_query_base_pose(
+    uintptr_t world,
+    uint32_t cam_ref,
+    const float raw_pose[16],
+    float out_base[16],
+    int consume)
+{
+    if (raw_pose == NULL || world == 0u || cam_ref == 0u) return 0;
+    if (!g_rt.has_last_written ||
+        g_rt.last_written_world != world ||
+        g_rt.last_written_cam_ref != cam_ref ||
+        !EcpPoseMatches12(raw_pose, g_rt.last_written_pose)) {
+        return 0;
+    }
+    if (out_base != NULL) {
+        memcpy(out_base, g_rt.last_base_pose, 16u * sizeof(float));
+    }
+    if (consume) {
+        g_rt.has_last_written = 0;
+        g_rt.blend = 0.0f;
+        g_rt.active_profile = ECP_PROFILE_NONE;
+    }
+    return 1;
+}
+
+HF_MOD_EXPORT int hellforge_ecp_peek_base_pose(
+    uintptr_t world,
+    uint32_t cam_ref,
+    const float raw_pose[16],
+    float out_base[16])
+{
+    return hellforge_ecp_query_base_pose(world, cam_ref, raw_pose, out_base, 0);
+}
+
 /* ---- Bounded O(1) Engine Hash & EntityManager Lookups ----------------------------------------------------------- */
 
 static int EcpHashLookupU32(uintptr_t map_header, uint32_t key, uint32_t stride, uint32_t val_offset, uint32_t* out_val)
@@ -509,6 +575,30 @@ static int EcpHashLookupU32(uintptr_t map_header, uint32_t key, uint32_t stride,
     return 0;
 }
 
+#include "clonedivers_em_layout.h"
+
+static CdEmLayout g_emLayout;
+static int g_emLayoutResolved = 0;
+
+static CdEmLayout EcpGetEmLayout(void)
+{
+    if (!g_emLayoutResolved) {
+        CdEmLayout lay = cd_em_default_layout();
+        if (g_gameBase != 0 && g_hf != NULL) {
+            if (g_hf->read_code != NULL) {
+                lay = cd_em_resolve_hf(g_gameBase, g_hf->read_code);
+            }
+            if (!lay.relocated && g_hf->read != NULL) {
+                lay = cd_em_resolve_hf(g_gameBase, g_hf->read);
+            }
+            g_emLayout = lay;
+            g_emLayoutResolved = 1;
+        }
+        return lay;
+    }
+    return g_emLayout;
+}
+
 static uintptr_t EcpGetEntityManager(void)
 {
     uintptr_t em = g_mod != NULL ? (uintptr_t)hf_global_EntityManager(g_mod) : 0;
@@ -521,12 +611,14 @@ static uintptr_t EcpGetEntityManager(void)
 static int EcpReadDescriptorByNetwork(uintptr_t em, uint32_t net_id, EcpEntityDescriptor* out_desc)
 {
     if (em == 0 || net_id == 0 || net_id == ECP_NET_ID_NONE || !out_desc) return 0;
+    CdEmLayout layout = EcpGetEmLayout();
     uint32_t idx = 0;
-    if (!EcpHashLookupU32(em + ECP_EM_NETWORK_MAP, net_id, 8u, 4u, &idx) || idx >= ECP_EM_DESC_MAX) {
+    if (!EcpHashLookupU32(em + ECP_EM_NETWORK_MAP, net_id, 8u, 4u, &idx) || idx >= layout.capacity) {
         return 0;
     }
+    uintptr_t rec = cd_em_record_at(em, layout.records_offset, idx);
     EcpEntityDescriptor d;
-    if (!EcpRead(em + ECP_EM_DESCRIPTORS + (uintptr_t)idx * ECP_EM_DESC_STRIDE, &d, sizeof(d))) {
+    if (!rec || !EcpRead(rec, &d, sizeof(d))) {
         return 0;
     }
     if (d.entity == 0u || d.entity == 0xFFFFFFFFu || d.network != net_id) return 0;
@@ -537,12 +629,14 @@ static int EcpReadDescriptorByNetwork(uintptr_t em, uint32_t net_id, EcpEntityDe
 static int EcpReadDescriptorByEntity(uintptr_t em, uint32_t entity_id, EcpEntityDescriptor* out_desc)
 {
     if (em == 0 || entity_id == 0 || entity_id == 0xFFFFFFFFu || !out_desc) return 0;
+    CdEmLayout layout = EcpGetEmLayout();
     uint32_t idx = 0;
-    if (!EcpHashLookupU32(em + ECP_EM_ENTITY_MAP, entity_id, 8u, 4u, &idx) || idx >= ECP_EM_DESC_MAX) {
+    if (!EcpHashLookupU32(em + ECP_EM_ENTITY_MAP, entity_id, 8u, 4u, &idx) || idx >= layout.capacity) {
         return 0;
     }
+    uintptr_t rec = cd_em_record_at(em, layout.records_offset, idx);
     EcpEntityDescriptor d;
-    if (!EcpRead(em + ECP_EM_DESCRIPTORS + (uintptr_t)idx * ECP_EM_DESC_STRIDE, &d, sizeof(d))) {
+    if (!rec || !EcpRead(rec, &d, sizeof(d))) {
         return 0;
     }
     if (d.entity != entity_id) return 0;
@@ -1009,6 +1103,10 @@ static void EcpBindWalkerUnit(uintptr_t u, uint32_t ref, uint64_t res)
     }
 }
 
+#define ECP_ATST_SCALED_NODES       106u
+#define ECP_ATST_SCALED_MAX_REL_Z   10.00f
+#define ECP_ATST_SELF_SKIP_M        3.60f
+
 static int EcpScoreWalkerUnit(uintptr_t u, EcpVec3 cam_pos, EcpVec3 cam_fwd, uintptr_t cur_link, float* inout_best_sq)
 {
     if (u == 0) return 0;
@@ -1025,13 +1123,24 @@ static int EcpScoreWalkerUnit(uintptr_t u, EcpVec3 cam_pos, EcpVec3 cam_fwd, uin
         }
     }
 
-    EcpVec3 focus = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 2.0f));
-    EcpVec3 to_focus = ecp_sub(focus, cam_pos);
-    float sq = ecp_dot(to_focus, to_focus);
-    if (sq < 1.44f || sq > *inout_best_sq) return 0;
-    EcpVec3 dir = to_focus;
-    if (!ecp_normalize(&dir) || ecp_dot(dir, cam_fwd) < 0.45f) return 0;
-    *inout_best_sq = sq;
+    EcpVec3 focus_low = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 2.0f));
+    EcpVec3 to_low = ecp_sub(focus_low, cam_pos);
+    float sq_low = ecp_dot(to_low, to_low);
+    EcpVec3 dir_low = to_low;
+    int ok_low = (sq_low >= 1.44f && sq_low <= *inout_best_sq &&
+                  ecp_normalize(&dir_low) && ecp_dot(dir_low, cam_fwd) >= 0.45f);
+
+    /* Also score 2.28x film-scale AT-ST head cab focus (Z +6.5m) so raised cab cameras never fail look-up dot check. */
+    EcpVec3 focus_cab = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 6.5f));
+    EcpVec3 to_cab = ecp_sub(focus_cab, cam_pos);
+    float sq_cab = ecp_dot(to_cab, to_cab);
+    EcpVec3 dir_cab = to_cab;
+    int ok_cab = (sq_cab >= 0.64f && sq_cab <= *inout_best_sq &&
+                  ecp_normalize(&dir_cab) && ecp_dot(dir_cab, cam_fwd) >= 0.35f);
+
+    if (!ok_low && !ok_cab) return 0;
+    float best = ok_low && ok_cab ? (sq_low < sq_cab ? sq_low : sq_cab) : (ok_low ? sq_low : sq_cab);
+    *inout_best_sq = best;
     return 1;
 }
 
@@ -1051,7 +1160,7 @@ static void EcpResolveWalkerSubject(
     uintptr_t best_u = 0;
     uint32_t best_ref = 0u;
     uint64_t best_res = 0ULL;
-    float best_sq = 14.0f * 14.0f;
+    float best_sq = 18.0f * 18.0f;
 
     /* Tier 0: Re-verify currently cached walker handle in O(1). */
     if (g_rt.walker_ref != 0u) {
@@ -1203,34 +1312,59 @@ static EcpProfileKind EcpSelectActiveProfile(
         uint32_t wnodes = 0;
         uintptr_t wwposes = EcpUnitWorldPosesPtr(g_rt.walker_unit, &wnodes);
         if (wwposes != 0 && EcpUnitWorldPose(g_rt.walker_unit, 0, wm) && ecp_world_pose_valid(wm, &wroot, NULL)) {
-            EcpVec3 focus = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 2.0f));
-            EcpVec3 to_focus = ecp_sub(focus, cam_pos);
-            float dist_focus = ecp_len(to_focus);
-            EcpVec3 dir_focus = to_focus;
-            int in_front = dist_focus >= 1.20f && dist_focus <= 14.0f &&
-                           ecp_normalize(&dir_focus) && ecp_dot(dir_focus, cam_fwd) >= 0.45f;
+            /* Detect 106-node S2c AT-ST directly (empire-atst-writer scales 2.28x in private at_render48,
+             * leaving shared world_poses at 1.0x), plus keep pelvis height > 3.50m fallback. */
+            int film_scale_atst = (wnodes == ECP_ATST_SCALED_NODES) ? 1 : 0;
+            if (!film_scale_atst && g_rt.walker_pelvis_node >= 0) {
+                float pm[16];
+                EcpVec3 ppos;
+                if (EcpUnitWorldPose(g_rt.walker_unit, g_rt.walker_pelvis_node, pm) &&
+                    ecp_world_pose_valid(pm, &ppos, NULL) &&
+                    (ppos.z - wroot.z) > 3.50f) {
+                    film_scale_atst = 1;
+                }
+            }
 
             int local_piloting = 0;
-            if (in_front) {
-                float am[16], hm[16];
-                EcpVec3 aroot;
-                if (cur_link != 0 && cur_link == wwposes) {
-                    local_piloting = 1; /* Exact scene-graph parent link to this walker. */
-                } else if (cur_link == 0 &&
-                           EcpUnitWorldPose(g_rt.avatar_unit, 0, am) && ecp_world_pose_valid(am, &aroot, NULL)) {
-                    int sights = 0;
-                    if (g_rt.head_node >= 0 && EcpUnitWorldPose(g_rt.avatar_unit, g_rt.head_node, hm)) {
-                        EcpVec3 hpos;
-                        if (ecp_world_pose_valid(hm, &hpos, NULL) &&
-                            ecp_len(ecp_sub(hpos, cam_pos)) < g_opts.sights_distance_min) {
-                            sights = 1;
-                        }
+            if (cur_link != 0 && cur_link == wwposes) {
+                /* Authoritative scene-graph mount link: never drop to no_subject when camera sits in lifted cab. */
+                local_piloting = 1;
+            } else if (cur_link == 0) {
+                EcpVec3 focus = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 2.0f));
+                EcpVec3 to_focus = ecp_sub(focus, cam_pos);
+                float dist_focus = ecp_len(to_focus);
+                EcpVec3 dir_focus = to_focus;
+                int in_front = dist_focus >= 1.20f && dist_focus <= 14.0f &&
+                               ecp_normalize(&dir_focus) && ecp_dot(dir_focus, cam_fwd) >= 0.45f;
+                if (!in_front && film_scale_atst) {
+                    EcpVec3 cab_focus = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 6.50f));
+                    EcpVec3 to_cab = ecp_sub(cab_focus, cam_pos);
+                    float dist_cab = ecp_len(to_cab);
+                    EcpVec3 dir_cab = to_cab;
+                    if (dist_cab >= 0.80f && dist_cab <= 18.0f &&
+                        ecp_normalize(&dir_cab) && ecp_dot(dir_cab, cam_fwd) >= 0.30f) {
+                        in_front = 1;
                     }
-                    float xy = ecp_xy_dist(aroot, wroot);
-                    float dz = aroot.z - wroot.z;
-                    if (!sights && ((xy <= 0.85f && fabsf(dz) <= 4.80f) ||
-                                    (xy <= 1.75f && dz >= 0.75f && dz <= 4.80f))) {
-                        local_piloting = 1;
+                }
+                if (in_front) {
+                    float am[16], hm[16];
+                    EcpVec3 aroot;
+                    if (EcpUnitWorldPose(g_rt.avatar_unit, 0, am) && ecp_world_pose_valid(am, &aroot, NULL)) {
+                        int sights = 0;
+                        if (g_rt.head_node >= 0 && EcpUnitWorldPose(g_rt.avatar_unit, g_rt.head_node, hm)) {
+                            EcpVec3 hpos;
+                            if (ecp_world_pose_valid(hm, &hpos, NULL) &&
+                                ecp_len(ecp_sub(hpos, cam_pos)) < g_opts.sights_distance_min) {
+                                sights = 1;
+                            }
+                        }
+                        float xy = ecp_xy_dist(aroot, wroot);
+                        float dz = aroot.z - wroot.z;
+                        float max_dz = film_scale_atst ? 7.50f : 4.80f;
+                        if (!sights && ((xy <= 1.25f && dz >= -4.80f && dz <= max_dz) ||
+                                        (xy <= 1.75f && dz >= 0.75f && dz <= max_dz))) {
+                            local_piloting = 1;
+                        }
                     }
                 }
             }
@@ -1245,20 +1379,17 @@ static EcpProfileKind EcpSelectActiveProfile(
                     return ECP_PROFILE_NONE;
                 }
 
-                int film_scale_atst = 0;
-                if (g_rt.walker_pelvis_node >= 0) {
-                    float pm[16];
-                    EcpVec3 ppos;
-                    if (EcpUnitWorldPose(g_rt.walker_unit, g_rt.walker_pelvis_node, pm) &&
-                        ecp_world_pose_valid(pm, &ppos, NULL) &&
-                        (ppos.z - wroot.z) > 3.50f) {
-                        film_scale_atst = 1;
-                    }
-                }
                 *out_bypass = ECP_BYPASS_NONE;
                 if (film_scale_atst) {
+                    float eff_lift = g_opts.atst_scaled_lift_z;
+                    float cam_rel_z = cam_pos.z - wroot.z;
+                    if (eff_lift > 0.0f && (cam_rel_z + eff_lift) > ECP_ATST_SCALED_MAX_REL_Z) {
+                        float cap_lift = ECP_ATST_SCALED_MAX_REL_Z - cam_rel_z;
+                        if (cap_lift < 0.0f) cap_lift = 0.0f;
+                        eff_lift = cap_lift;
+                    }
                     *out_pullback = g_opts.atst_scaled_pullback_distance;
-                    *out_lift_z = g_opts.atst_scaled_lift_z;
+                    *out_lift_z = eff_lift;
                     return ECP_PROFILE_WALKER_ATST_SCALED;
                 }
                 *out_pullback = g_opts.walker_pullback_distance;
@@ -1496,6 +1627,14 @@ static void EcpApplyFrame(void)
         return;
     }
 
+    if (EcpIsPeerFirstPersonActive()) {
+        EcpRestoreBasePoseIfNeeded();
+        g_rt.blend = 0.0f;
+        g_rt.active_profile = ECP_PROFILE_NONE;
+        EcpFinishFrameTelemetry(frame_t0, ECP_BYPASS_PEER_FIRST_PERSON, "peer_1p_canopy");
+        return;
+    }
+
     uintptr_t world = g_mainWorld();
     if (world == 0) {
         EcpForgetRuntimeCache();
@@ -1639,12 +1778,14 @@ static void EcpApplyFrame(void)
     float out_pose[16];
     float applied_len = 0.0f;
     int ray_hit = 0;
-    int clamped_ok = ecp_compute_clamped_pose_ex(
+    float self_skip = (profile == ECP_PROFILE_WALKER_ATST_SCALED) ? ECP_ATST_SELF_SKIP_M : 0.0f;
+    int clamped_ok = ecp_compute_clamped_pose_profiled(
         game_pose,
         pullback,
         lift_z,
         g_rt.blend,
         g_opts.wall_safety_margin,
+        self_skip,
         ECP_RAYCAST_QUERY_ID,
         g_raycast,
         out_pose,
@@ -1839,6 +1980,7 @@ static void EcpOnGameLoaded(HfMod* mod, HfEvent event, void* user)
     size_t exe_sz = 0, game_sz = 0;
     g_exeBase = g_hf->module_base("helldivers2.exe", &exe_sz);
     g_gameBase = g_hf->module_base("game.dll", &game_sz);
+    g_emLayoutResolved = 0;
     if (g_exeBase == 0 || g_gameBase == 0) {
         if (g_hf->log) g_hf->log(mod, "off: helldivers2.exe or game.dll base unavailable");
         EcpSetStatus("off: module base unavailable");
@@ -1908,10 +2050,10 @@ static void EcpOnGameLoaded(HfMod* mod, HfEvent event, void* user)
     EcpUpdateArmForState(cur_state);
 
     if (g_opts.allow_experimental_spring_arm && g_hf->log) {
-        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.4; using verified post-solve Havok raycast clamp");
+        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.5; using verified post-solve Havok raycast clamp");
     }
     if (g_hf->log) {
-        g_hf->log(mod, "ready v0.1.4 (O(1) lookup + hot-prefix cam + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
+        g_hf->log(mod, "ready v0.1.6 (O(1) lookup + raised AT-ST cab + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
             (unsigned long long)ECP_WATCHDOG_WARN_US,
             g_opts.walker_pullback_distance, g_opts.walker_lift_z,
             g_opts.atst_scaled_pullback_distance, g_opts.atst_scaled_lift_z,
@@ -1928,6 +2070,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
 
     g_hf = api;
     g_mod = mod;
+    g_emLayoutResolved = 0;
     g_hookInstalled = 0;
     g_hookedRva = 0u;
     g_origStep = NULL;
@@ -2008,6 +2151,8 @@ static void ecp_test_bind_engine_fns(
 {
     g_exeBase = exe_base;
     g_gameBase = game_base;
+    g_emLayoutResolved = 0;
+    EcpGetEmLayout();
     g_origStep = orig_step;
     g_setLocalPose = set_pose;
     g_updateUnit = update_unit;

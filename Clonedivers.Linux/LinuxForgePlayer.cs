@@ -38,7 +38,6 @@ internal sealed class LinuxForgePreferences
         get => squidSkin;
         set { squidSkin = value; squidSkinExplicit = true; }
     }
-    public bool DeathTrooperVoice { get; set; } = true;
     public bool AutoPerformanceTier { get; set; } = true;
     public string PerformanceTier { get; set; } = PerformanceTierAdvisor.Auto;
     public bool SoundEffectsEnabled { get; set; } = true;
@@ -46,11 +45,14 @@ internal sealed class LinuxForgePreferences
     public bool MinimizeToTray { get; set; }
     public string? LastStepDownSuggestedTier { get; set; }
     public string? PendingStepDownReason { get; set; }
+    public int VramTierAdvisoryVersion { get; set; } = 1;
     public string HostChaosIntensity { get; set; } = "total-war";
     public string HostHeavySeaf { get; set; } = "constant";
     public bool HostFasterCorpseCleanup { get; set; } = true;
     public string HostTheaterPreset { get; set; } = "clone-wars";
-    public int HostTheaterDefaultVersion { get; set; } = 3;
+    public int HostTheaterDefaultVersion { get; set; } = 4;
+    public bool PlayWithoutAccountSync { get; set; }
+    public string? GalacticWar { get; set; }
     public string? PlayerLabel { get; set; }
     internal static string PathName => Path.Combine(PlatformPaths.ConfigDirectory, "forge.json");
 
@@ -94,6 +96,7 @@ internal sealed class LinuxForgePreferences
         if (string.IsNullOrWhiteSpace(PendingStepDownReason)) PendingStepDownReason = null;
         if (string.IsNullOrWhiteSpace(PlayerLabel)) PlayerLabel = null;
         else PlayerLabel = PlayerLabel.Trim();
+        if (string.IsNullOrWhiteSpace(GalacticWar)) GalacticWar = null;
 
         if (Format != 1 || Mode is not ("regular" or "clonedivers" or "empire") ||
             Texture is not ("full" or "lighter" or "reduced1024" or "reduced512" or "potato256") ||
@@ -105,6 +108,7 @@ internal sealed class LinuxForgePreferences
             !HostMutatorConfig.IsValidChaosIntensity(HostChaosIntensity) ||
             !HostMutatorConfig.IsValidHeavySeaf(HostHeavySeaf) ||
             !HostMutatorConfig.IsValidTheaterPreset(HostTheaterPreset) ||
+            (GalacticWar != null && GalacticWar is not ("hellforge" or "open" or "live" or "custom" or "frozen")) ||
             (PlayerLabel != null && PlayerLabel.Length > 40))
             throw new InvalidDataException("Unsupported Forge preferences; restore forge.json from backup.");
     }
@@ -130,11 +134,12 @@ internal sealed class LinuxForgePreferences
             {
                 Mode = legacy.Options.GetValueOrDefault("empire") ? "empire" : "clonedivers",
                 DeltaSquad = legacy.Options.GetValueOrDefault("commandos", true),
-                EnemySkin = legacy.Options.TryGetValue("droids", out var legacyDroids) ? (legacyDroids ? "all-droids" : "native-automatons") : "mixed-droids",
-                SquidSkin = legacy.Options.TryGetValue("covenant", out var legacyCov) ? (legacyCov ? "all-covenant" : "native-squids") : "mixed-covenant",
+                EnemySkin = legacy.Options.TryGetValue("droids", out var legacyDroids) ? (legacyDroids ? "mixed-droids" : "native-automatons") : "mixed-droids",
+                SquidSkin = legacy.Options.TryGetValue("covenant", out var legacyCov) ? (legacyCov ? "all-covenant" : "mixed-covenant") : "mixed-covenant",
                 Texture = legacyTexture ?? "full",
                 AutoPerformanceTier = !hasExplicitTexture,
-                PerformanceTier = !hasExplicitTexture ? PerformanceTierAdvisor.Auto : PerformanceTierAdvisor.TierFromPackTexture(legacyTexture)
+                PerformanceTier = !hasExplicitTexture ? PerformanceTierAdvisor.Auto : PerformanceTierAdvisor.TierFromPackTexture(legacyTexture),
+                VramTierAdvisoryVersion = hasExplicitTexture && legacyTexture == "full" ? 0 : 1
             };
         }
         if (new FileInfo(file).Length > 65536) throw new InvalidDataException("Forge preferences are oversized.");
@@ -143,6 +148,16 @@ internal sealed class LinuxForgePreferences
         var value = JsonSerializer.Deserialize<LinuxForgePreferences>(raw, HellForgePack.Json) ?? throw new InvalidDataException("Empty Forge preferences.");
         if (doc.RootElement.ValueKind == JsonValueKind.Object)
         {
+            if (!TryGetJsonProperty(doc.RootElement, "VramTierAdvisoryVersion", out var vramVerProp) ||
+                vramVerProp.ValueKind != JsonValueKind.Number ||
+                !vramVerProp.TryGetInt32(out var vramVer))
+            {
+                value.VramTierAdvisoryVersion = 0;
+            }
+            else
+            {
+                value.VramTierAdvisoryVersion = vramVer;
+            }
             if (!TryGetJsonProperty(doc.RootElement, "EnemySkin", out _))
             {
                 value.EnemySkin = TryGetJsonProperty(doc.RootElement, "Droids", out var droidsProp) && droidsProp.ValueKind is JsonValueKind.True or JsonValueKind.False
@@ -193,8 +208,21 @@ internal sealed class LinuxForgePreferences
                 {
                     value.HostHeavySeaf = "constant";
                 }
-                value.DeathTrooperVoice = true;
                 value.HostTheaterDefaultVersion = 3;
+            }
+            if (thVer < 4)
+            {
+                if (string.IsNullOrWhiteSpace(value.EnemySkin) ||
+                    string.Equals(value.EnemySkin, "all-droids", StringComparison.OrdinalIgnoreCase))
+                {
+                    value.EnemySkin = "mixed-droids";
+                }
+                if (string.IsNullOrWhiteSpace(value.SquidSkin) ||
+                    string.Equals(value.SquidSkin, "native-squids", StringComparison.OrdinalIgnoreCase))
+                {
+                    value.SquidSkin = "mixed-covenant";
+                }
+                value.HostTheaterDefaultVersion = 4;
             }
         }
         value.Validate(); return value;
@@ -211,8 +239,9 @@ internal sealed class LinuxForgePreferences
     internal string[] SelectionCommand() =>
         ["select-mode", "--mode", Mode, "--delta", DeltaSquad ? "yes" : "no", "--texture", Texture,
             "--droids", Droids ? "yes" : "no", "--covenant", Covenant ? "yes" : "no", "--enemy-skin", EnemySkin,
-            "--squid-skin", SquidSkin, "--deathtrooper", DeathTrooperVoice ? "yes" : "no",
-            "--theater", HostMutatorConfig.IsUltrakillTheater(HostTheaterPreset, HostChaosIntensity) ? "clone-wars" : "standard"];
+            "--squid-skin", SquidSkin,
+            "--theater", HostMutatorConfig.IsUltrakillTheater(HostTheaterPreset, HostChaosIntensity) ? "clone-wars" : "standard",
+            "--play-without-sync", PlayWithoutAccountSync ? "yes" : "no"];
     internal HellForgePack.Selection PackSelection()
     {
         var options = new Dictionary<string, bool>
@@ -222,8 +251,6 @@ internal sealed class LinuxForgePreferences
             ["mixed-droids"] = EnemySkin == "mixed-droids",
             ["mixed-covenant"] = SquidSkin == "mixed-covenant"
         };
-        if (Mode == "empire")
-            options["deathtrooper"] = DeathTrooperVoice;
         return HellForgePack.PinnedSelection(Mode == "empire" ? "empire" : DeltaSquad ? "commandos" : "clonedivers", Texture, options);
     }
 }
@@ -238,6 +265,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     internal const string PastaGuidance = "pasta (the passt package) requires Ubuntu 24.04 or newer, Debian 13 or newer, or a distribution providing passt. This launcher requires it for both solo and co-op.";
     internal LinuxForgePreferences Preferences { get; } = preferences;
     internal string? ResolvedInstallRoot { get; } = resolvedInstallRoot ?? preferences.InstallRoot;
+    internal Action<string, string>? StaleCleanupLogger { get; init; }
     internal ForgePlayerState? State { get; private set; }
     internal bool OwnsSession { get; private set; }
     internal bool RequestedAccountSync { get; private set; }
@@ -323,12 +351,27 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     }
     // The bridge keeps its own selection; re-send ours so an earlier refused select-mode can never play or apply a stale mode.
     Task SelectAsync(CancellationToken ct) { Preferences.Validate(); return connection.RunAsync(Preferences.SelectionCommand(), ct); }
+    internal async Task SetGalacticWarAsync(string warMode, CancellationToken ct = default)
+    {
+        if (SessionActive) throw new InvalidOperationException("End the current session before changing Galactic War mode.");
+        await connection.RunAsync(["settings", "--war", warMode], ct);
+        await RefreshAsync(ct);
+    }
     internal async Task LaunchAsync(CancellationToken ct = default)
     {
         try
         {
         await SelectAsync(ct);
         await RefreshAsync(ct);
+        if (OperatingSystem.IsLinux() && State?.Status.Running == false && !Game.IsRunning() && !string.IsNullOrWhiteSpace(ResolvedInstallRoot))
+        {
+            var cleaned = LinuxStaleSessionGuard.CleanupStaleOrphans(ResolvedInstallRoot);
+            if (cleaned.Count > 0)
+            {
+                StaleCleanupLogger?.Invoke("stale-session-cleanup", $"Cleaned {cleaned.Count} post-crash orphaned session wrapper(s) before launch: {string.Join(", ", cleaned)}");
+                await RefreshAsync(ct);
+            }
+        }
         if (!CanLaunch) throw new InvalidOperationException(State?.Detail ?? Error ?? "Finish Forge setup before launching.");
         var result = await connection.RunAsync(["play", "--profile", "default"], ct);
         if (result.GetProperty("event").GetString() != "started") throw new InvalidDataException("Forge did not acknowledge starting a session.");
@@ -572,5 +615,366 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         if (Disconnected) { try { await connection.DisposeAsync(); } catch (IOException) { } return; } // fault already reported; an abnormal wrapper exit is expected
         if (OwnsSession) await EndSessionAsync();
         await connection.DisposeAsync();
+    }
+}
+
+/// <summary>
+/// Detects and cleans up stale orphaned hf-inner.sh / hellforge-offline.sh / steam-bridge inner processes
+/// left behind after a crashed incomplete Linux session (#44) ONLY when status is not running, the latest
+/// session record lacks completedUtc, and no live game/session/CLI/Proton launch process is running.
+/// Never touches steam-bridge host, active or starting launches, HellForge.Session, or ClonediversBridge.
+/// </summary>
+internal static class LinuxStaleSessionGuard
+{
+    internal sealed record OrphanProcess(int Pid, string Name, string? StartTimeTicks = null);
+
+    internal static (bool LiveSessionProcessFound, IReadOnlyList<OrphanProcess> Orphans) ScanOrphans(
+        string installRoot,
+        string procRoot = "/proc",
+        int? selfPid = null)
+    {
+        if (string.IsNullOrWhiteSpace(installRoot) || !Directory.Exists(procRoot))
+            return (false, []);
+
+        var roots = ResolveInstallRoots(installRoot);
+        var ignored = new HashSet<int>();
+        int startPid = selfPid ?? Environment.ProcessId;
+        int? walk = startPid;
+        while (walk is int p && p > 1 && ignored.Add(p))
+            walk = ReadParentPid(procRoot, p);
+
+        var orphans = new List<OrphanProcess>();
+        try
+        {
+            foreach (var entry in Directory.EnumerateDirectories(procRoot))
+            {
+                if (!int.TryParse(Path.GetFileName(entry), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var pid) ||
+                    pid <= 1 || ignored.Contains(pid))
+                    continue;
+
+                var cmdline = ReadNullSeparated(Path.Combine(entry, "cmdline"), 8192);
+                var environ = ReadNullSeparated(Path.Combine(entry, "environ"), 16384);
+                var comm = ReadTextSafe(Path.Combine(entry, "comm"), 128).Trim();
+                if (comm.Length == 0 && cmdline.Count == 0) continue;
+
+                var cwd = ReadLinkSafe(Path.Combine(entry, "cwd"));
+                var exe = ReadLinkSafe(Path.Combine(entry, "exe"));
+
+                if (!BelongsToInstall(roots, cmdline, environ, cwd, exe))
+                    continue;
+
+                if (IsPersistentSteamBridgeHost(roots, cmdline, exe) || IsClonediversBridge(cmdline, exe))
+                    continue;
+
+                if (IsOrphanWrapperOrInnerBridge(comm, cmdline, exe) is { } label)
+                {
+                    orphans.Add(new(pid, label, ReadProcStartTime(procRoot, pid)));
+                    continue;
+                }
+
+                if (IsLiveGameOrController(comm, cmdline, exe))
+                    return (true, []);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+
+        orphans.Sort((a, b) => a.Pid.CompareTo(b.Pid));
+        return (false, orphans);
+    }
+
+    internal static bool HasCrashedIncompleteSession(string installRoot)
+    {
+        if (string.IsNullOrWhiteSpace(installRoot)) return false;
+        try
+        {
+            var sessionsDir = Path.Combine(Path.GetFullPath(installRoot), "logs", "sessions");
+            if (!Directory.Exists(sessionsDir)) return false;
+            var latest = new DirectoryInfo(sessionsDir)
+                .EnumerateDirectories()
+                .OrderByDescending(d => d.LastWriteTimeUtc)
+                .FirstOrDefault();
+            if (latest == null) return false;
+            var resultFile = Path.Combine(latest.FullName, "result.json");
+            if (!File.Exists(resultFile))
+                return File.Exists(Path.Combine(latest.FullName, "play-session.json"));
+            if (new FileInfo(resultFile).Length > 1024 * 1024) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllText(resultFile));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            return !doc.RootElement.TryGetProperty("completedUtc", out var completed) ||
+                   completed.ValueKind == JsonValueKind.Null ||
+                   string.IsNullOrWhiteSpace(completed.ToString());
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    internal static string? ReadProcStartTime(string procRoot, int pid)
+    {
+        var stat = ReadTextSafe(Path.Combine(procRoot, pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "stat"), 4096);
+        if (string.IsNullOrEmpty(stat)) return null;
+        int closeParen = stat.LastIndexOf(')');
+        if (closeParen < 0 || closeParen + 2 >= stat.Length) return null;
+        var fields = stat[(closeParen + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // /proc/<pid>/stat field 3 is state (index 0 after ") "), so field 22 (starttime) is index 19.
+        return fields.Length > 19 ? fields[19] : null;
+    }
+
+    internal static IReadOnlyList<string> CleanupStaleOrphans(
+        string installRoot,
+        string procRoot = "/proc",
+        int? selfPid = null,
+        Action<int>? killOverride = null,
+        bool requireIncompleteSession = true)
+    {
+        if (requireIncompleteSession && !HasCrashedIncompleteSession(installRoot))
+            return [];
+
+        var (liveFound, orphans) = ScanOrphans(installRoot, procRoot, selfPid);
+        if (liveFound || orphans.Count == 0)
+            return [];
+
+        var ended = new List<string>();
+        foreach (var orphan in orphans)
+        {
+            try
+            {
+                if (orphan.StartTimeTicks != null)
+                {
+                    var currentStart = ReadProcStartTime(procRoot, orphan.Pid);
+                    if (!string.Equals(currentStart, orphan.StartTimeTicks, StringComparison.Ordinal))
+                        continue;
+                }
+                else if (killOverride == null)
+                {
+                    // On real Linux /proc, refuse termination if /proc/<pid>/stat starttime could not be bound.
+                    continue;
+                }
+
+                if (killOverride != null)
+                {
+                    killOverride(orphan.Pid);
+                }
+                else
+                {
+                    using var proc = System.Diagnostics.Process.GetProcessById(orphan.Pid);
+                    if (!string.Equals(ReadProcStartTime(procRoot, orphan.Pid), orphan.StartTimeTicks, StringComparison.Ordinal))
+                        continue;
+                    proc.Kill(entireProcessTree: false);
+                    proc.WaitForExit(2000);
+                }
+                ended.Add($"{orphan.Name}({orphan.Pid})");
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+        }
+        return ended;
+    }
+
+    internal static IReadOnlyList<string> ResolveInstallRoots(string installRoot)
+    {
+        var comp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
+        var roots = new List<string> { normalized };
+        var resolved = ResolvePathThroughLinks(normalized);
+        if (!string.IsNullOrEmpty(resolved) && !roots.Contains(resolved, comp == StringComparison.OrdinalIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))
+            roots.Add(resolved);
+        return roots;
+    }
+
+    static string? ResolvePathThroughLinks(string fullPath)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(fullPath);
+            if (string.IsNullOrEmpty(root)) return null;
+            var current = root;
+            int hops = 0;
+            foreach (var part in fullPath[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+            {
+                current = Path.Combine(current, part);
+                var info = new DirectoryInfo(current);
+                if (info.Exists && info.LinkTarget != null)
+                {
+                    if (++hops > 64) return null;
+                    if (info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                        current = target.FullName;
+                }
+            }
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(current));
+        }
+        catch { return null; }
+    }
+
+    static bool BelongsToInstall(IReadOnlyList<string> roots, IReadOnlyList<string> cmdline, IReadOnlyList<string> environ, string? cwd, string? exe)
+    {
+        foreach (var root in roots)
+        {
+            if (environ.Any(kv => kv.Equals("INSTALL=" + root, StringComparison.Ordinal)))
+                return true;
+            if (IsUnder(exe, root) || IsUnder(cwd, root))
+                return true;
+            foreach (var arg in cmdline)
+            {
+                if (IsUnder(arg, root)) return true;
+            }
+        }
+        return false;
+    }
+
+    static bool IsPersistentSteamBridgeHost(IReadOnlyList<string> roots, IReadOnlyList<string> cmdline, string? exe)
+    {
+        foreach (var root in roots)
+        {
+            if (cmdline is [var prog, "steam-bridge", "host"] &&
+                IsUnder(prog, root))
+                return true;
+            var bridgeHostScript = Path.Combine(root, "app", "linux", "hf-bridge-host.sh");
+            if (!IsUnder(exe, root) && cmdline.Any(a => PathEquals(a, bridgeHostScript)))
+                return true;
+        }
+        return false;
+    }
+
+    static bool IsClonediversBridge(IReadOnlyList<string> cmdline, string? exe)
+    {
+        static string Leaf(string? p) => string.IsNullOrEmpty(p) ? "" : p[(p.LastIndexOfAny(['/', '\\']) + 1)..];
+        var exeLeaf = Leaf(exe);
+        if (exeLeaf.Equals(LinuxForgePlan.NativeBridgeName, StringComparison.OrdinalIgnoreCase) ||
+            exeLeaf.Equals(LinuxForgePlan.BridgeName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        foreach (var arg in cmdline)
+        {
+            var leaf = Leaf(arg);
+            if (leaf.Equals(LinuxForgePlan.NativeBridgeName, StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals(LinuxForgePlan.BridgeName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    static bool IsLiveGameOrController(string comm, IReadOnlyList<string> cmdline, string? exe)
+    {
+        static string Leaf(string? p) => string.IsNullOrEmpty(p) ? "" : p[(p.LastIndexOfAny(['/', '\\']) + 1)..];
+        var exeLeaf = Leaf(exe);
+        bool isCli = exeLeaf.Equals("HellForge.Cli", StringComparison.OrdinalIgnoreCase) ||
+                     exeLeaf.Equals("HellForge.Cli.exe", StringComparison.OrdinalIgnoreCase) ||
+                     comm.Equals("HellForge.Cli", StringComparison.OrdinalIgnoreCase) ||
+                     cmdline.Any(a => Leaf(a).Equals("HellForge.Cli", StringComparison.OrdinalIgnoreCase) ||
+                                      Leaf(a).Equals("HellForge.Cli.exe", StringComparison.OrdinalIgnoreCase));
+        if (isCli && cmdline.Any(a => a is "play" or "run"))
+            return true;
+
+        var candidates = cmdline.Select(Leaf).Append(exeLeaf).Append(comm);
+        foreach (var leaf in candidates)
+        {
+            if (string.IsNullOrEmpty(leaf)) continue;
+            if (leaf.Equals("helldivers2.exe", StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals("helldivers2", StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals("HellForge.Session.exe", StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals("HellForge.Session", StringComparison.OrdinalIgnoreCase) ||
+                leaf.StartsWith("HellForge.Sessi", StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals("HellForge.Launcher", StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals("HellForge.exe", StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals("proton", StringComparison.OrdinalIgnoreCase) ||
+                leaf.StartsWith("pressure-vessel", StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals("pv-adverb", StringComparison.OrdinalIgnoreCase) ||
+                leaf.Equals("steam-runtime-launch-client", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static string? IsOrphanWrapperOrInnerBridge(string comm, IReadOnlyList<string> cmdline, string? exe)
+    {
+        static string Leaf(string? p) => string.IsNullOrEmpty(p) ? "" : p[(p.LastIndexOfAny(['/', '\\']) + 1)..];
+        var firstLeaf = cmdline.Count > 0 ? Leaf(cmdline[0]) : "";
+        var exeLeaf = Leaf(exe);
+        foreach (var candidate in new[] { comm, exeLeaf, firstLeaf })
+        {
+            if (!string.IsNullOrEmpty(candidate) &&
+                (candidate.Equals("proton", StringComparison.OrdinalIgnoreCase) ||
+                 candidate.StartsWith("pressure-vessel", StringComparison.OrdinalIgnoreCase) ||
+                 candidate.Equals("pv-adverb", StringComparison.OrdinalIgnoreCase) ||
+                 candidate.Equals("steam-runtime-launch-client", StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+        }
+        foreach (var arg in cmdline)
+        {
+            var leaf = Leaf(arg);
+            if (leaf is "hf-inner.sh" or "hellforge-offline.sh" or "hellforge-linux.sh")
+                return leaf;
+        }
+        if (comm is "hf-inner.sh" or "hellforge-offli" or "hellforge-linux")
+            return comm;
+        if ((exeLeaf.Equals("HellForge.Cli", StringComparison.OrdinalIgnoreCase) ||
+             cmdline.Any(a => Leaf(a).Equals("HellForge.Cli", StringComparison.OrdinalIgnoreCase))) &&
+            cmdline.Contains("steam-bridge", StringComparer.Ordinal) &&
+            cmdline.Contains("inner", StringComparer.Ordinal))
+        {
+            return "steam-bridge-inner";
+        }
+        return null;
+    }
+
+    static bool IsUnder(string? candidate, string root)
+    {
+        if (string.IsNullOrEmpty(candidate) || !Path.IsPathRooted(candidate)) return false;
+        try
+        {
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+            var comp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return full.Equals(root, comp) || full.StartsWith(root + Path.DirectorySeparatorChar, comp);
+        }
+        catch { return false; }
+    }
+
+    static bool PathEquals(string? a, string expected)
+    {
+        if (string.IsNullOrEmpty(a) || !Path.IsPathRooted(a)) return false;
+        try
+        {
+            var comp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return Path.GetFullPath(a).Equals(Path.GetFullPath(expected), comp);
+        }
+        catch { return false; }
+    }
+
+    static int? ReadParentPid(string procRoot, int pid)
+    {
+        var status = ReadTextSafe(Path.Combine(procRoot, pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "status"), 4096);
+        var m = System.Text.RegularExpressions.Regex.Match(status, @"^PPid:\s*(\d+)", System.Text.RegularExpressions.RegexOptions.Multiline);
+        return m.Success && int.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ppid)
+            ? ppid
+            : null;
+    }
+
+    static string ReadTextSafe(string path, int maxBytes)
+    {
+        try
+        {
+            if (!File.Exists(path)) return "";
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var buf = new byte[maxBytes];
+            int n = fs.Read(buf, 0, buf.Length);
+            return n <= 0 ? "" : System.Text.Encoding.UTF8.GetString(buf, 0, n);
+        }
+        catch { return ""; }
+    }
+
+    static IReadOnlyList<string> ReadNullSeparated(string path, int maxBytes)
+    {
+        var text = ReadTextSafe(path, maxBytes);
+        return string.IsNullOrEmpty(text) ? [] : text.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    static string? ReadLinkSafe(string path)
+    {
+        try { return new FileInfo(path).ResolveLinkTarget(returnFinalTarget: true)?.FullName; }
+        catch { return null; }
     }
 }

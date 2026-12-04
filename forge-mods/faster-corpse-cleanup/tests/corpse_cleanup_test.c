@@ -82,14 +82,57 @@ static uintptr_t mock_component_record(const char* comp, uint64_t res, uint32_t*
     return 0;
 }
 
+static int g_mock_reloc_em_enabled = 0;
+static int g_mock_fail_em_bulk_snapshot = 0;
+static int32_t g_mock_reloc_em_offset = 0;
+static uint32_t g_mock_reloc_em_cap = 4096u;
+static uintptr_t g_fake_registry_override = 0u;
+static size_t g_fake_registry_override_size = 0u;
+
 static int mock_read(uintptr_t at, void* out, size_t n)
 {
+    if (g_mock_fail_em_bulk_snapshot && (n == 2048u * 24u || n == 4096u * 24u)) {
+        return 1;
+    }
+    if (g_mock_reloc_em_enabled && n == 7u) {
+        if (at == g_fake_game_base + CD_EM_SITE_REC8_RVA) {
+            uint8_t b[7] = {0x48u, 0x8Du, 0x80u, 0, 0, 0, 0};
+            int32_t v = g_mock_reloc_em_offset / 8;
+            memcpy(b + 3u, &v, 4u);
+            memcpy(out, b, 7u);
+            return 0;
+        }
+        if (at == g_fake_game_base + CD_EM_SITE_REC1_RVA) {
+            uint8_t b[7] = {0x49u, 0x8Du, 0x85u, 0, 0, 0, 0};
+            memcpy(b + 3u, &g_mock_reloc_em_offset, 4u);
+            memcpy(out, b, 7u);
+            return 0;
+        }
+        if (at == g_fake_game_base + CD_EM_SITE_CNT1_RVA) {
+            uint8_t b[7] = {0x8Bu, 0xD0u, 0xBAu, 0, 0, 0, 0};
+            memcpy(b + 3u, &g_mock_reloc_em_cap, 4u);
+            memcpy(out, b, 7u);
+            return 0;
+        }
+        if (at == g_fake_game_base + CD_EM_SITE_CNT2_RVA) {
+            uint8_t b[7] = {0xF3u, 0x00u, 0x3Du, 0, 0, 0, 0};
+            memcpy(b + 3u, &g_mock_reloc_em_cap, 4u);
+            memcpy(out, b, 7u);
+            return 0;
+        }
+    }
+    if (g_fake_registry_override != 0u &&
+        at >= g_fake_registry_override &&
+        at + n <= g_fake_registry_override + g_fake_registry_override_size) {
+        memcpy(out, (const void*)at, n);
+        return 0;
+    }
     if (at >= (uintptr_t)g_health_record && at + n <= (uintptr_t)g_health_record + sizeof g_health_record) {
         memcpy(out, (const void*)at, n);
         return 0;
     }
     if (at == g_fake_game_base + 0x346BF98u && n == 8) {
-        uintptr_t p = (uintptr_t)g_fake_registry;
+        uintptr_t p = g_fake_registry_override ? g_fake_registry_override : (uintptr_t)g_fake_registry;
         memcpy(out, &p, 8);
         return 0;
     }
@@ -441,7 +484,7 @@ int main(int argc, char** argv)
     cc_tick(self, 0.016f, NULL);
     CHECK(config.enabled == 0, "newer Launcher Apply mtime overrides earlier session edit");
 
-    /* 7. >128 wreck-row cliff fix + Level 12 ULTRAKILL 0.0s multi-removal Turbo-Reaper */
+    /* 7. Natural >=15s (22.0s) theater persistence under healthy headroom + >128 wreck-row cliff fix under critical exhaustion */
     CHECK(write_text_with_mtime(
               host_json,
               "{\"format\":1,\"chaosIntensity\":\"total-war\",\"heavySeaf\":\"constant\",\"theaterPreset\":\"level12-ultrakill\",\"fasterCorpseCleanup\":true}",
@@ -449,12 +492,13 @@ int main(int argc, char** argv)
           "write level12-ultrakill host options");
     g_next_host_opts_poll = 0;
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
-    CHECK(config.enabled == 1 && g_corpse_turbo_reaper == 1, "level12-ultrakill enables turbo reaper");
+    CHECK(config.enabled == 1 && g_corpse_turbo_reaper == 1, "level12-ultrakill enables theater reaper");
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
-    CHECK(fabsf(current_decay.minimum - 0.15f) < 1e-4f && fabsf(current_decay.maximum - 0.15f) < 1e-4f,
-          "level12-ultrakill sets 0.15s rapid phase-1->phase-2 decay");
+    CHECK(current_decay.minimum >= 15.0f && fabsf(current_decay.minimum - CC_THEATER_NATURAL_DECAY_S) < 1e-4f &&
+          fabsf(current_decay.maximum - CC_THEATER_NATURAL_DECAY_S) < 1e-4f,
+          "theater preset sets natural 22.0s (>=15s) HealthComponentData corpse persistence");
 
-    /* Populate 300 wrecks (> old 128 cliff!), placing 4 owned phase-2 corpses at indices 250..253 */
+    /* Populate 300 wrecks (> old 128 cliff!) under healthy headroom (em_free > 1400, wrecks < 320): must NOT frame-0 pop out! */
     setup_corpse_in_queue(0x101u, 0x202u, 2u, 1u);
     memset(g_fake_queue + 0x18u, 0, 32u * 64u);
     uint32_t big_count = 300u;
@@ -479,10 +523,23 @@ int main(int argc, char** argv)
     }
     unsigned before_turbo_removes = g_mock_remove_calls;
     cc_factory_update((uintptr_t)g_fake_queue, 0.016f);
-    CHECK(g_mock_remove_calls >= before_turbo_removes + 4u,
-          "count=300 (>128) + level12-ultrakill reaps all 4 phase-2 corpses in 1 frame at 0.0s delay");
+    CHECK(s_active_reaper_tier == 0u && s_effective_delay_s >= 15.0f && g_mock_remove_calls == before_turbo_removes,
+          "healthy headroom (em_free > 1400, wrecks=300 < 320) preserves corpses (zero frame-0 pop-out!)");
 
-    /* 7b. Default clone-wars preset gates turbo reaper on live mission difficulty >= 12 (D1..11 stay at 5.0s!) */
+    /* Fill EM so em_free < 350 (critical exhaustion: 1800 occupied of 2048 -> em_free = 244 < 350) -> reaps indices 250..253 at 0.0s! */
+    for (uint32_t ei = 20u; ei < 1820u; ++ei) {
+        uint8_t* d = g_fake_registry + 0xF32F18u + 24u * ei;
+        uint64_t res = cc_targets[0].resource;
+        uint32_t eid = 0x40000u + ei;
+        memcpy(d + 0, &res, 8);
+        memcpy(d + 8, &eid, 4);
+    }
+    cc_factory_update((uintptr_t)g_fake_queue, 0.016f);
+    CHECK(s_active_reaper_tier == 3u && fabsf(s_effective_delay_s) < 1e-4f &&
+          g_mock_remove_calls >= before_turbo_removes + 4u,
+          "count=300 (>128) + critical exhaustion (em_free < 350) reaps all 4 phase-2 corpses at 0.0s delay");
+
+    /* 7b. Default clone-wars preset gates on live mission difficulty >= 12 (D1..11 stay at 5.0s; D12 persists >=15s under healthy headroom!) */
     uint8_t* mock_ctx = (uint8_t*)calloc(1, 0xAF000u);
     uint8_t* mock_lg = (uint8_t*)calloc(1, 0x200u);
     void* p_lg = mock_lg;
@@ -504,8 +561,113 @@ int main(int argc, char** argv)
     mock_lg[CD_LG_DIFFICULTY_OFF] = 12u; /* Difficulty 12: Clone Wars! */
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
-    CHECK(cc_turbo_reaper_active() == 1 && fabsf(current_decay.minimum - 0.15f) < 1e-4f,
-          "clone-wars preset activates 0.15s turbo reaper automatically on Difficulty 12");
+    CHECK(cc_turbo_reaper_active() == 1 && current_decay.minimum >= 15.0f &&
+          fabsf(current_decay.minimum - CC_THEATER_NATURAL_DECAY_S) < 1e-4f,
+          "clone-wars preset sets natural 22.0s (>=15s) corpse persistence on Difficulty 12");
+
+    /* Verify Clone Wars D12 corpse survives past 15.0s under healthy headroom and reaps cleanly after 22.0s */
+    {
+        setup_corpse_in_queue(0x611u, 0x612u, 2u, 1u);
+        unsigned before_cw = g_mock_remove_calls;
+        for (int step = 0; step < 60; ++step) { /* 60 * 0.25s = 15.0s */
+            cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+        }
+        CHECK(s_active_reaper_tier == 0u && s_effective_delay_s >= 20.0f && g_mock_remove_calls == before_cw,
+              "Clone Wars D12 corpse persists intact past 15.0s under healthy headroom");
+        for (int step = 0; step < 32; ++step) { /* +8.0s -> 23.0s >= 22.0s */
+            cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+        }
+        CHECK(g_mock_remove_calls >= before_cw + 1u && g_last_removed_entity == 0x612u,
+              "Clone Wars D12 corpse reaps cleanly after 22.0s natural persistence window");
+    }
+
+    /* Verify smooth 4,096-slot EntityManager pressure step-down curve in Clone Wars D12 (Tier 0 -> 1 -> 2 -> 3 -> Critical) + per-tick throttle */
+    {
+        const size_t cw_arena_sz = 0x2000000u;
+        uint8_t* cw_arena = (uint8_t*)calloc(1, cw_arena_sz);
+        CHECK(cw_arena != NULL, "allocate 4,096-slot EM arena for Clone Wars tier curve test");
+        g_mock_reloc_em_offset = 0x1200000;
+        g_mock_reloc_em_cap = 4096u;
+        g_mock_reloc_em_enabled = 1;
+        g_fake_registry_override = (uintptr_t)cw_arena;
+        g_fake_registry_override_size = cw_arena_sz;
+
+        struct TierCase {
+            uint32_t live_em;
+            uint32_t wrecks;
+            unsigned exp_tier;
+            float exp_delay;
+            unsigned exp_max_budget;
+        };
+        const struct TierCase cases[] = {
+            { 1500u, 200u, 0u, CC_THEATER_NATURAL_DECAY_S, 4u  }, /* Healthy: live < 2200, em_free = 2596 > 1400, wrecks < 320 */
+            { 2300u, 100u, 1u, 8.0f,                       4u  }, /* Tier 1 by live_entities >= 2200 */
+            { 1200u, 350u, 1u, 8.0f,                       4u  }, /* Tier 1 by tracked_corpses >= 320 */
+            { 2800u, 100u, 2u, 2.5f,                       4u  }, /* Tier 2 by live_entities >= 2700 (em_free = 1296) */
+            { 1200u, 650u, 2u, 2.5f,                       4u  }, /* Tier 2 by tracked_corpses >= 600 */
+            { 3450u, 100u, 3u, 0.35f,                      10u }, /* Tier 3 emergency (em_free = 646 <= 700): 0.35s, NEVER 0.00s! */
+            { 1200u, 950u, 3u, 0.35f,                      10u }, /* Tier 3 emergency by tracked_corpses >= 900: 0.35s, NEVER 0.00s! */
+            { 3800u, 100u, 3u, 0.0f,                       12u }, /* Critical exhaustion (em_free = 296 < 350): 0.0s, capped at 12/tick! */
+        };
+        for (unsigned ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {
+            setup_corpse_in_queue(0x650u + ci, 0x750u + ci, 2u, 1u);
+            memcpy(g_fake_queue + 0x818u, &cases[ci].wrecks, 4u);
+            memcpy(cw_arena, g_fake_registry, sizeof g_fake_registry);
+            memset(cw_arena + (size_t)g_mock_reloc_em_offset, 0, 4096u * 24u);
+            for (uint32_t ei = 0; ei < cases[ci].live_em; ++ei) {
+                uint8_t* d = cw_arena + (size_t)g_mock_reloc_em_offset + (size_t)ei * 24u;
+                uint64_t res = cc_targets[0].resource;
+                uint32_t eid = 0x30000u + ei;
+                memcpy(d + 0u, &res, 8u);
+                memcpy(d + 8u, &eid, 4u);
+            }
+            factory_credit = (float)cases[ci].exp_max_budget;
+            cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+            CHECK(s_active_reaper_tier == cases[ci].exp_tier &&
+                  fabsf(s_effective_delay_s - cases[ci].exp_delay) < 1e-4f &&
+                  removal_budget == cases[ci].exp_max_budget,
+                  "Clone Wars 4,096-EM pressure curve matches expected tier, delay, and throttled per-tick budget");
+        }
+
+        /* Verify per-tick removal throttle: 16 aged corpses ready in Tier 1 removes <= 4 in one tick (never 16/tick spikes!) */
+        setup_corpse_in_queue(0x680u, 0x780u, 2u, 1u);
+        memset(g_fake_queue + 0x18u, 0, 32u * 64u);
+        uint32_t tw = 350u;
+        memcpy(g_fake_queue + 0x818u, &tw, 4u);
+        memcpy(cw_arena, g_fake_registry, sizeof g_fake_registry);
+        memset(cw_arena + (size_t)g_mock_reloc_em_offset, 0, 4096u * 24u);
+        for (uint32_t k = 0; k < 16u; ++k) {
+            uint32_t uid = 0xA00u + k;
+            uint32_t eid = 0xB00u + k;
+            uint32_t kind = 2u;
+            float rem = 40.0f;
+            uint8_t* d = cw_arena + (size_t)g_mock_reloc_em_offset + (size_t)(20u + k) * 24u;
+            uint64_t res = cc_targets[0].resource;
+            memcpy(d + 0u, &res, 8u);
+            memcpy(d + 8u, &eid, 4u);
+            memcpy(d + 12u, &uid, 4u);
+            d[20] = 1u;
+            uint8_t* row = g_fake_queue + 0x820u + (size_t)k * 64u;
+            memcpy(row + 0u, &uid, 4u);
+            memcpy(row + 4u, &eid, 4u);
+            memcpy(row + 8u, &kind, 4u);
+            memcpy(row + 12u, &rem, 4u);
+        }
+        for (int step = 0; step < 32; ++step) { /* Age 8.0s */
+            factory_credit = 0.0f;
+            cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+        }
+        unsigned before_throttle = g_mock_remove_calls;
+        factory_credit = 100.0f;
+        cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+        unsigned removed_one_tick = g_mock_remove_calls - before_throttle;
+        CHECK(removed_one_tick == 4u, "Tier 1 throttles removals strictly to 4/tick even when 16 aged corpses are ready");
+
+        g_mock_reloc_em_enabled = 0;
+        g_fake_registry_override = 0u;
+        g_fake_registry_override_size = 0u;
+        free(cw_arena);
+    }
 
     /* 7c. Positive corpseDelaySeconds override under clone-wars keeps normal 5.0s on D10 and applies 2.0s on D12 (both decay & reaper)! */
     CHECK(write_text_with_mtime(
@@ -545,25 +707,25 @@ int main(int argc, char** argv)
     CHECK(s_active_reaper_tier == 0u && fabsf(s_effective_delay_s - 2.0f) < 1e-4f,
           "clone-wars corpseDelaySeconds=2 with corpseTurboReaper=false sets Tier-0 reaper delay to 2.0s on Difficulty 12");
 
-    /* Review #3 P3: Verify corpseTurboReaper=false + corpseDelaySeconds=2 preserves 2.0s delay across ALL
-     * pressure tiers (Tier 1: wrecks>=96 / live>=900, Tier 2: wrecks>=192 / live>=1300, Tier 3: wrecks>=320 / live>=1550)
-     * while retaining each pressure tier's processing budgets! */
+    /* Verify corpseTurboReaper=false + corpseDelaySeconds=2 preserves 2.0s delay across ALL non-critical pressure tiers
+     * (Tier 1: wrecks>=320, Tier 2: wrecks>=600, Tier 3: wrecks>=900) while retaining each tier's throttled budget! */
     {
-        uint32_t tier_wrecks[3] = { 96u, 192u, 320u };
-        unsigned exp_tiers[3]   = { 1u,  2u,   3u   };
-        unsigned exp_budgets[3] = { 6u,  12u,  16u  };
+        uint32_t tier_wrecks[3] = { 320u, 600u, 900u };
+        unsigned exp_tiers[3]   = { 1u,   2u,   3u   };
+        unsigned exp_budgets[3] = { 4u,   4u,   10u  };
         for (int ti = 0; ti < 3; ++ti) {
             setup_corpse_in_queue(0x710u + (uint32_t)ti, 0x810u + (uint32_t)ti, 2u, 1u);
             memcpy(g_fake_queue + 0x818u, &tier_wrecks[ti], 4u);
-            factory_credit = 0.0f;
+            factory_credit = (float)exp_budgets[ti];
             cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
             CHECK(s_active_reaper_tier == exp_tiers[ti] &&
                   fabsf(s_effective_delay_s - 2.0f) < 1e-4f &&
                   removal_budget == exp_budgets[ti],
                   "corpseTurboReaper=false + corpseDelaySeconds=2 preserves 2.0s delay and wreck-threshold tier budget");
         }
-        uint32_t zero_wrecks = 8u; /* >=8 triggers EM descriptor snapshot for entity-threshold check */
-        uint32_t tier_entities[3] = { 900u, 1300u, 1550u };
+        /* Also test EM-free-based pressure tiers on 2,048-slot EM: 700 (free=1348<=1400), 1050 (free=998<=1050), 1400 (free=648<=700) */
+        uint32_t zero_wrecks = 8u;
+        uint32_t tier_entities[3] = { 700u, 1050u, 1400u };
         for (int ti = 0; ti < 3; ++ti) {
             setup_corpse_in_queue(0x720u + (uint32_t)ti, 0x820u + (uint32_t)ti, 2u, 1u);
             memcpy(g_fake_queue + 0x818u, &zero_wrecks, 4u);
@@ -574,14 +736,133 @@ int main(int argc, char** argv)
                 memcpy(d + 0, &res, 8u);
                 memcpy(d + 8, &eid, 4u);
             }
-            factory_credit = 0.0f;
+            factory_credit = (float)exp_budgets[ti];
             cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
             CHECK(s_active_reaper_tier == exp_tiers[ti] &&
                   s_live_entity_count >= tier_entities[ti] &&
                   fabsf(s_effective_delay_s - 2.0f) < 1e-4f &&
                   removal_budget == exp_budgets[ti],
-                  "corpseTurboReaper=false + corpseDelaySeconds=2 preserves 2.0s delay and entity-threshold tier budget");
+                  "corpseTurboReaper=false + corpseDelaySeconds=2 preserves 2.0s delay and EM-headroom tier budget");
         }
+
+        /* 60-minute endurance simulation (14,400 updates @ 0.25s = 3,600s) with continuous unit ID churn -> 0 leaked factory_lives! */
+        setup_corpse_in_queue(0x9000u, 0xA000u, 2u, 1u);
+        for (uint32_t step = 0; step < 14400u; ++step) {
+            uint32_t uid = 0x20000u + step;
+            uint32_t eid = 0x50000u + step;
+            uint32_t kind = 2u;
+            float rem = 15.0f;
+            memcpy(g_fake_queue + 0x18u + 0u, &uid, 4u);
+            memcpy(g_fake_queue + 0x18u + 4u, &eid, 4u);
+            memcpy(g_fake_queue + 0x18u + 8u, &kind, 4u);
+            memcpy(g_fake_queue + 0x18u + 12u, &rem, 4u);
+            cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+        }
+        unsigned used_lives = 0u;
+        for (unsigned li = 0; li < CC_MAX_LIVES; ++li) {
+            if (factory_lives[li].used) ++used_lives;
+        }
+        CHECK(used_lives <= 2u, "60-minute continuous corpse churn evicts stale factory_lives with zero linear growth");
+    }
+
+    /* 7b. HellForge 0.5.0-beta relocated 4,096-record EntityManager: phase-2 corpse at slot 3,100 (> 2,048) */
+    {
+        const size_t arena_size = 0x2000000u;
+        uint8_t* combo = (uint8_t*)calloc(1, arena_size);
+        CHECK(combo != NULL, "allocate contiguous EM + relocated records arena");
+        const uint32_t kSlot = 3100u;
+        const uint32_t kUnit = 0x910u;
+        const uint32_t kEntity = 0x920u;
+        setup_corpse_in_queue(kUnit, kEntity, 2u, 1u);
+        uint32_t bslot = (kEntity * 1u) & 63u;
+        memcpy(g_fake_buckets + bslot * 8u, &kEntity, 4u);
+        memcpy(g_fake_buckets + bslot * 8u + 4u, &kSlot, 4u);
+        uint32_t eight_wrecks = 8u;
+        memcpy(g_fake_queue + 0x818u, &eight_wrecks, 4u);
+
+        memcpy(combo, g_fake_registry, sizeof g_fake_registry);
+        g_mock_reloc_em_offset = 0x1200000; /* +18 MB, exact multiple of 24 & 8 */
+        uint8_t* d = combo + (size_t)g_mock_reloc_em_offset + (size_t)kSlot * 24u;
+        uint64_t res = cc_targets[0].resource;
+        memcpy(d + 0u, &res, 8u);
+        memcpy(d + 8u, &kEntity, 4u);
+        memcpy(d + 12u, &kUnit, 4u);
+        d[20] = 1u;
+
+        g_fake_registry_override = (uintptr_t)combo;
+        g_fake_registry_override_size = arena_size;
+        g_mock_reloc_em_enabled = 1;
+
+        unsigned prev_removed = g_mock_remove_calls;
+        for (int step = 0; step < 30; ++step) {
+            factory_credit = 4.0f;
+            cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+        }
+        CHECK(s_em_desc_cap == 4096u && g_mock_remove_calls > prev_removed && g_last_removed_entity == kEntity,
+              "HellForge 0.5 relocated 4,096-slot EM reaps phase-2 corpse at descriptor slot 3,100");
+        CHECK(((pending_bits[kSlot / 8u] >> (kSlot % 8u)) & 1u) == 1u,
+              "pending_bits records descriptor slot 3,100 without OOB");
+
+        g_mock_reloc_em_enabled = 0;
+        g_fake_registry_override = 0u;
+        g_fake_registry_override_size = 0u;
+        free(combo);
+    }
+
+    /* 7d. Snapshot-failure recovery, rising-edge-only critical credit floor, and Ship state template restoration */
+    {
+        /* Set natural Clone Wars D12 (corpseDelaySeconds=0 -> 22.0s) */
+        CHECK(write_text_with_mtime(
+                  host_json,
+                  "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"corpseDelaySeconds\":0,\"corpseTurboReaper\":true,\"fasterCorpseCleanup\":true}",
+                  t_base + 800000000ULL),
+              "write clone-wars natural 22s options for snapshot/credit/ship tests");
+        mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
+        g_next_host_opts_poll = 0;
+        run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
+        CHECK(edits[0].held == 1, "HealthComponentData decay held during HF_STATE_MISSION");
+
+        /* Enter critical exhaustion (1800 live of 2048 -> em_free = 248 < 350) with factory_credit = 0 and dt = 0.005s:
+         * rising edge seeds 4.0f ONCE; spending credit to 0 then calling dt = 0.0f must NOT refill 4.0f again! */
+        setup_corpse_in_queue(0x950u, 0xA50u, 2u, 1u);
+        for (uint32_t ei = 20u; ei < 1820u; ++ei) {
+            uint8_t* d = g_fake_registry + 0xF32F18u + 24u * ei;
+            uint64_t res = cc_targets[0].resource;
+            uint32_t eid = 0x45000u + ei;
+            memcpy(d + 0u, &res, 8u);
+            memcpy(d + 8u, &eid, 4u);
+        }
+        s_was_critical_exhaustion = 0;
+        factory_credit = 0.0f;
+        cc_factory_update((uintptr_t)g_fake_queue, 0.005f);
+        CHECK(s_was_critical_exhaustion == 1 && fabsf(s_effective_delay_s) < 1e-4f,
+              "critical exhaustion enters 0.0s emergency mode on valid snapshot");
+        factory_credit = 0.0f;
+        cc_factory_update((uintptr_t)g_fake_queue, 0.0f);
+        CHECK(fabsf(factory_credit) < 1e-4f && removal_budget == 0u,
+              "subsequent dt=0 update in critical exhaustion mints ZERO burst credit (no per-frame floor!)");
+
+        /* Simulate bulk EM snapshot failure: stale critical metrics must clear immediately (no stale 0.00s decay!) */
+        g_mock_fail_em_bulk_snapshot = 1;
+        cc_factory_update((uintptr_t)g_fake_queue, 0.016f);
+        CHECK(s_em_bulk_valid == 0 && s_have_em_metrics == 0 && s_was_critical_exhaustion == 0 &&
+              s_effective_delay_s >= 15.0f,
+              "failed EM bulk snapshot clears stale critical metrics and restores natural >=15s persistence");
+        g_mock_fail_em_bulk_snapshot = 0;
+
+        /* Transition HF_STATE_MISSION -> HF_STATE_SHIP restores HealthComponentData immediately and writes nothing on ship */
+        g_mock_state = HF_STATE_SHIP;
+        cc_tick(self, 0.016f, NULL);
+        memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
+        CHECK(edits[0].held == 0 && memcmp(&current_decay, &cc_targets[0].native, sizeof current_decay) == 0,
+              "HF_STATE_MISSION -> HF_STATE_SHIP immediately restores native HealthComponentData decay timers");
+        unsigned writes_on_ship_before = g_mock_write_calls;
+        run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
+        CHECK(g_mock_write_calls == writes_on_ship_before && edits[0].held == 0,
+              "HF_STATE_SHIP performs ZERO HealthComponentData template writes");
+        g_mock_state = HF_STATE_MISSION;
+        run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
+        CHECK(edits[0].held == 1, "returning to HF_STATE_MISSION re-applies mission HealthComponentData decay");
     }
 
     /* 8. HF_EVENT_SESSION_END disarms cleanly */

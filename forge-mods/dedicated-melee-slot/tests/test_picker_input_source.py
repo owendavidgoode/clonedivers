@@ -1,0 +1,311 @@
+"""Execute owned Lua decisions in Lua 5.1 with fake UI/OS/file adapters only.
+
+Run: uv run --python 3.13 --no-project --with lupa python -m unittest discover
+     -s forge-mods/dedicated-melee-slot/tests -p test_picker_input_source.py -v
+No game DLL, capture, process, config, or input API is opened.
+"""
+from pathlib import Path
+import unittest
+
+from lupa.lua51 import LuaRuntime
+
+SOURCE = Path(__file__).resolve().parents[1] / "picker/src/melee_picker.lua"
+
+
+def between(text, first, last):
+    return text[text.index(first):text.index(last, text.index(first))]
+
+
+class PickerSourceTests(unittest.TestCase):
+    def setUp(self):
+        self.source = SOURCE.read_text(encoding="utf-8")
+        self.lua = LuaRuntime(unpack_returned_tuples=True)
+        setup = r'''
+local focused, card_visible = true, true
+local keys, writes, blocks = {}, {}, {}
+local save_ok = true
+local ui = {visible=true, handles={}, choice="none", notes=0}
+local cfg = {drag=1, block_keys=1, hold_diverkit=0}
+local state = {frames=1}
+local TIP = {delay=.5,wall=function() return 0 end}
+local sample = {x=10,y=10,down=false}
+local engine = {Gui={resolution=function() return 1280,720 end}, Application={},World={}}
+local user = {GetAsyncKeyState=function(k) return keys[k] and 32768 or 0 end}
+local bit = {band=function(a,b) return a==32768 and b==32768 and 32768 or 0 end}
+local function game_focused() return focused end
+local function find_card() if card_visible then return {x=0,y=100,w=420,h=28,slot=0} end end
+local function ui_clear() end
+local function ui_note() end
+local function log() end
+local function load_cfg() end
+local function read_handles() return {} end
+local function read_choice() return ui.choice end
+local function pointer_sample() if focused then return sample end end
+local function layout(card,gw,gh,opened,drag) return {s=1,regions={},open=opened} end
+local function hit(regions,x,y) if x<50 then return "box" elseif x<100 then return "m:machete" end end
+local function write_choice(id) writes[#writes+1]=id; return save_ok end
+local function drag_drop() end
+local function draw() end
+local function hold_diverkit() end
+local function block_keys() blocks[#blocks+1]=state.frames end
+local MELEES = {{id="none"},{id="machete"},{id="saber"}}
+'''
+        nav = between(self.source, "local VK_W,", "-- ------------------------------------------------------------------ signatures")
+        pointer = between(self.source, "local function pointer_step", "local function draw")
+        step = between(self.source, "local function ui_hide", "-- ------------------------------------------------------------------ driver")
+        self.api = self.lua.execute(setup + nav + pointer + step + r'''
+return {
+ tick=function(space, w, s, x, down, focus, card)
+   keys[32],keys[87],keys[83]=space,w,s
+   sample={x=x or 10,y=10,down=down or false}
+   focused=focus~=false; card_visible=card~=false
+   state.frames=state.frames+1; ui_step()
+   return ui.open==true,#writes,ui.sel,writes[#writes]
+ end,
+ state=ui,
+ block_count=function() return #blocks end,
+ save_ok=function(value) save_ok=value end,
+}
+''')
+
+    def tick(self, space=False, w=False, s=False, x=10, down=False, focus=True, card=True):
+        return self.api.tick(space, w, s, x, down, focus, card)
+
+    def test_fresh_space_opens_without_selection_then_new_press_selects(self):
+        self.tick()
+        self.assertEqual(self.tick(space=True)[:2], (True, 0))
+        for _ in range(35):
+            self.assertEqual(self.tick(space=True)[:2], (True, 0))
+        self.tick()
+        self.tick(s=True)
+        self.tick()
+        self.assertEqual(self.tick(space=True), (False, 1, None, "machete"))
+
+    def test_already_held_on_first_hover_requires_release(self):
+        self.assertFalse(self.tick(space=True)[0])
+        self.assertFalse(self.tick(space=True)[0])
+        self.tick()
+        self.assertTrue(self.tick(space=True)[0])
+
+    def test_suppression_requested_before_opening_and_through_close_grace(self):
+        self.tick(x=120)
+        self.assertEqual(self.api.block_count(), 0)
+        self.tick()  # eligible released hover, before any opening Space
+        self.assertEqual(self.api.block_count(), 1)
+        self.assertFalse(self.api.state.open is True)
+        self.tick(space=True)
+        self.assertEqual(self.api.block_count(), 2)
+        self.tick()
+        self.tick(space=True)
+        self.assertEqual(self.api.block_count(), 4)
+        self.tick(space=True, x=120)
+        self.assertEqual(self.api.block_count(), 5)
+
+    def test_focus_card_or_hover_loss_disarms(self):
+        for lost in ({"focus": False}, {"card": False}, {"x": 120}):
+            with self.subTest(lost=lost):
+                self.setUp()
+                self.tick()
+                self.tick(**lost)
+                # A hidden card is rediscovered only every ten frames.
+                for _ in range(20):
+                    self.assertFalse(self.tick(space=True)[0])
+                self.tick()
+                self.assertTrue(self.tick(space=True)[0])
+
+    def test_no_hover_or_held_pointer_cannot_open(self):
+        self.tick(x=120)
+        self.assertFalse(self.tick(space=True, x=120)[0])
+        self.tick(down=True)
+        self.assertFalse(self.tick(space=True, down=True)[0])
+
+    def test_mouse_press_release_and_existing_navigation(self):
+        self.tick()
+        self.assertFalse(self.tick(down=True)[0])
+        self.assertTrue(self.tick()[0])
+        self.tick(w=True)
+        self.assertEqual(self.api.state.sel, 3)
+        self.tick()
+        self.tick(s=True)
+        self.assertEqual(self.api.state.sel, 1)
+        self.tick()
+        self.assertEqual(self.tick(space=True)[3], "none")
+
+    def test_mouse_held_on_entry_and_drag_do_not_click(self):
+        self.tick(down=True)
+        self.assertFalse(self.tick()[0])
+        self.tick(down=True)
+        self.tick(x=30, down=True)
+        self.assertFalse(self.tick(x=30)[0])
+
+    def test_closed_then_held_space_cannot_reopen(self):
+        self.tick()
+        self.tick(space=True)
+        self.tick()
+        self.tick(space=True)
+        self.assertFalse(self.tick(space=True)[0])
+        self.tick()
+        self.assertTrue(self.tick(space=True)[0])
+
+    def test_failed_save_stays_open_and_retry_clears_visible_error(self):
+        self.tick(); self.tick(space=True); self.tick(); self.tick(s=True); self.tick()
+        self.api.save_ok(False)
+        self.assertTrue(self.tick(space=True)[0])
+        self.assertEqual(self.api.state.choice, 'none')
+        self.assertTrue(self.api.state.save_error)
+        self.assertFalse(bool(self.api.state.dead))
+        self.tick(); self.api.save_ok(True)
+        self.assertFalse(self.tick(space=True)[0])
+        self.assertEqual(self.api.state.choice, 'machete')
+        self.assertFalse(bool(self.api.state.save_error))
+
+    def test_save_error_redraws_actual_box_and_clears_on_success(self):
+        draw_source = between(self.source, 'local function draw(', 'local function ui_note(')
+        api = self.lua.execute(r'''
+local ui,cfg,MELEES={}, {box_alpha=220,grid_alpha=220}, {}
+local cfg_rev=0
+local texts,created={},0
+local function ui_clear() end
+local function short_of() return "NONE" end
+local engine={Application={},World={},Gui={},Material={},IdString64={from_hex=function(v)return v end}}
+engine.Application.main_world=function()return 1 end
+engine.Application.worlds=function()return {1,2} end
+engine.World.create_screen_gui=function()created=created+1;return {} end
+engine.Color=function(...)return {...} end
+engine.Vector3=function(...)return {...} end
+engine.Vector2=setmetatable({x=function(v)return v[1] end},{__call=function(_,...)return {...} end})
+engine.Gui.material=function()return {} end
+engine.Gui.rect=function()end
+engine.Gui.text_extents=function(gui,value,font,size)return {0,0},{#value*size*.5,size} end
+engine.Gui.text=function(gui,value)texts[#texts+1]=value end
+for _,name in ipairs({"set_scalar","set_vector2","set_vector4","set_texture"}) do engine.Material[name]=function()end end
+''' + draw_source + r'''
+return function(failed)
+ ui.save_error=failed
+ draw({x=0,y=0,w=420,h=28},{s=1,box={x=0,y=0,w=200,h=28,text=12},open=true},
+      {key="same",font="f",material="m",atlas="a"},"box",1280,720,"none",nil)
+ return created,texts[#texts]
+end
+''')
+        count, normal = api(False)
+        self.assertEqual(count, 1)
+        count, failed = api(True)
+        self.assertEqual(count, 2)
+        self.assertIn('SAVE FAILED', failed)
+        count, after = api(False)
+        self.assertEqual((count, after), (3, normal))
+
+    def test_full_source_syntax_and_visible_hint(self):
+        # Compile only: the full module is never executed against FFI/native APIs.
+        self.lua.execute("assert(loadstring(...))", self.source.replace("--@SIGS@", "{}"))
+        self.assertTrue("[SPACE]" in self.source, "opening hint missing")
+
+    def test_filetime_precedence_executes_current_text(self):
+        block = between(self.source, "local mtime_ok", "-- The melee id now")
+        choose = self.lua.execute(r'''
+local times,contents={},{}
+local function doc_path() return "docs" end
+local function env_path() return "logs" end
+local ffi={cdef=function() end,new=function() return {written={}} end,C={}}
+ffi.C.GetFileAttributesExA=function(path,level,info)
+ local t=times[path]; if not t then return 0 end
+ info.written.hi,info.written.lo=t[1],t[2]; return 1
+end
+local io={open=function(path)
+ local text=contents[path]; if text==nil then return nil end
+ return {read=function() return text end,close=function() end}
+end}
+''' + block + r'''
+return function(ahi,alo,bhi,blo,a,b)
+ times={docs=ahi and {ahi,alo},logs=bhi and {bhi,blo}}
+ contents={docs=a,logs=b}; return current_text()
+end
+''')
+        base = 134404704000000000
+        for delta in (-17, -1, 0, 1, 17):
+            a, b = base + delta, base
+            self.assertEqual(choose(a >> 32, a & 0xffffffff, b >> 32, b & 0xffffffff,
+                                    "machete", "saber"), "saber" if b > a else "machete")
+        self.assertEqual(choose(1, 0xffffffff, 2, 0, "a", "b"), "b")
+        self.assertEqual(choose(None, 0, None, 0, "a", "b"), "a")
+        self.assertEqual(choose(None, 0, 2, 1, "a", "b"), "b")
+        self.assertEqual(choose(2, 1, None, 0, "a", "b"), "a")
+        self.assertEqual(choose(None, 0, 2, 1, None, "b"), "b")
+        self.assertEqual(choose(2, 1, None, 0, "a", None), "a")
+
+
+class PersistenceSourceTests(unittest.TestCase):
+    def setUp(self):
+        source = SOURCE.read_text(encoding='utf-8')
+        owned = between(source, 'local function write_to(', 'local function label_of(')
+        self.run_choice = LuaRuntime(unpack_returned_tuples=True).execute(r'''
+local modes,events,closed,retained
+local function env_path()return "logs" end
+local function doc_path()return "docs" end
+local function read_choice()return retained end
+local function log(text)events[#events+1]=text end
+local io={open=function(path)
+ local mode=modes[path]
+ if mode=="open-error" then return nil,"permission denied" end
+ if mode=="open-throw" then error("open failed") end
+ local file={}
+ file.write=function()
+   if mode=="write-error" then return nil,"disk full" end
+   if mode=="write-throw" then error("write failed") end
+   return file
+ end
+ file.close=function()
+   closed=closed+1
+   if mode=="close-error" then return nil,"flush failed" end
+   if mode=="close-throw" then error("close failed") end
+   return true
+ end
+ return file
+end}
+''' + owned + r'''
+return function(logs,docs,readback)
+ modes={logs=logs,docs=docs};events={};closed=0;retained=readback
+ local ok,result=pcall(write_choice,"machete")
+ return ok,result,table.concat(events,"\n"),closed
+end
+''')
+
+    def test_failed_open_write_close_do_not_pass_from_stale_matching_readback(self):
+        for mode in ('open-error', 'write-error', 'close-error'):
+            with self.subTest(mode=mode):
+                ok, result, log, closed = self.run_choice(mode, mode, 'machete')
+                self.assertTrue(ok)
+                self.assertFalse(result)
+                self.assertNotIn('pick saved:', log)
+                self.assertEqual(closed, 0 if mode=='open-error' else 2)
+
+    def test_exceptional_io_refuses_without_crashing_and_still_closes(self):
+        for mode in ('open-throw','write-throw','close-throw'):
+            with self.subTest(mode=mode):
+                ok, result, log, closed = self.run_choice(mode, mode, 'machete')
+                self.assertTrue(ok)
+                self.assertFalse(result)
+                self.assertNotIn('pick saved:', log)
+                self.assertEqual(closed, 0 if mode=='open-throw' else 2)
+
+    def test_mixed_paths_need_one_success_and_matching_effective_readback(self):
+        for logs,docs in (('success','write-error'),('close-error','success'),
+                          ('open-error','success'),('success','open-error')):
+            for readback in ('machete','saber'):
+                with self.subTest(logs=logs,docs=docs,readback=readback):
+                    ok,result,log,_ = self.run_choice(logs,docs,readback)
+                    self.assertTrue(ok)
+                    self.assertEqual(result,readback=='machete')
+                    self.assertEqual('pick saved: machete' in log,readback=='machete')
+
+    def test_both_success_still_require_readback_and_log_only_real_success(self):
+        for readback in ('machete','saber'):
+            ok,result,log,closed=self.run_choice('success','success',readback)
+            self.assertTrue(ok)
+            self.assertEqual(result,readback=='machete')
+            self.assertEqual('pick saved: machete' in log,readback=='machete')
+            self.assertEqual(closed,2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,7 +11,8 @@ public enum CrashKind
     OutOfVram,
     ModMismatch,
     MissingLinuxNetwork,
-    UnexpectedCrash
+    UnexpectedCrash,
+    NoSession
 }
 
 public sealed record StepDownSuggestion(bool ShouldSuggest, string? SuggestedTierId, string? Reason)
@@ -40,7 +41,7 @@ public static class CrashTriage
     public const int MaxLogTailBytes = 64 * 1024;
     public const int HellForgeStopExitCode = unchecked((int)0xB7520003);
     public const double LowFpsThreshold = 35.0;
-    public const string HarmlessQuitMessage = "Harmless game-exit bug — your mission saved fine.";
+    public const string HarmlessQuitMessage = "Known game-exit fault — check the mission result.";
 
     internal static bool HasEngineCrashLine(string line) =>
         line.Contains("Access violation", StringComparison.OrdinalIgnoreCase) ||
@@ -52,10 +53,22 @@ public static class CrashTriage
         @"helldivers2\.exe\+0x0*626296\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    internal static bool HasKnownQuitLocation(string line) => QuitCrashLine.IsMatch(line);
+
+    static readonly Regex NativeExceptionCode = new(
+        @"\b(?:0x)?(c[0-9a-f]{7})\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool HasKnownQuitFault(string line) => HasKnownQuitLocation(line) &&
+        // The documented exit fault is an access violation, not every exception here.
+        !NativeExceptionCode.Matches(line).Any(match =>
+            !match.Groups[1].Value.Equals("c0000005", StringComparison.OrdinalIgnoreCase));
+
     static readonly Regex VramFaultPattern = new(
         @"(DXGI_ERROR_DEVICE_HUNG|DXGI_ERROR_DEVICE_REMOVED|DXGI_ERROR_DEVICE_RESET|device\s+hung|device\s+removed|" +
-        @"E_OUTOFMEMORY|out\s+of\s+(?:video\s+)?memory|out\s+of\s+vram|insufficient\s+vram|0x887a0005|0x887a0006|0x8007000e|" +
-        @"D3D12[^\r\n]{0,80}(?:hung|oom|out\s+of\s+memory|failed|fault|removed|crash)|" +
+        @"out\s+of\s+video\s+memory|out\s+of\s+vram|insufficient\s+vram|0x887a0005|0x887a0006|" +
+        @"(?:D3D12|DXGI)[^\r\n]{0,80}(?:hung|oom|E_OUTOFMEMORY|0x8007000e|out\s+of\s+memory|failed|fault|removed|crash)|" +
+        @"(?:E_OUTOFMEMORY|0x8007000e)[^\r\n]{0,80}(?:D3D12|DXGI)|" +
         @"(?:\+0x0*|\b)700AFB\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -64,9 +77,9 @@ public static class CrashTriage
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static readonly Regex MissingPastaPattern = new(
-        @"(\bpasta\b[^\r\n]{0,80}(?:missing|not\s+found|unavailable|install|required|no\s+such\s+file)|" +
+        @"(\bpasta\b[^\r\n]{0,80}(?:missing|not\s+found|unavailable|install\b|required|no\s+such\s+file)|" +
         @"(?:missing|not\s+found|install|requires?)\s+[^\r\n]{0,40}\b(?:pasta|passt)\b|" +
-        @"\bpasst\b[^\r\n]{0,80}(?:missing|not\s+found|unavailable|install|required))",
+        @"\bpasst\b[^\r\n]{0,80}(?:missing|not\s+found|unavailable|install\b|required))",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static StepDownSuggestion ShouldSuggestStepDownFromFps(double? avgFps, string? currentTierId)
@@ -90,8 +103,9 @@ public static class CrashTriage
         var statusHints = string.Join("\n", new[] { status?.LastFailure, status?.LastNotice, status?.CompatibilityProblem }
             .Where(s => !string.IsNullOrWhiteSpace(s)));
 
-        // Check immediate Linux network tool missing notice even before a session folder exists.
-        if (MissingPastaPattern.IsMatch(statusHints))
+        var sessionDir = FindLatestSessionDirectory(installRoot);
+        // A startup prerequisite notice is useful when no session evidence exists yet.
+        if (sessionDir == null && MissingPastaPattern.IsMatch(statusHints))
         {
             return new(
                 Kind: CrashKind.MissingLinuxNetwork,
@@ -104,7 +118,6 @@ public static class CrashTriage
                 RelevantLogLines: ExtractRelevantLines(SplitLines(statusHints)));
         }
 
-        var sessionDir = FindLatestSessionDirectory(installRoot);
         if (sessionDir == null)
         {
             if (!string.IsNullOrWhiteSpace(status?.LastFailure))
@@ -126,9 +139,9 @@ public static class CrashTriage
             }
 
             return new(
-                Kind: CrashKind.Clean,
-                ExitCode: 0,
-                Summary: "Last session exited cleanly.",
+                Kind: CrashKind.NoSession,
+                ExitCode: null,
+                Summary: "No session record is available yet.",
                 RecommendedAction: null,
                 SuggestStepDown: false,
                 SuggestedTierId: null,
@@ -138,17 +151,21 @@ public static class CrashTriage
 
         var sessionId = Path.GetFileName(sessionDir);
         var (exitCode, completedUtc, resultText) = ReadResultJson(sessionDir);
-        var logLines = ReadBoundedModloaderTail(sessionDir);
+        var logLines = ReadBoundedModloaderEvidence(sessionDir);
         var engineLines = ReadBoundedEngineLogTail(sessionDir);
         var allSessionLines = logLines.Count > 0 && engineLines.Count > 0
             ? logLines.Concat(engineLines).ToList()
             : (logLines.Count > 0 ? logLines : engineLines);
         bool hasCrashDump = HasCrashDumpFile(sessionDir);
+        bool hasEngineCrashLine = engineLines.Any(HasEngineCrashLine);
+        bool hasModloaderCrashLine = logLines.Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
+        bool hasNativeCrash = hasCrashDump || hasEngineCrashLine || hasModloaderCrashLine ||
+            (exitCode is { } nativeExit && (uint)nativeExit >= 0xC0000000u);
         var combinedText = string.Join("\n", new[] { statusHints, resultText, string.Join("\n", allSessionLines) }
             .Where(s => !string.IsNullOrWhiteSpace(s)));
 
         // 1. Missing Linux pasta / passt network helper
-        if (MissingPastaPattern.IsMatch(combinedText))
+        if (!hasNativeCrash && MissingPastaPattern.IsMatch(combinedText))
         {
             return new(
                 Kind: CrashKind.MissingLinuxNetwork,
@@ -164,7 +181,7 @@ public static class CrashTriage
         }
 
         // 2. Co-op mod mismatch (ALAMO041)
-        if (ModMismatchPattern.IsMatch(combinedText))
+        if (!hasNativeCrash && ModMismatchPattern.IsMatch(combinedText))
         {
             return BuildModMismatch(exitCode, allSessionLines.Count > 0 ? allSessionLines : SplitLines(combinedText), sessionId, completedUtc);
         }
@@ -176,9 +193,7 @@ public static class CrashTriage
         }
 
         // 4. Clean exit (exitCode == 0, or HellForge's own HostBoundedProcess.Stop 0xB7520003 job stop / stuckQuitting cleanup, with no crash dump or crash lines)
-        bool hasEngineCrashLine = engineLines.Any(HasEngineCrashLine);
-        bool hasModloaderCrashLine = logLines.Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
-        if ((exitCode == 0 && !hasCrashDump && !hasEngineCrashLine) ||
+        if ((exitCode == 0 && !hasCrashDump && !hasEngineCrashLine && !hasModloaderCrashLine) ||
             (exitCode == HellForgeStopExitCode && !hasCrashDump && !hasEngineCrashLine && !hasModloaderCrashLine))
         {
             return new(
@@ -195,7 +210,8 @@ public static class CrashTriage
         }
 
         // 5. Harmless documented quit-time crash (helldivers2.exe+0x626296, exit 1)
-        if ((exitCode == 1 || exitCode == 0 || exitCode == null) && IsHarmlessQuitCrash(allSessionLines, status?.LastNotice))
+        if (status?.Build == HellForgePack.SupportedBuild &&
+            (exitCode == 1 || exitCode == 0 || exitCode == null) && IsHarmlessQuitCrash(allSessionLines, status.LastNotice))
         {
             return new(
                 Kind: CrashKind.HarmlessQuit,
@@ -283,14 +299,14 @@ public static class CrashTriage
 
     static bool IsHarmlessQuitCrash(IReadOnlyList<string> logLines, string? statusNotice)
     {
-        bool sawQuitOffset = statusNotice != null && QuitCrashLine.IsMatch(statusNotice);
+        bool sawQuitOffset = statusNotice != null && HasKnownQuitFault(statusNotice);
         foreach (var line in logLines)
         {
             var marker = line.IndexOf(" crash: ", StringComparison.OrdinalIgnoreCase);
             if (marker >= 0)
             {
                 var crashPart = line[(marker + 8)..];
-                if (QuitCrashLine.IsMatch(crashPart))
+                if (HasKnownQuitFault(crashPart))
                 {
                     sawQuitOffset = true;
                 }
@@ -300,9 +316,14 @@ public static class CrashTriage
                     return false;
                 }
             }
-            else if (QuitCrashLine.IsMatch(line))
+            else if (HasKnownQuitFault(line))
             {
                 sawQuitOffset = true;
+            }
+            else if (HasEngineCrashLine(line))
+            {
+                // A known exit address cannot explain a separate/unattributed engine fault.
+                return false;
             }
         }
         return sawQuitOffset;
@@ -389,7 +410,8 @@ public static class CrashTriage
                 if (sbCode != 0) return sbCode;
                 fallbackZero = 0;
             }
-            if (sbEl.TryGetProperty("signal", out var sigEl) && sigEl.TryGetInt32(out var sig) && sig > 0)
+            if (sbEl.TryGetProperty("signal", out var sigEl) && sigEl.ValueKind == JsonValueKind.Number &&
+                sigEl.TryGetInt32(out var sig) && sig > 0 && sig <= int.MaxValue - 128)
                 return 128 + sig;
         }
         return fallbackZero;
@@ -398,8 +420,15 @@ public static class CrashTriage
     static bool TryParseExitElement(JsonElement el, out int code)
     {
         code = 0;
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out code))
-            return true;
+        if (el.ValueKind == JsonValueKind.Number)
+        {
+            if (el.TryGetInt32(out code)) return true;
+            if (el.TryGetUInt32(out var unsignedCode))
+            {
+                code = unchecked((int)unsignedCode);
+                return true;
+            }
+        }
         if (el.ValueKind == JsonValueKind.String && el.GetString() is { Length: > 0 } text)
         {
             var trimmed = text.Trim();
@@ -411,6 +440,11 @@ public static class CrashTriage
             }
             if (int.TryParse(trimmed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out code))
                 return true;
+            if (uint.TryParse(trimmed, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var unsignedCode))
+            {
+                code = unchecked((int)unsignedCode);
+                return true;
+            }
         }
         return false;
     }
@@ -453,7 +487,12 @@ public static class CrashTriage
         }
     }
 
-    public static IReadOnlyList<string> ReadBoundedModloaderTail(string sessionDir)
+    public static IReadOnlyList<string> ReadBoundedModloaderTail(string sessionDir) =>
+        ReadBoundedModloaderEvidence(sessionDir).Select(SanitizeLogLine).ToList();
+
+    // Classify the bounded original text before display truncation can hide a fault.
+    // Raw evidence stays internal; report lines are sanitized in ExtractRelevantLines.
+    internal static IReadOnlyList<string> ReadBoundedModloaderEvidence(string sessionDir)
     {
         string? logPath = null;
         try
@@ -493,7 +532,7 @@ public static class CrashTriage
             while (reader.ReadLine() is { } line)
             {
                 if (!string.IsNullOrWhiteSpace(line))
-                    lines.Add(SanitizeLogLine(line));
+                    lines.Add(line);
             }
             return lines;
         }
@@ -508,7 +547,7 @@ public static class CrashTriage
         try
         {
             FileSafety.RejectLink(sessionDir);
-            foreach (var sub in new[] { Path.Combine(sessionDir, "game"), Path.Combine(sessionDir, "game", "userdata") })
+            foreach (var sub in new[] { sessionDir, Path.Combine(sessionDir, "game"), Path.Combine(sessionDir, "game", "userdata") })
             {
                 if (!Directory.Exists(sub)) continue;
                 FileSafety.RejectLink(sub);
@@ -542,7 +581,7 @@ public static class CrashTriage
         return candidates;
     }
 
-    static IReadOnlyList<string> ReadBoundedEngineLogTail(string sessionDir)
+    internal static IReadOnlyList<string> ReadBoundedEngineLogTail(string sessionDir)
     {
         try
         {
@@ -561,7 +600,7 @@ public static class CrashTriage
                 while (reader.ReadLine() is { } line)
                 {
                     if (!string.IsNullOrWhiteSpace(line))
-                        lines.Add(SanitizeLogLine(line));
+                        lines.Add(line);
                 }
             }
             return lines;
@@ -582,9 +621,9 @@ public static class CrashTriage
             .ToList();
 
         if (prioritized.Count >= Math.Min(3, allLines.Count) || prioritized.Count == maxLines)
-            return prioritized;
+            return prioritized.Select(SanitizeLogLine).ToList();
 
-        return allLines.TakeLast(maxLines).ToList();
+        return allLines.TakeLast(maxLines).Select(SanitizeLogLine).ToList();
     }
 
     static IReadOnlyList<string> SplitLines(string text) =>

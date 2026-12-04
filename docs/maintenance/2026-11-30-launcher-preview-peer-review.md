@@ -1,0 +1,19 @@
+# Launcher preview peer review — 2026-11-30
+
+Independent visual inspection covered home-clones, home-empire, home-regular, home-resume, home-stepdown, home-update, whats-new, running, error, and downloading at both 100% and 150% (20 images). No clipping or overlap was observed. The review uses generated preview layouts, not a live host, actual OS DPI transition, keyboard interaction, download, or cache operation.
+
+Evidence and per-image hashes: `C:/Users/goode/Clonedivers-QA/launcher-guidance-visual-peer-review.json`. Original images remain in `launcher-visual-20261130-cache`; corrected renders are separate in `launcher-visual-20261130-guidance`.
+
+Root found a real setup guidance contradiction: setup offered Full/Ultra at 12 GB+ and High at 8–11 GB, whereas Customize and the current advisor describe Ultra above 18 GB dedicated VRAM with at least 40 GB RAM, and High streamed for the 8–18 GB class. `ForgeShellWindow` now shares one memory-hint map between setup and Customize. No recommendation, override, or download behavior changed. Advisor thresholds retain hardware-query tolerance for the lower tiers; these short labels describe nominal GPU classes, not new enforcement. Linux additionally retains its existing 48 GiB RAM+swap qualification in the advisor.
+
+Windows single-file self-contained review publish passed with warnings treated as errors. Supported `--ui-render-all` produced 34 PNGs with exit 0 and empty stderr. Both corrected setup-step4 images were independently viewed: the Ultra and High guidance fits cleanly at 100% and 150%. Build log: `C:/Users/goode/Clonedivers-QA/launcher-guidance-publish.log`. No installed launcher replacement, publication, or release-pin update occurred.
+
+Two other observations are deliberately distinct. Downloading/error preview presets inherit a green Ready·Active badge from their synthetic `PreviewForgeHost` state; this is a fixture inconsistency, not demonstrated real-host failure. Disabled nonselected mode cards still display CLICK TO SELECT while `ControlsLocked` is true; that is a concrete misleading caption, handed to root for its separate follow-up. Neither is a clipping failure.
+
+## Caption follow-up — 19:14 UTC
+
+Root fixed the disabled-card caption: `ControlsLocked` with `IsSessionRunning` now shows LOCKED WHILE PLAYING; other locked states show BUSY; unlocked cards retain CLICK TO SELECT. Root viewed running at 100% and downloading at 150%. Independent review viewed running at 150%, downloading at 100%, and unlocked home-clones at both scales: all captions fit without clipping or overlap.
+
+`C:/Users/goode/Clonedivers-QA/launcher-caption-verification.json` records all 34 PNG hashes, publish exit 0, empty render stderr, and preferences SHA-256 `d2a816172786d5c30e57d9d9e0a94e40c66fdbb9abcb9bf3c1c73d1afdc48796`, unchanged from root's prior preview review. The caption review EXE in `launcher-review-20261130-captions/windows/Clonedivers.exe` is 76,567,668 bytes with SHA-256 `2b816f8136a696e737860d85615758e16a77d4e228b7e2823ad7d075f3fe5093`. Renders are in the separate `launcher-visual-20261130-captions` folder. Original and guidance-only artifacts remain preserved. Synthetic Ready·Active inconsistency remains a preview fixture caveat. No live host, keyboard, OS DPI transition, game operation, release or installation claim is added.
+
+Actual keyboard review was attempted at approximately 20:34 UTC after run58 restoration. Both the computer-use skill's Node initialization and the available `cua.getState()` entry point failed before any window selection or input with the exact error `failed to write kernel assets: The system cannot find the path specified. (os error 3)`. No preview window was launched and no keyboard acceptance is added. `C:/Users/goode/Clonedivers-QA/launcher-keyboard-tool-block.json` preserves this tool limitation separately from the completed render review.

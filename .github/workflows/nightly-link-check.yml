@@ -13,7 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify manifests, r15 gameplay catalog and sampled pack URLs
+      - name: Verify embedded manifest selection offline
+        run: python3 -m unittest discover -s tools -p test_nightly_manifest_inputs.py -v
+
+      - name: Verify feeds, embedded gameplay catalog and sampled pack URLs
         shell: bash
         env:
           REPO_SLUG: ${{ github.repository }}
@@ -28,6 +31,7 @@ jobs:
           import urllib.parse
           import urllib.request
           from pathlib import Path
+          from tools.nightly_manifest_inputs import embedded_manifests
 
           repo_slug = os.environ.get("REPO_SLUG") or "owendavidgoode/clonedivers"
           report_path = Path(os.environ["REPORT_PATH"])
@@ -38,11 +42,7 @@ jobs:
               "manifest-v3.json",
               "manifest-v3-current.json",
           ]
-          GAMEPLAY_CATALOG = "Clonedivers/Resources/forge-gameplay-build25480438-r15.json"
-          PACK_MANIFESTS = [
-              "Clonedivers/Resources/hellforge-clones-r25.json",
-              "Clonedivers/Resources/hellforge-empire-r54.json",
-          ]
+          GAMEPLAY_CATALOG, PACK_MANIFESTS = embedded_manifests(Path.cwd())
 
           failures: list[str] = []
           checked: list[dict] = []
@@ -210,21 +210,24 @@ jobs:
                   probe_url(app["url"], int(app["size"]), f"{manifest_name} [app {app.get('version')}]")
               check_pack_samples(manifest_name, (data.get("pack") or {}).get("files") or [])
 
-          # 2. All 18 forge-gameplay-build25480438-r15.json artifact URLs + 0 hf-mod.com check
-          r15 = json.loads(Path(GAMEPLAY_CATALOG).read_text(encoding="utf-8"))
-          artifacts = r15.get("Artifacts") or []
-          if r15.get("Id") != "build25480438-r15" or len(artifacts) != 18:
-              failures.append(f"{GAMEPLAY_CATALOG}: expected Id='build25480438-r15' and 18 artifacts, got Id={r15.get('Id')!r} count={len(artifacts)}")
+          # 2. Every artifact in the catalog actually embedded by both launchers.
+          gameplay = json.loads(Path(GAMEPLAY_CATALOG).read_text(encoding="utf-8"))
+          artifacts = gameplay.get("Artifacts") or []
+          if not gameplay.get("Id") or not artifacts:
+              failures.append(f"{GAMEPLAY_CATALOG}: missing catalog Id or artifacts")
           for art in artifacts:
               art_id = art.get("Id") or art.get("Name") or "unknown"
-              probe_url(art.get("Url") or "", int(art.get("Bytes") or 0), f"r15 [{art_id}]")
+              probe_url(art.get("Url") or "", int(art.get("Bytes") or 0), f"{gameplay.get('Id')} [{art_id}]")
 
-          # 3. Sampled (first/middle/last) URLs of hellforge-clones-r25.json and hellforge-empire-r54.json
+          # 3. Sampled (first/middle/last) URLs of the embedded appearance manifests.
           for pack_path in PACK_MANIFESTS:
               pdata = json.loads(Path(pack_path).read_text(encoding="utf-8"))
               check_pack_samples(Path(pack_path).name, (pdata.get("pack") or {}).get("files") or [])
 
           report = {
+              "gameplayCatalog": GAMEPLAY_CATALOG,
+              "packManifests": PACK_MANIFESTS,
+              "gameplayArtifactCount": len(artifacts),
               "checkedCount": len(checked),
               "uniqueUrlsProbed": len(probe_cache),
               "failureCount": len(failures),
@@ -243,7 +246,7 @@ jobs:
               for f in failures:
                   md_lines.append(f"- ❌ {f}")
           else:
-              md_lines.append("All root feeds, all 18 `build25480438-r15` gameplay artifacts (0 `hf-mod.com` URLs), and sampled `r25`/`r54` pack URLs returned HTTP 200 with exact byte lengths.")
+              md_lines.append(f"All root feeds, all {len(artifacts)} `{gameplay.get('Id')}` gameplay artifacts (0 `hf-mod.com` URLs), and sampled embedded pack URLs passed their HTTP and byte-length checks.")
 
           summary_md = "\n".join(md_lines) + "\n"
           print(summary_md)

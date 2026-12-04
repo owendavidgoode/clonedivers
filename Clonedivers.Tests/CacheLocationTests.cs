@@ -1,0 +1,101 @@
+using System.Text.Json;
+
+namespace Clonedivers.Tests;
+
+internal static class CacheLocationTests
+{
+    internal static void Run(Action<bool, string> check)
+    {
+        var area = Directory.CreateTempSubdirectory("clonedivers-cache-location-").FullName;
+        var priorPreferences = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
+        var prefs = Path.Combine(area, "preferences.json");
+        var root = Path.Combine(area, "install", "Forge");
+        var cache = Path.Combine(area, "canonical", "cache");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(Path.Combine(root, "app", "cli"));
+        File.WriteAllText(Path.Combine(root, "hellforge-install.json"), "{\"schemaVersion\":1}");
+        File.WriteAllText(Path.Combine(root, "app", "cli", "HellForge.Cli.exe"), "fixture only");
+        File.WriteAllText(Path.Combine(root, "HellForge.exe"), "fixture only");
+        Directory.CreateDirectory(cache);
+        Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", prefs);
+        void Refuses(Action action, string label)
+        {
+            try { action(); check(false, label); }
+            catch (Exception e) when (e is InvalidDataException or ArgumentException) { check(true, label); }
+        }
+        try
+        {
+            new HellForgePreferences().Save();
+            check(HellForgeCacheLocation.Resolve(root) == Path.Combine(area, "install", "Clonedivers-HellForge-cache"), "unset cache override preserves sibling default");
+            var preferences = HellForgePreferences.Load();
+            preferences.CacheLocations[root] = cache;
+            preferences.Save();
+            check(HellForgePreferences.Load().CacheLocations[root] == cache, "cache override persists through normal preference save/load");
+            check(new HellForgeClient(root).CacheRoot == cache, "client uses persisted canonical cache");
+            check(ForgeDiskManager.GetCacheRoot(root) == cache, "disk manager shares canonical cache resolver");
+            check(HellForgeSetup.InstallCache(root) == Path.Combine(cache, "installers"), "installer shares canonical cache resolver");
+            check(new HellForgeAccount(root).LeasePath.StartsWith(cache + Path.DirectorySeparatorChar), "account lease shares canonical cache resolver");
+            check(UltrakillRuntimeProfile.GetBackupDirectory(root).StartsWith(cache + Path.DirectorySeparatorChar), "runtime backups share canonical cache resolver");
+            if (OperatingSystem.IsWindows())
+                check(HellForgeCacheLocation.Resolve(root.ToUpperInvariant()) == cache, "Windows install identity ignores letter case");
+            var unrelated = Path.Combine(area, "other", "Forge");
+            check(HellForgeCacheLocation.Resolve(unrelated) == Path.Combine(area, "other", "Clonedivers-HellForge-cache"), "override is limited to its installation");
+            foreach (var invalid in new[] { "relative-cache", Path.GetPathRoot(cache)!, root, Path.Combine(root, "cache"), Path.GetDirectoryName(root)!, " " + cache, @"\\server\share\cache", "//server/share/cache", "//?/C:/cache", "//./C:/cache" })
+                Refuses(() => HellForgeCacheLocation.Resolve(root, new Dictionary<string, string> { [root] = invalid }), "rejects invalid/overlapping cache: " + invalid);
+            if (OperatingSystem.IsWindows())
+                Refuses(() => HellForgeCacheLocation.Resolve(root, new Dictionary<string, string> { [root] = cache, [root.ToUpperInvariant()] = cache }), "duplicate Windows installation aliases are rejected");
+            Refuses(() => HellForgeCacheLocation.Resolve(root, new Dictionary<string, string> { [root] = null! }), "explicit null override fails closed");
+            var file = Path.Combine(area, "file-cache"); File.WriteAllText(file, "fixture");
+            Refuses(() => HellForgeCacheLocation.Resolve(root, new Dictionary<string, string> { [root] = file }), "regular file cannot be cache directory");
+            // Actual relocation paths are read-only optional witnesses; never create or modify them.
+            if (OperatingSystem.IsWindows() && Directory.Exists(@"C:\Users\goode\Clonedivers-QA\export-cache") &&
+                (File.GetAttributes(@"D:\Clonedivers-HellForge-cache") & FileAttributes.ReparsePoint) != 0)
+            {
+                var actual = @"C:\Users\goode\Clonedivers-QA\export-cache";
+                check(HellForgeCacheLocation.Resolve(@"D:\HellForge", new Dictionary<string, string> { [@"D:\HellForge"] = actual }) == actual, "actual canonical moved cache passes unchanged guards");
+                Refuses(() => HellForgeCacheLocation.Resolve(@"D:\HellForge", new Dictionary<string, string> { [@"D:\HellForge"] = @"D:\Clonedivers-HellForge-cache" }), "actual historical cache junction is rejected");
+                Refuses(() => HellForgeCacheLocation.Resolve(@"D:\HellForge", new Dictionary<string, string> { [@"D:\HellForge"] = @"D:\Clonedivers-HellForge-cache\exports\new-cache" }), "linked ancestor is rejected even when leaf does not exist");
+                Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", @"D:\Clonedivers-HellForge-cache\nonexistent-review-preferences.json");
+                Refuses(() => HellForgeCacheLocation.Resolve(root), "linked preferences ancestor is rejected before fallback");
+                Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", prefs);
+            }
+            // Relocated cache transactions: completed records must not block launch, pending records preserve recovery, external non-backups paths stay rejected.
+            var client = new HellForgeClient(root);
+            var oldCache = Path.Combine(area, "old-cache");
+            var oldPackBackup = Path.Combine(oldCache, "backups", "20261203T000000Z");
+            var oldGameplayBackup = Path.Combine(oldCache, "backups", "gameplay-20261203T000000Z");
+            Directory.CreateDirectory(Path.GetDirectoryName(client.PackIntentPath)!);
+            var zeroSha = new string('a', 64);
+            File.WriteAllText(client.PackIntentPath, JsonSerializer.Serialize(new { Format = 1, Root = root, Backup = oldPackBackup, Mode = "clonedivers", BeforeSha256 = zeroSha, State = "applied" }));
+            check(client.InterruptedPackProblem() is null, "completed pack transaction from relocated cache does not block launch");
+            File.WriteAllText(client.PackIntentPath, JsonSerializer.Serialize(new { Format = 1, Root = root, Backup = Path.Combine(area, "evil", "20261203T000000Z"), Mode = "clonedivers", BeforeSha256 = zeroSha, State = "applied" }));
+            check(client.InterruptedPackProblem() is not null, "non-backups external pack transaction path is still rejected");
+            var relocatedPackDir = Path.Combine(cache, "backups", "20261203T000000Z");
+            Directory.CreateDirectory(relocatedPackDir);
+            File.WriteAllText(Path.Combine(relocatedPackDir, "before.json"), "{}");
+            File.WriteAllText(client.PackIntentPath, JsonSerializer.Serialize(new { Format = 1, Root = root, Backup = oldPackBackup, Mode = "clonedivers", BeforeSha256 = zeroSha, State = "pending" }));
+            check(client.InterruptedPackProblem()?.Contains(relocatedPackDir, StringComparison.OrdinalIgnoreCase) == true, "pending pack transaction remaps to relocated backup for recovery");
+            File.Delete(client.PackIntentPath);
+            var gameplayIntentPath = client.PackIntentPath + ".gameplay.json";
+            File.WriteAllText(gameplayIntentPath, JsonSerializer.Serialize(new { Format = 1, Root = root, Backup = oldGameplayBackup, Catalog = "build25480438-r17", SnapshotSha256 = zeroSha, State = "applied" }));
+            check(client.InterruptedGameplayProblem() is null, "completed gameplay transaction from relocated cache does not block launch");
+            File.WriteAllText(gameplayIntentPath, JsonSerializer.Serialize(new { Format = 1, Root = root, Backup = Path.Combine(area, "evil", "gameplay-20261203T000000Z"), Catalog = "build25480438-r17", SnapshotSha256 = zeroSha, State = "applied" }));
+            check(client.InterruptedGameplayProblem() is not null, "non-backups external gameplay transaction path is still rejected");
+            var relocatedGameplayDir = Path.Combine(cache, "backups", "gameplay-20261203T000000Z");
+            Directory.CreateDirectory(relocatedGameplayDir);
+            File.WriteAllText(gameplayIntentPath, JsonSerializer.Serialize(new { Format = 1, Root = root, Backup = oldGameplayBackup, Catalog = "build25480438-r17", SnapshotSha256 = zeroSha, State = "pending" }));
+            check(client.InterruptedGameplayProblem()?.Contains("Recover", StringComparison.OrdinalIgnoreCase) == true, "pending gameplay transaction preserves recovery after cache relocation");
+            File.Delete(gameplayIntentPath);
+
+            File.WriteAllText(prefs, "{ invalid");
+            try { HellForgeCacheLocation.Resolve(root); check(false, "malformed preferences fail closed"); }
+            catch (JsonException) { check(true, "malformed preferences fail closed"); }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", priorPreferences);
+            // Retain this tiny fixture for review; no live cache paths were written.
+            Console.WriteLine("Cache test fixture: " + area);
+        }
+    }
+}

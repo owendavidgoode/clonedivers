@@ -13,8 +13,9 @@
 #include "clonedivers_host_options.h"
 
 #define CC_BUILD "25480438"
-#define CC_VERSION "1.0.6-clonedivers.3"
+#define CC_VERSION "1.0.6-clonedivers.4"
 #define CC_DEFAULT_ENDPOINT 120
+#define CC_THEATER_NATURAL_DECAY_S 22.0f
 #define CC_COUNT(a) (sizeof(a)/sizeof((a)[0]))
 #define CC_STRIDE 22096u
 #define CC_DECAY_OFFSET 0x541Cu
@@ -64,7 +65,7 @@ static int cc_live_turbo_active(void)
     return g_corpse_turbo_reaper&&cc_theater_active_now();
 }
 
-static int cc_turbo_reaper_active(void) { return cc_live_turbo_active(); }
+static inline int cc_turbo_reaper_active(void) { return cc_live_turbo_active(); }
 static int cc_explicit_delay_seconds(void)
 {
     if(cc_host_override_superseded())return -1;
@@ -79,8 +80,7 @@ static float cc_effective_decay_seconds(void)
     if(cc_theater_active_now())
     {
         if(exp_delay>0)return (float)exp_delay;
-        if(cc_live_turbo_active())return 0.15f;
-        if(exp_delay==0)return 0.0f;
+        return CC_THEATER_NATURAL_DECAY_S;
     }
     return (float)((exp_delay>=0)?exp_delay:config.seconds);
 }
@@ -91,7 +91,7 @@ static float cc_effective_reaper_base_seconds(void)
     if(cc_theater_active_now())
     {
         if(exp_delay>0)return (float)exp_delay;
-        if(cc_live_turbo_active()||exp_delay==0)return 0.0f;
+        return CC_THEATER_NATURAL_DECAY_S;
     }
     return (float)((exp_delay>=0)?exp_delay:config.seconds);
 }
@@ -152,8 +152,10 @@ static unsigned conflicts, writes, restores;
 static void cc_request_reload(void){InterlockedExchange(&dirty,1);}
 static int cc_take_reload(void){return InterlockedExchange(&dirty,0)!=0;}
 static int cc_stopped(void){return InterlockedCompareExchange(&stopped,0,0)!=0;}
+static int cc_in_mission_now(void)
+{return hf&&hf->game_state&&self&&hf->game_state(self)==HF_STATE_MISSION;}
 static int cc_cleanup_enabled(void)
-{return cc_is_host_or_solo()&&config.enabled&&cc_effective_decay_seconds()<(float)CC_DEFAULT_ENDPOINT;}
+{return cc_in_mission_now()&&cc_is_host_or_solo()&&config.enabled&&cc_effective_decay_seconds()<(float)CC_DEFAULT_ENDPOINT;}
 static int cc_extra_enabled(void)
 {return cc_cleanup_enabled()&&config.extra_cleanup;}
 
@@ -349,7 +351,8 @@ static void cc_conflict(CcEdit *edit,const CcTarget *target,const CcDecay *live)
     edit->settled=1;
     if(!edit->conflict)
     {edit->conflict=1;++conflicts;
-     hf->log(self,"Cleanup conflict %016llX: live delays=%.3f/%.3f mode=%u; native=%.3f/%.3f; preserving unexpected template bytes; another mod or changed game data may be responsible",(unsigned long long)target->resource,live->minimum,live->maximum,live->mode,target->native.minimum,target->native.maximum);}
+     if(conflicts<=4u)
+         hf->log(self,"Cleanup conflict %016llX: live delays=%.3f/%.3f mode=%u; native=%.3f/%.3f; preserving unexpected template bytes; another mod or changed game data may be responsible",(unsigned long long)target->resource,live->minimum,live->maximum,live->mode,target->native.minimum,target->native.maximum);}
 }
 static void cc_apply(unsigned index)
 {
@@ -427,8 +430,23 @@ static void cc_tick(HfMod *mod,float dt,void *user)
     if(cc_stopped())return;
     InterlockedExchange(&factory_thread,(LONG)GetCurrentThreadId());
     uint32_t state=hf->game_state(self);int mission=state==HF_STATE_MISSION;
-    if(!mission&&factory_in_mission)cc_clear_factory_lives();
-    factory_in_mission=mission;
+    if(!mission&&factory_in_mission)
+    {
+        factory_in_mission=0;
+        cc_clear_factory_lives();
+        factory_credit=0;
+        if(cc_any_held())cc_restore_all_now();
+    }
+    else if(mission&&!factory_in_mission)
+    {
+        factory_in_mission=1;
+        cc_request_reload();
+    }
+    else
+    {
+        factory_in_mission=mission;
+    }
+    if(!mission&&cc_any_held())cc_restore_all_now();
 
     int is_host=cc_is_host_or_solo();
     if(!is_host)

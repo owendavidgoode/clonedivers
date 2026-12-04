@@ -7,38 +7,43 @@ internal static class LinuxForgePlayerTests
     internal static async Task Run(string root, Action<bool, string> check)
     {
         const string hello = "{\"bridge\":\"clonedivers-forge\",\"format\":1}\n";
-        check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r15" && HellForgeGameplayCatalog.Pinned.Artifacts.Count == 18 &&
+        check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r17" && HellForgeGameplayCatalog.Pinned.Artifacts.Count == 19 &&
             HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional),
-            "Linux embeds and validates the r15 gameplay catalog with all nine optional mods");
+            "Linux embeds and validates the r17 gameplay catalog with all ten optional mods");
         var brandNewLinux = LinuxForgePreferences.Load(Path.Combine(root, "brand-new-linux", "forge.json"));
         check(brandNewLinux.Mode == "clonedivers" && brandNewLinux.EnemySkin == "mixed-droids" && brandNewLinux.Covenant &&
-            brandNewLinux.SquidSkin == "mixed-covenant" && brandNewLinux.DeathTrooperVoice &&
+            brandNewLinux.SquidSkin == "mixed-covenant" &&
             brandNewLinux.DeltaSquad && brandNewLinux.AutoPerformanceTier && brandNewLinux.PerformanceTier == "auto" &&
             brandNewLinux.SoundEffectsEnabled && brandNewLinux.DiscordRpcEnabled && !brandNewLinux.MinimizeToTray &&
             brandNewLinux.HostChaosIntensity == "total-war" && brandNewLinux.HostHeavySeaf == "constant" && brandNewLinux.HostFasterCorpseCleanup &&
-            brandNewLinux.HostTheaterPreset == "clone-wars" && brandNewLinux.HostTheaterDefaultVersion == 3,
-            "brand-new Linux installs default to all Star Wars & host goodies on, AutoPerformanceTier=true, and HostTheaterPreset='clone-wars'");
+            brandNewLinux.HostTheaterPreset == "clone-wars" && brandNewLinux.HostTheaterDefaultVersion == 4,
+            "brand-new Linux installs default to mixed-droids, mixed-covenant, AutoPerformanceTier=true, and HostTheaterDefaultVersion=4");
         var legacyLinuxPath = Path.Combine(root, "legacy-linux-forge.json");
-        File.WriteAllText(legacyLinuxPath, """{"Format":1,"Mode":"clonedivers","Texture":"lighter"}""");
+        File.WriteAllText(legacyLinuxPath, """{"Format":1,"Mode":"empire","Texture":"lighter","DeathTrooperVoice":true,"EnemySkin":"all-droids","SquidSkin":"native-squids","HostTheaterDefaultVersion":3}""");
         var legacyLinux = LinuxForgePreferences.Load(legacyLinuxPath);
-        check(legacyLinux.EnemySkin == "all-droids" && !legacyLinux.Covenant && legacyLinux.SquidSkin == "native-squids" &&
+        check(legacyLinux.EnemySkin == "mixed-droids" && legacyLinux.Covenant && legacyLinux.SquidSkin == "mixed-covenant" &&
             !legacyLinux.AutoPerformanceTier && legacyLinux.PerformanceTier == "high" &&
             legacyLinux.HostTheaterPreset == "clone-wars" && legacyLinux.HostChaosIntensity == "total-war" &&
-            legacyLinux.HostHeavySeaf == "constant" && legacyLinux.DeathTrooperVoice && legacyLinux.HostTheaterDefaultVersion == 3,
-            "existing saved pre-v2.2.2 Linux forge.json files preserve legacy EnemySkin, Covenant=false, and AutoPerformanceTier=false while migrating default host goodies once");
-        var explicitStdLinuxPath = Path.Combine(root, "v221-explicit-std-linux.json");
-        var explicitStdLinux = new LinuxForgePreferences { Mode = "clonedivers", HostTheaterPreset = "standard", HostChaosIntensity = "standard", HostHeavySeaf = "standard", DeathTrooperVoice = false };
+            legacyLinux.HostHeavySeaf == "constant" && legacyLinux.HostTheaterDefaultVersion == 4 &&
+            !legacyLinux.PackSelection().Options.GetValueOrDefault("deathtrooper") &&
+            !legacyLinux.SelectionCommand().Contains("--deathtrooper"),
+            "existing pre-v4 Linux forge.json migrates all-droids/native-squids once to mixed-droids/mixed-covenant and strips DeathTrooperVoice");
+        var explicitStdLinuxPath = Path.Combine(root, "v230-explicit-std-linux.json");
+        var explicitStdLinux = new LinuxForgePreferences { Mode = "clonedivers", EnemySkin = "all-droids", SquidSkin = "native-squids", HostTheaterPreset = "standard", HostChaosIntensity = "standard", HostHeavySeaf = "standard" };
         explicitStdLinux.Save(explicitStdLinuxPath);
+        var savedLinuxJson = File.ReadAllText(explicitStdLinuxPath);
         var reloadedStdLinux = LinuxForgePreferences.Load(explicitStdLinuxPath);
-        check(reloadedStdLinux.HostTheaterPreset == "standard" && reloadedStdLinux.HostChaosIntensity == "standard" &&
-            reloadedStdLinux.HostHeavySeaf == "standard" && !reloadedStdLinux.DeathTrooperVoice && reloadedStdLinux.HostTheaterDefaultVersion == 3,
-            "v2.2.2+ Linux forge.json with HostTheaterDefaultVersion=3 preserves explicit 'standard' / DeathTrooperVoice=false choices");
+        check(reloadedStdLinux.EnemySkin == "all-droids" && reloadedStdLinux.SquidSkin == "native-squids" &&
+            reloadedStdLinux.HostTheaterPreset == "standard" && reloadedStdLinux.HostChaosIntensity == "standard" &&
+            reloadedStdLinux.HostHeavySeaf == "standard" && reloadedStdLinux.HostTheaterDefaultVersion == 4 &&
+            !savedLinuxJson.Contains("DeathTrooperVoice", StringComparison.OrdinalIgnoreCase),
+            "v2.3+ Linux forge.json with HostTheaterDefaultVersion=4 preserves explicit post-v4 all-droids/native-squids/standard choices and never writes DeathTrooperVoice");
 
         var legacyLinuxCovTruePath = Path.Combine(root, "legacy-linux-cov-true.json");
-        File.WriteAllText(legacyLinuxCovTruePath, """{"Format":1,"Mode":"clonedivers","Covenant":true}""");
+        File.WriteAllText(legacyLinuxCovTruePath, """{"Format":1,"Mode":"clonedivers","EnemySkin":"native-automatons","Covenant":true}""");
         var legacyLinuxCovTrue = LinuxForgePreferences.Load(legacyLinuxCovTruePath);
-        check(legacyLinuxCovTrue.SquidSkin == "all-covenant" && legacyLinuxCovTrue.Covenant && legacyLinuxCovTrue.DeathTrooperVoice,
-            "existing pre-v2.2.2 Linux forge.json with Covenant=true (no SquidSkin) upgrades cleanly to SquidSkin='all-covenant' and DeathTrooperVoice=true");
+        check(legacyLinuxCovTrue.EnemySkin == "native-automatons" && legacyLinuxCovTrue.SquidSkin == "all-covenant" && legacyLinuxCovTrue.Covenant,
+            "existing pre-v4 Linux forge.json preserves explicit native-automatons and Covenant=true ('all-covenant') during v4 migration");
 
         // M4: Upgrading v2.0.3 manual PerformanceTier ('balanced'+'lighter' and 'ultra-potato'+'reduced512') reconciles PerformanceTier on Linux
         var linuxM4BalPath = Path.Combine(root, "linux-m4-balanced.json");
@@ -51,7 +56,7 @@ internal static class LinuxForgePlayerTests
               !linuxM4Pot.AutoPerformanceTier && linuxM4Pot.Texture == "reduced512" && linuxM4Pot.PerformanceTier == "low-512",
               "M4: LinuxForgePreferences.Load reconciles v2.0.3 manual PerformanceTier with saved Texture");
 
-        // Milestone 2: all 5 texture profiles + 3-way SquidSkin + DeathTrooperVoice + SelectionCommand flags on Linux
+        // Milestone 2/v2.3: all 5 texture profiles + 3-way SquidSkin + no DeathTrooperVoice on Linux
         foreach (var tex in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
         {
             var lp = new LinuxForgePreferences
@@ -60,21 +65,31 @@ internal static class LinuxForgePlayerTests
                 Texture = tex,
                 AutoPerformanceTier = false,
                 PerformanceTier = PerformanceTierAdvisor.TierFromPackTexture(tex),
-                SquidSkin = "mixed-covenant",
-                DeathTrooperVoice = false
+                SquidSkin = "mixed-covenant"
             };
             lp.Validate();
             var cmd = lp.SelectionCommand();
             var sel = lp.PackSelection();
-            check(sel.Version == "2026.11.27-r54" &&
+            check(sel.Version == "2026.11.28-r55" &&
                   sel.Texture == tex &&
                   sel.Options["mixed-covenant"] &&
                   sel.Options["covenant"] &&
-                  !sel.Options["deathtrooper"] &&
+                  !sel.Options.GetValueOrDefault("deathtrooper") &&
                   cmd.Contains("--squid-skin") && cmd.Contains("mixed-covenant") &&
-                  cmd.Contains("--deathtrooper") && cmd.Contains("no"),
-                  $"LinuxForgePreferences accepts texture '{tex}', emits --squid-skin/--deathtrooper, and resolves Empire r54 natively");
+                  !cmd.Contains("--deathtrooper"),
+                  $"LinuxForgePreferences accepts texture '{tex}', emits --squid-skin without --deathtrooper, and resolves Empire r55 without deathtrooper");
         }
+
+        // HellForge 0.5: PlayWithoutAccountSync & GalacticWar preferences validate, persist, and propagate to SelectionCommand
+        var syncLaterPrefs = new LinuxForgePreferences { Mode = "empire", PlayWithoutAccountSync = true, GalacticWar = "open" };
+        syncLaterPrefs.Validate();
+        var syncLaterPath = Path.Combine(root, "linux-05-sync-later.json");
+        syncLaterPrefs.Save(syncLaterPath);
+        var syncLaterLoaded = LinuxForgePreferences.Load(syncLaterPath);
+        var syncLaterCmd = syncLaterLoaded.SelectionCommand();
+        check(syncLaterLoaded.PlayWithoutAccountSync && syncLaterLoaded.GalacticWar == "open" &&
+              syncLaterCmd.Skip(1).Chunk(2).Any(p => p[0] == "--play-without-sync" && p[1] == "yes"),
+              "LinuxForgePreferences persists PlayWithoutAccountSync=true & GalacticWar='open' and emits --play-without-sync yes");
 
         // #67 Pre-window launching UX on LinuxForgeHost ("Launching Helldivers 2 — please wait…" + "Cancel Launch" -> "Helldivers 2 is running" + "END SESSION")
         await using (var linuxLaunching = new LinuxForgeHost(["--forge-preview", "launching"]))
@@ -127,9 +142,9 @@ internal static class LinuxForgePlayerTests
         {
             check(linuxHostH4.GetHomeState().MinimizeToTray, "LinuxForgeHost exposes MinimizeToTray in ForgeHomeState on startup (H4)");
         }
-        check(SquadFingerprint.Compute(HellForgeGameplayCatalog.Current).StartsWith("r15-", StringComparison.Ordinal) &&
+        check(SquadFingerprint.Compute(HellForgeGameplayCatalog.Current).StartsWith("r17-", StringComparison.Ordinal) &&
             PerformanceTierAdvisor.Tiers.Count == 5 &&
-            DiscordReportFormatter.Format("0.11.2", "r15-a05a", "clonedivers", "mixed-droids", true, true, "auto", "lighter",
+            DiscordReportFormatter.Format("0.12.0", "r17-7bf2", "clonedivers", "mixed-droids", true, true, "auto", "lighter",
                 PerformanceTierAdvisor.Recommend("AMD Radeon GPU", 8.0, 16.0), "/home/deck/HellForge", null).Split('\n').Length is >= 10 and <= 14,
             "Linux shares SquadFingerprint, 5-tier PerformanceTierAdvisor, and 10–14 line DiscordReportFormatter");
         foreach (var texture in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
@@ -142,7 +157,7 @@ internal static class LinuxForgePlayerTests
             var off = empire.PackSelection();
             var saved = Path.Combine(root, "empire-droids-" + texture + ".json"); empire.Save(saved);
             var restored = LinuxForgePreferences.Load(saved);
-            check(on.Version == "2026.11.27-r54" && mixed.Version == "2026.11.27-r54" && off.Version == "2026.11.27-r54" &&
+            check(on.Version == "2026.11.28-r55" && mixed.Version == "2026.11.28-r55" && off.Version == "2026.11.28-r55" &&
                 on.Texture == texture && mixed.Texture == texture && off.Texture == texture &&
                 on.Options["droids"] && !on.Options["mixed-droids"] && mixed.Options["droids"] && mixed.Options["mixed-droids"] && !off.Options["droids"] &&
                 on.Options["covenant"] && off.Options["covenant"] && !restored.Droids &&
@@ -155,9 +170,9 @@ internal static class LinuxForgePlayerTests
                 off.Files[0].Name == "9ba626afa44a3aa3.patch_1000",
                 "Linux Empire " + texture + " exports all three enemy variants with fixed 1000+ archive layers");
             restored.Mode = "clonedivers";
-            check(restored.PackSelection().Version == "2026.11.27-r25" && restored.PackSelection().Texture == texture &&
-                !restored.PackSelection().Options["droids"] && restored.PackSelection().Options["covenant"] && restored.PackSelection().Files.Count == 120,
-                "returning to Clones r25 preserves its saved texture, droid and Covenant selections");
+            check(restored.PackSelection().Version == "2026.11.28-r26" && restored.PackSelection().Texture == texture &&
+                !restored.PackSelection().Options["droids"] && restored.PackSelection().Options["covenant"] && restored.PackSelection().Files.Count == 129,
+                "returning to Clones r26 preserves its saved texture, droid and Covenant selections");
         }
         var protocol = new ForgeProtocol(new StringReader(hello + "{\"id\":7,\"ok\":true,\"result\":{}}\n"), new StringWriter(), _ => { });
         await protocol.ConnectAsync(CancellationToken.None);
@@ -243,20 +258,21 @@ internal static class LinuxForgePlayerTests
 
         var v2Prefs = new LinuxForgePreferences { Mode = "clonedivers", Texture = "reduced512", EnemySkin = "mixed-droids", DeltaSquad = true, Covenant = false };
         var v2Sel = v2Prefs.PackSelection();
-        check(v2Prefs.Droids && v2Prefs.EnemySkin == "mixed-droids" && v2Sel.Version == "2026.11.27-r25" && v2Sel.Texture == "reduced512" &&
-            v2Sel.Options["commandos"] && v2Sel.Options["droids"] && v2Sel.Options["mixed-droids"] && v2Sel.Files.Count == 132 && v2Sel.Files.Sum(f => f.Size) == 5273132648L &&
-            v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "6f237cda90b360593bf9def36149cbfb7eded57eea8e678b6fb0198a833c28bd",
-            "Linux v2.1 EnemySkin and reduced512 resolve natively against Clones r25 Delta Squad");
+        check(v2Prefs.Droids && v2Prefs.EnemySkin == "mixed-droids" && v2Sel.Version == "2026.11.28-r26" && v2Sel.Texture == "reduced512" &&
+            v2Sel.Options["commandos"] && v2Sel.Options["droids"] && v2Sel.Options["mixed-droids"] && v2Sel.Files.Count == 144 && v2Sel.Files.Sum(f => f.Size) == 5394192168L &&
+            v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_35").Sha256 == "695614a958e19348a6efd9311e5d574811f13a1e77e313e6a9c1f2cb3e1ada99" &&
+            v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "06e3d0328a37d20cb062f5139234d263fbd845f4093ece2d88c5db3ab2e052a7",
+            $"Linux v2.1 EnemySkin and reduced512 resolve natively against Clones r26 Delta Squad (files={v2Sel.Files.Count}, bytes={v2Sel.Files.Sum(f => f.Size)}, intro={v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256})");
         v2Prefs.DeltaSquad = false;
         var v2NoDelta = v2Prefs.PackSelection();
-        check(v2NoDelta.Mode == "clonedivers" && !v2NoDelta.Options["commandos"] && v2NoDelta.Files.Count == 132 &&
-            v2NoDelta.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "e88d71a8b4d27ac95d6b30c9aeecaedbc006c854f87590645a0ca04507dc12aa" &&
-            v2NoDelta.Files.Sum(f => f.Size) - v2Sel.Files.Sum(f => f.Size) == 157857724L,
-            "Linux DeltaSquad=false selects clones-r21-delta-off on patch_32 despite combinedRoster=true");
+        check(v2NoDelta.Mode == "clonedivers" && !v2NoDelta.Options["commandos"] && v2NoDelta.Files.Count == 144 &&
+            v2NoDelta.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "3ad1d19951a1fa780025e7d09f50ef04fa6a97ce076ef63a75ee17a2f24133e4" &&
+            v2NoDelta.Files.Sum(f => f.Size) - v2Sel.Files.Sum(f => f.Size) == 82278336L,
+            "Linux DeltaSquad=false retains the recovered Venator intro with clone voices despite combinedRoster=true");
         v2Prefs.DeltaSquad = true;
         v2Prefs.EnemySkin = "native-automatons";
-        check(!v2Prefs.Droids && !v2Prefs.PackSelection().Options["droids"] && v2Prefs.PackSelection().Files.Count == 120 && v2Prefs.SelectionCommand().Contains("native-automatons"),
-            "Linux EnemySkin native-automatons updates Droids, selects 120 files, and propagates to select-mode arguments");
+        check(!v2Prefs.Droids && !v2Prefs.PackSelection().Options["droids"] && v2Prefs.PackSelection().Files.Count == 129 && v2Prefs.SelectionCommand().Contains("native-automatons"),
+            "Linux EnemySkin native-automatons updates Droids, selects 129 files, and propagates to select-mode arguments");
 
         try
         {

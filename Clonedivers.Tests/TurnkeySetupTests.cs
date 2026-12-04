@@ -250,13 +250,22 @@ internal static class TurnkeySetupTests
             {
                 var required = HellForgePreset.Required.FirstOrDefault(r => r.Id == id);
                 var artifact = HellForgeGameplayCatalog.Pinned.Artifacts.FirstOrDefault(a => a.Id == id);
-                fake.Mods.Add(new(id, required.Name ?? artifact?.Name ?? "Vanilla Plus", true, Path.Combine(root, "mods", id), [], required.Version ?? artifact?.Version ?? ""));
+                var modName = required.Name ?? artifact?.Name ?? "Vanilla Plus";
+                var modVersion = required.Version ?? artifact?.Version ?? "";
+                var folder = Path.Combine(root, "mods", id);
+                SeedModFolderOnDisk(folder, id, modName, modVersion);
+                fake.Mods.Add(new(id, modName, true, folder, [], modVersion, Archive: null));
             }
             var dogs = fake.Mods.FindIndex(m => m.Id == HellForgePreset.GuardDogs);
-            fake.Mods[dogs] = fake.Mods[dogs] with { Options = [new("Smarter Guard Dogs and Sentries", true), new("Guard Dogs", true), new("Sentries", true), new("Intelligence", true), new("Safety", true), new("Sentry Safety", true), new("SEAF Safety", true), new("Targeting Marker", issue == "options")] };
+            fake.Mods[dogs] = fake.Mods[dogs] with { Options = [new("Smarter Guard Dogs and Sentries", true), new("Guard Dogs", true), new("Sentries", true), new("Intelligence", true), new("Safety", true), new("Sentry Safety", issue == "options"), new("SEAF Safety", false), new("Targeting Laser", issue == "options"), new("Targeting Marker", issue == "options")] };
             if (issue == "difficulty") { var index = fake.Mods.FindIndex(m => m.Id == HellForgeClient.DifficultyId); fake.Mods[index] = fake.Mods[index] with { Enabled = false }; }
             if (issue == "order") fake.Mods.Reverse();
-            if (issue == "overlap") fake.Mods.Add(new("pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91", "Reinforcement Beacons Fixed", true, Path.Combine(root, "mods", "beacons"), []));
+            if (issue == "overlap")
+            {
+                var beaconsFolder = Path.Combine(root, "mods", "beacons");
+                SeedModFolderOnDisk(beaconsFolder, "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91", "Reinforcement Beacons Fixed", "");
+                fake.Mods.Add(new("pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91", "Reinforcement Beacons Fixed", true, beaconsFolder, [], Archive: null));
+            }
             File.WriteAllText(file, JsonSerializer.Serialize(new { format = 1, share = issue == "sharing", unrelated = "keep" }));
             check(HellForgePreset.Problem(await client.ModsAsync(), checkOrder: true) != null, issue + " drift is detected as a repairable setup state");
             fake.Calls.Clear(); await client.InstallGameplayAsync(client.GameplayCache);
@@ -302,11 +311,12 @@ internal static class TurnkeySetupTests
             var atst = catalog.Artifacts.Single(a => a.Id == HellForgePreset.EmpireAtstWriter);
             var tieSwitch = catalog.Artifacts.Single(a => a.Id == HellForgePreset.EmpireTieSwitch);
             var cameraPullback = catalog.Artifacts.Single(a => a.Id == HellForgePreset.EmpireCameraPullback);
+            var walkerHud = catalog.Artifacts.Single(a => a.Id == HellForgePreset.TitanfallWalkerHud);
             var swLoc = catalog.Artifacts.Single(a => a.Id == HellForgePreset.StarWarsLocalization);
             var dedicatedMelee = catalog.Artifacts.Single(a => a.Id == HellForgePreset.DedicatedMeleeSlot);
             var chaos = catalog.Artifacts.Single(a => a.Id == HellForgePreset.ChaosInvasions);
             var newSinceR3 = HellForgePreset.Optional.Where(id => id != cleanExit.Id).ToHashSet(StringComparer.Ordinal);
-            var newInR5 = new[] { atst.Id, tieSwitch.Id, cameraPullback.Id, swLoc.Id, dedicatedMelee.Id }.ToHashSet(StringComparer.Ordinal);
+            var newInR5 = new[] { atst.Id, tieSwitch.Id, cameraPullback.Id, walkerHud.Id, swLoc.Id, dedicatedMelee.Id }.ToHashSet(StringComparer.Ordinal);
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id) || HellForgePreset.IsConflictingAlternative(m));
             foreach (var oldCatalog in new[] { "build25480438-r1", "build25480438-r2" })
             {
@@ -319,6 +329,15 @@ internal static class TurnkeySetupTests
             fake.Calls.Clear(); await client.InstallGameplayAsync(client.GameplayCache);
             check(HellForgePreset.Optional.All(id => fake.Mods.Single(m => m.Id == id).Enabled) && fake.Calls.Count(c => c[0] == "mod-add") == HellForgePreset.Optional.Length &&
                 HellForgePreset.Problem(await client.ModsAsync(), checkOrder: true) == null, "r5 setup imports, verifies, enables and orders all six optional mods by default");
+            fake.DriftedContentId = chaos.Id;
+            check((await client.MissingGameplayAsync()).Select(a => a.Id).SequenceEqual([chaos.Id]),
+                "an already-offered enabled current-version Chaos package is repaired when its content hash changes within the same catalog");
+            var chaosIndex = fake.Mods.FindIndex(m => m.Id == chaos.Id);
+            fake.Mods[chaosIndex] = fake.Mods[chaosIndex] with { Enabled = false };
+            check((await client.MissingGameplayAsync()).Count == 0,
+                "content drift does not reinstall a deliberately disabled optional package");
+            fake.Mods[chaosIndex] = fake.Mods[chaosIndex] with { Enabled = true };
+            fake.DriftedContentId = null;
             var listed = await client.ModsAsync();
             var clientLast = listed with { Mods = [.. listed.Mods.Where(m => !HellForgePreset.Optional.Contains(m.Id)), .. listed.Mods.Where(m => HellForgePreset.Optional.Contains(m.Id)).Reverse()] };
             check(HellForgePreset.Problem(clientLast, checkOrder: true) == null,
@@ -392,9 +411,9 @@ internal static class TurnkeySetupTests
             fake.Mods.Add(new(yoda.Id, yoda.Name, false, MakeOldDir(yoda, "0.1.2"), ["code"], "0.1.2"));
             fake.Mods.Add(new(chaos.Id, chaos.Name, true, MakeOldDir(chaos, "0.2.0"), ["gameplay", "code"], "0.2.0"));
             WriteRecord("build25480438-r4", "applied", true, [cleanExit.Id, leafWriter.Id, yoda.Id, chaos.Id]);
-            var expectedR4Upgrade = new[] { leafWriter.Id, chaos.Id, atst.Id, tieSwitch.Id, cameraPullback.Id, swLoc.Id, dedicatedMelee.Id }.ToHashSet(StringComparer.Ordinal);
+            var expectedR4Upgrade = new[] { leafWriter.Id, chaos.Id, atst.Id, tieSwitch.Id, cameraPullback.Id, walkerHud.Id, swLoc.Id, dedicatedMelee.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR4Upgrade),
-                "an r4 installation upgrades enabled 0.0.9/0.2.0 optionals and offers AT-ST, TIE Switch, Camera Pullback, Star Wars Localization, and Dedicated Melee while keeping disabled Yoda 0.1.2 and removed Clean Exit opted out");
+                "an r4 installation upgrades enabled 0.0.9/0.2.0 optionals and offers AT-ST, TIE Switch, Camera Pullback, Walker HUD, Star Wars Localization, and Dedicated Melee while keeping disabled Yoda 0.1.2 and removed Clean Exit opted out");
             // Simulate an interrupted r4->r8 upgrade (lost import acknowledgement) followed by RecoverGameplayAsync() and a fresh r8 retry.
             fake.LoseFirstModAdd = true;
             try { await restarted.InstallGameplayAsync(restarted.GameplayCache); check(false, "lost r4->r8 acknowledgement must throw"); }
@@ -408,57 +427,57 @@ internal static class TurnkeySetupTests
                 (await postRecovery.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR4Upgrade),
                 "RecoverGameplayAsync after an interrupted r4->r8 upgrade restores 0.0.9/0.2.0 and still offers the enabled retired-default upgrades on retry");
             fake.Calls.Clear(); await postRecovery.InstallGameplayAsync(postRecovery.GameplayCache);
-            check(fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.3" } &&
-                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.1" } &&
-                fake.Mods.Single(m => m.Id == atst.Id) is { Enabled: true, Version: "0.2.5" } &&
+            check(fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.5" } &&
+                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.22" } &&
+                fake.Mods.Single(m => m.Id == atst.Id) is { Enabled: true, Version: "0.2.7" } &&
                 newInR5.All(id => fake.Mods.Single(m => m.Id == id).Enabled) &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.1.2" } &&
                 fake.Mods.All(m => m.Id != cleanExit.Id) &&
                 fake.Calls.Count(c => c[0] == "mod-add") == expectedR4Upgrade.Count,
-                "r4->r15 retry after RecoverGameplayAsync imports 0.2.3/0.2.5/0.5.1 upgrades and new AT-ST/TIE Switch/Camera Pullback/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
+                "r4->r17 retry after RecoverGameplayAsync imports 0.2.5/0.2.7/0.5.22 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
 
-            // Upgrading from r5 upgrades enabled 0.1.0 LEGO leaf writer and AT-ST writer while offering Camera Pullback + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
+            // Upgrading from r5 upgrades enabled 0.1.0 LEGO leaf writer and AT-ST writer while offering Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
             var r5OptionalIds = new[] { cleanExit.Id, leafWriter.Id, yoda.Id, atst.Id, tieSwitch.Id, chaos.Id };
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
             fake.Mods.Add(new(leafWriter.Id, leafWriter.Name, true, MakeOldDir(leafWriter, "0.1.0"), ["code"], "0.1.0"));
             fake.Mods.Add(new(atst.Id, atst.Name, true, MakeOldDir(atst, "0.1.0"), ["code"], "0.1.0"));
             fake.Mods.Add(new(yoda.Id, yoda.Name, false, MakeOldDir(yoda, "0.2.0"), ["code"], "0.2.0"));
             WriteRecord("build25480438-r5", "applied", true, r5OptionalIds);
-            var expectedR5Upgrade = new[] { leafWriter.Id, atst.Id, cameraPullback.Id, swLoc.Id, dedicatedMelee.Id }.ToHashSet(StringComparer.Ordinal);
+            var expectedR5Upgrade = new[] { leafWriter.Id, atst.Id, cameraPullback.Id, walkerHud.Id, swLoc.Id, dedicatedMelee.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR5Upgrade),
-                "an r5 installation upgrades enabled 0.1.0 LEGO leaf writer and AT-ST writer and offers Camera Pullback + Star Wars Localization + Dedicated Melee while keeping disabled/removed optionals opted out");
+                "an r5 installation upgrades enabled 0.1.0 LEGO leaf writer and AT-ST writer and offers Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee while keeping disabled/removed optionals opted out");
 
-            // Upgrading from r6 upgrades enabled 0.2.0 LEGO leaf writer and AT-ST writer while offering Camera Pullback + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
+            // Upgrading from r6 upgrades enabled 0.2.0 LEGO leaf writer and AT-ST writer while offering Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
             fake.Mods.Add(new(leafWriter.Id, leafWriter.Name, true, MakeOldDir(leafWriter, "0.2.0"), ["code"], "0.2.0"));
             fake.Mods.Add(new(atst.Id, atst.Name, true, MakeOldDir(atst, "0.2.0"), ["code"], "0.2.0"));
             fake.Mods.Add(new(yoda.Id, yoda.Name, false, MakeOldDir(yoda, "0.2.0"), ["code"], "0.2.0"));
             WriteRecord("build25480438-r6", "applied", true, r5OptionalIds);
-            var expectedR6Upgrade = new[] { leafWriter.Id, atst.Id, cameraPullback.Id, swLoc.Id, dedicatedMelee.Id }.ToHashSet(StringComparer.Ordinal);
+            var expectedR6Upgrade = new[] { leafWriter.Id, atst.Id, cameraPullback.Id, walkerHud.Id, swLoc.Id, dedicatedMelee.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR6Upgrade),
-                "an r6 installation upgrades enabled 0.2.0 LEGO leaf writer and AT-ST writer and offers Camera Pullback + Star Wars Localization + Dedicated Melee while keeping disabled/removed optionals opted out");
+                "an r6 installation upgrades enabled 0.2.0 LEGO leaf writer and AT-ST writer and offers Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee while keeping disabled/removed optionals opted out");
 
-            // Upgrading from r7 upgrades enabled AT-ST 0.2.1 -> 0.2.2 and Chaos 0.3.0 -> 0.3.4 while offering Camera Pullback + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
+            // Upgrading from r7 upgrades enabled AT-ST 0.2.1 -> 0.2.7 and Chaos 0.3.0 -> 0.5.2 while offering Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
             fake.Mods.Add(new(atst.Id, atst.Name, true, MakeOldDir(atst, "0.2.1"), ["code"], "0.2.1"));
             fake.Mods.Add(new(chaos.Id, chaos.Name, true, MakeOldDir(chaos, "0.3.0"), ["gameplay", "code"], "0.3.0"));
             fake.Mods.Add(new(yoda.Id, yoda.Name, false, MakeOldDir(yoda, "0.2.0"), ["code"], "0.2.0"));
             WriteRecord("build25480438-r7", "applied", true, r5OptionalIds);
-            var expectedR7Upgrade = new[] { atst.Id, chaos.Id, cameraPullback.Id, swLoc.Id, dedicatedMelee.Id }.ToHashSet(StringComparer.Ordinal);
+            var expectedR7Upgrade = new[] { atst.Id, chaos.Id, cameraPullback.Id, walkerHud.Id, swLoc.Id, dedicatedMelee.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR7Upgrade),
-                "an r7 installation upgrades enabled AT-ST 0.2.1 and Chaos 0.3.0 and offers Camera Pullback + Star Wars Localization + Dedicated Melee while keeping disabled/removed optionals opted out");
+                "an r7 installation upgrades enabled AT-ST 0.2.1 and Chaos 0.3.0 and offers Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee while keeping disabled/removed optionals opted out");
 
-            // Upgrading from r8 (v2.1.0/v2.1.1) must upgrade enabled Chaos 0.3.3 -> 0.3.5 and Camera Pullback 0.1.2 -> 0.1.4 and offer Star Wars Localization while respecting disabled optionals.
+            // Upgrading from r8 (v2.1.0/v2.1.1) must upgrade enabled Chaos 0.3.3 -> 0.5.2 and Camera Pullback 0.1.2 -> 0.1.6 and offer Walker HUD + Star Wars Localization while respecting disabled optionals.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
             fake.Mods.Add(new(chaos.Id, chaos.Name, true, MakeOldDir(chaos, "0.3.3"), ["code"], "0.3.3"));
             fake.Mods.Add(new(cameraPullback.Id, cameraPullback.Name, true, MakeOldDir(cameraPullback, "0.1.2"), ["code"], "0.1.2"));
             fake.Mods.Add(new(dedicatedMelee.Id, dedicatedMelee.Name, false, MakeOldDir(dedicatedMelee, "1.5.2-clonedivers.2"), ["code"], "1.5.2-clonedivers.2"));
             WriteRecord("build25480438-r8", "applied", true, null);
-            var expectedR8Upgrade = new[] { chaos.Id, cameraPullback.Id, swLoc.Id }.ToHashSet(StringComparer.Ordinal);
+            var expectedR8Upgrade = new[] { chaos.Id, cameraPullback.Id, walkerHud.Id, swLoc.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR8Upgrade),
-                "an r8 (v2.1.0/v2.1.1) installation upgrades enabled Chaos 0.3.3 and Camera Pullback 0.1.2 and offers Star Wars Localization while keeping disabled/removed optionals opted out");
+                "an r8 (v2.1.0/v2.1.1) installation upgrades enabled Chaos 0.3.3 and Camera Pullback 0.1.2 and offers Walker HUD + Star Wars Localization while keeping disabled/removed optionals opted out");
 
-            // Upgrading from r9 (v2.1.2) must upgrade all 5 enabled r9->r10 optionals (0.2.1->0.2.2, 0.2.0->0.2.1, 0.2.2->0.2.3, 0.1.3->0.1.4, 0.3.4->0.3.5) while keeping disabled/removed optionals opted out.
+            // Upgrading from r9 (v2.1.2) must upgrade all 5 enabled r9->r17 optionals and offer Walker HUD while keeping disabled/removed optionals opted out.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
             fake.Mods.Add(new(leafWriter.Id, leafWriter.Name, true, MakeOldDir(leafWriter, "0.2.1"), ["code"], "0.2.1"));
             fake.Mods.Add(new(yoda.Id, yoda.Name, true, MakeOldDir(yoda, "0.2.0"), ["code"], "0.2.0"));
@@ -467,30 +486,30 @@ internal static class TurnkeySetupTests
             fake.Mods.Add(new(chaos.Id, chaos.Name, true, MakeOldDir(chaos, "0.3.4"), ["code"], "0.3.4"));
             fake.Mods.Add(new(dedicatedMelee.Id, dedicatedMelee.Name, false, MakeOldDir(dedicatedMelee, "1.5.2-clonedivers.2"), ["code"], "1.5.2-clonedivers.2"));
             WriteRecord("build25480438-r9", "applied", true, null);
-            var expectedR9Upgrade = new[] { leafWriter.Id, yoda.Id, atst.Id, cameraPullback.Id, chaos.Id }.ToHashSet(StringComparer.Ordinal);
+            var expectedR9Upgrade = new[] { leafWriter.Id, yoda.Id, atst.Id, cameraPullback.Id, walkerHud.Id, chaos.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR9Upgrade),
-                "an r9 (v2.1.2) installation upgrades all 5 enabled r10 code mods while keeping disabled/removed optionals opted out");
+                "an r9 (v2.1.2) installation upgrades all 5 enabled code mods and offers Walker HUD while keeping disabled/removed optionals opted out");
 
-            // Upgrading from r10 (v2.1.3) must upgrade enabled Clean Exit 0.2.0 -> 0.2.1 and Star Wars Localization 0.1.0 -> 0.1.1 while keeping disabled/removed optionals opted out.
+            // Upgrading from r10 (v2.1.3) must upgrade enabled Clean Exit 0.2.0 -> 0.2.1 and Star Wars Localization 0.1.0 -> 0.2.0 and offer Walker HUD while keeping disabled/removed optionals opted out.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
             fake.Mods.Add(new(cleanExit.Id, cleanExit.Name, true, MakeOldDir(cleanExit, "0.2.0"), ["code"], "0.2.0"));
             fake.Mods.Add(new(swLoc.Id, swLoc.Name, true, MakeOldDir(swLoc, "0.1.0"), ["code"], "0.1.0"));
             fake.Mods.Add(new(dedicatedMelee.Id, dedicatedMelee.Name, false, MakeOldDir(dedicatedMelee, "1.5.2-clonedivers.2"), ["code"], "1.5.2-clonedivers.2"));
             WriteRecord("build25480438-r10", "applied", true, null);
-            var expectedR10Upgrade = new[] { cleanExit.Id, swLoc.Id }.ToHashSet(StringComparer.Ordinal);
+            var expectedR10Upgrade = new[] { cleanExit.Id, swLoc.Id, walkerHud.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR10Upgrade),
-                "an r10 (v2.1.3) installation upgrades enabled Clean Exit 0.2.0 -> 0.2.1 and Star Wars Localization 0.1.0 -> 0.1.1 while keeping disabled/removed optionals opted out");
+                "an r10 (v2.1.3) installation upgrades enabled Clean Exit 0.2.0 -> 0.2.1 and Star Wars Localization 0.1.0 -> 0.2.0 and offers Walker HUD while keeping disabled/removed optionals opted out");
 
-            // Upgrading from r11 (v2.1.4) must upgrade enabled Empire TIE Switch 0.3.0 -> 0.3.2 while keeping disabled/removed optionals opted out.
+            // Upgrading from r11 (v2.1.4) must upgrade enabled Empire TIE Switch 0.3.0 -> 0.4.0 and offer Walker HUD while keeping disabled/removed optionals opted out.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
             fake.Mods.Add(new(tieSwitch.Id, tieSwitch.Name, true, MakeOldDir(tieSwitch, "0.3.0"), ["code"], "0.3.0"));
             fake.Mods.Add(new(dedicatedMelee.Id, dedicatedMelee.Name, false, MakeOldDir(dedicatedMelee, "1.5.2-clonedivers.2"), ["code"], "1.5.2-clonedivers.2"));
             WriteRecord("build25480438-r11", "applied", true, null);
-            var expectedR11Upgrade = new[] { tieSwitch.Id }.ToHashSet(StringComparer.Ordinal);
+            var expectedR11Upgrade = new[] { tieSwitch.Id, walkerHud.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR11Upgrade),
-                "an r11 (v2.1.4) installation upgrades enabled Empire TIE Switch 0.3.0 -> 0.3.2 while keeping disabled/removed optionals opted out");
+                "an r11 (v2.1.4) installation upgrades enabled Empire TIE Switch 0.3.0 -> 0.4.0 and offers Walker HUD while keeping disabled/removed optionals opted out");
 
-            // Upgrading from r12 (v2.1.5) must upgrade all 6 enabled r12->r13 optionals (0.2.2->0.2.3, 0.2.1->0.2.2, 0.2.3->0.2.4, 0.3.1->0.3.2, 1.5.2-clonedivers.2->1.5.2-clonedivers.3, 0.3.5->0.4.0) while keeping disabled/removed optionals opted out.
+            // Upgrading from r12 (v2.1.5) must upgrade all 6 enabled r12->r17 optionals and offer Walker HUD while keeping disabled/removed optionals opted out.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
             fake.Mods.Add(new(leafWriter.Id, leafWriter.Name, true, MakeOldDir(leafWriter, "0.2.2"), ["code"], "0.2.2"));
             fake.Mods.Add(new(yoda.Id, yoda.Name, true, MakeOldDir(yoda, "0.2.1"), ["code"], "0.2.1"));
@@ -500,14 +519,65 @@ internal static class TurnkeySetupTests
             fake.Mods.Add(new(chaos.Id, chaos.Name, true, MakeOldDir(chaos, "0.3.5"), ["code"], "0.3.5"));
             fake.Mods.Add(new(cleanExit.Id, cleanExit.Name, false, MakeOldDir(cleanExit, "0.2.1"), ["code"], "0.2.1"));
             WriteRecord("build25480438-r12", "applied", true, null);
-            var expectedR12Upgrade = new[] { leafWriter.Id, yoda.Id, atst.Id, tieSwitch.Id, dedicatedMelee.Id, chaos.Id }.ToHashSet(StringComparer.Ordinal);
+            var expectedR12Upgrade = new[] { leafWriter.Id, yoda.Id, atst.Id, tieSwitch.Id, walkerHud.Id, dedicatedMelee.Id, chaos.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR12Upgrade),
-                "an r12 (v2.1.5) installation upgrades all 6 enabled r13 code mods while keeping disabled/removed optionals opted out");
+                "an r12 (v2.1.5) installation upgrades all 6 enabled code mods and offers Walker HUD while keeping disabled/removed optionals opted out");
+
+            // Upgrading from r15 (v2.2.2) must upgrade enabled r15->r17 SDK-20 optionals and offer new Walker HUD while keeping disabled/removed optionals opted out.
+            fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
+            fake.Mods.Add(new(leafWriter.Id, leafWriter.Name, true, MakeOldDir(leafWriter, "0.2.3"), ["code"], "0.2.3"));
+            fake.Mods.Add(new(atst.Id, atst.Name, true, MakeOldDir(atst, "0.2.5"), ["code"], "0.2.5"));
+            fake.Mods.Add(new(cameraPullback.Id, cameraPullback.Name, true, MakeOldDir(cameraPullback, "0.1.4"), ["code"], "0.1.4"));
+            fake.Mods.Add(new(dedicatedMelee.Id, dedicatedMelee.Name, true, MakeOldDir(dedicatedMelee, "1.5.2-clonedivers.3"), ["code"], "1.5.2-clonedivers.3"));
+            fake.Mods.Add(new(chaos.Id, chaos.Name, true, MakeOldDir(chaos, "0.5.1"), ["gameplay", "code"], "0.5.1"));
+            fake.Mods.Add(new(cleanExit.Id, cleanExit.Name, true, MakeOldDir(cleanExit, cleanExit.Version), ["code"], cleanExit.Version));
+            fake.Mods.Add(new(yoda.Id, yoda.Name, false, MakeOldDir(yoda, "0.2.2"), ["code"], "0.2.2"));
+            WriteRecord("build25480438-r15", "applied", true, HellForgePreset.Optional.Where(id => id != walkerHud.Id).ToArray());
+            var expectedR15Upgrade = new[] { leafWriter.Id, atst.Id, cameraPullback.Id, walkerHud.Id, dedicatedMelee.Id, chaos.Id }.ToHashSet(StringComparer.Ordinal);
+            check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR15Upgrade),
+                "an r15 (v2.2.2) installation upgrades all 5 enabled SDK-20 optionals and offers Walker HUD while keeping unchanged Clean Exit 0.2.1 and disabled/removed optionals untouched");
+
+            // Same-catalog build25480438-r17 installations must upgrade retired intra-r17 enabled defaults (Chaos 0.5.2, Dedicated Melee .5, Leaf Writer 0.2.4, Star Wars Localization 0.2.1) across rollback + retry while keeping disabled/removed optionals opted out.
+            fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
+            fake.Mods.Add(new(cleanExit.Id, cleanExit.Name, true, MakeOldDir(cleanExit, cleanExit.Version), ["code"], cleanExit.Version));
+            fake.Mods.Add(new(leafWriter.Id, leafWriter.Name, true, MakeOldDir(leafWriter, "0.2.4"), ["code"], "0.2.4"));
+            fake.Mods.Add(new(yoda.Id, yoda.Name, false, MakeOldDir(yoda, "0.2.2"), ["code"], "0.2.2"));
+            fake.Mods.Add(new(atst.Id, atst.Name, true, MakeOldDir(atst, atst.Version), ["code"], atst.Version));
+            fake.Mods.Add(new(tieSwitch.Id, tieSwitch.Name, true, MakeOldDir(tieSwitch, tieSwitch.Version), ["code"], tieSwitch.Version));
+            fake.Mods.Add(new(cameraPullback.Id, cameraPullback.Name, true, MakeOldDir(cameraPullback, cameraPullback.Version), ["code"], cameraPullback.Version));
+            fake.Mods.Add(new(swLoc.Id, swLoc.Name, true, MakeOldDir(swLoc, "0.2.1"), ["code"], "0.2.1"));
+            fake.Mods.Add(new(dedicatedMelee.Id, dedicatedMelee.Name, true, MakeOldDir(dedicatedMelee, "1.5.2-clonedivers.5"), ["code"], "1.5.2-clonedivers.5"));
+            fake.Mods.Add(new(chaos.Id, chaos.Name, true, MakeOldDir(chaos, "0.5.2"), ["gameplay", "code"], "0.5.2"));
+            WriteRecord(HellForgeGameplayCatalog.Pinned.Id, "applied", true, HellForgePreset.Optional);
+            var expectedSameR17Upgrade = new[] { leafWriter.Id, swLoc.Id, dedicatedMelee.Id, chaos.Id }.ToHashSet(StringComparer.Ordinal);
+            check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedSameR17Upgrade),
+                "an applied build25480438-r17 installation upgrades enabled retired intra-r17 optionals (Chaos 0.5.2, Dedicated Melee .5, Leaf Writer 0.2.4, Star Wars Localization 0.2.1) while keeping disabled Yoda and removed Walker HUD opted out");
+            fake.FailPackOnce = true;
+            try { await restarted.InstallGameplayAsync(restarted.GameplayCache); check(false, "failed intra-r17 optional upgrade must roll back"); }
+            catch (IOException error) { check(error.Message.Contains("previous mod selection was restored"), "failed intra-r17 optional upgrade rolls back cleanly"); }
+            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.2" } &&
+                fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.5" } &&
+                fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.4" } &&
+                fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.1" } &&
+                fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.2.2" } &&
+                fake.Mods.All(m => m.Id != walkerHud.Id) &&
+                (await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedSameR17Upgrade),
+                "intra-r17 upgrade rollback restores retired intra-r17 versions and still offers all four upgrades on retry while keeping disabled/removed optionals opted out");
+            fake.Calls.Clear(); await restarted.InstallGameplayAsync(restarted.GameplayCache);
+            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.22" } &&
+                fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.7" } &&
+                fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.5" } &&
+                fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.3" } &&
+                fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.2.2" } &&
+                fake.Mods.All(m => m.Id != walkerHud.Id) &&
+                fake.Calls.Count(c => c[0] == "mod-add") == expectedSameR17Upgrade.Count &&
+                (await restarted.MissingGameplayAsync()).Count == 0,
+                "intra-r17 upgrade retry installs 0.5.22/1.5.2-clonedivers.7/0.2.5/0.2.3 while preserving disabled Yoda and removed Walker HUD");
 
             // Upgrading from an earlier record with partial OptionalDefaults offers newly added optionals while preserving prior opt-outs and player-kept versions across rollback.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
             fake.Mods.Add(new(yoda.Id, yoda.Name, true, MakeOldDir(yoda, "0.1.2"), ["code"], "0.1.2"));
-            WriteRecord(HellForgeGameplayCatalog.Pinned.Id, "applied", true, [cleanExit.Id, yoda.Id, atst.Id, tieSwitch.Id, cameraPullback.Id, swLoc.Id, dedicatedMelee.Id]);
+            WriteRecord(HellForgeGameplayCatalog.Pinned.Id, "applied", true, [cleanExit.Id, yoda.Id, atst.Id, tieSwitch.Id, cameraPullback.Id, walkerHud.Id, swLoc.Id, dedicatedMelee.Id]);
             var partialNew = new[] { leafWriter.Id, chaos.Id };
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(partialNew),
                 "an applied r5 record with partial OptionalDefaults offers newly added optional defaults while keeping prior opt-outs and kept Yoda 0.1.2");
@@ -544,6 +614,20 @@ internal static class TurnkeySetupTests
         finally { foreach (var (pinned, index) in optionalSpecs) catalog.Artifacts[index] = pinned; }
     }
 
+    static void SeedModFolderOnDisk(string folder, string id, string name, string version)
+    {
+        Directory.CreateDirectory(folder);
+        if (id.StartsWith("pack.", StringComparison.Ordinal))
+        {
+            File.WriteAllText(Path.Combine(folder, "manifest.json"), JsonSerializer.Serialize(new { Version = 1, Guid = id["pack.".Length..], Name = name }));
+            File.WriteAllBytes(Path.Combine(folder, "0000000000000001.patch_0"), [1, 2, 3, 4]);
+        }
+        else
+        {
+            File.WriteAllText(Path.Combine(folder, "hellforge-mod.json"), JsonSerializer.Serialize(new { id, name, version }));
+        }
+    }
+
     static async Task Step4WizardTests(string area, Action<bool, string> check)
     {
         var wizRoot = Path.Combine(area, "step4-wizard", "Forge");
@@ -560,10 +644,12 @@ internal static class TurnkeySetupTests
             var required = HellForgePreset.Required.FirstOrDefault(r => r.Id == id);
             var artifact = HellForgeGameplayCatalog.Pinned.Artifacts.FirstOrDefault(a => a.Id == id);
             var folder = Path.Combine(wizRoot, "mods", id);
-            Directory.CreateDirectory(folder);
-            var mod = new HellForgeMod(id, required.Name ?? artifact?.Name ?? "Vanilla Plus", true, folder, ["gameplay"], required.Version ?? artifact?.Version ?? "");
+            var modName = required.Name ?? artifact?.Name ?? "Vanilla Plus";
+            var modVersion = required.Version ?? artifact?.Version ?? "";
+            SeedModFolderOnDisk(folder, id, modName, modVersion);
+            var mod = new HellForgeMod(id, modName, true, folder, ["gameplay"], modVersion, Archive: null);
             if (id == HellForgePreset.GuardDogs)
-                mod = mod with { Options = [new("Smarter Guard Dogs and Sentries", true), new("Guard Dogs", true), new("Sentries", true), new("Intelligence", true), new("Safety", true), new("Sentry Safety", true), new("SEAF Safety", true), new("Targeting Marker", false)] };
+                mod = mod with { Options = [new("Smarter Guard Dogs and Sentries", true), new("Guard Dogs", true), new("Sentries", true), new("Intelligence", true), new("Safety", true), new("Sentry Safety", false), new("SEAF Safety", false), new("Targeting Laser", false), new("Targeting Marker", false)] };
             fake.Mods.Add(mod);
         }
         var client = new HellForgeClient(wizRoot, fake) { RequireCliQuiescent = () => { } };
@@ -723,44 +809,51 @@ internal static class TurnkeySetupTests
         public bool Ready, Running, Sandbox = true, Runner = true;
         public string Engine = HellForgeRelease.Engine;
         public bool FailPackOnce, LoseFirstModAdd, FailAppearanceImportOnce;
+        public string? DriftedContentId;
         public Action? OnAppearanceAdd;
         public List<HellForgeMod> Mods = [];
         public List<string[]> Calls = [];
-        static (string Id, string Version)? ReadModManifest(string path)
+        static (string Id, string Version) ReadModOrPackTarget(string path)
         {
-            if (File.Exists(path))
+            if (path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
                 using var zip = ZipFile.OpenRead(path);
-                var entry = zip.GetEntry("hellforge-mod.json");
-                if (entry == null) return null;
-                using var stream = entry.Open();
-                using var doc = JsonDocument.Parse(stream);
-                return (doc.RootElement.GetProperty("id").GetString()!, doc.RootElement.GetProperty("version").GetString()!);
+                if (zip.GetEntry("hellforge-mod.json") is { } entry)
+                {
+                    using var stream = entry.Open();
+                    using var doc = JsonDocument.Parse(stream);
+                    return (doc.RootElement.GetProperty("id").GetString()!, doc.RootElement.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "");
+                }
+                if (zip.GetEntry("manifest.json") is { } packEntry)
+                {
+                    using var stream = packEntry.Open();
+                    using var doc = JsonDocument.Parse(stream);
+                    return ("pack." + doc.RootElement.GetProperty("Guid").GetString()!, "");
+                }
+                throw new InvalidDataException("Fixture archive holds neither hellforge-mod.json nor manifest.json.");
             }
             var manifest = Path.Combine(path, "hellforge-mod.json");
-            if (!File.Exists(manifest)) return null;
+            if (!File.Exists(manifest)) throw new FileNotFoundException($"HellForge: Could not find file '{manifest}'.");
             using var folderDoc = JsonDocument.Parse(File.ReadAllText(manifest));
-            return (folderDoc.RootElement.GetProperty("id").GetString()!, folderDoc.RootElement.GetProperty("version").GetString()!);
+            return (folderDoc.RootElement.GetProperty("id").GetString()!, folderDoc.RootElement.TryGetProperty("version", out var fv) ? fv.GetString() ?? "" : "");
         }
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested(); Calls.Add(args.ToArray()); object result = new { ok = true };
             switch (args[0])
             {
-                case "status": result = new { install = root, hellforge = HellForgeRelease.Version, engine = Engine, modSdk = 16, gameBuild = HellForgePack.SupportedBuild, networkBlock = "firewall",
+                case "status": result = new { install = root, hellforge = HellForgeRelease.Version, engine = Engine, modSdk = HellForgeRelease.Sdk, gameBuild = HellForgePack.SupportedBuild, networkBlock = "firewall",
                     ready = new { gameCopy = Ready, sessionRunner = Runner }, session = new { running = Running }, settings = new { multiplayer = true, localPlayFab = true, sandbox = Sandbox } }; break;
-                case "mods": result = new { mods = Mods.Select(m => new { id = m.Id, name = m.Name, enabled = m.Enabled, folder = m.Folder, tags = m.Tags, version = m.Version, options = m.Options?.Select(o => new { name = o.Name, on = o.On }) }), problems = Array.Empty<string>() }; break;
+                case "mods": result = new { mods = Mods.Select(m => new { id = m.Id, name = m.Name, enabled = m.Enabled, folder = m.Folder, archive = m.Archive, tags = m.Tags, version = m.Version, options = m.Options?.Select(o => new { name = o.Name, on = o.On }) }), problems = Array.Empty<string>() }; break;
                 case "mod-hash":
-                    if (ReadModManifest(args[2]) is { } hashed)
-                    {
-                        var pinned = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == hashed.Id);
-                        result = new { hash = hashed.Version == pinned.Version
-                            ? pinned.ContentHash
-                            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(hashed.Id + ":" + hashed.Version))).ToLowerInvariant() };
-                    }
-                    else
-                        result = new { hash = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => Mods.Any(m => m.Id == a.Id && m.Folder == args[2])).ContentHash };
+                {
+                    var hashed = ReadModOrPackTarget(args[2]);
+                    var pinned = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == hashed.Id);
+                    result = new { hash = hashed.Id == DriftedContentId ? new string('0', 64) : hashed.Version == pinned.Version
+                        ? pinned.ContentHash
+                        : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(hashed.Id + ":" + hashed.Version))).ToLowerInvariant() };
                     break;
+                }
                 case "mod-add":
                     if (Path.GetFileName(args[2]).Equals("manifest.json", StringComparison.OrdinalIgnoreCase))
                     {
@@ -773,18 +866,28 @@ internal static class TurnkeySetupTests
                         Directory.CreateDirectory(packFolder);
                         foreach (var p in Directory.EnumerateFiles(packSrc)) File.Copy(p, Path.Combine(packFolder, Path.GetFileName(p)), true);
                         Mods.RemoveAll(m => m.Id == packId);
-                        Mods.Add(new(packId, "Selected pack", true, packFolder, ["pack"]));
+                        Mods.Add(new(packId, "Selected pack", true, packFolder, ["pack"], Archive: null));
                         result = new { id = packId, installed = packFolder };
                         break;
                     }
-                    var added = ReadModManifest(args[2]) ?? throw new InvalidDataException("Fixture archive lacks hellforge-mod.json");
+                    var added = ReadModOrPackTarget(args[2]);
                     var optional = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == added.Id);
                     var modFolder = Path.Combine(root, "mods", optional.Id);
+                    if (Directory.Exists(modFolder)) Directory.Delete(modFolder, true);
                     Directory.CreateDirectory(modFolder);
-                    File.WriteAllText(Path.Combine(modFolder, "hellforge-mod.json"),
-                        JsonSerializer.Serialize(new { id = optional.Id, name = optional.Name, version = added.Version, gameplay = optional.Id == HellForgePreset.ChaosInvasions, coop = "per-player" }));
-                    Mods.RemoveAll(m => m.Id == optional.Id);
-                    Mods.Add(new(optional.Id, optional.Name, false, modFolder, ["code"], added.Version));
+                    if (optional.Id.StartsWith("pack.", StringComparison.Ordinal))
+                    {
+                        ZipFile.ExtractToDirectory(args[2], modFolder);
+                        Mods.RemoveAll(m => m.Id == optional.Id);
+                        Mods.Add(new(optional.Id, optional.Name, false, modFolder, ["pack"], "", Archive: null));
+                    }
+                    else
+                    {
+                        File.WriteAllText(Path.Combine(modFolder, "hellforge-mod.json"),
+                            JsonSerializer.Serialize(new { id = optional.Id, name = optional.Name, version = added.Version, gameplay = optional.Id == HellForgePreset.ChaosInvasions, coop = "per-player" }));
+                        Mods.RemoveAll(m => m.Id == optional.Id);
+                        Mods.Add(new(optional.Id, optional.Name, false, modFolder, ["code"], added.Version, Archive: null));
+                    }
                     if (LoseFirstModAdd) { LoseFirstModAdd = false; throw new HellForgeCommandOutcomeUnknownException("Fixture lost the r4->r5 import acknowledgement."); }
                     break;
                 case "mod-remove": Mods.RemoveAll(m => m.Id == args[2]); break;

@@ -14,7 +14,7 @@
 --           dragged with the left mouse button and the new spot is saved)
 
 if rawget(_G, "JarvisMeleePicker") then return true end
-local REVISION = "Dedicated Melee Slot picker 1.5.2-clonedivers.2"
+local REVISION = "Dedicated Melee Slot picker 1.5.2-clonedivers.7"
 local state = { revision = REVISION, frames = 0, status = "starting" }
 rawset(_G, "JarvisMeleePicker", state)
 
@@ -331,7 +331,7 @@ local function doc_path()
 end
 local function env_path() return DIR .. FILE end
 
--- Last-write time of a file as one number (0 when it is missing or the time cannot be read).
+-- Keep both FILETIME halves exact; one Lua number loses sub-microsecond precision.
 local mtime_ok = pcall(function ()
 	ffi.cdef[[
 	typedef struct { unsigned long lo, hi; } JMP_FT;
@@ -340,13 +340,17 @@ local mtime_ok = pcall(function ()
 	]]
 end)
 local function mtime(path)
-	if not mtime_ok or not path then return 0 end
+	if not mtime_ok or not path then return { hi = 0, lo = 0 } end
 	local ok, t = pcall(function ()
 		local info = ffi.new("JMP_FAD")
-		if ffi.C.GetFileAttributesExA(path, 0, info) == 0 then return 0 end
-		return tonumber(info.written.hi) * 4294967296 + tonumber(info.written.lo)
+		if ffi.C.GetFileAttributesExA(path, 0, info) == 0 then return { hi = 0, lo = 0 } end
+		return { hi = tonumber(info.written.hi), lo = tonumber(info.written.lo) }
 	end)
-	return ok and t or 0
+	return ok and t or { hi = 0, lo = 0 }
+end
+
+local function newer_time(a, b)
+	return a.hi > b.hi or (a.hi == b.hi and a.lo > b.lo)
 end
 
 local function read_file(path)
@@ -358,12 +362,13 @@ local function read_file(path)
 	return text
 end
 
--- The text the code mod will use: the newer of the two files (the Logs one if the times cannot be read).
+-- Match native ReadConfig: Logs only when strictly newer; Documents wins ties.
+-- Unreadable timestamps are zero, as in native OpenConfig.
 local function current_text()
 	local a, b = read_file(doc_path()), read_file(env_path())
 	if a and b then
-		if mtime(doc_path()) > mtime(env_path()) then return a end
-		return b
+		if newer_time(mtime(env_path()), mtime(doc_path())) then return b end
+		return a
 	end
 	return b or a
 end
@@ -382,18 +387,20 @@ end
 
 local function write_to(path, id)
 	if not path then return false end
-	local f = io.open(path, "wb")
-	if not f then return false end
-	f:write(id, "\r\n")
-	f:close()
-	return true
+	local opened, f = pcall(io.open, path, "wb")
+	if not opened or not f then return false end
+	local wrote_ok, wrote = pcall(function () return f:write(id, "\r\n") end)
+	-- Always close, even after a failed/throwing write; close can report flush failure.
+	local closed_ok, closed = pcall(function () return f:close() end)
+	return wrote_ok and wrote ~= nil and closed_ok and closed ~= nil
 end
 
 local function write_choice(id)
 	local okEnv = write_to(env_path(), id)
 	local okDoc = write_to(doc_path(), id)
-	if not okEnv and not okDoc then log("pick not saved: neither " .. env_path() .. " nor Documents\\HellForge could be written") return false end
-	if not okDoc then log("pick: Documents\\HellForge is not writable here (sandbox); saved to the Logs folder instead, the code mod reads it") end
+	if not okEnv and not okDoc then log("pick not saved: neither " .. env_path() .. " nor Documents\\HellForge could be saved") return false end
+	if not okDoc then log("pick: Documents choice could not be saved; checking the Logs choice") end
+	if not okEnv then log("pick: Logs choice could not be saved; checking the Documents choice") end
 	if read_choice() ~= id then log("pick written but reads back differently: " .. id) return false end
 	log("pick saved: " .. id)
 	return true
@@ -642,6 +649,16 @@ local function pointer_step(sample, over)
 	return clicked
 end
 
+-- Opening needs a fresh press after an eligible released frame. Focus/card/hover
+-- loss or a mouse press disarms it; holding Space into the box never opens it.
+local function keyboard_open_step(eligible, down)
+	if not eligible then ui.open_armed = nil return false end
+	if not down then ui.open_armed = true return false end
+	local opened = ui.open_armed == true
+	ui.open_armed = nil
+	return opened
+end
+
 local function draw(card, lay, handles, hover, gw, gh, current, tip)
 	local App, World, Gui = engine.Application, engine.World, engine.Gui
 	local target
@@ -651,6 +668,7 @@ local function draw(card, lay, handles, hover, gw, gh, current, tip)
 	local sig = string.format("%.1f,%.1f,%.1f,%.1f|%d,%d|%s|%s|%s|%s|%d", card.x, card.y, card.w, card.h, gw, gh, handles.key,
 		tostring(current), tostring(hover), tostring(lay.open), cfg_rev)
 		.. "|tip=" .. tostring(tip)
+		.. "|save_error=" .. tostring(ui.save_error)
 		.. string.format("|%.1f,%.1f|%.1f,%.1f", lay.box.x, lay.box.y, lay.grid and lay.grid.x or 0, lay.grid and lay.grid.y or 0)
 	if ui.world == target and ui.sig == sig then return end
 	ui_clear()
@@ -705,7 +723,9 @@ local function draw(card, lay, handles, hover, gw, gh, current, tip)
 	local box = lay.box
 	rect(box, color(0, 0, 0, cfg.box_alpha))
 	outline(box, (hover == "box" or lay.open) and gold or muted, t)
-	text("MELEE: " .. short_of(current), box, box.text * s, white, 6 * s, true)
+	local box_label = ui.save_error and "MELEE: SAVE FAILED" or
+		("MELEE: " .. short_of(current) .. (lay.open and "" or "  [SPACE]"))
+	text(box_label, box, box.text * s, white, 6 * s, true)
 	if lay.grid then
 		local grid = lay.grid
 		rect(grid, color(0, 0, 0, cfg.grid_alpha))
@@ -813,6 +833,8 @@ local function ui_hide()
 	if ui.visible then ui_note("box: hidden (card not on screen)") end
 	ui_clear()
 	ui.visible, ui.open, ui.previous, ui.armed, ui.sel = false, nil, nil, nil, nil
+	ui.open_armed = nil
+	ui.save_error = nil
 	ui.press, ui.drag, ui.was_down = nil, nil, nil
 end
 
@@ -868,7 +890,8 @@ local function ui_step()
 		ui.press, ui.drag, ui.was_down = nil, nil, nil
 	end
 	local function pick(id)
-		if write_choice(id) then ui.choice = id end
+		if not write_choice(id) then ui.save_error = true return end
+		ui.choice, ui.save_error = id, nil
 		ui.open, ui.sel = nil, nil
 	end
 	if clicked then
@@ -878,7 +901,16 @@ local function ui_step()
 		lay = relayout()
 		hover = sample and hit(lay.regions, sample.x, sample.y) or nil
 	end
-	if ui.open then
+	local keyboard_eligible = not ui.open and sample ~= nil and not sample.down
+		and hover == "box" and not ui.press and not ui.drag and game_focused()
+	local keyboard_opened = keyboard_open_step(keyboard_eligible,
+		bit.band(user.GetAsyncKeyState(VK_SPACE), 0x8000) ~= 0)
+	if keyboard_opened then
+		ui.open = true
+		nav_block() -- opening Space must be released before it can select anything
+		lay = relayout()
+	end
+	if ui.open and not keyboard_opened then
 		-- one highlight, moved by the mouse or by W/S; Space picks it
 		local sel = ui.sel
 		if not sel then
@@ -904,8 +936,10 @@ local function ui_step()
 		ui.sel = nil
 		nav_block()
 	end
-	-- while the list is open, and a few frames after it closes so the key that closed it is not heard either
-	if ui.open then ui.block_until = state.frames + 10 end
+	-- Request suppression on the released hovered frame before an opening press,
+	-- throughout the list, and for the existing closing grace period. Actual game
+	-- input-consumer carryover remains a runtime check (this update runs afterward).
+	if ui.open or (keyboard_eligible and ui.open_armed) then ui.block_until = state.frames + 10 end
 	if cfg.block_keys ~= 0 and ui.block_until and state.frames <= ui.block_until then block_keys() end
 	if sample then ui.mx, ui.my = sample.x, sample.y end
 	-- held from the moment the mouse is on the box, so DiverKit sees neither the press nor the release
@@ -938,7 +972,7 @@ local function tick()
 		if scan_step() then
 			resolve_globals(); resolve_input()
 			phase = "watch"
-			log("DISCOVERY OK - on the player card: click the MELEE box and pick a weapon")
+			log("DISCOVERY OK - hover the MELEE box and press Space, or click; W/S then Space picks")
 		end
 	elseif phase == "watch" then
 		if not ui.dead then

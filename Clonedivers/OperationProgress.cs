@@ -315,7 +315,8 @@ public static class AccountSyncTracker
         bool gameRunning,
         bool accountCaptured,
         bool accountImported,
-        bool syncRequested)
+        bool syncRequested,
+        bool directSync = false)
     {
         bool cleanupPending = captureBlock != null && !captureBlockUnreadable &&
             captureBlock.Contains("cleanup", StringComparison.OrdinalIgnoreCase);
@@ -390,6 +391,18 @@ public static class AccountSyncTracker
             action = "OPEN HELLFORGE TO SYNC";
         }
 
+        if (directSync && phase is AccountSyncPhase.NotStarted or AccountSyncPhase.OpenHellForge)
+        {
+            headline = "Sync your HD2 account";
+            detail = "Approve Windows administrator access, then pass the normal HD2 title screen. Clonedivers verifies and imports the capture automatically.";
+            action = "SYNC HD2 ACCOUNT";
+        }
+        else if (directSync && proxyRunning)
+        {
+            detail = "Pass the normal HD2 title screen. HellForge closes the game after capturing your account and restores normal networking.";
+            action = "SYNC IN PROGRESS…";
+        }
+
         int completedCount = phase switch
         {
             AccountSyncPhase.NotStarted => 0,
@@ -404,17 +417,17 @@ public static class AccountSyncTracker
 
         var steps = new[]
         {
-            new AccountSyncStepState(1, "Open HellForge & click Sync Inventory",
-                "Profile → Account sync → Sync Inventory (approve UAC prompt; leave auto-apply OFF).",
+            new AccountSyncStepState(1, directSync ? "Approve account sync" : "Open HellForge & click Sync Inventory",
+                directSync ? "Click Sync HD2 Account and approve the Windows administrator prompt." : "Profile → Account sync → Sync Inventory (approve UAC prompt; leave auto-apply OFF).",
                 completedCount >= 1, phase is AccountSyncPhase.NotStarted or AccountSyncPhase.OpenHellForge),
             new AccountSyncStepState(2, "Pass HD2 title screen",
-                "Wait until you load onto your ship, then quit Helldivers 2 normally.",
+                directSync ? "Pass the normal HD2 title screen; HellForge closes the game after capture." : "Wait until you load onto your ship, then quit Helldivers 2 normally.",
                 completedCount >= 2, phase == AccountSyncPhase.LaunchHd2AndPassTitle),
             new AccountSyncStepState(3, "Wait for capture cleanup",
                 "HellForge restores normal networking automatically after HD2 exits.",
                 completedCount >= 3, phase == AccountSyncPhase.WaitingForCleanup),
-            new AccountSyncStepState(4, "Close HellForge window",
-                "Closing HellForge lets Clonedivers safely import your profile and unlock Warbonds.",
+            new AccountSyncStepState(4, directSync ? "Verify captured account" : "Close HellForge window",
+                directSync ? "HellForge verifies the account seal before your previous snapshot is replaced." : "Closing HellForge lets Clonedivers safely import your profile and unlock Warbonds.",
                 completedCount >= 4, phase == AccountSyncPhase.CloseHellForge),
             new AccountSyncStepState(5, "Import verified account",
                 "Clonedivers merges your sealed capture into Forge automatically.",
@@ -740,7 +753,6 @@ public static class ForgeTacticalCopy
         string hostHeavySeaf = "standard",
         bool hostFasterCorpseCleanup = true,
         string? squidSkin = null,
-        bool deathTrooperVoice = true,
         string? hostTheaterPreset = null)
     {
         var hostNote = FormatHostMutatorNote(hostChaosIntensity, hostHeavySeaf, hostFasterCorpseCleanup, hostTheaterPreset, mode);
@@ -751,12 +763,10 @@ public static class ForgeTacticalCopy
         }
 
         var effectiveSquid = squidSkin ?? (covenant ? "mixed-covenant" : "native-squids");
-        bool isEmpire = string.Equals(mode, "empire", StringComparison.OrdinalIgnoreCase);
         bool isClones = string.Equals(mode, "clonedivers", StringComparison.OrdinalIgnoreCase);
         bool isDefaultFullMix = string.Equals(enemySkin, "mixed-droids", StringComparison.OrdinalIgnoreCase) &&
                                 string.Equals(effectiveSquid, "mixed-covenant", StringComparison.OrdinalIgnoreCase) &&
-                                (!isClones || deltaSquad) &&
-                                (!isEmpire || deathTrooperVoice);
+                                (!isClones || deltaSquad);
 
         string mixPart;
         if (isDefaultFullMix)
@@ -765,7 +775,7 @@ public static class ForgeTacticalCopy
         }
         else
         {
-            var segments = new List<string>(4)
+            var segments = new List<string>(3)
             {
                 enemySkin switch
                 {
@@ -787,8 +797,6 @@ public static class ForgeTacticalCopy
             {
                 segments.Add("Covenant");
             }
-            if (isEmpire)
-                segments.Add(deathTrooperVoice ? "Death Trooper Voice" : "Standard Imperial Voice");
             mixPart = string.Join(" · ", segments);
         }
 

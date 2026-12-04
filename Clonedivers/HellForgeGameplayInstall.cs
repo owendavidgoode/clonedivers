@@ -22,8 +22,11 @@ public sealed partial class HellForgeClient
             if (!string.IsNullOrEmpty(id)) applied.Add(id);
         if (intent.OptionalDefaults == null && (intent.State == "applied" || intent.OptionalDefaultsApplied))
         {
-            if (intent.Catalog is "build25480438-r15" or "build25480438-r14" or "build25480438-r13" or "build25480438-r12" or "build25480438-r11" or "build25480438-r10" or "build25480438-r9" || intent.Catalog == HellForgeGameplayCatalog.Pinned.Id)
+            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id)
                 foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional))
+                    applied.Add(artifact.Id);
+            else if (intent.Catalog is "build25480438-r16" or "build25480438-r15" or "build25480438-r14" or "build25480438-r13" or "build25480438-r12" or "build25480438-r11" or "build25480438-r10" or "build25480438-r9")
+                foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional && a.Id != HellForgePreset.TitanfallWalkerHud))
                     applied.Add(artifact.Id);
             else if (intent.Catalog == "build25480438-r8")
                 foreach (var id in new[] { HellForgePreset.CleanExit, HellForgePreset.LegoCompactLeafWriter, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireTieSwitch, HellForgePreset.EmpireCameraPullback, HellForgePreset.DedicatedMeleeSlot, HellForgePreset.ChaosInvasions })
@@ -41,14 +44,21 @@ public sealed partial class HellForgeClient
     }
     static bool IsRetiredOptionalDefault(string id, string version) => (id, version) is
         (HellForgePreset.CleanExit, "0.1.0" or "0.2.0") or
-        (HellForgePreset.LegoCompactLeafWriter, "0.0.9" or "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2") or
-        (HellForgePreset.EmpireLegoYoda, "0.1.0" or "0.1.2" or "0.2.0" or "0.2.1") or
-        (HellForgePreset.EmpireAtstWriter, "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2" or "0.2.3" or "0.2.4") or
-        (HellForgePreset.EmpireTieSwitch, "0.3.0" or "0.3.1") or
-        (HellForgePreset.ChaosInvasions, "0.2.0" or "0.3.0" or "0.3.1" or "0.3.2" or "0.3.3" or "0.3.4" or "0.3.5" or "0.4.0" or "0.5.0") or
-        (HellForgePreset.EmpireCameraPullback, "0.1.0" or "0.1.1" or "0.1.2" or "0.1.3") or
-        (HellForgePreset.StarWarsLocalization, "0.1.0") or
-        (HellForgePreset.DedicatedMeleeSlot, "1.5.2" or "1.5.2-clonedivers.1" or "1.5.2-clonedivers.2");
+        (HellForgePreset.LegoCompactLeafWriter, "0.0.9" or "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2" or "0.2.3" or "0.2.4") or
+        (HellForgePreset.EmpireLegoYoda, "0.1.0" or "0.1.2" or "0.2.0" or "0.2.1" or "0.2.2") or
+        (HellForgePreset.EmpireAtstWriter, "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2" or "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6") or
+        (HellForgePreset.EmpireTieSwitch, "0.3.0" or "0.3.1" or "0.3.2") or
+        (HellForgePreset.ChaosInvasions, "0.2.0" or "0.3.0" or "0.3.1" or "0.3.2" or "0.3.3" or "0.3.4" or "0.3.5" or "0.4.0" or "0.5.0" or "0.5.1" or "0.5.2" or "0.5.3" or "0.5.4" or "0.5.5" or "0.5.6" or "0.5.7" or "0.5.8" or "0.5.9" or "0.5.10" or "0.5.11" or "0.5.12" or "0.5.13" or "0.5.14" or "0.5.15" or "0.5.16" or "0.5.17" or "0.5.18" or "0.5.19" or "0.5.20" or "0.5.21") or
+        (HellForgePreset.EmpireCameraPullback, "0.1.0" or "0.1.1" or "0.1.2" or "0.1.3" or "0.1.4" or "0.1.5") or
+        (HellForgePreset.StarWarsLocalization, "0.1.0" or "0.1.1" or "0.2.0" or "0.2.1" or "0.2.2") or
+        (HellForgePreset.DedicatedMeleeSlot, "1.5.2" or "1.5.2-clonedivers.1" or "1.5.2-clonedivers.2" or "1.5.2-clonedivers.3" or "1.5.2-clonedivers.4" or "1.5.2-clonedivers.5" or "1.5.2-clonedivers.6");
+    static bool IsRetiredSameCatalogDefault(string catalogId, string id, string version) =>
+        catalogId == "build25480438-r17" && (id, version) is
+            (HellForgePreset.LegoCompactLeafWriter, "0.2.4") or
+            (HellForgePreset.EmpireCameraPullback, "0.1.5") or
+            (HellForgePreset.StarWarsLocalization, "0.2.0" or "0.2.1" or "0.2.2") or
+            (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.5" or "1.5.2-clonedivers.6") or
+            (HellForgePreset.ChaosInvasions, "0.5.1" or "0.5.2" or "0.5.3" or "0.5.4" or "0.5.5" or "0.5.6" or "0.5.7" or "0.5.8" or "0.5.9" or "0.5.10" or "0.5.11" or "0.5.12" or "0.5.13" or "0.5.14" or "0.5.15" or "0.5.16" or "0.5.17" or "0.5.18" or "0.5.19" or "0.5.20" or "0.5.21");
     bool GameplayDefaultsApplied
     {
         get
@@ -78,19 +88,60 @@ public sealed partial class HellForgeClient
         if (!FileSafety.IsSha256(hash)) throw new InvalidDataException("Official mod content hash was invalid.");
         return hash;
     }
+    string? ResolveExistingModArchive(string? archive)
+    {
+        if (string.IsNullOrWhiteSpace(archive)) return null;
+        var resolved = Path.IsPathRooted(archive) ? archive : Path.Combine(Root, "mods", archive);
+        return File.Exists(resolved) ? resolved : null;
+    }
+
+    async Task<string> InstalledPackFolderHashAsync(string folder, CancellationToken ct)
+    {
+        ValidateModFolder(folder);
+        if (!Directory.Exists(folder)) throw new DirectoryNotFoundException("Installed data mod folder is missing: " + folder);
+        var tempDir = Path.Combine(CacheRoot, "temp");
+        RejectAncestors(tempDir);
+        Directory.CreateDirectory(tempDir);
+        var tempZip = FileSafety.Child(tempDir, "pack-hash-" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            await SnapshotGameplayAsync(folder, tempZip, ct, CompressionLevel.Fastest);
+            return await GameplayHashAsync(tempZip, ct);
+        }
+        finally
+        {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    async Task<string> ExistingGameplayContentHashAsync(HellForgeMod mod, CancellationToken ct)
+    {
+        ValidateModFolder(mod.Folder);
+        if (!mod.Id.StartsWith("pack.", StringComparison.Ordinal))
+            return await GameplayHashAsync(mod.Folder, ct);
+        // Recovery attests what the runner consumes, even when an older Forge
+        // layout retains an original ZIP beside edited unpacked files.
+        return await InstalledPackFolderHashAsync(mod.Folder, ct);
+    }
+
     async Task<string> InstalledGameplayHashAsync(HellForgeMod mod, GameplayArtifact artifact, CancellationToken ct)
     {
         ValidateModFolder(mod.Folder);
-        if (!mod.Id.StartsWith("pack.", StringComparison.Ordinal) || mod.Archive == null) return await GameplayHashAsync(mod.Folder, ct);
-        ValidateModFolder(mod.Archive);
-        await HellForgeGameplayCatalog.VerifyArchiveAsync(mod.Archive, artifact, ct);
-        // The official hash command takes cosmetic ZIPs, not their unpacked
-        // folders. Also attest the cache the runner will actually consume.
-        using var zip = ZipFile.OpenRead(mod.Archive);
+        if (!mod.Id.StartsWith("pack.", StringComparison.Ordinal)) return await GameplayHashAsync(mod.Folder, ct);
+        if (ResolveExistingModArchive(mod.Archive) is not { } archivePath)
+            return await InstalledPackFolderHashAsync(mod.Folder, ct);
+        ValidateModFolder(archivePath);
+        await HellForgeGameplayCatalog.VerifyArchiveAsync(archivePath, artifact, ct);
+        // On older Forge layouts that retain the cosmetic ZIP beside its unpacked
+        // folder, attest both the ZIP and the unpacked files the runner consumes.
+        using var zip = ZipFile.OpenRead(archivePath);
+        var expectedFiles = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var entry in zip.Entries.Where(e => e.Name.Length > 0))
         {
             var target = Path.GetFullPath(Path.Combine(mod.Folder, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
             if (!target.StartsWith(mod.Folder + Path.DirectorySeparatorChar, RecoveryPathComparison)) throw new InvalidDataException("Data mod entry escapes its installed folder.");
+            if (!expectedFiles.Add(target)) throw new InvalidDataException("Data mod archive repeats an installed path.");
             HellForgeGameplayCatalog.RejectLinks(target);
             if (!File.Exists(target) || new FileInfo(target).Length != entry.Length) throw new InvalidDataException("Unpacked data mod content changed: " + mod.Name);
             using var expected = entry.Open(); using var actual = File.OpenRead(target);
@@ -98,7 +149,19 @@ public sealed partial class HellForgeClient
             if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(expectedHash, actualHash))
                 throw new InvalidDataException("Unpacked data mod content changed: " + mod.Name);
         }
-        return await GameplayHashAsync(mod.Archive, ct);
+        // A pristine retained ZIP cannot attest extra patches in the unpacked
+        // directory. Those files also affect what the game loads.
+        var directories = new Queue<string>(); directories.Enqueue(mod.Folder);
+        while (directories.TryDequeue(out var directory))
+            foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+            {
+                ct.ThrowIfCancellationRequested(); FileSafety.RejectLink(path);
+                if (Directory.Exists(path)) { directories.Enqueue(path); continue; }
+                if (!expectedFiles.Remove(Path.GetFullPath(path)))
+                    throw new InvalidDataException("Unexpected unpacked data mod file: " + mod.Name);
+            }
+        if (expectedFiles.Count != 0) throw new InvalidDataException("Unpacked data mod inventory changed: " + mod.Name);
+        return await GameplayHashAsync(archivePath, ct);
     }
 
     public Task<List<GameplayArtifact>> MissingGameplayAsync(CancellationToken ct = default) =>
@@ -119,12 +182,20 @@ public sealed partial class HellForgeClient
             var found = catalog.Mods.SingleOrDefault(m => m.Id == artifact.Id);
             // Required mode companions for the active Star Wars mode (e.g. AT-ST writer in Empire)
             // are always kept installed at their pinned version. Other optional defaults are offered once
-            // while enabled prior-catalog defaults upgrade cleanly.
+            // while enabled prior-catalog or retired same-catalog defaults upgrade cleanly.
             var requiredCompanion = requiredForMode.Contains(artifact.Id);
             var upgradingEnabledPriorDefault = artifact.Optional && !requiredCompanion && intent != null &&
-                intent.Catalog != HellForgeGameplayCatalog.Pinned.Id &&
-                found is { Enabled: true } && IsRetiredOptionalDefault(artifact.Id, found.Version);
-            if (artifact.Optional && !requiredCompanion && !upgradingEnabledPriorDefault && (appliedDefaults.Contains(artifact.Id) || found is { Enabled: false })) continue;
+                found is { Enabled: true } &&
+                (intent.Catalog != HellForgeGameplayCatalog.Pinned.Id
+                    ? IsRetiredOptionalDefault(artifact.Id, found.Version)
+                    : IsRetiredSameCatalogDefault(intent.Catalog, artifact.Id, found.Version));
+            // An enabled current-version default still needs its content hash verified.
+            // Recording that a default was offered is not evidence that its bytes are
+            // intact. Preserve explicit opt-outs and player-kept alternate versions.
+            var verifyEnabledCurrentDefault = found is { Enabled: true } &&
+                found.Version == artifact.Version;
+            if (artifact.Optional && !requiredCompanion && !upgradingEnabledPriorDefault &&
+                !verifyEnabledCurrentDefault && (appliedDefaults.Contains(artifact.Id) || found is { Enabled: false })) continue;
             if (found == null || artifact.Version.Length > 0 && found.Version != artifact.Version || artifact.Version.Length == 0 && found.Name != artifact.Name)
             { missing.Add(artifact); continue; }
             ValidateModFolder(found.Folder);
@@ -142,10 +213,25 @@ public sealed partial class HellForgeClient
         var value = JsonSerializer.Deserialize<GameplayIntent>(File.ReadAllText(GameplayIntentPath), HellForgePack.Json) ?? throw new InvalidDataException("Empty gameplay recovery record.");
         // Completed records from an earlier launcher's catalog stay inert; only
         // pending ones matter, and RecoverGameplayAsync handles their catalog.
+        var backup = Path.GetFullPath(value.Backup);
+        var backupsRoot = Path.Combine(CacheRoot, "backups");
+        var backupName = Path.GetFileName(backup);
         if (!Root.Equals(value.Root, RecoveryPathComparison) || value.Catalog is not { Length: > 0 and <= 64 } || !FileSafety.IsSha256(value.SnapshotSha256) ||
-            value.State is not ("pending" or "applied" or "restored") || !string.Equals(Path.GetDirectoryName(Path.GetFullPath(value.Backup)), Path.Combine(CacheRoot, "backups"), RecoveryPathComparison) || !Path.GetFileName(value.Backup).StartsWith("gameplay-", StringComparison.Ordinal))
+            value.State is not ("pending" or "applied" or "restored") || !backup.Equals(value.Backup, RecoveryPathComparison) ||
+            !backupName.StartsWith("gameplay-", StringComparison.Ordinal))
             throw new InvalidDataException("Gameplay recovery record does not match this installation.");
-        RejectAncestors(value.Backup); return value;
+        if (!string.Equals(Path.GetDirectoryName(backup), backupsRoot, RecoveryPathComparison))
+        {
+            var backupParent = Path.GetDirectoryName(backup);
+            if (string.IsNullOrEmpty(backupParent) || !string.Equals(Path.GetFileName(backupParent), "backups", RecoveryPathComparison))
+                throw new InvalidDataException("Gameplay recovery record does not match this installation.");
+            var relocated = Path.Combine(backupsRoot, backupName);
+            if (value.State == "pending" && !Directory.Exists(relocated))
+                throw new InvalidDataException("Gameplay recovery record does not match this installation.");
+            backup = relocated;
+            value = value with { Backup = relocated };
+        }
+        RejectAncestors(backup); return value;
     }
     void WriteGameplayIntent(GameplayIntent value)
     {
@@ -207,16 +293,10 @@ public sealed partial class HellForgeClient
             richProgress?.Report(new("Backing up gameplay mods", old.Name, i + 1, missing.Count, CanCancel: false));
             ValidateModFolder(old.Folder);
             var name = artifact.Sha256 + ".zip"; var path = FileSafety.Child(backup, name);
-            string content;
-            if (old.Id.StartsWith("pack.", StringComparison.Ordinal) && old.Archive != null)
-            {
-                ValidateModFolder(old.Archive);
-                var size = new FileInfo(old.Archive).Length;
-                if (size > 256L * 1024 * 1024) throw new InvalidDataException("Previous gameplay archive exceeds the backup limit.");
-                await HellForgePack.CopyLocalAsync(old.Archive, path, size, ct);
-                content = await GameplayHashAsync(old.Archive, ct);
-            }
-            else { await SnapshotGameplayAsync(old.Folder, path, ct); content = await GameplayHashAsync(BackupHashSource(old, path), ct); }
+            // Snapshot installed bytes rather than a retained pristine source ZIP:
+            // a failed repair must restore the state that existed before repair.
+            await SnapshotGameplayAsync(old.Folder, path, ct);
+            var content = await GameplayHashAsync(BackupHashSource(old, path), ct);
             if (await GameplayHashAsync(path, ct) != content) throw new InvalidDataException("Could not produce a restorable backup of " + old.Name);
             copies.Add(new(old.Id, name, new FileInfo(path).Length, await HellForgePack.HashAsync(path, ct), content));
         }
@@ -288,7 +368,15 @@ public sealed partial class HellForgeClient
             !(HellForgeGameplayCatalog.Pinned.Artifacts.Any(a => a.Id == mod.Id && a.Optional) && !requiredForMode.Contains(mod.Id) && installed.All(a => a.Id != mod.Id)) &&
             (wanted.Contains(mod.Id) || HellForgePreset.IsConflictingAlternative(mod)) &&
             mod.Enabled != wanted.Contains(mod.Id)).ToList();
-        var dogOptions = new[] { "Smarter Guard Dogs and Sentries", "Guard Dogs", "Sentries", "Intelligence", "Safety", "Sentry Safety", "SEAF Safety", "Targeting Marker" };
+        var installedDogs = catalog.Mods.SingleOrDefault(m => m.Id == HellForgePreset.GuardDogs);
+        var presentAuxOff = HellForgePreset.GuardDogsAuxiliaryOffOptions
+            .Where(aux => installedDogs?.Options?.Any(o => o.Name == aux) == true)
+            .ToArray();
+        var dogOptions = HellForgePreset.GuardDogsRequiredOnOptions
+            .Select(name => (Name: name, On: true))
+            .Concat(HellForgePreset.GuardDogsRequiredOffOptions.Select(name => (Name: name, On: false)))
+            .Concat(presentAuxOff.Select(name => (Name: name, On: false)))
+            .ToArray();
         int totalSteps = switches.Count + 2 + dogOptions.Length + 2;
         int step = 0;
         void ReportStep(string detail) => richProgress?.Report(new("Configuring gameplay preset", detail, ++step, totalSteps, CanCancel: false));
@@ -307,11 +395,10 @@ public sealed partial class HellForgeClient
             var wantAllOn = !(ultrakillActive && id == HellForgePreset.SmarterSeaf);
             await commands.RunAsync(["mod-pack", "--id", id, "--all", wantAllOn ? "yes" : "no"], ct);
         }
-        foreach (var option in dogOptions)
+        foreach (var (option, wantDogOption) in dogOptions)
         {
             ReportStep("Configuring Guard Dogs: " + option);
             await RequireGameplayIdleAsync(ct);
-            bool wantDogOption = option != "Targeting Marker" && !(ultrakillActive && option == "SEAF Safety");
             await commands.RunAsync(["mod-pack", "--id", HellForgePreset.GuardDogs, "--option", option, "--on", wantDogOption ? "yes" : "no"], ct);
         }
         ReportStep("Applying gameplay load order");
@@ -367,20 +454,29 @@ public sealed partial class HellForgeClient
     // The official hash command cannot read a cosmetic pack folder (it wants
     // hellforge-mod.json); its backup ZIP is what recovery imports, so attest that.
     internal static string BackupHashSource(HellForgeMod old, string backupZip) => old.Id.StartsWith("pack.", StringComparison.Ordinal) ? backupZip : old.Folder;
-    static async Task SnapshotGameplayAsync(string folder, string archive, CancellationToken ct)
+    static async Task SnapshotGameplayAsync(string folder, string archive, CancellationToken ct, CompressionLevel compression = CompressionLevel.Optimal)
     {
         using var output = new FileStream(archive, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         using var zip = new ZipArchive(output, ZipArchiveMode.Create);
         var queue = new Queue<string>(); queue.Enqueue(folder); long bytes = 0; int count = 0;
         while (queue.TryDequeue(out var directory))
-            foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+            foreach (var path in Directory.EnumerateFileSystemEntries(directory).OrderBy(p => p, StringComparer.Ordinal))
             {
                 ct.ThrowIfCancellationRequested(); FileSafety.RejectLink(path);
-                if (Directory.Exists(path)) { queue.Enqueue(path); continue; }
+                if (Directory.Exists(path))
+                {
+                    if (!Directory.EnumerateFileSystemEntries(path).Any())
+                        zip.CreateEntry(Path.GetRelativePath(folder, path).Replace('\\', '/') + "/");
+                    else
+                        queue.Enqueue(path);
+                    continue;
+                }
                 bytes = checked(bytes + new FileInfo(path).Length);
                 if (++count > 20000 || bytes > 256L * 1024 * 1024) throw new InvalidDataException("Gameplay backup exceeds the supported inventory size.");
-                var entry = zip.CreateEntry(Path.GetRelativePath(folder, path).Replace('\\', '/'), CompressionLevel.Optimal);
-                using var input = File.OpenRead(path); using var stream = entry.Open(); await input.CopyToAsync(stream, ct);
+                var entry = zip.CreateEntry(Path.GetRelativePath(folder, path).Replace('\\', '/'), compression);
+                using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var stream = entry.Open();
+                await input.CopyToAsync(stream, ct);
             }
     }
 
@@ -430,7 +526,7 @@ public sealed partial class HellForgeClient
             if (found.Enabled != old.Enabled) { await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-switch", "--id", old.Id, "--on", old.Enabled ? "yes" : "no"], ct); }
             if (old.Options == null) continue;
             foreach (var option in old.Options)
-                if (found.Options?.SingleOrDefault(o => o.Name == option.Name)?.On != option.On)
+                if (found.Options?.FirstOrDefault(o => o.Name == option.Name)?.On != option.On)
                 { await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-pack", "--id", old.Id, "--option", option.Name, "--on", option.On ? "yes" : "no"], ct); }
         }
         await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-order", "--ids", string.Join(",", snapshot.Mods.Mods.Select(m => m.Id))], ct);
@@ -441,16 +537,13 @@ public sealed partial class HellForgeClient
         foreach (var old in snapshot.Mods.Mods)
         {
             var actual = verified.Mods.Single(m => m.Id == old.Id);
-            if (actual.Enabled != old.Enabled || (old.Options ?? []).Any(option => actual.Options?.SingleOrDefault(o => o.Name == option.Name)?.On != option.On))
+            if (actual.Enabled != old.Enabled || (old.Options ?? []).Any(option => actual.Options?.FirstOrDefault(o => o.Name == option.Name)?.On != option.On))
                 throw new InvalidDataException("Previous gameplay options could not be confirmed restored: " + old.Name);
         }
         foreach (var copy in snapshot.Backups)
         {
             var actual = verified.Mods.Single(m => m.Id == copy.Id);
-            var restoredPath = !actual.Id.StartsWith("pack.", StringComparison.Ordinal) ? actual.Folder
-                : actual.Archive ?? throw new InvalidDataException("Previous gameplay content could not be confirmed restored: " + actual.Name);
-            ValidateModFolder(restoredPath);
-            if (await GameplayHashAsync(restoredPath, ct) != copy.ContentHash)
+            if (await ExistingGameplayContentHashAsync(actual, ct) != copy.ContentHash)
                 throw new InvalidDataException("Previous gameplay content could not be confirmed restored: " + actual.Name);
         }
         if (intent.PriorCatalog == "none")
