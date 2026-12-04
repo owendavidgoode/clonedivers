@@ -791,18 +791,21 @@ static void ChaosPrepareAliveBatch(uintptr_t ebase, size_t esize, uintptr_t gbas
     }
 }
 
+
+#include "disappearance_telemetry.h"
+
 static int EntityAlive(uint32_t entity, void* ctx)
 {
 #ifdef CHAOS_UNIT_TEST
     if (g_mock.alive_override) return g_mock.alive_override(entity);
 #endif
-    if (!entity || entity == 0xFFFFFFFFu) return 0;
+    if (!entity || entity == 0xFFFFFFFFu) { ChaosTracePrune(entity,"invalid_entity",0,0,0); return 0; }
     const ChaosBulkAliveCtx* b = (const ChaosBulkAliveCtx*)ctx;
     uint32_t index = entity & 0x3FFFFFu;
     uint8_t want_gen = (uint8_t)((entity >> 22) & 0xFFu);
 
     if (b && b->gens_ok && index < sizeof(b->gens)) {
-        if (index >= b->ent_size || b->gens[index] != want_gen) return 0;
+        if (index >= b->ent_size || b->gens[index] != want_gen) { ChaosTracePrune(entity,"bulk_generation_mismatch",0,0,0); return 0; }
         if (b->hm_ok) {
             uint32_t hidx = 0;
             if (HashFindU32(b->hm + 0x1030u, entity, &hidx) && hidx < b->hm_cap) {
@@ -810,7 +813,7 @@ static int EntityAlive(uint32_t entity, void* ctx)
                 uint32_t life = 2;
                 if (ReadMem(b->hm_records + (uintptr_t)hidx * 0x1B8u + 0x14u, &hp, 4) &&
                     ReadMem(b->hm_records + (uintptr_t)hidx * 0x1B8u + 0x19Cu, &life, 4)) {
-                    if (life >= 2u || hp <= 0) return 0;
+                    if (life >= 2u || hp <= 0) { ChaosTracePrune(entity,"health_not_alive",1,hp,life); return 0; }
                 }
             }
         }
@@ -820,7 +823,7 @@ static int EntityAlive(uint32_t entity, void* ctx)
     size_t esize = 0, gsize = 0;
     uintptr_t ebase = ExeBase(&esize);
     uintptr_t gbase = GameBase(&gsize);
-    if (!ebase || esize < CHAOS_EXE_ENTITIES_RVA + 8u) return 0;
+    if (!ebase || esize < CHAOS_EXE_ENTITIES_RVA + 8u) { ChaosTracePrune(entity,"entity_manager_unqualified",0,0,0); return 0; }
 
     uintptr_t ent_mgr = 0, gens = 0;
     uint32_t size = 0;
@@ -829,8 +832,8 @@ static int EntityAlive(uint32_t entity, void* ctx)
         !ReadMem(ent_mgr + 0x80u, &size, sizeof size) || index >= size ||
         !ReadPtr(ent_mgr + 0x88u, &gens) ||
         !ReadMem(gens + index, &gen, sizeof gen) ||
-        gen != want_gen)
-        return 0;
+        gen != want_gen) {
+        ChaosTracePrune(entity,"generation_or_read_unqualified",0,0,0); return 0; }
 
     /* If entity has a HealthManager record, verify life < 2 and health > 0 */
     if (gbase && gsize >= CHAOS_HEALTH_RVA + 8u) {
@@ -842,7 +845,7 @@ static int EntityAlive(uint32_t entity, void* ctx)
             uint32_t life = 2;
             if (ReadMem(records + (uintptr_t)hidx * 0x1B8u + 0x14u, &hp, 4) &&
                 ReadMem(records + (uintptr_t)hidx * 0x1B8u + 0x19Cu, &life, 4)) {
-                if (life >= 2u || hp <= 0) return 0;
+                if (life >= 2u || hp <= 0) { ChaosTracePrune(entity,"health_not_alive",1,hp,life); return 0; }
             }
         }
     }
@@ -1986,6 +1989,7 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
             if (d2 < min_d2) min_d2 = d2;
         }
         if (min_d2 > max_d2 && EntityAuthorityAllowed(u->entity, 1u)) {
+            ChaosTraceRemoval(u->entity,emergency_shed ? "emergency_tracked" : "ordinary_straggler",sqrtf(min_d2),age);
             CallRemoveEntity(gbase, (void*)g_em_snap.em_root, u->entity);
             u->active = 0u;
             tracker_changed = 1;
@@ -2021,6 +2025,7 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
                 if (d2 < min_d2) min_d2 = d2;
             }
             if (min_d2 > max_d2 && EntityAuthorityAllowed(eid, 1u)) {
+                ChaosTraceRemoval(eid,"emergency_untracked",sqrtf(min_d2),-1.0);
                 CallRemoveEntity(gbase, (void*)g_em_snap.em_root, eid);
                 --budget;
                 ++removed_this_call;
@@ -3488,12 +3493,17 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                 (p0 && !PackageResidentExe(ebase, esize, p0)) ||
                 (p1 && !PackageResidentExe(ebase, esize, p1))) continue;
         }
+        uint32_t trace_parent_job = g_trace.active_job;
+        uint32_t trace_job = ++g_trace.job_seq;
+        g_trace.active_job = trace_job;
         void* slot = CallSpawnRosterRow(gbase, (void*)director, (const void*)u->row_addr,
                                         job.pos, 3u, job.flags, job.target, job.delay_s);
+        g_trace.active_job = trace_parent_job;
         uint32_t eid = 0;
         if (slot && ReadMem((uintptr_t)slot + 8u, &eid, 4) && eid != 0u && eid != 0xFFFFFFFFu) {
             ChaosTrackerRecordSpawnAt(&g_tracker, (int)job.faction, eid, 0, clock_state.age);
         }
+        ChaosTraceQueue(trace_job,(int)job.faction,job.row_slot,u->entity_hash,eid,slot != NULL);
         ++g_ultrakill.multi_ring_spawns_total;
         if (g_em_snap.valid && g_em_snap.free_slots > 0u) {
             --g_em_snap.free_slots;
@@ -5387,6 +5397,7 @@ static void ResetMissionState(void)
     ChaosAirNoticeClear();
     uintptr_t cur_gbase = GameBase(NULL);
     FlushChaosSpawnSummary("mission_reset");
+    ChaosTraceReset();
     UltrakillSyncDirectorPatrolValve(0);
     DespawnActiveGunships(cur_gbase);
     DespawnAtteWalkerIfActive(cur_gbase);
@@ -5775,6 +5786,7 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
         if (ChaosTrackerRecordSpawnAt(&g_tracker, fam, e->entity, 1, clock_state.age)) {
             ++g_pending.unloaded_count;
             g_shared_dirty = 1;
+            ChaosTraceBirth(fam,e->entity,e->resource);
             ++g_spawn_log_agg.window_total;
             ++g_spawn_log_agg.window_wave;
             if (fam >= 0 && fam < CHAOS_FACTIONS) ++g_spawn_log_agg.by_faction[fam];
@@ -5782,6 +5794,7 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
     } else if (g_native_faction >= 0 && fam != g_native_faction) {
         if (ChaosTrackerRecordSpawnAt(&g_tracker, fam, e->entity, 0, clock_state.age)) {
             g_shared_dirty = 1;
+            ChaosTraceBirth(fam,e->entity,e->resource);
             ++g_spawn_log_agg.window_total;
             ++g_spawn_log_agg.window_late;
             if (fam >= 0 && fam < CHAOS_FACTIONS) ++g_spawn_log_agg.by_faction[fam];
@@ -5940,7 +5953,9 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (g_tracker.total_live <= 32 || g_prune_accum_s >= 0.25f) {
         g_prune_accum_s = 0.0f;
         ChaosPrepareAliveBatch(ebase, esize, gbase, gsize);
+        g_trace.pruning = 1;
         ChaosTrackerPrune(&g_tracker, EntityAlive, &g_alive_ctx);
+        g_trace.pruning = 0;
     }
 
     float living_pos[4][3];
@@ -6272,8 +6287,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (HasChannelSend()) api->subscribe(mod, HF_ON_MESSAGE, OnMessage, NULL, 0);
     if (HasChannelShare()) api->subscribe(mod, HF_ON_SHARE, OnShare, NULL, 0);
 
-    SetStatusOnce("Chaos Invasions 0.5.30 ready");
-    api->log(mod, "CHAOS_INIT: version=0.5.30 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
+    SetStatusOnce("Chaos Invasions 0.5.31 ready");
+    api->log(mod, "CHAOS_INIT: version=0.5.31 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
              cd_theater_preset_name(g_host_opts.theater_preset),
              ChaosD12DisplayName(),
              config.enabled, config.cooldown, config.grace, config.total_cap, config.faction_cap,

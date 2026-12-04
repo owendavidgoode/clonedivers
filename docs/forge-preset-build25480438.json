@@ -216,11 +216,11 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.30",
-      "ArchiveSha256": "d4c6e47f0fcce55ef47fad8e5f56a1e80c58b8dfc3257d9d31f0f3ab0d1bed2c",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.30.zip",
-      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.30 normal Clone Wars concurrent admission capped at64 total/32 foreign/6 owned primary, partial target-sized arrivals, casualty replacement and saturation-safe 80/10/10 selection; D12/standard policies preserved, with native roster initialization, 15-second census, D7+ eligible heavies, hostile-air grace, bounded Eagle retries and authenticated co-op notices); gameplay true; DRAFT integration, runtime acceptance pending",
-      "NativeContentHash": "fdf437c6ae79711062f59f64a3bb7cf96dbb9574f2be6c3ae5f5ff45005fa231",
+      "Version": "0.5.31",
+      "ArchiveSha256": "558c938bf26fbad8f5970891b4912bf6dfec51c5b797b55dc642c452c73f2457",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.31.zip",
+      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.31 bounded diagnostic birth/constructor/prune/removal tracing (existing reads and cached descriptors only), plus normal Clone Wars concurrent admission capped at64 total/32 foreign/6 owned primary, partial target-sized arrivals, casualty replacement and saturation-safe 80/10/10 selection; D12/standard policies preserved, with native roster initialization, 15-second census, D7+ eligible heavies, hostile-air grace, bounded Eagle retries and authenticated co-op notices); gameplay true; DRAFT integration; diagnostic-code qualification observed on Empire D5, full mission/disappearance fix/runtime release acceptance pending",
+      "NativeContentHash": "0fc7253f638d80572fbd38fc25dfcfd8f2f9dba458ab8e102ddf498afb723fb6",
       "Optional": true,
       "Options": []
     },

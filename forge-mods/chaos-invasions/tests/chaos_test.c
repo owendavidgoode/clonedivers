@@ -3,6 +3,9 @@
 
 static unsigned checks, subscriptions, ticks, fail_subscription, skipped_logs, fallback_logs, landing_logs, preload_ready_logs;
 static unsigned normal_population_logs;
+static unsigned trace_birth_logs, trace_queue_logs, trace_prune_logs, trace_overflow_logs, trace_summary_logs;
+static unsigned trace_read_calls;
+static char last_trace_log[768];
 static unsigned preload_deferred_logs, g_pkg_request_calls, g_pkg_requested_items, g_lookup_pkg_calls;
 static unsigned g_pkg_release_calls, g_pkg_released_items, g_pkg_double_free_errors;
 static unsigned g_remove_entity_calls, g_req_entity_spawn_calls;
@@ -55,6 +58,7 @@ static int g_mock_fail_read_countdown = -1;
 
 static int MockRead(uintptr_t address, void* buffer, size_t size)
 {
+    ++trace_read_calls;
     if (!address || !buffer) return 1;
     if (g_mock_fail_read_addr != 0u && address == g_mock_fail_read_addr && g_mock_fail_read_countdown >= 0) {
         if (g_mock_fail_read_countdown == 0) return 1;
@@ -116,6 +120,12 @@ static void Log(HfMod* m, const char* format, ...)
     va_start(ap, format);
     vsnprintf(buf, sizeof buf, format, ap);
     va_end(ap);
+    if (strstr(buf,"CHAOS_TRACE_")) { strncpy(last_trace_log,buf,sizeof last_trace_log-1); last_trace_log[sizeof last_trace_log-1]=0; }
+    if (strstr(buf,"CHAOS_TRACE_BIRTH:")) ++trace_birth_logs;
+    if (strstr(buf,"CHAOS_TRACE_QUEUE:")) ++trace_queue_logs;
+    if (strstr(buf,"CHAOS_TRACE_PRUNE:")) ++trace_prune_logs;
+    if (strstr(buf,"CHAOS_TRACE_OVERFLOW:")) ++trace_overflow_logs;
+    if (strstr(buf,"CHAOS_TRACE_SUMMARY:")) ++trace_summary_logs;
     if (strstr(buf, "CHAOS_POPULATION_TARGET:")) ++normal_population_logs;
     if (strstr(buf, "CHAOS_SKIP")) ++skipped_logs;
     if (strstr(buf, "CHAOS_TRANSPORT_FALLBACK")) ++fallback_logs;
@@ -6064,6 +6074,48 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     free(mock_lg);
 }
 
+static void TestDisappearanceTelemetryBoundedAndReadFree(void)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT,11u); ResetMockCountersAndModState();
+    role=HF_SESSION_SOLO;game_state=HF_STATE_MISSION;g_native_faction=CHAOS_BUGS;
+    trace_birth_logs=trace_queue_logs=trace_prune_logs=trace_overflow_logs=trace_summary_logs=0;
+    ChaosTraceReset(); unsigned reads=trace_read_calls;
+    g_trace.active_job=42u;
+    for(unsigned i=0;i<CHAOS_TRACE_LIMIT+5u;++i) ChaosTraceBirth(CHAOS_BOTS,100u+i,0x53d8919d7b8abd67ull);
+    CHECK(trace_birth_logs==CHAOS_TRACE_LIMIT && trace_overflow_logs==1u && g_trace.suppressed[0]==5u);
+    CHECK(trace_read_calls==reads);
+    ChaosTraceReset();CHECK(trace_summary_logs==1u && g_trace.active_job==0u && g_trace.emitted[0]==0u);
+    ChaosTraceQueue(42u,CHAOS_BOTS,6u,0x53d8919d7b8abd67ull,949u,1);
+    CHECK(strstr(last_trace_log,"job=42") && strstr(last_trace_log,"returned_entity=949"));
+    CHECK(trace_read_calls==reads);
+    /* Real successful callback logs once, duplicates do not spend trace budget. */
+    HfSpawnEvent ev={0};ev.info.size=sizeof ev;ev.entity=949u;ev.resource=0x53d8919d7b8abd67ull;ev.authority=1u;
+    g_trace.active_job=42u;OnSpawn(self,(const HfEventInfo*)&ev,NULL);g_trace.active_job=0u;
+    CHECK(g_tracker.total_live==1 && trace_birth_logs==CHAOS_TRACE_LIMIT+1u);
+    CHECK(strstr(last_trace_log,"entity=949") && strstr(last_trace_log,"queue_job=42"));
+    unsigned births=trace_birth_logs;OnSpawn(self,(const HfEventInfo*)&ev,NULL);
+    CHECK(trace_birth_logs==births && g_tracker.total_live==1);
+    /* Existing liveness result is identical with tracing on/off; no extra native read. */
+    int (*saved)(uint32_t)=g_mock.alive_override;g_mock.alive_override=NULL;
+    ChaosBulkAliveCtx ctx={0};ctx.gens_ok=1;ctx.ent_size=1000u;ctx.gens[949]=1u;
+    unsigned prune_before=trace_prune_logs;reads=trace_read_calls;
+    g_trace.pruning=0;CHECK(EntityAlive(949u,&ctx)==0 && trace_prune_logs==prune_before);
+    g_em_snap.valid=0;g_trace.pruning=1;CHECK(EntityAlive(949u,&ctx)==0);
+    CHECK(trace_prune_logs==prune_before+1u && strstr(last_trace_log,"bulk_generation_mismatch") && strstr(last_trace_log,"cached_em_present=-1"));
+    CHECK(trace_read_calls==reads);
+    ctx.gens[949]=0u;CHECK(EntityAlive(949u,&ctx)==1 && trace_prune_logs==prune_before+1u);
+    /* Cached descriptor evidence is labeled stale, and never refreshed by telemetry. */
+    g_em_snap.valid=1;g_em_snap.em_cap=1;g_em_snap.captured_age=2;clock_state.age=5;
+    memset(g_em_snap.raw,0,UK_EM_DESCRIPTOR_STRIDE);memcpy(g_em_snap.raw,&ev.resource,8);memcpy(g_em_snap.raw+8,&ev.entity,4);
+    ctx.gens[949]=1;CHECK(EntityAlive(949u,&ctx)==0);
+    CHECK(strstr(last_trace_log,"cached_em_present=1") && strstr(last_trace_log,"cached_snapshot_age=3.000"));
+    CHECK(trace_read_calls==reads);
+    ChaosTraceRemoval(949u,"ordinary_straggler",501.0f,181.0);
+    CHECK(strstr(last_trace_log,"action=remove_requested") && strstr(last_trace_log,"entity=949"));
+    CHECK(trace_read_calls==reads);
+    g_trace.pruning=0;g_mock.alive_override=saved;ChaosTraceReset();
+}
+
 int main(int argc, char** argv)
 {
     /* Normal Clone Wars is a population policy, not permission for D12 pressure. */
@@ -6201,6 +6253,14 @@ int main(int argc, char** argv)
     api.share_row = MockShareRow;
     subscriptions = ticks = 0;
     CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 4 && ticks == 1);
+    if (getenv("CHAOS_TELEMETRY_ONLY")) {
+        TestDisappearanceTelemetryBoundedAndReadFree();
+        unsigned queue_before=trace_queue_logs;
+        TestNormalAdaptiveActualPartialArrivals();
+        CHECK(trace_queue_logs>queue_before); /* Constructor mock returns IDs; callback itself tested above. */
+        printf("PASS %u targeted telemetry and preserved partial-arrival checks\n",checks);
+        return 0;
+    }
     TestHostClientSplitAndLateJoin(&api);
     TestMidMissionHostMigration();
     TestHostOptionsPresetsAndPrecedence(&api);

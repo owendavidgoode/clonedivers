@@ -12,9 +12,9 @@ internal static class GameplayInstallTests
     {
         var catalog = HellForgeGameplayCatalog.Pinned;
         catalog.Validate();
-        check(catalog.Id == "build25480438-r18" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8850571 &&
-            SquadFingerprint.Compute(catalog) == "r18-637a",
-            "the r18 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r18-637a");
+        check(catalog.Id == "build25480438-r18" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8852205 &&
+            SquadFingerprint.Compute(catalog) == "r18-fe06",
+            "the r18 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r18-fe06");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)),
@@ -83,11 +83,11 @@ internal static class GameplayInstallTests
             swLoc.ContentHash == "7e18ac2e1663d8729fdb42b4a503fa922a9cdbadd63919e3d5df300a1fc88d69" &&
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/starwars-localization-0.2.3.zip",
             "Star Wars Localization Bridge is optional with the exact 0.2.3 custom-intro, Death Star & Gonk Droid release pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.30" && chaos.Bytes == 152810 &&
-            chaos.Sha256 == "d4c6e47f0fcce55ef47fad8e5f56a1e80c58b8dfc3257d9d31f0f3ab0d1bed2c" &&
-            chaos.ContentHash == "fdf437c6ae79711062f59f64a3bb7cf96dbb9574f2be6c3ae5f5ff45005fa231" &&
-            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.30.zip",
-            "Chaos Invasions is optional with the exact 0.5.30 SDK-20 Clone Wars D12 air-run (beacon-free sortie), dropship & AT-TE release pins");
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.31" && chaos.Bytes == 154444 &&
+            chaos.Sha256 == "558c938bf26fbad8f5970891b4912bf6dfec51c5b797b55dc642c452c73f2457" &&
+            chaos.ContentHash == "0fc7253f638d80572fbd38fc25dfcfd8f2f9dba458ab8e102ddf498afb723fb6" &&
+            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.31.zip",
+            "Chaos Invasions is optional with the exact 0.5.31 SDK-20 Clone Wars D12 air-run (beacon-free sortie), dropship & AT-TE release pins");
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.4" && corpseCleanup.Bytes == 82672 &&
             corpseCleanup.Sha256 == "085d4513fff4a8c20077df9095e079a863a7eecd269299affec48526b478ce8a" &&
             corpseCleanup.ContentHash == "c0733b30c80ba5ee5a4e6e531b7b0db79c31175a10bd118e9802c26321e8cece" &&

@@ -6,3 +6,5 @@ Clonedivers/Resources/*.json text eol=crlf
 forge-mods/cis-fleet/src/cis_fleet.lua text eol=crlf
 Clonedivers/Resources/hellforge-clones-r27.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r56.json text eol=lf
+# Keep the diagnostic package README byte-identical to its reviewed archive.
+forge-mods/chaos-invasions/README.md -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
