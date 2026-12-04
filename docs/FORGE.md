@@ -1,10 +1,16 @@
 # Clonedivers Forge Status
 
-The current codebase targets **Windows `2.3.0`** ([v2.3.0](releases/v2.3.0.md)) and **Linux x86-64 Forge `0.12.0`** ([linux-v0.12.0](releases/linux-v0.12.0.md)) with native controller **`0.5.0`** (`HellForge.Launcher.ClonediversBridge`), targeting official **HellForge `0.5.0-beta` / engine `0.1.58` / SDK `20` / game `25480438`**, gameplay catalog **`build25480438-r17`** (`19` archives, `8,840,002` B, Squad Match Code `r17-7bf2`), **Clonedivers `2026.11.28-r26`** and **EmpireDivers `2026.11.28-r55`**. Live public `manifest*.json` feeds and `releases/latest` currently serve `v2.2.2` alongside `linux-v0.11.2` until the `v2.3.0` / `linux-v0.12.0` release flip completes. Linux updates require installing the complete `.deb` or `.tar.gz` package. See [the migration guide](FORGE-MIGRATION.md) and [STATUS.md](STATUS.md) for rollout and recovery.
+The current releases are **Windows `2.3.0`** ([v2.3.0](releases/v2.3.0.md)) and **Linux x86-64 Forge `0.12.0`** ([linux-v0.12.0](releases/linux-v0.12.0.md)) with native controller **`0.5.0`** (`HellForge.Launcher.ClonediversBridge`), targeting official **HellForge `0.5.0-beta` / engine `0.1.58` / SDK `20` / game `25480438`**, gameplay catalog **`build25480438-r17`** (`19` archives, `8,840,002` B, Squad Match Code `r17-7bf2`), **Clonedivers `2026.11.28-r26`** and **EmpireDivers `2026.11.28-r55`**. Live public `manifest*.json` feeds and `releases/latest` now serve `v2.3.0` alongside `linux-v0.12.0`; artifact checksums and production CI are recorded in [STATUS.md](STATUS.md). Linux updates require installing the complete `.deb` or `.tar.gz` package. See [the migration guide](FORGE-MIGRATION.md) and [STATUS.md](STATUS.md) for rollout and recovery.
 
-## Pinned Gameplay Preset & Appearance Catalogs (`2.2.2` / `0.11.2`)
+## Current Gameplay Preset & Appearance Catalogs (`2.3.0` / `0.12.0`)
 
-The launcher installs the complete pinned gameplay preset through the official CLI:
+- Embedded `build25480438-r17` contains 19 downloads: 9 required archives (8,085,373 bytes) and 10 optional defaults (754,629 bytes), totaling 8,840,002 bytes. Squad Match Code: `r17-7bf2`.
+- Current appearance catalogs are Clonedivers `2026.11.28-r26` and EmpireDivers `2026.11.28-r55`, with all five texture tiers. The release includes the Clone Wars D12 air sorties and crash fixes, CIS fleet, FX-12 audio, LEGO grip correction, and melee picker `.7`.
+- See [v2.3.0 release notes](releases/v2.3.0.md) for exact mod versions, qualification boundaries, and deferred work. Native Linux gameplay and multiplayer remain unqualified. The Death Trooper voice option was removed.
+
+## Historical Gameplay Preset & Appearance Catalogs (`2.2.2` / `0.11.2`)
+
+The previous 2.2.2 launcher installed this preset through the official CLI:
 - **Embedded catalog `build25480438-r15` (`forge-gameplay-build25480438-r15.json`):** Pins **9 required** gameplay and author archives (`7,998,790` bytes / `~7.63 MiB`) plus **9 optional** project-owned / permissive SDK-16 defaults (`570,063` bytes) for **18 downloads** totaling **`8,568,853` bytes (`~8.17 MiB`)** with immutable HTTPS URLs (`0` `hf-mod.com` URLs), archive byte lengths, SHA-256 digests, and official `HellForge.Cli` content hashes (Squad Match Code **`r15-a05a`**).
 - **Active load order:** Three official bundled mods (`HellForge Editor 0.4.2`, `Hell Forge Difficulty 0.16.1`, `Vanilla Plus 0.2.0`) plus the `18` `build25480438-r15` downloads and one selected appearance pack form the complete **`22`-mod** Clones or Empire setup (`21` mods in Regular).
 - **`v2.2.2` `LEVEL 12: STORMTROOPER` on EmpireDivers, All-Goodies Launcher Defaults, AT-ST & Culling Fixes (`forge-mods-2026-11-27`):**
