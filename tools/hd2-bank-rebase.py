@@ -55,19 +55,37 @@ def rebase_bank(audio, old: bytes, current: bytes) -> tuple[bytes, dict, dict]:
         else:
             merged[identity] = authored
     updated = current_chunks.copy()
-    plugin_edits = []
-    if plugin_overrides:
+    plugin_edits, size_edits = [], []
+    if b'HIRC' in updated:
         hirc = bytearray(updated[b'HIRC'])
         at = 4
         for _ in range(struct.unpack_from('<I', hirc)[0]):
             kind, size, sound_id = struct.unpack_from('<BII', hirc, at)
             if kind == 2:
+                if size < 22:
+                    raise ValueError('Truncated Sound source metadata')
                 media_id = struct.unpack_from('<I', hirc, at+14)[0]
                 if media_id in plugin_overrides:
-                    before = bytes(hirc[at+9:at+13])
-                    struct.pack_into('<I',hirc,at+9,plugin_overrides[media_id])
-                    plugin_edits.append({'offset': at+9, 'sound': sound_id, 'media': media_id, 'beforeHex': before.hex(), 'afterHex': bytes(hirc[at+9:at+13]).hex()})
+                    original_plugin = bytes(hirc[at+9:at+13])
+                    struct.pack_into('<I', hirc, at+9, plugin_overrides[media_id])
+                    plugin_edits.append({'offset': at+9, 'sound': sound_id, 'media': media_id, 'beforeHex': original_plugin.hex(), 'afterHex': bytes(hirc[at+9:at+13]).hex()})
+                # Wwise154 AkBankSourceData/embedded AkMediaInformation size.
+                # Stream1 is prefetch and stream2 is external; preserve both.
+                cache_id = struct.unpack_from('<I', hirc, at+18)[0]
+                embedded_key = cache_id if cache_id in merged else media_id
+                if hirc[at+13] == 0 and embedded_key in merged:
+                    declared = struct.unpack_from('<I', hirc, at+22)[0]
+                    actual = len(merged[embedded_key])
+                    if declared != actual:
+                        plugin = struct.unpack_from('<I', hirc, at+9)[0]
+                        if plugin not in (0x40001, 0x10001):
+                            raise ValueError('Unreviewed embedded source-size codec')
+                        previous_size = bytes(hirc[at+22:at+26])
+                        struct.pack_into('<I', hirc, at+22, actual)
+                        size_edits.append({'offset': at+22, 'sound': sound_id, 'media': media_id, 'cacheId': cache_id, 'embeddedKey': embedded_key, 'beforeHex': previous_size.hex(), 'afterHex': bytes(hirc[at+22:at+26]).hex()})
             at += 5+size
+        if at != len(hirc):
+            raise ValueError('Hierarchy source metadata count mismatch')
         updated[b'HIRC'] = bytes(hirc)
     if merged:
         table, data = bytearray(), bytearray()
@@ -82,8 +100,8 @@ def rebase_bank(audio, old: bytes, current: bytes) -> tuple[bytes, dict, dict]:
     result = bytes(wrapper) + body
     check = audio.chunks(result)
     reversed_hirc = bytearray(check.get(b'HIRC', b''))
-    for edit in plugin_edits:
+    for edit in reversed(plugin_edits + size_edits):
         reversed_hirc[edit['offset']:edit['offset']+4] = bytes.fromhex(edit['beforeHex'])
     if bytes(reversed_hirc) != current_chunks.get(b'HIRC', b'') or audio.media(check) != merged or any(check[tag] != value for tag, value in current_chunks.items() if tag not in (b'DIDX', b'DATA', b'HIRC')):
         raise ValueError('Current routing/merged media invariant')
-    return result, migrations, {'currentNativeSha256': audio.V.sha(current), 'currentHierarchyPreservedExceptDeclaredSourceCodec': True, 'sourceCodecEdits': plugin_edits, 'authoredEmbeddedSamplesRetained': len(old_media.keys() & merged.keys()), 'newNativeEmbeddedSamplesPreserved': len(merged.keys()-old_media.keys()), 'migratedNativeOnlyAbsentFromOldMedia': absent, 'codecChanges': codec_changes, 'obsoleteOldMedia': sorted(old_media.keys()-merged.keys()-migrations.keys())}
+    return result, migrations, {'currentNativeSha256': audio.V.sha(current), 'currentHierarchyPreservedExceptDeclaredSourceMetadata': True, 'currentHierarchyPreservedExceptDeclaredSourceCodec': not size_edits, 'sourceCodecEdits': plugin_edits, 'sourceSizeEdits': size_edits, 'authoredEmbeddedSamplesRetained': len(old_media.keys() & merged.keys()), 'newNativeEmbeddedSamplesPreserved': len(merged.keys()-old_media.keys()), 'migratedNativeOnlyAbsentFromOldMedia': absent, 'codecChanges': codec_changes, 'obsoleteOldMedia': sorted(old_media.keys()-merged.keys()-migrations.keys())}

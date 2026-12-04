@@ -352,10 +352,10 @@ def build(args: argparse.Namespace) -> None:
                     chunks[b'HIRC'] = bytes(hirc)
                 after = serialize_bank(fresh, chunks, media)
                 reverse = bytearray(A.chunks(after).get(b'HIRC', bytes(4)))
-                for edit in reversed(evidence['sourceCodecEdits']+edits):
+                for edit in reversed(evidence['sourceCodecEdits']+evidence['sourceSizeEdits']+edits):
                     reverse[edit['offset']:edit['offset']+4] = bytes.fromhex(edit['beforeHex'])
-                need(bytes(reverse) == A.chunks(fresh).get(b'HIRC', bytes(4)), 'Exact current routing after declared codec reversal')
-                evidence.update({'missingNativeEventsBefore': missing_events, 'externalSourceCodecEdits': edits, 'currentGraphExactExceptDeclaredCodecs': True})
+                need(bytes(reverse) == A.chunks(fresh).get(b'HIRC', bytes(4)), 'Exact current routing after declared source-metadata reversal')
+                evidence.update({'missingNativeEventsBefore': missing_events, 'externalSourceCodecEdits': edits, 'currentGraphExactExceptDeclaredSourceMetadata': True, 'currentGraphExactExceptDeclaredCodecs': not evidence['sourceSizeEdits']})
                 stats['restoredNativeEvents'] += len(missing_events)
                 stats['banksRebased'] += 1
                 bank_evidence.append({'key': keytext(key), 'sourceAsset': file['sha256'], **evidence})
