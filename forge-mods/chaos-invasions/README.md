@@ -1,4 +1,4 @@
-Chaos Invasions 0.5.22 (`clonedivers.chaos-invasions`) adds cross-faction battles
+Chaos Invasions 0.5.30 (`clonedivers.chaos-invasions`) adds cross-faction battles
 and a distinct Difficulty 12 to Helldivers 2 build 25480438 on HellForge 0.5.
 It uses the SDK 16 ABI with SDK 20 headers and the relocated EntityManager.
 
@@ -139,3 +139,15 @@ excludes avatars whose controller still marks them spawning, using the same
 readiness condition as the gameplay harness. Grounded teammates remain valid
 while another player drops/reinforces. This prevents treating life-state 3
 alone as a landed player; live placement and crash qualification are pending.
+
+0.5.25 retries SDK HF_ACT_WAITING at the same Eagle impact and step until accepted/refused or the existing five-second run budget expires. Logs identify exact profile, native payload type, SDK result and expiry; requested/queued is not visual impact proof.
+
+0.5.26 applies the configured initial landing grace to new hostile Vulture/HMP dispatch, freezing their cooldowns during grace while retaining friendly Eagle cadence, owned active effects, WAITING retries and co-op authority. This is dispatch pacing, not protection from existing/native enemies; reinforcement-specific grace is not claimed.
+
+0.5.27 extends population-deficit targeting to ordinary D1-D11 under the Clone Wars preset, retaining normal wave caps/cadence and no D12 surge/floor. D7+ normal variety uses the bounded ground queue with at most one added heavy per six-unit batch; other presets retain their ordinary behavior. Virtual enemy groups count toward composition but are not enabled on lower difficulties. Native autonomous spawning prevents an exact instantaneous ratio promise.
+
+0.5.30 resolves the native curated roster during ordinary Clone Wars mission initialization before composition selection, including the all-foreign-resident fast path. This initializes native readiness without foreign ownership or requests for native packages. The .27 ratio policy and .26 hostile initial grace remain.
+
+Normal Clone Wars census telemetry samples every15 mission-clock seconds independently of wave dispatch, using the existing recognized population sampler and log throttle without changing RNG, wave cooldowns, budgets or spawning.
+
+0.5.30 adds bounded adaptive normal Clone Wars admission: desired foreign descriptors approximate primary/8, capped at32perforeign/64concurrent owned commitments and6ownedprimary. Normal casualty replacements retain150s/max4 cadence rather than stopping forever at36lifetime expenditure. Global AI/descriptor/network/headroom and package/peer gates remain unchanged; no native deletion. Exact equilibria/allzero admit no extra cohort; next-unit deficits support partial1-3 arrivals. Counts are recognized EM descriptors, not independently health-confirmed visible enemies. D12 stays on its existing theater policy even with a stale/clamped director11 row. Saturated safety/capacity is reported honestly; this isolated candidate is not runtime qualified.

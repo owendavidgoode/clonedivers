@@ -74,14 +74,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'heavy_seaf_test failed' }
 
     # 5. Package zip & compute SHA-256 + ContentHash
-    Get-ChildItem -LiteralPath $out -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
+    # Preserve earlier candidate ZIPs as immutable rollback evidence.
     & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"
     if ($LASTEXITCODE -ne 0) { throw 'HellForge.Cli package-mod failed' }
     Get-ChildItem -LiteralPath $out -Filter '*.asset-report.md' -ErrorAction SilentlyContinue | Move-Item -Destination "$mod\build" -Force
 
     $cliZip = Get-ChildItem -LiteralPath $out -Filter '*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (!$cliZip) { throw 'Packaged zip not found' }
-    $zipPath = Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.8.zip'
+    $zipPath = Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.10.zip'
     if ($cliZip.FullName -ne $zipPath) {
         Copy-Item -LiteralPath $cliZip.FullName -Destination $zipPath -Force
     }

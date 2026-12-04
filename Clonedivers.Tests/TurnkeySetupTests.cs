@@ -428,7 +428,7 @@ internal static class TurnkeySetupTests
                 "RecoverGameplayAsync after an interrupted r4->r8 upgrade restores 0.0.9/0.2.0 and still offers the enabled retired-default upgrades on retry");
             fake.Calls.Clear(); await postRecovery.InstallGameplayAsync(postRecovery.GameplayCache);
             check(fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.5" } &&
-                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.22" } &&
+                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.30" } &&
                 fake.Mods.Single(m => m.Id == atst.Id) is { Enabled: true, Version: "0.2.7" } &&
                 newInR5.All(id => fake.Mods.Single(m => m.Id == id).Enabled) &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.1.2" } &&
@@ -564,7 +564,7 @@ internal static class TurnkeySetupTests
                 (await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedSameR17Upgrade),
                 "intra-r17 upgrade rollback restores retired intra-r17 versions and still offers all four upgrades on retry while keeping disabled/removed optionals opted out");
             fake.Calls.Clear(); await restarted.InstallGameplayAsync(restarted.GameplayCache);
-            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.22" } &&
+            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.30" } &&
                 fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.7" } &&
                 fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.5" } &&
                 fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.3" } &&
@@ -573,6 +573,16 @@ internal static class TurnkeySetupTests
                 fake.Calls.Count(c => c[0] == "mod-add") == expectedSameR17Upgrade.Count &&
                 (await restarted.MissingGameplayAsync()).Count == 0,
                 "intra-r17 upgrade retry installs 0.5.22/1.5.2-clonedivers.7/0.2.5/0.2.3 while preserving disabled Yoda and removed Walker HUD");
+
+            // Legacy r17 applied defaults include Walker HUD: removing it remains an opt-out under r18.
+            fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
+            fake.Mods.Add(new(chaos.Id, chaos.Name, true, MakeOldDir(chaos, "0.5.22"), ["gameplay", "code"], "0.5.22"));
+            fake.Mods.Add(new(cameraPullback.Id, cameraPullback.Name, true, MakeOldDir(cameraPullback, "0.1.6"), ["code"], "0.1.6"));
+            fake.Mods.Add(new(walkerHud.Id, walkerHud.Name, false, MakeOldDir(walkerHud, "0.1.0"), ["code"], "0.1.0"));
+            WriteRecord("build25480438-r17", "applied", true);
+            check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
+                    .SetEquals(new[] { chaos.Id, cameraPullback.Id }),
+                "r17->r18 offers enabled Chaos/camera upgrades while preserving disabled HUD and all previously removed optional defaults");
 
             // Upgrading from an earlier record with partial OptionalDefaults offers newly added optionals while preserving prior opt-outs and player-kept versions across rollback.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));

@@ -22,7 +22,7 @@ local mod = hf.hellforge_lua_mod('clonedivers.cis-fleet')
 if mod == nil then return true end
 
 local state = {
-    revision = '0.3.1',
+    revision = '0.3.2',
     status = 'waiting',
     units = {},
     count = 0,
@@ -37,6 +37,7 @@ local state = {
     orbital_origins = { friendly = {}, enemy = {} },
 }
 rawset(_G, 'ClonediversCisFleet', state)
+local bridge_watch
 
 local function log(text)
     state.status = text
@@ -160,7 +161,7 @@ local function world_exists(world)
     return false
 end
 
-local function clear()
+local function clear(preserve_bridge_watch)
     -- Never dereference units from a world the engine has already destroyed.
     if world_exists(state.world) then
         for _, row in ipairs(state.units) do
@@ -179,6 +180,7 @@ local function clear()
     state.world = nil
     state.count = 0
     state.scene = nil
+    if bridge_watch and not preserve_bridge_watch then bridge_watch:reset(nil) end
 end
 
 local function can_spawn_hex(hex_list)
@@ -566,6 +568,172 @@ local function step_simulation(world, scene, dt)
     end
 end
 
+-- Measured scene-lifecycle heuristic, NOT a named FTL API. In the owned .07
+-- capture native references were replaced at the external cinematic cut while
+-- this world's debug-camera matrix was identity; bridge camera returned later.
+-- Only our cosmetic bridge formation is retired. No native/player attachment.
+local function make_bridge_watch()
+    local REF_HEX, REF_LIMIT, SCAN_LIMIT = '0c6567f9e37920e1', 4, 256
+    local POLL_INTERVAL, STABLE_INTERVAL = 0.25, 3.0
+    local refs, arrival_refs, watched_world, elapsed, stable = {}, {}, nil, 0, 0
+    local notified = {}
+    local report = { mode = 'unarmed', generation = 0, references = 0,
+                     camera_available = false, scan_limit = SCAN_LIMIT }
+    state.bridge_lifecycle = report
+    local observer = {}
+    local function diagnostic(reason)
+        report.diagnostic = reason
+        if not notified[reason] then
+            notified[reason] = true
+            pcall(hf.hellforge_lua_log, mod, 'bridge lifecycle: ' .. reason)
+        end
+    end
+    function observer:reset(world)
+        refs, arrival_refs, watched_world, elapsed, stable = {}, {}, world, 0, 0
+        report.mode, report.references, report.camera_available = 'unarmed', 0, false
+        report.generation, report.diagnostic = 0, nil
+        notified = {}
+    end
+    local function contains(list, unit)
+        for i = 1, math.min(#list, SCAN_LIMIT) do if list[i] == unit then return true end end
+        return false
+    end
+    local function camera_available(world)
+        local pose = s.World.debug_camera_pose(world)
+        local vectors = {s.Matrix4x4.translation(pose), s.Matrix4x4.x(pose),
+                         s.Matrix4x4.y(pose), s.Matrix4x4.z(pose)}
+        local identity = {{0,0,0}, {1,0,0}, {0,1,0}, {0,0,1}}
+        local same = true
+        local components = {}
+        for i = 1, 4 do
+            local vector = assert(vectors[i], 'missing camera vector')
+            local values = {s.Vector3.x(vector), s.Vector3.y(vector), s.Vector3.z(vector)}
+            components[i] = values
+            for j = 1, 3 do
+                local value = values[j]
+                if type(value) ~= 'number' or value ~= value or value == math.huge or value == -math.huge then
+                    error('non-finite camera pose')
+                end
+                if value ~= identity[i][j] then same = false end
+            end
+        end
+        local r, f, u = components[2], components[3], components[4]
+        local determinant = r[1]*(f[2]*u[3]-f[3]*u[2]) - r[2]*(f[1]*u[3]-f[3]*u[1]) + r[3]*(f[1]*u[2]-f[2]*u[1])
+        if determinant == 0 then error('singular camera pose') end
+        return not same -- observed identity correlation, not a guaranteed engine sentinel
+    end
+    local function observe(world, own)
+        if not s.World.units_by_resource or not s.World.debug_camera_pose then error('reference API unavailable') end
+        if #own > 64 then error('owned census exceeds bounded bridge population') end
+        local list = s.World.units_by_resource(world, s.IdString64.from_hex(REF_HEX))
+        local repeated = s.World.units_by_resource(world, s.IdString64.from_hex(REF_HEX))
+        if #list > SCAN_LIMIT or #repeated > SCAN_LIMIT then error('reference census truncated') end
+        local function ours(unit)
+            for _, row in ipairs(own) do if row.unit == unit then return true end end
+            return false
+        end
+        for _, row in ipairs(own) do
+            if row.hex == REF_HEX and s.Unit.alive(row.unit) and
+               (not contains(list, row.unit) or not contains(repeated, row.unit)) then
+                error('owned reference exclusion ambiguous')
+            end
+        end
+        local candidates = {}
+        for i = 1, math.min(#list, SCAN_LIMIT) do
+            local unit = list[i]
+            if #candidates < REF_LIMIT and s.Unit.alive(unit) and not ours(unit) and contains(repeated, unit) and
+               not contains(candidates, unit) then candidates[#candidates + 1] = unit end
+        end
+        local function presence(known)
+            local present, absent = 0, 0
+            for _, unit in ipairs(known) do
+                local a, b = contains(list, unit), contains(repeated, unit)
+                if a ~= b then error('reference query equality ambiguous') end
+                if a and s.Unit.alive(unit) and not ours(unit) then present = present + 1
+                elseif not a and not b then absent = absent + 1 end
+            end
+            return present, absent
+        end
+        local present, absent = presence(refs)
+        local arrival_present = presence(arrival_refs)
+        return {candidates = candidates, camera = camera_available(world), present = present,
+                absent = absent, arrival_present = arrival_present}
+    end
+    function observer:allow(world, own, dt)
+        if watched_world ~= world then self:reset(world) end
+        if report.mode == 'unsupported' then return true end
+        elapsed = elapsed + dt
+        if elapsed < POLL_INTERVAL then return report.mode ~= 'retired' and report.mode ~= 'settling' end
+        local step = elapsed
+        elapsed = 0
+        local ok, sample = pcall(observe, world, own)
+        if not ok then
+            -- A broken/unsupported observer must never permanently suppress the fleet.
+            refs, arrival_refs, stable = {}, {}, 0
+            report.mode, report.references = 'unsupported', 0
+            diagnostic('observer unavailable or ambiguous; preserving ordinary formation')
+            return true
+        end
+        report.camera_available = sample.camera
+        if #sample.candidates < REF_LIMIT then
+            -- No qualified replacement set: do not infer travel from an empty query.
+            refs, arrival_refs, stable = {}, {}, 0
+            report.mode, report.references = 'unarmed', 0
+            diagnostic('insufficient validated native references; preserving ordinary formation')
+            return true
+        end
+        if report.mode == 'retired' or report.mode == 'settling' then
+            if not sample.camera then
+                arrival_refs, stable = {}, 0
+                report.mode = 'retired'
+                return false
+            end
+            local present = sample.arrival_present
+            if #arrival_refs == 0 then
+                arrival_refs = sample.candidates; stable = 0; present = REF_LIMIT
+            end
+            if present ~= REF_LIMIT then
+                -- Do not wait indefinitely on an ambiguous continuously-changing set.
+                refs, arrival_refs, stable = {}, {}, 0
+                report.mode, report.references = 'unsupported', 0
+                diagnostic('replacement references unstable; preserving ordinary formation')
+                return true
+            end
+            stable = stable + step
+            report.mode = 'settling'
+            if stable < STABLE_INTERVAL then return false end
+            refs, arrival_refs, stable = arrival_refs, {}, 0
+            report.mode, report.references = 'tracking', #refs
+            diagnostic('stable bridge presentation restored; rebuilding cosmetic formation')
+            return true
+        end
+        if #refs == REF_LIMIT then
+            local present, absent = sample.present, sample.absent
+            if absent == REF_LIMIT then
+                refs, arrival_refs, stable = {}, {}, 0
+                report.mode, report.references = 'retired', 0
+                report.generation = report.generation + 1
+                diagnostic('validated native generation replaced; retiring cosmetic bridge formation')
+                return false
+            end
+            if present == REF_LIMIT then return true end
+            -- Partial disappearance is not the observed simultaneous generation cut.
+            refs = sample.camera and sample.candidates or {}
+            report.mode = #refs == REF_LIMIT and 'tracking' or 'unarmed'
+            report.references = #refs
+            diagnostic('partial native reference loss; preserving ordinary formation')
+            return true
+        end
+        if sample.camera then
+            refs = sample.candidates
+            report.mode, report.references = 'tracking', #refs
+        end
+        return true -- identity at startup never prevents normal bridge creation
+    end
+    return observer
+end
+bridge_watch = make_bridge_watch()
+
 local last_state, settle, poll = 0, 0, 0
 local dead = false
 local function tick(dt)
@@ -579,12 +747,14 @@ local function tick(dt)
         if state.world then
             clear()
             log('scene cleared on level transition')
+        else
+            bridge_watch:reset(nil)
         end
         last_state, settle, poll = game, 0, 0
         return
     end
     if last_state ~= game then
-        if state.world then clear() end
+        if state.world then clear() else bridge_watch:reset(nil) end
         settle, poll, last_state = 0, 0, game
     end
     settle = settle + dt
@@ -599,6 +769,15 @@ local function tick(dt)
         return
     end
     if not world or not world_exists(world) then return end
+
+    if scene.name == 'ship' and not bridge_watch:allow(world, state.units, dt) then
+        if state.world then
+            clear(true) -- retain observer across same-world native scene replacement
+            settle, poll = 0, 0
+            log('cosmetic bridge formation retired for native scene lifecycle')
+        end
+        return
+    end
 
     if not state.world then
         poll = poll + dt

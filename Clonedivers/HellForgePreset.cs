@@ -52,7 +52,7 @@ public static class HellForgePreset
         ("local.operation-reroller", "Operation Reroller", "0.1.6"),
         (FasterCorpseCleanup, "Faster Corpse Cleanup", "1.0.6-clonedivers.4"),
         ("cowboybingus.vanilla-plus-megapack", "Vanilla Plus Megapack", "0.2.1-clonedivers.1"),
-        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.8"),
+        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.10"),
         ("local.mod-9fd7880666f6", "SEAF Squad Stratagems", "0.1.4-clonedivers.3"),
         (BingusSharedLoader, "Bingus Shared Loader - v20", ""),
         (SmarterSeaf, "Smarter SEAF 1.0.4", ""),

@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit, offline-capture & 65,672-unit D11 stress suite for empire-camera-pullback 0.1.3.
+/* Comprehensive C11 unit, offline-capture & 65,672-unit D11 stress suite for empire-camera-pullback 0.1.7.
  * Exercises the exact production implementation in ../src/camera_pullback.c across:
  *   1. INI parsing, defaults, UTF-8 BOM, clamping, and fail-closed allow_experimental_spring_arm.
  *   2. All 61 Compact LEGO (resource, expected_node_count) pairs + vanilla node-count rejection.
@@ -644,8 +644,8 @@ static void test_options_parser_and_bounds(const char* temp_dir)
     TEST_CHECK(opts.enabled == 1, "default enabled");
     TEST_CHECK(opts.ship_walk_enabled == 0, "default ship_walk_enabled == false");
     TEST_CHECK(opts.allow_experimental_spring_arm == 0, "default allow_experimental_spring_arm == false");
-    TEST_NEAR(opts.walker_pullback_distance, 2.80f, 1e-4f, "default walker pullback");
-    TEST_NEAR(opts.walker_lift_z, 1.65f, 1e-4f, "default walker lift");
+    TEST_NEAR(opts.walker_pullback_distance, 4.80f, 1e-4f, "default walker pullback clears enlarged hull");
+    TEST_NEAR(opts.walker_lift_z, 2.40f, 1e-4f, "default walker lift clears enlarged hull");
 
     const char* raw_ini =
         "\xEF\xBB\xBF; UTF-8 BOM + comment\r\n"
@@ -1658,6 +1658,6 @@ int main(int argc, char** argv)
     test_peer_titanfall_1p_coordination_and_base_pose_handoff();
     test_live_bug_a_106node_atst_cab_clearance_and_self_hit_skip();
 
-    printf("empire-camera-pullback v0.1.6 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
+    printf("empire-camera-pullback v0.1.7 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

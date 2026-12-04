@@ -1,5 +1,6 @@
 param(
-    [string]$ZigRoot = ''
+    [string]$ZigRoot = '',
+    [string]$SdkRoot = 'D:\HellForge\app\sdk'
 )
 $ErrorActionPreference = 'Stop'
 $mod = $PSScriptRoot
@@ -8,7 +9,9 @@ $zigRoot = if ($ZigRoot) { $ZigRoot }
     elseif (Test-Path -LiteralPath 'D:\ClaudeWork\workstreams-v21\code-mods\tools\zig\zig.exe') { 'D:\ClaudeWork\workstreams-v21\code-mods\tools\zig' }
     else { throw 'Offline Zig toolchain not found on D:\ClaudeWork' }
 
-$sdkSrc = if (Test-Path -LiteralPath 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk\hellforge_mod.h') {
+$sdkSrc = if (Test-Path -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h')) {
+    $SdkRoot
+} elseif (Test-Path -LiteralPath 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk\hellforge_mod.h') {
     'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk'
 } else {
     throw 'HellForge SDK v20 headers not found at D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk'

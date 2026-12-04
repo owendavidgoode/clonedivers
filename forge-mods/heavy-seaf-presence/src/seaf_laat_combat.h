@@ -133,6 +133,7 @@ struct HeavyTrackedLaat {
     int32_t last_hm_hp;
     int have_hm_hp;
     int aa_doomed;
+    int32_t synthetic_aa_damage;
     int untargeted_cleared;
     int ever_released_cargo;
     int impact_fx_spawned;
@@ -200,7 +201,6 @@ static int g_move_object_hooked;
 static int g_set_velocity_pin_state;
 static int g_mark_replicated_pin_state;
 static int g_bhv_face_pin_state;
-static int g_exp130_support_state; /* 0 = untried, 1 = supported, -1 = fallback 153u */
 static int g_laat_pkgs_warmed;
 static float g_laat_scan_accum_s;
 static uint32_t g_laat_rng = 0xA341316Cu;
@@ -1025,15 +1025,9 @@ static inline void HeavyLaatSpawnCrashImpactExplosions(const float pos[3])
     /* 1. Primary shuttle destruction blast (39u = HF_EXPLOSION_GUNSHIP_BEHAVIOR, 0 external packages) */
     (void)g_api->spawn_explosion(g_mod, HF_EXPLOSION_GUNSHIP_BEHAVIOR, pos);
 
-    /* 2. Dropship crash fireball (130u = HF_EXPLOSION_DROPSHIPCRASH; fallback to catalogued 153u + 81u if refused) */
-    if (g_exp130_support_state >= 0) {
-        int rc130 = g_api->spawn_explosion(g_mod, HF_EXPLOSION_DROPSHIPCRASH, pos);
-        if (rc130 != 0) {
-            g_exp130_support_state = 1;
-            return;
-        }
-        g_exp130_support_state = -1;
-    }
+    /* 2. Catalogued core crash effects (153u + 81u, zero external packages).
+     * DropshipCrash 130 has an SDK name but no loader package-closure row;
+     * probing it generated a predictable refusal in the December playtest. */
     (void)g_api->spawn_explosion(g_mod, HF_EXPLOSION_DROPSHIP_BEHAVIOR, pos);
     (void)g_api->spawn_explosion(g_mod, HF_EXPLOSION_DROPSHIP_VEHICLE_CRASH, pos);
 }
@@ -1366,9 +1360,15 @@ static inline int HeavyLaatEnrollEntity(uintptr_t game, uint32_t eid, uint64_t r
         slot.last_hm_hp = hm_hp;
         slot.have_hm_hp = 1;
     }
-    if (!already_released) {
+    /* Only the shootdown cohort is exposed to deliberate native AI targeting.
+     * Survivor transports retain their native approach protection; stray and
+     * player hits still flow through HealthManager and can cause real crashes. */
+    if (!already_released && slot.aa_doomed) {
         HeavyLaatClearUntargetedFlag(game, slot);
     }
+    Log("SEAF_LAAT_ENROLL: shuttle=%u res=0x%016llx cohort=%s cargo_released=%d native_ai_exposed=%d",
+        eid, (unsigned long long)verified_res, slot.aa_doomed ? "shootdown" : "survivor",
+        already_released, slot.untargeted_cleared);
     return 1;
 }
 
@@ -1659,6 +1659,10 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
 
             float alt_above_ground = pos[2] - slot.ground_z;
             if (cargo_released || (slot.age_s > 4.0f && alt_above_ground <= 4.5f)) {
+                Log("SEAF_LAAT_ARRIVAL: shuttle=%u cohort=%s outcome=%s age=%.1fs hp=%d synthetic_damage=%d",
+                    slot.entity, slot.aa_doomed ? "shootdown" : "survivor",
+                    cargo_released ? "cargo_released" : "touchdown_only", (double)slot.age_s,
+                    slot.combat_hp, slot.synthetic_aa_damage);
                 /* Safely touched down / unloaded troops! Reset shootdown streak and transition to departing. */
                 slot.ever_released_cargo = 1;
                 g_consecutive_laat_shootdowns = 0u;
@@ -1696,6 +1700,18 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                                     pos[1] + vel[1] * 0.12f + ((float)((int)((jr >> 8) & 0xFFu) - 128) / 64.0f),
                                     pos[2] + ((float)((int)((jr >> 16) & 0x7Fu) - 64) / 64.0f)
                                 };
+                                /* Survivor rolls get visible near misses. Otherwise these
+                                 * owned projectiles add uncapped native hit damage on top of
+                                 * synthetic grazing damage, defeating the survivor budget. */
+                                if (!slot.aa_doomed) {
+                                    float ax = pos[0] - aa_origins[b % stored_origins][0];
+                                    float ay = pos[1] - aa_origins[b % stored_origins][1];
+                                    float alen = sqrtf(ax * ax + ay * ay);
+                                    if (alen > 1.0f) {
+                                        aim[0] += -ay / alen * 24.0f;
+                                        aim[1] += ax / alen * 24.0f;
+                                    } else aim[0] += 24.0f;
+                                }
                                 HeavyLaatFireAaBolt(aa_origins[b % stored_origins], aim);
                             }
                             ++g_total_laat_aa_volleys;
@@ -1709,6 +1725,15 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                         } else if (nearby_enemies >= 20u) {
                             aa_dmg = 38;
                         }
+                        /* A survivor roll must survive our synthetic flak even during a long
+                         * approach. Keep real projectile damage independent: never heal HP. */
+                        if (!slot.aa_doomed) {
+                            const int32_t budget = (HEAVY_LAAT_COMBAT_MAX_HP - HEAVY_LAAT_CRASH_THRESHOLD_HP) / 3;
+                            int32_t remaining = budget - slot.synthetic_aa_damage;
+                            if (remaining < 0) remaining = 0;
+                            if (aa_dmg > remaining) aa_dmg = remaining;
+                        }
+                        slot.synthetic_aa_damage += aa_dmg;
                         slot.combat_hp -= aa_dmg;
                         if (hrec >= 0x10000u) {
                             int32_t write_hp = (slot.combat_hp > 1) ? slot.combat_hp : 1;

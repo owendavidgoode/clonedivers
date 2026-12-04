@@ -164,6 +164,36 @@ static inline int ChaosChoose(const ChaosConfig* c, int native, int difficulty, 
     return ChaosChooseEx(c, native, difficulty, 0, draw);
 }
 
+/* Population target, including native director enemies and queued arrivals.
+ * Whole squads make this approximate; unavailable factions wait rather than
+ * redirecting their share into another foreign faction. */
+static inline int ChaosChoosePopulationTarget(int native, const int live[3], int batch, unsigned ready_mask)
+{
+    if (native < 0 || native >= 3 || !live || batch <= 0) return -1;
+    for (int f = 0; f < 3; ++f) if (live[f] < 0) return -1;
+    int64_t total = (int64_t)live[0] + live[1] + live[2] + batch;
+    int chosen = -1;
+    int64_t best = 0;
+    for (int f = 0; f < 3; ++f) {
+        int64_t deficit = total * (f == native ? 80 : 10) - (int64_t)live[f] * 100;
+        if ((ready_mask & (1u << f)) && deficit > best) { chosen = f; best = deficit; }
+    }
+    return chosen;
+}
+
+/* Only equal positive FOREIGN maxima rotate. A larger deficit or native choice
+ * remains decisive; read-only selection never records dispatch history. */
+static inline int ChaosChoosePopulationTargetFair(int native, const int live[3], int batch,
+                                                 unsigned ready_mask, int last_foreign)
+{
+    int chosen = ChaosChoosePopulationTarget(native, live, batch, ready_mask);
+    if (chosen < 0 || chosen == native || chosen != last_foreign) return chosen;
+    int other = 3 - native - chosen;
+    if (other >= 0 && other < 3 && (ready_mask & (1u << other)) &&
+        live[other] == live[chosen]) return other;
+    return chosen;
+}
+
 /* Anti-repeat foreign faction selector: boosts the alternate foreign faction 2.5x after a wave of `last_foreign`
  * so both off-planet Chaos factions rotate consistently throughout the entire mission. */
 static inline int ChaosChooseForeignRotated(const ChaosConfig* c, int native, int difficulty, int last_foreign, uint32_t draw)
@@ -207,7 +237,7 @@ static inline int ChaosEffectiveSquadSize(const ChaosConfig* c, const ChaosEvide
     return sq > 0 ? sq : 0;
 }
 
-static inline const char* ChaosRefuseEx(const ChaosConfig* c, const ChaosEvidence* e, int type, int allow_native)
+static inline const char* ChaosRefuseSizedEx(const ChaosConfig* c, const ChaosEvidence* e, int type, int allow_native, int min_wave)
 {
     if (!c->enabled) return "disabled";
     if (!e->host) return "not_host";
@@ -219,7 +249,7 @@ static inline const char* ChaosRefuseEx(const ChaosConfig* c, const ChaosEvidenc
     if (!e->resident) return "faction_packages_not_resident";
     if (!e->peers) return "peer_and_late_join_barrier_unqualified";
     if (!e->population_known) return "owned_population_unknown";
-    int min_wave = ChaosMinWaveSize(c);
+    if (min_wave < 1) min_wave = 1;
     if (e->total_live < 0 || e->live[type] < 0 || e->mission_spawned < 0 ||
         c->total_cap - e->total_live < min_wave ||
         c->faction_cap - e->live[type] < min_wave)
@@ -229,6 +259,76 @@ static inline const char* ChaosRefuseEx(const ChaosConfig* c, const ChaosEvidenc
     if (!e->constructor) return "networked_enemy_constructor_unqualified";
     if (!e->arrival) return "faction_arrival_unqualified";
     return NULL;
+}
+
+static inline const char* ChaosRefuseEx(const ChaosConfig* c, const ChaosEvidence* e, int type, int allow_native)
+{
+    return ChaosRefuseSizedEx(c, e, type, allow_native, ChaosMinWaveSize(c));
+}
+
+static inline int ChaosNormalDesiredRoom(const int planned[3], int native, int chosen)
+{
+    if (!planned || native < 0 || native >= 3 || chosen < 0 || chosen >= 3) return 0;
+    for (int f = 0; f < 3; ++f) if (planned[f] < 0) return 0;
+    if (chosen == native) {
+        int64_t deficit = -((int64_t)planned[native]);
+        for (int f = 0; f < 3; ++f) if (f != native) deficit += 4 * (int64_t)planned[f];
+        return deficit <= 0 ? 0 : deficit > 6 ? 6 : (int)deficit;
+    }
+    int desired = planned[native] / 8 + (planned[native] % 8 != 0);
+    if (desired > 32) desired = 32;
+    return desired > planned[chosen] ? desired - planned[chosen] : 0;
+}
+
+static inline int ChaosChooseNormalPopulationTarget(int native, const int planned[3], unsigned ready, int last_foreign)
+{
+    for (int f = 0; f < 3; ++f)
+        if (ChaosNormalDesiredRoom(planned,native,f) <= 0) ready &= ~(1u << f);
+    return ChaosChoosePopulationTargetFair(native,planned,1,ready,last_foreign);
+}
+
+/* Normal Clone Wars concurrent admission only. Source lifetime expenditure remains
+ * telemetry; the copied evidence budget is explicitly current commitments. */
+static inline int ChaosNormalAdaptiveAdmission(const ChaosConfig* base, const ChaosEvidence* owned,
+                                               const int planned[3], int native, int chosen,
+                                               ChaosConfig* admission, ChaosEvidence* committed)
+{
+    if (!base || !owned || !planned || !admission || !committed ||
+        native < 0 || native >= 3 || chosen < 0 || chosen >= 3) return 0;
+    if (owned->total_live < 0 || owned->mission_spawned < 0) return 0;
+    for (int f = 0; f < 3; ++f) if (planned[f] < 0 || owned->live[f] < 0) return 0;
+    *admission = *base;
+    *committed = *owned;
+    /* Tracking can age out a still-live far actor. Count recognized foreign
+     * population conservatively against concurrent capacity, including other
+     * sources, so untracking cannot create replacement headroom. */
+    if (committed->total_live > 64) committed->total_live = 64;
+    for (int f = 0; f < 3; ++f) if (f != native && planned[f] > committed->live[f]) {
+        int extra = planned[f] - committed->live[f];
+        committed->live[f] = planned[f];
+        if (extra >= 64 - committed->total_live) committed->total_live = 64;
+        else committed->total_live += extra;
+    }
+    admission->total_cap = 64;
+    admission->faction_cap = chosen == native ? 6 : 32;
+    admission->mission_budget = 64;
+    committed->mission_spawned = committed->total_live;
+    int remaining = ChaosNormalDesiredRoom(planned,native,chosen);
+    if (chosen == native && remaining > 6 - owned->live[chosen]) remaining = 6 - owned->live[chosen];
+    if (admission->squad_size > 4) admission->squad_size = 4;
+    if (admission->squad_size > remaining) admission->squad_size = remaining;
+    if (admission->squad_size <= 0) return 0;
+    return ChaosEffectiveSquadSize(admission, committed, chosen);
+}
+
+static inline unsigned ChaosNormalAdmissionReadyMask(const ChaosConfig* base,const ChaosEvidence* owned,
+                                                     const int planned[3],int native,unsigned ready)
+{
+    for(int f=0;f<3;++f) {
+        ChaosConfig local;ChaosEvidence committed;
+        if(ChaosNormalAdaptiveAdmission(base,owned,planned,native,f,&local,&committed)<=0)ready&=~(1u<<f);
+    }
+    return ready;
 }
 
 static inline const char* ChaosRefuse(const ChaosConfig* c, const ChaosEvidence* e, int type)
@@ -753,7 +853,7 @@ static uint32_t ChaosNarrowIgnoreMask(uint32_t cur_ignore, uint32_t own_mask,
 
 #define CHAOS_SHARE_KEY_STATE 0x4348414F53303330ULL /* "CHAOS030" */
 #define CHAOS_SYNC_MAGIC      0x334F4843u           /* "CHO3" */
-#define CHAOS_SYNC_VERSION    3u
+#define CHAOS_SYNC_VERSION    4u
 
 #define CHAOS_MAX_PEERS            4
 #define CHAOS_LATE_JOIN_HELLO_S    10.0
@@ -784,6 +884,7 @@ typedef struct ChaosSharedState {
     uint8_t empire_mode;
     uint8_t reserved_pad[5];
     uint32_t gunship_net_ids[2];
+    uint64_t host_peer;      /* Named LocalUser.host_peer: reject stale rows from a previous host. */
 } ChaosSharedState;
 
 typedef struct ChaosPeerMsg {
@@ -797,7 +898,7 @@ typedef struct ChaosPeerMsg {
 } ChaosPeerMsg;
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(ChaosSharedState) == 40, "ChaosSharedState must fit HF_SHARE_VALUE_MAX (64)");
+_Static_assert(sizeof(ChaosSharedState) == 48, "ChaosSharedState must fit HF_SHARE_VALUE_MAX (64)");
 _Static_assert(sizeof(ChaosPeerMsg) == 16, "ChaosPeerMsg fixed wire layout");
 #endif
 

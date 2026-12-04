@@ -1,4 +1,4 @@
-/* Configuration parser, bounds clamping, and defaults for titanfall-walker-hud 0.1.0. */
+/* Configuration parser, bounds clamping, and defaults for titanfall-walker-hud 0.1.2. */
 #ifndef TFH_OPTIONS_H
 #define TFH_OPTIONS_H
 

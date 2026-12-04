@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.0.
+/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.2.
  * Exercises:
  *   1. INI parsing, UTF-8 BOM, bounds clamping, and VK_F8 (0x77) editor collision refusal.
  *   2. Compass heading [0..360), pitch [-89..+89], and signed shortest hull-vs-look delta wrap.
@@ -7,7 +7,7 @@
  *   4. Smart walker gating: 198-node Clonedivers AT-TE admitted across all 4 walker IDs, 106-node /
  *      high-pelvis Empire 2.28x AT-ST skipped by default (and admitted when enable_on_atst = true),
  *      and non-walker mounts (Hellpod / Pelican / FRV) rejected.
- *   5. Non-modal HfScreen open/close transitions, 0.55s boot shutter, 0.20s closing animation, and
+ *   5. Non-modal HfScreen open/close transitions, 0.15s boot shutter, 0.20s closing animation, and
  *      aspect-adaptive HfDraw primitives on 16:9 (1920x1080) and 21:9 (2520x1080), including critical HP alert.
  *   6. F7 (0x76) 1P Forward-Canopy / 3P Tactical dual-view camera toggle, synchronous Havok cliff-wall
  *      raycast clamping, unoverwritten-pose drift guard, disembark & 4->5 teardown pose restoration,
@@ -284,6 +284,7 @@ static struct {
     uint32_t texts;
     uint32_t clips_pushed;
     uint32_t clips_popped;
+    HfColour last_text_colour;
     char seen_texts[64][96];
 } g_draw_stats;
 
@@ -314,6 +315,7 @@ static float DrawTextFn(float x, float y, const char* utf8, float sz, uint32_t f
         snprintf(g_draw_stats.seen_texts[g_draw_stats.texts % 64u], 96u, "%s", utf8);
     }
     g_draw_stats.texts++;
+    g_draw_stats.last_text_colour = col;
     return utf8 ? (float)strlen(utf8) * 8.0f : 0.0f;
 }
 static float DrawTextWidth(const char* utf8, float sz, uint32_t face)
@@ -613,6 +615,55 @@ static void TestOptionsAndAngles(const char* temp_dir)
     CHECK_NEAR(tfh_wrap_delta_deg(350.0f, 10.0f), -20.0f, 1e-3f, "wrap -20 deg across 0/360");
 }
 
+static void TestHudAppearsBeforeCameraDiscovery(void)
+{
+    ResetHarness(kTfhWalkerResources[0], 198u, 2.06f);
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_u_cam.cam_count = 0;
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    TfhPoseTelemetry pt;
+    TfhSnapshotAllTelemetry(NULL, &pt);
+    CHECK(g_screen_open_state == 1 && pt.mounted && !pt.optics_ready,
+          "boarding HUD opens while render camera scan is still pending");
+    CHECK(g_set_pose_calls == 0, "pending optics never write a camera pose");
+    HfDraw draw = {0};
+    draw.size = sizeof draw; draw.width = 1920; draw.height = 1080;
+    draw.rect = DrawRect; draw.lines = DrawLines; draw.polygon = DrawPolygon;
+    draw.circle = DrawCircle; draw.text = DrawTextFn;
+    HfInput input = {0}; input.size = sizeof input;
+    g_opts.hud_opacity = 0.5f;
+    memset(&g_draw_stats, 0, sizeof g_draw_stats);
+    CHECK(g_registered_screen.draw(NULL, &draw, &input, 0.075f) == 1 &&
+          SeenDrawText("WALKER LINK ACTIVE // OPTICS SYNC") && g_draw_stats.texts == 1u,
+          "pending optics renders actual sync text without invented compass telemetry");
+    CHECK((g_draw_stats.last_text_colour >> 24) >= 57u && (g_draw_stats.last_text_colour >> 24) <= 58u,
+          "pending text alpha respects half opacity and half boot progress");
+    g_opts.hud_toggle_vk = 0x78u;
+    g_testSimulatedVkDown = 0x78u;
+    TfhStepDetour(NULL);
+    CHECK(g_screen_open_state == 0 && g_cam.hud_hidden && g_set_pose_calls == 0,
+          "HUD can be hidden during pending optics without writing camera pose");
+    TfhStepDetour(NULL);
+    CHECK(g_cam.hud_hidden, "holding visibility key never toggles repeatedly");
+    g_testSimulatedVkDown = 0u; TfhStepDetour(NULL);
+    g_testSimulatedVkDown = 0x78u; TfhStepDetour(NULL);
+    CHECK(g_screen_open_state == 1 && !g_cam.hud_hidden, "second visibility key press restores pending HUD");
+    g_testSimulatedVkDown = 0x76u;
+    TfhStepDetour(NULL);
+    CHECK(!g_cam.mounted_prev && !g_cam.first_person && g_set_pose_calls == 0,
+          "pending F7 never initializes or writes an unqualified camera");
+    g_testSimulatedVkDown = 0u;
+    g_u_cam.cam_count = 1;
+    TfhStepDetour(NULL);
+    TfhSnapshotAllTelemetry(NULL, &pt);
+    CHECK(pt.optics_ready, "real camera discovery replaces pending optics telemetry");
+    CHECK(!g_cam.first_person, "camera discovery preserves default initial third-person mode after released pending F7");
+    g_u_avatar.graph.link_parent = 0u;
+    TfhStepDetour(NULL);
+    CHECK(g_screen_open_state == 0, "early-open HUD closes on disembark");
+}
+
 static void TestAtteHudLifecycleTelemetryAndAtstGate(void)
 {
     /* Verify all 4 walker resource IDs activate cleanly on 198-node AT-TE */
@@ -658,8 +709,10 @@ static void TestAtteHudLifecycleTelemetryAndAtstGate(void)
     CHECK(SeenDrawText("ROTHANA HEAVY ENG."), "boot sequence displays Rothana AT-TE OS banner");
     CHECK(g_draw_stats.clips_pushed == g_draw_stats.clips_popped && g_draw_stats.clips_pushed == 1u,
           "balanced clip_push / clip_pop on compass tape");
+    CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.10f) == 1 && g_overlay.boot_progress == 1.0f,
+          "walker HUD is fully online within 200ms");
 
-    /* Advance past 0.55s boot (6 x 0.10s frames) into full steady-state HUD on 21:9 ultrawide (2520x1080) */
+    /* Advance past 0.15s boot (6 x 0.10s frames) into full steady-state HUD on 21:9 ultrawide (2520x1080) */
     draw.width = 2520.0f;
     for (int bf = 0; bf < 5; bf++) {
         CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.10f) == 1, "boot ramp frame");
@@ -742,7 +795,34 @@ static void TestDualViewFirstPersonRaycastAndRestore(void)
     g_ray_hit_pt = tfh_v3(0.0f, 3.20f, g_opts.fp_up_offset);
     TfhStepDetour(NULL);
     CHECK_NEAR(g_last_pose[10], 3.20f - g_opts.wall_safety_margin, 1e-4f, "1P canopy clamped safely before cliff wall");
+    /* A near/self hit must retain clear 3P, never collapse into pilot geometry. */
+    g_ray_hit_pt = tfh_v3(0.0f, 2.05f, g_opts.fp_up_offset);
+    g_set_pose_calls = 0;
+    TfhStepDetour(NULL);
+    CHECK(hellforge_tfh_is_first_person_active() == 0 && g_cam.first_person == 1,
+          "near-hit canopy request is unavailable and releases 1P camera ownership");
+    CHECK(g_set_pose_calls == 1, "blocked previous 1P frame restores exact base pose once");
+    CHECK_NEAR(g_last_pose[10], -4.5f, 1e-4f, "blocked canopy restores clear 3P Y");
+    CHECK_NEAR(g_last_pose[11], 3.8f, 1e-4f, "blocked canopy restores clear 3P Z");
+    TfhGameTelemetry blocked_gt; TfhPoseTelemetry blocked_pt;
+    TfhSnapshotAllTelemetry(&blocked_gt, &blocked_pt);
+    CHECK(!blocked_pt.first_person && blocked_pt.first_person_unavailable,
+          "blocked telemetry truthfully reports fallback instead of 1P canopy");
+    HfDraw blocked_draw = {0}; blocked_draw.size = sizeof blocked_draw;
+    blocked_draw.width = 1920; blocked_draw.height = 1080;
+    blocked_draw.rect = DrawRect; blocked_draw.lines = DrawLines; blocked_draw.polygon = DrawPolygon;
+    blocked_draw.circle = DrawCircle; blocked_draw.text = DrawTextFn;
+    memset(&g_draw_stats,0,sizeof g_draw_stats);
+    tfh_render_cockpit_hud(&blocked_draw,&g_opts,&blocked_gt,&blocked_pt,1.0f,0.0f);
+    CHECK(SeenDrawText("OPTICS: 3P (1P BLOCKED)") && !SeenDrawText("OPTICS: 1P CANOPY"),
+          "actual blocked branch draws unavailable optics without falsely labeling 1P");
+    CHECK(!tfh_canopy_clearance_ok(tfh_v3(0,0,0),tfh_v3(.017f,-.027f,.161f),tfh_v3(0,0,0),2.35f),
+          "saved D1 near-pilot 0.164m camera displacement is rejected");
     g_ray_hit = 0;
+    TfhStepDetour(NULL);
+    TfhSnapshotAllTelemetry(NULL,&blocked_pt);
+    CHECK(hellforge_tfh_is_first_person_active() == 1 && blocked_pt.first_person && !blocked_pt.first_person_unavailable,
+          "unobstructed legitimate canopy recovers without skipping wall collision checks");
 
     /* Press F7 again -> restores exact unmodified 3P base pose (-4.5, 3.8)! */
     g_set_pose_calls = 0;
@@ -1094,6 +1174,7 @@ int main(int argc, char** argv)
 {
     const char* temp_dir = (argc > 1) ? argv[1] : "";
     TestOptionsAndAngles(temp_dir);
+    TestHudAppearsBeforeCameraDiscovery();
     TestAtteHudLifecycleTelemetryAndAtstGate();
     TestDualViewFirstPersonRaycastAndRestore();
     TestRelocated4096EntityManagerRaycastStrideAndPeerCoexistence();
@@ -1103,6 +1184,6 @@ int main(int argc, char** argv)
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.1.0 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.1.2 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }

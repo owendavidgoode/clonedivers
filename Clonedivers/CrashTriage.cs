@@ -230,10 +230,13 @@ public static class CrashTriage
         var codeLabel = exitCode is { } code && code != 0
             ? ((uint)code >= 0x10000u ? $"exit 0x{(uint)code:X8}" : $"exit {code}")
             : (hasCrashDump ? "crash dump recorded" : "abnormal exit");
+        var freezeReported = allSessionLines.Any(line => line.Contains(
+            "freeze: the game's clock has not moved", StringComparison.OrdinalIgnoreCase));
         return new(
             Kind: CrashKind.UnexpectedCrash,
             ExitCode: exitCode,
-            Summary: $"Helldivers 2 closed unexpectedly ({codeLabel}).",
+            Summary: $"Helldivers 2 closed unexpectedly ({codeLabel})." +
+                (freezeReported ? " This session also recorded a game-clock freeze." : ""),
             RecommendedAction: "Run Verify & Repair if files changed, or share the Discord report for help.",
             SuggestStepDown: false,
             SuggestedTierId: null,
@@ -616,11 +619,12 @@ public static class CrashTriage
         if (allLines.Count == 0) return [];
 
         var prioritized = allLines
-            .Where(l => Regex.IsMatch(l, @"(crash:|error|exception|fault|fail|hung|out of memory|ALAMO041|pasta|passt|700AFB|626296)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            .Where(l => Regex.IsMatch(l, @"(crash:|freeze: (?:the game's clock has not moved|thread\b)|error|exception|fault|fail|hung|out of memory|ALAMO041|pasta|passt|700AFB|626296)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             .TakeLast(maxLines)
             .ToList();
 
-        if (prioritized.Count >= Math.Min(3, allLines.Count) || prioritized.Count == maxLines)
+        if (prioritized.Count >= Math.Min(3, allLines.Count) || prioritized.Count == maxLines ||
+            prioritized.Any(line => line.Contains("freeze: the game's clock has not moved", StringComparison.OrdinalIgnoreCase)))
             return prioritized.Select(SanitizeLogLine).ToList();
 
         return allLines.TakeLast(maxLines).Select(SanitizeLogLine).ToList();

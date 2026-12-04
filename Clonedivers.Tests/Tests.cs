@@ -35,6 +35,12 @@ static class TestProgram
     static int Main(string[] args)
     {
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine("UNHANDLED TEST EXCEPTION: " + e.ExceptionObject); Environment.Exit(3); };
+        if (args is ["--appearance-catalog-only"])
+        {
+            AppearanceCatalogTests.Run(Check);
+            Console.WriteLine(failures == 0 ? "ALL APPEARANCE CATALOG CHECKS PASSED" : $"{failures} CATALOG CHECK(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
         if (args is ["--forge-upgrade-routing-only"])
         {
             Avalonia.AppBuilder.Configure<Clonedivers.Ui.ForgeAvaloniaApp>().UsePlatformDetect().SetupWithoutStarting();
@@ -270,6 +276,7 @@ static class TestProgram
             ExperienceTests.Run(root, Check);
             SessionLogTests.Run(root, Check);
             TelemetryTests.Run(root, Check);
+            AppearanceCatalogTests.Run(Check);
             Task.Run(() => HellForgeTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => HellForgeTests.CrashDiagnosticsTests(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => ForgeFormRecoveryTests.Run(root, Check)).GetAwaiter().GetResult();

@@ -2,11 +2,15 @@
 #include <stdarg.h>
 
 static unsigned checks, subscriptions, ticks, fail_subscription, skipped_logs, fallback_logs, landing_logs, preload_ready_logs;
+static unsigned normal_population_logs;
 static unsigned preload_deferred_logs, g_pkg_request_calls, g_pkg_requested_items, g_lookup_pkg_calls;
 static unsigned g_pkg_release_calls, g_pkg_released_items, g_pkg_double_free_errors;
 static unsigned g_remove_entity_calls, g_req_entity_spawn_calls;
 static unsigned g_load_package_calls, g_rearm_logs;
 static int g_mock_fail_entity_spawn = 0;
+static int g_mock_return_roster_entities = 0;
+static unsigned g_mock_roster_entity_count = 0u;
+static uint8_t g_mock_roster_slots[64][24];
 static HfListener g_mock_on_mission_end = NULL;
 static uint32_t g_last_removed_entity, g_last_spawned_entity;
 static uint64_t g_last_spawned_resource;
@@ -14,10 +18,11 @@ static float g_last_spawned_pose[3];
 static unsigned g_atte_spawn_seen, g_gunship_spawn_seen;
 static unsigned spawn_logs, spawn_summary_logs, spawn_unmapped_logs, transport_spawn_logs, wave_complete_logs, wave_timeout_logs;
 static unsigned air_run_logs, gunship_spawn_logs, skybox_orbital_logs;
+static unsigned air_payload_wait_logs, air_payload_ok_logs, air_payload_expired_logs;
 static unsigned peer_observe_logs, host_migration_logs, peer_leave_logs;
 static unsigned role = HF_SESSION_SOLO, game_state = HF_STATE_MISSION;
 static char fixture[1800];
-static uint32_t g_mock_dead_entities[32];
+static uint32_t g_mock_dead_entities[64];
 static int g_mock_dead_count = 0;
 static int g_mock_auth_deny_entity = 0;
 static uint8_t g_mock_local_user_mem[0xC000];
@@ -111,6 +116,7 @@ static void Log(HfMod* m, const char* format, ...)
     va_start(ap, format);
     vsnprintf(buf, sizeof buf, format, ap);
     va_end(ap);
+    if (strstr(buf, "CHAOS_POPULATION_TARGET:")) ++normal_population_logs;
     if (strstr(buf, "CHAOS_SKIP")) ++skipped_logs;
     if (strstr(buf, "CHAOS_TRANSPORT_FALLBACK")) ++fallback_logs;
     if (strstr(buf, "CHAOS_LANDING")) ++landing_logs;
@@ -122,6 +128,9 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_SPAWN_UNMAPPED:")) ++spawn_unmapped_logs;
     if (strstr(buf, "CHAOS_TRANSPORT_SPAWN:")) ++transport_spawn_logs;
     if (strstr(buf, "CHAOS_AIR_RUN:")) ++air_run_logs;
+    if (strstr(buf, "CHAOS_AIR_PAYLOAD:") && strstr(buf, "outcome=waiting")) ++air_payload_wait_logs;
+    if (strstr(buf, "CHAOS_AIR_PAYLOAD:") && strstr(buf, "outcome=requested_not_impact_proof")) ++air_payload_ok_logs;
+    if (strstr(buf, "CHAOS_AIR_PAYLOAD_EXPIRED:")) ++air_payload_expired_logs;
     if (strstr(buf, "CHAOS_GUNSHIP_SPAWN:")) ++gunship_spawn_logs;
     if (strstr(buf, "CHAOS_SKYBOX_ORBITAL:")) ++skybox_orbital_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
@@ -160,6 +169,8 @@ static int OnTick(HfMod* m, HfTickCallback cb, void* u)
 static int g_mock_smoke_state = 0;
 static unsigned g_mock_explosion_calls = 0;
 static uint32_t g_mock_explosion_type = 0;
+static int g_mock_explosion_waits = 0;
+static float g_mock_explosion_pos[3];
 
 static int MockLoadPackage(HfMod* m, uint64_t pkg)
 {
@@ -183,11 +194,21 @@ static int MockSpawnExplosion(HfMod* m, uint32_t type, const float pos[3])
     (void)m; (void)pos;
     ++g_mock_explosion_calls;
     g_mock_explosion_type = type;
+    memcpy(g_mock_explosion_pos, pos, sizeof g_mock_explosion_pos);
+    if (g_mock_explosion_waits != 0) {
+        if (g_mock_explosion_waits > 0) --g_mock_explosion_waits;
+        return HF_ACT_WAITING;
+    }
     return HF_ACT_REQUESTED;
 }
 
 /* Fake game.dll & helldivers2.exe memory arenas */
 static uint8_t* g_arena_game;
+static uintptr_t MockGlobal(HfMod* mod, const char* name)
+{
+    (void)mod;
+    return g_arena_game && !strcmp(name, "LocalUser") ? (uintptr_t)(g_arena_game + CHAOS_LOCAL_USER_RVA) : 0u;
+}
 static uint8_t* g_arena_exe;
 static const size_t kArenaGameSize = 0x4800000u;
 static const size_t kArenaExeSize  = 0x1B50000u;
@@ -392,7 +413,7 @@ static void MockRemoveEntity(void* em_root, uint32_t entity)
 {
     ++g_remove_entity_calls;
     g_last_removed_entity = entity;
-    if (g_mock_dead_count < 32) {
+    if (g_mock_dead_count < 64) {
         g_mock_dead_entities[g_mock_dead_count++] = entity;
     }
     if (em_root) {
@@ -627,6 +648,18 @@ static void* MockSpawnRosterRow(void* dir, const void* row, const float pos[3], 
     ++g_roster_calls;
     g_last_roster_flags = flags;
     g_last_roster_kind = kind;
+    if (g_mock_return_roster_entities && g_mock_roster_entity_count < 64u) {
+        unsigned n = g_mock_roster_entity_count++;
+        uint32_t entity = 80000u + n;
+        uint64_t resource = 0u;
+        memcpy(&resource, (const uint8_t*)row + 8u, 8u);
+        memset(g_mock_roster_slots[n], 0, sizeof g_mock_roster_slots[n]);
+        memcpy(g_mock_roster_slots[n] + 8u, &entity, 4u);
+        uint8_t* descriptor = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (500u + n) * UK_EM_DESCRIPTOR_STRIDE;
+        memcpy(descriptor, &resource, 8u);
+        memcpy(descriptor + 8u, &entity, 4u);
+        return g_mock_roster_slots[n];
+    }
     return NULL;
 }
 
@@ -905,6 +938,9 @@ static void ResetMockCountersAndModState(void)
     g_load_package_calls = 0u;
     g_rearm_logs = 0u;
     g_mock_fail_entity_spawn = 0;
+    g_mock_return_roster_entities = 0;
+    g_mock_roster_entity_count = 0u;
+    memset(g_mock_roster_slots, 0, sizeof g_mock_roster_slots);
     g_mock_explosion_calls = 0;
     g_mock_explosion_type = 0;
     g_transport_calls = g_roster_calls = g_fx_calls = g_burst_calls = 0;
@@ -942,6 +978,7 @@ static void ResetMockCountersAndModState(void)
     memset(g_mock_local_user_mem, 0, sizeof g_mock_local_user_mem);
     uint64_t lp = 1001ULL;
     memcpy(g_mock_local_user_mem + 0xB398u, &lp, 8);
+    memcpy(g_mock_local_user_mem + offsetof(HfLocalUser, host_peer), &lp, 8);
     if (g_arena_game) {
         void* uptr = g_mock_local_user_mem;
         memcpy(g_arena_game + CHAOS_LOCAL_USER_RVA, &uptr, 8);
@@ -1424,6 +1461,7 @@ static void TestHostClientSplitAndLateJoin(HfApi* channel_api)
     /* Simulate Host already in mission with shared state snapshot */
     ChaosSharedState host_st = {0};
     host_st.magic = CHAOS_SYNC_MAGIC;
+    host_st.host_peer = 1001ULL;
     host_st.version = CHAOS_SYNC_VERSION;
     host_st.native_faction = CHAOS_BUGS;
     host_st.landed = 1u;
@@ -1531,6 +1569,7 @@ static void TestMidMissionHostMigration(void)
     }
     ChaosSharedState st = {0};
     st.magic = CHAOS_SYNC_MAGIC; st.version = CHAOS_SYNC_VERSION;
+    st.host_peer = 1001ULL;
     st.native_faction = CHAOS_BUGS; st.landed = 1u;
     st.mission_spawned = 8u; st.attempts = 2u; st.epoch = 3u;
     st.cooldown_rem_ms = 12000; /* 12s remaining on cooldown */
@@ -1712,6 +1751,398 @@ static void TestHostOptionsPresetsAndPrecedence(HfApi* api)
     g_host_options_mtime = 0ULL;
     g_bridge_user_edit_mtime = 0ULL;
     Publish();
+}
+
+static void TestNormalCloneWarsNativeRosterInitialization(void)
+{
+    static const int difficulties[] = {1, 7, 11};
+    for (int native = 0; native < CHAOS_FACTIONS; ++native) {
+        for (unsigned d = 0; d < sizeof difficulties / sizeof difficulties[0]; ++d) {
+            InitMockGameArenas(ChaosDirectorMaskFromFaction(native), (uint32_t)difficulties[d]);
+            ResetMockCountersAndModState();
+            role = HF_SESSION_SOLO;
+            game_state = HF_STATE_MISSION;
+            config = ChaosDefaults();
+            ChaosReset(&clock_state, &config);
+            g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+            CHECK(ProveChaosRuntime());
+            CHECK(!g_rosters_loaded[native] && !g_faction_resident[native]);
+            /* Exercise the real initialization path, not manually loaded rosters. */
+            PreloadForeignFactionPackagesPaced((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
+                kArenaExeSize, 0.1f, HF_STATE_MISSION, 0);
+            CHECK(g_rosters_loaded[native] && g_rosters[native][0].valid);
+            CHECK(g_faction_resident[native] && !g_preload_built[native] && g_preload_count[native] == 0);
+            /* Native readiness remains required/verified above. Adaptive normal
+             * next-unit projection at8/0/0 now correctly seeks one foreign;
+             * the old full-four projection unnecessarily grew primary. */
+            for (unsigned i = 1; i <= 8; ++i) {
+                uint8_t* row = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + i * UK_EM_DESCRIPTOR_STRIDE;
+                uint64_t resource = g_rosters[native][0].entity_hash;
+                uint32_t entity = 72000u + i;
+                memcpy(row, &resource, 8u); memcpy(row + 8u, &entity, 4u);
+            }
+            g_em_snap.valid = 0;
+            ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age);
+            CHECK(ChooseTheaterPopulationFaction((uintptr_t)g_arena_game, native, difficulties[d], 4) ==
+                  (native == CHAOS_BOTS ? CHAOS_SQUIDS : CHAOS_BOTS));
+            landed = 1u;
+            unsigned logs_before = normal_population_logs;
+            unsigned spawns_before = g_roster_calls + g_transport_calls;
+            unsigned attempts_before = clock_state.attempts;
+            double next_before = clock_state.next;
+            uint32_t random_before = g_prng_state;
+            clock_state.age = 15.0;
+            ServiceNormalCloneWarsPopulationCensus((uintptr_t)g_arena_game, difficulties[d]);
+            CHECK(normal_population_logs == logs_before + 1u);
+            clock_state.age = 29.999;
+            for (int tick = 0; tick < 100; ++tick)
+                ServiceNormalCloneWarsPopulationCensus((uintptr_t)g_arena_game, difficulties[d]);
+            CHECK(normal_population_logs == logs_before + 1u);
+            clock_state.age = 30.0;
+            ServiceNormalCloneWarsPopulationCensus((uintptr_t)g_arena_game, difficulties[d]);
+            CHECK(normal_population_logs == logs_before + 2u);
+            CHECK(g_roster_calls + g_transport_calls == spawns_before &&
+                  clock_state.attempts == attempts_before && clock_state.next == next_before &&
+                  g_prng_state == random_before);
+            role = HF_SESSION_JOINER;
+            clock_state.age = 45.0;
+            ServiceNormalCloneWarsPopulationCensus((uintptr_t)g_arena_game, difficulties[d]);
+            CHECK(normal_population_logs == logs_before + 2u);
+            role = HF_SESSION_SOLO;
+            config.enabled = 0;
+            ServiceNormalCloneWarsPopulationCensus((uintptr_t)g_arena_game, difficulties[d]);
+            CHECK(normal_population_logs == logs_before + 2u);
+            ResetMissionState();
+            CHECK(g_normal_census_next_age == 0.0);
+        }
+    }
+    /* The old ordinary Standard preset does not opt into native population rows. */
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 11u);
+    ResetMockCountersAndModState();
+    role = HF_SESSION_SOLO; game_state = HF_STATE_MISSION;
+    CHECK(ProveChaosRuntime());
+    g_host_opts.chaos_intensity = CD_CHAOS_STANDARD;
+    PreloadForeignFactionPackagesPaced((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
+        kArenaExeSize, 0.1f, HF_STATE_MISSION, 0);
+    CHECK(!g_rosters_loaded[CHAOS_BUGS] && !g_preload_built[CHAOS_BUGS]);
+}
+
+static void SeedFairTiePrimaryDescriptors(int native, unsigned count)
+{
+    static const uint64_t resources[3] = {
+        0x4019623142351cb6ull, 0x905809a4c28d8a45ull, 0x51eea86bf6997e4eull
+    };
+    /* Preserve the actual mock player descriptor at slot zero. */
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + UK_EM_DESCRIPTOR_STRIDE, 0,
+           (2048u - 1u) * UK_EM_DESCRIPTOR_STRIDE);
+    for (unsigned i = 1; i <= count; ++i) {
+        uint8_t* row = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + i * UK_EM_DESCRIPTOR_STRIDE;
+        uint32_t entity = 74000u + i;
+        memcpy(row, &resources[native], 8u); memcpy(row + 8u, &entity, 4u);
+    }
+    g_em_snap.valid = 0;
+}
+
+static void TestNormalAdaptiveAdmissionPolicy(void)
+{
+    ChaosConfig c = ChaosDefaults(), local;
+    ChaosEvidence e = {0}, committed;
+    e.total_live = 0; e.mission_spawned = 1000000;
+    for (int native = 0; native < 3; ++native) {
+        int foreign = (native + 1) % 3;
+        for (int n = 0; n <= 300; ++n) {
+            int planned[3] = {0}; planned[native] = n;
+            int expected = (n + 7) / 8; if (expected > 4) expected = 4;
+            CHECK(ChaosNormalAdaptiveAdmission(&c, &e, planned, native, foreign, &local, &committed) == expected);
+            if (expected) CHECK(local.total_cap == 64 && local.faction_cap == 32 && committed.mission_spawned == 0);
+        }
+        for (int remainder = 1; remainder <= 3; ++remainder) {
+            int planned[3] = {0}; planned[native] = 100; planned[foreign] = 13 - remainder;
+            CHECK(ChaosNormalAdaptiveAdmission(&c, &e, planned, native, foreign, &local, &committed) == remainder);
+            CHECK(committed.live[foreign] == 13 - remainder && committed.total_live == 13 - remainder);
+        }
+        int planned[3] = {0}; planned[native] = 1000; planned[foreign] = 32;
+        CHECK(ChaosNormalAdaptiveAdmission(&c, &e, planned, native, foreign, &local, &committed) == 0);
+        planned[foreign] = 0; e.total_live = 64;
+        CHECK(ChaosNormalAdaptiveAdmission(&c, &e, planned, native, foreign, &local, &committed) == 0);
+        e.total_live = 0; planned[native] = INT_MAX; planned[foreign] = INT_MAX;
+        CHECK(ChaosNormalAdaptiveAdmission(&c, &e, planned, native, foreign, &local, &committed) == 0);
+        planned[foreign] = -1;
+        CHECK(ChaosNormalAdaptiveAdmission(&c, &e, planned, native, foreign, &local, &committed) == 0);
+    }
+    CHECK(c.total_cap == 12 && c.faction_cap == 6 && c.mission_budget == 36);
+    {
+        int zero[3]={0};
+        CHECK(ChaosChooseNormalPopulationTarget(CHAOS_BUGS,zero,7u,-1)==-1);
+        e.mission_spawned=-1;zero[CHAOS_BUGS]=100;
+        CHECK(ChaosNormalAdaptiveAdmission(&c,&e,zero,CHAOS_BUGS,CHAOS_BOTS,&local,&committed)==0);
+        e.mission_spawned=1000000;
+    }
+    for (int native = 0; native < 3; ++native) {
+        int counts[3] = {10,10,10}; counts[native] = 80;
+        int chosen = ChaosChooseNormalPopulationTarget(native, counts, 7u, -1);
+        CHECK(chosen == -1);
+        CHECK(ChaosNormalAdaptiveAdmission(&c,&e,counts,native,chosen,&local,&committed) == 0);
+        memset(counts,0,sizeof counts); counts[native] = 4;
+        int history = -1;
+        for (int step = 0; step < 3; ++step) {
+            chosen = ChaosChooseNormalPopulationTarget(native,counts,7u,history);
+            int count = ChaosNormalAdaptiveAdmission(&c,&e,counts,native,chosen,&local,&committed);
+            CHECK(count == (step < 2 ? 1 : 4));
+            CHECK((step == 2) == (chosen == native));
+            counts[chosen] += count; if(chosen != native) history = chosen;
+        }
+        CHECK(counts[native] == 8 && counts[(native+1)%3] == 1 && counts[(native+2)%3] == 1);
+        counts[native] = 100; counts[(native+1)%3] = 12; counts[(native+2)%3] = 12;
+        chosen = ChaosChooseNormalPopulationTarget(native,counts,7u,-1);
+        CHECK(chosen != native && ChaosNormalAdaptiveAdmission(&c,&e,counts,native,chosen,&local,&committed) == 1);
+    }
+}
+
+static void TestNormalAdaptiveActualPartialArrivals(void)
+{
+    ChaosConfig saved_ini = g_ini_config;
+    const int difficulties[] = {1,5,7,11};
+    for(unsigned d=0;d<sizeof difficulties/sizeof difficulties[0];++d) for(int n=1;n<=3;++n) {
+        InitMockGameArenas(ChaosDirectorMaskFromFaction(CHAOS_BUGS),(uint8_t)difficulties[d]);
+        ResetMockCountersAndModState(); role=HF_SESSION_SOLO;game_state=HF_STATE_MISSION;
+        g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+        config=ChaosDefaults();config.air_runs_enabled=0;config.atte_walker_support=0;g_ini_config=config;
+        SeedFairTiePrimaryDescriptors(CHAOS_BUGS,(unsigned)n*8u);g_mock_return_roster_entities=1;
+        Tick(self,1.0f,NULL);
+        for(int f=0;f<3;++f)for(int r=6;r<CHAOS_CURATED_PER_FACTION;++r)for(int level=0;level<10;++level){
+            float zero=0.0f;memcpy(g_rosters[f][r].row_bytes+0x30u+(size_t)level*4u,&zero,4u);
+        }
+        Seconds(82);
+        CHECK(g_tracker.total_live == n && g_tracker.live[CHAOS_BOTS] == n);
+        CHECK(g_tracker.mission_spawned == n && g_tracker.reserved[CHAOS_BOTS] == 0);
+        CHECK(g_spawn_queue.count == 0u && g_mock_roster_entity_count == (unsigned)n);
+    }
+    g_ini_config=saved_ini;config=saved_ini;g_mock_return_roster_entities=0;
+}
+
+static void TestNormalAdaptiveAcceptedQueueShrinkAndSafety(void)
+{
+    ChaosConfig saved_ini=g_ini_config;
+    InitMockGameArenas(ChaosDirectorMaskFromFaction(CHAOS_BUGS),7u);
+    ResetMockCountersAndModState();role=HF_SESSION_SOLO;game_state=HF_STATE_MISSION;
+    g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+    config=ChaosDefaults();config.air_runs_enabled=0;config.atte_walker_support=0;g_ini_config=config;
+    SeedFairTiePrimaryDescriptors(CHAOS_BUGS,24u);g_mock_return_roster_entities=1;
+    Tick(self,1.0f,NULL);
+    for(int f=0;f<3;++f)for(int r=6;r<CHAOS_CURATED_PER_FACTION;++r)for(int level=0;level<10;++level){
+        float zero=0.0f;memcpy(g_rosters[f][r].row_bytes+0x30u+(size_t)level*4u,&zero,4u);
+    }
+    ChaosEvidence e={0},committed;ChaosConfig local;int planned[3]={0,0,24};
+    CHECK(ChaosNormalAdaptiveAdmission(&config,&e,planned,CHAOS_BUGS,CHAOS_BOTS,&local,&committed)==3);
+    float anchor[3]={120,220,10},target[3]={100,200,10};
+    CHECK(EnqueueTheaterPlatoonEx(CHAOS_BOTS,7,3,0x3Cu,anchor,target,1u)==3);
+    SeedFairTiePrimaryDescriptors(CHAOS_BUGS,0u); /* Accepted target subsequently shrinks. */
+    g_mock_headroom=0;
+    DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
+    CHECK(g_spawn_queue.count==3u && g_roster_calls==0u); /* Existing constructor gate remains hard. */
+    g_mock_headroom=1;
+    for(int i=0;i<4;++i)DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
+    CHECK(g_spawn_queue.count==0u && g_tracker.total_live==3 && g_tracker.mission_spawned==3);
+    int unknown[3]={1,1,1};g_em_snap.valid=0;
+    CHECK(!ChaosReadPlannedPopulation(unknown));
+    CHECK(unknown[0]==0 && unknown[1]==0 && unknown[2]==0);
+    g_ini_config=saved_ini;config=saved_ini;g_mock_return_roster_entities=0;
+}
+
+static void TestNormalAdaptivePrimaryCapDoesNotStarveForeign(void)
+{
+    ChaosConfig saved_ini=g_ini_config;
+    InitMockGameArenas(ChaosDirectorMaskFromFaction(CHAOS_BUGS),7u);
+    ResetMockCountersAndModState();role=HF_SESSION_SOLO;game_state=HF_STATE_MISSION;
+    g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+    config=ChaosDefaults();config.air_runs_enabled=0;config.atte_walker_support=0;g_ini_config=config;
+    SeedFairTiePrimaryDescriptors(CHAOS_BUGS,6u);g_mock_return_roster_entities=1;
+    Tick(self,1.0f,NULL);
+    Seconds(3); /* Let the real paced foreign package preloader complete. */
+    CHECK(g_rosters_loaded[CHAOS_SQUIDS] && g_faction_resident[CHAOS_SQUIDS]);
+    for(unsigned i=1;i<=6;++i)ChaosTrackerRecordSpawnAt(&g_tracker,CHAOS_BUGS,74000u+i,0,clock_state.age);
+    for(unsigned i=0;i<32;++i){
+        uint8_t* row=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(7u+i)*UK_EM_DESCRIPTOR_STRIDE;
+        uint64_t resource=0x4019623142351cb6ull;uint32_t entity=75000u+i;
+        memcpy(row,&resource,8u);memcpy(row+8u,&entity,4u);
+        ChaosTrackerRecordSpawnAt(&g_tracker,CHAOS_BOTS,entity,0,clock_state.age);
+    }
+    g_em_snap.valid=0;ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);
+    CHECK(g_tracker.live[CHAOS_BUGS]==6 && g_tracker.live[CHAOS_BOTS]==32);
+    CHECK(ChooseTheaterPopulationFaction((uintptr_t)g_arena_game,CHAOS_BUGS,7,4)==CHAOS_SQUIDS);
+    Seconds(82);
+    CHECK(g_tracker.live[CHAOS_SQUIDS]==1 && g_tracker.live[CHAOS_BUGS]==6 && g_tracker.total_live==39);
+    CHECK(g_spawn_queue.count==0u && g_mock_roster_entity_count==1u);
+    int extreme[3]={INT_MAX,INT_MAX,INT_MAX};
+    CHECK(ChaosChooseNormalPopulationTarget(CHAOS_BUGS,extreme,7u,-1)==CHAOS_BUGS);
+    extreme[CHAOS_BOTS]=-1;
+    CHECK(ChaosChooseNormalPopulationTarget(CHAOS_BUGS,extreme,7u,-1)==-1);
+    g_ini_config=saved_ini;config=saved_ini;g_mock_return_roster_entities=0;
+}
+
+static void TestNormalAdaptiveActualFourWaveLifecycle(void)
+{
+    ChaosConfig saved_ini = g_ini_config;
+    const int difficulties[] = {1, 5, 7, 11};
+    for (unsigned d = 0; d < sizeof difficulties / sizeof difficulties[0]; ++d) {
+        for (int native = 0; native < 3; ++native) {
+            InitMockGameArenas(ChaosDirectorMaskFromFaction(native), (uint8_t)difficulties[d]);
+            ResetMockCountersAndModState();
+            role = HF_SESSION_SOLO; game_state = HF_STATE_MISSION;
+            g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+            config = ChaosDefaults(); config.air_runs_enabled = 0; config.atte_walker_support = 0;
+            g_ini_config = config; SeedFairTiePrimaryDescriptors(native, 100u);
+            g_mock_return_roster_entities = 1;
+            Tick(self, 1.0f, NULL);
+            CHECK(landed && g_rosters_loaded[native]);
+            for (int f = 0; f < 3; ++f) for (int r = 6; r < CHAOS_CURATED_PER_FACTION; ++r) {
+                float zero = 0.0f;
+                for (int level = 0; level < 10; ++level)
+                    memcpy(g_rosters[f][r].row_bytes + 0x30u + (size_t)level * 4u, &zero, 4u);
+            }
+            Seconds(82);
+            for (int wave = 1; wave < 4; ++wave) Seconds(150);
+            CHECK(g_tracker.total_live == 16 && g_spawn_queue.count == 0u);
+            int first = native == CHAOS_BOTS ? CHAOS_SQUIDS : CHAOS_BOTS;
+            int other = 3 - native - first;
+            CHECK(g_tracker.live[first] == 8 && g_tracker.live[other] == 8);
+            CHECK(g_tracker.mission_spawned == 16 && g_tracker.reserved[first] == 0 && g_tracker.reserved[other] == 0);
+            CHECK(config.total_cap == 12 && config.mission_budget == 36 && config.cooldown == 150);
+            for(int replacement=0;replacement<6;++replacement) {
+                for(int i=0;i<g_tracker.high_water;++i)if(g_tracker.units[i].active && g_tracker.units[i].faction!=native)
+                    g_mock_dead_entities[g_mock_dead_count++]=g_tracker.units[i].entity;
+                for(unsigned i=0;i<g_mock_roster_entity_count;++i)
+                    memset(g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(500u+i)*UK_EM_DESCRIPTOR_STRIDE,0,UK_EM_DESCRIPTOR_STRIDE);
+                g_em_snap.valid=0;Seconds(150);
+                if(g_tracker.total_live!=4 || g_spawn_queue.count!=0u)
+                    fprintf(stderr,"replacement diagnostic diff=%d native=%d iteration=%d live=%d queued=%u lifetime=%d pending=%d reserved=%d,%d,%d age=%.1f\n",difficulties[d],native,replacement,g_tracker.total_live,g_spawn_queue.count,g_tracker.mission_spawned,g_pending.active,g_tracker.reserved[0],g_tracker.reserved[1],g_tracker.reserved[2],clock_state.age);
+                CHECK(g_tracker.total_live==4 && g_spawn_queue.count==0u);
+            }
+            CHECK(g_tracker.mission_spawned==40 && g_tracker.total_live==4);
+        }
+    }
+    g_ini_config = saved_ini; config = saved_ini; g_mock_return_roster_entities = 0;
+}
+
+static void TestNormalForeignTieActualTwoWaveLifecycle(void)
+{
+    ChaosConfig saved_ini = g_ini_config;
+    for (int native = 0; native < CHAOS_FACTIONS; ++native) {
+        InitMockGameArenas(ChaosDirectorMaskFromFaction(native), 11u);
+        ResetMockCountersAndModState();
+        role = HF_SESSION_SOLO; game_state = HF_STATE_MISSION;
+        g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+        config = ChaosDefaults();
+        config.air_runs_enabled = 0; config.atte_walker_support = 0;
+        g_ini_config = config;
+        SeedFairTiePrimaryDescriptors(native, 100u);
+        g_mock_return_roster_entities = 1;
+        CHECK(!g_rosters_loaded[native] && g_last_foreign_faction == -1);
+        Tick(self, 1.0f, NULL); /* Real mission/preload/landing initialization. */
+        CHECK(landed && g_rosters_loaded[native]);
+        /* Isolate faction choice from optional-heavy dependency availability. */
+        for (int f = 0; f < CHAOS_FACTIONS; ++f)
+            for (int r = 6; r < CHAOS_CURATED_PER_FACTION; ++r) {
+                float zero = 0.0f;
+                memcpy(g_rosters[f][r].row_bytes + 0x30u + 9u * 4u, &zero, 4u);
+            }
+        Seconds(52);
+        int first = native == CHAOS_BOTS ? CHAOS_SQUIDS : CHAOS_BOTS;
+        int second = 3 - native - first;
+        CHECK(g_last_foreign_faction == first && g_wave_seq == 1u);
+        CHECK(g_tracker.live[first] == 4 && g_tracker.total_live == 4 &&
+              g_tracker.mission_spawned == 4 && g_spawn_queue.count == 0u);
+        CHECK(g_mock_roster_entity_count == 4u && g_roster_calls == 4u);
+        /* Only the dispatched foreign cohort dies. Neither history nor the
+         * selector answer is manually seeded; native/player actors survive. */
+        for (int i = 0; i < g_tracker.high_water; ++i) {
+            const ChaosTrackedUnit* unit = &g_tracker.units[i];
+            if (unit->active && unit->faction == first)
+                g_mock_dead_entities[g_mock_dead_count++] = unit->entity;
+        }
+        for (unsigned i = 0; i < 4u; ++i)
+            memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (500u + i) * UK_EM_DESCRIPTOR_STRIDE,
+                   0, UK_EM_DESCRIPTOR_STRIDE);
+        g_em_snap.valid = 0;
+        Seconds(150);
+        CHECK(g_last_foreign_faction == second && g_wave_seq == 2u);
+        CHECK(g_tracker.live[first] == 0 && g_tracker.live[second] == 4 &&
+              g_tracker.total_live == 4 && g_tracker.mission_spawned == 8);
+        CHECK(g_mock_roster_entity_count == 8u && g_roster_calls == 8u && g_spawn_queue.count == 0u);
+        CHECK(config.cooldown == 150 && config.grace == 45 && config.total_cap == 12 &&
+              config.faction_cap == 6 && config.squad_size == 4 && config.mission_budget == 36);
+        int history = g_last_foreign_faction;
+        uint32_t random_before = g_prng_state;
+        for (int i = 0; i < 10; ++i)
+            (void)ChooseTheaterPopulationFaction((uintptr_t)g_arena_game, native, 11, 4);
+        CHECK(g_last_foreign_faction == history && g_prng_state == random_before);
+        ResetMissionState();
+        CHECK(g_last_foreign_faction == -1);
+    }
+    g_ini_config = saved_ini; config = saved_ini;
+    g_mock_return_roster_entities = 0;
+}
+
+static void TestForeignTiePolicyAndD12PromotionParity(void)
+{
+    for (int native = 0; native < CHAOS_FACTIONS; ++native) {
+        int live[3] = {0, 0, 0}; live[native] = 100;
+        int first = native == CHAOS_BOTS ? CHAOS_SQUIDS : CHAOS_BOTS;
+        int other = 3 - native - first;
+        CHECK(ChaosChoosePopulationTargetFair(native, live, 4, 7u, -1) == first);
+        CHECK(ChaosChoosePopulationTargetFair(native, live, 4, 7u, first) == other);
+        CHECK(ChaosChoosePopulationTargetFair(native, live, 24, 7u, first) == other);
+        CHECK(ChaosChoosePopulationTargetFair(native, live, 24, 1u << first, first) == first);
+        live[other] = 1; /* Strictly larger first deficit wins despite history. */
+        CHECK(ChaosChoosePopulationTargetFair(native, live, 4, 7u, first) == first);
+        live[native] = 0; live[first] = 40; live[other] = 40;
+        CHECK(ChaosChoosePopulationTargetFair(native, live, 4, 7u, first) == native);
+
+        InitMockGameArenas(ChaosDirectorMaskFromFaction(native), 12u);
+        ResetMockCountersAndModState();
+        role = HF_SESSION_SOLO; game_state = HF_STATE_MISSION;
+        g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+        uint8_t* live_ctx=(uint8_t*)calloc(1,0xAF000u);
+        uint8_t* live_lg=(uint8_t*)calloc(1,0x3000u);
+        memcpy(g_arena_game+UK_CONTEXT_RVA,&live_ctx,8u);
+        memcpy(live_ctx+UK_CONTEXT_LG_OFF,&live_lg,8u);
+        live_lg[CD_LG_DIFFICULTY_OFF]=12u;
+        uint32_t clamped_director=11u;memcpy(g_director_mem+0x518C4u,&clamped_director,4u);
+        CHECK(ProveChaosRuntime());
+        CHECK(ChaosLiveMissionDifficulty((uintptr_t)g_arena_game)==12 && ChaosIsUltrakillActiveInMission((uintptr_t)g_arena_game));
+        for (int f = 0; f < CHAOS_FACTIONS; ++f) {
+            CHECK(ResolveCuratedRosterForFaction((uintptr_t)g_arena_game, f));
+            g_faction_resident[f] = 1;
+        }
+        g_native_faction = native; landed = 1u;
+        ChaosApplyHostIntensity(&config, NULL, CD_CHAOS_CLONE_WARS);
+        SeedFairTiePrimaryDescriptors(native,8u);
+        ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);
+        CHECK(ChooseTheaterPopulationFaction((uintptr_t)g_arena_game,native,11,24)==native);
+        unsigned census_before=normal_population_logs;
+        ServiceNormalCloneWarsPopulationCensus((uintptr_t)g_arena_game,11);
+        CHECK(normal_population_logs==census_before);
+        SeedFairTiePrimaryDescriptors(native, 400u);
+        ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age);
+        float players[1][3] = {{100.0f, 200.0f, 10.0f}};
+        for (int i = 0; i < 2; ++i) {
+            ChaosVirtualBattalion* b = &g_ultrakill.battalions[i];
+            b->active = 1u; b->faction = (uint8_t)(i ? other : first);
+            b->unit_count = 20u; b->ttl = 60.0f;
+            b->pos[0] = 180.0f; b->pos[1] = 200.0f; b->pos[2] = 10.0f;
+        }
+        uint32_t promotions_before = g_ultrakill.promotions_total;
+        ServiceVirtualBattalions((uintptr_t)g_arena_game, native, 11, players, 1, 0.1f);
+        CHECK(g_ultrakill.promotions_total == promotions_before + 40u && g_spawn_queue.count == 40u);
+        CHECK(!g_ultrakill.battalions[0].active && !g_ultrakill.battalions[1].active);
+        CHECK(g_last_foreign_faction == other);
+        unsigned per_faction[3] = {0};
+        for (uint32_t i = 0; i < g_spawn_queue.count; ++i)
+            ++per_faction[g_spawn_queue.jobs[(g_spawn_queue.head + i) % UK_SPAWN_QUEUE_CAP].faction];
+        CHECK(per_faction[first] == 20u && per_faction[other] == 20u && per_faction[native] == 0u);
+        memset(g_arena_game+UK_CONTEXT_RVA,0,8u);free(live_lg);free(live_ctx);
+    }
 }
 
 static void TestPrepareMissionZeroPreloadAndPacedMissionQueue(void)
@@ -3696,7 +4127,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     CHECK(ChaosTrackerRecordSpawnAt(&g_tracker, CHAOS_BUGS, far_eid, 0, 0.0) == 1);
     unsigned rem_before = g_remove_entity_calls;
     Seconds(2);
-    CHECK(g_remove_entity_calls > rem_before && !ChaosTrackerHasEntity(&g_tracker, far_eid));
+    CHECK(g_remove_entity_calls == rem_before); /* Ordinary play preserves nearby living enemies. */
 
     /* Verify Director patrol/reinforce valve closes at walking_ai >= 480, reopens <= 430, hard cap blocks spawns at 560,
      * and #82 emergency shedder at walking_ai >= 740 recycles up to 32 non-objective enemies > 95 m in one tick! */
@@ -3794,11 +4225,19 @@ static void TestV230OvernightDeliverables(HfApi* api)
             memcpy(g_tm_data[b] + 0x2E0u, p130, 12u);
         }
         float mock_ppos[4][3] = {{100.0f, 200.0f, 10.0f}};
+        ChaosTrackerReset(&g_tracker); /* Isolate the synthetic 130 m population from prior far-unit fixtures. */
         g_em_snap.valid = 0;
         g_straggler_recycle_s = 0.0f;
         unsigned shed_before = g_remove_entity_calls;
         RecycleFarEnemyStragglers((uintptr_t)g_arena_game, mock_ppos, 1, clock_state.age + 20.0, 0.016f);
         unsigned shed_delta = g_remove_entity_calls - shed_before;
+        CHECK(shed_delta == 0u); /* Even emergency pressure preserves the 130 m combat ring. */
+        for (uint32_t k = 0u; k < 20u; ++k) {
+            float p300[3] = {400.0f, 200.0f, 10.0f};
+            memcpy(g_tm_data[10u + k] + 0x2E0u, p300, 12u);
+        }
+        RecycleFarEnemyStragglers((uintptr_t)g_arena_game, mock_ppos, 1, clock_state.age + 20.1, 0.016f);
+        shed_delta = g_remove_entity_calls - shed_before;
         CHECK(shed_delta >= 20u && shed_delta <= (unsigned)UK_EMERGENCY_SHED_MAX_PER_TICK && g_em_snap.valid == 0);
         memcpy(g_tm_buckets, saved_buckets, sizeof g_tm_buckets);
         memcpy(g_tm_data, saved_tm_data, sizeof g_tm_data);
@@ -4899,6 +5338,54 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     role = HF_SESSION_SOLO;
     ChaosSpawnQueueReset(&g_spawn_queue);
 
+    /* New hostile dispatch must respect the existing configured initial grace.
+     * Force both hostile timers due, isolate friendly work, and exercise the
+     * actual service repeatedly immediately before the boundary. */
+    {
+        int saved_grace = config.grace;
+        config.grace = 45;
+        clock_state.age = 44.999;
+        g_air_runs.eagle_pkg_requested = g_air_runs.eagle_pkg_resident = 1;
+        g_air_runs.gunship_pkg_requested = g_air_runs.gunship_pkg_resident = 1;
+        g_air_runs.friendly_cd_s = 1000.0f;
+        g_air_runs.enemy_cd_s = g_air_runs.gunship_cd_s = 0.05f;
+        g_air_runs.strafe_burst_rem = 0;
+        memset(g_air_runs.gunship_entities, 0, sizeof g_air_runs.gunship_entities);
+        memset(g_air_runs.gunship_net_ids, 0, sizeof g_air_runs.gunship_net_ids);
+        unsigned enemy_before = g_ultrakill.enemy_air_runs_total;
+        unsigned hmp_before = g_ultrakill.enemy_gunships_spawned_total;
+        uint32_t seq_before = g_air_sortie_seq;
+        for (int tick = 0; tick < 100; ++tick)
+            ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 11, live_players, 1, 0.1f);
+        CHECK(g_ultrakill.enemy_air_runs_total == enemy_before);
+        CHECK(g_ultrakill.enemy_gunships_spawned_total == hmp_before);
+        CHECK(g_air_sortie_seq == seq_before);
+        CHECK(g_air_runs.enemy_cd_s == 0.05f && g_air_runs.gunship_cd_s == 0.05f);
+        clock_state.age = 45.0;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 11, live_players, 1, 0.1f);
+        CHECK(g_ultrakill.enemy_air_runs_total == enemy_before + 1u);
+        CHECK(g_ultrakill.enemy_gunships_spawned_total == hmp_before + 1u);
+        CHECK(g_air_runs.enemy_cd_s >= 3.0f && g_air_runs.enemy_cd_s <= 4.3f);
+        CHECK(g_air_runs.gunship_cd_s >= 28.0f && g_air_runs.gunship_cd_s <= 39.0f);
+        /* Custom grace also applies; temporary loss of player samples must not
+         * reset the established mission clock or create a new immunity period. */
+        config.grace = 60;
+        clock_state.age = 59.999;
+        g_air_runs.enemy_cd_s = g_air_runs.gunship_cd_s = 0.05f;
+        g_air_runs.strafe_burst_rem = 0;
+        enemy_before = g_ultrakill.enemy_air_runs_total;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        CHECK(g_ultrakill.enemy_air_runs_total == enemy_before && clock_state.age == 59.999);
+        clock_state.age = 60.0;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 0, 0.1f);
+        CHECK(clock_state.age == 60.0 && g_ultrakill.enemy_air_runs_total == enemy_before);
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        CHECK(g_ultrakill.enemy_air_runs_total == enemy_before + 1u);
+        config.grace = saved_grace;
+        clock_state.age = (double)config.grace;
+        memset(&g_air_runs, 0, sizeof g_air_runs);
+    }
+
     /* 4. Items #2 & #3 Runtime: Friendly ARC-170 + Y-Wing sorties, Enemy CIS Vulture sortie, and <= 2 airborne Gunships */
     g_air_runs.eagle_pkg_requested = g_air_runs.eagle_pkg_resident = 1;
     g_air_runs.gunship_pkg_requested = g_air_runs.gunship_pkg_resident = 1;
@@ -4975,9 +5462,66 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         }
         CHECK(g_air_runs.strafe_burst_rem == 0);
         CHECK(g_mock_explosion_calls >= expl_before_bombs + 1u);
-        CHECK(g_recent_proj_count >= 1u);
-        /* Cannon muzzle sits on the dive spline (z >= pass altitude ~ +30 m above target), not a fixed offset */
-        CHECK(g_recent_projs[0].pos[2] >= g_air_runs.strafe_pm[2] - 6.0f && g_recent_projs[0].dir[2] < 0.0f);
+        CHECK(g_recent_proj_count == 0u); /* Airstrike payload does not also fire strafing cannons. */
+    }
+    /* Every payload profile executes the named native impact, in both pack aircraft modes. */
+    {
+        static const uint32_t payloads[8] = {0u, 194u, 417u, 359u, 75u, 229u, 193u, 331u};
+        ChaosAirRunState saved_air = g_air_runs;
+        for (int empire = 0; empire < 2; ++empire) for (int profile = 0; profile < 8; ++profile) {
+            g_air_runs.friendly_cd_s = g_air_runs.enemy_cd_s = g_air_runs.gunship_cd_s = 1000.0f;
+            g_air_runs.strafe_is_friendly = 1;
+            g_air_runs.strafe_profile = profile;
+            g_air_runs.strafe_kind = empire ? CHAOS_SORTIE_TIE_BOMBER : CHAOS_SORTIE_YWING;
+            g_air_runs.strafe_burst_rem = 8;
+            g_air_runs.strafe_age_s = g_air_runs.strafe_step_cd_s = 0.0f;
+            g_air_runs.strafe_step_idx = 0;
+            g_air_runs.strafe_start[0] = g_air_runs.strafe_start[1] = 1000.0f;
+            g_mock_explosion_calls = 0u; g_recent_proj_count = 0u;
+            for (int step = 0; step < 12; ++step)
+                ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,
+                                       12, live_players, 1, 0.1f);
+            CHECK(g_air_runs.strafe_burst_rem == 0);
+            if (profile == 0) CHECK(g_recent_proj_count == 8u && g_mock_explosion_calls == 0u);
+            else {
+                CHECK(g_recent_proj_count == 0u && g_mock_explosion_type == payloads[profile]);
+                CHECK(g_mock_explosion_calls == (profile == 6 ? 1u : 3u));
+            }
+            CHECK(strstr(ChaosAirProfileName(profile), "Eagle") != NULL);
+        }
+        /* SDK WAITING must retry exactly this impact, not consume the payload. */
+        g_air_runs.strafe_is_friendly = 1;
+        g_air_runs.strafe_profile = 1;
+        g_air_runs.strafe_run_id = 321u;
+        g_air_runs.strafe_burst_rem = 1;
+        g_air_runs.strafe_step_idx = 2;
+        g_air_runs.strafe_age_s = g_air_runs.strafe_step_cd_s = 0.0f;
+        g_air_runs.strafe_wait_logged = 0;
+        g_mock_explosion_waits = 2;
+        unsigned waiting_before = air_payload_wait_logs, ok_before = air_payload_ok_logs;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,12,live_players,1,.1f);
+        float waiting_impact[3]; memcpy(waiting_impact, g_mock_explosion_pos, sizeof waiting_impact);
+        CHECK(g_air_runs.strafe_burst_rem == 1 && g_air_runs.strafe_step_idx == 2);
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,12,live_players,1,.1f);
+        CHECK(g_air_runs.strafe_burst_rem == 1 && memcmp(waiting_impact,g_mock_explosion_pos,sizeof waiting_impact)==0);
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,12,live_players,1,.1f);
+        CHECK(g_air_runs.strafe_burst_rem == 0 && g_air_runs.strafe_step_idx == 3);
+        CHECK(air_payload_wait_logs == waiting_before+1 && air_payload_ok_logs == ok_before+1);
+        CHECK(memcmp(waiting_impact,g_mock_explosion_pos,sizeof waiting_impact)==0);
+        /* Perpetual WAITING expires in the existing five-second run budget with one waiting log. */
+        g_air_runs.strafe_burst_rem = 1; g_air_runs.strafe_step_idx = 2;
+        g_air_runs.strafe_age_s = g_air_runs.strafe_step_cd_s = 0.0f;
+        g_air_runs.strafe_wait_logged = 0;
+        g_mock_explosion_waits = -1;
+        waiting_before = air_payload_wait_logs;
+        unsigned expired_before = air_payload_expired_logs, attempts_before = g_mock_explosion_calls;
+        for(int tick=0;tick<80;++tick)
+            ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,12,live_players,1,.1f);
+        CHECK(g_air_runs.strafe_burst_rem == 0 && g_air_runs.strafe_step_idx == 2);
+        CHECK(air_payload_wait_logs == waiting_before+1 && air_payload_expired_logs == expired_before+1);
+        CHECK(g_mock_explosion_calls-attempts_before <= 51u);
+        g_mock_explosion_waits = 0;
+        g_air_runs = saved_air;
     }
     CHECK(g_ultrakill.enemy_gunships_spawned_total == 2u &&
           g_air_runs.gunship_entities[0] != 0u && g_air_runs.gunship_entities[1] != 0u);
@@ -5154,6 +5698,14 @@ static void TestV231PlaytestDeliverables(HfApi* api)
             g_ultrakill.battalions[b].pos[1] = 200.0f;
             g_ultrakill.battalions[b].pos[2] = 10.0f;
         }
+        /* Deferred virtual groups now participate in composition. Balance the
+         * other foreign share so this fixture isolates headroom, not a deficit. */
+        g_ultrakill.battalions[2].active = 1u;
+        g_ultrakill.battalions[2].faction = CHAOS_BUGS;
+        g_ultrakill.battalions[2].unit_count = 40u;
+        g_ultrakill.battalions[2].ttl = 60.0f;
+        g_ultrakill.battalions[2].pos[0] = 600.0f;
+        g_ultrakill.battalions[2].pos[1] = 600.0f;
         ServiceVirtualBattalions((uintptr_t)g_arena_game, CHAOS_SQUIDS, 12, live_players, 1, 0.1f);
         /* Battalion 0 promotes (515 + 0 + 24 <= 546 -> 20 queued); Battalion 1 sees 515 + 20 + 24 = 559 > 546 and holds! */
         CHECK(g_ultrakill.battalions[0].active == 0u && g_ultrakill.battalions[1].active == 1u);
@@ -5173,6 +5725,11 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(EnqueueTheaterPlatoon(CHAOS_BOTS, 12, 6, 0x3Cu, anch_bg, live_players[0]) == 6);
         CHECK(EnqueueTheaterPlatoonEx(CHAOS_BOTS, 12, 4, 0x3Cu, anch_bg, live_players[0], 1u) == 4);
         CHECK(g_spawn_queue.count == 10u);
+
+        /* This fixture measures reserve accounting; optional heavy packages are
+         * deliberately absent, so use explicit infantry jobs. */
+        for (uint32_t q = 0; q < g_spawn_queue.count; ++q)
+            g_spawn_queue.jobs[(g_spawn_queue.head + q) % UK_SPAWN_QUEUE_CAP].row_slot = 0u;
 
         unsigned r_before_mix = g_roster_calls;
         g_recent_frame_dt = 0.016f;
@@ -5277,6 +5834,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         g_mock_beacon_calls = 0u;
         g_ultrakill.enemy_gunships_spawned_total = 0u;
         unsigned proj_before_hold = g_mock_proj_calls;
+        g_ultrakill.friendly_air_runs_total = 0u; /* Explicit cannon profile for this peer-barrier assertion. */
         uint32_t seq_hold = g_air_sortie_seq;
 
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
@@ -5297,6 +5855,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         g_air_runs.gunship_cd_s = 0.05f;
         g_atte.spawn_retry_s = 0.0f;
         unsigned proj_before_45s = g_mock_proj_calls;
+        g_ultrakill.friendly_air_runs_total = 0u;
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
         ServiceAutonomousAtteWalker((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
@@ -5393,6 +5952,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
          * strictly fail-closed: NEITHER adoption NOR CallRemoveEntity occurs even under Empire-mode cleanup! */
         ChaosSharedState zero_st = {0};
         zero_st.magic = CHAOS_SYNC_MAGIC;
+        zero_st.host_peer = 1001ULL;
         zero_st.version = CHAOS_SYNC_VERSION;
         zero_st.native_faction = CHAOS_BOTS;
         zero_st.landed = 1u;
@@ -5427,6 +5987,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         previous_role = 0u;
         ChaosSharedState mig_st = {0};
         mig_st.magic = CHAOS_SYNC_MAGIC;
+        mig_st.host_peer = 1001ULL;
         mig_st.version = CHAOS_SYNC_VERSION;
         mig_st.native_faction = CHAOS_BOTS;
         mig_st.landed = 1u;
@@ -5505,7 +6066,92 @@ static void TestV231PlaytestDeliverables(HfApi* api)
 
 int main(int argc, char** argv)
 {
+    /* Normal Clone Wars is a population policy, not permission for D12 pressure. */
+    g_host_opts = cd_host_options_defaults();
+    for (int diff = 1; diff <= 11; ++diff) {
+        g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+        CHECK(ChaosNormalCloneWarsPopulation(diff));
+        CHECK(!cd_host_options_active_for_difficulty(&g_host_opts, diff));
+        for (int mode = CD_CHAOS_OFF; mode < CD_CHAOS_CLONE_WARS; ++mode) {
+            g_host_opts.chaos_intensity = (CdChaosIntensity)mode;
+            CHECK(!ChaosNormalCloneWarsPopulation(diff));
+        }
+    }
+    CHECK(!ChaosNormalCloneWarsPopulation(0) && !ChaosNormalCloneWarsPopulation(12));
+    g_host_opts = cd_host_options_defaults();
+    /* Recognized live counts are supplied by the EM census. Deferred arrivals
+     * add exactly once; friendly/inactive virtual groups must not skew enemies. */
+    {
+        int live[3] = {80, 10, 10};
+        ChaosSpawnJob j; memset(&j, 0, sizeof j); j.faction = CHAOS_SQUIDS;
+        CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &j));
+        g_tracker.reserved[CHAOS_BUGS] = 2;
+        g_ultrakill.battalions[0].active = 1; g_ultrakill.battalions[0].faction = CHAOS_BOTS; g_ultrakill.battalions[0].unit_count = 3;
+        g_ultrakill.battalions[1].active = 1; g_ultrakill.battalions[1].faction = 3; g_ultrakill.battalions[1].unit_count = 200;
+        g_ultrakill.battalions[2].active = 0; g_ultrakill.battalions[2].faction = CHAOS_SQUIDS; g_ultrakill.battalions[2].unit_count = 200;
+        ChaosAddDeferredPopulation(live);
+        CHECK(live[0] == 83 && live[1] == 11 && live[2] == 12);
+        ChaosSpawnQueueReset(&g_spawn_queue); memset(&g_tracker,0,sizeof g_tracker); memset(&g_ultrakill,0,sizeof g_ultrakill);
+    }
+    for (int native = 0; native < CHAOS_FACTIONS; ++native) {
+        int population[3] = {0};
+        for (int wave = 0; wave < 100; ++wave) {
+            int chosen = ChaosChoosePopulationTarget(native, population, 10, 7u);
+            CHECK(chosen >= 0 && chosen < CHAOS_FACTIONS);
+            population[chosen] += 10;
+        }
+        for (int f = 0; f < CHAOS_FACTIONS; ++f)
+            CHECK(population[f] == (f == native ? 800 : 100));
+        population[native] = 100;
+        population[(native + 1) % 3] = 400;
+        population[(native + 2) % 3] = 400;
+        CHECK(ChaosChoosePopulationTarget(native, population, 24, 7u) == native);
+        CHECK(ChaosChoosePopulationTarget(native, population, 24, 0u) == -1);
+    }
     CHECK(argc == 2 && strlen(argv[1]) < sizeof fixture);
+    for (int f = 0; f < CHAOS_FACTIONS; ++f) {
+        unsigned seen = 0u;
+        for (int r = 0; r < CHAOS_CURATED_PER_FACTION; ++r) {
+            g_rosters[f][r].valid = 1;
+            g_rosters[f][r].role_id = (uint32_t)r + 1u;
+            for (int d = 0; d < 10; ++d) {
+                float weight = 1.0f;
+                memcpy(g_rosters[f][r].row_bytes + 0x30u + d * 4u, &weight, 4u);
+            }
+        }
+        g_rosters_loaded[f] = 1;
+        for (int r = 0; r < CHAOS_CURATED_PER_FACTION; ++r) g_rosters[f][r].row_addr = (uintptr_t)(r+1);
+        for (int diff = 6; diff <= 11; ++diff) {
+            unsigned heavy_seen = 0u;
+            for (int draw = 0; draw < 100; ++draw) {
+                float a[3] = {100,100,0}, target[3] = {0,0,0};
+                ChaosSpawnQueueReset(&g_spawn_queue);
+                CHECK(EnqueueTheaterPlatoonEx(f,diff,6,0x3Cu,a,target,1u) == 6);
+                unsigned heavies = 0u;
+                for (uint32_t k = 0; k < g_spawn_queue.count; ++k) {
+                    const ChaosSpawnJob* job = &g_spawn_queue.jobs[k];
+                    if (job->row_slot >= 6u) ++heavies;
+                    CHECK(job->is_wave_overflow == 1u && job->faction == f);
+                }
+                CHECK(heavies <= 1u && (diff >= 7 || heavies == 0u));
+                heavy_seen += heavies;
+            }
+            CHECK(diff < 7 || heavy_seen > 0u);
+        }
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        for (int draw = 0; draw < 100; ++draw) {
+            uint32_t roles[6]; int rows[6], heavies = 0;
+            PickRoleArrayAndRows(f, 12, 6, roles, rows);
+            for (int i = 0; i < 6; ++i) { if (rows[i] >= 6) ++heavies; seen |= 1u << rows[i]; }
+            CHECK(heavies <= 1);
+            PickRoleArrayAndRowsEx(f, 12, 6, roles, rows, 0);
+            for (int i = 0; i < 6; ++i) CHECK(rows[i] < 6); /* Transport seats stay infantry-only. */
+            PickRoleArrayAndRows(f, 5, 6, roles, rows);
+            for (int i = 0; i < 6; ++i) CHECK(rows[i] < 6);
+        }
+        CHECK((seen & 0xFC0u) == 0xFC0u); /* Every added challenging ground row is reachable. */
+    }
+    memset(g_rosters, 0, sizeof g_rosters);
     strcpy(fixture, argv[1]);
     CHECK(SetEnvironmentVariableA("LOCALAPPDATA", fixture));
 
@@ -5527,6 +6173,7 @@ int main(int argc, char** argv)
     api.on_game_thread = OnTick;
     api.on = OnEvent;
     api.read = MockRead;
+    api.global = MockGlobal;
     api.read_code = MockReadCode;
     api.write = MockWrite;
     api.module_base = MockModuleBase;
@@ -5557,6 +6204,14 @@ int main(int argc, char** argv)
     TestHostClientSplitAndLateJoin(&api);
     TestMidMissionHostMigration();
     TestHostOptionsPresetsAndPrecedence(&api);
+    TestNormalCloneWarsNativeRosterInitialization();
+    TestNormalAdaptiveAdmissionPolicy();
+    TestNormalAdaptiveActualPartialArrivals();
+    TestNormalAdaptiveAcceptedQueueShrinkAndSafety();
+    TestNormalAdaptivePrimaryCapDoesNotStarveForeign();
+    TestNormalAdaptiveActualFourWaveLifecycle();
+    TestNormalForeignTieActualTwoWaveLifecycle();
+    TestForeignTiePolicyAndD12PromotionParity();
     TestPrepareMissionZeroPreloadAndPacedMissionQueue();
     TestH4SlowD11JoinerBarrierAndImmediateMissionSync();
     TestV034BotDropDeadlockAndCityHardening();

@@ -58,7 +58,7 @@
 #define UK_DIRECTOR_VALVE_STOP_WALKING   480u
 #define UK_DIRECTOR_VALVE_RESUME_WALKING 430u
 #define UK_EMERGENCY_SHED_WALKING_AI     660u
-#define UK_EMERGENCY_SHED_MIN_DIST_M     95.0f
+#define UK_EMERGENCY_SHED_MIN_DIST_M     260.0f
 #define UK_EMERGENCY_SHED_MAX_PER_TICK   32
 #define UK_FOREIGN_HEADROOM_SLOTS        72
 #define UK_DROPSHIP_WALKING_RESERVE      14u    /* Keep background ground surges <= 546 so ChaosDue dropship waves pass < 560 */

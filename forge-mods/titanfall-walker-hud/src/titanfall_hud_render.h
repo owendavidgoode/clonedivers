@@ -1,4 +1,4 @@
-/* Pure math, telemetry structs, and SDK 17 HfDraw Titanfall Tactical Cockpit HUD renderer (0.1.0). */
+/* Pure math, telemetry structs, and SDK 17 HfDraw Titanfall Tactical Cockpit HUD renderer (0.1.2). */
 #ifndef TFH_RENDER_H
 #define TFH_RENDER_H
 
@@ -13,7 +13,7 @@
 #define TFH_PI            3.14159265358979323846f
 #define TFH_RAD2DEG       (180.0f / TFH_PI)
 #define TFH_DEG2RAD       (TFH_PI / 180.0f)
-#define TFH_BOOT_DURATION 0.55f
+#define TFH_BOOT_DURATION 0.15f
 #define TFH_SHUT_DURATION 0.20f
 #define TFH_MAX_MOUNTS    4u
 
@@ -42,8 +42,10 @@ typedef struct TfhGameTelemetry {
 
 typedef struct TfhPoseTelemetry {
     int mounted;
+    int optics_ready;
     int is_atst;
     int first_person;
+    int first_person_unavailable;
     int hud_hidden_by_user;
     float heading_deg;     /* 0 = +Y (North), 90 = +X (East), [0..360) */
     float walker_yaw_deg;  /* Chassis forward heading [0..360) */
@@ -75,6 +77,18 @@ static inline int tfh_normalize(TfhVec3* v)
     v->y /= l;
     v->z /= l;
     return 1;
+}
+
+/* A ray hit must not collapse the canopy onto the pilot/spine. This rejects
+ * ambiguous near/self hits rather than skipping collision geometry. */
+static inline int tfh_canopy_clearance_ok(TfhVec3 anchor, TfhVec3 final_pos, TfhVec3 pilot, float requested)
+{
+    TfhVec3 travel = tfh_v3(final_pos.x-anchor.x, final_pos.y-anchor.y, final_pos.z-anchor.z);
+    TfhVec3 separation = tfh_v3(final_pos.x-pilot.x, final_pos.y-pilot.y, final_pos.z-pilot.z);
+    float distance = tfh_len(travel), pilot_distance = tfh_len(separation);
+    float minimum = fminf(0.75f, requested*0.5f);
+    return isfinite(requested) && requested > 0.0f && isfinite(distance) && isfinite(pilot_distance) &&
+           distance >= minimum && pilot_distance >= 0.75f;
 }
 
 /* Converts a Stingray forward vector (+X East, +Y North, +Z Up) into compass heading [0, 360) and pitch [-89, +89]. */
@@ -147,6 +161,14 @@ static inline void tfh_render_cockpit_hud(
     const float h = d->height; /* 1080.0f */
     const float cx = w * 0.5f;
     const float cy = h * 0.5f;
+
+    /* Boarding telemetry is useful before the bounded camera scan finishes.
+     * Do not draw an invented aim heading or pitch while optics are pending. */
+    if (!pt->optics_ready) {
+        d->text(cx, h * 0.82f, "WALKER LINK ACTIVE // OPTICS SYNC", 18.0f,
+                HF_FACE_TITLE, HF_ALIGN_CENTRE, tfh_rgba(76u, 216u, 255u, 230.0f, op));
+        return;
+    }
 
     /* Hull health fraction & tactical color palette (Republic Tactical Cyan -> Amber -> Critical Crimson). */
     float hp_frac = 1.0f;
@@ -429,8 +451,9 @@ static inline void tfh_render_cockpit_hud(
         if (opts->dual_view_vk != 0x76u) {
             view_str = pt->first_person ? "OPTICS: 1P CANOPY" : "OPTICS: 3P TACTICAL";
         }
+        if (pt->first_person_unavailable) view_str = "OPTICS: 3P (1P BLOCKED)";
         d->text(lp_x0 + 112.0f, lp_y0 + 102.0f, view_str, 13.5f, HF_FACE_TITLE, HF_ALIGN_LEFT,
-                pt->first_person ? col_amber : col_trim);
+                (pt->first_person || pt->first_person_unavailable) ? col_amber : col_trim);
     }
 
     /* 7. Lower-Right Panel: Live Walker Ordnance Counters (MountManager + MagazineRounds/Capacity). */

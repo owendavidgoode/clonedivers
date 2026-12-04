@@ -1536,7 +1536,7 @@ int main(int argc, char** argv)
         g_mock_explosion_count = 0u;
         g_mock_projectile_count = 0u;
         g_mock_refuse_exp130 = 0;
-        g_exp130_support_state = 0;
+
 
         static uint32_t s_removed_order[32];
         static unsigned s_removed_count = 0u;
@@ -1695,8 +1695,13 @@ int main(int argc, char** argv)
         OnSeafSpawnWatch(fake_mod, &laat_sp.info, NULL);
 
         g_test_now_ms_override = 575100ULL;
+        g_laat_rng = 1u; /* xorshift -> roll 69: survivor cohort */
         Tick(fake_mod, 0.05f, NULL);
+        CHECK(g_tracked_laats[0].aa_doomed == 0 &&
+              (g_bhv_flags_vals[0] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL,
+              "survivor LAAT retains native approach protection against deliberate AI targeting");
         g_tracked_laats[0].aa_doomed = 0; /* Test grazing AA + direct weapon HP threshold first */
+        HeavyLaatClearUntargetedFlag(g_fake_game, g_tracked_laats[0]);
         CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_AIRBORNE && g_tracked_laats[0].entity == shuttle_eid,
               "Stratagem-116 SEAF LAAT enrolled as airborne");
         CHECK((g_bhv_flags_vals[0] & HEAVY_LAAT_UNTARGETED_BIT) == 0ULL &&
@@ -1720,6 +1725,13 @@ int main(int argc, char** argv)
         }
         CHECK(g_tracked_laats[0].combat_hp < HEAVY_LAAT_COMBAT_MAX_HP,
               "enemy AA volleys inflict real combat HP damage on airborne SEAF LAAT");
+
+        /* A long approach must not exhaust the survivor's synthetic flak budget. */
+        for (unsigned step = 0u; step < 2400u; ++step) Tick(fake_mod, 0.05f, NULL);
+        CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_AIRBORNE &&
+              g_tracked_laats[0].synthetic_aa_damage <= 480 &&
+              g_tracked_laats[0].combat_hp > HEAVY_LAAT_CRASH_THRESHOLD_HP,
+              "survivor LAAT survives 120 seconds of synthetic AA without healing real damage");
 
         /* Drop HealthManager HP below threshold (240 <= 360) -> Stage (a) mid-air ThrusterExplosion (43u) */
         int32_t hit_hp = 240;
@@ -1809,8 +1821,8 @@ int main(int argc, char** argv)
             if (g_mock_explosions[e].type == HF_EXPLOSION_GUNSHIP_BEHAVIOR) saw_impact_39 = 1;
             if (g_mock_explosions[e].type == HF_EXPLOSION_DROPSHIPCRASH) saw_impact_130 = 1;
         }
-        CHECK(saw_trail_133 == 1 && saw_impact_39 == 1 && saw_impact_130 == 1,
-              "Stage (c): trailing smoke/fire bursts (133u) + ground impact fireball (39u + 130u) spawned");
+        CHECK(saw_trail_133 == 1 && saw_impact_39 == 1 && saw_impact_130 == 0,
+              "Stage (c): trailing smoke/fire bursts (133u) + catalogued ground impact fireball39 spawned without unsupported130");
 
         CHECK(s_removed_count == 6u &&
               s_removed_order[0] == 0xE201u && s_removed_order[1] == 0xE202u &&
@@ -1825,7 +1837,7 @@ int main(int argc, char** argv)
         s_removed_count = 0u;
         g_mock_explosion_count = 0u;
         g_mock_refuse_exp130 = 1;
-        g_exp130_support_state = 0;
+
         g_consecutive_laat_shootdowns = 0u;
 
         const uint32_t mod1401_eid = 0xE401u;
@@ -2037,6 +2049,7 @@ int main(int argc, char** argv)
         CHECK(g_inflight_shuttles[0].bound_entity == reloc_shuttle && g_inflight_shuttles[0].remaining_troops == 6,
               "Stratagem-116 reservation binds specifically to enrolled Stratagem-116 shuttle");
 
+        HeavyLaatClearUntargetedFlag(g_fake_game, g_tracked_laats[0]); /* Explicitly exercise restore ledger. */
         /* Relocate reloc_shuttle's BHV_FLAGS entry from row 3 -> row 9 (put unrelated 0xABCDULL in old row 3),
          * AND fail BHV_FLAGS write across DEPARTING transition AND HOST->JOINER demotion to prove retention! */
         g_bhv_flags_vals[9] = g_bhv_flags_vals[3];

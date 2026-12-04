@@ -1,4 +1,4 @@
-/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.0)
+/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.2)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 17+ (built against SDK v20).
  *
  * Client-side per-player Titanfall-inspired walker cockpit visor HUD (HfScreen / HfDraw)
@@ -240,6 +240,7 @@ static struct {
 
     int mounted_prev;
     int first_person;
+    int first_person_refused;
     int hud_hidden;
     int hud_requested_open;
     int prev_dual_down;
@@ -1173,6 +1174,28 @@ static void TfhApplyCameraAndTelemetryStep(void)
         return;
     }
 
+    /* Visibility controls remain available while optics discovery is pending.
+     * F7 view initialization and polling stay below camera qualification. */
+    if (TfhIsForegroundProcess()) {
+        if (g_opts.hud_toggle_vk != 0u) {
+            int h_down = TfhIsVkDown(g_opts.hud_toggle_vk);
+            if (h_down && !g_cam.prev_hud_down) g_cam.hud_hidden = !g_cam.hud_hidden;
+            g_cam.prev_hud_down = h_down;
+        }
+    } else g_cam.prev_hud_down = 0;
+
+    /* Open immediately after confirming the occupied chassis. Camera discovery
+     * is sliced across frames and must not delay the boarding HUD. */
+    if (g_cam.cam_ref == 0u) {
+        TfhPoseTelemetry pending_pt;
+        memset(&pending_pt, 0, sizeof(pending_pt));
+        pending_pt.mounted = 1;
+        pending_pt.is_atst = is_atst;
+        pending_pt.hud_hidden_by_user = g_cam.hud_hidden;
+        TfhPublishPoseTelemetry(&pending_pt);
+        TfhSetScreenVisible(g_opts.hud_enabled && !g_cam.hud_hidden);
+    }
+
     /* Acquire active render camera if not yet cached. */
     if (g_cam.cam_ref == 0u) {
         g_cam.cam_ref = TfhStepFindRenderCameraSliced(world);
@@ -1234,16 +1257,8 @@ static void TfhApplyCameraAndTelemetryStep(void)
             }
             g_cam.prev_dual_down = d_down;
         }
-        if (g_opts.hud_toggle_vk != 0u) {
-            int h_down = TfhIsVkDown(g_opts.hud_toggle_vk);
-            if (h_down && !g_cam.prev_hud_down) {
-                g_cam.hud_hidden = g_cam.hud_hidden ? 0 : 1;
-            }
-            g_cam.prev_hud_down = h_down;
-        }
     } else {
         g_cam.prev_dual_down = 0;
-        g_cam.prev_hud_down = 0;
     }
 
     float cam_fov = 0.0f;
@@ -1292,7 +1307,16 @@ static void TfhApplyCameraAndTelemetryStep(void)
             }
         }
 
-        if (isfinite(final_pos.x) && isfinite(final_pos.y) && isfinite(final_pos.z)) {
+        float pilot_pose[16];
+        int have_pilot = TfhUnitWorldPose(avatar_unit, 0u, pilot_pose);
+        TfhVec3 pilot_pos = have_pilot ? tfh_v3(pilot_pose[12], pilot_pose[13], pilot_pose[14]) : spine_anchor;
+        int canopy_clear = have_pilot && tfh_canopy_clearance_ok(spine_anchor, final_pos, pilot_pos, step_len);
+        if (!canopy_clear && !g_cam.first_person_refused && g_hf->log) {
+            g_hf->log(g_mod, "TFH_HUD first_person_refused reason=unqualified_near_pilot_clearance fallback=3p walker=%u pilot_pose=%d",
+                      g_cam.walker_entity, have_pilot);
+        }
+        g_cam.first_person_refused = !canopy_clear;
+        if (canopy_clear && isfinite(final_pos.x) && isfinite(final_pos.y) && isfinite(final_pos.z)) {
             if (from_peer_ecp) {
                 (void)TfhQueryPeerBasePose(world, g_cam.cam_ref, raw_pose, NULL, 1);
             }
@@ -1320,6 +1344,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
         g_cam.has_last_written = 0;
     }
     InterlockedExchange(&g_fpCameraActive, applied_fp ? 1 : 0);
+    if (!g_cam.first_person) g_cam.first_person_refused = 0;
 
     /* Compute compass heading, pitch, and walker hull yaw for the HfScreen overlay. */
     float hdg_deg = 0.0f, pitch_deg = 0.0f, wyaw_deg = 0.0f;
@@ -1329,8 +1354,10 @@ static void TfhApplyCameraAndTelemetryStep(void)
     TfhPoseTelemetry pt;
     memset(&pt, 0, sizeof(pt));
     pt.mounted = 1;
+    pt.optics_ready = 1;
     pt.is_atst = is_atst;
     pt.first_person = applied_fp;
+    pt.first_person_unavailable = g_cam.first_person && !applied_fp;
     pt.hud_hidden_by_user = g_cam.hud_hidden;
     pt.heading_deg = hdg_deg;
     pt.walker_yaw_deg = wyaw_deg;
@@ -1543,7 +1570,7 @@ static void TfhTryInstallHooks(void)
     if (g_hf->set_status) {
         g_hf->set_status(g_mod, "ready (AT-TE tactical visor + F7 1P/3P optics)");
     }
-    g_hf->log(g_mod, "titanfall-walker-hud v0.1.0: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
+    g_hf->log(g_mod, "titanfall-walker-hud v0.1.2: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
               g_hookedRva, g_screenId, g_opts.dual_view_vk);
 }
 

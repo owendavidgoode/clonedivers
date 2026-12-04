@@ -68,3 +68,5 @@ Do not run this beside **SEAF Squad Pool**; the roster integration is bundled he
 - a squad line only when `EXTRA_SQUADS` is not 0
 
 If the table is not found, nothing is written.
+
+1.2.0-clonedivers.10 uses catalogued core crash effects39/153/81 without probing unsupported explosion130. The December .9 short run recorded its predictable130 refusal; survivor and extraction behavior is unchanged.

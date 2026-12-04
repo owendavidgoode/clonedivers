@@ -422,6 +422,10 @@ int main(int argc, char** argv)
     CHECK(current_decay.minimum == 5.0f && current_decay.maximum == 5.0f, "decay clamped to 5.0s");
     CHECK(edits[0].held == 1, "edit[0] marked held on host");
 
+    setup_corpse_in_queue(0x101u, 0x202u, 1u, 1u);
+    for (int i = 0; i < 120; ++i) cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+    CHECK(g_mock_remove_calls == 0, "aged phase-1 entity is never removed even with host authority and cleanup enabled");
+    setup_corpse_in_queue(0x101u, 0x202u, 2u, 1u);
     for (int i = 0; i < 30; ++i) {
         cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
     }

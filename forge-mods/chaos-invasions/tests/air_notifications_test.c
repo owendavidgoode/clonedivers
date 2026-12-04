@@ -1,0 +1,91 @@
+#include "hellforge_mod.h"
+#include <windows.h>
+#include <stdio.h>
+#include <stddef.h>
+#include <string.h>
+#include "../src/air_notifications.h"
+#include <stdlib.h>
+#define assert(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+static HfScreen registered;
+static int shows, texts;
+static char rendered[2][128];
+static uint32_t role = HF_SESSION_HOST, state = HF_STATE_MISSION;
+static HfLocalUser local_user;
+static HfLocalUser* local_user_ptr = &local_user;
+static ChaosAirNoticePacket sent;
+static unsigned sends;
+static void Session(HfMod* mod, HfSession* s) { (void)mod; s->role = role; }
+static uint32_t State(HfMod* mod) { (void)mod; return state; }
+static int Read(uintptr_t at, void* out, size_t n) { memcpy(out, (void*)at, n); return 0; }
+static uintptr_t Global(HfMod* mod, const char* name) { (void)mod; return strcmp(name, "LocalUser") ? 0 : (uintptr_t)&local_user_ptr; }
+static int Send(HfMod* mod, uint64_t to, const void* p, uint32_t n) {
+    (void)mod; assert(to == HF_TO_ALL && n == sizeof sent); memcpy(&sent, p, n); ++sends; return 0;
+}
+static int Add(HfMod* mod, const HfScreen* screen) { (void)mod; registered = *screen; return 5; }
+static void Show(HfMod* mod, int id, int open) { (void)mod; assert(id == 5 && open == 1); ++shows; }
+static float Text(float x, float y, const char* text, float size, uint32_t face, uint32_t align, HfColour colour)
+{
+    (void)x; (void)y; (void)size; (void)face; (void)align; (void)colour;
+    assert(texts < 2); snprintf(rendered[texts++], 128, "%s", text); return 1;
+}
+int main(void)
+{
+    unsigned seen = 0u, heavy = 0u;
+    for (unsigned run = 0; run < 16u; ++run) {
+        int profile = ChaosAirProfileForRun(run);
+        seen |= 1u << profile;
+        if (profile == 6) ++heavy;
+    }
+    assert(seen == 255u && heavy == 1u);
+    HfApi api = {0}; api.size = sizeof api; api.version = 16;
+    ChaosAirNoticeInit(&api, NULL); assert(g_air_notice_screen == 0);
+    api.version = 17; api.add_screen = Add; api.screen_show = Show;
+    ChaosAirNoticeInit(&api, NULL);
+    assert(g_air_notice_screen == 5 && registered.flags == 0 && registered.key == 0);
+    ChaosAirNotice(&api, NULL, 0, ChaosAirProfileName(6));
+    ChaosAirNotice(&api, NULL, 1, "Orbital barrage");
+    HfDraw d = {0}; d.size = sizeof d; d.width = 1920; d.text = Text;
+    HfInput input = {0};
+    assert(registered.draw(NULL, &d, &input, 0.016f) == 1);
+    assert(shows == 2 && texts == 2);
+    assert(strcmp(rendered[0], "STRATAGEM INBOUND: Eagle 500kg Bomb") == 0);
+    assert(strcmp(rendered[1], "ENEMY STRATAGEM INBOUND: Orbital barrage") == 0);
+    ChaosAirNoticeClear(); texts = 0;
+    assert(registered.draw(NULL, &d, &input, 0.016f) == 1 && texts == 0);
+    api.session = Session; api.game_state = State; api.read = Read; api.global = Global; api.send = Send;
+    ChaosAirNoticeReplicated(&api, NULL, 1, "Orbital barrage", 77u);
+    assert(sends == 1 && sent.magic == 0x43414E31u && sent.kind == 9u && sent.enemy == 1u && sent.epoch == 77u);
+    HfMessageEvent event = {0}; event.bytes = sizeof sent; event.from = 123u; memcpy(event.data, &sent, sizeof sent);
+    role = HF_SESSION_JOINER; local_user.host_peer = 123u;
+    ChaosAirNoticeClear();
+    uint32_t local_epoch = 999u;
+    assert(ChaosAirNoticeAdoptHostEpoch(&api, NULL, 123u, 77u, &local_epoch) && local_epoch == 77u);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && g_air_notice_recv_sequence == 1u);
+    assert(!strcmp(g_air_notice_text[1], "ENEMY STRATAGEM INBOUND: Orbital barrage"));
+    int show_before = shows;
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before); /* duplicate */
+    event.from = 999u; sent.sequence = 2u; memcpy(event.data, &sent, sizeof sent);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before); /* forged sender */
+    event.from = 123u;
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 78u) == 1 && shows == show_before); /* stale mission */
+    sent.ttl_ms = 2501u; memcpy(event.data, &sent, sizeof sent);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before);
+    sent.ttl_ms = 2500u; sent.kind = 255u; memcpy(event.data, &sent, sizeof sent);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before);
+    sent.kind = 0u; sent.sequence = 1u; sent.epoch = 2u; local_user.host_peer = event.from = 456u;
+    local_epoch = 1000u; /* Divergent local migration counter exceeds the new host's epoch. */
+    assert(!ChaosAirNoticeAdoptHostEpoch(&api, NULL, 123u, 78u, &local_epoch) && local_epoch == 1000u);
+    assert(ChaosAirNoticeAdoptHostEpoch(&api, NULL, 456u, 2u, &local_epoch) && local_epoch == 2u);
+    assert(!ChaosAirNoticeAdoptHostEpoch(&api, NULL, 456u, 1u, &local_epoch) && local_epoch == 2u);
+    memcpy(event.data, &sent, sizeof sent);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, local_epoch) == 1 && shows == show_before + 1 && g_air_notice_recv_host == 456u);
+    role = HF_SESSION_HOST; ChaosAirNoticeClear(); sends = 0;
+    for (int i = 0; i < 25; ++i) ChaosAirNoticeReplicated(&api, NULL, 0, ChaosAirProfileName(0), 79u);
+    assert(sends == 16u);
+    role = HF_SESSION_JOINER; ChaosAirNoticeReplicated(&api, NULL, 0, ChaosAirProfileName(0), 79u);
+    assert(sends == 16u); /* joiners never forward notices */
+    ChaosAirNoticeClear(); assert(g_air_notice_recv_host == 0 && g_air_notice_recv_sequence == 0);
+    input.closing = 1; assert(registered.draw(NULL, &d, &input, 0.016f) == 0);
+    puts("PASS air notifications: all8 profiles, SDK guards, overlay, host broadcast, authoritative sender, duplicate/stale/TTL/malformed rejection, migration, rate cap, reset, close");
+    return 0;
+}

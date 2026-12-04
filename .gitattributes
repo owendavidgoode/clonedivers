@@ -2,3 +2,7 @@
 forge-mods/cis-fleet/**/*.lua text eol=lf
 # Embedded pack manifests are hashed directly as packaged bytes on Windows and Linux.
 Clonedivers/Resources/*.json text eol=crlf
+# Reproduce the tested bytes of these release inputs on every platform checkout.
+forge-mods/cis-fleet/src/cis_fleet.lua text eol=crlf
+Clonedivers/Resources/hellforge-clones-r27.json text eol=lf
+Clonedivers/Resources/hellforge-empire-r56.json text eol=lf

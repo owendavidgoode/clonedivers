@@ -53,8 +53,8 @@ static inline void ecp_options_defaults(EcpOptions* out)
     out->sights_distance_min = 0.55f;
     out->on_foot_distance_max = 5.50f;
 
-    out->walker_pullback_distance = 2.80f;
-    out->walker_lift_z = 1.65f;
+    out->walker_pullback_distance = 4.80f;
+    out->walker_lift_z = 2.40f;
     out->atst_scaled_pullback_distance = 4.80f;
     out->atst_scaled_lift_z = 5.80f;
 
@@ -89,8 +89,8 @@ static inline void ecp_options_sanitize(EcpOptions* opts)
     opts->sights_distance_min = ecp_clampf(opts->sights_distance_min, 0.20f, 1.50f, 0.55f);
     opts->on_foot_distance_max = ecp_clampf(opts->on_foot_distance_max, 2.00f, 12.00f, 5.50f);
 
-    opts->walker_pullback_distance = ecp_clampf(opts->walker_pullback_distance, -2.0f, 12.0f, 2.80f);
-    opts->walker_lift_z = ecp_clampf(opts->walker_lift_z, -2.0f, 8.0f, 1.65f);
+    opts->walker_pullback_distance = ecp_clampf(opts->walker_pullback_distance, -2.0f, 12.0f, 4.80f);
+    opts->walker_lift_z = ecp_clampf(opts->walker_lift_z, -2.0f, 8.0f, 2.40f);
     opts->atst_scaled_pullback_distance = ecp_clampf(opts->atst_scaled_pullback_distance, -2.0f, 14.0f, 4.80f);
     opts->atst_scaled_lift_z = ecp_clampf(opts->atst_scaled_lift_z, -2.0f, 12.0f, 5.80f);
 
