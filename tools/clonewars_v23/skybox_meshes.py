@@ -134,6 +134,30 @@ class SkyboxMesh:
     normals: list[Vec3] = field(default_factory=list)
     faces: list[dict] = field(default_factory=list)
 
+    def smooth_curves(self) -> None:
+        """Average coincident normals across shallow joins, preserving armor creases."""
+        at_position: dict[Vec3, list[int]] = {}
+        for i, pos in enumerate(self.positions):
+            at_position.setdefault(tuple(round(v, 5) for v in pos), []).append(i)
+        old = list(self.normals)
+        for indices in at_position.values():
+            for i in indices:
+                neighbors = [old[j] for j in indices if v_dot(old[i], old[j]) > 0.86]
+                self.normals[i] = v_norm(tuple(sum(n[k] for n in neighbors) for k in range(3)))
+
+    def add_beveled_deck(self, cx: float, cy: float, z: float, hx: float, hy: float,
+                         height: float, material: str, component: str) -> None:
+        """An armored octagonal deck with sloped upper perimeter."""
+        rings = []
+        for zz, scale in ((z, 1.0), (z + height, 0.83)):
+            xx, yy = hx * scale, hy * scale
+            cut = min(xx, yy) * 0.28
+            rings.append([(cx + x, cy + y, zz) for x, y in
+                          ((-xx + cut, -yy), (xx - cut, -yy), (xx, -yy + cut),
+                           (xx, yy - cut), (xx - cut, yy), (-xx + cut, yy),
+                           (-xx, yy - cut), (-xx, -yy + cut))])
+        self.add_loft(rings, material, component, cap_start=material, cap_end=material)
+
     def add_poly(
         self,
         pts: list[Vec3],
@@ -454,45 +478,26 @@ def make_acclamator_mesh() -> SkyboxMesh:
                 return zt + frac * (th - zt)
         return 12.0
 
+    # Separate armor tiles follow the wedge slope; seams and raised edges provide
+    # actual silhouette/shadow detail even when the distant LOD has no normal map.
     for side in (-1.0, 1.0):
-        tag = "stbd" if side > 0 else "port"
-        stripe_sec: list[list[Vec3]] = []
-        for y, x_in, x_out in [
-            (-160.0, 34.0, 68.0),
-            ( -65.0, 28.0, 56.0),
-            (  40.0, 20.0, 40.0),
-            ( 140.0, 11.0, 23.0),
-            ( 212.0,  4.0,  9.5),
-        ]:
-            zi = hull_deck_z(x_in, y)
-            zo = hull_deck_z(x_out, y)
-            xi, xo = side * x_in, side * x_out
-            if side > 0:
-                stripe_sec.append([(xi, y, zi - 0.5), (xo, y, zo - 0.5), (xo, y, zo + 1.8), (xi, y, zi + 1.8)])
-            else:
-                stripe_sec.append([(xo, y, zo - 0.5), (xi, y, zi - 0.5), (xi, y, zi + 1.8), (xo, y, zo + 1.8)])
-        m.add_loft(
-            stripe_sec,
-            "rep_crimson",
-            f"crimson_deck_stripe_{tag}",
-            cap_start="rep_crimson",
-            cap_end="rep_crimson",
-        )
-
-        # Open-Circle Fleet gold emblem block on forward-mid dorsal shoulder
-        yb0, yb1 = 52.0, 86.0
-        xb0, xb1 = 44.0, 58.0
-        zm = hull_deck_z(0.5 * (xb0 + xb1), 0.5 * (yb0 + yb1)) + 2.2
-        m.add_box(
-            side * 0.5 * (xb0 + xb1),
-            0.5 * (yb0 + yb1),
-            zm,
-            0.5 * (xb1 - xb0),
-            0.5 * (yb1 - yb0),
-            1.6,
-            "rep_gold",
-            f"open_circle_badge_{tag}",
-        )
+        for row, y0 in enumerate((-145.0, -95.0, -45.0, 5.0, 55.0, 105.0, 155.0)):
+            y1 = y0 + 38.0
+            width = next(
+                a[1] + (b[1] - a[1]) * ((y1 - a[0]) / (b[0] - a[0]))
+                for a, b in zip(stations, stations[1:]) if a[0] <= y1 <= b[0]
+            )
+            for col in range(3):
+                x0 = 0.30 * width + col * 0.20 * width
+                x1 = x0 + 0.16 * width
+                sections = []
+                for y in (y0, y1):
+                    xa, xb = sorted((side * x0, side * x1))
+                    za, zb = hull_deck_z(abs(xa), y), hull_deck_z(abs(xb), y)
+                    sections.append([(xa, y, za + 0.5), (xb, y, zb + 0.5),
+                                     (xb, y, zb + 1.5), (xa, y, za + 1.5)])
+                m.add_loft(sections, "rep_hull_grey", f"deck_armor_{side}_{row}_{col}",
+                           cap_start="rep_dark_trench", cap_end="rep_dark_trench")
 
     # Crimson bow flash arrowhead
     m.add_loft(
@@ -518,20 +523,23 @@ def make_acclamator_mesh() -> SkyboxMesh:
         cap_start="rep_hull_grey",
         cap_end="rep_hull_grey",
     )
-    m.add_box(
-        0.0,
-        -129.0,
-        91.5,
-        54.0,
-        15.0,
-        6.0,
-        "rep_hull_grey",
-        "bridge_hammerhead_wings",
-        top_material="rep_crimson",
-        front_material="rep_bridge_glow",
-        back_material="rep_dark_trench",
-    )
-    m.add_box(0.0, -131.0, 100.5, 18.0, 9.0, 3.5, "rep_hull_grey", "bridge_crown")
+    m.add_beveled_deck(0.0, -129.0, 85.5, 54.0, 18.0, 11.0,
+                       "rep_hull_grey", "armored_bridge_wings")
+    m.add_beveled_deck(0.0, -131.0, 96.5, 24.0, 12.0, 7.0,
+                       "rep_hull_grey", "bridge_crown")
+    # Tiered aft dorsal shoulders break the broad flat wedge into armor masses.
+    for side in (-1.0, 1.0):
+        m.add_beveled_deck(side * 56.0, -144.0, 24.0, 28.0, 37.0, 11.0,
+                           "rep_hull_grey", f"aft_shoulders_{side}")
+        m.add_beveled_deck(side * 51.0, -137.0, 35.0, 17.0, 24.0, 6.0,
+                           "rep_dark_trench", f"shoulder_vent_{side}")
+        for vent in range(6):
+            m.add_box(side * 51.0, -154.0 + vent * 6.0, 41.5,
+                      13.0, 1.0, 0.7, "rep_hull_grey", f"vent_louvre_{side}_{vent}")
+    # Individual inset windows retain a readable bridge instead of a solid glowing bar.
+    for window in range(-7, 8):
+        m.add_box(window * 5.5, -113.8, 92.0, 0.65, 0.15, 0.28,
+                  "rep_bridge_glow", f"bridge_window_{window + 7}")
     for side in (-1.0, 1.0):
         m.add_box(
             side * 12.0,
@@ -560,6 +568,18 @@ def make_acclamator_mesh() -> SkyboxMesh:
                 segments=8,
                 cap_hi_mat="rep_hull_grey",
             )
+
+    # Hull-edge machinery, armored casemates and individually recessed windows.
+    for side in (-1., 1.):
+        for row, (y, x, z) in enumerate(((-142.,128.,8.),(-107.,119.,8.),(-72.,107.,7.),
+                                        (-37.,95.,6.),(-2.,84.,5.),(33.,73.,4.))):
+            m.add_box(side*x,y,z,2.,11.,2.5,'rep_dark_trench',f'flank_machinery_{side}_{row}')
+            for rib in (-1.,0.,1.):
+                m.add_box(side*(x+2.),y+rib*7.,z,.6,.8,2.7,'rep_hull_grey',f'flank_rib_{side}_{row}_{rib}')
+        for idx,(y,x,z) in enumerate(((-125.,98.,18.),(-45.,82.,17.),(30.,60.,15.))):
+            m.add_beveled_deck(side*x,y,z+6.,5.,6.,3.,'rep_hull_grey',f'turret_casemate_{side}_{idx}')
+            for barrel in (-1.,1.):
+                m.add_box(side*x+barrel*1.5,y+7.,z+9.,.5,7.,.5,'rep_dark_trench',f'turret_barrel_{side}_{idx}_{barrel}')
 
     # Stern thruster shroud & 4 glowing cyan-blue sublight drive nozzles
     m.add_box(
@@ -598,229 +618,154 @@ def make_acclamator_mesh() -> SkyboxMesh:
             cap_hi_mat="rep_engine_blue",
         )
 
+    m.smooth_curves()
     return m
 
 
 def make_lucrehulk_mesh() -> SkyboxMesh:
-    """Build CIS Lucrehulk-class Battleship (~840 m C-shaped split torus + central Core Ship)."""
+    """Armored split-disk carrier with spherical core, recessed bays and low bridge.
+
+    Silhouette reference: Lucasfilm's Trade Federation Battleship Databank image.
+    This is authored geometry, not a reproduction of a licensed source mesh.
+    """
     m = SkyboxMesh()
+    n_seg = 96
+    phis = [math.radians(32.0 + 296.0 * i / n_seg) for i in range(n_seg + 1)]
+    # Broad sloping deck, thin equatorial machinery trench and flattened shoulders.
+    # Unlike an elliptical torus, these plates read as the carrier's armored disk.
+    profile = [(252., 8.), (267., 24.), (304., 34.), (361., 31.),
+               (401., 20.), (418., 8.), (418., -8.), (401., -20.),
+               (361., -31.), (304., -34.), (267., -24.), (252., -8.)]
+    def section(phi: float) -> list[Vec3]:
+        return [(r * math.sin(phi), r * math.cos(phi), z) for r, z in profile]
+    for i in range(n_seg):
+        mats = ['cis_hull_grey'] * len(profile)
+        mats[5] = mats[11] = 'cis_dark_trench'
+        # Limited aft shoulder paint; no repeated full-width blue candy stripes.
+        if 42 <= i <= 45 or 50 <= i <= 53:
+            mats[2] = 'cis_blue_stripe'
+        m.add_loft([section(phis[i]), section(phis[i + 1])], mats,
+                   f'outer_ring_seg_{i}',
+                   cap_start='cis_dark_trench' if i == 0 else None,
+                   cap_end='cis_dark_trench' if i == n_seg - 1 else None)
 
-    phi_start = math.radians(32.0)
-    phi_end = math.radians(328.0)
-    n_seg = 28
-    r_in, r_out = 252.0, 418.0
-    r_mid_in, r_mid_out = 278.0, 392.0
-    z_deck = 45.0
-    z_lip = 16.0
-    z_trench = 10.0
+    def patch(a: float, b: float, r0: float, r1: float, z0: float, z1: float,
+              material: str, component: str) -> None:
+        m.add_poly([(r * math.sin(t), r * math.cos(t), z)
+                    for t, r, z in ((a,r0,z0),(a,r1,z1),(b,r1,z1),(b,r0,z0))],
+                   material, component, outward_hint=(0.,0.,1.))
+    # Individual armor leaves with gaps, service channels and raised machinery.
+    # Stagger two radial rows instead of placing stripes across the entire tube.
+    for i in range(1, n_seg - 2, 3):
+        a, b = phis[i] + .004, phis[i + 2] - .004
+        patch(a,b,274.,301.,27.,35.,'cis_hull_grey',f'ring_deck_inner_{i}')
+        patch(a+.008,b-.008,311.,356.,35.,33.,'cis_hull_grey',f'ring_deck_outer_{i}')
+        patch(a,b,369.,392.,29.,23.,'cis_dark_trench',f'ring_service_channel_{i}')
+        # Narrow hull rails subdivide each recessed machinery strip.
+        for k in range(3):
+            aa = a + (b-a) * (k+.12)/3
+            bb = aa + (b-a)*.12
+            patch(aa,bb,369.,392.,30.,24.,'cis_hull_grey',f'ring_service_rail_{i}_{k}')
+    for i in range(4,n_seg-3,8):
+        angle=phis[i]
+        x,y=343.*math.sin(angle),343.*math.cos(angle)
+        m.add_beveled_deck(x,y,32.,7.,9.,4.,'cis_hull_grey',f'ring_turret_base_{i}')
+        m.add_box(x,y+5.,37.,1.1,7.,.8,'cis_dark_trench',f'ring_turret_barrel_{i}')
+        # Inner wall dark bay recess, a small lit sill, never a luminous bay-sized cap.
+        aa,bb=angle-.034,angle+.034
+        pts=[(251.*math.sin(t),251.*math.cos(t),z)
+             for t,z in ((aa,-6.),(bb,-6.),(bb,6.),(aa,6.))]
+        m.add_poly(pts,'cis_dark_trench',f'inner_hangar_{i}',
+                   outward_hint=(-math.sin(angle),-math.cos(angle),0.))
+        pts=[(250.8*math.sin(t),250.8*math.cos(t),z)
+             for t,z in ((aa,-4.5),(bb,-4.5),(bb,-4.),(aa,-4.))]
+        m.add_poly(pts,'cis_hangar_glow',f'inner_hangar_sill_{i}',
+                   outward_hint=(-math.sin(angle),-math.cos(angle),0.))
 
-    profile_rz = [
-        (r_mid_in,  z_deck),
-        (r_mid_out, z_deck),
-        (r_out,     z_lip),
-        (r_out - 12.0,  z_trench),
-        (r_out - 12.0, -z_trench),
-        (r_out,    -z_lip),
-        (r_mid_out, -z_deck),
-        (r_mid_in,  -z_deck),
-        (r_in,     -z_lip),
-        (r_in + 14.0,   0.0),
-        (r_in,      z_lip),
-    ]
+    # Docking claws continue the ring ends, with separate armored roof/floor and
+    # recessed front apertures. Opaque dark faces replace the previous huge lamps.
+    for side in (-1.,1.):
+        def claw_section(y: float, xc: float, width: float, height: float) -> list[Vec3]:
+            xl,xr=sorted((side*(xc-width),side*(xc+width)))
+            return [(xl+5.,y,height),(xr-5.,y,height),(xr,y,height-7.),
+                    (xr,y,-height+7.),(xr-5.,y,-height),(xl+5.,y,-height),
+                    (xl,y,-height+7.),(xl,y,height-7.)]
+        m.add_loft([claw_section(270.,183.,49.,26.),
+                    claw_section(316.,168.,45.,24.),
+                    claw_section(359.,152.,39.,20.)],
+                   ['cis_hull_grey','cis_hull_grey','cis_dark_trench','cis_hull_grey',
+                    'cis_hull_grey','cis_hull_grey','cis_dark_trench','cis_hull_grey'],
+                   f'forward_mandible_{side}',cap_start='cis_hull_grey',cap_end='cis_dark_trench')
+        x=side*152.
+        m.add_box(x,360.,17.,34.,3.,3.,'cis_hull_grey',f'docking_mouth_roof_{side}')
+        m.add_box(x,360.,-17.,34.,3.,3.,'cis_hull_grey',f'docking_mouth_floor_{side}')
+        for edge in (-1.,1.):
+            m.add_box(x+edge*32.,360.,0.,3.,3.,17.,'cis_hull_grey',f'docking_mouth_jamb_{side}_{edge}')
+        for light in (-1.,1.):
+            m.add_box(x+light*20.,359.3,-12.,3.,.12,.35,'cis_hangar_glow',f'docking_guide_{side}_{light}')
+        for j in range(4):
+            m.add_beveled_deck(side*(175.-j*5.),285.+j*17.,27.-j*1.5,
+                               17.,5.,2.,'cis_hull_grey',f'claw_armor_{side}_{j}')
 
-    def ring_section(phi: float, scale_r: float = 1.0, scale_z: float = 1.0) -> list[Vec3]:
-        sp, cp = math.sin(phi), math.cos(phi)
-        pts: list[Vec3] = []
-        for r, z in profile_rz:
-            rr = 335.0 + (r - 335.0) * scale_r
-            pts.append((rr * sp, rr * cp, z * scale_z))
-        return pts
-
-    phis = [phi_start + (phi_end - phi_start) * i / n_seg for i in range(n_seg + 1)]
-    ring_sections = [ring_section(p) for p in phis]
-
-    for si in range(n_seg):
-        is_blue_band = (si % 4 == 1)
-        bevel_mat = "cis_blue_stripe" if is_blue_band else "cis_hull_grey"
-        side_mats = [
-            "cis_hull_grey",
-            bevel_mat,
-            "cis_dark_trench",
-            "cis_dark_trench",
-            "cis_dark_trench",
-            bevel_mat,
-            "cis_hull_grey",
-            "cis_hull_grey",
-            "cis_hangar_glow",
-            "cis_hangar_glow",
-            bevel_mat,
-        ]
-        m.add_loft(
-            [ring_sections[si], ring_sections[si + 1]],
-            side_mats,
-            f"outer_ring_seg_{si}",
-            cap_start="cis_dark_trench" if si == 0 else None,
-            cap_end="cis_dark_trench" if si == n_seg - 1 else None,
-        )
-
-    for ri in range(2, n_seg, 4):
-        p_center = phis[ri]
-        s_lo = ring_section(p_center - 0.022, scale_r=1.06, scale_z=1.12)
-        s_hi = ring_section(p_center + 0.022, scale_r=1.06, scale_z=1.12)
-        m.add_loft(
-            [s_lo, s_hi],
-            "cis_dark_trench",
-            f"ring_armor_rib_{ri}",
-            cap_start="cis_hull_grey",
-            cap_end="cis_hull_grey",
-        )
-
-    for side in (-1.0, 1.0):
-        tag = "stbd" if side > 0 else "port"
-        mand_secs: list[list[Vec3]] = []
-        for y, xc, hw, hz in [
-            (255.0, 182.0, 56.0, 42.0),
-            (345.0, 168.0, 50.0, 38.0),
-            (422.0, 156.0, 40.0, 31.0),
-            (442.0, 152.0, 28.0, 22.0),
-        ]:
-            x0, x1 = side * (xc - hw), side * (xc + hw)
-            xl, xr = (x0, x1) if x0 < x1 else (x1, x0)
-            mand_secs.append([
-                (xl + 8.0, y,  hz),
-                (xr - 8.0, y,  hz),
-                (xr,       y,  12.0),
-                (xr,       y, -12.0),
-                (xr - 8.0, y, -hz),
-                (xl + 8.0, y, -hz),
-                (xl,       y, -12.0),
-                (xl,       y,  12.0),
-            ])
-        inward_glow = "cis_hangar_glow"
-        mand_mats = [
-            "cis_blue_stripe",
-            "cis_hull_grey",
-            "cis_dark_trench" if side > 0 else inward_glow,
-            "cis_hull_grey",
-            "cis_hull_grey",
-            "cis_hull_grey",
-            inward_glow if side > 0 else "cis_dark_trench",
-            "cis_hull_grey",
-        ]
-        m.add_loft(
-            mand_secs,
-            mand_mats,
-            f"forward_mandible_{tag}",
-            cap_start="cis_dark_trench",
-            cap_end="cis_hangar_glow",
-        )
-
-    core_center = (0.0, -15.0, 0.0)
-    core_rings = [
-        (-120.0,  26.0),
-        (-104.0,  64.0),
-        ( -78.0,  94.0),
-        ( -46.0, 113.0),
-        ( -16.0, 121.0),
-        ( -12.0, 108.0),
-        (  12.0, 108.0),
-        (  16.0, 121.0),
-        (  46.0, 113.0),
-        (  78.0,  94.0),
-        ( 104.0,  64.0),
-        ( 120.0,  28.0),
-    ]
-    core_band_mats = {
-        2: "cis_blue_stripe",
-        4: "cis_dark_trench",
-        5: "cis_hangar_glow",
-        6: "cis_dark_trench",
-        8: "cis_blue_stripe",
-    }
-    m.add_lathe(
-        core_rings,
-        "z",
-        core_center,
-        "cis_hull_grey",
-        "central_core_sphere",
-        segments=24,
-        band_materials=core_band_mats,
-    )
-
-    m.add_lathe(
-        [(-142.0, 14.0), (-132.0, 34.0), (-118.0, 42.0)],
-        "z",
-        core_center,
-        "cis_dark_trench",
-        "core_ventral_reactor",
-        segments=14,
-        cap_lo_mat="cis_engine_glow",
-    )
-
-    m.add_box(0.0, -192.0, 0.0, 44.0, 74.0, 24.0, "cis_hull_grey", "docking_arm_aft", top_material="cis_blue_stripe")
-    m.add_box(-186.0, -15.0, 0.0, 76.0, 30.0, 20.0, "cis_hull_grey", "docking_arm_port", top_material="cis_dark_trench")
-    m.add_box( 186.0, -15.0, 0.0, 76.0, 30.0, 20.0, "cis_hull_grey", "docking_arm_stbd", top_material="cis_dark_trench")
-
-    m.add_lathe(
-        [(116.0, 30.0), (144.0, 22.0), (156.0, 32.0), (168.0, 20.0), (174.0, 8.0)],
-        "z",
-        core_center,
-        "cis_hull_grey",
-        "core_command_citadel",
-        segments=10,
-        band_materials={1: "cis_hangar_glow", 2: "cis_blue_stripe"},
-    )
-    for side in (-1.0, 1.0):
-        m.add_box(
-            side * 9.0,
-            -15.0,
-            188.0,
-            2.2,
-            2.6,
-            16.0,
-            "cis_hull_grey",
-            f"core_sensor_spire_{'stbd' if side > 0 else 'port'}",
-        )
-
-    for idx, deg in enumerate((156.0, 164.0, 172.0, 180.0, 188.0, 196.0, 204.0)):
-        ang = math.radians(deg)
-        sp, cp = math.sin(ang), math.cos(ang)
-        r_base = 414.0
-        bx, by = r_base * sp, r_base * cp
-        rad_bell = 22.0 if deg == 180.0 else 16.0
-        m.add_lathe(
-            [(by - 28.0, rad_bell), (by - 8.0, rad_bell * 0.85), (by + 4.0, rad_bell * 0.75)],
-            "y",
-            (bx, 0.0, 0.0),
-            "cis_dark_trench",
-            f"lucrehulk_engine_bell_{idx}",
-            segments=12,
-            cap_lo_mat="cis_engine_glow",
-        )
-        m.add_lathe(
-            [(by - 36.0, rad_bell * 0.45), (by - 26.0, rad_bell * 0.82)],
-            "y",
-            (bx, 0.0, 0.0),
-            "cis_engine_glow",
-            f"lucrehulk_engine_core_{idx}",
-            segments=10,
-            cap_lo_mat="cis_engine_glow",
-            cap_hi_mat="cis_engine_glow",
-        )
-
+    # Keep the characteristic sphere, but remove the broad horizontal blue/black
+    # belts. Narrow panel joints and isolated longitudinal paint patches remain.
+    core_center=(0.,-15.,0.)
+    core_rings=[(float(z),math.sqrt(130.**2-z*z)) for z in range(-125,126,10)]
+    m.add_lathe(core_rings,'z',core_center,'cis_hull_grey','central_core_sphere',segments=64)
+    for face in m.faces:
+        if face['component'] != 'central_core_sphere':
+            continue
+        p=v_centroid([m.positions[k] for k in face['indices']])
+        angle=math.atan2(p[0],p[1]+15.)
+        if 30.<p[2]<85. and (.30<angle<.46 or -2.84<angle<-2.68):
+            face['material']='cis_blue_stripe'
+    # Very thin equatorial docking collar: engineering detail, not a broad belt.
+    m.add_lathe([(-3.,130.2),(-1.,131.),(1.,131.),(3.,130.2)],'z',core_center,
+                'cis_dark_trench','core_equatorial_joint',segments=64)
+    for z in (-62.,62.):
+        rr=math.sqrt(130.**2-z*z)+.5
+        m.add_lathe([(z-.4,rr),(z+.4,rr)],'z',core_center,
+                    'cis_dark_trench',f'core_panel_joint_{z}',segments=64)
+    # Squat armored navigation cap integrated into the sphere. No stacked pawn
+    # silhouette, bright circumferential bridge or tall paired sensor spires.
+    m.add_lathe([(118.,39.),(127.,32.),(132.,23.),(134.,12.)],'z',core_center,
+                'cis_hull_grey','core_command_cap',segments=32)
+    for j in range(9):
+        ang=math.radians(-50.+j*12.5)
+        x,y=32.*math.sin(ang),-15.+32.*math.cos(ang)
+        m.add_box(x,y,127.,.65,.22,.25,'cis_hangar_glow',f'core_bridge_window_{j}')
+    m.add_lathe([(-135.,16.),(-125.,34.),(-116.,42.)],'z',core_center,
+                'cis_dark_trench','core_ventral_reactor',segments=20)
+    # Three structural docking necks with layered armor and exposed service slots.
+    for side in (-1.,1.):
+        m.add_beveled_deck(side*188.,-15.,-14.,71.,20.,28.,'cis_hull_grey',f'docking_arm_{side}')
+        for j in range(5):
+            m.add_box(side*(143.+j*21.),-15.,15.,4.,14.,1.5,
+                      'cis_dark_trench',f'docking_arm_service_{side}_{j}')
+    m.add_beveled_deck(0.,-192.,-15.,32.,69.,30.,'cis_hull_grey','docking_arm_aft')
+    for j in range(5):
+        m.add_box(0.,-147.-j*22.,16.,26.,3.,1.2,'cis_dark_trench',f'aft_neck_vent_{j}')
+    for idx,deg in enumerate((156.,164.,172.,180.,188.,196.,204.)):
+        ang=math.radians(deg)
+        bx,by=414.*math.sin(ang),414.*math.cos(ang)
+        rad=18. if deg==180. else 13.
+        m.add_lathe([(by-22.,rad),(by-7.,rad*.85),(by+3.,rad*.75)],'y',(bx,0.,0.),
+                    'cis_dark_trench',f'lucrehulk_engine_bell_{idx}',segments=16,
+                    cap_lo_mat='cis_engine_glow')
+    m.smooth_curves()
     return m
 
 
 def make_bolt_mesh(bolt_material: str) -> SkyboxMesh:
-    """Build an elongated 96 m HDR turbolaser broadside bolt oriented along +Y."""
+    """Build a thin 32 m turbolaser broadside bolt oriented along +Y."""
     m = SkyboxMesh()
     m.add_lathe(
         [
-            (-48.0, 1.4),
-            (-34.0, 4.6),
-            (  0.0, 5.8),
-            ( 34.0, 4.8),
-            ( 48.0, 1.6),
+            (-16.0, 0.18),
+            (-11.0, 0.55),
+            (  0.0, 0.72),
+            ( 11.0, 0.55),
+            ( 16.0, 0.18),
         ],
         "y",
         (0.0, 0.0, 0.0),
@@ -834,7 +779,7 @@ def make_bolt_mesh(bolt_material: str) -> SkyboxMesh:
 
 
 def make_hull_flash_mesh() -> SkyboxMesh:
-    """Build a 44 m 3D multi-spike starburst hull impact flash."""
+    """Build an 11 m 3D multi-spike starburst hull impact flash."""
     m = SkyboxMesh()
     m.add_lathe(
         [(-11.0, 3.0), (-5.0, 9.5), (5.0, 9.5), (11.0, 3.0)],
@@ -853,4 +798,5 @@ def make_hull_flash_mesh() -> SkyboxMesh:
             f"flash_spike_{axis}",
             segments=6,
         )
+    m.positions = [v_scale(p, 0.25) for p in m.positions]
     return m

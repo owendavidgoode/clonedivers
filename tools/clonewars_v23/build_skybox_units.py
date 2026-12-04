@@ -31,6 +31,7 @@ from clonewars_v23.skybox_meshes import (  # noqa: E402
     make_lucrehulk_mesh,
     validate_skybox_mesh,
 )
+from clonewars_v23.hull_surfaces import mip_chain, panel_rgba, rgba_main, surface_uv
 
 MASK64 = (1 << 64) - 1
 MIX64 = 0xC6A4A7935BD1E995
@@ -143,7 +144,7 @@ MATERIAL_STYLES: dict[str, dict[str, Any]] = {
         "emis_int": 0.52,
     },
     "cis_blue_stripe": {
-        "rgba8": (52, 92, 162, 255),
+        "rgba8": (70, 89, 110, 255),
         "tint": (0.16, 0.34, 0.68),
         "roughness": 0.38,
         "metallic": 0.30,
@@ -265,6 +266,8 @@ def build_private_materials_and_textures(
     template_1x1_tex_main: bytes,
     native_index: dict[str, Any],
     existing_keys: set[tuple[int, int]],
+    template_hull_material: bytes | None = None,
+    hull_texture_categories: dict[int, int] | None = None,
 ) -> tuple[dict[str, int], dict[tuple[int, int], P.Generated], set[tuple[int, int]]]:
     """Synthesize private skybox MATERIALs and 1x1 RGBA8 TEXTUREs from patch_35 templates."""
     if (
@@ -309,12 +312,52 @@ def build_private_materials_and_textures(
     flat_normal_tid = _register_tex("flat_normal", (128, 128, 255, 255))
     white_mask_tid = _register_tex("white_mask", (255, 255, 255, 255))
 
+    hull_styles = {'rep_hull_grey', 'rep_crimson', 'rep_gold', 'rep_dark_trench',
+                   'cis_hull_grey', 'cis_blue_stripe', 'cis_dark_trench'}
+    hull_slot_offsets: dict[int, int] = {}
+    black_tid = 0
+    if template_hull_material is not None:
+        # Actual textured Providence/Venator hull shader, with reflected semantic names.
+        if len(template_hull_material) != 480 or struct.unpack_from('<Q', template_hull_material, 24)[0] != 0xC6042E3403385D40:
+            raise ValueError('Expected reviewed textured hull material')
+        hnt = struct.unpack_from('<I', template_hull_material, 64)[0]
+        if hnt != 4:
+            raise ValueError('Hull texture slot count differs')
+        for i in range(hnt):
+            key = struct.unpack_from('<I', template_hull_material, 136 + 4 * i)[0]
+            hull_slot_offsets[key] = 136 + 4 * hnt + 8 * i
+        if set(hull_slot_offsets) != {0x848BA63B, 0x1D57DCF3, 0xCA6F2CF1, 0xCBDE381B}:
+            raise ValueError('Hull reflected texture slots differ')
+        if hull_texture_categories is None or set(hull_texture_categories) != set(hull_slot_offsets):
+            raise ValueError('Exact donor hull texture categories are required')
+        retained_native_deps.add((0xC6042E3403385D40, MAT_T))
+        black_tid = murmur64a('clonedivers/skybox/v2/tex/no_emission')
+        if f'{black_tid:016x}.{TEX_T:016x}' in native_index or (black_tid, TEX_T) in existing_keys:
+            raise ValueError('Private no-emission texture identity collision')
+        resources[black_tid, TEX_T] = P.Generated((rgba_main(hull_texture_categories[0xCA6F2CF1], 1, 1, 1), b'', bytes(4)))
+        resources[flat_normal_tid, TEX_T] = P.Generated((rgba_main(hull_texture_categories[0x1D57DCF3], 1, 1, 1), b'', bytes((128, 128, 255, 255))))
+        resources[white_mask_tid, TEX_T] = P.Generated((rgba_main(hull_texture_categories[0xCBDE381B], 1, 1, 1), b'', bytes((255, 255, 255, 255))))
+
     mat_ids_by_style: dict[str, int] = {}
     for style_name, spec in sorted(MATERIAL_STYLES.items()):
         albedo_tid = _register_tex(f"{style_name}_albedo", spec["rgba8"])
         mid = murmur64a(f"clonedivers/skybox/v1/mat/{style_name}")
         if f"{mid:016x}.{MAT_T:016x}" in native_index or (mid, MAT_T) in existing_keys:
             raise ValueError(f"Private material collision for {style_name}: 0x{mid:016x}")
+
+        if template_hull_material is not None and style_name in hull_styles:
+            pixels, mips = mip_chain(panel_rgba(spec['rgba8'], spec['metallic']), 256, 256)
+            category = hull_texture_categories[0x848BA63B]
+            resources[albedo_tid, TEX_T] = P.Generated((rgba_main(category, 256, 256, mips), b'', pixels))
+            mbuf = bytearray(template_hull_material)
+            # Reflected shader names: base_color_metal, normal_xy_ao_rough,
+            # emissive_f_stop_10_intensity, opacity_clip. Armor has zero emission.
+            for key, texture in ((0x848BA63B, albedo_tid), (0x1D57DCF3, flat_normal_tid),
+                                 (0xCA6F2CF1, black_tid), (0xCBDE381B, white_mask_tid)):
+                struct.pack_into('<Q', mbuf, hull_slot_offsets[key], texture)
+            resources[mid, MAT_T] = P.Generated((bytes(mbuf), b'', b''))
+            mat_ids_by_style[style_name] = mid
+            continue
 
         mbuf = bytearray(template_emis_mat)
         struct.pack_into("<Q", mbuf, tex_slot_offsets[0x4C567810], albedo_tid)
@@ -330,7 +373,18 @@ def build_private_materials_and_textures(
         struct.pack_into("<3f", mbuf, 1324, *spec["emis_rgb"])
         struct.pack_into("<f", mbuf, 1336, float(spec["roughness"]))
         struct.pack_into("<3f", mbuf, 1344, *spec["tint"])
-        struct.pack_into("<f", mbuf, 1372, float(spec["emis_int"]))
+        # The failed live frame clipped broad hulls; restrict this shader to light/VFX.
+        intensity = float(spec['emis_int'])
+        if template_hull_material is not None:
+            if style_name.startswith(('vfx_', 'flash_')):
+                intensity = min(intensity, 30.0)
+            elif style_name == 'cis_hangar_glow':
+                intensity = 1.5
+            elif style_name == 'rep_bridge_glow':
+                intensity = 6.0
+            elif not style_name.startswith(('vfx_', 'flash_')):
+                intensity = min(intensity, 24.0)
+        struct.pack_into("<f", mbuf, 1372, intensity)
         struct.pack_into("<f", mbuf, 1388, float(spec["metallic"]))
 
         resources[(mid, MAT_T)] = P.Generated((bytes(mbuf), b"", b""))
@@ -346,6 +400,7 @@ def compile_skybox_unit(
     mesh: SkyboxMesh,
     mat_ids_by_style: dict[str, int],
     unit_label: str,
+    textured_hull: bool = False,
 ) -> tuple[bytes, bytes, dict[str, Any]]:
     """Compile a procedural SkyboxMesh onto native static skybox header `stk_prov_main`."""
     geom_info = validate_skybox_mesh(mesh, unit_label)
@@ -391,11 +446,17 @@ def compile_skybox_unit(
         groups.append((gi, 0, vc1, start_idx, cnt_idx, gi))
 
     # Pack 32-byte unskinned vertices: RGBA8(4) + float3 pos(12) + oct10_10 normal(4) + 3x f16x2 UV(12)
-    uv_half6 = struct.pack("<6e", 0.5, 0.5, 0.5, 0.5, 0.5, 0.5)
-    vbytes1 = b"".join(
-        struct.pack("<4B3fI", 255, 255, 255, 255, p[0], p[1], p[2], packed_oct_normal(n)) + uv_half6
-        for p, n in zip(mesh.positions, mesh.normals, strict=True)
-    )
+    components = {}
+    for face in mesh.faces:
+        for index in face['indices']:
+            components[index] = face['component']
+    vertices = []
+    uv_set = set()
+    for i, (p, n) in enumerate(zip(mesh.positions, mesh.normals, strict=True)):
+        uv = surface_uv(p, n, components[i]) if textured_hull else (0.5, 0.5)
+        uv_set.add(uv)
+        vertices.append(struct.pack('<4B3fI6e', 255, 255, 255, 255, *p, packed_oct_normal(n), *uv, *uv, *uv))
+    vbytes1 = b''.join(vertices)
     ibytes1 = struct.pack(f"<{len(indices)}H", *indices)
 
     gpu = bytearray()
@@ -496,6 +557,8 @@ def compile_skybox_unit(
         "unitSafe": True,
         "lodDescriptors": lods,
         "cullRadiusM": SKYBOX_BOUNDS_RAD,
+        "uniqueSurfaceUVs": len(uv_set),
+        "texturedHull": textured_hull,
     })
     return unit_bytes, gpu_bytes, geom_info
 
@@ -508,10 +571,14 @@ def build_all_skybox_assets(
     template_1x1_tex_main: bytes,
     native_index: dict[str, Any],
     existing_keys: set[tuple[int, int]],
+    *,
+    template_hull_material: bytes | None = None,
+    textured_hull: bool = False,
+    hull_texture_categories: dict[int, int] | None = None,
 ) -> tuple[dict[tuple[int, int], P.Generated], set[tuple[int, int]], dict[str, Any]]:
     """Build all 5 procedural Star Wars skybox UNITs + private MATERIALs + private TEXTUREs."""
     mat_ids, surf_resources, retained_native_deps = build_private_materials_and_textures(
-        template_emis_mat, template_1x1_tex_main, native_index, existing_keys
+        template_emis_mat, template_1x1_tex_main, native_index, existing_keys, template_hull_material, hull_texture_categories
     )
     resources = dict(surf_resources)
     unit_reports: dict[str, Any] = {}
@@ -527,7 +594,7 @@ def build_all_skybox_assets(
         if f"{uid:016x}.{UNIT_T:016x}" in native_index or (uid, UNIT_T) in existing_keys:
             raise ValueError(f"Private skybox UNIT collision for {label}: 0x{uid:016x}")
         um, ug, rep = compile_skybox_unit(
-            stk_prov_main, v7_prov_main, v7_prov_gpu, mesh, mat_ids, label
+            stk_prov_main, v7_prov_main, v7_prov_gpu, mesh, mat_ids, label, textured_hull
         )
         resources[(uid, UNIT_T)] = P.Generated((um, b"", ug))
         rep["idHex"] = f"0x{uid:016x}"

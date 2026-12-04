@@ -2,6 +2,7 @@
 """Run forge-mods/cis-fleet/tests/fleet_test.lua on standalone lua51.dll (zero game launch)."""
 from __future__ import annotations
 
+import argparse
 import ctypes
 from pathlib import Path
 import sys
@@ -13,7 +14,10 @@ DLL = LAB_DLL if LAB_DLL.exists() else Path("D:/HellForge/game/bin/lua51.dll")
 
 def main() -> int:
     source_path = ROOT / "forge-mods/cis-fleet/src/cis_fleet.lua"
-    test_path = ROOT / "forge-mods/cis-fleet/tests/fleet_test.lua"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--test", type=Path, default=ROOT / "forge-mods/cis-fleet/tests/fleet_test.lua")
+    args = parser.parse_args()
+    test_path = args.test.resolve(strict=True)
     lib = ctypes.CDLL(str(DLL))
     lib.luaL_newstate.restype = ctypes.c_void_p
     lib.luaL_openlibs.argtypes = [ctypes.c_void_p]

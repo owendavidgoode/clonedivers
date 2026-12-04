@@ -1,0 +1,262 @@
+-- Run with the installed game's Lua VM (or tools/clonewars_v23/run_fleet_test.py).
+-- No game process or game memory is used.
+local source = assert((arg and arg[1]) or rawget(_G, 'CIS_FLEET_SOURCE_PATH'), 'source path required')
+local frame, game, available, spawned, destroyed, updates = 0, 3, true, 0, 0, 0
+local custom_filter = nil
+local world = {}
+local worlds = { world }
+local logs = {}
+
+local function check(v, message)
+    assert(v, message or 'check failed')
+end
+
+local function id_ok(id)
+    check(type(id) == 'table' and id.frame == frame, 'retained a frame-temporary IdString64')
+end
+
+-- Rotate local +Y = (0, 1, 0) by axis-angle Rodrigues formula to verify 3D tangent alignment.
+local function rotate_plus_y(quat)
+    local ax, ay, az = quat.axis[1], quat.axis[2], quat.axis[3]
+    local ang = quat.angle
+    local ca, sa = math.cos(ang), math.sin(ang)
+    local dot_av = ay
+    local rx = (-az) * sa + ax * dot_av * (1.0 - ca)
+    local ry = ca + ay * dot_av * (1.0 - ca)
+    local rz = ax * sa + az * dot_av * (1.0 - ca)
+    return rx, ry, rz
+end
+
+local hf = {
+    hellforge_lua_info = function(i) i.build = '25480438'; i.bridge = 3; i.sdk = 20; return 1 end,
+    hellforge_lua_game_state = function() return game end,
+    hellforge_lua_mod = function() return {} end,
+    hellforge_lua_log = function(_, text) logs[#logs + 1] = text end,
+}
+
+package.loaded.ffi = {
+    cdef = function() end,
+    load = function() return hf end,
+    new = function() return {} end,
+    sizeof = function() return 32 end,
+    string = function(s) return s end,
+}
+
+local getenv = os.getenv
+os.getenv = function(k)
+    if k == 'HELLFORGE_MODLOADER' then return 'fixture' end
+    return getenv(k)
+end
+
+stingray = {
+    IdString64 = {
+        from_hex = function(h)
+            check(type(h) == 'string' and #h == 16, 'invalid hex id ' .. tostring(h))
+            return { hex = h, frame = frame }
+        end,
+    },
+    Vector3 = function(x, y, z)
+        check(x == x and y == y and z == z, 'NaN Vector3')
+        return { x, y, z }
+    end,
+    Quaternion = {
+        axis_angle = function(axis, angle)
+            check(type(axis) == 'table' and angle == angle, 'invalid Quaternion.axis_angle')
+            local n2 = axis[1] * axis[1] + axis[2] * axis[2] + axis[3] * axis[3]
+            check(math.abs(n2 - 1.0) < 1e-4, 'Quaternion axis not normalized')
+            return { axis = axis, angle = angle }
+        end,
+    },
+    Matrix4x4 = {
+        from_quaternion_position = function(q, p)
+            return { rotation = q, position = p }
+        end,
+    },
+    Application = {
+        main_world = function() return world end,
+        worlds = function() return worlds end,
+        can_get = function(kind, id)
+            check(kind == 'unit', 'unexpected can_get type')
+            id_ok(id)
+            if not available then return false end
+            if custom_filter then return custom_filter(id.hex) end
+            return true
+        end,
+    },
+    Unit = {
+        alive = function(u) return u.alive end,
+        num_scene_graph_items = function() return 14 end,
+        set_local_position = function(u, node, p)
+            check(node == 1, 'Lua root index must be one')
+            u.position = p
+        end,
+        set_local_rotation = function(u, node, q)
+            check(node == 1, 'Lua root index must be one')
+            u.rotation = q
+        end,
+    },
+    World = {
+        spawn_unit = function(w, id, pose)
+            id_ok(id)
+            check(w == world, 'wrong world')
+            spawned = spawned + 1
+            return { alive = true, resource = id.hex, position = pose.position, rotation = pose.rotation }
+        end,
+        destroy_unit = function(w, u)
+            check(w == world, 'destroyed a stale world')
+            check(u.alive, 'double destroy')
+            u.alive = false
+            destroyed = destroyed + 1
+        end,
+        update_unit = function(w, u)
+            check(w == world and u.alive, 'updated stale unit')
+            updates = updates + 1
+        end,
+    },
+}
+
+local original_calls = 0
+update = function(dt, marker)
+    original_calls = original_calls + 1
+    return 'original', nil, marker
+end
+shutdown = function(marker)
+    return 'shutdown', marker
+end
+
+check(dofile(source) == true, 'load')
+local installed = update
+check(dofile(source) == true and update == installed, 'duplicate load wrapped update twice')
+
+local function run(count, dt)
+    local step = dt or 0.1
+    for _ = 1, count do
+        frame = frame + 1
+        local a, b, c = update(step, 'marker')
+        check(a == 'original' and b == nil and c == 'marker', 'lost original returns')
+    end
+end
+
+-- Supported reference APIs are mocked here; no game, hooks or memory.
+local REF = '0c6567f9e37920e1'
+local native, camera_identity, query_fault, unstable, include_owned = {}, true, false, false, true
+local query_calls, serial = 0, 0
+local function replacement(count)
+    local result = {}
+    for i = 1, count or 4 do serial = serial + 1; result[i] = {alive=true, serial=serial} end
+    return result
+end
+native = replacement(4)
+local vector = stingray.Vector3
+stingray.Vector3 = setmetatable({x=function(v) return v[1] end, y=function(v) return v[2] end,
+    z=function(v) return v[3] end}, {__call=function(_, ...) return vector(...) end})
+local camera_x = 7
+stingray.Matrix4x4.translation = function(p) return p.position end
+stingray.Matrix4x4.x = function(p) return p.right end
+stingray.Matrix4x4.y = function(p) return p.forward end
+stingray.Matrix4x4.z = function(p) return p.up end
+stingray.World.debug_camera_pose = function()
+    return {position=camera_identity and {0,0,0} or {camera_x,13,21},
+            right={1,0,0},forward={0,1,0},up={0,0,1}}
+end
+stingray.Unit.id = function() error('Unit.id must not be used') end
+stingray.World.units_by_resource = function(_, id)
+    id_ok(id); check(id.hex==REF,'unexpected reference resource'); query_calls=query_calls+1
+    if query_fault then error('reference API fixture fault') end
+    local output = {}
+    for _,u in ipairs(native) do output[#output+1] = unstable and {alive=true} or u end
+    if include_owned then
+        for _,row in ipairs(ClonediversCisFleet.units) do
+            if row.hex==REF and row.unit.alive then output[#output+1]=row.unit end
+        end
+    end
+    return output
+end
+local function mode() return ClonediversCisFleet.bridge_lifecycle.mode end
+local function count() return ClonediversCisFleet.count end
+local function fresh()
+    game=0;run(2);query_fault=false;unstable=false;include_owned=true
+    native=replacement(4);camera_identity=false;camera_x=7;custom_filter=nil
+    game=3;run(45)
+    check(count()==43 and mode()=='tracking','fresh bridge failed')
+end
+
+-- Startup identity does not arm or prevent the ordinary three-second creation.
+run(45)
+check(count()==43 and mode()=='unarmed','startup identity suppressed the bridge')
+camera_identity=false;run(10)
+check(mode()=='tracking' and ClonediversCisFleet.bridge_lifecycle.references==4,'reference baseline not armed')
+local baseline_spawn, baseline_destroy=spawned,destroyed
+local q0=query_calls
+for i=1,100 do camera_x=i%11+1;run(1)end
+check(spawned==baseline_spawn and destroyed==baseline_destroy and count()==43,'camera orbit rebuilt formation')
+check(query_calls-q0<=82,'reference polling exceeded four Hz')
+-- Camera identity alone is never a transit detector.
+camera_identity=true;run(20)
+check(count()==43 and spawned==baseline_spawn,'camera-only change suppressed fleet')
+camera_identity=false;run(5)
+-- Partial disappearance refreshes a qualified baseline without hiding anything.
+native[1]=replacement(1)[1];run(5)
+check(count()==43 and spawned==baseline_spawn and mode()=='tracking','partial loss hid fleet')
+-- Simultaneous generation replacement retires only our43 cosmetic units.
+native=replacement(4);camera_identity=true;run(5)
+check(count()==0 and destroyed==baseline_destroy+43 and mode()=='retired','replacement did not retire formation')
+run(120)
+check(count()==0 and spawned==baseline_spawn,'respawned during identity-camera cinematic')
+-- Resource count is already nonzero, but only the stable bridge camera resumes it.
+camera_identity=false;run(20)
+check(count()==0 and mode()=='settling','resumed before stable camera interval')
+run(20)
+check(count()==43 and spawned==baseline_spawn+43 and mode()=='tracking','arrival did not rebuild once')
+check(ClonediversCisFleet.bridge_lifecycle.generation==1,'generation evidence lost')
+-- Repeated travel uses fixed-size pools/reference sets, without runtime growth.
+for trip=2,11 do
+    native=replacement(4);camera_identity=true;run(45)
+    check(count()==0,'repeated transit not retired')
+    camera_identity=false;run(40)
+    check(count()==43 and mode()=='tracking','repeated arrival not restored')
+    check(spawned-destroyed==43,'repeated lifecycle leaked units')
+    check(ClonediversCisFleet.bridge_lifecycle.references==4,'reference set grew')
+    check(ClonediversCisFleet.bridge_lifecycle.generation==trip,'generation counter incorrect')
+end
+-- Empty/unstable reference data conservatively preserves current behavior.
+local held=spawned
+native={};run(10)
+check(count()==43 and spawned==held and mode()=='unarmed','empty census permanently hid fleet')
+native=replacement(4);unstable=true;run(10)
+check(count()==43 and mode()=='unarmed','ambiguous equality hid fleet')
+unstable=false;run(10);check(mode()=='tracking','did not rearm after ambiguity')
+-- A truncated API result disables only the heuristic; loops remain bounded.
+native=replacement(257);run(10)
+check(count()==43 and mode()=='unsupported','truncation hid fleet')
+-- An observer exception after retirement must restore ordinary formation.
+fresh();native=replacement(4);camera_identity=true;run(5)
+check(count()==0,'fault precondition not retired')
+query_fault=true;run(45)
+check(count()==43 and mode()=='unsupported','observer error permanently hid retired fleet')
+check(not ClonediversCisFleet.status:find('stopped:',1,true),'observer error stopped the mod')
+-- Nonfinite camera values are unsupported, not an infinite cinematic wait.
+fresh();camera_x=0/0;run(10)
+check(count()==43 and mode()=='unsupported','nonfinite camera hid fleet')
+-- Owned alternate Venators must be identifiable in both reference queries.
+fresh();game=0;run(2);custom_filter=function(h)return h~='7dcb6f44af36ada1'end
+include_owned=false;game=3;run(45)
+check(count()==43 and mode()=='unsupported','owned exclusion ambiguity hid fleet')
+-- Surface scene and orbital origin behavior remain under the original lifecycle.
+include_owned=true;custom_filter=nil;game=4;run(45)
+check(count()==48 and ClonediversCisFleet.scene=='surface','surface formation changed')
+check(#ClonediversCisFleet.orbital_origins.friendly==5 and #ClonediversCisFleet.orbital_origins.enemy==5,'surface origins changed')
+game=3;native=replacement(4);camera_identity=false;run(45)
+check(count()==43 and #ClonediversCisFleet.orbital_origins.friendly==0,'return from surface changed')
+-- Same-state world replacement discards reference state; no stale-world dereference.
+local old_units=ClonediversCisFleet.units
+world={};worlds={world};native=replacement(4);run(45)
+check(count()==43 and mode()=='tracking','world replacement did not rearm')
+check(ClonediversCisFleet.bridge_lifecycle.generation==0,'world replacement kept stale reference generation')
+-- Shutdown during retirement stays stopped and preserves original return values.
+native=replacement(4);camera_identity=true;run(5);check(count()==0,'shutdown precondition')
+local spawns_before=spawned
+local a,b=shutdown('marker')
+check(a=='shutdown' and b=='marker','shutdown return changed')
+run(45);check(spawned==spawns_before and count()==0,'shutdown respawned retired scene')
+print('PASS bridge lifecycle candidate: startup/orbit, camera-only and partial ambiguity, same-world replacement, stable-camera arrival, eleven trips/zero growth, API fallback/errors, ownership exclusion, surface/world cleanup and return preservation')
