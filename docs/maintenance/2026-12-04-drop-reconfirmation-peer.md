@@ -1,0 +1,19 @@
+# Owned .07 drop reconfirmation peer review
+
+This is a controller navigation recovery, not a .28 candidate defect: after selecting the fourth loadout item, the menu auto-closed, and an extra ordinary ESC returned to briefing and cleared the native drop. Frozen driver correctly refused a second sealed drop attempt; no mission had started.
+
+Root authorized a separate narrow companion preserving the frozen plan, driver and first successful drop receipt. Reviewed final `C:/Users/goode/Clonedivers-QA/dec04-clones28-transit-07/reconfirm_drop_owned.py`, SHA256 `17f88e920bfcac7af8e3d0d85587564f34a46824dea9eec49515448d6612979d`, and its offline tests. No live call, input or test rerun by this reviewer.
+
+Two pre-live issues were identified and corrected by air: invalid two-argument PlayerInput constructor (would have consumed the attempt before failing) and an exception-only coordinate mismatch path that did not durably prevent frozen Ready. Final helper uses the actual single-argument constructor and writes an exclusive `ready-attempt.json` blocker on ordinary post-confirm exceptions, with `readyInputSent=false`; the unchanged driver already refuses when that file exists. This does not send Ready or rewrite the original receipt. Air reports eleven offline tests pass, including the constructor and blocker payload.
+
+Final reviewed guards: helper/driver hashes; frozen plan/source pins; active candidate and exact PID/HellForge session; no earlier Ready/landing/reconfirmation; fresh screenshot/review bound to current observations; exact catalogue fixture/seed; existing read-only occupied-pod wait; idle phase0/drop0 before confirmation; exclusive durable one-attempt record; one existing `confirm_reviewed_cursor` call; numerical after-check within0.01m of the original accepted coordinates; actual drop1; original proof hashes unchanged; separate success receipt. Visual-before/numerical-after limitation is explicit because no current supported cursor getter exists. A failed or interrupted recovery must not be treated as permission to deploy.
+
+No remaining blocker found in the reviewed ordinary-exception path. Root approval of the concrete blocker formulation was still air's stated precondition at review handoff. Existing plan/sourcePins/original receipt remain untouched; no replay, coordinate setter, native hook or health/input guard bypass was introduced.
+
+## Superseding pre-confirmation latch review
+
+Root then authorized a stronger formulation covering process interruption, not merely caught exceptions. Final helper SHA256 **`f5f81c82e0c0efc5788eeaa3b8f7ed8f3f3ee73743ea1fe18ac3f71947d3d92e`**, test file SHA256 `c070b83950ab2103a1abe8952be417adc3443a8d169e99292eba30871b282873`; air reports thirteen tests pass. This supersedes the earlier exception-only helper and eleven-test receipt above.
+
+Final source reserves an exclusive `ready-attempt.json` pending latch **before** the one native confirmation. It binds PID/run/HellForge session, plan, companion and durable attempt hashes, with `readyInputSent=false`. Process interruption leaves the unchanged Ready existence guard blocked. After exact returned-coordinate validation, occupied-pod/current-fixture/native-drop checks and original-proof hash checks, it archives exact latch bytes and saves the separate success receipt. Only then does exact byte/kind verification permit removing that same owned pending latch. Archiving alone never unblocks Ready; altered or genuine Ready reservations are retained. A failure saves separate failure evidence and retains the latch.
+
+Bounded final source/test review found no remaining blocker in these invariants; air was notified it could make the one live call under root's existing authorization. No further approval was requested. This reviewer made no live call or input and did not alter frozen helpers, receipts or source pins.

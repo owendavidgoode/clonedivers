@@ -1,0 +1,13 @@
+# Package CI checkpoint
+
+The review branch source commit `7fce5be827b8851254f21af5591672e04c6758cd` passed [package workflow 47399686190](https://github.com/owendavidgoode/clonedivers/actions/runs/47399686190): Windows packaging, Linux packaging, and package/GUI checks on Ubuntu 22.04, 24.04, and 26.04. This workflow builds artifacts and does not publish releases. Main remains unchanged by this checkpoint.
+
+Downloaded Windows/Linux artifact archives matched GitHub's SHA256 digests and sizes. Offline bundle/PE metadata inspection confirmed both launchers embed exactly the corrected Clones r27, Empire r56 and gameplay r18 catalogs. Windows FileVersion is 2.3.2.0; the executable is **NotSigned** because signing configuration was absent and signing/verification steps were skipped. Linux version is 0.12.1, Debian architecture amd64, and the Forge marker is present. Portable and Debian installed payloads match byte-for-byte; executable permissions and all listed checksums passed.
+
+Authoritative evidence: `C:/Users/goode/Clonedivers-QA/dec04-package-ci-7fce5be/inspection-receipt.json`, SHA256 `961ab5286ebbe5a67f0dd947ad55c550188207303a2dd3bf7e920ccfabd87ac4`, plus the saved workflow evidence, full job logs and artifact manifest in that directory. No artifact was executed locally during this inspection.
+
+Local genuine .NET 8 validation after corrected catalog integration passed 3,294 Windows, 290 Linux and 331 Bridge checks with zero failures; see `C:/Users/goode/Clonedivers-QA/dec04-net8-validation-03/results.json`. Isolated-index checkout reproduced the four tested catalog hashes, and a separate fleet Lua checkout reproduced its accepted CRLF bytes. Neither source control line-ending normalization nor the new Empire catalog changes the embedded tested bytes.
+
+Later commits `c94801b` (reviewed asset-building recipes) and `ef714c0` (app-only feed preparation tool; six checks passed) are separate source preservation checkpoints. The CI artifacts above must not be represented as built from those later commits or from the eventual final release commit. Chaos .31 remains an isolated diagnostic candidate at this checkpoint; canonical gameplay r18 still pins .30. Run 20 is testing .31 with corrected Empire assets; no outcome is implied here.
+
+No pack/mod/app release or public feed was published or activated. Final publication still requires selecting the qualified source/artifacts, immutable hosted asset verification, real-download readiness and matching final package CI. Native Linux gameplay feedback is explicitly deferred to Ethan after shipping under the user's authorization; the Ubuntu package checks are not native Helldivers gameplay or co-op tests.
