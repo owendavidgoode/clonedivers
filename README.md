@@ -22,7 +22,7 @@ Play the official online Helldivers 2 game directly through Steam.
 
 ## Update or Install
 
-The current releases are **Windows 2.3.0** and **Linux Forge 0.12.0** on **HellForge `0.5.0-beta`**: a Clone Wars Difficulty 12 overhaul (`chaos-invasions 0.5.22`), the CIS fleet (Acclamator, Lucrehulk, Providence, Vultures) in the sky, the Republic air wing, the dedicated melee slot `.7`, AT-ST cab and AT-TE cockpit fixes, **Clonedivers `2026.11.28-r26`**, **EmpireDivers `2026.11.28-r55`**, and **`build25480438-r17`** (`19` verified archives, `8,840,002` B, `0` `hf-mod.com` URLs, Squad Match Code `r17-7bf2`). See [v2.3.0 release notes](docs/releases/v2.3.0.md). Update Windows through the launcher. On Linux, install the complete `.deb` or extract the full portable archive.
+The current releases are **Windows 2.3.1** and **Linux Forge 0.12.0** on **HellForge `0.5.0-beta`**: a Clone Wars Difficulty 12 overhaul (`chaos-invasions 0.5.22`), the CIS fleet (Acclamator, Lucrehulk, Providence, Vultures) in the sky, the Republic air wing, the dedicated melee slot `.7`, AT-ST cab and AT-TE cockpit fixes, **Clonedivers `2026.11.28-r26`**, **EmpireDivers `2026.11.28-r55`**, and **`build25480438-r17`** (`19` verified archives, `8,840,002` B, `0` `hf-mod.com` URLs, Squad Match Code `r17-7bf2`). Windows 2.3.1 fixes the existing-HellForge upgrade loop; see [hotfix instructions](docs/releases/v2.3.1.md) and [v2.3.0 feature notes](docs/releases/v2.3.0.md). Update Windows through the launcher. On Linux, install the complete `.deb` or extract the full portable archive.
 
 New players press **Set up Clonedivers** on Windows or **Set up / update Forge**
 on Linux. Windows checks for at least **70 GB** (`70 GiB`) free on the Forge

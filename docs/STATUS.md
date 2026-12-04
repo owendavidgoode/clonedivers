@@ -1,5 +1,16 @@
 # Clonedivers Release and Project Status
 
+## December 3, 2026 (`v2.3.1` live: Windows HellForge upgrade routing hotfix)
+
+[Windows 2.3.1](https://github.com/owendavidgoode/clonedivers/releases/tag/v2.3.1) fixes the reported 0.4 → 0.5 upgrade loop: Home incorrectly entered fresh-install setup before upgrading, and the wizard discarded the existing root because the older engine/SDK differed from 0.5. Supported 0.3/0.4 installations now upgrade in place; interrupted-upgrade recovery takes priority. The underlying updater's runtime validation, rollback, and running-game guards remain intact. Affected players should update Clonedivers, return to Home, and select **Upgrade HellForge**; no Forge-folder deletion or reinstallation is needed.
+
+[PR #48](https://github.com/owendavidgoode/clonedivers/pull/48) passed all 11 CI checks. The full local Windows suite passed, and controller regressions reproduce the old routing failure and pass with the fix. Production packages come from `53c96e834dbff560212034ea34a01702a44bca99`, [run 47262986466](https://github.com/owendavidgoode/clonedivers/actions/runs/47262986466), with platform package checks passing. Release files were SHA-256 and size verified before updating all three public feeds. Linux remains at `0.12.0`; r17 gameplay and r26/r55 appearance assets are unchanged.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Clonedivers.exe | 76573166 | `c389c85fa3abba4554a2df0ff8305d85ca4801c1082a3b7c19022ac86d5fc461` |
+| Clonedivers-windows-2.3.1.zip | 71171815 | `bc7e3ca8a789f1e3a6ff2cf5180155991e4169dda85911d5b0599e3962e02d4e` |
+
 ## December 3, 2026 (`v2.3.0` / `linux-v0.12.0` live; HellForge `0.5.0-beta`, Clone Wars Difficulty 12 overhaul, `build25480438-r17`, Clonedivers `r26`, EmpireDivers `r55`)
 
 Live feeds and `releases/latest` now serve [Windows v2.3.0](https://github.com/owendavidgoode/clonedivers/releases/tag/v2.3.0), with [Linux Forge 0.12.0](https://github.com/owendavidgoode/clonedivers/releases/tag/linux-v0.12.0) available as complete packages. [PR #47](https://github.com/owendavidgoode/clonedivers/pull/47) passed all 16 reported checks, including real HellForge 0.5 clean install, rollback, restart recovery, no-op, and repair. Production artifacts come from `main` commit `c68c81b5e3ebe4609e06853fe1aea517f717562e`, [package run 47257410066](https://github.com/owendavidgoode/clonedivers/actions/runs/47257410066), with Ubuntu 22.04/24.04/26.04 package upgrades and GUI smoke checks passing. All 298 newly hosted mod/pack assets and all seven launcher-release files were verified against local SHA-256 and byte lengths before the feed flip.
