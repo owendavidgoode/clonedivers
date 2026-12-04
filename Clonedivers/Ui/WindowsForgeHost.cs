@@ -56,6 +56,8 @@ public sealed class WindowsForgeHost : IForgeUiHost
     AppRelease? launcherRelease;
 
     internal Func<bool> IsGameProcessRunning { get; set; } = Game.IsRunning;
+    internal Func<string, IProgress<ForgeSetupProgress>?, CancellationToken, Task> UpdateForgeAsync { get; set; } =
+        (root, progress, ct) => HellForgeSetup.UpdateAsync(root, progress, ct);
 
     OperationProgress? activeProgress;
     string? lastError;
@@ -1010,7 +1012,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
             return;
         }
         if (IsGameProcessRunning()) return;
-        if (installationMissing || preferences.InstallRoot == null || lastStatus is { GameCopyReady: false } or { RunnerReady: false } || lastStatus?.CompatibilityProblem != null)
+        if (installationMissing || preferences.InstallRoot == null)
         {
             await EnterSetupAsync();
             return;
@@ -1028,6 +1030,11 @@ public sealed class WindowsForgeHost : IForgeUiHost
         if (lastStatus is { } old && HellForgeSetup.IsPrevious(old.Version))
         {
             await UpgradeForgeAsync();
+            return;
+        }
+        if (lastStatus is { GameCopyReady: false } or { RunnerReady: false } || lastStatus?.CompatibilityProblem != null)
+        {
+            await EnterSetupAsync();
             return;
         }
         if (lastError != null) { await RefreshAsync(); return; }
@@ -1129,7 +1136,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
             var (rate, eta) = p.Total > 0 ? speed.Update(p.Done, p.Total) : (null, null);
             throttler.Report(new(p.Message, null, 0, 0, p.Done, p.Total, rate, eta, IsIndeterminate: p.Total <= 0, CanCancel: p.CanCancel));
         });
-        await HellForgeSetup.UpdateAsync(preferences.InstallRoot!, report, ct);
+        await UpdateForgeAsync(preferences.InstallRoot!, report, ct);
         var client = CreateClient(preferences.InstallRoot!);
         await InstallGameplayWithProgressAsync(client, p => SetProgress(p), ct);
         UiSoundEffects.PlayCompletion();
@@ -1474,7 +1481,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
     {
         if (working) return;
         setupDrives = LocalDriveCatalog.EnumerateLocalDrives();
-        var separate = lastStatus?.CompatibilityProblem != null &&
+        var separate = lastStatus?.CompatibilityProblem != null && !HellForgeSetup.MatchesPreviousRuntime(lastStatus) &&
             (!HellForgeSetup.SupportsVersion(lastStatus.Version) || lastStatus.Engine != HellForgeRelease.Engine || lastStatus.ModSdk != HellForgeRelease.Sdk);
         setupInstallRoot = installationMissing || separate ? null : preferences.InstallRoot;
         if (setupInstallRoot != null)
@@ -1809,7 +1816,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
             }
             else if (lastStatus != null && HellForgeSetup.IsPrevious(lastStatus.Version))
             {
-                await HellForgeSetup.UpdateAsync(setupInstallRoot, report, workCts.Token);
+                await UpdateForgeAsync(setupInstallRoot, report, workCts.Token);
             }
 
             await HellForgeSetup.PrepareGameAsync(setupInstallRoot!, report, workCts.Token, client: CreateClient(setupInstallRoot!));

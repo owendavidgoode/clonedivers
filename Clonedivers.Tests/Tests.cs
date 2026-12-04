@@ -2,6 +2,9 @@
 // Everything runs inside a throwaway temp folder shaped like a real install:
 //   <tmp>\Helldivers 2\data\   <tmp>\Helldivers 2\bin\helldivers2.exe   <tmp>\Helldivers 2\mods_off\
 
+using Avalonia;
+using Application = System.Windows.Forms.Application;
+
 namespace Clonedivers.Tests;
 
 static class TestProgram
@@ -32,6 +35,14 @@ static class TestProgram
     static int Main(string[] args)
     {
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine("UNHANDLED TEST EXCEPTION: " + e.ExceptionObject); Environment.Exit(3); };
+        if (args is ["--forge-upgrade-routing-only"])
+        {
+            Avalonia.AppBuilder.Configure<Clonedivers.Ui.ForgeAvaloniaApp>().UsePlatformDetect().SetupWithoutStarting();
+            var area = Directory.CreateTempSubdirectory("clonedivers-upgrade-routing-").FullName;
+            ForgeUpgradeRoutingTests.Run(area, Check).GetAwaiter().GetResult();
+            Console.WriteLine(failures == 0 ? "ALL UPGRADE ROUTING TESTS PASSED" : $"{failures} UPGRADE ROUTING TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
         if (args is ["--cache-location-only"])
         {
             CacheLocationTests.Run(Check);
