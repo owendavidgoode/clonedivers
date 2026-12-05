@@ -194,6 +194,27 @@ static inline int ChaosChoosePopulationTargetFair(int native, const int live[3],
     return chosen;
 }
 
+/* Solo D12 ratio admission: unknown/unborn native actors cannot license foreign
+ * actors. Promises consume their own quota; all safety/debt accounting is separate.
+ * Exact equilibrium stops mod growth; native director growth remains external. */
+static inline int ChaosD12RatioRoom(int native,const int known[3],const int possible[3],const int deferred[3],int faction)
+{
+    if(native<0 || native>=3 || faction<0 || faction>=3 || !known || !possible || !deferred)return 0;
+    for(int f=0;f<3;++f)if(known[f]<0 || possible[f]<known[f] || deferred[f]<0)return 0;
+    int64_t target=0;
+    if(faction==native){for(int f=0;f<3;++f)if(f!=native)target+=4*((int64_t)possible[f]+deferred[f]);}
+    else target=known[native]/8;
+    int64_t room=target-possible[faction]-deferred[faction];
+    return room<=0?0:(room>INT32_MAX?INT32_MAX:(int)room);
+}
+static inline int ChaosD12RatioChoose(int native,const int known[3],const int possible[3],const int deferred[3],unsigned ready,int last)
+{
+    int chosen=-1,best=0;
+    for(int f=0;f<3;++f){int room=ChaosD12RatioRoom(native,known,possible,deferred,f);if(room>best){best=room;chosen=f;}}
+    if(chosen>=0 && chosen!=native && chosen==last){int other=3-native-chosen;if(other>=0 && other<3 && ChaosD12RatioRoom(native,known,possible,deferred,other)==best && (ready&(1u<<other)))chosen=other;}
+    return chosen>=0 && (ready&(1u<<chosen))?chosen:-1;
+}
+
 /* Anti-repeat foreign faction selector: boosts the alternate foreign faction 2.5x after a wave of `last_foreign`
  * so both off-planet Chaos factions rotate consistently throughout the entire mission. */
 static inline int ChaosChooseForeignRotated(const ChaosConfig* c, int native, int difficulty, int last_foreign, uint32_t draw)

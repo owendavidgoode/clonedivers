@@ -1,5 +1,5 @@
 static void TestD12PhysicalAndGrace37(void){
- const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);static HfApi api37;api37=*hf;api37.version=17;hf=&api37;uintptr_t game=(uintptr_t)g_arena_game;alias_level[CD_LG_DIFFICULTY_OFF]=12;g_last_foreign_faction=1;
+ const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);static HfApi api37;api37=*hf;api37.version=17;hf=&api37;uintptr_t game=(uintptr_t)g_arena_game;alias_level[CD_LG_DIFFICULTY_OFF]=12;D12HealthMap38();g_last_foreign_faction=1;
  ChaosRefreshEmSnapshot(game,clock_state.age);int planned[3];CHECK(ChaosReadRawPlannedPopulation(planned) && planned[2]==98);
  for(int i=0;i<3;++i){g_ultrakill.battalions[i].active=1;g_ultrakill.battalions[i].faction=0;g_ultrakill.battalions[i].unit_count=200;}
  CdAliasPool ledger=g_owned_alias;uint32_t free_before=g_em_snap.free_slots,walking=g_em_snap.walking_ai_slots;
@@ -27,7 +27,7 @@ static void TestD12PhysicalAndGrace37(void){
 }
 
 static void TestD12GraceActualTick37(void){
- const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);alias_level[CD_LG_DIFFICULTY_OFF]=12;uintptr_t game=(uintptr_t)g_arena_game;ChaosSyncLiveDifficultyConfig(game);config.grace=7;landed=0;clock_state.age=0;clock_state.next=7;g_roster_calls=0;
+ const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);alias_level[CD_LG_DIFFICULTY_OFF]=12;uintptr_t game=(uintptr_t)g_arena_game;ChaosSyncLiveDifficultyConfig(game);config.grace=7;D12HealthMap38();landed=0;clock_state.age=0;clock_state.next=7;g_roster_calls=0;
  Tick(self,.1f,NULL);CHECK(landed && g_d12_ground_grace.avatar && g_d12_ground_grace.ready && g_d12_ground_grace.until==30 && !g_roster_calls);uint32_t avatar=g_d12_ground_grace.avatar;
  for(int i=0;i<200;++i){Tick(self,.1f,NULL);CHECK(!g_roster_calls && g_d12_ground_grace.avatar==avatar && g_d12_ground_grace.until==30);}
  clock_state.age=29.999;Tick(self,0,NULL);CHECK(!g_roster_calls && g_d12_ground_grace.until==30);

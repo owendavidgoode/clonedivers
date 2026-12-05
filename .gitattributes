@@ -99,3 +99,8 @@ forge-mods/faster-corpse-cleanup/src/health_observer.h text eol=crlf
 forge-mods/faster-corpse-cleanup/tests/health_observer_test.inc text eol=crlf
 docs/forge-preset-build25480438.json text eol=crlf
 forge-mods/chaos-invasions/tests/recycler40_test.inc -text
+forge-mods/chaos-invasions/tests/d12_host_cardinality42_test.inc text eol=crlf
+forge-mods/chaos-invasions/tests/d12_ratio41_test.inc text eol=crlf
+forge-mods/chaos-invasions/build-offline.ps1 text eol=crlf
+forge-mods/chaos-invasions/src/chaos_invasions.c text eol=crlf
+forge-mods/chaos-invasions/tests/chaos_test.c text eol=crlf

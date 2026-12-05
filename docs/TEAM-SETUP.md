@@ -1,4 +1,10 @@
-# Team setup
+# Team setup — current Forge guide
+
+For Windows `2.3.2` / Linux Forge `0.12.1`, use the [current Forge setup and migration guide](FORGE-MIGRATION.md) and [current qualification limits](maintenance/2026-12-04-release-qualification-current.md). Regular, Clones and Empire run in the separate HellForge installation; use Steam for official online HD2.
+
+## Historical Steam-era team setup
+
+The instructions below are preserved as historical equipment/recovery notes, not the current Forge installation procedure.
 
 1. Download [Clonedivers.exe](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe), version **1.6.3**. Close the old launcher before replacing it.
 2. Keep Helldivers 2 closed, choose **Clonedivers**, set **Droid skins** and **JohnsonPotatoMode™**, then update to pack **2026.09.25-r14**.

@@ -1,5 +1,17 @@
 # Clonedivers Release and Project Status
 
+## December 5, 2026 — current source checkpoint, unpublished
+
+Windows `2.3.2` / Linux Forge `0.12.1` now have canonical Chaos `0.5.42` and
+`build25480438-r18` (`19` artifacts, `22` load-order entries, `8,901,257` B,
+Squad Match Code `r18-82d1`). Managed checks passed `3295` Windows / `290` Linux /
+`331` bridge checks. No new publication has occurred; source/package validation
+is not full-mission, sustained living-balance or co-op qualification.
+See [current qualification and open limits](maintenance/2026-12-04-release-qualification-current.md)
+and the [current Forge setup guide](FORGE-MIGRATION.md).
+
+The dated release records below are preserved as historical evidence.
+
 ## December 3, 2026 (`v2.3.1` live: Windows HellForge upgrade routing hotfix)
 
 [Windows 2.3.1](https://github.com/owendavidgoode/clonedivers/releases/tag/v2.3.1) fixes the reported 0.4 → 0.5 upgrade loop: Home incorrectly entered fresh-install setup before upgrading, and the wizard discarded the existing root because the older engine/SDK differed from 0.5. Supported 0.3/0.4 installations now upgrade in place; interrupted-upgrade recovery takes priority. The underlying updater's runtime validation, rollback, and running-game guards remain intact. Affected players should update Clonedivers, return to Home, and select **Upgrade HellForge**; no Forge-folder deletion or reinstallation is needed.

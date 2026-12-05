@@ -1,5 +1,6 @@
+static void D12HealthMap38(void);
 static void D12Setup38(unsigned native_count){
- FullAliasSetup(CHAOS_BUGS);alias_level[CD_LG_DIFFICULTY_OFF]=12;ChaosSyncLiveDifficultyConfig((uintptr_t)g_arena_game);config.air_runs_enabled=0;config.atte_walker_support=0;config.grace=7;clock_state.age=100;uint32_t avatar=77;ChaosUpdateD12GroundGrace((uintptr_t)g_arena_game,&avatar,1);clock_state.age=131;SeedFairTiePrimaryDescriptors(CHAOS_BUGS,native_count);g_em_snap.valid=0;ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);g_recent_frame_dt=.016f;
+ FullAliasSetup(CHAOS_BUGS);alias_level[CD_LG_DIFFICULTY_OFF]=12;ChaosSyncLiveDifficultyConfig((uintptr_t)g_arena_game);config.air_runs_enabled=0;config.atte_walker_support=0;config.grace=7;clock_state.age=100;uint32_t avatar=77;ChaosUpdateD12GroundGrace((uintptr_t)g_arena_game,&avatar,1);clock_state.age=131;SeedFairTiePrimaryDescriptors(CHAOS_BUGS,native_count);D12HealthMap38();g_em_snap.valid=0;ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);g_recent_frame_dt=.016f;
 }
 static void TestD12CapacityDelayed38(void){
  const HfApi* saved=hf;D12Setup38(500);uintptr_t game=(uintptr_t)g_arena_game;g_roster_calls=0;g_mock_return_roster_entities=0;
@@ -22,7 +23,8 @@ static void TestD12CapacityDelayed38(void){
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
 static void TestD12CargoAndRefusal38(void){
- const HfApi* saved=hf;D12Setup38(98);uintptr_t game=(uintptr_t)g_arena_game;float a[3]={250,250,20},t[3]={100,100,20};g_transport_calls=0;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls<=2 && g_d12_cargo_calls[0]==g_transport_calls && g_d12_cargo_troops[0]<=12);
+ /*197known native licenses24total:12cargo+12queue;98 now licenses12 only. */
+ const HfApi* saved=hf;D12Setup38(197);uintptr_t game=(uintptr_t)g_arena_game;float a[3]={250,250,20},t[3]={100,100,20};g_transport_calls=0;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==2 && g_d12_cargo_calls[0]==2 && g_d12_cargo_troops[0]==12 && g_spawn_queue.count==12);
  unsigned ships=g_transport_calls;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==ships && g_spawn_queue.count>0);CHECK(g_d12_cargo_troops[0]==12);
  unsigned debt=g_d12_cargo_troops[0];HfSpawnEvent e={0};e.info.size=sizeof e;e.entity=777777;e.resource=g_rosters[0][0].entity_hash;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);ResetMissionState();CHECK(g_d12_cargo_troops[0]==debt);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();D12Setup38(98);ChaosSpawnQueueReset(&g_spawn_queue);
@@ -63,7 +65,12 @@ static void TestD12Mixed38(int cargo_debt){
   CHECK(g_em_snap.walking_ai_slots+(unsigned)D12UnseenPotential(0)<=560u);CHECK(g_owned_alias.original_uncertain[0]<=2 && g_owned_alias.original_uncertain[1]<=2);
  }
  printf("D12_MIXED38 cargo_debt=%d selector_batch24_queue_drain=actual native400_fixed_external=1 delay5s_lifetime300s born=%u killed=%u heavy=%u slotmask=%x first_ratio=%d known_living_qualifying=%u/%u issued=%u debt=%u rawwalking=%u\n",cargo_debt,born,killed,heavy,slots,first,qualifying,measured,g_d12_mission_issued,CdAliasOutstanding(&g_owned_alias),g_em_snap.walking_ai_slots);
- CHECK(born>150 && killed>80 && heavy>0 && first>=0 && first<180 && qualifying*100u>=80u*measured);if(cargo_debt)CHECK(qualifying==measured);
+ CHECK(born>150 && killed>80 && heavy>0 && first>=0 && first<180 && qualifying*100u>=80u*measured);if(cargo_debt){
+  /*41 lifetime originalcargo upperbound intentionally consumes12quota/faction.
+   * Replacement dips are measured above; preserve the original>=80% criterion. */
+  CHECK(g_d12_cargo_troops[0]==12 && g_d12_cargo_troops[1]==12);
+  CHECK(CdAliasKnown(&g_owned_alias,0)+g_owned_alias.pending[0]==38 && CdAliasKnown(&g_owned_alias,1)+g_owned_alias.pending[1]==38);
+ }
  g_mock.spawn_roster_row=MockSpawnRosterRow;memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
 static void TestD12ScopeAndTick38(void){

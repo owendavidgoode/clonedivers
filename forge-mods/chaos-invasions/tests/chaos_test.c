@@ -5358,13 +5358,45 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     config.bots_weight = 100;
     config.squids_weight = 100;
     config.bugs_weight = 100;
-    clock_state.attempts = 2u; /* Next ChaosDue increments attempts -> 3u (3 % 3 == 0 -> native CIS HMP Dropship assault!) */
+    /*42: empty raw HOST view has zero quota, not a periodic free native wave.
+     * ChaosDue may advance attempts before admission; assert constructor effects only. */
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age);
+    CHECK(g_em_snap.walking_ai_slots == 0u && g_spawn_queue.count == 0u);
+    CHECK(g_tracker.reserved[0] == 0 && g_tracker.reserved[1] == 0 && g_tracker.reserved[2] == 0);
+    CHECK(D12HostCardinalityScope((uintptr_t)g_arena_game));
+    CHECK(ChoosePhysicalTheaterPopulationFaction((uintptr_t)g_arena_game, CHAOS_BOTS, 12, 24) < 0);
+    unsigned empty_host_roster_before = g_roster_calls;
+    clock_state.attempts = 2u;
     clock_state.next = clock_state.age;
     g_transport_calls = 0u;
+    Tick(self, 0.1f, NULL);
+    CHECK(g_transport_calls == 0u && g_spawn_queue.count == 0u && !g_pending.active);
+    CHECK(g_roster_calls == empty_host_roster_before);
+
+    /* Preserve exact native transport coverage with observed foreign3+3:
+     * nativeBots0 has room4*(3+3)=24. Peer setup and capacity rules stay unchanged. */
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        uint64_t resource = i < 3u ? 0x905809a4c28d8a45ull : 0x51eea86bf6997e4eull;
+        uint32_t entity = 93001u + i;
+        uint8_t* row = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)(i + 1u) * 24u;
+        memcpy(row, &resource, 8u);
+        memcpy(row + 8u, &entity, 4u);
+    }
     g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age);
+    CHECK(g_em_snap.walking_ai_slots == 6u && g_em_snap.free_slots >= UK_EM_RESERVE_SLOTS + 24u);
+    CHECK(ChoosePhysicalTheaterPopulationFaction((uintptr_t)g_arena_game, CHAOS_BOTS, 12, 24) == CHAOS_BOTS);
+    CHECK(D12HostRatioAdmission((uintptr_t)g_arena_game, CHAOS_BOTS, 24) == 24);
+    clock_state.attempts = 2u;
+    clock_state.next = clock_state.age;
+    g_transport_calls = 0u;
     Tick(self, 0.1f, NULL);
     CHECK(clock_state.attempts == 3u && g_transport_calls == 2u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
     CHECK(g_pending.faction == CHAOS_BOTS && g_pending.is_transport == 1);
+    CHECK(g_pending.squad_size == 12 && g_spawn_queue.count == 12u);
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 24u, 0, 6u * 24u);
+    g_em_snap.valid = 0;
     memset(g_peer_sync, 0, sizeof g_peer_sync);
     role = HF_SESSION_SOLO;
     ChaosSpawnQueueReset(&g_spawn_queue);
@@ -6343,10 +6375,13 @@ static void TestNormalCatchupPendingAndHeavyEligibility(void)
 #include "full_alias_test.inc"
 #include "lifecycle35_test.inc"
 #include "d12_observation36_test.inc"
+static void D12HealthMap38(void);
 #include "d12_physical37_test.inc"
 #include "d12_capacity38_test.inc"
 #include "d12_physical39_test.inc"
 #include "recycler40_test.inc"
+#include "d12_ratio41_test.inc"
+#include "d12_host_cardinality42_test.inc"
 
 int main(int argc, char** argv)
 {
@@ -6487,6 +6522,10 @@ int main(int argc, char** argv)
     CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 4 && ticks == 1);
     game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
     if(getenv("CHAOS_RECYCLER_PRESSURE_ONLY")){TestV040UltrakillD12PoolsAndCloneWarsTheater(&api);printf("PASS %u affected pressure/theater checks\n",checks);return 0;}
+    TestD12HostCardinality42();
+    if(getenv("CHAOS_HOST_CARDINALITY_ONLY")){printf("PASS %u HOST cardinality checks\n",checks);return 0;}
+    TestD12Ratio41();
+    if(getenv("CHAOS_D12_RATIO_ONLY")){printf("PASS %u D12 ratio checks\n",checks);return 0;}
     TestDeadOnlyRecycler40();
     if(getenv("CHAOS_RECYCLER_ONLY")){printf("PASS %u recycler checks\n",checks);return 0;}
     TestD12Observation36();

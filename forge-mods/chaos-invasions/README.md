@@ -1,4 +1,4 @@
-Chaos Invasions 0.5.40 (`clonedivers.chaos-invasions`) adds cross-faction battles
+Chaos Invasions 0.5.42 (`clonedivers.chaos-invasions`) adds cross-faction battles
 and a distinct Difficulty 12 to Helldivers 2 build 25480438 on HellForge 0.5.
 It uses the SDK 16 ABI with SDK 20 headers and the relocated EntityManager.
 
@@ -221,3 +221,56 @@ freeze prevention or universal disappearance repair. Other actor-specific friend
 culling, transport shotdown and visual-sortie lifecycles are unchanged. Runtime
 and perceptual qualification remain pending; this package has no publication or
 canonical integration implied by its successful offline checks.
+
+
+## 0.5.41 isolated solo D12 ratio admission — runtime pending
+
+Solo SDK17 actual D12 now clamps actual queue/cargo admissions to a current
+health-observed ratio deficit. Unknown or unborn primary actors cannot license
+foreign troops. Foreign targets use floor(known-living primary/8); existing
+possible foreign actors and their pending commitments consume that quota.
+Primary catchup subtracts its own pending commitments. Exact80/10/10 stops
+additional mod growth; native director growth remains external. At0–7 known
+primary actors no foreign quota is seeded. Missing health/generation contexts
+refuse these admissions, while unknown health is never treated as a kill.
+
+Surge/promotion random batch sizes and transport/overflow dispatch share the
+actual-count clamp. Partial1–5 uses the ordinary owned ground queue; partially
+promoted virtual regiments retain the remainder. Original cargo promises use
+a conservative lifetime upperbound (<=12/faction), never cancelled by timeout
+or unrelated births. This may double-count visible cargo and underfill foreign
+shares: the mixed native400 simulation with12cargo debt per foreign faction
+qualified493/600 samples versus600/600 without cargo debt. These are synthetic
+service-level results, not sustained gameplay or exact-ratio qualification.
+
+Hard raw walking/descriptor/package/authority caps, process ownership debt,
+constructor budgets and dead-only recycler remain unchanged. D1–11, co-op and
+old-SDK selection/admission behavior is unchanged40. This candidate alone does
+not fix or qualify the user's co-op balance report, broad survivability, air
+impacts, missing enemies, memory pressure or freeze causes. Runtime pending.
+
+
+## 0.5.42 isolated authoritative-host D12 raw admission - runtime pending
+
+Only the existing authoritative HOST actual D12 SDK16+ physical-admission scope
+changes. Current raw recognized primary counts, own physical queue and current
+reservations anchor quota and actual producer cardinality; virtual strength and
+unborn primary do not license foreign additions. Raw counts may include dead or
+unknown entities, so this is mechanical raw-basis correctness, not known-living
+co-op ratio qualification. No host health census, private aliases, authority or
+wire protocol is added. Solo41 health/owned admission remains unchanged.
+
+Surge, promotion and transport/queue producers clamp actual requested counts.
+Partial1-5 uses the existing queue; native transport10 is6cargo+4queue,24 is
+two6cargo+12queue, and promotion2 preserves22virtual. Existing peer readiness,
+capacity, walking/descriptor, lifetime and other admission gates remain. New
+bounded HOST_RAW_TARGET/HOST_RAW_ADMISSION diagnostics use already-read values.
+Late uncorrelated original cargo after reservation expiry remains unresolved;
+there is no new permanent host debt or async-provenance fix. Raw dead/unknown
+primary may inflate quota. No strict80/10/10, co-op gameplay, living balance,
+freeze, survival or disappearance-fix guarantee follows.
+
+The independent source peer covers64516 affected synthetic checks and strict
+SDK compilation. Full official42 package/build results require their own fresh
+explicit exit receipt and artifact peer. Source/package checks are not runtime
+acceptance; no publication or canonical integration is authorized here.

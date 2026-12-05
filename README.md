@@ -5,30 +5,32 @@
 Choose **Regular**, **Clones** or **Empire** in a separate HellForge installation.
 Play the official online Helldivers 2 game directly through Steam.
 
-[Windows launcher](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe) · [Ubuntu/Debian x86-64 package](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v0.12.0/Clonedivers-linux-x64.deb) · [Linux portable](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v0.12.0/Clonedivers-linux-x64.tar.gz)
+[Windows launcher](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe) · [Ubuntu/Debian x86-64 package](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v0.12.1/Clonedivers-linux-x64.deb) · [Linux portable](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v0.12.1/Clonedivers-linux-x64.tar.gz)
+
+Current qualification and open limits: [release checkpoint](docs/maintenance/2026-12-04-release-qualification-current.md). Source/package checks and historical playtests do not establish sustained faction balance, full-mission completion, co-op reliability or every reported audio/disappearance fix. Native Linux gameplay remains post-shipping feedback.
 
 ## Quick Start for Friends (Windows)
 
 1. **Download and run `Clonedivers.exe`** — because the launcher is self-published, Windows Defender SmartScreen may show **"Windows protected your PC"**. Click **More info** -> **Run anyway**.
-2. **Keep Helldivers 2 installed and updated in Steam** — Clonedivers uses your Steam ownership and HD2 install for Forge's game copy and mandatory account sync. Official online HD2 stays untouched in Steam.
+2. **Keep Helldivers 2 installed and updated in Steam** — Clonedivers uses your Steam ownership and HD2 install for Forge's game copy; account sync can be completed later. Official online HD2 stays untouched in Steam.
 3. **Allow ~70 GB free space** on a local folder outside OneDrive and Steam (for example `D:\HellForge`).
-4. **Pick your mode & visuals first**: choose **Regular**, **Clones**, or **Empire**, plus **Texture Quality** (`Full (Ultra)`, `High (Streamed)`, `1024px (Medium)`, `512px (Low / Deck)`, or `256px + Decimated Meshes (Ultra-Potato)` — cutting mission Dedicated VRAM by `-51.8%` in live benchmarks and pack disk up to `-66%`). New installs default to **Full Star Wars Mix** (`Mixed Bots + CIS` and `Mixed Covenant + Squids`); enemy skins and Delta Squad are under **Customize -> Advanced**.
+4. **Pick your mode & visuals first**: choose **Regular**, **Clones**, or **Empire**, plus **Texture Quality** (`Full (Ultra)`, `High (Streamed)`, `1024px (Medium)`, `512px (Low / Deck)`, or `256px + Decimated Meshes (Ultra-Potato)` — cutting mission Dedicated VRAM by `-51.8%` in historical benchmarks and pack disk up to `-66%`). New installs default to **Full Star Wars Mix** (`Mixed Bots + CIS` and `Mixed Covenant + Squids`); enemy skins and Delta Squad are under **Customize -> Advanced**.
 5. **Follow the 4-step Setup Wizard**:
    - **Step 1 · Preflight Check**: confirms Steam is signed in and 70 GB is free.
    - **Step 2 · Forge & Game Copy**: sign in with the **Steam Mobile App QR scanner**, or click **Official setup (fallback)** if you don't have the phone app. Windows will ask for administrator (UAC) approval two or three times.
-   - **Step 3 · Guided Steam Account Sync (Required)**: required once before your first Forge launch so your real HD2 warbonds, unlocks, and progression copy locally. Leave *Apply import* and *auto-apply* off — Clonedivers imports the sealed capture automatically when HD2 and HellForge close. *(Never share your account capture files with anyone else.)*
+   - **Step 3 · Guided Steam Account Sync (or Play Now, Sync Later)**: import your owned HD2 Warbonds, unlocks and progression one-way, or start on HellForge 0.5's built-in `live-like` starter profile and sync later. Leave *Apply import* and *auto-apply* off — Clonedivers imports the sealed capture automatically when HD2 and HellForge close. *(Never share your account capture files with anyone else.)*
    - **Step 4 · Pack Download & Ready**: downloads the gameplay preset and selected Star Wars pack with byte progress, then returns to **Ready to launch**.
 6. **First launch firewall prompt**: click **Allow access** if Windows asks for network approval on your first launch.
 
 ## Update or Install
 
-The current releases are **Windows 2.3.1** and **Linux Forge 0.12.0** on **HellForge `0.5.0-beta`**: a Clone Wars Difficulty 12 overhaul (`chaos-invasions 0.5.22`), the CIS fleet (Acclamator, Lucrehulk, Providence, Vultures) in the sky, the Republic air wing, the dedicated melee slot `.7`, AT-ST cab and AT-TE cockpit fixes, **Clonedivers `2026.11.28-r26`**, **EmpireDivers `2026.11.28-r55`**, and **`build25480438-r17`** (`19` verified archives, `8,840,002` B, `0` `hf-mod.com` URLs, Squad Match Code `r17-7bf2`). Windows 2.3.1 fixes the existing-HellForge upgrade loop; see [hotfix instructions](docs/releases/v2.3.1.md) and [v2.3.0 feature notes](docs/releases/v2.3.0.md). Update Windows through the launcher. On Linux, install the complete `.deb` or extract the full portable archive.
+This release checkpoint pairs **Windows 2.3.2** with **Linux Forge 0.12.1** on **HellForge `0.5.0-beta`**, **Clonedivers `2026.12.04-r27`**, **EmpireDivers `2026.12.04-r56`**, and **`build25480438-r18`** (`19` verified archives, `8,901,257` B, `22` load-order entries, Squad Match Code `r18-82d1`). See [Windows 2.3.2 notes](docs/releases/v2.3.2.md), [Linux 0.12.1 notes](docs/releases/linux-v0.12.1.md) and the current qualification link above for the exact rollout state and remaining limits. Update Windows through the launcher; on Linux install the complete `.deb` or extract the full portable archive. The earlier Windows 2.3.1 upgrade-loop repair is retained.
 
 New players press **Set up Clonedivers** on Windows or **Set up / update Forge**
 on Linux. Windows checks for at least **70 GB** (`70 GiB`) free on the Forge
 drive before installing or upgrading the verified Forge application, copies build
-`25480438` from Steam or downloads it via Steam Guard QR approval, guides mandatory
-one-way Steam account sync, and installs the gameplay preset and selected appearance.
+`25480438` from Steam or downloads it via Steam Guard QR approval, offers one-way
+Steam account sync or **Play Now, Sync Later**, and installs the gameplay preset and selected appearance.
 Linux downloads and opens the official native installer and offers Ubuntu/Debian tool
 installation (`passt` / `pasta` required). Steam sign-in and system approval remain
 player actions. Existing Windows Forge `0.3.0-beta` / `0.4.0-beta` installations offer **Update
@@ -38,21 +40,19 @@ Read [the migration and first-setup guide](docs/FORGE-MIGRATION.md). The launche
 update preserves settings and account data and keeps a verified previous Windows
 executable for rollback. It does not edit live Steam game files or close a running
 game. **Set up selected mode** obtains **19 gameplay downloads** automatically in
-the `build25480438-r17` catalog: **9 required** gameplay and author archives
-(`8,085,373` bytes, including `Faster Corpse Cleanup 1.0.6-clonedivers.4`, `Heavy SEAF
-1.2.0-clonedivers.8` and the HellForge 0.5 `Vanilla Plus Megapack 0.2.1-clonedivers.1`
-shim) plus **10 optional** project-owned defaults (`754,629` bytes: `Clean Exit 0.2.1`,
-`LEGO Compact Leaf Writer 0.2.5`, `Empire LEGO Yoda 0.2.3`, `Empire AT-ST Leaf Writer
-0.2.7`, `Star Wars Per-Attack Air Wing 0.4.0`, `Camera Pullback 0.1.6`, `AT-TE Cockpit
-HUD 0.1.0`, `Star Wars Localization 0.2.3`, `Dedicated Melee Slot 1.5.2-clonedivers.7`
-and `Chaos Invasions 0.5.22`), **`8,840,002` bytes** in total before appearance assets
-(Squad Match Code `r17-7bf2`). It verifies their archives and content, imports them
+the `build25480438-r18` catalog: **9 required** gameplay/author archives and
+**10 optional** defaults, totaling **`8,901,257` bytes** before appearance assets
+(Squad Match Code `r18-82d1`). These include **Chaos Invasions `0.5.42`**,
+**Heavy SEAF `1.2.0-clonedivers.10`**, required **Faster Corpse Cleanup
+`1.0.6-clonedivers.7-diagnostic`**, **AT-TE Cockpit HUD `0.1.2`** and
+**Camera Pullback `0.1.7`**, alongside the preserved author dependencies and
+client companions. It verifies their archives and content, imports them
 through Forge, applies preset order/options and then prepares the appearance.
 
 The official bundled mods plus those **19** downloads (enabled optional defaults from
 older catalogs are upgraded automatically while optionals a player disabled or removed
 stay that way) and **1** selected appearance pack form the complete Clones or Empire
-setup. `build25480438-r17` uses **zero `hf-mod.com` URLs**: project-owned and permissive
+setup. `build25480438-r18` uses **zero `hf-mod.com` URLs**: project-owned and permissive
 mirrors and owner-permitted MP-hardened SEAF packages come from pinned GitHub Releases,
 while `Bingus Shared Loader v20`, `Smarter SEAF 1.0.4`, and `Smarter Guard Dogs &
 Sentries 5.2.0` download directly from their authors' GitHub Releases (`All rights
@@ -64,27 +64,30 @@ Every player needs their own Steam-owned HD2, official separate **HellForge
 0.5.0-beta / engine 0.1.58 / SDK 20 / game 25480438**, and permitted matching mods.
 Keep supported isolation and sandbox enabled. Linux requires a dedicated Proton
 prefix and the official namespace setup (`pasta` from `passt` on Ubuntu 24.04+ /
-Debian 13+ or equivalent). Complete Linux packages include the native UI (`0.12.0`)
+Debian 13+ or equivalent). Complete Linux packages include the native UI (`0.12.1`)
 and controller (`0.5.0`); no separate .NET install is needed. ARM64, Steam Deck, and
 Flatpak/Snap Forge are not qualified.
 
 ## Modes, Account, and Gameplay
 
-Regular, Clones and Empire are Forge appearance choices. In **2.3.0** / **0.12.0**,
-both **Clones (`2026.11.28-r26`)** and **Empire (`2026.11.28-r55`)** ship the full
+Regular, Clones and Empire are Forge appearance choices. In **2.3.2** / **0.12.1**,
+both **Clones (`2026.12.04-r27`)** and **Empire (`2026.12.04-r56`)** ship the full
 **5-tier texture matrix** (`Full (Ultra)`, `High (Streamed)`, `1024px (Medium)`,
 `512px (Low / Deck)`, and `256px + Decimated Meshes (Ultra-Potato)` — cutting mission
-Dedicated VRAM by `-51.8%` in live benchmarks and pack disk up to `-66%`), **3 Enemy Skins** (`All CIS Droids`,
+Dedicated VRAM by `-51.8%` in historical benchmarks and pack disk up to `-66%`), **3 Enemy Skins** (`All CIS Droids`,
 `Mixed Bots + CIS Droids` default, `Native Automatons`), and **3-way Covenant + Squids**
 (`Mixed Covenant + Squids` default, `All Covenant`, `Native Squids`), plus **Delta Squad** (ON by default)
 in Clones. The Encrypted Death Trooper Voice option was removed in 2.3.0.
-See [v2.3.0 release notes](docs/releases/v2.3.0.md), [linux-v0.12.0 notes](docs/releases/linux-v0.12.0.md),
-and [JohnsonMode notes](docs/JOHNSONMODE.md). Every mode uses
-the player's own verified **one-way HD2 → Forge account import**. Forge progression
+See [v2.3.2 release notes](docs/releases/v2.3.2.md), [linux-v0.12.1 notes](docs/releases/linux-v0.12.1.md),
+and [JohnsonMode notes](docs/JOHNSONMODE.md). Every mode supports
+the player's own verified **one-way HD2 → Forge account import**, or the existing
+**Play Now, Sync Later** starter profile. Forge progression
 saves locally and does not count back in official HD2. Never share captures, profiles,
 receipts or keys or replay stale captures to test persistence.
 
-The scale-up baseline combines D11, MP-hardened Heavy SEAF `1.2.0-clonedivers.5` + Squad
+## Historical scale-up baseline
+
+The earlier scale-up baseline combines D11, MP-hardened Heavy SEAF `1.2.0-clonedivers.5` + Squad
 Stratagems `0.1.4-clonedivers.3`, Smarter SEAF `1.0.4`, Smarter Guard Dogs & Sentries
 `5.2.0`, host-gated Operation Reroller `0.1.6` & Faster Corpse Cleanup `1.0.6-clonedivers.1`,
 Shared Callback Manager `0.1.0`, and Vanilla Plus Megapack `0.2.1`. [Coverage, dependencies
@@ -95,7 +98,9 @@ the permission-cleared Heavy/Squad repairs. Missing dependencies block launch
 rather than silently changing the experience. Each peer runs setup to obtain
 matching artifacts; automatic host sharing stays OFF.
 
-## Test Status
+## Historical test status — v2.1.5
+
+These records describe earlier versions, not current release qualification. Use the [current checkpoint](docs/maintenance/2026-12-04-release-qualification-current.md) for current evidence and limits.
 
 For **v2.1.5 (`2.1.5` / `0.10.5`)**, static and offline verification passed across all
 six `.NET 8` Release `-warnaserror` builds and three test suites (`Clonedivers.Tests`,

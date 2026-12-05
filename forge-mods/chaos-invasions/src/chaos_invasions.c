@@ -2657,6 +2657,68 @@ static int D12CarryCallHeadroom(uintptr_t gbase,uintptr_t director,unsigned coun
     return (uint64_t)g_em_snap.walking_ai_slots+D12UnseenPotential(0)+count<=UK_MAX_WALKING_AI_CAP &&
       (uint64_t)D12UnseenPotential(1)+count+floor<=g_em_snap.free_slots && ChaosDirectorRosterFreeSlots(director)>(int)CHAOS_DIRECTOR_ROSTER_RESERVE;
 }
+/* HOST mechanical policy only: raw descriptors, not known-living census.
+ * Do not broaden the coupled solo health/private-ownership predicate. */
+static int ChaosD12PhysicalSelection(uintptr_t gbase);
+static int D12HostCardinalityScope(uintptr_t gbase)
+{
+    if(!ChaosD12PhysicalSelection(gbase) || !hf || !hf->session)return 0;
+    HfSession session={0};session.role=UINT32_MAX;hf->session(self,&session);
+    return session.role==HF_SESSION_HOST;
+}
+static int D12PartialCardinalityScope(uintptr_t gbase)
+{return D12OwnedScope(gbase) || D12HostCardinalityScope(gbase);}
+static int D12HostRatioView(int raw[3],int deferred[3])
+{
+    memset(raw,0,3*sizeof *raw);memset(deferred,0,3*sizeof *deferred);
+    if(!g_em_snap.valid || g_em_snap.em_cap>UK_EM_MAX_DESCRIPTOR_CAP ||
+       g_spawn_queue.count>UK_SPAWN_QUEUE_CAP)return 0;
+    for(uint32_t i=0;i<g_em_snap.em_cap;++i){
+        const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;
+        uint64_t resource=0;uint32_t entity=0;memcpy(&resource,row,8);memcpy(&entity,row+8,4);
+        int f=ChaosEnemyFamilyEx(resource);
+        if(entity && entity!=UINT32_MAX && entity!=g_em_snap.invalid_entity && f>=0 &&
+           !ChaosIsProvenNonWalkingResource(resource))++raw[f];
+    }
+    for(int f=0;f<3;++f){if(g_tracker.reserved[f]<0 || g_tracker.reserved[f]>64)return 0;deferred[f]=g_tracker.reserved[f];}
+    for(uint32_t q=0;q<g_spawn_queue.count;++q){unsigned f=g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].faction;if(f<3)++deferred[f];}
+    return 1;
+}
+static int D12HostRatioAdmission(uintptr_t gbase,int faction,int requested)
+{
+    if(!D12HostCardinalityScope(gbase))return requested;
+    int raw[3],deferred[3];if(requested<=0 || !D12HostRatioView(raw,deferred))return 0;
+    int room=ChaosD12RatioRoom(g_native_faction,raw,raw,deferred,faction);
+    int admitted=requested<room?requested:room;
+    static double last=-100.0;if(clock_state.age<last || clock_state.age-last>=5.0){last=clock_state.age;
+        hf->log(self,"CHAOS_D12_HOST_RAW_ADMISSION: faction=%d requested=%d admitted=%d room=%d raw=%d,%d,%d deferred=%d,%d,%d selection_basis=raw_physical_plus_current_promises health_filtered=0 late_birth_guarantee=0",faction,requested,admitted,room,raw[0],raw[1],raw[2],deferred[0],deferred[1],deferred[2]);}
+    return admitted;
+}
+
+/* Re-evaluate at EACH admission boundary, before queue/cargo promise creation.
+ * Cached observation is capture-scoped; deferred commitments are always fresh. */
+static void D12RatioDeferred(int deferred[3])
+{
+    memset(deferred,0,3*sizeof *deferred);ChaosAddPhysicalDeferredPopulation(deferred);
+    /* Original cargo is not privately attributable: timeout/replacement cannot
+     * cancel its lifetime possible arrival. max avoids double reserving current cargo. */
+    for(int f=0;f<3;++f){int64_t extra=(int64_t)g_d12_cargo_troops[f]-g_tracker.reserved[f];
+        if(extra>0){int64_t total=(int64_t)deferred[f]+extra;deferred[f]=total>INT32_MAX?INT32_MAX:(int)total;}}
+}
+static int D12RatioAdmission(uintptr_t gbase,int faction,int requested)
+{
+    if(!D12OwnedScope(gbase))return D12HostRatioAdmission(gbase,faction,requested);
+    ChaosPopulationObservation observation;
+    if(requested<=0 || !ChaosReadD12Observation(&observation) || !observation.context_generation || !observation.context_health)return 0;
+    int deferred[3];D12RatioDeferred(deferred);
+    int room=ChaosD12RatioRoom(g_native_faction,observation.known_live,observation.possible,deferred,faction);
+    int accepted=requested<room?requested:room;
+    static double last=-100.0;
+    if(clock_state.age<last || clock_state.age-last>=5.0){last=clock_state.age;
+        hf->log(self,"CHAOS_D12_RATIO_ADMISSION: faction=%d requested=%d admitted=%d ratio_room=%d known_native=%d deferred=%d,%d,%d unknown_native_no_entitlement=1 capacity_unchanged=1",faction,requested,accepted,room,g_native_faction>=0&&g_native_faction<3?observation.known_live[g_native_faction]:0,deferred[0],deferred[1],deferred[2]);}
+    return accepted;
+}
+
 static int ChooseTheaterPopulationFactionInternal(uintptr_t gbase, int native, int diff, int batch,int physical_only)
 {
     int live[CHAOS_FACTIONS] = {0};
@@ -2711,9 +2773,25 @@ static int ChooseTheaterPopulationFactionInternal(uintptr_t gbase, int native, i
     if(physical_only && D12OwnedScope(gbase)){uintptr_t director=0;if(!ReadDirectorContext(gbase,&director,NULL,NULL))return -1;
         for(int f=0;f<3;++f)if(!D12CanReserve(f) || D12OwnedGlobalRoom(gbase,director,f)<=0)ready&=~(1u<<f);
     }
-    int chosen=ChaosChoosePopulationTargetFair(native,live,batch,ready,g_last_foreign_faction);
+    int chosen;
+    if(physical_only && D12OwnedScope(gbase)){
+        if(!health_view || !observation.context_generation || !observation.context_health)return -1;
+        int deferred[3];D12RatioDeferred(deferred);
+        chosen=ChaosD12RatioChoose(native,observation.known_live,observation.possible,deferred,ready,g_last_foreign_faction);
+        static double ratio_log=-100.0;
+        if(clock_state.age<ratio_log || clock_state.age-ratio_log>=5.0){ratio_log=clock_state.age;
+            hf->log(self,"CHAOS_D12_RATIO_TARGET: known=%d,%d,%d possible=%d,%d,%d deferred=%d,%d,%d room=%d,%d,%d ready_mask=%u chosen=%d primary_pending_no_foreign_credit=1",
+                observation.known_live[0],observation.known_live[1],observation.known_live[2],observation.possible[0],observation.possible[1],observation.possible[2],deferred[0],deferred[1],deferred[2],
+                ChaosD12RatioRoom(native,observation.known_live,observation.possible,deferred,0),ChaosD12RatioRoom(native,observation.known_live,observation.possible,deferred,1),ChaosD12RatioRoom(native,observation.known_live,observation.possible,deferred,2),ready,chosen);}
+
+    }else if(physical_only && D12HostCardinalityScope(gbase)){
+        int raw[3],deferred[3];if(!D12HostRatioView(raw,deferred))return -1;
+        chosen=ChaosD12RatioChoose(native,raw,raw,deferred,ready,g_last_foreign_faction);
+        static double host_last=-100.0;if(clock_state.age<host_last || clock_state.age-host_last>=5.0){host_last=clock_state.age;
+            hf->log(self,"CHAOS_D12_HOST_RAW_TARGET: raw=%d,%d,%d deferred=%d,%d,%d room=%d,%d,%d ready_mask=%u chosen=%d selection_basis=raw_physical_plus_current_promises health_filtered=0",raw[0],raw[1],raw[2],deferred[0],deferred[1],deferred[2],ChaosD12RatioRoom(native,raw,raw,deferred,0),ChaosD12RatioRoom(native,raw,raw,deferred,1),ChaosD12RatioRoom(native,raw,raw,deferred,2),ready,chosen);}
+    }else chosen=ChaosChoosePopulationTargetFair(native,live,batch,ready,g_last_foreign_faction);
     if(physical_only){static double last=-100.0;if(clock_state.age<last || clock_state.age-last>=5.0){last=clock_state.age;
-        hf->log(self,"CHAOS_D12_PHYSICAL_TARGET: bots=%d squids=%d bugs=%d ready_mask=%u chosen=%d batch=%d virtual_excluded=1 raw_capacity_unchanged=1",live[0],live[1],live[2],ready,chosen,batch);}}
+        hf->log(self,"CHAOS_D12_PHYSICAL_TARGET: bots=%d squids=%d bugs=%d ready_mask=%u chosen=%d batch=%d virtual_excluded=1 raw_capacity_unchanged=1 selection_basis=%s",live[0],live[1],live[2],ready,chosen,batch,D12OwnedScope(gbase)?"ratio_target_line_legacy_counts_display_only":(D12HostCardinalityScope(gbase)?"host_raw_target_line_legacy_counts_display_only":"physical_planned"));}}
     return chosen;
 }
 
@@ -2898,6 +2976,8 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
     int sq = squad_count > 0 ? squad_count : config.squad_size;
     if (sq < 1) sq = 1;
     if (sq > 32) sq = 32;
+    if(D12PartialCardinalityScope(gbase)){sq=D12RatioAdmission(gbase,faction,sq);if(sq<=0)return;
+        if(sq<6){DispatchOwnedD12Queue(gbase,faction,diff,sq,anchor,player_pos);return;}}
     if(D12OwnedScope(gbase) && (faction==CHAOS_BUGS || (faction>=0 && faction<3 && g_d12_cargo_calls[faction]>=2u))){DispatchOwnedD12Queue(gbase,faction,diff,sq,anchor,player_pos);return;}
     memcpy(g_last_wave_anchor, anchor, 12);
     g_has_last_wave_anchor = 1;
@@ -3920,7 +4000,7 @@ static int FindTheaterRingAnchor(uintptr_t gbase, const float (*players)[3], int
 static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t flags,
                                    const float anchor[3], const float target[3], uint8_t is_wave_overflow)
 {
-    uintptr_t owned_game=GameBase(NULL);if(D12OwnedScope(owned_game)){uintptr_t director=0;if(!ReadDirectorContext(owned_game,&director,NULL,NULL))return 0;int room=D12OwnedGlobalRoom(owned_game,director,faction);if(count>room)count=room;if(count<=0)return 0;}
+    uintptr_t owned_game=GameBase(NULL);if(D12HostCardinalityScope(owned_game)){count=D12HostRatioAdmission(owned_game,faction,count);if(count<=0)return 0;}if(D12OwnedScope(owned_game)){count=D12RatioAdmission(owned_game,faction,count);if(count<=0)return 0;uintptr_t director=0;if(!ReadDirectorContext(owned_game,&director,NULL,NULL))return 0;int room=D12OwnedGlobalRoom(owned_game,director,faction);if(count>room)count=room;if(count<=0)return 0;}
     if (faction < 0 || faction >= CHAOS_FACTIONS || !g_rosters_loaded[faction] || count <= 0) return 0;
     int enqueued = 0;
     for (int base = 0; base < count; base += 6) {
@@ -4319,13 +4399,14 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
                 g_em_snap.free_slots >= reserve_floor + 28u &&
                 g_em_snap.walking_ai_slots + g_spawn_queue.count + 24u <= (UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE)) {
                 uint32_t flags = (b->faction == CHAOS_BUGS) ? 0x24u : 0x3Cu;
-                int swarm_n = (b->unit_count >= 18u) ? (int)b->unit_count : 20;
+                int swarm_n = D12PartialCardinalityScope(gbase)?(int)b->unit_count:((b->unit_count >= 18u) ? (int)b->unit_count : 20);
                 int promoted = EnqueueTheaterPlatoon((int)b->faction, diff, swarm_n, flags,
                                                      b->pos, players[nearest_p]);
                 if (promoted > 0) {
                     if ((int)b->faction != eff_native) g_last_foreign_faction = (int)b->faction;
                     g_ultrakill.promotions_total += (uint32_t)promoted;
-                    b->active = 0u;
+                    if(D12PartialCardinalityScope(gbase) && (uint32_t)promoted<b->unit_count)b->unit_count-=(uint32_t)promoted;
+                    else b->active = 0u;
                     continue;
                 }
             }
@@ -5668,7 +5749,7 @@ static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int nat
                     int rem_budget = config.mission_budget - g_tracker.mission_spawned - (int)g_spawn_queue.count;
                     if (swarm_count > rem_budget) swarm_count = rem_budget;
                     if (swarm_count > rem_walk) swarm_count = rem_walk;
-                    if (swarm_count >= 6) {
+                    if (swarm_count >= (D12PartialCardinalityScope(gbase)?1:6)) {
                         uint32_t flags = (chosen == CHAOS_BUGS) ? 0x24u : 0x3Cu;
                         if (EnqueueTheaterPlatoon(chosen, diff, swarm_count, flags, anchor, target_p) > 0 &&
                             chosen != native) {
@@ -7003,8 +7084,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (HasChannelSend()) api->subscribe(mod, HF_ON_MESSAGE, OnMessage, NULL, 0);
     if (HasChannelShare()) api->subscribe(mod, HF_ON_SHARE, OnShare, NULL, 0);
 
-    SetStatusOnce("Chaos Invasions 0.5.40 ready");
-    api->log(mod, "CHAOS_INIT: version=0.5.40 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
+    SetStatusOnce("Chaos Invasions 0.5.42 ready");
+    api->log(mod, "CHAOS_INIT: version=0.5.42 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
              cd_theater_preset_name(g_host_opts.theater_preset),
              ChaosD12DisplayName(),
              config.enabled, config.cooldown, config.grace, config.total_cap, config.faction_cap,

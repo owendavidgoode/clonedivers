@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.40",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.40.zip",
-      "Bytes": 181497,
-      "Sha256": "d7256c9798987a76da6c3aadbd576e7c11ed8d7201032547478e6a3ba11f0e4f",
-      "ContentHash": "78a5f9545714e0697ec610f4ff9f30d55f36444672c456ea673978fc27e2e99a",
-      "Source": "Project-owned SDK-20/16 gameplay code mod (0.5.40 retains Chaos39 population, ownership, D12 and authority policies; optional far-enemy recycling now requires positive death with successful current full-generation health and exact descriptor lifetime; live/unknown actors are retained under pressure). Existing admission/capacity/debt guards unchanged; backpressure can defer waves; runtime pending, no freeze or universal disappearance-fix claim",
+      "Version": "0.5.42",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.42.zip",
+      "Bytes": 184847,
+      "Sha256": "cc30eae9ce4f60e66546cf7cac1668bf1d178c8c6fd0178f770cfe3fb1c32ef6",
+      "ContentHash": "64fe456ba6e7fcd03adde0ede9f75ebef5b32a12702b843e52273e3d52d1cafc",
+      "Source": "Project-owned SDK-20/16 gameplay code mod (0.5.42 retains positive-death-only recycling; solo actual-D12 SDK17+ recognized living primary anchors foreign admission, with current real promises debited; authoritative-host actual-D12 SDK16+ uses raw recognized counts and requested-cardinality clamps). Raw dead/unknown host primary and late uncorrelated cargo remain limitations. No strict living 80/10/10 guarantee, co-op runtime pass, join-freeze fix or universal disappearance-fix claim; full D12 mission completion remains unqualified",
       "Optional": true
     },
     {

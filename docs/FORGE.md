@@ -1,12 +1,26 @@
 # Clonedivers Forge Status
 
-The current releases are **Windows `2.3.1`** ([upgrade hotfix](releases/v2.3.1.md)) and **Linux x86-64 Forge `0.12.0`** ([linux-v0.12.0](releases/linux-v0.12.0.md)) with native controller **`0.5.0`** (`HellForge.Launcher.ClonediversBridge`), targeting official **HellForge `0.5.0-beta` / engine `0.1.58` / SDK `20` / game `25480438`**, gameplay catalog **`build25480438-r17`** (`19` archives, `8,840,002` B, Squad Match Code `r17-7bf2`), **Clonedivers `2026.11.28-r26`** and **EmpireDivers `2026.11.28-r55`**. Live public `manifest*.json` feeds and `releases/latest` now serve `v2.3.1` alongside `linux-v0.12.0`; artifact checksums and production CI are recorded in [STATUS.md](STATUS.md). Linux updates require installing the complete `.deb` or `.tar.gz` package. See [the migration guide](FORGE-MIGRATION.md) and [STATUS.md](STATUS.md) for rollout and recovery.
+The release checkpoint pairs **Windows `2.3.2`** ([notes](releases/v2.3.2.md)) and
+**Linux Forge `0.12.1`** ([notes](releases/linux-v0.12.1.md)), with native controller
+`0.5.0`, official HellForge `0.5.0-beta` / engine `0.1.58` / SDK `20` / game `25480438`.
+See [current qualification and open limits](maintenance/2026-12-04-release-qualification-current.md)
+for rollout state, actual runtime evidence and deferred work. Source/package checks
+and historical passes do not establish current full-mission or co-op reliability.
+Use the [setup guide](FORGE-MIGRATION.md); Linux updates replace the complete package.
 
-## Current Gameplay Preset & Appearance Catalogs (`2.3.1` / `0.12.0`)
+## Current gameplay and appearance catalogs (`2.3.2` / `0.12.1`)
 
-- Embedded `build25480438-r17` contains 19 downloads: 9 required archives (8,085,373 bytes) and 10 optional defaults (754,629 bytes), totaling 8,840,002 bytes. Squad Match Code: `r17-7bf2`.
-- Current appearance catalogs are Clonedivers `2026.11.28-r26` and EmpireDivers `2026.11.28-r55`, with all five texture tiers. The release includes the Clone Wars D12 air sorties and crash fixes, CIS fleet, FX-12 audio, LEGO grip correction, and melee picker `.7`.
-- See [v2.3.0 release notes](releases/v2.3.0.md) for exact mod versions, qualification boundaries, and deferred work. Native Linux gameplay and multiplayer remain unqualified. The Death Trooper voice option was removed.
+- `build25480438-r18`: `19` downloads (`9` required + `10` optional defaults),
+  `8,901,257` B, `22` load-order entries, Squad Match Code `r18-82d1`.
+- Clonedivers `2026.12.04-r27` and EmpireDivers `2026.12.04-r56`, all five texture tiers.
+- Chaos `0.5.42`, Heavy SEAF `1.2.0-clonedivers.10`, HUD `0.1.2`, camera `0.1.7`,
+  and required cleanup `1.0.6-clonedivers.7-diagnostic`. The cleanup diagnostic
+  observes existing removals; it does not change removal behavior. Chaos preserves
+  living/unknown actors in its optional far-enemy recycler. Its D12 admission fixes
+  retain capacity and ownership limits; host raw counts and late births remain limits.
+- Both appearance catalogs correct FX12 bank metadata. A perceived-silence or
+  controlled-impact fix is not established. Native Linux gameplay remains post-shipping
+  feedback; sustained living balance, full-mission completion and co-op remain unqualified.
 
 ## Historical Gameplay Preset & Appearance Catalogs (`2.2.2` / `0.11.2`)
 
@@ -22,7 +36,9 @@ The previous 2.2.2 launcher installed this preset through the official CLI:
   - **EmpireDivers `2026.11.27-r54`** (`hellforge-empire-r54.json`, SHA-256 `73b729e3b2b73b2b4387ab11c618c74f0277c6f8af27488086a4e8a3965ee2f0`, `40` culling-fixed delta blobs on `pack-2026.11.27-r54-files`): Repairs Stingray `@48` `LODGroup Footer` & `@100` `MeshObject` frustum-culling AABBs across `836` `UNIT`s (eliminating Parade Stormtrooper `B-22 Model Citizen` helmet pop-in/out and remapping `EXO-45/49/51/55` AT-ST `LOD[0]` `cull_node 157 -> 83` + visible `MeshObject[4..7]` `mp+48` `cull_node 154..157 -> 80..83` across all `5` tiers while keeping `patch_1000..1026` `135`-part TIE closure byte-exact).
   - **Clonedivers `2026.11.27-r25`** (`hellforge-clones-r25.json`, SHA-256 `23bebcdc0f4ce150bdac54ddf00c9145f0f848c82ab00664d1d7e284d3d1ce28`, `2` culling-fixed delta blobs on `pack-2026.11.27-r25-files`): Repairs Stingray `@48` / `@100` frustum-culling AABBs across `74` custom wearable `UNIT`s across all `5` texture tiers alongside `80/20` `mixed-droids`, SEAF-free GAR VO/strings, and CIS *Providence* vs Republic *Venator* skybox.
 
-## Qualification, Migration, and Open Boundaries
+## Historical qualification, migration and open boundaries
+
+The following records describe earlier releases; use the current qualification link above for this checkpoint.
 
 - **Verified played-through on Windows Direct3D (`D:\HellForge`):** `22` fresh `helldivers2.exe` processes (`10` in `v2.1.4` + `3` multi-tier `r12` runs in `v2.1.5` + `6` locked-seed `v2.2.0` runs + `3` `r53` `80/20` `mixed-droids` verification runs) verified `Empire r52/r53` across `full`/`reduced1024`/`potato256` (`7.83–7.94 GiB` vs `15.82–16.76 GiB` Dedicated VRAM, `-49.8%` to `-51.8%`), `Clones r23`, counterbalanced `A1-B1-B2-A2` Difficulty-10 `r12` vs `r13` (`99.29` -> **`109.82` Avg FPS `+10.6%`**, `20.38` -> **`14.18 ms` `p99` `-30.4%`**), `UK1-UK2` **Level 12: Clone Wars** (`942.0 m` / `2.79 km²` battlefield, **`3,094`–`3,095` peak theater units**, **`59.17` Median FPS**), and `EmpireDivers r53` `80/20` `mixed-droids` (`108.99` Median FPS on D10, `clean-quit` `code=0`, `0` dumps, `13/13` + `41/41` `D:\HellForge` files byte-exact restored).
 - **Open verification outside locked single-PC Windows Direct3D:** Multi-PC human co-op sessions ([squad acceptance](HELLFORGE-SQUAD-ACCEPTANCE.md)), native Linux Proton gameplay (CI qualifies `.deb`/portable upgrades and `xvfb` GUI startup across Ubuntu `22.04`/`24.04`/`26.04`), interactive unlocked-desktop player keybind throws for Eagle TIE sorties (`SendInput` was blocked behind the Windows lock screen during overnight runs), and low-VRAM physical GPU testing.

@@ -1,5 +1,35 @@
 # Clonedivers Forge Mod Coverage and Pinned Preset
 
+## Current December 2026 release candidate
+
+The current release work targets shared gameplay `build25480438-r18`, Windows
+`2.3.2`, Linux Forge `0.12.1`, Clones `r27` and Empire `r56`. Chaos `0.5.42`
+is integrated and has passed native and managed checks; final package validation is
+tracked in [the current qualification record](maintenance/2026-12-04-release-qualification-current.md).
+Use that record and the embedded r18 catalog for current versions and hashes.
+
+Solo D12 admissions use known-living primary counts, actual requested quantities
+and conservative promises for pending reinforcements. Authoritative co-op D12
+uses raw recognized counts and current promises; dead/unknown entities and late
+original cargo remain limitations. These changes preserve capacity and authority
+guards. Virtual theater strength is separate from rendered or living enemies.
+The optional far-enemy recycler now requires positive current death evidence;
+cleanup7 diagnostics do not change cleanup's own removal decisions.
+
+Windows observations establish bounded aircraft notices, cargo deliveries,
+equipment and fleet behavior. The latest native D12 mission failed at 15:31;
+high-difficulty completion, sustained mature 80/10/10 balance, current co-op
+reliability and all individual aircraft impacts remain unqualified. FX12 bank
+metadata is corrected and authored lifecycle output was recorded on Windows;
+perceived audibility, controlled impacts and Linux audio remain open. Native
+Linux gameplay follows shipping through Ethan's feedback. The unsupported
+experimental flier remains excluded.
+
+## Historical r13 inventory and claims
+
+The following r13 snapshot is retained for provenance. Its old versions, slot
+counts and qualification statements do not describe the current r18 candidate.
+
 The `build25480438-r13` preset (`Clonedivers/Resources/forge-gameplay-build25480438-r13.json`,
 integrated in Windows `2.2.0` / Linux Forge `0.11.0`) consists of three official bundled
 HellForge mods, **9 required gameplay downloads** (`7,994,731` bytes / `~7.62 MiB`),
@@ -72,4 +102,4 @@ and `local.clonedivers-mine-boundary` `0.1.1`) are disabled automatically during
 - **Clonedivers `2026.11.25-r23` & EmpireDivers `2026.11.25-r52` (`5` texture tiers × `3` enemy skins × `3` Covenant/Squid states):**
   - Both packs support `Full (Ultra)`, `High (Streamed)`, `1024px (Medium)`, `512px (Low / Deck)`, and `256px + Decimated Meshes (Ultra-Potato)` (`potato256`), `All CIS Droids` / `Mixed Bots + CIS Droids` / `Native Automatons`, and `Mixed Covenant + Squids` (default) / `All Covenant` / `Native Squids`, plus **Delta Squad** in Clones and opt-in **Encrypted Death Trooper Voice** (OFF by default) in Empire.
   - `r52` and `r23` eliminate remaining `"SEAF"` audio/subtitle leaks (`591` Whisper-verified VO streams + `14` US `TEXT` tables), repair front-Armory helmet/armor geometry and UVs (`447` Empire `UNIT`s including `RE-1861` ISB Kepi+Visor, Katarn `A-35`/`A-9`/`TG-122`, `JFO:Dagger`, `JFO:ATAT`, `EX-16`, `FS-37`, `DP-53`; `85` Clones `UNIT`s including `B-01` 501st Phase II, `Delta-38` Boss Katarn, `FS-05`, `cha_seaf` 501st NPC), and maintain `100%` `unit_safe()` validation (`palette <= 64`, unique `mkeys`).
-- **Remaining multi-PC / platform boundaries:** Single-PC Windows Direct3D gameplay, multi-mission transitions, AT-ST / AT-TE / TIE / Extraction / Chaos / Compact LEGO / Yoda / Localization / Clean Exit `0.2.1` (`WM_CLOSE` & Esc-menu quit), and `PresentMon` ABBA benchmarks are verified live on `D:\HellForge`; separate-PC human co-op and native Linux Proton gameplay remain verified via unit/simulation suites and Ubuntu `22.04`/`24.04`/`26.04` CI package smoke until attended sessions run ([squad checklist](HELLFORGE-SQUAD-ACCEPTANCE.md)).
+- **Historical platform evidence:** Earlier r13 records describe single-PC Windows observations for gameplay, equipment, transitions and clean exit. They do not qualify the current candidate. Unit/simulation suites and Ubuntu `22.04`/`24.04`/`26.04` package checks provide build evidence; separate-PC co-op and native Linux gameplay require their own runtime evidence ([squad checklist](HELLFORGE-SQUAD-ACCEPTANCE.md)).
