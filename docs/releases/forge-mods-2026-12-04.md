@@ -1,6 +1,6 @@
 # Forge gameplay and camera updates — December 2026
 
-**Unpublished candidate; final package validation is in progress.** Shared gameplay r18 applies to Clonedivers and EmpireDivers and preserves optional-mod choices.
+Shared gameplay r18 applies to Clonedivers and EmpireDivers and preserves optional-mod choices. The qualification record below tracks delivery status and exact artifact evidence.
 
 - **Chaos Invasions 0.5.42:** corrects D12 faction selection and actual spawn counts together. Solo D12 anchors foreign quota to known-living primary enemies, deducts existing and promised additions, and preserves partial virtual regiments. Conservative original-cargo accounting can underfill a faction. Authoritative D12 co-op hosts receive the mechanical count correction using raw recognized entities and current promises; dead/unknown entities and late uncorrelated original cargo can still distort that basis. Neither mode has a strict 80/10/10 guarantee.
 - Optional far-enemy recycling requires current positive death evidence, preserving living and uncertain actors. Existing limits remain in force, so retained occupied capacity can delay additions. This addresses one concrete disappearance path.

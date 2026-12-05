@@ -1,6 +1,6 @@
 # Clonedivers Forge Linux 0.12.1
 
-**Unpublished prerelease candidate; final package validation is in progress.** Pairs with Windows 2.3.2 and the same shared gameplay r18, Clones r27 and Empire r56 catalogs. Install the complete DEB or tar archive with its Forge channel marker.
+**Linux Forge 0.12.1 prerelease.** Pairs with Windows 2.3.2 and the same shared gameplay r18, Clones r27 and Empire r56 catalogs. Install the complete DEB or tar archive with its Forge channel marker. The qualification record below tracks delivery status and exact package evidence.
 
 Chaos 0.5.42 limits actual D12 reinforcements to the available faction quota. Solo D12 uses known-living primary counts; co-op hosts use raw observations, with dead/unknown entities and late cargo still unresolved. Optional far-enemy recycling now requires positive death evidence. The required cleanup7 diagnostic adds bounded pre-removal health and prior-kill evidence without changing cleanup behavior. See the Windows 2.3.2 notes for shared aircraft, LAAT, model, HUD and camera changes.
 
