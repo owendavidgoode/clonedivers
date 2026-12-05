@@ -2113,10 +2113,84 @@ static void PruneStaleTrackedUnits(uintptr_t gbase, size_t gsize,
 
 static int ChaosEnemyFamilyEx(uint64_t resource);
 
-/* Recycles ordinary enemies stranded > 500 m from ALL living players via the
- * existing removal path. Emergency pressure at walking_ai >= 660 recycles up
- * to 32 non-objective mobile enemies/tick beyond 260 m. Policy below remains
- * authoritative; neither path permits ordinary near-player deletion. */
+/* Optional positive-death reclamation only: ordinary tracked age180/>500m,
+ * emergency walking>=660/>260m, up to32. Living/unknown actors remain counted
+ * even under pressure; unchanged capacity gates may consequently defer spawns. */
+/* Optional recycler: positive death evidence only; observation cannot retire ownership.
+ * Missing/initial-zero/stale/full-ID reuse is UNKNOWN, never a pressure override.
+ * At most128 candidate observations and4096 hash reads per pass. */
+typedef struct ChaosRecycleDeathPass {
+    ChaosPopulationHealthCtx health;
+    uintptr_t records;
+    unsigned checks, hash_budget, live, unknown, dead;
+} ChaosRecycleDeathPass;
+typedef struct ChaosRecycleIdentityHistory {
+    uint8_t descriptor[UK_EM_DESCRIPTOR_STRIDE];
+    uint8_t positive,killed;
+} ChaosRecycleIdentityHistory;
+static ChaosRecycleIdentityHistory g_recycle_history[UK_EM_MAX_DESCRIPTOR_CAP];
+static ChaosRecycleIdentityHistory* ChaosRecycleHistoryAt(uint32_t index,const uint8_t* row)
+{
+    ChaosRecycleIdentityHistory* history=&g_recycle_history[index];
+    if(memcmp(history->descriptor,row,UK_EM_DESCRIPTOR_STRIDE)!=0){memset(history,0,sizeof *history);memcpy(history->descriptor,row,UK_EM_DESCRIPTOR_STRIDE);}
+    return history;
+}
+/* Stricter than population observation: even a kill witness cannot replace a
+ * successful CURRENT health read. No change to the general observer contract. */
+static int ChaosRecycleHealthRead(const ChaosPopulationHealthCtx* ctx,uint32_t entity,
+                                  const ChaosRecycleIdentityHistory* history,unsigned* budget)
+{
+    uint32_t index=entity&0x3fffffu,hidx=0,life=0;uint8_t generation=0,expected=(uint8_t)((entity>>22)&0xffu);int32_t hp=0;
+    if(!entity || entity==UINT32_MAX || !ctx->batch.gens_ok || !ctx->batch.hm_ok || index>=ctx->batch.ent_size ||
+       !ReadMem(ctx->generations+index,&generation,1) || generation!=expected ||
+       !ChaosPopulationHashFind(ctx->batch.hm+0x1030u,entity,&hidx,budget) || hidx>=ctx->batch.hm_cap ||
+       !ReadMem(ctx->batch.hm_records+(uintptr_t)hidx*0x1b8u+0x14u,&hp,4) ||
+       !ReadMem(ctx->batch.hm_records+(uintptr_t)hidx*0x1b8u+0x19cu,&life,4) ||
+       !ReadMem(ctx->generations+index,&generation,1) || generation!=expected)return CHAOS_OBSERVATION_UNKNOWN;
+    if(hp>0 && life<2u)return CHAOS_OBSERVATION_LIVE;
+    if(history->killed || history->positive)return CHAOS_OBSERVATION_DEAD;
+    return CHAOS_OBSERVATION_UNKNOWN;
+}
+static void ChaosRecycleObserveKill(uint32_t entity)
+{
+    if(!g_em_snap.valid || !entity || entity==UINT32_MAX)return;
+    CdEmLayout layout=cd_em_resolve_hf(GameBase(NULL),hf ? hf->read : NULL);
+    uintptr_t records=cd_em_records_base(g_em_snap.em_root,layout.records_offset);if(!records)return;
+    for(uint32_t i=0;i<g_em_snap.em_cap;++i){
+        const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;uint32_t eid=0;uint64_t resource=0;memcpy(&eid,row+8,4);memcpy(&resource,row,8);
+        if(eid!=entity || ChaosEnemyFamilyEx(resource)<0)continue;uint8_t current[UK_EM_DESCRIPTOR_STRIDE];
+        if(ReadMem(records+(size_t)i*UK_EM_DESCRIPTOR_STRIDE,current,sizeof current) && !memcmp(current,row,sizeof current))ChaosRecycleHistoryAt(i,row)->killed=1;
+    }
+}
+static void ChaosPrepareRecycleDeathPass(ChaosRecycleDeathPass* pass,uintptr_t gbase)
+{
+    memset(pass,0,sizeof *pass);pass->hash_budget=4096u;
+    ChaosPreparePopulationHealth(&pass->health);
+    CdEmLayout layout=cd_em_resolve_hf(gbase,hf ? hf->read : NULL);
+    pass->records=cd_em_records_base(g_em_snap.em_root,layout.records_offset);
+}
+static int ChaosRecyclePositiveDeath(ChaosRecycleDeathPass* pass,uint32_t entity)
+{
+    if(pass->checks>=128u || !pass->records){++pass->unknown;return 0;}++pass->checks;
+    for(uint32_t i=0;i<g_em_snap.em_cap;++i){
+        const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;
+        uint32_t eid=0;uint64_t resource=0;memcpy(&eid,row+8,4);memcpy(&resource,row,8);
+        if(eid!=entity || ChaosEnemyFamilyEx(resource)<0)continue;
+        uint8_t current[UK_EM_DESCRIPTOR_STRIDE];
+        if(!ReadMem(pass->records+(size_t)i*UK_EM_DESCRIPTOR_STRIDE,current,sizeof current) ||
+           memcmp(current,row,sizeof current)!=0){++pass->unknown;return 0;}
+        ChaosRecycleIdentityHistory* history=ChaosRecycleHistoryAt(i,row);
+        int state=ChaosRecycleHealthRead(&pass->health,entity,history,&pass->hash_budget);
+        if(state==CHAOS_OBSERVATION_LIVE){history->positive=1;history->killed=0;++pass->live;return 0;}
+        if(state!=CHAOS_OBSERVATION_DEAD){++pass->unknown;return 0;}
+        /* Revalidate full descriptor identity after the health read as well. */
+        if(!ReadMem(pass->records+(size_t)i*UK_EM_DESCRIPTOR_STRIDE,current,sizeof current) ||
+           memcmp(current,row,sizeof current)!=0){++pass->unknown;return 0;}
+        ++pass->dead;return 1;
+    }
+    ++pass->unknown;return 0;
+}
+
 static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)[3], int living_players,
                                       double now_age, float dt)
 {
@@ -2136,6 +2210,8 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
     int budget = emergency_shed ? UK_EMERGENCY_SHED_MAX_PER_TICK : 12;
     int removed_this_call = 0;
     int tracker_changed = 0;
+    static ChaosRecycleDeathPass death_pass;
+    ChaosPrepareRecycleDeathPass(&death_pass,gbase);
 
     int limit = (g_tracker.high_water > 0 && g_tracker.high_water <= CHAOS_MAX_TRACKED)
                 ? g_tracker.high_water : CHAOS_MAX_TRACKED;
@@ -2153,7 +2229,7 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
             float d2 = dx * dx + dy * dy;
             if (d2 < min_d2) min_d2 = d2;
         }
-        if (min_d2 > max_d2 && EntityAuthorityAllowed(u->entity, 1u)) {
+        if (min_d2 > max_d2 && EntityAuthorityAllowed(u->entity, 1u) && ChaosRecyclePositiveDeath(&death_pass,u->entity)) {
             ChaosTraceRemoval(u->entity,emergency_shed ? "emergency_tracked" : "ordinary_straggler",sqrtf(min_d2),age);
             CallRemoveEntity(gbase, (void*)g_em_snap.em_root, u->entity);
             u->active = 0u;
@@ -2189,7 +2265,7 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
                 float d2 = dx * dx + dy * dy;
                 if (d2 < min_d2) min_d2 = d2;
             }
-            if (min_d2 > max_d2 && EntityAuthorityAllowed(eid, 1u)) {
+            if (min_d2 > max_d2 && EntityAuthorityAllowed(eid, 1u) && ChaosRecyclePositiveDeath(&death_pass,eid)) {
                 ChaosTraceRemoval(eid,"emergency_untracked",sqrtf(min_d2),-1.0);
                 CallRemoveEntity(gbase, (void*)g_em_snap.em_root, eid);
                 --budget;
@@ -2200,6 +2276,13 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
         s_scan_cursor = (s_scan_cursor + steps) % (cap ? cap : 1u);
     }
 
+    if(death_pass.live || death_pass.unknown){
+        static double last_backpressure=-10.0;
+        if(now_age-last_backpressure>=5.0 || now_age<last_backpressure){last_backpressure=now_age;
+            hf->log(self,"CHAOS_RECYCLE_DEAD_ONLY: emergency=%d walking=%u protected_live=%u protected_unknown=%u positive_dead=%u removed=%d checks=%u hash_reads=%u capacity_unchanged=1",
+                    emergency_shed,walk_before,death_pass.live,death_pass.unknown,death_pass.dead,removed_this_call,death_pass.checks,4096u-death_pass.hash_budget);
+        }
+    }
     if (tracker_changed) ChaosTrackerRecount(&g_tracker);
     if (removed_this_call > 0) {
         g_em_snap.valid = 0; /* Force fresh EM snapshot on next tick so removed entities are never double-removed */
@@ -5942,6 +6025,7 @@ static void ResetMissionState(void)
     if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1",g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2));
     CdAliasBoundary(&g_owned_alias);
     memset(g_population_health_history,0,sizeof g_population_health_history);
+    memset(g_recycle_history,0,sizeof g_recycle_history);
     g_d12_mission_issued=0; /* process cargo/alias debt deliberately retained */
     memset(&g_d12_ground_grace,0,sizeof g_d12_ground_grace);
     memset(&g_d12_observation_cache,0,sizeof g_d12_observation_cache);g_d12_observation_cache.log_age=-100.0;
@@ -6374,6 +6458,7 @@ static void OnOwnedAliasKill(HfMod* mod,const HfEventInfo* info,void* user)
     if(!ReadyPhase() || !Host() || !info || info->size<sizeof(HfKillEvent))return;
     const HfKillEvent* event=(const HfKillEvent*)info;
     ChaosPopulationObserveKill(event->victim);
+    ChaosRecycleObserveKill(event->victim);
     CdAliasDeath(&g_owned_alias,event->victim);
 }
 
@@ -6918,8 +7003,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (HasChannelSend()) api->subscribe(mod, HF_ON_MESSAGE, OnMessage, NULL, 0);
     if (HasChannelShare()) api->subscribe(mod, HF_ON_SHARE, OnShare, NULL, 0);
 
-    SetStatusOnce("Chaos Invasions 0.5.39 ready");
-    api->log(mod, "CHAOS_INIT: version=0.5.39 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
+    SetStatusOnce("Chaos Invasions 0.5.40 ready");
+    api->log(mod, "CHAOS_INIT: version=0.5.40 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
              cd_theater_preset_name(g_host_opts.theater_preset),
              ChaosD12DisplayName(),
              config.enabled, config.cooldown, config.grace, config.total_cap, config.faction_cap,

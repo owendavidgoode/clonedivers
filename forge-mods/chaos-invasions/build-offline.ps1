@@ -47,11 +47,11 @@ Copy-Item "$mod\..\shared\clonedivers_host_options.h" "$stage\src\clonedivers_ho
 Copy-Item "$mod\..\shared\clonedivers_em_layout.h" "$stage\src\clonedivers_em_layout.h" -Force
 Copy-Item "$mod\hellforge-mod.json","$mod\README.md","$mod\CREDITS.md","$mod\options.ini" $stage -Force
 
-$oldD12Outer=$env:CHAOS_D12_OBSERVATION_ONLY; $oldCatchupOuter=$env:CHAOS_CATCHUP_ONLY; $oldAliasOuter=$env:CHAOS_ALIAS_ONLY; $oldTelemetryOuter=$env:CHAOS_TELEMETRY_ONLY
+$oldD12Outer=$env:CHAOS_D12_OBSERVATION_ONLY; $oldCatchupOuter=$env:CHAOS_CATCHUP_ONLY; $oldAliasOuter=$env:CHAOS_ALIAS_ONLY; $oldTelemetryOuter=$env:CHAOS_TELEMETRY_ONLY; $oldRecyclerOuter=$env:CHAOS_RECYCLER_ONLY; $oldRecyclerPressureOuter=$env:CHAOS_RECYCLER_PRESSURE_ONLY
 $oldTemp=$env:TEMP; $oldTmp=$env:TMP; $oldGlobal=$env:ZIG_GLOBAL_CACHE_DIR; $oldLocal=$env:ZIG_LOCAL_CACHE_DIR
 try {
     # Release lanes are explicit: inherited developer test selectors cannot skip the baseline.
-    $env:CHAOS_D12_OBSERVATION_ONLY=$null; $env:CHAOS_CATCHUP_ONLY=$null; $env:CHAOS_ALIAS_ONLY=$null; $env:CHAOS_TELEMETRY_ONLY=$null
+    $env:CHAOS_D12_OBSERVATION_ONLY=$null; $env:CHAOS_CATCHUP_ONLY=$null; $env:CHAOS_ALIAS_ONLY=$null; $env:CHAOS_TELEMETRY_ONLY=$null; $env:CHAOS_RECYCLER_ONLY=$null; $env:CHAOS_RECYCLER_PRESSURE_ONLY=$null
     $env:TEMP=Join-Path $mod 'build'; $env:TMP=$env:TEMP
     $env:ZIG_GLOBAL_CACHE_DIR=$globalZigCache
     $env:ZIG_LOCAL_CACHE_DIR=Join-Path $mod 'build\zig-local'
@@ -99,7 +99,7 @@ try {
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.39.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.40.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage
@@ -110,7 +110,7 @@ try {
     Write-Host "Sha256=$zipSha"
     Write-Host "ContentHash=$folderHash"
 } finally {
-    $env:CHAOS_D12_OBSERVATION_ONLY=$oldD12Outer; $env:CHAOS_CATCHUP_ONLY=$oldCatchupOuter; $env:CHAOS_ALIAS_ONLY=$oldAliasOuter; $env:CHAOS_TELEMETRY_ONLY=$oldTelemetryOuter
+    $env:CHAOS_D12_OBSERVATION_ONLY=$oldD12Outer; $env:CHAOS_CATCHUP_ONLY=$oldCatchupOuter; $env:CHAOS_ALIAS_ONLY=$oldAliasOuter; $env:CHAOS_TELEMETRY_ONLY=$oldTelemetryOuter; $env:CHAOS_RECYCLER_ONLY=$oldRecyclerOuter; $env:CHAOS_RECYCLER_PRESSURE_ONLY=$oldRecyclerPressureOuter
     $env:TEMP=$oldTemp; $env:TMP=$oldTmp; $env:ZIG_GLOBAL_CACHE_DIR=$oldGlobal; $env:ZIG_LOCAL_CACHE_DIR=$oldLocal
     if (Test-Path -LiteralPath $gameLink) {
         $gameJunction = Get-Item -LiteralPath $gameLink -Force

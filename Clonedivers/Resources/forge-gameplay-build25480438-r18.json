@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.39",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.39.zip",
-      "Bytes": 179984,
-      "Sha256": "61cfd13a9cb47b75cdc82d12fa807ffb86a2920d102f3e290f1f702e8fe3a952",
-      "ContentHash": "3a221df73a6317978b3f7f6b1e1e16f033bfde893b167f9e3d49e5c54ba9146f",
-      "Source": "Project-owned SDK-20/16 gameplay code mod (0.5.39 retains solo actual D12 private-alias replenishment, conservative pre-call asynchronous capacity, pure health selection and 30s living-avatar new-ground window; authoritative co-op D12 physical targeting excludes virtual battalions using its existing raw observation basis only); no co-op ownership or wire extension; draft runtime pending, no freeze-fix claim",
+      "Version": "0.5.40",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.40.zip",
+      "Bytes": 181497,
+      "Sha256": "d7256c9798987a76da6c3aadbd576e7c11ed8d7201032547478e6a3ba11f0e4f",
+      "ContentHash": "78a5f9545714e0697ec610f4ff9f30d55f36444672c456ea673978fc27e2e99a",
+      "Source": "Project-owned SDK-20/16 gameplay code mod (0.5.40 retains Chaos39 population, ownership, D12 and authority policies; optional far-enemy recycling now requires positive death with successful current full-generation health and exact descriptor lifetime; live/unknown actors are retained under pressure). Existing admission/capacity/debt guards unchanged; backpressure can defer waves; runtime pending, no freeze or universal disappearance-fix claim",
       "Optional": true
     },
     {

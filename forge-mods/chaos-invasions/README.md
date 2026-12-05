@@ -1,4 +1,4 @@
-Chaos Invasions 0.5.39 (`clonedivers.chaos-invasions`) adds cross-faction battles
+Chaos Invasions 0.5.40 (`clonedivers.chaos-invasions`) adds cross-faction battles
 and a distinct Difficulty 12 to Helldivers 2 build 25480438 on HellForge 0.5.
 It uses the SDK 16 ABI with SDK 20 headers and the relocated EntityManager.
 
@@ -200,3 +200,24 @@ Solo actual D12 with SDK17 reuses the private alias queue for supported curated 
 ## 0.5.39 isolated authoritative-host D12 physical denominator — runtime pending
 
 Actual D12 co-op hosts now target physical additions using their existing raw validated descriptors and fresh physical queue/reservations, excluding strategic virtual battalions from that denominator. Strategic virtual selection still counts virtual strength. This does not enable solo-only private ownership or health observation in co-op, change native authority/wire data/caps, or qualify co-op living balance. Solo D12 ownership/accounting from0.5.38 is retained unchanged. Source regression and strict builds are not gameplay or freeze-fix acceptance.
+
+
+## 0.5.40 isolated dead-only far-enemy recycler — runtime pending
+
+The optional ordinary/emergency far-enemy recycler now preserves known-living
+and unknown-health actors. Deletion requires a successful current full-generation
+health read plus positive death evidence tied to the exact current24-byte
+resource/entity/unit descriptor lifetime. Historical kill witnesses cannot bypass
+missing, failed or exhausted health reads; healthy current HP/life wins. Initial
+zero, stale generation and changed unit identities are preserved. Recycler
+observation has a128-candidate/4096-hash-read bound and5s backpressure diagnostics.
+
+Distance, age, authority, removal budgets, walking/descriptor admission limits,
+ownership debt and all other Chaos39 behavior remain unchanged. Tracker pruning
+may leave no ordinary candidate, and terminal engine flags may prevent emergency
+reclamation. Retaining living/unknown stragglers can therefore keep pressure high
+and defer new waves; this is not a guarantee of composition, memory headroom,
+freeze prevention or universal disappearance repair. Other actor-specific friendly
+culling, transport shotdown and visual-sortie lifecycles are unchanged. Runtime
+and perceptual qualification remain pending; this package has no publication or
+canonical integration implied by its successful offline checks.

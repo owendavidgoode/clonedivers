@@ -4269,7 +4269,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         }
         RecycleFarEnemyStragglers((uintptr_t)g_arena_game, mock_ppos, 1, clock_state.age + 20.1, 0.016f);
         shed_delta = g_remove_entity_calls - shed_before;
-        CHECK(shed_delta >= 20u && shed_delta <= (unsigned)UK_EMERGENCY_SHED_MAX_PER_TICK && g_em_snap.valid == 0);
+        CHECK(shed_delta == 0u && g_em_snap.valid); /* No positive death evidence: pressure cannot delete these actors. */
         memcpy(g_tm_buckets, saved_buckets, sizeof g_tm_buckets);
         memcpy(g_tm_data, saved_tm_data, sizeof g_tm_data);
     }
@@ -6346,6 +6346,7 @@ static void TestNormalCatchupPendingAndHeavyEligibility(void)
 #include "d12_physical37_test.inc"
 #include "d12_capacity38_test.inc"
 #include "d12_physical39_test.inc"
+#include "recycler40_test.inc"
 
 int main(int argc, char** argv)
 {
@@ -6485,6 +6486,9 @@ int main(int argc, char** argv)
     subscriptions = ticks = 0;
     CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 4 && ticks == 1);
     game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
+    if(getenv("CHAOS_RECYCLER_PRESSURE_ONLY")){TestV040UltrakillD12PoolsAndCloneWarsTheater(&api);printf("PASS %u affected pressure/theater checks\n",checks);return 0;}
+    TestDeadOnlyRecycler40();
+    if(getenv("CHAOS_RECYCLER_ONLY")){printf("PASS %u recycler checks\n",checks);return 0;}
     TestD12Observation36();
     TestD12PhysicalAndGrace37();
     TestD12GraceActualTick37();
