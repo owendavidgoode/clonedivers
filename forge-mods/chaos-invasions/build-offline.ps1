@@ -72,6 +72,30 @@ try {
     & "$mod\build\chaos_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Fixture failed' }
 
+    # Run the real roster picker in its own process, preserving baseline fixture state.
+    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -DCHAOS_UNIT_TEST -I $sdk -I "$mod\src" -I "$mod\..\shared" "$mod\tests\rockets_test.c" -o "$mod\build\rockets_test.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'Rocket fixture build failed' }
+    & "$mod\build\rockets_test.exe" | Tee-Object "$mod\build\rocket-tests.log"
+    if ($LASTEXITCODE -ne 0) { throw 'Rocket fixture failed' }
+
+    # Independent reviewed population followups. Never replace the baseline main
+    # with a focused early return; fresh processes preserve baseline mock state.
+    foreach ($lane in @('population_queue','population_trace','population_factory','voteless')) {
+        $laneSource = Join-Path $mod "tests\$($lane)_test.c"
+        $laneExe = Join-Path $mod "build\$($lane)_test.exe"
+        $laneFixture = Join-Path $mod ("build\$lane-fixture-"+[guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $laneFixture | Out-Null
+        & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -DCHAOS_UNIT_TEST -I $sdk -I "$mod\src" -I "$mod\..\shared" $laneSource -o $laneExe
+        if ($LASTEXITCODE -ne 0) { throw "$lane fixture build failed" }
+        if ($lane -eq 'voteless') {
+            & $laneExe | Tee-Object "$mod\build\$lane-tests.log"
+        } else {
+            & $laneExe $laneFixture | Tee-Object "$mod\build\$lane-tests.log"
+        }
+        if ($LASTEXITCODE -ne 0) { throw "$lane fixture failed" }
+        # Preserve these small unique fixture folders as finite build evidence.
+    }
+
     # Persistent regression lane: independent process and fresh fixture retain all
     # baseline tests, including their state/lifetime assumptions.
     $oldCatchup=$env:CHAOS_CATCHUP_ONLY
@@ -99,7 +123,7 @@ try {
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.42.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.44.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage

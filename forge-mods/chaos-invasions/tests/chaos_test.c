@@ -1,5 +1,7 @@
 #include "../src/chaos_invasions.c"
 #include <stdarg.h>
+static const HfApi* ownership_test_api;
+static void Ratio41View(int a,int b,int c);
 
 static unsigned checks, subscriptions, ticks, fail_subscription, skipped_logs, fallback_logs, landing_logs, preload_ready_logs;
 static unsigned normal_population_logs;
@@ -219,11 +221,7 @@ static int MockSpawnExplosion(HfMod* m, uint32_t type, const float pos[3])
 
 /* Fake game.dll & helldivers2.exe memory arenas */
 static uint8_t* g_arena_game;
-static uintptr_t MockGlobal(HfMod* mod, const char* name)
-{
-    (void)mod;
-    return g_arena_game && !strcmp(name, "LocalUser") ? (uintptr_t)(g_arena_game + CHAOS_LOCAL_USER_RVA) : 0u;
-}
+static uintptr_t MockGlobal(HfMod* mod, const char* name);
 static uint8_t* g_arena_exe;
 static const size_t kArenaGameSize = 0x4800000u;
 static const size_t kArenaExeSize  = 0x1B50000u;
@@ -1716,7 +1714,7 @@ static void TestHostOptionsPresetsAndPrecedence(HfApi* api)
     game_state = HF_STATE_MISSION;
     ResetMockCountersAndModState();
     subscriptions = ticks = 0;
-    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+    CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
     CHECK(config.enabled == 0 && config.cooldown == 150 && config.total_cap == 12);
     Seconds(60);
     CHECK(g_transport_calls == 0 && g_roster_calls == 0 && skipped_logs >= 1u);
@@ -2117,6 +2115,7 @@ static void TestNormalForeignTieActualTwoWaveLifecycle(void)
 
 static void TestForeignTiePolicyAndD12PromotionParity(void)
 {
+    unsigned saved_promotion_role=role;
     for (int native = 0; native < CHAOS_FACTIONS; ++native) {
         int live[3] = {0, 0, 0}; live[native] = 100;
         int first = native == CHAOS_BOTS ? CHAOS_SQUIDS : CHAOS_BOTS;
@@ -2132,7 +2131,9 @@ static void TestForeignTiePolicyAndD12PromotionParity(void)
 
         InitMockGameArenas(ChaosDirectorMaskFromFaction(native), 12u);
         ResetMockCountersAndModState();
-        role = HF_SESSION_SOLO; game_state = HF_STATE_MISSION;
+        /* Raw original-row promotion parity is the authoritative HOST route;
+         * modern solo owned promotions are exercised in D12Ratio41. */
+        role = HF_SESSION_HOST; game_state = HF_STATE_MISSION;
         g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
         uint8_t* live_ctx=(uint8_t*)calloc(1,0xAF000u);
         uint8_t* live_lg=(uint8_t*)calloc(1,0x3000u);
@@ -2174,6 +2175,7 @@ static void TestForeignTiePolicyAndD12PromotionParity(void)
         CHECK(per_faction[first] == 20u && per_faction[other] == 20u && per_faction[native] == 0u);
         memset(g_arena_game+UK_CONTEXT_RVA,0,8u);free(live_lg);free(live_ctx);
     }
+    role=saved_promotion_role;
 }
 
 static void TestPrepareMissionZeroPreloadAndPacedMissionQueue(void)
@@ -2657,6 +2659,8 @@ static int MockSpawnProjectile(HfMod* m, uint32_t type, const float pos[3], cons
     }
     return g_mock_proj_result;
 }
+#include "ownership_api_mock.h"
+
 static const char* MockOrigText(uint32_t id, void* a, void* b, void* c)
 {
     (void)id; (void)a; (void)b; (void)c;
@@ -2749,11 +2753,13 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
         t0));
     mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
     strcpy(fixture, unpacked_mod);
-    role = HF_SESSION_SOLO;
+    /* Original-row pool/pressure contract runs on authoritative HOST;
+     * separate modern solo tests cover30s grace, living quotas and owned debt. */
+    role = HF_SESSION_HOST;
     game_state = HF_STATE_MISSION;
     ResetMockCountersAndModState();
     subscriptions = ticks = 0;
-    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+    CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
 
     CHECK(g_ultrakill.d12_applied == 1);
     CHECK(g_mock_d11_row.encounter_points == 1500.0f && g_mock_d11_row.patrol_cap[0] == 24u);
@@ -2778,6 +2784,8 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     CHECK(g_ultrakill.multi_ring_spawns_total >= 12u);
     CHECK(g_ultrakill.virtual_units_total >= 1580u && g_ultrakill.virtual_units_total <= 2200u);
 
+    /* Capacity assertions occur after the SDK20 solo D12 living-avatar gear window. */
+    clock_state.age+=31.0;
     /* Simulate EntityManager crossing governed reserve ceiling (900 live slots -> 1,148 free < 1,180 reserve): must hold real spawns! */
     for (uint32_t i = 0; i < 900u; i++) {
         uint64_t r = 0x0002ba767df856f3ull;
@@ -2851,7 +2859,9 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     role = HF_SESSION_JOINER;
     Tick(self, 1.0f / 60.0f, NULL);
     CHECK(g_ultrakill.d12_applied == 0 && fabsf(g_mock_d11_row.map_radius[0] - 0.76f) < 0.001f);
-    role = HF_SESSION_SOLO;
+    /* Original-row pool/pressure contract runs on authoritative HOST;
+     * separate modern solo tests cover30s grace, living quotas and owned debt. */
+    role = HF_SESSION_HOST;
     Tick(self, 1.0f / 60.0f, NULL);
     CHECK(g_ultrakill.d12_applied == 1 && fabsf(g_mock_d11_row.map_radius[0] - 2.000f) < 0.001f);
     game_state = HF_STATE_MISSION;
@@ -3626,7 +3636,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
 
     mock_lg[CD_LG_DIFFICULTY_OFF] = 11u; /* Playing Difficulty 11 ("HELL FORGE") */
     subscriptions = ticks = 0;
-    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+    CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
     Tick(self, 1.0f / 60.0f, NULL);
     CHECK(config.cooldown == 150 && config.total_cap == 12 && g_ultrakill.virtual_units_total == 0u);
 
@@ -3644,7 +3654,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         subscriptions = ticks = 0;
         g_mock_on_game_loaded = NULL;
         g_mock_on_entities_ready = NULL;
-        CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+        CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
         CHECK(g_mock_on_game_loaded != NULL && g_mock_on_entities_ready != NULL);
         g_mock_on_game_loaded(self, HF_EVENT_GAME_LOADED, NULL);
 
@@ -3923,7 +3933,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         mock_lg[CD_LG_DIFFICULTY_OFF] = 5u;
         ResetMockCountersAndModState();
         subscriptions = ticks = 0;
-        CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+        CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
         CHECK(g_host_opts.loaded_from_file == 0);
         Tick(self, 1.0f / 60.0f, NULL);
         CHECK(config.enabled == 1 && config.cooldown == 180 && config.total_cap == 14 &&
@@ -3985,7 +3995,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
         ResetMockCountersAndModState();
         subscriptions = ticks = 0;
         mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
-        CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+        CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
         CHECK(config.enabled == 0 && config.cooldown == 200);
         for (int f = 0; f < 5; ++f) Tick(self, 1.0f / 60.0f, NULL);
         CHECK(config.enabled == 1 && config.cooldown == 10);
@@ -4111,10 +4121,12 @@ static void TestV230OvernightDeliverables(HfApi* api)
     memcpy(mock_lg + UK_LG_BORDER_RADIUS_OFF, &r_border, 4u);
     mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
 
-    role = HF_SESSION_SOLO;
+    /* This integration fixture covers authoritative original-row HOST behavior.
+     * Modern solo owned D12 is covered by the actual-selector/debt suites. */
+    role = HF_SESSION_HOST;
     game_state = HF_STATE_PREPARE_MISSION;
     subscriptions = ticks = 0u;
-    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+    CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
     g_d12_slot.state = 1;
     g_d12_slot.row12 = &g_mock_d11_row;
     memcpy(g_d12_slot.row12_baseline, &g_mock_d11_row, sizeof g_mock_d11_row);
@@ -4126,6 +4138,8 @@ static void TestV230OvernightDeliverables(HfApi* api)
     for (int f = 0; f < 420; ++f) Tick(self, 1.0f / 60.0f, NULL);
     CHECK(g_faction_resident[CHAOS_SQUIDS] && g_faction_resident[CHAOS_BUGS]);
 
+    /* A real observed native population funds foreign entitlement. */
+    SeedFairTiePrimaryDescriptors(CHAOS_BOTS,400u);
     /* Touch down in HF_STATE_MISSION -> 7s grace, autonomous AT-TE deploys, air runs fire, both foreign factions rotate! */
     game_state = HF_STATE_MISSION;
     g_mock_proj_calls = 0u;
@@ -4377,7 +4391,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         Seconds(7);
         CHECK(g_atte.active == 1 && g_atte.entity != 0u && g_ultrakill.atte_salvos_total >= 1u);
         CHECK(fabsf(g_atte.pos[2] - 12.0f) < 0.01f);
-        /* Loading/refused/queued projectiles must not count as an executed salvo. */
+        /* Refused/loading package readiness never invokes void native FireProjectile or counts a salvo. */
         float salvo_players[1][3] = {{100.0f, 200.0f, 10.0f}};
         const int unconfirmed_results[] = {0, HF_ACT_WAITING, HF_ACT_QUEUED};
         for (unsigned result = 0; result < sizeof unconfirmed_results / sizeof unconfirmed_results[0]; ++result) {
@@ -4387,7 +4401,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
             g_atte.fire_cd_s = 0.0f;
             ServiceAutonomousAtteWalker((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
                                         kArenaExeSize, 12, salvo_players, 1, 0.1f);
-            CHECK(g_mock_proj_calls > old_calls);
+            CHECK(g_mock_proj_calls == old_calls); /* refused/loading never calls void native API */
             CHECK(g_ultrakill.atte_salvos_total == old_salvos);
         }
         g_mock_proj_result = HF_ACT_DONE;
@@ -4405,11 +4419,11 @@ static void TestV230OvernightDeliverables(HfApi* api)
         g_mock_proj_result = HF_ACT_WAITING;
         unsigned before_wait = g_mock_proj_calls;
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, salvo_players, 1, 0.1f);
-        CHECK(g_mock_proj_calls == before_wait + 1u);
+        CHECK(g_mock_proj_calls == before_wait);
         CHECK(g_air_runs.strafe_burst_rem == 1 && g_air_runs.strafe_step_idx == 0);
         g_mock_proj_result = HF_ACT_DONE;
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, salvo_players, 1, 0.1f);
-        CHECK(g_mock_proj_calls == before_wait + 2u);
+        CHECK(g_mock_proj_calls == before_wait + 1u);
         CHECK(g_air_runs.strafe_burst_rem == 0 && g_air_runs.strafe_step_idx == 1);
         g_air_runs.strafe_burst_rem = 1;
         g_air_runs.strafe_step_idx = 0;
@@ -4419,13 +4433,13 @@ static void TestV230OvernightDeliverables(HfApi* api)
         for (int i = 0; i < 60; ++i)
             ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, salvo_players, 1, 0.1f);
         CHECK(g_air_runs.strafe_burst_rem == 0);
-        CHECK(g_mock_proj_calls > before_stall && g_mock_proj_calls <= before_stall + 50u);
+        CHECK(g_mock_proj_calls == before_stall);
         unsigned after_stall = g_mock_proj_calls;
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, salvo_players, 1, 0.1f);
         CHECK(g_mock_proj_calls == after_stall);
         g_mock_proj_result = HF_ACT_DONE;
         g_air_runs = saved_air;
-        /* Virtual battalion telemetry follows the same SDK result contract. */
+        /* Virtual battalions retain package readiness/result accounting around the void native request. */
         ChaosUltrakillState saved_theater = g_ultrakill;
         const int projectile_results[] = {0, HF_ACT_WAITING, HF_ACT_QUEUED, HF_ACT_DONE, HF_ACT_REQUESTED};
         for (unsigned result = 0; result < sizeof projectile_results / sizeof projectile_results[0]; ++result) {
@@ -4443,7 +4457,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
             g_mock_proj_result = projectile_results[result];
             unsigned old_calls = g_mock_proj_calls;
             ServiceVirtualBattalions((uintptr_t)g_arena_game, CHAOS_BOTS, 12, salvo_players, 1, 0.1f);
-            CHECK(g_mock_proj_calls == old_calls + 1u);
+            CHECK(g_mock_proj_calls == old_calls + (result>=3u?1u:0u));
             CHECK(g_ultrakill.salvos_fired_total == (result >= 3u ? 1u : 0u));
         }
         g_ultrakill = saved_theater;
@@ -4638,7 +4652,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
     ResetMockCountersAndModState();
     subscriptions = ticks = 0u;
-    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+    CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
 }
 
 static void TestV052HellForge05RelocatedEmAndPools(HfApi* api)
@@ -4649,7 +4663,7 @@ static void TestV052HellForge05RelocatedEmAndPools(HfApi* api)
     /* 1. Verify SDK 20 handshake */
     api->version = 20u;
     subscriptions = ticks = 0u;
-    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+    CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
 
     /* 2. Verify Engine 0.1.58 physics pool values (0x10000 ragdoll_actors, 0x800 ragdolls) patch cleanly */
     uintptr_t gbase = (uintptr_t)g_arena_game;
@@ -4815,13 +4829,13 @@ static void TestV052HellForge05RelocatedEmAndPools(HfApi* api)
     memset(g_arena_game + CD_EM_SITE_REC1_RVA, 0, 7u);
     memset(g_arena_game + CD_EM_SITE_CNT1_RVA, 0, 7u);
     memset(g_arena_game + CD_EM_SITE_CNT2_RVA, 0, 7u);
-    api->version = 16u;
+    api->version = 20u;
     free(net_buckets);
     free(big_block);
     InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
     ResetMockCountersAndModState();
     subscriptions = ticks = 0u;
-    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+    CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
 }
 
 static void TestMixedPlayerSpawnEligibility(void)
@@ -5234,7 +5248,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     role = HF_SESSION_SOLO;
     game_state = HF_STATE_MISSION;
     subscriptions = ticks = 0u;
-    CHECK(hellforge_mod_init(api, (HfMod*)1) == 0);
+    CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
     g_mock.activate_beacon_override = MockActivateBeacon;
     CHECK(g_mock_add_entity_calls == 1u);
     CHECK(strcmp(g_mock_last_entity_name, CHAOS_ENEMY_VULTURE_NAME) == 0);
@@ -5246,7 +5260,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     CHECK(air_sorties_path[0] != 0 && strstr(air_sorties_path, "ChaosAirSorties.values") != NULL);
 
     CHECK(g_mock_on_entities_ready != NULL);
-    g_mock_on_entities_ready((HfMod*)1, HF_EVENT_ENTITIES_READY, NULL);
+    g_mock_on_entities_ready((HfMod*)&ownership_test_api, HF_EVENT_ENTITIES_READY, NULL);
     CHECK(g_mock_strat_count == 0u && g_mock_beacon_calls == 0u);
 
     g_d12_slot.state = 1;
@@ -5255,6 +5269,9 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     D12PopulateRow12(&g_d12_slot, &g_host_opts);
     CHECK(fabsf(g_d12_slot.row12->map_radius[0] - 2.000f) < 0.001f);
 
+    /* Pacing is tested on the authoritative original-row HOST route.
+     * Solo SDK20 owned queue/quota is covered in population_queue_test.c. */
+    unsigned pacing_role=role;role=HF_SESSION_HOST;
     /* 2. Item #10: UK_MAX_SPAWNS_PER_FRAME == 2u, frame-time > 22ms drops to 1u, and 0 per-unit CHAOS_SPAWN disk flushes! */
     g_prng_state = 0x13579BDFu;
     ProveChaosRuntime();
@@ -5333,6 +5350,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     CHECK(g_pending.active == 1 && g_pending.is_transport == 1 && g_pending.squad_size == 12);
     CHECK((g_spawn_queue.count + 2u) >= 12u); /* Remainder (24 - 12 = 12) queued smoothly around outer LZ! */
 
+    role=pacing_role;
     /* Also verify D12 Co-op native Bot dropship wave on Attempt 3 (safe with remote peers because faction == native!) */
     memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 1u * 24u, 0, 546u * 24u);
     ChaosSpawnQueueReset(&g_spawn_queue);
@@ -5493,6 +5511,59 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     /* Gunship spawns airborne at ground_z (12.0f) + 35.0f = 47.0f! */
     CHECK(fabsf(g_last_spawned_pose[2] - 47.0f) < 0.05f);
 
+    /* Factory-only candidate: exercise the actual air service with due HMP
+     * timers, real fighter dispatch, an existing owned hull and native OnSpawn. */
+    {
+        ChaosAirRunState saved_air = g_air_runs;
+        CdHostOptions saved_opts = g_host_opts;
+        CdActiveMode saved_detected = g_detected_mods_mode;
+        double saved_age = clock_state.age;
+        unsigned saved_friendly = g_ultrakill.friendly_air_runs_total;
+        unsigned saved_enemy = g_ultrakill.enemy_air_runs_total;
+        unsigned saved_gunships = g_ultrakill.enemy_gunships_spawned_total;
+        uint32_t saved_seq = g_air_sortie_seq;
+        unsigned constructors_before = g_gunship_spawn_seen;
+        unsigned removes_before = g_remove_entity_calls;
+        uint32_t owned_before = g_air_runs.gunship_entities[0];
+        const uint32_t native_gunship = 81999u;
+        HfSpawnEvent native_event = {0};
+        native_event.info.size = sizeof native_event;
+        native_event.entity = native_gunship;
+        native_event.resource = CHAOS_ENTITY_GUNSHIP;
+        native_event.authority = 1u;
+        OnSpawn(self, (const HfEventInfo*)&native_event, NULL);
+        CHECK(g_air_runs.gunship_entities[0] == owned_before &&
+              g_air_runs.gunship_entities[1] != native_gunship);
+        g_host_opts.active_mode = CD_MODE_CLONES;
+        g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+        g_detected_mods_mode = CD_MODE_CLONES;
+        clock_state.age = (double)config.grace + 100.0;
+        g_air_runs.friendly_cd_s = g_air_runs.enemy_cd_s = 0.05f;
+        g_air_runs.strafe_burst_rem = 0;
+        for (unsigned tick = 0u; tick < 3u; ++tick) {
+            g_air_runs.gunship_cd_s = 0.05f;
+            ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
+                                   kArenaExeSize, 12, live_players, 1, 0.1f);
+        }
+        CHECK(g_gunship_spawn_seen == constructors_before);
+        CHECK(g_ultrakill.enemy_gunships_spawned_total == saved_gunships);
+        CHECK(g_ultrakill.friendly_air_runs_total == saved_friendly + 1u);
+        CHECK(g_ultrakill.enemy_air_runs_total == saved_enemy + 1u);
+        CHECK(g_air_sortie_seq == saved_seq + 2u);
+        CHECK(g_remove_entity_calls == removes_before);
+        CHECK(g_air_runs.gunship_entities[0] == owned_before &&
+              g_air_runs.gunship_entities[1] != native_gunship);
+        g_air_runs = saved_air;
+        g_host_opts = saved_opts;
+        g_detected_mods_mode = saved_detected;
+        clock_state.age = saved_age;
+        g_ultrakill.friendly_air_runs_total = saved_friendly;
+        g_ultrakill.enemy_air_runs_total = saved_enemy;
+        g_ultrakill.enemy_gunships_spawned_total = saved_gunships;
+        g_air_sortie_seq = saved_seq;
+    }
+
     /* Gunship OnSpawn must NEVER consume g_pending ground-wave seats or increment infantry tracker! */
     int live_bots_before_gs = g_tracker.live[CHAOS_BOTS];
     HfSpawnEvent gs_ev = {0};
@@ -5563,14 +5634,14 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         g_mock_explosion_waits = 2;
         unsigned waiting_before = air_payload_wait_logs, ok_before = air_payload_ok_logs;
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,12,live_players,1,.1f);
-        float waiting_impact[3]; memcpy(waiting_impact, g_mock_explosion_pos, sizeof waiting_impact);
+        unsigned native_waiting_calls=g_mock_explosion_calls;
         CHECK(g_air_runs.strafe_burst_rem == 1 && g_air_runs.strafe_step_idx == 2);
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,12,live_players,1,.1f);
-        CHECK(g_air_runs.strafe_burst_rem == 1 && memcmp(waiting_impact,g_mock_explosion_pos,sizeof waiting_impact)==0);
+        CHECK(g_air_runs.strafe_burst_rem == 1 && g_air_runs.strafe_step_idx==2 && g_mock_explosion_calls==native_waiting_calls);
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,12,live_players,1,.1f);
         CHECK(g_air_runs.strafe_burst_rem == 0 && g_air_runs.strafe_step_idx == 3);
         CHECK(air_payload_wait_logs == waiting_before+1 && air_payload_ok_logs == ok_before+1);
-        CHECK(memcmp(waiting_impact,g_mock_explosion_pos,sizeof waiting_impact)==0);
+        CHECK(g_mock_explosion_calls==native_waiting_calls+1u);
         /* Perpetual WAITING expires in the existing five-second run budget with one waiting log. */
         g_air_runs.strafe_burst_rem = 1; g_air_runs.strafe_step_idx = 2;
         g_air_runs.strafe_age_s = g_air_runs.strafe_step_cd_s = 0.0f;
@@ -5728,6 +5799,8 @@ static void TestV231PlaytestDeliverables(HfApi* api)
 
     /* 6. Review Item #2: Multi-battalion promotion + DrainTheaterSpawnQueue strictly preserve 546 reserve! */
     {
+        /* Original-row pressure route; modern solo ownership covered separately. */
+        unsigned pressure_role=role;role=HF_SESSION_HOST;
         ProveChaosRuntime();
         for (int f = 0; f < CHAOS_FACTIONS; ++f) {
             CHECK(ResolveCuratedRosterForFaction((uintptr_t)g_arena_game, f) == 1);
@@ -5812,6 +5885,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         }
         ChaosSpawnQueueReset(&g_spawn_queue);
         memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 1u * 24u, 0, 560u * 24u);
+    role=pressure_role;
     }
 
     /* 7. Review Item #1 (P1): Co-op joiner aux preloading (CHAOS_ENTITY_GUNSHIP in BuildPreloadList + 0x08/0x10/0x20 bits)
@@ -5889,6 +5963,14 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         memcpy(pev.data, &pm_no_aux, sizeof pm_no_aux);
         pev.bytes = sizeof pm_no_aux;
         OnMessage(self, (const HfEventInfo*)&pev, NULL);
+        /* The late joiner is alive on this HOST fixture, not an unknown PM slot.
+         * Populate its real avatar/network so native ownership lineage is complete. */
+        {uint32_t life=3,network=2,avatar=61001;uint64_t resource=0x4d1c334d294dfa97ULL;
+         memcpy(g_pm_mem+0x2e0+0x38,&life,4);memcpy(g_pm_mem+0x3a8+0x20,&network,4);
+         g_em_net_buckets[network%32].k=network;g_em_net_buckets[network%32].v=1900;
+         memcpy(g_emgr_mem+UK_EM_DESCRIPTORS_OFF+1900u*24u,&resource,8);
+         memcpy(g_emgr_mem+UK_EM_DESCRIPTORS_OFF+1900u*24u+8u,&avatar,4);}
+
 
         g_air_runs.friendly_cd_s = 0.05f;
         g_air_runs.enemy_cd_s = 0.05f;
@@ -6480,7 +6562,8 @@ int main(int argc, char** argv)
     ResetMockCountersAndModState();
 
     HfApi api = {0};
-    api.version = 16;
+    ownership_test_api=&api;
+    api.version = 20;
     api.size = sizeof api;
     api.build_id = Build;
     api.mod_folder = Folder;
@@ -6496,16 +6579,19 @@ int main(int argc, char** argv)
     api.read_code = MockReadCode;
     api.write = MockWrite;
     api.module_base = MockModuleBase;
-    api.load_package = MockLoadPackage;
+    api.load_package = OwnershipLoadPackage;
+    api.function = OwnershipFunction;
+    api.get_live = OwnershipLive;
     api.spawn_explosion = MockSpawnExplosion;
+    api.is_authority=MockIsAuthority;api.entity_of_network=MockEntityOfNetwork;
 
-    CHECK(hellforge_mod_init(NULL, (HfMod*)1) == 1);
-    api.version = 15; CHECK(hellforge_mod_init(&api, (HfMod*)1) == 1); api.version = 16;
-    api.size = offsetof(HfApi, set_status); CHECK(hellforge_mod_init(&api, (HfMod*)1) == 1); api.size = sizeof api;
-    fail_subscription = 1; CHECK(hellforge_mod_init(&api, (HfMod*)1) == 1 && !ticks);
-    subscriptions = 0; fail_subscription = 2; CHECK(hellforge_mod_init(&api, (HfMod*)1) == 1 && !ticks);
+    CHECK(hellforge_mod_init(NULL, (HfMod*)&ownership_test_api) == 1);
+    api.version = 19; CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 1); api.version = 20;
+    api.size = offsetof(HfApi, set_status); CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 1); api.size = sizeof api;
+    fail_subscription = 1; CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 1 && !ticks);
+    subscriptions = 0; fail_subscription = 2; CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 1 && !ticks);
     subscriptions = fail_subscription = 0;
-    CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 2 && ticks == 1);
+    CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 2 && ticks == 1);
 
     TestFailClosedPinsAndResidencyGate();
     TestSpawnersFallbacksAndJoiner();
@@ -6519,7 +6605,7 @@ int main(int argc, char** argv)
     api.share_get = MockShareGet;
     api.share_row = MockShareRow;
     subscriptions = ticks = 0;
-    CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 4 && ticks == 1);
+    CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 4 && ticks == 1);
     game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
     if(getenv("CHAOS_RECYCLER_PRESSURE_ONLY")){TestV040UltrakillD12PoolsAndCloneWarsTheater(&api);printf("PASS %u affected pressure/theater checks\n",checks);return 0;}
     TestD12HostCardinality42();

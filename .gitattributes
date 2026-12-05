@@ -104,3 +104,14 @@ forge-mods/chaos-invasions/tests/d12_ratio41_test.inc text eol=crlf
 forge-mods/chaos-invasions/build-offline.ps1 text eol=crlf
 forge-mods/chaos-invasions/src/chaos_invasions.c text eol=crlf
 forge-mods/chaos-invasions/tests/chaos_test.c text eol=crlf
+
+# Preserve the exact reviewed SDK20 candidate bytes across platform checkouts.
+forge-mods/chaos-invasions/src/autonomous_emitters.h text eol=lf
+forge-mods/chaos-invasions/tests/air_notifications_test.c text eol=lf
+forge-mods/chaos-invasions/tests/rockets_test.c text eol=lf
+forge-mods/heavy-seaf-presence/src/autonomous_emitters.h text eol=lf
+forge-mods/heavy-seaf-presence/tests/ownership_api_mock.h text eol=lf
+# These reviewed inputs contain mixed line endings; retain their exact tested bytes.
+forge-mods/chaos-invasions/src/autonomous_payloads.h -text
+forge-mods/heavy-seaf-presence/src/autonomous_payloads.h -text
+forge-mods/heavy-seaf-presence/tests/heavy_seaf_test.cpp -text

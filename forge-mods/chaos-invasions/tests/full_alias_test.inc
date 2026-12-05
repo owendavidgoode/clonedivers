@@ -105,11 +105,11 @@ static void TestFullAliasLifecycle34(void){
     memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();FullAliasSetup(CHAOS_BUGS);role=HF_SESSION_HOST;CHECK(!OwnedAliasLane(game,0));role=HF_SESSION_SOLO;alias_level[CD_LG_DIFFICULTY_OFF]=6;CHECK(!OwnedAliasLane(game,0));alias_level[CD_LG_DIFFICULTY_OFF]=12;CHECK(!OwnedAliasLane(game,0));
     memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
     /* Actual initialization and old SDK refusal; no invented private aliases. */
-    HfMod* saved_self=self;alias_test_api=*saved;alias_test_api.version=17;alias_test_api.add_entity=FullAliasAddEntity;alias_test_api.add_enemy=FullAliasAddEnemy;
+    HfMod* saved_self=self;alias_test_api=*saved;alias_test_api.version=20;alias_test_api.add_entity=FullAliasAddEntity;alias_test_api.add_enemy=FullAliasAddEnemy;
     alias_entity_calls=alias_enemy_calls=0;subscriptions=ticks=fail_subscription=0;role=HF_SESSION_SOLO;game_state=HF_STATE_SHIP;
     CHECK(hellforge_mod_init(&alias_test_api,saved_self)==0 && g_owned_alias.enabled && alias_entity_calls==36 && alias_enemy_calls==36 && ticks==1);
-    memset(&g_owned_alias,0,sizeof g_owned_alias);alias_test_api.version=16;alias_entity_calls=alias_enemy_calls=0;subscriptions=ticks=0;
-    CHECK(hellforge_mod_init(&alias_test_api,saved_self)==0 && !g_owned_alias.enabled && !alias_entity_calls && !alias_enemy_calls && ticks==1);
+    memset(&g_owned_alias,0,sizeof g_owned_alias);alias_test_api.version=19;alias_entity_calls=alias_enemy_calls=0;subscriptions=ticks=0;
+    CHECK(hellforge_mod_init(&alias_test_api,saved_self)==1 && !g_owned_alias.enabled && !alias_entity_calls && !alias_enemy_calls && !ticks);
     memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;self=saved_self;ResetMissionState();
 }
 static void TestFullAliasMissingCallback34(void){

@@ -1,13 +1,14 @@
 /* Diagnostic-only: existing callback/queue values and cached snapshots, no reads. */
 #pragma once
 #define CHAOS_TRACE_LIMIT 96u
-static struct { unsigned emitted[3], suppressed[3]; uint32_t job_seq, active_job; int pruning; } g_trace;
+static struct { unsigned emitted[4], suppressed[4]; uint32_t job_seq, active_job; int pruning; } g_trace;
 static int ChaosTraceTake(unsigned kind)
 {
-    if (kind >= 3u || !hf || !hf->log) return 0;
-    if (g_trace.emitted[kind] < CHAOS_TRACE_LIMIT) { ++g_trace.emitted[kind]; return 1; }
+    if (kind >= 4u || !hf || !hf->log) return 0;
+    unsigned limit = kind == 3u ? 32u : CHAOS_TRACE_LIMIT;
+    if (g_trace.emitted[kind] < limit) { ++g_trace.emitted[kind]; return 1; }
     if (++g_trace.suppressed[kind] == 1u)
-        hf->log(self,"CHAOS_TRACE_OVERFLOW: kind=%u limit=%u further_events_suppressed=1",kind,CHAOS_TRACE_LIMIT);
+        hf->log(self,"CHAOS_TRACE_OVERFLOW: kind=%u limit=%u further_events_suppressed=1",kind,limit);
     return 0;
 }
 static void ChaosTraceBirth(int faction,uint32_t entity,uint64_t resource)
@@ -38,13 +39,13 @@ static void ChaosTracePrune(uint32_t entity,const char* reason,int health_known,
 }
 static void ChaosTraceRemoval(uint32_t entity,const char* reason,float distance,double age)
 {
-    if(ChaosTraceTake(2u)) hf->log(self,"CHAOS_TRACE_REMOVE: entity=%u reason=%s action=remove_requested distance=%.1f actor_age=%.3f age=%.3f",
+    if(ChaosTraceTake(3u)) hf->log(self,"CHAOS_TRACE_REMOVE: entity=%u reason=%s action=remove_requested distance=%.1f actor_age=%.3f age=%.3f",
         entity,reason,(double)distance,age,clock_state.age);
 }
 static void ChaosTraceReset(void)
 {
-    if(hf && hf->log && (g_trace.emitted[0] || g_trace.emitted[1] || g_trace.emitted[2]))
-        hf->log(self,"CHAOS_TRACE_SUMMARY: birth=%u queue=%u prune=%u suppressed_birth=%u suppressed_queue=%u suppressed_prune=%u",
-            g_trace.emitted[0],g_trace.emitted[1],g_trace.emitted[2],g_trace.suppressed[0],g_trace.suppressed[1],g_trace.suppressed[2]);
+    if(hf && hf->log && (g_trace.emitted[0] || g_trace.emitted[1] || g_trace.emitted[2] || g_trace.emitted[3]))
+        hf->log(self,"CHAOS_TRACE_SUMMARY: birth=%u queue=%u prune=%u suppressed_birth=%u suppressed_queue=%u suppressed_prune=%u remove=%u suppressed_remove=%u",
+            g_trace.emitted[0],g_trace.emitted[1],g_trace.emitted[2],g_trace.suppressed[0],g_trace.suppressed[1],g_trace.suppressed[2],g_trace.emitted[3],g_trace.suppressed[3]);
     memset(&g_trace,0,sizeof g_trace);
 }

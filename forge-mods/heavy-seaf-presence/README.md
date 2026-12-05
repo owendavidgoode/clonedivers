@@ -1,4 +1,4 @@
-# Heavy SEAF Presence Everywhere
+Heavy SEAF Presence 1.2.0-clonedivers.12 (SDK20 candidate)
 
 HellForge port for build **25480438**. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 
@@ -70,3 +70,7 @@ Do not run this beside **SEAF Squad Pool**; the roster integration is bundled he
 If the table is not found, nothing is written.
 
 1.2.0-clonedivers.10 uses catalogued core crash effects39/153/81 without probing unsupported explosion130. The December .9 short run recorded its predictable130 refusal; survivor and extraction behavior is unchanged.
+
+## Unqualified combined candidate 1.2.0-clonedivers.12
+
+Explicit autonomous payloads use a fresh real nonplayer actor, current engine generation, authority, complete player lineage and native zero-credit peer. No local-avatar fallback or live NPC tag rewrite is used. Real player call-ins and native AI shots retain their existing paths. Missing or unsafe sources skip the automatic payload with bounded diagnostics; visual cadence is retained, so throughput must be runtime-qualified. Dying-hull effects precede existing removal, without a dead-owner bypass. Kill attribution and the separate TRAITOR/desertion state must be tested independently.

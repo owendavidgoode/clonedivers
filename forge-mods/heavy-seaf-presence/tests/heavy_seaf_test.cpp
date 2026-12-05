@@ -374,8 +374,10 @@ static uint32_t g_mock_reloc_em_cap = 4096u;
 static uint8_t* g_mock_reloc_em_base = NULL;
 static size_t g_mock_reloc_em_bytes = 0u;
 
+static int OwnershipRead(uintptr_t at,void* out,size_t size);
 static int mock_read(uintptr_t at, void* out, size_t n)
 {
+    if(OwnershipRead(at,out,n))return 0;
     if (g_mock_reloc_em_enabled && n == 7u) {
         if (at == g_fake_game + CD_EM_SITE_REC8_RVA) {
             uint8_t b[7] = {0x48u, 0x8Du, 0x80u, 0, 0, 0, 0};
@@ -622,6 +624,8 @@ static int mock_spawn_projectile(HfMod*, uint32_t type, const float* pos, const 
     }
     return 1;
 }
+
+#include "ownership_api_mock.h"
 static void mock_orig_move_object(void*, uint32_t, float, uint64_t, uint64_t, uint64_t) {}
 static int mock_hook(HfMod*, uintptr_t target, void* detour, void** orig)
 {
@@ -699,7 +703,7 @@ int main(int argc, char** argv)
 
     HfApi api{};
     api.size = sizeof api;
-    api.version = 16;
+    api.version = 20;
     api.log = mock_log;
     api.build_id = mock_build_id;
     api.mod_folder = mock_mod_folder;
@@ -720,15 +724,16 @@ int main(int argc, char** argv)
     api.component_record = mock_component_record;
     api.spawn_explosion = mock_spawn_explosion;
     api.spawn_projectile = mock_spawn_projectile;
+    api.global=OwnershipGlobal;api.function=OwnershipFunction;api.is_authority=OwnershipAuthority;api.entity_of_network=OwnershipFromNetwork;api.get_live=OwnershipLive;api.load_package=OwnershipLoad;
 
     const HfApi* api_ptr = &api;
     HfMod* fake_mod = (HfMod*)&api_ptr;
 
     /* 1. Default startup without clonedivers-host-options.json -> constant MUST default to 0! */
-    api.version = 15;
-    CHECK(hellforge_mod_init(&api, fake_mod) == 1, "refuse SDK < 16");
-    api.version = 16;
-    CHECK(hellforge_mod_init(&api, fake_mod) == 0, "init succeeds on SDK 16");
+    api.version = 19;
+    CHECK(hellforge_mod_init(&api, fake_mod) == 1, "refuse SDK < 20");
+    api.version = 20;
+    CHECK(hellforge_mod_init(&api, fake_mod) == 0, "init succeeds on SDK 20");
     CHECK(OptionsConstant() == 0, "constant defaults to 0 when host options absent");
     CHECK(OptionsExtraSquads() == 0, "extra_squads defaults to 0");
 

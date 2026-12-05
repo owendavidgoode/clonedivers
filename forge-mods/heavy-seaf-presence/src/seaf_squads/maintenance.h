@@ -38,7 +38,7 @@ inline void maintain(Soldier& t,float dt){
  }
  if(t.weapon==recoilless&&!t.rr_done){
   auto inv=inventory(t.identity.id);auto support=descriptor(t.support);require(read<unsigned>(inv.row+8)==t.support&&support.network==t.support_network&&support.type==0x5FECAB819F96A3E8ull,"Recoilless secondary changed");
-  t.rr_cooldown=std::max(0.f,t.rr_cooldown-dt);if(t.observed&&a.rounds<t.previous.rounds){t.rr_cooldown=6;t.pending_rr=true;}
+  t.rr_cooldown=std::max(0.f,t.rr_cooldown-dt);if(t.observed&&a.rounds<t.previous.rounds){t.rr_cooldown=4;t.pending_rr=true;}
   if(!action.active){
    if(wielded!=t.visual&&(wielded==t.primary||wielded==t.support)){select(t.identity.id,wielded==t.support);t.visual=wielded;}
    bool want=t.rr_cooldown==0&&a.rounds>0;

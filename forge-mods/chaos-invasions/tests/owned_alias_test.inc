@@ -245,7 +245,7 @@ static void TestOwnedAliasMixedRosterLimit(void){
     g_mock.spawn_roster_row=MockSpawnRosterRow;g_mock.alive_override=MockAlive;memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
 static void TestOwnedAliasActualInitialization(void){
-    const HfApi* saved=hf;HfMod* saved_self=self;alias_test_api=*saved;alias_test_api.version=17;alias_test_api.add_entity=AliasTestAddEntity;alias_test_api.add_enemy=AliasTestAddEnemy;
+    const HfApi* saved=hf;HfMod* saved_self=self;alias_test_api=*saved;alias_test_api.version=20;alias_test_api.add_entity=AliasTestAddEntity;alias_test_api.add_enemy=AliasTestAddEnemy;
     memset(&g_owned_alias,0,sizeof g_owned_alias);alias_entity_calls=alias_enemy_calls=0;alias_fail_registration=-1;subscriptions=ticks=fail_subscription=0;g_mock_on_alias_kill=NULL;
     role=HF_SESSION_SOLO;game_state=HF_STATE_SHIP;CHECK(hellforge_mod_init(&alias_test_api,saved_self)==0);
     CHECK(g_owned_alias.enabled && alias_entity_calls==3 && alias_enemy_calls==3 && g_mock_on_alias_kill==OnOwnedAliasKill && ticks==1);

@@ -1006,47 +1006,49 @@ static inline int HeavyLaatRestoreUntargetedFlag(uintptr_t game, HeavyTrackedLaa
     return 0;
 }
 
-static inline void HeavyLaatSpawnExplosion(uint32_t exp_type, const float pos[3])
+
+/* Actor-root ownership for automatic enemy AA and dying hull effects only.
+ * Real player-called/native SEAF weapon handling is not intercepted. */
+#include "autonomous_emitters.h"
+static CaSourceCache g_heavy_auto_sources[2];
+static unsigned g_heavy_auto_refused,g_heavy_auto_accepted;
+static int HeavyAutoAlive(uint32_t entity,void* user)
 {
-    if (!g_api || !g_mod || !Finite3(pos)) return;
-    if (g_api->size >= offsetof(HfApi, spawn_explosion) + sizeof(g_api->spawn_explosion) &&
-        g_api->spawn_explosion != NULL) {
-        (void)g_api->spawn_explosion(g_mod, exp_type, pos);
-    }
+    uintptr_t record=0;int32_t hp=0;
+    return HeavyLaatAccessHealthRecord((uintptr_t)user,entity,&record,&hp) && hp>0;
 }
-
-static inline void HeavyLaatSpawnCrashImpactExplosions(const float pos[3])
+static int HeavyAutoAllowed(uint32_t entity,uint64_t resource,int friendly,void* user)
 {
-    if (!g_api || !g_mod || !Finite3(pos)) return;
-    if (g_api->size < offsetof(HfApi, spawn_explosion) + sizeof(g_api->spawn_explosion) ||
-        g_api->spawn_explosion == NULL) {
-        return;
-    }
-    /* 1. Primary shuttle destruction blast (39u = HF_EXPLOSION_GUNSHIP_BEHAVIOR, 0 external packages) */
-    (void)g_api->spawn_explosion(g_mod, HF_EXPLOSION_GUNSHIP_BEHAVIOR, pos);
-
-    /* 2. Catalogued core crash effects (153u + 81u, zero external packages).
-     * DropshipCrash 130 has an SDK name but no loader package-closure row;
-     * probing it generated a predictable refusal in the December playtest. */
-    (void)g_api->spawn_explosion(g_mod, HF_EXPLOSION_DROPSHIP_BEHAVIOR, pos);
-    (void)g_api->spawn_explosion(g_mod, HF_EXPLOSION_DROPSHIP_VEHICLE_CRASH, pos);
+    (void)entity;(void)user;
+    return friendly?HeavyIsShootableSeafLaatResource(resource):HeavyIsKnownEnemyResource(resource);
 }
-
-static inline void HeavyLaatFireAaBolt(const float from[3], const float to[3])
+static int HeavyAutoPayload(int explosion,int friendly,uint32_t entity,uint64_t resource,
+                            uint32_t type,const float* pos,const float* direction,const char* consumer)
 {
-    if (!g_api || !g_mod || !Finite3(from) || !Finite3(to)) return;
-    if (g_api->size < offsetof(HfApi, spawn_projectile) + sizeof(g_api->spawn_projectile) ||
-        g_api->spawn_projectile == NULL) {
-        return;
-    }
-    float dir[3] = { to[0] - from[0], to[1] - from[1], to[2] - from[2] };
-    float len2 = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
-    if (len2 < 1.0f) return;
-    float inv = 1.0f / sqrtf(len2);
-    dir[0] *= inv;
-    dir[1] *= inv;
-    dir[2] *= inv;
-    (void)g_api->spawn_projectile(g_mod, HF_PROJECTILE_LAS58_TALON, from, dir);
+    if(!g_api || !g_mod || !g_api->module_base || !entity || entity==UINT32_MAX || !resource)return 0;
+    uintptr_t game=g_api->module_base("game.dll",NULL);
+    CaContext base={g_api,g_mod,HeavyAutoAlive,(void*)game,0},selected={0};uint32_t chosen=0;int rc=0;
+    if(game && CaChooseSource(&base,&g_heavy_auto_sources[friendly?1:0],HeavyAutoAllowed,
+                              friendly,entity,resource,&selected,&chosen))
+        rc=explosion?CaExplosion(&selected,chosen,friendly,type,pos):CaProjectile(&selected,chosen,friendly,type,pos,direction);
+    CaReport(&base,consumer,chosen?chosen:entity,selected.resource?selected.resource:resource,friendly,rc,&g_heavy_auto_refused,&g_heavy_auto_accepted);
+    return rc;
+}
+static inline void HeavyLaatSpawnExplosion(uint32_t entity,uint64_t resource,uint32_t exp_type,const float pos[3])
+{(void)HeavyAutoPayload(1,1,entity,resource,exp_type,pos,NULL,"laat-hull-effect");}
+static inline void HeavyLaatSpawnCrashImpactExplosions(uint32_t entity,uint64_t resource,const float pos[3])
+{
+    HeavyLaatSpawnExplosion(entity,resource,HF_EXPLOSION_GUNSHIP_BEHAVIOR,pos);
+    HeavyLaatSpawnExplosion(entity,resource,HF_EXPLOSION_DROPSHIP_BEHAVIOR,pos);
+    HeavyLaatSpawnExplosion(entity,resource,HF_EXPLOSION_DROPSHIP_VEHICLE_CRASH,pos);
+}
+static inline void HeavyLaatFireAaBolt(uint32_t entity,uint64_t resource,const float from[3],const float to[3])
+{
+    if(!Finite3(from)||!Finite3(to))return;
+    float dir[3]={to[0]-from[0],to[1]-from[1],to[2]-from[2]};
+    float len2=dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2];if(len2<1.0f)return;
+    float inv=1.0f/sqrtf(len2);for(int n=0;n<3;++n)dir[n]*=inv;
+    (void)HeavyAutoPayload(0,0,entity,resource,HF_PROJECTILE_LAS58_TALON,from,dir,"laat-enemy-aa");
 }
 
 /* Kills/removes ONLY confirmed still-seated SEAF passengers in PassengerComponent (0x3326CC0)
@@ -1238,7 +1240,7 @@ static inline void HeavyLaatBeginCrash(uintptr_t game, HeavyTrackedLaat& slot, c
     slot.initial_vz = -v_down0;
 
     /* Stage (a): Mid-air engine hit explosion (43u ThrusterExplosion) */
-    HeavyLaatSpawnExplosion(HF_EXPLOSION_GUNSHIP_BEHAVIOR_2, pos);
+    HeavyLaatSpawnExplosion(slot.entity,slot.resource,HF_EXPLOSION_GUNSHIP_BEHAVIOR_2,pos);
 
     /* Keep live HealthManager HP at 1 during the 1.5-2.2s dive so native death doesn't pop hull out mid-air */
     uintptr_t hrec = 0u;
@@ -1374,7 +1376,7 @@ static inline int HeavyLaatEnrollEntity(uintptr_t game, uint32_t eid, uint64_t r
 
 static inline unsigned HeavyLaatGatherNearbyEnemies(uintptr_t game, const float ref_pos[3],
                                                     float out_origins[6][3], unsigned max_origins,
-                                                    unsigned* out_stored_origins)
+                                                    unsigned* out_stored_origins,uint32_t out_entities[6],uint64_t out_resources[6])
 {
     if (out_origins && max_origins > 0u) {
         memset(out_origins, 0, (size_t)max_origins * sizeof(out_origins[0]));
@@ -1418,6 +1420,7 @@ static inline unsigned HeavyLaatGatherNearbyEnemies(uintptr_t game, const float 
                 out_origins[stored][0] = epos[0];
                 out_origins[stored][1] = epos[1];
                 out_origins[stored][2] = epos[2] + 2.2f;
+                out_entities[stored]=eid;out_resources[stored]=res;
                 ++stored;
             }
         }
@@ -1687,8 +1690,9 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                 float horiz_d2 = horiz_dx * horiz_dx + horiz_dy * horiz_dy;
                 if (horiz_d2 <= 165.0f * 165.0f) {
                     float aa_origins[6][3] = {{0}};
+                    uint32_t aa_entities[6]={0};uint64_t aa_resources[6]={0};
                     unsigned stored_origins = 0u;
-                    unsigned nearby_enemies = HeavyLaatGatherNearbyEnemies(game, pos, aa_origins, 6u, &stored_origins);
+                    unsigned nearby_enemies = HeavyLaatGatherNearbyEnemies(game,pos,aa_origins,6u,&stored_origins,aa_entities,aa_resources);
                     if (nearby_enemies >= 4u) {
                         if (stored_origins > 0u) {
                             unsigned bolts = (nearby_enemies >= 28u) ? 3u : ((nearby_enemies >= 12u) ? 2u : 1u);
@@ -1712,7 +1716,7 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                                         aim[1] += ax / alen * 24.0f;
                                     } else aim[0] += 24.0f;
                                 }
-                                HeavyLaatFireAaBolt(aa_origins[b % stored_origins], aim);
+                                HeavyLaatFireAaBolt(aa_entities[b%stored_origins],aa_resources[b%stored_origins],aa_origins[b%stored_origins],aim);
                             }
                             ++g_total_laat_aa_volleys;
                         }
@@ -1813,7 +1817,7 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                 uint32_t trail_type = ((slot.trail_step++ & 1u) == 0u)
                                       ? HF_EXPLOSION_CONSCRIPT_JUMPPACK_DETONATION
                                       : HF_EXPLOSION_GUNSHIP_BEHAVIOR_2;
-                HeavyLaatSpawnExplosion(trail_type, trail_pos);
+                HeavyLaatSpawnExplosion(slot.entity,slot.resource,trail_type,trail_pos);
             }
 
             /* Stage (c) & (d): Ground impact fireball + confirmed passenger cleanup BEFORE RemoveEntity */
@@ -1838,7 +1842,7 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                     slot.ground_z + 0.8f
                 };
                 if (!slot.impact_fx_spawned) {
-                    HeavyLaatSpawnCrashImpactExplosions(impact_pos);
+                    HeavyLaatSpawnCrashImpactExplosions(slot.entity,slot.resource,impact_pos);
                     slot.impact_fx_spawned = 1;
                     slot.crash_pos[2] = slot.ground_z + 0.8f;
                 }

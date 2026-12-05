@@ -97,6 +97,7 @@ stingray = {
     },
     World = {
         spawn_unit = function(w, id, pose)
+            check(id.hex ~= '1d3164c519d7b0c1', 'removed Acclamator spawn attempted')
             id_ok(id)
             check(w == world, 'wrong world')
             spawned = spawned + 1
@@ -142,10 +143,10 @@ available = false
 run(40)
 check(spawned == 0, 'spawned missing resources')
 
--- 2. Ship bridge orbit formation (43 pooled units: 4 Rep + 5 CIS + 12 fighters + 16 bolts + 6 flashes)
+-- 2. Ship bridge orbit formation (41 pooled units: 2 Rep + 5 CIS + 12 fighters + 16 bolts + 6 flashes)
 available = true
 run(2)
-check(spawned == 43 and ClonediversCisFleet.count == 43, 'unexpected ship formation size: ' .. tostring(spawned))
+check(spawned == 41 and ClonediversCisFleet.count == 41, 'unexpected ship formation size: ' .. tostring(spawned))
 check(ClonediversCisFleet.scene == 'ship', 'expected ship scene')
 check(#ClonediversCisFleet.orbital_origins.friendly == 0 and #ClonediversCisFleet.orbital_origins.enemy == 0,
     'ship scene must not export surface orbital_origins')
@@ -154,7 +155,7 @@ local seen_hex = {}
 for _, row in ipairs(ClonediversCisFleet.units) do
     seen_hex[row.hex] = (seen_hex[row.hex] or 0) + 1
 end
-check((seen_hex['1d3164c519d7b0c1'] or 0) == 2, 'missing ship Acclamators')
+check((seen_hex['1d3164c519d7b0c1'] or 0) == 0, 'removed Acclamator spawned')
 check((seen_hex['7dcb6f44af36ada1'] or 0) == 2, 'missing ship Venators')
 check((seen_hex['552a186dd607b6a8'] or 0) == 2, 'missing ship Lucrehulks')
 check((seen_hex['0f3f333c23700d53'] or 0) >= 1, 'missing ship Providence')
@@ -165,7 +166,7 @@ check((seen_hex['07e40fd5ccb24748'] or 0) == 8, 'missing ship red bolts')
 check((seen_hex['e455b055ad9dcf33'] or 0) == 6, 'missing ship hull flashes')
 
 run(60)
-check(spawned == 43 and updates > 500, 'ship formation leaked units or failed to animate')
+check(spawned == 41 and updates > 500, 'ship formation leaked units or failed to animate')
 
 for _, f in ipairs(ClonediversCisFleet.fighters) do
     local p = f.phase0 + ClonediversCisFleet.elapsed * f.omega * f.dir
@@ -191,37 +192,77 @@ for _, b in ipairs(ClonediversCisFleet.bolts) do
 end
 check(active_bolts_seen >= 4, 'expected active broadside bolts in flight')
 
+
+
+-- Conservative swept geometry envelopes: sphere invariant under ALL yaw angles;
+-- z intervals include +/-4m drift. Proof covers authored hulls only, not native fallbacks.
+local authored_bounds = {acclamator={radius=259.27624052350035,minZ=-35.0,maxZ=114.0},lucrehulk={radius=439.3953314300068,minZ=-135.0,maxZ=134.0}}
+local function check_authored_clearance()
+    local caps = {}
+    for _, group in ipairs({ClonediversCisFleet.friendly_caps,ClonediversCisFleet.enemy_caps}) do
+        for _, c in ipairs(group) do if authored_bounds[c.kind] then caps[#caps+1]=c end end
+    end
+    check(#caps == 2, 'expected exactly two authored Lucrehulks')
+    for i=1,#caps do for j=i+1,#caps do
+        local a,b=caps[i],caps[j]
+        local ba,bb=authored_bounds[a.kind],authored_bounds[b.kind]
+        local d=math.sqrt((a.ax-b.ax)^2+(a.ay-b.ay)^2+(a.az-b.az)^2)
+        local sphere_gap=d-ba.radius-bb.radius-2*math.sqrt(8.5^2+8.5^2+4^2)
+        local zgap=math.max((a.az+ba.minZ-4)-(b.az+bb.maxZ+4),(b.az+bb.minZ-4)-(a.az+ba.maxZ+4))
+        check(math.max(sphere_gap,zgap)>0, 'authored swept hull separation unproven')
+    end end
+end
+check_authored_clearance()
+
+-- Candidate regression: finite-action varied-dt continuity while broadside bolts fire.
+local function check_continuity()
+    for i = 1, 3000 do
+        local dt = ({0.016, 0.033, 0.1, 0.2})[(i % 4) + 1]
+        local old = {}
+        for _, caps in ipairs({ClonediversCisFleet.friendly_caps, ClonediversCisFleet.enemy_caps}) do
+            for _, c in ipairs(caps) do old[c] = {c.x,c.y,c.z,c.yaw} end
+        end
+        run(1, dt)
+        for c,p in pairs(old) do
+            check(c.rx == 0 and c.ry == 0, 'discrete recoil returned')
+            local distance = math.sqrt((c.x-p[1])^2+(c.y-p[2])^2+(c.z-p[3])^2)
+            check(distance <= 1.4 * dt + 0.000001, 'capital pose discontinuity')
+            check(math.abs(c.yaw-p[4]) <= 0.00155*dt+0.000001, 'capital yaw discontinuity')
+        end
+    end
+end
+check_continuity()
+
 -- 3. Transition teardown
 game = 6
 run(1)
-check(destroyed == 43 and ClonediversCisFleet.count == 0, 'prepare transition cleanup failed')
+check(destroyed == 41 and ClonediversCisFleet.count == 0, 'prepare transition cleanup failed')
 
--- 4. Surface mission skybox battle (48 pooled units) + Item #7 array & hash orbital_origins contract
+-- 4. Surface mission skybox battle (45 pooled units) + Item #7 array & hash orbital_origins contract
 game = 4
 available = false
 run(40)
-check(spawned == 43, 'spawned unavailable surface resources')
+check(spawned == 41, 'spawned unavailable surface resources')
 
 available = true
 run(2)
-check(spawned == 43 + 48 and ClonediversCisFleet.count == 48 and ClonediversCisFleet.scene == 'surface',
+check(spawned == 41 + 45 and ClonediversCisFleet.count == 45 and ClonediversCisFleet.scene == 'surface',
     'surface skybox formation missing or wrong size')
 
+check_authored_clearance()
+check_continuity()
 local orig = ClonediversCisFleet.orbital_origins
-check(#orig.friendly == 5 and #orig.enemy == 5, 'expected 5 friendly and 5 enemy orbital_origins')
+check(#orig.friendly == 2 and #orig.enemy == 5, 'expected 2 friendly and 5 enemy orbital_origins')
 
 local expected_friendly = {
     { -560.0,  620.0,  820.0, 'venator' },
-    { -980.0,  220.0,  780.0, 'acclamator' },
-    { -140.0,  960.0,  860.0, 'acclamator' },
     { -920.0,  880.0, 1080.0, 'venator' },
-    { -520.0, 1180.0, 1160.0, 'acclamator' },
 }
 local expected_enemy = {
     {  760.0,  -720.0,  980.0, 'lucrehulk' },
     {  560.0,  -320.0,  800.0, 'providence' },
     {  180.0,  -820.0,  840.0, 'providence' },
-    { 1120.0,  -180.0, 1180.0, 'lucrehulk' },
+    { 1250.0,   600.0, 1180.0, 'lucrehulk' },
     {  920.0, -1120.0, 1220.0, 'providence' },
 }
 local function verify_origin_sync()
@@ -259,7 +300,7 @@ for step_idx = 1, 18500 do
     end
 end
 verify_origin_sync()
-check(spawned == spawns_at_surface_start and ClonediversCisFleet.count == 48,
+check(spawned == spawns_at_surface_start and ClonediversCisFleet.count == 45,
     'unit leak detected over 30-min mission simulation')
 check(flashes_observed > 20, 'broadside hull flashes did not fire over mission')
 
@@ -281,9 +322,9 @@ end
 -- 6. Single dead capital pruning in surface mode
 ClonediversCisFleet.friendly_caps[2].row.unit.alive = false
 run(20)
-check(#ClonediversCisFleet.friendly_caps == 4 and #ClonediversCisFleet.orbital_origins.friendly == 4,
+check(#ClonediversCisFleet.friendly_caps == 1 and #ClonediversCisFleet.orbital_origins.friendly == 1,
     'dead friendly capital was not pruned from friendly_caps and orbital_origins')
-for i = 1, 4 do
+for i = 1, 1 do
     local o = ClonediversCisFleet.orbital_origins.friendly[i]
     check(o[1] == o.x and o[2] == o.y and o[3] == o.z, 'post-prune orbital_origins array/hash desync')
 end
@@ -304,15 +345,15 @@ end
 world = {}
 worlds = { world }
 run(35)
-check(ClonediversCisFleet.scene == 'surface' and ClonediversCisFleet.count == 26,
+check(ClonediversCisFleet.scene == 'surface' and ClonediversCisFleet.count == 23,
     'surface fallback formation failed: ' .. tostring(ClonediversCisFleet.count))
-check(#ClonediversCisFleet.orbital_origins.friendly == 5 and #ClonediversCisFleet.orbital_origins.enemy == 5,
+check(#ClonediversCisFleet.orbital_origins.friendly == 2 and #ClonediversCisFleet.orbital_origins.enemy == 5,
     'surface fallback orbital_origins count mismatch')
-for i = 1, 5 do
-    local fo = ClonediversCisFleet.orbital_origins.friendly[i]
-    local eo = ClonediversCisFleet.orbital_origins.enemy[i]
-    check(fo.kind == 'providence' and eo.kind == 'providence', 'surface fallback kind did not reflect actual spawned providence')
-    check(fo[1] == fo.x and eo[1] == eo.x, 'surface fallback array/hash desync')
+for _, group in ipairs({ClonediversCisFleet.orbital_origins.friendly, ClonediversCisFleet.orbital_origins.enemy}) do
+    for _, o in ipairs(group) do
+        check(o.kind == 'providence', 'fallback kind not actual Providence')
+        check(o[1] == o.x, 'fallback array/hash desync')
+    end
 end
 custom_filter = nil
 
@@ -320,7 +361,7 @@ custom_filter = nil
 local destroyed_before_ship_return = destroyed
 game = 3
 run(35)
-check(destroyed == destroyed_before_ship_return + 26 and ClonediversCisFleet.count == 43,
+check(destroyed == destroyed_before_ship_return + 23 and ClonediversCisFleet.count == 41,
     'did not rearm cleanly on return to ship')
 check(ClonediversCisFleet.scene == 'ship' and #ClonediversCisFleet.orbital_origins.friendly == 0,
     'failed to clear surface orbital_origins on return to ship')
@@ -329,10 +370,11 @@ check(ClonediversCisFleet.scene == 'ship' and #ClonediversCisFleet.orbital_origi
 local total_spawned_before_shutdown = spawned
 local destroyed_before_shutdown = destroyed
 local a, b = shutdown('marker')
-check(a == 'shutdown' and b == 'marker' and destroyed == destroyed_before_shutdown + 43,
+check(a == 'shutdown' and b == 'marker' and destroyed == destroyed_before_shutdown + 41,
     'shutdown cleanup or returns failed')
 run(40)
 check(spawned == total_spawned_before_shutdown, 'respawned after shutdown')
+for _,row in ipairs(ClonediversCisFleet.units) do check(row.hex~='1d3164c519d7b0c1','removed Acclamator retained') end
 check(original_calls > 18650, 'original update callback not preserved')
 
 -- 10. Partial spawn fault cleans up its own units without retry storm and propagates original errors
@@ -357,4 +399,4 @@ local ok, err = pcall(update, 0.1)
 check(not ok and tostring(err):find('original callback sentinel', 1, true), 'swallowed original error')
 stingray.Unit.num_scene_graph_items = real_nodes
 
-print('CIS fleet v0.3.1: ship+surface battle, array+hash orbital_origins, world-loss/dead-cap pruning, 30-min zero-leak pool, fallbacks, and lifecycle tests PASSED')
+print('Isolated Acclamator-free fleet: ship+surface battle, array+hash orbital_origins, world-loss/dead-cap pruning, 30-min zero-leak pool, fallbacks, and lifecycle tests PASSED')

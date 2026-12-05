@@ -875,6 +875,33 @@ static int EntityAlive(uint32_t entity, void* ctx)
     return 1;
 }
 
+/* Explicit autonomous payloads: no player-credit high-level API fallback. */
+#include "autonomous_emitters.h"
+static CaSourceCache g_auto_sources[2];
+static unsigned g_auto_refused,g_auto_accepted;
+static int ChaosAutoAllowed(uint32_t entity,uint64_t resource,int friendly,void* user)
+{
+    (void)user;
+    if(friendly)return CaSeafResource(resource) ||
+        (entity==g_atte.entity && resource==CHAOS_ENTITY_EXO49_ATTE);
+    if(resource==CHAOS_ENTITY_GUNSHIP)return 1;
+    for(int i=0;i<CD_ALIAS_N;++i)
+        if(resource==kCdAliasSpecs[i].base || (g_owned_alias.resources[i] && resource==g_owned_alias.resources[i]))return 1;
+    return 0;
+}
+static int ChaosAutoPayload(int explosion,int friendly,uint32_t preferred,uint64_t resource,
+                            uint32_t type,const float* position,const float* direction,const char* consumer)
+{
+    CaContext base={hf,self,EntityAlive,NULL,0},selected={0};uint32_t entity=0;
+    int rc=0;
+    if(CaChooseSource(&base,&g_auto_sources[friendly?1:0],ChaosAutoAllowed,friendly,
+                      preferred,resource,&selected,&entity))
+        rc=explosion?CaExplosion(&selected,entity,friendly,type,position):
+                     CaProjectile(&selected,entity,friendly,type,position,direction);
+    CaReport(&base,consumer,entity?entity:preferred,selected.resource?selected.resource:resource,friendly,rc,&g_auto_refused,&g_auto_accepted);
+    return rc;
+}
+
 static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
 {
     if (g_em_snap.valid && (now_age - g_em_snap.captured_age) >= 0.0 && (now_age - g_em_snap.captured_age) < 0.20) {
@@ -2396,9 +2423,25 @@ static void PickRoleArrayAndRowsEx(int faction, int diff, int count, uint32_t ro
     int pool_n = n_weighted > 0 ? n_weighted : n_avail;
     int heavy_used = 0;
     for (int i = 0; i < count && i < 6; i++) {
-        int eligible[CHAOS_CURATED_PER_FACTION], eligible_n = 0;
-        for (int p = 0; p < pool_n; ++p)
-            if (!heavy_used || pool[p] < 6) eligible[eligible_n++] = pool[p];
+        int eligible[CHAOS_CURATED_PER_FACTION * 2], eligible_n = 0;
+        for (int p = 0; p < pool_n; ++p) {
+            int row = pool[p];
+            if (heavy_used && row >= 6) continue;
+            eligible[eligible_n++] = row;
+            /* One extra ticket for verified eligible rocket infantry; no extra actors. */
+            if (n_weighted > 0 && faction == CHAOS_BOTS && diff >= 11 && diff <= 12 &&
+                (g_host_opts.chaos_intensity == CD_CHAOS_CLONE_WARS ||
+                 g_host_opts.chaos_intensity == CD_CHAOS_ULTRAKILL) &&
+                g_rosters[faction][row].entity_hash == 0x2A12104F2853AE16ULL)
+                eligible[eligible_n++] = row;
+            /* Two tickets per eligible Voteless, one per Overseer; no new rows/actors. */
+            if (n_weighted > 0 && faction == CHAOS_SQUIDS && diff >= 11 && diff <= 12 &&
+                (g_host_opts.chaos_intensity == CD_CHAOS_CLONE_WARS || g_host_opts.chaos_intensity == CD_CHAOS_ULTRAKILL) &&
+                (g_rosters[faction][row].entity_hash == 0x78E1497571012C47ULL ||
+                 g_rosters[faction][row].entity_hash == 0x0ADC9F9173AD8E1DULL ||
+                 g_rosters[faction][row].entity_hash == 0x44458A2C52B002FBULL))
+                eligible[eligible_n++] = row;
+        }
         int slot = eligible_n > 0 ? eligible[NextRand() % (uint32_t)eligible_n] : 0;
         if (slot >= 6) heavy_used = 1; /* At most one heavy per six-unit batch. */
         row_idx_out[i] = slot;
@@ -2717,6 +2760,33 @@ static int D12RatioAdmission(uintptr_t gbase,int faction,int requested)
     if(clock_state.age<last || clock_state.age-last>=5.0){last=clock_state.age;
         hf->log(self,"CHAOS_D12_RATIO_ADMISSION: faction=%d requested=%d admitted=%d ratio_room=%d known_native=%d deferred=%d,%d,%d unknown_native_no_entitlement=1 capacity_unchanged=1",faction,requested,accepted,room,g_native_faction>=0&&g_native_faction<3?observation.known_live[g_native_faction]:0,deferred[0],deferred[1],deferred[2]);}
     return accepted;
+}
+
+/* Called only for an already-popped UNSENT job whose ordinary ratio room is0.
+ * Surplus unsent promises must not deadlock the still-entitled requests. */
+static int D12PoppedUnsentSurplus(uintptr_t gbase,int faction)
+{
+    ChaosPopulationObservation observation;
+    if(!D12OwnedScope(gbase) || faction<0 || faction>=CHAOS_FACTIONS ||
+       !ChaosReadD12Observation(&observation) || !observation.context_generation ||
+       !observation.context_health)return 0;
+    int deferred[3];D12RatioDeferred(deferred);
+    int queued=0;
+    for(uint32_t q=0;q<g_spawn_queue.count;++q)
+        if(g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].faction==faction)++queued;
+    if(queued<=0 || deferred[faction]<queued)return 0;
+    /* Local proof only. Never modify private pending, reservations or cargo. */
+    deferred[faction]-=queued;
+    int entitlement=ChaosD12RatioRoom(g_native_faction,observation.known_live,
+                                     observation.possible,deferred,faction);
+    if(entitlement<=0 || queued<entitlement)return 0;
+    static double last[3]={-100.0,-100.0,-100.0};
+    if(clock_state.age<last[faction] || clock_state.age-last[faction]>=5.0){
+        last[faction]=clock_state.age;
+        hf->log(self,"CHAOS_D12_UNSENT_CANCEL: faction=%d reason=d12_unsent_ratio_surplus remaining_same_faction_queue=%d entitlement_excluding_unsent_queue=%d constructor_sent=0 issued_debt_untouched=1",
+                faction,queued,entitlement);
+    }
+    return 1; /* Pop already removed exactly this promise; do not requeue it. */
 }
 
 static int ChooseTheaterPopulationFactionInternal(uintptr_t gbase, int native, int diff, int batch,int physical_only)
@@ -3040,7 +3110,7 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
             g_pending.squad_size = transport_troops;
 
             if (faction == CHAOS_BOTS && g_bot_smoke_resident && hf->spawn_explosion) {
-                hf->spawn_explosion(self, CHAOS_EXPLOSION_G3_SMOKE, anchor);
+                ChaosAutoPayload(1,0,0,0,CHAOS_EXPLOSION_G3_SMOKE,anchor,NULL,"bot-drop-smoke");
             }
 
             uint64_t ship = (faction == CHAOS_BOTS) ? CHAOS_ENTITY_DROPSHIP : CHAOS_ENTITY_WARPSHIP;
@@ -4152,6 +4222,13 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         int allow_bg = ((uint64_t)g_em_snap.walking_ai_slots+(unsigned)(D12OwnedScope(gbase)?D12UnseenPotential(0):NormalUnseenPotential()) < bg_walk_cap) ? 1 : 0;
         if (!ChaosSpawnQueuePopEligible(&g_spawn_queue, allow_bg, &job)) break;
         if (job.faction >= CHAOS_FACTIONS || job.row_slot >= CHAOS_CURATED_PER_FACTION) continue;
+        /* Pop excluded this unsent job's own promise exactly once. Other queued,
+         * private pending and irrevocable original cargo still consume quota. */
+        if (D12OwnedScope(gbase) && D12RatioAdmission(gbase,(int)job.faction,1)<=0) {
+            if(D12PoppedUnsentSurplus(gbase,(int)job.faction))continue;
+            OwnedAliasWait(&job,"d12_current_ratio_quota");
+            continue;
+        }
         if(D12OwnedScope(gbase) && D12OwnedGlobalRoom(gbase,director,(int)job.faction+3)<=0){OwnedAliasWait(&job,"d12_fresh_capacity_or_lifetime");continue;}
         if (!((int)job.faction == g_native_faction ||
               (g_faction_resident[job.faction] && PeersReadyForFaction(gbase, (int)job.faction)))) {
@@ -4446,7 +4523,7 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
                     uint32_t proj = (b->faction == UK_VIRTUAL_FACTION_CLONES)
                                     ? HF_PROJECTILE_LAS12_SAI
                                     : HF_PROJECTILE_LAS58_TALON;
-                    int fired = hf->spawn_projectile(self, proj, muzzle, dir);
+                    int fired = ChaosAutoPayload(0,b->faction==UK_VIRTUAL_FACTION_CLONES,0,0,proj,muzzle,dir,"regiment");
                     g_ultrakill.salvo_budget_tokens -= 1.0f;
                     if (ProjectileExecuted(fired)) ++g_ultrakill.salvos_fired_total;
                     b->fire_cooldown = 1.05f + (float)(NextRand() % 800u) * 0.001f;
@@ -5035,7 +5112,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                                            ? HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN
                                            : HF_PROJECTILE_LAS12_SAI)
                                         : HF_PROJECTILE_LAS58_TALON;
-                        int fired = hf->spawn_projectile(self, proj, muzzle, dir);
+                        int fired = ChaosAutoPayload(0,g_air_runs.strafe_is_friendly,0,0,proj,muzzle,dir,"air-strafe");
                         if ((fired == HF_ACT_WAITING && !g_air_runs.strafe_wait_logged) ||
                             (fired != HF_ACT_WAITING && (step == 0 || fired == 0)))
                             hf->log(self, "CHAOS_AIR_PAYLOAD: run=%u friendly=%d profile=%d step=%d kind=projectile type=%u rc=%d outcome=%s",
@@ -5069,7 +5146,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                         int release = profile == 6 ? step == 4 : (step == 2 || step == 4 || step == 6);
                         if (profile > 0 && profile < 8 && release &&
                             ChaosPointClearOfPlayers(impact, living_pos, living_players, clearance)) {
-                            int rc = hf->spawn_explosion(self, payloads[profile], impact);
+                            int rc = ChaosAutoPayload(1,1,0,0,payloads[profile],impact,NULL,"friendly-air");
                             if (rc != HF_ACT_WAITING || !g_air_runs.strafe_wait_logged)
                                 hf->log(self, "CHAOS_AIR_PAYLOAD: run=%u friendly=1 profile=%d step=%d kind=explosion type=%u rc=%d outcome=%s pos=(%.1f,%.1f,%.1f)",
                                     g_air_runs.strafe_run_id, profile, step, payloads[profile], rc,
@@ -5082,7 +5159,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                             }
                         }
                     } else if (!g_air_runs.strafe_is_friendly && (drop_bomb || vulture_blast)) {
-                        (void)hf->spawn_explosion(self, HF_EXPLOSION_ORBITAL_120MM_HE_BARRAGE_SHELL_IMPACT_2, impact);
+                        (void)ChaosAutoPayload(1,0,0,0,HF_EXPLOSION_ORBITAL_120MM_HE_BARRAGE_SHELL_IMPACT_2,impact,NULL,"enemy-air");
                     }
                 }
             }
@@ -5196,6 +5273,16 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
         }
     }
 
+    /* High-intensity Clones relies on native destroyable gunship factories.
+     * Suppress only NEW independent hull injection: existing aircraft lifecycle,
+     * native factory production and all fighter work above remain unchanged.
+     * No factory on this map means no supplemental HMP; no buildings are added. */
+    CdActiveMode gunship_mode = (g_detected_mods_mode != CD_MODE_AUTO)
+                               ? g_detected_mods_mode : g_host_opts.active_mode;
+    if (gunship_mode == CD_MODE_CLONES &&
+        (cd_host_options_active_for_difficulty(&g_host_opts, live_diff) ||
+         (live_diff == 11 && g_host_opts.chaos_intensity == CD_CHAOS_CLONE_WARS))) return;
+
     /* Periodic shootable airborne CIS HMP Gunships (0x282EB766C1FFA6A1, capped at 2 concurrent) */
     if (g_air_runs.gunship_cd_s <= 0.0f) {
         g_air_runs.gunship_cd_s = 14.0f + (float)(NextRand() % 8u);
@@ -5242,19 +5329,16 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
 
 /* ---- Deliverable 5C (Item #7): Totally Surprise Skybox Capital Ship Orbitals (Friendly & Enemy, Zero Beacon) ---- */
 
-static const ChaosSkyboxShipOrigin kDefaultFriendlySkyboxShips[5] = {
+static const ChaosSkyboxShipOrigin kDefaultFriendlySkyboxShips[2] = {
     {{-560.0f,  620.0f,  820.0f}, "venator"},
-    {{-980.0f,  220.0f,  780.0f}, "acclamator"},
-    {{-140.0f,  960.0f,  860.0f}, "acclamator"},
     {{-920.0f,  880.0f, 1080.0f}, "venator"},
-    {{-520.0f, 1180.0f, 1160.0f}, "acclamator"},
 };
 
 static const ChaosSkyboxShipOrigin kDefaultEnemySkyboxShips[5] = {
     {{ 760.0f, -720.0f,  980.0f}, "lucrehulk"},
     {{ 560.0f, -320.0f,  800.0f}, "providence"},
     {{ 180.0f, -820.0f,  840.0f}, "providence"},
-    {{1120.0f, -180.0f, 1180.0f}, "lucrehulk"},
+    {{1250.0f,  600.0f, 1180.0f}, "lucrehulk"},
     {{ 920.0f, -1120.0f, 1220.0f}, "providence"},
 };
 
@@ -5349,7 +5433,7 @@ static void PickSkyboxOrbitalOrigin(int is_friendly, ChaosSkyboxShipOrigin* out)
             *out = g_skybox_orbitals.live_friendly[idx];
             return;
         }
-        *out = kDefaultFriendlySkyboxShips[NextRand() % 5u];
+        *out = kDefaultFriendlySkyboxShips[NextRand() % (sizeof kDefaultFriendlySkyboxShips / sizeof kDefaultFriendlySkyboxShips[0])];
     } else {
         if (g_skybox_orbitals.live_enemy_count > 0) {
             uint32_t idx = NextRand() % (uint32_t)g_skybox_orbitals.live_enemy_count;
@@ -5402,7 +5486,7 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
                                                : HF_PROJECTILE_LAS58_TALON;
                         /* Fire directly from the skybox vessel's exact 3D coordinates + collinear mid-sky streak
                          * points along the identical 3D unit vector so the bolt is visible from ship to ground! */
-                        (void)hf->spawn_projectile(self, main_proj, rd->origin, dir);
+                        (void)ChaosAutoPayload(0,rd->is_friendly,0,0,main_proj,rd->origin,dir,"orbital-main");
                         const float seg_dists[2] = {240.0f, 110.0f};
                         for (int k = 0; k < 2; ++k) {
                             if (dist3d > seg_dists[k] + 20.0f) {
@@ -5411,7 +5495,7 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
                                     rd->impact[1] - dir[1] * seg_dists[k],
                                     rd->impact[2] - dir[2] * seg_dists[k]
                                 };
-                                (void)hf->spawn_projectile(self, streak_proj, mid, dir);
+                                (void)ChaosAutoPayload(0,rd->is_friendly,0,0,streak_proj,mid,dir,"orbital-streak");
                             }
                         }
                     }
@@ -5422,7 +5506,7 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
             if (rd->impact_delay_s <= 0.0f) {
                 float min_clear = rd->is_friendly ? 28.0f : 18.0f;
                 if (can_exp && ChaosPointClearOfPlayers(rd->impact, living_pos, living_players, min_clear)) {
-                    (void)hf->spawn_explosion(self, rd->explosion_type, rd->impact);
+                    (void)ChaosAutoPayload(1,rd->is_friendly,0,0,rd->explosion_type,rd->impact,NULL,"orbital-impact");
                 }
                 rd->active = 0;
             }
@@ -5669,9 +5753,9 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
                 float dir[3] = {dx / len, dy / len, dz / len};
                 float side_x = -dir[1], side_y = dir[0];
                 /* 2 dorsal heavy mass-driver kinetic slugs + 4 forward anti-personnel Republic laser bolts */
-                unsigned fired = ProjectileExecuted(hf->spawn_projectile(self, HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN, dorsal_muzzle, dir));
+                unsigned fired = ProjectileExecuted(ChaosAutoPayload(0,1,g_atte.entity,CHAOS_ENTITY_EXO49_ATTE,HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN,dorsal_muzzle,dir,"atte-dorsal"));
                 dorsal_muzzle[2] += 0.25f;
-                fired += ProjectileExecuted(hf->spawn_projectile(self, HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN, dorsal_muzzle, dir));
+                fired += ProjectileExecuted(ChaosAutoPayload(0,1,g_atte.entity,CHAOS_ENTITY_EXO49_ATTE,HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN,dorsal_muzzle,dir,"atte-dorsal"));
                 for (int b = 0; b < 4; ++b) {
                     float off = ((b & 1) ? 1.35f : -1.35f);
                     float zoff = (b < 2) ? 2.9f : 3.3f;
@@ -5680,7 +5764,7 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
                         g_atte.pos[1] + side_y * off,
                         g_atte.pos[2] + zoff
                     };
-                    fired += ProjectileExecuted(hf->spawn_projectile(self, HF_PROJECTILE_LAS12_SAI, ball_muzzle, dir));
+                    fired += ProjectileExecuted(ChaosAutoPayload(0,1,g_atte.entity,CHAOS_ENTITY_EXO49_ATTE,HF_PROJECTILE_LAS12_SAI,ball_muzzle,dir,"atte-ball"));
                 }
                 if (fired > 0u) ++g_ultrakill.atte_salvos_total;
             }
@@ -6970,7 +7054,7 @@ static void Tick(HfMod* mod, float dt, void* user)
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
 {
-    if (!api || api->version < 16 ||
+    if (!api || api->version < 20 ||
         api->size < offsetof(HfApi, set_status) + sizeof api->set_status ||
         !api->build_id || !api->build_id() || strcmp(api->build_id(), "25480438") != 0 ||
         !api->log || !api->set_status || !api->session || !api->game_state ||
@@ -7084,8 +7168,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (HasChannelSend()) api->subscribe(mod, HF_ON_MESSAGE, OnMessage, NULL, 0);
     if (HasChannelShare()) api->subscribe(mod, HF_ON_SHARE, OnShare, NULL, 0);
 
-    SetStatusOnce("Chaos Invasions 0.5.42 ready");
-    api->log(mod, "CHAOS_INIT: version=0.5.42 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
+    SetStatusOnce("Chaos Invasions 0.5.44 ready");
+    api->log(mod, "CHAOS_INIT: version=0.5.44 build=25480438 sdk=20 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
              cd_theater_preset_name(g_host_opts.theater_preset),
              ChaosD12DisplayName(),
              config.enabled, config.cooldown, config.grace, config.total_cap, config.faction_cap,

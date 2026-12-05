@@ -1,6 +1,6 @@
-Chaos Invasions 0.5.42 (`clonedivers.chaos-invasions`) adds cross-faction battles
+Chaos Invasions 0.5.44 (`clonedivers.chaos-invasions`) adds cross-faction battles
 and a distinct Difficulty 12 to Helldivers 2 build 25480438 on HellForge 0.5.
-It uses the SDK 16 ABI with SDK 20 headers and the relocated EntityManager.
+It requires SDK 20 named identity, authority and creditor capabilities and the relocated EntityManager.
 
 The native network list also needs expansion: a live city snapshot recorded
 2,392 entries in its original 2,048-entry arrays, corrupting adjacent flags and
@@ -274,3 +274,9 @@ The independent source peer covers64516 affected synthetic checks and strict
 SDK compilation. Full official42 package/build results require their own fresh
 explicit exit receipt and artifact peer. Source/package checks are not runtime
 acceptance; no publication or canonical integration is authorized here.
+
+## Unqualified combined candidate 0.5.44
+
+Explicit autonomous payloads use a fresh real nonplayer actor, current engine generation, authority, complete player lineage and native zero-credit peer. No local-avatar fallback or live NPC tag rewrite is used. Real player call-ins and native AI shots retain their existing paths. Missing or unsafe sources skip the automatic payload with bounded diagnostics; visual cadence is retained, so throughput must be runtime-qualified. Dying-hull effects precede existing removal, without a dead-owner bypass. Kill attribution and the separate TRAITOR/desertion state must be tested independently.
+
+This candidate also rechecks D12 ratio at queue dispatch, retains the native unarmed Voteless row where appropriate, limits high-intensity Clones HMP construction to native factories at D11+, and separates removal trace budget. These bounded source improvements do not promise strict live ratios, co-op qualification, or mission completion.

@@ -22,7 +22,7 @@ local mod = hf.hellforge_lua_mod('clonedivers.cis-fleet')
 if mod == nil then return true end
 
 local state = {
-    revision = '0.3.2',
+    revision = '0.3.3',
     status = 'waiting',
     units = {},
     count = 0,
@@ -74,9 +74,7 @@ local scenes = {
     [3] = {
         name = 'ship',
         friendly = {
-            { x = -620.0,  y = 1280.0, z = -110.0, yaw = -0.55, kind = 'acclamator' },
             { x = -1180.0, y = 1950.0, z = -60.0,  yaw = -0.68, kind = 'venator' },
-            { x = -260.0,  y = 2150.0, z =  95.0,  yaw = -0.42, kind = 'acclamator' },
             { x = -1450.0, y = 1350.0, z =  120.0, yaw = -0.75, kind = 'venator' },
         },
         enemy = {
@@ -84,7 +82,7 @@ local scenes = {
             { x =  240.0, y = 1420.0, z = -165.0, yaw = 2.15, kind = 'providence', variant = 1 },
             { x =  980.0, y = 1480.0, z = -190.0, yaw = 2.48, kind = 'providence', variant = 2 },
             { x =  420.0, y = 2480.0, z =  110.0, yaw = 2.25, kind = 'providence', variant = 3 },
-            { x = 1380.0, y = 2380.0, z =   85.0, yaw = 2.55, kind = 'lucrehulk' },
+            { x = 1980.0, y = 2380.0, z =   85.0, yaw = 2.55, kind = 'lucrehulk' },
         },
         fighter_pairs = 6,
         cx = -40.0,
@@ -103,16 +101,13 @@ local scenes = {
         export_origins = true,
         friendly = {
             { x = -560.0, y =  620.0, z =  820.0, yaw = -2.28, kind = 'venator' },
-            { x = -980.0, y =  220.0, z =  780.0, yaw = -1.95, kind = 'acclamator' },
-            { x = -140.0, y =  960.0, z =  860.0, yaw = -2.55, kind = 'acclamator' },
             { x = -920.0, y =  880.0, z = 1080.0, yaw = -2.32, kind = 'venator' },
-            { x = -520.0, y = 1180.0, z = 1160.0, yaw = -2.42, kind = 'acclamator' },
         },
         enemy = {
             { x =  760.0, y = -720.0, z =  980.0, yaw = 0.82, kind = 'lucrehulk' },
             { x =  560.0, y = -320.0, z =  800.0, yaw = 1.10, kind = 'providence', variant = 1 },
             { x =  180.0, y = -820.0, z =  840.0, yaw = 0.52, kind = 'providence', variant = 2 },
-            { x = 1120.0, y = -180.0, z = 1180.0, yaw = 1.25, kind = 'lucrehulk' },
+            { x = 1250.0, y =  600.0, z = 1180.0, yaw = 1.25, kind = 'lucrehulk' },
             { x =  920.0, y = -1120.0, z = 1220.0, yaw = 0.72, kind = 'providence', variant = 3 },
         },
         fighter_pairs = 8,
@@ -214,12 +209,10 @@ local function resolve_capital_candidates(spec)
         return {
             { HEX.venator, 'venator' },
             { HEX.venator_alt, 'venator' },
-            { HEX.acclamator, 'acclamator' },
             { fallback_prov, 'providence' },
         }
     elseif spec.kind == 'acclamator' then
         return {
-            { HEX.acclamator, 'acclamator' },
             { HEX.venator, 'venator' },
             { fallback_prov, 'providence' },
         }
@@ -286,9 +279,8 @@ local function launch_bolt(bolt)
     bolt.t = 0.0
     bolt.delay = 0.0
     bolt.row.active = true
-    -- Gentle broadside recoil impulse away from target
-    src.rx = src.rx - (dx / dist) * 2.4
-    src.ry = src.ry - (dy / dist) * 2.4
+    -- Cosmetic capital recoil intentionally omitted: direct impulses visibly snap hulls.
+    -- Broadside cadence/bolts remain unchanged; slow analytic drift remains continuous.
     return true
 end
 
