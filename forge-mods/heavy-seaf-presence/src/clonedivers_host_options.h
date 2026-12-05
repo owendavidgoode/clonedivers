@@ -774,7 +774,8 @@ static inline int cd_is_sw_overhaul_pack_id_(const char* s)
 {
     if (!s) return 0;
     return strncmp(s, "pack.ef3458f5-f409-4f24-8933-", 29u) == 0 ||
-           strncmp(s, "pack.b7b312b3-d764-4c7e-a287-", 29u) == 0;
+           strncmp(s, "pack.b7b312b3-d764-4c7e-a287-", 29u) == 0 ||
+           strcmp(s, "pack.e9f12495-c8e7-49f8-89d3-53538a9e9939") == 0;
 }
 
 static inline int cd_parse_sw_pack_array_(CdJsonCursor_* c, char out_ids[32][80], size_t* out_count)
@@ -880,7 +881,8 @@ static inline int cd_parse_hellforge_mods_mode(const char* text, size_t len, CdA
         }
         if (is_disabled) continue;
         if (strncmp(order_sw[i], "pack.ef3458f5-f409-4f24-8933-", 29u) == 0) has_empire = 1;
-        else if (strncmp(order_sw[i], "pack.b7b312b3-d764-4c7e-a287-", 29u) == 0) has_clones = 1;
+        else if (strncmp(order_sw[i], "pack.b7b312b3-d764-4c7e-a287-", 29u) == 0 ||
+                 strcmp(order_sw[i], "pack.e9f12495-c8e7-49f8-89d3-53538a9e9939") == 0) has_clones = 1;
     }
 
     if (has_empire && !has_clones) { *out = CD_MODE_EMPIRE; return 1; }

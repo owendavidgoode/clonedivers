@@ -892,7 +892,8 @@ static int ChaosAutoAllowed(uint32_t entity,uint64_t resource,int friendly,void*
 static int ChaosAutoPayload(int explosion,int friendly,uint32_t preferred,uint64_t resource,
                             uint32_t type,const float* position,const float* direction,const char* consumer)
 {
-    CaContext base={hf,self,EntityAlive,NULL,0},selected={0};uint32_t entity=0;
+    CaDiagnostic diagnostic;CaDiagnosticInit(&diagnostic);
+    CaContext base={hf,self,EntityAlive,NULL,0,&diagnostic},selected={0};uint32_t entity=0;
     int rc=0;
     if(CaChooseSource(&base,&g_auto_sources[friendly?1:0],ChaosAutoAllowed,friendly,
                       preferred,resource,&selected,&entity))
@@ -5225,8 +5226,10 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
      * this service. Apply that same mission clock to NEW hostile air/HMP dispatch.
      * Preload, friendly Eagle cadence and already-owned active payloads remain
      * serviced above; do not despawn, hide or make existing enemies invulnerable.
-     * Freeze hostile cooldowns during grace so they cannot burst at its boundary. */
-    if (!isfinite(clock_state.age) || clock_state.age < (double)config.grace) return;
+     * Also honor the existing full-avatar D12 respawn window. Friendly work and
+     * in-flight payloads above remain unchanged; freeze NEW hostile cooldowns. */
+    if (!isfinite(clock_state.age) || clock_state.age < (double)config.grace ||
+        ChaosD12GroundGraceActive(gbase)) return;
 
     /* Enemy Air Presence: real diving CIS Vulture Droid strafing sorties + synchronized red LAS-58 cannon rakes */
     if (g_air_runs.enemy_cd_s <= 0.0f) {
@@ -7168,8 +7171,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (HasChannelSend()) api->subscribe(mod, HF_ON_MESSAGE, OnMessage, NULL, 0);
     if (HasChannelShare()) api->subscribe(mod, HF_ON_SHARE, OnShare, NULL, 0);
 
-    SetStatusOnce("Chaos Invasions 0.5.44 ready");
-    api->log(mod, "CHAOS_INIT: version=0.5.44 build=25480438 sdk=20 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
+    SetStatusOnce("Chaos Invasions 0.5.45 ready");
+    api->log(mod, "CHAOS_INIT: version=0.5.45 build=25480438 sdk=20 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
              cd_theater_preset_name(g_host_opts.theater_preset),
              ChaosD12DisplayName(),
              config.enabled, config.cooldown, config.grace, config.total_cap, config.faction_cap,

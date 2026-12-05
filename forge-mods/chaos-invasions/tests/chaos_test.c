@@ -5419,6 +5419,17 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     role = HF_SESSION_SOLO;
     ChaosSpawnQueueReset(&g_spawn_queue);
 
+    /* Legacy initial-clock/cadence cases below represent an already-established
+     * full avatar with no pending gear window. They rewind synthetic clocks;
+     * never inherit a fresh D12 window from the preceding unrelated Tick cases.
+     * Dedicated TestRespawnAirDirectOnly retains fresh-generation grace coverage. */
+    uint32_t air_fixture_avatars[4]={0};float air_fixture_positions[4][3]={{0}};
+    CHECK(CollectLivingPlayers((uintptr_t)g_arena_game,air_fixture_positions,air_fixture_avatars)==1);
+    g_d12_ground_grace.avatar=air_fixture_avatars[0];
+    g_d12_ground_grace.ready=1;g_d12_ground_grace.until=0;
+    mock_lg[CD_LG_DIFFICULTY_OFF]=11;
+    CHECK(ChaosLiveMissionDifficulty((uintptr_t)g_arena_game)==11);
+
     /* New hostile dispatch must respect the existing configured initial grace.
      * Force both hostile timers due, isolate friendly work, and exercise the
      * actual service repeatedly immediately before the boundary. */
@@ -5450,6 +5461,8 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(g_air_runs.gunship_cd_s >= 28.0f && g_air_runs.gunship_cd_s <= 39.0f);
         /* Custom grace also applies; temporary loss of player samples must not
          * reset the established mission clock or create a new immunity period. */
+        mock_lg[CD_LG_DIFFICULTY_OFF]=12;
+        CHECK(ChaosLiveMissionDifficulty((uintptr_t)g_arena_game)==12);
         config.grace = 60;
         clock_state.age = 59.999;
         g_air_runs.enemy_cd_s = g_air_runs.gunship_cd_s = 0.05f;
@@ -5466,6 +5479,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         clock_state.age = (double)config.grace;
         memset(&g_air_runs, 0, sizeof g_air_runs);
     }
+
 
     /* 4. Items #2 & #3 Runtime: Friendly ARC-170 + Y-Wing sorties, Enemy CIS Vulture sortie, and <= 2 airborne Gunships */
     g_air_runs.eagle_pkg_requested = g_air_runs.eagle_pkg_resident = 1;
@@ -6464,6 +6478,69 @@ static void D12HealthMap38(void);
 #include "recycler40_test.inc"
 #include "d12_ratio41_test.inc"
 #include "d12_host_cardinality42_test.inc"
+#include "factory_mode_test.inc"
+
+static void TestRespawnAirDirectOnly(HfApi* api) {
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT,12u);
+    ResetMockCountersAndModState();
+    api->difficulty_row=MockDifficultyRow;api->spawn_projectile=MockSpawnProjectile;
+    api->add_entity=MockAddEntity;api->add_stratagem=MockAddStratagem;api->stratagem_row=MockStratagemRow;
+    role=HF_SESSION_SOLO;game_state=HF_STATE_MISSION;subscriptions=ticks=0;
+    CHECK(hellforge_mod_init(api,(HfMod*)&ownership_test_api)==0);
+    CHECK(ProveChaosRuntime());g_native_faction=CHAOS_BOTS;
+    float live_players[4][3]={{100,200,10}};
+        unsigned before_checks=checks;
+        static uint8_t air_world[0xaf000],air_level[0x3000];
+        HfApi air_api=*hf;air_api.version=20;hf=&air_api;
+        uintptr_t world=(uintptr_t)air_world,level=(uintptr_t)air_level;
+        memcpy(g_arena_game+CD_LG_CONTEXT_RVA,&world,8);
+        memcpy(air_world+CD_LG_CONTEXT_OFF,&level,8);air_level[CD_LG_DIFFICULTY_OFF]=12;
+        role=HF_SESSION_SOLO;game_state=HF_STATE_MISSION;config.enabled=1;config.air_runs_enabled=1;config.grace=7;landed=1;
+        g_detected_mods_mode=CD_MODE_AUTO;g_host_opts.active_mode=CD_MODE_REGULAR;
+        memset(&g_d12_ground_grace,0,sizeof g_d12_ground_grace);
+        memset(&g_air_runs,0,sizeof g_air_runs);
+        g_air_runs.eagle_pkg_requested=g_air_runs.eagle_pkg_resident=1;
+        g_air_runs.gunship_pkg_requested=g_air_runs.gunship_pkg_resident=1;
+        g_air_runs.friendly_cd_s=1000;g_air_runs.enemy_cd_s=g_air_runs.gunship_cd_s=.05f;
+        clock_state.age=0;uint32_t avatar=77;ChaosUpdateD12GroundGrace((uintptr_t)g_arena_game,&avatar,1);
+        CHECK(g_d12_ground_grace.ready && g_d12_ground_grace.avatar==77 && g_d12_ground_grace.until==30);
+        unsigned enemy=g_ultrakill.enemy_air_runs_total,hmp=g_ultrakill.enemy_gunships_spawned_total;
+        for(int i=0;i<5;i++){clock_state.age=i;ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);}
+        CHECK(g_ultrakill.enemy_air_runs_total==enemy && g_ultrakill.enemy_gunships_spawned_total==hmp);
+        CHECK(g_air_runs.enemy_cd_s==.05f && g_air_runs.gunship_cd_s==.05f);
+        /* Native alive identity does not slide/renew the established window. */
+        clock_state.age=20;for(int i=0;i<10;i++)ChaosUpdateD12GroundGrace((uintptr_t)g_arena_game,&avatar,1);CHECK(g_d12_ground_grace.until==30);
+        /* Friendly dispatch and already-started effects continue during grace. */
+        g_air_runs.friendly_cd_s=.05f;unsigned friendly=g_ultrakill.friendly_air_runs_total;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);
+        CHECK(g_ultrakill.friendly_air_runs_total==friendly+1 && g_air_runs.strafe_burst_rem>0);
+        float flight_age=g_air_runs.strafe_age_s;ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);CHECK(g_air_runs.strafe_age_s>flight_age);
+        g_air_runs.strafe_is_friendly=0;g_air_runs.strafe_step_cd_s=1000;
+        flight_age=g_air_runs.strafe_age_s;ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);
+        CHECK(g_air_runs.strafe_age_s>flight_age && g_ultrakill.enemy_air_runs_total==enemy);
+        g_air_runs.strafe_burst_rem=0;g_air_runs.friendly_cd_s=1000;
+        clock_state.age=29.999;ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);
+        CHECK(g_ultrakill.enemy_air_runs_total==enemy && g_ultrakill.enemy_gunships_spawned_total==hmp && g_air_runs.enemy_cd_s==.05f && g_air_runs.gunship_cd_s==.05f);
+        clock_state.age=30;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);
+        CHECK(g_ultrakill.enemy_air_runs_total==enemy+1 && g_ultrakill.enemy_gunships_spawned_total==hmp+1);
+        CHECK(g_air_runs.enemy_cd_s>=3 && g_air_runs.enemy_cd_s<=4.3f && g_air_runs.gunship_cd_s>=28 && g_air_runs.gunship_cd_s<=39);
+        /* Same slot, NEW full generation renews fresh respawn admission only. */
+        clock_state.age=100;avatar=77u+(1u<<22);ChaosUpdateD12GroundGrace((uintptr_t)g_arena_game,&avatar,1);CHECK(g_d12_ground_grace.avatar==avatar && g_d12_ground_grace.until==130);
+        g_air_runs.strafe_burst_rem=0;g_air_runs.enemy_cd_s=g_air_runs.gunship_cd_s=.05f;enemy=g_ultrakill.enemy_air_runs_total;hmp=g_ultrakill.enemy_gunships_spawned_total;
+        for(int i=0;i<5;i++){clock_state.age=100+i;ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);}
+        CHECK(g_ultrakill.enemy_air_runs_total==enemy && g_ultrakill.enemy_gunships_spawned_total==hmp && g_air_runs.enemy_cd_s==.05f && g_air_runs.gunship_cd_s==.05f);
+        clock_state.age=129.999;CHECK(ChaosD12GroundGraceActive((uintptr_t)g_arena_game));clock_state.age=130;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);CHECK(g_ultrakill.enemy_air_runs_total==enemy+1);
+        /* Existing nonD12/oldSDK/co-op policy is not broadened. */
+        role=HF_SESSION_HOST;g_d12_ground_grace.ready=0;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));role=HF_SESSION_SOLO;
+        air_api.version=16;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));air_api.version=20;
+        air_level[CD_LG_DIFFICULTY_OFF]=11;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));air_level[CD_LG_DIFFICULTY_OFF]=12;
+        /* Leave/reenter reset uses actual mission reset, never timer extension. */
+        game_state=HF_STATE_SHIP;ResetMissionState();CHECK(!g_d12_ground_grace.avatar && !g_d12_ground_grace.ready && g_d12_ground_grace.until==0);
+        game_state=HF_STATE_MISSION;config.enabled=1;config.grace=7;clock_state.age=0;ChaosUpdateD12GroundGrace((uintptr_t)g_arena_game,&avatar,1);CHECK(g_d12_ground_grace.avatar==avatar && g_d12_ground_grace.until==30);
+        printf("PASS %u new actual-air-service respawn-grace assertions\n",checks-before_checks);return;
+}
 
 int main(int argc, char** argv)
 {
@@ -6607,6 +6684,8 @@ int main(int argc, char** argv)
     subscriptions = ticks = 0;
     CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 4 && ticks == 1);
     game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
+    if(getenv("CHAOS_FACTORY_MODE_ONLY")){TestFactoryModeActualAir(&api);printf("PASS %u affected setup+factory mode checks\n",checks);return 0;}
+    if(getenv("CHAOS_RESPAWN_AIR_ONLY")){TestRespawnAirDirectOnly(&api);printf("PASS %u affected setup+air checks\n",checks);return 0;}
     if(getenv("CHAOS_RECYCLER_PRESSURE_ONLY")){TestV040UltrakillD12PoolsAndCloneWarsTheater(&api);printf("PASS %u affected pressure/theater checks\n",checks);return 0;}
     TestD12HostCardinality42();
     if(getenv("CHAOS_HOST_CARDINALITY_ONLY")){printf("PASS %u HOST cardinality checks\n",checks);return 0;}

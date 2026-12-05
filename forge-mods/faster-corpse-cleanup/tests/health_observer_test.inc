@@ -52,8 +52,8 @@ static void TestHealthObserver7(const HfApi* original){
     h7_setup();cc_health_attempts_total=256;s=h7_sample(&api);CHECK(!s.ops&&!h7_api_ops&&!strcmp(s.reason,"lifetime_attempt_cap"),"health7 process256attempt cap");cc_clear_factory_lives();CHECK(cc_health_attempts_total==256,"health7 mission factory cleanup never renews lifetime budget");
     h7_setup();s=cc_health_snapshot(&api,self,0x202u,h7_desc,0);CHECK(!h7_api_ops&&!cc_health_attempts_total&&!strcmp(s.reason,"removal_log_cap"),"health7 after120log cap does no health work");
     h7_setup();HfApi short_api=api;short_api.size=offsetof(HfApi,global);s=h7_sample(&short_api);CHECK(!h7_api_ops&&!strcmp(s.reason,"sdk_reader_unavailable"),"health7 optional SDK failure never dereferences mod or calls global");
-    /* Actual unchanged factory path: all statuses must request identical removals. */
-    const HfApi* saved=hf;unsigned reference_calls[48]={0};uint32_t reference_entities[48]={0};
+    /* Actual protected factory path: only validated terminal samples permit removal. */
+    const HfApi* saved=hf;
     for(int mode=0;mode<6;++mode){
         h7_setup();g_mock_reloc_em_enabled=0;g_fake_registry_override=0;g_mock_fail_em_bulk_snapshot=0;g_mock_role=HF_SESSION_HOST;g_mock_state=HF_STATE_MISSION;
         config.enabled=1;config.extra_cleanup=1;config.seconds=5;g_corpse_explicit_delay=5;g_session_menu_edit_mtime=0;g_last_host_opts=cd_host_options_defaults();g_last_host_opts_init=1;
@@ -62,11 +62,11 @@ static void TestHealthObserver7(const HfApi* original){
         cc_removal_diagnostic_count=0;g_mock_remove_calls=0;g_last_removed_entity=0;g_removal_logs=0;g_first_removal_log[0]=0;g_remove_side_effect=mode==5?h7_remove_mutates_health:NULL;native_remove_entity=mock_remove_entity;g_remove_emits_kill=0;
         HfApi live=api;if(mode==0)live.global=NULL;else if(mode==2){memcpy(h7_record+0x14,&zero,4);memcpy(h7_record+0x19c,&dead,4);}else if(mode==3)h7_mode=2;else if(mode==4)h7_gens[0x202u]=1;hf=&live;
         for(unsigned frame=0;frame<48;++frame){unsigned before=g_mock_remove_calls;cc_factory_update((uintptr_t)g_fake_queue,.25f);unsigned called=g_mock_remove_calls-before;
-            if(!mode){reference_calls[frame]=called;reference_entities[frame]=g_last_removed_entity;}
-            else CHECK(called==reference_calls[frame]&&g_last_removed_entity==reference_entities[frame],"health7 live/terminal/readfailure/generation mismatch have IDENTICAL native removal calls per update");
+            if(!mode)CHECK(!called,"missing SDK health remains unknown and preserves actor");
+            else if(mode!=2)CHECK(!called,"live or unknown factory candidates never request removal");
         }
-        if(mode==1||mode==5)CHECK(strstr(g_first_removal_log,"health=observed_live")!=NULL,"health7 observedlive saved before actual remove even if native call changes health");
+        if(mode==1||mode==5)CHECK(!g_mock_remove_calls,"positive health prevents native remove and its health-changing side effect");
         if(mode==2)CHECK(strstr(g_first_removal_log,"health=observed_terminal")!=NULL,"health7 terminal logged from same actual removal path");
-        CHECK(g_mock_remove_calls>0&&g_last_removed_entity==0x202u,"health7 equivalence fixture exercises actual removals not vacuous zero");
+        if(mode==2)CHECK(g_mock_remove_calls>0&&g_last_removed_entity==0x202u,"terminal fixture exercises actual removal");else CHECK(!g_mock_remove_calls,"unknown or live fixture cannot infer death from phase2");
     }g_remove_side_effect=NULL;hf=saved;
 }

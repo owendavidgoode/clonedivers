@@ -44,13 +44,13 @@ static int cc_health_index(const HfApi* api,uintptr_t manager,uint32_t entity,ui
         if(pair[0]==empty){s->reason="no_health_record";return 0;}
     }s->reason="hash_probe_limit";return 0;
 }
-static CcHealthSnapshot cc_health_snapshot(const HfApi* api,HfMod* mod,uint32_t entity,const uint8_t expected_identity[24],int log_available){
+static CcHealthSnapshot cc_health_snapshot_impl(const HfApi* api,HfMod* mod,uint32_t entity,const uint8_t expected_identity[24],int log_available,int policy){
     CcHealthSnapshot s=cc_health_unknown("not_sampled");
     if(!log_available){s.reason="removal_log_cap";return s;}
     if(!entity||entity==UINT32_MAX||!expected_identity){s.reason="invalid_entity";return s;}
     if(cc_health_attempts_update>=CC_HEALTH_ATTEMPTS_PER_UPDATE){s.reason="update_attempt_cap";return s;}
-    if(cc_health_attempts_total>=CC_HEALTH_ATTEMPTS_LIFETIME){s.reason="lifetime_attempt_cap";return s;}
-    ++cc_health_attempts_update;++cc_health_attempts_total;s.sample_tick_ms=GetTickCount64();
+    if(!policy&&cc_health_attempts_total>=CC_HEALTH_ATTEMPTS_LIFETIME){s.reason="lifetime_attempt_cap";return s;}
+    ++cc_health_attempts_update;if(!policy)++cc_health_attempts_total;s.sample_tick_ms=GetTickCount64();
     if(!api||api->size<offsetof(HfApi,global)+sizeof api->global||!api->global||!api->read){s.reason="sdk_reader_unavailable";return s;}
     uintptr_t engine_cell=0,engine=0,health_cell=0,health=0,generations=0,descriptors=0,records=0,ext=0,descriptor=0;
     uint32_t size=0,count=0,index=entity&0x3fffffu;uint8_t first[24],last[24];uint8_t generation=(uint8_t)((entity>>22)&255u);
@@ -97,4 +97,10 @@ static CcHealthSnapshot cc_health_snapshot(const HfApi* api,HfMod* mod,uint32_t 
     else s.reason="initialzero_or_nonterminal_unknown";
     return s;
 }
+/* Removal policy is not disabled by process diagnostic/log saturation. It shares
+ * the original per-update SDK-op/attempt budget, and never invents dead on failure. */
+static inline CcHealthSnapshot cc_health_snapshot(const HfApi* a,HfMod* m,uint32_t e,const uint8_t d[24],int log_available)
+{return cc_health_snapshot_impl(a,m,e,d,log_available,0);}
+static CcHealthSnapshot cc_health_removal_snapshot(const HfApi* a,HfMod* m,uint32_t e,const uint8_t d[24])
+{return cc_health_snapshot_impl(a,m,e,d,1,1);}
 #endif

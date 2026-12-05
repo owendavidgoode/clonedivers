@@ -47,11 +47,11 @@ Copy-Item "$mod\..\shared\clonedivers_host_options.h" "$stage\src\clonedivers_ho
 Copy-Item "$mod\..\shared\clonedivers_em_layout.h" "$stage\src\clonedivers_em_layout.h" -Force
 Copy-Item "$mod\hellforge-mod.json","$mod\README.md","$mod\CREDITS.md","$mod\options.ini" $stage -Force
 
-$oldHostCardinalityOuter=$env:CHAOS_HOST_CARDINALITY_ONLY; $oldRatioOuter=$env:CHAOS_D12_RATIO_ONLY; $oldD12Outer=$env:CHAOS_D12_OBSERVATION_ONLY; $oldCatchupOuter=$env:CHAOS_CATCHUP_ONLY; $oldAliasOuter=$env:CHAOS_ALIAS_ONLY; $oldTelemetryOuter=$env:CHAOS_TELEMETRY_ONLY; $oldRecyclerOuter=$env:CHAOS_RECYCLER_ONLY; $oldRecyclerPressureOuter=$env:CHAOS_RECYCLER_PRESSURE_ONLY
+$oldFactoryModeOuter=$env:CHAOS_FACTORY_MODE_ONLY; $oldRespawnAirOuter=$env:CHAOS_RESPAWN_AIR_ONLY; $oldHostCardinalityOuter=$env:CHAOS_HOST_CARDINALITY_ONLY; $oldRatioOuter=$env:CHAOS_D12_RATIO_ONLY; $oldD12Outer=$env:CHAOS_D12_OBSERVATION_ONLY; $oldCatchupOuter=$env:CHAOS_CATCHUP_ONLY; $oldAliasOuter=$env:CHAOS_ALIAS_ONLY; $oldTelemetryOuter=$env:CHAOS_TELEMETRY_ONLY; $oldRecyclerOuter=$env:CHAOS_RECYCLER_ONLY; $oldRecyclerPressureOuter=$env:CHAOS_RECYCLER_PRESSURE_ONLY
 $oldTemp=$env:TEMP; $oldTmp=$env:TMP; $oldGlobal=$env:ZIG_GLOBAL_CACHE_DIR; $oldLocal=$env:ZIG_LOCAL_CACHE_DIR
 try {
     # Release lanes are explicit: inherited developer test selectors cannot skip the baseline.
-    $env:CHAOS_HOST_CARDINALITY_ONLY=$null; $env:CHAOS_D12_RATIO_ONLY=$null; $env:CHAOS_D12_OBSERVATION_ONLY=$null; $env:CHAOS_CATCHUP_ONLY=$null; $env:CHAOS_ALIAS_ONLY=$null; $env:CHAOS_TELEMETRY_ONLY=$null; $env:CHAOS_RECYCLER_ONLY=$null; $env:CHAOS_RECYCLER_PRESSURE_ONLY=$null
+    $env:CHAOS_FACTORY_MODE_ONLY=$null; $env:CHAOS_RESPAWN_AIR_ONLY=$null; $env:CHAOS_HOST_CARDINALITY_ONLY=$null; $env:CHAOS_D12_RATIO_ONLY=$null; $env:CHAOS_D12_OBSERVATION_ONLY=$null; $env:CHAOS_CATCHUP_ONLY=$null; $env:CHAOS_ALIAS_ONLY=$null; $env:CHAOS_TELEMETRY_ONLY=$null; $env:CHAOS_RECYCLER_ONLY=$null; $env:CHAOS_RECYCLER_PRESSURE_ONLY=$null
     $env:TEMP=Join-Path $mod 'build'; $env:TMP=$env:TEMP
     $env:ZIG_GLOBAL_CACHE_DIR=$globalZigCache
     $env:ZIG_LOCAL_CACHE_DIR=Join-Path $mod 'build\zig-local'
@@ -112,6 +112,30 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Experimental owned-alias regression fixture failed' }
     } finally { $env:CHAOS_ALIAS_ONLY=$oldAlias }
 
+    # Run both ownership suites against this candidate's actual production headers.
+    foreach ($ownershipLane in @('attribution','diagnostic')) {
+        & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-function -I $sdk "$mod\tests\$($ownershipLane)_test.c" -o "$mod\build\$($ownershipLane)_test.exe"
+        if ($LASTEXITCODE -ne 0) { throw "$ownershipLane fixture compilation failed" }
+        & "$mod\build\$($ownershipLane)_test.exe" | Tee-Object "$mod\build\$ownershipLane-tests.log"
+        if ($LASTEXITCODE -ne 0) { throw "$ownershipLane fixture failed" }
+    }
+
+    $respawnFixture=Join-Path $mod ('build\respawn-air-fixture-'+[guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force (Join-Path $respawnFixture 'mods\.unpacked') | Out-Null
+    try {
+        $env:CHAOS_RESPAWN_AIR_ONLY='1'
+        & "$mod\build\chaos_test.exe" $respawnFixture | Tee-Object "$mod\build\respawn-air-tests.log"
+        if ($LASTEXITCODE -ne 0) { throw 'Fresh-avatar hostile-air grace fixture failed' }
+    } finally { $env:CHAOS_RESPAWN_AIR_ONLY=$null }
+
+    $factoryModeFixture=Join-Path $mod ('build\factory-mode-fixture-'+[guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force (Join-Path $factoryModeFixture 'mods\.unpacked') | Out-Null
+    try {
+        $env:CHAOS_FACTORY_MODE_ONLY='1'
+        & "$mod\build\chaos_test.exe" $factoryModeFixture | Tee-Object "$mod\build\factory-mode-tests.log"
+        if ($LASTEXITCODE -ne 0) { throw 'Current-pack factory-only air fixture failed' }
+    } finally { $env:CHAOS_FACTORY_MODE_ONLY=$null }
+
     # 4. Standalone LuaJIT menu bridge suite
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tests\menu_test.py" | Tee-Object "$mod\build\menu-tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Menu fixture failed' }
@@ -123,7 +147,7 @@ try {
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.44.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.45.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage
@@ -134,7 +158,7 @@ try {
     Write-Host "Sha256=$zipSha"
     Write-Host "ContentHash=$folderHash"
 } finally {
-    $env:CHAOS_HOST_CARDINALITY_ONLY=$oldHostCardinalityOuter; $env:CHAOS_D12_RATIO_ONLY=$oldRatioOuter; $env:CHAOS_D12_OBSERVATION_ONLY=$oldD12Outer; $env:CHAOS_CATCHUP_ONLY=$oldCatchupOuter; $env:CHAOS_ALIAS_ONLY=$oldAliasOuter; $env:CHAOS_TELEMETRY_ONLY=$oldTelemetryOuter; $env:CHAOS_RECYCLER_ONLY=$oldRecyclerOuter; $env:CHAOS_RECYCLER_PRESSURE_ONLY=$oldRecyclerPressureOuter
+    $env:CHAOS_FACTORY_MODE_ONLY=$oldFactoryModeOuter; $env:CHAOS_RESPAWN_AIR_ONLY=$oldRespawnAirOuter; $env:CHAOS_HOST_CARDINALITY_ONLY=$oldHostCardinalityOuter; $env:CHAOS_D12_RATIO_ONLY=$oldRatioOuter; $env:CHAOS_D12_OBSERVATION_ONLY=$oldD12Outer; $env:CHAOS_CATCHUP_ONLY=$oldCatchupOuter; $env:CHAOS_ALIAS_ONLY=$oldAliasOuter; $env:CHAOS_TELEMETRY_ONLY=$oldTelemetryOuter; $env:CHAOS_RECYCLER_ONLY=$oldRecyclerOuter; $env:CHAOS_RECYCLER_PRESSURE_ONLY=$oldRecyclerPressureOuter
     $env:TEMP=$oldTemp; $env:TMP=$oldTmp; $env:ZIG_GLOBAL_CACHE_DIR=$oldGlobal; $env:ZIG_LOCAL_CACHE_DIR=$oldLocal
     if (Test-Path -LiteralPath $gameLink) {
         $gameJunction = Get-Item -LiteralPath $gameLink -Force

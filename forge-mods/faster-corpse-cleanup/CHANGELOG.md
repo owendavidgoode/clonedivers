@@ -1,3 +1,6 @@
+## 1.0.6-clonedivers.8 — isolated, runtime unqualified
+
+Optional factory removal now requires fresh, identity-valid terminal/nonpositive health. Current positive, unknown, stale, or budget-limited candidates wait, including after diagnostic caps expire. The shared64-operation/four-attempt health budget is unchanged; fully validated throughput may be lower and more bodies may remain until native cleanup. Native cleanup, authority, age/resource/queue/actor caps and decay settings are unchanged. Current Clones/Empire package IDs are recognized. This is not a demonstrated disappearance, memory-pressure or crash cure.
 # Changes
 
 ## 1.0.6

@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.chaos-invasions",
   "name": "Chaos Invasions",
-  "version": "0.5.44",
-  "description": "Chaos Invasions 0.5.44 candidate for build25480438/SDK20: current-queue ratio admission, native unarmed troop variety, D11 Clones factory-only HMP scope, separate removal tracing, and explicit zero-credit autonomous actor payloads. Runtime qualification pending.",
+  "version": "0.5.45",
+  "description": "Chaos Invasions 0.5.45 candidate for build25480438/SDK20: current Clones pack mode detection, factory-only HMP scope, fresh-avatar hostile-air grace, and first-failed-stage autonomous ownership diagnostics. Current-queue faction admission and unarmed troop variety retained. Runtime qualification pending.",
   "gameplay": true,
   "code": {
     "dll": "chaos_invasions.dll",

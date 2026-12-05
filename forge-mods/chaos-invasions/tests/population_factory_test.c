@@ -5419,6 +5419,17 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     role = HF_SESSION_SOLO;
     ChaosSpawnQueueReset(&g_spawn_queue);
 
+    /* Legacy initial-clock/cadence cases below represent an already-established
+     * full avatar with no pending gear window. They rewind synthetic clocks;
+     * never inherit a fresh D12 window from the preceding unrelated Tick cases.
+     * Dedicated TestRespawnAirDirectOnly retains fresh-generation grace coverage. */
+    uint32_t air_fixture_avatars[4]={0};float air_fixture_positions[4][3]={{0}};
+    CHECK(CollectLivingPlayers((uintptr_t)g_arena_game,air_fixture_positions,air_fixture_avatars)==1);
+    g_d12_ground_grace.avatar=air_fixture_avatars[0];
+    g_d12_ground_grace.ready=1;g_d12_ground_grace.until=0;
+    mock_lg[CD_LG_DIFFICULTY_OFF]=11;
+    CHECK(ChaosLiveMissionDifficulty((uintptr_t)g_arena_game)==11);
+
     /* New hostile dispatch must respect the existing configured initial grace.
      * Force both hostile timers due, isolate friendly work, and exercise the
      * actual service repeatedly immediately before the boundary. */
@@ -5450,6 +5461,8 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(g_air_runs.gunship_cd_s >= 28.0f && g_air_runs.gunship_cd_s <= 39.0f);
         /* Custom grace also applies; temporary loss of player samples must not
          * reset the established mission clock or create a new immunity period. */
+        mock_lg[CD_LG_DIFFICULTY_OFF]=12;
+        CHECK(ChaosLiveMissionDifficulty((uintptr_t)g_arena_game)==12);
         config.grace = 60;
         clock_state.age = 59.999;
         g_air_runs.enemy_cd_s = g_air_runs.gunship_cd_s = 0.05f;

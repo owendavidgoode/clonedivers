@@ -13,7 +13,50 @@ $compiler=Join-Path $workspace 'tools\zig'
 $out=Join-Path $mod 'dist'
 $fixture=Join-Path $mod ('build\fixture-'+[guid]::NewGuid().ToString('N'))
 
-if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+# Resolve each existing directory component, including a short-path workspace junction.
+function Resolve-CleanupBuildPath([string]$Path,[int]$LinkDepth=0) {
+    if($LinkDepth -gt 16){throw "Build-path link resolution exceeds16 links"}
+    $absolute=[IO.Path]::GetFullPath($Path)
+    $root=[IO.Path]::GetPathRoot($absolute)
+    $resolved=$root
+    foreach($part in $absolute.Substring($root.Length).Split([char[]]'\/',[StringSplitOptions]::RemoveEmptyEntries)) {
+        $resolved=Join-Path $resolved $part
+        if(Test-Path -LiteralPath $resolved) {
+            $item=Get-Item -LiteralPath $resolved -Force
+            if($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                # FileSystem provider Target is available in Windows PowerShell5.1.
+                # Only a single explicit absolute local target is accepted; unknown
+                # reparse types, relative targets and remote/device paths fail closed.
+                $targets=@($item.Target)
+                if($item.LinkType -notin @('Junction','SymbolicLink') -or $targets.Count -ne 1 -or
+                   !($targets[0] -is [string]) -or $targets[0] -notmatch '^[A-Za-z]:[\\/]') {
+                    throw "Unsupported or ambiguous build-path reparse point: $resolved"
+                }
+                $resolved=Resolve-CleanupBuildPath $targets[0] ($LinkDepth+1)
+            }
+        }
+    }
+    [IO.Path]::GetFullPath($resolved).TrimEnd('\','/')
+}
+function Remove-CleanupBuildDirectory([string]$Path,[string]$AllowedRoot) {
+    if(!(Test-Path -LiteralPath $Path)){return}
+    $item=Get-Item -LiteralPath $Path -Force
+    if(!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Refusing non-directory/reparse deletion target: $Path"
+    }
+    $resolved=Resolve-CleanupBuildPath $Path
+    $allowed=(Resolve-CleanupBuildPath $AllowedRoot)+[IO.Path]::DirectorySeparatorChar
+    if(!$resolved.StartsWith($allowed,[StringComparison]::OrdinalIgnoreCase)) {
+        throw "Build deletion target escapes allowed root: $resolved"
+    }
+    if(Get-ChildItem -LiteralPath $Path -Recurse -Force | Where-Object {$_.Attributes -band [IO.FileAttributes]::ReparsePoint} | Select-Object -First 1) {
+        throw "Refusing recursive deletion containing reparse points: $resolved"
+    }
+    Remove-Item -LiteralPath $Path -Recurse -Force
+}
+$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.8.zip'
+if(Test-Path -LiteralPath $expectedZip){throw "Archive already exists; preserve it and choose an explicit fresh output directory: $expectedZip"}
+Remove-CleanupBuildDirectory $stage (Join-Path $mod 'build\workspace\mods')
 New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$out,$globalZigCache | Out-Null
 $cliSdk = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'
 $sdkSource = if (Test-Path -LiteralPath (Join-Path $cliSdk 'hellforge_mod.h')) { $cliSdk } else { 'D:\ClaudeWork\hellforge-src\native\mod-sdk' }
@@ -54,16 +97,19 @@ try {
     & "$mod\build\corpse_cleanup_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Unit test execution failed' }
 
+    # Functional current-health protection must remain in the official lane.
+    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -I $sdk -I "$mod\src" -I (Join-Path (Split-Path $mod -Parent) 'shared') "$mod\tests\live_protection_test.c" -o "$mod\build\live_protection_test.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'Live protection test compilation failed' }
+    & "$mod\build\live_protection_test.exe" | Tee-Object "$mod\build\live-protection-tests.log"
+    if ($LASTEXITCODE -ne 0) { throw 'Live protection tests failed' }
     # 4. Package zip & compute SHA-256 + ContentHash
-    Get-ChildItem -LiteralPath $out -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
+    # Preserve every prior release/rollback ZIP; expected version collision refused before build.
+    if(Test-Path -LiteralPath $expectedZip){throw "Archive appeared during build; refusing overwrite: $expectedZip"}
     & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"
     if ($LASTEXITCODE -ne 0) { throw 'HellForge.Cli package-mod failed' }
 
-    $zipPath = Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.6-diagnostic.zip'
-    if (!(Test-Path -LiteralPath $zipPath)) {
-        $found = Get-ChildItem -LiteralPath $out -Filter '*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if ($found) { Copy-Item -LiteralPath $found.FullName -Destination $zipPath -Force }
-    }
+    $zipPath = Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.8.zip'
+    if (!(Test-Path -LiteralPath $zipPath)) { throw "Official package did not produce exact expected archive: $zipPath" }
     $zipItem = Get-Item -LiteralPath $zipPath
     $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson = & $CliPath mod-hash --mod $stage
@@ -75,5 +121,5 @@ try {
     Write-Host "ContentHash=$folderHash"
 } finally {
     $env:TEMP=$oldTemp; $env:TMP=$oldTmp; $env:ZIG_GLOBAL_CACHE_DIR=$oldGlobal; $env:ZIG_LOCAL_CACHE_DIR=$oldLocal
-    if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-CleanupBuildDirectory $fixture (Join-Path $mod 'build')
 }

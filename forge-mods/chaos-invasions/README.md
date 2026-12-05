@@ -1,4 +1,6 @@
-Chaos Invasions 0.5.44 (`clonedivers.chaos-invasions`) adds cross-faction battles
+Chaos Invasions 0.5.45 (`clonedivers.chaos-invasions`) adds cross-faction battles
+
+Candidate follow-up: fresh D12 avatar grace also pauses new hostile air dispatch, with friendly and in-flight effects retained; first-failed-stage ownership diagnostics added. Runtime acceptance remains pending.
 and a distinct Difficulty 12 to Helldivers 2 build 25480438 on HellForge 0.5.
 It requires SDK 20 named identity, authority and creditor capabilities and the relocated EntityManager.
 

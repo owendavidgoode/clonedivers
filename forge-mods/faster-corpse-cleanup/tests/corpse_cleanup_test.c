@@ -338,6 +338,7 @@ static void run_all_target_sweeps(int frames)
 
 #include "health_observer_test.inc"
 
+#include "terminal_health_fixture.inc"
 int main(int argc, char** argv)
 {
     const char* root = (argc > 1) ? argv[1] : "D:\\ClaudeWork\\workstreams-v21\\code-mods\\faster-corpse-cleanup\\build\\fixture";
@@ -372,7 +373,8 @@ int main(int argc, char** argv)
     api.mod_folder = mock_mod_folder;
     api.mods = mock_mods;
     api.component_record = mock_component_record;
-    api.read = mock_read;
+    api.read = h8_read;
+    api.global = h8_global;
     api.write = mock_write;
     api.on = mock_on;
     api.on_game_thread = mock_on_game_thread;
@@ -556,8 +558,8 @@ int main(int argc, char** argv)
     }
     cc_factory_update((uintptr_t)g_fake_queue, 0.016f);
     CHECK(s_active_reaper_tier == 3u && fabsf(s_effective_delay_s) < 1e-4f &&
-          g_mock_remove_calls >= before_turbo_removes + 4u,
-          "count=300 (>128) + critical exhaustion (em_free < 350) reaps all 4 phase-2 corpses at 0.0s delay");
+          g_mock_remove_calls == before_turbo_removes + 2u,
+          "count=300 (>128) + critical exhaustion (em_free < 350) reaps two positively terminal corpses within shared64op health budget; hard4 cap unchanged");
 
     /* 7b. Default clone-wars preset gates on live mission difficulty >= 12 (D1..11 stay at 5.0s; D12 persists >=15s under healthy headroom!) */
     uint8_t* mock_ctx = (uint8_t*)calloc(1, 0xAF000u);
@@ -681,7 +683,7 @@ int main(int argc, char** argv)
         factory_credit = 100.0f;
         cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
         unsigned removed_one_tick = g_mock_remove_calls - before_throttle;
-        CHECK(removed_one_tick == 4u, "Tier 1 throttles removals strictly to 4/tick even when 16 aged corpses are ready");
+        CHECK(removed_one_tick == 2u && removed_one_tick <= 4u, "Tier1 preserves hard4 cap and shared64op budget permits two fully revalidated removals");
 
         g_mock_reloc_em_enabled = 0;
         g_fake_registry_override = 0u;

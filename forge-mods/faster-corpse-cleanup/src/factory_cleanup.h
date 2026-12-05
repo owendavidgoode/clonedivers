@@ -368,7 +368,12 @@ static void cc_factory_row(uintptr_t root,uintptr_t queue,uintptr_t at,const uin
     uint32_t index=(uint32_t)((descriptor-em_base)/24u);
     int queued=cc_factory_pending(root,index);
     if(queued){life->retry_at=life->elapsed+(queued>0?1.f:.25f);life->next_check=life->retry_at;return;}
-    CcHealthSnapshot health_before_request=cc_health_snapshot(hf,self,entity,identity,cc_removal_diagnostic_count<CC_REMOVAL_DIAGNOSTIC_LIMIT);
+    CcHealthSnapshot health_before_request=cc_health_removal_snapshot(hf,self,entity,identity);
+    /* Native phase2 alone cannot override contradictory current positive health.
+     * Missing/stale/budget-limited samples never establish death. */
+    if(!health_before_request.identity_valid||!health_before_request.current_valid||
+       !health_before_request.life_valid||health_before_request.current>0||health_before_request.life<2u)
+    {life->retry_at=life->elapsed+.25f;life->next_check=life->retry_at;return;}
     uint8_t again[24],current[64];uint32_t count;
     if(!cc_memory(descriptor,again,24)||memcmp(again,identity,24)||
        cc_pointer(factory_game+0x346BF98)!=root||cc_pointer(factory_game+0x346D500)!=queue||

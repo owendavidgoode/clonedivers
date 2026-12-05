@@ -1,3 +1,6 @@
+## 1.0.6-clonedivers.8 — isolated, runtime unqualified
+
+Optional factory removal now requires fresh, identity-valid terminal/nonpositive health. Current positive, unknown, stale, or budget-limited candidates wait, including after diagnostic caps expire. The shared64-operation/four-attempt health budget is unchanged; fully validated throughput may be lower and more bodies may remain until native cleanup. Native cleanup, authority, age/resource/queue/actor caps and decay settings are unchanged. Current Clones/Empire package IDs are recognized. This is not a demonstrated disappearance, memory-pressure or crash cure.
 # Faster Corpse Cleanup 1.0.6
 
 Shortens how long enemy corpses remain. The Mod Options Menu provides an enable switch, a cleanup delay from 0 to 120 seconds, and Extra corpse cleanup. The default delay is 5 seconds; 120 selects original game timers. Zero requests the earliest cleanup after the game confirms a corpse. Death animations and wreck effects can last longer than the selected delay.

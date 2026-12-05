@@ -1,13 +1,20 @@
 #ifndef CHAOS_AUTONOMOUS_ATTRIBUTION_H
 #define CHAOS_AUTONOMOUS_ATTRIBUTION_H
-/* SDK16 named/pinned functions and globals; no new native offsets, hooks or tag writes.
- * Call only from the existing game-thread Tick. Legacy player actions are never called. */
+/* SDK20 existing reads only. Diagnostic context is private to one payload call;
+ * it cannot grant eligibility and is not shared across reentrant consumers. */
 typedef struct CaPayload { uint32_t kind,type,count; uint64_t packages[2]; } CaPayload;
 #include "autonomous_payloads.h"
+#define CA_DIAGNOSTIC_CONTEXT 1
+typedef struct CaDiagnostic { const char* stage; const char* phase; const char* last_candidate; int creditor_observation; } CaDiagnostic;
+static void CaDiagnosticInit(CaDiagnostic* d){d->stage="begin";d->phase="selection";d->last_candidate="none";d->creditor_observation=-1;}
 typedef struct CaContext {
     const HfApi* api; HfMod* mod;
     int (*alive)(uint32_t entity,void* user); void* user; uint64_t resource;
+    CaDiagnostic* diagnostic;
 } CaContext;
+static void CaStage(const CaContext* c,const char* stage){if(c && c->diagnostic)c->diagnostic->stage=stage;}
+static void CaPhase(const CaContext* c,const char* phase){if(c && c->diagnostic)c->diagnostic->phase=phase;}
+static void CaCandidateFailed(const CaContext* c){if(c && c->diagnostic)c->diagnostic->last_candidate=c->diagnostic->stage;}
 static int CaRead(const CaContext* c,uintptr_t at,void* out,size_t size)
 { return at>=0x10000u && c->api->read(at,out,size)==0; }
 /* -1 unreadable/probe exhausted; 0 definitively absent; 1 found. */
@@ -40,8 +47,6 @@ static int CaMission(const CaContext* c)
     HfSession s={0};s.role=UINT32_MAX;c->api->session(c->mod,&s);
     return s.role==HF_SESSION_SOLO || s.role==HF_SESSION_HOST;
 }
-/* SDK20's authoritative engine handle index, independently of possibly stale
- * HealthManager rows. This is the named global, not a guessed native offset. */
 static int CaCurrentGeneration(const CaContext* c,uint32_t entity)
 {
     HfEngineEntityIndex* engine=hf_global_EngineEntityIndex(c->mod);
@@ -51,56 +56,65 @@ static int CaCurrentGeneration(const CaContext* c,uint32_t entity)
         CaRead(c,(uintptr_t)engine+offsetof(HfEngineEntityIndex,generations),&generations,8) &&
         CaRead(c,generations+index,&generation,1) && generation==(uint8_t)((entity>>22)&0xffu);
 }
-/* Every payload uses an explicitly selected real actor root, never a weapon chain.
- * Existing live inventory proves NPC roots may have NO Wieldable row or wielder0.
- * Definite absence/zero/self is accepted only after fresh complete descriptor,
- * authority/player/faction checks and the documented native CreditorOf returns0.
- * Unknown maps, inherited wielders and nonzero credit always refuse. */
 static int CaEmitter(const CaContext* c,uint32_t entity,int friendly)
 {
-    if(!CaMission(c) || !entity || entity==UINT32_MAX || entity==0x7fffu ||
-       !CaCurrentGeneration(c,entity) || !c->alive(entity,c->user) || c->api->is_authority(c->mod,entity)!=1)return 0;
+    if(c && c->diagnostic)c->diagnostic->creditor_observation=-1;
+    CaStage(c,"mission_or_api");if(!CaMission(c))return 0;
+    CaStage(c,"source_invalid_entity");if(!entity || entity==UINT32_MAX || entity==0x7fffu)return 0;
+    CaStage(c,"source_generation");if(!CaCurrentGeneration(c,entity))return 0;
+    CaStage(c,"source_alive");if(!c->alive(entity,c->user))return 0;
+    CaStage(c,"source_authority");if(c->api->is_authority(c->mod,entity)!=1)return 0;
     HfPlayerManager* players=hf_global_PlayerManager(c->mod);uint32_t count=0;
+    CaStage(c,"player_table");
     if(!players || !CaRead(c,(uintptr_t)players+offsetof(HfPlayerManager,count),&count,4) || !count || count>4u)return 0;
-    for(uint32_t i=0;i<count;++i){uint32_t network=0;
-        /* SDK PlayerManager documents each Helldiver network id at +3A8+20*i. */
-        uint32_t player_life=0;
+    for(uint32_t i=0;i<count;++i){uint32_t network=0,player_life=0;
+        CaStage(c,"player_lifecycle_or_network");
         if(!CaRead(c,(uintptr_t)players+0x2e0u+0x38u*i,&player_life,4) || player_life!=3u ||
            !CaRead(c,(uintptr_t)players+0x3a8u+0x20u*i,&network,4) || network==0x7fffu)return 0;
         uint32_t avatar=c->api->entity_of_network(c->mod,network);
-        if(!avatar || avatar==UINT32_MAX || avatar==entity)return 0;
+        CaStage(c,"player_avatar_unresolved_or_source");if(!avatar || avatar==UINT32_MAX || avatar==entity)return 0;
     }
     HfHealthManager* hm=hf_global_HealthManager(c->mod);uint32_t hi=0,hcount=0;
     uintptr_t descriptors=0,descriptor=0,records=0;uint8_t d[24];uint32_t named=0,life=0;int32_t health=0;uint64_t resource=0;
+    CaStage(c,"health_descriptor_read");
     if(!hm || !CaHash(c,(uintptr_t)hm+0x1030u,entity,&hi) ||
        !CaRead(c,(uintptr_t)hm+offsetof(HfHealthManager,count),&hcount,4) || hi>=hcount || hcount>1048576u ||
        !CaRead(c,(uintptr_t)hm+offsetof(HfHealthManager,descriptors),&descriptors,8) ||
        !CaRead(c,descriptors+(uintptr_t)hi*8u,&descriptor,8) || !CaRead(c,descriptor,d,24) ||
        !CaRead(c,(uintptr_t)hm+offsetof(HfHealthManager,records),&records,8))return 0;
     memcpy(&resource,d,8);memcpy(&named,d+8,4);
-    if(named!=entity || resource!=c->resource || resource==0x4d1c334d294dfa97ULL || !(d[20]&1u) ||
-       !CaRead(c,records+(uintptr_t)hi*0x1b8u+0x14u,&health,4) ||
-       !CaRead(c,records+(uintptr_t)hi*0x1b8u+0x19cu,&life,4) || health<=0 || life!=0u)return 0;
+    CaStage(c,"health_descriptor_identity");
+    if(named!=entity || resource!=c->resource || resource==0x4d1c334d294dfa97ULL || !(d[20]&1u))return 0;
+    CaStage(c,"health_values_read");
+    if(!CaRead(c,records+(uintptr_t)hi*0x1b8u+0x14u,&health,4) ||
+       !CaRead(c,records+(uintptr_t)hi*0x1b8u+0x19cu,&life,4))return 0;
+    CaStage(c,"source_health_or_life");if(health<=0 || life!=0u)return 0;
     HfWieldableManager* wm=hf_global_WieldableManager(c->mod);HfTagManager* tm=hf_global_TagManager(c->mod);HfFactionManager* fm=hf_global_FactionManager(c->mod);
     uint32_t wi=0,ti=0,fi=0,wielder=0,mask=0;uintptr_t wielders=0,tags=0,masks=0;uint64_t tag=0;
-    if(!wm || !tm || !fm)return 0;
+    CaStage(c,"ownership_managers");if(!wm || !tm || !fm)return 0;
     int wieldable=CaHashQuery(c,(uintptr_t)wm+0x18u,entity,&wi);
-    if(wieldable<0 || wi>=1048576u)return 0;
+    CaStage(c,"wieldable_map");if(wieldable<0 || wi>=1048576u)return 0;
+    CaStage(c,"wielder_ancestry_or_read");
     if(wieldable==1 && (!CaRead(c,(uintptr_t)wm+offsetof(HfWieldableManager,wielders),&wielders,8) ||
        !CaRead(c,wielders+(uintptr_t)wi*4u,&wielder,4) || (wielder!=0u && wielder!=entity)))return 0;
+    CaStage(c,"tag_or_faction_map");
     if(!CaHash(c,(uintptr_t)tm+0x18u,entity,&ti) || ti>=1048576u ||
        !CaRead(c,(uintptr_t)tm+offsetof(HfTagManager,tags),&tags,8) ||
        !CaRead(c,tags+(uintptr_t)ti*8u,&tag,8) ||
        !CaHash(c,(uintptr_t)fm+0x12050u,entity,&fi) || fi>=1048576u ||
        !CaRead(c,(uintptr_t)fm+offsetof(HfFactionManager,masks),&masks,8) ||
        !CaRead(c,masks+(uintptr_t)fi*4u,&mask,4))return 0;
-    if(friendly ? !(mask&1u) : ((mask&1u) || !(mask&0xeu)))return 0;
+    CaStage(c,"source_faction");if(friendly ? !(mask&1u) : ((mask&1u) || !(mask&0xeu)))return 0;
     HfFn_CreditorOf creditor=hf_fn_CreditorOf(c->mod);
-    if(!creditor || creditor(NULL,entity)!=0u)return 0;
-    /* Tag is observed, not manufactured. Native zero credit is mandatory even
-     * for an actor with NO_KILL_CREDIT; never infer peer credit from faction. */
+    CaStage(c,"creditor_function");if(!creditor)return 0;
+    uint64_t observed_creditor=creditor(NULL,entity);
+    if(c->diagnostic)c->diagnostic->creditor_observation=observed_creditor==0u?1:0;
+    CaStage(c,"source_native_creditor");if(observed_creditor!=0u)return 0;
     (void)tag;
-    return CaCurrentGeneration(c,entity) && c->alive(entity,c->user) && c->api->is_authority(c->mod,entity)==1;
+    CaStage(c,"source_generation");if(!CaCurrentGeneration(c,entity))return 0;
+    CaStage(c,"source_alive");if(!c->alive(entity,c->user))return 0;
+    CaStage(c,"source_authority");if(c->api->is_authority(c->mod,entity)!=1)return 0;
+    CaStage(c,"emitter_validated");return 1;
 }
 static int CaPosition(const float* p)
 {if(!p)return 0;for(int i=0;i<3;++i)if(!isfinite(p[i]) || fabsf(p[i])>100000.0f)return 0;return 1;}
@@ -109,37 +123,43 @@ static int CaReady(const CaContext* c,uint32_t kind,uint32_t type)
     const CaPayload* payload=NULL;
     for(unsigned i=0;i<sizeof ca_payloads/sizeof ca_payloads[0];++i)
         if(ca_payloads[i].kind==kind && ca_payloads[i].type==type){payload=&ca_payloads[i];break;}
-    if(!payload)return 0;
+    CaStage(c,"payload_not_whitelisted");if(!payload)return 0;
     HfLiveValue v;memset(&v,0,sizeof v);
     const HfField projectile=HF_FIELD(ProjectileSettings,type);
     const HfField explosion=HF_FIELD(ExplosionSettings,damage);
-    /* get_live resolves the requested vanilla row by identity; added-row getters do not. */
+    CaStage(c,"payload_live_row");
     if(!c->api->get_live(c->mod,type,kind==1u?&projectile:&explosion,&v) ||
        v.now.type!=HF_TYPE_U32 || !isfinite(v.now.number) || v.now.number<0 || v.now.number>4294967295.0 ||
        (kind==1u && v.now.number!=(double)type))return 0;
     int waiting=0;
     for(uint32_t i=0;i<payload->count;++i){int state=c->api->load_package(c->mod,payload->packages[i]);
-        if(state==0)return 0;if(state!=HF_PACKAGE_RESIDENT)waiting=1;
-    }return waiting?HF_ACT_WAITING:HF_ACT_DONE;
+        CaStage(c,"payload_package_refused");if(state==0)return 0;if(state!=HF_PACKAGE_RESIDENT)waiting=1;
+    }
+    CaStage(c,waiting?"payload_package_waiting":"payload_ready");return waiting?HF_ACT_WAITING:HF_ACT_DONE;
 }
 static int CaProjectile(const CaContext* c,uint32_t entity,int friendly,uint32_t type,const float* p,const float* direction)
 {
-    if(!CaPosition(p) || !direction || !CaEmitter(c,entity,friendly))return 0;
+    CaPhase(c,"arguments");CaStage(c,"payload_position_or_direction");if(!CaPosition(p) || !direction)return 0;
+    CaPhase(c,"initial_emitter");if(!CaEmitter(c,entity,friendly))return 0;
+    CaPhase(c,"arguments");CaStage(c,"payload_direction");
     float d[3],len=0;for(int i=0;i<3;++i){if(!isfinite(direction[i]))return 0;len+=direction[i]*direction[i];}
     len=sqrtf(len);if(!isfinite(len) || len<1e-6f)return 0;for(int i=0;i<3;++i)d[i]=direction[i]/len;
-    int ready=CaReady(c,1u,type);if(ready!=HF_ACT_DONE)return ready;
+    CaPhase(c,"payload_ready");int ready=CaReady(c,1u,type);if(ready!=HF_ACT_DONE)return ready;
     HfFn_FireProjectile fn=hf_fn_FireProjectile(c->mod);HfProjectileSystem* system=hf_global_ProjectileSystem(c->mod);uint8_t running=0;
-    if(!fn || !system || !CaRead(c,(uintptr_t)system+offsetof(HfProjectileSystem,running),&running,1) || running!=1u || !CaEmitter(c,entity,friendly))return 0;
-    fn(system,type,p,d,entity,0,0);return HF_ACT_REQUESTED;
+    CaPhase(c,"native_dispatch");CaStage(c,"projectile_function_or_system");if(!fn || !system)return 0;
+    CaStage(c,"projectile_system_running");if(!CaRead(c,(uintptr_t)system+offsetof(HfProjectileSystem,running),&running,1) || running!=1u)return 0;
+    CaPhase(c,"final_emitter");if(!CaEmitter(c,entity,friendly))return 0;
+    fn(system,type,p,d,entity,0,0);CaPhase(c,"complete");CaStage(c,"requested");return HF_ACT_REQUESTED;
 }
 static int CaExplosion(const CaContext* c,uint32_t entity,int friendly,uint32_t type,const float* p)
 {
-    if(!CaPosition(p) || !CaEmitter(c,entity,friendly))return 0;
-    int ready=CaReady(c,2u,type);if(ready!=HF_ACT_DONE)return ready;
+    CaPhase(c,"arguments");CaStage(c,"payload_position");if(!CaPosition(p))return 0;
+    CaPhase(c,"initial_emitter");if(!CaEmitter(c,entity,friendly))return 0;
+    CaPhase(c,"payload_ready");int ready=CaReady(c,2u,type);if(ready!=HF_ACT_DONE)return ready;
     HfFn_RequestExplosion fn=hf_fn_RequestExplosion(c->mod);HfExplosionQueue* queue=hf_global_ExplosionQueue(c->mod);uint32_t count=256;
-    if(!fn || !queue || !CaRead(c,(uintptr_t)queue+offsetof(HfExplosionQueue,count),&count,4) || count>=256u || !CaEmitter(c,entity,friendly))return 0;
-    /* Zero is the documented 'no creditor peer'; the two entity arguments are REAL,
-     * freshly validated and NEVER zero/invalid/local-avatar fallback. */
-    (void)fn(queue,p,type,entity,entity,0,0,0,1,0,0,0,0,0,0);return HF_ACT_REQUESTED;
+    CaPhase(c,"native_dispatch");CaStage(c,"explosion_function_or_queue");if(!fn || !queue)return 0;
+    CaStage(c,"explosion_queue_capacity");if(!CaRead(c,(uintptr_t)queue+offsetof(HfExplosionQueue,count),&count,4) || count>=256u)return 0;
+    CaPhase(c,"final_emitter");if(!CaEmitter(c,entity,friendly))return 0;
+    (void)fn(queue,p,type,entity,entity,0,0,0,1,0,0,0,0,0,0);CaPhase(c,"complete");CaStage(c,"requested");return HF_ACT_REQUESTED;
 }
 #endif

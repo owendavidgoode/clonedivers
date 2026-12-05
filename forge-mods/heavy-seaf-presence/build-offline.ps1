@@ -73,6 +73,14 @@ try {
     & "$mod\build\heavy_seaf_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'heavy_seaf_test failed' }
 
+    # Run both ownership suites against this candidate's actual production headers.
+    foreach ($ownershipLane in @('attribution','diagnostic')) {
+        & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-function -I $sdk "$mod\tests\$($ownershipLane)_test.c" -o "$mod\build\$($ownershipLane)_test.exe"
+        if ($LASTEXITCODE -ne 0) { throw "$ownershipLane fixture compilation failed" }
+        & "$mod\build\$($ownershipLane)_test.exe" | Tee-Object "$mod\build\$ownershipLane-tests.log"
+        if ($LASTEXITCODE -ne 0) { throw "$ownershipLane fixture failed" }
+    }
+
     # 5. Package zip & compute SHA-256 + ContentHash
     # Preserve earlier candidate ZIPs as immutable rollback evidence.
     & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"
@@ -81,7 +89,7 @@ try {
 
     $cliZip = Get-ChildItem -LiteralPath $out -Filter '*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (!$cliZip) { throw 'Packaged zip not found' }
-    $zipPath = Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.12.zip'
+    $zipPath = Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.13.zip'
     if ($cliZip.FullName -ne $zipPath) {
         Copy-Item -LiteralPath $cliZip.FullName -Destination $zipPath -Force
     }
@@ -101,5 +109,11 @@ try {
         if (!($gameJunction.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Expected game junction' }
         $gameJunction.Delete() # Remove only the junction, never its game files.
     }
-    if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $fixture) {
+        $fixtureItem = Get-Item -LiteralPath $fixture -Force
+        $buildRoot = [IO.Path]::GetFullPath((Join-Path $mod 'build')) + [IO.Path]::DirectorySeparatorChar
+        if (-not $fixtureItem.FullName.StartsWith($buildRoot, [StringComparison]::OrdinalIgnoreCase) -or
+            ($fixtureItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe fixture cleanup path' }
+        Remove-Item -LiteralPath $fixtureItem.FullName -Recurse -Force
+    }
 }

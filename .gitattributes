@@ -115,3 +115,24 @@ forge-mods/heavy-seaf-presence/tests/ownership_api_mock.h text eol=lf
 forge-mods/chaos-invasions/src/autonomous_payloads.h -text
 forge-mods/heavy-seaf-presence/src/autonomous_payloads.h -text
 forge-mods/heavy-seaf-presence/tests/heavy_seaf_test.cpp -text
+
+# Exact C45 diagnostics and test sources on every checkout.
+forge-mods/chaos-invasions/src/autonomous_attribution.h text eol=lf
+forge-mods/chaos-invasions/src/autonomous_emitters.h text eol=lf
+forge-mods/chaos-invasions/tests/attribution_test.c text eol=lf
+forge-mods/chaos-invasions/tests/diagnostic_test.c text eol=lf
+forge-mods/heavy-seaf-presence/src/autonomous_attribution.h text eol=lf
+forge-mods/heavy-seaf-presence/src/autonomous_emitters.h text eol=lf
+forge-mods/heavy-seaf-presence/tests/attribution_test.c text eol=lf
+forge-mods/heavy-seaf-presence/tests/diagnostic_test.c text eol=lf
+forge-mods/chaos-invasions/src/chaos_invasions.c text eol=crlf
+forge-mods/chaos-invasions/tests/chaos_test.c text eol=crlf
+forge-mods/heavy-seaf-presence/src/seaf_laat_combat.h text eol=crlf
+forge-mods/heavy-seaf-presence/README.md text eol=crlf
+forge-mods/chaos-invasions/tests/factory_mode_test.inc text eol=crlf
+
+# Preserve reviewed cleanup build/test fixture bytes.
+forge-mods/faster-corpse-cleanup/build-offline.ps1 -text
+forge-mods/faster-corpse-cleanup/tests/live_protection_test.c -text
+forge-mods/faster-corpse-cleanup/tests/terminal_health_fixture.inc -text
+.gitattributes text eol=lf
