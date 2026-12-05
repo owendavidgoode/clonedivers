@@ -30,9 +30,11 @@ def audit(session: Path, difficulty: int, minimum_seconds: float, *,
     init = next((fields(line) for line in chaos if "CHAOS_INIT:" in line), {})
     populations, species, unavailable, payloads, waiting, reclaimed = [], defaultdict(dict), [], [], defaultdict(list), []
     expired, budget_stops, releases = [], Counter(), []
+    explicitly_raw_population = False
     for line in chaos:
         value, stamp = fields(line), clock(line)
         if "CHAOS_POPULATION_TARGET:" in line:
+            explicitly_raw_population |= value.get("health_filtered") == "0"
             counts = {f: int(value.get(f, 0)) for f in ("bots", "squids", "bugs")}
             total = sum(counts.values())
             populations.append({"secondsUtcDay": stamp, "native": value.get("native"), "counts": counts,
@@ -93,9 +95,12 @@ def audit(session: Path, difficulty: int, minimum_seconds: float, *,
               (p["secondsUtcDay"] - populations[0]["secondsUtcDay"]) % 86400 >= 30]
     mature_continuous = 0.0
     current = 0.0
-    for previous, sample in zip(mature, mature[1:]):
+    for previous, sample in zip(populations, populations[1:]):
         gap = (sample["secondsUtcDay"] - previous["secondsUtcDay"]) % 86400
-        current = current + gap if gap <= 45 else 0.0
+        both_mature = all(p["totalRecognized"] >= 100 and
+                         (p["secondsUtcDay"]-populations[0]["secondsUtcDay"]) % 86400 >= 30
+                         for p in (previous, sample))
+        current = current + gap if both_mature and 0 < gap <= 45 else 0.0
         mature_continuous = max(mature_continuous, current)
     ratio_passes = []
     for sample in mature:
@@ -144,6 +149,12 @@ def audit(session: Path, difficulty: int, minimum_seconds: float, *,
         "noticesAndJoinerVisuals": "manual_evidence_required",
         "missionCompletionAndGameplayQuality": "manual_evidence_required",
     }
+    # Chaos35 labels descriptor counts explicitly. Preserve that historical
+    # checklist, but require the separate per-mission health-aware audit before
+    # making a living-composition claim. Corpses and unknowns are not live proof.
+    if explicitly_raw_population and composition_applicable:
+        gates["rawDescriptorComposition"] = gates["primaryComposition"]
+        gates["primaryComposition"] = "living_health_audit_required"
     return {"session": str(session.resolve()), "generatedUtc": datetime.now(UTC).isoformat(),
             "difficultyClaimedByCaller": difficulty, "version": init.get("version"),
             "expectedVersion": expected_version, "normalCloneWarsClaimedByCaller": normal_clone_wars, "gates": gates,

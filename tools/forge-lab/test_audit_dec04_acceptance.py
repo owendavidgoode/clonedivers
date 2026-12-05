@@ -7,6 +7,15 @@ from audit_dec04_acceptance import audit
 
 
 class AcceptanceTests(unittest.TestCase):
+    def test_explicit_raw_descriptors_never_qualify_living_composition(self) -> None:
+        text = "00:00:00.000 CHAOS_INIT: version=0.5.35\n"
+        for second in range(0, 601, 15):
+            text += f"00:{second // 60:02d}:{second % 60:02d}.000 CHAOS_POPULATION_TARGET: native=Bugs bots=100 squids=100 bugs=800 walking_ai=1000 count_basis=raw_valid_em_descriptors health_filtered=0\n"
+        report = self.report(text, 11, expected_version="0.5.35", normal_clone_wars=True)
+        self.assertEqual(report["gates"]["rawDescriptorComposition"], "pass")
+        self.assertEqual(report["gates"]["primaryComposition"], "living_health_audit_required")
+        self.assertFalse(report["releaseQualified"])
+
     def report(self, text: str, difficulty: int = 12, **options) -> dict:
         with tempfile.TemporaryDirectory(prefix="clonedivers-log-acceptance-") as root:
             path = Path(root).resolve()
@@ -101,6 +110,15 @@ class AcceptanceTests(unittest.TestCase):
         report = self.report(text)
         self.assertEqual(report["gates"]["primaryComposition"], "insufficient")
         self.assertEqual(report["population"]["longestContinuousMatureCensusSeconds"], 0)
+
+    def test_interleaved_nonmature_rows_break_mature_continuity(self) -> None:
+        text='00:00:00.000 CHAOS_INIT: version=0.5.31\n'
+        for second in range(0,631,15):
+            bots,squids,bugs=(10,10,80) if second%30==0 else (1,1,8)
+            text+=f"00:{second//60:02d}:{second%60:02d}.000 CHAOS_POPULATION_TARGET: native=Bugs bots={bots} squids={squids} bugs={bugs} walking_ai=100\n"
+        report=self.report(text,11,expected_version='0.5.31',normal_clone_wars=True)
+        self.assertEqual(report['population']['longestContinuousMatureCensusSeconds'],0)
+        self.assertEqual(report['gates']['primaryComposition'],'insufficient')
 
 
 if __name__ == "__main__":

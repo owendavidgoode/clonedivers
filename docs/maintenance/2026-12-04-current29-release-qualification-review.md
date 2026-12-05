@@ -1,4 +1,6 @@
-# Current .29 release qualification review
+# Historical .29 release qualification review
+
+Current status and the remaining-gates matrix are maintained in [the current release qualification](2026-12-04-release-qualification-current.md). The .29 evidence below is preserved history, not the active artifact or publication decision.
 
 Read-only production-source/evidence review after .11 closure. No new gameplay, tests, pin changes or acceptance-threshold changes. This review supersedes earlier live-status wording in historical candidate reports, not their immutable receipts. Blocked .07 outputs are not used.
 
