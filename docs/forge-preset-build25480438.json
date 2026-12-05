@@ -216,11 +216,11 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.36",
-      "ArchiveSha256": "6022db298593dc491f6b4fdb684d03be1be7f6aa8a3c3ac7ae546219f9751fa1",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.36.zip",
-      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.36 preserves solo D7–11 owned-alias replenishment and adds bounded cached tri-state observation for solo actual D12 faction selection only); raw capacity, process debt and ownership policies unchanged; draft candidate, runtime and release qualification remain separate",
-      "NativeContentHash": "d49ca72e11c3680fdb04227f141f7fb7c5380ac8f68ee814fabe3da719802ca7",
+      "Version": "0.5.39",
+      "ArchiveSha256": "61cfd13a9cb47b75cdc82d12fa807ffb86a2920d102f3e290f1f702e8fe3a952",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.39.zip",
+      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.39 retains solo actual D12 private-alias replenishment, conservative pre-call asynchronous capacity, pure health selection and 30s living-avatar new-ground window; authoritative co-op D12 physical targeting excludes virtual battalions using its existing raw observation basis only); no co-op ownership or wire extension; draft runtime pending, no freeze-fix claim",
+      "NativeContentHash": "3a221df73a6317978b3f7f6b1e1e16f033bfde893b167f9e3d49e5c54ba9146f",
       "Optional": true,
       "Options": []
     },
@@ -247,11 +247,11 @@
     {
       "Id": "local.faster-corpse-cleanup",
       "Name": "Faster Corpse Cleanup",
-      "Version": "1.0.6-clonedivers.6-diagnostic",
-      "ArchiveSha256": "beed42f52ddd8d4c34de73e0c0daa1f7822d4d62254110229f76a8c3a61ce4cf",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/faster-corpse-cleanup-1.0.6-clonedivers.6-diagnostic.zip",
-      "License": "MIT; host-gated corpse cleanup with bounded exact-victim kill-event evidence sampled before removal; cleanup decisions unchanged; missing events remain unknown, not proof of a living enemy; diagnostic candidate, disappearance fix not established",
-      "NativeContentHash": "d908ae9e39af59792ba1e7932d818904303a1ed0cf55428f31b2d901fd8bdda9",
+      "Version": "1.0.6-clonedivers.7-diagnostic",
+      "ArchiveSha256": "ee5a82caf30de4c9416bdf0d9d61222b7e13686c5bebc00bbcca5f337afa5126",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/faster-corpse-cleanup-1.0.6-clonedivers.7-diagnostic.zip",
+      "License": "MIT; host-gated corpse cleanup with bounded exact-victim kill evidence and fresh generation-validated health observations sampled before unchanged removal decisions; unknown health never gates removal; diagnostic candidate only, disappearance and freeze fixes not established",
+      "NativeContentHash": "b9b73e83207148459fb188a3cec9be3d46282278c9d5ec14425d73b16217e1e1",
       "Options": []
     },
     {

@@ -91,6 +91,18 @@ static inline int CdAliasCanReserve(const CdAliasPool* p,int f){
 static inline int CdAliasReserve(CdAliasPool* p,int f){
     if(!CdAliasCanReserve(p,f))return 0;++p->pending[f];++p->planned_pending[f];++p->issued;return 1;
 }
+/* D12 reuses the same producer identities with its existing560/420 policy,
+ * never changing the normal64/32 admission function above. */
+static inline int CdAliasCanReserveD12(const CdAliasPool* p,int f,unsigned total,unsigned faction){
+    if(!total || total>560u || !faction || faction>420u || f<0 || f>=3)return 0;
+    for(int i=0;i<3;++i)if(p->pending[i]>total || p->planned_pending[i]>p->pending[i] || p->original_uncertain[i]>2u)return 0;
+    unsigned variants=p->original_uncertain[0]+p->original_uncertain[1]+p->original_uncertain[2];
+    return variants<=4u && p->enabled && !p->blocked && !p->ambiguous && p->identity_count<CD_ALIAS_IDENTITIES && p->death_count<CD_ALIAS_DEATH_LIMIT &&
+       (uint64_t)p->pending[f]+CdAliasKnown(p,f)+2u*p->original_uncertain[f]<faction && (uint64_t)CdAliasOutstanding(p)+2u*variants<total;
+}
+static inline int CdAliasReserveD12(CdAliasPool* p,int f,unsigned total,unsigned faction){
+    if(!CdAliasCanReserveD12(p,f,total,faction))return 0;++p->pending[f];++p->planned_pending[f];++p->issued;return 1;
+}
 /* Only a first authoritative known-alias birth enters here. Full EID tombstones
  * never expire or overwrite; late/dead/reused identities do not release credit. */
 static inline int CdAliasBirth(CdAliasPool* p,int f,uint32_t entity,uint64_t update){

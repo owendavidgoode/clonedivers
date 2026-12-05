@@ -741,7 +741,7 @@ static class HellForgeTests
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.TitanfallWalkerHud, "AT-TE Titanfall Tactical Cockpit HUD", "titanfall-walker-hud", ["code"], "0.1.2"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.StarWarsLocalization, "Star Wars Localization Bridge", "starwars-localization", ["code"], "0.2.3"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.DedicatedMeleeSlot, "Dedicated Melee Slot", "dedicated-melee-slot", ["code"], "1.5.2-clonedivers.7"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.ChaosInvasions, "Chaos Invasions", "chaos-invasions", ["gameplay", "code"], "0.5.36"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.ChaosInvasions, "Chaos Invasions", "chaos-invasions", ["gameplay", "code"], "0.5.39"));
         commands.Mods.Add(SeedModOnDisk(install, "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91", "Reinforcement Beacons Fixed", "beacons", ["data"]));
         var conflictPlays = commands.Calls.Count(c => c[0] == "play");
         check(await Reject(() => client.PlayAsync(selection)) && conflictPlays == commands.Calls.Count(c => c[0] == "play"),

@@ -13,7 +13,7 @@
 #include "clonedivers_host_options.h"
 
 #define CC_BUILD "25480438"
-#define CC_VERSION "1.0.6-clonedivers.6-diagnostic"
+#define CC_VERSION "1.0.6-clonedivers.7-diagnostic"
 #define CC_DEFAULT_ENDPOINT 120
 #define CC_THEATER_NATURAL_DECAY_S 22.0f
 #define CC_COUNT(a) (sizeof(a)/sizeof((a)[0]))

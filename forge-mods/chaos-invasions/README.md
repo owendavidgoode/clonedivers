@@ -1,4 +1,4 @@
-Chaos Invasions 0.5.36 (`clonedivers.chaos-invasions`) adds cross-faction battles
+Chaos Invasions 0.5.39 (`clonedivers.chaos-invasions`) adds cross-faction battles
 and a distinct Difficulty 12 to Helldivers 2 build 25480438 on HellForge 0.5.
 It uses the SDK 16 ABI with SDK 20 headers and the relocated EntityManager.
 
@@ -181,3 +181,22 @@ Global64/foreign32/ownedprimary6,45s grace,20s/max4 cadence and all resource/net
 Solo actual D12 with SDK17+ uses the existing pure tri-state health observation for faction selection, separately from the unchanged D7–11 owned-alias lane. Confirmed dead descriptors are excluded only from selection; raw global capacity and all process debt remain unchanged. Unknown/initial-zero/healthless/stale/unreadable/budget-exhausted entries remain possible. No new native APIs, ownership admission, co-op authority, caps or batch changes.
 
 The base health observation is cached once per successful EM capture serial, invalidated on mission reset/new capture/invalid snapshot. Its observation timestamp is retained on cache hits; kills/health changes within a capture are reflected on the next capture, not claimed as fresh on each hit. Deferred queue/reservation/virtual counts are added fresh. CHAOS_D12_HEALTH_CACHE exposes serial/build/hit/read-budget/timestamps at most every15 mission seconds. The4096 shared hash-read budget bounds each build; generation and field reads retain their existing finite bounds. Actual AI, living ratio, performance, mission completion and extraction remain unqualified. D1–11/co-op/SDK16 retain baseline policy.
+
+
+##0.5.37 isolated solo D12 physical-population candidate — runtime pending
+
+Physical ground surge, virtual-to-physical promotion and ordinary ground waves now select from observed possible-living physical actors plus real queued/reserved arrivals, excluding simulated virtual regiment units. Virtual theater remains independent. This does not enlarge D12 ownership support or alter co-op/D1–11/SDK16 selection.
+
+Solo SDK17+ actualD12 gains an explicit30s minimum new-ground-admission window from the first verified living/in-control fullavatarID. A changed fullID renews once; unknown/noalive blocks newground admission, repeated sameID does not renew. Larger configuredgrace is retained. Queue/pendingwave timers/commitments are held while protected; native/existing actors and air/orbital attacks remain unchanged. This is a gear-window design choice, not invulnerability.
+
+All original call-time limits remain:560walking,546backgroundheadroom,256descriptor reserve,512director slots with32reserved, perframe2(or1during slowframes), queue256, surgequeue<128 and missionbudget25000. Original-row constructors can complete asynchronously after their queue entry is consumed; there is no request identity/complete outstanding-request census on this D12 path. Fresh raw snapshots and local call-time increments are guardrails, not a proof future delayed births cannot exceed a population forecast. No claim of freeze fix or guaranteed living ratio follows from this candidate.
+
+
+## 0.5.38 isolated solo D12 owned-capacity candidate — runtime pending
+
+Solo actual D12 with SDK17 reuses the private alias queue for supported curated variants, retaining pre-call request debt through delayed or missing births. Existing D12 walking560/faction420, descriptor reserve, Director reserve, batch24/promotion20 and per-frame2 limits are retained. Original foreign cargo is bounded to2 ships/faction/process with permanent conservative debt; the two unsupported component variants retain their existing finite original-row budget. Subsequent supported waves replenish through authoritative private births/kill or prior-positive terminal health. Mission boundaries, unrelated callbacks and elapsed time never forgive debt. Other clean-start scopes retain prior behavior; carried D12 debt restricts later requests rather than disappearing. Source tests and source peer are not actual D12 AI/runtime or freeze-fix qualification. See the candidate REVIEW.md for exact simulation results and limits.
+
+
+## 0.5.39 isolated authoritative-host D12 physical denominator — runtime pending
+
+Actual D12 co-op hosts now target physical additions using their existing raw validated descriptors and fresh physical queue/reservations, excluding strategic virtual battalions from that denominator. Strategic virtual selection still counts virtual strength. This does not enable solo-only private ownership or health observation in co-op, change native authority/wire data/caps, or qualify co-op living balance. Solo D12 ownership/accounting from0.5.38 is retained unchanged. Source regression and strict builds are not gameplay or freeze-fix acceptance.

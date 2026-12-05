@@ -23,9 +23,10 @@ static char g_mock_folder[512];
 static unsigned g_mock_write_calls = 0;
 static unsigned g_mock_remove_calls = 0;
 static int g_remove_emits_kill;
-static char g_first_removal_log[1024];
+static void (*g_remove_side_effect)(void);
+static char g_first_removal_log[4096];
 static unsigned g_removal_logs=0;
-static char g_last_removal_log[1024];
+static char g_last_removal_log[4096];
 static uint32_t g_last_removed_entity = 0;
 
 /* Mock HealthComponentData record for cc_targets[0] */
@@ -255,6 +256,7 @@ static void mock_remove_entity(uintptr_t root, uint32_t entity)
     (void)root;
     ++g_mock_remove_calls;
     if(g_remove_emits_kill)cc_kill_note(entity);
+    if(g_remove_side_effect)g_remove_side_effect();
     g_last_removed_entity = entity;
 }
 
@@ -333,6 +335,8 @@ static void run_all_target_sweeps(int frames)
         cc_tick(self, 0.016f, NULL);
     }
 }
+
+#include "health_observer_test.inc"
 
 int main(int argc, char** argv)
 {
@@ -886,9 +890,9 @@ int main(int argc, char** argv)
     CHECK(cc_stopped() == 1, "SESSION_END stops tick & hook observation");
 
     CHECK(g_removal_logs == (g_mock_remove_calls<120u?g_mock_remove_calls:120u), "exactly one bounded record per actual removal, guards produce no records");
-    for(unsigned i=0;i<125u;++i)cc_record_removal(77u,88u,99u,2u,5.0f,3u,1u,cc_kill_snapshot(77u));
+    for(unsigned i=0;i<125u;++i)cc_record_removal(77u,88u,99u,2u,5.0f,3u,1u,cc_kill_snapshot(77u),cc_health_unknown("fixture_unobserved"),0);
     CHECK(g_removal_logs==120u && cc_removal_diagnostic_count==120u, "process-lifetime diagnostic saturates at120 across churn/reset");
-    CHECK(strstr(g_last_removal_log,"native_phase=2") && strstr(g_last_removal_log,"resource=") && strstr(g_last_removal_log,"entity=") && strstr(g_last_removal_log,"result=unknown health=unobserved"), "diagnostic identity/native phase and unknown result/health preserved");
+    CHECK(strstr(g_last_removal_log,"native_phase=2") && strstr(g_last_removal_log,"resource=") && strstr(g_last_removal_log,"entity=") && strstr(g_last_removal_log,"result=unknown health=unknown"), "diagnostic identity/native phase and unknown result/health preserved");
     unsigned removals_before_observer_tests=g_mock_remove_calls;
     memset(cc_kill_ids,0,sizeof cc_kill_ids);cc_kill_count=cc_kill_saturated=cc_kill_dropped=cc_kill_lock=0;cc_kill_active=1;
     HfKillEvent observed={0};observed.victim=123u;cc_kill_event(self,&observed.info,NULL);
@@ -911,6 +915,7 @@ int main(int argc, char** argv)
     HfApi optional_api={0};optional_api.size=offsetof(HfApi,subscribe);optional_api.log=mock_log;cc_kill_observer_start(&optional_api,self);
     CHECK(!cc_kill_active,"optional unavailable subscription stays inactive without init failure");
     CHECK(g_mock_remove_calls==removals_before_observer_tests,"observer matching/collision/saturation/failure performs zero removal/native calls");
+    TestHealthObserver7(&api);
     free(mock_ctx);
     free(mock_lg);
 

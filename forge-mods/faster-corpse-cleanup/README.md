@@ -31,3 +31,10 @@ With the game closed, preserve the current package and menu preferences, then im
 To remove the mod or roll back, close the game and use HellForge's mod manager to disable/remove this package or restore the earlier package. Provider-owned saved values are separate from the client package. Never swap DLLs during play. Do not use official game servers or players.
 
 Complete corresponding source, build configuration and required legal notices are included. BUILDING.md and build.ps1 are developer-only reproduction material. Earlier packages and guides remain historical; no new guide/PDF is included. This preparation performs no installation or game launch and does not publish the package.
+
+
+## Isolated cleanup7 pre-removal health diagnostic — runtime pending
+
+Uses existing SDK named EngineEntityIndex/HealthManager globals and bounded reads to sample full-EID health before the unchanged final removal guards. Records current/max/life, first/last generation and descriptor identity, monotonic sample/request timestamps and explicit unknown reasons. observed_terminal means the validated native health life field is terminal; native_phase2 or missing kill event alone is not death/alive proof. Sampling failure never changes cleanup decisions.
+
+All samples share64 SDK global/read operations and four attempts per native cleanup update; each hash search stops at32 probes. Process lifetime256 sampling attempts and existing120 removal-log rows bound instrumentation. No health reads occur in kill callbacks, no pointer/history persists across samples, and no health/stat/game writes or HealthRecord native calls are added. After caps or unknown contexts, original cleanup continues and logs explicit unknown status. This is not a disappearance or freeze fix.

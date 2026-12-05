@@ -1,0 +1,81 @@
+static void D12Setup38(unsigned native_count){
+ FullAliasSetup(CHAOS_BUGS);alias_level[CD_LG_DIFFICULTY_OFF]=12;ChaosSyncLiveDifficultyConfig((uintptr_t)g_arena_game);config.air_runs_enabled=0;config.atte_walker_support=0;config.grace=7;clock_state.age=100;uint32_t avatar=77;ChaosUpdateD12GroundGrace((uintptr_t)g_arena_game,&avatar,1);clock_state.age=131;SeedFairTiePrimaryDescriptors(CHAOS_BUGS,native_count);g_em_snap.valid=0;ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);g_recent_frame_dt=.016f;
+}
+static void TestD12CapacityDelayed38(void){
+ const HfApi* saved=hf;D12Setup38(500);uintptr_t game=(uintptr_t)g_arena_game;g_roster_calls=0;g_mock_return_roster_entities=0;
+ for(unsigned frame=0;frame<31;++frame){clock_state.age+=.25;g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);
+  if(!g_spawn_queue.count){float a[3]={250,250,20},t[3]={100,100,20};(void)EnqueueTheaterPlatoon(0,12,32,0x3cu,a,t);}
+  unsigned before=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls-before<=2 && 500u+CdAliasOutstanding(&g_owned_alias)<=560u);
+ }
+ CHECK(g_roster_calls>0 && g_roster_calls<=46 && g_owned_alias.pending[0]==g_roster_calls && !CdAliasKnown(&g_owned_alias,0));unsigned issued=g_roster_calls;CHECK(g_d12_mission_issued==issued);
+ /* A native/original same-faction birth cannot release private pending. */
+ HfSpawnEvent e={0};e.info.size=sizeof e;e.entity=222222;e.resource=g_rosters[0][0].entity_hash;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);CHECK(g_owned_alias.pending[0]==issued);
+ SeedFairTiePrimaryDescriptors(CHAOS_BUGS,550);clock_state.age+=1;g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==issued && g_owned_alias.pending[0]==issued);
+ SeedFairTiePrimaryDescriptors(CHAOS_BUGS,400);clock_state.age+=1;g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls>issued);issued=g_roster_calls;
+ /* Unique private births transfer aggregate credit even before descriptor publication. */
+ e.entity=333333;e.resource=g_owned_alias.resources[0];OnSpawn(self,(const HfEventInfo*)&e,NULL);unsigned pending=g_owned_alias.pending[0];CHECK(pending==issued-1 && CdAliasKnown(&g_owned_alias,0)==1);OnSpawn(self,(const HfEventInfo*)&e,NULL);CHECK(g_owned_alias.pending[0]==pending && CdAliasKnown(&g_owned_alias,0)==1);
+ CdAliasHealth(&g_owned_alias,e.entity,0,0);CHECK(CdAliasKnown(&g_owned_alias,0)==1);CdAliasHealth(&g_owned_alias,e.entity,100,0);CdAliasHealth(&g_owned_alias,e.entity,0,2);CHECK(!CdAliasKnown(&g_owned_alias,0));
+ HfKillEvent k={0};k.info.size=sizeof k;k.victim=444444;OnOwnedAliasKill(self,(const HfEventInfo*)&k,NULL);e.entity=k.victim;OnSpawn(self,(const HfEventInfo*)&e,NULL);CHECK(g_owned_alias.pending[0]==pending);
+ unsigned old_pending=g_owned_alias.pending[0];g_d12_cargo_calls[0]=2;g_d12_cargo_troops[0]=12;ResetMissionState();CHECK(g_owned_alias.pending[0]==old_pending && g_d12_cargo_troops[0]==12 && g_d12_cargo_calls[0]==2 && !g_d12_mission_issued);
+ role=HF_SESSION_HOST;game_state=HF_STATE_MISSION;Tick(self,.01f,NULL);CHECK(g_owned_alias.ambiguous);role=HF_SESSION_SOLO;CHECK(!OwnedAliasRowForJob(game,0,0));
+ printf("D12_CAPACITY38 raw500 delayed_EID0_requests=%u late_potential_within560=1 nativegrowth_stops=1 unrelatedbirth_no_credit=1 privateunique_duplicate_initialzero_deathbeforebirth=PASS reset_carries_cargo_and_pending=1 migrationblocks=1\n",issued);
+ memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
+static void TestD12CargoAndRefusal38(void){
+ const HfApi* saved=hf;D12Setup38(98);uintptr_t game=(uintptr_t)g_arena_game;float a[3]={250,250,20},t[3]={100,100,20};g_transport_calls=0;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls<=2 && g_d12_cargo_calls[0]==g_transport_calls && g_d12_cargo_troops[0]<=12);
+ unsigned ships=g_transport_calls;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==ships && g_spawn_queue.count>0);CHECK(g_d12_cargo_troops[0]==12);
+ unsigned debt=g_d12_cargo_troops[0];HfSpawnEvent e={0};e.info.size=sizeof e;e.entity=777777;e.resource=g_rosters[0][0].entity_hash;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);ResetMissionState();CHECK(g_d12_cargo_troops[0]==debt);
+ memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();D12Setup38(98);ChaosSpawnQueueReset(&g_spawn_queue);
+ /* Missing supported alias waits; another ready species progresses. */
+ Life35RemoveAlias(0,0);ChaosSpawnJob job={0};job.faction=0;job.row_slot=0;job.pos[0]=250;job.pos[1]=250;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));job.row_slot=1;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));unsigned calls=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==calls+1 && g_spawn_queue.count==1);
+ printf("D12_CARGO38 original_ships_max2_per_faction=1 permanent_cargo_beforecall_no_birth_timeout_reset_release=1 exhausted_routes_owned_queue=1 missing_supported_row_wait_other_progress=1\n");
+ memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
+
+static MixedAliasActor d12_actors38[1536];static unsigned d12_actor_count38;
+static uint8_t d12_manager38[256],d12_generations38[200000],d12_health38[1936][0x1b8];
+static uint32_t d12_buckets38[8192][2];
+static void* D12Constructor38(void* dir,const void* row,const float pos[3],uint32_t kind,uint32_t flags,const float target[3],const float* quat,const void* extra,float delay,uint32_t z){
+ (void)dir;(void)pos;(void)flags;(void)target;(void)quat;(void)extra;(void)delay;(void)z;CHECK(kind==3 && d12_actor_count38<1536);
+ MixedAliasActor* a=&d12_actors38[d12_actor_count38];memset(a,0,sizeof *a);memcpy(&a->resource,(const uint8_t*)row+8,8);a->entity=100000u+d12_actor_count38;a->issued=clock_state.age;
+ uint8_t* rec=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(500u+d12_actor_count38)*UK_EM_DESCRIPTOR_STRIDE;memcpy(rec,&a->resource,8);memset(rec+8,0,4);++d12_actor_count38;++g_roster_calls;return a->slot;
+}
+static void D12HealthMap38(void){
+ memset(d12_manager38,0,sizeof d12_manager38);memset(d12_generations38,0,sizeof d12_generations38);memset(d12_health38,0,sizeof d12_health38);memset(d12_buckets38,0,sizeof d12_buckets38);
+ uintptr_t m=(uintptr_t)d12_manager38,g=(uintptr_t)d12_generations38,h=(uintptr_t)g_hm_mem,r=(uintptr_t)d12_health38,b=(uintptr_t)d12_buckets38;uint32_t size=200000,cap=8192,count=1936,empty=0,mult=1;
+ memcpy(g_arena_exe+CHAOS_EXE_ENTITIES_RVA,&m,8);memcpy(d12_manager38+0x80,&size,4);memcpy(d12_manager38+0x88,&g,8);memcpy(g_arena_game+CHAOS_HEALTH_RVA,&h,8);memcpy(g_hm_mem+0x1020,&count,4);memcpy(g_hm_mem+0x1058,&r,8);memcpy(g_hm_mem+0x1030,&b,8);memcpy(g_hm_mem+0x1038,&cap,4);memcpy(g_hm_mem+0x103c,&empty,4);memcpy(g_hm_mem+0x1040,&mult,4);
+ for(unsigned i=0;i<1936;++i){uint32_t eid=i<400?74001u+i:100000u+i-400;CHECK(!d12_buckets38[eid%8192][0]);d12_buckets38[eid%8192][0]=eid;d12_buckets38[eid%8192][1]=i;int32_t hp=100;memcpy(d12_health38[i]+0x14,&hp,4);}
+}
+static void TestD12Mixed38(int cargo_debt){
+ const HfApi* saved=hf;D12Setup38(400);uintptr_t game=(uintptr_t)g_arena_game;Life35RemoveAlias(0,11);Life35RemoveAlias(1,8);D12HealthMap38();if(cargo_debt){g_d12_owned_ever=1;g_d12_cargo_calls[0]=g_d12_cargo_calls[1]=2;g_d12_cargo_troops[0]=g_d12_cargo_troops[1]=12;}d12_actor_count38=0;memset(d12_actors38,0,sizeof d12_actors38);g_mock.spawn_roster_row=D12Constructor38;g_prng_state=0xc0ffee;
+ unsigned born=0,killed=0,heavy=0,slots=0,qualifying=0,measured=0;int first=-1;float a[3]={250,250,20},t[3]={100,100,20};
+ for(unsigned second=0;second<1200;++second){
+  clock_state.age+=1;g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);
+  /* Exercise the actual physical selector/batch24 and real queue/drain. The native Director is external, held at400 here. */
+  if(second%8u==0){int f=ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24);if(f>=0){int n=EnqueueTheaterPlatoon(f,12,24,0x3cu,a,t);if(n>0)g_last_foreign_faction=f;}}
+  DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);
+  for(unsigned i=0;i<d12_actor_count38;++i){MixedAliasActor* actor=&d12_actors38[i];uint8_t* rec=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(500u+i)*UK_EM_DESCRIPTOR_STRIDE;
+   if(!actor->born && clock_state.age-actor->issued>=5){actor->born=1;memcpy(rec+8,&actor->entity,4);HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=actor->entity;e.resource=actor->resource;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);++born;for(int r=0;r<36;++r)if(g_owned_alias.resources[r]==actor->resource){slots|=1u<<(r/3);if(r/3>=6)++heavy;}g_em_snap.valid=0;}
+   if(actor->born && !actor->dead && clock_state.age-actor->issued>=305){actor->dead=1;int32_t hp=0;uint32_t life=2;memcpy(d12_health38[400u+i]+0x14,&hp,4);memcpy(d12_health38[400u+i]+0x19c,&life,4);HfKillEvent k={0};k.info.size=sizeof k;k.victim=actor->entity;OnOwnedAliasKill(self,(const HfEventInfo*)&k,NULL);memset(rec,0,UK_EM_DESCRIPTOR_STRIDE);g_em_snap.valid=0;++killed;}
+  }
+  ChaosRefreshEmSnapshot(game,clock_state.age);ChaosPopulationObservation view;CHECK(ChaosReadD12Observation(&view));double total=view.known_live[0]+view.known_live[1]+view.known_live[2];int okay=total>=100 && !view.unknown[0] && !view.unknown[1] && !view.unknown[2] && view.known_live[2]/total>=.75 && view.known_live[2]/total<=.85 && view.known_live[0]/total>=.05 && view.known_live[0]/total<=.15 && view.known_live[1]/total>=.05 && view.known_live[1]/total<=.15;
+  if(okay && first<0)first=(int)second;if(second>=600){++measured;if(okay)++qualifying;}
+  CHECK(g_em_snap.walking_ai_slots+(unsigned)D12UnseenPotential(0)<=560u);CHECK(g_owned_alias.original_uncertain[0]<=2 && g_owned_alias.original_uncertain[1]<=2);
+ }
+ printf("D12_MIXED38 cargo_debt=%d selector_batch24_queue_drain=actual native400_fixed_external=1 delay5s_lifetime300s born=%u killed=%u heavy=%u slotmask=%x first_ratio=%d known_living_qualifying=%u/%u issued=%u debt=%u rawwalking=%u\n",cargo_debt,born,killed,heavy,slots,first,qualifying,measured,g_d12_mission_issued,CdAliasOutstanding(&g_owned_alias),g_em_snap.walking_ai_slots);
+ CHECK(born>150 && killed>80 && heavy>0 && first>=0 && first<180 && qualifying*100u>=80u*measured);if(cargo_debt)CHECK(qualifying==measured);
+ g_mock.spawn_roster_row=MockSpawnRosterRow;memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
+static void TestD12ScopeAndTick38(void){
+ const HfApi* saved=hf;D12Setup38(98);uintptr_t game=(uintptr_t)g_arena_game;
+ CHECK(D12OwnedScope(game));role=HF_SESSION_HOST;CHECK(!D12OwnedScope(game) && !OwnedAliasLane(game,0));role=HF_SESSION_JOINER;CHECK(!D12OwnedScope(game));role=HF_SESSION_SOLO;
+ alias_test_api.version=16;CHECK(!D12OwnedScope(game));alias_test_api.version=17;
+ for(int diff=1;diff<=11;++diff){alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)diff;CHECK(!D12OwnedScope(game));CHECK(OwnedAliasLane(game,0)==(diff>=7));}alias_level[CD_LG_DIFFICULTY_OFF]=12;
+ g_d12_mission_issued=(unsigned)config.mission_budget;float a[3]={250,250,20},t[3]={100,100,20};CHECK(!EnqueueTheaterPlatoon(0,12,24,0x3cu,a,t));g_d12_mission_issued=0;
+ ChaosSpawnJob job={0};job.faction=0;job.pos[0]=250;job.pos[1]=250;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));g_normal_ownership_known=0;unsigned before=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before && g_spawn_queue.count==1);g_normal_ownership_known=1;
+ /* Actual Tick reaches the same guarded queue, not only a stand-alone reservation helper. */
+ g_mock_return_roster_entities=0;g_mock_roster_eid_variant=1;for(int step=0;step<32;++step)Tick(self,1,NULL);CHECK(g_roster_calls>before && g_owned_alias.pending[0]>0 && g_d12_owned_ever && g_d12_mission_issued>0);
+ unsigned held=g_owned_alias.pending[0];ResetMissionState();CHECK(g_owned_alias.pending[0]==held);g_normal_ownership_known=1;g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);CHECK(D12UnseenPotential(0)>0);
+ printf("D12_SCOPE38 solo_actual12_SDK17_only=1 D1_11_coop_oldSDK_baseline_lane=1 finite_mission_budget=1 unknownownership_zero_calls=1 actualTick_private_pending=1 processcarry=1\n");
+ memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}static void TestD12Capacity38(void){TestD12CapacityDelayed38();TestD12CargoAndRefusal38();TestD12Mixed38(0);TestD12Mixed38(1);TestD12ScopeAndTick38();}

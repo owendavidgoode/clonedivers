@@ -9,6 +9,7 @@
 
 #include "clonedivers_em_layout.h"
 #include "kill_observer.h"
+#include "health_observer.h"
 
 #define CC_MAX_LIVES 2048u
 #define CC_UNIT_HT_SIZE 4096u
@@ -93,12 +94,12 @@ static CcRemoveEntity native_remove_entity;
 static uint32_t cc_u32(const void *at){uint32_t v;memcpy(&v,at,4);return v;}
 static uint64_t cc_u64(const void *at){uint64_t v;memcpy(&v,at,8);return v;}
 static float cc_f32(const void *at){float v;memcpy(&v,at,4);return v;}
-static void cc_record_removal(uint32_t entity,uint32_t unit,uint64_t resource,uint32_t kind,float age,uint32_t index,unsigned flags,CcKillSnapshot kill)
+static void cc_record_removal(uint32_t entity,uint32_t unit,uint64_t resource,uint32_t kind,float age,uint32_t index,unsigned flags,CcKillSnapshot kill,CcHealthSnapshot health,uint64_t request_tick_ms)
 {
     if(cc_removal_diagnostic_count<CC_REMOVAL_DIAGNOSTIC_LIMIT){
         ++cc_removal_diagnostic_count;
-        hf->log(self,"CC_REMOVE_REQUEST: seq=%u entity=%u unit=%u resource=%016llx native_phase=%u factory_time=%.3f queue_age=%.3f descriptor_index=%u identity_flags=%u requested=1 call_returned=1 result=unknown health=unobserved kill_event=%s kill_observer_active=%d kill_event_seen_before_request=%d kill_saturated=%d kill_dropped=%d kill_busy=%d",
-            cc_removal_diagnostic_count,entity,unit,(unsigned long long)resource,kind,factory_time,age,index,flags,cc_kill_status(kill),kill.active,kill.matched,kill.saturated,kill.dropped,kill.busy);
+        hf->log(self,"CC_REMOVE_REQUEST: seq=%u entity=%u unit=%u resource=%016llx native_phase=%u factory_time=%.3f queue_age=%.3f descriptor_index=%u identity_flags=%u requested=1 call_returned=1 result=unknown health=%s kill_event=%s kill_observer_active=%d kill_event_seen_before_request=%d kill_saturated=%d kill_dropped=%d kill_busy=%d health_reason=%s health_current=%d health_max=%d health_life=%u health_current_valid=%u health_max_valid=%u health_life_valid=%u health_identity_valid=%u health_gen_first=%u health_gen_last=%u health_index=%u health_sample_tick_ms=%llu health_finish_tick_ms=%llu request_tick_ms=%llu health_ops=%u health_update_ops_left=%u health_update_attempts=%u health_lifetime_attempts=%u",
+            cc_removal_diagnostic_count,entity,unit,(unsigned long long)resource,kind,factory_time,age,index,flags,health.status,cc_kill_status(kill),kill.active,kill.matched,kill.saturated,kill.dropped,kill.busy,health.reason,health.current,health.maximum,health.life,health.current_valid,health.maximum_valid,health.life_valid,health.identity_valid,(unsigned)health.generation_first,(unsigned)health.generation_last,health.index,(unsigned long long)health.sample_tick_ms,(unsigned long long)health.finish_tick_ms,(unsigned long long)request_tick_ms,health.ops,cc_health_ops_left,cc_health_attempts_update,cc_health_attempts_total);
     }
 }
 
@@ -367,6 +368,7 @@ static void cc_factory_row(uintptr_t root,uintptr_t queue,uintptr_t at,const uin
     uint32_t index=(uint32_t)((descriptor-em_base)/24u);
     int queued=cc_factory_pending(root,index);
     if(queued){life->retry_at=life->elapsed+(queued>0?1.f:.25f);life->next_check=life->retry_at;return;}
+    CcHealthSnapshot health_before_request=cc_health_snapshot(hf,self,entity,identity,cc_removal_diagnostic_count<CC_REMOVAL_DIAGNOSTIC_LIMIT);
     uint8_t again[24],current[64];uint32_t count;
     if(!cc_memory(descriptor,again,24)||memcmp(again,identity,24)||
        cc_pointer(factory_game+0x346BF98)!=root||cc_pointer(factory_game+0x346D500)!=queue||
@@ -380,8 +382,9 @@ static void cc_factory_row(uintptr_t root,uintptr_t queue,uintptr_t at,const uin
     factory_credit=fmaxf(0.f,factory_credit-1.f);
     ++s_removals_this_frame;
     CcKillSnapshot kill_before_request=cc_kill_snapshot(entity);
+    uint64_t request_tick_ms=GetTickCount64();
     native_remove_entity(root,entity);
-    cc_record_removal(entity,unit,cc_u64(identity),kind,life->elapsed,index,identity[20],kill_before_request);
+    cc_record_removal(entity,unit,cc_u64(identity),kind,life->elapsed,index,identity[20],kill_before_request,health_before_request,request_tick_ms);
     pending_bits[index/8]|=(uint8_t)(1u<<(index%8));
     life->last_request=life->elapsed;life->retry_at=life->elapsed+1.f;life->next_check=life->retry_at;
     life->requested=1;++factory_expired;
@@ -408,6 +411,7 @@ static int cc_factory_scan(uintptr_t root,uintptr_t queue,uint32_t raw_count,flo
 
 static void cc_factory_before(uintptr_t queue,float dt)
 {
+    cc_health_begin_update();
     factory_reads_left=2048u;factory_resolves_left=CC_RESOLVES_PER_UPDATE;pending_state=0;
     removal_budget=0;s_em_bulk_valid=0;s_removals_this_frame=0;
     if(!cc_is_host_or_solo()||!cc_extra_enabled()||!isfinite(dt)||dt<0||dt>1||

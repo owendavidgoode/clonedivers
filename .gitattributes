@@ -28,7 +28,7 @@ forge-mods/chaos-invasions/src/network_list.h text eol=lf
 forge-mods/chaos-invasions/src/network_list_pins.h text eol=crlf
 forge-mods/chaos-invasions/src/network_state_guard.h text eol=lf
 forge-mods/chaos-invasions/src/owned_alias_specs.h text eol=crlf
-forge-mods/chaos-invasions/src/owned_aliases.h text eol=crlf
+forge-mods/chaos-invasions/src/owned_aliases.h text eol=lf
 forge-mods/chaos-invasions/src/policy.h text eol=lf
 forge-mods/chaos-invasions/src/ray_query_guard.h text eol=crlf
 forge-mods/chaos-invasions/src/sensor_node_guard.h text eol=lf
@@ -48,7 +48,7 @@ forge-mods/faster-corpse-cleanup/LICENSE-MENU-ADAPTER.txt text eol=crlf
 forge-mods/faster-corpse-cleanup/LICENSE-SDK.txt text eol=crlf
 forge-mods/faster-corpse-cleanup/LICENSE.txt text eol=crlf
 forge-mods/faster-corpse-cleanup/PATCH_NOTES.md text eol=crlf
-forge-mods/faster-corpse-cleanup/README.md text eol=crlf
+forge-mods/faster-corpse-cleanup/README.md -text
 forge-mods/faster-corpse-cleanup/THIRD-PARTY-NOTICES.md text eol=crlf
 forge-mods/faster-corpse-cleanup/config.ini text eol=crlf
 forge-mods/faster-corpse-cleanup/hellforge-mod.json text eol=crlf
@@ -86,9 +86,15 @@ forge-mods/faster-corpse-cleanup/src/mom_adapter.h text eol=crlf
 forge-mods/faster-corpse-cleanup/src/startup_settings.h text eol=crlf
 forge-mods/faster-corpse-cleanup/src/targets.h text eol=crlf
 forge-mods/faster-corpse-cleanup/src/vpm_mom.h text eol=crlf
-forge-mods/faster-corpse-cleanup/tests/corpse_cleanup_test.c text eol=crlf
+forge-mods/faster-corpse-cleanup/tests/corpse_cleanup_test.c -text
 forge-mods/shared/.gitignore text eol=crlf
 forge-mods/shared/clonedivers_em_layout.h text eol=lf
 forge-mods/shared/clonedivers_host_options.h text eol=crlf
 forge-mods/shared/test_host_options.c text eol=crlf
 forge-mods/chaos-invasions/tests/d12_observation36_test.inc text eol=lf
+forge-mods/chaos-invasions/tests/d12_capacity38_test.inc -text
+forge-mods/chaos-invasions/tests/d12_physical37_test.inc text eol=lf
+forge-mods/chaos-invasions/tests/d12_physical39_test.inc text eol=lf
+forge-mods/faster-corpse-cleanup/src/health_observer.h text eol=crlf
+forge-mods/faster-corpse-cleanup/tests/health_observer_test.inc text eol=crlf
+docs/forge-preset-build25480438.json text eol=crlf

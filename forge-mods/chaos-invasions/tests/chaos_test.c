@@ -937,6 +937,7 @@ static void ResetMockCountersAndModState(void)
     /* This helper creates a clean owned-mission fixture. Hotload tests call the
      * real mod initializer afterward, which must erase this precondition. */
     g_normal_ownership_known=1;
+    g_d12_owned_ever=0;memset(g_d12_cargo_calls,0,sizeof g_d12_cargo_calls);memset(g_d12_cargo_troops,0,sizeof g_d12_cargo_troops);g_d12_mission_issued=0; /* clean process fixture only */
     g_ultrakill.salvos_fired_total = 0u;
     g_ultrakill.friendly_air_runs_total = 0u;
     g_ultrakill.enemy_air_runs_total = 0u;
@@ -6342,6 +6343,9 @@ static void TestNormalCatchupPendingAndHeavyEligibility(void)
 #include "full_alias_test.inc"
 #include "lifecycle35_test.inc"
 #include "d12_observation36_test.inc"
+#include "d12_physical37_test.inc"
+#include "d12_capacity38_test.inc"
+#include "d12_physical39_test.inc"
 
 int main(int argc, char** argv)
 {
@@ -6482,6 +6486,10 @@ int main(int argc, char** argv)
     CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 4 && ticks == 1);
     game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
     TestD12Observation36();
+    TestD12PhysicalAndGrace37();
+    TestD12GraceActualTick37();
+    TestD12Capacity38();
+    TestD12PhysicalHost39();
     if(getenv("CHAOS_D12_OBSERVATION_ONLY")){printf("PASS %u D12 observation checks\n",checks);return 0;}
     if(getenv("CHAOS_ALIAS_ONLY")){TestFullAlias34();TestLifecycle35();printf("PASS %u owned-alias experimental checks\n",checks);return 0;}
     if(getenv("CHAOS_CATCHUP_ONLY")){

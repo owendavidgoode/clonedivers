@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r18" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8885633 &&
-            SquadFingerprint.Compute(catalog) == "r18-b1a6",
-            "the r18 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r18-b1a6");
+        check(catalog.Id == "build25480438-r18" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8896394 &&
+            SquadFingerprint.Compute(catalog) == "r18-01b9",
+            "the r18 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r18-01b9");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)),
@@ -86,14 +86,14 @@ internal static class GameplayInstallTests
             swLoc.ContentHash == "7e18ac2e1663d8729fdb42b4a503fa922a9cdbadd63919e3d5df300a1fc88d69" &&
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/starwars-localization-0.2.3.zip",
             "Star Wars Localization Bridge is optional with the exact 0.2.3 custom-intro, Death Star & Gonk Droid release pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.36" && chaos.Bytes == 175455 &&
-            chaos.Sha256 == "6022db298593dc491f6b4fdb684d03be1be7f6aa8a3c3ac7ae546219f9751fa1" &&
-            chaos.ContentHash == "d49ca72e11c3680fdb04227f141f7fb7c5380ac8f68ee814fabe3da719802ca7" &&
-            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.36.zip",
-            "Chaos Invasions is optional with the exact 0.5.36 SDK-20 Clone Wars D12 air-run (beacon-free sortie), dropship & AT-TE release pins");
-        check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.6-diagnostic" && corpseCleanup.Bytes == 95089 &&
-            corpseCleanup.Sha256 == "beed42f52ddd8d4c34de73e0c0daa1f7822d4d62254110229f76a8c3a61ce4cf" &&
-            corpseCleanup.ContentHash == "d908ae9e39af59792ba1e7932d818904303a1ed0cf55428f31b2d901fd8bdda9" &&
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.39" && chaos.Bytes == 179984 &&
+            chaos.Sha256 == "61cfd13a9cb47b75cdc82d12fa807ffb86a2920d102f3e290f1f702e8fe3a952" &&
+            chaos.ContentHash == "3a221df73a6317978b3f7f6b1e1e16f033bfde893b167f9e3d49e5c54ba9146f" &&
+            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.39.zip",
+            "Chaos Invasions is optional with the exact 0.5.39 SDK-20 Clone Wars D12 air-run (beacon-free sortie), dropship & AT-TE release pins");
+        check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.7-diagnostic" && corpseCleanup.Bytes == 101321 &&
+            corpseCleanup.Sha256 == "ee5a82caf30de4c9416bdf0d9d61222b7e13686c5bebc00bbcca5f337afa5126" &&
+            corpseCleanup.ContentHash == "b9b73e83207148459fb188a3cec9be3d46282278c9d5ec14425d73b16217e1e1" &&
             !vpm.Optional && vpm.Version == "0.2.1-clonedivers.1" && vpm.Bytes == 844469 &&
             vpm.Sha256 == "df3d643b9c4b97b3edeee6b349333405948163ac0eebb820b060a23100a299d9" &&
             vpm.ContentHash == "40bd77a049a4439e2077a1c018be47fd132bfeb542c95ae5bbb2c898d9bc8056" &&
@@ -101,7 +101,7 @@ internal static class GameplayInstallTests
             !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.10" && heavySeaf.Bytes == 142982 &&
             heavySeaf.Sha256 == "59fb2adc841f89d4c51f6853cb5ed8cd86c6aa9c305ed368562f0bdf2b93a6d7" &&
             heavySeaf.ContentHash == "40199226d3682bc4c3bde88c799efc435f97ebb0db959c8796ae7a208441e415",
-            "Faster Corpse Cleanup (1.0.6-clonedivers.6-diagnostic), VPM Compat (0.2.1-clonedivers.1), and Heavy SEAF Presence (1.2.0-clonedivers.10) are required in r18");
+            "Faster Corpse Cleanup (1.0.6-clonedivers.7-diagnostic), VPM Compat (0.2.1-clonedivers.1), and Heavy SEAF Presence (1.2.0-clonedivers.10) are required in r18");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
             check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == cleanExit.Version &&
