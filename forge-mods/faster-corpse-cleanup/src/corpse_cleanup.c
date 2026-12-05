@@ -13,7 +13,7 @@
 #include "clonedivers_host_options.h"
 
 #define CC_BUILD "25480438"
-#define CC_VERSION "1.0.6-clonedivers.4"
+#define CC_VERSION "1.0.6-clonedivers.6-diagnostic"
 #define CC_DEFAULT_ENDPOINT 120
 #define CC_THEATER_NATURAL_DECAY_S 22.0f
 #define CC_COUNT(a) (sizeof(a)/sizeof((a)[0]))
@@ -586,6 +586,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
     const char *build=api->build_id();
     if(!build||strcmp(build,CC_BUILD)){hf->log(self,"Unsupported game build; requires " CC_BUILD);return 1;}
     if(!cc_load())return 1;
+    cc_kill_observer_start(api,mod);
     g_was_host=cc_is_host_or_solo();
     cc_dispatch_initial_thread=GetCurrentThreadId();
     HfdClient client={sizeof client,0,mod,cc_dispatch_tick,&cc_dispatch_business};

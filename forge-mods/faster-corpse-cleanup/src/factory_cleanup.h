@@ -8,6 +8,7 @@
 #define CC_FACTORY_CLEANUP_H
 
 #include "clonedivers_em_layout.h"
+#include "kill_observer.h"
 
 #define CC_MAX_LIVES 2048u
 #define CC_UNIT_HT_SIZE 4096u
@@ -77,6 +78,9 @@ static unsigned factory_resolves_left,factory_reads_left=CC_READS_PER_UPDATE,fac
 static float factory_credit;
 static double factory_time,factory_next_report=CC_REPORT_INTERVAL_S;
 static unsigned factory_reported_observed,factory_reported_expired;
+/* Process-lifetime cap; never reset by mission/world cleanup. No health inference. */
+#define CC_REMOVAL_DIAGNOSTIC_LIMIT 120u
+static unsigned cc_removal_diagnostic_count;
 static int pending_state;
 static uintptr_t pending_root,pending_list;
 static uint32_t pending_count_snapshot;
@@ -89,6 +93,15 @@ static CcRemoveEntity native_remove_entity;
 static uint32_t cc_u32(const void *at){uint32_t v;memcpy(&v,at,4);return v;}
 static uint64_t cc_u64(const void *at){uint64_t v;memcpy(&v,at,8);return v;}
 static float cc_f32(const void *at){float v;memcpy(&v,at,4);return v;}
+static void cc_record_removal(uint32_t entity,uint32_t unit,uint64_t resource,uint32_t kind,float age,uint32_t index,unsigned flags,CcKillSnapshot kill)
+{
+    if(cc_removal_diagnostic_count<CC_REMOVAL_DIAGNOSTIC_LIMIT){
+        ++cc_removal_diagnostic_count;
+        hf->log(self,"CC_REMOVE_REQUEST: seq=%u entity=%u unit=%u resource=%016llx native_phase=%u factory_time=%.3f queue_age=%.3f descriptor_index=%u identity_flags=%u requested=1 call_returned=1 result=unknown health=unobserved kill_event=%s kill_observer_active=%d kill_event_seen_before_request=%d kill_saturated=%d kill_dropped=%d kill_busy=%d",
+            cc_removal_diagnostic_count,entity,unit,(unsigned long long)resource,kind,factory_time,age,index,flags,cc_kill_status(kill),kill.active,kill.matched,kill.saturated,kill.dropped,kill.busy);
+    }
+}
+
 static int cc_address(uintptr_t at,size_t size)
 {return at>=0x10000&&at<UINT64_C(0x800000000000)&&size<=UINT64_C(0x800000000000)-at;}
 static int cc_memory(uintptr_t at,void *out,size_t n)
@@ -366,7 +379,9 @@ static void cc_factory_row(uintptr_t root,uintptr_t queue,uintptr_t at,const uin
     --removal_budget;
     factory_credit=fmaxf(0.f,factory_credit-1.f);
     ++s_removals_this_frame;
+    CcKillSnapshot kill_before_request=cc_kill_snapshot(entity);
     native_remove_entity(root,entity);
+    cc_record_removal(entity,unit,cc_u64(identity),kind,life->elapsed,index,identity[20],kill_before_request);
     pending_bits[index/8]|=(uint8_t)(1u<<(index%8));
     life->last_request=life->elapsed;life->retry_at=life->elapsed+1.f;life->next_check=life->retry_at;
     life->requested=1;++factory_expired;

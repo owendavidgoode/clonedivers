@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.31",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.31.zip",
-      "Bytes": 154444,
-      "Sha256": "558c938bf26fbad8f5970891b4912bf6dfec51c5b797b55dc642c452c73f2457",
-      "ContentHash": "0fc7253f638d80572fbd38fc25dfcfd8f2f9dba458ab8e102ddf498afb723fb6",
-      "Source": "Project-owned SDK-20/16 gameplay code mod (0.5.31 bounded diagnostic birth/constructor/prune/removal tracing (existing reads and cached descriptors only), plus normal Clone Wars concurrent admission capped at64 total/32 foreign/6 owned primary, partial target-sized arrivals, casualty replacement and saturation-safe 80/10/10 selection; D12/standard policies preserved, with native roster initialization, 15-second census, D7+ eligible heavies, hostile-air grace, bounded Eagle retries and authenticated co-op notices); gameplay true; DRAFT integration; diagnostic-code qualification observed on Empire D5, full mission/disappearance fix/runtime release acceptance pending",
+      "Version": "0.5.35",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.35.zip",
+      "Bytes": 174830,
+      "Sha256": "073dc8e56ed0b40a1cc08ae6547ee77428fa1347385f796f1a01b56d48106c16",
+      "ContentHash": "8cc1c3de4b49ffaba4b7043404282870b14c1c02f6f635ec22601e869fdc29de",
+      "Source": "Project-owned SDK-20/16 gameplay code mod (0.5.35 solo D7–11 owned-alias replenishment, conservative mission-boundary capacity, known-live/dead/unknown population observation, validated respawn retry, and bounded exact-native fallback for two unsupported aliases); D12 and co-op policies preserved; draft candidate, live release qualification remains separate",
       "Optional": true
     },
     {
@@ -136,12 +136,12 @@
     {
       "Id": "local.faster-corpse-cleanup",
       "Name": "Faster Corpse Cleanup",
-      "Version": "1.0.6-clonedivers.4",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/faster-corpse-cleanup-1.0.6-clonedivers.4.zip",
-      "Bytes": 82672,
-      "Sha256": "085d4513fff4a8c20077df9095e079a863a7eecd269299affec48526b478ce8a",
-      "ContentHash": "c0733b30c80ba5ee5a4e6e531b7b0db79c31175a10bd118e9802c26321e8cece",
-      "Source": "enochlophobianumerophobia; permissive MIT SDK-20 host-gated build (1.0.6-clonedivers.4 HellForge 0.5.0 relocated 4,096-record EntityManager support, live mission difficulty >= 12 gating preserving 5.0s decay on D1..11, 22.0s Clone Wars D12 persistence stepping down smoothly under EM pressure, and throttled factory cleanup)"
+      "Version": "1.0.6-clonedivers.6-diagnostic",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/faster-corpse-cleanup-1.0.6-clonedivers.6-diagnostic.zip",
+      "Bytes": 95089,
+      "Sha256": "beed42f52ddd8d4c34de73e0c0daa1f7822d4d62254110229f76a8c3a61ce4cf",
+      "ContentHash": "d908ae9e39af59792ba1e7932d818904303a1ed0cf55428f31b2d901fd8bdda9",
+      "Source": "MIT; host-gated corpse cleanup with bounded exact-victim kill-event evidence sampled before removal; cleanup decisions unchanged; missing events remain unknown, not proof of a living enemy; diagnostic candidate, disappearance fix not established"
     },
     {
       "Id": "cowboybingus.vanilla-plus-megapack",

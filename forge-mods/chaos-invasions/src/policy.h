@@ -331,6 +331,24 @@ static inline unsigned ChaosNormalAdmissionReadyMask(const ChaosConfig* base,con
     return ready;
 }
 
+/* Normal explicit Clone Wars only: retain the configured retry/backoff but
+ * revisit accepted deficits or a known balanced baseline at most every20s.
+ * A smaller user cooldown stays smaller. All-zero/unknown is not equilibrium. */
+static inline int ChaosNormalCatchupDelay(const ChaosConfig* c)
+{
+    int base=c && c->cooldown>0 ? c->cooldown : 150;
+    return base<20 ? base : 20;
+}
+static inline int ChaosNormalPopulationBalanced(const int planned[3],int native)
+{
+    int64_t total=0;
+    if(!planned || native<0 || native>=3)return 0;
+    for(int f=0;f<3;++f){if(planned[f]<0)return 0;total+=planned[f];}
+    if(total<=0)return 0;
+    for(int f=0;f<3;++f)if(ChaosNormalDesiredRoom(planned,native,f)>0)return 0;
+    return 1;
+}
+
 static inline const char* ChaosRefuse(const ChaosConfig* c, const ChaosEvidence* e, int type)
 {
     return ChaosRefuseEx(c, e, type, 0);

@@ -1,0 +1,126 @@
+/* Actual quiet30 native36 metadata, synthetic delayed lifecycle; no live game. */
+static uint64_t FullAliasAddEntity(HfMod* mod,const HfEntity* e){
+    (void)mod;int found=-1;for(int i=0;i<36;++i)if(!strcmp(e->name,kCdAliasNames[i]))found=i;
+    if(found<0)return CdAliasHash(e->name);CHECK(e->base==kCdAliasSpecs[found].base && !e->unit && !e->own_components && !e->behaviour && !e->model_from);++alias_entity_calls;return CdAliasHash(e->name);
+}
+static int FullAliasAddEnemy(HfMod* mod,const HfEnemy* e){
+    (void)mod;int found=-1;for(int i=0;i<36;++i)if(e->unit==g_owned_alias.resources[i])found=i;
+    CHECK(found>=0);const CdAliasSpec* s=&kCdAliasSpecs[found];++alias_enemy_calls;
+    CHECK(!e->like && !strcmp(e->group,kCdAliasGroups[found%3]) && e->cost==s->cost && e->budget==s->budget && e->size_class==s->size && e->alive_cap==s->cap);
+    CHECK(!memcmp(e->weights,s->weights,10*sizeof(float)) && e->flags==(s->always_loaded?HF_ENEMY_ALWAYS_LOADED:0));
+    for(int t=0;t<4;++t)CHECK((!s->tags[t] && !e->with_tags[t]) || !strcmp(s->tags[t],e->with_tags[t]));return 0;
+}
+static void FullAliasRow(uint8_t row[128],int index,int alias){
+    const CdAliasSpec* s=&kCdAliasSpecs[index];memset(row,0,128);uint32_t group=alias?(uint32_t)(CdAliasHash(kCdAliasGroups[index%3])>>32):0x88880000u+(unsigned)index;
+    uint64_t resource=alias?g_owned_alias.resources[index]:s->base;uint32_t mark=alias?0:s->mark;
+    memcpy(row,&group,4);memcpy(row+8,&resource,8);memcpy(row+0x10,&s->size,4);memcpy(row+0x14,&mark,4);memcpy(row+0x18,&s->cap,4);memcpy(row+0x20,&s->cost,4);memcpy(row+0x24,&s->budget,4);
+    memcpy(row+0x2c,s->weights,44);memcpy(row+0x58,s->tag_hashes,16);row[0x78]=(uint8_t)s->always_loaded;
+}
+static void FullAliasSetup(int native){
+    memset(&g_owned_alias,0,sizeof g_owned_alias);SetupNormalCatchup(native,11,98);alias_entity_calls=alias_enemy_calls=0;
+    alias_test_api=*hf;alias_test_api.version=17;alias_test_api.add_entity=FullAliasAddEntity;alias_test_api.add_enemy=FullAliasAddEnemy;hf=&alias_test_api;
+    CHECK(CdAliasRegister(&g_owned_alias,hf,self) && alias_entity_calls==36 && alias_enemy_calls==36);
+    memset(alias_world,0,sizeof alias_world);memset(alias_level,0,sizeof alias_level);uintptr_t world=(uintptr_t)alias_world,level=(uintptr_t)alias_level;
+    memcpy(g_arena_game+CD_LG_CONTEXT_RVA,&world,8);memcpy(alias_world+CD_LG_CONTEXT_OFF,&level,8);alias_level[CD_LG_DIFFICULTY_OFF]=11;g_normal_ownership_known=1;g_normal_population_dispatch=1;
+    for(int f=0;f<3;++f){uintptr_t desc=(uintptr_t)g_arena_game+FactionRosterRva(f),old=0;uint32_t count=0;CHECK(ReadPtr(desc,&old) && ReadMem(desc+8,&count,4));
+        memcpy(alias_rows[f],(void*)old,(size_t)count*128);
+        for(int r=0;r<12;++r){int i=r*3+f;FullAliasRow(alias_rows[f][kCdAliasSpecs[i].row],i,0);FullAliasRow(alias_rows[f][count+r],i,1);}
+        uintptr_t rows=(uintptr_t)alias_rows[f];uint32_t expanded=count+12;memcpy((void*)desc,&rows,8);memcpy((void*)(desc+8),&expanded,4);g_rosters_loaded[f]=0;CHECK(ResolveCuratedRosterForFaction((uintptr_t)g_arena_game,f));
+
+        uint64_t pkg=0xccdd000000000000ull+(unsigned)f;AddExeResidentPkg(pkg,1,4);
+        for(int r=0;r<12;++r){int i=r*3+f;CHECK(g_lookup_count+2<=128);int existing=-1;for(int j=0;j<g_lookup_count;++j)if(g_lookup_hashes[j]==kCdAliasSpecs[i].base)existing=j;
+            if(existing>=0){g_lookup_recs[existing].pkg0=pkg;g_lookup_recs[existing].pkg1=0;}else{g_lookup_hashes[g_lookup_count]=kCdAliasSpecs[i].base;g_lookup_recs[g_lookup_count].pkg0=pkg;g_lookup_recs[g_lookup_count++].pkg1=0;}
+            g_lookup_hashes[g_lookup_count]=g_owned_alias.resources[i];g_lookup_recs[g_lookup_count].pkg0=pkg;g_lookup_recs[g_lookup_count++].pkg1=0;}
+        g_faction_resident[f]=1;
+    }
+    g_recent_frame_dt=.016f;g_em_snap.valid=0;
+}
+static void TestFullAliasMixed34(int native){
+    const HfApi* saved=hf;FullAliasSetup(native);CHECK(CD_ALIAS_TOTAL==64 && CD_ALIAS_PER_FACTION==32);
+    for(int f=0;f<3;++f)for(int r=0;r<12;++r){uintptr_t found=OwnedAliasRowForJob((uintptr_t)g_arena_game,f,(unsigned)r);if(!found)printf("UNREADY f=%d r=%d\n",f,r);CHECK(found);}
+    /* Reuse actual callback/death conservatism cases, independent of roster weights. */
+    CdAliasPool p={0};p.enabled=1;CHECK(CdAliasReserve(&p,0));CHECK(CdAliasBirth(&p,0,765432,1)==1);CdAliasHealth(&p,765432,0,0);CHECK(CdAliasKnown(&p,0)==1);
+    CdAliasHealth(&p,765432,125,0);CdAliasHealth(&p,765432,0,0);CHECK(!CdAliasKnown(&p,0));CHECK(CdAliasBirth(&p,0,765432,2)==-1);
+    CHECK(CdAliasReserve(&p,1));CdAliasDeath(&p,999999);CHECK(CdAliasBirth(&p,1,999999,3)==-1 && p.pending[1]==1);CdAliasBoundary(&p);CHECK(!p.ambiguous && p.pending[1]==1 && !p.planned_pending[1]);
+    mixed_alias_count=0;memset(mixed_alias_actors,0,sizeof mixed_alias_actors);g_mock.spawn_roster_row=MixedAliasConstructor;g_mock.alive_override=MixedAliasAlive;g_prng_state=0xc0ffee;
+    unsigned births=0,kills=0,heavy=0,tolerant=0,measured=0,slots=0;int first=-1;
+    for(int second=0;second<1200;++second){Tick(self,1,NULL);
+        for(unsigned i=0;i<mixed_alias_count;++i){MixedAliasActor* a=&mixed_alias_actors[i];uint8_t* rec=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(500u+i)*UK_EM_DESCRIPTOR_STRIDE;
+            if(!a->born && clock_state.age-a->issued>=5){a->born=1;memcpy(rec+8,&a->entity,4);HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.info.update=(uint64_t)second;e.entity=a->entity;e.resource=a->resource;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);++births;
+                if(CdAliasFamily(&g_owned_alias,a->resource)<0)printf("NONALIAS resource=%llx age=%f native=%d normaldispatch=%d\n",(unsigned long long)a->resource,clock_state.age,g_native_faction,g_normal_population_dispatch);CHECK(CdAliasFamily(&g_owned_alias,a->resource)>=0);for(int n=0;n<36;++n)if(g_owned_alias.resources[n]==a->resource){slots|=1u<<(n/3);if(n/3>=6)++heavy;}
+                g_em_snap.valid=0;
+            }
+            if(a->born && !a->dead && clock_state.age-a->issued>=185){a->dead=1;HfKillEvent k={0};k.info.size=sizeof k;k.info.kind=HF_ON_KILL;k.victim=a->entity;OnOwnedAliasKill(self,(const HfEventInfo*)&k,NULL);memset(rec,0,UK_EM_DESCRIPTOR_STRIDE);g_em_snap.valid=0;++kills;}
+        }
+        CHECK(!g_normal_uncertain[0] && !g_normal_uncertain[1] && !g_normal_uncertain[2] && CdAliasOutstanding(&g_owned_alias)<=64 && CdAliasKnown(&g_owned_alias,0)+g_owned_alias.pending[0]<=32 && CdAliasKnown(&g_owned_alias,1)+g_owned_alias.pending[1]<=32);
+        int counts[3];ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);CHECK(ChaosReadPlannedPopulation(counts));double total=counts[0]+counts[1]+counts[2];
+        int okay=total>0;for(int f=0;f<3;++f){double ratio=counts[f]/total;if(f==native)okay=okay && ratio>=.75 && ratio<=.85;else okay=okay && ratio>=.05 && ratio<=.15;}
+        if(okay && first<0)first=second;if(second>=600){++measured;if(okay)++tolerant;}
+    }
+    CHECK(births>48 && kills>24 && heavy>0 && first>=0 && first<180 && tolerant==measured);
+    printf("FULL_ALIAS_MIXED actual_tick=1 native=%d native98=1 real_weight_eligibility=1 delay5s=1 life180s=1 seconds1200 births=%u kills=%u heavy=%u eligible_slot_mask=%x first_ratio=%d sustained=%u/%u U=0 caps64_32=PASS\n",native,births,kills,heavy,slots,first,tolerant,measured);
+    g_mock.spawn_roster_row=MockSpawnRosterRow;g_mock.alive_override=MockAlive;memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
+
+static void TestFullAliasGuards34(void){
+    const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);uintptr_t game=(uintptr_t)g_arena_game;
+    /* Base metadata/layout changes fail closed, even with a cached curated hash. */
+    uint8_t* base=(uint8_t*)g_rosters[0][0].row_addr;uint8_t original[128];memcpy(original,base,128);
+    float changed=99;memcpy(base+0x20,&changed,4);CHECK(!OwnedAliasRowForJob(game,0,0));memcpy(base,original,128);
+    memmove(base+0x30,base+0x2c,40);CHECK(!OwnedAliasRowForJob(game,0,0));memcpy(base,original,128);
+    CHECK(OwnedAliasRowForJob(game,0,0));
+    /* D7/8/9 use the actual level's captured positive eligibility, not shifted0x30. */
+    for(int d=7;d<=9;++d){alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)d;
+        for(int f=0;f<3;++f)for(int draw=0;draw<100;++draw){uint32_t roles[6];int slots[6];PickRoleArrayAndRowsEx(f,d,4,roles,slots,1);
+            int heavy=0;for(int n=0;n<4;++n){CHECK(kCdAliasSpecs[slots[n]*3+f].weights[d-1]>0);if(slots[n]>=6)++heavy;}CHECK(heavy<=1);}}
+    alias_level[CD_LG_DIFFICULTY_OFF]=11;
+    /* One unready species keeps its promise but does not starve another ready one. */
+    ChaosSpawnQueueReset(&g_spawn_queue);ChaosSpawnJob a={0};a.faction=0;a.row_slot=0;a.pos[0]=250;a.pos[1]=250;
+    CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&a));a.row_slot=1;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&a));
+    memcpy(base+0x20,&changed,4);mixed_alias_count=0;memset(mixed_alias_actors,0,sizeof mixed_alias_actors);g_mock.spawn_roster_row=MixedAliasConstructor;
+    unsigned before=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before+1 && g_spawn_queue.count==1 && g_owned_alias.pending[0]==1);
+    memcpy(base,original,128);DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before+2 && !g_spawn_queue.count && g_owned_alias.pending[0]==2);
+    CdAliasBoundary(&g_owned_alias);CHECK(!g_owned_alias.ambiguous && g_owned_alias.pending[0]==2 && !g_owned_alias.planned_pending[0] && OwnedAliasRowForJob(game,0,0));
+    /* Missing births keep finite debt; unrelated actors cannot release it. */
+    CdAliasPool p={0};p.enabled=1;for(int n=0;n<32;++n)CHECK(CdAliasReserve(&p,0));CHECK(!CdAliasReserve(&p,0));
+    for(int n=0;n<32;++n)CHECK(CdAliasReserve(&p,1));CHECK(!CdAliasReserve(&p,2) && CdAliasOutstanding(&p)==64);
+    CdAliasBoundary(&p);CHECK(p.pending[0]==32 && p.pending[1]==32 && !p.ambiguous && !p.planned_pending[0] && !p.planned_pending[1]);
+    g_mock.spawn_roster_row=MockSpawnRosterRow;memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
+static void TestFullAliasLifecycle34(void){
+    const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);uintptr_t game=(uintptr_t)g_arena_game;
+    /* Same-family native producer cannot settle private pending ownership. */
+    CHECK(CdAliasReserve(&g_owned_alias,0));HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=90909;e.resource=kCdAliasSpecs[0].base;e.authority=1;
+    OnSpawn(self,(const HfEventInfo*)&e,NULL);CHECK(g_owned_alias.pending[0]==1);
+    e.entity=91000;e.resource=g_owned_alias.resources[0];OnSpawn(self,(const HfEventInfo*)&e,NULL);CHECK(!g_owned_alias.pending[0] && CdAliasKnown(&g_owned_alias,0)==1);
+    OnSpawn(self,(const HfEventInfo*)&e,NULL);CHECK(CdAliasKnown(&g_owned_alias,0)==1);
+    /* Generation mismatch untracks but never retires private ownership. */
+    int (*alive_saved)(uint32_t)=g_mock.alive_override;g_mock.alive_override=NULL;ChaosBulkAliveCtx ctx={0};ctx.gens_ok=1;ctx.ent_size=1000;ctx.gens[91000&0xffffu]=1;
+    ChaosTrackerPrune(&g_tracker,EntityAlive,&ctx);CHECK(CdAliasKnown(&g_owned_alias,0)==1 && OwnedAliasDebt(0)==1);g_mock.alive_override=alive_saved;
+    memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();FullAliasSetup(CHAOS_BUGS);
+    /* Synchronous callback before returned slot cannot consume another promise. */
+    g_mock_return_roster_entities=1;g_mock_roster_emit_sync_callback=1;ChaosSpawnQueueReset(&g_spawn_queue);ChaosSpawnJob a={0};a.faction=0;a.row_slot=1;a.pos[0]=250;a.pos[1]=250;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&a));
+    DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(!g_owned_alias.pending[0] && CdAliasKnown(&g_owned_alias,0)==1 && !g_normal_uncertain[0]);g_mock_roster_emit_sync_callback=0;
+    HandleHostMigration(1,0);HandleHostMigration(0,1);CHECK(g_owned_alias.ambiguous && !OwnedAliasRowForJob(game,0,1));
+    memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();FullAliasSetup(CHAOS_BUGS);role=HF_SESSION_HOST;CHECK(!OwnedAliasLane(game,0));role=HF_SESSION_SOLO;alias_level[CD_LG_DIFFICULTY_OFF]=6;CHECK(!OwnedAliasLane(game,0));alias_level[CD_LG_DIFFICULTY_OFF]=12;CHECK(!OwnedAliasLane(game,0));
+    memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+    /* Actual initialization and old SDK refusal; no invented private aliases. */
+    HfMod* saved_self=self;alias_test_api=*saved;alias_test_api.version=17;alias_test_api.add_entity=FullAliasAddEntity;alias_test_api.add_enemy=FullAliasAddEnemy;
+    alias_entity_calls=alias_enemy_calls=0;subscriptions=ticks=fail_subscription=0;role=HF_SESSION_SOLO;game_state=HF_STATE_SHIP;
+    CHECK(hellforge_mod_init(&alias_test_api,saved_self)==0 && g_owned_alias.enabled && alias_entity_calls==36 && alias_enemy_calls==36 && ticks==1);
+    memset(&g_owned_alias,0,sizeof g_owned_alias);alias_test_api.version=16;alias_entity_calls=alias_enemy_calls=0;subscriptions=ticks=0;
+    CHECK(hellforge_mod_init(&alias_test_api,saved_self)==0 && !g_owned_alias.enabled && !alias_entity_calls && !alias_enemy_calls && ticks==1);
+    memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;self=saved_self;ResetMissionState();
+}
+static void TestFullAliasMissingCallback34(void){
+    const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);mixed_alias_count=0;memset(mixed_alias_actors,0,sizeof mixed_alias_actors);g_mock.spawn_roster_row=MixedAliasConstructor;
+    for(int second=0;second<400;++second)Tick(self,1,NULL);
+    CHECK(g_owned_alias.pending[0]>0 && g_owned_alias.pending[1]>0 && !CdAliasKnown(&g_owned_alias,0) && !CdAliasKnown(&g_owned_alias,1));
+    CHECK(!g_normal_uncertain[0] && !g_normal_uncertain[1] && CdAliasOutstanding(&g_owned_alias)<=64);
+    unsigned requested=mixed_alias_count;for(int second=0;second<200;++second)Tick(self,1,NULL);CHECK(mixed_alias_count==requested);
+    CHECK(!g_tracker.total_live);printf("FULL_ALIAS_MISSING actual_tick=1 requested=%u known=0 pending_bots=%u pending_squids=%u no_time_forgiveness=1 observed_ratio=NOT_ESTABLISHED\n",requested,g_owned_alias.pending[0],g_owned_alias.pending[1]);
+    ResetMissionState();CHECK(!g_owned_alias.ambiguous && CdAliasOutstanding(&g_owned_alias)==requested && !g_owned_alias.planned_pending[0] && !g_owned_alias.planned_pending[1]);
+    g_mock.spawn_roster_row=MockSpawnRosterRow;memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
+static void TestFullAlias34(void){TestFullAliasLifecycle34();TestFullAliasGuards34();TestFullAliasMissingCallback34();for(int native=0;native<3;++native)TestFullAliasMixed34(native);}
+

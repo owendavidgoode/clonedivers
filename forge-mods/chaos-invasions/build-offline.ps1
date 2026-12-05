@@ -12,6 +12,8 @@ $sdk=Join-Path $workspace 'app\sdk'
 $compiler=Join-Path $workspace 'tools\zig'
 $out=Join-Path $mod 'dist'
 $fixture=Join-Path $mod ('build\fixture-'+[guid]::NewGuid().ToString('N'))
+$catchupFixture=Join-Path $mod ('build\catchup-fixture-'+[guid]::NewGuid().ToString('N'))
+$aliasFixture=Join-Path $mod ('build\alias-fixture-'+[guid]::NewGuid().ToString('N'))
 
 if (Test-Path -LiteralPath $stage) {
     $stageItem = Get-Item -LiteralPath $stage -Force
@@ -19,7 +21,7 @@ if (Test-Path -LiteralPath $stage) {
         ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe build staging directory' }
     Remove-Item -LiteralPath $stageItem.FullName -Recurse -Force
 }
-New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$out,$globalZigCache | Out-Null
+New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$catchupFixture,$aliasFixture,$out,$globalZigCache | Out-Null
 $cliSdk = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'
 $sdkSource = if (Test-Path -LiteralPath (Join-Path $cliSdk 'hellforge_mod.h')) { $cliSdk } else { 'D:\ClaudeWork\hellforge-src\native\mod-sdk' }
 Copy-Item (Join-Path $sdkSource '*.h') $sdk -Force
@@ -45,8 +47,11 @@ Copy-Item "$mod\..\shared\clonedivers_host_options.h" "$stage\src\clonedivers_ho
 Copy-Item "$mod\..\shared\clonedivers_em_layout.h" "$stage\src\clonedivers_em_layout.h" -Force
 Copy-Item "$mod\hellforge-mod.json","$mod\README.md","$mod\CREDITS.md","$mod\options.ini" $stage -Force
 
+$oldCatchupOuter=$env:CHAOS_CATCHUP_ONLY; $oldAliasOuter=$env:CHAOS_ALIAS_ONLY; $oldTelemetryOuter=$env:CHAOS_TELEMETRY_ONLY
 $oldTemp=$env:TEMP; $oldTmp=$env:TMP; $oldGlobal=$env:ZIG_GLOBAL_CACHE_DIR; $oldLocal=$env:ZIG_LOCAL_CACHE_DIR
 try {
+    # Release lanes are explicit: inherited developer test selectors cannot skip the baseline.
+    $env:CHAOS_CATCHUP_ONLY=$null; $env:CHAOS_ALIAS_ONLY=$null; $env:CHAOS_TELEMETRY_ONLY=$null
     $env:TEMP=Join-Path $mod 'build'; $env:TMP=$env:TEMP
     $env:ZIG_GLOBAL_CACHE_DIR=$globalZigCache
     $env:ZIG_LOCAL_CACHE_DIR=Join-Path $mod 'build\zig-local'
@@ -67,6 +72,22 @@ try {
     & "$mod\build\chaos_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Fixture failed' }
 
+    # Persistent regression lane: independent process and fresh fixture retain all
+    # baseline tests, including their state/lifetime assumptions.
+    $oldCatchup=$env:CHAOS_CATCHUP_ONLY
+    try {
+        $env:CHAOS_CATCHUP_ONLY='1'
+        & "$mod\build\chaos_test.exe" $catchupFixture | Tee-Object "$mod\build\catchup-tests.log"
+        if ($LASTEXITCODE -ne 0) { throw 'Catch-up/escrow regression fixture failed' }
+    } finally { $env:CHAOS_CATCHUP_ONLY=$oldCatchup }
+
+    $oldAlias=$env:CHAOS_ALIAS_ONLY
+    try {
+        $env:CHAOS_ALIAS_ONLY='1'
+        & "$mod\build\chaos_test.exe" $aliasFixture | Tee-Object "$mod\build\alias-tests.log"
+        if ($LASTEXITCODE -ne 0) { throw 'Experimental owned-alias regression fixture failed' }
+    } finally { $env:CHAOS_ALIAS_ONLY=$oldAlias }
+
     # 4. Standalone LuaJIT menu bridge suite
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tests\menu_test.py" | Tee-Object "$mod\build\menu-tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Menu fixture failed' }
@@ -78,7 +99,7 @@ try {
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.31.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.35.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage
@@ -89,17 +110,20 @@ try {
     Write-Host "Sha256=$zipSha"
     Write-Host "ContentHash=$folderHash"
 } finally {
+    $env:CHAOS_CATCHUP_ONLY=$oldCatchupOuter; $env:CHAOS_ALIAS_ONLY=$oldAliasOuter; $env:CHAOS_TELEMETRY_ONLY=$oldTelemetryOuter
     $env:TEMP=$oldTemp; $env:TMP=$oldTmp; $env:ZIG_GLOBAL_CACHE_DIR=$oldGlobal; $env:ZIG_LOCAL_CACHE_DIR=$oldLocal
     if (Test-Path -LiteralPath $gameLink) {
         $gameJunction = Get-Item -LiteralPath $gameLink -Force
         if (!($gameJunction.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Expected game junction' }
         $gameJunction.Delete() # Remove only the junction, never its game files.
     }
-    if (Test-Path -LiteralPath $fixture) {
-        $fixtureItem = Get-Item -LiteralPath $fixture -Force
+    foreach ($ownedFixture in @($fixture,$catchupFixture,$aliasFixture)) {
+      if (Test-Path -LiteralPath $ownedFixture) {
+        $fixtureItem = Get-Item -LiteralPath $ownedFixture -Force
         $buildRoot = [IO.Path]::GetFullPath((Join-Path $mod 'build')) + [IO.Path]::DirectorySeparatorChar
         if (-not $fixtureItem.FullName.StartsWith($buildRoot, [StringComparison]::OrdinalIgnoreCase) -or
             ($fixtureItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe fixture cleanup path' }
         Remove-Item -LiteralPath $fixtureItem.FullName -Recurse -Force
+      }
     }
 }

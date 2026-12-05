@@ -11,7 +11,9 @@
 #include "sensor_node_pins.h"
 #include "sensor_node_guard.h"
 #include "d12_native_slot.h"
+#include "d12_cap_diagnostic.h"
 #include "air_notifications.h"
+#include "owned_aliases.h"
 
 /* ---- Build 25480438 Native Offsets & Constants ----------------------------------------------------------------- */
 
@@ -137,6 +139,8 @@ static const uint8_t kExeFindPin[32] = {
 
 static const HfApi* hf;
 static HfMod* self;
+static CdAliasPool g_owned_alias;
+static double g_owned_wait_log_age[3],g_original_variant_log_age[3];
 static volatile LONG g_phase = PHASE_INACTIVE;
 static ChaosConfig config;
 static ChaosConfig g_ini_config;
@@ -162,9 +166,16 @@ static ChaosEmSnapshot g_em_snap;
 static ChaosSpawnQueue g_spawn_queue;
 static ChaosUltrakillState g_ultrakill;
 static D12NativeSlotState g_d12_slot;
+/* Process lifetime: do not restart the bounded observer on mission transitions. */
+static CdCapDiagnostic g_cap_diagnostic;
 static int g_last_mission_live_diff = 0;
 static float g_prune_accum_s = 0.0f;
 static double g_normal_census_next_age = 0.0;
+static int g_normal_uncertain[CHAOS_FACTIONS];
+static int g_normal_migration_block;
+static int g_normal_ownership_known;
+static double g_normal_failed_constructor_age=-10000.0;
+static int g_normal_population_dispatch = 0;
 
 static unsigned state, landed, stopped, previous_role;
 static float options_poll, perception_poll, preload_log_poll;
@@ -813,6 +824,7 @@ static int EntityAlive(uint32_t entity, void* ctx)
                 uint32_t life = 2;
                 if (ReadMem(b->hm_records + (uintptr_t)hidx * 0x1B8u + 0x14u, &hp, 4) &&
                     ReadMem(b->hm_records + (uintptr_t)hidx * 0x1B8u + 0x19Cu, &life, 4)) {
+                    CdAliasHealth(&g_owned_alias,entity,hp,life);
                     if (life >= 2u || hp <= 0) { ChaosTracePrune(entity,"health_not_alive",1,hp,life); return 0; }
                 }
             }
@@ -845,7 +857,8 @@ static int EntityAlive(uint32_t entity, void* ctx)
             uint32_t life = 2;
             if (ReadMem(records + (uintptr_t)hidx * 0x1B8u + 0x14u, &hp, 4) &&
                 ReadMem(records + (uintptr_t)hidx * 0x1B8u + 0x19Cu, &life, 4)) {
-                if (life >= 2u || hp <= 0) { ChaosTracePrune(entity,"health_not_alive",1,hp,life); return 0; }
+                CdAliasHealth(&g_owned_alias,entity,hp,life);
+                    if (life >= 2u || hp <= 0) { ChaosTracePrune(entity,"health_not_alive",1,hp,life); return 0; }
             }
         }
     }
@@ -964,6 +977,15 @@ static int CollectLivingPlayers(uintptr_t gbase, float positions_out[4][3], uint
         ++living;
     }
     return living;
+}
+
+/* Narrow retry evidence only: documented player lifecycle2 is waiting respawn.
+ * Unknown reads/other lifecycles retain configured failure backoff. */
+static int ChaosKnownRespawningPlayers(uintptr_t gbase)
+{
+    uintptr_t pm=0;uint32_t count=0;
+    if(!ReadPtr(gbase+CHAOS_PLAYERS_RVA,&pm) || !ReadMem(pm+0x84u,&count,4) || !count || count>4u)return 0;
+    for(uint32_t i=0;i<count;++i){uint32_t life=0;if(!ReadMem(pm+0x2e0u+0x38u*i,&life,4) || life!=2u)return 0;}return 1;
 }
 
 /* Returns: 2 = all parts resident (state 4), 1 = present in PackageManager (streaming state 1..3 or corrupt >1024),
@@ -1138,6 +1160,7 @@ static void BuildPreloadList(uintptr_t gbase, int faction)
 
     for (int i = 0; i < CHAOS_CURATED_PER_FACTION; i++) {
         if (!g_rosters[faction][i].valid) continue;
+
         const uint8_t* rec = CallLookupEntityPkgs(gbase, g_rosters[faction][i].entity_hash);
         uint64_t p0 = 0, p1 = 0;
         if (rec) {
@@ -1867,6 +1890,85 @@ static void PreloadForeignFactionPackagesPaced(
         else SetStatusOnce("Chaos client: foreign packages resident");
     }
 }
+/* Observation only: these reads NEVER call EntityAlive/CdAliasHealth/trace pruning.
+ * History is local to descriptor identity and reset each mission; it grants no credit. */
+typedef struct ChaosPopulationHealthCtx {ChaosBulkAliveCtx batch;uintptr_t generations;} ChaosPopulationHealthCtx;
+typedef struct ChaosPopulationHealthHistory {uint64_t resource;uint32_t entity;uint8_t positive,killed;} ChaosPopulationHealthHistory;
+typedef struct ChaosPopulationObservation {int raw[3],known_live[3],known_dead[3],unknown[3],possible[3];int context_generation,context_health;unsigned hash_reads_remaining;int hash_budget_exhausted;} ChaosPopulationObservation;
+static ChaosPopulationHealthCtx g_population_health_ctx;
+static ChaosPopulationHealthHistory g_population_health_history[UK_EM_MAX_DESCRIPTOR_CAP];
+#define CHAOS_OBSERVATION_UNKNOWN 0
+#define CHAOS_OBSERVATION_LIVE 1
+#define CHAOS_OBSERVATION_DEAD 2
+static void ChaosPreparePopulationHealth(ChaosPopulationHealthCtx* ctx)
+{
+    memset(ctx,0,sizeof *ctx);size_t esize=0,gsize=0;uintptr_t ebase=ExeBase(&esize),gbase=GameBase(&gsize),manager=0,generations=0;uint32_t size=0;
+    ctx->batch.ebase=ebase;ctx->batch.esize=esize;ctx->batch.gbase=gbase;ctx->batch.gsize=gsize;
+    if(ebase && esize>=CHAOS_EXE_ENTITIES_RVA+8u && ReadPtr(ebase+CHAOS_EXE_ENTITIES_RVA,&manager) &&
+       ReadMem(manager+0x80u,&size,4) && size && ReadPtr(manager+0x88u,&generations)){
+        uint32_t take=size<sizeof ctx->batch.gens?size:(uint32_t)sizeof ctx->batch.gens;
+        if(ReadMem(generations,ctx->batch.gens,take)){ctx->batch.ent_size=size;ctx->batch.gens_ok=1;ctx->generations=generations;}
+    }
+    uintptr_t hm=0,records=0;uint32_t cap=0;
+    if(gbase && gsize>=CHAOS_HEALTH_RVA+8u && ReadPtr(gbase+CHAOS_HEALTH_RVA,&hm) &&
+       ReadMem(hm+0x1020u,&cap,4) && cap && ReadPtr(hm+0x1058u,&records)){
+        ctx->batch.hm=hm;ctx->batch.hm_records=records;ctx->batch.hm_cap=cap;ctx->batch.hm_ok=1;
+    }
+}
+/* Same established HashFindU32 header/pair contract, one shared observation budget. */
+static int ChaosPopulationHashFind(uintptr_t header,uint32_t key,uint32_t* out,unsigned* budget)
+{
+    if(!key || !*budget)return 0;--*budget;uint8_t h[20];uint64_t buckets=0;uint32_t cap=0,empty=0,mult=0;
+    if(!ReadMem(header,h,sizeof h))return 0;memcpy(&buckets,h,8);memcpy(&cap,h+8,4);memcpy(&empty,h+12,4);memcpy(&mult,h+16,4);
+    if(buckets<0x10000ull || !cap || cap>1048576u)return 0;uint32_t start=key*mult,limit=cap<4096u?cap:4096u;
+    for(uint32_t i=0;i<limit;++i){if(!*budget)return 0;--*budget;uint32_t pair[2];
+        if(!ReadMem((uintptr_t)(buckets+(uint64_t)((start+i)%cap)*8u),pair,sizeof pair))return 0;
+        if(pair[0]==key){if(pair[1]==UINT32_MAX)return 0;*out=pair[1];return 1;}if(pair[0]==empty)return 0;
+    }return 0;
+}
+static int ChaosPopulationHealthRead(const ChaosPopulationHealthCtx* ctx,uint32_t entity,int prior_positive,int killed,unsigned* hash_budget)
+{
+    if(!entity || entity==UINT32_MAX || !ctx->batch.gens_ok)return CHAOS_OBSERVATION_UNKNOWN;
+    uint32_t index=entity&0x3fffffu;uint8_t expected=(uint8_t)((entity>>22)&0xffu),generation=0;
+    if(index>=ctx->batch.ent_size)return CHAOS_OBSERVATION_UNKNOWN;
+    if(index<sizeof ctx->batch.gens)generation=ctx->batch.gens[index];
+    else if(!ReadMem(ctx->generations+index,&generation,1))return CHAOS_OBSERVATION_UNKNOWN;
+    if(generation!=expected)return CHAOS_OBSERVATION_UNKNOWN;
+    int32_t hp=0;uint32_t life=0,hidx=0;int health=0;
+    if(ctx->batch.hm_ok && ChaosPopulationHashFind(ctx->batch.hm+0x1030u,entity,&hidx,hash_budget) && hidx<ctx->batch.hm_cap &&
+       ReadMem(ctx->batch.hm_records+(uintptr_t)hidx*0x1b8u+0x14u,&hp,4) &&
+       ReadMem(ctx->batch.hm_records+(uintptr_t)hidx*0x1b8u+0x19cu,&life,4))health=1;
+    /* Same full generation after the read; no stale-record death classification. */
+    if(!ReadMem(ctx->generations+index,&generation,1) || generation!=expected)return CHAOS_OBSERVATION_UNKNOWN;
+    if(health && hp>0 && life<2u)return CHAOS_OBSERVATION_LIVE;
+    if(killed || (health && prior_positive && (hp<=0 || life>=2u)))return CHAOS_OBSERVATION_DEAD;
+    return CHAOS_OBSERVATION_UNKNOWN; /* initialzero/healthless/unreadable is not death */
+}
+static int ChaosBuildPopulationObservation(ChaosPopulationObservation* out)
+{
+    memset(out,0,sizeof *out);if(!g_em_snap.valid)return 0;
+    ChaosPreparePopulationHealth(&g_population_health_ctx);out->context_generation=g_population_health_ctx.batch.gens_ok;out->context_health=g_population_health_ctx.batch.hm_ok;
+    unsigned hash_budget=4096u;
+    for(uint32_t i=0;i<g_em_snap.em_cap;++i){const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;uint64_t resource=0;uint32_t entity=0;
+        memcpy(&resource,row,8);memcpy(&entity,row+8,4);int f=ChaosEnemyFamilyEx(resource);
+        if(!entity || entity==UINT32_MAX || entity==g_em_snap.invalid_entity || f<0 || ChaosIsProvenNonWalkingResource(resource))continue;
+        ChaosPopulationHealthHistory* history=&g_population_health_history[i];
+        if(history->entity!=entity || history->resource!=resource){memset(history,0,sizeof *history);history->entity=entity;history->resource=resource;}
+        int state=ChaosPopulationHealthRead(&g_population_health_ctx,entity,history->positive,history->killed,&hash_budget);++out->raw[f];
+        if(state==CHAOS_OBSERVATION_LIVE){++out->known_live[f];history->positive=1;history->killed=0;}
+        else if(state==CHAOS_OBSERVATION_DEAD)++out->known_dead[f];else ++out->unknown[f];
+        if(state!=CHAOS_OBSERVATION_DEAD)++out->possible[f];
+    }out->hash_reads_remaining=hash_budget;out->hash_budget_exhausted=hash_budget==0;return 1;
+}
+static void ChaosPopulationObserveKill(uint32_t entity)
+{
+    if(!g_em_snap.valid || !entity || entity==UINT32_MAX)return;
+    for(uint32_t i=0;i<g_em_snap.em_cap;++i){const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;uint32_t eid=0;uint64_t resource=0;memcpy(&eid,row+8,4);memcpy(&resource,row,8);
+        if(eid!=entity || ChaosEnemyFamilyEx(resource)<0)continue;ChaosPopulationHealthHistory* history=&g_population_health_history[i];
+        if(history->entity!=eid || history->resource!=resource){memset(history,0,sizeof *history);history->entity=eid;history->resource=resource;}history->killed=1;
+    }
+}
+
 
 #ifdef CHAOS_UNIT_TEST
 static void PreloadForeignFactionPackages(uintptr_t gbase, uintptr_t ebase, size_t esize, float dt, unsigned cur_state)
@@ -2096,6 +2198,7 @@ static int FindSafeGroundAnchorEx(uintptr_t gbase, int squad_size, float out_anc
 
 static int ChaosEnemyFamilyEx(uint64_t resource)
 {
+    int own=CdAliasFamily(&g_owned_alias,resource);if(own>=0)return own;
     int fam = ChaosEnemyFamily(resource);
     if (fam >= 0) return fam;
     for (int f = 0; f < CHAOS_FACTIONS; f++) {
@@ -2115,17 +2218,32 @@ static const char* PendingWaveMode(const ChaosPendingWave* w)
     return (w->faction == CHAOS_BUGS) ? "breach" : "roster";
 }
 
+static int OwnedAliasLane(uintptr_t gbase,int faction);
+static uintptr_t OwnedAliasRowForJob(uintptr_t gbase,int faction,unsigned slot);
+static int OriginalVariantKnown(int faction,unsigned slot);
 static void PickRoleArrayAndRowsEx(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy)
 {
     int avail[CHAOS_CURATED_PER_FACTION], n_avail = 0;
     int weighted[CHAOS_CURATED_PER_FACTION], n_weighted = 0;
     int d = (diff < 1) ? 1 : (diff > 10 ? 10 : diff);
+    HfSession weight_session={0};weight_session.role=UINT32_MAX;
+    int owned_weights=0;
+    if(g_owned_alias.enabled && g_normal_population_dispatch && diff>=7 && diff<=11 ){
+        hf->session(self,&weight_session);owned_weights=weight_session.role==HF_SESSION_SOLO;
+    }
     for (int i = 0; i < CHAOS_CURATED_PER_FACTION; i++) {
         if (i >= 6 && (!allow_heavy || diff < 7)) continue;
         if (!g_rosters[faction][i].valid) continue;
+        if(owned_weights && OriginalVariantKnown(faction,(unsigned)i) && g_owned_alias.original_uncertain[faction]>=2u &&
+           !OwnedAliasRowForJob(GameBase(NULL),faction,(unsigned)i)){
+            if(clock_state.age-g_original_variant_log_age[faction]>=30.0){g_original_variant_log_age[faction]=clock_state.age;
+                hf->log(self,"CHAOS_ORIGINAL_VARIANT_LIMIT: faction=%d row=%d permanent_uncertain=%u budget=2 selection=excluded alias_if_materialized=preferred",faction,i,g_owned_alias.original_uncertain[faction]);}
+            continue;
+        }
         avail[n_avail++] = i;
         float w = 0.0f;
         memcpy(&w, g_rosters[faction][i].row_bytes + 0x30u + (size_t)(d - 1) * 4u, sizeof w);
+        if(owned_weights)w=kCdAliasSpecs[i*3+faction].weights[d-1];
         if (isfinite(w) && w > 0.0f) weighted[n_weighted++] = i;
     }
     const int* pool = n_weighted > 0 ? weighted : avail;
@@ -2140,6 +2258,30 @@ static void PickRoleArrayAndRowsEx(int faction, int diff, int count, uint32_t ro
         row_idx_out[i] = slot;
         roles_out[i] = pool_n > 0 ? g_rosters[faction][slot].role_id : 0u;
     }
+}
+
+static void NormalPopulationPollDelay(const char* reason,int delay)
+{
+    clock_state.next=clock_state.age+(double)delay;
+    hf->log(self,"CHAOS_NORMAL_CADENCE: reason=%s delay=%d age=%.3f next=%.3f acceptance=not_birth_proof",reason,delay,clock_state.age,clock_state.next);
+}
+static void NormalPopulationPoll(const char* reason){NormalPopulationPollDelay(reason,ChaosNormalCatchupDelay(&config));}
+/* U is an unresolved request, not a birth. Never clear it from time, deaths,
+ * callbacks without request identity, or global spawn progress. */
+static int NormalBeginConstructor(uintptr_t gbase,int faction)
+{
+    if(!g_normal_ownership_known || !g_normal_population_dispatch || faction<0 || faction>=CHAOS_FACTIONS ||
+       g_host_opts.chaos_intensity!=CD_CHAOS_CLONE_WARS || ChaosIsUltrakillActiveInMission(gbase))return 0;
+    ++g_normal_uncertain[faction]; /* reserve BEFORE native call / reentrant callback */
+    return 1;
+}
+static void NormalFinishConstructor(int faction,int reserved,int proven_result,int accepted_slot)
+{
+    if(!reserved)return;
+    if(!accepted_slot)g_normal_failed_constructor_age=clock_state.age;
+    if(proven_result && g_normal_uncertain[faction]>0)--g_normal_uncertain[faction];
+    hf->log(self,"CHAOS_NORMAL_UNCERTAINTY: faction=%d proven=%d escrow=%d,%d,%d release=returned_identity_only acceptance=not_birth_proof",
+            faction,proven_result,g_normal_uncertain[0],g_normal_uncertain[1],g_normal_uncertain[2]);
 }
 
 static void PickRoleArrayAndRows(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6])
@@ -2158,14 +2300,14 @@ static void ChaosAddDeferredPopulation(int live[CHAOS_FACTIONS])
         int f = g_spawn_queue.jobs[(g_spawn_queue.head + q) % UK_SPAWN_QUEUE_CAP].faction;
         if (f < CHAOS_FACTIONS) ++live[f];
     }
-    for (int f = 0; f < CHAOS_FACTIONS; ++f) live[f] += g_tracker.reserved[f];
+    for (int f = 0; f < CHAOS_FACTIONS; ++f) live[f] += g_tracker.reserved[f]+(int)g_owned_alias.planned_pending[f];
     for (uint32_t i = 0; i < UK_MAX_VIRTUAL_BATTALIONS; ++i) {
         const ChaosVirtualBattalion* b = &g_ultrakill.battalions[i];
         if (b->active && b->faction < CHAOS_FACTIONS) live[b->faction] += b->unit_count;
     }
 }
 
-static int ChaosReadPlannedPopulation(int live[CHAOS_FACTIONS])
+static int ChaosReadRawPlannedPopulation(int live[CHAOS_FACTIONS])
 {
     memset(live, 0, sizeof(int) * CHAOS_FACTIONS);
     if (!g_em_snap.valid) return 0;
@@ -2181,6 +2323,15 @@ static int ChaosReadPlannedPopulation(int live[CHAOS_FACTIONS])
     return 1;
 }
 
+static int ChaosReadPlannedPopulation(int live[CHAOS_FACTIONS])
+{
+    if(OwnedAliasLane(GameBase(NULL),0)){
+        ChaosPopulationObservation observation;if(!ChaosBuildPopulationObservation(&observation))return 0;
+        memcpy(live,observation.possible,sizeof observation.possible);ChaosAddDeferredPopulation(live);return 1;
+    }
+    return ChaosReadRawPlannedPopulation(live);
+}
+
 static void ChaosReadNormalOwnedCommitments(ChaosEvidence* ev)
 {
     for(int f=0;f<CHAOS_FACTIONS;++f)ev->live[f]=ChaosEffectiveLiveFaction(&g_tracker,f);
@@ -2190,6 +2341,126 @@ static void ChaosReadNormalOwnedCommitments(ChaosEvidence* ev)
         int f=g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].faction;
         if(f<CHAOS_FACTIONS){++ev->live[f];++ev->total_live;}
     }
+}
+
+
+/* Orphaned known identities remain debt after reset/unqualified tracker prune.
+ * Only explicit kill / existing confirmed-health death retires them. */
+static int OwnedAliasDebt(int faction)
+{
+    int n=(int)g_owned_alias.pending[faction];
+    for(unsigned i=0;i<g_owned_alias.identity_count;++i){const CdAliasIdentity* e=&g_owned_alias.identities[i];
+        if(e->status==1 && (int)e->faction==faction && !ChaosTrackerHasEntity(&g_tracker,e->entity))++n;
+    }
+    return n;
+}
+/* Current validated EM observation, not actor-origin/health/creation-epoch proof. */
+static int OwnedAliasDescriptors(int counts[3])
+{
+    memset(counts,0,3*sizeof *counts);if(!g_em_snap.valid)return 0;
+    for(uint32_t i=0;i<g_em_snap.em_cap;++i){const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;uint64_t resource=0;uint32_t entity=0;
+        memcpy(&resource,row,8);memcpy(&entity,row+8,4);int f=CdAliasFamily(&g_owned_alias,resource);
+        if(f>=0 && entity && entity!=UINT32_MAX && entity!=g_em_snap.invalid_entity)++counts[f];
+    }return 1;
+}
+static int OwnedAliasAccountingActive(void)
+{
+    if(!g_owned_alias.enabled || !g_normal_population_dispatch || g_host_opts.chaos_intensity!=CD_CHAOS_CLONE_WARS || !hf || !hf->session || hf->game_state(self)!=HF_STATE_MISSION)return 0;
+    HfSession session={0};session.role=UINT32_MAX;hf->session(self,&session);return session.role==HF_SESSION_SOLO;
+}
+static int OwnedAliasTracked(int faction)
+{
+    int n=0;for(unsigned i=0;i<g_owned_alias.identity_count;++i){const CdAliasIdentity* e=&g_owned_alias.identities[i];if(e->status==1 && (int)e->faction==faction && ChaosTrackerHasEntity(&g_tracker,e->entity))++n;}return n;
+}
+static int OwnedAliasCapacity(const ChaosEvidence* owned,const int planned[3],int native,ChaosEvidence* committed,int extra[3])
+{
+    int descriptors[3];if(!OwnedAliasDescriptors(descriptors) || owned->mission_spawned<0 || owned->total_live<0)return 0;
+    int64_t total=0;*committed=*owned;
+    for(int f=0;f<3;++f){
+        int tracked_alias=OwnedAliasTracked(f);int64_t proxy=g_owned_alias.planned_pending[f],pending=g_owned_alias.pending[f],known=CdAliasKnown(&g_owned_alias,f);
+        unsigned variant=g_owned_alias.original_uncertain[f];
+        if(proxy>pending || planned[f]<proxy+descriptors[f] || owned->live[f]<tracked_alias || g_normal_uncertain[f]<0 || g_normal_uncertain[f]>64 || g_tracker.reserved[f]<0 || g_tracker.reserved[f]>64 || variant>2u)return 0;
+        int64_t nonalias_observed=planned[f]-proxy-descriptors[f],nonalias_owned=owned->live[f]-tracked_alias;
+        int64_t nonalias=f==native?nonalias_owned:(nonalias_observed>nonalias_owned?nonalias_observed:nonalias_owned);
+        int64_t aliases=known+pending;if(aliases<descriptors[f])aliases=descriptors[f];
+        int64_t value=nonalias+aliases+g_normal_uncertain[f]+variant;if(value>INT_MAX)return 0;
+        committed->live[f]=(int)value;total+=value;extra[f]=g_normal_uncertain[f]+(int)variant+g_tracker.reserved[f];
+    }
+    if(total>INT_MAX)return 0;committed->total_live=(int)total;committed->mission_spawned=(int)total;return 1;
+}
+static int NormalEscrowAdmission(int accelerated,const ChaosConfig* base,const ChaosEvidence* owned,
+                                 const int planned[3],int native,int chosen,
+                                 ChaosConfig* admission,ChaosEvidence* committed)
+{
+    int count=ChaosNormalAdaptiveAdmission(base,owned,planned,native,chosen,admission,committed);
+    if(!accelerated){
+        /* Clean D1-D6 are exact32. Ambiguous earlier experimental promises
+         * cannot silently disappear from a later low-difficulty capacity model. */
+        for(int f=0;f<3;++f)if(OwnedAliasDebt(f)>0 || g_owned_alias.original_uncertain[f])return 0;
+        return count;
+    }
+    if(count<=0 || !g_normal_ownership_known || g_normal_migration_block)return 0;
+    if(OwnedAliasAccountingActive() && (g_owned_alias.blocked || g_owned_alias.ambiguous))return 0;
+    if(accelerated && OwnedAliasAccountingActive()){
+        int extra[3],raw_planned[3];if(!ChaosReadRawPlannedPopulation(raw_planned) || !OwnedAliasCapacity(owned,raw_planned,native,committed,extra))return 0;
+        int64_t total_room=64-(int64_t)committed->total_live-extra[0]-extra[1]-extra[2];
+        int64_t faction_room=(chosen==native?6:32)-(int64_t)committed->live[chosen]-extra[chosen];
+        int64_t room=total_room<faction_room?total_room:faction_room;if(count>room)count=room>0?(int)room:0;
+        admission->squad_size=count;return count; /* private request<=oneactor; unproven U remains doubled */
+    }
+    int shadow[3]={0};
+    for(int f=0;f<3;++f){
+        /* Ordinary queue/pending promises can also become uncertain+birth.
+         * Keep an extra allowance until those promises resolve. */
+        shadow[f]=g_normal_uncertain[f]+(int)g_owned_alias.original_uncertain[f]+g_tracker.reserved[f]+OwnedAliasDebt(f);
+    }
+    for(uint32_t q=0;q<g_spawn_queue.count;++q){
+        unsigned f=g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].faction;
+        if(f<3)++shadow[f];
+    }
+    int total_shadow=0;
+    for(int f=0;f<3;++f){
+        if(g_normal_uncertain[f]<0 || g_normal_uncertain[f]>64 || g_tracker.reserved[f]<0 || g_tracker.reserved[f]>64)return 0;
+        int debt=g_normal_uncertain[f]+(int)g_owned_alias.original_uncertain[f]+OwnedAliasDebt(f);
+        if(committed->live[f]>INT_MAX-debt)committed->live[f]=INT_MAX;
+        else committed->live[f]+=debt;
+        committed->total_live+=debt;
+        total_shadow+=shadow[f];
+    }
+    committed->mission_spawned=committed->total_live;
+    int64_t total_room=64-(int64_t)committed->total_live-total_shadow;
+    int64_t faction_room=(chosen==native?6:32)-(int64_t)committed->live[chosen]-shadow[chosen];
+    /* One new request may need both permanent U and a later actor. */
+    int64_t forecast=total_room<faction_room?total_room:faction_room;
+    if(count>forecast/2)count=forecast>0?(int)(forecast/2):0;
+    if(count<0)count=0;
+    admission->squad_size=count;
+    return count;
+}
+
+
+static int NormalUnseenPotential(void)
+{
+    int total=0;
+    for(int f=0;f<3;++f){if(g_normal_uncertain[f]<0 || g_normal_uncertain[f]>64 || g_owned_alias.original_uncertain[f]>2u)return 64;total+=g_normal_uncertain[f]+(int)g_owned_alias.original_uncertain[f];}
+    unsigned outstanding=CdAliasOutstanding(&g_owned_alias);if(outstanding>CD_ALIAS_TOTAL)return 64;
+    if(!outstanding)return total; /* no private debt means no extra EM scan */
+    int descriptors[3];int observed_ok=OwnedAliasDescriptors(descriptors);
+    for(int f=0;f<3;++f){int observed=observed_ok?descriptors[f]:0;
+        int commitment=(int)g_owned_alias.pending[f]+(int)CdAliasKnown(&g_owned_alias,f);
+        if(commitment>observed)total+=commitment-observed;
+    }return total;
+}
+static int NormalGlobalRoom(uintptr_t director)
+{
+    if(!g_em_snap.valid)return 0;
+    int64_t debt=NormalUnseenPotential();
+    int64_t walking=(int64_t)UK_MAX_WALKING_AI_CAP-g_em_snap.walking_ai_slots-debt;
+    uint32_t floor=g_em_snap.gwnav_reserve?g_em_snap.gwnav_reserve:UK_EM_RESERVE_SLOTS;
+    int64_t descriptors=(int64_t)g_em_snap.free_slots-floor-debt;
+    int64_t roster=(int64_t)ChaosDirectorRosterFreeSlots(director)-CHAOS_DIRECTOR_ROSTER_RESERVE-debt;
+    int64_t room=walking<descriptors?walking:descriptors;if(roster<room)room=roster;
+    return room<=0?0:room>64?64:(int)room;
 }
 
 static int ChooseTheaterPopulationFaction(uintptr_t gbase, int native, int diff, int batch)
@@ -2209,22 +2480,27 @@ static int ChooseTheaterPopulationFaction(uintptr_t gbase, int native, int diff,
             f >= 0 && !ChaosIsProvenNonWalkingResource(resource)) {
             ++live[f];
             for (int r = 0; r < CHAOS_CURATED_PER_FACTION; ++r)
-                if (g_rosters[f][r].valid && g_rosters[f][r].entity_hash == resource) { ++species[f][r]; break; }
+                if (g_rosters[f][r].valid && (g_rosters[f][r].entity_hash == resource ||
+                    (g_owned_alias.resources[r*3u+f]==resource && g_rosters[f][r].entity_hash==kCdAliasBases[r*3u+f]))) { ++species[f][r]; break; }
         }
     }
+    ChaosPopulationObservation observation;int health_view=OwnedAliasLane(gbase,native) && ChaosBuildPopulationObservation(&observation);
     static double last_composition_log = -100.0;
     if (clock_state.age < last_composition_log || clock_state.age - last_composition_log >= 15.0) {
         last_composition_log = clock_state.age;
-        hf->log(self, "CHAOS_POPULATION_TARGET: native=%s target=80/10/10 bots=%d squids=%d bugs=%d queued=%u walking_ai=%u",
+        hf->log(self, "CHAOS_POPULATION_TARGET: native=%s target=80/10/10 bots=%d squids=%d bugs=%d queued=%u walking_ai=%u count_basis=raw_valid_em_descriptors health_filtered=0",
                 native >= 0 && native < CHAOS_FACTIONS ? chaos_faction_names[native] : "unknown",
                 live[0], live[1], live[2], g_spawn_queue.count, g_em_snap.walking_ai_slots);
         for (int f = 0; f < CHAOS_FACTIONS; ++f) {
             char detail[256]; int used = 0;
             for (int r = 0; r < CHAOS_CURATED_PER_FACTION; ++r)
                 used += snprintf(detail + used, sizeof detail - (size_t)used, "%s%u:%u", r ? "," : "", kCuratedRows[f][r], species[f][r]);
-            hf->log(self, "CHAOS_POPULATION_SPECIES: faction=%s roster_row_live_counts=%s", chaos_faction_names[f], detail);
+            hf->log(self, "CHAOS_POPULATION_SPECIES: faction=%s roster_row_live_counts=%s count_basis=raw_valid_em_descriptors legacy_key=1 health_filtered=0", chaos_faction_names[f], detail);
         }
+        if(health_view)hf->log(self,"CHAOS_POPULATION_HEALTH: raw=%d,%d,%d known_live=%d,%d,%d known_dead=%d,%d,%d unknown=%d,%d,%d selection_possible=%d,%d,%d generation_context=%d health_context=%d unknown_policy=count_possible capacity=raw_plus_process_debt ledger_retired_by_observation=0 hash_read_budget_remaining=%u hash_budget_exhausted=%d",
+            observation.raw[0],observation.raw[1],observation.raw[2],observation.known_live[0],observation.known_live[1],observation.known_live[2],observation.known_dead[0],observation.known_dead[1],observation.known_dead[2],observation.unknown[0],observation.unknown[1],observation.unknown[2],observation.possible[0],observation.possible[1],observation.possible[2],observation.context_generation,observation.context_health,observation.hash_reads_remaining,observation.hash_budget_exhausted);
     }
+    if(health_view)memcpy(live,observation.possible,sizeof observation.possible);
     ChaosAddDeferredPopulation(live);
     for (int f = 0; f < CHAOS_FACTIONS; ++f) {
         if (ChaosWeight(&config, f, diff) > 0 && g_rosters_loaded[f] &&
@@ -2232,7 +2508,9 @@ static int ChooseTheaterPopulationFaction(uintptr_t gbase, int native, int diff,
     }
     if(ChaosNormalCloneWarsPopulation(diff) && !ChaosIsUltrakillActiveInMission(gbase)){
         ChaosEvidence owned={0};ChaosReadNormalOwnedCommitments(&owned);
-        ready=ChaosNormalAdmissionReadyMask(&config,&owned,live,native,ready);
+        for(int f=0;f<3;++f){ChaosConfig a;ChaosEvidence c;
+            if(NormalEscrowAdmission(diff>=7,&config,&owned,live,native,f,&a,&c)<=0)ready&=~(1u<<f);
+        }
         return ChaosChooseNormalPopulationTarget(native,live,ready,g_last_foreign_faction);
     }
     return ChaosChoosePopulationTargetFair(native,live,batch,ready,g_last_foreign_faction);
@@ -3444,6 +3722,82 @@ static int EnqueueTheaterPlatoon(int faction, int diff, int count, uint32_t flag
     return EnqueueTheaterPlatoonEx(faction, diff, count, flags, anchor, target, 0u);
 }
 
+static int OwnedAliasLane(uintptr_t gbase,int faction)
+{
+    if(faction<0 || faction>=3 || !g_owned_alias.enabled ||
+       !g_normal_population_dispatch || hf->game_state(self)!=HF_STATE_MISSION ||
+       g_host_opts.chaos_intensity!=CD_CHAOS_CLONE_WARS)return 0;
+    HfSession session={0};session.role=UINT32_MAX;hf->session(self,&session);
+    int diff=ChaosLiveMissionDifficulty(gbase);
+    return session.role==HF_SESSION_SOLO && diff>=7 && diff<=11;
+}
+static uintptr_t OwnedAliasRowForJob(uintptr_t gbase,int faction,unsigned slot)
+{
+    if(!OwnedAliasLane(gbase,faction) || slot>=CHAOS_CURATED_PER_FACTION ||
+       g_owned_alias.blocked || g_owned_alias.ambiguous || !g_normal_ownership_known)return 0;
+    unsigned index=slot*3u+(unsigned)faction;const CdAliasSpec* spec=&kCdAliasSpecs[index];
+    if(!g_rosters_loaded[faction] || g_rosters[faction][slot].entity_hash!=spec->base ||
+       !g_faction_resident[faction] || !PeersReadyForFaction(gbase,faction))return 0;
+    uintptr_t descriptor=gbase+FactionRosterRva(faction),rows=0,found=0;uint32_t count=0;
+    g_owned_alias.rows[index]=0;
+    if(!ReadPtr(descriptor,&rows) || !ReadMem(descriptor+8,&count,4) || !rows || !count || count>512)return 0;
+    uint8_t current_base[128];
+    if(spec->row>=count || !ReadMem(rows+(uintptr_t)spec->row*128u,current_base,sizeof current_base) || !CdAliasRowMatches(current_base,spec,0))return 0;
+    uint32_t wanted_group=(uint32_t)(CdAliasHash(kCdAliasGroups[faction])>>32);unsigned matches=0;int collision=0;
+    for(uint32_t i=0;i<count;++i){uint8_t row[CHAOS_ROSTER_ROW_STRIDE];if(!ReadMem(rows+(uintptr_t)i*sizeof row,row,sizeof row))return 0;
+        uint64_t resource=0;uint32_t group=0;memcpy(&resource,row+8,8);memcpy(&group,row,4);
+        if(group==wanted_group && CdAliasFamily(&g_owned_alias,resource)!=faction)collision=1;
+        if(resource!=g_owned_alias.resources[index])continue;
+        ++matches;if(group!=wanted_group || !CdAliasRowMatches(row,spec,1))return 0;
+        found=rows+(uintptr_t)i*sizeof row;
+    }
+    uintptr_t again=0;uint32_t again_count=0;
+    if(matches!=1 || collision || !ReadPtr(descriptor,&again) || !ReadMem(descriptor+8,&again_count,4) || again!=rows || again_count!=count)return 0;
+    /* Inherited package lookup must be present, exact to its base and resident.
+     * Never assume an unused private group caused native preloading. */
+    const uint8_t* alias_pkgs=CallLookupEntityPkgs(gbase,g_owned_alias.resources[index]);
+    const uint8_t* base_pkgs=CallLookupEntityPkgs(gbase,spec->base);
+    uint64_t ap[2]={0},bp[2]={0};size_t esize=0;uintptr_t ebase=ExeBase(&esize);
+    if(!alias_pkgs || !base_pkgs || !ReadMem((uintptr_t)alias_pkgs+8,ap,16) || !ReadMem((uintptr_t)base_pkgs+8,bp,16) ||
+       (!ap[0] && !ap[1]) || memcmp(ap,bp,sizeof ap) || (ap[0] && !PackageResidentExe(ebase,esize,ap[0])) ||
+       (ap[1] && !PackageResidentExe(ebase,esize,ap[1])))return 0;
+    g_owned_alias.rows[index]=found;
+    return CdAliasCanReserve(&g_owned_alias,faction)?found:0;
+}
+
+/* Exactly the two observed SDK0.1.58 base-copy refusals; no component stripping. */
+static int OriginalVariantKnown(int faction,unsigned slot)
+{
+    if(faction<0 || faction>=3 || slot>=12u)return 0;uint64_t base=kCdAliasSpecs[slot*3u+(unsigned)faction].base;
+    return base==0x20b9c7734daead65ull || base==0xbc242702fb46b7e7ull;
+}
+static uintptr_t OriginalVariantRow(uintptr_t gbase,int faction,unsigned slot)
+{
+    if(!OwnedAliasLane(gbase,faction) || !OriginalVariantKnown(faction,slot) || g_owned_alias.blocked || g_owned_alias.ambiguous || g_normal_migration_block || !g_normal_ownership_known)return 0;
+    const CdAliasSpec* spec=&kCdAliasSpecs[slot*3u+(unsigned)faction];uintptr_t desc=gbase+FactionRosterRva(faction),rows=0,again=0;uint32_t count=0,again_count=0;uint8_t row[128];
+    if(!ReadPtr(desc,&rows) || !ReadMem(desc+8,&count,4) || !rows || !count || count>512 || spec->row>=count || !ReadMem(rows+spec->row*128u,row,128) || !CdAliasRowMatches(row,spec,0))return 0;
+    if(!ReadPtr(desc,&again) || !ReadMem(desc+8,&again_count,4) || again!=rows || again_count!=count)return 0;
+    return rows+spec->row*128u;
+}
+static int OriginalVariantReserve(int faction)
+{
+    if(faction<0 || faction>=3 || g_owned_alias.blocked || g_owned_alias.ambiguous || g_normal_migration_block || !g_normal_ownership_known || g_owned_alias.original_uncertain[faction]>=2u ||
+       g_owned_alias.original_uncertain[0]+g_owned_alias.original_uncertain[1]+g_owned_alias.original_uncertain[2]>=4u)return 0;
+    ChaosEvidence owned={0},committed={0};int planned[3],extra[3];
+    if(!ChaosReadRawPlannedPopulation(planned))return 0;ChaosReadNormalOwnedCommitments(&owned);
+    if(!OwnedAliasCapacity(&owned,planned,g_native_faction,&committed,extra))return 0;
+    int room=64-committed.total_live-extra[0]-extra[1]-extra[2];
+    int faction_room=(faction==g_native_faction?6:32)-committed.live[faction]-extra[faction];
+    if(room<2 || faction_room<2)return 0;
+    ++g_owned_alias.original_uncertain[faction]; /* permanent BEFORE constructor; no callback/clock release */
+    return 1;
+}
+static void OwnedAliasWait(const ChaosSpawnJob* job,const char* reason)
+{
+    if(!ChaosSpawnQueuePush(&g_spawn_queue,job))g_owned_alias.blocked=1;
+    if(clock_state.age-g_owned_wait_log_age[job->faction]>=30.0){g_owned_wait_log_age[job->faction]=clock_state.age;
+        hf->log(self,"CHAOS_OWNED_ALIAS_WAIT: faction=%u row=%u reason=%s pending=%u blocked=%d ambiguous=%d",job->faction,job->row_slot,reason,g_owned_alias.pending[job->faction],g_owned_alias.blocked,g_owned_alias.ambiguous);}
+}
 static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
 {
     if (!config.enabled) {
@@ -3469,18 +3823,22 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
     if (avail_em < budget) budget = avail_em;
     if (avail_walk < budget) budget = avail_walk;
 
+    int escrow_room=NormalGlobalRoom(director);
+    if(NormalUnseenPotential()>0 && (int)budget>escrow_room)budget=(uint32_t)escrow_room;
     const uint32_t bg_walk_cap = UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE;
     ChaosSpawnJob job;
     for (uint32_t n = 0; n < budget; ++n) {
-        int allow_bg = (g_em_snap.walking_ai_slots < bg_walk_cap) ? 1 : 0;
+        if(NormalUnseenPotential()>0 && NormalGlobalRoom(director)<=0)break;
+        int allow_bg = ((uint64_t)g_em_snap.walking_ai_slots+(unsigned)NormalUnseenPotential() < bg_walk_cap) ? 1 : 0;
         if (!ChaosSpawnQueuePopEligible(&g_spawn_queue, allow_bg, &job)) break;
         if (job.faction >= CHAOS_FACTIONS || job.row_slot >= CHAOS_CURATED_PER_FACTION) continue;
         if (!((int)job.faction == g_native_faction ||
               (g_faction_resident[job.faction] && PeersReadyForFaction(gbase, (int)job.faction)))) {
+            if(OwnedAliasLane(gbase,(int)job.faction))OwnedAliasWait(&job,"faction_or_peer_not_ready");
             continue;
         }
         const ChaosRosterUnit* u = &g_rosters[job.faction][job.row_slot];
-        if (!u->valid || !u->row_addr) continue;
+        if (!u->valid || !u->row_addr){if(OwnedAliasLane(gbase,(int)job.faction))OwnedAliasWait(&job,"curated_row_not_ready");continue;}
         if (job.row_slot >= 6u) {
             /* Native rosters can reference optional heavy packages that the mission
              * did not stream. Foreign factions additionally passed the all-peer barrier. */
@@ -3491,19 +3849,47 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             if (!rec || !ReadMem((uintptr_t)rec + 8u, &p0, 8u) ||
                 !ReadMem((uintptr_t)rec + 16u, &p1, 8u) || (!p0 && !p1) ||
                 (p0 && !PackageResidentExe(ebase, esize, p0)) ||
-                (p1 && !PackageResidentExe(ebase, esize, p1))) continue;
+                (p1 && !PackageResidentExe(ebase, esize, p1))){
+                if(OwnedAliasLane(gbase,(int)job.faction))OwnedAliasWait(&job,"heavy_base_package_not_resident");
+                continue;
+            }
         }
+        uintptr_t alias_row=OwnedAliasRowForJob(gbase,(int)job.faction,job.row_slot),original_row=0;
+        int original_request=0;
+        if(OwnedAliasLane(gbase,(int)job.faction) && !alias_row){
+            if(OriginalVariantKnown((int)job.faction,job.row_slot)){
+                if(g_owned_alias.original_uncertain[job.faction]>=2u){
+                    hf->log(self,"CHAOS_ORIGINAL_VARIANT_QUEUED_CANCEL: faction=%u row=%u reason=budget_exhausted constructor_sent=0",job.faction,job.row_slot);
+                    continue; /* cancel only OUR not-yet-issued queued promise */
+                }
+                original_row=OriginalVariantRow(gbase,(int)job.faction,job.row_slot);
+                if(original_row)original_request=OriginalVariantReserve((int)job.faction);
+            }
+            if(!original_request){OwnedAliasWait(&job,"row_package_or_capacity_not_ready");continue;}
+        }
+        int alias_request=alias_row && CdAliasReserve(&g_owned_alias,(int)job.faction);
+        if(alias_row && !alias_request){OwnedAliasWait(&job,"alias_reservation_not_ready");continue;}
+        int uncertain=(alias_request || original_request)?0:NormalBeginConstructor(gbase,(int)job.faction);
         uint32_t trace_parent_job = g_trace.active_job;
         uint32_t trace_job = ++g_trace.job_seq;
         g_trace.active_job = trace_job;
-        void* slot = CallSpawnRosterRow(gbase, (void*)director, (const void*)u->row_addr,
+        void* slot = CallSpawnRosterRow(gbase, (void*)director, (const void*)(alias_request?alias_row:(original_request?original_row:u->row_addr)),
                                         job.pos, 3u, job.flags, job.target, job.delay_s);
         g_trace.active_job = trace_parent_job;
         uint32_t eid = 0;
-        if (slot && ReadMem((uintptr_t)slot + 8u, &eid, 4) && eid != 0u && eid != 0xFFFFFFFFu) {
-            ChaosTrackerRecordSpawnAt(&g_tracker, (int)job.faction, eid, 0, clock_state.age);
+        int proven_result=0;
+        int returned_identity_read=slot && ReadMem((uintptr_t)slot+8u,&eid,4) && eid!=0u && eid!=UINT32_MAX;
+        if (returned_identity_read && !alias_request) {
+            proven_result=ChaosTrackerRecordSpawnAt(&g_tracker, (int)job.faction, eid, 0, clock_state.age);
         }
-        ChaosTraceQueue(trace_job,(int)job.faction,job.row_slot,u->entity_hash,eid,slot != NULL);
+        NormalFinishConstructor((int)job.faction,uncertain,proven_result,slot!=NULL);
+        if(original_request){if(!slot)g_normal_failed_constructor_age=clock_state.age;hf->log(self,"CHAOS_ORIGINAL_VARIANT_REQUEST: faction=%u row=%u resource=%016llx permanent_uncertain=%u lifetime_budget=2 slot=%d returned_eid=%u ownership=not_assumed_from_callback permanent_reserve=conservative returned_identity=%d no_callback_release=1",job.faction,job.row_slot,(unsigned long long)u->entity_hash,g_owned_alias.original_uncertain[job.faction],slot!=NULL,eid,proven_result);}
+        if(alias_request){
+            if(!slot)g_normal_failed_constructor_age=clock_state.age;
+            hf->log(self,"CHAOS_OWNED_ALIAS_REQUEST: faction=%u resource=%016llx pending=%u known=%u returned_eid=%u return=provisional slot=%d",
+                job.faction,(unsigned long long)g_owned_alias.resources[job.row_slot*3u+job.faction],g_owned_alias.pending[job.faction],CdAliasKnown(&g_owned_alias,(int)job.faction),eid,slot!=NULL);
+        }
+        ChaosTraceQueue(trace_job,(int)job.faction,job.row_slot,alias_request?g_owned_alias.resources[job.row_slot*3u+job.faction]:u->entity_hash,eid,slot != NULL);
         ++g_ultrakill.multi_ring_spawns_total;
         if (g_em_snap.valid && g_em_snap.free_slots > 0u) {
             --g_em_snap.free_slots;
@@ -5394,6 +5780,10 @@ static int ReadyPhase(void)
 
 static void ResetMissionState(void)
 {
+    if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1",g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2));
+    CdAliasBoundary(&g_owned_alias);
+    memset(g_population_health_history,0,sizeof g_population_health_history);
+    memset(g_owned_wait_log_age,0,sizeof g_owned_wait_log_age);memset(g_original_variant_log_age,0,sizeof g_original_variant_log_age);
     ChaosAirNoticeClear();
     uintptr_t cur_gbase = GameBase(NULL);
     FlushChaosSpawnSummary("mission_reset");
@@ -5417,6 +5807,7 @@ static void ResetMissionState(void)
     g_preload_watchdog_s = 0.0f;
     g_straggler_recycle_s = 0.0f;
     g_normal_census_next_age = 0.0;
+    memset(g_normal_uncertain,0,sizeof g_normal_uncertain);g_normal_migration_block=0;g_normal_failed_constructor_age=-10000.0;g_normal_population_dispatch=0;
     g_bot_smoke_requested = 0;
     g_bot_smoke_resident = 0;
     memset(&g_pending, 0, sizeof g_pending);
@@ -5562,6 +5953,7 @@ static void ReconcileMigratedGunships(uintptr_t gbase)
 
 static void HandleHostMigration(unsigned old_host, unsigned new_host)
 {
+    if(old_host!=new_host){CdAliasBoundary(&g_owned_alias);g_owned_alias.ambiguous=1;g_normal_migration_block=1;} /* no unknown U wire reconstruction */
     ChaosAirNoticeClear();
     int released = 0;
     if (g_pending.active) {
@@ -5728,6 +6120,18 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
         return;
     }
 
+    int alias_family=CdAliasFamily(&g_owned_alias,e->resource);
+    if(alias_family>=0){
+        int adopted=CdAliasBirth(&g_owned_alias,alias_family,e->entity,e->info.update);
+        if(adopted>=0 && ChaosTrackerRecordSpawnAt(&g_tracker,alias_family,e->entity,0,clock_state.age)){
+            g_shared_dirty=1;ChaosTraceBirth(alias_family,e->entity,e->resource);
+            ++g_spawn_log_agg.window_total;++g_spawn_log_agg.window_late;++g_spawn_log_agg.by_faction[alias_family];
+        }
+        hf->log(self,"CHAOS_OWNED_ALIAS_BIRTH: faction=%d entity=%u resource=%016llx adoption=%d pending=%u known=%u ambiguous=%d blocked=%d",
+            alias_family,e->entity,(unsigned long long)e->resource,adopted,g_owned_alias.pending[alias_family],CdAliasKnown(&g_owned_alias,alias_family),g_owned_alias.ambiguous,g_owned_alias.blocked);
+        return;
+    }
+
     if (e->resource == CHAOS_ENTITY_GUNSHIP) {
         if (e->entity != 0u && e->entity != 0xFFFFFFFFu &&
             e->network != 0u && e->network != 0x7FFFu && e->network != 0xFFFFFFFFu) {
@@ -5802,6 +6206,15 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
     }
 }
 
+static void OnOwnedAliasKill(HfMod* mod,const HfEventInfo* info,void* user)
+{
+    (void)mod;(void)user;
+    if(!ReadyPhase() || !Host() || !info || info->size<sizeof(HfKillEvent))return;
+    const HfKillEvent* event=(const HfKillEvent*)info;
+    ChaosPopulationObserveKill(event->victim);
+    CdAliasDeath(&g_owned_alias,event->victim);
+}
+
 static void OnMissionEnd(HfMod* mod, const HfEventInfo* info, void* user)
 {
     (void)mod; (void)info; (void)user;
@@ -5868,6 +6281,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     unsigned role_changed = (host != previous_role);
     int in_flow_prev = ChaosIsInMissionFlow(state);
     int in_flow_now = ChaosIsInMissionFlow(now);
+    if(now==HF_STATE_SHIP)g_normal_ownership_known=1; /* positively observed clean ship ownership */
 
     if (!in_flow_prev || !in_flow_now) {
         if (now != state) {
@@ -5910,6 +6324,16 @@ static void Tick(HfMod* mod, float dt, void* user)
         LoadSkyboxOriginsFile();
     }
 
+    /* Read-only existing config/getter observation, at most 1Hz. No cap sync or
+     * menu writes; keep late shipboard refusal evidence across mission resets. */
+    double cap_now = (double)GetTickCount64() / 1000.0;
+    if ((!g_cap_diagnostic.sampled || cap_now-g_cap_diagnostic.last_sample >= 1.0) &&
+        (!g_cap_diagnostic.started || cap_now-g_cap_diagnostic.start <= 1800.0) &&
+        g_cap_diagnostic.lines < 120u) {
+        size_t cap_size=0; uintptr_t cap_game=GameBase(&cap_size);
+        (void)CdCapDiagnosticTick(&g_cap_diagnostic,hf,self,cap_game,
+                                 g_d12_slot.state==1,g_d12_slot.online_cap_raised,cap_now);
+    }
     if (!in_flow_now) {
         g_d12_sync_poll -= dt;
         if (g_d12_sync_poll <= 0.0f) {
@@ -6047,6 +6471,25 @@ static void Tick(HfMod* mod, float dt, void* user)
     int is_uk_wave = ChaosIsUltrakillActiveInMission(gbase);
     int normal_population_wave = !is_uk_wave && ChaosNormalCloneWarsPopulation(diff);
     int population_wave = is_uk_wave || normal_population_wave;
+    int accelerated_population_wave=normal_population_wave && diff>=7;
+    g_normal_population_dispatch=accelerated_population_wave;
+    if(accelerated_population_wave){
+        /* Never replace the one legacy transport receipt or pile new cohorts
+         * onto accepted but undrained queue jobs. Their original drains continue. */
+        if(g_pending.active || g_spawn_queue.count>0u){
+            if(living_players>0)NormalPopulationPollDelay("pending_cohort_no_new_dispatch",2);
+            return;
+        }
+        if(clock_state.age<g_normal_failed_constructor_age+(double)config.cooldown){
+            clock_state.next=g_normal_failed_constructor_age+(double)config.cooldown;
+            return;
+        }
+        if(!g_normal_ownership_known || g_normal_migration_block){
+            hf->log(self,"CHAOS_NORMAL_CADENCE: reason=unknown_prior_host_escrow next=%.3f acceptance=blocked",clock_state.next);
+            return;
+        }
+
+    }
     int allow_native_wave = 0;
     int chosen = -1;
     if (population_wave) {
@@ -6100,12 +6543,17 @@ static void Tick(HfMod* mod, float dt, void* user)
     int normal_population_known = normal_population_wave ? ChaosReadPlannedPopulation(planned) : 1;
     if (normal_population_wave) admission_ev.population_known = normal_population_known;
     if (normal_population_wave && normal_population_known) {
-        normal_admitted_size = ChaosNormalAdaptiveAdmission(&config, &ev, planned, native, chosen,
+        normal_admitted_size = NormalEscrowAdmission(accelerated_population_wave,&config, &ev, planned, native, chosen,
                                                            &admission_config, &admission_ev);
-        hf->log(self, "CHAOS_NORMAL_ADMISSION: native=%d chosen=%d planned=%d,%d,%d committed=%d owned_faction=%d total_ceiling=64 foreign_ceiling=32 primary_ceiling=6 count=%d lifetime_spawned=%d budget_kind=concurrent",
+        if(accelerated_population_wave){
+            int global_room=NormalGlobalRoom(director)-(int)g_spawn_queue.count;
+            if(normal_admitted_size>global_room)normal_admitted_size=global_room>0?global_room:0;
+            admission_config.squad_size=normal_admitted_size;
+        }
+        hf->log(self, "CHAOS_NORMAL_ADMISSION: native=%d chosen=%d planned=%d,%d,%d committed=%d owned_faction=%d total_ceiling=64 foreign_ceiling=32 primary_ceiling=6 count=%d lifetime_spawned=%d budget_kind=concurrent escrow=%d,%d,%d forecast_extra_unresolved_birth=1 forecast_scope=unproven_U_only alias_debt=single original_variant_U=%u,%u,%u alias_process_pending=%u,%u,%u alias_current_planning=%u,%u,%u",
                 native, chosen, planned[0], planned[1], planned[2], admission_ev.total_live,
                 chosen >= 0 && chosen < CHAOS_FACTIONS ? ev.live[chosen] : 0,
-                normal_admitted_size, g_tracker.mission_spawned);
+                normal_admitted_size, g_tracker.mission_spawned,g_normal_uncertain[0],g_normal_uncertain[1],g_normal_uncertain[2],g_owned_alias.original_uncertain[0],g_owned_alias.original_uncertain[1],g_owned_alias.original_uncertain[2],g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],g_owned_alias.planned_pending[0],g_owned_alias.planned_pending[1],g_owned_alias.planned_pending[2]);
     }
     const char* refuse_why = normal_population_wave
         ? ChaosRefuseSizedEx(&admission_config, &admission_ev, chosen, allow_native_wave, 1)
@@ -6138,6 +6586,11 @@ static void Tick(HfMod* mod, float dt, void* user)
             }
         }
     }
+    if(refuse_why && accelerated_population_wave && normal_population_known && chosen<0 && ev.players &&
+       (!OwnedAliasAccountingActive() || (!g_owned_alias.blocked && !g_owned_alias.ambiguous)) && ChaosNormalPopulationBalanced(planned,native)){
+        NormalPopulationPoll("known_balanced_no_spawn");
+        return;
+    }
     if (refuse_why) {
         const ChaosConfig* log_config = normal_population_wave ? &admission_config : &config;
         const ChaosEvidence* log_ev = normal_population_wave ? &admission_ev : &ev;
@@ -6150,6 +6603,9 @@ static void Tick(HfMod* mod, float dt, void* user)
                 g_em_snap.valid ? g_em_snap.live_slots : 0u,
                 g_em_snap.valid ? g_em_snap.free_slots : 0u,
                 normal_population_wave ? "concurrent" : "lifetime",g_tracker.mission_spawned);
+        if(accelerated_population_wave && normal_population_known && OwnedAliasLane(gbase,native) &&
+           g_normal_ownership_known && !g_normal_migration_block && !g_owned_alias.blocked && !g_owned_alias.ambiguous && !strcmp(refuse_why,"no_live_mission_players") && ChaosKnownRespawningPlayers(gbase))
+            NormalPopulationPoll("known_respawn_no_players");
         return;
     }
 
@@ -6173,8 +6629,11 @@ static void Tick(HfMod* mod, float dt, void* user)
             g_shared_dirty = 1;
             hf->log(self, "CHAOS_WAVE_DISPATCH: event=%s mode=population_ground_queue count=%d difficulty=%d",
                     chaos_names[chosen], queued, diff);
+            NormalPopulationPoll("queue_accepted_deficit_catchup");
         }
-    } else DispatchChaosWave(gbase, director, chosen, diff, eff_sq, anchor, target);
+    } else {
+        DispatchChaosWave(gbase, director, chosen, diff, eff_sq, anchor, target);
+    }
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
@@ -6189,6 +6648,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
 
     hf = api;
     self = mod;
+    g_normal_ownership_known=0; /* hotload in mission cannot reconstruct prior escrow */
     ChaosAirNoticeInit(api, mod);
     InterlockedExchange(&g_phase, PHASE_ACTIVE);
     config = ChaosDefaults();
@@ -6252,6 +6712,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     g_air_sorties_file_dirty = 1;
     ResetMissionState();
     state = api->game_state(mod);
+    if(state==HF_STATE_SHIP)g_normal_ownership_known=1;
     previous_role = (unsigned)Host();
 
     if (Killed()) return 0;
@@ -6278,6 +6739,10 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     (void)api->on(mod, HF_EVENT_GAME_LOADED, OnGameLoaded, NULL);
     (void)api->on(mod, HF_EVENT_ENTITIES_READY, OnEntitiesReady, NULL);
     ChaosEnsureD12SlotAndItemEx(1);
+    if(CdAliasRegister(&g_owned_alias,api,mod) && !api->subscribe(mod,HF_ON_KILL,OnOwnedAliasKill,NULL,0)){
+        g_owned_alias.enabled=0;g_owned_alias.blocked=1;
+    }
+    api->log(mod,"CHAOS_OWNED_ALIAS_INIT: experimental=1 solo_only=1 sdk17_registration_queued=%d all_rows_materialized=not_implied static_max=36 foreign_types_max=24 alias_actor_cap=64 faction_cap=32 primary_admission_cap=6 native_metadata_checked=1 pending_persists=1",g_owned_alias.enabled);
     if (!api->subscribe(mod, HF_ON_SPAWN, OnSpawn, NULL, 0) ||
         !api->subscribe(mod, HF_ON_MISSION_END, OnMissionEnd, NULL, 0) ||
         !api->on_game_thread(mod, Tick, NULL)) {
@@ -6287,11 +6752,13 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (HasChannelSend()) api->subscribe(mod, HF_ON_MESSAGE, OnMessage, NULL, 0);
     if (HasChannelShare()) api->subscribe(mod, HF_ON_SHARE, OnShare, NULL, 0);
 
-    SetStatusOnce("Chaos Invasions 0.5.31 ready");
-    api->log(mod, "CHAOS_INIT: version=0.5.31 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
+    SetStatusOnce("Chaos Invasions 0.5.35 ready");
+    api->log(mod, "CHAOS_INIT: version=0.5.35 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
              cd_theater_preset_name(g_host_opts.theater_preset),
              ChaosD12DisplayName(),
              config.enabled, config.cooldown, config.grace, config.total_cap, config.faction_cap,
              config.squad_size, config.mission_budget);
     return 0;
 }
+
+

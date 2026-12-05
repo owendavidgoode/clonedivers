@@ -12,9 +12,13 @@ static unsigned g_remove_entity_calls, g_req_entity_spawn_calls;
 static unsigned g_load_package_calls, g_rearm_logs;
 static int g_mock_fail_entity_spawn = 0;
 static int g_mock_return_roster_entities = 0;
+static int g_mock_null_roster_remaining = 0;
+static int g_mock_roster_eid_variant = 0;
+static int g_mock_roster_emit_sync_callback;
 static unsigned g_mock_roster_entity_count = 0u;
 static uint8_t g_mock_roster_slots[64][24];
 static HfListener g_mock_on_mission_end = NULL;
+static HfListener g_mock_on_alias_kill = NULL;
 static uint32_t g_last_removed_entity, g_last_spawned_entity;
 static uint64_t g_last_spawned_resource;
 static float g_last_spawned_pose[3];
@@ -156,6 +160,7 @@ static int Subscribe(HfMod* m, uint32_t k, HfListener cb, void* u, int32_t p)
 {
     (void)m; (void)u; (void)p;
     if (k == HF_ON_MISSION_END) g_mock_on_mission_end = cb;
+    if(k==HF_ON_KILL)g_mock_on_alias_kill=cb;
     ++subscriptions;
     return subscriptions == fail_subscription ? 0 : 1;
 }
@@ -249,8 +254,8 @@ static uint8_t g_bot_rows[61][0x80];
 static uint8_t g_squid_rows[46][0x80];
 static uint8_t g_bug_rows[45][0x80];
 
-static struct { uint64_t tag; uint64_t pkg0; uint64_t pkg1; uint64_t pad; } g_lookup_recs[64];
-static uint64_t g_lookup_hashes[64];
+static struct { uint64_t tag; uint64_t pkg0; uint64_t pkg1; uint64_t pad; } g_lookup_recs[128];
+static uint64_t g_lookup_hashes[128];
 static int g_lookup_count = 0;
 
 /* Engine package list */
@@ -658,9 +663,10 @@ static void* MockSpawnRosterRow(void* dir, const void* row, const float pos[3], 
     ++g_roster_calls;
     g_last_roster_flags = flags;
     g_last_roster_kind = kind;
+    if(g_mock_null_roster_remaining>0){--g_mock_null_roster_remaining;return NULL;}
     if (g_mock_return_roster_entities && g_mock_roster_entity_count < 64u) {
         unsigned n = g_mock_roster_entity_count++;
-        uint32_t entity = 80000u + n;
+        uint32_t entity = g_mock_roster_eid_variant==1?0u:g_mock_roster_eid_variant==2?UINT32_MAX:g_mock_roster_eid_variant==3?99000u:80000u+n;
         uint64_t resource = 0u;
         memcpy(&resource, (const uint8_t*)row + 8u, 8u);
         memset(g_mock_roster_slots[n], 0, sizeof g_mock_roster_slots[n]);
@@ -668,6 +674,10 @@ static void* MockSpawnRosterRow(void* dir, const void* row, const float pos[3], 
         uint8_t* descriptor = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (500u + n) * UK_EM_DESCRIPTOR_STRIDE;
         memcpy(descriptor, &resource, 8u);
         memcpy(descriptor + 8u, &entity, 4u);
+        if(g_mock_roster_emit_sync_callback){
+            HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=entity;e.resource=resource;e.authority=1;
+            OnSpawn(self,(const HfEventInfo*)&e,NULL);
+        }
         return g_mock_roster_slots[n];
     }
     return NULL;
@@ -924,6 +934,9 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
 static void ResetMockCountersAndModState(void)
 {
     ResetMissionState();
+    /* This helper creates a clean owned-mission fixture. Hotload tests call the
+     * real mod initializer afterward, which must erase this precondition. */
+    g_normal_ownership_known=1;
     g_ultrakill.salvos_fired_total = 0u;
     g_ultrakill.friendly_air_runs_total = 0u;
     g_ultrakill.enemy_air_runs_total = 0u;
@@ -948,7 +961,7 @@ static void ResetMockCountersAndModState(void)
     g_load_package_calls = 0u;
     g_rearm_logs = 0u;
     g_mock_fail_entity_spawn = 0;
-    g_mock_return_roster_entities = 0;
+    g_mock_return_roster_entities = 0;g_mock_null_roster_remaining=0;g_mock_roster_eid_variant=0;
     g_mock_roster_entity_count = 0u;
     memset(g_mock_roster_slots, 0, sizeof g_mock_roster_slots);
     g_mock_explosion_calls = 0;
@@ -1909,6 +1922,13 @@ static void TestNormalAdaptiveAdmissionPolicy(void)
     }
 }
 
+static void AdvanceOneNormalWave(unsigned expected)
+{
+    int elapsed=0;
+    while((g_wave_seq<expected || g_pending.active || g_spawn_queue.count>0u) && elapsed<200){Seconds(1);++elapsed;}
+    CHECK(elapsed<200 && g_wave_seq==expected && !g_pending.active && g_spawn_queue.count==0u);
+}
+
 static void TestNormalAdaptiveActualPartialArrivals(void)
 {
     ChaosConfig saved_ini = g_ini_config;
@@ -1923,7 +1943,7 @@ static void TestNormalAdaptiveActualPartialArrivals(void)
         for(int f=0;f<3;++f)for(int r=6;r<CHAOS_CURATED_PER_FACTION;++r)for(int level=0;level<10;++level){
             float zero=0.0f;memcpy(g_rosters[f][r].row_bytes+0x30u+(size_t)level*4u,&zero,4u);
         }
-        Seconds(82);
+        AdvanceOneNormalWave(1u);
         CHECK(g_tracker.total_live == n && g_tracker.live[CHAOS_BOTS] == n);
         CHECK(g_tracker.mission_spawned == n && g_tracker.reserved[CHAOS_BOTS] == 0);
         CHECK(g_spawn_queue.count == 0u && g_mock_roster_entity_count == (unsigned)n);
@@ -1939,6 +1959,7 @@ static void TestNormalAdaptiveAcceptedQueueShrinkAndSafety(void)
     g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
     config=ChaosDefaults();config.air_runs_enabled=0;config.atte_walker_support=0;g_ini_config=config;
     SeedFairTiePrimaryDescriptors(CHAOS_BUGS,24u);g_mock_return_roster_entities=1;
+    game_state=HF_STATE_SHIP;Tick(self,1.0f,NULL);game_state=HF_STATE_MISSION;
     Tick(self,1.0f,NULL);
     for(int f=0;f<3;++f)for(int r=6;r<CHAOS_CURATED_PER_FACTION;++r)for(int level=0;level<10;++level){
         float zero=0.0f;memcpy(g_rosters[f][r].row_bytes+0x30u+(size_t)level*4u,&zero,4u);
@@ -2011,8 +2032,7 @@ static void TestNormalAdaptiveActualFourWaveLifecycle(void)
                 for (int level = 0; level < 10; ++level)
                     memcpy(g_rosters[f][r].row_bytes + 0x30u + (size_t)level * 4u, &zero, 4u);
             }
-            Seconds(82);
-            for (int wave = 1; wave < 4; ++wave) Seconds(150);
+            for(unsigned wave=1;wave<=4;++wave)AdvanceOneNormalWave(wave);
             CHECK(g_tracker.total_live == 16 && g_spawn_queue.count == 0u);
             int first = native == CHAOS_BOTS ? CHAOS_SQUIDS : CHAOS_BOTS;
             int other = 3 - native - first;
@@ -2024,7 +2044,7 @@ static void TestNormalAdaptiveActualFourWaveLifecycle(void)
                     g_mock_dead_entities[g_mock_dead_count++]=g_tracker.units[i].entity;
                 for(unsigned i=0;i<g_mock_roster_entity_count;++i)
                     memset(g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(500u+i)*UK_EM_DESCRIPTOR_STRIDE,0,UK_EM_DESCRIPTOR_STRIDE);
-                g_em_snap.valid=0;Seconds(150);
+                g_em_snap.valid=0;AdvanceOneNormalWave(g_wave_seq+1u);
                 if(g_tracker.total_live!=4 || g_spawn_queue.count!=0u)
                     fprintf(stderr,"replacement diagnostic diff=%d native=%d iteration=%d live=%d queued=%u lifetime=%d pending=%d reserved=%d,%d,%d age=%.1f\n",difficulties[d],native,replacement,g_tracker.total_live,g_spawn_queue.count,g_tracker.mission_spawned,g_pending.active,g_tracker.reserved[0],g_tracker.reserved[1],g_tracker.reserved[2],clock_state.age);
                 CHECK(g_tracker.total_live==4 && g_spawn_queue.count==0u);
@@ -2075,7 +2095,7 @@ static void TestNormalForeignTieActualTwoWaveLifecycle(void)
             memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (500u + i) * UK_EM_DESCRIPTOR_STRIDE,
                    0, UK_EM_DESCRIPTOR_STRIDE);
         g_em_snap.valid = 0;
-        Seconds(150);
+        AdvanceOneNormalWave(2u);
         CHECK(g_last_foreign_faction == second && g_wave_seq == 2u);
         CHECK(g_tracker.live[first] == 0 && g_tracker.live[second] == 4 &&
               g_tracker.total_live == 4 && g_tracker.mission_spawned == 8);
@@ -2091,7 +2111,7 @@ static void TestNormalForeignTieActualTwoWaveLifecycle(void)
         CHECK(g_last_foreign_faction == -1);
     }
     g_ini_config = saved_ini; config = saved_ini;
-    g_mock_return_roster_entities = 0;
+    g_mock_return_roster_entities = 0;g_mock_null_roster_remaining=0;g_mock_roster_eid_variant=0;
 }
 
 static void TestForeignTiePolicyAndD12PromotionParity(void)
@@ -6116,6 +6136,212 @@ static void TestDisappearanceTelemetryBoundedAndReadFree(void)
     g_trace.pruning=0;g_mock.alive_override=saved;ChaosTraceReset();
 }
 
+static void SetupNormalCatchup(int native,int diff,unsigned population)
+{
+    InitMockGameArenas(ChaosDirectorMaskFromFaction(native),(uint8_t)diff);
+    ResetMockCountersAndModState();role=HF_SESSION_SOLO;game_state=HF_STATE_MISSION;
+    g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+    config=ChaosDefaults();config.air_runs_enabled=0;config.atte_walker_support=0;g_ini_config=config;
+    SeedFairTiePrimaryDescriptors(native,population);g_mock_return_roster_entities=1;
+    game_state=HF_STATE_SHIP;Tick(self,1.0f,NULL);game_state=HF_STATE_MISSION;
+    Tick(self,1.0f,NULL);
+    for(int f=0;f<3;++f)for(int r=6;r<CHAOS_CURATED_PER_FACTION;++r)for(int l=0;l<10;++l){
+        float zero=0;memcpy(g_rosters[f][r].row_bytes+0x30u+(size_t)l*4u,&zero,4u);
+    }
+}
+static void TestNormalCatchupConvergenceAndBackoff(void)
+{
+    ChaosConfig saved=g_ini_config,c=ChaosDefaults();
+    CHECK(ChaosNormalCatchupDelay(&c)==20);c.cooldown=10;CHECK(ChaosNormalCatchupDelay(&c)==10);
+    int exact[3]={10,10,80},zero[3]={0,0,0};
+    CHECK(ChaosNormalPopulationBalanced(exact,CHAOS_BUGS));CHECK(!ChaosNormalPopulationBalanced(zero,CHAOS_BUGS));
+    const int diffs[]={7,11};
+    for(unsigned d=0;d<2;++d)for(int native=0;native<3;++native)for(unsigned scenario=0;scenario<2;++scenario){
+        unsigned baseline=scenario?256u:98u;SetupNormalCatchup(native,diffs[d],baseline);
+        int a=(native+1)%3,b=(native+2)%3,target=scenario?31:12;
+        int elapsed=1;
+        while((g_tracker.live[a]<target || g_tracker.live[b]<target) && elapsed<600){
+            Tick(self,1.0f,NULL);++elapsed;
+            CHECK(g_tracker.total_live<=64 && g_tracker.live[a]<=32 && g_tracker.live[b]<=32 && g_tracker.live[native]<=6);
+            if(clock_state.age<45)CHECK(g_wave_seq==0u);
+        }
+        CHECK(elapsed<600 && g_tracker.live[a]>=target && g_tracker.live[b]>=target);
+        CHECK(config.cooldown==150 && config.grace==45 && config.squad_size==4);
+        double total=(double)baseline+g_tracker.live[a]+g_tracker.live[b];
+        CHECK((double)baseline/total>=.75 && (double)baseline/total<=.85);
+        CHECK(g_tracker.live[a]/total>=.05 && g_tracker.live[b]/total>=.05);
+        printf("CATCHUP convergence native=%d diff=%d baseline=%u foreign=%d,%d elapsed=%d walking=%u\n",native,diffs[d],baseline,g_tracker.live[a],g_tracker.live[b],elapsed,g_em_snap.walking_ai_slots);
+    }
+    SetupNormalCatchup(CHAOS_BUGS,11,0u);Seconds(60);
+    CHECK(g_wave_seq==0u && g_tracker.total_live==0 && clock_state.next-clock_state.age>100.0);
+    SetupNormalCatchup(CHAOS_BUGS,11,100u);Seconds(52);
+    CHECK(g_wave_seq==1u && g_tracker.total_live==4);
+    g_mock_fail_em_bulk_read=1;Seconds(15);
+    CHECK(g_wave_seq==1u && clock_state.next-clock_state.age>100.0);
+    g_mock_fail_em_bulk_read=0;
+    SetupNormalCatchup(CHAOS_BUGS,11,100u);Seconds(52);g_mock_alive=0;Seconds(15);
+    CHECK(g_wave_seq==1u && clock_state.next-clock_state.age>100.0);g_mock_alive=1;
+    /* Synchronous NULL-slot uncertainty backs off unless subsequent tracked progress proves otherwise. */
+    SetupNormalCatchup(CHAOS_BUGS,11,100u);g_mock_return_roster_entities=0;Seconds(70);
+    printf("NULLDIAG calls=%u seq=%u age=%.3f next=%.3f no_slot=%.3f lifetime=%d live_diff=%d\n",g_roster_calls,g_wave_seq,clock_state.age,clock_state.next,g_normal_failed_constructor_age,g_tracker.mission_spawned,g_last_mission_live_diff); CHECK(g_roster_calls==4u && g_wave_seq==1u && clock_state.next-clock_state.age>100.0);
+    g_ini_config=saved;config=saved;g_mock_return_roster_entities=0;
+}
+
+static void DeliverUncorrelatedMockBirths(unsigned* delivered)
+{
+    while(*delivered<g_mock_roster_entity_count){
+        unsigned i=(*delivered)++;
+        uint8_t* row=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(500u+i)*UK_EM_DESCRIPTOR_STRIDE;
+        uint64_t resource=0;memcpy(&resource,row,8u);uint32_t entity=88000u+i;memcpy(row+8u,&entity,4u);
+        HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=entity;e.resource=resource;e.authority=1;
+        CHECK(g_trace.active_job==0u);OnSpawn(self,(const HfEventInfo*)&e,NULL);
+    }
+    g_em_snap.valid=0;
+}
+static void CheckEscrowCurrentCaps(void)
+{
+    ChaosEvidence owned={0},committed={0};ChaosConfig a;int planned[3]={0};
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);CHECK(ChaosReadPlannedPopulation(planned));
+    ChaosReadNormalOwnedCommitments(&owned);
+    (void)NormalEscrowAdmission(1,&config,&owned,planned,CHAOS_BUGS,CHAOS_BOTS,&a,&committed);
+    CHECK(committed.total_live<=64 && committed.live[CHAOS_BOTS]<=32 && committed.live[CHAOS_SQUIDS]<=32);
+    CHECK(committed.live[CHAOS_BUGS]<=6);
+}
+static void TestNormalCatchupPartialUncertaintyBackoff(void)
+{
+    ChaosConfig saved=g_ini_config;
+    SetupNormalCatchup(CHAOS_BUGS,11,98u);g_mock_null_roster_remaining=3;Seconds(52);
+    CHECK(g_roster_calls==4u && g_tracker.mission_spawned==1 && g_normal_uncertain[CHAOS_BOTS]==3);
+    HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=99001u;
+    e.resource=g_rosters[CHAOS_SQUIDS][0].entity_hash;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);
+    CHECK(g_normal_uncertain[CHAOS_BOTS]==3);Seconds(30);
+    CHECK(g_roster_calls==4u && clock_state.next-clock_state.age>100.0);
+    for(int variant=1;variant<=3;++variant){
+        SetupNormalCatchup(CHAOS_BUGS,11,98u);g_mock_roster_eid_variant=variant;
+        if(variant==3)CHECK(ChaosTrackerRecordSpawnAt(&g_tracker,CHAOS_BOTS,99000u,0,clock_state.age));
+        Seconds(52);CHECK(g_normal_uncertain[CHAOS_BOTS]==4 && g_roster_calls==4u);
+    }
+    SetupNormalCatchup(CHAOS_BUGS,11,98u);g_mock_fail_read_addr=(uintptr_t)g_mock_roster_slots[0]+8u;
+    g_mock_fail_read_countdown=0;Seconds(52);CHECK(g_normal_uncertain[CHAOS_BOTS]==1);g_mock_fail_read_addr=0;
+    /* Actual24 EID0/job0 path: no callback releases U, but bounded initial catch-up works. */
+    for(int scenario=0;scenario<2;++scenario){
+        unsigned native=scenario?256u:98u,delivered=0;int first_target=-1;SetupNormalCatchup(CHAOS_BUGS,11,native);g_mock_roster_eid_variant=1;
+        for(int second=0;second<600;++second){
+            Seconds(1);DeliverUncorrelatedMockBirths(&delivered);CheckEscrowCurrentCaps();
+            double total_now=(double)native+g_tracker.live[0]+g_tracker.live[1];
+            if(first_target<0 && native/total_now>=.75 && native/total_now<=.85 &&
+               g_tracker.live[0]/total_now>=.05 && g_tracker.live[1]/total_now>=.05)first_target=second+1;
+        }
+        int bots=g_tracker.live[0],squids=g_tracker.live[1],u=g_normal_uncertain[0]+g_normal_uncertain[1];
+        CHECK(bots>0 && squids>0 && u==bots+squids && u<=32);
+        double total=(double)native+bots+squids;
+        if(!scenario){CHECK(first_target>0 && first_target<=600);CHECK(native/total>=.75 && native/total<=.85);CHECK(bots/total>=.05 && squids/total>=.05);}
+        else CHECK(native/total>.85); /* explicit safe saturation, not universal ratio */
+        unsigned calls=g_roster_calls;Seconds(160);DeliverUncorrelatedMockBirths(&delivered);CHECK(g_roster_calls==calls);
+        printf("CATCHUP async_escrow baseline=%u bots=%d squids=%d U=%d ratio_primary=%.4f first_target_s=%d saturation=1\n",native,bots,squids,u,native/total,first_target);
+        /* Casualties/time/unrelated births cannot clear U; repeated replacements eventually stop. */
+        for(int cycle=0;cycle<8;++cycle){
+            int priorU=g_normal_uncertain[0]+g_normal_uncertain[1];
+            for(unsigned i=0;i<g_mock_roster_entity_count;++i){uint8_t* row=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(500u+i)*UK_EM_DESCRIPTOR_STRIDE;memset(row,0,UK_EM_DESCRIPTOR_STRIDE);}
+            ChaosTrackerReset(&g_tracker);g_em_snap.valid=0;
+            for(int second=0;second<200;++second){Seconds(1);DeliverUncorrelatedMockBirths(&delivered);CheckEscrowCurrentCaps();}
+            CHECK(g_normal_uncertain[0]+g_normal_uncertain[1]>=priorU);
+        }
+        CHECK(g_normal_uncertain[0]+g_normal_uncertain[1]==32);
+        unsigned saturated_calls=g_roster_calls;Seconds(200);CHECK(g_roster_calls==saturated_calls);
+        printf("CATCHUP casualty_escrow baseline=%u U=32 future_admission=blocked\n",native);
+        int held=g_normal_uncertain[0]+g_normal_uncertain[1];HandleHostMigration(1u,0u);HandleHostMigration(0u,1u);
+        CHECK(g_normal_migration_block && g_normal_uncertain[0]+g_normal_uncertain[1]==held);
+        calls=g_roster_calls;Seconds(200);CHECK(g_roster_calls==calls);
+        ResetMissionState();CHECK(g_normal_uncertain[0]==0 && g_normal_uncertain[1]==0 && !g_normal_migration_block);
+    }
+    ResetMissionState();g_ini_config=saved;config=saved;g_mock_roster_eid_variant=0;g_mock_null_roster_remaining=0;
+}
+
+static void TestNormalEscrowGlobalHeadroom(void)
+{
+    ChaosConfig saved=g_ini_config;
+    SetupNormalCatchup(CHAOS_BUGS,11,UK_MAX_WALKING_AI_CAP-1u);
+    g_normal_uncertain[CHAOS_BOTS]=1;Seconds(60);
+    CHECK(g_roster_calls==0 && g_spawn_queue.count==0u);
+    float anchor[3]={250,250,0},target[3]={1,1,0};
+    CHECK(EnqueueTheaterPlatoonEx(CHAOS_SQUIDS,11,1,0x3Cu,anchor,target,1u)==1);
+    DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
+    CHECK(g_roster_calls==0 && g_spawn_queue.count==1u);
+    /* A prior pending request materializes; no second request used its shadow. */
+    uint8_t* row=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+700u*UK_EM_DESCRIPTOR_STRIDE;
+    uint64_t resource=g_rosters[CHAOS_BOTS][0].entity_hash;uint32_t entity=99888u;
+    memcpy(row,&resource,8);memcpy(row+8,&entity,4);g_em_snap.valid=0;
+    DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
+    CHECK(g_roster_calls==0 && g_spawn_queue.count==1u && g_em_snap.walking_ai_slots==UK_MAX_WALKING_AI_CAP);
+    /* Fresh host hotload has no prior escrow proof and cannot accelerate. */
+    SetupNormalCatchup(CHAOS_BUGS,11,98u);
+    CHECK(hellforge_mod_init(hf,self)==0 && !g_normal_ownership_known);
+    g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;config.air_runs_enabled=0;config.atte_walker_support=0;g_ini_config=config;
+    Seconds(80);CHECK(g_wave_seq==0u && g_roster_calls==0u);
+    game_state=0;Tick(self,1,NULL);CHECK(!g_normal_ownership_known);
+    game_state=HF_STATE_MISSION;Seconds(80);CHECK(g_wave_seq==0u && !g_normal_ownership_known);
+    game_state=HF_STATE_SHIP;Tick(self,1,NULL);CHECK(g_normal_ownership_known);
+    game_state=HF_STATE_MISSION;Seconds(55);CHECK(g_wave_seq==1u);
+    /* Fresh descriptor-limit snapshot: one prior-U consumes the last slot. */
+    SetupNormalCatchup(CHAOS_BUGS,11,98u);g_normal_uncertain[CHAOS_BOTS]=1;
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);
+    unsigned desired_live=g_em_snap.em_cap-g_em_snap.gwnav_reserve-1u;
+    uint64_t nonwalking=0x4D1C334D294DFA97ull;
+    for(unsigned i=99;i<=desired_live;++i){
+        uint8_t* rec=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+i*UK_EM_DESCRIPTOR_STRIDE;uint32_t id=700000u+i;
+        memcpy(rec,&nonwalking,8);memcpy(rec+8,&id,4);
+    }
+    g_em_snap.valid=0;ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);
+    printf("EMSHADOW cap=%u live=%u free=%u floor=%u desired=%u\\n",g_em_snap.em_cap,g_em_snap.live_slots,g_em_snap.free_slots,g_em_snap.gwnav_reserve,desired_live);
+    CHECK(g_em_snap.free_slots==g_em_snap.gwnav_reserve+1u && NormalGlobalRoom((uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA)==0);
+    CHECK(EnqueueTheaterPlatoonEx(CHAOS_SQUIDS,11,1,0x3Cu,anchor,target,1u)==1);
+    DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
+    CHECK(g_roster_calls==0 && g_spawn_queue.count==1u);
+    row=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(g_em_snap.em_cap-1u)*UK_EM_DESCRIPTOR_STRIDE;
+    memcpy(row,&resource,8);memcpy(row+8,&entity,4);g_em_snap.valid=0;
+    DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
+    CHECK(g_roster_calls==0 && g_spawn_queue.count==1u && g_em_snap.free_slots==g_em_snap.gwnav_reserve);
+    ResetMissionState();g_ini_config=saved;config=saved;
+}
+
+static void TestNormalCatchupPendingAndHeavyEligibility(void)
+{
+    ChaosConfig saved=g_ini_config;
+    SetupNormalCatchup(CHAOS_BUGS,11,100u);
+    while(g_wave_seq<1u)Seconds(1);
+    CHECK(g_spawn_queue.count==4u && g_tracker.total_live==0);
+    int planned[3]={0};CHECK(ChaosReadPlannedPopulation(planned));CHECK(planned[CHAOS_BOTS]==4);
+    g_mock_headroom=0;Seconds(42);
+    CHECK(g_wave_seq==1u && g_spawn_queue.count==4u && g_tracker.total_live==0);
+    CHECK(ChaosReadPlannedPopulation(planned) && planned[CHAOS_BOTS]==4);
+    g_mock_headroom=1;for(int i=0;i<4;++i)DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
+    CHECK(g_spawn_queue.count==0u && g_tracker.total_live==4 && g_tracker.mission_spawned==4);
+    SetupNormalCatchup(CHAOS_BUGS,11,100u);Seconds(3);
+    for(int f=0;f<3;++f)for(int r=0;r<CHAOS_CURATED_PER_FACTION;++r){
+        /* Pure picker contract: supply seven valid rows, including one heavy. */
+        g_rosters[f][r].valid=1;float weight=r<=6?1.0f:0.0f;
+        for(int l=0;l<10;++l)memcpy(g_rosters[f][r].row_bytes+0x30u+(size_t)l*4u,&weight,4u);
+    }
+    unsigned heavy_seen=0;
+    for(int trial=0;trial<100;++trial){
+        uint32_t roles[6]={0};int rows[6]={0};
+        PickRoleArrayAndRowsEx(CHAOS_BOTS,11,6,roles,rows,1);
+        unsigned heavies=0;for(int i=0;i<6;++i)if(rows[i]>=6){++heavies;++heavy_seen;}
+        CHECK(heavies<=1u);
+        PickRoleArrayAndRowsEx(CHAOS_BOTS,6,6,roles,rows,1);
+        for(int i=0;i<6;++i)CHECK(rows[i]<6);
+    }
+    CHECK(heavy_seen>0u);
+    config.cooldown=10;clock_state.age=100;NormalPopulationPoll("fixture_custom_lower_cooldown");
+    CHECK(clock_state.next==110.0 && config.cooldown==10);
+    g_ini_config=saved;config=saved;g_mock_return_roster_entities=0;
+}
+
+#include "owned_alias_test.inc"
+#include "full_alias_test.inc"
+#include "lifecycle35_test.inc"
+
 int main(int argc, char** argv)
 {
     /* Normal Clone Wars is a population policy, not permission for D12 pressure. */
@@ -6253,6 +6479,23 @@ int main(int argc, char** argv)
     api.share_row = MockShareRow;
     subscriptions = ticks = 0;
     CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 4 && ticks == 1);
+    game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
+    if(getenv("CHAOS_ALIAS_ONLY")){TestFullAlias34();TestLifecycle35();printf("PASS %u owned-alias experimental checks\n",checks);return 0;}
+    if(getenv("CHAOS_CATCHUP_ONLY")){
+        TestNormalAdaptiveAdmissionPolicy();
+        TestNormalAdaptiveActualPartialArrivals();
+        TestNormalAdaptiveAcceptedQueueShrinkAndSafety();
+        TestNormalAdaptivePrimaryCapDoesNotStarveForeign();
+        TestNormalAdaptiveActualFourWaveLifecycle();
+        TestNormalForeignTieActualTwoWaveLifecycle();
+        TestForeignTiePolicyAndD12PromotionParity();
+        TestNormalCatchupConvergenceAndBackoff();
+        TestNormalCatchupPendingAndHeavyEligibility();
+        TestNormalCatchupPartialUncertaintyBackoff();
+        TestNormalEscrowGlobalHeadroom();
+        printf("PASS %u targeted catchup/admission/partial/fairness/D12 parity checks\n",checks);
+        return 0;
+    }
     if (getenv("CHAOS_TELEMETRY_ONLY")) {
         TestDisappearanceTelemetryBoundedAndReadFree();
         unsigned queue_before=trace_queue_logs;
@@ -6308,3 +6551,7 @@ int main(int argc, char** argv)
            checks, (unsigned)CPIN_COUNT);
     return 0;
 }
+
+
+
+

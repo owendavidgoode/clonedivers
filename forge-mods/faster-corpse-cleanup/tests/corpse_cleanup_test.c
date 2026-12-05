@@ -22,6 +22,10 @@ static uint32_t g_mock_state = HF_STATE_MISSION;
 static char g_mock_folder[512];
 static unsigned g_mock_write_calls = 0;
 static unsigned g_mock_remove_calls = 0;
+static int g_remove_emits_kill;
+static char g_first_removal_log[1024];
+static unsigned g_removal_logs=0;
+static char g_last_removal_log[1024];
 static uint32_t g_last_removed_entity = 0;
 
 /* Mock HealthComponentData record for cc_targets[0] */
@@ -38,7 +42,10 @@ static uint8_t g_fake_queue[0x22000];
 
 static void mock_log(HfMod* m, const char* fmt, ...)
 {
-    (void)m; (void)fmt;
+    (void)m;
+    if(strncmp(fmt,"CC_REMOVE_REQUEST:",18)==0){
+        va_list ap;va_start(ap,fmt);vsnprintf(g_last_removal_log,sizeof g_last_removal_log,fmt,ap);va_end(ap);if(!g_removal_logs)memcpy(g_first_removal_log,g_last_removal_log,sizeof g_first_removal_log);++g_removal_logs;
+    }
 }
 
 static const char* mock_build_id(void)
@@ -247,6 +254,7 @@ static void mock_remove_entity(uintptr_t root, uint32_t entity)
 {
     (void)root;
     ++g_mock_remove_calls;
+    if(g_remove_emits_kill)cc_kill_note(entity);
     g_last_removed_entity = entity;
 }
 
@@ -396,6 +404,7 @@ int main(int argc, char** argv)
     g_on_loaded_cb(fake_mod, HF_EVENT_GAME_LOADED, NULL);
     CHECK(original_queue_update != NULL, "factory lifecycle hook installed");
 
+    InterlockedExchange(&cc_kill_active,1);g_remove_emits_kill=1;
     setup_corpse_in_queue(0x101u, 0x202u, 2u, 1u);
     run_all_target_sweeps(160);
     for (int i = 0; i < 40; ++i) {
@@ -432,6 +441,9 @@ int main(int argc, char** argv)
     CHECK(g_mock_remove_calls >= 1 && g_last_removed_entity == 0x202u,
           "HF_SESSION_HOST invokes native_remove_entity on aged phase-2 corpse");
 
+    CHECK(strstr(g_first_removal_log,"kill_event_seen_before_request=0")!=NULL && cc_kill_snapshot(0x202u).matched,
+          "native removal emits kill but saved PRE-call evidence remains false");
+    g_remove_emits_kill=0;
     /* 5. Demote HOST -> JOINER -> immediately restores native decay timer and stops removals! */
     unsigned prev_removes = g_mock_remove_calls;
     g_mock_role = HF_SESSION_JOINER;
@@ -873,6 +885,32 @@ int main(int argc, char** argv)
     g_on_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);
     CHECK(cc_stopped() == 1, "SESSION_END stops tick & hook observation");
 
+    CHECK(g_removal_logs == (g_mock_remove_calls<120u?g_mock_remove_calls:120u), "exactly one bounded record per actual removal, guards produce no records");
+    for(unsigned i=0;i<125u;++i)cc_record_removal(77u,88u,99u,2u,5.0f,3u,1u,cc_kill_snapshot(77u));
+    CHECK(g_removal_logs==120u && cc_removal_diagnostic_count==120u, "process-lifetime diagnostic saturates at120 across churn/reset");
+    CHECK(strstr(g_last_removal_log,"native_phase=2") && strstr(g_last_removal_log,"resource=") && strstr(g_last_removal_log,"entity=") && strstr(g_last_removal_log,"result=unknown health=unobserved"), "diagnostic identity/native phase and unknown result/health preserved");
+    unsigned removals_before_observer_tests=g_mock_remove_calls;
+    memset(cc_kill_ids,0,sizeof cc_kill_ids);cc_kill_count=cc_kill_saturated=cc_kill_dropped=cc_kill_lock=0;cc_kill_active=1;
+    HfKillEvent observed={0};observed.victim=123u;cc_kill_event(self,&observed.info,NULL);
+    CHECK(cc_kill_snapshot(123u).matched,"documented HfKillEvent victim callback records full EID");
+    memset(cc_kill_ids,0,sizeof cc_kill_ids);cc_kill_count=0;
+    CHECK(!cc_kill_snapshot(0).matched && strcmp(cc_kill_status(cc_kill_snapshot(0)),"invalid_entity_unknown")==0,"zero EID cannot match empty slot");
+    CHECK(!cc_kill_snapshot(UINT32_MAX).matched && strcmp(cc_kill_status(cc_kill_snapshot(UINT32_MAX)),"invalid_entity_unknown")==0,"invalid sentinel EID remains unknown");
+    cc_kill_note(1u);cc_kill_note(8193u);cc_kill_note(1u);
+    CHECK(cc_kill_count==2 && cc_kill_snapshot(1u).matched && cc_kill_snapshot(8193u).matched,"exact collision-resolved duplicate-deduplicated full EIDs");
+    CHECK(!cc_kill_snapshot(1u+(1u<<22)).matched,"same entity slot different full generation never matches");
+    CHECK(strcmp(cc_kill_status(cc_kill_snapshot(999u)),"no_observed_event_not_alive_proof")==0,"missing event remains no-observation, not alive");
+    cc_kill_lock=1;cc_kill_note(77u);CHECK(cc_kill_dropped==1 && cc_kill_snapshot(77u).busy,"contention bounded nonblocking and reported unknown");cc_kill_lock=0;
+    CHECK(strcmp(cc_kill_status(cc_kill_snapshot(77u)),"dropped_unknown")==0,"dropped callback never reported complete absence");
+    memset(cc_kill_ids,0,sizeof cc_kill_ids);cc_kill_count=cc_kill_saturated=cc_kill_dropped=0;
+    for(uint32_t i=1;i<=CC_KILL_LIMIT;++i)cc_kill_note(i);
+    cc_kill_note(9000u);
+    CHECK(cc_kill_count==CC_KILL_LIMIT && cc_kill_snapshot(9000u).saturated && !cc_kill_snapshot(9000u).matched,"bounded set saturation retains unknown no-event status");
+    CHECK(cc_kill_snapshot(1u).matched,"saturation preserves exact previously seen kill evidence");
+    cc_kill_active=0;CHECK(strcmp(cc_kill_status(cc_kill_snapshot(1u)),"inactive")==0,"inactive observation distinct from noevent");
+    HfApi optional_api={0};optional_api.size=offsetof(HfApi,subscribe);optional_api.log=mock_log;cc_kill_observer_start(&optional_api,self);
+    CHECK(!cc_kill_active,"optional unavailable subscription stays inactive without init failure");
+    CHECK(g_mock_remove_calls==removals_before_observer_tests,"observer matching/collision/saturation/failure performs zero removal/native calls");
     free(mock_ctx);
     free(mock_lg);
 
