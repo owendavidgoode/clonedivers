@@ -2,7 +2,7 @@
 
 **Unpublished prerelease candidate.** Pairs with Windows 2.3.2 and the same shared gameplay r18, Clones r27 and Empire r56 catalogs. Install the complete DEB or tar archive with its Forge channel marker.
 
-The previous Chaos36 checkpoint passed package and Ubuntu 22.04, 24.04 and 26.04 GUI CI, with inspected artifact hashes, DEB/tar contents, executable bits and embedded catalogs. The current Chaos39/cleanup7 source checkpoint passed combined managed checks; refreshed packages and CI remain pending. Native Linux gameplay is explicitly deferred to post-shipping user feedback, not claimed passed. Current co-op and the reported ship-join freeze remain unresolved.
+The current Chaos39/cleanup7 checkpoint passed package and Ubuntu 22.04, 24.04 and 26.04 GUI CI, with inspected artifact hashes, DEB/tar contents, executable bits and embedded catalogs. Combined managed checks also passed. Packages were built from `4e426ff`; `ef262f7` adds three exact pinned archives for clean-checkout installer testing without changing compiled inputs. That real-CLI installer CI rerun remains pending. Native Linux gameplay is explicitly deferred to post-shipping user feedback, not claimed passed. Current co-op and the reported ship-join freeze remain unresolved.
 
 The shared launcher requires the pinned cleanup7 diagnostic version. Chaos0.5.39 includes conservative solo D12 private-request accounting and a source-only authoritative-host correction to physical faction targeting. Co-op private ownership and living balance remain unqualified. Cleanup7 adds bounded pre-removal health evidence without changing removal decisions or claiming a disappearance or freeze fix.
 
