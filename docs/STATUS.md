@@ -1,12 +1,15 @@
 # Clonedivers Release and Project Status
 
-## December 5, 2026 — current source checkpoint, unpublished
+## December 5, 2026 — Windows2.3.2 and Linux0.12.1 published
 
 Windows `2.3.2` / Linux Forge `0.12.1` now have canonical Chaos `0.5.42` and
 `build25480438-r18` (`19` artifacts, `22` load-order entries, `8,901,257` B,
 Squad Match Code `r18-82d1`). Managed checks passed `3295` Windows / `290` Linux /
-`331` bridge checks. No new publication has occurred; source/package validation
-is not full-mission, sustained living-balance or co-op qualification.
+`331` bridge checks. All11 package/legacy/readiness CI jobs passed; nineteen public
+gameplay archives and six public app files matched their exact hashes. Windows2.3.2
+is the stable latest release; Linux0.12.1 remains a prerelease. The three app feeds
+select2.3.2 while preserving all non-app content. These checks do not establish
+full-mission, sustained living-balance, current co-op or perceived-audio qualification.
 See [current qualification and open limits](maintenance/2026-12-04-release-qualification-current.md)
 and the [current Forge setup guide](FORGE-MIGRATION.md).
 
