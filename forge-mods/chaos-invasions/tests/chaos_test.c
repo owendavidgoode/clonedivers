@@ -6341,6 +6341,7 @@ static void TestNormalCatchupPendingAndHeavyEligibility(void)
 #include "owned_alias_test.inc"
 #include "full_alias_test.inc"
 #include "lifecycle35_test.inc"
+#include "d12_observation36_test.inc"
 
 int main(int argc, char** argv)
 {
@@ -6480,6 +6481,8 @@ int main(int argc, char** argv)
     subscriptions = ticks = 0;
     CHECK(hellforge_mod_init(&api, (HfMod*)1) == 0 && subscriptions == 4 && ticks == 1);
     game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
+    TestD12Observation36();
+    if(getenv("CHAOS_D12_OBSERVATION_ONLY")){printf("PASS %u D12 observation checks\n",checks);return 0;}
     if(getenv("CHAOS_ALIAS_ONLY")){TestFullAlias34();TestLifecycle35();printf("PASS %u owned-alias experimental checks\n",checks);return 0;}
     if(getenv("CHAOS_CATCHUP_ONLY")){
         TestNormalAdaptiveAdmissionPolicy();

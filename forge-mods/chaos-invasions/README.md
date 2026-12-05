@@ -1,4 +1,4 @@
-Chaos Invasions 0.5.35 (`clonedivers.chaos-invasions`) adds cross-faction battles
+Chaos Invasions 0.5.36 (`clonedivers.chaos-invasions`) adds cross-faction battles
 and a distinct Difficulty 12 to Helldivers 2 build 25480438 on HellForge 0.5.
 It uses the SDK 16 ABI with SDK 20 headers and the relocated EntityManager.
 
@@ -174,3 +174,10 @@ Two actual SDK base-copy refusals (Bots curated11/resourcebc242702fb46b7e7 compo
 A fresh bounded generation/HealthManager tri-state observation excludes confirmed corpses from ratio selection only. Known live plus explicit unknown forms a conservative possible-living selection count. Initialzero, missing/healthless, unreadable or stale-generation health remains unknown; raw descriptors and all process-debt safety counts are unchanged. Observation never retires ownership credit. Logs separate raw/live/dead/unknown/possible; raw historical ratio is not living-balance proof. Each observation shares a4096 hash-read budget; exhaustion stays unknown. Only validated player lifecycle2 respawn states get the existing<=20s retry; fresh living-player/health/anchor checks are still mandatory before constructors, and unknown/co-op/ownership/host failures retain configured backoff.
 
 Global64/foreign32/ownedprimary6,45s grace,20s/max4 cadence and all resource/network/package/placement guards remain. Co-op, oldSDK, D1–6 andD12 retain32 paths; no co-op or broad ratio qualification. Private resource names intentionally retain the reviewed v34 namespace. Process debt and finite identity/tombstone bounds can still saturate. Mark1→0 reader-equivalence and unknown native64kind/source occupancy remain trial premises. Controlled mixed180s-lifetime simulations and two-mission tests do not establish arbitrary combat mortality, perceptual/render behavior, or live qualification. At most0.2actors/s supply requires roughly120s mean foreignlife for24foreign at98native. No canonical/runtime/publication acceptance is conveyed by this source package.
+
+
+##0.5.36 isolated D12 observation candidate — runtime pending
+
+Solo actual D12 with SDK17+ uses the existing pure tri-state health observation for faction selection, separately from the unchanged D7–11 owned-alias lane. Confirmed dead descriptors are excluded only from selection; raw global capacity and all process debt remain unchanged. Unknown/initial-zero/healthless/stale/unreadable/budget-exhausted entries remain possible. No new native APIs, ownership admission, co-op authority, caps or batch changes.
+
+The base health observation is cached once per successful EM capture serial, invalidated on mission reset/new capture/invalid snapshot. Its observation timestamp is retained on cache hits; kills/health changes within a capture are reflected on the next capture, not claimed as fresh on each hit. Deferred queue/reservation/virtual counts are added fresh. CHAOS_D12_HEALTH_CACHE exposes serial/build/hit/read-budget/timestamps at most every15 mission seconds. The4096 shared hash-read budget bounds each build; generation and field reads retain their existing finite bounds. Actual AI, living ratio, performance, mission completion and extraction remain unqualified. D1–11/co-op/SDK16 retain baseline policy.

@@ -462,15 +462,16 @@ internal static class Milestone2Tests
         var changedR18 = new HashSet<string>(StringComparer.Ordinal)
         {
             HellForgePreset.ChaosInvasions, "local.heavy-seaf-presence",
-            HellForgePreset.TitanfallWalkerHud, HellForgePreset.EmpireCameraPullback
+            HellForgePreset.TitanfallWalkerHud, HellForgePreset.EmpireCameraPullback,
+            HellForgePreset.FasterCorpseCleanup
         };
         check(baselineR17.Artifacts.Count == 19 && baselineR17.Order.SequenceEqual(r18.Order) &&
-              baselineR17.Artifacts.Count(a => a == r18.Artifacts.Single(b => b.Id == a.Id)) == 15 &&
+              baselineR17.Artifacts.Count(a => a == r18.Artifacts.Single(b => b.Id == a.Id)) == 14 &&
               baselineR17.Artifacts.Where(a => !changedR18.Contains(a.Id))
                   .All(a => a == r18.Artifacts.Single(b => b.Id == a.Id)) &&
               baselineR17.Artifacts.All(a => a.Name == r18.Artifacts.Single(b => b.Id == a.Id).Name &&
                   a.Optional == r18.Artifacts.Single(b => b.Id == a.Id).Optional),
-            "r18 changes exactly four artifact pin/description rows, preserves the other fifteen complete rows, names, optionality and all load-order IDs");
+            "r18 changes exactly five artifact pin/description rows, preserves the other fourteen complete rows, names, optionality and all load-order IDs");
 
         check(r18.Id == "build25480438-r18" &&
               r18.GameBuild == HellForgePack.SupportedBuild &&

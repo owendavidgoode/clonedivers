@@ -163,6 +163,8 @@ static ChaosClock clock_state;
 static ChaosTracker g_tracker;
 static ChaosPendingWave g_pending;
 static ChaosEmSnapshot g_em_snap;
+/* Observation cache identity only; increment on each successful capture, even at reused ages. */
+static uint64_t g_em_capture_serial;
 static ChaosSpawnQueue g_spawn_queue;
 static ChaosUltrakillState g_ultrakill;
 static D12NativeSlotState g_d12_slot;
@@ -921,6 +923,7 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
     g_em_snap.free_slots = (live < layout.bounded_capacity) ? (layout.bounded_capacity - live) : 0u;
     g_em_snap.captured_age = now_age;
     g_em_snap.valid = 1;
+    if(!++g_em_capture_serial)++g_em_capture_serial;
 }
 
 static int EntityPosition(uintptr_t gbase, uint32_t entity, float pos_out[3])
@@ -1507,6 +1510,7 @@ static void SendClientStatusIfNeeded(unsigned now, uint8_t required_mask)
 }
 
 static int ChaosIsUltrakillActiveInMission(uintptr_t gbase);
+static int ChaosLiveMissionDifficulty(uintptr_t gbase);
 static int ChaosNormalCloneWarsPopulation(int diff);
 static int EnqueueTheaterPlatoon(int faction, int diff, int count, uint32_t flags,
                                  const float anchor[3], const float target[3]);
@@ -1960,6 +1964,32 @@ static int ChaosBuildPopulationObservation(ChaosPopulationObservation* out)
         if(state!=CHAOS_OBSERVATION_DEAD)++out->possible[f];
     }out->hash_reads_remaining=hash_budget;out->hash_budget_exhausted=hash_budget==0;return 1;
 }
+/* D12 observation is separate from private-alias admission and SDK17 registration. */
+static int ChaosD12HealthSelection(uintptr_t gbase)
+{
+    if(!hf || hf->version<17u || !hf->game_state || !hf->session || !Host() ||
+       hf->game_state(self)!=HF_STATE_MISSION || !config.enabled ||
+       ChaosLiveMissionDifficulty(gbase)!=12 || !ChaosIsUltrakillActiveInMission(gbase))return 0;
+    HfSession session={0};session.role=UINT32_MAX;hf->session(self,&session);
+    return session.role==HF_SESSION_SOLO;
+}
+typedef struct ChaosD12ObservationCache {ChaosPopulationObservation view;uint64_t capture,builds,hits;int valid;double log_age,observed_age;} ChaosD12ObservationCache;
+static ChaosD12ObservationCache g_d12_observation_cache;
+static int ChaosReadD12Observation(ChaosPopulationObservation* out)
+{
+    if(!g_em_snap.valid){g_d12_observation_cache.valid=0;return 0;}
+    if(!g_d12_observation_cache.valid || g_d12_observation_cache.capture!=g_em_capture_serial){
+        if(!ChaosBuildPopulationObservation(&g_d12_observation_cache.view))return 0;
+        g_d12_observation_cache.capture=g_em_capture_serial;g_d12_observation_cache.valid=1;g_d12_observation_cache.observed_age=clock_state.age;++g_d12_observation_cache.builds;
+    }else ++g_d12_observation_cache.hits;
+    *out=g_d12_observation_cache.view;
+    if(clock_state.age<g_d12_observation_cache.log_age || clock_state.age-g_d12_observation_cache.log_age>=15.0){
+        g_d12_observation_cache.log_age=clock_state.age;
+        hf->log(self,"CHAOS_D12_HEALTH_CACHE: capture=%llu builds=%llu hits=%llu capture_age=%.3f observed_age=%.3f hash_reads_used=%u hash_read_limit=4096 capture_cached_health=1 deferred_cached=0 ledger_retired=0",
+            (unsigned long long)g_em_capture_serial,(unsigned long long)g_d12_observation_cache.builds,(unsigned long long)g_d12_observation_cache.hits,g_em_snap.captured_age,g_d12_observation_cache.observed_age,4096u-out->hash_reads_remaining);
+    }
+    return 1;
+}
 static void ChaosPopulationObserveKill(uint32_t entity)
 {
     if(!g_em_snap.valid || !entity || entity==UINT32_MAX)return;
@@ -2325,8 +2355,9 @@ static int ChaosReadRawPlannedPopulation(int live[CHAOS_FACTIONS])
 
 static int ChaosReadPlannedPopulation(int live[CHAOS_FACTIONS])
 {
-    if(OwnedAliasLane(GameBase(NULL),0)){
-        ChaosPopulationObservation observation;if(!ChaosBuildPopulationObservation(&observation))return 0;
+    if(OwnedAliasLane(GameBase(NULL),0) || ChaosD12HealthSelection(GameBase(NULL))){
+        ChaosPopulationObservation observation;int d12=ChaosD12HealthSelection(GameBase(NULL));
+        if(!(d12?ChaosReadD12Observation(&observation):ChaosBuildPopulationObservation(&observation)))return 0;
         memcpy(live,observation.possible,sizeof observation.possible);ChaosAddDeferredPopulation(live);return 1;
     }
     return ChaosReadRawPlannedPopulation(live);
@@ -2484,7 +2515,8 @@ static int ChooseTheaterPopulationFaction(uintptr_t gbase, int native, int diff,
                     (g_owned_alias.resources[r*3u+f]==resource && g_rosters[f][r].entity_hash==kCdAliasBases[r*3u+f]))) { ++species[f][r]; break; }
         }
     }
-    ChaosPopulationObservation observation;int health_view=OwnedAliasLane(gbase,native) && ChaosBuildPopulationObservation(&observation);
+    ChaosPopulationObservation observation;int d12_health=ChaosD12HealthSelection(gbase);
+    int health_view=d12_health?ChaosReadD12Observation(&observation):(OwnedAliasLane(gbase,native) && ChaosBuildPopulationObservation(&observation));
     static double last_composition_log = -100.0;
     if (clock_state.age < last_composition_log || clock_state.age - last_composition_log >= 15.0) {
         last_composition_log = clock_state.age;
@@ -5783,6 +5815,7 @@ static void ResetMissionState(void)
     if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1",g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2));
     CdAliasBoundary(&g_owned_alias);
     memset(g_population_health_history,0,sizeof g_population_health_history);
+    memset(&g_d12_observation_cache,0,sizeof g_d12_observation_cache);g_d12_observation_cache.log_age=-100.0;
     memset(g_owned_wait_log_age,0,sizeof g_owned_wait_log_age);memset(g_original_variant_log_age,0,sizeof g_original_variant_log_age);
     ChaosAirNoticeClear();
     uintptr_t cur_gbase = GameBase(NULL);
@@ -6752,8 +6785,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (HasChannelSend()) api->subscribe(mod, HF_ON_MESSAGE, OnMessage, NULL, 0);
     if (HasChannelShare()) api->subscribe(mod, HF_ON_SHARE, OnShare, NULL, 0);
 
-    SetStatusOnce("Chaos Invasions 0.5.35 ready");
-    api->log(mod, "CHAOS_INIT: version=0.5.35 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
+    SetStatusOnce("Chaos Invasions 0.5.36 ready");
+    api->log(mod, "CHAOS_INIT: version=0.5.36 build=25480438 sdk=16 preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
              cd_theater_preset_name(g_host_opts.theater_preset),
              ChaosD12DisplayName(),
              config.enabled, config.cooldown, config.grace, config.total_cap, config.faction_cap,

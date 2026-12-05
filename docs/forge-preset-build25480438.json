@@ -216,11 +216,11 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.35",
-      "ArchiveSha256": "073dc8e56ed0b40a1cc08ae6547ee77428fa1347385f796f1a01b56d48106c16",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.35.zip",
-      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.35 solo D7–11 owned-alias replenishment, conservative mission-boundary capacity, known-live/dead/unknown population observation, validated respawn retry, and bounded exact-native fallback for two unsupported aliases); D12 and co-op policies preserved; draft candidate, live release qualification remains separate",
-      "NativeContentHash": "8cc1c3de4b49ffaba4b7043404282870b14c1c02f6f635ec22601e869fdc29de",
+      "Version": "0.5.36",
+      "ArchiveSha256": "6022db298593dc491f6b4fdb684d03be1be7f6aa8a3c3ac7ae546219f9751fa1",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.36.zip",
+      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.36 preserves solo D7–11 owned-alias replenishment and adds bounded cached tri-state observation for solo actual D12 faction selection only); raw capacity, process debt and ownership policies unchanged; draft candidate, runtime and release qualification remain separate",
+      "NativeContentHash": "d49ca72e11c3680fdb04227f141f7fb7c5380ac8f68ee814fabe3da719802ca7",
       "Optional": true,
       "Options": []
     },

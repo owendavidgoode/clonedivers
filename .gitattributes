@@ -10,14 +10,14 @@ Clonedivers/Resources/hellforge-empire-r56.json text eol=lf
 forge-mods/chaos-invasions/README.md -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 # Preserve exact tested native source/package inputs on Windows and Linux checkouts.
 forge-mods/chaos-invasions/CREDITS.md text eol=crlf
-forge-mods/chaos-invasions/build-offline.ps1 text eol=crlf
+forge-mods/chaos-invasions/build-offline.ps1 text eol=lf
 forge-mods/chaos-invasions/data/9ba626afa44a3aa3.patch_910 text eol=lf
 forge-mods/chaos-invasions/data/9ba626afa44a3aa3.patch_910.gpu_resources text eol=lf
 forge-mods/chaos-invasions/data/9ba626afa44a3aa3.patch_910.stream text eol=lf
-forge-mods/chaos-invasions/hellforge-mod.json text eol=crlf
+forge-mods/chaos-invasions/hellforge-mod.json text eol=lf
 forge-mods/chaos-invasions/options.ini text eol=crlf
 forge-mods/chaos-invasions/src/air_notifications.h text eol=lf
-forge-mods/chaos-invasions/src/chaos_invasions.c text eol=crlf whitespace=blank-at-eol,space-before-tab,cr-at-eol,-blank-at-eof
+forge-mods/chaos-invasions/src/chaos_invasions.c text eol=lf whitespace=blank-at-eol,space-before-tab,cr-at-eol,-blank-at-eof
 forge-mods/chaos-invasions/src/city_scratch.h text eol=lf
 forge-mods/chaos-invasions/src/clonedivers_host_options.h text eol=crlf
 forge-mods/chaos-invasions/src/d12_cap_diagnostic.h text eol=lf
@@ -36,12 +36,12 @@ forge-mods/chaos-invasions/src/sensor_node_pins.h text eol=crlf
 forge-mods/chaos-invasions/src/tree_query_guard.h text eol=lf
 forge-mods/chaos-invasions/src/tree_query_pins.h text eol=crlf
 forge-mods/chaos-invasions/src/ultrakill_d12.h text eol=crlf
-forge-mods/chaos-invasions/tests/chaos_test.c text eol=crlf whitespace=blank-at-eol,space-before-tab,cr-at-eol,-blank-at-eof
+forge-mods/chaos-invasions/tests/chaos_test.c text eol=lf whitespace=blank-at-eol,space-before-tab,cr-at-eol,-blank-at-eof
 forge-mods/chaos-invasions/tests/full_alias_test.inc text eol=crlf whitespace=blank-at-eol,space-before-tab,cr-at-eol,-blank-at-eof
 forge-mods/chaos-invasions/tests/lifecycle35_test.inc text eol=crlf
-forge-mods/chaos-invasions/tests/menu_test.py text eol=crlf
+forge-mods/chaos-invasions/tests/menu_test.py text eol=lf
 forge-mods/chaos-invasions/tests/owned_alias_test.inc text eol=crlf
-forge-mods/chaos-invasions/tools/delivery.py text eol=crlf
+forge-mods/chaos-invasions/tools/delivery.py text eol=lf
 forge-mods/faster-corpse-cleanup/CHANGELOG.md text eol=crlf
 forge-mods/faster-corpse-cleanup/LICENSE-CLIENT-INTERFACE.txt text eol=crlf
 forge-mods/faster-corpse-cleanup/LICENSE-MENU-ADAPTER.txt text eol=crlf
@@ -91,3 +91,4 @@ forge-mods/shared/.gitignore text eol=crlf
 forge-mods/shared/clonedivers_em_layout.h text eol=lf
 forge-mods/shared/clonedivers_host_options.h text eol=crlf
 forge-mods/shared/test_host_options.c text eol=crlf
+forge-mods/chaos-invasions/tests/d12_observation36_test.inc text eol=lf
