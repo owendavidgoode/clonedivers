@@ -1,5 +1,5 @@
 /* SDK 16 native driver using the exported bridge's raw-field ownership/replay layer.
- * 0.4.1: Updates Clonedivers r28 patch_40 Republic/CIS air-wing UNIT pins (LODStep[0].visible_height_max=100.0f).
+ * 0.4.2: Updates Clonedivers r28 patch_40 Republic/CIS air-wing UNIT pins (LODStep[0].visible_height_max=100.0f).
  * 0.4.0: Adds Clonedivers r26 Republic air wing closure support (ARC-170 strafe/110mm, BTL-B Y-Wing
  * airstrike/500kg/cluster, LAAT/i Gunship smoke/gas/napalm) alongside EmpireDivers r52 TIE Fighter/Bomber.
  * 0.3.1: Expands staged-closure verification across all 5 texture tiers ([0]=full, [1]=lighter,
@@ -608,7 +608,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (hf_on_entities_ready(mod, Ready, NULL) || hf_on_game_thread(mod, Tick, NULL) ||
         hf_on_spawn(mod, Spawn, NULL, 0) || hf_on_stratagem(mod, Stratagem, NULL, 0)) return 1;
     hf_on_state(mod, StateChange, NULL, 0);
-    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.1)",
+    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.2)",
         activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire");
     return 0;
 }

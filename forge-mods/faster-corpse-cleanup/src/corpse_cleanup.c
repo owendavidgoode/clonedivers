@@ -13,7 +13,7 @@
 #include "clonedivers_host_options.h"
 
 #define CC_BUILD "25480438"
-#define CC_VERSION "1.0.6-clonedivers.8"
+#define CC_VERSION "1.0.6-clonedivers.9"
 #define CC_DEFAULT_ENDPOINT 120
 #define CC_THEATER_NATURAL_DECAY_S 22.0f
 #define CC_COUNT(a) (sizeof(a)/sizeof((a)[0]))
@@ -79,7 +79,7 @@ static float cc_effective_decay_seconds(void)
     int exp_delay=cc_explicit_delay_seconds();
     if(cc_theater_active_now())
     {
-        if(exp_delay>0)return (float)exp_delay;
+        if(exp_delay>=0)return (float)exp_delay;
         return CC_THEATER_NATURAL_DECAY_S;
     }
     return (float)((exp_delay>=0)?exp_delay:config.seconds);
@@ -90,7 +90,7 @@ static float cc_effective_reaper_base_seconds(void)
     int exp_delay=cc_explicit_delay_seconds();
     if(cc_theater_active_now())
     {
-        if(exp_delay>0)return (float)exp_delay;
+        if(exp_delay>=0)return (float)exp_delay;
         return CC_THEATER_NATURAL_DECAY_S;
     }
     return (float)((exp_delay>=0)?exp_delay:config.seconds);

@@ -1,18 +1,8 @@
-/* Chaos Invasions 0.5.50 — Native Stratagem Ball & Sky-Beam Telegraph (Zero Fake Pillars, Zero Duplicate Payloads).
- *
- * Spawns Arrowhead's real 3D physical stratagem ball + volumetric sky-beam entity (0x10631A43E2E7F735ull,
- * Stingray unit 0xB04D927AFB137B9B, Wwise loop 0x627C2811) via RequestEntitySpawn (0xFD9710) using always-valid
- * Super Destroyer (delivery != 0, non-Eagle) vanilla StratagemTypes:
- *   - Friendly Republic / Imperial air & Venator orbital strikes -> Blue Support beam (row[0xD4] == 2)
- *   - Enemy CIS Vulture air & Lucrehulk/Providence orbital strikes -> Red Offensive beam (row[0xD4] == 1)
- *
- * Installs a high-priority detour on ActivateStratagemBeacon (game.dll+0x6ABDB0 via hf_hook_ActivateStratagemBeacon)
- * guarded by an SRWLOCK-protected 32-slot tracking table:
- *   - Chaos-spawned beacons return 0 (NO-OP) when countdown expires so StratagemBeaconManager::Tick (0x6ABCD8 ->
- *     0xFDC310) destroys the ball, extinguishes the sky beam, and stops Wwise audio cleanly with ZERO duplicate
- *     vanilla shells/pods, ZERO player kill-credit pollution, ZERO Traitor flags, and ZERO Eagle slot=-1 crashes.
- *   - Player-thrown stratagems tail-call orig_activate completely untouched.
- *   - Fails closed (logs CHAOS_BEACON_PIN_REFUSED and spawns zero beacons) if the hook is not active. */
+/* Native StratagemBall beam/HUD telegraph, Build 25480438 (Carbon A.1 Option A).
+ * Spawn 16F397CA5F51F271, stick through +6A2A30, and suppress ONLY the
+ * exact child beacon via beacon_entity / parent_ball. Never use proximity matching.
+ * Tactical air runs use red/blue beams; surprise skybox orbitals stay beacon-free.
+ * Both owned entities are removed at completion, expiry, or mission teardown. */
 #ifndef CHAOS_NATIVE_BEACON_H
 #define CHAOS_NATIVE_BEACON_H
 
@@ -29,16 +19,18 @@
 #define CHAOS_STRATAGEM_INFO_TABLE_RVA 0x37CB600u
 #define CHAOS_STRATAGEM_INFO_LOOKUP_RVA 0x6AB408u
 #define CHAOS_MAX_NATIVE_BEACONS       32
+#define CHAOS_NATIVE_BEACON_MIN_VIS_S  5.5
 #define CHAOS_NATIVE_BEACON_MAX_AGE_S  14.0
-#define CHAOS_NATIVE_BEACON_DROP_Z_M   3.4f
+
 
 typedef struct ChaosNativeBeaconSlot {
     uint8_t active;
     uint8_t intercepted;
     uint8_t is_friendly;
-    uint32_t entity;
+    uint8_t stuck;
+    uint32_t ball_entity, beacon_entity;
     uint32_t strat_type;
-    uint32_t no_thrower_id;
+
     float pos[3];
     double spawned_age;
 } ChaosNativeBeaconSlot;
@@ -65,12 +57,8 @@ static ChaosNativeBeaconState g_chaos_beacons = {SRWLOCK_INIT};
  * *original via InterlockedExchangePointer whenever another hook joins behind us in the chain. */
 #if defined(__GNUC__) || defined(__clang__)
 static HfFn_ActivateStratagemBeacon g_chaos_orig_activate __attribute__((aligned(8))) = NULL;
-static uint8_t s_beacon_spawn_ctx[0x8A0] __attribute__((aligned(16)));
-static uint8_t s_beacon_spawn_creation[0x58] __attribute__((aligned(8)));
 #else
 static __declspec(align(8)) HfFn_ActivateStratagemBeacon g_chaos_orig_activate = NULL;
-static __declspec(align(16)) uint8_t s_beacon_spawn_ctx[0x8A0];
-static __declspec(align(8)) uint8_t s_beacon_spawn_creation[0x58];
 #endif
 
 static inline HfFn_ActivateStratagemBeacon ChaosLoadOrigActivate(void)
@@ -135,6 +123,32 @@ static uint32_t ChaosResolveBeaconManagerEntity(void* manager, int32_t element)
     return (eid != 0u && eid != UINT32_MAX) ? eid : 0u;
 }
 
+/* Resolves authoritative parent StratagemBall entity ID copied from beacon_ctx+0x3B4 into
+ * beacon_state[element]+0x3F4 (game.dll+0x6A1C43..0x6A1C46, +0x6A8F79..0x6A8F86; record == state+0x40). */
+static uint32_t ChaosResolveBeaconParentBall(void* manager, int32_t element, void* record)
+{
+    uintptr_t states = 0u;
+    uint32_t count = 0u, ball = 0u;
+    if (manager && element >= 0 && element < 1024 &&
+        ReadMem((uintptr_t)manager + 0x38u, &count, sizeof count) &&
+        (uint32_t)element < count && count <= 4096u &&
+        ReadPtr((uintptr_t)manager + 0x68u, &states) &&
+        ReadMem(states + (uintptr_t)(uint32_t)element * 0x8E8u + 0x3F4u, &ball, sizeof ball) &&
+        ball != 0u && ball != UINT32_MAX) {
+        return ball;
+    }
+#ifndef CHAOS_UNIT_TEST
+    if (record && PtrValid((uintptr_t)record) &&
+        ReadMem((uintptr_t)record + 0x3B4u, &ball, sizeof ball) &&
+        ball != 0u && ball != UINT32_MAX) {
+        return ball;
+    }
+#else
+    (void)record;
+#endif
+    return 0u;
+}
+
 static uint64_t ChaosHookActivateStratagemBeacon(void* manager, int32_t element, uint32_t thrower,
                                                  const float* position, void* record, uint32_t type,
                                                  uint64_t s7, uint64_t s8, uint64_t s9, uint64_t s10)
@@ -153,51 +167,30 @@ static uint64_t ChaosHookActivateStratagemBeacon(void* manager, int32_t element,
      * NEVER enter Chaos beacon matching and ALWAYS forward all 10 args straight through to orig. */
     if (element >= 0 && !ChaosIsNeverInterceptedStratagemType(type)) {
         uint32_t mgr_eid = ChaosResolveBeaconManagerEntity(manager, element);
-        int have_pos = 0;
-        if (position && PtrValid((uintptr_t)position)) {
-            float tmp[3];
-            if (ReadMem((uintptr_t)position, tmp, sizeof tmp) &&
-                isfinite(tmp[0]) && isfinite(tmp[1]) && isfinite(tmp[2])) {
-                px = tmp[0];
-                py = tmp[1];
-                pz = tmp[2];
-                have_pos = 1;
-            }
-        }
-
+        uint32_t parent_ball = ChaosResolveBeaconParentBall(manager, element, record);
         AcquireSRWLockExclusive(&g_chaos_beacons.lock);
         g_chaos_beacons.hook_installed = 1;
-        if (mgr_eid != 0u) {
-            /* Authoritative entity-ID match only: if mgr_eid != sl->entity, this is definitively a distinct
-             * beacon entity (e.g. a player-thrown stratagem) and MUST NOT fall back to proximity matching. */
+        if (mgr_eid != 0u || parent_ball != 0u) {
+            /* Authoritative entity-ID / parent-ball match only: if neither beacon_entity nor parent_ball matches,
+             * this is definitively a distinct beacon entity (e.g. a player-thrown stratagem) and MUST NOT fall back
+             * to proximity matching. */
             for (int i = 0; i < CHAOS_MAX_NATIVE_BEACONS; ++i) {
                 ChaosNativeBeaconSlot* sl = &g_chaos_beacons.slots[i];
-                if (!sl->active || sl->intercepted) continue;
-                if (sl->entity == mgr_eid) {
+                if (!sl->active) continue;
+                if ((mgr_eid != 0u && sl->beacon_entity != 0u && sl->beacon_entity == mgr_eid) ||
+                    (parent_ball != 0u && sl->ball_entity != 0u && sl->ball_entity == parent_ball)) {
+                    int first_hit = !sl->intercepted;
+                    if (mgr_eid != 0u) sl->beacon_entity = mgr_eid;
                     sl->intercepted = 1u;
                     matched = 1;
-                    matched_eid = sl->entity;
+                    matched_eid = sl->beacon_entity ? sl->beacon_entity : sl->ball_entity;
                     matched_friendly = sl->is_friendly;
-                    total_intercepts = ++g_chaos_beacons.intercepted_total;
-                    break;
-                }
-            }
-        } else if (have_pos) {
-            /* Fallback only when manager descriptor could not be read (mgr_eid == 0u): strictly gated on
-             * system no-thrower ID, exact StratagemType, and <= 4 m landing radius. */
-            for (int i = 0; i < CHAOS_MAX_NATIVE_BEACONS; ++i) {
-                ChaosNativeBeaconSlot* sl = &g_chaos_beacons.slots[i];
-                if (!sl->active || sl->intercepted) continue;
-                int system_thrower = (thrower == 0u || thrower == UINT32_MAX || thrower == sl->no_thrower_id);
-                if (!system_thrower || sl->strat_type != type) continue;
-                float dx = px - sl->pos[0];
-                float dy = py - sl->pos[1];
-                if (dx * dx + dy * dy <= 16.0f) {
-                    sl->intercepted = 1u;
-                    matched = 1;
-                    matched_eid = sl->entity;
-                    matched_friendly = sl->is_friendly;
-                    total_intercepts = ++g_chaos_beacons.intercepted_total;
+                    px = sl->pos[0]; py = sl->pos[1]; pz = sl->pos[2];
+                    if (first_hit) {
+                        total_intercepts = ++g_chaos_beacons.intercepted_total;
+                    } else {
+                        total_intercepts = 0u; /* already logged once; keep suppressing during 5.5s sky-beam linger */
+                    }
                     break;
                 }
             }
@@ -214,7 +207,7 @@ static uint64_t ChaosHookActivateStratagemBeacon(void* manager, int32_t element,
     }
 
     if (matched) {
-        if (hf && hf->log && self) {
+        if (total_intercepts > 0u && hf && hf->log && self) {
             hf->log(self,
                     "CHAOS_BEACON_INTERCEPT: entity=%u element=%d side=%s type=%u pos=(%.1f,%.1f,%.1f) total=%u",
                     matched_eid, (int)element, matched_friendly ? "friendly" : "enemy", type,
@@ -313,46 +306,6 @@ static uint32_t ChaosSelectBeaconStratagemType(uintptr_t gbase, int is_friendly)
     return cands[0];
 }
 
-/* Optional nearby infantry spotter search (friendly SEAF or hostile Droid/Squid/Bug within 8..42 m of target_pos)
- * so the physical stratagem ball drops along a believable toss vector toward target_pos, with clean vertical drop
- * fallback when no spotter unit is nearby. */
-static const char* ChaosPickBeaconDropPose(uintptr_t gbase, int is_friendly, const float target_pos[3],
-                                           float out_spawn_pos[3])
-{
-    out_spawn_pos[0] = target_pos[0];
-    out_spawn_pos[1] = target_pos[1];
-    out_spawn_pos[2] = target_pos[2] + CHAOS_NATIVE_BEACON_DROP_Z_M;
-
-    if (!gbase || !g_em_snap.valid) return "orbital_drop";
-    uint32_t cap = g_em_snap.em_cap;
-    if (cap > 512u) cap = 512u;
-    for (uint32_t s = 0u; s < cap; ++s) {
-        const uint8_t* p = g_em_snap.raw + (size_t)s * UK_EM_DESCRIPTOR_STRIDE;
-        uint64_t res = 0ULL;
-        uint32_t eid = 0u;
-        memcpy(&res, p + 0u, 8u);
-        memcpy(&eid, p + 8u, 4u);
-        if (!res || !eid || eid == UINT32_MAX || eid == g_em_snap.invalid_entity) continue;
-        if (res == CHAOS_ENTITY_AVATAR || ChaosIsProvenNonWalkingResource(res)) continue;
-        int fam = ChaosEnemyFamilyEx(res);
-        if (is_friendly ? (fam >= 0) : (fam < 0)) continue;
-        float upos[3];
-        if (!EntityPosition(gbase, eid, upos)) continue;
-        float dx = target_pos[0] - upos[0];
-        float dy = target_pos[1] - upos[1];
-        float d2 = dx * dx + dy * dy;
-        if (d2 >= 64.0f && d2 <= 1764.0f) {
-            float d = sqrtf(d2);
-            /* Step 0.65 m back toward the spotter so the ball settles right onto target_pos */
-            out_spawn_pos[0] = target_pos[0] - (dx / d) * 0.65f;
-            out_spawn_pos[1] = target_pos[1] - (dy / d) * 0.65f;
-            out_spawn_pos[2] = target_pos[2] + CHAOS_NATIVE_BEACON_DROP_Z_M;
-            return is_friendly ? "seaf_toss" : "enemy_spotter_toss";
-        }
-    }
-    return "grounded_drop";
-}
-
 static void ChaosLogBeaconRefusedOnce(const char* reason)
 {
     ChaosBeaconEnsureLock();
@@ -399,104 +352,163 @@ static int ChaosSpawnNativeBeacon(uintptr_t gbase, int is_friendly, const float 
     }
 #endif
 
-    uint32_t strat_type = ChaosSelectBeaconStratagemType(gbase, is_friendly ? 1 : 0);
-    uint32_t no_thrower = ReadU32(gbase + CHAOS_NO_ENTITY_RVA, 0xFFFFFFFFu);
-    int32_t elem_zero = 0;
-    float spawn_pos[3];
-    const char* source_tag = ChaosPickBeaconDropPose(gbase, is_friendly ? 1 : 0, target_pos, spawn_pos);
-
+    uintptr_t mgr=0;
+    if (!ReadPtr(gbase+CHAOS_BALL_MANAGER_RVA,&mgr)) {
+        ChaosLogBeaconRefusedOnce("ball_mgr_null");
+        return 0;
+    }
+#ifndef CHAOS_UNIT_TEST
+    if (!ChaosCarbonPin(gbase,0x6A2A30,kCarbonStickPin,16)) {
+        ChaosLogBeaconRefusedOnce("stick_pin_mismatch");
+        return 0;
+    }
+#else
+    if (!g_test_ball_stick) return 0;
+#endif
+    uint32_t strat_type=ChaosSelectBeaconStratagemType(gbase,is_friendly);
+    int index=-1;
     AcquireSRWLockExclusive(&g_chaos_beacons.lock);
-    int slot_idx = -1;
-    int oldest_idx = 0;
-    double oldest_age = 1e30;
-    for (int i = 0; i < CHAOS_MAX_NATIVE_BEACONS; ++i) {
-        if (!g_chaos_beacons.slots[i].active) {
-            slot_idx = i;
-            break;
-        }
-        if (g_chaos_beacons.slots[i].spawned_age < oldest_age) {
-            oldest_age = g_chaos_beacons.slots[i].spawned_age;
-            oldest_idx = i;
-        }
-    }
-    if (slot_idx < 0) slot_idx = oldest_idx;
-
-    memset(s_beacon_spawn_ctx, 0, sizeof s_beacon_spawn_ctx);
-    memset(s_beacon_spawn_creation, 0, sizeof s_beacon_spawn_creation);
-    s_beacon_spawn_creation[0] = 1u;
-    {
-        uint32_t unit_sentinel = 0x7FFFu;
-        memcpy(s_beacon_spawn_creation + 4u, &unit_sentinel, 4u);
-    }
-    memcpy(s_beacon_spawn_ctx + 0x398u, &strat_type, sizeof strat_type);
-    memcpy(s_beacon_spawn_ctx + 0x39Cu, &elem_zero, sizeof elem_zero);
-    memcpy(s_beacon_spawn_ctx + 0x3A0u, &no_thrower, sizeof no_thrower);
-    memcpy(s_beacon_spawn_ctx + 0x3C8u, target_pos, 12u);
-
-    float transform[16] = {
-        1.0f, 0.0f, 0.0f, 0.0f,
-        0.0f, 1.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 1.0f, 0.0f,
-        spawn_pos[0], spawn_pos[1], spawn_pos[2], 1.0f
-    };
-    memcpy(s_beacon_spawn_creation + 8u, transform, sizeof transform);
-    void* ctx_ptr = s_beacon_spawn_ctx;
-    memcpy(s_beacon_spawn_creation + 0x48u, &ctx_ptr, sizeof ctx_ptr);
-
-    uint32_t spawned_eid = 0u;
-    CallRequestEntitySpawn(gbase, &spawned_eid, CHAOS_ENTITY_STRATAGEM_BEACON, s_beacon_spawn_creation);
-    if (spawned_eid == 0u || spawned_eid == UINT32_MAX) {
+    for (int i=0;i<CHAOS_MAX_NATIVE_BEACONS;++i) if (!g_chaos_beacons.slots[i].active) { index=i; break; }
+    if (index<0) { ReleaseSRWLockExclusive(&g_chaos_beacons.lock); return 0; }
+    ChaosNativeBeaconSlot* sl=&g_chaos_beacons.slots[index];
+    memset(sl,0,sizeof *sl); sl->active=1;
+    ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
+    uint8_t ball_ctx[0x980]={0};
+    ball_ctx[0]=1;
+    uint32_t sentinel=0x7FFFu,loadout=UINT32_MAX,no_ent=ReadU32(gbase+CHAOS_NO_ENTITY_RVA,UINT32_MAX);
+    uintptr_t ctx=(uintptr_t)(ball_ctx+0x80u);
+    float tf[16]={1,0,0,0,0,1,0,0,0,0,1,0,target_pos[0],target_pos[1],target_pos[2],1};
+    memcpy(ball_ctx+4,&sentinel,4); memcpy(ball_ctx+8,tf,64); memcpy(ball_ctx+0x48,&ctx,8);
+    memcpy((void*)(ctx+0x398),&strat_type,4); memcpy((void*)(ctx+0x39C),&loadout,4);
+    memcpy((void*)(ctx+0x3A0),&no_ent,4); memcpy((void*)(ctx+0x3A4),&no_ent,4);
+    memcpy((void*)(ctx+0x3A8),target_pos,12);
+    uint32_t ball=0,slot=0,child=0;
+    int stuck=0;
+    int found_in_mgr=0;
+    uint32_t total_cnt=0u;
+    uint8_t flags[2]={0};
+    CallRequestEntitySpawn(gbase,&ball,CHAOS_ENTITY_STRATAGEM_BALL,ball_ctx);
+    if (!ball || ball==UINT32_MAX || (no_ent && ball==no_ent)) {
+        AcquireSRWLockExclusive(&g_chaos_beacons.lock);
+        memset(sl,0,sizeof *sl);
         ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
         return 0;
     }
-
-    ChaosNativeBeaconSlot* sl = &g_chaos_beacons.slots[slot_idx];
-    sl->active = 1u;
-    sl->intercepted = 0u;
-    sl->is_friendly = is_friendly ? 1u : 0u;
-    sl->entity = spawned_eid;
-    sl->strat_type = strat_type;
-    sl->no_thrower_id = no_thrower;
-    memcpy(sl->pos, target_pos, 12u);
-    sl->spawned_age = isfinite(now_age) ? now_age : 0.0;
-    uint32_t total_spawned = ++g_chaos_beacons.spawned_total;
-    ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
-
-    if (hf && hf->log && self) {
-        hf->log(self,
-                "CHAOS_BEACON_SPAWN: entity=%u side=%s beam=%s type=%u source=%s pos=(%.1f,%.1f,%.1f) total=%u",
-                spawned_eid,
-                is_friendly ? "friendly" : "enemy",
-                is_friendly ? "blue" : "red",
-                strat_type,
-                source_tag,
-                (double)target_pos[0], (double)target_pos[1], (double)target_pos[2],
-                total_spawned);
+    /* RequestEntitySpawn may populate StratagemBallManager synchronously (unit tests) or on the
+     * next component flush tick (live engine). Call StickToGround once now (no-op if not in mgr+0x30
+     * yet); if materialized in mgr+0x30, verify latches immediately, else defer stick to next tick. */
+#ifdef CHAOS_UNIT_TEST
+    g_test_ball_stick((void*)mgr,ball,target_pos);
+#else
+    ((StratagemBallStickFn)(gbase+0x6A2A30))((void*)mgr,ball,target_pos);
+#endif
+    uintptr_t state=0,net=0;
+    total_cnt=ReadU32(mgr+0x18,0);
+    found_in_mgr=(HashFindU32(mgr+0x30,ball,&slot) && slot<total_cnt);
+    if (found_in_mgr && ReadPtr(mgr+0x50,&state) && ReadPtr(mgr+0x60,&net)) {
+        child=ReadU32(state+slot*0x4Cu+0x3Cu,0);
+        if (child==UINT32_MAX || (no_ent && child==no_ent)) child=0u;
+        /* The native stick call owns replication; verify its two latches at the exact 40-byte stride. */
+        stuck=ReadMem(net+slot*CHAOS_BALL_NET_STRIDE,flags,2) && flags[0] && flags[1];
     }
+    AcquireSRWLockExclusive(&g_chaos_beacons.lock);
+    sl->ball_entity=ball; sl->beacon_entity=child;
+    sl->is_friendly=(uint8_t)!!is_friendly; sl->stuck=(uint8_t)!!stuck;
+    sl->strat_type=strat_type;
+    sl->spawned_age=now_age; memcpy(sl->pos,target_pos,12);
+    if (found_in_mgr && !stuck) {
+        uintptr_t em=0;
+        ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
+        if (hf && hf->log && self && g_chaos_beacons.pin_refused_total < 6u) {
+            hf->log(self, "CHAOS_BEACON_FAIL: ball=%u no_ent=%u slot=%u total=%u child=%u f0=%u f1=%u strat=%u",
+                    ball, no_ent, slot, total_cnt, child, (unsigned)flags[0], (unsigned)flags[1], strat_type);
+            ++g_chaos_beacons.pin_refused_total;
+        }
+        if (ReadPtr(gbase+CHAOS_ENTITIES_RVA,&em)) {
+            if (child && child!=UINT32_MAX) CallRemoveEntity(gbase,(void*)em,child);
+            if (ball && ball!=UINT32_MAX) CallRemoveEntity(gbase,(void*)em,ball);
+        }
+        AcquireSRWLockExclusive(&g_chaos_beacons.lock);
+        memset(sl,0,sizeof *sl);
+        ReleaseSRWLockExclusive(&g_chaos_beacons.lock); return 0;
+    }
+    ++g_chaos_beacons.spawned_total;
+    ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
+    hf->log(self,"CHAOS_BEACON_SPAWN: ball=%u entity=%u stuck=%d side=%s type=%u",
+            ball,child,stuck,is_friendly?"friendly":"enemy",strat_type);
     return 1;
 }
-
-/* Prunes dead or expired entries from g_chaos_beacons.slots[]. Note: StratagemBeaconManager::Tick
- * (game.dll+0x6ABCD8 -> 0xFDC310) owns physical beacon entity teardown after ChaosHookActivateStratagemBeacon
- * returns 0, so we never call RemoveEntity behind StratagemBeaconManager's back during live ticks. */
-static void ChaosServiceNativeBeacons(uintptr_t gbase, double now_age, int force_clear)
+/* Retain exact child ownership until both native entities have been removed.
+ * Also completes deferred StratagemBall_StickToGround on the frame the entity materializes. */
+static void ChaosServiceNativeBeacons(uintptr_t gbase,double now_age,int force_clear)
 {
-    (void)gbase;
     (void)ChaosBeaconHookReady();
     ChaosBeaconEnsureLock();
-    AcquireSRWLockExclusive(&g_chaos_beacons.lock);
-    for (int i = 0; i < CHAOS_MAX_NATIVE_BEACONS; ++i) {
-        ChaosNativeBeaconSlot* sl = &g_chaos_beacons.slots[i];
-        if (!sl->active) continue;
-        if (force_clear || !EntityAlive(sl->entity, NULL) ||
-            (isfinite(now_age) && (now_age - sl->spawned_age) >= CHAOS_NATIVE_BEACON_MAX_AGE_S)) {
-            memset(sl, 0, sizeof *sl);
+    uintptr_t mgr=0;
+    int mgr_ok=(gbase && ReadPtr(gbase+CHAOS_BALL_MANAGER_RVA,&mgr));
+    uint32_t no_ent=gbase ? ReadU32(gbase+CHAOS_NO_ENTITY_RVA,UINT32_MAX) : UINT32_MAX;
+    for (int i=0;i<CHAOS_MAX_NATIVE_BEACONS;++i) {
+        AcquireSRWLockExclusive(&g_chaos_beacons.lock);
+        ChaosNativeBeaconSlot copy=g_chaos_beacons.slots[i];
+        int need_stick=(copy.active && !copy.stuck && !force_clear && !copy.intercepted &&
+                        copy.ball_entity && copy.ball_entity!=UINT32_MAX);
+        int stick_timed_out=(need_stick && isfinite(now_age) && now_age-copy.spawned_age>=2.0);
+        int visible_done=(!isfinite(now_age) || now_age-copy.spawned_age>=CHAOS_NATIVE_BEACON_MIN_VIS_S);
+        int expire=copy.active && (force_clear || (copy.intercepted && visible_done) || stick_timed_out ||
+            (isfinite(now_age) && now_age-copy.spawned_age>=CHAOS_NATIVE_BEACON_MAX_AGE_S));
+        ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
+        if (need_stick && !expire && mgr_ok) {
+            uint32_t slot=0,total_cnt=ReadU32(mgr+0x18,0);
+            if (HashFindU32(mgr+0x30,copy.ball_entity,&slot) && slot<total_cnt) {
+#ifdef CHAOS_UNIT_TEST
+                if (g_test_ball_stick) g_test_ball_stick((void*)mgr,copy.ball_entity,copy.pos);
+#else
+                if (ChaosCarbonPin(gbase,0x6A2A30,kCarbonStickPin,16)) {
+                    ((StratagemBallStickFn)(gbase+0x6A2A30))((void*)mgr,copy.ball_entity,copy.pos);
+                }
+#endif
+                uintptr_t state=0,net=0;
+                uint32_t child=0;
+                uint8_t flags[2]={0};
+                int stuck=0;
+                total_cnt=ReadU32(mgr+0x18,0);
+                if (HashFindU32(mgr+0x30,copy.ball_entity,&slot) && slot<total_cnt &&
+                    ReadPtr(mgr+0x50,&state) && ReadPtr(mgr+0x60,&net)) {
+                    child=ReadU32(state+slot*0x4Cu+0x3Cu,0);
+                    if (child==UINT32_MAX || (no_ent && child==no_ent)) child=0u;
+                    stuck=ReadMem(net+slot*CHAOS_BALL_NET_STRIDE,flags,2) && flags[0] && flags[1];
+                }
+                if (stuck) {
+                    AcquireSRWLockExclusive(&g_chaos_beacons.lock);
+                    if (g_chaos_beacons.slots[i].active && g_chaos_beacons.slots[i].ball_entity==copy.ball_entity) {
+                        g_chaos_beacons.slots[i].stuck=1;
+                        if (child) g_chaos_beacons.slots[i].beacon_entity=child;
+                    }
+                    ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
+                    if (hf && hf->log && self) {
+                        hf->log(self,"CHAOS_BEACON_STICK: ball=%u slot=%u child=%u side=%s type=%u",
+                                copy.ball_entity,slot,child,copy.is_friendly?"friendly":"enemy",copy.strat_type);
+                    }
+                    continue;
+                } else {
+                    if (hf && hf->log && self && g_chaos_beacons.pin_refused_total < 6u) {
+                        hf->log(self,"CHAOS_BEACON_STICK_FAIL: ball=%u slot=%u total=%u f0=%u f1=%u",
+                                copy.ball_entity,slot,total_cnt,(unsigned)flags[0],(unsigned)flags[1]);
+                        ++g_chaos_beacons.pin_refused_total;
+                    }
+                    expire=1;
+                }
+            }
         }
+        if (!expire) continue;
+        uintptr_t em=0;
+        if (!ReadPtr(gbase+CHAOS_ENTITIES_RVA,&em)) continue;
+        if (copy.beacon_entity && copy.beacon_entity!=UINT32_MAX) CallRemoveEntity(gbase,(void*)em,copy.beacon_entity);
+        if (copy.ball_entity && copy.ball_entity!=UINT32_MAX) CallRemoveEntity(gbase,(void*)em,copy.ball_entity);
+        AcquireSRWLockExclusive(&g_chaos_beacons.lock);
+        memset(&g_chaos_beacons.slots[i],0,sizeof copy);
+        ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
     }
-    if (force_clear) {
-        g_chaos_beacons.pin_refused_logged = 0;
-    }
-    ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
+    if (force_clear) g_chaos_beacons.pin_refused_logged=0;
 }
-
 #endif

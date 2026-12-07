@@ -1,5 +1,4 @@
-/* Compatibility bootstrap for the exact upstream 0.2.1 binary. No upstream
- * component is replaced, and no patched vendor binary is written to disk. */
+/* Compatibility bootstrap for the exact upstream 0.2.1 binary. Match Your Colors initialization is refused; and no patched vendor binary is written to disk. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <bcrypt.h>
@@ -62,6 +61,12 @@ static void Tick(HfMod* mod,float dt,void* user)
         hf->log(mod,"VPM compatibility refused: instruction patch result %d; vendor not initialized",result);
         return;
     }
+    result=compat_disable_colors(hf->read,hf->write,image,image_size);
+    if(result){
+        hf->log(mod,"VPM compatibility refused: Match Your Colors disable result %d; vendor not initialized",result);
+        return;
+    }
+    hf->log(mod,"VPM compatibility 0.2.1-clonedivers.2: Match Your Colors v1.5 disabled before initialization; other components retained");
     hf->log(mod,"VPM compatibility: verified upstream 0.2.1 / 6b59e34; patched 12 operands to %d, capacity %u",offset,capacity);
     result=vendor_init(hf,mod);
     hf->log(mod,"VPM compatibility: upstream initialization %s (%d)",result ? "FAILED" : "complete",result);

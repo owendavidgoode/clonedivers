@@ -40,6 +40,45 @@ def reversed_metadata(result, proof):
 
 
 class BankRebaseTests(unittest.TestCase):
+    def test_stream2_pcm_override_preserved_including_new_duplicate_sounds(self):
+        old = bank(None, 10, 0x10001, mode=2)
+        native = bank(None, 20, mode=2)
+        chunks = A.chunks(native)
+        source = A.sounds(chunks[b'HIRC'])[123][1]
+        chunks[b'HIRC'] = struct.pack('<I', 3) + chunks[b'HIRC'][4:] + struct.pack('<BII', 2, len(source)+4, 43) + source
+        native = serialize(chunks)
+        ids = {123}
+        result, migrated, proof = B.rebase_bank(A, old, native, stream_pcm_media=ids)
+        self.assertEqual(struct.unpack_from('<I', A.sounds(A.chunks(result)[b'HIRC'])[123][1])[0], 0x10001)
+        self.assertEqual({e['sound'] for e in proof['sourceCodecEdits']}, {42, 43})
+        self.assertEqual(reversed_metadata(result, proof), A.chunks(native)[b'HIRC'])
+        self.assertEqual(proof['sourceSizeEdits'], [])
+        self.assertEqual(ids, {123})
+        self.assertFalse(migrated)
+
+    def test_stream2_vorbis_unchanged_without_matching_effective_pcm(self):
+        old, native = bank(None, 10, 0x10001, mode=2), bank(None, 20, mode=2)
+        for ids in (None, set(), {999}):
+            result, _, proof = B.rebase_bank(A, old, native, stream_pcm_media=ids)
+            self.assertEqual(result, native)
+            self.assertEqual(proof['sourceCodecEdits'], [])
+
+    def test_stream2_pcm_override_applies_to_new_native_media(self):
+        old_chunks = A.chunks(bank(None, 10))
+        old_chunks[b'HIRC'] = struct.pack('<I', 0)
+        native = bank(None, 20, mode=2)
+        result, _, proof = B.rebase_bank(A, serialize(old_chunks), native, stream_pcm_media={123})
+        self.assertEqual(struct.unpack_from('<I', A.sounds(A.chunks(result)[b'HIRC'])[123][1])[0], 0x10001)
+        self.assertEqual(len(proof['sourceCodecEdits']), 1)
+        self.assertEqual(reversed_metadata(result, proof), A.chunks(native)[b'HIRC'])
+
+    def test_stream_pcm_set_does_not_change_embedded_prefetch_or_other_plugins(self):
+        for mode, plugin in ((0, 0x40001), (1, 0x40001), (2, 0xdead), (2, 0x10001)):
+            native = bank(wem() if mode != 2 else None, 20, plugin, mode)
+            result, _, proof = B.rebase_bank(A, native, native, stream_pcm_media={123})
+            self.assertEqual(result, native)
+            self.assertEqual(proof['sourceCodecEdits'], [])
+
     def test_new_firing_event_native_graph_and_authored_size(self):
         authored = wem() + b'author'
         old, native = bank(authored, 10), bank(wem(), 20)
@@ -61,6 +100,11 @@ class BankRebaseTests(unittest.TestCase):
         self.assertEqual(len(proof['sourceCodecEdits']), 1)
         self.assertEqual(len(proof['sourceSizeEdits']), 1)
         self.assertEqual(reversed_metadata(result, proof), A.chunks(native)[b'HIRC'])
+
+    def test_embedded_pcm_override_survives_stream_pcm_argument(self):
+        old, native = bank(wem(True), 10, 0x10001), bank(wem(), 20)
+        baseline = B.rebase_bank(A, old, native)
+        self.assertEqual(B.rebase_bank(A, old, native, stream_pcm_media={123, 999}), baseline)
 
     def test_stream2_migration_and_prefetch_size_are_not_rewritten(self):
         old = bank(wem() + b'longer', 10)
@@ -130,6 +174,33 @@ class BankRebaseTests(unittest.TestCase):
         edit = proof['sourceSizeEdits'][0]
         self.assertEqual((edit['media'], edit['cacheId'], edit['embeddedKey']), (123, 999, 123))
         self.assertEqual(A.media(A.chunks(result))[123], wem()+b'author')
+
+    def test_stream1_pcm_prefetch_preserves_full_aligned_length_when_stream_is_pcm(self):
+        authored_pcm = wem(True) + b'\x00' * 128
+        native_vorbis = wem(False) + b'x'  # odd-length Vorbis packet boundary
+        old = bank(authored_pcm, 10, 0x10001, mode=1)
+        native = bank(native_vorbis, 20, 0x40001, mode=1)
+        result, _, proof = B.rebase_bank(A, old, native, stream_pcm_media={123})
+        source = A.sounds(A.chunks(result)[b'HIRC'])[123][1]
+        self.assertEqual(struct.unpack_from('<I', source)[0], 0x10001)
+        self.assertEqual(struct.unpack_from('<I', source, 13)[0], len(authored_pcm))
+        self.assertEqual(A.media(A.chunks(result))[123], authored_pcm)
+        self.assertEqual(len(proof['sourceCodecEdits']), 1)
+        self.assertEqual(len(proof['sourceSizeEdits']), 1)
+        self.assertEqual(reversed_metadata(result, proof), A.chunks(native)[b'HIRC'])
+
+    def test_stream1_pcm_prefetch_reverts_to_stock_vorbis_when_stream_is_not_pcm(self):
+        authored_pcm = wem(True) + b'\x00' * 128
+        native_vorbis = wem(False) + b'x'
+        old = bank(authored_pcm, 10, 0x10001, mode=1)
+        native = bank(native_vorbis, 20, 0x40001, mode=1)
+        result, _, proof = B.rebase_bank(A, old, native, stream_pcm_media=set())
+        source = A.sounds(A.chunks(result)[b'HIRC'])[123][1]
+        self.assertEqual(struct.unpack_from('<I', source)[0], 0x40001)
+        self.assertEqual(struct.unpack_from('<I', source, 13)[0], len(native_vorbis))
+        self.assertEqual(A.media(A.chunks(result))[123], native_vorbis)
+        self.assertEqual(proof['sourceCodecEdits'], [])
+        self.assertEqual(proof['sourceSizeEdits'], [])
 
 
 if __name__ == '__main__':

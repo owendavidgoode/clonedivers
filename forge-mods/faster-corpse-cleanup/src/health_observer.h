@@ -1,14 +1,14 @@
-/* Diagnostic only. Uses existing SDK named globals and read contracts; never gates removal. */
+/* Bounded health observation and fail-closed phase-2 removal evidence. */
 #ifndef CC_HEALTH_OBSERVER_H
 #define CC_HEALTH_OBSERVER_H
-#define CC_HEALTH_OPS_PER_UPDATE 64u
-#define CC_HEALTH_ATTEMPTS_PER_UPDATE 4u
+#define CC_HEALTH_OPS_PER_UPDATE 256u
+#define CC_HEALTH_ATTEMPTS_PER_UPDATE 12u
 #define CC_HEALTH_ATTEMPTS_LIFETIME 256u
 #define CC_HEALTH_HASH_PROBES 32u
 typedef struct CcHealthSnapshot {
     const char* status;const char* reason;
     int32_t current,maximum;uint32_t life,index;
-    unsigned current_valid,maximum_valid,life_valid,identity_valid,ops;
+    unsigned current_valid,maximum_valid,life_valid,identity_valid,absent_valid,ops;
     uint8_t generation_first,generation_last;
     uint64_t sample_tick_ms,finish_tick_ms;
 } CcHealthSnapshot;
@@ -65,8 +65,36 @@ static CcHealthSnapshot cc_health_snapshot_impl(const HfApi* api,HfMod* mod,uint
        !cc_health_read(api,health+offsetof(HfHealthManager,descriptors),&descriptors,8,&s)||
        !cc_health_read(api,health+offsetof(HfHealthManager,records),&records,8,&s)||
        !cc_health_read(api,health+offsetof(HfHealthManager,ext),&ext,8,&s))return s;
-    if(!count||count>1048576u){s.reason="health_count_out_of_bounds";return s;}
-    if(!cc_health_index(api,health,entity,&s.index,&s))return s;
+    if(count>1048576u){s.reason="health_count_out_of_bounds";return s;}
+    uint8_t map_before[20],map_after[20];
+    if(!cc_health_read(api,health+0x1030u,map_before,sizeof map_before,&s))return s;
+    if(!cc_health_index(api,health,entity,&s.index,&s)){
+        if(strcmp(s.reason,"no_health_record"))return s;
+        /* Only an empty terminator is absence. Repeat the lookup, bracket it by
+         * the full map header and manager/generation checks. This is a bounded
+         * stability sandwich, not a lock on engine writers. The caller also
+         * rechecks the live EM descriptor and exact native phase-2 queue row. */
+        uintptr_t engine_after=0,health_after=0,gens_after=0;
+        uint32_t size_after=0,count_after=0,unused=0;
+        if(cc_health_index(api,health,entity,&unused,&s)){
+            s.reason="health_record_appeared";return s;
+        }
+        if(strcmp(s.reason,"no_health_record"))return s;
+        if(!cc_health_read(api,health+0x1030u,map_after,sizeof map_after,&s)||
+           !cc_health_read(api,engine_cell,&engine_after,8,&s)||
+           !cc_health_read(api,health_cell,&health_after,8,&s)||
+           !cc_health_read(api,engine+offsetof(HfEngineEntityIndex,generations),&gens_after,8,&s)||
+           !cc_health_read(api,engine+offsetof(HfEngineEntityIndex,size),&size_after,4,&s)||
+           !cc_health_read(api,health+offsetof(HfHealthManager,count),&count_after,4,&s)||
+           !cc_health_read(api,generations+index,&s.generation_last,1,&s))return s;
+        if(engine_after!=engine||health_after!=health||gens_after!=generations||
+           size_after!=size||count_after!=count||memcmp(map_before,map_after,sizeof map_before)){
+            s.reason="manager_changed";return s;
+        }
+        if(s.generation_last!=generation){s.reason="generation_mismatch_after";return s;}
+        s.identity_valid=1;s.absent_valid=1;s.status="observed_absent_record";
+        s.reason="validated_no_health_record";s.finish_tick_ms=GetTickCount64();return s;
+    }
     if(s.index>=count){s.reason="health_index_out_of_bounds";return s;}
     if(!cc_health_read(api,descriptors+(uintptr_t)s.index*8u,&descriptor,8,&s)||
        !cc_health_read(api,descriptor,first,sizeof first,&s))return s;

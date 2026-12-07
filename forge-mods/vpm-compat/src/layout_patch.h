@@ -11,4 +11,6 @@ int compat_layout(CompatRead read, uintptr_t game, int32_t* offset, uint32_t* ca
 /* All instructions are qualified before any write. The vendor entry point
  * must not run until this returns zero. Failure attempts exact rollback. */
 int compat_patch(CompatRead read, CompatWrite write, uintptr_t module, size_t size, int32_t offset);
+/* Intentionally refuse MYC initialization before any component side effects. */
+int compat_disable_colors(CompatRead read, CompatWrite write, uintptr_t module, size_t size);
 #endif

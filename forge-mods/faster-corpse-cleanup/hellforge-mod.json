@@ -2,8 +2,8 @@
   "format": 1,
   "id": "local.faster-corpse-cleanup",
   "name": "Faster Corpse Cleanup",
-  "version": "1.0.6-clonedivers.8",
-  "description": "Host-gated optional enemy corpse cleanup for build 25480438. Current terminal health and full identity are required before removal; living and unknown candidates wait. Bounded read budgets, relocated 2,048/4,096 EntityManager support and SOLO/HOST authority are retained. Native cleanup remains unchanged.",
+  "version": "1.0.6-clonedivers.9",
+  "description": "Host-gated enemy corpse cleanup for build 25480438. Honors zero delay, bounded turbo scheduling and 36 Chaos owned aliases. Phase-2 removal requires stable terminal nonpositive health or double-checked absent health records, matching generations and live descriptor/queue revalidation. Uncertain and living candidates wait.",
   "gameplay": true,
   "code": {
     "dll": "corpse_cleanup.dll",

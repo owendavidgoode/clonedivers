@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the shipped Chaos 0.5.50 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
+"""Exercise the shipped Chaos 0.5.51 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
 from __future__ import annotations
 
 import ctypes
@@ -283,7 +283,7 @@ sortie_text='session=123\nstate=4\ns=12,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.
 for _=1,12 do e.update(1/60) end
 check(#spawned==7)
 e.stingray.Application.can_get=saved_can_get
--- 0.5.50: 8 concurrent extended climb-out sorties (9th capped cleanly) + 175 m/s Vulture spline;
+-- 0.5.51: 8 concurrent extended climb-out sorties (9th capped cleanly) + 175 m/s Vulture spline;
 -- legacy p= blue/red cylinder pillar commands are completely ignored (zero fake cylinder pillars spawned!).
 RESIDENT['75b8932f980dd39c']=true
 RESIDENT['07e40fd5ccb24748']=true
@@ -340,7 +340,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.50',
+        'version': '0.5.51',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -348,7 +348,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.50); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.51); mocked IO; no game launch')
     return 0
 
 

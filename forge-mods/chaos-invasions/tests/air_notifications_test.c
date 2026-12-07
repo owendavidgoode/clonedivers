@@ -5,7 +5,8 @@
 #include <string.h>
 #include "../src/air_notifications.h"
 #include <stdlib.h>
-#define assert(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+static unsigned checks;
+#define assert(x) do { ++checks; if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 static HfScreen registered;
 static int shows, texts;
 static char rendered[2][128];
@@ -87,5 +88,6 @@ int main(void)
     ChaosAirNoticeClear(); assert(g_air_notice_recv_host == 0 && g_air_notice_recv_sequence == 0);
     input.closing = 1; assert(registered.draw(NULL, &d, &input, 0.016f) == 0);
     puts("PASS air notifications: all8 profiles, SDK guards, overlay, host broadcast, authoritative sender, duplicate/stale/TTL/malformed rejection, migration, rate cap, reset, close");
+    printf("PASS %u air-notification checks\n",checks);
     return 0;
 }

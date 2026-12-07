@@ -809,6 +809,7 @@ public sealed class HellForgeForm : Form
             detail.Text = accountReviewFailed ? FailureSummary(lastAccount?.Message ?? "") : "Sync your HD2 account to finish setup with local Forge progress.";
             launch.Text = lastAccount?.Captured == true ? "FINISH ACCOUNT SYNC" : "SYNC HD2 ACCOUNT"; launch.Enabled = true; return;
         }
+        // Candidate readiness verifies setup; it does not qualify live gameplay.
         state.Text = "Ready to launch";
         detail.Text = (lastStatus.HasRun ? "" : FirstLaunchFirewallNotice) + "Choose difficulty 1–11 at the war table.";
         if (lastStatus.LastStatus is "failed" or "cleanup_failed" || lastStatus.LastFailure != null) {

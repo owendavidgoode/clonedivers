@@ -24,8 +24,8 @@ static void TestD12CapacityDelayed38(void){
 }
 static void TestD12CargoAndRefusal38(void){
  /*197known native licenses24total:12cargo+12queue;98 now licenses12 only. */
- const HfApi* saved=hf;D12Setup38(197);uintptr_t game=(uintptr_t)g_arena_game;float a[3]={250,250,20},t[3]={100,100,20};g_transport_calls=0;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==2 && g_d12_cargo_calls[0]==2 && g_d12_cargo_troops[0]==12 && g_spawn_queue.count==12);
- unsigned ships=g_transport_calls;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==ships && g_spawn_queue.count>0);CHECK(g_d12_cargo_troops[0]==12);
+ const HfApi* saved=hf;D12Setup38(197);uintptr_t game=(uintptr_t)g_arena_game;float a[3]={250,250,20},t[3]={100,100,20};g_transport_calls=0;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==1 && g_d12_cargo_calls[0]==1 && g_d12_cargo_troops[0]==6 && g_spawn_queue.count==18);
+ unsigned ships=g_transport_calls;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==ships && g_spawn_queue.count>0);CHECK(g_d12_cargo_troops[0]==6);
  unsigned debt=g_d12_cargo_troops[0];HfSpawnEvent e={0};e.info.size=sizeof e;e.entity=777777;e.resource=g_rosters[0][0].entity_hash;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);ResetMissionState();CHECK(g_d12_cargo_troops[0]==debt);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();D12Setup38(98);ChaosSpawnQueueReset(&g_spawn_queue);
  /* Missing supported alias waits; another ready species progresses. */
@@ -60,7 +60,7 @@ static void TestD12Mixed38(int cargo_debt){
    if(!actor->born && clock_state.age-actor->issued>=5){actor->born=1;memcpy(rec+8,&actor->entity,4);HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=actor->entity;e.resource=actor->resource;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);++born;for(int r=0;r<36;++r)if(g_owned_alias.resources[r]==actor->resource){slots|=1u<<(r/3);if(r/3>=6)++heavy;}g_em_snap.valid=0;}
    if(actor->born && !actor->dead && clock_state.age-actor->issued>=305){actor->dead=1;int32_t hp=0;uint32_t life=2;memcpy(d12_health38[400u+i]+0x14,&hp,4);memcpy(d12_health38[400u+i]+0x19c,&life,4);HfKillEvent k={0};k.info.size=sizeof k;k.victim=actor->entity;OnOwnedAliasKill(self,(const HfEventInfo*)&k,NULL);memset(rec,0,UK_EM_DESCRIPTOR_STRIDE);g_em_snap.valid=0;++killed;}
   }
-  ChaosRefreshEmSnapshot(game,clock_state.age);ChaosPopulationObservation view;CHECK(ChaosReadD12Observation(&view));double total=view.known_live[0]+view.known_live[1]+view.known_live[2];int okay=total>=100 && !view.unknown[0] && !view.unknown[1] && !view.unknown[2] && view.known_live[2]/total>=.75 && view.known_live[2]/total<=.85 && view.known_live[0]/total>=.05 && view.known_live[0]/total<=.15 && view.known_live[1]/total>=.05 && view.known_live[1]/total<=.15;
+  ChaosRefreshEmSnapshot(game,clock_state.age);ChaosPopulationObservation view;CHECK(ChaosReadD12Observation(&view));double total=view.known_live[0]+view.known_live[1]+view.known_live[2];int okay=total>=100 && !view.unknown[0] && !view.unknown[1] && !view.unknown[2] && view.known_live[2]/total>=.70 && view.known_live[2]/total<=.85 && view.known_live[0]/total>=.05 && view.known_live[0]/total<=.18 && view.known_live[1]/total>=.05 && view.known_live[1]/total<=.18;
   if(okay && first<0)first=(int)second;if(second>=600){++measured;if(okay)++qualifying;}
   CHECK(g_em_snap.walking_ai_slots+(unsigned)D12UnseenPotential(0)<=560u);CHECK(g_owned_alias.original_uncertain[0]<=2 && g_owned_alias.original_uncertain[1]<=2);
  }

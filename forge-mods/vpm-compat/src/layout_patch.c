@@ -59,3 +59,26 @@ int compat_patch(CompatRead read, CompatWrite write, uintptr_t module, size_t si
     }
     return 0;
 }
+
+/* SHA-pinned upstream 0.2.1: descriptor +0x20 is the init callback.
+ * Core thunk 0xBFB24 calls it; 0xBDEB9 tests its result. Nonzero takes
+ * the native component failure/cleanup path and never marks it running.
+ * Refuse at entry: no options, ticks, workers, textures or hooks registered.
+ * Retained across settings reloads/re-enable attempts. No vendor disk edits. */
+int compat_disable_colors(CompatRead read, CompatWrite write, uintptr_t module, size_t size)
+{
+    static const uint8_t before[]={0x55,0x41,0x57,0x41,0x56,0x41,0x55};
+    static const uint8_t disabled[]={0xb8,1,0,0,0,0xc3,0x90}; /* mov eax,1; ret; nop */
+    static const char identity[]="match_your_colors\0Match Your Colors\0" "1.5";
+    uint8_t actual[sizeof before];char name[sizeof identity];uintptr_t init=0;
+    if(size<0xF8500u||read(module+0xF8440u,name,sizeof name)||memcmp(name,identity,sizeof name)||
+       read(module+0xF84E0u,&init,sizeof init)||init!=module+0x4AC90u||
+       read(module+0x4AC90u,actual,sizeof actual)||memcmp(actual,before,sizeof before))return 1;
+    if(write(module+0x4AC90u,disabled,sizeof disabled)||
+       read(module+0x4AC90u,actual,sizeof actual)||memcmp(actual,disabled,sizeof disabled)){
+        int failed=write(module+0x4AC90u,before,sizeof before);
+        if(read(module+0x4AC90u,actual,sizeof actual)||memcmp(actual,before,sizeof before))failed=1;
+        return failed?3:2;
+    }
+    return 0;
+}

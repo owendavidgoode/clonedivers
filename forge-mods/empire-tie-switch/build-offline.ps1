@@ -1,10 +1,9 @@
 param(
     [string]$Zig = 'D:\ClaudeWork\empire-forge\tie-prerequisites-astra\source\tools\zig',
     [string]$SdkRoot = 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk',
-    [string]$BuildRoot = 'D:\ClaudeWork\cache\tmp\empire-tie-switch-build-041',
-    [string]$ClonesStagedRoot = 'D:\ClaudeWork\swarm-packs\clones-r28-fixes-01\patch40-staged-view',
-    [string]$Out = (Join-Path $PSScriptRoot 'dist'),
-    [switch]$RequireFiveTiers
+    [string]$BuildRoot = 'D:\ClaudeWork\swarm-packs\empire-r58-visuals\tie-build',
+    [string]$ClonesStagedRoot = 'D:\ClaudeWork\swarm-packs\clones-r28-local03',
+    [string]$Out = (Join-Path $PSScriptRoot 'dist')
 )
 $ErrorActionPreference = 'Stop'
 $mod = $PSScriptRoot
@@ -12,28 +11,15 @@ $zigExe = Join-Path $Zig 'zig.exe'
 if (!(Test-Path -LiteralPath $zigExe)) { throw "Offline Zig compiler not found at $zigExe" }
 if (!(Test-Path -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h'))) { throw "SDK v20 headers not found at $SdkRoot" }
 
-$workspace = Join-Path $BuildRoot 'workspace-0.4.1'
+$workspace = Join-Path $BuildRoot 'workspace-0.4.2'
 $stage = Join-Path $workspace 'mods\empire-tie-switch'
 $sdk = Join-Path $workspace 'app\sdk'
 $stagedData = Join-Path $BuildRoot 'staged-data'
-$assetInput = 'D:\ClaudeWork\forge-sdk\mods\empire-tie-switch\build\asset-input\data'
+# prepare_tie.py stages the pinned r57 lighter closure under BuildRoot.
+if (!(Test-Path -LiteralPath "$stagedData\9ba626afa44a3aa3.patch_2000")) { throw 'Run empire-r58-visuals/prepare_tie.py first' }
+if (Test-Path -LiteralPath $stage) { throw "Use a fresh build workspace: $stage" }
+New-Item -ItemType Directory -Force $BuildRoot, $sdk, $stage, $Out | Out-Null
 
-if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-New-Item -ItemType Directory -Force $BuildRoot, $sdk, $stage, $Out, $stagedData | Out-Null
-
-Get-ChildItem -LiteralPath 'D:\ClaudeWork\empire-forge\empire-forge-r45-v4' -File | ForEach-Object {
-    if ($_.Name -match '^[a-f0-9]{16}\.patch_\d+(\.stream|\.gpu_resources)?$') {
-        $target = Join-Path $stagedData $_.Name
-        if (!(Test-Path -LiteralPath $target)) {
-            try { New-Item -ItemType HardLink -Path $target -Target $_.FullName -ErrorAction Stop | Out-Null }
-            catch { Copy-Item -LiteralPath $_.FullName -Destination $target -Force }
-        }
-    }
-}
-Get-ChildItem -LiteralPath $assetInput -File | ForEach-Object {
-    $target = Join-Path $stagedData ($_.Name.Replace('.patch_0', '.patch_2000'))
-    if (!(Test-Path -LiteralPath $target)) { Copy-Item -LiteralPath $_.FullName -Destination $target -Force }
-}
 Copy-Item -LiteralPath (Get-ChildItem -LiteralPath $SdkRoot -Filter '*.h').FullName -Destination $sdk -Force
 
 Copy-Item -LiteralPath "$mod\src" -Destination $stage -Recurse -Force
@@ -66,36 +52,18 @@ try {
 
     # 3. Scan installable Empire & Clones staged packs
     '' | Set-Content -LiteralPath "$BuildRoot\candidate-gate.log" -Encoding UTF8
-    $r52Root = 'D:\ClaudeWork\cache\tmp\tie-r52-tiers'
-    if (Test-Path -LiteralPath $r52Root) {
-        foreach ($tier in @('full', 'lighter', 'reduced1024', 'reduced512', 'potato256')) {
-            $tierDir = Join-Path $r52Root $tier
-            if (!(Test-Path -LiteralPath $tierDir)) { throw "Missing hydrated r52 tier folder: $tierDir" }
-            & "$BuildRoot\tie_test.exe" --scan $tierDir | Tee-Object -FilePath "$BuildRoot\candidate-gate.log" -Append
-            if ($LASTEXITCODE -ne 0) { throw "Installable r52 closure failed on tier $tier" }
-        }
-    } elseif ($RequireFiveTiers) {
-        throw "Hydrated 5-tier r52 root '$r52Root' is required when -RequireFiveTiers is set."
-    } elseif (Test-Path -LiteralPath 'D:\ClaudeWork\empire-forge\empire-forge-r47-tie') {
-        & "$BuildRoot\tie_test.exe" --scan 'D:\ClaudeWork\empire-forge\empire-forge-r47-tie' | Tee-Object -FilePath "$BuildRoot\candidate-gate.log" -Append
-        if ($LASTEXITCODE -ne 0) { throw 'Installable Empire candidate closure failed' }
-    }
-
-    $clonesRoot = if (Test-Path -LiteralPath $ClonesStagedRoot) { $ClonesStagedRoot } else { 'D:\ClaudeWork\swarm-packs\clones-r26\staged\all-droids' }
-    if (Test-Path -LiteralPath $clonesRoot) {
-        foreach ($tier in @('full', 'lighter', 'reduced1024', 'reduced512', 'potato256')) {
-            $tierDir = Join-Path $clonesRoot $tier
-            if (Test-Path -LiteralPath $tierDir) {
-                & "$BuildRoot\tie_test.exe" --scan $tierDir | Tee-Object -FilePath "$BuildRoot\candidate-gate.log" -Append
-                if ($LASTEXITCODE -ne 0) { throw "Clonedivers closure failed on tier $tier" }
-            }
-        }
+    & "$BuildRoot\tie_test.exe" --scan $stagedData | Tee-Object -FilePath "$BuildRoot\candidate-gate.log" -Append
+    if ($LASTEXITCODE -ne 0) { throw 'Empire r57 lighter closure failed' }
+    foreach ($tier in @('full', 'lighter', 'reduced1024', 'reduced512', 'potato256')) {
+        $tierDir = Join-Path $ClonesStagedRoot $tier
+        if (!(Test-Path -LiteralPath $tierDir)) { throw "Missing Clones r28 tier: $tierDir" }
+        & "$BuildRoot\tie_test.exe" --scan $tierDir | Tee-Object -FilePath "$BuildRoot\candidate-gate.log" -Append
+        if ($LASTEXITCODE -ne 0) { throw "Clones r28 closure failed: $tier" }
     }
 
     if (Test-Path -LiteralPath (Join-Path $stage 'data')) { throw 'Code-only package unexpectedly holds data' }
 
     # 4. Deterministic ModPackage zip & ModSets.ContentHash (exact match to HellForge.Core/ModPackage.cs)
-    Get-ChildItem -LiteralPath $Out -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
     $zipPath = Join-Path $Out ("empire-tie-switch-$ver.zip")
 
     Add-Type -AssemblyName System.IO.Compression
@@ -150,6 +118,6 @@ try {
     Write-Output "DllSha256=$dllSha"
     Write-Output "ContentHash=$modHash"
 } finally {
-    if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue }
+    # Keep regression fixtures inside BuildRoot as reviewable evidence.
     $env:TEMP = $oldTemp; $env:TMP = $oldTmp; $env:ZIG_GLOBAL_CACHE_DIR = $oldGlobal; $env:ZIG_LOCAL_CACHE_DIR = $oldLocal
 }

@@ -10,6 +10,7 @@
 #include "clonedivers_em_layout.h"
 #include "kill_observer.h"
 #include "health_observer.h"
+#include "owned_corpse_aliases.h"
 
 #define CC_MAX_LIVES 2048u
 #define CC_UNIT_HT_SIZE 4096u
@@ -167,6 +168,7 @@ static int cc_factory_resource(uint64_t resource)
         if(cur<resource)lo=mid+1u;
         else hi=mid;
     }
+    for(unsigned i=0;i<CC_COUNT(cc_owned_aliases);++i)if(resource==cc_owned_aliases[i])return 1;
     static const uint64_t parts[]={UINT64_C(0xB971B1141E1CBFAC),UINT64_C(0x49674794A165EDA8),
         UINT64_C(0x8FB47DD28B398CF7),UINT64_C(0xB8580CAC32214FC0)};
     for(unsigned i=0;i<CC_COUNT(parts);++i)if(resource==parts[i])return 1;
@@ -369,10 +371,13 @@ static void cc_factory_row(uintptr_t root,uintptr_t queue,uintptr_t at,const uin
     int queued=cc_factory_pending(root,index);
     if(queued){life->retry_at=life->elapsed+(queued>0?1.f:.25f);life->next_check=life->retry_at;return;}
     CcHealthSnapshot health_before_request=cc_health_removal_snapshot(hf,self,entity,identity);
-    /* Native phase2 alone cannot override contradictory current positive health.
-     * Missing/stale/budget-limited samples never establish death. */
-    if(!health_before_request.identity_valid||!health_before_request.current_valid||
-       !health_before_request.life_valid||health_before_request.current>0||health_before_request.life<2u)
+    /* Phase2 + stable absent record is expected after native health teardown.
+     * Any observed positive/nonterminal record or uncertain sample vetoes removal. */
+    if(!health_before_request.identity_valid||
+       (health_before_request.current_valid&&health_before_request.current>0)||
+       (health_before_request.life_valid&&health_before_request.life<2u)||
+       (!health_before_request.absent_valid&&
+        (!health_before_request.current_valid||!health_before_request.life_valid)))
     {life->retry_at=life->elapsed+.25f;life->next_check=life->retry_at;return;}
     uint8_t again[24],current[64];uint32_t count;
     if(!cc_memory(descriptor,again,24)||memcmp(again,identity,24)||
@@ -450,7 +455,7 @@ static void cc_factory_before(uintptr_t queue,float dt)
     uint32_t tracked_corpses=s_tracked_corpses;
 
     float base_delay_s=cc_effective_reaper_base_seconds();
-    int explicit_pos_delay=(cc_explicit_delay_seconds()>0);
+    int explicit_nonneg_delay=(cc_explicit_delay_seconds()>=0);
     int critical_exhaustion=(s_em_bulk_valid&&s_have_em_metrics&&em_free<CC_CRITICAL_EM_FREE_MIN);
     unsigned max_budget=2u;
     float rate_per_s=24.f;
@@ -463,19 +468,19 @@ static void cc_factory_before(uintptr_t queue,float dt)
     else if((s_have_em_metrics&&em_free<=CC_TIER3_EM_FREE_MIN)||live_entities>=CC_TIER3_LIVE_ENTITIES||tracked_corpses>=CC_TIER3_TRACKED_CORPSES)
     {
         s_active_reaper_tier=3u;
-        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,CC_TIER3_DELAY_S);
+        s_effective_delay_s=explicit_nonneg_delay?base_delay_s:fminf(base_delay_s,CC_TIER3_DELAY_S);
         max_budget=10u;rate_per_s=180.f;factory_resolves_left=256u;factory_reads_left=1280u;
     }
     else if((s_have_em_metrics&&em_free<=CC_TIER2_EM_FREE_MIN)||live_entities>=CC_TIER2_LIVE_ENTITIES||tracked_corpses>=CC_TIER2_TRACKED_CORPSES)
     {
         s_active_reaper_tier=2u;
-        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,CC_TIER2_DELAY_S);
+        s_effective_delay_s=explicit_nonneg_delay?base_delay_s:fminf(base_delay_s,CC_TIER2_DELAY_S);
         max_budget=4u;rate_per_s=48.f;factory_resolves_left=128u;factory_reads_left=768u;
     }
     else if((s_have_em_metrics&&em_free<=CC_TIER1_EM_FREE_MIN)||live_entities>=CC_TIER1_LIVE_ENTITIES||tracked_corpses>=CC_TIER1_TRACKED_CORPSES)
     {
         s_active_reaper_tier=1u;
-        s_effective_delay_s=explicit_pos_delay?base_delay_s:fminf(base_delay_s,CC_TIER1_DELAY_S);
+        s_effective_delay_s=explicit_nonneg_delay?base_delay_s:fminf(base_delay_s,CC_TIER1_DELAY_S);
         max_budget=4u;rate_per_s=32.f;factory_resolves_left=64u;factory_reads_left=512u;
     }
     else
@@ -483,6 +488,10 @@ static void cc_factory_before(uintptr_t queue,float dt)
         s_active_reaper_tier=0u;
         s_effective_delay_s=base_delay_s;
         max_budget=cc_theater_active_now()?4u:2u;rate_per_s=24.f;factory_resolves_left=32u;factory_reads_left=384u;
+    }
+    if(cc_turbo_reaper_active()&&s_active_reaper_tier<=2u){
+        s_effective_delay_s=explicit_nonneg_delay?base_delay_s:fminf(s_effective_delay_s,2.5f);
+        max_budget=8u;rate_per_s=60.f;factory_resolves_left=128u;factory_reads_left=768u;
     }
     if(s_active_reaper_tier>s_report_max_tier)s_report_max_tier=s_active_reaper_tier;
 

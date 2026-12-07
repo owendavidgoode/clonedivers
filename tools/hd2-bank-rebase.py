@@ -3,8 +3,16 @@
 import struct
 
 
-def rebase_bank(audio, old: bytes, current: bytes) -> tuple[bytes, dict, dict]:
-    """Keep current routing; copy only actual retained authored embedded media."""
+def rebase_bank(audio, old: bytes, current: bytes,
+                stream_pcm_media: set[int] | None = None) -> tuple[bytes, dict, dict]:
+    """Keep native routing and authored media; honor verified winning PCM streams.
+
+    stream_pcm_media contains media IDs whose effective external WEM is PCM.
+    For stream type 2 (external) it enables 0x10001 PCM overrides; for stream
+    type 1 (prefetched external) with authored PCM media, it gates whether the
+    authored PCM prefetch + 0x10001 override is kept or rolled back to stock
+    Vorbis when the winning external stream is Vorbis.
+    """
     old_chunks, current_chunks = audio.chunks(old), audio.chunks(current)
     old_media, current_media = audio.media(old_chunks), audio.media(current_chunks)
     old_sounds = audio.sounds(old_chunks.get(b'HIRC', bytes(4)))
@@ -48,10 +56,19 @@ def rebase_bank(audio, old: bytes, current: bytes) -> tuple[bytes, dict, dict]:
             continue
         source = current_sounds.get(identity)
         if source and source[1][4] == 1:
-            prefetch = struct.unpack_from('<I', source[1], 13)[0]
-            if prefetch != len(payload) or len(authored) < prefetch:
-                raise ValueError('Native prefetch/media length contract needs review')
-            merged[identity] = authored[:prefetch]
+            if identity in plugin_overrides:
+                if stream_pcm_media is not None and identity not in stream_pcm_media:
+                    # Winning external .stream is Vorbis, not PCM: drop PCM override and keep stock Vorbis prefetch.
+                    del plugin_overrides[identity]
+                    merged[identity] = payload
+                else:
+                    # Winning external .stream is PCM: preserve full aligned PCM prefetch (do not slice to Vorbis packet).
+                    merged[identity] = authored
+            else:
+                prefetch = struct.unpack_from('<I', source[1], 13)[0]
+                if prefetch != len(payload) or len(authored) < prefetch:
+                    raise ValueError('Native prefetch/media length contract needs review')
+                merged[identity] = authored[:prefetch]
         else:
             merged[identity] = authored
     updated = current_chunks.copy()
@@ -65,15 +82,20 @@ def rebase_bank(audio, old: bytes, current: bytes) -> tuple[bytes, dict, dict]:
                 if size < 22:
                     raise ValueError('Truncated Sound source metadata')
                 media_id = struct.unpack_from('<I', hirc, at+14)[0]
-                if media_id in plugin_overrides:
+                plugin_override = plugin_overrides.get(media_id)
+                if (hirc[at+13] == 2 and stream_pcm_media is not None
+                        and media_id in stream_pcm_media
+                        and struct.unpack_from('<I', hirc, at+9)[0] == 0x40001):
+                    plugin_override = 0x10001
+                if plugin_override is not None:
                     original_plugin = bytes(hirc[at+9:at+13])
-                    struct.pack_into('<I', hirc, at+9, plugin_overrides[media_id])
+                    struct.pack_into('<I', hirc, at+9, plugin_override)
                     plugin_edits.append({'offset': at+9, 'sound': sound_id, 'media': media_id, 'beforeHex': original_plugin.hex(), 'afterHex': bytes(hirc[at+9:at+13]).hex()})
                 # Wwise154 AkBankSourceData/embedded AkMediaInformation size.
-                # Stream1 is prefetch and stream2 is external; preserve both.
+                # Stream0 is embedded; stream1 is prefetched external (update size when authored PCM prefetch length differs).
                 cache_id = struct.unpack_from('<I', hirc, at+18)[0]
                 embedded_key = cache_id if cache_id in merged else media_id
-                if hirc[at+13] == 0 and embedded_key in merged:
+                if (hirc[at+13] == 0 or (hirc[at+13] == 1 and media_id in plugin_overrides)) and embedded_key in merged:
                     declared = struct.unpack_from('<I', hirc, at+22)[0]
                     actual = len(merged[embedded_key])
                     if declared != actual:

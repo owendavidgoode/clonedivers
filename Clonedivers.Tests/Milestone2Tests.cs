@@ -228,16 +228,16 @@ internal static class Milestone2Tests
             };
             if (mode == "empire" && dtCallerFlag) opts["deathtrooper"] = true;
             var sel = HellForgePack.PinnedSelection(mode, tex, opts);
-            var expectedVer = mode == "empire" ? "2026.12.04-r56" : "2026.12.06-r28";
+            var expectedVer = mode == "empire" ? "2026.12.06-r58" : "2026.12.06-r29";
             var expectedCount = mode == "empire"
-                ? (enemy == "native-automatons" ? 132 : 144)
+                ? (enemy == "native-automatons" ? 138 : 150)
                 : (enemy == "native-automatons" ? 129 : 144);
             bool dtNeverEnabled = !sel.Options.TryGetValue("deathtrooper", out var dtVal) || !dtVal;
             if (sel.Version != expectedVer || sel.Texture != tex || sel.Files.Count != expectedCount || !dtNeverEnabled)
                 check(false, $"PinnedSelection {mode}/{tex}/{enemy}/{squid}/dt={dtCallerFlag} mismatch");
             matrixChecked++;
         }
-        check(matrixChecked == 180, "PinnedSelection resolves all 180 r28/r56 combinations natively and strips/disables deathtrooper even if caller passes true");
+        check(matrixChecked == 180, "PinnedSelection resolves all 180 r29/r58 combinations natively and strips/disables deathtrooper even if caller passes true");
 
         // r19 / r47 fallback: both reduced1024 and potato256 fall back to lighter when reduced512 is absent
         var r19Bytes = ReadResourceBytes("Clonedivers.Tests.Clones.R19.Manifest.json");
@@ -449,36 +449,36 @@ internal static class Milestone2Tests
 
     static void TestR8CatalogDraftAndSources(Action<bool, string> check)
     {
-        check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r19" &&
-              HellForgeGameplayCatalog.Current.Id == "build25480438-r19" &&
+        check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r20" &&
+              HellForgeGameplayCatalog.Current.Id == "build25480438-r20" &&
               HellForgeGameplayCatalog.Pinned.Artifacts.Count == 19,
-              "HellForgeGameplayCatalog activates build25480438-r19 (19 artifacts) as the pinned default");
+              "HellForgeGameplayCatalog activates build25480438-r20 (19 artifacts) as the pinned default");
 
-        var r19Json = Encoding.UTF8.GetString(ReadResourceBytes("Clonedivers.Forge.Gameplay.json"));
-        var r19 = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(r19Json, HellForgePack.Json)!;
-        r19.ValidateDraft();
-        var baselineR18 = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(
-            ReadResourceBytes("Clonedivers.Tests.Gameplay.R18.json"), HellForgePack.Json)!;
-        var changedR19 = new HashSet<string>(StringComparer.Ordinal)
+        var r20Json = Encoding.UTF8.GetString(ReadResourceBytes("Clonedivers.Forge.Gameplay.json"));
+        var r20 = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(r20Json, HellForgePack.Json)!;
+        r20.ValidateDraft();
+        var baselineR19 = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(
+            ReadResourceBytes("Clonedivers.Tests.Gameplay.R19.json"), HellForgePack.Json)!;
+        var changedR20 = new HashSet<string>(StringComparer.Ordinal)
         {
             HellForgePreset.ChaosInvasions, HellForgePreset.EmpireTieSwitch,
-            "local.heavy-seaf-presence", HellForgePreset.FasterCorpseCleanup
+            "cowboybingus.vanilla-plus-megapack", HellForgePreset.FasterCorpseCleanup
         };
-        check(baselineR18.Artifacts.Count == 19 && baselineR18.Order.SequenceEqual(r19.Order) &&
-              baselineR18.Artifacts.Count(a => a == r19.Artifacts.Single(b => b.Id == a.Id)) == 15 &&
-              baselineR18.Artifacts.Where(a => !changedR19.Contains(a.Id))
-                  .All(a => a == r19.Artifacts.Single(b => b.Id == a.Id)) &&
-              baselineR18.Artifacts.All(a => a.Name == r19.Artifacts.Single(b => b.Id == a.Id).Name &&
-                  a.Optional == r19.Artifacts.Single(b => b.Id == a.Id).Optional),
-            "r19 changes exactly four artifact pin/description rows over r18, preserves the other fifteen complete rows, names, optionality and all load-order IDs");
+        check(baselineR19.Artifacts.Count == 19 && baselineR19.Order.SequenceEqual(r20.Order) &&
+              baselineR19.Artifacts.Count(a => a == r20.Artifacts.Single(b => b.Id == a.Id)) == 15 &&
+              baselineR19.Artifacts.Where(a => !changedR20.Contains(a.Id))
+                  .All(a => a == r20.Artifacts.Single(b => b.Id == a.Id)) &&
+              baselineR19.Artifacts.All(a => a.Name == r20.Artifacts.Single(b => b.Id == a.Id).Name &&
+                  a.Optional == r20.Artifacts.Single(b => b.Id == a.Id).Optional),
+            "r20 changes exactly four artifact pin/description rows over r19, preserves the other fifteen complete rows, names, optionality and all load-order IDs");
 
-        check(r19.Id == "build25480438-r19" &&
-              r19.GameBuild == HellForgePack.SupportedBuild &&
-              r19.Artifacts.Count == 19 &&
-              r19.Order.Count == 22 &&
-              r19.Order[^1] == HellForgePreset.BingusSharedLoader &&
-              !r19.Artifacts.Any(a => a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)),
-              "forge-gameplay-build25480438-r19.json passes ValidateDraft with 19 artifacts, 22 ordered IDs, zero hf-mod.com URLs, and Bingus Shared Loader last");
+        check(r20.Id == "build25480438-r20" &&
+              r20.GameBuild == HellForgePack.SupportedBuild &&
+              r20.Artifacts.Count == 19 &&
+              r20.Order.Count == 22 &&
+              r20.Order[^1] == HellForgePreset.BingusSharedLoader &&
+              !r20.Artifacts.Any(a => a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)),
+              "forge-gameplay-build25480438-r20.json passes ValidateDraft with 19 artifacts, 22 ordered IDs, zero hf-mod.com URLs, and Bingus Shared Loader last");
 
         // Verify all 11 updated/new v2.1..v2.3.0 code-mod manifests match r18 IDs, versions, and co-op/gameplay flags
         var expectedMods = new (string Resource, string Id, bool ExpectedGameplay, bool ExpectedOptional)[]
@@ -499,7 +499,7 @@ internal static class Milestone2Tests
 
         foreach (var (resName, id, expectedGameplay, expectedOptional) in expectedMods)
         {
-            var art = r19.Artifacts.Single(a => a.Id == id);
+            var art = r20.Artifacts.Single(a => a.Id == id);
             using var doc = JsonDocument.Parse(ReadResourceBytes(resName));
             var rootEl = doc.RootElement;
             check(rootEl.GetProperty("id").GetString() == id &&
@@ -513,14 +513,15 @@ internal static class Milestone2Tests
                    art.Url.Contains("/releases/download/forge-mods-2026-11-27/", StringComparison.Ordinal) ||
                    art.Url.Contains("/releases/download/forge-mods-2026-11-28/", StringComparison.Ordinal) ||
                    art.Url.Contains("/releases/download/forge-mods-2026-12-04/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-12-06/", StringComparison.Ordinal)) &&
+                   art.Url.Contains("/releases/download/forge-mods-2026-12-06/", StringComparison.Ordinal) ||
+                   art.Url.Contains("/releases/download/forge-mods-2026-12-07/", StringComparison.Ordinal)) &&
                   art.Bytes > 0 &&
                   FileSafety.IsSha256(art.Sha256) &&
                   FileSafety.IsSha256(art.ContentHash),
-                  $"r19 artifact '{id}' ({art.Version}) matches forge-mods hellforge-mod.json, targets the retained release tags or planned forge-mods-2026-12-06 tag, and pins valid hashes");
+                  $"r20 artifact '{id}' ({art.Version}) matches forge-mods hellforge-mod.json, targets the retained release tags or planned forge-mods-2026-12-07 tag, and pins valid hashes");
         }
 
-        // SquadFingerprint client-only vs gameplay classification for r19 mods
+        // SquadFingerprint client-only vs gameplay classification for r20 mods
         var camMod = new HellForgeMod(HellForgePreset.EmpireCameraPullback, "Empire & Clone Camera Pullback", true, "f", []);
         var hudMod = new HellForgeMod(HellForgePreset.TitanfallWalkerHud, "AT-TE Titanfall Tactical Cockpit HUD", true, "f", []);
         var meleeMod = new HellForgeMod(HellForgePreset.DedicatedMeleeSlot, "Dedicated Melee Slot", true, "f", []);
@@ -529,7 +530,7 @@ internal static class Milestone2Tests
               !SquadFingerprint.IsGameplayMod(hudMod) &&
               !SquadFingerprint.IsGameplayMod(meleeMod) &&
               SquadFingerprint.IsGameplayMod(corpseMod) &&
-              SquadFingerprint.Compute(r19).StartsWith("r19-", StringComparison.Ordinal),
+              SquadFingerprint.Compute(r20).StartsWith("r20-", StringComparison.Ordinal),
               "SquadFingerprint excludes per-player camera pullback, walker HUD & melee slot from squad hash while including gameplay corpse cleanup");
     }
 

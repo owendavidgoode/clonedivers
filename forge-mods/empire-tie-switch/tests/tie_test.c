@@ -379,7 +379,7 @@ static void TestInitAndLazyBridgeRegistration(const wchar_t* stagedData, const w
     CHECK(registerCalls == 0 && fakeModCount == 2 && bridgeMod == NULL);
     CHECK(onReadyCalls == 1 && onTickCalls == 1 && onSpawnCalls == 1 && onStratagemCalls == 1);
     CHECK(registeredReady != NULL && registeredTick != NULL);
-    CHECK(strstr(lastLogLine, "qualified staged closure parts=135") != NULL && strstr(lastLogLine, "(v0.4.1)") != NULL);
+    CHECK(strstr(lastLogLine, "qualified staged closure parts=135") != NULL && strstr(lastLogLine, "(v0.4.2)") != NULL);
 
     /* 3. Tick() before Ready() must not register bridgeMod. */
     registeredTick((HfMod*)&mod, 0.016f, registeredTickUser);
@@ -880,7 +880,7 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
             CHECK(g_activePack == TIE_PACK_CLONES && activeAssetCount == CLONE_ASSET_COUNT);
             CHECK(AssetsUnchanged());
         }
-        /* Old pre-0.4.1 clones-r26 (LODStep[0].vmax=1.0f) must fail closed if still present on disk. */
+        /* Old pre-0.4.2 clones-r26 (LODStep[0].vmax=1.0f) must fail closed if still present on disk. */
         DWORD oldAttr = GetFileAttributesW(L"D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\full");
         if (oldAttr != INVALID_FILE_ATTRIBUTES && (oldAttr & FILE_ATTRIBUTE_DIRECTORY))
         {

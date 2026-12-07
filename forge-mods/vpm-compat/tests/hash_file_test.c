@@ -3,6 +3,9 @@
 #endif
 #include <assert.h>
 #include "../src/vpm_compat.c"
+static unsigned checks;
+#undef assert
+#define assert(x) do { ++checks; if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);ExitProcess(1);} } while(0)
 int main(int argc,char** argv)
 {
     assert(argc==2);
@@ -19,5 +22,6 @@ int main(int argc,char** argv)
     assert(file!=INVALID_HANDLE_VALUE && VerifyFile(file));
     CloseHandle(file);assert(DeleteFileA(path));
     puts("upstream hash accepted; changed file refused; write sharing denied during qualification");
+    printf("hash_file_test: %u checks, 0 failed\n",checks);
     return 0;
 }

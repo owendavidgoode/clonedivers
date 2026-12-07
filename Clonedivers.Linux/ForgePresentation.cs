@@ -20,6 +20,7 @@ internal sealed record ForgePresentation(string Headline, string Detail, string 
         if (state?.Status is { GameCopyReady: false } or { RunnerReady: false } or { CompatibilityProblem: not null })
             return new("Finish Forge setup", "Continue in HellForge to prepare the game and its dedicated Linux environment.", "Continue setup", ForgeAction.Manager);
         if (state?.Status.RecoveryProblem != null) return new("Restore the previous setup", "Recover the interrupted change before preparing your selected mode.", "Recover setup", ForgeAction.Prepare);
+        // Candidate readiness verifies setup; it does not qualify live gameplay.
         if (canLaunch) return new(state?.Status.LastFailure != null ? "Last session needs attention" : "Ready to play", state?.Status.LastFailure ?? state?.Status.LastNotice ?? "Your selected appearance and required gameplay mods are ready.", "Launch", ForgeAction.Launch);
         if (syncing) return new("Finish account sync", "Follow the account instructions in Session details, then close HD2 to finish the verified import.", "Check account sync", ForgeAction.Refresh);
         if (state?.Account is { NeedsFreshCapture: true }) return new("Sync a fresh HD2 capture", state.Account.Message, "Sync account", ForgeAction.Sync);

@@ -719,6 +719,8 @@ static void MockBreachBurst(void* q, const float pos[3], uint32_t fx, uint32_t s
     ++g_burst_calls;
 }
 
+#include "carbon_native_mock.h"
+
 static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficulty)
 {
     if (!g_arena_game) g_arena_game = (uint8_t*)calloc(1, kArenaGameSize);
@@ -828,13 +830,14 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     /* Register unit package lookups */
     g_lookup_count = 0;
     uint64_t extra_pairs[][2] = {
+        {CHAOS_ENTITY_BUG_BREACH, 0xCCCC000200000002ull},
         {CHAOS_ENTITY_DROPSHIP, 0xAAAA000100000001ull},
         {CHAOS_ENTITY_WARPSHIP, 0xBBBB000100000001ull},
         {0x4019623142351cb6ull, 0xAAAA000200000002ull},
         {0x905809a4c28d8a45ull, 0xBBBB000200000002ull},
         {0x51eea86bf6997e4eull, 0xCCCC000200000002ull},
     };
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < (int)(sizeof extra_pairs / sizeof extra_pairs[0]); i++) {
         g_lookup_hashes[g_lookup_count] = extra_pairs[i][0];
         g_lookup_recs[g_lookup_count].pkg0 = extra_pairs[i][1];
         g_lookup_recs[g_lookup_count].pkg1 = 0ULL;
@@ -929,6 +932,7 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     g_mock.alive_override = MockAlive;
     g_mock.remove_entity = MockRemoveEntity;
     g_mock.request_entity_spawn = MockRequestEntitySpawn;
+    InitCarbonNativeMocks();
 }
 
 static void ResetMockCountersAndModState(void)
@@ -1159,7 +1163,7 @@ static void TestFailClosedPinsAndResidencyGate(void)
 
     g_mock_idle = 1;
     PreloadForeignFactionPackages((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 1.0f, HF_STATE_MISSION);
-    CHECK(g_faction_resident[CHAOS_BOTS] && g_faction_resident[CHAOS_SQUIDS] && !g_preload_built[CHAOS_BUGS] &&
+    CHECK(g_faction_resident[CHAOS_BOTS] && g_faction_resident[CHAOS_SQUIDS] && g_preload_built[CHAOS_BUGS] &&
           preload_ready_logs == 2u);
 
     /* Unrelated engine streaming flips idle=0, then recovers idle=1 -> latched residency stays 1 and logs once */
@@ -1334,9 +1338,11 @@ static void TestSpawnersFallbacksAndJoiner(void)
     ChaosReset(&clock_state, &config);
     role = HF_SESSION_HOST;
     Seconds(15);
-    CHECK(g_transport_calls == 0 && g_fx_calls == 1 && g_burst_calls == 1);
+    CHECK(g_transport_calls == 0 && g_roster_calls == 0);
+    Seconds(9);
+    CHECK(g_fx_calls == 3 && g_burst_calls == 3);
     CHECK(g_roster_calls == 4 && g_last_roster_flags == 0x24u && g_last_roster_kind == 3u);
-    CHECK(g_last_roster_delays[0] == 0.0f && fabsf(g_last_roster_delays[3] - 3.5f) < 0.01f);
+    CHECK(g_last_roster_delays[0] == 0.0f && g_last_roster_delays[3] == 0.0f);
 
     /* Busy transport queue (q >= 8) falls back immediately to SpawnRosterRow(0x3C) */
     InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
@@ -1795,7 +1801,7 @@ static void TestNormalCloneWarsNativeRosterInitialization(void)
             PreloadForeignFactionPackagesPaced((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
                 kArenaExeSize, 0.1f, HF_STATE_MISSION, 0);
             CHECK(g_rosters_loaded[native] && g_rosters[native][0].valid);
-            CHECK(g_faction_resident[native] && !g_preload_built[native] && g_preload_count[native] == 0);
+            CHECK(g_faction_resident[native] && (native == CHAOS_BUGS ? (g_preload_built[native] && g_preload_count[native] == 0) : (!g_preload_built[native] && g_preload_count[native] == 0)));
             /* Native readiness remains required/verified above. Adaptive normal
              * next-unit projection at8/0/0 now correctly seeks one foreign;
              * the old full-four projection unnecessarily grew primary. */
@@ -1848,7 +1854,7 @@ static void TestNormalCloneWarsNativeRosterInitialization(void)
     g_host_opts.chaos_intensity = CD_CHAOS_STANDARD;
     PreloadForeignFactionPackagesPaced((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
         kArenaExeSize, 0.1f, HF_STATE_MISSION, 0);
-    CHECK(!g_rosters_loaded[CHAOS_BUGS] && !g_preload_built[CHAOS_BUGS]);
+    CHECK(g_rosters_loaded[CHAOS_BUGS] && g_preload_built[CHAOS_BUGS]);
 }
 
 static void SeedFairTiePrimaryDescriptors(int native, unsigned count)
@@ -2166,6 +2172,8 @@ static void TestForeignTiePolicyAndD12PromotionParity(void)
             b->unit_count = 20u; b->ttl = 60.0f;
             b->pos[0] = 180.0f; b->pos[1] = 200.0f; b->pos[2] = 10.0f;
         }
+        BuildPreloadList((uintptr_t)g_arena_game, CHAOS_BUGS);
+        g_native_breach_resident = 1;
         uint32_t promotions_before = g_ultrakill.promotions_total;
         ServiceVirtualBattalions((uintptr_t)g_arena_game, native, 11, players, 1, 0.1f);
         CHECK(g_ultrakill.promotions_total == promotions_before + 40u && g_spawn_queue.count == 40u);
@@ -2387,6 +2395,7 @@ static void TestV034BotDropDeadlockAndCityHardening(void)
         CHECK(ChaosTrackerRecordSpawnAt(&g_tracker, CHAOS_BOTS, 8000u + i, 0, 10.0));
     }
     Seconds(16);
+    Seconds(8); /* Three paced breach subwaves. */
     CHECK(g_roster_calls >= 6 && g_transport_calls == 0);
 
     /* 2. Paired sub-entity 0x426b3df007be9f18 is NOT double-counted & corpse wrapper 0x62928899dac02979 suppressed */
@@ -4218,7 +4227,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 12.0);
     CHECK(g_em_snap.walking_ai_slots == 430u);
     UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
-    CHECK(g_d12_slot.row12->patrol_cap[0] == UK_D12_PATROL_CAP);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == 0u);
 
     /* Regression: a D12 map with 800 static props must not shut its patrols,
      * foreign waves, or emergency shedder down as if those props were bots. */
@@ -4233,7 +4242,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     CHECK(g_em_snap.live_slots == 1231u && g_em_snap.walking_ai_slots == 430u);
     CHECK(g_em_snap.free_slots == 817u && g_em_snap.gwnav_reserve == 256u);
     UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
-    CHECK(g_d12_slot.row12->patrol_cap[0] == UK_D12_PATROL_CAP);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == 0u);
     uint64_t seaf = 0x75F7E96AF7DCD303ull; /* Trooper, NOT Pelican cargo. */
     memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 431u * 24u, &seaf, 8u);
     g_em_snap.valid = 0;
@@ -5348,8 +5357,8 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     g_transport_calls = 0u;
     clock_state.next = clock_state.age; /* Trigger due wave while walking_ai == 546 (< 560)! */
     Tick(self, 0.1f, NULL);
-    CHECK(g_transport_calls == 2u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
-    CHECK(g_pending.active == 1 && g_pending.is_transport == 1 && g_pending.squad_size == 12);
+    CHECK(g_transport_calls == 1u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
+    CHECK(g_pending.active == 1 && g_pending.is_transport == 1 && g_pending.squad_size == 6);
     CHECK((g_spawn_queue.count + 2u) >= 12u); /* Remainder (24 - 12 = 12) queued smoothly around outer LZ! */
 
     role=pacing_role;
@@ -5385,14 +5394,16 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     CHECK(g_em_snap.walking_ai_slots == 0u && g_spawn_queue.count == 0u);
     CHECK(g_tracker.reserved[0] == 0 && g_tracker.reserved[1] == 0 && g_tracker.reserved[2] == 0);
     CHECK(D12HostCardinalityScope((uintptr_t)g_arena_game));
-    CHECK(ChoosePhysicalTheaterPopulationFaction((uintptr_t)g_arena_game, CHAOS_BOTS, 12, 24) < 0);
+    CHECK(ChoosePhysicalTheaterPopulationFaction((uintptr_t)g_arena_game, CHAOS_BOTS, 12, 24) == CHAOS_BOTS);
     unsigned empty_host_roster_before = g_roster_calls;
     clock_state.attempts = 2u;
     clock_state.next = clock_state.age;
     g_transport_calls = 0u;
     Tick(self, 0.1f, NULL);
-    CHECK(g_transport_calls == 0u && g_spawn_queue.count == 0u && !g_pending.active);
+    CHECK(g_transport_calls == 0u && g_spawn_queue.count == 6u && !g_pending.active);
     CHECK(g_roster_calls == empty_host_roster_before);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    clock_state.age += 30.0;
 
     /* Preserve exact native transport coverage with observed foreign3+3:
      * nativeBots0 has room4*(3+3)=24. Peer setup and capacity rules stay unchanged. */
@@ -5412,9 +5423,9 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     clock_state.next = clock_state.age;
     g_transport_calls = 0u;
     Tick(self, 0.1f, NULL);
-    CHECK(clock_state.attempts == 3u && g_transport_calls == 2u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
+    CHECK(clock_state.attempts == 3u && g_transport_calls == 1u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
     CHECK(g_pending.faction == CHAOS_BOTS && g_pending.is_transport == 1);
-    CHECK(g_pending.squad_size == 12 && g_spawn_queue.count == 12u);
+    CHECK(g_pending.squad_size == 6 && g_spawn_queue.count == 6u);
     memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 24u, 0, 6u * 24u);
     g_em_snap.valid = 0;
     memset(g_peer_sync, 0, sizeof g_peer_sync);

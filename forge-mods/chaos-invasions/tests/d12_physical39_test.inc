@@ -5,8 +5,8 @@ static void TestD12PhysicalHost39(void){
  CHECK(ChaosD12PhysicalSelection(game) && !ChaosD12HealthSelection(game) && !D12OwnedScope(game) && !OwnedAliasLane(game,0));
  CdAliasPool debt=g_owned_alias;ChaosTracker tracked=g_tracker;uint32_t walking=g_em_snap.walking_ai_slots,free=g_em_snap.free_slots;unsigned calls=g_roster_calls;unsigned sends=g_mock_send_calls;
  for(int batch=20;batch<=24;batch+=4){CHECK(ChooseTheaterPopulationFaction(game,CHAOS_BUGS,11,batch)==CHAOS_BUGS);CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,11,batch)==CHAOS_BOTS);}
- ChaosSpawnJob job={0};job.faction=0;for(int i=0;i<20;++i)CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)!=CHAOS_BOTS);ChaosSpawnQueueReset(&g_spawn_queue);
- g_tracker.reserved[0]=20;CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)!=CHAOS_BOTS);g_tracker.reserved[0]=0;
+ ChaosSpawnJob job={0};job.faction=0;for(int i=0;i<49;++i)CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)!=CHAOS_BOTS);ChaosSpawnQueueReset(&g_spawn_queue);
+ g_tracker.reserved[0]=49;CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)!=CHAOS_BOTS);g_tracker.reserved[0]=0;
  /* Fresh reservations and virtual changes affect their own denominator only. */
  g_ultrakill.battalions[0].faction=CHAOS_SQUIDS;CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)==CHAOS_BOTS);
  CHECK(!memcmp(&debt,&g_owned_alias,sizeof debt) && !memcmp(&tracked,&g_tracker,sizeof tracked) && walking==g_em_snap.walking_ai_slots && free==g_em_snap.free_slots && calls==g_roster_calls && sends==g_mock_send_calls);

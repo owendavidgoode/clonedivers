@@ -1,3 +1,4 @@
+#include <windows.h>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -31,6 +32,9 @@ static void Witness(int32_t offset,uint32_t count)
     int32_t values[]={offset/8,offset,(int32_t)count,(int32_t)count};
     for (unsigned i=0;i<4;i++) {memcpy(game+rvas[i],prefix[i],3);memcpy(game+rvas[i]+3,&values[i],4);}
 }
+static unsigned checks;
+#undef assert
+#define assert(x) do { ++checks; if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);ExitProcess(1);} } while(0)
 int main(void)
 {
     int32_t offset;uint32_t count;
@@ -70,5 +74,6 @@ int main(void)
     }
     Reset();assert(compat_patch(Read,Write,(uintptr_t)image,0xC5AF0,offset)==1 && !writes);
     puts("layout compatibility: witnesses, exact footprint, 12 refusal sites, 12 partial-write rollbacks passed");
+    printf("layout_patch_test: %u checks, 0 failed\n",checks);
     return 0;
 }

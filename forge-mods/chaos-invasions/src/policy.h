@@ -1,14 +1,14 @@
-/* Chaos Invasions 0.5.50 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
+/* Chaos Invasions 0.5.51 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
  * Pure C helpers have no engine dependencies and are directly unit-tested offline. */
 #ifndef CHAOS_POLICY_H
 #define CHAOS_POLICY_H
 
-#define CHAOS_MOD_VERSION "0.5.50"
+#define CHAOS_MOD_VERSION "0.5.51"
 #define CHAOS_HAS_CLONE_WARS_D12_RATIO 1
-#define CHAOS_D12_CW_FOREIGN_DIVISOR 4
-#define CHAOS_D12_CW_FOREIGN_FLOOR 16
+#define CHAOS_D12_CW_FOREIGN_DIVISOR 2
+#define CHAOS_D12_CW_FOREIGN_FLOOR 20
 #define CHAOS_D12_CW_WALKING_SOFT_CEIL 460
-#define CHAOS_D12_CW_NATIVE_STARVATION_FLOOR 58
+#define CHAOS_D12_CW_NATIVE_STARVATION_FLOOR 70
 #define CHAOS_D12_CW_NATIVE_REINFORCE_BATCH 12
 #define CHAOS_D12_CW_MIN_TRANSPORT_SQ 4
 #define CHAOS_D12_CW_TRANSPORT_CD_S 30.0
@@ -243,7 +243,7 @@ static inline int ChaosD12CloneWarsRatioRoom(int native, const int known[3], con
     int64_t target = 0;
     if (faction == native) {
         for (int f = 0; f < 3; ++f) {
-            if (f != native) target += 4 * ((int64_t)possible[f] + deferred[f]);
+            if (f != native) target += (int64_t)possible[f] + deferred[f];
         }
         if (walking_plus_unseen <= CHAOS_D12_CW_WALKING_SOFT_CEIL &&
             known[native] + deferred[native] < CHAOS_D12_CW_NATIVE_STARVATION_FLOOR &&
@@ -252,15 +252,14 @@ static inline int ChaosD12CloneWarsRatioRoom(int native, const int known[3], con
         }
     } else {
         if (walking_plus_unseen <= CHAOS_D12_CW_WALKING_SOFT_CEIL) {
-            int64_t base8 = known[native] / 8;
             int64_t cw = known[native] / CHAOS_D12_CW_FOREIGN_DIVISOR;
             if ((known[native] > 0 || deferred[native] > 0) && cw < CHAOS_D12_CW_FOREIGN_FLOOR) {
                 cw = CHAOS_D12_CW_FOREIGN_FLOOR;
             }
-            if (cw > 22) cw = 22;
-            target = base8 > cw ? base8 : cw;
+            if (cw > 110) cw = 110;
+            target = cw;
         } else {
-            target = known[native] / 8;
+            target = known[native] / 3;
         }
     }
     int64_t room = target - possible[faction] - deferred[faction];
@@ -762,6 +761,9 @@ static inline int ChaosIsSeafSoldierResource(uint64_t resource)
 static inline int ChaosIsProvenNonWalkingResource(uint64_t resource)
 {
     return ChaosIsKnownCorpseWrapper(resource) ||
+           resource == 0xF4F37221DED4D51BULL || /* Passive Terminid breach portal */
+           resource == 0x16F397CA5F51F271ULL || /* StratagemBall */
+           resource == 0x10631A43E2E7F735ULL || /* StratagemBeacon timer */
            ChaosIsTransportResource(resource) ||
            resource == 0xB971B1141E1CBFACull ||
            resource == 0x49674794A165EDA8ull ||

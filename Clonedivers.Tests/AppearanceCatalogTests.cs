@@ -14,7 +14,9 @@ internal static class AppearanceCatalogTests
                 ?? throw new InvalidDataException("Missing appearance resource: " + name);
             using var output = new MemoryStream(); stream.CopyTo(output); return output.ToArray();
         }
-        var currentBytes = Read("Clonedivers.HellForge.Manifest.json");
+        // Keep the previous release's exact delta checks as historical regressions.
+        CandidateSelections(check);
+        var currentBytes = Read("Clonedivers.Tests.Clones.R28.Manifest.json");
         var r27Bytes = Read("Clonedivers.Tests.Clones.R27.Manifest.json");
         var oldBytes = Read("Clonedivers.Tests.Clones.R26.Manifest.json");
         var acceptedBytes = Read("Clonedivers.Tests.Clones.R27.Armored07.Manifest.json");
@@ -60,7 +62,7 @@ internal static class AppearanceCatalogTests
                 ["covenant"] = squid != "native", ["mixed-covenant"] = squid == "mixed",
                 ["aimpoints"] = aimpoints, ["commandos"] = mode == "commandos"
             };
-            var selected = HellForgePack.PinnedSelection(mode, tier, options);
+            var selected = HellForgePack.ResolveSelection(currentBytes, null, mode, tier, options);
             var r27Selection = HellForgePack.Select(r27, r27Sha, mode, tier, options);
             var previous = HellForgePack.Select(old, oldSha, mode, tier, options);
             var acceptedSelection = HellForgePack.Select(accepted, acceptedSha, mode, tier, options);
@@ -124,9 +126,9 @@ internal static class AppearanceCatalogTests
         };
         var upgradedEmpire = new HellForgePreferences { Mode = "empire", Texture = "lighter",
             AppliedSelection = $"r55/{HellForgePack.SupportedBuild}/empire/lighter/True/True" };
-        check(upgradedEmpire.SelectionKey.StartsWith($"r56/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
+        check(upgradedEmpire.SelectionKey.StartsWith($"r58/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
             upgradedEmpire.SelectionKey != upgradedEmpire.AppliedSelection,
-            "Empire r56 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
+            "Empire r58 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
         int empireCombinations = 0;
         foreach (var tier in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
         foreach (var enemy in new[] { "native", "all", "mixed" })
@@ -138,7 +140,7 @@ internal static class AppearanceCatalogTests
                 ["covenant"] = squid != "native", ["mixed-covenant"] = squid == "mixed", ["aimpoints"] = aimpoints
             };
             var before = HellForgePack.ResolveSelection(empireOldBytes, null, "empire", tier, options);
-            var after = HellForgePack.PinnedSelection("empire", tier, options);
+            var after = HellForgePack.ResolveSelection(Read("Clonedivers.Tests.Empire.R56.Manifest.json"), null, "empire", tier, options);
             var expected = correctedEmpire[tier];
             int changed = 0;
             bool exact = before.Files.Count == after.Files.Count && before.Files.All(file => {
@@ -158,5 +160,49 @@ internal static class AppearanceCatalogTests
             empireCombinations++;
         }
         check(empireCombinations == 90, "all90 Empire r56 selections compared with exact preserved r55");
+    }
+
+    static void CandidateSelections(Action<bool, string> check)
+    {
+        int combinations = 0;
+        foreach (var mode in new[] { "clonedivers", "commandos", "empire" })
+        foreach (var tier in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
+        foreach (var enemy in new[] { "native", "all", "mixed" })
+        foreach (var squid in new[] { "native", "all", "mixed" })
+        foreach (var aimpoints in new[] { false, true })
+        {
+            var options = new Dictionary<string, bool> {
+                ["droids"] = enemy != "native", ["mixed-droids"] = enemy == "mixed",
+                ["covenant"] = squid != "native", ["mixed-covenant"] = squid == "mixed",
+                ["aimpoints"] = aimpoints, ["commandos"] = mode == "commandos"
+            };
+            var empire = mode == "empire";
+            var selected = HellForgePack.PinnedSelection(mode, tier, options);
+            var resource = empire ? "Clonedivers.Tests.Empire.R56.Manifest.json" : "Clonedivers.Tests.Clones.R28.Manifest.json";
+            using var stream = typeof(HellForgePack).Assembly.GetManifestResourceStream(resource)!;
+            using var memory = new MemoryStream(); stream.CopyTo(memory);
+            var previous = HellForgePack.ResolveSelection(memory.ToArray(), null, mode, tier, options);
+            var oldNames = previous.Files.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+            var expectedNames = new HashSet<string>(oldNames, StringComparer.Ordinal);
+            if (empire)
+                foreach (var slot in new[] { 1048, 1049 })
+                foreach (var suffix in new[] { "", ".stream", ".gpu_resources" })
+                    expectedNames.Add($"9ba626afa44a3aa3.patch_{slot}{suffix}");
+            var revision = empire ? "2026.12.06-r58" : "2026.12.06-r29";
+            var sha = empire ? "cba69ff040182e251a3e1e9cb0049e224807e00841f0037e7fbacf74f5a48b35" : "7196790aeb1ca09620abd8e247f3cf2b2bcbb7ffbaf45e4fc0bd65f522ebf09a";
+            var unchangedSidecars = previous.Files.Where(f => f.Name.EndsWith(".stream", StringComparison.Ordinal) || f.Name.EndsWith(".gpu_resources", StringComparison.Ordinal))
+                .All(before => selected.Files.Any(after => after.Name == before.Name && after.Sha256 == before.Sha256 && after.Size == before.Size && after.Url == before.Url));
+            check(selected.Version == revision && selected.ManifestSha256 == sha && unchangedSidecars &&
+                expectedNames.SetEquals(selected.Files.Select(f => f.Name)) && selected.Files.Count == expectedNames.Count &&
+                selected.Files.Where(f => !oldNames.Contains(f.Name) || previous.Files.Single(p => p.Name == f.Name).Sha256 != f.Sha256)
+                    .All(f => f.Size == 0 || f.Url.Contains($"/pack-{revision}-files/", StringComparison.Ordinal) ||
+                        empire && new[] { 1011, 1016, 1020, 1029, 1030, 1040, 1043 }
+                            .Any(slot => f.Name == $"9ba626afa44a3aa3.patch_{slot}") &&
+                            f.Url.Contains("/pack-2026.12.06-r57-files/", StringComparison.Ordinal)) &&
+                selected.Files.All(f => !f.Name.Contains("patch_110", StringComparison.Ordinal)),
+                $"candidate {mode}/{tier}/{enemy}/{squid}/aim={aimpoints}: exact catalog, preserved sidecars, complete slots and candidate download pins");
+            combinations++;
+        }
+        check(combinations == 270, "all270 candidate appearance selections validated across both packs and five tiers");
     }
 }

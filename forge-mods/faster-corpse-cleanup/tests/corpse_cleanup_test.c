@@ -545,7 +545,7 @@ int main(int argc, char** argv)
     }
     unsigned before_turbo_removes = g_mock_remove_calls;
     cc_factory_update((uintptr_t)g_fake_queue, 0.016f);
-    CHECK(s_active_reaper_tier == 0u && s_effective_delay_s >= 15.0f && g_mock_remove_calls == before_turbo_removes,
+    CHECK(s_active_reaper_tier == 0u && s_effective_delay_s == 2.5f && g_mock_remove_calls == before_turbo_removes,
           "healthy headroom (em_free > 1400, wrecks=300 < 320) preserves corpses (zero frame-0 pop-out!)");
 
     /* Fill EM so em_free < 350 (critical exhaustion: 1800 occupied of 2048 -> em_free = 244 < 350) -> reaps indices 250..253 at 0.0s! */
@@ -558,8 +558,8 @@ int main(int argc, char** argv)
     }
     cc_factory_update((uintptr_t)g_fake_queue, 0.016f);
     CHECK(s_active_reaper_tier == 3u && fabsf(s_effective_delay_s) < 1e-4f &&
-          g_mock_remove_calls == before_turbo_removes + 2u,
-          "count=300 (>128) + critical exhaustion (em_free < 350) reaps two positively terminal corpses within shared64op health budget; hard4 cap unchanged");
+          g_mock_remove_calls == before_turbo_removes + 4u,
+          "count=300 (>128) + critical exhaustion (em_free < 350) reaps four terminal corpses within shared256op health budget");
 
     /* 7b. Default clone-wars preset gates on live mission difficulty >= 12 (D1..11 stay at 5.0s; D12 persists >=15s under healthy headroom!) */
     uint8_t* mock_ctx = (uint8_t*)calloc(1, 0xAF000u);
@@ -571,7 +571,7 @@ int main(int argc, char** argv)
     mock_lg[CD_LG_DIFFICULTY_OFF] = 10u; /* Super Helldive (10 < 12) */
     CHECK(write_text_with_mtime(
               host_json,
-              "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"corpseDelaySeconds\":0,\"corpseTurboReaper\":true,\"fasterCorpseCleanup\":true}",
+              "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"corpseTurboReaper\":false,\"fasterCorpseCleanup\":true}",
               t_base + 500000000ULL),
           "write clone-wars default host options");
     g_next_host_opts_poll = 0;
@@ -583,7 +583,7 @@ int main(int argc, char** argv)
     mock_lg[CD_LG_DIFFICULTY_OFF] = 12u; /* Difficulty 12: Clone Wars! */
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
-    CHECK(cc_turbo_reaper_active() == 1 && current_decay.minimum >= 15.0f &&
+    CHECK(cc_turbo_reaper_active() == 0 && current_decay.minimum >= 15.0f &&
           fabsf(current_decay.minimum - CC_THEATER_NATURAL_DECAY_S) < 1e-4f,
           "clone-wars preset sets natural 22.0s (>=15s) corpse persistence on Difficulty 12");
 
@@ -602,6 +602,24 @@ int main(int argc, char** argv)
         CHECK(g_mock_remove_calls >= before_cw + 1u && g_last_removed_entity == 0x612u,
               "Clone Wars D12 corpse reaps cleanly after 22.0s natural persistence window");
     }
+
+    /* .9: explicit zero, unset sentinel, turbo budget, and all owned aliases. */
+    g_corpse_explicit_delay=0;g_corpse_turbo_reaper=1;
+    CHECK(cc_effective_decay_seconds()==0.f&&cc_effective_reaper_base_seconds()==0.f,
+          "explicit zero is earliest cleanup, never natural 22 seconds");
+    setup_corpse_in_queue(0x611u,0x612u,2u,1u);
+    factory_credit=8.f;cc_factory_update((uintptr_t)g_fake_queue,0.f);
+    CHECK(cc_turbo_reaper_active()&&s_effective_delay_s==0.f&&removal_budget+s_removals_this_frame==8u,
+          "turbo zero uses eight-request budget and zero phase2 delay");
+    g_corpse_explicit_delay=-1;factory_credit=8.f;
+    cc_factory_update((uintptr_t)g_fake_queue,0.f);
+    CHECK(s_effective_delay_s==2.5f&&removal_budget+s_removals_this_frame==8u,
+          "turbo tightens unset delay to 2.5 and increases budget");
+    CHECK(CC_COUNT(cc_owned_aliases)==36u,"all 36 Chaos v34 aliases included");
+    for(unsigned i=0;i<CC_COUNT(cc_owned_aliases);++i)
+        CHECK(cc_factory_resource(cc_owned_aliases[i]),"owned Chaos corpse resource accepted");
+    CHECK(!cc_factory_resource(UINT64_C(0x123456789abcdef0)),"unrecognized resources rejected");
+    g_corpse_turbo_reaper=0;
 
     /* Verify smooth 4,096-slot EntityManager pressure step-down curve in Clone Wars D12 (Tier 0 -> 1 -> 2 -> 3 -> Critical) + per-tick throttle */
     {
@@ -683,7 +701,7 @@ int main(int argc, char** argv)
         factory_credit = 100.0f;
         cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
         unsigned removed_one_tick = g_mock_remove_calls - before_throttle;
-        CHECK(removed_one_tick == 2u && removed_one_tick <= 4u, "Tier1 preserves hard4 cap and shared64op budget permits two fully revalidated removals");
+        CHECK(removed_one_tick == 4u && removed_one_tick <= 4u, "Tier1 without turbo preserves hard4 cap within shared256op budget");
 
         g_mock_reloc_em_enabled = 0;
         g_fake_registry_override = 0u;
@@ -833,10 +851,10 @@ int main(int argc, char** argv)
 
     /* 7d. Snapshot-failure recovery, rising-edge-only critical credit floor, and Ship state template restoration */
     {
-        /* Set natural Clone Wars D12 (corpseDelaySeconds=0 -> 22.0s) */
+        /* Unset delay and turbo off preserve natural Clone Wars D12 decay. */
         CHECK(write_text_with_mtime(
                   host_json,
-                  "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"corpseDelaySeconds\":0,\"corpseTurboReaper\":true,\"fasterCorpseCleanup\":true}",
+                  "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"corpseTurboReaper\":false,\"fasterCorpseCleanup\":true}",
                   t_base + 800000000ULL),
               "write clone-wars natural 22s options for snapshot/credit/ship tests");
         mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;

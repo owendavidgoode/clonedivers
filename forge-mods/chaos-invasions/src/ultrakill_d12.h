@@ -182,11 +182,13 @@ typedef struct ChaosSpawnJob {
     uint8_t faction;
     uint8_t row_slot;
     uint8_t is_wave_overflow;
-    uint8_t pad;
+    uint8_t native_variety;
     uint32_t flags;
     float pos[3];
     float target[3];
     float delay_s;
+    uint32_t breach_id;
+    double not_before;
 } ChaosSpawnJob;
 
 typedef struct ChaosSpawnQueue {
@@ -224,15 +226,13 @@ static inline int ChaosSpawnQueuePop(ChaosSpawnQueue* q, ChaosSpawnJob* out)
 
 /* Pops the next eligible job: when allow_background != 0, pops head in O(1); when allow_background == 0
  * (walking_ai >= 546 reserve), leaves background jobs queued and extracts only wave-overflow jobs (is_wave_overflow != 0). */
-static inline int ChaosSpawnQueuePopEligible(ChaosSpawnQueue* q, int allow_background, ChaosSpawnJob* out)
+static inline int ChaosSpawnQueuePopEligible(ChaosSpawnQueue* q, int allow_background, double now_age, ChaosSpawnJob* out)
 {
     if (!q || !out || q->count == 0u) return 0;
-    if (allow_background || q->jobs[q->head].is_wave_overflow != 0u) {
-        return ChaosSpawnQueuePop(q, out);
-    }
-    for (uint32_t k = 1u; k < q->count; ++k) {
+    for (uint32_t k = 0u; k < q->count; ++k) {
         uint32_t idx = (q->head + k) % UK_SPAWN_QUEUE_CAP;
-        if (q->jobs[idx].is_wave_overflow != 0u) {
+        if (q->jobs[idx].breach_id && now_age < q->jobs[idx].not_before) continue;
+        if (allow_background || q->jobs[idx].is_wave_overflow != 0u) {
             *out = q->jobs[idx];
             for (uint32_t m = k; m > 0u; --m) {
                 uint32_t dst = (q->head + m) % UK_SPAWN_QUEUE_CAP;

@@ -29,14 +29,22 @@ if (Test-Path -LiteralPath (Join-Path $sdkSource 'tools.json')) { Copy-Item -Lit
 if (!(Test-Path -LiteralPath $compiler)) {
     New-Item -ItemType Junction -Path $compiler -Target $zigRoot | Out-Null
 }
-$sharedAssetCache = 'D:\ClaudeWork\hellforge-0.5-probe\asset-kit-cache'
+$sharedAssetCache = Join-Path $mod 'build\asset-kit-cache'
 New-Item -ItemType Directory -Force $sharedAssetCache,(Join-Path $workspace 'temp') | Out-Null
 Set-Content -LiteralPath (Join-Path $workspace 'hellforge-install.json') -Value '{"schemaVersion":1,"buildId":"25480438","createdUtc":"2026-11-28T00:00:00Z"}' -Encoding UTF8
 $assetKitLink = Join-Path $workspace 'temp\asset-kit'
+if (Test-Path -LiteralPath $assetKitLink) {
+    $oldAssetLink = Get-Item -LiteralPath $assetKitLink -Force
+    if ($oldAssetLink.Attributes -band [IO.FileAttributes]::ReparsePoint) { $oldAssetLink.Delete() }
+    elseif ($oldAssetLink.FullName -ne [IO.Path]::GetFullPath($assetKitLink)) { throw 'Unsafe asset cache path' }
+}
 if (!(Test-Path -LiteralPath $assetKitLink)) { New-Item -ItemType Junction -Path $assetKitLink -Target $sharedAssetCache | Out-Null }
 $gameLink = Join-Path $workspace 'game'
-if (!(Test-Path -LiteralPath $gameLink) -and (Test-Path -LiteralPath 'D:\HellForge\game\data\bundles.nxa')) {
-    New-Item -ItemType Junction -Path $gameLink -Target 'D:\HellForge\game' | Out-Null
+# Offline compilation and source packaging never need a game-directory junction.
+if (Test-Path -LiteralPath $gameLink) {
+    $oldGameLink=Get-Item -LiteralPath $gameLink -Force
+    if (!($oldGameLink.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Expected game junction' }
+    $oldGameLink.Delete()
 }
 
 & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" prepare
@@ -80,7 +88,7 @@ try {
 
     # Independent reviewed population followups. Never replace the baseline main
     # with a focused early return; fresh processes preserve baseline mock state.
-    foreach ($lane in @('population_queue','population_trace','population_factory','voteless')) {
+    foreach ($lane in @('population_queue','population_trace','population_factory','voteless','carbon51')) {
         $laneSource = Join-Path $mod "tests\$($lane)_test.c"
         $laneExe = Join-Path $mod "build\$($lane)_test.exe"
         $laneFixture = Join-Path $mod ("build\$lane-fixture-"+[guid]::NewGuid().ToString('N'))
@@ -113,7 +121,7 @@ try {
     } finally { $env:CHAOS_ALIAS_ONLY=$oldAlias }
 
     # Run all ownership & kill-credit suites against this candidate's actual production headers.
-    foreach ($ownershipLane in @('attribution','diagnostic','alias_registration','alias_publication','kill_credit_guard','map_capacity_guard')) {
+    foreach ($ownershipLane in @('attribution','diagnostic','alias_registration','alias_publication','kill_credit_guard','map_capacity_guard','air_notifications')) {
         & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-function -I $sdk "$mod\tests\$($ownershipLane)_test.c" -o "$mod\build\$($ownershipLane)_test.exe"
         if ($LASTEXITCODE -ne 0) { throw "$ownershipLane fixture compilation failed" }
         & "$mod\build\$($ownershipLane)_test.exe" | Tee-Object "$mod\build\$ownershipLane-tests.log"
@@ -149,13 +157,31 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Menu fixture failed' }
 
     # 5. Package & verify
-    & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"
-    if ($LASTEXITCODE -ne 0) { throw 'Package failed' }
-    Get-ChildItem -LiteralPath $out -Filter '*.asset-report.md' -ErrorAction SilentlyContinue | Move-Item -Destination "$mod\build" -Force
+    # package-mod now scans both installed game trees. Package only this explicit
+    # source stage offline instead; delivery.py verifies every byte against source.
+    Add-Type -AssemblyName System.IO.Compression
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.51.zip'
+    $partialZip=$zipPath+'.partial'
+    $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
+    $archive=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$false)
+    try {
+        foreach ($member in (Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName)) {
+            if ($member.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected staged link' }
+            $relative=$member.FullName.Substring($stage.Length+1).Replace('\','/')
+            $entry=$archive.CreateEntry('chaos-invasions/'+$relative,[IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime=[DateTimeOffset]::new(1980,1,1,0,0,0,[TimeSpan]::Zero)
+            $inputStream=[IO.File]::OpenRead($member.FullName)
+            $outputStream=$entry.Open()
+            try { $inputStream.CopyTo($outputStream) }
+            finally { $outputStream.Dispose(); $inputStream.Dispose() }
+        }
+    } finally { $archive.Dispose(); $zipStream.Dispose() }
+    Move-Item -LiteralPath $partialZip -Destination $zipPath -Force
+    'Offline source ZIP; installed game trees not accessed by packaging.' | Set-Content "$mod\build\package.log"
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.50.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.51.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage
