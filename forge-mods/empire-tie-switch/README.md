@@ -1,9 +1,9 @@
-# Star Wars Per-Attack Air Wing — Empire TIE & Republic Air Wing (v0.4.0)
+# Star Wars Per-Attack Air Wing — Empire TIE & Republic Air Wing (v0.4.1)
 
 HellForge SDK 16 (compiled cleanly against SDK v20 with `-std=c11 -O2 -Wall -Wextra -Werror`), Helldivers 2 Steam build `25480438`.
 Client-only (`gameplay: false`, `coop: per-player`) code driver supporting both **EmpireDivers** (`r52`) and **Clonedivers** (`r26`) across all 5 performance texture tiers (`full`, `lighter`, `reduced1024`, `reduced512`, `potato256`).
 
-## What v0.4.0 Adds
+## What v0.4.1 / v0.4.0 Adds
 
 1. **Dual-Pack 5-Tier Closure Gate (`asset_gate.h`, `assets.h`, `clone_eagle_assets.h`):**
    - Automatically detects and SHA-256-verifies either the **EmpireDivers** `135`-part TIE Fighter / TIE Bomber closure (`TIE_PACK_EMPIRE`) or the **Clonedivers `r26`** `patch_44` Republic air wing closure (`TIE_PACK_CLONES`) across `[0]=full`, `[1]=lighter`, `[2]=reduced1024`, `[3]=reduced512`, and `[4]=potato256` (`TIE_ALL_TIERS_MASK = 0x1Fu`).

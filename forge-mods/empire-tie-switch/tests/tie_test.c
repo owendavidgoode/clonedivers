@@ -379,7 +379,7 @@ static void TestInitAndLazyBridgeRegistration(const wchar_t* stagedData, const w
     CHECK(registerCalls == 0 && fakeModCount == 2 && bridgeMod == NULL);
     CHECK(onReadyCalls == 1 && onTickCalls == 1 && onSpawnCalls == 1 && onStratagemCalls == 1);
     CHECK(registeredReady != NULL && registeredTick != NULL);
-    CHECK(strstr(lastLogLine, "qualified staged closure parts=135") != NULL && strstr(lastLogLine, "(v0.4.0)") != NULL);
+    CHECK(strstr(lastLogLine, "qualified staged closure parts=135") != NULL && strstr(lastLogLine, "(v0.4.1)") != NULL);
 
     /* 3. Tick() before Ready() must not register bridgeMod. */
     registeredTick((HfMod*)&mod, 0.016f, registeredTickUser);
@@ -859,27 +859,32 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
             CHECK(strstr(assetError, cloneAssets[i].hashes[t]) != NULL);
         }
     }
-    const wchar_t* clonesR26Dirs[] = {
-        L"D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\full",
-        L"D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\lighter",
-        L"D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\reduced1024",
-        L"D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\reduced512",
-        L"D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\potato256",
-        L"D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\mixed-droids\\full"
+    const wchar_t* clonesR28Dirs[] = {
+        L"D:\\ClaudeWork\\swarm-packs\\clones-r28-fixes-01\\patch40-staged-view\\full",
+        L"D:\\ClaudeWork\\swarm-packs\\clones-r28-fixes-01\\patch40-staged-view\\lighter",
+        L"D:\\ClaudeWork\\swarm-packs\\clones-r28-fixes-01\\patch40-staged-view\\reduced1024",
+        L"D:\\ClaudeWork\\swarm-packs\\clones-r28-fixes-01\\patch40-staged-view\\reduced512",
+        L"D:\\ClaudeWork\\swarm-packs\\clones-r28-fixes-01\\patch40-staged-view\\potato256"
     };
-    int clonesR26Present = 1;
-    for (size_t c = 0; c < sizeof clonesR26Dirs / sizeof clonesR26Dirs[0]; c++)
+    int clonesR28Present = 1;
+    for (size_t c = 0; c < sizeof clonesR28Dirs / sizeof clonesR28Dirs[0]; c++)
     {
-        DWORD attr = GetFileAttributesW(clonesR26Dirs[c]);
-        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) clonesR26Present = 0;
+        DWORD attr = GetFileAttributesW(clonesR28Dirs[c]);
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) clonesR28Present = 0;
     }
-    if (clonesR26Present)
+    if (clonesR28Present)
     {
-        for (size_t c = 0; c < sizeof clonesR26Dirs / sizeof clonesR26Dirs[0]; c++)
+        for (size_t c = 0; c < sizeof clonesR28Dirs / sizeof clonesR28Dirs[0]; c++)
         {
-            CHECK(ScanAssets(clonesR26Dirs[c]));
+            CHECK(ScanAssets(clonesR28Dirs[c]));
             CHECK(g_activePack == TIE_PACK_CLONES && activeAssetCount == CLONE_ASSET_COUNT);
             CHECK(AssetsUnchanged());
+        }
+        /* Old pre-0.4.1 clones-r26 (LODStep[0].vmax=1.0f) must fail closed if still present on disk. */
+        DWORD oldAttr = GetFileAttributesW(L"D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\full");
+        if (oldAttr != INVALID_FILE_ATTRIBUTES && (oldAttr & FILE_ATTRIBUTE_DIRECTORY))
+        {
+            CHECK(!ScanAssets(L"D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\full"));
         }
 
         /* Verify all 10 Clones delivery model assignments (ARC-170 incl. DSS eagle_storm, Y-Wing, LAAT/i, CIS Vulture Droid). */
@@ -908,7 +913,7 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
         /* Exhaustive 1-byte mutation fail-closed proof across every Clones closure part. */
         wchar_t compactClones[1200];
         CHECK(swprintf(compactClones, 1200, L"%ls\\compact_clones_r26", fixtureRoot) > 0);
-        BuildCompactClosureBundle(clonesR26Dirs[0], compactClones);
+        BuildCompactClosureBundle(clonesR28Dirs[0], compactClones);
         CHECK(g_activePack == TIE_PACK_CLONES && activeAssetCount == CLONE_ASSET_COUNT);
         VerifySingleByteMutationFailsAllParts(compactClones);
     }

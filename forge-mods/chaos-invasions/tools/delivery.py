@@ -8,13 +8,15 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+import re
 import struct
 import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MIXING = Path('D:/ClaudeWork/mixing')
-ZIP = ROOT / 'dist/chaos-invasions-0.5.45.zip'
+VERSION = '0.5.50'
+ZIP = ROOT / f'dist/chaos-invasions-{VERSION}.zip'
 REFERENCE = MIXING / 'heavy-seaf-src/heavy-seaf-presence'
 ROW = struct.Struct('<7Q6I')
 LUA_TYPE = 0xa14e8dfa2cd117e2
@@ -80,7 +82,7 @@ def prepare() -> None:
     save(ROOT / 'build/chaos-source-evidence.json', {
         'build': '25480438',
         'sdk': 20,
-        'version': '0.5.45',
+        'version': VERSION,
         'lua_resource': f'{resource:016x}',
         'lua_source_exact': True,
         'template_lua_resource': f'{row[0]:016x}',
@@ -106,20 +108,37 @@ def verify() -> None:
                 raise ValueError(f'ZIP source mismatch: {name}')
             count += 1
         for required in ('hellforge-mod.json', 'options.ini', 'src/chaos_invasions.c',
-                         'src/policy.h', 'src/ultrakill_d12.h', 'src/d12_native_slot.h',
-                         'src/clonedivers_host_options.h', 'src/clonedivers_em_layout.h',
-                         'data/' + ARCHIVE, 'src/menu_bridge.lua', 'CREDITS.md'):
+                         'src/policy.h', 'src/chaos_native_beacon.h', 'src/ultrakill_d12.h',
+                         'src/d12_native_slot.h', 'src/clonedivers_host_options.h',
+                         'src/clonedivers_em_layout.h', 'data/' + ARCHIVE, 'src/menu_bridge.lua',
+                         'CREDITS.md'):
             if 'chaos-invasions/' + required not in files:
                 raise ValueError(f'Missing artifact member {required}')
 
     manifest = json.loads((ROOT / 'hellforge-mod.json').read_text(encoding='utf-8'))
     if (manifest.get('id') != 'clonedivers.chaos-invasions' or
             manifest.get('name') != 'Chaos Invasions' or
-            manifest.get('version') != '0.5.45' or
+            manifest.get('version') != VERSION or
             manifest.get('gameplay') is not True or
             manifest.get('code') != {'dll': 'chaos_invasions.dll', 'sdk': 20, 'game': '25480438'}):
         raise ValueError(f'Invalid hellforge-mod.json metadata: {manifest}')
     count += 1
+
+    policy_src = (ROOT / 'src/policy.h').read_text(encoding='utf-8')
+    m_ver = re.search(r'^\s*#\s*define\s+CHAOS_MOD_VERSION\s+"([^"]+)"', policy_src, re.MULTILINE)
+    if not m_ver or m_ver.group(1) != manifest['version']:
+        raise ValueError(
+            f'CHAOS_MOD_VERSION mismatch: policy.h={m_ver.group(1) if m_ver else None} vs manifest={manifest["version"]}'
+        )
+    c_src = (ROOT / 'src/chaos_invasions.c').read_text(encoding='utf-8')
+    if ('SetStatusOnce("Chaos Invasions " CHAOS_MOD_VERSION " ready")' not in c_src or
+            '"CHAOS_INIT: version=" CHAOS_MOD_VERSION ' not in c_src or
+            re.search(r'CHAOS_INIT:\s*version=0\.', c_src)):
+        raise ValueError('chaos_invasions.c must emit CHAOS_MOD_VERSION in SetStatusOnce and CHAOS_INIT')
+    lua_src = (ROOT / 'src/menu_bridge.lua').read_text(encoding='utf-8')
+    if 'PILLAR_UNITS' in lua_src or 'spawn_stratagem_pillar' in lua_src:
+        raise ValueError('menu_bridge.lua must not contain legacy fake cylinder pillar spawners')
+    count += 2
 
     opts = (ROOT / 'options.ini').read_text(encoding='utf-8')
     for expected in ('enabled=1', 'cooldown_seconds=150', 'landing_grace_seconds=45',

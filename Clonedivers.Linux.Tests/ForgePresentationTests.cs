@@ -28,6 +28,10 @@ internal static class ForgePresentationTests
         check(failure.Action == ForgeAction.Refresh && !failure.Detail.Contains("504") && !failure.Detail.Contains("/private"), "raw failures stay out of the status sentence");
         check(ForgePresentation.Resolve(error: "504", retryAction: ForgeAction.Setup).Action == ForgeAction.Setup, "a failed initial installer retries setup instead of connecting to a missing installation");
         check(ForgePresentation.FailureSummary("SHA-256 mismatch").Contains("verified") && ForgePresentation.FailureSummary("permission denied").Contains("permissions"), "integrity and folder failures have useful summaries");
+        check(ForgePresentation.FailureSummary("Close the official HellForge window before upgrading.") == "Close the HellForge window before continuing." &&
+            ForgePresentation.FailureSummary("End HD2/account sync before upgrading Forge.") == "Close Helldivers 2 and finish account sync before upgrading Forge." &&
+            ForgePresentation.FailureSummary("Wait for the Forge session/CLI to finish before upgrading.") == "Wait for the running Forge session to finish before upgrading.",
+            "Linux FailureSummary surfaces specific upgrade idle instructions");
         check(!DesktopProgram.UseTerminal(["--gui", "--forge-preview", "ready", "--forge-preview-mode", "empire", "--forge-render", "status"], true), "render option values never route previews into the terminal");
     }
 }

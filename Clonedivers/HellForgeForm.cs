@@ -97,8 +97,14 @@ public sealed class HellForgeForm : Form
             return "Sign in to Steam with the account that owns HD2 and review Session details to confirm ownership.";
         if (diagnostic.Contains("HellForge programs are missing", StringComparison.OrdinalIgnoreCase))
             return "Repair HellForge with the official installer, or Locate another folder";
+        if (diagnostic.Contains("End HD2/account sync before upgrading", StringComparison.OrdinalIgnoreCase))
+            return "Close Helldivers 2 and finish account sync before upgrading Forge.";
+        if (diagnostic.Contains("Wait for the Forge session/CLI", StringComparison.OrdinalIgnoreCase))
+            return "Wait for the running Forge session to finish before upgrading.";
         if (diagnostic.Contains("Close the game and HellForge window", StringComparison.OrdinalIgnoreCase) ||
-            diagnostic.Contains("Close the HellForge window", StringComparison.OrdinalIgnoreCase))
+            diagnostic.Contains("Close the HellForge window", StringComparison.OrdinalIgnoreCase) ||
+            diagnostic.Contains("Close the official HellForge window", StringComparison.OrdinalIgnoreCase) ||
+            diagnostic.Contains("HellForge is still running", StringComparison.OrdinalIgnoreCase))
             return "Close the HellForge window before continuing.";
         if (diagnostic.Contains("space", StringComparison.OrdinalIgnoreCase) || diagnostic.Contains("disk full", StringComparison.OrdinalIgnoreCase))
             return "Free some disk space before trying again.";

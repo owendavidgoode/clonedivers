@@ -133,6 +133,9 @@ int main(void){
     c=reset();api.version=19;CHECK(CaProjectile(&c,eid,1,236,p,d)==0);CHECK(!projectiles&&!legacy_calls);
     c=reset();generations[eid&0x3fffff]=2;CHECK(CaProjectile(&c,eid,1,236,p,d)==0);CHECK(!projectiles&&!legacy_calls);
     c=reset();mutate_lookup=4;CHECK(CaExplosion(&c,eid,1,194,p)==0);CHECK(!explosions&&!legacy_calls);
+    /* Unoccupied EXO-49 / AT-TE hull (mask=0) is admitted for friendly autonomous fire, refused when enemy-masked (mask=2), while non-AT-TE mask=0 still refuses. */
+    c=reset();mask=0;CHECK(CaProjectile(&c,eid,1,236,p,d)==0);
+    c=reset();{uint64_t atte=0xc2d449ecf7facab1ULL;put(descriptor,0,&atte,8);c.resource=atte;mask=0;CHECK(CaProjectile(&c,eid,1,236,p,d)==HF_ACT_REQUESTED);mask=2;CHECK(CaProjectile(&c,eid,1,236,p,d)==0);}
     /* No interception/global rewrite exists: a normal player's existing path remains callable. */
     c=reset();CHECK(api.spawn_projectile(MOD,236,p,d)==HF_ACT_REQUESTED&&legacy_calls==1);CHECK(api.spawn_explosion(MOD,194,p)==HF_ACT_REQUESTED&&legacy_calls==2);
     trace_dump();printf("PASS %u actual SDK adapter attribution/lineage/readiness/native-argument checks; no game launched\n",checks);return 0;

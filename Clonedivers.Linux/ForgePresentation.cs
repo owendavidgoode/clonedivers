@@ -30,6 +30,13 @@ internal sealed record ForgePresentation(string Headline, string Detail, string 
     internal static string FailureSummary(string diagnostic)
     {
         if (diagnostic.Contains("ownership", StringComparison.OrdinalIgnoreCase)) return "Sign in to Steam with the account that owns HD2, then try again.";
+        if (diagnostic.Contains("End HD2/account sync before upgrading", StringComparison.OrdinalIgnoreCase)) return "Close Helldivers 2 and finish account sync before upgrading Forge.";
+        if (diagnostic.Contains("Wait for the Forge session/CLI", StringComparison.OrdinalIgnoreCase)) return "Wait for the running Forge session to finish before upgrading.";
+        if (diagnostic.Contains("Close the game and HellForge window", StringComparison.OrdinalIgnoreCase) ||
+            diagnostic.Contains("Close the HellForge window", StringComparison.OrdinalIgnoreCase) ||
+            diagnostic.Contains("Close the official HellForge window", StringComparison.OrdinalIgnoreCase) ||
+            diagnostic.Contains("HellForge is still running", StringComparison.OrdinalIgnoreCase))
+            return "Close the HellForge window before continuing.";
         if (diagnostic.Contains("SHA", StringComparison.OrdinalIgnoreCase) || diagnostic.Contains("integrity", StringComparison.OrdinalIgnoreCase)) return "Download again because the file could not be verified.";
         if (diagnostic.Contains("space", StringComparison.OrdinalIgnoreCase) || diagnostic.Contains("disk full", StringComparison.OrdinalIgnoreCase)) return "Free some disk space before trying again.";
         if (diagnostic.Contains("denied", StringComparison.OrdinalIgnoreCase) || diagnostic.Contains("permission", StringComparison.OrdinalIgnoreCase)) return "Review folder permissions in More options > Session details before trying again.";

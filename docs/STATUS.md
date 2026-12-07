@@ -1,5 +1,13 @@
 # Clonedivers Release and Project Status
 
+## December 6, 2026 — Windows 2.3.3 and Linux 0.12.2
+
+Windows `2.3.3` ([v2.3.3](releases/v2.3.3.md)) and Linux Forge `0.12.2` ([linux-v0.12.2](releases/linux-v0.12.2.md)) update both modes to shared gameplay `build25480438-r19` (`19` artifacts, `22` load-order entries, `8,930,069` B, Squad Match Code `r19-772e`, [forge-mods-2026-12-06](releases/forge-mods-2026-12-06.md)) and Clonedivers `2026.12.06-r28` (`165` new main blobs / `2,891,364,368` B across all 5 tiers, `518/683` `r27` entries reused, [pack-2026.12.06-r28-files](releases/pack-2026.12.06-r28-files.md)). EmpireDivers stays on `2026.12.04-r56`.
+
+- **Gameplay `r19`:** Chaos Invasions `0.5.50` (real native Red/Blue Chaos stratagem beacons with pass-through for player/reinforcement/SEAF beacons, D12 `LoadEntities` unlock sync fix, autonomous/SEAF kill-credit & Traitor guard, map-capacity guard, Monte Carlo-tuned D12 quotas, recurring dropships, shootable CIS HMP Gunships, extended fighter climb-out spline), Heavy SEAF `1.2.0-clonedivers.15` (3-cohort approach/takeoff/survivor LAAT split with ramp-unload passenger protection and uncredited kills), Star Wars Per-Attack Air Wing `0.4.1` (5-tier Clones `r28` `patch_40` pins), and Faster Corpse Cleanup `1.0.6-clonedivers.8` (always-on fail-closed pre-removal terminal health check).
+- **Clones `r28`:** Opaque AT-TE hull (`patch_16`), Acclamator-free `cis_fleet.lua` `0.3.3` (`patch_35`), fighter close-range LOD `vmax 1.0 -> 100.0` (`patch_40`), 102-bank Wwise `HIRC uInMemoryMediaSize` repair (`0 / 223,370` mismatches across 5 tiers), and tight 200 ms DC-15A heavy cannon HMG audio (`patch_27`).
+- **Verification & limits:** Offline qualification passed `14/14` Tier 1 gates (`0` warnings across Windows/Linux/Bridge Release builds, all 6 `.NET 8` test suites, native C11/C++17/LuaJIT/delivery suites, and 5-tier asset/HIRC/texture/geometry/180-combo checks) and `8/8` Tier 2 Monte Carlo bands (900 compiled `0.5.50` missions). Earlier live runs verified FX-12 audio, kill-credit protection, opaque AT-TE, bridge/FTL transitions, D12 unlock, D12 density, dropships, and CIS HMP Gunships. Live co-op testing is next for the final `0.5.50` beacon-hook fix, `Heavy 15` takeoff shootdowns, Preset-9 HMG combat audio, multi-player co-op, and Ethan's native Linux run. Flier trial `1103` stays excluded; Windows packages remain unsigned.
+
 ## December 5, 2026 — Windows2.3.2 and Linux0.12.1 published
 
 Windows `2.3.2` / Linux Forge `0.12.1` now have canonical Chaos `0.5.42` and

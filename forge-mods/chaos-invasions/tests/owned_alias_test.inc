@@ -4,9 +4,15 @@ static int alias_fail_registration=-1;
 static HfApi alias_test_api;
 static uint8_t alias_rows[3][513][0x80];
 static uint8_t alias_world[0xaf000],alias_level[0x3000];
-static uint64_t AliasTestAddEntity(HfMod* mod,const HfEntity* def){
+static HfTag alias_test_published_tag;
+static void* AliasTestRecord(HfMod* mod,HfRef entity,const char* comp,uint32_t layout,uint32_t size){
+    (void)mod;
+    if(CdAliasFamily(&g_owned_alias,entity)<0 || !comp || strcmp(comp,"TagComponentData")!=0 || layout!=25480438u || size!=sizeof(HfTag))return NULL;
+    return &alias_test_published_tag;
+}
+static uint64_t AliasTestRegisterEntity(HfMod* mod,const HfEntityDef* def){
     (void)mod;int family=-1;for(int f=0;f<3;++f)if(!strcmp(def->name,kCdAliasNames[f]))family=f;
-    if(family>=0){++alias_entity_calls;CHECK(def->base==kCdAliasBases[family] && !def->unit && !def->own_components && !def->own_all && !def->behaviour && !def->model_from);}
+    if(family>=0){++alias_entity_calls;CHECK(def->size==sizeof *def && def->base==kCdAliasSpecs[family].base && !def->unit && !def->own_all && !def->behaviour && !def->behaviour_id && !def->model_from && def->add_tags && def->add_tags[0]==HF_TAG_NO_KILL_CREDIT && def->add_tags[1]==0);}
     return CdAliasHash(def->name);
 }
 static int AliasTestAddEnemy(HfMod* mod,const HfEnemy* def){
@@ -36,8 +42,9 @@ static void AliasTestPackages(int f){
 
 static void AliasTestSetup(void){
     memset(&g_owned_alias,0,sizeof g_owned_alias);alias_entity_calls=alias_enemy_calls=0;alias_fail_registration=-1;
+    memset(&alias_test_published_tag,0,sizeof alias_test_published_tag);alias_test_published_tag.tags[0]=HF_TAG_NO_KILL_CREDIT;
     SetupNormalCatchup(CHAOS_BUGS,11,98u);
-    alias_test_api=*hf;alias_test_api.version=17;alias_test_api.add_entity=AliasTestAddEntity;alias_test_api.add_enemy=AliasTestAddEnemy;
+    alias_test_api=*hf;alias_test_api.version=20;alias_test_api.register_entity=AliasTestRegisterEntity;alias_test_api.record=AliasTestRecord;alias_test_api.add_enemy=AliasTestAddEnemy;
     hf=&alias_test_api;CHECK(CdAliasRegister(&g_owned_alias,hf,self));CHECK(alias_entity_calls==3 && alias_enemy_calls==3);
     memset(alias_world,0,sizeof alias_world);memset(alias_level,0,sizeof alias_level);uintptr_t world=(uintptr_t)alias_world,level=(uintptr_t)alias_level;
     memcpy(g_arena_game+CD_LG_CONTEXT_RVA,&world,8);memcpy(alias_world+CD_LG_CONTEXT_OFF,&level,8);alias_level[CD_LG_DIFFICULTY_OFF]=11;
@@ -245,7 +252,7 @@ static void TestOwnedAliasMixedRosterLimit(void){
     g_mock.spawn_roster_row=MockSpawnRosterRow;g_mock.alive_override=MockAlive;memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
 static void TestOwnedAliasActualInitialization(void){
-    const HfApi* saved=hf;HfMod* saved_self=self;alias_test_api=*saved;alias_test_api.version=20;alias_test_api.add_entity=AliasTestAddEntity;alias_test_api.add_enemy=AliasTestAddEnemy;
+    const HfApi* saved=hf;HfMod* saved_self=self;alias_test_api=*saved;alias_test_api.version=20;alias_test_api.register_entity=AliasTestRegisterEntity;alias_test_api.record=AliasTestRecord;alias_test_api.add_enemy=AliasTestAddEnemy;
     memset(&g_owned_alias,0,sizeof g_owned_alias);alias_entity_calls=alias_enemy_calls=0;alias_fail_registration=-1;subscriptions=ticks=fail_subscription=0;g_mock_on_alias_kill=NULL;
     role=HF_SESSION_SOLO;game_state=HF_STATE_SHIP;CHECK(hellforge_mod_init(&alias_test_api,saved_self)==0);
     CHECK(g_owned_alias.enabled && alias_entity_calls==3 && alias_enemy_calls==3 && g_mock_on_alias_kill==OnOwnedAliasKill && ticks==1);

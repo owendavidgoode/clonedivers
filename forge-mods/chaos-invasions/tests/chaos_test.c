@@ -27,6 +27,17 @@ static float g_last_spawned_pose[3];
 static unsigned g_atte_spawn_seen, g_gunship_spawn_seen;
 static unsigned spawn_logs, spawn_summary_logs, spawn_unmapped_logs, transport_spawn_logs, wave_complete_logs, wave_timeout_logs;
 static unsigned air_run_logs, gunship_spawn_logs, skybox_orbital_logs;
+static unsigned beacon_spawn_logs, beacon_intercept_logs, beacon_refused_logs, beacon_hook_live_logs, chaos_init_0550_logs;
+static unsigned g_mock_orig_activate_calls = 0u, g_mock_chained_activate_calls = 0u, g_mock_hook_install_calls = 0u;
+static int g_mock_fail_hook_install = 0, g_mock_defer_hook_install = 0;
+static void** g_mock_deferred_original_slot = NULL;
+static HfFn_ActivateStratagemBeacon g_mock_installed_beacon_detour = NULL;
+static void* g_last_activate_mgr = NULL;
+static void* g_last_activate_rec = NULL;
+static int32_t g_last_activate_elem = 0;
+static uint32_t g_last_activate_thrower = 0u, g_last_activate_type = 0u;
+static const float* g_last_activate_pos = NULL;
+static uint64_t g_last_activate_s[4] = {0};
 static unsigned air_payload_wait_logs, air_payload_ok_logs, air_payload_expired_logs;
 static unsigned peer_observe_logs, host_migration_logs, peer_leave_logs;
 static unsigned role = HF_SESSION_SOLO, game_state = HF_STATE_MISSION;
@@ -149,6 +160,11 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_AIR_PAYLOAD_EXPIRED:")) ++air_payload_expired_logs;
     if (strstr(buf, "CHAOS_GUNSHIP_SPAWN:")) ++gunship_spawn_logs;
     if (strstr(buf, "CHAOS_SKYBOX_ORBITAL:")) ++skybox_orbital_logs;
+    if (strstr(buf, "CHAOS_BEACON_SPAWN:")) ++beacon_spawn_logs;
+    if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
+    if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
+    if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.50 ")) ++chaos_init_0550_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -204,6 +220,62 @@ static uintptr_t MockModuleBase(const char* name, size_t* size_out)
 {
     if (name && strcmp(name, "helldivers2.exe") == 0) return ExeBase(size_out);
     return GameBase(size_out);
+}
+
+static uint64_t MockOrigActivateStratagemBeacon(void* manager, int32_t element, uint32_t thrower,
+                                                const float* position, void* record, uint32_t type,
+                                                uint64_t s7, uint64_t s8, uint64_t s9, uint64_t s10)
+{
+    g_last_activate_mgr = manager;
+    g_last_activate_elem = element;
+    g_last_activate_thrower = thrower;
+    g_last_activate_pos = position;
+    g_last_activate_rec = record;
+    g_last_activate_type = type;
+    g_last_activate_s[0] = s7;
+    g_last_activate_s[1] = s8;
+    g_last_activate_s[2] = s9;
+    g_last_activate_s[3] = s10;
+    ++g_mock_orig_activate_calls;
+    return 0xCAFEBABE12345678ULL;
+}
+
+static uint64_t MockChainedActivateDetour(void* manager, int32_t element, uint32_t thrower,
+                                          const float* position, void* record, uint32_t type,
+                                          uint64_t s7, uint64_t s8, uint64_t s9, uint64_t s10)
+{
+    ++g_mock_chained_activate_calls;
+    return MockOrigActivateStratagemBeacon(manager, element, thrower, position, record, type, s7, s8, s9, s10) ^ 0xFFULL;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#else
+__declspec(noinline)
+#endif
+static uint64_t StompStackFrame(int depth)
+{
+    volatile uint64_t scrub[32];
+    for (int i = 0; i < 32; ++i) scrub[i] = 0xDEADDEADDEADDEADULL ^ (uint64_t)(depth * 37 + i);
+    return depth > 0 ? (scrub[0] ^ StompStackFrame(depth - 1)) : scrub[31];
+}
+
+static int MockHookFunction(HfMod* m, const char* name, void* detour, void** original, int32_t priority)
+{
+    (void)m; (void)priority;
+    ++g_mock_hook_install_calls;
+    if (g_mock_fail_hook_install || !name || !detour || !original) return 1;
+    if (strcmp(name, "ActivateStratagemBeacon") == 0) {
+        g_mock_installed_beacon_detour = (HfFn_ActivateStratagemBeacon)detour;
+        g_mock_deferred_original_slot = original;
+        if (g_mock_defer_hook_install) {
+            *original = NULL;
+        } else {
+            *original = (void*)MockOrigActivateStratagemBeacon;
+        }
+        return 0;
+    }
+    return 1;
 }
 
 static int MockSpawnExplosion(HfMod* m, uint32_t type, const float pos[3])
@@ -2762,7 +2834,9 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
 
     CHECK(g_ultrakill.d12_applied == 1);
-    CHECK(g_mock_d11_row.encounter_points == 1500.0f && g_mock_d11_row.patrol_cap[0] == 24u);
+    CHECK(UK_D12_ENCOUNTER_POINTS == 2800.0f && UK_D12_SPAWNER_COOLDOWN_S == 1.5f);
+    CHECK(g_mock_d11_row.encounter_points == UK_D12_ENCOUNTER_POINTS && g_mock_d11_row.patrol_cap[0] == UK_D12_PATROL_CAP);
+    CHECK(fabsf(g_mock_d11_row.spawner_cooldown - UK_D12_SPAWNER_COOLDOWN_S) < 0.001f);
     CHECK(g_mock_d11_row.major_objectives == 1u && g_mock_d11_row.optional_objectives == 5u);
     CHECK(fabsf(g_mock_d11_row.map_radius[0] - 2.000f) < 0.001f);
     CHECK(strcmp(UltrakillTextDetour(0x55AA0011u, NULL, NULL, NULL), "CLONE WARS") == 0);
@@ -3384,7 +3458,9 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     CHECK(d12s.row12->name_text == D12_NAME_TEXT_ID && d12s.row12->description_text == D12_NUM_TEXT_ID);
     CHECK(((const uint8_t*)d12s.row12)[0xECu] == 11u);
     CHECK(d12s.row12->major_objectives == 1u && d12s.row12->optional_objectives == 5u);
-    CHECK(fabsf(d12s.row12->encounter_points - 1500.0f) < 0.01f && fabsf(d12s.row12->map_radius[0] - 2.000f) < 0.001f);
+    CHECK(fabsf(d12s.row12->encounter_points - UK_D12_ENCOUNTER_POINTS) < 0.01f &&
+          fabsf(d12s.row12->spawner_cooldown - UK_D12_SPAWNER_COOLDOWN_S) < 0.01f &&
+          fabsf(d12s.row12->map_radius[0] - 2.000f) < 0.001f);
     CHECK(memcmp(d12s.row12->outposts, kExpectedRow12Outposts, sizeof kExpectedRow12Outposts) == 0);
     {
         float dist12[3] = {0};
@@ -3908,6 +3984,84 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             free(spliced);
         }
 
+        /* v0.5.48: Synchronous LoadEntities unwind (EntityLoaderDetour -> RegisterWeapons -> WriteRegisteredItems
+         * CREATE_ALWAYS clobber) MUST restore mixId=2686115976 immediately via ChaosPostLoadEntitiesSync() with
+         * zero Tick elapsed, AND pre-ship (< HF_STATE_SHIP) Tick MUST resync every frame regardless of poll timer! */
+        {
+            static const char kInitialReg[] =
+                "{\"format\":1,\"capacity\":{\"items\":40960,\"packages\":1024},\"customizeCards\":127,"
+                "\"items\":[{\"kind\":\"difficulty\",\"mixId\":3369641098,\"copyOf\":2695783738,\"level\":11,"
+                "\"mod\":\"skyeshade.hell-forge\",\"name\":\"skyeshade/hell_forge/hell_forge\"}],"
+                "\"attachments\":[],\"patterns\":[]}";
+            static const char kEntityLoaderClobber[] =
+                "{\"format\":1,\"capacity\":{\"items\":40960,\"packages\":1024},\"customizeCards\":127,"
+                "\"items\":["
+                "{\"kind\":\"weapon\",\"mixId\":123456789,\"copyOf\":111111,\"mod\":\"clonedivers.pack\",\"name\":\"dc15a\"},"
+                "{\"kind\":\"difficulty\",\"mixId\":3369641098,\"copyOf\":2695783738,\"level\":11,"
+                "\"mod\":\"skyeshade.hell-forge\",\"name\":\"skyeshade/hell_forge/hell_forge\"}"
+                "],\"attachments\":[],\"patterns\":[]}";
+
+            wchar_t wreg_clobber[MAX_PATH];
+            CHECK(MultiByteToWideChar(CP_UTF8, 0, reg_file, -1, wreg_clobber, MAX_PATH) > 0);
+
+            FILE* init_f = fopen(reg_file, "wb");
+            CHECK(init_f != NULL);
+            fputs(kInitialReg, init_f);
+            fclose(init_f);
+            ChaosEnsureD12SlotAndItemEx(1);
+            CHECK(g_d12_slot.item_registered == 1);
+
+            /* Simulate WriteRegisteredItems() in-place CREATE_ALWAYS + FILE_SHARE_READ during EntityLoaderDetour */
+            HANDLE hClobber = CreateFileW(wreg_clobber, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                                          CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            CHECK(hClobber != INVALID_HANDLE_VALUE);
+            DWORD clobber_written = 0u;
+            DWORD clobber_len = (DWORD)strlen(kEntityLoaderClobber);
+            CHECK(WriteFile(hClobber, kEntityLoaderClobber, clobber_len, &clobber_written, NULL) &&
+                  clobber_written == clobber_len);
+            CloseHandle(hClobber);
+
+            /* Zero Ticks elapsed, poll timer still positive -> ChaosPostLoadEntitiesSync() restores immediately */
+            g_d12_sync_poll = 0.25f;
+            ChaosPostLoadEntitiesSync();
+            CHECK(g_d12_slot.item_registered == 1);
+
+            FILE* rf = fopen(reg_file, "rb");
+            CHECK(rf != NULL);
+            char rbuf[4096] = {0};
+            size_t rlen = fread(rbuf, 1, sizeof(rbuf) - 1u, rf);
+            fclose(rf);
+            rbuf[rlen] = '\0';
+            CHECK(strstr(rbuf, "\"mixId\":123456789") != NULL);
+            CHECK(strstr(rbuf, "\"mixId\":3369641098") != NULL);
+            CHECK(strstr(rbuf, "\"mixId\":2686115976,\"copyOf\":2695783738,\"level\":12") != NULL);
+            CHECK(strstr(rbuf, "],\"attachments\":[],\"patterns\":[]}") != NULL);
+
+            /* Pre-ship (< HF_STATE_SHIP) fallback: clobber again with identical byte count or mtime and verify a
+             * single 8.3ms pre-ship Tick immediately restores mixId=2686115976 even when g_d12_sync_poll == 0.25f! */
+            hClobber = CreateFileW(wreg_clobber, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            CHECK(hClobber != INVALID_HANDLE_VALUE);
+            clobber_written = 0u;
+            CHECK(WriteFile(hClobber, kEntityLoaderClobber, clobber_len, &clobber_written, NULL) &&
+                  clobber_written == clobber_len);
+            CloseHandle(hClobber);
+
+            game_state = 0u; /* < HF_STATE_SHIP */
+            g_d12_sync_poll = 0.25f;
+            Tick(self, 1.0f / 120.0f, NULL);
+            rf = fopen(reg_file, "rb");
+            CHECK(rf != NULL);
+            memset(rbuf, 0, sizeof rbuf);
+            rlen = fread(rbuf, 1, sizeof(rbuf) - 1u, rf);
+            fclose(rf);
+            rbuf[rlen] = '\0';
+            CHECK(strstr(rbuf, "\"mixId\":123456789") != NULL);
+            CHECK(strstr(rbuf, "\"mixId\":3369641098") != NULL);
+            CHECK(strstr(rbuf, "\"mixId\":2686115976,\"copyOf\":2695783738,\"level\":12") != NULL);
+            game_state = HF_STATE_SHIP;
+        }
+
         api->logs_folder = NULL;
         g_mock_logs_dir[0] = '\0';
         game_state = HF_STATE_MISSION;
@@ -4216,7 +4370,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 12.0);
     CHECK(g_em_snap.walking_ai_slots == 430u);
     UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
-    CHECK(g_d12_slot.row12->patrol_cap[0] == 24u);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == UK_D12_PATROL_CAP);
 
     /* Regression: a D12 map with 800 static props must not shut its patrols,
      * foreign waves, or emergency shedder down as if those props were bots. */
@@ -4231,7 +4385,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     CHECK(g_em_snap.live_slots == 1231u && g_em_snap.walking_ai_slots == 430u);
     CHECK(g_em_snap.free_slots == 817u && g_em_snap.gwnav_reserve == 256u);
     UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
-    CHECK(g_d12_slot.row12->patrol_cap[0] == 24u);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == UK_D12_PATROL_CAP);
     uint64_t seaf = 0x75F7E96AF7DCD303ull; /* Trooper, NOT Pelican cargo. */
     memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 431u * 24u, &seaf, 8u);
     g_em_snap.valid = 0;
@@ -4409,6 +4563,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         /* A loading air-run bolt stays pending, then fires once when resident. */
         ChaosAirRunState saved_air = g_air_runs;
         memset(&g_air_runs, 0, sizeof g_air_runs);
+        memset(&g_pillar_ring, 0, sizeof g_pillar_ring);
         g_air_runs.friendly_cd_s = g_air_runs.enemy_cd_s = 100.0f;
         g_air_runs.strafe_burst_rem = 1;
         g_air_runs.strafe_is_friendly = 1;
@@ -5478,6 +5633,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         config.grace = saved_grace;
         clock_state.age = (double)config.grace;
         memset(&g_air_runs, 0, sizeof g_air_runs);
+        memset(&g_pillar_ring, 0, sizeof g_pillar_ring);
     }
 
 
@@ -5503,16 +5659,27 @@ static void TestV231PlaytestDeliverables(HfApi* api)
           g_air_runs.sortie_ring[1].kind == CHAOS_SORTIE_VULTURE);
     {
         const ChaosAirSortieCmd* c0 = &g_air_runs.sortie_ring[0];
-        /* Low-altitude dive: entry z+56 -> pass z+32 -> pull-up z+58, ~320 m track in 1.75 s (~183 m/s) */
-        CHECK(c0->p0[2] > c0->pm[2] && c0->p1[2] > c0->pm[2] && c0->dur_s > 1.5f && c0->dur_s < 2.1f);
+        const ChaosAirSortieCmd* c1 = &g_air_runs.sortie_ring[1];
+        /* Friendly ARC-170: -420m..+650m in 4.20 s (~254.8 m/s); Enemy Vulture slowed to -310m..+460m in 4.40 s (175.0 m/s)! */
+        CHECK(CHAOS_SORTIE_RING_CAP == 8);
+        CHECK(c0->p0[2] > c0->pm[2] && c0->p1[2] > c0->p0[2] && fabsf(c0->dur_s - 4.20f) < 0.05f);
+        CHECK(fabsf((c0->p0[2] - c0->pm[2]) - 124.0f) < 0.1f && fabsf((c0->p1[2] - c0->pm[2]) - 244.0f) < 0.1f);
         float tdx = c0->p1[0] - c0->p0[0], tdy = c0->p1[1] - c0->p0[1];
-        float spd = sqrtf(tdx * tdx + tdy * tdy) / c0->dur_s;
-        CHECK(spd >= 160.0f && spd <= 205.0f);
+        float chord = sqrtf(tdx * tdx + tdy * tdy);
+        float spd = chord / c0->dur_s;
+        CHECK(fabsf(chord - 1070.0f) < 0.5f && spd >= 245.0f && spd <= 265.0f);
+        float vdx = c1->p1[0] - c1->p0[0], vdy = c1->p1[1] - c1->p0[1];
+        float vchord = sqrtf(vdx * vdx + vdy * vdy);
+        float vspd = vchord / c1->dur_s;
+        CHECK(fabsf(c1->dur_s - 4.40f) < 0.05f && fabsf(vchord - 770.0f) < 0.5f && fabsf(vspd - 175.0f) < 0.5f);
+        /* 0.5.50: ZERO fake cylinder pillars in ring or ChaosAirSorties.values; 2 real native beacons spawned! */
+        CHECK(g_pillar_ring.count == 0);
+        CHECK(g_chaos_beacons.spawned_total >= 2u);
         char sortie_file[2048];
         snprintf(sortie_file, sizeof sortie_file, "%s\\Clonedivers\\ChaosAirSorties.values", fixture);
         FILE* sf = fopen(sortie_file, "rb");
         CHECK(sf != NULL);
-        char sbuf[2048] = {0};
+        char sbuf[4096] = {0};
         size_t sgot = fread(sbuf, 1, sizeof sbuf - 1u, sf);
         fclose(sf);
         sbuf[sgot] = 0;
@@ -5520,6 +5687,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         snprintf(want_sess, sizeof want_sess, "session=%lu\nstate=4\n", token);
         CHECK(strncmp(sbuf, want_sess, strlen(want_sess)) == 0);
         CHECK(strstr(sbuf, ",arc170,") != NULL && strstr(sbuf, ",vulture,") != NULL);
+        CHECK(strstr(sbuf, "\np=") == NULL && strstr(sbuf, ",blue,") == NULL && strstr(sbuf, ",red,") == NULL);
     }
     CHECK(g_ultrakill.enemy_gunships_spawned_total == 1u && g_air_runs.gunship_entities[0] != 0u);
     /* Gunship spawns airborne at ground_z (12.0f) + 35.0f = 47.0f! */
@@ -5600,11 +5768,17 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     CHECK(g_mock_beacon_calls == 0u);
     {
         unsigned expl_before_bombs = g_mock_explosion_calls;
+        g_air_runs.friendly_cd_s = g_air_runs.enemy_cd_s = 100.0f;
         /* >250 ms frame hitch clamps sortie_dt to 1/60s to stay locked to menu_bridge.lua's spline clock */
         float cd_before_hitch = g_air_runs.strafe_step_cd_s;
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.80f);
         CHECK(fabsf(g_air_runs.strafe_age_s - (1.0f / 60.0f)) < 1e-4f);
         CHECK(fabsf(g_air_runs.strafe_step_cd_s - (cd_before_hitch - (1.0f / 60.0f))) < 1e-4f);
+        for (int k = 0; k < 15; ++k) {
+            ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
+        }
+        /* Telegraph lead holds Y-Wing bomb release past 1.5s while the blue pillar warns nearby players */
+        CHECK(g_mock_explosion_calls == expl_before_bombs && g_air_runs.strafe_burst_rem == 8);
         for (int k = 0; k < 20; ++k) {
             ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
         }
@@ -5677,8 +5851,8 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
     CHECK(g_ultrakill.enemy_gunships_spawned_total == 2u); /* Capped at 2 concurrent gunships! */
 
-    /* Sortie ring caps at 4 entries and ResetMissionState publishes state=0 so Lua tears down every aircraft */
-    for (int k = 0; k < 6; ++k) {
+    /* Sortie ring caps at 8 entries and ResetMissionState publishes state=0 so Lua tears down every aircraft */
+    for (int k = 0; k < 10; ++k) {
         float tp[3] = {150.0f + (float)k, 200.0f, 12.0f}, td[2] = {1.0f, 0.0f};
         CHECK(ChaosDispatchLuaAirSortie(CHAOS_SORTIE_ARC170, tp, td, NULL, NULL, NULL) == 1);
     }
@@ -5732,8 +5906,13 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         float fdx = imp0[0] - 100.0f, fdy = imp0[1] - 200.0f;
         CHECK(sqrtf(fdx * fdx + fdy * fdy) >= 35.9f);
 
-        /* Advance through round firing + ground shell impacts */
+        /* Friendly native Blue stratagem beacon spawned; zero fake pillars, zero projectiles during first 2.0s telegraph */
+        CHECK(g_pillar_ring.count == 0 && g_chaos_beacons.spawned_total >= 1u);
         for (int step = 0; step < 20; ++step) {
+            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
+        }
+        CHECK(g_recent_proj_count == 0u && g_mock_explosion_calls == 0u);
+        for (int step = 0; step < 25; ++step) {
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
         }
         CHECK(g_mock_beacon_calls == beacons_before_orb); /* ZERO beacon calls! */
@@ -5764,7 +5943,12 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         memcpy(eimp0, g_skybox_orbitals.rounds[0].impact, 12);
         float edx = eimp0[0] - 100.0f, edy = eimp0[1] - 200.0f;
         CHECK(sqrtf(edx * edx + edy * edy) >= 21.9f); /* Survivable scatter >= 22 m! */
+        CHECK(g_pillar_ring.count == 0 && g_chaos_beacons.spawned_total >= 2u);
         for (int step = 0; step < 20; ++step) {
+            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
+        }
+        CHECK(g_recent_proj_count == 0u && g_mock_explosion_calls == 0u);
+        for (int step = 0; step < 25; ++step) {
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
         }
         CHECK(g_recent_proj_count >= 3u && g_recent_projs[0].type == HF_PROJECTILE_LAS58_TALON);
@@ -6477,6 +6661,47 @@ static void D12HealthMap38(void);
 #include "d12_physical39_test.inc"
 #include "recycler40_test.inc"
 #include "d12_ratio41_test.inc"
+static void TestD12CargoDebtDecay49(void)
+{
+    const HfApi* saved = hf;
+    D12Setup38(35);
+    uintptr_t game = (uintptr_t)g_arena_game;
+    g_native_faction = CHAOS_SQUIDS;
+    /* Mirror live Squid D12 telemetry: 35 known native Squids (-> foreign ratio cap 4) and 12 Bot cargo debt from Wave 1 */
+    clock_state.age = 40.0;
+    Ratio41View(0, 35, 0);
+    g_d12_owned_ever = 1;
+    g_d12_cargo_calls[CHAOS_BOTS] = 2u;
+    g_d12_cargo_troops[CHAOS_BOTS] = 12u;
+    /* Within the 50s transport arrival window, active cargo debt blocks duplicate Bot ratio admission */
+    CHECK(D12RatioAdmission(game, CHAOS_BOTS, 8) == 0);
+    clock_state.age = 89.9;
+    Ratio41View(0, 35, 0);
+    CHECK(D12RatioAdmission(game, CHAOS_BOTS, 8) == 0);
+    /* While a transport wave for Bots is still pending, ratio debt NEVER decays early */
+    g_pending.active = 1;
+    g_pending.is_transport = 1;
+    g_pending.faction = CHAOS_BOTS;
+    clock_state.age = 95.0;
+    Ratio41View(0, 35, 0);
+    CHECK(D12RatioAdmission(game, CHAOS_BOTS, 8) == 0);
+    /* Once transport is no longer pending and >=50s have elapsed, stale ratio lock decays while <=560 capacity debt stays */
+    g_pending.active = 0;
+    Ratio41View(0, 35, 0);
+    CHECK(D12RatioAdmission(game, CHAOS_BOTS, 8) == 4);
+    CHECK(g_d12_cargo_troops[CHAOS_BOTS] == 12u && D12UnseenPotential(0) >= 24);
+    /* Mission boundary clears any active cargo ratio lock immediately while preserving g_d12_cargo_troops */
+    g_d12_cargo_troops[CHAOS_BUGS] = 6u;
+    CHECK(D12ActiveCargoRatioTroops(CHAOS_BUGS) == 6u);
+    ResetMissionState();
+    CHECK(g_d12_cargo_troops[CHAOS_BUGS] == 6u && D12ActiveCargoRatioTroops(CHAOS_BUGS) == 0u);
+    memset(g_d12_cargo_calls, 0, sizeof g_d12_cargo_calls);
+    memset(g_d12_cargo_troops, 0, sizeof g_d12_cargo_troops);
+    g_d12_owned_ever = 0;
+    memset(&g_owned_alias, 0, sizeof g_owned_alias);
+    hf = saved;
+    ResetMissionState();
+}
 #include "d12_host_cardinality42_test.inc"
 #include "factory_mode_test.inc"
 
@@ -6540,6 +6765,45 @@ static void TestRespawnAirDirectOnly(HfApi* api) {
         game_state=HF_STATE_SHIP;ResetMissionState();CHECK(!g_d12_ground_grace.avatar && !g_d12_ground_grace.ready && g_d12_ground_grace.until==0);
         game_state=HF_STATE_MISSION;config.enabled=1;config.grace=7;clock_state.age=0;ChaosUpdateD12GroundGrace((uintptr_t)g_arena_game,&avatar,1);CHECK(g_d12_ground_grace.avatar==avatar && g_d12_ground_grace.until==30);
         printf("PASS %u new actual-air-service respawn-grace assertions\n",checks-before_checks);return;
+}
+
+static unsigned unissued_last_guard_refusals;
+static int RefuseOnlyAfterAliasReserve(uintptr_t address,void* buffer,size_t size){
+    if(address==(uintptr_t)g_director_mem+CHAOS_DIRECTOR_ROSTER_OFFSET && g_owned_alias.pending[0]>0){++unissued_last_guard_refusals;return 1;}
+    return MockRead(address,buffer,size);
+}
+static void TestUnissuedConstructorReservation(void){
+    unsigned first=checks;
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT,11);ResetMockCountersAndModState();g_d12_owned_ever=0;
+    uint8_t director[0x36c0]={0};float pos[3]={100,200,10};
+    CdAliasPool pool={0};pool.enabled=1;pool.pending[2]=pool.planned_pending[2]=pool.issued=4;
+    for(unsigned i=0;i<512;i++)director[0x6c0+i*24+0x12]=1;
+    CdAliasUnissuedCheckpoint c=CdAliasCheckpoint(&pool,2);CHECK(CdAliasReserveD12(&pool,2,560,420));
+    unsigned native_calls=g_roster_calls;int entered=-1;
+    CHECK(!CallSpawnRosterRowTracked(0,director,NULL,pos,3,0x3c,pos,0,&entered));
+    CHECK(!entered&&g_roster_calls==native_calls);CHECK(CdAliasCancelUnissued(&pool,2,c,entered));
+    CHECK(pool.pending[2]==4&&pool.planned_pending[2]==4&&pool.issued==4);
+    CHECK(!CdAliasCancelUnissued(&pool,2,c,0));
+    memset(director,0,sizeof director);g_mock_fail_read_addr=(uintptr_t)director+0x6c0;g_mock_fail_read_countdown=0;
+    c=CdAliasCheckpoint(&pool,2);CHECK(CdAliasReserveD12(&pool,2,560,420));entered=-1;
+    CHECK(!CallSpawnRosterRowTracked(0,director,NULL,pos,3,0x3c,pos,0,&entered));CHECK(!entered&&g_roster_calls==native_calls);CHECK(CdAliasCancelUnissued(&pool,2,c,entered));CHECK(pool.pending[2]==4);
+    g_mock_fail_read_addr=0;g_mock_fail_read_countdown=-1;
+    c=CdAliasCheckpoint(&pool,2);CHECK(CdAliasReserveD12(&pool,2,560,420));entered=-1;g_mock_return_roster_entities=0;
+    CHECK(!CallSpawnRosterRowTracked(0,director,NULL,pos,3,0x3c,pos,0,&entered));CHECK(entered&&g_roster_calls==native_calls+1);
+    CHECK(!CdAliasCancelUnissued(&pool,2,c,entered));CHECK(pool.pending[2]==5&&pool.issued==5);
+    CHECK(CdAliasBirth(&pool,2,777,1)==1);CHECK(pool.pending[2]==4&&pool.planned_pending[2]==4&&CdAliasKnown(&pool,2)==1);
+    CHECK(CdAliasBirth(&pool,2,777,2)==0&&pool.pending[2]==4);
+    CdAliasDeath(&pool,777);CHECK(CdAliasKnown(&pool,2)==0&&pool.pending[2]==4);
+    c=CdAliasCheckpoint(&pool,2);CHECK(CdAliasReserveD12(&pool,2,560,420));
+    ++pool.identity_count;CHECK(!CdAliasCancelUnissued(&pool,2,c,0));CHECK(pool.pending[2]==5);
+    D12Setup38(80);Ratio41View(0,0,80);unissued_last_guard_refusals=0;
+    HfApi refused_api=*hf;const HfApi* saved_api=hf;refused_api.read=RefuseOnlyAfterAliasReserve;hf=&refused_api;
+    ChaosSpawnJob job={0};job.faction=0;job.row_slot=0;job.flags=0x3c;job.pos[0]=250;job.pos[1]=250;job.pos[2]=20;job.target[0]=100;job.target[1]=100;job.target[2]=20;
+    CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));unsigned before_calls=g_roster_calls,before_issued=g_d12_mission_issued,before_pool=g_owned_alias.issued;
+    DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_director_mem);
+    CHECK(unissued_last_guard_refusals==1);CHECK(g_roster_calls==before_calls);CHECK(g_spawn_queue.count==0);CHECK(g_owned_alias.pending[0]==0&&g_owned_alias.planned_pending[0]==0);
+    CHECK(g_owned_alias.issued==before_pool&&g_d12_mission_issued==before_issued);hf=saved_api;
+    printf("PASS %u new exact unissued-wrapper reservation assertions\n",checks-first);
 }
 
 int main(int argc, char** argv)
@@ -6660,6 +6924,7 @@ int main(int argc, char** argv)
     api.function = OwnershipFunction;
     api.get_live = OwnershipLive;
     api.spawn_explosion = MockSpawnExplosion;
+    api.hook_function = MockHookFunction;
     api.is_authority=MockIsAuthority;api.entity_of_network=MockEntityOfNetwork;
 
     CHECK(hellforge_mod_init(NULL, (HfMod*)&ownership_test_api) == 1);
@@ -6684,12 +6949,14 @@ int main(int argc, char** argv)
     subscriptions = ticks = 0;
     CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 4 && ticks == 1);
     game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
+    if(getenv("CHAOS_UNISSUED_ONLY")){TestUnissuedConstructorReservation();printf("PASS %u setup+unissued checks\n",checks);return 0;}
     if(getenv("CHAOS_FACTORY_MODE_ONLY")){TestFactoryModeActualAir(&api);printf("PASS %u affected setup+factory mode checks\n",checks);return 0;}
     if(getenv("CHAOS_RESPAWN_AIR_ONLY")){TestRespawnAirDirectOnly(&api);printf("PASS %u affected setup+air checks\n",checks);return 0;}
     if(getenv("CHAOS_RECYCLER_PRESSURE_ONLY")){TestV040UltrakillD12PoolsAndCloneWarsTheater(&api);printf("PASS %u affected pressure/theater checks\n",checks);return 0;}
     TestD12HostCardinality42();
     if(getenv("CHAOS_HOST_CARDINALITY_ONLY")){printf("PASS %u HOST cardinality checks\n",checks);return 0;}
     TestD12Ratio41();
+    TestD12CargoDebtDecay49();
     if(getenv("CHAOS_D12_RATIO_ONLY")){printf("PASS %u D12 ratio checks\n",checks);return 0;}
     TestDeadOnlyRecycler40();
     if(getenv("CHAOS_RECYCLER_ONLY")){printf("PASS %u recycler checks\n",checks);return 0;}
@@ -6751,6 +7018,267 @@ int main(int argc, char** argv)
     TestV230OvernightDeliverables(&api);
     TestV231PlaytestDeliverables(&api);
     TestDirectorRosterExhaustion();
+
+    /* 0.5.50 Comprehensive Suite: Native 0x10631A43E2E7F735 Stratagem Beacons + Intercept vs Player Passthrough +
+     * Pin-Refusal Fail-Closed + D12 Clone Wars Quota/Cargo Window Expiry + Clones HMP Gunship Cap */
+    {
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.50") == 0);
+        CHECK(chaos_init_0550_logs >= 2u);
+
+        InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);
+        ResetMockCountersAndModState();
+        role = HF_SESSION_SOLO;
+        game_state = HF_STATE_MISSION;
+        api.hook_function = MockHookFunction;
+        g_mock_fail_hook_install = 0;
+        CHECK(ChaosInitNativeBeaconHook(&api, self) == 1);
+        CHECK(g_chaos_beacons.hook_installed == 1 && g_mock_installed_beacon_detour == ChaosHookActivateStratagemBeacon);
+        CHECK(ProveChaosRuntime() == 1);
+        g_em_snap.valid = 0;
+        ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, 50.0);
+
+        /* Populate mock StratagemInfo** table: verify Eagle (delivery==0) is skipped and Blue (beam=2) / Red (beam=1) Super Destroyer rows are selected */
+        static uint8_t s_fake_strat_rows[4][0x100];
+        static uintptr_t s_fake_strat_ptrs[256];
+        memset(s_fake_strat_rows, 0, sizeof s_fake_strat_rows);
+        memset(s_fake_strat_ptrs, 0, sizeof s_fake_strat_ptrs);
+        uint32_t deliv_eagle = 0u, deliv_sd = 2u, beam_red = 1u, beam_blue = 2u;
+        /* Make FX-12 look like delivery=0 (invalid) so EAT-17 (147) with delivery=2, beam=2 is selected! */
+        memcpy(s_fake_strat_rows[0] + 0x74u, &deliv_eagle, 4u);
+        memcpy(s_fake_strat_rows[0] + 0xD4u, &beam_blue, 4u);
+        memcpy(s_fake_strat_rows[1] + 0x74u, &deliv_sd, 4u);
+        memcpy(s_fake_strat_rows[1] + 0xD4u, &beam_blue, 4u);
+        /* Make OPS (118) delivery=0 so Orbital Gatling (4) with delivery=1, beam=1 is selected! */
+        uint32_t deliv_orb = 1u;
+        memcpy(s_fake_strat_rows[2] + 0x74u, &deliv_eagle, 4u);
+        memcpy(s_fake_strat_rows[2] + 0xD4u, &beam_red, 4u);
+        memcpy(s_fake_strat_rows[3] + 0x74u, &deliv_orb, 4u);
+        memcpy(s_fake_strat_rows[3] + 0xD4u, &beam_red, 4u);
+        s_fake_strat_ptrs[HF_STRATAGEM_FX12_SHIELD_GENERATOR_RELAY] = (uintptr_t)s_fake_strat_rows[0];
+        s_fake_strat_ptrs[HF_STRATAGEM_EAT17_EXPENDABLE_ANTITANK] = (uintptr_t)s_fake_strat_rows[1];
+        s_fake_strat_ptrs[HF_STRATAGEM_ORBITAL_PRECISION_STRIKE] = (uintptr_t)s_fake_strat_rows[2];
+        s_fake_strat_ptrs[HF_STRATAGEM_ORBITAL_GATLING_BARRAGE] = (uintptr_t)s_fake_strat_rows[3];
+        memcpy(g_arena_game + CHAOS_STRATAGEM_INFO_TABLE_RVA, s_fake_strat_ptrs, sizeof s_fake_strat_ptrs);
+
+        CHECK(ChaosSelectBeaconStratagemType((uintptr_t)g_arena_game, 1) == HF_STRATAGEM_EAT17_EXPENDABLE_ANTITANK);
+        CHECK(ChaosSelectBeaconStratagemType((uintptr_t)g_arena_game, 0) == HF_STRATAGEM_ORBITAL_GATLING_BARRAGE);
+
+        /* Spawn friendly Blue and enemy Red native beacons, then verify ActivateStratagemBeacon intercepts BOTH
+         * with return 0ULL (zero orig_activate calls) while passing a player's thrown beacon straight through! */
+        uint32_t no_ent = 0x7FFFFFFFu;
+        memcpy(g_arena_game + CHAOS_NO_ENTITY_RVA, &no_ent, 4u);
+        float bpos_blue[3] = {160.0f, 240.0f, 12.0f};
+        float bpos_red[3]  = {195.0f, 215.0f, 14.0f};
+        unsigned bsp_before = beacon_spawn_logs, bint_before = beacon_intercept_logs;
+        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 1, bpos_blue, 50.0) == 1);
+        uint32_t blue_eid = g_last_spawned_entity;
+        CHECK(g_last_spawned_resource == CHAOS_ENTITY_STRATAGEM_BEACON);
+        CHECK(fabsf(g_last_spawned_pose[2] - (12.0f + CHAOS_NATIVE_BEACON_DROP_Z_M)) < 0.05f);
+
+        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 0, bpos_red, 51.0) == 1);
+        uint32_t red_eid = g_last_spawned_entity;
+        CHECK(red_eid != 0u && red_eid != blue_eid && beacon_spawn_logs == bsp_before + 2u);
+
+        /* Fake StratagemBeaconManager (+0x38 = count, +0x60 = descs; slot 0 = blue_eid, slot 1 = player_eid) */
+        uint8_t fake_mgr[0x80] = {0};
+        uint8_t fake_desc0[24] = {0}, fake_desc1[24] = {0};
+        uintptr_t fake_descs[2] = {(uintptr_t)fake_desc0, (uintptr_t)fake_desc1};
+        uint32_t mgr_cnt = 2u, player_beacon_eid = 99111u, player_avatar = 101u;
+        memcpy(fake_desc0 + 8u, &blue_eid, 4u);
+        memcpy(fake_desc1 + 8u, &player_beacon_eid, 4u);
+        uintptr_t descs_ptr = (uintptr_t)fake_descs;
+        memcpy(fake_mgr + 0x38u, &mgr_cnt, 4u);
+        memcpy(fake_mgr + 0x60u, &descs_ptr, 8u);
+
+        g_mock_orig_activate_calls = 0u;
+        void* sentinel_rec = (void*)(uintptr_t)0x222233334444ULL;
+        const uint64_t kS7 = 0x1111222233334444ULL, kS8 = 0x5555666677778888ULL;
+        const uint64_t kS9 = 0x9999AAAABBBBCCCCULL, kS10 = 0xDDDDEEEEFFFF0001ULL;
+
+        /* 1) Chaos Blue beacon via manager slot 0 -> INTERCEPTED (returns 0, orig NOT called) */
+        CHECK(g_mock_installed_beacon_detour(fake_mgr, 0, no_ent, bpos_blue, sentinel_rec,
+                                             HF_STRATAGEM_EAT17_EXPENDABLE_ANTITANK, kS7, kS8, kS9, kS10) == 0ULL);
+        CHECK(g_mock_orig_activate_calls == 0u && beacon_intercept_logs == bint_before + 1u);
+
+        /* 2) Player stratagem at the EXACT SAME position & type as Red beacon (slot 1 -> player_beacon_eid != red_eid)
+         *    forwards all 10 register+stack arguments bit-for-bit and preserves full 64-bit return value! */
+        CHECK(g_mock_installed_beacon_detour(fake_mgr, 1, player_avatar, bpos_red, sentinel_rec,
+                                             HF_STRATAGEM_ORBITAL_GATLING_BARRAGE, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
+        CHECK(g_mock_orig_activate_calls == 1u && g_chaos_beacons.passthrough_total == 1u);
+        CHECK(g_last_activate_mgr == fake_mgr && g_last_activate_elem == 1 && g_last_activate_thrower == player_avatar &&
+              g_last_activate_pos == bpos_red && g_last_activate_rec == sentinel_rec &&
+              g_last_activate_type == HF_STRATAGEM_ORBITAL_GATLING_BARRAGE &&
+              g_last_activate_s[0] == kS7 && g_last_activate_s[1] == kS8 &&
+              g_last_activate_s[2] == kS9 && g_last_activate_s[3] == kS10);
+
+        /* 2b) Even with system thrower (no_ent), distinct mgr_eid (slot 1 -> player_beacon_eid != red_eid) NEVER
+         *     falls back to proximity matching! */
+        CHECK(g_mock_installed_beacon_detour(fake_mgr, 1, no_ent, bpos_red, sentinel_rec,
+                                             HF_STRATAGEM_ORBITAL_GATLING_BARRAGE, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
+        CHECK(g_mock_orig_activate_calls == 2u && g_chaos_beacons.passthrough_total == 2u);
+
+        /* 2c) Player Reinforce (124), Auto-Reinforce (124 + no_ent), and Heavy SEAF LAAT (element=-1, 116 & 150)
+         *     at the EXACT SAME position as an active Chaos beacon ALWAYS pass straight through! */
+        CHECK(g_mock_installed_beacon_detour(fake_mgr, 0, player_avatar, bpos_red, sentinel_rec,
+                                             HF_STRATAGEM_REINFORCEMENT_BEACON, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
+        CHECK(g_mock_installed_beacon_detour(fake_mgr, 2, no_ent, bpos_red, sentinel_rec,
+                                             HF_STRATAGEM_REINFORCEMENT_BEACON, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
+        CHECK(g_mock_installed_beacon_detour(fake_mgr, -1, no_ent, bpos_red, sentinel_rec,
+                                             HF_STRATAGEM_DROPOFF_SEAFSQUAD, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
+        CHECK(g_mock_installed_beacon_detour(fake_mgr, -1, player_avatar, bpos_red, sentinel_rec,
+                                             150u, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
+        CHECK(g_mock_orig_activate_calls == 6u && g_chaos_beacons.passthrough_total == 6u);
+
+        /* 3) Chaos Red beacon when descriptor read yields mgr_eid==0 (element=2 >= mgr_cnt) with system no_ent thrower
+         *    -> INTERCEPTED cleanly via secondary fallback! */
+        CHECK(g_mock_installed_beacon_detour(fake_mgr, 2, no_ent, bpos_red, sentinel_rec,
+                                             HF_STRATAGEM_ORBITAL_GATLING_BARRAGE, kS7, kS8, kS9, kS10) == 0ULL);
+        CHECK(g_mock_orig_activate_calls == 6u && beacon_intercept_logs == bint_before + 2u);
+
+        /* 4) 14.0s slot janitor expires tracking entries without calling RemoveEntity behind StratagemBeaconManager's back */
+        unsigned rem_before = g_remove_entity_calls;
+        ChaosServiceNativeBeacons((uintptr_t)g_arena_game, 70.0, 0);
+        CHECK(g_remove_entity_calls == rem_before);
+        for (int bi = 0; bi < CHAOS_MAX_NATIVE_BEACONS; ++bi) CHECK(!g_chaos_beacons.slots[bi].active);
+
+        /* 5) Deferred hook attachment ("waiting for the game's code" -> FnHooksTick -> HookChainAdd):
+         *    Proves original slot survives deep stack overwrites, fails closed before attachment, activates cleanly
+         *    once HellForge populates *original, and follows live chain re-pointing! */
+        g_mock_defer_hook_install = 1;
+        unsigned live_logs_before = beacon_hook_live_logs;
+        CHECK(ChaosInitNativeBeaconHook(&api, self) == 1);
+        CHECK(g_chaos_beacons.hook_queued == 1 && g_chaos_beacons.hook_installed == 0);
+        (void)StompStackFrame(16);
+        CHECK(g_mock_deferred_original_slot == (void**)&g_chaos_orig_activate);
+        CHECK(*g_mock_deferred_original_slot == NULL && ChaosBeaconHookReady() == 0);
+        unsigned sp_defer_before = g_req_entity_spawn_calls;
+        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 1, bpos_blue, 70.5) == 0);
+        CHECK(g_req_entity_spawn_calls == sp_defer_before);
+
+        /* Simulate FnHooksTick populating *original after game.dll unpacks */
+        *g_mock_deferred_original_slot = (void*)MockOrigActivateStratagemBeacon;
+        CHECK(ChaosBeaconHookReady() == 1 && g_chaos_beacons.hook_installed == 1);
+        CHECK(beacon_hook_live_logs == live_logs_before + 1u);
+        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 1, bpos_blue, 70.6) == 1);
+        ChaosServiceNativeBeacons((uintptr_t)g_arena_game, 90.0, 1);
+
+        /* Simulate HookChainAdd rewriting *original when HellForge's ActivateDetour attaches behind priority 1000 */
+        *g_mock_deferred_original_slot = (void*)MockChainedActivateDetour;
+        g_mock_chained_activate_calls = 0u;
+        CHECK(g_mock_installed_beacon_detour(fake_mgr, 1, player_avatar, bpos_blue, sentinel_rec,
+                                             HF_STRATAGEM_REINFORCEMENT_BEACON, kS7, kS8, kS9, kS10) ==
+              (0xCAFEBABE12345678ULL ^ 0xFFULL));
+        CHECK(g_mock_chained_activate_calls == 1u && g_last_activate_s[3] == kS10);
+        g_mock_defer_hook_install = 0;
+
+        /* 6) Fail-closed pin refusal when hook installation fails: spawns ZERO beacons and logs CHAOS_BEACON_PIN_REFUSED once */
+        g_mock_fail_hook_install = 1;
+        CHECK(ChaosInitNativeBeaconHook(&api, self) == 0 && g_chaos_beacons.hook_queued == 0 && g_chaos_beacons.hook_installed == 0);
+        unsigned sp_calls_before = g_req_entity_spawn_calls, bref_before = beacon_refused_logs;
+        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 1, bpos_blue, 71.0) == 0);
+        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 0, bpos_red, 72.0) == 0);
+        CHECK(g_req_entity_spawn_calls == sp_calls_before && beacon_refused_logs == bref_before + 1u);
+        g_mock_fail_hook_install = 0;
+        CHECK(ChaosInitNativeBeaconHook(&api, self) == 1);
+
+        /* 6) Clone Wars D12 quota floor, native starvation floor, hold-for-dropship, 30s transport pacing & 60s cargo decay */
+        {
+            int k[3] = {0, 42, 0}, p[3] = {0, 42, 0}, d[3] = {0, 0, 0};
+            /* Native Squids=42 (<58): Bots & Bugs each get floor 16, and once foreign >= 14, native gets reinforcement room! */
+            CHECK(ChaosD12CloneWarsRatioRoom(CHAOS_SQUIDS, k, p, d, CHAOS_BOTS, 80) == 16);
+            CHECK(ChaosD12CloneWarsRatioRoom(CHAOS_SQUIDS, k, p, d, CHAOS_BUGS, 80) == 16);
+            k[0] = p[0] = 14; k[2] = p[2] = 14;
+            CHECK(ChaosD12CloneWarsRatioChoose(CHAOS_SQUIDS, k, p, d, 7u, CHAOS_BOTS, 90) == CHAOS_SQUIDS);
+            CHECK(ChaosD12CloneWarsRatioRoom(CHAOS_SQUIDS, k, p, d, CHAOS_SQUIDS, 90) == (4 * 28 - 42));
+            /* At 400 native units, preserves exact 80/10/10 (50) and above 460 walking_plus_unseen falls back to n/8 */
+            int k400[3] = {0, 400, 0};
+            CHECK(ChaosD12CloneWarsRatioRoom(CHAOS_SQUIDS, k400, k400, d, CHAOS_BOTS, 420) == 50);
+            CHECK(ChaosD12CloneWarsRatioRoom(CHAOS_SQUIDS, k, p, d, CHAOS_BOTS, 470) == (42 / 8 - 14 < 0 ? 0 : 42 / 8 - 14));
+        }
+
+        /* Exercise live Clone Wars D12 recurring dropships across 60s cargo window expiry */
+        {
+            const HfApi* saved_hf = hf;
+            D12Setup38(64);
+            uintptr_t game = (uintptr_t)g_arena_game;
+            g_host_opts.loaded_from_file = 1;
+            g_host_opts.active_mode = CD_MODE_CLONES;
+            g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+            g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+            g_detected_mods_mode = CD_MODE_CLONES;
+            memset(g_d12_cargo_calls, 0, sizeof g_d12_cargo_calls);
+            memset(g_d12_cargo_troops, 0, sizeof g_d12_cargo_troops);
+            memset(g_d12_cargo_slot_until, 0, sizeof g_d12_cargo_slot_until);
+            memset(g_d12_cargo_slot_troops, 0, sizeof g_d12_cargo_slot_troops);
+            g_last_chaos_transport_age = -1000.0;
+            ChaosSpawnQueueReset(&g_spawn_queue);
+
+            float anch[3] = {250.0f, 250.0f, 20.0f}, tgt[3] = {100.0f, 100.0f, 20.0f};
+            /* 2-unit Bot trickle (14 live vs 16 target -> room=2 < 4) is HELD for dropship, NOT foot-queued! */
+            Ratio41View(14, 0, 64);
+            unsigned tr_before = g_transport_calls;
+            DispatchChaosWave(game, (uintptr_t)g_director_mem, CHAOS_BOTS, 12, 24, anch, tgt);
+            CHECK(g_transport_calls == tr_before && g_spawn_queue.count == 0u);
+
+            /* At room=6 (10 live vs 16 target), dispatches 1 flying CIS Dropship at age=200! */
+            clock_state.age = 200.0;
+            Ratio41View(10, 0, 64);
+            DispatchChaosWave(game, (uintptr_t)g_director_mem, CHAOS_BOTS, 12, 24, anch, tgt);
+            CHECK(g_transport_calls == tr_before + 1u && g_d12_cargo_calls[CHAOS_BOTS] == 1u);
+            g_pending.active = 0; ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_BOTS);
+
+            /* Within <30s global spacing (age=215), second transport is paced (held) */
+            clock_state.age = 215.0;
+            Ratio41View(8, 0, 64);
+            DispatchChaosWave(game, (uintptr_t)g_director_mem, CHAOS_BOTS, 12, 24, anch, tgt);
+            CHECK(g_transport_calls == tr_before + 1u);
+
+            /* At age=235 (>=30s), 2nd Bot dropship launches (reaching per-faction concurrent cap = 2) */
+            clock_state.age = 235.0;
+            Ratio41View(8, 0, 64);
+            DispatchChaosWave(game, (uintptr_t)g_director_mem, CHAOS_BOTS, 12, 24, anch, tgt);
+            CHECK(g_transport_calls == tr_before + 2u && g_d12_cargo_calls[CHAOS_BOTS] == 2u);
+            g_pending.active = 0; ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_BOTS);
+
+            /* Advance past 60s window TTL (age=305): both cargo windows expire -> 3rd & 4th CIS Dropships launch! */
+            clock_state.age = 305.0;
+            Ratio41View(6, 0, 64);
+            DispatchChaosWave(game, (uintptr_t)g_director_mem, CHAOS_BOTS, 12, 24, anch, tgt);
+            CHECK(g_transport_calls == tr_before + 3u && g_d12_cargo_calls[CHAOS_BOTS] == 1u);
+            g_pending.active = 0; ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_BOTS);
+
+            /* Verify Clones D12 with 0 native gunships spawns up to 2 shootable CIS HMP Gunships + Clone Wars air pacing! */
+            uint8_t cw_lg[0x3000] = {0}, cw_world[0xAF000] = {0};
+            uintptr_t cw_wptr = (uintptr_t)cw_world, cw_lptr = (uintptr_t)cw_lg;
+            memcpy(g_arena_game + CD_LG_CONTEXT_RVA, &cw_wptr, 8u);
+            memcpy(cw_world + CD_LG_CONTEXT_OFF, &cw_lptr, 8u);
+            cw_lg[CD_LG_DIFFICULTY_OFF] = 12u;
+            uint32_t avs[4] = {0}; float lpos[4][3] = {{100.0f, 200.0f, 10.0f}};
+            (void)CollectLivingPlayers(game, lpos, avs);
+            g_d12_ground_grace.ready = 1; g_d12_ground_grace.avatar = avs[0]; g_d12_ground_grace.until = 0.0;
+            config.air_runs_enabled = 1; config.grace = 7; landed = 1u;
+            memset(&g_air_runs, 0, sizeof g_air_runs);
+            memset(g_native_gunships, 0, sizeof g_native_gunships);
+            g_air_runs.eagle_pkg_requested = g_air_runs.eagle_pkg_resident = 1;
+            g_air_runs.gunship_pkg_requested = g_air_runs.gunship_pkg_resident = 1;
+            g_air_runs.friendly_cd_s = g_air_runs.enemy_cd_s = g_air_runs.gunship_cd_s = 0.05f;
+            unsigned gs_before_cw = g_gunship_spawn_seen;
+            ServiceTacticalAirRuns(game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, lpos, 1, 0.1f);
+            CHECK(g_gunship_spawn_seen == gs_before_cw + 1u);
+            CHECK(g_air_runs.friendly_cd_s >= 11.49f && g_air_runs.friendly_cd_s <= 16.05f);
+            CHECK(g_air_runs.enemy_cd_s >= 9.49f && g_air_runs.enemy_cd_s <= 13.55f);
+
+            memset(&g_owned_alias, 0, sizeof g_owned_alias);
+            memset(g_d12_cargo_calls, 0, sizeof g_d12_cargo_calls);
+            memset(g_d12_cargo_troops, 0, sizeof g_d12_cargo_troops);
+            hf = saved_hf;
+            ResetMissionState();
+            InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
+            ResetMockCountersAndModState();
+            role = HF_SESSION_SOLO; game_state = HF_STATE_MISSION;
+            config = ChaosDefaults(); Publish();
+        }
+    }
 
     /* Kill switch latch & token mismatch tests */
     FILE* f = fopen(bridge, "wb"); CHECK(f != NULL);

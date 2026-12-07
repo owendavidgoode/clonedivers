@@ -104,7 +104,10 @@ static int CaEmitter(const CaContext* c,uint32_t entity,int friendly)
        !CaHash(c,(uintptr_t)fm+0x12050u,entity,&fi) || fi>=1048576u ||
        !CaRead(c,(uintptr_t)fm+offsetof(HfFactionManager,masks),&masks,8) ||
        !CaRead(c,masks+(uintptr_t)fi*4u,&mask,4))return 0;
-    CaStage(c,"source_faction");if(friendly ? !(mask&1u) : ((mask&1u) || !(mask&0xeu)))return 0;
+    int faction_ok = friendly
+        ? (((mask & 1u) != 0u || (mask == 0u && c->resource == 0xc2d449ecf7facab1ULL)) && (mask & 0xeu) == 0u)
+        : ((mask & 1u) == 0u && (mask & 0xeu) != 0u);
+    CaStage(c,"source_faction");if(!faction_ok)return 0;
     HfFn_CreditorOf creditor=hf_fn_CreditorOf(c->mod);
     CaStage(c,"creditor_function");if(!creditor)return 0;
     uint64_t observed_creditor=creditor(NULL,entity);

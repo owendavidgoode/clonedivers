@@ -134,21 +134,22 @@ local function world_exists(s, w)
     return false
 end
 local function destroy_all_sortie_units(s)
-    if #active_sorties==0 then return end
-    for i=1,#active_sorties do
-        local a=active_sorties[i]
-        if a and a.world and a.unit and type(s)=='table' and type(s.World)=='table' and type(s.Unit)=='table' and
-           world_exists(s,a.world) then
-            local ok_a,alive=pcall(s.Unit.alive,a.unit)
-            if ok_a and alive then pcall(s.World.destroy_unit,a.world,a.unit) end
+    if #active_sorties>0 then
+        for i=1,#active_sorties do
+            local a=active_sorties[i]
+            if a and a.world and a.unit and type(s)=='table' and type(s.World)=='table' and type(s.Unit)=='table' and
+               world_exists(s,a.world) then
+                local ok_a,alive=pcall(s.Unit.alive,a.unit)
+                if ok_a and alive then pcall(s.World.destroy_unit,a.world,a.unit) end
+            end
         end
+        active_sorties={}
     end
-    active_sorties={}
 end
 -- Resource IDs must be IdString64 objects (cis_fleet.lua: IdString64.from_hex); a raw hex string would be
 -- re-hashed as a resource NAME. Fail closed (nil) when from_hex or can_get is unavailable.
-local function pick_resident_sortie_unit(s, kind)
-    local cands=SORTIE_UNITS[kind] or SORTIE_UNITS.arc170
+local function pick_resident_unit_from(s, cands)
+    if type(cands)~='table' then return nil end
     local ids=(type(s.IdString64)=='table') and s.IdString64 or nil
     local from_hex=ids and ids.from_hex or nil
     local can_get=(type(s.Application)=='table') and s.Application.can_get or nil
@@ -162,14 +163,10 @@ local function pick_resident_sortie_unit(s, kind)
     end
     return nil
 end
-local function spawn_sortie_aircraft(s, w, cmd)
-    local unit_hash=pick_resident_sortie_unit(s,cmd.kind)
-    if not unit_hash then return nil end
-    local cx=2*cmd.xm-0.5*(cmd.x0+cmd.x1)
-    local cy=2*cmd.ym-0.5*(cmd.y0+cmd.y1)
-    local cz=2*cmd.zm-0.5*(cmd.z0+cmd.z1)
-    local pos=s.Vector3(cmd.x0,cmd.y0,cmd.z0)
-    local rot=make_flight_quat(s,2*(cx-cmd.x0),2*(cy-cmd.y0),2*(cz-cmd.z0),0)
+local function pick_resident_sortie_unit(s, kind)
+    return pick_resident_unit_from(s, SORTIE_UNITS[kind] or SORTIE_UNITS.arc170)
+end
+local function spawn_checked_unit(s, w, unit_hash, pos, rot)
     local ok,unit=false,nil
     if type(s.Matrix4x4)=='table' and type(s.Matrix4x4.from_quaternion_position)=='function' then
         local ok_p,pose=pcall(s.Matrix4x4.from_quaternion_position,rot,pos)
@@ -186,6 +183,18 @@ local function spawn_sortie_aircraft(s, w, cmd)
             return nil
         end
     end
+    return unit
+end
+local function spawn_sortie_aircraft(s, w, cmd)
+    local unit_hash=pick_resident_sortie_unit(s,cmd.kind)
+    if not unit_hash then return nil end
+    local cx=2*cmd.xm-0.5*(cmd.x0+cmd.x1)
+    local cy=2*cmd.ym-0.5*(cmd.y0+cmd.y1)
+    local cz=2*cmd.zm-0.5*(cmd.z0+cmd.z1)
+    local pos=s.Vector3(cmd.x0,cmd.y0,cmd.z0)
+    local rot=make_flight_quat(s,2*(cx-cmd.x0),2*(cy-cmd.y0),2*(cz-cmd.z0),0)
+    local unit=spawn_checked_unit(s,w,unit_hash,pos,rot)
+    if not unit then return nil end
     -- Stingray's Lua Unit scene-graph bindings are 1-based (cis_fleet.lua); never pass 0.
     return {
         world=w,unit=unit,node=1,seq=cmd.seq,kind=cmd.kind,
@@ -223,7 +232,7 @@ local function service_air_sorties(dt)
         end
         local f=(active_session~=nil) and io.open(air_sorties_path,'rb') or nil
         if f then
-            local raw=f:read(2048) or ''
+            local raw=f:read(4096) or ''
             f:close()
             local f_sess=tonumber(raw:match('^session=(%d+)\n'))
             local f_state=tonumber(raw:match('\nstate=(%d+)\n'))
@@ -238,7 +247,7 @@ local function service_air_sorties(dt)
                         local d=tonumber(dur)
                         if seq and d and d>=0.4 and d<=8.0 and seq>last_sortie_seq then
                             last_sortie_seq=seq
-                            if #active_sorties<4 then
+                            if #active_sorties<8 then
                                 local spawned=spawn_sortie_aircraft(s,w,{
                                     seq=seq,kind=kind,
                                     x0=tonumber(x0) or 0,y0=tonumber(y0) or 0,z0=tonumber(z0) or 60,

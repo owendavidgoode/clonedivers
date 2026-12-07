@@ -2,8 +2,8 @@
   "format": 1,
   "id": "local.heavy-seaf-presence",
   "name": "Heavy SEAF Presence Everywhere",
-  "version": "1.2.0-clonedivers.13",
-  "description": "Heavy SEAF Presence 1.2.0-clonedivers.13 candidate for build25480438/SDK20: current Clones pack mode detection and first-failed-stage diagnostics for automatic anti-air and LAAT hull ownership. Native automatic SEAF credit remains unqualified; real player call-ins retained. Runtime qualification pending.",
+  "version": "1.2.0-clonedivers.15",
+  "description": "Heavy SEAF Presence 1.2.0-clonedivers.15 for build25480438/SDK20: 3-cohort SEAF LAAT approach & post-unload takeoff shootdowns, RideManager ramp-unload HP protection, and uncredited SEAF emitter fallback.",
   "gameplay": true,
   "code": {
     "dll": "heavy_seaf_presence.dll",

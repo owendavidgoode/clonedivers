@@ -2764,7 +2764,7 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
 
     CHECK(g_ultrakill.d12_applied == 1);
-    CHECK(g_mock_d11_row.encounter_points == 1500.0f && g_mock_d11_row.patrol_cap[0] == 24u);
+    CHECK(g_mock_d11_row.encounter_points == UK_D12_ENCOUNTER_POINTS && g_mock_d11_row.patrol_cap[0] == UK_D12_PATROL_CAP);
     CHECK(g_mock_d11_row.major_objectives == 1u && g_mock_d11_row.optional_objectives == 5u);
     CHECK(fabsf(g_mock_d11_row.map_radius[0] - 2.000f) < 0.001f);
     CHECK(strcmp(UltrakillTextDetour(0x55AA0011u, NULL, NULL, NULL), "CLONE WARS") == 0);
@@ -3386,7 +3386,7 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     CHECK(d12s.row12->name_text == D12_NAME_TEXT_ID && d12s.row12->description_text == D12_NUM_TEXT_ID);
     CHECK(((const uint8_t*)d12s.row12)[0xECu] == 11u);
     CHECK(d12s.row12->major_objectives == 1u && d12s.row12->optional_objectives == 5u);
-    CHECK(fabsf(d12s.row12->encounter_points - 1500.0f) < 0.01f && fabsf(d12s.row12->map_radius[0] - 2.000f) < 0.001f);
+    CHECK(fabsf(d12s.row12->encounter_points - UK_D12_ENCOUNTER_POINTS) < 0.01f && fabsf(d12s.row12->map_radius[0] - 2.000f) < 0.001f);
     CHECK(memcmp(d12s.row12->outposts, kExpectedRow12Outposts, sizeof kExpectedRow12Outposts) == 0);
     {
         float dist12[3] = {0};
@@ -4218,7 +4218,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age + 12.0);
     CHECK(g_em_snap.walking_ai_slots == 430u);
     UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
-    CHECK(g_d12_slot.row12->patrol_cap[0] == 24u);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == UK_D12_PATROL_CAP);
 
     /* Regression: a D12 map with 800 static props must not shut its patrols,
      * foreign waves, or emergency shedder down as if those props were bots. */
@@ -4233,7 +4233,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     CHECK(g_em_snap.live_slots == 1231u && g_em_snap.walking_ai_slots == 430u);
     CHECK(g_em_snap.free_slots == 817u && g_em_snap.gwnav_reserve == 256u);
     UltrakillSyncMissionTheater((uintptr_t)g_arena_game, (uintptr_t)g_director_mem, 0.1f);
-    CHECK(g_d12_slot.row12->patrol_cap[0] == 24u);
+    CHECK(g_d12_slot.row12->patrol_cap[0] == UK_D12_PATROL_CAP);
     uint64_t seaf = 0x75F7E96AF7DCD303ull; /* Trooper, NOT Pelican cargo. */
     memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 431u * 24u, &seaf, 8u);
     g_em_snap.valid = 0;
@@ -5491,16 +5491,15 @@ static void TestV231PlaytestDeliverables(HfApi* api)
           g_air_runs.sortie_ring[1].kind == CHAOS_SORTIE_VULTURE);
     {
         const ChaosAirSortieCmd* c0 = &g_air_runs.sortie_ring[0];
-        /* Low-altitude dive: entry z+56 -> pass z+32 -> pull-up z+58, ~320 m track in 1.75 s (~183 m/s) */
-        CHECK(c0->p0[2] > c0->pm[2] && c0->p1[2] > c0->pm[2] && c0->dur_s > 1.5f && c0->dur_s < 2.1f);
+        CHECK(c0->p0[2] > c0->pm[2] && c0->p1[2] > c0->p0[2] && fabsf(c0->dur_s - 4.20f) < 0.05f);
         float tdx = c0->p1[0] - c0->p0[0], tdy = c0->p1[1] - c0->p0[1];
         float spd = sqrtf(tdx * tdx + tdy * tdy) / c0->dur_s;
-        CHECK(spd >= 160.0f && spd <= 205.0f);
+        CHECK(spd >= 245.0f && spd <= 265.0f);
         char sortie_file[2048];
         snprintf(sortie_file, sizeof sortie_file, "%s\\Clonedivers\\ChaosAirSorties.values", fixture);
         FILE* sf = fopen(sortie_file, "rb");
         CHECK(sf != NULL);
-        char sbuf[2048] = {0};
+        char sbuf[4096] = {0};
         size_t sgot = fread(sbuf, 1, sizeof sbuf - 1u, sf);
         fclose(sf);
         sbuf[sgot] = 0;
@@ -5588,12 +5587,13 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     CHECK(g_mock_beacon_calls == 0u);
     {
         unsigned expl_before_bombs = g_mock_explosion_calls;
+        g_air_runs.friendly_cd_s = g_air_runs.enemy_cd_s = 100.0f;
         /* >250 ms frame hitch clamps sortie_dt to 1/60s to stay locked to menu_bridge.lua's spline clock */
         float cd_before_hitch = g_air_runs.strafe_step_cd_s;
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.80f);
         CHECK(fabsf(g_air_runs.strafe_age_s - (1.0f / 60.0f)) < 1e-4f);
         CHECK(fabsf(g_air_runs.strafe_step_cd_s - (cd_before_hitch - (1.0f / 60.0f))) < 1e-4f);
-        for (int k = 0; k < 20; ++k) {
+        for (int k = 0; k < 35; ++k) {
             ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
         }
         CHECK(g_air_runs.strafe_burst_rem == 0);
@@ -5665,8 +5665,8 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
     CHECK(g_ultrakill.enemy_gunships_spawned_total == 2u); /* Capped at 2 concurrent gunships! */
 
-    /* Sortie ring caps at 4 entries and ResetMissionState publishes state=0 so Lua tears down every aircraft */
-    for (int k = 0; k < 6; ++k) {
+    /* Sortie ring caps at 8 entries and ResetMissionState publishes state=0 so Lua tears down every aircraft */
+    for (int k = 0; k < 10; ++k) {
         float tp[3] = {150.0f + (float)k, 200.0f, 12.0f}, td[2] = {1.0f, 0.0f};
         CHECK(ChaosDispatchLuaAirSortie(CHAOS_SORTIE_ARC170, tp, td, NULL, NULL, NULL) == 1);
     }
@@ -5721,7 +5721,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(sqrtf(fdx * fdx + fdy * fdy) >= 35.9f);
 
         /* Advance through round firing + ground shell impacts */
-        for (int step = 0; step < 20; ++step) {
+        for (int step = 0; step < 45; ++step) {
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
         }
         CHECK(g_mock_beacon_calls == beacons_before_orb); /* ZERO beacon calls! */
@@ -5752,7 +5752,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         memcpy(eimp0, g_skybox_orbitals.rounds[0].impact, 12);
         float edx = eimp0[0] - 100.0f, edy = eimp0[1] - 200.0f;
         CHECK(sqrtf(edx * edx + edy * edy) >= 21.9f); /* Survivable scatter >= 22 m! */
-        for (int step = 0; step < 20; ++step) {
+        for (int step = 0; step < 45; ++step) {
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
         }
         CHECK(g_recent_proj_count >= 3u && g_recent_projs[0].type == HF_PROJECTILE_LAS58_TALON);

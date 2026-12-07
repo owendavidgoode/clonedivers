@@ -1,7 +1,7 @@
 /* Actual quiet30 native36 metadata, synthetic delayed lifecycle; no live game. */
-static uint64_t FullAliasAddEntity(HfMod* mod,const HfEntity* e){
+static uint64_t FullAliasRegisterEntity(HfMod* mod,const HfEntityDef* e){
     (void)mod;int found=-1;for(int i=0;i<36;++i)if(!strcmp(e->name,kCdAliasNames[i]))found=i;
-    if(found<0)return CdAliasHash(e->name);CHECK(e->base==kCdAliasSpecs[found].base && !e->unit && !e->own_components && !e->behaviour && !e->model_from);++alias_entity_calls;return CdAliasHash(e->name);
+    if(found<0)return CdAliasHash(e->name);CHECK(e->size==sizeof *e && e->base==kCdAliasSpecs[found].base && !e->unit && !e->own_all && !e->behaviour && !e->behaviour_id && !e->model_from && e->add_tags && e->add_tags[0]==HF_TAG_NO_KILL_CREDIT && e->add_tags[1]==0);++alias_entity_calls;return CdAliasHash(e->name);
 }
 static int FullAliasAddEnemy(HfMod* mod,const HfEnemy* e){
     (void)mod;int found=-1;for(int i=0;i<36;++i)if(e->unit==g_owned_alias.resources[i])found=i;
@@ -18,7 +18,8 @@ static void FullAliasRow(uint8_t row[128],int index,int alias){
 }
 static void FullAliasSetup(int native){
     memset(&g_owned_alias,0,sizeof g_owned_alias);SetupNormalCatchup(native,11,98);alias_entity_calls=alias_enemy_calls=0;
-    alias_test_api=*hf;alias_test_api.version=17;alias_test_api.add_entity=FullAliasAddEntity;alias_test_api.add_enemy=FullAliasAddEnemy;hf=&alias_test_api;
+    memset(&alias_test_published_tag,0,sizeof alias_test_published_tag);alias_test_published_tag.tags[0]=HF_TAG_NO_KILL_CREDIT;
+    alias_test_api=*hf;alias_test_api.version=20;alias_test_api.register_entity=FullAliasRegisterEntity;alias_test_api.record=AliasTestRecord;alias_test_api.add_enemy=FullAliasAddEnemy;hf=&alias_test_api;
     CHECK(CdAliasRegister(&g_owned_alias,hf,self) && alias_entity_calls==36 && alias_enemy_calls==36);
     memset(alias_world,0,sizeof alias_world);memset(alias_level,0,sizeof alias_level);uintptr_t world=(uintptr_t)alias_world,level=(uintptr_t)alias_level;
     memcpy(g_arena_game+CD_LG_CONTEXT_RVA,&world,8);memcpy(alias_world+CD_LG_CONTEXT_OFF,&level,8);alias_level[CD_LG_DIFFICULTY_OFF]=11;g_normal_ownership_known=1;g_normal_population_dispatch=1;
@@ -105,7 +106,7 @@ static void TestFullAliasLifecycle34(void){
     memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();FullAliasSetup(CHAOS_BUGS);role=HF_SESSION_HOST;CHECK(!OwnedAliasLane(game,0));role=HF_SESSION_SOLO;alias_level[CD_LG_DIFFICULTY_OFF]=6;CHECK(!OwnedAliasLane(game,0));alias_level[CD_LG_DIFFICULTY_OFF]=12;CHECK(!OwnedAliasLane(game,0));
     memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
     /* Actual initialization and old SDK refusal; no invented private aliases. */
-    HfMod* saved_self=self;alias_test_api=*saved;alias_test_api.version=20;alias_test_api.add_entity=FullAliasAddEntity;alias_test_api.add_enemy=FullAliasAddEnemy;
+    HfMod* saved_self=self;alias_test_api=*saved;alias_test_api.version=20;alias_test_api.register_entity=FullAliasRegisterEntity;alias_test_api.record=AliasTestRecord;alias_test_api.add_enemy=FullAliasAddEnemy;
     alias_entity_calls=alias_enemy_calls=0;subscriptions=ticks=fail_subscription=0;role=HF_SESSION_SOLO;game_state=HF_STATE_SHIP;
     CHECK(hellforge_mod_init(&alias_test_api,saved_self)==0 && g_owned_alias.enabled && alias_entity_calls==36 && alias_enemy_calls==36 && ticks==1);
     memset(&g_owned_alias,0,sizeof g_owned_alias);alias_test_api.version=19;alias_entity_calls=alias_enemy_calls=0;subscriptions=ticks=0;

@@ -1,7 +1,8 @@
 param(
     [string]$Zig = 'D:\ClaudeWork\empire-forge\tie-prerequisites-astra\source\tools\zig',
     [string]$SdkRoot = 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk',
-    [string]$BuildRoot = 'D:\ClaudeWork\cache\tmp\empire-tie-switch-build-040',
+    [string]$BuildRoot = 'D:\ClaudeWork\cache\tmp\empire-tie-switch-build-041',
+    [string]$ClonesStagedRoot = 'D:\ClaudeWork\swarm-packs\clones-r28-fixes-01\patch40-staged-view',
     [string]$Out = (Join-Path $PSScriptRoot 'dist'),
     [switch]$RequireFiveTiers
 )
@@ -11,7 +12,7 @@ $zigExe = Join-Path $Zig 'zig.exe'
 if (!(Test-Path -LiteralPath $zigExe)) { throw "Offline Zig compiler not found at $zigExe" }
 if (!(Test-Path -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h'))) { throw "SDK v20 headers not found at $SdkRoot" }
 
-$workspace = Join-Path $BuildRoot 'workspace-0.4.0'
+$workspace = Join-Path $BuildRoot 'workspace-0.4.1'
 $stage = Join-Path $workspace 'mods\empire-tie-switch'
 $sdk = Join-Path $workspace 'app\sdk'
 $stagedData = Join-Path $BuildRoot 'staged-data'
@@ -23,7 +24,10 @@ New-Item -ItemType Directory -Force $BuildRoot, $sdk, $stage, $Out, $stagedData 
 Get-ChildItem -LiteralPath 'D:\ClaudeWork\empire-forge\empire-forge-r45-v4' -File | ForEach-Object {
     if ($_.Name -match '^[a-f0-9]{16}\.patch_\d+(\.stream|\.gpu_resources)?$') {
         $target = Join-Path $stagedData $_.Name
-        if (!(Test-Path -LiteralPath $target)) { New-Item -ItemType HardLink -Path $target -Target $_.FullName | Out-Null }
+        if (!(Test-Path -LiteralPath $target)) {
+            try { New-Item -ItemType HardLink -Path $target -Target $_.FullName -ErrorAction Stop | Out-Null }
+            catch { Copy-Item -LiteralPath $_.FullName -Destination $target -Force }
+        }
     }
 }
 Get-ChildItem -LiteralPath $assetInput -File | ForEach-Object {
@@ -77,13 +81,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Installable Empire candidate closure failed' }
     }
 
-    $clonesR26Root = 'D:\ClaudeWork\swarm-packs\clones-r26\staged\all-droids'
-    if (Test-Path -LiteralPath $clonesR26Root) {
+    $clonesRoot = if (Test-Path -LiteralPath $ClonesStagedRoot) { $ClonesStagedRoot } else { 'D:\ClaudeWork\swarm-packs\clones-r26\staged\all-droids' }
+    if (Test-Path -LiteralPath $clonesRoot) {
         foreach ($tier in @('full', 'lighter', 'reduced1024', 'reduced512', 'potato256')) {
-            $tierDir = Join-Path $clonesR26Root $tier
+            $tierDir = Join-Path $clonesRoot $tier
             if (Test-Path -LiteralPath $tierDir) {
                 & "$BuildRoot\tie_test.exe" --scan $tierDir | Tee-Object -FilePath "$BuildRoot\candidate-gate.log" -Append
-                if ($LASTEXITCODE -ne 0) { throw "Clonedivers r26 closure failed on tier $tier" }
+                if ($LASTEXITCODE -ne 0) { throw "Clonedivers closure failed on tier $tier" }
             }
         }
     }

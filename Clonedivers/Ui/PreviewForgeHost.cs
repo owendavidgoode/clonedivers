@@ -393,8 +393,8 @@ public sealed class PreviewForgeHost : IForgeUiHost
         [
             "EmpireDivers Difficulty 12 ('LEVEL 12: STORMTROOPER') + Clonedivers ('LEVEL 12: CLONE WARS') armed by default right after D11.",
             "Clonedivers & EmpireDivers: broader enemy variety, faction-balanced reinforcements, more frequent air support, and incoming stratagem notices.",
-            "Clonedivers r27: revised Acclamator and Lucrehulk models, clearer AT-TE visibility, and fleet scene transitions during hyperspace. EmpireDivers keeps its r56 appearance pack.",
-            "HellForge 0.5.0-beta (Engine 0.1.58 / Mod SDK 20): Shared Galactic War, 4,096-record EntityManager support, and 'Play Now, Sync Later' instant onboarding (Squad Code r18)."
+            "Clonedivers r28: opaque AT-TE hull material, Acclamator-free CIS fleet scene transitions, and Armored07 capital models. EmpireDivers keeps its r56 appearance pack.",
+            "HellForge 0.5.0-beta (Engine 0.1.58 / Mod SDK 20): Shared Galactic War, 4,096-record EntityManager support, and 'Play Now, Sync Later' instant onboarding (Squad Code r19)."
         ],
         IsFallback: false,
         ReleaseUrl: $"https://github.com/owendavidgoode/clonedivers/releases/tag/v{AppInfo.Version}"));

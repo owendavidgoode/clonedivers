@@ -5,6 +5,7 @@ Clonedivers/Resources/*.json text eol=crlf
 # Reproduce the tested bytes of these release inputs on every platform checkout.
 forge-mods/cis-fleet/src/cis_fleet.lua text eol=crlf
 Clonedivers/Resources/hellforge-clones-r27.json text eol=lf
+Clonedivers/Resources/hellforge-clones-r28.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r56.json text eol=lf
 # Keep the diagnostic package README byte-identical to its reviewed archive.
 forge-mods/chaos-invasions/README.md -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
@@ -135,4 +136,5 @@ forge-mods/chaos-invasions/tests/factory_mode_test.inc text eol=crlf
 forge-mods/faster-corpse-cleanup/build-offline.ps1 -text
 forge-mods/faster-corpse-cleanup/tests/live_protection_test.c -text
 forge-mods/faster-corpse-cleanup/tests/terminal_health_fixture.inc -text
+tools/qa-forge-package.sh text eol=lf
 .gitattributes text eol=lf

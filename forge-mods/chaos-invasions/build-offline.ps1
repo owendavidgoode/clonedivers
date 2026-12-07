@@ -112,13 +112,21 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Experimental owned-alias regression fixture failed' }
     } finally { $env:CHAOS_ALIAS_ONLY=$oldAlias }
 
-    # Run both ownership suites against this candidate's actual production headers.
-    foreach ($ownershipLane in @('attribution','diagnostic')) {
+    # Run all ownership & kill-credit suites against this candidate's actual production headers.
+    foreach ($ownershipLane in @('attribution','diagnostic','alias_registration','alias_publication','kill_credit_guard','map_capacity_guard')) {
         & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-function -I $sdk "$mod\tests\$($ownershipLane)_test.c" -o "$mod\build\$($ownershipLane)_test.exe"
         if ($LASTEXITCODE -ne 0) { throw "$ownershipLane fixture compilation failed" }
         & "$mod\build\$($ownershipLane)_test.exe" | Tee-Object "$mod\build\$ownershipLane-tests.log"
         if ($LASTEXITCODE -ne 0) { throw "$ownershipLane fixture failed" }
     }
+
+    $unissuedFixture=Join-Path $mod ('build\unissued-fixture-'+[guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force (Join-Path $unissuedFixture 'mods\.unpacked') | Out-Null
+    try {
+        $env:CHAOS_UNISSUED_ONLY='1'
+        & "$mod\build\chaos_test.exe" $unissuedFixture | Tee-Object "$mod\build\unissued-tests.log"
+        if ($LASTEXITCODE -ne 0) { throw 'Unissued constructor reservation fixture failed' }
+    } finally { $env:CHAOS_UNISSUED_ONLY=$null }
 
     $respawnFixture=Join-Path $mod ('build\respawn-air-fixture-'+[guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force (Join-Path $respawnFixture 'mods\.unpacked') | Out-Null
@@ -147,7 +155,7 @@ try {
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.45.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.50.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage

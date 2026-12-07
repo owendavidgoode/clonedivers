@@ -66,6 +66,12 @@
 #define UK_MIN_D12_MAP_RADIUS_FACTOR    1.900f /* Minimum D12 2.0x map scale floor */
 #define UK_D12_MAJOR_OBJECTIVES         1u
 #define UK_D12_OPTIONAL_OBJECTIVES      5u
+#define UK_D12_ENCOUNTER_POINTS         2800.0f
+#define UK_D12_GUARDFORCE_POINTS        1600.0f
+#define UK_D12_SPAWNER_COOLDOWN_S       1.5f
+#define UK_D12_PATROL_INTERVAL_S        12.0f
+#define UK_D12_PATROL_CAP               136u
+#define UK_D12_REINFORCE_CAP            160u
 
 #define UK_SPAWN_QUEUE_CAP          256u
 #define UK_MAX_SPAWNS_PER_FRAME     2u
@@ -321,9 +327,9 @@ static inline void UltrakillApplyDifficultyRow12(HfDifficultySettings* row, cons
      * prerequisite steps remain; actual HUD/map marker counts require current-mission qualification. */
     row->optional_objectives = UK_D12_OPTIONAL_OBJECTIVES;
     row->major_objectives = UK_D12_MAJOR_OBJECTIVES;
-    row->encounter_points = 1500.0f;
-    row->guardforce_points = 1150.0f;
-    row->spawner_cooldown = 10.0f;
+    row->encounter_points = UK_D12_ENCOUNTER_POINTS;
+    row->guardforce_points = UK_D12_GUARDFORCE_POINTS;
+    row->spawner_cooldown = UK_D12_SPAWNER_COOLDOWN_S;
     for (int i = 0; i < 4; ++i) {
         if (is_default_or_legacy && row->map_radius[i] >= UK_MIN_D12_MAP_RADIUS_FACTOR) {
             continue; /* Preserve HellForge Level 11's native >= 1.90x map_radius untouched */
@@ -333,10 +339,10 @@ static inline void UltrakillApplyDifficultyRow12(HfDifficultySettings* row, cons
         }
     }
     for (int f = 0; f < 3; ++f) {
-        row->patrol_interval[f] = 30.0f;
-        row->patrol_cap[f] = 24u;
+        row->patrol_interval[f] = UK_D12_PATROL_INTERVAL_S;
+        row->patrol_cap[f] = UK_D12_PATROL_CAP;
     }
-    uint32_t reinf_cap = 96u;
+    uint32_t reinf_cap = UK_D12_REINFORCE_CAP;
     memcpy((uint8_t*)row + UK_DIFF_REINFORCE_CAP_OFF, &reinf_cap, sizeof reinf_cap);
 }
 

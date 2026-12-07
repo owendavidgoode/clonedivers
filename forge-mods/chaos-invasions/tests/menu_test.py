@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the shipped Chaos 0.5.45 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
+"""Exercise the shipped Chaos 0.5.50 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
 from __future__ import annotations
 
 import ctypes
@@ -47,7 +47,7 @@ local function env()
         if allow_sortie_io and path=='X:/fixture/Clonedivers/ChaosAirSorties.values' then
             check(mode=='rb')
             if sortie_text==nil then return nil end
-            return {read=function(_,n) check(n==2048); return sortie_text end,close=function() end}
+            return {read=function(_,n) check(n==4096); return sortie_text end,close=function() end}
         end
         if allow_skybox_io and path=='X:/fixture/Clonedivers/ChaosSkyboxOrigins.values' then
             check(mode=='wb'); skybox_writes=skybox_writes+1; skybox_text=''
@@ -279,9 +279,43 @@ check(#spawned==7)
 e.stingray.Application.can_get=saved_can_get
 -- Malformed durations and non-resident units are refused without spawning
 e.stingray.Application.can_get=function() return false end
-sortie_text='session=123\nstate=4\ns=12,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,1.75\ns=13,vulture,0,0,60,0,0,40,1,1,60,99.0\n'
+sortie_text='session=123\nstate=4\ns=12,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,1.75\ns=13,vulture,0,0,60,0,0,40,1,1,60,99.0\np=1,blue,10,20,12,2.5\n'
 for _=1,12 do e.update(1/60) end
 check(#spawned==7)
+e.stingray.Application.can_get=saved_can_get
+-- 0.5.50: 8 concurrent extended climb-out sorties (9th capped cleanly) + 175 m/s Vulture spline;
+-- legacy p= blue/red cylinder pillar commands are completely ignored (zero fake cylinder pillars spawned!).
+RESIDENT['75b8932f980dd39c']=true
+RESIDENT['07e40fd5ccb24748']=true
+local scales=0
+e.stingray.Unit.set_local_scale=function(u,n,sc)
+    scales=scales+1; u.scale=sc
+end
+local before_50=#spawned
+local destroyed_50=destroyed
+local batch={'session=123\nstate=4\n'}
+batch[#batch+1]='s=21,vulture,-310.0,0.0,147.0,0.0,0.0,46.0,460.0,0.0,257.0,4.40\n'
+for idx=2,9 do
+    batch[#batch+1]=string.format('s=%d,arc170,-420.0,0.0,172.0,0.0,0.0,48.0,650.0,0.0,292.0,4.20\n',20+idx)
+end
+batch[#batch+1]='p=2,blue,120.0,240.0,12.0,2.50\np=3,red,-80.0,140.0,15.0,3.65\n'
+sortie_text=table.concat(batch)
+for _=1,6 do e.update(1/60) end
+-- Exactly 8 aircraft spawned (9th aircraft capped at 8, ZERO fake cylinder pillars spawned, ZERO scale calls!)
+check(#spawned==before_50+8 and scales==0)
+for idx=before_50+1,#spawned do
+    check(spawned[idx].hash~='75b8932f980dd39c' and spawned[idx].hash~='07e40fd5ccb24748')
+end
+check(spawned[before_50+1].hash=='5da3526b21f1dc24')
+-- Advance 3.0s (180 frames): 4.40s Vulture and 4.20s ARC-170 climb-out fighters are still climbing skyward!
+for _=1,180 do e.update(1/60) end
+local climb_v=spawned[before_50+1]
+local climb_a=spawned[before_50+2]
+check(live[climb_v]==true and climb_v.pos[1]>40 and climb_v.pos[3]>90)
+check(live[climb_a]==true and climb_a.pos[1]>100 and climb_a.pos[3]>100)
+-- Advance another 1.6s (96 frames): all 8 aircraft finish & clean up cleanly!
+for _=1,96 do e.update(1/60) end
+check(destroyed==destroyed_50+8)
 return checks
 '''
     program = 'local SOURCE=' + json.dumps(source) + '\n' + harness
@@ -306,7 +340,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.45',
+        'version': '0.5.50',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -314,7 +348,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.45); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.50); mocked IO; no game launch')
     return 0
 
 

@@ -456,6 +456,11 @@ static class ForgeClarityTests
         check(!HellForgeForm.FailureSummary("Copied 512 files in 408 ms").StartsWith("GitHub") &&
             HellForgeForm.FailureSummary("Response status code does not indicate success: 503 (Service Unavailable)").StartsWith("GitHub"),
             "non-HTTP 5xx/408 counts stay out of GitHub outages while real HTTP status failures still match");
+        check(HellForgeForm.FailureSummary("Close the official HellForge window, then continue. Your game copy and account will be kept.") == "Close the HellForge window before continuing." &&
+            HellForgeForm.FailureSummary("Close the official HellForge window before upgrading.") == "Close the HellForge window before continuing." &&
+            HellForgeForm.FailureSummary("End HD2/account sync before upgrading Forge.") == "Close Helldivers 2 and finish account sync before upgrading Forge." &&
+            HellForgeForm.FailureSummary("Wait for the Forge session/CLI to finish before upgrading.") == "Wait for the running Forge session to finish before upgrading.",
+            "upgrade idle checks produce specific actionable summaries instead of generic Session details fallback");
         Set(form, "lastStatus", readyStatus with { HasRun = true }); View(form);
 
         // 4c. F16 CLONEDIVERS_FORGE_PREFS env var isolation seam.

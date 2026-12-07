@@ -1,7 +1,19 @@
-/* Chaos Invasions 0.4.0 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
+/* Chaos Invasions 0.5.50 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
  * Pure C helpers have no engine dependencies and are directly unit-tested offline. */
 #ifndef CHAOS_POLICY_H
 #define CHAOS_POLICY_H
+
+#define CHAOS_MOD_VERSION "0.5.50"
+#define CHAOS_HAS_CLONE_WARS_D12_RATIO 1
+#define CHAOS_D12_CW_FOREIGN_DIVISOR 4
+#define CHAOS_D12_CW_FOREIGN_FLOOR 16
+#define CHAOS_D12_CW_WALKING_SOFT_CEIL 460
+#define CHAOS_D12_CW_NATIVE_STARVATION_FLOOR 58
+#define CHAOS_D12_CW_NATIVE_REINFORCE_BATCH 12
+#define CHAOS_D12_CW_MIN_TRANSPORT_SQ 4
+#define CHAOS_D12_CW_TRANSPORT_CD_S 30.0
+#define CHAOS_D12_CARGO_WINDOW_TTL_S 60.0
+#define CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS 3u
 
 #include <errno.h>
 #include <math.h>
@@ -213,6 +225,81 @@ static inline int ChaosD12RatioChoose(int native,const int known[3],const int po
     for(int f=0;f<3;++f){int room=ChaosD12RatioRoom(native,known,possible,deferred,f);if(room>best){best=room;chosen=f;}}
     if(chosen>=0 && chosen!=native && chosen==last){int other=3-native-chosen;if(other>=0 && other<3 && ChaosD12RatioRoom(native,known,possible,deferred,other)==best && (ready&(1u<<other)))chosen=other;}
     return chosen>=0 && (ready&(1u<<chosen))?chosen:-1;
+}
+
+/* Clone Wars / Stormtrooper D12 theater quota (calibrated across 900 Monte Carlo missions):
+ *   - Foreign target = max(known[native] / 4, 16) when walking_ai + unseen <= 460 (preserving >= 12% share
+ *     and >= 10 live units per off-planet faction even when native director dips on open maps), smoothly
+ *     tightening to known[native] / 8 above 460 so <= 560 walking-AI safety is untouched.
+ *   - Native target = max(4 * sum(foreign), 58) when known[native] < 58 so native director lulls trigger
+ *     Chaos native reinforcement waves instead of burning not_foreign_faction skips. */
+static inline int ChaosD12CloneWarsRatioRoom(int native, const int known[3], const int possible[3],
+                                             const int deferred[3], int faction, int walking_plus_unseen)
+{
+    if (native < 0 || native >= 3 || faction < 0 || faction >= 3 || !known || !possible || !deferred) return 0;
+    for (int f = 0; f < 3; ++f) {
+        if (known[f] < 0 || possible[f] < known[f] || deferred[f] < 0) return 0;
+    }
+    int64_t target = 0;
+    if (faction == native) {
+        for (int f = 0; f < 3; ++f) {
+            if (f != native) target += 4 * ((int64_t)possible[f] + deferred[f]);
+        }
+        if (walking_plus_unseen <= CHAOS_D12_CW_WALKING_SOFT_CEIL &&
+            known[native] + deferred[native] < CHAOS_D12_CW_NATIVE_STARVATION_FLOOR &&
+            target < CHAOS_D12_CW_NATIVE_STARVATION_FLOOR) {
+            target = CHAOS_D12_CW_NATIVE_STARVATION_FLOOR;
+        }
+    } else {
+        if (walking_plus_unseen <= CHAOS_D12_CW_WALKING_SOFT_CEIL) {
+            int64_t base8 = known[native] / 8;
+            int64_t cw = known[native] / CHAOS_D12_CW_FOREIGN_DIVISOR;
+            if ((known[native] > 0 || deferred[native] > 0) && cw < CHAOS_D12_CW_FOREIGN_FLOOR) {
+                cw = CHAOS_D12_CW_FOREIGN_FLOOR;
+            }
+            if (cw > 22) cw = 22;
+            target = base8 > cw ? base8 : cw;
+        } else {
+            target = known[native] / 8;
+        }
+    }
+    int64_t room = target - possible[faction] - deferred[faction];
+    return room <= 0 ? 0 : (room > INT32_MAX ? INT32_MAX : (int)room);
+}
+
+static inline int ChaosD12CloneWarsRatioChoose(int native, const int known[3], const int possible[3],
+                                               const int deferred[3], unsigned ready, int last,
+                                               int walking_plus_unseen)
+{
+    int chosen = -1, best = 0;
+    /* Prioritize off-planet foreign factions whenever they have >= 4 units of room (or >= 1 if native is healthy) */
+    for (int f = 0; f < 3; ++f) {
+        if (f == native || !(ready & (1u << f))) continue;
+        int room = ChaosD12CloneWarsRatioRoom(native, known, possible, deferred, f, walking_plus_unseen);
+        if (room > best) {
+            best = room;
+            chosen = f;
+        }
+    }
+    if (chosen >= 0 && chosen != native && chosen == last) {
+        int other = 3 - native - chosen;
+        if (other >= 0 && other < 3 && (ready & (1u << other))) {
+            int oroom = ChaosD12CloneWarsRatioRoom(native, known, possible, deferred, other, walking_plus_unseen);
+            if (oroom == best || (oroom >= CHAOS_D12_CW_MIN_TRANSPORT_SQ && best >= CHAOS_D12_CW_MIN_TRANSPORT_SQ)) {
+                chosen = other;
+                best = oroom;
+            }
+        }
+    }
+    /* When native population drops below starvation floor (58) and foreign deficits are small (< 4), reinforce native! */
+    if ((ready & (1u << native)) && best < CHAOS_D12_CW_MIN_TRANSPORT_SQ) {
+        int nroom = ChaosD12CloneWarsRatioRoom(native, known, possible, deferred, native, walking_plus_unseen);
+        if (nroom > best) {
+            chosen = native;
+            best = nroom;
+        }
+    }
+    return (chosen >= 0 && (ready & (1u << chosen))) ? chosen : -1;
 }
 
 /* Anti-repeat foreign faction selector: boosts the alternate foreign faction 2.5x after a wave of `last_foreign`

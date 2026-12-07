@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "hellforge_content.h"
 #define CD_ALIAS_N 36
 #define CD_ALIAS_PER_FACTION 32
 #define CD_ALIAS_TOTAL 64
@@ -16,6 +17,8 @@ typedef struct CdAliasPool {
     int initialized,enabled,blocked,ambiguous;
     uint64_t resources[CD_ALIAS_N];
     uintptr_t rows[CD_ALIAS_N];
+    /* Definition pointers must survive for the loader process lifetime. */
+    HfEntityDef no_credit_definitions[CD_ALIAS_N];
     unsigned pending[3],planned_pending[3],original_uncertain[3],issued,identity_count,death_count;
     uint32_t deaths[CD_ALIAS_DEATH_SLOTS];
     CdAliasIdentity identities[CD_ALIAS_IDENTITIES];
@@ -91,6 +94,18 @@ static inline int CdAliasCanReserve(const CdAliasPool* p,int f){
 static inline int CdAliasReserve(CdAliasPool* p,int f){
     if(!CdAliasCanReserve(p,f))return 0;++p->pending[f];++p->planned_pending[f];++p->issued;return 1;
 }
+/* Proof-limited rollback: only the exact untouched reservation whose wrapper
+ * reports native constructor NOT entered. Never use after native NULL/timeout. */
+typedef struct CdAliasUnissuedCheckpoint {unsigned pending,planned,issued,identities,deaths;} CdAliasUnissuedCheckpoint;
+static inline CdAliasUnissuedCheckpoint CdAliasCheckpoint(const CdAliasPool* p,int f){
+    CdAliasUnissuedCheckpoint c={p->pending[f],p->planned_pending[f],p->issued,p->identity_count,p->death_count};return c;
+}
+static inline int CdAliasCancelUnissued(CdAliasPool* p,int f,CdAliasUnissuedCheckpoint c,int entered){
+    if(entered || f<0 || f>=3 || p->pending[f]!=c.pending+1 ||
+       p->planned_pending[f]!=c.planned+1 || p->issued!=c.issued+1 ||
+       p->identity_count!=c.identities || p->death_count!=c.deaths)return 0;
+    --p->pending[f];--p->planned_pending[f];--p->issued;return 1;
+}
 /* D12 reuses the same producer identities with its existing560/420 policy,
  * never changing the normal64/32 admission function above. */
 static inline int CdAliasCanReserveD12(const CdAliasPool* p,int f,unsigned total,unsigned faction){
@@ -117,14 +132,19 @@ static inline int CdAliasBirth(CdAliasPool* p,int f,uint32_t entity,uint64_t upd
 static inline int CdAliasRegister(CdAliasPool* p,const HfApi* api,HfMod* mod){
     if(p->initialized){if(p->issued)p->ambiguous=1;return p->enabled && !p->ambiguous;}
     p->initialized=1;
-    if(!api || api->version<17 || api->size<offsetof(HfApi,add_enemy)+sizeof api->add_enemy || !api->add_entity || !api->add_enemy)return 0;
+    if(!api || api->version<17 || api->size<offsetof(HfApi,add_enemy)+sizeof api->add_enemy || !api->register_entity || !api->add_enemy)return 0;
     const uint32_t factions[3]={HF_ENEMY_AUTOMATONS,HF_ENEMY_ILLUMINATE,HF_ENEMY_TERMINIDS};
     for(int i=0;i<CD_ALIAS_N;++i){
         int f=i%3;const CdAliasSpec* spec=&kCdAliasSpecs[i];
-        HfEntity entity={sizeof entity};entity.base=spec->base;entity.name=kCdAliasNames[i];
-        p->resources[i]=api->add_entity(mod,&entity);
+        /* These existing private actor aliases are never player call-in bases.
+         * register_entity owns TagComponentData before adding the tag. */
+        static const uint64_t no_credit[]={HF_TAG_NO_KILL_CREDIT,0};
+        HfEntityDef* entity=&p->no_credit_definitions[i];
+        memset(entity,0,sizeof *entity);entity->size=sizeof *entity;
+        entity->base=spec->base;entity->name=kCdAliasNames[i];entity->add_tags=no_credit;
+        p->resources[i]=api->register_entity(mod,entity);
         if(!p->resources[i] || p->resources[i]!=CdAliasHash(kCdAliasNames[i])){p->blocked=1;return 0;}
-        HfEnemy enemy={sizeof enemy};enemy.name=kCdAliasNames[i];enemy.unit=p->resources[i];enemy.factions=factions[f];enemy.group=kCdAliasGroups[f];
+        HfEnemy enemy;memset(&enemy,0,sizeof enemy);enemy.size=sizeof enemy;enemy.name=kCdAliasNames[i];enemy.unit=p->resources[i];enemy.factions=factions[f];enemy.group=kCdAliasGroups[f];
         for(int d=0;d<HF_ENEMY_LEVELS;++d)enemy.weights[d]=spec->weights[d];
         enemy.cost=spec->cost;enemy.budget=spec->budget;enemy.size_class=spec->size;enemy.alive_cap=spec->cap;
         enemy.flags=spec->always_loaded?HF_ENEMY_ALWAYS_LOADED:0u;

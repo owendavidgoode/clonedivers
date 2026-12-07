@@ -1,5 +1,5 @@
 static void TestD12PhysicalAndGrace37(void){
- const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);static HfApi api37;api37=*hf;api37.version=17;hf=&api37;uintptr_t game=(uintptr_t)g_arena_game;alias_level[CD_LG_DIFFICULTY_OFF]=12;D12HealthMap38();g_last_foreign_faction=1;
+ const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);static HfApi api37;api37=*hf;api37.version=20;hf=&api37;uintptr_t game=(uintptr_t)g_arena_game;alias_level[CD_LG_DIFFICULTY_OFF]=12;D12HealthMap38();g_last_foreign_faction=1;
  ChaosRefreshEmSnapshot(game,clock_state.age);int planned[3];CHECK(ChaosReadRawPlannedPopulation(planned) && planned[2]==98);
  for(int i=0;i<3;++i){g_ultrakill.battalions[i].active=1;g_ultrakill.battalions[i].faction=0;g_ultrakill.battalions[i].unit_count=200;}
  CdAliasPool ledger=g_owned_alias;uint32_t free_before=g_em_snap.free_slots,walking=g_em_snap.walking_ai_slots;
@@ -7,7 +7,7 @@ static void TestD12PhysicalAndGrace37(void){
  ChaosSpawnJob job={0};job.faction=0;job.row_slot=0;job.pos[0]=250;job.pos[1]=250;for(int i=0;i<20;++i)CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));
  CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)!=CHAOS_BOTS);ChaosSpawnQueueReset(&g_spawn_queue);
  CHECK(!memcmp(&ledger,&g_owned_alias,sizeof ledger) && free_before==g_em_snap.free_slots && walking==g_em_snap.walking_ai_slots);
- role=HF_SESSION_HOST;CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)==CHAOS_BOTS); /*39 authoritative physical denominator*/role=HF_SESSION_SOLO;api37.version=16;CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)==ChooseTheaterPopulationFaction(game,CHAOS_BUGS,12,24));api37.version=17;
+ role=HF_SESSION_HOST;CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)==CHAOS_BOTS); /*39 authoritative physical denominator*/role=HF_SESSION_SOLO;api37.version=16;CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)==ChooseTheaterPopulationFaction(game,CHAOS_BUGS,12,24));api37.version=20;
  alias_level[CD_LG_DIFFICULTY_OFF]=11;CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,11,4)==ChooseTheaterPopulationFaction(game,CHAOS_BUGS,11,4));alias_level[CD_LG_DIFFICULTY_OFF]=12;
  memset(&g_ultrakill,0,sizeof g_ultrakill);clock_state.age=100;clock_state.next=101;config.grace=7;uint32_t avatar=77;
  ChaosUpdateD12GroundGrace(game,&avatar,1);CHECK(g_d12_ground_grace.until==130 && clock_state.next==130 && ChaosD12GroundGraceActive(game));
@@ -21,7 +21,7 @@ static void TestD12PhysicalAndGrace37(void){
  DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==requests && !memcmp(&before,&g_spawn_queue,sizeof before) && !memcmp(&ledger,&g_owned_alias,sizeof ledger));
  float player[4][3]={{100,100,20}};config.mission_budget=25000;g_ultrakill.surge_accum_s=2;ServiceUltrakillTheater(game,(uintptr_t)g_director_mem,CHAOS_BUGS,12,player,1,.016f);CHECK(g_roster_calls==requests && g_spawn_queue.count==4);
  clock_state.age=230;CHECK(!ChaosD12GroundGraceActive(game));DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls>requests && g_roster_calls-requests<=UK_MAX_SPAWNS_PER_FRAME && g_spawn_queue.count<4);
- role=HF_SESSION_HOST;g_d12_ground_grace.ready=0;CHECK(!ChaosD12GroundGraceActive(game));role=HF_SESSION_SOLO;api37.version=16;CHECK(!ChaosD12GroundGraceActive(game));api37.version=17;alias_level[CD_LG_DIFFICULTY_OFF]=11;CHECK(!ChaosD12GroundGraceActive(game));alias_level[CD_LG_DIFFICULTY_OFF]=12;
+ role=HF_SESSION_HOST;g_d12_ground_grace.ready=0;CHECK(!ChaosD12GroundGraceActive(game));role=HF_SESSION_SOLO;api37.version=16;CHECK(!ChaosD12GroundGraceActive(game));api37.version=20;alias_level[CD_LG_DIFFICULTY_OFF]=11;CHECK(!ChaosD12GroundGraceActive(game));alias_level[CD_LG_DIFFICULTY_OFF]=12;
  CHECK(!g_normal_uncertain[0] && !g_normal_uncertain[1]);ResetMissionState();CHECK(!g_d12_ground_grace.ready && !g_d12_ground_grace.avatar && g_d12_ground_grace.until==0);memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
  printf("D12_PHYSICAL37 actual_selector_virtual600_not_real_population=1 real_queue_fresh=1 batch20_24=unchanged grace30_fullavatar_sameid_noreset_generation_renews=1 unknown_no_credit=1 actual_queue_drain_zero_then_release=1 caps_debt_authority_unchanged=1\n");
 }

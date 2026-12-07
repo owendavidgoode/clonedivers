@@ -66,17 +66,16 @@ static void TestD12Mixed38(int cargo_debt){
  }
  printf("D12_MIXED38 cargo_debt=%d selector_batch24_queue_drain=actual native400_fixed_external=1 delay5s_lifetime300s born=%u killed=%u heavy=%u slotmask=%x first_ratio=%d known_living_qualifying=%u/%u issued=%u debt=%u rawwalking=%u\n",cargo_debt,born,killed,heavy,slots,first,qualifying,measured,g_d12_mission_issued,CdAliasOutstanding(&g_owned_alias),g_em_snap.walking_ai_slots);
  CHECK(born>150 && killed>80 && heavy>0 && first>=0 && first<180 && qualifying*100u>=80u*measured);if(cargo_debt){
-  /*41 lifetime originalcargo upperbound intentionally consumes12quota/faction.
-   * Replacement dips are measured above; preserve the original>=80% criterion. */
+  /* Capacity cargo debt (12/faction) stays permanent for <=560 safety, while ratio-lock debt decays after 50s so steady-state reaches 50. */
   CHECK(g_d12_cargo_troops[0]==12 && g_d12_cargo_troops[1]==12);
-  CHECK(CdAliasKnown(&g_owned_alias,0)+g_owned_alias.pending[0]==38 && CdAliasKnown(&g_owned_alias,1)+g_owned_alias.pending[1]==38);
+  CHECK(CdAliasKnown(&g_owned_alias,0)+g_owned_alias.pending[0]>38 && CdAliasKnown(&g_owned_alias,0)+g_owned_alias.pending[0]<=50 && CdAliasKnown(&g_owned_alias,1)+g_owned_alias.pending[1]>38 && CdAliasKnown(&g_owned_alias,1)+g_owned_alias.pending[1]<=50);
  }
  g_mock.spawn_roster_row=MockSpawnRosterRow;memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
 static void TestD12ScopeAndTick38(void){
  const HfApi* saved=hf;D12Setup38(98);uintptr_t game=(uintptr_t)g_arena_game;
  CHECK(D12OwnedScope(game));role=HF_SESSION_HOST;CHECK(!D12OwnedScope(game) && !OwnedAliasLane(game,0));role=HF_SESSION_JOINER;CHECK(!D12OwnedScope(game));role=HF_SESSION_SOLO;
- alias_test_api.version=16;CHECK(!D12OwnedScope(game));alias_test_api.version=17;
+ alias_test_api.version=16;CHECK(!D12OwnedScope(game));alias_test_api.version=20;
  for(int diff=1;diff<=11;++diff){alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)diff;CHECK(!D12OwnedScope(game));CHECK(OwnedAliasLane(game,0)==(diff>=7));}alias_level[CD_LG_DIFFICULTY_OFF]=12;
  g_d12_mission_issued=(unsigned)config.mission_budget;float a[3]={250,250,20},t[3]={100,100,20};CHECK(!EnqueueTheaterPlatoon(0,12,24,0x3cu,a,t));g_d12_mission_issued=0;
  ChaosSpawnJob job={0};job.faction=0;job.pos[0]=250;job.pos[1]=250;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));g_normal_ownership_known=0;unsigned before=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before && g_spawn_queue.count==1);g_normal_ownership_known=1;

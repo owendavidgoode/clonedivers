@@ -178,80 +178,80 @@ local function fresh()
     game=0;run(2);query_fault=false;unstable=false;include_owned=true
     native=replacement(4);camera_identity=false;camera_x=7;custom_filter=nil
     game=3;run(45)
-    check(count()==43 and mode()=='tracking','fresh bridge failed')
+    check(count()==41 and mode()=='tracking','fresh bridge failed')
 end
 
 -- Startup identity does not arm or prevent the ordinary three-second creation.
 run(45)
-check(count()==43 and mode()=='unarmed','startup identity suppressed the bridge')
+check(count()==41 and mode()=='unarmed','startup identity suppressed the bridge')
 camera_identity=false;run(10)
 check(mode()=='tracking' and ClonediversCisFleet.bridge_lifecycle.references==4,'reference baseline not armed')
 local baseline_spawn, baseline_destroy=spawned,destroyed
 local q0=query_calls
 for i=1,100 do camera_x=i%11+1;run(1)end
-check(spawned==baseline_spawn and destroyed==baseline_destroy and count()==43,'camera orbit rebuilt formation')
+check(spawned==baseline_spawn and destroyed==baseline_destroy and count()==41,'camera orbit rebuilt formation')
 check(query_calls-q0<=82,'reference polling exceeded four Hz')
 -- Camera identity alone is never a transit detector.
 camera_identity=true;run(20)
-check(count()==43 and spawned==baseline_spawn,'camera-only change suppressed fleet')
+check(count()==41 and spawned==baseline_spawn,'camera-only change suppressed fleet')
 camera_identity=false;run(5)
 -- Partial disappearance refreshes a qualified baseline without hiding anything.
 native[1]=replacement(1)[1];run(5)
-check(count()==43 and spawned==baseline_spawn and mode()=='tracking','partial loss hid fleet')
--- Simultaneous generation replacement retires only our43 cosmetic units.
+check(count()==41 and spawned==baseline_spawn and mode()=='tracking','partial loss hid fleet')
+-- Simultaneous generation replacement retires only our 41 cosmetic units.
 native=replacement(4);camera_identity=true;run(5)
-check(count()==0 and destroyed==baseline_destroy+43 and mode()=='retired','replacement did not retire formation')
+check(count()==0 and destroyed==baseline_destroy+41 and mode()=='retired','replacement did not retire formation')
 run(120)
 check(count()==0 and spawned==baseline_spawn,'respawned during identity-camera cinematic')
 -- Resource count is already nonzero, but only the stable bridge camera resumes it.
 camera_identity=false;run(20)
 check(count()==0 and mode()=='settling','resumed before stable camera interval')
 run(20)
-check(count()==43 and spawned==baseline_spawn+43 and mode()=='tracking','arrival did not rebuild once')
+check(count()==41 and spawned==baseline_spawn+41 and mode()=='tracking','arrival did not rebuild once')
 check(ClonediversCisFleet.bridge_lifecycle.generation==1,'generation evidence lost')
 -- Repeated travel uses fixed-size pools/reference sets, without runtime growth.
 for trip=2,11 do
     native=replacement(4);camera_identity=true;run(45)
     check(count()==0,'repeated transit not retired')
     camera_identity=false;run(40)
-    check(count()==43 and mode()=='tracking','repeated arrival not restored')
-    check(spawned-destroyed==43,'repeated lifecycle leaked units')
+    check(count()==41 and mode()=='tracking','repeated arrival not restored')
+    check(spawned-destroyed==41,'repeated lifecycle leaked units')
     check(ClonediversCisFleet.bridge_lifecycle.references==4,'reference set grew')
     check(ClonediversCisFleet.bridge_lifecycle.generation==trip,'generation counter incorrect')
 end
 -- Empty/unstable reference data conservatively preserves current behavior.
 local held=spawned
 native={};run(10)
-check(count()==43 and spawned==held and mode()=='unarmed','empty census permanently hid fleet')
+check(count()==41 and spawned==held and mode()=='unarmed','empty census permanently hid fleet')
 native=replacement(4);unstable=true;run(10)
-check(count()==43 and mode()=='unarmed','ambiguous equality hid fleet')
+check(count()==41 and mode()=='unarmed','ambiguous equality hid fleet')
 unstable=false;run(10);check(mode()=='tracking','did not rearm after ambiguity')
 -- A truncated API result disables only the heuristic; loops remain bounded.
 native=replacement(257);run(10)
-check(count()==43 and mode()=='unsupported','truncation hid fleet')
+check(count()==41 and mode()=='unsupported','truncation hid fleet')
 -- An observer exception after retirement must restore ordinary formation.
 fresh();native=replacement(4);camera_identity=true;run(5)
 check(count()==0,'fault precondition not retired')
 query_fault=true;run(45)
-check(count()==43 and mode()=='unsupported','observer error permanently hid retired fleet')
+check(count()==41 and mode()=='unsupported','observer error permanently hid retired fleet')
 check(not ClonediversCisFleet.status:find('stopped:',1,true),'observer error stopped the mod')
 -- Nonfinite camera values are unsupported, not an infinite cinematic wait.
 fresh();camera_x=0/0;run(10)
-check(count()==43 and mode()=='unsupported','nonfinite camera hid fleet')
+check(count()==41 and mode()=='unsupported','nonfinite camera hid fleet')
 -- Owned alternate Venators must be identifiable in both reference queries.
 fresh();game=0;run(2);custom_filter=function(h)return h~='7dcb6f44af36ada1'end
 include_owned=false;game=3;run(45)
-check(count()==43 and mode()=='unsupported','owned exclusion ambiguity hid fleet')
+check(count()==41 and mode()=='unsupported','owned exclusion ambiguity hid fleet')
 -- Surface scene and orbital origin behavior remain under the original lifecycle.
 include_owned=true;custom_filter=nil;game=4;run(45)
-check(count()==48 and ClonediversCisFleet.scene=='surface','surface formation changed')
-check(#ClonediversCisFleet.orbital_origins.friendly==5 and #ClonediversCisFleet.orbital_origins.enemy==5,'surface origins changed')
+check(count()==45 and ClonediversCisFleet.scene=='surface','surface formation changed')
+check(#ClonediversCisFleet.orbital_origins.friendly==2 and #ClonediversCisFleet.orbital_origins.enemy==5,'surface origins changed')
 game=3;native=replacement(4);camera_identity=false;run(45)
-check(count()==43 and #ClonediversCisFleet.orbital_origins.friendly==0,'return from surface changed')
+check(count()==41 and #ClonediversCisFleet.orbital_origins.friendly==0,'return from surface changed')
 -- Same-state world replacement discards reference state; no stale-world dereference.
 local old_units=ClonediversCisFleet.units
 world={};worlds={world};native=replacement(4);run(45)
-check(count()==43 and mode()=='tracking','world replacement did not rearm')
+check(count()==41 and mode()=='tracking','world replacement did not rearm')
 check(ClonediversCisFleet.bridge_lifecycle.generation==0,'world replacement kept stale reference generation')
 -- Shutdown during retirement stays stopped and preserves original return values.
 native=replacement(4);camera_identity=true;run(5);check(count()==0,'shutdown precondition')

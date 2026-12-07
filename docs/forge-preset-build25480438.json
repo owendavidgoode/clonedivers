@@ -4,9 +4,9 @@
   "HellForge": "0.5.0-beta",
   "Engine": "0.1.58",
   "Sdk": 20,
-  "GameplayCatalog": "build25480438-r18",
+  "GameplayCatalog": "build25480438-r19",
   "ContainsAccountData": false,
-  "Qualification": "DRAFT preset metadata: HellForge 0.5.0-beta / Engine 0.1.58 / Mod SDK 20, build25480438-r18, Empire r56 and Clones r27 across five texture tiers. Both catalogs include the FX12 source-size metadata correction; perceptual audio qualification remains pending. Clones r27 includes Armored07 capital models, neutral02 AT-TE material and fleet0.3.2 scene lifecycle. Existing enemy skin options, Delta Squad, Total War Chaos, Constant SEAF, difficulty selection, Shared Galactic War and EntityManager support remain. Native and targeted catalog checks passed; combined runtime, managed, CI and publication acceptance remain pending. No public release is implied by this file.",
+  "Qualification": "Release-candidate preset metadata: HellForge 0.5.0-beta / Engine 0.1.58 / Mod SDK 20, build25480438-r19, Empire r56 and Clones r28 across five texture tiers. Clones r28 folds opaque AT-TE hull material (patch_16), Acclamator-free cis_fleet.lua 0.3.3 (patch_35), fighter LODStep[0].vmax=100 (patch_40), 102-bank Wwise HIRC repair, and HMG heavy blaster cannon audio (patch_27) across all five tiers. Gameplay r19 updates Chaos Invasions 0.5.50, Star Wars Per-Attack Air Wing 0.4.1, Faster Corpse Cleanup 1.0.6-clonedivers.8, and Heavy SEAF Presence 1.2.0-clonedivers.15. Existing enemy skin options, Delta Squad, Total War Chaos, Constant SEAF, difficulty selection, Shared Galactic War and EntityManager support remain.",
   "Appearance": {
     "Mode": "empire",
     "Variants": [
@@ -57,8 +57,8 @@
         "all-covenant",
         "native-squids"
       ],
-      "Catalog": "2026.12.04-r27",
-      "CatalogSha256": "87fa56dc270d94487e346943bbd00a9955a03a18312246f8e5a78ad850679dc5"
+      "Catalog": "2026.12.06-r28",
+      "CatalogSha256": "25428857be1ebfff1c01ffdc967b5eec1cf69211756004194fdf2d6d507f1ba9"
     }
   },
   "Order": [
@@ -161,11 +161,11 @@
     {
       "Id": "clonedivers.empire-tie-switch",
       "Name": "Star Wars Per-Attack Air Wing (TIE & Republic)",
-      "Version": "0.4.0",
-      "ArchiveSha256": "06b5b3fc743c72c0bafc230b908999a314474761edce80508b29680624aef42d",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-tie-switch-0.4.0.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.4.0 per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship switching across Clones r26 101-part 5-tier closure + Imperial TIE Fighter & TIE Bomber switching across Empire r56 135-part 5-tier closure + slotless stratagem trait/linked_type guard + zero-CreateFileW mission guard; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "2ca96f7e5e2b4af9fe78a4b4a67872e492011dbdfe374c653866c24ec9b4685b",
+      "Version": "0.4.1",
+      "ArchiveSha256": "a5e4460050c7fbdda2f33aa95672923a744c74eb86b436b20ec470ca4d547aeb",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-06/empire-tie-switch-0.4.1.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.4.1 per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship switching across Clones r28 LOD vmax=100 101-part 5-tier closure + Imperial TIE Fighter & TIE Bomber switching across Empire r56 135-part 5-tier closure + slotless stratagem trait/linked_type guard + zero-CreateFileW mission guard; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "99a9c22199ccb8a48f9c461d7eb4d806f1e23c13e424011f8ba9e0791d8d2b33",
       "Optional": true,
       "Options": []
     },
@@ -216,11 +216,11 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.42",
-      "ArchiveSha256": "cc30eae9ce4f60e66546cf7cac1668bf1d178c8c6fd0178f770cfe3fb1c32ef6",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/chaos-invasions-0.5.42.zip",
-      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.42 retains positive-death-only recycling; solo actual-D12 SDK17+ recognized living primary anchors foreign admission, with current real promises debited; authoritative-host actual-D12 SDK16+ uses raw recognized counts and requested-cardinality clamps). Raw dead/unknown host primary and late uncorrelated cargo remain limitations. No strict living 80/10/10 guarantee, co-op runtime pass, join-freeze fix or universal disappearance-fix claim; full D12 mission completion remains unqualified",
-      "NativeContentHash": "64fe456ba6e7fcd03adde0ede9f75ebef5b32a12702b843e52273e3d52d1cafc",
+      "Version": "0.5.50",
+      "ArchiveSha256": "2c8768921b87a4b32a996d478f0c449065ed155a4e8da9d5e922136615214a4c",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-06/chaos-invasions-0.5.50.zip",
+      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.50 real native 0x10631A43E2E7F735 stratagem balls & sky beams with ActivateStratagemBeacon intercept, 60s decaying D12 dropship cargo windows, floor-backed D12 Clone Wars foreign quotas, shootable CIS HMP Gunship caps, 175 m/s Vulture air pacing, synchronous LoadEntities D12 unlock-item sync, and ConsumeDamageEvent/KillDispatch autonomous & SEAF kill-credit/Traitor guard); gameplay: true, optional default",
+      "NativeContentHash": "ecafccb67208b1551ddd08c9f2bad4fb4a7bbfb356a1c22ac016e983aac9b6f2",
       "Optional": true,
       "Options": []
     },
@@ -247,11 +247,11 @@
     {
       "Id": "local.faster-corpse-cleanup",
       "Name": "Faster Corpse Cleanup",
-      "Version": "1.0.6-clonedivers.7-diagnostic",
-      "ArchiveSha256": "ee5a82caf30de4c9416bdf0d9d61222b7e13686c5bebc00bbcca5f337afa5126",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/faster-corpse-cleanup-1.0.6-clonedivers.7-diagnostic.zip",
-      "License": "MIT; host-gated corpse cleanup with bounded exact-victim kill evidence and fresh generation-validated health observations sampled before unchanged removal decisions; unknown health never gates removal; diagnostic candidate only, disappearance and freeze fixes not established",
-      "NativeContentHash": "b9b73e83207148459fb188a3cec9be3d46282278c9d5ec14425d73b16217e1e1",
+      "Version": "1.0.6-clonedivers.8",
+      "ArchiveSha256": "f58c870dc20270a261c20e9f7adb134d56e9756e1efbc69373335d3d78004951",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-06/faster-corpse-cleanup-1.0.6-clonedivers.8.zip",
+      "License": "MIT; host-gated enemy corpse cleanup requiring current terminal health and full identity before removal while living and unknown candidates wait; bounded read budgets, relocated 2,048/4,096 EntityManager support and SOLO/HOST authority retained",
+      "NativeContentHash": "ae4a862036aa1b70fa22e5d04065ab10138baec78b5ac6d86c75f35ea7a40e25",
       "Options": []
     },
     {
@@ -267,11 +267,11 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.10",
-      "ArchiveSha256": "59fb2adc841f89d4c51f6853cb5ed8cd86c6aa9c305ed368562f0bdf2b93a6d7",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.10.zip",
-      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package, permitted per owner written-permission confirmation (1.2.0-clonedivers.10 selective LAAT survivor cohorts with bounded synthetic AA and native approach protection, real direct-hit shootdowns, catalogued crash effects39/153/81, confirmed cargo-release telemetry and extraction exclusions); gameplay true; offline qualified, sustained runtime acceptance pending",
-      "NativeContentHash": "40199226d3682bc4c3bde88c799efc435f97ebb0db959c8796ae7a208441e415",
+      "Version": "1.2.0-clonedivers.15",
+      "ArchiveSha256": "66fbe013b0a99c902d34d4b1a1b5ed033c68d29a76463f5747adc10b28c60e05",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-06/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.15.zip",
+      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.15 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
+      "NativeContentHash": "7ba25800be2be38b1cf4412d67f52aa1f99155f719e0685e8bd4f926c983aa1d",
       "Options": []
     },
     {
@@ -432,14 +432,14 @@
       "Name": "EmpireDivers 2026.12.04-r56",
       "Version": "",
       "ArchiveSha256": null,
-      "Source": "Pinned r55 Empire / draft r27 Clones appearance catalogs; exact source hashes recorded above",
+      "Source": "Pinned r56 Empire / r28 Clones appearance catalogs; exact source hashes recorded above",
       "License": "Not included in launcher package; verified download during setup",
       "NativeContentHash": null,
       "Options": []
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "DRAFT 19-download build25480438-r18 preset (9 required + 10 optional SDK-20 defaults, zero hf-mod.com URLs, Bingus Shared Loader last) + HellForge 0.5.0-beta (Engine 0.1.58 / Mod SDK 20) + Empire r56 & Clones r27 across 5 texture tiers; final combined source and installer validation pending",
+  "InstallerQualification": "19-download build25480438-r19 preset (9 required + 10 optional SDK-20 defaults, zero hf-mod.com URLs, Bingus Shared Loader last) + HellForge 0.5.0-beta (Engine 0.1.58 / Mod SDK 20) + Empire r56 & Clones r28 across 5 texture tiers",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

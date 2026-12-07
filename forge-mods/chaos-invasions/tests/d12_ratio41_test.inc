@@ -65,7 +65,7 @@ static void TestD12Ratio41(void){
  g_last_foreign_faction=1;g_ultrakill.battalions[0].active=1;g_ultrakill.battalions[0].faction=0;g_ultrakill.battalions[0].unit_count=24;g_ultrakill.battalions[0].ttl=100;g_ultrakill.battalions[0].pos[0]=150;g_ultrakill.battalions[0].pos[1]=150;
  ServiceVirtualBattalions(game,2,12,players,1,.01f);
  CHECK(g_spawn_queue.count==2 && g_ultrakill.promotions_total==2 && g_ultrakill.battalions[0].active && g_ultrakill.battalions[0].unit_count==22);
- role=HF_SESSION_HOST;CHECK(D12RatioAdmission(game,1,24)==2); /*42 host raw16 licenses at most2; existing queue is Bots.*/role=HF_SESSION_SOLO;alias_test_api.version=16;CHECK(D12RatioAdmission(game,1,24)==24);alias_test_api.version=17;alias_level[CD_LG_DIFFICULTY_OFF]=11;CHECK(D12RatioAdmission(game,1,24)==24);
+ role=HF_SESSION_HOST;CHECK(D12RatioAdmission(game,1,24)==2); /*42 host raw16 licenses at most2; existing queue is Bots.*/role=HF_SESSION_SOLO;alias_test_api.version=16;CHECK(D12RatioAdmission(game,1,24)==24);alias_test_api.version=20;alias_level[CD_LG_DIFFICULTY_OFF]=11;CHECK(D12RatioAdmission(game,1,24)==24);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
  printf("RATIO41 variable_native0_400 pending_primary_no_foreign_credit equilibrium_no_growth unknown_primary_no_credit actual_selector_enqueue_transport_partial scope_parity PASS\n");
 }

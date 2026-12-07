@@ -15,17 +15,25 @@ internal static class AppearanceCatalogTests
             using var output = new MemoryStream(); stream.CopyTo(output); return output.ToArray();
         }
         var currentBytes = Read("Clonedivers.HellForge.Manifest.json");
+        var r27Bytes = Read("Clonedivers.Tests.Clones.R27.Manifest.json");
         var oldBytes = Read("Clonedivers.Tests.Clones.R26.Manifest.json");
         var acceptedBytes = Read("Clonedivers.Tests.Clones.R27.Armored07.Manifest.json");
         var current = Manifest.Parse(Encoding.UTF8.GetString(currentBytes));
+        var r27 = Manifest.Parse(Encoding.UTF8.GetString(r27Bytes));
         var old = Manifest.Parse(Encoding.UTF8.GetString(oldBytes));
         var accepted = Manifest.Parse(Encoding.UTF8.GetString(acceptedBytes));
         var currentSha = Convert.ToHexString(SHA256.HashData(currentBytes)).ToLowerInvariant();
+        var r27Sha = Convert.ToHexString(SHA256.HashData(r27Bytes)).ToLowerInvariant();
         var oldSha = Convert.ToHexString(SHA256.HashData(oldBytes)).ToLowerInvariant();
         var acceptedSha = Convert.ToHexString(SHA256.HashData(acceptedBytes)).ToLowerInvariant();
-        check(currentSha == "87fa56dc270d94487e346943bbd00a9955a03a18312246f8e5a78ad850679dc5" &&
+        check(currentSha == "25428857be1ebfff1c01ffdc967b5eec1cf69211756004194fdf2d6d507f1ba9" &&
+            r27Sha == "87fa56dc270d94487e346943bbd00a9955a03a18312246f8e5a78ad850679dc5" &&
             acceptedSha == "50be8936ea11f6ff3638e4f31d704a24a4767a2c9cba36fef7865f52760f8240",
-            "draft r27 embeds lifecycle0.3.2 and exact corrected FX12 MAIN while preserving accepted Armored07 comparison bytes");
+            "r28 embeds opaque AT-TE patch_16, cis_fleet.lua 0.3.3 patch_35, fighter LOD vmax=100 patch_40, 102-bank Wwise HIRC repair and HMG blaster patch_27 while preserving exact r27 and Armored07 comparison bytes");
+        var r28InPlaceMainSlots = new HashSet<int> {
+            0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+            17, 18, 19, 20, 21, 22, 24, 25, 26, 28, 29, 30, 31, 40
+        };
         var correctedClones = new Dictionary<string, (string Before, string After, string Url)> {
             ["full"] = ("fbc1bf6dd540c70e35077b191912c6d73fcf6f9e4be821d64462287ff59f64a2", "77a33f1cf22aed0c49aec031784111feeadf11a1dfc024d17fb8c902b0c543ea", "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.04-r27-files/77a33f1cf22aed0c49aec031784111feeadf11a1dfc024d17fb8c902b0c543ea"),
             ["lighter"] = ("d50fba07ed6c27e83a610a7efb193404568dee57411efeab71b2b1f94cda03bc", "c760c7e8ea27c34cb21f4928c8fbb7c4136ebaf8050312db5db67ae66737807a", "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.04-r27-files/c760c7e8ea27c34cb21f4928c8fbb7c4136ebaf8050312db5db67ae66737807a"),
@@ -53,34 +61,55 @@ internal static class AppearanceCatalogTests
                 ["aimpoints"] = aimpoints, ["commandos"] = mode == "commandos"
             };
             var selected = HellForgePack.PinnedSelection(mode, tier, options);
+            var r27Selection = HellForgePack.Select(r27, r27Sha, mode, tier, options);
             var previous = HellForgePack.Select(old, oldSha, mode, tier, options);
             var acceptedSelection = HellForgePack.Select(accepted, acceptedSha, mode, tier, options);
             var count = enemy == "native" ? 43 : 48;
             var names = selected.Files.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
             var expected = Enumerable.Range(0, count).SelectMany(slot => new[] { "", ".stream", ".gpu_resources" }
                 .Select(suffix => $"9ba626afa44a3aa3.patch_{slot}{suffix}")).ToHashSet(StringComparer.Ordinal);
+            bool IsR28UpdatedMain(string name, out int expectedDeltaVsR27)
+            {
+                expectedDeltaVsR27 = 0;
+                if (name.Count(c => c == '.') != 1) return false; // .stream and .gpu_resources sidecars never change in r28
+                var slotNum = int.Parse(name.Split(".patch_")[1], System.Globalization.CultureInfo.InvariantCulture);
+                if (slotNum == 16) { expectedDeltaVsR27 = -2672; return true; }
+                if (slotNum == 27) { expectedDeltaVsR27 = 449968; return true; }
+                if (slotNum == 35 && enemy != "native") { expectedDeltaVsR27 = -480; return true; }
+                if (slotNum == 39 && squid == "mixed") { expectedDeltaVsR27 = 0; return true; }
+                return r28InPlaceMainSlots.Contains(slotNum);
+            }
             var unchanged = previous.Files.All(before => {
                 var slot = before.Name.Split(".patch_")[1].Split('.')[0];
-                if (before.Name == "9ba626afa44a3aa3.patch_22")
-                    return CorrectedClonesMain(before, selected.Files.Single(f => f.Name == before.Name), tier);
-                if (slot == "16" || (slot == "35" && enemy != "native")) return true;
+                if (slot == "16" || (slot == "35" && enemy != "native") || IsR28UpdatedMain(before.Name, out _)) return true;
                 var after = selected.Files.Single(f => f.Name == before.Name);
+                return before.Sha256 == after.Sha256 && before.Size == after.Size && before.Url == after.Url;
+            });
+            var r28DeltaOnly = r27Selection.Files.All(before => {
+                var after = selected.Files.Single(f => f.Name == before.Name);
+                if (IsR28UpdatedMain(before.Name, out var expectedDelta))
+                    return after.Size - before.Size == expectedDelta && after.Sha256 != before.Sha256 &&
+                        after.Url.Contains("/pack-2026.12.06-r28-files/", StringComparison.Ordinal);
                 return before.Sha256 == after.Sha256 && before.Size == after.Size && before.Url == after.Url;
             });
             var lifecycleOnly = acceptedSelection.Files.All(before => {
                 var after = selected.Files.Single(f => f.Name == before.Name);
-                if (before.Name == "9ba626afa44a3aa3.patch_22") return CorrectedClonesMain(before, after, tier);
                 if (before.Name == "9ba626afa44a3aa3.patch_35" && enemy != "native")
-                    return after.Size - before.Size == 9744 && after.Sha256 != before.Sha256;
+                    return after.Size - before.Size == 9264 && after.Sha256 != before.Sha256;
+                if (IsR28UpdatedMain(before.Name, out var expectedDelta))
+                    return after.Size - before.Size == expectedDelta && after.Sha256 != before.Sha256;
                 return before.Sha256 == after.Sha256 && before.Size == after.Size && before.Url == after.Url;
             });
-            check(selected.Version == "2026.12.04-r27" && selected.ManifestSha256 == currentSha &&
-                selected.Files.Count == count * 3 && names.SetEquals(expected) && unchanged && lifecycleOnly &&
+            check(CorrectedClonesMain(
+                    previous.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_22"),
+                    r27Selection.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_22"), tier) &&
+                selected.Version == "2026.12.06-r28" && selected.ManifestSha256 == currentSha &&
+                selected.Files.Count == count * 3 && names.SetEquals(expected) && unchanged && r28DeltaOnly && lifecycleOnly &&
                 selected.Files.All(f => !f.Name.Contains("patch_110", StringComparison.Ordinal)),
-                $"r27 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints}: draft contiguous/trial-free, only exact FX12 MAIN and lifecycle Lua MAIN differ from accepted r27");
+                $"r28 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints}: contiguous/trial-free, exact 33-slot main-only delta vs r27 with 100% sidecar reuse");
             combinations++;
         }
-        check(combinations == 180, "all180 draft r27 selections compared with accepted Armored07 r27 and historical r26");
+        check(combinations == 180, "all180 r28 selections compared with r27, accepted Armored07 r27, and historical r26");
         var empireOldBytes = Read("Clonedivers.Tests.Empire.R55.Manifest.json");
         var empireOldSha = Convert.ToHexString(SHA256.HashData(empireOldBytes)).ToLowerInvariant();
         var empireOld = Manifest.Parse(Encoding.UTF8.GetString(empireOldBytes));
