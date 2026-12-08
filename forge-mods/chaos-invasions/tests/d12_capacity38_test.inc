@@ -17,8 +17,10 @@ static void TestD12CapacityDelayed38(void){
  e.entity=333333;e.resource=g_owned_alias.resources[0];OnSpawn(self,(const HfEventInfo*)&e,NULL);unsigned pending=g_owned_alias.pending[0];CHECK(pending==issued-1 && CdAliasKnown(&g_owned_alias,0)==1);OnSpawn(self,(const HfEventInfo*)&e,NULL);CHECK(g_owned_alias.pending[0]==pending && CdAliasKnown(&g_owned_alias,0)==1);
  CdAliasHealth(&g_owned_alias,e.entity,0,0);CHECK(CdAliasKnown(&g_owned_alias,0)==1);CdAliasHealth(&g_owned_alias,e.entity,100,0);CdAliasHealth(&g_owned_alias,e.entity,0,2);CHECK(!CdAliasKnown(&g_owned_alias,0));
  HfKillEvent k={0};k.info.size=sizeof k;k.victim=444444;OnOwnedAliasKill(self,(const HfEventInfo*)&k,NULL);e.entity=k.victim;OnSpawn(self,(const HfEventInfo*)&e,NULL);CHECK(g_owned_alias.pending[0]==pending);
- unsigned old_pending=g_owned_alias.pending[0];g_d12_cargo_calls[0]=2;g_d12_cargo_troops[0]=12;ResetMissionState();CHECK(g_owned_alias.pending[0]==old_pending && g_d12_cargo_troops[0]==12 && g_d12_cargo_calls[0]==2 && !g_d12_mission_issued);
- role=HF_SESSION_HOST;game_state=HF_STATE_MISSION;Tick(self,.01f,NULL);CHECK(g_owned_alias.ambiguous);role=HF_SESSION_SOLO;CHECK(!OwnedAliasRowForJob(game,0,0));
+ unsigned old_pending=g_owned_alias.pending[0];g_d12_cargo_calls[0]=2;g_d12_cargo_troops[0]=12;ResetMissionState();CHECK(g_owned_alias.pending[0]==old_pending && g_d12_cargo_troops[0]==12 && g_d12_cargo_calls[0]==2 && !g_d12_mission_issued && !g_d12_owned_ever);
+ /* Cross-mission Co-op after Solo D12 latches g_coop_seen_in_mission without permanently poisoning g_owned_alias.ambiguous; mid-mission Solo->Co-op DOES latch ambiguous. */
+ role=HF_SESSION_HOST;game_state=HF_STATE_MISSION;Tick(self,.01f,NULL);CHECK(!g_owned_alias.ambiguous && g_coop_seen_in_mission);role=HF_SESSION_SOLO;CHECK(!OwnedAliasRowForJob(game,0,0));
+ g_d12_owned_ever=1;role=HF_SESSION_HOST;Tick(self,.01f,NULL);CHECK(g_owned_alias.ambiguous);role=HF_SESSION_SOLO;CHECK(!OwnedAliasRowForJob(game,0,0));
  printf("D12_CAPACITY38 raw500 delayed_EID0_requests=%u late_potential_within560=1 nativegrowth_stops=1 unrelatedbirth_no_credit=1 privateunique_duplicate_initialzero_deathbeforebirth=PASS reset_carries_cargo_and_pending=1 migrationblocks=1\n",issued);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }

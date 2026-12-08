@@ -3222,6 +3222,20 @@ static int FixTransportCargoSlot(uintptr_t gbase, int faction, uint32_t cargo_fa
     return 1;
 }
 
+static int ChaosFindCachedRosterUnit(uintptr_t gbase, int faction, int max_slots,
+                                     int require_mount, uint64_t ship_hash)
+{
+    if (faction < 0 || faction >= CHAOS_FACTIONS) return -1;
+    if (max_slots > CHAOS_CURATED_PER_FACTION) max_slots = CHAOS_CURATED_PER_FACTION;
+    for (int r = 0; r < max_slots; ++r) {
+        const ChaosRosterUnit* u = &g_rosters[faction][r];
+        if (!u->valid || !u->row_addr || !u->entity_hash) continue;
+        if (require_mount && !ChaosUnitCanMountTransport(gbase, ship_hash, u->entity_hash)) continue;
+        if (ChaosEnemyCache64IsCached(gbase, u->entity_hash)) return r;
+    }
+    return -1;
+}
+
 static void DispatchStaggeredRoster(uintptr_t gbase, uintptr_t director, int faction, int diff, int count,
                                     uint32_t flags, const float anchor[3], const float target[3],
                                     float total_span_s)
@@ -3234,6 +3248,23 @@ static void DispatchStaggeredRoster(uintptr_t gbase, uintptr_t director, int fac
     for (int i = 0; i < count && i < 6; i++) {
         const ChaosRosterUnit* u = &g_rosters[faction][idxs[i]];
         if (!u->valid || !u->row_addr) continue;
+        uint32_t occ = 0u;
+        if (!ChaosEnemyCache64Allows(gbase, u->entity_hash, 0, &occ)) {
+            int sub = ChaosFindCachedRosterUnit(gbase, faction, 6, 0, 0ULL);
+            if (sub >= 0) {
+                u = &g_rosters[faction][sub];
+            } else {
+                ++g_enemy_cache64.native_skips;
+                if ((clock_state.age - g_enemy_cache64.last_skip_log_age >= 15.0 ||
+                     clock_state.age < g_enemy_cache64.last_skip_log_age) && hf && hf->log && self) {
+                    g_enemy_cache64.last_skip_log_age = clock_state.age;
+                    hf->log(self, "CHAOS_ENEMY_CACHE64_GUARD: action=skip_staggered faction=%d row=%d hash=0x%016llX occupied=%u/%u total_skips=%u",
+                            faction, idxs[i], (unsigned long long)u->entity_hash,
+                            occ, (unsigned)CHAOS_ENEMY_CACHE64_CAP, g_enemy_cache64.native_skips);
+                }
+                continue;
+            }
+        }
         float angle = (float)i * (6.2831853f / (float)(count > 0 ? count : 1));
         float jit[3] = {
             anchor[0] + 1.5f * cosf(angle),
@@ -3381,6 +3412,24 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
                 if (g_rosters[faction][r].valid)
                     mountable=ChaosUnitCanMountTransport(gbase,ship_hash,g_rosters[faction][r].entity_hash);
             if (!mountable) can_transport=0;
+            if (can_transport) {
+                uint32_t ship_occ = 0u;
+                int ship_cached = 0;
+                int ship_allowed = ChaosEnemyCache64Eval(gbase, ship_hash, 0, 0, &ship_occ, &ship_cached);
+                if (!ship_allowed ||
+                    (!ship_cached && ship_occ + 1u >= CHAOS_ENEMY_CACHE64_NATIVE_SOFT_CAP &&
+                     ChaosFindCachedRosterUnit(gbase, faction, CHAOS_CURATED_PER_FACTION, 1, ship_hash) < 0)) {
+                    can_transport = 0;
+                    ++g_enemy_cache64.native_skips;
+                    if ((clock_state.age - g_enemy_cache64.last_skip_log_age >= 15.0 ||
+                         clock_state.age < g_enemy_cache64.last_skip_log_age) && hf && hf->log && self) {
+                        g_enemy_cache64.last_skip_log_age = clock_state.age;
+                        hf->log(self, "CHAOS_ENEMY_CACHE64_GUARD: action=skip_transport_ship faction=%d ship=0x%016llX occupied=%u/%u total_skips=%u",
+                                faction, (unsigned long long)ship_hash, ship_occ,
+                                (unsigned)CHAOS_ENEMY_CACHE64_CAP, g_enemy_cache64.native_skips);
+                    }
+                }
+            }
         }
 
         if(D12OwnedScope(gbase) && can_transport){
@@ -3420,6 +3469,7 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
             float lat_x = (dl > 1.0f) ? (-dy / dl) : 1.0f;
             float lat_y = (dl > 1.0f) ? ( dx / dl) : 0.0f;
 
+            int ships_dispatched = 0;
             for (int s = 0; s < ship_count; ++s) {
                 int ship_n = (ship_count == 1) ? transport_troops : 6;
                 uint32_t roles[6] = {0};
@@ -3429,6 +3479,20 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
                 ChaosTransportInit previous_init=g_tls_transport_init;
                 memset(&g_tls_transport_init,0,sizeof g_tls_transport_init);
                 g_tls_transport_init.cargo_faction=cargo_faction;
+                uint32_t ship_occ = 0u;
+                if (!ChaosEnemyCache64Allows(gbase, ship, 0, &ship_occ)) {
+                    ++g_enemy_cache64.native_skips;
+                    if ((clock_state.age - g_enemy_cache64.last_skip_log_age >= 15.0 ||
+                         clock_state.age < g_enemy_cache64.last_skip_log_age) && hf && hf->log && self) {
+                        g_enemy_cache64.last_skip_log_age = clock_state.age;
+                        hf->log(self, "CHAOS_ENEMY_CACHE64_GUARD: action=skip_transport_ship faction=%d ship=0x%016llX occupied=%u/%u total_skips=%u",
+                                faction, (unsigned long long)ship, ship_occ,
+                                (unsigned)CHAOS_ENEMY_CACHE64_CAP, g_enemy_cache64.native_skips);
+                    }
+                    g_tls_transport_init=previous_init;
+                    (void)EnqueueTheaterPlatoonEx(faction,diff,ship_n,0x24u,anchor,player_pos,1u);
+                    continue;
+                }
                 for (int k=0;k<ship_n;++k) {
                     int r=idxs[k];
                     if (!g_rosters[faction][r].valid || !ChaosUnitCanMountTransport(gbase,ship,g_rosters[faction][r].entity_hash)) {
@@ -3436,6 +3500,24 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
                             if (g_rosters[faction][r].valid && ChaosUnitCanMountTransport(gbase,ship,g_rosters[faction][r].entity_hash)) break;
                     }
                     if (r==CHAOS_CURATED_PER_FACTION) break;
+                    uint32_t p_occ = 0u;
+                    int p_cached = 0;
+                    int p_would = ChaosEnemyCache64Eval(gbase, g_rosters[faction][r].entity_hash, 0, 0, &p_occ, &p_cached);
+                    if (!p_cached && (!p_would || p_occ + 4u >= CHAOS_ENEMY_CACHE64_NATIVE_SOFT_CAP)) {
+                        int sub = ChaosFindCachedRosterUnit(gbase, faction, CHAOS_CURATED_PER_FACTION, 1, ship);
+                        if (sub >= 0) r = sub;
+                    }
+                    if (!ChaosEnemyCache64Allows(gbase, g_rosters[faction][r].entity_hash, 0, &p_occ)) {
+                        ++g_enemy_cache64.native_skips;
+                        if ((clock_state.age - g_enemy_cache64.last_skip_log_age >= 15.0 ||
+                             clock_state.age < g_enemy_cache64.last_skip_log_age) && hf && hf->log && self) {
+                            g_enemy_cache64.last_skip_log_age = clock_state.age;
+                            hf->log(self, "CHAOS_ENEMY_CACHE64_GUARD: action=skip_transport_passenger faction=%d row=%d hash=0x%016llX occupied=%u/%u total_skips=%u",
+                                    faction, r, (unsigned long long)g_rosters[faction][r].entity_hash,
+                                    p_occ, (unsigned)CHAOS_ENEMY_CACHE64_CAP, g_enemy_cache64.native_skips);
+                        }
+                        break;
+                    }
                     idxs[k]=r;
                     roles[k]=ReadU32(g_rosters[faction][r].row_addr,0);
                     g_tls_transport_init.curated_ridx[g_tls_transport_init.curated_count++]=kCuratedRows[faction][r];
@@ -3445,6 +3527,7 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
                     (void)EnqueueTheaterPlatoonEx(faction,diff,ship_n,0x24u,anchor,player_pos,1u);
                     continue;
                 }
+                ++ships_dispatched;
 
                 float drop_pt[3] = {
                     anchor[0] + (s == 0 ? 0.0f : lat_x * 16.0f),
@@ -3503,6 +3586,12 @@ static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, 
             int queued = 0;
             if (stream_rest > 0) {
                 queued = EnqueueTheaterPlatoonEx(faction, diff, stream_rest, 0x3Cu, anchor, player_pos, 1u);
+            }
+
+            if (ships_dispatched == 0) {
+                ChaosTrackerReleaseUnusedReservations(&g_tracker, faction);
+                memset(&g_pending, 0, sizeof g_pending);
+                return;
             }
 
             g_pending.is_transport = 1;
@@ -4553,6 +4642,12 @@ static void OnEntitiesReady(HfMod* mod, HfEvent ev, void* user)
 #ifndef CHAOS_UNIT_TEST
     UltrakillRaiseWwiseVoices();
 #endif
+    if (!g_wound_pool_guard.installed) {
+        ChaosInstallWoundPoolGuard(GameBase(NULL));
+    }
+    if (!g_passenger_hooks_ready) {
+        ChaosInstallPassengerHooks(GameBase(NULL));
+    }
     (void)ChaosBeaconHookReady();
     UltrakillTryInstallTextHook("HF_EVENT_ENTITIES_READY");
     ChaosEnsureD12SlotAndItemEx(1);
@@ -4817,6 +4912,10 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             uint32_t occ = 0u;
             if (!ChaosEnemyCache64Allows(gbase, u->entity_hash, 0, &occ)) {
                 ++g_enemy_cache64.native_skips;
+                if (job.native_variety && job.row_slot < 16u) {
+                    g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
+                    if (g_d12_variety_total > 0u) --g_d12_variety_total;
+                }
                 if (clock_state.age - g_enemy_cache64.last_skip_log_age >= 15.0 ||
                     clock_state.age < g_enemy_cache64.last_skip_log_age) {
                     g_enemy_cache64.last_skip_log_age = clock_state.age;
@@ -4841,7 +4940,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         CdAliasUnissuedCheckpoint alias_checkpoint=CdAliasCheckpoint(&g_owned_alias,(int)job.faction);
         int alias_request=alias_row && (D12OwnedScope(gbase)?CdAliasReserveD12(&g_owned_alias,(int)job.faction,(unsigned)(config.total_cap<560?config.total_cap:560),(unsigned)(config.faction_cap<420?config.faction_cap:420)):CdAliasReserve(&g_owned_alias,(int)job.faction));
         if(alias_row && !alias_request){OwnedAliasWait(&job,"alias_reservation_not_ready");continue;}
-        int uncertain=(alias_request || original_request)?0:NormalBeginConstructor(gbase,(int)job.faction);
+        int uncertain=(alias_request || original_request || cache64_fallback_native)?0:NormalBeginConstructor(gbase,(int)job.faction);
         if(D12OwnedScope(gbase)){++g_d12_mission_issued;g_d12_owned_ever=1;}
         uint32_t trace_parent_job = g_trace.active_job;
         uint32_t trace_job = ++g_trace.job_seq;
@@ -4854,7 +4953,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             int cancelled=0;
             if(alias_request)cancelled=CdAliasCancelUnissued(&g_owned_alias,(int)job.faction,alias_checkpoint,0);
             /* Other producer lanes keep their conservative existing debt; no claim of rollback. */
-            if(cancelled && D12OwnedScope(gbase) && g_d12_mission_issued)--g_d12_mission_issued;
+            if((cancelled || cache64_fallback_native) && D12OwnedScope(gbase) && g_d12_mission_issued)--g_d12_mission_issued;
             hf->log(self,"CHAOS_CONSTRUCTOR_NOT_ENTERED: faction=%u alias=%d refunded_exact_unissued=%d native_invoked=0 old_debt_preserved=1",job.faction,alias_request,cancelled);
             continue;
         }
@@ -5455,6 +5554,19 @@ static int SpawnEntityHullAtPose(uintptr_t gbase, uint64_t resource_id,
     memcpy(s_atte_spawn_creation + 8u, transform, sizeof transform);
     void* ctx_ptr = s_atte_spawn_ctx;
     memcpy(s_atte_spawn_creation + 0x48u, &ctx_ptr, sizeof ctx_ptr);
+
+    uint32_t cache_occ = 0u;
+    if (!ChaosEnemyCache64Allows(gbase, resource_id, 0, &cache_occ)) {
+        ++g_enemy_cache64.native_skips;
+        if ((clock_state.age - g_enemy_cache64.last_skip_log_age >= 15.0 ||
+             clock_state.age < g_enemy_cache64.last_skip_log_age) && hf && hf->log && self) {
+            g_enemy_cache64.last_skip_log_age = clock_state.age;
+            hf->log(self, "CHAOS_ENEMY_CACHE64_GUARD: action=skip_hull hash=0x%016llX occupied=%u/%u total_skips=%u",
+                    (unsigned long long)resource_id, cache_occ, (unsigned)CHAOS_ENEMY_CACHE64_CAP,
+                    g_enemy_cache64.native_skips);
+        }
+        return 0;
+    }
 
     uint32_t spawned_eid = 0u;
     CallRequestEntitySpawn(gbase, &spawned_eid, resource_id, s_atte_spawn_creation);
@@ -6953,6 +7065,7 @@ static void ResetMissionState(void)
     memset(g_d12_variety_requested,0,sizeof g_d12_variety_requested);
     memset(g_d12_variety_resident,0,sizeof g_d12_variety_resident);
     g_d12_mission_issued=0; /* process cargo/alias debt deliberately retained for <=560 safety; ratio lock cleared across mission boundary */
+    g_d12_owned_ever=0;
     for(int f=0;f<3;++f){g_d12_cargo_ratio_seen[f]=g_d12_cargo_troops[f];g_d12_cargo_ratio_until[f]=0.0;g_d12_cargo_ratio_expired[f]=(g_d12_cargo_troops[f]>0u)?1u:0u;}
     memset(&g_d12_ground_grace,0,sizeof g_d12_ground_grace);
     memset(&g_d12_observation_cache,0,sizeof g_d12_observation_cache);g_d12_observation_cache.log_age=-100.0;
@@ -7484,7 +7597,6 @@ static void Tick(HfMod* mod, float dt, void* user)
     int in_flow_prev = ChaosIsInMissionFlow(state);
     int in_flow_now = ChaosIsInMissionFlow(now);
     if(now==HF_STATE_SHIP)g_normal_ownership_known=1; /* positively observed clean ship ownership */
-    if(now==HF_STATE_MISSION)ChaosUpdateCoopSeenInMission(GameBase(NULL));
 
     if (!in_flow_prev || !in_flow_now) {
         if (now != state) {
@@ -7518,6 +7630,7 @@ static void Tick(HfMod* mod, float dt, void* user)
         HandleHostMigration(previous_role, host);
         previous_role = host;
     }
+    if (now == HF_STATE_MISSION) ChaosUpdateCoopSeenInMission(GameBase(NULL));
 
     options_poll -= dt;
     if (options_poll <= 0.0f) {

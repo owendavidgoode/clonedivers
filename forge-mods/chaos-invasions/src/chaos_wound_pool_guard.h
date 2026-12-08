@@ -298,7 +298,10 @@ static int ChaosWoundEnsureFreeSlot(uintptr_t gbase, void* mgr_ptr, uint32_t ent
         uint16_t sentinel = CHAOS_WOUND_SENTINEL;
         uintptr_t eaddr = entries + (uintptr_t)(uint32_t)evict_idx * CHAOS_WOUND_ENTRY_STRIDE;
         (void)ChaosWoundWriteU16(eaddr, sentinel);
-        if (evict_eid != 0u && evict_eid != invalid_ent) {
+        uint32_t tmp_idx = 0u;
+        if (evict_eid != 0u && evict_eid != invalid_ent &&
+            ChaosWoundLookupIndex(mgr, evict_eid, invalid_ent, &tmp_idx) &&
+            tmp_idx < entry_count) {
             ChaosWoundCallClear(gbase, mgr_ptr, evict_eid);
         }
         InterlockedIncrement(&g_wound_pool_guard.oldest_evicted);
@@ -364,7 +367,15 @@ static uint64_t __fastcall ChaosHookWoundDecalAlloc(void* mgr, uint32_t entity_i
 
 static void ChaosInstallWoundPoolGuard(uintptr_t gbase)
 {
-    if (g_wound_pool_guard.installed || !hf || !hf->hook || !self || !gbase) return;
+    if (g_wound_pool_guard.installed || !hf || !self) return;
+    if (!hf->hook) {
+        if (hf->log) hf->log(self, "CHAOS_WOUND_POOL_GUARD: installed=0 reason=no_hook_api");
+        return;
+    }
+    if (!gbase) {
+        if (hf->log) hf->log(self, "CHAOS_WOUND_POOL_GUARD: installed=0 reason=no_game_base");
+        return;
+    }
     ChaosWoundGuardEnsureCs();
     int pins_ok =
         ChaosCarbonPin(gbase, CHAOS_WOUND_ALLOC_RVA, kWoundAllocPin, sizeof kWoundAllocPin) &&

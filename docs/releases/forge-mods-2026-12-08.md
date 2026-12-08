@@ -1,0 +1,8 @@
+# Forge gameplay updates — December 8, 2026 (`build25480438-r21`)
+
+Shared gameplay catalog `build25480438-r21` contains 19 artifacts, 22 load-order entries, ~8.95 MB total downloads, and Squad Match Code `r21-baf2`. Only two optional gameplay/companion archives change from `r20`:
+
+- **Chaos Invasions `0.5.52`:** Adds a Build `25480438` 64-entry enemy archetype cache guard (`[game.dll+0x33264D0]`, with in-flight delayed-spawn tracking and headroom across theater, staggered-roster, transport, and gunship/AT-TE spawn paths) plus a per-mission co-op latch (`g_coop_seen_in_mission`) to prevent the post-disconnect host crash at `game.dll+0x9017eb`. Adds a wound-decal GPU pool eviction guard (`game.dll+0x7A2A20`) to prevent the joiner crash at `game.dll+0x7a2dca` (Issue `#52`), and resets multi-mission solo/co-op latch state cleanly between missions.
+- **Star Wars Per-Attack Air Wing `0.4.3`:** Synchronizes sortie and beacon state with `SRWLOCK`, removes worker-thread engine reads from `hf_on_spawn`, and defers `hf->set_status` updates to the game thread (`Tick`). Hardens `RefcountedPackageSystem` `eagle_base` residency tracking and clears stale beacons across mission exits so Mission 2+ stays armed cleanly, while preserving five-tier closure pins for Clones `r29` (`parts=101`) and Empire `r58` (`parts=135`).
+
+The remaining 17 artifact records (including Faster Corpse Cleanup `1.0.6-clonedivers.9`, VPM Compat `0.2.1-clonedivers.2`, Heavy SEAF `1.2.0-clonedivers.15`, and Clean Exit `0.2.1`) and load order are unchanged from `r20`. Live multi-PC co-op and native Linux/Proton verification of both crash fixes remain open; `clean-exit 0.2.1` (Issues `#50`/`#51`) and the ship-join freeze (Issues `#49`/`#52`) are not addressed in `r21`.

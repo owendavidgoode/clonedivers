@@ -52,10 +52,10 @@
       "Name": "Star Wars Per-Attack Air Wing (TIE & Republic)",
       "Version": "0.4.3",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-08/empire-tie-switch-0.4.3.zip",
-      "Bytes": 34886,
-      "Sha256": "ca45ad7cfcfec6f7092587e8cc3262bd8814548cbb787ab47486cd3209623a30",
-      "ContentHash": "bff84f81134ce3ccbee1dc9c03f57f4e2e767b631d331c8105cf5f50d24d55b7",
-      "Source": "Project-owned client-only SDK-20 code mod (0.4.3 SRWLOCK worker-thread synchronization on g_sorties[]/g_beacons[], main-thread deferred hf->set_status, fast non-Eagle spawn filter + per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship & Imperial TIE Fighter / TIE Bomber switching across Clones r28/r29 & Empire r57/r58 5-tier closures); gameplay false, coop per-player",
+      "Bytes": 36631,
+      "Sha256": "4912af5eaa0076e3c73037347dc3cbb6c521614960e6bf1649e41a07d5219985",
+      "ContentHash": "1594530afbade8b8cb418107d7158a7ada1568a8646caa36bca5eac5947f6bb0",
+      "Source": "Project-owned client-only SDK-20 code mod (0.4.3 SRWLOCK + atomic armed/lastPackage sync, zero worker-thread HF API calls in Spawn(), dedicated +1 RefcountedPackageSystem residency with multi-mission re-verification & pinned game.dll+0x12FE4E0 unload release, unconditional StateChange beacon/BCrypt cleanup, main-thread deferred hf->set_status + per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship & Imperial TIE Fighter / TIE Bomber switching across Clones r28/r29 & Empire r57/r58 5-tier closures); gameplay false, coop per-player",
       "Optional": true
     },
     {
@@ -107,10 +107,10 @@
       "Name": "Chaos Invasions",
       "Version": "0.5.52",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-08/chaos-invasions-0.5.52.zip",
-      "Bytes": 231894,
-      "Sha256": "252edd71d89171cb6188490570c567039b80875b7d9ad01cbba632f0cdb3c9ae",
-      "ContentHash": "5aca066944220ffbba8723083f8228a4e7570eb71717a9c7612c4da23f750fcb",
-      "Source": "Project-owned SDK-20/16 gameplay code mod (0.5.52 pinned game.dll+0x7A2A20 wound-decal 32-slot pool crash guard on host & joiner, pinned [game.dll+0x33264D0] 64-entry enemy resource cache overflow guard, mission-scoped co-op latch eliminating mid-mission peer-disconnect owned_* explosion, fixed 50/25/25 target & ground_queue telemetry + native StratagemBall beacons, co-op Bot/Squid dropships & real Bug Breaches); gameplay true, optional default",
+      "Bytes": 234137,
+      "Sha256": "979a2b87967e5b831c1b08ca10d9fb9f049fd8026a8405ab93cbcc9a785f6ba5",
+      "ContentHash": "f2024e877ce1eac158f77f78d013ed7672e66509f01b3a85614e757ecbce89af",
+      "Source": "Project-owned SDK-20/16 gameplay code mod (0.5.52 pinned game.dll+0x7A2A20 wound-decal 32-slot pool guard with lookup-safe 0x7A2E40 eviction on host & joiner, pinned [game.dll+0x33264D0] 64-entry enemy cache guard with 2.5s in-flight uncached tracking & 44/56 caps across staggered/transport/hull spawns, mission-scoped co-op/owned-alias reset, fixed 50/25/25 target & ground_queue telemetry + native StratagemBall beacons, co-op Bot/Squid dropships & real Bug Breaches); gameplay true, optional default",
       "Optional": true
     },
     {

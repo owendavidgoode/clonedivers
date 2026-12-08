@@ -7,6 +7,7 @@
 #include <string.h>
 
 #define TIE_PKG_REQUEST_RVA      0x12FE350u
+#define TIE_PKG_RELEASE_RVA      0x12FE4E0u
 #define TIE_PKG_IDLE_RVA         0x12FE680u
 #define TIE_PKG_SYSTEM_RVA       0x347CEB0u
 #define TIE_GAME_MIN_IMAGE_SIZE  0x3485000u
@@ -23,6 +24,11 @@
 
 static const uint8_t kTiePkgRequestPin[32] = {
     0x45, 0x85, 0xc0, 0x0f, 0x84, 0x75, 0x01, 0x00, 0x00, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec,
+    0x38, 0x48, 0x89, 0x5c, 0x24, 0x50, 0x4c, 0x8b, 0xfa, 0x48, 0x89, 0x6c, 0x24, 0x58, 0x4c, 0x8b
+};
+
+static const uint8_t kTiePkgReleasePin[32] = {
+    0x45, 0x85, 0xc0, 0x0f, 0x84, 0x60, 0x01, 0x00, 0x00, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec,
     0x38, 0x48, 0x89, 0x5c, 0x24, 0x50, 0x4c, 0x8b, 0xfa, 0x48, 0x89, 0x6c, 0x24, 0x58, 0x4c, 0x8b
 };
 
@@ -68,6 +74,10 @@ static int TieVerifyPackagePins(TieReadMemFn readCodeFn,
         if (err && errCap) snprintf(err, errCap, "build 25480438 pin mismatch: game.dll+0x%X", TIE_PKG_REQUEST_RVA);
         return 0;
     }
+    if (!TiePinMatches(readCodeFn, gameBase, gameSize, TIE_PKG_RELEASE_RVA, kTiePkgReleasePin)) {
+        if (err && errCap) snprintf(err, errCap, "build 25480438 pin mismatch: game.dll+0x%X", TIE_PKG_RELEASE_RVA);
+        return 0;
+    }
     if (!TiePinMatches(readCodeFn, gameBase, gameSize, TIE_PKG_IDLE_RVA, kTiePkgIdlePin)) {
         if (err && errCap) snprintf(err, errCap, "build 25480438 pin mismatch: game.dll+0x%X", TIE_PKG_IDLE_RVA);
         return 0;
@@ -83,14 +93,17 @@ static int TieVerifyPackagePins(TieReadMemFn readCodeFn,
     return 1;
 }
 
-/* Open-addressed package reference map headroom guard (<75% full). Refusing full maps prevents NULL write crash. */
-static int TieRefMapHasHeadroom(const uint8_t* entries, uint32_t capacity, uint64_t emptyKey,
-                                uint64_t pkgId, uint32_t* usedOut, int* alreadyPresent)
+/* Open-addressed package reference map inspection & headroom guard (<75% full or key already present).
+ * Refusing inserts into >=75% full maps prevents open-addressed probe overflow / NULL write crashes. */
+static int TieRefMapInspect(const uint8_t* entries, uint32_t capacity, uint64_t emptyKey,
+                            uint64_t pkgId, uint32_t* usedOut, int* alreadyPresent, uint64_t* refCountOut)
 {
     uint32_t used = 0;
     int present = 0;
+    uint64_t refcnt = 0;
     if (usedOut) *usedOut = 0;
     if (alreadyPresent) *alreadyPresent = 0;
+    if (refCountOut) *refCountOut = 0;
     if (!entries || capacity < 16u || capacity > 65536u || (capacity & (capacity - 1u)) != 0u ||
         pkgId == 0ULL || pkgId == emptyKey)
         return 0;
@@ -99,11 +112,15 @@ static int TieRefMapHasHeadroom(const uint8_t* entries, uint32_t capacity, uint6
         memcpy(&key, entries + (size_t)i * 16u, sizeof key);
         if (key != emptyKey && key != 0ULL) {
             ++used;
-            if (key == pkgId) present = 1;
+            if (key == pkgId) {
+                present = 1;
+                memcpy(&refcnt, entries + (size_t)i * 16u + 8u, sizeof refcnt);
+            }
         }
     }
     if (usedOut) *usedOut = used;
     if (alreadyPresent) *alreadyPresent = present;
+    if (refCountOut) *refCountOut = refcnt;
     return present || ((uint64_t)(used + 1u) * 4ULL < (uint64_t)capacity * 3ULL);
 }
 

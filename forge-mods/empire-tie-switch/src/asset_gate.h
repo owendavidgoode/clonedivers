@@ -55,7 +55,17 @@ static int AssetError(const char* why, const Asset* a, const wchar_t* path)
 }
 static NTSTATUS (WINAPI *openHash)(BCRYPT_ALG_HANDLE*, LPCWSTR, LPCWSTR, ULONG);
 static NTSTATUS (WINAPI *hashBytes)(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, PUCHAR, ULONG, PUCHAR, ULONG);
+static NTSTATUS (WINAPI *closeHash)(BCRYPT_ALG_HANDLE, ULONG);
 static BCRYPT_ALG_HANDLE sha;
+
+static void CloseHashProvider(void)
+{
+    if (sha)
+    {
+        if (closeHash) closeHash(sha, 0);
+        sha = NULL;
+    }
+}
 
 static uint8_t Hash(const void* bytes, uint32_t size, const char* const hashes[TIE_TIER_COUNT])
 {

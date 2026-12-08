@@ -69,8 +69,10 @@ static char lastLogLine[512], lastStatusLine[256];
 /* Fake memory/module harness for build-25480438 direct package pins + 4-player PlayerManager. */
 #define FAKE_GAME_BASE ((uintptr_t)0x7FF000000000ull)
 #define FAKE_EXE_BASE  ((uintptr_t)0x7FF100000000ull)
-static int useFakeModules, badPinIndex = -1, directReqCalls, fakeIdleState = 1;
-static uint64_t lastDirectReqPkg;
+static int useFakeModules, badPinIndex = -1, directReqCalls, directRelCalls, fakeIdleState = 1;
+static uint64_t lastDirectReqPkg, lastDirectRelPkg;
+static uint32_t fakeMapCapActive = 16u;
+static int recordCalls, findCalls, readCalls;
 static unsigned char fakePkgSys[32], fakeEngine[0x410], fakeManager[0x220], fakeResources[0x98], fakePkgObj[0x30], fakePartObj[0x30];
 static unsigned char fakePlayers[0x440];
 static uintptr_t fakePkgList[4], fakePartPtrs[2];
@@ -85,12 +87,14 @@ static int Index(uint64_t id)
 { for (size_t i = 0; i < DELIVERY_COUNT; i++) if (deliveries[i].entity == id) return (int)i; return -1; }
 static uint64_t FakeFind(uint32_t kind, const char* name)
 {
+    findCalls++;
     if (kind == HF_KIND_ENTITY && name && !strcmp(name, ENEMY_VULTURE_STRAFE_NAME))
         return optionalPresent ? ENEMY_VULTURE_STRAFE_ENTITY : 0;
     return 0;
 }
 static uintptr_t Record(const char* component, uint64_t entity, uint32_t* stride)
 {
+    recordCalls++;
     int i = Index(entity);
     if (i < 0 || shared == i) return 0;
     if (deliveries[i].modEntityName && !optionalPresent) return 0;
@@ -111,9 +115,10 @@ static int FakeReadCode(uintptr_t p, void* out, size_t size)
     const uint8_t* expect = NULL;
     int idx = -1;
     if (p == FAKE_GAME_BASE + TIE_PKG_REQUEST_RVA && size == 32) { expect = kTiePkgRequestPin; idx = 0; }
-    else if (p == FAKE_GAME_BASE + TIE_PKG_IDLE_RVA && size == 32) { expect = kTiePkgIdlePin; idx = 1; }
-    else if (p == FAKE_EXE_BASE + TIE_EXE_HAS_LOADED_RVA && size == 32) { expect = kTieExeHasLoadedPin; idx = 2; }
-    else if (p == FAKE_EXE_BASE + TIE_EXE_FIND_RVA && size == 32) { expect = kTieExeFindPin; idx = 3; }
+    else if (p == FAKE_GAME_BASE + TIE_PKG_RELEASE_RVA && size == 32) { expect = kTiePkgReleasePin; idx = 1; }
+    else if (p == FAKE_GAME_BASE + TIE_PKG_IDLE_RVA && size == 32) { expect = kTiePkgIdlePin; idx = 2; }
+    else if (p == FAKE_EXE_BASE + TIE_EXE_HAS_LOADED_RVA && size == 32) { expect = kTieExeHasLoadedPin; idx = 3; }
+    else if (p == FAKE_EXE_BASE + TIE_EXE_FIND_RVA && size == 32) { expect = kTieExeFindPin; idx = 4; }
     if (!expect) return 1;
     memcpy(out, expect, 32);
     if (badPinIndex == idx) ((uint8_t*)out)[0] ^= 0xFFu;
@@ -121,6 +126,7 @@ static int FakeReadCode(uintptr_t p, void* out, size_t size)
 }
 static int Read(uintptr_t p, void* out, size_t size)
 {
+    readCalls++;
     if (useFakeModules && p == FAKE_GAME_BASE + TIE_PKG_SYSTEM_RVA && size == 8)
     {
         uintptr_t v = (uintptr_t)fakePkgSys;
@@ -137,11 +143,79 @@ static int Read(uintptr_t p, void* out, size_t size)
     memcpy(out, (void*)p, size);
     return 0;
 }
+static uint64_t FakeMapGetRef(uint64_t pkgId)
+{
+    for (uint32_t i = 0; i < fakeMapCapActive; i++)
+    {
+        uint64_t k = 0, rc = 0;
+        memcpy(&k, fakeMapEntries + (size_t)i * 16u, 8);
+        if (k == pkgId)
+        {
+            memcpy(&rc, fakeMapEntries + (size_t)i * 16u + 8u, 8);
+            return rc;
+        }
+    }
+    return 0ULL;
+}
 static void FakeDirectReq(void* sys, const uint64_t* ids, uint32_t count)
 {
     CHECK(sys == (void*)fakePkgSys && ids != NULL && count == 1);
     directReqCalls++;
     lastDirectReqPkg = ids[0];
+    uint64_t emptyKey = 0xFFFFFFFFFFFFFFFFull;
+    int emptySlot = -1;
+    for (uint32_t i = 0; i < fakeMapCapActive; i++)
+    {
+        uint64_t k = 0;
+        memcpy(&k, fakeMapEntries + (size_t)i * 16u, 8);
+        if (k == ids[0])
+        {
+            uint64_t rc = 0;
+            memcpy(&rc, fakeMapEntries + (size_t)i * 16u + 8u, 8);
+            rc++;
+            Put64Mem(fakeMapEntries, (size_t)i * 16u + 8u, rc);
+            return;
+        }
+        if (k == emptyKey && emptySlot < 0) emptySlot = (int)i;
+    }
+    CHECK(emptySlot >= 0);
+    Put64Mem(fakeMapEntries, (size_t)emptySlot * 16u, ids[0]);
+    Put64Mem(fakeMapEntries, (size_t)emptySlot * 16u + 8u, 1ULL);
+}
+static void FakeMapReleaseOne(uint64_t pkgId, int unloadWhenZero)
+{
+    uint64_t emptyKey = 0xFFFFFFFFFFFFFFFFull;
+    for (uint32_t i = 0; i < fakeMapCapActive; i++)
+    {
+        uint64_t k = 0;
+        memcpy(&k, fakeMapEntries + (size_t)i * 16u, 8);
+        if (k == pkgId)
+        {
+            uint64_t rc = 0;
+            memcpy(&rc, fakeMapEntries + (size_t)i * 16u + 8u, 8);
+            CHECK(rc >= 1ULL);
+            rc--;
+            if (rc == 0ULL)
+            {
+                Put64Mem(fakeMapEntries, (size_t)i * 16u, emptyKey);
+                Put64Mem(fakeMapEntries, (size_t)i * 16u + 8u, 0ULL);
+                if (unloadWhenZero && pkgId == EAGLE_PACKAGE) Put32Mem(fakePartObj, 0x1Cu, 0u);
+            }
+            else
+            {
+                Put64Mem(fakeMapEntries, (size_t)i * 16u + 8u, rc);
+            }
+            return;
+        }
+    }
+    CHECK(0 && "FakeMapReleaseOne called on absent package");
+}
+static void FakeDirectRel(void* sys, const uint64_t* ids, uint32_t count)
+{
+    CHECK(sys == (void*)fakePkgSys && ids != NULL && count == 1);
+    directRelCalls++;
+    lastDirectRelPkg = ids[0];
+    FakeMapReleaseOne(ids[0], 1);
 }
 static uint8_t FakeDirectIdle(void* unused) { (void)unused; return (uint8_t)fakeIdleState; }
 static uintptr_t FakeGlobal(HfMod* m, const char* name)
@@ -239,12 +313,14 @@ static void ResetFakePackageMemory(uint32_t mapCap, uint32_t usedCount, int incl
     memset(fakePartObj, 0, sizeof fakePartObj);
     memset(fakeMapEntries, 0, sizeof fakeMapEntries);
 
+    fakeMapCapActive = mapCap;
     uint64_t emptyKey = 0xFFFFFFFFFFFFFFFFull;
     for (uint32_t i = 0; i < mapCap; i++) Put64Mem(fakeMapEntries, (size_t)i * 16u, emptyKey);
     for (uint32_t i = 0; i < usedCount; i++)
     {
         uint64_t k = (includeEagle && i == 0) ? EAGLE_PACKAGE : (0x1000000000000000ull + i);
         Put64Mem(fakeMapEntries, (size_t)i * 16u, k);
+        Put64Mem(fakeMapEntries, (size_t)i * 16u + 8u, 1ULL);
     }
     Put64Mem(fakePkgSys, 0x00u, (uintptr_t)fakeMapEntries);
     Put32Mem(fakePkgSys, 0x08u, mapCap);
@@ -271,16 +347,21 @@ static void ResetDataAndFlags(void)
         uint64_t model = FLIGHT; memcpy(unitData[i], &model, 8);
     }
     memset(owned, 0, sizeof owned); setCalls = clearCalls = badStride = clobber = 0;
-    shared = badSet = -1; applied = armed = failed = 0;
+    shared = badSet = -1; applied = failed = 0; SetArmed(0);
     optionalPresent = 1;
     g_presentDeliveriesMask = 0;
-    entitiesReady = 0; lastCheck = 0; lastPackage = -1; packageState = HF_PACKAGE_LOADING;
+    ClearVerifiedDeliveries();
+    InterlockedExchange(&entitiesReady, 0L); lastCheck = 0; SetLastPackage(-1); packageState = HF_PACKAGE_LOADING;
     lastLogLine[0] = 0; lastStatusLine[0] = 0;
     testClockMs = 1000;
-    directPkgMode = directPinsChecked = directPinsOk = directRequested = directResident = 0;
+    directPkgMode = directPinsChecked = directPinsOk = directRequested = directRefHeld = directResident = directRecheckPending = 0;
+    directRefPkgSys = 0;
     directStartMs = 0;
-    directReqCalls = 0; lastDirectReqPkg = 0; fakeIdleState = 1; badPinIndex = -1;
+    directReqCalls = 0; directRelCalls = 0; lastDirectReqPkg = 0; lastDirectRelPkg = 0;
+    fakeIdleState = 1; badPinIndex = -1;
+    recordCalls = findCalls = readCalls = 0;
     directReqOverride = FakeDirectReq;
+    directRelOverride = FakeDirectRel;
     directIdleOverride = FakeDirectIdle;
     ClearSorties();
     g_nextSortieId = 1u;
@@ -958,8 +1039,10 @@ int wmain(int argc, wchar_t** argv)
         HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
         openHash = bcrypt ? (void*)GetProcAddress(bcrypt, "BCryptOpenAlgorithmProvider") : NULL;
         hashBytes = bcrypt ? (void*)GetProcAddress(bcrypt, "BCryptHash") : NULL;
-        CHECK(openHash && hashBytes && openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0);
+        closeHash = bcrypt ? (void*)GetProcAddress(bcrypt, "BCryptCloseAlgorithmProvider") : NULL;
+        CHECK(openHash && hashBytes && closeHash && openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0);
         int ok = ScanAssets(argv[2]);
+        CloseHashProvider();
         if (ok) printf("qualified staged closure parts=%zu pack=%s\n", activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire");
         else printf("off: %s\n", assetError);
         return ok ? 0 : 1;
@@ -993,8 +1076,10 @@ int wmain(int argc, wchar_t** argv)
     CHECK(!PatchName(L"9ba626afa44a3aa3.patch_0.stream", &index));
     CHECK(!PatchName(L"9ba626afa44a3aa3.patch_", &index));
     HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll"); CHECK(bcrypt != NULL);
-    openHash = (void*)GetProcAddress(bcrypt, "BCryptOpenAlgorithmProvider"); hashBytes = (void*)GetProcAddress(bcrypt, "BCryptHash");
-    CHECK(openHash && hashBytes && openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0);
+    openHash = (void*)GetProcAddress(bcrypt, "BCryptOpenAlgorithmProvider");
+    hashBytes = (void*)GetProcAddress(bcrypt, "BCryptHash");
+    closeHash = (void*)GetProcAddress(bcrypt, "BCryptCloseAlgorithmProvider");
+    CHECK(openHash && hashBytes && closeHash && openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0);
     CHECK(ScanAssets(argv[1])); CHECK(AssetsUnchanged());
     Reset(); Tick((HfMod*)&mod, 0, NULL); CHECK(!setCalls && lastPackage == -1);
     Ready((HfMod*)&mod, HF_EVENT_ENTITIES_READY, NULL);
@@ -1086,8 +1171,8 @@ int wmain(int argc, wchar_t** argv)
     Tick((HfMod*)&mod, 0.016f, NULL);
     CHECK(!failed && directResident == 1 && lastPackage == HF_PACKAGE_RESIDENT && armed && setCalls == DELIVERY_COUNT);
 
-    /* B. All 4 build-25480438 pins fail closed with zero crash and zero directReq calls. */
-    for (int p = 0; p < 4; p++)
+    /* B. All 5 build-25480438 pins (including RefcountedPackageRelease) fail closed with zero crash and zero directReq calls. */
+    for (int p = 0; p < 5; p++)
     {
         Reset();
         entitiesReady = 1; packageState = 0; badPinIndex = p;
@@ -1103,12 +1188,170 @@ int wmain(int argc, wchar_t** argv)
     Tick((HfMod*)&mod, 0.016f, NULL);
     CHECK(failed && !armed && directReqCalls == 0 && strstr(lastStatusLine, "75%") != NULL);
 
-    /* D. If eagle_base is already in the 12/16 map, headroom check permits completing once resident. */
+    /* D. If eagle_base is already in the 12/16 map, acquire our own +1 refcount (0 new hash slots) and complete without double-requesting. */
     Reset();
     ResetFakePackageMemory(16u, 12u, 1, 4u);
     entitiesReady = 1; packageState = 0;
     Tick((HfMod*)&mod, 0.016f, NULL);
-    CHECK(!failed && armed && directResident == 1 && directReqCalls == 0);
+    CHECK(!failed && IsArmed() && directResident == 1 && directRefHeld == 1 && directReqCalls == 1 && FakeMapGetRef(EAGLE_PACKAGE) == 2ULL);
+    testClockMs += 1000;
+    Tick((HfMod*)&mod, 0.016f, NULL);
+    CHECK(!failed && IsArmed() && directResident == 1 && directRefHeld == 1 && directReqCalls == 1 && FakeMapGetRef(EAGLE_PACKAGE) == 2ULL);
+
+    /* G. Multi-mission RefcountedPackageSystem lifecycle (P1-4.1):
+     *    G1: External Mission-1 holder releases refcount (2 -> 1); our +1 keeps eagle_base resident across StateChange.
+     *    G2: Forced unload between Mission 1 and Mission 2 immediately disarms on StateChange, clears directResident,
+     *        re-requests +1 refcount on next Tick, and re-arms once resident again.
+     *    G3: Silent unload without StateChange is caught by steady-state Tick re-check, disarms, re-requests, and re-arms.
+     *    G4: Unload releases our +1 refcount via pinned RefcountedPackageRelease and closes BCrypt handle. */
+    {
+        Reset();
+        ResetFakePackageMemory(16u, 4u, 1, 4u); /* Mission 1 already has eagle_base resident with external refcount 1 */
+        entitiesReady = 1; packageState = 0;
+        Tick((HfMod*)&mod, 0.016f, NULL);
+        CHECK(!failed && IsArmed() && directResident == 1 && directRefHeld == 1 && directReqCalls == 1 && FakeMapGetRef(EAGLE_PACKAGE) == 2ULL);
+
+        /* G1: Mission 1 exits -> external holder drops 2 -> 1, eagle_base remains resident even while unrelated scene packages stream (idle=0). */
+        FakeMapReleaseOne(EAGLE_PACKAGE, 1);
+        CHECK(FakeMapGetRef(EAGLE_PACKAGE) == 1ULL);
+        fakeIdleState = 0;
+        HfStateEvent leaveM1 = {{sizeof leaveM1, HF_ON_STATE, 30u}, HF_STATE_MISSION, HF_STATE_SHIP};
+        StateChange((HfMod*)&mod, &leaveM1, NULL);
+        CHECK(directResident == 1 && directRecheckPending == 1 && IsArmed() && directRefHeld == 1 && directStartMs == 0);
+        Tick((HfMod*)&mod, 0.016f, NULL);
+        CHECK(!failed && IsArmed() && directResident == 1 && directRecheckPending == 0 && directRefHeld == 1);
+        CHECK(directReqCalls == 1 && setCalls == DELIVERY_COUNT && FakeMapGetRef(EAGLE_PACKAGE) == 1ULL);
+        fakeIdleState = 1;
+
+        /* G1b: Exact live-QA regression (>95s..270s Mission 1 + non-idle scene transitions TITLE->SHIP->PREPARE->MISSION->SHIP->MISSION 2).
+         * Must NEVER spuriously disarm/re-arm while eagle_base stays resident, and must NEVER trip 90s timeout after >95s. */
+        {
+            HfStateEvent toPrep = {{sizeof toPrep, HF_ON_STATE, 301u}, HF_STATE_SHIP, HF_STATE_PREPARE_MISSION};
+            HfStateEvent toM2 = {{sizeof toM2, HF_ON_STATE, 302u}, HF_STATE_PREPARE_MISSION, HF_STATE_MISSION};
+            fakeIdleState = 0;
+            testClockMs += 5000ull;
+            StateChange((HfMod*)&mod, &toPrep, NULL);
+            Tick((HfMod*)&mod, 0.016f, NULL);
+            CHECK(!failed && IsArmed() && directResident == 1 && directReqCalls == 1 && setCalls == DELIVERY_COUNT);
+            testClockMs += 5000ull;
+            StateChange((HfMod*)&mod, &toM2, NULL);
+            Tick((HfMod*)&mod, 0.016f, NULL);
+            CHECK(!failed && IsArmed() && directResident == 1 && directReqCalls == 1 && setCalls == DELIVERY_COUNT);
+            /* Advance well past 90s (270s in Mission), then exit to ship while ship packages stream (idle=0). */
+            testClockMs += 270000ull;
+            StateChange((HfMod*)&mod, &leaveM1, NULL);
+            Tick((HfMod*)&mod, 0.016f, NULL);
+            CHECK(!failed && IsArmed() && directResident == 1 && directStartMs == 0 && directReqCalls == 1 && setCalls == DELIVERY_COUNT);
+            /* Also verify a fresh unload AFTER >95s elapsed gets a fresh 90s timer rather than timing out immediately. */
+            testClockMs += 100000ull;
+            FakeMapReleaseOne(EAGLE_PACKAGE, 1); /* refcnt 1 -> 0, key removed, partState -> 0 */
+            CHECK(FakeMapGetRef(EAGLE_PACKAGE) == 0ULL);
+            StateChange((HfMod*)&mod, &toM2, NULL);
+            CHECK(!failed && !IsArmed() && !applied && directResident == 0 && directStartMs == testClockMs);
+            Tick((HfMod*)&mod, 0.016f, NULL);
+            CHECK(!failed && !IsArmed() && directRefHeld == 1 && directReqCalls == 2 && GetLastPackage() == HF_PACKAGE_LOADING);
+            testClockMs += 30000ull;
+            Tick((HfMod*)&mod, 0.016f, NULL);
+            CHECK(!failed && !IsArmed() && directReqCalls == 2 && GetLastPackage() == HF_PACKAGE_LOADING);
+            Put32Mem(fakePartObj, 0x1Cu, 4u);
+            fakeIdleState = 1;
+            testClockMs += 1000ull;
+            Tick((HfMod*)&mod, 0.016f, NULL);
+            CHECK(!failed && IsArmed() && applied && directResident == 1 && directStartMs == 0 && directReqCalls == 2);
+            CHECK(setCalls == 2 * (int)DELIVERY_COUNT);
+        }
+
+        /* G2: External teardown forces eagle_base unload before Mission 2 entry -> StateChange disarms, Tick re-acquires & re-arms. */
+        FakeMapReleaseOne(EAGLE_PACKAGE, 1); /* refcount 1 -> 0, key removed, partState -> 0 */
+        CHECK(FakeMapGetRef(EAGLE_PACKAGE) == 0ULL);
+        HfStateEvent enterM2 = {{sizeof enterM2, HF_ON_STATE, 31u}, HF_STATE_SHIP, HF_STATE_MISSION};
+        StateChange((HfMod*)&mod, &enterM2, NULL);
+        CHECK(!IsArmed() && !applied && directResident == 0 && GetLastPackage() == HF_PACKAGE_LOADING);
+        Snapshot disarmedSnap[DELIVERY_COUNT];
+        CHECK(SnapshotAll(disarmedSnap));
+        for (size_t i = 0; i < DELIVERY_COUNT; i++) CHECK(Model(&disarmedSnap[i]) == FLIGHT);
+
+        /* Next Tick re-requests eagle_base (+1 refcount) while still streaming (partState == 0). */
+        testClockMs += 1000;
+        Tick((HfMod*)&mod, 0.016f, NULL);
+        CHECK(!failed && !IsArmed() && directRefHeld == 1 && directReqCalls == 3 && FakeMapGetRef(EAGLE_PACKAGE) == 1ULL);
+        CHECK(GetLastPackage() == HF_PACKAGE_LOADING);
+        /* Engine completes streaming -> next Tick verifies residency and re-arms cleanly for Mission 2. */
+        Put32Mem(fakePartObj, 0x1Cu, 4u);
+        testClockMs += 1000;
+        Tick((HfMod*)&mod, 0.016f, NULL);
+        CHECK(!failed && IsArmed() && applied && directResident == 1 && directStartMs == 0 && directReqCalls == 3 && GetLastPackage() == HF_PACKAGE_RESIDENT);
+        Snapshot rearmedSnap[DELIVERY_COUNT];
+        CHECK(SnapshotAll(rearmedSnap) && ModelsCorrect(rearmedSnap));
+
+        /* G3: Silent unload on steady-state Tick without StateChange is caught and recovered cleanly. */
+        FakeMapReleaseOne(EAGLE_PACKAGE, 1);
+        CHECK(FakeMapGetRef(EAGLE_PACKAGE) == 0ULL);
+        testClockMs += 1000;
+        Tick((HfMod*)&mod, 0.016f, NULL);
+        CHECK(!failed && !IsArmed() && directResident == 0 && directRefHeld == 1 && directReqCalls == 4 && FakeMapGetRef(EAGLE_PACKAGE) == 1ULL);
+        Put32Mem(fakePartObj, 0x1Cu, 4u);
+        testClockMs += 1000;
+        Tick((HfMod*)&mod, 0.016f, NULL);
+        CHECK(!failed && IsArmed() && directResident == 1 && directStartMs == 0 && directReqCalls == 4);
+
+        /* G4: Unload releases our +1 refcount via pinned RefcountedPackageRelease and closes BCrypt handle. */
+        CHECK(sha != NULL);
+        CHECK(hellforge_mod_unload(&api, (HfMod*)&mod, HF_UNLOAD_REMOVE) == 0);
+        CHECK(directRelCalls == 1 && lastDirectRelPkg == EAGLE_PACKAGE && directRefHeld == 0 && FakeMapGetRef(EAGLE_PACKAGE) == 0ULL);
+        CHECK(!IsArmed() && !applied && GetLastPackage() == -1 && sha == NULL);
+        /* Re-open sha for subsequent tests in wmain. */
+        CHECK(openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0 && sha != NULL);
+    }
+
+    /* H. StateChange clears stale g_beacons[] even when g_activeSortieCount == 0 (P2-4.3). */
+    {
+        Reset();
+        ResetFakePackageMemory(16u, 4u, 0, 4u);
+        entitiesReady = 1; packageState = HF_PACKAGE_RESIDENT;
+        Tick((HfMod*)&mod, 0.016f, NULL);
+        CHECK(IsArmed() && !failed && g_activeSortieCount == 0u);
+        Put32Mem(fakePlayers, 0x84u, 2u);
+        Put32Mem(fakePlayers, 0x3A8u, 500u);
+        Put32Mem(fakePlayers, 0x3C8u, 501u);
+        HfStratagemEvent staleBeacon = {{sizeof staleBeacon, HF_ON_STRATAGEM, 40u}, 77u, 601u, {1.0f, 2.0f, 3.0f}};
+        Stratagem((HfMod*)&mod, &staleBeacon, NULL);
+        CHECK(g_activeSortieCount == 0u && g_beacons[0].active == 1 && g_beacons[0].playerSlot == 1);
+        HfStateEvent exitZeroSorties = {{sizeof exitZeroSorties, HF_ON_STATE, 41u}, HF_STATE_MISSION, HF_STATE_SHIP};
+        StateChange((HfMod*)&mod, &exitZeroSorties, NULL);
+        for (unsigned b = 0; b < TIE_MAX_BEACONS; b++) CHECK(g_beacons[b].active == 0);
+        /* A Mission 2 spawn right after must not inherit Mission 1's stale beacon slot. */
+        HfSpawnEvent m2Spawn = {{sizeof m2Spawn, HF_ON_SPAWN, 42u}, 9200u, 850u, deliveries[0].entity, 1u};
+        Spawn((HfMod*)&mod, &m2Spawn, NULL);
+        CHECK(g_activeSortieCount == 1u && g_sorties[0].playerSlot == -1);
+    }
+
+    /* I. Worker-thread Spawn() safety and atomic armed/lastPackage visibility (P1-4.2):
+     *    Spawn() must NEVER call SnapshotAll / hf->component_record / hf->find / hf->read on the worker thread. */
+    {
+        Reset();
+        ResetFakePackageMemory(16u, 4u, 0, 4u);
+        entitiesReady = 1; packageState = HF_PACKAGE_RESIDENT;
+        Tick((HfMod*)&mod, 0.016f, NULL);
+        CHECK(IsArmed() && GetLastPackage() == HF_PACKAGE_RESIDENT);
+
+        int recBefore = recordCalls, findBefore = findCalls, readBefore = readCalls;
+        HfSpawnEvent sevArmed = {{sizeof sevArmed, HF_ON_SPAWN, 50u}, 9300u, 860u, deliveries[3].entity, 1u};
+        Spawn((HfMod*)&mod, &sevArmed, NULL);
+        CHECK(recordCalls == recBefore && findCalls == findBefore && readCalls == readBefore);
+        CHECK(strstr(lastLogLine, "definition_verified=1") != NULL && strstr(lastLogLine, "package_state=2") != NULL);
+        CHECK(g_sorties[0].model == deliveries[3].model);
+
+        /* After disarming and dropping package state, Spawn() logs definition_verified=0 and atomic package_state=1 with 0 SDK reads. */
+        SetArmed(0);
+        SetLastPackage(HF_PACKAGE_LOADING);
+        ClearVerifiedDeliveries();
+        recBefore = recordCalls; findBefore = findCalls; readBefore = readCalls;
+        HfSpawnEvent sevDisarmed = {{sizeof sevDisarmed, HF_ON_SPAWN, 51u}, 9301u, 861u, deliveries[0].entity, 1u};
+        Spawn((HfMod*)&mod, &sevDisarmed, NULL);
+        CHECK(recordCalls == recBefore && findCalls == findBefore && readCalls == readBefore);
+        CHECK(strstr(lastLogLine, "definition_verified=0") != NULL && strstr(lastLogLine, "package_state=1") != NULL);
+    }
 
     /* E. Direct load 90s timeout fails cleanly without hanging. */
     Reset();
@@ -1157,7 +1400,7 @@ int wmain(int argc, wchar_t** argv)
         StateChange((HfMod*)&mod, &leaveMission, NULL);
         CHECK(g_activeSortieCount == 0u);
         CHECK(hellforge_mod_unload(&api, (HfMod*)&mod, HF_UNLOAD_REMOVE) == 0);
-        CHECK(!armed && !applied);
+        CHECK(!IsArmed() && !applied && sha == NULL);
         Snapshot cleared[DELIVERY_COUNT];
         CHECK(SnapshotAll(cleared));
         for (size_t i = 0; i < DELIVERY_COUNT; i++) CHECK(Model(&cleared[i]) == FLIGHT);

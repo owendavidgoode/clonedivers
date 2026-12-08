@@ -12,8 +12,11 @@ static const uint8_t kCarbonAttachPin[20]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x
 static int ChaosCarbonPin(uintptr_t gb,uint32_t rva,const uint8_t* pin,size_t n)
 {
     uint8_t bytes[24];
-    return gb && hf && hf->read_code && n<=sizeof bytes &&
-        hf->read_code(gb+rva,bytes,n)==0 && memcmp(bytes,pin,n)==0;
+    if (!gb || !pin || !n || n > sizeof bytes || !hf || !hf->read_code) return 0;
+    size_t gsize = 0;
+    uintptr_t live_gb = GameBase(&gsize);
+    if (live_gb == gb && (gsize == 0 || (size_t)rva > gsize || n > gsize - (size_t)rva)) return 0;
+    return hf->read_code(gb + rva, bytes, n) == 0 && memcmp(bytes, pin, n) == 0;
 }
 typedef const uint8_t* (__fastcall *LookupShipTransportMetaFn)(uint64_t);
 typedef const uint8_t* (__fastcall *LookupUnitDropMountTableFn)(uint64_t);
@@ -122,16 +125,53 @@ static void __fastcall ChaosHookPassengerSeatAttach(void* comp,uint32_t slot)
     }
     if (g_orig_passenger_attach) g_orig_passenger_attach(comp,slot);
 }
+static unsigned g_passenger_hooks_fail_mask;
 static void ChaosInstallPassengerHooks(uintptr_t gb)
 {
-    if (g_passenger_hooks_ready || !hf || !hf->hook || !hf->unhook) return;
+    if (g_passenger_hooks_ready) return;
+    if (!hf || !hf->hook || !hf->unhook || !self) {
+        if (!(g_passenger_hooks_fail_mask & 1u) && hf && hf->log && self) {
+            g_passenger_hooks_fail_mask |= 1u;
+            hf->log(self, "CHAOS_PASSENGER_HOOKS: installed=0 reason=no_hook_api");
+        }
+        return;
+    }
+    if (!gb) {
+        if (!(g_passenger_hooks_fail_mask & 2u) && hf->log) {
+            g_passenger_hooks_fail_mask |= 2u;
+            hf->log(self, "CHAOS_PASSENGER_HOOKS: installed=0 reason=no_game_base");
+        }
+        return;
+    }
     if (!ChaosCarbonPin(gb,0x687E40,kCarbonInitPin,sizeof kCarbonInitPin) ||
         !ChaosCarbonPin(gb,0x6846C0,kCarbonAttachPin,sizeof kCarbonAttachPin) ||
-        !ChaosCarbonPin(gb,0x4FB680,kCarbonShipPin,16) || !ChaosCarbonPin(gb,0x4FE170,kCarbonMountPin,16)) return;
-    if (hf->hook(self,gb+0x687E40,(void*)ChaosHookPassengerInitSlot,(void**)&g_orig_passenger_init)!=0) return;
-    if (hf->hook(self,gb+0x6846C0,(void*)ChaosHookPassengerSeatAttach,(void**)&g_orig_passenger_attach)!=0) {
-        hf->unhook(self,gb+0x687E40); return;
+        !ChaosCarbonPin(gb,0x4FB680,kCarbonShipPin,16) || !ChaosCarbonPin(gb,0x4FE170,kCarbonMountPin,16)) {
+        if (!(g_passenger_hooks_fail_mask & 4u) && hf->log) {
+            g_passenger_hooks_fail_mask |= 4u;
+            hf->log(self, "CHAOS_PASSENGER_HOOKS: installed=0 reason=pin_mismatch");
+        }
+        return;
+    }
+    int rc_init = hf->hook(self,gb+0x687E40,(void*)ChaosHookPassengerInitSlot,(void**)&g_orig_passenger_init);
+    if (rc_init != 0) {
+        if (!(g_passenger_hooks_fail_mask & 8u) && hf->log) {
+            g_passenger_hooks_fail_mask |= 8u;
+            hf->log(self, "CHAOS_PASSENGER_HOOKS: installed=0 reason=hook_init_failed rc=%d", rc_init);
+        }
+        return;
+    }
+    int rc_attach = hf->hook(self,gb+0x6846C0,(void*)ChaosHookPassengerSeatAttach,(void**)&g_orig_passenger_attach);
+    if (rc_attach != 0) {
+        hf->unhook(self,gb+0x687E40);
+        if (!(g_passenger_hooks_fail_mask & 16u) && hf->log) {
+            g_passenger_hooks_fail_mask |= 16u;
+            hf->log(self, "CHAOS_PASSENGER_HOOKS: installed=0 reason=hook_attach_failed rc=%d", rc_attach);
+        }
+        return;
     }
     g_passenger_hooks_ready=g_orig_passenger_init && g_orig_passenger_attach;
+    if (hf->log) {
+        hf->log(self, "CHAOS_PASSENGER_HOOKS: installed=%d init=0x687E40 attach=0x6846C0", g_passenger_hooks_ready);
+    }
 }
 #endif

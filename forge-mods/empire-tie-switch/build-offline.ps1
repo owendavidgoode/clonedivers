@@ -11,7 +11,7 @@ $zigExe = Join-Path $Zig 'zig.exe'
 if (!(Test-Path -LiteralPath $zigExe)) { throw "Offline Zig compiler not found at $zigExe" }
 if (!(Test-Path -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h'))) { throw "SDK v20 headers not found at $SdkRoot" }
 
-$workspace = Join-Path $BuildRoot 'workspace-0.4.3'
+$workspace = Join-Path $BuildRoot ('workspace-0.4.3-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $stage = Join-Path $workspace 'mods\empire-tie-switch'
 $sdk = Join-Path $workspace 'app\sdk'
 $stagedData = Join-Path $BuildRoot 'staged-data'
