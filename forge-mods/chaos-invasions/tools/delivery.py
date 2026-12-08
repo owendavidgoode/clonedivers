@@ -15,7 +15,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MIXING = Path('D:/ClaudeWork/mixing')
-VERSION = '0.5.51'
+VERSION = '0.5.52'
 ZIP = ROOT / f'dist/chaos-invasions-{VERSION}.zip'
 REFERENCE = MIXING / 'heavy-seaf-src/heavy-seaf-presence'
 ROW = struct.Struct('<7Q6I')
@@ -108,7 +108,8 @@ def verify() -> None:
                 raise ValueError(f'ZIP source mismatch: {name}')
             count += 1
         for required in ('hellforge-mod.json', 'options.ini', 'src/chaos_invasions.c',
-                         'src/policy.h', 'src/chaos_native_beacon.h', 'src/ultrakill_d12.h',
+                         'src/policy.h', 'src/chaos_native_beacon.h', 'src/chaos_wound_pool_guard.h',
+                         'src/chaos_enemy_cache_guard.h', 'src/ultrakill_d12.h',
                          'src/d12_native_slot.h', 'src/clonedivers_host_options.h',
                          'src/clonedivers_em_layout.h', 'data/' + ARCHIVE, 'src/menu_bridge.lua',
                          'CREDITS.md'):

@@ -103,7 +103,7 @@ static void TestFullAliasLifecycle34(void){
     g_mock_return_roster_entities=1;g_mock_roster_emit_sync_callback=1;ChaosSpawnQueueReset(&g_spawn_queue);ChaosSpawnJob a={0};a.faction=0;a.row_slot=1;a.pos[0]=250;a.pos[1]=250;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&a));
     DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(!g_owned_alias.pending[0] && CdAliasKnown(&g_owned_alias,0)==1 && !g_normal_uncertain[0]);g_mock_roster_emit_sync_callback=0;
     HandleHostMigration(1,0);HandleHostMigration(0,1);CHECK(g_owned_alias.ambiguous && !OwnedAliasRowForJob(game,0,1));
-    memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();FullAliasSetup(CHAOS_BUGS);role=HF_SESSION_HOST;CHECK(!OwnedAliasLane(game,0));role=HF_SESSION_SOLO;alias_level[CD_LG_DIFFICULTY_OFF]=6;CHECK(!OwnedAliasLane(game,0));alias_level[CD_LG_DIFFICULTY_OFF]=12;CHECK(!OwnedAliasLane(game,0));
+    memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();FullAliasSetup(CHAOS_BUGS);role=HF_SESSION_HOST;CHECK(!OwnedAliasLane(game,0));role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;alias_level[CD_LG_DIFFICULTY_OFF]=6;CHECK(!OwnedAliasLane(game,0));alias_level[CD_LG_DIFFICULTY_OFF]=12;CHECK(!OwnedAliasLane(game,0));
     memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
     /* Actual initialization and old SDK refusal; no invented private aliases. */
     HfMod* saved_self=self;alias_test_api=*saved;alias_test_api.version=20;alias_test_api.register_entity=FullAliasRegisterEntity;alias_test_api.record=AliasTestRecord;alias_test_api.add_enemy=FullAliasAddEnemy;

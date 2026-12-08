@@ -4,9 +4,9 @@
   "HellForge": "0.5.0-beta",
   "Engine": "0.1.58",
   "Sdk": 20,
-  "GameplayCatalog": "build25480438-r20",
+  "GameplayCatalog": "build25480438-r21",
   "ContainsAccountData": false,
-  "Qualification": "Windows 2.3.4 / Linux 0.12.3, gameplay build25480438-r20 (8,942,163 B, Squad Match Code r20-86de), Clones r29 and Empire r58 across five texture tiers. Passed 3/3 .NET 8 Release builds, 4,195 managed assertions, independent Gemini 4 Carbon reviews, and single-PC Windows Direct3D live Clones/Empire runs (0 crashes). Multi-PC co-op, Linux/Proton, perceived audio, and live FX-12 crimson shield throw remain open.",
+  "Qualification": "Windows 2.3.5 / Linux 0.12.4, gameplay build25480438-r21 (8,949,831 B, Squad Match Code r21-baf2), Clones r29 and Empire r58 across five texture tiers. Hotfix adds Chaos Invasions 0.5.52 (pinned game.dll+0x7A2A20 32-slot wound-decal pool guard on host & joiner, pinned [game.dll+0x33264D0] 64-entry enemy cache overflow guard, mission-scoped co-op latch, fixed telemetry) and Air Wing 0.4.3 (SRWLOCK + main-thread status sync), plus SquadFingerprint Vanilla Plus normalization and 100% embedded pack URL verification.",
   "Appearance": {
     "Mode": "empire",
     "Variants": [
@@ -161,11 +161,11 @@
     {
       "Id": "clonedivers.empire-tie-switch",
       "Name": "Star Wars Per-Attack Air Wing (TIE & Republic)",
-      "Version": "0.4.2",
-      "ArchiveSha256": "9fc6a39549f7f18b1870f1e7df729ded67ba23730a6ecd4b30553bdf2f900f40",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-07/empire-tie-switch-0.4.2.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.4.2 per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship switching across Clones r28/r29 LOD vmax=100 101-part 5-tier closure + Imperial TIE Fighter & TIE Bomber switching across Empire r57/r58 LOD vmax=100 135-part 5-tier closure + slotless stratagem trait/linked_type guard + zero-CreateFileW mission guard); gameplay false, coop per-player",
-      "NativeContentHash": "7f0f33910e8794147317427c92435b7125cf3883e0ffcfe1332d31e03640a5fc",
+      "Version": "0.4.3",
+      "ArchiveSha256": "ca45ad7cfcfec6f7092587e8cc3262bd8814548cbb787ab47486cd3209623a30",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-08/empire-tie-switch-0.4.3.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.4.3 SRWLOCK worker-thread synchronization on g_sorties[]/g_beacons[], main-thread deferred hf->set_status, fast non-Eagle spawn filter + per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship & Imperial TIE Fighter / TIE Bomber switching across Clones r28/r29 & Empire r57/r58 5-tier closures); gameplay false, coop per-player",
+      "NativeContentHash": "bff84f81134ce3ccbee1dc9c03f57f4e2e767b631d331c8105cf5f50d24d55b7",
       "Optional": true,
       "Options": []
     },
@@ -216,11 +216,11 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.51",
-      "ArchiveSha256": "a815c22715804d63ea76005c21e7e0b33cc30f214a09f7bdc7ca6d47e8000177",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-07/chaos-invasions-0.5.51.zip",
-      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.51 native StratagemBall 0x16F397CA5F51F271 + StratagemBall_StickToGround sky beams & 3D HUD call-in signs with exact 1:1 child-beacon suppression, PassengerInitSlot/PassengerSeatAttach co-op Bot CIS Dropships & Squid Warp Ships gated on strict PeersReadyForAuxMask, real 0xF4F37221DED4D51B Bug Breaches with staggered 0x7B burrow subwaves, unified Solo/Co-op 50/25/25 D12 balance across Clones & Empire with 12/12 species variety platoons, and beacon-free skybox orbitals); gameplay true, optional default",
-      "NativeContentHash": "b7c91859e2dfc6be559a4aef43da3d9dd74e50ac348fda83b9e1bc322db746ad",
+      "Version": "0.5.52",
+      "ArchiveSha256": "252edd71d89171cb6188490570c567039b80875b7d9ad01cbba632f0cdb3c9ae",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-08/chaos-invasions-0.5.52.zip",
+      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.52 pinned game.dll+0x7A2A20 wound-decal 32-slot pool crash guard on host & joiner, pinned [game.dll+0x33264D0] 64-entry enemy resource cache overflow guard, mission-scoped co-op latch eliminating mid-mission peer-disconnect owned_* explosion, fixed 50/25/25 target & ground_queue telemetry + native StratagemBall beacons, co-op Bot/Squid dropships & real Bug Breaches); gameplay true, optional default",
+      "NativeContentHash": "5aca066944220ffbba8723083f8228a4e7570eb71717a9c7612c4da23f750fcb",
       "Optional": true,
       "Options": []
     },
@@ -439,7 +439,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19-download build25480438-r20 preset (9 required + 10 optional defaults, 8,942,163 B, r20-86de), HellForge 0.5.0-beta / Engine 0.1.58 / Mod SDK 20, Empire r58 and Clones r29. Single-PC Windows Direct3D live Clones/Empire runs passed (0 crashes); multi-PC co-op and Linux/Proton remain open.",
+  "InstallerQualification": "19-download build25480438-r21 preset (9 required + 10 optional defaults, 8,949,831 B, r21-baf2), HellForge 0.5.0-beta / Engine 0.1.58 / Mod SDK 20, Empire r58 and Clones r29. Adds Chaos Invasions 0.5.52 host/joiner crash guards and Air Wing 0.4.3 thread safety.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

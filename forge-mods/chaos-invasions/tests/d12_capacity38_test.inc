@@ -74,7 +74,7 @@ static void TestD12Mixed38(int cargo_debt){
 }
 static void TestD12ScopeAndTick38(void){
  const HfApi* saved=hf;D12Setup38(98);uintptr_t game=(uintptr_t)g_arena_game;
- CHECK(D12OwnedScope(game));role=HF_SESSION_HOST;CHECK(!D12OwnedScope(game) && !OwnedAliasLane(game,0));role=HF_SESSION_JOINER;CHECK(!D12OwnedScope(game));role=HF_SESSION_SOLO;
+ CHECK(D12OwnedScope(game));role=HF_SESSION_HOST;CHECK(!D12OwnedScope(game) && !OwnedAliasLane(game,0));role=HF_SESSION_JOINER;CHECK(!D12OwnedScope(game));role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;
  alias_test_api.version=16;CHECK(!D12OwnedScope(game));alias_test_api.version=20;
  for(int diff=1;diff<=11;++diff){alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)diff;CHECK(!D12OwnedScope(game));CHECK(OwnedAliasLane(game,0)==(diff>=7));}alias_level[CD_LG_DIFFICULTY_OFF]=12;
  g_d12_mission_issued=(unsigned)config.mission_budget;float a[3]={250,250,20},t[3]={100,100,20};CHECK(!EnqueueTheaterPlatoon(0,12,24,0x3cu,a,t));g_d12_mission_issued=0;

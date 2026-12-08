@@ -88,7 +88,7 @@ try {
 
     # Independent reviewed population followups. Never replace the baseline main
     # with a focused early return; fresh processes preserve baseline mock state.
-    foreach ($lane in @('population_queue','population_trace','population_factory','voteless','carbon51')) {
+    foreach ($lane in @('population_queue','population_trace','population_factory','voteless','carbon51','p0_guards52')) {
         $laneSource = Join-Path $mod "tests\$($lane)_test.c"
         $laneExe = Join-Path $mod "build\$($lane)_test.exe"
         $laneFixture = Join-Path $mod ("build\$lane-fixture-"+[guid]::NewGuid().ToString('N'))
@@ -160,7 +160,7 @@ try {
     # package-mod now scans both installed game trees. Package only this explicit
     # source stage offline instead; delivery.py verifies every byte against source.
     Add-Type -AssemblyName System.IO.Compression
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.51.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.52.zip'
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
     $archive=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$false)
@@ -181,7 +181,7 @@ try {
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.51.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.52.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage

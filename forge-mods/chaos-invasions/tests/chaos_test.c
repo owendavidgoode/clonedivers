@@ -164,7 +164,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.51 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.52 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -6770,7 +6770,7 @@ static void TestRespawnAirDirectOnly(HfApi* api) {
         clock_state.age=129.999;CHECK(ChaosD12GroundGraceActive((uintptr_t)g_arena_game));clock_state.age=130;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));
         ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);CHECK(g_ultrakill.enemy_air_runs_total==enemy+1);
         /* Existing nonD12/oldSDK/co-op policy is not broadened. */
-        role=HF_SESSION_HOST;g_d12_ground_grace.ready=0;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));role=HF_SESSION_SOLO;
+        role=HF_SESSION_HOST;g_d12_ground_grace.ready=0;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;
         air_api.version=16;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));air_api.version=20;
         air_level[CD_LG_DIFFICULTY_OFF]=11;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));air_level[CD_LG_DIFFICULTY_OFF]=12;
         /* Leave/reenter reset uses actual mission reset, never timer extension. */
@@ -7034,7 +7034,7 @@ int main(int argc, char** argv)
     /* 0.5.51 Comprehensive Suite: Native 0x10631A43E2E7F735 Stratagem Beacons + Intercept vs Player Passthrough +
      * Pin-Refusal Fail-Closed + D12 Clone Wars Quota/Cargo Window Expiry + Clones HMP Gunship Cap */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.51") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.52") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);

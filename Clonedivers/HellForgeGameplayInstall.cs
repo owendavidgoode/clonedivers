@@ -22,7 +22,7 @@ public sealed partial class HellForgeClient
             if (!string.IsNullOrEmpty(id)) applied.Add(id);
         if (intent.OptionalDefaults == null && (intent.State == "applied" || intent.OptionalDefaultsApplied))
         {
-            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog is "build25480438-r19" or "build25480438-r18" or "build25480438-r17")
+            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog is "build25480438-r20" or "build25480438-r19" or "build25480438-r18" or "build25480438-r17")
                 foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional))
                     applied.Add(artifact.Id);
             else if (intent.Catalog is "build25480438-r16" or "build25480438-r15" or "build25480438-r14" or "build25480438-r13" or "build25480438-r12" or "build25480438-r11" or "build25480438-r10" or "build25480438-r9")
@@ -47,21 +47,21 @@ public sealed partial class HellForgeClient
         (HellForgePreset.LegoCompactLeafWriter, "0.0.9" or "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2" or "0.2.3" or "0.2.4") or
         (HellForgePreset.EmpireLegoYoda, "0.1.0" or "0.1.2" or "0.2.0" or "0.2.1" or "0.2.2") or
         (HellForgePreset.EmpireAtstWriter, "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2" or "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6") or
-        (HellForgePreset.EmpireTieSwitch, "0.3.0" or "0.3.1" or "0.3.2" or "0.4.0" or "0.4.1") or
-        (HellForgePreset.ChaosInvasions, "0.2.0" or "0.3.0" or "0.3.1" or "0.3.2" or "0.3.3" or "0.3.4" or "0.3.5" or "0.4.0" or "0.5.0" or "0.5.1" or "0.5.2" or "0.5.3" or "0.5.4" or "0.5.5" or "0.5.6" or "0.5.7" or "0.5.8" or "0.5.9" or "0.5.10" or "0.5.11" or "0.5.12" or "0.5.13" or "0.5.14" or "0.5.15" or "0.5.16" or "0.5.17" or "0.5.18" or "0.5.19" or "0.5.20" or "0.5.21" or "0.5.22" or "0.5.23" or "0.5.24" or "0.5.25" or "0.5.26" or "0.5.27" or "0.5.28" or "0.5.29" or "0.5.30" or "0.5.31" or "0.5.32" or "0.5.33" or "0.5.34" or "0.5.35" or "0.5.36" or "0.5.37" or "0.5.38" or "0.5.39" or "0.5.40" or "0.5.41" or "0.5.42" or "0.5.43" or "0.5.44" or "0.5.45" or "0.5.46" or "0.5.47" or "0.5.48" or "0.5.49" or "0.5.50") or
+        (HellForgePreset.EmpireTieSwitch, "0.3.0" or "0.3.1" or "0.3.2" or "0.4.0" or "0.4.1" or "0.4.2") or
+        (HellForgePreset.ChaosInvasions, "0.2.0" or "0.3.0" or "0.3.1" or "0.3.2" or "0.3.3" or "0.3.4" or "0.3.5" or "0.4.0" or "0.5.0" or "0.5.1" or "0.5.2" or "0.5.3" or "0.5.4" or "0.5.5" or "0.5.6" or "0.5.7" or "0.5.8" or "0.5.9" or "0.5.10" or "0.5.11" or "0.5.12" or "0.5.13" or "0.5.14" or "0.5.15" or "0.5.16" or "0.5.17" or "0.5.18" or "0.5.19" or "0.5.20" or "0.5.21" or "0.5.22" or "0.5.23" or "0.5.24" or "0.5.25" or "0.5.26" or "0.5.27" or "0.5.28" or "0.5.29" or "0.5.30" or "0.5.31" or "0.5.32" or "0.5.33" or "0.5.34" or "0.5.35" or "0.5.36" or "0.5.37" or "0.5.38" or "0.5.39" or "0.5.40" or "0.5.41" or "0.5.42" or "0.5.43" or "0.5.44" or "0.5.45" or "0.5.46" or "0.5.47" or "0.5.48" or "0.5.49" or "0.5.50" or "0.5.51") or
         (HellForgePreset.EmpireCameraPullback, "0.1.0" or "0.1.1" or "0.1.2" or "0.1.3" or "0.1.4" or "0.1.5" or "0.1.6") or
         (HellForgePreset.TitanfallWalkerHud, "0.1.0" or "0.1.1") or
         (HellForgePreset.StarWarsLocalization, "0.1.0" or "0.1.1" or "0.2.0" or "0.2.1" or "0.2.2") or
         (HellForgePreset.DedicatedMeleeSlot, "1.5.2" or "1.5.2-clonedivers.1" or "1.5.2-clonedivers.2" or "1.5.2-clonedivers.3" or "1.5.2-clonedivers.4" or "1.5.2-clonedivers.5" or "1.5.2-clonedivers.6");
     static bool IsRetiredSameCatalogDefault(string catalogId, string id, string version) =>
-        (catalogId is "build25480438-r17" or "build25480438-r18" or "build25480438-r19" or "build25480438-r20") && (id, version) is
+        (catalogId is "build25480438-r17" or "build25480438-r18" or "build25480438-r19" or "build25480438-r20" or "build25480438-r21") && (id, version) is
             (HellForgePreset.LegoCompactLeafWriter, "0.2.4") or
-            (HellForgePreset.EmpireTieSwitch, "0.4.0" or "0.4.1") or
+            (HellForgePreset.EmpireTieSwitch, "0.4.0" or "0.4.1" or "0.4.2") or
             (HellForgePreset.EmpireCameraPullback, "0.1.5" or "0.1.6") or
             (HellForgePreset.TitanfallWalkerHud, "0.1.0" or "0.1.1") or
             (HellForgePreset.StarWarsLocalization, "0.2.0" or "0.2.1" or "0.2.2") or
             (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.5" or "1.5.2-clonedivers.6") or
-            (HellForgePreset.ChaosInvasions, "0.5.1" or "0.5.2" or "0.5.3" or "0.5.4" or "0.5.5" or "0.5.6" or "0.5.7" or "0.5.8" or "0.5.9" or "0.5.10" or "0.5.11" or "0.5.12" or "0.5.13" or "0.5.14" or "0.5.15" or "0.5.16" or "0.5.17" or "0.5.18" or "0.5.19" or "0.5.20" or "0.5.21" or "0.5.22" or "0.5.23" or "0.5.24" or "0.5.25" or "0.5.26" or "0.5.27" or "0.5.28" or "0.5.29" or "0.5.30" or "0.5.31" or "0.5.32" or "0.5.33" or "0.5.34" or "0.5.35" or "0.5.36" or "0.5.37" or "0.5.38" or "0.5.39" or "0.5.40" or "0.5.41" or "0.5.42" or "0.5.43" or "0.5.44" or "0.5.45" or "0.5.46" or "0.5.47" or "0.5.48" or "0.5.49" or "0.5.50");
+            (HellForgePreset.ChaosInvasions, "0.5.1" or "0.5.2" or "0.5.3" or "0.5.4" or "0.5.5" or "0.5.6" or "0.5.7" or "0.5.8" or "0.5.9" or "0.5.10" or "0.5.11" or "0.5.12" or "0.5.13" or "0.5.14" or "0.5.15" or "0.5.16" or "0.5.17" or "0.5.18" or "0.5.19" or "0.5.20" or "0.5.21" or "0.5.22" or "0.5.23" or "0.5.24" or "0.5.25" or "0.5.26" or "0.5.27" or "0.5.28" or "0.5.29" or "0.5.30" or "0.5.31" or "0.5.32" or "0.5.33" or "0.5.34" or "0.5.35" or "0.5.36" or "0.5.37" or "0.5.38" or "0.5.39" or "0.5.40" or "0.5.41" or "0.5.42" or "0.5.43" or "0.5.44" or "0.5.45" or "0.5.46" or "0.5.47" or "0.5.48" or "0.5.49" or "0.5.50" or "0.5.51");
     bool GameplayDefaultsApplied
     {
         get

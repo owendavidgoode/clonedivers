@@ -1,0 +1,231 @@
+{
+  "Format": 1,
+  "Id": "build25480438-r21",
+  "GameBuild": "25480438",
+  "Artifacts": [
+    {
+      "Id": "clonedivers.clean-exit",
+      "Name": "Clonedivers Clean Exit",
+      "Version": "0.2.1",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-25/clean-exit-0.2.1.zip",
+      "Bytes": 8401,
+      "Sha256": "f74153f38726cd440368daf1574c11d2ad4616518a47cf9fb23001d34dd792df",
+      "ContentHash": "0eadc6cc748a4b7d1ef87fbf704fb0bf1c62fd0fdbfe146a09cf161ec3c9b8f4",
+      "Source": "Project-owned client-only code mod (0.2.1 native In-Game Esc menu HWND-destruction & loop-stopped WM_CLOSE teardown detection + +0x626296 teardown fault suppression + 1500ms post-window-destruction loop-idle watchdog); gameplay false excludes it from HellForge co-op matching",
+      "Optional": true
+    },
+    {
+      "Id": "clonedivers.lego-compact-leaf-writer",
+      "Name": "LEGO Compact Leaf Writer",
+      "Version": "0.2.5",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/lego-compact-leaf-writer-0.2.5.zip",
+      "Bytes": 285434,
+      "Sha256": "170fdbb3a7f2723a836d0d32c768858c977d5bdfa54dddcf3fe50e2cd9393184",
+      "ContentHash": "360ebf6b99f907b1e8bac0ec6fea8e07fb7a47c33f0a211b1c338cd982db9432",
+      "Source": "Project-owned client-only SDK-20 code mod (0.2.5 HellForge 0.5.0 relocated 4,096-record EntityManager support + wielded P-19 LEGO C-claw grip remap + scoped per-handle CoopRetireHandle eliminating global 5s render probe storms, fast-gated RenderRemoveObserved, 4096-slice CoopScan, 79 Empire + Clone Compact LEGO garments); gameplay false, coop per-player",
+      "Optional": true
+    },
+    {
+      "Id": "clonedivers.empire-lego-yoda",
+      "Name": "Empire LEGO Yoda Death & Stormtrooper Salute",
+      "Version": "0.2.3",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-lego-yoda-0.2.3.zip",
+      "Bytes": 79875,
+      "Sha256": "aec700db78d0fb10a2e08528bdfe2761242b6f33c7e4050ee67df0df036b6249",
+      "ContentHash": "ca18d80c92893b2abdadbc9180876e4f07b9eec8e000f79b49dbe4e8476457f4",
+      "Source": "Project-owned client-only SDK-20 code mod (0.2.3 cached Armor kit validation + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing; unsafe pose-only greeting disabled, short original Robot Chicken audio excerpt staged); gameplay false, coop per-player",
+      "Optional": true
+    },
+    {
+      "Id": "clonedivers.empire-atst-writer",
+      "Name": "Empire AT-ST Film-Scale Leaf Writer",
+      "Version": "0.2.7",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-atst-writer-0.2.7.zip",
+      "Bytes": 53236,
+      "Sha256": "7977f48159f9619f64a62e6bb69237051273d1ceaba40b6bab8bcaf71c590d5c",
+      "ContentHash": "8e2db270bcc2e4ca3bab9c1f9d706e5e12ff5dabb467de6c9f1a648541065799",
+      "Source": "Project-owned client-only SDK-20 code mod (0.2.7 HellForge 0.5.0 relocated 4,096-record EntityManager support + 2.28x armored cab pilot seat lift Z~6.11m + C11-atomic pilot-hide seqlock + lower-body/LEGO garment tucking + instant HF_ON_SPAWN Mega-City walker admission across EXO-45/49/51/55); gameplay false, coop per-player",
+      "Optional": true
+    },
+    {
+      "Id": "clonedivers.empire-tie-switch",
+      "Name": "Star Wars Per-Attack Air Wing (TIE & Republic)",
+      "Version": "0.4.3",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-08/empire-tie-switch-0.4.3.zip",
+      "Bytes": 34886,
+      "Sha256": "ca45ad7cfcfec6f7092587e8cc3262bd8814548cbb787ab47486cd3209623a30",
+      "ContentHash": "bff84f81134ce3ccbee1dc9c03f57f4e2e767b631d331c8105cf5f50d24d55b7",
+      "Source": "Project-owned client-only SDK-20 code mod (0.4.3 SRWLOCK worker-thread synchronization on g_sorties[]/g_beacons[], main-thread deferred hf->set_status, fast non-Eagle spawn filter + per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship & Imperial TIE Fighter / TIE Bomber switching across Clones r28/r29 & Empire r57/r58 5-tier closures); gameplay false, coop per-player",
+      "Optional": true
+    },
+    {
+      "Id": "clonedivers.empire-camera-pullback",
+      "Name": "Empire & Clone Camera Pullback",
+      "Version": "0.1.7",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/empire-camera-pullback-0.1.7.zip",
+      "Bytes": 37032,
+      "Sha256": "41ce2001e5adc7ee0d0763c17a628f900470ec27213dedb3c7e14c276820b988",
+      "ContentHash": "8f6420d9d054628c8c25880d61146b412a86fb1cf83d8d7963e0d0fadc962cc7",
+      "Source": "Project-owned client-only SDK-20 code mod (0.1.7 standard walker 4.80m pullback and 2.40m lift, scaled AT-ST overrides preserved, bounded camera discovery, Havok wall clearance and qualified HUD peer handoff); gameplay false, coop per-player; offline qualified, sustained runtime acceptance pending",
+      "Optional": true
+    },
+    {
+      "Id": "clonedivers.titanfall-walker-hud",
+      "Name": "AT-TE Titanfall Tactical Cockpit HUD",
+      "Version": "0.1.2",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/titanfall-walker-hud-0.1.2.zip",
+      "Bytes": 29540,
+      "Sha256": "29cab2133ad4e30e2d525228e68c07589e20bc5e45af32e41643f76760c8d962",
+      "ContentHash": "fb3bd24760cca98da68960675b87229ca460208da32bcb188e9613874e7dab19",
+      "Source": "Project-owned client-only SDK-20 code mod (0.1.2 early occupied-walker HUD, 150ms boot, opacity-aware pending text, clear third-person fallback when requested canopy clearance is refused); gameplay false, coop per-player; Clones functional early HUD, F7 fallback/recovery, move/fire and disembark accepted; genuine 1P canopy, sustained and co-op qualification remain pending",
+      "Optional": true
+    },
+    {
+      "Id": "clonedivers.starwars-localization",
+      "Name": "Star Wars Localization Bridge",
+      "Version": "0.2.3",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/starwars-localization-0.2.3.zip",
+      "Bytes": 21601,
+      "Sha256": "d63708fd9ffa62e0fd819ba82e3d7c7e9697b1cb78b042a7d3b5c76e5033389b",
+      "ContentHash": "7e18ac2e1663d8729fdb42b4a503fa922a9cdbadd63919e3d5df300a1fc88d69",
+      "Source": "Project-owned client-only SDK-20 code mod (0.2.3 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros); gameplay false, coop per-player",
+      "Optional": true
+    },
+    {
+      "Id": "vibeslacker.dedicated-melee-slot",
+      "Name": "Dedicated Melee Slot",
+      "Version": "1.5.2-clonedivers.7",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/dedicated-melee-slot-1.5.2-clonedivers.7.zip",
+      "Bytes": 62607,
+      "Sha256": "f183384e577f21ae9835e2899df1bdd39d898b32f1cf18396c79a8cfc665e8bb",
+      "ContentHash": "b1282e8bacdd4893aa61f773ca0103d3b73e339b8a1989bbb94d48e2c915b0e5",
+      "Source": "VibeSlacker; permissive MIT 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.7 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker); gameplay false, coop per-player",
+      "Optional": true
+    },
+    {
+      "Id": "clonedivers.chaos-invasions",
+      "Name": "Chaos Invasions",
+      "Version": "0.5.52",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-08/chaos-invasions-0.5.52.zip",
+      "Bytes": 231894,
+      "Sha256": "252edd71d89171cb6188490570c567039b80875b7d9ad01cbba632f0cdb3c9ae",
+      "ContentHash": "5aca066944220ffbba8723083f8228a4e7570eb71717a9c7612c4da23f750fcb",
+      "Source": "Project-owned SDK-20/16 gameplay code mod (0.5.52 pinned game.dll+0x7A2A20 wound-decal 32-slot pool crash guard on host & joiner, pinned [game.dll+0x33264D0] 64-entry enemy resource cache overflow guard, mission-scoped co-op latch eliminating mid-mission peer-disconnect owned_* explosion, fixed 50/25/25 target & ground_queue telemetry + native StratagemBall beacons, co-op Bot/Squid dropships & real Bug Breaches); gameplay true, optional default",
+      "Optional": true
+    },
+    {
+      "Id": "local.hf-shared-dispatcher",
+      "Name": "Shared Callback Manager",
+      "Version": "0.1.0",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-gameplay-build25480438-r5/shared-callback-manager-0.1.0.zip",
+      "Bytes": 105845,
+      "Sha256": "543c4f205cde3d4bc7846277c43365f6bd956c62f492effb9b219ecf2e0b5529",
+      "ContentHash": "46adab6cef76bb338aac609ac70bce3b458a4ed010ee633f4a40c772c8127f60",
+      "Source": "enochlophobianumerophobia; permissive MIT mirror (hf-mod.com shutdown preservation)"
+    },
+    {
+      "Id": "local.operation-reroller",
+      "Name": "Operation Reroller",
+      "Version": "0.1.6",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-gameplay-build25480438-r5/operation-reroller-0.1.6.zip",
+      "Bytes": 1792536,
+      "Sha256": "c085587ab32fe27970884dac03df1898496ecd0b633e201830a1c038616d9ebd",
+      "ContentHash": "71c1ea6214fb45c7f390d3d566103754f8d2b6224d84e5473945690a4d455842",
+      "Source": "enochlophobianumerophobia; permissive MIT mirror (host-gated HF_SESSION_JOINER safe; hf-mod.com shutdown preservation)"
+    },
+    {
+      "Id": "local.faster-corpse-cleanup",
+      "Name": "Faster Corpse Cleanup",
+      "Version": "1.0.6-clonedivers.9",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-07/faster-corpse-cleanup-1.0.6-clonedivers.9.zip",
+      "Bytes": 91302,
+      "Sha256": "450c950731fa7264688aa8b7e1305897098bb12865e1a6f269e5cc2ef06675fc",
+      "ContentHash": "e1ba0068e9f6f57011107220cd55e664583dce9a412c8efe1d9d1b1ce96481e0",
+      "Source": "MIT; host-gated enemy corpse cleanup (1.0.6-clonedivers.9 fixes corpseDelaySeconds=0 fallback, wires cc_turbo_reaper_active, adds 36 Chaos owned_* corpse alias hashes, and accepts atomically double-checked absent-health phase-2 enemy wrecks while keeping live actors strictly fail-closed)"
+    },
+    {
+      "Id": "cowboybingus.vanilla-plus-megapack",
+      "Name": "Vanilla Plus Megapack",
+      "Version": "0.2.1-clonedivers.2",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-07/vpm-compat-0.2.1-clonedivers.2.zip",
+      "Bytes": 846226,
+      "Sha256": "e706c2df6f61890574d4919982d58a119bf2be1df6bc51d7ffeac87e0f0aaf6f",
+      "ContentHash": "ed13299b01d85483bc655042408c99ed4614a6c78f0a9a5ab5fdf36445b29189",
+      "Source": "CowboyBingus; permissive 0BSD SDK-20 compatibility build (0.2.1-clonedivers.2 disables Match Your Colors v1.5 before initialization while keeping all other 24 VPM components byte-intact + HellForge 0.5.0 relocated EntityManager bootstrap + integrated Mod Options Menu 1.2.1 & Mod Bindings Menu 2.3)"
+    },
+    {
+      "Id": "local.heavy-seaf-presence",
+      "Name": "Heavy SEAF Presence Everywhere",
+      "Version": "1.2.0-clonedivers.15",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-06/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.15.zip",
+      "Bytes": 151841,
+      "Sha256": "66fbe013b0a99c902d34d4b1a1b5ed033c68d29a76463f5747adc10b28c60e05",
+      "ContentHash": "7ba25800be2be38b1cf4412d67f52aa1f99155f719e0685e8bd4f926c983aa1d",
+      "Source": "NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package, permitted per owner written-permission confirmation (1.2.0-clonedivers.15 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true"
+    },
+    {
+      "Id": "local.mod-9fd7880666f6",
+      "Name": "SEAF Squad Stratagems",
+      "Version": "0.1.4-clonedivers.3",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-gameplay-build25480438-r5/Clonedivers-SEAF-Squad-0.1.4-clonedivers.3.zip",
+      "Bytes": 330828,
+      "Sha256": "22b4ceffb155c540ce1d0124fb74cf00f737432fb97ad643ff29b7908b14310d",
+      "ContentHash": "d14f424ec4cb0b4c4459fe2cdb2408fd1fcb7167b8c39337348a6c7ff1fb8bdb",
+      "Source": "JohnnyGrease; MP-hardened host-gated compatibility package permitted per owner written-permission confirmation"
+    },
+    {
+      "Id": "pack.f7c3abbe-902c-41a7-8183-057a6ab15768",
+      "Name": "Smarter SEAF 1.0.4",
+      "Version": "",
+      "Url": "https://github.com/Th3chef/Smarter-SEAF/releases/download/v1.0.4/Smarter-SEAF-1.0.4.zip",
+      "Bytes": 915566,
+      "Sha256": "f393a03543642b5360c39dcfeb1c48ef34555126c9109a7ab06841d07feebb3a",
+      "ContentHash": "c7d181a91097a219b97e290d23b15280c84a4f8daedde9d4225ff826913f24f9",
+      "Source": "Direct author original on GitHub (All rights reserved; do not mirror; UPSTREAM-CONTINGENCY.json post-hf-mod.com shutdown fallback)"
+    },
+    {
+      "Id": "pack.6f1d2c8e-5a47-4b93-9e0a-3c7b1f4d8a21",
+      "Name": "Smarter Guard Dogs & Sentries 5.2.0",
+      "Version": "",
+      "Url": "https://github.com/Th3chef/Smarter-Guard-Dogs-and-Sentries/releases/download/v5.2.0/Smarter-Guard-Dogs-and-Sentries-5.2.0.zip",
+      "Bytes": 1267063,
+      "Sha256": "2ca28c425cffdef1d3e2bc6e7db44ab693ed3670d07e23fe6f332d6274d82cb3",
+      "ContentHash": "a79918ad021806ce2653984002e5f163911a224c3b23225b623c0d338f4bf018",
+      "Source": "Direct author original on GitHub (All rights reserved; do not mirror)"
+    },
+    {
+      "Id": "pack.612eaf70-d682-43c7-9efd-16dcc695f977",
+      "Name": "Bingus Shared Loader - v20",
+      "Version": "",
+      "Url": "https://github.com/CowboyBingus/BingusSharedLoader/releases/download/v20/Bingus-Shared-Loader-v20.zip",
+      "Bytes": 2604118,
+      "Sha256": "a42e43e7afe520d0ccd23fe25f9ac5d818c00419d9401de51e59553c87866742",
+      "ContentHash": "666a6247b6c9cd47c14fa2a13f9a80e021058fc085a1704049a5853f3c5c6954",
+      "Source": "Direct author original on GitHub; 0BSD plus separate resource notices"
+    }
+  ],
+  "Order": [
+    "clonedivers.clean-exit",
+    "clonedivers.lego-compact-leaf-writer",
+    "clonedivers.empire-lego-yoda",
+    "clonedivers.empire-atst-writer",
+    "clonedivers.empire-tie-switch",
+    "clonedivers.empire-camera-pullback",
+    "clonedivers.titanfall-walker-hud",
+    "clonedivers.starwars-localization",
+    "vibeslacker.dedicated-melee-slot",
+    "clonedivers.chaos-invasions",
+    "local.hf-shared-dispatcher",
+    "local.operation-reroller",
+    "local.faster-corpse-cleanup",
+    "cowboybingus.vanilla-plus-megapack",
+    "local.heavy-seaf-presence",
+    "local.mod-9fd7880666f6",
+    "hellforge.editor",
+    "skyeshade.hell-forge",
+    "skyeshade.vanilla-plus",
+    "pack.f7c3abbe-902c-41a7-8183-057a6ab15768",
+    "pack.6f1d2c8e-5a47-4b93-9e0a-3c7b1f4d8a21",
+    "pack.612eaf70-d682-43c7-9efd-16dcc695f977"
+  ]
+}

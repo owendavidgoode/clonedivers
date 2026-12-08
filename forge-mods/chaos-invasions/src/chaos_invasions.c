@@ -600,7 +600,10 @@ static int HashFindU32(uintptr_t header, uint32_t key, uint32_t* val_out)
     return 0;
 }
 
+static int ReadyPhase(void);
 #include "chaos_carbon_abi.h"
+#include "chaos_wound_pool_guard.h"
+#include "chaos_enemy_cache_guard.h"
 
 /* ---- Fail-Closed Pin Verification ------------------------------------------------------------------------------ */
 
@@ -2093,9 +2096,39 @@ static int ChaosBuildPopulationObservation(ChaosPopulationObservation* out)
         if(state!=CHAOS_OBSERVATION_DEAD)++out->possible[f];
     }out->hash_reads_remaining=hash_budget;out->hash_budget_exhausted=hash_budget==0;return 1;
 }
+/* Once any remote peer / co-op role is observed during a mission, never flip solo-only
+ * owned_* aliases or solo D12 ground grace ON mid-mission if a peer disconnects (prevents
+ * 64-entry [game.dll+0x33264D0] cache overflow at game.dll+0x9017EB and spurious grace pauses). */
+static int g_coop_seen_in_mission = 0;
+static int g_coop_latch_logged = 0;
+
+static void ChaosUpdateCoopSeenInMission(uintptr_t gbase)
+{
+    if (g_coop_seen_in_mission || !hf || !self || !hf->game_state || !hf->session) return;
+    if (hf->game_state(self) != HF_STATE_MISSION) return;
+    HfSession sess = {0};
+    sess.role = UINT32_MAX;
+    hf->session(self, &sess);
+    int coop_now = (sess.role == HF_SESSION_HOST || sess.role == HF_SESSION_JOINER);
+    if (!coop_now && gbase) {
+        uint64_t remote[CHAOS_MAX_PEERS] = {0};
+        if (CollectRemotePeers(gbase, remote) > 0) coop_now = 1;
+    }
+    if (coop_now) {
+        g_coop_seen_in_mission = 1;
+        if (!g_coop_latch_logged && hf->log) {
+            g_coop_latch_logged = 1;
+            hf->log(self, "CHAOS_COOP_MISSION_LATCH: latched=1 role=%u reason=prevent_midmission_solo_alias_flip",
+                    (unsigned)sess.role);
+        }
+    }
+}
+
 /* D12 observation is separate from private-alias admission and SDK17 registration. */
 static int ChaosD12HealthSelection(uintptr_t gbase)
 {
+    ChaosUpdateCoopSeenInMission(gbase);
+    if (g_coop_seen_in_mission) return 0;
     if(!hf || hf->version<17u || !hf->game_state || !hf->session || !Host() ||
        hf->game_state(self)!=HF_STATE_MISSION || !config.enabled ||
        ChaosLiveMissionDifficulty(gbase)!=12 || !ChaosIsUltrakillActiveInMission(gbase))return 0;
@@ -2119,6 +2152,8 @@ static void ChaosUpdateD12GroundGrace(uintptr_t gbase,const uint32_t* avatars,in
 }
 static int ChaosD12GroundGraceActive(uintptr_t gbase)
 {
+    ChaosUpdateCoopSeenInMission(gbase);
+    if (g_coop_seen_in_mission) return 0;
     /* A transient unknown live-difficulty read cannot bypass an already-owned
      * soloD12 window. Positive nonD12, oldSDK and co-op retain baseline behavior. */
     if(g_d12_ground_grace.avatar && hf && hf->version>=17u && hf->session && hf->game_state &&
@@ -2496,7 +2531,8 @@ static void PickRoleArrayAndRowsForDelivery(int faction, int diff, int count, ui
     HfSession weight_session={0};weight_session.role=UINT32_MAX;
     int owned_weights=0;
     if((g_owned_alias.enabled && g_normal_population_dispatch && diff>=7 && diff<=11) || D12OwnedScope(GameBase(NULL))){
-        hf->session(self,&weight_session);owned_weights=weight_session.role==HF_SESSION_SOLO;
+        ChaosUpdateCoopSeenInMission(GameBase(NULL));
+        hf->session(self,&weight_session);owned_weights=(!g_coop_seen_in_mission && weight_session.role==HF_SESSION_SOLO);
     }
     for (int i = 0; i < CHAOS_CURATED_PER_FACTION; i++) {
         if (i >= 6 && (!allow_heavy || diff < 7)) continue;
@@ -2666,6 +2702,8 @@ static int OwnedAliasDescriptors(int counts[3])
 }
 static int OwnedAliasAccountingActive(void)
 {
+    ChaosUpdateCoopSeenInMission(GameBase(NULL));
+    if(g_coop_seen_in_mission)return 0;
     if(!g_owned_alias.enabled || !g_normal_population_dispatch || g_host_opts.chaos_intensity!=CD_CHAOS_CLONE_WARS || !hf || !hf->session || hf->game_state(self)!=HF_STATE_MISSION)return 0;
     HfSession session={0};session.role=UINT32_MAX;hf->session(self,&session);return session.role==HF_SESSION_SOLO;
 }
@@ -2865,7 +2903,7 @@ static int D12HostCardinalityScope(uintptr_t gbase)
 {
     if(!ChaosD12PhysicalSelection(gbase) || !hf || !hf->session)return 0;
     HfSession session={0};session.role=UINT32_MAX;hf->session(self,&session);
-    return session.role==HF_SESSION_HOST;
+    return session.role==HF_SESSION_HOST || (g_coop_seen_in_mission && hf->version>=17u && session.role==HF_SESSION_SOLO);
 }
 static int D12PartialCardinalityScope(uintptr_t gbase)
 {return D12OwnedScope(gbase) || D12HostCardinalityScope(gbase);}
@@ -3006,8 +3044,11 @@ static int ChooseTheaterPopulationFactionInternal(uintptr_t gbase, int native, i
     static double last_composition_log = -100.0;
     if (clock_state.age < last_composition_log || clock_state.age - last_composition_log >= 15.0) {
         last_composition_log = clock_state.age;
-        hf->log(self, "CHAOS_POPULATION_TARGET: native=%s target=80/10/10 bots=%d squids=%d bugs=%d queued=%u walking_ai=%u count_basis=raw_valid_em_descriptors health_filtered=0",
+        const char* target_label = (ChaosCloneWarsD12Active() && ChaosIsUltrakillActiveInMission(gbase))
+                                   ? "50/25/25" : "80/10/10";
+        hf->log(self, "CHAOS_POPULATION_TARGET: native=%s target=%s bots=%d squids=%d bugs=%d queued=%u walking_ai=%u count_basis=raw_valid_em_descriptors health_filtered=0",
                 native >= 0 && native < CHAOS_FACTIONS ? chaos_faction_names[native] : "unknown",
+                target_label,
                 live[0], live[1], live[2], g_spawn_queue.count, g_em_snap.walking_ai_slots);
         for (int f = 0; f < CHAOS_FACTIONS; ++f) {
             char detail[256]; int used = 0;
@@ -3077,7 +3118,7 @@ static int ChaosD12PhysicalSelection(uintptr_t gbase)
        hf->game_state(self)!=HF_STATE_MISSION || !config.enabled ||
        ChaosLiveMissionDifficulty(gbase)!=12 || !ChaosIsUltrakillActiveInMission(gbase))return 0;
     HfSession session={0};session.role=UINT32_MAX;hf->session(self,&session);
-    return session.role==HF_SESSION_HOST;
+    return session.role==HF_SESSION_HOST || (g_coop_seen_in_mission && hf->version>=17u && session.role==HF_SESSION_SOLO);
 }
 static int ChoosePhysicalTheaterPopulationFaction(uintptr_t gbase,int native,int diff,int batch)
 {return ChooseTheaterPopulationFactionInternal(gbase,native,diff,batch,ChaosD12PhysicalSelection(gbase));}
@@ -3243,7 +3284,9 @@ static void DispatchOwnedD12Queue(uintptr_t gbase,int faction,int diff,int count
     if (D12OwnedScope(gbase))
         hf->log(self,"CHAOS_D12_OWNED_WAVE: faction=%d requested=%d queued=%d transport_budget_exhausted_or_unavailable=1 acceptance=not_birth_proof",faction,count,queued);
     else if (queued>0)
-        hf->log(self,"CHAOS_WAVE_DISPATCH: wave=%u faction=%s event=bug_breach diff=%d squad=%d",g_wave_seq,chaos_faction_names[faction],diff,queued);
+        hf->log(self,"CHAOS_WAVE_DISPATCH: wave=%u faction=%s event=%s diff=%d squad=%d",
+                g_wave_seq,chaos_faction_names[faction],
+                faction==CHAOS_BUGS?"bug_breach":"ground_queue",diff,queued);
     (void)gbase;
 }
 static void DispatchChaosWave(uintptr_t gbase, uintptr_t director, int faction, int diff,
@@ -4490,6 +4533,7 @@ static void OnGameLoaded(HfMod* mod, HfEvent ev, void* user)
     int scratch_result = UltrakillPatchScratchWithOps(scratch_base, scratch_size, hf->read, hf->write);
     hf->log(self, "CHAOS_CITY_SCRATCH: result=%d reserve_mib=512 commit=on_demand", scratch_result);
     ChaosInstallPassengerHooks(GameBase(NULL));
+    ChaosInstallWoundPoolGuard(GameBase(NULL));
     InstallNetworkStateGuard();
     InstallRayQueryGuard();
     InstallNetworkListLayout();
@@ -4597,6 +4641,8 @@ static int EnqueueTheaterPlatoon(int faction, int diff, int count, uint32_t flag
 
 static int OwnedAliasLane(uintptr_t gbase,int faction)
 {
+    ChaosUpdateCoopSeenInMission(gbase);
+    if(g_coop_seen_in_mission)return 0;
     if(faction<0 || faction>=3 || !g_owned_alias.enabled ||
        !g_normal_population_dispatch || hf->game_state(self)!=HF_STATE_MISSION ||
        g_host_opts.chaos_intensity!=CD_CHAOS_CLONE_WARS)return 0;
@@ -4747,7 +4793,41 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         }
         uintptr_t alias_row=OwnedAliasRowForJob(gbase,(int)job.faction,job.row_slot),original_row=0;
         int original_request=0;
-        if((OwnedAliasLane(gbase,(int)job.faction) || D12OwnedScope(gbase)) && !alias_row){
+        int cache64_fallback_native=0;
+        if (alias_row) {
+            uint64_t alias_hash = g_owned_alias.resources[(unsigned)job.row_slot * 3u + (unsigned)job.faction];
+            uint32_t occ = 0u;
+            if (!ChaosEnemyCache64Allows(gbase, alias_hash, 1, &occ)) {
+                ++g_enemy_cache64.alias_fallbacks;
+                if (clock_state.age - g_enemy_cache64.last_fallback_log_age >= 15.0 ||
+                    clock_state.age < g_enemy_cache64.last_fallback_log_age) {
+                    g_enemy_cache64.last_fallback_log_age = clock_state.age;
+                    hf->log(self, "CHAOS_ENEMY_CACHE64_GUARD: action=fallback_native faction=%u row=%u alias=0x%016llX base=0x%016llX occupied=%u/%u total_fallbacks=%u",
+                            job.faction, job.row_slot, (unsigned long long)alias_hash,
+                            (unsigned long long)u->entity_hash, occ, (unsigned)CHAOS_ENEMY_CACHE64_CAP,
+                            g_enemy_cache64.alias_fallbacks);
+                }
+                alias_row = 0;
+                cache64_fallback_native = 1;
+            }
+        }
+        /* For non-alias spawns (native rows or original variants), verify 64-slot cache headroom
+         * BEFORE calling OriginalVariantReserve so a skipped spawn never leaks original_uncertain. */
+        if (!alias_row) {
+            uint32_t occ = 0u;
+            if (!ChaosEnemyCache64Allows(gbase, u->entity_hash, 0, &occ)) {
+                ++g_enemy_cache64.native_skips;
+                if (clock_state.age - g_enemy_cache64.last_skip_log_age >= 15.0 ||
+                    clock_state.age < g_enemy_cache64.last_skip_log_age) {
+                    g_enemy_cache64.last_skip_log_age = clock_state.age;
+                    hf->log(self, "CHAOS_ENEMY_CACHE64_GUARD: action=skip_uncached faction=%u row=%u hash=0x%016llX alias=0 occupied=%u/%u total_skips=%u",
+                            job.faction, job.row_slot, (unsigned long long)u->entity_hash,
+                            occ, (unsigned)CHAOS_ENEMY_CACHE64_CAP, g_enemy_cache64.native_skips);
+                }
+                continue;
+            }
+        }
+        if(!cache64_fallback_native && (OwnedAliasLane(gbase,(int)job.faction) || D12OwnedScope(gbase)) && !alias_row){
             if(OriginalVariantKnown((int)job.faction,job.row_slot)){
                 if(g_owned_alias.original_uncertain[job.faction]>=2u){
                     hf->log(self,"CHAOS_ORIGINAL_VARIANT_QUEUED_CANCEL: faction=%u row=%u reason=budget_exhausted constructor_sent=0",job.faction,job.row_slot);
@@ -6861,6 +6941,10 @@ static void ResetMissionState(void)
                 (long)g_map_capacity_guard.stamp_overflow_count);
     }
     CdMcgMissionReset(&g_map_capacity_guard);
+    ChaosLogAndResetWoundPoolGuardSummary();
+    ChaosLogAndResetEnemyCache64Summary();
+    g_coop_seen_in_mission = 0;
+    g_coop_latch_logged = 0;
     if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1",g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2));
     CdAliasBoundary(&g_owned_alias);
     memset(g_population_health_history,0,sizeof g_population_health_history);
@@ -7400,6 +7484,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     int in_flow_prev = ChaosIsInMissionFlow(state);
     int in_flow_now = ChaosIsInMissionFlow(now);
     if(now==HF_STATE_SHIP)g_normal_ownership_known=1; /* positively observed clean ship ownership */
+    if(now==HF_STATE_MISSION)ChaosUpdateCoopSeenInMission(GameBase(NULL));
 
     if (!in_flow_prev || !in_flow_now) {
         if (now != state) {

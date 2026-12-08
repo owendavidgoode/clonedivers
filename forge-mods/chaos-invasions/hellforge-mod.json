@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.chaos-invasions",
   "name": "Chaos Invasions",
-  "version": "0.5.51",
-  "description": "Chaos Invasions 0.5.51 for build25480438/SDK20: Real native 0x10631A43E2E7F735 stratagem balls & beams with ActivateStratagemBeacon intercept (zero fake pillars, zero duplicate shells), 60s decaying D12 dropship windows, floor-backed D12 Clone Wars foreign quotas, shootable CIS HMP Gunship caps, and 175 m/s Vulture air pacing.",
+  "version": "0.5.52",
+  "description": "Chaos Invasions 0.5.52 for build25480438/SDK20: Component 0xB2 32-slot wound-decal pool guard (Issue #52), 64-entry enemy resource hash cache guard + mission-scoped co-op latch (game.dll+0x9017EB), native 0x10631A43E2E7F735 stratagem balls & beams with ActivateStratagemBeacon intercept, 60s decaying D12 dropship windows, and floor-backed D12 Clone Wars foreign quotas.",
   "gameplay": true,
   "code": {
     "dll": "chaos_invasions.dll",

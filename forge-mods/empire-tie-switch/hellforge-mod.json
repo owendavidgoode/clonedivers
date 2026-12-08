@@ -2,7 +2,7 @@
   "format": 1,
   "id": "clonedivers.empire-tie-switch",
   "name": "Star Wars Per-Attack Air Wing (TIE & Republic)",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "game": "25480438",
   "description": "Per-attack Eagle aircraft switch across all 5 texture tiers (full, lighter, reduced1024, reduced512, potato256): EmpireDivers TIE Fighter (strafe/110mm) & TIE Bomber (bombing/support), plus Clonedivers r28/r29 ARC-170 Starfighter (strafe/110mm), BTL-B Y-Wing Bomber (airstrike/500kg/cluster), & LAAT/i Gunship (smoke/gas/napalm), with build-25480438 eagle_base residency and 4-player sortie tracking.",
   "gameplay": false,

@@ -160,7 +160,7 @@ static void TestLifecycle35PureHealthObservation(void){
     for(int f=0;f<3;++f)CHECK(view.raw[f]==view.known_live[f]+view.known_dead[f]+view.unknown[f] && view.possible[f]==view.known_live[f]+view.unknown[f]);
     uint32_t full_buckets[4096][2];for(unsigned i=0;i<4096;++i){full_buckets[i][0]=1000000u+i;full_buckets[i][1]=0;}uintptr_t full_ptr=(uintptr_t)full_buckets;cap=4096;memcpy(g_hm_mem+0x1030,&full_ptr,8);memcpy(g_hm_mem+0x1038,&cap,4);memset(g_population_health_history,0,sizeof g_population_health_history);
     CHECK(ChaosBuildPopulationObservation(&view) && view.hash_budget_exhausted && !view.hash_reads_remaining && !view.known_live[0] && !view.known_dead[0] && view.unknown[0]==3 && !memcmp(&before,&g_owned_alias,sizeof before));
-    role=HF_SESSION_HOST;CHECK(ChaosReadPlannedPopulation(planned) && planned[0]==3);role=HF_SESSION_SOLO;alias_level[CD_LG_DIFFICULTY_OFF]=6;CHECK(ChaosReadPlannedPopulation(planned) && planned[0]==3);alias_level[CD_LG_DIFFICULTY_OFF]=12;CHECK(ChaosReadPlannedPopulation(planned) && planned[0]==3);
+    role=HF_SESSION_HOST;CHECK(ChaosReadPlannedPopulation(planned) && planned[0]==3);role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;alias_level[CD_LG_DIFFICULTY_OFF]=6;CHECK(ChaosReadPlannedPopulation(planned) && planned[0]==3);alias_level[CD_LG_DIFFICULTY_OFF]=12;CHECK(ChaosReadPlannedPopulation(planned) && planned[0]==3);
     printf("CORPSE35_FIXED pure_observation=1 raw3_live1_dead1_unknown1=1 retainedcorpse_excluded_only_from_selection=1 initialzero_healthless_unreadable_stalegeneration=unknown freshcontext=1 ownership_ledger_byte_unchanged=1 rawcapacity3_preserved=1 hash_read_bound4096_exhaustion_unknown=1 co_op_D6_D12_raw_parity=1\n");
     memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
@@ -170,7 +170,7 @@ static void TestLifecycle35KnownRespawnRetry(void){
     CHECK(!g_roster_calls && clock_state.next-clock_state.age<=20.0 && clock_state.attempts>=3);
     unsigned before=g_roster_calls;double resumed=clock_state.age;g_mock_alive=1;memcpy(g_pm_mem+0x2e0,&active,4);Seconds(20);CHECK(g_roster_calls>before && clock_state.age-resumed<=20.0);
     before=g_roster_calls;g_mock_alive=0;g_mock_fail_read_addr=(uintptr_t)g_pm_mem+0x2e0;g_mock_fail_read_countdown=0;clock_state.next=clock_state.age;Seconds(1);CHECK(g_roster_calls==before && clock_state.next-clock_state.age>100);g_mock_fail_read_addr=0;
-    memcpy(g_pm_mem+0x2e0,&respawning,4);role=HF_SESSION_HOST;clock_state.next=clock_state.age;Seconds(1);CHECK(g_roster_calls==before && clock_state.next-clock_state.age>100);role=HF_SESSION_SOLO;
+    memcpy(g_pm_mem+0x2e0,&respawning,4);role=HF_SESSION_HOST;clock_state.next=clock_state.age;Seconds(1);CHECK(g_roster_calls==before && clock_state.next-clock_state.age>100);role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;
     g_owned_alias.blocked=1;clock_state.next=clock_state.age;Seconds(1);CHECK(g_roster_calls==before && clock_state.next-clock_state.age>100);g_owned_alias.blocked=0;
     g_normal_migration_block=1;clock_state.next=clock_state.age;Seconds(1);CHECK(g_roster_calls==before && clock_state.next-clock_state.age>100);
     printf("RESPAWN35_RETRY known_lifecycle2_dead_polls_zero_constructors=1 verified_respawn_within20s=1 unknown_read_coop_hostblock150s_preserved=1\n");

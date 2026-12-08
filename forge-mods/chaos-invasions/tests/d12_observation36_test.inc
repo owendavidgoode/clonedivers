@@ -19,7 +19,7 @@ static void TestD12Observation36(void){
  /* Deferred commitments are appended fresh to the cached base, never cached. */
  g_tracker.reserved[1]=3;CHECK(ChaosReadPlannedPopulation(planned) && planned[1]==3);g_tracker.reserved[1]=1;CHECK(ChaosReadPlannedPopulation(planned) && planned[1]==1);g_tracker.reserved[1]=0;
  CHECK(!memcmp(&ledger,&g_owned_alias,sizeof ledger) && !memcmp(&tracker,&g_tracker,sizeof tracker) && !memcmp(&queue,&g_spawn_queue,sizeof queue));CHECK(g_em_snap.live_slots>=118);
- role=HF_SESSION_HOST;CHECK(!ChaosD12HealthSelection((uintptr_t)g_arena_game) && ChaosReadPlannedPopulation(planned) && planned[0]==20);role=HF_SESSION_SOLO;api36.version=16;CHECK(!ChaosD12HealthSelection((uintptr_t)g_arena_game) && ChaosReadPlannedPopulation(planned) && planned[0]==20);api36.version=17;
+ role=HF_SESSION_HOST;CHECK(!ChaosD12HealthSelection((uintptr_t)g_arena_game) && ChaosReadPlannedPopulation(planned) && planned[0]==20);role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;api36.version=16;CHECK(!ChaosD12HealthSelection((uintptr_t)g_arena_game) && ChaosReadPlannedPopulation(planned) && planned[0]==20);api36.version=17;
  alias_level[CD_LG_DIFFICULTY_OFF]=11;CHECK(!ChaosD12HealthSelection((uintptr_t)g_arena_game));alias_level[CD_LG_DIFFICULTY_OFF]=12;
  /* Generation mismatch/initial zero cannot be promoted to known-dead. */
  memset(g_population_health_history,0,sizeof g_population_health_history);g_em_snap.valid=0;ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,captured);CHECK(ChaosReadD12Observation(&view) && !view.known_dead[0] && view.unknown[0]==20);

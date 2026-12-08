@@ -34,7 +34,8 @@
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r46.json" LogicalName="Clonedivers.Tests.Empire.R46.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r46-lighter.json" LogicalName="Clonedivers.Tests.Empire.R46.Lighter.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r45-v4-lighter.json" LogicalName="Clonedivers.Tests.Empire.R45.Lighter.Manifest.json" />
-    <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r20.json" LogicalName="Clonedivers.Forge.Gameplay.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r21.json" LogicalName="Clonedivers.Forge.Gameplay.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r20.json" LogicalName="Clonedivers.Tests.Gameplay.R20.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r19.json" LogicalName="Clonedivers.Tests.Gameplay.R19.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r18.json" LogicalName="Clonedivers.Tests.Gameplay.R18.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r17.json" LogicalName="Clonedivers.Tests.Gameplay.R17.json" />

@@ -105,7 +105,9 @@ static uint64_t directStartMs;
 static void (*directReqOverride)(void*, const uint64_t*, uint32_t);
 static uint8_t (*directIdleOverride)(void*);
 
-/* 4-player concurrent Eagle sortie tracker */
+/* 4-player concurrent Eagle sortie tracker (synchronized across worker hf_on_spawn and game thread). */
+static SRWLOCK g_tie_lock = SRWLOCK_INIT;
+static volatile LONG g_sortie_status_dirty;
 static TieSortie g_sorties[TIE_MAX_SORTIES];
 static TieBeacon g_beacons[TIE_MAX_BEACONS];
 static uint32_t g_nextSortieId = 1u;
@@ -174,12 +176,15 @@ static int ClearAll(HfMod* mod)
 
 static void ClearSorties(void)
 {
+    AcquireSRWLockExclusive(&g_tie_lock);
     memset(g_sorties, 0, sizeof g_sorties);
     memset(g_beacons, 0, sizeof g_beacons);
     g_activeSortieCount = 0;
+    ReleaseSRWLockExclusive(&g_tie_lock);
+    InterlockedExchange(&g_sortie_status_dirty, 0L);
 }
 
-static void RefreshSortieCount(void)
+static void RefreshSortieCountLocked(void)
 {
     unsigned count = 0;
     for (unsigned i = 0; i < TIE_MAX_SORTIES; i++) if (g_sorties[i].active) count++;
@@ -190,35 +195,50 @@ static void RefreshSortieCount(void)
 static void UpdateActiveSortieStatus(HfMod* mod)
 {
     if (!armed || failed || !hf || !hf->set_status) return;
-    if (g_activeSortieCount > 0)
+    AcquireSRWLockShared(&g_tie_lock);
+    unsigned active = g_activeSortieCount;
+    unsigned peak = g_peakConcurrentSorties;
+    ReleaseSRWLockShared(&g_tie_lock);
+    if (active > 0)
     {
         char status[128];
         snprintf(status, sizeof status, "%s active sorties=%u (peak=%u); package resident",
                  g_activePack == TIE_PACK_CLONES ? "Republic air wing" : "TIE",
-                 g_activeSortieCount, g_peakConcurrentSorties);
+                 active, peak);
         hf->set_status(mod, status);
     }
     else hf->set_status(mod, IdleReadyStatus());
 }
 
-static void PruneExpiredSorties(HfMod* mod, uint64_t now)
+static void PruneExpiredSorties(HfMod* mod, uint64_t now, int on_main_thread)
 {
-    int changed = 0;
+    typedef struct ExpiredLog { uint32_t id; int deliveryIdx; uint32_t entity; } ExpiredLog;
+    ExpiredLog expired[TIE_MAX_SORTIES];
+    unsigned n_expired = 0;
+    AcquireSRWLockExclusive(&g_tie_lock);
     for (unsigned i = 0; i < TIE_MAX_SORTIES; i++)
     {
         if (!g_sorties[i].active) continue;
         if (now >= g_sorties[i].startedMs && (now - g_sorties[i].startedMs) >= TIE_SORTIE_TTL_MS)
         {
-            hf->log(mod, "sortie end id=%u delivery=%s entity=%u reason=ttl_expired",
-                g_sorties[i].sortieId, deliveries[g_sorties[i].deliveryIdx].name, g_sorties[i].entity);
+            expired[n_expired].id = g_sorties[i].sortieId;
+            expired[n_expired].deliveryIdx = g_sorties[i].deliveryIdx;
+            expired[n_expired].entity = g_sorties[i].entity;
+            n_expired++;
             memset(&g_sorties[i], 0, sizeof g_sorties[i]);
-            changed = 1;
         }
     }
-    if (changed)
+    if (n_expired > 0) RefreshSortieCountLocked();
+    ReleaseSRWLockExclusive(&g_tie_lock);
+    for (unsigned k = 0; k < n_expired; k++)
     {
-        RefreshSortieCount();
-        UpdateActiveSortieStatus(mod);
+        hf->log(mod, "sortie end id=%u delivery=%s entity=%u reason=ttl_expired",
+            expired[k].id, deliveries[expired[k].deliveryIdx].name, expired[k].entity);
+    }
+    if (n_expired > 0)
+    {
+        if (on_main_thread) UpdateActiveSortieStatus(mod);
+        else InterlockedExchange(&g_sortie_status_dirty, 1L);
     }
 }
 
@@ -424,12 +444,18 @@ static void Ready(HfMod* mod, HfEvent event, void* user)
 static void StateChange(HfMod* mod, const HfStateEvent* event, void* user)
 {
     (void)user;
-    if (event && event->to != HF_STATE_MISSION && g_activeSortieCount > 0)
+    if (event && event->to != HF_STATE_MISSION)
     {
-        hf->log(mod, "cleared %u active Eagle sorties on mission exit (to=%u)", g_activeSortieCount, event->to);
-        ClearSorties();
-        if (armed && !failed && hf && hf->set_status)
-            hf->set_status(mod, IdleReadyStatus());
+        AcquireSRWLockShared(&g_tie_lock);
+        unsigned active = g_activeSortieCount;
+        ReleaseSRWLockShared(&g_tie_lock);
+        if (active > 0)
+        {
+            hf->log(mod, "cleared %u active Eagle sorties on mission exit (to=%u)", active, event->to);
+            ClearSorties();
+            if (armed && !failed && hf && hf->set_status)
+                hf->set_status(mod, IdleReadyStatus());
+        }
     }
 }
 
@@ -443,7 +469,9 @@ static void Tick(HfMod* mod, float dt, void* user)
         if (!bridgeMod) { Fail(mod, "lua bridge registration failed"); return; }
     }
     uint64_t now = GetTickCount64();
-    PruneExpiredSorties(mod, now);
+    PruneExpiredSorties(mod, now, 1);
+    if (InterlockedExchange(&g_sortie_status_dirty, 0L) != 0L)
+        UpdateActiveSortieStatus(mod);
     if (now - lastCheck < 1000) return;
     lastCheck = now;
 
@@ -493,63 +521,76 @@ static void Spawn(HfMod* mod, const HfSpawnEvent* event, void* user)
 {
     (void)user;
     if (!event) return;
-    uint64_t now = GetTickCount64();
-    PruneExpiredSorties(mod, now);
-
-    for (size_t i = 0; i < DELIVERY_COUNT; i++) if (event->resource == deliveries[i].entity)
+    /* Fast filter before touching shared sortie state or worker-thread locks. */
+    int matchedDelivery = -1;
+    for (size_t i = 0; i < DELIVERY_COUNT; i++)
     {
-        Snapshot current[DELIVERY_COUNT];
-        int correct = armed && SnapshotAll(current) && ModelsCorrect(current);
-        uint64_t expectedModel = DeliveryModel(i);
-
-        int matchedSlot = -1;
-        int bestBeacon = -1;
-        uint64_t bestTime = 0;
-        for (unsigned b = 0; b < TIE_MAX_BEACONS; b++)
-        {
-            if (!g_beacons[b].active) continue;
-            if (now >= g_beacons[b].timestampMs && (now - g_beacons[b].timestampMs) <= 10000ull &&
-                g_beacons[b].timestampMs >= bestTime)
-            {
-                bestBeacon = (int)b;
-                bestTime = g_beacons[b].timestampMs;
-            }
-        }
-        if (bestBeacon >= 0)
-        {
-            matchedSlot = g_beacons[bestBeacon].playerSlot;
-            g_beacons[bestBeacon].active = 0;
-        }
-
-        int slotIdx = -1;
-        int oldestIdx = 0;
-        for (unsigned s = 0; s < TIE_MAX_SORTIES; s++)
-        {
-            if (g_sorties[s].active && g_sorties[s].entity == event->entity) { slotIdx = (int)s; break; }
-            if (!g_sorties[s].active && slotIdx < 0) slotIdx = (int)s;
-            if (g_sorties[s].startedMs < g_sorties[oldestIdx].startedMs) oldestIdx = (int)s;
-        }
-        if (slotIdx < 0) slotIdx = oldestIdx;
-
-        TieSortie* slot = &g_sorties[slotIdx];
-        slot->active = 1;
-        slot->sortieId = g_nextSortieId++;
-        slot->entity = event->entity;
-        slot->network = event->network;
-        slot->authority = event->authority;
-        slot->deliveryIdx = (int)i;
-        slot->playerSlot = matchedSlot;
-        slot->resource = event->resource;
-        slot->model = expectedModel;
-        slot->startedMs = now;
-        RefreshSortieCount();
-        UpdateActiveSortieStatus(mod);
-
-        hf->log(mod, "spawn delivery=%s resource=%016llx entity=%u network=%u authority=%u slot=%d expected_model=%016llx definition_verified=%d package_state=%d sortie_id=%u active_sorties=%u",
-            deliveries[i].name, (unsigned long long)event->resource, event->entity, event->network,
-            event->authority, matchedSlot, (unsigned long long)expectedModel, correct, lastPackage,
-            slot->sortieId, g_activeSortieCount);
+        if (event->resource == deliveries[i].entity) { matchedDelivery = (int)i; break; }
     }
+    if (matchedDelivery < 0) return;
+
+    uint64_t now = GetTickCount64();
+    PruneExpiredSorties(mod, now, 0);
+
+    size_t i = (size_t)matchedDelivery;
+    Snapshot current[DELIVERY_COUNT];
+    int correct = armed && SnapshotAll(current) && ModelsCorrect(current);
+    uint64_t expectedModel = DeliveryModel(i);
+
+    int matchedSlot = -1;
+    uint32_t sortieId = 0;
+    unsigned activeCount = 0;
+
+    AcquireSRWLockExclusive(&g_tie_lock);
+    int bestBeacon = -1;
+    uint64_t bestTime = 0;
+    for (unsigned b = 0; b < TIE_MAX_BEACONS; b++)
+    {
+        if (!g_beacons[b].active) continue;
+        if (now >= g_beacons[b].timestampMs && (now - g_beacons[b].timestampMs) <= 10000ull &&
+            g_beacons[b].timestampMs >= bestTime)
+        {
+            bestBeacon = (int)b;
+            bestTime = g_beacons[b].timestampMs;
+        }
+    }
+    if (bestBeacon >= 0)
+    {
+        matchedSlot = g_beacons[bestBeacon].playerSlot;
+        g_beacons[bestBeacon].active = 0;
+    }
+
+    int slotIdx = -1;
+    int oldestIdx = 0;
+    for (unsigned s = 0; s < TIE_MAX_SORTIES; s++)
+    {
+        if (g_sorties[s].active && g_sorties[s].entity == event->entity) { slotIdx = (int)s; break; }
+        if (!g_sorties[s].active && slotIdx < 0) slotIdx = (int)s;
+        if (g_sorties[s].startedMs < g_sorties[oldestIdx].startedMs) oldestIdx = (int)s;
+    }
+    if (slotIdx < 0) slotIdx = oldestIdx;
+
+    TieSortie* slot = &g_sorties[slotIdx];
+    slot->active = 1;
+    slot->sortieId = g_nextSortieId++;
+    slot->entity = event->entity;
+    slot->network = event->network;
+    slot->authority = event->authority;
+    slot->deliveryIdx = (int)i;
+    slot->playerSlot = matchedSlot;
+    slot->resource = event->resource;
+    slot->model = expectedModel;
+    slot->startedMs = now;
+    RefreshSortieCountLocked();
+    sortieId = slot->sortieId;
+    activeCount = g_activeSortieCount;
+    ReleaseSRWLockExclusive(&g_tie_lock);
+
+    InterlockedExchange(&g_sortie_status_dirty, 1L);
+    hf->log(mod, "spawn delivery=%s resource=%016llx entity=%u network=%u authority=%u slot=%d expected_model=%016llx definition_verified=%d package_state=%d sortie_id=%u active_sorties=%u",
+        deliveries[i].name, (unsigned long long)event->resource, event->entity, event->network,
+        event->authority, matchedSlot, (unsigned long long)expectedModel, correct, lastPackage,
+        sortieId, activeCount);
 }
 
 static void Stratagem(HfMod* mod, const HfStratagemEvent* event, void* user)
@@ -558,6 +599,7 @@ static void Stratagem(HfMod* mod, const HfStratagemEvent* event, void* user)
     if (!event) return;
     uint64_t now = GetTickCount64();
     int pslot = ResolvePlayerSlot(mod, event->thrower);
+    AcquireSRWLockExclusive(&g_tie_lock);
     TieBeacon* b = &g_beacons[g_beaconCursor % TIE_MAX_BEACONS];
     g_beaconCursor++;
     b->active = 1;
@@ -566,8 +608,10 @@ static void Stratagem(HfMod* mod, const HfStratagemEvent* event, void* user)
     b->playerSlot = pslot;
     memcpy(b->position, event->position, sizeof b->position);
     b->timestampMs = now;
+    unsigned activeCount = g_activeSortieCount;
+    ReleaseSRWLockExclusive(&g_tie_lock);
     hf->log(mod, "beacon type=%u thrower=%u slot=%d armed=%d package_state=%d active_sorties=%u",
-        event->type, event->thrower, pslot, armed, lastPackage, g_activeSortieCount);
+        event->type, event->thrower, pslot, armed, lastPackage, activeCount);
 }
 
 HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* api, HfMod* mod, uint32_t reason)
@@ -608,7 +652,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (hf_on_entities_ready(mod, Ready, NULL) || hf_on_game_thread(mod, Tick, NULL) ||
         hf_on_spawn(mod, Spawn, NULL, 0) || hf_on_stratagem(mod, Stratagem, NULL, 0)) return 1;
     hf_on_state(mod, StateChange, NULL, 0);
-    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.2)",
+    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.3)",
         activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire");
     return 0;
 }

@@ -118,7 +118,7 @@ static void TestOwnedAliasRefusalAndParity(void){
     uint64_t absent=0;memcpy((void*)(row+8),&absent,8);CHECK(!OwnedAliasRowForJob(game,0,0));memcpy((void*)(row+8),&g_owned_alias.resources[0],8);
     memcpy(alias_rows[0][count],(const void*)row,0x80);uint32_t dup=count+1;memcpy((void*)(descriptor+8),&dup,4);CHECK(!OwnedAliasRowForJob(game,0,0));memcpy((void*)(descriptor+8),&count,4);
     g_mock_fail_read_addr=descriptor;g_mock_fail_read_countdown=1;CHECK(!OwnedAliasRowForJob(game,0,0));g_mock_fail_read_addr=0;
-    CHECK(OwnedAliasRowForJob(game,0,0));role=HF_SESSION_HOST;CHECK(!OwnedAliasRowForJob(game,0,0));role=HF_SESSION_SOLO;
+    CHECK(OwnedAliasRowForJob(game,0,0));role=HF_SESSION_HOST;CHECK(!OwnedAliasRowForJob(game,0,0));role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;
     alias_level[CD_LG_DIFFICULTY_OFF]=12;CHECK(!OwnedAliasRowForJob(game,0,0));alias_level[CD_LG_DIFFICULTY_OFF]=6;CHECK(!OwnedAliasRowForJob(game,0,0));alias_level[CD_LG_DIFFICULTY_OFF]=11;
     CHECK(!OwnedAliasRowForJob(game,CHAOS_BUGS,0));g_faction_resident[0]=0;CHECK(!OwnedAliasRowForJob(game,0,0));g_faction_resident[0]=1;
     uint64_t pkg=g_lookup_recs[g_lookup_count-1].pkg0;g_lookup_recs[g_lookup_count-1].pkg0=0;CHECK(!OwnedAliasRowForJob(game,0,0));g_lookup_recs[g_lookup_count-1].pkg0=pkg;

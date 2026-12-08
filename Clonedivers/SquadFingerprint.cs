@@ -163,13 +163,13 @@ public static class SquadFingerprint
 
     static string NormalizeVersion(string id, string? version, string? name)
     {
+        // Bundled Vanilla Plus has no pinned version requirement in HellForgePreset.Required; normalize by ID
+        // so catalog (version="") and runtime mod lists (e.g. version="0.2.0") produce identical hashes.
+        if (id.Trim() == "skyeshade.vanilla-plus")
+            return "bundled";
+
         if (!string.IsNullOrWhiteSpace(version))
             return version.Trim();
-
-        // Bundled Vanilla Plus has no pinned version requirement in HellForgePreset.Required; normalize by ID
-        // when Version is omitted or bundled so catalog and runtime mod lists produce identical hashes.
-        if (id == "skyeshade.vanilla-plus")
-            return "bundled";
 
         return string.IsNullOrWhiteSpace(name) ? "" : name.Trim();
     }
