@@ -1,6 +1,6 @@
 # Setting Up and Updating Clonedivers — Forge
 
-**Clonedivers 2.3.5** (Windows) and **Clonedivers Forge 0.12.4** (Linux x86-64, with native
+**Clonedivers 2.3.5** (Windows) and **Clonedivers Forge 2.3.5** (Linux x86-64, with native
 controller `0.5.0` `HellForge.Launcher.ClonediversBridge`) target official **HellForge
 `0.5.0-beta` / engine `0.1.58` / SDK `20` / game `25480438`**. Choose **Regular**, **Clones**,
 or **Empire** in Clonedivers; launch official online Helldivers 2 directly through Steam.
@@ -8,7 +8,7 @@ Account progression imports one-way (**HD2 → Forge**) only, or you can start i
 HellForge `0.5`'s built-in `live-like` starter profile (**Play Now, Sync Later**) and sync
 your owned HD2 Warbonds whenever you want.
 
-Current evidence and open limits: [project status](STATUS.md), [Windows notes](releases/v2.3.5.md), and [Linux notes](releases/linux-v0.12.4.md). Historical test passes do not qualify every current gameplay path.
+Current evidence and open limits: [project status](STATUS.md), [Windows notes](releases/v2.3.5.md), and [Linux notes](releases/linux-v2.3.5.md). Historical test passes do not qualify every current gameplay path.
 
 ## Windows
 
@@ -36,7 +36,7 @@ Install the complete `.deb` (`Clonedivers-linux-x64.deb`) or extract the entire 
 archive (`Clonedivers-linux-x64.tar.gz`, keeping its `forge/` folder adjacent). Close any
 running launcher before upgrading.
 
-Press **Set up / update Forge** in `0.12.4`. Clonedivers offers installation of missing
+Press **Set up / update Forge** in `2.3.5`. Clonedivers offers installation of missing
 Ubuntu/Debian networking tools (`pasta` from `passt` and `python3`, required on Ubuntu
 24.04+ / Debian 13+ or equivalent for the network namespace and Valve relay whitelist),
 downloads and verifies the official native Linux HellForge installer, and connects to your

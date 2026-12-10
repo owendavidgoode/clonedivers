@@ -5,7 +5,7 @@
 Choose **Regular**, **Clones** or **Empire** in a separate HellForge installation.
 Play the official online Helldivers 2 game directly through Steam.
 
-[Windows launcher](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe) · [Ubuntu/Debian x86-64 package](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v0.12.4/Clonedivers-linux-x64.deb) · [Linux portable](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v0.12.4/Clonedivers-linux-x64.tar.gz)
+[Windows launcher](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe) · [Ubuntu/Debian x86-64 package](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.3.5/Clonedivers-linux-x64.deb) · [Linux portable](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.3.5/Clonedivers-linux-x64.tar.gz)
 
 Current qualification and open limits: [project status](docs/STATUS.md). Source/package checks and single-PC Windows runs do not establish multi-PC co-op reliability, native Linux/Proton gameplay, or every reported engine issue.
 
@@ -24,7 +24,7 @@ Current qualification and open limits: [project status](docs/STATUS.md). Source/
 
 ## Update or Install
 
-This release pairs **Windows 2.3.5** with **Linux Forge 0.12.4** on **HellForge `0.5.0-beta`**, **Clonedivers `2026.12.06-r29`**, **EmpireDivers `2026.12.06-r58`**, and **`build25480438-r21`** (`19` verified archives, ~`8.95 MB`, `22` load-order entries, Squad Match Code `r21-baf2`). See [Windows 2.3.5 notes](docs/releases/v2.3.5.md), [Linux 0.12.4 notes](docs/releases/linux-v0.12.4.md), and [project status](docs/STATUS.md) for the exact rollout state and remaining limits. Update Windows through the launcher; on Linux install the complete `.deb` or extract the full portable archive.
+This release pairs **Windows 2.3.5** with **Linux Forge 2.3.5** on **HellForge `0.5.0-beta`**, **Clonedivers `2026.12.06-r29`**, **EmpireDivers `2026.12.06-r58`**, and **`build25480438-r21`** (`19` verified archives, ~`8.95 MB`, `22` load-order entries, Squad Match Code `r21-baf2`). See [Windows 2.3.5 notes](docs/releases/v2.3.5.md), [Linux 2.3.5 notes](docs/releases/linux-v2.3.5.md), and [project status](docs/STATUS.md) for the exact rollout state and remaining limits. Update Windows through the launcher; on Linux install the complete `.deb` or extract the full portable archive.
 
 New players press **Set up Clonedivers** on Windows or **Set up / update Forge**
 on Linux. Windows checks for at least **70 GB** (`70 GiB`) free on the Forge
@@ -65,13 +65,13 @@ Every player needs their own Steam-owned HD2, official separate **HellForge
 0.5.0-beta / engine 0.1.58 / SDK 20 / game 25480438**, and permitted matching mods.
 Keep supported isolation and sandbox enabled. Linux requires a dedicated Proton
 prefix and the official namespace setup (`pasta` from `passt` on Ubuntu 24.04+ /
-Debian 13+ or equivalent). Complete Linux packages include the native UI (`0.12.4`)
+Debian 13+ or equivalent). Complete Linux packages include the native UI (`2.3.5`)
 and controller (`0.5.0`); no separate .NET install is needed. ARM64, Steam Deck, and
 Flatpak/Snap Forge are not qualified.
 
 ## Modes, Account, and Gameplay
 
-Regular, Clones and Empire are Forge appearance choices. In **2.3.5** / **0.12.4**,
+Regular, Clones and Empire are Forge appearance choices. In **2.3.5** / **2.3.5**,
 both **Clones (`2026.12.06-r29`)** and **Empire (`2026.12.06-r58`)** ship the full
 **5-tier texture matrix** (`Full (Ultra)`, `High (Streamed)`, `1024px (Medium)`,
 `512px (Low / Deck)`, and `256px + Decimated Meshes (Ultra-Potato)` — cutting mission
@@ -79,7 +79,7 @@ Dedicated VRAM by `-51.8%` in historical benchmarks and pack disk up to `-66%`),
 `Mixed Bots + CIS Droids` default, `Native Automatons`), and **3-way Covenant + Squids**
 (`Mixed Covenant + Squids` default, `All Covenant`, `Native Squids`), plus **Delta Squad** (ON by default)
 in Clones. The Encrypted Death Trooper Voice option was removed in 2.3.0.
-See [v2.3.5 release notes](docs/releases/v2.3.5.md), [linux-v0.12.4 notes](docs/releases/linux-v0.12.4.md),
+See [v2.3.5 release notes](docs/releases/v2.3.5.md), [linux-v2.3.5 notes](docs/releases/linux-v2.3.5.md),
 and [JohnsonMode notes](docs/JOHNSONMODE.md). Every mode supports
 the player's own verified **one-way HD2 → Forge account import**, or the existing
 **Play Now, Sync Later** starter profile. Forge progression

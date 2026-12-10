@@ -14,7 +14,7 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
   <PropertyGroup Condition="'$(ForgeEdition)' == 'true'">
-    <Version>0.12.4</Version>
+    <Version>2.3.5</Version>
     <DefineConstants>$(DefineConstants);FORGE_DEFAULT</DefineConstants>
   </PropertyGroup>
   <ItemGroup>

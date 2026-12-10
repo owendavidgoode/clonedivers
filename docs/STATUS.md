@@ -1,8 +1,8 @@
 # Clonedivers Release and Project Status
 
-## December 8, 2026 — Windows 2.3.5, Linux 0.12.4, and gameplay r21 crash-fix hotfix (staged)
+## December 9, 2026 — Windows 2.3.5, Linux 2.3.5, and gameplay r21 crash-fix hotfix
 
-Windows `2.3.5` ([notes](releases/v2.3.5.md)), Linux Forge `0.12.4` prerelease ([notes](releases/linux-v0.12.4.md)), and shared gameplay `build25480438-r21` (`19` artifacts, `22` load-order entries, Squad Match Code `r21-baf2`, [notes](releases/forge-mods-2026-12-08.md)) are staged locally on `codex/dec03-playtest` awaiting final P1 rebuild verification, live combat soak, and release publish. Appearance packs (`Clonedivers 2026.12.06-r29`, `EmpireDivers 2026.12.06-r58`) and the other `17` gameplay artifacts are unchanged from `r20`; live public feeds (`manifest.json`, `manifest-v3.json`, `manifest-v3-current.json`) still serve `2.3.4` until `forge-mods-2026-12-08`, `v2.3.5`, and `linux-v0.12.4` are published and verified on `main`.
+Windows `2.3.5` ([notes](releases/v2.3.5.md)), Linux Forge `2.3.5` prerelease ([notes](releases/linux-v2.3.5.md), unified with Windows versioning from `0.12.3`), and shared gameplay `build25480438-r21` (`19` artifacts, `22` load-order entries, `8,953,819` B, Squad Match Code `r21-baf2`, [notes](releases/forge-mods-2026-12-08.md)) address both Dec 7 co-op Difficulty 12 crashes and Air Wing worker-thread/multi-mission bugs. Appearance packs (`Clonedivers 2026.12.06-r29`, `EmpireDivers 2026.12.06-r58`) and the other `17` gameplay artifacts are unchanged from `r20`.
 
 - **Crash-fix hotfix (`build25480438-r21`):**
   - **Chaos Invasions `0.5.52`:** Addresses both Dec 7 co-op D12 P0 crashes — adds a Build `25480438` 64-entry enemy archetype cache guard (`[game.dll+0x33264D0]`, with in-flight delayed-spawn tracking and headroom across theater, staggered-roster, transport, and gunship/AT-TE spawn paths) plus a per-mission co-op latch (`g_coop_seen_in_mission`) for the post-disconnect host crash (`game.dll+0x9017eb`), and adds a wound-decal GPU pool eviction guard (`game.dll+0x7A2A20`) for the joiner crash (`game.dll+0x7a2dca`, Issue `#52`).

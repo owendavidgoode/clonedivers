@@ -7,9 +7,9 @@ using System.Text.RegularExpressions;
 
 namespace Clonedivers;
 
-internal sealed record LauncherRelease(string Version)
+internal sealed record LauncherRelease(string Version, string? Tag = null)
 {
-    public string Url => "https://github.com/owendavidgoode/clonedivers/releases/tag/linux-v" + Version;
+    public string Url => "https://github.com/owendavidgoode/clonedivers/releases/tag/" + (string.IsNullOrEmpty(Tag) ? "linux-v" + Version : Tag);
 }
 
 internal sealed record LauncherUpdateStatus(LauncherRelease? Available, bool CheckSucceeded, bool SeparateChannel = false)
@@ -33,7 +33,7 @@ internal sealed class LauncherUpdates
     readonly Func<DateTimeOffset> now;
     readonly bool allowLegacyChannel;
     readonly SemaphoreSlim gate = new(1, 1);
-    internal sealed record Cache(DateTimeOffset CheckedUtc, string? LatestVersion, bool Succeeded, string? Architecture = null);
+    internal sealed record Cache(DateTimeOffset CheckedUtc, string? LatestVersion, bool Succeeded, string? Architecture = null, string? Tag = null);
 
     internal LauncherUpdates(HttpClient? client = null, string? endpoint = null, string? directory = null, string? architecture = null, Func<DateTimeOffset>? now = null, bool? allowLegacyChannel = null)
     {
@@ -50,6 +50,9 @@ internal sealed class LauncherUpdates
         return web;
     }
     internal static bool ValidVersion(string? value) => value is not null && Regex.IsMatch(value, @"^\d+\.\d+\.\d+$") && Version.TryParse(value, out _);
+    internal static bool ValidTag(string? tag) => tag is not null &&
+        ((tag.StartsWith("linux-v", StringComparison.Ordinal) && ValidVersion(tag[7..])) ||
+         (tag.StartsWith("v", StringComparison.Ordinal) && ValidVersion(tag[1..])));
     internal static LauncherRelease? SelectRelease(string json, string architecture, bool forgeOnly = false)
     {
         using var data = JsonDocument.Parse(json);
@@ -61,13 +64,18 @@ internal sealed class LauncherUpdates
                 !release.TryGetProperty("draft", out var draft) || draft.ValueKind != JsonValueKind.False ||
                 !release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) continue;
             var tag = tagElement.GetString()!;
-            if (!tag.StartsWith("linux-v", StringComparison.Ordinal) || !ValidVersion(tag[7..])) continue;
+            string version;
+            if (tag.StartsWith("linux-v", StringComparison.Ordinal) && ValidVersion(tag[7..]))
+                version = tag[7..];
+            else if (forgeOnly && tag.StartsWith("v", StringComparison.Ordinal) && ValidVersion(tag[1..]))
+                version = tag[1..];
+            else
+                continue;
             if (forgeOnly && !assets.EnumerateArray().Any(a => a.ValueKind == JsonValueKind.Object && a.TryGetProperty("name", out var marker) && marker.ValueKind == JsonValueKind.String && marker.GetString() == "clonedivers-forge-channel.json" &&
                 a.TryGetProperty("state", out var markerState) && markerState.ValueKind == JsonValueKind.String && markerState.GetString() == "uploaded")) continue;
             if (!assets.EnumerateArray().Any(a => a.ValueKind == JsonValueKind.Object && a.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String &&
                 name.GetString() == $"Clonedivers-linux-{architecture}.tar.gz" && a.TryGetProperty("state", out var state) && state.ValueKind == JsonValueKind.String && state.GetString() == "uploaded")) continue;
-            var version = tag[7..];
-            if (latest is null || Version.Parse(version) > Version.Parse(latest.Version)) latest = new LauncherRelease(version);
+            if (latest is null || Version.Parse(version) > Version.Parse(latest.Version)) latest = new LauncherRelease(version, tag);
         }
         return latest;
     }
@@ -81,11 +89,12 @@ internal sealed class LauncherUpdates
             // A release offer is only valid for the architecture checked against its uploaded assets.
             // Older unscoped caches must be checked once again before showing an offer.
             return cache is not null && cache.Architecture == architecture &&
+                (cache.Tag is null || ValidTag(cache.Tag)) &&
                 (ValidVersion(cache.LatestVersion) || !cache.Succeeded && cache.LatestVersion is null) ? cache : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException) { return null; }
     }
-    static LauncherUpdateStatus Status(Cache? cache) => new(cache?.LatestVersion is { } version && Version.Parse(version) > Version.Parse(AppInfo.Version) ? new LauncherRelease(version) : null, cache?.Succeeded == true);
+    static LauncherUpdateStatus Status(Cache? cache) => new(cache?.LatestVersion is { } version && Version.Parse(version) > Version.Parse(AppInfo.Version) ? new LauncherRelease(version, cache.Tag) : null, cache?.Succeeded == true);
 
     internal async Task<LauncherUpdateStatus> CheckAsync(CancellationToken ct = default, bool force = false)
     {
@@ -101,11 +110,11 @@ internal sealed class LauncherUpdates
                 var json = await client.GetStringAsync(endpoint, ct);
                 if (json.Length > MaxMetadataBytes) throw new InvalidDataException("Release list is too large.");
                 var latest = SelectRelease(json, architecture, forgeOnly: !allowLegacyChannel) ?? throw new InvalidDataException("No matching Linux launcher release available.");
-                result = new Cache(now(), latest.Version, true, architecture);
+                result = new Cache(now(), latest.Version, true, architecture, latest.Tag);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or OperationCanceledException or InvalidOperationException or InvalidDataException)
-            { result = new Cache(now(), cached?.LatestVersion, false, architecture); }
+            { result = new Cache(now(), cached?.LatestVersion, false, architecture, cached?.Tag); }
             try
             {
                 Directory.CreateDirectory(directory);

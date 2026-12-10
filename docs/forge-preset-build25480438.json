@@ -6,7 +6,7 @@
   "Sdk": 20,
   "GameplayCatalog": "build25480438-r21",
   "ContainsAccountData": false,
-  "Qualification": "Windows 2.3.5 / Linux 0.12.4, gameplay build25480438-r21 (8,953,819 B, Squad Match Code r21-baf2), Clones r29 and Empire r58 across five texture tiers. Hotfix adds Chaos Invasions 0.5.52 (pinned game.dll+0x7A2A20 32-slot wound-decal pool guard with lookup-safe 0x7A2E40 eviction on host & joiner, pinned [game.dll+0x33264D0] 64-entry enemy cache guard with 2.5s in-flight tracking & 44/56 caps across staggered/transport/hull spawns, mission-scoped co-op/owned-alias reset, fixed telemetry) and Air Wing 0.4.3 (SRWLOCK + atomic sync, zero worker-thread HF API calls, dedicated +1 package residency & pinned unload release), plus SquadFingerprint Vanilla Plus normalization and 100% embedded pack URL verification.",
+  "Qualification": "Windows 2.3.5 / Linux 2.3.5, gameplay build25480438-r21 (8,953,819 B, Squad Match Code r21-baf2), Clones r29 and Empire r58 across five texture tiers. Hotfix adds Chaos Invasions 0.5.52 (pinned game.dll+0x7A2A20 32-slot wound-decal pool guard with lookup-safe 0x7A2E40 eviction on host & joiner, pinned [game.dll+0x33264D0] 64-entry enemy cache guard with 2.5s in-flight tracking & 44/56 caps across staggered/transport/hull spawns, mission-scoped co-op/owned-alias reset, fixed telemetry) and Air Wing 0.4.3 (SRWLOCK + atomic sync, zero worker-thread HF API calls, dedicated +1 package residency & pinned unload release), plus SquadFingerprint Vanilla Plus normalization and 100% embedded pack URL verification.",
   "Appearance": {
     "Mode": "empire",
     "Variants": [
