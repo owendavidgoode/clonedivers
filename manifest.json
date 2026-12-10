@@ -8117,9 +8117,9 @@
   },
   "app": {
     "channel": "forge",
-    "version": "2.3.4",
-    "url": "https://github.com/owendavidgoode/clonedivers/releases/download/v2.3.4/Clonedivers.exe",
-    "size": 76577262,
-    "sha256": "f04ffb7195fdc368eb2fdd95125a997992374907c535d0eeec2dcda61b9f1371"
+    "version": "2.3.5",
+    "url": "https://github.com/owendavidgoode/clonedivers/releases/download/v2.3.5/Clonedivers.exe",
+    "size": 76573166,
+    "sha256": "8b68db695e59ff82ba507e01552c98103b3a05e1c827386d39857c4673d65ddf"
   }
 }
