@@ -150,12 +150,17 @@ def awaited_coverage(rows, total, duration, requested, complete):
                 scope="Single capture. No concatenation across independent display chains or capture restarts.")
 
 
-def review(root: Path, part="perf-01"):
+def review(root: Path, part="perf-01", *, memory_only=False):
     require(part in ("perf-01", "perf-02"), "unexpected capture name")
     path = root/part
     paths = [root/s for s in ("session.json", "before.json", "after.json", "process.json", "outcome.json",
                               "restoration.json", "stages.jsonl")]
-    paths += [path/s for s in ("summary.json", "capture.json", "memory.jsonl", "frames.csv")]
+    paths += [path/s for s in ("summary.json", "capture.json", "memory.jsonl")]
+    if memory_only:
+        require(not (path/"frames.csv").exists(), "frame capture present, use normal review")
+        paths.append(path/"presentmon.log")
+    else:
+        paths.append(path/"frames.csv")
     session = json.loads(paths[0].read_bytes())
     trace = Path(session["hellforge_run"])/"backend"/"requests.jsonl"
     paths.append(trace)
@@ -183,9 +188,19 @@ def review(root: Path, part="perf-01"):
     fields = split_fields(stages, [json.loads(line) for line in trace.read_bytes().splitlines()])
     rows, _ = samples(paths[9])
     memory_check(rows, session, start, duration)
-    total = frames(paths[10], session["pid"])
-    require(total == meta["chains"] and memory_summary(rows) == meta["memory"], "recorder summary mismatch")
-    split = field_frames(paths[10], session["pid"], start, fields, duration)
+    require(memory_summary(rows) == meta["memory"], "memory summary mismatch")
+    if memory_only:
+        require(meta["complete"] is False and meta.get("frameError") and "chains" not in meta,
+                "missing frame evidence not acknowledged by recorder")
+        total = split = None
+        times = [0, *(r["elapsedSeconds"] for r in rows), duration]
+        coverage = dict(wholeDuration=False, maxMemoryGapSeconds=max(b-a for a, b in zip(times, times[1:])),
+                        longestChainSeconds=None, scope="Memory only. No frame observations or FPS estimate.")
+    else:
+        total = frames(paths[10], session["pid"])
+        require(total == meta["chains"], "frame summary mismatch")
+        split = field_frames(paths[10], session["pid"], start, fields, duration)
+        coverage = awaited_coverage(rows, total, duration, meta["seconds"], meta["complete"])
     for f in fields:
         period = [row for row in rows if f["start"] <= utc(row["utc"]) <= f["through"]]
         f["memory"] = memory_summary(period)
@@ -196,13 +211,14 @@ def review(root: Path, part="perf-01"):
         for key in ("start", "through", "returned"):
             if key in f:
                 f[key+"Seconds"] = round(f.pop(key)-start, 4)
-    require(all(sha(p) == pins[p.name] for p in paths), "evidence changed during review")
+    require(all(sha(p) == pins[p.name] for p in paths) and
+            (not memory_only or not (path/"frames.csv").exists()), "evidence changed during review")
     return dict(qualified=False, session=session["session"], machine=before["machine"], match=before["match"],
                 mode=stages[0]["mode"], tier=stages[0]["tier"], assisted=True, hashes=pins,
                 extraScreenshots=stages[0].get("extraFrames"), exit=outcome["shutdown"]["reason"],
                 complete=meta["complete"], trialFinished=stages[-1]["event"] == "finished",
                 sampledSeconds=duration, requestedSeconds=meta["seconds"], memory=meta["memory"],
-                coverage=awaited_coverage(rows, total, duration, meta["seconds"], meta["complete"]),
+                coverage=coverage, memoryOnly=memory_only, frameError=meta.get("frameError"),
                 afterWarmup=growth(rows), wholeRun=total, fields=fields, frameBreakdown=split,
                 limitation="Approximate ETW origin. Other includes transitions and two-second margins. "
                            "Growth across different scenes needs matched repeats. No hardware baseline inferred.")
@@ -213,7 +229,8 @@ if __name__ == "__main__":
     parser.add_argument("case", type=Path)
     parser.add_argument("--part", choices=("perf-01", "perf-02"), default="perf-01")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--memory-only", action="store_true", help="Retain missing-CSV failures as memory data only")
     args = parser.parse_args()
-    result = review(args.case, args.part)
+    result = review(args.case, args.part, memory_only=args.memory_only)
     save_once(args.out, result)
     print(result["session"], result["complete"], result["sampledSeconds"], result["exit"])

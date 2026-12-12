@@ -118,6 +118,25 @@ class Review(unittest.TestCase):
         self.write("A,6500,10", "A,6511,11")
         with self.assertRaisesRegex(ValueError, "summary"):
             review(root)
+        with self.assertRaisesRegex(ValueError, "frame capture present"):
+            review(root, memory_only=True)
+        self.path.unlink()
+        (perf/"presentmon.log").write_text("Stopped recording.")
+        with self.assertRaisesRegex(ValueError, "not acknowledged"):
+            review(root, memory_only=True)
+        write("perf-01/summary.json", capture | dict(memory=memory_summary(mem), frameError="no file",
+                                                     sampledSeconds=30, complete=False, presentMonExit=0))
+        with self.assertRaises(FileNotFoundError):
+            review(root)
+        m = review(root, memory_only=True)
+        self.assertTrue(m["memoryOnly"])
+        self.assertIn("presentmon.log", m["hashes"])
+        self.assertFalse(m["qualified"] or m["complete"] or m["coverage"]["wholeDuration"])
+        self.assertIsNone(m["frameBreakdown"])
+        self.assertIsNone(m["wholeRun"])
+        self.assertEqual(m["coverage"]["maxMemoryGapSeconds"], 2)
+        self.assertEqual(m["fields"][0]["memory"]["privateBytes"]["stats"]["count"], 9)
+        self.write("A,6500,10", "A,6511,11")
         write("after.json", before | dict(match="drift"))
         with self.assertRaisesRegex(ValueError, "unbound"):
             review(root)
