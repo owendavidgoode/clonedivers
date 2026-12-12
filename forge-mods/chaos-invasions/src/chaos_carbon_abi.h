@@ -49,7 +49,7 @@ typedef void (__fastcall *PassengerSeatAttachFn)(void*,uint32_t);
 static PassengerInitSlotFn g_orig_passenger_init;
 static PassengerSeatAttachFn g_orig_passenger_attach;
 static int g_passenger_hooks_ready;
-typedef struct ChaosTransportInit { int active,patched; uint32_t cargo_faction,curated_ridx[6]; int curated_count; } ChaosTransportInit;
+typedef struct ChaosTransportInit { int active,patched; uint32_t cargo_faction,curated_ridx[6]; int curated_count; uint32_t spawned_ship_eid; } ChaosTransportInit;
 static _Thread_local ChaosTransportInit g_tls_transport_init;
 static void ChaosWriteCargoPayload(uintptr_t dest)
 {
@@ -70,6 +70,7 @@ static void __fastcall ChaosHookPassengerInitSlot(void* unused,void* desc,void* 
     if (!ours) return;
     uintptr_t gb=GameBase(NULL),pc=0,descs=0,cargo=0;
     uint32_t eid=ReadU32((uintptr_t)desc+8,0);
+    if (eid && eid != UINT32_MAX) g_tls_transport_init.spawned_ship_eid = eid;
     if (ReadPtr(gb+CHAOS_PASSENGER_RVA,&pc) && ReadPtr(pc+0x38,&descs) && ReadPtr(pc+0x50,&cargo)) {
         uint32_t active=ReadU32(pc+0x10,0);
         if (active<=4096) for (uint32_t s=0;s<active;++s) {
@@ -96,6 +97,10 @@ static void __fastcall ChaosHookPassengerSeatAttach(void* comp,uint32_t slot)
     if (slot<active && active<=4096u && ReadPtr(pc+0x38,&descs) && ReadPtr(descs+slot*8u,&d) &&
         ReadPtr(pc+0x50,&cargo) && ReadPtr(pc+0x48,&seats)) {
         uint64_t ship=0; ReadMem(d,&ship,8);
+        if (!ChaosIsTransportResource(ship)) {
+            if (g_orig_passenger_attach) g_orig_passenger_attach(comp,slot);
+            return;
+        }
         cargo+=slot*0x54u; seats+=slot*0x3D8u;
         uint32_t cf=ReadU32(cargo,0),cnt=ReadU32(seats+0x3CC,0);
         if (!cf) {

@@ -1,4 +1,4 @@
-/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.7)
+/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.8)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 16.
  *
  * Per-player third-person follow-camera pullback and dorsal-hull clearance for occupied
@@ -157,6 +157,7 @@ static struct {
     float cam_best_sq;
     int cam_retry_wait;
     int cam_logged;
+    uint32_t cam_mismatch_streak;
 
     uintptr_t avatar_unit;
     uint32_t avatar_ref;
@@ -182,6 +183,15 @@ static struct {
     uint32_t last_written_cam_ref;
     float last_base_pose[16];
     float last_written_pose[16];
+
+    /* Snapshot of Frame N's last_written_pose[9..11] preserved across Frame N+1's EcpApplyFrame entry:
+     * helldivers2.exe+0x318150 (World::render, called inside 0x689BC0 post-detour) writes our displaced
+     * cam->graph->world_poses[0] into world + ECP_WORLD_RENDER_POSE (+0x230920). Comparing +0x230920
+     * against prev_frame_written_pos eliminates Frame N+1 false camera invalidations on displaced frames. */
+    int had_prev_frame_written;
+    uintptr_t prev_frame_world;
+    uint32_t prev_frame_cam_ref;
+    float prev_frame_written_pos[3];
 
     float blend;
     EcpProfileKind active_profile;
@@ -539,6 +549,34 @@ HF_MOD_EXPORT int hellforge_ecp_peek_base_pose(
     float out_base[16])
 {
     return hellforge_ecp_query_base_pose(world, cam_ref, raw_pose, out_base, 0);
+}
+
+/* Exported for titanfall-walker-hud (-20) so its WORLD_RENDER_POSE (+0x230920) re-validation knows the
+ * displaced position Ecp (-10) rendered on Frame N (which 0x318150 wrote into +0x230920 at the end of Frame N),
+ * even when Ecp wall-clamps or bypasses on Frame N+1 before Tfh (-20) executes. */
+HF_MOD_EXPORT int hellforge_ecp_peek_last_written_pos(
+    uintptr_t world,
+    uint32_t cam_ref,
+    float out_xyz[3])
+{
+    if (out_xyz == NULL || world == 0u || cam_ref == 0u) return 0;
+    if (g_rt.had_prev_frame_written &&
+        g_rt.prev_frame_world == world &&
+        g_rt.prev_frame_cam_ref == cam_ref) {
+        out_xyz[0] = g_rt.prev_frame_written_pos[0];
+        out_xyz[1] = g_rt.prev_frame_written_pos[1];
+        out_xyz[2] = g_rt.prev_frame_written_pos[2];
+        return 1;
+    }
+    if (g_rt.has_last_written &&
+        g_rt.last_written_world == world &&
+        g_rt.last_written_cam_ref == cam_ref) {
+        out_xyz[0] = g_rt.last_written_pose[9];
+        out_xyz[1] = g_rt.last_written_pose[10];
+        out_xyz[2] = g_rt.last_written_pose[11];
+        return 1;
+    }
+    return 0;
 }
 
 /* ---- Bounded O(1) Engine Hash & EntityManager Lookups ----------------------------------------------------------- */
@@ -1104,8 +1142,12 @@ static void EcpBindWalkerUnit(uintptr_t u, uint32_t ref, uint64_t res)
 }
 
 #define ECP_ATST_SCALED_NODES       106u
-#define ECP_ATST_SCALED_MAX_REL_Z   10.00f
-#define ECP_ATST_SELF_SKIP_M        3.60f
+#define ECP_ATST_SCALED_MAX_REL_Z   12.40f
+#define ECP_ATST_SELF_SKIP_M        1.00f /* Small fallback only when !has_wroot; cylinder filter governs AT-ST */
+#define ECP_ATST_SELF_CYL_R_M       3.20f
+#define ECP_ATST_SELF_CYL_Z_M       9.50f
+#define ECP_ATST_WALKER_FOV_MIN     0.45f
+#define ECP_ATST_ZOOM_PULLBACK_MULT 0.82f
 
 static int EcpScoreWalkerUnit(uintptr_t u, EcpVec3 cam_pos, EcpVec3 cam_fwd, uintptr_t cur_link, float* inout_best_sq)
 {
@@ -1160,7 +1202,7 @@ static void EcpResolveWalkerSubject(
     uintptr_t best_u = 0;
     uint32_t best_ref = 0u;
     uint64_t best_res = 0ULL;
-    float best_sq = 18.0f * 18.0f;
+    float best_sq = 26.0f * 26.0f;
 
     /* Tier 0: Re-verify currently cached walker handle in O(1). */
     if (g_rt.walker_ref != 0u) {
@@ -1285,10 +1327,18 @@ static EcpProfileKind EcpSelectActiveProfile(
     LARGE_INTEGER frame_t0,
     float* out_pullback,
     float* out_lift_z,
+    float* out_shoulder_x,
+    float* out_pitch_deg,
+    EcpVec3* out_wroot,
+    int* out_has_wroot,
     EcpBypassReason* out_bypass)
 {
     *out_pullback = 0.0f;
     *out_lift_z = 0.0f;
+    *out_shoulder_x = 0.0f;
+    *out_pitch_deg = 0.0f;
+    *out_wroot = ecp_v3(0.0f, 0.0f, 0.0f);
+    *out_has_wroot = 0;
     *out_bypass = ECP_BYPASS_NO_SUBJECT;
 
     int avatar_ok = (g_rt.avatar_unit != 0);
@@ -1341,7 +1391,7 @@ static EcpProfileKind EcpSelectActiveProfile(
                     EcpVec3 to_cab = ecp_sub(cab_focus, cam_pos);
                     float dist_cab = ecp_len(to_cab);
                     EcpVec3 dir_cab = to_cab;
-                    if (dist_cab >= 0.80f && dist_cab <= 18.0f &&
+                    if (dist_cab >= 0.80f && dist_cab <= 26.0f &&
                         ecp_normalize(&dir_cab) && ecp_dot(dir_cab, cam_fwd) >= 0.30f) {
                         in_front = 1;
                     }
@@ -1370,7 +1420,10 @@ static EcpProfileKind EcpSelectActiveProfile(
             }
 
             if (local_piloting) {
-                if (cam_fov <= 0.0f || cam_fov < g_opts.walker_fov_min || cam_fov > g_opts.fov_max) {
+                float min_walker_fov = film_scale_atst && g_opts.walker_fov_min > ECP_ATST_WALKER_FOV_MIN
+                                           ? ECP_ATST_WALKER_FOV_MIN
+                                           : g_opts.walker_fov_min;
+                if (cam_fov <= 0.0f || cam_fov < min_walker_fov || cam_fov > g_opts.fov_max) {
                     *out_bypass = ECP_BYPASS_FOV;
                     return ECP_PROFILE_NONE;
                 }
@@ -1381,15 +1434,23 @@ static EcpProfileKind EcpSelectActiveProfile(
 
                 *out_bypass = ECP_BYPASS_NONE;
                 if (film_scale_atst) {
+                    float eff_pb = g_opts.atst_scaled_pullback_distance;
+                    if (cam_fov < g_opts.walker_fov_min) {
+                        eff_pb *= ECP_ATST_ZOOM_PULLBACK_MULT;
+                    }
                     float eff_lift = g_opts.atst_scaled_lift_z;
-                    float cam_rel_z = cam_pos.z - wroot.z;
-                    if (eff_lift > 0.0f && (cam_rel_z + eff_lift) > ECP_ATST_SCALED_MAX_REL_Z) {
-                        float cap_lift = ECP_ATST_SCALED_MAX_REL_Z - cam_rel_z;
+                    float proj_rel_z = (cam_pos.z - wroot.z) - cam_fwd.z * eff_pb;
+                    if (eff_lift > 0.0f && (proj_rel_z + eff_lift) > ECP_ATST_SCALED_MAX_REL_Z) {
+                        float cap_lift = ECP_ATST_SCALED_MAX_REL_Z - proj_rel_z;
                         if (cap_lift < 0.0f) cap_lift = 0.0f;
                         eff_lift = cap_lift;
                     }
-                    *out_pullback = g_opts.atst_scaled_pullback_distance;
+                    *out_pullback = eff_pb;
                     *out_lift_z = eff_lift;
+                    *out_shoulder_x = g_opts.atst_scaled_shoulder_x;
+                    *out_pitch_deg = g_opts.atst_scaled_pitch_deg;
+                    *out_wroot = wroot;
+                    *out_has_wroot = 1;
                     return ECP_PROFILE_WALKER_ATST_SCALED;
                 }
                 *out_pullback = g_opts.walker_pullback_distance;
@@ -1529,7 +1590,6 @@ static void EcpFinishFrameTelemetry(LARGE_INTEGER frame_t0, EcpBypassReason bypa
                     g_watchdog.slow_score,
                     stage ? stage : "unknown");
             }
-            EcpSetStatus("paused by watchdog (frame budget exceeded)");
         }
     } else if (us < 200ULL && g_watchdog.slow_score > 0u) {
         g_watchdog.slow_score--;
@@ -1590,6 +1650,7 @@ static void EcpApplyFrame(void)
         EcpSyncEpochOnRenderThread(epoch);
     }
     if (InterlockedCompareExchange(&g_watchdog.tripped, 0, 0) != 0) {
+        g_rt.had_prev_frame_written = 0;
         g_rt.last_bypass = ECP_BYPASS_WATCHDOG;
         return;
     }
@@ -1597,6 +1658,15 @@ static void EcpApplyFrame(void)
         g_setLocalPose == NULL || g_updateUnit == NULL) {
         return;
     }
+
+    /* Snapshot Frame N's rendered written pose BEFORE any Frame N+1 early-return, restore, or overwrite,
+     * matching what helldivers2.exe+0x318150 (World::render) copied into world + 0x230920 at end of Frame N. */
+    g_rt.had_prev_frame_written = g_rt.has_last_written;
+    g_rt.prev_frame_world = g_rt.last_written_world;
+    g_rt.prev_frame_cam_ref = g_rt.last_written_cam_ref;
+    g_rt.prev_frame_written_pos[0] = g_rt.last_written_pose[9];
+    g_rt.prev_frame_written_pos[1] = g_rt.last_written_pose[10];
+    g_rt.prev_frame_written_pos[2] = g_rt.last_written_pose[11];
 
     LARGE_INTEGER frame_t0 = EcpQpcStart();
 
@@ -1711,6 +1781,104 @@ static void EcpApplyFrame(void)
         g_rt.has_last_written = 0;
     }
 
+    /* Per-frame O(1) active-viewport camera re-validation against world + ECP_WORLD_RENDER_POSE (+0x230920).
+     * helldivers2.exe+0x318150 (World::render, inside 0x689BC0 post-detour) writes cam->graph->world_poses[0]
+     * (which is prev_frame_written_pos on displaced frames, or game_pose on un-displaced frames) into +0x230920.
+     * Also compare the previous write for this world and camera. This permits a large offset
+     * without relaxing the distance threshold for genuine viewport switches. */
+    {
+        float render_pose[16];
+        if (EcpRead(world + ECP_WORLD_RENDER_POSE, render_pose, sizeof(render_pose)) &&
+            isfinite(render_pose[12]) && isfinite(render_pose[13]) && isfinite(render_pose[14])) {
+            float dxg = render_pose[12] - game_pose[9];
+            float dyg = render_pose[13] - game_pose[10];
+            float dzg = render_pose[14] - game_pose[11];
+            float sq_game = dxg * dxg + dyg * dyg + dzg * dzg;
+
+            float dxr = render_pose[12] - raw_pose[9];
+            float dyr = render_pose[13] - raw_pose[10];
+            float dzr = render_pose[14] - raw_pose[11];
+            float sq_raw = dxr * dxr + dyr * dyr + dzr * dzr;
+
+            float active_sq = fminf(sq_game, sq_raw);
+            if (g_rt.had_prev_frame_written &&
+                g_rt.prev_frame_world == world &&
+                g_rt.prev_frame_cam_ref == g_rt.cam_ref) {
+                float dxp = render_pose[12] - g_rt.prev_frame_written_pos[0];
+                float dyp = render_pose[13] - g_rt.prev_frame_written_pos[1];
+                float dzp = render_pose[14] - g_rt.prev_frame_written_pos[2];
+                float sq_prev = dxp * dxp + dyp * dyp + dzp * dzp;
+                if (isfinite(sq_prev)) {
+                    active_sq = fminf(active_sq, sq_prev);
+                }
+            }
+
+            if (active_sq > 1.0f) {
+                g_rt.cam_mismatch_streak++;
+            } else {
+                g_rt.cam_mismatch_streak = 0u;
+            }
+
+            if (active_sq > 4.0f || g_rt.cam_mismatch_streak >= 2u) {
+                uint32_t stale_ref = g_rt.cam_ref;
+                g_rt.cam_scan_step = 0u;
+                g_rt.cam_best_ref = 0u;
+                g_rt.cam_best_sq = 4.0f;
+                uint32_t new_ref = EcpStepFindRenderCameraSliced(world, frame_t0);
+
+                if (new_ref != 0u && new_ref != stale_ref) {
+                    if (pose_was_unoverwritten) {
+                        g_setLocalPose(stale_ref, 0, game_pose);
+                        g_updateUnit(world, cam_unit);
+                    }
+                    g_rt.cam_ref = new_ref;
+                    g_rt.cam_mismatch_streak = 0u;
+                    g_rt.has_last_written = 0;
+                    g_rt.had_prev_frame_written = 0;
+                    g_rt.blend = 0.0f;
+                    g_rt.cam_retry_wait = 0;
+                    if (g_hf->log && g_mod && InterlockedIncrement(&g_transitionLogs) <= 128) {
+                        g_hf->log(
+                            g_mod,
+                            "ECP_CAMERA camera_reacquired world=0x%llX old_cam_ref=0x%08X cam_ref=0x%08X active_sq=%.2f",
+                            (unsigned long long)world,
+                            stale_ref,
+                            g_rt.cam_ref,
+                            active_sq);
+                    }
+                    cam_unit = g_lookupUnit(g_rt.cam_ref);
+                    cam_graph = cam_unit != 0 ? EcpUnitGraph(cam_unit) : 0;
+                    local_poses = 0;
+                    if (cam_graph == 0 || !EcpReadPtr(cam_graph + ECP_GRAPH_LOCAL_POSES, &local_poses) ||
+                        !EcpRead(local_poses, raw_pose, sizeof(raw_pose))) {
+                        g_rt.cam_ref = 0u;
+                        g_rt.has_last_written = 0;
+                        g_rt.blend = 0.0f;
+                        g_rt.active_profile = ECP_PROFILE_NONE;
+                        EcpFinishFrameTelemetry(frame_t0, ECP_BYPASS_CAM_POSE_INVALID, "cam_reacquire_read_failed");
+                        return;
+                    }
+                    memcpy(game_pose, raw_pose, sizeof(game_pose));
+                    pose_was_unoverwritten = 0;
+                } else if (g_rt.cam_mismatch_streak >= 2u) {
+                    if (pose_was_unoverwritten) {
+                        g_setLocalPose(stale_ref, 0, game_pose);
+                        g_updateUnit(world, cam_unit);
+                    }
+                    g_rt.cam_ref = 0u;
+                    g_rt.cam_mismatch_streak = 0u;
+                    g_rt.has_last_written = 0;
+                    g_rt.had_prev_frame_written = 0;
+                    g_rt.blend = 0.0f;
+                    g_rt.cam_retry_wait = 0;
+                    g_rt.active_profile = ECP_PROFILE_NONE;
+                    EcpFinishFrameTelemetry(frame_t0, ECP_BYPASS_CAM_SEARCHING, "cam_reacquire_scan");
+                    return;
+                }
+            }
+        }
+    }
+
     EcpVec3 cam_pos, cam_fwd;
     if (!ecp_local_pose_valid(game_pose, &cam_pos, &cam_fwd)) {
         g_rt.blend = 0.0f;
@@ -1747,7 +1915,9 @@ static void EcpApplyFrame(void)
                    : 0.0f;
     g_rt.last_tick_ms = now_ms;
 
-    float pullback = 0.0f, lift_z = 0.0f;
+    float pullback = 0.0f, lift_z = 0.0f, shoulder_x = 0.0f, pitch_deg = 0.0f;
+    EcpVec3 active_wroot = ecp_v3(0.0f, 0.0f, 0.0f);
+    int has_wroot = 0;
     EcpBypassReason bypass = ECP_BYPASS_NONE;
     EcpProfileKind profile = EcpSelectActiveProfile(
         world,
@@ -1758,6 +1928,10 @@ static void EcpApplyFrame(void)
         frame_t0,
         &pullback,
         &lift_z,
+        &shoulder_x,
+        &pitch_deg,
+        &active_wroot,
+        &has_wroot,
         &bypass);
 
     if (profile == ECP_PROFILE_NONE) {
@@ -1778,14 +1952,23 @@ static void EcpApplyFrame(void)
     float out_pose[16];
     float applied_len = 0.0f;
     int ray_hit = 0;
-    float self_skip = (profile == ECP_PROFILE_WALKER_ATST_SCALED) ? ECP_ATST_SELF_SKIP_M : 0.0f;
-    int clamped_ok = ecp_compute_clamped_pose_profiled(
+    int is_atst_rig = (profile == ECP_PROFILE_WALKER_ATST_SCALED);
+    float self_skip = is_atst_rig ? ECP_ATST_SELF_SKIP_M : 0.0f;
+    const EcpVec3* self_wroot_ptr = (is_atst_rig && has_wroot) ? &active_wroot : NULL;
+    float self_cyl_r = (is_atst_rig && has_wroot) ? ECP_ATST_SELF_CYL_R_M : 0.0f;
+    float self_cyl_z = (is_atst_rig && has_wroot) ? ECP_ATST_SELF_CYL_Z_M : 0.0f;
+    int clamped_ok = ecp_compute_clamped_pose_rig(
         game_pose,
         pullback,
         lift_z,
+        shoulder_x,
+        pitch_deg,
         g_rt.blend,
         g_opts.wall_safety_margin,
         self_skip,
+        self_wroot_ptr,
+        self_cyl_r,
+        self_cyl_z,
         ECP_RAYCAST_QUERY_ID,
         g_raycast,
         out_pose,
@@ -2050,13 +2233,14 @@ static void EcpOnGameLoaded(HfMod* mod, HfEvent event, void* user)
     EcpUpdateArmForState(cur_state);
 
     if (g_opts.allow_experimental_spring_arm && g_hf->log) {
-        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.5; using verified post-solve Havok raycast clamp");
+        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.8; using verified post-solve Havok raycast clamp");
     }
     if (g_hf->log) {
-        g_hf->log(mod, "ready v0.1.7 (O(1) lookup + raised AT-ST cab + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
+        g_hf->log(mod, "ready v0.1.8 (active-cam re-validation + film-scale AT-ST rig + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
             (unsigned long long)ECP_WATCHDOG_WARN_US,
             g_opts.walker_pullback_distance, g_opts.walker_lift_z,
             g_opts.atst_scaled_pullback_distance, g_opts.atst_scaled_lift_z,
+            g_opts.atst_scaled_shoulder_x, g_opts.atst_scaled_pitch_deg,
             g_opts.lego_enabled ? "on" : "off",
             g_opts.lego_pullback_distance, g_opts.lego_lift_z,
             g_opts.wall_safety_margin);

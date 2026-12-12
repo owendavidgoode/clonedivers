@@ -126,9 +126,9 @@ internal static class AppearanceCatalogTests
         };
         var upgradedEmpire = new HellForgePreferences { Mode = "empire", Texture = "lighter",
             AppliedSelection = $"r55/{HellForgePack.SupportedBuild}/empire/lighter/True/True" };
-        check(upgradedEmpire.SelectionKey.StartsWith($"r58/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
+        check(upgradedEmpire.SelectionKey.StartsWith($"r59/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
             upgradedEmpire.SelectionKey != upgradedEmpire.AppliedSelection,
-            "Empire r58 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
+            "Empire r59 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
         int empireCombinations = 0;
         foreach (var tier in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
         foreach (var enemy in new[] { "native", "all", "mixed" })
@@ -178,29 +178,29 @@ internal static class AppearanceCatalogTests
             };
             var empire = mode == "empire";
             var selected = HellForgePack.PinnedSelection(mode, tier, options);
-            var resource = empire ? "Clonedivers.Tests.Empire.R56.Manifest.json" : "Clonedivers.Tests.Clones.R28.Manifest.json";
+            var resource = empire ? "Clonedivers.Tests.Empire.R58.Manifest.json" : "Clonedivers.Tests.Clones.R29.Manifest.json";
             using var stream = typeof(HellForgePack).Assembly.GetManifestResourceStream(resource)!;
             using var memory = new MemoryStream(); stream.CopyTo(memory);
             var previous = HellForgePack.ResolveSelection(memory.ToArray(), null, mode, tier, options);
-            var oldNames = previous.Files.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
-            var expectedNames = new HashSet<string>(oldNames, StringComparer.Ordinal);
-            if (empire)
-                foreach (var slot in new[] { 1048, 1049 })
-                foreach (var suffix in new[] { "", ".stream", ".gpu_resources" })
-                    expectedNames.Add($"9ba626afa44a3aa3.patch_{slot}{suffix}");
-            var revision = empire ? "2026.12.06-r58" : "2026.12.06-r29";
-            var sha = empire ? "cba69ff040182e251a3e1e9cb0049e224807e00841f0037e7fbacf74f5a48b35" : "7196790aeb1ca09620abd8e247f3cf2b2bcbb7ffbaf45e4fc0bd65f522ebf09a";
-            var unchangedSidecars = previous.Files.Where(f => f.Name.EndsWith(".stream", StringComparison.Ordinal) || f.Name.EndsWith(".gpu_resources", StringComparison.Ordinal))
-                .All(before => selected.Files.Any(after => after.Name == before.Name && after.Sha256 == before.Sha256 && after.Size == before.Size && after.Url == before.Url));
-            check(selected.Version == revision && selected.ManifestSha256 == sha && unchangedSidecars &&
-                expectedNames.SetEquals(selected.Files.Select(f => f.Name)) && selected.Files.Count == expectedNames.Count &&
-                selected.Files.Where(f => !oldNames.Contains(f.Name) || previous.Files.Single(p => p.Name == f.Name).Sha256 != f.Sha256)
-                    .All(f => f.Size == 0 || f.Url.Contains($"/pack-{revision}-files/", StringComparison.Ordinal) ||
-                        empire && new[] { 1011, 1016, 1020, 1029, 1030, 1040, 1043 }
-                            .Any(slot => f.Name == $"9ba626afa44a3aa3.patch_{slot}") &&
-                            f.Url.Contains("/pack-2026.12.06-r57-files/", StringComparison.Ordinal)) &&
+            var prior = previous.Files.ToDictionary(f => f.Name, StringComparer.Ordinal);
+            // Only the remixed voice and foley streams can change alongside the audio banks.
+            var streams = empire ? new[] { 1034 } : mode == "commandos" ? new[] { 42 } : new[] { 38, 42 };
+            var revision = empire ? "2026.12.10-r59" : "2026.12.10-r30";
+            var sha = empire ? "3a44b513682512ba3e8ee4d4a476eb05ac5f1eaceaabff5307e2a50f5f9b629d" : "49b84377f8bc040b0fe4888bb787a62a1666331ae01bb943cfd3a349384db479";
+            var changedStreams = new HashSet<string>(StringComparer.Ordinal);
+            bool exact = selected.Files.Count == prior.Count && selected.Files.All(f => {
+                if (!prior.Remove(f.Name, out var before)) return false;
+                if (before.Sha256 == f.Sha256) return before.Size == f.Size && before.Url == f.Url;
+                if (f.Name.EndsWith(".gpu_resources", StringComparison.Ordinal)) return false;
+                if (f.Name.EndsWith(".stream", StringComparison.Ordinal)) changedStreams.Add(f.Name);
+                return f.Size > 0 && f.Url == $"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{revision}-files/{f.Sha256}";
+            });
+            var expectedStreams = streams.Select(slot => $"9ba626afa44a3aa3.patch_{slot}.stream")
+                .Where(name => previous.Files.Any(f => f.Name == name));
+            check(selected.Version == revision && selected.ManifestSha256 == sha && exact && prior.Count == 0 &&
+                changedStreams.SetEquals(expectedStreams) &&
                 selected.Files.All(f => !f.Name.Contains("patch_110", StringComparison.Ordinal)),
-                $"candidate {mode}/{tier}/{enemy}/{squid}/aim={aimpoints}: exact catalog, preserved sidecars, complete slots and candidate download pins");
+                $"candidate {mode}/{tier}/{enemy}/{squid}/aim={aimpoints}: exact catalog, unchanged visuals, expected audio streams and download pins");
             combinations++;
         }
         check(combinations == 270, "all270 candidate appearance selections validated across both packs and five tiers");

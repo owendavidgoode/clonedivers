@@ -40,6 +40,8 @@ typedef struct {
     at_mat4 native_local[AT_JOINTS];
     at_mat4 authored_local[AT_JOINTS];
     double ratio[AT_JOINTS];
+    at_mat4 auth_world_198[AT_JOINTS];
+    at_mat4 inv_auth_world_skin[AT_SKIN_BONES_COUNT];
 } at_rig;
 
 typedef struct {

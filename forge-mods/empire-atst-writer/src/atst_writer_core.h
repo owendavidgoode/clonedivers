@@ -75,6 +75,7 @@ typedef struct at_writer_state {
     at_fast_filter fast;
     volatile uint64_t neg_mesh_ht[AT_NEG_MESH_HT_SIZE] __attribute__((aligned(64)));
     SRWLOCK lock __attribute__((aligned(64)));
+    SRWLOCK pilot_step_lock;
     volatile LONG ready;
     uintptr_t engine_base;
     at_rig rig;
@@ -190,6 +191,9 @@ uint32_t at_writer_tick(at_writer_state *s, uint32_t max_scan);
 
 /** Pre-render step pass lifting mounted AT-ST pilots into the 2.28x cab & refreshing pilot hide meshes. */
 void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world);
+
+/** Disarm and clear pilot & weapon mount slots without invoking engine pose setters (used on 4->5 mission teardown). */
+void at_writer_disarm_mounts(at_writer_state *s);
 
 /** Republish lock-free seqlock snapshot (caller must hold s->lock exclusive). */
 void at_writer_republish_fast_locked(at_writer_state *s);

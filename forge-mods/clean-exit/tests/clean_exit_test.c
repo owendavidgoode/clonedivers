@@ -141,7 +141,14 @@ static HWND CreateTestGameWindow(void)
 int main(int argc, char** argv)
 {
     assert(argc == 2);
-    HMODULE library = LoadLibraryW(L"D:\\HellForge\\game\\bin\\lua51.dll");
+    wchar_t luaPath[MAX_PATH];
+    HMODULE library = NULL;
+    if (GetEnvironmentVariableW(L"CLEAN_EXIT_LUA51_DLL", luaPath, MAX_PATH) > 0)
+        library = LoadLibraryW(luaPath);
+    if (library == NULL)
+        library = LoadLibraryW(L"C:\\Users\\goode\\Clonedivers-QA\\project\\HellForge\\game\\bin\\lua51.dll");
+    if (library == NULL)
+        library = LoadLibraryW(L"lua51.dll");
     assert(library != NULL);
 #define RESOLVE(field, name) do { *(FARPROC*)(void*)&field = GetProcAddress(library, name); assert(field); } while (0)
     RESOLVE(newState, "luaL_newstate");

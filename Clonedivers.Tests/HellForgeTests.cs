@@ -332,11 +332,11 @@ static class HellForgeTests
                         var applied = preferences.SelectionKey;
                         covenant.Checked = false; nativeAutomatons.Checked = true; Application.DoEvents();
                         check(!preferences.Droids && preferences.EnemySkin == "native-automatons" && !preferences.Selection().Options["droids"] && preferences.SelectionKey != applied &&
-                            preferences.SelectionKey == $"r58/{HellForgePack.SupportedBuild}/empire/full/False/False" && preferences.Selection().Files.Count == 138 && primaryAction.Enabled,
+                            preferences.SelectionKey == $"r59/{HellForgePack.SupportedBuild}/empire/full/False/False" && preferences.Selection().Files.Count == 138 && primaryAction.Enabled,
                             "Empire Native Automatons option reaches native 132-file Automaton composition without blocking launch");
                         mixedDroids.Checked = true; Application.DoEvents();
                         check(preferences.Droids && preferences.EnemySkin == "mixed-droids" && preferences.Selection().Options["droids"] && preferences.Selection().Options["mixed-droids"] &&
-                            preferences.SelectionKey == $"r58/{HellForgePack.SupportedBuild}/empire/full/mixed-droids/False" && preferences.Selection().Files.Count == 150,
+                            preferences.SelectionKey == $"r59/{HellForgePack.SupportedBuild}/empire/full/mixed-droids/False" && preferences.Selection().Files.Count == 150,
                             "Empire Mixed Bots + CIS Droids selects dedicated 144-file 80/20 mixed-droids composition on r56");
                         potatoTextures.Checked = true; Application.DoEvents();
                         check(preferences.Texture == "reduced512" && preferences.Selection().Texture == "reduced512" && preferences.Selection().Options["mixed-droids"] &&
@@ -344,19 +344,19 @@ static class HellForgeTests
                             "Johnson Ultra-Potato (512px) selects native reduced512 tier on r56 and updates advisor text");
                         covenant.Checked = true; Application.DoEvents();
                         check(preferences.Covenant && preferences.Selection().Options["covenant"] &&
-                            preferences.SelectionKey == $"r58/{HellForgePack.SupportedBuild}/empire/reduced512/mixed-droids/True",
+                            preferences.SelectionKey == $"r59/{HellForgePack.SupportedBuild}/empire/reduced512/mixed-droids/True",
                             "Empire Covenant toggle updates SelectionKey and enables Wwise-deconflicted Covenant 1670 layer");
                         covenant.Checked = false; lighterTextures.Checked = true; nativeAutomatons.Checked = true; Application.DoEvents();
                         check(preferences.Texture == "lighter" && preferences.Selection().Texture == "lighter" && !preferences.Selection().Options["droids"] &&
-                            preferences.SelectionKey == $"r58/{HellForgePack.SupportedBuild}/empire/lighter/False/False",
+                            preferences.SelectionKey == $"r59/{HellForgePack.SupportedBuild}/empire/lighter/False/False",
                             "Empire Lighter with Native Automatons reaches its pinned streamed Automaton selection");
                         allDroids.Checked = true; Application.DoEvents();
                         check(preferences.Selection().Texture == "lighter" && preferences.Selection().Options["droids"] && !preferences.Selection().Options["mixed-droids"] &&
-                            preferences.SelectionKey == $"r58/{HellForgePack.SupportedBuild}/empire/lighter/True/False",
+                            preferences.SelectionKey == $"r59/{HellForgePack.SupportedBuild}/empire/lighter/True/False",
                             "Empire Lighter with All CIS Droids reaches its pinned streamed selection");
                         fullTextures.Checked = true; Application.DoEvents();
                         check(preferences.Selection().Texture == "full" && preferences.Selection().Options["droids"] &&
-                            preferences.SelectionKey == $"r58/{HellForgePack.SupportedBuild}/empire/full/True/False",
+                            preferences.SelectionKey == $"r59/{HellForgePack.SupportedBuild}/empire/full/True/False",
                             "restoring Empire Full returns to its full-texture selection cleanly");
                     }
                 }
@@ -516,6 +516,21 @@ static class HellForgeTests
         var selection = HellForgePack.Select(parsed, sha, "clonedivers", "full", new Dictionary<string, bool> { ["extra"] = false });
         check(selection.Files.Count == 3 && selection.Files[1].Name.EndsWith("patch_1") && selection.Files[2].Name.EndsWith("patch_1.gpu_resources"),
             "HellForge export preserves selected mode, layer order and empty companions when options remove a layer");
+        var bundle = Path.Combine(area, "local-candidate");
+        var assetFolder = Directory.CreateDirectory(Path.Combine(bundle, "appearance-assets")).FullName;
+        var blob = selection.Files.First(f => f.Size > 0);
+        var assetPath = Path.Combine(assetFolder, blob.Sha256);
+        File.Copy(Path.Combine(source, blob.Sha256), assetPath);
+        var localSources = HellForgePack.WithLocalAppearanceAssets([], bundle);
+        var localOutput = Path.Combine(area, "local-preview");
+        var validLocal = await HellForgePack.PlanAsync(selection, localOutput, localSources);
+        check(validLocal.Local.ContainsKey(blob.Sha256) && validLocal.Missing.Count == 1,
+            "candidate setup reuses adjacent verified audio while retaining missing public downloads");
+        File.WriteAllBytes(assetPath, new byte[blob.Size]);
+        var corruptLocal = await HellForgePack.PlanAsync(selection, localOutput, localSources);
+        check(!corruptLocal.Local.ContainsKey(blob.Sha256) && corruptLocal.Missing.Count == 2,
+            "candidate setup rejects same-size corrupt audio despite a matching hash filename");
+
         var output = Path.Combine(area, "export");
         var plan = await HellForgePack.PlanAsync(selection, output, [source]);
         await HellForgePack.ExportAsync(plan, false);
@@ -732,16 +747,16 @@ static class HellForgeTests
             if (index < 0) commands.Mods.Add(mod); else commands.Mods[index] = mod;
         }
         commands.Mods.Add(SeedModOnDisk(install, "skyeshade.vanilla-plus", "Vanilla Plus", "vanilla-plus", ["code"]));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.CleanExit, "Clonedivers Clean Exit", "clean-exit", ["code"], "0.2.1"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.CleanExit, "Clonedivers Clean Exit", "clean-exit", ["code"], "0.3.0"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.LegoCompactLeafWriter, "LEGO Compact Leaf Writer", "lego-compact-leaf-writer", ["code"], "0.2.5"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireLegoYoda, "Empire LEGO Yoda Death & Stormtrooper Salute", "empire-lego-yoda", ["code"], "0.2.3"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireAtstWriter, "Empire AT-ST Film-Scale Leaf Writer", "empire-atst-writer", ["code"], "0.2.7"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireAtstWriter, "Empire AT-ST Film-Scale Leaf Writer", "empire-atst-writer", ["code"], "0.2.8"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireTieSwitch, "Star Wars Per-Attack Air Wing (TIE & Republic)", "empire-tie-switch", ["code"], "0.4.3"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireCameraPullback, "Empire & Clone Camera Pullback", "empire-camera-pullback", ["code"], "0.1.7"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.TitanfallWalkerHud, "AT-TE Titanfall Tactical Cockpit HUD", "titanfall-walker-hud", ["code"], "0.1.2"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireCameraPullback, "Empire & Clone Camera Pullback", "empire-camera-pullback", ["code"], "0.1.8"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.TitanfallWalkerHud, "AT-TE Titanfall Tactical Cockpit HUD", "titanfall-walker-hud", ["code"], "0.1.5"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.StarWarsLocalization, "Star Wars Localization Bridge", "starwars-localization", ["code"], "0.2.3"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.DedicatedMeleeSlot, "Dedicated Melee Slot", "dedicated-melee-slot", ["code"], "1.5.2-clonedivers.7"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.ChaosInvasions, "Chaos Invasions", "chaos-invasions", ["gameplay", "code"], "0.5.52"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.ChaosInvasions, "Chaos Invasions", "chaos-invasions", ["gameplay", "code"], "0.5.53"));
         commands.Mods.Add(SeedModOnDisk(install, "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91", "Reinforcement Beacons Fixed", "beacons", ["data"]));
         var conflictPlays = commands.Calls.Count(c => c[0] == "play");
         check(await Reject(() => client.PlayAsync(selection)) && conflictPlays == commands.Calls.Count(c => c[0] == "play"),
@@ -767,6 +782,21 @@ static class HellForgeTests
         check(await Reject(() => client.PlayAsync(selection)) && commands.Calls.All(c => c[0] != "play") && File.ReadAllText(sharingFile) == privateSharing,
             "a fully installed private preset with sharing ON is blocked before play and its privacy settings are never rewritten");
         File.WriteAllText(sharingFile, "{\"format\":1,\"share\":false}");
+        async Task CheckChaosLaunchGuard(Func<Task<JsonElement>> play, string mode)
+        {
+            int index = commands.Mods.FindIndex(m => m.Id == HellForgePreset.ChaosInvasions);
+            var healthy = commands.Mods[index];
+            int starts = commands.Calls.Count(c => c[0] == "play");
+            commands.Mods[index] = healthy with { Version = "0.5.52" };
+            check(await Reject(play) && commands.Calls.Count(c => c[0] == "play") == starts,
+                $"{mode} refuses enabled r21 Chaos before sending play");
+            commands.Mods[index] = healthy;
+            commands.CorruptChaosHash = true;
+            check(await Reject(play) && commands.Calls.Count(c => c[0] == "play") == starts,
+                $"{mode} refuses a corrupt current Chaos install before sending play");
+            commands.CorruptChaosHash = false;
+        }
+        await CheckChaosLaunchGuard(() => client.PlayAsync(selection), "Clones");
         var started = await client.PlayAsync(selection);
         check(started.GetProperty("event").GetString() == "started" && commands.Calls.Count(c => c[0] == "play") == 1,
             "only a ready, verified imported pack reaches the official play command");
@@ -801,9 +831,19 @@ static class HellForgeTests
         check(await Reject(() => client.PlayRegularAsync()) && regularPlays == commands.Calls.Count(c => c[0] == "play"),
             "Regular cannot bypass the overlapping beacon-fix guard");
         commands.Mods.RemoveAll(m => m.Id == "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91");
+        await CheckChaosLaunchGuard(() => client.PlayRegularAsync(), "Regular");
         await client.PlayRegularAsync();
         check(commands.Calls.Count(c => c[0] == "play") == regularPlays + 1 && File.ReadAllText(sentinel) == "preserve this config",
             "Regular starts through the official HellForge CLI without exporting assets or changing Steam settings");
+        int chaosIndex = commands.Mods.FindIndex(m => m.Id == HellForgePreset.ChaosInvasions);
+        var healthyChaos = commands.Mods[chaosIndex];
+        commands.Mods[chaosIndex] = healthyChaos with { Enabled = false, Version = "0.5.52" };
+        check((await client.PlayRegularAsync()).GetProperty("event").GetString() == "started",
+            "disabled retired Chaos remains an opt-out");
+        commands.Mods[chaosIndex] = healthyChaos with { Version = "0.5.52-custom" };
+        check((await client.PlayRegularAsync()).GetProperty("event").GetString() == "started",
+            "enabled custom Chaos versions remain player-managed");
+        commands.Mods[chaosIndex] = healthyChaos;
         commands.Running = true;
         int mutations = commands.Calls.Count(c => c[0] is "mod-switch" or "settings");
         check(await Reject(() => client.PrepareRegularAsync()) && mutations == commands.Calls.Count(c => c[0] is "mod-switch" or "settings"),
@@ -917,37 +957,37 @@ static class HellForgeTests
             "unknown preferences fail without silently overwriting recoverable state");
         var pinned = HellForgePack.PinnedSelection("commandos", "lighter");
         var pinnedClonesNoDelta = HellForgePack.PinnedSelection("clonedivers", "lighter");
-        check(pinned.GameBuild == HellForgePack.SupportedBuild && pinned.Version == "2026.12.06-r29" &&
-            pinned.ManifestSha256 == "7196790aeb1ca09620abd8e247f3cf2b2bcbb7ffbaf45e4fc0bd65f522ebf09a" && pinned.Files.Count == 144 &&
+        check(pinned.GameBuild == HellForgePack.SupportedBuild && pinned.Version == "2026.12.10-r30" &&
+            pinned.ManifestSha256 == "49b84377f8bc040b0fe4888bb787a62a1666331ae01bb943cfd3a349384db479" && pinned.Files.Count == 144 &&
             pinned.Options["mixed-droids"] && pinned.Options["mixed-covenant"],
-            "the shipped launcher carries pinned Clones r29 catalog with mixed-droids + mixed-covenant defaults independent of the live Steam feed");
+            "the shipped launcher carries pinned Clones r30 catalog with mixed-droids + mixed-covenant defaults independent of the live Steam feed");
         check(pinned.Options["commandos"] && !pinnedClonesNoDelta.Options["commandos"] &&
             pinned.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "fd7488932188b2db9c60e24249d6472a3518a6d4982057de46f628a3cd84288c" &&
             pinnedClonesNoDelta.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "c682704d250847586c1ada798010afbba208274da421b27e096d6f75ef00bb4a" &&
             new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" }.All(t =>
-                HellForgePack.PinnedSelection("clonedivers", t).Files.Sum(f => f.Size) - HellForgePack.PinnedSelection("commandos", t).Files.Sum(f => f.Size) == 82278336L),
+                HellForgePack.PinnedSelection("clonedivers", t).Files.Sum(f => f.Size) - HellForgePack.PinnedSelection("commandos", t).Files.Sum(f => f.Size) == 91196360L),
             "both Delta Squad choices retain the recovered Venator intro and their distinct voice bundles across all five texture tiers");
         var oldEmpire = new HellForgePreferences { Mode = "empire", Texture = "lighter", Droids = false, Covenant = true,
             AppliedSelection = $"r48/{HellForgePack.SupportedBuild}/empire/lighter/False/False" };
         var savedEmpire = Path.Combine(area, "empire-options.json"); oldEmpire.Save(savedEmpire);
         oldEmpire = HellForgePreferences.Load(savedEmpire);
         var newEmpire = oldEmpire.Selection();
-        check(oldEmpire.SelectionKey == $"r58/{HellForgePack.SupportedBuild}/empire/lighter/False/True" &&
+        check(oldEmpire.SelectionKey == $"r59/{HellForgePack.SupportedBuild}/empire/lighter/False/True" &&
             !new HellForgePreferences { Mode = "empire", Texture = "lighter" }.SelectionKey.Contains("deathtrooper", StringComparison.OrdinalIgnoreCase) &&
-            oldEmpire.AppliedSelection != oldEmpire.SelectionKey && newEmpire.Version == "2026.12.06-r58" &&
-            newEmpire.ManifestSha256 == "cba69ff040182e251a3e1e9cb0049e224807e00841f0037e7fbacf74f5a48b35" &&
+            oldEmpire.AppliedSelection != oldEmpire.SelectionKey && newEmpire.Version == "2026.12.10-r59" &&
+            newEmpire.ManifestSha256 == "3a44b513682512ba3e8ee4d4a476eb05ac5f1eaceaabff5307e2a50f5f9b629d" &&
             newEmpire.Texture == "lighter" && !newEmpire.Options["droids"] && newEmpire.Options["covenant"] && !newEmpire.Options.GetValueOrDefault("deathtrooper") && newEmpire.Files.Count == 138 &&
-            newEmpire.Files.Sum(f => f.Size) == 13067855914L,
-            "Empire honors saved texture, droid, and Covenant choices with DeathTrooperVoice removed while requiring preparation of the r56 catalog");
+            newEmpire.Files.Sum(f => f.Size) == 13154914076L,
+            "Empire honors saved texture, droid, and Covenant choices with DeathTrooperVoice removed while requiring preparation of the r59 catalog");
         var empireFull = HellForgePack.PinnedSelection("empire", "full");
         var empireLighter = HellForgePack.PinnedSelection("empire", "lighter");
         var empireReduced1024 = HellForgePack.PinnedSelection("empire", "reduced1024");
         var empirePotato = HellForgePack.PinnedSelection("empire", "reduced512");
         var empirePotato256 = HellForgePack.PinnedSelection("empire", "potato256");
-        check(empireFull.Version == "2026.12.06-r58" && empireFull.Options["droids"] && empireFull.Options["mixed-droids"] && empireFull.Options["covenant"] && empireFull.Options["mixed-covenant"] &&
+        check(empireFull.Version == "2026.12.10-r59" && empireFull.Options["droids"] && empireFull.Options["mixed-droids"] && empireFull.Options["covenant"] && empireFull.Options["mixed-covenant"] &&
             !empireFull.Options.ContainsKey("deathtrooper") &&
             empireFull.Files[0].Name == "9ba626afa44a3aa3.patch_1000" && newEmpire.Files[0].Name == empireFull.Files[0].Name,
-            "Empire Full selects r58 with mixed-droids + mixed-covenant defaults, DeathTrooperVoice removed, and fixed 1000+ layer numbers");
+            "Empire Full selects r59 with mixed-droids + mixed-covenant defaults, DeathTrooperVoice removed, and fixed 1000+ layer numbers");
         var r50Variants = (from texture in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" }
             from enemy in new[] { "all", "mixed", "native" }
             from covenant in new[] { false, true }
@@ -956,7 +996,7 @@ static class HellForgeTests
             select (texture, enemy, covenant, selection: HellForgePack.PinnedSelection("empire", texture,
                 new Dictionary<string, bool> { ["droids"] = droids, ["mixed-droids"] = mixed, ["covenant"] = covenant }))).ToList();
         check(r50Variants.Count == 30 && r50Variants.All(v => v.selection.Files.Count == (v.enemy == "native" ? 138 : 150)),
-            "Empire r58 resolves all 30 5-tier x enemy-skin x Covenant combinations with exact 150/138 file counts");
+            "Empire r59 resolves all 30 5-tier x enemy-skin x Covenant combinations with exact 150/138 file counts");
         foreach (var variant in r50Variants)
         {
             var variantFolder = Path.Combine(area, $"r50-receipt-{variant.texture}-{variant.enemy}-{variant.covenant}"); Directory.CreateDirectory(variantFolder);
@@ -996,7 +1036,7 @@ static class HellForgeTests
             check(on.Files.Count == 150 && mixedOn.Files.Count == 150 && off.Files.Count == 138 &&
                 on.Files.Select(f => f.Name).SequenceEqual(mixedOn.Files.Select(f => f.Name)) &&
                 on.Files.Any(f => f.Sha256 != mixedOn.Files.Single(g => g.Name == f.Name).Sha256),
-                $"Empire r58 {texture} enemy-skin settings select distinct complete 150/138-file compositions");
+                $"Empire r59 {texture} enemy-skin settings select distinct complete 150/138-file compositions");
             var appliedR46 = new HellForgePreferences { Mode = "empire", Texture = texture,
                 AppliedSelection = $"r46/{HellForgePack.SupportedBuild}/empire/{texture}/True/False" };
             check(appliedR46.SelectionKey != appliedR46.AppliedSelection, "the old fixed r46 receipt requires preparing the selectable catalog");
@@ -1040,7 +1080,7 @@ static class HellForgeTests
                     r47Selection.Version == "2026.11.09-r47" && r47Selection.Files.Count == 96 &&
                     r48Selection.Version == "2026.11.19-r48" && r48Selection.Files.Count == (droids ? 111 : 99) &&
                     HellForgePack.IsOurPack(HellForgePack.PackId(oldSelection.Mode)) && preferences.SelectionKey != preferences.AppliedSelection &&
-                    current.Version == "2026.12.06-r58" && await Reject(() => HellForgePack.VerifyMetadataAsync(oldFolder, current)) &&
+                    current.Version == "2026.12.10-r59" && await Reject(() => HellForgePack.VerifyMetadataAsync(oldFolder, current)) &&
                     await Reject(() => HellForgePack.VerifyMetadataAsync(r47Folder, current)) &&
                     await Reject(() => HellForgePack.VerifyMetadataAsync(r48Folder, current)) &&
                     File.ReadAllText(oldPath) == oldReceipt && File.ReadAllText(r47Path) == r47Receipt && File.ReadAllText(r48Path) == r48Receipt,
@@ -1055,19 +1095,19 @@ static class HellForgeTests
             empireFull.Files.Select(f => f.Name).Order(StringComparer.Ordinal).SequenceEqual(empireReduced1024.Files.Select(f => f.Name).Order(StringComparer.Ordinal)) &&
             empireFull.Files.Select(f => f.Name).Order(StringComparer.Ordinal).SequenceEqual(empirePotato.Files.Select(f => f.Name).Order(StringComparer.Ordinal)) &&
             empireFull.Files.Select(f => f.Name).Order(StringComparer.Ordinal).SequenceEqual(empirePotato256.Files.Select(f => f.Name).Order(StringComparer.Ordinal)) &&
-            empireFull.Files.Sum(f => f.Size) == 14562746602L && empireLighter.Files.Sum(f => f.Size) == 15033535114L &&
-            empireReduced1024.Files.Sum(f => f.Size) == 9148842376L && empirePotato.Files.Sum(f => f.Size) == 7725396488L &&
-            empirePotato256.Files.Sum(f => f.Size) == 5806748612L &&
-            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 14966122938L &&
-            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = true, ["covenant"] = false }).Files.Sum(f => f.Size) == 7657759826L &&
-            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 12321196522L &&
-            HellForgePack.PinnedSelection("empire", "lighter", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 12743344292L &&
-            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 7126260898L &&
+            empireFull.Files.Sum(f => f.Size) == 14649804764L && empireLighter.Files.Sum(f => f.Size) == 15120593276L &&
+            empireReduced1024.Files.Sum(f => f.Size) == 9235900538L && empirePotato.Files.Sum(f => f.Size) == 7812454650L &&
+            empirePotato256.Files.Sum(f => f.Size) == 5893806774L &&
+            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 15053181100L &&
+            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = true, ["covenant"] = false }).Files.Sum(f => f.Size) == 7744817988L &&
+            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 12408254684L &&
+            HellForgePack.PinnedSelection("empire", "lighter", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 12830402454L &&
+            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 7213319060L &&
             empireLighter.Files.Any(f => f.Sha256 != empireFull.Files.Single(g => g.Name == f.Name).Sha256) &&
             empireReduced1024.Files.Any(f => f.Sha256 != empireLighter.Files.Single(g => g.Name == f.Name).Sha256) &&
             empirePotato.Files.Any(f => f.Sha256 != empireReduced1024.Files.Single(g => g.Name == f.Name).Sha256) &&
             empirePotato256.Files.Any(f => f.Sha256 != empirePotato.Files.Single(g => g.Name == f.Name).Sha256),
-            "Empire r58 catalogs pin exact archive sizes across all 5 texture tiers (Full, Lighter, 1024px, 512px, and 256px Ultra-Potato)");
+            "Empire r59 catalogs pin exact archive sizes across all 5 texture tiers (Full, Lighter, 1024px, 512px, and 256px Ultra-Potato)");
         check(empireFull.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 11100590208L &&
             empireLighter.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 4845317488L &&
             empireReduced1024.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 3329460690L &&
@@ -1077,19 +1117,19 @@ static class HellForgeTests
             empireFull.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) / 2 &&
             empirePotato256.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) <
             empirePotato.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size),
-            "Empire r58 progressively lowers resident GPU bytes across all 5 tiers down to 1.96 GiB on Ultra-Potato (-81.1%)");
+            "Empire r59 progressively lowers resident GPU bytes across all 5 tiers down to 1.96 GiB on Ultra-Potato (-81.1%)");
         oldEmpire.AppliedSelection = oldEmpire.SelectionKey;
         oldEmpire.Texture = "full";
         check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Selection().Texture == "full",
             "switching Empire textures invalidates the applied selection");
         oldEmpire.Texture = "lighter";
         oldEmpire.Mode = "clonedivers";
-        check(oldEmpire.SelectionKey == $"r29/{HellForgePack.SupportedBuild}/commandos/lighter/False/True" &&
-            oldEmpire.Selection().Version == pinned.Version && oldEmpire.Selection().Files.Count == 129 && oldEmpire.Selection().Files.Sum(f => f.Size) == 8718839237L,
-            "switching back to Clones selects r28 with saved textures and optional skins");
+        check(oldEmpire.SelectionKey == $"r30/{HellForgePack.SupportedBuild}/commandos/lighter/False/True" &&
+            oldEmpire.Selection().Version == pinned.Version && oldEmpire.Selection().Files.Count == 129 && oldEmpire.Selection().Files.Sum(f => f.Size) == 9027411164L,
+            "switching back to Clones selects r30 with saved textures and optional skins");
         oldEmpire.AppliedSelection = $"r27/{HellForgePack.SupportedBuild}/commandos/lighter/False/True";
         check(oldEmpire.SelectionKey != oldEmpire.AppliedSelection,
-            "an applied r27 Clones selection requires r28 preparation with identical saved options");
+            "an applied r27 Clones selection requires r30 preparation with identical saved options");
         using (var catalog = typeof(HellForgePack).Assembly.GetManifestResourceStream("Clonedivers.HellForge.Manifest.json")!)
         using (var reader = new StreamReader(catalog))
         {
@@ -1682,8 +1722,8 @@ static class HellForgeTests
         try { await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache); } catch (InvalidDataException) { caughtForgedMtime = true; }
         check(caughtForgedMtime, "VerifyForLaunchAsync detects CreationTimeUtc change even when LastWriteTimeUtc and size are preserved");
         var v2Reduced = HellForgePack.PinnedSelection("clonedivers", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["covenant"] = false, ["mixed-droids"] = true });
-        check(v2Reduced.Version == "2026.12.06-r29" && v2Reduced.Texture == "reduced512" && v2Reduced.Options["mixed-droids"] && v2Reduced.Options["droids"] && v2Reduced.Files.Count == 144,
-            "reduced512 and 80/20 mixed-droids resolve natively against Clones r29");
+        check(v2Reduced.Version == "2026.12.10-r30" && v2Reduced.Texture == "reduced512" && v2Reduced.Options["mixed-droids"] && v2Reduced.Options["droids"] && v2Reduced.Files.Count == 144,
+            "reduced512 and 80/20 mixed-droids resolve natively against Clones r30");
         var r19Compat = HellForgePack.ResolveSelection(ReadTestManifestForCompat("Clonedivers.Tests.Clones.R19.Manifest.json"), null, "clonedivers", "reduced512",
             new Dictionary<string, bool> { ["droids"] = true, ["covenant"] = false, ["mixed-droids"] = true });
         var r47Compat = HellForgePack.ResolveSelection(ReadTestManifestForCompat("Clonedivers.Tests.Empire.R47.Manifest.json"),
@@ -1708,6 +1748,7 @@ static class HellForgeTests
         public bool Ready = true, Running, Multiplayer = true;
         public bool StopCompletes = true, StopRestoresCopy = true;
         public bool StopThrows;
+        public bool CorruptChaosHash;
         public string StopAcknowledgement = "stopping";
         public string? LastStatus;
         public string? LastRun;
@@ -1752,7 +1793,10 @@ static class HellForgeTests
                         using var doc = JsonDocument.Parse(File.ReadAllText(mf));
                         hashedId = doc.RootElement.GetProperty("id").GetString()!;
                     }
-                    result = new { hash = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == hashedId).ContentHash };
+                    var hash = CorruptChaosHash && hashedId == HellForgePreset.ChaosInvasions
+                        ? new string('0', 64)
+                        : HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == hashedId).ContentHash;
+                    result = new { hash };
                     break;
                 }
                 case "profiles":

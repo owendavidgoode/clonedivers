@@ -4,9 +4,9 @@
   "HellForge": "0.5.0-beta",
   "Engine": "0.1.58",
   "Sdk": 20,
-  "GameplayCatalog": "build25480438-r21",
+  "GameplayCatalog": "build25480438-r22",
   "ContainsAccountData": false,
-  "Qualification": "Windows 2.3.5 / Linux 2.3.5, gameplay build25480438-r21 (8,953,819 B, Squad Match Code r21-baf2), Clones r29 and Empire r58 across five texture tiers. Hotfix adds Chaos Invasions 0.5.52 (pinned game.dll+0x7A2A20 32-slot wound-decal pool guard with lookup-safe 0x7A2E40 eviction on host & joiner, pinned [game.dll+0x33264D0] 64-entry enemy cache guard with 2.5s in-flight tracking & 44/56 caps across staggered/transport/hull spawns, mission-scoped co-op/owned-alias reset, fixed telemetry) and Air Wing 0.4.3 (SRWLOCK + atomic sync, zero worker-thread HF API calls, dedicated +1 package residency & pinned unload release), plus SquadFingerprint Vanilla Plus normalization and 100% embedded pack URL verification.",
+  "Qualification": "Windows and Linux 2.4.0 local candidate, gameplay build25480438-r22 (9,000,157 B, Squad Match Code r22-269a). Six updated mods cover physical arrivals, corpse persistence, the walker camera and animation, and task pool exhaustion.",
   "Appearance": {
     "Mode": "empire",
     "Variants": [
@@ -32,8 +32,8 @@
       "all-covenant",
       "native-squids"
     ],
-    "Catalog": "2026.12.06-r58",
-    "CatalogSha256": "cba69ff040182e251a3e1e9cb0049e224807e00841f0037e7fbacf74f5a48b35",
+    "Catalog": "2026.12.10-r59",
+    "CatalogSha256": "3a44b513682512ba3e8ee4d4a476eb05ac5f1eaceaabff5307e2a50f5f9b629d",
     "ClonesCatalog": {
       "Modes": [
         "clonedivers",
@@ -57,8 +57,8 @@
         "all-covenant",
         "native-squids"
       ],
-      "Catalog": "2026.12.06-r29",
-      "CatalogSha256": "7196790aeb1ca09620abd8e247f3cf2b2bcbb7ffbaf45e4fc0bd65f522ebf09a"
+      "Catalog": "2026.12.10-r30",
+      "CatalogSha256": "49b84377f8bc040b0fe4888bb787a62a1666331ae01bb943cfd3a349384db479"
     }
   },
   "Order": [
@@ -117,11 +117,11 @@
     {
       "Id": "clonedivers.clean-exit",
       "Name": "Clonedivers Clean Exit",
-      "Version": "0.2.1",
-      "ArchiveSha256": "f74153f38726cd440368daf1574c11d2ad4616518a47cf9fb23001d34dd792df",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-25/clean-exit-0.2.1.zip",
-      "License": "MIT; project-owned client-only code mod (0.2.1 In-Game Esc menu HWND-destruction & loop-stopped WM_CLOSE teardown detection + +0x626296 teardown fault suppression + 1500ms post-window-destruction loop-idle watchdog; gameplay: false, optional default)",
-      "NativeContentHash": "0eadc6cc748a4b7d1ef87fbf704fb0bf1c62fd0fdbfe146a09cf161ec3c9b8f4",
+      "Version": "0.3.0",
+      "ArchiveSha256": "7624cefdceecf4f1e760df2efc04013651d317dddc9c01cdbb81b71222a11f83",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-11/clean-exit-0.3.0.zip",
+      "License": "MIT. Client-only task pool exhaustion handling, invalid task rejection and stall diagnostics (0.3.0, gameplay false)",
+      "NativeContentHash": "a626b357f270712e468c5af829f5a9d829b9c39dff5a75c25b5004e892c61484",
       "Optional": true,
       "Options": []
     },
@@ -150,11 +150,11 @@
     {
       "Id": "clonedivers.empire-atst-writer",
       "Name": "Empire AT-ST Film-Scale Leaf Writer",
-      "Version": "0.2.7",
-      "ArchiveSha256": "7977f48159f9619f64a62e6bb69237051273d1ceaba40b6bab8bcaf71c590d5c",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-atst-writer-0.2.7.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.7 HellForge 0.5.0 relocated 4,096-record EntityManager support + 2.28x armored cab pilot seat lift Z~6.11m + C11-atomic pilot-hide seqlock + lower-body/LEGO garment tucking + instant HF_ON_SPAWN Mega-City walker admission across EXO-45/49/51/55; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "8e2db270bcc2e4ca3bab9c1f9d706e5e12ff5dabb467de6c9f1a648541065799",
+      "Version": "0.2.8",
+      "ArchiveSha256": "2dc824588bd9b77afd4872562504af3fed36df44e60230c8f7c5486e77367bf2",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-11/empire-atst-writer-0.2.8.zip",
+      "License": "MIT. Client-only walker leg articulation, cab alignment and visual effect alignment (0.2.8, gameplay false)",
+      "NativeContentHash": "0d9646f33671658019fd946e35b17239be7a72258fa7298482d76ae0ae1f7efb",
       "Optional": true,
       "Options": []
     },
@@ -172,22 +172,22 @@
     {
       "Id": "clonedivers.empire-camera-pullback",
       "Name": "Empire & Clone Camera Pullback",
-      "Version": "0.1.7",
-      "ArchiveSha256": "41ce2001e5adc7ee0d0763c17a628f900470ec27213dedb3c7e14c276820b988",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/empire-camera-pullback-0.1.7.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.1.7 standard walker 4.80m pullback and 2.40m lift, scaled AT-ST overrides preserved, bounded camera discovery, Havok wall clearance and qualified HUD peer handoff); gameplay false, coop per-player; offline qualified, sustained runtime acceptance pending",
-      "NativeContentHash": "8f6420d9d054628c8c25880d61146b412a86fb1cf83d8d7963e0d0fadc962cc7",
+      "Version": "0.1.8",
+      "ArchiveSha256": "34009942822a436293bdea23313036e48f07fbbf237191982fa9c8e839010467",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-11/empire-camera-pullback-0.1.8.zip",
+      "License": "MIT. Client-only wide walker camera with guarded first-person transition and frame continuity (0.1.8, gameplay false)",
+      "NativeContentHash": "627581712e76ef1124889b688f7d2e25baff99ee0f4b84ee21ac026637951170",
       "Optional": true,
       "Options": []
     },
     {
       "Id": "clonedivers.titanfall-walker-hud",
       "Name": "AT-TE Titanfall Tactical Cockpit HUD",
-      "Version": "0.1.2",
-      "ArchiveSha256": "29cab2133ad4e30e2d525228e68c07589e20bc5e45af32e41643f76760c8d962",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-04/titanfall-walker-hud-0.1.2.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.1.2 early occupied-walker HUD, 150ms boot, opacity-aware pending text, clear third-person fallback when requested canopy clearance is refused); gameplay false, coop per-player; Clones functional early HUD, F7 fallback/recovery, move/fire and disembark accepted; genuine 1P canopy, sustained and co-op qualification remain pending",
-      "NativeContentHash": "fb3bd24760cca98da68960675b87229ca460208da32bcb188e9613874e7dab19",
+      "Version": "0.1.5",
+      "ArchiveSha256": "1b82905746bf37006648b1c370d7a6495054f58f728b6a7db853ff91b00d864c",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-11/titanfall-walker-hud-0.1.5.zip",
+      "License": "MIT. Client-only walker cockpit view with coordinated camera handoff (0.1.5, gameplay false)",
+      "NativeContentHash": "2c268993bc600dc00e081c4c58f51abe39b18a0b21a08a305e7dbfda077be887",
       "Optional": true,
       "Options": []
     },
@@ -216,11 +216,11 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.52",
-      "ArchiveSha256": "979a2b87967e5b831c1b08ca10d9fb9f049fd8026a8405ab93cbcc9a785f6ba5",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-08/chaos-invasions-0.5.52.zip",
-      "License": "Project-owned SDK-20/16 gameplay code mod (0.5.52 pinned game.dll+0x7A2A20 wound-decal 32-slot pool guard with lookup-safe 0x7A2E40 eviction on host & joiner, pinned [game.dll+0x33264D0] 64-entry enemy cache guard with 2.5s in-flight uncached tracking & 44/56 caps across staggered/transport/hull spawns, mission-scoped co-op/owned-alias reset, fixed 50/25/25 target & ground_queue telemetry + native StratagemBall beacons, co-op Bot/Squid dropships & real Bug Breaches); gameplay true, optional default",
-      "NativeContentHash": "f2024e877ce1eac158f77f78d013ed7672e66509f01b3a85614e757ecbce89af",
+      "Version": "0.5.53",
+      "ArchiveSha256": "7d83aa60ee5c08b4a428dda694ac068537392b17991497d215399506b6a4c8d1",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-11/chaos-invasions-0.5.53.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.53, gameplay true)",
+      "NativeContentHash": "44fd940dde027a2ed93326ed936bcfe5c2170b84be58e4dbe3bb39cbcc2f4b8d",
       "Optional": true,
       "Options": []
     },
@@ -247,11 +247,11 @@
     {
       "Id": "local.faster-corpse-cleanup",
       "Name": "Faster Corpse Cleanup",
-      "Version": "1.0.6-clonedivers.9",
-      "ArchiveSha256": "450c950731fa7264688aa8b7e1305897098bb12865e1a6f269e5cc2ef06675fc",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-07/faster-corpse-cleanup-1.0.6-clonedivers.9.zip",
-      "License": "MIT; host-gated enemy corpse cleanup (1.0.6-clonedivers.9 fixes corpseDelaySeconds=0 fallback, wires cc_turbo_reaper_active, adds 36 Chaos owned_* corpse alias hashes, and accepts atomically double-checked absent-health phase-2 enemy wrecks while keeping live actors strictly fail-closed)",
-      "NativeContentHash": "e1ba0068e9f6f57011107220cd55e664583dce9a412c8efe1d9d1b1ce96481e0",
+      "Version": "1.0.6-clonedivers.10",
+      "ArchiveSha256": "ef63704074ca2996a75b58827c072a688ce338de24722c6bcb039ef55576c2d2",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-11/faster-corpse-cleanup-1.0.6-clonedivers.10.zip",
+      "License": "MIT. Host-controlled corpse persistence for native and custom factions, with legacy option migration (1.0.6-clonedivers.10, gameplay true)",
+      "NativeContentHash": "afa603fdf4a4599fe0cf451279f38b90c334fc3df69de1a1c34f92de8775eccc",
       "Options": []
     },
     {
@@ -429,17 +429,17 @@
     },
     {
       "Id": "pack.ef3458f5-f409-4f24-8933-05fdc10a0061",
-      "Name": "EmpireDivers 2026.12.06-r58",
+      "Name": "EmpireDivers 2026.12.10-r59",
       "Version": "",
       "ArchiveSha256": null,
-      "Source": "Pinned r58 Empire / r29 Clones appearance catalogs; exact source hashes recorded above",
+      "Source": "Pinned r59 Empire / r30 Clones appearance catalogs; exact source hashes recorded above",
       "License": "Not included in launcher package; verified download during setup",
       "NativeContentHash": null,
       "Options": []
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19-download build25480438-r21 preset (9 required + 10 optional defaults, 8,953,819 B, r21-baf2), HellForge 0.5.0-beta / Engine 0.1.58 / Mod SDK 20, Empire r58 and Clones r29. Adds Chaos Invasions 0.5.52 host/joiner crash & in-flight cache64 guards and Air Wing 0.4.3 thread safety & multi-mission package residency.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,000,157 B, r22-269a). Local candidate. Public download verification and live multiplayer qualification pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

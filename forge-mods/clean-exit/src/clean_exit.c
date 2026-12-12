@@ -1,23 +1,32 @@
-/* Clonedivers Clean Exit, game build 25480438, SDK 16.
+/* Clonedivers Clean Exit v0.3.0, game build 25480438, SDK 16.
  *
- * Handles all clean shutdown paths in HELLDIVERS 2 build 25480438:
- *   1. Lua stingray.Application.quit (wrapped on the game thread after a successful engine lua_pcall).
- *   2. Native C++ in-game Esc menu "Quit Game", which destroys the HELLDIVERS 2 top-level window (!IsWindow) and
- *      stops the game loop without invoking Lua's stingray.Application.quit table entry.
- *   3. Top-level WM_CLOSE (Alt+F4 / window X) when Stingray stops the game loop and enters +0x62697f teardown before
- *      DestroyWindow; automatically disarmed if gameplay ticks continue without window destruction.
- *
- * Minimized, hidden (ShowWindow SW_HIDE during display-mode transitions), and Windows "Not Responding" ghosted windows
- * keep a valid HWND (IsWindow == TRUE), so they never count as destroyed. Pending in-play faults are cleared only when
- * a normal game-thread Tick() runs, preventing real crashes from being masked as clean exits.
+ * 1. Stingray Bikeshed Task Pool Guard & Bounds Validator (HF_EVENT_GAME_LOADED):
+ *    - Verifies all 10 Build 25480438 prologue/witness pins before hooking; fails open cleanly
+ *      (preserving the 0.2.1 shutdown watchdog + teardown VEH) if any pin mismatches.
+ *    - Prevents helldivers2.exe+0x626296 crashes during mid-mission host leave (#53), post-migration
+ *      ship load (#50), mission load (#228), and native C++ Esc-menu Quit teardown (#51) via
+ *      backpressure worker-wake / Channel-10 drain on 8,192-slot exhaustion, bypass of the unguarded
+ *      inlined channel loop in TaskManager::create_tasks, and 0xFFFFFFFFu / bounds guards across
+ *      Bikeshed_AddDependencies, Bikeshed_ReadyTasks, and TaskManager::is_task_complete.
+ * 2. Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics):
+ *    - Captures a single read-only RIP + 16-slot exe/game return-address sample per >= 3000 ms
+ *      in-play main-thread stall episode without terminating or perturbing gameplay.
+ * 3. Clean Shutdown Watchdog & Last-Resort Teardown VEH (0.2.1 preserved):
+ *    - Lua stingray.Application.quit wrapper, native Esc-menu HWND destruction (!IsWindow) monitor,
+ *      and top-level WM_CLOSE monitor with owned-popup & in-play fault guards.
  */
-#include "hellforge_mod.h"
-#include <windows.h>
+#include "bikeshed_guard.h"
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
 
 #define TEARDOWN_FAULT_RVA 0x626296u
 #define LOOP_STOPPED_MS 150u
 #define QUIT_GRACE_MS 3000u
 #define WINDOW_QUIT_GRACE_MS 1500u
+#define STALL_SAMPLE_THRESHOLD_MS 3000ULL
+#define STALL_MAX_RETURN_ADDRS 16u
+#define STALL_RAW_STACK_WORDS 256u
 #define WATCHDOG_POLL_MS 100u
 #define WM_CLOSE_RESUME_TICKS 3
 #define MAX_SHOWN_WINDOWS 16
@@ -50,30 +59,78 @@ static struct
 } lua;
 static int (*originalPcall)(lua_State*, int, int, int);
 
-static volatile LONGLONG lastTickMs, quitMs, wmCloseMs, wmCloseTickSnap, tickCount;
+static volatile LONGLONG lastTickMs, quitMs, wmCloseMs, wmCloseTickSnap, tickCount, stallSampledTick = -1;
 static volatile LONG lastState, gameThread, gameThreadHooked, enabled, wrapped, crashPassed, shownCount, windowClosed, ownedPopupsOpen, inplayFaultPending, hookCount;
 static HWND volatile shownWindows[MAX_SHOWN_WINDOWS];
 static DWORD hookedThreads[MAX_HOOKED_THREADS];
 static HHOOK callWndHooks[MAX_HOOKED_THREADS];
 static HHOOK getMsgHooks[MAX_HOOKED_THREADS];
 static SRWLOCK hookLock = SRWLOCK_INIT;
-static uintptr_t exeBase;
-static size_t exeSize;
+static uintptr_t exeBase, gameBase;
+static size_t exeSize, gameSize;
+static const HfApi* g_hf;
 static HfMod* self;
 static HANDLE logFile = INVALID_HANDLE_VALUE, quitEvent, stopEvent, worker;
 static PVOID faultHandler;
+
+/* Bikeshed / TaskManager guard state */
+static BikeshedCreateTasksFn       g_orig_bikeshed_create;
+static TaskManagerCreateTasksFn    g_orig_tm_create;
+static BikeshedAddDependenciesFn   g_orig_add_dependencies;
+static BikeshedReadyTasksFn        g_orig_ready_tasks;
+static TaskManagerIsTaskCompleteFn g_orig_is_task_complete;
+static TaskManagerInitFn           g_orig_tm_init;
+static TaskManagerWakeAllWorkersFn g_fn_wake_workers;
+static BikeshedExecuteOneFn        g_fn_execute_one;
+static uintptr_t                   g_tm_singleton_addr;
+static DWORD                       g_drain_tls_index = TLS_OUT_OF_INDEXES;
+static ULONGLONG                   g_drain_budget_override_ms;
+static ULONGLONG                   g_direct_drain_delay_override_ms = BIKESHED_DIRECT_DRAIN_DELAY;
+static volatile LONG               g_bikeshed_guard_installed;
+static volatile LONG               g_pool_rescues;
+static volatile LONG               g_pool_timeouts;
+static volatile LONG               g_pool_reentrant_bails;
+static volatile LONG               g_tm_invalid_calls;
+static volatile LONG               g_rejected_task_ids;
+static volatile LONG               g_stall_samples_taken;
 
 /* One append per line, using only Win32 and a pre-opened file, including from the fault handler. */
 static void Record(const char* message)
 {
     SYSTEMTIME time;
-    char line[512];
+    char clipped[832];
+    char line[1024];
+    if (message == NULL) return;
+    size_t mlen = strlen(message);
+    if (mlen >= sizeof(clipped)) mlen = sizeof(clipped) - 1u;
+    memcpy(clipped, message, mlen);
+    clipped[mlen] = '\0';
+
     GetSystemTime(&time);
     int length = wsprintfA(line, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ pid=%lu %s\r\n",
-                          time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond,
-                          time.wMilliseconds, GetCurrentProcessId(), message);
+                           time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond,
+                           time.wMilliseconds, GetCurrentProcessId(), clipped);
     DWORD written;
     if (logFile != INVALID_HANDLE_VALUE && length > 0) WriteFile(logFile, line, (DWORD)length, &written, NULL);
+}
+
+static void LogBoth(const char* message)
+{
+    Record(message);
+    const HfApi* hf = g_hf;
+    HfMod* mod = self;
+    if (hf == NULL && mod != NULL) hf = HF_API(mod);
+    if (hf != NULL && hf->log != NULL && mod != NULL)
+    {
+        hf->log(mod, "%s", message);
+    }
+}
+
+static int IsPowerOfTwoOrSmall(LONG count)
+{
+    if (count <= 8) return 1;
+    uint32_t u = (uint32_t)count;
+    return (u & (u - 1u)) == 0u;
 }
 
 static BOOL WasShownWindow(HWND window)
@@ -110,6 +167,637 @@ static BOOL AllShownWindowsDestroyed(void)
     }
     return TRUE;
 }
+
+static BOOL IsCleanExitQuitting(void)
+{
+    if (InterlockedCompareExchange64(&quitMs, 0, 0) != 0) return TRUE;
+    if (InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0) return TRUE;
+    if (InterlockedCompareExchange(&windowClosed, 0, 0) != 0) return TRUE;
+    return AllShownWindowsDestroyed();
+}
+
+/* ---- Stingray Bikeshed / TaskManager Detours (Build 25480438) --------------------------------------------------- */
+
+static inline void* ReadTaskManagerForShed(const void* shed)
+{
+    uintptr_t cell = g_tm_singleton_addr;
+    if (cell == 0u || shed == NULL) return NULL;
+    void* tm = *(void* const*)cell;
+    if (tm == NULL) return NULL;
+    if (*(void* const*)((uintptr_t)tm + 0xF8u) != shed) return NULL;
+    return tm;
+}
+
+static int __fastcall Detour_Bikeshed_CreateTasks(
+    void* shed, uint32_t count, BikeshedTaskFunc* fns, void** ctxs, const char** names, uint32_t* out_ids)
+{
+    int ok = g_orig_bikeshed_create(shed, count, fns, ctxs, names, out_ids);
+    if (ok != 0) return ok;
+
+    DWORD saved_err = GetLastError();
+    if (count == 0u || out_ids == NULL)
+    {
+        SetLastError(saved_err);
+        return 0;
+    }
+
+    uint32_t max_tasks = 0u;
+    if (shed == NULL || fns == NULL || ctxs == NULL || names == NULL ||
+        !BikeshedValidateAndGetMaxTasks(shed, &max_tasks, NULL) || count > max_tasks)
+    {
+        if (count <= BIKESHED_MAX_SAFE_INVALID_FILL)
+        {
+            for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
+        }
+        SetLastError(saved_err);
+        return 0;
+    }
+
+    /* Per-thread recursion guard via Win32 TlsAlloc/TlsGetValue/TlsSetValue (Proton/Wine dynamic-DLL safe). */
+    if (g_drain_tls_index == TLS_OUT_OF_INDEXES || TlsGetValue(g_drain_tls_index) != NULL)
+    {
+        for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
+        InterlockedIncrement(&g_pool_reentrant_bails);
+        SetLastError(saved_err);
+        return 0;
+    }
+    TlsSetValue(g_drain_tls_index, (LPVOID)(uintptr_t)1u);
+
+    ULONGLONG budget_ms = g_drain_budget_override_ms != 0ULL
+                              ? g_drain_budget_override_ms
+                              : (IsCleanExitQuitting() ? BIKESHED_DRAIN_QUIT_MS : BIKESHED_DRAIN_LIVE_MS);
+    ULONGLONG direct_delay_ms = g_direct_drain_delay_override_ms;
+    ULONGLONG start_ms = GetTickCount64();
+    uint32_t spins = 0u;
+    uint32_t direct_drained = 0u;
+    /* Strict Stingray TLS[0x1D8] thread-affinity safety:
+     *   - Never call TaskManager::do_work (+0x626900) here, because it executes dedicated Main-only
+     *     (15..17) or Render-only (18..20) channels re-entrantly inside CreateTasks.
+     *   - Restrict direct Bikeshed_ExecuteOne draining strictly to Channel 10 (D3D12 async resource
+     *     context release, whose submitters +0x108FCC/+0x10BF7F/+0x10C05F do not hold [ctx+0x3C8]
+     *     during create_tasks) and Stingray's any-thread shared channels {0, 1, 2}. Never touch
+     *     role-restricted channels 3..8, 9, 11, or 12..20. */
+    static const uint8_t kSafeDrainChannels[4] = { 10u, 0u, 1u, 2u };
+
+    for (;;)
+    {
+        ++spins;
+        void* tm = ReadTaskManagerForShed(shed);
+        int32_t active_workers = (tm != NULL) ? *(volatile int32_t*)((uintptr_t)tm + 0xF4u) : 0;
+        /* TaskManager::~TaskManager (+0x625DF0) frees semaphores [tm+0xD0..0xE0] after active_workers
+         * reaches 0 without clearing g_TaskManagerSingleton; only wake workers while active_workers > 0. */
+        if (tm != NULL && active_workers > 0 && g_fn_wake_workers != NULL)
+        {
+            g_fn_wake_workers(tm);
+        }
+
+        ok = g_orig_bikeshed_create(shed, count, fns, ctxs, names, out_ids);
+        if (ok != 0)
+        {
+            TlsSetValue(g_drain_tls_index, NULL);
+            ULONGLONG elapsed_ms = GetTickCount64() - start_ms;
+            LONG rescues = InterlockedIncrement(&g_pool_rescues);
+            if (IsPowerOfTwoOrSmall(rescues))
+            {
+                char msg[256];
+                snprintf(msg, sizeof(msg),
+                         "BIKESHED_POOL_GUARD: action=rescued rescues=%ld count=%u spins=%u direct_drained=%u elapsed_ms=%lu",
+                         (long)rescues, (unsigned)count, (unsigned)spins, (unsigned)direct_drained, (unsigned long)elapsed_ms);
+                LogBoth(msg);
+            }
+            SetLastError(saved_err);
+            return ok;
+        }
+
+        ULONGLONG now_ms = GetTickCount64();
+        ULONGLONG elapsed_ms = now_ms - start_ms;
+        if (g_fn_execute_one != NULL && (elapsed_ms >= direct_delay_ms || tm == NULL || active_workers <= 0))
+        {
+            uintptr_t ready_heads = *(const uintptr_t*)((uintptr_t)shed + 0x140u);
+            uintptr_t ready_idx   = *(const uintptr_t*)((uintptr_t)shed + 0x148u);
+            uint32_t drained_this_pass = 0u;
+            if (ready_heads != 0u && ready_idx > ready_heads)
+            {
+                uintptr_t heads_span = ready_idx - ready_heads;
+                for (uint32_t ci = 0u; ci < 4u && drained_this_pass < BIKESHED_DIRECT_DRAIN_BATCH; ++ci)
+                {
+                    uint8_t ch = kSafeDrainChannels[ci];
+                    if (((uintptr_t)ch << 6) >= heads_span) continue;
+                    while (drained_this_pass < BIKESHED_DIRECT_DRAIN_BATCH && g_fn_execute_one(shed, ch) != 0)
+                    {
+                        ++drained_this_pass;
+                        ++direct_drained;
+                    }
+                }
+            }
+            if (drained_this_pass > 0u)
+            {
+                ok = g_orig_bikeshed_create(shed, count, fns, ctxs, names, out_ids);
+                if (ok != 0)
+                {
+                    TlsSetValue(g_drain_tls_index, NULL);
+                    elapsed_ms = GetTickCount64() - start_ms;
+                    LONG rescues = InterlockedIncrement(&g_pool_rescues);
+                    if (IsPowerOfTwoOrSmall(rescues))
+                    {
+                        char msg[256];
+                        snprintf(msg, sizeof(msg),
+                                 "BIKESHED_POOL_GUARD: action=rescued rescues=%ld count=%u spins=%u direct_drained=%u elapsed_ms=%lu",
+                                 (long)rescues, (unsigned)count, (unsigned)spins, (unsigned)direct_drained, (unsigned long)elapsed_ms);
+                        LogBoth(msg);
+                    }
+                    SetLastError(saved_err);
+                    return ok;
+                }
+            }
+        }
+
+        now_ms = GetTickCount64();
+        if (now_ms - start_ms >= budget_ms) break;
+
+        if (spins <= 16u)
+            (void)SwitchToThread();
+        else
+            Sleep(1);
+    }
+
+    /* Fail-closed hard-timeout fallback: fills out_ids with 0xFFFFFFFFu so no downstream Bikeshed
+     * consumer (+0x626296, ReadyTasks, AddDependencies, is_task_complete) can read out-of-bounds.
+     * Tradeoff note: D3D12 resource-context submitters (+0x108FCC, +0x10BF7F, +0x10C05F) ignore a 0
+     * return from create_tasks and push out_ids[0] into the RenderDevice pending FIFO (+0x527FF0),
+     * which stalls subsequent context retirements in +0x528170 if a hard timeout is ever hit, rather
+     * than executing an immediate +0x626296 access violation or corrupting heap/stack memory. */
+    TlsSetValue(g_drain_tls_index, NULL);
+    for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
+    LONG timeouts = InterlockedIncrement(&g_pool_timeouts);
+    if (IsPowerOfTwoOrSmall(timeouts))
+    {
+        ULONGLONG elapsed_ms = GetTickCount64() - start_ms;
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "BIKESHED_POOL_GUARD: action=timeout_fail_closed timeouts=%ld count=%u spins=%u direct_drained=%u elapsed_ms=%lu",
+                 (long)timeouts, (unsigned)count, (unsigned)spins, (unsigned)direct_drained, (unsigned long)elapsed_ms);
+        LogBoth(msg);
+    }
+    SetLastError(saved_err);
+    return 0;
+}
+
+static int __fastcall Detour_TaskManager_CreateTasks(
+    void* tm, const TaskSpec* specs, uint32_t count, uint32_t queue_group, uint8_t priority, uint32_t* out_ids)
+{
+    if (count == 0u)
+    {
+        if (tm == NULL) return 0;
+        return g_orig_tm_create(tm, specs, 0u, 0u, 0u, out_ids);
+    }
+
+    if (tm == NULL || specs == NULL || out_ids == NULL)
+    {
+        if (out_ids != NULL && count <= BIKESHED_MAX_SAFE_INVALID_FILL)
+        {
+            for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
+        }
+        LONG inv = InterlockedIncrement(&g_tm_invalid_calls);
+        if (IsPowerOfTwoOrSmall(inv))
+        {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "BIKESHED_POOL_GUARD: action=tm_create_rejected reason=null_arg count=%u", (unsigned)count);
+            LogBoth(msg);
+        }
+        return 0;
+    }
+
+    void* shed = *(void* const*)((uintptr_t)tm + 0xF8u);
+    uint32_t max_tasks = 0u;
+    if (!BikeshedValidateAndGetMaxTasks(shed, &max_tasks, NULL) || count > max_tasks)
+    {
+        if (count <= BIKESHED_MAX_SAFE_INVALID_FILL)
+        {
+            for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
+        }
+        LONG inv = InterlockedIncrement(&g_tm_invalid_calls);
+        if (IsPowerOfTwoOrSmall(inv))
+        {
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                     "BIKESHED_POOL_GUARD: action=tm_create_rejected reason=invalid_shed count=%u max_tasks=%u",
+                     (unsigned)count, (unsigned)max_tasks);
+            LogBoth(msg);
+        }
+        return 0;
+    }
+
+    for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
+
+    /* Pass queue_group = 0u, priority = 0u so +0x6261d8 (je +0x6262f9) unconditionally skips +0x626296! */
+    int ok = g_orig_tm_create(tm, specs, count, 0u, 0u, out_ids);
+    if (!ok)
+    {
+        for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
+        return 0;
+    }
+
+    uint32_t ch32 = queue_group + (uint32_t)priority * 3u;
+    if (ch32 != 0u && ch32 < 256u)
+    {
+        shed = *(void* const*)((uintptr_t)tm + 0xF8u);
+        BikeshedTask* tasks = NULL;
+        max_tasks = 0u;
+        if (BikeshedValidateAndGetMaxTasks(shed, &max_tasks, &tasks))
+        {
+            uint8_t ch = (uint8_t)ch32;
+            uintptr_t ready_heads = *(const uintptr_t*)((uintptr_t)shed + 0x140u);
+            uintptr_t ready_idx   = *(const uintptr_t*)((uintptr_t)shed + 0x148u);
+            if (ready_heads != 0u && ready_idx > ready_heads && ((uintptr_t)ch << 6) < (ready_idx - ready_heads))
+            {
+                for (uint32_t t = 0u; t < count; ++t)
+                {
+                    BikeshedTask* task = BikeshedResolveValidTaskFast(tasks, max_tasks, out_ids[t]);
+                    if (task != NULL && task->child_dep_count < BIKESHED_READY_BIAS)
+                    {
+                        task->channel = ch;
+                    }
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+static int __fastcall Detour_Bikeshed_AddDependencies(
+    void* shed, uint32_t count, const uint32_t* ids, uint32_t dep_count, const uint32_t* dep_ids)
+{
+    if (shed == NULL || count == 0u || ids == NULL || dep_count == 0u || dep_ids == NULL)
+        return 0;
+
+    uint32_t max_tasks = 0u;
+    BikeshedTask* tasks = NULL;
+    if (!BikeshedValidateAndGetMaxTasks(shed, &max_tasks, &tasks))
+        return 0;
+
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        if (BikeshedResolveValidTaskFast(tasks, max_tasks, ids[i]) == NULL)
+        {
+            InterlockedIncrement(&g_rejected_task_ids);
+            return 0;
+        }
+    }
+    for (uint32_t j = 0u; j < dep_count; ++j)
+    {
+        if (BikeshedResolveValidTaskFast(tasks, max_tasks, dep_ids[j]) == NULL)
+        {
+            InterlockedIncrement(&g_rejected_task_ids);
+            return 0;
+        }
+    }
+    return g_orig_add_dependencies(shed, count, ids, dep_count, dep_ids);
+}
+
+static void __fastcall Detour_Bikeshed_ReadyTasks(void* shed, uint32_t count, const uint32_t* ids)
+{
+    if (shed == NULL || count == 0u || ids == NULL)
+        return;
+
+    uint32_t max_tasks = 0u;
+    BikeshedTask* tasks = NULL;
+    if (!BikeshedValidateAndGetMaxTasks(shed, &max_tasks, &tasks))
+        return;
+
+    int all_valid = 1;
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        if (BikeshedResolveValidTaskFast(tasks, max_tasks, ids[i]) == NULL)
+        {
+            all_valid = 0;
+            break;
+        }
+    }
+    if (all_valid)
+    {
+        g_orig_ready_tasks(shed, count, ids);
+        return;
+    }
+
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        uint32_t id = ids[i];
+        if (BikeshedResolveValidTask(shed, id) != NULL)
+        {
+            g_orig_ready_tasks(shed, 1u, &id);
+        }
+        else
+        {
+            InterlockedIncrement(&g_rejected_task_ids);
+        }
+    }
+}
+
+static uint8_t __fastcall Detour_TaskManager_IsTaskComplete(void* tm, uint32_t task_id)
+{
+    if (tm == NULL) return 1u;
+    void* shed = *(void* const*)((uintptr_t)tm + 0xF8u);
+    if (BikeshedResolveValidTask(shed, task_id) == NULL)
+    {
+        if (task_id == BIKESHED_INVALID_TASK_ID || task_id == 0u)
+            InterlockedIncrement(&g_rejected_task_ids);
+        return 1u;
+    }
+    return g_orig_is_task_complete(tm, task_id);
+}
+
+static void* __fastcall Detour_TaskManager_Init(
+    void* tm, uint32_t num_workers, void* thread_mgr, uintptr_t unused_r9, uint32_t max_tasks, uint8_t use_lp_workers)
+{
+    uint32_t prev_max = max_tasks;
+    if (max_tasks > 0u && max_tasks < BIKESHED_MIN_UPGRADED_JOBS)
+    {
+        max_tasks = BIKESHED_MIN_UPGRADED_JOBS;
+    }
+    void* result = g_orig_tm_init(tm, num_workers, thread_mgr, unused_r9, max_tasks, use_lp_workers);
+    if (max_tasks != prev_max)
+    {
+        char msg[192];
+        snprintf(msg, sizeof(msg),
+                 "BIKESHED_POOL_GUARD: action=widened_max_tasks prev=%u new=%u",
+                 (unsigned)prev_max, (unsigned)max_tasks);
+        LogBoth(msg);
+    }
+    return result;
+}
+
+/* Install as a unit. A load callback can re-enter while a registration is in flight.
+ * Refuse a host without rollback support before installing any task callbacks. */
+static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
+{
+    if (hf == NULL || mod == NULL || exeBase == 0u) return;
+    if (hf->version < 16u || hf->size < offsetof(HfApi, unhook) + sizeof(hf->unhook) ||
+        hf->hook == NULL || hf->unhook == NULL)
+    {
+        LogBoth("BIKESHED_POOL_GUARD: installed=0 reason=incomplete_api");
+        return;
+    }
+
+    if (gameBase == 0u && hf->module_base != NULL)
+    {
+        gameBase = hf->module_base("game.dll", &gameSize);
+    }
+
+    if (exeSize < (size_t)BIKESHED_RVA_TM_SINGLETON + sizeof(uintptr_t))
+    {
+        char msg[224];
+        snprintf(msg, sizeof(msg),
+                 "BIKESHED_POOL_GUARD: installed=0 reason=exe_size_too_small size=0x%lX need_rva=+0x%06X",
+                 (unsigned long)exeSize, (unsigned)BIKESHED_RVA_TM_SINGLETON);
+        LogBoth(msg);
+        return;
+    }
+
+    const BikeshedPinSpec* failed_pin = NULL;
+    if (!BikeshedVerifyAllPins(hf, exeBase, exeSize, &failed_pin))
+    {
+        char msg[224];
+        snprintf(msg, sizeof(msg),
+                 "BIKESHED_POOL_GUARD: installed=0 reason=pin_mismatch symbol=%s rva=+0x%06X",
+                 (failed_pin != NULL && failed_pin->symbol != NULL) ? failed_pin->symbol : "unknown",
+                 (failed_pin != NULL) ? (unsigned)failed_pin->rva : 0u);
+        LogBoth(msg);
+        return;
+    }
+
+    if (g_drain_tls_index == TLS_OUT_OF_INDEXES)
+    {
+        g_drain_tls_index = TlsAlloc();
+        if (g_drain_tls_index == TLS_OUT_OF_INDEXES)
+        {
+            LogBoth("BIKESHED_POOL_GUARD: installed=0 reason=tls_alloc_failed");
+            return;
+        }
+    }
+
+    g_fn_wake_workers   = (TaskManagerWakeAllWorkersFn)(exeBase + (uintptr_t)BIKESHED_RVA_WAKE_WORKERS);
+    g_fn_execute_one    = (BikeshedExecuteOneFn)(exeBase + (uintptr_t)BIKESHED_RVA_EXECUTE_ONE);
+    g_tm_singleton_addr = exeBase + (uintptr_t)BIKESHED_RVA_TM_SINGLETON;
+
+    typedef struct HookEntry
+    {
+        const char* symbol;
+        uint32_t    rva;
+        void*       detour;
+        void**      orig;
+    } HookEntry;
+
+    const HookEntry required_hooks[5] = {
+        { "Bikeshed_CreateTasks",          BIKESHED_RVA_CREATE_TASKS,     (void*)(uintptr_t)Detour_Bikeshed_CreateTasks,        (void**)(void*)&g_orig_bikeshed_create },
+        { "TaskManager::create_tasks",     BIKESHED_RVA_TM_CREATE_TASKS,  (void*)(uintptr_t)Detour_TaskManager_CreateTasks,     (void**)(void*)&g_orig_tm_create },
+        { "Bikeshed_AddDependencies",      BIKESHED_RVA_ADD_DEPENDENCIES, (void*)(uintptr_t)Detour_Bikeshed_AddDependencies,    (void**)(void*)&g_orig_add_dependencies },
+        { "Bikeshed_ReadyTasks",           BIKESHED_RVA_READY_TASKS,      (void*)(uintptr_t)Detour_Bikeshed_ReadyTasks,         (void**)(void*)&g_orig_ready_tasks },
+        { "TaskManager::is_task_complete", BIKESHED_RVA_TM_IS_COMPLETE,   (void*)(uintptr_t)Detour_TaskManager_IsTaskComplete,  (void**)(void*)&g_orig_is_task_complete }
+    };
+
+    uint32_t installed_rvas[6];
+    size_t installed_count = 0u;
+    for (size_t i = 0u; i < 5u; ++i)
+    {
+        if (hf->hook(mod, exeBase + (uintptr_t)required_hooks[i].rva, required_hooks[i].detour, required_hooks[i].orig) != 0)
+        {
+            while (installed_count > 0u)
+                (void)hf->unhook(mod, exeBase + (uintptr_t)installed_rvas[--installed_count]);
+            char msg[224];
+            snprintf(msg, sizeof(msg),
+                     "BIKESHED_POOL_GUARD: installed=0 reason=hook_failed symbol=%s rva=+0x%06X",
+                     required_hooks[i].symbol, (unsigned)required_hooks[i].rva);
+            LogBoth(msg);
+            return;
+        }
+        installed_rvas[installed_count++] = required_hooks[i].rva;
+    }
+
+    uintptr_t tm_ptr = *(const uintptr_t*)g_tm_singleton_addr;
+    if (tm_ptr == 0u)
+    {
+        if (hf->hook(mod, exeBase + (uintptr_t)BIKESHED_RVA_TM_INIT,
+                     (void*)(uintptr_t)Detour_TaskManager_Init,
+                     (void**)(void*)&g_orig_tm_init) == 0)
+        {
+            installed_rvas[installed_count++] = BIKESHED_RVA_TM_INIT;
+        }
+        InterlockedExchange(&g_bikeshed_guard_installed, 1);
+        char msg[224];
+        snprintf(msg, sizeof(msg),
+                 "BIKESHED_POOL_GUARD: installed=1 pins=10 hooks=%u tm_present=0 target_max_tasks=%u",
+                 (unsigned)installed_count, installed_count == 6u ? (unsigned)BIKESHED_MIN_UPGRADED_JOBS : 0u);
+        LogBoth(msg);
+    }
+    else
+    {
+        void* shed = *(void* const*)(tm_ptr + 0xF8u);
+        uint32_t initial_max_tasks = 0u;
+        (void)BikeshedValidateAndGetMaxTasks(shed, &initial_max_tasks, NULL);
+        InterlockedExchange(&g_bikeshed_guard_installed, 1);
+        char msg[224];
+        snprintf(msg, sizeof(msg),
+                 "BIKESHED_POOL_GUARD: installed=1 pins=10 hooks=%u tm_present=1 initial_max_tasks=%u",
+                 (unsigned)installed_count, (unsigned)initial_max_tasks);
+        LogBoth(msg);
+    }
+}
+
+static void InstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
+{
+    /* 0 = idle, -1 = installing, 1 = installed. Only a failed attempt may be retried. */
+    if (InterlockedCompareExchange(&g_bikeshed_guard_installed, -1, 0) != 0) return;
+    TryInstallBikeshedPoolGuard(hf, mod);
+    (void)InterlockedCompareExchange(&g_bikeshed_guard_installed, 0, -1);
+}
+
+static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
+{
+    (void)event;
+    (void)user;
+    const HfApi* hf = g_hf != NULL ? g_hf : (mod != NULL ? HF_API(mod) : NULL);
+    InstallBikeshedPoolGuard(hf, mod);
+}
+
+/* ---- Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics) ------------------------ */
+
+static int IsExecutableAddress(uintptr_t addr)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery((LPCVOID)addr, &mbi, sizeof(mbi)) != sizeof(mbi)) return 0;
+    if (mbi.State != MEM_COMMIT) return 0;
+    DWORD prot = mbi.Protect & 0xFFu;
+    return prot == PAGE_EXECUTE || prot == PAGE_EXECUTE_READ ||
+           prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY;
+}
+
+static void FormatCodeAddress(uintptr_t addr, char* out, size_t cap)
+{
+    if (exeBase != 0u && addr >= exeBase && addr < exeBase + exeSize)
+    {
+        snprintf(out, cap, "exe+0x%lX", (unsigned long)(addr - exeBase));
+        return;
+    }
+    if (gameBase != 0u && addr >= gameBase && addr < gameBase + gameSize)
+    {
+        snprintf(out, cap, "game+0x%lX", (unsigned long)(addr - gameBase));
+        return;
+    }
+    HMODULE mod = NULL;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)addr, &mod) && mod != NULL)
+    {
+        char path[MAX_PATH];
+        DWORD len = GetModuleFileNameA(mod, path, (DWORD)sizeof(path));
+        if (len > 0u && len < (DWORD)sizeof(path))
+        {
+            const char* base_name = path;
+            for (const char* p = path; *p != '\0'; ++p)
+            {
+                if (*p == '\\' || *p == '/') base_name = p + 1;
+            }
+            snprintf(out, cap, "%s+0x%lX", base_name, (unsigned long)(addr - (uintptr_t)mod));
+            return;
+        }
+    }
+    snprintf(out, cap, "0x%" PRIxPTR, addr);
+}
+
+static void SampleMainThreadStall(DWORD tid, ULONGLONG gap_ms, LONG state)
+{
+    if (tid == 0u || tid == GetCurrentThreadId()) return;
+
+    if (gameBase == 0u && g_hf != NULL && g_hf->module_base != NULL)
+    {
+        gameBase = g_hf->module_base("game.dll", &gameSize);
+    }
+
+    HANDLE hThread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
+    if (hThread == NULL)
+    {
+        hThread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, tid);
+        if (hThread == NULL) return;
+    }
+
+    _Alignas(16) CONTEXT ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    uint64_t raw_stack[STALL_RAW_STACK_WORDS];
+    SIZE_T bytes_read = 0u;
+    BOOL got_ctx = FALSE;
+
+    /* Suspend strictly around kernel context + stack copy; zero heap/CRT/locks/logging while suspended. */
+    if (SuspendThread(hThread) == (DWORD)-1)
+    {
+        CloseHandle(hThread);
+        return;
+    }
+
+    got_ctx = GetThreadContext(hThread, &ctx);
+    if (got_ctx && ctx.Rsp != 0ULL)
+    {
+        uintptr_t rsp_aligned = (uintptr_t)(ctx.Rsp & ~(DWORD64)7u);
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((LPCVOID)rsp_aligned, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.State == MEM_COMMIT)
+        {
+            uintptr_t region_end = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+            if (region_end > rsp_aligned)
+            {
+                SIZE_T avail = region_end - rsp_aligned;
+                if (avail > sizeof(raw_stack)) avail = sizeof(raw_stack);
+                avail &= ~(SIZE_T)7u;
+                if (avail > 0u)
+                {
+                    (void)ReadProcessMemory(GetCurrentProcess(), (LPCVOID)rsp_aligned, raw_stack, avail, &bytes_read);
+                }
+            }
+        }
+    }
+
+    (void)ResumeThread(hThread);
+    CloseHandle(hThread);
+
+    if (!got_ctx) return;
+
+    char rip_buf[96];
+    FormatCodeAddress((uintptr_t)ctx.Rip, rip_buf, sizeof(rip_buf));
+
+    char stack_buf[448];
+    size_t pos = 0u;
+    uint32_t found = 0u;
+    size_t words = bytes_read / sizeof(uint64_t);
+    for (size_t i = 0u; i < words && found < STALL_MAX_RETURN_ADDRS; ++i)
+    {
+        uintptr_t w = (uintptr_t)raw_stack[i];
+        int in_exe  = (exeBase != 0u && w >= exeBase && w < exeBase + exeSize);
+        int in_game = (!in_exe && gameBase != 0u && w >= gameBase && w < gameBase + gameSize);
+        if (!in_exe && !in_game) continue;
+        if (!IsExecutableAddress(w)) continue;
+
+        int n = snprintf(stack_buf + pos, sizeof(stack_buf) - pos,
+                         "%s%s+0x%lX",
+                         found > 0u ? " " : "",
+                         in_exe ? "exe" : "game",
+                         (unsigned long)(in_exe ? (w - exeBase) : (w - gameBase)));
+        if (n <= 0 || (size_t)n >= sizeof(stack_buf) - pos) break;
+        pos += (size_t)n;
+        ++found;
+    }
+    if (found == 0u)
+    {
+        snprintf(stack_buf, sizeof(stack_buf), "none");
+    }
+
+    InterlockedIncrement(&g_stall_samples_taken);
+    char msg[640];
+    snprintf(msg, sizeof(msg),
+             "MAIN_THREAD_STALL_SAMPLE: gap_ms=%lu state=%ld tid=%lu rip=%s stack=%s",
+             (unsigned long)gap_ms, (long)state, (unsigned long)tid, rip_buf, stack_buf);
+    LogBoth(msg);
+}
+
+/* ---- 0.2.1 Window, WM_CLOSE, Lua Quit, Watchdog & Teardown VEH -------------------------------------------------- */
 
 typedef struct WindowPoll
 {
@@ -276,7 +964,8 @@ static void CommitQuit(void)
 
 static void Tick(HfMod* mod, float dt, void* user)
 {
-    (void)dt; (void)user;
+    (void)dt;
+    (void)user;
     DWORD tid = GetCurrentThreadId();
     InterlockedCompareExchange(&gameThread, (LONG)tid, 0);
     if (InterlockedCompareExchange(&enabled, 0, 0) &&
@@ -361,6 +1050,35 @@ static int Pcall(lua_State* state, int arguments, int results, int errorFunction
     return result;
 }
 
+static void CheckAndSampleMainThreadStall(ULONGLONG now, LONGLONG last, BOOL allDestroyed)
+{
+    if (last == 0 || now < (ULONGLONG)last || (now - (ULONGLONG)last) < STALL_SAMPLE_THRESHOLD_MS)
+        return;
+
+    LONG state = InterlockedCompareExchange(&lastState, 0, 0);
+    uint32_t ustate = (uint32_t)state;
+    if (ustate != HF_STATE_SHIP && ustate != HF_STATE_PREPARE_SHIP && ustate != HF_STATE_MISSION)
+        return;
+
+    if (InterlockedCompareExchange64(&quitMs, 0, 0) != 0 ||
+        InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0 ||
+        allDestroyed ||
+        InterlockedCompareExchange(&windowClosed, 0, 0) != 0 ||
+        InterlockedCompareExchange(&inplayFaultPending, 0, 0) != 0 ||
+        InterlockedCompareExchange(&crashPassed, 0, 0) != 0)
+        return;
+
+    DWORD tid = (DWORD)InterlockedCompareExchange(&gameThread, 0, 0);
+    if (tid == 0u) return;
+
+    LONGLONG curSnap = InterlockedCompareExchange64(&tickCount, 0, 0);
+    LONGLONG prevSampled = InterlockedCompareExchange64(&stallSampledTick, 0, 0);
+    if (curSnap == prevSampled) return;
+    if (InterlockedCompareExchange64(&stallSampledTick, curSnap, prevSampled) != prevSampled) return;
+
+    SampleMainThreadStall(tid, now - (ULONGLONG)last, state);
+}
+
 static DWORD WINAPI Watchdog(void* user)
 {
     (void)user;
@@ -393,6 +1111,8 @@ static DWORD WINAPI Watchdog(void* user)
         LONGLONG last = InterlockedCompareExchange64(&lastTickMs, 0, 0);
         ULONGLONG now = GetTickCount64();
         BOOL loopStopped = last != 0 && (now - (ULONGLONG)last) >= LOOP_STOPPED_MS;
+
+        CheckAndSampleMainThreadStall(now, last, allDestroyed);
 
         LONGLONG closeStart = InterlockedCompareExchange64(&wmCloseMs, 0, 0);
         if (closeStart != 0)
@@ -477,8 +1197,9 @@ static LONG CALLBACK Fault(EXCEPTION_POINTERS* info)
     LONGLONG last = InterlockedCompareExchange64(&lastTickMs, 0, 0);
     ULONGLONG idle = last == 0 ? 0 : GetTickCount64() - (ULONGLONG)last;
     LONG state = InterlockedCompareExchange(&lastState, 0, 0);
+    uint32_t ustate = (uint32_t)state;
     BOOL validTeardownState = idle >= LOOP_STOPPED_MS || destroyedWindow ||
-                              (committedQuit && (state == HF_STATE_TITLE || state == HF_STATE_SHIP));
+                              (committedQuit && (ustate == HF_STATE_TITLE || ustate == HF_STATE_SHIP));
 
     if (!committedQuit && !validTeardownState)
     {
@@ -532,6 +1253,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
 {
     if (hf->version < 16 || hf->size < offsetof(HfApi, game_state) + sizeof hf->game_state) return 1;
     if (hf->build_id() == NULL || lstrcmpA(hf->build_id(), "25480438") != 0) return 1;
+    g_hf = hf;
     self = mod;
     exeBase = hf->module_base("helldivers2.exe", &exeSize);
     if (exeBase == 0 || exeSize == 0 || OpenLog()) return 1;
@@ -561,10 +1283,17 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     if (worker == NULL) goto failed;
     faultHandler = AddVectoredExceptionHandler(1, Fault);
     if (faultHandler == NULL || hf_on_game_thread(mod, Tick, NULL) != 0) goto failed;
-    if (hf->hook(mod, pcall, Pcall, (void**)&originalPcall) != 0) goto failed;
+    if (hf->hook(mod, pcall, (void*)(uintptr_t)Pcall, (void**)(void*)&originalPcall) != 0) goto failed;
+    if (hf->on != NULL)
+    {
+        if (hf->on(mod, HF_EVENT_GAME_LOADED, OnGameLoaded, NULL) != 0)
+        {
+            LogBoth("BIKESHED_POOL_GUARD: installed=0 reason=on_game_loaded_refused");
+        }
+    }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.2.1: monitoring native quit binding, WM_CLOSE teardown, and window destruction");
-    hf->log(mod, "clean exit 0.2.1 loaded; monitoring native stingray.Application.quit, WM_CLOSE teardown, and window destruction");
+    Record("loaded v0.3.0: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.0 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:
@@ -577,4 +1306,18 @@ failed:
     logFile = INVALID_HANDLE_VALUE;
     hf->log(mod, "clean exit initialization failed; no recovery armed");
     return 1;
+}
+
+BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
+{
+    (void)hinstDLL;
+    if (fdwReason == DLL_PROCESS_DETACH && lpvReserved == NULL)
+    {
+        DWORD tls = (DWORD)InterlockedExchange((volatile LONG*)&g_drain_tls_index, (LONG)TLS_OUT_OF_INDEXES);
+        if (tls != TLS_OUT_OF_INDEXES)
+        {
+            TlsFree(tls);
+        }
+    }
+    return TRUE;
 }

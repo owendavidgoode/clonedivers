@@ -755,7 +755,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
 
         if (NeedsGameplaySetup() || lastMods?.HostingProblem != null)
             return ("Mods Required", ForgeHeroTone.Action, "Install required gameplay mods",
-                "Installs and configures the pinned 18-mod gameplay preset and load order.",
+                $"Installs and configures the pinned {HellForgeGameplayCatalog.Pinned.Artifacts.Count}-mod gameplay preset and load order.",
                 "INSTALL REQUIRED MODS", true, ForgeHeroTone.Action, null);
         if (NeedsModeSetup())
         {
@@ -1147,7 +1147,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
     async Task InstallGameplayWithProgressAsync(HellForgeClient client, Action<OperationProgress> report, CancellationToken ct)
     {
         var throttler = new ProgressThrottler(report);
-        report(new("Checking required gameplay mods", "Verifying installed 18-mod preset…", IsIndeterminate: true, CanCancel: true));
+        report(new("Checking required gameplay mods", $"Verifying installed {HellForgeGameplayCatalog.Pinned.Artifacts.Count}-mod preset…", IsIndeterminate: true, CanCancel: true));
         var activeMode = preferences.IsRegular ? "regular" : preferences.PackMode;
         var missing = await client.MissingGameplayAsync(activeMode, ct);
         if (missing.Count > 0)
@@ -1604,7 +1604,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
             directSync: true);
 
         var modeDesc = preferences.IsRegular
-            ? "Regular Helldivers 2 + 18-mod gameplay preset"
+            ? $"Regular Helldivers 2 + {HellForgeGameplayCatalog.Pinned.Artifacts.Count}-mod gameplay preset"
             : $"{(preferences.Mode == "empire" ? "EmpireDivers" : preferences.DeltaSquad ? "Clonedivers (Delta Squad)" : "Clonedivers")} · Build {HellForgePack.SupportedBuild}";
 
         string headline, detail, cta;

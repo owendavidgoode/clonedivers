@@ -14,7 +14,7 @@ static void cc_kill_note(uint32_t entity){
         uint32_t* slot=&cc_kill_ids[(at+n)&(CC_KILL_SLOTS-1u)];
         if(*slot==entity)break;
         if(!*slot){
-            if(cc_kill_count>=CC_KILL_LIMIT)cc_kill_saturated=1;
+            if(cc_kill_count>=(LONG)CC_KILL_LIMIT)cc_kill_saturated=1;
             else{*slot=entity;++cc_kill_count;}
             break;
         }

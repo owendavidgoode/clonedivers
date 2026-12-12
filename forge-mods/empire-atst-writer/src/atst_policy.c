@@ -215,6 +215,17 @@ at_status at_rig_init(
             r.ratio[i] = (nn > 1e-8) ? (aa / nn) : 1.0;
         }
         if (r.ratio[i] < 0.1 || r.ratio[i] > 10.0 || !isfinite(r.ratio[i])) return AT_RATIO;
+        if (i == 0u || r.parent[i] == i) {
+            r.auth_world_198[i] = r.authored_local[i];
+        } else {
+            r.auth_world_198[i] = mat4_mul(&r.auth_world_198[r.parent[i]], &r.authored_local[i]);
+        }
+        TRY(check_affine(&r.auth_world_198[i]));
+    }
+    for (unsigned b = 0; b < AT_SKIN_BONES_COUNT; b++) {
+        unsigned j = AT_SKIN_ORIG_JOINTS[b];
+        if (j >= AT_JOINTS) return AT_MAPPING;
+        TRY(at_inv_affine(&r.auth_world_198[j], &r.inv_auth_world_skin[b]));
     }
     *out = r;
     return AT_OK;
@@ -254,6 +265,215 @@ static at_status compute_world(
     return AT_OK;
 }
 
+/* Fitted to r59 patch 1038, all four walker variants. Hip pins sit at the
+ * inner chassis contact. The opposing knee and ankle drums have slightly
+ * different authored centers. Rotating their rigid halves about the midpoint
+ * preserves rest and bounds the offset by the original rim separation. */
+static const double AT_HINGE_HIP_R[3]   = {  0.9350, -1.8291,  4.9290 };
+static const double AT_HINGE_KNEE_R[3]  = {  1.6067, -2.66245, 4.6216 };
+static const double AT_HINGE_ANKLE_R[3] = {  1.5600, -1.8912,  0.5084 };
+
+static const double AT_HINGE_HIP_L[3]   = { -0.9350, -1.8201,  4.9382 };
+static const double AT_HINGE_KNEE_L[3]  = { -1.6359, -2.8032,  4.5783 };
+static const double AT_HINGE_ANKLE_L[3] = { -1.5637, -1.8916,  0.45115 };
+
+static void v3_sub(const double a[3], const double b[3], double out[3]) {
+    out[0] = a[0] - b[0];
+    out[1] = a[1] - b[1];
+    out[2] = a[2] - b[2];
+}
+
+static double v3_dot(const double a[3], const double b[3]) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static double v3_len(const double a[3]) {
+    return sqrt(v3_dot(a, a));
+}
+
+static void v3_cross(const double a[3], const double b[3], double out[3]) {
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+static void mat3_mul_v3(const double r[9], const double v[3], double out[3]) {
+    out[0] = r[0] * v[0] + r[1] * v[1] + r[2] * v[2];
+    out[1] = r[3] * v[0] + r[4] * v[1] + r[5] * v[2];
+    out[2] = r[6] * v[0] + r[7] * v[1] + r[8] * v[2];
+}
+
+static at_status mat3_orthonormalize_from_mat4(const at_mat4 *m, double r_out[9]) {
+    if (mat3_det(m) <= 1e-8) return AT_SINGULAR;
+    double c0[3] = { m->v[0], m->v[4], m->v[8] };
+    double c1[3] = { m->v[1], m->v[5], m->v[9] };
+    double n0 = v3_len(c0);
+    if (!isfinite(n0) || n0 <= 1e-8) return AT_SINGULAR;
+    c0[0] /= n0; c0[1] /= n0; c0[2] /= n0;
+
+    double d01 = v3_dot(c0, c1);
+    c1[0] -= d01 * c0[0];
+    c1[1] -= d01 * c0[1];
+    c1[2] -= d01 * c0[2];
+    double n1 = v3_len(c1);
+    if (!isfinite(n1) || n1 <= 1e-8) return AT_SINGULAR;
+    c1[0] /= n1; c1[1] /= n1; c1[2] /= n1;
+
+    double c2[3];
+    v3_cross(c0, c1, c2);
+    r_out[0] = c0[0]; r_out[1] = c1[0]; r_out[2] = c2[0];
+    r_out[3] = c0[1]; r_out[4] = c1[1]; r_out[5] = c2[1];
+    r_out[6] = c0[2]; r_out[7] = c1[2]; r_out[8] = c2[2];
+    return AT_OK;
+}
+
+/* Map the authored X axle and a link's YZ direction to a posed frame.
+ * Using the same axle for both links prevents independent twist during turns. */
+static void link_rotation(const double axle[3], const double direction[3],
+                          const double rest[3], double length, double r[9]) {
+    double perpendicular[3];
+    v3_cross(axle, direction, perpendicular);
+    const double y = rest[1] / length, z = rest[2] / length;
+    for (unsigned i = 0; i < 3; ++i) {
+        r[3*i]   = axle[i];
+        r[3*i+1] = y * direction[i] - z * perpendicular[i];
+        r[3*i+2] = z * direction[i] + y * perpendicular[i];
+    }
+}
+
+static at_mat4 mat4_from_rt(const double r[9], const double t[3]) {
+    at_mat4 m = mat4_identity();
+    m.v[0] = r[0]; m.v[1] = r[1]; m.v[2]  = r[2];  m.v[3]  = t[0];
+    m.v[4] = r[3]; m.v[5] = r[4]; m.v[6]  = r[5];  m.v[7]  = t[1];
+    m.v[8] = r[6]; m.v[9] = r[7]; m.v[10] = r[8];  m.v[11] = t[2];
+    return m;
+}
+
+static at_status at_lock_single_leg(
+    const at_rig *rig,
+    at_mat4 world[AT_JOINTS],
+    unsigned skin_th,
+    unsigned skin_sh,
+    unsigned skin_ft,
+    const double h_hip_0[3],
+    const double h_knee_0[3],
+    const double h_ankle_0[3]) {
+    const unsigned j_boss = AT_SKIN_ORIG_JOINTS[0]; /* 13 */
+    const unsigned j_th   = AT_SKIN_ORIG_JOINTS[skin_th];
+    const unsigned j_sh   = AT_SKIN_ORIG_JOINTS[skin_sh];
+    const unsigned j_ft   = AT_SKIN_ORIG_JOINTS[skin_ft];
+
+    /* 1. Extract rigid motion of pelvis (13) and engine foot (38 / 61), orthonormalizing 3x3 frames. */
+    at_mat4 t13_raw = mat4_mul(&world[j_boss], &rig->inv_auth_world_skin[0]);
+    at_mat4 tft_raw = mat4_mul(&world[j_ft], &rig->inv_auth_world_skin[skin_ft]);
+    double r13[9], rft[9];
+    TRY(mat3_orthonormalize_from_mat4(&t13_raw, r13));
+    TRY(mat3_orthonormalize_from_mat4(&tft_raw, rft));
+
+    /* 2. Locked hip hinge (exact point where Bone 13 places H_hip,0) & ground-planted ankle target. */
+    double h_hip[3] = {
+        t13_raw.v[0] * h_hip_0[0] + t13_raw.v[1] * h_hip_0[1] + t13_raw.v[2]  * h_hip_0[2] + t13_raw.v[3],
+        t13_raw.v[4] * h_hip_0[0] + t13_raw.v[5] * h_hip_0[1] + t13_raw.v[6]  * h_hip_0[2] + t13_raw.v[7],
+        t13_raw.v[8] * h_hip_0[0] + t13_raw.v[9] * h_hip_0[1] + t13_raw.v[10] * h_hip_0[2] + t13_raw.v[11]
+    };
+
+    const at_mat4 *w_ft_0 = &rig->auth_world_198[j_ft];
+    double ankle_off_0[3] = {
+        h_ankle_0[0] - w_ft_0->v[3],
+        h_ankle_0[1] - w_ft_0->v[7],
+        h_ankle_0[2] - w_ft_0->v[11]
+    };
+    double ankle_off_rot[3];
+    mat3_mul_v3(r13, ankle_off_0, ankle_off_rot);
+    double h_ankle_star[3] = {
+        world[j_ft].v[3]  + ankle_off_rot[0],
+        world[j_ft].v[7]  + ankle_off_rot[1],
+        world[j_ft].v[11] + ankle_off_rot[2]
+    };
+
+    /* 3. Solve in the hinge plane. Each rigid link has a fixed lateral
+     * offset along the common axle. Only its YZ projection can flex. */
+    double upper[3], lower[3], target[3];
+    v3_sub(h_knee_0, h_hip_0, upper);
+    v3_sub(h_ankle_0, h_knee_0, lower);
+    v3_sub(h_ankle_star, h_hip, target);
+    const double l1 = sqrt(upper[1]*upper[1] + upper[2]*upper[2]);
+    const double l2 = sqrt(lower[1]*lower[1] + lower[2]*lower[2]);
+    const double lateral = upper[0] + lower[0];
+    const double distance = v3_len(target);
+    if (!isfinite(distance) || l1 <= 0.02 || l2 <= 0.02) return AT_SINGULAR;
+    double reach = sqrt(fmax(0.0, distance*distance - lateral*lateral));
+    reach = fmin(l1+l2-0.02, fmax(fabs(l2-l1)+0.02, reach));
+
+    /* Choose the axle nearest the chassis X axis that leaves the required
+     * lateral displacement. Coincident or sideways targets use chassis down. */
+    double ray[3], normal[3];
+    for (unsigned i = 0; i < 3; ++i)
+        ray[i] = distance > 1e-8 ? target[i]/distance : -r13[3*i+2];
+    const double right[3] = {r13[0], r13[3], r13[6]};
+    const double dot = v3_dot(right, ray);
+    for (unsigned i = 0; i < 3; ++i) normal[i] = right[i] - dot*ray[i];
+    double magnitude = v3_len(normal);
+    if (magnitude < 1e-5) {
+        const double forward[3] = {r13[1], r13[4], r13[7]};
+        v3_cross(ray, forward, normal);
+        magnitude = v3_len(normal);
+        if (magnitude < 1e-8) return AT_SINGULAR;
+    }
+
+    const double span = sqrt(reach*reach + lateral*lateral);
+    double axle[3], down[3], rear[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        const double n = normal[i]/magnitude;
+        axle[i] = (lateral*ray[i] + reach*n)/span;
+        down[i] = (reach*ray[i] - lateral*n)/span;
+    }
+    v3_cross(down, axle, rear);
+    const double along = (l1*l1 + reach*reach - l2*l2)/(2.0*reach);
+    const double bend = sqrt(fmax(0.0, l1*l1 - along*along));
+    double h_knee[3], h_ankle[3], thigh[3], shin[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        thigh[i] = (along*down[i] + bend*rear[i])/l1;
+        shin[i] = ((reach-along)*down[i] - bend*rear[i])/l2;
+        h_knee[i] = h_hip[i] + upper[0]*axle[i] + l1*thigh[i];
+        h_ankle[i] = h_hip[i] + span*ray[i];
+    }
+
+    /* 4. Both rigid halves use one physical axle and preserve their lengths. */
+    double r_th[9], r_sh[9];
+    link_rotation(axle, thigh, upper, l1, r_th);
+    link_rotation(axle, shin, lower, l2, r_sh);
+
+    double rth_hip0[3], rsh_knee0[3], rft_ank0[3];
+    mat3_mul_v3(r_th, h_hip_0, rth_hip0);
+    mat3_mul_v3(r_sh, h_knee_0, rsh_knee0);
+    mat3_mul_v3(rft, h_ankle_0, rft_ank0);
+
+    double t_th[3] = { h_hip[0]   - rth_hip0[0],  h_hip[1]   - rth_hip0[1],  h_hip[2]   - rth_hip0[2] };
+    double t_sh[3] = { h_knee[0]  - rsh_knee0[0], h_knee[1]  - rsh_knee0[1], h_knee[2]  - rsh_knee0[2] };
+    double t_ft[3] = { h_ankle[0] - rft_ank0[0],  h_ankle[1] - rft_ank0[1],  h_ankle[2] - rft_ank0[2] };
+
+    at_mat4 T_th = mat4_from_rt(r_th, t_th);
+    at_mat4 T_sh = mat4_from_rt(r_sh, t_sh);
+    at_mat4 T_ft = mat4_from_rt(rft,  t_ft);
+
+    world[j_th] = mat4_mul(&T_th, &rig->auth_world_198[j_th]);
+    world[j_sh] = mat4_mul(&T_sh, &rig->auth_world_198[j_sh]);
+    world[j_ft] = mat4_mul(&T_ft, &rig->auth_world_198[j_ft]);
+    TRY(check_affine(&world[j_th]));
+    TRY(check_affine(&world[j_sh]));
+    TRY(check_affine(&world[j_ft]));
+    return AT_OK;
+}
+
+static at_status at_lock_digitigrade_legs(const at_rig *rig, at_mat4 world[AT_JOINTS]) {
+    /* Right Leg: boss(13, skin 0) -> thigh_r(20, skin 1) -> knee_lower_r(34, skin 2) -> foot_r(38, skin 3) */
+    TRY(at_lock_single_leg(rig, world, 1u, 2u, 3u, AT_HINGE_HIP_R, AT_HINGE_KNEE_R, AT_HINGE_ANKLE_R));
+    /* Left Leg:  boss(13, skin 0) -> thigh_l(43, skin 4) -> knee_lower_l(57, skin 5) -> foot_l(61, skin 6) */
+    TRY(at_lock_single_leg(rig, world, 4u, 5u, 6u, AT_HINGE_HIP_L, AT_HINGE_KNEE_L, AT_HINGE_ANKLE_L));
+    return AT_OK;
+}
+
 at_status at_retarget_pair(const at_rig *rig, const at_pair *pair, at_retarget_result *out) {
     if (!rig || !pair || !out) return AT_ARGUMENT;
     if (overlap(out, sizeof(*out), rig, sizeof(*rig)) ||
@@ -281,6 +501,9 @@ at_status at_retarget_pair(const at_rig *rig, const at_pair *pair, at_retarget_r
         }
         for (unsigned i = 0; i < AT_JOINTS; i++) {
             TRY(compute_world(i, rig, scaled_local, res.world[t], done));
+        }
+        TRY(at_lock_digitigrade_legs(rig, res.world[t]));
+        for (unsigned i = 0; i < AT_JOINTS; i++) {
             TRY(at_pack(&res.world[t][i], &res.packed[t][i]));
         }
     }

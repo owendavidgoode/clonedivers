@@ -1,3 +1,24 @@
+## 1.0.6-clonedivers.10 - natural corpse persistence & >75% EM oldest/off-screen reaper
+
+- Raised natural corpse persistence defaults to `15s` standard (`DelaySeconds=15`)
+  and `20.0s` on D12 Clone Wars / Stormtrooper theater, eliminating `10-22ms`
+  same-frame corpse vanishes.
+- Added hard ragdoll settle floors: `>= 4.0s` on `HealthComponentData+0x541C`
+  template decay (even if Mod Options Menu slider is `0`), `>= 3.5s` on Phase-2
+  removals across Tiers 0-3, and `>= 1.75s` during `<7%` free EM critical danger.
+- Disabled default `corpse_turbo_reaper`, prevented `corpseTurboReaper` from
+  ever shortening Tier 0 (`<= 75%` EM occupancy), and added automatic migration
+  for legacy `v2.2.0-v2.3.5` `clonedivers-host-options.json` files.
+- Gated accelerated Phase-2 reaping strictly above 75% `EntityManager`
+  occupancy (`75%` / `450` wrecks -> `10.0s`; `82%` / `650` -> `6.0s`;
+  `88%` / `850` -> `3.5s`; `<7%` free -> `1.75s`).
+- Decoupled Pass 1 row tracking/classification from Pass 2 Oldest +
+  Off-Screen/Far (`>35m`) Priority Eviction with a `<28m` forward view-cone
+  near-player shield in Tiers 1-2.
+- Added 12 missing heavy Hulk (`cha_lieutenant_*`), Charger (`cha_charger*`)
+  and Impaler (`cha_impaler`) resource hashes to supplementary Phase-2 wreck
+  recognition, and fixed startup/reload effective delay logging.
+
 ## 1.0.6-clonedivers.9 - offline tested; runtime unqualified
 
 Explicit `corpseDelaySeconds: 0` now means zero seconds for template decay and

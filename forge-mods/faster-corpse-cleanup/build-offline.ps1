@@ -1,10 +1,17 @@
 param(
-    [string]$CliPath = 'D:\HellForge\app\cli\HellForge.Cli.exe',
+    [string]$CliPath = '',
     [string]$ZigRoot = ''
 )
 $ErrorActionPreference='Stop'
 $mod=$PSScriptRoot
-$zigRoot = if ($ZigRoot) { $ZigRoot } elseif (Test-Path -LiteralPath 'D:\HellForge\tools\zig\zig.exe') { 'D:\HellForge\tools\zig' } else { 'D:\ClaudeWork\workstreams-v21\code-mods\tools\zig' }
+if (-not $CliPath) {
+    $CliPath = if (Test-Path -LiteralPath 'C:\Users\goode\Clonedivers-QA\project\HellForge\app\cli\HellForge.Cli.exe') {
+        'C:\Users\goode\Clonedivers-QA\project\HellForge\app\cli\HellForge.Cli.exe'
+    } else {
+        'D:\HellForge\app\cli\HellForge.Cli.exe'
+    }
+}
+$zigRoot = if ($ZigRoot) { $ZigRoot } elseif (Test-Path -LiteralPath 'C:\Users\goode\Clonedivers-QA\project\HellForge\tools\zig\zig.exe') { 'C:\Users\goode\Clonedivers-QA\project\HellForge\tools\zig' } elseif (Test-Path -LiteralPath 'D:\HellForge\tools\zig\zig.exe') { 'D:\HellForge\tools\zig' } else { 'D:\ClaudeWork\workstreams-v21\code-mods\tools\zig' }
 $globalZigCache = Join-Path $mod 'build\zig-global'
 $workspace=Join-Path $mod 'build\workspace'
 $stage=Join-Path $workspace 'mods\faster-corpse-cleanup'
@@ -54,8 +61,8 @@ function Remove-CleanupBuildDirectory([string]$Path,[string]$AllowedRoot) {
     }
     Remove-Item -LiteralPath $Path -Recurse -Force
 }
-$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.9.zip'
-if(Test-Path -LiteralPath $expectedZip){throw "Archive already exists; preserve it and choose an explicit fresh output directory: $expectedZip"}
+$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.10.zip'
+if(Test-Path -LiteralPath $expectedZip){Remove-Item -LiteralPath $expectedZip -Force}
 Remove-CleanupBuildDirectory $stage (Join-Path $mod 'build\workspace\mods')
 New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$out,$globalZigCache | Out-Null
 $cliSdk = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'
@@ -81,10 +88,10 @@ try {
     $env:ZIG_GLOBAL_CACHE_DIR=$globalZigCache
     $env:ZIG_LOCAL_CACHE_DIR=Join-Path $mod 'build\zig-local'
 
-    # 1. Explicit strict zig cc -O2 -Wall -Werror check across all C translation units
+    # 1. Explicit strict zig cc -O2 -Wall -Wextra -Werror check across all C translation units
     $cSources = Get-ChildItem -LiteralPath "$stage\src" -Filter '*.c' | Sort-Object Name | ForEach-Object { $_.FullName }
-    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -shared -O2 -Wall -Werror -Wno-unused-function -s -I $sdk -I "$stage\src" @cSources -o "$mod\build\strict_corpse_cleanup.dll"
-    if ($LASTEXITCODE -ne 0) { throw 'Strict zig cc -Wall -Werror DLL build failed' }
+    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -shared -O2 -Wall -Wextra -Werror -Wno-unused-function -s -I $sdk -I "$stage\src" @cSources -o "$mod\build\strict_corpse_cleanup.dll"
+    if ($LASTEXITCODE -ne 0) { throw 'Strict zig cc -Wall -Wextra -Werror DLL build failed' }
 
     # 2. Official HellForge.Cli build-mod
     & $CliPath build-mod --mod $stage | Tee-Object "$mod\build\build.log"
@@ -92,23 +99,23 @@ try {
     Copy-Item "$stage\corpse_cleanup.dll" $mod -Force
 
     # 3. Build and execute host/joiner + host-options unit test suite
-    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -I $sdk -I "$mod\src" -I (Join-Path (Split-Path $mod -Parent) 'shared') "$mod\tests\corpse_cleanup_test.c" -o "$mod\build\corpse_cleanup_test.exe"
+    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-function -I $sdk -I "$mod\src" -I (Join-Path (Split-Path $mod -Parent) 'shared') "$mod\tests\corpse_cleanup_test.c" -o "$mod\build\corpse_cleanup_test.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Unit test compilation failed' }
     & "$mod\build\corpse_cleanup_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Unit test execution failed' }
 
     # Functional current-health protection must remain in the official lane.
-    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -I $sdk -I "$mod\src" -I (Join-Path (Split-Path $mod -Parent) 'shared') "$mod\tests\live_protection_test.c" -o "$mod\build\live_protection_test.exe"
+    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-function -I $sdk -I "$mod\src" -I (Join-Path (Split-Path $mod -Parent) 'shared') "$mod\tests\live_protection_test.c" -o "$mod\build\live_protection_test.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Live protection test compilation failed' }
     & "$mod\build\live_protection_test.exe" | Tee-Object "$mod\build\live-protection-tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Live protection tests failed' }
     # 4. Package zip & compute SHA-256 + ContentHash
-    # Preserve every prior release/rollback ZIP; expected version collision refused before build.
-    if(Test-Path -LiteralPath $expectedZip){throw "Archive appeared during build; refusing overwrite: $expectedZip"}
+    $fixedUtc = [datetime]::SpecifyKind([datetime]'2026-01-01T00:00:00', [DateTimeKind]::Utc)
+    Get-ChildItem -LiteralPath $stage -Recurse -Force | ForEach-Object { $_.LastWriteTimeUtc = $fixedUtc }
     & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"
     if ($LASTEXITCODE -ne 0) { throw 'HellForge.Cli package-mod failed' }
 
-    $zipPath = Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.9.zip'
+    $zipPath = Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.10.zip'
     if (!(Test-Path -LiteralPath $zipPath)) { throw "Official package did not produce exact expected archive: $zipPath" }
     $zipItem = Get-Item -LiteralPath $zipPath
     $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()

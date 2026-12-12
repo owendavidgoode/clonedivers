@@ -178,16 +178,58 @@ typedef struct ChaosEmSnapshot {
     uint8_t raw[UK_EM_MAX_DESCRIPTOR_CAP * UK_EM_DESCRIPTOR_STRIDE];
 } ChaosEmSnapshot;
 
+enum {
+    CHAOS_DELIVERY_RAW_GROUND        = 0u,
+    CHAOS_DELIVERY_TRANSPORT         = 1u,
+    CHAOS_DELIVERY_BREACH            = 2u,
+    CHAOS_DELIVERY_DROPZONE_ESCORT   = 3u,
+    CHAOS_DELIVERY_OUTPOST           = 4u,
+    CHAOS_DELIVERY_OCCLUDED_DEFILADE = 5u
+};
+
+#define CHAOS_MAX_DROP_ZONES 4u
+
+typedef struct ChaosActiveDropZone {
+    uint32_t id;
+    uint32_t ship_eid;
+    uint8_t faction;
+    uint8_t ship_bound;
+    uint8_t smoke_triggered;
+    uint8_t touchdown_verified;
+    uint8_t cancelled;
+    uint8_t expected_passengers;
+    uint8_t unloaded_passengers;
+    uint8_t reserved_active;
+    float lz_pos[3];
+    float target_pos[3];
+    double opened_age;
+    double touchdown_age;
+    double expires_age;
+} ChaosActiveDropZone;
+
+typedef struct ChaosDeliveryTelemetry {
+    uint32_t via_transport;
+    uint32_t via_breach;
+    uint32_t via_dropzone_escort;
+    uint32_t via_outpost;
+    uint32_t via_occluded_defilade;
+    uint32_t blocked_no_source;
+    uint32_t visible_bare_ground;
+} ChaosDeliveryTelemetry;
+
 typedef struct ChaosSpawnJob {
     uint8_t faction;
     uint8_t row_slot;
     uint8_t is_wave_overflow;
     uint8_t native_variety;
+    uint8_t delivery_kind;
     uint32_t flags;
     float pos[3];
     float target[3];
     float delay_s;
     uint32_t breach_id;
+    uint32_t drop_zone_id;
+    uint32_t outpost_eid;
     double not_before;
 } ChaosSpawnJob;
 
@@ -231,7 +273,7 @@ static inline int ChaosSpawnQueuePopEligible(ChaosSpawnQueue* q, int allow_backg
     if (!q || !out || q->count == 0u) return 0;
     for (uint32_t k = 0u; k < q->count; ++k) {
         uint32_t idx = (q->head + k) % UK_SPAWN_QUEUE_CAP;
-        if (q->jobs[idx].breach_id && now_age < q->jobs[idx].not_before) continue;
+        if ((q->jobs[idx].breach_id || q->jobs[idx].drop_zone_id) && now_age < q->jobs[idx].not_before) continue;
         if (allow_background || q->jobs[idx].is_wave_overflow != 0u) {
             *out = q->jobs[idx];
             for (uint32_t m = k; m > 0u; --m) {

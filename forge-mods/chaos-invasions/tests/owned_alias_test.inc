@@ -53,7 +53,7 @@ static void AliasTestSetup(void){
     CHECK(OwnedAliasRowForJob((uintptr_t)g_arena_game,CHAOS_BOTS,0)!=0);
 }
 static void AliasTestQueue(unsigned count){
-    float anchor[3]={250,250,0},target[3]={0,0,0};CHECK(EnqueueTheaterPlatoonEx(CHAOS_BOTS,11,(int)count,0x3cu,anchor,target,1u)==(int)count);
+    float anchor[3]={250,250,0},target[3]={0,0,0};CHECK(FixtureEnqueuePlatoonEx(CHAOS_BOTS,11,(int)count,0x3cu,anchor,target,1u)==(int)count);
     for(unsigned q=0;q<g_spawn_queue.count;++q)g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].row_slot=0;
 }
 static void AliasTestSpawn(unsigned n,uint32_t entity){

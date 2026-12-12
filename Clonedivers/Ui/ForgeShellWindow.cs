@@ -224,7 +224,7 @@ public sealed class ForgeShellWindow : Window
 
     // Host Gameplay Controls (#20 + v2.2 Level 12 ULTRAKILL Theater Scale)
     readonly Dictionary<string, ToggleButton> theaterPills = new();
-    readonly TextBlock theaterDescLabel = ForgeTheme.Label("Difficulty 12 ('LEVEL 12: CLONE WARS') unlocks a 2.79 km² map, 2–3k hybrid Clone Wars battalions, and 0.0s turbo corpse cleanup.", 10.5, ForgeTheme.TextSecondary);
+    readonly TextBlock theaterDescLabel = ForgeTheme.Label("Difficulty 12 ('LEVEL 12: CLONE WARS') unlocks a 2.79 km² map, 2–3k hybrid Clone Wars battalions, and delayed corpse cleanup when enabled.", 10.5, ForgeTheme.TextSecondary);
     readonly Dictionary<string, ToggleButton> chaosPills = new();
     readonly Dictionary<string, ToggleButton> seafPills = new();
     readonly Dictionary<string, ToggleButton> warPills = new();
@@ -1468,7 +1468,7 @@ public sealed class ForgeShellWindow : Window
                     chaosWrap,
                     ForgeTheme.Label("Heavy SEAF Reinforcements", 11.5, ForgeTheme.TextPrimary, FontWeight.SemiBold),
                     seafWrap,
-                    BuildSwitchRow("Faster Corpse Cleanup", "Clears fallen bodies sooner to protect D10–12 FPS.", corpseCleanupToggle)
+                    BuildSwitchRow("Faster Corpse Cleanup", "By default, keeps fallen units for 15 seconds or 20 seconds in theater mode.", corpseCleanupToggle)
                 }
             }
         };
@@ -2646,8 +2646,8 @@ public sealed class ForgeShellWindow : Window
                 AutomationProperties.SetName(d12Pill, d12PillLabel);
             }
             theaterDescLabel.Text = isEmpireMode
-                ? "Difficulty 12 ('LEVEL 12: STORMTROOPER') unlocks a 2.79 km² map, 2–3k hybrid Imperial battalions, and 0.0s turbo corpse cleanup."
-                : "Difficulty 12 ('LEVEL 12: CLONE WARS') unlocks a 2.79 km² map, 2–3k hybrid Clone Wars battalions, and 0.0s turbo corpse cleanup.";
+                ? "Difficulty 12 ('LEVEL 12: STORMTROOPER') unlocks a 2.79 km² map, 2–3k hybrid Imperial battalions, and delayed corpse cleanup when enabled."
+                : "Difficulty 12 ('LEVEL 12: CLONE WARS') unlocks a 2.79 km² map, 2–3k hybrid Clone Wars battalions, and delayed corpse cleanup when enabled.";
 
             bool isUltrakillTheater = HostMutatorConfig.IsUltrakillTheater(s.HostTheaterPreset, s.HostChaosIntensity);
             foreach (var (id, pill) in theaterPills)

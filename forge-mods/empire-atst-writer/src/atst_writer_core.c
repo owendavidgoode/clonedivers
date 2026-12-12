@@ -47,11 +47,13 @@ int at_writer_init(
     if (!s || !engine_base) return 0;
     memset(s, 0, sizeof(*s));
     InitializeSRWLock(&s->lock);
+    InitializeSRWLock(&s->pilot_step_lock);
     s->engine_base = engine_base;
     s->read_fn = read_fn ? read_fn : default_local_read;
     s->read_user = read_user;
     if (at_rig_init_pinned(&s->rig) != AT_OK) return 0;
     at_registry_init(&s->reg, engine_base);
+    __atomic_store_n(&s->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
     return 1;
 }
 
@@ -289,13 +291,19 @@ static int at_fast_may_match_retire(const at_writer_state *s, uintptr_t world, u
 void at_writer_shutdown(at_writer_state *s) {
     if (!s) return;
     InterlockedExchange(&s->ready, 0);
+    AcquireSRWLockExclusive(&s->pilot_step_lock);
     AcquireSRWLockExclusive(&s->lock);
     at_registry_reset(&s->reg);
     s->pilot_hide_count = 0u;
     memset(s->pilot_hide_entries, 0, sizeof(s->pilot_hide_entries));
     memset(s->pilot.slots, 0, sizeof(s->pilot.slots));
+    memset(s->pilot.weapon_slots, 0, sizeof(s->pilot.weapon_slots));
+    s->pilot.last_world = 0u;
+    __atomic_store_n(&s->pilot.active_mount_count, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->pilot.mounts_armed, 0u, __ATOMIC_RELEASE);
     at_fast_publish(s);
     ReleaseSRWLockExclusive(&s->lock);
+    ReleaseSRWLockExclusive(&s->pilot_step_lock);
 }
 
 void at_writer_set_peer_lookup(

@@ -44,8 +44,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Unit test execution failed' }
 
     # 3. Deterministic zip package & ModSets.ContentHash (exact match to HellForge.Core/ModPackage.cs)
-    Get-ChildItem -LiteralPath $out -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
     $zipPath = Join-Path $out ("empire-camera-pullback-$version.zip")
+    if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 
     $pyPack = Join-Path $tmpDir 'pack_mod.py'
     @'

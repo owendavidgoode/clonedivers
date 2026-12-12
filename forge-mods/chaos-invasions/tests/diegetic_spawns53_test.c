@@ -1,0 +1,979 @@
+#define main ChaosBaselineMain
+#include "chaos_test.c"
+#undef main
+
+static unsigned g_log53_dropzone_cancel;
+static unsigned g_log53_dropzone_touchdown;
+static unsigned g_log53_spawn_summary_diegetic;
+static unsigned g_log53_theater_telemetry_diegetic;
+
+static void CaptureLog53(HfMod* m, const char* fmt, ...)
+{
+    char buf[1536];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (strstr(buf, "CHAOS_DROPZONE_CANCELLED:")) ++g_log53_dropzone_cancel;
+    if (strstr(buf, "CHAOS_DROPZONE_TOUCHDOWN:")) ++g_log53_dropzone_touchdown;
+    if (strstr(buf, "CHAOS_SPAWN_SUMMARY:") &&
+        strstr(buf, "via_transport=") &&
+        strstr(buf, "via_breach=") &&
+        strstr(buf, "via_dropzone_escort=") &&
+        strstr(buf, "via_outpost=") &&
+        strstr(buf, "via_occluded_defilade=") &&
+        strstr(buf, "visible_bare_ground=0")) {
+        ++g_log53_spawn_summary_diegetic;
+    }
+    if (strstr(buf, "CHAOS_THEATER_TELEMETRY:") &&
+        strstr(buf, "via_transport=") &&
+        strstr(buf, "via_breach=") &&
+        strstr(buf, "via_dropzone_escort=") &&
+        strstr(buf, "via_outpost=") &&
+        strstr(buf, "via_occluded_defilade=") &&
+        strstr(buf, "visible_bare_ground=0")) {
+        ++g_log53_theater_telemetry_diegetic;
+    }
+    Log(m, "%s", buf);
+}
+
+/* Mock transport mount tables: rows 0..5 mountable (kind=7), rows 6..11 heavy unmountable (kind=0). */
+static uint8_t g_ship_meta53[16];
+static uint8_t g_mount_ok53[0x24];
+static uint8_t g_mount_heavy_no53[0x24];
+
+static const uint8_t* MockShipMeta53(uint64_t ship)
+{
+    if (!ChaosIsTransportResource(ship)) return NULL;
+    memset(g_ship_meta53, 0, sizeof g_ship_meta53);
+    uint32_t kind = 7u;
+    memcpy(g_ship_meta53 + 8u, &kind, 4u);
+    return g_ship_meta53;
+}
+
+static const uint8_t* MockMountTable53(uint64_t unit)
+{
+    for (int f = 0; f < 2; ++f) {
+        for (int r = 6; r < CHAOS_CURATED_PER_FACTION; ++r) {
+            if (g_rosters[f][r].valid && g_rosters[f][r].entity_hash == unit) {
+                memset(g_mount_heavy_no53, 0, sizeof g_mount_heavy_no53);
+                return g_mount_heavy_no53;
+            }
+        }
+    }
+    memset(g_mount_ok53, 0, sizeof g_mount_ok53);
+    uint32_t kind = 7u;
+    memcpy(g_mount_ok53 + 0u, &kind, 4u);
+    return g_mount_ok53;
+}
+
+static unsigned g_orig_attach53_calls = 0u;
+static void* g_orig_attach53_comp = NULL;
+static uint32_t g_orig_attach53_slot = 0xFFFFFFFFu;
+
+static void MockOrigPassengerAttach53(void* comp, uint32_t slot)
+{
+    ++g_orig_attach53_calls;
+    g_orig_attach53_comp = comp;
+    g_orig_attach53_slot = slot;
+}
+
+static void SeedEntityWithTransform53(uint32_t desc_idx, uint32_t eid, uint64_t resource,
+                                      float x, float y, float z)
+{
+    uint8_t* row = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (size_t)desc_idx * UK_EM_DESCRIPTOR_STRIDE;
+    memset(row, 0, UK_EM_DESCRIPTOR_STRIDE);
+    memcpy(row + 0u, &resource, 8u);
+    memcpy(row + 8u, &eid, 4u);
+    uint32_t tslot = eid % 32u;
+    g_tm_buckets[tslot].k = eid;
+    g_tm_buckets[tslot].v = tslot;
+    float pos[3] = {x, y, z};
+    memcpy(g_tm_data[tslot] + 0x2E0u, pos, 12u);
+}
+
+/* -------------------------------------------------------------------------------------------------
+ * 1. Solo (D12OwnedScope) & Co-op (D12HostCardinalityScope) Wave Coalescer, Cadence & Native Variety
+ * ------------------------------------------------------------------------------------------------- */
+static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
+{
+    const HfApi* saved = hf;
+    D12Setup38(80);
+    uintptr_t game = (uintptr_t)g_arena_game;
+    uintptr_t director = (uintptr_t)g_director_mem;
+    g_host_opts.loaded_from_file = 1;
+    g_host_opts.active_mode = CD_MODE_CLONES;
+    g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+    g_detected_mods_mode = CD_MODE_CLONES;
+    g_fire_sync_transport_onspawn = 1;
+
+    float anch[3] = {220.0f, 200.0f, 12.0f};
+    float tgt[3]  = {100.0f, 200.0f, 10.0f};
+
+    /* --- Part A: Solo D12OwnedScope --- */
+    CHECK(D12OwnedScope(game) && !D12HostCardinalityScope(game));
+    clock_state.age = 200.0;
+    g_last_chaos_transport_age = -1000.0;
+    for (int f = 0; f < 3; ++f) {
+        g_last_faction_transport_age[f] = -1000.0;
+        g_last_faction_diegetic_age[f] = -1000.0;
+    }
+    ChaosSpawnQueueReset(&g_spawn_queue);
+
+    /* 2-unit Bot deficit (38 live vs 40 target) is HELD (0 ships, 0 bare-ground queue jobs). */
+    Ratio41View(38, 0, 80);
+    unsigned tr0 = g_transport_calls;
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 24, anch, tgt, 0) == 0);
+    CHECK(g_transport_calls == tr0 && g_spawn_queue.count == 0u);
+
+    /* Dry-spell (>= 15s) 4-unit Bot deficit (36 live vs 40 target) dispatches 1 CIS Dropship! */
+    Ratio41View(36, 0, 80);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 24, anch, tgt, 0) == 4);
+    CHECK(g_transport_calls == tr0 + 1u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
+    ServiceChaosDropZones(game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    g_pending.active = 0;
+    ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_BOTS);
+
+    /* Non-dry-spell (+9.0s < 15.0s, >= 8.0s faction cd): 5-unit deficit (< 6) is HELD, 6-unit launches! */
+    clock_state.age = 209.0;
+    memset(g_d12_cargo_calls, 0, sizeof g_d12_cargo_calls);
+    memset(g_d12_cargo_troops, 0, sizeof g_d12_cargo_troops);
+    memset(g_d12_cargo_slot_until, 0, sizeof g_d12_cargo_slot_until);
+    memset(g_d12_cargo_slot_troops, 0, sizeof g_d12_cargo_slot_troops);
+    Ratio41View(35, 0, 80); /* room = 5 < CHAOS_DIEGETIC_MIN_SHIP_BATCH (6) */
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 24, anch, tgt, 0) == 0);
+    CHECK(g_transport_calls == tr0 + 1u && g_spawn_queue.count == 0u);
+
+    Ratio41View(34, 0, 80); /* room = 6 >= CHAOS_DIEGETIC_MIN_SHIP_BATCH (6) */
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 24, anch, tgt, 0) == 6);
+    CHECK(g_transport_calls == tr0 + 2u);
+    ServiceChaosDropZones(game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    g_pending.active = 0;
+    ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_BOTS);
+
+    /* A mission boundary must preserve the temporary capacity reservation and
+     * its expiry together. Otherwise every following mission loses one slot. */
+    CHECK(g_d12_cargo_calls[CHAOS_BOTS] == 1u);
+    ResetMissionState();
+    CHECK(g_d12_cargo_calls[CHAOS_BOTS] == 1u);
+    ChaosExpireD12CargoWindows(CHAOS_D12_CARGO_WINDOW_TTL_S - 0.01);
+    CHECK(g_d12_cargo_calls[CHAOS_BOTS] == 1u);
+    ChaosExpireD12CargoWindows(CHAOS_D12_CARGO_WINDOW_TTL_S);
+    CHECK(!g_d12_cargo_calls[CHAOS_BOTS] && !g_d12_cargo_troops[CHAOS_BOTS]);
+
+    /* --- Part B: Co-op D12HostCardinalityScope Parity (Coalescer + 8s/4s Stagger + Multi-Ship + Native Variety) --- */
+    ResetMissionState();
+    D12Setup38(80);
+    role = HF_SESSION_HOST;
+    alias_test_api.version = 16;
+    Host42View(38, 0, 80);
+    CHECK(D12HostCardinalityScope(game) && !D12OwnedScope(game));
+    clock_state.age = 300.0;
+    g_last_chaos_transport_age = -1000.0;
+    for (int f = 0; f < 3; ++f) {
+        g_last_faction_transport_age[f] = -1000.0;
+        g_last_faction_diegetic_age[f] = -1000.0;
+        g_faction_resident[f] = 1;
+        g_rosters_loaded[f] = 1;
+    }
+
+    /* 1) Co-op micro-deficit (2 Bots: 38 vs 40 target) is HELD for dropship, NOT popped on bare ground! */
+    tr0 = g_transport_calls;
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 24, anch, tgt, 0) == 0);
+    CHECK(g_transport_calls == tr0 && g_spawn_queue.count == 0u);
+
+    /* 2) Co-op dry-spell 4-unit deficit launches 1 CIS Dropship at age=300.0 */
+    Host42View(36, 0, 80);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 24, anch, tgt, 0) == 4);
+    CHECK(g_transport_calls == tr0 + 1u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
+
+    /* 3) Global 4.0s stagger holds Squid Warp Ship at +2.5s (age=302.5), then allows Squid Warp Ship at +4.5s (age=304.5)! */
+    clock_state.age = 302.5;
+    Host42View(40, 20, 80); /* Squid room = 20 */
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_SQUIDS, 12, 14, anch, tgt, 0) == 0);
+    CHECK(g_transport_calls == tr0 + 1u);
+
+    clock_state.age = 304.5;
+    /* Note: 1 Bot ship is currently in flight, so CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS (3) leaves room for 2 Squid ships! */
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_SQUIDS, 12, 14, anch, tgt, 0) == 14);
+    CHECK(g_transport_calls == tr0 + 3u && g_last_ship == CHAOS_ENTITY_WARPSHIP);
+    CHECK(g_spawn_queue.count == 2u); /* 12 mounted across 2 Warp Ships + 2 touchdown escort! */
+
+    CHECK(g_drop_zones[1].ship_eid != g_drop_zones[2].ship_eid);
+    CHECK(g_drop_zones[1].ship_bound && g_drop_zones[2].ship_bound);
+
+    /* 4) With 1 Bot + 2 Squid = 3 global active transport flights (CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS == 3),
+     *    another Bot ship is blocked until flights finish/clear! */
+    clock_state.age = 313.0;
+    Host42View(10, 20, 80);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 12, anch, tgt, 0) == 0);
+    CHECK(g_transport_calls == tr0 + 3u);
+
+    /* Clear flight drop zones and test q_transports = 5 (caps sq>=10 wave at 1 ship) and q_transports = 6 (holds). */
+    ServiceChaosDropZones(game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    g_pending.active = 0;
+    ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_BOTS);
+    ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_SQUIDS);
+
+    uintptr_t em = 0u;
+    CHECK(ReadPtr(game + CHAOS_ENCOUNTER_RVA, &em));
+    uint32_t q5 = 5u;
+    memcpy((void*)(em + 0x918u), &q5, 4u);
+    clock_state.age = 325.0;
+    Host42View(10, 20, 80);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 14, anch, tgt, 0) == 14);
+    CHECK(g_transport_calls == tr0 + 4u); /* Only 1 ship launched because q_transports + 1 == 6! */
+    CHECK(g_spawn_queue.count == 8u);     /* Remaining 8 queued as drop-zone touchdown escort! */
+
+    ServiceChaosDropZones(game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    g_pending.active = 0;
+    ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_BOTS);
+
+    uint32_t q6 = 6u;
+    memcpy((void*)(em + 0x918u), &q6, 4u);
+    clock_state.age = 340.0;
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 14, anch, tgt, 0) == 0);
+    CHECK(g_transport_calls == tr0 + 4u && g_spawn_queue.count == 0u);
+    uint32_t q0 = 0u;
+    memcpy((void*)(em + 0x918u), &q0, 4u);
+
+    /* 5) Co-op ServiceD12NativeVarietyPlatoon (fixing (D12OwnedScope ? ... : 0) dead-code bug!):
+     *    On native Bot planet in Co-op HOST mode, delivers missing native species via real CIS Dropship! */
+    uint32_t bot_mask = CHAOS_NATIVE_BOTS_BIT;
+    memcpy(g_director_mem + 0x518BCu, &bot_mask, 4u);
+    g_native_faction = CHAOS_BOTS;
+    Host42View(60, 0, 0);
+    SeedEntityWithTransform53(0u, 101u, 0x1122ULL, 100.0f, 200.0f, 10.0f);
+    float players[1][3] = {{100.0f, 200.0f, 10.0f}};
+    g_d12_seen_native_mask = 0x0001u; /* row 0 seen, rows 1..5 missing */
+    g_d12_variety_queued_mask = 0u;
+    g_d12_variety_total = 0u;
+    g_d12_variety_next_age = 350.0;
+    clock_state.age = 355.0;
+    landed = 1u;
+    unsigned tr_var = g_transport_calls;
+    ServiceD12NativeVarietyPlatoon(game, director, CHAOS_BOTS, 12, players, 1);
+    CHECK(g_transport_calls == tr_var + 1u && g_d12_variety_total == 4u);
+    CHECK((g_d12_variety_queued_mask & 0x001Eu) == 0x001Eu);
+    CHECK(g_delivery_stats.visible_bare_ground == 0u);
+
+    ServiceChaosDropZones(game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    alias_test_api.version = 20;
+    memset(&g_owned_alias, 0, sizeof g_owned_alias);
+    hf = saved;
+    ResetMissionState();
+}
+
+/* -------------------------------------------------------------------------------------------------
+ * 2. Bug Breaches: 4-Portal Pool, < 6.0s Coalescer, Single Admission & Zero -1 Bare-Ground Fallthrough
+ * ------------------------------------------------------------------------------------------------- */
+static void TestD12NullPlanning53(void)
+{
+    const HfApi* saved = hf;
+    D12Setup38(60);
+    uintptr_t game = (uintptr_t)g_arena_game;
+    uintptr_t director = (uintptr_t)g_director_mem;
+    g_native_faction = CHAOS_BOTS;
+    g_host_opts.loaded_from_file = 1;
+    g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+    clock_state.age = 400.0;
+    Ratio41View(60, 0, 0);
+    CHECK(D12OwnedScope(game) && ChaosCloneWarsD12Active());
+    /* A 23-request unresolved floor would strand a 30-Bug target below
+     * the minimum 8-unit breach forever. A non-NULL private promise stays. */
+    for (int i = 0; i < 24; ++i) {
+        CHECK(CdAliasReserveD12(&g_owned_alias, CHAOS_BUGS, 560, 420));
+        if (i < 23) D12RememberNullPlan(CHAOS_BUGS);
+    }
+    CHECK(D12RatioAdmission(game, CHAOS_BUGS, 32) == 6);
+    clock_state.age = 459.99;
+    Ratio41View(60, 0, 0);
+    CHECK(D12RatioAdmission(game, CHAOS_BUGS, 32) == 6);
+    int hard = D12OwnedGlobalRoom(game, director, CHAOS_BUGS);
+    int unseen = D12UnseenPotential(0);
+    clock_state.age = 460.0;
+    Ratio41View(60, 0, 0);
+    CHECK(D12RatioAdmission(game, CHAOS_BUGS, 32) == 29);
+    CHECK(ChaosPeekD12FactionRoom(game, director, CHAOS_BUGS, 32) == 29);
+    CHECK(D12OwnedGlobalRoom(game, director, CHAOS_BUGS) == hard &&
+          D12UnseenPotential(0) == unseen && CdAliasOutstanding(&g_owned_alias) == 24);
+    CHECK(g_owned_alias.planned_pending[2] == 24 && g_owned_alias.pending[2] == 24);
+    /* Outside Clone Wars the ordinary 1/8 planning rule sees every commitment. */
+    g_host_opts.chaos_intensity = CD_CHAOS_OFF;
+    CHECK(!ChaosCloneWarsD12Active());
+    Ratio41View(240, 0, 0);
+    int deferred[3];
+    D12RatioDeferred(deferred);
+    CHECK(deferred[2] == 24 && ChaosD12RatioRoom(0, (int[3]){240,0,0},
+          (int[3]){240,0,0}, deferred, 2) == 6);
+    g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+    /* Late callbacks transfer hard reservations exactly once. */
+    HfSpawnEvent e = {0};
+    e.info.size = sizeof e;
+    e.resource = g_owned_alias.resources[2];
+    e.authority = 1;
+    for (unsigned i = 0; i < 24; ++i) {
+        e.entity = 333333u + i;
+        OnSpawn(self, (const HfEventInfo*)&e, NULL);
+        OnSpawn(self, (const HfEventInfo*)&e, NULL);
+        CHECK(CdAliasOutstanding(&g_owned_alias) == 24 && g_owned_alias.pending[2] == 23u - i);
+        CHECK(g_d12_null_plan[2].count == 23u - i);
+        CdAliasHealth(&g_owned_alias, e.entity, 100, 0);
+        CdAliasHealth(&g_owned_alias, e.entity, 0, 2);
+        CHECK(CdAliasReserveD12(&g_owned_alias, CHAOS_BOTS, 560, 420));
+    }
+    CHECK(!g_d12_null_plan[2].aged);
+    /* Forty simulated minutes of repeated failed bursts. Planning recovers
+     * each minute, while every prior reservation remains in hard capacity. */
+    for (unsigned minute = 0; minute < 40; ++minute) {
+        for (unsigned i = 0; i < 8; ++i) {
+            CHECK(CdAliasReserveD12(&g_owned_alias, CHAOS_BUGS, 560, 420));
+            D12RememberNullPlan(CHAOS_BUGS);
+        }
+        D12RatioDeferred(deferred);
+        CHECK(deferred[2] == 8);
+        clock_state.age += 60.0;
+        D12RatioDeferred(deferred);
+        CHECK(!deferred[2] && g_owned_alias.pending[2] == (minute + 1u) * 8u);
+    }
+    CHECK(CdAliasOutstanding(&g_owned_alias) == 344);
+    g_em_snap.walking_ai_slots = 220;
+    CHECK(D12OwnedGlobalRoom(game, director, CHAOS_BUGS) == 0);
+    ResetMissionState();
+    CHECK(!g_d12_null_plan[2].count && !g_d12_null_plan[2].aged &&
+          !g_owned_alias.planned_pending[2] && g_owned_alias.pending[2] == 320u);
+    memset(&g_owned_alias, 0, sizeof g_owned_alias);
+    hf = saved;
+}
+
+static unsigned static_portal_rows53;
+static void* CaptureStaticPortalRow53(void* dir, const void* row, const float pos[3],
+                                     uint32_t kind, uint32_t flags, const float target[3],
+                                     const float* quat4, const void* extra, float delay, uint32_t z)
+{
+    /* A missing dynamic transform must never supply the constructor's position. */
+    unsigned anchors = 0;
+    for (unsigned i = 0; i < CHAOS_MAX_BUG_BREACHES; ++i) {
+        const ChaosActiveBugBreach* b = &g_bug_breaches[i];
+        if (b->id && ChaosNearSource(pos, b->anchor, 5.0f, 1.0f)) ++anchors;
+    }
+    CHECK(anchors == 1 && pos[2] == 10.0f && delay == 0.0f);
+    ++static_portal_rows53;
+    return MockSpawnRosterRow(dir, row, pos, kind, flags, target, quat4, extra, delay, z);
+}
+
+static void TestBugBreach4SlotCoalescing53(void)
+{
+    const HfApi* saved = hf;
+    D12Setup38(80);
+    uintptr_t game = (uintptr_t)g_arena_game;
+    uintptr_t director = (uintptr_t)g_director_mem;
+    /* Set native faction to Bots (80 live -> Bugs target = 40) so Bugs are foreign on D12 Clone Wars! */
+    uint32_t bot_mask = CHAOS_NATIVE_BOTS_BIT;
+    memcpy(g_director_mem + 0x518BCu, &bot_mask, 4u);
+    g_native_faction = CHAOS_BOTS;
+    g_host_opts.loaded_from_file = 1;
+    g_host_opts.active_mode = CD_MODE_CLONES;
+    g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+    g_detected_mods_mode = CD_MODE_CLONES;
+    BuildPreloadList(game, CHAOS_BUGS);
+    g_native_breach_resident = 1;
+    g_faction_resident[CHAOS_BUGS] = 1;
+    g_rosters_loaded[CHAOS_BUGS] = 1;
+    clock_state.age = 400.0;
+    ServiceChaosBugBreaches(game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+
+    float tgt[3] = {100.0f, 200.0f, 10.0f};
+    float a0[3]  = {195.0f, 200.0f, 10.0f}; /* 95 m east */
+    float a0_near[3] = {225.0f, 220.0f, 10.0f}; /* 36 m from a0 (<= 65 m!) */
+    float a1[3]  = {100.0f, 295.0f, 10.0f}; /* 95 m north (> 65 m from a0) */
+    float a2[3]  = {  5.0f, 200.0f, 10.0f}; /* 95 m west (> 65 m from all) */
+    float a3[3]  = {100.0f, 105.0f, 10.0f}; /* 95 m south (> 65 m from all) */
+    float a4[3]  = {180.0f, 280.0f, 10.0f}; /* > 65 m from a2/a3, used when all 4 slots are > 6.0s */
+
+    /* 1) < 8 micro-deficit (5 bugs: 35 live vs 40 target) with 0 open breaches is HELD (0 portals, 0 jobs)! */
+    Ratio41View(80, 0, 35);
+    unsigned req0 = g_req_entity_spawn_calls;
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BUGS, 12, 24, a0, tgt, 0) == 0);
+    CHECK(g_req_entity_spawn_calls == req0 && g_spawn_queue.count == 0u);
+
+    /* 2) >= 8 deficit (10 bugs: 30 live vs 40 target) opens Portal #1 and verifies single-admission accuracy! */
+    Ratio41View(80, 0, 30);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BUGS, 12, 10, a0, tgt, 0) == 10);
+    CHECK(g_req_entity_spawn_calls == req0 + 1u && g_bug_breaches[0].id != 0u);
+    CHECK(g_bug_breaches[0].requested == 10 && g_spawn_queue.count == 10u);
+    /* Single-admission proof: 30 live + 10 queued == 40 target -> remaining D12RatioAdmission room is EXACTLY 0! */
+    CHECK(D12RatioAdmission(game, CHAOS_BUGS, 24) == 0);
+
+    /* 3) Increase Bug room by 4 (26 live + 10 queued = 36 vs 40 target -> 4 micro-deficit) at +2.0s (< 6.0s):
+     *    AttachToActiveChaosBugBreach coalesces all 4 bugs into Portal #1 without spawning a 2nd portal! */
+    clock_state.age = 402.0;
+    Ratio41View(80, 0, 26);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BUGS, 12, 24, a0_near, tgt, 0) == 4);
+    CHECK(g_req_entity_spawn_calls == req0 + 1u);
+    CHECK(g_bug_breaches[0].requested == 14 && g_spawn_queue.count == 14u);
+    CHECK(D12RatioAdmission(game, CHAOS_BUGS, 24) == 0);
+
+    /* 4) Open Portals #2, #3, and #4 concurrently across 3 distinct sectors (> 65 m apart)! */
+    Ratio41View(160, 0, 0); /* Bug target = 80 -> plenty of room for 3 more 10-bug portals */
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BUGS, 12, 10, a1, tgt, 0) == 10);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BUGS, 12, 10, a2, tgt, 0) == 10);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BUGS, 12, 10, a3, tgt, 0) == 10);
+    CHECK(g_req_entity_spawn_calls == req0 + 4u);
+    for (unsigned s = 0u; s < 4u; ++s) CHECK(g_bug_breaches[s].id != 0u);
+
+    /* 5) Advance past 6.0s (age=409.0, so elapsed >= 7.0s on all 4 open portals, none yet drained):
+     *    All 4 portals are busy & past the < 6.0s attach window -> OpenChaosBugBreach returns 0 (NEVER -1!),
+     *    zero bare-ground jobs are queued, and a marching Bug virtual battalion stays active! */
+    clock_state.age = 409.0;
+    unsigned q_before_full = g_spawn_queue.count;
+    CHECK(OpenChaosBugBreach(game, 12, 10, a4, tgt, 1u) == 0);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BUGS, 12, 10, a4, tgt, 0) == 0);
+    CHECK(g_spawn_queue.count == q_before_full);
+
+    memset(g_ultrakill.battalions, 0, sizeof g_ultrakill.battalions);
+    g_ultrakill.battalions[0].active = 1u;
+    g_ultrakill.battalions[0].faction = CHAOS_BUGS;
+    g_ultrakill.battalions[0].unit_count = 20u;
+    g_ultrakill.battalions[0].ttl = 60.0f;
+    g_ultrakill.battalions[0].pos[0] = 180.0f;
+    g_ultrakill.battalions[0].pos[1] = 200.0f;
+    g_ultrakill.battalions[0].pos[2] = 10.0f;
+    float players[1][3] = {{100.0f, 200.0f, 10.0f}};
+    ServiceVirtualBattalions(game, CHAOS_BOTS, 12, players, 1, 0.1f);
+    CHECK(g_ultrakill.battalions[0].active == 1u); /* Kept marching — NEVER popped on bare ground! */
+    CHECK(g_spawn_queue.count == q_before_full);
+
+    /* Regression: the mock constructor normally installs a transform even
+     * for passive portals. Exercise actual queue issuance without that entry,
+     * retaining the portal's real descriptor and three burst calls. */
+    ChaosActiveBugBreach* first = &g_bug_breaches[0];
+    CHECK(ChaosVerifyBreachSource(game, first));
+    for (unsigned i = 0; i < 4; ++i) {
+        ChaosActiveBugBreach* b = &g_bug_breaches[i];
+        SeedEntityWithTransform53(680u + i, b->portal, CHAOS_ENTITY_BUG_BREACH,
+                                  b->anchor[0], b->anchor[1], b->anchor[2]);
+        g_tm_buckets[b->portal % 32u].k = UINT32_MAX;
+    }
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot(game, clock_state.age);
+    CHECK(first->bursts == 3u && ChaosVerifyBreachSource(game, first));
+    first->bursts = 0;
+    CHECK(!ChaosVerifyBreachSource(game, first));
+    first->bursts = 3;
+    uint8_t* desc = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 680u * UK_EM_DESCRIPTOR_STRIDE;
+    desc[0] ^= 1u; /* stale cache and changed resource */
+    CHECK(!ChaosVerifyBreachSource(game, first));
+    desc[0] ^= 1u;
+    desc[8] ^= 1u; /* stale cache and changed identity */
+    CHECK(!ChaosVerifyBreachSource(game, first));
+    desc[8] ^= 1u;
+    float moved[3] = {a0[0] + 100.0f, a0[1], a0[2]};
+    FixtureTransform(first->portal, moved);
+    CHECK(!ChaosVerifyBreachSource(game, first));
+    g_tm_buckets[first->portal % 32u].k = UINT32_MAX;
+    CHECK(ChaosVerifyBreachSource(game, first));
+    /* Drain breach jobs and verify via_breach counter increments while visible_bare_ground remains 0! */
+    Ratio41View(160, 0, 0);
+    g_mock_null_roster_remaining = 2;
+    static_portal_rows53 = 0;
+    g_mock.spawn_roster_row = CaptureStaticPortalRow53;
+    uint32_t vb_before = g_delivery_stats.via_breach;
+    DrainTheaterSpawnQueue(game, director);
+    g_mock.spawn_roster_row = MockSpawnRosterRow;
+    CHECK(static_portal_rows53 == g_delivery_stats.via_breach - vb_before);
+    CHECK(g_d12_null_plan[2].count == static_portal_rows53);
+    g_mock_null_roster_remaining = 0;
+    CHECK(g_delivery_stats.via_breach > vb_before && g_delivery_stats.visible_bare_ground == 0u);
+
+    /* Close the physical portals early without clearing the queue records. */
+    unsigned before_dead_portals = g_roster_calls;
+    for (unsigned i = 0; i < CHAOS_MAX_BUG_BREACHES; ++i)
+        g_mock_dead_entities[g_mock_dead_count++] = g_bug_breaches[i].portal;
+    for (unsigned i = 0; i < q_before_full; ++i) DrainTheaterSpawnQueue(game, director);
+    CHECK(!g_spawn_queue.count && g_roster_calls == before_dead_portals);
+
+    ServiceChaosBugBreaches(game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    memset(&g_owned_alias, 0, sizeof g_owned_alias);
+    hf = saved;
+    ResetMissionState();
+}
+
+/* -------------------------------------------------------------------------------------------------
+ * 3. CIS Dropship (+4.2s) & Squid Warp Ship (+3.8s) Touchdown Escort + Shoot-Down Cancellation
+ * ------------------------------------------------------------------------------------------------- */
+static void TestTouchdownEscortAndShootDownCancellation53(void)
+{
+    const HfApi* saved = hf;
+    const HfApi* saved_own_api = ownership_test_api;
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 12u);
+    ResetMockCountersAndModState();
+    FullAliasSetup(CHAOS_BUGS);
+    HfApi cap_api = *hf;
+    cap_api.log = CaptureLog53;
+    cap_api.spawn_explosion = MockSpawnExplosion;
+    hf = &cap_api;
+    ownership_test_api = &cap_api;
+
+    uintptr_t game = (uintptr_t)g_arena_game;
+    uintptr_t director = (uintptr_t)g_director_mem;
+    role = HF_SESSION_HOST;
+    game_state = HF_STATE_MISSION;
+    landed = 1u;
+    CHECK(ProveChaosRuntime() == 1);
+    g_test_ship_meta = MockShipMeta53;
+    g_test_mount_table = MockMountTable53;
+    g_fire_sync_transport_onspawn = 1;
+    g_bot_smoke_resident = 1;
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot(game, 500.0);
+
+    float anch[3] = {210.0f, 200.0f, 12.0f};
+    float tgt[3]  = {100.0f, 200.0f, 10.0f};
+    int mixed_rows[8] = {0, 1, 2, 3, 6, 7, 8, 9}; /* 4 mountable + 4 unmountable heavies */
+
+    /* --- Case A: Bot Dropship shot down on approach (+2.0s < +4.2s) -> heavies CANCELLED & 0 smoke! --- */
+    clock_state.age = 500.0;
+    g_last_chaos_transport_age = -1000.0;
+    g_last_faction_transport_age[CHAOS_BOTS] = -1000.0;
+    g_log53_dropzone_cancel = 0u;
+    unsigned roster0 = g_roster_calls;
+    int disp = ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_BOTS, 12, 8,
+                                                mixed_rows, 0u, NULL, NULL, 0,
+                                                anch, tgt, 0, 0);
+    CHECK(disp == 8 && g_drop_zones[0].id != 0u && g_drop_zones[0].ship_bound == 1u);
+    CHECK(g_spawn_queue.count == 4u);
+    uint32_t shot_bot_ship = g_drop_zones[0].ship_eid;
+    /* Shoot down the descending CIS Dropship at +2.0s! */
+    clock_state.age = 502.0;
+    g_mock_dead_entities[g_mock_dead_count++] = shot_bot_ship;
+    unsigned exp_before_cancel = g_mock_explosion_calls;
+    ServiceChaosDropZones(game, 0);
+    clock_state.age = 505.0;
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_log53_dropzone_cancel == 1u);
+    CHECK(g_spawn_queue.count == 0u && g_roster_calls == roster0);
+    CHECK(g_mock_explosion_calls == exp_before_cancel); /* ZERO touchdown G-3 smoke when shot down! */
+
+    /* --- Case B: Squid Warp Ship shot down on approach (+1.5s < +3.8s) -> Harvesters/Fleshmobs CANCELLED! --- */
+    g_mock_dead_count = 0;
+    clock_state.age = 510.0;
+    g_last_chaos_transport_age = -1000.0;
+    g_last_faction_transport_age[CHAOS_SQUIDS] = -1000.0;
+    disp = ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_SQUIDS, 12, 8,
+                                            mixed_rows, 0u, NULL, NULL, 0,
+                                            anch, tgt, 0, 0);
+    CHECK(disp == 8 && g_spawn_queue.count == 4u);
+    uint32_t shot_squid_ship = 0u;
+    for (unsigned i = 0u; i < CHAOS_MAX_DROP_ZONES; ++i) {
+        if (g_drop_zones[i].id && g_drop_zones[i].faction == CHAOS_SQUIDS) {
+            shot_squid_ship = g_drop_zones[i].ship_eid;
+            break;
+        }
+    }
+    CHECK(shot_squid_ship != 0u);
+    /* Destroy Warp Ship right before DrainTheaterSpawnQueue runs at +3.9s (verifies Drain's direct liveness check too!) */
+    clock_state.age = 513.9;
+    g_mock_dead_entities[g_mock_dead_count++] = shot_squid_ship;
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_log53_dropzone_cancel == 2u);
+    CHECK(g_spawn_queue.count == 0u && g_roster_calls == roster0);
+
+    /* --- Case C: Surviving Bot Dropship (+4.2s -> G-3 smoke + heavies) & Squid Warp Ship (+3.8s -> heavies)! --- */
+    g_mock_dead_count = 0;
+    clock_state.age = 530.0;
+    g_last_chaos_transport_age = -1000.0;
+    g_last_faction_transport_age[CHAOS_BOTS] = -1000.0;
+    g_log53_dropzone_touchdown = 0u;
+    disp = ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_BOTS, 12, 8,
+                                            mixed_rows, 0u, NULL, NULL, 0,
+                                            anch, tgt, 0, 0);
+    CHECK(disp == 8 && g_spawn_queue.count == 4u);
+    /* At +3.5s (< 4.2s), 0 premature heavies spawn! */
+    clock_state.age = 533.5;
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_roster_calls == roster0 && g_spawn_queue.count == 4u);
+
+    /* At +4.3s (>= 4.2s) with ship alive: G-3 smoke fires at dz->lz_pos and heavies drain! */
+    unsigned exp_td = g_mock_explosion_calls;
+    uint32_t esc_before = g_delivery_stats.via_dropzone_escort;
+    clock_state.age = 534.3;
+    g_recent_frame_dt = 0.016f;
+    DrainTheaterSpawnQueue(game, director);
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_mock_explosion_calls == exp_td + 1u && g_mock_explosion_type == CHAOS_EXPLOSION_G3_SMOKE);
+    CHECK(g_log53_dropzone_touchdown == 1u);
+    CHECK(g_roster_calls == roster0 + 4u && g_spawn_queue.count == 0u);
+    CHECK(g_delivery_stats.via_dropzone_escort == esc_before + 4u);
+
+    /* Surviving Squid Warp Ship (+3.8s touchdown column): held at +3.2s, drains at +3.9s! */
+    clock_state.age = 545.0;
+    disp = ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_SQUIDS, 12, 8,
+                                            mixed_rows, 0u, NULL, NULL, 0,
+                                            anch, tgt, 0, 0);
+    CHECK(disp == 8 && g_spawn_queue.count == 4u);
+    clock_state.age = 548.2; /* +3.2s < +3.8s */
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_spawn_queue.count == 4u);
+    clock_state.age = 548.9; /* +3.9s >= +3.8s */
+    DrainTheaterSpawnQueue(game, director);
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_spawn_queue.count == 0u && g_delivery_stats.via_dropzone_escort == esc_before + 8u);
+    CHECK(g_delivery_stats.visible_bare_ground == 0u);
+
+    ServiceChaosDropZones(game, 1);
+    /* Never adopt an unrelated hull when no receipt was observed. */
+    unsigned before_orphan = g_roster_calls;
+    clock_state.age = 570.0;
+    ChaosActiveDropZone* orphan = ChaosOpenDropZone(CHAOS_BOTS, 0u, 0u, anch, tgt);
+    CHECK(orphan && !orphan->ship_bound);
+    CHECK(ChaosEnqueueSpecificDiegeticJobs(CHAOS_BOTS, mixed_rows, 4, 0x3Cu, anch, tgt, 1u, 0u,
+                                         CHAOS_DELIVERY_DROPZONE_ESCORT, 0u, orphan->id, orphan->touchdown_age) == 4);
+    HfSpawnEvent stray = {0};
+    stray.info.size = sizeof stray;
+    stray.entity = 5007u;
+    stray.resource = CHAOS_ENTITY_DROPSHIP;
+    stray.authority = 1;
+    FixtureTransform(stray.entity, anch);
+    OnSpawn(self, (const HfEventInfo*)&stray, NULL);
+    CHECK(!orphan->ship_bound);
+    clock_state.age += 4.3;
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(!g_spawn_queue.count && g_roster_calls == before_orphan);
+    ServiceChaosDropZones(game, 1);
+
+    /* A delayed carrier can approach, but may never unload on its timer alone.
+     * A departure after the first drain also blocks the remaining escort. */
+    ChaosActiveDropZone* delayed = ChaosOpenDropZone(CHAOS_BOTS, 5010u, 0u, anch, tgt);
+    CHECK(delayed && delayed->ship_bound);
+    CHECK(ChaosEnqueueSpecificDiegeticJobs(CHAOS_BOTS, mixed_rows, 4, 0x3Cu, anch, tgt, 1u, 0u,
+                                         CHAOS_DELIVERY_DROPZONE_ESCORT, 0u, delayed->id, delayed->touchdown_age) == 4);
+    clock_state.age += 4.3;
+    float away[3] = {350.0f, 200.0f, 15.0f};
+    FixtureTransform(delayed->ship_eid, away);
+    for (int i = 0; i < 4; ++i) DrainTheaterSpawnQueue(game, director);
+    CHECK(g_spawn_queue.count == 4u && g_roster_calls == before_orphan && !delayed->touchdown_verified);
+    clock_state.age += 0.2;
+    FixtureTransform(delayed->ship_eid, anch);
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_spawn_queue.count == 2u && g_roster_calls == before_orphan + 2 && delayed->touchdown_verified);
+    g_mock_dead_entities[g_mock_dead_count++] = delayed->ship_eid;
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(!g_spawn_queue.count && g_roster_calls == before_orphan + 2);
+    ServiceChaosDropZones(game, 1);
+
+    /* No live flight can be evicted to make space for a new one. */
+    for (unsigned i = 0; i < CHAOS_MAX_DROP_ZONES; ++i) {
+        CHECK(ChaosOpenDropZone(CHAOS_SQUIDS, 5020u + i, 2u, anch, tgt));
+        ChaosTrackerReserveWave(&g_tracker, CHAOS_SQUIDS, 2);
+    }
+    CHECK(!ChaosOpenDropZone(CHAOS_BOTS, 5099u, 4u, anch, tgt));
+    CHECK(g_tracker.reserved[CHAOS_SQUIDS] == 2 * CHAOS_MAX_DROP_ZONES);
+    ServiceChaosDropZones(game, 1);
+    CHECK(!g_tracker.reserved[CHAOS_SQUIDS]);
+    g_test_ship_meta = TestDefaultShipMeta;
+    g_test_mount_table = TestDefaultMountTable;
+    memset(&g_owned_alias, 0, sizeof g_owned_alias);
+    ownership_test_api = saved_own_api;
+    hf = saved;
+    ResetMissionState();
+}
+
+/* -------------------------------------------------------------------------------------------------
+ * 4. SEAF Pelican Safety: ChaosHookPassengerSeatAttach Early Pass-Through on Non-Chaos Transports
+ * ------------------------------------------------------------------------------------------------- */
+static void TestSeafPelicanPassengerHookPassthrough53(void)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 10u);
+    ResetMockCountersAndModState();
+
+    const uint64_t pelican_hashes[2] = {
+        0x3EC790806D0B0540ULL, /* SEAF squad Pelican dropoff */
+        0xA56F9F7E8CD25D04ULL  /* Extraction / vehicle Pelican */
+    };
+
+    void (*saved_orig)(void*, uint32_t) = g_orig_passenger_attach;
+    g_orig_passenger_attach = MockOrigPassengerAttach53;
+
+    for (int p = 0; p < 2; ++p) {
+        uint32_t slot = 0u;
+        uint32_t active = 1u;
+        memcpy(g_pass_comp_mem + 0x10u, &active, 4u);
+        g_pass_descs_storage[slot].resource = pelican_hashes[p];
+        g_pass_descs_storage[slot].entity = 9100u + (uint32_t)p;
+        g_pass_desc_ptrs[slot] = &g_pass_descs_storage[slot];
+
+        uint8_t* cargo = g_pass_cargo_mem + (size_t)slot * CHAOS_CARGO_STRIDE;
+        uint8_t* seats = g_pass_seats_mem + (size_t)slot * CHAOS_SEATS_STRIDE;
+        memset(cargo, 0xA5, CHAOS_CARGO_STRIDE);
+        memset(seats, 0x5A, CHAOS_SEATS_STRIDE);
+        /* Seed cf=1 (SEAF friendly faction), cc=6, seat_count=6, and distinct seat indices so any mutation is caught! */
+        uint32_t cf = 1u, cc = 6u, sc = 6u;
+        memcpy(cargo + 0x00u, &cf, 4u);
+        memcpy(cargo + 0x04u, &cc, 4u);
+        memcpy(seats + 0x3CCu, &sc, 4u);
+        for (uint32_t i = 0u; i < 6u; ++i) {
+            uint32_t cargo_val = 10u + i;
+            uint32_t seat_val  = 90u + i;
+            memcpy(cargo + 0x08u + (size_t)i * 4u, &cargo_val, 4u);
+            memcpy(seats + 0x80u + (size_t)i * 4u, &seat_val, 4u);
+        }
+        uint8_t cargo_before[CHAOS_CARGO_STRIDE];
+        uint8_t seats_before[CHAOS_SEATS_STRIDE];
+        memcpy(cargo_before, cargo, CHAOS_CARGO_STRIDE);
+        memcpy(seats_before, seats, CHAOS_SEATS_STRIDE);
+
+        g_orig_attach53_calls = 0u;
+        g_orig_attach53_comp = NULL;
+        g_orig_attach53_slot = 0xFFFFFFFFu;
+        ChaosHookPassengerSeatAttach(g_pass_comp_mem, slot);
+
+        CHECK(g_orig_attach53_calls == 1u);
+        CHECK(g_orig_attach53_comp == g_pass_comp_mem && g_orig_attach53_slot == slot);
+        CHECK(memcmp(cargo, cargo_before, CHAOS_CARGO_STRIDE) == 0);
+        CHECK(memcmp(seats, seats_before, CHAOS_SEATS_STRIDE) == 0);
+    }
+
+    /* Also confirm foreign CIS Dropship STILL repairs zeroed cargo.faction=0->3 and invalid 0xFFFFFFFF seat rows! */
+    uint32_t bug_mask = CHAOS_NATIVE_BUGS_BIT;
+    memcpy(g_director_mem + 0x518BCu, &bug_mask, 4u);
+    g_pass_descs_storage[0].resource = CHAOS_ENTITY_DROPSHIP;
+    uint8_t* cargo = g_pass_cargo_mem;
+    uint8_t* seats = g_pass_seats_mem;
+    uint32_t cf0 = 0u, cc4 = 4u, sc4 = 4u;
+    memcpy(cargo + 0x00u, &cf0, 4u);
+    memcpy(cargo + 0x04u, &cc4, 4u);
+    memcpy(seats + 0x3CCu, &sc4, 4u);
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        uint32_t r = i, stale = 0xFFFFFFFFu;
+        memcpy(cargo + 0x08u + (size_t)i * 4u, &r, 4u);
+        memcpy(seats + 0x80u + (size_t)i * 4u, &stale, 4u);
+    }
+    ChaosHookPassengerSeatAttach(g_pass_comp_mem, 0u);
+    uint32_t synced_cf = 0u, synced_sc = 0u, synced_s0 = 0xFFFFFFFFu;
+    memcpy(&synced_cf, cargo + 0x00u, 4u);
+    memcpy(&synced_sc, seats + 0x3CCu, 4u);
+    memcpy(&synced_s0, seats + 0x80u, 4u);
+    CHECK(synced_cf == 3u && synced_sc == 4u && synced_s0 == 0u);
+
+    g_orig_passenger_attach = saved_orig;
+}
+
+/* -------------------------------------------------------------------------------------------------
+ * 5. Large-Map Physical Sources, Outpost Apron, Flat-Map Hold & Telemetry
+ * ------------------------------------------------------------------------------------------------- */
+static void TestPhysicalOutpostAndTelemetry53(void)
+{
+    const HfApi* saved = hf;
+    const HfApi* saved_own_api = ownership_test_api;
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 12u);
+    ResetMockCountersAndModState();
+    FullAliasSetup(CHAOS_BUGS);
+    HfApi cap_api = *hf;
+    cap_api.log = CaptureLog53;
+    hf = &cap_api;
+    ownership_test_api = &cap_api;
+
+    uintptr_t game = (uintptr_t)g_arena_game;
+    uintptr_t director = (uintptr_t)g_director_mem;
+    role = HF_SESSION_HOST;
+    game_state = HF_STATE_MISSION;
+    landed = 1u;
+    CHECK(ProveChaosRuntime() == 1);
+
+    alias_level[CD_LG_DIFFICULTY_OFF] = 12;
+    ChaosSyncLiveDifficultyConfig(game);
+    g_ultrakill.live_radius_factor = 780.0f / 1024.0f;
+    CHECK(fabsf(ChaosCurrentMapScale(game) - 2.0f) < 0.01f);
+
+    float players[2][3] = {
+        {100.0f, 200.0f, 10.0f},
+        { 90.0f, 210.0f, 10.0f}
+    };
+    uint32_t avatars[2] = {101u, 102u};
+    SeedEntityWithTransform53(0u, 101u, 0x1122ULL, 100.0f, 200.0f, 10.0f);
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot(game, 600.0);
+
+    float cand_mid[3] = {250.0f, 200.0f, 10.0f};
+    float cand_horizon[3] = {595.0f, 200.0f, 10.0f};
+    uintptr_t em = 0u;
+    CHECK(ReadPtr(game + CHAOS_ENCOUNTER_RVA, &em));
+    uint32_t busy_q = 8u;
+    memcpy((void*)(em + 0x918u), &busy_q, 4u);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+
+    /* 8a) Flat map + no outpost: holds cleanly & keeps marching virtual regiment active (at 150 m < 160 m on 2.0x)! */
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 8, cand_mid, players[0], 0) == 0);
+    CHECK(g_spawn_queue.count == 0u);
+    memset(g_ultrakill.battalions, 0, sizeof g_ultrakill.battalions);
+    g_ultrakill.battalions[0].active = 1u;
+    g_ultrakill.battalions[0].faction = CHAOS_BOTS;
+    g_ultrakill.battalions[0].unit_count = 20u;
+    g_ultrakill.battalions[0].ttl = 60.0f;
+    g_ultrakill.battalions[0].pos[0] = 250.0f; /* 150 m < 160 m promotion radius on 2.0x map! */
+    g_ultrakill.battalions[0].pos[1] = 200.0f;
+    g_ultrakill.battalions[0].pos[2] = 10.0f;
+    ServiceVirtualBattalions(game, CHAOS_BUGS, 12, players, 1, 0.1f);
+    CHECK(g_ultrakill.battalions[0].active == 1u && g_spawn_queue.count == 0u);
+
+    /* 8b) Seed living Automaton Fabricator at (240, 200, 10) [140 m] -> Tier 2 Outpost Apron promotes regiment! */
+    uint32_t promo_before = g_ultrakill.promotions_total;
+    SeedEntityWithTransform53(3u, 6101u, 0x4FB8EB356AC8553EULL, 240.0f, 200.0f, 10.0f);
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot(game, 603.0);
+    ServiceVirtualBattalions(game, CHAOS_BUGS, 12, players, 1, 0.1f);
+    CHECK(g_ultrakill.promotions_total == promo_before + 20u && g_spawn_queue.count == 20u);
+    CHECK(!(g_ultrakill.battalions[0].active &&
+            fabsf(g_ultrakill.battalions[0].pos[0] - 250.0f) < 5.0f &&
+            fabsf(g_ultrakill.battalions[0].pos[1] - 200.0f) < 5.0f));
+    uint32_t outp_before = g_delivery_stats.via_outpost;
+    g_recent_frame_dt = 0.016f;
+    for (int step = 0; step < 12; ++step) DrainTheaterSpawnQueue(game, director);
+    CHECK(g_delivery_stats.via_outpost == outp_before + 20u && g_spawn_queue.count == 0u);
+
+    /* Destroy the factory after admission. No deferred job survives it. */
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 8, cand_mid, players[0], 0) == 8);
+    unsigned before_destroyed = g_roster_calls;
+    g_mock_dead_entities[g_mock_dead_count++] = 6101u;
+    for (int step = 0; step < 8; ++step) DrainTheaterSpawnQueue(game, director);
+    CHECK(!g_spawn_queue.count && g_roster_calls == before_destroyed);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BOTS, 12, 8, cand_mid, players[0], 0) == 0);
+    g_mock_dead_count = 0;
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 3u * UK_EM_DESCRIPTOR_STRIDE, 0, UK_EM_DESCRIPTOR_STRIDE);
+
+    /* 8c) Seed living Squid Warp Gateway (0x7DF314C744F0D935ULL) at (245, 200, 10) -> Tier 2 Outpost Apron! */
+    SeedEntityWithTransform53(4u, 6202u, 0x7DF314C744F0D935ULL, 245.0f, 200.0f, 10.0f);
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot(game, 604.0);
+    CHECK(ChaosDispatchDiegeticPlatoon(game, director, CHAOS_SQUIDS, 12, 8, cand_mid, players[0], 0) == 8);
+    for (int step = 0; step < 6; ++step) DrainTheaterSpawnQueue(game, director);
+    CHECK(g_delivery_stats.via_outpost == outp_before + 28u && g_spawn_queue.count == 0u);
+    memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 4u * UK_EM_DESCRIPTOR_STRIDE, 0, UK_EM_DESCRIPTOR_STRIDE);
+    g_em_snap.valid = 0;
+    ChaosRefreshEmSnapshot(game, 605.0);
+
+    /* No physical source. Neither distance nor missing remote viewpoints
+     * authorize a raw spawn, including an old job already in the queue. */
+    unsigned before = g_roster_calls;
+    for (int f = 0; f < 2; ++f) {
+        for (int diff = 1; diff <= 12; ++diff) {
+            CHECK(!ChaosDispatchDiegeticPlatoonCore(game, director, f, diff, 8, NULL, 0u,
+                                                     players, avatars, 2, cand_horizon, players[0], 0, 0));
+            CHECK(!ChaosDispatchDiegeticPlatoon(game, director, f, diff, 8, cand_mid, players[0], 0));
+            CHECK(!EnqueueTheaterPlatoonEx(f, diff, 8, 0x3Cu, cand_mid, players[0], 1u));
+            CHECK(g_spawn_queue.count == 0u);
+        }
+    }
+    for (unsigned kind = 0; kind <= CHAOS_DELIVERY_OCCLUDED_DEFILADE; ++kind) {
+        ChaosSpawnJob j = {0};
+        j.delivery_kind = (uint8_t)kind;
+        memcpy(j.pos, cand_horizon, 12);
+        CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &j));
+        DrainTheaterSpawnQueue(game, director);
+        CHECK(!g_spawn_queue.count && g_roster_calls == before);
+    }
+    CHECK(g_delivery_stats.blocked_no_source >= 6u);
+    CHECK(!g_delivery_stats.visible_bare_ground && !g_delivery_stats.via_occluded_defilade);
+
+    /* A busy transport queue must resume normal deliveries without factories. */
+    uint32_t empty = 0;
+    memcpy((void*)(em + 0x918u), &empty, 4u);
+    for (int side = 0; side < 2; ++side) {
+        role = side ? HF_SESSION_HOST : HF_SESSION_SOLO;
+        for (int diff = 1; diff <= 11; ++diff) {
+            alias_level[CD_LG_DIFFICULTY_OFF] = (uint8_t)diff;
+            g_host_opts.active_mode = diff & 1 ? CD_MODE_EMPIRE : CD_MODE_CLONES;
+            for (int f = 0; f < 2; ++f) {
+                clock_state.age += 25.0;
+                unsigned prev = g_transport_calls;
+                WriteU32((uintptr_t)g_pass_comp_mem + 0x10u, 0u);
+                CHECK(ChaosDispatchDiegeticPlatoonCore(game, director, f, diff, 4, NULL, 0u,
+                                                        players, avatars, 2, cand_mid, players[0], 0, 1) == 4);
+                CHECK(g_transport_calls == prev + 1 && g_drop_zones[0].ship_bound);
+                CHECK(!g_delivery_stats.visible_bare_ground);
+                ServiceChaosDropZones(game, 1);
+                g_pending.active = 0;
+            }
+        }
+    }
+    alias_level[CD_LG_DIFFICULTY_OFF] = 12u;
+    /* 9) Telemetry proof: CHAOS_SPAWN_SUMMARY & CHAOS_THEATER_TELEMETRY log all 6 diegetic counters with visible_bare_ground=0! */
+    g_log53_spawn_summary_diegetic = 0u;
+    g_log53_theater_telemetry_diegetic = 0u;
+    g_spawn_log_agg.window_total = 1u;
+    FlushChaosSpawnSummary("diegetic53_proof");
+    uint8_t* live_ctx = (uint8_t*)calloc(1, 0xAF000u);
+    uint8_t* live_lg  = (uint8_t*)calloc(1, 0x3000u);
+    memcpy(g_arena_game + UK_CONTEXT_RVA, &live_ctx, 8u);
+    memcpy(live_ctx + UK_CONTEXT_LG_OFF, &live_lg, 8u);
+    live_lg[CD_LG_DIFFICULTY_OFF] = 12u;
+    g_ultrakill.telemetry_accum_s = 16.0f;
+    ServiceUltrakillTheater(game, director, CHAOS_BUGS, 12, players, 1, 0.1f);
+    CHECK(g_log53_spawn_summary_diegetic >= 1u);
+    CHECK(g_log53_theater_telemetry_diegetic >= 1u);
+    CHECK(g_delivery_stats.visible_bare_ground == 0u);
+
+    memset(g_arena_game + UK_CONTEXT_RVA, 0, 8u);
+    free(live_lg);
+    free(live_ctx);
+    uint32_t q_zero = 0u;
+    memcpy((void*)(em + 0x918u), &q_zero, 4u);
+    memset(&g_owned_alias, 0, sizeof g_owned_alias);
+    ownership_test_api = saved_own_api;
+    hf = saved;
+    ResetMissionState();
+}
+
+int main(void)
+{
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    HfApi api = {0};
+    api.version = 20;
+    api.size = sizeof api;
+    api.build_id = Build;
+    api.mod_folder = Folder;
+    api.log = Log;
+    api.set_status = Status;
+    api.subscribe = Subscribe;
+    api.on_game_thread = OnTick;
+    api.on = OnEvent;
+    api.session = Session;
+    api.game_state = GameState;
+    api.read = MockRead;
+    api.write = MockWrite;
+    api.module_base = MockModuleBase;
+    api.read_code = MockReadCode;
+    api.global = MockGlobal;
+    api.load_package = OwnershipLoadPackage;
+    api.function = OwnershipFunction;
+    api.get_live = OwnershipLive;
+    api.spawn_explosion = MockSpawnExplosion;
+    api.is_authority = MockIsAuthority;
+    api.entity_of_network = MockEntityOfNetwork;
+    hf = &api;
+    ownership_test_api = &api;
+    self = (HfMod*)&ownership_test_api;
+    InterlockedExchange(&g_phase, PHASE_ACTIVE);
+
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 12u);
+    ResetMockCountersAndModState();
+    TestCoopAndSoloWaveCoalescerAndVariety53();
+    TestD12NullPlanning53();
+    TestBugBreach4SlotCoalescing53();
+    TestTouchdownEscortAndShootDownCancellation53();
+    TestSeafPelicanPassengerHookPassthrough53();
+    TestPhysicalOutpostAndTelemetry53();
+    printf("PASS %u 0.5.53 diegetic spawn delivery and physical source checks\n", checks);
+    return 0;
+}

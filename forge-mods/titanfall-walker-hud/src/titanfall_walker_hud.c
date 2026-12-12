@@ -1,4 +1,4 @@
-/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.2)
+/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.5)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 17+ (built against SDK v20).
  *
  * Client-side per-player Titanfall-inspired walker cockpit visor HUD (HfScreen / HfDraw)
@@ -179,6 +179,7 @@ static volatile LONG g_sessionEnded = 0;
 static volatile LONG g_cacheEpoch = 1;
 static volatile LONG g_activeWalkerEntity = 0; /* Published by camera thread for game-thread telemetry */
 static volatile LONG g_fpCameraActive = 0;     /* 1 iff Tfh actively owns local_poses[0] in 1P canopy view */
+static volatile LONG g_camReacquireLogs = 0;
 
 static TfhStepFn g_origStep;
 static TfhSubStepFn g_origSubStep;
@@ -201,6 +202,8 @@ typedef int (*TfhPeerQueryBasePoseFn)(
     const float raw_pose[16],
     float out_base[16],
     int consume);
+typedef int (*TfhPeerPreviousPositionFn)(uintptr_t world, uint32_t cam_ref, float xyz[3]);
+static TfhPeerPreviousPositionFn g_peerEcpPreviousPosition = NULL;
 static HMODULE g_peerEcpMod = NULL;
 static TfhPeerQueryBasePoseFn g_peerEcpQueryBase = NULL;
 #ifdef TFH_UNIT_TEST
@@ -232,6 +235,7 @@ static struct {
     uint32_t cam_scan_step;
     uint32_t cam_best_ref;
     float cam_best_sq;
+    uint32_t cam_mismatch_streak;
 
     uintptr_t walker_unit;
     uint32_t walker_ref;
@@ -242,7 +246,7 @@ static struct {
     int first_person;
     int first_person_refused;
     int hud_hidden;
-    int hud_requested_open;
+
     int prev_dual_down;
     int prev_hud_down;
 
@@ -434,10 +438,13 @@ static int TfhQueryPeerBasePose(
     if (cur == NULL) {
         g_peerEcpMod = NULL;
         g_peerEcpQueryBase = NULL;
+        g_peerEcpPreviousPosition = NULL;
         return 0;
     }
     if (cur != g_peerEcpMod) {
         g_peerEcpMod = cur;
+        g_peerEcpPreviousPosition = (TfhPeerPreviousPositionFn)(uintptr_t)GetProcAddress(
+            cur, "hellforge_ecp_peek_last_written_pos");
         g_peerEcpQueryBase = (TfhPeerQueryBasePoseFn)(uintptr_t)GetProcAddress(cur, "hellforge_ecp_query_base_pose");
     }
     return g_peerEcpQueryBase != NULL ? g_peerEcpQueryBase(world, cam_ref, raw_pose, out_base, consume) : 0;
@@ -780,14 +787,24 @@ static int TfhLocalPoseValid(const float p[16], TfhVec3* out_pos, TfhVec3* out_f
     return 1;
 }
 
+static SRWLOCK g_screenLock = SRWLOCK_INIT;
+static volatile LONG g_screenRequested = 0;
+
+static int TfhScreenRequested(void)
+{
+    return InterlockedCompareExchange(&g_screenRequested, 0, 0) != 0;
+}
+
 static void TfhSetScreenVisible(int want_open)
 {
     if (g_screenId <= 0 || !g_hf || !g_hf->screen_show || !g_mod) return;
-    int norm = want_open ? 1 : 0;
-    if (g_cam.hud_requested_open != norm) {
-        g_cam.hud_requested_open = norm;
+    AcquireSRWLockExclusive(&g_screenLock);
+    int norm = want_open && !InterlockedCompareExchange(&g_disarmed, 0, 0) &&
+               !InterlockedCompareExchange(&g_sessionEnded, 0, 0);
+    if (InterlockedExchange(&g_screenRequested, norm) != norm) {
         g_hf->screen_show(g_mod, g_screenId, norm);
     }
+    ReleaseSRWLockExclusive(&g_screenLock);
 }
 
 static void TfhPublishPoseTelemetry(const TfhPoseTelemetry* pt)
@@ -829,7 +846,10 @@ static void TfhRestoreBasePoseIfNeeded(void)
 
 static void TfhResetCameraCache(void)
 {
-    TfhRestoreBasePoseIfNeeded();
+    if (!InterlockedCompareExchange(&g_disarmed, 0, 0) &&
+        !InterlockedCompareExchange(&g_sessionEnded, 0, 0)) {
+        TfhRestoreBasePoseIfNeeded();
+    }
     TfhSetScreenVisible(0);
     InterlockedExchange(&g_activeWalkerEntity, 0);
     InterlockedExchange(&g_fpCameraActive, 0);
@@ -882,6 +902,46 @@ static int TfhEnsureRaycastReady(void)
     return 1;
 }
 
+static int TfhProbeCameraUnitCandidate(uintptr_t world, uintptr_t arr, uint32_t idx, TfhVec3 rpos)
+{
+    uintptr_t u = 0u;
+    if (!TfhReadPtr(arr + (uintptr_t)idx * sizeof(uintptr_t), &u) || u < 0x10000u) return 0;
+    if (TfhUnitCamCount(u) <= 0) return 0;
+    uint32_t uref = 0u;
+    if (!TfhReadU32(u + TFH_UNIT_REF_OFFSET, &uref) || uref == 0u) return 0;
+
+    float best_d2 = 1e30f;
+    float wm[16];
+    if (TfhUnitWorldPose(u, 0u, wm)) {
+        float dx = wm[12] - rpos.x, dy = wm[13] - rpos.y, dz = wm[14] - rpos.z;
+        float d2_w = dx * dx + dy * dy + dz * dz;
+        if (isfinite(d2_w) && d2_w < best_d2) best_d2 = d2_w;
+    }
+
+    uintptr_t cg = TfhUnitGraph(u), lposes = 0u;
+    float lp[16];
+    if (cg >= 0x10000u && TfhReadPtr(cg + TFH_GRAPH_LOCAL_POSES, &lposes) &&
+        TfhRead(lposes, lp, sizeof(lp))) {
+        float dxl = lp[9] - rpos.x, dyl = lp[10] - rpos.y, dzl = lp[11] - rpos.z;
+        float d2_l = dxl * dxl + dyl * dyl + dzl * dzl;
+        if (isfinite(d2_l) && d2_l < best_d2) best_d2 = d2_l;
+
+        float peer_base[16];
+        if (TfhQueryPeerBasePose(world, uref, lp, peer_base, 0)) {
+            float dxp = peer_base[9] - rpos.x, dyp = peer_base[10] - rpos.y, dzp = peer_base[11] - rpos.z;
+            float d2_p = dxp * dxp + dyp * dyp + dzp * dzp;
+            if (isfinite(d2_p) && d2_p < best_d2) best_d2 = d2_p;
+        }
+    }
+
+    if (best_d2 < g_cam.cam_best_sq) {
+        g_cam.cam_best_sq = best_d2;
+        g_cam.cam_best_ref = uref;
+        return 1;
+    }
+    return 0;
+}
+
 static uint32_t TfhStepFindRenderCameraSliced(uintptr_t world)
 {
     uint32_t count = 0u;
@@ -895,42 +955,60 @@ static uint32_t TfhStepFindRenderCameraSliced(uintptr_t world)
 
     if (g_cam.cam_scan_step == 0u) {
         g_cam.cam_best_ref = 0u;
-        g_cam.cam_best_sq = 324.0f; /* 18m^2 radius matching empire-camera-pullback */
+        g_cam.cam_best_sq = 4.0f;
+    }
+
+    /* Probe low-index hot prefix (units[0..7]) first so primary 3P camera 0x00000001 re-acquires in < 3 us. */
+    uint32_t hot_limit = count < TFH_CAM_HOT_PREFIX_COUNT ? count : TFH_CAM_HOT_PREFIX_COUNT;
+    for (uint32_t h = 0u; h < hot_limit; h++) {
+        TfhProbeCameraUnitCandidate(world, arr, h, rpos);
+        if (g_cam.cam_best_ref != 0u && g_cam.cam_best_sq <= 0.25f) {
+            uint32_t found = g_cam.cam_best_ref;
+            g_cam.cam_best_ref = 0u;
+            g_cam.cam_best_sq = 4.0f;
+            g_cam.cam_scan_step = 0u;
+            return found;
+        }
     }
 
     uint32_t limit = (count + 1u) / 2u;
-    uint32_t inspected = 0u;
+    if (g_cam.cam_scan_step >= limit) {
+        g_cam.cam_scan_step = 0u;
+        g_cam.cam_best_ref = 0u;
+        g_cam.cam_best_sq = 4.0f;
+    }
+
+    uint32_t inspected = hot_limit;
     while (inspected < TFH_CAM_SCAN_SLICE_MAX && g_cam.cam_scan_step < limit) {
         for (int side = 0; side < 2 && inspected < TFH_CAM_SCAN_SLICE_MAX; side++) {
             uint32_t idx = (side == 0) ? (count - 1u - g_cam.cam_scan_step) : g_cam.cam_scan_step;
             if (side == 1 && idx == (count - 1u - g_cam.cam_scan_step)) continue;
+            if (idx < hot_limit) continue;
             inspected++;
 
-            uintptr_t u = 0u;
-            if (!TfhReadPtr(arr + (uintptr_t)idx * sizeof(uintptr_t), &u) || u < 0x10000u) continue;
-            if (TfhUnitCamCount(u) <= 0) continue;
-            uint32_t uref = 0u;
-            float wm[16];
-            if (!TfhReadU32(u + TFH_UNIT_REF_OFFSET, &uref) || uref == 0u) continue;
-            if (!TfhUnitWorldPose(u, 0u, wm)) continue;
-            float dx = wm[12] - rpos.x, dy = wm[13] - rpos.y, dz = wm[14] - rpos.z;
-            float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < g_cam.cam_best_sq) {
-                g_cam.cam_best_sq = d2;
-                g_cam.cam_best_ref = uref;
-                if (d2 < 0.0025f) {
-                    g_cam.cam_scan_step = 0u;
-                    return uref;
-                }
+            TfhProbeCameraUnitCandidate(world, arr, idx, rpos);
+            if (g_cam.cam_best_ref != 0u && g_cam.cam_best_sq <= 0.25f) {
+                uint32_t found = g_cam.cam_best_ref;
+                g_cam.cam_best_ref = 0u;
+                g_cam.cam_best_sq = 4.0f;
+                g_cam.cam_scan_step = 0u;
+                return found;
             }
         }
         g_cam.cam_scan_step++;
     }
 
-    if (g_cam.cam_scan_step >= limit) {
+    if (g_cam.cam_best_ref != 0u) {
         uint32_t found = g_cam.cam_best_ref;
+        g_cam.cam_best_ref = 0u;
+        g_cam.cam_best_sq = 4.0f;
         g_cam.cam_scan_step = 0u;
         return found;
+    }
+
+    if (g_cam.cam_scan_step >= limit) {
+        g_cam.cam_scan_step = 0u;
+        g_cam.cam_best_sq = 4.0f;
     }
     return 0u;
 }
@@ -1050,13 +1128,15 @@ static void TfhApplyCameraAndTelemetryStep(void)
     LONG epoch = InterlockedCompareExchange(&g_cacheEpoch, 0, 0);
     if (InterlockedCompareExchange(&g_sessionEnded, 0, 0) != 0 ||
         InterlockedCompareExchange(&g_disarmed, 0, 0) != 0) {
-        if (g_cam.seen_epoch != epoch || g_cam.hud_requested_open || g_cam.has_last_written) {
+        if (g_cam.seen_epoch != epoch || TfhScreenRequested() || g_cam.has_last_written) {
             g_cam.seen_epoch = epoch;
             TfhResetCameraCache();
         }
         return;
     }
     if (g_cam.seen_epoch != epoch) {
+        /* A full mission transition may have elapsed between render steps. */
+        g_cam.has_last_written = 0;
         g_cam.seen_epoch = epoch;
         TfhResetCameraCache();
     }
@@ -1098,7 +1178,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     uintptr_t avatar_link = 0u;
     if (!avatar_graph || !TfhReadPtr(avatar_graph + TFH_GRAPH_LINK_PARENT, &avatar_link) || avatar_link == 0u) {
         /* Local player is on foot (or unmounted) -> close HUD & restore any 1P pose immediately. */
-        if (g_cam.mounted_prev || g_cam.hud_requested_open || g_cam.has_last_written ||
+        if (g_cam.mounted_prev || TfhScreenRequested() || g_cam.has_last_written ||
             InterlockedCompareExchange(&g_fpCameraActive, 0, 0) != 0) {
             TfhRestoreBasePoseIfNeeded();
             TfhSetScreenVisible(0);
@@ -1117,7 +1197,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     uintptr_t walker_unit = TfhResolveMountedWalker(world, avatar_link, &walker_ent);
     if (!walker_unit) {
         /* Mounted in a non-walker (Hellpod, Pelican, FRV) -> keep HUD shut. */
-        if (g_cam.mounted_prev || g_cam.hud_requested_open || g_cam.has_last_written ||
+        if (g_cam.mounted_prev || TfhScreenRequested() || g_cam.has_last_written ||
             InterlockedCompareExchange(&g_fpCameraActive, 0, 0) != 0) {
             TfhRestoreBasePoseIfNeeded();
             TfhSetScreenVisible(0);
@@ -1163,7 +1243,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     }
 
     if (is_atst && !g_opts.enable_on_atst) {
-        if (g_cam.mounted_prev || g_cam.hud_requested_open || g_cam.has_last_written ||
+        if (g_cam.mounted_prev || TfhScreenRequested() || g_cam.has_last_written ||
             InterlockedCompareExchange(&g_fpCameraActive, 0, 0) != 0) {
             TfhRestoreBasePoseIfNeeded();
             TfhSetScreenVisible(0);
@@ -1220,8 +1300,9 @@ static void TfhApplyCameraAndTelemetryStep(void)
     float base_pose[16];
     int was_unoverwritten = 0;
     int from_peer_ecp = 0;
-    if (g_cam.has_last_written && g_cam.last_written_world == world &&
-        g_cam.last_written_cam_ref == g_cam.cam_ref && TfhPoseMatches12(raw_pose, g_cam.last_written_pose)) {
+    int had_previous = g_cam.has_last_written && g_cam.last_written_world == world &&
+                       g_cam.last_written_cam_ref == g_cam.cam_ref;
+    if (had_previous && TfhPoseMatches12(raw_pose, g_cam.last_written_pose)) {
         memcpy(base_pose, g_cam.last_base_pose, sizeof(base_pose));
         was_unoverwritten = 1;
     } else if (TfhQueryPeerBasePose(world, g_cam.cam_ref, raw_pose, base_pose, 0)) {
@@ -1231,6 +1312,99 @@ static void TfhApplyCameraAndTelemetryStep(void)
     } else {
         memcpy(base_pose, raw_pose, sizeof(base_pose));
         g_cam.has_last_written = 0;
+    }
+
+    /* Per-frame O(1) active-viewport camera re-validation against world + TFH_WORLD_RENDER_POSE (+0x230920).
+     * World::render stores the previous frame's displaced pose. A fresh engine pose, a wall
+     * clamp or a peer bypass can be several metres away even without a viewport change. */
+    {
+        float rpose[16];
+        if (TfhRead(world + TFH_WORLD_RENDER_POSE, rpose, sizeof(rpose)) &&
+            isfinite(rpose[12]) && isfinite(rpose[13]) && isfinite(rpose[14])) {
+            float dxb = rpose[12] - base_pose[9];
+            float dyb = rpose[13] - base_pose[10];
+            float dzb = rpose[14] - base_pose[11];
+            float sq_base = dxb * dxb + dyb * dyb + dzb * dzb;
+
+            float dxr = rpose[12] - raw_pose[9];
+            float dyr = rpose[13] - raw_pose[10];
+            float dzr = rpose[14] - raw_pose[11];
+            float sq_raw = dxr * dxr + dyr * dyr + dzr * dzr;
+
+            float active_sq = fminf(sq_base, sq_raw);
+            float previous[3];
+            if (had_previous) {
+                memcpy(previous, &g_cam.last_written_pose[9], sizeof(previous));
+            }
+            /* QueryBasePose above resolves both peer exports when we do not own the pose. */
+            if (had_previous || (g_peerEcpPreviousPosition &&
+                                 g_peerEcpPreviousPosition(world, g_cam.cam_ref, previous))) {
+                float dx = rpose[12] - previous[0];
+                float dy = rpose[13] - previous[1];
+                float dz = rpose[14] - previous[2];
+                active_sq = fminf(active_sq, dx * dx + dy * dy + dz * dz);
+            }
+            if (active_sq > 1.0f) {
+                g_cam.cam_mismatch_streak++;
+            } else {
+                g_cam.cam_mismatch_streak = 0u;
+            }
+
+            if (active_sq > 4.0f || g_cam.cam_mismatch_streak >= 2u) {
+                uint32_t stale_ref = g_cam.cam_ref;
+                if (was_unoverwritten) {
+                    g_setLocalPose(stale_ref, 0, base_pose);
+                    g_updateUnit(world, cam_unit);
+                }
+                g_cam.cam_ref = 0u;
+                g_cam.cam_mismatch_streak = 0u;
+                g_cam.has_last_written = 0;
+                g_cam.cam_scan_step = 0u;
+                g_cam.cam_best_ref = 0u;
+                g_cam.cam_best_sq = 4.0f;
+
+                uint32_t new_ref = TfhStepFindRenderCameraSliced(world);
+                if (new_ref == 0u || new_ref == stale_ref) {
+                    g_cam.cam_ref = 0u;
+                    InterlockedExchange(&g_fpCameraActive, 0);
+                    TfhPoseTelemetry pending_pt;
+                    memset(&pending_pt, 0, sizeof(pending_pt));
+                    pending_pt.mounted = 1;
+                    pending_pt.is_atst = is_atst;
+                    pending_pt.hud_hidden_by_user = g_cam.hud_hidden;
+                    TfhPublishPoseTelemetry(&pending_pt);
+                    TfhSetScreenVisible(g_opts.hud_enabled && !g_cam.hud_hidden);
+                    return;
+                }
+                g_cam.cam_ref = new_ref;
+                if (g_hf->log && InterlockedIncrement(&g_camReacquireLogs) <= 128) {
+                    g_hf->log(
+                        g_mod,
+                        "TFH_HUD camera_reacquired world=0x%llX old_cam_ref=0x%08X cam_ref=0x%08X active_sq=%.2f",
+                        (unsigned long long)world,
+                        stale_ref,
+                        g_cam.cam_ref,
+                        active_sq);
+                }
+                cam_unit = g_lookupUnit(g_cam.cam_ref);
+                cam_graph = cam_unit ? TfhUnitGraph(cam_unit) : 0u;
+                lposes = 0u;
+                if (!cam_graph || !TfhReadPtr(cam_graph + TFH_GRAPH_LOCAL_POSES, &lposes) ||
+                    !TfhRead(lposes, raw_pose, sizeof(raw_pose))) {
+                    g_cam.cam_ref = 0u;
+                    g_cam.has_last_written = 0;
+                    InterlockedExchange(&g_fpCameraActive, 0);
+                    return;
+                }
+                was_unoverwritten = 0;
+                from_peer_ecp = 0;
+                if (TfhQueryPeerBasePose(world, g_cam.cam_ref, raw_pose, base_pose, 0)) {
+                    from_peer_ecp = 1;
+                } else {
+                    memcpy(base_pose, raw_pose, sizeof(base_pose));
+                }
+            }
+        }
     }
 
     TfhVec3 cam_pos, cam_fwd;
@@ -1460,9 +1634,7 @@ static void TfhUpdateArmForState(uint32_t state)
         InterlockedExchange(&g_disarmed, 1);
         InterlockedExchange(&g_fpCameraActive, 0);
         InterlockedIncrement(&g_cacheEpoch);
-        if (g_screenId > 0 && g_hf && g_hf->screen_show && g_mod) {
-            g_hf->screen_show(g_mod, g_screenId, 0);
-        }
+        TfhSetScreenVisible(0);
         TfhClearWalkers();
     }
 }
@@ -1570,7 +1742,7 @@ static void TfhTryInstallHooks(void)
     if (g_hf->set_status) {
         g_hf->set_status(g_mod, "ready (AT-TE tactical visor + F7 1P/3P optics)");
     }
-    g_hf->log(g_mod, "titanfall-walker-hud v0.1.2: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
+    g_hf->log(g_mod, "titanfall-walker-hud v0.1.5: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
               g_hookedRva, g_screenId, g_opts.dual_view_vk);
 }
 
@@ -1635,7 +1807,7 @@ HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* api, HfMod* mod, uint32_t re
     g_origStep = NULL;
     g_origSubStep = NULL;
     if (g_screenId > 0 && api && api->size >= offsetof(HfApi, screen_show) + sizeof(void*) && api->screen_show) {
-        api->screen_show(mod, g_screenId, 0);
+        TfhSetScreenVisible(0);
     }
     TfhClearWalkers();
     TfhClearCustomWalkers();
@@ -1663,6 +1835,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     g_hf = api;
     g_mod = mod;
     g_screenId = 0;
+    InterlockedExchange(&g_screenRequested, 0);
     g_hookInstalled = 0;
     g_hookedRva = 0u;
     g_origStep = NULL;

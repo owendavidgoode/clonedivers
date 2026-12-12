@@ -13,16 +13,20 @@
 #include "clonedivers_host_options.h"
 
 #define CC_BUILD "25480438"
-#define CC_VERSION "1.0.6-clonedivers.9"
+#define CC_VERSION "1.0.6-clonedivers.10"
 #define CC_DEFAULT_ENDPOINT 120
-#define CC_THEATER_NATURAL_DECAY_S 22.0f
+#define CC_DEFAULT_NATURAL_DECAY_S 15
+#define CC_THEATER_NATURAL_DECAY_S 20.0f
+#define CC_MIN_TEMPLATE_DECAY_S 4.0f
+#define CC_MIN_PHASE2_SETTLE_S 3.5f
+#define CC_CRITICAL_MIN_SETTLE_S 1.75f
 #define CC_COUNT(a) (sizeof(a)/sizeof((a)[0]))
 #define CC_STRIDE 22096u
 #define CC_DECAY_OFFSET 0x541Cu
 static const HfApi *hf;
 static HfMod *self;
 typedef struct CcConfig { int enabled, seconds, extra_cleanup; } CcConfig;
-static CcConfig config={1,5,1};
+static CcConfig config={1,CC_DEFAULT_NATURAL_DECAY_S,1};
 
 static char g_host_opts_path[CD_HOST_OPTIONS_MAX_PATH];
 static uint64_t g_host_opts_mtime;
@@ -30,7 +34,7 @@ static uint64_t g_session_menu_edit_mtime;
 static int g_host_opts_loaded;
 static uint64_t g_next_host_opts_poll;
 static int g_was_host;
-static int g_corpse_turbo_reaper = 1;
+static int g_corpse_turbo_reaper = 0;
 static int g_corpse_explicit_delay = -1;
 static CdHostOptions g_last_host_opts;
 static int g_last_host_opts_init;
@@ -74,7 +78,7 @@ static int cc_explicit_delay_seconds(void)
     return g_corpse_explicit_delay;
 }
 
-static float cc_effective_decay_seconds(void)
+static float cc_raw_requested_delay_seconds(void)
 {
     int exp_delay=cc_explicit_delay_seconds();
     if(cc_theater_active_now())
@@ -85,15 +89,18 @@ static float cc_effective_decay_seconds(void)
     return (float)((exp_delay>=0)?exp_delay:config.seconds);
 }
 
+static float cc_effective_decay_seconds(void)
+{
+    float raw=cc_raw_requested_delay_seconds();
+    if(raw>=(float)CC_DEFAULT_ENDPOINT)return (float)CC_DEFAULT_ENDPOINT;
+    return fmaxf(CC_MIN_TEMPLATE_DECAY_S,raw);
+}
+
 static float cc_effective_reaper_base_seconds(void)
 {
-    int exp_delay=cc_explicit_delay_seconds();
-    if(cc_theater_active_now())
-    {
-        if(exp_delay>=0)return (float)exp_delay;
-        return CC_THEATER_NATURAL_DECAY_S;
-    }
-    return (float)((exp_delay>=0)?exp_delay:config.seconds);
+    float raw=cc_raw_requested_delay_seconds();
+    if(raw>=(float)CC_DEFAULT_ENDPOINT)return (float)CC_DEFAULT_ENDPOINT;
+    return fmaxf(CC_MIN_PHASE2_SETTLE_S,raw);
 }
 
 #ifdef CC_UNIT_TEST
@@ -167,6 +174,19 @@ static int cc_any_held(void)
 
 #include "factory_cleanup.h"
 
+static float cc_configured_decay_for_log(const CdHostOptions *ho)
+{
+    if(cc_in_mission_now())return cc_effective_decay_seconds();
+    if(g_corpse_explicit_delay>=0)
+    {
+        if(g_corpse_explicit_delay>=CC_DEFAULT_ENDPOINT)return (float)CC_DEFAULT_ENDPOINT;
+        return fmaxf(CC_MIN_TEMPLATE_DECAY_S,(float)g_corpse_explicit_delay);
+    }
+    if(ho&&cd_host_options_is_ultrakill(ho))return CC_THEATER_NATURAL_DECAY_S;
+    if(config.seconds>=CC_DEFAULT_ENDPOINT)return (float)CC_DEFAULT_ENDPOINT;
+    return fmaxf(CC_MIN_TEMPLATE_DECAY_S,(float)config.seconds);
+}
+
 static void cc_load_host_options_initial(const char *folder)
 {
     g_host_opts_path[0]='\0';
@@ -188,8 +208,8 @@ static void cc_load_host_options_initial(const char *folder)
         g_corpse_turbo_reaper=ho.corpse_turbo_reaper?1:0;
         g_host_opts_mtime=ho.mtime_100ns;
         g_host_opts_loaded=1;
-        hf->log(self,"Host options loaded (%s): fasterCorpseCleanup=%s delay=%d turbo=%d preset=%s",
-            g_host_opts_path,config.enabled?"true":"false",config.seconds,g_corpse_turbo_reaper,cd_theater_preset_name(ho.theater_preset));
+        hf->log(self,"Host options loaded (%s): fasterCorpseCleanup=%s effective_delay=%.2fs explicit_delay=%d standard_delay=%d turbo=%d preset=%s",
+            g_host_opts_path,config.enabled?"true":"false",cc_configured_decay_for_log(&ho),g_corpse_explicit_delay,config.seconds,g_corpse_turbo_reaper,cd_theater_preset_name(ho.theater_preset));
     }
     else if(rc<0)
     {
@@ -263,8 +283,8 @@ static void cc_menu(uint64_t now)
             .default_value=1,.min=0,.max=1,.step=1,.on_change=cc_menu_changed};
         CrMenuOption delay={.size=sizeof delay,.type=CR_MENU_SLIDER,.id=seconds_id,
             .mod_id=on.mod_id,.mod_name=on.mod_name,.label="Corpse cleanup delay (seconds)",
-            .description="0 requests the earliest cleanup. 1 to 119 selects seconds, counting the initial death stage. Removal waits until the game confirms a corpse, so long death animations can still add time. 120 restores original timers. Default: 5 seconds.",
-            .default_value=5,.min=0,.max=120,.step=1,.on_change=cc_menu_changed};
+            .description="0 requests earliest safe cleanup (clamped to 4s ragdoll floor). 1 to 119 selects seconds, counting the initial death stage. Removal waits until the game confirms a corpse and ragdoll settles. 120 restores original timers. Default: 15 seconds (20s on D12 theater).",
+            .default_value=CC_DEFAULT_NATURAL_DECAY_S,.min=0,.max=120,.step=1,.on_change=cc_menu_changed};
         CrMenuOption extra={.size=sizeof extra,.type=CR_MENU_TOGGLE,.id=extra_id,
             .mod_id=on.mod_id,.mod_name=on.mod_name,.label="Extra corpse cleanup",
             .description="Also clears corpses that linger after their timers. Turn off to use timer changes only and skip extra corpse checks and removal requests. Some wrecks may then remain longer. Default: on.",
@@ -334,9 +354,9 @@ static void cc_poll_host_options(void)
     g_corpse_turbo_reaper=ho.corpse_turbo_reaper?1:0;
     if(next.enabled!=config.enabled||next.seconds!=config.seconds||g_corpse_turbo_reaper!=prev_turbo||g_corpse_explicit_delay!=prev_exp_delay||ho.theater_preset!=prev_preset)
     {
-        hf->log(self,"Host options reloaded: fasterCorpseCleanup=%s delay=%d turbo=%d preset=%s",
-            next.enabled?"true":"false",next.seconds,g_corpse_turbo_reaper,cd_theater_preset_name(ho.theater_preset));
         cc_accept_config(&next);
+        hf->log(self,"Host options reloaded: fasterCorpseCleanup=%s effective_delay=%.2fs explicit_delay=%d standard_delay=%d turbo=%d preset=%s",
+            config.enabled?"true":"false",cc_configured_decay_for_log(&ho),g_corpse_explicit_delay,config.seconds,g_corpse_turbo_reaper,cd_theater_preset_name(ho.theater_preset));
         cc_request_reload();
         cc_sync_menu_ui();
     }
@@ -394,7 +414,7 @@ static void cc_apply(unsigned index)
     if(on)
     {
         float req_s=cc_effective_decay_seconds();
-        float seconds=fminf(req_s,edit->before.maximum);
+        float seconds=fmaxf(CC_MIN_TEMPLATE_DECAY_S,fminf(req_s,edit->before.maximum));
         want.minimum=seconds;want.maximum=seconds;
     }
     if(!memcmp(&live,&want,sizeof live)){edit->held=on;edit->expected=want;edit->settled=1;return;}
@@ -473,7 +493,7 @@ static void cc_tick(HfMod *mod,float dt,void *user)
 
     uint64_t now=GetTickCount64();
     if(config_log_due&&now>=config_log_due)
-    {config_log_due=0;hf->log(self,"Cleanup %s; delay=%d seconds (120=original settings); extra cleanup=%s; menu provider manages saved values",config.enabled?"enabled":"disabled",config.seconds,config.extra_cleanup?"on":"off");}
+    {config_log_due=0;hf->log(self,"Cleanup %s; effective_delay=%.2fs (slider=%d, explicit=%d, 120=original settings); extra cleanup=%s; menu provider manages saved values",config.enabled?"enabled":"disabled",cc_effective_decay_seconds(),config.seconds,cc_explicit_delay_seconds(),config.extra_cleanup?"on":"off");}
     if(now>=g_next_host_opts_poll){g_next_host_opts_poll=now+1000;cc_poll_host_options();}
     {
         int cur_live_theater=cc_theater_active_now();
@@ -599,8 +619,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
        api->on(mod,HF_EVENT_GAME_LOADED,cc_factory_loaded,NULL)||
        api->on(mod,HF_EVENT_SESSION_END,cc_session_end,NULL))
     {cc_dispatch_inactive("event-failed",HFD_REFUSED);return 0;}
-    hf->log(self,"INIT Faster Corpse Cleanup " CC_VERSION "; build " CC_BUILD " sdk=16; host_gated=1 enabled=%d delay=%d extra_cleanup=%d",
-        config.enabled,config.seconds,config.extra_cleanup);
+    hf->log(self,"INIT Faster Corpse Cleanup " CC_VERSION "; build " CC_BUILD " sdk=16; host_gated=1 enabled=%d effective_delay=%.2fs explicit_delay=%d standard_delay=%d turbo=%d extra_cleanup=%d",
+        config.enabled,cc_configured_decay_for_log(g_host_opts_loaded?&g_last_host_opts:NULL),g_corpse_explicit_delay,config.seconds,g_corpse_turbo_reaper,config.extra_cleanup);
     startup=hfd_startup_ready(&cc_dispatch_startup);
     cc_dispatch_log("ready",startup,0,0);
     if(startup!=HFD_OK&&startup!=HFD_PENDING)

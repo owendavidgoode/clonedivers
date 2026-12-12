@@ -4,7 +4,7 @@ static void TestD12PhysicalAndGrace37(void){
  for(int i=0;i<3;++i){g_ultrakill.battalions[i].active=1;g_ultrakill.battalions[i].faction=0;g_ultrakill.battalions[i].unit_count=200;}
  CdAliasPool ledger=g_owned_alias;uint32_t free_before=g_em_snap.free_slots,walking=g_em_snap.walking_ai_slots;
  CHECK(ChooseTheaterPopulationFaction(game,CHAOS_BUGS,12,24)==CHAOS_BUGS);CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)==CHAOS_BOTS);CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,11,20)==CHAOS_BOTS);
- ChaosSpawnJob job={0};job.faction=0;job.row_slot=0;job.pos[0]=250;job.pos[1]=250;for(int i=0;i<20;++i)CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));
+ ChaosSpawnJob job={0};job.faction=0;job.row_slot=0;job.pos[0]=250;job.pos[1]=250;for(int i=0;i<20;++i)CHECK(FixturePushJob(&g_spawn_queue,&job));
  CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)!=CHAOS_BOTS);ChaosSpawnQueueReset(&g_spawn_queue);
  CHECK(!memcmp(&ledger,&g_owned_alias,sizeof ledger) && free_before==g_em_snap.free_slots && walking==g_em_snap.walking_ai_slots);
  role=HF_SESSION_HOST;CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)==CHAOS_BOTS); /*39 authoritative physical denominator*/role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;api37.version=16;CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24)==ChooseTheaterPopulationFaction(game,CHAOS_BUGS,12,24));api37.version=20;
@@ -17,7 +17,7 @@ static void TestD12PhysicalAndGrace37(void){
  alias_level[CD_LG_DIFFICULTY_OFF]=0;CHECK(ChaosD12GroundGraceActive(game) && g_d12_ground_grace.until==130);alias_level[CD_LG_DIFFICULTY_OFF]=12;
  avatar=77u+(1u<<22);ChaosUpdateD12GroundGrace(game,&avatar,1);CHECK(g_d12_ground_grace.until==230 && ChaosD12GroundGraceActive(game));
  /* Real queue drain cannot bypass renewed grace or erase accepted jobs/debt. */
- for(int i=0;i<4;++i)CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));unsigned requests=g_roster_calls;ChaosSpawnQueue before=g_spawn_queue;ledger=g_owned_alias;
+ for(int i=0;i<4;++i)CHECK(FixturePushJob(&g_spawn_queue,&job));unsigned requests=g_roster_calls;ChaosSpawnQueue before=g_spawn_queue;ledger=g_owned_alias;
  DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==requests && !memcmp(&before,&g_spawn_queue,sizeof before) && !memcmp(&ledger,&g_owned_alias,sizeof ledger));
  float player[4][3]={{100,100,20}};config.mission_budget=25000;g_ultrakill.surge_accum_s=2;ServiceUltrakillTheater(game,(uintptr_t)g_director_mem,CHAOS_BUGS,12,player,1,.016f);CHECK(g_roster_calls==requests && g_spawn_queue.count==4);
  clock_state.age=230;CHECK(!ChaosD12GroundGraceActive(game));DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls>requests && g_roster_calls-requests<=UK_MAX_SPAWNS_PER_FRAME && g_spawn_queue.count<4);
@@ -31,6 +31,6 @@ static void TestD12GraceActualTick37(void){
  Tick(self,.1f,NULL);CHECK(landed && g_d12_ground_grace.avatar && g_d12_ground_grace.ready && g_d12_ground_grace.until==30 && !g_roster_calls);uint32_t avatar=g_d12_ground_grace.avatar;
  for(int i=0;i<200;++i){Tick(self,.1f,NULL);CHECK(!g_roster_calls && g_d12_ground_grace.avatar==avatar && g_d12_ground_grace.until==30);}
  clock_state.age=29.999;Tick(self,0,NULL);CHECK(!g_roster_calls && g_d12_ground_grace.until==30);
- clock_state.age=30;Tick(self,0,NULL);Tick(self,0,NULL);CHECK(g_roster_calls>0 && !OwnedAliasLane(game,0));
+ clock_state.age=30;Tick(self,0,NULL);CHECK(g_transport_calls>0 && !g_roster_calls);clock_state.age=34.5;Tick(self,1.2f,NULL);clock_state.age=39.5;Tick(self,0,NULL);CHECK(g_roster_calls>0 && !OwnedAliasLane(game,0));
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();printf("D12_GRACE37 actual_Tick_collect_living_ready=1 landingreset_preserves30s=1 repeated200sameavatar_noextension=1 boundary30_constructorprogress=1\n");
 }

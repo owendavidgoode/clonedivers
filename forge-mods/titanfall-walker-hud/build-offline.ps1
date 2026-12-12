@@ -1,6 +1,6 @@
 param(
     [string]$ZigRoot = '',
-    [string]$SdkRoot = 'D:\HellForge\app\sdk'
+    [string]$SdkRoot = 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk'
 )
 $ErrorActionPreference = 'Stop'
 $mod = $PSScriptRoot

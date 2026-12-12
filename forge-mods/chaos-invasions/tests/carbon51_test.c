@@ -67,14 +67,20 @@ int main(void)
     ServiceChaosBugBreaches((uintptr_t)g_arena_game,1);
     CHECK(g_remove_entity_calls==3 && !g_spawn_queue.count);
 
-    /* Two active portals fall back to a ready ground cluster instead of losing the wave. */
+    /* 0.5.53: 4-portal pool coalesces nearby (<65 m, <6.0 s) top-ups and defers (0 bare-ground jobs) when all 4 busy! */
     CHECK(OpenChaosBugBreach((uintptr_t)g_arena_game,5,3,anchor,target,1)==3);
     CHECK(OpenChaosBugBreach((uintptr_t)g_arena_game,5,3,anchor,target,1)==3);
     unsigned spawns=g_req_entity_spawn_calls;
     CHECK(EnqueueTheaterPlatoonEx(CHAOS_BUGS,5,3,0x24,anchor,target,1)==3);
     CHECK(g_req_entity_spawn_calls==spawns && g_spawn_queue.count==9);
     unsigned ground_jobs=0;for(unsigned i=0;i<g_spawn_queue.count;++i)if(!g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP].breach_id)++ground_jobs;
-    CHECK(ground_jobs==3);ServiceChaosBugBreaches((uintptr_t)g_arena_game,1);ChaosSpawnQueueReset(&g_spawn_queue);
+    CHECK(ground_jobs==0);
+    float anchor3[3]={400,250,10},anchor4[3]={550,250,10},anchor5[3]={700,250,10};
+    CHECK(OpenChaosBugBreach((uintptr_t)g_arena_game,5,3,anchor3,target,1)==3);
+    CHECK(OpenChaosBugBreach((uintptr_t)g_arena_game,5,3,anchor4,target,1)==3);
+    CHECK(EnqueueTheaterPlatoonEx(CHAOS_BUGS,5,3,0x24,anchor5,target,1)==0);
+    for(unsigned i=0;i<g_spawn_queue.count;++i)CHECK(g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP].breach_id!=0);
+    ServiceChaosBugBreaches((uintptr_t)g_arena_game,1);ChaosSpawnQueueReset(&g_spawn_queue);
     ChaosSpawnJob filler={0};while(g_spawn_queue.count<UK_SPAWN_QUEUE_CAP)CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&filler));
     unsigned removals=g_remove_entity_calls;
     CHECK(!OpenChaosBugBreach((uintptr_t)g_arena_game,5,3,anchor,target,1));

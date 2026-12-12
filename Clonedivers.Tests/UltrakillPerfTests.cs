@@ -189,20 +189,36 @@ internal static class UltrakillPerfTests
 
         var cwOpts = HostMutatorConfig.BuildOptions("standard", "standard", true, "clone-wars");
         HostMutatorConfig.Write(installRoot, cwOpts);
+        var cwJson = File.ReadAllText(HostMutatorConfig.GetFilePath(installRoot));
         var cwRead = HostMutatorConfig.Read(installRoot);
         check(cwRead.IsUltrakillTheater &&
               cwRead.TheaterPreset == "clone-wars" &&
               cwRead.ChaosIntensity == "clone-wars" &&
               cwRead.HeavySeaf == "clone-wars" &&
               cwRead.FasterCorpseCleanup &&
-              cwRead.CorpseDelaySeconds == 0 &&
-              cwRead.CorpseTurboReaper == true &&
+              cwRead.CorpseDelaySeconds == null &&
+              cwRead.CorpseTurboReaper == null &&
+              !cwJson.Contains("corpseDelaySeconds", StringComparison.Ordinal) &&
+              !cwJson.Contains("corpseTurboReaper", StringComparison.Ordinal) &&
               cwRead.TargetActiveUnits == 820 &&
               cwRead.VirtualTheaterBudget == 2050 &&
               (cwRead.TargetActiveUnits + cwRead.VirtualTheaterBudget) == 2870 &&
               cwRead.MapRadiusPermille == 920 &&
               cwRead.SeafWaveCeiling == 78,
-              "Clone Wars HostMutatorOptions round-trips 2,870 combined theater budget (820 real + 2,050 virtual < 1,024 GwNav::Bots), 920 permille map radius, and 0.0s turbo corpse reaper");
+              "Clone Wars HostMutatorOptions round-trips 2,870 combined theater budget (820 real + 2,050 virtual < 1,024 GwNav::Bots), 920 permille map radius, and natural corpse persistence (null delay/turbo)");
+
+        var cwCleanupOff = HostMutatorConfig.BuildOptions("standard", "standard", fasterCorpseCleanup: false, "clone-wars");
+        HostMutatorConfig.Write(installRoot, cwCleanupOff);
+        var cwCleanupOffRead = HostMutatorConfig.Read(installRoot);
+        var ukCleanupOff = HostMutatorConfig.BuildOptions("standard", "standard", fasterCorpseCleanup: false, "level12-ultrakill");
+        check(!cwCleanupOff.FasterCorpseCleanup &&
+              !cwCleanupOffRead.FasterCorpseCleanup &&
+              cwCleanupOffRead.CorpseDelaySeconds == null &&
+              cwCleanupOffRead.CorpseTurboReaper == null &&
+              !ukCleanupOff.FasterCorpseCleanup &&
+              ukCleanupOff.CorpseDelaySeconds == null &&
+              ukCleanupOff.CorpseTurboReaper == null,
+              "Clone Wars & Level 12 ULTRAKILL HostMutatorConfig.BuildOptions honors fasterCorpseCleanup=false and leaves CorpseDelaySeconds/CorpseTurboReaper null");
     }
 
     static async Task TestUltrakillRuntimeProfileAsync(string dir, Action<bool, string> check)

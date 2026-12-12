@@ -38,3 +38,23 @@ static const uint64_t cc_owned_aliases[]={
     UINT64_C(0x9b9f34a7d441eee1), /* clonedivers/chaos/v34/owned_squids_11 */
     UINT64_C(0xd8217967af040989), /* clonedivers/chaos/v34/owned_bugs_11 */
 };
+
+/* 12 heavy enemy resource hashes omitted from cc_targets[142] (shared native
+ * HealthComponentData records): 6 Automaton Hulks (cha_lieutenant_*),
+ * 5 Terminid Chargers (cha_charger*), and 1 Impaler (cha_impaler).
+ * Recognized here for symmetric Phase-2 wreck cleanup under >75% EM occupancy
+ * without touching their HealthComponentData templates. */
+static const uint64_t cc_supplementary_heavy_wrecks[]={
+    UINT64_C(0x96ba14c9ebb49ce1), /* cha_lieutenant_base (Hulk) */
+    UINT64_C(0x3e0537d606438fea), /* cha_lieutenant_bruiser */
+    UINT64_C(0x137988cea16458f7), /* cha_lieutenant_scorcher */
+    UINT64_C(0x1e66ee1f6f7fd00e), /* cha_lieutenant_obliterator */
+    UINT64_C(0x6dab2eadf5d8b692), /* cha_lieutenant_firebomber */
+    UINT64_C(0x1897bdd32105d2dc), /* cha_lieutenant_jet */
+    UINT64_C(0x1a7fcdff98c664b0), /* cha_charger_base (Charger) */
+    UINT64_C(0xa05bd1ec67b3ac4c), /* cha_charger_behemoth */
+    UINT64_C(0x6b202392f4ab605e), /* cha_charger_spore */
+    UINT64_C(0x3aff5fd7d5450b99), /* cha_charger_variant */
+    UINT64_C(0x0ab7b92b131c228c), /* cha_charger_rupture */
+    UINT64_C(0xdcf8e74212fbee3b), /* cha_impaler (Impaler) */
+};

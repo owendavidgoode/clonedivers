@@ -16,7 +16,7 @@ static void TestD12HostCardinality42(void){
  CdAliasPool debt=g_owned_alias;unsigned sends=g_mock_send_calls;
  CHECK(D12RatioAdmission(game,1,32)==32);
  float a[3]={250,250,20},target[3]={100,100,20};
- CHECK(EnqueueTheaterPlatoonEx(1,12,32,0x3c,a,target,0)==32);
+ CHECK(FixtureEnqueuePlatoonEx(1,12,32,0x3c,a,target,0)==32);
  CHECK(D12RatioAdmission(game,1,24)==8);
  CHECK(!memcmp(&debt,&g_owned_alias,sizeof debt) && sends==g_mock_send_calls);
  ChaosSpawnQueueReset(&g_spawn_queue);Host42View(40,40,80);

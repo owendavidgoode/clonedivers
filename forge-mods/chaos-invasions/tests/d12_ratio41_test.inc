@@ -31,10 +31,10 @@ static void TestD12Ratio41(void){
  Ratio41View(0,0,80); CHECK(ChaosCloneWarsD12Active());
  CHECK(D12RatioAdmission(game,1,32)==32);
  CdAliasPool debt=g_owned_alias; unsigned raw=g_em_snap.walking_ai_slots;
- CHECK(EnqueueTheaterPlatoonEx(1,12,32,0x3c,a,target,0)==32);
+ CHECK(FixtureEnqueuePlatoonEx(1,12,32,0x3c,a,target,0)==32);
  CHECK(D12RatioAdmission(game,1,24)==8);
  CHECK(g_em_snap.walking_ai_slots==raw && !memcmp(&debt,&g_owned_alias,sizeof debt));
- CHECK(EnqueueTheaterPlatoonEx(1,12,24,0x3c,a,target,0)==8);
+ CHECK(FixtureEnqueuePlatoonEx(1,12,24,0x3c,a,target,0)==8);
  CHECK(!D12RatioAdmission(game,1,24));
  ChaosSpawnQueueReset(&g_spawn_queue);Ratio41View(40,40,80);
  CHECK(ChoosePhysicalTheaterPopulationFaction(game,2,12,24)<0);
@@ -47,7 +47,7 @@ static void TestD12Ratio41(void){
  D12Setup38(80);Ratio41View(0,0,80);uintptr_t em=0;CHECK(ReadPtr(game+CHAOS_ENCOUNTER_RVA,&em));
  WriteU32(em+0x918,8);unsigned ships=g_transport_calls;
  DispatchChaosWave(game,(uintptr_t)g_director_mem,1,12,24,a,target);
- CHECK(g_transport_calls==ships && g_spawn_queue.count==24 && !g_d12_cargo_troops[1]);
+ CHECK(g_transport_calls==ships && g_spawn_queue.count==0 && !g_d12_cargo_troops[1]);
  ChaosSpawnQueueReset(&g_spawn_queue);Ratio41View(0,0,0);
  g_d12_observation_cache.view.possible[2]=98;g_d12_observation_cache.view.unknown[2]=98;
  CHECK(!D12RatioAdmission(game,0,24) && !D12RatioAdmission(game,1,24));

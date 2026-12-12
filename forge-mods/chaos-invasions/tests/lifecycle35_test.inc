@@ -39,6 +39,7 @@ static void TestLifecycle35TwoMissions(void){
     ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);int planned[3];CHECK(ChaosReadPlannedPopulation(planned));CHECK(planned[0]==0 && planned[1]==0 && OwnedAliasDebt(0)==12 && OwnedAliasDebt(1)==12);
     mixed_alias_count=0;memset(mixed_alias_actors,0,sizeof mixed_alias_actors);g_mock.spawn_roster_row=MixedAliasConstructor;g_mock.alive_override=MixedAliasAlive;g_prng_state=0xc0ffee;
     unsigned born=0,killed=0,tolerant=0;int first=-1;
+    FixtureNormalFactories();
     for(int second=0;second<1200;++second){Tick(self,1,NULL);
         for(unsigned i=0;i<mixed_alias_count;++i){MixedAliasActor* actor=&mixed_alias_actors[i];uint8_t* rec=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(500u+i)*UK_EM_DESCRIPTOR_STRIDE;
             if(!actor->born && clock_state.age-actor->issued>=5){actor->born=1;memcpy(rec+8,&actor->entity,4);HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=actor->entity;e.resource=actor->resource;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);g_em_snap.valid=0;++born;}
@@ -70,17 +71,17 @@ static void TestLifecycle35VariantAndPackageWait(void){
     CHECK(!OwnedAliasRowForJob(game,0,11) && !OwnedAliasRowForJob(game,1,8));
     mixed_alias_count=0;memset(mixed_alias_actors,0,sizeof mixed_alias_actors);g_mock.spawn_roster_row=MixedAliasConstructor;ChaosSpawnQueueReset(&g_spawn_queue);
     ChaosSpawnJob job={0};job.pos[0]=250;job.pos[1]=250;
-    for(int n=0;n<4;++n){job.faction=(uint32_t)(n%2);job.row_slot=job.faction?8:11;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));}
+    for(int n=0;n<4;++n){job.faction=(uint32_t)(n%2);job.row_slot=job.faction?8:11;CHECK(FixturePushJob(&g_spawn_queue,&job));}
     unsigned before=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);
     CHECK(g_roster_calls==before+4 && g_owned_alias.original_uncertain[0]==2 && g_owned_alias.original_uncertain[1]==2 && !g_normal_uncertain[0] && !g_normal_uncertain[1]);
-    job.faction=0;job.row_slot=11;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));job.row_slot=1;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);
+    job.faction=0;job.row_slot=11;CHECK(FixturePushJob(&g_spawn_queue,&job));job.row_slot=1;CHECK(FixturePushJob(&g_spawn_queue,&job));DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);
     CHECK(g_roster_calls==before+5 && !g_spawn_queue.count && g_owned_alias.pending[0]==1); /* unsent exhausted job canceled, supported progresses */
     for(int f=0;f<2;++f)for(int draw=0;draw<100;++draw){uint32_t roles[6];int slots[6];PickRoleArrayAndRowsEx(f,11,4,roles,slots,1);for(int n=0;n<4;++n)CHECK(slots[n]!=(f?8:11));}
     HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=230001;e.resource=kCdAliasSpecs[33].base;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);CHECK(g_owned_alias.original_uncertain[0]==2);
     ResetMissionState();CHECK(g_owned_alias.original_uncertain[0]==2 && g_owned_alias.original_uncertain[1]==2 && g_owned_alias.pending[0]==1);
     g_mock.spawn_roster_row=MockSpawnRosterRow;memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();FullAliasSetup(CHAOS_BUGS);game=(uintptr_t)g_arena_game;
     int index=-1;for(int i=0;i<g_lookup_count;++i)if(g_lookup_hashes[i]==kCdAliasSpecs[6*3].base)index=i;CHECK(index>=0);uint64_t package=g_lookup_recs[index].pkg0;AddExeResidentPkg(package,1,0);
-    mixed_alias_count=0;memset(mixed_alias_actors,0,sizeof mixed_alias_actors);g_mock.spawn_roster_row=MixedAliasConstructor;ChaosSpawnQueueReset(&g_spawn_queue);job.faction=0;job.row_slot=6;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));job.faction=1;job.row_slot=1;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));before=g_roster_calls;
+    mixed_alias_count=0;memset(mixed_alias_actors,0,sizeof mixed_alias_actors);g_mock.spawn_roster_row=MixedAliasConstructor;ChaosSpawnQueueReset(&g_spawn_queue);job.faction=0;job.row_slot=6;CHECK(FixturePushJob(&g_spawn_queue,&job));job.faction=1;job.row_slot=1;CHECK(FixturePushJob(&g_spawn_queue,&job));before=g_roster_calls;
     DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before+1 && g_spawn_queue.count==1 && g_owned_alias.pending[1]==1 && !g_owned_alias.pending[0]);
     AddExeResidentPkg(package,1,4);DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before+2 && !g_spawn_queue.count && g_owned_alias.pending[0]==1);
     printf("LIFECYCLE35_VARIANTS originals_two_each=4 permanentU=4 no_callback_release=1 exhausted_unsent_cancel=1 supported_progress=1 heavy_missing_package_wait=retained_then_drained\n");
@@ -98,8 +99,8 @@ static void TestLifecycle35CombinedHardCaps(void){
     memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
 static void TestLifecycle35FallbackOwnershipBlock(void){
-    const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);Life35RemoveAlias(0,11);ChaosSpawnQueueReset(&g_spawn_queue);ChaosSpawnJob j={0};j.faction=0;j.row_slot=11;j.pos[0]=250;j.pos[1]=250;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&j));
-    unsigned before=g_roster_calls;HandleHostMigration(1,0);HandleHostMigration(0,1);CHECK(!g_spawn_queue.count);CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&j));DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before && g_spawn_queue.count==1 && !g_owned_alias.original_uncertain[0]);
+    const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);Life35RemoveAlias(0,11);ChaosSpawnQueueReset(&g_spawn_queue);ChaosSpawnJob j={0};j.faction=0;j.row_slot=11;j.pos[0]=250;j.pos[1]=250;CHECK(FixturePushJob(&g_spawn_queue,&j));
+    unsigned before=g_roster_calls;HandleHostMigration(1,0);HandleHostMigration(0,1);CHECK(!g_spawn_queue.count);CHECK(FixturePushJob(&g_spawn_queue,&j));DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before && g_spawn_queue.count==1 && !g_owned_alias.original_uncertain[0]);
     g_normal_migration_block=0;g_owned_alias.ambiguous=0;g_owned_alias.blocked=1;DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before && g_spawn_queue.count==1 && !g_owned_alias.original_uncertain[0]);
     g_owned_alias.blocked=0;g_normal_ownership_known=0;DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before && g_spawn_queue.count==1 && !g_owned_alias.original_uncertain[0]);
     printf("LIFECYCLE35_FALLBACK_GUARD truehosttransition_collision_hotload=blocked nativecalls0=1 debt_not_erased=1\n");
@@ -108,6 +109,7 @@ static void TestLifecycle35FallbackOwnershipBlock(void){
 static void TestLifecycle35RealMixedFallback(void){
     const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);Life35RemoveAlias(0,11);Life35RemoveAlias(1,8);mixed_alias_count=0;memset(mixed_alias_actors,0,sizeof mixed_alias_actors);g_mock.spawn_roster_row=MixedAliasConstructor;g_mock.alive_override=MixedAliasAlive;g_prng_state=0xc0ffee;
     unsigned born=0,killed=0,original=0,tolerant=0;int first=-1;
+    FixtureNormalFactories();
     for(int second=0;second<1200;++second){Tick(self,1,NULL);
         for(unsigned i=0;i<mixed_alias_count;++i){MixedAliasActor* actor=&mixed_alias_actors[i];uint8_t* rec=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(500u+i)*UK_EM_DESCRIPTOR_STRIDE;
             if(!actor->born && clock_state.age-actor->issued>=5){actor->born=1;memcpy(rec+8,&actor->entity,4);HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=actor->entity;e.resource=actor->resource;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);g_em_snap.valid=0;++born;
@@ -166,7 +168,7 @@ static void TestLifecycle35PureHealthObservation(void){
 }
 
 static void TestLifecycle35KnownRespawnRetry(void){
-    const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);uint32_t respawning=2,active=3;g_mock_alive=0;memcpy(g_pm_mem+0x2e0,&respawning,4);Seconds(110);
+    const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);FixtureNormalFactories();uint32_t respawning=2,active=3;g_mock_alive=0;memcpy(g_pm_mem+0x2e0,&respawning,4);Seconds(110);
     CHECK(!g_roster_calls && clock_state.next-clock_state.age<=20.0 && clock_state.attempts>=3);
     unsigned before=g_roster_calls;double resumed=clock_state.age;g_mock_alive=1;memcpy(g_pm_mem+0x2e0,&active,4);Seconds(20);CHECK(g_roster_calls>before && clock_state.age-resumed<=20.0);
     before=g_roster_calls;g_mock_alive=0;g_mock_fail_read_addr=(uintptr_t)g_pm_mem+0x2e0;g_mock_fail_read_countdown=0;clock_state.next=clock_state.age;Seconds(1);CHECK(g_roster_calls==before && clock_state.next-clock_state.age>100);g_mock_fail_read_addr=0;

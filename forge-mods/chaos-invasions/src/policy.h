@@ -1,9 +1,9 @@
-/* Chaos Invasions 0.5.52 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
+/* Chaos Invasions 0.5.53 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
  * Pure C helpers have no engine dependencies and are directly unit-tested offline. */
 #ifndef CHAOS_POLICY_H
 #define CHAOS_POLICY_H
 
-#define CHAOS_MOD_VERSION "0.5.52"
+#define CHAOS_MOD_VERSION "0.5.53"
 #define CHAOS_HAS_CLONE_WARS_D12_RATIO 1
 #define CHAOS_D12_CW_FOREIGN_DIVISOR 2
 #define CHAOS_D12_CW_FOREIGN_FLOOR 20
@@ -11,7 +11,12 @@
 #define CHAOS_D12_CW_NATIVE_STARVATION_FLOOR 70
 #define CHAOS_D12_CW_NATIVE_REINFORCE_BATCH 12
 #define CHAOS_D12_CW_MIN_TRANSPORT_SQ 4
-#define CHAOS_D12_CW_TRANSPORT_CD_S 30.0
+#define CHAOS_D12_CW_TRANSPORT_CD_S 8.0
+#define CHAOS_D12_CW_TRANSPORT_GLOBAL_STAGGER_S 4.0
+#define CHAOS_DIEGETIC_MIN_SHIP_BATCH 6
+#define CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH 4
+#define CHAOS_DIEGETIC_DRY_SPELL_S 15.0
+#define CHAOS_DIEGETIC_MIN_BREACH_BATCH 8
 #define CHAOS_D12_CARGO_WINDOW_TTL_S 60.0
 #define CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS 3u
 
@@ -736,6 +741,34 @@ static int ChaosIsTransportResource(uint64_t resource)
            resource == 0xD84FFC32A6E640A8ull || /* Automaton Dropship */
            resource == 0x74E2285C01DA4F71ull || /* illuminate_dropship */
            resource == 0x2AD2E055DAD21F6Eull;   /* illuminate_invasionship */
+}
+
+static inline int ChaosIsBotFabricatorResource(uint64_t resource)
+{
+    return resource == 0x4232EE48E2CFD24EULL || /* Bulk Fabricator */
+           resource == 0xA8AE6952B375EF6CULL || /* Gunship Fabricator (cyborg_gunship_spawner) */
+           resource == 0x5158E582FBEB26BDULL || /* spawner_factory_conscript_airborne */
+           resource == 0x22CC0ED4CEB9CB68ULL || /* spawner_factory_conscript_assault */
+           resource == 0xF0B98FB953B13960ULL || /* spawner_factory_conscript_base */
+           resource == 0xA1A7B76B29088843ULL || /* spawner_factory_conscript_phalanx */
+           resource == 0x4FB8EB356AC8553EULL;   /* spawner_factory_conscript_standard */
+}
+
+static inline int ChaosIsSquidOutpostResource(uint64_t resource)
+{
+    return resource == 0x2AD2E055DAD21F6EULL || /* illuminate_invasionship (parked Warp Ship) */
+           resource == 0xB3C9CDB79DC17937ULL || /* il_spawner_ship (Warp Ship spawner) */
+           resource == 0x7DF314C744F0D935ULL || /* il_spawner_portal (Warp Gateway) */
+           resource == 0xA8B999A49716BF41ULL;   /* il_spawner_guy_staff */
+}
+
+static inline int ChaosIsWalkerResource(uint64_t resource)
+{
+    return resource == 0x79E4B3D2DA5E45E3ULL || /* EXO-45 Patriot (Empire AT-ST & Clones AT-TE) */
+           resource == 0xC2D449ECF7FACAB1ULL || /* EXO-49 Emancipator (Clones AT-TE) */
+           resource == 0x7B2326F6FD9C8069ULL || /* EXO-51 Lumberer */
+           resource == 0x35DBF54F016F3624ULL || /* EXO-55 Breakthrough */
+           resource == 0x058E6DC1D55C0720ULL;   /* EXO-45 alt */
 }
 
 /* Known SEAF trooper unit resource hashes (MurmurHash64A seed 0 of content/fac_super_earth/cha_seaf/cha_battlefront_seaf*).

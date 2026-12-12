@@ -130,6 +130,7 @@ static uint8_t g_mock_hm_buckets[64 * 8];
 static uint8_t g_mock_hm_records[8 * ECP_HM_RECORD_STRIDE];
 
 static MockUnit g_cam_unit;
+static MockUnit g_drop_cam_unit;
 static MockUnit g_diver_unit;
 static MockUnit g_garment_unit;
 static MockUnit g_walker_unit;
@@ -254,12 +255,22 @@ static int MockSubscribe(HfMod* m, uint32_t kind, HfListener cb, void* user, int
     return 1;
 }
 
+static MockUnit *g_viewport = &g_cam_unit;
+
 static void MockOrigStep(void* app)
 {
     (void)app;
     g_orig_step_calls++;
     g_seen_err_in_orig = GetLastError();
     g_seen_csr_in_orig = _mm_getcsr();
+    /* Materialize the active camera graph and retain the rendered pose until next frame. */
+    const float *lp = g_viewport->local_poses[0];
+    float *wp = g_viewport->world_poses[0];
+    for (int row = 0; row < 4; row++) {
+        memcpy(wp + 4 * row, lp + 3 * row, 3 * sizeof(float));
+        wp[4 * row + 3] = row == 3 ? 1.0f : 0.0f;
+    }
+    memcpy(g_mock_world + ECP_WORLD_RENDER_POSE, wp, 16 * sizeof(float));
 }
 
 static void MockSetLocalPose(uint32_t ref, int32_t node, const float pose[16])
@@ -288,6 +299,7 @@ static uintptr_t MockLookupUnit(uint32_t ref)
 {
     if (ref == 0u) return 0;
     if (ref == g_cam_unit.ref) return (uintptr_t)&g_cam_unit;
+    if (g_drop_cam_unit.ref != 0u && ref == g_drop_cam_unit.ref) return (uintptr_t)&g_drop_cam_unit;
     if (ref == g_diver_unit.ref) return (uintptr_t)&g_diver_unit;
     if (ref == g_walker_unit.ref) return (uintptr_t)&g_walker_unit;
     if (ref == g_walker_unit_b.ref) return (uintptr_t)&g_walker_unit_b;
@@ -307,6 +319,7 @@ static float g_ray_self_max_z = 8.64f;
 static int g_ray_ext_hit_enabled = 0;
 static EcpVec3 g_ray_ext_hit_point = {0.0f, 0.0f, 0.0f};
 
+static unsigned g_ray_count;
 static int MockRaycast(
     uint32_t query,
     const float from[3],
@@ -324,6 +337,7 @@ static int MockRaycast(
         _mm_setcsr(_mm_getcsr() ^ 0x8000u); /* Flip flush-to-zero bit inside detour */
     }
     if (query != ECP_RAYCAST_QUERY_ID) return 0;
+    g_ray_count++;
     if (g_ray_self_hit_enabled && from && dir && from[1] >= g_ray_self_min_y && from[2] < g_ray_self_max_z) {
         result[0] = from[0] + dir[0] * g_ray_self_hit_dist;
         result[1] = from[1] + dir[1] * g_ray_self_hit_dist;
@@ -588,6 +602,7 @@ static void ResetHarnessScene(void)
     InterlockedExchange(&g_invalid_pose_calls, 0);
     InterlockedExchange(&g_rogue_vtable_calls, 0);
     g_update_unit_calls = 0;
+    memset(&g_drop_cam_unit, 0, sizeof(g_drop_cam_unit));
     memset(&g_walker_unit_b, 0, sizeof(g_walker_unit_b));
     g_log_count = 0;
     memset(g_log_history, 0, sizeof(g_log_history));
@@ -646,6 +661,10 @@ static void test_options_parser_and_bounds(const char* temp_dir)
     TEST_CHECK(opts.allow_experimental_spring_arm == 0, "default allow_experimental_spring_arm == false");
     TEST_NEAR(opts.walker_pullback_distance, 4.80f, 1e-4f, "default walker pullback clears enlarged hull");
     TEST_NEAR(opts.walker_lift_z, 2.40f, 1e-4f, "default walker lift clears enlarged hull");
+    TEST_NEAR(opts.atst_scaled_pullback_distance, 12.50f, 1e-4f, "default film-scale AT-ST pullback 12.50m");
+    TEST_NEAR(opts.atst_scaled_lift_z, 6.80f, 1e-4f, "default film-scale AT-ST lift 6.80m");
+    TEST_NEAR(opts.atst_scaled_shoulder_x, 1.15f, 1e-4f, "default film-scale AT-ST shoulder +1.15m");
+    TEST_NEAR(opts.atst_scaled_pitch_deg, -5.50f, 1e-4f, "default film-scale AT-ST pitch -5.50 deg");
 
     const char* raw_ini =
         "\xEF\xBB\xBF; UTF-8 BOM + comment\r\n"
@@ -889,6 +908,17 @@ static void test_walker_profiles_atte_atst_and_parked_rejection(void)
         TEST_CHECK(g_set_pose_calls == 1 && g_rt.active_profile == ECP_PROFILE_WALKER, "occupied walker triggers");
         TEST_NEAR(g_last_set_pose[10], -2.5f - g_opts.walker_pullback_distance, 1e-4f, "walker pullback Y");
         TEST_NEAR(g_last_set_pose[11], 2.4f + g_opts.walker_lift_z, 1e-4f, "walker dorsal lift Z");
+        g_mutate_cam_pose_in_place = 1;
+        for (int frame = 0; frame < 30; ++frame) {
+            InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, -2.5f, 2.4f);
+            EcpStepDetour(NULL);
+            TEST_CHECK(g_rt.cam_ref == g_cam_unit.ref && !g_rt.cam_mismatch_streak &&
+                       g_set_pose_calls == frame + 2 &&
+                       fabsf(g_cam_unit.local_poses[0][10] + 2.5f + g_opts.walker_pullback_distance) < 1e-4f,
+                       "AT-TE retains its offset on each fresh engine frame");
+        }
+        g_mutate_cam_pose_in_place = 0;
+        InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, -2.5f, 2.4f);
     }
 
     g_set_pose_calls = 0;
@@ -897,11 +927,12 @@ static void test_walker_profiles_atte_atst_and_parked_rejection(void)
     EcpStepDetour(NULL);
     TEST_CHECK(g_set_pose_calls == 1 && g_rt.active_profile == ECP_PROFILE_WALKER_ATST_SCALED,
         "film-scale 2.28x AT-ST auto-detected while aiming in 3P");
+    TEST_NEAR(g_last_set_pose[9], g_opts.atst_scaled_shoulder_x, 1e-4f, "AT-ST scaled right-shoulder X");
     TEST_NEAR(g_last_set_pose[10], -2.5f - g_opts.atst_scaled_pullback_distance, 1e-4f, "AT-ST scaled pullback Y");
     TEST_NEAR(g_last_set_pose[11], 2.4f + g_opts.atst_scaled_lift_z, 1e-4f, "AT-ST scaled lift Z");
 
     /* Raised AT-ST cab pilot (Z=6.52m, cur_link==0 fallback + high camera Z=6.80m):
-     * Must stay active AND lift cleanly above the 8.64m AT-ST cab roof to Z=10.00m without double-lifting! */
+     * Must stay active AND lift cleanly above the 9.04m AT-ST crown to Z=12.40m without double-lifting! */
     g_set_pose_calls = 0;
     g_diver_unit.graph.link_parent = 0;
     InitIdentityWorldMatrix(g_diver_unit.world_poses[0], 0.0f, 1.92f, 6.52f);
@@ -912,7 +943,7 @@ static void test_walker_profiles_atte_atst_and_parked_rejection(void)
     TEST_CHECK(g_set_pose_calls == 1 && g_rt.active_profile == ECP_PROFILE_WALKER_ATST_SCALED,
         "raised Z=6.52m AT-ST cab pilot + high Z=6.80m camera stays active without look-up dropout");
     TEST_NEAR(g_last_set_pose[11], ECP_ATST_SCALED_MAX_REL_Z, 1e-3f,
-        "elevated Z=6.80m AT-ST camera lifts above 8.64m cab roof and caps cleanly at Z=10.00m");
+        "elevated Z=6.80m AT-ST camera lifts above 9.04m crown and caps cleanly at Z=12.40m");
 }
 
 static void test_havok_wall_clamp_and_raycast_fail_closed(void)
@@ -1589,10 +1620,10 @@ static void test_live_bug_a_106node_atst_cab_clearance_and_self_hit_skip(void)
     InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, 2.60f, 6.80f);
     InitIdentityWorldMatrix((float*)(g_mock_world + ECP_WORLD_RENDER_POSE), 0.0f, 2.60f, 6.80f);
 
-    /* Enable near self-collider inside the AT-ST cab volume (Y >= -0.40m, Z < 8.64m -> d_hit = 0.15m <= 0.28m). */
+    /* Enable near self-collider inside the AT-ST cab volume (Y >= 0.10m, Z < 8.64m -> d_hit = 0.15m <= 0.28m). */
     g_ray_self_hit_enabled = 1;
     g_ray_self_hit_dist = 0.15f;
-    g_ray_self_min_y = -0.40f;
+    g_ray_self_min_y = 0.10f; /* Leave the hit inside r=3.20 about Y=3 even after a 0.15m ray step. */
     g_ray_self_max_z = 8.64f;
     g_set_pose_calls = 0;
 
@@ -1601,39 +1632,284 @@ static void test_live_bug_a_106node_atst_cab_clearance_and_self_hit_skip(void)
         "Live Bug A (1+2+4): 106-node AT-ST + cur_link==wwposes + d_hit=0.15m self-collider activates ECP_PROFILE_WALKER_ATST_SCALED");
     TEST_CHECK(g_rt.last_bypass == ECP_BYPASS_NONE && g_rt.raycast_hits == 0u,
         "Live Bug A (4): near cab self-collider skipped cleanly without wall_blocked or false raycast_hits");
-    TEST_CHECK(g_last_set_pose[11] > 8.64f, "Live Bug A (3): 3P camera Z clears 8.64m S2c AT-ST cab roof");
+    TEST_CHECK(g_last_set_pose[11] > 9.04f, "Live Bug A (3): 3P camera Z clears 9.04m S2c AT-ST crown");
     TEST_NEAR(g_last_set_pose[11], ECP_ATST_SCALED_MAX_REL_Z, 1e-3f,
-        "Live Bug A (3): cam_rel_z=6.80m lifts cleanly to Z=10.00m (+1.36m above 8.64m roof)");
+        "Live Bug A (3): cam_rel_z=6.80m lifts cleanly to Z=12.40m (+3.36m above 9.04m crown)");
+    TEST_NEAR(g_last_set_pose[9], g_opts.atst_scaled_shoulder_x, 1e-3f,
+        "Live Bug A (3): +1.15m right-shoulder offset applied");
     TEST_NEAR(g_last_set_pose[10], 2.60f - g_opts.atst_scaled_pullback_distance, 1e-3f,
-        "Live Bug A (3): full 4.80m pullback applied behind cab");
+        "Live Bug A (3): full 12.50m pullback applied behind cab");
 
-    /* Also verify chassis-height camera (cam_rel_z = 3.80m) clears 8.64m cab roof (3.80 + 5.80 = 9.60m > 8.64m)! */
+    /* Also verify chassis-height camera (cam_rel_z = 3.80m) clears 9.04m crown (3.80 + 6.80 = 10.60m > 9.04m)! */
     InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, -2.50f, 3.80f);
     InitIdentityWorldMatrix((float*)(g_mock_world + ECP_WORLD_RENDER_POSE), 0.0f, -2.50f, 3.80f);
     g_set_pose_calls = 0;
     EcpStepDetour(NULL);
-    TEST_CHECK(g_set_pose_calls == 1 && g_last_set_pose[11] > 8.64f,
-        "Live Bug A: cam_rel_z=3.80m also lifts to 9.60m (> 8.64m AT-ST cab roof)");
-    TEST_NEAR(g_last_set_pose[11], 3.80f + g_opts.atst_scaled_lift_z, 1e-3f, "cam_rel_z=3.80m exact 9.60m Z");
+    TEST_CHECK(g_set_pose_calls == 1 && g_last_set_pose[11] > 9.04f,
+        "Live Bug A: cam_rel_z=3.80m also lifts to 10.60m (> 9.04m AT-ST crown)");
+    TEST_NEAR(g_last_set_pose[11], 3.80f + g_opts.atst_scaled_lift_z, 1e-3f, "cam_rel_z=3.80m exact 10.60m Z");
 
-    /* Verify exterior cave ceiling beyond skip_pos STILL clamps safely (self-hit at 0.15m + ceiling at 4.60m along dir)! */
+    /* Verify exterior cave ceiling beyond skip_pos STILL clamps safely (self-hit at 0.15m + ceiling at 7.50m along dir)! */
     InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, 2.60f, 6.80f);
     InitIdentityWorldMatrix((float*)(g_mock_world + ECP_WORLD_RENDER_POSE), 0.0f, 2.60f, 6.80f);
-    EcpVec3 delta = ecp_v3(0.0f, -g_opts.atst_scaled_pullback_distance, ECP_ATST_SCALED_MAX_REL_Z - 6.80f);
+    EcpVec3 delta = ecp_v3(
+        g_opts.atst_scaled_shoulder_x,
+        -g_opts.atst_scaled_pullback_distance,
+        ECP_ATST_SCALED_MAX_REL_Z - 6.80f);
     EcpVec3 dir = delta;
     (void)ecp_normalize(&dir);
     g_ray_ext_hit_enabled = 1;
-    g_ray_ext_hit_point = ecp_add(ecp_v3(0.0f, 2.60f, 6.80f), ecp_scale(dir, 4.60f));
+    g_ray_ext_hit_point = ecp_add(ecp_v3(0.0f, 2.60f, 6.80f), ecp_scale(dir, 7.50f));
     g_set_pose_calls = 0;
     EcpStepDetour(NULL);
-    float expected_clamped_z = 6.80f + dir.z * (4.60f - g_opts.wall_safety_margin);
+    float expected_clamped_z = 6.80f + dir.z * (7.50f - g_opts.wall_safety_margin);
     TEST_CHECK(g_set_pose_calls == 1 && g_rt.raycast_hits == 1u,
         "Live Bug A (4): exterior overhang beyond skip_pos still increments raycast_hits and clamps");
     TEST_NEAR(g_last_set_pose[11], expected_clamped_z, 1e-3f,
-        "Live Bug A (4): exterior overhang clamped to exact 4.60m - 0.28m = 4.32m travel");
+        "Live Bug A (4): exterior overhang clamped to exact 7.50m - 0.28m = 7.22m travel");
 
     g_ray_self_hit_enabled = 0;
     g_ray_ext_hit_enabled = 0;
+}
+
+static void test_cf775894_hellpod_drop_camera_0x00400AE0_to_0x00000001_handoff(void)
+{
+    /* Reproduce playtest session cf775894e7934fc8bc0afff07231e52a exact failure mode:
+     *   1. units[0] = primary 3P camera 0x00000001 at (0.85, -3.80, 5.37)
+     *      units[3] = overhead Hellpod drop-in camera 0x00400AE0 at (0, 0, 120.0) pointing straight down (|fwd.z| > 0.94).
+     *   2. During Hellpod drop, world+0x230920 is (0, 0, 120.0) -> mod latches cam_ref = 0x00400AE0.
+     *   3. Hellpod lands: 0x00400AE0 is NEVER destroyed (g_lookupUnit(0x00400AE0) still succeeds!), while
+     *      the viewport switches world+0x230920 to 0x00000001 (0.85, -3.80, 5.37) and player boards AT-ST.
+     *   4. Verify same-frame hot-prefix re-acquisition of 0x00000001 (0 dropped frames), clean restoration of any
+     *      unoverwritten pose on stale camera, camera_reacquired log, and steady-state min(sq_game, sq_raw, sq_previous)==0 stability. */
+    ResetHarnessScene();
+    g_opts.lego_enabled = 0;
+    g_mutate_cam_pose_in_place = 1;
+
+    /* Primary 3P gameplay camera at units[0] (ref 0x00000001) */
+    InitMockUnit(&g_cam_unit, 0x00000001u, 0x465F4895F3DC98D1ULL, 1u, 1);
+    InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.85f, -3.80f, 5.37f);
+
+    /* Overhead Hellpod drop-in sky camera at units[3] (ref 0x00400AE0) pointing straight down (-Z) */
+    InitMockUnit(&g_drop_cam_unit, 0x00400AE0u, 0x465F4895F3DC98D1ULL, 1u, 1);
+    memset(g_drop_cam_unit.local_poses[0], 0, 64u);
+    g_drop_cam_unit.local_poses[0][0]  = 1.0f;
+    g_drop_cam_unit.local_poses[0][4]  = 0.04f;
+    g_drop_cam_unit.local_poses[0][5]  = -0.9992f; /* |cam_fwd.z| = 0.9992 > 0.94! */
+    g_drop_cam_unit.local_poses[0][7]  = 0.9992f;
+    g_drop_cam_unit.local_poses[0][8]  = 0.04f;
+    g_drop_cam_unit.local_poses[0][9]  = 0.0f;
+    g_drop_cam_unit.local_poses[0][10] = 0.0f;
+    g_drop_cam_unit.local_poses[0][11] = 120.0f;
+    g_drop_cam_unit.local_poses[0][12] = 1.0f;
+    g_drop_cam_unit.local_poses[0][13] = 1.0f;
+    g_drop_cam_unit.local_poses[0][14] = 1.0f;
+
+    /* 106-node S2c Empire AT-ST walker */
+    InitMockUnit(&g_walker_unit, 0x00400B10u, kEcpWalkerResources[0], 106u, 0);
+    g_walker_unit.node_names[12] = ECP_NODE_HASH_ATST_PELVIS;
+    InitIdentityWorldMatrix(g_walker_unit.world_poses[0], 0.0f, 0.0f, 0.0f);
+    InitIdentityWorldMatrix(g_walker_unit.world_poses[12], 0.0f, 0.0f, 1.90f);
+    RegisterMockEntityDescriptor(9u, kEcpWalkerResources[0], 0x2000B1u, g_walker_unit.ref, 0x9Bu, 1u);
+    HfSpawnEvent sp = {{sizeof(sp), HF_ON_SPAWN, 1}, 0x2000B1u, 0x9Bu, kEcpWalkerResources[0], 1u};
+    if (g_sub_spawn) g_sub_spawn((HfMod*)&g_mock_mod_obj, &sp, NULL);
+
+    g_mock_unit_list[0] = (uintptr_t)&g_cam_unit;      /* units[0] = 0x00000001 */
+    g_mock_unit_list[1] = (uintptr_t)&g_diver_unit;
+    g_mock_unit_list[2] = (uintptr_t)&g_walker_unit;
+    g_mock_unit_list[3] = (uintptr_t)&g_drop_cam_unit; /* units[3] = 0x00400AE0 */
+    g_mock_unit_count = 4u;
+    memcpy(g_mock_world + ECP_WORLD_UNITS_COUNT, &g_mock_unit_count, 4);
+
+    /* Phase 1: Hellpod drop-in frame — world+0x230920 is at drop camera (0, 0, 120.0) */
+    InitIdentityWorldMatrix((float*)(g_mock_world + ECP_WORLD_RENDER_POSE), 0.0f, 0.0f, 120.0f);
+    g_viewport = &g_drop_cam_unit;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.cam_ref == 0x00400AE0u && g_set_pose_calls == 0,
+        "cf775894 Phase 1: drop-in frame latches overhead Hellpod drop camera 0x00400AE0");
+
+    g_viewport = &g_cam_unit;
+    /* Phase 2: Hellpod lands & player boards AT-ST; the viewport switches world+0x230920 to 0x00000001
+     * while 0x00400AE0 stays alive at Z=120m! Must re-acquire 0x00000001 & apply AT-ST rig on THIS EXACT FRAME! */
+    g_diver_unit.graph.link_parent = g_walker_unit.graph.world_poses;
+    InitIdentityWorldMatrix((float*)(g_mock_world + ECP_WORLD_RENDER_POSE), 0.85f, -3.80f, 5.37f);
+    g_set_pose_calls = 0;
+    EcpStepDetour(NULL);
+
+    TEST_CHECK(g_rt.cam_ref == 0x00000001u,
+        "cf775894 Phase 2: immediately re-acquired primary 3P camera 0x00000001 in the same frame (0 dropped frames)");
+    TEST_CHECK(g_set_pose_calls == 1 && g_rt.active_profile == ECP_PROFILE_WALKER_ATST_SCALED && g_rt.applied_frames == 1u,
+        "cf775894 Phase 2: ECP_PROFILE_WALKER_ATST_SCALED activated on Frame 0 after drop-camera handoff");
+    TEST_CHECK(LogHistoryContains("ECP_CAMERA camera_reacquired") && LogHistoryContains("old_cam_ref=0x00400AE0 cam_ref=0x00000001"),
+        "cf775894 Phase 2: logged camera_reacquired transition from 0x00400AE0 to 0x00000001");
+
+    /* Phase 3: 30 consecutive live & paused displaced AT-ST frames -> min(sq_game, sq_raw, sq_previous) == 0.0f (zero false re-scans!) */
+    for (int f = 0; f < 30; f++) {
+        if ((f & 1) == 0) {
+            /* Engine refreshes local_poses[0] to un-displaced game_pose (0.85, -3.80, 5.37) */
+            InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.85f, -3.80f, 5.37f);
+        }
+        /* On odd frames, local_poses[0] holds our displaced pose (also retained by World::render), testing paused sub-ticks! */
+        float previous_y = ((float*)(g_mock_world + ECP_WORLD_RENDER_POSE))[13];
+        EcpStepDetour(NULL);
+        float xyz[3];
+        TEST_CHECK(hellforge_ecp_peek_last_written_pos((uintptr_t)g_mock_world, 1u, xyz) &&
+                   fabsf(xyz[1] - previous_y) < 1e-4f,
+                   "peer receives the previous rendered pose even after a fresh camera write");
+    }
+    TEST_CHECK(g_rt.cam_ref == 0x00000001u && g_rt.applied_frames == 31u && g_rt.cam_mismatch_streak == 0u,
+        "cf775894 Phase 3: zero false camera invalidations across 30 live & paused wide-pullback AT-ST frames");
+}
+
+static void test_wide_atst_rig_framing_zoom_tighten_and_hull_cylinder_skip(void)
+{
+    /* 1. Verify shipped options.ini matches pullback_options.h defaults (12.50, 6.80, 1.15, -5.50)!
+     *    Resolve relative to __FILE__ so running from another CWD never reads a different workspace's options.ini. */
+    EcpOptions shipped;
+    char ini_path[1024];
+    snprintf(ini_path, sizeof(ini_path), "%s", __FILE__);
+    char* sep1 = strrchr(ini_path, '\\');
+    char* sep2 = strrchr(ini_path, '/');
+    char* sep = (sep1 && sep2) ? (sep1 > sep2 ? sep1 : sep2) : (sep1 ? sep1 : sep2);
+    if (sep) {
+        *sep = '\0';
+        sep1 = strrchr(ini_path, '\\');
+        sep2 = strrchr(ini_path, '/');
+        sep = (sep1 && sep2) ? (sep1 > sep2 ? sep1 : sep2) : (sep1 ? sep1 : sep2);
+        if (sep) {
+            snprintf(sep + 1, sizeof(ini_path) - (size_t)(sep + 1 - ini_path), "options.ini");
+        }
+    }
+    int loaded_ini = ecp_options_load_file(&shipped, ini_path);
+    TEST_CHECK(loaded_ini == 1, "loaded shipped options.ini from mod root");
+    if (loaded_ini) {
+        TEST_NEAR(shipped.atst_scaled_pullback_distance, 12.50f, 1e-4f, "shipped options.ini AT-ST pullback == 12.50");
+        TEST_NEAR(shipped.atst_scaled_lift_z, 6.80f, 1e-4f, "shipped options.ini AT-ST lift_z == 6.80");
+        TEST_NEAR(shipped.atst_scaled_shoulder_x, 1.15f, 1e-4f, "shipped options.ini AT-ST shoulder_x == +1.15");
+        TEST_NEAR(shipped.atst_scaled_pitch_deg, -5.50f, 1e-4f, "shipped options.ini AT-ST pitch_deg == -5.50");
+    }
+
+    /* 2. Full 9.04m AT-ST frustum framing verification (-6 deg combat aim, vFOV = 0.96 rad / 55 deg):
+     *    Feet (Z=0.00m) AND Crown (Z=9.04m) simultaneously visible on screen, +2.00m right shoulder clears +-1.77m cab,
+     *    orthonormal det==+1.000000 rotation matrix, and 40m combat aim reticle centered near NDC_y ~ 0! */
+    ResetHarnessScene();
+    g_opts.lego_enabled = 0;
+    InitMockUnit(&g_walker_unit, 0x4000C0u, kEcpWalkerResources[0], 106u, 0);
+    InitIdentityWorldMatrix(g_walker_unit.world_poses[0], 0.0f, 0.0f, 0.0f);
+    RegisterMockEntityDescriptor(9u, kEcpWalkerResources[0], 0x2000C0u, g_walker_unit.ref, 0x9Cu, 1u);
+    HfSpawnEvent sp = {{sizeof(sp), HF_ON_SPAWN, 1}, 0x2000C0u, 0x9Cu, kEcpWalkerResources[0], 1u};
+    if (g_sub_spawn) g_sub_spawn((HfMod*)&g_mock_mod_obj, &sp, NULL);
+    g_mock_unit_list[2] = (uintptr_t)&g_walker_unit;
+    g_mock_unit_count = 3u;
+    memcpy(g_mock_world + ECP_WORLD_UNITS_COUNT, &g_mock_unit_count, 4);
+    g_diver_unit.graph.link_parent = g_walker_unit.graph.world_poses;
+
+    /* Vanilla walker camera at (+0.85, -3.80, +5.37) aiming -6 deg combat pitch */
+    const float aim_rad = -6.0f * 0.0174532925f;
+    memset(g_cam_unit.local_poses[0], 0, 64u);
+    g_cam_unit.local_poses[0][0]  = 1.0f;
+    g_cam_unit.local_poses[0][4]  = cosf(aim_rad);
+    g_cam_unit.local_poses[0][5]  = sinf(aim_rad);
+    g_cam_unit.local_poses[0][7]  = -sinf(aim_rad);
+    g_cam_unit.local_poses[0][8]  = cosf(aim_rad);
+    g_cam_unit.local_poses[0][9]  = 0.85f;
+    g_cam_unit.local_poses[0][10] = -3.80f;
+    g_cam_unit.local_poses[0][11] = 5.37f;
+    g_cam_unit.local_poses[0][12] = 1.0f;
+    g_cam_unit.local_poses[0][13] = 1.0f;
+    g_cam_unit.local_poses[0][14] = 1.0f;
+    g_cam_unit.cam.vertical_fov = 0.96f;
+    InitIdentityWorldMatrix((float*)(g_mock_world + ECP_WORLD_RENDER_POSE), 0.85f, -3.80f, 5.37f);
+
+    g_set_pose_calls = 0;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 1 && g_rt.active_profile == ECP_PROFILE_WALKER_ATST_SCALED,
+        "wide AT-ST rig applied");
+    TEST_NEAR(g_last_set_pose[9], 2.00f, 1e-2f, "right-shoulder X == +2.00m (clears +-1.77m cab & +1.46m cheek pod)");
+    TEST_CHECK(g_last_set_pose[10] < -15.8f && g_last_set_pose[11] > 11.8f &&
+               g_last_set_pose[11] <= ECP_ATST_SCALED_MAX_REL_Z + 1e-4f,
+        "wide AT-ST camera placed ~14m behind cab rear and capped cleanly at ECP_ATST_SCALED_MAX_REL_Z (12.40m)");
+
+    /* Check det(out_pose[0..8]) == +1.000000 */
+    EcpVec3 r_out = ecp_v3(g_last_set_pose[0], g_last_set_pose[1], g_last_set_pose[2]);
+    EcpVec3 f_out = ecp_v3(g_last_set_pose[3], g_last_set_pose[4], g_last_set_pose[5]);
+    EcpVec3 u_out = ecp_v3(g_last_set_pose[6], g_last_set_pose[7], g_last_set_pose[8]);
+    EcpVec3 cam_p = ecp_v3(g_last_set_pose[9], g_last_set_pose[10], g_last_set_pose[11]);
+    float det_out = ecp_dot(r_out, ecp_cross(f_out, u_out));
+    TEST_NEAR(det_out, 1.0f, 1e-5f, "pitched AT-ST camera 3x3 rotation has exact det == +1.000000");
+
+    /* Project AT-ST feet (0, 0, 0), crown (0, -1.13, 9.04), and 40m aim point along vanilla aim ray into NDC_y */
+    float tan_half_vfov = tanf(0.5f * g_cam_unit.cam.vertical_fov);
+    EcpVec3 to_feet = ecp_sub(ecp_v3(0.0f, 0.0f, 0.0f), cam_p);
+    float ndc_feet = ecp_dot(to_feet, u_out) / (ecp_dot(to_feet, f_out) * tan_half_vfov);
+    EcpVec3 to_crown = ecp_sub(ecp_v3(0.0f, -1.13f, 9.04f), cam_p);
+    float ndc_crown = ecp_dot(to_crown, u_out) / (ecp_dot(to_crown, f_out) * tan_half_vfov);
+    EcpVec3 aim_pt_40 = ecp_v3(0.85f, -3.80f + 40.0f * cosf(aim_rad), 5.37f + 40.0f * sinf(aim_rad));
+    EcpVec3 to_aim40 = ecp_sub(aim_pt_40, cam_p);
+    float ndc_aim40 = ecp_dot(to_aim40, u_out) / (ecp_dot(to_aim40, f_out) * tan_half_vfov);
+
+    TEST_CHECK(ndc_feet > -0.99f && ndc_feet < -0.70f, "AT-ST feet visible inside lower viewport (NDC_y > -1.0)");
+    TEST_CHECK(ndc_crown > -0.10f && ndc_crown < 0.30f, "AT-ST 9.04m crown framed cleanly with upper-half sky");
+    TEST_CHECK(fabsf(ndc_aim40) < 0.16f, "40m combat aim reticle centered near screen middle (|NDC_y| < 0.16)");
+
+    /* 3. Smooth narrow-FOV walker zoom tighten (0.45 <= cam_fov < 0.70 -> 0.82x pullback, 100% lift & shoulder) */
+    InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.85f, -3.80f, 5.37f);
+    InitIdentityWorldMatrix((float*)(g_mock_world + ECP_WORLD_RENDER_POSE), 0.85f, -3.80f, 5.37f);
+    g_cam_unit.cam.vertical_fov = 0.52f; /* Between 0.45f AT-ST min and 0.70f walker_fov_min */
+    g_set_pose_calls = 0;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 1 && g_rt.active_profile == ECP_PROFILE_WALKER_ATST_SCALED,
+        "narrow-FOV walker zoom (0.52 rad >= 0.45 rad) stays active instead of snapping into pelvis");
+    TEST_NEAR(g_last_set_pose[10], -3.80f - (12.50f * 0.82f), 1e-3f, "zoom tightens pullback smoothly by 0.82x (10.25m)");
+    TEST_NEAR(g_last_set_pose[9], 0.85f + 1.15f, 1e-3f, "zoom preserves 100% of +1.15m right-shoulder offset");
+    TEST_NEAR(g_last_set_pose[11], 5.37f + 6.80f, 1e-3f, "zoom preserves 100% of +6.80m lift_z");
+
+    g_cam_unit.cam.vertical_fov = 0.40f; /* Below 0.45f -> bypasses cleanly */
+    g_set_pose_calls = 0;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 0 && g_rt.last_bypass == ECP_BYPASS_FOV, "FOV < 0.45 rad bypasses with ECP_BYPASS_FOV");
+
+    /* 4. Self-hull cylinder (r=3.20m, z=9.50m) skips a lifted cheek weapon collider hit even at d_hit=5.85m (> 5.50m)! */
+    g_cam_unit.cam.vertical_fov = 0.96f;
+    InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, 4.80f, 6.60f);
+    InitIdentityWorldMatrix((float*)(g_mock_world + ECP_WORLD_RENDER_POSE), 0.0f, 4.80f, 6.60f);
+    /* First cast hits lifted cheek weapon collider at (0.50, -0.80, 7.20) -> d_hit ~ 5.65m (> 5.50m), inside r=0.94m < 3.20m, z=7.20 <= 9.50m! */
+    float test_out[16];
+    int test_hit = 0;
+    float test_len = 0.0f;
+    /* Use a custom 1-shot self-cylinder collider mock via g_ray_self_hit_enabled: from[1] >= -1.5m && from[2] < 9.4m at dist 5.65m */
+    g_ray_self_hit_enabled = 1;
+    g_ray_self_hit_dist = 5.65f;
+    g_ray_self_min_y = 4.0f; /* Only triggers on initial cast from Y=4.80m, producing hit inside wroot cylinder! */
+    g_ray_self_max_z = 9.40f;
+    EcpVec3 wroot_zero = ecp_v3(0.0f, 0.0f, 0.0f);
+    int cyl_ok = ecp_compute_clamped_pose_rig(
+        g_cam_unit.local_poses[0], 12.50f, 5.80f, 1.15f, -5.50f, 1.0f, 0.28f,
+        ECP_ATST_SELF_SKIP_M, &wroot_zero, ECP_ATST_SELF_CYL_R_M, ECP_ATST_SELF_CYL_Z_M,
+        ECP_RAYCAST_QUERY_ID, MockRaycast, test_out, &test_len, &test_hit);
+    g_ray_self_hit_enabled = 0;
+    TEST_CHECK(cyl_ok == 1 && test_hit == 0 && test_len > 13.0f,
+        "walker self-hull cylinder (r=3.20m, z=9.50m) skips lifted cheek weapon collider hit even beyond 5.50m");
+
+    g_ray_self_hit_enabled = 1;
+    g_ray_self_min_y = -4.0f;
+    g_ray_self_hit_dist = 1.5f;
+    InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, -4.0f, 5.0f);
+    g_ray_count = 0;
+    int wall_ok = ecp_compute_clamped_pose_rig(
+        g_cam_unit.local_poses[0], 12.5f, 0, 0, 0, 1, 0.28f, 5.50f,
+        &wroot_zero, 3.2f, 9.5f, ECP_RAYCAST_QUERY_ID, MockRaycast, test_out, &test_len, &test_hit);
+    TEST_CHECK(wall_ok && test_hit && g_ray_count == 1 && fabsf(test_len - 1.22f) < 1e-4f,
+               "a real wall 1.5m behind the camera outside the hull clamps on the first cast");
+
+    InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, 0.0f, 5.0f);
+    g_ray_count = 0;
+    int short_ok = ecp_compute_clamped_pose_rig(
+        g_cam_unit.local_poses[0], 1.6f, 0, 0, 0, 1, 0.28f, 5.50f,
+        &wroot_zero, 3.2f, 9.5f, ECP_RAYCAST_QUERY_ID, MockRaycast, test_out, &test_len, &test_hit);
+    TEST_CHECK(short_ok && !test_hit && g_ray_count == 1 && fabsf(test_len - 1.6f) < 1e-4f,
+               "a short blend stops before recasting beyond the desired position");
+    g_ray_self_hit_enabled = 0;
 }
 
 int main(int argc, char** argv)
@@ -1657,7 +1933,9 @@ int main(int argc, char** argv)
     test_hellforge_05_relocated_4096_entity_manager();
     test_peer_titanfall_1p_coordination_and_base_pose_handoff();
     test_live_bug_a_106node_atst_cab_clearance_and_self_hit_skip();
+    test_cf775894_hellpod_drop_camera_0x00400AE0_to_0x00000001_handoff();
+    test_wide_atst_rig_framing_zoom_tighten_and_hull_cylinder_skip();
 
-    printf("empire-camera-pullback v0.1.7 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
+    printf("empire-camera-pullback v0.1.8 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

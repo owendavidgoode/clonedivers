@@ -243,6 +243,15 @@ public static class HellForgePack
         return Select(feed, activeSha, mode, resolvedTexture, requested);
     }
 
+    // A local candidate can ship the changed blobs beside the launcher. Treat them
+    // as ordinary sources so the planner and exporter still check the pinned hashes.
+    internal static IEnumerable<string> WithLocalAppearanceAssets(IEnumerable<string> sources, string baseDirectory)
+    {
+        var assets = new DirectoryInfo(Path.Combine(baseDirectory, "appearance-assets"));
+        return assets.Exists && !assets.Attributes.HasFlag(FileAttributes.ReparsePoint)
+            ? sources.Append(assets.FullName) : sources;
+    }
+
     public static async Task<Plan> PlanAsync(Selection selection, string output, IEnumerable<string> sources,
         IProgress<string>? progress = null, CancellationToken ct = default, IProgress<OperationProgress>? richProgress = null)
     {
@@ -267,6 +276,7 @@ public static class HellForgePack
             }
             if (extra.Count > 0) sources = sources.Concat(extra).ToList();
         }
+        sources = WithLocalAppearanceAssets(sources, AppContext.BaseDirectory);
         var sizes = selection.Files.Where(f => f.Size > 0).Select(f => f.Size).ToHashSet();
         var bySize = new Dictionary<long, List<string>>();
         progress?.Report("Finding reusable pack files…");

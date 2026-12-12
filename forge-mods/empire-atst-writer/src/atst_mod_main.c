@@ -47,10 +47,22 @@ static uint64_t Hook1E7CD0(uintptr_t world, void *packet, uintptr_t aux) {
     return at_writer_retire_1E7CD0(&g_writer, world, packet, aux);
 }
 
+static int MissionMountsAllowed(void) {
+    if (!g_hf || !g_mod) return 0;
+    if (g_hf->size < offsetof(HfApi, game_state) + sizeof(g_hf->game_state) || !g_hf->game_state) return 0;
+    return g_hf->game_state(g_mod) == HF_STATE_MISSION ? 1 : 0;
+}
+
 static void HookCameraStep(void *app) {
     DWORD saved_err = GetLastError();
     uint32_t saved_csr = _mm_getcsr();
-    at_writer_step_pilots(&g_writer, 0u);
+    __atomic_store_n(&g_writer.pilot.camera_step_tid, (uint32_t)GetCurrentThreadId(), __ATOMIC_RELEASE);
+    if (MissionMountsAllowed()) {
+        at_writer_step_pilots(&g_writer, 0u);
+    } else if (__atomic_load_n(&g_writer.pilot.mounts_armed, __ATOMIC_ACQUIRE) != 0u ||
+               __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u) {
+        at_writer_disarm_mounts(&g_writer);
+    }
     _mm_setcsr(saved_csr);
     SetLastError(saved_err);
     at_camera_step_fn orig = __atomic_load_n(&g_writer.step_next, __ATOMIC_ACQUIRE);
@@ -62,7 +74,13 @@ static uint64_t HookCameraSubStep(void *rcx, void *rdx, void *r8, uint64_t r9, v
     if (caller_ret == g_writer.engine_base + AT_RVA_CAMERA_STEP_RET) {
         DWORD saved_err = GetLastError();
         uint32_t saved_csr = _mm_getcsr();
-        at_writer_step_pilots(&g_writer, 0u);
+        __atomic_store_n(&g_writer.pilot.camera_step_tid, (uint32_t)GetCurrentThreadId(), __ATOMIC_RELEASE);
+        if (MissionMountsAllowed()) {
+            at_writer_step_pilots(&g_writer, 0u);
+        } else if (__atomic_load_n(&g_writer.pilot.mounts_armed, __ATOMIC_ACQUIRE) != 0u ||
+                   __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u) {
+            at_writer_disarm_mounts(&g_writer);
+        }
         _mm_setcsr(saved_csr);
         SetLastError(saved_err);
     }
@@ -89,15 +107,43 @@ static void OnSpawn(HfMod *mod, const HfEventInfo *event, void *user) {
     InterlockedExchange(&g_burst_frames, 90);
 }
 
+static void OnStateChange(HfMod *mod, const HfEventInfo *event, void *user) {
+    (void)mod;
+    (void)user;
+    const HfStateEvent *sev = (const HfStateEvent *)event;
+    if (!sev) return;
+    if (sev->to == HF_STATE_MISSION) {
+        __atomic_store_n(&g_writer.pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
+        InterlockedExchange(&g_burst_frames, 120);
+    } else {
+        /* Disarm pilot & weapon mounts immediately on 4 -> 5 (PREPARE_SHIP) or any non-mission state
+         * without calling SET_LOCAL_POSE (0x1FCAD0) or UPDATE_UNIT (0x1B2DC0) during world teardown. */
+        at_writer_disarm_mounts(&g_writer);
+    }
+}
+
+static void OnMissionEnd(HfMod *mod, const HfEventInfo *event, void *user) {
+    (void)mod;
+    (void)event;
+    (void)user;
+    at_writer_disarm_mounts(&g_writer);
+}
+
 static void WriterTick(HfMod *mod, float dt, void *user) {
     (void)dt;
     (void)user;
+    uint32_t cur_state = HF_STATE_NONE;
     if (g_hf && g_hf->size >= offsetof(HfApi, game_state) + sizeof(g_hf->game_state) && g_hf->game_state && mod) {
-        uint32_t st = g_hf->game_state(mod);
-        if (st != g_prev_game_state) {
-            g_prev_game_state = st;
-            if (st == HF_STATE_MISSION || st == HF_STATE_PREPARE_MISSION) {
+        cur_state = g_hf->game_state(mod);
+        if (cur_state != g_prev_game_state) {
+            g_prev_game_state = cur_state;
+            if (cur_state == HF_STATE_MISSION || cur_state == HF_STATE_PREPARE_MISSION) {
                 InterlockedExchange(&g_burst_frames, 120);
+            }
+            if (cur_state == HF_STATE_MISSION) {
+                __atomic_store_n(&g_writer.pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
+            } else {
+                at_writer_disarm_mounts(&g_writer);
             }
         }
     }
@@ -127,6 +173,28 @@ static void WriterTick(HfMod *mod, float dt, void *user) {
         if (us > g_tick_us_max) g_tick_us_max = us;
     }
 
+    /* Step pilot & child-weapon chin/cheek cab mounts at 60 Hz on the game thread whenever in HF_STATE_MISSION
+     * and any AT-ST walker or active mount exists, provided WriterTick shares HookCameraStep's main thread TID
+     * (so game.dll's turret pitch/yaw aim controller solves directly from lifted Z=6.45-7.26m muzzles with
+     * zero cross-thread scene-graph contention). */
+    uint32_t cam_tid = __atomic_load_n(&g_writer.pilot.camera_step_tid, __ATOMIC_ACQUIRE);
+    uint32_t my_tid = (uint32_t)GetCurrentThreadId();
+    if (cur_state == HF_STATE_MISSION &&
+        cam_tid == my_tid &&
+        (__atomic_load_n(&g_writer.fast.count, __ATOMIC_ACQUIRE) > 0u ||
+         __atomic_load_n(&g_writer.fast.pilot_mesh_count, __ATOMIC_ACQUIRE) > 0u ||
+         __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u)) {
+        DWORD saved_err = GetLastError();
+        uint32_t saved_csr = _mm_getcsr();
+        at_writer_step_pilots(&g_writer, 0u);
+        _mm_setcsr(saved_csr);
+        SetLastError(saved_err);
+    } else if (cur_state != HF_STATE_MISSION &&
+               (__atomic_load_n(&g_writer.pilot.mounts_armed, __ATOMIC_ACQUIRE) != 0u ||
+                __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u)) {
+        at_writer_disarm_mounts(&g_writer);
+    }
+
     if (now >= g_next_health_ms && g_hf && g_hf->log && mod && g_health_row < 600u) {
         g_next_health_ms = now + 30000u;
         g_health_row++;
@@ -135,14 +203,16 @@ static void WriterTick(HfMod *mod, float dt, void *user) {
         g_tick_us_sum = 0u;
         g_tick_us_max = 0u;
         g_tick_count = 0u;
-        g_hf->log(mod, "ATST_WRITER health row=%u walkers=%u subs=%u pilot_lifts=%u pilot_hides=%u leaf_fail=%u math_fail=%u chain_fail=%u env_fail=%u scav=%u ret=%u tick_us_avg=%llu tick_us_max=%llu",
+        g_hf->log(mod, "ATST_WRITER health row=%u walkers=%u subs=%u pilot_lifts=%u weapon_lifts=%u pilot_hides=%u leaf_fail=%u math_fail=%u chain_fail=%u env_fail=%u scav=%u ret=%u tick_us_avg=%llu tick_us_max=%llu tick_tid=%u camera_tid=%u",
                   g_health_row, __atomic_load_n(&g_writer.fast.count, __ATOMIC_ACQUIRE),
-                  g_writer.substitutions, g_writer.pilot.lifted_frames,
+                  g_writer.substitutions,
+                  __atomic_load_n(&g_writer.pilot.lifted_frames, __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_writer.pilot.weapon_lifted_frames, __ATOMIC_RELAXED),
                   __atomic_load_n(&g_writer.pilot.hidden_leaf_calls, __ATOMIC_RELAXED),
                   g_writer.leaf_failures, g_writer.math_failures,
                   g_writer.chain_failures, g_writer.env_failures,
                   g_writer.reg.scavenged, g_writer.reg.retirements,
-                  (unsigned long long)avg_us, (unsigned long long)max_us);
+                  (unsigned long long)avg_us, (unsigned long long)max_us, my_tid, cam_tid);
     }
 }
 
@@ -214,6 +284,7 @@ static void OnGameLoaded(HfMod *mod, HfEvent event, void *user) {
     g_writer.pilot.set_local_pose = (at_set_local_pose_fn)(engine + AT_RVA_SET_LOCAL_POSE);
     g_writer.pilot.update_unit = (at_update_unit_fn)(engine + AT_RVA_UPDATE_UNIT);
     g_writer.pilot.main_world = (at_main_world_fn)(engine + AT_RVA_MAIN_WORLD);
+    g_writer.pilot.lookup_unit = (at_lookup_unit_fn)(engine + AT_RVA_LOOKUP_UNIT);
 
     if (hf->hook_ex(mod, engine + AT_RVA_CAMERA_STEP, (void *)HookCameraStep, (void **)&g_writer.step_next, AT_HOOK_PILOT_PRIORITY) == 0 &&
         g_writer.step_next) {
@@ -233,7 +304,13 @@ static void OnGameLoaded(HfMod *mod, HfEvent event, void *user) {
     int spawn_sub = 0;
     if (hf->size >= offsetof(HfApi, subscribe) + sizeof(hf->subscribe) && hf->subscribe != NULL) {
         spawn_sub = hf->subscribe(mod, HF_ON_SPAWN, OnSpawn, NULL, 0) ? 1 : 0;
+        (void)hf->subscribe(mod, HF_ON_STATE, OnStateChange, NULL, 100);
+        (void)hf->subscribe(mod, HF_ON_MISSION_END, OnMissionEnd, NULL, 100);
     }
+    uint32_t init_state = (hf->size >= offsetof(HfApi, game_state) + sizeof(hf->game_state) && hf->game_state)
+                              ? hf->game_state(mod)
+                              : HF_STATE_NONE;
+    __atomic_store_n(&g_writer.pilot.mounts_armed, init_state == HF_STATE_MISSION ? 1u : 0u, __ATOMIC_RELEASE);
     InterlockedExchange(&g_burst_frames, 120);
 
     uintptr_t init_peer_base = (uintptr_t)InterlockedCompareExchangePointer(
@@ -241,7 +318,7 @@ static void OnGameLoaded(HfMod *mod, HfEvent event, void *user) {
     size_t init_peer_size = (size_t)InterlockedCompareExchangePointer(
         (PVOID *)&g_writer.peer_leaf_size, NULL, NULL);
     InterlockedExchange(&g_writer.ready, 1);
-    hf->log(mod, "ATST_WRITER ready version=0.2.7 build=%s s2c_nodes=%u max_walkers=%u spawn_sub=%d step_rva=0x%X units=79E4B3D2DA5E45E3,C2D449ECF7FACAB1,7B2326F6FD9C8069,35DBF54F016F3624 engine=0x%llX peer_leaf=0x%llX peer_size=0x%llX hook_priority=%d",
+    hf->log(mod, "ATST_WRITER ready version=0.2.8 build=%s s2c_nodes=%u max_walkers=%u spawn_sub=%d step_rva=0x%X units=79E4B3D2DA5E45E3,C2D449ECF7FACAB1,7B2326F6FD9C8069,35DBF54F016F3624 engine=0x%llX peer_leaf=0x%llX peer_size=0x%llX hook_priority=%d",
             AT_EXPECTED_BUILD, AT_S2C_NODES, AT_MAX_WALKERS, spawn_sub, g_writer.step_hooked_rva,
             (unsigned long long)engine,
             (unsigned long long)init_peer_base,

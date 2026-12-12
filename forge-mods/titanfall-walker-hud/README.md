@@ -1,4 +1,4 @@
-# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.2`)
+# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.5`)
 
 Client-side Titanfall-style tactical walker cockpit visor HUD and optional `F7` first-person forward-canopy / third-person tactical dual-view toggle for Clonedivers AT-TE combat walkers (`EXO-45` `0x79E4B3D2DA5E45E3`, `EXO-49` `0xC2D449ECF7FACAB1`, `EXO-51` `0x7B2326F6FD9C8069`, `EXO-55` `0x35DBF54F016F3624`, plus modded walker copies).
 
@@ -15,4 +15,4 @@ Client-side Titanfall-style tactical walker cockpit visor HUD and optional `F7` 
 - **Optional `F7` Dual-View (`1P CANOPY` / `3P TACTICAL`):**
   - Toggles between standard 3P tactical walker follow camera (compatible with `empire-camera-pullback`) and a Havok-raycast-clamped 1P forward-canopy viewport, restoring unmodified base poses immediately on toggle, disembark, or mission exit.
 
-0.1.2 rejects a ray-clamped canopy pose that collapses close to the pilot/spine, restores clear third-person camera ownership, and labels optics 3P (1P BLOCKED). It does not skip own-hull collisions or claim a qualified interior canopy/shot path. Sustained gameplay acceptance is pending.
+0.1.2 rejects a ray-clamped canopy pose that collapses close to the pilot/spine, restores clear third-person camera ownership, and labels optics 3P (1P BLOCKED). 0.1.5 adds `units[0..7]` hot-prefix camera discovery and per-frame `world + 0x230920` active-viewport re-validation to handle post-Hellpod camera switches. It accepts the previous canopy position or the previous `empire-camera-pullback` position for the same camera and world, even when the new frame begins with a fresh engine pose or an abrupt wall clamp. Mission exit closes the HUD and drops camera ownership without writing into the retiring scene.

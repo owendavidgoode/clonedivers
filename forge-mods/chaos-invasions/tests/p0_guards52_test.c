@@ -539,7 +539,7 @@ static void TestCoopLatchAndEnemyCache64(void)
     skip_job.row_slot = 0u;
     skip_job.flags = 0x3Cu;
     skip_job.native_variety = 1u;
-    CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &skip_job));
+    CHECK(FixturePushJob(&g_spawn_queue, &skip_job));
     unsigned before_roster = g_roster_calls;
     unsigned before_uncertain = g_owned_alias.original_uncertain[CHAOS_BOTS];
     DrainTheaterSpawnQueue(game, (uintptr_t)g_director_mem);
@@ -562,8 +562,8 @@ static void TestCoopLatchAndEnemyCache64(void)
     ChaosSpawnJob bjob0 = {0}, bjob1 = {0};
     bjob0.faction = CHAOS_BOTS; bjob0.row_slot = 0u; bjob0.flags = 0x3Cu;
     bjob1.faction = CHAOS_BOTS; bjob1.row_slot = 1u; bjob1.flags = 0x3Cu;
-    CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &bjob0));
-    CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &bjob1));
+    CHECK(FixturePushJob(&g_spawn_queue, &bjob0));
+    CHECK(FixturePushJob(&g_spawn_queue, &bjob1));
     before_roster = g_roster_calls;
     unsigned before_skips = g_enemy_cache64.native_skips;
     DrainTheaterSpawnQueue(game, (uintptr_t)g_director_mem);
@@ -724,7 +724,7 @@ static void TestUnguardedSpawnPathsAndQuirks52(void)
     fb_job.faction = CHAOS_BOTS;
     fb_job.row_slot = 0u;
     fb_job.flags = 0x3Cu;
-    CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &fb_job));
+    CHECK(FixturePushJob(&g_spawn_queue, &fb_job));
     unsigned before_issued = g_d12_mission_issued;
     g_test_refuse_after_issued_52 = before_issued;
     unsigned before_fb = g_enemy_cache64.alias_fallbacks;
@@ -753,7 +753,7 @@ static void TestUnguardedSpawnPathsAndQuirks52(void)
     ChaosEnemyCache64ClearInflight();
     g_mock_return_roster_entities = 0; /* simulate deferred NULL slot */
     ChaosSpawnQueueReset(&g_spawn_queue);
-    CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &fb_job));
+    CHECK(FixturePushJob(&g_spawn_queue, &fb_job));
     int before_norm_unc = g_normal_uncertain[CHAOS_BOTS];
     before_fb = g_enemy_cache64.alias_fallbacks;
     DrainTheaterSpawnQueue(game, director);

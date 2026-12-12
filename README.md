@@ -24,6 +24,8 @@ Current qualification and open limits: [project status](docs/STATUS.md). Source/
 
 ## Update or Install
 
+The [2.4.0 candidate](docs/releases/v2.4.0.md) upgrades Clones and Empire audio, changes how reinforcements arrive and how long fallen units remain, and updates the walker and crash handling. Its default Squad Match Code is `r22-269a`. The public links below still refer to the published 2.3.5 release.
+
 This release pairs **Windows 2.3.5** with **Linux Forge 2.3.5** on **HellForge `0.5.0-beta`**, **Clonedivers `2026.12.06-r29`**, **EmpireDivers `2026.12.06-r58`**, and **`build25480438-r21`** (`19` verified archives, ~`8.95 MB`, `22` load-order entries, Squad Match Code `r21-baf2`). See [Windows 2.3.5 notes](docs/releases/v2.3.5.md), [Linux 2.3.5 notes](docs/releases/linux-v2.3.5.md), and [project status](docs/STATUS.md) for the exact rollout state and remaining limits. Update Windows through the launcher; on Linux install the complete `.deb` or extract the full portable archive.
 
 New players press **Set up Clonedivers** on Windows or **Set up / update Forge**

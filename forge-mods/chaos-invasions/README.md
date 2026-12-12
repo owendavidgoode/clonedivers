@@ -1,8 +1,18 @@
-Chaos Invasions 0.5.45 (`clonedivers.chaos-invasions`) adds cross-faction battles
+# Chaos Invasions 0.5.53
 
-Candidate follow-up: fresh D12 avatar grace also pauses new hostile air dispatch, with friendly and in-flight effects retained; first-failed-stage ownership diagnostics added. Runtime acceptance remains pending.
-and a distinct Difficulty 12 to Helldivers 2 build 25480438 on HellForge 0.5.
-It requires SDK 20 named identity, authority and creditor capabilities and the relocated EntityManager.
+This candidate targets Helldivers 2 build 25480438 with HellForge SDK 20. It adds cross-faction battles and a distinct Difficulty 12.
+
+All Chaos ground reinforcements require a physical source in solo and co-op, on every map size. Bots and Squids arrive aboard transports, under a carrier at its landing zone, or beside a live factory or gateway. Bugs emerge through one of four breach portals. Queued units recheck the source before spawning. The mod never treats a distance threshold, a terrain sample or missing camera data as permission to spawn on open ground.
+
+In solo D12 Clone Wars, a private spawn request that returns no slot can delay a faction refill for 60 seconds. After that, the director can plan a replacement through a physical source. The original request still counts against every hard capacity limit and can still produce a late arrival. A long run with many unresolved requests may reach those limits. The delivery counters record requests. Use birth summaries to count actual arrivals.
+
+Normal Clone Wars keeps its 80/10/10 population target and D7–11 catch-up cadence. D12 Clone Wars aims for 50/25/25 under normal load. A busy channel may delay a wave. Population, peer readiness, package residency and capacity limits still apply. Native game spawners and other mods have their own rules.
+
+The spawn summary counts requested transport passengers and submitted roster calls separately. The blocked_no_source field records rejected queue jobs. These counters cannot confirm what every player's camera rendered. Co-op timing, carrier approach heights and observed population shares still need a live playtest.
+
+## Earlier changes
+
+The notes below describe earlier builds. The physical delivery rules above supersede earlier descriptions of direct ground waves and timeout fallback.
 
 The native network list also needs expansion: a live city snapshot recorded
 2,392 entries in its original 2,048-entry arrays, corrupting adjacent flags and

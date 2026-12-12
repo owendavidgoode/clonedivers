@@ -1,12 +1,24 @@
-# Clonedivers Clean Exit (`clonedivers.clean-exit` `0.2.1`)
+# Clonedivers Clean Exit (`clonedivers.clean-exit` `0.3.0`)
 
-Client-only (`gameplay: false`, SDK 16, Helldivers 2 build `25480438`) shutdown helper that suppresses Stingray teardown faults and stalls so quitting exits cleanly with code `0` while keeping real in-play crashes visible to HellForge crash triage:
+Client-only (`gameplay: false`, SDK 16, Helldivers 2 build `25480438`) Stingray `Bikeshed` task-pool stability guard, main-thread stall sampler, and clean-shutdown helper:
 
-1. **Teardown Fault Suppression (`+0x626296`):** Ends the process with exit code `0` when build `25480438` faults in its render task pool (`helldivers2.exe+0x626296`) after native `stingray.Application.quit`, after accepted `WM_CLOSE` teardown (`idle >= 150 ms`), or after top-level window destruction (`!IsWindow`), passing every non-quit fault through to HellForge's crash handler.
-2. **In-Game Esc Menu & `WM_CLOSE` Teardown Detection (`0.2.1`):** Tracks actual `HWND` destruction (`!IsWindow` across previously shown top-level unowned windows, so minimized or `SW_HIDE` hidden windows never trigger false exits) with a `1500 ms` loop-idle watchdog, and installs thread-local `WH_CALLWNDPROC` + `WH_GETMESSAGE` (`PM_REMOVE`) `WM_CLOSE` hooks gated on `enabled != 0` and top-level visible unowned game windows (`GetAncestor(hwnd, GA_ROOT) == hwnd`). A `WM_CLOSE` request requires the game loop to stop (or the window to be destroyed) and is automatically disarmed if gameplay `Tick()` continues (`>= 3` frames) or postponed while an owned confirmation popup is open. An `inplayFaultPending` latch cleared only on normal `Tick()` prevents real crashes from being masked as clean exits while ignoring caught SEH probes.
-3. **Session Logging:** Appends each clean-exit event to `%LOCALAPPDATA%\Clonedivers\clean-exit.log` inside the session environment.
+1. **Stingray `Bikeshed` / `TaskManager` Task Pool Guard (`HF_EVENT_GAME_LOADED`):**
+   - Verifies all 10 Build `25480438` prologue and singleton-witness pins (`+0x623E50`, `+0x626020`, `+0x624650`, `+0x6249D0`, `+0x626860`, `+0x625500`, `+0x625F80`, `+0x626900`, `+0x624D00`, and `+0x6255EA` -> `[helldivers2.exe+0x23B0CF8]`) via `hf->code_matches` (with `hf->read` fallback). Fails open cleanly (logging the exact mismatched RVA while keeping the `0.2.1` shutdown watchdog active) if any pin differs on a future game build.
+   - **`Bikeshed_CreateTasks` (`+0x623E50`) Backpressure Drain:** Zero-overhead fast path calls `orig()` first. When all `8,192` packaged task slots (`max_num_jobs = 8192`) are momentarily occupied during a mid-mission host-leave resource-unload burst (`#53`), post-migration ship reload (`#50`), mission load (`HellForge #228`), or Esc-menu Quit teardown (`#51`), guards per-thread recursion with Win32 `TlsAlloc()`, wakes worker semaphores (`+0x625F80`) while `active_workers > 0`, and after `15 ms` (or immediately if `active_workers <= 0`) drains up to 4 ready tasks per pass strictly from thread-affinity-safe channels `{10, 0, 1, 2}` via `Bikeshed_ExecuteOne` (`+0x624D00`) without re-entrantly running dedicated Main/Render channels, so `orig()` succeeds with real `TaskID`s and zero dropped D3D12 resource contexts.
+   - **`TaskManager::create_tasks` (`+0x626020`) `+0x626296` Bypass & Safe Channel Assignment:** Pre-fills `out_ids[0..count-1] = 0xFFFFFFFFu`, validates `TaskManager` and `Bikeshed` header bounds, invokes `orig(tm, specs, count, 0u, 0u, out_ids)` so `+0x6261d8` (`je +0x6262f9`) unconditionally bypasses the unguarded `+0x626296` OOB read while preserving hook chaining and `TempAllocator<8192>`, and safely writes `task->channel = queue_group + priority * 3` in C when `ok != 0`.
+   - **Downstream Bounds Guards (`+0x624650`, `+0x6249D0`, `+0x626860`) & Optional Pool Widening (`+0x625500`):** Rejects `0xFFFFFFFFu`, out-of-range task indices, and stale task generations across `Bikeshed_AddDependencies`, `Bikeshed_ReadyTasks`, and `TaskManager::is_task_complete`. If `[helldivers2.exe+0x23B0CF8] == 0` when `HF_EVENT_GAME_LOADED` runs, hooks `TaskManager::TaskManager` (`+0x625500`) to widen `max_tasks` from `8,192` to `32,768` (`max_num_jobs_data_dir`).
+2. **Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (`#49` / `#52` Diagnostics):**
+   - When gameplay `Tick()` stalls `>= 3000 ms` in `SHIP`, `PREPARE_SHIP`, or `MISSION` while not quitting, captures one brief read-only `GetThreadContext` sample (`MAIN_THREAD_STALL_SAMPLE: gap_ms=... rip=... stack=...`) with up to 16 executable return-address frames in `helldivers2.exe` / `game.dll`.
+3. **Clean Shutdown Watchdog & Last-Resort Teardown VEH (`0.2.1` Preserved):**
+   - Monitors native `stingray.Application.quit`, top-level `WM_CLOSE`, and Esc-menu top-level `HWND` destruction (`!IsWindow`), appending session diagnostics to `%LOCALAPPDATA%\Clonedivers\clean-exit.log` and the HellForge mod log.
 
-Build and package with the HellForge CLI from a workspace layout (`<workspace>\app\sdk`, `<workspace>\tools\zig`, `<workspace>\mods\clean-exit`):
+## Offline Deterministic Build & Verification
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-offline.ps1
+```
+
+Or build and package with `HellForge.Cli`:
 
 ```powershell
 HellForge.Cli build-mod --mod <workspace>\mods\clean-exit

@@ -128,12 +128,16 @@ static void CarbonPolicyTests51(void)
     CHECK(!ChaosSpawnQueuePopEligible(&q,1,6.79,&out));CHECK(ChaosSpawnQueuePopEligible(&q,1,6.8,&out));
     const HfApi* saved=hf;D12Setup38(80);CHECK(ProveChaosRuntime());uintptr_t gb=(uintptr_t)g_arena_game;float players[1][3]={{100,200,10}};
     landed=1;g_d12_variety_next_age=45;g_d12_variety_total=0;g_d12_seen_native_mask=0;g_d12_variety_queued_mask=0;
-    for(int step=0;step<4;++step){clock_state.age=131+35*step;ServiceD12NativeVarietyPlatoon(gb,(uintptr_t)g_director_mem,CHAOS_BUGS,12,players,1);}
+    unsigned constructors=g_roster_calls;
+    for(int step=0;step<4;++step){
+        clock_state.age=131+35*step;
+        ServiceD12NativeVarietyPlatoon(gb,(uintptr_t)g_director_mem,CHAOS_BUGS,12,players,1);
+        for(unsigned i=0;i<g_spawn_queue.count;++i){ChaosSpawnJob* j=&g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP];CHECK(j->native_variety && j->faction==CHAOS_BUGS && j->row_slot<12 && j->breach_id!=0);}
+        clock_state.age+=1.0;ServiceChaosBugBreaches(gb,0);
+        for(unsigned frame=0;frame<3;++frame)DrainTheaterSpawnQueue(gb,(uintptr_t)g_director_mem);
+    }
     CHECK(g_d12_variety_total==11 && (g_d12_seen_native_mask|g_d12_variety_queued_mask)==0xFFF);
     unsigned previous=g_d12_variety_total;
-    for(unsigned i=0;i<g_spawn_queue.count;++i){ChaosSpawnJob* j=&g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP];CHECK(j->native_variety && j->faction==CHAOS_BUGS && j->row_slot<12);}
-    unsigned constructors=g_roster_calls;
-    for(unsigned frame=0;frame<6;++frame)DrainTheaterSpawnQueue(gb,(uintptr_t)g_director_mem);
     CHECK(g_roster_calls==constructors+11 && !g_spawn_queue.count);
     clock_state.age+=100;ServiceD12NativeVarietyPlatoon(gb,(uintptr_t)g_director_mem,CHAOS_BUGS,12,players,1);CHECK(g_d12_variety_total==previous);
     g_em_snap.walking_ai_slots=480;g_d12_variety_next_age=0;ServiceD12NativeVarietyPlatoon(gb,(uintptr_t)g_director_mem,CHAOS_BUGS,12,players,1);CHECK(g_d12_variety_total==previous);
@@ -146,6 +150,8 @@ static void CarbonPolicyTests51(void)
         g_d12_seen_native_mask=(uint16_t)(0xFFFu & ~(1u<<missing));g_d12_variety_queued_mask=0;g_d12_variety_total=0;g_d12_variety_next_age=45;
         ServiceD12NativeVarietyPlatoon(gb,(uintptr_t)g_director_mem,native,12,players,1);
         CHECK(g_d12_variety_total==1 && g_spawn_queue.count==1 && g_spawn_queue.jobs[g_spawn_queue.head].row_slot==missing);
+        CHECK(g_spawn_queue.jobs[g_spawn_queue.head].drop_zone_id!=0);
+        clock_state.age+=5.0;
         unsigned before=g_roster_calls;DrainTheaterSpawnQueue(gb,(uintptr_t)g_director_mem);
         CHECK(g_roster_calls==before+1 && g_owned_alias.original_uncertain[native]==1);
         ResetMissionState();

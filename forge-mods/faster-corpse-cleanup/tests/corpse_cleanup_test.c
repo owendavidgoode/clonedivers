@@ -27,7 +27,15 @@ static void (*g_remove_side_effect)(void);
 static char g_first_removal_log[4096];
 static unsigned g_removal_logs=0;
 static char g_last_removal_log[4096];
+static char g_last_host_opts_log[1024];
 static uint32_t g_last_removed_entity = 0;
+
+/* Optional mock PlayerManager + TransformManager arena for Pass 2 spatial tests */
+static int g_mock_spatial_enabled = 0;
+static uint8_t g_fake_player_mgr[0x500];
+static uint8_t g_fake_transform_mgr[0x100];
+static uint32_t g_fake_tm_buckets[512][2];
+static uint8_t g_fake_tm_records[256 * 0x308];
 
 /* Mock HealthComponentData record for cc_targets[0] */
 static uint8_t g_health_record[CC_STRIDE];
@@ -46,6 +54,8 @@ static void mock_log(HfMod* m, const char* fmt, ...)
     (void)m;
     if(strncmp(fmt,"CC_REMOVE_REQUEST:",18)==0){
         va_list ap;va_start(ap,fmt);vsnprintf(g_last_removal_log,sizeof g_last_removal_log,fmt,ap);va_end(ap);if(!g_removal_logs)memcpy(g_first_removal_log,g_last_removal_log,sizeof g_first_removal_log);++g_removal_logs;
+    } else if(strncmp(fmt,"Host options ",13)==0){
+        va_list ap;va_start(ap,fmt);vsnprintf(g_last_host_opts_log,sizeof g_last_host_opts_log,fmt,ap);va_end(ap);
     }
 }
 
@@ -176,6 +186,34 @@ static int mock_read(uintptr_t at, void* out, size_t n)
     if (g_fake_lg_ptr != 0 && at >= g_fake_lg_ptr && at + n <= g_fake_lg_ptr + 0x200u) {
         memcpy(out, (const void*)at, n);
         return 0;
+    }
+    if (g_mock_spatial_enabled) {
+        if (at == g_fake_game_base + CC_PLAYERS_RVA && n == 8) {
+            uintptr_t p = (uintptr_t)g_fake_player_mgr;
+            memcpy(out, &p, 8);
+            return 0;
+        }
+        if (at == g_fake_game_base + CC_TRANSFORM_RVA && n == 8) {
+            uintptr_t p = (uintptr_t)g_fake_transform_mgr;
+            memcpy(out, &p, 8);
+            return 0;
+        }
+        if (at >= (uintptr_t)g_fake_player_mgr && at + n <= (uintptr_t)g_fake_player_mgr + sizeof g_fake_player_mgr) {
+            memcpy(out, (const void*)at, n);
+            return 0;
+        }
+        if (at >= (uintptr_t)g_fake_transform_mgr && at + n <= (uintptr_t)g_fake_transform_mgr + sizeof g_fake_transform_mgr) {
+            memcpy(out, (const void*)at, n);
+            return 0;
+        }
+        if (at >= (uintptr_t)g_fake_tm_buckets && at + n <= (uintptr_t)g_fake_tm_buckets + sizeof g_fake_tm_buckets) {
+            memcpy(out, (const void*)at, n);
+            return 0;
+        }
+        if (at >= (uintptr_t)g_fake_tm_records && at + n <= (uintptr_t)g_fake_tm_records + sizeof g_fake_tm_records) {
+            memcpy(out, (const void*)at, n);
+            return 0;
+        }
     }
     return 1;
 }
@@ -428,26 +466,31 @@ int main(int argc, char** argv)
     CHECK(g_mock_write_calls == 0, "unknown session role performs ZERO decay writes");
     CHECK(g_mock_remove_calls == 0, "unknown session role performs ZERO native_remove_entity calls");
 
-    /* 4. Promote to HF_SESSION_HOST -> applies HealthComponentData write AND phase-2 entity removal! */
+    /* 4. Promote to HF_SESSION_HOST -> applies HealthComponentData write (15.0s default) AND phase-2 entity removal! */
     g_mock_role = HF_SESSION_HOST;
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
     CcDecay current_decay;
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
     CHECK(g_mock_write_calls == 1, "HF_SESSION_HOST writes HealthComponentData decay timer");
-    CHECK(current_decay.minimum == 5.0f && current_decay.maximum == 5.0f, "decay clamped to 5.0s");
+    CHECK(current_decay.minimum == (float)CC_DEFAULT_NATURAL_DECAY_S &&
+          current_decay.maximum == (float)CC_DEFAULT_NATURAL_DECAY_S, "decay set to 15.0s natural default");
     CHECK(edits[0].held == 1, "edit[0] marked held on host");
 
     setup_corpse_in_queue(0x101u, 0x202u, 1u, 1u);
     for (int i = 0; i < 120; ++i) cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
     CHECK(g_mock_remove_calls == 0, "aged phase-1 entity is never removed even with host authority and cleanup enabled");
-    setup_corpse_in_queue(0x101u, 0x202u, 2u, 1u);
-    for (int i = 0; i < 30; ++i) {
+    setup_corpse_in_queue(0x103u, 0x203u, 2u, 1u);
+    for (int i = 0; i < 55; ++i) { /* 13.75s < 15.0s */
         cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
     }
-    CHECK(g_mock_remove_calls >= 1 && g_last_removed_entity == 0x202u,
-          "HF_SESSION_HOST invokes native_remove_entity on aged phase-2 corpse");
+    CHECK(g_mock_remove_calls == 0, "standard 15.0s corpse persists intact through 13.75s");
+    for (int i = 0; i < 16; ++i) { /* +4.0s -> 17.75s >= 15.0s */
+        cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+    }
+    CHECK(g_mock_remove_calls >= 1 && g_last_removed_entity == 0x203u,
+          "HF_SESSION_HOST invokes native_remove_entity on aged (>=15.0s) phase-2 corpse");
 
-    CHECK(strstr(g_first_removal_log,"kill_event_seen_before_request=0")!=NULL && cc_kill_snapshot(0x202u).matched,
+    CHECK(strstr(g_first_removal_log,"kill_event_seen_before_request=0")!=NULL && cc_kill_snapshot(0x203u).matched,
           "native removal emits kill but saved PRE-call evidence remains false");
     g_remove_emits_kill=0;
     /* 5. Demote HOST -> JOINER -> immediately restores native decay timer and stops removals! */
@@ -506,7 +549,7 @@ int main(int argc, char** argv)
     cc_tick(self, 0.016f, NULL);
     CHECK(config.enabled == 0, "newer Launcher Apply mtime overrides earlier session edit");
 
-    /* 7. Natural >=15s (22.0s) theater persistence under healthy headroom + >128 wreck-row cliff fix under critical exhaustion */
+    /* 7. Natural 20.0s theater persistence under healthy headroom + >128 wreck-row cliff + 1.75s critical floor */
     CHECK(write_text_with_mtime(
               host_json,
               "{\"format\":1,\"chaosIntensity\":\"total-war\",\"heavySeaf\":\"constant\",\"theaterPreset\":\"level12-ultrakill\",\"fasterCorpseCleanup\":true}",
@@ -514,13 +557,15 @@ int main(int argc, char** argv)
           "write level12-ultrakill host options");
     g_next_host_opts_poll = 0;
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
-    CHECK(config.enabled == 1 && g_corpse_turbo_reaper == 1, "level12-ultrakill enables theater reaper");
+    CHECK(config.enabled == 1 && g_corpse_turbo_reaper == 0, "level12-ultrakill keeps turbo disabled by default");
+    CHECK(strstr(g_last_host_opts_log, "effective_delay=20.00s explicit_delay=-1 standard_delay=15 turbo=0 preset=level12-ultrakill") != NULL,
+          "host options reload logs true effective_delay=20.00s and explicit_delay=-1");
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
     CHECK(current_decay.minimum >= 15.0f && fabsf(current_decay.minimum - CC_THEATER_NATURAL_DECAY_S) < 1e-4f &&
           fabsf(current_decay.maximum - CC_THEATER_NATURAL_DECAY_S) < 1e-4f,
-          "theater preset sets natural 22.0s (>=15s) HealthComponentData corpse persistence");
+          "theater preset sets natural 20.0s HealthComponentData corpse persistence");
 
-    /* Populate 300 wrecks (> old 128 cliff!) under healthy headroom (em_free > 1400, wrecks < 320): must NOT frame-0 pop out! */
+    /* Populate 300 wrecks (> old 128 cliff!) under healthy headroom (live < 75%, wrecks < 450): Tier 0 stays at 20.0s! */
     setup_corpse_in_queue(0x101u, 0x202u, 2u, 1u);
     memset(g_fake_queue + 0x18u, 0, 32u * 64u);
     uint32_t big_count = 300u;
@@ -545,11 +590,13 @@ int main(int argc, char** argv)
     }
     unsigned before_turbo_removes = g_mock_remove_calls;
     cc_factory_update((uintptr_t)g_fake_queue, 0.016f);
-    CHECK(s_active_reaper_tier == 0u && s_effective_delay_s == 2.5f && g_mock_remove_calls == before_turbo_removes,
-          "healthy headroom (em_free > 1400, wrecks=300 < 320) preserves corpses (zero frame-0 pop-out!)");
+    CHECK(s_active_reaper_tier == 0u && fabsf(s_effective_delay_s - CC_THEATER_NATURAL_DECAY_S) < 1e-4f &&
+          g_mock_remove_calls == before_turbo_removes,
+          "healthy headroom (wrecks=300 < 450, occupancy < 75%) preserves full 20.0s delay (zero frame-0 pop-out!)");
 
-    /* Fill EM so em_free < 350 (critical exhaustion: 1800 occupied of 2048 -> em_free = 244 < 350) -> reaps indices 250..253 at 0.0s! */
-    for (uint32_t ei = 20u; ei < 1820u; ++ei) {
+    /* Fill 2,048-slot EM past 93% occupancy (1940 occupied -> em_free < 143 = 7% of 2048):
+     * MUST NOT pop out on frame 1 (0.032s < 1.75s), then reaps all 4 once settled >= 1.75s! */
+    for (uint32_t ei = 20u; ei < 1960u; ++ei) {
         uint8_t* d = g_fake_registry + 0xF32F18u + 24u * ei;
         uint64_t res = cc_targets[0].resource;
         uint32_t eid = 0x40000u + ei;
@@ -557,11 +604,17 @@ int main(int argc, char** argv)
         memcpy(d + 8, &eid, 4);
     }
     cc_factory_update((uintptr_t)g_fake_queue, 0.016f);
-    CHECK(s_active_reaper_tier == 3u && fabsf(s_effective_delay_s) < 1e-4f &&
-          g_mock_remove_calls == before_turbo_removes + 4u,
-          "count=300 (>128) + critical exhaustion (em_free < 350) reaps four terminal corpses within shared256op health budget");
+    CHECK(s_active_reaper_tier == 3u && fabsf(s_effective_delay_s - CC_CRITICAL_MIN_SETTLE_S) < 1e-4f &&
+          g_mock_remove_calls == before_turbo_removes,
+          "critical exhaustion (<7% free EM) enforces 1.75s ragdoll settle floor (never 0.00s frame-1 pop-out!)");
+    for (int step = 0; step < 8; ++step) { /* +2.0s -> > 1.75s */
+        cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+    }
+    CHECK(g_mock_remove_calls == before_turbo_removes + 4u,
+          "count=300 (>128) + critical exhaustion reaps four settled (>=1.75s) terminal corpses cleanly");
 
-    /* 7b. Default clone-wars preset gates on live mission difficulty >= 12 (D1..11 stay at 5.0s; D12 persists >=15s under healthy headroom!) */
+    /* 7b. Default clone-wars preset gates on live mission difficulty >= 12 (D1..11 stay at 15.0s; D12 persists 20.0s!)
+     *     AND legacy v2.2.0-v2.3.5 JSON ("corpseDelaySeconds":0,"corpseTurboReaper":true) auto-migrates to 20.0s! */
     uint8_t* mock_ctx = (uint8_t*)calloc(1, 0xAF000u);
     uint8_t* mock_lg = (uint8_t*)calloc(1, 0x200u);
     void* p_lg = mock_lg;
@@ -571,57 +624,147 @@ int main(int argc, char** argv)
     mock_lg[CD_LG_DIFFICULTY_OFF] = 10u; /* Super Helldive (10 < 12) */
     CHECK(write_text_with_mtime(
               host_json,
-              "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"corpseTurboReaper\":false,\"fasterCorpseCleanup\":true}",
-              t_base + 500000000ULL),
-          "write clone-wars default host options");
+              "{\"format\":1,\"chaosIntensity\":\"total-war\",\"heavySeaf\":\"constant\",\"fasterCorpseCleanup\":true,\"theaterPreset\":\"clone-wars\",\"activeMode\":\"empire\",\"corpseDelaySeconds\":0,\"corpseTurboReaper\":true}",
+              t_base + 450000000ULL),
+          "write legacy v2.2.0-v2.3.5 clone-wars JSON with corpseDelaySeconds=0 and corpseTurboReaper=true");
     g_next_host_opts_poll = 0;
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
-    CHECK(cc_turbo_reaper_active() == 0 && fabsf(current_decay.minimum - 5.0f) < 1e-4f,
-          "clone-wars preset keeps normal 5.0s decay on Difficulty 10");
+    CHECK(g_corpse_explicit_delay == -1 && g_corpse_turbo_reaper == 0 && cc_turbo_reaper_active() == 0 &&
+          fabsf(current_decay.minimum - (float)CC_DEFAULT_NATURAL_DECAY_S) < 1e-4f,
+          "legacy v2.2.0-v2.3.5 JSON auto-normalizes corpseDelaySeconds=0+turbo=true to -1/0 (15.0s on D10)");
 
-    mock_lg[CD_LG_DIFFICULTY_OFF] = 12u; /* Difficulty 12: Clone Wars! */
+    mock_lg[CD_LG_DIFFICULTY_OFF] = 12u; /* Difficulty 12 with legacy v2.3.5 JSON! */
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
-    CHECK(cc_turbo_reaper_active() == 0 && current_decay.minimum >= 15.0f &&
-          fabsf(current_decay.minimum - CC_THEATER_NATURAL_DECAY_S) < 1e-4f,
-          "clone-wars preset sets natural 22.0s (>=15s) corpse persistence on Difficulty 12");
+    CHECK(cc_turbo_reaper_active() == 0 &&
+          fabsf(current_decay.minimum - CC_THEATER_NATURAL_DECAY_S) < 1e-4f &&
+          fabsf(current_decay.maximum - CC_THEATER_NATURAL_DECAY_S) < 1e-4f,
+          "legacy v2.2.0-v2.3.5 JSON auto-upgrades to natural 20.0s corpse persistence on Difficulty 12");
+    {
+        CdHostOptions migrated_uk;
+        const char* uk_legacy_json = "{\"format\":1,\"chaosIntensity\":\"ultrakill\",\"heavySeaf\":\"constant\",\"fasterCorpseCleanup\":true,\"theaterPreset\":\"level12-ultrakill\",\"corpseDelaySeconds\":0,\"corpseTurboReaper\":true}";
+        CHECK(cd_parse_host_options_json(uk_legacy_json, strlen(uk_legacy_json), &migrated_uk) == 1 &&
+              migrated_uk.corpse_delay_seconds == -1 && migrated_uk.corpse_turbo_reaper == 0,
+              "legacy v2.2.0-v2.3.5 level12-ultrakill JSON also normalizes corpseDelaySeconds=-1 and corpseTurboReaper=0");
+    }
 
-    /* Verify Clone Wars D12 corpse survives past 15.0s under healthy headroom and reaps cleanly after 22.0s */
+    /* New v2.3.6+ BuildOptions JSON (null/omitted corpseDelaySeconds & corpseTurboReaper) */
+    mock_lg[CD_LG_DIFFICULTY_OFF] = 10u;
+    CHECK(write_text_with_mtime(
+              host_json,
+              "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"fasterCorpseCleanup\":true}",
+              t_base + 500000000ULL),
+          "write clean v2.3.6+ clone-wars host options");
+    g_next_host_opts_poll = 0;
+    run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
+    memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
+    CHECK(cc_turbo_reaper_active() == 0 && fabsf(current_decay.minimum - 15.0f) < 1e-4f,
+          "clone-wars preset keeps natural 15.0s decay on Difficulty 10");
+    CHECK(strstr(g_last_host_opts_log, "effective_delay=15.00s explicit_delay=-1 standard_delay=15 turbo=0 preset=clone-wars") != NULL,
+          "clone-wars host options reload on D10 logs live effective_delay=15.00s");
+
+    mock_lg[CD_LG_DIFFICULTY_OFF] = 12u; /* Difficulty 12: Clone Wars! */
+    /* Trigger a host options reload while on D12 (toggle false -> true) to verify D12 reload log */
+    CHECK(write_text_with_mtime(
+              host_json,
+              "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"fasterCorpseCleanup\":false}",
+              t_base + 505000000ULL),
+          "toggle fasterCorpseCleanup=false on D12");
+    g_next_host_opts_poll = 0;
+    cc_tick(self, 0.016f, NULL);
+    CHECK(write_text_with_mtime(
+              host_json,
+              "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"fasterCorpseCleanup\":true}",
+              t_base + 510000000ULL),
+          "re-enable fasterCorpseCleanup=true on D12");
+    g_next_host_opts_poll = 0;
+    run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
+    memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
+    CHECK(cc_turbo_reaper_active() == 0 &&
+          fabsf(current_decay.minimum - CC_THEATER_NATURAL_DECAY_S) < 1e-4f,
+          "clone-wars preset sets natural 20.0s corpse persistence on Difficulty 12");
+    CHECK(strstr(g_last_host_opts_log, "effective_delay=20.00s explicit_delay=-1 standard_delay=15 turbo=0 preset=clone-wars") != NULL,
+          "clone-wars host options reload on D12 logs accurate effective_delay=20.00s");
+
+    /* Verify Clone Wars D12 corpse survives past 19.5s under healthy headroom and reaps cleanly after 20.0s */
     {
         setup_corpse_in_queue(0x611u, 0x612u, 2u, 1u);
         unsigned before_cw = g_mock_remove_calls;
-        for (int step = 0; step < 60; ++step) { /* 60 * 0.25s = 15.0s */
+        for (int step = 0; step < 78; ++step) { /* 78 * 0.25s = 19.5s */
             cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
         }
-        CHECK(s_active_reaper_tier == 0u && s_effective_delay_s >= 20.0f && g_mock_remove_calls == before_cw,
-              "Clone Wars D12 corpse persists intact past 15.0s under healthy headroom");
-        for (int step = 0; step < 32; ++step) { /* +8.0s -> 23.0s >= 22.0s */
+        CHECK(s_active_reaper_tier == 0u && fabsf(s_effective_delay_s - 20.0f) < 1e-4f && g_mock_remove_calls == before_cw,
+              "Clone Wars D12 corpse persists intact through 19.5s under healthy headroom");
+        for (int step = 0; step < 6; ++step) { /* +1.5s -> 21.0s >= 20.0s */
             cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
         }
         CHECK(g_mock_remove_calls >= before_cw + 1u && g_last_removed_entity == 0x612u,
-              "Clone Wars D12 corpse reaps cleanly after 22.0s natural persistence window");
+              "Clone Wars D12 corpse reaps cleanly after 20.0s natural persistence window");
     }
 
-    /* .9: explicit zero, unset sentinel, turbo budget, and all owned aliases. */
-    g_corpse_explicit_delay=0;g_corpse_turbo_reaper=1;
-    CHECK(cc_effective_decay_seconds()==0.f&&cc_effective_reaper_base_seconds()==0.f,
-          "explicit zero is earliest cleanup, never natural 22 seconds");
-    setup_corpse_in_queue(0x611u,0x612u,2u,1u);
-    factory_credit=8.f;cc_factory_update((uintptr_t)g_fake_queue,0.f);
-    CHECK(cc_turbo_reaper_active()&&s_effective_delay_s==0.f&&removal_budget+s_removals_this_frame==8u,
-          "turbo zero uses eight-request budget and zero phase2 delay");
-    g_corpse_explicit_delay=-1;factory_credit=8.f;
-    cc_factory_update((uintptr_t)g_fake_queue,0.f);
-    CHECK(s_effective_delay_s==2.5f&&removal_budget+s_removals_this_frame==8u,
-          "turbo tightens unset delay to 2.5 and increases budget");
-    CHECK(CC_COUNT(cc_owned_aliases)==36u,"all 36 Chaos v34 aliases included");
-    for(unsigned i=0;i<CC_COUNT(cc_owned_aliases);++i)
-        CHECK(cc_factory_resource(cc_owned_aliases[i]),"owned Chaos corpse resource accepted");
-    CHECK(!cc_factory_resource(UINT64_C(0x123456789abcdef0)),"unrecognized resources rejected");
-    g_corpse_turbo_reaper=0;
+    /* .10: Hard ragdoll settle floors (MOM slider=0 or explicit 0 -> >=4.0s template, >=3.5s Phase-2 settle),
+     *      cc_turbo_reaper_active() NEVER shortens Tier 0, and all 36 owned aliases + 12 heavy wrecks recognized. */
+    {
+        cc_test_now_filetime_override = t_base + 520000000ULL;
+        cc_menu_changed(seconds_id, 0.0, NULL);
+        run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
+        memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
+        CHECK(config.seconds == 0 &&
+              fabsf(current_decay.minimum - CC_MIN_TEMPLATE_DECAY_S) < 1e-4f &&
+              fabsf(current_decay.maximum - CC_MIN_TEMPLATE_DECAY_S) < 1e-4f,
+              "explicit MOM slider DelaySeconds=0 clamps HealthComponentData+0x541C to >=4.0s (never 0.0f!)");
+        setup_corpse_in_queue(0x621u, 0x622u, 2u, 1u);
+        unsigned before_zero_mom = g_mock_remove_calls;
+        for (int step = 0; step < 13; ++step) { /* 13 * 0.25s = 3.25s < 3.5s */
+            factory_credit = 4.0f;
+            cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+        }
+        CHECK(fabsf(s_effective_delay_s - CC_MIN_PHASE2_SETTLE_S) < 1e-4f && g_mock_remove_calls == before_zero_mom,
+              "explicit MOM slider DelaySeconds=0 enforces >=3.5s Phase-2 ragdoll settle floor (0 frame-1 pop-outs)");
+        for (int step = 0; step < 4; ++step) { /* +1.0s -> 4.25s >= 3.5s */
+            factory_credit = 4.0f;
+            cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+        }
+        CHECK(g_mock_remove_calls >= before_zero_mom + 1u && g_last_removed_entity == 0x622u,
+              "explicit MOM slider DelaySeconds=0 reaps cleanly after 3.5s ragdoll settle floor");
+        cc_menu_changed(seconds_id, (double)CC_DEFAULT_NATURAL_DECAY_S, NULL);
+        g_session_menu_edit_mtime = 0ULL;
+    }
 
-    /* Verify smooth 4,096-slot EntityManager pressure step-down curve in Clone Wars D12 (Tier 0 -> 1 -> 2 -> 3 -> Critical) + per-tick throttle */
+    /* Explicit turbo=true (with unset delay) NEVER shortens Tier 0 (<= 75% occupancy stays at 20.0s)! */
+    g_corpse_explicit_delay = -1;
+    g_corpse_turbo_reaper = 1;
+    setup_corpse_in_queue(0x611u, 0x612u, 2u, 1u);
+    factory_credit = 8.f;
+    cc_factory_update((uintptr_t)g_fake_queue, 0.016f);
+    CHECK(cc_turbo_reaper_active() == 1 && s_active_reaper_tier == 0u &&
+          fabsf(s_effective_delay_s - CC_THEATER_NATURAL_DECAY_S) < 1e-4f &&
+          removal_budget == 4u,
+          "cc_turbo_reaper_active() NEVER shortens Tier 0 delay (remains full 20.0s at <=75% EM occupancy)");
+
+    CHECK(CC_COUNT(cc_owned_aliases) == 36u, "all 36 Chaos v34 aliases included");
+    for (unsigned i = 0; i < CC_COUNT(cc_owned_aliases); ++i)
+        CHECK(cc_factory_resource(cc_owned_aliases[i]), "owned Chaos corpse resource accepted");
+    CHECK(CC_COUNT(cc_supplementary_heavy_wrecks) == 12u, "all 12 missing heavy Hulk/Charger/Impaler hashes included");
+    for (unsigned i = 0; i < CC_COUNT(cc_supplementary_heavy_wrecks); ++i)
+        CHECK(cc_factory_resource(cc_supplementary_heavy_wrecks[i]), "supplementary heavy Hulk/Charger/Impaler resource accepted");
+    CHECK(!cc_factory_resource(UINT64_C(0x123456789abcdef0)), "unrecognized resources rejected");
+    /* Verify actual Phase-2 wreck reaping of an Automaton Hulk (0x96ba14c9ebb49ce1) without template ownership */
+    {
+        setup_corpse_in_queue(0x631u, 0x632u, 2u, 1u);
+        uint64_t hulk_res = UINT64_C(0x96ba14c9ebb49ce1);
+        memcpy(g_fake_registry + 0xF32F18u + 24u * 3u, &hulk_res, 8u);
+        unsigned before_hulk = g_mock_remove_calls;
+        for (int step = 0; step < 84; ++step) { /* 21.0s >= 20.0s */
+            cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+        }
+        CHECK(g_mock_remove_calls >= before_hulk + 1u && g_last_removed_entity == 0x632u,
+              "Automaton Hulk (cha_lieutenant_base) Phase-2 wreck reaps symmetrically after 20.0s");
+    }
+    g_corpse_turbo_reaper = 0;
+
+    /* Verify exact >75% 4,096-slot EntityManager pressure step-down curve in Clone Wars D12 (Tier 0 -> 1 -> 2 -> 3 -> Critical) + per-tick throttle */
     {
         const size_t cw_arena_sz = 0x2000000u;
         uint8_t* cw_arena = (uint8_t*)calloc(1, cw_arena_sz);
@@ -640,14 +783,18 @@ int main(int argc, char** argv)
             unsigned exp_max_budget;
         };
         const struct TierCase cases[] = {
-            { 1500u, 200u, 0u, CC_THEATER_NATURAL_DECAY_S, 4u  }, /* Healthy: live < 2200, em_free = 2596 > 1400, wrecks < 320 */
-            { 2300u, 100u, 1u, 8.0f,                       4u  }, /* Tier 1 by live_entities >= 2200 */
-            { 1200u, 350u, 1u, 8.0f,                       4u  }, /* Tier 1 by tracked_corpses >= 320 */
-            { 2800u, 100u, 2u, 2.5f,                       4u  }, /* Tier 2 by live_entities >= 2700 (em_free = 1296) */
-            { 1200u, 650u, 2u, 2.5f,                       4u  }, /* Tier 2 by tracked_corpses >= 600 */
-            { 3450u, 100u, 3u, 0.35f,                      10u }, /* Tier 3 emergency (em_free = 646 <= 700): 0.35s, NEVER 0.00s! */
-            { 1200u, 950u, 3u, 0.35f,                      10u }, /* Tier 3 emergency by tracked_corpses >= 900: 0.35s, NEVER 0.00s! */
-            { 3800u, 100u, 3u, 0.0f,                       12u }, /* Critical exhaustion (em_free = 296 < 350): 0.0s, capped at 12/tick! */
+            { 1500u, 200u, 0u, CC_THEATER_NATURAL_DECAY_S, 4u  }, /* Tonight's D12 co-op peak (~36.6%): Tier 0, 20.0s */
+            { 3071u, 449u, 0u, CC_THEATER_NATURAL_DECAY_S, 4u  }, /* 74.98% occupancy (< 3,072/4,096) & 449 wrecks: Tier 0, 20.0s! */
+            { 3072u, 100u, 1u, 10.0f,                      4u  }, /* Exact 75.00% occupancy (3,072/4,096): Tier 1, 10.0s */
+            { 1200u, 450u, 1u, 10.0f,                      4u  }, /* Tier 1 by tracked_corpses >= 450: 10.0s */
+            { 3357u, 100u, 1u, 10.0f,                      4u  }, /* Just below 82% (3,357/4,096): still Tier 1, 10.0s */
+            { 3358u, 100u, 2u, 6.0f,                       6u  }, /* Exact 82.0% (3,358/4,096): Tier 2, 6.0s */
+            { 1200u, 650u, 2u, 6.0f,                       6u  }, /* Tier 2 by tracked_corpses >= 650: 6.0s */
+            { 3603u, 100u, 2u, 6.0f,                       6u  }, /* Just below 88% (3,603/4,096): still Tier 2, 6.0s */
+            { 3604u, 100u, 3u, CC_MIN_PHASE2_SETTLE_S,     10u }, /* Exact 88.0% (3,604/4,096): Tier 3, 3.5s floor */
+            { 1200u, 850u, 3u, CC_MIN_PHASE2_SETTLE_S,     10u }, /* Tier 3 by tracked_corpses >= 850: 3.5s floor */
+            { 3810u, 100u, 3u, CC_MIN_PHASE2_SETTLE_S,     10u }, /* em_free = 286 (7.0%): still Tier 3, 3.5s */
+            { 3811u, 100u, 3u, CC_CRITICAL_MIN_SETTLE_S,   12u }, /* em_free = 285 < 286 (>93%): Critical 1.75s floor, NEVER 0.0s! */
         };
         for (unsigned ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {
             setup_corpse_in_queue(0x650u + ci, 0x750u + ci, 2u, 1u);
@@ -666,13 +813,35 @@ int main(int argc, char** argv)
             CHECK(s_active_reaper_tier == cases[ci].exp_tier &&
                   fabsf(s_effective_delay_s - cases[ci].exp_delay) < 1e-4f &&
                   removal_budget == cases[ci].exp_max_budget,
-                  "Clone Wars 4,096-EM pressure curve matches expected tier, delay, and throttled per-tick budget");
+                  "Clone Wars 4,096-EM >75% pressure curve matches expected tier, delay, and throttled per-tick budget");
+        }
+
+        /* Also verify explicit turbo=1 assists Tier 1 (>75% occupancy: 10.0s -> 6.0s, budget 4 -> 8) without dropping below 6.0s */
+        {
+            g_corpse_turbo_reaper = 1;
+            setup_corpse_in_queue(0x670u, 0x770u, 2u, 1u);
+            uint32_t w100 = 100u;
+            memcpy(g_fake_queue + 0x818u, &w100, 4u);
+            memcpy(cw_arena, g_fake_registry, sizeof g_fake_registry);
+            memset(cw_arena + (size_t)g_mock_reloc_em_offset, 0, 4096u * 24u);
+            for (uint32_t ei = 0; ei < 3072u; ++ei) {
+                uint8_t* d = cw_arena + (size_t)g_mock_reloc_em_offset + (size_t)ei * 24u;
+                uint64_t res = cc_targets[0].resource;
+                uint32_t eid = 0x30000u + ei;
+                memcpy(d + 0u, &res, 8u);
+                memcpy(d + 8u, &eid, 4u);
+            }
+            factory_credit = 8.0f;
+            cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+            CHECK(s_active_reaper_tier == 1u && fabsf(s_effective_delay_s - 6.0f) < 1e-4f && removal_budget == 8u,
+                  "explicit turbo=1 assists Tier 1 (>75% EM) to 6.0s and budget=8");
+            g_corpse_turbo_reaper = 0;
         }
 
         /* Verify per-tick removal throttle: 16 aged corpses ready in Tier 1 removes <= 4 in one tick (never 16/tick spikes!) */
         setup_corpse_in_queue(0x680u, 0x780u, 2u, 1u);
         memset(g_fake_queue + 0x18u, 0, 32u * 64u);
-        uint32_t tw = 350u;
+        uint32_t tw = 450u;
         memcpy(g_fake_queue + 0x818u, &tw, 4u);
         memcpy(cw_arena, g_fake_registry, sizeof g_fake_registry);
         memset(cw_arena + (size_t)g_mock_reloc_em_offset, 0, 4096u * 24u);
@@ -693,7 +862,7 @@ int main(int argc, char** argv)
             memcpy(row + 8u, &kind, 4u);
             memcpy(row + 12u, &rem, 4u);
         }
-        for (int step = 0; step < 32; ++step) { /* Age 8.0s */
+        for (int step = 0; step < 42; ++step) { /* Age 10.5s >= 10.0s */
             factory_credit = 0.0f;
             cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
         }
@@ -703,36 +872,385 @@ int main(int argc, char** argv)
         unsigned removed_one_tick = g_mock_remove_calls - before_throttle;
         CHECK(removed_one_tick == 4u && removed_one_tick <= 4u, "Tier1 without turbo preserves hard4 cap within shared256op budget");
 
+        /* Verify Pass 1 / Pass 2 Oldest-First + Off-Screen/Far (>35m) Priority & <28m View-Cone Near-Player Shield:
+         * Given a 10.5s corpse at cursor+0 (8m in front of player) and a 21.0s corpse at cursor+500 (45m behind player)
+         * at Tier 1 (wrecks=560 >= 450, budget=1), the 21.0s distant corpse is reaped and the 10.5s near-player corpse is preserved! */
+        {
+            setup_corpse_in_queue(0x690u, 0x790u, 2u, 1u);
+            memset(g_fake_queue + 0x18u, 0, 32u * 64u);
+            uint32_t w560 = 560u;
+            memcpy(g_fake_queue + 0x818u, &w560, 4u);
+            memcpy(cw_arena, g_fake_registry, sizeof g_fake_registry);
+            memset(cw_arena + (size_t)g_mock_reloc_em_offset, 0, 4096u * 24u);
+
+            /* Avatar entity 0x777u with network ID 0x11u in EM slot 10 */
+            const uint32_t kAvatarEid = 0x777u, kAvatarNet = 0x11u;
+            {
+                uint8_t* ad = cw_arena + (size_t)g_mock_reloc_em_offset + 10u * 24u;
+                uint64_t ares = UINT64_C(0x4D1C334D294DFA97);
+                uint32_t aunit = 0x700u;
+                memcpy(ad + 0u, &ares, 8u);
+                memcpy(ad + 8u, &kAvatarEid, 4u);
+                memcpy(ad + 12u, &aunit, 4u);
+                memcpy(ad + 16u, &kAvatarNet, 4u);
+                ad[20] = 1u;
+            }
+            /* Near-player corpse at wreck row 0 (cursor+0 when factory_cursor=32): unit=0xD01, entity=0xE01 */
+            const uint32_t kNearUid = 0xD01u, kNearEid = 0xE01u;
+            /* Far/behind corpse at wreck row 500 (cursor+500): unit=0xD02, entity=0xE02 */
+            const uint32_t kFarUid = 0xD02u, kFarEid = 0xE02u;
+            /* Second far corpse (11.0s old at +50m ahead, >35m) at wreck row 520: unit=0xD03, entity=0xE03 */
+            const uint32_t kFar2Uid = 0xD03u, kFar2Eid = 0xE03u;
+            const uint32_t uids[3] = { kNearUid, kFarUid, kFar2Uid };
+            const uint32_t eids[3] = { kNearEid, kFarEid, kFar2Eid };
+            for (int c = 0; c < 3; ++c) {
+                uint8_t* d = cw_arena + (size_t)g_mock_reloc_em_offset + (size_t)(30 + c) * 24u;
+                uint64_t res = cc_targets[0].resource;
+                memcpy(d + 0u, &res, 8u);
+                memcpy(d + 8u, &eids[c], 4u);
+                memcpy(d + 12u, &uids[c], 4u);
+                d[20] = 1u;
+            }
+            /* Age corpses cleanly with native_remove_entity paused so pending_bits stays untouched until eviction test! */
+            native_remove_entity = NULL;
+            /* Seed kFarEid first for 10.5s so when kNearEid spawns it will be 21.5s vs 10.5s! */
+            {
+                uint32_t kind = 2u; float rem = 40.0f;
+                uint8_t* r_far = g_fake_queue + 0x820u + 500u * 64u;
+                memcpy(r_far + 0u, &kFarUid, 4u);
+                memcpy(r_far + 4u, &kFarEid, 4u);
+                memcpy(r_far + 8u, &kind, 4u);
+                memcpy(r_far + 12u, &rem, 4u);
+            }
+            for (int step = 0; step < 42; ++step) { /* 10.5s head start for kFarEid */
+                cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+            }
+            /* Add kFar2Eid (0.5s older than kNearEid -> 11.0s) and kNearEid (10.5s) */
+            {
+                uint32_t kind = 2u; float rem = 40.0f;
+                uint8_t* r_far2 = g_fake_queue + 0x820u + 520u * 64u;
+                memcpy(r_far2 + 0u, &kFar2Uid, 4u);
+                memcpy(r_far2 + 4u, &kFar2Eid, 4u);
+                memcpy(r_far2 + 8u, &kind, 4u);
+                memcpy(r_far2 + 12u, &rem, 4u);
+                for (int step = 0; step < 2; ++step) {
+                    cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+                }
+                uint8_t* r_near = g_fake_queue + 0x820u + 0u * 64u;
+                memcpy(r_near + 0u, &kNearUid, 4u);
+                memcpy(r_near + 4u, &kNearEid, 4u);
+                memcpy(r_near + 8u, &kind, 4u);
+                memcpy(r_near + 12u, &rem, 4u);
+                for (int step = 0; step < 42; ++step) { /* kNear=10.5s, kFar2=11.0s, kFar=21.5s */
+                    cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+                }
+            }
+            native_remove_entity = mock_remove_entity;
+
+            /* Populate PlayerManager (1 player at (0,0,0) looking +Y, q=(0,0,0,1)) and TransformManager */
+            memset(g_fake_player_mgr, 0, sizeof g_fake_player_mgr);
+            memset(g_fake_transform_mgr, 0, sizeof g_fake_transform_mgr);
+            memset(g_fake_tm_records, 0, sizeof g_fake_tm_records);
+            for (unsigned bi = 0; bi < 64u; ++bi) {
+                g_fake_tm_buckets[bi][0] = UINT32_MAX;
+                g_fake_tm_buckets[bi][1] = UINT32_MAX;
+            }
+            uint32_t pcount = 1u, plife = 3u;
+            memcpy(g_fake_player_mgr + 0x84u, &pcount, 4u);
+            memcpy(g_fake_player_mgr + 0x2E0u, &plife, 4u);
+            memcpy(g_fake_player_mgr + 0x3A8u, &kAvatarNet, 4u);
+
+            uintptr_t tm_bptr = (uintptr_t)g_fake_tm_buckets;
+            uint32_t tm_cap = 16u, tm_bcap = 64u, tm_empty = UINT32_MAX, tm_mult = 1u;
+            uintptr_t tm_dptr = (uintptr_t)g_fake_tm_records;
+            memcpy(g_fake_transform_mgr + 0x40u, &tm_bptr, 8u);
+            memcpy(g_fake_transform_mgr + 0x48u, &tm_bcap, 4u);
+            memcpy(g_fake_transform_mgr + 0x4Cu, &tm_empty, 4u);
+            memcpy(g_fake_transform_mgr + 0x50u, &tm_mult, 4u);
+            memcpy(g_fake_transform_mgr + 0x68u, &tm_dptr, 8u);
+            (void)tm_cap;
+
+            const uint32_t tm_ents[4] = { kAvatarEid, kNearEid, kFarEid, kFar2Eid };
+            const float tm_poses[4][7] = {
+                { 0.f, 0.f, 0.f, 1.f,  0.f,   0.f, 0.f }, /* Player at origin looking +Y */
+                { 0.f, 0.f, 0.f, 1.f,  0.f,   8.f, 0.f }, /* Near corpse: 8m in front of player (<28m cone!) */
+                { 0.f, 0.f, 0.f, 1.f,  0.f, -45.f, 0.f }, /* Far corpse: 45m behind player */
+                { 0.f, 0.f, 0.f, 1.f,  0.f,  50.f, 0.f }, /* Second far corpse: 50m ahead (>35m far!) */
+            };
+            for (uint32_t ti = 0; ti < 4u; ++ti) {
+                uint32_t bs = tm_ents[ti] & 63u;
+                while (g_fake_tm_buckets[bs][0] != UINT32_MAX) bs = (bs + 1u) & 63u;
+                g_fake_tm_buckets[bs][0] = tm_ents[ti];
+                g_fake_tm_buckets[bs][1] = ti;
+                memcpy(g_fake_tm_records + (size_t)ti * 0x308u + 0x2D0u, tm_poses[ti], sizeof tm_poses[ti]);
+            }
+            g_mock_spatial_enabled = 1;
+
+            /* Point factory_cursor right at wreck row 0 (kNearEid!) and restrict budget to 1 */
+            factory_cursor = 32u;
+            unsigned before_prio = g_mock_remove_calls;
+            factory_credit = 1.0f;
+            cc_factory_update((uintptr_t)g_fake_queue, 0.0f);
+            CHECK(g_mock_remove_calls == before_prio + 1u && g_last_removed_entity == kFarEid,
+                  "Tier 1 (budget=1) reaps 21.5s corpse 45m behind player at cursor+500 while preserving 10.5s corpse 8m in front at cursor+0");
+
+            /* Clear reaped kFarEid row; now with budget=4, kFar2Eid (11.0s, 50m >35m) is reaped while kNearEid (10.5s, 8m <28m cone) is STILL shielded! */
+            memset(g_fake_queue + 0x820u + 500u * 64u, 0, 64u);
+            factory_cursor = 32u;
+            factory_credit = 4.0f;
+            cc_factory_update((uintptr_t)g_fake_queue, 0.0f);
+            CHECK(g_mock_remove_calls == before_prio + 2u && g_last_removed_entity == kFar2Eid,
+                  "Tier 1 <28m forward view-cone shield preserves 10.5s near-player corpse even with spare budget=4 while reaping 50m corpse");
+
+            /* Also verify pure age-order fallback when PlayerManager/TransformManager are unavailable (g_mock_spatial_enabled = 0):
+             * Re-add a 22.0s corpse at cursor+510 vs kNearEid (10.5s) at cursor+0 -> pure age order STILL reaps cursor+510 first! */
+            g_mock_spatial_enabled = 0;
+            {
+                const uint32_t kOldUid = 0xD04u, kOldEid = 0xE04u;
+                uint8_t* d = cw_arena + (size_t)g_mock_reloc_em_offset + 34u * 24u;
+                uint64_t res = cc_targets[0].resource;
+                memcpy(d + 0u, &res, 8u);
+                memcpy(d + 8u, &kOldEid, 4u);
+                memcpy(d + 12u, &kOldUid, 4u);
+                d[20] = 1u;
+                memset(g_fake_queue + 0x820u + 520u * 64u, 0, 64u);
+                uint32_t kind = 2u; float rem = 40.0f;
+                uint8_t* r_old = g_fake_queue + 0x820u + 510u * 64u;
+                memcpy(r_old + 0u, &kOldUid, 4u);
+                memcpy(r_old + 4u, &kOldEid, 4u);
+                memcpy(r_old + 8u, &kind, 4u);
+                memcpy(r_old + 12u, &rem, 4u);
+                native_remove_entity = NULL;
+                cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+                CcFactoryLife* old_life = cc_factory_life(kOldUid, kOldEid);
+                if (old_life) old_life->elapsed = 22.0f;
+                native_remove_entity = mock_remove_entity;
+                factory_cursor = 32u;
+                factory_credit = 1.0f;
+                unsigned before_fallback = g_mock_remove_calls;
+                cc_factory_update((uintptr_t)g_fake_queue, 0.0f);
+                CHECK(g_mock_remove_calls == before_fallback + 1u && g_last_removed_entity == kOldEid,
+                      "Pass 2 fails open cleanly to pure oldest-first eviction when PlayerManager/TransformManager are unavailable");
+            }
+        }
+
+        /* Wave A Audit P2 regression: >150 simultaneous due corpses (180 due corpses: 179 near-player <28m in-cone
+         * + 1 far corpse >35m behind player) must NOT exhaust CC_SPATIAL_READS_MAX (1024), must populate has_pos=1
+         * across all 180 due corpses on frame 1 (cached tm+0x40 header), must preserve all 179 near-player corpses
+         * despite spare budget=4, and must extend settled (>=5.0s) pos_next_read to 3.0s! */
+        {
+            const unsigned kNearBatch = 179u;
+            const unsigned kTotalDue = kNearBatch + 1u; /* 180 > 150 due corpses */
+            const uint32_t kAvatarEid2 = 0x778u, kAvatarNet2 = 0x12u;
+            const uint32_t kLoneFarUid = 0x5900u, kLoneFarEid = 0x6900u;
+
+            setup_corpse_in_queue(0x699u, 0x799u, 2u, 1u);
+            cc_clear_factory_lives();
+            memset(g_fake_queue + 0x18u, 0, 32u * 64u);
+            memset(g_fake_queue + 0x820u, 0, 600u * 64u);
+            uint32_t w560 = 560u;
+            memcpy(g_fake_queue + 0x818u, &w560, 4u);
+            memcpy(cw_arena, g_fake_registry, sizeof g_fake_registry);
+            memset(cw_arena + (size_t)g_mock_reloc_em_offset, 0, 4096u * 24u);
+
+            /* Avatar in EM slot 5 */
+            {
+                uint8_t* ad = cw_arena + (size_t)g_mock_reloc_em_offset + 5u * 24u;
+                uint64_t ares = UINT64_C(0x4D1C334D294DFA97);
+                uint32_t aunit = 0x701u;
+                memcpy(ad + 0u, &ares, 8u);
+                memcpy(ad + 8u, &kAvatarEid2, 4u);
+                memcpy(ad + 12u, &aunit, 4u);
+                memcpy(ad + 16u, &kAvatarNet2, 4u);
+                ad[20] = 1u;
+            }
+
+            memset(g_fake_player_mgr, 0, sizeof g_fake_player_mgr);
+            memset(g_fake_transform_mgr, 0, sizeof g_fake_transform_mgr);
+            memset(g_fake_tm_records, 0, sizeof g_fake_tm_records);
+            for (unsigned bi = 0; bi < 512u; ++bi) {
+                g_fake_tm_buckets[bi][0] = UINT32_MAX;
+                g_fake_tm_buckets[bi][1] = UINT32_MAX;
+            }
+            uint32_t pcount = 1u, plife = 3u;
+            memcpy(g_fake_player_mgr + 0x84u, &pcount, 4u);
+            memcpy(g_fake_player_mgr + 0x2E0u, &plife, 4u);
+            memcpy(g_fake_player_mgr + 0x3A8u, &kAvatarNet2, 4u);
+
+            uintptr_t tm_bptr = (uintptr_t)g_fake_tm_buckets;
+            uint32_t tm_bcap = 512u, tm_empty = UINT32_MAX, tm_mult = 2654435761u;
+            uintptr_t tm_dptr = (uintptr_t)g_fake_tm_records;
+            memcpy(g_fake_transform_mgr + 0x40u, &tm_bptr, 8u);
+            memcpy(g_fake_transform_mgr + 0x48u, &tm_bcap, 4u);
+            memcpy(g_fake_transform_mgr + 0x4Cu, &tm_empty, 4u);
+            memcpy(g_fake_transform_mgr + 0x50u, &tm_mult, 4u);
+            memcpy(g_fake_transform_mgr + 0x68u, &tm_dptr, 8u);
+
+            /* Insert avatar at tm_data[0] (origin, looking +Y) */
+            {
+                float apose[7] = { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f };
+                uint32_t bs = (kAvatarEid2 * tm_mult) & 511u;
+                while (g_fake_tm_buckets[bs][0] != UINT32_MAX) bs = (bs + 1u) & 511u;
+                g_fake_tm_buckets[bs][0] = kAvatarEid2;
+                g_fake_tm_buckets[bs][1] = 0u;
+                memcpy(g_fake_tm_records + 0u * 0x308u + 0x2D0u, apose, sizeof apose);
+            }
+
+            /* 179 near-player corpses (8..18m in front of player along +Y, all <28m in view cone!) */
+            for (unsigned ni = 0; ni < kNearBatch; ++ni) {
+                uint32_t uid = 0x5000u + ni;
+                uint32_t eid = 0x6000u + ni;
+                uint32_t kind = 2u;
+                float rem = 40.0f;
+                uint8_t* d = cw_arena + (size_t)g_mock_reloc_em_offset + (size_t)(20u + ni) * 24u;
+                uint64_t res = cc_targets[0].resource;
+                memcpy(d + 0u, &res, 8u);
+                memcpy(d + 8u, &eid, 4u);
+                memcpy(d + 12u, &uid, 4u);
+                d[20] = 1u;
+                uint8_t* row = g_fake_queue + 0x820u + (size_t)ni * 64u;
+                memcpy(row + 0u, &uid, 4u);
+                memcpy(row + 4u, &eid, 4u);
+                memcpy(row + 8u, &kind, 4u);
+                memcpy(row + 12u, &rem, 4u);
+
+                float npose[7] = { 0.f, 0.f, 0.f, 1.f, 0.f, 8.0f + (float)(ni % 10u), 0.f };
+                uint32_t rec_idx = 1u + ni;
+                uint32_t bs = (eid * tm_mult) & 511u;
+                while (g_fake_tm_buckets[bs][0] != UINT32_MAX) bs = (bs + 1u) & 511u;
+                g_fake_tm_buckets[bs][0] = eid;
+                g_fake_tm_buckets[bs][1] = rec_idx;
+                memcpy(g_fake_tm_records + (size_t)rec_idx * 0x308u + 0x2D0u, npose, sizeof npose);
+            }
+
+            /* 1 lone far corpse at slot 179 (55m behind player along -Y) */
+            {
+                uint32_t kind = 2u; float rem = 40.0f;
+                uint8_t* d = cw_arena + (size_t)g_mock_reloc_em_offset + (size_t)(20u + kNearBatch) * 24u;
+                uint64_t res = cc_targets[0].resource;
+                memcpy(d + 0u, &res, 8u);
+                memcpy(d + 8u, &kLoneFarEid, 4u);
+                memcpy(d + 12u, &kLoneFarUid, 4u);
+                d[20] = 1u;
+                uint8_t* row = g_fake_queue + 0x820u + (size_t)kNearBatch * 64u;
+                memcpy(row + 0u, &kLoneFarUid, 4u);
+                memcpy(row + 4u, &kLoneFarEid, 4u);
+                memcpy(row + 8u, &kind, 4u);
+                memcpy(row + 12u, &rem, 4u);
+
+                float fpose[7] = { 0.f, 0.f, 0.f, 1.f, 0.f, -55.0f, 0.f };
+                uint32_t rec_idx = 1u + kNearBatch;
+                uint32_t bs = (kLoneFarEid * tm_mult) & 511u;
+                while (g_fake_tm_buckets[bs][0] != UINT32_MAX) bs = (bs + 1u) & 511u;
+                g_fake_tm_buckets[bs][0] = kLoneFarEid;
+                g_fake_tm_buckets[bs][1] = rec_idx;
+                memcpy(g_fake_tm_records + (size_t)rec_idx * 0x308u + 0x2D0u, fpose, sizeof fpose);
+            }
+
+            /* Age all 180 corpses to 10.5s (>= Tier 1 10.0s threshold) WITHOUT spatial enabled yet so all 180 start with has_pos=0! */
+            g_mock_spatial_enabled = 0;
+            native_remove_entity = NULL;
+            for (int step = 0; step < 42; ++step) { /* 42 * 0.25s = 10.5s */
+                cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+            }
+
+            /* Now enable spatial reads with budget=4: all 180 due corpses must resolve has_pos=1 in ONE tick,
+             * ONLY kLoneFarEid (-55m) may be reaped, and all 179 near-player (<28m) corpses stay shielded! */
+            g_mock_spatial_enabled = 1;
+            native_remove_entity = mock_remove_entity;
+            factory_cursor = 32u;
+            factory_credit = 4.0f;
+            unsigned before_180 = g_mock_remove_calls;
+            cc_factory_update((uintptr_t)g_fake_queue, 0.0f);
+
+            unsigned resolved_pos_count = 0u;
+            unsigned settled_3s_count = 0u;
+            for (unsigned ni = 0; ni < kNearBatch; ++ni) {
+                CcFactoryLife* nl = cc_factory_life(0x5000u + ni, 0x6000u + ni);
+                if (nl && nl->has_pos) {
+                    ++resolved_pos_count;
+                    if (nl->pos_next_read >= nl->elapsed + 2.95f) ++settled_3s_count;
+                }
+            }
+            {
+                CcFactoryLife* fl = cc_factory_life(kLoneFarUid, kLoneFarEid);
+                if (fl && fl->has_pos) ++resolved_pos_count;
+            }
+            CHECK(resolved_pos_count == kTotalDue && s_spatial_reads_left > 0u,
+                  "180 (>150) simultaneous due corpses all resolve TransformManager positions in one tick without exhausting CC_SPATIAL_READS_MAX=1024");
+            CHECK(g_mock_remove_calls == before_180 + 1u && g_last_removed_entity == kLoneFarEid,
+                  "180 due corpses with budget=4 reaps ONLY the 1 far (-55m) corpse and preserves all 179 near-player (<28m) corpses");
+            CHECK(settled_3s_count == kNearBatch,
+                  "settled (>=5.0s) corpses extend pos_next_read refresh interval to 3.0s");
+
+            /* Remove kLoneFarEid and re-add 1 new far corpse (+0.25s later -> 10.75s < 13.5s):
+             * cached 3.0s settled positions mean almost zero spatial reads are spent on the 179 cached corpses! */
+            {
+                const uint32_t kFarNextUid = 0x5901u, kFarNextEid = 0x6901u;
+                uint32_t kind = 2u; float rem = 40.0f;
+                uint8_t* d = cw_arena + (size_t)g_mock_reloc_em_offset + (size_t)(20u + kNearBatch) * 24u;
+                uint64_t res = cc_targets[0].resource;
+                memcpy(d + 0u, &res, 8u);
+                memcpy(d + 8u, &kFarNextEid, 4u);
+                memcpy(d + 12u, &kFarNextUid, 4u);
+                d[20] = 1u;
+                uint8_t* row = g_fake_queue + 0x820u + (size_t)kNearBatch * 64u;
+                memcpy(row + 0u, &kFarNextUid, 4u);
+                memcpy(row + 4u, &kFarNextEid, 4u);
+                memcpy(row + 8u, &kind, 4u);
+                memcpy(row + 12u, &rem, 4u);
+                float fpose2[7] = { 0.f, 0.f, 0.f, 1.f, 0.f, -60.0f, 0.f };
+                uint32_t rec_idx = 1u + kNearBatch;
+                uint32_t bs = (kFarNextEid * tm_mult) & 511u;
+                while (g_fake_tm_buckets[bs][0] != UINT32_MAX) bs = (bs + 1u) & 511u;
+                g_fake_tm_buckets[bs][0] = kFarNextEid;
+                g_fake_tm_buckets[bs][1] = rec_idx;
+                memcpy(g_fake_tm_records + (size_t)rec_idx * 0x308u + 0x2D0u, fpose2, sizeof fpose2);
+
+                native_remove_entity = NULL;
+                cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+                CcFactoryLife* fnl = cc_factory_life(kFarNextUid, kFarNextEid);
+                if (fnl) fnl->elapsed = 12.0f;
+                native_remove_entity = mock_remove_entity;
+                factory_credit = 4.0f;
+                cc_factory_update((uintptr_t)g_fake_queue, 0.0f);
+                unsigned reads_used = CC_SPATIAL_READS_MAX - s_spatial_reads_left;
+                CHECK(reads_used <= 24u && g_mock_remove_calls == before_180 + 2u && g_last_removed_entity == kFarNextEid,
+                      "subsequent tick within 3.0s settled cache reuses 179 cached positions in <=24 spatial reads total");
+            }
+            g_mock_spatial_enabled = 0;
+        }
+
         g_mock_reloc_em_enabled = 0;
         g_fake_registry_override = 0u;
         g_fake_registry_override_size = 0u;
         free(cw_arena);
     }
 
-    /* 7c. Positive corpseDelaySeconds override under clone-wars keeps normal 5.0s on D10 and applies 2.0s on D12 (both decay & reaper)! */
+    /* 7c. Positive corpseDelaySeconds=5 override (>=4.0s template & >=3.5s settle floor) under clone-wars keeps normal 15.0s on D10 and applies 5.0s on D12! */
     CHECK(write_text_with_mtime(
               host_json,
-              "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"corpseDelaySeconds\":2,\"corpseTurboReaper\":true,\"fasterCorpseCleanup\":true}",
+              "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"corpseDelaySeconds\":5,\"corpseTurboReaper\":true,\"fasterCorpseCleanup\":true}",
               t_base + 600000000ULL),
-          "write clone-wars positive corpseDelaySeconds=2 override");
+          "write clone-wars positive corpseDelaySeconds=5 override");
     mock_lg[CD_LG_DIFFICULTY_OFF] = 10u;
     g_next_host_opts_poll = 0;
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
-    CHECK(fabsf(current_decay.minimum - 5.0f) < 1e-4f && fabsf(current_decay.maximum - 5.0f) < 1e-4f,
-          "clone-wars positive corpseDelaySeconds=2 preserves normal 5.0s decay on Difficulty 10");
+    CHECK(fabsf(current_decay.minimum - 15.0f) < 1e-4f && fabsf(current_decay.maximum - 15.0f) < 1e-4f,
+          "clone-wars positive corpseDelaySeconds=5 preserves natural 15.0s decay on Difficulty 10");
 
     mock_lg[CD_LG_DIFFICULTY_OFF] = 12u;
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
-    CHECK(fabsf(current_decay.minimum - 2.0f) < 1e-4f && fabsf(current_decay.maximum - 2.0f) < 1e-4f,
-          "clone-wars positive corpseDelaySeconds=2 applies 2.0s decay on Difficulty 12");
+    CHECK(fabsf(current_decay.minimum - 5.0f) < 1e-4f && fabsf(current_decay.maximum - 5.0f) < 1e-4f,
+          "clone-wars positive corpseDelaySeconds=5 applies 5.0s decay on Difficulty 12");
     setup_corpse_in_queue(0x701u, 0x802u, 2u, 1u);
     cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
-    CHECK(fabsf(s_effective_delay_s - 2.0f) < 1e-4f,
-          "clone-wars positive corpseDelaySeconds=2 sets phase-2 turbo reaper delay to 2.0s on Difficulty 12");
+    CHECK(fabsf(s_effective_delay_s - 5.0f) < 1e-4f,
+          "clone-wars positive corpseDelaySeconds=5 sets phase-2 reaper delay to 5.0s on Difficulty 12");
 
-    /* Also verify corpseTurboReaper=false with positive corpseDelaySeconds=2 on D12 uses 2.0s! */
+    /* Also verify small positive corpseDelaySeconds=2 clamps to >=4.0s template & >=3.5s Phase-2 settle floor across Tiers 0-3! */
     CHECK(write_text_with_mtime(
               host_json,
               "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"corpseDelaySeconds\":2,\"corpseTurboReaper\":false,\"fasterCorpseCleanup\":true}",
@@ -741,31 +1259,38 @@ int main(int argc, char** argv)
     g_next_host_opts_poll = 0;
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
-    CHECK(cc_turbo_reaper_active() == 0 && fabsf(current_decay.minimum - 2.0f) < 1e-4f,
-          "clone-wars corpseDelaySeconds=2 with corpseTurboReaper=false still applies 2.0s decay on Difficulty 12");
+    CHECK(cc_turbo_reaper_active() == 0 && fabsf(current_decay.minimum - CC_MIN_TEMPLATE_DECAY_S) < 1e-4f,
+          "clone-wars corpseDelaySeconds=2 clamps HealthComponentData decay to >=4.0s floor on Difficulty 12");
     cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
-    CHECK(s_active_reaper_tier == 0u && fabsf(s_effective_delay_s - 2.0f) < 1e-4f,
-          "clone-wars corpseDelaySeconds=2 with corpseTurboReaper=false sets Tier-0 reaper delay to 2.0s on Difficulty 12");
+    CHECK(s_active_reaper_tier == 0u && fabsf(s_effective_delay_s - CC_MIN_PHASE2_SETTLE_S) < 1e-4f,
+          "clone-wars corpseDelaySeconds=2 clamps Tier-0 reaper delay to >=3.5s settle floor on Difficulty 12");
 
-    /* Verify corpseTurboReaper=false + corpseDelaySeconds=2 preserves 2.0s delay across ALL non-critical pressure tiers
-     * (Tier 1: wrecks>=320, Tier 2: wrecks>=600, Tier 3: wrecks>=900) while retaining each tier's throttled budget! */
+    /* Verify corpseTurboReaper=false + corpseDelaySeconds=5 preserves 5.0s delay across ALL non-critical pressure tiers
+     * (Tier 1: wrecks>=450, Tier 2: wrecks>=650, Tier 3: wrecks>=850) while retaining each tier's throttled budget! */
+    CHECK(write_text_with_mtime(
+              host_json,
+              "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"corpseDelaySeconds\":5,\"corpseTurboReaper\":false,\"fasterCorpseCleanup\":true}",
+              t_base + 750000000ULL),
+          "write clone-wars corpseDelaySeconds=5 with corpseTurboReaper=false");
+    g_next_host_opts_poll = 0;
+    run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
     {
-        uint32_t tier_wrecks[3] = { 320u, 600u, 900u };
+        uint32_t tier_wrecks[3] = { 450u, 650u, 850u };
         unsigned exp_tiers[3]   = { 1u,   2u,   3u   };
-        unsigned exp_budgets[3] = { 4u,   4u,   10u  };
+        unsigned exp_budgets[3] = { 4u,   6u,   10u  };
         for (int ti = 0; ti < 3; ++ti) {
             setup_corpse_in_queue(0x710u + (uint32_t)ti, 0x810u + (uint32_t)ti, 2u, 1u);
             memcpy(g_fake_queue + 0x818u, &tier_wrecks[ti], 4u);
             factory_credit = (float)exp_budgets[ti];
             cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
             CHECK(s_active_reaper_tier == exp_tiers[ti] &&
-                  fabsf(s_effective_delay_s - 2.0f) < 1e-4f &&
+                  fabsf(s_effective_delay_s - 5.0f) < 1e-4f &&
                   removal_budget == exp_budgets[ti],
-                  "corpseTurboReaper=false + corpseDelaySeconds=2 preserves 2.0s delay and wreck-threshold tier budget");
+                  "corpseTurboReaper=false + corpseDelaySeconds=5 preserves 5.0s delay and wreck-threshold tier budget");
         }
-        /* Also test EM-free-based pressure tiers on 2,048-slot EM: 700 (free=1348<=1400), 1050 (free=998<=1050), 1400 (free=648<=700) */
+        /* Also test >75% EM-occupancy pressure tiers on 2,048-slot EM: 1536 (75%), 1680 (82%), 1803 (88%) */
         uint32_t zero_wrecks = 8u;
-        uint32_t tier_entities[3] = { 700u, 1050u, 1400u };
+        uint32_t tier_entities[3] = { 1536u, 1680u, 1803u };
         for (int ti = 0; ti < 3; ++ti) {
             setup_corpse_in_queue(0x720u + (uint32_t)ti, 0x820u + (uint32_t)ti, 2u, 1u);
             memcpy(g_fake_queue + 0x818u, &zero_wrecks, 4u);
@@ -780,9 +1305,9 @@ int main(int argc, char** argv)
             cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
             CHECK(s_active_reaper_tier == exp_tiers[ti] &&
                   s_live_entity_count >= tier_entities[ti] &&
-                  fabsf(s_effective_delay_s - 2.0f) < 1e-4f &&
+                  fabsf(s_effective_delay_s - 5.0f) < 1e-4f &&
                   removal_budget == exp_budgets[ti],
-                  "corpseTurboReaper=false + corpseDelaySeconds=2 preserves 2.0s delay and EM-headroom tier budget");
+                  "corpseTurboReaper=false + corpseDelaySeconds=5 preserves 5.0s delay and >75% EM-occupancy tier budget");
         }
 
         /* 60-minute endurance simulation (14,400 updates @ 0.25s = 3,600s) with continuous unit ID churn -> 0 leaked factory_lives! */
@@ -862,10 +1387,10 @@ int main(int argc, char** argv)
         run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
         CHECK(edits[0].held == 1, "HealthComponentData decay held during HF_STATE_MISSION");
 
-        /* Enter critical exhaustion (1800 live of 2048 -> em_free = 248 < 350) with factory_credit = 0 and dt = 0.005s:
+        /* Enter critical exhaustion (1940 live of 2048 -> em_free < 143 = 7%) with factory_credit = 0 and dt = 0.005s:
          * rising edge seeds 4.0f ONCE; spending credit to 0 then calling dt = 0.0f must NOT refill 4.0f again! */
         setup_corpse_in_queue(0x950u, 0xA50u, 2u, 1u);
-        for (uint32_t ei = 20u; ei < 1820u; ++ei) {
+        for (uint32_t ei = 20u; ei < 1960u; ++ei) {
             uint8_t* d = g_fake_registry + 0xF32F18u + 24u * ei;
             uint64_t res = cc_targets[0].resource;
             uint32_t eid = 0x45000u + ei;
@@ -875,19 +1400,19 @@ int main(int argc, char** argv)
         s_was_critical_exhaustion = 0;
         factory_credit = 0.0f;
         cc_factory_update((uintptr_t)g_fake_queue, 0.005f);
-        CHECK(s_was_critical_exhaustion == 1 && fabsf(s_effective_delay_s) < 1e-4f,
-              "critical exhaustion enters 0.0s emergency mode on valid snapshot");
+        CHECK(s_was_critical_exhaustion == 1 && fabsf(s_effective_delay_s - CC_CRITICAL_MIN_SETTLE_S) < 1e-4f,
+              "critical exhaustion enters 1.75s settle-floor emergency mode on valid snapshot (never 0.0s!)");
         factory_credit = 0.0f;
         cc_factory_update((uintptr_t)g_fake_queue, 0.0f);
         CHECK(fabsf(factory_credit) < 1e-4f && removal_budget == 0u,
               "subsequent dt=0 update in critical exhaustion mints ZERO burst credit (no per-frame floor!)");
 
-        /* Simulate bulk EM snapshot failure: stale critical metrics must clear immediately (no stale 0.00s decay!) */
+        /* Simulate bulk EM snapshot failure: stale critical metrics must clear immediately (no stale 1.75s decay!) */
         g_mock_fail_em_bulk_snapshot = 1;
         cc_factory_update((uintptr_t)g_fake_queue, 0.016f);
         CHECK(s_em_bulk_valid == 0 && s_have_em_metrics == 0 && s_was_critical_exhaustion == 0 &&
-              s_effective_delay_s >= 15.0f,
-              "failed EM bulk snapshot clears stale critical metrics and restores natural >=15s persistence");
+              fabsf(s_effective_delay_s - CC_THEATER_NATURAL_DECAY_S) < 1e-4f,
+              "failed EM bulk snapshot clears stale critical metrics and restores natural 20.0s persistence");
         g_mock_fail_em_bulk_snapshot = 0;
 
         /* Transition HF_STATE_MISSION -> HF_STATE_SHIP restores HealthComponentData immediately and writes nothing on ship */
@@ -929,7 +1454,7 @@ int main(int argc, char** argv)
     memset(cc_kill_ids,0,sizeof cc_kill_ids);cc_kill_count=cc_kill_saturated=cc_kill_dropped=0;
     for(uint32_t i=1;i<=CC_KILL_LIMIT;++i)cc_kill_note(i);
     cc_kill_note(9000u);
-    CHECK(cc_kill_count==CC_KILL_LIMIT && cc_kill_snapshot(9000u).saturated && !cc_kill_snapshot(9000u).matched,"bounded set saturation retains unknown no-event status");
+    CHECK(cc_kill_count==(LONG)CC_KILL_LIMIT && cc_kill_snapshot(9000u).saturated && !cc_kill_snapshot(9000u).matched,"bounded set saturation retains unknown no-event status");
     CHECK(cc_kill_snapshot(1u).matched,"saturation preserves exact previously seen kill evidence");
     cc_kill_active=0;CHECK(strcmp(cc_kill_status(cc_kill_snapshot(1u)),"inactive")==0,"inactive observation distinct from noevent");
     HfApi optional_api={0};optional_api.size=offsetof(HfApi,subscribe);optional_api.log=mock_log;cc_kill_observer_start(&optional_api,self);

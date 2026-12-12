@@ -5,7 +5,7 @@ static void D12Setup38(unsigned native_count){
 static void TestD12CapacityDelayed38(void){
  const HfApi* saved=hf;D12Setup38(500);uintptr_t game=(uintptr_t)g_arena_game;g_roster_calls=0;g_mock_return_roster_entities=0;
  for(unsigned frame=0;frame<31;++frame){clock_state.age+=.25;g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);
-  if(!g_spawn_queue.count){float a[3]={250,250,20},t[3]={100,100,20};(void)EnqueueTheaterPlatoon(0,12,32,0x3cu,a,t);}
+  if(!g_spawn_queue.count){float a[3]={250,250,20},t[3]={100,100,20};(void)FixtureEnqueuePlatoon(0,12,32,0x3cu,a,t);}
   unsigned before=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls-before<=2 && 500u+CdAliasOutstanding(&g_owned_alias)<=560u);
  }
  CHECK(g_roster_calls>0 && g_roster_calls<=46 && g_owned_alias.pending[0]==g_roster_calls && !CdAliasKnown(&g_owned_alias,0));unsigned issued=g_roster_calls;CHECK(g_d12_mission_issued==issued);
@@ -26,12 +26,12 @@ static void TestD12CapacityDelayed38(void){
 }
 static void TestD12CargoAndRefusal38(void){
  /*197known native licenses24total:12cargo+12queue;98 now licenses12 only. */
- const HfApi* saved=hf;D12Setup38(197);uintptr_t game=(uintptr_t)g_arena_game;float a[3]={250,250,20},t[3]={100,100,20};g_transport_calls=0;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==1 && g_d12_cargo_calls[0]==1 && g_d12_cargo_troops[0]==6 && g_spawn_queue.count==18);
- unsigned ships=g_transport_calls;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==ships && g_spawn_queue.count>0);CHECK(g_d12_cargo_troops[0]==6);
+ const HfApi* saved=hf;D12Setup38(197);uintptr_t game=(uintptr_t)g_arena_game;float a[3]={250,250,20},t[3]={100,100,20};g_transport_calls=0;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==2 && g_d12_cargo_calls[0]==2 && g_d12_cargo_troops[0]==12 && g_spawn_queue.count==12);
+ unsigned ships=g_transport_calls;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==ships && g_spawn_queue.count==12);CHECK(g_d12_cargo_troops[0]==12);
  unsigned debt=g_d12_cargo_troops[0];HfSpawnEvent e={0};e.info.size=sizeof e;e.entity=777777;e.resource=g_rosters[0][0].entity_hash;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);ResetMissionState();CHECK(g_d12_cargo_troops[0]==debt);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();D12Setup38(98);ChaosSpawnQueueReset(&g_spawn_queue);
  /* Missing supported alias waits; another ready species progresses. */
- Life35RemoveAlias(0,0);ChaosSpawnJob job={0};job.faction=0;job.row_slot=0;job.pos[0]=250;job.pos[1]=250;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));job.row_slot=1;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));unsigned calls=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==calls+1 && g_spawn_queue.count==1);
+ Life35RemoveAlias(0,0);ChaosSpawnJob job={0};job.faction=0;job.row_slot=0;job.pos[0]=250;job.pos[1]=250;CHECK(FixturePushJob(&g_spawn_queue,&job));job.row_slot=1;CHECK(FixturePushJob(&g_spawn_queue,&job));unsigned calls=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==calls+1 && g_spawn_queue.count==1);
  printf("D12_CARGO38 original_ships_max2_per_faction=1 permanent_cargo_beforecall_no_birth_timeout_reset_release=1 exhausted_routes_owned_queue=1 missing_supported_row_wait_other_progress=1\n");
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
@@ -56,7 +56,7 @@ static void TestD12Mixed38(int cargo_debt){
  for(unsigned second=0;second<1200;++second){
   clock_state.age+=1;g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);
   /* Exercise the actual physical selector/batch24 and real queue/drain. The native Director is external, held at400 here. */
-  if(second%8u==0){int f=ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24);if(f>=0){int n=EnqueueTheaterPlatoon(f,12,24,0x3cu,a,t);if(n>0)g_last_foreign_faction=f;}}
+  if(second%8u==0){int f=ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BUGS,12,24);if(f>=0){int n=FixtureEnqueuePlatoon(f,12,24,0x3cu,a,t);if(n>0)g_last_foreign_faction=f;}}
   DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);
   for(unsigned i=0;i<d12_actor_count38;++i){MixedAliasActor* actor=&d12_actors38[i];uint8_t* rec=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(500u+i)*UK_EM_DESCRIPTOR_STRIDE;
    if(!actor->born && clock_state.age-actor->issued>=5){actor->born=1;memcpy(rec+8,&actor->entity,4);HfSpawnEvent e={0};e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=actor->entity;e.resource=actor->resource;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);++born;for(int r=0;r<36;++r)if(g_owned_alias.resources[r]==actor->resource){slots|=1u<<(r/3);if(r/3>=6)++heavy;}g_em_snap.valid=0;}
@@ -79,8 +79,8 @@ static void TestD12ScopeAndTick38(void){
  CHECK(D12OwnedScope(game));role=HF_SESSION_HOST;CHECK(!D12OwnedScope(game) && !OwnedAliasLane(game,0));role=HF_SESSION_JOINER;CHECK(!D12OwnedScope(game));role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;
  alias_test_api.version=16;CHECK(!D12OwnedScope(game));alias_test_api.version=20;
  for(int diff=1;diff<=11;++diff){alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)diff;CHECK(!D12OwnedScope(game));CHECK(OwnedAliasLane(game,0)==(diff>=7));}alias_level[CD_LG_DIFFICULTY_OFF]=12;
- g_d12_mission_issued=(unsigned)config.mission_budget;float a[3]={250,250,20},t[3]={100,100,20};CHECK(!EnqueueTheaterPlatoon(0,12,24,0x3cu,a,t));g_d12_mission_issued=0;
- ChaosSpawnJob job={0};job.faction=0;job.pos[0]=250;job.pos[1]=250;CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));g_normal_ownership_known=0;unsigned before=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before && g_spawn_queue.count==1);g_normal_ownership_known=1;
+ g_d12_mission_issued=(unsigned)config.mission_budget;float a[3]={250,250,20},t[3]={100,100,20};CHECK(!FixtureEnqueuePlatoon(0,12,24,0x3cu,a,t));g_d12_mission_issued=0;
+ ChaosSpawnJob job={0};job.faction=0;job.pos[0]=250;job.pos[1]=250;CHECK(FixturePushJob(&g_spawn_queue,&job));g_normal_ownership_known=0;unsigned before=g_roster_calls;DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);CHECK(g_roster_calls==before && g_spawn_queue.count==1);g_normal_ownership_known=1;
  /* Actual Tick reaches the same guarded queue, not only a stand-alone reservation helper. */
  g_mock_return_roster_entities=0;g_mock_roster_eid_variant=1;for(int step=0;step<32;++step)Tick(self,1,NULL);CHECK(g_roster_calls>before && g_owned_alias.pending[0]>0 && g_d12_owned_ever && g_d12_mission_issued>0);
  unsigned held=g_owned_alias.pending[0];ResetMissionState();CHECK(g_owned_alias.pending[0]==held);g_normal_ownership_known=1;g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);CHECK(D12UnseenPotential(0)>0);

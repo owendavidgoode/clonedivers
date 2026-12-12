@@ -34,8 +34,8 @@
 
 typedef struct {
     unsigned char hdr[0xB0];
-    uintptr_t slots[16];
-    uint8_t gens[16];
+    uintptr_t slots[32];
+    uint8_t gens[32];
 } sim_unit_mgr;
 
 typedef struct {
@@ -92,6 +92,7 @@ typedef struct {
 } sim_walker;
 
 static sim_render_sys *g_render_sys = NULL;
+static sim_unit_mgr *g_sim_um = NULL;
 static uint8_t *g_fake_engine = NULL;
 static at_writer_state *g_hook_state = NULL;
 static __thread uintptr_t g_last_leaf_addrs[6];
@@ -564,6 +565,77 @@ static void test_code_pins_and_dll_handshake(uint8_t *eng) {
     printf("[PASS] test_code_pins_and_dll_handshake\n");
 }
 
+static void eval_hinge_point(const at_mat4 *w, const at_mat4 *inv_w0, const double h0[3], double out[3]) {
+    at_mat4 t = mul_mat4_host(w, inv_w0);
+    out[0] = t.v[0] * h0[0] + t.v[1] * h0[1] + t.v[2]  * h0[2] + t.v[3];
+    out[1] = t.v[4] * h0[0] + t.v[5] * h0[1] + t.v[6]  * h0[2] + t.v[7];
+    out[2] = t.v[8] * h0[0] + t.v[9] * h0[1] + t.v[10] * h0[2] + t.v[11];
+}
+
+static double dist3_host(const double a[3], const double b[3]) {
+    double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+    return sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+static void assert_orthonormal_rigid_skin_transform(const at_mat4 *w, const at_mat4 *inv_w0, const char *label) {
+    at_mat4 t = mul_mat4_host(w, inv_w0);
+    double det = t.v[0] * (t.v[5] * t.v[10] - t.v[6] * t.v[9]) -
+                 t.v[1] * (t.v[4] * t.v[10] - t.v[6] * t.v[8]) +
+                 t.v[2] * (t.v[4] * t.v[9]  - t.v[5] * t.v[8]);
+    TEST_ASSERT(fabs(det - 1.0) < 1e-6, label);
+    for (unsigned a = 0; a < 3; a++) {
+        for (unsigned b = 0; b < 3; b++) {
+            double g = t.v[0 * 4 + a] * t.v[0 * 4 + b] +
+                       t.v[1 * 4 + a] * t.v[1 * 4 + b] +
+                       t.v[2 * 4 + a] * t.v[2 * 4 + b];
+            TEST_ASSERT(fabs(g - (a == b ? 1.0 : 0.0)) < 1e-6, label);
+        }
+    }
+}
+
+static double check_all_six_leg_hinges(const at_rig *rig, const at_mat4 world_198[AT_JOINTS]) {
+    static const double H_HIP_R[3]   = {  0.9350, -1.8291,  4.9290 };
+    static const double H_KNEE_R[3]  = {  1.6067, -2.66245, 4.6216 };
+    static const double H_ANKLE_R[3] = {  1.5600, -1.8912,  0.5084 };
+    static const double H_HIP_L[3]   = { -0.9350, -1.8201,  4.9382 };
+    static const double H_KNEE_L[3]  = { -1.6359, -2.8032,  4.5783 };
+    static const double H_ANKLE_L[3] = { -1.5637, -1.8916,  0.45115 };
+
+    double p[3], c[3], max_gap = 0.0, g = 0.0;
+    /* Right Hip (13 -> 20), Right Hock Knee (20 -> 34), Right Ankle (34 -> 38) */
+    eval_hinge_point(&world_198[13], &rig->inv_auth_world_skin[0], H_HIP_R, p);
+    eval_hinge_point(&world_198[20], &rig->inv_auth_world_skin[1], H_HIP_R, c);
+    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
+
+    eval_hinge_point(&world_198[20], &rig->inv_auth_world_skin[1], H_KNEE_R, p);
+    eval_hinge_point(&world_198[34], &rig->inv_auth_world_skin[2], H_KNEE_R, c);
+    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
+
+    eval_hinge_point(&world_198[34], &rig->inv_auth_world_skin[2], H_ANKLE_R, p);
+    eval_hinge_point(&world_198[38], &rig->inv_auth_world_skin[3], H_ANKLE_R, c);
+    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
+
+    /* Left Hip (13 -> 43), Left Hock Knee (43 -> 57), Left Ankle (57 -> 61) */
+    eval_hinge_point(&world_198[13], &rig->inv_auth_world_skin[0], H_HIP_L, p);
+    eval_hinge_point(&world_198[43], &rig->inv_auth_world_skin[4], H_HIP_L, c);
+    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
+
+    eval_hinge_point(&world_198[43], &rig->inv_auth_world_skin[4], H_KNEE_L, p);
+    eval_hinge_point(&world_198[57], &rig->inv_auth_world_skin[5], H_KNEE_L, c);
+    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
+
+    eval_hinge_point(&world_198[57], &rig->inv_auth_world_skin[5], H_ANKLE_L, p);
+    eval_hinge_point(&world_198[61], &rig->inv_auth_world_skin[6], H_ANKLE_L, c);
+    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
+
+    for (unsigned sb = 1; sb <= 6; sb++) {
+        assert_orthonormal_rigid_skin_transform(
+            &world_198[AT_SKIN_ORIG_JOINTS[sb]], &rig->inv_auth_world_skin[sb],
+            "leg bone rigid transform orthonormal det==+1");
+    }
+    return max_gap;
+}
+
 static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
     at_mat4 binds_8[8];
     for (unsigned b = 0; b < 8; b++) {
@@ -576,8 +648,10 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
     bind_walker(&w0, um, rs, (uintptr_t)g_fake_engine, 0u, 1u, 1u, 0u);
     TEST_ASSERT(at_writer_tick(ws, 16u) == 1u, "admit test walker");
 
-    /* Part A: Offline clip pose retargeting across all 15 walk/turn poses (with joint-0 stride) */
-    double max_clip_err = 0.0;
+    /* Part A: Offline clip pose retargeting across all 15 walk/turn poses (with joint-0 stride + 2-bone hock lock) */
+    double max_torso_cab_err = 0.0;
+    double max_hinge_gap = 0.0;
+    double max_old_fk_knee_tear = 0.0;
     double max_bind_only_err = 0.0;
     for (unsigned p = 0; p < AT_CLIP_POSE_COUNT; p++) {
         const at_clip_pose_sample *cur_s = &AT_CLIP_POSES[p];
@@ -590,7 +664,30 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
         at_retarget_result retarg;
         TEST_ASSERT(at_retarget_pair(&ws->rig, &pair, &retarg) == AT_OK, "at_retarget_pair");
 
-        at_mat4 act_8[8], exp_8[8], nat_8[8];
+        double gap = check_all_six_leg_hinges(&ws->rig, retarg.world[0]);
+        if (gap > max_hinge_gap) max_hinge_gap = gap;
+
+        /* Verify old non-IK FK tore reverse-hock knees apart on these walk/turn clips while new IK has 0.000m tear */
+        static const double H_KNEE_R[3] = {  1.6067, -2.66245, 4.6216 };
+        at_mat4 old_th = mat4_from_r48_f(cur_s->expected_world[20]);
+        at_mat4 old_sh = mat4_from_r48_f(cur_s->expected_world[34]);
+        double old_kp[3], old_kc[3];
+        eval_hinge_point(&old_th, &ws->rig.inv_auth_world_skin[1], H_KNEE_R, old_kp);
+        eval_hinge_point(&old_sh, &ws->rig.inv_auth_world_skin[2], H_KNEE_R, old_kc);
+        double old_tear = dist3_host(old_kp, old_kc);
+        if (old_tear > max_old_fk_knee_tear) max_old_fk_knee_tear = old_tear;
+
+        /* Torso (13 boss) and Head Cab (66 cockpit) remain exact against expected_world (< 1e-5 m) */
+        for (unsigned idx = 0; idx < 2; idx++) {
+            unsigned j = (idx == 0) ? 13u : 66u;
+            at_mat4 exp_m = mat4_from_r48_f(cur_s->expected_world[j]);
+            for (unsigned k = 0; k < 12; k++) {
+                double d = fabs(retarg.world[0][j].v[k] - exp_m.v[k]);
+                if (d > max_torso_cab_err) max_torso_cab_err = d;
+            }
+        }
+
+        at_mat4 exp_8[8], nat_8[8];
         at_mat4 w_nat198[AT_JOINTS];
         for (unsigned j = 0; j < AT_JOINTS; j++) {
             unsigned par = ws->rig.parent[j];
@@ -606,7 +703,6 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
         }
         for (unsigned b = 0; b < 8; b++) {
             unsigned j = AT_SKIN_ORIG_JOINTS[b];
-            act_8[b] = retarg.world[0][j];
             exp_8[b] = mat4_from_r48_f(cur_s->expected_world[j]);
             at_mat4 inv_nr;
             TEST_ASSERT(at_inv_affine(&nat_rest_198[j], &inv_nr) == AT_OK, "inv_nr");
@@ -614,19 +710,19 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
             reanchor_bind[b] = mul_mat4_host(&delta, &binds_8[b]);
             nat_8[b] = w_nat198[j];
         }
-        double err = eval_pose_vertex_err(act_8, exp_8, binds_8);
         double bind_err = eval_pose_vertex_err(nat_8, exp_8, reanchor_bind);
-        /* Compare bind_err using same root alignment? No, naive bind-only on native skeleton yields >3.79m limb pivot drift */
-        if (err > max_clip_err) max_clip_err = err;
         if (bind_err > max_bind_only_err) max_bind_only_err = bind_err;
     }
-    printf("[INFO] 15-pose raw walk/turn max_err=%.9e m, bind_only_max_err=%.4f m\n",
-           max_clip_err, max_bind_only_err);
-    TEST_ASSERT(max_clip_err < 1e-5, "raw walk/turn pose accuracy < 1e-5 m");
+    printf("[INFO] 15-pose walk/turn torso/cab_err=%.9e m, max_hinge_gap=%.9e m (vs old FK knee tear=%.4f m), bind_only_err=%.4f m\n",
+           max_torso_cab_err, max_hinge_gap, max_old_fk_knee_tear, max_bind_only_err);
+    TEST_ASSERT(max_torso_cab_err < 1e-5, "torso & cab walk/turn pose accuracy < 1e-5 m");
+    TEST_ASSERT(max_hinge_gap < 1e-9, "exact 0.000m digitigrade hinge lock across all 15 walk/turn poses");
+    TEST_ASSERT(max_old_fk_knee_tear > 0.25, "confirms old FK hock knee tear eliminated");
     TEST_ASSERT(max_bind_only_err > 3.79, "confirms >3.79m bind-only error eliminated");
 
-    /* Part B: Full 512B80 -> 5B2990 runtime pipeline accuracy on all 15 poses under yawed UnitWorld (< 1e-5 m)
+    /* Part B: Full 512B80 -> 5B2990 runtime pipeline SE(3) equivariance on all 15 poses under yawed UnitWorld (< 1e-5 m)
      * plus far-field (120.5, -45.25, 8.75) mission translation float32 quantization verification */
+    at_mat4 id_uw = {{ 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }};
     double yaw = 0.64577; /* ~37 deg */
     at_mat4 rotated_origin = {{
         cos(yaw), -sin(yaw), 0.0, 0.0,
@@ -647,6 +743,14 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
         for (unsigned p = 0; p < AT_CLIP_POSE_COUNT; p++) {
             const at_clip_pose_sample *cur_s = &AT_CLIP_POSES[p];
             const at_clip_pose_sample *prev_s = &AT_CLIP_POSES[(p + AT_CLIP_POSE_COUNT - 1u) % AT_CLIP_POSE_COUNT];
+
+            at_render48 ref_cur_s2c[AT_S2C_NODES], ref_prev_s2c[AT_S2C_NODES];
+            at_private_graph ref_priv;
+            build_s2c_graph_from_clip(&ws->rig, cur_s->native_local, &id_uw, ref_cur_s2c);
+            build_s2c_graph_from_clip(&ws->rig, prev_s->native_local, &id_uw, ref_prev_s2c);
+            TEST_ASSERT(at_evaluate_s2c_pair(&ws->rig, ref_cur_s2c, ref_prev_s2c, AT_S2C_NODES, &ref_priv) == AT_OK,
+                        "reference model-space s2c evaluation");
+
             build_s2c_graph_from_clip(&ws->rig, cur_s->native_local, uw, w0.graph.cur);
             build_s2c_graph_from_clip(&ws->rig, prev_s->native_local, uw, w0.graph.prev);
 
@@ -675,14 +779,11 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
                 }
             }
 
-            at_mat4 exp_8[8], act_8[8], auth0, inv_auth0, frame_auth;
-            auth0 = mat4_from_r48_f(cur_s->expected_world[0]);
-            TEST_ASSERT(at_inv_affine(&auth0, &inv_auth0) == AT_OK, "inv auth0");
-            frame_auth = mul_mat4_host(uw, &inv_auth0);
+            at_mat4 exp_8[8], act_8[8];
             for (unsigned b = 0; b < 8; b++) {
-                unsigned j = AT_SKIN_ORIG_JOINTS[b];
-                at_mat4 ej = mat4_from_r48_f(cur_s->expected_world[j]);
-                exp_8[b] = mul_mat4_host(&frame_auth, &ej);
+                at_mat4 ref_m;
+                TEST_ASSERT(at_unpack(&ref_priv.graph[0][AT_SKIN_BONES[b]], &ref_m) == AT_OK, "unpack ref model");
+                exp_8[b] = mul_mat4_host(uw, &ref_m);
                 TEST_ASSERT(at_unpack(&sub_cur[AT_SKIN_BONES[b]], &act_8[b]) == AT_OK, "unpack substituted");
             }
             double err = eval_pose_vertex_err(act_8, exp_8, binds_8);
@@ -703,7 +804,9 @@ static void test_four_coop_walkers_and_slot_recycling(at_writer_state *ws, sim_u
     /* Reset cleanly */
     at_writer_shutdown(ws);
     memset(um->slots, 0, sizeof(um->slots));
+    memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
+    __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
 
     sim_walker walkers[4];
     double yaws[4] = {0.0, 0.5, 1.2, -0.9};
@@ -789,7 +892,9 @@ static void test_four_coop_walkers_and_slot_recycling(at_writer_state *ws, sim_u
 static void test_fail_closed_and_env_preservation(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
     at_writer_shutdown(ws);
     memset(um->slots, 0, sizeof(um->slots));
+    memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
+    __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
 
     sim_walker w;
     bind_walker(&w, um, rs, (uintptr_t)g_fake_engine, 0u, 1u, 1u, 0u);
@@ -1193,7 +1298,9 @@ static void test_zero_walker_and_d11_fast_path(at_writer_state *ws, sim_unit_mgr
 static void test_exo49_and_mixed_variant_walkers(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
     at_writer_shutdown(ws);
     memset(um->slots, 0, sizeof(um->slots));
+    memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
+    __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
 
     at_mat4 binds_8[8];
     for (unsigned b = 0; b < 8; b++) {
@@ -1217,10 +1324,19 @@ static void test_exo49_and_mixed_variant_walkers(at_writer_state *ws, sim_unit_m
         0.0,       0.0,      1.0,   4.25,
         0.0,       0.0,      0.0,   1.0
     }};
+    at_mat4 id_uw = {{ 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }};
     double max_exo49_err = 0.0;
     for (unsigned p = 0; p < AT_CLIP_POSE_COUNT; p++) {
         const at_clip_pose_sample *cur_s = &AT_CLIP_POSES[p];
         const at_clip_pose_sample *prev_s = &AT_CLIP_POSES[(p + AT_CLIP_POSE_COUNT - 1u) % AT_CLIP_POSE_COUNT];
+
+        at_render48 ref_cur_s2c[AT_S2C_NODES], ref_prev_s2c[AT_S2C_NODES];
+        at_private_graph ref_priv;
+        build_s2c_graph_from_clip(&ws->rig, cur_s->native_local, &id_uw, ref_cur_s2c);
+        build_s2c_graph_from_clip(&ws->rig, prev_s->native_local, &id_uw, ref_prev_s2c);
+        TEST_ASSERT(at_evaluate_s2c_pair(&ws->rig, ref_cur_s2c, ref_prev_s2c, AT_S2C_NODES, &ref_priv) == AT_OK,
+                    "exo49 ref model-space evaluation");
+
         build_s2c_graph_from_clip(&ws->rig, cur_s->native_local, &uw, w49.graph.cur);
         build_s2c_graph_from_clip(&ws->rig, prev_s->native_local, &uw, w49.graph.prev);
 
@@ -1231,14 +1347,11 @@ static void test_exo49_and_mixed_variant_walkers(at_writer_state *ws, sim_unit_m
         TEST_ASSERT(rec.seen == 6u && rec.replaced == 6u && rec.failure == 0u, "EXO-49 all 6 leaf calls replaced");
 
         const at_render48 *sub_cur = g_last_leaf_snapshots[0];
-        at_mat4 exp_8[8], act_8[8], auth0, inv_auth0, frame_auth;
-        auth0 = mat4_from_r48_f(cur_s->expected_world[0]);
-        TEST_ASSERT(at_inv_affine(&auth0, &inv_auth0) == AT_OK, "inv auth0 exo49");
-        frame_auth = mul_mat4_host(&uw, &inv_auth0);
+        at_mat4 exp_8[8], act_8[8];
         for (unsigned b = 0; b < 8; b++) {
-            unsigned j = AT_SKIN_ORIG_JOINTS[b];
-            at_mat4 ej = mat4_from_r48_f(cur_s->expected_world[j]);
-            exp_8[b] = mul_mat4_host(&frame_auth, &ej);
+            at_mat4 ref_m;
+            TEST_ASSERT(at_unpack(&ref_priv.graph[0][AT_SKIN_BONES[b]], &ref_m) == AT_OK, "unpack exo49 ref");
+            exp_8[b] = mul_mat4_host(&uw, &ref_m);
             TEST_ASSERT(at_unpack(&sub_cur[AT_SKIN_BONES[b]], &act_8[b]) == AT_OK, "unpack exo49 substituted");
         }
         double err = eval_pose_vertex_err(act_8, exp_8, binds_8);
@@ -1254,7 +1367,9 @@ static void test_exo49_and_mixed_variant_walkers(at_writer_state *ws, sim_unit_m
     /* 2. Mixed 4-walker co-op: EXO-45 + EXO-49 + EXO-51 + EXO-55 simultaneously active */
     at_writer_shutdown(ws);
     memset(um->slots, 0, sizeof(um->slots));
+    memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
+    __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
 
     const uint64_t variant_ids[4] = {
         AT_UNIT_RESOURCE_ID,
@@ -1295,7 +1410,9 @@ static void test_exo49_and_mixed_variant_walkers(at_writer_state *ws, sim_unit_m
 static void test_stingray_4byte_topology_and_subnormal_resilience(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
     at_writer_shutdown(ws);
     memset(um->slots, 0, sizeof(um->slots));
+    memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
+    __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
 
     /* 1. Reject flat 2-byte topology layout; admit real 4-byte {type, parent} Stingray topology */
     sim_walker w;
@@ -1312,7 +1429,9 @@ static void test_stingray_4byte_topology_and_subnormal_resilience(at_writer_stat
     /* 1b. Live Pelican/Lambda dropship carrier link (type=2, parent=26) & post-unlink_unit landed state (type=0, parent=26) */
     at_writer_shutdown(ws);
     memset(um->slots, 0, sizeof(um->slots));
+    memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
+    __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
     bind_walker(&w, um, rs, (uintptr_t)g_fake_engine, 0u, 2u, 11u, 0u);
     w.unit.topology[0].type = 2u;
     w.unit.topology[0].parent = 26u;
@@ -1466,11 +1585,44 @@ static uintptr_t sim_pilot_unit_graph(uintptr_t u) {
     return 0u;
 }
 
+static uintptr_t sim_lookup_unit(uint32_t unit_ref) {
+    if (!g_sim_um || unit_ref == 0u) return 0u;
+    uint32_t cap = 0u;
+    memcpy(&cap, g_sim_um->hdr + 0x98u, 4u);
+    uint32_t idx = unit_ref & 0x003FFFFFu;
+    uint8_t gen = (uint8_t)(unit_ref >> 22);
+    if (idx >= cap || idx >= 32u) return 0u;
+    if (g_sim_um->gens[idx] != gen) return 0u;
+    return g_sim_um->slots[idx];
+}
+
+static int sim_unit_ptr_is_live(uintptr_t unit) {
+    if (!g_sim_um || unit == 0u) return 0;
+    uint32_t cap = 0u;
+    memcpy(&cap, g_sim_um->hdr + 0x98u, 4u);
+    if (cap > 32u) cap = 32u;
+    for (uint32_t i = 0; i < cap; i++) {
+        if (g_sim_um->slots[i] == unit) return 1;
+    }
+    return 0;
+}
+
+static uint32_t register_sim_child_in_um(sim_unit_mgr *um, uint32_t slot, uint8_t gen, sim_pilot_unit *pu) {
+    uint32_t ref = ((uint32_t)gen << 22) | slot;
+    w_u32(pu->hdr, 0x08u, ref);
+    um->slots[slot] = (uintptr_t)pu->hdr;
+    um->gens[slot] = gen;
+    return ref;
+}
+
 static void sim_pilot_set_local_pose(uint32_t unit_ref, int32_t node, const float pose[16]) {
+    /* Replicate helldivers2.exe+0x1FCAD0 (+0x1FCAF3 mov r9,[rax] with NO NULL check after LOOKUP_UNIT)! */
+    uintptr_t live_u = sim_lookup_unit(unit_ref);
+    TEST_ASSERT(live_u != 0u, "SET_LOCAL_POSE (0x1FCAD0) called on dead/retired unit_ref -> +0x1FCAF3 AV crash!");
     if (node == 0 && pose) {
         g_pilot_set_pose_calls++;
         memcpy(g_pilot_last_pose, pose, sizeof(g_pilot_last_pose));
-        if (g_pilot_avatar_mut && unit_ref == 0x220011u) {
+        if (g_pilot_avatar_mut && live_u == (uintptr_t)g_pilot_avatar_mut->hdr) {
             memcpy(g_pilot_avatar_mut->local_poses[0], pose, 64u);
         }
     }
@@ -1478,7 +1630,7 @@ static void sim_pilot_set_local_pose(uint32_t unit_ref, int32_t node, const floa
 
 static void sim_pilot_update_unit(uintptr_t world, uintptr_t unit) {
     (void)world;
-    (void)unit;
+    TEST_ASSERT(sim_unit_ptr_is_live(unit), "UPDATE_UNIT (0x1B2DC0) called on dead/retired Unit* -> UAF crash!");
     g_pilot_update_calls++;
 }
 
@@ -1567,7 +1719,9 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
     sim_render_sys *rs) {
     at_writer_shutdown(ws);
     memset(um->slots, 0, sizeof(um->slots));
+    memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
+    __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
 
     /*Verify garment lookup tables are strictly sorted & non-overlapping */
     TEST_ASSERT(at_is_lego_lower_garment(0x4D2F00B6C4929F00ULL) == 1, "Empire baked hips is lower garment");
@@ -1600,7 +1754,10 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
     /* Verify direct cab local pose math: native attach_driver Z=2.68m -> lifted cab Z~6.52m, det==+1.0 */
     float base_id[16] = {1,0,0, 0,1,0, 0,0,1, 0,0,0, 1,1,1, 0};
     float lifted_pose[16] = {0};
-    TEST_ASSERT(at_pilot_compute_cab_local_pose(&ws->rig, walker_sg_holder.world_poses, AT_S2C_ATTACH_DRIVER_NODE, base_id, lifted_pose) == 1,
+    TEST_ASSERT(at_pilot_compute_cab_local_pose(
+                    &ws->rig, walker_sg_holder.world_poses, AT_S2C_ATTACH_DRIVER_NODE,
+                    AT_PILOT_CAB_OFFSET_X, AT_PILOT_CAB_OFFSET_Y, AT_PILOT_CAB_OFFSET_Z,
+                    base_id, lifted_pose) == 1,
                 "at_pilot_compute_cab_local_pose succeeds");
     const float *wp39 = walker_sg_holder.world_poses[AT_S2C_ATTACH_DRIVER_NODE];
     const float *exp_cab = AT_CLIP_POSES[0].expected_world[66];
@@ -1620,10 +1777,14 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
 
     /* Full scene-graph & render-hide integration test: avatar + LEGO leg + LEGO torso + realistic armor/cape */
     sim_pilot_unit avatar, lego_leg, lego_torso, real_armor;
-    init_sim_pilot_unit(&avatar, rs, (uintptr_t)g_fake_engine, 0x220011u, AT_HELLDIVER_AVATAR_ID, AT_HELLDIVER_NODES, 40u, 41u);
-    init_sim_pilot_unit(&lego_leg, rs, (uintptr_t)g_fake_engine, 0x220012u, 0x7305FDF48136C05CULL, 21u, 42u, 43u);
-    init_sim_pilot_unit(&lego_torso, rs, (uintptr_t)g_fake_engine, 0x220013u, 0xBB11C8041C14C747ULL, 29u, 44u, 45u);
-    init_sim_pilot_unit(&real_armor, rs, (uintptr_t)g_fake_engine, 0x220014u, 0x9999888877776666ULL, 4u, 46u, 47u);
+    init_sim_pilot_unit(&avatar, rs, (uintptr_t)g_fake_engine, 0u, AT_HELLDIVER_AVATAR_ID, AT_HELLDIVER_NODES, 40u, 41u);
+    init_sim_pilot_unit(&lego_leg, rs, (uintptr_t)g_fake_engine, 0u, 0x7305FDF48136C05CULL, 21u, 42u, 43u);
+    init_sim_pilot_unit(&lego_torso, rs, (uintptr_t)g_fake_engine, 0u, 0xBB11C8041C14C747ULL, 29u, 44u, 45u);
+    init_sim_pilot_unit(&real_armor, rs, (uintptr_t)g_fake_engine, 0u, 0x9999888877776666ULL, 4u, 46u, 47u);
+    (void)register_sim_child_in_um(um, 4u, 5u, &avatar);
+    (void)register_sim_child_in_um(um, 5u, 5u, &lego_leg);
+    (void)register_sim_child_in_um(um, 6u, 5u, &lego_torso);
+    (void)register_sim_child_in_um(um, 7u, 5u, &real_armor);
 
     /* Link avatar to walker node 39 (attach_driver) */
     avatar.topology[0].type = 2u;
@@ -1640,10 +1801,13 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
     um->slots[0] = (uintptr_t)walker_padded;
     ws->reg.slots[0].unit = (uintptr_t)walker_padded;
 
-    /* Link avatar -> lego_leg -> lego_torso -> real_armor */
+    /* Link avatar -> lego_leg -> lego_torso -> real_armor (with parent back-pointers at +0x1D0) */
     w_u64(avatar.hdr, 0x1D8u, (uint64_t)(uintptr_t)lego_leg.hdr);
+    w_u64(lego_leg.hdr, 0x1D0u, (uint64_t)(uintptr_t)avatar.hdr);
     w_u64(lego_leg.hdr, 0x1E0u, (uint64_t)(uintptr_t)lego_torso.hdr);
+    w_u64(lego_torso.hdr, 0x1D0u, (uint64_t)(uintptr_t)avatar.hdr);
     w_u64(lego_torso.hdr, 0x1E0u, (uint64_t)(uintptr_t)real_armor.hdr);
+    w_u64(real_armor.hdr, 0x1D0u, (uint64_t)(uintptr_t)avatar.hdr);
 
     /* real_armor has node 0=spine1(21), node 1=r_thigh(10), node 2=l_foot(18), node 3=cape(36) */
     real_armor.topology[0].type = 2u; real_armor.topology[0].parent = 21u;
@@ -1663,6 +1827,7 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
 
     ws->pilot.set_local_pose = sim_pilot_set_local_pose;
     ws->pilot.update_unit = sim_pilot_update_unit;
+    ws->pilot.lookup_unit = sim_lookup_unit;
     ws->pilot.unit_graph_override = custom_graph_lookup;
     at_skin_job_fn prev_skin = ws->skin_next;
     ws->skin_next = ws->approved_skin_next = sim_pilot_skin_next;
@@ -1703,16 +1868,615 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
 
     /* Unlink pilot -> base pose restored cleanly and pilot_mesh_count drops to 0 */
     w_u64(walker_padded, 0x1D8u, 0ULL);
+    w_u64(avatar.hdr, 0x1D0u, 0ULL);
     w_u64(avatar.scene_graph, 0x18u, 0ULL);
     at_writer_step_pilots(ws, (uintptr_t)rs->world);
     TEST_ASSERT(ws->fast.pilot_mesh_count == 0u, "pilot_mesh_count cleared immediately on disembark");
     TEST_ASSERT(fabsf(avatar.local_poses[0][11]) < 1e-5f, "disembark restored unmodified base local pose");
+
+    /* Leave a readable retired slab and a matching pose. Generation must veto restoration. */
+    w_u64(walker_padded, 0x1D8u, (uint64_t)(uintptr_t)avatar.hdr);
+    w_u64(avatar.hdr, 0x1D0u, (uint64_t)(uintptr_t)walker_padded);
+    w_u64(avatar.scene_graph, 0x18u, (uint64_t)(uintptr_t)walker_sg_holder.world_poses);
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->pilot.active_mount_count == 1u, "pilot remounted");
+    w_u64(walker_padded, 0x1D8u, 0ULL);
+    w_u64(avatar.hdr, 0x1D0u, 0ULL);
+    w_u64(avatar.scene_graph, 0x18u, 0ULL);
+    um->gens[4]++;
+    g_pilot_set_pose_calls = g_pilot_update_calls = 0;
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(!g_pilot_set_pose_calls && !g_pilot_update_calls && !ws->pilot.active_mount_count,
+                "retired pilot slab with changed generation is never restored");
 
     ws->skin_next = ws->approved_skin_next = prev_skin;
     ws->pilot.unit_graph_override = NULL;
     g_pilot_avatar_mut = NULL;
     g_pilot_graph_unit_cnt = 0u;
     printf("[PASS] test_mounted_pilot_cab_lift_and_lower_body_hide\n");
+}
+
+static at_mat4 make_rot_xyz(double rx_deg, double ry_deg, double rz_deg, double tx, double ty, double tz) {
+    const double d2r = 3.14159265358979323846 / 180.0;
+    double cx = cos(rx_deg * d2r), sx = sin(rx_deg * d2r);
+    double cy = cos(ry_deg * d2r), sy = sin(ry_deg * d2r);
+    double cz = cos(rz_deg * d2r), sz = sin(rz_deg * d2r);
+    at_mat4 mx = {{ 1,0,0,0, 0,cx,-sx,0, 0,sx,cx,0, 0,0,0,1 }};
+    at_mat4 my = {{ cy,0,sy,0, 0,1,0,0, -sy,0,cy,0, 0,0,0,1 }};
+    at_mat4 mz = {{ cz,-sz,0,0, sz,cz,0,0, 0,0,1,0, 0,0,0,1 }};
+    at_mat4 r = mul_mat4_host(&mz, &my);
+    r = mul_mat4_host(&r, &mx);
+    r.v[3] = tx; r.v[7] = ty; r.v[11] = tz;
+    return r;
+}
+
+static at_mat4 apply_rot_xyz_host(double rx_deg, double ry_deg, double rz_deg, double tx, double ty, double tz, const at_mat4 *base) {
+    at_mat4 rot = make_rot_xyz(rx_deg, ry_deg, rz_deg, tx, ty, tz);
+    return mul_mat4_host(&rot, base);
+}
+
+static void solve_native_pose_from_world_targets(
+    const at_rig *rig,
+    const at_mat4 *w_boss_target,
+    const at_mat4 *w_foot_r_target,
+    const at_mat4 *w_foot_l_target,
+    at_pose *out_pose) {
+    /* Build a native pose whose retargeted FK produces exact w_boss_target (13) and w_foot_r/l_target (38/61). */
+    at_mat4 scaled_w[AT_JOINTS];
+    for (unsigned j = 0; j < AT_JOINTS; j++) {
+        out_pose->local[j] = rig->native_local[j];
+        scaled_w[j] = rig->auth_world_198[j];
+    }
+    /* Set joint 13 (parent 9, which is identity at origin) so scaled_local[13] == w_boss_target */
+    at_mat4 inv_p13;
+    TEST_ASSERT(at_inv_affine(&scaled_w[rig->parent[13]], &inv_p13) == AT_OK, "inv p13");
+    at_mat4 sl13 = mul_mat4_host(&inv_p13, w_boss_target);
+    out_pose->local[13] = sl13;
+    for (unsigned k = 3; k < 12; k += 4) {
+        out_pose->local[13].v[k] = rig->native_local[13].v[k] +
+                                   (sl13.v[k] - rig->authored_local[13].v[k]) / rig->ratio[13];
+    }
+    /* Recompute FK down to parents of 38 (34) and 61 (57) */
+    for (unsigned j = 1; j < AT_JOINTS; j++) {
+        at_mat4 sl = out_pose->local[j];
+        for (unsigned k = 3; k < 12; k += 4) {
+            sl.v[k] = rig->authored_local[j].v[k] + rig->ratio[j] * (out_pose->local[j].v[k] - rig->native_local[j].v[k]);
+        }
+        scaled_w[j] = mul_mat4_host(&scaled_w[rig->parent[j]], &sl);
+    }
+    const unsigned fts[2] = { 38u, 61u };
+    const at_mat4 *ft_targets[2] = { w_foot_r_target, w_foot_l_target };
+    for (unsigned side = 0; side < 2; side++) {
+        unsigned ft = fts[side];
+        at_mat4 inv_pft;
+        TEST_ASSERT(at_inv_affine(&scaled_w[rig->parent[ft]], &inv_pft) == AT_OK, "inv pft");
+        at_mat4 sl_ft = mul_mat4_host(&inv_pft, ft_targets[side]);
+        out_pose->local[ft] = sl_ft;
+        for (unsigned k = 3; k < 12; k += 4) {
+            out_pose->local[ft].v[k] = rig->native_local[ft].v[k] +
+                                       (sl_ft.v[k] - rig->authored_local[ft].v[k]) / rig->ratio[ft];
+        }
+    }
+}
+
+/* R59 patch 1038, measured on the two actual rims in each joint. The
+ * contact faces on the right sit 43 mm apart along the axle. A common
+ * model-space point on both bones cannot detect an incorrect pivot. */
+static void test_mesh_landmarks(const at_rig *rig) {
+    static const double rims[2][4][3] = {
+        {{0.9350,-1.8291,4.9290}, {1.6283,-2.7570,4.5303},
+         {1.5851,-2.5679,4.7129}, {1.5600,-1.8901,0.5507}},
+        {{-0.9350,-1.8201,4.9382}, {-1.6359,-2.7735,4.6105},
+         {-1.6359,-2.8329,4.5461}, {-1.5637,-1.8909,0.4362}}
+    };
+    static const double sockets[2][3] = {
+        {1.5600,-1.8923,0.4661}, {-1.5637,-1.8923,0.4661}
+    };
+    static const double offsets[][3] = {
+        {0,0,0}, {0,0,-14}, {0,9,-3}, {0,-9,-3},
+        {3,2,-5}, {-3,-2,-5}, {0,0,4.4}, {0,0,8}, {0,1.4,.45}
+    };
+    /* Exercise the zero-length ray and the chassis-X fallback as well. */
+    double peak[2] = {0}, extended[2] = {0}, hip[2] = {0}, ankle[2] = {0};
+    double axis_err = 0;
+    for (unsigned i = 0; i < sizeof(offsets)/sizeof(offsets[0])+2; ++i) {
+        at_pair pair;
+        for (unsigned t = 0; t < 2; ++t) {
+            at_mat4 feet[2] = {rig->auth_world_198[38], rig->auth_world_198[61]};
+            for (unsigned side = 0; side < 2; ++side) {
+                for (unsigned k = 0; k < 3; ++k) {
+                    const unsigned count = sizeof(offsets)/sizeof(offsets[0]);
+                    if (i < count) {
+                        feet[side].v[4*k+3] += offsets[i][k] * ((k == 0 && side != t) ? -1 : 1);
+                    } else {
+                        feet[side].v[4*k+3] += rims[side][0][k] - (rims[side][3][k]+sockets[side][k])/2;
+                        if (i == count+1 && k == 0) feet[side].v[3] += side ? -6 : 6;
+                    }
+                }
+                if (t) {
+                    at_mat4 pitched = apply_rot_xyz_host(28, -15, 32, 0, 0, 0, &feet[side]);
+                    for (unsigned k = 0; k < 3; ++k) pitched.v[4*k+3] = feet[side].v[4*k+3];
+                    feet[side] = pitched;
+                }
+            }
+            solve_native_pose_from_world_targets(rig, &rig->auth_world_198[13], &feet[0], &feet[1],
+                                                 t ? &pair.previous : &pair.current);
+        }
+        at_retarget_result res;
+        TEST_ASSERT(at_retarget_pair(rig,&pair,&res)==AT_OK,"retarget edge poses");
+        for (unsigned t = 0; t < 2; ++t) for (unsigned side = 0; side < 2; ++side) {
+            at_mat4 w[4], motion[4];
+            unsigned skin[4] = {0,1+3*side,2+3*side,3+3*side};
+            for (unsigned k = 0; k < 4; ++k) {
+                TEST_ASSERT(at_unpack(&res.packed[t][AT_SKIN_ORIG_JOINTS[skin[k]]],&w[k])==AT_OK,
+                            "packed segment transform");
+                motion[k] = mul_mat4_host(&w[k], &rig->inv_auth_world_skin[skin[k]]);
+            }
+            for (unsigned k=0;k<3;++k)
+                axis_err = fmax(axis_err,fabs(motion[1].v[4*k]-motion[2].v[4*k]));
+            double a[3], b[3];
+            const double (*r)[3] = rims[side];
+            eval_hinge_point(&w[0], &rig->inv_auth_world_skin[skin[0]],r[0],a);
+            eval_hinge_point(&w[1], &rig->inv_auth_world_skin[skin[1]],r[0],b);
+            hip[side]=fmax(hip[side],dist3_host(a,b));
+            eval_hinge_point(&w[1], &rig->inv_auth_world_skin[skin[1]],r[1],a);
+            eval_hinge_point(&w[2], &rig->inv_auth_world_skin[skin[2]],r[2],b);
+            double gap=dist3_host(a,b);
+            peak[side]=fmax(peak[side],gap);
+            if (i==1 && !t) extended[side]=gap;
+            eval_hinge_point(&w[2], &rig->inv_auth_world_skin[skin[2]],r[3],a);
+            eval_hinge_point(&w[3], &rig->inv_auth_world_skin[skin[3]],sockets[side],b);
+            ankle[side]=fmax(ankle[side],dist3_host(a,b));
+        }
+    }
+    for (unsigned side = 0; side < 2; ++side)
+        printf("[MESH] side=%u knee_rest=%.6f extended=%.6f peak=%.6f hip=%.6f ankle=%.6f axis_err=%.3e\n",
+               side,dist3_host(rims[side][1],rims[side][2]),extended[side],peak[side],hip[side],ankle[side],axis_err);
+    for (unsigned side = 0; side < 2; ++side) {
+        TEST_ASSERT(peak[side] <= dist3_host(rims[side][1],rims[side][2])+2e-5 &&
+                    peak[side] < .463, "knee rim centers remain within authored offset and one hub radius");
+        TEST_ASSERT(hip[side] < 2e-5,"hip pin seated");
+        TEST_ASSERT(ankle[side] <= dist3_host(rims[side][3],sockets[side])+2e-5,
+                    "ankle hubs stay within authored offset");
+    }
+    TEST_ASSERT(axis_err < 2e-6,"knee axle stays parallel on both links");
+}
+
+static void test_digitigrade_leg_ik_hinge_lock_and_planted_stance(at_writer_state *ws) {
+    const at_rig *rig = &ws->rig;
+    at_mat4 binds_8[8];
+    for (unsigned b = 0; b < 8; b++) {
+        at_render48 r;
+        memcpy(r.v, AT_BINDS_48_U32[b], sizeof(r.v));
+        TEST_ASSERT(at_unpack(&r, &binds_8[b]) == AT_OK, "unpack bind ik test");
+    }
+
+    test_mesh_landmarks(rig);
+    /* 1. Exact Rest Pose Identity (< 1e-12 m double, < 1e-6 m packed float32, Z=0.0000 m planted foot contact) */
+    at_pair rest_pair;
+    for (unsigned j = 0; j < AT_JOINTS; j++) {
+        rest_pair.current.local[j] = rig->native_local[j];
+        rest_pair.previous.local[j] = rig->native_local[j];
+    }
+    at_retarget_result rest_res;
+    TEST_ASSERT(at_retarget_pair(rig, &rest_pair, &rest_res) == AT_OK, "rest retarget_pair");
+    double max_rest_double_dev = 0.0;
+    double max_rest_packed_dev = 0.0;
+    at_mat4 act_rest_8[8], exp_rest_8[8];
+    for (unsigned b = 0; b < 8; b++) {
+        unsigned j = AT_SKIN_ORIG_JOINTS[b];
+        act_rest_8[b] = rest_res.world[0][j];
+        exp_rest_8[b] = rig->auth_world_198[j];
+        for (unsigned k = 0; k < 12; k++) {
+            double d = fabs(rest_res.world[0][j].v[k] - rig->auth_world_198[j].v[k]);
+            if (d > max_rest_double_dev) max_rest_double_dev = d;
+            double dp = fabs((double)rest_res.packed[0][j].v[k] - (double)(float)rig->auth_world_198[j].v[k]);
+            if (dp > max_rest_packed_dev) max_rest_packed_dev = dp;
+        }
+    }
+    double rest_vert_err = eval_pose_vertex_err(act_rest_8, exp_rest_8, binds_8);
+    double rest_hinge_gap = check_all_six_leg_hinges(rig, rest_res.world[0]);
+    TEST_ASSERT(max_rest_double_dev < 1e-12 && rest_vert_err < 1e-12, "rest double deviation < 1e-12 m");
+    TEST_ASSERT(max_rest_packed_dev < 1e-6, "rest packed float32 deviation < 1e-6 m");
+    TEST_ASSERT(rest_hinge_gap < 1e-12, "rest hinge separation == 0.000000 m");
+
+    /* Check planted AT-ST foot sole points at Z = 0.0000 m (under ankle [+-1.26, -1.96, 0.0] and toe [+-1.26, +0.10, 0.0]) */
+    const double sole_r_pts[2][3] = { { 1.2600, -1.9600, 0.0000 }, { 1.2600, 0.1000, 0.0000 } };
+    const double sole_l_pts[2][3] = { {-1.2633, -1.9600, 0.0000 }, {-1.2633, 0.1000, 0.0000 } };
+    for (unsigned sp = 0; sp < 2; sp++) {
+        double pr[3], pl[3];
+        eval_hinge_point(&rest_res.world[0][38], &rig->inv_auth_world_skin[3], sole_r_pts[sp], pr);
+        eval_hinge_point(&rest_res.world[0][61], &rig->inv_auth_world_skin[6], sole_l_pts[sp], pl);
+        TEST_ASSERT(fabs(pr[2]) < 1e-12 && fabs(pl[2]) < 1e-12, "rest planted foot sole exact Z = 0.0000 m");
+    }
+
+    /* 2. Walk Stride (+1.40m fwd, +0.45m R step lift + -18 deg toe pitch, -0.25m pelvis crouch, L foot planted Z=0) */
+    at_mat4 boss_walk = apply_rot_xyz_host(0.0, 0.0, 0.0, 0.0, 0.70, -0.25, &rig->auth_world_198[13]);
+    at_mat4 ft_l_planted = rig->auth_world_198[61]; /* Planted flat on Z = 0.0000m ground */
+    at_mat4 ft_r_step = apply_rot_xyz_host(-18.0, 0.0, 0.0, 0.0, 1.40, 0.45, &rig->auth_world_198[38]);
+    /* Keep ft_r_step translation at +1.40m fwd, +0.45m lift relative to rest foot pivot */
+    ft_r_step.v[3]  = rig->auth_world_198[38].v[3];
+    ft_r_step.v[7]  = rig->auth_world_198[38].v[7]  + 1.40;
+    ft_r_step.v[11] = rig->auth_world_198[38].v[11] + 0.45;
+
+    at_pair walk_pair;
+    solve_native_pose_from_world_targets(rig, &boss_walk, &ft_r_step, &ft_l_planted, &walk_pair.current);
+    walk_pair.previous = walk_pair.current;
+    at_retarget_result walk_res;
+    TEST_ASSERT(at_retarget_pair(rig, &walk_pair, &walk_res) == AT_OK, "walk stride retarget_pair");
+    TEST_ASSERT(check_all_six_leg_hinges(rig, walk_res.world[0]) < 1e-9, "walk stride 0.000m hinge lock");
+    for (unsigned sp = 0; sp < 2; sp++) {
+        double pl[3];
+        eval_hinge_point(&walk_res.world[0][61], &rig->inv_auth_world_skin[6], sole_l_pts[sp], pl);
+        TEST_ASSERT(fabs(pl[2]) < 1e-9, "planted stance left foot sole stays at exact Z = 0.0000 m during crouch/stride");
+    }
+    static const double H_ANKLE_R[3] = {  1.5600, -1.8912,  0.5084 };
+    double ank_r_walk[3];
+    eval_hinge_point(&walk_res.world[0][38], &rig->inv_auth_world_skin[3], H_ANKLE_R, ank_r_walk);
+    TEST_ASSERT(fabs(ank_r_walk[2] - (0.5084 + 0.45)) < 1e-6,
+                "R ankle lifts by exact +0.4500m with zero spurious 1.95m toe-pitch lever-arm jump");
+
+    /* 3. 25-deg Turn + +0.60m / 10-deg Slope Rock + Extreme Over-Reach / Collapsed / 180-deg Ragdoll */
+    at_mat4 boss_slope = apply_rot_xyz_host(6.0, -4.0, 25.0, 0.25, -0.30, 0.15, &rig->auth_world_198[13]);
+    at_mat4 ft_r_slope = apply_rot_xyz_host(10.0, 0.0, 25.0, 0.0, 0.0, 0.0, &rig->auth_world_198[38]);
+    ft_r_slope.v[3]  = rig->auth_world_198[38].v[3]  + 0.35;
+    ft_r_slope.v[7]  = rig->auth_world_198[38].v[7]  + 0.80;
+    ft_r_slope.v[11] = rig->auth_world_198[38].v[11] + 0.60;
+    at_mat4 ft_l_slope = apply_rot_xyz_host(0.0, 0.0, 25.0, 0.0, 0.0, 0.0, &rig->auth_world_198[61]);
+    ft_l_slope.v[3]  = rig->auth_world_198[61].v[3]  - 0.20;
+    ft_l_slope.v[7]  = rig->auth_world_198[61].v[7]  - 0.40;
+    ft_l_slope.v[11] = rig->auth_world_198[61].v[11];
+
+    at_pair slope_pair;
+    solve_native_pose_from_world_targets(rig, &boss_slope, &ft_r_slope, &ft_l_slope, &slope_pair.current);
+
+    /* Previous slot exercises extreme ragdoll: R foot over-extended 14m below hip, L foot collapsed into hip + 180 flip! */
+    at_mat4 boss_rag = apply_rot_xyz_host(75.0, -40.0, 140.0, 1.0, -2.0, 3.0, &rig->auth_world_198[13]);
+    at_mat4 ft_r_rag = apply_rot_xyz_host(179.9, 5.0, -90.0, 0.0, 0.0, -14.0, &rig->auth_world_198[38]);
+    at_mat4 ft_l_rag = apply_rot_xyz_host(-179.9, 12.0, 45.0, 0.0, 0.0, 5.10, &rig->auth_world_198[61]);
+    solve_native_pose_from_world_targets(rig, &boss_rag, &ft_r_rag, &ft_l_rag, &slope_pair.previous);
+
+    at_retarget_result slope_res;
+    TEST_ASSERT(at_retarget_pair(rig, &slope_pair, &slope_res) == AT_OK, "turn/slope + extreme ragdoll retarget_pair");
+    TEST_ASSERT(check_all_six_leg_hinges(rig, slope_res.world[0]) < 1e-9, "25-deg turn + slope 0.000m hinge lock");
+    TEST_ASSERT(check_all_six_leg_hinges(rig, slope_res.world[1]) < 1e-9, "extreme ragdoll 0.000m hinge lock");
+
+    printf("[PASS] test_digitigrade_leg_ik_hinge_lock_and_planted_stance rest_dev=%.3e m\n", rest_vert_err);
+}
+
+static sim_pilot_unit *g_wpn_mut_units[16];
+static uint32_t g_wpn_mut_refs[16];
+static uint32_t g_wpn_mut_cnt = 0u;
+static uintptr_t g_wpn_walker_ptrs[4];
+static uintptr_t g_wpn_walker_sgs[4];
+static uint32_t g_wpn_walker_cnt = 0u;
+
+static uintptr_t sim_wpn_graph_lookup(uintptr_t u) {
+    for (uint32_t i = 0; i < g_wpn_walker_cnt; i++) {
+        if (g_wpn_walker_ptrs[i] == u) return g_wpn_walker_sgs[i];
+    }
+    for (uint32_t i = 0; i < g_wpn_mut_cnt; i++) {
+        if ((uintptr_t)g_wpn_mut_units[i]->hdr == u) return (uintptr_t)g_wpn_mut_units[i]->scene_graph;
+    }
+    return 0u;
+}
+
+static void sim_wpn_set_local_pose(uint32_t unit_ref, int32_t node, const float pose[16]) {
+    /* Replicate helldivers2.exe+0x1FCAD0 (+0x1FCAF3 mov r9,[rax] with NO NULL check after LOOKUP_UNIT)! */
+    uintptr_t live_u = sim_lookup_unit(unit_ref);
+    TEST_ASSERT(live_u != 0u, "SET_LOCAL_POSE (0x1FCAD0) called on dead/retired weapon_ref -> +0x1FCAF3 AV crash!");
+    if (!pose || node < 0 || node >= 128) return;
+    g_pilot_set_pose_calls++;
+    for (uint32_t i = 0; i < g_wpn_mut_cnt; i++) {
+        if (g_wpn_mut_refs[i] == unit_ref) {
+            memcpy(g_wpn_mut_units[i]->local_poses[node], pose, 64u);
+            break;
+        }
+    }
+}
+
+static uint32_t sim_wpn_skin_next(void *mesh_p, void *pool_p, void *opt_graph) {
+    (void)pool_p;
+    (void)opt_graph;
+    for (uint32_t i = 0; i < g_wpn_mut_cnt; i++) {
+        sim_pilot_unit *pu = g_wpn_mut_units[i];
+        if ((void *)pu->mesh_obj == mesh_p) {
+            for (unsigned k = 0; k < 4u; k++) {
+                pu->dst[k] = (at_render48){{
+                    1.0f, 0.0f, 0.0f, (float)k * 0.1f,
+                    0.0f, 1.0f, 0.0f, 1.80f,
+                    0.0f, 0.0f, 1.0f, -2.10f
+                }};
+            }
+            return at_writer_leaf_5B2990(
+                g_hook_state, pu->dst, pu->dst, pu->dst, pu->dst,
+                pu->pal, pu->map, 4u, (uintptr_t)g_fake_engine + AT_RVA_LEAF_CUR_RET);
+        }
+    }
+    return sim_skin_next(mesh_p, pool_p, opt_graph);
+}
+
+static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
+    at_writer_state *ws,
+    sim_unit_mgr *um,
+    sim_render_sys *rs) {
+    at_writer_shutdown(ws);
+    memset(um->slots, 0, sizeof(um->slots));
+    memset(um->gens, 0, sizeof(um->gens));
+    InterlockedExchange(&ws->ready, 1);
+    __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
+
+    /* Build exact 1.0x rest walker S2c world_poses[106][16] (Stingray row-vector 4x4) */
+    at_render48 rest_s2c[AT_S2C_NODES];
+    at_mat4 nat_w198[AT_JOINTS];
+    for (unsigned j = 0; j < AT_JOINTS; j++) {
+        unsigned p = ws->rig.parent[j];
+        nat_w198[j] = (p == j) ? ws->rig.native_local[j] : mul_mat4_host(&nat_w198[p], &ws->rig.native_local[j]);
+    }
+    float rest_w64[AT_S2C_NODES][16];
+    memset(rest_w64, 0, sizeof(rest_w64));
+    for (unsigned k = 0; k < AT_S2C_NODES; k++) {
+        TEST_ASSERT(at_pack(&nat_w198[AT_S2C_ORIG_JOINT[k]], &rest_s2c[k]) == AT_OK, "pack nat rest s2c");
+        const at_render48 *r = &rest_s2c[k];
+        float *m = rest_w64[k];
+        m[0] = r->v[0]; m[4] = r->v[1]; m[8]  = r->v[2];  m[12] = r->v[3];
+        m[1] = r->v[4]; m[5] = r->v[5]; m[9]  = r->v[6];  m[13] = r->v[7];
+        m[2] = r->v[8]; m[6] = r->v[9]; m[10] = r->v[10]; m[14] = r->v[11];
+        m[15] = 1.0f;
+    }
+
+    /* 1. Verify all 8 child weapon Unit resource IDs lift from Z=2.40-3.25m to exact AT-ST chin/cheek barrels! */
+    struct {
+        uint64_t id;
+        uint32_t attach_s2c;
+        uint32_t nodes;
+        double m_local[3];
+        double exp_world[3];
+        uint8_t hide_skinned;
+        uint8_t zero_0736;
+    } cases[8] = {
+        { AT_WPN_EXO45_LEFT_GATLING_ID, 100u, 45u, { -0.0312, +0.8714, +0.2979 }, {  0.0000, +2.5812, +6.4527 }, 0u, 0u },
+        { AT_WPN_EXO45_RIGHT_ROCKET_ID,  85u, 36u, { +0.5096, +1.6984, +0.3359 }, { +1.3653, +0.6994, +7.1402 }, 0u, 0u },
+        { AT_WPN_EXO49_RIGHT_AC_ID,      42u, 40u, { +0.7773, +1.8359, +0.6627 }, { +0.1365, +2.5812, +6.4527 }, 0u, 0u },
+        { AT_WPN_EXO49_LEFT_AC_ID,       43u, 40u, { -0.7773, +1.8359, +0.6627 }, { -0.1365, +2.5812, +6.4527 }, 0u, 0u },
+        { AT_WPN_EXO51_RIGHT_FLAME_ID,   42u, 52u, { +0.8728, +2.1080, +0.5720 }, { +0.1365, +2.5812, +6.4527 }, 1u, 0u },
+        { AT_WPN_EXO51_LEFT_CANNON_ID,   43u, 28u, { -0.5244, +1.2244, +0.3080 }, { -1.4498, +0.9047, +7.2636 }, 0u, 1u },
+        { AT_WPN_EXO55_RIGHT_WPN_ID,     85u, 67u, { +0.4444, +0.9190, +0.4067 }, { +0.1365, +2.5812, +6.4527 }, 1u, 0u },
+        { AT_WPN_EXO55_LEFT_WPN_ID,     100u, 48u, { -0.7454, +1.4377, +0.4196 }, { -1.4498, +0.9047, +7.2636 }, 1u, 0u },
+    };
+
+    float base_id[16] = { 1,0,0, 0,1,0, 0,0,1, 0,0,0, 1,1,1, 0 };
+    for (unsigned i = 0; i < 8u; i++) {
+        const at_weapon_mount_pin *pin = at_find_weapon_mount_pin(cases[i].id);
+        TEST_ASSERT(pin != NULL, "weapon mount pin found");
+        TEST_ASSERT(pin->hide_skinned == cases[i].hide_skinned && pin->zero_unskinned_0736 == cases[i].zero_0736,
+                    "weapon buried-mesh suppression flags match");
+
+        float lifted[16] = {0};
+        TEST_ASSERT(at_pilot_compute_cab_local_pose(
+                        &ws->rig, rest_w64, cases[i].attach_s2c,
+                        pin->ox, pin->oy, pin->oz, base_id, lifted) == 1,
+                    "compute weapon cab local pose");
+
+        /* Compose parent attach socket (with +-90 deg roll) * lifted root * weapon-local muzzle */
+        const float *p = rest_w64[cases[i].attach_s2c];
+        double root_wx = p[0] * lifted[9] + p[4] * lifted[10] + p[8]  * lifted[11] + p[12];
+        double root_wy = p[1] * lifted[9] + p[5] * lifted[10] + p[9]  * lifted[11] + p[13];
+        double root_wz = p[2] * lifted[9] + p[6] * lifted[10] + p[10] * lifted[11] + p[14];
+
+        /* Since base_id rotation is Identity, child world 3x3 == attach socket 3x3 */
+        const double *ml = cases[i].m_local;
+        double muz_wx = p[0] * ml[0] + p[4] * ml[1] + p[8]  * ml[2] + root_wx;
+        double muz_wy = p[1] * ml[0] + p[5] * ml[1] + p[9]  * ml[2] + root_wy;
+        double muz_wz = p[2] * ml[0] + p[6] * ml[1] + p[10] * ml[2] + root_wz;
+
+        /* Also verify unlifted native muzzle Z was 2.40-3.25m (down at shins) */
+        double unlifted_wz = p[2] * ml[0] + p[6] * ml[1] + p[10] * ml[2] + p[14];
+        TEST_ASSERT(unlifted_wz >= 2.38 && unlifted_wz <= 3.26, "unlifted weapon muzzle was at shin height 2.40-3.25m");
+        TEST_ASSERT(fabs(muz_wx - cases[i].exp_world[0]) < 2e-3 &&
+                    fabs(muz_wy - cases[i].exp_world[1]) < 2e-3 &&
+                    fabs(muz_wz - cases[i].exp_world[2]) < 2e-3,
+                    "lifted weapon muzzle aligns with 2.28x AT-ST chin/cheek cannon tip (< 2 mm)");
+
+        if (i == 0u) {
+            /* Patriot Gatling 14 muzzles span local Z in [+0.1511, +0.4447] -> horizontal X spread [-0.1468, +0.1468] */
+            double x_hi = p[0] * ml[0] + p[4] * ml[1] + p[8] * 0.1511 + root_wx;
+            double x_lo = p[0] * ml[0] + p[4] * ml[1] + p[8] * 0.4447 + root_wx;
+            TEST_ASSERT(fabs(x_hi - 0.1468) < 2e-3 && fabs(x_lo - (-0.1468)) < 2e-3,
+                        "Patriot Gatling 14-muzzle ring maps to +-0.1468m horizontal twin chin barrel spread");
+        }
+    }
+
+    /* 2. Full 4-walker co-op squad (8 simultaneous child weapons: EXO-45, EXO-49, EXO-51, EXO-55)
+     *    exercising AT_MAX_WEAPON_SLOTS, dual-phase stepping, skinned hide_all (17c5/df51/6548),
+     *    and unskinned 0736 zero-scale local_poses[3] & local_poses[22] while keeping node 0/8..15 det==+1.0! */
+    const uint64_t walker_ids[4] = {
+        AT_UNIT_RESOURCE_ID, AT_UNIT_EXO49_RESOURCE_ID, AT_UNIT_EXO51_RESOURCE_ID, AT_UNIT_EXO55_RESOURCE_ID
+    };
+    sim_walker squad[4];
+    unsigned char walker_pad[4][0x200];
+    sim_pilot_unit walker_sg[4];
+    sim_pilot_unit *wpns = (sim_pilot_unit *)calloc(8, sizeof(sim_pilot_unit));
+    TEST_ASSERT(wpns != NULL, "alloc 8 weapon units");
+
+    g_wpn_walker_cnt = 4u;
+    g_wpn_mut_cnt = 8u;
+    for (unsigned wi = 0; wi < 4u; wi++) {
+        bind_walker(&squad[wi], um, rs, (uintptr_t)g_fake_engine, wi, (uint8_t)(1u + wi), 10u + wi, wi);
+        squad[wi].unit.resource_id = walker_ids[wi];
+        memcpy(squad[wi].graph.cur, rest_s2c, sizeof(rest_s2c));
+        memcpy(squad[wi].graph.prev, rest_s2c, sizeof(rest_s2c));
+
+        memset(&walker_sg[wi], 0, sizeof(walker_sg[wi]));
+        memcpy(walker_sg[wi].world_poses, rest_w64, sizeof(rest_w64));
+        w_u32(walker_sg[wi].scene_graph, 0x10u, AT_S2C_NODES);
+        w_u64(walker_sg[wi].scene_graph, 0x28u, (uint64_t)(uintptr_t)walker_sg[wi].world_poses);
+
+        memset(walker_pad[wi], 0, sizeof(walker_pad[wi]));
+        memcpy(walker_pad[wi], squad[wi].unit.hdr, sizeof(squad[wi].unit.hdr));
+        um->slots[wi] = (uintptr_t)walker_pad[wi];
+        g_wpn_walker_ptrs[wi] = (uintptr_t)walker_pad[wi];
+        g_wpn_walker_sgs[wi] = (uintptr_t)walker_sg[wi].scene_graph;
+
+        for (unsigned side = 0; side < 2u; side++) {
+            unsigned idx = wi * 2u + side;
+            init_sim_pilot_unit(&wpns[idx], rs, (uintptr_t)g_fake_engine, 0u,
+                                cases[idx].id, cases[idx].nodes, 20u + idx, 40u + idx);
+            uint32_t wref = register_sim_child_in_um(um, 4u + idx, (uint8_t)(7u + idx), &wpns[idx]);
+            /* Initialize all nodes to orthonormal identity with unit scale {1,1,1} */
+            for (uint32_t n = 0; n < cases[idx].nodes; n++) {
+                memcpy(wpns[idx].local_poses[n], base_id, 64u);
+            }
+            wpns[idx].topology[0].type = 2u;
+            wpns[idx].topology[0].parent = (uint16_t)cases[idx].attach_s2c;
+            w_u64(wpns[idx].scene_graph, 0x18u, (uint64_t)(uintptr_t)walker_sg[wi].world_poses);
+            w_u64(wpns[idx].hdr, 0x1D0u, (uint64_t)(uintptr_t)walker_pad[wi]);
+            g_wpn_mut_units[idx] = &wpns[idx];
+            g_wpn_mut_refs[idx] = wref;
+        }
+        w_u64(walker_pad[wi], 0x1D8u, (uint64_t)(uintptr_t)wpns[wi * 2u].hdr);
+        w_u64(wpns[wi * 2u].hdr, 0x1E0u, (uint64_t)(uintptr_t)wpns[wi * 2u + 1u].hdr);
+    }
+
+    TEST_ASSERT(at_writer_tick(ws, 16u) == 4u, "admit all 4 unoccupied/parked AT-ST walkers");
+
+    ws->pilot.set_local_pose = sim_wpn_set_local_pose;
+    ws->pilot.update_unit = sim_pilot_update_unit;
+    ws->pilot.lookup_unit = sim_lookup_unit;
+    ws->pilot.unit_graph_override = sim_wpn_graph_lookup;
+    at_skin_job_fn prev_skin = ws->skin_next;
+    ws->skin_next = ws->approved_skin_next = sim_wpn_skin_next;
+
+    /* A nonzero authored root must not move the rendered mount away from its pin. */
+    wpns[0].local_poses[0][11] = 0.35f;
+    const at_weapon_mount_pin *first_pin = at_find_weapon_mount_pin(cases[0].id);
+    float static_expected[16];
+    TEST_ASSERT(at_pilot_compute_cab_local_pose(&ws->rig, rest_w64, cases[0].attach_s2c,
+                first_pin->ox, first_pin->oy, first_pin->oz, base_id, static_expected), "static mount reference");
+
+    /* Run 10 dual-phase frames (WriterTick game-thread step + HookCameraStep pre-render step = 20 steps) */
+    g_pilot_set_pose_calls = 0u;
+    g_pilot_update_calls = 0u;
+    float first_frame_z[8];
+    for (int f = 0; f < 10; f++) {
+        at_writer_step_pilots(ws, (uintptr_t)rs->world); /* Game-thread WriterTick step */
+        at_writer_step_pilots(ws, (uintptr_t)rs->world); /* Pre-render HookCameraStep step */
+        if (f == 0) {
+            for (unsigned idx = 0; idx < 8u; idx++) first_frame_z[idx] = wpns[idx].local_poses[0][11];
+        }
+    }
+    TEST_ASSERT(ws->pilot.weapon_lifted_frames == 160u, "8 weapons * 20 dual-phase steps = 160 weapon lifts");
+    TEST_ASSERT(ws->fast.pilot_mesh_count == 3u, "exact 3 skinned buried weapon meshes published (17c5, df51, 6548)");
+    for (unsigned idx = 0; idx < 8u; idx++) {
+        TEST_ASSERT(fabsf(wpns[idx].local_poses[0][11] - first_frame_z[idx]) < 1e-5f,
+                    "zero cumulative drift across dual-phase WriterTick + HookCameraStep weapon stepping");
+    }
+
+    TEST_ASSERT(fabsf(first_frame_z[0] - static_expected[11]) < 1e-5f, "nonzero mount rest offset removed");
+    memcpy(wpns[0].local_poses[0], base_id, sizeof(base_id));
+    wpns[0].local_poses[0][11] = 0.40f;
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(fabsf(wpns[0].local_poses[0][11] - first_frame_z[0] - 0.05f) < 1e-5f,
+                "preserves the animated translation relative to attachment");
+
+    /* Check unskinned 0736 (idx == 5): nodes 3 and 22 collapsed to zero scale at Z=-200, while nodes 0 and 8..15 stay det==+1! */
+    TEST_ASSERT(wpns[5].local_poses[3][12] == 0.0f && wpns[5].local_poses[3][13] == 0.0f &&
+                wpns[5].local_poses[3][14] == 0.0f && wpns[5].local_poses[3][11] == -200.0f,
+                "unskinned 0736 node 3 zero-scaled and buried");
+    TEST_ASSERT(wpns[5].local_poses[22][12] == 0.0f && wpns[5].local_poses[22][13] == 0.0f &&
+                wpns[5].local_poses[22][14] == 0.0f && wpns[5].local_poses[22][11] == -200.0f,
+                "unskinned 0736 node 22 zero-scaled and buried");
+    for (uint32_t mnode = 8u; mnode <= 15u; mnode++) {
+        TEST_ASSERT(wpns[5].local_poses[mnode][0] == 1.0f && wpns[5].local_poses[mnode][4] == 1.0f &&
+                    wpns[5].local_poses[mnode][8] == 1.0f && wpns[5].local_poses[mnode][12] == 1.0f,
+                    "unskinned 0736 sibling muzzle chain nodes 8..15 stay orthonormal det==+1.0");
+    }
+
+    /* Dispatch 512B80 -> 5B2990 on skinned buried weapons (4=17c5, 6=df51, 7=6548) -> collapsed; invisible 0=824b -> untouched */
+    const unsigned buried_idxs[3] = { 4u, 6u, 7u };
+    for (unsigned bi = 0; bi < 3u; bi++) {
+        sim_pilot_unit *bw = &wpns[buried_idxs[bi]];
+        at_writer_dispatch_512B80(ws, bw->mesh_obj, (void *)(rs->world + 0x318u), NULL,
+                                  (uintptr_t)g_fake_engine + AT_RVA_CALLER_REST, NULL);
+        for (unsigned k = 0; k < 4u; k++) {
+            TEST_ASSERT(bw->dst[k].v[0] == 0.0f && bw->dst[k].v[5] == 0.0f && bw->dst[k].v[10] == 0.0f,
+                        "skinned buried EXO-51/55 weapon matrices collapsed to zero triangle area");
+        }
+    }
+
+    /* Unlink all 4 walkers' children cleanly (even if game.dll already overwrote 0736 node 0 during unlink!) ->
+     * restores all live weapon roots AND 0736 nodes 3 & 22 independently! */
+    wpns[5].local_poses[0][11] = 0.777f; /* Simulate engine overwriting node 0 on 0736 while nodes 3 & 22 stay zeroed */
+    for (unsigned wi = 0; wi < 4u; wi++) {
+        w_u64(walker_pad[wi], 0x1D8u, 0ULL);
+    }
+    for (unsigned idx = 0; idx < 8u; idx++) {
+        w_u64(wpns[idx].hdr, 0x1D0u, 0ULL);
+        w_u64(wpns[idx].scene_graph, 0x18u, 0ULL);
+    }
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->fast.pilot_mesh_count == 0u && ws->pilot.active_mount_count == 0u,
+                "weapon hide meshes and active mount count cleared on unlink");
+    TEST_ASSERT(fabsf(wpns[0].local_poses[0][11] - 0.40f) < 1e-5f, "restores latest absolute translation");
+    TEST_ASSERT(wpns[5].local_poses[3][0] == 1.0f && wpns[5].local_poses[3][12] == 1.0f &&
+                wpns[5].local_poses[22][0] == 1.0f && wpns[5].local_poses[22][12] == 1.0f &&
+                fabsf(wpns[4].local_poses[0][11]) < 1e-5f,
+                "unlinking 0736 restores node 3 and node 22 independently even when node 0 was overwritten");
+
+    /* 3. Wave B P1 Crash-Guard Proof: Re-link all 4 walkers + 8 weapons, step once, then DESTROY Walker 0 + wpns[0..1]
+     *    in UnitManager (generation bump + NULL slot -> sim_lookup_unit returns NULL!) while leaving wpns[0..1] slab
+     *    memory completely intact (stale vtable, ref, scene_graph, and lifted local_poses[0]).
+     *    Any SET_LOCAL_POSE (0x1FCAD0 -> +0x1FCAF3) or UPDATE_UNIT (0x1B2DC0) call on wpns[0..1] would trigger TEST_ASSERT! */
+    memcpy(wpns[5].local_poses[0], base_id, 64u);
+    for (unsigned wi = 0; wi < 4u; wi++) {
+        w_u64(walker_pad[wi], 0x1D8u, (uint64_t)(uintptr_t)wpns[wi * 2u].hdr);
+        for (unsigned side = 0; side < 2u; side++) {
+            unsigned idx = wi * 2u + side;
+            w_u64(wpns[idx].hdr, 0x1D0u, (uint64_t)(uintptr_t)walker_pad[wi]);
+            w_u64(wpns[idx].scene_graph, 0x18u, (uint64_t)(uintptr_t)walker_sg[wi].world_poses);
+        }
+    }
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->pilot.active_mount_count == 8u, "all 8 weapons re-mounted before destruction test");
+
+    /* Destroy Walker 0 (slot 0) and its 2 child weapons (slots 4 and 5) in UnitManager WITHOUT zeroing wpns[0..1] slab! */
+    um->gens[0]++; um->slots[0] = 0u;
+    um->gens[4]++; um->slots[4] = 0u;
+    um->gens[5]++; um->slots[5] = 0u;
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->pilot.active_mount_count == 6u,
+                "destroyed Walker 0's 2 dead weapons evicted with 0 SET_LOCAL_POSE/UPDATE_UNIT calls; 6 live weapons remain");
+
+    /* The registry can briefly outlive the old world. Never update those mounts on a world switch. */
+    g_pilot_set_pose_calls = g_pilot_update_calls = 0;
+    at_writer_step_pilots(ws, (uintptr_t)rs->world + 0x200u);
+    TEST_ASSERT(!ws->pilot.active_mount_count && !ws->fast.pilot_mesh_count &&
+                !g_pilot_set_pose_calls && !g_pilot_update_calls,
+                "world switch clears cached mounts without touching old scene graphs");
+    for (unsigned idx = 2u; idx < 8u; idx++) memcpy(wpns[idx].local_poses[0], base_id, sizeof(base_id));
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->pilot.active_mount_count == 6u, "live mounts rediscovered after switch");
+
+    /* 4. Mission-exit 4 -> 5 teardown disarm: retire remaining units in UnitManager & call at_writer_disarm_mounts ->
+     *    clears all weapon/pilot slots & hide meshes with ZERO engine setter calls! */
+    g_pilot_set_pose_calls = 0u;
+    g_pilot_update_calls = 0u;
+    for (uint32_t s_i = 0; s_i < 16u; s_i++) {
+        um->gens[s_i]++;
+        um->slots[s_i] = 0u;
+    }
+    at_writer_disarm_mounts(ws);
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(g_pilot_set_pose_calls == 0u && g_pilot_update_calls == 0u &&
+                ws->pilot.active_mount_count == 0u && ws->fast.pilot_mesh_count == 0u,
+                "4 -> 5 mission-exit disarm clears all mount slots & hide meshes with zero engine calls");
+
+    ws->skin_next = ws->approved_skin_next = prev_skin;
+    ws->pilot.unit_graph_override = NULL;
+    g_wpn_mut_cnt = 0u;
+    g_wpn_walker_cnt = 0u;
+    free(wpns);
+    printf("[PASS] test_all_8_child_weapon_mounts_and_buried_mesh_suppression\n");
 }
 
 int main(void) {
@@ -1722,6 +2486,7 @@ int main(void) {
     at_writer_state *ws = (at_writer_state *)calloc(1, sizeof(at_writer_state));
     TEST_ASSERT(g_fake_engine && g_render_sys && um && ws, "alloc test fixtures");
 
+    g_sim_um = um;
     populate_fake_engine(g_fake_engine);
     init_render_sys(g_render_sys, (uintptr_t)g_fake_engine);
     w_u64(um->hdr, 0x88, (uint64_t)(uintptr_t)um->slots);
@@ -1746,6 +2511,8 @@ int main(void) {
     test_exo49_and_mixed_variant_walkers(ws, um, g_render_sys);
     test_stingray_4byte_topology_and_subnormal_resilience(ws, um, g_render_sys);
     test_mounted_pilot_cab_lift_and_lower_body_hide(ws, um, g_render_sys);
+    test_digitigrade_leg_ik_hinge_lock_and_planted_stance(ws);
+    test_all_8_child_weapon_mounts_and_buried_mesh_suppression(ws, um, g_render_sys);
 
     printf("ALL C TESTS PASSED (0 failures)\n");
     free(ws);

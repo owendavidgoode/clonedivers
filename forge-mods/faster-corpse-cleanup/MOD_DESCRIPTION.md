@@ -1,6 +1,6 @@
 # Faster Corpse Cleanup
 
-Choose how long enemy corpses stay on the battlefield through the Mod Options Menu. The timer defaults to 5 seconds and ranges from 0 to 120 seconds. Zero requests cleanup as soon as the game allows; 120 uses the original game timers.
+Choose how long enemy corpses stay on the battlefield through the Mod Options Menu. The timer defaults to 15 seconds (20 seconds on D12 theater) and ranges from 0 to 120 seconds. Zero requests the earliest safe cleanup after ragdoll settle (4s template floor); 120 uses the original game timers.
 
 The menu has three options:
 

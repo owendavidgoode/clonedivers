@@ -98,6 +98,36 @@ int at_is_any_lego_garment(uint64_t resource_id) {
            bsearch_u64(AT_LEGO_UPPER_GARMENTS, sizeof(AT_LEGO_UPPER_GARMENTS) / sizeof(AT_LEGO_UPPER_GARMENTS[0]), resource_id);
 }
 
+/* Pinned per-weapon s2c=32 (cockpit) local mount offsets & buried-mesh suppression flags:
+ *   EXO-45 Patriot Left  (824b, s2c=100) -> Twin Chin Blasters [ 0.000, +2.581, +6.453 ] (+-0.147m spread)
+ *   EXO-45 Patriot Right (08f6, s2c=85)  -> Right Cheek Pod    [ +1.365, +0.699, +7.140 ]
+ *   EXO-49 Emancipator R (ff98, s2c=42)  -> Right Chin Cannon  [ +0.137, +2.581, +6.453 ]
+ *   EXO-49 Emancipator L (e5f6, s2c=43)  -> Left Chin Cannon   [ -0.137, +2.581, +6.453 ]
+ *   EXO-51 Lumberer R    (17c5, s2c=42)  -> Right Chin Cannon  [ +0.137, +2.581, +6.453 ] (hide skinned buried mesh)
+ *   EXO-51 Lumberer L    (0736, s2c=43)  -> Left Cheek Pod     [ -1.450, +0.905, +7.264 ] (zero unskinned nodes 3 & 22)
+ *   EXO-55 Breakthrough R(df51, s2c=85)  -> Right Chin Cannon  [ +0.137, +2.581, +6.453 ] (hide skinned buried mesh)
+ *   EXO-55 Breakthrough L(6548, s2c=100) -> Left Cheek Pod     [ -1.450, +0.905, +7.264 ] (hide skinned buried mesh) */
+static const at_weapon_mount_pin AT_WEAPON_MOUNT_PINS[AT_WEAPON_PIN_COUNT] = {
+    { AT_WPN_EXO45_LEFT_GATLING_ID,  +0.2979f, +2.8369f, -0.1871f, 0u, 0u },
+    { AT_WPN_EXO45_RIGHT_ROCKET_ID,  +1.0294f, +0.1281f, +0.9788f, 0u, 0u },
+    { AT_WPN_EXO49_RIGHT_AC_ID,      -0.5262f, +1.8724f, +0.5590f, 0u, 0u },
+    { AT_WPN_EXO49_LEFT_AC_ID,       +0.5262f, +1.8724f, +0.5590f, 0u, 0u },
+    { AT_WPN_EXO51_RIGHT_FLAME_ID,   -0.4355f, +1.6003f, +0.6545f, 1u, 0u },
+    { AT_WPN_EXO51_LEFT_CANNON_ID,   -1.1418f, +0.8074f, +1.1170f, 0u, 1u },
+    { AT_WPN_EXO55_RIGHT_WPN_ID,     -0.2702f, +2.7893f, +0.2261f, 1u, 0u },
+    { AT_WPN_EXO55_LEFT_WPN_ID,      -1.0302f, +0.5941f, +1.3380f, 1u, 0u },
+};
+
+const at_weapon_mount_pin *at_find_weapon_mount_pin(uint64_t resource_id) {
+    if (!resource_id) return NULL;
+    for (unsigned i = 0; i < AT_WEAPON_PIN_COUNT; i++) {
+        if (AT_WEAPON_MOUNT_PINS[i].resource_id == resource_id) {
+            return &AT_WEAPON_MOUNT_PINS[i];
+        }
+    }
+    return NULL;
+}
+
 static int p_span_ok(uintptr_t a, size_t n) {
     return a >= 0x10000ULL && a < 0x0000800000000000ULL && n <= 0x0000800000000000ULL - a;
 }
@@ -146,9 +176,15 @@ int at_pilot_compute_cab_local_pose(
     const at_rig *rig,
     const float walker_world_64[AT_S2C_NODES][16],
     uint32_t attach_node,
+    float ox,
+    float oy,
+    float oz,
     const float base_local_pose[16],
     float out_local_pose[16]) {
     if (!rig || !walker_world_64 || !base_local_pose || !out_local_pose || attach_node >= AT_S2C_NODES) {
+        return 0;
+    }
+    if (!isfinite(ox) || !isfinite(oy) || !isfinite(oz)) {
         return 0;
     }
     for (int i = 0; i < 16; i++) {
@@ -178,17 +214,17 @@ int at_pilot_compute_cab_local_pose(
     _mm_setcsr(saved_csr);
     if (st != AT_OK) return 0;
 
-    /* Desired world pilot root from retargeted s2c=32 cockpit + cab seat offset: */
+    /* Desired world child root from retargeted s2c=32 cockpit + local offset (ox, oy, oz): */
     const at_render48 *cab = &priv.graph[0][AT_S2C_COCKPIT_NODE];
-    double target_wx = (double)cab->v[0] * (double)AT_PILOT_CAB_OFFSET_X +
-                       (double)cab->v[1] * (double)AT_PILOT_CAB_OFFSET_Y +
-                       (double)cab->v[2] * (double)AT_PILOT_CAB_OFFSET_Z + (double)cab->v[3];
-    double target_wy = (double)cab->v[4] * (double)AT_PILOT_CAB_OFFSET_X +
-                       (double)cab->v[5] * (double)AT_PILOT_CAB_OFFSET_Y +
-                       (double)cab->v[6] * (double)AT_PILOT_CAB_OFFSET_Z + (double)cab->v[7];
-    double target_wz = (double)cab->v[8] * (double)AT_PILOT_CAB_OFFSET_X +
-                       (double)cab->v[9] * (double)AT_PILOT_CAB_OFFSET_Y +
-                       (double)cab->v[10] * (double)AT_PILOT_CAB_OFFSET_Z + (double)cab->v[11];
+    double target_wx = (double)cab->v[0] * (double)ox +
+                       (double)cab->v[1] * (double)oy +
+                       (double)cab->v[2] * (double)oz + (double)cab->v[3];
+    double target_wy = (double)cab->v[4] * (double)ox +
+                       (double)cab->v[5] * (double)oy +
+                       (double)cab->v[6] * (double)oz + (double)cab->v[7];
+    double target_wz = (double)cab->v[8] * (double)ox +
+                       (double)cab->v[9] * (double)oy +
+                       (double)cab->v[10] * (double)oz + (double)cab->v[11];
 
     /* Invert walker_world_64[attach_node] linear 3x3 to map world delta into attach_node's local frame. */
     at_mat4 parent_m, inv_parent;
@@ -370,11 +406,16 @@ static void collect_unit_hide_meshes(
 
     int hide_all = 0;
     uint64_t mask_lo = 0ULL, mask_hi = 0ULL;
+    const at_weapon_mount_pin *wpin = at_find_weapon_mount_pin(res_id);
 
     if (is_avatar_self) {
         if (res_id != AT_HELLDIVER_AVATAR_ID || nodes != AT_HELLDIVER_NODES) return;
         for (uint16_t hb = 10u; hb <= 20u; hb++) set_mask_bit(&mask_lo, &mask_hi, hb);
         for (uint16_t hb = 34u; hb <= 41u; hb++) set_mask_bit(&mask_lo, &mask_hi, hb);
+    } else if (wpin && wpin->hide_skinned) {
+        hide_all = 1;
+        mask_lo = ~0ULL;
+        mask_hi = ~0ULL;
     } else if (at_is_lego_lower_garment(res_id)) {
         hide_all = 1;
         mask_lo = ~0ULL;
@@ -462,36 +503,139 @@ static void collect_unit_hide_meshes(
     }
 }
 
+/* Verifies directly against UnitManager (AT_RVA_UNIT_MANAGER) slot + generation + Unit* identity
+ * AND optional engine LOOKUP_UNIT (0x09D8C0) that unit_ref resolves to expected_unit != NULL.
+ * Required before EVERY SET_LOCAL_POSE (0x1FCAD0) / UPDATE_UNIT (0x1B2DC0) call because 0x1FCAD0
+ * executes `mov r9, [rax]` at +0x1FCAF3 with no NULL check if LOOKUP_UNIT returns NULL on a dead unit. */
+static int unit_is_live_in_manager(
+    const at_writer_state *s,
+    const at_unit_manager_view *mgr,
+    int have_mgr,
+    uint32_t ref,
+    uintptr_t expected_unit) {
+    if (!s || !have_mgr || !mgr || ref == 0u || !p_span_ok(expected_unit, 0xE0u)) return 0;
+    uint32_t idx = ref & 0x003FFFFFu;
+    uint8_t expected_gen = (uint8_t)(ref >> 22);
+    if (idx >= mgr->capacity) return 0;
+
+    uint8_t live_gen = 0u;
+    uintptr_t live_ptr = 0u;
+    if (s->read_fn(mgr->generations + idx, &live_gen, 1u, s->read_user) != 0 || live_gen != expected_gen) {
+        return 0;
+    }
+    if (s->read_fn(mgr->slots + (uintptr_t)idx * 8u, &live_ptr, 8u, s->read_user) != 0 || live_ptr != expected_unit) {
+        return 0;
+    }
+
+    uintptr_t vtbl = 0u;
+    uint32_t live_ref = 0u;
+    if (s->read_fn(expected_unit, &vtbl, sizeof(vtbl), s->read_user) != 0 ||
+        vtbl != s->engine_base + AT_RVA_UNIT_VTABLE ||
+        s->read_fn(expected_unit + AT_UNIT_REF_OFFSET, &live_ref, sizeof(live_ref), s->read_user) != 0 ||
+        live_ref != ref) {
+        return 0;
+    }
+    if (s->pilot.lookup_unit && s->pilot.lookup_unit(ref) != expected_unit) {
+        return 0;
+    }
+    return 1;
+}
+
+/* Must hold pilot_step_lock. Retire cached visual state without touching a retiring world. */
+static void clear_mounts_locked(at_writer_state *s) {
+    memset(s->pilot.slots, 0, sizeof(s->pilot.slots));
+    memset(s->pilot.weapon_slots, 0, sizeof(s->pilot.weapon_slots));
+    s->pilot.last_world = 0u;
+    __atomic_store_n(&s->pilot.active_mount_count, 0u, __ATOMIC_RELEASE);
+    if (s->pilot_hide_count > 0u) {
+        AcquireSRWLockExclusive(&s->lock);
+        s->pilot_hide_count = 0u;
+        memset(s->pilot_hide_entries, 0, sizeof(s->pilot_hide_entries));
+        at_writer_republish_fast_locked(s);
+        ReleaseSRWLockExclusive(&s->lock);
+    }
+}
+
+void at_writer_disarm_mounts(at_writer_state *s) {
+    if (!s) return;
+    __atomic_store_n(&s->pilot.mounts_armed, 0u, __ATOMIC_RELEASE);
+    AcquireSRWLockExclusive(&s->pilot_step_lock);
+    clear_mounts_locked(s);
+    ReleaseSRWLockExclusive(&s->pilot_step_lock);
+}
+
 void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
     if (!s || !__atomic_load_n(&s->ready, __ATOMIC_ACQUIRE)) return;
 
     uint32_t fast_walkers = __atomic_load_n(&s->fast.count, __ATOMIC_ACQUIRE);
     uint32_t fast_pilot_meshes = __atomic_load_n(&s->fast.pilot_mesh_count, __ATOMIC_ACQUIRE);
-    if (fast_walkers == 0u && fast_pilot_meshes == 0u) {
-        return; /* Lock-free 2ns fast path when no AT-ST walkers or mounted pilots exist. */
+    uint32_t fast_mounts = __atomic_load_n(&s->pilot.active_mount_count, __ATOMIC_ACQUIRE);
+    if (!__atomic_load_n(&s->pilot.mounts_armed, __ATOMIC_ACQUIRE)) {
+        if (fast_mounts > 0u || fast_pilot_meshes > 0u) {
+            at_writer_disarm_mounts(s);
+        }
+        return;
+    }
+    if (fast_walkers == 0u && fast_pilot_meshes == 0u && fast_mounts == 0u) {
+        return; /* Lock-free 2ns fast path when no AT-ST walkers, pilots, or weapon mounts exist. */
     }
     if (!s->pilot.set_local_pose || !s->pilot.update_unit) return;
 
-    uintptr_t world = explicit_world ? explicit_world : (s->pilot.main_world ? s->pilot.main_world() : 0u);
-    if (!p_span_ok(world, 0x200u)) return;
+    AcquireSRWLockExclusive(&s->pilot_step_lock);
+    if (!__atomic_load_n(&s->ready, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&s->pilot.mounts_armed, __ATOMIC_ACQUIRE)) {
+        clear_mounts_locked(s);
+        ReleaseSRWLockExclusive(&s->pilot_step_lock);
+        return;
+    }
 
-    uintptr_t active_walkers[AT_MAX_WALKERS];
+    uintptr_t world = explicit_world ? explicit_world : (s->pilot.main_world ? s->pilot.main_world() : 0u);
+    if (!p_span_ok(world, 0x200u) || (s->pilot.last_world != 0u && s->pilot.last_world != world)) {
+        clear_mounts_locked(s);
+        ReleaseSRWLockExclusive(&s->pilot_step_lock);
+        return;
+    }
+    s->pilot.last_world = world;
+
+    at_unit_manager_view umgr;
+    int have_umgr = at_read_unit_manager(&s->reg, s->read_fn, s->read_user, &umgr);
+
+    struct {
+        uintptr_t unit;
+        uint32_t idx;
+        uint8_t gen;
+    } active_walkers[AT_MAX_WALKERS];
     uint32_t walker_cnt = 0u;
 
     AcquireSRWLockShared(&s->lock);
     for (unsigned i = 0; i < AT_MAX_WALKERS; i++) {
         if (s->reg.slots[i].occupied && s->reg.slots[i].unit) {
-            active_walkers[walker_cnt++] = s->reg.slots[i].unit;
+            active_walkers[walker_cnt].unit = s->reg.slots[i].unit;
+            active_walkers[walker_cnt].idx = s->reg.slots[i].unit_index;
+            active_walkers[walker_cnt].gen = s->reg.slots[i].unit_gen;
+            walker_cnt++;
         }
     }
     ReleaseSRWLockShared(&s->lock);
 
-    uint8_t slot_seen[AT_MAX_PILOT_SLOTS] = {0, 0, 0, 0};
+    uint8_t slot_seen[AT_MAX_PILOT_SLOTS];
+    uint8_t wslot_seen[AT_MAX_WEAPON_SLOTS];
+    memset(slot_seen, 0, sizeof(slot_seen));
+    memset(wslot_seen, 0, sizeof(wslot_seen));
     at_pilot_hide_entry hide_list[AT_MAX_PILOT_HIDE_MESHES];
     uint32_t hide_count = 0u;
 
-    for (uint32_t wi = 0; wi < walker_cnt; wi++) {
-        uintptr_t wunit = active_walkers[wi];
+    for (uint32_t wi = 0; wi < walker_cnt && have_umgr; wi++) {
+        uintptr_t wunit = active_walkers[wi].unit;
+        uint32_t widx = active_walkers[wi].idx;
+        uint8_t wgen = active_walkers[wi].gen;
+        uint8_t live_wgen = 0u;
+        uintptr_t live_wptr = 0u;
+        if (widx >= umgr.capacity ||
+            s->read_fn(umgr.generations + widx, &live_wgen, 1u, s->read_user) != 0 || live_wgen != wgen ||
+            s->read_fn(umgr.slots + (uintptr_t)widx * 8u, &live_wptr, 8u, s->read_user) != 0 || live_wptr != wunit) {
+            continue;
+        }
         uintptr_t wgraph = unit_scene_graph(s, wunit);
         if (!p_span_ok(wgraph, 0x30u)) continue;
 
@@ -527,21 +671,25 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
             uintptr_t cparent = 0u;
             if (s->read_fn(child, chdr, sizeof(chdr), s->read_user) == 0 &&
                 (uintptr_t)p_u64(chdr + 0x00u) == s->engine_base + AT_RVA_UNIT_VTABLE &&
-                p_u32(chdr + AT_UNIT_NODES_OFFSET) == AT_HELLDIVER_NODES &&
                 s->read_fn(child + AT_UNIT_PARENT_OFFSET, &cparent, sizeof(cparent), s->read_user) == 0 &&
                 cparent == wunit) {
 
+                uint32_t cnodes = p_u32(chdr + AT_UNIT_NODES_OFFSET);
                 uintptr_t cres_ptr = (uintptr_t)p_u64(chdr + AT_UNIT_RES_PTR_OFFSET);
                 uint64_t cres_id = 0ULL;
                 uint32_t cref = p_u32(chdr + AT_UNIT_REF_OFFSET);
                 uintptr_t ctopo_ptr = (uintptr_t)p_u64(chdr + AT_UNIT_TOPO_OFFSET);
                 struct { uint16_t type; uint16_t parent; } root_topo = {0, 0};
 
-                uintptr_t agraph = unit_scene_graph(s, child);
+                if (!unit_is_live_in_manager(s, &umgr, have_umgr, cref, child)) {
+                    child = next_sib;
+                    continue;
+                }
+
+                uintptr_t agraph = (cnodes > 0u && cnodes <= 256u) ? unit_scene_graph(s, child) : 0u;
                 uintptr_t alink = 0u, alocal = 0u;
-                if (cref != 0u && p_span_ok(cres_ptr, 8u) &&
+                if (cnodes > 0u && cnodes <= 256u && cref != 0u && p_span_ok(cres_ptr, 8u) &&
                     s->read_fn(cres_ptr, &cres_id, 8u, s->read_user) == 0 &&
-                    cres_id == AT_HELLDIVER_AVATAR_ID &&
                     p_span_ok(ctopo_ptr, 4u) &&
                     s->read_fn(ctopo_ptr, &root_topo, 4u, s->read_user) == 0 &&
                     root_topo.type == 2u && root_topo.parent < AT_S2C_NODES &&
@@ -549,79 +697,174 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
                     s->read_fn(agraph + AT_GRAPH_LINK_PARENT_OFF, &alink, sizeof(alink), s->read_user) == 0 &&
                     alink == wwposes &&
                     s->read_fn(agraph + AT_GRAPH_LOCAL_POSES_OFF, &alocal, sizeof(alocal), s->read_user) == 0 &&
-                    p_span_ok(alocal, 64u)) {
+                    p_span_ok(alocal, (size_t)cnodes * 64u)) {
 
-                    float raw_local[16];
-                    if (s->read_fn(alocal, raw_local, sizeof(raw_local), s->read_user) == 0) {
-                        if (!have_walker_poses) {
-                            if (s->read_fn(wwposes, walker_w64, sizeof(walker_w64), s->read_user) != 0) {
-                                child = next_sib;
-                                continue;
-                            }
-                            have_walker_poses = 1;
-                        }
+                    const at_weapon_mount_pin *wpin = at_find_weapon_mount_pin(cres_id);
+                    int is_pilot = (cres_id == AT_HELLDIVER_AVATAR_ID && cnodes == AT_HELLDIVER_NODES);
 
-                        int pslot_idx = -1, free_idx = -1;
-                        for (unsigned ps = 0; ps < AT_MAX_PILOT_SLOTS; ps++) {
-                            if (s->pilot.slots[ps].active && s->pilot.slots[ps].avatar_unit == child &&
-                                s->pilot.slots[ps].avatar_ref == cref) {
-                                pslot_idx = (int)ps;
-                                break;
-                            }
-                            if (!s->pilot.slots[ps].active && free_idx < 0) free_idx = (int)ps;
-                        }
-                        if (pslot_idx < 0) pslot_idx = free_idx;
-
-                        if (pslot_idx >= 0) {
-                            at_pilot_slot *pslot = &s->pilot.slots[pslot_idx];
-                            float base_pose[16];
-                            if (pslot->active && pslot->has_written && pslot->world == world &&
-                                pose_matches_12(raw_local, pslot->last_written_pose)) {
-                                memcpy(base_pose, pslot->last_base_pose, sizeof(base_pose));
-                            } else {
-                                memcpy(base_pose, raw_local, sizeof(base_pose));
+                    if (is_pilot || wpin != NULL) {
+                        float raw_local[16];
+                        if (s->read_fn(alocal, raw_local, sizeof(raw_local), s->read_user) == 0) {
+                            if (!have_walker_poses) {
+                                if (s->read_fn(wwposes, walker_w64, sizeof(walker_w64), s->read_user) != 0) {
+                                    child = next_sib;
+                                    continue;
+                                }
+                                have_walker_poses = 1;
                             }
 
-                            float lifted[16];
-                            if (at_pilot_compute_cab_local_pose(&s->rig, walker_w64, root_topo.parent, base_pose, lifted)) {
-                                s->pilot.set_local_pose(cref, 0, lifted);
-                                s->pilot.update_unit(world, child);
+                            if (is_pilot) {
+                                int pslot_idx = -1, free_idx = -1;
+                                for (unsigned ps = 0; ps < AT_MAX_PILOT_SLOTS; ps++) {
+                                    if (s->pilot.slots[ps].active && s->pilot.slots[ps].avatar_unit == child &&
+                                        s->pilot.slots[ps].avatar_ref == cref) {
+                                        pslot_idx = (int)ps;
+                                        break;
+                                    }
+                                    if (!s->pilot.slots[ps].active && free_idx < 0) free_idx = (int)ps;
+                                }
+                                if (pslot_idx < 0) pslot_idx = free_idx;
 
-                                pslot->active = 1u;
-                                pslot->has_written = 1u;
-                                pslot->avatar_ref = cref;
-                                pslot->avatar_unit = child;
-                                pslot->walker_unit = wunit;
-                                pslot->world = world;
-                                memcpy(pslot->last_base_pose, base_pose, sizeof(base_pose));
-                                memcpy(pslot->last_written_pose, lifted, sizeof(lifted));
-                                slot_seen[pslot_idx] = 1u;
-                                s->pilot.lifted_frames++;
+                                if (pslot_idx >= 0) {
+                                    at_pilot_slot *pslot = &s->pilot.slots[pslot_idx];
+                                    float base_pose[16];
+                                    if (pslot->active && pslot->has_written && pslot->world == world &&
+                                        pose_matches_12(raw_local, pslot->last_written_pose)) {
+                                        memcpy(base_pose, pslot->last_base_pose, sizeof(base_pose));
+                                    } else {
+                                        memcpy(base_pose, raw_local, sizeof(base_pose));
+                                    }
 
-                                /* Update attached child units (armor/garments/cape/equipment) & collect lower-body/cape meshes. */
-                                collect_unit_hide_meshes(s, child, 1, hide_list, &hide_count);
-                                uintptr_t gchild = 0u;
-                                if (s->read_fn(child + AT_UNIT_CHILD_FIRST, &gchild, sizeof(gchild), s->read_user) == 0) {
-                                    uintptr_t gvis[AT_MAX_PILOT_CHILDREN];
-                                    uint32_t ng = 0u;
-                                    while (p_span_ok(gchild, 0x1E8u) && ng < AT_MAX_PILOT_CHILDREN) {
-                                        int gcyc = 0;
-                                        for (uint32_t k = 0; k < ng; k++) {
-                                            if (gvis[k] == gchild) { gcyc = 1; break; }
+                                    float lifted[16];
+                                    if (at_pilot_compute_cab_local_pose(
+                                            &s->rig, walker_w64, root_topo.parent,
+                                            AT_PILOT_CAB_OFFSET_X, AT_PILOT_CAB_OFFSET_Y, AT_PILOT_CAB_OFFSET_Z,
+                                            base_pose, lifted)) {
+                                        s->pilot.set_local_pose(cref, 0, lifted);
+                                        s->pilot.update_unit(world, child);
+
+                                        pslot->active = 1u;
+                                        pslot->has_written = 1u;
+                                        pslot->avatar_ref = cref;
+                                        pslot->avatar_unit = child;
+                                        pslot->walker_unit = wunit;
+                                        pslot->world = world;
+                                        memcpy(pslot->last_base_pose, base_pose, sizeof(base_pose));
+                                        memcpy(pslot->last_written_pose, lifted, sizeof(lifted));
+                                        slot_seen[pslot_idx] = 1u;
+                                        __atomic_fetch_add(&s->pilot.lifted_frames, 1u, __ATOMIC_RELAXED);
+
+                                        /* Update attached child units (armor/garments/cape/equipment) & collect lower-body/cape meshes. */
+                                        collect_unit_hide_meshes(s, child, 1, hide_list, &hide_count);
+                                        uintptr_t gchild = 0u;
+                                        if (s->read_fn(child + AT_UNIT_CHILD_FIRST, &gchild, sizeof(gchild), s->read_user) == 0) {
+                                            uintptr_t gvis[AT_MAX_PILOT_CHILDREN];
+                                            uint32_t ng = 0u;
+                                            while (p_span_ok(gchild, 0x1E8u) && ng < AT_MAX_PILOT_CHILDREN) {
+                                                int gcyc = 0;
+                                                for (uint32_t k = 0; k < ng; k++) {
+                                                    if (gvis[k] == gchild) { gcyc = 1; break; }
+                                                }
+                                                if (gcyc) break;
+                                                gvis[ng++] = gchild;
+
+                                                uintptr_t gnext = 0u;
+                                                (void)s->read_fn(gchild + AT_UNIT_CHILD_NEXT, &gnext, sizeof(gnext), s->read_user);
+
+                                                uint32_t gref = 0u;
+                                                uintptr_t gparent = 0u;
+                                                if (s->read_fn(gchild + AT_UNIT_REF_OFFSET, &gref, sizeof(gref), s->read_user) == 0 &&
+                                                    s->read_fn(gchild + AT_UNIT_PARENT_OFFSET, &gparent, sizeof(gparent), s->read_user) == 0 &&
+                                                    gparent == child &&
+                                                    unit_is_live_in_manager(s, &umgr, have_umgr, gref, gchild)) {
+                                                    s->pilot.update_unit(world, gchild);
+                                                    collect_unit_hide_meshes(s, gchild, 0, hide_list, &hide_count);
+                                                }
+                                                gchild = gnext;
+                                            }
                                         }
-                                        if (gcyc) break;
-                                        gvis[ng++] = gchild;
+                                    }
+                                }
+                            } else if (wpin != NULL) {
+                                int wslot_idx = -1, wfree_idx = -1;
+                                for (unsigned ws_i = 0; ws_i < AT_MAX_WEAPON_SLOTS; ws_i++) {
+                                    if (s->pilot.weapon_slots[ws_i].active &&
+                                        s->pilot.weapon_slots[ws_i].weapon_unit == child &&
+                                        s->pilot.weapon_slots[ws_i].weapon_ref == cref) {
+                                        wslot_idx = (int)ws_i;
+                                        break;
+                                    }
+                                    if (!s->pilot.weapon_slots[ws_i].active && wfree_idx < 0) wfree_idx = (int)ws_i;
+                                }
+                                if (wslot_idx < 0) wslot_idx = wfree_idx;
 
-                                        uintptr_t gnext = 0u;
-                                        (void)s->read_fn(gchild + AT_UNIT_CHILD_NEXT, &gnext, sizeof(gnext), s->read_user);
+                                if (wslot_idx >= 0) {
+                                    at_weapon_slot *wslot = &s->pilot.weapon_slots[wslot_idx];
+                                    float base_pose[16];
+                                    if (wslot->active && wslot->has_written && wslot->world == world &&
+                                        pose_matches_12(raw_local, wslot->last_written_pose)) {
+                                        memcpy(base_pose, wslot->last_base_pose, sizeof(base_pose));
+                                    } else {
+                                        memcpy(base_pose, raw_local, sizeof(base_pose));
+                                    }
 
-                                        uintptr_t gvtbl = 0u;
-                                        if (s->read_fn(gchild, &gvtbl, sizeof(gvtbl), s->read_user) == 0 &&
-                                            gvtbl == s->engine_base + AT_RVA_UNIT_VTABLE) {
-                                            s->pilot.update_unit(world, gchild);
-                                            collect_unit_hide_meshes(s, gchild, 0, hide_list, &hide_count);
+                                    /* Pin the visual root at attachment, then retain animation deltas.
+                                     * Keep the absolute base pose untouched for clean unlink. */
+                                    float animated[16], lifted[16];
+                                    memcpy(animated, base_pose, sizeof(animated));
+                                    int attaching = !wslot->active || wslot->walker_unit != wunit;
+                                    for (int k = 0; k < 3; k++) {
+                                        float rest = attaching ? base_pose[9 + k] : wslot->attached_translation[k];
+                                        if (fabsf(rest) > 3.5f) {
+                                            animated[9 + k] = NAN;
+                                            break;
                                         }
-                                        gchild = gnext;
+                                        animated[9 + k] -= rest;
+                                    }
+                                    if (at_pilot_compute_cab_local_pose(
+                                            &s->rig, walker_w64, root_topo.parent,
+                                            wpin->ox, wpin->oy, wpin->oz,
+                                            animated, lifted)) {
+                                        if (attaching) {
+                                            memcpy(wslot->attached_translation, &base_pose[9], sizeof(wslot->attached_translation));
+                                        }
+                                        s->pilot.set_local_pose(cref, 0, lifted);
+
+                                        if (wpin->zero_unskinned_0736 && cnodes > 22u) {
+                                            float zero_sub[16];
+                                            memset(zero_sub, 0, sizeof(zero_sub));
+                                            zero_sub[11] = -200.0f;
+                                            if (!wslot->has_zeroed_0736) {
+                                                float p3[16], p22[16];
+                                                if (s->read_fn(alocal + 3u * 64u, p3, sizeof(p3), s->read_user) == 0 &&
+                                                    s->read_fn(alocal + 22u * 64u, p22, sizeof(p22), s->read_user) == 0 &&
+                                                    !pose_matches_12(p3, zero_sub)) {
+                                                    memcpy(wslot->last_base_pose_3, p3, sizeof(p3));
+                                                    memcpy(wslot->last_base_pose_22, p22, sizeof(p22));
+                                                    wslot->has_zeroed_0736 = 1u;
+                                                }
+                                            }
+                                            s->pilot.set_local_pose(cref, 3, zero_sub);
+                                            s->pilot.set_local_pose(cref, 22, zero_sub);
+                                        }
+
+                                        s->pilot.update_unit(world, child);
+
+                                        if (wpin->hide_skinned) {
+                                            collect_unit_hide_meshes(s, child, 0, hide_list, &hide_count);
+                                        }
+
+                                        wslot->active = 1u;
+                                        wslot->has_written = 1u;
+                                        wslot->weapon_ref = cref;
+                                        wslot->resource_id = cres_id;
+                                        wslot->weapon_unit = child;
+                                        wslot->walker_unit = wunit;
+                                        wslot->world = world;
+                                        memcpy(wslot->last_base_pose, base_pose, sizeof(base_pose));
+                                        memcpy(wslot->last_written_pose, lifted, sizeof(lifted));
+                                        wslot_seen[wslot_idx] = 1u;
+                                        __atomic_fetch_add(&s->pilot.weapon_lifted_frames, 1u, __ATOMIC_RELAXED);
                                     }
                                 }
                             }
@@ -633,18 +876,29 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
         }
     }
 
-    /* Restore base pose if any previously mounted pilot slot unmounted without overwriting local_poses[0]. */
+    /* Restore base pose ONLY if the previously mounted pilot unit is still LIVE in UnitManager
+     * and cleanly unlinked (cur_parent == 0 && cur_link == 0). Destroyed units are simply zeroed. */
+    uint32_t live_mounts = 0u;
     for (unsigned ps = 0; ps < AT_MAX_PILOT_SLOTS; ps++) {
         at_pilot_slot *pslot = &s->pilot.slots[ps];
-        if (!pslot->active || slot_seen[ps]) continue;
-        if (pslot->has_written && pslot->world == world && p_span_ok(pslot->avatar_unit, 0xE0u)) {
-            uint32_t live_ref = 0u;
+        if (pslot->active && slot_seen[ps]) {
+            live_mounts++;
+            continue;
+        }
+        if (!pslot->active) continue;
+        if (pslot->has_written && pslot->world == world &&
+            unit_is_live_in_manager(s, &umgr, have_umgr, pslot->avatar_ref, pslot->avatar_unit)) {
+            uintptr_t cur_parent = 0u;
             uintptr_t agraph = unit_scene_graph(s, pslot->avatar_unit);
+            uintptr_t cur_link = 0u;
             uintptr_t alocal = 0u;
             float cur_local[16];
-            if (s->read_fn(pslot->avatar_unit + AT_UNIT_REF_OFFSET, &live_ref, sizeof(live_ref), s->read_user) == 0 &&
-                live_ref == pslot->avatar_ref &&
+            if (p_span_ok(pslot->avatar_unit, 0x1E8u) &&
+                s->read_fn(pslot->avatar_unit + AT_UNIT_PARENT_OFFSET, &cur_parent, sizeof(cur_parent), s->read_user) == 0 &&
+                cur_parent == 0u &&
                 p_span_ok(agraph, 0x30u) &&
+                s->read_fn(agraph + AT_GRAPH_LINK_PARENT_OFF, &cur_link, sizeof(cur_link), s->read_user) == 0 &&
+                cur_link == 0u &&
                 s->read_fn(agraph + AT_GRAPH_LOCAL_POSES_OFF, &alocal, sizeof(alocal), s->read_user) == 0 &&
                 p_span_ok(alocal, 64u) &&
                 s->read_fn(alocal, cur_local, sizeof(cur_local), s->read_user) == 0 &&
@@ -656,7 +910,65 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
         memset(pslot, 0, sizeof(*pslot));
     }
 
-    /* Publish pilot lower-body/cape hide table into s->fast under exclusive lock ONLY when changed. */
+    /* Restore base pose ONLY if the previously tracked child weapon unit is still LIVE in UnitManager
+     * and cleanly unlinked (cur_parent == 0 && cur_link == 0). Destroyed walker weapons are simply cleared
+     * without ever invoking SET_LOCAL_POSE (0x1FCAD0) or UPDATE_UNIT (0x1B2DC0). */
+    float zero_sub_ref[16];
+    memset(zero_sub_ref, 0, sizeof(zero_sub_ref));
+    zero_sub_ref[11] = -200.0f;
+    for (unsigned ws_i = 0; ws_i < AT_MAX_WEAPON_SLOTS; ws_i++) {
+        at_weapon_slot *wslot = &s->pilot.weapon_slots[ws_i];
+        if (wslot->active && wslot_seen[ws_i]) {
+            live_mounts++;
+            continue;
+        }
+        if (!wslot->active) continue;
+        if (wslot->has_written && wslot->world == world &&
+            unit_is_live_in_manager(s, &umgr, have_umgr, wslot->weapon_ref, wslot->weapon_unit)) {
+            uint32_t live_nodes = 0u;
+            uintptr_t cur_parent = 0u;
+            uintptr_t wngraph = unit_scene_graph(s, wslot->weapon_unit);
+            uintptr_t cur_link = 0u;
+            uintptr_t wnlocal = 0u;
+            if (p_span_ok(wslot->weapon_unit, 0x1E8u) &&
+                s->read_fn(wslot->weapon_unit + AT_UNIT_NODES_OFFSET, &live_nodes, sizeof(live_nodes), s->read_user) == 0 &&
+                s->read_fn(wslot->weapon_unit + AT_UNIT_PARENT_OFFSET, &cur_parent, sizeof(cur_parent), s->read_user) == 0 &&
+                cur_parent == 0u &&
+                p_span_ok(wngraph, 0x30u) &&
+                s->read_fn(wngraph + AT_GRAPH_LINK_PARENT_OFF, &cur_link, sizeof(cur_link), s->read_user) == 0 &&
+                cur_link == 0u &&
+                s->read_fn(wngraph + AT_GRAPH_LOCAL_POSES_OFF, &wnlocal, sizeof(wnlocal), s->read_user) == 0 &&
+                p_span_ok(wnlocal, 64u)) {
+                int restored_any = 0;
+                float cur_local[16];
+                if (s->read_fn(wnlocal, cur_local, sizeof(cur_local), s->read_user) == 0 &&
+                    pose_matches_12(cur_local, wslot->last_written_pose)) {
+                    s->pilot.set_local_pose(wslot->weapon_ref, 0, wslot->last_base_pose);
+                    restored_any = 1;
+                }
+                if (wslot->has_zeroed_0736 && live_nodes > 22u && p_span_ok(wnlocal, 23u * 64u)) {
+                    float cur_p3[16], cur_p22[16];
+                    if (s->read_fn(wnlocal + 3u * 64u, cur_p3, sizeof(cur_p3), s->read_user) == 0 &&
+                        pose_matches_12(cur_p3, zero_sub_ref)) {
+                        s->pilot.set_local_pose(wslot->weapon_ref, 3, wslot->last_base_pose_3);
+                        restored_any = 1;
+                    }
+                    if (s->read_fn(wnlocal + 22u * 64u, cur_p22, sizeof(cur_p22), s->read_user) == 0 &&
+                        pose_matches_12(cur_p22, zero_sub_ref)) {
+                        s->pilot.set_local_pose(wslot->weapon_ref, 22, wslot->last_base_pose_22);
+                        restored_any = 1;
+                    }
+                }
+                if (restored_any) {
+                    s->pilot.update_unit(world, wslot->weapon_unit);
+                }
+            }
+        }
+        memset(wslot, 0, sizeof(*wslot));
+    }
+    __atomic_store_n(&s->pilot.active_mount_count, live_mounts, __ATOMIC_RELEASE);
+
+    /* Publish pilot & weapon hide table into s->fast under exclusive lock ONLY when changed. */
     int changed = (hide_count != s->pilot_hide_count) ||
                   (hide_count > 0u && memcmp(hide_list, s->pilot_hide_entries, (size_t)hide_count * sizeof(hide_list[0])) != 0);
     if (changed) {
@@ -669,4 +981,5 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
         at_writer_republish_fast_locked(s);
         ReleaseSRWLockExclusive(&s->lock);
     }
+    ReleaseSRWLockExclusive(&s->pilot_step_lock);
 }

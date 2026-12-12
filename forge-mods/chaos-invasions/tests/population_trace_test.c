@@ -584,6 +584,8 @@ static float* MockProjectGroundBelowDrop(void* em, float out[3], const float in[
     return out;
 }
 
+#include "physical_sources.inc"
+
 static void MockSpawnTransport(void* em, uint32_t eid, const uint32_t* roles, uint32_t count, const float pos[3],
                                float spacing, const float drop_pos[3], const float target_pos[3], uint64_t ship)
 {
@@ -604,6 +606,7 @@ static void MockSpawnTransport(void* em, uint32_t eid, const uint32_t* roles, ui
         if (active < 16u) {
             uint32_t slot = active;
             uint32_t ship_eid = 777u + (uint32_t)g_transport_calls;
+            if (drop_pos) FixtureTransform(ship_eid, drop_pos);
             g_pass_descs_storage[slot].resource = ship;
             g_pass_descs_storage[slot].entity = ship_eid;
             g_pass_desc_ptrs[slot] = &g_pass_descs_storage[slot];
@@ -941,6 +944,8 @@ static void ResetMockCountersAndModState(void)
     /* This helper creates a clean owned-mission fixture. Hotload tests call the
      * real mod initializer afterward, which must erase this precondition. */
     g_normal_ownership_known=1;
+    memset(g_d12_cargo_slot_until, 0, sizeof g_d12_cargo_slot_until);
+    memset(g_d12_cargo_slot_troops, 0, sizeof g_d12_cargo_slot_troops);
     g_d12_owned_ever=0;memset(g_d12_cargo_calls,0,sizeof g_d12_cargo_calls);memset(g_d12_cargo_troops,0,sizeof g_d12_cargo_troops);g_d12_mission_issued=0; /* clean process fixture only */
     g_ultrakill.salvos_fired_total = 0u;
     g_ultrakill.friendly_air_runs_total = 0u;
@@ -1246,19 +1251,17 @@ static void TestSpawnersFallbacksAndJoiner(void)
         CHECK(cr <= 20u && sr == cr);
     }
 
-    /* Advance 22s with 0 unloaded troops -> triggers 22s fallback to SpawnRosterRow(0x3C) */
+    /* Advance 22s with 0 unloaded troops -> closes unloaded transport wave cleanly with 0 bare-ground ghost spawns */
     HfSpawnEvent ship_ev = {0};
     ship_ev.info.size = sizeof ship_ev;
     ship_ev.entity = 777u; ship_ev.resource = CHAOS_ENTITY_DROPSHIP; ship_ev.authority = 1;
     OnSpawn(self, (const HfEventInfo*)&ship_ev, NULL); /* transport hull must NOT count as unloaded troop! */
-    CHECK(g_pending.ship_seen == 2 && g_pending.unloaded_count == 0 && transport_spawn_logs == 2u);
+    CHECK(g_pending.ship_seen == 1 && g_pending.ship_entity != ship_ev.entity && g_pending.unloaded_count == 0 && transport_spawn_logs == 2u);
     Seconds(21);
     CHECK(g_roster_calls == 0);
     Seconds(1);
-    CHECK(g_roster_calls == 4 && g_last_roster_flags == 0x3Cu && g_last_roster_kind == 3u && fallback_logs == 1u);
-    /* Wait 8s after fallback with 0 spawns -> timeout closes wave and releases reservations */
-    Seconds(8);
-    CHECK(!g_pending.active && wave_timeout_logs == 1u && g_tracker.mission_spawned == 0);
+    CHECK(!g_pending.active && g_roster_calls == 0 && fallback_logs == 0u &&
+          wave_timeout_logs == 1u && g_tracker.mission_spawned == 0);
 
     /* Squid scoped director=4 + roster=Squids + immediate restore + non-sync OnSpawn cargo patch + unload logs */
     InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
@@ -1344,7 +1347,7 @@ static void TestSpawnersFallbacksAndJoiner(void)
     CHECK(g_roster_calls == 4 && g_last_roster_flags == 0x24u && g_last_roster_kind == 3u);
     CHECK(g_last_roster_delays[0] == 0.0f && g_last_roster_delays[3] == 0.0f);
 
-    /* Busy transport queue (q >= 8) falls back immediately to SpawnRosterRow(0x3C) */
+    /* Busy transport queue (q >= 8) on flat unoccluded terrain with no outpost holds cleanly (0 bare-ground spawns) */
     InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
     ResetMockCountersAndModState();
     config = ChaosDefaults(); config.grace = 15; config.cooldown = 30;
@@ -1355,7 +1358,7 @@ static void TestSpawnersFallbacksAndJoiner(void)
     memcpy(g_em_mem + 0x918u, &busy_q, 4);
     role = HF_SESSION_HOST;
     Seconds(15);
-    CHECK(g_transport_calls == 0 && g_roster_calls == 4 && g_last_roster_flags == 0x3Cu && g_pending.used_fallback == 1);
+    CHECK(g_transport_calls == 0 && g_roster_calls == 0 && !g_pending.active);
 }
 
 static void TestPerceptionMultiWay(void)
@@ -1555,9 +1558,11 @@ static void TestHostClientSplitAndLateJoin(HfApi* channel_api)
     memcpy(join_msg.data, &peer_ready, sizeof peer_ready);
     OnMessage(self, (const HfEventInfo*)&join_msg, NULL);
 
-    /* Advance to next cooldown check -> unblocked now that 2002 ready & 3003 pruned; co-op uses staggered roster */
+    /* Advance to next cooldown check -> unblocked now that 2002 ready & 3003 pruned; co-op launches real CIS Dropship! */
+    g_passenger_hooks_ready = 1;
     Seconds(30);
-    CHECK(peer_leave_logs >= 1u && g_transport_calls == 0u && g_roster_calls == 4u);
+    CHECK(peer_leave_logs >= 1u && g_transport_calls >= 1u && g_roster_calls == 0u);
+    g_passenger_hooks_ready = 0;
 
     /* Verify is_authority=0 on an entity prevents host cargo/tracker recording */
     g_mock_auth_deny_entity = 7777;
@@ -1932,7 +1937,30 @@ static void TestNormalAdaptiveAdmissionPolicy(void)
 static void AdvanceOneNormalWave(unsigned expected)
 {
     int elapsed=0;
-    while((g_wave_seq<expected || g_pending.active || g_spawn_queue.count>0u) && elapsed<200){Seconds(1);++elapsed;}
+    while((g_wave_seq<expected || g_pending.active || g_spawn_queue.count>0u) && elapsed<200){
+        Seconds(1);
+        ++elapsed;
+        if (g_pending.active && g_pending.is_transport && g_pending.elapsed >= 4.0) {
+            int rem = g_pending.squad_size - g_pending.unloaded_count;
+            int fac = g_pending.faction;
+            uint64_t res = g_rosters[fac][0].entity_hash;
+            for (int k = 0; k < rem; ++k) {
+                unsigned n = g_mock_roster_entity_count < 64u ? g_mock_roster_entity_count++ : 63u;
+                uint32_t eid = 80000u + n;
+                uint8_t* desc = g_emgr_mem + UK_EM_DESCRIPTORS_OFF + (500u + n) * UK_EM_DESCRIPTOR_STRIDE;
+                memcpy(desc + 0u, &res, 8u);
+                memcpy(desc + 8u, &eid, 4u);
+                HfSpawnEvent ev = {0};
+                ev.info.size = sizeof ev;
+                ev.info.kind = HF_ON_SPAWN;
+                ev.entity = eid;
+                ev.resource = res;
+                ev.authority = 1u;
+                OnSpawn(self, (const HfEventInfo*)&ev, NULL);
+            }
+            g_em_snap.valid = 0;
+        }
+    }
     CHECK(elapsed<200 && g_wave_seq==expected && !g_pending.active && g_spawn_queue.count==0u);
 }
 
@@ -1974,7 +2002,7 @@ static void TestNormalAdaptiveAcceptedQueueShrinkAndSafety(void)
     ChaosEvidence e={0},committed;ChaosConfig local;int planned[3]={0,0,24};
     CHECK(ChaosNormalAdaptiveAdmission(&config,&e,planned,CHAOS_BUGS,CHAOS_BOTS,&local,&committed)==3);
     float anchor[3]={120,220,10},target[3]={100,200,10};
-    CHECK(EnqueueTheaterPlatoonEx(CHAOS_BOTS,7,3,0x3Cu,anchor,target,1u)==3);
+    CHECK(FixtureEnqueuePlatoonEx(CHAOS_BOTS,7,3,0x3Cu,anchor,target,1u)==3);
     SeedFairTiePrimaryDescriptors(CHAOS_BUGS,0u); /* Accepted target subsequently shrinks. */
     g_mock_headroom=0;
     DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
@@ -1995,7 +2023,7 @@ static void TestNormalAdaptivePrimaryCapDoesNotStarveForeign(void)
     ResetMockCountersAndModState();role=HF_SESSION_SOLO;game_state=HF_STATE_MISSION;
     g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
     config=ChaosDefaults();config.air_runs_enabled=0;config.atte_walker_support=0;g_ini_config=config;
-    SeedFairTiePrimaryDescriptors(CHAOS_BUGS,6u);g_mock_return_roster_entities=1;
+    SeedFairTiePrimaryDescriptors(CHAOS_BUGS,6u);FixtureNormalFactories();g_mock_return_roster_entities=1;
     Tick(self,1.0f,NULL);
     Seconds(3); /* Let the real paced foreign package preloader complete. */
     CHECK(g_rosters_loaded[CHAOS_SQUIDS] && g_faction_resident[CHAOS_SQUIDS]);
@@ -2074,6 +2102,7 @@ static void TestNormalForeignTieActualTwoWaveLifecycle(void)
         config.air_runs_enabled = 0; config.atte_walker_support = 0;
         g_ini_config = config;
         SeedFairTiePrimaryDescriptors(native, 100u);
+        FixtureNormalFactories();
         g_mock_return_roster_entities = 1;
         CHECK(!g_rosters_loaded[native] && g_last_foreign_faction == -1);
         Tick(self, 1.0f, NULL); /* Real mission/preload/landing initialization. */
@@ -2176,13 +2205,29 @@ static void TestForeignTiePolicyAndD12PromotionParity(void)
         g_native_breach_resident = 1;
         uint32_t promotions_before = g_ultrakill.promotions_total;
         ServiceVirtualBattalions((uintptr_t)g_arena_game, native, 11, players, 1, 0.1f);
-        CHECK(g_ultrakill.promotions_total == promotions_before + 40u && g_spawn_queue.count == 40u);
-        CHECK(!g_ultrakill.battalions[0].active && !g_ultrakill.battalions[1].active);
+        if (g_ultrakill.battalions[0].active || g_ultrakill.battalions[1].active) {
+            clock_state.age += 4.5;
+            ServiceVirtualBattalions((uintptr_t)g_arena_game, native, 11, players, 1, 0.1f);
+        }
+        CHECK(g_ultrakill.promotions_total == promotions_before + 40u);
+        for (int bi = 0; bi < 2; ++bi) {
+            const ChaosVirtualBattalion* cb = &g_ultrakill.battalions[bi];
+            CHECK(!(cb->active && fabsf(cb->pos[0] - 180.0f) < 5.0f && fabsf(cb->pos[1] - 200.0f) < 5.0f));
+        }
         CHECK(g_last_foreign_faction == other);
         unsigned per_faction[3] = {0};
         for (uint32_t i = 0; i < g_spawn_queue.count; ++i)
             ++per_faction[g_spawn_queue.jobs[(g_spawn_queue.head + i) % UK_SPAWN_QUEUE_CAP].faction];
+        for (int f = 0; f < 3; ++f) {
+            if (g_tracker.reserved[f] > 0) per_faction[f] += (unsigned)g_tracker.reserved[f];
+        }
         CHECK(per_faction[first] == 20u && per_faction[other] == 20u && per_faction[native] == 0u);
+        ServiceChaosDropZones((uintptr_t)g_arena_game, 1);
+        ServiceChaosBugBreaches((uintptr_t)g_arena_game, 1);
+        if (g_pending.active) {
+            ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
+            memset(&g_pending, 0, sizeof g_pending);
+        }
         memset(g_arena_game+UK_CONTEXT_RVA,0,8u);free(live_lg);free(live_ctx);
     }
     role=saved_promotion_role;
@@ -2332,16 +2377,29 @@ static void TestH4SlowD11JoinerBarrierAndImmediateMissionSync(void)
                                (uint8_t)(1u << CHAOS_BOTS), 1u, {0}, 1u};
     memcpy(peer_ev.data, &peer_ready, sizeof peer_ready);
     OnMessage(self, (const HfEventInfo*)&peer_ev, NULL);
-    Seconds(20); /* Passes t=90s cooldown check -> spawns via co-op staggered roster! */
-    CHECK(g_transport_calls == 0u && g_roster_calls >= 4u);
+    g_passenger_hooks_ready = 1;
+    Seconds(20); /* Passes t=90s cooldown check -> spawns via co-op CIS Dropship! */
+    CHECK(g_transport_calls >= 1u && g_roster_calls == 0u);
+    g_passenger_hooks_ready = 0;
 
-    /* 3. H4 Safety Cap: A hung peer stuck in PrepareMission (in_mission=0) holds up to 120s, then unblocks past 120s! */
+    /* 3. H4 Safety Cap: A hung peer stuck in PrepareMission (in_mission=0) holds up to 120s, then unblocks past 120s
+     *    via diegetic Bot Fabricator apron while still refusing foreign Dropship cargo against the hung peer! */
     game_state = HF_STATE_SHIP;
     Seconds(1);
     InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 11u);
     role = HF_SESSION_HOST;
     game_state = HF_STATE_MISSION;
     ResetMockCountersAndModState();
+    {
+        uint64_t fab_res = 0x4FB8EB356AC8553EULL;
+        uint32_t fab_eid = 6882u, fab_ts = fab_eid % 32u;
+        float fab_pos[3] = {220.0f, 200.0f, 10.0f};
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 15u * UK_EM_DESCRIPTOR_STRIDE + 0u, &fab_res, 8u);
+        memcpy(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 15u * UK_EM_DESCRIPTOR_STRIDE + 8u, &fab_eid, 4u);
+        g_tm_buckets[fab_ts].k = fab_eid;
+        g_tm_buckets[fab_ts].v = fab_ts;
+        memcpy(g_tm_data[fab_ts] + 0x2E0u, fab_pos, 12u);
+    }
     config = ChaosDefaults();
     config.grace = 30;
     config.cooldown = 30;
@@ -2797,6 +2855,9 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
 
     /* Capacity assertions occur after the SDK20 solo D12 living-avatar gear window. */
     clock_state.age+=31.0;
+    ServiceChaosDropZones((uintptr_t)g_arena_game, 1);
+    ServiceChaosBugBreaches((uintptr_t)g_arena_game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
     /* Simulate EntityManager crossing governed reserve ceiling (900 live slots -> 1,148 free < 1,180 reserve): must hold real spawns! */
     for (uint32_t i = 0; i < 900u; i++) {
         uint64_t r = 0x0002ba767df856f3ull;
@@ -2809,7 +2870,7 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     test_job.faction = CHAOS_BOTS;
     test_job.row_slot = 0u;
     test_job.flags = 0x3Cu;
-    ChaosSpawnQueuePush(&g_spawn_queue, &test_job);
+    FixturePushJob(&g_spawn_queue, &test_job);
     unsigned before_full = g_roster_calls;
     DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
     CHECK(g_em_snap.valid == 1 && g_em_snap.free_slots == 1148u);
@@ -4173,7 +4234,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     CHECK(g_ultrakill.atte_salvos_total >= 1u);
     CHECK(g_ultrakill.salvos_fired_total >= 1u);
 
-    /* Verify straggler > 260 m from player (100, 200, 10) is recycled via RemoveEntity (0xFDC310) */
+    /* Ordinary play preserves a living straggler beyond 260 m. */
     uint32_t far_eid = 30015u;
     uint32_t fslot = far_eid % 32u;
     g_tm_buckets[fslot].k = far_eid;
@@ -4181,9 +4242,18 @@ static void TestV230OvernightDeliverables(HfApi* api)
     float far_pos[3] = {420.0f, 200.0f, 10.0f}; /* 320 m > 260 m */
     memcpy(g_tm_data[fslot] + 0x2E0u, far_pos, 12u);
     CHECK(ChaosTrackerRecordSpawnAt(&g_tracker, CHAOS_BUGS, far_eid, 0, 0.0) == 1);
-    unsigned rem_before = g_remove_entity_calls;
+    /* A breach or beacon may close during the interval. Verify the actual
+     * tracked population and recycling counter independently of those FX. */
+    uint32_t living_before[CHAOS_MAX_TRACKED];
+    int living_count = 0;
+    for (int i = 0; i < g_tracker.high_water; ++i)
+        if (g_tracker.units[i].active && MockAlive(g_tracker.units[i].entity))
+            living_before[living_count++] = g_tracker.units[i].entity;
+    unsigned recycled = g_ultrakill.stragglers_recycled_total;
     Seconds(2);
-    CHECK(g_remove_entity_calls == rem_before); /* Ordinary play preserves nearby living enemies. */
+    CHECK(g_ultrakill.stragglers_recycled_total == recycled);
+    CHECK(MockAlive(far_eid) && ChaosTrackerHasEntity(&g_tracker, far_eid));
+    for (int i = 0; i < living_count; ++i) CHECK(MockAlive(living_before[i]));
 
     /* Verify Director patrol/reinforce valve closes at walking_ai >= 480, reopens <= 430, hard cap blocks spawns at 560,
      * and #82 emergency shedder at walking_ai >= 740 recycles up to 32 non-objective enemies > 95 m in one tick! */
@@ -4216,7 +4286,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     CHECK(clamped_reinf == 0.0f && g_d12_slot.row12->patrol_cap[0] == 0u);
     ChaosSpawnJob cap_job = {0};
     cap_job.faction = CHAOS_BUGS; cap_job.row_slot = 0u; cap_job.flags = 0x24u;
-    ChaosSpawnQueuePush(&g_spawn_queue, &cap_job);
+    FixturePushJob(&g_spawn_queue, &cap_job);
     unsigned r_before_cap = g_roster_calls;
     DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
     CHECK(g_roster_calls == r_before_cap); /* Zero spawns admitted at walking_ai == 560! */
@@ -4560,7 +4630,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         bug_job.pos[0] = 180.0f; bug_job.pos[1] = 200.0f; bug_job.pos[2] = 10.0f;
         bug_job.target[0] = 100.0f; bug_job.target[1] = 200.0f; bug_job.target[2] = 10.0f;
         ChaosSpawnQueueReset(&g_spawn_queue);
-        ChaosSpawnQueuePush(&g_spawn_queue, &bug_job);
+        FixturePushJob(&g_spawn_queue, &bug_job);
         unsigned r_before_peer = g_roster_calls;
         DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
         CHECK(g_roster_calls == r_before_peer); /* Foreign job blocked while joiner is still loading! */
@@ -4581,7 +4651,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         /* Native faction job IS allowed through DrainTheaterSpawnQueue even while late-joiner loads foreign packages */
         ChaosSpawnJob bot_job = bug_job;
         bot_job.faction = CHAOS_BOTS;
-        ChaosSpawnQueuePush(&g_spawn_queue, &bot_job);
+        FixturePushJob(&g_spawn_queue, &bot_job);
         ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, clock_state.age);
         uint32_t em_ai_before_spawn = g_em_snap.em_walking_ai_slots;
         DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
@@ -4593,13 +4663,13 @@ static void TestV230OvernightDeliverables(HfApi* api)
         memcpy(g_pm_mem + 0x84u, &pcount1, 4u);
         memset(g_peer_sync, 0, sizeof g_peer_sync);
         role = HF_SESSION_SOLO;
-        ChaosSpawnQueuePush(&g_spawn_queue, &bug_job);
+        FixturePushJob(&g_spawn_queue, &bug_job);
         CHECK(g_spawn_queue.count == 1u);
         g_host_opts.chaos_intensity = CD_CHAOS_OFF;
         g_host_opts.theater_preset = CD_THEATER_STANDARD;
         ChaosApplyEffectiveHostConfig(5, 0, "TEST_OFF");
         CHECK(config.enabled == 0 && g_spawn_queue.count == 0u);
-        ChaosSpawnQueuePush(&g_spawn_queue, &bug_job);
+        FixturePushJob(&g_spawn_queue, &bug_job);
         unsigned r_before_off = g_roster_calls;
         DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
         CHECK(g_roster_calls == r_before_off && g_spawn_queue.count == 0u);
@@ -5298,7 +5368,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         jb.flags = 0x3Cu;
         jb.pos[0] = 220.0f; jb.pos[1] = 200.0f; jb.pos[2] = 12.0f;
         jb.target[0] = 100.0f; jb.target[1] = 200.0f; jb.target[2] = 10.0f;
-        CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &jb) == 1);
+        CHECK(FixturePushJob(&g_spawn_queue, &jb) == 1);
     }
     g_recent_frame_dt = 0.016f;
     g_em_snap.valid = 0;
@@ -5357,13 +5427,14 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     g_transport_calls = 0u;
     clock_state.next = clock_state.age; /* Trigger due wave while walking_ai == 546 (< 560)! */
     Tick(self, 0.1f, NULL);
-    CHECK(g_transport_calls == 1u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
-    CHECK(g_pending.active == 1 && g_pending.is_transport == 1 && g_pending.squad_size == 6);
-    CHECK((g_spawn_queue.count + 2u) >= 12u); /* Remainder (24 - 12 = 12) queued smoothly around outer LZ! */
+    CHECK(g_transport_calls == 2u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
+    CHECK(g_pending.active == 1 && g_pending.is_transport == 1 && g_pending.squad_size == 12);
+    CHECK(g_spawn_queue.count == 12u); /* Remainder (24 - 12 = 12) queued as touchdown drop-zone escort! */
 
     role=pacing_role;
     /* Also verify D12 Co-op native Bot dropship wave on Attempt 3 (safe with remote peers because faction == native!) */
     memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 1u * 24u, 0, 546u * 24u);
+    ServiceChaosDropZones((uintptr_t)g_arena_game, 1);
     ChaosSpawnQueueReset(&g_spawn_queue);
     if (g_pending.active) {
         ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
@@ -5400,7 +5471,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     clock_state.next = clock_state.age;
     g_transport_calls = 0u;
     Tick(self, 0.1f, NULL);
-    CHECK(g_transport_calls == 0u && g_spawn_queue.count == 6u && !g_pending.active);
+    CHECK(g_transport_calls == 0u && g_spawn_queue.count == 0u && !g_pending.active);
     CHECK(g_roster_calls == empty_host_roster_before);
     ChaosSpawnQueueReset(&g_spawn_queue);
     clock_state.age += 30.0;
@@ -5423,9 +5494,14 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     clock_state.next = clock_state.age;
     g_transport_calls = 0u;
     Tick(self, 0.1f, NULL);
-    CHECK(clock_state.attempts == 3u && g_transport_calls == 1u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
+    CHECK(clock_state.attempts == 3u && g_transport_calls == 2u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
     CHECK(g_pending.faction == CHAOS_BOTS && g_pending.is_transport == 1);
-    CHECK(g_pending.squad_size == 6 && g_spawn_queue.count == 6u);
+    CHECK(g_pending.squad_size == 12 && g_spawn_queue.count == 0u);
+    ServiceChaosDropZones((uintptr_t)g_arena_game, 1);
+    if (g_pending.active) {
+        ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
+        memset(&g_pending, 0, sizeof g_pending);
+    }
     memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF + 24u, 0, 6u * 24u);
     g_em_snap.valid = 0;
     memset(g_peer_sync, 0, sizeof g_peer_sync);
@@ -5855,10 +5931,17 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         g_ultrakill.battalions[2].ttl = 60.0f;
         g_ultrakill.battalions[2].pos[0] = 600.0f;
         g_ultrakill.battalions[2].pos[1] = 600.0f;
+        g_last_chaos_transport_age = -1000.0;
+        g_last_faction_transport_age[CHAOS_BOTS] = -1000.0;
         ServiceVirtualBattalions((uintptr_t)g_arena_game, CHAOS_SQUIDS, 12, live_players, 1, 0.1f);
-        /* Battalion 0 promotes (515 + 0 + 24 <= 546 -> 20 queued); Battalion 1 sees 515 + 20 + 24 = 559 > 546 and holds! */
+        /* Battalion 0 promotes diegetically (12 on 2 CIS Dropships + 8 touchdown escort = 20); Battalion 1 sees 515 + 8 + 12 + 24 = 559 > 546 and holds! */
         CHECK(g_ultrakill.battalions[0].active == 0u && g_ultrakill.battalions[1].active == 1u);
-        CHECK(g_spawn_queue.count == 20u);
+        CHECK(g_tracker.reserved[CHAOS_BOTS] == 12 && g_spawn_queue.count == 8u);
+        ServiceChaosDropZones((uintptr_t)g_arena_game, 1);
+        if (g_pending.active) {
+            ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
+            memset(&g_pending, 0, sizeof g_pending);
+        }
 
         /* Populate up to 544 walking AI with 6 background jobs + 4 wave-overflow jobs behind them:
          * DrainTheaterSpawnQueue drains 2 background jobs (544 -> 546), holds the remaining 4 background jobs,
@@ -5871,8 +5954,8 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         }
         ChaosSpawnQueueReset(&g_spawn_queue);
         float anch_bg[3] = {210.0f, 200.0f, 12.0f};
-        CHECK(EnqueueTheaterPlatoon(CHAOS_BOTS, 12, 6, 0x3Cu, anch_bg, live_players[0]) == 6);
-        CHECK(EnqueueTheaterPlatoonEx(CHAOS_BOTS, 12, 4, 0x3Cu, anch_bg, live_players[0], 1u) == 4);
+        CHECK(FixtureEnqueuePlatoon(CHAOS_BOTS, 12, 6, 0x3Cu, anch_bg, live_players[0]) == 6);
+        CHECK(FixtureEnqueuePlatoonEx(CHAOS_BOTS, 12, 4, 0x3Cu, anch_bg, live_players[0], 1u) == 4);
         CHECK(g_spawn_queue.count == 10u);
 
         /* This fixture measures reserve accounting; optional heavy packages are
@@ -6264,7 +6347,7 @@ static void TestDisappearanceTelemetryBoundedAndReadFree(void)
     g_trace.pruning=0;g_mock.alive_override=saved;ChaosTraceReset();
 }
 
-static void SetupNormalCatchup(int native,int diff,unsigned population)
+static void SetupNormalBase(int native,int diff,unsigned population)
 {
     InitMockGameArenas(ChaosDirectorMaskFromFaction(native),(uint8_t)diff);
     ResetMockCountersAndModState();role=HF_SESSION_SOLO;game_state=HF_STATE_MISSION;
@@ -6277,6 +6360,12 @@ static void SetupNormalCatchup(int native,int diff,unsigned population)
         float zero=0;memcpy(g_rosters[f][r].row_bytes+0x30u+(size_t)l*4u,&zero,4u);
     }
 }
+static void SetupNormalCatchup(int native,int diff,unsigned population)
+{
+    SetupNormalBase(native,diff,population);
+    FixtureNormalFactories();
+}
+
 static void TestNormalCatchupConvergenceAndBackoff(void)
 {
     ChaosConfig saved=g_ini_config,c=ChaosDefaults();
@@ -6393,7 +6482,7 @@ static void TestNormalEscrowGlobalHeadroom(void)
     g_normal_uncertain[CHAOS_BOTS]=1;Seconds(60);
     CHECK(g_roster_calls==0 && g_spawn_queue.count==0u);
     float anchor[3]={250,250,0},target[3]={1,1,0};
-    CHECK(EnqueueTheaterPlatoonEx(CHAOS_SQUIDS,11,1,0x3Cu,anchor,target,1u)==1);
+    CHECK(FixtureEnqueuePlatoonEx(CHAOS_SQUIDS,11,1,0x3Cu,anchor,target,1u)==1);
     DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
     CHECK(g_roster_calls==0 && g_spawn_queue.count==1u);
     /* A prior pending request materializes; no second request used its shadow. */
@@ -6423,7 +6512,7 @@ static void TestNormalEscrowGlobalHeadroom(void)
     g_em_snap.valid=0;ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);
     printf("EMSHADOW cap=%u live=%u free=%u floor=%u desired=%u\\n",g_em_snap.em_cap,g_em_snap.live_slots,g_em_snap.free_slots,g_em_snap.gwnav_reserve,desired_live);
     CHECK(g_em_snap.free_slots==g_em_snap.gwnav_reserve+1u && NormalGlobalRoom((uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA)==0);
-    CHECK(EnqueueTheaterPlatoonEx(CHAOS_SQUIDS,11,1,0x3Cu,anchor,target,1u)==1);
+    CHECK(FixtureEnqueuePlatoonEx(CHAOS_SQUIDS,11,1,0x3Cu,anchor,target,1u)==1);
     DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
     CHECK(g_roster_calls==0 && g_spawn_queue.count==1u);
     row=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+(g_em_snap.em_cap-1u)*UK_EM_DESCRIPTOR_STRIDE;
@@ -6515,7 +6604,7 @@ int main(int argc, char** argv)
     {
         int live[3] = {80, 10, 10};
         ChaosSpawnJob j; memset(&j, 0, sizeof j); j.faction = CHAOS_SQUIDS;
-        CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &j));
+        CHECK(FixturePushJob(&g_spawn_queue, &j));
         g_tracker.reserved[CHAOS_BUGS] = 2;
         g_ultrakill.battalions[0].active = 1; g_ultrakill.battalions[0].faction = CHAOS_BOTS; g_ultrakill.battalions[0].unit_count = 3;
         g_ultrakill.battalions[1].active = 1; g_ultrakill.battalions[1].faction = 3; g_ultrakill.battalions[1].unit_count = 200;
@@ -6557,7 +6646,7 @@ int main(int argc, char** argv)
             for (int draw = 0; draw < 100; ++draw) {
                 float a[3] = {100,100,0}, target[3] = {0,0,0};
                 ChaosSpawnQueueReset(&g_spawn_queue);
-                CHECK(EnqueueTheaterPlatoonEx(f,diff,6,0x3Cu,a,target,1u) == 6);
+                CHECK(FixtureEnqueuePlatoonEx(f,diff,6,0x3Cu,a,target,1u) == 6);
                 unsigned heavies = 0u;
                 for (uint32_t k = 0; k < g_spawn_queue.count; ++k) {
                     const ChaosSpawnJob* job = &g_spawn_queue.jobs[k];

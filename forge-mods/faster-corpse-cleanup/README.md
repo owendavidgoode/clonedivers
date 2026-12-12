@@ -1,3 +1,24 @@
+## 1.0.6-clonedivers.10 - natural corpse persistence & >75% EM oldest/off-screen reaper
+
+Restores natural 15-second standard and 20-second D12 Clone Wars / Stormtrooper
+battlefield corpse persistence so dead enemies and fallen SEAF troopers always
+play their full death animation, dismemberment and Havok ragdoll collapse.
+Enforces hard ragdoll settle floors (`>= 4.0s` on `HealthComponentData+0x541C`
+templates even when `DelaySeconds` is `0`, `>= 3.5s` on Phase-2 removals across
+Tiers 0-3, and `>= 1.75s` during `>93%` EM critical danger — never `0.00s`
+frame-1 pop-outs). Automatically upgrades legacy `v2.2.0-v2.3.5`
+`clonedivers-host-options.json` (`corpseDelaySeconds: 0, corpseTurboReaper: true`)
+files to natural `20.0s` decay with turbo off.
+
+Accelerated Phase-2 cleanup engages strictly above 75% `EntityManager`
+occupancy (`>= 3,072 / 4,096` live slots or `>= 450` wrecks -> `10.0s`; `82%` ->
+`6.0s`; `88%` -> `3.5s`; `<7%` free -> `1.75s`), and `corpseTurboReaper` never
+shortens Tier 0 (`<= 75%` occupancy). Decouples Pass 1 tracking/classification
+from Pass 2 Oldest + Off-Screen/Far (`>35m` or behind camera) Priority Eviction
+with a `<28m` forward view-cone near-player shield in Tiers 1-2, and adds 12
+heavy Automaton Hulk, Terminid Charger and Impaler resource hashes for
+symmetric Phase-2 wreck cleanup alongside all 36 Chaos `v34` `owned_*` aliases.
+
 ## 1.0.6-clonedivers.9 - offline tested; runtime unqualified
 
 Explicit `corpseDelaySeconds: 0` now means zero seconds for template decay and

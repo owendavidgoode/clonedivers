@@ -25,6 +25,7 @@ $BenchExe = Join-Path $BuildDir 'd11_stress_bench.exe'
 
 $Sources = @(
     (Join-Path $TestsDir 'test_empire_atst_writer.c'),
+    (Join-Path $WriterSrc 'atst_pilot_seat.c'),
     (Join-Path $WriterSrc 'atst_policy.c'),
     (Join-Path $WriterSrc 'atst_walker_registry.c'),
     (Join-Path $WriterSrc 'atst_writer_core.c')
@@ -32,6 +33,7 @@ $Sources = @(
 
 $BenchSources = @(
     (Join-Path $TestsDir 'd11_stress_bench.c'),
+    (Join-Path $WriterSrc 'atst_pilot_seat.c'),
     (Join-Path $WriterSrc 'atst_policy.c'),
     (Join-Path $WriterSrc 'atst_walker_registry.c'),
     (Join-Path $WriterSrc 'atst_writer_core.c')
@@ -47,6 +49,7 @@ try {
     $env:ZIG_LOCAL_CACHE_DIR = $Cache
     $DllSources = @(
         (Join-Path $WriterSrc 'atst_mod_main.c'),
+        (Join-Path $WriterSrc 'atst_pilot_seat.c'),
         (Join-Path $WriterSrc 'atst_policy.c'),
         (Join-Path $WriterSrc 'atst_walker_registry.c'),
         (Join-Path $WriterSrc 'atst_writer_core.c')

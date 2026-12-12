@@ -12,7 +12,7 @@
 typedef struct EcpOptions {
     int enabled;
     int ship_walk_enabled;
-    int allow_experimental_spring_arm; /* Fail-closed flag; reserved no-op in 0.1.1. */
+    int allow_experimental_spring_arm; /* Fail-closed flag; reserved no-op. */
     int walker_enabled;
     int lego_enabled;
     uint32_t toggle_vk;
@@ -29,6 +29,8 @@ typedef struct EcpOptions {
     float walker_lift_z;
     float atst_scaled_pullback_distance;
     float atst_scaled_lift_z;
+    float atst_scaled_shoulder_x;
+    float atst_scaled_pitch_deg;
 
     float lego_pullback_distance;
     float lego_lift_z;
@@ -55,8 +57,10 @@ static inline void ecp_options_defaults(EcpOptions* out)
 
     out->walker_pullback_distance = 4.80f;
     out->walker_lift_z = 2.40f;
-    out->atst_scaled_pullback_distance = 4.80f;
-    out->atst_scaled_lift_z = 5.80f;
+    out->atst_scaled_pullback_distance = 12.50f;
+    out->atst_scaled_lift_z = 6.80f;
+    out->atst_scaled_shoulder_x = 1.15f;
+    out->atst_scaled_pitch_deg = -5.50f;
 
     out->lego_pullback_distance = 0.25f;
     out->lego_lift_z = -0.06f;
@@ -91,8 +95,10 @@ static inline void ecp_options_sanitize(EcpOptions* opts)
 
     opts->walker_pullback_distance = ecp_clampf(opts->walker_pullback_distance, -2.0f, 12.0f, 4.80f);
     opts->walker_lift_z = ecp_clampf(opts->walker_lift_z, -2.0f, 8.0f, 2.40f);
-    opts->atst_scaled_pullback_distance = ecp_clampf(opts->atst_scaled_pullback_distance, -2.0f, 14.0f, 4.80f);
-    opts->atst_scaled_lift_z = ecp_clampf(opts->atst_scaled_lift_z, -2.0f, 12.0f, 5.80f);
+    opts->atst_scaled_pullback_distance = ecp_clampf(opts->atst_scaled_pullback_distance, -2.0f, 24.0f, 12.50f);
+    opts->atst_scaled_lift_z = ecp_clampf(opts->atst_scaled_lift_z, -2.0f, 15.0f, 6.80f);
+    opts->atst_scaled_shoulder_x = ecp_clampf(opts->atst_scaled_shoulder_x, -4.0f, 4.0f, 1.15f);
+    opts->atst_scaled_pitch_deg = ecp_clampf(opts->atst_scaled_pitch_deg, -15.0f, 5.0f, -5.50f);
 
     opts->lego_pullback_distance = ecp_clampf(opts->lego_pullback_distance, -1.5f, 4.0f, 0.25f);
     opts->lego_lift_z = ecp_clampf(opts->lego_lift_z, -1.5f, 2.5f, -0.06f);
@@ -203,6 +209,10 @@ static inline void ecp_options_parse_text(EcpOptions* opts, const char* text)
             opts->atst_scaled_pullback_distance = ecp_parse_float(val, opts->atst_scaled_pullback_distance);
         else if (ecp_ieq(key, "atst_scaled_lift_z"))
             opts->atst_scaled_lift_z = ecp_parse_float(val, opts->atst_scaled_lift_z);
+        else if (ecp_ieq(key, "atst_scaled_shoulder_x"))
+            opts->atst_scaled_shoulder_x = ecp_parse_float(val, opts->atst_scaled_shoulder_x);
+        else if (ecp_ieq(key, "atst_scaled_pitch_deg"))
+            opts->atst_scaled_pitch_deg = ecp_parse_float(val, opts->atst_scaled_pitch_deg);
         else if (ecp_ieq(key, "lego_pullback_distance"))
             opts->lego_pullback_distance = ecp_parse_float(val, opts->lego_pullback_distance);
         else if (ecp_ieq(key, "lego_lift_z")) opts->lego_lift_z = ecp_parse_float(val, opts->lego_lift_z);

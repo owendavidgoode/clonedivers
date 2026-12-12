@@ -63,7 +63,7 @@ typedef struct CdHostOptions {
     CdActiveMode active_mode;
     int faster_corpse_cleanup;
     int corpse_delay_seconds;    /* -1 when omitted; 0..120 when overridden */
-    int corpse_turbo_reaper;     /* 1 when explicit or theater_preset != standard */
+    int corpse_turbo_reaper;     /* 1 only when explicitly enabled in JSON (default 0) */
     int target_active_units;     /* -1 when omitted; 12..8000 when overridden */
     int virtual_theater_budget;  /* -1 when omitted; 12..20000 when overridden */
     int spawn_radius_min_m;      /* -1 when omitted; 28..400 when overridden */
@@ -84,7 +84,7 @@ static inline CdHostOptions cd_host_options_defaults(void)
     o.active_mode = CD_MODE_AUTO;
     o.faster_corpse_cleanup = 1;
     o.corpse_delay_seconds = -1;
-    o.corpse_turbo_reaper = 1;
+    o.corpse_turbo_reaper = 0;
     o.target_active_units = -1;
     o.virtual_theater_budget = -1;
     o.spawn_radius_min_m = -1;
@@ -678,8 +678,18 @@ static inline int cd_parse_host_options_json(const char* text, size_t len, CdHos
 
     if (explicit_turbo >= 0) {
         parsed.corpse_turbo_reaper = explicit_turbo;
-    } else if (cd_host_options_is_ultrakill(&parsed)) {
-        parsed.corpse_turbo_reaper = 1;
+    }
+
+    /* Legacy v2.2.0-v2.3.5 HostMutatorConfig.BuildOptions hardcoded
+     * "corpseDelaySeconds": 0 and "corpseTurboReaper": true on every Clone Wars /
+     * Level 12 ULTRAKILL write. Normalize that exact stale signature back to
+     * natural theater decay (-1) with turbo disabled (0) so existing installs
+     * automatically upgrade to natural 20.0s corpse persistence. */
+    if (cd_host_options_is_ultrakill(&parsed) &&
+        parsed.corpse_delay_seconds == 0 &&
+        explicit_turbo == 1) {
+        parsed.corpse_delay_seconds = -1;
+        parsed.corpse_turbo_reaper = 0;
     }
 
     *out = parsed;

@@ -18,7 +18,7 @@ static char *cc_trim(char *s)
 static int cc_read_config(const char *path,CcConfig *out)
 {
     FILE *f=cc_file(path);if(!f)return 0;
-    char line[512];int valid=1,section=0;CcConfig next={1,5,1};
+    char line[512];int valid=1,section=0;CcConfig next={1,CC_DEFAULT_NATURAL_DECAY_S,1};
     while(fgets(line,sizeof line,f))
     {
         if(!strchr(line,'\n')&&!feof(f)){valid=0;break;}
@@ -53,7 +53,7 @@ static int cc_legacy_path(const char *folder,char path[4096])
 }
 static int cc_load(void)
 {
-    config=(CcConfig){1,5,1};const char *folder=hf->mod_folder(self);
+    config=(CcConfig){1,CC_DEFAULT_NATURAL_DECAY_S,1};const char *folder=hf->mod_folder(self);
     if(!folder||!*folder)return 1;
     char path[4096];int n=snprintf(path,sizeof path,"%s/config.ini",folder);
     if(n>=0&&n<(int)sizeof path&&cc_read_config(path,&config)<0)

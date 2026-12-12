@@ -1,10 +1,14 @@
-# Empire & Clone Camera Pullback (`0.1.7`)
+# Empire & Clone Camera Pullback (`0.1.8`)
 
 Per-player third-person follow-camera framing mod for **Helldivers 2** (Steam build `25480438`, **HellForge Mod SDK 16**).
 
 `empire-camera-pullback` solves third-person dorsal-hull camera obstruction when piloting enlarged combat walkers (**Clonedivers AT-TE** and **EmpireDivers `2.28x` film-scale AT-ST**) and provides an optional, subtle third-person framing preset when wearing **Compact LEGO** armor kits—without altering weapon ballistics, projectile origin, or co-op simulation (`"gameplay": false`, `"coop": "per-player"`).
 
-## Key Features (`0.1.4`)
+## Key Features (`0.1.8`)
+
+- **Per-Frame Active-Viewport Camera Re-Validation & Wide Film-Scale AT-ST Rig (`0.1.8`):**
+  - Checks the current engine pose, raw pose and previous displacement for the same camera and world. This keeps the camera attached across fresh engine frames while allowing immediate handoff when the Hellpod viewport changes.
+  - Frames the full `9.04 m` tall `2.28x` AT-ST (`12.50 m` pullback, `+6.80 m` Z lift, `+1.15 m` right-shoulder offset, `-5.50 deg` downward pitch, `0.45 rad` min FOV with `0.82x` zoom tighten, and a hull cylinder of radius `3.20 m` and height `9.50 m`). Rays skip hits inside that cylinder in `0.35 m` steps. Without a walker root, the fallback skip is limited to `1.00 m`.
 
 - **Linux / Proton Fallback Hook & Hot-Prefix Camera Acquisition (`0.1.3`–`0.1.4`):**
   - Automatically falls back to `helldivers2.exe+0x1c6900` with a single-apply per-frame guard when `MinHook` returns `MH_ERROR_MEMORY_ALLOC (9)` at `+0x689bc0` under Proton, probes `units[0..7]` first with a local `250 µs` discovery budget for immediate post-Hellpod acquisition, and pins all `79` Empire & Clone Compact LEGO garments.

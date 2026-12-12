@@ -59,8 +59,8 @@ public sealed class HellForgePreferences
     string EnemyKeySegment => enemySkin == "mixed-droids" ? "mixed-droids" : Droids.ToString();
     string SquidKeySegment => squidSkin == "mixed-covenant" ? "mixed-covenant" : Covenant.ToString();
     public string SelectionKey => IsRegular ? $"regular/{HellForgePack.SupportedBuild}" :
-        Mode == "empire" ? $"r58/{HellForgePack.SupportedBuild}/empire/{Texture}/{EnemyKeySegment}/{SquidKeySegment}" :
-        $"r29/{HellForgePack.SupportedBuild}/{PackMode}/{Texture}/{EnemyKeySegment}/{SquidKeySegment}";
+        Mode == "empire" ? $"r59/{HellForgePack.SupportedBuild}/empire/{Texture}/{EnemyKeySegment}/{SquidKeySegment}" :
+        $"r30/{HellForgePack.SupportedBuild}/{PackMode}/{Texture}/{EnemyKeySegment}/{SquidKeySegment}";
     internal static string? CustomPreferencesPath()
     {
         var custom = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
@@ -1321,6 +1321,17 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         await commands.RunAsync(["settings", "--multiplayer", "yes", "--local-playfab", "yes", "--steam-udp", "yes"], ct);
     }
 
+    // Chaos is optional, but enabled managed releases participate in co-op.
+    // Do not turn a missing default, an opt-out or a custom version into a launch requirement.
+    static void RequireHealthyEnabledChaos(HellForgeMods catalog, List<GameplayArtifact> missing)
+    {
+        var chaos = catalog.Mods.SingleOrDefault(m => m.Id == HellForgePreset.ChaosInvasions && m.Enabled);
+        if (chaos == null) return;
+        if (IsRetiredOptionalDefault(chaos.Id, chaos.Version) ||
+            missing.Any(a => a.Id == chaos.Id && a.Version == chaos.Version))
+            throw new InvalidDataException("Chaos Invasions is outdated or damaged. Prepare the preset to repair it, or disable Chaos Invasions before launching.");
+    }
+
     public Task<JsonElement> PlayAsync(HellForgePack.Selection selection, CancellationToken ct = default, string? profile = null) =>
         PlayAsync(selection, ct, profile, progress: null, bytes: null, useVerifyCache: true);
 
@@ -1337,7 +1348,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         bool ultrakillActive = IsUltrakillHostTheaterActive();
         if (HellForgePreset.Problem(catalog, checkOrder: true, ultrakillTheaterActive: ultrakillActive) is { } preset) throw new InvalidDataException(preset);
         if (HellForgePreset.ModeCompanionProblem(catalog, selection.Mode) is { } companionIssue) throw new InvalidDataException(companionIssue);
-        if ((await MissingGameplayAsync(selection.Mode, ct)).Any(a => !a.Optional || HellForgePreset.RequiredCompanionsForMode(selection.Mode).Contains(a.Id, StringComparer.Ordinal))) throw new InvalidDataException("Required gameplay or mode companion content changed. Use Prepare Star Wars pack to verify and repair the preset before launching.");
+        var missing = await MissingGameplayAsync(selection.Mode, ct);
+        RequireHealthyEnabledChaos(catalog, missing);
+        if (missing.Any(a => !a.Optional || HellForgePreset.RequiredCompanionsForMode(selection.Mode).Contains(a.Id, StringComparer.Ordinal))) throw new InvalidDataException("Required gameplay or mode companion content changed. Use Prepare Star Wars pack to verify and repair the preset before launching.");
         if (!catalog.Mods.Any(m => m.Id == DifficultyId && m.Enabled)) throw new InvalidDataException("Open HellForge setup to install its built-in difficulty 11, then enable it on the Mods page.");
         ValidateModFolder(selected.Folder);
         progress?.Report($"Verifying {Pack.FormatBytes(selection.Files.Sum(f => f.Size))} of Star Wars files…");
@@ -1359,7 +1372,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         bool ultrakillActive = IsUltrakillHostTheaterActive();
         if (HellForgePreset.Problem(catalog, checkOrder: true, ultrakillTheaterActive: ultrakillActive) is { } preset) throw new InvalidDataException(preset);
         if (HellForgePreset.ModeCompanionProblem(catalog, "regular") is { } companionIssue) throw new InvalidDataException(companionIssue);
-        if ((await MissingGameplayAsync(ct)).Any(a => !a.Optional)) throw new InvalidDataException("Required gameplay content changed. Use Prepare to verify and repair the preset before launching.");
+        var missing = await MissingGameplayAsync(ct);
+        RequireHealthyEnabledChaos(catalog, missing);
+        if (missing.Any(a => !a.Optional)) throw new InvalidDataException("Required gameplay content changed. Use Prepare to verify and repair the preset before launching.");
         if (!catalog.Mods.Any(m => m.Id == DifficultyId && m.Enabled)) throw new InvalidDataException("Enable HellForge's bundled difficulty mod on its Mods page.");
         return await StartAsync(ct, profile);
     }

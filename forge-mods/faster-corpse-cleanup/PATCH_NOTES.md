@@ -1,3 +1,18 @@
+## 1.0.6-clonedivers.10 - natural corpse persistence & >75% EM oldest/off-screen reaper
+
+Restores natural 15-second standard and 20-second D12 theater corpse persistence
+with hard ragdoll settle floors (`>= 4.0s` template decay, `>= 3.5s` Phase-2
+settle, `>= 1.75s` critical EM emergency) so enemies and fallen SEAF troopers
+never vanish on the frame they die. Automatically migrates legacy
+`v2.2.0-v2.3.5` `clonedivers-host-options.json` (`corpseDelaySeconds: 0,
+corpseTurboReaper: true`) files to natural `20.0s` persistence.
+
+Accelerated Phase-2 cleanup only engages above 75% `EntityManager` occupancy
+(`3,072 / 4,096` slots or `>= 450` wrecks), reaping oldest and off-screen/far
+(`>35m`) corpses first while shielding corpses within `28m` of a player's
+forward view cone in Tiers 1-2. Recognizes all 36 Chaos `v34` `owned_*` aliases
+plus 12 heavy Hulk, Charger and Impaler wrecks.
+
 ## 1.0.6-clonedivers.9 - offline tested; runtime unqualified
 
 Explicit `corpseDelaySeconds: 0` now means zero seconds for template decay and

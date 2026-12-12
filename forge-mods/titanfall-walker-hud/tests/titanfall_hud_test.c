@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.2.
+/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.5.
  * Exercises:
  *   1. INI parsing, UTF-8 BOM, bounds clamping, and VK_F8 (0x77) editor collision refusal.
  *   2. Compass heading [0..360), pitch [-89..+89], and signed shortest hull-vs-look delta wrap.
@@ -106,6 +106,7 @@ static uint32_t g_mock_mounts_recs[8][6];
 static uint8_t g_mock_wmgr[0x40];
 
 static MockUnit g_u_cam;
+static MockUnit g_u_drop_cam;
 static MockUnit g_u_avatar;
 static MockUnit g_u_walker;
 
@@ -235,11 +236,21 @@ static uintptr_t MockGlobal(HfMod* m, const char* name)
     return 0u;
 }
 
+static MockUnit *g_viewport = &g_u_cam;
+
 static void MockOrigStep(void* app)
 {
     (void)app;
     g_orig_seen_err = GetLastError();
     g_orig_seen_csr = _mm_getcsr();
+    /* Materialize the active camera graph and retain the rendered pose until next frame. */
+    const float *lp = g_viewport->local_poses[0];
+    float *wp = g_viewport->world_poses[0];
+    for (int row = 0; row < 4; row++) {
+        memcpy(wp + 4 * row, lp + 3 * row, 3 * sizeof(float));
+        wp[4 * row + 3] = row == 3 ? 1.0f : 0.0f;
+    }
+    memcpy(g_mock_world + TFH_WORLD_RENDER_POSE, wp, 16 * sizeof(float));
     memcpy(g_orig_seen_cam_pose, g_u_cam.local_poses[0], sizeof(g_orig_seen_cam_pose));
 }
 static void MockSetLocalPose(uint32_t ref, int32_t node, const float pose[16])
@@ -247,8 +258,12 @@ static void MockSetLocalPose(uint32_t ref, int32_t node, const float pose[16])
     if (node == 0) {
         g_set_pose_calls++;
         memcpy(g_last_pose, pose, sizeof(g_last_pose));
-        if (g_mutate_cam_in_place && ref == g_u_cam.ref) {
-            memcpy(g_u_cam.local_poses[0], pose, sizeof(g_last_pose));
+        if (g_mutate_cam_in_place) {
+            if (ref == g_u_cam.ref) {
+                memcpy(g_u_cam.local_poses[0], pose, sizeof(g_last_pose));
+            } else if (ref == g_u_drop_cam.ref && g_u_drop_cam.ref != 0u) {
+                memcpy(g_u_drop_cam.local_poses[0], pose, sizeof(g_last_pose));
+            }
         }
     }
 }
@@ -256,6 +271,7 @@ static void MockUpdateUnit(uintptr_t world, uintptr_t unit) { (void)world; (void
 static uintptr_t MockLookupUnit(uint32_t ref)
 {
     if (ref == g_u_cam.ref) return (uintptr_t)&g_u_cam;
+    if (ref != 0u && ref == g_u_drop_cam.ref) return (uintptr_t)&g_u_drop_cam;
     if (ref == g_u_avatar.ref) return (uintptr_t)&g_u_avatar;
     if (ref == g_u_walker.ref) return (uintptr_t)&g_u_walker;
     return 0u;
@@ -462,6 +478,7 @@ static void ResetHarness(uint64_t walker_res, uint32_t walker_nodes, float pelvi
     g_last_unhook_target = 0u;
     memset(g_orig_seen_cam_pose, 0, sizeof(g_orig_seen_cam_pose));
 
+    memset(&g_u_drop_cam, 0, sizeof(g_u_drop_cam));
     InitMockUnitObj(&g_u_cam, 0x500001u, 0x1111ULL, 1u, 1);
     InitLocalPosePlusY(g_u_cam.local_poses[0], 0.0f, -4.5f, 3.8f);
     InitWorldPose(g_u_cam.world_poses[0], 0.0f, -4.5f, 3.8f);
@@ -846,6 +863,12 @@ static void TestDualViewFirstPersonRaycastAndRestore(void)
     CHECK(g_screen_open_state == 0 && InterlockedCompareExchange(&g_disarmed, 0, 0) == 1 &&
           hellforge_tfh_is_first_person_active() == 0,
           "4 -> 5 teardown closes HUD, clears 1P flag, and disarms atomically");
+    CHECK(!TfhScreenRequested(), "state callback also clears screen visibility ownership");
+    g_set_pose_calls = 0;
+    g_update_unit_calls = 0;
+    TfhStepDetour(NULL);
+    CHECK(g_set_pose_calls == 0 && g_update_unit_calls == 0 && !g_cam.has_last_written,
+          "first render after mission exit drops canopy ownership without touching the retiring camera");
     CHECK(hellforge_mod_unload(&g_api, (HfMod*)&g_mod_obj, HF_UNLOAD_REMOVE) == 0, "clean unload");
     CHECK(g_unhook_calls == 1 && g_last_unhook_target == (uintptr_t)(g_mock_exe + TFH_EXE_CAMERA_STEP),
           "hellforge_mod_unload unhooked exact TFH_EXE_CAMERA_STEP RVA");
@@ -1170,6 +1193,131 @@ static void TestConcurrentTelemetryAndCustomWalkerLocks(void)
           "clean unload after multi-threaded SRWLOCK stress test");
 }
 
+static int MockPeerPreviousPosition(uintptr_t world, uint32_t ref, float xyz[3])
+{
+    if (world != (uintptr_t)g_mock_world || ref != g_u_cam.ref) return 0;
+    memcpy(xyz, &g_mock_peer_ecp.last_written_pose[9], 3 * sizeof(float));
+    return 1;
+}
+
+static void TestDropCameraHandoffRevalidationWithPeerPullback(void)
+{
+    /* Regression proof for playtest cf775894:
+     * 1. During Hellpod drop, units[4] = 0x00400AE0 is active at Z = 120.0 m (matching TFH_WORLD_RENDER_POSE)
+     *    while units[0] = 0x00000001 already exists at (0, -4.5, 3.8).
+     * 2. On pod exit / walker board, TFH_WORLD_RENDER_POSE switches to 0x00000001 while 0x00400AE0 stays alive
+     *    in LOOKUP_UNIT, AND empire-camera-pullback (-10) has ALREADY displaced 0x00000001 by ~15.3 m
+     *    (1.15, -17.00, 10.60) earlier in the same 0x689BC0 frame!
+     * 3. TfhStepDetour (-20) must restore 0x00400AE0 if unoverwritten, invalidate 0x00400AE0 immediately,
+     *    and re-acquire 0x00000001 on the EXACT SAME FRAME (0 dropped frames) via TfhQueryPeerBasePose,
+     *    with zero false invalidations across subsequent wide-AT-ST-pulled-back live and paused frames. */
+    ResetHarness(kTfhWalkerResources[0], 198u, 2.06f);
+    memset(&g_mock_peer_ecp, 0, sizeof(g_mock_peer_ecp));
+    g_testPeerQueryBaseOverride = MockPeerQueryBasePose;
+
+    g_u_cam.ref = 0x00000001u;
+    InitLocalPosePlusY(g_u_cam.local_poses[0], 0.0f, -4.5f, 3.8f);
+    InitWorldPose(g_u_cam.world_poses[0], 0.0f, -4.5f, 3.8f);
+
+    InitMockUnitObj(&g_u_drop_cam, 0x00400AE0u, 0x2222ULL, 1u, 1);
+    InitLocalPosePlusY(g_u_drop_cam.local_poses[0], 0.0f, 0.0f, 120.0f);
+    InitWorldPose(g_u_drop_cam.world_poses[0], 0.0f, 0.0f, 120.0f);
+    InitWorldPose((float*)(g_mock_world + TFH_WORLD_RENDER_POSE), 0.0f, 0.0f, 120.0f);
+    g_viewport = &g_u_drop_cam;
+
+    g_mock_units[0] = (uintptr_t)&g_u_cam;
+    g_mock_units[1] = (uintptr_t)&g_u_avatar;
+    g_mock_units[2] = (uintptr_t)&g_u_walker;
+    g_mock_units[3] = (uintptr_t)&g_u_avatar;
+    g_mock_units[4] = (uintptr_t)&g_u_drop_cam;
+    g_mock_unit_cnt = 5u;
+    memcpy(g_mock_world + TFH_WORLD_UNITS_COUNT, &g_mock_unit_cnt, 4u);
+
+    /* Phase 1: Mounted while transient/drop camera 0x00400AE0 is still active viewport -> latches 0x00400AE0. */
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    CHECK(g_cam.cam_ref == 0x00400AE0u, "latched active transient/drop camera 0x00400AE0 before viewport switch");
+
+    /* Simulate a stale unoverwritten pose write on 0x00400AE0 to prove clean stale-camera restore on handoff. */
+    float drop_orig[16], drop_mod[16];
+    memcpy(drop_orig, g_u_drop_cam.local_poses[0], 64u);
+    memcpy(drop_mod, drop_orig, 64u);
+    drop_mod[10] += 2.0f;
+    memcpy(g_u_drop_cam.local_poses[0], drop_mod, 64u);
+    memcpy(g_cam.last_base_pose, drop_orig, 64u);
+    memcpy(g_cam.last_written_pose, drop_mod, 64u);
+    g_cam.last_written_world = (uintptr_t)g_mock_world;
+    g_cam.last_written_cam_ref = 0x00400AE0u;
+    g_cam.has_last_written = 1;
+
+    g_viewport = &g_u_cam;
+    /* Phase 2: Engine switches active viewport to 0x00000001 (0, -4.5, 3.8),
+     * AND empire-camera-pullback (-10) has ALREADY displaced 0x00000001 to (+1.15, -17.00, +10.60) (+15.3m)! */
+    InitWorldPose((float*)(g_mock_world + TFH_WORLD_RENDER_POSE), 0.0f, -4.5f, 3.8f);
+
+    float follow_base[16], follow_wide[16];
+    InitLocalPosePlusY(follow_base, 0.0f, -4.5f, 3.8f);
+    memcpy(follow_wide, follow_base, 64u);
+    follow_wide[9]  += 1.15f;
+    follow_wide[10] -= 12.50f;
+    follow_wide[11] += 6.80f;
+    memcpy(g_u_cam.local_poses[0], follow_wide, 64u);
+    memcpy(g_u_cam.world_poses[0], follow_base, 64u); /* InitWorldPose layout differs from local, set exact world too */
+    InitWorldPose(g_u_cam.world_poses[0], 1.15f, -17.00f, 10.60f);
+    memcpy(g_mock_peer_ecp.last_base_pose, follow_base, 64u);
+    memcpy(g_mock_peer_ecp.last_written_pose, follow_wide, 64u);
+    g_mock_peer_ecp.world = (uintptr_t)g_mock_world;
+    g_mock_peer_ecp.cam_ref = 0x00000001u;
+    g_mock_peer_ecp.has_last_written = 1;
+
+    TfhStepDetour(NULL);
+    CHECK(MockLookupUnit(0x00400AE0u) != 0u, "stale drop camera 0x00400AE0 is still alive in LOOKUP_UNIT");
+    CHECK_NEAR(g_u_drop_cam.local_poses[0][10], 0.0f, 1e-4f, "stale drop camera 0x00400AE0 restored cleanly on handoff");
+    CHECK(g_cam.cam_ref == 0x00000001u, "re-acquired follow camera 0x00000001 on exact same frame (0 dropped frames)");
+    CHECK(g_cam.cam_mismatch_streak == 0u, "cam_mismatch_streak cleared to 0 after same-frame re-acquisition");
+    TfhPoseTelemetry pt;
+    TfhSnapshotAllTelemetry(NULL, &pt);
+    CHECK(pt.mounted == 1 && pt.optics_ready == 1, "HUD optics immediately online on Frame 0 of camera handoff");
+
+    /* Phase 3: 30 frames with wide 15.3m Ecp pullback active -> TfhQueryPeerBasePose prevents any false invalidation! */
+    for (int f = 0; f < 30; f++) {
+        TfhStepDetour(NULL);
+        CHECK(g_cam.cam_ref == 0x00000001u && g_cam.cam_mismatch_streak == 0u,
+              "wide 15.3m peer pullback never triggers false cam_mismatch_streak");
+    }
+
+    /* A wall clamp or bypass changes the peer's pose between two renders. */
+    g_peerEcpPreviousPosition = MockPeerPreviousPosition;
+    g_mock_peer_ecp.has_last_written = 0;
+    memcpy(g_u_cam.local_poses[0], follow_base, sizeof(follow_base));
+    TfhStepDetour(NULL);
+    CHECK(g_cam.cam_ref == 1u && g_cam.cam_mismatch_streak == 0u,
+          "abrupt peer bypass still matches the previous rendered 3P pose");
+    g_peerEcpPreviousPosition = NULL;
+    g_mock_peer_ecp.has_last_written = 1;
+    memcpy(g_u_cam.local_poses[0], follow_wide, sizeof(follow_wide));
+
+    /* Phase 4: Press F7 -> enters 1P canopy cleanly using true pre-pullback base_pose (-4.5, 3.8). */
+    g_testSimulatedVkDown = 0x76u;
+    TfhStepDetour(NULL);
+    g_testSimulatedVkDown = 0u;
+    CHECK(g_cam.first_person == 1 && hellforge_tfh_is_first_person_active() == 1, "1P canopy engages on re-acquired 0x00000001");
+    CHECK_NEAR(g_cam.last_base_pose[10], -4.5f, 1e-4f, "captured true pre-pullback base Y=-4.5m on 0x00000001");
+    CHECK_NEAR(g_orig_seen_cam_pose[10], 2.0f + g_opts.fp_forward_offset, 1e-4f, "1P canopy rendered on 0x00000001");
+
+    for (int frame = 0; frame < 60; ++frame) {
+        memcpy(g_u_cam.local_poses[0], follow_base, sizeof(follow_base));
+        TfhStepDetour(NULL);
+        CHECK(g_cam.cam_ref == 1u && g_cam.cam_mismatch_streak == 0u &&
+              hellforge_tfh_is_first_person_active() &&
+              fabsf(g_orig_seen_cam_pose[10] - (2.0f + g_opts.fp_forward_offset)) < 1e-4f,
+              "fresh 3P pose does not interrupt canopy rendering");
+    }
+    g_testPeerQueryBaseOverride = NULL;
+    CHECK(hellforge_mod_unload(&g_api, (HfMod*)&g_mod_obj, HF_UNLOAD_REMOVE) == 0, "clean unload after drop-camera handoff test");
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = (argc > 1) ? argv[1] : "";
@@ -1179,11 +1327,12 @@ int main(int argc, char** argv)
     TestDualViewFirstPersonRaycastAndRestore();
     TestRelocated4096EntityManagerRaycastStrideAndPeerCoexistence();
     TestConcurrentTelemetryAndCustomWalkerLocks();
+    TestDropCameraHandoffRevalidationWithPeerPullback();
 
     if (g_failed != 0) {
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.1.2 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.1.5 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }

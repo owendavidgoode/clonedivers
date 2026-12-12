@@ -45,6 +45,14 @@ static inline float ecp_dot(EcpVec3 a, EcpVec3 b)
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
+static inline EcpVec3 ecp_cross(EcpVec3 a, EcpVec3 b)
+{
+    return ecp_v3(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x);
+}
+
 static inline float ecp_len(EcpVec3 a)
 {
     return sqrtf(ecp_dot(a, a));
@@ -112,17 +120,22 @@ static inline float ecp_step_blend(float current_blend, int active, float dt, fl
 
 /* Computes the collision-clamped camera local pose for this frame.
  * Fails closed (returns 0 without modifying out_pose) if raycast is NULL or travel is blocked.
- * When self_skip_max > 0.0f (scaled AT-ST cab), near self-hits within self_skip_max re-cast from outside
- * the cab/pilot self-volume so starting inside the cab never aborts pullback while real walls still clamp. */
-#define ECP_MAX_DISPLACEMENT_M 16.0f
+ * Supports optional right-shoulder clearance (shoulder_x), downward framing pitch (pitch_deg), and
+ * AT-ST self-skip (self_skip_max + walker hull cylinder self_wroot/self_cyl_r/self_cyl_z). */
+#define ECP_MAX_DISPLACEMENT_M 26.0f
 
-static inline int ecp_compute_clamped_pose_profiled(
+static inline int ecp_compute_clamped_pose_rig(
     const float game_pose[16],
     float pullback_distance,
     float lift_z,
+    float shoulder_x,
+    float pitch_deg,
     float blend,
     float safety_margin,
     float self_skip_max,
+    const EcpVec3* self_wroot,
+    float self_cyl_r,
+    float self_cyl_z,
     uint32_t query_id,
     EcpRaycastFn raycast,
     float out_pose[16],
@@ -140,10 +153,16 @@ static inline int ecp_compute_clamped_pose_profiled(
     EcpVec3 cam_pos, cam_fwd;
     if (!ecp_local_pose_valid(game_pose, &cam_pos, &cam_fwd)) return 0;
 
+    EcpVec3 cam_right = ecp_v3(game_pose[0], game_pose[1], game_pose[2]);
+    float r_len = ecp_len(cam_right);
+    if (!isfinite(r_len) || r_len < 0.85f || r_len > 1.15f) return 0;
+    cam_right = ecp_scale(cam_right, 1.0f / r_len);
+
+    float sh_x = isfinite(shoulder_x) ? shoulder_x : 0.0f;
     EcpVec3 delta = ecp_v3(
-        -cam_fwd.x * pullback_distance * blend,
-        -cam_fwd.y * pullback_distance * blend,
-        (-cam_fwd.z * pullback_distance + lift_z) * blend);
+        (-cam_fwd.x * pullback_distance + cam_right.x * sh_x) * blend,
+        (-cam_fwd.y * pullback_distance + cam_right.y * sh_x) * blend,
+        (-cam_fwd.z * pullback_distance + cam_right.z * sh_x + lift_z) * blend);
 
     float raw_len = ecp_len(delta);
     if (!isfinite(raw_len) || raw_len <= 1e-4f) return 0;
@@ -152,49 +171,64 @@ static inline int ecp_compute_clamped_pose_profiled(
     EcpVec3 dir = ecp_scale(delta, 1.0f / raw_len);
     float margin = (isfinite(safety_margin) && safety_margin > 0.05f) ? safety_margin : 0.28f;
     float skip_lim = (isfinite(self_skip_max) && self_skip_max > 0.0f) ? self_skip_max : 0.0f;
-    float cast_len = desired_len + margin;
-
-    float from[3] = {cam_pos.x, cam_pos.y, cam_pos.z};
     float udir[3] = {dir.x, dir.y, dir.z};
-    float hit_buf[16];
-    memset(hit_buf, 0, sizeof(hit_buf));
 
     float allowed_len = desired_len;
-    int hits = raycast(query_id, from, udir, cast_len, 0, hit_buf, 1);
-    if (hits > 0) {
+    float cur_origin = 0.0f;
+    int have_self_cyl = (self_wroot != NULL && isfinite(self_cyl_r) && self_cyl_r > 0.0f &&
+                         isfinite(self_cyl_z) && self_cyl_z > 0.0f);
+    float fallback_skip = (skip_lim > 1.0f) ? 1.0f : skip_lim;
+    for (int hop = 0; hop < 16; hop++) {
+        if (cur_origin >= desired_len) break;
+        EcpVec3 cast_orig = ecp_add(cam_pos, ecp_scale(dir, cur_origin));
+        float rem_desired = desired_len > cur_origin ? (desired_len - cur_origin) : 0.0f;
+        float cast_len = rem_desired + margin;
+        float from[3] = {cast_orig.x, cast_orig.y, cast_orig.z};
+        float hit_buf[16];
+        memset(hit_buf, 0, sizeof(hit_buf));
+
+        int hits = raycast(query_id, from, udir, cast_len, 0, hit_buf, 1);
+        if (hits <= 0) break;
+
         EcpVec3 hit_pos = ecp_v3(hit_buf[0], hit_buf[1], hit_buf[2]);
         if (!isfinite(hit_pos.x) || !isfinite(hit_pos.y) || !isfinite(hit_pos.z)) {
             if (out_ray_hit) *out_ray_hit = 1;
             return 0;
         }
-        float d_hit = ecp_dot(ecp_sub(hit_pos, cam_pos), dir);
-        if (skip_lim > 0.0f && isfinite(d_hit) && d_hit < skip_lim) {
-            EcpVec3 skip_pos = ecp_add(cam_pos, ecp_scale(dir, skip_lim));
-            float skip_from[3] = {skip_pos.x, skip_pos.y, skip_pos.z};
-            float rem_len = (desired_len > skip_lim ? (desired_len - skip_lim) : 0.0f) + margin;
-            memset(hit_buf, 0, sizeof(hit_buf));
-            int hits2 = raycast(query_id, skip_from, udir, rem_len, 0, hit_buf, 1);
-            if (hits2 > 0) {
-                if (out_ray_hit) *out_ray_hit = 1;
-                EcpVec3 hit2 = ecp_v3(hit_buf[0], hit_buf[1], hit_buf[2]);
-                if (!isfinite(hit2.x) || !isfinite(hit2.y) || !isfinite(hit2.z)) {
-                    return 0;
-                }
-                float d_hit2 = ecp_dot(ecp_sub(hit2, skip_pos), dir);
-                if (!isfinite(d_hit2) || d_hit2 <= margin) {
-                    return 0;
-                }
-                float total_clamped = skip_lim + d_hit2 - margin;
-                if (total_clamped < allowed_len) allowed_len = total_clamped;
-            }
-        } else {
+        float d_seg = ecp_dot(ecp_sub(hit_pos, cast_orig), dir);
+        if (!isfinite(d_seg)) {
             if (out_ray_hit) *out_ray_hit = 1;
-            if (!isfinite(d_hit) || d_hit <= margin) {
-                return 0;
-            }
-            float clamped = d_hit - margin;
-            if (clamped < allowed_len) allowed_len = clamped;
+            return 0;
         }
+        float d_total = cur_origin + (d_seg > 0.0f ? d_seg : 0.0f);
+        int in_self_cyl = 0;
+        if (have_self_cyl) {
+            float rel_z = hit_pos.z - self_wroot->z;
+            if (ecp_xy_dist(hit_pos, *self_wroot) < self_cyl_r &&
+                rel_z >= -0.50f && rel_z <= self_cyl_z) {
+                in_self_cyl = 1;
+            }
+        }
+        /* When self_wroot cylinder is provided, skip ONLY hits inside the walker's own hull cylinder
+         * (never real cliffs/walls outside r=3.20m), and advance strictly by d_total + 0.35m without
+         * jumping across untested world space into single-sided static mesh back-faces. */
+        int should_skip = (hop < 15) &&
+                          (have_self_cyl ? in_self_cyl : (fallback_skip > 0.0f && d_total < fallback_skip));
+        if (should_skip) {
+            float next_origin = d_total + 0.35f;
+            if (next_origin <= cur_origin + 0.05f) next_origin = cur_origin + 0.35f;
+            cur_origin = next_origin;
+            if (cur_origin >= desired_len) break;
+            continue;
+        }
+
+        if (out_ray_hit) *out_ray_hit = 1;
+        if (d_total <= margin) {
+            return 0;
+        }
+        float clamped = d_total - margin;
+        if (clamped < allowed_len) allowed_len = clamped;
+        break;
     }
 
     if (allowed_len <= 1e-4f) return 0;
@@ -204,11 +238,83 @@ static inline int ecp_compute_clamped_pose_profiled(
     float nz = cam_pos.z + dir.z * allowed_len;
     if (!isfinite(nx) || !isfinite(ny) || !isfinite(nz)) return 0;
 
+    if (isfinite(pitch_deg) && fabsf(pitch_deg) > 1e-4f) {
+        /* Orthonormalize [right, forward, up] (det == +1.0) and rotate forward & up around right
+         * by theta = pitch_deg * (PI / 180) * blend, clamped so |out_fwd.z| <= 0.92f. */
+        EcpVec3 r_orth = cam_right;
+        float rf = ecp_dot(r_orth, cam_fwd);
+        EcpVec3 f_orth = ecp_sub(cam_fwd, ecp_scale(r_orth, rf));
+        if (ecp_normalize(&f_orth)) {
+            EcpVec3 u_orth = ecp_cross(r_orth, f_orth);
+            EcpVec3 raw_up = ecp_v3(game_pose[6], game_pose[7], game_pose[8]);
+            if (ecp_normalize(&u_orth) && ecp_dot(u_orth, raw_up) > 0.25f) {
+                float theta = (pitch_deg * 0.017453292519943295f) * blend;
+                EcpVec3 cand_f = ecp_add(ecp_scale(f_orth, cosf(theta)), ecp_scale(u_orth, sinf(theta)));
+                if (fabsf(cand_f.z) > 0.92f) {
+                    if (fabsf(f_orth.z) >= 0.92f) {
+                        theta = 0.0f;
+                        cand_f = f_orth;
+                    } else {
+                        float lo = 0.0f, hi = theta;
+                        for (int b = 0; b < 12; b++) {
+                            float mid = 0.5f * (lo + hi);
+                            float mz = f_orth.z * cosf(mid) + u_orth.z * sinf(mid);
+                            if (fabsf(mz) <= 0.92f) lo = mid;
+                            else hi = mid;
+                        }
+                        theta = lo;
+                        cand_f = ecp_add(ecp_scale(f_orth, cosf(theta)), ecp_scale(u_orth, sinf(theta)));
+                    }
+                }
+                if (ecp_normalize(&cand_f)) {
+                    EcpVec3 cand_u = ecp_cross(r_orth, cand_f);
+                    if (ecp_normalize(&cand_u)) {
+                        out_pose[0] = r_orth.x; out_pose[1] = r_orth.y; out_pose[2] = r_orth.z;
+                        out_pose[3] = cand_f.x; out_pose[4] = cand_f.y; out_pose[5] = cand_f.z;
+                        out_pose[6] = cand_u.x; out_pose[7] = cand_u.y; out_pose[8] = cand_u.z;
+                    }
+                }
+            }
+        }
+    }
+
     out_pose[9] = nx;
     out_pose[10] = ny;
     out_pose[11] = nz;
     if (out_applied_len) *out_applied_len = allowed_len;
     return 1;
+}
+
+static inline int ecp_compute_clamped_pose_profiled(
+    const float game_pose[16],
+    float pullback_distance,
+    float lift_z,
+    float blend,
+    float safety_margin,
+    float self_skip_max,
+    uint32_t query_id,
+    EcpRaycastFn raycast,
+    float out_pose[16],
+    float* out_applied_len,
+    int* out_ray_hit)
+{
+    return ecp_compute_clamped_pose_rig(
+        game_pose,
+        pullback_distance,
+        lift_z,
+        0.0f,
+        0.0f,
+        blend,
+        safety_margin,
+        self_skip_max,
+        NULL,
+        0.0f,
+        0.0f,
+        query_id,
+        raycast,
+        out_pose,
+        out_applied_len,
+        out_ray_hit);
 }
 
 static inline int ecp_compute_clamped_pose_ex(
