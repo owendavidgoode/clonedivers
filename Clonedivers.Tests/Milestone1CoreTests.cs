@@ -523,6 +523,37 @@ internal static class Milestone1CoreTests
             check(ForgeExitEvidence.Read(run, idle.RootElement) is { FinalCode: null, Unconfirmed: true },
                   "When both receipts are damaged, an idle job count cannot certify a provisional zero");
         File.Delete(recoveryReceipt);
+
+        // A later Diagnostics read may have only the session's bounded engine log.
+        var retained = Path.Combine(run, "engine-logs");
+        Directory.CreateDirectory(retained);
+        var savedLog = Path.Combine(retained, "Clonedivers-clean-exit.log");
+        const string collected = "%USERPROFILE%/Forge/userdata/environment/Local/Clonedivers/clean-exit.log";
+        void ArchiveResult(params string[] files) => File.WriteAllText(Path.Combine(run, "result.json"),
+            JsonSerializer.Serialize(new { exitCode = 0, runId = id, gamePid = 21, startedUtc = start, completedUtc = finish,
+                gameExitedNaturally = true, jobActiveAtStop = 0, engineLogFiles = files }));
+        FinalReceipt(21, 0);
+        File.WriteAllText(guard, "");
+        File.WriteAllText(fault, "");
+        File.WriteAllText(savedLog, $"{start.AddSeconds(-3):O} pid=21 guard_intervention=1\n" +
+            $"{start.AddSeconds(1):O} pid=22 guard_intervention=1\n{finish.AddSeconds(1):O} pid=21 guard_intervention=1\n");
+        ArchiveResult(collected, collected);
+        check(Recheck().Kind == CrashKind.Clean, "Stale and foreign archived guard rows do not apply");
+        File.AppendAllText(savedLog, $"{start.AddSeconds(2):O} pid=21 guard_intervention=1\n");
+        check(Recheck() is { Kind: CrashKind.AssistedStop, ShouldUploadCrash: false },
+            "Retained intervention survives rotation of both live histories");
+        ArchiveResult();
+        check(Recheck().Kind == CrashKind.Clean, "Unlisted archive is ignored");
+        ArchiveResult(collected, "/elsewhere/userdata/environment/Local/Clonedivers/clean-exit.log");
+        check(Recheck().Kind == CrashKind.Clean, "Ambiguous archive source is ignored");
+        ArchiveResult(collected.Replace('/', '\\'));
+        File.WriteAllText(fault, $"{start.AddSeconds(3):O} pid=21 teardown fault\n");
+        check(Recheck().Kind == CrashKind.UnexpectedCrash, "Retained assistance cannot hide a journal fault");
+        File.WriteAllText(fault, "");
+        File.AppendAllText(savedLog, $"{start.AddSeconds(4):O} pid=21 teardown fault\n");
+        check(Recheck().Kind == CrashKind.UnexpectedCrash, "Retained faults also survive rotation");
+        File.Delete(savedLog);
+        File.WriteAllText(Path.Combine(run, "result.json"), originalResult);
         FinalReceipt(21, CrashTriage.HellForgeStopExitCode);
 
         var stopWithCrashRoot = WriteSession(dir, "hf-stop-crash", CrashTriage.HellForgeStopExitCode,

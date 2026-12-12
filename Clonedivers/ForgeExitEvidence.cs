@@ -230,6 +230,27 @@ internal static class ForgeExitEvidence
             TailSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))), Lines = lines });
     }
 
+    // The runner copies successful log collections as "<parent>-<name>".
+    // A profile can rotate between exit and Diagnostics. Never follow a result path.
+    static bool HasArchivedGuard(JsonElement result)
+    {
+        if (!result.TryGetProperty("engineLogFiles", out var files) || files.ValueKind != JsonValueKind.Array)
+            return false;
+        string? declared = null;
+        foreach (var item in files.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String) return false;
+            var source = item.GetString()!.Replace('\\', '/');
+            if (!source.EndsWith("/Clonedivers/clean-exit.log", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!source.EndsWith("/userdata/environment/Local/Clonedivers/clean-exit.log", StringComparison.OrdinalIgnoreCase))
+                return false;
+            // The profile and userdata collections can enumerate the same file twice.
+            if (declared != null && declared != source) return false;
+            declared = source;
+        }
+        return declared != null;
+    }
+
     internal static Evidence Read(string folder, JsonElement result)
     {
         bool assisted = CrashTriage.ParseSessionExitCode(result) == CrashTriage.HellForgeStopExitCode ||
@@ -250,28 +271,37 @@ internal static class ForgeExitEvidence
             try { final = FinalCode(folder, pid, start, end, ref jobBusy); }
             catch (Exception err) when (Recoverable(err)) { }
             if (final == CrashTriage.HellForgeStopExitCode) assisted = true;
+            void ReadGuard(string parent, string name)
+            {
+                string tail;
+                try { tail = ReadTail(FileSafety.Child(parent, name)); }
+                catch (Exception err) when (Recoverable(err)) { return; }
+                foreach (var line in tail.Split('\n'))
+                {
+                    var fields = line.Split(' ', 3);
+                    if (fields.Length != 3 || fields[1] != $"pid={pid}" ||
+                        !DateTimeOffset.TryParse(fields[0], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp)
+                        || stamp < start || stamp > end) continue;
+                    if (fields[2].Contains("guard_intervention=1") || fields[2].Contains("TerminateProcess(")) assisted = true;
+                    if (fields[2].Contains("teardown fault") || fields[2].Contains("unhandled fault") ||
+                        fields[2].StartsWith("passed on: exception", StringComparison.Ordinal) ||
+                        fields[2].StartsWith("passed on: severe fault", StringComparison.Ordinal)) fault = true;
+                }
+            }
+
+            // The retained copy can add evidence, never clear local or runner signals.
+            if (HasArchivedGuard(result))
+            {
+                try { ReadGuard(FileSafety.Child(folder, "engine-logs"), "Clonedivers-clean-exit.log"); }
+                catch (Exception error) when (Recoverable(error)) { }
+            }
             var root = Directory.GetParent(folder)?.Parent?.Parent?.FullName;
             if (root != null)
             {
                 var local = FileSafety.Child(FileSafety.Child(FileSafety.Child(root, "userdata"), "environment"), "Local");
                 var owner = FileSafety.Child(local, "Clonedivers");
-                foreach (var file in new[] { "clean-exit.log", "clean-exit.journal" })
-                {
-                    string tail;
-                    try { tail = ReadTail(FileSafety.Child(owner, file)); }
-                    catch (Exception err) when (Recoverable(err)) { continue; }
-                    foreach (var line in tail.Split('\n'))
-                    {
-                        var fields = line.Split(' ', 3);
-                        if (fields.Length != 3 || fields[1] != $"pid={pid}" ||
-                            !DateTimeOffset.TryParse(fields[0], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp)
-                            || stamp < start || stamp > end) continue;
-                        if (fields[2].Contains("guard_intervention=1") || fields[2].Contains("TerminateProcess(")) assisted = true;
-                        if (fields[2].Contains("teardown fault") || fields[2].Contains("unhandled fault") ||
-                            fields[2].StartsWith("passed on: exception", StringComparison.Ordinal) ||
-                            fields[2].StartsWith("passed on: severe fault", StringComparison.Ordinal)) fault = true;
-                    }
-                }
+                ReadGuard(owner, "clean-exit.log");
+                ReadGuard(owner, "clean-exit.journal");
                 if (Text(result, "engineLogError", out var error)) RetryCollection(local, folder, error, start, end);
             }
         }
