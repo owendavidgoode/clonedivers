@@ -46,11 +46,11 @@ public sealed partial class HellForgeClient
         (HellForgePreset.CleanExit, "0.3.0" or "0.3.1") or
         (HellForgePreset.EmpireTieSwitch, "0.4.3") or
         (HellForgePreset.TitanfallWalkerHud, "0.1.3" or "0.1.4" or "0.1.5") or
-        (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4") or
+        (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4" or "0.2.5") or
         (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.7") or
         (HellForgePreset.EmpireCameraPullback, "0.1.8") or
         (HellForgePreset.EmpireLegoYoda, "0.2.3") or
-        (HellForgePreset.ChaosInvasions, "0.5.53" or "0.5.54" or "0.5.55" or "0.5.56");
+        (HellForgePreset.ChaosInvasions, "0.5.53" or "0.5.54" or "0.5.55" or "0.5.56" or "0.5.57" or "0.5.58");
     static bool IsRetiredOptionalDefault(string id, string version) => IsPreviousCandidateDefault(id, version) || (id, version) is
         (HellForgePreset.CleanExit, "0.1.0" or "0.2.0" or "0.2.1") or
         (HellForgePreset.LegoCompactLeafWriter, "0.0.9" or "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2" or "0.2.3" or "0.2.4") or

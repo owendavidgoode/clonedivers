@@ -199,14 +199,14 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.5",
-      "ArchiveSha256": "d7959147abb39b24c6e1e9458e7cbf90aec79ddcaccc34f55a65fa298dbebea6",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.5.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.5 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "c24df6ce439c5ac7dce1317a7fef19dd6a032f7876dea9c52353e1b8466c4f3d",
+      "Version": "0.2.6",
+      "ArchiveSha256": "2c7a7cf56abea22be264e86618382ec0996ec12ca37de9010aaf7df03e775f0f",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.6.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.6 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "bbb3cdd9e3a692a324a1bd37c8a354b7e6efc552afd5d916c59d2d346edbc5ee",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Voice labels, mission terminology and matched opening captions (0.2.5, gameplay false, per-player)"
+      "ChangeSummary": "Voice labels, mission terminology and matched opening captions (0.2.6, gameplay false, per-player)"
     },
     {
       "Id": "vibeslacker.dedicated-melee-slot",
@@ -223,14 +223,14 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.57",
-      "ArchiveSha256": "f22e7fc9eb7690e39b9bfd322e9df6c1fd6c117ce4de5744c86688e35d6106bc",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.57.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.57, gameplay true)",
-      "NativeContentHash": "3686874ea44ec11f114f4a8e98f3ccff62dc446270cccaa55a5e00922a1a9a4c",
+      "Version": "0.5.59",
+      "ArchiveSha256": "5100846f0c26a8c000c39f4193d82a37c67184dcb53ddaa794be8c383fbf0ec1",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.59.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.59, gameplay true)",
+      "NativeContentHash": "afd5f410a17eb3e088906697abf9c1a83b17dc3f7d2e7572ec943949c858582c",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Host-controlled population, air warnings, transport and fleet lifecycle (0.5.57, gameplay true)"
+      "ChangeSummary": "Host-controlled population, air warnings, transport and fleet lifecycle (0.5.59, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -450,7 +450,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,028,541 B, r23-354e). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,032,740 B, r23-6ead). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
