@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.8.
+/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.9.
  * Exercises:
  *   1. INI parsing, UTF-8 BOM, bounds clamping, and VK_F8 (0x77) editor collision refusal.
  *   2. Compass heading [0..360), pitch [-89..+89], and signed shortest hull-vs-look delta wrap.
@@ -138,8 +138,10 @@ static uintptr_t g_last_unhook_target = 0u;
 static void MockLog(HfMod* m, const char* fmt, ...) { (void)m; (void)fmt; }
 static const char* MockBuildId(void) { return "25480438"; }
 static uint32_t MockGameState(HfMod* m) { (void)m; return g_mock_state; }
+static int g_deny_camera_pose;
 static int MockRead(uintptr_t addr, void* buf, size_t sz)
 {
+    if (g_deny_camera_pose && addr == (uintptr_t)g_u_cam.local_poses[0]) return 1;
     if (addr < 0x10000u || !buf) return 1;
     memcpy(buf, (const void*)addr, sz);
     return 0;
@@ -778,6 +780,72 @@ static void TestAtteHudLifecycleTelemetryAndAtstGate(void)
     }
 }
 
+static void TestPendingOpticsAfterCameraLoss(void)
+{
+    int pending = 0, preserved = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        ResetHarness(kTfhWalkerResources[i], 198u, 2.06f);
+        g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+        g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+        TfhStepDetour(NULL);
+        float base[16];
+        memcpy(base, g_u_cam.local_poses[0], sizeof(base));
+        g_testSimulatedVkDown = 0x76u;
+        TfhStepDetour(NULL);
+        g_testSimulatedVkDown = 0u;
+        CHECK(g_set_pose_calls == 1 && g_cam.first_person && g_fpCameraActive, "initial canopy");
+        g_deny_camera_pose = 1;
+        TfhStepDetour(NULL);
+        TfhPoseTelemetry pt;
+        TfhSnapshotAllTelemetry(NULL, &pt);
+        pending += !g_fpCameraActive && pt.mounted && !pt.optics_ready && !pt.first_person;
+        CHECK(g_set_pose_calls == 1, "never write an unreadable camera");
+        g_deny_camera_pose = 0;
+        if (i == 1) {
+            /* Rider leaves during the unreadable frame. */
+            g_u_avatar.graph.link_parent = 0;
+        } else if (i == 2) {
+            /* A new native pose belongs to the engine. */
+            g_u_avatar.graph.link_parent = 0;
+            base[10] += 2.0f;
+            memcpy(g_u_cam.local_poses[0], base, sizeof(base));
+        } else if (i == 3) {
+            /* A new pose array with coincidental matching values is not ours. */
+            float replacement[16];
+            memcpy(replacement, g_u_cam.local_poses[0], sizeof(replacement));
+            g_u_cam.graph.local_poses = (uintptr_t)replacement;
+            g_u_avatar.graph.link_parent = 0;
+            TfhStepDetour(NULL);
+            CHECK(g_set_pose_calls == 1, "a replaced camera buffer is left alone");
+            g_u_cam.graph.local_poses = (uintptr_t)g_u_cam.local_poses;
+            continue;
+        } else {
+            /* A readable frame resumes the canopy before the rider toggles out. */
+            TfhStepDetour(NULL);
+            CHECK(g_fpCameraActive, "canopy recovered");
+            g_testSimulatedVkDown = 0x76u;
+        }
+        TfhStepDetour(NULL);
+        g_testSimulatedVkDown = 0u;
+        preserved += !g_fpCameraActive && !memcmp(g_u_cam.local_poses[0], base, sizeof(base));
+    }
+    ResetHarness(kTfhWalkerResources[0], 198u, 2.06f);
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    g_u_cam.local_poses[0][4] = NAN;
+    TfhStepDetour(NULL);
+    TfhPoseTelemetry pt;
+    TfhSnapshotAllTelemetry(NULL, &pt);
+    printf("Recovered correct camera after %d/3 interruptions and pending optics on %d/4 failed reads\n", preserved, pending);
+    CHECK(preserved == 3, "toggle out, dismount and native updates preserve the correct pose");
+    CHECK(pending == 4, "read failure clears stale 1P and compass telemetry");
+    CHECK(!pt.optics_ready && !g_set_pose_calls, "invalid local rotation clears the previous compass");
+}
+
+
+
+
 static void TestDualViewFirstPersonRaycastAndRestore(void)
 {
     ResetHarness(kTfhWalkerResources[1], 198u, 2.06f);
@@ -1279,6 +1347,9 @@ static void TestDropCameraHandoffRevalidationWithPeerPullback(void)
     memcpy(g_cam.last_written_pose, drop_mod, 64u);
     g_cam.last_written_world = (uintptr_t)g_mock_world;
     g_cam.last_written_cam_ref = 0x00400AE0u;
+    g_cam.last_written_unit = (uintptr_t)&g_u_drop_cam;
+    g_cam.last_written_graph = (uintptr_t)&g_u_drop_cam.graph;
+    g_cam.last_written_poses = g_u_drop_cam.graph.local_poses;
     g_cam.has_last_written = 1;
 
     g_viewport = &g_u_cam;
@@ -1469,6 +1540,7 @@ int main(int argc, char** argv)
     TestAtteHudLifecycleTelemetryAndAtstGate();
     TestRecycledMountAndRider();
     TestLateSpawnAndUnavailableReadouts();
+    TestPendingOpticsAfterCameraLoss();
     TestDualViewFirstPersonRaycastAndRestore();
     TestRelocated4096EntityManagerRaycastStrideAndPeerCoexistence();
     TestConcurrentTelemetryAndCustomWalkerLocks();
@@ -1478,6 +1550,6 @@ int main(int argc, char** argv)
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.1.8 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.1.9 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }

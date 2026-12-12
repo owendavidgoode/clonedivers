@@ -1067,16 +1067,25 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
     if(!++g_em_capture_serial)++g_em_capture_serial;
 }
 
-static int EntityPosition(uintptr_t gbase, uint32_t entity, float pos_out[3])
+/* QA sample for existing observations. 0 means lookup unavailable (also
+ * normal passive portals), -1 mapped read failed, -2 mapped nonfinite.
+ * Preserve normal return value at every non-diagnostic call. */
+static int ChaosPositionSample(uintptr_t gbase, uint32_t entity, float pos_out[3])
 {
     uintptr_t tm = 0, data = 0;
     uint32_t idx = 0, cap = 0;
     if (!entity || entity == 0xFFFFFFFFu || !ReadPtr(gbase + CHAOS_TRANSFORM_RVA, &tm)) return 0;
     cap = ReadU32(tm + 0x48u, 0u);
     if (cap == 0 || cap > 1048576u) return 0;
-    if (!HashFindU32(tm + 0x40u, entity, &idx) || idx >= cap || !ReadPtr(tm + 0x68u, &data)) return 0;
-    if (!ReadMem(data + (uintptr_t)idx * 0x308u + 0x2E0u, pos_out, 12)) return 0;
-    return isfinite(pos_out[0]) && isfinite(pos_out[1]) && isfinite(pos_out[2]);
+    if (!HashFindU32(tm + 0x40u, entity, &idx)) return 0;
+    if (idx >= cap || !ReadPtr(tm + 0x68u, &data)) return -1;
+    if (!ReadMem(data + (uintptr_t)idx * 0x308u + 0x2E0u, pos_out, 12)) return -1;
+    return isfinite(pos_out[0]) && isfinite(pos_out[1]) && isfinite(pos_out[2]) ? 1 : -2;
+}
+
+static int EntityPosition(uintptr_t gbase, uint32_t entity, float pos_out[3])
+{
+    return ChaosPositionSample(gbase, entity, pos_out) > 0;
 }
 
 static int AvatarFinishedSpawning(uintptr_t gbase, uint32_t avatar)
@@ -5884,9 +5893,10 @@ static int ChaosVerifyBreachSource(uintptr_t gbase, ChaosActiveBugBreach* b)
     float portal[3] = {0};
     const char* status;
     int valid = 0;
+    int sample = -3;
     if (clock_state.age - b->opened >= 14.0) status = "expired";
     else if (!EntityAlive(b->portal, NULL)) status = "portal_not_live";
-    else if (EntityPosition(gbase, b->portal, portal)) {
+    else if ((sample = ChaosPositionSample(gbase, b->portal, portal)) > 0) {
         valid = ChaosNearSource(portal, b->anchor, 3.0f, 4.0f);
         status = valid ? "transform" : "position_mismatch";
     } else {
@@ -5896,8 +5906,8 @@ static int ChaosVerifyBreachSource(uintptr_t gbase, ChaosActiveBugBreach* b)
     }
     if (b->source_status != status) {
         b->source_status = status;
-        hf->log(self, "CHAOS_BREACH_SOURCE: portal=%u verified=%d reason=%s bursts=%u pos=(%.1f,%.1f,%.1f)",
-                b->portal, valid, status, b->bursts, portal[0], portal[1], portal[2]);
+        hf->log(self, "CHAOS_BREACH_SOURCE: portal=%u verified=%d reason=%s bursts=%u pos=(%.1f,%.1f,%.1f) sample=%d",
+                b->portal, valid, status, b->bursts, portal[0], portal[1], portal[2], sample);
     }
     return valid;
 }

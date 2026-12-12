@@ -1269,9 +1269,111 @@ static void test_avatar_fallback(const char* dir, size_t choice, int scenario)
     TEST_CHECK(got == expected, "roster loss respects avatar retirement and fresh events");
 }
 
+/* Replay permitted SDK callbacks without a game. The exit from a held
+ * item can arrive after DOWN and still name the old local avatar. */
+static void test_retired_event(const char* dir, size_t choice, int scenario)
+{
+    SetupHarness(dir, kMelee[choice].name);
+    HfMod* mod = (HfMod*)&g_mod_inst;
+    SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+    TEST_CHECK(g_avatar == 0x7001u, "fixture active avatar");
+    uint32_t next = 0x23u, zero = 0;
+    HfPlayerEvent down = {{sizeof(down), HF_ON_PLAYER_DOWN, 3}, 0xAABBCCDDEEFF0011ULL, 0x9999u, 1u};
+    HfWeaponEvent release = {0};
+    release.info.kind = HF_ON_WEAPON;
+    release.avatar = release.previous_avatar = 0x7001u;
+    release.previous = 502;
+    uint32_t want = 0;
+    int retired = 1, started = 1, intact = 1;
+
+    if (scenario == 1) {
+        memcpy(g_mock_pm + PLAYERS_LIFE_OFF + 2 * PLAYERS_SLOT_STRIDE, &zero, 4);
+        SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+    } else if (scenario == 2) {
+        memcpy(g_mock_pm + PLAYERS_NET_OFF + 2 * PLAYERS_NET_STRIDE, &next, 4);
+        SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+        want = 0x7002u;
+    } else if (scenario < 7 || scenario == 9) {
+        if (scenario == 3) down.local = 0;
+        g_ls_pdown(mod, &down.info, NULL);
+        if (scenario == 3) want = 0x7001u;
+        if (scenario == 4) {
+            want = release.avatar = 0x7002u;
+            release.entity = 503;
+        }
+        if (scenario == 5) {
+            SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+            want = 0x7001u;
+        }
+        if (scenario == 6) {
+            HfEventInfo end = {sizeof(HfStateEvent), HF_ON_MISSION_END, 1};
+            g_ls_mend(mod, &end, NULL);
+            g_ls_weapon(mod, &release.info, NULL);
+            TEST_CHECK(!g_avatar && !g_weaponEventAvatar, "inactive event ignored");
+            HfStateEvent mission = {{sizeof(mission), HF_ON_STATE, 1}, HF_STATE_PREPARE_MISSION, HF_STATE_MISSION};
+            g_ls_state(mod, &mission.info, NULL);
+            want = 0x7001u;
+            release.entity = 505;
+        }
+        if (scenario == 9) release.entity = 506;
+    } else {
+        /* A fresh fallback replaces an old avatar during a pending swap.
+         * The old request must retire before an event from the old owner arrives. */
+        uint32_t sel = 2, current = 502;
+        PutHashEntry(g_mock_inv_buckets, 64u, 0x7001u, 0u);
+        memcpy(g_mock_inv_records + 4u, &current, 4);
+        memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+        g_probeOriginal = 502;
+        g_probeEntity = 503;
+        g_regDone = 1;
+        g_armed = 0;
+        DoSwap(mod);
+        TEST_CHECK(g_swapStage == 1, "initial swap pending");
+        memcpy(g_mock_pm + PLAYERS_COUNT_OFF, &zero, 4);
+        HfWeaponEvent fresh = release;
+        want = fresh.avatar = 0x7002u;
+        fresh.entity = 610u;
+        g_ls_weapon(mod, &fresh.info, NULL);
+        SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+        retired = (uint32_t)g_avatar == want && !g_swapStage && !g_injectSel && !g_probeEntity && g_armed;
+        if (scenario == 8) release.entity = 507;
+    }
+
+    memcpy(g_mock_pm + PLAYERS_COUNT_OFF, &zero, 4);
+    g_ls_weapon(mod, &release.info, NULL);
+    SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+    uint32_t got = (uint32_t)g_avatar;
+    if (scenario == 7 || scenario == 8) {
+        uint32_t sel = 2, current = 610;
+        PutHashEntry(g_mock_inv_buckets, 64u, want, 1u);
+        memcpy(g_mock_inv_records + 0x30u + 4u, &current, 4);
+        memcpy(g_mock_inv_records + 0x30u + 0x1Cu, &sel, 4);
+        g_probeOriginal = 610;
+        g_probeEntity = 611;
+        g_regDone = 1;
+        g_armed = 0;
+        DoSwap(mod);
+        started = g_swapStage == 1 && g_swapOwner == want;
+        release.entity = 0;
+        g_ls_weapon(mod, &release.info, NULL);
+        SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+        intact = (uint32_t)g_avatar == want && g_swapStage == 1 && g_swapOwner == want && g_probeEntity == 611;
+    }
+    TEST_CHECK(hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE) == 0, "retirement test shutdown");
+    if (scenario == 7 || scenario == 8) {
+        TEST_CHECK(retired, "fallback owner change retires pending selection");
+        TEST_CHECK(started, "new owner can start a fresh selection");
+        TEST_CHECK(intact, "late release leaves the live pending selection intact");
+    }
+    TEST_CHECK(got == want, "retired avatar cannot return on a late held-item event");
+}
+
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = argc > 1 ? argv[1] : NULL;
+    for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i)
+        for (int scenario = 0; scenario < 10; ++scenario) test_retired_event(temp_dir, i, scenario);
     test_offline_game_dll_pins_if_present();
     test_secondary_table_and_modded_weapons(temp_dir);
     for (size_t i = 0; i < sizeof(kMelee)/sizeof(kMelee[0]); ++i)

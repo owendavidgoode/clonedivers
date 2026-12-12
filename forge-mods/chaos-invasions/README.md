@@ -1,4 +1,4 @@
-# Chaos Invasions 0.5.65
+# Chaos Invasions 0.5.66
 
 When the host cannot queue the end of an air warning, it retries only the refused visual or HUD closure at 125 ms intervals for up to 1.25 seconds. New warnings wait for those closures. A mission or host change clears the retries. Opening notices and gameplay requests are never retried by this logic. CHAOS_AIR_RETIRE reports local queue status. Peer display still requires a separate observation.
 

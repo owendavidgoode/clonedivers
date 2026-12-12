@@ -20,6 +20,8 @@ REPO = RESOURCES.parents[1]
 RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/"
 # IDs refer to the immutable execution plan, independent of file or version names.
 CHANGES = {
+    "clonedivers.empire-atst-writer": ("empire-atst-writer", "0.2.9", "W06 C06",
+                                        "Per-walker visual leg continuity through lateral hip crossings"),
     "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.10", "W05 W06 C07",
                                                "Linked walker view and validated camera pose selection"),
     "clonedivers.empire-lego-yoda": ("empire-lego-yoda", "0.2.5", "C04", "Local death cue restricted to confirmed compact appearances"),
@@ -27,12 +29,12 @@ CHANGES = {
                                                "Local BFM-220 and compact DP-11 helmet alignment"),
     "clonedivers.clean-exit": ("clean-exit", "0.3.2", "R01 R02 R03", "Task pool guard and auditable shutdown"),
     "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.4", "C05 W01", "TIE delivery and private E-Web effect"),
-    "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.1.8", "W05 W06", "Cockpit handoff and explicit unavailable telemetry"),
+    "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.1.9", "W05 W06", "Restore the rider view after missed canopy frames"),
     "clonedivers.starwars-localization": ("starwars-localization", "0.2.9", "C03 C04 C08 C09 R06",
                                           "Voice labels, mission terminology and matched opening captions"),
-    "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.10", "C07 R02",
+    "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.11", "C07 R02",
                                         "VibeSlacker MIT melee picker with per-mission package checks"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.65", "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.66", "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
                                    "Host-controlled population, visual air warnings, transport and fleet lifecycle"),
     "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.12", "R04 G03",
                                     "Native and custom corpse retention with entity lifetime checks"),

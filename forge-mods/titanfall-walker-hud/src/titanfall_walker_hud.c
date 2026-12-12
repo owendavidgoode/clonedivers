@@ -1,4 +1,4 @@
-/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.8)
+/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.9)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 17+ (built against SDK v20).
  *
  * Client-side per-player Titanfall-inspired walker cockpit visor HUD (HfScreen / HfDraw)
@@ -256,6 +256,9 @@ static struct {
 
     int has_last_written;
     uintptr_t last_written_world;
+    uintptr_t last_written_unit;
+    uintptr_t last_written_graph;
+    uintptr_t last_written_poses;
     uint32_t last_written_cam_ref;
     float last_base_pose[16];
     float last_written_pose[16];
@@ -827,6 +830,26 @@ static void TfhPublishPoseTelemetry(const TfhPoseTelemetry* pt)
     ReleaseSRWLockExclusive(&g_telLock);
 }
 
+/* A missed read need not mean the camera has gone away. Only the same
+ * camera storage, with our pose still present, can use a saved base. */
+static int TfhSameCamera(uintptr_t world, uint32_t ref, uintptr_t unit, uintptr_t graph, uintptr_t poses)
+{
+    return g_cam.has_last_written && world == g_cam.last_written_world &&
+           ref == g_cam.last_written_cam_ref && unit == g_cam.last_written_unit &&
+           graph == g_cam.last_written_graph && poses == g_cam.last_written_poses;
+}
+
+static void TfhShowPendingOptics(int is_atst)
+{
+    TfhPoseTelemetry pt;
+    memset(&pt, 0, sizeof(pt));
+    pt.mounted = 1;
+    pt.is_atst = is_atst;
+    pt.hud_hidden_by_user = g_cam.hud_hidden;
+    TfhPublishPoseTelemetry(&pt);
+    TfhSetScreenVisible(g_opts.hud_enabled && !g_cam.hud_hidden);
+}
+
 static void TfhRestoreBasePoseIfNeeded(void)
 {
     if (!g_cam.has_last_written || g_cam.last_written_world == 0u || g_cam.last_written_cam_ref == 0u) {
@@ -841,6 +864,7 @@ static void TfhRestoreBasePoseIfNeeded(void)
             uintptr_t lposes = 0u;
             float cur_p[16];
             if (cg && TfhReadPtr(cg + TFH_GRAPH_LOCAL_POSES, &lposes) &&
+                TfhSameCamera(cur_w, g_cam.last_written_cam_ref, cu, cg, lposes) &&
                 TfhRead(lposes, cur_p, sizeof(cur_p)) &&
                 TfhPoseMatches12(cur_p, g_cam.last_written_pose)) {
                 g_setLocalPose(g_cam.last_written_cam_ref, 0, g_cam.last_base_pose);
@@ -1324,13 +1348,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     /* Open immediately after confirming the occupied chassis. Camera discovery
      * is sliced across frames and must not delay the boarding HUD. */
     if (g_cam.cam_ref == 0u) {
-        TfhPoseTelemetry pending_pt;
-        memset(&pending_pt, 0, sizeof(pending_pt));
-        pending_pt.mounted = 1;
-        pending_pt.is_atst = is_atst;
-        pending_pt.hud_hidden_by_user = g_cam.hud_hidden;
-        TfhPublishPoseTelemetry(&pending_pt);
-        TfhSetScreenVisible(g_opts.hud_enabled && !g_cam.hud_hidden);
+        TfhShowPendingOptics(is_atst);
     }
 
     /* Acquire active render camera if not yet cached. */
@@ -1348,17 +1366,18 @@ static void TfhApplyCameraAndTelemetryStep(void)
     float raw_pose[16];
     if (!cam_graph || !TfhReadPtr(cam_graph + TFH_GRAPH_LOCAL_POSES, &lposes) ||
         !TfhRead(lposes, raw_pose, sizeof(raw_pose))) {
+        /* Keep the restore record through a transient miss. A later draw or
+         * dismount must revalidate ownership before using it. */
         g_cam.cam_ref = 0u;
-        g_cam.has_last_written = 0;
         InterlockedExchange(&g_fpCameraActive, 0);
+        TfhShowPendingOptics(is_atst);
         return;
     }
 
     float base_pose[16];
     int was_unoverwritten = 0;
     int from_peer_ecp = 0;
-    int had_previous = g_cam.has_last_written && g_cam.last_written_world == world &&
-                       g_cam.last_written_cam_ref == g_cam.cam_ref;
+    int had_previous = TfhSameCamera(world, g_cam.cam_ref, cam_unit, cam_graph, lposes);
     if (had_previous && TfhPoseMatches12(raw_pose, g_cam.last_written_pose)) {
         memcpy(base_pose, g_cam.last_base_pose, sizeof(base_pose));
         was_unoverwritten = 1;
@@ -1424,13 +1443,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
                 if (new_ref == 0u || new_ref == stale_ref) {
                     g_cam.cam_ref = 0u;
                     InterlockedExchange(&g_fpCameraActive, 0);
-                    TfhPoseTelemetry pending_pt;
-                    memset(&pending_pt, 0, sizeof(pending_pt));
-                    pending_pt.mounted = 1;
-                    pending_pt.is_atst = is_atst;
-                    pending_pt.hud_hidden_by_user = g_cam.hud_hidden;
-                    TfhPublishPoseTelemetry(&pending_pt);
-                    TfhSetScreenVisible(g_opts.hud_enabled && !g_cam.hud_hidden);
+                    TfhShowPendingOptics(is_atst);
                     return;
                 }
                 g_cam.cam_ref = new_ref;
@@ -1451,6 +1464,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
                     g_cam.cam_ref = 0u;
                     g_cam.has_last_written = 0;
                     InterlockedExchange(&g_fpCameraActive, 0);
+                    TfhShowPendingOptics(is_atst);
                     return;
                 }
                 was_unoverwritten = 0;
@@ -1467,6 +1481,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     TfhVec3 cam_pos, cam_fwd;
     if (!TfhLocalPoseValid(base_pose, &cam_pos, &cam_fwd)) {
         InterlockedExchange(&g_fpCameraActive, 0);
+        TfhShowPendingOptics(is_atst);
         return;
     }
 
@@ -1569,6 +1584,9 @@ static void TfhApplyCameraAndTelemetryStep(void)
             memcpy(g_cam.last_base_pose, base_pose, sizeof(g_cam.last_base_pose));
             memcpy(g_cam.last_written_pose, fp_pose, sizeof(g_cam.last_written_pose));
             g_cam.last_written_world = world;
+            g_cam.last_written_unit = cam_unit;
+            g_cam.last_written_graph = cam_graph;
+            g_cam.last_written_poses = lposes;
             g_cam.last_written_cam_ref = g_cam.cam_ref;
             g_cam.has_last_written = 1;
             applied_fp = 1;
@@ -1819,7 +1837,7 @@ static void TfhTryInstallHooks(void)
     if (g_hf->set_status) {
         g_hf->set_status(g_mod, "ready (AT-TE tactical visor + F7 1P/3P optics)");
     }
-    g_hf->log(g_mod, "titanfall-walker-hud v0.1.8: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
+    g_hf->log(g_mod, "titanfall-walker-hud v0.1.9: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
               g_hookedRva, g_screenId, g_opts.dual_view_vk);
 }
 

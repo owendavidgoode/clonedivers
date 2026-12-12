@@ -349,6 +349,64 @@ static at_mat4 mat4_from_rt(const double r[9], const double t[3]) {
     return m;
 }
 
+/* Preserve the axle through the lateral pole. The unmodified projection can
+ * reverse in a fraction of a millimeter. Store only exact pose witnesses.
+ * An out-of-order frame starts from its own previous input, never another
+ * actor. No frame count or wall clock enters the angular budget. */
+static int same_leg_direction(const at_leg_frame *leg, const double ray[3], const double right[3]) {
+    return leg->valid && !memcmp(leg->ray, ray, sizeof(leg->ray)) &&
+           !memcmp(leg->right, right, sizeof(leg->right));
+}
+
+static void track_axle(const at_leg_history *history, at_leg_history *next,
+                       unsigned t, unsigned side, const double ray[3], const double right[3],
+                       double normal[3], double *magnitude) {
+    at_leg_frame *out = &next->legs[t][side];
+    const at_leg_frame *prior = &next->legs[1][side];
+    if (t) {
+        prior = &history->legs[0][side];
+        if (!same_leg_direction(prior, ray, right)) prior = &history->legs[1][side];
+    }
+    if (same_leg_direction(prior, ray, right)) {
+        *out = *prior;
+        if (prior->adjusting) {
+            memcpy(normal, prior->normal, sizeof(prior->normal));
+            *magnitude = 1;
+        }
+        return;
+    }
+    out->valid = 1;
+    for (unsigned i = 0; i < 3; ++i) {
+        out->ray[i] = ray[i];
+        out->right[i] = right[i];
+        out->normal[i] = normal[i]/(*magnitude);
+    }
+    if (t || !prior->valid) return;
+    const double before = v3_dot(prior->right, prior->ray), after = v3_dot(right, ray);
+    if (!prior->adjusting && fabs(before) < .97 && fabs(after) < .97) return;
+    double delta[3], turn[3];
+    v3_sub(prior->ray, ray, delta);
+    v3_sub(prior->right, right, turn);
+    const double moved = v3_len(delta) + v3_len(turn);
+    if (moved > .30) return; /* discontinuous input */
+    /* Shortest transport from the prior target plane to the current one. */
+    const double k = v3_dot(prior->normal, ray)/(1 + v3_dot(prior->ray, ray));
+    double a[3], b[3];
+    for (unsigned i = 0; i < 3; ++i) a[i] = prior->normal[i] - k*(prior->ray[i] + ray[i]);
+    v3_cross(ray, a, b);
+    const double theta = atan2(v3_dot(b, out->normal), v3_dot(a, out->normal));
+    /* Outside the pole cap the projection stretches angles by at most
+     * 1/sqrt(1-.97^2), about 4.1. Six allows recovery with movement.
+     * Cap the correction at eight degrees on any single draw. */
+    const double limit = fmin(.14, 6*moved);
+    if (fabs(theta) <= limit) return;
+    const double co = cos(limit), si = copysign(sin(limit), theta);
+    for (unsigned i = 0; i < 3; ++i) normal[i] = co*a[i] + si*b[i];
+    *magnitude = v3_len(normal);
+    for (unsigned i = 0; i < 3; ++i) out->normal[i] = normal[i]/(*magnitude);
+    out->adjusting = 1;
+}
+
 static at_status at_lock_single_leg(
     const at_rig *rig,
     at_mat4 world[AT_JOINTS],
@@ -357,7 +415,7 @@ static at_status at_lock_single_leg(
     unsigned skin_ft,
     const double h_hip_0[3],
     const double h_knee_0[3],
-    const double h_ankle_0[3]) {
+    const double h_ankle_0[3], const at_leg_history *history, at_leg_history *next, unsigned t) {
     const unsigned j_boss = AT_SKIN_ORIG_JOINTS[0]; /* 13 */
     const unsigned j_th   = AT_SKIN_ORIG_JOINTS[skin_th];
     const unsigned j_sh   = AT_SKIN_ORIG_JOINTS[skin_sh];
@@ -421,6 +479,8 @@ static at_status at_lock_single_leg(
         if (magnitude < 1e-8) return AT_SINGULAR;
     }
 
+    if (history && distance > 1e-8)
+        track_axle(history, next, t, skin_th == 1u ? 0u : 1u, ray, right, normal, &magnitude);
     const double span = sqrt(reach*reach + lateral*lateral);
     double axle[3], down[3], rear[3];
     for (unsigned i = 0; i < 3; ++i) {
@@ -466,16 +526,25 @@ static at_status at_lock_single_leg(
     return AT_OK;
 }
 
-static at_status at_lock_digitigrade_legs(const at_rig *rig, at_mat4 world[AT_JOINTS]) {
+static at_status at_lock_digitigrade_legs(const at_rig *rig, at_mat4 world[AT_JOINTS],
+                                          const at_leg_history *history, at_leg_history *next, unsigned t) {
     /* Right Leg: boss(13, skin 0) -> thigh_r(20, skin 1) -> knee_lower_r(34, skin 2) -> foot_r(38, skin 3) */
-    TRY(at_lock_single_leg(rig, world, 1u, 2u, 3u, AT_HINGE_HIP_R, AT_HINGE_KNEE_R, AT_HINGE_ANKLE_R));
+    TRY(at_lock_single_leg(rig, world, 1u, 2u, 3u, AT_HINGE_HIP_R, AT_HINGE_KNEE_R, AT_HINGE_ANKLE_R,history, next, t));
     /* Left Leg:  boss(13, skin 0) -> thigh_l(43, skin 4) -> knee_lower_l(57, skin 5) -> foot_l(61, skin 6) */
-    TRY(at_lock_single_leg(rig, world, 4u, 5u, 6u, AT_HINGE_HIP_L, AT_HINGE_KNEE_L, AT_HINGE_ANKLE_L));
+    TRY(at_lock_single_leg(rig, world, 4u, 5u, 6u, AT_HINGE_HIP_L, AT_HINGE_KNEE_L, AT_HINGE_ANKLE_L,history, next, t));
     return AT_OK;
 }
 
 at_status at_retarget_pair(const at_rig *rig, const at_pair *pair, at_retarget_result *out) {
+    return at_retarget_pair_tracked(rig, pair, out, NULL);
+}
+
+at_status at_retarget_pair_tracked(const at_rig *rig, const at_pair *pair,
+                                    at_retarget_result *out, at_leg_history *history) {
     if (!rig || !pair || !out) return AT_ARGUMENT;
+    if (history && (overlap(history, sizeof(*history), out, sizeof(*out)) ||
+                    overlap(history, sizeof(*history), pair, sizeof(*pair)) ||
+                    overlap(history, sizeof(*history), rig, sizeof(*rig)))) return AT_OVERLAP;
     if (overlap(out, sizeof(*out), rig, sizeof(*rig)) ||
         overlap(out, sizeof(*out), pair, sizeof(*pair))) {
         return AT_OVERLAP;
@@ -484,7 +553,9 @@ at_status at_retarget_pair(const at_rig *rig, const at_pair *pair, at_retarget_r
 
     at_retarget_result res;
     memset(&res, 0, sizeof(res));
-    for (unsigned t = 0; t < 2; t++) {
+    at_leg_history next = {0};
+    for (unsigned n = 0; n < 2; n++) {
+        const unsigned t = history ? 1u - n : n;
         const at_pose *pose = (t == 0) ? &pair->current : &pair->previous;
         at_mat4 scaled_local[AT_JOINTS];
         unsigned char done[AT_JOINTS];
@@ -502,10 +573,14 @@ at_status at_retarget_pair(const at_rig *rig, const at_pair *pair, at_retarget_r
         for (unsigned i = 0; i < AT_JOINTS; i++) {
             TRY(compute_world(i, rig, scaled_local, res.world[t], done));
         }
-        TRY(at_lock_digitigrade_legs(rig, res.world[t]));
+        TRY(at_lock_digitigrade_legs(rig, res.world[t], history, &next, t));
         for (unsigned i = 0; i < AT_JOINTS; i++) {
             TRY(at_pack(&res.world[t][i], &res.packed[t][i]));
         }
+    }
+    if (history) {
+        next.revision = history->revision + 1;
+        *history = next;
     }
     *out = res;
     return AT_OK;
@@ -609,7 +684,16 @@ at_status at_evaluate_s2c_pair(
     const at_render48 *prev_s2c,
     uint32_t node_count,
     at_private_graph *out) {
+    return at_evaluate_s2c_tracked(rig, cur_s2c, prev_s2c, node_count, out, NULL);
+}
+
+at_status at_evaluate_s2c_tracked(const at_rig *rig, const at_render48 *cur_s2c,
+    const at_render48 *prev_s2c, uint32_t node_count, at_private_graph *out, at_leg_history *history) {
     if (!rig || !cur_s2c || !prev_s2c || !out) return AT_ARGUMENT;
+    if (history && (overlap(history, sizeof(*history), out, sizeof(*out)) ||
+                    overlap(history, sizeof(*history), rig, sizeof(*rig)) ||
+                    overlap(history, sizeof(*history), cur_s2c, AT_S2C_NODES * sizeof(*cur_s2c)) ||
+                    overlap(history, sizeof(*history), prev_s2c, AT_S2C_NODES * sizeof(*prev_s2c)))) return AT_OVERLAP;
     if (node_count != AT_S2C_NODES) return AT_COUNT;
     if (fegetround() != FE_TONEAREST) return AT_NUMERIC;
 
@@ -645,7 +729,9 @@ at_status at_evaluate_s2c_pair(
     }
 
     at_retarget_result retarg;
-    TRY(at_retarget_pair(rig, &poses, &retarg));
+    at_leg_history next;
+    if (history) next = *history;
+    TRY(at_retarget_pair_tracked(rig, &poses, &retarg, history ? &next : NULL));
 
     at_private_graph next_graph;
     memset(&next_graph, 0, sizeof(next_graph));
@@ -656,6 +742,7 @@ at_status at_evaluate_s2c_pair(
     at_init_s2c_plan(&plan, &g_unpacked[0][0], &g_unpacked[1][0]);
     TRY(at_scatter(&plan, &retarg, &next_graph));
 
+    if (history) *history = next;
     *out = next_graph;
     return AT_OK;
 }

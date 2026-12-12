@@ -114,10 +114,11 @@ SOURCE_RULES = {
     "R08 A07": "SquadFingerprint.cs HostMutatorConfig.cs SquadReportClient.cs",
     "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs",
     "R07 C03 C06": "HellForgePack.cs",
-    "L02a": "Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs",
+    "L02a": "Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs",
 }
 CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
 CLIENT.update({
+    "Clonedivers.Linux/LinuxForgeHost.cs": "L02a",
     "Clonedivers.Linux/LinuxForgePlayer.cs": "R08 L02a",
     "Clonedivers.Linux/LinuxForgeTransport.cs": "R03 R08",
     "Clonedivers.ForgeBridge/PlayerCommands.cs": "R08 L01a",
@@ -175,6 +176,19 @@ def describe(path: str) -> tuple[str, list[str]]:
     """Return owners and test sources. Unknown production files have no implicit owner."""
     parts = path.split("/")
     require(all(p and p not in {".", ".."} for p in parts) and "\\" not in path, f"bad source path {path}")
+    if path in {"tools/forge-lab/ethan/"+leaf for leaf in ("collect.py", "prepare.py", "README.md",
+                                                          "test_collect.py", "test_prepare.py")}:
+        return "A05 Q01 Q03", ["tools/forge-lab/ethan/test_collect.py", "tools/forge-lab/ethan/test_prepare.py"]
+    if path in {"tools/forge-lab/audit_pack_audio_content.py", "tools/forge-lab/test_shell_pins.py"}:
+        return "C01 C02 C03 C04 C05 A04", ["tools/forge-lab/test_shell_pins.py", "tools/forge-lab/test_audio_selection_witness.py"]
+    if path in {"tools/forge-lab/retirement_memory.py", "tools/forge-lab/test_retirement_memory.py"}:
+        return "R03 R04 Q02", ["tools/forge-lab/test_retirement_memory.py", "tools/forge-lab/test_qa_memory.py"]
+    if path in {"tools/forge-lab/mission_performance.py", "tools/forge-lab/test_mission_performance.py"}:
+        return "R01 R04 Q02", ["tools/forge-lab/test_perf_capture.py", "tools/forge-lab/test_mission_performance.py"]
+    if path in {"tools/forge-lab/audit_character_audio.py", "tools/forge-lab/test_character_host.py"}:
+        return "C04 A04", ["tools/forge-lab/test_character_host.py", "tools/forge-lab/test_character_evidence.py"]
+    if path in {"tools/forge-lab/diagnostic_transition.py", "tools/forge-lab/test_diagnostic_transition.py"}:
+        return "R03 R04 R06 A03", ["tools/forge-lab/test_diagnostic_transition.py"]
     if path in {"tools/forge-lab/surface_exposure.py", "tools/forge-lab/test_surface_exposure.py"}:
         return "R04 A04 C01 C02", ["tools/forge-lab/test_surface_exposure.py"]
     if path in {"tools/forge-lab/release_review.py", "tools/forge-lab/test_release_review.py",
@@ -185,7 +199,10 @@ def describe(path: str) -> tuple[str, list[str]]:
     if path == "Clonedivers/HellForgeWarbonds.cs":
         return "R08 C09", ["Clonedivers.Tests/WarbondTests.cs", "Clonedivers.Tests/AccountSyncTests.cs"]
     if path in CLIENT:
-        return CLIENT[path], CLIENT_CHECKS[parts[0]]
+        tests = CLIENT_CHECKS[parts[0]]
+        if "L02a" in CLIENT[path].split():
+            tests = [*tests, "Clonedivers.Tests/LauncherRedesignTests.cs"]
+        return CLIENT[path], tests
     if path.startswith("forge-mods/") and len(parts) >= 3 and parts[1] in COMPONENTS:
         folder = parts[1]
         if folder == "shared":

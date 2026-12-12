@@ -97,6 +97,23 @@ at_status at_inv_affine(const at_mat4 *m, at_mat4 *out);
 /** Quantized float32 composition matching Stingray render48 composition. */
 at_status at_compose48(const at_render48 *a, const at_render48 *b, at_render48 *out);
 
+/* Private cache must be zeroed on admission and retirement. Only the
+ * prior accepted result for this walker can seed a new draw. Commit a
+ * successful update together with its revision under the registry lock. */
+typedef struct {
+    double ray[3], right[3], normal[3];
+    unsigned valid, adjusting;
+} at_leg_frame;
+
+typedef struct {
+    at_leg_frame legs[2][2]; /* current/previous, right/left */
+    unsigned revision;
+} at_leg_history;
+
+at_status at_retarget_pair_tracked(const at_rig *, const at_pair *, at_retarget_result *, at_leg_history *);
+at_status at_evaluate_s2c_tracked(const at_rig *, const at_render48 *, const at_render48 *,
+                                  uint32_t, at_private_graph *, at_leg_history *);
+
 /** Retarget a (current, previous) 198-joint native local pose pair into film-scale world frames. */
 at_status at_retarget_pair(const at_rig *rig, const at_pair *pair, at_retarget_result *out);
 

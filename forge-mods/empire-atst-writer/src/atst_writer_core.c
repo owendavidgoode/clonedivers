@@ -580,11 +580,13 @@ uint32_t at_writer_dispatch_512B80(
         InterlockedIncrement((LONG *)&s->passthroughs);
         return call_skin_passthrough(s, mesh, pool, opt_graph, entry_err, entry_csr);
     }
+    at_leg_history legs = s->reg.slots[slot_idx].leg_history;
+    const unsigned revision = legs.revision;
     ReleaseSRWLockExclusive(&s->lock);
 
     /* Perform S2c joint-aware evaluation into thread-private TLS stack frame outside lock (preserve FE_TONEAREST). */
     _mm_setcsr((entry_csr & ~0x6000u)); /* Ensure round-to-nearest during math without leaking to caller */
-    at_status eval_st = at_evaluate_s2c_pair(&s->rig, raw_cur, raw_prev, AT_S2C_NODES, &frame.priv);
+    at_status eval_st = at_evaluate_s2c_tracked(&s->rig, raw_cur, raw_prev, AT_S2C_NODES, &frame.priv, &legs);
     _mm_setcsr(entry_csr);
     if (eval_st != AT_OK) {
         InterlockedIncrement((LONG *)&s->math_failures);
@@ -607,6 +609,9 @@ uint32_t at_writer_dispatch_512B80(
         InterlockedIncrement((LONG *)&s->passthroughs);
         return call_skin_passthrough(s, mesh, pool, opt_graph, entry_err, entry_csr);
     }
+    /* A concurrent render or recycled slot cannot overwrite a newer pose. */
+    if (slot->leg_history.revision == revision)
+        s->reg.slots[slot_idx].leg_history = legs;
     ReleaseSRWLockExclusive(&s->lock);
 
     frame.active = 1;

@@ -1,6 +1,12 @@
-# Empire AT-ST Film-Scale Leaf Writer (`clonedivers.empire-atst-writer` v0.2.8)
+# Empire AT-ST Film-Scale Leaf Writer (`clonedivers.empire-atst-writer` v0.2.9)
 
-`clonedivers.empire-atst-writer` (`0.2.8`) is a visual-only HellForge SDK-16+ native C leaf writer, digitigrade leg joint solver, chin/cheek ordnance mount & cab pilot seat controller for Helldivers 2 build `25480438` (`gameplay: false`, `coop: per-player`).
+`clonedivers.empire-atst-writer` (`0.2.9`) is a visual-only HellForge SDK-16+ native C leaf writer, digitigrade leg joint solver, chin/cheek ordnance mount & cab pilot seat controller for Helldivers 2 build `25480438` (`gameplay: false`, `coop: per-player`).
+
+## Changes in 0.2.9
+
+When a foot swings level with the hip and crosses the sideways axis, the projected axle can reverse between two nearly identical poses. The solver now carries the last matching axle direction through that crossing. The first frame uses the supplied previous pose. Each walker has separate history, cleared on retirement. Repeated draws of the same pose keep the same correction.
+
+Only thigh and shin render transforms receive this adjustment. The correction ends as the leg moves back toward its usual alignment. A sudden change of direction or a missing previous pose can still interrupt continuity. The regression test sweeps both legs through the crossing and back to a downward stance, then checks repeat draws, failed draws and slot reuse. Destruction after the walker leaves the render graph remains a separate visual check.
 
 ## Overview
 

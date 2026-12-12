@@ -173,6 +173,10 @@ static void bind_walker(
     uint32_t handle_idx,
     uint32_t mesh_desc_idx) {
     memset(w, 0, sizeof(*w));
+    TEST_ASSERT(handle_idx > 0u && handle_idx < sizeof(rs->handles)/sizeof(rs->handles[0]),
+                "bind_walker takes a render index without the live bit");
+    TEST_ASSERT(unit_slot < sizeof(um->slots)/sizeof(um->slots[0]) && mesh_desc_idx < AT_MESH_DESC_COUNT,
+                "mock walker slot and mesh descriptor");
     w->slot_index = unit_slot;
     w->handle = 64u | handle_idx; /* live bit (64) + slot idx (1..63) */
 
@@ -495,18 +499,6 @@ static void test_code_pins_and_dll_handshake(uint8_t *eng) {
 
     /* Load actual built DLL and verify hellforge_mod_init + OnGameLoaded hook priorities (-10) & peer lookup */
     HMODULE mod_dll = LoadLibraryA("..\\build\\empire_atst_writer.dll");
-    if (!mod_dll) {
-        mod_dll = LoadLibraryA("build\\empire_atst_writer.dll");
-    }
-    if (!mod_dll) {
-        mod_dll = LoadLibraryA("forge-mods\\empire-atst-writer\\build\\empire_atst_writer.dll");
-    }
-    if (!mod_dll) {
-        mod_dll = LoadLibraryA("..\\empire-atst-writer\\build\\empire_atst_writer.dll");
-    }
-    if (!mod_dll) {
-        mod_dll = LoadLibraryA("D:\\ClaudeWork\\workstreams-20261116-v2\\at-st\\empire-atst-writer\\build\\empire_atst_writer.dll");
-    }
     TEST_ASSERT(mod_dll != NULL, "load compiled empire_atst_writer.dll");
     typedef int (*init_fn_t)(const HfApi *, HfMod *);
     init_fn_t init_fn = (init_fn_t)GetProcAddress(mod_dll, "hellforge_mod_init");
@@ -855,11 +847,14 @@ static void test_four_coop_walkers_and_slot_recycling(at_writer_state *ws, sim_u
     at_writer_retire_1E7CD0(ws, (uintptr_t)rs->world + 0x1000u, pkt, 0u);
     TEST_ASSERT(ws->reg.slots[1].occupied == 1u, "cross-world retire ignored");
 
+    TEST_ASSERT(ws->reg.slots[1].leg_history.revision != 0, "cross-world retire preserves history");
     /* Real 1E7CD0 retire of walker 1 + destroy slot 1 in UnitManager */
     uint32_t old_epoch1 = ws->reg.slots[1].epoch;
     at_writer_retire_1E7CD0(ws, (uintptr_t)rs->world, pkt, 0u);
     TEST_ASSERT(ws->reg.slots[1].occupied == 0u && ws->reg.slots[1].epoch == old_epoch1 + 1u,
                 "walker 1 retired & epoch bumped");
+    at_leg_history empty = {0};
+    TEST_ASSERT(!memcmp(&ws->reg.slots[1].leg_history, &empty, sizeof(empty)), "retired history cleared");
     um->slots[1] = 0u;
     um->gens[1]++;
 
@@ -1212,10 +1207,10 @@ static void test_zero_walker_and_d11_fast_path(at_writer_state *ws, sim_unit_mgr
 
     /* 1. Zero active walkers: 10,000 non-walker 512B80 calls & 1E7CD0 calls do ZERO read_fn calls and ZERO locks! */
     sim_walker dummy;
-    bind_walker(&dummy, um, rs, (uintptr_t)g_fake_engine, 0u, 1u, 77u, 0u);
+    bind_walker(&dummy, um, rs, (uintptr_t)g_fake_engine, 0u, 1u, 13u, 0u);
     um->slots[0] = 0u; /* Not admitted */
     unsigned char pkt[8] = {0};
-    w_u32(pkt, 4u, 77u);
+    w_u32(pkt, 4u, dummy.handle);
     InterlockedExchange(&g_counted_reads, 0);
     for (unsigned i = 0; i < 10000u; i++) {
         at_receipt rec;
@@ -1238,7 +1233,7 @@ static void test_zero_walker_and_d11_fast_path(at_writer_state *ws, sim_unit_mgr
     TEST_ASSERT(at_writer_tick(ws, 8u) == 1u, "second 8-slot slice discovers walker at slot 12");
     TEST_ASSERT(ws->fast.count == 1u, "fast filter published 1 active walker");
 
-    bind_walker(&w_foreign, um, rs, (uintptr_t)g_fake_engine, 2u, 1u, 99u, 0u);
+    bind_walker(&w_foreign, um, rs, (uintptr_t)g_fake_engine, 2u, 1u, 35u, 0u);
     um->slots[2] = 0u;
     InterlockedExchange(&g_counted_reads, 0);
     for (unsigned i = 0; i < 1000u; i++) {
@@ -1687,6 +1682,8 @@ static void init_sim_pilot_unit(
     pu->local_poses[0][13] = 1.0f;
     pu->local_poses[0][14] = 1.0f;
 
+    TEST_ASSERT(mesh_handle_idx > 0u && mesh_handle_idx < sizeof(rs->handles)/sizeof(rs->handles[0]),
+                "mock mesh render index");
     uint32_t mh = 64u | mesh_handle_idx;
     w_u64(pu->mesh_entries, 0u, (uint64_t)(uintptr_t)pu->mesh_desc);
     w_u32(pu->mesh_desc, 4u, mh);
@@ -1959,6 +1956,75 @@ static void solve_native_pose_from_world_targets(
     }
 }
 
+/* Sweep a leg through the chassis axle, then back to a normal downward pose.
+ * Use native float render inputs. A smooth crossing used to move each knee
+ * by over two metres while the foot moved by less than one millimetre. */
+static void test_lateral_crossing(const at_rig *rig, const double rims[2][4][3],
+                                  const double sockets[2][3]) {
+    at_leg_history history = {0};
+    at_render48 prior[AT_S2C_NODES], current[AT_S2C_NODES];
+    at_private_graph graph, repeated, control;
+    double peak = 0;
+    for (int frame = -10; frame <= 200; ++frame) {
+        const double angle = frame <= 10 ? frame * .000125 : .00125 + (frame - 10) * .025;
+        at_mat4 feet[] = {rig->auth_world_198[38], rig->auth_world_198[61]};
+        for (unsigned s = 0; s < 2; ++s) {
+            for (unsigned k = 0; k < 3; ++k)
+                feet[s].v[4*k+3] += rims[s][0][k] - .5*(rims[s][3][k]+sockets[s][k]);
+            feet[s].v[3] += (s ? -4 : 4)*cos(angle);
+            feet[s].v[11] += 4*sin(angle);
+        }
+        at_pose pose;
+        solve_native_pose_from_world_targets(rig, &rig->auth_world_198[13], &feet[0], &feet[1], &pose);
+        at_mat4 native[AT_JOINTS];
+        native[0] = pose.local[0];
+        for (unsigned j = 1; j < AT_JOINTS; ++j)
+            native[j] = mul_mat4_host(&native[rig->parent[j]], &pose.local[j]);
+        for (unsigned k = 0; k < AT_S2C_NODES; ++k)
+            TEST_ASSERT(at_pack(&native[AT_S2C_ORIG_JOINT[k]], &current[k]) == AT_OK, "native clip");
+        if (frame == -10) {
+            memcpy(prior, current, sizeof(prior));
+            continue;
+        }
+        TEST_ASSERT(at_evaluate_s2c_tracked(rig, current, prior, AT_S2C_NODES, &graph, &history) == AT_OK,
+                    "lateral crossing");
+        if (frame > -9)
+            TEST_ASSERT(!memcmp(graph.graph[1], repeated.graph[0], sizeof(current)), "prior draw continuity");
+        TEST_ASSERT(at_evaluate_s2c_tracked(rig, current, prior, AT_S2C_NODES, &repeated, &history) == AT_OK &&
+                    !memcmp(graph.graph, repeated.graph, sizeof(graph.graph)), "repeat mesh has identical pose");
+        for (unsigned s = 0; s < 2; ++s) {
+            const unsigned thigh = 1 + 3*s;
+            double knee[2][3];
+            for (unsigned t = 0; t < 2; ++t) {
+                at_mat4 m;
+                TEST_ASSERT(at_unpack(&graph.graph[t][AT_SKIN_BONES[thigh]], &m) == AT_OK, "thigh");
+                eval_hinge_point(&m, &rig->inv_auth_world_skin[thigh], rims[s][1], knee[t]);
+            }
+            double travel = dist3_host(knee[0], knee[1]);
+            if (frame <= 10) peak = fmax(peak, travel);
+            TEST_ASSERT(travel < .25, "no jump on recovery");
+        }
+        if (frame == 8 || frame == 200) {
+            TEST_ASSERT(at_evaluate_s2c_pair(rig, current, prior, AT_S2C_NODES, &control) == AT_OK, "control");
+            TEST_ASSERT((memcmp(graph.graph, control.graph, sizeof(graph.graph)) == 0) == (frame == 200),
+                        "adjustment ends after leaving the pole");
+        }
+        memcpy(prior, current, sizeof(prior));
+        if (frame == 8) {
+            at_leg_history saved = history;
+            TEST_ASSERT(at_evaluate_s2c_tracked(rig, current, prior, AT_S2C_NODES, &graph,
+                        (at_leg_history *)(void *)&graph) == AT_OVERLAP, "reject overlapping history");
+            current[4].v[3] = NAN;
+            TEST_ASSERT(at_evaluate_s2c_tracked(rig, current, prior, AT_S2C_NODES, &graph, &history) != AT_OK &&
+                        !memcmp(&history, &saved, sizeof(saved)) &&
+                        !memcmp(graph.graph, repeated.graph, sizeof(graph.graph)), "invalid sample rolls back");
+        }
+    }
+    printf("   Lateral crossing maximum travel at knee = %.6f m\n", peak);
+    TEST_ASSERT(peak < .002, "no lateral knee flip");
+}
+
+
 /* R59 patch 1038, measured on the two actual rims in each joint. The
  * contact faces on the right sit 43 mm apart along the axle. A common
  * model-space point on both bones cannot detect an incorrect pivot. */
@@ -1972,6 +2038,7 @@ static void test_mesh_landmarks(const at_rig *rig) {
     static const double sockets[2][3] = {
         {1.5600,-1.8923,0.4661}, {-1.5637,-1.8923,0.4661}
     };
+    test_lateral_crossing(rig, rims, sockets);
     static const double offsets[][3] = {
         {0,0,0}, {0,0,-14}, {0,9,-3}, {0,-9,-3},
         {3,2,-5}, {-3,-2,-5}, {0,0,4.4}, {0,0,8}, {0,1.4,.45}

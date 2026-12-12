@@ -39,12 +39,12 @@
     {
       "Id": "clonedivers.empire-atst-writer",
       "Name": "Empire AT-ST Film-Scale Leaf Writer",
-      "Version": "0.2.8",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-11/empire-atst-writer-0.2.8.zip",
-      "Bytes": 61598,
-      "Sha256": "2dc824588bd9b77afd4872562504af3fed36df44e60230c8f7c5486e77367bf2",
-      "ContentHash": "0d9646f33671658019fd946e35b17239be7a72258fa7298482d76ae0ae1f7efb",
-      "Source": "Client-only walker leg articulation, cab alignment and visual effect alignment (0.2.8, gameplay false)",
+      "Version": "0.2.9",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-atst-writer-0.2.9.zip",
+      "Bytes": 63742,
+      "Sha256": "6bb2973308c28e86f9c628c46332233cc16e2b37a17c2a2faec0f0936624e600",
+      "ContentHash": "91312ae9f086f6486ce6a2dd48534a75d1ca31d7656d874fa029437018336033",
+      "Source": "Per-walker visual leg continuity through lateral hip crossings (0.2.9, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -72,12 +72,12 @@
     {
       "Id": "clonedivers.titanfall-walker-hud",
       "Name": "AT-TE Titanfall Tactical Cockpit HUD",
-      "Version": "0.1.8",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/titanfall-walker-hud-0.1.8.zip",
-      "Bytes": 32584,
-      "Sha256": "a69d320ec8f1b5208b787c1c3c413d50ced2535ab73f43757edf96d8a185a4df",
-      "ContentHash": "23e5b9a04dbbf78b8c99914033dbe9050eb7bf784836e01e2c1c5dabcdaf7760",
-      "Source": "Cockpit handoff and explicit unavailable telemetry (0.1.8, gameplay false, per-player)",
+      "Version": "0.1.9",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/titanfall-walker-hud-0.1.9.zip",
+      "Bytes": 33024,
+      "Sha256": "6f8f7230cee4eef9ec5a83885b02a387dcbf2ea463a0137e2bad1277b465e118",
+      "ContentHash": "9954e6289ee891572946a01f46f4004cea146c3dfc6d26590e67087d950db078",
+      "Source": "Restore the rider view after missed canopy frames (0.1.9, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -94,23 +94,23 @@
     {
       "Id": "vibeslacker.dedicated-melee-slot",
       "Name": "Dedicated Melee Slot",
-      "Version": "1.5.2-clonedivers.10",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.10.zip",
-      "Bytes": 63795,
-      "Sha256": "dd3c6df0c455354f3d854c5ce48d06b524655a767b213daffa68be3227d35f82",
-      "ContentHash": "8a06db0eff0600e57527053e85455a19861da8f127fa6f6769c58f649aa8f14b",
-      "Source": "VibeSlacker MIT melee picker with per-mission package checks (1.5.2-clonedivers.10, gameplay false, per-player)",
+      "Version": "1.5.2-clonedivers.11",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.11.zip",
+      "Bytes": 64175,
+      "Sha256": "977b873ece58d00380df0735a63e76555029611a68190c21bc66846a695b6983",
+      "ContentHash": "e4f99ae1414be178a92f69d29fd0682857513f3c23fc892ed7ad7eec6fc76a0a",
+      "Source": "VibeSlacker MIT melee picker with per-mission package checks (1.5.2-clonedivers.11, gameplay false, per-player)",
       "Optional": true
     },
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.65",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.65.zip",
-      "Bytes": 261768,
-      "Sha256": "ef135426d1c9575b59a790ab925fc6d6db38d39cae5437ee2e1f320501ebac36",
-      "ContentHash": "ae96d33a4d132744edbaca83fee4d6516ae1304dd17c6443311aa7b1fa6c0136",
-      "Source": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.65, gameplay true)",
+      "Version": "0.5.66",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.66.zip",
+      "Bytes": 261950,
+      "Sha256": "1bb90404a7742df4a373d3929470add80aef4a4bfc3225754215cc5ace30d99a",
+      "ContentHash": "880c72ecc67a6108faaea27f40acccfafaafd25b4b125dfc0729a7598f6fd196",
+      "Source": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.66, gameplay true)",
       "Optional": true
     },
     {

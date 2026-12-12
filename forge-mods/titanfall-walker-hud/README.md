@@ -1,4 +1,10 @@
-# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.8`)
+# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.9`)
+
+Version 0.1.9 shows the optics sync indicator if the view temporarily
+becomes unreadable. A rider leaving canopy view can recover the original
+third-person pose after a missed frame. Recovery requires the same world,
+camera, graph, pose storage and matching canopy transform. A changed
+native view takes precedence.
 
 Version 0.1.8 returns to the third-person view if the game reports a
 collision without a usable position. The requested canopy view resumes

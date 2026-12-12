@@ -1,6 +1,11 @@
-# Dedicated Melee Slot (`1.5.2-clonedivers.10` candidate)
+# Dedicated Melee Slot (`1.5.2-clonedivers.11` candidate)
 
-The .10 candidate retires cached local equipment events after a roster
+The .11 candidate ignores late events from the last retired local avatar.
+A held-item release on the same avatar cannot establish a new owner.
+During a roster gap, changing owners cancels the old pending selection.
+An authoritative roster or mission reset allows genuine ID reuse.
+
+The .10 update retires cached local equipment events after a roster
 resolution or local down. A temporary loss of roster data no longer selects
 a previous avatar after reinforcement. Fresh local events still work while
 the roster is unavailable.

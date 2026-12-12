@@ -62,6 +62,11 @@ class Scope(unittest.TestCase):
                     "forge-mods/beta/thing.cpp", "tools/forge-lab/plugin.dll", "../archive"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 scope.describe(bad)
+        for path in ("Clonedivers/PerformanceTierAdvisor.cs", "Clonedivers/OperationProgress.cs",
+                     "Clonedivers/Ui/WindowsForgeHost.cs", "Clonedivers.Linux/LinuxForgeHost.cs"):
+            owners, tests = scope.describe(path)
+            self.assertIn("L02a", owners.split())
+            self.assertIn("Clonedivers.Tests/LauncherRedesignTests.cs", tests)
         for path in scope.CLIENT:
             owners, tests = scope.describe(path)
             self.assertTrue(owners and tests)
@@ -72,7 +77,7 @@ class Scope(unittest.TestCase):
         self.assertEqual([x["match"] for x in data["identities"][:2]], ["r21-baf2", "r22-269a"])
         self.assertEqual(len(data["order"]), 22)
         self.assertTrue(data["mods"]["clonedivers.chaos-invasions"]["fromControl"])
-        self.assertFalse(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
+        self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         self.assertEqual(len(data["packs"]["commandos"]["fromControl"]), 15)
         self.assertEqual(len(data["packs"]["empire"]["fromControl"]), 1)

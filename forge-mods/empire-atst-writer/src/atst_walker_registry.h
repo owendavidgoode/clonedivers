@@ -81,6 +81,7 @@ typedef struct {
     uint32_t graph_handle;
     uintptr_t normal_graph;
     uintptr_t meshes[AT_MESH_DESC_COUNT];
+    at_leg_history leg_history;
 } at_walker_slot;
 
 typedef struct {

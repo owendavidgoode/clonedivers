@@ -2,6 +2,8 @@
 #include "chaos_test.c"
 #undef main
 
+static char source_line[256];
+static unsigned source_lines;
 static unsigned g_log53_dropzone_cancel;
 static unsigned g_log53_dropzone_touchdown;
 static unsigned g_log53_spawn_summary_diegetic;
@@ -14,6 +16,9 @@ static void CaptureLog53(HfMod* m, const char* fmt, ...)
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
+    if (strstr(buf,"CHAOS_BREACH_SOURCE:")) {
+        snprintf(source_line,sizeof source_line,"%.255s",buf);++source_lines;
+    }
     if (strstr(buf, "CHAOS_DROPZONE_CANCELLED:")) ++g_log53_dropzone_cancel;
     if (strstr(buf, "CHAOS_DROPZONE_TOUCHDOWN:")) ++g_log53_dropzone_touchdown;
     if (strstr(buf, "CHAOS_SPAWN_SUMMARY:") &&
@@ -477,6 +482,23 @@ static void TestBugBreach4SlotCoalescing53(void)
     desc[8] ^= 1u; /* stale cache and changed identity */
     CHECK(!ChaosVerifyBreachSource(game, first));
     desc[8] ^= 1u;
+    const HfApi* before_api=hf;
+    HfApi capture=*hf;capture.log=CaptureLog53;hf=&capture;
+    first->source_status=NULL;
+    CHECK(ChaosVerifyBreachSource(game,first) && strstr(source_line,"sample=0"));
+    float malformed[3]={NAN,0,0};
+    FixtureTransform(first->portal,malformed);
+    first->source_status=NULL;
+    CHECK(ChaosVerifyBreachSource(game,first) && strstr(source_line,"sample=-2"));
+    unsigned lines=source_lines;
+    for(int n=0;n<200;n++) CHECK(ChaosVerifyBreachSource(game,first));
+    CHECK(lines==source_lines);
+    g_tm_buckets[first->portal%32u].v=32u;
+    first->source_status=NULL;
+    CHECK(ChaosVerifyBreachSource(game,first) && strstr(source_line,"sample=-1"));
+    FixtureTransform(first->portal,first->anchor);
+    CHECK(ChaosVerifyBreachSource(game,first) && strstr(source_line,"sample=1"));
+    hf=before_api;
     float moved[3] = {a0[0] + 100.0f, a0[1], a0[2]};
     FixtureTransform(first->portal, moved);
     CHECK(!ChaosVerifyBreachSource(game, first));
