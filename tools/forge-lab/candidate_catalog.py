@@ -20,6 +20,7 @@ REPO = RESOURCES.parents[1]
 RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/"
 # IDs refer to the immutable execution plan, independent of file or version names.
 CHANGES = {
+    "clonedivers.empire-lego-yoda": ("empire-lego-yoda", "0.2.4", "C04", "Verified local death cue with reciprocal greeting disabled"),
     "clonedivers.clean-exit": ("clean-exit", "0.3.2", "R01 R02 R03", "Task pool guard and auditable shutdown"),
     "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.4", "C05 W01", "TIE delivery and private E-Web effect"),
     "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.1.6", "W05 W06", "Cockpit rider and camera handoff"),
@@ -27,15 +28,17 @@ CHANGES = {
                                           "Voice labels, mission terminology and matched opening captions"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.8", "C07 R02",
                                         "VibeSlacker MIT melee picker with per-mission package checks"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.56", "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.57", "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
                                    "Host-controlled population, air warnings, transport and fleet lifecycle"),
     "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.11", "R04 G03",
                                     "Native and custom corpse retention with entity lifetime checks"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.3", "G08",
                                            "CowboyBingus compatibility adapter with bounded startup retries"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.16", "R01 R02 R04 R05 W01 W02 W05",
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.17", "R01 R02 R04 R05 W01 W02 W05",
                                   "Heavy SEAF combat transports with single-resolution passenger manifests"),
 }
+DEATH_WAVE = "audio/classic-lego-yoda-death.wav"
+DEATH_SHA = "f5f49f73e435113295fef77add8c4941b2b6fd7f0c1958ba1a8b3a9d038f4cef"
 VENDOR = "420d881fd496acbc6fa630b9d8af6b3e8ee1bc2d5f2c9ee7fab0066892024e1b"
 GENERATED = {"LICENSE", "UPSTREAM-README.md", "hellforge-mod.json", "icon.png",
              "vendor/vanilla_plus_megapack.dll", "vpm_compat.dll"}
@@ -70,6 +73,10 @@ def archive_inputs(path: Path, folder: Path, mid: str, version: str) -> dict:
                 if inner == "vpm_compat.dll":
                     require((folder/"build"/inner).read_bytes() == data, "stale compatibility binary")
                 continue
+            # The original cue is supplied separately to the private pack builder.
+            if mid == "clonedivers.empire-lego-yoda" and inner == DEATH_WAVE:
+                require(member_hashes[inner] == DEATH_SHA, "wrong local death cue")
+                continue
             source = folder / inner
             if inner == "src/clonedivers_em_layout.h" and not source.exists():
                 source = folder.parent / "shared" / source.name
@@ -77,6 +84,8 @@ def archive_inputs(path: Path, folder: Path, mid: str, version: str) -> dict:
                     f"{mid} changed or missing source {inner}")
         manifest = json.loads(z.read(expected_root + "/hellforge-mod.json"))
     require(manifest["id"] == mid and manifest["version"] == version, f"wrong package {mid}")
+    if mid == "clonedivers.empire-lego-yoda":
+        require(member_hashes.get(DEATH_WAVE) == DEATH_SHA, "missing local death cue")
     if folder.name == "vpm-compat":
         require({x.casefold() for x in GENERATED}.issubset(member_hashes), "incomplete adapter package")
     return {"members": member_hashes, "manifest": manifest}

@@ -28,12 +28,12 @@
     {
       "Id": "clonedivers.empire-lego-yoda",
       "Name": "Empire LEGO Yoda Death & Stormtrooper Salute",
-      "Version": "0.2.3",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/empire-lego-yoda-0.2.3.zip",
-      "Bytes": 79875,
-      "Sha256": "aec700db78d0fb10a2e08528bdfe2761242b6f33c7e4050ee67df0df036b6249",
-      "ContentHash": "ca18d80c92893b2abdadbc9180876e4f07b9eec8e000f79b49dbe4e8476457f4",
-      "Source": "Project-owned client-only SDK-20 code mod (0.2.3 cached Armor kit validation + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing; unsafe pose-only greeting disabled, short original Robot Chicken audio excerpt staged); gameplay false, coop per-player",
+      "Version": "0.2.4",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.4.zip",
+      "Bytes": 108886,
+      "Sha256": "ba9c642d8bae92edc86ffc50ddb7d4adbf9fa14780fe78389d30ebbf8fb03f39",
+      "ContentHash": "9fb2da9e4014add07b25de7798a8c9a69311751b365a9902fbd6f1ce9892aeca",
+      "Source": "Verified local death cue with reciprocal greeting disabled (0.2.4, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.56",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.56.zip",
-      "Bytes": 257473,
-      "Sha256": "6e501fe5389fcaa6ac213b1c3ffaf688353950dc3914379dac20b09b2dc2d834",
-      "ContentHash": "771013438cfb8dc381905f9d7b7ea8f52884af1fabd988d3902472eb0d67b212",
-      "Source": "Host-controlled population, air warnings, transport and fleet lifecycle (0.5.56, gameplay true)",
+      "Version": "0.5.57",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.57.zip",
+      "Bytes": 257856,
+      "Sha256": "f22e7fc9eb7690e39b9bfd322e9df6c1fd6c117ce4de5744c86688e35d6106bc",
+      "ContentHash": "3686874ea44ec11f114f4a8e98f3ccff62dc446270cccaa55a5e00922a1a9a4c",
+      "Source": "Host-controlled population, air warnings, transport and fleet lifecycle (0.5.57, gameplay true)",
       "Optional": true
     },
     {
@@ -156,12 +156,12 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.16",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.16.zip",
-      "Bytes": 152347,
-      "Sha256": "f5beb1d4632fbc03185d5c71d0ae1203bb02e76701366c3e06b3444be624dfbf",
-      "ContentHash": "119f7c87acb65c47cedbb68c2cad83669784559b4e369fdd5bf8161f64820dbd",
-      "Source": "Heavy SEAF combat transports with single-resolution passenger manifests (1.2.0-clonedivers.16, gameplay true)"
+      "Version": "1.2.0-clonedivers.17",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.17.zip",
+      "Bytes": 152722,
+      "Sha256": "2fe030d24a13d67e242061fb5d4930a4c0dac13b204e2dd7a55be0f88f913139",
+      "ContentHash": "317b302aa3347dd8172b15581597f3af04b4b2d9719e3b2cd6b2bb8c82dc98a8",
+      "Source": "Heavy SEAF combat transports with single-resolution passenger manifests (1.2.0-clonedivers.17, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
