@@ -14,11 +14,14 @@ internal static class ForgeExitEvidence
     internal const string AssistedMessage = "Forge finished closing the game. Check the last mission result before continuing.";
     internal const string UnconfirmedMessage = "The session ended, but the final game exit could not be confirmed.";
     internal sealed record Evidence(int? FinalCode, bool Assisted, bool Unconfirmed, bool Fault);
-    sealed record Observed(string Directory, int Pid, DateTimeOffset Created, Process Game);
+    sealed record Observed(string Directory, int Pid, DateTimeOffset Started, DateTimeOffset Created, Process Game);
     sealed record Receipt(string Run, int Pid, long StartedTicks, long CreatedTicks, int FinalCode);
 
     static readonly object Gate = new();
     static Observed? current;
+    static (string Directory, Receipt Value)? lastConfirmed;
+    const string Primary = "clonedivers-process-exit.json";
+    const string Recovery = "clonedivers-process-exit.recovered.json";
 
     static bool Recoverable(Exception ex) => ex is IOException or UnauthorizedAccessException or InvalidDataException
         or InvalidOperationException or ArgumentException or Win32Exception or JsonException or NotSupportedException;
@@ -57,7 +60,7 @@ internal static class ForgeExitEvidence
                 lock (Gate)
                 {
                     current?.Game.Dispose();
-                    current = new(folder, pid, start, game);
+                    current = new(folder, pid, when, start, game);
                     game = null;
                 }
             }
@@ -105,13 +108,57 @@ internal static class ForgeExitEvidence
         }
     }
 
-    static int? FinalCode(string folder, int pid, DateTimeOffset start, DateTimeOffset end)
+    static int? FinalCode(string folder, int pid, DateTimeOffset start, DateTimeOffset end, ref bool pending)
     {
-        var path = FileSafety.Child(folder, "clonedivers-process-exit.json");
+        lock (Gate)
+        {
+            // A session report can precede process signaling. Never substitute a file
+            // or a provisional zero while we still own the exact unsignaled handle.
+            if (current is { } observed && PathEquals(folder, observed.Directory))
+            {
+                pending = true;
+                if (observed.Pid != pid || observed.Started != start || observed.Created < start ||
+                    observed.Created > end || !observed.Game.WaitForExit(0)) return null;
+                observed.Game.Refresh();
+                var code = observed.Game.ExitCode;
+                observed.Game.Dispose();
+                current = null;
+                var receipt = new Receipt(Path.GetFileName(folder), pid, start.UtcTicks, observed.Created.UtcTicks, code);
+                lastConfirmed = (folder, receipt);
+                // Status and triage may run back to back. Keep the terminal code even
+                // if a stale sidecar or transient write failure prevents persistence.
+                foreach (var name in new[] { Primary, Recovery })
+                {
+                    try
+                    {
+                        var path = FileSafety.Child(folder, name);
+                        if (!File.Exists(path) && TryPersist(path, receipt)) break;
+                    }
+                    catch (Exception error) when (Recoverable(error)) { }
+                }
+                return code;
+            }
+            if (lastConfirmed is { } last && PathEquals(folder, last.Directory))
+            {
+                pending = true;
+                var saved = last.Value;
+                return saved.Pid == pid && saved.StartedTicks == start.UtcTicks &&
+                    saved.CreatedTicks <= end.UtcTicks ? saved.FinalCode : null;
+            }
+        }
+        return ReadReceipt(folder, Recovery, pid, start, end, ref pending) ??
+            ReadReceipt(folder, Primary, pid, start, end, ref pending);
+    }
+
+    static int? ReadReceipt(string folder, string name, int pid, DateTimeOffset start, DateTimeOffset end, ref bool pending)
+    {
         // An incomplete positional record can deserialize a missing FinalCode as zero.
         // Do not let a corrupt sidecar suppress the process handle or independent journal.
         try
         {
+            var path = FileSafety.Child(folder, name);
+            if (!File.Exists(path)) return null;
+            pending = true;
             if (Small(path))
             {
                 using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
@@ -127,28 +174,16 @@ internal static class ForgeExitEvidence
             }
         }
         catch (Exception error) when (Recoverable(error)) { }
-        lock (Gate)
-        {
-            if (current is not { } observed || !PathEquals(folder, observed.Directory) ||
-                observed.Pid != pid || observed.Created < start || observed.Created > end ||
-                !observed.Game.WaitForExit(0)) return null;
-            observed.Game.Refresh();
-            var code = observed.Game.ExitCode;
-            observed.Game.Dispose();
-            current = null;
-            var receipt = new Receipt(Path.GetFileName(folder), pid, start.UtcTicks, observed.Created.UtcTicks, code);
-            TryPersist(path, receipt);
-            return code;
-        }
+        return null;
     }
 
-    static void TryPersist<T>(string path, T value)
+    static bool TryPersist<T>(string path, T value)
     {
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         bool owned = false;
         try
         {
-            if (File.Exists(path)) return;
+            if (File.Exists(path)) return false;
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 owned = true;
@@ -157,8 +192,9 @@ internal static class ForgeExitEvidence
             }
             File.Move(temp, path, overwrite: false);
             owned = false;
+            return true;
         }
-        catch (Exception error) when (Recoverable(error)) { }
+        catch (Exception error) when (Recoverable(error)) { return false; }
         finally
         {
             if (owned)
@@ -211,7 +247,7 @@ internal static class ForgeExitEvidence
                 || !result.TryGetProperty("gamePid", out var process) || process.ValueKind != JsonValueKind.Number
                 || !process.TryGetInt32(out var pid) || pid <= 0)
                 return new(null, assisted, jobBusy, false);
-            try { final = FinalCode(folder, pid, start, end); }
+            try { final = FinalCode(folder, pid, start, end, ref jobBusy); }
             catch (Exception err) when (Recoverable(err)) { }
             if (final == CrashTriage.HellForgeStopExitCode) assisted = true;
             var root = Directory.GetParent(folder)?.Parent?.Parent?.FullName;

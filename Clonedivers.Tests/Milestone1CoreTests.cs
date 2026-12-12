@@ -503,6 +503,28 @@ internal static class Milestone1CoreTests
         check(Recheck() is { Kind: CrashKind.AssistedStop, ExitCode: CrashTriage.HellForgeStopExitCode },
               "The terminal process code supersedes a premature zero in the session report");
 
+        var recoveryReceipt = Path.Combine(run, "clonedivers-process-exit.recovered.json");
+        FinalReceipt(21, 7);
+        File.Copy(observed, recoveryReceipt);
+        File.WriteAllText(observed, "{");
+        check(Recheck() is { Kind: CrashKind.UnexpectedCrash, ExitCode: 7 } && File.ReadAllText(observed) == "{",
+              "A recovery receipt preserves the final code across restart and leaves a damaged original alone");
+        FinalReceipt(21, 0);
+        check(Recheck() is { Kind: CrashKind.UnexpectedCrash, ExitCode: 7 },
+              "A recovered process result outranks an older provisional receipt");
+        FinalReceipt(22, 7);
+        File.Copy(observed, recoveryReceipt, true);
+        FinalReceipt(21, 0);
+        check(Recheck().Kind == CrashKind.Clean, "A different PID's recovery cannot supplant a matching receipt");
+        File.WriteAllText(observed, "{");
+        File.WriteAllText(recoveryReceipt, "[");
+        using (var idle = JsonDocument.Parse(JsonSerializer.Serialize(new { exitCode = 0, runId = id, gamePid = 21,
+                   startedUtc = start, completedUtc = finish, gameExitedNaturally = true, jobActiveAtStop = 0 })))
+            check(ForgeExitEvidence.Read(run, idle.RootElement) is { FinalCode: null, Unconfirmed: true },
+                  "When both receipts are damaged, an idle job count cannot certify a provisional zero");
+        File.Delete(recoveryReceipt);
+        FinalReceipt(21, CrashTriage.HellForgeStopExitCode);
+
         var stopWithCrashRoot = WriteSession(dir, "hf-stop-crash", CrashTriage.HellForgeStopExitCode,
             "2026-11-25 16:29:00 [error] crash: c0000005 on thread 100 at game.dll+0x123456\n");
         var stopWithCrash = CrashTriage.AnalyzeLastSession(stopWithCrashRoot, MakeStatus(stopWithCrashRoot), "ultra");

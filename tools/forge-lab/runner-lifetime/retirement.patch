@@ -128,3 +128,26 @@
 +        }
 +    }
 +}
+diff --git a/src/HellForge.Session/PlaySession.cs b/src/HellForge.Session/PlaySession.cs
+index adad15b..6806dbf 100644
+--- a/src/HellForge.Session/PlaySession.cs
++++ b/src/HellForge.Session/PlaySession.cs
+@@ -1124,13 +1124,15 @@ sealed partial class PlaySession(PlayOptions options)
+     // (LaunchFailure.Closed), with its exit code and Windows' record of a crash kept in the result. Null while it runs.
+     string? GameClosed(string step)
+     {
++        int code;
+         try
+         {
+-            job!.Process.Refresh();
+-            if (!job.Process.HasExited) return null;
++            // Preparation already failed. Sample only a signaled handle, without
++            // adding a grace period or preempting the final cleanup observation.
++            if (RunnerLifetime.FinalCode(job!.Process, result, allowGrace: false) is not { } final) return null;
++            code = final;
+         }
+         catch (InvalidOperationException) { return null; }
+-        var code = job.Process.ExitCode;
+         result["gameExitCode"] = $"0x{code:X8}";
+         var crash = RecordWindowsCrash(code);
+         var closed = ClosedMessage(step, code, crash);

@@ -31,11 +31,29 @@ and preservation of an existing primary failure.
 - A timeout records `gameExitWaitTimedOut` and `gameExitCodeError`. A later
   signal can provide the final code without removing the timeout evidence.
   A missed signal never produces an inferred zero.
+- A preparation failure also checks the process handle before saving its
+  status. An early hint leaves the exit field empty for the final cleanup
+  observation. This path never waits for grace or replaces the first failure.
 - Read a bounded snapshot of each preselected engine log with writer sharing.
   Sharing and lock errors receive up to five 50 ms retries across the entire
   collection. Other files can still be copied after an error. Retain the first
   `engineLogError`, count failures and list successful copies separately.
   Existing selection and privacy transformations remain in the caller.
+
+## Separate launcher evidence
+
+The launcher retains the observed handle until it signals. A provisional
+zero is inconclusive even if the job count is absent. If the main receipt
+is unreadable or stale, a separate recovery receipt can preserve the
+confirmed result without overwriting the first file. Both require the
+matching run, PID and session start, and a creation time inside the session.
+An unreadable pair cannot certify a clean exit.
+
+A standalone Windows process with delayed cleanup reproduced the timing
+gap between a provisional exit status and a signaled process. The two
+Commandos title trials also showed intervals of about 1,225 and 576 ms
+before termination. Neither observation establishes how the game would
+have exited with a different runner.
 
 ## Reproduce on Windows
 

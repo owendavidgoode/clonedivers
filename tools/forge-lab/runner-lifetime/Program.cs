@@ -47,6 +47,13 @@ Check(RunnerLifetime.FinalCode(diagnostics, true, () => false, _ => true, () => 
 int spent = 0;
 bool Never(int ms) { spent += ms; return false; }
 int InvalidRead() => throw new Exception("unsignaled status consumed");
+var preparation = new JsonObject { ["status"] = "failed", ["failure"] = "preparation" };
+Check(RunnerLifetime.FinalCode(preparation, false, () => true, Never, InvalidRead) == null &&
+    spent == 0 && preparation["gameExitCode"] == null && preparation["gameExitWaitTimedOut"] == null,
+    "preparation failure does not cache a provisional zero or add a grace interval");
+Check(RunnerLifetime.FinalCode(preparation, false, () => false, ms => ms == 0, () => 7) == 7 &&
+    (string?)preparation["failure"] == "preparation",
+    "cleanup can still classify the signaled child without changing the initial failure");
 Check(RunnerLifetime.FinalCode(diagnostics, true, () => false, Never, InvalidRead) == null && spent == 0,
     "ordinary live process never delayed");
 Check(RunnerLifetime.FinalCode(diagnostics, false, () => true, Never, InvalidRead) == null && spent == 0,
