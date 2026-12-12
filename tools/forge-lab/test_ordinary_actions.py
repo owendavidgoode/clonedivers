@@ -103,19 +103,38 @@ class CaseTests(unittest.TestCase):
             if req["stage"] == "call-menu":
                 seen.append(req["nonce"])
                 self.assertTrue(req["context"]["reviewCamera"])
-                if len(seen) == 1:
-                    oa.submit(self.folder, req["nonce"], dict(action="input", observed="distant ground", input={"dy":360}))
+                if len(seen) <= 2:
+                    moves = [{"dx":-1150,"dy":900}, {"dy":360}]
+                    oa.submit(self.folder, req["nonce"], dict(action="input", observed="rock obscures ground",
+                                                             input=moves[len(seen)-1]))
                     return oa.file_review(path, deadline, check)
             return original(path, deadline, check)
 
         self.review = adjust
         self.assertTrue(self.execute(Mock(return_value={}))["qualified"])
-        self.assertEqual(len(set(seen)), 2)
+        self.assertEqual(len(set(seen)), 3)
+        self.assertEqual(self.live.input.call_args_list[-2].args[0], {"dx":-1150,"dy":900})
         self.assertEqual(self.live.input.call_args.args[0], {"dy":360})
+
+    def test_menu_rejects_overlong_pan(self):
+        original = self.review
+
+        def adjust(path, deadline, check):
+            req = json.loads(path.read_text())
+            if req["stage"] == "call-menu":
+                oa.submit(self.folder, req["nonce"], dict(action="input", observed="rock", input=move))
+                return oa.file_review(path, deadline, check)
+            return original(path, deadline, check)
+
+        self.review = adjust
+        move = {"dx":1201}
+        with self.assertRaisesRegex(RuntimeError, "only a reviewed camera"):
+            self.execute(Mock(return_value={}))
+        self.live.dial.assert_not_called()
 
     def test_menu_rejects_unreviewed_input_even_with_audio(self):
         self.pending_inputs.add("call-menu")
-        with self.assertRaisesRegex(RuntimeError, "only a reviewed vertical"):
+        with self.assertRaisesRegex(RuntimeError, "only a reviewed camera"):
             self.execute(Mock(return_value={}))
         self.live.dial.assert_not_called()
 

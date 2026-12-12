@@ -198,9 +198,10 @@ class Case:
                 action = answer['input']
                 if stage == 'call-menu':
                     require(self.mark and actions < 3 and isinstance(action, dict) and
-                            set(action) == {'dy'} and type(action['dy']) is int and 1 <= abs(action['dy']) <= 480 and
+                            action and set(action) <= {'dx', 'dy'} and
+                            all(type(delta) is int and 1 <= abs(delta) <= 1200 for delta in action.values()) and
                             isinstance(answer.get('observed'), str) and answer['observed'].strip(),
-                            'only a reviewed vertical camera adjustment is allowed here')
+                            'only a reviewed camera adjustment is allowed here')
                     self.live.input(action, self.check)
                 elif isinstance(action, dict) and 'arrow' in action:
                     require(self.record_only and stage in ('carousel', 'loadout') and

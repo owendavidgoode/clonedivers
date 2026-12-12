@@ -26,7 +26,7 @@ receipt = run_case(
 
 ## Audio placement
 
-During a marked item observation, review the call menu and terrain. A distant or obstructed field of view may be adjusted with up to three single vertical camera movements. For example, use `{"action":"input","observed":"open ground in the foreground","input":{"dy":340}}` to look down. The key holding the menu is already released. The next review captures the menu again. Verify control, availability and actual item code on this fresh image. Input at this stage is forbidden without a recorder. Multiple new matching entities invalidate deployment attribution, even if the intended shield is visible.
+During a marked item observation, review the call menu and terrain. A distant or obstructed field of view may be adjusted with up to three reviewed camera movements. Only integer horizontal and vertical mouse deltas (`dx`, `dy`) of 1 to 1,200 counts in either direction are allowed. Omit stationary axes. Keys and buttons are forbidden. For example, use `{"action":"input","observed":"open ground in the foreground","input":{"dy":340}}` to look down. The key holding the menu is already released. The next review captures the menu again. Verify control, availability and actual item code on this fresh image. Input at this stage is forbidden without a recorder. Multiple new matching entities invalidate deployment attribution, even if the intended shield is visible.
 
 ## Separate review process
 
