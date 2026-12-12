@@ -113,13 +113,15 @@ SOURCE_RULES = {
     "L01a A07": "HellForgeGameplayCatalog.cs HellForgeGameplayInstall.cs HellForgePreset.cs",
     "R08 A07": "SquadFingerprint.cs HostMutatorConfig.cs SquadReportClient.cs",
     "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs",
+    "R03 R04 Q02": "ProcessMemorySampler.cs",
     "R07 C03 C06": "HellForgePack.cs",
     "R08 C09 L02a": "Ui/ForgeUiModels.cs",
     "L02a": "Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs",
 }
 CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
 CLIENT.update({
-    "Clonedivers.Linux/LinuxForgeHost.cs": "L02a",
+    "Clonedivers.Linux/LinuxForgeHost.cs": "L02a R03 R04",
+    "Clonedivers.Linux/LinuxSupport.cs": "R03 R04 Q02",
     "Clonedivers.Linux/LinuxForgePlayer.cs": "R08 L02a",
     "Clonedivers.Linux/LinuxForgeTransport.cs": "R03 R08",
     "Clonedivers.ForgeBridge/PlayerCommands.cs": "R08 L01a",
@@ -178,8 +180,9 @@ def describe(path: str) -> tuple[str, list[str]]:
     parts = path.split("/")
     require(all(p and p not in {".", ".."} for p in parts) and "\\" not in path, f"bad source path {path}")
     if path in {"tools/forge-lab/ethan/"+leaf for leaf in ("collect.py", "prepare.py", "README.md",
-                                                          "test_collect.py", "test_prepare.py")}:
-        return "A05 Q01 Q03", ["tools/forge-lab/ethan/test_collect.py", "tools/forge-lab/ethan/test_prepare.py"]
+                                                          "test_collect.py", "test_prepare.py", "memory.py", "test_memory.py")}:
+        return "A05 Q01 Q03 R04", ["tools/forge-lab/ethan/test_collect.py", "tools/forge-lab/ethan/test_prepare.py",
+                                   "tools/forge-lab/ethan/test_memory.py"]
     if path in {"tools/forge-lab/audit_pack_audio_content.py", "tools/forge-lab/test_shell_pins.py"}:
         return "C01 C02 C03 C04 C05 A04", ["tools/forge-lab/test_shell_pins.py", "tools/forge-lab/test_audio_selection_witness.py"]
     if path in {"tools/forge-lab/retirement_memory.py", "tools/forge-lab/test_retirement_memory.py"}:
@@ -214,10 +217,17 @@ def describe(path: str) -> tuple[str, list[str]]:
         return "Q03 A07", ["tools/test-forge-companion.ps1", *RELEASE_CHECKS]
     if path == "Clonedivers/HellForgeWarbonds.cs":
         return "R08 C09", ["Clonedivers.Tests/WarbondTests.cs", "Clonedivers.Tests/AccountSyncTests.cs"]
+    if path in {"Clonedivers.Tests/SessionMemoryTests.cs", "Clonedivers.Tests/UltrakillPerfTests.cs",
+                "Clonedivers.Linux.Tests/Program.cs"}:
+        return "A02 R03 R04", ["Clonedivers.Tests/SessionMemoryTests.cs", "Clonedivers.Linux.Tests/Program.cs",
+                               *RELEASE_CHECKS]
     if path in CLIENT:
         tests = CLIENT_CHECKS[parts[0]]
         if "L02a" in CLIENT[path].split():
             tests = [*tests, "Clonedivers.Tests/LauncherRedesignTests.cs"]
+        if path in {"Clonedivers/ProcessMemorySampler.cs", "Clonedivers.Linux/LinuxForgeHost.cs",
+                    "Clonedivers.Linux/LinuxSupport.cs"}:
+            tests = [*tests, "Clonedivers.Tests/SessionMemoryTests.cs", "Clonedivers.Linux.Tests/Program.cs"]
         return CLIENT[path], tests
     if path.startswith("forge-mods/") and len(parts) >= 3 and parts[1] in COMPONENTS:
         folder = parts[1]

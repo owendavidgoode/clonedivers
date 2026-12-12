@@ -96,10 +96,11 @@ def prepare(first: Path, second: Path, destination: Path):
         guide = guide.replace(label, receipt["files"][path]["sha256"])
     guide = guide.replace("Replace the sample paths and both checksums.",
                           "Replace the sample paths and independently confirm both prefilled checksums.")
-    for name in ("collect.py", "test_collect.py"):
+    tools = ("collect.py", "test_collect.py", "memory.py", "test_memory.py")
+    for name in tools:
         (dest/name).write_bytes((root/name).read_bytes())
     (dest/"README.md").write_text(guide, encoding="utf-8", newline="\n")
-    receipt["tools"] = {key: digest(dest/key) for key in ("collect.py", "test_collect.py", "README.md")}
+    receipt["tools"] = {key: digest(dest/key) for key in (*tools, "README.md")}
     (dest/"candidate.json").write_text(json.dumps(receipt, indent=2, sort_keys=True)+"\n", encoding="utf-8", newline="\n")
     print("Evidence kit only. Portable and installer remain separate. No Linux runtime acceptance.")
     print("candidate.json SHA256", digest(dest/"candidate.json"))

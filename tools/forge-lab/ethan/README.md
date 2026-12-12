@@ -16,6 +16,7 @@ forge="$HOME/qa/dedicated/pfx/drive_c/HellForge"
 launcher_sha='replace-with-reviewed-launcher-digest'
 bridge_sha='replace-with-reviewed-bridge-digest'
 python3 -B "$qa/test_collect.py" || exit 1
+python3 -B "$qa/test_memory.py" || exit 1
 results=$(mktemp -d "$HOME/forge-checks.XXXXXXXX") || exit 1
 cd "$results" || exit 1
 common=(--app "$app" --forge "$forge" --launcher-sha256 "$launcher_sha" --bridge-sha256 "$bridge_sha")
@@ -43,6 +44,31 @@ unset run
 
 Modes are `regular`, `clonedivers`, `commandos` and `empire`. Use `full`, `lighter`, `reduced1024`, `reduced512` or `potato256`. Progression can be `sync`, `existing` or `skip`. Observations are manual. The tool does not infer a visible ship, mission, purchased content or rendered tier from the launcher’s status. A failed launch without a complete record remains a failure. Keep a short local note with the stage and whether the next normal attempt succeeded.
 
+## Optional local memory comparison
+
+Use a separate run for this check. Keep the same Forge launcher open throughout. Start with no game running or launching.
+
+1. In **Settings**, choose **Save Report…** and note the newly saved ZIP. This is the idle snapshot. Launch one game. Record the mode, tier and times of the ship, missions and returns in your own notes.
+2. Quit through the game menu. Wait for Forge to report that the session has ended. Save a second report immediately. Keep the launcher open, leave the game closed and wait at least five full minutes after saving.
+3. Save a third report. Compare the three local ZIPs from the private results directory. Enter paths in order when prompted. Keep the ZIPs private. They include more diagnostic information than this comparison needs.
+
+```bash
+read -r -p "Idle report path " idle
+read -r -p "Ended report path " ended
+read -r -p "Five-minute report path " after
+python3 -B "$qa/memory.py" --idle "$idle" --ended "$ended" --after "$after" --out memory-01.json
+unset idle ended after
+```
+
+The reader opens only `memory-telemetry.json` in each ZIP. Exit 0 indicates consistent observations, 1 indicates incomplete evidence and 2 indicates refused input. In a coherent comparison, `afterMinusIdleSystemBytes` gives each available system counter’s change from idle to the final report. An incomplete run still deserves review. Keep the first failure. Any restart, new session or changed build needs a fresh comparison.
+
+The launcher samples about every 15 seconds while active and retains the latest 512 points. The first and last samples can fall outside the game process lifetime. A missing or ambiguous process splits a series. A match by name alone cannot establish ownership or prove that cleanup succeeded. Compare report-time system memory separately from the last in-game readings. Retained system memory can include other applications and caches.
+
+- Anonymous, file-backed and shared resident memory are components of RSS. Avoid adding them to RSS again. Swap is separate. Missing values appear as `null`. See [Linux process and memory counters](https://docs.kernel.org/filesystems/proc.html).
+- Requested GPU buffers and resident GPU storage can overlap. Compare the columns separately. Each depends on the driver and kernel. See [DRM client usage statistics](https://docs.kernel.org/gpu/drm-usage-stats.html).
+
+This comparison cannot establish frame pacing, identify a leak or certify a build.
+
 ## Remaining evidence
 
-This collector does not record audio, video, inputs, system metrics or private chat. Windows WASAPI controls cannot qualify Proton. Listen and report only your own observations unless a separate approved game-only audio route has demonstrated isolation using simultaneous independent tones on this machine. Never use desktop mix or microphone. Repeat quiet, crowded and wrong-item controls separately. Keep performance sampling separate and approved. Compare matched conditions at idle, ship, mission, return and after exit. Include frame times, resident memory, video memory, shared GPU memory and swap where available. Missing telemetry stays unknown. One successful run does not establish long-session stability, crash recovery or cross-platform co-op.
+The separate run collector `collect.py` does not record audio, video, inputs, system metrics or private chat. Windows WASAPI controls cannot qualify Proton. Listen and report only your own observations unless a separate approved game-only audio route has demonstrated isolation using simultaneous independent tones on this machine. Never use desktop mix or microphone. Repeat quiet, crowded and wrong-item controls separately. Keep performance sampling separate and approved. Compare matched conditions at idle, ship, mission, return and after exit. Include frame times, resident memory, video memory, shared GPU memory and swap where available. Missing telemetry stays unknown. One successful run does not establish long-session stability, crash recovery or cross-platform co-op.

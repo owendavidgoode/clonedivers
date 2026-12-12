@@ -14,6 +14,7 @@ internal static class UltrakillPerfTests
         var area = Path.Combine(root, "v220-ultrakill-perf");
         Directory.CreateDirectory(area);
 
+        SessionMemoryTests.Run(area, check);
         await TestPackArtifactEngineAsync(Path.Combine(area, "engine"), check);
         TestPinnedPackCatalogImmutability(check);
         TestHostMutatorUltrakillContract(Path.Combine(area, "host-options"), check);

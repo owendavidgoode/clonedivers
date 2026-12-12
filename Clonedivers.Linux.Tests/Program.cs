@@ -91,10 +91,18 @@ try
         var all = string.Join("\n", zip.Entries.Select(e => Contents(e.FullName)));
         Check(!all.Contains("secret-") && !all.Contains(supportHome) && !all.Contains("76561198000000000"), "report redacts home paths, Steam IDs, credentials and URL queries without exporting settings tokens");
         Check(Contents("session.txt").Contains("unknown"), "missing Proton version is reported as unknown");
+        using var memoryJson = JsonDocument.Parse(Contents("memory-telemetry.json"));
+        Check(memoryJson.RootElement.GetProperty("History").ValueKind == JsonValueKind.Null,
+            "a report without a Forge tracker cannot claim a session history");
     }
     Throws<IOException>(() => LinuxSupport.SaveReport(null, supportSettings, supportZip, supportConfig, supportHome), "support export never overwrites an existing report");
+    var memoryFixture = new SessionMemoryTracker();
+    memoryFixture.Ingest(new(DateTimeOffset.UnixEpoch, new SystemMemorySnapshot(2048, 0, 0, 0, 0, 0),
+        [new ProcessMemorySample(45, "helldivers2.exe", 123, 456, 0, 0, DrmResidentVramBytes: 0)]));
+    var reportSample = memoryFixture.ExportReport();
     var forgeZip = LinuxSupport.SaveReport(null, supportSettings, Path.Combine(root, "forge-support.zip"), supportConfig, supportHome,
-        new LinuxSupport.ForgeReport(supportHome + "/forge", "clonedivers", new { mods = new[] { "fixture.mod" }, Running = false }, "connection unavailable"));
+        new LinuxSupport.ForgeReport(supportHome + "/forge", "clonedivers", new { mods = new[] { "fixture.mod" }, Running = false },
+            "connection unavailable", reportSample.Summary) { MemoryHistory = reportSample.History });
     using (var zip = ZipFile.OpenRead(forgeZip))
     {
         using var reader = new StreamReader(zip.GetEntry("report.json")!.Open()); using var json = JsonDocument.Parse(reader.ReadToEnd());
@@ -103,6 +111,22 @@ try
         Check(json.RootElement.GetProperty("Forge").GetProperty("ObservedState").GetProperty("mods")[0].GetString() == "fixture.mod" &&
             !json.RootElement.GetProperty("Forge").GetProperty("InstallRoot").GetString()!.Contains(supportHome), "Forge report retains observed mods while redacting owner paths");
         Check(zip.GetEntry("proton.log") == null, "Forge report excludes unrelated Steam Proton recordings");
+        Check(!json.RootElement.GetProperty("Forge").TryGetProperty("MemoryHistory", out _),
+            "the report index does not duplicate the timeline");
+        using var memoryReader = new StreamReader(zip.GetEntry("memory-telemetry.json")!.Open());
+        using var timeline = JsonDocument.Parse(memoryReader.ReadToEnd());
+        var memoryEntry = timeline.RootElement;
+        var memoryHistory = memoryEntry.GetProperty("History");
+        var sample = memoryHistory.GetProperty("Samples")[0];
+        Check(memoryHistory.GetProperty("Format").GetInt32() == 1 &&
+              memoryHistory.GetProperty("SampleCount").GetInt32() == 1 &&
+              memoryEntry.GetProperty("ForgeSessionMemory").GetProperty("SampleCount").GetInt32() == 1 &&
+              memoryEntry.GetProperty("CapturedAtReportUtc").GetProperty("CapturedUtc").GetDateTimeOffset() > DateTimeOffset.UnixEpoch,
+            "saved report includes a separate observation and the frozen session series");
+        Check(sample.GetProperty("GamesObserved").GetInt32() == 1 && sample.GetProperty("AvailableRamBytes").GetUInt64() == 0 &&
+              sample.GetProperty("DrmResidentVramBytes").GetUInt64() == 0 && sample.GetProperty("DrmResidentGttBytes").ValueKind == JsonValueKind.Null &&
+              !sample.TryGetProperty("Name", out _) && !sample.TryGetProperty("Pid", out _),
+            "saved memory samples preserve measured zeros, omitted counters and identity boundaries");
     }
     var oversized = Path.Combine(root, "large.log"); File.WriteAllText(oversized, new string('x', 100000));
     Check(LinuxSupport.Tail(oversized, 64).Length < 128, "log collection reads a bounded tail instead of loading a full large log");

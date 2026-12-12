@@ -112,7 +112,13 @@ public static class LinuxSupport
         _ => node?.DeepClone()
     };
 
-    public sealed record ForgeReport(string? InstallRoot, string Mode, object? ObservedState, string? Error, object? SessionMemory = null);
+    public sealed record ForgeReport(string? InstallRoot, string Mode, object? ObservedState, string? Error, object? SessionMemory = null)
+    {
+        // Keep the time series in the local memory entry only.
+        [System.Text.Json.Serialization.JsonIgnore]
+        public SessionMemoryHistory? MemoryHistory { get; init; }
+    }
+
     public static string SaveReport(string? gameDir, Settings settings, string? output = null, string? configDirectory = null, string? home = null, ForgeReport? forge = null)
     {
         var config = configDirectory ?? PlatformPaths.ConfigDirectory;
@@ -152,7 +158,8 @@ public static class LinuxSupport
             Add("memory-telemetry.json", JsonSerializer.Serialize(new
             {
                 CapturedAtReportUtc = ProcessMemorySampler.CaptureObservation(includeSessionProcesses: true),
-                ForgeSessionMemory = forge?.SessionMemory
+                ForgeSessionMemory = forge?.SessionMemory,
+                History = forge?.MemoryHistory
             }, Json));
             try
             {

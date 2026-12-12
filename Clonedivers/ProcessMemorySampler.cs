@@ -13,7 +13,11 @@ public sealed record SystemMemorySnapshot(
     ulong SwapUsedBytes,
     ulong CommittedBytes,
     ulong CommitLimitBytes,
-    ulong? LinuxUnattributedBytes = null);
+    ulong? LinuxUnattributedBytes = null)
+{
+    public bool AvailableRamObserved { get; init; } = TotalRamBytes > 0;
+    public bool SwapObserved { get; init; } = TotalRamBytes > 0;
+}
 
 public sealed record ProcessMemorySample(
     int Pid,
@@ -28,7 +32,15 @@ public sealed record ProcessMemorySample(
     ulong? DrmResidentVramBytes = null,
     ulong? DrmResidentGttBytes = null,
     ulong? AmdEvictedVramBytes = null,
-    int Threads = 0);
+    int Threads = 0)
+{
+    public bool WorkingSetObserved { get; init; } = true;
+    public bool PeakWorkingSetObserved { get; init; } = true;
+    public bool PrivateObserved { get; init; } = true;
+    public ulong? DrmTotalVramBytes { get; init; }
+    public ulong? DrmTotalGttBytes { get; init; }
+    public bool SwapObserved { get; init; } = true;
+}
 
 public sealed record SessionMemoryObservation(
     DateTimeOffset CapturedUtc,
@@ -60,48 +72,57 @@ public static class ProcessMemorySampler
         return new(0, 0, 0, 0, 0, 0);
     }
 
+    // Keep "zero" distinct from "not present". The proc fields are independent
+    // measurements. In particular VmData is not a substitute for a reported zero RssAnon.
+    static ulong? ProcBytes(string text, string key)
+    {
+        var match = Regex.Match(text, $@"^{Regex.Escape(key)}:[ \t]*([0-9]+)[ \t]*kB[ \t]*\r?$",
+            RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return match.Success && ulong.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture,
+            out var kib) && kib <= ulong.MaxValue / 1024UL ? kib * 1024UL : null;
+    }
+
     public static SystemMemorySnapshot ParseLinuxMemInfo(string? memInfoText)
     {
         if (string.IsNullOrWhiteSpace(memInfoText))
             return new(0, 0, 0, 0, 0, 0);
 
-        ulong FieldBytes(string key)
-        {
-            var match = Regex.Match(memInfoText, $@"^{Regex.Escape(key)}:\s*(\d+)\s*kB", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-            return match.Success && ulong.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var kb)
-                ? kb * 1024UL
-                : 0UL;
-        }
+        ulong? Read(string key) => ProcBytes(memInfoText, key);
+        ulong total = Read("MemTotal") ?? 0;
+        ulong? free = Read("MemFree");
+        ulong? available = Read("MemAvailable");
+        ulong? swap = Read("SwapTotal");
+        ulong? swapFree = Read("SwapFree");
+        bool knownSwap = swap.HasValue && swapFree.HasValue && swapFree <= swap;
 
-        bool hasMemFree = Regex.IsMatch(memInfoText, @"^MemFree:\s*\d+\s*kB", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-        ulong memTotal = FieldBytes("MemTotal");
-        ulong memFree = FieldBytes("MemFree");
-        ulong memAvail = FieldBytes("MemAvailable");
-        if (memAvail == 0) memAvail = memFree;
-        ulong swapTotal = FieldBytes("SwapTotal");
-        ulong swapFree = FieldBytes("SwapFree");
-        ulong swapUsed = swapTotal > swapFree ? swapTotal - swapFree : 0UL;
-        ulong committed = FieldBytes("Committed_AS");
-        ulong commitLimit = FieldBytes("CommitLimit");
-        ulong anonPages = FieldBytes("AnonPages");
-        ulong cached = FieldBytes("Cached");
-        ulong buffers = FieldBytes("Buffers");
-        ulong sreclaimable = FieldBytes("SReclaimable");
-
-        // Estimate physical RAM not accounted for by AnonPages + page cache (Cached already includes Shmem) + Buffers + SReclaimable.
-        // Uses MemTotal - MemFree rather than MemTotal - MemAvailable so reclaimable page cache is never subtracted twice.
+        // Cached already includes Shmem. Use physically occupied RAM, not
+        // MemAvailable, to avoid subtracting reclaimable cache twice.
         ulong? unattributed = null;
-        if (memTotal > 0 && hasMemFree && memTotal >= memFree)
+        if (total > 0 && free is ulong f && f <= total && Read("AnonPages") is ulong anon &&
+            Read("Cached") is ulong cached && Read("Buffers") is ulong buffers &&
+            Read("SReclaimable") is ulong reclaimable)
         {
-            ulong physUsed = memTotal - memFree;
-            ulong accounted = anonPages + cached + buffers + sreclaimable;
-            unattributed = physUsed > accounted ? physUsed - accounted : 0UL;
+            ulong used = total - f;
+            UInt128 accounted = (UInt128)anon + cached + buffers + reclaimable;
+            unattributed = used > accounted ? used - (ulong)accounted : 0UL;
         }
 
-        return new(memTotal, memAvail, swapTotal, swapUsed, committed, commitLimit, unattributed);
+        bool knownAvailable = total > 0 && available.HasValue && available <= total;
+        // Keep the existing free-RAM fallback for callers of the numeric property.
+        // Free and available RAM have different meanings in the diagnostic series.
+        return new(total, knownAvailable ? available.GetValueOrDefault() : free ?? 0, swap ?? 0,
+            knownSwap ? (swap - swapFree).GetValueOrDefault() : 0,
+            Read("Committed_AS") ?? 0, Read("CommitLimit") ?? 0, unattributed)
+        {
+            AvailableRamObserved = knownAvailable,
+            SwapObserved = knownSwap
+        };
     }
 
-    public static ProcessMemorySample? ParseLinuxProcProcess(int pid, string procRoot = "/proc")
+    public static ProcessMemorySample? ParseLinuxProcProcess(int pid, string procRoot = "/proc") =>
+        ReadLinuxProcess(pid, procRoot, sessionOnly: false);
+
+    static ProcessMemorySample? ReadLinuxProcess(int pid, string procRoot, bool sessionOnly)
     {
         if (pid <= 0 || string.IsNullOrWhiteSpace(procRoot)) return null;
         var procDir = Path.Combine(procRoot, pid.ToString(CultureInfo.InvariantCulture));
@@ -129,51 +150,66 @@ public static class ProcessMemorySampler
             }
         }
 
-        long FieldBytes(string key)
-        {
-            var match = Regex.Match(statusText, $@"^{Regex.Escape(key)}:\s*(\d+)\s*kB", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-            return match.Success && long.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var kb)
-                ? kb * 1024L
-                : 0L;
-        }
+        // Avoid per-descriptor work for incidental processes when sampling a session.
+        if (sessionOnly && !IsRelevantSessionProcessName(name)) return null;
+        long? FieldBytes(string key) => ProcBytes(statusText, key) is ulong bytes && bytes <= long.MaxValue
+            ? (long)bytes : null;
 
-        long vmRss = FieldBytes("VmRSS");
-        long vmHwm = FieldBytes("VmHWM");
-        long rssAnon = FieldBytes("RssAnon");
-        long rssFile = FieldBytes("RssFile");
-        long rssShmem = FieldBytes("RssShmem");
-        long vmSwap = FieldBytes("VmSwap");
-        long vmData = FieldBytes("VmData");
+        var vmRss = FieldBytes("VmRSS");
+        var vmHwm = FieldBytes("VmHWM");
+        var rssAnon = FieldBytes("RssAnon");
+        var rssFile = FieldBytes("RssFile");
+        var rssShmem = FieldBytes("RssShmem");
+        var vmSwap = FieldBytes("VmSwap");
+        // Preserve the legacy fallback only on kernels with no anonymous RSS counter.
+        long privateEstimate = rssAnon is long anon && anon <= long.MaxValue - (vmSwap ?? 0)
+            ? anon + (vmSwap ?? 0)
+            : FieldBytes("VmData") ?? 0;
         int threads = 0;
         var threadsMatch = Regex.Match(statusText, @"^Threads:\s*(\d+)", RegexOptions.Multiline);
         if (threadsMatch.Success) _ = int.TryParse(threadsMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out threads);
 
-        var (drmVram, drmGtt, evictedVram) = ReadLinuxDrmFdInfo(Path.Combine(procDir, "fdinfo"));
+        var drm = ReadDrm(Path.Combine(procDir, "fdinfo"));
 
         return new ProcessMemorySample(
             Pid: pid,
             Name: name,
-            WorkingSetBytes: vmRss,
-            PeakWorkingSetBytes: vmHwm > 0 ? vmHwm : vmRss,
-            PrivateBytes: rssAnon > 0 ? rssAnon + vmSwap : vmData,
-            PagefileOrSwapBytes: vmSwap,
+            WorkingSetBytes: vmRss ?? 0,
+            PeakWorkingSetBytes: vmHwm ?? vmRss ?? 0,
+            PrivateBytes: privateEstimate,
+            PagefileOrSwapBytes: vmSwap ?? 0,
             LinuxRssAnonBytes: rssAnon,
             LinuxRssFileBytes: rssFile,
             LinuxRssShmemBytes: rssShmem,
-            DrmResidentVramBytes: drmVram,
-            DrmResidentGttBytes: drmGtt,
-            AmdEvictedVramBytes: evictedVram,
-            Threads: threads);
+            DrmResidentVramBytes: drm.Vram,
+            DrmResidentGttBytes: drm.Gtt,
+            AmdEvictedVramBytes: drm.Evicted,
+            Threads: threads)
+        {
+            WorkingSetObserved = vmRss.HasValue,
+            PeakWorkingSetObserved = vmHwm.HasValue || vmRss.HasValue,
+            PrivateObserved = rssAnon.HasValue && vmSwap.HasValue && rssAnon <= long.MaxValue - vmSwap,
+            SwapObserved = vmSwap.HasValue,
+            DrmTotalVramBytes = drm.TotalVram,
+            DrmTotalGttBytes = drm.TotalGtt
+        };
     }
 
     public static (ulong? ResidentVramBytes, ulong? ResidentGttBytes, ulong? AmdEvictedVramBytes) ReadLinuxDrmFdInfo(
         string fdInfoDirectory,
         Func<FileSystemInfo, string?>? resolveFdTarget = null)
     {
-        if (!Directory.Exists(fdInfoDirectory))
-            return (null, null, null);
+        var usage = ReadDrm(fdInfoDirectory, resolveFdTarget);
+        return (usage.Vram, usage.Gtt, usage.Evicted);
+    }
 
-        var clients = new Dictionary<string, (ulong Vram, ulong Gtt, ulong Evicted)>(StringComparer.Ordinal);
+    readonly record struct DrmUsage(ulong? Vram, ulong? Gtt, ulong? Evicted, ulong? TotalVram, ulong? TotalGtt);
+
+    static DrmUsage ReadDrm(string fdInfoDirectory, Func<FileSystemInfo, string?>? resolveFdTarget = null)
+    {
+        if (!Directory.Exists(fdInfoDirectory)) return default;
+
+        var clients = new Dictionary<(string Device, ulong Client), DrmUsage>();
         try
         {
             IEnumerable<string> candidateFdInfos;
@@ -200,59 +236,63 @@ public static class ProcessMemorySampler
             foreach (var fdFile in candidateFdInfos)
             {
                 var text = ReadHeadSafe(fdFile, 8192);
-                if (string.IsNullOrEmpty(text) || !text.Contains("drm-client-id:", StringComparison.Ordinal))
-                    continue;
+                if (string.IsNullOrEmpty(text)) return default;
+                if (!text.Contains("drm-", StringComparison.Ordinal)) continue;
+                var id = Regex.Match(text, @"^drm-client-id:[ \t]*([0-9]+)[ \t]*\r?$", RegexOptions.Multiline);
+                if (!id.Success || !ulong.TryParse(id.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture,
+                        out var clientId)) return default;
+                var pdev = Regex.Match(text, @"^drm-pdev:[ \t]*(\S+)", RegexOptions.Multiline);
+                var clientKey = (pdev.Groups[1].Value.ToLowerInvariant(), clientId);
 
-                var clientMatch = Regex.Match(text, @"^drm-client-id:\s*(\S+)", RegexOptions.Multiline);
-                if (!clientMatch.Success) continue;
-                var pdevMatch = Regex.Match(text, @"^drm-pdev:\s*(\S+)", RegexOptions.Multiline);
-                var clientKey = (pdevMatch.Success ? pdevMatch.Groups[1].Value : "gpu") + "#" + clientMatch.Groups[1].Value;
-
-                ulong vram = ParseDrmSizeBytes(text, "drm-resident-vram") ?? ParseDrmSizeBytes(text, "drm-memory-vram") ?? 0UL;
-                ulong gtt = ParseDrmSizeBytes(text, "drm-resident-gtt") ?? ParseDrmSizeBytes(text, "drm-memory-gtt") ?? 0UL;
-                ulong evicted = ParseDrmSizeBytes(text, "amd-evicted-vram") ?? 0UL;
-
-                if (clients.TryGetValue(clientKey, out var existing))
-                {
-                    clients[clientKey] = (
-                        Math.Max(existing.Vram, vram),
-                        Math.Max(existing.Gtt, gtt),
-                        Math.Max(existing.Evicted, evicted));
-                }
-                else
-                {
-                    clients[clientKey] = (vram, gtt, evicted);
-                }
+                ulong? vram = ParseDrmSizeBytes(text, "drm-resident-vram") ?? ParseDrmSizeBytes(text, "drm-memory-vram");
+                ulong? gtt = ParseDrmSizeBytes(text, "drm-resident-gtt") ?? ParseDrmSizeBytes(text, "drm-memory-gtt");
+                ulong? evicted = ParseDrmSizeBytes(text, "amd-evicted-vram");
+                clients.TryGetValue(clientKey, out var prior);
+                clients[clientKey] = new(Greater(prior.Vram, vram), Greater(prior.Gtt, gtt),
+                    Greater(prior.Evicted, evicted), Greater(prior.TotalVram, ParseDrmSizeBytes(text, "drm-total-vram")),
+                    Greater(prior.TotalGtt, ParseDrmSizeBytes(text, "drm-total-gtt")));
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-
-        if (clients.Count == 0)
-            return (null, null, null);
-
-        ulong totalVram = 0, totalGtt = 0, totalEvicted = 0;
-        foreach (var entry in clients.Values)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            totalVram += entry.Vram;
-            totalGtt += entry.Gtt;
-            totalEvicted += entry.Evicted;
+            return default;
         }
-        return (totalVram, totalGtt, totalEvicted > 0 ? totalEvicted : null);
+
+        if (clients.Count == 0) return default;
+        return new(Total(clients.Values.Select(x => x.Vram)), Total(clients.Values.Select(x => x.Gtt)),
+            Total(clients.Values.Select(x => x.Evicted)), Total(clients.Values.Select(x => x.TotalVram)),
+            Total(clients.Values.Select(x => x.TotalGtt)));
+
+        // Duplicate descriptors share a client. A distinct client without a
+        // counter makes that total unknown, even if another client has a value.
+        static ulong? Greater(ulong? a, ulong? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
+        static ulong? Total(IEnumerable<ulong?> values)
+        {
+            ulong total = 0;
+            foreach (var item in values)
+            {
+                if (!item.HasValue || item.Value > ulong.MaxValue - total) return null;
+                total += item.Value;
+            }
+            return total;
+        }
     }
 
     static ulong? ParseDrmSizeBytes(string text, string key)
     {
-        var match = Regex.Match(text, $@"^{Regex.Escape(key)}:\s*(\d+)(?:\s*(KiB|kB|MiB|MB|GiB|GB|B))?", RegexOptions.Multiline | RegexOptions.IgnoreCase);
-        if (!match.Success || !ulong.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var raw))
+        var match = Regex.Match(text, $@"^{Regex.Escape(key)}:[ \t]*([0-9]+)[ \t]*(KiB|kB|MiB|MB|GiB|GB|B)?[ \t]*\r?$",
+            RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (!match.Success || !ulong.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture,
+                out var raw))
             return null;
-        var unit = match.Groups[2].Success ? match.Groups[2].Value : "B";
-        return unit.ToUpperInvariant() switch
+        ulong scale = match.Groups[2].Value.ToUpperInvariant() switch
         {
-            "KIB" or "KB" => raw * 1024UL,
-            "MIB" or "MB" => raw * 1024UL * 1024UL,
-            "GIB" or "GB" => raw * 1024UL * 1024UL * 1024UL,
-            _ => raw
+            "KIB" or "KB" => 1UL << 10,
+            "MIB" or "MB" => 1UL << 20,
+            "GIB" or "GB" => 1UL << 30,
+            _ => 1
         };
+        return raw <= ulong.MaxValue / scale ? raw * scale : null;
     }
 
     public static ProcessMemorySample? SampleProcess(Process process, string linuxProcRoot = "/proc")
@@ -334,9 +374,8 @@ public static class ProcessMemorySampler
                         if (!int.TryParse(Path.GetFileName(dir), NumberStyles.None, CultureInfo.InvariantCulture, out var pid))
                             continue;
                         if (samples.Any(s => s.Pid == pid)) continue;
-                        var candidate = ParseLinuxProcProcess(pid, linuxProcRoot);
-                        if (candidate != null && IsRelevantSessionProcessName(candidate.Name))
-                            samples.Add(candidate);
+                        var candidate = ReadLinuxProcess(pid, linuxProcRoot, sessionOnly: true);
+                        if (candidate != null) samples.Add(candidate);
                     }
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -377,6 +416,7 @@ public static class ProcessMemorySampler
     static SystemMemorySnapshot CaptureWindowsSystemMemory()
     {
         ulong totalRam = 0, availRam = 0, swapTotal = 0, swapUsed = 0, committed = 0, commitLimit = 0;
+        bool observedSwap = false;
         try
         {
             var mem = new WinMemoryStatusEx { Length = (uint)Marshal.SizeOf<WinMemoryStatusEx>() };
@@ -407,10 +447,11 @@ public static class ProcessMemorySampler
             {
                 swapTotal = pfTotalPages * page;
                 swapUsed = pfUsedPages * page;
+                observedSwap = true;
             }
         }
         catch { }
-        return new(totalRam, availRam, swapTotal, swapUsed, committed, commitLimit);
+        return new(totalRam, availRam, swapTotal, swapUsed, committed, commitLimit) { SwapObserved = observedSwap };
     }
 
     static string ReadHeadSafe(string path, int maxBytes)
@@ -499,11 +540,32 @@ public static class ProcessMemorySampler
 }
 
 /// <summary>
+/// Bounded counters from the same observations already used for the launcher summary.
+/// A segment identifies uninterrupted observations of one game PID, not proof of process ownership.
+/// No process names, identifiers, commands, paths or input events are included in these rows.
+/// </summary>
+public sealed record SessionMemoryPoint(
+    DateTimeOffset CapturedUtc, ulong? AvailableRamBytes, ulong? SystemSwapUsedBytes,
+    ulong? LinuxUnattributedBytes, int GamesObserved, int? Segment, long? WorkingSetBytes,
+    long? AnonymousResidentBytes, long? FileResidentBytes, long? SharedResidentBytes,
+    long? PagefileOrSwapBytes, ulong? DrmResidentVramBytes, ulong? DrmResidentGttBytes,
+    ulong? AmdEvictedVramBytes, ulong? DrmTotalVramBytes, ulong? DrmTotalGttBytes);
+
+public sealed record SessionMemoryHistory(int Format, int SampleCount, int Omitted, SessionMemoryPoint[] Samples);
+
+/// <summary>
 /// Bounded per-session memory high-water tracker sampled periodically during active gameplay sessions.
 /// </summary>
 public sealed class SessionMemoryTracker
 {
     readonly object gate = new();
+    const int HistoryCapacity = 512;
+    readonly Queue<SessionMemoryPoint> history = new();
+    long revision;
+    int? priorPid;
+    int segment;
+    bool hasAvailable, hasSystemSwap, hasGameSwap, hasVram, hasGtt, hasEvicted;
+    bool hasWorkingSet, hasPrivate;
     DateTimeOffset lastSampleUtc = DateTimeOffset.MinValue;
 
     public int SampleCount { get; private set; }
@@ -524,6 +586,12 @@ public sealed class SessionMemoryTracker
     {
         lock (gate)
         {
+            revision++;
+            priorPid = null;
+            segment = 0;
+            history.Clear();
+            hasAvailable = hasSystemSwap = hasGameSwap = hasVram = hasGtt = hasEvicted = false;
+            hasWorkingSet = hasPrivate = false;
             lastSampleUtc = DateTimeOffset.MinValue;
             SampleCount = 0;
             StartObservation = null;
@@ -541,19 +609,64 @@ public sealed class SessionMemoryTracker
         }
     }
 
-    public bool TrySample(bool force = false, string linuxProcRoot = "/proc")
+    public bool TrySample(bool force = false, string linuxProcRoot = "/proc") =>
+        TrySample(force, () => ProcessMemorySampler.CaptureObservation(linuxProcRoot, includeSessionProcesses: true));
+
+    internal bool TrySample(bool force, Func<SessionMemoryObservation> capture)
     {
         var now = DateTimeOffset.UtcNow;
+        long ticket;
         lock (gate)
         {
             if (!force && SampleCount > 0 && now - lastSampleUtc < TimeSpan.FromSeconds(15))
                 return false;
             lastSampleUtc = now;
+            ticket = ++revision;
         }
 
-        var obs = ProcessMemorySampler.CaptureObservation(linuxProcRoot, includeSessionProcesses: true);
-        Ingest(obs);
-        return true;
+        // A slow system query can finish after a new launch or a later sample.
+        // Discard that result instead of recording it against another session.
+        var obs = capture();
+        lock (gate)
+        {
+            if (ticket != revision) return false;
+            Ingest(obs);
+            return true;
+        }
+    }
+
+    public SessionMemoryHistory ExportHistory()
+    {
+        lock (gate)
+            return new(1, SampleCount, SampleCount - history.Count, history.ToArray());
+    }
+
+    static bool IsGame(ProcessMemorySample sample) =>
+        string.Equals(sample.Name, "helldivers2.exe", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(sample.Name, "helldivers2", StringComparison.OrdinalIgnoreCase);
+
+    ProcessMemorySample? Remember(SessionMemoryObservation observation)
+    {
+        int count = 0;
+        ProcessMemorySample? game = null;
+        foreach (var process in observation.Processes)
+        {
+            if (!IsGame(process)) continue;
+            game = ++count == 1 ? process : null;
+        }
+        if (game != null && game.Pid != priorPid) segment++;
+        priorPid = game?.Pid;
+
+        if (history.Count == HistoryCapacity) history.Dequeue();
+        var sys = observation.System;
+        history.Enqueue(new(observation.CapturedUtc, sys.AvailableRamObserved ? sys.AvailableRamBytes : null,
+            sys.SwapObserved ? sys.SwapUsedBytes : null, sys.LinuxUnattributedBytes, count, game == null ? null : segment,
+            game is { WorkingSetObserved: true } ? game.WorkingSetBytes : null, game?.LinuxRssAnonBytes,
+            game?.LinuxRssFileBytes, game?.LinuxRssShmemBytes,
+            game is { SwapObserved: true } ? game.PagefileOrSwapBytes : null,
+            game?.DrmResidentVramBytes, game?.DrmResidentGttBytes, game?.AmdEvictedVramBytes,
+            game?.DrmTotalVramBytes, game?.DrmTotalGttBytes));
+        return game;
     }
 
     public void Ingest(SessionMemoryObservation observation)
@@ -561,38 +674,42 @@ public sealed class SessionMemoryTracker
         ArgumentNullException.ThrowIfNull(observation);
         lock (gate)
         {
-            if (SampleCount == 0)
+            revision++;
+            if (SampleCount == 0) StartObservation = observation;
+            if (observation.System.AvailableRamObserved)
             {
-                StartObservation = observation;
-                MinSystemAvailableRamBytes = observation.System.AvailableRamBytes;
+                var available = observation.System.AvailableRamBytes;
+                if (!hasAvailable || available < MinSystemAvailableRamBytes) MinSystemAvailableRamBytes = available;
+                hasAvailable = true;
             }
-            else if (observation.System.AvailableRamBytes > 0 &&
-                     (MinSystemAvailableRamBytes == 0 || observation.System.AvailableRamBytes < MinSystemAvailableRamBytes))
-            {
-                MinSystemAvailableRamBytes = observation.System.AvailableRamBytes;
-            }
+            hasSystemSwap |= observation.System.SwapObserved;
+            var proc = Remember(observation);
 
             LatestObservation = observation;
             SampleCount++;
 
-            if (observation.System.SwapUsedBytes > PeakSystemSwapUsedBytes)
+            if (observation.System.SwapObserved && observation.System.SwapUsedBytes > PeakSystemSwapUsedBytes)
                 PeakSystemSwapUsedBytes = observation.System.SwapUsedBytes;
             if (observation.System.CommittedBytes > PeakSystemCommittedBytes)
                 PeakSystemCommittedBytes = observation.System.CommittedBytes;
             if (observation.System.LinuxUnattributedBytes is ulong unattr && unattr > PeakLinuxUnattributedBytes)
                 PeakLinuxUnattributedBytes = unattr;
 
-            foreach (var proc in observation.Processes)
+            if (proc != null)
             {
-                if (!proc.Name.StartsWith("helldivers2", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (proc.WorkingSetBytes > PeakGameWorkingSetBytes)
+                hasWorkingSet |= proc.WorkingSetObserved || proc.PeakWorkingSetObserved;
+                hasPrivate |= proc.PrivateObserved;
+                hasGameSwap |= proc.SwapObserved;
+                hasVram |= proc.DrmResidentVramBytes.HasValue;
+                hasGtt |= proc.DrmResidentGttBytes.HasValue;
+                hasEvicted |= proc.AmdEvictedVramBytes.HasValue;
+                if (proc.WorkingSetObserved && proc.WorkingSetBytes > PeakGameWorkingSetBytes)
                     PeakGameWorkingSetBytes = proc.WorkingSetBytes;
-                if (proc.PeakWorkingSetBytes > PeakGameWorkingSetBytes)
+                if (proc.PeakWorkingSetObserved && proc.PeakWorkingSetBytes > PeakGameWorkingSetBytes)
                     PeakGameWorkingSetBytes = proc.PeakWorkingSetBytes;
-                if (proc.PrivateBytes > PeakGamePrivateBytes)
+                if (proc.PrivateObserved && proc.PrivateBytes > PeakGamePrivateBytes)
                     PeakGamePrivateBytes = proc.PrivateBytes;
-                if (proc.PagefileOrSwapBytes > PeakGameSwapOrPagefileBytes)
+                if (proc.SwapObserved && proc.PagefileOrSwapBytes > PeakGameSwapOrPagefileBytes)
                     PeakGameSwapOrPagefileBytes = proc.PagefileOrSwapBytes;
                 if (proc.DrmResidentVramBytes is ulong vram && vram > PeakGameDrmVramBytes)
                     PeakGameDrmVramBytes = vram;
@@ -604,6 +721,8 @@ public sealed class SessionMemoryTracker
         }
     }
 
+    static string Display(ulong bytes, bool observed) => observed ? ProcessMemorySampler.FormatGiB(bytes) : "n/a";
+
     public string FormatSummaryLine()
     {
         lock (gate)
@@ -612,28 +731,31 @@ public sealed class SessionMemoryTracker
             {
                 var snap = ProcessMemorySampler.CaptureObservation(includeSessionProcesses: false);
                 var launcher = snap.Processes.FirstOrDefault();
-                var launcherWs = launcher != null ? ProcessMemorySampler.FormatGiB(launcher.WorkingSetBytes) : "n/a";
+                var launcherWs = launcher is { WorkingSetObserved: true } ? ProcessMemorySampler.FormatGiB(launcher.WorkingSetBytes) : "n/a";
                 var unattrPart = snap.System.LinuxUnattributedBytes is ulong u && u >= (4UL << 30)
                     ? $" · UnattributedEst={ProcessMemorySampler.FormatGiB(u)}"
                     : "";
-                return $"Idle (Sys Avail={ProcessMemorySampler.FormatGiB(snap.System.AvailableRamBytes)}/{ProcessMemorySampler.FormatGiB(snap.System.TotalRamBytes)} · SwapUsed={ProcessMemorySampler.FormatGiB(snap.System.SwapUsedBytes)} · Launcher WS={launcherWs}{unattrPart})";
+                return $"Idle (Sys Avail={Display(snap.System.AvailableRamBytes, snap.System.AvailableRamObserved)}/{ProcessMemorySampler.FormatGiB(snap.System.TotalRamBytes)} · SwapUsed={Display(snap.System.SwapUsedBytes, snap.System.SwapObserved)} · Launcher WS={launcherWs}{unattrPart})";
             }
 
             var sb = new StringBuilder();
-            sb.Append($"Samples={SampleCount} · Peak HD2 WS={ProcessMemorySampler.FormatGiB(PeakGameWorkingSetBytes)} Priv={ProcessMemorySampler.FormatGiB(PeakGamePrivateBytes)} Swap/Page={ProcessMemorySampler.FormatGiB(PeakGameSwapOrPagefileBytes)}");
-            if (PeakGameDrmVramBytes > 0 || PeakGameDrmGttBytes > 0)
-            {
-                sb.Append($" DRM-VRAM={ProcessMemorySampler.FormatGiB(PeakGameDrmVramBytes)} DRM-GTT={ProcessMemorySampler.FormatGiB(PeakGameDrmGttBytes)}");
-                if (PeakGameEvictedVramBytes > 0)
-                    sb.Append($" Evicted={ProcessMemorySampler.FormatGiB(PeakGameEvictedVramBytes)}");
-            }
-            sb.Append($" · Sys MinAvail={ProcessMemorySampler.FormatGiB(MinSystemAvailableRamBytes)} PeakSwap={ProcessMemorySampler.FormatGiB(PeakSystemSwapUsedBytes)}");
+            sb.Append($"Samples={SampleCount} · Peak HD2 WS={Display((ulong)PeakGameWorkingSetBytes, hasWorkingSet)} Priv={Display((ulong)PeakGamePrivateBytes, hasPrivate)} Swap/Page={Display((ulong)PeakGameSwapOrPagefileBytes, hasGameSwap)}");
+            if (hasVram || hasGtt)
+                sb.Append($" DRM-VRAM={Display(PeakGameDrmVramBytes, hasVram)} DRM-GTT={Display(PeakGameDrmGttBytes, hasGtt)}");
+            if (hasEvicted)
+                sb.Append($" Evicted={ProcessMemorySampler.FormatGiB(PeakGameEvictedVramBytes)}");
+            sb.Append($" · Sys MinAvail={Display(MinSystemAvailableRamBytes, hasAvailable)} PeakSwap={Display(PeakSystemSwapUsedBytes, hasSystemSwap)}");
             if (PeakSystemCommittedBytes > 0)
                 sb.Append($" PeakCommit={ProcessMemorySampler.FormatGiB(PeakSystemCommittedBytes)}");
             if (PeakLinuxUnattributedBytes >= (4UL << 30))
                 sb.Append($" PeakUnattributedEst={ProcessMemorySampler.FormatGiB(PeakLinuxUnattributedBytes)}");
             return sb.ToString();
         }
+    }
+
+    public (object Summary, SessionMemoryHistory History) ExportReport()
+    {
+        lock (gate) return (ToDiagnosticObject(), ExportHistory());
     }
 
     public object ToDiagnosticObject()
@@ -653,6 +775,8 @@ public sealed class SessionMemoryTracker
                 PeakSystemSwapUsedBytes,
                 PeakSystemCommittedBytes,
                 PeakLinuxUnattributedBytes,
+                Observed = new { AvailableRam = hasAvailable, SystemSwap = hasSystemSwap, GameSwap = hasGameSwap,
+                    WorkingSet = hasWorkingSet, Private = hasPrivate, DrmVram = hasVram, DrmGtt = hasGtt, Evicted = hasEvicted },
                 Start = StartObservation,
                 Latest = LatestObservation
             };

@@ -1222,10 +1222,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost
     public Task<string?> SaveSupportReportAsync()
     {
         if (preview) return Task.FromResult<string?>(null);
+        var memory = memoryTracker.ExportReport();
         var output = LinuxSupport.SaveReport(null, new Settings(), forge: new LinuxSupport.ForgeReport(
             preferences.InstallRoot, preferences.Mode, player?.State,
             operations.FailureDetail ?? failureDetail ?? operations.Error ?? player?.Error,
-            memoryTracker.ToDiagnosticObject()));
+            memory.Summary) { MemoryHistory = memory.History });
         reportPath = output;
         Notify();
         return Task.FromResult<string?>(output);

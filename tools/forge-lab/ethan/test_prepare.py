@@ -51,7 +51,8 @@ class Handoff(unittest.TestCase):
     def test_kit_has_only_review_material_and_is_exclusive(self):
         result = prepare(self.b, self.a, self.dest)
         self.assertEqual(set(x.name for x in self.dest.iterdir()),
-                         {"README.md", "collect.py", "test_collect.py", "candidate.json"})
+                         {"README.md", "collect.py", "test_collect.py", "memory.py", "test_memory.py", "candidate.json"})
+        self.assertEqual(result["tools"], {x.name: digest(x) for x in self.dest.iterdir() if x.name != "candidate.json"})
         self.assertFalse(result["releaseApproved"] or result["testedOnLinux"])
         self.assertIn(result["files"][BRIDGE]["sha256"], (self.dest/"README.md").read_text(encoding="utf-8"))
         with self.assertRaises(FileExistsError):
