@@ -137,6 +137,57 @@ class SegmentsTests(unittest.TestCase):
         self.assertFalse(self.ring.parts)
         self.assertEqual(self.backend.call_count, 1)
 
+    def broken_stream(self, pid, exe, duration, ring, meta, running):
+        meta["gaps"] = [[1, 4], [3*sc.RATE-50, 3*sc.RATE+20],
+                        [21*sc.RATE, 21*sc.RATE+16], [27*sc.RATE-4, 29*sc.RATE]]
+        meta["discontinuities"] = [3*sc.RATE, 11*sc.RATE+8, 27*sc.RATE]
+        self.add(41)
+        while running():
+            self.rec.ending.wait(.005)
+
+    def test_partial_is_opt_in_and_never_qualifies(self):
+        self.backend.side_effect = self.broken_stream
+        self.rec.keep_partial = True
+        with self.assertRaisesRegex(ValueError, "3 process gaps and 2 discontinuities"):
+            with self.rec:
+                job = self.markers()
+                self.rec.wait("test")
+        self.assertFalse(job["path"].exists())
+        path = job["path"].with_suffix(".partial.wav")
+        meta = json.loads(path.with_suffix(".json").read_bytes())
+        self.assertEqual(meta["status"], "partial")
+        self.assertEqual(meta["gaps"], [[0,20],[18*sc.RATE,18*sc.RATE+16],[24*sc.RATE-4,24*sc.RATE]])
+        self.assertEqual(meta["discontinuities"], [0,8*sc.RATE+8])
+        self.assertEqual(sc.recorder.inspect_route(path, meta, self.rec.session)["sha256"], meta["sha256"])
+        with self.assertRaisesRegex(ValueError, "Incomplete capture"):
+            sc.recorder.timeline(path, "fixture", 32)
+
+    def test_partial_default_discards_and_fails(self):
+        self.backend.side_effect = self.broken_stream
+        with self.assertRaisesRegex(ValueError, "process gaps"):
+            with self.rec:
+                self.markers()
+        self.assertFalse(list(self.rec.output.rglob("*.wav")))
+
+    def test_partial_requires_trusted_timestamps_and_active_binding(self):
+        self.rec.keep_partial = True
+        self.add(40)
+        job = self.markers()
+        self.ring.meta["timestampErrors"] = 1
+        with self.assertRaisesRegex(ValueError, "timestamps"):
+            self.ring.sample(*job["window"])
+        self.ring.meta["timestampErrors"] = 0
+        self.guard.side_effect = [True,True,False]
+        with self.assertRaises(RuntimeError):
+            self.rec._save(job, self.ring.take(*job["window"]), [[0, 1]])
+        self.assertFalse(list(self.rec.output.rglob("*.wav")))
+
+    def test_existing_partial_file_refused(self):
+        (self.rec.output/"same.partial.wav").write_bytes(b"kept")
+        with self.assertRaisesRegex(ValueError, "New recording label"):
+            self.rec.control("same")
+        self.assertEqual((self.rec.output/"same.partial.wav").read_bytes(), b"kept")
+
     def test_ended_native_session_or_wrong_process(self):
         result = Path(self.live["hellforge_run"])/"result.json"
         result.write_text(json.dumps(dict(gamePid=123, completedUtc=None)))

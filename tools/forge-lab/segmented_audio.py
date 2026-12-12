@@ -50,6 +50,16 @@ class Ring:
                 self.parts.popleft()
 
     def take(self, first, end):
+        result = self.sample(first, end)
+        if result is None:
+            return None
+        chunks, gaps, discontinuities = result
+        if gaps or discontinuities:
+            raise ValueError("Segment includes a process capture gap or discontinuity")
+        return chunks
+
+    def sample(self, first, end):
+        """Return PCM and the exact sample-relative defects. Invalid timestamps never qualify."""
         a, b = first * RATE, end * RATE
         if not 0 <= first < end <= first + 120:
             raise ValueError("Invalid segment")
@@ -59,10 +69,11 @@ class Ring:
             if not self.parts or self.parts[0][0] > a:
                 raise ValueError("Pre-roll expired")
             blocks = [(x, y, data) for x, y, data in self.parts if y > a and x < b]
-        if (self.meta["timestampErrors"] or any(a <= pos < b for pos in self.meta["discontinuities"])
-                or any(x < b and y > a for x, y in self.meta["gaps"])):
-            raise ValueError("Segment includes a process capture gap or discontinuity")
-        return [data[4*max(0, a-x):4*(min(b, y)-x)] for x, y, data in blocks]
+        if self.meta["timestampErrors"]:
+            raise ValueError("Unreliable process capture timestamps")
+        gaps = [[max(0, x-a), min(b, y)-a] for x, y in self.meta["gaps"] if x < b and y > a]
+        cuts = [pos-a for pos in self.meta["discontinuities"] if a <= pos < b]
+        return [data[4*max(0, a-x):4*(min(b, y)-x)] for x, y, data in blocks], gaps, cuts
 
     def discard(self):
         with self.lock:
@@ -107,7 +118,10 @@ def timestamp():
 
 class Segments:
     """One activation per fresh Windows harness process. Never starts or controls a game."""
-    def __init__(self, manifest, paths, check, *, seconds=3600):
+    def __init__(self, manifest, paths, check, *, seconds=3600, keep_partial=False):
+        if type(keep_partial) is not bool:
+            raise ValueError("Partial audio retention requires an explicit boolean")
+        self.keep_partial = keep_partial
         if not callable(check) or type(seconds) is not int or not 30 <= seconds <= 10800:
             raise ValueError("Supply a live idle guard and 30–10800 second deadline")
         self.guard, self.seconds = check, seconds
@@ -177,14 +191,21 @@ class Segments:
                     pending = [j for j in self.jobs.values() if j.get("window") and not j["finished"].is_set()]
                 for job in pending:
                     try:
-                        chunks = self.ring.take(*job["window"])
+                        sample = self.ring.sample(*job["window"])
                     except ValueError as exc:
                         job["error"] = exc
                         job["finished"].set()
                         continue
-                    if chunks:
-                        self._save(job, chunks)
-                        del chunks
+                    if sample is not None:
+                        chunks, gaps, cuts = sample
+                        if gaps or cuts:
+                            job["error"] = ValueError(
+                                f"Segment includes {len(gaps)} process gaps and {len(cuts)} discontinuities")
+                            if self.keep_partial:
+                                self._save(job, chunks, gaps, cuts)
+                        else:
+                            self._save(job, chunks)
+                        del chunks, sample
                         job["finished"].set()
         except BaseException as exc:
             self._abort(exc)
@@ -230,7 +251,8 @@ class Segments:
         if not re.fullmatch("[A-Za-z0-9_-]{1,80}", label):
             raise ValueError("Invalid label")
         path = self.output/(label+".wav")
-        if path.exists() or path.with_suffix(".json").exists() or label.casefold() in self.jobs:
+        if (any(path.with_suffix(ext).exists() for ext in (".wav", ".json", ".partial.wav", ".partial.json"))
+                or label.casefold() in self.jobs):
             raise ValueError("New recording label required")
         tag = uuid.uuid4().hex
         (self.output/tag).mkdir()
@@ -283,11 +305,14 @@ class Segments:
             raise job["error"]
         return job["path"]
 
-    def _save(self, job, chunks):
+    def _save(self, job, chunks, gaps=(), cuts=()):
         self._check()
+        partial = bool(gaps or cuts)
+        if partial and not self.keep_partial:
+            raise ValueError("Partial capture retention disabled")
         a, b = job["window"]
         src = self.ring.meta
-        path = job["path"]
+        path = job["path"].with_suffix(".partial.wav") if partial else job["path"]
         start = src["startNs"] + a * NS
         tag = job["captureId"]
         temp = canonical_directory(str(self.output/tag))/"capture.partial.wav"
@@ -296,7 +321,7 @@ class Segments:
                     rate=RATE, channels=2, kind=job["kind"], requestedSeconds=b-a, frames=(b-a)*RATE,
                     startNs=start, stopNs=start+(b-a)*NS, segmented=True, packets=len(chunks),
                     startedUtc=datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
-                    timestampErrors=0, gaps=[], discontinuities=[], callbackErrors=[], callbackStatuses=[])
+                    timestampErrors=0, gaps=list(gaps), discontinuities=list(cuts), callbackErrors=[], callbackStatuses=[])
         published = created = False
         try:
             with temp.open("xb") as stream, wave.open(stream, "wb") as wav:
@@ -304,11 +329,12 @@ class Segments:
                 wav.setparams((2, 2, RATE, 0, "NONE", "NONE"))
                 for chunk in chunks:
                     wav.writeframesraw(chunk)
-            meta.update(recorder.validate(temp, meta, self.session))
+            verify = recorder.inspect_route if partial else recorder.validate
+            meta.update(verify(temp, meta, self.session))
             self._check()
             os.link(temp, path)
             published = True
-            meta.update(status="complete", finishedUtc=timestamp(), capturedSeconds=b-a,
+            meta.update(status="partial" if partial else "complete", finishedUtc=timestamp(), capturedSeconds=b-a,
                         elapsedMonotonicSeconds=b-a)
             self._check()
             recorder.publish(path.with_suffix(".json"), meta)
