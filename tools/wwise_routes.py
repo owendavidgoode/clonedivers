@@ -129,6 +129,61 @@ class Routing:
         return summary
 
 
+ROUTING_CLASSIFIER = "wrapped-native-v1"
+
+
+def expected_routes(raw, catalogs, selectors):
+    """Match one reviewed Clones manifest and one Empire manifest, without unioning alternatives."""
+    def require(ok, detail):
+        if not ok:
+            raise ValueError(f"Invalid route allowlist: {detail}")
+
+    def digest(value):
+        return (isinstance(value, str) and len(value) == 64
+                and all(c in "0123456789abcdef" for c in value))
+
+    def unique(pairs):
+        row = dict(pairs)
+        require(len(row) == len(pairs), "duplicate field")
+        return row
+
+    doc = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(doc, dict) and set(doc) == {"format", "classifier", "gameBuild", "clones", "empire"}
+            and type(doc["format"]) is int and doc["format"] == 2
+            and doc["classifier"] == ROUTING_CLASSIFIER and doc["gameBuild"] == "25480438",
+            "expected format 2 for wrapped-native-v1, build 25480438")
+    require(len(catalogs) == 2 and len(set(catalogs)) == 2, "one catalog per faction required")
+    known = set()
+    expected = {}
+    for faction in ("clones", "empire"):
+        selected = None
+        require(isinstance(doc[faction], list), faction)
+        for group in doc[faction]:
+            require(isinstance(group, dict) and set(group) == {"catalogs", "routes"}
+                    and isinstance(group["catalogs"], list) and group["catalogs"]
+                    and isinstance(group["routes"], list), "catalog group")
+            for manifest in group["catalogs"]:
+                require(digest(manifest) and manifest not in known, "invalid or repeated manifest")
+                known.add(manifest)
+            profile = {}
+            hashes = set()
+            for row in group["routes"]:
+                require(isinstance(row, dict) and set(row) == {"sha256", "selectors"}
+                        and digest(row["sha256"]) and row["sha256"] not in hashes
+                        and isinstance(row["selectors"], list) and row["selectors"], "route")
+                hashes.add(row["sha256"])
+                for key in row["selectors"]:
+                    require(isinstance(key, str) and key not in profile, "invalid or repeated selector")
+                    profile[key] = row["sha256"]
+            require(profile.keys() == selectors[faction], f"{faction} selector coverage")
+            if set(catalogs).intersection(group["catalogs"]):
+                require(selected is None, f"multiple {faction} variants")
+                selected = profile
+        require(selected is not None, f"missing or unreviewed {faction} catalog")
+        expected.update(selected)
+    return expected
+
+
 def compare_routes(expected, current):
     """The gate never learns new winners by automatically extending its baseline."""
     mismatches = []

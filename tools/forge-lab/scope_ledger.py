@@ -114,6 +114,7 @@ SOURCE_RULES = {
     "R08 A07": "SquadFingerprint.cs HostMutatorConfig.cs SquadReportClient.cs",
     "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs",
     "R07 C03 C06": "HellForgePack.cs",
+    "R08 C09 L02a": "Ui/ForgeUiModels.cs",
     "L02a": "Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs",
 }
 CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
@@ -230,6 +231,7 @@ def describe(path: str) -> tuple[str, list[str]]:
         return "A02 A07", RELEASE_CHECKS
     if "/".join(parts[:-1]) in {"tools", "tools/empire-forge"} and parts[-1] in {
             "build_eweb_visual.py", "verify_lambda_surface.py", "audit-localization-catalogue.py",
+            "wwise-routing-wrapped-native-v1.json",
             "wwise-routing-r30-r59.json", "wwise-routing-r31-r60.json", "build-wwise-audio-packs.py", "hd2-bank-rebase.py",
             "rebase-player-audio.py", "repair-extraction-voices.py", "test-hd2-bank-rebase.py", "test-wwise-routes.py",
             "verify-wwise-audibility.py", "wwise-audio-packs.md", "wwise_routes.py"}:

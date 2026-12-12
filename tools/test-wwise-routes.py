@@ -1,4 +1,5 @@
 """Portable negative controls for effective Wwise selection and launcher verification."""
+import gzip
 import importlib
 import json
 from pathlib import Path
@@ -10,6 +11,144 @@ from unittest.mock import patch
 V = importlib.import_module("verify-wwise-audibility")
 T = importlib.import_module("test-hd2-bank-rebase")
 R = V.R
+
+
+class RecordingIdentity(unittest.TestCase):
+    """Use real archive and routing checks with small in-memory PCM sources."""
+
+    @staticmethod
+    def wrap(sample, *extras):
+        fmt_end = 20 + struct.unpack_from("<I", sample, 16)[0]
+        body = sample[8:fmt_end] + b"".join(extras) + sample[fmt_end:]
+        return b"RIFF" + struct.pack("<I", len(body)) + body
+
+    def setUp(self):
+        self.audio = T.wem(pcm=True, payload=b"abcd" * 160)
+        self.marker = struct.pack("<4sI16s", b"hash", 16, bytes(range(16)))
+        self.pad = struct.pack("<4sIH", b"junk", 2, 0)
+        self.gain = struct.pack("<4sIf", b"akd ", 4, 1.0)
+        self.original = self.wrap(self.audio, self.marker, self.pad, self.gain)
+        self.rewrapped = self.wrap(self.audio, self.pad.upper(), self.gain)
+        self.changed = self.rewrapped[:-1] + b"Z"
+
+    def test_vorbis_hash_removal_and_padding_case(self):
+        fmt = struct.pack("<HHI", 0xFFFF, 2, 48000) + bytes(58)
+        body = b"WAVEfmt " + struct.pack("<I", 66) + fmt + b"data" + struct.pack("<I", 4) + b"WEM!"
+        audio = b"RIFF" + struct.pack("<I", len(body)) + body
+        native = self.wrap(audio, self.marker, self.pad, self.gain)
+        mod = self.wrap(audio, self.pad.upper(), self.gain)
+        self.assertEqual(len(native) - len(mod), 24)
+        self.assertNotEqual(V.sha256_bytes(native), V.sha256_bytes(mod))
+        self.assertTrue(V.same_embedded_recording(native, mod))
+        self.assertTrue(V.same_embedded_recording(mod, native))
+
+    def test_odd_chunk_requires_zero_alignment_byte(self):
+        chunk = b"JUNK" + struct.pack("<I", 3) + bytes(3)
+        padded = self.wrap(self.audio, chunk + b"\x00")
+        self.assertTrue(V.same_embedded_recording(padded, self.audio))
+        for body in (chunk, chunk + b"\x80"):
+            with self.subTest(body=body):
+                candidate = self.wrap(self.audio, body)
+                self.assertIsNone(V.recording_sha256(candidate))
+                self.assertFalse(V.same_embedded_recording(candidate, self.audio))
+
+    def test_incomplete_wems_and_meaningful_changes(self):
+        for invalid in (self.original[:256], self.rewrapped[:256], self.original[:-1],
+                        self.wrap(self.audio, self.gain, self.gain), self.wrap(self.audio, b"data" + bytes(4)),
+                        self.wrap(self.audio, b"JUNK" + struct.pack("<I", 1024)), T.wem(pcm=True, payload=b"")):
+            with self.subTest(length=len(invalid)):
+                self.assertIsNone(V.recording_sha256(invalid))
+        self.assertFalse(V.same_embedded_recording(self.original[:256], self.rewrapped[:256]))
+        self.assertEqual(self.changed[:256], self.rewrapped[:256])
+        rate = self.rewrapped.replace(struct.pack("<I", 48000), struct.pack("<I", 44100), 1)
+        gain = self.wrap(self.audio, struct.pack("<4sIf", b"akd ", 4, 0.75))
+        for variant in (self.changed, rate, gain, self.wrap(self.audio, self.gain, b"cue " + bytes(4)),
+                        self.wrap(self.audio, self.gain, b"JUNK" + struct.pack("<I", 2) + b"xx"),
+                        self.wrap(self.audio, self.gain, b"hash" + struct.pack("<I", 4) + bytes(4))):
+            self.assertFalse(V.same_embedded_recording(self.original, variant))
+
+    def examine(self, current, *, external=False, competing=False, mode=0, wrong_prefix=False, standard=False):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bid = V.HELLDIVER_STANDARD_VO_ID if standard else 42
+        sid = V.murmur64("content/audio/9")
+
+        def archive(slot, rid, kind, main, stream=b""):
+            path = root / f"9ba626afa44a3aa3.patch_{slot}"
+            header = struct.pack("<III", 0xF0000011, 1, 1) + bytes(60)
+            descriptor = V.P.TYPE.pack(0, 0, kind, 1, 0, 0, 0)
+            row = V.ROW.pack(rid, kind, 256, 0, 0, 0, 0, len(main), len(stream), 0, 0, 0, 0)
+            path.write_bytes((header + descriptor + row).ljust(256, b"\0") + main.ljust(16, b"\0"))
+            if stream:
+                path.with_name(path.name + ".stream").write_bytes(stream)
+
+        def bank(wem, bad=False):
+            prefix = wem[:128] if mode == 1 else b"" if mode == 2 or external else wem
+            if bad:
+                prefix = prefix[:-1] + b"!"
+            return T.build_graph_bank([
+                T.make_sound_node(17, 9, len(prefix), plugin=T.B.PLUGIN_PCM, mode=mode),
+                T.make_play_action_node(18, 17), T.make_event_node(19, [18])], {9: prefix} if prefix else {})
+
+        original = self.original
+        owners = {43: original}
+        if competing:
+            owners[44] = original
+
+        class Baseline:
+            bank_names = {bid: "content/audio/mock", 43: "content/audio/provider"}
+            external_media = {9: owners}
+
+            def external_owners(self, ids):
+                if ids != {9}:
+                    raise AssertionError(ids)
+
+            def has_resource(self, rid, kind):
+                return (rid, kind) == (sid, V.STREAM)
+
+            def resource(self, rid, kind, part):
+                if (rid, kind, part) == (sid, V.STREAM, 1):
+                    return original
+                if (rid, kind, part) == (bid, V.BANK, 0):
+                    return bank(original)
+                if (rid, kind, part) == (43, V.BANK, 0):
+                    return T.build_graph_bank([], {9: original})
+                raise AssertionError((rid, kind, part))
+
+        archive(0, bid, V.BANK, bank(current, wrong_prefix))
+        if external:
+            archive(1, 43, V.BANK, T.build_graph_bank([], {9: current}))
+        if mode:
+            wrapper = struct.pack("<III", min(V.VALID_STREAM_WRAPPER_MAGICS), 0, len(current))
+            archive(1, sid, V.STREAM, wrapper, current)
+        report = V.verify_staged_folder(root, Baseline(), None, root / "routes")
+        with gzip.open(report["routing"]["file"], "rt", encoding="utf-8") as fp:
+            row = json.load(fp)["banks"][f"{bid:016x}"]["sounds"]["17"]
+        return report, row
+
+    def test_main_external_and_stream_ownership(self):
+        for options in ({}, {"external": True}, {"mode": 1}, {"mode": 2}):
+            with self.subTest(options=options):
+                routes = []
+                for sample, state in ((self.original, "VAN_AUD"), (self.rewrapped, "VAN_AUD"),
+                                      (self.changed, "CUST_AUD")):
+                    report, row = self.examine(sample, **options)
+                    self.assertTrue(report["passed"], report["samples"])
+                    self.assertEqual(row["state"], state)
+                    self.assertEqual(row["sha256"], V.sha256_bytes(sample))
+                    routes.append(report["routing"]["sha256"])
+                self.assertEqual(len(set(routes)), 3)
+
+    def test_no_relaxation_of_external_prefetch_or_voice_guards(self):
+        report, _ = self.examine(self.rewrapped, external=True, competing=True)
+        self.assertFalse(report["passed"])
+        self.assertIn("competing", report["samples"]["codecOrSizeErrors"][0]["issue"])
+        report, _ = self.examine(self.rewrapped, mode=1, wrong_prefix=True)
+        self.assertFalse(report["passed"])
+        self.assertIn("prefetch", report["samples"]["codecOrSizeErrors"][0]["issue"])
+        report, row = self.examine(self.rewrapped, standard=True)
+        self.assertFalse(report["passed"])
+        self.assertEqual(row["state"], "VAN_AUD")
+        self.assertEqual(report["counts"]["helldiverStandardVoNonCustom"], 1)
 
 
 class RoutingCases(unittest.TestCase):
@@ -178,6 +317,98 @@ class RoutingCases(unittest.TestCase):
         cat.write_text(cat.read_text()+"\n")
         with self.assertRaisesRegex(ValueError, "catalog"):
             verify()
+
+
+class WrappedRoutePins(unittest.TestCase):
+    tools = Path(__file__).resolve().parent
+
+    @classmethod
+    def setUpClass(cls):
+        cls.raw = (cls.tools / "wwise-routing-wrapped-native-v1.json").read_bytes()
+        cls.groups = json.loads(cls.raw)
+        cls.a, cls.b = cls.groups["clones"]
+        cls.empire, = cls.groups["empire"]
+
+    @staticmethod
+    def profile(group):
+        return {s: row["sha256"] for row in group["routes"] for s in row["selectors"]}
+
+    def compare(self, *groups, raw=None, actual=None):
+        reports = [{"catalogSha256": digest} for digest in groups]
+        if actual is None:
+            actual = {**self.profile(self.a), **self.profile(self.empire)}
+        return V.compare_allowlist(self.raw if raw is None else raw, reports, actual)
+
+    def test_reviewed_selection_fingerprints_and_all_fifteen_routes(self):
+        # Separate constants from the reviewed effective-stack receipts.
+        self.assertEqual(R.fingerprint(self.groups), "25e6f425684b9c80638610d2682a0f42c3dceb5357873cd8e8bd89347612f622")
+        digests = set()
+        for group, reviewed in (
+            (self.a, "956e76f289470eae1dffce6c0a8d620b860e3870e42dbb76bcbfec3f706e3768"),
+            (self.b, "86abe6922d503531adb9d25a837c7deb7a0a8f2c915fabd7c0b70b5645c26e4c"),
+            (self.empire, "f90ed310f289717f59e331db3a458df47c2d69f8dd6009280552ca880a3607e4"),
+        ):
+            profile = self.profile(group)
+            self.assertEqual(len(profile), 180)
+            self.assertEqual(R.fingerprint(profile), reviewed)
+            digests.update(profile.values())
+        self.assertEqual(len(digests), 15)
+        for group in (self.a, self.b):
+            actual = {**self.profile(group), **self.profile(self.empire)}
+            for digest in group["catalogs"]:
+                pair = self.empire["catalogs"][0], digest
+                self.assertEqual(self.compare(*pair, actual=actual), [])
+                for key in {h: k for k, h in actual.items()}.values():
+                    changed = dict(actual)
+                    changed[key] = "0" * 64
+                    self.assertEqual([r["selector"] for r in self.compare(*pair, actual=changed)], [key])
+
+    def test_wrong_variant_missing_extra_and_unreviewed(self):
+        a, = self.a["catalogs"]
+        b, c = self.b["catalogs"]
+        e, = self.empire["catalogs"]
+        for pair in [(a,), (a, a), (a, b), (b, c), (c, "0" * 64), (a, e, c)]:
+            with self.assertRaises(ValueError):
+                self.compare(*pair)
+        self.assertEqual(len(self.compare(b, e)), 180)
+        self.assertEqual(len(self.compare(c, e)), 180)
+        actual = {**self.profile(self.a), **self.profile(self.empire)}
+        actual["unexpected"] = actual.pop(next(iter(actual)))
+        self.assertEqual(len(self.compare(a, e, actual=actual)), 2)
+
+    def test_reject_malformed_or_ambiguous_evidence_even_in_an_inactive_group(self):
+        a, = self.a["catalogs"]
+        e, = self.empire["catalogs"]
+        with self.assertRaises(ValueError):
+            self.compare(a, e, raw=b'{"format":2,' + self.raw.strip()[1:])
+        for mutation in (
+            lambda d: d.update(classifier="raw"),
+            lambda d: d.update(gameBuild="other"),
+            lambda d: d.update(format=2.0),
+            lambda d: d.update(routes=[]),
+            lambda d: d["clones"][1]["catalogs"].append(a),
+            lambda d: d["clones"][1]["routes"][0].update(sha256="not-a-digest"),
+            lambda d: d["clones"][1]["routes"][0]["selectors"].pop(),
+            lambda d: d["clones"][1]["routes"][0]["selectors"].append("full/clonedivers/"),
+        ):
+            doc = json.loads(self.raw)
+            mutation(doc)
+            with self.assertRaises(ValueError):
+                self.compare(a, e, raw=json.dumps(doc))
+
+    def test_archived_pins_remain_comparable_but_do_not_qualify(self):
+        for version, digest in (
+            ("r30-r59", "8ce770b8b7ac621d0f31d43a6d5bb1f4ae8f19e9aee96451205163aa3e786487"),
+            ("r31-r60", "b21b3ceb94a05ab5bec823099eaa288373e4072afe8182710c4260004261af7a"),
+        ):
+            raw = (self.tools / f"wwise-routing-{version}.json").read_bytes()
+            old = json.loads(raw)
+            self.assertEqual(R.fingerprint(old), digest)
+            legacy = self.profile(old)
+            self.assertEqual(len(legacy), 360)
+            self.assertEqual(len(R.compare_routes(legacy, {**self.profile(self.a), **self.profile(self.empire)})), 360)
+            with self.assertRaises(ValueError):
+                self.compare(self.a["catalogs"][0], self.empire["catalogs"][0], raw=raw)
 
 
 if __name__ == "__main__":

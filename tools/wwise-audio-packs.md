@@ -77,7 +77,7 @@ python tools/test-wwise-routes.py
 python tools/verify-wwise-audibility.py @native @roots --blob-root $out --blob-root "$qa\eweb\patch" `
   --catalog Clonedivers/Resources/hellforge-clones-r31.json `
   --catalog Clonedivers/Resources/hellforge-empire-r60.json `
-  --witness "$qa\selections.json" --allowlist tools/wwise-routing-r31-r60.json `
+  --witness "$qa\selections.json" --allowlist tools/wwise-routing-wrapped-native-v1.json `
   --launcher-dir "$qa\exports\commandos" --launcher-dir "$qa\exports\empire" `
   --route-dir "$qa\routes" --peak-cache "$qa\peaks.json" --out "$qa\audit.json"
 python tools/forge-lab/audit_pack_audio_content.py --audit "$qa\audit.json" `
@@ -95,7 +95,13 @@ python tools/forge-lab/test_audio_selection_witness.py --witness $w `
 
 The two physical exports cover the full mixed options in Commandos and Empire. Their receipts, file sets, MAIN and stream SHA256 values and GPU sizes are checked. The remaining requests use the catalog, byte-verified audio sources and independent launcher selection hashes. Keep the working directory and proof files available for the content audit.
 
-The r31/r60 baseline freezes nine distinct routing proofs. Each digest covers the ordered providers, winning banks, events and reachable sounds, media, stream owners, v154 bus overrides and silence classifications. New providers, changed winners, audible substitutions and missing selectors require review. Compare the compressed proofs before updating a baseline. Existing cross-bank IDs with different media or silence stay visible in the proof. They do not demonstrate runtime aliasing or authorize replacing silent siblings. External parents, bus gains, voice fit and actual output require separate review.
+The wrapped-native-v1 allowlist covers 15 reviewed routing proofs for build 25480438. Each invocation uses one Clones manifest and one Empire manifest. The r31 profile has six proofs, the r34 and r35 alternatives share six, and r60 has three. Each pair must match all 360 selectors, including every attached stream and every effective provider in order. A manifest from one profile cannot use a selector from the other. An identical route in a new catalog still needs independent review and explicit catalog approval. Route approval does not select a shipping version.
+
+The classifier recognizes native recordings in complete supported WEMs, including external media and attached streams. It ignores a 16-byte Wwise hash and up to 16 bytes of zero-filled JUNK padding. It requires zero alignment bytes at odd chunk boundaries. It keeps gain, loop, cue and unknown chunks in order. Raw media hashes, stream references and prefetch matching still apply. The r31 and r60 classifier transition changed only audible leaf labels and derived duplicate-media labels. It preserved all raw providers, route ownership, event actions, bus paths and voice leaves. The r35 comparison to r31 changed only sound 824254370 on event 0x91cfe70a in a single embedded bank. Source 780946295 previously supplied a 223 ms native recording. The candidate uses a 200 ms custom sibling. The five matched primary variants are unchanged. The r34 visual variant produced identical audio proofs to r35.
+
+The archived r30/r59 and r31/r60 flat allowlists refer to the previous classifier. To reproduce a historical comparison, use the verifier and tools from the same archived revision as its allowlist, along with the corresponding catalogs, build and witness. Retain original proofs and do not relabel them. The current verifier requires a format 2 allowlist and records its byte digest in the report. Compare the new proof files and the complete selector maps independently before accepting any change.
+
+Each digest covers the ordered providers, winning banks, events and reachable sounds, media, stream owners, v154 bus overrides and silence classifications. New providers, changed winners, audible substitutions and missing selectors require review. Compare the compressed proofs before updating a baseline. Existing cross-bank IDs with different media or silence stay visible in the proof. They do not demonstrate runtime aliasing or authorize replacing silent siblings. External parents, bus gains, voice fit and actual output require separate review.
 
 The content audit ties every selector to its movie and audio, FX-12 colors and materials, HMG aliases, archive voice labels and a compressed per-sound listening list. Archive labels precede runtime localization overrides. All listening rows begin pending. See [process-only evidence](forge-lab/AUDIO-QA.md).
 

@@ -91,6 +91,58 @@ def is_vo_or_exertion_bank(bank_name: str, bank_id: int) -> bool:
     )
 
 
+def recording_sha256(wem: bytes) -> str | None:
+    """Identify a complete WEM independently of its Wwise hash and zero padding.
+
+    Keep the format, gain, cue, loop and unknown chunks in order. This identity
+    supplements the raw SHA for stock classification only. Never normalize a
+    prefetch or the short header used for codec inspection.
+    """
+    if (wem[:4] != b"RIFF" or wem[8:16] != b"WAVEfmt "
+            or int.from_bytes(wem[4:8], "little") != len(wem) - 8):
+        return None
+    view = memoryview(wem)
+    digest = hashlib.sha256()
+    seen = set()
+    pos = 12
+    while pos + 8 <= len(wem):
+        tag, size = struct.unpack_from("<4sI", wem, pos)
+        start = pos + 8
+        end = start + size
+        key = b"JUNK" if tag == b"junk" else tag
+        if end > len(wem) or key in seen:
+            return None
+        # Only skip a real, zero-valued alignment byte. An odd-sized chunk
+        # cannot borrow a byte from the next header or from beyond the extent.
+        if size & 1 and (end == len(wem) or view[end] != 0):
+            return None
+        seen.add(key)
+        if tag == b"fmt ":
+            if size < 16:
+                return None
+            codec, channels, rate = struct.unpack_from("<HHI", wem, start)
+            if not channels or not rate:
+                return None
+            if not (codec == 0xFFFF and size == 66 or B.is_valid_wwise_pcm_fmt(codec, view[start:end])):
+                return None
+        if tag == b"data" and not size:
+            return None
+        metadata = tag == b"hash" and size == 16
+        padding = key == b"JUNK" and size <= 16 and not any(view[start:end])
+        if not metadata and not padding:
+            digest.update(view[pos:end])
+        pos = end + (size & 1)
+    return digest.hexdigest() if pos == len(wem) and b"data" in seen else None
+
+
+def same_embedded_recording(current: bytes, original: bytes) -> bool:
+    # Both inputs are whole, independently checked embedded media extents.
+    if current == original:
+        return True
+    key = recording_sha256(current)
+    return key is not None and key == recording_sha256(original)
+
+
 def voice_seconds(header: bytes) -> float | None:
     """Read duration only for supported Wwise Vorbis and PCM formats, without decoding a partial WEM."""
     if len(header) < 48 or header[:4] != b"RIFF" or header[8:16] != b"WAVEfmt ":
@@ -362,6 +414,7 @@ def audit_audio_stack(
     whole_wems: list[bytes] = []
     stream_hashes: dict[int, str] = {}
     stream_headers: dict[int, bytes] = {}
+    stream_recordings: dict[int, str | None] = {}
     by_stream_file: dict[Path, list[tuple[int, int, int]]] = defaultdict(list)
     for sid, (_, sp, off, ln) in winning_streams.items():
         by_stream_file[sp].append((sid, off, ln))
@@ -382,6 +435,7 @@ def audit_audio_stack(
                 stream_hashes[sid] = sha256_bytes(raw)
                 routing.owners[f"stream/{sid:016x}"][-1].append(stream_hashes[sid])
                 stream_headers[sid] = raw[:256]
+                stream_recordings[sid] = recording_sha256(raw)
                 whole_wems.append(raw)
 
     def include_embedded(media, graph):
@@ -509,7 +563,7 @@ def audit_audio_stack(
                             sound_state[oid] = "STOCK_SILENT"
                         else:
                             sound_state[oid] = "SILENT_MUTE"
-                    elif stk_w is not None and w == stk_w:
+                    elif stk_w is not None and same_embedded_recording(w, stk_w):
                         sound_state[oid] = "VAN_AUD"
                     else:
                         sound_state[oid] = "CUST_AUD"
@@ -526,7 +580,8 @@ def audit_audio_stack(
                     if B.wem_plugin_for_payload(w) != plg:
                         codec_or_size_errors.append({"bank": bname, "sound": oid, "issue": "external media codec"})
                     route.update(externalBanks=sorted(f"{k:016x}" for k in owners), sha256=sha256_bytes(w))
-                    original = w in baseline.external_media[src_id].values()
+                    original = any(same_embedded_recording(w, candidate)
+                                   for candidate in baseline.external_media[src_id].values())
                     if B.is_silent_wem(w, peaks):
                         sound_state[oid] = "STOCK_SILENT" if original else "SILENT_MUTE"
                     else:
@@ -577,7 +632,11 @@ def audit_audio_stack(
                     continue
                 digest = stream_hashes[sid]
                 stk_raw = baseline.resource(sid, STREAM, 1) if baseline.has_resource(sid, STREAM) else None
-                if stk_raw is not None and len(stk_raw) == ext_len and sha256_bytes(stk_raw) == digest:
+                recording = stream_recordings[sid]
+                if stk_raw is not None and (
+                    (len(stk_raw) == ext_len and sha256_bytes(stk_raw) == digest)
+                    or (recording is not None and recording == recording_sha256(stk_raw))
+                ):
                     sound_state[oid] = "STOCK_SILENT" if peaks[digest] <= B.SILENT_PEAK_THRESHOLD else "VAN_AUD"
                 elif (peaks[digest] <= B.SILENT_PEAK_THRESHOLD
                       or vo_bank and voice_placeholder(hdr_or_raw, peaks[digest], stk_raw)):
@@ -916,6 +975,16 @@ def verify_staged_folder(
     )
 
 
+def compare_allowlist(raw, catalog_reports, actual):
+    selectors = {
+        faction: {f"{tier}/{mode}/{','.join(sorted(opts))}"
+                  for tier, mode, opts in enumerate_180_selectors(faction == "empire")}
+        for faction in ("clones", "empire")
+    }
+    expected = R.expected_routes(raw, [r["catalogSha256"] for r in catalog_reports], selectors)
+    return R.compare_routes(expected, actual)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--catalog", type=Path, action="append", default=[], help="Catalog JSON(s) to verify across all 180 selector x tier combos")
@@ -927,7 +996,7 @@ def main() -> int:
     ap.add_argument("--launcher-dir", type=Path, action="append", default=[],
                     help="Verify an actual launcher export including its pinned catalog and attached streams")
     ap.add_argument("--witness", type=Path, help="Exact PinnedSelection witnesses from AudioSelectionWitness.cs")
-    ap.add_argument("--allowlist", type=Path, help="Independently pinned selector-to-route baseline")
+    ap.add_argument("--allowlist", type=Path, help="Reviewed catalog and selector routes (format 2)")
     ap.add_argument("--route-dir", type=Path, help="Write compressed routing evidence keyed by content")
     ap.add_argument("--out", type=Path, help="Optional JSON report path")
     args = ap.parse_args()
@@ -976,14 +1045,11 @@ def main() -> int:
         if len(rows) != len(expected):
             raise ValueError("Duplicate selector in C# witness")
         errors.extend(R.compare_routes(expected, selectors))
+    allowlist_sha = None
     if args.allowlist:
-        expected = {}
-        for entry in json.loads(args.allowlist.read_bytes())["routes"]:
-            for key in entry["selectors"]:
-                if key in expected:
-                    raise ValueError(f"Duplicate allowlist selector: {key}")
-                expected[key] = entry["sha256"]
-        errors.extend(R.compare_routes(expected, actual))
+        raw = args.allowlist.read_bytes()
+        allowlist_sha = sha256_bytes(raw)
+        errors.extend(compare_allowlist(raw, catalog_reports, actual))
     overall_passed = not errors and all(r["passed"] for r in catalog_reports + staged_reports)
 
     full_report = {
@@ -993,6 +1059,8 @@ def main() -> int:
         "launcherExports": launchers,
         "selectionCompared": bool(args.witness),
         "routesCompared": bool(args.allowlist),
+        "routingClassifier": R.ROUTING_CLASSIFIER,
+        "routeAllowlistSha256": allowlist_sha,
         "comparisonIssues": errors,
         "runtimeAudioAccepted": False,
         "stagedFolders": staged_reports,
