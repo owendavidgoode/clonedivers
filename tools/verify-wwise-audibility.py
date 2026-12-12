@@ -91,6 +91,34 @@ def is_vo_or_exertion_bank(bank_name: str, bank_id: int) -> bool:
     )
 
 
+def voice_seconds(header: bytes) -> float | None:
+    """Read duration only for supported Wwise Vorbis and PCM formats, without decoding a partial WEM."""
+    if len(header) < 48 or header[:4] != b"RIFF" or header[8:16] != b"WAVEfmt ":
+        return None
+    size, tag, channels, rate = struct.unpack_from("<IHHI", header, 16)
+    if not channels or not rate:
+        return None
+    if tag == 0xFFFF and size == 66:
+        return struct.unpack_from("<I", header, 44)[0] / rate
+    if tag in (1, 0xFFFE):
+        width = struct.unpack_from("<H", header, 32)[0]
+        offset = 20 + size + (size % 2)
+        while width and offset + 8 <= len(header):
+            chunk, length = struct.unpack_from("<4sI", header, offset)
+            if chunk == b"data":
+                return length / width / rate
+            offset += 8 + length + (length % 2)
+    return None
+
+
+def voice_placeholder(header: bytes, peak: int, original: bytes | None) -> bool:
+    """A quiet click cannot substitute for a substantially longer spoken line."""
+    if original is None or not 0 <= peak <= 512:
+        return False
+    seconds = voice_seconds(header)
+    return seconds is not None and seconds <= 0.02 and (voice_seconds(original) or 0) >= 0.35
+
+
 class NativeAudioBaseline:
     def __init__(self, native_data: Path, native_index_path: Path) -> None:
         self.native = N.NativeSlim(native_data)
@@ -476,7 +504,7 @@ def audit_audio_stack(
                     cs = sg["sounds_by_oid"].get(oid)
                     cek = (cs["cache_id"] if (cs["cache_id"] != 0 and cs["cache_id"] in sm) else cs["src_id"]) if cs else ek
                     stk_w = sm.get(cek)
-                    if B.is_silent_wem(w, peaks):
+                    if B.is_silent_wem(w, peaks) or (vo_bank and voice_placeholder(w, peaks[sha256_bytes(w)], stk_w)):
                         if stk_w is not None and B.is_silent_wem(stk_w, peaks):
                             sound_state[oid] = "STOCK_SILENT"
                         else:
@@ -551,7 +579,8 @@ def audit_audio_stack(
                 stk_raw = baseline.resource(sid, STREAM, 1) if baseline.has_resource(sid, STREAM) else None
                 if stk_raw is not None and len(stk_raw) == ext_len and sha256_bytes(stk_raw) == digest:
                     sound_state[oid] = "STOCK_SILENT" if peaks[digest] <= B.SILENT_PEAK_THRESHOLD else "VAN_AUD"
-                elif peaks[digest] <= B.SILENT_PEAK_THRESHOLD:
+                elif (peaks[digest] <= B.SILENT_PEAK_THRESHOLD
+                      or vo_bank and voice_placeholder(hdr_or_raw, peaks[digest], stk_raw)):
                     silent_in_stock = stk_raw is not None and B.is_silent_wem(stk_raw, peaks)
                     sound_state[oid] = "STOCK_SILENT" if silent_in_stock else "SILENT_MUTE"
                 else:

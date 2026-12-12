@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 V = importlib.import_module("verify-wwise-audibility")
 T = importlib.import_module("test-hd2-bank-rebase")
@@ -14,6 +15,55 @@ R = V.R
 class RoutingCases(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_residual_vorbis_click_does_not_count_as_dialogue(self):
+        def vorbis(frames, rate=44100):
+            raw = bytearray(96)
+            struct.pack_into("<4sI8sIHHI", raw, 0, b"RIFF", 88, b"WAVEfmt ", 66, 65535, 2, rate)
+            struct.pack_into("<I", raw, 44, frames)
+            return bytes(raw)
+        click, speech = vorbis(229), vorbis(180000, 48000)
+        self.assertTrue(V.voice_placeholder(click, 115, speech))
+        self.assertFalse(V.voice_placeholder(speech, 115, speech))
+        self.assertFalse(V.voice_placeholder(click, 115, click))
+        self.assertFalse(V.voice_placeholder(click, 3300, speech))
+        self.assertFalse(V.voice_placeholder(click, 115, None))
+        self.assertIsNone(V.voice_seconds(vorbis(229, 0)))
+        pcm = bytearray(72)
+        struct.pack_into("<4sI8sIHHIIHH", pcm, 0, b"RIFF", 96064, b"WAVEfmt ", 24, 65534, 1, 48000, 96000, 2, 16)
+        struct.pack_into("<4sI4x4sI", pcm, 44, b"hash", 4, b"data", 96000)
+        self.assertEqual(V.voice_seconds(pcm), 1.0)
+        self.assertTrue(V.voice_placeholder(click, 115, pcm))
+
+    def test_directory_only_repair_preserves_siblings_and_rejects_wrong_source(self):
+        repair = importlib.import_module("repair-extraction-voices")
+        main = bytearray(560)
+        struct.pack_into("<III", main, 0, 0xF0000011, 1, 3)
+        struct.pack_into("<QQQII", main, 72, 0, V.STREAM, 3, 16, 64)
+        for i in range(3):
+            repair.PRE.ROW.pack_into(main, 104+i*80, 70+i, V.STREAM, 512+i*16, i*822,
+                                     0, 0, 0, 12, 822, 0, 16, 64, i)
+        main[512:] = bytes(range(48))
+        click = bytearray(822)
+        struct.pack_into("<4sI8sIHHI", click, 0, b"RIFF", 814, b"WAVEfmt ", 66, 65535, 2, 44100)
+        struct.pack_into("<I", click, 44, 229)
+        original = bytearray(click)
+        struct.pack_into("<I", original, 44, 180000)
+        stream = self.root / "voice.stream"
+        stream.write_bytes(b"a"*822 + click + b"b"*822)
+        with self.assertRaises(ValueError):
+            repair.remove_override(main, stream, 71, original)
+        with patch.object(repair, "CLICK", repair.sha(click)):
+            updated = repair.remove_override(main, stream, 71, original)
+            self.assertEqual(main[344:], updated[344:])
+            self.assertEqual(len(main), len(updated))
+            remaining = list(repair.PRE.ROW.iter_unpack(updated[104:264]))
+            self.assertEqual([(r[0], r[2], r[3], r[-1]) for r in remaining], [(70,512,0,0), (72,544,1644,1)])
+            self.assertEqual(stream.read_bytes(), b"a"*822 + click + b"b"*822)
+            with self.assertRaises(ValueError):
+                repair.remove_override(updated, stream, 71, original)
+            with self.assertRaises(ValueError):
+                repair.remove_override(main, stream, 71, click)
 
     def test_introduced_silent_branch_cannot_hide_behind_stock_silence(self):
         def layer(first, second):

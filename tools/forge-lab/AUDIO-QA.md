@@ -55,7 +55,7 @@ Use the variables in the routing gate example and set `$proof` to an offline con
 ```powershell
 $common = @('--tones', "$proof\440.wav", "$proof\880.wav",
             '--decoder', $env:VGMSTREAM_CLI, '--launcher-dir', "$qa\exports\commandos",
-            '--catalog', 'Clonedivers/Resources/hellforge-clones-r30.json')
+            '--catalog', 'Clonedivers/Resources/hellforge-clones-r31.json')
 python tools/forge-lab/audio_evidence.py @common --kind relay --capture "$run\audio\relay.wav" `
   --negative "$run\audio\personal.wav" --pid $gamePid --session $sessionId --out "$qa\relay.json"
 foreach ($kind in 'relay','hmg') {

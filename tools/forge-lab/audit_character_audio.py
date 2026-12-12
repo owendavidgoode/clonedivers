@@ -94,7 +94,7 @@ def main():
         require(z.namelist().count(CUE) == 1 and z.getinfo(CUE).file_size == 29454, "Missing or wrong cue")
         cue.write_bytes(z.read(CUE))
     require(sha(cue) == EXPECTED, "Private WAV differs")
-    records = [row for name, rev in [("clones", "r30"), ("empire", "r60")]
+    records = [row for name, rev in [("clones", "r31"), ("empire", "r60")]
                for row in verify_pack(args, units, witness, name, rev, cue)]
     require(sum(len(row["selectors"]) for row in records) == 360, "Missing selection evidence")
     report = dict(records=records, package=sha(args.package), host=sha(args.host), witness=sha(args.witness),
