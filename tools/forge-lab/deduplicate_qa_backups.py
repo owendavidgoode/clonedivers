@@ -39,7 +39,7 @@ def merge_identical(root: Path, canonical: Path, duplicate: Path, expected: str)
         raise ValueError('Backup sizes differ')
     if digest(canonical) != expected or digest(duplicate) != expected:
         raise ValueError('Backup digest mismatch; preserving both files')
-    def unchanged():
+    def unchanged() -> bool:
         after = (canonical.stat(), duplicate.stat())
         return all((a.st_dev, a.st_ino, a.st_size, a.st_mtime_ns) ==
                    (b.st_dev, b.st_ino, b.st_size, b.st_mtime_ns)
@@ -49,9 +49,15 @@ def merge_identical(root: Path, canonical: Path, duplicate: Path, expected: str)
     if canonical.samefile(duplicate):
         return 0
     temporary = duplicate.with_name(duplicate.name + '.dedup-' + uuid.uuid4().hex)
+    os.link(canonical, temporary)
     try:
-        os.link(canonical, temporary)
-        if not unchanged():
+        # An equal-length write can share its predecessor's timestamp. Check
+        # the actual bytes we would replace, then the actual link we would
+        # install. Keep the metadata bracket for changes during these reads.
+        # Restored archives must still be quiescent until replacement.
+        if (not unchanged() or not canonical.samefile(temporary)
+                or digest(duplicate) != expected or digest(temporary) != expected
+                or not unchanged() or not canonical.samefile(temporary)):
             raise ValueError('Concurrent backup edit; preserving original path')
         os.replace(temporary, duplicate)
         if not canonical.samefile(duplicate):

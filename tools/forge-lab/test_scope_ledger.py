@@ -25,6 +25,19 @@ class Scope(unittest.TestCase):
         self.assertEqual(warbonds["rows"], ["R08", "C09"])
         self.assertIn("Clonedivers.Tests/WarbondTests.cs", warbonds["tests"])
 
+    def test_evidence_paths_include_the_tests_that_review_their_outputs(self) -> None:
+        lab = "tools/forge-lab/"
+        for path, owners, test in (
+                ("deduplicate_qa_backups.py", "A02 A03 A07", "test_dedup_review.py"),
+                ("test_dedup_review.py", "A02 A03 A07", "test_dedup_review.py"),
+                ("qa_attempt.py", "A02 R01 R03 R04", "test_qa_evidence.py"),
+                ("test_qa_evidence.py", "A02 R01 R03 R04", "test_mission_performance.py"),
+                ("perf-capture.md", "R04 A03 Q02", "test_perf_capture.py")):
+            with self.subTest(path=path):
+                rows, tests = scope.describe(lab + path)
+                self.assertEqual(set(rows.split()), set(owners.split()))
+                self.assertIn(lab + test, tests)
+
     def test_companion_has_an_explicit_packaging_owner(self):
         for file in ("build-forge-companion.ps1", "test-forge-companion.ps1"):
             owners, tests = scope.describe("tools/" + file)

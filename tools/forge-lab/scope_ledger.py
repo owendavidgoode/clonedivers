@@ -190,7 +190,13 @@ def describe(path: str) -> tuple[str, list[str]]:
                 "tools/forge-lab/repeated-observations.md"}:
         return "R03 R04 Q02", ["tools/forge-lab/test_retirement_memory.py", "tools/forge-lab/test_qa_memory.py",
                                "tools/forge-lab/test_retirement_review.py"]
-    if path in {"tools/forge-lab/perf_capture.py", "tools/forge-lab/test_perf_capture.py"}:
+    if path in {"tools/forge-lab/deduplicate_qa_backups.py", "tools/forge-lab/test_dedup_review.py"}:
+        return "A02 A03 A07", ["tools/forge-lab/test_dedup_review.py"]
+    if path in {"tools/forge-lab/qa_attempt.py", "tools/forge-lab/test_qa_evidence.py"}:
+        return "A02 R01 R03 R04", ["tools/forge-lab/test_qa_evidence.py",
+                                   "tools/forge-lab/test_mission_performance.py"]
+    if path in {"tools/forge-lab/perf_capture.py", "tools/forge-lab/test_perf_capture.py",
+                "tools/forge-lab/perf-capture.md"}:
         return "R04 A03 Q02", ["tools/forge-lab/test_perf_capture.py", "tools/forge-lab/test_mission_performance.py"]
     if path in {"tools/forge-lab/population_respawns.py", "tools/forge-lab/test_population_respawns.py"}:
         return "R05 A03", ["tools/forge-lab/test_population_respawns.py"]
