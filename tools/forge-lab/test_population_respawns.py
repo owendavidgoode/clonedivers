@@ -29,3 +29,27 @@ class Respawns(unittest.TestCase):
         rows=self.rows[:2]+[dict(self.rows[2],state=3)]+self.rows[2:]
         event,=review(rows,self.shield,self.melee)['events']
         self.assertEqual('unresolved',event['status'])
+
+    def test_cannot_join_across_unpolled_mission_boundary(self):
+        for kind in ('landing','actor-retired','state-change','return-intent','return','finished'):
+            rows=self.rows[:2]+[dict(self.rows[2],event=kind)]+self.rows[2:]
+            event,=review(rows,self.shield,self.melee)['events']
+            self.assertEqual('unresolved',event['status'])
+            self.assertEqual(kind,event['closedBy'])
+        melee=self.melee+['00:00:00.123 mission start: preloaded']
+        event,=review(self.rows,self.shield,melee)['events']
+        self.assertEqual('new mission preload',event['closedBy'])
+
+    def test_align_both_avatar_ids(self):
+        for a,b in ((3,5),(3,42),(1,5),(3,None),(3,True)):
+            rows=[dict(self.rows[0],event='landing',round=2),dict(self.rows[0],avatar=a),
+                  dict(self.rows[2],avatar=b)]
+            event,=review(rows,self.shield,self.melee)['events']
+            self.assertEqual(2,event['mission'])
+            self.assertEqual('new avatar and secondary' if (a,b)==(3,5) else 'status only',event['status'])
+
+    def test_reversed_history(self):
+        with self.assertRaises(ValueError):
+            review([],self.shield,self.melee)
+        with self.assertRaises(ValueError):
+            review([self.rows[0],self.rows[2],self.rows[1]],self.shield,self.melee)

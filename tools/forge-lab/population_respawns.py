@@ -27,6 +27,8 @@ def sightings(lines, pattern, start):
 
 def review(stages, shield, melee):
     rows=list(stages)
+    if not rows:
+        raise ValueError('missing status history')
     start=seconds(rows[0]['utc'])
     if not 0 <= seconds(rows[-1]['utc'])-start < 43200:
         raise ValueError('session too long or unordered')
@@ -35,8 +37,20 @@ def review(stages, shield, melee):
     missions=[t for t,_ in sightings(melee,'mission start: preloaded',start)]
     pending=None
     results=[]
+    previous_time=start
+    mission=None
     for row in rows:
         t=seconds(row['utc'])
+        if t<previous_time:
+            raise ValueError('unordered stage time')
+        previous_time=t
+        if row['event'] in ('landing','state-change','actor-retired','return-intent','return','finished'):
+            # These can occur without an intermediate status sample on the ship.
+            if pending:
+                pending['closedBy']=row['event']
+                pending=None
+            mission=row.get('round') if row['event']=='landing' else None
+            continue
         if row['event']!='status':
             if pending and row['event'].startswith('reinforce'):
                 pending['harness'].append(row['event'])
@@ -44,15 +58,26 @@ def review(stages, shield, melee):
         if row['state']!=4:
             pending=None
         elif row['life']==2 and not pending:
-            pending=dict(observed=row['utc'],harness=[],status='unresolved')
+            pending=dict(observed=row['utc'],harness=[],status='unresolved',mission=mission)
+            if 'avatar' in row:
+                pending['observedAvatar']=row['avatar']
             results.append(pending)
         elif row['life']==3 and pending:
             lower=seconds(pending['observed'])
-            boundary=max((m for m in missions if m<=t),default=None)
+            boundary=max((m for m in missions if m<=lower),default=None)
+            if any(lower<m<=t for m in missions):
+                pending['closedBy']='new mission preload'
+                pending=None
+                continue
             before=[int(v[0]) for x,v in avatars if boundary is not None and boundary<=x<lower]
             after=[int(v[0]) for x,v in avatars if lower<=x<=t]
             equipment=[round(x-lower,3) for x,_ in equips if lower<=x<=t]
-            strong=(before and len(after)==1 and after[0]!=before[-1] and len(equipment)==1)
+            if 'avatar' in row:
+                pending['aliveAvatar']=row['avatar']
+            strong=(before and len(after)==1 and before[-1]>0 and after[0]>0 and after[0]!=before[-1]
+                    and len(equipment)==1 and (('observedAvatar' not in pending and 'aliveAvatar' not in pending)
+                    or (type(pending.get('observedAvatar')) is int and type(pending.get('aliveAvatar')) is int
+                        and pending['observedAvatar']==before[-1] and pending['aliveAvatar']==after[0])))
             pending.update(status='new avatar and secondary' if strong else 'status only',
                            previous=before[-1] if before else None,observations=after,
                            equipment_after_s=equipment,alive=row['utc'],poll_gap_s=round(t-lower,3))
