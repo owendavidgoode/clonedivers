@@ -90,15 +90,57 @@ def observation(data, source_set=None):
                 deathRequestsRefused=results.count("refused"), greetingAttempts=0)
 
 
+def bound_observation(data, source_set, mode, torsos):
+    """Cross-check visible 0.2.5 log fields. The log cannot prove the health read or playback."""
+    check(source_set == SOURCE and mode in ("clonedivers", "commandos", "empire"),
+          "Bound observations require a reviewed 0.2.5 package and mode")
+    result = observation(data, source_set)
+    # The four retired slots stay absent. Extension numbering in the reviewed
+    # source starts at 8, with non-interleaved body order for slots 26-29.
+    visuals = {i: (kit, i % 2) for i, kit in enumerate(("B513FD54", "B513FD54", "E9ADD047", "E9ADD047"))}
+    visuals.update({i: (f"{int(row['kit'], 16):08X}", row["body"]) for i, row in enumerate(torsos, 8)})
+    permitted = {i: pair for i, pair in visuals.items() if (8 <= i < 20) == (mode != "empire")}
+    check(len(permitted) == result["eligibleVariants"], "Arm coverage differs from selected pack")
+    armed = False
+    current = None
+    consumed = set()
+    for line in data.decode("utf-8").splitlines():
+        if "armed:" in line:
+            armed = True
+        elif "eligible local" in line:
+            row = re.search(r"eligible local slot=[0-3] avatar=(\d+) network=(\d+) "
+                            r"kit=([A-F0-9]{8}) body=([01]) visual=(\d+)$", line)
+            check(armed and row, "Missing or malformed eligibility")
+            avatar, network, kit, body, visual = row.groups()
+            check(0 < int(avatar) <= 0xFFFFFFFF and int(network) <= 0xFFFFFFFF
+                  and permitted.get(int(visual)) == (kit, int(body)), "Unqualified visual or avatar")
+            current = (avatar, kit, body), (int(avatar), int(network))
+        elif "yoda attempt" in line:
+            # Slot migration is supported. A refusal consumes a death too.
+            row = re.search(r"avatar=(\d+) kit=([A-F0-9]{8}) body=([01]) result=", line)
+            check(current and row and row.groups() == current[0], "Attempt lacks matching eligibility")
+            check(current[1] not in consumed, "Duplicate or ambiguous character attempt")
+            consumed.add(current[1])
+    return dict(result, boundAttempts=len(consumed), mode=mode)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--mod-log", type=Path)
+    parser.add_argument("--mode", choices=("clonedivers", "commandos", "empire"),
+                        help="Require matching 0.2.5 eligibility for every observed request")
     args = parser.parse_args()
+    if args.mode and not args.mod_log:
+        parser.error("--mode needs a mod log")
     with zipfile.ZipFile(args.package) as archive:
         result = verify_package(archive)
-    if args.mod_log:
-        result["independentObservation"] = observation(args.mod_log.read_bytes(), result["sourceSet"])
+        if args.mod_log:
+            log = args.mod_log.read_bytes()
+            result["independentObservation"] = (
+                bound_observation(log, result["sourceSet"], args.mode,
+                                  json.loads(archive.read(PREFIX + "yoda-torsos.json"))["torsos"])
+                if args.mode else observation(log, result["sourceSet"]))
     print(json.dumps(result, indent=2))
 
 

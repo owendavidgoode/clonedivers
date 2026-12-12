@@ -134,6 +134,11 @@ class RoutingCases(unittest.TestCase):
         self.assertTrue(commandos[-1]["name"].endswith("patch_1.gpu_resources"))
 
     def test_attached_stream_and_catalog_pin_verified(self):
+        routes = R.Routing()
+        for patch in ("A", "B"):
+            routes.owner("bank", 1, patch, b"payload")
+        with self.assertRaisesRegex(ValueError, "Two providers"):
+            routes.owner("bank", 1, "A", b"replacement")
         cat, folder = self.root / "catalog.json", self.root / "pack"
         folder.mkdir()
         entries = []
@@ -148,6 +153,21 @@ class RoutingCases(unittest.TestCase):
         (folder/"clonedivers-export.json").write_text(json.dumps({"Format": 1, "Selection": selection}))
         verify = lambda: R.verify_launcher_export(cat, folder, V.selection_entries)
         self.assertEqual(verify()["files"], 3)
+        receipt = folder/"clonedivers-export.json"
+        initial = receipt.read_text()
+        for change in ({"Mode": "unknown", "Options": {}}, {"Texture": "wrong"},
+                       *({"Options": {"empire": True, k: v}} for k, v in
+                         [("unknown", False), ("droids", 1), ("mixed-droids", True),
+                          ("mixed-covenant", True), ("commandos", True)])):
+            with self.subTest(change=change):
+                receipt.write_text(json.dumps({"Format": 1, "Selection": selection | change}))
+                with self.assertRaisesRegex(ValueError, "option"):
+                    verify()
+        for bad in ('"Format": true', '"Format": 2, "Format": 1'):
+            receipt.write_text(initial.replace('"Format": 1', bad))
+            with self.assertRaises(ValueError):
+                verify()
+        receipt.write_text(initial)
         stream = folder / entries[-1]["name"]
         stream.write_bytes(b"wrong-wem")
         with self.assertRaisesRegex(ValueError, "hash"):

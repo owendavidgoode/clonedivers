@@ -38,22 +38,36 @@ def check_media_ranges(chunks):
         seen.add(mid)
 
 
+def unique_receipt_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate launcher receipt field")
+    return fields
+
+
 def verify_launcher_export(catalog, folder, selection_entries):
     """An export must actually carry the ordered MAIN and attached stream bytes."""
     feed = json.loads(catalog.read_bytes())["pack"]
-    receipt = json.loads((folder / "clonedivers-export.json").read_bytes())
+    receipt = json.loads((folder / "clonedivers-export.json").read_bytes(), object_pairs_hook=unique_receipt_fields)
     s = receipt["Selection"]
-    if (receipt["Format"] != 1 or s["ManifestSha256"] != hashlib.sha256(catalog.read_bytes()).hexdigest()
+    if (type(receipt["Format"]) is not int or receipt["Format"] != 1
+            or s["ManifestSha256"] != hashlib.sha256(catalog.read_bytes()).hexdigest()
             or s["GameBuild"] != "25480438" or s["Version"] != feed["version"]):
         raise ValueError("Launcher receipt is for a different catalog or game")
     opts = s["Options"]
-    if any(type(v) is not bool for v in opts.values()) or any(
-            opts.get(k, False) != (s["Mode"] == k) for k in ("empire", "commandos")):
+    flags = {"empire", "commandos", "droids", "mixed-droids", "covenant", "mixed-covenant", "aimpoints"}
+    if (s["Mode"] not in ("clonedivers", "commandos", "empire")
+            or s["Texture"] not in ("full", "lighter", "reduced1024", "reduced512", "potato256")
+            or not isinstance(opts, dict) or opts.keys() - flags
+            or any(type(v) is not bool for v in opts.values())
+            or any(opts.get(k, False) != (s["Mode"] == k) for k in ("empire", "commandos"))
+            or any(opts.get("mixed-" + k) and not opts.get(k) for k in ("droids", "covenant"))):
         raise ValueError("Launcher option mismatch")
     expected = selection_entries(feed, s["Texture"], s["Mode"], {k for k, v in opts.items() if v})
     want = {f["name"]: (f["size"], f["sha256"]) for f in expected}
     actual = {f["Name"]: (f["Size"], f["Sha256"]) for f in s["Files"]}
-    if (not want or actual != want or len(actual) != len(s["Files"]) or len(want) != len(expected)
+    if (not want or actual != want or any(type(f["Size"]) is not int for f in s["Files"])
+            or len(actual) != len(s["Files"]) or len(want) != len(expected)
             or set(want) != {f.name for f in folder.iterdir() if ".patch_" in f.name.lower()}):
         raise ValueError("Launcher selection, attached files or effective numbering differs from the pinned catalog")
     for name, (size, digest) in want.items():
@@ -77,7 +91,7 @@ class Routing:
 
     def owner(self, kind, rid, patch, payload):
         key = f"{kind}/{rid:016x}"
-        if self.owners[key] and self.owners[key][-1][0] == patch:
+        if any(previous == patch for previous, _ in self.owners[key]):
             raise ValueError(f"Two providers for {key} inside {patch}")
         self.owners[key].append([patch, hashlib.sha256(payload).hexdigest()])
 

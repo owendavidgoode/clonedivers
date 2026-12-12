@@ -33,11 +33,26 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def verify_pack(args, units, witness, label, release, cue):
+def verified_witness(rows):
+    expected = {f"{tier}/{mode}/{','.join(sorted(options))}": (tier, mode)
+                for empire in (False, True)
+                for tier, mode, options in V.enumerate_180_selectors(empire)}
+    witness = {r["selector"]: r for r in rows}
+    require(len(rows) == len(witness) == 360 and witness.keys() == expected.keys(),
+            "Missing, extra or duplicate launcher selector")
+    for key, row in witness.items():
+        require((row["Texture"], row["Mode"]) == expected[key], "Launcher mode or tier mismatch")
+    return witness
+
+
+def verify_pack(args, units, witness, label, cue):
     folder = getattr(args, label)
-    file = ROOT / f"Clonedivers/Resources/hellforge-{label}-{release}.json"
+    file = getattr(args, label + "_catalog")
     catalog = sha(file)
     pack = json.loads(file.read_bytes())["pack"]
+    require(pack["gameBuild"] == "25480438" and
+            all(("empire" in f["modes"]) == (label == "empire") for f in pack["files"]),
+            "Unexpected pack build or mode")
     owners, checked = set(), set()
 
     def verify(digest):
@@ -84,10 +99,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("host", "package", "witness", "out", "clones", "empire"):
         parser.add_argument("--"+flag, type=lambda value: Path(value).resolve(), required=True)
+    for label, release in (("clones", "r31"), ("empire", "r60")):
+        parser.add_argument(f"--{label}-catalog", type=Path,
+                            default=ROOT / f"Clonedivers/Resources/hellforge-{label}-{release}.json")
     args = parser.parse_args()
     units = {int(s, 16) for s in re.findall(r"0x([0-9a-fA-F]{16})ull", (MOD/"src/assets.h").read_text())}
     units.update(int(t["unit"], 16) for t in json.loads((MOD/"yoda-torsos.json").read_bytes())["torsos"])
-    witness = {r["selector"]: r for r in json.loads(args.witness.read_bytes())}
+    witness = verified_witness(json.loads(args.witness.read_bytes()))
     args.out.mkdir(parents=True, exist_ok=False)
     cue = args.out/"cue.wav"
     with zipfile.ZipFile(args.package) as z:
@@ -95,8 +113,8 @@ def main():
         args.legacy = provenance["sourceSet"] == LEGACY_SOURCE
         cue.write_bytes(z.read(CUE))
     require(sha(cue) == EXPECTED, "Private WAV differs")
-    records = [row for name, rev in [("clones", "r31"), ("empire", "r60")]
-               for row in verify_pack(args, units, witness, name, rev, cue)]
+    records = [row for name in ("clones", "empire")
+               for row in verify_pack(args, units, witness, name, cue)]
     require(sum(len(row["selectors"]) for row in records) == 360, "Missing selection evidence")
     report = dict(records=records, package=sha(args.package), host=sha(args.host), witness=sha(args.witness),
                   cue=EXPECTED, provenance=provenance, livePlaybackVerified=False)

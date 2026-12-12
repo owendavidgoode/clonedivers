@@ -43,6 +43,32 @@ class CharacterEvidenceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.observation(arm, source)
 
+    def test_bound_observation(self):
+        arm = self.ARM.replace(b"0.2.4", b"0.2.5").replace(b"/30", b"/26")
+        ready = b"eligible local slot=2 avatar=888 network=7 kit=B513FD54 body=1 visual=1\n"
+        call = self.ATTEMPT.replace(b"0123ABCD", b"B513FD54")
+        torsos = [dict(kit=f"{i:08X}", body=1) for i in range(8, 30)]
+
+        def bound(log, mode="empire"):
+            return c.bound_observation(log, c.SOURCE, mode, torsos)
+
+        self.assertEqual(bound(arm + ready + call)["boundAttempts"], 1)
+        refused = call.replace(b"started", b"refused")
+        self.assertEqual(bound(arm + ready + refused)["deathRequestsRefused"], 1)
+        for log in (arm + call, ready + arm + call, arm + ready + refused + call,
+                    arm + ready + call + ready + call, arm + ready.replace(b"visual=1", b"visual=5") + call,
+                    arm + ready.replace(b"body=1", b"body=0") + call,
+                    arm + ready + call.replace(b"avatar=888", b"avatar=887"),
+                    arm + ready + call + b"salute attempt", self.ARM + ready + call):
+            with self.assertRaises(ValueError):
+                bound(log)
+        clone = arm.replace(b"14/26", b"12/26") + ready + call
+        for mode in ("commandos", "clonedivers"):
+            with self.assertRaises(ValueError):
+                bound(clone, mode)
+            matched = clone.replace(b"B513FD54", b"00000008").replace(b"visual=1", b"visual=8")
+            self.assertEqual(bound(matched, mode)["boundAttempts"], 1)
+
     def test_wave(self):
         stream = io.BytesIO()
         with wave.open(stream, "wb") as wav:

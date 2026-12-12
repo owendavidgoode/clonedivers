@@ -41,6 +41,21 @@ ATMOSPHERE = {
 EWEB = 0xB77455620B3FE7ED, PARTICLES
 EWEB_LOADOUT = 0x68E80476C1C602F5, 0xAD9C6D9ED1E5E77A
 SHARED_GREEN = 0x0534FF3653CC0CEE, PARTICLES
+# MAIN extents required together by empire-tie-switch/src/asset_gate.h.
+EWEB_ASSETS = {
+    SHARED_GREEN: "f0e602df9b25cf35f80c7dd3c07739d572f3bcc2f99d14aaf39a391f984be8f6",
+    EWEB: "20c746fddd887a9cbcb47ecd5e24326997d0d69dfc85bbac8039add29300059b",
+    EWEB_LOADOUT: "7e9c0e41bf5b7c158ed23a70e0e1678bb8070bcdff05288e2d207073194ff0c0",
+    (0x0E977C49DB7604F9, 0xE0A48D0BE9A7453F): "cb6b995dcbeed6fecc3e985d173dc56fb654f421537b74b30f5aa3df0a9e2e16",
+    (0xDB66F264F91DA01F, MATERIAL): "71e5a8a213efee63aca5d3c620a2b9d9062d84f3d825b63ae67f22b0d6a56678",
+    (0x1E07DC31D7A517C5, MATERIAL): "5c1c94813299b441f2933bb73a9346f5dc2b7918ce2b35cce34b74270bf81c2b",
+}
+# The old particle and materials also pass the dominant-channel tint test.
+RELAY_R61 = {
+    (0xBDAB1D123CB4B577, PARTICLES): "b54fb5a550136c1a8e0e2adced4ddcb9aab119d08ba191a7c86e57c484d1992e",
+    (0x616A7DD97B32A9D9, MATERIAL): "e5f48e01bab63cdb7386308f934ff1b37d3fc8d985aaf6f821b41514fad6604c",
+    (0x93C73A6607B67D67, MATERIAL): "feb1b18615543dd8ded0d788158c23efdc0da09fb927511a3dfc51bbdcfc91dc",
+}
 DOME = {
     0x438301BC21965F45: (1772, {12092: 0x4D66532712E63799, 23328: 0x2186E5B4FC0374BE, 26064: 0x2186E5B4FC0374BE}),
     0xBDAB1D123CB4B577: (1264, {8036: 0x288933897138A1F0, 5784: 0x7AA7D0DDCF913278}),
@@ -209,6 +224,16 @@ def selection_summary(resources, empire):
                 hmg=hmg_events(resources[HMG_BANK], empire))
 
 
+def check_effects(raw, empire, version):
+    if not empire or version.endswith("-r59"):
+        require(EWEB not in raw and EWEB_LOADOUT not in raw, "Unexpected private E-Web appearance")
+        return False
+    pins = EWEB_ASSETS if version.endswith("-r60") else EWEB_ASSETS | RELAY_R61
+    for key, digest in pins.items():
+        require(key in raw and V.sha256_bytes(raw[key]) == digest, f"Effect dependency changed: {key[0]:016x}")
+    return True
+
+
 def catalog_content(entry, roots, peaks, out):
     path = Path(entry["catalog"])
     require(V.sha256_bytes(path.read_bytes()) == entry["catalogSha256"], "Changed catalog")
@@ -223,13 +248,14 @@ def catalog_content(entry, roots, peaks, out):
     mains = {f["sha256"]: f["size"] for f in pack["files"] if f["name"].split("_")[-1].isdigit()}
     paths = V.resolve_blob_index(mains, roots)
     cover = set()
-    require_delta = empire and entry["version"].endswith("-r60")
+    require(entry["version"] == pack["version"], "Catalog version mismatch")
     if empire:
         for sha in ATMOSPHERE.values():
             require(sha in paths, "Missing atmospheric palette")
             cover.update(r[:2] for r in V.parse_directory(paths[sha]) if r[1] in (PARTICLES, MATERIAL))
     wanted.update(cover)
-    wanted.update((GONK, EWEB, EWEB_LOADOUT, SHARED_GREEN))
+    wanted.add(GONK)
+    wanted.update(EWEB_ASSETS)
     tables = {}
     for sha in mains:
         p = paths[sha]
@@ -278,8 +304,6 @@ def catalog_content(entry, roots, peaks, out):
             require(all(by_name[chosen[k][1]]["sha256"] == ATMOSPHERE[i]
                         for k in cover if (i := int(chosen[k][1].split("_")[-1])) in ATMOSPHERE),
                     "Changed atmospheric patch")
-        require((EWEB in chosen) == require_delta and (EWEB_LOADOUT in chosen) == require_delta,
-                "Missing or cross-mode E-Web appearance patch")
         sig = tuple(sorted(chosen.items()))
         key = stack_index.setdefault(sig, len(stack_index))
         selectors[selector] = {"content": key}
@@ -297,11 +321,7 @@ def catalog_content(entry, roots, peaks, out):
     for sig, key in stack_index.items():
         raw = {k: (tuple(read_extent(*p) if p else b"" for p in ref) if k[1] == TEXTURE else read_extent(*ref))
                for k, (ref, owner) in sig}
-        if require_delta:
-            require(V.sha256_bytes(raw[EWEB_LOADOUT]) == "7e9c0e41bf5b7c158ed23a70e0e1678bb8070bcdff05288e2d207073194ff0c0"
-                    and V.sha256_bytes(raw[EWEB]) == "20c746fddd887a9cbcb47ecd5e24326997d0d69dfc85bbac8039add29300059b"
-                    and V.sha256_bytes(raw[SHARED_GREEN]) == "f0e602df9b25cf35f80c7dd3c07739d572f3bcc2f99d14aaf39a391f984be8f6",
-                    "E-Web or green ship effect differs")
+        require_delta = check_effects(raw, empire, pack["version"])
         for selector, row in selectors.items():
             if row["content"] == key:
                 tier = selector.split("/")[0]
@@ -331,7 +351,9 @@ def catalog_content(entry, roots, peaks, out):
         for selector in stack["selectors"]:
             selectors[selector]["lineList"] = name
     require(len(selectors) == 180 and all("lineList" in x for x in selectors.values()), "Missing selector evidence")
-    return dict(selectors=selectors, variants=evidence, voiceInventory=coverage)
+    return dict(selectors=selectors, variants=evidence, voiceInventory=coverage,
+                catalogSha256=entry["catalogSha256"],
+                lineListSha256={name: V.sha256_bytes((out/name).read_bytes()) for name in coverage})
 
 
 def main():

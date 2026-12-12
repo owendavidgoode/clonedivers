@@ -6,6 +6,7 @@ Use Python 3.11+ with NumPy, vgmstream-cli and an offline launcher export as des
 python tools/forge-lab/test_record_game_audio.py
 python tools/forge-lab/test_segmented_audio.py
 python tools/forge-lab/test_audio_evidence.py
+python tools/forge-lab/test_audio_events.py
 python tools/forge-lab/test_title_evidence.py
 python tools/forge-lab/test_title_excerpt.py
 python tools/forge-lab/test_cue_check.py
@@ -93,7 +94,13 @@ python tools/forge-lab/audio_voice_evidence.py --capture "$run\audio\ambient.wav
 
 The check verifies active stream owners and SHA256 values for `Mission_SEAF_VO`, groups identical bytes and skips clips under 250 ms or longer than the capture. It screens mono 2 kHz correlations at 0.25, then requires a differentiated 8 kHz correlation of at least 0.60 within 5 ms of the same offset and more than 0.08 above reversed and independent controls. Matches identify waveform playback only. Check audibility, concurrent speech, contextual fit and event identity separately. A miss can result from masking or time and pitch variation.
 
+Use `--family seaf` (default), `extraction`, `control`, `admiral`, `eagle`, `crew` or `player`. The player family covers the four selectable soldier voice banks. Use one worker by default or `--workers 2`. Keep every aliased bank and stream in the report. The extraction family searches both pilot banks. For the three reviewed native pilot fallbacks pass `--native-data` with an offline copy of build 25480438 data including bundles.nxa. Without that input the unmatched native rows appear under `nativeNotScanned`. A missing exported stream still fails. Newly generated content reports bind the catalog and compressed inventory hashes. With historical reports verify those files independently.
+
+For each mode record distinct equipped voice previews, then ordinary field calls and mission radio both alone and overlapping, including the extraction request, cancellation if it happens naturally, approach and liftoff. Repeat after restart. Verify selector and actor with separate visual evidence. Compare audible words, gain and clipping with the reference. One waveform cannot identify a unique event or prove speech intelligibility.
+
 ## Character cue controls
+
+For a 0.2.5 log, add `--mode empire`, `--mode clonedivers` or `--mode commandos` to character_evidence.py with `--mod-log` to cross-check avatar, kit, body, eligible visual and duplicate attempts. Use a single uninterrupted session. A reused avatar/network pair is ambiguous. A log cannot prove peer identity, death state, audio playback or reciprocal behavior. Without the mode flag the historical check only counts attempts. For later candidate catalogs pass `--clones-catalog` and `--empire-catalog` to audit_character_audio.py alongside a new matching 360-row launcher witness.
 
 Keep the greeting disabled while interaction identity is unresolved. The SDK 20 `respond_to_emote` structure carries two entities and an undocumented integer. It does not establish that the actors performed the same salute. The synthetic pose and WAV checks in `forge-mods/empire-lego-yoda/tests/yoda_test.c` temporarily force qualification in that fixture only.
 
