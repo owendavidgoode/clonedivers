@@ -98,7 +98,7 @@ def worker(pipe, session, seconds, path):
     pipe.close()
 
 
-def capture(session, seconds, path):
+def capture(session, seconds, path, *, observe_session=None):
     # Keep COM activation local to one process. The parent checks the live QA
     # session independently of the time-sensitive packet reader.
     ctx = multiprocessing.get_context("spawn")
@@ -109,7 +109,7 @@ def capture(session, seconds, path):
     try:
         deadline = time.monotonic() + seconds + 15
         while not receive.poll(.25):
-            if active() != session:
+            if (observe_session or active)() != session:
                 raise RuntimeError("Recording session changed")
             if time.monotonic() > deadline:
                 raise TimeoutError("Process loopback deadline")

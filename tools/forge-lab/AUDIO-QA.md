@@ -6,6 +6,8 @@ Use Python 3.11+ with NumPy, vgmstream-cli and an offline launcher export as des
 python tools/forge-lab/test_record_game_audio.py
 python tools/forge-lab/test_segmented_audio.py
 python tools/forge-lab/test_audio_evidence.py
+python tools/forge-lab/test_title_evidence.py
+python tools/forge-lab/test_cue_check.py
 ```
 
 ## Recording contract
@@ -99,3 +101,63 @@ Use two consenting testers on separate private QA installations for any later qu
 | Ordinary torso, dismemberment without death, remote-only death or lost entity | No local death cue. |
 
 Check the character mod’s local playback path separately. A game-process waveform alone cannot establish reception by another client or successful playback through an external mod host.
+
+## Cue-level pilot runs
+
+Use separate manifest-matched recordings from one private game for each comparison. Preserve the underlying recipe, selector, prior mode, actual visible label and deployment result in the case log. For a guarded background negative use `Segments.control("bridge01", 30)` and wait for completion before the action. A type 43 personal pack negative requires its own full marker sequence with the normalized label `Personal shield pack` and reviewed images. The ordinary 22/32 action helper cannot produce that separate negative. Use `relay01` or `hmg01` for the marked action label and a new number for each trial.
+
+```powershell
+python tools/forge-lab/cue_check.py @common --kind relay --scene quiet `
+  --capture "$run\audio\relay01.wav" --negative "$run\audio\personal01.wav" `
+  --pid $gamePid --session $sessionId --out "$qa\relay-quiet-01.json"
+python tools/forge-lab/cue_check.py @common --kind hmg --scene crowded `
+  --capture "$run\audio\hmg01.wav" --negative "$run\audio\bridge01.wav" `
+  --pid $gamePid --session $sessionId --out "$qa\hmg-crowded-01.json"
+python tools/forge-lab/cue_check.py @common --kind relay --replay $proof --out "$qa\relay-baseline.json"
+```
+
+Supply the exact matching catalog and export in `$common` for each run. The pinned historical replay accepts Commandos only. Exit 0 means the requested waveforms matched. Exit 1 with an inconclusive report means insufficient waveform evidence. Invalid inputs fail before report creation. Verify the deployment and action from the original images, ordinary case and logs before assigning a match to an item. A visual-only fallback keeps the entity unresolved.
+
+Read `references` for selector, patch, bank, decoded lengths and aliases. `comparison` retains marker times in recording seconds, ranked positive and reversed correlations, pre-trigger and unrelated controls, accepted waveform hits and channel or mono analysis. `summary.cues[].offsets` uses seconds from the trigger or start of the historical positive window. `summary.mixBefore`, `mixDuring` and optional `mixAfter` report whole-mix levels and clipped samples. Listen at matched levels offline without changing system volume. Keep original levels. The matcher performs no pitch search. Inspect packet gaps and quiet regions separately. The scene is supplied by the operator.
+
+| Case in both packs | Evidence available | Still requires observation |
+| --- | --- | --- |
+| C01 slot 32 | Five templates in bank `9fbb55f24f28ca7b`, event `825e6711`. Coincident peaks within 15 ms form one group. Leading scores within .08 stay ambiguous. | Owned item, player slots, individual and overlapping onsets, sustained fire, stop tail, reload, range, alternate mix, ship transition. Onset groups are candidates, never a shot count. |
+| C01 adjacent cue | Media 780946295 is referenced directly by `91cfe70a`. Its 223 ms Clones recording is separate. Empire shares its bytes with 16176572. | Establish the actual event in play. A missing match on a slot 32 sample cannot establish a defect. |
+| C01 other families | Inspect the selected inventory and sound routes before choosing new templates. | Independent trials for each player slot, SEAF, sentry, impact, air, orbital, radio including restored pilot abort lines and simultaneous emitters. |
+| C02 type 22 | Bank `e8a04c9d4ec99f36`. Event `f1987f01` reaches 18511614 and 106073361. Require activation before repeated hum. 49360412 also shares waveforms across events. | Observe briefing, inbound, active dome, cooldown, impact under load, natural end, inside/outside, pack switch. Check Empire crimson by day and night, Clones blue. Require independent marks for impacts and shutdown. Compare with known good and native reference. |
+
+For each event keep three quiet, three crowded and three independent negative repetitions per pack on the reference tier. Add low/high smoke, Proton critical trials and controls for each variant. Use a dedicated one-game route on the tested OS. Windows process isolation does not qualify Proton. Unsupported routes, uncertain identities and transformed audio stay open for review.
+
+## Passive title observation
+
+In a protected, spawn-safe Windows supervisor with the approved harness already importable, wrap a fresh private launch. Keep the startup callback and idle monitor active until the probe finishes. Do not send input or navigate during this interval.
+
+```python
+from title_evidence import TitleProbe
+
+# Inside the supervisor's guarded main function.
+with TitleProbe(paths, check, label="title01", mode=mode, seconds=120, note=log) as probe:
+    manifest = session.start(paths, **private_options, note=probe.note)
+    report = probe.finish(manifest)
+```
+
+The game PID marker starts a child process-loopback recorder before the agent handshake completes. The worker captures only the bound game window at about 1 Hz, with frame time brackets and hashes. No existing session, repeated marker, late attachment or desktop fallback is allowed. A guard refusal invalidates the take. The helper removes only whole initial seconds covering confirmed leading zero padding longer than 100 ms. The receipt records the removed time. Internal gaps and discontinuities fail. Keep the WAV, JSON and capture directory together in the private run. A complete capture says nothing by itself about whether the title played.
+
+```powershell
+python tools/forge-lab/title_check.py --catalog $catalog --launcher-dir $export `
+  --capture "$run\audio\title01.wav" --session $sessionId --pid $gamePid --out "$qa\title01.json"
+```
+
+Omit all three runtime arguments for asset-only verification. The check follows event 212772244 to sound 628788775 and media 193288922, verifies the selected Bink and PCM hashes, 1080p24 duration and underlying English caption key `E7E443A0`. The Clones and Commandos film is 76 s and Empire is 38 s. The Empire sound includes 16 ms beyond the film. A shared soundtrack does not identify which mixer path was active.
+
+Runtime analysis estimates soundtrack boundaries with mono 2 kHz correlation, requiring a .45 full-length match and a .20 lead over the reversed control. Every full second must reach .30 within 25 ms, with at least half a second of recording on each side. Check the frame list for visual bookends and coverage, title and mode identity, animation, aspect, full playback, caption suppression, stutters and any skip. Frame sampling can miss short defects. Independent listening, title review, ordinary caption controls and a separate skip trial remain necessary.
+
+## Voice revision provenance
+
+```powershell
+python tools/forge-lab/audit_voice_revisions.py --content "$qa\content" --r55 "$packs\empire-r55" `
+  --manifest "$cache\v24_voices\manifest_v24.json" --out "$qa\voice-revisions.json"
+```
+
+The offline revision check needs the approved local source metadata and the nine inventories produced by the content audit. It verifies 170 revision jobs, 103 preview sources and 785 clean fourth-slot sources. Review pronunciation, context, overlapping speakers and subtitle timing separately. Keep metadata and recordings private.
