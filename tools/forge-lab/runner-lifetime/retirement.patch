@@ -1,0 +1,130 @@
+--- a/src/HellForge.Session/PlaySession.Observe.cs
++++ b/src/HellForge.Session/PlaySession.Observe.cs
+@@ -22,4 +22,5 @@
+         {
+             job!.Process.Refresh();
++            // HasExited can be an early status hint. RecordEnd waits for the handle.
+             if (job.Process.HasExited) break;
+             if (WatchQuit(quit, clock, ref hung)) break;
+@@ -212,8 +213,9 @@
+     void RecordEnd(Stopwatch clock)
+     {
+-        result["gameExitedNaturally"] = job!.Process.HasExited;
+-        if (!job.Process.HasExited)
+-        {
+-            if (Debug)
++        var code = RunnerLifetime.FinalCode(job!.Process, result, !endGameNow);
++        result["gameExitedNaturally"] = code.HasValue;
++        if (code == null)
++        {
++            if (Debug && result["gameExitWaitTimedOut"] == null)
+             {
+                 result["routingSiteAtEnd"] = HellForgeLocalRoutingPatch.Inspect(job.Process.Id, gameDll);
+@@ -221,5 +223,5 @@
+             }
+         }
+-        else result["exitCode"] = job.Process.ExitCode;
++        else result["exitCode"] = code.Value;
+         result["observedSeconds"] = Math.Round(clock.Elapsed.TotalSeconds, 2);
+     }
+--- a/src/HellForge.Session/PlaySession.CleanUp.cs
++++ b/src/HellForge.Session/PlaySession.CleanUp.cs
+@@ -98,8 +98,9 @@
+             Try("gameExitCodeError", () =>
+             {
+-                job.Process.Refresh();
+-                if (!job.Process.HasExited) return;
+-                result["gameExitCode"] = $"0x{job.Process.ExitCode:X8}";
+-                RecordWindowsCrash(job.Process.ExitCode);
++                // Even an AlreadyExited close can be ahead of process-handle signaling.
++                var allowGrace = !endGameNow && (string?)result["status"] != "failed";
++                if (RunnerLifetime.FinalCode(job.Process, result, allowGrace) is not { } code) return;
++                result["gameExitCode"] = $"0x{code:X8}";
++                RecordWindowsCrash(code);
+             });
+         if (job != null) StopJobBounded(job);
+@@ -195,13 +196,7 @@
+                 var found = EngineLogFiles(started);
+                 if (found.Count > 0) Directory.CreateDirectory(engineLogs);
+-                var copied = new JsonArray();
+-                // The game names its console logs after the computer and writes the user folder in them: the copies don't.
+-                foreach (var file in found)
+-                {
+-                    var target = Path.Combine(engineLogs, Privacy.Scrub(file.Directory!.Name + "-" + file.Name));
+-                    File.WriteAllBytes(target, Privacy.Current.ApplyBytes(File.ReadAllBytes(file.FullName)));
+-                    copied.Add((JsonNode?)JsonValue.Create(file.FullName));
+-                }
+-                result["engineLogFiles"] = copied;
++                RunnerLifetime.CopyLogs(found, result,
++                    file => Path.Combine(engineLogs, Privacy.Scrub(file.Directory!.Name + "-" + file.Name)),
++                    bytes => Privacy.Current.ApplyBytes(bytes));
+             });
+     }
+--- /dev/null
++++ b/src/HellForge.Session/RunnerLifetime.cs
+@@ -0,0 +1,65 @@
++using System.Diagnostics;
++using System.Text.Json.Nodes;
++
++namespace HellForge.Session;
++
++static class RunnerLifetime
++{
++    internal const int ExitGraceMs = 3000;
++
++    // HasExited may cache an interim exit code while the handle is unsignaled.
++    // WaitForExit(int) tests the handle. Refresh only after it has signaled.
++    internal static int? FinalCode(Process game, JsonObject result, bool allowGrace) =>
++        FinalCode(result, allowGrace, () => game.HasExited, game.WaitForExit,
++            () => { game.Refresh(); return game.ExitCode; });
++
++    internal static int? FinalCode(JsonObject result, bool allowGrace, Func<bool> hint,
++        Func<int, bool> signaled, Func<int> readCode)
++    {
++        if (signaled(0)) return readCode();
++        if (!allowGrace || result["gameExitWaitTimedOut"] != null || !hint()) return null;
++        if (signaled(ExitGraceMs)) return readCode();
++        result["gameExitWaitTimedOut"] = true;
++        result["gameExitCodeError"] ??= "Game reported exit but its process handle did not signal within 3 s.";
++        return null;
++    }
++
++    // Keep the caller's link checks, selection and privacy filter. An open writer
++    // may share reads but still deny File.ReadAllBytes' more restrictive share.
++    internal static void CopyLogs(IEnumerable<FileInfo> files, JsonObject result,
++        Func<FileInfo, string> destination, Func<byte[], byte[]> scrub)
++    {
++        var copied = new JsonArray();
++        result["engineLogFiles"] = copied;
++        int retriesLeft = 5, failures = 0; // 250 ms total backoff, not per file
++        foreach (var file in files)
++        {
++            while (true)
++            {
++                try
++                {
++                    using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read,
++                        FileShare.ReadWrite | FileShare.Delete);
++                    long length = input.Length;
++                    if (length >= 200L * 1024 * 1024) throw new InvalidDataException("Engine log grew past size limit.");
++                    var bytes = new byte[checked((int)length)];
++                    input.ReadExactly(bytes);
++                    File.WriteAllBytes(destination(file), scrub(bytes));
++                    copied.Add((JsonNode?)JsonValue.Create(file.FullName));
++                    break;
++                }
++                catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 && retriesLeft > 0)
++                {
++                    --retriesLeft;
++                    Thread.Sleep(50);
++                }
++                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
++                {
++                    result["engineLogError"] ??= error.Message;
++                    result["engineLogFailureCount"] = ++failures;
++                    break;
++                }
++            }
++        }
++    }
++}

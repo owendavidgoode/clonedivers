@@ -20,6 +20,12 @@ CONTROLS = 'e92d5c42c83d79ee48703635c57b8e890473c516bf870a3ef645d1b3d659ab05'
 # SDK 20 hellforge_content.h. Match entity resources, not item or projectile keys.
 ITEMS = {22: ('FX-12 Shield Generator Relay', 'ed13ddc480ec6910'),
          32: ('MG-206 Heavy Machine Gun', '2152d5147b0ac418'),
+         23: ('A/LAS-98 Laser Sentry', '56070f36cfffa8a8'),
+         73: ('AX/AR-23 Guard Dog', 'dfc8b9519169b67a'),
+         115: ('AX/LAS-5 Rover', 'af9b683ccb6ddc02'),
+         121: ('A/MG-43 Machine Gun Sentry', '37cde43876ba26bb'),
+         88: ('EXO-55 Breakthrough Exosuit', '35dbf54f016f3624'),
+         91: ('EXO-51 Lumberer Exosuit', '7b2326f6fd9c8069'),
          27: ('EXO-45 Patriot Exosuit', '79e4b3d2da5e45e3'),
          10: ('EXO-49 Emancipator Exosuit', 'c2d449ecf7facab1')}
 

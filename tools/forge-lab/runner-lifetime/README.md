@@ -1,0 +1,57 @@
+# R03 · Session retirement regression
+
+This fixture targets HellForge 0.5.0-beta engine 0.1.58 at commit
+`2436b97483f1ff277ad204ee06b6c2ab4e843efc`. The review patch stays outside
+the upstream checkout. It only changes how the Windows observation and
+cleanup paths obtain final status and how diagnostic files are copied.
+
+## Evidence
+
+The archived quit032-01 process watch saw a provisional zero at
+03:47:02.691026 UTC on December 12, 2026. The status changed to
+`0xB7520003` about 63 ms later. The watch recorded termination about 532 ms
+after the first zero. The session outcome reported zero, a runner intervention
+and an engine log error. These timestamps measure observations. They do not
+locate the exact instant of handle signaling or prove which component caused
+the final status.
+
+The fixture replays both that error and a counterpart where retirement finishes
+cleanly. A separate hidden .NET child exercises an actual Windows handle.
+A writer holding a real file open reproduces the old sharing failure. Tests
+cover temporary and persistent exclusive locks, later files, the scrub callback
+and preservation of an existing primary failure.
+
+## Behavior under review
+
+- Treat `HasExited` as an early hint. Use bounded `WaitForExit(int)` on the
+  process handle and refresh the cached code after signaling. A retiring
+  process gets at most one 3 s grace interval across observation and cleanup.
+  Running processes and immediate stops receive no additional wait. The job
+  remains supervised and existing stop limits still apply.
+- A timeout records `gameExitWaitTimedOut` and `gameExitCodeError`. A later
+  signal can provide the final code without removing the timeout evidence.
+  A missed signal never produces an inferred zero.
+- Read a bounded snapshot of each preselected engine log with writer sharing.
+  Sharing and lock errors receive up to five 50 ms retries across the entire
+  collection. Other files can still be copied after an error. Retain the first
+  `engineLogError`, count failures and list successful copies separately.
+  Existing selection and privacy transformations remain in the caller.
+
+## Reproduce on Windows
+
+Use PowerShell 7 and a fresh output directory outside all Git worktrees. The
+local feed must contain `sharpcompress.0.50.7.nupkg`. The default is the
+corresponding package directory under the user's NuGet cache.
+
+```powershell
+./Reproduce.ps1 -EngineRepo D:/ClaudeWork/hellforge-engine-0158 `
+  -Work D:/ClaudeWork/clonedivers-2.4-qa/persistent/runner-fix/new-run `
+  -Sdk D:/ClaudeWork/empire-forge/tie-prerequisites-astra/dotnet-10.0.403
+```
+
+The script archives the exact commit, applies the patch inside that copy,
+builds the complete managed session project, then runs a separate test assembly
+linked to the same helper. Inspect `receipt.json`, `build.log`,
+`fixture-build.log` and `tests.log` in the output directory. No game or
+HellForge session is started. NativeAOT publication and live session
+qualification remain separate. This patch has no effect on installed runners.
