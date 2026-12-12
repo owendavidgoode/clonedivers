@@ -8,10 +8,14 @@ import re
 import threading
 import time
 import uuid
+import wave
 
 from qa_locations import canonical_directory
 import record_game_audio as recorder
-from segmented_audio import binding, timestamp
+from segmented_audio import Segments, binding, timestamp
+
+NS = 1_000_000_000
+_now_ns = time.perf_counter_ns
 
 
 def _state(paths):
@@ -29,7 +33,11 @@ def _shot(pid, image):
 
 class TitleProbe:
     """Wrap one fresh private session.start and call finish before any navigation."""
-    def __init__(self, paths, guard, *, label, mode, seconds=120, note=print):
+    def __init__(self, paths, guard, *, label, mode, seconds=120, note=print,
+                 isolated=False, boost_reader=False):
+        if type(isolated) is not bool or type(boost_reader) is not bool or (boost_reader and not isolated):
+            raise ValueError("Title reader boost requires process isolation")
+        self.isolated, self.boost_reader = isolated, boost_reader
         if (not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", label)
                 or mode not in ("empire", "clonedivers", "commandos")
                 or type(seconds) is not int or not (45 if mode == "empire" else 80) <= seconds <= 120
@@ -63,6 +71,7 @@ class TitleProbe:
     def note(self, message):
         match = re.fullmatch(r"game running, pid (\d+)", message)
         if match:
+            self.marker_ns = _now_ns()
             if not self.pool or self.session or self.abort.is_set() or self.guard() is not True:
                 raise RuntimeError("Unexpected startup marker")
             self.manifest = _state(self.paths)
@@ -84,10 +93,82 @@ class TitleProbe:
                              evidence="title", mode=self.mode, requestedSeconds=self.seconds,
                              startedUtc=timestamp(), status="recording")
             self._check()
-            self.audio = self.pool.submit(recorder.capture, self.session, self.seconds, self.raw,
-                                          observe_session=self._check)
+            if self.isolated:
+                self.audio = self.pool.submit(self._isolated)
+            else:
+                self.audio = self.pool.submit(recorder.capture, self.session, self.seconds, self.raw,
+                                              observe_session=self._check)
             self.images = self.pool.submit(self._frames)
         self.log(message)
+
+    def _isolated(self):
+        # Keep frame zero. Segments primes in the background while _frames starts
+        # immediately. Four extra seconds allow the PCM transfer before expiry
+        # of the 125 s ring, even for a 120 s request. No tail is published.
+        def guard():
+            return not self.abort.is_set() and self.guard() is True
+
+        source = Segments(self.manifest, self.paths, guard, seconds=self.seconds + 4,
+                          isolated=True, boost_reader=self.boost_reader, buffer_ms=500)
+
+        def expired():
+            self.abort.set()
+            source.ending.set()
+            source.ring.interrupt()
+
+        deadline = self.marker_ns + (self.seconds+15)*NS
+        timer = threading.Timer(max(0, (deadline - _now_ns())/NS), expired)
+        timer.daemon = True
+        timer.start()
+        try:
+            with source:
+                if source.session != self._check():
+                    raise RuntimeError("Title worker changed session")
+                ring = source.ring
+                origin = ring.meta["startNs"]
+                if not self.marker_ns <= origin <= self.marker_ns + 11*NS:
+                    raise TimeoutError("Title worker started too late")
+                stop = origin + self.seconds * NS
+                while True:
+                    source._running()
+                    if source.ending.is_set() or self.abort.is_set():
+                        raise RuntimeError("Title worker interrupted") from source.error
+                    now = _now_ns()
+                    if now > stop + 3*NS:
+                        raise TimeoutError("Title sample missed ring deadline")
+                    if now >= stop:
+                        window = ring.sample(0, self.seconds)
+                        if window is not None:
+                            break
+                    self.abort.wait(min(.1, max(.02, (stop-now)/NS)))
+                fetched = _now_ns()
+                if not stop <= fetched <= stop + 4*NS:
+                    raise TimeoutError("Title sample outside transfer deadline")
+                chunks, gaps, cuts = window
+                meta = ring.meta
+                if (meta["pid"] != self.session["pid"] or meta["created"] != self.manifest["created"]
+                        or type(meta["trimmedFrames"]) is not int or meta["trimmedFrames"] < 0
+                        or meta["timestampErrors"] or meta["workerFrames"] < self.seconds * recorder.RATE
+                        or meta["reader"]["boundCreated"] != self.manifest["created"]):
+                    raise RuntimeError("Title worker binding, timestamp or frame mismatch")
+                details = dict(startNs=origin, stopNs=stop, startedUtc=meta["streamOpenRequestedUtc"],
+                               streamOpenRequestedUtc=meta["streamOpenRequestedUtc"], image=meta["image"],
+                               rate=recorder.RATE, channels=2, frames=self.seconds*recorder.RATE,
+                               packets=len(chunks), gaps=gaps, discontinuities=cuts,
+                               trimmedFrames=meta["trimmedFrames"], timestampErrors=meta["timestampErrors"],
+                               callbackErrors=[], callbackStatuses=[], markerNs=self.marker_ns,
+                               fetchedNs=fetched, workerFrames=meta["workerFrames"], isolatedTitle=True,
+                               boostReader=self.boost_reader, **source._diagnostics({"window": (0, self.seconds)}))
+            self._check()
+            with self.raw.open("xb") as file, wave.open(file, "wb") as wav:
+                wav.setparams((2, 2, recorder.RATE, 0, "NONE", "NONE"))
+                for chunk in chunks:
+                    wav.writeframesraw(chunk)
+            self._check()
+            return details
+        finally:
+            timer.cancel()
+            timer.join()
 
     def _frames(self):
         shots, missed = [], 0
@@ -113,7 +194,8 @@ class TitleProbe:
     def finish(self, manifest):
         if not self.session or self.complete or binding(manifest, self.paths) != self._check():
             raise RuntimeError("Missing or mismatched startup marker")
-        details = self.audio.result(timeout=self.seconds+20)
+        remaining = max(0, self.seconds + 20 - (_now_ns()-self.marker_ns)/NS)
+        details = self.audio.result(timeout=remaining if self.isolated else self.seconds+20)
         shots, missed = self.images.result(timeout=10)
         self._check()
         if "error" in details or not shots:
@@ -137,7 +219,8 @@ class TitleProbe:
         return dict(capture=str(self.wav), frameCount=len(shots), missedWindows=missed,
                     capturedSeconds=self.meta["requestedSeconds"], runtimeAccepted=False,
                     status=self.meta["status"], continuityError=problem, gaps=self.meta["gaps"],
-                    discontinuities=self.meta["discontinuities"])
+                    discontinuities=self.meta["discontinuities"],
+                    **({"isolatedTitle": True, "boostReader": self.boost_reader} if self.isolated else {}))
 
     def __exit__(self, *args):
         self.abort.set()

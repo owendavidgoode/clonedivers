@@ -167,6 +167,9 @@ def _worker(stream):
                     continue
                 result["diagnostics"] = {k: list(src[k]) if k in ("anomalies", "deviceSteps") else dict(src[k])
                                          for k in ("reader", "anomalies", "devicePosition", "deviceSteps")}
+                # These are cumulative through sampling, like the reader counters.
+                result["diagnostics"].update(workerFrames=ring.frames, trimmedFrames=src.get("trimmedFrames"),
+                                             timestampErrors=src["timestampErrors"])
                 if priority is not None:
                     result["diagnostics"]["reader"]["scheduling"] = priority
                 if obtained is None:

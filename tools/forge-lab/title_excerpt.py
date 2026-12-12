@@ -42,6 +42,31 @@ def digest(paths):
     return {p.name: recorder.identify(p) for p in paths}
 
 
+def reader_receipt(session, note, meta):
+    if not any(key in data for key in ("isolatedTitle", "boostReader") for data in (note, meta)):
+        return {}
+    reader = meta.get("reader", {})
+    boost = meta.get("boostReader")
+    schedule = reader.get("scheduling")
+    require(meta.get("isolatedTitle") is True and note.get("isolatedTitle") is True
+            and type(boost) is bool and note.get("boostReader") is boost
+            and reader.get("isolatedProcess") is True and type(session.get("created")) is int
+            and reader.get("boundCreated") == session["created"] > 0
+            and type(reader.get("processId")) is int and 0 < reader["processId"] != session["pid"]
+            and meta.get("readerWindowStartFrame") == 0
+            and meta["markerNs"] <= meta["startNs"] <= meta["markerNs"] + 11_000_000_000
+            and meta["stopNs"] - meta["startNs"] == meta["requestedSeconds"] * 1_000_000_000
+            and meta["stopNs"] <= meta["fetchedNs"] <= meta["stopNs"] + 4_000_000_000
+            and meta["frames"] <= meta["workerFrames"] <= meta["frames"] + 4 * RATE,
+            "Title reader identity, bounds or timing changed")
+    require((not boost and schedule is None)
+            or (boost and isinstance(schedule, dict) and schedule.get("scope") == "child-capture-thread"
+                and schedule.get("applied") == 1 and schedule.get("initial") == 0),
+            "Title reader scheduling evidence changed")
+    return dict(sourceReader=reader, sourceMarkerNs=meta["markerNs"], sourceFetchedNs=meta["fetchedNs"],
+                sourceWorkerFrames=meta["workerFrames"])
+
+
 def receipt(directory, catalog, export):
     session_path, note_path, prior_path = [directory / n for n in ("session.json", "title.json", "before.json")]
     supervisor = digest([session_path, note_path, prior_path])
@@ -63,6 +88,7 @@ def receipt(directory, catalog, export):
             and note["frameCount"] == len(meta["shots"]) and note["capturedSeconds"] == meta["requestedSeconds"]
             and note["runtimeAccepted"] is False, "Supervisor, route or title sidecar mismatch")
     recorder.inspect_route(path, meta, owner)
+    provenance = reader_receipt(session, note, meta)
     assets, template = check.reference(catalog, export)
     selection, deployed = assets["selection"], prior["pack"]
     expected = json.loads((export / "clonedivers-export.json").read_bytes())["Selection"]
@@ -83,7 +109,7 @@ def receipt(directory, catalog, export):
                   sourceDiscontinuities=meta["discontinuities"], rate=RATE, channels=2,
                   firstFrame=a, endFrameExclusive=b, marginFrames=MARGIN, frames=b-a,
                   pcmSha256=hashlib.sha256(data).hexdigest(), assets=assets, playback=result,
-                  fullSessionAccepted=False, runtimeAccepted=False)
+                  fullSessionAccepted=False, runtimeAccepted=False, **provenance)
     return record, data
 
 
