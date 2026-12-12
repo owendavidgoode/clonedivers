@@ -182,6 +182,8 @@ def describe(path: str) -> tuple[str, list[str]]:
         return "A07 Q04", ["tools/forge-lab/test_release_review.py", *RELEASE_CHECKS]
     if path in {"tools/build-forge-companion.ps1", "tools/test-forge-companion.ps1"}:
         return "Q03 A07", ["tools/test-forge-companion.ps1", *RELEASE_CHECKS]
+    if path == "Clonedivers/HellForgeWarbonds.cs":
+        return "R08 C09", ["Clonedivers.Tests/WarbondTests.cs", "Clonedivers.Tests/AccountSyncTests.cs"]
     if path in CLIENT:
         return CLIENT[path], CLIENT_CHECKS[parts[0]]
     if path.startswith("forge-mods/") and len(parts) >= 3 and parts[1] in COMPONENTS:

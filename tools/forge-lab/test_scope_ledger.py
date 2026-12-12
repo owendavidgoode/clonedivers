@@ -17,6 +17,14 @@ class Scope(unittest.TestCase):
         cls.versions = [scope.resources(k) for k in (q.policy()["production"]["source"],
                         q.policy()["control"]["source"], scope.revision("HEAD"))]
 
+    def test_every_changed_source_has_a_test_in_the_integrated_tree(self):
+        source = q.policy()["production"]["source"]
+        required = self.scope["routes"]["full"]["required"]
+        changes = scope.source_delta(source, scope.revision("HEAD"), required)
+        warbonds = changes["Clonedivers/HellForgeWarbonds.cs"]
+        self.assertEqual(warbonds["rows"], ["R08", "C09"])
+        self.assertIn("Clonedivers.Tests/WarbondTests.cs", warbonds["tests"])
+
     def test_companion_has_an_explicit_packaging_owner(self):
         for file in ("build-forge-companion.ps1", "test-forge-companion.ps1"):
             owners, tests = scope.describe("tools/" + file)
