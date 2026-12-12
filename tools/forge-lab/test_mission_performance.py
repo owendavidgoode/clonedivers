@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from mission_performance import (awaited_coverage, classify, field_frames, growth, memory_check,
-                                 split_fields, utc, review)
+                                 split_fields, utc, review, presentation_tail)
 from perf_capture import PIN, frames, memory_summary
 
 
@@ -135,6 +135,66 @@ class Review(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 memory_check([memory(10), memory(13) | bad], dict(pid=7), utc(at(0)), 30)
 
+    def test_terminal_silence_is_separate_from_completed_intervals(self):
+        # Later signal time must not pad a stalled interval. A pressure
+        # annotation has a string code and cannot end the observation.
+        events = [stage("attached", 0), stage("code", 1, code=None),
+                  stage("pressure cutoff", 40, code="host-commit-reserve"),
+                  stage("code", 55, code=1), stage("terminated", 59, code=1)]
+        samples = [memory(t) | {"gpuEnginePeakPercent": 0} for t in [12, 24, 54, 56]]
+        result = presentation_tail({"A": 10, "B": 20}, utc(at(0)), dict(sampledSeconds=60),
+                                   dict(events=events), samples, 10)
+        self.assertTrue(result["reviewRequired"])
+        self.assertEqual(35, result["secondsWithoutRecordedPresent"])
+        self.assertEqual("exit code observed", result["endSource"])
+        self.assertEqual((2, 2), (result["memorySamples"], result["zeroGpuSamples"]))
+
+    def test_terminal_recorder_end_and_chain_switch(self):
+        base = dict(events=[stage("attached", 0), stage("terminated", 90, code=0)])
+        meta = dict(sampledSeconds=60)
+        self.write("A,10000,10", "B,45000,11", "C,58500,NA")
+        split = field_frames(self.path, 7, 0, [], 60)
+        self.assertFalse(split["oneFps"]["flagged"])
+        result = presentation_tail(split["lastByChain"], utc(at(0)), meta, base, [], 5)
+        self.assertEqual(1.5, result["secondsWithoutRecordedPresent"])
+        self.assertFalse(result["reviewRequired"])
+        self.assertIsNone(result["exitCodeSeconds"])
+        self.assertEqual("capture", result["endSource"])
+        result = presentation_tail({"A": 10}, utc(at(0)), meta | dict(recorderExitedAtSeconds=12),
+                                   base, [], 5)
+        self.assertEqual(2, result["secondsWithoutRecordedPresent"])
+        self.assertEqual("recorder exit observed", result["endSource"])
+        self.assertFalse(result["reviewRequired"])
+
+    def test_terminal_threshold_signal_and_clock_mismatch(self):
+        process = dict(events=[stage("terminated", 40, code=0)])
+        meta = dict(sampledSeconds=41)
+        for latest, flag, delta in ((29.999, True, 10.001), (30, True, 10), (30.001, False, 9.999),
+                                    (40.1, True, None)):
+            with self.subTest(latest=latest):
+                result = presentation_tail({"A": latest}, utc(at(0)), meta, process, [], 10)
+                self.assertEqual(flag, result["reviewRequired"])
+                self.assertEqual("terminal signal", result["endSource"])
+                if delta is None:
+                    self.assertIsNone(result["secondsWithoutRecordedPresent"])
+                else:
+                    self.assertAlmostEqual(delta, result["secondsWithoutRecordedPresent"])
+
+    def test_terminal_rejections(self):
+        meta = dict(sampledSeconds=50)
+        process = dict(events=[stage("terminated", 45, code=1)])
+        for chains in ({}, {"X": -1}, {"": 1}, {"A": float("nan")}, {"A": 55}):
+            with self.assertRaises(ValueError):
+                presentation_tail(chains, utc(at(0)), meta, process, [], 5)
+        for t in (-1, True, float("nan"), 51):
+            with self.assertRaises(ValueError):
+                presentation_tail({"X": 1}, utc(at(0)), meta | dict(recorderExitedAtSeconds=t), process, [], 5)
+        for prefix in ([stage("code", 42, code=0)], [stage("code", 46, code=1)],
+                       [stage("code", 42, code=1), stage("code", 43, code=None)],
+                       [stage("code", 44, code=True)], [stage("code", 41, code=None), stage("code", 39, code=1)]):
+            with self.assertRaises(ValueError):
+                presentation_tail({"X": 1}, utc(at(0)), meta, dict(events=prefix+process["events"]), [], 5)
+
     def test_replay_bound_files_even_on_aborted_run(self):
         root = self.path.parent
         perf = root/"perf-01"
@@ -168,6 +228,10 @@ class Review(unittest.TestCase):
         r = review(root)
         self.assertFalse(r["qualified"] or r["complete"] or r["trialFinished"])
         self.assertFalse(r["coverage"]["wholeDuration"])
+        terminal = r["frameBreakdown"]["terminal"]
+        self.assertTrue(terminal["reviewRequired"])
+        self.assertAlmostEqual(23.490, terminal["secondsWithoutRecordedPresent"])
+        self.assertFalse(r["frameBreakdown"]["oneFps"]["flagged"])
         self.write("A,6500,10", "A,6511,11")
         with self.assertRaisesRegex(ValueError, "summary"):
             review(root)

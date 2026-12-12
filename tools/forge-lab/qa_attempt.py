@@ -103,9 +103,21 @@ def process_exit(result: Doc, trace: Doc) -> int:
         birth = datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=created // 10)
         require(last <= birth <= end, "process born outside this launch")
         last = birth
+    cutoff = False
     for i, event in enumerate(events):
         expected = "attached" if i == 0 else "terminated" if i == len(events) - 1 else "code"
-        require(event.get("event") == expected, "process monitor never confirmed termination")
+        require(isinstance(event, dict), "invalid process event")
+        if expected == "code" and event.get("event") == "pressure cutoff":
+            # A pressure annotation is never a terminal signal. It is recorded
+            # while the monitor still sees an active, fully identified game.
+            require(not cutoff and trace.get("runId") is not None and created is not None
+                    and i > 1 and events[i-1].get("event") == "code" and events[i-1].get("code") is None
+                    and all(e.get("code") is None for e in events[:i])
+                    and event.get("code") in ("host-commit-reserve", "qa-private-limit", "rapid-private-growth"),
+                    "invalid pressure cutoff")
+            cutoff = True
+        else:
+            require(event.get("event") == expected, "process monitor never confirmed termination")
         stamp = datetime.fromisoformat(event["utc"])
         require(stamp.tzinfo is not None and last <= stamp <= end, "unrelated process interval")
         last = stamp
@@ -121,6 +133,13 @@ def process_shutdown(session: Path, guard: Path, result: Doc, trace: Doc) -> Doc
     report = shutdown(session, guard, code)
     # Retain historic terminal observations and any faults, but do not count
     # a legacy PID-only match as an unaided exit on the current build.
+    pressure = next((e["code"] for e in trace["events"] if e["event"] == "pressure cutoff"), None)
+    if pressure:
+        # The marker records a stop request. A game fault can precede the
+        # reading. Keep the original fault or runner reason when present.
+        report["pressureCutoff"] = pressure
+        if report["clean"]:
+            report.update(clean=False, reason="pressure-cutoff")
     if not bound and report["clean"]:
         report.update(clean=False, reason="unbound-process")
     return report | {"processCode": code, "processIdentity": identity, "processBound": bound}
@@ -162,7 +181,7 @@ def attempt(session: Path, guard: Path, before: Doc, after: Doc, spec: Doc) -> D
     if spec["scenario"] == "D12-smoke":
         require(report is not None and report["recorded_births"] > 0, "no birth observations")
     outcome = "observed"
-    if (reason["reason"] in {"fault", "guard-assisted", "runner-intervention"}
+    if (reason.get("pressureCutoff") or reason["reason"] in {"fault", "guard-assisted", "runner-intervention"}
             or digest(observations) != digest(expected) or (report and report["errors"])):
         outcome = "failed"
     elif not (linked["fixtureValid"] and linked["cleanup"] and reason["clean"]):

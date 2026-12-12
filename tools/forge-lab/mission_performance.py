@@ -157,9 +157,69 @@ def field_frames(path, pid, start, fields, length):
         report[phase][chain] = dict(intervalMs=stats(intervals), fps=1000*len(intervals)/sum(intervals),
                                     seconds=sum(intervals)/1000, over50Ms=sum(v > 50 for v in intervals),
                                     over100Ms=sum(v > 100 for v in intervals))
-    return dict(groups=dict(report), missing=dict(missing), slow=long_frames,
+    return dict(groups=dict(report), missing=dict(missing), slow=long_frames, lastByChain=previous,
                 oneFps=dict(secondsThreshold=rate_limit, flagged=bool(first_low),
                             firstByChainAndPhase=list(first_low.values())))
+
+
+def presentation_tail(last_by_chain: dict[str, float], start: float, meta: dict,
+                      process: dict, rows: list[dict], limit: int) -> dict:
+    """Report the interval without a subsequent present at the end of the trace.
+
+    A process can remain alive while presents stop. The last row of any swap
+    chain counts, even when that row reports no preceding interval. A game exit
+    code, an early recorder exit or the capture boundary ends observation. The
+    kernel signal can lag the code and must not pad the interval. PresentMon's
+    relative origin is approximate. This is a review flag, never an FPS value.
+    """
+    require(type(limit) is int and limit > 0 and last_by_chain, "terminal interval bounds")
+    require(all(k and math.isfinite(v) and v >= 0 for k, v in last_by_chain.items()), "invalid final present")
+    last = max(last_by_chain.values())
+    duration = meta["sampledSeconds"]
+    require(math.isfinite(duration) and duration > 0 and last <= duration+3, "invalid sampling window")
+    events = process["events"]
+    require(events and events[-1]["event"] == "terminated", "missing terminal event")
+    code = events[-1]["code"]
+    require(type(code) is int, "non-numeric terminal code")
+    signal = utc(events[-1]["utc"])-start
+    require(signal >= 0, "terminal clock order")
+    endpoints = [(duration, "capture"), (signal, "terminal signal")]
+    if "recorderExitedAtSeconds" in meta:
+        stopped = meta["recorderExitedAtSeconds"]
+        require(type(stopped) in (int, float) and math.isfinite(stopped) and 0 <= stopped <= duration,
+                "invalid recorder exit")
+        endpoints.append((stopped, "recorder exit observed"))
+    previous = None
+    observed = None
+    for event in events[:-1]:
+        stamp = utc(event["utc"])-start
+        require((previous is None or previous <= stamp) and stamp <= signal, "process clock order")
+        previous = stamp
+        if event["event"] != "code":
+            continue
+        value = event.get("code")
+        if value is None:
+            require(observed is None, "exit code reversed")
+            continue
+        require(type(value) is int and value == code and stamp >= 0, "inconsistent exit code")
+        if observed is None:
+            observed = stamp
+            endpoints.append((stamp, "exit code observed"))
+    end, source = min(endpoints)
+    # The recorder and game use different clocks. Never turn disagreement
+    # into an invented final interval or a zero-duration performance pass.
+    delta = end-last
+    elapsed = delta if delta >= 0 else None
+    retained = [r for r in rows if last < r["elapsedSeconds"] <= end]
+    engines = [r["gpuEnginePeakPercent"] for r in retained if r.get("gpuEnginePeakPercent") is not None]
+    return dict(lastPresentSeconds=last, finalByChain=last_by_chain, observedUntilSeconds=end,
+                endSource=source, secondsWithoutRecordedPresent=elapsed,
+                exitCodeSeconds=observed, terminalSignalSeconds=signal,
+                memorySamples=len(retained), gpuSamples=len(engines),
+                zeroGpuSamples=sum(x == 0 for x in engines), secondsThreshold=limit,
+                reviewRequired=elapsed is None or elapsed >= limit,
+                limitation="Approximate clock alignment. A missing next present can reflect a recorder failure. "
+                           "No interval added to frame statistics. Correlate with game and exit logs.")
 
 
 def growth(rows, warmup=900, minimum=300):
@@ -261,6 +321,8 @@ def review(root: Path, part="perf-01", *, memory_only=False):
         require(total == meta["chains"], "frame summary mismatch")
         split = field_frames(paths[10], session["pid"], start, fields, duration)
         coverage = awaited_coverage(rows, total, duration, meta["seconds"], meta["complete"])
+        split["terminal"] = presentation_tail(split.pop("lastByChain"), start, meta, process, rows,
+                                              split["oneFps"]["secondsThreshold"])
     for f in fields:
         period = [row for row in rows if f["start"] <= utc(row["utc"]) <= f["through"]]
         f["memory"] = memory_summary(period)
@@ -276,6 +338,7 @@ def review(root: Path, part="perf-01", *, memory_only=False):
     return dict(qualified=False, session=session["session"], machine=before["machine"], match=before["match"],
                 mode=stages[0]["mode"], tier=stages[0]["tier"], assisted=True, hashes=pins,
                 extraScreenshots=stages[0].get("extraFrames"), exit=outcome["shutdown"]["reason"],
+                sessionOutcome=outcome.get("outcome"), earlyStop=outcome.get("earlyStop"),
                 complete=meta["complete"], trialFinished=stages[-1]["event"] == "finished",
                 sampledSeconds=duration, requestedSeconds=meta["seconds"], memory=meta["memory"],
                 coverage=coverage, memoryOnly=memory_only, frameError=meta.get("frameError"), frameMode=frame_mode,

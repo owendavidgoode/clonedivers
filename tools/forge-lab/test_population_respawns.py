@@ -1,5 +1,9 @@
+import json
+from pathlib import Path
+import tempfile
 import unittest
-from population_respawns import review
+
+from population_respawns import archived_kills, observed_kills, review
 
 
 class Respawns(unittest.TestCase):
@@ -53,3 +57,89 @@ class Respawns(unittest.TestCase):
             review([],self.shield,self.melee)
         with self.assertRaises(ValueError):
             review([self.rows[0],self.rows[2],self.rows[1]],self.shield,self.melee)
+
+
+class DirectNotifications(unittest.TestCase):
+    start = dict(event="landing", round=1, utc="2026-12-11T23:59:50Z")
+    active = dict(event="status", state=4, life=3, avatar=55, utc="2026-12-11T23:59:59Z")
+    gone = dict(active, life=2, utc="2026-12-12T00:00:04Z")
+    fresh = dict(active, avatar=65, utc="2026-12-12T00:00:09Z")
+    terminal = "2026-12-12T00:00:50Z"
+    kill = "00:00:00.123 qa_kill victim=55 dealer=999"
+    last = "00:00:09.503 qa_kill victim=65 dealer=998"
+    before = [start, active]
+    stages = [start, active, gone, fresh]
+
+    def run_case(self, rows, lines):
+        polls = review(rows, [], [])["events"]
+        return observed_kills(rows, polls, lines, self.terminal)
+
+    def test_unpolled_terminal_event_and_midnight(self):
+        value = self.run_case(self.stages, [self.kill, self.last])
+        self.assertEqual((1, 1), (value["matchedPolls"], value["localWithoutPoll"]))
+        first, final = value["records"]
+        self.assertEqual(0, first["statusIndex"])
+        self.assertTrue(first["utc"].startswith("2026-12-12T00:00:00.123"))
+        self.assertAlmostEqual(0.503, final["sincePollSeconds"])
+        self.assertEqual((65, 1, "no following poll"), (final["avatar"], final["mission"], final["observation"]))
+        self.assertIsNone(final["statusIndex"])
+
+    def test_selection_tracks_identity_and_state(self):
+        for replacement in (None, True, 0, 66):
+            with self.subTest(replacement=replacement):
+                result = self.run_case([self.start, dict(self.active, avatar=replacement)], [self.kill])
+                self.assertFalse(result["records"][0]["local"])
+        report = self.run_case([self.start, self.active, self.fresh], [self.kill])
+        self.assertEqual("death state not confirmed by next poll", report["records"][0]["observation"])
+        row = self.run_case(self.before, ["00:00:09.001 qa_kill victim=55"])["records"][0]
+        self.assertFalse(row["local"])
+
+    def test_cross_mission_or_late_observation(self):
+        for kind in ("landing", "return", "return-intent", "actor-retired", "state-change", "finished"):
+            transition = dict(self.gone, event=kind, round=2, utc="2026-12-12T00:00:01Z")
+            results = self.run_case([*self.before, transition, self.gone], [self.kill])
+            self.assertEqual("field ended before next poll", results["records"][0]["observation"])
+            after = self.run_case([*self.before, transition], ["00:00:02.000 qa_kill victim=55"])
+            self.assertFalse(after["records"][0]["local"])
+        row = self.run_case([*self.before, dict(self.gone, utc="2026-12-12T00:00:12Z")], [self.kill])
+        self.assertEqual("next poll too late", row["records"][0]["observation"])
+
+    def test_duplicate_notifications_are_never_counted_as_replacements(self):
+        result = self.run_case(self.stages, [self.kill, self.kill])
+        self.assertEqual(0, result["matchedPolls"])
+        self.assertTrue(all(r["observation"].startswith("repeated") for r in result["records"]))
+        self.assertEqual(1, len(review(self.stages, [], [])["events"]))
+
+    def test_reject_malformed_or_ambiguous_clocks(self):
+        for items in (["00:00:60.000 qa_kill victim=1"], [self.last, self.kill],
+                      ["00:00:10.123 qa_kill victim=0"], ["99:99:00.999 qa_kill victim=55"]):
+            with self.assertRaises(ValueError):
+                self.run_case(self.stages, items)
+        with self.assertRaises(ValueError):
+            observed_kills(self.before, [], [], self.start["utc"])
+        with self.assertRaises(ValueError):
+            observed_kills(self.stages, [], [], "2026-12-12T11:59:50Z")
+        self.assertEqual([], self.run_case(self.stages, ["00:00:04.000 qa_damage target=55"])["records"])
+
+    def test_death_archive_requires_corresponding_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            session = folder/"fixture"
+            session.mkdir()
+            root = folder/"stages.jsonl"
+            record = folder/"process.json"
+            self.assertFalse(archived_kills(root, session, self.stages, [])["available"])
+            (session/"mod-harness.lab-controls.log").write_text(self.kill)
+            details = dict(pid=42, created=830, profile="clonedivers-armory", hellforge_run=str(session))
+            (folder/"session.json").write_text(json.dumps(details))
+            process = dict(runId="fixture", process=42, created=830,
+                           events=[dict(event="attached", utc=self.start["utc"]),
+                                   dict(event="terminated", utc=self.terminal)])
+            record.write_text(json.dumps(process))
+            result = archived_kills(root, session, self.stages, review(self.stages, [], [])["events"])
+            self.assertTrue(result["available"])
+            self.assertEqual(1, result["matchedPolls"])
+            for key, other in (("created", 829), ("process", 4), ("runId", "other"), ("events", [])):
+                record.write_text(json.dumps(process | {key: other}))
+                with self.assertRaises(ValueError):
+                    archived_kills(root, session, self.stages, [])

@@ -127,6 +127,54 @@ class Evidence(unittest.TestCase):
         (session / "modloader.log").write_text("crash: c0000005 on thread 401 at game.dll+1042\n")
         self.assertEqual(session_report.shutdown(session)["reason"], "fault")
 
+    def test_pressure_annotation_requires_its_own_terminal_signal(self) -> None:
+        session = self.root / ("c" * 32)
+        session.mkdir()
+        first = datetime.fromisoformat("2026-12-12T01:00:00Z")
+        born = first - datetime(1601, 1, 1, tzinfo=timezone.utc)
+        created = (born.days * 86400 + born.seconds) * 10_000_000 + 1
+        result = dict(runId=session.name, exitCode=0, gameExitCode="0x00000000", gamePid=17,
+                      gameExitedNaturally=True, backendStopped=True, jobEmpty=True,
+                      startedUtc=first.isoformat(), completedUtc="2026-12-12T01:00:20Z")
+        qa.save_once(session / "result.json", result)
+        log = session / "clean-exit.log"
+        log.write_text("2026-12-12T01:00:02Z pid=17 loaded v0.3.2\n"
+                       "2026-12-12T01:00:12Z pid=17 quit committed: ok\n")
+        attached = dict(utc="2026-12-12T01:00:01Z", event="attached", code=None)
+        active = dict(utc="2026-12-12T01:00:01.1Z", event="code", code=None)
+        alarm = dict(utc="2026-12-12T01:00:15Z", event="pressure cutoff", code="host-commit-reserve")
+        observed = dict(utc="2026-12-12T01:00:16Z", event="code", code=0)
+        died = dict(utc="2026-12-12T01:00:18Z", event="terminated", code=0)
+        events = [attached, active, alarm, observed, died]
+        trace = dict(process=17, runId=session.name, created=created, events=events)
+        for key in ("host-commit-reserve", "qa-private-limit", "rapid-private-growth"):
+            rows = [attached, active, alarm | {"code": key}, observed, died]
+            report = attempts.process_shutdown(session, log, result, trace | {"events": rows})
+            self.assertFalse(report["clean"])
+            self.assertTrue(report["processBound"])
+            self.assertEqual(report["processCode"], 0)
+            self.assertEqual(report["pressureCutoff"], key)
+            self.assertEqual(report["reason"], "pressure-cutoff")
+        for bad in (events[:-1], events[:3], [attached, alarm, died],
+                    [attached, active, alarm, alarm, died], [attached, active, died, alarm],
+                    [attached, active, observed, alarm, died], [attached, active, dict(alarm, code="other"), died],
+                    [attached, active, dict(alarm, code=True), died],
+                    [attached, active, dict(alarm, utc="2026-12-12T01:00:00Z"), died],
+                    [attached, active, dict(alarm, event="monitor-error"), died],
+                    [attached, active, dict(alarm, utc="2026-12-12T01:00:22Z"), died],
+                    [attached, dict(active, code=0), alarm, died]):
+            with self.subTest(rows=bad), self.assertRaises(ValueError):
+                attempts.process_exit(result, trace | {"events": bad})
+        for missing in ("created", "runId"):
+            with self.subTest(key=missing), self.assertRaises(ValueError):
+                attempts.process_exit(result, {k:v for k,v in trace.items() if k!=missing})
+        (session/"modloader.log").write_text("crash: c0000005 on thread 401 at game.dll+1042\n")
+        fault = attempts.process_shutdown(session, log, result, trace)
+        self.assertFalse(fault["clean"])
+        self.assertTrue(fault["fault"])
+        self.assertEqual(fault["reason"], "fault")
+        self.assertEqual(fault["pressureCutoff"], "host-commit-reserve")
+
     def test_bind_terminal_signal(self) -> None:
         result = dict(gamePid=17, startedUtc="2026-12-12T01:00:00Z", completedUtc="2026-12-12T01:00:20Z")
         events = [dict(utc="2026-12-12T01:00:01Z", event="attached", code=None),
