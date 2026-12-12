@@ -188,6 +188,21 @@ int main(int argc, char** argv)
     api.on_game_thread = OnTick; api.game_state = State; api.hook = Hook;
     testMod.api = &api;
     assert(hellforge_mod_init(&api, &testMod) == 0);
+    if (!strcmp(argv[1], "collector"))
+    {
+        /* Same read sharing as the official session collector. */
+        HANDLE reader = CreateFileW(normalLogPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        assert(reader != INVALID_HANDLE_VALUE);
+        LARGE_INTEGER before, after;
+        assert(GetFileSizeEx(logFile, &before));
+        Record("fixture: retain fault during collection");
+        assert(GetFileSizeEx(logFile, &after) && after.QuadPart > before.QuadPart);
+        CloseHandle(reader);
+        Record("fixture: resumed primary output");
+        SetEvent(stopEvent);
+        assert(WaitForSingleObject(worker, 1000) == WAIT_OBJECT_0);
+        return 0;
+    }
     lua_State* state = newState();
     assert(state != NULL);
     openLibs(state);

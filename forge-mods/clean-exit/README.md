@@ -1,4 +1,6 @@
-# Clonedivers Clean Exit (`clonedivers.clean-exit` `0.3.1`)
+# Clonedivers Clean Exit (`clonedivers.clean-exit` `0.3.2`)
+
+The normal log closes after each append so the session runner can collect it during shutdown. The pre-opened `clean-exit.journal` beside it preserves fault records and any write that encountered a sharing violation. Read both using the current PID and run interval.
 
 A committed quit gets a diagnostic after three seconds and up to 20 seconds to return normally. Window destruction with a stopped game loop gets 12 seconds. An acknowledged close with ongoing gameplay ticks is disarmed. A timeout or guarded teardown fault writes `guard_intervention=1` to the profile's clean-exit log. Check the PID and time interval even if the session runner reports zero. Only unassisted quits count as normal.
 

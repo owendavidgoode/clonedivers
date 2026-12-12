@@ -74,6 +74,7 @@ static size_t exeSize, gameSize;
 static const HfApi* g_hf;
 static HfMod* self;
 static HANDLE logFile = INVALID_HANDLE_VALUE, quitEvent, stopEvent, worker;
+static wchar_t normalLogPath[MAX_PATH];
 static PVOID faultHandler;
 
 /* Bikeshed / TaskManager guard state */
@@ -97,8 +98,8 @@ static volatile LONG               g_tm_invalid_calls;
 static volatile LONG               g_rejected_task_ids;
 static volatile LONG               g_stall_samples_taken;
 
-/* One append per line, using only Win32 and a pre-opened file, including from the fault handler. */
-static void Record(const char* message)
+/* Fault reporting uses only Win32 and the pre-opened emergency handle. */
+static void RecordInto(HANDLE file, const char* message)
 {
     SYSTEMTIME time;
     char clipped[832];
@@ -114,7 +115,23 @@ static void Record(const char* message)
                            time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond,
                            time.wMilliseconds, GetCurrentProcessId(), clipped);
     DWORD written;
-    if (logFile != INVALID_HANDLE_VALUE && length > 0) WriteFile(logFile, line, (DWORD)length, &written, NULL);
+    if (file != INVALID_HANDLE_VALUE && length > 0) WriteFile(file, line, (DWORD)length, &written, NULL);
+}
+
+/* Forge collects *.log through an ordinary read handle while game teardown can
+ * still hold the DLL open. Only keep the writer alive for a single append. */
+static void Record(const char* message)
+{
+    if (!normalLogPath[0]) return;
+    HANDLE file = CreateFileW(normalLogPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        RecordInto(logFile, message);
+        return;
+    }
+    RecordInto(file, message);
+    CloseHandle(file);
 }
 
 static void LogBoth(const char* message)
@@ -840,7 +857,7 @@ static void CancelWatchdogForPriorFault(const char* message)
     {
         InterlockedExchange64(&wmCloseMs, 0);
         SetEvent(stopEvent);
-        Record(message);
+        RecordInto(logFile, message);
     }
 }
 
@@ -1230,7 +1247,7 @@ static LONG CALLBACK Fault(EXCEPTION_POINTERS* info)
         char line[224];
         wsprintfA(line, "guard_intervention=1 reason=%s teardown fault at +0x%X; idle %lu ms, state %ld; TerminateProcess(0)",
                   kind, TEARDOWN_FAULT_RVA, (unsigned long)idle, state);
-        Record(line);
+        RecordInto(logFile, line);
         TerminateProcess(GetCurrentProcess(), 0);
     }
     else if (IsSevereFault(record->ExceptionCode))
@@ -1240,7 +1257,7 @@ static LONG CALLBACK Fault(EXCEPTION_POINTERS* info)
         SetEvent(stopEvent);
         char line[192];
         wsprintfA(line, "passed on: exception 0x%X after quit; watchdog cancelled", record->ExceptionCode);
-        Record(line);
+        RecordInto(logFile, line);
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -1252,7 +1269,9 @@ static int OpenLog(void)
     if (n == 0 || n >= MAX_PATH - 40) return 1;
     lstrcatW(path, L"\\Clonedivers");
     CreateDirectoryW(path, NULL);
-    lstrcatW(path, L"\\clean-exit.log");
+    lstrcpyW(normalLogPath, path);
+    lstrcatW(normalLogPath, L"\\clean-exit.log");
+    lstrcatW(path, L"\\clean-exit.journal");
     logFile = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     return logFile == INVALID_HANDLE_VALUE;
@@ -1301,8 +1320,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         }
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.1: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.1 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v0.3.2: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.2 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

@@ -85,7 +85,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'clean_exit_test.c build failed' }
     $luaDll = 'C:\Users\goode\Clonedivers-QA\project\HellForge\game\bin\lua51.dll'
     if (Test-Path -LiteralPath $luaDll) {
-        foreach ($mode in @('normal', 'slow_normal', 'fault', 'menu_fault', 'crash_before_window_close', 'crash_before_wm_close')) {
+        foreach ($mode in @('normal', 'collector', 'slow_normal', 'fault', 'menu_fault', 'crash_before_window_close', 'crash_before_wm_close')) {
             & $cleanExitTestExe --private-desktop $mode | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "clean_exit_test.exe failed in mode '$mode' ($LASTEXITCODE)" }
         }
