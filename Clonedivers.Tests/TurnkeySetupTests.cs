@@ -567,12 +567,12 @@ internal static class TurnkeySetupTests
             check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.59" } &&
                 fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.8" } &&
                 fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.5" } &&
-                fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.5" } &&
+                fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.6" } &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.2.2" } &&
                 fake.Mods.All(m => m.Id != walkerHud.Id) &&
                 fake.Calls.Count(c => c[0] == "mod-add") == expectedSameR17Upgrade.Count &&
                 (await restarted.MissingGameplayAsync()).Count == 0,
-                "intra-r17 upgrade retry installs 0.5.22/1.5.2-clonedivers.8/0.2.5/0.2.3 while preserving disabled Yoda and removed Walker HUD");
+                $"intra-r17 upgrade retry installs {chaos.Version}/{dedicatedMelee.Version}/{leafWriter.Version}/{swLoc.Version} while preserving disabled Yoda and removed Walker HUD");
 
             // Legacy r17 applied defaults include Walker HUD: removing it remains an opt-out under r19.
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
