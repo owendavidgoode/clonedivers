@@ -255,22 +255,39 @@ class ReadPressure(unittest.TestCase):
             "current_planning=reset no_cancellation_claim=1 closing_epoch=7 detached=1 "
             "process_stale_births=1 process_stale_health=0 process_stale_kills=0"
         )
-        epochs = assess(ROWS + [s.replace("epoch=7", "epoch=10") for s in ROWS])
+        later = [s.replace("epoch=7", "epoch=10") for s in ROWS]
+        epochs = assess(ROWS + later)
         next_line = line.replace("epoch=7", "epoch=10")
-        runs = retained_exposure([init, line, next_line], epochs)
+        middle = line.replace("epoch=7", "epoch=8")
+        runs = retained_exposure([init, *ROWS, line, middle, *later, next_line], epochs)
         self.assertIsNone(runs["7"]["priorKnown"])
         self.assertEqual(3, runs["10"]["priorKnown"])
         self.assertEqual([0, 3], runs["10"]["examples"][0]["bounds"])
-        self.assertIsNone(retained_exposure([init, next_line], epochs)["10"]["priorKnown"])
+        self.assertIsNone(retained_exposure([init, *ROWS, *later, next_line], epochs)["10"]["priorKnown"])
         for rows in (
-            [init, line, line],
-            [init, next_line, line],
-            [init, line.replace("known=1", "known=613")],
-            [init, line.replace("known=1", "known=10"), next_line],
-            [init, line, next_line.replace("known=1", "known=0")],
-            [init, line.replace("detached=1", "detached=0")],
-            [init.replace(".74", ".70"), line],
-            [init, line, STAMP + "CHAOS_HOST_MIGRATION: old=1"],
+            [init, *ROWS, line, line, *later, next_line],
+            [init, *ROWS, next_line, *later, line],
+            [init, *ROWS, line.replace("known=1", "known=613"), *later, next_line],
+            [init, *ROWS, line.replace("known=1", "known=10"), *later, next_line],
+            [init, *ROWS, line, *later, next_line.replace("known=1", "known=0")],
+            [init, *ROWS, line.replace("detached=1", "detached=0"), *later, next_line],
+            [init.replace(".74", ".70"), *ROWS, line, *later, next_line],
+            [init, *ROWS, line, *later, next_line, STAMP + "CHAOS_HOST_MIGRATION: old=1"],
+            [*ROWS, init, line, *later, next_line],
+            [init, line, *ROWS, *later, next_line],
+            [init, *ROWS, *later, line, next_line],
+            [init, *ROWS, later[0], line, *later[1:], next_line],
+            [init, *ROWS, line, middle.replace("known=1", "known=0"), *later, next_line],
+            [init, *ROWS, line, middle, middle, *later, next_line],
+            [init, *ROWS, line, next_line],
+            [
+                init,
+                *ROWS,
+                line,
+                *later,
+                next_line,
+                line.replace("epoch=7", "epoch=11").replace("known=1", "known=0"),
+            ],
         ):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 retained_exposure(rows, epochs)

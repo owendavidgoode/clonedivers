@@ -431,7 +431,29 @@ def retained_exposure(lines: list[str], observations: dict[int, Record]) -> dict
         "ownership evidence changed",
     )
     boundaries: dict[int, Record] = {}
+    remaining = iter(observations)
+    expected = next(remaining, None)
+    started = False
+    last_epoch = 0
+    completed = 0
+    last_known = [0, 0, 0]
+    init_line = lines.index(init[0])
     for i, line in enumerate(lines):
+        # A boundary must follow its own pressure end and precede the next
+        # observation. Ship and loading epochs can also emit boundaries.
+        if "CHAOS_PRESSURE" in line:
+            require(i > init_line, "observation before initialization")
+            tag, record = decode(line)
+            require(
+                record["epoch"] == expected and record["epoch"] > max(last_epoch, completed),
+                "observation crosses a closing boundary",
+            )
+            started = True
+            if tag == END:
+                started = False
+                completed = record["epoch"]
+                expected = next(remaining, None)
+            continue
         if " CHAOS_OWNED_ALIAS_BOUNDARY:" not in line:
             continue
         m = re.fullmatch(
@@ -443,24 +465,30 @@ def retained_exposure(lines: list[str], observations: dict[int, Record]) -> dict
         )
         require(m, "unrecognized alias boundary")
         epoch = scalar("epoch", m[3])
-        if epoch not in observations:
-            continue
-        require(epoch not in boundaries, "duplicate alias boundary")
+        require(
+            i > init_line
+            and not started
+            and completed <= epoch
+            and last_epoch < epoch < 0xFFFFFFFF
+            and (expected is None or epoch < expected),
+            "out-of-order alias boundary",
+        )
         counts = [[scalar("obligation", x) for x in group.split(",")] for group in (m[1], m[2])]
         require(all(len(row) == 3 for row in counts) and sum(map(sum, counts)) <= 560, "boundary terms")
+        require(
+            all(a <= b for a, b in zip(last_known, counts[1], strict=True)),
+            "unexplained loss of detached obligations",
+        )
+        last_known = counts[1]
+        last_epoch = epoch
         boundaries[epoch] = dict(
             line=i + 1, pending=counts[0], known=counts[1], stale=[scalar("seen", v) for v in m.groups()[3:]]
         )
+    require(expected is None and not started, "incomplete observation timeline")
     answer: dict[str, Record] = {}
     prior = None
     for epoch, result in observations.items():
         boundary = boundaries.get(epoch)
-        if prior is not None and boundary is not None:
-            require(
-                prior["line"] < boundary["line"]
-                and all(a <= b for a, b in zip(prior["known"], boundary["known"], strict=True)),
-                "unexplained loss of detached obligations",
-            )
         held = sum(prior["known"]) if prior is not None else None
         summaries = []
         for group in result["batches"]:
