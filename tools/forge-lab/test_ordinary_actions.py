@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import ordinary_actions as oa
-from ordinary_windows import Windows, checked_action, foreground_input, require_private
+from ordinary_windows import Windows, checked_action, foreground_input, require_private, verify_pointer
 
 SLOTS = [107, 32, 22, 121]
 CLEAN = dict(sessionClean=True, profilesRestored=True, settingsRestored=True, guardAssistedQuit=False)
@@ -245,6 +245,39 @@ class CaseTests(unittest.TestCase):
 
 
 class BoundaryTests(unittest.TestCase):
+    def test_physical_pointer_must_hit_the_unobscured_game_client(self):
+        user = Mock()
+        user.WindowFromPoint.return_value = 2
+        pos = [-700, 132]
+        def set_point(p, x, y):
+            p._obj.x, p._obj.y = x, y
+            return True
+        def rect(h, r):
+            r._obj.right, r._obj.bottom = 1280, 720
+            return True
+        user.GetClientRect.side_effect = rect
+        user.GetCursorPos.side_effect = lambda p: set_point(p, *pos)
+        user.ClientToScreen.side_effect = lambda h, p: set_point(p, p._obj.x-800, p._obj.y+32)
+        user.ScreenToClient.side_effect = lambda h, p: set_point(p, p._obj.x+800, p._obj.y-32)
+        verify_pointer(user, 2, expected=[100, 100])
+        verify_pointer(user, 2, destination=(0, 0))
+        verify_pointer(user, 2, destination=(1279, 719))
+        for point in ((-1, 0), (0, -1), (0, 720), (1280, 719)):
+            with self.assertRaisesRegex(RuntimeError, 'outside QA client'):
+                verify_pointer(user, 2, destination=point)
+        with self.assertRaisesRegex(RuntimeError, 'moved'):
+            verify_pointer(user, 2, expected=[101, 100])
+        for wrong in (None, 1):
+            user.WindowFromPoint.return_value = wrong
+            with self.assertRaisesRegex(RuntimeError, 'does not target'):
+                verify_pointer(user, 2)
+        user.WindowFromPoint.return_value = 2
+        user.GetCursorPos.side_effect = lambda _: False
+        with self.assertRaisesRegex(RuntimeError, 'cannot check'):
+            verify_pointer(user, 2)
+        user.SetCursorPos.assert_not_called()
+        user.SendInput.assert_not_called()
+
     def test_hmg_delivery_is_its_unique_rack(self):
         rack = dict(entity(32), resource='0fd8b759412815dd')
         pickup = dict(entity(32), resource='2152d5147b0ac418', entity=44)
@@ -370,6 +403,33 @@ class PinnedAdapterTests(unittest.TestCase):
         self.trace.write_bytes(b'{')
         with self.assertRaisesRegex(RuntimeError, 'incomplete'):
             self.driver.MissionTrace(self.trace)
+
+    def test_refuse_off_window_mouse_before_dispatch_but_always_release(self):
+        from hd2h import player_input, winapi
+        raw = Mock()
+        raw.GetForegroundWindow.return_value = 2
+        raw.GetWindowThreadProcessId.side_effect = lambda hwnd, out: setattr(out._obj, 'value', 11)
+        def init(self, m):
+            self.user, self.manifest, self.window = raw, m, 2
+        sent = []
+        with patch.object(player_input.PlayerInput, '__init__', init), \
+                patch.object(player_input.PlayerInput, '_send', lambda _, event: sent.append(event)), \
+                patch.object(winapi, 'Process') as process, \
+                patch('ordinary_windows.verify_pointer', side_effect=RuntimeError('outside')) as hit:
+            proc = process.return_value.__enter__.return_value
+            proc.creation_time.return_value = 98
+            inputs = foreground_input(manifest(self.folder), lambda: True)
+            for side in ('left', 'right'):
+                with self.assertRaisesRegex(RuntimeError, 'outside'):
+                    inputs.perform(mouse=side)
+            with self.assertRaisesRegex(RuntimeError, 'outside'):
+                inputs.scroll(1)
+            self.assertFalse(sent)
+            for flag in (4, 16):
+                inputs._send(player_input.Input(0, player_input.Payload(mouse=player_input.Mouse(0, 0, 0, flag, 0, 0))))
+            self.assertEqual(hit.call_count, 3)
+            self.assertEqual([value.payload.mouse.flags for value in sent], [4, 16])
+            raw.SetForegroundWindow.assert_not_called()
 
     def test_focus_loss_pid_reuse_and_guard_during_hold(self):
         # Replace every external seam before constructing the adapter.

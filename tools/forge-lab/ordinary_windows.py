@@ -24,6 +24,25 @@ def require_private(manifest, reads):
             and reads.get('privacy') == 2, 'invite-only lab state lost')
 
 
+def verify_pointer(user, window, *, destination=None, expected=None):
+    """A foreground game may still have the system cursor over another app."""
+    from ctypes import wintypes as w
+    point, rect = w.POINT(), w.RECT()
+    hwnd = w.HWND(window)
+    if destination is None:
+        require(user.GetCursorPos(ctypes.byref(point)), 'cannot check QA pointer')
+    else:
+        point.x, point.y = destination
+        require(user.ClientToScreen(hwnd, ctypes.byref(point)), 'cannot map QA pointer')
+    require(user.WindowFromPoint(point) == window, 'pointer does not target the QA window')
+    require(user.ScreenToClient(hwnd, ctypes.byref(point)) and user.GetClientRect(hwnd, ctypes.byref(rect)),
+            'cannot check QA client bounds')
+    require(rect.left <= point.x < rect.right and rect.top <= point.y < rect.bottom,
+            'pointer outside QA client')
+    if expected is not None:
+        require((point.x, point.y) == tuple(expected), 'pointer moved from reviewed target')
+
+
 def foreground_input(manifest, guard):
     """Never call the harness focus-acquisition branch, even during a multi-key dial."""
     from hd2h.player_input import PlayerInput
@@ -48,9 +67,26 @@ def foreground_input(manifest, guard):
 
         def __init__(self, manifest):
             super().__init__(manifest)
+            from ctypes import wintypes as w
+            self.user.WindowFromPoint.argtypes = [w.POINT]
+            self.user.WindowFromPoint.restype = w.HWND
             self.user = GuardedUser(self.user)
+            self.expected_click = None
+
+        def point(self, x, y):
+            self.foreground()
+            verify_pointer(self.user, self.window, destination=(x, y))
+            super().point(x, y)
+            self.foreground()
+            verify_pointer(self.user, self.window, expected=(x, y))
 
         def _send(self, value):
+            # The Windows cursor can escape the game even when its camera is
+            # moving as expected. Check at dispatch. Never block a button-up.
+            if value.kind == 0 and value.payload.mouse.flags & (0x0002 | 0x0008 | 0x0800):
+                self.foreground()
+                verify_pointer(self.user, self.window, expected=self.expected_click)
+                self.foreground()
             # Stamp only our own reviewed event, including mandatory releases.
             receipts = getattr(guard, 'receipts', None)
             if receipts is not None:
@@ -283,7 +319,11 @@ class Windows:
             require(not self.manifest.get('lab_keyboard_mouse'), 'mouse remapped on this fixture')
             self.inputs.point(*next(iter(action.values())))
             if 'click' in action:
-                self.inputs.perform(mouse='left', before_send=check)
+                self.inputs.expected_click = action['click']
+                try:
+                    self.inputs.perform(mouse='left', before_send=check)
+                finally:
+                    self.inputs.expected_click = None
         elif 'wheel' in action:
             self.inputs.scroll(action['wheel'])
         else:
