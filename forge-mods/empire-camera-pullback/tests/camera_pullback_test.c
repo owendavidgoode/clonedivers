@@ -903,6 +903,11 @@ static void test_walker_profiles_atte_atst_and_parked_rejection(void)
         EcpStepDetour(NULL);
         TEST_CHECK(g_set_pose_calls == 0, "parked/teammate walker rejected when diver is on foot outside");
 
+        InitIdentityWorldMatrix(g_diver_unit.world_poses[0], 0.0f, 2.0f, 0.0f);
+        InitIdentityWorldMatrix(g_diver_unit.world_poses[90], 0.0f, 2.0f, 1.55f);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_set_pose_calls == 0, "standing under parked walker does not engage camera");
+
         g_diver_unit.graph.link_parent = g_walker_unit.graph.world_poses;
         EcpStepDetour(NULL);
         TEST_CHECK(g_set_pose_calls == 1 && g_rt.active_profile == ECP_PROFILE_WALKER, "occupied walker triggers");
@@ -919,6 +924,12 @@ static void test_walker_profiles_atte_atst_and_parked_rejection(void)
         }
         g_mutate_cam_pose_in_place = 0;
         InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, -2.5f, 2.4f);
+        int before_exit = g_set_pose_calls;
+        g_diver_unit.graph.link_parent = 0;
+        InitIdentityWorldMatrix(g_diver_unit.world_poses[0], 0.0f, 2.0f, -0.50f);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_set_pose_calls == before_exit, "dismount on downslope clears walker camera immediately");
+        g_diver_unit.graph.link_parent = g_walker_unit.graph.world_poses;
     }
 
     g_set_pose_calls = 0;
@@ -944,6 +955,42 @@ static void test_walker_profiles_atte_atst_and_parked_rejection(void)
         "raised Z=6.52m AT-ST cab pilot + high Z=6.80m camera stays active without look-up dropout");
     TEST_NEAR(g_last_set_pose[11], ECP_ATST_SCALED_MAX_REL_Z, 1e-3f,
         "elevated Z=6.80m AT-ST camera lifts above 9.04m crown and caps cleanly at Z=12.40m");
+}
+
+static void test_atst_mount_handoff_all_variants(void)
+{
+    for (size_t w = 0; w < 4u; ++w) {
+        ResetHarnessScene();
+        g_opts.lego_enabled = 0;
+        uint64_t res = kEcpWalkerResources[w];
+        InitMockUnit(&g_walker_unit, 0x400077u, res, 106u, 0);
+        g_walker_unit.node_names[12] = ECP_NODE_HASH_ATST_PELVIS;
+        InitIdentityWorldMatrix(g_walker_unit.world_poses[0], 0.0f, 3.0f, 0.0f);
+        InitIdentityWorldMatrix(g_walker_unit.world_poses[12], 0.0f, 3.0f, 2.0632844f);
+        RegisterMockEntityDescriptor(9u, res, 0x200077u, g_walker_unit.ref, 0x99u, 1u);
+        HfSpawnEvent sp = {{sizeof(sp), HF_ON_SPAWN, 1}, 0x200077u, 0x99u, res, 1u};
+        if (g_sub_spawn) g_sub_spawn((HfMod*)&g_mock_mod_obj, &sp, NULL);
+        g_mock_unit_list[2] = (uintptr_t)&g_walker_unit;
+        g_mock_unit_count = 3u;
+        memcpy(g_mock_world + ECP_WORLD_UNITS_COUNT, &g_mock_unit_count, 4);
+        InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, -2.5f, 6.80f);
+        InitIdentityWorldMatrix((float*)(g_mock_world + ECP_WORLD_RENDER_POSE), 0.0f, -2.5f, 6.80f);
+        InitIdentityWorldMatrix(g_diver_unit.world_poses[0], 0.0f, 1.92f, 0.0f);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_set_pose_calls == 0, "on foot under AT-ST");
+        g_diver_unit.graph.link_parent = g_walker_unit.graph.world_poses;
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_set_pose_calls == 1 && g_rt.active_profile == ECP_PROFILE_WALKER_ATST_SCALED,
+                   "linked AT-ST mount before pilot pose rises");
+        g_diver_unit.graph.link_parent = 0;
+        InitIdentityWorldMatrix(g_diver_unit.world_poses[0], 0.0f, 1.92f, 6.52f);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_set_pose_calls == 2 && g_rt.active_profile == ECP_PROFILE_WALKER_ATST_SCALED,
+                   "raised cockpit fallback during link loss");
+        InitIdentityWorldMatrix(g_diver_unit.world_poses[0], 0.0f, 1.92f, 0.0f);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_set_pose_calls == 2, "on-foot exit stops AT-ST offset");
+    }
 }
 
 static void test_havok_wall_clamp_and_raycast_fail_closed(void)
@@ -1922,6 +1969,7 @@ int main(int argc, char** argv)
     test_player_downed_dead_and_terminal_camera_guards();
     test_instant_bypass_ads_fpv_hellpod_ship_armory();
     test_walker_profiles_atte_atst_and_parked_rejection();
+    test_atst_mount_handoff_all_variants();
     test_havok_wall_clamp_and_raycast_fail_closed();
     test_teardown_4_to_5_session_end_and_mxcsr_lasterror();
     test_level11_65672_unit_stress_and_qpc_budget();
@@ -1936,6 +1984,6 @@ int main(int argc, char** argv)
     test_cf775894_hellpod_drop_camera_0x00400AE0_to_0x00000001_handoff();
     test_wide_atst_rig_framing_zoom_tighten_and_hull_cylinder_skip();
 
-    printf("empire-camera-pullback v0.1.8 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
+    printf("empire-camera-pullback v0.1.9 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

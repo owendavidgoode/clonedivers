@@ -486,9 +486,10 @@ static void ResetHarness(uint64_t walker_res, uint32_t walker_nodes, float pelvi
 
     InitMockUnitObj(&g_u_avatar, 0x500002u, TFH_RES_HELLDIVER_AVATAR, 107u, 0);
     InitMockUnitObj(&g_u_walker, 0x500003u, walker_res, walker_nodes, 0);
-    g_u_walker.node_names[12] = TFH_NODE_HASH_WALKER_PELVIS;
+    unsigned pelvis_node = walker_nodes == 198u ? 13u : 12u;
+    g_u_walker.node_names[pelvis_node] = TFH_NODE_HASH_WALKER_PELVIS;
     InitWorldPose(g_u_walker.world_poses[0], 0.0f, 2.0f, 0.0f);
-    InitWorldPose(g_u_walker.world_poses[12], 0.0f, 2.0f, pelvis_z);
+    InitWorldPose(g_u_walker.world_poses[pelvis_node], 0.0f, 2.0f, pelvis_z);
 
     g_mock_units[0] = (uintptr_t)&g_u_cam;
     g_mock_units[1] = (uintptr_t)&g_u_avatar;
@@ -760,15 +761,21 @@ static void TestAtteHudLifecycleTelemetryAndAtstGate(void)
     CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.15f) == 0, "completed shutdown animation returns 0");
 
     /* 106-node Empire AT-ST walker MUST stay closed by default, and open only when enable_on_atst = true */
-    ResetHarness(kTfhWalkerResources[0], TFH_ATST_S2C_NODES, 4.70f);
-    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
-    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
-    TfhStepDetour(NULL);
-    CHECK(g_screen_open_state == 0 && g_set_pose_calls == 0, "106-node Empire AT-ST skipped by default");
+    for (size_t w = 0; w < 4; ++w) {
+        /* The private render lift does not appear in the shared skeleton. */
+        ResetHarness(kTfhWalkerResources[w], TFH_ATST_S2C_NODES, 2.0632844f);
+        g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+        g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+        TfhStepDetour(NULL);
+        CHECK(g_screen_open_state == 0 && g_set_pose_calls == 0, "106-node Empire AT-ST skipped by default");
 
-    g_opts.enable_on_atst = 1;
-    TfhStepDetour(NULL);
-    CHECK(g_screen_open_state == 1, "106-node Empire AT-ST opens when enable_on_atst = true");
+        g_opts.enable_on_atst = 1;
+        TfhStepDetour(NULL);
+        CHECK(g_screen_open_state == 1, "106-node Empire AT-ST opens when enable_on_atst = true");
+        g_u_avatar.graph.link_parent = 0u;
+        TfhStepDetour(NULL);
+        CHECK(!g_screen_open_state && !g_fpCameraActive, "AT-ST opt-in clears on exit");
+    }
 }
 
 static void TestDualViewFirstPersonRaycastAndRestore(void)

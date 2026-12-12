@@ -35,6 +35,32 @@ def poses(data):
     return [struct.unpack_from("<16f", data, base+16+64*(n+i)) for i in range(n)]
 
 
+def check_camera_rigs(directory, index):
+    # The two camera mods locate the pelvis by name. A shadow copy of the
+    # original graph can precede the active graph in a patched UNIT.
+    result = {}
+    for side, nodes, pelvis in (("empire", 106, 12), ("clonedivers", 198, 13)):
+        files = sorted(directory.glob(side+"-*.json"))
+        if len(files) != 5:
+            raise ValueError("expected five " + side + " receipts")
+        for file in files:
+            units = json.loads(file.read_bytes())["units"]
+            rigs = {}
+            for key, name in WALKERS.items():
+                data = selected(index, units[key], key)
+                graph = poses(data)
+                names = u32(data, 52) + 16 + len(graph)*132
+                hits = [i for i in range(len(graph)) if u32(data, names + 4*i) == 0x9B115563]
+                if len(graph) != nodes or hits != [pelvis]:
+                    raise ValueError("unexpected pelvis in " + file.stem + " " + key)
+                height = graph[pelvis][14] - graph[0][14]
+                if not math.isclose(height, 2.0632844, abs_tol=.0005):
+                    raise ValueError("unexpected shared pelvis height in " + file.stem + " " + key)
+                rigs[name] = dict(nodes=nodes, pelvis=pelvis, heightM=height)
+            result[file.stem] = rigs
+    return result
+
+
 def check_tier(units, index):
     header = (WRITER / "src/atst_pilot_seat.h").read_text()
     ids = dict(re.findall(r"#define (AT_WPN_EXO\w+_ID)\s+0x([0-9A-F]+)ULL", header))
@@ -82,8 +108,9 @@ def audit(directory, index, wreck):
     files = sorted(directory.glob("empire-*.json"))
     if len(files) != 5:
         raise ValueError("expected five visual_asset_audit Empire receipts")
-    return dict(stockWreck=info, tiers={file.stem: check_tier(json.loads(file.read_bytes())["units"], index)
-                                       for file in files}, liveVerified=False)
+    return dict(stockWreck=info, cameraRigs=check_camera_rigs(directory, index),
+                tiers={file.stem: check_tier(json.loads(file.read_bytes())["units"], index)
+                       for file in files}, liveVerified=False)
 
 
 if __name__ == "__main__":
