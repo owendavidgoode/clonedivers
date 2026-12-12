@@ -24,6 +24,17 @@ def bind(freeze):
 
 
 class Pairs(unittest.TestCase):
+    def test_return_schedule_must_match(self):
+        from diagnostic_revisits import schedule
+        self.a["schedule"] = schedule()
+        with self.assertRaisesRegex(ValueError, "different return schedules"):
+            p.compare(self.a, self.b)
+        self.b["schedule"] = schedule()
+        self.assertEqual(p.compare(self.a, self.b)["schedule"], schedule())
+        self.b["schedule"]["returnAtSeconds"][0] += 5
+        with self.assertRaisesRegex(ValueError, "different return schedules"):
+            p.compare(self.a, self.b)
+
     def setUp(self):
         self.a, self.b = case("a"), case("b")
         self.f = self.b["freeze"]

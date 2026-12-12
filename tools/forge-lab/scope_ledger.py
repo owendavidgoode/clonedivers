@@ -186,6 +186,8 @@ def describe(path: str) -> tuple[str, list[str]]:
         return "R03 R04 Q02", ["tools/forge-lab/test_retirement_memory.py", "tools/forge-lab/test_qa_memory.py"]
     if path in {"tools/forge-lab/population_respawns.py", "tools/forge-lab/test_population_respawns.py"}:
         return "R05 A03", ["tools/forge-lab/test_population_respawns.py"]
+    if path in {"tools/forge-lab/diagnostic_revisits.py", "tools/forge-lab/test_diagnostic_revisits.py"}:
+        return "R04 R06 A03", ["tools/forge-lab/test_diagnostic_revisits.py", "tools/forge-lab/test_paired_performance.py"]
     if path in {"tools/forge-lab/paired_performance.py", "tools/forge-lab/test_paired_performance.py"}:
         return "R04 Q02", ["tools/forge-lab/test_paired_performance.py", "tools/forge-lab/test_mission_performance.py"]
     if path in {"tools/forge-lab/mission_performance.py", "tools/forge-lab/test_mission_performance.py"}:

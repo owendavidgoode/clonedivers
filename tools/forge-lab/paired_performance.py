@@ -72,14 +72,22 @@ def read_case(root: Path):
     for key in ("before.json", "after.json", "stages.jsonl"):
         qa.require(qa.sha(root/key) == report["hashes"][key], "changed case")
     draw = boards(stages, report["fields"])
+    schedule = stages[0].get("schedule")
+    revisits = None
+    if "schedule" in stages[0]:
+        selected(freeze)
+        from diagnostic_revisits import timeline
+        rows = Path(qa.read(root/"session.json")["hellforge_run"])/"backend"/"requests.jsonl"
+        revisits = timeline(stages, (json.loads(line) for line in rows.read_bytes().splitlines()))
+        qa.require(qa.sha(rows) == report["hashes"]["requests.jsonl"], "changed revisit requests")
     runner = root/"private-runner.json"
     trace = root/"harness-pin.json"
     qa.require(report["exit"] == "unassisted-quit" and report["complete"] is True and
                report["coverage"]["wholeDuration"] is True and report["trialFinished"] is True and
                report["extraScreenshots"] is False and stages[0]["duration"] == report["requestedSeconds"],
                "incomplete or nonstandard diagnostic")
-    return dict(freeze=freeze, draws=draw, report=report, session=report["session"],
-                harness=qa.sha(trace), runner=qa.sha(runner) if runner.is_file() else None)
+    return dict(freeze=freeze, draws=draw, report=report, session=report["session"], schedule=schedule,
+                revisits=revisits, harness=qa.sha(trace), runner=qa.sha(runner) if runner.is_file() else None)
 
 
 def field(case, number):
@@ -106,6 +114,7 @@ def compare(left, right, *, names=(), tier=False):
                left["report"]["hashes"]["session.json"] != right["report"]["hashes"]["session.json"],
                "reused session")
     qa.require(left["harness"] == right["harness"] and left["runner"] == right["runner"], "different runner")
+    qa.require(qa.digest(left.get("schedule")) == qa.digest(right.get("schedule")), "different return schedules")
     mode = left["report"]["frameMode"]
     qa.require(mode in ("full", "presents") and mode == right["report"]["frameMode"], "different frame route")
     change = delta(left["freeze"], right["freeze"], names=names, tier=tier)
@@ -135,7 +144,8 @@ def compare(left, right, *, names=(), tier=False):
             flags[key] = (dict(deltaPercent=(y/x-1)*100, above=y*100 > x*(100+threshold))
                           if x is not None and x > 0 and y is not None else None)
         record["referenceFlags"] = flags
-    return dict(qualified=False, frameMode=mode, change=change, rounds=result, paired=sum(r["matched"] for r in result),
+    return dict(qualified=False, frameMode=mode, schedule=left.get("schedule"), change=change, rounds=result,
+                paired=sum(r["matched"] for r in result),
                 sessions=[v["session"] for v in (left, right)],
                 receipts=[v["report"]["hashes"] for v in (left, right)],
                 runner=left["runner"], harness=left["harness"],
