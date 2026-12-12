@@ -108,7 +108,15 @@ def initialize(client, fmt, meta, buffer_ms):
     meta["anomalies"] = deque(maxlen=128)
 
 
-def stream_process(pid, expected_image, seconds, wav, meta, running=None, *, buffer_ms=None):
+def verify_creation(proc, expected):
+    times = [Q() for _ in range(4)]
+    if not kernel.GetProcessTimes(proc, *(c.byref(t) for t in times)):
+        raise c.WinError(c.get_last_error())
+    if type(expected) is not int or expected <= 0 or times[0].value != expected:
+        raise RuntimeError("Bound process creation time changed")
+
+
+def stream_process(pid, expected_image, seconds, wav, meta, running=None, *, buffer_ms=None, created=None):
     if buffer_ms is not None and (not callable(running) or type(buffer_ms) is not int or not 100 <= buffer_ms <= 1000):
         raise ValueError("Buffer override requires a guarded reader and 100–1000 ms")
     if c.sizeof(P) != 8 or done.is_set():
@@ -123,6 +131,9 @@ def stream_process(pid, expected_image, seconds, wav, meta, running=None, *, buf
             raise c.WinError(c.get_last_error())
         if Path(name.value).resolve(strict=True) != Path(expected_image).resolve(strict=True):
             raise RuntimeError("Process image is not the bound lab game")
+        if created is not None:
+            verify_creation(proc, created)
+            meta["created"] = created
         meta.update(image=name.value, pid=pid)
         check(ole.CoInitializeEx(None, 0))
         try:

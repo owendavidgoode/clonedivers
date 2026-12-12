@@ -118,7 +118,11 @@ def timestamp():
 
 class Segments:
     """One activation per fresh Windows harness process. Never starts or controls a game."""
-    def __init__(self, manifest, paths, check, *, seconds=3600, keep_partial=False, buffer_ms=None):
+    def __init__(self, manifest, paths, check, *, seconds=3600, keep_partial=False, buffer_ms=None,
+                 isolated=False):
+        if type(isolated) is not bool or (isolated and buffer_ms is None):
+            raise ValueError("Isolated reader requires an explicit diagnostic buffer request")
+        self.isolated = isolated
         if buffer_ms is not None and (type(buffer_ms) is not int or not 100 <= buffer_ms <= 1000):
             raise ValueError("Segment buffer must be 100–1000 ms")
         self.buffer_ms = buffer_ms
@@ -129,7 +133,11 @@ class Segments:
             raise ValueError("Supply a live idle guard and 30–10800 second deadline")
         self.guard, self.seconds = check, seconds
         self.manifest, self.paths = dict(manifest), paths
-        self.ring = Ring()
+        if isolated:
+            from isolated_audio import RemoteRing
+            self.ring = RemoteRing()
+        else:
+            self.ring = Ring()
         self.ending = threading.Event()
         self.jobs = {}
         self.lock = threading.Lock()
@@ -175,6 +183,9 @@ class Segments:
 
     def _read(self):
         try:
+            if self.isolated:
+                self.ring.run(self.session, self.manifest["created"], self.seconds, self.buffer_ms, self._running)
+                return
             import process_loopback
             options = {} if self.buffer_ms is None else {"buffer_ms": self.buffer_ms}
             process_loopback.stream_process(self.session["pid"], self.session["game"], self.seconds,
@@ -240,6 +251,10 @@ class Segments:
 
     def close(self):
         self.ending.set()
+        if self.isolated and self.reader.is_alive():
+            self.reader.join(2)
+            if self.reader.is_alive():
+                self.ring.interrupt()
         for thread in (self.reader, self.monitor):
             if thread.is_alive():
                 thread.join(10)
