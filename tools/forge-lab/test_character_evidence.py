@@ -27,6 +27,22 @@ class CharacterEvidenceTest(unittest.TestCase):
             with self.subTest(case=bad), self.assertRaises(ValueError):
                 c.observation(bad)
 
+    def test_compact_only_and_history(self):
+        current = self.ARM.replace(b"0.2.4", b"0.2.5").replace(b"14/30", b"12/26")
+        empire = current.replace(b"12/26", b"14/26")
+        for kit in (b"B513FD54", b"E9ADD047"):
+            call = self.ATTEMPT.replace(b"0123ABCD", kit)
+            self.assertEqual(c.observation(empire + call, c.SOURCE)["deathRequestsStarted"], 1)
+            self.assertEqual(c.observation(self.ARM + call, c.LEGACY_SOURCE)["eligibleVariants"], 14)
+            with self.assertRaises(ValueError):
+                c.observation(current + call)
+        self.assertEqual(c.observation(current, c.SOURCE)["eligibleVariants"], 12)
+        for arm, source in [(self.ARM, c.SOURCE), (current, c.LEGACY_SOURCE),
+                            (current.replace(b"/26", b"/30"), c.SOURCE),
+                            (current.replace(b"12/", b"16/"), c.SOURCE)]:
+            with self.assertRaises(ValueError):
+                c.observation(arm, source)
+
     def test_wave(self):
         stream = io.BytesIO()
         with wave.open(stream, "wb") as wav:

@@ -1,4 +1,4 @@
-/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.7)
+/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.8)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 17+ (built against SDK v20).
  *
  * Client-side per-player Titanfall-inspired walker cockpit visor HUD (HfScreen / HfDraw)
@@ -1516,6 +1516,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
         TfhVec3 step_vec = tfh_v3(desired.x - spine_anchor.x, desired.y - spine_anchor.y, desired.z - spine_anchor.z);
         float step_len = tfh_len(step_vec);
         TfhVec3 final_pos = desired;
+        int collision_valid = 1;
 
         if (step_len > 1e-3f) {
             TfhVec3 dir = tfh_v3(step_vec.x / step_len, step_vec.y / step_len, step_vec.z / step_len);
@@ -1524,10 +1525,14 @@ static void TfhApplyCameraAndTelemetryStep(void)
             float udir[3] = {dir.x, dir.y, dir.z};
             float hit_buf[16];
             memset(hit_buf, 0, sizeof(hit_buf));
-            if (g_raycast(TFH_RAYCAST_QUERY_ID, from, udir, step_len + margin, 0, hit_buf, 1) > 0 &&
-                isfinite(hit_buf[0]) && isfinite(hit_buf[1]) && isfinite(hit_buf[2])) {
+            int hits = g_raycast(TFH_RAYCAST_QUERY_ID, from, udir, step_len + margin, 0, hit_buf, 1);
+            if (hits > 0 && (!isfinite(hit_buf[0]) || !isfinite(hit_buf[1]) || !isfinite(hit_buf[2]))) {
+                /* A collision without a usable point must not qualify the full displacement. */
+                collision_valid = 0;
+            } else if (hits > 0) {
                 TfhVec3 to_hit = tfh_v3(hit_buf[0] - spine_anchor.x, hit_buf[1] - spine_anchor.y, hit_buf[2] - spine_anchor.z);
                 float d_hit = tfh_dot(to_hit, dir);
+                collision_valid = isfinite(d_hit);
                 float allowed = (d_hit > margin) ? (d_hit - margin) : 0.0f;
                 if (allowed < step_len) {
                     final_pos = tfh_v3(
@@ -1541,9 +1546,10 @@ static void TfhApplyCameraAndTelemetryStep(void)
         float pilot_pose[16];
         int have_pilot = TfhUnitWorldPose(avatar_unit, 0u, pilot_pose);
         TfhVec3 pilot_pos = have_pilot ? tfh_v3(pilot_pose[12], pilot_pose[13], pilot_pose[14]) : spine_anchor;
-        int canopy_clear = have_pilot && tfh_canopy_clearance_ok(spine_anchor, final_pos, pilot_pos, step_len);
+        int canopy_clear = collision_valid && have_pilot && tfh_canopy_clearance_ok(spine_anchor, final_pos, pilot_pos, step_len);
         if (!canopy_clear && !g_cam.first_person_refused && g_hf->log) {
-            g_hf->log(g_mod, "TFH_HUD first_person_refused reason=unqualified_near_pilot_clearance fallback=3p walker=%u pilot_pose=%d",
+            g_hf->log(g_mod, "TFH_HUD first_person_refused reason=%s fallback=3p walker=%u pilot_pose=%d",
+                      collision_valid ? "unqualified_near_pilot_clearance" : "invalid_collision",
                       g_cam.walker_entity, have_pilot);
         }
         g_cam.first_person_refused = !canopy_clear;
@@ -1813,7 +1819,7 @@ static void TfhTryInstallHooks(void)
     if (g_hf->set_status) {
         g_hf->set_status(g_mod, "ready (AT-TE tactical visor + F7 1P/3P optics)");
     }
-    g_hf->log(g_mod, "titanfall-walker-hud v0.1.7: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
+    g_hf->log(g_mod, "titanfall-walker-hud v0.1.8: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
               g_hookedRva, g_screenId, g_opts.dual_view_vk);
 }
 

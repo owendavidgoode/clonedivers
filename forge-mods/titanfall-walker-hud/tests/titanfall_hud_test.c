@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.7.
+/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.8.
  * Exercises:
  *   1. INI parsing, UTF-8 BOM, bounds clamping, and VK_F8 (0x77) editor collision refusal.
  *   2. Compass heading [0..360), pitch [-89..+89], and signed shortest hull-vs-look delta wrap.
@@ -819,6 +819,29 @@ static void TestDualViewFirstPersonRaycastAndRestore(void)
     g_ray_hit_pt = tfh_v3(0.0f, 3.20f, g_opts.fp_up_offset);
     TfhStepDetour(NULL);
     CHECK_NEAR(g_last_pose[10], 3.20f - g_opts.wall_safety_margin, 1e-4f, "1P canopy clamped safely before cliff wall");
+    /* A reported collision with invalid coordinates cannot certify an empty path. */
+    const TfhVec3 malformed[] = {
+        {NAN,3.20f,2.85f}, {0.0f,INFINITY,2.85f}, {0.0f,3.20f,-INFINITY}
+    };
+    for (size_t i=0; i<sizeof malformed / sizeof malformed[0]; i++) {
+        g_ray_hit_pt = malformed[i];
+        g_set_pose_calls = 0;
+        TfhStepDetour(NULL);
+        CHECK(!hellforge_tfh_is_first_person_active() && g_cam.first_person && g_set_pose_calls == 1,
+              "invalid collision releases 1P and restores the previous base exactly once");
+        CHECK_NEAR(g_last_pose[10], -4.5f, 1e-4f, "invalid collision restores native camera Y");
+        CHECK_NEAR(g_last_pose[11], 3.8f, 1e-4f, "invalid collision restores native camera Z");
+        TfhGameTelemetry gt; TfhPoseTelemetry pt;
+        TfhSnapshotAllTelemetry(&gt,&pt);
+        CHECK(!pt.first_person && pt.first_person_unavailable, "invalid collision marks optics unavailable");
+        TfhStepDetour(NULL);
+        CHECK(g_set_pose_calls == 1, "continued invalid collision does not keep rewriting native view");
+        g_ray_hit_pt = tfh_v3(0.0f,3.20f,g_opts.fp_up_offset);
+        TfhStepDetour(NULL);
+        CHECK(hellforge_tfh_is_first_person_active(), "valid geometry resumes requested 1P");
+        CHECK_NEAR(g_last_pose[10], 3.20f - g_opts.wall_safety_margin, 1e-4f,
+                   "return to valid collision preserves wall margin");
+    }
     /* A near/self hit must retain clear 3P, never collapse into pilot geometry. */
     g_ray_hit_pt = tfh_v3(0.0f, 2.05f, g_opts.fp_up_offset);
     g_set_pose_calls = 0;
@@ -1455,6 +1478,6 @@ int main(int argc, char** argv)
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.1.7 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.1.8 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }

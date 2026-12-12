@@ -129,25 +129,26 @@
     {
       "Id": "clonedivers.lego-compact-leaf-writer",
       "Name": "LEGO Compact Leaf Writer",
-      "Version": "0.2.5",
-      "ArchiveSha256": "170fdbb3a7f2723a836d0d32c768858c977d5bdfa54dddcf3fe50e2cd9393184",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/lego-compact-leaf-writer-0.2.5.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.5 HellForge 0.5.0 relocated 4,096-record EntityManager support + wielded P-19 LEGO C-claw grip remap + scoped per-handle CoopRetireHandle eliminating global 5s render probe storms, fast-gated RenderRemoveObserved, 4096-slice CoopScan, 79 Empire + Clone Compact LEGO garments; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "360ebf6b99f907b1e8bac0ec6fea8e07fb7a47c33f0a211b1c338cd982db9432",
+      "Version": "0.2.10",
+      "ArchiveSha256": "c93fe49efd63e17e3f4ec11431c58112bcb52feba3584ebe3aab6015d5a76dc5",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/lego-compact-leaf-writer-0.2.10.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.10 HellForge 0.5.0 relocated 4,096-record EntityManager support + wielded P-19 LEGO C-claw grip remap + scoped per-handle CoopRetireHandle eliminating global 5s render probe storms, fast-gated RenderRemoveObserved, 4096-slice CoopScan, 79 Empire + Clone Compact LEGO garments; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "cd02f4d447fe08b8e2ee7c38b88df8384b2954749f2994d9fc5fd3617c6eab4f",
       "Optional": true,
-      "Options": []
+      "Options": [],
+      "ChangeSummary": "Local BFM-220 and compact DP-11 helmet alignment (0.2.10, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.empire-lego-yoda",
       "Name": "Empire LEGO Yoda Death & Stormtrooper Salute",
-      "Version": "0.2.4",
-      "ArchiveSha256": "ba9c642d8bae92edc86ffc50ddb7d4adbf9fa14780fe78389d30ebbf8fb03f39",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.4.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.4 cached Armor kit validation + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing; unsafe pose-only greeting disabled, short original Robot Chicken audio excerpt staged; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "9fb2da9e4014add07b25de7798a8c9a69311751b365a9902fbd6f1ce9892aeca",
+      "Version": "0.2.5",
+      "ArchiveSha256": "01966d61e6857b6608a67c05ba684cb250e55669f05be387cba9c674ee36610f",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.5.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.5 cached Armor kit validation + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing; unsafe pose-only greeting disabled, short original Robot Chicken audio excerpt staged; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "5ebaf74b5e598c8af4ef74d15865fb34872d822b10d370e8285921422d297f0d",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Verified local death cue with reciprocal greeting disabled (0.2.4, gameplay false, per-player)"
+      "ChangeSummary": "Local death cue restricted to confirmed compact appearances (0.2.5, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.empire-atst-writer",
@@ -187,14 +188,14 @@
     {
       "Id": "clonedivers.titanfall-walker-hud",
       "Name": "AT-TE Titanfall Tactical Cockpit HUD",
-      "Version": "0.1.7",
-      "ArchiveSha256": "b382d6ed27d4acb732bbc011e0d5fc2a0d2d2b11ceeb0e236471d8a5df97b38f",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/titanfall-walker-hud-0.1.7.zip",
-      "License": "MIT. Client-only walker cockpit view with coordinated camera handoff (0.1.7, gameplay false)",
-      "NativeContentHash": "54c34eab32a40510b56892c9aed4c8de7b0f945f191f3382e802580e3a875d4b",
+      "Version": "0.1.8",
+      "ArchiveSha256": "a69d320ec8f1b5208b787c1c3c413d50ced2535ab73f43757edf96d8a185a4df",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/titanfall-walker-hud-0.1.8.zip",
+      "License": "MIT. Client-only walker cockpit view with coordinated camera handoff (0.1.8, gameplay false)",
+      "NativeContentHash": "23e5b9a04dbbf78b8c99914033dbe9050eb7bf784836e01e2c1c5dabcdaf7760",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Cockpit handoff and explicit unavailable telemetry (0.1.7, gameplay false, per-player)"
+      "ChangeSummary": "Cockpit handoff and explicit unavailable telemetry (0.1.8, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.starwars-localization",
@@ -223,14 +224,14 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.63",
-      "ArchiveSha256": "c784ec6262c339a0d5472493965c69505e6a71883e0d60d43b4f067ffedbd3b6",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.63.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.63, gameplay true)",
-      "NativeContentHash": "5afd9b9febaf1a06c79cb851b8ee1ed3e96f6b01b055a9493e28b812db7406d2",
+      "Version": "0.5.64",
+      "ArchiveSha256": "ea1574be767382ca15a9439bf9b9ca858bb888ef44c77a001483be8bdd7b4ecc",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.64.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.64, gameplay true)",
+      "NativeContentHash": "4b0d89329f2bd693c72fec67991c6f5a8975643c9a064a9b7f1d512c1b3181db",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.63, gameplay true)"
+      "ChangeSummary": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.64, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -277,13 +278,13 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.17",
-      "ArchiveSha256": "2fe030d24a13d67e242061fb5d4930a4c0dac13b204e2dd7a55be0f88f913139",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.17.zip",
-      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.17 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "317b302aa3347dd8172b15581597f3af04b4b2d9719e3b2cd6b2bb8c82dc98a8",
+      "Version": "1.2.0-clonedivers.18",
+      "ArchiveSha256": "70bc61fe736506ef3b9df3946e438759a4e3edbeb7f4c76a9f529c1eec056d67",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.18.zip",
+      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.18 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
+      "NativeContentHash": "cb39c476e16d82497e0e0a73bc5e976b3fb6d1c03485bdb40eebcd706aad6aa9",
       "Options": [],
-      "ChangeSummary": "Heavy SEAF combat transports with single-resolution passenger manifests (1.2.0-clonedivers.17, gameplay true)"
+      "ChangeSummary": "Heavy SEAF combat transports with single-resolution passenger manifests (1.2.0-clonedivers.18, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
@@ -450,7 +451,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,033,486 B, r23-cad4). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,051,329 B, r23-968e). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

@@ -4,6 +4,15 @@ static unsigned writerHealthRows,writerDiagnosticsDone;static LONG writerReporte
 static uint32_t writerLastAdmissions,writerLastRetires,writerLastAba,writerLastPlayers;
 static LONG64 WriterCounter(volatile LONG64 *value){return InterlockedCompareExchange64(value,0,0);}
 static void WriterTick(HfMod *mod,float dt,void *context) {
+    if(coopDynamicMode && InterlockedCompareExchange(&mirrorGate,0,0)!=MIRROR_SEALED) {
+        LONG oldGate=InterlockedCompareExchange(&mirrorGate,0,0);
+        uint32_t phase=(hf && hf->size>=offsetof(HfApi,game_state)+sizeof(hf->game_state) && hf->game_state)
+            ? hf->game_state(mod) : UINT32_MAX;
+        LONG newGate=mirror_step(oldGate,phase);
+        if(InterlockedCompareExchange(&mirrorGate,newGate,oldGate)==oldGate && oldGate!=newGate && hf && hf->log)
+            hf->log(mod,"LEGO_COMPACT_LEAF_WRITER mirror_transition prior=%ld state=%u next=%ld",(long)oldGate,phase,(long)newGate);
+        if(newGate==MIRROR_OPEN) InterlockedExchange64(&mirrorTick,(LONG64)GetTickCount64());
+    }
     if(!InterlockedCompareExchange(&writer.ready,0,0)){
         if(coopDynamicMode) {
             if(InterlockedCompareExchange(&tickLock,1,0))return;
@@ -69,6 +78,7 @@ static void WriterTick(HfMod *mod,float dt,void *context) {
         AcquireSRWLockExclusive(&writer.metadata);
         coopProbeActive=1;coopProbeReads=coopProbeBytes=0;
         Manager m;
+        bfmScope.observed_ms=0;
         if(CoopManagerRead(&m)) {
             InterlockedExchange64(&writer.unit_cap,(LONG64)m.capacity);
             coop_refresh_units(&m,0);
@@ -152,6 +162,15 @@ static void WriterTick(HfMod *mod,float dt,void *context) {
             (unsigned long long)WriterCounter(&writer.fast_hits),
             (unsigned long long)WriterCounter(&writer.pose_hits),
             (unsigned long long)tickAvgUs,(unsigned long long)tickMaxUs);
+        if(WriterCounter(&mixedCold))
+            hf->log(mod,"LEGO_COMPACT_LEAF_WRITER private_bfm cold=%llu unpaired=%llu preview_or_corpse=%llu pose_reject=%llu eligible=%llu ship_gate=%ld ship_mirror=%llu mirror_reject_bits=%lx mirror_lod_bits=%lx mirror_last_mm=%ld",
+                (unsigned long long)WriterCounter(&mixedCold),(unsigned long long)WriterCounter(&mixedUnpaired),
+                (unsigned long long)WriterCounter(&mixedPreview),(unsigned long long)WriterCounter(&mixedDenied),
+                (unsigned long long)WriterCounter(&mixedEligible),(long)InterlockedCompareExchange(&mirrorGate,0,0),
+                (unsigned long long)WriterCounter(&mirrorAccepted),
+                (unsigned long)InterlockedCompareExchange(&mirrorReasons,0,0),
+                (unsigned long)InterlockedCompareExchange(&mirrorLods,0,0),
+                (long)InterlockedCompareExchange(&mirrorLastMm,0,0));
     }
     InterlockedExchange(&tickLock,0);
 }

@@ -3959,7 +3959,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
 
         if (native_variety && explicit_rows) {
             if (!ChaosBugBreachChannelReady(gbase, peek_sq)) return 0;
-            ChaosActiveBugBreach* open_b = ChaosFindAttachableBugBreach(desired_pt, attach_dist);
+            ChaosActiveBugBreach* open_b = ChaosFindAttachableBugBreach(gbase, desired_pt, attach_dist);
             if (open_b && open_b->requested + peek_sq <= CHAOS_BREACH_MAX_REQUESTED) {
                 double elapsed = clock_state.age - open_b->opened;
                 double next_sw = (elapsed < 3.2) ? (open_b->opened + 3.2) : (open_b->opened + 6.4);
@@ -4880,7 +4880,7 @@ static void UpdatePerceptionHostility(uintptr_t gbase)
     }
 }
 
-/* ---- Level 12 — ULTRAKILL & Full Clone Wars Theater Runtime ---------------------------------------------------- */
+/* ---- Level 12 â€” ULTRAKILL & Full Clone Wars Theater Runtime ---------------------------------------------------- */
 
 static int ChaosLiveMissionDifficulty(uintptr_t gbase)
 {
@@ -5063,6 +5063,55 @@ static int ChaosApplyWwiseVoiceLimit(ChaosSetMaxVoicesFn set_limit, ChaosAudioIn
     return result==1 ? 1 : -2;
 }
 
+static volatile LONG g_sensor_bad_nodes;
+static volatile LONG g_tree_query_rejected;
+/* Diagnostics only. The existing observation and rejection paths deliver
+ * independent samples. Never join a producer and consumer by counter value.
+ * Worker callbacks update one fixed counter per malformed sample only.
+ * Only the game thread owns the windows and emits aggregate diagnostics. */
+typedef struct QaRayWindow {
+    uint64_t previous_ms, last_line_ms, hot_ms;
+    uint32_t previous[10], totals[10];
+    unsigned epoch, state, active, started, armed, lines;
+} QaRayWindow;
+static volatile LONG qa_ray_bins[8];
+static QaRayWindow qa_ray_window;
+static void QaRayObserve(unsigned invalid, int consumer)
+{
+    unsigned bucket=invalid==0x7fu?0u:invalid==7u?1u:invalid==64u?2u:3u;
+    if(invalid) InterlockedIncrement(&qa_ray_bins[(consumer?4u:0u)+bucket]);
+}
+static void QaRaySample(uint64_t now, unsigned epoch, unsigned game)
+{
+    QaRayWindow* q=&qa_ray_window;
+    if(q->lines>=3600u || !hf || !hf->log || !self)return;
+    int transition=q->started && (epoch!=q->epoch || game!=q->state);
+    if(q->started && !transition && now>=q->previous_ms && now-q->previous_ms<1000u)return;
+    uint32_t d[10];unsigned any=0;
+    for(unsigned i=0;i<10;++i){
+        volatile LONG* addr=i<8?&qa_ray_bins[i]:i==8?&g_sensor_bad_nodes:&g_tree_query_rejected;
+        uint32_t n=(uint32_t)InterlockedCompareExchange(addr,0,0);
+        d[i]=n-q->previous[i];q->previous[i]=n;q->totals[i]+=d[i];
+        any|=d[i];
+    }
+    uint64_t span=q->started && now>=q->previous_ms?now-q->previous_ms:0;
+    unsigned hot=(d[0]||d[4]);
+    if(hot)q->hot_ms=now;
+    if(!hot && q->armed && now>=q->hot_ms && now-q->hot_ms>180000u)q->armed=0;
+    unsigned emit=any || (transition && q->armed) || q->active ||
+        (q->armed && now>=q->last_line_ms && now-q->last_line_ms>=15000u);
+    if(emit){
+        ++q->lines;
+        hf->log(self,"CHAOS_RAY_WINDOW: n=%u ms=%llu span=%llu epoch=%u/%u state=%u/%u edge=%s enqueue=%u,%u,%u,%u reject=%u,%u,%u,%u all7f=%u,%u sensor=%u tree=%u stop=%u",
+            q->lines,(unsigned long long)now,(unsigned long long)span,q->epoch,epoch,q->state,game,
+            !q->started?"initial":transition?"transition":hot?(q->active?"active":"begin"):q->active?"quiet":"sample",
+            d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7],q->totals[0],q->totals[4],d[8],d[9],q->lines>=3600u);
+        q->last_line_ms=now;
+    }
+    q->armed|=hot;q->active=hot;q->started=1;
+    q->epoch=epoch;q->state=game;q->previous_ms=now;
+}
+
 #ifndef CHAOS_UNIT_TEST
 static UkRayEnqueueFn g_ray_enqueue_original;
 static uintptr_t g_ray_game_base;
@@ -5073,11 +5122,9 @@ static volatile LONG g_ray_rejected, g_ray_invalid_enqueues;
 static HfFn_UnitNodeWorldPosition g_sensor_position_original;
 static HfFn_UnitAlive g_sensor_unit_alive;
 static HfFn_UnitNumSceneGraphItems g_sensor_node_count;
-static volatile LONG g_sensor_bad_nodes;
 static volatile LONG g_sensor_unique_logged;
 static volatile LONG s_sensor_seen_units[UK_SENSOR_SEEN_SLOTS];
 static UkTreeQueryFn g_tree_query_original;
-static volatile LONG g_tree_query_rejected;
 static volatile LONG g_tree_query_observed;
 
 static void TraceTreeCaller(LONG rejected)
@@ -5160,6 +5207,7 @@ static uint32_t CheckedRaycast(uint32_t world, const float* origin, const float*
 {
     unsigned invalid = UkRayInvalid(origin, direction, length);
     if (invalid) {
+        QaRayObserve(invalid,1);
         LONG count = InterlockedIncrement(&g_ray_rejected);
         if (count <= 8 || (count > 0 && !(count & (count-1)))) {
             uintptr_t caller = (uintptr_t)__builtin_return_address(0);
@@ -5190,6 +5238,7 @@ static uint32_t ObserveRayEnqueue(void* queue, uint32_t world, const float* orig
     unsigned invalid = UkRayInvalid(origin, direction, length);
     if (invalid) {
         uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+        QaRayObserve(invalid,0);
         LONG count = InterlockedIncrement(&g_ray_invalid_enqueues);
         if (count <= 8 || (count > 0 && !(count & (count-1))))
             hf->log(self, "CHAOS_RAY_PRODUCER: invalid=%ld mask=0x%x caller_game_rva=0x%llx world=%u filter=%u capacity=%u",
@@ -8595,7 +8644,7 @@ static void ReconcileMigratedGunships(uintptr_t gbase)
         ChaosRefreshEmSnapshot(gbase, clock_state.age);
     }
 
-    /* Reconcile ONLY Chaos-owned gunship_net_ids[] replicated via ChaosSharedState — strictly fail-closed via
+    /* Reconcile ONLY Chaos-owned gunship_net_ids[] replicated via ChaosSharedState â€” strictly fail-closed via
      * entity_of_network so host-local entity IDs or native Automaton Gunship Facility spawns are NEVER touched! */
     for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
         uint32_t net_id = g_air_runs.gunship_net_ids[i];
@@ -9065,7 +9114,7 @@ static void OnMissionEnd(HfMod* mod, const HfEventInfo* info, void* user)
 static void OnSessionEnd(HfMod* mod, HfEvent ev, void* user)
 {
     /* SDK v20 contract (hellforge_mod.h:60-65): HF_EVENT_SESSION_END runs on the loader watch thread
-     * or under Windows process-exit loader lock — never call game.dll functions here.
+     * or under Windows process-exit loader lock â€” never call game.dll functions here.
      * In-session mission teardown is handled on the game thread via ResetMissionState(). */
     (void)mod; (void)ev; (void)user;
     InterlockedExchange(&g_phase, PHASE_ENDED);
@@ -9164,7 +9213,9 @@ static void Tick(HfMod* mod, float dt, void* user)
 
     /* Read-only existing config/getter observation, at most 1Hz. No cap sync or
      * menu writes; keep late shipboard refusal evidence across mission resets. */
-    double cap_now = (double)GetTickCount64() / 1000.0;
+    uint64_t qa_tick_ms=GetTickCount64();
+    QaRaySample(qa_tick_ms,g_mission_epoch,now);
+    double cap_now = (double)qa_tick_ms / 1000.0;
     if ((!g_cap_diagnostic.sampled || cap_now-g_cap_diagnostic.last_sample >= 1.0) &&
         (!g_cap_diagnostic.started || cap_now-g_cap_diagnostic.start <= 1800.0) &&
         g_cap_diagnostic.lines < 120u) {

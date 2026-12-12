@@ -11,6 +11,7 @@ typedef struct ChaosActiveBugBreach {
     uint32_t id, portal;
     double opened, completed;
     unsigned bursts, issued;
+    unsigned attachment_skip_logged;
     const char* source_status;
     int requested;
     float anchor[3];
@@ -113,7 +114,9 @@ static int ChaosAdmitBugBreachCount(uintptr_t gbase, int count, int pre_admitted
     return count > 0 ? count : 0;
 }
 
-static ChaosActiveBugBreach* ChaosFindAttachableBugBreach(const float desired_anchor[3], float max_dist_m)
+static int ChaosVerifyBreachSource(uintptr_t gbase, ChaosActiveBugBreach* b);
+
+static ChaosActiveBugBreach* ChaosFindAttachableBugBreach(uintptr_t gbase, const float desired_anchor[3], float max_dist_m)
 {
     ChaosActiveBugBreach* best = NULL;
     float best_d2 = max_dist_m * max_dist_m;
@@ -123,13 +126,24 @@ static ChaosActiveBugBreach* ChaosFindAttachableBugBreach(const float desired_an
         double elapsed = clock_state.age - b->opened;
         if (elapsed < 0.0 || elapsed >= CHAOS_BREACH_ATTACH_MAX_S) continue;
         if (b->requested >= CHAOS_BREACH_MAX_REQUESTED) continue;
+        float d2 = best_d2;
         if (desired_anchor) {
             float dx = b->anchor[0] - desired_anchor[0];
             float dy = b->anchor[1] - desired_anchor[1];
-            float d2 = dx * dx + dy * dy;
-            if (d2 > best_d2) continue;
-            best_d2 = d2;
+            d2 = dx * dx + dy * dy;
+            if (!isfinite(d2) || d2 > best_d2) continue;
         }
+        /* Only a verified candidate narrows the search radius. Never move,
+         * cancel or reissue passengers already promised to another source. */
+        if (!ChaosVerifyBreachSource(gbase, b)) {
+            if (!b->attachment_skip_logged) {
+                b->attachment_skip_logged = 1u;
+                hf->log(self, "CHAOS_BREACH_ATTACH_SKIP: epoch=%u portal=%u breach=%u reason=%s requested=%d issued=%u",
+                        g_mission_epoch, b->portal, b->id, b->source_status, b->requested, b->issued);
+            }
+            continue;
+        }
+        best_d2 = d2;
         best = b;
     }
     return best;
@@ -140,7 +154,7 @@ static int AttachToActiveChaosBugBreachEx(uintptr_t gbase, int diff, int count,
                                           uint8_t overflow, float max_dist_m, int pre_admitted)
 {
     if (!ChaosBugBreachChannelReady(gbase, count)) return 0;
-    ChaosActiveBugBreach* b = ChaosFindAttachableBugBreach(desired_anchor, max_dist_m);
+    ChaosActiveBugBreach* b = ChaosFindAttachableBugBreach(gbase, desired_anchor, max_dist_m);
     if (!b) return 0;
     int cap_rem = CHAOS_BREACH_MAX_REQUESTED - b->requested;
     if (cap_rem <= 0) return 0;

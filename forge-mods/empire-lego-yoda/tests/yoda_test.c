@@ -71,6 +71,7 @@ static void Die(void)
     HfPlayerEvent event = {{sizeof event, HF_ON_PLAYER_DOWN, 1}, 42, 100, 1};
     Down((HfMod*)&mod, &event, NULL);
 }
+static size_t resetVisual;
 static void Reset(void)
 {
     memset(&saved, 0, sizeof saved); memset(slotStates, 0, sizeof slotStates);
@@ -89,8 +90,8 @@ static void Reset(void)
     Put32(manager, 0x938, 4); Put32(manager, 0x93C, UINT32_MAX); Put32(manager, 0x940, 1);
     for (int i = 0; i < 8; i++) mapEntries[i] = UINT32_MAX;
     mapEntries[0] = 100; mapEntries[1] = 0;
-    Put64(manager, 0x948, (uintptr_t)playerDesc); Put32(manager, 0x96C + 12, visuals[0].kit);
-    kitPointer = (uintptr_t)kit; Put64(manager, 0, (uintptr_t)&kitPointer); Put32(manager, 8, 1); Put32(kit, 0, visuals[0].kit);
+    Put64(manager, 0x948, (uintptr_t)playerDesc); Put32(manager, 0x96C + 12, visuals[resetVisual].kit);
+    kitPointer = (uintptr_t)kit; Put64(manager, 0, (uintptr_t)&kitPointer); Put32(manager, 8, 1); Put32(kit, 0, visuals[resetVisual].kit);
     Put32(health, 0x1020, 1); healthPointer = (uintptr_t)healthDesc;
     Put64(health, 0x1048, (uintptr_t)&healthPointer); Put64(health, 0x1058, (uintptr_t)healthRecord); Put32(healthDesc, 8, 210);
     ready = proven = gameLoaded = 1; calls = 0; saluteCalls = 0; playback = 1; state = HF_STATE_MISSION; play = Play;
@@ -365,9 +366,18 @@ int wmain(int argc, wchar_t** argv)
     openHash = (void*)GetProcAddress(bcrypt, "BCryptOpenAlgorithmProvider"); hashBytes = (void*)GetProcAddress(bcrypt, "BCryptHash");
     CHECK(openHash && hashBytes && openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0);
     CHECK(Hash("abc", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
-    CHECK(ScanVisuals(argv[1]) == 4);
+    const wchar_t* prodModDir = (GetFileAttributesW(L".\\yoda-torsos.json") != INVALID_FILE_ATTRIBUTES) ? L"." :
+                                (GetFileAttributesW(L"..\\yoda-torsos.json") != INVALID_FILE_ATTRIBUTES) ? L".." :
+                                L"forge-mods\\empire-lego-yoda";
+    int builtins = ScanVisuals(argv[1]);
+    CHECK(builtins == 4 || builtins == 0);
+    if (!builtins) {
+        LoadExtraTorsos(prodModDir);
+        CHECK(ScanVisuals(argv[1]) == 12);
+        resetVisual = 8;
+    }
     static Proof candidate[YODA_MAX_VISUALS]; memcpy(candidate, proofs, sizeof proofs);
-    int first = candidate[0].valid ? 0 : 4;
+    int first = candidate[0].valid ? 0 : 8;
     CHECK(candidate[first].valid);
     Proof source = proofs[first]; CHECK(Unchanged(&source));
     if (!first)
@@ -456,10 +466,10 @@ int wmain(int argc, wchar_t** argv)
     Reset(); Put32(manager, 0x96C + 12, 0x61B31723); Observe(); CHECK(!saved.avatar);
     Die(); Observe(); CHECK(calls == 0);
     Reset(); gameLoaded = 0; Observe(); CHECK(!saved.avatar); Loaded((HfMod*)&mod, HF_EVENT_GAME_LOADED, NULL); Observe(); CHECK(saved.avatar == 210);
-    Reset(); Observe(); CHECK(saved.avatar == 210 && saved.kit == visuals[0].kit); Die(); CHECK(calls == 1); Die(); Observe(); CHECK(calls == 1);
+    Reset(); Observe(); CHECK(saved.avatar == 210 && saved.kit == visuals[resetVisual].kit); Die(); CHECK(calls == 1); Die(); Observe(); CHECK(calls == 1);
     Reset(); Observe(); HfPlayerEvent remote = {{sizeof remote, HF_ON_PLAYER_DOWN, 1}, 42, 100, 0}; Down((HfMod*)&mod, &remote, NULL); CHECK(calls == 0);
     Reset(); Put32(manager, 0x96C + 12, 123); Observe(); Die(); CHECK(calls == 0);
-    Reset(); Put32(manager, 0x96C + 4, visuals[0].kit); Put32(manager, 0x96C + 12, 123); Observe(); Die(); CHECK(calls == 0);
+    Reset(); Put32(manager, 0x96C + 4, visuals[resetVisual].kit); Put32(manager, 0x96C + 12, 123); Observe(); Die(); CHECK(calls == 0);
     Reset(); Put32(manager, 0x96C, 2); Observe(); Die(); CHECK(calls == 0);
     Reset(); Put32(kit, 40, 1); Observe(); Die(); CHECK(calls == 0);
     Reset(); Put32(manager, 0x938, 65); Observe(); CHECK(!saved.avatar);
@@ -590,15 +600,28 @@ int wmain(int argc, wchar_t** argv)
         CHECK(visuals[255].kit == 0x70000000u + 247u);
         CHECK(DeleteFileW(jsonPath));
 
-        /* Validate production yoda-torsos.json (22 extra torsos -> 30 total visuals) + real delta archives if present */
+        /* Validate production yoda-torsos.json (22 extra torsos, 26 active bindings) + real delta archives if present */
         {
-            const wchar_t* prodModDir = (GetFileAttributesW(L".\\yoda-torsos.json") != INVALID_FILE_ATTRIBUTES) ? L"." :
-                                        (GetFileAttributesW(L"..\\yoda-torsos.json") != INVALID_FILE_ATTRIBUTES) ? L".." :
-                                        L"forge-mods\\empire-lego-yoda";
             LoadExtraTorsos(prodModDir);
             CHECK(visualCount == YODA_BUILTIN_VISUALS + 22u);
             int total = ScanVisuals(argv[1]);
-            CHECK(total >= 4);
+            CHECK(total == (first ? 12 : 14));
+            CHECK(visualCount - YODA_RETIRED_VISUALS == 26u);
+            for (int v = 4; v < 8; ++v) CHECK(!proofs[v].valid && !visuals[v].unit);
+            for (size_t v = 0; v < visualCount; ++v) {
+                int expected = first ? (v >= 8 && v < 20) : (v < 4 || v >= 20);
+                CHECK(proofs[v].valid == expected);
+            }
+            if (first) {
+                /* The ordinary Clone DP-40 and AF-02 bodies must never request playback. */
+                for (int i = 0; i < 4; ++i) {
+                    Reset();
+                    uint32_t id = i < 2 ? 0xB513FD54u : 0xE9ADD047u;
+                    Put32(manager, 0x96C, i & 1);
+                    Put32(manager, 0x96C + 12, id); Put32(kit, 0, id);
+                    Observe(); CHECK(!saved.avatar); Die(); Die(); Observe(); CHECK(calls == 0);
+                }
+            }
             printf("Verified %d staged LEGO torsos and pinned death WAV\n", total);
             for (size_t cv = 0; cv < visualCount; cv++) if (proofs[cv].valid) {
                 CHECK(Unchanged(&proofs[cv]));
@@ -617,16 +640,17 @@ int wmain(int argc, wchar_t** argv)
         CHECK(visualCount == YODA_BUILTIN_VISUALS);
     }
 
-    /* 0.2.4 Stormtrooper Salute pose detector & optional drop-in WAV tests */
+    /* 0.2.5 Stormtrooper Salute pose detector & optional drop-in WAV tests */
     RunSaluteTests(argv[2]);
 
     const wchar_t* optLiveDir = _wgetenv(L"YODA_TEST_LIVE_MOD_DIR");
     if (optLiveDir && *optLiveDir && GetFileAttributesW(optLiveDir) != INVALID_FILE_ATTRIBUTES)
     {
+        LoadExtraTorsos(prodModDir);
         CHECK(ScanVisuals(optLiveDir) >= 4);
     }
 
     free((void*)game);
-    printf("PASS: %d checks; 0.2.4 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
+    printf("PASS: %d checks; 0.2.5 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
     return 0;
 }

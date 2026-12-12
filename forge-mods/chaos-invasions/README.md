@@ -1,4 +1,10 @@
-# Chaos Invasions 0.5.63
+# Chaos Invasions 0.5.64
+
+Incoming reinforcements use an existing breach only when its physical source can be verified at selection. The closest verified source in range remains eligible. Queued passengers still recheck their source at delivery. The controller retains all outstanding reservations. Population targets, supported settings and runtime limits are unchanged.
+
+CHAOS_BREACH_ATTACH_SKIP reports the first failed attachment check per breach. CHAOS_RAY_WINDOW reports malformed samples separately at enqueue and at the physics boundary. The four bins are masks 0x7f, 0x7, 0x40 and other. The windows are observational. The counters cannot identify an actor or prove a visual fault.
+
+## 0.5.63
 
 Air runs require an eligible non-player source before announcing a warning. The bounded source probe has its own cursor per side. Actual requests still verify the current source and all existing safety checks. A failed request ends that run instead of resuming partway through. Waiting for a package retains the step. A successful request does not prove an impact.
 

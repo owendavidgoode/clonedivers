@@ -14,6 +14,8 @@ static int WriterPlan(lp_plan *plan,se_record *record,int recheck,void *user){
     IvU32(p,32,budget.logical);IvU32(p,36,budget.sdk);IvU32(p,40,budget.bytes);
     if(coopDynamicMode && !recheck && ok && !budget.status) {
         coop_cache_slot_plan(record->target.mesh, record->payload, plan);
+        /* A cold plan establishes identity only. Delegate to the authored renderer. */
+        if(U64(record->target.identity+8)==MIX_HEAD){InterlockedIncrement64(&mixedCold);return 0;}
     }
     if(coopDynamicMode && (!ok || budget.status)) {
         int structural=plan->trace.error==2u || plan->trace.error==1u ||

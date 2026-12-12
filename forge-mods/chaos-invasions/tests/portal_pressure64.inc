@@ -1,0 +1,100 @@
+static int PortalUnavailable64(uint32_t eid){(void)eid;return 0;}
+/* Project mock adapter. Use the real .63 open, attach, drain, source check and hard-debt helpers. */
+static void TestPortalPressure(void)
+{
+    uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+    FullAliasSetup(CHAOS_BOTS);
+    alias_level[CD_LG_DIFFICULTY_OFF]=12;
+    g_host_opts=cd_host_options_defaults();g_host_opts.loaded_from_file=1;
+    g_host_opts.active_mode=CD_MODE_EMPIRE;g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+    ChaosSyncLiveDifficultyConfig(game);CHECK(ProveChaosRuntime());
+    clock_state.age=100;uint32_t avatar=77;
+    ChaosUpdateD12GroundGrace(game,&avatar,1);clock_state.age=131;landed=1;
+    SeedFairTiePrimaryDescriptors(CHAOS_BOTS,80);D12HealthMap38();g_em_snap.valid=0;
+    ChaosRefreshEmSnapshot(game,clock_state.age);g_recent_frame_dt=.016f;Ratio41View(80,0,0);
+    float a[3]={250,250,20},t[3]={100,100,20},remote[3]={460,250,20};
+    CHECK(D12OwnedScope(game) && ChaosCloneWarsD12Active());
+    CHECK(ChaosBugBreachChannelReady(game,8));
+    unsigned before=g_roster_calls;
+    CHECK(OpenChaosBugBreach(game,12,8,a,t,0)==8);
+    ChaosActiveBugBreach* b=&g_bug_breaches[0];
+    CHECK(b->id && b->requested==8 && b->portal);
+    FixtureTransform(b->portal,a);
+    g_mock_null_roster_remaining=1000;g_mock_return_roster_entities=0;
+    unsigned old=b->id;
+    int added=0;
+    for(int j=1;j<=160;j++){
+        clock_state.age=131.+j*.1;
+        ServiceChaosBugBreaches(game,0);
+        ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(80,0,0);
+        if(j==12){
+            CHECK(g_owned_alias.pending[CHAOS_BUGS]>0);
+            CHECK(AttachToActiveChaosBugBreach(game,12,8,remote,t,0)==0);
+            added=AttachToActiveChaosBugBreach(game,12,8,a,t,0);
+            CHECK(added==8 && b->requested==16);
+        }
+        if(j==65)CHECK(AttachToActiveChaosBugBreach(game,12,8,a,t,0)==0);
+        DrainTheaterSpawnQueue(game,director);
+        CHECK(g_owned_alias.pending[CHAOS_BUGS]==g_roster_calls-before);
+        CHECK(g_owned_alias.pending[CHAOS_BUGS]+g_spawn_queue.count<=8u+(unsigned)added);
+    }
+    printf("PORTAL_SCOPE initial8 added=%d calls=%u hard=%u queue=%u aged=%u\n",added,g_roster_calls-before,g_owned_alias.pending[CHAOS_BUGS],g_spawn_queue.count,D12AgedNullPlan(CHAOS_BUGS));
+    CHECK(!ChaosFindBreach(old) && !g_spawn_queue.count && g_owned_alias.pending[CHAOS_BUGS]==16);
+    CHECK(g_owned_alias.planned_pending[CHAOS_BUGS]==16 && !D12AgedNullPlan(CHAOS_BUGS));
+    int estimate[3]={0};D12RatioDeferred(estimate);CHECK(estimate[CHAOS_BUGS]==16);
+    clock_state.age=204;ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(80,0,0);
+    CHECK(D12AgedNullPlan(CHAOS_BUGS)==16);D12RatioDeferred(estimate);
+    CHECK(estimate[CHAOS_BUGS]==0 && g_owned_alias.pending[CHAOS_BUGS]==16 && CdAliasOutstanding(&g_owned_alias)==16);
+    CHECK(OpenChaosBugBreach(game,12,8,remote,t,0)==8);
+    CHECK(b->id && b->id!=old && b->portal);FixtureTransform(b->portal,remote);
+    g_mock_null_roster_remaining=0;g_mock_return_roster_entities=1;g_mock_roster_emit_sync_callback=1;
+    for(int j=1;j<=160;j++){
+        clock_state.age=204.+j*.1;
+        ServiceChaosBugBreaches(game,0);
+        ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(80,0,0);
+        DrainTheaterSpawnQueue(game,director);
+    }
+    printf("PORTAL_RECOVERY second8 calls=%u hard=%u known=%u queue=%u\n",g_roster_calls-before,g_owned_alias.pending[CHAOS_BUGS],CdAliasKnown(&g_owned_alias,CHAOS_BUGS),g_spawn_queue.count);
+    CHECK(g_roster_calls-before==24 && !g_spawn_queue.count);
+    CHECK(g_owned_alias.pending[CHAOS_BUGS]==16 && CdAliasKnown(&g_owned_alias,CHAOS_BUGS)==8);
+    float off[3]={267,250,20}, alternate[3]={273,250,20};
+    for(int mode=0;mode<3;mode++){
+        ServiceChaosBugBreaches(game,1);
+        clock_state.age+=15;ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(80,0,0);
+        unsigned counts=g_roster_calls, denied=g_delivery_stats.blocked_no_source;
+        CHECK(OpenChaosBugBreach(game,12,8,a,t,0)==8);
+        CHECK(b->id && b->portal);
+        unsigned primary=b->portal;
+        FixtureTransform(primary,a);
+        if(mode==2){
+            CHECK(OpenChaosBugBreach(game,12,8,alternate,t,0)==8);
+            CHECK(g_bug_breaches[1].id && g_bug_breaches[1].portal!=primary);
+            FixtureTransform(g_bug_breaches[1].portal,alternate);
+        }
+        FixtureTransform(primary,mode==1?a:off);
+        int (*prev)(uint32_t)=g_mock.alive_override;
+        if(mode==1)g_mock.alive_override=PortalUnavailable64;
+        unsigned proof=attach_skip64;
+        int incoming=AttachToActiveChaosBugBreach(game,12,6,a,t,0);
+        printf("STALE mode=%d added=%d first=%d alternate=%d\n",mode,incoming,b->requested,g_bug_breaches[1].requested);
+        CHECK(attach_skip64==proof+1 && b->attachment_skip_logged);
+        CHECK(incoming==(mode==2?6:0) && b->requested==8);
+        if(mode==2)CHECK(g_bug_breaches[1].requested==14);
+        else CHECK(!AttachToActiveChaosBugBreach(game,12,6,a,t,0));
+        CHECK(attach_skip64==proof+1);
+        double began=clock_state.age;
+        for(int j=1;j<=160;j++){
+            clock_state.age=began+.1*j;
+            ServiceChaosBugBreaches(game,0);
+            ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(80,0,0);
+            DrainTheaterSpawnQueue(game,director);
+        }
+        g_mock.alive_override=prev;
+        printf("DRAIN mode=%d calls=%u blocked=%u pending=%u queue=%u\n",mode,g_roster_calls-counts,g_delivery_stats.blocked_no_source-denied,g_owned_alias.pending[CHAOS_BUGS],g_spawn_queue.count);
+        CHECK(!g_spawn_queue.count && g_owned_alias.pending[CHAOS_BUGS]==16);
+        CHECK(g_delivery_stats.blocked_no_source-denied==8 && g_roster_calls-counts==(mode==2?14u:0u));
+    }
+    puts("PASS isolated stale and alternate-source controls");
+
+    puts("PASS existing portal pressure, no remote attachment, hard debt retained, separate verified portal recovery");
+}

@@ -63,7 +63,17 @@ try {
     $buildJson = & $CliPath build-mod --mod $stage | Tee-Object "$mod\build\build.log"
     if ($LASTEXITCODE -ne 0) { throw 'HellForge.Cli build-mod failed' }
     $builtDll = (($buildJson | Out-String) | ConvertFrom-Json).dll
-    Copy-Item -LiteralPath $builtDll -Destination "$mod\heavy_seaf_presence.dll" -Force
+    # Keep the local compiler output outside the deterministic source archive.
+    $builtItem = Get-Item -LiteralPath $builtDll -Force
+    $expectedDll = [IO.Path]::GetFullPath((Join-Path $stage 'heavy_seaf_presence.dll'))
+    $cachePrefix = [IO.Path]::GetFullPath((Join-Path $workspace 'temp\mod-builds\local.heavy-seaf-presence')) + [IO.Path]::DirectorySeparatorChar
+    if ($builtItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected Heavy compiler link' }
+    if ($builtItem.FullName -eq $expectedDll) {
+        Move-Item -LiteralPath $builtItem.FullName -Destination "$mod\heavy_seaf_presence.dll" -Force
+    } elseif ($builtItem.Name -eq 'heavy_seaf_presence.dll' -and
+        $builtItem.FullName.StartsWith($cachePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        Copy-Item -LiteralPath $builtItem.FullName -Destination "$mod\heavy_seaf_presence.dll" -Force
+    } else { throw 'Unexpected Heavy compiler output path' }
 
     # 4. Build and execute C++17 unit test suite
     & "$compiler\zig.exe" c++ -std=c++17 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-parameter -Wno-unused-function -I $sdk -I "$mod\src" -I "$mod\..\shared" "$mod\tests\heavy_seaf_test.cpp" -o "$mod\build\heavy_seaf_test.exe"
@@ -81,7 +91,8 @@ try {
 
     # 5. Package zip & compute SHA-256 + ContentHash
     # Preserve earlier candidate ZIPs as immutable rollback evidence.
-    $zipPath=Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.17.zip'
+    $zipPath=Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.18.zip'
+    Add-Type -AssemblyName System.IO.Compression
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
     $archive=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$false)

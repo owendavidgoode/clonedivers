@@ -2493,6 +2493,37 @@ int main(int argc, char** argv)
             int32_t hp = HEAVY_LAAT_COMBAT_MAX_HP;
             memcpy(g_health_rows + 30u * 0x1B8u + 0x14u, &hp, 4u);
 
+            {
+                HeavyInflightShuttle saved[HEAVY_MAX_INFLIGHT_SHUTTLES];
+                memcpy(saved, g_inflight_shuttles, sizeof saved);
+                int prev_living=g_inflight_last_living;
+                memset(g_inflight_shuttles,0,sizeof g_inflight_shuttles);
+                memset(g_tracked_laats,0,sizeof g_tracked_laats);
+                uint32_t prior_rng=g_laat_rng;
+                CHECK(HeavyLaatEnrollEntity(g_fake_game, probe_eid, HEAVY_LAAT_RES_MOD1401,15.f,1,1001,1,0)==-1,
+                    "wrong resource delayed event denied before enrollment");
+                CHECK(g_tracked_laats[0].state==HEAVY_LAAT_SLOT_FREE && g_laat_rng==prior_rng,"no stale enrollment or cohort roll");
+                HeavyRecordAdmittedSeafShuttle(1000,0,sres,NULL,0);
+                CHECK(HeavyLaatEnrollEntity(g_fake_game,probe_eid,sres,15.f,1,1001,0,1)==1,"same-resource observation tracked");
+                const HeavyTrackedLaat& entry=g_tracked_laats[0];
+                CHECK(entry.ambiguous_origin && !entry.reservation_bound,"unanchored ambiguous origin left unbound");
+                CHECK(!HeavyBindInflightShuttleEntity(probe_eid,sres,1,1001,0,0,NULL,entry.ambiguous_origin),"retry cannot shed ambiguity");
+                CHECK(HeavyBindInflightShuttleEntity(probe_eid,sres,1,1001,1,0,NULL,1),"admitted scope confirms one reservation");
+                CHECK(!HeavyBindInflightShuttleEntity(probe_eid,HEAVY_LAAT_RES_MOD1401,1,1001,1,0,NULL,0),"already-bound mismatch denied");
+                CHECK(!HeavyBindInflightShuttleEntity(probe_eid,sres,1,999,1,0,NULL,0),"pre-admission generation denied");
+                CHECK(!HeavyBindInflightShuttleEntity(probe_eid,sres,0,1001,1,0,NULL,0),"sweep cannot acquire binding");
+                HeavyReleaseInflightShuttleForEntity(probe_eid,HEAVY_LAAT_RES_MOD1401,1001);
+                HeavyReleaseInflightShuttleForEntity(probe_eid,sres,999);
+                CHECK(!HeavyBindInflightShuttleEntity(probe_eid,sres,1,1002,1,0,NULL,0),"same resource, different spawn in the same window");
+                CHECK(HeavyBindInflightShuttleEntity(probe_eid,sres,1,1001,1,0,NULL,0),"same spawn and resource revalidated");
+                HeavyReleaseInflightShuttleForEntity(probe_eid,sres,1002);
+                CHECK(g_inflight_shuttles[0].bound_entity==probe_eid,"mismatched release retains original ticket");
+                HeavyReleaseInflightShuttleForEntity(probe_eid,sres,1001);
+                CHECK(!g_inflight_shuttles[0].remaining_troops,"valid matching release");
+                memcpy(g_inflight_shuttles,saved,sizeof saved);g_inflight_last_living=prev_living;
+                memset(g_tracked_laats,0,sizeof g_tracked_laats);g_laat_rng=prior_rng;
+                puts("LAAT_ORIGIN tested reservation origin, retry ambiguity, stale identity and release controls");
+            }
             unsigned c_surv = 0u, c_app = 0u, c_tk = 0u, c_app_after_streak = 0u, c_tk_after_streak = 0u;
             g_laat_rng = 0x13579BDFu;
             for (unsigned n = 0u; n < 2000u; ++n) {

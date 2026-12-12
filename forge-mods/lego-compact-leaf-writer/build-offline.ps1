@@ -29,15 +29,21 @@ try {
   & $Cli build-mod --mod $stage | Tee-Object -FilePath (Join-Path $PSScriptRoot 'build\build.log')
   if($LASTEXITCODE -ne 0){throw 'Official build failed'}
  }
- foreach($fixture in @('leaf_test','leaf_integration_test','sampler_integration_test','queue_integration_test','coop_writer_test')) {
+ foreach($fixture in @('leaf_test','leaf_integration_test','sampler_integration_test','queue_integration_test','coop_writer_test','mixed_pose','mixed_preview','mixed_scope')) {
   if($QueueOnly -and $fixture -ne 'queue_integration_test'){continue}
   $sources=@((Join-Path $PSScriptRoot ('tests\'+$fixture+'.c')),(Join-Path $PSScriptRoot 'src\writer_core.c'),(Join-Path $PSScriptRoot 'src\shadow_math.c'),(Join-Path $PSScriptRoot 'src\compact_math.c'),(Join-Path $PSScriptRoot 'src\pinned_data.c'),(Join-Path $PSScriptRoot 'src\coop_avatar_registry.c'))
   $sources+=Join-Path $PSScriptRoot 'src\leaf_plan.c'
   if($fixture -eq 'leaf_test'){$sources+=Join-Path $PSScriptRoot 'src\envelope.c'}
   $binary=Join-Path $PSScriptRoot ('build\'+$fixture+'.exe')
-  & "$Zig\zig.exe" cc -std=c11 -DGW_TEST_FATAL_CAS_PAUSE -target x86_64-windows-gnu -O2 -ffp-contract=off -fno-fast-math -Wall -Werror -Wno-unused-parameter -Wno-unused-function -I $sdk -I (Join-Path $PSScriptRoot '..\shared') @sources -o $binary
+  $defines = if ($fixture -like 'mixed_*') { @() } else { @('-DGW_TEST_FATAL_CAS_PAUSE') }
+  & "$Zig\zig.exe" cc -std=c11 @defines -target x86_64-windows-gnu -O2 -ffp-contract=off -fno-fast-math -Wall -Werror -Wno-unused-parameter -Wno-unused-function -I $sdk -I (Join-Path $PSScriptRoot 'src') -I (Join-Path $PSScriptRoot '..\shared') @sources -o $binary
   if($LASTEXITCODE -ne 0){throw "Fixture compile failed: $fixture"}
-  if($fixture -eq 'leaf_test') {
+  if($fixture -like 'mixed_*') {
+   Push-Location -LiteralPath $PSScriptRoot
+   try {
+    & $binary | Tee-Object -FilePath (Join-Path $PSScriptRoot ('build\'+$fixture+'.log'))
+   } finally { Pop-Location }
+  } elseif($fixture -eq 'leaf_test') {
    & $binary $RetainedRun | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'build\leaf-test.log')
   } else {
    $fixtureDirectory=Join-Path $PSScriptRoot ('build\'+$fixture+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fffffff'))
@@ -55,7 +61,7 @@ try {
  }
  & $Cli package-mod --mod $stage --out $out | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'build\package.log')
  if($LASTEXITCODE -ne 0){throw 'Package failed'}
- $zipPath=Join-Path $out 'lego-compact-leaf-writer-0.2.5.zip'
+ $zipPath=Join-Path $out 'lego-compact-leaf-writer-0.2.10.zip'
  $zipItem=Get-Item -LiteralPath $zipPath
  $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
  $folderHash=($(& $Cli mod-hash --mod $stage) | ConvertFrom-Json).hash

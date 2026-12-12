@@ -2209,10 +2209,15 @@ int main(int argc, char **argv) {
                     TCHECK(cm_solve_parent(&shadowRig, parents[t], 107u, &h, &wSplit, packed) == CM_OK);
                     TCHECK(cm_apply_garment(&shadowRig, gi, meshNode, graphs[t], count, &fm, packed, &wSplit, outSplit, SM_CAP) == CM_OK);
                     TCHECK(memcmp(outRef, outSplit, (size_t)count * 48u) == 0);
+                    cm_render48 helmet;
+                    double drop=0;
+                    TCHECK(mixed_pose(packed,&graphs[t][meshNode],&helmet,&drop));
+                    TCHECK(drop>=.135 && drop<=.260);
                 }
                 checkedFrames++;
             }
             TCHECK(checkedFrames >= 28u);
+            printf("BFM transform with retained parent and garment frames: %u temporal samples\n",checkedFrames*2);
             _mm_setcsr(savedCsr);
 
             /* Rotate pool+0x170 across 3 distinct skinning buffer bases and run all 28 player meshes -> 100% fast_hits, >= 42/56 pose_hits! */

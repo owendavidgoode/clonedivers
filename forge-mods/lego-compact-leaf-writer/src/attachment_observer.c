@@ -210,6 +210,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
             }
         }
     }
+    api->log(mod,"LEGO_COMPACT_LEAF_WRITER private_bfm_pair=%d", mixed_register());
     coop_registry_init(&coopReg);
     if(sm_prepare(&shadowRig)!=CM_OK)return 1;
     if(se_initialize(&invocationEnvelope,InvocationObserve,NULL,IV_ATTEMPTS,IV_PER_MESH)!=SE_OK)return 1;

@@ -820,14 +820,14 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     ready = (audioOk && qualified) ? 1 : 0;
     if (!ready && !saluteReady)
     {
-        hf->log(mod, "off: WAV qualified=%d LEGO torso variants=%d/%zu saluteWAV=%d", audioOk, qualified, visualCount, saluteReady);
+        hf->log(mod, "off: WAV qualified=%d LEGO torso variants=%d/%zu saluteWAV=%d", audioOk, qualified, visualCount - YODA_RETIRED_VISUALS, saluteReady);
         hf->set_status(mod, "off: exact Empire/Clonedivers LEGO torso assets and salute WAV absent");
         return 0;
     }
     if (hf_on_game_loaded(mod, Loaded, NULL) || hf_on_player_down(mod, Down, NULL, 0) ||
         hf_on_state(mod, State, NULL, 0) || hf_on_game_thread(mod, Tick, NULL)) return 1;
-    hf->log(mod, "armed: version=0.2.4 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
-            ready, qualified, visualCount, saluteReady && saluteInteractionQualified, saluteAudioSize);
+    hf->log(mod, "armed: version=0.2.5 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
+            ready, qualified, visualCount - YODA_RETIRED_VISUALS, saluteReady && saluteInteractionQualified, saluteAudioSize);
     if (ready && saluteReady && saluteInteractionQualified)
         hf->set_status(mod, "armed: LEGO death + Stormtrooper Salute active");
     else if (ready)

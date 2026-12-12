@@ -1,14 +1,16 @@
-# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.2.4`)
+# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.2.5`)
 
-Offline native mod (`v0.2.4`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
+Offline native mod (`v0.2.5`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
 Client only (`gameplay: false`, `coop: per-player`); no Lua loader, engine audio hooks, or memory writes.
 
 ## Features
 
 1. **LEGO Yoda Death (`audio/classic-lego-yoda-death.wav`):**
    - Reads applied category-0 armor, never menu selection or helmet. Built-in and `yoda-torsos.json` pairs cover
-     all `30` Empire & Clone Compact LEGO torso visuals (including the `12` Clone Compact LEGO torsos and `10`
-     converted legacy Empire LEGO body variants in `r51`/`r52`).
+     14 Empire and 12 Clone compact LEGO body bindings across the supplied five tiers.
+     Version 0.2.5 retires Clone DP-40 and AF-02 on both body types. The r31 models use
+     ordinary Clone geometry. Empire keeps its compact models. The four unused slots
+     preserve historical visual indices. The active total in new logs is 26.
    - Supports 1-4 player co-op by resolving the local peer across `PlayerManager` slots `0..3`, surviving
      mid-mission slot compaction on peer disconnects, caching a fresh local avatar with native health `life < 2`
      and the exact applied record, and sharing an 8-slot consumed `(peer, avatar, network)` deduplication ring

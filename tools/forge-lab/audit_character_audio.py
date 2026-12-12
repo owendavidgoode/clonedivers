@@ -15,7 +15,7 @@ import subprocess
 import sys
 import zipfile
 
-from character_evidence import CUE, EXPECTED, verify_package
+from character_evidence import CUE, EXPECTED, LEGACY_SOURCE, verify_package
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 V = importlib.import_module("verify-wwise-audibility")
@@ -74,7 +74,7 @@ def verify_pack(args, units, witness, label, release, cue):
             os.link(folder/digest, view/name)
         trial = subprocess.run([args.host, view, args.out/f"{label}-fixture-{i}", cue],
                                cwd=MOD, capture_output=True, text=True, check=True, timeout=120)
-        expected = 14 if label == "empire" else 16
+        expected = 14 if label == "empire" else (16 if args.legacy else 12)
         require(f"Verified {expected} staged" in trial.stdout and "PASS:" in trial.stdout,
                 "Unexpected character coverage")
         yield dict(label=label, selectors=keys, files=dict(files), result=trial.stdout)
@@ -92,6 +92,7 @@ def main():
     cue = args.out/"cue.wav"
     with zipfile.ZipFile(args.package) as z:
         provenance = verify_package(z)
+        args.legacy = provenance["sourceSet"] == LEGACY_SOURCE
         cue.write_bytes(z.read(CUE))
     require(sha(cue) == EXPECTED, "Private WAV differs")
     records = [row for name, rev in [("clones", "r31"), ("empire", "r60")]

@@ -1,4 +1,8 @@
-# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.7`)
+# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.8`)
+
+Version 0.1.8 returns to the third-person view if the game reports a
+collision without a usable position. The requested canopy view resumes
+when the next camera check succeeds.
 
 Version 0.1.7 binds displayed readings to the current rider and chassis.
 A delayed spawn event can now supply readings after the optics connect.

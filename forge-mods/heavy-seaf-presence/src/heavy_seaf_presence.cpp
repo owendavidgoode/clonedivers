@@ -1316,6 +1316,7 @@ struct HeavyInflightShuttle {
     ULONGLONG expires_ms;
     uint64_t expected_resource;
     uint32_t bound_entity;
+    ULONGLONG bound_spawn_ms;
     int have_expected_anchor;
     int require_admitted_scope;
     float expected_anchor[3];
@@ -1404,7 +1405,10 @@ static int HeavyBindInflightShuttleEntity(uint32_t entity, uint64_t resource,
     for (int i = 0; i < HEAVY_MAX_INFLIGHT_SHUTTLES; ++i) {
         if (g_inflight_shuttles[i].remaining_troops > 0 &&
             g_inflight_shuttles[i].bound_entity == entity) {
-            return 1;
+            const HeavyInflightShuttle& held = g_inflight_shuttles[i];
+            return from_spawn_event && held.expected_resource == resource && held.bound_spawn_ms == spawn_ms &&
+                spawn_ms >= held.admitted_ms && spawn_ms <= held.expires_ms &&
+                (!held.require_admitted_scope || in_admitted_scope);
         }
     }
     /* Periodic EM sweep discoveries (from_spawn_event == 0) never bind reservations */
@@ -1434,15 +1438,19 @@ static int HeavyBindInflightShuttleEntity(uint32_t entity, uint64_t resource,
         return 0;
     }
     g_inflight_shuttles[matches[0]].bound_entity = entity;
+    g_inflight_shuttles[matches[0]].bound_spawn_ms = spawn_ms;
     return 1;
 }
 
-static void HeavyReleaseInflightShuttleForEntity(uint32_t entity)
+static void HeavyReleaseInflightShuttleForEntity(uint32_t entity, uint64_t resource, ULONGLONG spawn_ms)
 {
     if (entity == 0u || entity == 0xFFFFFFFFu) return;
     for (int i = 0; i < HEAVY_MAX_INFLIGHT_SHUTTLES; ++i) {
         if (g_inflight_shuttles[i].remaining_troops > 0 &&
-            g_inflight_shuttles[i].bound_entity == entity) {
+            g_inflight_shuttles[i].bound_entity == entity &&
+            g_inflight_shuttles[i].expected_resource == resource &&
+            g_inflight_shuttles[i].bound_spawn_ms == spawn_ms &&
+            spawn_ms >= g_inflight_shuttles[i].admitted_ms && spawn_ms <= g_inflight_shuttles[i].expires_ms) {
             memset(&g_inflight_shuttles[i], 0, sizeof g_inflight_shuttles[i]);
             return;
         }
@@ -2524,7 +2532,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.17: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.18: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

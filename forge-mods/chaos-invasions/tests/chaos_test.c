@@ -132,6 +132,7 @@ static const char* Folder(HfMod* m) { (void)m; return fixture; }
 static void Session(HfMod* m, HfSession* s) { (void)m; memset(s, 0, sizeof *s); s->role = role; }
 static unsigned GameState(HfMod* m) { (void)m; return game_state; }
 
+static unsigned attach_skip64;
 static void Log(HfMod* m, const char* format, ...)
 {
     (void)m;
@@ -140,6 +141,7 @@ static void Log(HfMod* m, const char* format, ...)
     va_start(ap, format);
     vsnprintf(buf, sizeof buf, format, ap);
     va_end(ap);
+    if (strstr(buf,"CHAOS_BREACH_ATTACH_SKIP:")) ++attach_skip64;
     if (strstr(buf,"CHAOS_LEDGER:")) {
         ++journal_lines;
         if(buf[strlen(buf)-1]!='|')++journal_truncated;
@@ -173,7 +175,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.63 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.64 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -5350,6 +5352,7 @@ static void TestInternalTreeQuery(void)
     CHECK(!UkNetworkListFunctionPinned(base, kArenaExeSize, UK_TREE_QUERY_RVA, kUkTreeQueryPin, sizeof kUkTreeQueryPin, MockRead));
 }
 
+#include "ray_window64.inc"
 static void TestNonFiniteRayBoundary(void)
 {
     float origin[3] = {13.4287958f, -176.0296631f, 2};
@@ -7033,6 +7036,7 @@ static void TestUnissuedConstructorReservation(void){
     printf("PASS %u new exact unissued-wrapper reservation assertions\n",checks-first);
 }
 
+#include "portal_pressure64.inc"
 #include "population_handoff54.inc"
 
 int main(int argc, char** argv)
@@ -7178,6 +7182,7 @@ int main(int argc, char** argv)
     subscriptions = ticks = 0;
     CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 4 && ticks == 1);
     game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
+    if(getenv("CHAOS_PORTAL64_ONLY")){TestPortalPressure();printf("PASS %u setup+portal checks\n",checks);return 0;}
     if(getenv("CHAOS_UNISSUED_ONLY")){TestUnissuedConstructorReservation();printf("PASS %u setup+unissued checks\n",checks);return 0;}
     if(getenv("CHAOS_FACTORY_MODE_ONLY")){TestFactoryModeActualAir(&api);printf("PASS %u affected setup+factory mode checks\n",checks);return 0;}
     if(getenv("CHAOS_RESPAWN_AIR_ONLY")){TestRespawnAirDirectOnly(&api);printf("PASS %u affected setup+air checks\n",checks);return 0;}
@@ -7246,6 +7251,7 @@ int main(int argc, char** argv)
     TestNetworkStateAvailability();
     TestNetworkListExpansion();
     TestNonFiniteRayBoundary();
+    TestQaRay();
     TestInternalTreeQuery();
     TestSensorNodeBounds();
     TestV230OvernightDeliverables(&api);
@@ -7254,7 +7260,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.63") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.64") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);

@@ -17,23 +17,23 @@
     {
       "Id": "clonedivers.lego-compact-leaf-writer",
       "Name": "LEGO Compact Leaf Writer",
-      "Version": "0.2.5",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-11-28/lego-compact-leaf-writer-0.2.5.zip",
-      "Bytes": 285434,
-      "Sha256": "170fdbb3a7f2723a836d0d32c768858c977d5bdfa54dddcf3fe50e2cd9393184",
-      "ContentHash": "360ebf6b99f907b1e8bac0ec6fea8e07fb7a47c33f0a211b1c338cd982db9432",
-      "Source": "Project-owned client-only SDK-20 code mod (0.2.5 HellForge 0.5.0 relocated 4,096-record EntityManager support + wielded P-19 LEGO C-claw grip remap + scoped per-handle CoopRetireHandle eliminating global 5s render probe storms, fast-gated RenderRemoveObserved, 4096-slice CoopScan, 79 Empire + Clone Compact LEGO garments); gameplay false, coop per-player",
+      "Version": "0.2.10",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/lego-compact-leaf-writer-0.2.10.zip",
+      "Bytes": 301063,
+      "Sha256": "c93fe49efd63e17e3f4ec11431c58112bcb52feba3584ebe3aab6015d5a76dc5",
+      "ContentHash": "cd02f4d447fe08b8e2ee7c38b88df8384b2954749f2994d9fc5fd3617c6eab4f",
+      "Source": "Local BFM-220 and compact DP-11 helmet alignment (0.2.10, gameplay false, per-player)",
       "Optional": true
     },
     {
       "Id": "clonedivers.empire-lego-yoda",
       "Name": "Empire LEGO Yoda Death & Stormtrooper Salute",
-      "Version": "0.2.4",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.4.zip",
-      "Bytes": 108886,
-      "Sha256": "ba9c642d8bae92edc86ffc50ddb7d4adbf9fa14780fe78389d30ebbf8fb03f39",
-      "ContentHash": "9fb2da9e4014add07b25de7798a8c9a69311751b365a9902fbd6f1ce9892aeca",
-      "Source": "Verified local death cue with reciprocal greeting disabled (0.2.4, gameplay false, per-player)",
+      "Version": "0.2.5",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.5.zip",
+      "Bytes": 108907,
+      "Sha256": "01966d61e6857b6608a67c05ba684cb250e55669f05be387cba9c674ee36610f",
+      "ContentHash": "5ebaf74b5e598c8af4ef74d15865fb34872d822b10d370e8285921422d297f0d",
+      "Source": "Local death cue restricted to confirmed compact appearances (0.2.5, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -72,12 +72,12 @@
     {
       "Id": "clonedivers.titanfall-walker-hud",
       "Name": "AT-TE Titanfall Tactical Cockpit HUD",
-      "Version": "0.1.7",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/titanfall-walker-hud-0.1.7.zip",
-      "Bytes": 32404,
-      "Sha256": "b382d6ed27d4acb732bbc011e0d5fc2a0d2d2b11ceeb0e236471d8a5df97b38f",
-      "ContentHash": "54c34eab32a40510b56892c9aed4c8de7b0f945f191f3382e802580e3a875d4b",
-      "Source": "Cockpit handoff and explicit unavailable telemetry (0.1.7, gameplay false, per-player)",
+      "Version": "0.1.8",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/titanfall-walker-hud-0.1.8.zip",
+      "Bytes": 32584,
+      "Sha256": "a69d320ec8f1b5208b787c1c3c413d50ced2535ab73f43757edf96d8a185a4df",
+      "ContentHash": "23e5b9a04dbbf78b8c99914033dbe9050eb7bf784836e01e2c1c5dabcdaf7760",
+      "Source": "Cockpit handoff and explicit unavailable telemetry (0.1.8, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.63",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.63.zip",
-      "Bytes": 257703,
-      "Sha256": "c784ec6262c339a0d5472493965c69505e6a71883e0d60d43b4f067ffedbd3b6",
-      "ContentHash": "5afd9b9febaf1a06c79cb851b8ee1ed3e96f6b01b055a9493e28b812db7406d2",
-      "Source": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.63, gameplay true)",
+      "Version": "0.5.64",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.64.zip",
+      "Bytes": 259203,
+      "Sha256": "ea1574be767382ca15a9439bf9b9ca858bb888ef44c77a001483be8bdd7b4ecc",
+      "ContentHash": "4b0d89329f2bd693c72fec67991c6f5a8975643c9a064a9b7f1d512c1b3181db",
+      "Source": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.64, gameplay true)",
       "Optional": true
     },
     {
@@ -156,12 +156,12 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.17",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.17.zip",
-      "Bytes": 152722,
-      "Sha256": "2fe030d24a13d67e242061fb5d4930a4c0dac13b204e2dd7a55be0f88f913139",
-      "ContentHash": "317b302aa3347dd8172b15581597f3af04b4b2d9719e3b2cd6b2bb8c82dc98a8",
-      "Source": "Heavy SEAF combat transports with single-resolution passenger manifests (1.2.0-clonedivers.17, gameplay true)"
+      "Version": "1.2.0-clonedivers.18",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.18.zip",
+      "Bytes": 153235,
+      "Sha256": "70bc61fe736506ef3b9df3946e438759a4e3edbeb7f4c76a9f529c1eec056d67",
+      "ContentHash": "cb39c476e16d82497e0e0a73bc5e976b3fb6d1c03485bdb40eebcd706aad6aa9",
+      "Source": "Heavy SEAF combat transports with single-resolution passenger manifests (1.2.0-clonedivers.18, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",

@@ -427,14 +427,14 @@ internal static class TurnkeySetupTests
                 (await postRecovery.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR4Upgrade),
                 "RecoverGameplayAsync after an interrupted r4->r8 upgrade restores 0.0.9/0.2.0 and still offers the enabled retired-default upgrades on retry");
             fake.Calls.Clear(); await postRecovery.InstallGameplayAsync(postRecovery.GameplayCache);
-            check(fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.5" } &&
-                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.63" } &&
+            check(fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.10" } &&
+                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.64" } &&
                 fake.Mods.Single(m => m.Id == atst.Id) is { Enabled: true, Version: "0.2.8" } &&
                 newInR5.All(id => fake.Mods.Single(m => m.Id == id).Enabled) &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.1.2" } &&
                 fake.Mods.All(m => m.Id != cleanExit.Id) &&
                 fake.Calls.Count(c => c[0] == "mod-add") == expectedR4Upgrade.Count,
-                "r4->r23 retry after RecoverGameplayAsync imports 0.2.5/0.2.8/0.5.63 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
+                "r4->r23 retry after RecoverGameplayAsync imports 0.2.10/0.2.8/0.5.64 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
 
             // Upgrading from r5 upgrades enabled 0.1.0 LEGO leaf writer and AT-ST writer while offering Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
             var r5OptionalIds = new[] { cleanExit.Id, leafWriter.Id, yoda.Id, atst.Id, tieSwitch.Id, chaos.Id };
@@ -564,9 +564,9 @@ internal static class TurnkeySetupTests
                 (await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedSameR17Upgrade),
                 "intra-r17 upgrade rollback restores retired intra-r17 versions and still offers all four upgrades on retry while keeping disabled/removed optionals opted out");
             fake.Calls.Clear(); await restarted.InstallGameplayAsync(restarted.GameplayCache);
-            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.63" } &&
+            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.64" } &&
                 fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.9" } &&
-                fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.5" } &&
+                fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.10" } &&
                 fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.8" } &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.2.2" } &&
                 fake.Mods.All(m => m.Id != walkerHud.Id) &&
@@ -646,6 +646,28 @@ internal static class TurnkeySetupTests
                 fake.Mods.Add(new(chaos.Id, chaos.Name, true, MakeOldDir(chaos, "0.5.62"), ["gameplay", "code"], "0.5.62"));
                 check((await restarted.MissingGameplayAsync()).All(a => a.Id != chaos.Id),
                     "same-catalog repair does not replace the private Chaos 0.5.62 build");
+            }
+
+            // These four integrated r23 defaults share version numbers with unrelated packages.
+            // Resolve by mod ID as well as version, including opt-outs on an already applied catalog.
+            foreach (var enabled in new[] { true, false })
+            {
+                fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
+                var previous = new[] { (leafWriter, "0.2.5"), (yoda, "0.2.4"), (walkerHud, "0.1.7"), (chaos, "0.5.63") };
+                foreach (var (mod, version) in previous)
+                    fake.Mods.Add(new(mod.Id, mod.Name, enabled, MakeOldDir(mod, version), ["code"], version));
+                WriteRecord(HellForgeGameplayCatalog.Pinned.Id, "applied", true, HellForgePreset.Optional);
+                check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
+                        .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id)),
+                    $"r23 upgrades the four identified prior defaults only when enabled (enabled={enabled})");
+            }
+            foreach (var version in new[] { "0.2.6", "0.2.7", "0.2.8", "0.2.9" })
+            {
+                fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
+                fake.Mods.Add(new(leafWriter.Id, leafWriter.Name, true, MakeOldDir(leafWriter, version), ["code"], version));
+                WriteRecord(HellForgeGameplayCatalog.Pinned.Id, "applied", true, HellForgePreset.Optional);
+                check((await restarted.MissingGameplayAsync()).All(a => a.Id != leafWriter.Id),
+                    $"same-catalog repair leaves private Leaf Writer {version} untouched");
             }
 
             // Keep the r22 optional set intact across r23, including previously removed defaults.

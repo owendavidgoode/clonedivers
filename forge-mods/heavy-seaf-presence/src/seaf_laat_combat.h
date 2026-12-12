@@ -151,6 +151,7 @@ struct HeavyTrackedLaat {
     int from_spawn_event;
     int in_admitted_scope;
     int reservation_bound;
+    int ambiguous_origin;
     ULONGLONG spawn_ms;
     uint64_t orig_bhv_flags;
     float age_s;
@@ -178,6 +179,7 @@ struct HeavyPendingLaatSpawn {
     uint64_t resource;
     ULONGLONG spawn_ms;
     int in_admitted_scope;
+    int ambiguous_origin;
 };
 
 struct HeavyPendingFlagRestore {
@@ -1393,7 +1395,7 @@ static inline void HeavyLaatNotifySpawn(uint32_t entity, uint64_t resource)
     EnterCriticalSection(&g_lock);
     for (unsigned i = 0u; i < g_pending_laat_count; ++i) {
         if (g_pending_laat_spawns[i].entity == entity) {
-            if (in_scope) g_pending_laat_spawns[i].in_admitted_scope = 1;
+            if (in_scope && g_pending_laat_spawns[i].resource == resource) g_pending_laat_spawns[i].in_admitted_scope = 1;
             LeaveCriticalSection(&g_lock);
             return;
         }
@@ -1403,6 +1405,7 @@ static inline void HeavyLaatNotifySpawn(uint32_t entity, uint64_t resource)
         g_pending_laat_spawns[g_pending_laat_count].resource = resource;
         g_pending_laat_spawns[g_pending_laat_count].spawn_ms = now_ms;
         g_pending_laat_spawns[g_pending_laat_count].in_admitted_scope = in_scope;
+        g_pending_laat_spawns[g_pending_laat_count].ambiguous_origin = 0;
         ++g_pending_laat_count;
     }
     LeaveCriticalSection(&g_lock);
@@ -1418,7 +1421,7 @@ static inline int HeavyLaatEnrollEntity(uintptr_t game, uint32_t eid, uint64_t r
 {
     if (eid == 0u || !HeavyIsShootableSeafLaatResource(res)) return -1;
     for (unsigned i = 0u; i < HEAVY_MAX_TRACKED_LAATS; ++i) {
-        if (g_tracked_laats[i].state != HEAVY_LAAT_SLOT_FREE && g_tracked_laats[i].entity == eid) return 1;
+        if (g_tracked_laats[i].state != HEAVY_LAAT_SLOT_FREE && g_tracked_laats[i].entity == eid) return g_tracked_laats[i].resource == res ? 1 : -1;
     }
     uintptr_t factory = 0u;
     uint64_t verified_res = 0ULL;
@@ -1428,6 +1431,8 @@ static inline int HeavyLaatEnrollEntity(uintptr_t game, uint32_t eid, uint64_t r
         int em_st = HeavyCheckEntityEmPresence(game, eid, res);
         return (em_st == 0) ? -1 : 0;
     }
+    /* A stale event must not supply scope or authority to another resource. */
+    if (verified_res != res) return -1;
 
     int free_idx = -1;
     for (unsigned i = 0u; i < HEAVY_MAX_TRACKED_LAATS; ++i) {
@@ -1450,6 +1455,7 @@ static inline int HeavyLaatEnrollEntity(uintptr_t game, uint32_t eid, uint64_t r
     slot.from_spawn_event = from_spawn_event ? 1 : 0;
     slot.in_admitted_scope = in_admitted_scope ? 1 : 0;
     slot.spawn_ms = spawn_ms;
+    slot.ambiguous_origin = ambiguous_same_res_spawns;
     slot.next_aa_s = 0.35f;
 
     /* 3-cohort fate split at enrollment:
@@ -1520,9 +1526,10 @@ static inline int HeavyLaatEnrollEntity(uintptr_t game, uint32_t eid, uint64_t r
     if (!already_released && slot.aa_doomed) {
         HeavyLaatClearUntargetedFlag(game, slot);
     }
-    Log("SEAF_LAAT_ENROLL: shuttle=%u res=0x%016llx cohort=%s cargo_released=%d native_ai_exposed=%d",
+    Log("SEAF_LAAT_ENROLL: shuttle=%u res=0x%016llx cohort=%s cargo_released=%d native_ai_exposed=%d event=%d scope=%d ambiguous=%d anchor=%d bound_at_entry=%d",
         eid, (unsigned long long)verified_res, HeavyLaatCohortName(slot),
-        already_released, slot.untargeted_cleared);
+        already_released, slot.untargeted_cleared, slot.from_spawn_event,
+        slot.in_admitted_scope, slot.ambiguous_origin, slot.have_anchor, slot.reservation_bound);
     return 1;
 }
 
@@ -1688,10 +1695,11 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
         for (unsigned j = 0u; j < spawned_n; ++j) {
             if (spawned_batch[j].resource == spawned_batch[i].resource) ++same_res_count;
         }
+        if (same_res_count > 1) spawned_batch[i].ambiguous_origin = 1;
         int er = HeavyLaatEnrollEntity(
             game, spawned_batch[i].entity, spawned_batch[i].resource, default_ground_z,
             1 /* from_spawn_event */, spawned_batch[i].spawn_ms,
-            spawned_batch[i].in_admitted_scope, (same_res_count > 1) ? 1 : 0);
+            spawned_batch[i].in_admitted_scope, spawned_batch[i].ambiguous_origin);
         if (er == 0 && tick_now_ms >= spawned_batch[i].spawn_ms &&
             (tick_now_ms - spawned_batch[i].spawn_ms) <= 2500ULL && retry_n < 16u) {
             retry_batch[retry_n++] = spawned_batch[i];
@@ -1702,7 +1710,12 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
         for (unsigned r = 0u; r < retry_n && g_pending_laat_count < 16u; ++r) {
             int dup = 0;
             for (unsigned k = 0u; k < g_pending_laat_count; ++k) {
-                if (g_pending_laat_spawns[k].entity == retry_batch[r].entity) { dup = 1; break; }
+                if (g_pending_laat_spawns[k].entity == retry_batch[r].entity) {
+                    if (g_pending_laat_spawns[k].resource == retry_batch[r].resource)
+                        g_pending_laat_spawns[k].ambiguous_origin |= retry_batch[r].ambiguous_origin;
+                    dup = 1;
+                    break;
+                }
             }
             if (!dup) g_pending_laat_spawns[g_pending_laat_count++] = retry_batch[r];
         }
@@ -1768,7 +1781,9 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
         if (slot.from_spawn_event && !slot.ever_released_cargo && !slot.reservation_bound) {
             slot.reservation_bound = HeavyBindInflightShuttleEntity(
                 slot.entity, slot.resource, 1, slot.spawn_ms, slot.in_admitted_scope,
-                slot.have_anchor, slot.have_anchor ? slot.anchor_pos : NULL, 0);
+                slot.have_anchor, slot.have_anchor ? slot.anchor_pos : NULL, slot.ambiguous_origin);
+            if (slot.reservation_bound)
+                Log("SEAF_LAAT_BIND: shuttle=%u after_enrollment=1 age=%.3f", slot.entity, (double)slot.age_s);
         }
 
         float pos[3] = {0}, vel[3] = {0};
@@ -2151,7 +2166,8 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                 HeavyCallRemoveEntity(game, (void*)final_factory, slot.entity);
                 HeavyDropPendingFlagRestore(slot.entity);
                 if (!cargo_released && !slot.ever_released_cargo) {
-                    HeavyReleaseInflightShuttleForEntity(slot.entity);
+                    if (slot.reservation_bound)
+                        HeavyReleaseInflightShuttleForEntity(slot.entity, slot.resource, slot.spawn_ms);
                 }
                 ++g_total_laat_shootdowns;
                 const char* crash_phase = (slot.crash_is_takeoff || slot.ever_released_cargo) ? "takeoff" : "approach";

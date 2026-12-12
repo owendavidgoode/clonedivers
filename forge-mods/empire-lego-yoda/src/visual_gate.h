@@ -131,7 +131,7 @@ static int ScanVisuals(const wchar_t* directory)
             ArchiveRow row;
             if (!ReadAt(file, 72ull + 32ull * head[1] + 80ull * i, &row, sizeof row)) { ok = 0; break; }
             if (row.q[1] != 0xE0A48D0BE9A7453Full) continue;
-            for (size_t v = 0; v < visualCount; v++) if (row.q[0] == visuals[v].unit)
+            for (size_t v = 0; v < visualCount; v++) if (visuals[v].unit && row.q[0] == visuals[v].unit)
             {
                 Proof* p = &proofs[v];
                 const wchar_t* prior = wcsrchr(p->path, L'\\');

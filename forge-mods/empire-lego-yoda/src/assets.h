@@ -1,5 +1,5 @@
 /* Extensible torso SHA-256 registry: Empire LEGO Stormtroopers (compact r47 & r45/r47 stilt),
- * Clonedivers LEGO Clones (clonedivers-r19-full), plus runtime JSON extensions (yoda-torsos.json). */
+ * plus runtime JSON extensions (yoda-torsos.json). */
 #pragma once
 #include <ctype.h>
 #include <stdio.h>
@@ -41,26 +41,11 @@ static Visual visuals[YODA_MAX_VISUALS] = {
      "4abe6b85ceb5e16e87bfddc9eeef3ce1835b9e82f3187fabfbc70827affab78c",
      "17976f4fe30b26aa2d50d73861aea6f392dc4df887a1d3dc229e32701074647e"},
 
-    /* Clonedivers LEGO Clones (clonedivers-r19-full: patch_0 & patch_298 variants) */
-    {0xB513FD54u, 0, 0xBB11C8041C14C747ull,
-     "4b4a641bb83575eaeb452db5ecbccefaf8e868957f994a98f0e7aa6198517bde",
-     "e04b9b14658300e743f5377c35637cdd16578f8303616c66883ca44ca4ea58f7",
-     NULL, NULL},
-    {0xB513FD54u, 1, 0x003CC8A527711DA5ull,
-     "06a7c12bf132914c529531af354c63ff557eaba2f5d5c14bf2cfe7e9df91e39b",
-     "e9891c812ee32dcd0d727a0498bc6f7bd37a270580a4bd4527bc49fa9fea61b1",
-     NULL, NULL},
-    {0xE9ADD047u, 0, 0xC1141B792C1B621Aull,
-     "a3cb62ef373ac875375b3b32729705e46658b11ab864208e44870974b84871b9",
-     "65ecc2e1bdd17a9076ef15f41aec5cb4d0332eae48a9df9c7f44d5c7584b1e17",
-     "6524ef0e19fd5189d4c200097acba3d9c3826928632befc38cb622043e802a68",
-     "65ecc2e1bdd17a9076ef15f41aec5cb4d0332eae48a9df9c7f44d5c7584b1e17"},
-    {0xE9ADD047u, 1, 0x09AD5784B873E58Full,
-     "39ce950ea78878c8a9bd6895fb21c10088affa99e9b2b9eb44a2735ed08a28bf",
-     "b77ba7bcc3b71cefe57db1369ea80cacf8e013661c4c46597e2b9940cfefd587",
-     "7dfa66a5747fce31201ea7ac0a6b8d2c7e7d220325e942955d2b28b7a67ced8e",
-     "b77ba7bcc3b71cefe57db1369ea80cacf8e013661c4c46597e2b9940cfefd587"}
+    /* Retired slots 4–7. DP-40 and AF-02 in Clones use ordinary armor.
+     * Preserve visual IDs 8 and up in prior logs and yoda-torsos.json. */
+    {0}, {0}, {0}, {0}
 };
+#define YODA_RETIRED_VISUALS 4u
 #define YODA_BUILTIN_VISUALS 8u
 static size_t visualCount = YODA_BUILTIN_VISUALS;
 static char extraMainHashes[YODA_MAX_VISUALS][65];

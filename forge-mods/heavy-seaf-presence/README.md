@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.17 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.18 (SDK20 candidate)
+
+Transport reservations now check the spawn timestamp and resource before a repeat binding or a release. Delayed spawn notifications retain any ambiguity from the original batch. Enrollment diagnostics report the observed source and binding state. The wave settings and supported transport types are unchanged.
 
 Host loss and mission exit clear queued wave work, landing state, pending culls and both emitter caches on the first observed frame. Ship call-ins cannot queue work for the next mission. Restore retries keep their independent ownership checks.
 

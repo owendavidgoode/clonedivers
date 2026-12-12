@@ -1,4 +1,4 @@
-"""Check the reviewed 0.2.4 source package and optional private local diagnostics.
+"""Check the reviewed 0.2.5 or historical 0.2.4 source package and optional private local diagnostics.
 
 No playback, player identifiers, pairing assertions or authorization decisions.
 """
@@ -20,7 +20,8 @@ SALUTE = "18fb99c0fd67afce6b327ea0fcd727d63feee7dbdc860587cb4cb3127e0ce40c"
 ORIGINAL = "6dc20c4b0c194e583a17dbc1d50ac6e862b798385cbf2c828c5e72dc2d9ba510"
 # Bind the reviewed production gate, test-only pose switch, headers, manifest,
 # torso mapping and provenance together across LF and CRLF source checkouts.
-SOURCE = "0f0faeff26072602baa8499e6a827d280f49861a7bd280451144bf96bd884d84"
+SOURCE = "111ff126f88aecd6ed539bf1578d1c844d2873e8e447a768fa72ecf8df96af40"
+LEGACY_SOURCE = "0f0faeff26072602baa8499e6a827d280f49861a7bd280451144bf96bd884d84"
 MEMBERS = {CUE, GREETING, ORIGIN} | {PREFIX + n for n in (
     "CREDITS.md", "README.md", "build-offline.ps1", "hellforge-mod.json",
     "src/assets.h", "src/clonedivers_em_layout.h", "src/empire_lego_yoda.c",
@@ -51,23 +52,30 @@ def verify_package(archive):
         if name.endswith((".json", ".c", ".h")):
             normalized = archive.read(name).replace(b"\r\n", b"\n")
             source.update(name.encode() + b"\0" + hashlib.sha256(normalized).digest())
-    check(source.hexdigest() == SOURCE, "Unreviewed character source or provenance")
+    check(source.hexdigest() in (SOURCE, LEGACY_SOURCE), "Unreviewed character source or provenance")
     record = json.loads(archive.read(ORIGIN))
     check(record["sha256"] == SALUTE and record["sourceSha256"] == ORIGINAL
           and record["runtimeEnabled"] is False, "Unexpected greeting status")
-    return dict(deathSha256=EXPECTED, greetingSha256=SALUTE, sourceSet=SOURCE,
+    return dict(deathSha256=EXPECTED, greetingSha256=SALUTE, sourceSet=source.hexdigest(),
                 declaredSourceSha256=ORIGINAL, startSeconds=record["startSeconds"],
                 durationSeconds=record["durationSeconds"], runtimeGreetingEnabled=False,
                 originalMediaReproduced=False, reciprocalSaluteVerified=False, livePlaybackVerified=False)
 
 
-def observation(data):
+def observation(data, source_set=None):
     """Report a single offline mod log. A PlaySound success is only a request."""
     text = data.decode("utf-8")
-    pattern = r"armed: version=0\.2\.4 yoda=1 \(LEGO torso variants=(14|16)/30\) salute=0 \(57678 B\)$"
     arms = [line for line in text.splitlines() if "armed:" in line]
-    arm = re.search(pattern, arms[0]) if len(arms) == 1 else None
-    check(arm and "salute attempt" not in text, "Missing, ambiguous or unsafe character state")
+    check(len(arms) == 1 and "salute attempt" not in text, "Missing, ambiguous or unsafe character state")
+    pattern = (r"armed: version=(0\.2\.[45]) yoda=1 \(LEGO torso variants=(12|14|16)/(26|30)\) "
+               r"salute=0 \(57678 B\)$")
+    arm = re.search(pattern, arms[0])
+    check(arm, "Missing character identity")
+    version, eligible, total = arm.groups()
+    legacy = version == "0.2.4"
+    check(source_set is None or source_set == (LEGACY_SOURCE if legacy else SOURCE), "Package/log mismatch")
+    check((total == "30" and eligible in ("14", "16")) if legacy
+          else (total == "26" and eligible in ("12", "14")), "Unexpected character coverage")
     attempts = [line for line in text.splitlines() if "yoda attempt" in line]
     results = []
     pattern = (r"yoda attempt slot=[0-3] avatar=\d+ kit=[A-F0-9]{8} body=\d+ "
@@ -75,8 +83,10 @@ def observation(data):
     for line in attempts:
         match = re.search(pattern, line)
         check(match and text.index(arms[0]) < text.index(line), "Incomplete character attempt")
+        if not legacy and eligible == "12":
+            check(not re.search(r"kit=(B513FD54|E9ADD047) ", line), "Ordinary Clone armor triggered cue")
         results.append(match.group(1))
-    return dict(eligibleVariants=int(arm.group(1)), deathRequestsStarted=results.count("started"),
+    return dict(eligibleVariants=int(eligible), deathRequestsStarted=results.count("started"),
                 deathRequestsRefused=results.count("refused"), greetingAttempts=0)
 
 
@@ -88,7 +98,7 @@ def main():
     with zipfile.ZipFile(args.package) as archive:
         result = verify_package(archive)
     if args.mod_log:
-        result["independentObservation"] = observation(args.mod_log.read_bytes())
+        result["independentObservation"] = observation(args.mod_log.read_bytes(), result["sourceSet"])
     print(json.dumps(result, indent=2))
 
 

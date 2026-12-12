@@ -58,6 +58,12 @@ typedef struct CoopSlotCache {
     uintptr_t map;
     lp_group group[LP_GROUPS];
 } CoopSlotCache;
+static volatile LONG mirrorReasons, mirrorLastMm, mirrorLods;
+#define MIRROR_REJECT(n) (InterlockedOr(&mirrorReasons,1L<<(n)),0)
+#include "mixed_fit.h"
+#undef MIRROR_REJECT
+_Static_assert(HF_STATE_PREPARE_SHIP==5 && HF_STATE_SHIP==3,"SDK state values changed");
+static volatile LONG64 mixedCold, mixedUnpaired, mixedPreview, mixedDenied, mixedEligible;
 
 typedef struct CoopNegEntry {
     uintptr_t mesh;
@@ -183,6 +189,26 @@ static uint32_t coopLastNetworks[COOP_MAX_PLAYERS], coopLastLifes[COOP_MAX_PLAYE
 static uint32_t coopLastPlayerCount;
 static uint64_t coopLastLocalPeer;
 static int coopHasRosterSnapshot;
+#include "local_scope.h"
+static mixed_scope bfmScope;
+static volatile LONG mirrorGate;
+static volatile LONG64 mirrorTick, mirrorAccepted;
+/* Caller holds writer.metadata. No render-thread SDK queries. */
+static int mixed_current(unsigned idx, mixed_pair* out) {
+    if(!mixed_in_scope(&bfmScope,&coopReg,idx,GetTickCount64()))return 0;
+    if(coopReg.targets[idx].actor_kind!=COOP_ACTOR_PREVIEW_OR_CORPSE)
+        return mixed_match(&coopReg,coopSlotCache,idx,out);
+    if(InterlockedCompareExchange(&mirrorGate,0,0)!=MIRROR_OPEN) return 0;
+    if(!coopHasRosterSnapshot ||
+       coopCachedRoster.raw_count!=1 || coopLastPlayerCount!=1 ||
+       !coopCachedRoster.count || GetTickCount64()-(uint64_t)InterlockedCompareExchange64(&mirrorTick,0,0)>125u){
+        InterlockedOr(&mirrorReasons,1L<<20);
+        return 0;
+    }
+    int accepted=mixed_match_in(&coopReg,coopSlotCache,idx,out,(preview_context){HF_STATE_SHIP,coopLastPlayerCount,1,1});
+    if(!accepted) InterlockedOr(&mirrorReasons,1L<<21);
+    return accepted;
+}
 
 /* Lock-free seqlock O(1) hash fast filter on its own 64-byte cache line.
  * In steady state (need_handle_probe == 0), 99.95%+ non-LEGO 512B80 calls reject in ~3ns
@@ -485,6 +511,7 @@ static void coop_discovery_init(void) {
     coopLastPlayerCount = 0u;
     coopLastLocalPeer = 0u;
     coopHasRosterSnapshot = 0;
+    bfmScope.observed_ms=0;
     memset(&coopFast, 0, sizeof coopFast);
     memset(coopPoseCache, 0, sizeof coopPoseCache);
     for (uint32_t i = 0; i < COOP_POSE_CACHE_SIZE; i++) {
@@ -623,7 +650,23 @@ static void coop_prune_garments_if_full(const Manager *m) {
     }
 }
 
+/* Uses only roster facts already read by the registry. Never refresh a mixed
+ * scope from partially resolved or mismatched rows. Caller owns metadata. */
+static void bfm_observe_count(uint32_t count) {
+    mixed_observe(&bfmScope,count);
+    if(bfmScope.saw_company)InterlockedExchange(&mirrorGate,MIRROR_SEALED);
+}
+static void bfm_confirm_sample(int complete) {
+    bfm_observe_count(coopCachedRoster.raw_count);
+    mixed_sample(&bfmScope,&coopReg,coopLastPlayerCount,coopLastLocalPeer,
+        coopLastPeers,coopLastNetworks,coopLastLifes,
+        complete && coopHasRosterSnapshot &&
+        coopLastPlayerCount==coopCachedRoster.raw_count &&
+        coopLastLocalPeer==coopCachedRoster.local_peer &&
+        coopReg.player_count==coopCachedRoster.count,GetTickCount64());
+}
 static void coop_sync_roster_if_changed(const Manager *m, int force) {
+    bfmScope.observed_ms=0;
     uintptr_t players = 0, context = 0;
     uint32_t rawCount = 0;
     uint64_t localPeer = 0;
@@ -634,13 +677,16 @@ static void coop_sync_roster_if_changed(const Manager *m, int force) {
         coopHasRosterSnapshot = 0;
         return;
     }
-    if (Read(gameModule + 0x347CEF0, &context, 8) && Address(context) && Span(context, 0xB3A0))
-        Read(context + 0xB398, &localPeer, 8);
+    bfm_observe_count(rawCount);
+    int complete=1;
+    if (Read(gameModule + 0x347CEF0, &context, 8) && Address(context) && Span(context, 0xB3A0)) {
+        if(!Read(context + 0xB398, &localPeer, 8))complete=0;
+    } else complete=0;
     uint64_t peers[COOP_MAX_PLAYERS] = {0};
     uint32_t nets[COOP_MAX_PLAYERS] = {0}, lifes[COOP_MAX_PLAYERS] = {0};
     for (uint32_t i = 0; i < rawCount; i++) {
-        Read(players + 0x2C8 + (uintptr_t)i * 0x38, &peers[i], 8);
-        Read(players + 0x2E0 + (uintptr_t)i * 0x38, &lifes[i], 4);
+        if(!Read(players + 0x2C8 + (uintptr_t)i * 0x38, &peers[i], 8))complete=0;
+        if(!Read(players + 0x2E0 + (uintptr_t)i * 0x38, &lifes[i], 4))complete=0;
         if (!Read(players + 0x3A8 + (uintptr_t)i * 0x20, &nets[i], 4)) nets[i] = 0x7FFF;
     }
     int same = !force && coopHasRosterSnapshot &&
@@ -664,7 +710,7 @@ static void coop_sync_roster_if_changed(const Manager *m, int force) {
                 avatarStale = 1; break;
             }
         }
-        if (!avatarStale) return;
+        if (!avatarStale) { bfm_confirm_sample(complete); return; }
     }
     CoopRoster roster;
     if (CoopPlayersRead(m, &roster)) {
@@ -677,6 +723,7 @@ static void coop_sync_roster_if_changed(const Manager *m, int force) {
         memcpy(coopLastNetworks, nets, sizeof coopLastNetworks);
         memcpy(coopLastLifes, lifes, sizeof coopLastLifes);
         coopHasRosterSnapshot = 1;
+        bfm_confirm_sample(complete);
     }
 }
 
@@ -2870,7 +2917,8 @@ static int CoopFastRun(gw_state *s, void *mesh_ptr, void *pool_ptr, void *graph_
     uint32_t slotIdx = UINT32_MAX;
     uint32_t p19UnitHandles[COOP_P19_UNIT_LIMIT];
     uint32_t p19UnitHandleCount = 0u;
-    int hit = 0, p19Hit = 0;
+    int hit = 0, p19Hit = 0, mixedOK = 0;
+    mixed_pair before = {0}, after;
     AcquireSRWLockShared(&s->metadata);
     uint32_t hidx = coop_hash_ptr(mesh);
     for (uint32_t p = 0; p < COOP_FAST_HT_SIZE; p++) {
@@ -2886,6 +2934,8 @@ static int CoopFastRun(gw_state *s, void *mesh_ptr, void *pool_ptr, void *graph_
             lcc->valid && lcc->admit_epoch == live->admit_epoch && coopLastMgr.capacity > 0u) {
             ts = *live;
             cc = *lcc;
+            if(ts.garment_resource==MIX_HEAD)
+                mixedOK=mixed_current(slotIdx,&before);
             mgr = coopLastMgr;
             hit = 1;
         }
@@ -2933,6 +2983,10 @@ static int CoopFastRun(gw_state *s, void *mesh_ptr, void *pool_ptr, void *graph_
         }
     }
     if (!hit) return 0;
+    if(ts.garment_resource==MIX_HEAD && !mixedOK) {
+        InterlockedIncrement64(ts.actor_kind==COOP_ACTOR_PREVIEW_OR_CORPSE ? &mixedPreview : &mixedUnpaired);
+        return -1;
+    }
 
     /* Validate caller route against pinned 512B80 call sites. */
     int isNormal = (caller == engine + 0x258AABu && optGraph == ts.normal_graph);
@@ -3024,6 +3078,7 @@ static int CoopFastRun(gw_state *s, void *mesh_ptr, void *pool_ptr, void *graph_
     const cm_render48 *graphs[2] = {(const cm_render48 *)(raw + 1024u), (const cm_render48 *)(raw + 7168u)};
     const uintptr_t parrs[2] = {parr0, parr1};
     cm_render48 *outputs[2] = {math->current, math->previous};
+    LONG previewDepth=0;
     int mathOk = 1;
     uint32_t poseHits = 0u;
     for (unsigned temporal = 0; temporal < 2u; temporal++) {
@@ -3076,6 +3131,16 @@ static int CoopFastRun(gw_state *s, void *mesh_ptr, void *pool_ptr, void *graph_
         if (!mathOk || memcmp(&outputs[temporal][cc.mesh_node], &graphs[temporal][cc.mesh_node], 48u) != 0) {
             mathOk = 0; break;
         }
+        if(mixedOK) {
+            double drop;
+            if(garment->alias_count || cc.child_nodes!=18 ||
+               !mixed_pose(packed,&graphs[temporal][cc.mesh_node],&outputs[temporal][10],&drop)) {
+                InterlockedIncrement64(&mixedDenied);
+                mathOk=0; break;
+            }
+            if(ts.actor_kind==COOP_ACTOR_PREVIEW_OR_CORPSE && temporal==0)
+                previewDepth=(LONG)(drop*1000.0+.5);
+        }
     }
     _mm_setcsr(entry_csr);
     if (!mathOk) return -1;
@@ -3097,7 +3162,17 @@ static int CoopFastRun(gw_state *s, void *mesh_ptr, void *pool_ptr, void *graph_
     AcquireSRWLockShared(&s->metadata);
     const coop_target_slot *live2 = &coopReg.targets[slotIdx];
     stillAlive = (live2->active && live2->admit_epoch == ts.admit_epoch && live2->mesh == mesh);
+    if(stillAlive && mixedOK)
+        stillAlive=mixed_current(slotIdx,&after) && !memcmp(&before,&after,sizeof before);
     ReleaseSRWLockShared(&s->metadata);
+    if(stillAlive && mixedOK) {
+        InterlockedIncrement64(&mixedEligible);
+        if(ts.actor_kind==COOP_ACTOR_PREVIEW_OR_CORPSE) {
+            InterlockedExchange(&mirrorLastMm,previewDepth);
+            InterlockedOr(&mirrorLods,1L<<(ts.garment_ordinal-1u));
+            InterlockedIncrement64(&mirrorAccepted);
+        }
+    }
     if (!stillAlive) return -1;
     InterlockedIncrement64(&s->fast_hits);
     if (poseHits) InterlockedAdd64(&s->pose_hits, (LONG64)poseHits);

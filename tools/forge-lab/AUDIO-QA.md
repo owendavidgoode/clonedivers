@@ -97,7 +97,7 @@ The check verifies active stream owners and SHA256 values for `Mission_SEAF_VO`,
 
 Keep the greeting disabled while interaction identity is unresolved. The SDK 20 `respond_to_emote` structure carries two entities and an undocumented integer. It does not establish that the actors performed the same salute. The synthetic pose and WAV checks in `forge-mods/empire-lego-yoda/tests/yoda_test.c` temporarily force qualification in that fixture only.
 
-Run this offline on the private 0.2.4 source ZIP. The optional input is a single completed character mod log from the same installation. Keep both local.
+Run this offline on the private 0.2.5 source ZIP. For historical observations use the matching 0.2.4 package. The optional input is a single completed character mod log from the same installation. Keep both local.
 
 ```powershell
 python -B tools/forge-lab/character_evidence.py --package $package --mod-log $characterLog
@@ -105,6 +105,8 @@ python -B -m unittest discover -s tools/forge-lab -p test_character_evidence.py
 ```
 
 The 360-selection audit in `audit_character_audio.py` applies the same checks before calling the offline host. They pin both supplied WAVs, their exact format and duration, the greeting source declaration and the reviewed source files. The original excerpt's declared source hash and trim come from `audio/stormtrooper-salute.source.json`. The check does not fetch or reproduce that source, determine distribution rights or verify a compiled DLL. Re-review any source change before updating the pins.
+
+The log must match the reviewed package version. Current Clone and Commando sets arm 12/26 compact body bindings and Empire arms 14/26. Historical 0.2.4 counts were 16/30 and 14/30 respectively. Slots 4 through 7 are retired to preserve later indices. Test ordinary Clone DP-40 and AF-02 deaths on both body types as negatives, then compact LEGO Clone armor and Empire DP-40 and AF-02 as positives. A helmet alone never qualifies.
 
 The optional log is an independent observation. The checker rejects missing or multiple arming lines, enabled greetings, greeting attempts and incomplete death requests. It only reports counts and variant coverage. A successful local playback request still requires listening and a matching visual death. The SDK event has no verified interaction type. Neither a log nor two simultaneous poses can count as a reciprocal receipt, so the greeting stays disabled.
 
