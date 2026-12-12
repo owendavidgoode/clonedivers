@@ -62,10 +62,10 @@ class CaseTests(unittest.TestCase):
             'drop-zone': dict(valid=True, cursorVisible=True, confirm={'keys': ['ENTER']}),
             'loadout': dict(dropConfirmed=True, fourVisible=True, slots=SLOTS),
             'landed': dict(inControl=True),
-            'call-menu': dict(item=22, available=True, code='SSADAD'),
+            'call-menu': dict(item=22, available=True, code='SSADAD', itemName=oa.ITEMS[22][0]),
             'deployed': dict(item=22, entity=543, delivered=True),
             'objective': dict(objectiveVisible=True),
-            'equipped': dict(equipped=True, item=32, fireApproved=True),
+            'equipped': dict(equipped=True, item=32, fireApproved=True, itemName="DC-15LE Heavy Repeater"),
             'effect': dict(fired=True)
         }
 
@@ -104,7 +104,7 @@ class CaseTests(unittest.TestCase):
 
     def test_repeater(self):
         self.plan['item'] = 32
-        self.answers['call-menu'].update(item=32, code='SAWSS')
+        self.answers['call-menu'].update(item=32, code='SAWSS', itemName='DC-15LE Heavy Repeater')
         self.answers['deployed']['item'] = 32
         self.live.nearby.side_effect = [[], [entity(32)], [entity(32)]]
         self.assertEqual(self.execute(Mock(return_value={}))['deployment']['item'], 32)
@@ -328,3 +328,44 @@ class PinnedAdapterTests(unittest.TestCase):
             self.assertEqual(len(sent), 2)
             self.assertEqual(sent[-1].payload.key.flags & 2, 2)
             raw.SetForegroundWindow.assert_not_called()
+
+class MenuNavigationTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Mock()
+        self.host.driver.probe.board.return_value = dict(ready=True, host=True, op_array_planet=70,
+                                                        sel_difficulty=11, sel_mission=3, sel_op=0, sel_planet=70)
+        self.host.driver.catalogue.return_value = [
+            dict(planet=70, mission=i, mission_type=40+i, operation_index=0) for i in (2,3)]
+        self.plan = dict(planet=70, mission_type=43, difficulty=11)
+        self.menu = dict(menu=11, popup=0, transition=0)
+        self.host.menu_identity.return_value = self.menu
+
+    def test_focus_required(self):
+        details = Windows.navigation(self.host, "carousel", dict(self.plan, planet=68))
+        self.assertNotIn("candidates", details)
+        self.host.driver.catalogue.assert_not_called()
+        self.assertEqual(Windows.navigation(self.host, "carousel", self.plan)["candidates"],
+                         self.host.driver.catalogue.return_value[1:])
+
+    def test_type_is_binding(self):
+        with self.assertRaisesRegex(RuntimeError, "selected mission"):
+            Windows.fixture(self.host, dict(self.plan, mission_type=42))
+        self.assertEqual(Windows.fixture(self.host, self.plan)["mission_type"], 43)
+
+    def taps(self, arrow="RIGHT", count=3):
+        Windows.arrow_sequence(self.host, {"arrow": arrow, "count": count}, "carousel",
+                               {"view": self.menu}, Mock())
+
+    def test_bounded(self):
+        self.taps()
+        self.assertEqual(self.host.input.call_count, 3)
+        for args in [("ENTER", 1), ("DOWN", 5), ("DOWN", True)]:
+            with self.assertRaises(RuntimeError):
+                self.taps(*args)
+        self.assertEqual(self.host.input.call_count, 3)
+
+    def test_stop_on_menu_change(self):
+        self.host.menu_identity.side_effect = [self.menu, dict(self.menu, popup=1)]
+        with self.assertRaisesRegex(RuntimeError, "screen changed"):
+            self.taps()
+        self.assertEqual(self.host.input.call_count, 1)

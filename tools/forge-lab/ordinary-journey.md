@@ -10,9 +10,28 @@ result = run_journey(fixture=f, plan=plan, output=path / "input", guard=guard,
 
 Use mode `clonedivers` or `empire` and a reviewed [ordinary A03 plan](ordinary-actions.md) with difficulty 11 or 12. The mode is a declaration to reconcile against the supervisor's catalog and screenshots. For A04 pass the recording's mark callable with the existing item 22 or 32 plan. The helper never starts recording itself.
 
+## Short reviewed recording
+
+For a known D11 or D12 planet and catalogue type, use the supervisor's private fixture and recorder. Example with values from the intended case
+
+```python
+result = run_journey(
+    fixture=f, guard=guard, output=path / "input", mode=mode, request_focus=True,
+    plan=dict(difficulty=12, planet=planet, mission_type=kind, item=item),
+    mark=lambda event, name, number: segments.mark(label, event, name, number),
+    record_only=True, visual_only_hmg=False)
+```
+
+Use a fresh label and ship session per action. The supervisor owns the private recording lifetime including pre-roll and tail. See [audio review](AUDIO-QA.md). The pinned assisted beacon interface supports neither 22 nor 32.
+
+1. Follow [the ordinary review protocol](ordinary-actions.md) through Ready. The carousel request includes focused planet and catalogue candidates when available. Select a matching mission normally. A menu reply such as `{"action":"input","observed":"three entries to the right","input":{"arrow":"RIGHT","count":3}}` authorizes one to four taps of one arrow in carousel or loadout. Each tap rechecks focus, interruption, menu identity and popup state. Use single actions otherwise.
+2. After an accepted start and stable avatar, the call-menu reply also confirms landing. Include `inControl=true`, `available=true`, numeric `item`, displayed `code` and exact visible `itemName`. Supported names are FX-12 Shield Generator Relay (22), FWMB-10K Heavy Repeating Blaster (Empire 32) and DC-15LE Heavy Repeater (Clones 32). Stop if identity or the scene is unclear.
+3. Confirm deployed identity and delivery. For 32, use reviewed movement and pickup inputs, verify `itemName` again at equipped, explicitly approve the short test action and review its effect. This ends the observation without any field journey or completion claim.
+4. Optional `visual_only_hmg=True` permits a separate recording review after 12 seconds without an observable HMG entity. The ordinary delivery window is 45 seconds. At visual-drop require `item=32`, exact `itemName`, `delivered=true`, `visualOnly=true` and a visual rationale. An existing matching object, ambiguous delivery, late matching entity or failed probe blocks fallback. Confirm held identity separately. A successful fallback returns `status="visual-only"`, `qualified=false`, `ordinaryObservation=false` and no deployment evidence. Retain frames, event log and process audio for review.
+
 ## Initial activation
 
-The default passively waits for natural game foreground. Setting request_focus requests normal activation once for the exact visible game window after owner PID, process creation time, executable, session, profile, build and invite-only ship checks. It will not restore minimized windows, inject Alt, click another app or retry on refusal. The initial marker prevents reuse in that run. Do not call initial_foreground separately if using run_journey.
+The default passively waits for natural game foreground. Setting request_focus requests normal activation once for the exact visible game window after owner PID, process creation time, executable, session, profile, build and invite-only ship checks. It will not restore minimized windows, inject Alt, click another app or retry on refusal. If Windows declines the request, the helper allows up to ten seconds for natural activation, stopping on interruption or a different foreground window. The initial marker prevents reuse in that run. Do not call initial_foreground separately if using run_journey.
 
 The existing foreground-only input adapter guards every action and polls focus and the idle monitor while held. On intervention, lost focus, changed identity, missing control or a diagnostic action, allow the attempt to fail and let the supervisor handle cleanup. Never restart this helper in the same session.
 

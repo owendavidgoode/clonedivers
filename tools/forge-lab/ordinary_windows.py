@@ -198,6 +198,39 @@ class Windows:
         self.last_inspect = time.monotonic()
         return observed
 
+    def menu_identity(self):
+        view = self.driver.view()
+        return {k: view.get(k) for k in ('menu', 'popup', 'stack', 'drop', 'transition')}
+
+    def navigation(self, stage, plan):
+        result = {'view': self.menu_identity()}
+        if stage == 'carousel':
+            board = self.driver.probe.board()
+            result['board'] = {k: board.get(k) for k in (
+                'ready', 'host', 'sel_planet', 'sel_view_planet', 'op_array_planet',
+                'sel_difficulty', 'sel_op', 'sel_mission')}
+            # Only enumerate the already-focused planet. Never select or reroll.
+            if board.get('host') and board.get('ready') and board.get('op_array_planet') == plan['planet']:
+                result['candidates'] = [
+                    {key: row[key] for key in ('planet', 'operation_index', 'mission', 'mission_type')}
+                    for row in self.driver.catalogue(plan['planet'], plan['difficulty'])
+                    if row['mission_type'] == plan['mission_type']
+                    and ('mission' not in plan or row['mission'] == plan['mission'])]
+        return result
+
+    def arrow_sequence(self, action, stage, navigation, check):
+        require(stage in ('carousel','loadout') and set(action) == {'arrow','count'}
+                and action['arrow'] in ('LEFT','RIGHT','UP','DOWN')
+                and type(action['count']) is int and 1 <= action['count'] <= 4,
+                'one to four ordinary arrow taps required')
+        view = navigation['view']
+        require(view.get('menu') and view.get('popup') == 0 and not view.get('transition'),
+                'expected stable navigation menu')
+        for _ in range(action['count']):
+            check(.6)
+            require(self.menu_identity() == view, 'navigation screen changed')
+            self.input({'keys': [action['arrow']]}, check)
+
     def fixture(self, plan):
         self.driver.wait_for_briefing(timeout=2)
         board = self.driver.probe.board()
@@ -205,7 +238,7 @@ class Windows:
                 'not local host or wrong difficulty')
         matches = [row for row in self.driver.catalogue(board['sel_planet'], plan['difficulty'])
                    if row['mission'] == board['sel_mission'] and row['operation_index'] == board['sel_op']
-                   and all(k not in plan or row[k] == plan[k] for k in ('planet','mission'))]
+                   and all(k not in plan or row[k] == plan[k] for k in ('planet','mission','mission_type'))]
         require(len(matches) == 1, 'selected mission not unique in current catalogue')
         self.driver.verify_current_fixture(matches[0])
         return matches[0]

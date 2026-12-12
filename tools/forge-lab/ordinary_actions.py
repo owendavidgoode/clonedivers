@@ -88,10 +88,10 @@ def slots(values, item=None):
 
 
 def validate_plan(plan):
-    require(isinstance(plan, dict) and set(plan) <= {'difficulty', 'item', 'slots', 'planet', 'mission'},
+    require(isinstance(plan, dict) and set(plan) <= {'difficulty', 'item', 'slots', 'planet', 'mission', 'mission_type'},
             'unknown plan field')
     require(type(plan.get('difficulty')) is int and 1 <= plan['difficulty'] <= 12, 'invalid difficulty')
-    for name in ('planet', 'mission'):
+    for name in ('planet', 'mission', 'mission_type'):
         if name in plan:
             require(type(plan[name]) is int and plan[name] >= 0, 'invalid '+name)
     if plan.get('item') is not None:
@@ -136,7 +136,10 @@ def new_entity(before, after, item):
 
 
 class Case:
-    def __init__(self, live, plan, folder, review, deadline, receipt, guard, mark=None):
+    def __init__(self, live, plan, folder, review, deadline, receipt, guard, mark=None, *, mode=None, record_only=False, visual_only_hmg=False):
+        self.mode, self.record_only = mode, record_only
+        self.visual_only_hmg = visual_only_hmg
+        self.label = None
         self.live, self.plan, self.folder, self.review = live, plan, folder, review
         self.deadline, self.result, self.guard = deadline, receipt, guard
         self.mark = mark
@@ -168,6 +171,8 @@ class Case:
             frame = self.folder/(name+'.png')
             self.live.capture(frame, menu=stage == 'call-menu', check=self.check)
             self.check()
+            if self.record_only and stage in ('carousel', 'loadout'):
+                context['navigation'] = self.live.navigation(stage, self.plan)
             nonce = uuid.uuid4().hex
             packet = dict(nonce=nonce, stage=stage, frame=str(frame), plan=self.plan,
                           sha256=hashlib.sha256(frame.read_bytes()).hexdigest(),
@@ -189,7 +194,14 @@ class Case:
                 return answer
             if answer['action'] == 'input':
                 require(allow_input, 'input forbidden during '+stage)
-                self.live.input(answer['input'], self.check)
+                action = answer['input']
+                if isinstance(action, dict) and 'arrow' in action:
+                    require(self.record_only and stage in ('carousel', 'loadout') and
+                            isinstance(answer.get('observed'), str) and answer['observed'].strip(),
+                            'arrow sequence requires a reviewed navigation menu')
+                    self.live.arrow_sequence(action, stage, context['navigation'], self.check)
+                else:
+                    self.live.input(action, self.check)
                 self.check()
                 actions += 1
                 self.event('input-complete', nonce=nonce)
@@ -197,14 +209,25 @@ class Case:
     def marker(self, event, item):
         if self.mark:
             self.check()
-            label = 'FX-12 Shield Generator Relay' if item == 22 else 'DC-15LE Heavy Repeater'
-            result = self.mark(event, label, item)
+            require(self.label, 'reviewed item name missing')
+            result = self.mark(event, self.label, item)
             self.event('audio-mark', record=result)
             self.check()
 
     def deploy(self, item):
         name, resource = ITEMS[item]
-        choice = self.ask('call-menu', allow_input=False, name=name, resource=resource)
+        labels = {22: ITEMS[22][0], 32: 'FWMB-10K Heavy Repeating Blaster' if self.mode == 'empire'
+                  else 'DC-15LE Heavy Repeater'}
+        choice = self.ask('call-menu', allow_input=False, name=labels[item] if self.mark else name,
+                          resource=resource, confirmLanding=self.record_only)
+        if self.record_only:
+            require(choice.get('inControl') is True, 'landed view missing')
+        if self.mark:
+            self.label = choice.get('itemName')
+            accepted = {labels[item]}
+            if self.mode is None and item == 32:
+                accepted.add('FWMB-10K Heavy Repeating Blaster')
+            require(self.label in accepted, 'reviewed item name does not match mode')
         code = choice.get('code')
         require(choice.get('item') == item and choice.get('available') is True and
                 isinstance(code, str) and re.fullmatch('[WASD]{3,12}', code), 'wrong menu or dial code')
@@ -220,7 +243,8 @@ class Case:
             self.marker('identity', item)
         trigger = (lambda: self.marker('trigger', item)) if self.mark and item == 22 else None
         self.live.dial(code, self.check, trigger)
-        until = min(self.deadline, time.monotonic()+45)
+        window = 12 if self.visual_only_hmg else 45
+        until = min(self.deadline, time.monotonic()+window)
         while time.monotonic() < until:
             self.check()
             row = new_entity(prior, self.live.nearby(), item)
@@ -229,25 +253,43 @@ class Case:
                 if item == 22:
                     self.marker('effect', item)
                     self.marker('stop', item)
-                seen = self.ask('deployed', allow_input=False, item=item, name=name, entity=row)
+                seen = self.ask('deployed', allow_input=False, item=item, name=self.label or name, entity=row)
                 require(seen.get('item') == item and seen.get('entity') == row['entity']
                         and seen.get('delivered') is True, 'item delivery not visually confirmed')
                 again = new_entity(prior, self.live.nearby(), item)
                 require(again and again['entity'] == row['entity'], 'deployment disappeared during review')
                 if self.mark and item == 32:
-                    held = self.ask('equipped', item=item, entity=row)
-                    require(held.get('equipped') is True and held.get('item') == item
-                            and held.get('fireApproved') is True, 'pickup or test action unverified')
-                    self.marker('identity', item)
-                    self.live.fire_sample(self.check, lambda: self.marker('trigger', item),
-                                          lambda: self.marker('effect', item))
-                    self.marker('stop', item)
-                    fired = self.ask('effect', allow_input=False, item=item)
-                    require(fired.get('fired') is True, 'effect unverified')
+                    self.hmg_sample(row)
                 self.result['deployment'] = {'item': item, 'resource': resource, 'entity': row['entity']}
                 return
             time.sleep(.3)
-        raise TimeoutError('no new matching deployed entity')
+        if not self.visual_only_hmg:
+            raise TimeoutError('no new matching deployed entity')
+        self.check()
+        require(item == 32 and self.record_only and self.mark and
+                not any(r['resource'] == resource for r in prior),
+                'visual-only HMG cannot disambiguate an existing matching item')
+        ack = self.ask('visual-drop', allow_input=False, item=item, name=self.label,
+                       reason='No new resource in nearby. Recording only. No verified deployment.')
+        require(ack.get('item') == item and ack.get('itemName') == self.label and
+                ack.get('delivered') is True and ack.get('visualOnly') is True,
+                'missing visual-only pickup authorization')
+        require(new_entity(prior, self.live.nearby(), item) is None,
+                'late matching entity, repeat with full delivery window')
+        self.hmg_sample(None)
+        self.result['visualOnly'] = dict(item=item, itemName=self.label, deployedEntityVerified=False)
+
+    def hmg_sample(self, row):
+        held = self.ask('equipped', item=32, entity=row, name=self.label)
+        require(held.get('equipped') is True and held.get('item') == 32
+                and held.get('itemName') == self.label and held.get('fireApproved') is True,
+                'pickup or test action unverified')
+        self.marker('identity', 32)
+        self.live.fire_sample(self.check, lambda: self.marker('trigger', 32),
+                              lambda: self.marker('effect', 32))
+        self.marker('stop', 32)
+        fired = self.ask('effect', allow_input=False, item=32)
+        require(fired.get('fired') is True, 'effect unverified')
 
     def execute(self):
         self.live.begin(self.check)
@@ -280,8 +322,9 @@ class Case:
         self.avatar = self.live.landing(self.check, self.deadline, self.selected)
         require(type(self.avatar) is int and self.avatar > 0, 'no controllable avatar')
         self.result['avatar'] = self.avatar
-        field = self.ask('landed', allow_input=False)
-        require(field.get('inControl') is True, 'landed view missing')
+        if not self.record_only:
+            field = self.ask('landed', allow_input=False)
+            require(field.get('inControl') is True, 'landed view missing')
         if self.plan.get('item') is not None:
             self.deploy(self.plan['item'])
         else:
@@ -299,7 +342,7 @@ def run_case(*, fixture, plan, output, guard, review=file_review, timeout=600, m
     return _run(fixture, plan, Path(output), guard, review, timeout, Windows, harness_root(), mark)
 
 
-def _run(fixture, plan, folder, guard, review, timeout, adapter, root, mark=None):
+def _run(fixture, plan, folder, guard, review, timeout, adapter, root, mark=None, *, mode=None, record_only=False, visual_only_hmg=False):
     folder = folder.resolve()
     folder.mkdir(parents=True, exist_ok=False)
     receipt = {'status': 'running', 'qualified': False, 'plan': plan, 'startedUtc': utc(),
@@ -310,6 +353,14 @@ def _run(fixture, plan, folder, guard, review, timeout, adapter, root, mark=None
     save(destination, receipt)
     try:
         validate_plan(plan)
+        require(type(visual_only_hmg) is bool and
+                (not visual_only_hmg or (record_only and plan.get('item') == 32)),
+                'visual fallback only for a short HMG recording')
+        if record_only:
+            require(mode in ('empire', 'clonedivers') and plan.get('item') in (22, 32) and callable(mark)
+                    and plan['difficulty'] in (11, 12) and {'planet','mission_type'} <= plan.keys(),
+                    'short recording requires D11/D12 planet, mission type, item and recorder')
+            receipt.update(route='record-only', allowVisualOnlyHmg=visual_only_hmg)
         require(mark is None or (callable(mark) and plan.get('item') in (22, 32)),
                 'optional audio marks require a supported item')
         require(callable(guard) and callable(review), 'guard and review required')
@@ -323,7 +374,8 @@ def _run(fixture, plan, folder, guard, review, timeout, adapter, root, mark=None
             receipt['trace'] = str(Path(manifest['hellforge_run'])/'backend/requests.jsonl')
             save(destination, receipt)
             with adapter(paths, manifest, guard) as live:
-                case = Case(live, plan, folder, review, time.monotonic()+timeout, receipt, guard, mark)
+                case = Case(live, plan, folder, review, time.monotonic()+timeout, receipt, guard, mark,
+                            mode=mode, record_only=record_only, visual_only_hmg=visual_only_hmg)
                 try:
                     case.execute()
                     receipt['observationComplete'] = complete = True
@@ -339,7 +391,10 @@ def _run(fixture, plan, folder, guard, review, timeout, adapter, root, mark=None
                 'unverified session/profile/settings cleanup')
         require(restoration.get('guardAssistedQuit') is False, 'unassisted shutdown unverified')
         require(verify_harness(root) == receipt['harness'], 'harness changed during observation')
-        receipt.update(status='observed', qualified=True)
+        if receipt.get('visualOnly'):
+            receipt.update(status='visual-only', qualified=False)
+        else:
+            receipt.update(status='observed', qualified=True)
         return receipt
     except BaseException as exc:
         receipt.update(status='failed', error=f'{type(exc).__name__}: {exc}')

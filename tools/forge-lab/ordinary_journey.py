@@ -27,7 +27,8 @@ def _initial_gate(target, validate, foreground, request, *, clock=time.monotonic
         require(foreground() == before, "foreground changed before initial request")
         result = bool(request(target))
         asked = True
-    deadline = clock() + 2
+    # A denied request may still be followed by a normal game activation.
+    deadline = clock() + (10 if asked and not result else 2)
     consecutive = 0
     while clock() < deadline:
         validate()
@@ -352,13 +353,14 @@ class Field:
 
 
 def run_journey(*, fixture, plan, output, guard, mode, request_focus=False,
-                timeout=1800, mark=None, review=ordinary.file_review):
+                timeout=1800, mark=None, review=ordinary.file_review, record_only=False, visual_only_hmg=False):
     """Drive only through the existing private A03 fixture. No diagnostic mode."""
     from idle_desktop import IdleGuard
     require(isinstance(guard, IdleGuard) and guard() is True, "armed desktop idle guard required")
     require(mode in ("clonedivers", "empire") and plan.get("difficulty") in (11, 12),
             "D11/D12 appearance case required")
     require(type(request_focus) is bool, "invalid initial focus policy")
+    require(type(record_only) is bool, "invalid recording policy")
     folder = Path(output).resolve()
     require(not folder.exists(), "use fresh output")
     data = dict(mode=mode, modeSource="operator declaration", plan=plan, startedUtc=utc(), stage="preflight", status="running",
@@ -381,13 +383,30 @@ def run_journey(*, fixture, plan, output, guard, mode, request_focus=False,
             case = json.loads((folder/"ordinary-case.json").read_bytes())
             require(case.get("observationComplete") and case["session"]["session"] == manifest["session"]
                     and case["mission"]["difficulty"] == plan["difficulty"], "ordinary setup incomplete")
-            Field(live, case, review, folder, deadline, data).run()
+            if record_only:
+                require(case.get("route") == "record-only", "recording route mismatch")
+                data.update(recordingOnly=True, mission=case["mission"])
+                if case.get("visualOnly"):
+                    require(visual_only_hmg and case["visualOnly"]["item"] == plan["item"] == 32
+                            and "deployment" not in case, "invalid visual-only evidence")
+                    data.update(stage="visual-only", visualOnly=case["visualOnly"])
+                else:
+                    require(case.get("deployment", {}).get("item") == plan["item"], "missing recorded deployment")
+                    data.update(stage="observation", deployment=case["deployment"])
+            else:
+                Field(live, case, review, folder, deadline, data).run()
             live.audit_controls()
             live.inputs.foreground()
         complete = True
 
     try:
-        result = ordinary._run(fixture, plan, folder, guard, review, timeout, adapter, harness_root(), mark)
+        result = ordinary._run(fixture, plan, folder, guard, review, timeout, adapter, harness_root(), mark,
+                               mode=mode, record_only=record_only, visual_only_hmg=visual_only_hmg)
+        if complete and data["stage"] == "visual-only":
+            require(result.get("status") == "visual-only" and result.get("qualified") is False,
+                    "missing visual-only disclaimer")
+            data.update(status="visual-only")
+            return data
         require(complete and data["stage"] in ("observation", "debrief") and result.get("qualified") is True,
                 "incomplete field review")
         data.update(status="observed", ordinaryObservation=True)

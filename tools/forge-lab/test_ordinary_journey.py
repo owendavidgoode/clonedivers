@@ -37,6 +37,11 @@ class FocusTests(unittest.TestCase):
         self.assertTrue(self.attempt([3, 9, 9, 9], False)["foreground"])
         self.offer.assert_not_called()
 
+    def test_delayed_natural_activation_after_refusal(self):
+        result = self.attempt([3]*76 + [9]*3)
+        self.assertTrue(result["foreground"])
+        self.offer.assert_called_once_with(9)
+
     def test_refusal(self):
         with self.assertRaisesRegex(RuntimeError, "not granted"):
             self.attempt([])
@@ -195,7 +200,7 @@ class JourneyTests(unittest.TestCase):
         self.case.answers["debrief"] = dict(debriefVisible=True)
         self.guard = Mock(spec=IdleGuard, return_value=True)
 
-    def journey(self, review=None, mark=None):
+    def journey(self, review=None, mark=None, *, record_only=False, mode="empire", visual_only_hmg=False):
         recipe = SimpleNamespace(objective_recipe=lambda fixture: {"family": "fixture"})
         with patch.dict(sys.modules, {"hd2h.objective_recipe": recipe}), \
                 patch.object(j.ordinary, "verify_harness", return_value=dict(head=j.ordinary.REVISION, treeSha256=j.ordinary.TREE, controls=j.ordinary.CONTROLS)), \
@@ -203,8 +208,109 @@ class JourneyTests(unittest.TestCase):
                 patch.object(j, "harness_root", return_value=Path(".")), \
                 patch.object(j, "Windows", return_value=nullcontext(self.live)):
             return j.run_journey(fixture=self.case.fixture, plan=self.case.plan, output=self.case.folder,
-                                 mode="empire", guard=self.guard, mark=mark,
-                                 review=review or self.case.review, timeout=10)
+                                 mode=mode, guard=self.guard, mark=mark, record_only=record_only,
+                                 review=review or self.case.review, timeout=30, visual_only_hmg=visual_only_hmg)
+
+    def prepare_recording(self, item):
+        self.case.plan.update(item=item, planet=100, mission_type=84)
+        self.live.navigation.return_value = {"view": {"menu": 11}}
+        menu = self.case.answers["call-menu"]
+        menu.update(item=item, inControl=True)
+        self.case.answers["deployed"]["item"] = item
+        self.live.nearby.side_effect = [[], [base.entity(item)], [base.entity(item)]]
+        if item == 32:
+            menu.update(itemName="FWMB-10K Heavy Repeating Blaster", code="SAWSS")
+            self.case.answers["equipped"]["itemName"] = menu["itemName"]
+        self.case.answers.pop("landed")
+        self.case.answers.pop("field")
+
+    def test_short_hmg(self):
+        self.prepare_recording(32)
+        marks = []
+        result = self.journey(mark=lambda *args: marks.append(args), record_only=True)
+        self.assertTrue(result["recordingOnly"] and result["ordinaryObservation"])
+        self.assertFalse(result["qualified"])
+        self.assertEqual(marks, [(event, "FWMB-10K Heavy Repeating Blaster", 32)
+                                 for event in ("identity", "trigger", "effect", "stop")])
+
+    def test_short_clones_hmg(self):
+        self.prepare_recording(32)
+        self.case.answers["call-menu"]["itemName"] = "DC-15LE Heavy Repeater"
+        self.case.answers["equipped"]["itemName"] = "DC-15LE Heavy Repeater"
+        marks = []
+        self.journey(mark=lambda *args: marks.append(args), record_only=True, mode="clonedivers")
+        self.assertEqual(marks[2], ("effect", "DC-15LE Heavy Repeater", 32))
+
+    def test_short_relay(self):
+        self.prepare_recording(22)
+        result = self.journey(mark=lambda *args: None, record_only=True)
+        self.assertTrue(result["recordingOnly"])
+        self.live.fire_sample.assert_not_called()
+
+    def test_short_wrong_appearance(self):
+        self.prepare_recording(32)
+        with self.assertRaisesRegex(RuntimeError, "item name"):
+            self.journey(mark=Mock(), record_only=True, mode="clonedivers")
+        self.live.dial.assert_not_called()
+
+    def test_short_missing_landing(self):
+        self.prepare_recording(22)
+        self.case.answers["call-menu"].pop("inControl")
+        with self.assertRaisesRegex(RuntimeError, "landed view"):
+            self.journey(mark=Mock(), record_only=True)
+        self.live.dial.assert_not_called()
+
+    def visual_record(self, *, existing=False, authorize=True):
+        self.prepare_recording(32)
+        self.live.nearby.side_effect = None
+        self.live.nearby.return_value = [base.entity(32)] if existing else []
+        self.case.answers["visual-drop"] = dict(item=32, itemName="FWMB-10K Heavy Repeating Blaster",
+                                                delivered=True, visualOnly=authorize)
+        clock = Mock()
+        clock.monotonic.return_value = 0.
+        def advance(t):
+            clock.monotonic.return_value += t
+        clock.sleep.side_effect = advance
+        with patch.object(j.ordinary, "time", clock):
+            return self.journey(mark=Mock(return_value={}), record_only=True, visual_only_hmg=True)
+
+    def test_no_entity_visual_only(self):
+        result = self.visual_record()
+        self.assertFalse(result["ordinaryObservation"] or result["qualified"])
+        self.assertEqual(result["status"], "visual-only")
+        self.assertNotIn("deployment", result)
+        self.assertNotIn("deployment", self.case.fixture.before)
+        self.live.fire_sample.assert_called_once()
+        with self.assertRaisesRegex(RuntimeError, "not a completed"):
+            journey_coverage.read(self.case.folder)
+
+    def test_prior_entity_blocks_fallback(self):
+        with self.assertRaisesRegex(RuntimeError, "existing matching"):
+            self.visual_record(existing=True)
+        self.live.fire_sample.assert_not_called()
+
+    def test_visual_only_requires_review(self):
+        with self.assertRaisesRegex(RuntimeError, "pickup authorization"):
+            self.visual_record(authorize=False)
+        self.live.fire_sample.assert_not_called()
+
+    def test_relay_fallback_refused(self):
+        self.prepare_recording(22)
+        with self.assertRaisesRegex(RuntimeError, "fallback"):
+            self.journey(mark=Mock(), record_only=True, visual_only_hmg=True)
+        self.live.begin.assert_not_called()
+
+    def test_wrong_held_label(self):
+        self.prepare_recording(32)
+        self.case.answers["equipped"]["itemName"] = "DC-15LE Heavy Repeater"
+        with self.assertRaisesRegex(RuntimeError, "pickup or test action"):
+            self.journey(mark=Mock(), record_only=True)
+        self.live.fire_sample.assert_not_called()
+
+    def test_short_without_plan(self):
+        with self.assertRaisesRegex(RuntimeError, "mission type"):
+            self.journey(mark=Mock(), record_only=True)
+        self.live.begin.assert_not_called()
 
     def test_unassisted_observation_and_audio(self):
         marks = []
