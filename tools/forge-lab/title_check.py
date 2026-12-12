@@ -90,19 +90,39 @@ def pictures(root, meta, result):
                 review=[dict(firstSec=a, lastSec=b, name=name) for a, b, name, _ in review])
 
 
+def continuity(meta, result):
+    # Keep padded or interrupted intervals visible even if a strong template
+    # remains audible on either side. Never promote partial diagnostics.
+    first, last = result["startSec"]-.5, result["stopSec"]+.5
+    gaps = [(a/ev.RATE, b/ev.RATE) for a, b in meta["gaps"]]
+    breaks = [p/ev.RATE for p in meta["discontinuities"]]
+    inside = [(a, b) for a, b in gaps if a < last and b > first]
+    interrupted = [t for t in breaks if first <= t < last]
+    return dict(status=meta["status"], gapsSec=gaps, discontinuitiesSec=breaks,
+                gapsNearFilm=inside, interruptionsNearFilm=interrupted,
+                intervalUnbroken=not inside and not interrupted)
+
+
 def compare(path, mode, session, pid, template):
     meta = json.loads(path.with_suffix(".json").read_bytes())
     if (not session or type(pid) is not int or pid <= 0 or meta["session"] != session or meta["pid"] != pid
-            or meta["mode"] != mode or meta["status"] != "complete" or meta["evidence"] != "title"
+            or meta["mode"] != mode or meta["status"] not in ("complete", "partial") or meta["evidence"] != "title"
             or meta["kind"] != "continuous" or not meta.get("sha256")
             or Path(meta["run"])/"audio" != path.absolute().parent):
         raise ValueError("Wrong title recording")
-    recorder.validate(path, meta, meta)
+    partial = meta["status"] == "partial"
+    if partial != path.name.endswith(".partial.wav") or partial != bool(recorder.continuity_error(meta)):
+        raise ValueError("Title diagnostic status mismatch")
+    if partial:
+        recorder.inspect_route(path, meta, meta)
+    else:
+        recorder.validate(path, meta, meta)
     result = soundtrack(ev.reduce_pcm(ev.read(path).mean(1), "relay"), template)
     frames = pictures(path.parent, meta, result)
-    return dict(**result, **frames, evidenceReady=result["audioMatched"] and frames["frameCoverage"],
-                captureSha256=meta["sha256"], clippedSamples=meta["clipped"],
-                removedStartupSeconds=meta.get("removedStartupSeconds", 0))
+    timing = continuity(meta, result)
+    candidate = result["audioMatched"] and frames["frameCoverage"] and timing["intervalUnbroken"]
+    return dict(**result, **frames, **timing, evidenceReady=candidate and not partial,
+                intervalCandidate=candidate, captureSha256=meta["sha256"], clippedSamples=meta["clipped"])
 
 
 def main():

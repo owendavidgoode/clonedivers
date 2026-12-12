@@ -68,7 +68,8 @@ def audio_metrics(path):
     return dict(peak=peak, clipped=clipped, frames=frames, sha256=identify(path))
 
 
-def validate(path, meta, session):
+def inspect_route(path, meta, session):
+    """Verify provenance and timing only. Continuity must be checked separately."""
     if (meta.get("scope") != SCOPE or any(meta.get(k) != session[k] for k in FIELDS)
             or Path(meta["image"]) != Path(session["game"])):
         raise ValueError("Wrong recording PID, session or route")
@@ -77,13 +78,27 @@ def validate(path, meta, session):
         raise ValueError("Silent or unavailable process route")
     if (meta["rate"] != RATE or meta["channels"] != 2 or meta["frames"] != measured["frames"] or measured["frames"] != RATE * meta["requestedSeconds"]
             or abs((meta["stopNs"] - meta["startNs"]) / 1e9 - meta["requestedSeconds"]) > .25
-            or meta["timestampErrors"] or meta["discontinuities"]):
+            or meta["timestampErrors"] or any(not 0 <= p < measured["frames"] for p in meta["discontinuities"])
+            or any(not 0 <= a < b <= measured["frames"] for a, b in meta["gaps"])):
         raise ValueError("Timing, frame count or discontinuity error")
-    if any((a != 0 and b != measured["frames"]) or not 0 <= a < b <= measured["frames"]
-           or b - a > RATE // 10 for a, b in meta["gaps"]):
-        raise ValueError("Missing capture interval")
     if "sha256" in meta and measured["sha256"] != meta["sha256"]:
         raise ValueError("Recording changed after capture")
+    return measured
+
+
+def continuity_error(meta):
+    if meta["discontinuities"]:
+        return "Timing, frame count or discontinuity error"
+    if any((a != 0 and b != meta["frames"]) or b - a > RATE // 10 for a, b in meta["gaps"]):
+        return "Missing capture interval"
+    return None
+
+
+def validate(path, meta, session):
+    measured = inspect_route(path, meta, session)
+    error = continuity_error(meta)
+    if error:
+        raise ValueError(error)
     return measured
 
 

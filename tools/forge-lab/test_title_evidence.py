@@ -44,7 +44,7 @@ class Startup(unittest.TestCase):
             f.setparams((2, 2, 48000, 0, "NONE", "NONE"))
             f.writeframes(bytes(192000)+b"\x20\x00"*96000*(seconds-1))
         details = dict(image="game.exe", frames=seconds*48000, rate=48000, channels=2, startNs=10**9,
-                       stopNs=46*10**9, packets=100, gaps=[[0, 42000]], timestampErrors=0, discontinuities=[])
+                       stopNs=46*10**9, packets=100, gaps=[[0, 4200]], timestampErrors=0, discontinuities=[])
         details.update(self.changes)
         return details
 
@@ -53,13 +53,13 @@ class Startup(unittest.TestCase):
             probe.note("game running, pid 11")
             return probe.finish(self.session)
 
-    def test_bound_and_trim(self):
+    def test_bound_and_complete(self):
         result = self.run_probe()
-        self.assertEqual(result["capturedSeconds"], 44)
+        self.assertEqual(result["capturedSeconds"], 45)
         self.assertFalse(result["runtimeAccepted"])
         meta = json.loads(self.wav.with_suffix(".json").read_bytes())
-        self.assertEqual(meta["startupPaddingFrames"], 42000)
-        self.assertEqual(meta["startNs"], 2*10**9)
+        self.assertEqual(meta["status"], "complete")
+        self.assertEqual(meta["startNs"], 10**9)
         self.assertTrue(meta["shots"])
 
     def test_no_marker(self):
@@ -99,7 +99,32 @@ class Startup(unittest.TestCase):
         self.assertFalse(list((self.root / "audio").iterdir()))
 
     def test_dropped_interval(self):
-        self.changes.update(gaps=[[0, 42000], [96000, 96480]])
+        self.changes.update(gaps=[[0, 42000], [96000, 96480]], discontinuities=[98000])
+        result = self.run_probe()
+        self.assertEqual(result["status"], "partial")
+        self.assertFalse(self.wav.exists())
+        path = self.wav.with_suffix(".partial.wav")
+        meta = json.loads(path.with_suffix(".json").read_bytes())
+        self.assertEqual(meta["gaps"], self.changes["gaps"])
+        with self.assertRaises(ValueError):
+            title.recorder.validate(path, meta, self.session)
+        self.assertTrue(check.continuity(meta, dict(startSec=4, stopSec=42))["intervalUnbroken"])
+        self.assertFalse(check.continuity(meta, dict(startSec=2, stopSec=40))["intervalUnbroken"])
+
+    def test_diagnostic_is_not_promoted(self):
+        self.changes.update(gaps=[[0, 42000]])
+        path = Path(self.run_probe()["capture"])
+        self.assertEqual(path, self.wav.with_suffix(".partial.wav"))
+        with mock.patch.object(check, "pictures", return_value=dict(frameCoverage=True)), \
+                mock.patch.object(check, "soundtrack", return_value=dict(startSec=4, stopSec=42, audioMatched=True)):
+            report = check.compare(path, "empire", "one", 11, None)
+            self.assertTrue(report["intervalCandidate"])
+            self.assertFalse(report["evidenceReady"])
+            with self.assertRaises(ValueError):
+                check.compare(path, "commandos", "one", 11, None)
+
+    def test_bad_timestamps_leave_no_partial(self):
+        self.changes.update(timestampErrors=1, gaps=[[0, 42000]])
         with self.assertRaises(ValueError):
             self.run_probe()
         self.assertFalse(list((self.root / "audio").iterdir()))

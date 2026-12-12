@@ -8,7 +8,6 @@ import re
 import threading
 import time
 import uuid
-import wave
 
 from qa_locations import canonical_directory
 import record_game_audio as recorder
@@ -26,33 +25,6 @@ def _shot(pid, image):
         return capture.shoot(pid, image)
     except capture.CaptureError:
         return None  # Window creation can lag the PID.
-
-
-def _trim_start(file, meta):
-    """Remove only whole startup seconds covering known, contiguous leading padding."""
-    gaps = meta["gaps"]
-    if not gaps or gaps[0][0] != 0 or gaps[0][1] <= recorder.RATE // 10:
-        return file
-    rate = recorder.RATE
-    cut = (gaps[0][1]+rate-1)//rate
-    n = cut*rate
-    if (not 0 < cut < meta["requestedSeconds"] or any(a < n for a, _ in gaps[1:])
-            or meta["timestampErrors"] or meta["discontinuities"]):
-        raise ValueError("Invalid startup padding")
-    dest = file.with_name("aligned.wav")
-    with wave.open(str(file)) as src, dest.open("xb") as stream, wave.open(stream, "wb") as dst:
-        if ((src.getframerate(), src.getnchannels(), src.getsampwidth()) != (rate, 2, 2)
-                or src.getnframes() != meta["frames"] or any(src.readframes(gaps[0][1]))):
-            raise ValueError("Unexpected startup format or nonzero padding")
-        src.setpos(n)
-        dst.setparams(src.getparams())
-        while block := src.readframes(rate):
-            dst.writeframesraw(block)
-    meta.update(startupPaddingFrames=gaps[0][1], removedStartupSeconds=cut,
-                originalStartNs=meta["startNs"], startNs=meta["startNs"]+cut*10**9,
-                requestedSeconds=meta["requestedSeconds"]-cut, frames=meta["frames"]-n,
-                gaps=[[a-n, b-n] for a, b in gaps[1:]])
-    return dest
 
 
 class TitleProbe:
@@ -101,7 +73,7 @@ class TitleProbe:
             root.mkdir(exist_ok=True)
             canonical_directory(str(root))
             self.wav, self.json = (root / (self.label + ext) for ext in (".wav", ".json"))
-            if self.wav.exists() or self.json.exists():
+            if any((root / (self.label + ext)).exists() for ext in (".wav", ".json", ".partial.wav", ".partial.json")):
                 raise ValueError("Existing title evidence")
             tag = uuid.uuid4().hex
             folder = root / tag
@@ -147,17 +119,25 @@ class TitleProbe:
         if "error" in details or not shots:
             raise RuntimeError("Title recording or window capture unavailable")
         self.meta.update(details, shots=shots, missedWindows=missed)
-        ready = _trim_start(self.raw, self.meta)
-        self.meta.update(recorder.validate(ready, self.meta, self.session))
+        self.meta.update(recorder.inspect_route(self.raw, self.meta, self.session))
+        problem = recorder.continuity_error(self.meta)
+        if problem:
+            # Keep valid, isolated diagnostics only. No edits to the waveform,
+            # gap list, discontinuities, timestamps or regular evidence files.
+            self.wav = self.wav.with_suffix(".partial.wav")
+            self.json = self.json.with_suffix(".partial.json")
         self._check()
-        self.meta.update(status="complete", finishedUtc=timestamp())
-        os.link(ready, self.wav)
+        self.meta.update(status="partial" if problem else "complete", continuityError=problem,
+                         finishedUtc=timestamp())
+        os.link(self.raw, self.wav)
         self.linked = True
         self._check()
         recorder.publish(self.json, self.meta)
         self.complete = True
         return dict(capture=str(self.wav), frameCount=len(shots), missedWindows=missed,
-                    capturedSeconds=self.meta["requestedSeconds"], runtimeAccepted=False)
+                    capturedSeconds=self.meta["requestedSeconds"], runtimeAccepted=False,
+                    status=self.meta["status"], continuityError=problem, gaps=self.meta["gaps"],
+                    discontinuities=self.meta["discontinuities"])
 
     def __exit__(self, *args):
         self.abort.set()
@@ -165,7 +145,6 @@ class TitleProbe:
         if self.folder:
             canonical_directory(str(self.folder))
             self.raw.unlink(missing_ok=True)
-            (self.folder / "aligned.wav").unlink(missing_ok=True)
             if not self.complete:
                 if self.linked:
                     self.wav.unlink(missing_ok=True)
