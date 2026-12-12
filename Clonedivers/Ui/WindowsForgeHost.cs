@@ -54,6 +54,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
     DateTimeOffset? sessionStartUtc;
     string? lastProcessedSessionKey;
     CrashTriageResult? lastTriage;
+    readonly ForgeDiagnosticsTracker diagnostics = new();
     AppRelease? launcherRelease;
 
     internal Func<bool> IsGameProcessRunning { get; set; } = Game.IsRunning;
@@ -666,7 +667,9 @@ public sealed class WindowsForgeHost : IForgeUiHost
             SquidSkin: preferences.SquidSkin,
             HostTheaterPreset: preferences.HostTheaterPreset,
             PlayWithoutAccountSync: CanPlayWithoutSync,
-            GalacticWar: lastStatus?.GalacticWar ?? preferences.GalacticWar ?? "hellforge");
+            GalacticWar: lastStatus?.GalacticWar ?? preferences.GalacticWar ?? "hellforge",
+            DiagnosticsRevision: diagnostics.Observe(lastAccountOwner, lastAccount?.Captured, lastAccount?.Message,
+                lastStatus, lastTriage?.SessionId, failureDetail ?? lastError ?? captureBlock, checkingUpdates, updateMessage));
     }
 
     (string Badge, ForgeHeroTone BadgeTone, string Headline, string Detail, string Cta, bool Enabled, ForgeHeroTone CtaTone, string? Secondary) ResolveHomePresentation()
@@ -2058,12 +2061,16 @@ public sealed class WindowsForgeHost : IForgeUiHost
 
     public async Task<ForgeDiagnosticsState> GetDiagnosticsAsync(CancellationToken ct = default)
     {
+        var context = GetHomeState().DiagnosticsContext;
         var installRoot = preferences.InstallRoot;
         bool hasInstall = installRoot != null && !installationMissing;
         var disk = hasInstall
             ? await Task.Run(() => ForgeDiskManager.Analyze(installRoot), ct)
             : new ForgeDiskAnalysis(0, 0, 0, 0, 0, 0, 0);
 
+        ct.ThrowIfCancellationRequested();
+        if (context != GetHomeState().DiagnosticsContext)
+            throw new InvalidOperationException("Settings changed while the disk report was loading.");
         var triage = lastTriage ?? (hasInstall ? CrashTriage.AnalyzeLastSession(installRoot, lastStatus, CurrentConcreteTier()) : null);
         var matchHash = ComputeSquadMatchHash();
         var discordReport = DiscordReportFormatter.Format(
@@ -2208,10 +2215,13 @@ public sealed class WindowsForgeHost : IForgeUiHost
 
     public async Task<string?> SaveSupportReportAsync()
     {
+        var context = GetHomeState().DiagnosticsContext;
         var diag = await GetDiagnosticsAsync();
         var suggested = $"clonedivers-support-{DateTime.Now:yyyyMMdd-HHmmss}.txt";
         var path = await saveFileAsync("Save Clonedivers support report", suggested);
         if (string.IsNullOrWhiteSpace(path)) return null;
+        if (context != GetHomeState().DiagnosticsContext)
+            throw new InvalidOperationException("Settings changed. Review the current report before saving.");
         await File.WriteAllTextAsync(path, diag.RawReportText);
         return path;
     }

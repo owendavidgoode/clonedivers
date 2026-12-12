@@ -61,7 +61,42 @@ public sealed record ForgeHomeState(
     string SquidSkin = "mixed-covenant",
     string HostTheaterPreset = "clone-wars",
     bool PlayWithoutAccountSync = false,
-    string GalacticWar = "hellforge");
+    string GalacticWar = "hellforge",
+    long DiagnosticsRevision = 0)
+{
+    // Progress, notifications and local sound/tray preferences do not affect a report.
+    internal ForgeDiagnosticsContext DiagnosticsContext => new(
+        InstallRoot, HasInstallation, AccountImported, IsBusy, IsSessionRunning, ControlsLocked, IsModeAppliedOnDisk,
+        Mode, EnemySkin, SquidSkin, DeltaSquad, Covenant, Texture, AutoPerformanceTier, PerformanceTier, SquadMatchHash,
+        HostTheaterPreset, HostChaosIntensity, HostHeavySeaf, HostFasterCorpseCleanup, PlayWithoutAccountSync, DiagnosticsRevision);
+}
+
+internal readonly record struct ForgeDiagnosticsContext(
+    string? Root, bool Installed, bool Imported, bool Busy, bool Running, bool Locked, bool ModeApplied,
+    string Mode, string EnemySkin, string SquidSkin, bool DeltaSquad, bool Covenant, string Texture,
+    bool AutoTier, string Tier, string Match, string Theater, string Chaos, string Heavy, bool CorpseCleanup,
+    bool WithoutSync, long Revision);
+
+// Keep the account identity in the host. Only the revision crosses the UI boundary.
+internal sealed class ForgeDiagnosticsTracker
+{
+    readonly record struct Inputs(string? Owner, bool? Captured, string? AccountSummary, HellForgeStatus? Status,
+        string? Session, string? Issue, bool CheckingUpdates, string? UpdateMessage);
+    Inputs? previous;
+    long revision;
+
+    public long Observe(string? owner, bool? captured, string? accountSummary, HellForgeStatus? status,
+        string? session, string? issue, bool checkingUpdates, string? updateMessage)
+    {
+        var current = new Inputs(owner, captured, accountSummary, status, session, issue, checkingUpdates, updateMessage);
+        if (previous != current)
+        {
+            previous = current;
+            revision++;
+        }
+        return revision;
+    }
+}
 
 public sealed record ForgeSetupState(
     int Step, // 1..4

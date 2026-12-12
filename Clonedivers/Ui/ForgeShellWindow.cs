@@ -2069,19 +2069,22 @@ public sealed class ForgeShellWindow : Window
         settingsVerifyRepairButton.BorderBrush = ForgeTheme.ClonesAccent;
         settingsVerifyRepairButton.Foreground = ForgeTheme.ClonesAccent;
 
-        settingsOpenFolderButton.Click += (_, _) => host.OpenInstallFolder();
-        settingsLocateButton.Click += async (_, _) => { await host.LocateInstallAsync(); await LoadSettingsDiagnosticsAsync(); };
-        settingsManagerButton.Click += async (_, _) => await host.OpenManagerAsync();
-        settingsGuidedSetupButton.Click += async (_, _) => { showingSettings = false; settingsOverlay.IsVisible = false; await host.EnterSetupAsync(); };
+        settingsOpenFolderButton.Click += (_, _) => { if (CanUseSettings(settingsOpenFolderButton)) host.OpenInstallFolder(); };
+        settingsLocateButton.Click += async (_, _) => await RunSettingsActionAsync(settingsLocateButton, host.LocateInstallAsync);
+        settingsManagerButton.Click += async (_, _) => { if (CanUseSettings(settingsManagerButton)) await host.OpenManagerAsync(); };
+        settingsGuidedSetupButton.Click += async (_, _) =>
+        {
+            if (!CanUseSettings(settingsGuidedSetupButton)) return;
+            showingSettings = settingsOverlay.IsVisible = false;
+            await host.EnterSetupAsync();
+        };
         settingsCleanCacheButton.Click += async (_, _) =>
         {
             UiSoundEffects.PlayButtonBlip();
-            settingsCleanCacheButton.IsEnabled = false;
             settingsCleanCacheButton.Content = "Cleaning…";
             try
             {
-                await host.CleanCacheAsync();
-                await LoadSettingsDiagnosticsAsync();
+                await RunSettingsActionAsync(settingsCleanCacheButton, host.CleanCacheAsync);
             }
             finally
             {
@@ -2090,13 +2093,19 @@ public sealed class ForgeShellWindow : Window
         };
         settingsVerifyRepairButton.Click += async (_, _) =>
         {
+            if (!CanUseSettings(settingsVerifyRepairButton)) return;
             UiSoundEffects.PlayButtonBlip();
             showingSettings = false;
             settingsOverlay.IsVisible = false;
             await host.VerifyAndRepairAsync();
         };
-        settingsSyncAccountButton.Click += async (_, _) => { showingSettings = false; settingsOverlay.IsVisible = false; await host.SyncAccountFromSettingsAsync(); };
-        settingsCheckUpdatesButton.Click += async (_, _) => { await host.CheckUpdatesAsync(); await LoadSettingsDiagnosticsAsync(); };
+        settingsSyncAccountButton.Click += async (_, _) =>
+        {
+            if (!CanUseSettings(settingsSyncAccountButton)) return;
+            showingSettings = settingsOverlay.IsVisible = false;
+            await host.SyncAccountFromSettingsAsync();
+        };
+        settingsCheckUpdatesButton.Click += async (_, _) => await RunSettingsActionAsync(settingsCheckUpdatesButton, host.CheckUpdatesAsync);
 
         settingsSfxCheck.IsCheckedChanged += (_, _) =>
         {
@@ -2126,30 +2135,34 @@ public sealed class ForgeShellWindow : Window
 
         settingsCopyReportButton.Click += async (_, _) =>
         {
+            if (!CanUseSettings(settingsCopyReportButton) || string.IsNullOrWhiteSpace(latestDiscordReport)) return;
+            var request = diagnosticsRequest;
             UiSoundEffects.PlayButtonBlip();
             try
             {
                 if (Clipboard is { } cb)
                 {
-                    var text = !string.IsNullOrWhiteSpace(latestDiscordReport) ? latestDiscordReport : (settingsReportBox.Text ?? "");
-                    await cb.SetTextAsync(text);
+                    await cb.SetTextAsync(latestDiscordReport);
+                    if (!CurrentSettings(request)) return;
                     settingsCopyReportButton.Content = "Copied for Discord!";
                     await Task.Delay(1600);
-                    settingsCopyReportButton.Content = "Copy Report";
+                    if (CurrentSettings(request)) settingsCopyReportButton.Content = "Copy Report";
                 }
             }
-            catch (Exception ex) { settingsUpdateNote.Text = "Couldn't copy to clipboard: " + ex.Message; }
+            catch (Exception ex) { if (CurrentSettings(request)) settingsUpdateNote.Text = "Couldn't copy to clipboard: " + ex.Message; }
         };
         settingsSaveReportButton.Click += async (_, _) =>
         {
+            if (!CanUseSettings(settingsSaveReportButton)) return;
+            var request = diagnosticsRequest;
             UiSoundEffects.PlayButtonBlip();
             try
             {
                 var saved = await host.SaveSupportReportAsync();
-                if (!string.IsNullOrWhiteSpace(saved))
+                if (CurrentSettings(request) && !string.IsNullOrWhiteSpace(saved))
                     settingsUpdateNote.Text = "Support report saved to " + saved;
             }
-            catch (Exception ex) { settingsUpdateNote.Text = "Couldn't save report: " + ex.Message; }
+            catch (Exception ex) { if (CurrentSettings(request)) settingsUpdateNote.Text = "Couldn't save report: " + ex.Message; }
         };
 
         var installCard = new Border
@@ -2498,12 +2511,38 @@ public sealed class ForgeShellWindow : Window
     }
 
     int diagnosticsRequest;
+    ForgeDiagnosticsContext? diagnosticsContext;
+
+    bool CurrentSettings(int request)
+    {
+        if (request != diagnosticsRequest || !showingSettings || !settingsOverlay.IsVisible) return false;
+        if (diagnosticsContext == host.GetHomeState().DiagnosticsContext) return true;
+        // A click or completed task can beat the host's queued refresh.
+        _ = LoadSettingsDiagnosticsAsync();
+        return false;
+    }
+
+    bool CanUseSettings(Button button) => button.IsEnabled && CurrentSettings(diagnosticsRequest);
+
+    async Task RunSettingsActionAsync(Button button, Func<Task> action)
+    {
+        if (!CanUseSettings(button)) return;
+        int request = diagnosticsRequest;
+        button.IsEnabled = false;
+        try { await action(); }
+        finally
+        {
+            // A state notification may have already requested the new report.
+            if (request == diagnosticsRequest && showingSettings) await LoadSettingsDiagnosticsAsync();
+        }
+    }
 
     async Task LoadSettingsDiagnosticsAsync()
     {
-        if (!settingsOverlay.IsVisible) return;
+        if (!showingSettings || !settingsOverlay.IsVisible) return;
         var request = ++diagnosticsRequest;
         var home = host.GetHomeState();
+        diagnosticsContext = home.DiagnosticsContext;
         updatingControls = true;
         try
         {
@@ -2513,6 +2552,8 @@ public sealed class ForgeShellWindow : Window
             settingsAccountSummary.Text = settingsDiskUsageText.Text = settingsUpdateNote.Text = "";
             settingsHealthWrap.Children.Clear();
             settingsReportBox.Text = latestDiscordReport = "";
+            settingsCopyReportButton.Content = "Copy Report";
+            settingsLocateButton.IsEnabled = !home.ControlsLocked && !home.IsBusy && !home.IsSessionRunning;
             settingsSfxCheck.IsChecked = home.SoundEffectsEnabled;
             settingsTrayCheck.IsChecked = home.MinimizeToTray;
             settingsDiscordCheck.IsChecked = null;
@@ -2528,17 +2569,24 @@ public sealed class ForgeShellWindow : Window
         try { diag = await host.GetDiagnosticsAsync(); }
         catch (Exception)
         {
-            if (request == diagnosticsRequest && settingsOverlay.IsVisible)
+            if (CurrentSettings(request))
                 settingsInstallPath.Text = "Diagnostics unavailable. Reopen Settings to retry.";
             return;
         }
-        if (request != diagnosticsRequest || !settingsOverlay.IsVisible) return;
+        if (!CurrentSettings(request)) return;
         home = host.GetHomeState();
+        if (diag.InstallRoot != home.InstallRoot)
+        {
+            settingsInstallPath.Text = "Installation changed. Reopen Settings to retry.";
+            return;
+        }
+        bool idle = !home.ControlsLocked && !home.IsBusy && !home.IsSessionRunning;
         updatingControls = true;
         try
         {
             settingsDiscordCheck.IsEnabled = true;
-            settingsCopyReportButton.IsEnabled = settingsSaveReportButton.IsEnabled = true;
+            settingsCopyReportButton.IsEnabled = !string.IsNullOrWhiteSpace(diag.DiscordReportText);
+            settingsSaveReportButton.IsEnabled = !string.IsNullOrWhiteSpace(diag.RawReportText);
             settingsInstallPath.Text = diag.InstallRoot ?? "No HellForge folder selected";
             settingsDiskUsageText.Text = diag.DiskUsageSummary;
             settingsDiskUsageText.IsVisible = !string.IsNullOrWhiteSpace(diag.DiskUsageSummary);
@@ -2546,12 +2594,12 @@ public sealed class ForgeShellWindow : Window
             settingsUpdateNote.Text = diag.UpdateMessage ?? $"Launcher v{diag.AppVersion}";
             settingsUpdateNote.IsVisible = true;
             settingsOpenFolderButton.IsEnabled = !string.IsNullOrWhiteSpace(diag.InstallRoot);
-            settingsManagerButton.IsEnabled = diag.CanOpenManager;
+            settingsManagerButton.IsEnabled = idle && diag.CanOpenManager;
             settingsGuidedSetupButton.IsVisible = host.SupportsEmbeddedSetup;
-            settingsGuidedSetupButton.IsEnabled = diag.CanOpenSetup;
-            settingsCleanCacheButton.IsEnabled = diag.CanCleanCache;
-            settingsVerifyRepairButton.IsEnabled = diag.CanVerifyAndRepair;
-            settingsSyncAccountButton.IsEnabled = diag.CanSyncAccount;
+            settingsGuidedSetupButton.IsEnabled = idle && diag.CanOpenSetup;
+            settingsCleanCacheButton.IsEnabled = idle && diag.CanCleanCache;
+            settingsVerifyRepairButton.IsEnabled = idle && diag.CanVerifyAndRepair;
+            settingsSyncAccountButton.IsEnabled = idle && diag.CanSyncAccount;
             settingsCheckUpdatesButton.IsEnabled = diag.CanCheckUpdates && !diag.IsCheckingUpdates;
             settingsCheckUpdatesButton.Content = diag.IsCheckingUpdates ? "Checking…" : "Check Updates";
 
@@ -2572,7 +2620,7 @@ public sealed class ForgeShellWindow : Window
             }
 
             latestDiscordReport = diag.DiscordReportText;
-            settingsReportBox.Text = !string.IsNullOrWhiteSpace(diag.DiscordReportText) ? diag.DiscordReportText : diag.RawReportText;
+            settingsReportBox.Text = latestDiscordReport;
         }
         finally { updatingControls = false; }
     }
@@ -2586,6 +2634,8 @@ public sealed class ForgeShellWindow : Window
         whatsNewOverlay.IsVisible = showingWhatsNew;
 
         var home = host.GetHomeState();
+        if (showingSettings && diagnosticsContext != home.DiagnosticsContext)
+            _ = LoadSettingsDiagnosticsAsync();
         minimizeToTrayActive = home.MinimizeToTray;
         headerSubtitle.Text = home.PlatformTag;
         AutomationProperties.SetName(muteButton, home.SoundEffectsEnabled ? "Mute sound effects" : "Unmute sound effects");

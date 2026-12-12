@@ -175,6 +175,17 @@ internal static class LauncherRedesignTests
         check(plan.Local.Count == 1 && plan.Missing.Count == 1 && planProgress.Any(x => x.Stage == "Scanning local cache") && planProgress.Any(x => x.Stage == "Verifying cached files" && x.ItemCount == 2),
             "HellForgePack.PlanAsync emits structured scanning and verification OperationProgress");
 
+        var diagnosticsTracker = new ForgeDiagnosticsTracker();
+        var firstRevision = diagnosticsTracker.Observe("fixture-a", true, "ready", null, "same", null, false, null);
+        check(diagnosticsTracker.Observe("fixture-a", true, "ready", null, "same", null, false, null) == firstRevision,
+            "identical diagnostics polls retain the active revision");
+        var nextRevision = diagnosticsTracker.Observe("fixture-b", true, "ready", null, "same", null, false, null);
+        check(nextRevision != firstRevision, "owners with identical account captions are distinct");
+        var closedRevision = diagnosticsTracker.Observe("fixture-b", true, "ready", null, "new", null, false, null);
+        check(closedRevision != nextRevision, "a new session invalidates previous support details");
+        check(diagnosticsTracker.Observe("fixture-a", true, "ready", null, "same", null, false, null) > closedRevision,
+            "returning to the first owner does not reuse a stale response");
+
         // 8. PreviewForgeHost covers all 17 presets cleanly without throwing
         check(PreviewForgeHost.AllPresets.Length == 17, "PreviewForgeHost defines all 17 Milestone 1 visual QA presets");
         foreach (var preset in PreviewForgeHost.AllPresets)
@@ -183,6 +194,14 @@ internal static class LauncherRedesignTests
             var home = host.GetHomeState();
             var setup = host.GetSetupState();
             var diag = await host.GetDiagnosticsAsync();
+            var current = home.DiagnosticsContext;
+            check((home with { SoundEffectsEnabled = !home.SoundEffectsEnabled, MinimizeToTray = !home.MinimizeToTray }).DiagnosticsContext == current &&
+                  (home with { AccountImported = !home.AccountImported }).DiagnosticsContext != current &&
+                  (home with { IsSessionRunning = !home.IsSessionRunning }).DiagnosticsContext != current &&
+                  (home with { InstallRoot = "another-root" }).DiagnosticsContext != current &&
+                  (home with { Mode = "different" }).DiagnosticsContext != current &&
+                  (home with { DiagnosticsRevision = home.DiagnosticsRevision + 1 }).DiagnosticsContext != current,
+                $"Settings context tracks installation, account and session changes in {preset} without sound/tray churn");
             check(!string.IsNullOrWhiteSpace(home.Headline) &&
                   !string.IsNullOrWhiteSpace(setup.Headline) &&
                   diag.HealthChecks.Count > 0 &&

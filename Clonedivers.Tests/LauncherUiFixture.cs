@@ -61,6 +61,7 @@ internal static class LauncherUiFixture
                         "temporary preferences preserve mute, integrations and manual tier after reopening");
                     await Exercise(window, preview);
                     await DelayedSettings();
+                    await SettingsContextChanges();
                     await AccessibleSelections();
                     await KeyboardReentry(output);
                     StaleDrawerActions();
@@ -163,14 +164,30 @@ internal static class LauncherUiFixture
         public int Applies, Accepts, Dismissals;
         public ForgeHomeState? State;
         public Task<ForgeDiagnosticsState>? Diagnostics;
+        public int DiagnosticsReads, SupportSaves;
+        public void Publish(ForgeHomeState next)
+        {
+            State = next;
+            // The preview raises StateChanged synchronously and never writes preferences.
+            preview.SetMinimizeToTray(next.MinimizeToTray);
+        }
         public bool SimulateClose, AllowClose;
         public TaskCompletionSource ShutdownDone { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ActionDone { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<WhatsNewResult> Held { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            if (method!.Name == nameof(IForgeUiHost.GetDiagnosticsAsync) && Diagnostics != null) return Diagnostics;
+            if (method!.Name == nameof(IForgeUiHost.GetDiagnosticsAsync) && Diagnostics != null)
+            {
+                DiagnosticsReads++;
+                return Diagnostics;
+            }
             if (method.Name == nameof(IForgeUiHost.GetHomeState) && State != null) return State;
+            if (method.Name == nameof(IForgeUiHost.SaveSupportReportAsync))
+            {
+                SupportSaves++;
+                return Task.FromResult<string?>(null);
+            }
             if (method.Name == "get_IsPreview" && SimulateClose) return false;
             if (method.Name == nameof(IForgeUiHost.CanClose) && SimulateClose)
             {
@@ -460,18 +477,20 @@ internal static class LauncherUiFixture
             sound.IsChecked = false;
             Trace(settings, sound, "muted-while-loading");
             Check(sound.IsFocused && !host.GetHomeState().SoundEffectsEnabled, "mute can change during the initial request");
-            held.SetResult(diag with { InstallRoot = "initial", SoundEffectsEnabled = true });
+            held.SetResult(diag with { AccountSummary = "initial", SoundEffectsEnabled = true });
             await Drain();
-            Check(path.Text == "initial" && copy.IsEnabled && sound.IsChecked == false && sound.IsFocused,
+            Check(path.Text == diag.InstallRoot && Field<TextBlock>(settings, "settingsAccountSummary").Text == "initial" &&
+                  copy.IsEnabled && sound.IsChecked == false && sound.IsFocused,
                 "completed diagnostics preserve current mute and focus");
             settings.HandleShortcutKey(Key.Escape);
             var opener = Field<Button>(settings, "settingsButton");
             opener.Focus(NavigationMethod.Tab);
-            proxy.Diagnostics = Task.FromResult(diag with { InstallRoot = "reopened" });
+            proxy.Diagnostics = Task.FromResult(diag with { AccountSummary = "reopened" });
             Click(opener);
             await Drain();
             Trace(settings, close, "reopened-settings");
-            Check(path.Text == "reopened" && sound.IsChecked == false && close.IsFocused &&
+            Check(path.Text == diag.InstallRoot && Field<TextBlock>(settings, "settingsAccountSummary").Text == "reopened" &&
+                  sound.IsChecked == false && close.IsFocused &&
                   settings.HandleShortcutKey(Key.Escape) && opener.IsFocused, "settings reopen preserves mute and returns focus");
         }
         finally { settings.Close(); }
@@ -583,6 +602,135 @@ internal static class LauncherUiFixture
         finally { w.Close(); }
     }
 
+    // Change the account while the same drawer remains open. No live profile,
+    // manager, clipboard, disk analysis or current Windows account is consulted.
+    static async Task SettingsContextChanges()
+    {
+        var host = DispatchProxy.Create<IForgeUiHost, OfflineHost>();
+        var proxy = (OfflineHost)host;
+        var baseline = host.GetHomeState() with
+        {
+            AccountImported = true, InstallRoot = @"D:\FixtureA", HasInstallation = true,
+            IsSessionRunning = false, IsBusy = false, ControlsLocked = false
+        };
+        var initial = (await host.GetDiagnosticsAsync()) with
+        {
+            InstallRoot = baseline.InstallRoot,
+            AccountSummary = "fixture account A", RawReportText = "private A",
+            DiscordReportText = "share A", CanSyncAccount = true
+        };
+        proxy.State = baseline;
+        proxy.Diagnostics = Task.FromResult(initial);
+        var w = new ForgeShellWindow(host);
+        static async Task Drain() => await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        try
+        {
+            w.Show();
+            await Drain();
+            var opener = Field<Button>(w, "settingsButton");
+            var summary = Field<TextBlock>(w, "settingsAccountSummary");
+            var report = Field<Avalonia.Controls.TextBox>(w, "settingsReportBox");
+            var sync = Field<Button>(w, "settingsSyncAccountButton");
+            var copy = Field<Button>(w, "settingsCopyReportButton");
+            var save = Field<Button>(w, "settingsSaveReportButton");
+            var mute = Field<Avalonia.Controls.CheckBox>(w, "settingsSfxCheck");
+            var tray = Field<Avalonia.Controls.CheckBox>(w, "settingsTrayCheck");
+            bool Cleared() => string.IsNullOrEmpty(summary.Text) && string.IsNullOrEmpty(report.Text) &&
+                string.IsNullOrEmpty(Field<string>(w, "latestDiscordReport")) &&
+                !sync.IsEnabled && !copy.IsEnabled && !save.IsEnabled && mute.IsEnabled && tray.IsEnabled;
+
+            opener.Focus(NavigationMethod.Tab);
+            opener.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await Drain();
+            Check(w.IsSettingsOpen && summary.Text == initial.AccountSummary && report.Text == "share A" &&
+                  copy.IsEnabled && save.IsEnabled && sync.IsEnabled, "verified mock diagnostics available before transition");
+            var first = proxy.DiagnosticsReads;
+            proxy.Publish(baseline with { SoundEffectsEnabled = !baseline.SoundEffectsEnabled });
+            await Drain();
+            Check(proxy.DiagnosticsReads == first && summary.Text == initial.AccountSummary,
+                  "unrelated preference update does not restart disk analysis");
+
+            var stale = new TaskCompletionSource<ForgeDiagnosticsState>();
+            proxy.Diagnostics = stale.Task;
+            proxy.Publish(baseline with { AccountImported = false });
+            await Drain();
+            Check(w.IsSettingsOpen && Cleared(), "losing account clears the displayed report, actions and cached copy immediately");
+            var second = proxy.DiagnosticsReads;
+            proxy.Publish(baseline with { AccountImported = false });
+            await Drain();
+            Check(proxy.DiagnosticsReads == second, "repeated identical state does not issue duplicate diagnostics");
+
+            var pending = new TaskCompletionSource<ForgeDiagnosticsState>();
+            var replacement = baseline with { InstallRoot = @"D:\FixtureB" };
+            proxy.Diagnostics = pending.Task;
+            proxy.Publish(replacement);
+            await Drain();
+            stale.SetResult(initial with { AccountSummary = "outdated account", DiscordReportText = "outdated report" });
+            await Drain();
+            Check(Cleared(), "late first-root response does not re-enable account controls");
+            var current = initial with
+            {
+                InstallRoot = replacement.InstallRoot, AccountSummary = "fixture account B",
+                DiscordReportText = "share B", CanSyncAccount = false
+            };
+            pending.SetResult(current);
+            await Drain();
+            Check(summary.Text == current.AccountSummary && report.Text == "share B" &&
+                  !sync.IsEnabled && copy.IsEnabled, "latest root supplies the account and permissions");
+
+            var next = new TaskCompletionSource<ForgeDiagnosticsState>();
+            proxy.Diagnostics = next.Task;
+            var newOwner = replacement with { DiagnosticsRevision = replacement.DiagnosticsRevision + 1 };
+            proxy.Publish(newOwner);
+            await Drain();
+            Check(Cleared(), "same-root imported-to-imported replacement invalidates the previous account");
+            next.SetResult(current with { AccountSummary = "fixture account C", DiscordReportText = "share C" });
+            await Drain();
+            Check(summary.Text == "fixture account C" && report.Text == "share C",
+                  "same-root owner revision refreshes visible diagnostics");
+
+            // A click can arrive before the UI queue drains the new state.
+            var noShare = new TaskCompletionSource<ForgeDiagnosticsState>();
+            proxy.Diagnostics = noShare.Task;
+            var changed = newOwner with { DiagnosticsRevision = newOwner.DiagnosticsRevision + 1 };
+            proxy.Publish(changed);
+            save.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Check(proxy.SupportSaves == 0 && Cleared(), "the previous account's Save action cannot win a queued refresh");
+            noShare.SetResult(current with { RawReportText = "local only", DiscordReportText = "" });
+            await Drain();
+            Check(!copy.IsEnabled && save.IsEnabled && string.IsNullOrEmpty(report.Text) &&
+                  string.IsNullOrEmpty(Field<string>(w, "latestDiscordReport")),
+                  "a missing shareable report never falls back to raw diagnostics");
+
+            var duringSession = changed with { IsSessionRunning = true, ControlsLocked = true };
+            proxy.Diagnostics = Task.FromResult(current with { CanSyncAccount = true, CanVerifyAndRepair = true, CanCleanCache = true });
+            proxy.Publish(duringSession);
+            await Drain();
+            Check(!sync.IsEnabled && !Field<Button>(w, "settingsCleanCacheButton").IsEnabled &&
+                  !Field<Button>(w, "settingsVerifyRepairButton").IsEnabled && !Field<Button>(w, "settingsLocateButton").IsEnabled,
+                  "the current running state overrides idle capabilities in a returned report");
+            proxy.Diagnostics = Task.FromResult(initial);
+            proxy.Publish(changed);
+            await Drain();
+            Check(Cleared() && Field<TextBlock>(w, "settingsInstallPath").Text!.Contains("Installation changed"),
+                  "a current request cannot publish a report for a different root");
+            var running = new TaskCompletionSource<ForgeDiagnosticsState>();
+            proxy.Diagnostics = running.Task;
+            proxy.Publish(duringSession);
+            await Drain();
+            Check(!sync.IsEnabled && !Field<Button>(w, "settingsCleanCacheButton").IsEnabled &&
+                  !Field<Button>(w, "settingsVerifyRepairButton").IsEnabled,
+                  "in-session transition disables idle-only actions without waiting for analysis");
+            Check(w.HandleShortcutKey(Key.Escape) && !w.IsSettingsOpen,
+                  "dismissal still works during a context change");
+            running.SetResult(initial);
+            await Drain();
+            Check(!w.IsSettingsOpen && summary.Text != initial.AccountSummary,
+                  "closed settings ignore obsolete session results");
+        }
+        finally { w.Close(); }
+    }
+
     static async Task DelayedSettings()
     {
         var host = DispatchProxy.Create<IForgeUiHost, OfflineHost>();
@@ -619,13 +767,13 @@ internal static class LauncherUiFixture
             Check(!host.GetHomeState().SoundEffectsEnabled && AutomationProperties.GetName(mute)!.Contains("Unmute sound effects"),
                 "mute updates its accessible action before settings reopen");
             Open(second);
-            second.SetResult(diag with { InstallRoot = "second", SoundEffectsEnabled = false, CanSyncAccount = false, DiscordRpcEnabled = false });
+            second.SetResult(diag with { InstallRoot = host.GetHomeState().InstallRoot, SoundEffectsEnabled = false, CanSyncAccount = false, DiscordRpcEnabled = false });
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-            Check(state.Text == "second" && discord.IsEnabled && !sync.IsEnabled && sound.IsChecked == false,
+            Check(state.Text == host.GetHomeState().InstallRoot && discord.IsEnabled && !sync.IsEnabled && sound.IsChecked == false,
                 "fresh diagnostics apply current policy");
             first.SetResult(diag with { InstallRoot = "first", CanSyncAccount = true, DiscordRpcEnabled = true });
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-            Check(state.Text == "second" && !sync.IsEnabled && sound.IsChecked == false && discord.IsChecked == false,
+            Check(state.Text == host.GetHomeState().InstallRoot && !sync.IsEnabled && sound.IsChecked == false && discord.IsChecked == false,
                 "late diagnostics cannot restore older account or sync actions");
             w.HandleShortcutKey(Key.Escape);
             var failed = new TaskCompletionSource<ForgeDiagnosticsState>();

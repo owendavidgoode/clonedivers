@@ -35,6 +35,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
     DateTimeOffset? sessionStartUtc;
     string? lastProcessedSessionKey;
     CrashTriageResult? lastTriage;
+    readonly ForgeDiagnosticsTracker diagnostics = new();
     LauncherUpdateStatus? launcherUpdate;
     OperationProgress? activeProgress;
     string? failureDetail;
@@ -590,7 +591,10 @@ internal sealed class LinuxForgeHost : IForgeUiHost
             SquidSkin: preferences.SquidSkin,
             HostTheaterPreset: preferences.HostTheaterPreset,
             PlayWithoutAccountSync: preferences.PlayWithoutAccountSync,
-            GalacticWar: viewState?.Status.GalacticWar ?? preferences.GalacticWar ?? "hellforge");
+            GalacticWar: viewState?.Status.GalacticWar ?? preferences.GalacticWar ?? "hellforge",
+            DiagnosticsRevision: diagnostics.Observe(null, viewState?.Account?.Captured, viewState?.Account?.Message,
+                viewState?.Status, lastTriage?.SessionId, operations.FailureDetail ?? failureDetail ?? operations.Error ?? player?.Error,
+                checkingUpdates, updateMessage));
     }
 
     public ForgeSetupState GetSetupState() => throw new NotSupportedException("Linux uses native official setup.");
@@ -1137,6 +1141,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
 
     public async Task<ForgeDiagnosticsState> GetDiagnosticsAsync(CancellationToken ct = default)
     {
+        var context = GetHomeState().DiagnosticsContext;
         var st = player?.State?.Status;
         var installRoot = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
         bool hasInstall = !preview && !string.IsNullOrWhiteSpace(installRoot) && Directory.Exists(installRoot);
@@ -1146,6 +1151,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost
                 ? await Task.Run(() => ForgeDiskManager.Analyze(installRoot), ct)
                 : new ForgeDiskAnalysis(0, 0, 0, 0, 0, 0, 0);
 
+        ct.ThrowIfCancellationRequested();
+        if (context != GetHomeState().DiagnosticsContext)
+            throw new InvalidOperationException("Settings changed while the disk report was loading.");
         var matchHash = ComputeSquadMatchHash();
         var triage = lastTriage ?? (hasInstall ? CrashTriage.AnalyzeLastSession(installRoot, st, CurrentConcreteTier()) : null);
         var discordReport = DiscordReportFormatter.Format(new DiscordReportInput(
