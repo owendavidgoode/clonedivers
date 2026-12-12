@@ -15,7 +15,7 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9032740 &&
+        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9032738 &&
             SquadFingerprint.Compute(catalog) == "r23-6ead",
             "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-6ead");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
@@ -81,9 +81,9 @@ internal static class GameplayInstallTests
             dedicatedMelee.ContentHash == "193d45ed5a54cfbbc1cf00b0cb30ec006eafcef9add4898d249f1395ae41b43c" &&
             dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.8.zip",
             "Dedicated Melee Slot is optional with the exact 1.5.2-clonedivers.8 SDK-20 residency-gated release pins");
-        check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.6" && swLoc.Bytes == 26843 &&
-            swLoc.Sha256 == "2c7a7cf56abea22be264e86618382ec0996ec12ca37de9010aaf7df03e775f0f" &&
-            swLoc.ContentHash == "bbb3cdd9e3a692a324a1bd37c8a354b7e6efc552afd5d916c59d2d346edbc5ee" &&
+        check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.6" && swLoc.Bytes == 26841 &&
+            swLoc.Sha256 == "3ab4bb4e3688940987ba48898772e8072e33b0be3cb19b2c80b4cf61c0722ab6" &&
+            swLoc.ContentHash == "03aa220ce25031075d41c3bf344a9d6b77f164601815e1a8faf4ba2459c73af3" &&
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.6.zip",
             "Star Wars Localization Bridge is optional with the exact 0.2.6 intro and extraction radio captions, Death Star and Gonk Droid pins");
         check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.59" && chaos.Bytes == 259649 &&

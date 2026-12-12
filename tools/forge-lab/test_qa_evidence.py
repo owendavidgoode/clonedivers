@@ -29,10 +29,21 @@ class Evidence(unittest.TestCase):
             new["Id"] = f"build25480438-r{revision}"
             ref = qa.identity(new)
             next(a for a in new["Artifacts"] if "chaos-invasions" in a["Id"])["ContentHash"] = "8"*64
+            changed = qa.identity(new)
+            self.assertNotEqual(changed["gameplay"], ref["gameplay"])
+            if revision < 23:
+                self.assertEqual(changed["match"], ref["match"])
+            else:
+                self.assertNotEqual(changed["match"], ref["match"])
+                qa.check_identity(changed, [ref])
+            # A forced short-code collision is invalid regardless of the format.
             with self.assertRaisesRegex(ValueError, "match code"):
-                qa.check_identity(qa.identity(new), [ref])
+                qa.check_identity(dict(changed, match=ref["match"]), [ref])
             new["Id"] += "a"
             qa.check_identity(qa.identity(new), [ref])
+            cosmetic = deepcopy(new)
+            next(a for a in cosmetic["Artifacts"] if "gameplay false" in a["Source"].lower())["ContentHash"] = "9"*64
+            self.assertEqual(qa.identity(cosmetic), qa.identity(new))
 
     def test_disabled_extra_and_out_of_order(self) -> None:
         order = self.catalog["Order"] + [qa.PACKS["commandos"]]

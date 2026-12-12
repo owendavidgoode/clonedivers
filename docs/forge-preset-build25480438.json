@@ -200,10 +200,10 @@
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
       "Version": "0.2.6",
-      "ArchiveSha256": "2c7a7cf56abea22be264e86618382ec0996ec12ca37de9010aaf7df03e775f0f",
+      "ArchiveSha256": "3ab4bb4e3688940987ba48898772e8072e33b0be3cb19b2c80b4cf61c0722ab6",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.6.zip",
       "License": "Project-owned client-only SDK-20 code mod (0.2.6 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "bbb3cdd9e3a692a324a1bd37c8a354b7e6efc552afd5d916c59d2d346edbc5ee",
+      "NativeContentHash": "03aa220ce25031075d41c3bf344a9d6b77f164601815e1a8faf4ba2459c73af3",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Voice labels, mission terminology and matched opening captions (0.2.6, gameplay false, per-player)"
@@ -450,7 +450,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,032,740 B, r23-6ead). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,032,738 B, r23-6ead). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

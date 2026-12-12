@@ -85,9 +85,9 @@
       "Name": "Star Wars Localization Bridge",
       "Version": "0.2.6",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.6.zip",
-      "Bytes": 26843,
-      "Sha256": "2c7a7cf56abea22be264e86618382ec0996ec12ca37de9010aaf7df03e775f0f",
-      "ContentHash": "bbb3cdd9e3a692a324a1bd37c8a354b7e6efc552afd5d916c59d2d346edbc5ee",
+      "Bytes": 26841,
+      "Sha256": "3ab4bb4e3688940987ba48898772e8072e33b0be3cb19b2c80b4cf61c0722ab6",
+      "ContentHash": "03aa220ce25031075d41c3bf344a9d6b77f164601815e1a8faf4ba2459c73af3",
       "Source": "Voice labels, mission terminology and matched opening captions (0.2.6, gameplay false, per-player)",
       "Optional": true
     },
