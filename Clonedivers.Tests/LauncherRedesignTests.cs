@@ -186,13 +186,74 @@ internal static class LauncherRedesignTests
             "ForgeTacticalCopy.FormatHardwareDetectionLine formats concise GPU + Auto tier summary");
 
         // 13. Headless Avalonia ForgeShellWindow keyboard shortcuts (QA Bugfix #3), WindowIcon & error toast (QA Bugfix #4)
-        Avalonia.AppBuilder.Configure<ForgeAvaloniaApp>().UsePlatformDetect().SetupWithoutStarting();
+        RunDesktopFixture(keep => CheckWindows(area, check, keep));
+    }
+
+    // SetupWithoutStarting has no desktop lifetime to close test windows or stop
+    // the dispatcher. Keep its entire lifetime on one STA, off the worker pool.
+    internal static void RunDesktopFixture(Func<Func<ForgeShellWindow, ForgeShellWindow>, Task> exercise)
+    {
+        Exception? failure = null;
+        var ui = new Thread(() =>
+        {
+            try
+            {
+                Avalonia.AppBuilder.Configure<ForgeAvaloniaApp>().UsePlatformDetect().SetupWithoutStarting();
+                var dispatcher = Avalonia.Threading.Dispatcher.UIThread;
+                var windows = new Stack<ForgeShellWindow>();
+                int pending = 0;
+                bool stopped = false;
+                dispatcher.ShutdownFinished += (_, _) => stopped = true;
+                try
+                {
+                    Avalonia.Threading.AvaloniaSynchronizationContext.InstallIfNeeded();
+                    var task = exercise(window =>
+                    {
+                        dispatcher.VerifyAccess();
+                        windows.Push(window);
+                        pending++;
+                        window.Closed += (_, _) => pending--;
+                        return window;
+                    });
+                    // Pump only the test dispatcher until async UI checks finish.
+                    while (!task.IsCompleted)
+                    {
+                        dispatcher.RunJobs();
+                        Thread.Sleep(5);
+                    }
+                    task.GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    try
+                    {
+                        while (windows.TryPop(out var window)) window.Close();
+                        dispatcher.RunJobs();
+                    }
+                    finally { dispatcher.InvokeShutdown(); }
+                }
+                if (pending != 0 || !stopped)
+                    throw new InvalidOperationException($"Launcher UI cleanup incomplete: pending={pending}, stopped={stopped}");
+                Console.WriteLine("Launcher test windows closed and dispatcher stopped.");
+            }
+            catch (Exception ex) { failure = ex; }
+        }) { Name = "Launcher test UI", IsBackground = true };
+        ui.SetApartmentState(ApartmentState.STA);
+        ui.Start();
+        if (!ui.Join(TimeSpan.FromMinutes(2)))
+            throw new TimeoutException("Launcher test UI did not finish and shut down.");
+        if (failure != null) throw new InvalidOperationException("Launcher test UI failed.", failure);
+    }
+
+    internal static async Task CheckWindows(string area, Action<bool, string> check,
+        Func<ForgeShellWindow, ForgeShellWindow> keep)
+    {
         await ForgeUpgradeRoutingTests.Run(area, check);
         AccessibilityIntegrationTests.Keyboard(check);
         var uiHost = new PreviewForgeHost("customize");
         ForgeConfirmRequest? seenReq = null;
         Func<ForgeConfirmRequest, Task<bool>>? capturedConfirm = null;
-        var shellWin = new ForgeShellWindow(uiHost, "customize");
+        var shellWin = keep(new ForgeShellWindow(uiHost, "customize"));
         check(shellWin.Icon != null, "ForgeShellWindow sets explicit cross-platform WindowIcon");
         check(!shellWin.IsAdvancedExpanded, "ForgeShellWindow Customize drawer keeps Advanced section collapsed by default");
 
@@ -253,7 +314,7 @@ internal static class LauncherRedesignTests
             check(winHost.GetHomeState().MinimizeToTray, "WindowsForgeHost populates ForgeHomeState.MinimizeToTray from saved preferences on startup (H4)");
         }
         var trayField = typeof(ForgeShellWindow).GetField("minimizeToTrayActive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        var startupTrayWin = new ForgeShellWindow(trayHost);
+        var startupTrayWin = keep(new ForgeShellWindow(trayHost));
         check((bool)trayField.GetValue(startupTrayWin)!,
             "ForgeShellWindow initializes minimizeToTrayActive=true from ForgeHomeState on startup without opening Settings (H4)");
 
@@ -273,7 +334,7 @@ internal static class LauncherRedesignTests
         }
 
         var throwingHost = new ThrowingDisposeHost();
-        var closingWin = new ForgeShellWindow(throwingHost);
+        var closingWin = keep(new ForgeShellWindow(throwingHost));
         if (Avalonia.Application.Current is { } app2)
             Avalonia.Controls.TrayIcon.SetIcons(app2, new Avalonia.Controls.TrayIcons { new Avalonia.Controls.TrayIcon { ToolTipText = "Closing Test" } });
         bool firstCancelled = false, finalCloseInvoked = false;
