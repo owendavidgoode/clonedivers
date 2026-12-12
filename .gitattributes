@@ -197,3 +197,10 @@ forge-mods/heavy-seaf-presence/src/options_menu.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/tm_tick.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/umm_api.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/seaf_squads/** text eol=crlf
+# Preserve the private cue package sources and the late cleanup journal across exports.
+forge-mods/empire-lego-yoda/README.md text eol=lf
+forge-mods/empire-lego-yoda/build-offline.ps1 text eol=lf
+forge-mods/empire-lego-yoda/hellforge-mod.json text eol=lf
+forge-mods/empire-lego-yoda/src/empire_lego_yoda.c text eol=lf
+forge-mods/empire-lego-yoda/tests/yoda_test.c text eol=lf
+forge-mods/faster-corpse-cleanup/src/queue_journal.h text eol=lf
