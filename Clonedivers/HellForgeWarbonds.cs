@@ -95,8 +95,7 @@ public sealed class HellForgeWarbonds
 
     static string ResolveCatalogueDataPath(string appDir)
     {
-        var legacy = Path.Combine(appDir, "progression-data.json");
-        if (File.Exists(legacy)) return FileSafety.Child(appDir, "progression-data.json");
+        // 0.5 uses the modern catalogue even if an older installation left its flat file behind.
         var defaultCatDir = Path.Combine(appDir, "catalogue-default");
         if (File.Exists(Path.Combine(defaultCatDir, "progression-data.json")))
             return FileSafety.Child(FileSafety.Child(appDir, "catalogue-default"), "progression-data.json");

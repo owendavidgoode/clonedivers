@@ -33,14 +33,14 @@ static class WarbondTests
         public bool ProcessesRunning, RefuseSeal, ChangeSnapshot, ChangeProfile, Cancel, StartSession;
         public int Verifications;
         public CancellationTokenSource Cancellation { get; } = new();
-        public Fixture(string root)
+        public Fixture(string root, string inventory = Inventory)
         {
             Root = root; Cli = new(root);
             Directory.CreateDirectory(Path.GetDirectoryName(ProfilePath)!); Directory.CreateDirectory(Snapshot); Directory.CreateDirectory(Path.Combine(root, "app"));
             File.WriteAllText(ProfilePath, Profile);
             File.WriteAllText(Path.Combine(root, "app", "progression-data.json"), Data);
             File.WriteAllText(Path.Combine(Snapshot, "snapshot.json"), "{\"progression\":true}");
-            File.WriteAllText(Path.Combine(Snapshot, "real-inventory.json"), Inventory);
+            File.WriteAllText(Path.Combine(Snapshot, "real-inventory.json"), inventory);
             File.WriteAllText(Path.Combine(Snapshot, "progression.json"), "{\"experience\":12345}");
             File.WriteAllText(Path.Combine(Snapshot, "seal.json"), JsonSerializer.Serialize(new {
                 steamAccount = "1", capturedUtc = "2026-11-01T00:00:00Z",
@@ -71,9 +71,108 @@ static class WarbondTests
             return Task.FromResult(JsonSerializer.SerializeToElement(new { install = Install, session = new { running = Running } }));
         }
     }
+    // Synthetic page shapes from 25480438 catalogue-pinned and catalogue-default.
+    // One token count, then the three page sizes per premium pass. No real account IDs,
+    // prices or reward data. A pass token is page eligibility, never a grant of its items.
+    internal static async Task PremiumPages(string root, Action<bool, string> check)
+    {
+        int[][] shape =
+        [
+            [2,8,9,8], [2,8,8,8], [2,8,8,8], [2,8,8,8], [2,8,8,7], [2,8,8,7],
+            [2,8,7,7], [2,5,7,9], [2,8,8,6], [2,6,6,5], [2,6,6,6], [2,6,6,6],
+            [2,8,9,7], [2,7,6,5], [1,6,6,5], [2,7,8,7], [2,8,7,6], [1,6,6,4],
+            [2,7,6,6], [2,8,7,7], [2,8,8,7], [2,8,8,6], [2,6,7,4], [2,8,8,7]
+        ];
+        uint reward = 0xe0000000;
+        var passes = shape.Select((row, i) => new
+        {
+            id32 = 0xa0000000 + (uint)i,
+            premiumTokenMixIds = Enumerable.Range(0, row[0]).Select(j => 0xb0000000 + (uint)(i * 4 + j)).ToArray(),
+            seasonPassPages = row.Skip(1).Select(count => new
+            {
+                seasonPassItems = Enumerable.Range(0, count).Select(_ => new { itemMixId = reward++ }).ToArray()
+            }).ToArray()
+        }).ToArray();
+        check(passes.Length == 24 && passes.Sum(p => p.premiumTokenMixIds.Length) == 46 &&
+            passes.SelectMany(p => p.seasonPassPages).Count() == 72 && reward == 0xe0000000 + 505,
+            "catalogue fixture covers all premium page shapes and alternative token counts");
+        var data = JsonSerializer.SerializeToUtf8Bytes(new { seasonPassDetails = passes.ToDictionary(p => p.id32.ToString()) });
+        foreach (var layout in new[] { "catalogue-default", "catalogue-pinned" })
+        foreach (var half in new[] { 0, 1 })
+        {
+            var variation = layout == "catalogue-pinned" ? 1 : 0;
+            var expected = passes.Where((_, i) => i % 2 == half)
+                .Select(p => p.premiumTokenMixIds[variation % p.premiumTokenMixIds.Length]).ToHashSet();
+            var inventory = JsonSerializer.Serialize(new
+            {
+                items = passes.SelectMany(p => p.premiumTokenMixIds)
+                    .Select(mixId => new { mixId, amount = expected.Contains(mixId) ? 1 : 0, isDiscovered = true })
+            });
+            var f = new Fixture(Path.Combine(root, layout + "-half-" + half), inventory);
+            var app = Path.Combine(f.Root, "app");
+            File.Delete(Path.Combine(app, "progression-data.json"));
+            var path = variation == 1 ? Path.Combine(app, "catalogue-pinned.json") :
+                Path.Combine(app, "catalogue-default", "progression-data.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, data);
+            var prefs = Path.Combine(f.Root, "preferences.json");
+            var modes = new[] { "clonedivers", "empire", "regular", "clonedivers" };
+            byte[]? opened = null;
+            foreach (var mode in modes)
+            {
+                new HellForgePreferences { Mode = mode, SoundEffectsEnabled = false }.Save(prefs);
+                var reloaded = HellForgePreferences.Load(prefs);
+                check(reloaded.Mode == mode && !reloaded.SoundEffectsEnabled,
+                    $"saved {layout} fixture preferences reopen in {mode} with mute retained");
+                var first = opened == null;
+                check(await f.Open() == (first ? expected.Count : 0), $"{layout} {half} {mode} opens only newly eligible passes");
+                var bytes = File.ReadAllBytes(f.ProfilePath);
+                opened ??= bytes;
+                var profile = JsonNode.Parse(bytes)!.AsObject();
+                var held = profile["inventory"]!["items"]!.AsArray().Select(x => x!.AsObject())
+                    .Where(x => x["amount"]!.GetValue<int>() > 0).Select(x => x["mixId"]!.GetValue<uint>())
+                    .Where(id => id >= 0xb0000000).ToHashSet();
+                check(held.SetEquals(expected) && passes.Select((p, i) =>
+                    p.premiumTokenMixIds.Count(held.Contains) == (i % 2 == half ? 1 : 0)).All(ok => ok),
+                    $"{layout} {half} {mode} preserves only the fixture's verified alias per pass and no rewards");
+                check(bytes.SequenceEqual(opened) && File.ReadAllBytes(path).SequenceEqual(data) &&
+                    Directory.GetFiles(f.Backups, "*-warbonds.json").Length == 1,
+                    $"{layout} {half} {mode} leaves saved profile and page catalogue intact after reopening");
+            }
+            check(f.Verifications == modes.Length, $"{layout} {half} every reopen revalidates the mock snapshot");
+        }
+    }
+
+
+    internal static async Task MixedLayouts(string root, Action<bool, string> check)
+    {
+        foreach (var layout in new[] { "catalogue-default", "catalogue-pinned" })
+        {
+            var f = new Fixture(Path.Combine(root, "modern-" + layout));
+            var app = Path.Combine(f.Root, "app");
+            var legacy = Path.Combine(app, "progression-data.json");
+            const string stale = """{"seasonPassDetails":{"oldPass":{"id32":700,"premiumTokenMixIds":[999]}}}""";
+            File.WriteAllText(legacy, stale);
+            var current = layout == "catalogue-default"
+                ? Path.Combine(app, "catalogue-default", "progression-data.json")
+                : Path.Combine(app, "catalogue-pinned.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(current)!);
+            File.WriteAllText(current, Data);
+            int added = await f.Open();
+            check(added == 3 && f.Verifications == 1, $"{layout} takes precedence over an obsolete legacy list");
+            var items = JsonNode.Parse(File.ReadAllBytes(f.ProfilePath))!["inventory"]!["items"]!.AsArray();
+            var held = items.Where(i => i!["amount"]!.GetValue<int>() > 0).Select(i => i!["mixId"]!.GetValue<uint>()).ToHashSet();
+            check(held.SetEquals([202, 301, 401, 701, 777]) && File.ReadAllText(legacy) == stale && File.ReadAllText(current) == Data,
+                $"{layout} preserves both catalogues and applies only the verified missing pass tokens");
+        }
+    }
+
+
     internal static async Task Run(string root, Action<bool, string> check)
     {
         var area = Path.Combine(root, "warbonds");
+        await PremiumPages(area, check);
+        await MixedLayouts(area, check);
         var fixture = new Fixture(Path.Combine(area, "success"));
         var before = File.ReadAllBytes(fixture.ProfilePath);
         check(await fixture.Open() == 3, "owned Warbonds open with exactly one snapshot-held token per missing Warbond");

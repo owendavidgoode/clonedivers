@@ -60,6 +60,8 @@ internal static class LauncherUiFixture
                         !reopened.AutoPerformanceTier && reopened.PerformanceTier == PerformanceTierAdvisor.Low512,
                         "temporary preferences preserve mute, integrations and manual tier after reopening");
                     await Exercise(window, preview);
+                    await DelayedSettings();
+                    await AccessibleSelections();
                     await Highlights();
                     await SessionTransitions();
                     await SynchronousShutdown();
@@ -157,13 +159,15 @@ internal static class LauncherUiFixture
         readonly PreviewForgeHost preview = new();
         public int PrimaryActions, SecondaryActions, Disposals;
         public ForgeHomeState? State;
+        public Task<ForgeDiagnosticsState>? Diagnostics;
         public bool SimulateClose, AllowClose;
         public TaskCompletionSource ShutdownDone { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ActionDone { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<WhatsNewResult> Held { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            if (method!.Name == nameof(IForgeUiHost.GetHomeState) && State != null) return State;
+            if (method!.Name == nameof(IForgeUiHost.GetDiagnosticsAsync) && Diagnostics != null) return Diagnostics;
+            if (method.Name == nameof(IForgeUiHost.GetHomeState) && State != null) return State;
             if (method.Name == "get_IsPreview" && SimulateClose) return false;
             if (method.Name == nameof(IForgeUiHost.CanClose) && SimulateClose)
             {
@@ -284,6 +288,128 @@ internal static class LauncherUiFixture
         }
         finally { proxy.SimulateClose = false; w.Close(); }
     }
+
+    static async Task AccessibleSelections()
+    {
+        static string Status(Avalonia.Controls.Control control) =>
+            Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(control)?.GetItemStatus() ?? "";
+        static bool Chosen(Avalonia.Controls.Control control) => Status(control).StartsWith("Selected", StringComparison.Ordinal);
+        foreach (var scenario in new[] { "setup-step1", "setup-step4-pack", "home-clones" })
+        {
+            var host = new PreviewForgeHost(scenario);
+            var w = new ForgeShellWindow(host, host.InitialOverlay);
+            try
+            {
+                w.Show();
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                if (scenario == "setup-step1")
+                {
+                    var list = Field<StackPanel>(w, "setupDrivesList");
+                    var drives = host.GetSetupState().Drives;
+                    foreach (var drive in drives)
+                    {
+                        host.SelectSetupDrive(drive.Root);
+                        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                        Check(list.Children.Count(Chosen) == 1 && Chosen(list.Children[Array.IndexOf(drives.ToArray(), drive)]),
+                            $"setup drive {drive.Root} exposes its current selection");
+                    }
+                }
+                else if (scenario == "setup-step4-pack")
+                {
+                    var buttons = Field<Dictionary<string, Button>>(w, "setupStep4TextureButtons");
+                    foreach (var key in buttons.Keys)
+                    {
+                        await host.SetSetupTextureAsync(key);
+                        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                        Check(buttons.Values.Count(Chosen) == 1 && Chosen(buttons[key]), $"first-run texture {key} exposes its current selection");
+                    }
+                }
+                else
+                {
+                    var modes = Field<Dictionary<string, Button>>(w, "modeButtons");
+                    foreach (var key in new[] { "empire", "regular", "clonedivers" })
+                    {
+                        await host.SelectModeAsync(key);
+                        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                        Check(modes.Values.Count(Chosen) == 1 && Chosen(modes[key]), $"mode {key} exposes its current selection");
+                    }
+                    Field<Button>(w, "customizeOpenButton").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    var rows = Field<Dictionary<string, Border>>(w, "tierRows");
+                    foreach (var key in rows.Keys)
+                    {
+                        await host.SetPerformanceTierAsync(key);
+                        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                        Check(rows.Values.Count(Chosen) == 1 && Chosen(rows[key]), $"manual performance tier {key} exposes its current selection");
+                    }
+                    var recommended = host.GetHomeState().Hardware.RecommendedTierId;
+                    Check(rows.Values.Count(r => Status(r).Contains("Recommended")) == 1 &&
+                        Status(rows[recommended]).Contains("Recommended"), "recommendation is exposed independently of the manual tier");
+                }
+            }
+            finally { w.Close(); }
+        }
+    }
+
+
+    static async Task DelayedSettings()
+    {
+        var host = DispatchProxy.Create<IForgeUiHost, OfflineHost>();
+        var proxy = (OfflineHost)host;
+        var diag = await host.GetDiagnosticsAsync();
+        var w = new ForgeShellWindow(host);
+        try
+        {
+            w.Show();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            var mute = Field<Button>(w, "muteButton");
+            var opener = Field<Button>(w, "settingsButton");
+            var sound = Field<Avalonia.Controls.CheckBox>(w, "settingsSfxCheck");
+            var discord = Field<Avalonia.Controls.CheckBox>(w, "settingsDiscordCheck");
+            var tray = Field<Avalonia.Controls.CheckBox>(w, "settingsTrayCheck");
+            var state = Field<TextBlock>(w, "settingsInstallPath");
+            var sync = Field<Button>(w, "settingsSyncAccountButton");
+            var copy = Field<Button>(w, "settingsCopyReportButton");
+            void Click(Button b) => b.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            void Open(TaskCompletionSource<ForgeDiagnosticsState> request)
+            {
+                proxy.Diagnostics = request.Task;
+                opener.Focus(NavigationMethod.Tab);
+                Click(opener);
+            }
+            var first = new TaskCompletionSource<ForgeDiagnosticsState>();
+            var second = new TaskCompletionSource<ForgeDiagnosticsState>();
+            Check(AutomationProperties.GetName(mute)!.Contains("Mute sound effects"), "mute action is available to assistive technology");
+            Open(first);
+            Check(!discord.IsEnabled && !sync.IsEnabled && !copy.IsEnabled && sound.IsChecked == host.GetHomeState().SoundEffectsEnabled &&
+                tray.IsChecked == host.GetHomeState().MinimizeToTray, "pending diagnostics never expose stale capabilities or inverted local preferences");
+            Check(w.HandleShortcutKey(Key.Escape) && opener.IsFocused, "pending diagnostics can close without losing keyboard focus");
+            Click(mute);
+            Check(!host.GetHomeState().SoundEffectsEnabled && AutomationProperties.GetName(mute)!.Contains("Unmute sound effects"),
+                "mute updates its accessible action before settings reopen");
+            Open(second);
+            second.SetResult(diag with { InstallRoot = "second", SoundEffectsEnabled = false, CanSyncAccount = false, DiscordRpcEnabled = false });
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Check(state.Text == "second" && discord.IsEnabled && !sync.IsEnabled && sound.IsChecked == false,
+                "fresh diagnostics apply current policy");
+            first.SetResult(diag with { InstallRoot = "first", CanSyncAccount = true, DiscordRpcEnabled = true });
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Check(state.Text == "second" && !sync.IsEnabled && sound.IsChecked == false && discord.IsChecked == false,
+                "late diagnostics cannot restore older account or sync actions");
+            w.HandleShortcutKey(Key.Escape);
+            var failed = new TaskCompletionSource<ForgeDiagnosticsState>();
+            Open(failed);
+            Check(!copy.IsEnabled && string.IsNullOrEmpty(Field<Avalonia.Controls.TextBox>(w, "settingsReportBox").Text),
+                "previous report is cleared while diagnostics reload");
+            failed.SetException(new IOException("offline fixture"));
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Check(!sync.IsEnabled && !copy.IsEnabled && sound.IsEnabled && tray.IsEnabled &&
+                  state.Text?.Contains("unavailable", StringComparison.OrdinalIgnoreCase) == true &&
+                  w.HandleShortcutKey(Key.Escape) && opener.IsFocused,
+                  "unavailable diagnostics leave mute, tray and keyboard dismissal usable");
+        }
+        finally { w.Close(); }
+    }
+
 
     static async Task Highlights()
     {

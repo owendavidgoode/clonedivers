@@ -861,7 +861,7 @@ public sealed class ForgeShellWindow : Window
     {
         headerStatusBadge.Child = headerStatusText;
 
-        AutomationProperties.SetName(muteButton, "Toggle sound effects");
+        AutomationProperties.SetAutomationId(muteButton, "HeaderSoundButton");
         ToolTip.SetTip(muteButton, "Toggle Star Wars holoterminal UI sound effects");
         muteButton.Click += (_, _) =>
         {
@@ -2461,12 +2461,48 @@ public sealed class ForgeShellWindow : Window
         return saved?.TryGetLocalPath();
     }
 
+    int diagnosticsRequest;
+
     async Task LoadSettingsDiagnosticsAsync()
     {
-        var diag = await host.GetDiagnosticsAsync();
+        if (!settingsOverlay.IsVisible) return;
+        var request = ++diagnosticsRequest;
+        var home = host.GetHomeState();
         updatingControls = true;
         try
         {
+            // Disk analysis can finish after Settings has been closed and reopened.
+            // Do not leave old account details or privileged actions on screen.
+            settingsInstallPath.Text = "Loading diagnostics…";
+            settingsAccountSummary.Text = settingsDiskUsageText.Text = settingsUpdateNote.Text = "";
+            settingsHealthWrap.Children.Clear();
+            settingsReportBox.Text = latestDiscordReport = "";
+            settingsSfxCheck.IsChecked = home.SoundEffectsEnabled;
+            settingsTrayCheck.IsChecked = home.MinimizeToTray;
+            settingsDiscordCheck.IsChecked = null;
+            settingsDiscordCheck.IsEnabled = false;
+            settingsGuidedSetupButton.IsVisible = host.SupportsEmbeddedSetup;
+            foreach (var button in new[] { settingsCopyReportButton, settingsSaveReportButton, settingsOpenFolderButton,
+                settingsManagerButton, settingsGuidedSetupButton, settingsCleanCacheButton, settingsVerifyRepairButton,
+                settingsSyncAccountButton, settingsCheckUpdatesButton })
+                button.IsEnabled = false;
+        }
+        finally { updatingControls = false; }
+        ForgeDiagnosticsState diag;
+        try { diag = await host.GetDiagnosticsAsync(); }
+        catch (Exception)
+        {
+            if (request == diagnosticsRequest && settingsOverlay.IsVisible)
+                settingsInstallPath.Text = "Diagnostics unavailable. Reopen Settings to retry.";
+            return;
+        }
+        if (request != diagnosticsRequest || !settingsOverlay.IsVisible) return;
+        home = host.GetHomeState();
+        updatingControls = true;
+        try
+        {
+            settingsDiscordCheck.IsEnabled = true;
+            settingsCopyReportButton.IsEnabled = settingsSaveReportButton.IsEnabled = true;
             settingsInstallPath.Text = diag.InstallRoot ?? "No HellForge folder selected";
             settingsDiskUsageText.Text = diag.DiskUsageSummary;
             settingsDiskUsageText.IsVisible = !string.IsNullOrWhiteSpace(diag.DiskUsageSummary);
@@ -2483,10 +2519,10 @@ public sealed class ForgeShellWindow : Window
             settingsCheckUpdatesButton.IsEnabled = diag.CanCheckUpdates && !diag.IsCheckingUpdates;
             settingsCheckUpdatesButton.Content = diag.IsCheckingUpdates ? "Checking…" : "Check Updates";
 
-            settingsSfxCheck.IsChecked = diag.SoundEffectsEnabled;
+            settingsSfxCheck.IsChecked = home.SoundEffectsEnabled;
             settingsDiscordCheck.IsChecked = diag.DiscordRpcEnabled;
-            settingsTrayCheck.IsChecked = diag.MinimizeToTray;
-            minimizeToTrayActive = diag.MinimizeToTray;
+            settingsTrayCheck.IsChecked = home.MinimizeToTray;
+            minimizeToTrayActive = home.MinimizeToTray;
 
             settingsHealthWrap.Children.Clear();
             foreach (var item in diag.HealthChecks)
@@ -2516,6 +2552,7 @@ public sealed class ForgeShellWindow : Window
         var home = host.GetHomeState();
         minimizeToTrayActive = home.MinimizeToTray;
         headerSubtitle.Text = home.PlatformTag;
+        AutomationProperties.SetName(muteButton, home.SoundEffectsEnabled ? "Mute sound effects" : "Unmute sound effects");
         muteButton.Content = home.SoundEffectsEnabled ? "🔊" : "🔇";
         muteButton.Foreground = home.SoundEffectsEnabled ? ForgeTheme.ClonesAccent : ForgeTheme.TextMuted;
         versionFooter.Text = string.IsNullOrWhiteSpace(home.SquadMatchHash)
@@ -2617,6 +2654,7 @@ public sealed class ForgeShellWindow : Window
                 : hovered ? ForgeTheme.BorderStrong : ForgeTheme.BorderSubtle;
             modeTopBars[id].Background = selected || hovered ? accent : ForgeTheme.MutedBarForMode(id);
             modeButtons[id].IsEnabled = !s.ControlsLocked;
+            AutomationProperties.SetItemStatus(modeButtons[id], selected ? "Selected" : "");
 
             var badge = modeBadges[id];
             var badgeText = modeBadgeTexts[id];
@@ -2753,6 +2791,13 @@ public sealed class ForgeShellWindow : Window
                 bool isRecommended = string.Equals(s.Hardware.RecommendedTierId, tier.Id, StringComparison.OrdinalIgnoreCase);
 
                 var row = tierRows[tier.Id];
+                AutomationProperties.SetItemStatus(row, (selected, isRecommended) switch
+                {
+                    (true, true) => "Selected, Recommended",
+                    (true, false) => "Selected",
+                    (false, true) => "Recommended",
+                    _ => ""
+                });
                 row.IsEnabled = !s.ControlsLocked;
                 row.Background = selected ? ForgeTheme.BgSelected : ForgeTheme.BgCanvas;
                 row.BorderBrush = selected ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
@@ -2996,6 +3041,7 @@ public sealed class ForgeShellWindow : Window
                 card.IsEnabled = !st.IsBusy;
                 card.Child = new StackPanel { Spacing = 6, Children = { top, bar } };
                 AutomationProperties.SetName(card, $"Install drive {d.Root} — {Pack.FormatBytes(d.FreeBytes)} free — {badgeText}");
+                AutomationProperties.SetItemStatus(card, selected ? "Selected" : "");
             }
         }
 
@@ -3050,6 +3096,7 @@ public sealed class ForgeShellWindow : Window
             foreach (var (id, btn) in setupStep4TextureButtons)
             {
                 bool on = string.Equals(st.SelectedTexture, id, StringComparison.OrdinalIgnoreCase);
+                AutomationProperties.SetItemStatus(btn, on ? "Selected" : "");
                 btn.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgElevated;
                 btn.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
                 btn.IsEnabled = !st.IsBusy && !st.PackReady;
