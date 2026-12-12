@@ -41,6 +41,36 @@ class LoopbackTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 backend.stream_process(0, None, 1, None, {}, args[0], buffer_ms=args[1])
 
+    def test_unreliable_packet_identifies_first_bad_frame_and_releases_buffer(self):
+        for fault, invalid in ((6, 10_100_000), (2, 0)):
+            with self.subTest(fault=fault, invalid=invalid):
+                packets = iter([(2, 10_000_000), (fault, invalid)])
+                releases = []
+
+                def invoke(client, slot, types, *args):
+                    if slot == 5:
+                        args[0]._obj.value = 480
+                    elif slot == 3:
+                        flags, qpc = next(packets)
+                        for pointer, value in zip(args[1:], [480, flags, 0, qpc]):
+                            pointer._obj.value = value
+                    elif slot == 4:
+                        releases.append(args[0].value)
+                    else:
+                        self.fail("Unexpected audio call")
+
+                meta = dict(startNs=10**9)
+                sink = Mock()
+                with patch.object(backend, "invoke", invoke), \
+                        patch.object(backend.time, "perf_counter_ns", return_value=10**9), \
+                        patch.object(backend, "kernel") as api:
+                    api.WaitForSingleObject.return_value = 258
+                    with self.assertRaisesRegex(RuntimeError, f"frame 480, packet 2, flags={fault}, zeroQpc={not invalid}"):
+                        backend.packets(None, None, .05, sink, meta, lambda: True)
+                self.assertEqual(releases, [480, 480])
+                self.assertEqual(meta["timestampErrors"], 1)
+                sink.writeframesraw.assert_called_once_with(bytes(480 * 4))
+
     def test_constant_device_position_cannot_mask_clock_gap_or_discontinuity(self):
         from collections import deque
         for constant in (0, 9200):

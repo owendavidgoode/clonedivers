@@ -212,7 +212,8 @@ def packets(proc, src, seconds, wav, meta, running):
                 meta["discontinuities"].append(frames)
             if flags.value & 4 or not qpc.value:
                 meta["timestampErrors"] += 1
-                raise RuntimeError("Unreliable WASAPI timestamps")
+                raise RuntimeError(f"Unreliable WASAPI timestamps at frame {frames}, "
+                                   f"packet {meta['packets']}, flags={flags.value}, zeroQpc={not qpc.value}")
             # WASAPI reports QPC in 100 ns units. perf_counter uses QPC on Windows.
             at = round((qpc.value * 100 - start) * 48000 / 1e9)
             if reader is not None:
