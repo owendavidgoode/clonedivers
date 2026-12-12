@@ -7,6 +7,7 @@ python tools/forge-lab/test_record_game_audio.py
 python tools/forge-lab/test_segmented_audio.py
 python tools/forge-lab/test_audio_evidence.py
 python tools/forge-lab/test_title_evidence.py
+python tools/forge-lab/test_title_excerpt.py
 python tools/forge-lab/test_cue_check.py
 ```
 
@@ -152,6 +153,18 @@ python tools/forge-lab/title_check.py --catalog $catalog --launcher-dir $export 
 Omit all three runtime arguments for asset-only verification. The check follows event 212772244 to sound 628788775 and media 193288922, verifies the selected Bink and PCM hashes, 1080p24 duration and underlying English caption key `E7E443A0`. The Clones and Commandos film is 76 s and Empire is 38 s. The Empire sound includes 16 ms beyond the film. A shared soundtrack does not identify which mixer path was active.
 
 Runtime analysis estimates soundtrack boundaries with mono 2 kHz correlation, requiring a .45 full-length match and a .20 lead over the reversed control. Every full second must reach .30 within 25 ms, with at least half a second of recording on each side. Check the frame list for visual bookends and coverage, title and mode identity, animation, aspect, full playback, caption suppression, stutters and any skip. Frame sampling can miss short defects. The report shows gaps near the inferred film including a half-second margin. A partial take remains diagnostic and returns a nonzero exit even when the apparent movie interval is unbroken. Independent listening, title review, ordinary caption controls and a separate skip trial remain necessary.
+
+### Complete soundtrack excerpt
+
+After the supervisor publishes `session.json`, `before.json` and `title.json`, keep those receipts with the original private run. The following offline check uses only those artifacts, the matching launcher export and the recorded game evidence. Set `$case` to the supervisor evidence folder and use a new local output directory outside the game and source trees.
+
+```powershell
+$excerpt = @('--supervisor', $case, '--launcher-dir', $export, '--catalog', $catalog, '--out', "$qa\movie")
+python tools/forge-lab/title_excerpt.py @excerpt
+python tools/forge-lab/title_excerpt.py @excerpt --verify
+```
+
+This creates a private `excerpt.wav` and `excerpt.json` only when the full-length soundtrack match has visual coverage and a half-second unbroken margin on each side. The output keeps exact stereo PCM16 frames at 48 kHz, beginning at `firstFrame` and stopping before `endFrameExclusive`. The source status stays unchanged. Missing packets overlapping the interval by even one frame, uncertain timing, trimming, a broken process route or a different selection fail the check. The verification pass rechecks the files, supervisor hashes, source WAV and sidecar hashes, frame images, interval, excerpt bytes and receipt. `excerpt-complete` applies only to the extracted interval. A partial source remains partial. Never publish or redistribute the recording or infer subjective acceptance from this measurement.
 
 ## Voice revision provenance
 
