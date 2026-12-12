@@ -6,6 +6,8 @@ shooting, or surviving a waypoint never counts as mission completion.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
@@ -42,6 +44,49 @@ def terminal_approach(landmark: dict, stand_off: float = 2) -> tuple[float, floa
             position[1] + stand_off*forward[1]/length)
 
 
+class MissionTrace:
+    """Bind an ordinary Ready to one append-only, accepted backend lifecycle."""
+    START = '/Operation/Mission/Start'
+    END = '/Operation/Mission/end'
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.prefix = path.read_bytes()
+        if self.prefix and not self.prefix.endswith(b'\n'):
+            raise RuntimeError('incomplete backend record before Ready')
+        self.offset = len(self.prefix)
+        self.identity = path.stat().st_ino
+        self.after = datetime.now(timezone.utc)
+        self.accepted = None
+
+    def read(self):
+        raw = self.path.read_bytes()
+        if self.path.stat().st_ino != self.identity or not raw.startswith(self.prefix):
+            raise RuntimeError('backend trace replaced or truncated')
+        for line in raw[len(self.prefix):].splitlines(keepends=True):
+            if not line.endswith(b'\n'):
+                break
+            event = json.loads(line)
+            self.prefix += line
+            if event.get('path') == self.END:
+                raise RuntimeError('mission ended before observation finished')
+            if event.get('path') != self.START:
+                continue
+            if self.accepted is not None:
+                raise RuntimeError('another mission started')
+            if (event.get('status') != 200 or event.get('method') != 'POST'
+                    or event.get('outcome') != 'mission_started'
+                    or event.get('authorization') != 'session_known'
+                    or event.get('mode') != 'LocalSession'):
+                raise RuntimeError('Mission/Start not accepted')
+            stamp = datetime.fromisoformat(event['timeUtc'].replace('Z', '+00:00'))
+            if stamp.tzinfo is None or not self.after <= stamp <= datetime.now(timezone.utc):
+                raise RuntimeError('Mission/Start outside Ready window')
+            self.accepted = dict(event, readyOffset=self.offset,
+                                 prefixSha256=hashlib.sha256(raw[:self.offset]).hexdigest())
+        return self.accepted
+
+
 def mission_ended(manifest: dict) -> bool:
     """Stop input during extraction/debrief even if the avatar still looks live.
 
@@ -55,7 +100,9 @@ def mission_ended(manifest: dict) -> bool:
     if not trace.exists():
         return False
     ended = False
-    for line in trace.read_text(encoding='utf-8-sig').splitlines():
+    for line in trace.read_text(encoding='utf-8-sig').splitlines(keepends=True):
+        if not line.endswith('\n'):
+            break
         try:
             event = json.loads(line)
         except json.JSONDecodeError:

@@ -12,6 +12,7 @@ import ctypes
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -494,21 +495,47 @@ def accepted_mission_start(trace: Path, offset: int) -> dict | None:
     return None
 
 
-def ordinary_ready(manifest: dict) -> list:
-    """Use the briefing's ordinary action, not the native local ready-bit setter."""
-    from hd2h.player_input import PlayerInput
+def ordinary_ready(manifest: dict, *, inputs=None, check=None, deadline=None) -> list:
+    """Ready is one input with an accepted backend trace, never a mission pass.
+
+    The A03 route supplies its session-bound focus and briefing checks. Legacy
+    callers retain a diagnostic launch only and cannot issue an A03 receipt.
+    """
+    from mission_driver import MissionTrace
+    from ordinary_windows import foreground_input, require_private
     trace = Path(manifest['hellforge_run']) / 'backend/requests.jsonl'
-    offset = trace.stat().st_size if trace.exists() else 0
-    inputs = PlayerInput(manifest)
-    inputs.perform(keys=['B'], seconds=.15)
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        event = accepted_mission_start(trace, offset)
+    if inputs is None:
+        def check(reserve=0):
+            require_private(manifest, session.live_reads(manifest['pid'], builds.KNOWN['25480438']))
+        inputs = foreground_input(manifest, check)
+    if not callable(check):
+        raise RuntimeError('missing ordinary Ready boundary')
+    cutoff = min(deadline if deadline is not None else math.inf, time.monotonic()+20)
+    cursors = []
+    def before_send(reserve):
+        check(reserve)
+        if time.monotonic()+reserve >= cutoff:
+            raise TimeoutError('Ready budget expired')
+        cursors.append(MissionTrace(trace))
+    inputs.perform(keys=('B',), seconds=.15, before_send=before_send)
+    if len(cursors) != 1:
+        raise mission.MissionError('expected exactly one ordinary Ready')
+    cursor = cursors[0]
+    while time.monotonic() < cutoff:
+        if hasattr(inputs, 'foreground'):
+            inputs.foreground()
+        event = cursor.read()
         if event is not None:
             save(observation_path(Path(manifest['run']), 'accepted-mission-start').with_suffix('.json'), event)
-            return [True, 'ordinary Ready and backend Mission/Start accepted']
-        time.sleep(.25)
+            return [True, 'ordinary Ready and backend Mission/Start accepted', cursor]
+        time.sleep(.2)
     raise mission.MissionError('Ordinary Ready produced no new accepted Mission/Start; launch is unqualified')
+
+
+def ordinary_case(**options):
+    """Use an isolated fixture and external review inbox. No implicit start."""
+    from ordinary_actions import run_case
+    return run_case(**options)
 
 
 def snapshot(label: str) -> dict:
@@ -634,7 +661,7 @@ def main() -> int:
     elif args.command == 'ready':
         manifest = active()
         _, _, reader, deployer = mission._context(paths(), manifest, log)
-        result = {'startedUtc': datetime.now(timezone.utc).isoformat(), 'path': 'ordinary-ready'}
+        result = {'startedUtc': datetime.now(timezone.utc).isoformat(), 'path': 'ordinary-ready', 'qualified': False, 'scope': 'diagnostic-launch'}
         try:
             board, loadout = deployer.probe.board(), deployer.probe.loadout()
             if board.get('sel_difficulty') != args.difficulty or not loadout or loadout.get('phase') != 0:
