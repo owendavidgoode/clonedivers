@@ -33,6 +33,36 @@ class Exposure(unittest.TestCase):
         self.assertEqual((b["previous"], b["spanSeconds"]), ("1", 1))
         self.assertEqual(readings([0, 0]), [])
 
+    def test_field_capture_burst_excludes_debrief_and_rejects_drift(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            rows = []
+            for i, kind in enumerate(("field", "series", "series", "field", "debrief"), start=1):
+                path = root / f"journey-{i:04d}-{kind}.png"
+                Image.new("RGB", (10, 10), "black" if kind == "field" else "white").save(path)
+                capture = dict(frame=str(path), sha256=exposure.sha(path))
+                event = dict(still=capture) if kind == "series" else dict(request="review.json", **capture)
+                rows.append(dict(step=i, utc=f"2026-12-12T06:30:0{i}+00:00", **event))
+            doc = root / "field.jsonl"
+
+            def read(events):
+                doc.write_text("\n".join(json.dumps(r) for r in events), encoding="utf-8")
+                return exposure.field_observations(doc)
+
+            found = read([rows[0], dict(step=1, reply={}), *rows[1:]])
+            self.assertEqual((found["samples"], found["flagged"]), (4, 2))
+            self.assertEqual(found["episodes"][0]["next"], "journey-0004-field.png")
+            for broken in ([], [rows[4]], rows[:1] + rows[2:], rows + rows[:1],
+                           [rows[0], dict(rows[1], utc=rows[0]["utc"])],
+                           [dict(rows[0], frame="../journey-0001-field.png")],
+                           [dict(rows[0], sha256="0" * 64)], [rows[0], dict(rows[1], still={})]):
+                with self.assertRaises(ValueError):
+                    read(broken)
+            Image.new("RGB", (10, 10), "black").save(root / "journey-0002-series.png")
+            with self.assertRaisesRegex(ValueError, "changed journey image"):
+                read(rows)
+
+
     def test_independent_missions_and_duplicate_rejection(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

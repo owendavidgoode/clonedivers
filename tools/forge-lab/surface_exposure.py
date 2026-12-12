@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -53,6 +54,51 @@ def observations(stages: Path) -> dict:
                 "episodes": episodes(rows), "frames": rows} for k, rows in phases.items()}
 
 
+def field_observations(field: Path) -> dict:
+    """One ordinary journey, including the still burst nested in recapture replies."""
+    samples = []
+    last = None
+    terminal = False
+    for line in field.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        require(isinstance(row, dict), "invalid journey event")
+        if not ({"frame", "still", "request", "sha256"} & row.keys()):
+            continue
+        burst = "still" in row
+        capture = row["still"] if burst else row
+        require(isinstance(capture, dict) and isinstance(capture.get("frame"), str) and
+                (not burst or not ({"frame", "request", "sha256"} & row.keys())), "ambiguous capture")
+        frame = Path(capture["frame"])
+        match = re.fullmatch(r"journey-(\d{4})-(field|series|debrief)\.png", frame.name)
+        step = row.get("step")
+        require(match and type(step) is int and int(match[1]) == step and
+                (match[2] == "series") == burst, "unexpected journey image")
+        if match[2] == "debrief":
+            terminal = True
+            continue
+        require(not terminal and step == len(samples) + 1, "missing or reordered field observation")
+        stamp = datetime.fromisoformat(row["utc"])
+        require(stamp.tzinfo is not None and (last is None or stamp > last), "invalid field time")
+        last = stamp
+        # Only read sibling images. Do not follow the absolute location in a receipt.
+        path = field.parent / frame.name
+        require((frame == path or frame == path.absolute() or frame == Path(frame.name)) and
+                path.resolve(strict=True).parent == field.parent.resolve() and not path.is_symlink(),
+                "frame outside journey")
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            require(digest == capture.get("sha256"), "changed journey image")
+            stream.seek(0)
+            with Image.open(stream) as image:
+                require(image.format == "PNG" and 0 < image.width * image.height <= 16_777_216, "unexpected frame")
+                samples.append(dict(file=frame.name, utc=row["utc"], sha256=digest,
+                                    **measure(np.asarray(image.convert("RGB")))))
+    require(bool(samples), "no ordinary field observations")
+    return {"samples": len(samples), "flagged": sum(x["flag"] for x in samples),
+            "episodes": episodes(samples), "frames": samples}
+
+
+
 def episodes(rows: list[dict]) -> list[dict]:
     """Summarize adjacent observations. The intervals between them are unobserved."""
     found, current = [], []
@@ -75,9 +121,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stages", type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--ordinary", action="store_true", help="Use an ordinary field.jsonl instead of stages.jsonl")
     args = parser.parse_args()
-    sessions = observations(args.stages)
-    evidence = {"stages": sha(args.stages), "qualified": False, "missions": sessions,
+    digest = sha(args.stages)
+    sessions = {"ordinary": field_observations(args.stages)} if args.ordinary else observations(args.stages)
+    require(sha(args.stages) == digest, "event log changed during review")
+    evidence = {("field" if args.ordinary else "stages"): digest, "qualified": False, "missions": sessions,
                 "purpose": "Manual review of white clipping. Sparse observations cannot prove continuity or cause."}
     save_once(args.out, evidence)
     print({k: (v["flagged"], v["samples"]) for k, v in sessions.items()})
