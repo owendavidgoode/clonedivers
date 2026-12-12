@@ -26,6 +26,25 @@ int main(void){
  c=diagnostic_reset(&d);{CaSourceCache cache={0};CaContext selected={0};uint32_t picked=0;CHECK(!CaChooseSource(&c,&cache,admitted,1,999,0x12345678ULL,&selected,&picked));CHECK(!strcmp(d.stage,"source_policy")&&d.creditor_observation==-1);}
  c=diagnostic_reset(&d);{CaSourceCache cache={0};CaContext selected={0};uint32_t picked=0;creditor_peer=1;CHECK(!CaChooseSource(&c,&cache,admitted,1,0,0,&selected,&picked));CHECK(!strcmp(d.stage,"selection_candidates_exhausted")&&!strcmp(d.last_candidate,"source_native_creditor"));}
  c=diagnostic_reset(&d);CHECK(CaProjectile(&c,eid,1,236,p,dir)==HF_ACT_REQUESTED);CHECK(!strcmp(d.stage,"requested")&&!strcmp(d.phase,"complete")&&d.creditor_observation==1);
+ c=diagnostic_reset(&d);{
+    /* A search cap is a per-attempt miss. The next scheduled payload
+     * continues at the same cursor, and even cached sources are rechecked. */
+    CaSourceCache cache={0};CaContext selected={0};uint32_t picked=0;
+    uint8_t denied[32]={0};
+    uintptr_t rows[65];rows[0]=(uintptr_t)descriptor;
+    for(unsigned i=1;i<65;++i)rows[i]=(uintptr_t)denied;
+    health.descriptors=rows;health.count=65;cache.cursor=1;
+    CHECK(!CaChooseSource(&c,&cache,admitted,1,0,0,&selected,&picked));
+    CHECK(cache.cursor==65&&!cache.entity&&!picked&&!projectiles&&!explosions&&!legacy_calls);
+    CHECK(!strcmp(d.stage,"selection_candidates_exhausted")&&!strcmp(d.last_candidate,"none"));
+    CHECK(CaChooseSource(&c,&cache,admitted,1,0,0,&selected,&picked));
+    CHECK(cache.cursor==66&&cache.entity==eid&&picked==eid);
+    creditor_peer=1;
+    CHECK(!CaChooseSource(&c,&cache,admitted,1,0,0,&selected,&picked));
+    CHECK(cache.cursor==130&&!cache.entity&&!picked&&!projectiles&&!explosions&&!legacy_calls);
+    CHECK(!strcmp(d.stage,"selection_candidates_exhausted")&&!strcmp(d.last_candidate,"source_native_creditor"));
+ }
+ c=diagnostic_reset(&d);CHECK(CaProjectile(&c,eid,1,236,p,dir)==HF_ACT_REQUESTED);
  /* A second/reentrant consumer's distinct diagnostic cannot overwrite the first. */
  CaDiagnostic first=d,other;CaContext nested=diagnostic_reset(&other);creditor_peer=1;CHECK(!CaExplosion(&nested,eid,1,194,p));CHECK(d.stage==first.stage && d.phase==first.phase && d.last_candidate==first.last_candidate && d.creditor_observation==first.creditor_observation);CHECK(!strcmp(other.stage,"source_native_creditor"));
  c=diagnostic_reset(&d);package_state=HF_PACKAGE_LOADING;int rc=CaProjectile(&c,eid,1,236,p,dir);api.log=DiagnosticLog;unsigned refused=0,accepted=0;diagnostic_logs=0;unsigned reads=trace_reads,hash_before=trace_hash;

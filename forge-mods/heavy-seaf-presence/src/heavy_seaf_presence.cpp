@@ -2008,7 +2008,7 @@ static void OnCallIn(HfMod* mod, const HfEventInfo* event, void* user)
     uint32_t n;
     (void)mod;
     (void)user;
-    if (!HeavyIsHostOrSolo()) return;
+    if (!HeavyIsHostOrSolo() || !g_api->game_state || g_api->game_state(mod)!=HF_STATE_MISSION) return;
     if (event == NULL || event->size < sizeof(HfStratagemEvent) || event->kind != HF_ON_STRATAGEM) return;
     thrown = (const HfStratagemEvent*)event;
     if (HeavyIsExcludedExtractionStratagem(thrown->type)) return;
@@ -2022,7 +2022,7 @@ static void OnCallIn(HfMod* mod, const HfEventInfo* event, void* user)
         heavy_seaf_support_call(n, thrown->type, thrown->position);
         return;
     }
-    if (thrown->type != g_call_type) return;
+    if (!g_call_type || thrown->type != g_call_type) return;
     memcpy(g_beacon, thrown->position, sizeof g_beacon);
     g_have_beacon = 1;
     g_call_k = 1;
@@ -2057,8 +2057,30 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (!g_squads_tick_joined) HeavyEquipBeginFrame();
     OptionsMenuPoll(dt);
     state = g_api->game_state(mod);
-    if (state == HF_STATE_MISSION && HeavyIsHostOrSolo() &&
-        InterlockedExchange(&g_seaf_cull_urgent, 0) != 0) {
+    /* Authority and world boundaries cannot wait for a director interval.
+     * Local queues may already exist before the first director service. */
+    static int active_last_frame;
+    const int active = state == HF_STATE_MISSION && HeavyIsHostOrSolo();
+    if (!active && (active_last_frame || was_host || g_have_beacon || g_call_left ||
+                    g_inflight_last_living >= 0 || InterlockedCompareExchange(&g_seaf_cull_urgent,0,0))) {
+        const int demoted = state == HF_STATE_MISSION && was_host;
+        mission_at = next_wave = 0;
+        armed = tries = wave_left = wave_held = was_host = 0;
+        g_call_left = g_have_beacon = g_wave_sites = g_have_last_seaf_landing = 0;
+        HeavyLandingGateReset(&g_landing_gate);
+        HeavyClearInflightSeaf();
+        HeavyClearRecentSeafSpawns();
+        if (demoted) {
+            EnterCriticalSection(&g_lock);
+            squad = g_squad;
+            tpl = g_tpl;
+            LeaveCriticalSection(&g_lock);
+            if ((squad == 1 || squad == 2) && tpl > 0x10000) SyncTemplateState(tpl, 0, 0, 0);
+            Log("mission: host role lost; SEAF director mutations and wave spawns paused");
+        }
+    }
+    active_last_frame = active;
+    if (active && InterlockedExchange(&g_seaf_cull_urgent, 0) != 0) {
         uintptr_t urgent_game = g_api->module_base("game.dll", NULL);
         if (urgent_game != 0) {
             int urgent_diff = cd_read_live_mission_difficulty(g_api->read, urgent_game);
@@ -2074,23 +2096,8 @@ static void Tick(HfMod* mod, float dt, void* user)
     PrepareCallIn();
     now = HeavyNowMs();
     if (state == HF_STATE_MISSION) {
-        int is_host = HeavyIsHostOrSolo();
-            if (!is_host) {
-            HeavyLandingGateReset(&g_landing_gate);
-            if (was_host) {
-                armed = 0; tries = 0; wave_left = 0; wave_held = 0; g_call_left = 0; g_have_beacon = 0;
-                was_host = 0;
-                HeavyClearInflightSeaf();
-                HeavyClearRecentSeafSpawns();
-                EnterCriticalSection(&g_lock);
-                squad = g_squad;
-                tpl = g_tpl;
-                LeaveCriticalSection(&g_lock);
-                if ((squad == 1 || squad == 2) && tpl > 0x10000) SyncTemplateState(tpl, 0, 0, 0);
-                Log("mission: host role lost; SEAF director mutations and wave spawns paused");
-            }
-            return;
-        }
+        const int is_host = active && HeavyIsHostOrSolo();
+        if (!is_host) return;
         if (mission_at == 0 || !was_host) {
             mission_at = now;
             armed = 0;
@@ -2105,8 +2112,8 @@ static void Tick(HfMod* mod, float dt, void* user)
             g_wave_sites = 0;
             next_wave = 0;
             HeavyLandingGateReset(&g_landing_gate);
-            HeavyClearInflightSeaf();
-            HeavyClearRecentSeafSpawns();
+            /* Pre-tick callbacks belong to this newly active owner. The
+             * inactive edge already detached the prior owner's queues. */
             was_host = 1;
         }
         if (!armed && tries < 8 && now >= mission_at && now - mission_at > 2000) {
@@ -2235,20 +2242,6 @@ static void Tick(HfMod* mod, float dt, void* user)
             }
         }
         return;
-    } else {
-        HeavyLandingGateReset(&g_landing_gate);
-        if (mission_at != 0 || was_host) {
-            mission_at = 0;
-            was_host = 0;
-            armed = 0;
-            tries = 0;
-            wave_left = 0;
-            wave_held = 0;
-            g_call_left = 0;
-            g_have_beacon = 0;
-            HeavyClearInflightSeaf();
-            HeavyClearRecentSeafSpawns();
-        }
     }
     if (state == HF_STATE_PREPARE_MISSION) return;
     ApplyRanges();
@@ -2531,7 +2524,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.16: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.17: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

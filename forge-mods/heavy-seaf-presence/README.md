@@ -1,6 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.13 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.17 (SDK20 candidate)
 
-Candidate follow-up: first-failed-stage diagnostics for automatic payload ownership; runtime acceptance remains pending.
+Host loss and mission exit clear queued wave work, landing state, pending culls and both emitter caches on the first observed frame. Ship call-ins cannot queue work for the next mission. Restore retries keep their independent ownership checks.
 
 HellForge port for build **25480438**. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 

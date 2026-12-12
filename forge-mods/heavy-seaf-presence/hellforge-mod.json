@@ -2,8 +2,8 @@
   "format": 1,
   "id": "local.heavy-seaf-presence",
   "name": "Heavy SEAF Presence Everywhere",
-  "version": "1.2.0-clonedivers.16",
-  "description": "Heavy SEAF Presence 1.2.0-clonedivers.16 for build25480438/SDK20: 3-cohort SEAF LAAT approach & post-unload takeoff shootdowns, RideManager ramp-unload HP protection, and uncredited SEAF emitter fallback.",
+  "version": "1.2.0-clonedivers.17",
+  "description": "Heavy SEAF Presence 1.2.0-clonedivers.17 for build25480438/SDK20: 3-cohort SEAF LAAT approach & post-unload takeoff shootdowns, RideManager ramp-unload HP protection, and uncredited SEAF emitter fallback.",
   "gameplay": true,
   "code": {
     "dll": "heavy_seaf_presence.dll",

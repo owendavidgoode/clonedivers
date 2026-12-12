@@ -81,7 +81,7 @@ try {
 
     # 5. Package zip & compute SHA-256 + ContentHash
     # Preserve earlier candidate ZIPs as immutable rollback evidence.
-    $zipPath=Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.16.zip'
+    $zipPath=Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.17.zip'
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
     $archive=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$false)

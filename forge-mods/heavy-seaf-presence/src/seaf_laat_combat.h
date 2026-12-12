@@ -1584,6 +1584,7 @@ static inline unsigned HeavyLaatGatherNearbyEnemies(uintptr_t game, const float 
 static inline void HeavyLaatResetAll(uintptr_t game_for_restore)
 {
     HeavyLaatUnpublishCrashTable();
+    memset(g_heavy_auto_sources,0,sizeof g_heavy_auto_sources);
     EnterCriticalSection(&g_lock);
     g_pending_laat_count = 0u;
     LeaveCriticalSection(&g_lock);
@@ -1623,8 +1624,13 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
         if (s_was_active_mission_host || InterlockedCompareExchange(&g_laat_crash_pub_active, 0, 0) != 0) {
             HeavyLaatResetAll(g);
             s_was_active_mission_host = 0;
-        } else if (HeavyLaatAnyFlagRestorePending()) {
-            HeavyServiceDetachedFlagRestores(g, 1);
+        } else {
+            /* A host can lose authority between a spawn callback and its
+             * first combat tick. Such arrivals cannot bind on a later tenure. */
+            EnterCriticalSection(&g_lock);
+            g_pending_laat_count = 0u;
+            LeaveCriticalSection(&g_lock);
+            if (HeavyLaatAnyFlagRestorePending()) HeavyServiceDetachedFlagRestores(g, 1);
         }
         if (HeavyLaatAnyTemplateHeld()) {
             HeavyLaatSyncHealthTemplates(0);
@@ -1636,6 +1642,7 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
     if (game == 0u) return;
 
     if (!s_was_active_mission_host) {
+        memset(g_heavy_auto_sources,0,sizeof g_heavy_auto_sources);
         HeavyLaatUnpublishCrashTable();
         memset(g_tracked_laats, 0, sizeof g_tracked_laats);
         g_laat_scan_accum_s = 0.0f;

@@ -871,6 +871,20 @@ int main(int argc, char** argv)
     CHECK(g_last_s7 == 0ULL && g_last_s8 == 0ULL && g_last_s9 == 0ULL && g_last_s10 == 0ULL,
           "all 4 tail stack/register args (s7..s10) deterministically zeroed despite poisoned caller stack!");
 
+    /* A one-frame owner change must fence pending work before the 250 ms
+     * director throttle. Seed both source caches, one beacon and a flight. */
+    g_heavy_auto_sources[0]=CaSourceCache{110000,123,1};
+    g_heavy_auto_sources[1]=CaSourceCache{120000,456,2};
+    g_call_left=2;g_have_beacon=1;g_recent_seaf_count=1;
+    g_inflight_shuttles[0].remaining_troops=6;
+    g_mock_role=HF_SESSION_JOINER;
+    Tick(fake_mod,0.001f,NULL);
+    CHECK(!g_heavy_auto_sources[0].entity && !g_heavy_auto_sources[1].entity &&
+          !g_heavy_auto_sources[0].cursor && !g_heavy_auto_sources[1].cursor,
+          "1ms demotion forgets both old source identities and scan positions");
+    CHECK(!g_call_left && !g_have_beacon && !g_recent_seaf_count &&
+          !g_inflight_shuttles[0].remaining_troops && !g_landing_gate.landed,
+          "1ms demotion fences outgoing beacon, landing, cull and inflight work");
     /* Joiner check: demote HOST -> JOINER -> resets gate & performs zero dispatches */
     g_mock_role = HF_SESSION_JOINER;
     g_test_now_ms_override = 250000ULL;
@@ -1312,6 +1326,23 @@ int main(int argc, char** argv)
         CHECK(g_mock_orig_1401_calls == orig_before_47 + 3u,
               "after spawn reconciliation + 6 casualties (48 -> 42), next Pelican admits immediately without waiting 25s");
 
+        /* Returning to SHIP must not wait for the 2 second idle interval. */
+        g_call_left=2;g_have_beacon=1;
+        g_heavy_auto_sources[1]=CaSourceCache{120000,456,2};
+        g_mock_state=HF_STATE_SHIP;
+        Tick(fake_mod,0.001f,NULL);
+        CHECK(!g_call_left && !g_have_beacon && !g_heavy_auto_sources[1].entity &&
+              !g_inflight_shuttles[0].remaining_troops,"1ms ship edge closes prior host work");
+        HfStratagemEvent stale={};stale.info.kind=HF_ON_STRATAGEM;stale.info.size=sizeof stale;
+        const uint32_t saved_call_type=g_call_type;
+        g_call_type=2001;
+        stale.type=g_call_type;stale.position[0]=100;
+        OnCallIn(fake_mod,&stale.info,NULL);
+        CHECK(!g_call_left && !g_have_beacon,"late call-in on ship cannot leak into next mission");
+        g_mock_state=HF_STATE_MISSION;
+        OnCallIn(fake_mod,&stale.info,NULL);
+        CHECK(g_call_left==2 && g_have_beacon,"current host call-in still queues two follow-up squads");
+        g_call_type=saved_call_type;
         /* Returning to SHIP clears in-flight reservations */
         g_mock_state = HF_STATE_SHIP;
         g_test_now_ms_override = 550000ULL;
@@ -1966,6 +1997,11 @@ int main(int argc, char** argv)
         CHECK(cur_a116 == 2u && HeavyLaatAnyTemplateHeld() == 1,
               "OnEntitiesReadyLaat lowers SEAF LAAT armor on mission host before first combat tick");
 
+        /* A queued callback can arrive before the first owning frame. */
+        HeavyLaatNotifySpawn(0xE501u, HEAVY_LAAT_RES_STRAT116);
+        HeavyRecordAdmittedSeafShuttle(g_test_now_ms_override,0);
+        CHECK(g_pending_laat_count==1 && g_inflight_shuttles[0].remaining_troops==6,
+              "pre-tick pending and reservation accepted");
         /* Demote BEFORE any host mission Tick + fail first restore write -> must retain held=1 and succeed on retry! */
         g_mock_role = HF_SESSION_JOINER;
         g_mock_fail_hcd_write = 1;
@@ -1973,6 +2009,8 @@ int main(int argc, char** argv)
         memcpy(&cur_a116, g_hcd_strat116 + 0x118u, 4u);
         CHECK(cur_a116 == 2u && HeavyLaatAnyTemplateHeld() == 1,
               "failed restore write retains b.held=1 even when demoted before first active mission tick");
+        CHECK(!g_pending_laat_count && !g_inflight_shuttles[0].remaining_troops,
+              "pre-tick demotion cannot rebind old queue or cargo");
         g_mock_fail_hcd_write = 0;
         Tick(fake_mod, 0.05f, NULL);
         memcpy(&cur_a116, g_hcd_strat116 + 0x118u, 4u);
