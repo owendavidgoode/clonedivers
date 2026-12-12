@@ -198,7 +198,8 @@ internal static class ForgeExitEvidence
                             || stamp < start || stamp > end) continue;
                         if (fields[2].Contains("guard_intervention=1") || fields[2].Contains("TerminateProcess(")) assisted = true;
                         if (fields[2].Contains("teardown fault") || fields[2].Contains("unhandled fault") ||
-                            fields[2].StartsWith("passed on: exception", StringComparison.Ordinal)) fault = true;
+                            fields[2].StartsWith("passed on: exception", StringComparison.Ordinal) ||
+                            fields[2].StartsWith("passed on: severe fault", StringComparison.Ordinal)) fault = true;
                     }
                 }
                 if (Text(result, "engineLogError", out var error)) RetryCollection(local, folder, error, start, end);

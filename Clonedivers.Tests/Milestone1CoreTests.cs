@@ -467,6 +467,15 @@ internal static class Milestone1CoreTests
         check(Recheck().Kind == CrashKind.AssistedStop, "Same-session guard intervention wins over a reported zero");
         File.WriteAllText(fault, $"{start.AddSeconds(3):O} pid=21 guard_intervention=1 reason=committed teardown fault\n");
         check(Recheck().Kind == CrashKind.UnexpectedCrash, "Guarded teardown faults still surface as faults");
+        using (var result = JsonDocument.Parse(originalResult))
+        {
+            var combined = ForgeExitEvidence.Read(run, result.RootElement);
+            check(combined.Fault && combined.Assisted, "Guard intervention and a simultaneous fault remain independent evidence");
+        }
+        File.WriteAllText(fault, $"{start.AddSeconds(3):O} pid=21 passed on: severe fault occurred while gameplay ticks were still active; watchdog cancelled\n");
+        check(Recheck().Kind == CrashKind.UnexpectedCrash, "An active-play severe fault survives an apparent zero exit");
+        File.WriteAllText(fault, $"{start.AddSeconds(3):O} pid=22 passed on: severe fault occurred while gameplay ticks were still active; watchdog cancelled\n");
+        check(Recheck().Kind == CrashKind.UnconfirmedExit, "An unrelated severe fault cannot displace unknown shutdown evidence");
         File.WriteAllText(fault, "");
         void FinalReceipt(int pid, int code) => File.WriteAllText(observed, JsonSerializer.Serialize(new { Run = id, Pid = pid,
             StartedTicks = start.UtcTicks, CreatedTicks = start.AddSeconds(1).UtcTicks, FinalCode = code }));

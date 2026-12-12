@@ -48,32 +48,56 @@ def json_lines(path: Path) -> list[dict]:
 
 def shutdown(session: Path, guard_log: Path | None = None, process_code: int | None = None) -> dict:
     """Resolve the exact process and time interval. A zero exit code can be watchdog-assisted."""
+    evidence = dict(guardAssistedQuit=False, runnerIntervention=False, fault=False)
+
+    def verdict(reason):
+        # Guard assistance remains relevant even when a crash or runner stop
+        # is seen first. Missing evidence cannot clear known failures.
+        if evidence['fault']:
+            reason = 'fault'
+        elif evidence['guardAssistedQuit']:
+            reason = 'guard-assisted'
+        elif evidence['runnerIntervention']:
+            reason = 'runner-intervention'
+        return dict(evidence, reason=reason, clean=reason == 'unassisted-quit')
+
     result_file = session / 'result.json'
     if not result_file.exists():
-        return {'reason': 'incomplete', 'clean': False}
+        return verdict('incomplete')
     result = json.loads(result_file.read_bytes())
     if result.get('runId') != session.name or not re.fullmatch(r'[0-9a-f]{32}', session.name):
-        return {'reason': 'wrong-session', 'clean': False}
-    codes = [int(str(result.get(key, -1)), 0) & 0xffffffff for key in ('exitCode', 'gameExitCode')]
+        return verdict('wrong-session')
+    evidence['fault'] = bool(native_crashes(session) or any(session.rglob('*.dmp')))
+    flags = [result.get(k) for k in ('backendStopped', 'jobEmpty', 'gameExitedNaturally')]
+    evidence['runnerIntervention'] = any(flag is False for flag in flags)
+    missing = not all(flag is True for flag in flags)
+    codes = [result.get('exitCode'), result.get('gameExitCode')]
     if process_code is not None:
-        codes.append(process_code & 0xffffffff)
-    if (native_crashes(session) or any(session.rglob('*.dmp')) or
-            any(code not in (0, 0xB7520003) for code in codes)):
-        return {'reason': 'fault', 'clean': False}
-    if 0xB7520003 in codes:
-        return {'reason': 'runner-intervention', 'clean': False}
-    if not all(result.get(k) is True for k in ('backendStopped', 'jobEmpty', 'gameExitedNaturally')):
-        return {'reason': 'runner-intervention', 'clean': False}
-    first = datetime.fromisoformat(result['startedUtc'])
-    last = datetime.fromisoformat(result['completedUtc'])
-    pid = result['gamePid']
-    if last <= first or not first.tzinfo or not last.tzinfo or type(pid) is not int or pid <= 0:
-        return {'reason': 'invalid-interval', 'clean': False}
-    if not guard_log:
-        guard_log = session / 'clean-exit.log'
-    if not guard_log.is_file():
-        return {'reason': 'guard-evidence-missing', 'clean': False}
+        codes.append(process_code)
+    for value in codes:
+        try:
+            code = int(str(value), 0)
+        except ValueError:
+            missing = True
+            continue
+        if not -(2**31) <= code < 2**32:
+            missing = True
+        elif (code & 0xffffffff) == 0xB7520003:
+            evidence['runnerIntervention'] = True
+        elif code:
+            evidence['fault'] = True
+
+    try:
+        first = datetime.fromisoformat(result['startedUtc'])
+        last = datetime.fromisoformat(result['completedUtc'])
+        pid = result['gamePid']
+        if not first.tzinfo or not last.tzinfo or last <= first or type(pid) is not int or pid <= 0:
+            return verdict('invalid-interval')
+    except (TypeError, ValueError, KeyError):
+        return verdict('invalid-interval')
+    guard_log = guard_log or session / 'clean-exit.log'
     markers = []
+    invalid = False
     for path in (guard_log, guard_log.with_suffix('.journal')):
         if not path.is_file():
             continue
@@ -81,19 +105,28 @@ def shutdown(session: Path, guard_log: Path | None = None, process_code: int | N
             match = re.match(r'^(\S+) pid=(\d+) (.+)', line)
             if not match or int(match[2]) != pid:
                 continue
-            when = datetime.fromisoformat(match[1])
-            if first <= when <= last:
-                if not line.endswith('\n'):
-                    return {'reason': 'truncated-guard', 'clean': False}
-                markers.append(match[3])
-    if any('unhandled fault' in m or 'teardown fault' in m or 'passed on: exception' in m for m in markers):
-        return {'reason': 'fault', 'clean': False}
-    if any('TerminateProcess(' in m or 'guard_intervention=1' in m for m in markers):
-        return {'reason': 'guard-assisted', 'clean': False}
+            try:
+                when = datetime.fromisoformat(match[1])
+                if first <= when <= last:
+                    if not line.endswith('\n'):
+                        invalid = True
+                    markers.append(match[3])
+            except (TypeError, ValueError):
+                invalid = True
+    evidence['guardAssistedQuit'] = any('TerminateProcess(' in m or 'guard_intervention=1' in m for m in markers)
+    if any('unhandled fault' in m or 'teardown fault' in m or
+           m.startswith(('passed on: exception', 'passed on: severe fault')) for m in markers):
+        evidence['fault'] = True
+    if invalid:
+        return verdict('truncated-guard')
+    if not guard_log.is_file():
+        return verdict('guard-evidence-missing')
+    if missing or (process_code is None and result.get('jobActiveAtStop')):
+        return verdict('unconfirmed-exit')
     if (sum(m.startswith('loaded v') for m in markers) != 1 or
             not any(m.startswith('quit committed:') for m in markers)):
-        return {'reason': 'unconfirmed-quit', 'clean': False}
-    return {'reason': 'unassisted-quit', 'clean': True}
+        return verdict('unconfirmed-quit')
+    return verdict('unassisted-quit')
 
 
 def summarize(session: Path, memory: Path | None, guard_log: Path | None = None) -> dict:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -138,6 +139,68 @@ class Evidence(unittest.TestCase):
                        dict(events=events[:2] + [events[2] | {"utc": "2026-12-12T01:00:21Z"}])):
             with self.assertRaises(ValueError):
                 attempts.process_exit(result, trace | change)
+
+    def test_bound_process_and_guard_flags(self) -> None:
+        session = self.root / ("b" * 32)
+        session.mkdir()
+        log = session / "clean-exit.log"
+        journal = log.with_suffix(".journal")
+        first = "2026-12-12T01:00:00Z"
+        result = dict(runId=session.name, exitCode=0, gameExitCode="0x00000000", gamePid=17,
+                      gameExitedNaturally=True, backendStopped=True, jobEmpty=True,
+                      startedUtc=first, completedUtc="2026-12-12T01:00:20Z")
+        qa.save_once(session / "result.json", result)
+        stamp = datetime.fromisoformat(first) - datetime(1601, 1, 1, tzinfo=timezone.utc)
+        created = (stamp.days * 86400 + stamp.seconds) * 10_000_000 + 1
+        events = [dict(utc="2026-12-12T01:00:01Z", event="attached", code=None),
+                  dict(utc="2026-12-12T01:00:17Z", event="code", code=0),
+                  dict(utc="2026-12-12T01:00:18Z", event="terminated", code=0)]
+        trace = dict(process=17, runId=session.name, created=created, events=events)
+        log.write_text("2026-12-12T01:00:02Z pid=17 loaded v0.3.2\n"
+                       "2026-12-12T01:00:12Z pid=17 quit committed: ok\n")
+        report = attempts.process_shutdown(session, log, result, trace)
+        self.assertTrue(report["processBound"] and report["clean"])
+        for field in ("runId", "created"):
+            old = trace.copy()
+            del old[field]
+            historical = attempts.process_shutdown(session, log, result, old)
+            self.assertFalse(historical["clean"] or historical["processBound"])
+            self.assertEqual(historical["processCode"], 0)
+        for change in [dict(runId="a"*32), dict(runId=""), dict(created=True),
+                       dict(created=created-100), dict(created=created+20_000_000),
+                       dict(created=10**27)]:
+            with self.assertRaises(ValueError):
+                attempts.process_exit(result, trace | change)
+        severe = "2026-12-12T01:00:13Z pid=17 passed on: severe fault occurred while gameplay ticks were still active; watchdog cancelled\n"
+        journal.write_text(severe.replace("pid=17", "pid=18"))
+        self.assertTrue(session_report.shutdown(session, log, 0)["clean"])
+        journal.write_text(severe)
+        severe_report = session_report.shutdown(session, log, 0)
+        self.assertTrue(severe_report["fault"])
+        self.assertFalse(severe_report["guardAssistedQuit"])
+        journal.write_text("2026-12-12T01:00:13Z pid=17 guard_intervention=1 reason=committed teardown fault\n")
+        combined = session_report.shutdown(session, log, 0xb7520003)
+        self.assertEqual(combined["reason"], "fault")
+        self.assertTrue(combined["fault"] and combined["guardAssistedQuit"] and combined["runnerIntervention"])
+        log.unlink()
+        self.assertTrue(session_report.shutdown(session, log, 0)["guardAssistedQuit"])
+        journal.unlink()
+        self.assertEqual(session_report.shutdown(session, log, 0)["reason"], "guard-evidence-missing")
+
+    def test_process_unknown_never_confirms(self) -> None:
+        session = self.root / ("2"*32)
+        session.mkdir()
+        log = session / "clean-exit.log"
+        result = dict(runId=session.name, exitCode=0, gameExitCode="0x00000000", gamePid=17,
+                      gameExitedNaturally=True, backendStopped=True, jobEmpty=True,
+                      startedUtc="2026-12-12T01:00:00Z", completedUtc="2026-12-12T01:00:20Z")
+        log.write_text("2026-12-12T01:00:01Z pid=17 loaded v0.3.2\n"
+                       "2026-12-12T01:00:12Z pid=17 quit committed: ok\n")
+        for change in (dict(gameExitCode=None), dict(exitCode=True), dict(jobEmpty=None),
+                       dict(startedUtc="invalid"), dict(jobActiveAtStop=1)):
+            (session / "result.json").write_text(json.dumps(result | change))
+            report = session_report.shutdown(session, log)
+            self.assertFalse(report["clean"] or report["fault"] or report["guardAssistedQuit"])
 
     def test_retry_does_not_replace_failure_or_cross_build(self) -> None:
         first = {"format": 1, "case": "ship", "attempt": 1, "verdict": "failed", "runId": "1"*32,

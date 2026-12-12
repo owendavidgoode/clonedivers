@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import json
 import math
 from pathlib import Path
@@ -88,10 +88,21 @@ def process_exit(result: Doc, trace: Doc) -> int:
     """Accept the terminal signal for this game, never an intermediate exit code."""
     require(type(trace.get("process")) is int and trace["process"] == result["gamePid"],
             "different game process")
+    if trace.get("runId") is not None:
+        require(isinstance(trace["runId"], str) and bool(re.fullmatch("[a-f0-9]{32}", trace["runId"])) and
+                trace["runId"] == result.get("runId"), "different monitor run")
     events = trace["events"]
     require(isinstance(events, list) and 2 <= len(events) <= 64, "missing or truncated process evidence")
     last = datetime.fromisoformat(result["startedUtc"])
     end = datetime.fromisoformat(result["completedUtc"])
+    require(last.tzinfo is not None and end.tzinfo is not None and end > last, "invalid process interval")
+    created = trace.get("created")
+    if created is not None:
+        # The pinned harness reports 100 ns FILETIME ticks on both platforms.
+        require(type(created) is int and 0 < created < 2650467744000000000, "invalid process creation")
+        birth = datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=created // 10)
+        require(last <= birth <= end, "process born outside this launch")
+        last = birth
     for i, event in enumerate(events):
         expected = "attached" if i == 0 else "terminated" if i == len(events) - 1 else "code"
         require(event.get("event") == expected, "process monitor never confirmed termination")
@@ -101,6 +112,18 @@ def process_exit(result: Doc, trace: Doc) -> int:
     code = events[-1]["code"]
     require(type(code) is int and 0 <= code < 2**32, "invalid process code")
     return code
+
+
+def process_shutdown(session: Path, guard: Path, result: Doc, trace: Doc) -> Doc:
+    code = process_exit(result, trace)
+    identity = {key: trace.get(key) for key in ("runId", "created", "process")}
+    bound = identity["runId"] is not None and identity["created"] is not None
+    report = shutdown(session, guard, code)
+    # Retain historic terminal observations and any faults, but do not count
+    # a legacy PID-only match as an unaided exit on the current build.
+    if not bound and report["clean"]:
+        report.update(clean=False, reason="unbound-process")
+    return report | {"processCode": code, "processIdentity": identity, "processBound": bound}
 
 
 def attempt(session: Path, guard: Path, before: Doc, after: Doc, spec: Doc) -> Doc:
@@ -119,13 +142,14 @@ def attempt(session: Path, guard: Path, before: Doc, after: Doc, spec: Doc) -> D
     if process:
         path = Path(process["path"])
         require(sha(path) == process["sha256"], "changed process evidence")
-        code = process_exit(result, read(path))
-        require(spec.get("processCode", code) == code, "terminal and recorded codes disagree")
-        reason = shutdown(session, guard, code) | {"processCode": code, "trace": process["sha256"]}
+        reason = process_shutdown(session, guard, result, read(path)) | {"trace": process["sha256"]}
+        code = reason["processCode"]
+        require(type(spec.get("processCode", code)) is int and spec.get("processCode", code) == code,
+                "terminal and recorded codes disagree")
     else:
         reason = shutdown(session, guard)
         if reason["clean"]:
-            reason = {"clean": False, "reason": "missing-process-signal"}
+            reason.update(clean=False, reason="missing-process-signal")
     start = datetime.fromisoformat(result["startedUtc"])
     finish = datetime.fromisoformat(result["completedUtc"])
     require(start.tzinfo is not None and finish.tzinfo is not None and finish > start, "invalid times")
