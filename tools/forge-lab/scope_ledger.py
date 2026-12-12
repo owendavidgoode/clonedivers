@@ -135,10 +135,10 @@ COMPONENTS = {
     "empire-lego-yoda": "C04",
     "lego-compact-leaf-writer": "C06",
     "empire-tie-switch": "C05 W01",
-    "faster-corpse-cleanup": "R04 G03",
+    "faster-corpse-cleanup": "R02 R04 G03",
     "heavy-seaf-presence": "R01 R02 R04 R05 W01 W02 W05",
     "shared": "R01 R02 R03 W06",
-    "starwars-localization": "C03 C04 C08 C09 R06",
+    "starwars-localization": "C03 C04 C08 C09 R06 R07",
     "titanfall-walker-hud": "W05 W06",
     "vpm-compat": "G08",
 }
@@ -186,6 +186,15 @@ def describe(path: str) -> tuple[str, list[str]]:
         return "R03 R04 Q02", ["tools/forge-lab/test_retirement_memory.py", "tools/forge-lab/test_qa_memory.py"]
     if path in {"tools/forge-lab/population_respawns.py", "tools/forge-lab/test_population_respawns.py"}:
         return "R05 A03", ["tools/forge-lab/test_population_respawns.py"]
+    if path in {"tools/title-fields-25480438.json", "tools/audit-localization-catalogue.py",
+                "tools/forge-lab/test_title_fields.py"}:
+        return "C08 A07", ["tools/forge-lab/test_title_fields.py",
+                           "forge-mods/starwars-localization/tests/starwars_localization_test.c"]
+    if path in {"tools/forge-lab/" + leaf for leaf in ("ordinary_journey.py", "ordinary_windows.py",
+                "ordinary_return.py", "ordinary-journey.md", "journey_coverage.py", "test_ordinary_return.py",
+                "test_ordinary_journey.py")}:
+        return "A03 R03 R06", ["tools/forge-lab/test_ordinary_return.py", "tools/forge-lab/test_ordinary_journey.py",
+                               "tools/forge-lab/test_qa_input_receipts.py"]
     if path in {"tools/forge-lab/diagnostic_revisits.py", "tools/forge-lab/test_diagnostic_revisits.py"}:
         return "R04 R06 A03", ["tools/forge-lab/test_diagnostic_revisits.py", "tools/forge-lab/test_paired_performance.py"]
     if path in {"tools/forge-lab/paired_performance.py", "tools/forge-lab/test_paired_performance.py"}:
@@ -232,7 +241,7 @@ def describe(path: str) -> tuple[str, list[str]]:
                                ".txt", ".sh", ".c", ".pyi")), f"unrecognized test file {path}")
         return "A02 A07", RELEASE_CHECKS
     if "/".join(parts[:-1]) in {"tools", "tools/empire-forge"} and parts[-1] in {
-            "build_eweb_visual.py", "verify_lambda_surface.py", "audit-localization-catalogue.py",
+            "build_eweb_visual.py", "verify_lambda_surface.py",
             "wwise-routing-wrapped-native-v1.json",
             "wwise-routing-r30-r59.json", "wwise-routing-r31-r60.json", "build-wwise-audio-packs.py", "hd2-bank-rebase.py",
             "rebase-player-audio.py", "repair-extraction-voices.py", "test-hd2-bank-rebase.py", "test-wwise-routes.py",

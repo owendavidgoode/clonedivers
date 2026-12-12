@@ -72,6 +72,20 @@ class Scope(unittest.TestCase):
             self.assertTrue(owners and tests)
             self.assertTrue(all((scope.ROOT / k).is_file() for k in tests))
 
+    def test_description_and_debrief_owners(self):
+        for path in ("tools/title-fields-25480438.json", "tools/audit-localization-catalogue.py",
+                     "tools/forge-lab/test_title_fields.py"):
+            owners, tests = scope.describe(path)
+            self.assertIn("C08", owners.split())
+            self.assertIn("tools/forge-lab/test_title_fields.py", tests)
+        for name in ("ordinary_return.py", "ordinary_windows.py", "ordinary_journey.py",
+                     "journey_coverage.py", "test_ordinary_return.py", "ordinary-journey.md"):
+            owners, tests = scope.describe("tools/forge-lab/" + name)
+            self.assertEqual(set(owners.split()), {"A03", "R03", "R06"})
+            self.assertIn("tools/forge-lab/test_ordinary_return.py", tests)
+        with self.assertRaises(ValueError):
+            scope.describe("tools/title-fields-unknown.json")
+
     def test_all_baselines(self):
         data = scope.changed_content(self.versions, self.flags)
         self.assertEqual([x["match"] for x in data["identities"][:2]], ["r21-baf2", "r22-269a"])
