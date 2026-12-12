@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Compare pinned supported-build TEXT assets and curated source with the SDK catalogue.
 
-This is a name/citation index, not proof of item-to-description UI wiring. It
-reports unrecognized catalogue names explicitly and never assumes Steam's latest
-data is identical to the isolated supported build.
+Report the name index and a separate key-by-key join for the 149 observed
+stratagem rows. Static coverage cannot establish rendered UI behavior.
 """
 
 import argparse
@@ -111,6 +110,94 @@ UNRESOLVED = {
 }
 
 
+# One supported-build Commandos observation. The numeric key projection omits
+# session IDs, paths, credentials and game text. Its digest covers the SDK name
+# as well as the type and all three fields so that alias drift is detectable.
+OBSERVATION = "2ba6faa0e11620bb6ffb2fe72d2e2821d6ba8c6ca71c5508945788cfa8912c20"
+KEYS_PIN = "dd6c91e21240bd5da0ab0f64c4f75bb7150da78d093379e7149d4236b97abf52"
+KEY_ROLES = ("upper", "cased", "description")
+
+
+def title_keys(catalog, path=None):
+    if path is None:
+        path = Path(__file__).with_name("title-fields-25480438.json")
+    doc = json.loads(path.read_bytes())
+    rows = doc["rows"]
+    canonical = json.dumps(rows, ensure_ascii=True, separators=(",", ":")).encode()
+    if (doc.get("build") != "25480438" or catalog["build"] != doc["build"] or
+            doc.get("source") != "Commandos full" or doc.get("receipt") != OBSERVATION or
+            doc.get("columns") != ["type", "sdkName", "stable", *KEY_ROLES] or
+            hashlib.sha256(canonical).hexdigest() != KEYS_PIN):
+        raise ValueError("Unexpected title key observation")
+    names = catalog["stratagems"]
+    if (len(names) != len(rows) or [x[0] for x in rows] != list(range(1, 150)) or
+            len({x[2] for x in rows}) != len(rows)):
+        raise ValueError("Incomplete SDK identities")
+    for kind, name, stable, *fields in rows:
+        ident = names.get(name, {}).get("id")
+        if (type(ident) not in (int, str) or str(kind) != str(ident) or len(fields) != 3 or
+                not all(type(n) is int and 0 < n <= 0xffffffff for n in (stable, *fields))):
+            raise ValueError(f"SDK identity differs for {name}")
+    return rows
+
+
+def counterpart(text, variants):
+    """Check only the assigned description. A matching citation elsewhere is insufficient."""
+    entries = re.findall(r"\(Replaces ([^)]+)\)|\[Vanilla: ([^\]]+)\]", text)
+    wanted = {normalize(name) for name in variants if name}
+    return len(entries) == 1 and normalize(entries[0][0] or entries[0][1]) in wanted
+
+
+def observed_fields(native, effective, keys, mode):
+    """Keep exact fields separate from the legacy name index and rendered UI coverage."""
+    fields = {}
+    names = defaultdict(set)
+    uses = defaultdict(list)
+    for kind, name, _, *values in keys:
+        fields[kind] = dict(zip(KEY_ROLES, values, strict=True))
+        names[tuple(values)].add(name)
+        for role, value in fields[kind].items():
+            uses[value].append([kind, role])
+    result = []
+    unresolved = set()
+    for kind, name, stable, *values in keys:
+        binding = fields[kind]
+        # Native titles and other SDK IDs with the identical full triple are
+        # evidence for a shared description. Sharing just one key is insufficient.
+        candidates = names[tuple(values)] | {CITATION_ALIASES.get(name, name)}
+        title = [binding[r] for r in ("upper", "cased")]
+        for k in title:
+            if native.get(k):
+                candidates.add(native[k])
+        missing = [r for r, k in binding.items() if not native.get(k) or not effective.get(k)]
+        unresolved.update(binding[r] for r in missing)
+        changed = [role for role in ("upper", "cased") if role not in missing and
+                   normalize(native[binding[role]]) != normalize(effective[binding[role]])]
+        desc = binding["description"]
+        if len(missing) == 3:
+            status = "fields-unresolved"
+        elif all(role in missing for role in ("upper", "cased")):
+            status = "titles-unresolved"
+        elif not changed:
+            status = "partial-unchanged" if missing else "unchanged-title"
+        elif "description" in missing or desc in title:
+            status = "renamed-description-unverified"
+        elif counterpart(effective[desc], candidates):
+            status = "renamed-cited"
+        else:
+            status = "renamed-uncited"
+        result.append(dict(type=kind, stable=stable, name=name, status=status,
+                           missing=missing, renamed=changed, descriptionIsTitle=desc in title,
+                           fields={role: dict(key=f"{k:08x}", native=native.get(k), effective=effective.get(k))
+                                   for role, k in binding.items()}))
+    return dict(source="Commandos full", projection=mode, observationSha256=OBSERVATION,
+                directObservation=mode == "commandos", rendered=False, releaseQualified=False,
+                distinctKeys=len(uses), resolvedDistinct=len(uses)-len(unresolved),
+                missingKeys=[f"{k:08x}" for k in sorted(unresolved)],
+                aliases={f"{k:08x}": v for k, v in sorted(uses.items()) if len(v) > 1},
+                counts=dict(Counter(row["status"] for row in result)), rows=result)
+
+
 def coverage(native: dict[int, str], effective: dict[int, str], catalog: dict) -> dict:
     names, citations = defaultdict(list), defaultdict(list)
     for key, value in native.items():
@@ -156,6 +243,8 @@ def main() -> int:
     parser.add_argument("--catalog", type=Path, required=True)
     parser.add_argument("--curated", type=Path, required=True)
     parser.add_argument("--strict", action="store_true", help="Fail on missing native keys, new placeholders, unknown labels or uncited changes")
+    parser.add_argument("--require-complete-fields", action="store_true",
+                        help="Also fail for incomplete or ambiguous observed title or description fields")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     bundles_sha = digest(args.native_data / "bundles.nxa")
@@ -164,6 +253,7 @@ def main() -> int:
     catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
     if catalog["build"] != "25480438":
         raise ValueError("SDK catalogue build differs")
+    observed = title_keys(catalog)
     module_path = Path(__file__).with_name("hd2-native-archives.py")
     spec = importlib.util.spec_from_file_location("localization_native_assets", module_path)
     module = importlib.util.module_from_spec(spec)
@@ -201,6 +291,7 @@ def main() -> int:
                                   "curatedCount": len(overrides), "missingNativeKeys": missing,
                                   "placeholderDifferencesForReview": formats,
                                   "citationStringCount": sum(bool(re.search(r"\(Replaces |\[Vanilla:", value)) for value in effective.values()),
+                                  "observedFields": observed_fields(baseline, effective, observed, mode),
                                   **coverage(baseline, effective, catalog)}
     failures = []
     for mode, data in report["modes"].items():
@@ -209,16 +300,22 @@ def main() -> int:
         for row in data["rows"]:
             if row["basis"] == "unresolved" or row["status"] == "renamed-uncited":
                 failures.append(f"{mode}: {row['name']}")
+        for row in data["observedFields"]["rows"]:
+            if row["status"] == "renamed-uncited":
+                failures.append(f"{mode} type {row['type']}: uncited selected description")
+            if args.require_complete_fields and (row["missing"] or row["descriptionIsTitle"]):
+                failures.append(f"{mode} type {row['type']}: unresolved or shared-role fields")
         data["basisCounts"] = dict(Counter(r["basis"] for r in data["rows"]))
     report["failures"] = failures
-    report["limitations"] = ["Name/citation matching is a catalogue index, not a description foreign-key or UI-wiring audit.",
+    report["limitations"] = ["The name index is independent of the three observed fields per stratagem.",
+                              "Keys observed in Commandos are projected onto Clones and Empire without runtime claims.",
                               "Unmapped SDK labels remain open. Their categories are review notes, not confirmed UI wiring.",
                               "Armor, cosmetics, mission prompts and spoken audio are outside the three SDK categories.",
                               "Curated source is audited separately from the previously built runtime DLL; no live acceptance."]
     args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({mode: {key: data[key] for key in ("nativeStringCount", "packStringCount", "curatedCount", "citationStringCount", "statusCounts")}
                       for mode, data in report["modes"].items()}))
-    return int(args.strict and bool(failures))
+    return int((args.strict or args.require_complete_fields) and bool(failures))
 
 
 if __name__ == "__main__":
