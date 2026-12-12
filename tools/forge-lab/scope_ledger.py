@@ -173,6 +173,9 @@ def describe(path: str) -> tuple[str, list[str]]:
     """Return owners and test sources. Unknown production files have no implicit owner."""
     parts = path.split("/")
     require(all(p and p not in {".", ".."} for p in parts) and "\\" not in path, f"bad source path {path}")
+    if path in {"tools/forge-lab/release_review.py", "tools/forge-lab/test_release_review.py",
+                "tools/forge-lab/release-review.md"}:
+        return "A07 Q04", ["tools/forge-lab/test_release_review.py", *RELEASE_CHECKS]
     if path in {"tools/build-forge-companion.ps1", "tools/test-forge-companion.ps1"}:
         return "Q03 A07", ["tools/test-forge-companion.ps1", *RELEASE_CHECKS]
     if path in CLIENT:
