@@ -62,7 +62,7 @@
      }
 --- /dev/null
 +++ b/src/HellForge.Session/RunnerLifetime.cs
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,68 @@
 +using System.Diagnostics;
 +using System.Text.Json.Nodes;
 +
@@ -70,7 +70,7 @@
 +
 +static class RunnerLifetime
 +{
-+    internal const int ExitGraceMs = 3000;
++    internal const int ExitGraceMs = 12000;
 +
 +    // HasExited may cache an interim exit code while the handle is unsignaled.
 +    // WaitForExit(int) tests the handle. Refresh only after it has signaled.
@@ -83,9 +83,12 @@
 +    {
 +        if (signaled(0)) return readCode();
 +        if (!allowGrace || result["gameExitWaitTimedOut"] != null || !hint()) return null;
-+        if (signaled(ExitGraceMs)) return readCode();
++        var start = Stopwatch.GetTimestamp();
++        bool ready = signaled(ExitGraceMs);
++        result["gameExitRetirementWaitMs"] ??= (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
++        if (ready) return readCode();
 +        result["gameExitWaitTimedOut"] = true;
-+        result["gameExitCodeError"] ??= "Game reported exit but its process handle did not signal within 3 s.";
++        result["gameExitCodeError"] ??= "Game reported exit but its process handle did not signal within 12 s.";
 +        return null;
 +    }
 +

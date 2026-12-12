@@ -44,6 +44,19 @@ var natural = RunnerLifetime.FinalCode(diagnostics, true, () => true, Wait, () =
 Check(natural == 0 && now == signaledAt && waits == 2 && reads == 1, "retiring process allowed to finish without a job stop");
 Check(RunnerLifetime.FinalCode(diagnostics, true, () => false, _ => true, () => 259) == 259,
     "signaled handle wins even for STILL_ACTIVE numeric exit code");
+// The post-mission recording outlasted the original 3 s budget. The
+// signal below is simulated, not an estimate of its natural completion.
+foreach (int when in new[] { 3001, 6400, 11999, 12000, 12001 })
+{
+    var trace = new JsonObject();
+    int elapsed = 0, count = 0;
+    bool Signal(int budget) => (elapsed += Math.Min(budget, when - elapsed)) >= when;
+    var code = RunnerLifetime.FinalCode(trace, true, () => true, Signal, () => { ++count; return 0; });
+    bool done = when <= 12000;
+    Check(elapsed == Math.Min(12000, when) && count == (done ? 1 : 0) &&
+          (done ? code == 0 : code is null) && (trace["gameExitWaitTimedOut"] == null) == done &&
+          (long?)trace["gameExitRetirementWaitMs"] >= 0, $"one bounded post-mission observation at {when} ms");
+}
 int spent = 0;
 bool Never(int ms) { spent += ms; return false; }
 int InvalidRead() => throw new Exception("unsignaled status consumed");

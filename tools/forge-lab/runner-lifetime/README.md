@@ -21,11 +21,21 @@ A writer holding a real file open reproduces the old sharing failure. Tests
 cover temporary and persistent exclusive locks, later files, the scrub callback
 and preservation of an existing primary failure.
 
+Two later private tests used the same engine source, companion files and
+backend digest with a managed development runner. The ship-only test
+observed a zero status 929 ms before Windows confirmed the exit. The
+post-mission test exhausted the original three-second wait, recorded
+the timeout and required a job stop. The process status changed from
+zero to `0xB7520003` after 3.122 seconds. This stopped run cannot tell
+us when a natural exit would have completed. Both copied logs, restored
+settings and left the installed runner unchanged.
+
 ## Behavior under review
 
 - Treat `HasExited` as an early hint. Use bounded `WaitForExit(int)` on the
   process handle and refresh the cached code after signaling. A retiring
-  process gets at most one 3 s grace interval across observation and cleanup.
+  process gets at most one 12 s grace interval across observation and cleanup.
+  The result records elapsed wait time in `gameExitRetirementWaitMs`.
   Running processes and immediate stops receive no additional wait. The job
   remains supervised and existing stop limits still apply.
 - A timeout records `gameExitWaitTimedOut` and `gameExitCodeError`. A later
