@@ -830,6 +830,53 @@ internal static class LauncherUiFixture
         finally { w.Close(); }
     }
 
+    static bool IsHomePreview(string name) =>
+        name is "home-clones" or "home-regular" or "home-empire" or "home-update" or
+                "home-stepdown" or "home-resume";
+
+    static bool EntirelyInside(Avalonia.Controls.Control child, Avalonia.Controls.Control area) =>
+        child.IsEffectivelyVisible && child.Bounds.Width > 0 && child.Bounds.Height > 0 &&
+        child.TranslatePoint(default, area) is { } corner && corner.X >= -1 && corner.Y >= -1 &&
+        corner.X + child.Bounds.Width <= area.Bounds.Width + 1 &&
+        corner.Y + child.Bounds.Height <= area.Bounds.Height + 1;
+
+    static void CheckHomeActions(ForgeShellWindow w, string name, string size)
+    {
+        var home = Field<Avalonia.Controls.Control>(w, "homeView");
+        var secondary = Field<Button>(w, "secondaryButton");
+        void CheckButton(Button button, string action)
+        {
+            var position = button.TranslatePoint(default, home);
+            Check(EntirelyInside(button, home) && EntirelyInside(button, w) &&
+                  button.GetVisualAncestors().OfType<ScrollViewer>().All(region => EntirelyInside(button, region)),
+                  $"{name} {size} {action} fully visible {position} + {button.Bounds.Size} in {home.Bounds.Size}");
+        }
+        CheckButton(Field<Button>(w, "heroButton"), "primary action");
+        if (secondary.IsVisible) CheckButton(secondary, "secondary action");
+    }
+
+    static async Task CheckHomeScrolling(ForgeShellWindow w, string name)
+    {
+        var deck = Field<Border>(w, "statusDeck");
+        var viewport = deck.GetVisualAncestors().OfType<ScrollViewer>().First();
+        var primary = Field<Button>(w, "heroButton");
+        Check(EntirelyInside(deck, viewport) && EntirelyInside(deck, w),
+              $"{name} compact status fully visible before scrolling");
+        // Also force an overflow after rendering to check the scroll path.
+        viewport.MaxHeight = deck.Bounds.Height + 12;
+        w.UpdateLayout();
+        var top = primary.TranslatePoint(default, w);
+        viewport.ScrollToEnd();
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        w.UpdateLayout();
+        Check(viewport.Offset.Y > 0 && EntirelyInside(deck, viewport) && EntirelyInside(deck, w),
+              $"{name} status deck is reachable at the end of the scroll area");
+        Check(top is { } start && primary.TranslatePoint(default, w) is { } end &&
+              Math.Abs(end.Y - start.Y) < 1 && Math.Abs(end.X - start.X) < 1,
+              $"{name} scrolling status keeps actions in place");
+        CheckHomeActions(w, name, "scrolled");
+    }
+
     static async Task Render(string output)
     {
         foreach (var name in PreviewForgeHost.AllPresets)
@@ -841,6 +888,7 @@ internal static class LauncherUiFixture
                 w.Show();
                 var standardHeight = w.Height;
                 await w.RenderSnapshotAsync(output, name, [1, 1.5]);
+                if (IsHomePreview(name)) CheckHomeActions(w, name, "standard");
                 // 1920x1080 at 200% leaves 960x540 DIP before taskbar and frame.
                 w.Height = 460;
                 await w.RenderSnapshotAsync(output, name, [2]);
@@ -862,12 +910,10 @@ internal static class LauncherUiFixture
                     await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                     Check(image.Source == null && viewport.Offset.Y == 0, "next setup step clears QR and starts at top");
                 }
-                if (name is "home-clones" or "home-regular" or "home-empire")
+                if (IsHomePreview(name))
                 {
-                    var hero = Field<Button>(w, "heroButton");
-                    var region = hero.GetVisualAncestors().OfType<ScrollViewer>().First();
-                    var y = hero.TranslatePoint(default, region)?.Y;
-                    Check(y >= 0 && y + hero.Bounds.Height <= region.Bounds.Height + 1, $"{name} launch fully visible");
+                    CheckHomeActions(w, name, "compact");
+                    await CheckHomeScrolling(w, name);
                 }
                 if (name == "whats-new")
                     Check(w.IsWhatsNewOpen && Field<Avalonia.Controls.Grid>(w, "whatsNewOverlay").IsKeyboardFocusWithin &&

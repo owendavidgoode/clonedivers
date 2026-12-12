@@ -1026,7 +1026,7 @@ public sealed class ForgeShellWindow : Window
 
     Control BuildHomeView()
     {
-        var stack = new StackPanel { Spacing = 13, Margin = new Thickness(28, 2, 28, 6) };
+        var stack = new StackPanel { Spacing = 13, Margin = new Thickness(28, 2, 28, 0) };
 
         // 1. Three Hero Universe Cards with Star Wars holoterminal faction bars & 150ms hover transitions
         var cardsGrid = new UniformGrid { Columns = 3, Rows = 1 };
@@ -1231,18 +1231,46 @@ public sealed class ForgeShellWindow : Window
             finally { pendingActions.Remove(label); }
         };
 
-        var ctaRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        ctaRow.Children.Add(heroButton);
+        // Keep the actions in view when a banner reduces the available height.
+        // The status and loadout remain keyboard-accessible in their own scroll area.
+        var actions = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Margin = new Thickness(28, 13, 28, 6)
+        };
+        actions.Children.Add(heroButton);
         Grid.SetColumn(secondaryButton, 1);
-        ctaRow.Children.Add(secondaryButton);
-        stack.Children.Add(ctaRow);
+        actions.Children.Add(secondaryButton);
 
-        return new ScrollViewer
+        var home = new Grid
+        {
+            RowDefinitions = new RowDefinitions("*,Auto"),
+            VerticalAlignment = VerticalAlignment.Top
+        };
+        home.Children.Add(new ScrollViewer
         {
             Content = stack,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        });
+        Grid.SetRow(actions, 1);
+        home.Children.Add(actions);
+        var viewport = new Grid();
+        viewport.Children.Add(home);
+        // Measure the host, whose height changes with the banners. Measuring
+        // the shrunken stack instead would keep the compact state after resize.
+        viewport.SizeChanged += (_, e) =>
+        {
+            bool tight = e.NewSize.Height < 340;
+            stack.Spacing = tight ? 8 : 13;
+            customizeStrip.Padding = new Thickness(16, tight ? 6 : 10);
+            statusDeck.MinHeight = tight ? 0 : 92;
+            statusDeck.Padding = new Thickness(18, tight ? 6 : 13);
+            statusDeckTopLine.Margin = new Thickness(0, 0, 0, tight ? 0 : 8);
+            deckStack.Spacing = tight ? 2 : 6;
+            actions.Margin = new Thickness(28, tight ? 8 : 13, 28, 6);
         };
+        return viewport;
     }
 
     readonly Button customizeCloseButton = ForgeTheme.GhostButton("✕", 13, new Thickness(10, 5));
