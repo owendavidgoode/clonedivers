@@ -2,6 +2,10 @@
 
 December 11, 2026 in Chicago. Private single-PC Windows missions on game 25480438, HellForge 0.5.0-beta, engine 0.1.58. The host used D12 Clone Wars, the full appearance pack, 22 ordered mods and the QA controls fixture. Public feeds remain on 2.3.5.
 
+## Later listening and feature review
+
+See the [feature review and listening evidence](2026-12-11-feature-requests.md) for four additional D12 sessions. The Windows Clones recordings confirmed the FX-12 activation and loop and all five tuned HMG sound variants. The Empire run confirmed selected dialogue and ambience. Event coverage remains incomplete. The following six-run qualification record predates the listening tests.
+
 ## What failed and what changed
 
 - In the initial Empire run, 32 completed Bug portals issued **zero of 611 requests**. Static portals can lack a dynamic transform. A portal now qualifies through its verified creation anchor only when the entity identity, generation, resource, anchor and native burst agree. A missing or moved source blocks the request. The mod sends arrivals through transports, their landing zones, breaches or outposts.
