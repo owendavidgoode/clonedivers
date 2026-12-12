@@ -1,0 +1,210 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Clonedivers;
+
+/// <summary>Correlates a completed Forge run with its process handle and bounded shutdown records.</summary>
+internal static class ForgeExitEvidence
+{
+    internal const string AssistedMessage = "Forge finished closing the game. Check the last mission result before continuing.";
+    internal const string UnconfirmedMessage = "The session ended, but the final game exit could not be confirmed.";
+    internal sealed record Evidence(int? FinalCode, bool Assisted, bool Unconfirmed, bool Fault);
+    sealed record Observed(string Directory, int Pid, DateTimeOffset Created, Process Game);
+    sealed record Receipt(string Run, int Pid, long StartedTicks, long CreatedTicks, int FinalCode);
+
+    static readonly object Gate = new();
+    static Observed? current;
+
+    static bool Recoverable(Exception ex) => ex is IOException or UnauthorizedAccessException or InvalidDataException
+        or InvalidOperationException or ArgumentException or Win32Exception or JsonException or NotSupportedException;
+
+    // Keep a single handle to the exact game. On Windows a non-active exit code can precede
+    // the process signal. A later job stop can still change that code during teardown.
+    internal static void Observe(string root, string? run)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(run)) return;
+        try
+        {
+            var logs = FileSafety.Child(root, "logs");
+            var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(run));
+            var id = Path.GetFileName(folder);
+            if (!Guid.TryParseExact(id, "N", out _) ||
+                !PathEquals(folder, FileSafety.Child(FileSafety.Child(logs, "sessions"), id))) return;
+            lock (Gate) if (current != null && PathEquals(folder, current.Directory)) return;
+            var path = FileSafety.Child(logs, "play-session.json");
+            if (!Small(path)) return;
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+            var launch = doc.RootElement;
+            if (!Text(launch, "runId", out var token) || token != id ||
+                !Text(launch, "run", out var observedPath) || !PathEquals(folder, observedPath) ||
+                !Time(launch, "startedUtc", out var when)) return;
+            var line = ReadTail(FileSafety.Child(folder, "session.log"));
+            var match = Regex.Match(line, @"The game is running against the local backend \(PID ([0-9]{1,10})\)\.");
+            if (!match.Success || !int.TryParse(match.Groups[1].Value, out var pid) || pid <= 0) return;
+            Process? game = Process.GetProcessById(pid);
+            try
+            {
+                var exe = Path.Combine(root, "game", "bin", "helldivers2.exe");
+                var start = new DateTimeOffset(game.StartTime);
+                if (game.MainModule?.FileName is not { } file || !PathEquals(file, exe) ||
+                    start < when || game.WaitForExit(0)) return;
+                _ = game.SafeHandle;
+                lock (Gate)
+                {
+                    current?.Game.Dispose();
+                    current = new(folder, pid, start, game);
+                    game = null;
+                }
+            }
+            finally { game?.Dispose(); }
+        }
+        catch (Exception error) when (Recoverable(error)) { }
+    }
+
+    static bool PathEquals(string a, string b) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
+                      Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), PlatformPaths.Comparison);
+
+    static bool Small(string file) => File.Exists(file) && new FileInfo(file).Length is > 0 and <= 16 * 1024;
+
+    static bool Text(JsonElement obj, string key, out string value)
+    {
+        value = "";
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(key, out var element)
+            || element.ValueKind != JsonValueKind.String) return false;
+        value = element.GetString() ?? "";
+        return value.Length > 0;
+    }
+
+    static bool Time(JsonElement obj, string key, out DateTimeOffset time)
+    {
+        time = default;
+        return Text(obj, key, out var value) && DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out time);
+    }
+
+    static string ReadTail(string path)
+    {
+        if (!File.Exists(path)) return "";
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                file.Seek(Math.Max(0, file.Length - CrashTriage.MaxLogTailBytes), SeekOrigin.Begin);
+                var bytes = new byte[Math.Min(file.Length - file.Position, CrashTriage.MaxLogTailBytes)];
+                file.ReadExactly(bytes);
+                return Encoding.UTF8.GetString(bytes);
+            }
+            catch (IOException) when (attempt < 3) { Thread.Sleep(15 << attempt); }
+        }
+    }
+
+    static int? FinalCode(string folder, int pid, DateTimeOffset start, DateTimeOffset end)
+    {
+        var path = FileSafety.Child(folder, "clonedivers-process-exit.json");
+        if (Small(path))
+        {
+            var saved = JsonSerializer.Deserialize<Receipt>(File.ReadAllBytes(path));
+            if (saved?.Pid == pid && saved.Run == Path.GetFileName(folder) && saved.StartedTicks == start.UtcTicks &&
+                saved.CreatedTicks >= start.UtcTicks && saved.CreatedTicks <= end.UtcTicks) return saved.FinalCode;
+        }
+        lock (Gate)
+        {
+            if (current is not { } observed || !PathEquals(folder, observed.Directory) ||
+                observed.Pid != pid || observed.Created < start || observed.Created > end ||
+                !observed.Game.WaitForExit(0)) return null;
+            var code = observed.Game.ExitCode;
+            observed.Game.Dispose();
+            current = null;
+            var receipt = new Receipt(Path.GetFileName(folder), pid, start.UtcTicks, observed.Created.UtcTicks, code);
+            TryPersist(path, receipt);
+            return code;
+        }
+    }
+
+    static void TryPersist<T>(string path, T value)
+    {
+        try
+        {
+            if (File.Exists(path)) return;
+            using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            JsonSerializer.Serialize(output, value);
+        }
+        catch (Exception error) when (Recoverable(error)) { }
+    }
+
+    // Retry only the recognized log name under the known profile. A diagnostic message
+    // never supplies an arbitrary path. Preserve the runner's original result unchanged.
+    static void RetryCollection(string local, string folder, string error, DateTimeOffset start, DateTimeOffset end)
+    {
+        if (!error.Contains("SharingViolation", StringComparison.OrdinalIgnoreCase)) return;
+        var path = error.Replace('\\', '/');
+        var name = path.Split('/').Last();
+        if (!name.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) return;
+        var allowed = new[] { "Clonedivers", "CowboyBingus/Helldivers2/Logs" }.FirstOrDefault(dir =>
+            path.EndsWith("/Local/" + dir + "/" + name, StringComparison.OrdinalIgnoreCase));
+        if (allowed == null) return;
+        var receipt = FileSafety.Child(folder, "clonedivers-log-retry.json");
+        if (File.Exists(receipt)) return;
+        var source = local;
+        foreach (var segment in allowed.Split('/')) source = FileSafety.Child(source, segment);
+        source = FileSafety.Child(source, name);
+        var file = new FileInfo(source);
+        if (!file.Exists || file.LastWriteTimeUtc < start.UtcDateTime || file.LastWriteTimeUtc > end.UtcDateTime.AddSeconds(5)) return;
+        var text = ReadTail(source);
+        if (text.Length == 0) return;
+        var lines = text.Split('\n').Where(line => line.Contains("guard_intervention=1", StringComparison.Ordinal)
+            || line.Contains("crash: ", StringComparison.OrdinalIgnoreCase) || line.Contains("error", StringComparison.OrdinalIgnoreCase))
+            .TakeLast(8).Select(CrashTriage.SanitizeLogLine).ToArray();
+        TryPersist(receipt, new { File = name, InitialError = "SharingViolation", Recovered = true,
+            TailSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))), Lines = lines });
+    }
+
+    internal static Evidence Read(string folder, JsonElement result)
+    {
+        bool assisted = CrashTriage.ParseSessionExitCode(result) == CrashTriage.HellForgeStopExitCode ||
+            (result.TryGetProperty("gameExitedNaturally", out var natural) && natural.ValueKind == JsonValueKind.False);
+        bool jobBusy = result.TryGetProperty("jobActiveAtStop", out var active) && active.ValueKind == JsonValueKind.Number
+            && active.TryGetInt32(out int count) && count > 0;
+        bool fault = false;
+        int? final = null;
+        try
+        {
+            if (!Text(result, "runId", out var run) || !Guid.TryParseExact(run, "N", out _) || run != Path.GetFileName(folder)
+                || !Time(result, "startedUtc", out var start) || !Time(result, "completedUtc", out var end) || end < start
+                || !result.TryGetProperty("gamePid", out var process) || process.ValueKind != JsonValueKind.Number
+                || !process.TryGetInt32(out var pid) || pid <= 0)
+                return new(null, assisted, jobBusy, false);
+            final = FinalCode(folder, pid, start, end);
+            if (final == CrashTriage.HellForgeStopExitCode) assisted = true;
+            var root = Directory.GetParent(folder)?.Parent?.Parent?.FullName;
+            if (root != null)
+            {
+                var local = FileSafety.Child(FileSafety.Child(FileSafety.Child(root, "userdata"), "environment"), "Local");
+                var owner = FileSafety.Child(local, "Clonedivers");
+                foreach (var file in new[] { "clean-exit.log", "clean-exit.journal" })
+                {
+                    foreach (var line in ReadTail(FileSafety.Child(owner, file)).Split('\n'))
+                    {
+                        var fields = line.Split(' ', 3);
+                        if (fields.Length != 3 || fields[1] != $"pid={pid}" ||
+                            !DateTimeOffset.TryParse(fields[0], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp)
+                            || stamp < start || stamp > end) continue;
+                        if (fields[2].Contains("guard_intervention=1") || fields[2].Contains("TerminateProcess(")) assisted = true;
+                        if (fields[2].Contains("teardown fault") || fields[2].Contains("unhandled fault") ||
+                            fields[2].StartsWith("passed on: exception", StringComparison.Ordinal)) fault = true;
+                    }
+                }
+                if (Text(result, "engineLogError", out var error)) RetryCollection(local, folder, error, start, end);
+            }
+        }
+        catch (Exception error) when (Recoverable(error)) { }
+        return new(final, assisted, jobBusy && final == null, fault);
+    }
+}

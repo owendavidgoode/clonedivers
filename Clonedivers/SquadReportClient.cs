@@ -69,7 +69,7 @@ public sealed class SquadReportClient
     public static bool ShouldUploadCrash(CrashTriageResult? triage) =>
         triage != null &&
         triage.ShouldUploadCrash &&
-        triage.Kind is not (CrashKind.Clean or CrashKind.NoSession or CrashKind.HarmlessQuit or CrashKind.ModMismatch or CrashKind.MissingLinuxNetwork);
+        triage.Kind is not (CrashKind.Clean or CrashKind.NoSession or CrashKind.AssistedStop or CrashKind.UnconfirmedExit or CrashKind.HarmlessQuit or CrashKind.ModMismatch or CrashKind.MissingLinuxNetwork);
 
     public static bool ShouldReportSessionCompletion(CrashTriageResult? triage) =>
         triage?.Kind != CrashKind.NoSession;
@@ -115,6 +115,8 @@ public sealed class SquadReportClient
             return false;
         if (string.Equals(report.CrashClass, nameof(CrashKind.HarmlessQuit), StringComparison.OrdinalIgnoreCase) ||
             string.Equals(report.CrashClass, nameof(CrashKind.Clean), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(report.CrashClass, nameof(CrashKind.AssistedStop), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(report.CrashClass, nameof(CrashKind.UnconfirmedExit), StringComparison.OrdinalIgnoreCase) ||
             string.Equals(report.CrashClass, nameof(CrashKind.NoSession), StringComparison.OrdinalIgnoreCase))
             return false;
 

@@ -46,7 +46,7 @@ def json_lines(path: Path) -> list[dict]:
     return result
 
 
-def shutdown(session: Path, guard_log: Path | None = None) -> dict:
+def shutdown(session: Path, guard_log: Path | None = None, process_code: int | None = None) -> dict:
     """Resolve the exact process and time interval. A zero exit code can be watchdog-assisted."""
     result_file = session / 'result.json'
     if not result_file.exists():
@@ -54,9 +54,14 @@ def shutdown(session: Path, guard_log: Path | None = None) -> dict:
     result = json.loads(result_file.read_bytes())
     if result.get('runId') != session.name or not re.fullmatch(r'[0-9a-f]{32}', session.name):
         return {'reason': 'wrong-session', 'clean': False}
-    if (native_crashes(session) or any(session.rglob('*.dmp')) or result.get('exitCode') != 0
-            or int(str(result.get('gameExitCode', -1)), 0) != 0):
+    codes = [int(str(result.get(key, -1)), 0) & 0xffffffff for key in ('exitCode', 'gameExitCode')]
+    if process_code is not None:
+        codes.append(process_code & 0xffffffff)
+    if (native_crashes(session) or any(session.rglob('*.dmp')) or
+            any(code not in (0, 0xB7520003) for code in codes)):
         return {'reason': 'fault', 'clean': False}
+    if 0xB7520003 in codes:
+        return {'reason': 'runner-intervention', 'clean': False}
     if not all(result.get(k) is True for k in ('backendStopped', 'jobEmpty', 'gameExitedNaturally')):
         return {'reason': 'runner-intervention', 'clean': False}
     first = datetime.fromisoformat(result['startedUtc'])
@@ -69,8 +74,10 @@ def shutdown(session: Path, guard_log: Path | None = None) -> dict:
     if not guard_log.is_file():
         return {'reason': 'guard-evidence-missing', 'clean': False}
     markers = []
-    with guard_log.open(encoding='utf-8-sig') as log:
-        for line in log:
+    for path in (guard_log, guard_log.with_suffix('.journal')):
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding='utf-8-sig').splitlines(keepends=True):
             match = re.match(r'^(\S+) pid=(\d+) (.+)', line)
             if not match or int(match[2]) != pid:
                 continue
@@ -79,10 +86,10 @@ def shutdown(session: Path, guard_log: Path | None = None) -> dict:
                 if not line.endswith('\n'):
                     return {'reason': 'truncated-guard', 'clean': False}
                 markers.append(match[3])
+    if any('unhandled fault' in m or 'teardown fault' in m or 'passed on: exception' in m for m in markers):
+        return {'reason': 'fault', 'clean': False}
     if any('TerminateProcess(' in m or 'guard_intervention=1' in m for m in markers):
         return {'reason': 'guard-assisted', 'clean': False}
-    if any('unhandled fault' in m or 'teardown fault' in m for m in markers):
-        return {'reason': 'fault', 'clean': False}
     if (sum(m.startswith('loaded v') for m in markers) != 1 or
             not any(m.startswith('quit committed:') for m in markers)):
         return {'reason': 'unconfirmed-quit', 'clean': False}

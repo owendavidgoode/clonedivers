@@ -12,7 +12,9 @@ public enum CrashKind
     ModMismatch,
     MissingLinuxNetwork,
     UnexpectedCrash,
-    NoSession
+    NoSession,
+    AssistedStop,
+    UnconfirmedExit
 }
 
 public sealed record StepDownSuggestion(bool ShouldSuggest, string? SuggestedTierId, string? Reason)
@@ -150,7 +152,7 @@ public static class CrashTriage
         }
 
         var sessionId = Path.GetFileName(sessionDir);
-        var (exitCode, completedUtc, resultText) = ReadResultJson(sessionDir);
+        var (exitCode, completedUtc, resultText, evidence) = ReadResultJson(sessionDir);
         var logLines = ReadBoundedModloaderEvidence(sessionDir);
         var engineLines = ReadBoundedEngineLogTail(sessionDir);
         var allSessionLines = logLines.Count > 0 && engineLines.Count > 0
@@ -159,7 +161,7 @@ public static class CrashTriage
         bool hasCrashDump = HasCrashDumpFile(sessionDir);
         bool hasEngineCrashLine = engineLines.Any(HasEngineCrashLine);
         bool hasModloaderCrashLine = logLines.Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
-        bool hasNativeCrash = hasCrashDump || hasEngineCrashLine || hasModloaderCrashLine ||
+        bool hasNativeCrash = evidence?.Fault == true || hasCrashDump || hasEngineCrashLine || hasModloaderCrashLine ||
             (exitCode is { } nativeExit && (uint)nativeExit >= 0xC0000000u);
         var combinedText = string.Join("\n", new[] { statusHints, resultText, string.Join("\n", allSessionLines) }
             .Where(s => !string.IsNullOrWhiteSpace(s)));
@@ -192,9 +194,14 @@ public static class CrashTriage
             return BuildOutOfVram(exitCode, currentTierId, allSessionLines.Count > 0 ? allSessionLines : SplitLines(combinedText), sessionId, completedUtc);
         }
 
-        // 4. Clean exit (exitCode == 0, or HellForge's own HostBoundedProcess.Stop 0xB7520003 job stop / stuckQuitting cleanup, with no crash dump or crash lines)
-        if ((exitCode == 0 && !hasCrashDump && !hasEngineCrashLine && !hasModloaderCrashLine) ||
-            (exitCode == HellForgeStopExitCode && !hasCrashDump && !hasEngineCrashLine && !hasModloaderCrashLine))
+        // Preserve the runner stop separately. A forced end does not establish a crash or a clean quit.
+        if (!hasNativeCrash && exitCode is 0 or HellForgeStopExitCode && evidence is { Assisted: true } or { Unconfirmed: true })
+        {
+            return new(evidence.Assisted ? CrashKind.AssistedStop : CrashKind.UnconfirmedExit,
+                exitCode, evidence.Assisted ? ForgeExitEvidence.AssistedMessage : ForgeExitEvidence.UnconfirmedMessage,
+                null, false, null, false, [], sessionId, completedUtc);
+        }
+        if (exitCode == 0 && !hasNativeCrash)
         {
             return new(
                 Kind: CrashKind.Clean,
@@ -452,7 +459,7 @@ public static class CrashTriage
         return false;
     }
 
-    static (int? ExitCode, DateTimeOffset? CompletedUtc, string RawSummary) ReadResultJson(string sessionDir)
+    static (int? ExitCode, DateTimeOffset? CompletedUtc, string RawSummary, ForgeExitEvidence.Evidence? Exit) ReadResultJson(string sessionDir)
     {
         var path = Path.Combine(sessionDir, "result.json");
         try
@@ -460,14 +467,17 @@ public static class CrashTriage
             FileSafety.RejectLink(sessionDir);
             FileSafety.RejectLink(path);
             if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024)
-                return (null, null, "");
+                return (null, null, "", null);
 
             var raw = File.ReadAllText(path);
             using var doc = JsonDocument.Parse(raw);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                return (null, null, "");
+                return (null, null, "", null);
 
             int? exitCode = ParseSessionExitCode(doc.RootElement);
+            var evidence = ForgeExitEvidence.Read(sessionDir, doc.RootElement);
+            if (exitCode is null or 0 or HellForgeStopExitCode && evidence.FinalCode is not null and not 0)
+                exitCode = evidence.FinalCode;
 
             DateTimeOffset? completedUtc = null;
             if (doc.RootElement.TryGetProperty("completedUtc", out var compEl) &&
@@ -482,11 +492,11 @@ public static class CrashTriage
                     summaryBuilder.AppendLine($"{key}: {str}");
             }
 
-            return (exitCode, completedUtc, summaryBuilder.ToString());
+            return (exitCode, completedUtc, summaryBuilder.ToString(), evidence);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
-            return (null, null, "");
+            return (null, null, "", null);
         }
     }
 

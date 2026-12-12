@@ -69,7 +69,8 @@ static class HellForgeTests
         await Session("verified passt installation is not missing", "{" + completed + ",\"exitCode\":0}", "passt installation verified", false, CrashKind.Clean, false);
         await Session("unsigned numeric Windows crash", "{" + completed + ",\"gameExitCode\":3221225477}", null, false, CrashKind.UnexpectedCrash, true);
         await Session("unsigned decimal Windows crash", "{" + completed + ",\"gameExitCode\":\"3221225477\"}", null, false, CrashKind.UnexpectedCrash, true);
-        await Session("normal recorded job stop", "{" + completed + ",\"exitCode\":-1219362813}", null, false, CrashKind.Clean, false);
+        await Session("recorded job stop", "{" + completed + ",\"exitCode\":-1219362813}", null, false, CrashKind.AssistedStop, false, true);
+        await Session("unconfirmed job cleanup", "{" + completed + ",\"exitCode\":0,\"jobActiveAtStop\":1}", null, false, CrashKind.UnconfirmedExit, false, true);
         await Session("job stop after root crash", "{" + completed + ",\"exitCode\":-1219362813}", crash, false, CrashKind.UnexpectedCrash, true);
         await Session("root documented quit", "{" + completed + ",\"exitCode\":1}", quit, true, CrashKind.HarmlessQuit, false, true);
         await Session("engine crash before documented quit", "{" + completed + ",\"exitCode\":1}", quit, true, CrashKind.UnexpectedCrash, true,
@@ -671,8 +672,8 @@ static class HellForgeTests
         check((await client.StatusAsync()).LastFailure == null, "successful game exit clears the prior warning");
         File.WriteAllText(resultPath, """{"status":"observed","completedUtc":"2026-11-25T16:29:36Z","exitCode":-1219362813,"gameExitCode":"0xB7520003","stuckQuitting":{"pid":18184}}""");
         var stuckStatus = await client.StatusAsync();
-        check(stuckStatus.LastFailure == null && stuckStatus.LastNotice == null,
-            "HellForge 0xB7520003 job stop / stuckQuitting cleanup without crash lines or dumps is treated as a normal session end");
+        check(stuckStatus.LastFailure == null && stuckStatus.LastNotice == ForgeExitEvidence.AssistedMessage,
+            "HellForge job cleanup is an assisted exit, separate from a crash or unassisted quit");
         File.WriteAllText(gameLog, "16:29:00.000 crash: c0000005 on thread 1 at game.dll+0x9999 (0x0)\n");
         check((await client.StatusAsync()).LastFailure?.Contains("0xB7520003") == true,
             "0xB7520003 still reports a failure when modloader.log recorded a real crash before job stop");

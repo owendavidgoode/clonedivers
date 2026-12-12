@@ -54,6 +54,7 @@
     <Compile Include="../Clonedivers/HellForgeCacheLocation.cs" Link="Core/HellForgeCacheLocation.cs" />
     <Compile Include="../Clonedivers/SquadFingerprint.cs" Link="Core/SquadFingerprint.cs" />
     <Compile Include="../Clonedivers/CrashTriage.cs" Link="Core/CrashTriage.cs" />
+    <Compile Include="../Clonedivers/ForgeExitEvidence.cs" Link="Core/ForgeExitEvidence.cs" />
     <Compile Include="../Clonedivers/HostMutatorConfig.cs" Link="Core/HostMutatorConfig.cs" />
     <Compile Include="../Clonedivers/DiscordRpcClient.cs" Link="Core/DiscordRpcClient.cs" />
     <Compile Include="../Clonedivers/SquadReportClient.cs" Link="Core/SquadReportClient.cs" />

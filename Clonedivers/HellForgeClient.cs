@@ -519,6 +519,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 : null;
         var failure = OptionalText(session, "lastFailure");
         var lastRun = OptionalText(session, "lastRun");
+        if (running) ForgeExitEvidence.Observe(Root, lastRun);
         var lastStatus = OptionalText(session, "lastStatus");
         string? notice = null;
         if (!running && failure == null) (failure, notice) = CompletedGameDiagnostic(lastRun, Text(json, "gameBuild"));
@@ -551,17 +552,21 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             if (json.ValueKind == JsonValueKind.Object && json.TryGetProperty("completedUtc", out var completed) &&
                 completed.ValueKind == JsonValueKind.String) {
                 var exit = CrashTriage.ParseSessionExitCode(json);
-                var hasCrashArtifact = HasSessionCrashArtifacts(folder) || HasAnyModloaderCrashLine(folder);
+                var evidence = ForgeExitEvidence.Read(folder, json);
+                if (exit is null or 0 or CrashTriage.HellForgeStopExitCode && evidence.FinalCode is not null and not 0)
+                    exit = evidence.FinalCode;
+                var hasCrashArtifact = evidence.Fault || HasSessionCrashArtifacts(folder) || HasAnyModloaderCrashLine(folder);
+                if (!hasCrashArtifact && exit is 0 or CrashTriage.HellForgeStopExitCode)
+                {
+                    if (evidence.Assisted) return (null, ForgeExitEvidence.AssistedMessage);
+                    if (evidence.Unconfirmed) return (null, ForgeExitEvidence.UnconfirmedMessage);
+                }
                 if (exit is { } nonZero && nonZero != 0)
                 {
                     // The pinned upstream debugging guide documents this exact game's quit-time fault.
                     // Keep it visible, without treating it as evidence of a mission/mod failure.
                     if (nonZero == 1 && build == "25480438" && HasDocumentedQuitCrash(folder))
                         return (null, "The last exit matches HellForge's documented quit-time crash (EXE+0x626296, code 1). This does not establish mission stability; details remain in the session logs.");
-                    // HellForge's own HostBoundedProcess.Stop (user Stop or QuitWatch stuckQuitting cleanup) terminates the job with 0xB7520003;
-                    // match HellForge.Session.SessionEnd.Crashed by treating it as a normal session end unless crash artifacts or modloader crash lines exist.
-                    if (nonZero == CrashTriage.HellForgeStopExitCode && !hasCrashArtifact && !HasAnyModloaderCrashLine(folder))
-                        return (null, null);
                     var label = (uint)nonZero >= 0x10000u ? $"0x{(uint)nonZero:X8}" : nonZero.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     return ($"The last game exited unexpectedly (code {label}). Check HellForge's session logs before retrying.", null);
                 }

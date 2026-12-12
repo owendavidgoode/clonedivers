@@ -102,12 +102,31 @@ class Evidence(unittest.TestCase):
                   "2026-12-12T01:00:12Z pid=17 quit committed: ok\n")
         log.write_text(loaded)
         self.assertTrue(session_report.shutdown(session)["clean"])
+        self.assertEqual(session_report.shutdown(session, log, 0xb7520003)["reason"], "runner-intervention")
+        self.assertEqual(session_report.shutdown(session, log, 0xc0000005)["reason"], "fault")
+        journal = log.with_suffix(".journal")
+        journal.write_text("2026-12-12T01:00:15Z pid=17 guard_intervention=1\n")
+        self.assertEqual(session_report.shutdown(session, log, 0)["reason"], "guard-assisted")
+        journal.unlink()
         log.write_text(loaded + "2026-12-12T01:00:15Z pid=17 clean exit: TerminateProcess(0)\n")
         self.assertEqual(session_report.shutdown(session)["reason"], "guard-assisted")
         log.write_text(loaded.rstrip())
         self.assertFalse(session_report.shutdown(session)["clean"])
         (session / "modloader.log").write_text("crash: c0000005 on thread 401 at game.dll+1042\n")
         self.assertEqual(session_report.shutdown(session)["reason"], "fault")
+
+    def test_bind_terminal_signal(self) -> None:
+        result = dict(gamePid=17, startedUtc="2026-12-12T01:00:00Z", completedUtc="2026-12-12T01:00:20Z")
+        events = [dict(utc="2026-12-12T01:00:01Z", event="attached", code=None),
+                  dict(utc="2026-12-12T01:00:17Z", event="code", code=0),
+                  dict(utc="2026-12-12T01:00:18Z", event="terminated", code=0xb7520003)]
+        trace = dict(process=17, events=events)
+        self.assertEqual(attempts.process_exit(result, trace), 0xb7520003)
+        for change in (dict(process=18), dict(events=events[:2]), dict(events=events + [events[-1]]),
+                       dict(events=events[:2] + [events[2] | {"code": False}]),
+                       dict(events=events[:2] + [events[2] | {"utc": "2026-12-12T01:00:21Z"}])):
+            with self.assertRaises(ValueError):
+                attempts.process_exit(result, trace | change)
 
     def test_retry_does_not_replace_failure_or_cross_build(self) -> None:
         first = {"format": 1, "case": "ship", "attempt": 1, "verdict": "failed", "runId": "1"*32,

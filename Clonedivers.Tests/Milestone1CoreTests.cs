@@ -421,7 +421,7 @@ internal static class Milestone1CoreTests
               emptyHistory.Summary == "No session record is available yet." && !emptyHistory.SuggestStepDown,
               "CrashTriage reports an empty session history without a fabricated success");
 
-        // 1. Clean exit (exit 0 and HellForge 0xB7520003 HostBoundedProcess.Stop / stuckQuitting cleanup without crash lines)
+        // 1. Separate confirmed normal and assisted shutdowns.
         var cleanRoot = WriteSession(dir, "clean", 0, "[info] session ended normally\n");
         var clean = CrashTriage.AnalyzeLastSession(cleanRoot, MakeStatus(cleanRoot), "ultra");
         check(clean.Kind == CrashKind.Clean && !clean.ShouldUploadCrash && !clean.SuggestStepDown,
@@ -429,8 +429,44 @@ internal static class Milestone1CoreTests
 
         var stopRoot = WriteSession(dir, "hf-stop", CrashTriage.HellForgeStopExitCode, "[info] session ended via HellForge job stop\n");
         var stopClean = CrashTriage.AnalyzeLastSession(stopRoot, MakeStatus(stopRoot), "ultra");
-        check(stopClean.Kind == CrashKind.Clean && !stopClean.ShouldUploadCrash && !stopClean.SuggestStepDown,
-              "CrashTriage classifies HellForge 0xB7520003 stop/stuckQuitting without crash artifacts as Clean");
+        check(stopClean.Kind == CrashKind.AssistedStop && !stopClean.ShouldUploadCrash && !stopClean.SuggestStepDown,
+              "CrashTriage separates job stops from unassisted quits without uploading a crash");
+
+        var interruptedRoot = WriteSession(dir, "guarded-quit", 0, "quit\n");
+        var run = Directory.GetDirectories(Path.Combine(interruptedRoot, "logs", "sessions")).Single();
+        var logDir = Path.Combine(interruptedRoot, "userdata", "environment", "Local", "Clonedivers");
+        Directory.CreateDirectory(logDir);
+        var start = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var finish = DateTimeOffset.UtcNow;
+        var id = Path.GetFileName(run);
+        var retryFile = Path.Combine(run, "clonedivers-log-retry.json");
+        var guard = Path.Combine(logDir, "clean-exit.log");
+        var fault = Path.Combine(logDir, "clean-exit.journal");
+        var observed = Path.Combine(run, "clonedivers-process-exit.json");
+        var originalResult = JsonSerializer.Serialize(new { exitCode = 0, runId = id, gamePid = 21, startedUtc = start,
+            completedUtc = finish, gameExitedNaturally = true, jobActiveAtStop = 1,
+            engineLogError = "IO_SharingViolation_File, %USERPROFILE%/HellForge/userdata/environment/Local/Clonedivers/clean-exit.log" });
+        File.WriteAllText(Path.Combine(run, "result.json"), originalResult);
+        File.WriteAllText(guard, $"{start.AddSeconds(-10):O} pid=21 guard_intervention=1\n" +
+            $"{start.AddSeconds(1):O} pid=22 guard_intervention=1\n{start.AddSeconds(2):O} pid=21 guard_intervention=0\n");
+        CrashTriageResult Recheck() => CrashTriage.AnalyzeLastSession(interruptedRoot, MakeStatus(interruptedRoot));
+        check(Recheck().Kind == CrashKind.UnconfirmedExit && File.Exists(retryFile) &&
+              File.ReadAllText(Path.Combine(run, "result.json")) == originalResult,
+              "Transient log errors are retried without replacing the first report or inferring a clean exit");
+        File.WriteAllText(fault, $"{start.AddSeconds(3):O} pid=21 guard_intervention=1 reason=window_destroyed\n");
+        check(Recheck().Kind == CrashKind.AssistedStop, "Same-session guard intervention wins over a reported zero");
+        File.WriteAllText(fault, $"{start.AddSeconds(3):O} pid=21 guard_intervention=1 reason=committed teardown fault\n");
+        check(Recheck().Kind == CrashKind.UnexpectedCrash, "Guarded teardown faults still surface as faults");
+        File.WriteAllText(fault, "");
+        void FinalReceipt(int pid, int code) => File.WriteAllText(observed, JsonSerializer.Serialize(new { Run = id, Pid = pid,
+            StartedTicks = start.UtcTicks, CreatedTicks = start.AddSeconds(1).UtcTicks, FinalCode = code }));
+        FinalReceipt(22, 0);
+        check(Recheck().Kind == CrashKind.UnconfirmedExit, "A different PID's receipt cannot clear an uncertain exit");
+        FinalReceipt(21, 0);
+        check(Recheck().Kind == CrashKind.Clean, "A confirmed zero exit with a different child left in the job is clean");
+        FinalReceipt(21, CrashTriage.HellForgeStopExitCode);
+        check(Recheck() is { Kind: CrashKind.AssistedStop, ExitCode: CrashTriage.HellForgeStopExitCode },
+              "The terminal process code supersedes a premature zero in the session report");
 
         var stopWithCrashRoot = WriteSession(dir, "hf-stop-crash", CrashTriage.HellForgeStopExitCode,
             "2026-11-25 16:29:00 [error] crash: c0000005 on thread 100 at game.dll+0x123456\n");

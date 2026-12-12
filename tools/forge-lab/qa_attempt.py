@@ -84,6 +84,25 @@ def validate_evidence(evidence: Doc) -> Doc:
                                                               "sessionClean"))}
 
 
+def process_exit(result: Doc, trace: Doc) -> int:
+    """Accept the terminal signal for this game, never an intermediate exit code."""
+    require(type(trace.get("process")) is int and trace["process"] == result["gamePid"],
+            "different game process")
+    events = trace["events"]
+    require(isinstance(events, list) and 2 <= len(events) <= 64, "missing or truncated process evidence")
+    last = datetime.fromisoformat(result["startedUtc"])
+    end = datetime.fromisoformat(result["completedUtc"])
+    for i, event in enumerate(events):
+        expected = "attached" if i == 0 else "terminated" if i == len(events) - 1 else "code"
+        require(event.get("event") == expected, "process monitor never confirmed termination")
+        stamp = datetime.fromisoformat(event["utc"])
+        require(stamp.tzinfo is not None and last <= stamp <= end, "unrelated process interval")
+        last = stamp
+    code = events[-1]["code"]
+    require(type(code) is int and 0 <= code < 2**32, "invalid process code")
+    return code
+
+
 def attempt(session: Path, guard: Path, before: Doc, after: Doc, spec: Doc) -> Doc:
     policy()
     role, case = spec["role"], stable_identifier(spec["case"])
@@ -96,7 +115,17 @@ def attempt(session: Path, guard: Path, before: Doc, after: Doc, spec: Doc) -> D
             "explicit measurable expected values required")
     diagnostics = validate_fixture(session, before, after, result)
     linked = validate_evidence(spec)
-    reason = shutdown(session, guard)
+    process = spec.get("processTrace")
+    if process:
+        path = Path(process["path"])
+        require(sha(path) == process["sha256"], "changed process evidence")
+        code = process_exit(result, read(path))
+        require(spec.get("processCode", code) == code, "terminal and recorded codes disagree")
+        reason = shutdown(session, guard, code) | {"processCode": code, "trace": process["sha256"]}
+    else:
+        reason = shutdown(session, guard)
+        if reason["clean"]:
+            reason = {"clean": False, "reason": "missing-process-signal"}
     start = datetime.fromisoformat(result["startedUtc"])
     finish = datetime.fromisoformat(result["completedUtc"])
     require(start.tzinfo is not None and finish.tzinfo is not None and finish > start, "invalid times")
