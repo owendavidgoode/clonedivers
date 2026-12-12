@@ -23,6 +23,8 @@ static char g_mock_folder[512];
 static unsigned g_mock_write_calls = 0;
 static unsigned journal_lines,journal_rows,journal_truncated,journal_closes,journal_reads;
 static unsigned g_mock_remove_calls = 0;
+static unsigned g_terminal_forwards, g_terminal_hooks, g_terminal_observer_logs;
+static int g_reject_terminal_event, g_end_on_register, g_replay_loaded;
 static int g_remove_emits_kill;
 static void (*g_remove_side_effect)(void);
 static char g_first_removal_log[4096];
@@ -52,6 +54,7 @@ static uint8_t g_fake_queue[0x22000];
 
 static void mock_log(HfMod* m, const char* fmt, ...)
 {
+    if(strstr(fmt,"CC_KILL_OBSERVER:"))++g_terminal_observer_logs;
     (void)m;
     if(strstr(fmt,"CC_LEDGER:") || strstr(fmt,"CC_LEDGER_TOTAL:")){
         char text[512];
@@ -271,12 +274,14 @@ static int mock_code_matches(uintptr_t addr, const char* pattern)
 
 static void noop_queue_update(uintptr_t q, float dt)
 {
+    ++g_terminal_forwards;
     (void)q; (void)dt;
 }
 
 static int mock_hook(HfMod* m, uintptr_t target, void* detour, void** orig)
 {
     (void)m; (void)target; (void)detour;
+    ++g_terminal_hooks;
     *orig = (void*)noop_queue_update;
     return 0;
 }
@@ -286,8 +291,15 @@ static HfEventCallback g_on_session_end_cb = NULL;
 static int mock_on(HfMod* m, HfEvent ev, HfEventCallback cb, void* user)
 {
     (void)m; (void)user;
-    if (ev == HF_EVENT_GAME_LOADED) g_on_loaded_cb = cb;
-    if (ev == HF_EVENT_SESSION_END) g_on_session_end_cb = cb;
+    if (ev == HF_EVENT_GAME_LOADED) {
+        g_on_loaded_cb=cb;
+        if(g_replay_loaded)cb(m,ev,user);
+    }
+    if (ev == HF_EVENT_SESSION_END) {
+        if(g_reject_terminal_event)return 1;
+        g_on_session_end_cb=cb;
+        if(g_end_on_register)cb(m,ev,user);
+    }
     return 0;
 }
 
@@ -389,6 +401,47 @@ static void run_all_target_sweeps(int frames)
 #include "health_observer_test.inc"
 
 #include "terminal_health_fixture.inc"
+/* Each terminal mode is a fresh process. Never reset the resident dispatcher. */
+static void terminal_during_request(void)
+{
+    g_remove_side_effect=NULL;
+    g_on_session_end_cb(self,HF_EVENT_SESSION_END,NULL);
+}
+static void check_late_callbacks(void)
+{
+    CHECK(cc_stopped()&&cc_dispatch_publication==CC_DISPATCH_STOPPED,"publication remains terminal");
+    LONG observed=cc_dispatch_business.observed;
+    unsigned writes_at_stop=g_mock_write_calls,removes_at_stop=g_mock_remove_calls;
+    if(g_on_session_end_cb)g_on_session_end_cb(self,HF_EVENT_SESSION_END,NULL);
+    cc_dispatch_tick(self,0.25f,&cc_dispatch_business);
+    CHECK(observed==cc_dispatch_business.observed&&writes_at_stop==g_mock_write_calls&&
+          removes_at_stop==g_mock_remove_calls,"late dispatch performs no business");
+    InterlockedExchange(&dirty,0);
+    cc_entities(self,HF_EVENT_ENTITIES_READY,NULL);
+    CHECK(!cc_take_reload(),"late entity callback cannot invalidate templates");
+    int before=config.enabled;
+    cc_menu_changed(enabled_id,before?0.0:1.0,NULL);
+    CHECK(config.enabled==before&&!cc_take_reload(),"late menu callback leaves settings alone");
+    memset(cc_kill_ids,0,sizeof cc_kill_ids);
+    cc_kill_count=cc_kill_saturated=cc_kill_dropped=cc_kill_lock=0;
+    cc_kill_active=1;
+    HfKillEvent late={0};late.victim=456u;
+    cc_kill_event(self,&late.info,NULL);
+    CHECK(cc_kill_count==0,"late observer ignores event even if subscription remains live");
+    unsigned hooks=g_terminal_hooks;
+    if(g_on_loaded_cb)g_on_loaded_cb(self,HF_EVENT_GAME_LOADED,NULL);
+    CHECK(g_terminal_hooks==hooks,"late loaded event cannot install work");
+    if(original_queue_update){
+        unsigned forwards=g_terminal_forwards;
+        unsigned seen=cc_journal.seen;
+        float credit=factory_credit;
+        cc_factory_update((uintptr_t)g_fake_queue,0.25f);
+        CHECK(g_terminal_forwards==forwards+1u&&g_mock_remove_calls==removes_at_stop,
+              "stopped hook forwards the original once without removal");
+        CHECK(cc_journal.seen==seen&&factory_credit==credit&&!factory_observing,
+              "stopped hook leaves retained journal and credit alone");
+    }
+}
 int main(int argc, char** argv)
 {
     const char* root = (argc > 1) ? argv[1] : "D:\\ClaudeWork\\workstreams-v21\\code-mods\\faster-corpse-cleanup\\build\\fixture";
@@ -437,6 +490,11 @@ int main(int argc, char** argv)
     const HfApi* api_ptr = &api;
     HfMod* fake_mod = (HfMod*)&api_ptr;
 
+    g_replay_loaded=argc>2&&(!strcmp(argv[2],"replay-ok")||!strcmp(argv[2],"replay-reject"));
+    g_reject_terminal_event=argc>2&&(!strcmp(argv[2],"reject-end")||!strcmp(argv[2],"replay-reject"));
+    g_end_on_register=argc>2&&!strcmp(argv[2],"end-at-init");
+    const int end_in_batch=argc>2&&!strcmp(argv[2],"end-in-batch");
+
     /* 1. Reject SDK < 16 or missing api->session */
     api.version = 15;
     CHECK(hellforge_mod_init(&api, fake_mod) == 1, "refuse SDK < 16");
@@ -456,8 +514,24 @@ int main(int argc, char** argv)
     g_mock_role = HF_SESSION_JOINER;
     g_mock_state = HF_STATE_MISSION;
     CHECK(hellforge_mod_init(&api, fake_mod) == 0, "init succeeds on SDK 16");
+    if(g_replay_loaded)CHECK(g_terminal_hooks==0,"no GAME_LOADED work while registration is incomplete");
+    if(g_reject_terminal_event||g_end_on_register){
+        CHECK(g_on_loaded_cb!=NULL&&original_queue_update==NULL,
+              "loaded callback was registered before synthetic stop");
+        CHECK(g_terminal_observer_logs==0,"partial startup never starts optional observer");
+        check_late_callbacks();
+        CHECK(!original_queue_update&&g_terminal_hooks==0,"no hook after failed or interrupted startup");
+        DeleteFileA(host_json);
+        printf("startup-stop: %u checks, %u failed\n",g_checks,g_failed);
+        return g_failed?1:0;
+    }
+    CHECK(g_terminal_observer_logs==1,"successful startup begins observer once");
     CHECK(g_on_loaded_cb != NULL && g_on_session_end_cb != NULL, "GAME_LOADED & SESSION_END registered");
-    g_on_loaded_cb(fake_mod, HF_EVENT_GAME_LOADED, NULL);
+    if(g_replay_loaded){
+        cc_dispatch_tick(fake_mod,0.016f,&cc_dispatch_business);
+        cc_dispatch_tick(fake_mod,0.016f,&cc_dispatch_business);
+        CHECK(g_terminal_hooks==1,"published replay consumed exactly once");
+    }else g_on_loaded_cb(fake_mod, HF_EVENT_GAME_LOADED, NULL);
     CHECK(original_queue_update != NULL, "factory lifecycle hook installed");
 
     InterlockedExchange(&cc_kill_active,1);g_remove_emits_kill=1;
@@ -619,8 +693,17 @@ int main(int argc, char** argv)
     CHECK(s_active_reaper_tier == 3u && fabsf(s_effective_delay_s - CC_CRITICAL_MIN_SETTLE_S) < 1e-4f &&
           g_mock_remove_calls == before_turbo_removes,
           "critical exhaustion (<7% free EM) enforces 1.75s ragdoll settle floor (never 0.00s frame-1 pop-out!)");
+    if(end_in_batch)g_remove_side_effect=terminal_during_request;
     for (int step = 0; step < 8; ++step) { /* +2.0s -> > 1.75s */
         cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+    }
+    if(end_in_batch){
+        CHECK(g_mock_remove_calls==before_turbo_removes+1u,"first callback stops the remaining three");
+        CHECK(!factory_observing,"outer update releases observation after interrupted batch");
+        check_late_callbacks();
+        DeleteFileA(host_json);
+        printf("batch-stop: %u checks, %u failed\n",g_checks,g_failed);
+        return g_failed?1:0;
     }
     CHECK(g_mock_remove_calls == before_turbo_removes + 4u,
           "count=300 (>128) + critical exhaustion reaps four settled (>=1.75s) terminal corpses cleanly");
@@ -1480,9 +1563,6 @@ int main(int argc, char** argv)
               "no game access or removal from diagnostic pumping");
         cc_removal_diagnostic_count=saved_details;cc_queue_diagnostics=saved_events;
     }
-    /* 8. HF_EVENT_SESSION_END disarms cleanly */
-    g_on_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);
-    CHECK(cc_stopped() == 1, "SESSION_END stops tick & hook observation");
 
     CHECK(g_removal_logs == (g_mock_remove_calls<120u?g_mock_remove_calls:120u), "exactly one bounded record per actual removal, guards produce no records");
     for(unsigned i=0;i<125u;++i)cc_record_removal(77u,88u,99u,2u,5.0f,3u,1u,cc_kill_snapshot(77u),cc_health_unknown("fixture_unobserved"),0);
@@ -1511,6 +1591,10 @@ int main(int argc, char** argv)
     CHECK(!cc_kill_active,"optional unavailable subscription stays inactive without init failure");
     CHECK(g_mock_remove_calls==removals_before_observer_tests,"observer matching/collision/saturation/failure performs zero removal/native calls");
     TestHealthObserver7(&api);
+    /* 8. HF_EVENT_SESSION_END disarms cleanly */
+    g_on_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);
+    CHECK(cc_stopped() == 1, "SESSION_END stops tick & hook observation");
+    check_late_callbacks();
     free(mock_ctx);
     free(mock_lg);
 

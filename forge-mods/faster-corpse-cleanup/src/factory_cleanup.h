@@ -677,7 +677,7 @@ static void cc_classify_corpse_view(const float pos[3],const CcPlayerView player
  * revalidation before invoking native_remove_entity(root, entity). */
 static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *life)
 {
-    if(!life||!life->row_ptr||!life->row_at)return;
+    if(cc_stopped()||!life||!life->row_ptr||!life->row_at)return;
     uint32_t entity=life->entity,unit=life->unit,kind=life->current_kind;
     /* Resolution may have deferred or failed after a new row was selected.
      * Comparing that row to a fresh copy alone cannot prove it belongs to
@@ -717,13 +717,18 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
        cc_pointer(root+0xF3EF20)!=pending_list)
     {pending_state=-1;life->retry_at=life->elapsed+.25f;return;}
 
+    if(cc_stopped())return;
     pending_count_snapshot=count;
     --removal_budget;
     factory_credit=fmaxf(0.f,factory_credit-1.f);
     ++s_removals_this_frame;
     CcKillSnapshot kill_before_request=cc_kill_snapshot(entity);
     uint64_t request_tick_ms=GetTickCount64();
+    if(cc_stopped())return;
     native_remove_entity(root,entity);
+    /* SESSION_END may have fired during the call. Keep all state resident,
+     * without logging through the stopped host or issuing another request. */
+    if(cc_stopped())return;
     cc_record_removal(entity,unit,cc_u64(life->identity),kind,life->elapsed,index,life->identity[20],kill_before_request,health_before_request,request_tick_ms);
     pending_bits[index/8]|=(uint8_t)(1u<<(index%8));
     life->last_request=life->elapsed;life->retry_at=life->elapsed+1.f;life->next_check=life->retry_at;
@@ -861,7 +866,7 @@ static void cc_factory_evict_due(uintptr_t root,uintptr_t queue,float base_delay
 
     for(unsigned ci=0;ci<active_cands;++ci)
     {
-        if(!removal_budget||!factory_reads_left||cc_health_attempts_update>=CC_HEALTH_ATTEMPTS_PER_UPDATE)
+        if(cc_stopped()||!removal_budget||!factory_reads_left||cc_health_attempts_update>=CC_HEALTH_ATTEMPTS_PER_UPDATE)
             break;
         cc_factory_try_evict(root,queue,s_evict_cands[ci].life);
     }
@@ -993,7 +998,7 @@ static void cc_factory_before(uintptr_t queue,float dt)
         removal_budget=(unsigned)factory_credit;
 
     if(++factory_stamp==0){cc_clear_factory_lives();factory_stamp=1;}
-    if(!cc_factory_scan(registry,queue,raw_count,dt,base_delay_s))return;
+    if(!cc_factory_scan(registry,queue,raw_count,dt,base_delay_s)||cc_stopped())return;
     int evicted=s_unit_ht_dirty;
     for(unsigned i=0;i<CC_MAX_LIVES;++i)
     {
@@ -1024,6 +1029,8 @@ static void cc_factory_before(uintptr_t queue,float dt)
 
 static void cc_factory_update(uintptr_t queue,float dt)
 {
+    /* The original callback remains mandatory even when all mod work stops. */
+    if(cc_stopped()){original_queue_update(queue,dt);return;}
     DWORD game_thread=(DWORD)InterlockedCompareExchange(&factory_thread,0,0);
     int own_thread=game_thread&&GetCurrentThreadId()==game_thread;
     int outer=own_thread&&!factory_observing;
@@ -1031,18 +1038,24 @@ static void cc_factory_update(uintptr_t queue,float dt)
     original_queue_update(queue,dt);
     if(outer)
     {
-        if(!cc_stopped()&&factory_in_mission&&cc_is_host_or_solo()&&cc_extra_enabled())
-        {cc_factory_before(queue,dt);}
-        else
-        {cc_clear_factory_lives();factory_credit=0;}
+        if(!cc_stopped())
+        {
+            if(factory_in_mission&&cc_is_host_or_solo()&&cc_extra_enabled())
+            {cc_factory_before(queue,dt);}
+            else
+            {cc_clear_factory_lives();factory_credit=0;}
+        }
         factory_observing=0;
     }
 }
 
-static void cc_factory_loaded(HfMod *mod,HfEvent event,void *user)
+/* on() can replay GAME_LOADED inside initialization. Only a published
+ * callback or a later business tick may consume that notification. */
+static volatile LONG factory_load_pending;
+static void cc_factory_consume_loaded(void)
 {
-    (void)mod;(void)event;(void)user;
-    if(original_queue_update)return;
+    if(InterlockedCompareExchange(&cc_dispatch_publication,0,0)!=CC_DISPATCH_PUBLISHED||
+       !InterlockedExchange(&factory_load_pending,0)||cc_stopped()||original_queue_update)return;
     size_t size=0;uintptr_t game=hf->module_base("game.dll",&size);
     if(!game||size!=74727424u)return;
     static const struct {uint32_t rva;const char *bytes;} pins[]={
@@ -1057,6 +1070,7 @@ static void cc_factory_loaded(HfMod *mod,HfEvent event,void *user)
     for(unsigned i=0;i<CC_COUNT(pins);++i)
         if(!hf->code_matches(game+pins[i].rva,pins[i].bytes))
         {hf->log(self,"Corpse lifecycle hook refused: native guard +%X",pins[i].rva);return;}
+    if(cc_stopped())return;
     factory_game=game;
 #ifdef CC_UNIT_TEST
     if(cc_test_remove_entity_override)native_remove_entity=cc_test_remove_entity_override;
@@ -1065,6 +1079,13 @@ static void cc_factory_loaded(HfMod *mod,HfEvent event,void *user)
     native_remove_entity=(CcRemoveEntity)(game+0xFDC310);
     if(hf->hook(self,game+0x13BE660,(void *)cc_factory_update,(void **)&original_queue_update))
     {factory_game=0;native_remove_entity=NULL;hf->log(self,"Corpse lifecycle hook unavailable");return;}
-    hf->log(self,"Corpse lifecycle hook installed; 2048-row wreck scan + >75%% 4096-EM oldest/offscreen reaper ready");
+    if(!cc_stopped())hf->log(self,"Corpse lifecycle hook installed; 2048-row wreck scan + >75%% 4096-EM oldest/offscreen reaper ready");
+}
+static void cc_factory_loaded(HfMod *mod,HfEvent event,void *user)
+{
+    (void)mod;(void)event;(void)user;
+    if(cc_stopped())return;
+    InterlockedExchange(&factory_load_pending,1);
+    cc_factory_consume_loaded();
 }
 #endif

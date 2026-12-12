@@ -432,6 +432,24 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(SwLocLookup(&tbl, 0xBBB4B0BEu) == NULL && SwLocLookup(&tbl, 0x1FD64E46u) == NULL,
           "Clones and Commandos slot 4 keep their own labels");
     TestFrvCounterparts(&tbl);
+    CHECK(SwLocLookup(&tbl, 0x86864072u) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x86864072u), "The blinding beacon that bathes the stars in the light of Democracy. The patriotic paradise for citizens who truly serve their Federation. And the utopian future awaiting the entire galaxy.") == 0,
+          "Clones selected text for 86864072");
+    CHECK(SwLocLookup(&tbl, 0x06AA6D46u) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x06AA6D46u), "A mounted flashlight that lights up your target while aiming.") == 0,
+          "Clones selected text for 06AA6D46");
+    CHECK(SwLocLookup(&tbl, 0x5390B762u) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x5390B762u), "A flare that lights up the battlefield.") == 0,
+          "Clones selected text for 5390B762");
+    CHECK(SwLocLookup(&tbl, 0x5D5D9B77u) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x5D5D9B77u), "A symbol of the Republic's Astral Promise that every star will one day shine on throngs of joyous voters.") == 0,
+          "Clones selected text for 5D5D9B77");
+    CHECK(SwLocLookup(&tbl, 0x4D998F8Eu) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x4D998F8Eu), "The main ingredient in Republic liberation. (Replaces Super Earth Flag)") == 0,
+          "Clones selected text for 4D998F8E");
+    CHECK(SwLocLookup(&tbl, 0x82BA88ABu) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x82BA88ABu), "Call in your Venator Star Destroyer to enable stratagems for a limited time. One use per mission. (Replaces Call In Super Destroyer)") == 0,
+          "Clones selected text for 82BA88AB");
     TestSpokenLines(&tbl, rep.mode == SW_LOC_MODE_EMPIRE);
     const char* level = SwLocLookup(&tbl, 0x8D7B8ABCu);
     const char* cooldown = SwLocLookup(&tbl, 0xBF0A3EA6u);
@@ -496,6 +514,27 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers clobbered loads diff + curated");
     TestFrvCounterparts(&tbl);
+    CHECK(SwLocLookup(&tbl, 0x86864072u) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x86864072u), "The blinding beacon that bathes the stars in the light of Democracy. The patriotic paradise for citizens who truly serve their Federation. And the utopian future awaiting the entire galaxy.") == 0,
+          "Empire selected text for 86864072");
+    CHECK(SwLocLookup(&tbl, 0x06AA6D46u) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x06AA6D46u), "A mounted flashlight that lights up your target while aiming.") == 0,
+          "Empire selected text for 06AA6D46");
+    CHECK(SwLocLookup(&tbl, 0x5390B762u) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x5390B762u), "A flare that lights up the battlefield.") == 0,
+          "Empire selected text for 5390B762");
+    CHECK(SwLocLookup(&tbl, 0x5D5D9B77u) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x5D5D9B77u), "A symbol of the Empire's Astral Promise that every star will one day shine on throngs of joyous voters.") == 0,
+          "Empire selected text for 5D5D9B77");
+    CHECK(SwLocLookup(&tbl, 0x317F3AA7u) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x317F3AA7u), "Order the TIE back to the ship to restock its armaments. (Replaces Eagle Rearm)") == 0,
+          "Empire selected text for 317F3AA7");
+    CHECK(SwLocLookup(&tbl, 0x4D998F8Eu) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x4D998F8Eu), "The main ingredient in Imperial liberation. (Replaces Super Earth Flag)") == 0,
+          "Empire selected text for 4D998F8E");
+    CHECK(SwLocLookup(&tbl, 0x82BA88ABu) != NULL &&
+          strcmp(SwLocLookup(&tbl, 0x82BA88ABu), "Call in your Star Destroyer to enable stratagems for a limited time. One use per mission. (Replaces Call In Super Destroyer)") == 0,
+          "Empire selected text for 82BA88AB");
     TestSpokenLines(&tbl, rep.mode == SW_LOC_MODE_EMPIRE);
     CHECK(SwLocLookup(&tbl, 0xBBB4B0BEu) && !strcmp(SwLocLookup(&tbl, 0xBBB4B0BEu), "Imperial Voice 4"),
           "clean Imperial slot replaces stale picker label");
@@ -593,6 +632,28 @@ int main(int argc, char** argv) {
     CHECK(!SwLocPilotLine("{0.00->3.51}Clone Troopers, LAAT-1!", "{0.00->3.51}", caption, 2), "bounded caption");
     CHECK(!SwLocPilotLine("{0.00->3.51}Clone Troopers, LAAT-1 LAAT-1!", "{0.00->3.51}", caption, sizeof caption),
           "ambiguous ship suppressed");
+    unsigned both = SW_LOC_ABORTS | SW_LOC_DEPARTURE;
+    uint64_t stream = 0x504B55235D21440EULL;
+    const char* base_warning = "{0.00->3.34}LAAT-1 preparing to depart. Shuttle launch in 20 seconds.";
+    const char* native_warning = "{0.00->3.34}Pelican 1 preparing to depart. Shuttle launch in 20 seconds.";
+    unsigned aborts = SwLocPilotAvailability(both, stream, 0x8C954FAFE2E27435ULL);
+    CHECK(aborts == SW_LOC_ABORTS && !SwLocPilotWarning(aborts, base_warning), "prior packs retain warning");
+    CHECK(SwLocPilotAvailability(both, 0, 0x8C954FAFE2E27435ULL) == both, "other resource type untouched");
+    CHECK(SwLocPilotAvailability(both, stream, 0x0F9F54AE881CFD73ULL) == both, "launch line unrelated");
+    const uint64_t abort_streams[] = {0xD7F3656FAB013E27ULL, 0xD994832667085E8FULL, 0x3A56B668257659FCULL};
+    for (unsigned k = 0; k < 3; ++k) {
+        unsigned departure = SwLocPilotAvailability(both, stream, abort_streams[k]);
+        const char* isolated = SwLocPilotWarning(departure, base_warning);
+        CHECK(departure == SW_LOC_DEPARTURE && isolated && !strcmp(isolated, native_warning), "independent warning");
+        CHECK(!SwLocPilotAvailability(aborts, stream, abort_streams[k]), "both groups blocked");
+        CHECK(!SwLocPilotAvailability(departure, stream, 0x8C954FAFE2E27435ULL), "order independent");
+    }
+    CHECK(!SwLocNativePilotRoutes(NULL, 0), "missing banks suppressed");
+    CHECK(!SwLocPilotWarning(0, base_warning) && !SwLocPilotWarning(both, NULL), "missing route or text");
+    CHECK(!SwLocPilotWarning(both, "{0.00->3.35}LAAT-1 preparing to depart. Shuttle launch in 20 seconds."), "exact timing");
+    CHECK(!SwLocPilotWarning(both, "{0.00->3.34}Lambda-1 preparing to depart. Shuttle launch in 20 seconds."), "exact ship");
+    CHECK(!SwLocPilotWarning(both, "{0.00->3.34}LAAT-1 preparing to depart. Shuttle launch in 10 seconds."), "exact countdown");
+    CHECK(!SwLocPilotWarning(both, "{0.00->2.03}Launch countdown complete. We have to leave now!"), "launch unchanged");
     const uint32_t pilots[] = {0x3163F674u, 0xA70B2295u, 0xF4462291u};
     const char* old = getenv("SW_LOC_CLONES_OLD_EXPORT");
     if (old && *old) {
@@ -634,6 +695,13 @@ int main(int argc, char** argv) {
                       && !strstr(pilot, "LAAT-1") && !strstr(pilot, "Clone Troopers"), "native pilot captions retained");
             }
         }
+        const char* observed = SwLocLookup(&tbl, 0xC6C583A5u);
+        if (!i && getenv("SW_LOC_NATIVE_DEPARTURE") && !strcmp(getenv("SW_LOC_NATIVE_DEPARTURE"), "1")) {
+            CHECK(observed && !strcmp(observed, native_warning), "candidate restores native timed departure");
+        } else {
+            CHECK(!observed, "earlier Clones and Empire departure retained without override");
+        }
+        CHECK(!SwLocLookup(&tbl, 0x409FCE28u), "no manual launch-caption remap");
         TestSpokenLines(&tbl, i);
         const char* line = SwLocLookup(&tbl, SW_LOC_INTRO_ID);
         CHECK(line && !*line, "exact matching replacement suppresses recruitment narration");

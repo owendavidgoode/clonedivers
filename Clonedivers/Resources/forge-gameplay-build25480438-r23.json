@@ -83,12 +83,12 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.9",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.9.zip",
-      "Bytes": 28153,
-      "Sha256": "897ffb28bc6eafd03aef2672016c512ddc76a84e584f5c3b16138395d22a1ec5",
-      "ContentHash": "4b456564970ad126c97a32ea8c5b1973c8f92cfd1fcba7764b45b1122e447bc4",
-      "Source": "Voice labels, mission terminology and matched opening captions (0.2.9, gameplay false, per-player)",
+      "Version": "0.2.11",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.11.zip",
+      "Bytes": 29134,
+      "Sha256": "0b8715908746d9663871fbfc4dab71730b2475c53686a7da58d79a46cf92c3a2",
+      "ContentHash": "09d9434d4227df0bc438c0690759fb753834b6556c58d49145c94c239ed474b9",
+      "Source": "Voice labels, original item descriptions and matched film and pilot captions (0.2.11, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -136,12 +136,12 @@
     {
       "Id": "local.faster-corpse-cleanup",
       "Name": "Faster Corpse Cleanup",
-      "Version": "1.0.6-clonedivers.12",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/faster-corpse-cleanup-1.0.6-clonedivers.12.zip",
-      "Bytes": 102393,
-      "Sha256": "be48d9ee911d1652e4ace3c6978adcb8826db5434d1bc4d80bd7a4c5edf71be1",
-      "ContentHash": "328af9fe5da9cc93c472951b17bb8b60b527b61383bf0f69f9def356111789fd",
-      "Source": "Native and custom corpse retention with entity lifetime checks (1.0.6-clonedivers.12, gameplay true)"
+      "Version": "1.0.6-clonedivers.13",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/faster-corpse-cleanup-1.0.6-clonedivers.13.zip",
+      "Bytes": 103170,
+      "Sha256": "c36c06d256be4a77e5f26e3fbd3080f65ba7271860579cd306354383fd5aa213",
+      "ContentHash": "7b3791aa57db276ae34f782c7665b3a9ddbb08a8e8c9ed9497a0074953a07feb",
+      "Source": "Corpse retention with lifetime checks and guarded startup and shutdown (1.0.6-clonedivers.13, gameplay true)"
     },
     {
       "Id": "cowboybingus.vanilla-plus-megapack",

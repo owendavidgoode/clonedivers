@@ -13,7 +13,7 @@
 #include "clonedivers_host_options.h"
 
 #define CC_BUILD "25480438"
-#define CC_VERSION "1.0.6-clonedivers.12"
+#define CC_VERSION "1.0.6-clonedivers.13"
 #define CC_DEFAULT_ENDPOINT 120
 #define CC_DEFAULT_NATURAL_DECAY_S 15
 #define CC_THEATER_NATURAL_DECAY_S 20.0f
@@ -172,6 +172,8 @@ static int cc_any_held(void)
     return 0;
 }
 
+enum { CC_DISPATCH_INITIALIZING, CC_DISPATCH_PUBLISHED, CC_DISPATCH_STOPPED };
+static volatile LONG cc_dispatch_publication;
 #include "factory_cleanup.h"
 
 static float cc_configured_decay_for_log(const CdHostOptions *ho)
@@ -259,7 +261,7 @@ static void cc_show_config(void)
 static void cc_menu_changed(const char *id,double value,void *user)
 {
     (void)user;
-    if(menu_syncing||!id)return;
+    if(cc_stopped()||menu_syncing||!id)return;
     const char *key=!strcmp(id,enabled_id)?"Enabled":!strcmp(id,seconds_id)?"DelaySeconds":!strcmp(id,extra_id)?"ExtraCleanup":NULL;
     CcConfig next=config;
     if(!key||!cc_config_value(&next,key,value))
@@ -376,6 +378,7 @@ static void cc_conflict(CcEdit *edit,const CcTarget *target,const CcDecay *live)
 }
 static void cc_apply(unsigned index)
 {
+    if(cc_stopped())return;
     int host_role=cc_is_host_or_solo();
     const CcTarget *target=&cc_targets[index];CcEdit *edit=&edits[index];
     /* Strict fail-closed no-op on joiners/none unless restoring our own prior held edit after demotion. */
@@ -420,9 +423,10 @@ static void cc_apply(unsigned index)
     if(!memcmp(&live,&want,sizeof live)){edit->held=on;edit->expected=want;edit->settled=1;return;}
     /* Retain both possible outcomes until read-back resolves a failed write
      * or read. Never recapture our edited delay as the native baseline. */
+    if(cc_stopped())return;
     edit->attempted=want;edit->pending=1;
     int failed=hf->write(at+offsetof(CcDecay,minimum),&want.minimum,2*sizeof(float));
-    CcDecay after;if(!cc_read(at,&after))return;
+    CcDecay after;if(cc_stopped()||!cc_read(at,&after))return;
     if(memcmp(&after,&want,sizeof after))
     {
         if(!memcmp(&after,&edit->expected,sizeof after)){edit->pending=0;return;}
@@ -449,6 +453,8 @@ static void cc_tick(HfMod *mod,float dt,void *user)
     (void)mod;(void)dt;(void)user;
     if(cc_stopped())return;
     InterlockedExchange(&factory_thread,(LONG)GetCurrentThreadId());
+    if(InterlockedCompareExchange(&factory_load_pending,0,0))cc_factory_consume_loaded();
+    if(cc_stopped())return;
     uint32_t state=hf->game_state(self);int mission=state==HF_STATE_MISSION;
     if(!mission&&factory_in_mission)
     {
@@ -530,15 +536,13 @@ static void cc_tick(HfMod *mod,float dt,void *user)
     }
 }
 static void cc_entities(HfMod *mod,HfEvent event,void *user)
-{(void)mod;(void)event;(void)user;cc_request_reload();}
+{(void)mod;(void)event;(void)user;if(!cc_stopped())cc_request_reload();}
 
 /* One resident startup instance. The SDK may retain queued timer tombstones
  * after cancellation, so neither this state nor the business context is reset
  * or freed. Only public startup/status operations are used by this client. */
 static HfdStartup cc_dispatch_startup;
 static volatile LONG cc_init_once;
-enum { CC_DISPATCH_INITIALIZING, CC_DISPATCH_PUBLISHED, CC_DISPATCH_STOPPED };
-static volatile LONG cc_dispatch_publication;
 static DWORD cc_dispatch_initial_thread;
 typedef struct CcDispatchBusiness {
     HfTickCallback callback;
@@ -606,7 +610,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
     const char *build=api->build_id();
     if(!build||strcmp(build,CC_BUILD)){hf->log(self,"Unsupported game build; requires " CC_BUILD);return 1;}
     if(!cc_load())return 1;
-    cc_kill_observer_start(api,mod);
     g_was_host=cc_is_host_or_solo();
     cc_dispatch_initial_thread=GetCurrentThreadId();
     HfdClient client={sizeof client,0,mod,cc_dispatch_tick,&cc_dispatch_business};
@@ -619,13 +622,19 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
        api->on(mod,HF_EVENT_GAME_LOADED,cc_factory_loaded,NULL)||
        api->on(mod,HF_EVENT_SESSION_END,cc_session_end,NULL))
     {cc_dispatch_inactive("event-failed",HFD_REFUSED);return 0;}
+    if(cc_stopped())return 0;
     hf->log(self,"INIT Faster Corpse Cleanup " CC_VERSION "; build " CC_BUILD " sdk=16; host_gated=1 enabled=%d effective_delay=%.2fs explicit_delay=%d standard_delay=%d turbo=%d extra_cleanup=%d",
         config.enabled,cc_configured_decay_for_log(g_host_opts_loaded?&g_last_host_opts:NULL),g_corpse_explicit_delay,config.seconds,g_corpse_turbo_reaper,config.extra_cleanup);
+    if(cc_stopped())return 0;
     startup=hfd_startup_ready(&cc_dispatch_startup);
+    if(cc_stopped())return 0;
     cc_dispatch_log("ready",startup,0,0);
     if(startup!=HFD_OK&&startup!=HFD_PENDING)
     {cc_dispatch_inactive("ready-failed",startup);return 0;}
-    (void)InterlockedCompareExchange(&cc_dispatch_publication,
-        CC_DISPATCH_PUBLISHED,CC_DISPATCH_INITIALIZING);
+    /* Startup must precede concurrent callbacks. A partial startup leaves
+     * no optional observer, and a stopped publication is never reopened. */
+    if(InterlockedCompareExchange(&cc_dispatch_publication,
+        CC_DISPATCH_PUBLISHED,CC_DISPATCH_INITIALIZING)==CC_DISPATCH_INITIALIZING&&!cc_stopped())
+        cc_kill_observer_start(api,mod);
     return 0;
 }

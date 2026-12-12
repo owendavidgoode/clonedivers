@@ -61,7 +61,7 @@ function Remove-CleanupBuildDirectory([string]$Path,[string]$AllowedRoot) {
     }
     Remove-Item -LiteralPath $Path -Recurse -Force
 }
-$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.12.zip'
+$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.13.zip'
 if(Test-Path -LiteralPath $expectedZip){Remove-Item -LiteralPath $expectedZip -Force}
 Remove-CleanupBuildDirectory $stage (Join-Path $mod 'build\workspace\mods')
 New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$out,$globalZigCache | Out-Null
@@ -104,6 +104,12 @@ try {
     & "$mod\build\corpse_cleanup_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Unit test execution failed' }
 
+    # Each lifecycle test needs fresh static dispatcher state and isolated settings.
+    foreach ($scenario in @('reject-end','end-at-init','replay-reject','replay-ok','end-in-batch')) {
+        $caseRoot=Join-Path $fixture $scenario
+        & "$mod\build\corpse_cleanup_test.exe" $caseRoot $scenario | Tee-Object "$mod\build\tests-$scenario.log"
+        if ($LASTEXITCODE -ne 0) { throw "Cleanup lifecycle test failed: $scenario" }
+    }
     # Functional current-health protection must remain in the official lane.
     & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-function -I $sdk -I "$mod\src" -I (Join-Path (Split-Path $mod -Parent) 'shared') "$mod\tests\live_protection_test.c" -o "$mod\build\live_protection_test.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Live protection test compilation failed' }
@@ -115,7 +121,7 @@ try {
     & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"
     if ($LASTEXITCODE -ne 0) { throw 'HellForge.Cli package-mod failed' }
 
-    $zipPath = Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.12.zip'
+    $zipPath = Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.13.zip'
     if (!(Test-Path -LiteralPath $zipPath)) { throw "Official package did not produce exact expected archive: $zipPath" }
     $zipItem = Get-Item -LiteralPath $zipPath
     $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -36,7 +36,7 @@ static const char* cc_kill_status(CcKillSnapshot s){
     if(s.saturated)return "saturated_unknown";if(s.dropped)return "dropped_unknown";return "no_observed_event_not_alive_proof";
 }
 static void cc_kill_event(HfMod* mod,const HfEventInfo* info,void* user){
-    (void)mod;(void)user;if(info)cc_kill_note(((const HfKillEvent*)info)->victim);
+    (void)mod;(void)user;if(!cc_stopped()&&info)cc_kill_note(((const HfKillEvent*)info)->victim);
 }
 static void cc_kill_observer_start(const HfApi* api,HfMod* mod){
     /* Optional subscription failure is diagnostic only; never return init failure. */

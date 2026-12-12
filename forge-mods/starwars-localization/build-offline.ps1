@@ -92,7 +92,8 @@ try {
     & "$mod\build\starwars_localization_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Unit test execution failed' }
 
-    # 4. Package & mod-hash (byte-identical to ModPackage.Create & ModSets.ContentHash)
+    # 4. Use the official CLI for release ZIPs. The offline fallback preserves
+    # source members and ModSets.ContentHash. Runtime compression can change the ZIP hash.
     $zipPath = Join-Path $out ("starwars-localization-$ver.zip")
     if ($CliPath -and (Test-Path -LiteralPath $CliPath)) {
         & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"

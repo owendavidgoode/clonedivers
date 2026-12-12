@@ -1,11 +1,20 @@
 #ifndef SW_LOC_PILOT_CAPTIONS_H
 #define SW_LOC_PILOT_CAPTIONS_H
 
-/* Build 25480438. Two banks reference the same three language-specific
- * streamed lines. Apply no changes when a pack supplies any of the lines,
- * a bank is missing/ambiguous, or another revision supersedes its routing. */
-static int SwLocNativePilotRoutes(const SwPatchCandidate* list, int count) {
-    unsigned found = 0;
+/* Build 25480438. Require both exact US pilot banks. A replacement stream
+ * anywhere in the selected patches blocks only the corresponding group. */
+enum { SW_LOC_ABORTS = 1u, SW_LOC_DEPARTURE = 2u };
+
+static unsigned SwLocPilotAvailability(unsigned mask, uint64_t kind, uint64_t key) {
+    if (kind != 0x504B55235D21440EULL) return mask;
+    if (key == 0x8C954FAFE2E27435ULL) return mask & ~SW_LOC_DEPARTURE;
+    if (key == 0xD7F3656FAB013E27ULL || key == 0xD994832667085E8FULL ||
+        key == 0x3A56B668257659FCULL) return mask & ~SW_LOC_ABORTS;
+    return mask;
+}
+
+static unsigned SwLocNativePilotRoutes(const SwPatchCandidate* list, int count) {
+    unsigned found = 0, mask = SW_LOC_ABORTS | SW_LOC_DEPARTURE;
     for (int i = 0; i < count; ++i) {
         FILE* fp = fopen(list[i].path, "rb");
         if (!fp) return 0;
@@ -16,8 +25,7 @@ static int SwLocNativePilotRoutes(const SwPatchCandidate* list, int count) {
         for (uint32_t j = 0; valid && j < nf; ++j) {
             if (fread(row, 1, sizeof row, fp) != sizeof row) { valid = 0; break; }
             uint64_t key = SwLocReadU64(row), kind = SwLocReadU64(row + 8);
-            if (kind == 0x504B55235D21440EULL && (key == 0xD7F3656FAB013E27ULL ||
-                key == 0xD994832667085E8FULL || key == 0x3A56B668257659FCULL)) { valid = 0; break; }
+            mask = SwLocPilotAvailability(mask, kind, key);
             if (kind != 0x535A7BD3E650D799ULL) continue;
             unsigned bit = key == 0xD367351049E23B33ULL ? 1u : key == 0x25A020F2C2A31A89ULL ? 2u : 0u;
             if (!bit) continue;
@@ -31,7 +39,7 @@ static int SwLocNativePilotRoutes(const SwPatchCandidate* list, int count) {
         fclose(fp);
         if (!valid) return 0;
     }
-    return found == 3u;
+    return found == 3u ? mask : 0u;
 }
 
 /* Preserve timestamps, punctuation and surrounding subtitle text exactly. */
@@ -60,22 +68,42 @@ static int SwLocPilotLine(const char* text, const char* timing, char* dest, size
     return 1;
 }
 
+static const char* SwLocPilotWarning(unsigned mask, const char* source) {
+    if (!(mask & SW_LOC_DEPARTURE) || !source ||
+        strcmp(source, "{0.00->3.34}LAAT-1 preparing to depart. Shuttle launch in 20 seconds.")) return NULL;
+    return "{0.00->3.34}Pelican 1 preparing to depart. Shuttle launch in 20 seconds.";
+}
+
 static int SwLocApplyPilotCaptions(const SwPatchCandidate* list, int count,
     const SwRawTextView* pack, uint32_t packs, const SwRawTextView* base, uint32_t bases,
     SwLocTable* table, SwLocLoadReport* report) {
     if (report->mode != SW_LOC_MODE_CLONES) return 0;
+    unsigned mask = SwLocNativePilotRoutes(list, count);
+    if (!mask) return 0;
     char lines[3][256];
-    SwCuratedOverride captions[] = {
+    SwCuratedOverride captions[4] = {
         {0x3163F674u, lines[0]}, {0xA70B2295u, lines[1]}, {0xF4462291u, lines[2]}
     };
     const char* timings[] = {"{0.00->3.51}", "{0.00->4.57}", "{0.00->3.77}"};
-    for (unsigned j = 0; j < 3; ++j) {
+    uint32_t used = (mask & SW_LOC_ABORTS) ? 3u : 0u;
+    for (unsigned j = 0; j < used; ++j) {
         const char* source = SwLocRawLookupAcrossViews(pack, packs, captions[j].id);
-        if (!SwLocPilotLine(source, timings[j], lines[j], sizeof lines[j])) return 0;
+        if (!SwLocPilotLine(source, timings[j], lines[j], sizeof lines[j])) {
+            used = 0;
+            break;
+        }
     }
-    if (!SwLocNativePilotRoutes(list, count)) return 0;
+    const char* warning = SwLocPilotWarning(mask, SwLocRawLookupAcrossViews(pack, packs, 0xC6C583A5u));
+    if (warning) {
+        /* Keep the override merge sorted with and without the abort group. */
+        if (used) captions[3] = captions[2];
+        SwCuratedOverride departure = {0xC6C583A5u, warning};
+        captions[used ? 2 : 0] = departure;
+        ++used;
+    }
+    if (!used) return 0;
     uint32_t applied = 0;
-    int rc = SwLocMergeOverrides(captions, 3, base, bases, 0, table, &applied, &report->preserved_forge_credits);
+    int rc = SwLocMergeOverrides(captions, used, base, bases, 0, table, &applied, &report->preserved_forge_credits);
     if (!rc) report->curated_applied += applied;
     return rc;
 }

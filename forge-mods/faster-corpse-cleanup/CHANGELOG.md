@@ -1,3 +1,10 @@
+## 1.0.6-clonedivers.13 - Startup and session shutdown
+
+A game-loaded notification received during setup now waits for an active
+dispatcher tick. Late callbacks stop scheduling cleanup after session end.
+If a session ends during a batch, no further removals are requested in that
+batch. Existing age thresholds, authority checks and retry timing are unchanged.
+
 ## 1.0.6-clonedivers.12 - Queue diagnostics across missions
 
 The first 120 detailed queue and removal messages keep their original limits.
