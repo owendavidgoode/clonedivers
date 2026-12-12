@@ -79,7 +79,13 @@ static int saluteReady;
  * greetings off until a verified, reciprocal two-Stormtrooper interaction
  * supplies identity, emote and partner evidence. Offline geometry fixtures
  * may exercise the old detector, but runtime code never arms this gate. */
+/* No SDK proof of a reciprocal, authenticated Stormtrooper pair.
+ * Only the standalone fixture may exercise the obsolete pose detector. */
+#ifdef YODA_TEST_POSES
 static int saluteInteractionQualified;
+#else
+static const int saluteInteractionQualified = 0;
+#endif
 static volatile LONG gameLoaded;
 static Snapshot saved;
 static SlotTracker slotStates[YODA_SLOTS];
@@ -158,6 +164,15 @@ static int ValidateWaveBuffer(const unsigned char* buf, uint32_t size)
         at += step;
     }
     return hasFmt && hasData;
+}
+
+static int LoadDeathWave(const wchar_t* wave)
+{
+    HANDLE file = OpenRead(wave); LARGE_INTEGER size;
+    int audioOk = file != INVALID_HANDLE_VALUE && GetFileSizeEx(file, &size) && size.QuadPart == sizeof audio &&
+        ReadAt(file, 0, audio, sizeof audio) && Hash(audio, sizeof audio, YODA_WAV_SHA256);
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    return audioOk;
 }
 
 static int LoadOptionalSaluteWave(const wchar_t* modFolder)
@@ -800,10 +815,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
         swprintf(wave, 1100, L"%ls\\audio\\classic-lego-yoda-death.wav", folder) < 0) return 1;
     LoadExtraTorsos(folder);
     LoadOptionalSaluteWave(folder);
-    HANDLE file = OpenRead(wave); LARGE_INTEGER size;
-    int audioOk = file != INVALID_HANDLE_VALUE && GetFileSizeEx(file, &size) && size.QuadPart == sizeof audio &&
-        ReadAt(file, 0, audio, sizeof audio) && Hash(audio, sizeof audio, YODA_WAV_SHA256);
-    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    int audioOk = LoadDeathWave(wave);
     int qualified = ScanVisuals(directory);
     ready = (audioOk && qualified) ? 1 : 0;
     if (!ready && !saluteReady)
@@ -814,7 +826,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     }
     if (hf_on_game_loaded(mod, Loaded, NULL) || hf_on_player_down(mod, Down, NULL, 0) ||
         hf_on_state(mod, State, NULL, 0) || hf_on_game_thread(mod, Tick, NULL)) return 1;
-    hf->log(mod, "armed: version=0.2.3 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
+    hf->log(mod, "armed: version=0.2.4 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
             ready, qualified, visualCount, saluteReady && saluteInteractionQualified, saluteAudioSize);
     if (ready && saluteReady && saluteInteractionQualified)
         hf->set_status(mod, "armed: LEGO death + Stormtrooper Salute active");

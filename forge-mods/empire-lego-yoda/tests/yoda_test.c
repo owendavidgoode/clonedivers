@@ -4,6 +4,7 @@
 #include <windows.h>
 static ULONGLONG clockMs;
 #define GetTickCount64() clockMs
+#define YODA_TEST_POSES 1
 #include "../src/empire_lego_yoda.c"
 struct HfMod { const HfApi* api; };
 static HfApi api;
@@ -261,6 +262,13 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
     SetSuperEarthSalutePose(worldPoses);
     for (int t = 0; t < 6; t++) { clockMs += 100; Observe(); }
     CHECK(saluteCalls == 0 && calls == 0);
+    /* No greeting even with the death route armed and a sustained pose. */
+    for (int phase = 0; phase < 2; phase++) {
+        Reset(); ready = 1; saluteReady = 1; state = phase ? HF_STATE_SHIP : HF_STATE_MISSION;
+        SetSuperEarthSalutePose(worldPoses);
+        for (int t = 0; t < 40; t++) { clockMs += 100; Observe(); }
+        CHECK(saluteCalls == 0 && calls == 0);
+    }
     saluteInteractionQualified = 1;
 
     /* Test B: Super Earth Salute in HF_STATE_SHIP triggers once after 3 samples and latches while held */
@@ -352,35 +360,53 @@ static void WritePart(const wchar_t* target, const Proof* original, int gpu, int
 }
 int wmain(int argc, wchar_t** argv)
 {
-    CHECK(argc == 3);
+    CHECK(argc == 4);
     HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll"); CHECK(bcrypt != NULL);
     openHash = (void*)GetProcAddress(bcrypt, "BCryptOpenAlgorithmProvider"); hashBytes = (void*)GetProcAddress(bcrypt, "BCryptHash");
     CHECK(openHash && hashBytes && openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0);
     CHECK(Hash("abc", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
     CHECK(ScanVisuals(argv[1]) == 4);
     static Proof candidate[YODA_MAX_VISUALS]; memcpy(candidate, proofs, sizeof proofs);
-    Proof source = proofs[0]; CHECK(Unchanged(&source));
-    CHECK(visuals[0].altMainHash && visuals[0].altGpuHash && strcmp(visuals[0].mainHash, visuals[0].altMainHash) && strcmp(visuals[0].gpuHash, visuals[0].altGpuHash));
+    int first = candidate[0].valid ? 0 : 4;
+    CHECK(candidate[first].valid);
+    Proof source = proofs[first]; CHECK(Unchanged(&source));
+    if (!first)
     {
-        Proof probe = source;
-        int isCompact = MatchesPair(&probe, visuals[0].mainHash, visuals[0].gpuHash);
-        int isAlt = MatchesPair(&probe, visuals[0].altMainHash, visuals[0].altGpuHash);
-        CHECK(isCompact != isAlt);
-        CHECK(!MatchesPair(&probe, visuals[0].mainHash, visuals[0].altGpuHash));
-        CHECK(!MatchesPair(&probe, visuals[0].altMainHash, visuals[0].gpuHash));
+        CHECK(visuals[0].altMainHash && visuals[0].altGpuHash && strcmp(visuals[0].mainHash, visuals[0].altMainHash) && strcmp(visuals[0].gpuHash, visuals[0].altGpuHash));
+        {
+            Proof probe = source;
+            int isCompact = MatchesPair(&probe, visuals[0].mainHash, visuals[0].gpuHash);
+            int isAlt = MatchesPair(&probe, visuals[0].altMainHash, visuals[0].altGpuHash);
+            CHECK(isCompact != isAlt);
+            CHECK(!MatchesPair(&probe, visuals[0].mainHash, visuals[0].altGpuHash));
+            CHECK(!MatchesPair(&probe, visuals[0].altMainHash, visuals[0].gpuHash));
+        }
     }
+    else
+    {
+        CHECK(MatchesPair(&source, visuals[first].mainHash, visuals[first].gpuHash));
+        CHECK(!MatchesPair(&source, visuals[0].mainHash, visuals[0].gpuHash));
+    }
+    CHECK(LoadDeathWave(argv[3]));
     CHECK(CreateDirectoryW(argv[2], NULL));
+    wchar_t damaged[1100];
+    swprintf(damaged, 1100, L"%ls\\wrong.wav", argv[2]);
+    CHECK(!LoadDeathWave(damaged));
+    FILE* wrong = _wfopen(damaged, L"wb");
+    CHECK(wrong && fwrite((unsigned char[sizeof audio]){0}, 1, sizeof audio, wrong) == sizeof audio);
+    CHECK(fclose(wrong) == 0 && !LoadDeathWave(damaged));
+    CHECK(DeleteFileW(damaged) && LoadDeathWave(argv[3]));
     CHECK(ScanVisuals(argv[2]) == 0);
     wchar_t main[1100], gpu[1100], later[1100], other[1100];
     swprintf(main, 1100, L"%ls\\9ba626afa44a3aa3.patch_1", argv[2]);
     swprintf(gpu, 1100, L"%ls.gpu_resources", main);
     WritePart(main, &source, 0, 0); WritePart(gpu, &source, 1, 0);
-    CHECK(ScanVisuals(argv[2]) == 1); CHECK(proofs[0].valid && Unchanged(&proofs[0]));
+    CHECK(ScanVisuals(argv[2]) == 1); CHECK(proofs[first].valid && Unchanged(&proofs[first]));
     WritePart(gpu, &source, 1, 1);
     CHECK(ScanVisuals(argv[2]) == 0);
     WritePart(gpu, &source, 1, 0);
-    CHECK(ScanVisuals(argv[2]) == 1); CHECK(proofs[0].valid && Unchanged(&proofs[0]));
-    Proof good = proofs[0];
+    CHECK(ScanVisuals(argv[2]) == 1); CHECK(proofs[first].valid && Unchanged(&proofs[first]));
+    Proof good = proofs[first];
     swprintf(later, 1100, L"%ls\\9ba626afa44a3aa3.patch_2", argv[2]);
     WritePart(later, &source, 0, 1);
     wchar_t laterGpu[1100]; swprintf(laterGpu, 1100, L"%ls.gpu_resources", later); WritePart(laterGpu, &source, 1, 0);
@@ -396,13 +422,13 @@ int wmain(int argc, wchar_t** argv)
     proven = 0; badPin = 1; CHECK(!Prove((HfMod*)&mod) && proven == -1);
     badPin = 0; CHECK(!Prove((HfMod*)&mod));
     sampleEvery = 0;
-    for (int v = 0; v < 4; v++)
+    for (int v = first; v < first + 4; v++)
     {
         memcpy(proofs, candidate, sizeof proofs);
         Reset(); Put32(manager, 0x96C, visuals[v].body); Put32(manager, 0x96C + 12, visuals[v].kit); Put32(kit, 0, visuals[v].kit);
         Observe(); CHECK(saved.visual == v && saved.avatar == 210); Die(); CHECK(calls == 1); Die(); CHECK(calls == 1);
     }
-    memset(proofs, 0, sizeof proofs); proofs[0] = good;
+    memset(proofs, 0, sizeof proofs); proofs[first] = good;
     RecordedMissingDown();
     /* SDK samples run before Tick. A Down callback can see health before it confirms death. */
     Reset(); Observe(); Put32(players, 0x2E0, 2); Put32(healthRecord, 0x19C, 1);
@@ -449,9 +475,9 @@ int wmain(int argc, wchar_t** argv)
     Reset(); Observe(); Die(); Put32(players, 0x2E0, 3); Put32(players, 0x3A8, 201); Put32(healthDesc, 8, 211); Put32(healthRecord, 0x19C, 0); Observe(); Die(); CHECK(calls == 2);
     Reset(); Observe(); HfStateEvent changed = {{sizeof changed, HF_ON_STATE, 1}, 4, 3}; State((HfMod*)&mod, &changed, NULL); CHECK(!saved.avatar); Die(); Observe(); CHECK(calls == 0);
     Reset(); state = HF_STATE_SHIP; Observe(); CHECK(!saved.avatar); Die(); Observe(); CHECK(calls == 0);
-    Reset(); proofs[0].valid = 0; Observe(); Die(); CHECK(calls == 0); proofs[0] = good;
+    Reset(); proofs[first].valid = 0; Observe(); Die(); CHECK(calls == 0); proofs[first] = good;
     Reset(); Observe(); HANDLE edit = CreateFileW(gpu, FILE_APPEND_DATA, 0, NULL, OPEN_EXISTING, 0, NULL); CHECK(edit != INVALID_HANDLE_VALUE);
-    DWORD wrote; CHECK(WriteFile(edit, "x", 1, &wrote, NULL)); CloseHandle(edit); CHECK(!Unchanged(&proofs[0])); Die(); Observe(); CHECK(calls == 0);
+    DWORD wrote; CHECK(WriteFile(edit, "x", 1, &wrote, NULL)); CloseHandle(edit); CHECK(!Unchanged(&proofs[first])); Die(); Observe(); CHECK(calls == 0);
 
     /* 0.2.0 Co-op per-slot tests: verify local death in every slot 0..3 and silent remote slots. */
     static unsigned char slotDesc[4][24];
@@ -571,23 +597,19 @@ int wmain(int argc, wchar_t** argv)
                                         L"forge-mods\\empire-lego-yoda";
             LoadExtraTorsos(prodModDir);
             CHECK(visualCount == YODA_BUILTIN_VISUALS + 22u);
-            const wchar_t* cloneDelta = L"D:\\ClaudeWork\\workstreams-20261116-v2\\clonedivers-r20\\delta\\lego-clones";
-            if (GetFileAttributesW(cloneDelta) != INVALID_FILE_ATTRIBUTES) {
-                CHECK(ScanVisuals(cloneDelta) == 12);
-                static Proof cloneProofs[YODA_MAX_VISUALS];
-                memcpy(cloneProofs, proofs, sizeof proofs);
-                for (size_t cv = YODA_BUILTIN_VISUALS; cv < YODA_BUILTIN_VISUALS + 12u; cv++) {
-                    CHECK(cloneProofs[cv].valid && cloneProofs[cv].row.d[1] == 0 && Unchanged(&cloneProofs[cv]));
-                    memcpy(proofs, cloneProofs, sizeof proofs);
-                    Reset();
-                    Put32(manager, 0x96C, visuals[cv].body);
-                    Put32(manager, 0x96C + 12, visuals[cv].kit);
-                    Put32(kit, 0, visuals[cv].kit);
-                    Observe();
-                    CHECK(saved.visual == (int)cv && saved.avatar == 210);
-                    Die();
-                    CHECK(calls == 1);
-                }
+            int total = ScanVisuals(argv[1]);
+            CHECK(total >= 4);
+            printf("Verified %d staged LEGO torsos and pinned death WAV\n", total);
+            for (size_t cv = 0; cv < visualCount; cv++) if (proofs[cv].valid) {
+                CHECK(Unchanged(&proofs[cv]));
+                Reset();
+                Put32(manager, 0x96C, visuals[cv].body);
+                Put32(manager, 0x96C + 12, visuals[cv].kit);
+                Put32(kit, 0, visuals[cv].kit);
+                Observe();
+                CHECK(saved.visual == (int)cv && saved.avatar == 210);
+                Die(); Die();
+                CHECK(calls == 1);
             }
         }
 
@@ -595,7 +617,7 @@ int wmain(int argc, wchar_t** argv)
         CHECK(visualCount == YODA_BUILTIN_VISUALS);
     }
 
-    /* 0.2.3 Stormtrooper Salute pose detector & optional drop-in WAV tests */
+    /* 0.2.4 Stormtrooper Salute pose detector & optional drop-in WAV tests */
     RunSaluteTests(argv[2]);
 
     const wchar_t* optLiveDir = _wgetenv(L"YODA_TEST_LIVE_MOD_DIR");
@@ -605,6 +627,6 @@ int wmain(int argc, wchar_t** argv)
     }
 
     free((void*)game);
-    printf("PASS: %d checks; 0.2.3 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
+    printf("PASS: %d checks; 0.2.4 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
     return 0;
 }

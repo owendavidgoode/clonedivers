@@ -1,6 +1,6 @@
-# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.2.3`)
+# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.2.4`)
 
-Offline native mod (`v0.2.3`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
+Offline native mod (`v0.2.4`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
 Client only (`gameplay: false`, `coop: per-player`); no Lua loader, engine audio hooks, or memory writes.
 
 ## Features
@@ -37,3 +37,14 @@ Client only (`gameplay: false`, `coop: per-player`); no Lua loader, engine audio
 Playback uses Windows `winmm` `PlaySoundW` with in-memory WAV buffers. Local, non-positional, additive; does not
 modify Wwise soundbanks or game state. Logs `yoda attempt ...` and `salute attempt ... result=started/refused`.
 Restart the game after changing staged packs or drop-in `audio/` files.
+
+## Private offline build
+
+Supply the authorized original `classic-lego-yoda-death.wav` from the existing local preview library. Its SHA256 is listed in `CREDITS.md`. Keep it outside source control. A clean build requires this input, local Forge CLI with adjacent SDK headers, Zig and one or more staged launcher selections. Use PowerShell from this folder.
+
+```powershell
+.\build-offline.ps1 -Cli $cli -Zig $zigFolder -Candidate $empireExport,$clonesExport `
+  -DeathWave $privatePreview -BuildRoot $privateBuild -Out $privateOutput
+```
+
+Version 0.2.3 could package without the death recording, leaving the cue silent. Version 0.2.4 checks the original input, verifies the exact staged recording with the runtime loader and verifies the finished ZIP. The offline host rejects a missing or altered recording and tests local death, duplicate, remote, stale, non-LEGO and unqualified pose cases using a playback stub. These checks do not establish audible playback in a live client. Keep all generated workspaces and ZIPs private.
