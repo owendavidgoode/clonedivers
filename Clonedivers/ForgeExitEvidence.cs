@@ -108,17 +108,31 @@ internal static class ForgeExitEvidence
     static int? FinalCode(string folder, int pid, DateTimeOffset start, DateTimeOffset end)
     {
         var path = FileSafety.Child(folder, "clonedivers-process-exit.json");
-        if (Small(path))
+        // An incomplete positional record can deserialize a missing FinalCode as zero.
+        // Do not let a corrupt sidecar suppress the process handle or independent journal.
+        try
         {
-            var saved = JsonSerializer.Deserialize<Receipt>(File.ReadAllBytes(path));
-            if (saved?.Pid == pid && saved.Run == Path.GetFileName(folder) && saved.StartedTicks == start.UtcTicks &&
-                saved.CreatedTicks >= start.UtcTicks && saved.CreatedTicks <= end.UtcTicks) return saved.FinalCode;
+            if (Small(path))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+                var row = doc.RootElement;
+                if (row.ValueKind == JsonValueKind.Object && row.EnumerateObject().Count() == 5 &&
+                    Text(row, nameof(Receipt.Run), out var id) && id == Path.GetFileName(folder) &&
+                    row.TryGetProperty(nameof(Receipt.Pid), out var p) && p.TryGetInt32(out var savedPid) && savedPid == pid &&
+                    row.TryGetProperty(nameof(Receipt.StartedTicks), out var s) && s.TryGetInt64(out var begin) && begin == start.UtcTicks &&
+                    row.TryGetProperty(nameof(Receipt.CreatedTicks), out var c) && c.TryGetInt64(out var created) &&
+                    created >= start.UtcTicks && created <= end.UtcTicks &&
+                    row.TryGetProperty(nameof(Receipt.FinalCode), out var f) && f.TryGetInt32(out var codeOnDisk))
+                    return codeOnDisk;
+            }
         }
+        catch (Exception error) when (Recoverable(error)) { }
         lock (Gate)
         {
             if (current is not { } observed || !PathEquals(folder, observed.Directory) ||
                 observed.Pid != pid || observed.Created < start || observed.Created > end ||
                 !observed.Game.WaitForExit(0)) return null;
+            observed.Game.Refresh();
             var code = observed.Game.ExitCode;
             observed.Game.Dispose();
             current = null;
@@ -130,13 +144,27 @@ internal static class ForgeExitEvidence
 
     static void TryPersist<T>(string path, T value)
     {
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        bool owned = false;
         try
         {
             if (File.Exists(path)) return;
-            using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            JsonSerializer.Serialize(output, value);
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                owned = true;
+                JsonSerializer.Serialize(output, value);
+                output.Flush(flushToDisk: true);
+            }
+            File.Move(temp, path, overwrite: false);
+            owned = false;
         }
         catch (Exception error) when (Recoverable(error)) { }
+        finally
+        {
+            if (owned)
+                try { File.Delete(temp); }
+                catch (Exception error) when (Recoverable(error)) { }
+        }
     }
 
     // Retry only the recognized log name under the known profile. A diagnostic message
@@ -172,6 +200,8 @@ internal static class ForgeExitEvidence
             (result.TryGetProperty("gameExitedNaturally", out var natural) && natural.ValueKind == JsonValueKind.False);
         bool jobBusy = result.TryGetProperty("jobActiveAtStop", out var active) && active.ValueKind == JsonValueKind.Number
             && active.TryGetInt32(out int count) && count > 0;
+        // An upstream signal timeout also disqualifies a provisional zero.
+        jobBusy |= result.TryGetProperty("gameExitWaitTimedOut", out var wait) && wait.ValueKind == JsonValueKind.True;
         bool fault = false;
         int? final = null;
         try
@@ -181,7 +211,8 @@ internal static class ForgeExitEvidence
                 || !result.TryGetProperty("gamePid", out var process) || process.ValueKind != JsonValueKind.Number
                 || !process.TryGetInt32(out var pid) || pid <= 0)
                 return new(null, assisted, jobBusy, false);
-            final = FinalCode(folder, pid, start, end);
+            try { final = FinalCode(folder, pid, start, end); }
+            catch (Exception err) when (Recoverable(err)) { }
             if (final == CrashTriage.HellForgeStopExitCode) assisted = true;
             var root = Directory.GetParent(folder)?.Parent?.Parent?.FullName;
             if (root != null)
@@ -190,7 +221,10 @@ internal static class ForgeExitEvidence
                 var owner = FileSafety.Child(local, "Clonedivers");
                 foreach (var file in new[] { "clean-exit.log", "clean-exit.journal" })
                 {
-                    foreach (var line in ReadTail(FileSafety.Child(owner, file)).Split('\n'))
+                    string tail;
+                    try { tail = ReadTail(FileSafety.Child(owner, file)); }
+                    catch (Exception err) when (Recoverable(err)) { continue; }
+                    foreach (var line in tail.Split('\n'))
                     {
                         var fields = line.Split(' ', 3);
                         if (fields.Length != 3 || fields[1] != $"pid={pid}" ||

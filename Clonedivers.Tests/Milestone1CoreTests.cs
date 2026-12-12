@@ -479,6 +479,22 @@ internal static class Milestone1CoreTests
         File.WriteAllText(fault, "");
         void FinalReceipt(int pid, int code) => File.WriteAllText(observed, JsonSerializer.Serialize(new { Run = id, Pid = pid,
             StartedTicks = start.UtcTicks, CreatedTicks = start.AddSeconds(1).UtcTicks, FinalCode = code }));
+        File.WriteAllText(observed, JsonSerializer.Serialize(new { Run = id, Pid = 21,
+            StartedTicks = start.UtcTicks, CreatedTicks = start.AddSeconds(1).UtcTicks }));
+        check(Recheck().Kind == CrashKind.UnconfirmedExit, "A missing terminal code cannot default to success");
+        File.WriteAllText(observed, "{");
+        File.WriteAllText(fault, $"{start.AddSeconds(3):O} pid=21 passed on: severe fault\n");
+        check(Recheck().Kind == CrashKind.UnexpectedCrash, "A truncated receipt cannot hide a fault journal");
+        File.Delete(observed);
+        using (new FileStream(guard, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            check(Recheck().Kind == CrashKind.UnexpectedCrash, "The backup journal survives a locked primary log");
+        File.WriteAllText(fault, "");
+        using (var timeout = JsonDocument.Parse(JsonSerializer.Serialize(new { gameExitWaitTimedOut = true, exitCode = 0 })))
+            check(ForgeExitEvidence.Read(run, timeout.RootElement).Unconfirmed, "A runner timeout makes the initial zero uncertain");
+        FinalReceipt(21, 0);
+        var duplicate = File.ReadAllText(observed).TrimEnd('}') + ",\"FinalCode\":0}";
+        File.WriteAllText(observed, duplicate);
+        check(Recheck().Kind == CrashKind.UnconfirmedExit, "Ambiguous terminal receipts are refused");
         FinalReceipt(22, 0);
         check(Recheck().Kind == CrashKind.UnconfirmedExit, "A different PID's receipt cannot clear an uncertain exit");
         FinalReceipt(21, 0);
