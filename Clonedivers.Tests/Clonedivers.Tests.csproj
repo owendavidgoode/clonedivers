@@ -17,7 +17,8 @@
     <PackageReference Include="Avalonia.Desktop" Version="11.3.22" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.22" />
     <EmbeddedResource Include="../Clonedivers/clonedivers.ico" LogicalName="Clonedivers.Icon.ico" />
-    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r30.json" LogicalName="Clonedivers.HellForge.Manifest.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r31.json" LogicalName="Clonedivers.HellForge.Manifest.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r30.json" LogicalName="Clonedivers.Tests.Clones.R30.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r29.json" LogicalName="Clonedivers.Tests.Clones.R29.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r58.json" LogicalName="Clonedivers.Tests.Empire.R58.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r59.json" LogicalName="Clonedivers.Tests.Empire.R59.Manifest.json" />

@@ -188,8 +188,8 @@ internal static class AppearanceCatalogTests
             var prior = previous.Files.ToDictionary(f => f.Name, StringComparer.Ordinal);
             // Only the remixed voice and foley streams can change alongside the audio banks.
             var streams = empire ? new[] { 1034 } : mode == "commandos" ? new[] { 42 } : new[] { 38, 42 };
-            var revision = empire ? "2026.12.12-r60" : "2026.12.10-r30";
-            var audioRevision = empire ? "2026.12.10-r59" : revision;
+            var revision = empire ? "2026.12.12-r60" : "2026.12.12-r31";
+            var audioRevision = empire ? "2026.12.10-r59" : "2026.12.10-r30";
             var audioSelection = selected;
             if (empire)
             {
@@ -210,7 +210,28 @@ internal static class AppearanceCatalogTests
                         f.Name == slot + suffix && f.Size == 0 && f.Sha256 == empty && string.IsNullOrEmpty(f.Url))),
                     $"r60 {tier}/{enemy}/{squid}/aim={aimpoints} retains all r59 files in order and adds only the private E-Web triplet");
             }
-            var sha = empire ? "3492f94c9624dfdaa748897211a86d7c153fd79e9670c7f3a3494d730dac1589" : "49b84377f8bc040b0fe4888bb787a62a1666331ae01bb943cfd3a349384db479";
+            else
+            {
+                using var baseline = typeof(HellForgePack).Assembly.GetManifestResourceStream("Clonedivers.Tests.Clones.R30.Manifest.json")!;
+                using var bytes = new MemoryStream(); baseline.CopyTo(bytes);
+                audioSelection = HellForgePack.ResolveSelection(bytes.ToArray(), null, mode, tier, options);
+                var repaired = new HashSet<string>(StringComparer.Ordinal) {
+                    "9ba626afa44a3aa3.patch_7", "9ba626afa44a3aa3.patch_15", "9ba626afa44a3aa3.patch_28"
+                };
+                bool identical = audioSelection.Files.Count == selected.Files.Count &&
+                    audioSelection.Files.Zip(selected.Files).All(pair => {
+                        var (before, after) = pair;
+                        if (before.Name != after.Name || before.Size != after.Size) return false;
+                        if (repaired.Remove(before.Name))
+                            return before.Sha256 != after.Sha256 &&
+                                after.Url == $"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{revision}-files/{after.Sha256}";
+                        return before.Sha256 == after.Sha256 && before.Url == after.Url;
+                    });
+                check(audioSelection.ManifestSha256 == "49b84377f8bc040b0fe4888bb787a62a1666331ae01bb943cfd3a349384db479" &&
+                      identical && repaired.Count == 0,
+                    $"r31 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} only repairs the three extraction radio MAINs over r30");
+            }
+            var sha = empire ? "3492f94c9624dfdaa748897211a86d7c153fd79e9670c7f3a3494d730dac1589" : "b32f4ae0087d6121d6cb983c25681638148568271f9ac4146050e384842d8c80";
             var changedStreams = new HashSet<string>(StringComparer.Ordinal);
             bool exact = audioSelection.Files.Count == prior.Count && audioSelection.Files.All(f => {
                 if (!prior.Remove(f.Name, out var before)) return false;
