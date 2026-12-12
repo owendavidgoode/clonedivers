@@ -19,7 +19,9 @@ static void TestPortalPressure(void)
         unsigned prev_epoch=g_mission_epoch, saved_count=g_breach_geometry_count, saved_epoch=g_breach_geometry_epoch;
         unsigned events=geometry_calls;
         ChaosActiveBugBreach empty={0};
-        empty.portal=123;empty.requested=8;
+        empty.portal=123;empty.requested=8;empty.id=97531u;
+        char epoch_tag[48];
+        snprintf(epoch_tag,sizeof epoch_tag," epoch=%u ",g_mission_epoch);
         g_breach_geometry_count=0;
         float known[3]={247,246,32}, zero[3]={0}, bad[3]={NAN,1,2}, huge[3]={0,1,1e30f};
         ChaosLogBreachOpen(&empty,a,known,"direct");
@@ -33,11 +35,29 @@ static void TestPortalPressure(void)
         for(unsigned i=6;i<=130;++i){
             ChaosLogBreachOpen(&empty,a,known,"direct");
             CHECK((strstr(geometry_open,"sample=")!=NULL)==(i<=128));
+            CHECK(strstr(geometry_open,epoch_tag) && strstr(geometry_open," breach=97531"));
+            CHECK((strstr(geometry_open,"route=")!=NULL)==(i<=128));
+            CHECK((strstr(geometry_open,"geo=")!=NULL)==(i<=128));
+            CHECK(g_breach_geometry_count==(i<=128 ? i:128u));
         }
         CHECK(geometry_calls==events+130);
         ++g_mission_epoch;
         ChaosLogBreachOpen(&empty,a,known,"direct");
         CHECK(strstr(geometry_open,"sample=1") && geometry_calls==events+131);
+        snprintf(epoch_tag,sizeof epoch_tag," epoch=%u ",g_mission_epoch);
+        CHECK(strstr(geometry_open,epoch_tag) && strstr(geometry_open," breach=97531"));
+        CHECK(g_breach_geometry_count==1u);
+        empty.id=UINT32_MAX-1u;empty.portal=UINT32_MAX-2u;
+        g_mission_epoch=UINT32_MAX-3u;
+        ChaosActiveBugBreach unchanged;memcpy(&unchanged,&empty,sizeof empty);
+        ChaosLogBreachOpen(&empty,a,known,"normal_projected");
+        CHECK(strstr(geometry_open,"epoch=4294967292 route=normal_projected"));
+        CHECK(strstr(geometry_open,"sample=1 breach=4294967294"));
+        g_breach_geometry_count=128u;
+        ChaosLogBreachOpen(&empty,a,NULL,"normal_projected");
+        CHECK(!strcmp(geometry_open,"CHAOS_BREACH_OPEN: portal=4294967293 sq=8 subwaves=3 anchor=(250.0,250.0,20.0) epoch=4294967292 breach=4294967294"));
+        CHECK(g_breach_geometry_count==128u && geometry_calls==events+133);
+        CHECK(!memcmp(&empty,&unchanged,sizeof empty));
         g_mission_epoch=prev_epoch;
         g_breach_geometry_count=saved_count;
         g_breach_geometry_epoch=saved_epoch;
@@ -48,6 +68,9 @@ static void TestPortalPressure(void)
     printf("PASS geometry one-line cap, reset, unknown targets and real opening\n");
     ChaosActiveBugBreach* b=&g_bug_breaches[0];
     CHECK(b->id && b->requested==8 && b->portal);
+    char source_suffix[40];
+    snprintf(source_suffix,sizeof source_suffix," breach=%u",b->id);
+    CHECK(strstr(geometry_open,source_suffix)!=NULL);
     FixtureTransform(b->portal,a);
     g_mock_null_roster_remaining=1000;g_mock_return_roster_entities=0;
     unsigned old=b->id;

@@ -21,6 +21,7 @@
 #include "hellforge_content.h"
 #include "options_menu.h"
 #include "heavy_gate_and_pacing.h"
+#include "heavy_landing_work.h"
 #include "tm_tick.h"
 
 #include <math.h>
@@ -1778,7 +1779,19 @@ static int ResolveLivingHostMissionGround(uintptr_t game, uint32_t* out_owner, u
 }
 
 /* 0 sent, 1 the player is not on the ground yet, 2 this build's call-in code does not match, 3 no landing site. */
-static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* beacon)
+/* The legacy breadcrumb clock can use a nominal fallback. A placement
+ * sample requires an observed frequency, even when that fallback was used. */
+static uint64_t HeavySiteFrequency()
+{
+    static const uint64_t measured = []() -> uint64_t {
+        LARGE_INTEGER f;
+        if (!QueryPerformanceFrequency(&f) || f.QuadPart <= 0) return 0;
+        return (uint64_t)f.QuadPart;
+    }();
+    return measured;
+}
+
+static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* beacon, HeavySiteSample& sample)
 {
     static const unsigned char SEARCH[] = { 0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x48,0x8d,0x6c,0x24,0x80,0x48,0x81,0xec,0x80,0x01,0x00,0x00,0x48,0x8b,0x05,0xf2,0x30,0xf9,0x01 };
     static const unsigned char QUERY[] = { 0x48,0x8b,0xc4,0x48,0x89,0x58,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8d,0xa8,0x48,0xfe,0xff,0xff };
@@ -1860,7 +1873,13 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
             memcpy(src + 16, o, 12);
             memcpy(src + 28, &invalid, 4);
             memcpy(approach, o, 12);
-            if (search_fn(mgr_copy, 0, src, approach, 1) && Finite3(approach) && Finite3((const float*)(controller + 0x650)) && FarFromWave((const float*)(controller + 0x650))) ok = 1;
+            const uint64_t before = HeavyNowQpc();
+            const bool found = search_fn(mgr_copy, 0, src, approach, 1) != 0;
+            const uint64_t after = HeavyNowQpc();
+            const bool finite = found && Finite3(approach) && Finite3((const float*)(controller + 0x650));
+            const bool separate = finite && FarFromWave((const float*)(controller + 0x650));
+            sample.Probe(before, after, found, finite, separate);
+            if (separate) ok = 1;
         }
     }
     if (!ok) return 3;
@@ -1871,6 +1890,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
     memcpy(front + 0x3a4, &character, 4);
     memcpy(front + 0x3b4, &invalid, 4);
     memcpy(front + 0x3f8, &invalid, 4);
+    sample.dispatch_begin = HeavyNowQpc();
     if (call_type >= CUSTOM_SQUAD_BASE) {
         if (!heavy_seaf_spawn_squad(call_type - CUSTOM_SQUAD_BASE, (const float*)(controller + 0x650))) return 1;
     } else {
@@ -1892,12 +1912,42 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
     return 0;
 }
 
+/* Called at most once per turn. Healthy calls stop producing routine timing
+ * samples after the first 64 on a mission. Retain individual slow reports. */
+static unsigned g_site_reports;
+#ifdef HEAVY_SEAF_UNIT_TEST
+static HeavySiteSample g_last_site_sample;
+#endif
+
+static void ReportHeavySite(const HeavySiteSample& sample, int squad, int rc,
+                            int manual, ULONGLONG elapsed)
+{
+#ifdef HEAVY_SEAF_UNIT_TEST
+    g_last_site_sample = sample;
+#endif
+    if (!sample.checks && elapsed < 200) return;
+    if (g_site_reports >= 64 && elapsed < 200) return;
+    if (g_site_reports < 64) ++g_site_reports;
+    const auto micros = [](uint64_t ticks) { return (unsigned long long)HeavySiteUs(ticks, HeavySiteFrequency()); };
+    Log("SEAF_SITE: lane=%s squad=%d rc=%d valid=%d probes=%u miss=%u bad=%u near=%u hit=%u "
+        "total_us=%llu search_us=%llu probe_us=%llu worst_us=%llu worst_at=%u dispatch_us=%llu other_us=%llu",
+        manual ? "manual" : "wave", squad + 1, rc, !sample.invalid && HeavySiteFrequency() != 0, sample.checks,
+        sample.misses, sample.nonfinite, sample.nearby, sample.accepted, micros(sample.Wall()),
+        micros(sample.Search()), micros(sample.native), micros(sample.longest), sample.peak_index,
+        micros(sample.Dispatch()), micros(sample.Outside()));
+}
+
 /* Logs a call-in that held the game thread long enough to be felt as a hitch. */
 static int TimedCallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* beacon)
 {
     ULONGLONG at = GetTickCount64();
-    int rc = CallSeaf(game, squad, call_type, beacon);
+    HeavySiteSample sample = {};
+    sample.invalid = HeavySiteFrequency() == 0;
+    sample.begin = HeavyNowQpc();
+    const int rc = CallSeaf(game, squad, call_type, beacon, sample);
+    sample.Finish(HeavyNowQpc());
     ULONGLONG took = GetTickCount64() - at;
+    ReportHeavySite(sample, squad, rc, beacon != NULL, took);
     if (took >= 200)
         Log("SEAF call-in: squad %d took %llu ms (%s)", squad + 1, (unsigned long long)took,
             rc == 0 ? "sent" : rc == 1 ? "not on the ground yet" : rc == 2 ? "call-in code mismatch" : "no landing site");
@@ -2282,6 +2332,7 @@ static void Tick(HfMod* mod, float dt, void* user)
             wave_left = 0;
             squad_k = 0;
             sent = 0;
+            g_site_reports = 0;
             drop_stop = 0;
             said_site = 0;
             wave_held = 0;
@@ -2676,7 +2727,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.19: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.20: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

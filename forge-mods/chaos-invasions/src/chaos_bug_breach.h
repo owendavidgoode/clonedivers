@@ -198,8 +198,8 @@ static void ChaosLogBreachOpen(const ChaosActiveBugBreach* b, const float anchor
         g_breach_geometry_count = 0;
     }
     if (g_breach_geometry_count >= 128u) {
-        hf->log(self, "CHAOS_BREACH_OPEN: portal=%u sq=%d subwaves=3 anchor=(%.1f,%.1f,%.1f)",
-                b->portal, b->requested, anchor[0], anchor[1], anchor[2]);
+        hf->log(self, "CHAOS_BREACH_OPEN: portal=%u sq=%d subwaves=3 anchor=(%.1f,%.1f,%.1f) epoch=%u breach=%u",
+                b->portal, b->requested, anchor[0], anchor[1], anchor[2], g_mission_epoch, b->id);
         return;
     }
     unsigned sample = ++g_breach_geometry_count;
@@ -214,9 +214,9 @@ static void ChaosLogBreachOpen(const ChaosActiveBugBreach* b, const float anchor
             dz = z;
         }
     }
-    hf->log(self, "CHAOS_BREACH_OPEN: portal=%u sq=%d subwaves=3 anchor=(%.1f,%.1f,%.1f) epoch=%u route=%s geo=%u horizontal_m=%.1f dz_m=%.1f sample=%u",
+    hf->log(self, "CHAOS_BREACH_OPEN: portal=%u sq=%d subwaves=3 anchor=(%.1f,%.1f,%.1f) epoch=%u route=%s geo=%u horizontal_m=%.1f dz_m=%.1f sample=%u breach=%u",
             b->portal, b->requested, anchor[0], anchor[1], anchor[2], g_mission_epoch, route,
-            (unsigned)(horizontal >= 0.0), horizontal, dz, sample);
+            (unsigned)(horizontal >= 0.0), horizontal, dz, sample, b->id);
 }
 
 static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,

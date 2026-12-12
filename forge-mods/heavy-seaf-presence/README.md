@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.19 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.20 (SDK20 candidate)
+
+The landing-site diagnostic reports one aggregate per shuttle service. Slow operations are still timed end to end. A `SEAF_SITE` record includes candidate tests, rejections by reason, the search time including point preparation between probes, the total and longest time in individual probes, and time spent on the final request. The final request may include synchronous callbacks. All times use microseconds. An invalid clock cannot establish that a call was fast. Healthy reporting is limited to the first 64 active measurements in a mission. Preserve slow records and compare elapsed times with frame data. No extra probes or per-candidate output are generated.
 
 An accepted Heavy SEAF call takes priority over automatic waves for each admitted follow-up. Duplicate notifications do not replenish the wave. A mission change, loss of authority or expiry of the 90-second call window discards unissued work. Existing occupancy and landing checks still apply. Player revival remains independent.
 

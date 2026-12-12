@@ -2940,29 +2940,124 @@ static int D12EffectiveRatioRoom(int native, const int known[3], const int possi
     return ChaosD12RatioRoom(native, known, possible, deferred, faction);
 }
 static int D12CanReserve(int faction){return CdAliasCanReserveD12(&g_owned_alias,faction,(unsigned)(config.total_cap<560?config.total_cap:560),(unsigned)(config.faction_cap<420?config.faction_cap:420));}
-static int D12UnseenPotential(int descriptors_only){
+#include "field_pressure.h"
+static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int* valid){
     ChaosExpireD12CargoWindows(clock_state.age);
     if(!g_em_snap.valid || CdAliasOutstanding(&g_owned_alias)>560u)return 560;
     int aliases[3];if(!OwnedAliasDescriptors(aliases))return 560;int debt=0;
     for(int f=0;f<3;++f){
         if(g_d12_cargo_calls[f]>2u || g_d12_cargo_troops[f]>12u || g_owned_alias.original_uncertain[f]>2u || g_normal_uncertain[f]<0 || g_normal_uncertain[f]>64)return 560;
         int owned=(int)g_owned_alias.pending[f]+(int)CdAliasKnown(&g_owned_alias,f);
+        CdPressureDebt(detail,(int)g_owned_alias.pending[f],owned,aliases[f],g_normal_uncertain[f],
+                       (int)g_owned_alias.original_uncertain[f],(int)g_d12_cargo_troops[f],(int)g_d12_cargo_calls[f]);
         if(owned>aliases[f])debt+=owned-aliases[f];
         debt+=g_normal_uncertain[f]+2*(int)g_owned_alias.original_uncertain[f]+2*(int)g_d12_cargo_troops[f];
         if(descriptors_only)debt+=2*(int)g_d12_cargo_calls[f];
-    }return debt;
+    }
+    if (valid) *valid=1;
+    if (detail) {detail->complete=1; detail->weight=debt;}
+    return debt;
 }
-static int D12OwnedGlobalRoom(uintptr_t gbase,uintptr_t director,int faction){
+/* The observer only consumes already-computed margins. Each of the three
+ * existing potential calculations still runs at its original use site. */
+static int D12UnseenPotential(int descriptors_only)
+{
+    return D12MeasuredPotential(descriptors_only,NULL,NULL);
+}
+
+static int D12ObservePotential(CdObservedRoom* row, int which)
+{
+    int valid=0;
+    int result = D12MeasuredPotential(which==CD_P_EM,
+        row && which==CD_P_WALK ? &row->debt : NULL, row ? &valid : NULL);
+    if (row && !valid) row->debt.complete=0;
+    if (row && which==CD_P_EM) row->descriptors=result;
+    if (row && which==CD_P_ROSTER) row->roster=result;
+    return result;
+}
+
+static CdPressureWindow g_cd_pressure;
+
+static CdPressureLane* CdCurrentPressure(int channel, int family)
+{
+    return CdPressureSelect(&g_cd_pressure,g_mission_epoch,clock_state.age,channel,family);
+}
+
+static void CdReportPressurePoint(int lane, int f, const CdPressureExample* p)
+{
+    const CdObservedRoom* m=&p->room;
+    const CdObservedDebt* d=&m->debt;
+    hf->log(self,"CHAOS_PRESSURE_POINT: epoch=%u batch=%u lane=%d f=%d i=%u age=%.3f need=%u room=%u "
+            "load=%u,%u,%u,%u margin=%lld,%lld,%lld,%lld,%lld "
+            "cap=%u walk=%u queue=%u tracker=%lld promised=%lld alias=%d,%d,%d,%d "
+            "other=%d,%d freight=%d,%d ships=%u,%u,%u weight=%d,%d,%d",
+            g_cd_pressure.epoch,g_cd_pressure.batch,lane,f,p->serial,p->at,p->required,p->available,
+            p->requested,p->hulls,p->troops,p->extra,
+            (long long)m->floor[0],(long long)m->floor[1],(long long)m->floor[2],
+            (long long)m->floor[3],(long long)m->floor[4],(unsigned)UK_MAX_WALKING_AI_CAP,m->walking,m->queued,
+            (long long)m->tracker,(long long)m->promised,d->pending,d->known,d->visible,d->unseen,
+            d->normal,d->original,d->ships,d->troops,m->cargo[0],m->cargo[1],m->cargo[2],
+            d->weight,m->descriptors,m->roster);
+}
+
+static void CdReportPressure(int closing)
+{
+    CdPressureWindow* w=&g_cd_pressure;
+    if (!w->active || (!closing && clock_state.age>=w->since && clock_state.age-w->since<30.0)) return;
+    if (!hf || !hf->log || !self || w->epoch != g_mission_epoch) {
+        CdPressureClose(w,0);
+        return;
+    }
+    unsigned mask=0, examples=0;
+    for (int lane=0; lane<CD_P_LANES; ++lane) for (int f=0; f<3; ++f) {
+        const CdPressureLane* s=&w->lane[lane][f];
+        if (!s->calls && !s->issued_hulls) continue;
+        mask |= 1u << (lane*3+f);
+        if (s->first.serial) ++examples;
+        if (s->last.serial!=s->first.serial) ++examples;
+        hf->log(self,"CHAOS_PRESSURE: epoch=%u batch=%u lane=%d f=%d start=%.3f end=%.3f close=%d lost=%u overflow=%d "
+                "calls=%u kind=%u,%u,%u,%u,%u,%u invalid=%u,%u,%u,%u,%u,%u bind=%u,%u,%u,%u,%u ties=%u "
+                "positive=%u dry=%u common=%u,%u,%u need=%u,%u,%u cargo=%u,%u,%u",
+                w->epoch,w->batch,lane,f,w->since,clock_state.age,closing,w->dropped,s->overflow,
+                s->calls,s->kind[0],s->kind[1],s->kind[2],s->kind[3],s->kind[4],s->kind[5],
+                s->invalid[0],s->invalid[1],s->invalid[2],s->invalid[3],s->invalid[4],s->invalid[5],
+                s->binding[0],s->binding[1],s->binding[2],s->binding[3],s->binding[4],s->tied,
+                s->positive,s->without_cargo,s->with_unseen,s->unseen_alone,s->cargo_alone,
+                s->need_20,s->need_40,s->other_need,s->admitted_hulls,s->issued_hulls,s->issued_troops);
+        if (s->first.serial) CdReportPressurePoint(lane,f,&s->first);
+        if (s->last.serial!=s->first.serial) CdReportPressurePoint(lane,f,&s->last);
+    }
+    hf->log(self,"CHAOS_PRESSURE_SEAL: epoch=%u batch=%u mask=%u points=%u",
+        w->epoch,w->batch,mask,examples);
+    CdPressureClose(w,1);
+}
+
+static void CdEndPressure(int handoff)
+{
+    if (g_cd_pressure.epoch!=g_mission_epoch || (!g_cd_pressure.active && !g_cd_pressure.batch)) return;
+    CdReportPressure(1);
+    if (hf && hf->log && self)
+        hf->log(self,"CHAOS_PRESSURE_END: epoch=%u batches=%u lost=%u handoff=%d age=%.3f ships=%u,%u,%u",
+            g_mission_epoch,g_cd_pressure.batch,g_cd_pressure.dropped,handoff,clock_state.age,
+            g_d12_cargo_calls[0],g_d12_cargo_calls[1],g_d12_cargo_calls[2]);
+    memset(&g_cd_pressure,0,sizeof(g_cd_pressure));
+}
+
+static int D12MeasuredRoom(uintptr_t gbase,uintptr_t director,int faction,CdObservedRoom* row){
+    if(row) row->status=CD_P_INELIGIBLE;
     (void)gbase;if(!g_em_snap.valid || !g_owned_alias.enabled || g_owned_alias.blocked || g_owned_alias.ambiguous || !g_normal_ownership_known || g_normal_migration_block)return 0;
+    if (row) row->status=CD_P_BAD_TRACKER;
     int64_t reserved=0;for(int f=0;f<3;++f){if(g_tracker.reserved[f]<0 || g_tracker.reserved[f]>64)return 0;reserved+=g_tracker.reserved[f];}
     int include_queue=faction!=-2 && faction<3;int selected=faction>=3?faction-3:faction;
     int64_t promises=(include_queue?g_spawn_queue.count:0u)+reserved;
-    int64_t room=(int64_t)UK_MAX_WALKING_AI_CAP-g_em_snap.walking_ai_slots-D12UnseenPotential(0)-promises;
+    int64_t room=(int64_t)UK_MAX_WALKING_AI_CAP-g_em_snap.walking_ai_slots-D12ObservePotential(row,CD_P_WALK)-promises;
+    int64_t walking_margin=room;
     uint32_t floor=g_em_snap.gwnav_reserve?g_em_snap.gwnav_reserve:UK_EM_RESERVE_SLOTS;
-    int64_t em=(int64_t)g_em_snap.free_slots-floor-D12UnseenPotential(1)-promises;
-    int64_t roster=(int64_t)ChaosDirectorRosterFreeSlots(director)-CHAOS_DIRECTOR_ROSTER_RESERVE-D12UnseenPotential(0)-promises;
+    int64_t em=(int64_t)g_em_snap.free_slots-floor-D12ObservePotential(row,CD_P_EM)-promises;
+    int64_t roster=(int64_t)ChaosDirectorRosterFreeSlots(director)-CHAOS_DIRECTOR_ROSTER_RESERVE-D12ObservePotential(row,CD_P_ROSTER)-promises;
     int64_t life=(int64_t)config.mission_budget-g_d12_mission_issued-promises;
     if(em<room)room=em;if(roster<room)room=roster;if(life<room)room=life;
+    if (row) row->status=CD_P_BAD_FAMILY;
     if(selected>=0 && selected<3){
         int raw[3]={0},aliases[3];if(!OwnedAliasDescriptors(aliases))return 0;
         for(uint32_t i=0;i<g_em_snap.em_cap;++i){const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;uint64_t res=0;uint32_t eid=0;memcpy(&res,row,8);memcpy(&eid,row+8,4);int f=ChaosEnemyFamilyEx(res);if(eid && eid!=UINT32_MAX && eid!=g_em_snap.invalid_entity && f>=0 && !ChaosIsProvenNonWalkingResource(res))++raw[f];}
@@ -2970,8 +3065,18 @@ static int D12OwnedGlobalRoom(uintptr_t gbase,uintptr_t director,int faction){
         int64_t committed=raw[f]-aliases[f]+owned+g_tracker.reserved[f]+2u*g_d12_cargo_troops[f]+2u*g_owned_alias.original_uncertain[f];
         for(uint32_t q=0;include_queue && q<g_spawn_queue.count;++q)if(g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].faction==f)++committed;
         int64_t family=(int64_t)config.faction_cap-committed;if(family<room)room=family;
+        if (row) {
+            row->walking=g_em_snap.walking_ai_slots;
+            row->queued=include_queue ? g_spawn_queue.count : 0;
+            row->promised=promises; row->tracker=reserved;
+            for (int k=0; k<3; ++k) row->cargo[k]=g_d12_cargo_calls[k];
+            CdPressureMargins(row,walking_margin,em,roster,life,family);
+        }
     }
     return room<=0?0:room>560?560:(int)room;
+}
+static int D12OwnedGlobalRoom(uintptr_t gbase,uintptr_t director,int faction){
+    return D12MeasuredRoom(gbase,director,faction,NULL);
 }
 static int D12CarryCallHeadroom(uintptr_t gbase,uintptr_t director,unsigned count){
     ChaosRefreshEmSnapshot(gbase,clock_state.age);if(!g_em_snap.valid)return 0;
@@ -3204,7 +3309,17 @@ static int ChooseTheaterPopulationFactionInternal(uintptr_t gbase, int native, i
         return ChaosChooseNormalPopulationTarget(native,live,ready,g_last_foreign_faction);
     }
     if(physical_only && D12OwnedScope(gbase)){uintptr_t director=0;if(!ReadDirectorContext(gbase,&director,NULL,NULL))return -1;
-        for(int f=0;f<3;++f)if(!D12CanReserve(f) || D12OwnedGlobalRoom(gbase,director,f)<=0)ready&=~(1u<<f);
+        for(int f=0;f<3;++f) {
+            const int upstream=(ready&(1u<<f))!=0;
+            const int permitted=D12CanReserve(f);
+            CdObservedRoom why={0};
+            int remaining=permitted ? D12MeasuredRoom(gbase,director,f,&why) : 0;
+            if (!permitted || remaining<=0) ready&=~(1u<<f);
+            CdPressureLane* lane=CdCurrentPressure(CD_P_CHOICE,f);
+            if (!upstream) CdPressureExcluded(lane,CD_P_UPSTREAM);
+            else if (!permitted) CdPressureExcluded(lane,CD_P_RESERVE);
+            else CdPressureMeasured(lane,&why,clock_state.age,remaining,1,0,0,0,0);
+        }
     }
     int chosen;
     if(physical_only && D12OwnedScope(gbase)){
@@ -3220,6 +3335,7 @@ static int ChooseTheaterPopulationFactionInternal(uintptr_t gbase, int native, i
         }
         static double ratio_log=-100.0;
         if(clock_state.age<ratio_log || clock_state.age-ratio_log>=5.0){ratio_log=clock_state.age;
+            CdReportPressure(0);
             hf->log(self,"CHAOS_D12_RATIO_TARGET: known=%d,%d,%d possible=%d,%d,%d deferred=%d,%d,%d room=%d,%d,%d ready_mask=%u chosen=%d primary_pending_no_foreign_credit=1",
                 observation.known_live[0],observation.known_live[1],observation.known_live[2],observation.possible[0],observation.possible[1],observation.possible[2],deferred[0],deferred[1],deferred[2],
                 D12EffectiveRatioRoom(native,observation.known_live,observation.possible,deferred,0),D12EffectiveRatioRoom(native,observation.known_live,observation.possible,deferred,1),D12EffectiveRatioRoom(native,observation.known_live,observation.possible,deferred,2),ready,chosen);}
@@ -3427,6 +3543,7 @@ static void DispatchStaggeredRoster(uintptr_t gbase, uintptr_t director, int fac
 static void FlushChaosSpawnSummary(const char* reason)
 {
     ChaosJournalSummary(reason ? reason : "periodic");
+    CdReportPressure(0);
     if (!hf || !hf->log || g_spawn_log_agg.window_total == 0u) return;
     hf->log(self,
             "CHAOS_SPAWN_SUMMARY: reason=%s window_spawns=%u wave_spawns=%u theater_spawns=%u bots=%u squids=%u bugs=%u live_total=%d mission_spawned=%d via_transport=%u via_breach=%u via_dropzone_escort=%u via_outpost=%u via_occluded_defilade=%u blocked_no_source=%u visible_bare_ground=%u",
@@ -4187,18 +4304,31 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         }
     }
 
-    if (D12OwnedScope(gbase) && can_transport) {
+    const int observe_owned=D12OwnedScope(gbase);
+    if (observe_owned && can_transport) {
         int want_ships = (!native_variety && peek_sq >= 10 && q_transports + 1u < max_q_transports) ? 2 : 1;
+        const int requested=want_ships;
         int avail = 2 - (int)g_d12_cargo_calls[faction];
         int g_avail = (int)CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS - (int)ChaosActiveGlobalCargoCalls();
         if (g_avail < avail) avail = g_avail;
         if (want_ships > avail) want_ships = avail;
         int est_troops = native_variety ? 4 : (peek_sq < want_ships * 6 ? peek_sq : want_ships * 6);
         int extra_escort = native_variety ? peek_sq : 0;
-        if (want_ships <= 0 ||
-            D12OwnedGlobalRoom(gbase, director, faction) < 3 * est_troops + 2 * want_ships + extra_escort) {
-            can_transport = 0;
+        CdPressureLane* lane=CdCurrentPressure(CD_P_TRANSPORT,faction);
+        if (want_ships <= 0) {
+            can_transport=0;
+            CdPressureExcluded(lane,CD_P_HULL);
+        } else {
+            CdObservedRoom why={0};
+            const int required=3*est_troops+2*want_ships+extra_escort;
+            const int remaining=D12MeasuredRoom(gbase,director,faction,&why);
+            if (remaining<required) can_transport=0;
+            CdPressureMeasured(lane,&why,clock_state.age,remaining,required,requested,want_ships,
+                               est_troops,extra_escort);
         }
+    } else if (observe_owned) {
+        CdPressureExcluded(CdCurrentPressure(CD_P_TRANSPORT,faction),
+                           CdPressureFlightBlock(cd_ready,flights_avail));
     }
     if (g_d12_owned_ever && !D12OwnedScope(gbase) && can_transport &&
         !D12CarryCallHeadroom(gbase, director, 3u * (unsigned)peek_sq + 4u)) {
@@ -4406,6 +4536,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 ++g_d12_cargo_calls[faction];
                 g_d12_cargo_troops[faction] += (unsigned)ship_n;
                 g_d12_mission_issued += (unsigned)ship_n;
+                CdPressureIssued(CdCurrentPressure(CD_P_TRANSPORT,faction),(unsigned)ship_n);
                 g_d12_owned_ever = 1;
                 if (cw_d12 && isfinite(clock_state.age)) {
                     for (int k = 0; k < 2; ++k) {
@@ -8546,6 +8677,7 @@ static void ResetMissionState(void)
     CdMcgMissionReset(&g_map_capacity_guard);
     ChaosLogAndResetWoundPoolGuardSummary();
     ChaosLogAndResetEnemyCache64Summary();
+    CdEndPressure(0);
     g_coop_seen_in_mission = 0;
     g_coop_latch_logged = 0;
     if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1 closing_epoch=%u detached=1 process_stale_births=%u process_stale_health=%u process_stale_kills=%u",g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2),g_mission_epoch,g_owned_alias.stale_births,g_owned_alias.stale_health,g_owned_alias.stale_kills);
@@ -8809,6 +8941,7 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
     g_last_active_perceivers = 0u;
     perception_poll = 0.0f;
     g_share_poll = 0.0f;
+    CdEndPressure(1);
     if (++g_mission_epoch == 0u) ++g_mission_epoch;
     g_ground_sequence = 0;
     g_last_sent_status_epoch = 0;

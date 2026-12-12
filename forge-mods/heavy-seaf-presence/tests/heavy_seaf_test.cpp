@@ -163,6 +163,77 @@ static __attribute__((noinline)) void poison_stack(void)
     (void)junk[0];
 }
 
+/* Synthetic placement responses. A negative index means every point misses. */
+static int test_landing_success;
+static unsigned test_landing_n;
+static float test_landing_points[165][3];
+
+static unsigned char test_landing_response(void* mgr_copy, uint32_t zero, const void* src, float* approach, int flag)
+{
+    const unsigned n = test_landing_n++;
+    if (n < 165u) memcpy(test_landing_points[n], approach, sizeof test_landing_points[n]);
+    if (test_landing_success == -2 && n == 1u) {
+        approach[0] = NAN;
+        return 1;
+    }
+    if ((int)n != test_landing_success) return 0;
+    /* The last manual point ordinarily falls close to the beacon. Supply a
+     * distinct legal response there to test the final-index success path. */
+    if (n == 84u) {
+        float legal[3] = {approach[0] + 10.0f, approach[1] + 10.0f, approach[2]};
+        return mock_search_site(mgr_copy, zero, src, legal, flag);
+    }
+    return mock_search_site(mgr_copy, zero, src, approach, flag);
+}
+
+static void verify_clock_samples()
+{
+    HeavySiteSample sample = {};
+    sample.begin = 100;
+    sample.Probe(120, 123, false, false, false);
+    sample.Probe(126, 146, true, false, false);
+    sample.Probe(147, 151, true, true, false);
+    sample.Probe(153, 158, true, true, true);
+    sample.dispatch_begin = 161;
+    sample.Finish(216);
+    CHECK(!sample.invalid && sample.Wall() == 116 && sample.Search() == 38 && sample.Outside() == 23,
+          "caller total separates search, dispatch and other work");
+    CHECK(sample.Dispatch() == 55 && sample.longest == 20 && sample.peak_index == 2 && sample.native == 32,
+          "peak query and accepted request measured separately");
+    CHECK(sample.checks == 4 && sample.accepted == 1 && sample.nearby == 1 && sample.nonfinite == 1 && sample.misses == 1,
+          "every rejected site has one reason");
+    CHECK(HeavySiteUs(15000001, 10000000) == 1500000 && HeavySiteUs(1, 0) == 0, "microseconds are clock scaled");
+    HeavySiteSample bad = {};
+    bad.begin = 60;
+    bad.Probe(63, 62, false, false, false);
+    bad.Finish(77);
+    CHECK(bad.invalid && !bad.native, "clock inversion cannot wrap native time");
+    HeavySiteSample missing = {};
+    missing.begin = 60;
+    missing.Finish(0);
+    CHECK(missing.invalid && !missing.Wall(), "missing counter cannot prove a fast result");
+}
+
+static void verify_landing_order(unsigned sites, int wide)
+{
+    const float heights[] = {0.0f,3.0f,-3.0f,6.0f,-6.0f};
+    const float regular[] = {0.0f,15.0f,30.0f};
+    const float extended[] = {0.0f,20.0f,45.0f,80.0f,120.0f};
+    const float* radius = wide ? extended : regular;
+    CHECK(test_landing_n == sites, "exact total placement attempts");
+    for (unsigned i = 0; i < sites && i < 165u; ++i) {
+        const unsigned xy = i / 5u;
+        const unsigned ring = xy ? 1u + (xy - 1u) / 8u : 0u;
+        const unsigned angle = xy ? (xy - 1u) % 8u : 0u;
+        const float theta = (float)angle * .7853982f;
+        const float* origin = test_landing_points[0];
+        CHECK(fabsf(test_landing_points[i][0] - (origin[0] + radius[ring] * cosf(theta))) < .002f &&
+              fabsf(test_landing_points[i][1] - (origin[1] + radius[ring] * sinf(theta))) < .002f &&
+              fabsf(test_landing_points[i][2] - (origin[2] + heights[i % 5u])) < .002f,
+              "stationary wave preserves candidate and height order");
+    }
+}
+
 static void init_mock_world(void)
 {
     memset(g_ai_director, 0, sizeof g_ai_director);
@@ -1328,6 +1399,46 @@ int main(int argc, char** argv)
             g_wave_sites=0;
             g_call_type=previous_type;
             g_call_seen=HeavyCallSeen{};g_call_floor=0;
+        }
+
+        /* No candidate or dispatch change in the timing control. */
+        {
+            verify_clock_samples();
+            const unsigned before_calls = g_activate_calls;
+            const unsigned before_reports = g_site_reports;
+            g_test_search_override = test_landing_response;
+            g_wave_sites = 0;
+            test_landing_success = -1;
+            test_landing_n = 0;
+            CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == 3, "all misses remain terminal");
+            verify_landing_order(165u, 1);
+            CHECK(g_activate_calls == before_calls && g_wave_sites == 0 && g_last_site_sample.misses == 165u &&
+                  !g_last_site_sample.dispatch_begin, "failed search has no accepted work");
+            float beacon[] = {100.0f, 200.0f, 50.0f};
+            test_landing_success = -2;
+            test_landing_n = 0;
+            CHECK(TimedCallSeaf(g_fake_game, 1, 116u, beacon) == 3, "non-finite candidate remains invalid");
+            verify_landing_order(85u, 0);
+            CHECK(g_last_site_sample.nonfinite == 1 && g_last_site_sample.misses == 84u,
+                  "bad coordinates are counted separately");
+            test_landing_success = 164;
+            test_landing_n = 0;
+            CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == 0, "last site still dispatches");
+            verify_landing_order(165u, 1);
+            CHECK(g_activate_calls == before_calls + 1 && g_wave_sites == 1 && !g_last_site_sample.invalid &&
+                  g_last_site_sample.accepted == 1 && g_last_site_sample.checks == 165u,
+                  "last candidate has one dispatch and one accepted site");
+            test_landing_success = 164;
+            test_landing_n = 0;
+            CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == 3 && g_last_site_sample.nearby == 1 &&
+                  g_activate_calls == before_calls + 1, "nearby candidate remains disallowed");
+            g_site_reports = 64;
+            ReportHeavySite(g_last_site_sample, 0, 3, 0, 0);
+            CHECK(g_site_reports == 64, "healthy reporting is capped");
+            g_site_reports = before_reports;
+            g_test_search_override = mock_search_site;
+            g_activate_calls = before_calls;
+            g_wave_sites = g_have_last_seaf_landing = 0;
         }
 
         /* Under low population (1 player entity), native 1401 Pelican drop is allowed */

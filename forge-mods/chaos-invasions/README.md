@@ -1,4 +1,8 @@
-# Chaos Invasions 0.5.66
+# Chaos Invasions 0.5.74
+
+A private D12 observation summarizes physical selection and transport admission by faction. Existing checks, including the separate alias and cargo accounting rules, still determine game behavior. Aggregate counts distinguish early exclusions, rejected reservation checks, unavailable ships, unresolved measurements, capacity denials and sufficient capacity. Sufficient capacity does not imply a dispatch. Compare the requested carrier load with actual cargo issuance and the corresponding journal independently.
+
+Each observation period retains the first and last denied request, the individual room margins and combined obligations. Tied constraints can each be counted. The common-margin sensitivity is an arithmetic check with the lifetime and family limits held fixed. It never grants extra room. Missing, inconsistent, stale and incomplete records block attribution. The output contains no player names or saved game addresses.
 
 When the host cannot queue the end of an air warning, it retries only the refused visual or HUD closure at 125 ms intervals for up to 1.25 seconds. New warnings wait for those closures. A mission or host change clears the retries. Opening notices and gameplay requests are never retried by this logic. CHAOS_AIR_RETIRE reports local queue status. Peer display still requires a separate observation.
 

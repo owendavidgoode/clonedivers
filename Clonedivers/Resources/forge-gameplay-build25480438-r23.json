@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.66",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.66.zip",
-      "Bytes": 261950,
-      "Sha256": "1bb90404a7742df4a373d3929470add80aef4a4bfc3225754215cc5ace30d99a",
-      "ContentHash": "880c72ecc67a6108faaea27f40acccfafaafd25b4b125dfc0729a7598f6fd196",
-      "Source": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.66, gameplay true)",
+      "Version": "0.5.74",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.74.zip",
+      "Bytes": 267132,
+      "Sha256": "ee59e454be1b4661ce195d377a7276fbf5df3f6d10692622eb6b49d1f6cf8ae4",
+      "ContentHash": "573e8c0af9bfeedb3fe06ae4646a4eb44f52f8502aaad2c6c5784ed01b52a3c4",
+      "Source": "Host-controlled population with field admission observations, air warnings, transport and fleet lifecycle (0.5.74, gameplay true)",
       "Optional": true
     },
     {
@@ -156,12 +156,12 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.19",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.19.zip",
-      "Bytes": 155099,
-      "Sha256": "25fe9d6dad62a4db5dde602d4e819e47ff8ee0ed79d486c147cb888ddac36627",
-      "ContentHash": "9d023ef743954834bc7df14e85030a1e77b6a90215e7a6378c0f258c07f5c134",
-      "Source": "Heavy SEAF combat transports with single-resolution passenger manifests (1.2.0-clonedivers.19, gameplay true)"
+      "Version": "1.2.0-clonedivers.20",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.20.zip",
+      "Bytes": 157081,
+      "Sha256": "16c80665f41350697608e38afcd58f83d6a2a3f1ff8765fb7ef75d34bf3adea4",
+      "ContentHash": "d8acee6a23827865e0e1b7333e49971b4da203089be6435b38c918a9ef635f25",
+      "Source": "Heavy SEAF transport service with per-turn landing and dispatch timings (1.2.0-clonedivers.20, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
