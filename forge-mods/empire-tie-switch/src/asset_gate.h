@@ -117,22 +117,57 @@ static int Part(Proof* p, const Asset* a, uint8_t* ioTierMask)
     p->info = after;
     return 1;
 }
-static int AssetsUnchanged(void)
+/* Only the private patch can qualify the extra effect. The Air Wing remains
+ * usable on earlier Empire packs and does not claim any Clones resource. */
+#define EWEB_GREEN 0x0534ff3653cc0ceeull
+#define EWEB_RED 0xb77455620b3fe7edull
+#define ALL_TIERS(h) {h,h,h,h,h}
+static const Asset ewebAssets[] = {
+    {EWEB_GREEN, 0xa8193123526fad64ull, 0, ALL_TIERS("f0e602df9b25cf35f80c7dd3c07739d572f3bcc2f99d14aaf39a391f984be8f6")},
+    {EWEB_RED, 0xa8193123526fad64ull, 0, ALL_TIERS("20c746fddd887a9cbcb47ecd5e24326997d0d69dfc85bbac8039add29300059b")},
+    {0x68e80476c1c602f5ull, 0xad9c6d9ed1e5e77aull, 0, ALL_TIERS("7e9c0e41bf5b7c158ed23a70e0e1678bb8070bcdff05288e2d207073194ff0c0")},
+    {0x0e977c49db7604f9ull, 0xe0a48d0be9a7453full, 0, ALL_TIERS("cb6b995dcbeed6fecc3e985d173dc56fb654f421537b74b30f5aa3df0a9e2e16")},
+    {0xdb66f264f91da01full, 0xeac0b497876adedfull, 0, ALL_TIERS("71e5a8a213efee63aca5d3c620a2b9d9062d84f3d825b63ae67f22b0d6a56678")},
+    {0x1e07dc31d7a517c5ull, 0xeac0b497876adedfull, 0, ALL_TIERS("5c1c94813299b441f2933bb73a9346f5dc2b7918ce2b35cce34b74270bf81c2b")}
+};
+#undef ALL_TIERS
+#define EWEB_COUNT (sizeof ewebAssets / sizeof ewebAssets[0])
+static Proof ewebProofs[EWEB_COUNT];
+static int ewebVerified;
+
+static int CheckEwebAssets(void)
 {
-    const wchar_t* suffixes[] = {L"", L".stream", L".gpu_resources"};
-    for (size_t i = 0; i < activeAssetCount; i++)
+    for (size_t i = 0; i < EWEB_COUNT; i++)
     {
-        wchar_t path[1100]; BY_HANDLE_FILE_INFORMATION info;
-        if (!proofs[i].found) return AssetError("missing staged proof; restart required", &activeAssets[i], NULL);
-        if (swprintf(path, 1100, L"%ls%ls", proofs[i].path, suffixes[activeAssets[i].part]) < 0)
-            return AssetError("staged payload path too long", &activeAssets[i], proofs[i].path);
-        HANDLE file = OpenRead(path);
-        int ok = file != INVALID_HANDLE_VALUE && GetFileInformationByHandle(file, &info) && SameInfo(&info, &proofs[i].info);
-        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
-        if (!ok) return AssetError("staged payload file missing or changed; restart required", &activeAssets[i], path);
+        const wchar_t* file = wcsrchr(ewebProofs[i].path, L'\\');
+        if (!ewebProofs[i].found || !file || wcsncmp(file+1, L"9ba626afa44a3aa3.", 17) ||
+            ewebProofs[i].row.d[1] || (i != 3 && ewebProofs[i].row.d[2]) ||
+            !Part(&ewebProofs[i], &ewebAssets[i], NULL)) return 0;
     }
     return 1;
 }
+
+static int ProofsUnchanged(const Asset* set, const Proof* checked, size_t count)
+{
+    const wchar_t* suffixes[] = {L"", L".stream", L".gpu_resources"};
+    for (size_t i = 0; i < count; i++)
+    {
+        wchar_t path[1100]; BY_HANDLE_FILE_INFORMATION info;
+        if (!checked[i].found) return AssetError("missing staged proof; restart required", &set[i], NULL);
+        if (swprintf(path, 1100, L"%ls%ls", checked[i].path, suffixes[set[i].part]) < 0)
+            return AssetError("staged payload path too long", &set[i], checked[i].path);
+        HANDLE file = OpenRead(path);
+        int ok = file != INVALID_HANDLE_VALUE && GetFileInformationByHandle(file, &info) && SameInfo(&info, &checked[i].info);
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+        if (!ok) return AssetError("staged payload file missing or changed; restart required", &set[i], path);
+    }
+    return 1;
+}
+static int AssetsUnchanged(void)
+{
+    return ProofsUnchanged(activeAssets, proofs, activeAssetCount);
+}
+
 static int PatchName(const wchar_t* name, unsigned* index)
 {
     if (wcslen(name) < 24) return 0;
@@ -180,6 +215,9 @@ static int ScanAssets(const wchar_t* directory)
     static Proof empProofs[ASSET_COUNT];
     static Proof clnProofs[CLONE_ASSET_COUNT];
     memset(proofs, 0, sizeof proofs);
+    int unambiguous = 1;
+    memset(ewebProofs, 0, sizeof ewebProofs);
+    ewebVerified = 0;
     memset(empProofs, 0, sizeof empProofs);
     memset(clnProofs, 0, sizeof clnProofs);
     assetError[0] = 0;
@@ -202,6 +240,8 @@ static int ScanAssets(const wchar_t* directory)
         {
             ArchiveRow row;
             if (!ReadAt(file, 72ull+32ull*head[1]+80ull*r, &row, sizeof row)) { ok = AssetError("archive row unreadable", NULL, path); break; }
+            if (unambiguous && !RecordRowInSet(ewebAssets, EWEB_COUNT, ewebProofs, &row, entry.cFileName, path, index))
+                unambiguous = 0;
             if (!RecordRowInSet(assets, ASSET_COUNT, empProofs, &row, entry.cFileName, path, index)) { ok = 0; break; }
             if (!RecordRowInSet(cloneAssets, CLONE_ASSET_COUNT, clnProofs, &row, entry.cFileName, path, index)) { ok = 0; break; }
         }
@@ -227,6 +267,7 @@ static int ScanAssets(const wchar_t* directory)
             activeAssets = assets;
             activeAssetCount = ASSET_COUNT;
             g_activePack = TIE_PACK_EMPIRE;
+            ewebVerified = unambiguous && CheckEwebAssets();
             assetError[0] = 0;
             return 1;
         }

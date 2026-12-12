@@ -389,8 +389,15 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(WriteSyntheticTextPatch(p_pack, clones_ui, 4u, 1) == 0, "wrote Clonedivers topmost patch_38");
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "Clonedivers topmost scan succeeds");
     CHECK(rep.status == SW_LOC_CURATED_LOADED && rep.mode == SW_LOC_MODE_CLONES, "Clonedivers topmost loads curated overrides");
-    CHECK(rep.curated_applied == SW_CLONES_CURATED_COUNT, "all Clones curated overrides loaded");
+    CHECK(rep.curated_applied == SW_CLONES_CURATED_COUNT - 1, "text-only Clones omits movie override");
+    CHECK(SwLocLookup(&tbl, 0xBBB4B0BEu) == NULL && SwLocLookup(&tbl, 0x1FD64E46u) == NULL,
+          "Clones and Commandos slot 4 keep their own labels");
     TestFrvCounterparts(&tbl);
+    const char* level = SwLocLookup(&tbl, 0x8D7B8ABCu);
+    const char* cooldown = SwLocLookup(&tbl, 0xBF0A3EA6u);
+    CHECK(level && !strcmp(level, "INVASION LEVEL"), "No unbound #LEVEL in the invasion panel");
+    CHECK(cooldown && strstr(cooldown, "DSS") && strstr(cooldown, "-35%") && !strchr(cooldown, '#'),
+        "Preserve the native DSS cooldown in Clones without #AMOUNT");
     CHECK(SwLocLookup(&tbl, 0x4A6BFA7Du) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x4A6BFA7Du), "ENEMY RESISTANCE") == 0,
         "Clones resistance label has no unbound grade/percent placeholders");
@@ -404,8 +411,8 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(SwLocLookup(&tbl, 0x9101EF05u) != NULL &&
           strstr(SwLocLookup(&tbl, 0x9101EF05u), "#LOCATION_PRE#LOCATION#LOCATION_POST") != NULL,
         "Clones generic Operation order retains location qualification");
-    CHECK(SwLocLookup(&tbl, 0xE7E443A0u) != NULL && SwLocLookup(&tbl, 0xE7E443A0u)[0] == 0,
-        "replacement Venator intro suppresses unrelated vanilla narration subtitles");
+    CHECK(SwLocLookup(&tbl, SW_LOC_INTRO_ID) == NULL,
+        "no Venator movie preserves normal recruitment narration");
     CHECK(SwLocLookup(&tbl, 0x0772BEDBu) != NULL && strcmp(SwLocLookup(&tbl, 0x0772BEDBu), "Overloaded Gonk Droid") == 0,
         "Clonedivers Hellbomb title overridden from Proton Bomb to Overloaded Gonk Droid");
     CHECK(SwLocLookup(&tbl, 0xEDC80AFCu) != NULL && strcmp(SwLocLookup(&tbl, 0xEDC80AFCu), "OVERLOADED GONK DROID") == 0,
@@ -449,12 +456,22 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers clobbered loads diff + curated");
     TestFrvCounterparts(&tbl);
-    CHECK(SwLocLookup(&tbl, 0xE7E443A0u) != NULL && SwLocLookup(&tbl, 0xE7E443A0u)[0] == 0,
-        "replacement Empire intro suppresses unrelated vanilla narration subtitles");
-    CHECK(SwLocLookup(&tbl, 0x0772BEDBu) != NULL && strcmp(SwLocLookup(&tbl, 0x0772BEDBu), "Proton Bomb") == 0,
-        "EmpireDivers keeps Proton Bomb display title");
+    CHECK(SwLocLookup(&tbl, 0xBBB4B0BEu) && !strcmp(SwLocLookup(&tbl, 0xBBB4B0BEu), "Imperial Voice 4"),
+          "clean Imperial slot replaces stale picker label");
+    CHECK(SwLocLookup(&tbl, 0x1FD64E46u) && !strcmp(SwLocLookup(&tbl, 0x1FD64E46u), "IMPERIAL VOICE 4"),
+          "upper-case variant also replaced");
+    CHECK(SwLocLookup(&tbl, SW_LOC_INTRO_ID) == NULL,
+        "no Empire movie preserves normal recruitment narration");
+    CHECK(SwLocLookup(&tbl, 0x0772BEDBu) != NULL && strcmp(SwLocLookup(&tbl, 0x0772BEDBu), "Overloaded Gonk Droid") == 0,
+        "Empire mission item matches the shared model");
+    CHECK(strstr(SwLocLookup(&tbl, 0x101612BBu), "Overloaded Gonk Droid") != NULL,
+        "Empire call-in prompt matches mission label");
+    CHECK(strstr(SwLocLookup(&tbl, 0xE5C270E2u), "Larval Xeno Swarms") != NULL,
+        "Empire mission prompt keeps its faction");
+    CHECK(strstr(SwLocLookup(&tbl, 0x83BAA715u), "(Replaces B-100 Portable Hellbomb)") != NULL &&
+          strstr(SwLocLookup(&tbl, 0x83BAA715u), "Gonk") == NULL, "Backpack remains distinct");
     CHECK(SwLocLookup(&tbl, 0xC9B6BF68u) != NULL && strstr(SwLocLookup(&tbl, 0xC9B6BF68u), "[Vanilla: NUX-223 Hellbomb]") != NULL,
-        "EmpireDivers Proton Bomb description carries [Vanilla: NUX-223 Hellbomb]");
+        "EmpireDivers mission description carries [Vanilla: NUX-223 Hellbomb]");
     CHECK(SwLocLookup(&tbl, 0x130F2257u) != NULL && strcmp(SwLocLookup(&tbl, 0x130F2257u), "DS-1 DEATH STAR") == 0,
         "EmpireDivers DSS title -> DS-1 DEATH STAR");
     CHECK(SwLocLookup(&tbl, 0x8C431589u) != NULL && strcmp(SwLocLookup(&tbl, 0x8C431589u), "DS-1 Orbital Battle Station (Death Star)") == 0,
@@ -521,6 +538,60 @@ int main(int argc, char** argv) {
     if (argc < 2) {
         fprintf(stderr, "Usage: %s <fixture_dir>\n", argv[0]);
         return 2;
+    }
+    /* Optional verified launcher outputs are read only. Synthetic fixtures
+     * remain in the separate, newly created test directory. */
+    const char* vars[] = { "SW_LOC_CLONES_EXPORT", "SW_LOC_EMPIRE_EXPORT" };
+    for (int i = 0; i < 2; ++i) {
+        const char* path = getenv(vars[i]);
+        if (!path || !*path) continue;
+        SwLocLoadReport rep;
+        SwLocTable tbl;
+        CHECK(SwLocLoadFromDataDir(path, &tbl, &rep) == 0, "launcher archive scan");
+        CHECK(rep.mode == (i ? SW_LOC_MODE_EMPIRE : SW_LOC_MODE_CLONES), "launcher text identity");
+        if (i) {
+            const char* voice = SwLocLookup(&tbl, 0xBBB4B0BEu);
+            const char* upper = SwLocLookup(&tbl, 0x1FD64E46u);
+            CHECK(voice && !strcmp(voice, "Imperial Voice 4"), "launcher Imperial slot 4 picker corrected");
+            CHECK(upper && !strcmp(upper, "IMPERIAL VOICE 4"), "launcher Imperial uppercase picker corrected");
+            CHECK(!SwLocLookup(&tbl, 0x83D0BBDCu) && !SwLocLookup(&tbl, 0x3DEB1116u), "unrelated armor labels preserved");
+        }
+        const char* line = SwLocLookup(&tbl, SW_LOC_INTRO_ID);
+        CHECK(line && !*line, "exact matching replacement suppresses recruitment narration");
+        CHECK(!SwLocLookup(&tbl, SW_LOC_WARBOND_LOCKED_ID), "native warbond lock preserved");
+        SwLocFreeTable(&tbl);
+
+        /* An unknown later BINK must block suppression even when a valid
+         * replacement is still present below it. Do not write to the export. */
+        SwPatchCandidate list[2] = {0};
+        list[0].index = i ? 1011 : 32;
+        list[1].index = 5000;
+        snprintf(list[0].path, MAX_PATH, "%s\\\\%s%d", path, SW_LOC_ARCHIVE_PREFIX, list[0].index);
+        snprintf(list[1].path, MAX_PATH, "%s\\\\%s5000", argv[1], SW_LOC_ARCHIVE_PREFIX);
+        CHECK(SwLocMovieInPatch(list[0].path, rep.mode) == 1, "known movie recognized");
+        CHECK(SwLocMovieInPatch(list[0].path, i ? SW_LOC_MODE_CLONES : SW_LOC_MODE_EMPIRE) == -1,
+              "wrong-mode movie rejected");
+        uint64_t name = SW_LOC_MOVIE_NAME, type = SW_LOC_MOVIE_TYPE;
+        uint32_t magic = SW_LOC_ARCHIVE_MAGIC, one = 1u, size = 16u;
+        unsigned char patch[200] = {0};
+        memcpy(patch, &magic, 4);
+        memcpy(patch+4, &one, 4);
+        memcpy(patch+8, &one, 4);
+        memcpy(patch+104, &name, 8);
+        memcpy(patch+112, &type, 8);
+        memcpy(patch+160, &size, 4);
+        FILE* other = fopen(list[1].path, "wbx");
+        CHECK(other != NULL, "synthetic unknown later movie created");
+        if (other) {
+            CHECK(fwrite(patch, 1, sizeof patch, other) == sizeof patch, "unknown movie directory");
+            fclose(other);
+            SwLocEntry entries[] = {{SW_LOC_INTRO_ID, ""}, {0xF0000000u, "dialogue"}};
+            tbl = (SwLocTable){entries, 2u, NULL, 0u};
+            SwLocGuardNarration(list, 2, &tbl, &rep);
+            CHECK(tbl.count == 1 && !SwLocLookup(&tbl, SW_LOC_INTRO_ID), "later movie cancels suppression");
+            CHECK(strcmp(tbl.entries[0].text, "dialogue") == 0, "ordinary dialogue retained");
+            DeleteFileA(list[1].path);
+        }
     }
     TestFilenameParsing();
     TestCuratedTablesInvariants();

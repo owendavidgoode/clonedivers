@@ -1,4 +1,5 @@
 /* SDK 16 native driver using the exported bridge's raw-field ownership/replay layer.
+ * 0.4.4: Qualifies a private Empire-only E-Web effect independently of aircraft.
  * 0.4.2: Updates Clonedivers r28 patch_40 Republic/CIS air-wing UNIT pins (LODStep[0].visible_height_max=100.0f).
  * 0.4.0: Adds Clonedivers r26 Republic air wing closure support (ARC-170 strafe/110mm, BTL-B Y-Wing
  * airstrike/500kg/cluster, LAAT/i Gunship smoke/gas/napalm) alongside EmpireDivers r52 TIE Fighter/Bomber.
@@ -186,11 +187,80 @@ static int ModelsCorrect(const Snapshot all[DELIVERY_COUNT])
     return 1;
 }
 
+/* Build 25480438 references.json lists only the E/MG-101 for visual row 83.
+ * Only an exact original effect in a single visual slot can be substituted.
+ * The bridge owns the edit and removes its own value on clear or unload. */
+#define EWEB_TABLE "ProjectileSettings"
+#define EWEB_ROW 83u
+static uint32_t ewebOwned;
+static unsigned ewebLogCount;
+
+static int ClearEweb(HfMod* mod)
+{
+    if (!ewebOwned) return 1;
+    int ok = bridgeMod && bridgeClear && bridgeClear(bridgeMod, EWEB_TABLE, EWEB_ROW, ewebOwned, HF_TYPE_U64);
+    if (ewebLogCount < 8)
+    {
+        hf->log(mod, "E-Web private effect released=%d", ok);
+        ++ewebLogCount;
+    }
+    if (ok) ewebOwned = 0;
+    return ok;
+}
+
+static void StopEweb(HfMod* mod, const char* reason)
+{
+    ewebVerified = 0;
+    ClearEweb(mod);
+    if (ewebLogCount < 8)
+    {
+        hf->log(mod, "E-Web private effect off: %s", reason);
+        ++ewebLogCount;
+    }
+}
+
+static void UpdateEweb(HfMod* mod, int assetsIntact)
+{
+    if (!ewebVerified || g_activePack != TIE_PACK_EMPIRE || !assetsIntact)
+    {
+        if (ewebOwned || ewebVerified) StopEweb(mod, "asset or mode changed");
+        return;
+    }
+    HfLuaInfo info = {0};
+    info.size = sizeof info;
+    if (!bridgeInfo(&info) || !(info.ready & 4u)) return;
+    HfLuaValue a = {0}, b = {0}, id = {0};
+    if (!bridgeGet(bridgeMod, EWEB_TABLE, EWEB_ROW, 0, HF_TYPE_U32, &id) || id.now != EWEB_ROW ||
+        !bridgeGet(bridgeMod, EWEB_TABLE, EWEB_ROW, 0x48, HF_TYPE_U64, &a) ||
+        !bridgeGet(bridgeMod, EWEB_TABLE, EWEB_ROW, 0x70, HF_TYPE_U64, &b))
+    { StopEweb(mod, "effect fields unavailable"); return; }
+    if (ewebOwned)
+    {
+        if (a.now_u64 != EWEB_RED || b.now_u64 != 0)
+            StopEweb(mod, "bridge ownership lost");
+        return;
+    }
+    if (a.now_u64 != EWEB_GREEN || b.now_u64 != 0 || a.holder || b.holder)
+    { StopEweb(mod, "unexpected effect pair"); return; }
+    const uint32_t offset = 0x48u;
+    if (!bridgeSet(bridgeMod, EWEB_TABLE, EWEB_ROW, offset, HF_TYPE_U64, 0, EWEB_RED, 0))
+    { StopEweb(mod, "visual edit refused"); return; }
+    ewebOwned = offset;
+    HfLuaValue readback = {0};
+    if (!bridgeGet(bridgeMod, EWEB_TABLE, EWEB_ROW, offset, HF_TYPE_U64, &readback) || readback.now_u64 != EWEB_RED)
+    { StopEweb(mod, "visual edit readback failed"); return; }
+    if (ewebLogCount < 8)
+    {
+        hf->log(mod, "E-Web private red effect verified row=%u offset=%u", EWEB_ROW, offset);
+        ++ewebLogCount;
+    }
+}
+
 static int ClearAll(HfMod* mod)
 {
     ClearVerifiedDeliveries();
     if (!bridgeMod || !bridgeClear) return 1;
-    int ok = 1;
+    int ok = ClearEweb(mod);
     for (size_t i = 0; i < DELIVERY_COUNT; i++)
     {
         if (deliveries[i].modEntityName && !(g_presentDeliveriesMask & (1u << i)) && !IsModDeliveryExpected(i))
@@ -695,6 +765,8 @@ static void Tick(HfMod* mod, float dt, void* user)
     int inMission = currentlyArmed && hf->size >= offsetof(HfApi, game_state) + sizeof hf->game_state &&
                     hf->game_state && hf->game_state(mod) == HF_STATE_MISSION;
     if (!inMission && !AssetsUnchanged()) { Fail(mod, assetError); return; }
+    if (ewebVerified || ewebOwned)
+        UpdateEweb(mod, inMission || ProofsUnchanged(ewebAssets, ewebProofs, EWEB_COUNT));
     if (!currentlyArmed) { Apply(mod); return; }
     Snapshot current[DELIVERY_COUNT];
     if (!SnapshotAll(current)) { Fail(mod, "delivery model ownership lost"); return; }
@@ -852,7 +924,9 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
         hf_on_spawn(mod, Spawn, NULL, 0) || hf_on_stratagem(mod, Stratagem, NULL, 0))
     { CloseHashProvider(); return 1; }
     hf_on_state(mod, StateChange, NULL, 0);
-    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.3)",
+    ewebLogCount = 0;
+    hf->log(mod, "E-Web private effect qualified=%d", ewebVerified);
+    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.4)",
         activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire");
     return 0;
 }

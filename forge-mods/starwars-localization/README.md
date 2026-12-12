@@ -1,13 +1,19 @@
-# Star Wars Localization Bridge (`clonedivers.starwars-localization` `0.2.3`)
+# Star Wars Localization Bridge (`clonedivers.starwars-localization` `0.2.5`)
 
-Per-player (`gameplay: false`, `coop: per-player`, SDK 16–20, build `25480438`) runtime localization bridge (`0.2.3`) for **Clonedivers** and **EmpireDivers**:
+Per-player (`gameplay: false`, `coop: per-player`, SDK 16–20, build `25480438`) runtime localization bridge (`0.2.5`) for **Clonedivers** and **EmpireDivers**:
 
 1. **Forge Credits Multi-Table Restoration:** Restores all `14` US English `TEXT` tables (`20,306` strings) in memory whenever HellForge's auto-generated `forge-credits` patch stages last in `9ba626afa44a3aa3`, while protecting every `Forge Credits` string (`"forge credit"`, case-insensitive) and `WARBOND LOCKED` (`0xF8AD8A16`) globally across all baseline US tables.
-2. **Curated Helldivers 2 Counterpart Descriptions:** Adds `(Replaces <Vanilla Name>)` / `[Vanilla: <Vanilla Name>]` citations for renamed weapons, boosters, vehicles and stratagems in Clonedivers and EmpireDivers. The supported-build audit maps 293 of 337 named SDK entries; 44 labels remain unmapped to UI text. Unchanged native names are counted separately from renamed entries with citations. This does not establish complete catalogue or runtime UI coverage.
-3. **Clonedivers Overloaded Gonk Droid (`NUX-223 Hellbomb`):** Updates the Clonedivers `NUX-223 Hellbomb` display name from `"Proton Bomb"` to **`"Overloaded Gonk Droid"`** (`0x0772BEDB`, `0xEDC80AFC`, `0xEF0D2866`), updates non-voiced Hellbomb mission call-in prompts, and appends `[Vanilla: NUX-223 Hellbomb]` to all Hellbomb descriptions in both modes.
+2. **Curated Helldivers 2 Counterpart Descriptions:** Adds `(Replaces <Vanilla Name>)` / `[Vanilla: <Vanilla Name>]` citations for renamed weapons, boosters, vehicles and stratagems in Clonedivers and EmpireDivers. The supported-build audit maps 301 of 337 named SDK entries. Of those, 293 match normalized titles and eight use reviewed native keys. The remaining 36 labels include internal actions and variants without confirmed UI links. Unchanged native names are counted separately from renamed entries with citations. This does not establish complete catalogue or runtime UI coverage.
+3. **Overloaded Gonk Droid in both packs**. Updates the mission `NUX-223 Hellbomb` display name from `"Proton Bomb"` to **`"Overloaded Gonk Droid"`** (`0x0772BEDB`, `0xEDC80AFC`, `0xEF0D2866`), updates non-voiced Hellbomb mission call-in prompts, and appends `[Vanilla: NUX-223 Hellbomb]` to all Hellbomb descriptions in both modes.
 4. **EmpireDivers `DSS` = `DS-1 Death Star`:** Replaces all Democracy Space Station (`DSS`) titles, tactical actions (`Eagle Storm` -> `TIE Fighter Squadron Sweep`, `Orbital Blockade` -> `Imperial Fleet Blockade`, `Heavy Ordnance Distribution` -> `Superlaser & Turbolaser Support`), HUD bombardment timers, Galactic Map banners, construction phases, and crew/news subtitles in EmpireDivers with Imperial Death Star equivalents (`0` remaining `DSS` or `SEAF` leaks).
 5. **Topmost & Clobbered Support:** Serves curated v2.3 overrides even when the Star Wars pack's `TEXT` archive is already topmost (`SW_LOC_CURATED_LOADED`), and stays completely inactive (`0` hooks) in Regular/Vanilla Helldivers 2.
-6. **Custom intro captions:** Suppresses only the vanilla recruitment film's timed narration (`0xE7E443A0`) in Star Wars modes. That narration does not describe the replacement movies. Other subtitles and Regular mode remain intact.
+6. **Custom intro captions:** The bridge suppresses the vanilla recruitment caption (`0xE7E443A0`) only when the current mode and the highest-priority startup movie match. It verifies the exact BINK stream extent against the Clones/Commandos Venator or Empire film. A missing, damaged, unknown or wrong-mode movie leaves the caption to the game. Regular mode and other dialogue keep their existing behavior.
+
+7. **Empire voice picker** shows Imperial Voice 4 for the clean Imperial slot in both text styles. The former encrypted voice is absent from the active catalog. Armor names and other modes are unchanged.
+
+0.2.5 aligns the mission Gonk display and call-in prompts in both modes. The B-100 backpack, aircraft payloads and spoken lines remain distinct. The Clones invasion title and DSS cooldown now keep the native formatting without unbound placeholders. The MG-206 remains the DC-15LE Heavy Repeater in Clones. Its description cites the Heavy Machine Gun. The DC-15A title belongs to the StA-52.
+
+0.2.4 adds movie verification during localization setup. It reads the winning film once in 32 KiB blocks using Windows SHA256. For optional read-only tests set `SW_LOC_CLONES_EXPORT` and `SW_LOC_EMPIRE_EXPORT` to the Commandos r30 full and Empire r59 or r60 full launcher exports with all default options. The tests also exercise a later movie override in a separate temporary fixture.
 
 0.2.3 corrects the coverage claims in this README and the package description;
 its C sources are unchanged from 0.2.2.
@@ -17,6 +23,6 @@ citations in both modes. It also restores the supported-build `#V_ONE` ammo
 modifier and Operation-order location placeholders in Clones/Commandos.
 It removes unbound grade/percent placeholders from the enemy resistance label;
 the native UI already displays those values in its separate value column.
-The candidate has 29 Clones and 115 Empire curated entries. Source/asset audit
+The candidate has 31 Clones and 128 Empire curated entries. Source/asset audit
 and offline tests are separate from the remaining actual UI acceptance; see
 `docs/maintenance/2026-11-30-assets-audio.md` in the development repository.

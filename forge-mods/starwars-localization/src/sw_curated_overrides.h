@@ -1,7 +1,7 @@
 /* Curated localization table; generated baseline with reviewed corrections.
  * Sorted by uint32_t string ID ascending.
- *  - Completes 100% vanilla Helldivers 2 item/weapon/secondary/grenade/booster/stratagem references across Clones & Empire.
- *  - Renames Clonedivers NUX-223 Hellbomb display label to "Overloaded Gonk Droid" with [Vanilla: NUX-223 Hellbomb].
+ *  - Curated original names for supported Clones and Empire descriptions.
+ *  - Renames both packs' NUX-223 Hellbomb display label to "Overloaded Gonk Droid" with [Vanilla: NUX-223 Hellbomb].
  *  - Replaces all Democracy Space Station (DSS) strings in EmpireDivers with DS-1 Death Star / TIE Squadron / Imperial Fleet equivalents.
  */
 #ifndef SW_CURATED_OVERRIDES_H
@@ -22,16 +22,18 @@ typedef struct SwCuratedOverride {
     const char* text;
 } SwCuratedOverride;
 
-static const SwCuratedOverride kSwEmpireCuratedOverrides[115] = {
+static const SwCuratedOverride kSwEmpireCuratedOverrides[] = {
     { 0x03AF2CDAu, "DEATH STAR CONSTRUCTION SITE - PHASE 3" },
     { 0x045386A0u, "The TIE Napalm Airstrike stratagem is temporarily available to all Stormtroopers. (Replaces Eagle Napalm Airstrike)" },
     { 0x051396EFu, "Additional bomb mounts allow one more strike before the TIE flight returns to the Star Destroyer to rearm. (Replaces Eagle Rearm)" },
     { 0x07521031u, "The E-Web Emplacement stratagem is temporarily available to all Stormtroopers. (Replaces E/MG-101 HMG Emplacement)" },
+    { 0x0772BEDBu, "Overloaded Gonk Droid" },
     { 0x07C64326u, "A lightly-armored Fast Recon Vehicle mounted with a heavy machinegun. (Replaces M-102 Gunner FRV)" },
     { 0x0D1998AEu, "TIE SQUADRON SWEEP\xe2""\x80""\x94""DIOXIS GAS" },
     { 0x0D289208u, "Death Star Turbolaser Bombardment Active" },
     { 0x0F56038Fu, "Components for the DS-1 Death Star are prefabricated across Imperial shipyards throughout the Galaxy, then shipped here under Star Destroyer escort to await assembly." },
     { 0x0F6754F8u, "<i=1>TIE Rearm</i> time is <i=1>#AMOUNT</i> seconds slower on this planet." },
+    { 0x101612BBu, "Call down an Overloaded Gonk Droid to destroy the Laser Obelisk" },
     { 0x10B9DFEFu, "<i=3>MAJOR ORDER WON</i>\n<i=1>Gaellivare</i> has been held for the designated timeframe. However, the planet, and the Death Star itself, remain contested. The fight is not over.\nImperial High Command will monitor the situation. Further orders will be issued once the fate of <i=1>Gaellivare</i> is decided." },
     { 0x119C39EEu, "Death Star construction is well underway. Imperial Navy patrols secure the sector as planetwide shipyards work tirelessly in service to the Galactic Empire." },
     { 0x1241AD07u, "Deploys periodic <i=1>TIE Airstrikes</i> from the Death Star during missions. Slows enemy progress in <i=1>Defense Campaigns</i>." },
@@ -43,6 +45,7 @@ static const SwCuratedOverride kSwEmpireCuratedOverrides[115] = {
     { 0x1A73503Au, "{0.07->3.45}The logistics involved in running the Death Star...{4.31->6.68}I could think about it all day." },
     { 0x1B685CF0u, "A TIE Bomber barrage of incendiary bombs, creating a wall of fire which will stop the enemy in their tracks. (Replaces Eagle Napalm Airstrike)" },
     { 0x1EC776F7u, "The Death Star deploys <i=1>TIE Dioxis Gas Strikes</i> during missions." },
+    { 0x1FD64E46u, "IMPERIAL VOICE 4" },
     { 0x2318CB96u, "The Death Star deploys <i=1>TIE Strafing Runs</i> during missions." },
     { 0x2AED2326u, "A squad of Imperial Army Troopers is dropped off at the designated location, armed and ready to aid in the completion of your objective. While Imperial Army Troops are not usually cleared for insertion behind enemy lines thanks to their 1.2% survival rate, certain Stormtrooper objectives are mission critical.\n\nNote: the aforementioned soldiers have all signed Imperial Service Addendum 2201B, so Stormtroopers needn't fear reprisal for troops lost during missions. (Replaces SEAF Squad)" },
     { 0x2B5826F1u, "Stormtroopers deploy from the Drop Pod fully stocked on Ammo, Grenades and Stims. (Replaces Hellpod Space Optimization)" },
@@ -67,8 +70,9 @@ static const SwCuratedOverride kSwEmpireCuratedOverrides[115] = {
     { 0x47722988u, "The Death Star fires <i=1>Turbolaser Barrages</i> during missions." },
     { 0x490C96ABu, "{0.02->6.19}The Death Star... it makes a Star Destroyer look tiny." },
     { 0x4A31736Du, "An Imperial AT-ST scout walker equipped with concussion missile pods and rapid-fire chin blasters, offering lethal flexibility against heavy armor and infantry. [Vanilla: EXO-45 Patriot Exosuit]" },
-    { 0x4B391232u, "For budgetary reasons, Proton Bombs require manual arming. Clear the blast zone immediately once armed. [Vanilla: NUX-223 Hellbomb]" },
+    { 0x4B391232u, "For budgetary reasons, Overloaded Gonk Droids require manual arming. Clear the blast radius immediately once the power core begins to whine. [Vanilla: NUX-223 Hellbomb]" },
     { 0x4C1972F6u, "The Death Star is currently unavailable." },
+    { 0x4CE45ABAu, "Call down an Overloaded Gonk Droid to destroy the Cannon" },
     { 0x4D5647CEu, "DEATH STAR CONSTRUCTION SITE - PHASE 1" },
     { 0x4FDA02DEu, "Deploys periodic <i=1>TIE Incendiary Strikes</i> from the Death Star during missions. Slows enemy progress in <i=1>Defense Campaigns</i>." },
     { 0x52CC4317u, "E-Web Emplacement stratagem availability has ended. (Replaces E/MG-101 HMG Emplacement)" },
@@ -90,6 +94,7 @@ static const SwCuratedOverride kSwEmpireCuratedOverrides[115] = {
     { 0x7DD4068Du, "ACTIVE THROUGH THE DEATH STAR" },
     { 0x801BDCCDu, "IMPERIAL FLEET BLOCKADE" },
     { 0x82F5EE43u, "After days of fighting, <i=1>Gaellivare</i> has fallen to the Separatist <i=1>Jet Brigade.</i> However, thanks to decisive action by the Stormtrooper Corps, the <i=1>Death Star</i> is safely out of enemy reach.\nThe Stormtroopers, defending the DS-1 Orbital Battle Station, displayed undeniable tactical precision, holding the Separatist onslaught long enough for Imperial Navy fleets to reposition the battle station.\nThe <i=1>Jet Brigade</i> remains a significant threat, while the outbreak at the <i=1>Xeno Research Center</i> continues. The addition of the Death Star to the Empire's arsenal could not have come at a better time." },
+    { 0x83889CE8u, "An Orbital Cannon is located here. Infiltrate the site and use an Overloaded Gonk Droid to destroy it." },
     { 0x83BAA715u, "A backpack-mounted Proton Bomb that can be armed by the wearer or an ally, starting a countdown. Users are recommended to remove the backpack before the countdown reaches zero. (Replaces B-100 Portable Hellbomb)" },
     { 0x864EAB09u, "A TIE Bomber concussion-bomb barrage creating a non-targeted carpet of explosions. (Replaces Eagle Airstrike)" },
     { 0x8677338Fu, "The Death Star deploys <i=1>TIE Incendiary Strikes</i> during missions." },
@@ -112,26 +117,33 @@ static const SwCuratedOverride kSwEmpireCuratedOverrides[115] = {
     { 0xB604C436u, "WEAPON EXPERIMENTATION\nThe TIE Napalm Airstrike stratagem has been temporarily authorized for use by all Stormtroopers. (Replaces Eagle Napalm Airstrike)" },
     { 0xB753EDA6u, "IMPERIAL FLEET BLOCKADE" },
     { 0xB7EA95AFu, "An Imperial AT-ST heavy walker equipped with dual twin-linked blaster cannons, designed for sustained explosive firepower. [Vanilla: EXO-49 Emancipator Exosuit]" },
+    { 0xBBB4B0BEu, "Imperial Voice 4" },
     { 0xBD49216Bu, "A barrage of concussion rocket pods, which the TIE Fighter pilot releases on the largest target near the stratagem beacon. (Replaces Eagle 110mm Rocket Pods)" },
     { 0xBF0A3EA6u, "The presence of the Death Star near this planet provides a -35% cooldown reduction to all AT-ST Walker (Exosuit) stratagems." },
     { 0xC00C9FF6u, "A low-altitude TIE Fighter laser cannon strafing run across the battlefield to clear small targets, delivered almost instantly. (Replaces Eagle Strafing Run)" },
     { 0xC2FC1815u, "DS-1 DEATH STAR" },
     { 0xC464E369u, "The Death Star unleashes continuous orbital bombardments from its heavy turbolaser batteries, accelerating Imperial subjugation efforts, increasing Reinforcement Budget by +1 per squad member, and augmenting all loadouts with FX-12 Shield Generator Relay Stratagem. (Replaces DSS Orbital Bombardment)" },
     { 0xC63EC26Bu, "TIE FIGHTER SQUADRON SWEEP" },
-    { 0xC6705196u, "When enemy infrastructure is in need of destruction, the Galactic Empire provides a Proton Bomb stratagem to all Stormtroopers, free of charge. [Vanilla: NUX-223 Hellbomb]" },
-    { 0xC9B6BF68u, "The Proton Bomb is a tactical nuke powerful enough to destroy any perceivable target in its blast zone. For safety and budgetary reasons, it has to be armed manually once deployed. [Vanilla: NUX-223 Hellbomb]" },
+    { 0xC6705196u, "When enemy infrastructure is in need of destruction, the Galactic Empire provides an Overloaded Gonk Droid stratagem to all Stormtroopers, free of charge. [Vanilla: NUX-223 Hellbomb]" },
+    { 0xC9B6BF68u, "An overloaded GNK power droid rigged into a tactical fusion charge powerful enough to obliterate any target in its blast zone. Requires manual arming once deployed. [Vanilla: NUX-223 Hellbomb]" },
+    { 0xCC64098Cu, "Call down an Overloaded Gonk Droid to destroy the Gazer Spire" },
     { 0xCFFC99DDu, "Reduces <i=1>TIE</i> Rearm time by <i=1>#VALUE%</i>." },
+    { 0xD051E910u, "Call down an Overloaded Gonk Droid and use it to destroy the monolith" },
     { 0xD3A0BC9Cu, "A specialized Fast Recon Vehicle equipped with heavier armor, a spiked ramming grille, and a roof-mounted heavy flamethrower at the expense of seating; this FRV can enable up to three Stormtroopers to deliver high-speed Justice, and forcefully clear obstructed transport routes. (Replaces M-104 Incinerator FRV)" },
     { 0xD44D6BAFu, "A high-speed Fast Recon Vehicle equipped with an automated defense turret and a mounted supply rack, allowing frontline personnel to fully replenish ammunition and medical supplies on the move. (Replaces M-103 Supply FRV)" },
     { 0xD87E56E1u, "The Death Star activates low-power atmospheric sterilization pulses, burning away 50 km\xc2""\xb3"" of Gloom Spores per minute and exposing photosensitive Xeno variants to orbital UV radiation." },
     { 0xDC7F7DD0u, "Incoming Death Star TIE Strike" },
     { 0xDD31F8D7u, "<i=1>TIE Rearm</i> time is <i=1>#V_ONE%</i> slower." },
     { 0xDE40C6B5u, "The Death Star fires <i=1>Precision Superlaser & Turbolaser Strikes</i> during missions." },
+    { 0xDE508181u, "Call down an Overloaded Gonk Droid to destroy the Cooling Tower" },
     { 0xE0A80DEDu, "Use the TIE Rearm stratagem during calmer periods to ensure you have TIE Strikes available when you need them. (Replaces Eagle Rearm)" },
     { 0xE39EC311u, "TIE Rearm cooldown further reduced by <i=1>#VALUE%</i> if called in while TIE uses still remain." },
-    /* Original intro narration is not spoken in the replacement Star Wars film. */
+    { 0xE5C270E2u, "We have identified the source of the Gloom: large subterranean fruiting bodies known as Spore Lungs. Larval Xeno Swarms within the Lungs appear to produce the Gloom spores, while the Lung itself pumps it into the exosphere.\n\nThe exact biology is unimportant. Delve deep into the Hive and detonate an Overloaded Gonk Droid within to eradicate the Spore Lung." },
     { 0xE7E443A0u, "" },
+    { 0xEDC80AFCu, "OVERLOADED GONK DROID" },
     { 0xEE71A896u, "TIE SQUADRON SWEEP\xe2""\x80""\x94""INCENDIARY" },
+    { 0xEF0D2866u, "OVERLOADED GONK DROID" },
+    { 0xF368DC20u, "Call down an Overloaded Gonk Droid to destroy the Counter-Orbital Cannon" },
     { 0xF3BA56C8u, "TIE FIGHTER SQUADRON SWEEP" },
     { 0xF42D4623u, "{0.00->4.89}The firepower of the Death Star is an inspiration to behold. {5.67->8.58}No Rebel world can stand against it." },
     { 0xF4BFA80Du, "Increases number of <i=1>TIE</i> stratagem uses per <i=1>Rearm</i> by #VALUE." },
@@ -140,9 +152,9 @@ static const SwCuratedOverride kSwEmpireCuratedOverrides[115] = {
     { 0xF8DCE1DEu, "TIE SQUADRON SWEEP\xe2""\x80""\x94""DIOXIS GAS" },
     { 0xFEDB3183u, "The Death Star is currently unavailable." },
 };
-#define SW_EMPIRE_CURATED_COUNT (115u)
+#define SW_EMPIRE_CURATED_COUNT (sizeof kSwEmpireCuratedOverrides / sizeof kSwEmpireCuratedOverrides[0])
 
-static const SwCuratedOverride kSwClonesCuratedOverrides[29] = {
+static const SwCuratedOverride kSwClonesCuratedOverrides[] = {
     { 0x01B7B0B4u, "Battlefield pickups contain <i=1>#V_ONE%</i> less ammo." },
     { 0x0772BEDBu, "Overloaded Gonk Droid" },
     { 0x07C64326u, "A lightly-armored Fast Recon Vehicle mounted with a heavy repeating blaster. (Replaces M-102 Gunner FRV)" },
@@ -157,8 +169,10 @@ static const SwCuratedOverride kSwClonesCuratedOverrides[29] = {
     { 0x7A343F36u, "Lines all Drop Pods with volatile incendiaries that detonate upon impact, igniting any units in vicinity of the drop site. (Replaces Firebomb Hellpods)" },
     { 0x83889CE8u, "An Orbital Cannon is located here. Infiltrate the site and use an Overloaded Gonk Droid to destroy it." },
     { 0x83BAA715u, "A backpack-mounted Proton Bomb that can be armed by the wearer or an ally, starting a countdown. Users are recommended to remove the backpack before the countdown reaches zero. (Replaces B-100 Portable Hellbomb)" },
+    { 0x8D7B8ABCu, "INVASION LEVEL" },
     { 0x9101EF05u, "Complete an <c=FFFFE900>Operation</c>#DIFF_PRE#DIFF#DIFF_POST#COUNT_PRE#COUNT#COUNT_POST#MULTI#LOCATION_PRE#LOCATION#LOCATION_POST" },
     { 0xB7EA95AFu, "A heavy Republic AT-TE walker platform equipped with dual heavy mass-driver autocannons, designed for sustained armored firepower. [Vanilla: EXO-49 Emancipator Exosuit]" },
+    { 0xBF0A3EA6u, "The presence of the DSS near this planet provides a -35% cooldown reduction to all Exosuit stratagems." },
     { 0xC6705196u, "When enemy infrastructure is in need of destruction, the Republic provides an Overloaded Gonk Droid stratagem to all Clone Troopers, free of charge. [Vanilla: NUX-223 Hellbomb]" },
     { 0xC9B6BF68u, "An overloaded GNK power droid rigged into a tactical fusion charge powerful enough to obliterate any target in its blast zone. Requires manual arming once deployed. [Vanilla: NUX-223 Hellbomb]" },
     { 0xCC64098Cu, "Call down an Overloaded Gonk Droid to destroy the Gazer Spire" },
@@ -174,6 +188,6 @@ static const SwCuratedOverride kSwClonesCuratedOverrides[29] = {
     { 0xF368DC20u, "Call down an Overloaded Gonk Droid to destroy the Counter-Orbital Cannon" },
     { 0xF85AE9E0u, "Abandoned Republic Artillery can be reactivated for ground-based fire support. (Replaces SEAF Artillery)" },
 };
-#define SW_CLONES_CURATED_COUNT (29u)
+#define SW_CLONES_CURATED_COUNT (sizeof kSwClonesCuratedOverrides / sizeof kSwClonesCuratedOverrides[0])
 
 #endif /* SW_CURATED_OVERRIDES_H */

@@ -15,6 +15,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <bcrypt.h>
 #endif
 
 #include "sw_curated_overrides.h"
@@ -769,6 +770,8 @@ typedef struct SwPatchCandidate {
     char path[MAX_PATH];
 } SwPatchCandidate;
 
+#include "intro_caption.h"
+
 static int SwLocCmpPatch(const void* a, const void* b) {
     const SwPatchCandidate* pa = (const SwPatchCandidate*)a;
     const SwPatchCandidate* pb = (const SwPatchCandidate*)b;
@@ -873,6 +876,7 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
         if (top_mode != SW_LOC_MODE_NONE) {
             int cur_rc = SwLocApplyCuratedOverrides(
                 top_mode, base_set.views, base_set.count, 1, out, &report->curated_applied, &report->preserved_forge_credits);
+            if (cur_rc == 0) SwLocGuardNarration(list, count, out, report);
             SwLocFreeSet(&base_set);
             free(list);
             if (cur_rc != 0) {
@@ -953,6 +957,7 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
     if (build_rc == 0 && report->mode != SW_LOC_MODE_NONE) {
         build_rc = SwLocApplyCuratedOverrides(
             report->mode, base_set.views, base_set.count, 0, out, &report->curated_applied, &report->preserved_forge_credits);
+        if (build_rc == 0) SwLocGuardNarration(list, count, out, report);
     }
 
     for (uint32_t m = 0; m < matched_pairs; m++) {

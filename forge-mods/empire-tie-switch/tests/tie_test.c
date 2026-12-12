@@ -460,7 +460,7 @@ static void TestInitAndLazyBridgeRegistration(const wchar_t* stagedData, const w
     CHECK(registerCalls == 0 && fakeModCount == 2 && bridgeMod == NULL);
     CHECK(onReadyCalls == 1 && onTickCalls == 1 && onSpawnCalls == 1 && onStratagemCalls == 1);
     CHECK(registeredReady != NULL && registeredTick != NULL);
-    CHECK(strstr(lastLogLine, "qualified staged closure parts=135") != NULL && strstr(lastLogLine, "(v0.4.3)") != NULL);
+    CHECK(strstr(lastLogLine, "qualified staged closure parts=135") != NULL && strstr(lastLogLine, "(v0.4.4)") != NULL);
 
     /* 3. Tick() before Ready() must not register bridgeMod. */
     registeredTick((HfMod*)&mod, 0.016f, registeredTickUser);
@@ -1032,6 +1032,79 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
     CHECK(ScanAssets(stagedData));
     CHECK(g_activePack == TIE_PACK_EMPIRE && activeAssetCount == ASSET_COUNT);
 }
+static uint64_t fx[2], previous;
+static unsigned fxSets, fxClears, fxMode;
+static int FxInfo(HfLuaInfo* info) { info->ready = 4; return 1; }
+static int FxGet(HfMod* m, const char* table, uint64_t id, uint32_t offset, uint32_t type, HfLuaValue* value)
+{
+    if (!offset) {
+        CHECK(m == bridgeMod && !strcmp(table, EWEB_TABLE) && id == 83 && type == HF_TYPE_U32);
+        value->now = fxMode == 5 ? 84 : 83;
+        return 1;
+    }
+    CHECK(m == bridgeMod && !strcmp(table, EWEB_TABLE) && id == 83 && type == HF_TYPE_U64);
+    CHECK(offset == 0x48 || offset == 0x70);
+    value->now_u64 = fx[offset == 0x70];
+    if (fxMode == 4) value->holder = "other";
+    return fxMode != 1 && !(fxMode == 3 && fxSets);
+}
+static int FxSet(HfMod* m, const char* table, uint64_t id, uint32_t offset, uint32_t type, double number, uint64_t value, uint32_t flags)
+{
+    CHECK(m == bridgeMod && !strcmp(table, EWEB_TABLE) && id == 83 && type == HF_TYPE_U64);
+    CHECK(!flags && !number && value == EWEB_RED && (offset == 0x48 || offset == 0x70));
+    if (fxMode == 2) return 0;
+    previous = fx[offset == 0x70];
+    CHECK(previous == EWEB_GREEN);
+    fx[offset == 0x70] = value; fxSets++;
+    return 1;
+}
+static int FxClear(HfMod* m, const char* table, uint64_t id, uint32_t offset, uint32_t type)
+{
+    CHECK(m == bridgeMod && !strcmp(table, EWEB_TABLE) && id == 83 && type == HF_TYPE_U64);
+    CHECK(offset == ewebOwned && offset);
+    if (fx[offset == 0x70] == EWEB_RED) fx[offset == 0x70] = previous;
+    fxClears++;
+    return 1;
+}
+static void TestEweb(void)
+{
+    Reset();
+    HfMod* m = (HfMod*)&mod;
+    bridgeInfo = FxInfo; bridgeGet = FxGet; bridgeSet = FxSet; bridgeClear = FxClear;
+    for (int test = 0; test < 15; test++)
+    {
+        fx[0] = EWEB_GREEN; fx[1] = 0;
+        fxSets = fxClears = 0; fxMode = 0;
+        ewebVerified = test != 0;
+        g_activePack = test == 1 ? TIE_PACK_CLONES : TIE_PACK_EMPIRE;
+        if (test == 2) fx[0] = 5;
+        if (test == 3) fx[1] = EWEB_GREEN;
+        if (test == 4) fx[1] = EWEB_RED;
+        if (test >= 5 && test <= 8) fxMode = test-4;
+        if (test == 13) fxMode = 5;
+        if (test == 14) { fx[0] = 0; fx[1] = EWEB_GREEN; }
+        uint64_t before[2]; memcpy(before, fx, sizeof fx);
+        UpdateEweb(m, test != 9);
+        if (test < 10 || test >= 13)
+        {
+            CHECK(!ewebOwned && !memcmp(before, fx, sizeof fx));
+            CHECK(fxSets == (test == 7) && fxSets == fxClears);
+            continue;
+        }
+        CHECK(ewebOwned == 0x48);
+        CHECK(fx[0] == EWEB_RED && !fx[1]);
+        UpdateEweb(m, 1);
+        CHECK(fxSets == 1);
+        if (test == 10) CHECK(ClearEweb(m));
+        else if (test == 11) UpdateEweb(m, 0);
+        else { fx[0] = before[0] = 99; UpdateEweb(m, 1); }
+        CHECK(!ewebOwned && fxClears == 1 && !memcmp(before, fx, sizeof fx));
+    }
+    CHECK(ewebLogCount <= 8);
+    ewebVerified = 0; ewebLogCount = 0;
+    Reset();
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc == 3 && !wcscmp(argv[1], L"--scan"))
@@ -1043,11 +1116,12 @@ int wmain(int argc, wchar_t** argv)
         CHECK(openHash && hashBytes && closeHash && openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0);
         int ok = ScanAssets(argv[2]);
         CloseHashProvider();
-        if (ok) printf("qualified staged closure parts=%zu pack=%s\n", activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire");
+        if (ok) printf("qualified staged closure parts=%zu pack=%s eweb=%d\n", activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire", ewebVerified);
         else printf("off: %s\n", assetError);
         return ok ? 0 : 1;
     }
     CHECK(argc == 3);
+    TestEweb();
     Reset(); Snapshot before[DELIVERY_COUNT], after[DELIVERY_COUNT];
     CHECK(SnapshotAll(before)); CHECK(Apply((HfMod*)&mod)); CHECK(armed && applied && !failed);
     CHECK(SnapshotAll(after));

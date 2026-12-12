@@ -1,4 +1,10 @@
-# Star Wars Per-Attack Air Wing — Empire TIE & Republic Air Wing (v0.4.2)
+# Star Wars Per-Attack Air Wing — Empire TIE & Republic Air Wing (v0.4.4)
+
+## Private E-Web visual
+
+On build 25480438 the E/MG-101 has a dedicated visual row (83). With the optional Empire patch from `tools/empire-forge/build_eweb_visual.py`, the bridge verifies the model, loadout, two materials and both particles. It redirects one exact green effect reference to a private red copy. The package retains all original dependencies. No shared palette is changed. The bridge clears its edit if the staged files change between missions, ownership is lost, or the mod unloads. Clones and older Empire appearances retain their original references.
+
+The asset and bridge checks are offline qualification. Check the log for the verified effect and compare E-Web and ship effects in a private session in daylight, darkness, clouds and storms before approval.
 
 HellForge SDK 16 (compiled cleanly against SDK v20 with `-std=c11 -O2 -Wall -Wextra -Werror`), Helldivers 2 Steam build `25480438`.
 Client-only (`gameplay: false`, `coop: per-player`) code driver supporting both **EmpireDivers** (`r57`/`r58`) and **Clonedivers** (`r28`/`r29`) across all 5 performance texture tiers (`full`, `lighter`, `reduced1024`, `reduced512`, `potato256`).
