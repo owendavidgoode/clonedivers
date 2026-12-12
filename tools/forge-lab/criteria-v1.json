@@ -1,0 +1,222 @@
+{
+  "version": 1,
+  "comparison": "clonedivers-2.4-stable-01",
+  "scope": "full",
+  "production": {
+    "reference": "2.3.5",
+    "tags": [
+      "v2.3.5",
+      "linux-v2.3.5"
+    ],
+    "source": "1e409f4225e304957a9e45c23834244186b98af6",
+    "feeds": "d2661bd3490c9f0bfb00ef6819f06fbe1398592d",
+    "match": "r21-baf2",
+    "releases": {
+      "Clonedivers.exe": "8b68db695e59ff82ba507e01552c98103b3a05e1c827386d39857c4673d65ddf",
+      "Clonedivers-windows-2.3.5.zip": "d15d00db94409cea7c656b304e86b81f4a9a8b2a7f50f62ad3f339878f05a7b6",
+      "Clonedivers-linux-x64.deb": "c7f7ec607e63bed09c4377bef74108f35138149284340d465f90d8d2da2a029b",
+      "Clonedivers-linux-x64.tar.gz": "a9b0fd667f15e8ddfa28d58ad66b1a3898643bea244b59ecbf99380a1c7ad647"
+    }
+  },
+  "control": {
+    "source": "d13a823ee0d40fbcf541c82b97e03cb9fd002622",
+    "match": "r22-269a",
+    "revision": "build25480438-r22",
+    "pack": {
+      "commandos": "2026.12.10-r30",
+      "empire": "2026.12.10-r59"
+    },
+    "windows": "a1a674edddc744c7419156cfc99b0349a7c4645d33fbb15e371b4295d499d6f9",
+    "linux": "e6f87f592db9291cc56a787eb7b00c433fce42ea34d8018d23fedcaba6b7b0b7"
+  },
+  "runtime": {
+    "gameBuild": "25480438",
+    "launcher": "0.5.0-beta",
+    "engine": "0.1.58",
+    "sdk": 20,
+    "sha256": {
+      "app/cli/HellForge.Cli.exe": "b98b27b513c22a982095cc9bf163a0ac4858476967f33a141df9423ff3e3a712",
+      "app/engine.json": "f8e316165ea9a977d09a672dc2caf8ecebeba7273a3139a8d63837c560d5533d",
+      "app/app-build.json": "f4e55502727b86a27447b869bd39d5996ed6a584b1933785d1c7e1d055c1ae0c",
+      "app/sdk/hellforge_mod.h": "91005938101737c189366b311ba5cebb979eacd23ccc6e92d2131085de5464cf",
+      "game/bin/helldivers2.exe": "f5fee03dcfdb2e553a4752c283590950ac13316b376d8196aa556ff0400d5f06",
+      "game/data/game/game.dll": "2e2c3b7c2500646dadd5f2b4c6e0504dbb7e7896139f64cddc0d1813c718f51e"
+    }
+  },
+  "disabled": [
+    "C04b",
+    "C07b",
+    "W03b",
+    "W05b",
+    "X01",
+    "X02"
+  ],
+  "alternateRepairRoute": [
+    "Q02r",
+    "Q03r",
+    "Q04r"
+  ],
+  "cohorts": {
+    "Windows-5090": "Solo Windows, driver 32.0.16.1742, 1920x1080 desktop, matched tier and warmed cache. r22 forced exit observed. fec4a66c smoke fails. 507c4884 is telemetry only. Ship joins and host departure unverified.",
+    "Linux-Proton": "Ethan handoff, constrained and healthy machines unassigned. Memory, launch lifecycle, joins and departure require independent testing.",
+    "multiplayer": "No peers assigned. Never infer pass from synthetic epochs or one local account."
+  },
+  "reference": "Use 2.3.5 in a healthy matched cell, plus r22 as the intervention control. An unhealthy or missing reference requires documented matched stock or a new comparison. Never substitute an unmatched reference.",
+  "trial": {
+    "confidence": 0.95,
+    "baselineAttempts": 20,
+    "candidateMax": 60,
+    "maxAmplifications": 1,
+    "unit": "fresh launch per signature, role, platform, hardware, tier, build, pack, trigger and phase",
+    "censored": "Incomplete logs, interrupted foreground, wrong fixture and unsynchronized clients are retained and excluded. A candidate crash always fails. No reroll of failures.",
+    "triggers": [
+      "ordinary late join during ship load or busy return",
+      "departure on ship, during surge, extraction and return, alternating orderly and abrupt",
+      "simultaneous reinforcement, air event and pending transport at surge on high tier",
+      "guarded quit, immediately relaunch in a fresh process, unrelated instance present"
+    ],
+    "amplification": "One fresh matched baseline at the busier phase, with measured stagger 0/250/1000/3000 ms after phase start or bounded callback delay 61/90 seconds in a separate synthetic cell. Use a real limited-memory rig only. No system stress injection."
+  },
+  "matrix": {
+    "pairs": [
+      "WW",
+      "WL",
+      "LW",
+      "LL"
+    ],
+    "phases": [
+      "ship",
+      "surge",
+      "extraction",
+      "return"
+    ],
+    "roles": [
+      "solo",
+      "host",
+      "joiner",
+      "observer"
+    ],
+    "packs": [
+      "commandos",
+      "empire"
+    ],
+    "departuresPerCell": 3,
+    "departureMinutes": 20,
+    "levels": [
+      11,
+      12
+    ],
+    "terrain": [
+      "city",
+      "outdoor"
+    ],
+    "players": [
+      1,
+      2,
+      4
+    ],
+    "soloMinutes": 90,
+    "soloTiers": [
+      "lighter",
+      "recommended",
+      "highest"
+    ],
+    "mixedMinutes": 120
+  },
+  "population": {
+    "historySeeds": [
+      10000,
+      10099
+    ],
+    "pairedGridSeeds": [
+      21000,
+      21024
+    ],
+    "holdoutSeeds": [
+      31000,
+      31024
+    ],
+    "ratios": [
+      [
+        50,
+        25,
+        25
+      ],
+      [
+        80,
+        10,
+        10
+      ]
+    ],
+    "steadyWindowSeconds": 300,
+    "minimumLive": 30,
+    "maxMedianErrorPoints": 10,
+    "maxEligibleAbsenceSeconds": 120,
+    "maxFirstAfterGraceSeconds": 45,
+    "p95ActiveLullSecondsExclusive": 60,
+    "placementFractionExclusive": 0.05,
+    "placementMinimum": 200,
+    "heldOutSessionsPerPack": 8,
+    "intervalsPerPack": 200,
+    "clusterBootstrapReplicates": 10000,
+    "maxRelativeError": 0.2,
+    "zeroReferenceSeconds": 1,
+    "minimumArrivalReviews": 30,
+    "minimumDeathReviews": 10,
+    "allowedUnexplained": 0
+  },
+  "performance": {
+    "msP95Regression": 0.1,
+    "msP99Regression": 0.15,
+    "warmupMinutes": 15,
+    "maxPrivateMiBPerHour": 256,
+    "maxRetainedDelta": 0.1,
+    "postExitMinutes": 5,
+    "maxExcessMiB": 512,
+    "maxOrphans": 0,
+    "maxSustainedOneFpsSeconds": 3,
+    "repeatExceeded": 1
+  },
+  "audio": {
+    "repetitions": 3,
+    "conditions": [
+      "positive",
+      "negative",
+      "crowded"
+    ],
+    "controls": [
+      "reversed",
+      "unrelated",
+      "pre-trigger"
+    ],
+    "hmgs": [
+      [
+        41,
+        47
+      ],
+      [
+        87,
+        90
+      ]
+    ],
+    "relay": [
+      [
+        0,
+        23
+      ],
+      [
+        35.6,
+        36
+      ],
+      [
+        39.7,
+        47.7
+      ]
+    ],
+    "threshold": "Freeze per-event from known positives and negatives before candidate measurements. No pass with an uncertain route or undocumented transform."
+  },
+  "approvals": {
+    "policy": "Q + independent reviewer on canonical SHA-256",
+    "release": "Independent QA on exact staged hashes and release owner. Local checks do not authorize publishing."
+  }
+}
