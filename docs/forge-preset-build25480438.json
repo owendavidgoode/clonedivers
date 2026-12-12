@@ -175,62 +175,62 @@
     {
       "Id": "clonedivers.empire-camera-pullback",
       "Name": "Empire & Clone Camera Pullback",
-      "Version": "0.1.9",
-      "ArchiveSha256": "f154823874f3f2797ec18136b09248b314ae2aa48cf18ead531c023c09c8769c",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-camera-pullback-0.1.9.zip",
-      "License": "MIT. Client-only wide walker camera with guarded first-person transition and frame continuity (0.1.9, gameplay false)",
-      "NativeContentHash": "d82987eb2e7d3e068e55f2822c0cc6659185bf2356f2caa8e41e02c75b9c791a",
+      "Version": "0.1.10",
+      "ArchiveSha256": "cc4a935645b926f422ae7a612c0a768c668bf74506f20b95045ae2efc3a15adf",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-camera-pullback-0.1.10.zip",
+      "License": "MIT. Client-only wide walker camera with guarded first-person transition and frame continuity (0.1.10, gameplay false)",
+      "NativeContentHash": "182cde9cab15ac62c70834c099911b273480ec7f00d54a096748ae899c9ad3a6",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Linked walker view with bounded cabin fallback (0.1.9, gameplay false, per-player)"
+      "ChangeSummary": "Linked walker view and validated camera pose selection (0.1.10, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.titanfall-walker-hud",
       "Name": "AT-TE Titanfall Tactical Cockpit HUD",
-      "Version": "0.1.6",
-      "ArchiveSha256": "9b6b366e8ba095076f2e40f371c3dc0a8279448b0d920472136d75929b68a452",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/titanfall-walker-hud-0.1.6.zip",
-      "License": "MIT. Client-only walker cockpit view with coordinated camera handoff (0.1.6, gameplay false)",
-      "NativeContentHash": "debb33adbc023d61aed7e38f159ba70ca9e830ff16b77c675ba4ec00a8da55e5",
+      "Version": "0.1.7",
+      "ArchiveSha256": "b382d6ed27d4acb732bbc011e0d5fc2a0d2d2b11ceeb0e236471d8a5df97b38f",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/titanfall-walker-hud-0.1.7.zip",
+      "License": "MIT. Client-only walker cockpit view with coordinated camera handoff (0.1.7, gameplay false)",
+      "NativeContentHash": "54c34eab32a40510b56892c9aed4c8de7b0f945f191f3382e802580e3a875d4b",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Cockpit rider and camera handoff (0.1.6, gameplay false, per-player)"
+      "ChangeSummary": "Cockpit handoff and explicit unavailable telemetry (0.1.7, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.6",
-      "ArchiveSha256": "3ab4bb4e3688940987ba48898772e8072e33b0be3cb19b2c80b4cf61c0722ab6",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.6.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.6 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "03aa220ce25031075d41c3bf344a9d6b77f164601815e1a8faf4ba2459c73af3",
+      "Version": "0.2.7",
+      "ArchiveSha256": "3418e0091c38b697f0d9e2c78e8620918a3655a6cfcbe666104a09fd895cbb62",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.7.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.7 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "8464bdc6ab3eb00927463bdcd9935e307b6cb5cd358bfc3cede61f3d016a9050",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Voice labels, mission terminology and matched opening captions (0.2.6, gameplay false, per-player)"
+      "ChangeSummary": "Voice labels, mission terminology and matched opening captions (0.2.7, gameplay false, per-player)"
     },
     {
       "Id": "vibeslacker.dedicated-melee-slot",
       "Name": "Dedicated Melee Slot",
-      "Version": "1.5.2-clonedivers.8",
-      "ArchiveSha256": "81a1b80ef42f69da23c33f6d83dee2bf1b0e98e7b65cc5c0e1517160899d2e19",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.8.zip",
-      "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.8 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "193d45ed5a54cfbbc1cf00b0cb30ec006eafcef9add4898d249f1395ae41b43c",
+      "Version": "1.5.2-clonedivers.9",
+      "ArchiveSha256": "ea85720acc8c70c83aea44d48298125bd33036494a71b39029d51a5f13b0e213",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.9.zip",
+      "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.9 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "e5e36683166111737916d9f79f837171db6302838732b203b1fbaa0d09fa7719",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "VibeSlacker MIT melee picker with per-mission package checks (1.5.2-clonedivers.8, gameplay false, per-player)"
+      "ChangeSummary": "VibeSlacker MIT melee picker with per-mission package checks (1.5.2-clonedivers.9, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.59",
-      "ArchiveSha256": "5100846f0c26a8c000c39f4193d82a37c67184dcb53ddaa794be8c383fbf0ec1",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.59.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.59, gameplay true)",
-      "NativeContentHash": "afd5f410a17eb3e088906697abf9c1a83b17dc3f7d2e7572ec943949c858582c",
+      "Version": "0.5.61",
+      "ArchiveSha256": "f80a93f5cf1bf9af281fec0c43d5900801a8ed78423f03f4c34e0a2f20e936bb",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.61.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.61, gameplay true)",
+      "NativeContentHash": "bb6781b51927523650d8d43902d15c023866f398490d698eb9e76b103f085d69",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Host-controlled population, air warnings, transport and fleet lifecycle (0.5.59, gameplay true)"
+      "ChangeSummary": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.61, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -450,7 +450,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,032,738 B, r23-6ead). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,032,491 B, r23-0e7d). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

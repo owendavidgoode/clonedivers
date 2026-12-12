@@ -16,6 +16,14 @@ class Scope(unittest.TestCase):
         cls.versions = [scope.resources(k) for k in (q.policy()["production"]["source"],
                         q.policy()["control"]["source"], scope.revision("HEAD"))]
 
+    def test_companion_has_an_explicit_packaging_owner(self):
+        for file in ("build-forge-companion.ps1", "test-forge-companion.ps1"):
+            owners, tests = scope.describe("tools/" + file)
+            self.assertEqual(set(owners.split()), {"A07", "Q03"})
+            self.assertIn("tools/test-forge-companion.ps1", tests)
+        with self.assertRaises(ValueError):
+            scope.describe("tools/unknown-companion.ps1")
+
     def test_exclusions_are_complements(self):
         rows = set(self.scope["rows"])
         self.assertEqual(len(rows), 53)
