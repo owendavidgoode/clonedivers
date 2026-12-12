@@ -5,6 +5,7 @@ namespace Clonedivers;
 internal interface IForgeConnection : IAsyncDisposable
 {
     bool NativePaths => false;
+    string? InstanceId => null;
     bool Faulted => false; // an unknown outcome closed the stream for good; only a fresh connection can continue
     Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default);
 }
@@ -376,6 +377,11 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         var result = await connection.RunAsync(["play", "--profile", "default"], ct);
         if (result.GetProperty("event").GetString() != "started") throw new InvalidDataException("Forge did not acknowledge starting a session.");
         OwnsSession = true; // keep End session available if the following refresh fails
+        if (OperatingSystem.IsLinux() && ResolvedInstallRoot is { Length: > 0 } install &&
+            connection.InstanceId is { Length: > 0 } instance && result.TryGetProperty("run", out var launched) &&
+            launched.ValueKind == JsonValueKind.String &&
+            !LinuxStaleSessionGuard.RecordOwnership(install, launched.GetString()!, instance))
+            StaleCleanupLogger?.Invoke("session-ownership", "Could not bind the session wrappers. Automatic orphan cleanup is unavailable for this run.");
         await RefreshAsync(ct);
         }
         catch (Exception error) { Error = error.Message; errorFromPoll = false; throw; }
@@ -626,12 +632,16 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
 /// </summary>
 internal static class LinuxStaleSessionGuard
 {
+    internal const string InstanceVariable = "CLONEDIVERS_FORGE_INSTANCE";
+    const string ReceiptName = "clonedivers-owner.json";
     internal sealed record OrphanProcess(int Pid, string Name, string? StartTimeTicks = null);
+    sealed record SessionOwner(string Run, string Instance, int Launcher, string StartTime, OrphanProcess[] Wrappers);
 
     internal static (bool LiveSessionProcessFound, IReadOnlyList<OrphanProcess> Orphans) ScanOrphans(
         string installRoot,
         string procRoot = "/proc",
-        int? selfPid = null)
+        int? selfPid = null,
+        string? captureInstance = null)
     {
         if (string.IsNullOrWhiteSpace(installRoot) || !Directory.Exists(procRoot))
             return (false, []);
@@ -654,6 +664,8 @@ internal static class LinuxStaleSessionGuard
 
                 var cmdline = ReadNullSeparated(Path.Combine(entry, "cmdline"), 8192);
                 var environ = ReadNullSeparated(Path.Combine(entry, "environ"), 16384);
+                if (captureInstance != null && !environ.Contains(InstanceVariable + "=" + captureInstance, StringComparer.Ordinal))
+                    continue;
                 var comm = ReadTextSafe(Path.Combine(entry, "comm"), 128).Trim();
                 if (comm.Length == 0 && cmdline.Count == 0) continue;
 
@@ -672,42 +684,99 @@ internal static class LinuxStaleSessionGuard
                     continue;
                 }
 
-                if (IsLiveGameOrController(comm, cmdline, exe))
+                if (captureInstance == null && IsLiveGameOrController(comm, cmdline, exe))
                     return (true, []);
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return (true, []); }
 
         orphans.Sort((a, b) => a.Pid.CompareTo(b.Pid));
         return (false, orphans);
     }
 
-    internal static bool HasCrashedIncompleteSession(string installRoot)
+    static string? RunDirectory(string installRoot, string run)
     {
-        if (string.IsNullOrWhiteSpace(installRoot)) return false;
+        if (string.IsNullOrWhiteSpace(installRoot) || !Guid.TryParseExact(run, "N", out _)) return null;
+        var folder = Path.GetFullPath(installRoot);
+        foreach (var part in new[] { "logs", "sessions", run })
+        {
+            folder = Path.Combine(folder, part);
+            if (!Directory.Exists(folder) || (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+                return null;
+        }
+        return folder;
+    }
+
+    // The tag is local process provenance. A shared install path alone never authorizes cleanup.
+    internal static bool RecordOwnership(string installRoot, string run, string instance,
+        string procRoot = "/proc", int? selfPid = null)
+    {
+        try
+        {
+            if (!Guid.TryParseExact(instance, "N", out _) || RunDirectory(installRoot, run) is not { } folder)
+                return false;
+            int pid = selfPid ?? Environment.ProcessId;
+            if (pid <= 1 || ReadProcStartTime(procRoot, pid) is not { } started) return false;
+            var wrappers = ScanOrphans(installRoot, procRoot, pid, instance).Orphans
+                .Where(p => p.StartTimeTicks != null).ToArray();
+            if (wrappers.Length is 0 or > 64) return false;
+            using var stream = new FileStream(Path.Combine(folder, ReceiptName), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            JsonSerializer.Serialize(stream, new SessionOwner(run, instance, pid, started, wrappers));
+            stream.Flush(true);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+
+    internal static bool HasCrashedIncompleteSession(string installRoot) => IncompleteSession(installRoot) != null;
+
+    static string? IncompleteSession(string installRoot)
+    {
+        if (string.IsNullOrWhiteSpace(installRoot)) return null;
         try
         {
             var sessionsDir = Path.Combine(Path.GetFullPath(installRoot), "logs", "sessions");
-            if (!Directory.Exists(sessionsDir)) return false;
+            if (!Directory.Exists(sessionsDir)) return null;
             var latest = new DirectoryInfo(sessionsDir)
                 .EnumerateDirectories()
+                .Where(d => Guid.TryParseExact(d.Name, "N", out _))
                 .OrderByDescending(d => d.LastWriteTimeUtc)
                 .FirstOrDefault();
-            if (latest == null) return false;
+            if (latest == null || RunDirectory(installRoot, latest.Name) is not { } folder) return null;
             var resultFile = Path.Combine(latest.FullName, "result.json");
             if (!File.Exists(resultFile))
-                return File.Exists(Path.Combine(latest.FullName, "play-session.json"));
-            if (new FileInfo(resultFile).Length > 1024 * 1024) return false;
+                return File.Exists(Path.Combine(latest.FullName, "play-session.json")) ? folder : null;
+            if (new FileInfo(resultFile).Length > 1024 * 1024 || File.GetAttributes(resultFile).HasFlag(FileAttributes.ReparsePoint)) return null;
             using var doc = JsonDocument.Parse(File.ReadAllText(resultFile));
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            if (doc.RootElement.TryGetProperty("runId", out var id) &&
+                (id.ValueKind != JsonValueKind.String || !string.Equals(id.GetString(), latest.Name, StringComparison.OrdinalIgnoreCase))) return null;
             return !doc.RootElement.TryGetProperty("completedUtc", out var completed) ||
                    completed.ValueKind == JsonValueKind.Null ||
-                   string.IsNullOrWhiteSpace(completed.ToString());
+                   string.IsNullOrWhiteSpace(completed.ToString()) ? folder : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
         {
-            return false;
+            return null;
         }
+    }
+
+    static SessionOwner? RecoverOwner(string folder, string procRoot)
+    {
+        try
+        {
+            var receipt = new FileInfo(Path.Combine(folder, ReceiptName));
+            if (!receipt.Exists || receipt.Length > 16384 || receipt.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+            var data = JsonSerializer.Deserialize<SessionOwner>(File.ReadAllBytes(receipt.FullName));
+            if (data == null || data.Run != Path.GetFileName(folder) || !Guid.TryParseExact(data.Instance, "N", out _) ||
+                data.Launcher <= 1 || data.Wrappers is not { Length: > 0 and <= 64 } ||
+                data.Wrappers.Any(p => p == null || p.StartTimeTicks == null || p.Pid <= 1)) return null;
+            // A launcher can be waiting between requests. An incomplete result during that time is normal.
+            if (Directory.Exists(Path.Combine(procRoot, data.Launcher.ToString(System.Globalization.CultureInfo.InvariantCulture))) &&
+                (ReadProcStartTime(procRoot, data.Launcher) is not { } now || now == data.StartTime)) return null;
+            return data;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
     internal static string? ReadProcStartTime(string procRoot, int pid)
@@ -718,17 +787,16 @@ internal static class LinuxStaleSessionGuard
         if (closeParen < 0 || closeParen + 2 >= stat.Length) return null;
         var fields = stat[(closeParen + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
         // /proc/<pid>/stat field 3 is state (index 0 after ") "), so field 22 (starttime) is index 19.
-        return fields.Length > 19 ? fields[19] : null;
+        return fields.Length > 19 && ulong.TryParse(fields[19], out var time) && time > 0 ? fields[19] : null;
     }
 
     internal static IReadOnlyList<string> CleanupStaleOrphans(
         string installRoot,
         string procRoot = "/proc",
         int? selfPid = null,
-        Action<int>? killOverride = null,
-        bool requireIncompleteSession = true)
+        Action<int>? killOverride = null)
     {
-        if (requireIncompleteSession && !HasCrashedIncompleteSession(installRoot))
+        if (IncompleteSession(installRoot) is not { } folder || RecoverOwner(folder, procRoot) is not { } owner)
             return [];
 
         var (liveFound, orphans) = ScanOrphans(installRoot, procRoot, selfPid);
@@ -740,17 +808,11 @@ internal static class LinuxStaleSessionGuard
         {
             try
             {
-                if (orphan.StartTimeTicks != null)
-                {
-                    var currentStart = ReadProcStartTime(procRoot, orphan.Pid);
-                    if (!string.Equals(currentStart, orphan.StartTimeTicks, StringComparison.Ordinal))
-                        continue;
-                }
-                else if (killOverride == null)
-                {
-                    // On real Linux /proc, refuse termination if /proc/<pid>/stat starttime could not be bound.
+                if (!owner.Wrappers.Contains(orphan) || IncompleteSession(installRoot) != folder ||
+                    ReadProcStartTime(procRoot, orphan.Pid) != orphan.StartTimeTicks ||
+                    !ReadNullSeparated(Path.Combine(procRoot, orphan.Pid.ToString(System.Globalization.CultureInfo.InvariantCulture), "environ"), 16384)
+                        .Contains(InstanceVariable + "=" + owner.Instance, StringComparer.Ordinal))
                     continue;
-                }
 
                 if (killOverride != null)
                 {
@@ -762,7 +824,7 @@ internal static class LinuxStaleSessionGuard
                     if (!string.Equals(ReadProcStartTime(procRoot, orphan.Pid), orphan.StartTimeTicks, StringComparison.Ordinal))
                         continue;
                     proc.Kill(entireProcessTree: false);
-                    proc.WaitForExit(2000);
+                    if (!proc.WaitForExit(2000)) continue;
                 }
                 ended.Add($"{orphan.Name}({orphan.Pid})");
             }

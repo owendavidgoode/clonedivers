@@ -175,6 +175,25 @@ internal static class LinuxBootstrapTests
               LinuxStaleSessionGuard.ReadProcStartTime(fakeProc, 4101) == "20001",
               "Issue #44: HasCrashedIncompleteSession detects crashed session lacking completedUtc and ReadProcStartTime parses stat field 22");
 
+        check(LinuxStaleSessionGuard.CleanupStaleOrphans(normRoot, fakeProc, selfPid: 9999, killOverride: killedPids.Add).Count == 0 &&
+              killedPids.Count == 0, "A crash in a shared install alone cannot authorize wrapper cleanup");
+        var instance = Guid.NewGuid().ToString("N");
+        var env = new[] { $"INSTALL={normRoot}", $"{LinuxStaleSessionGuard.InstanceVariable}={instance}" };
+        WriteProc(6001, "Clonedivers", ["/opt/clonedivers/Clonedivers"], [], startTicks: 18000);
+        WriteProc(4101, "hf-inner.sh", ["bash", Path.Combine(normRoot, "app", "linux", "hf-inner.sh"), @"C:\HellForge\app\HellForge.Session.exe", "play"], env, startTicks: 20001);
+        WriteProc(4102, "HellForge.Cli", [Path.Combine(normRoot, "app", "cli-linux", "HellForge.Cli"), "steam-bridge", "inner"], env, startTicks: 20002);
+        WriteProc(4110, "HellForge.Cli", [Path.Combine(normRoot, "app", "cli-linux", "HellForge.Cli"), "steam-bridge", "inner"],
+            [$"INSTALL={normRoot}", $"{LinuxStaleSessionGuard.InstanceVariable}={Guid.NewGuid():N}"], startTicks: 20004);
+        check(LinuxStaleSessionGuard.RecordOwnership(normRoot, Path.GetFileName(crashSessDir), instance, fakeProc, selfPid: 6001),
+              "Record launch provenance while the owning frontend is active");
+        check(LinuxStaleSessionGuard.CleanupStaleOrphans(normRoot, fakeProc, selfPid: 9999, killOverride: killedPids.Add).Count == 0 &&
+              killedPids.Count == 0, "An incomplete session with a living owner is left alone");
+        WriteProcStat(6001, "replacement", 1, 26000);
+        WriteProcStat(4101, "reused-before-scan", 1, 999999);
+        var stale = LinuxStaleSessionGuard.CleanupStaleOrphans(normRoot, fakeProc, selfPid: 9999, killOverride: killedPids.Add);
+        check(stale.Count == 1 && killedPids.SequenceEqual(new[] { 4102 }), "A PID reused before the scan and a same-install foreign wrapper survive cleanup");
+        WriteProcStat(4101, "hf-inner.sh", 1, 20001);
+        killedPids.Clear();
         var cleanedLabels = LinuxStaleSessionGuard.CleanupStaleOrphans(normRoot, fakeProc, selfPid: 9999, killOverride: killedPids.Add);
         check(killedPids.OrderBy(x => x).SequenceEqual(new[] { 4101, 4102 }) &&
               !killedPids.Contains(4100) &&

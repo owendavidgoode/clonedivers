@@ -109,6 +109,7 @@ internal sealed class LinuxForgeTransport : IForgeConnection
     readonly Task errorReader;
     bool disposed;
     public bool NativePaths { get; }
+    public string InstanceId { get; private init; } = "";
     public bool Faulted => disposed || protocol.Faulted;
     LinuxForgeTransport(Process process, bool nativePaths = false)
     {
@@ -131,8 +132,11 @@ internal sealed class LinuxForgeTransport : IForgeConnection
     internal static async Task<LinuxForgeTransport> StartAsync(LinuxForgePlan plan, CancellationToken ct = default)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("The official Forge namespace wrapper runs on Linux.");
-        var process = Process.Start(plan.StartInfo()) ?? throw new IOException("Official Forge Linux script did not start.");
-        var transport = new LinuxForgeTransport(process, plan.NativeControl);
+        var start = plan.StartInfo();
+        var instance = Guid.NewGuid().ToString("N");
+        start.Environment[LinuxStaleSessionGuard.InstanceVariable] = instance;
+        var process = Process.Start(start) ?? throw new IOException("Official Forge Linux script did not start.");
+        var transport = new LinuxForgeTransport(process, plan.NativeControl) { InstanceId = instance };
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
         startup.CancelAfter(TimeSpan.FromMinutes(20)); // official script may obtain pinned mod tools on first start
         try { await transport.protocol.ConnectAsync(startup.Token); return transport; }
