@@ -333,6 +333,7 @@ typedef struct ChaosAirRunState {
     int strafe_kind;
     int strafe_profile;
     unsigned strafe_run_id, marker_serial, strafe_seq, warning_serial;
+    unsigned pass_requested, pass_waiting, pass_refused, pass_exhausted, pass_queued, pass_done;
     uint64_t strafe_started;
     int strafe_wait_logged;
     float strafe_step_cd_s;
@@ -966,6 +967,18 @@ static int ChaosAutoPayload(int explosion,int friendly,uint32_t preferred,uint64
                       preferred,resource,&selected,&entity))
         rc=explosion?CaExplosion(&selected,entity,friendly,type,position):
                      CaProjectile(&selected,entity,friendly,type,position,direction);
+    if(g_air_runs.strafe_seq && consumer &&
+       (!strcmp(consumer,"air-strafe") || !strcmp(consumer,"friendly-air") || !strcmp(consumer,"enemy-air"))){
+        if(rc==HF_ACT_REQUESTED) ++g_air_runs.pass_requested;
+        else if(rc==HF_ACT_WAITING) ++g_air_runs.pass_waiting;
+        else if(rc==HF_ACT_DONE) ++g_air_runs.pass_done;
+        else if(rc==HF_ACT_QUEUED) ++g_air_runs.pass_queued;
+        else {
+            ++g_air_runs.pass_refused;
+            if(diagnostic.stage && !strcmp(diagnostic.stage,"selection_candidates_exhausted"))
+                ++g_air_runs.pass_exhausted;
+        }
+    }
     CaReport(&base,consumer,entity?entity:preferred,selected.resource?selected.resource:resource,friendly,rc,&g_auto_refused,&g_auto_accepted);
     return rc;
 }
@@ -2197,6 +2210,17 @@ static int ChaosReadD12Observation(ChaosPopulationObservation* out)
         g_d12_observation_cache.capture=g_em_capture_serial;g_d12_observation_cache.valid=1;g_d12_observation_cache.observed_age=clock_state.age;++g_d12_observation_cache.builds;
     }else ++g_d12_observation_cache.hits;
     *out=g_d12_observation_cache.view;
+    /* Existing health capture only. A gap is unknown, never filled from stale observations. */
+    if(hf && hf->log && clock_state.age>=g_journal.next_sample &&
+       g_d12_observation_cache.observed_age==clock_state.age &&
+       g_journal.last_capture!=g_em_capture_serial){
+        g_journal.next_sample=clock_state.age+1.0;
+        g_journal.last_capture=g_em_capture_serial;
+        hf->log(self,"CHAOS_LEDGER_LIVE: epoch=%u age=%.3f capture=%llu sampled=%.3f known_live=%d,%d,%d unknown=%d,%d,%d health=%d queue=%u seats=%d,%d,%d alias_debt=%u",
+            g_mission_epoch,clock_state.age,(unsigned long long)g_em_capture_serial,g_em_snap.captured_age,
+            out->known_live[0],out->known_live[1],out->known_live[2],out->unknown[0],out->unknown[1],out->unknown[2],out->context_health,
+            g_spawn_queue.count,g_tracker.reserved[0],g_tracker.reserved[1],g_tracker.reserved[2],CdAliasOutstanding(&g_owned_alias));
+    }
     if(clock_state.age<g_d12_observation_cache.log_age || clock_state.age-g_d12_observation_cache.log_age>=15.0){
         g_d12_observation_cache.log_age=clock_state.age;
         hf->log(self,"CHAOS_D12_HEALTH_CACHE: capture=%llu builds=%llu hits=%llu capture_age=%.3f observed_age=%.3f hash_reads_used=%u hash_read_limit=4096 capture_cached_health=1 deferred_cached=0 ledger_retired=0",
@@ -3368,6 +3392,7 @@ static void DispatchStaggeredRoster(uintptr_t gbase, uintptr_t director, int fac
 
 static void FlushChaosSpawnSummary(const char* reason)
 {
+    ChaosJournalSummary(reason ? reason : "periodic");
     if (!hf || !hf->log || g_spawn_log_agg.window_total == 0u) return;
     hf->log(self,
             "CHAOS_SPAWN_SUMMARY: reason=%s window_spawns=%u wave_spawns=%u theater_spawns=%u bots=%u squids=%u bugs=%u live_total=%d mission_spawned=%d via_transport=%u via_breach=%u via_dropzone_escort=%u via_outpost=%u via_occluded_defilade=%u blocked_no_source=%u visible_bare_ground=%u",
@@ -3456,6 +3481,7 @@ static void ChaosReleaseSingleDropZoneReservation(ChaosActiveDropZone* dz)
     if (f >= 0 && f < CHAOS_FACTIONS && rem > 0 && g_tracker.reserved[f] > 0) {
         int take = (g_tracker.reserved[f] < rem) ? g_tracker.reserved[f] : rem;
         g_tracker.reserved[f] -= take;
+        ChaosJournalAdd('L',dz->faction,dz->ship_eid,0,dz->id,(unsigned)take,dz->touchdown_verified);
         g_delivery_stats.seats_cancelled += (unsigned)take;
         g_tracker.mission_spawned -= take;
         if (g_tracker.mission_spawned < 0) g_tracker.mission_spawned = 0;
@@ -4359,6 +4385,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 }
             }
 
+            if(dz)ChaosJournalAdd('T',dz->faction,dz->ship_eid,0,dz->id,ship_n,dz->ship_bound);
             g_delivery_stats.via_transport += (uint32_t)ship_n;
             total_mounted_dispatched += ship_n;
             m_cursor += ship_n;
@@ -5997,6 +6024,9 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         if(D12OwnedScope(gbase)){++g_d12_mission_issued;g_d12_owned_ever=1;}
         uint32_t trace_parent_job = g_trace.active_job;
         uint32_t trace_job = ++g_trace.job_seq;
+        ChaosActiveBugBreach* src_breach=job.breach_id ? ChaosFindBreach(job.breach_id):NULL;
+        ChaosActiveDropZone* src_zone=job.drop_zone_id ? ChaosFindDropZone(job.drop_zone_id):NULL;
+        unsigned src_entity=src_breach?src_breach->portal:(src_zone?src_zone->ship_eid:job.outpost_eid);
         g_trace.active_job = trace_job;
         int constructor_entered=0;
         void* slot = CallSpawnRosterRowTracked(gbase, (void*)director, (const void*)(alias_request?alias_row:(original_request?original_row:u->row_addr)),
@@ -6045,6 +6075,9 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             hf->log(self,"CHAOS_OWNED_ALIAS_REQUEST: faction=%u resource=%016llx pending=%u known=%u returned_eid=%u return=provisional slot=%d",
                 job.faction,(unsigned long long)g_owned_alias.resources[job.row_slot*3u+job.faction],g_owned_alias.pending[job.faction],CdAliasKnown(&g_owned_alias,(int)job.faction),eid,slot!=NULL);
         }
+        if(!slot && job.faction<3u)++g_journal.nulls[job.faction];
+        ChaosJournalAdd(slot?'Q':'N',job.faction,eid,alias_request?g_owned_alias.resources[job.row_slot*3u+job.faction]:u->entity_hash,
+                        trace_job,job.delivery_kind,src_entity);
         ChaosTraceQueue(trace_job,(int)job.faction,job.row_slot,alias_request?g_owned_alias.resources[job.row_slot*3u+job.faction]:u->entity_hash,eid,slot != NULL);
         ++g_ultrakill.multi_ring_spawns_total;
         if (g_em_snap.valid && g_em_snap.free_slots > 0u) {
@@ -6891,6 +6924,13 @@ static int ChaosCheckAirMarker(unsigned serial,int cancel)
     return ready;
 }
 
+static void ChaosAirPassResult(const char* why)
+{
+    if(!g_air_runs.strafe_seq || !hf || !hf->log)return;
+    hf->log(self,"CHAOS_AIR_RESULT: epoch=%u seq=%u marker=%u warning=%u reason=%s requested=%u waiting=%u refused=%u selection_exhausted=%u done=%u queued=%u impact_proven=0",
+        g_mission_epoch,g_air_runs.strafe_seq,g_air_runs.marker_serial,g_air_runs.warning_serial,why,
+        g_air_runs.pass_requested,g_air_runs.pass_waiting,g_air_runs.pass_refused,g_air_runs.pass_exhausted,g_air_runs.pass_done,g_air_runs.pass_queued);
+}
 static void ChaosAbortAirPass(uintptr_t gbase,const char* why)
 {
     if(!g_air_runs.strafe_burst_rem)return;
@@ -6903,6 +6943,7 @@ static void ChaosAbortAirPass(uintptr_t gbase,const char* why)
         g_air_runs.sortie_ring_count=0;
         ChaosWriteAirSortiesState(0u);
     }
+    ChaosAirPassResult(why);
     ChaosAirNoticeCancel(hf,self,!g_air_runs.strafe_is_friendly,g_air_runs.warning_serial,g_mission_epoch);
     hf->log(self,"CHAOS_AIR_CANCEL: seq=%u epoch=%u marker=%u reason=%s",seq,g_mission_epoch,g_air_runs.marker_serial,why);
     g_air_runs.strafe_seq=0;
@@ -6933,6 +6974,7 @@ static int ChaosBeginAirPass(uintptr_t gbase,int friendly,int kind,const float t
         return 0;
     }
     g_air_runs.marker_serial=serial;
+    g_air_runs.pass_requested=g_air_runs.pass_waiting=g_air_runs.pass_refused=g_air_runs.pass_exhausted=g_air_runs.pass_done=g_air_runs.pass_queued=0;
     g_air_runs.strafe_seq=g_air_sortie_seq;
     hf->log(self,"CHAOS_AIR_LEASE: epoch=%u seq=%u marker=%u aircraft=%s friendly=%d lead=%.2f",
             g_mission_epoch,g_air_sortie_seq,serial,ChaosSortieKindName(kind),friendly,
@@ -7118,6 +7160,10 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
             ++g_air_runs.strafe_step_idx;
             g_air_runs.strafe_wait_logged = 0;
             --g_air_runs.strafe_burst_rem;
+            if(!g_air_runs.strafe_burst_rem && g_air_runs.strafe_seq){
+                ChaosAirPassResult("finished");
+                g_air_runs.strafe_seq=0;
+            }
         }
     }
 
@@ -8257,7 +8303,8 @@ static void ResetMissionState(void)
     ChaosLogAndResetEnemyCache64Summary();
     g_coop_seen_in_mission = 0;
     g_coop_latch_logged = 0;
-    if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1",g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2));
+    if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1 closing_epoch=%u detached=1 process_stale_births=%u process_stale_health=%u process_stale_kills=%u",g_mission_epoch,g_owned_alias.stale_births,g_owned_alias.stale_health,g_owned_alias.stale_kills,g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2));
+    memset(g_auto_sources,0,sizeof g_auto_sources);
     CdAliasBoundary(&g_owned_alias);
     memset(g_d12_null_plan, 0, sizeof g_d12_null_plan);
     memset(g_population_health_history,0,sizeof g_population_health_history);
@@ -8273,12 +8320,15 @@ static void ResetMissionState(void)
     memset(g_owned_wait_log_age,0,sizeof g_owned_wait_log_age);memset(g_original_variant_log_age,0,sizeof g_original_variant_log_age);
     ChaosAirNoticeClear();
     uintptr_t cur_gbase = GameBase(NULL);
-    FlushChaosSpawnSummary("mission_reset");
-    ChaosTraceReset();
+    /* Finish old-world flight cancellation before closing its journal. */
     UltrakillSyncDirectorPatrolValve(0);
     ChaosServiceNativeBeacons(cur_gbase, clock_state.age, 1);
     ServiceChaosBugBreaches(cur_gbase, 1);
     ServiceChaosDropZones(cur_gbase, 1);
+    g_breach_enqueue=NULL;
+    g_breach_enqueue_min_not_before=0;
+    FlushChaosSpawnSummary("mission_reset");
+    ChaosTraceReset();
     g_native_breach_requested=0;
     g_native_breach_resident=0;
     DespawnActiveGunships(cur_gbase);
@@ -8481,6 +8531,7 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
     g_d12_observation_cache.valid = 0;
     memset(&g_skybox_orbitals,0,sizeof g_skybox_orbitals);
     g_skybox_orbitals.after_reset=ChaosHullFileTime();
+    memset(g_auto_sources,0,sizeof g_auto_sources);
     CdAliasBoundary(&g_owned_alias);
     memset(g_d12_null_plan, 0, sizeof g_d12_null_plan);
     /* Unknown escrow blocks the accelerated normal lane for this mission.
@@ -8638,7 +8689,7 @@ static ChaosActiveDropZone* ChaosPassengerEstimate(int family, uint32_t entity)
     float pos[3];
     int located = EntityPosition(GameBase(NULL),entity,pos);
     ChaosActiveDropZone* candidate = NULL;
-    unsigned flights = 0;
+    unsigned flights = 0, first=0;
     for (unsigned i=0; i<CHAOS_MAX_DROP_ZONES; ++i) {
         ChaosActiveDropZone* dz = &g_drop_zones[i];
         if (!dz->id || dz->cancelled || dz->faction != family) continue;
@@ -8647,18 +8698,24 @@ static ChaosActiveDropZone* ChaosPassengerEstimate(int family, uint32_t entity)
             dz->unloaded_passengers >= 6 || clock_state.age < dz->opened_age ||
             clock_state.age >= dz->expires_age) continue;
         ++flights;
+        if(!first)first=dz->id;
         if (located && !ChaosNearSource(pos,dz->lz_pos,18.0f,60.0f)) continue;
         if (!located && family == g_native_faction) continue;
         if (candidate) {
             ++g_delivery_stats.carrier_ambiguous;
+            ChaosJournalAdd('A',family,entity,0,candidate->id,dz->id,located);
             return NULL;
         }
         candidate = dz;
     }
     if (!candidate) {
-        if (flights) ++g_delivery_stats.carrier_rejected;
+        if (flights) {
+            ++g_delivery_stats.carrier_rejected;
+            ChaosJournalAdd('X',family,entity,0,first,flights,located);
+        }
         return NULL;
     }
+    ChaosJournalAdd('C',family,entity,0,candidate->id,candidate->ship_eid,located);
     if (located) ++g_delivery_stats.carrier_matches;
     else ++g_delivery_stats.carrier_unlocated;
     return candidate;
@@ -8722,8 +8779,9 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
     if(alias_family>=0){
         int adopted=CdAliasBirth(&g_owned_alias,alias_family,e->entity,e->info.update);
         if (adopted > 0) D12TrimNullPlan(alias_family);
-        if(adopted>=0 && ChaosTrackerRecordSpawnAt(&g_tracker,alias_family,e->entity,0,clock_state.age)){
+        if(adopted>0 && ChaosTrackerRecordSpawnAt(&g_tracker,alias_family,e->entity,0,clock_state.age)){
             g_shared_dirty=1;ChaosTraceBirth(alias_family,e->entity,e->resource);
+            ChaosTraceBirthSource(alias_family,e->entity,e->resource,0,0);
             ++g_spawn_log_agg.window_total;++g_spawn_log_agg.window_late;++g_spawn_log_agg.by_faction[alias_family];
         }
         hf->log(self,"CHAOS_OWNED_ALIAS_BIRTH: faction=%d entity=%u resource=%016llx adoption=%d pending=%u known=%u ambiguous=%d blocked=%d",
@@ -8817,7 +8875,9 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
     }
     if (e->resource == 0x19E18B46EC55D94Aull) return;
 
+    unsigned near_before=g_delivery_stats.carrier_matches;
     ChaosActiveDropZone* passenger_dz = ChaosPassengerEstimate(fam,e->entity);
+    int located_seat=near_before!=g_delivery_stats.carrier_matches;
 
     /* Aggregate spawn telemetry in-memory (flushed every ~12s, on wave completion, and on mission reset)
      * instead of synchronous per-unit main-thread disk flushes that caused hitch spikes under heavy waves! */
@@ -8829,6 +8889,7 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
             --passenger_dz->reserved_active;
             g_shared_dirty = 1;
             ChaosTraceBirth(fam,e->entity,e->resource);
+            ChaosTraceBirthSource(fam,e->entity,e->resource,located_seat?1:2,passenger_dz->id);
             ++g_spawn_log_agg.window_total;
             ++g_spawn_log_agg.window_wave;
             if (fam >= 0 && fam < CHAOS_FACTIONS) ++g_spawn_log_agg.by_faction[fam];
@@ -8837,6 +8898,7 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
         if (ChaosTrackerRecordSpawnAt(&g_tracker, fam, e->entity, 0, clock_state.age)) {
             g_shared_dirty = 1;
             ChaosTraceBirth(fam,e->entity,e->resource);
+            ChaosTraceBirthSource(fam,e->entity,e->resource,3,0);
             ++g_spawn_log_agg.window_total;
             ++g_spawn_log_agg.window_late;
             if (fam >= 0 && fam < CHAOS_FACTIONS) ++g_spawn_log_agg.by_faction[fam];
@@ -9040,6 +9102,7 @@ static void Tick(HfMod* mod, float dt, void* user)
         ChaosTrackerPrune(&g_tracker, EntityAlive, &g_alive_ctx);
         g_trace.pruning = 0;
     }
+    ChaosJournalPump(0);
 
     float living_pos[4][3];uint32_t living_avatars[4]={0};
     int living_players = CollectLivingPlayers(gbase, living_pos, living_avatars);

@@ -5,6 +5,7 @@ static void Ratio41View(int a,int b,int c);
 
 static unsigned checks, subscriptions, ticks, fail_subscription, skipped_logs, fallback_logs, landing_logs, preload_ready_logs;
 static unsigned normal_population_logs;
+static unsigned journal_lines, journal_truncated, journal_total, journal_rows;
 static unsigned trace_birth_logs, trace_queue_logs, trace_prune_logs, trace_overflow_logs, trace_summary_logs;
 static unsigned trace_read_calls;
 static char last_trace_log[768];
@@ -137,6 +138,12 @@ static void Log(HfMod* m, const char* format, ...)
     va_start(ap, format);
     vsnprintf(buf, sizeof buf, format, ap);
     va_end(ap);
+    if (strstr(buf,"CHAOS_LEDGER:")) {
+        ++journal_lines;
+        if(buf[strlen(buf)-1]!='|')++journal_truncated;
+        for(char* p=buf;*p;++p)if(*p=='|')++journal_rows;
+    }
+    if(strstr(buf,"CHAOS_LEDGER_TOTAL:"))++journal_total;
     if (strstr(buf,"CHAOS_TRACE_")) { strncpy(last_trace_log,buf,sizeof last_trace_log-1); last_trace_log[sizeof last_trace_log-1]=0; }
     if (strstr(buf,"CHAOS_TRACE_BIRTH:")) ++trace_birth_logs;
     if (strstr(buf,"CHAOS_TRACE_QUEUE:")) ++trace_queue_logs;
@@ -164,7 +171,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.55 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.57 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -6570,6 +6577,29 @@ static void TestDisappearanceTelemetryBoundedAndReadFree(void)
     role=HF_SESSION_SOLO;game_state=HF_STATE_MISSION;g_native_faction=CHAOS_BUGS;
     trace_birth_logs=trace_queue_logs=trace_prune_logs=trace_overflow_logs=trace_summary_logs=0;
     ChaosTraceReset(); unsigned reads=trace_read_calls;
+    double old_age=clock_state.age;
+    clock_state.age=1.0;
+    journal_lines=journal_truncated=journal_total=journal_rows=0;
+    for(unsigned i=0;i<2048u;++i){
+        ChaosTraceBirthSource(2,0xff000000u+i,UINT64_MAX,i%4u,i);
+        if((i%4u)==3u){
+            ChaosJournalPump(0);
+            unsigned sent=journal_lines;
+            ChaosJournalPump(0);
+            CHECK(sent==journal_lines);
+            clock_state.age+=0.125;
+        }
+    }
+    CHECK(g_journal.seen==2048u && g_journal.births[2]==2048u && journal_rows==2048u);
+    CHECK(!g_journal.dropped && !g_journal.count && !journal_truncated && journal_lines==512u);
+    for(unsigned i=0;i<CHAOS_JOURNAL_CAP+7u;++i)
+        ChaosJournalAdd('N',2,UINT32_MAX,UINT64_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX);
+    CHECK(g_journal.dropped==7u && g_journal.highwater==CHAOS_JOURNAL_CAP);
+    CHECK(g_journal.seen==g_journal.sent+g_journal.dropped+g_journal.count);
+    ChaosTraceReset();
+    CHECK(!journal_truncated && journal_total==1 && journal_lines<=520u);
+    CHECK(trace_read_calls==reads && !g_journal.count && !g_journal.sent);
+    clock_state.age=old_age;
     g_trace.active_job=42u;
     for(unsigned i=0;i<CHAOS_TRACE_LIMIT+5u;++i) ChaosTraceBirth(CHAOS_BOTS,100u+i,0x53d8919d7b8abd67ull);
     CHECK(trace_birth_logs==CHAOS_TRACE_LIMIT && trace_overflow_logs==1u && g_trace.suppressed[0]==5u);
@@ -6585,6 +6615,8 @@ static void TestDisappearanceTelemetryBoundedAndReadFree(void)
     CHECK(strstr(last_trace_log,"entity=949") && strstr(last_trace_log,"queue_job=42"));
     unsigned births=trace_birth_logs;OnSpawn(self,(const HfEventInfo*)&ev,NULL);
     CHECK(trace_birth_logs==births && g_tracker.total_live==1);
+    CHECK(g_journal.count==1 && g_journal.rows[0].tag=='B' &&
+          g_journal.rows[0].entity==949 && g_journal.rows[0].a==42);
     /* Existing liveness result is identical with tracing on/off; no extra native read. */
     int (*saved)(uint32_t)=g_mock.alive_override;g_mock.alive_override=NULL;
     ChaosBulkAliveCtx ctx={0};ctx.gens_ok=1;ctx.ent_size=1000u;ctx.gens[949]=1u;
@@ -6817,6 +6849,7 @@ static void TestNormalCatchupPendingAndHeavyEligibility(void)
 #include "owned_alias_test.inc"
 #include "full_alias_test.inc"
 #include "lifecycle35_test.inc"
+#include "world_boundary57.inc"
 #include "d12_observation36_test.inc"
 static void D12HealthMap38(void);
 #include "d12_physical37_test.inc"
@@ -7131,7 +7164,7 @@ int main(int argc, char** argv)
     TestD12Capacity38();
     TestD12PhysicalHost39();
     if(getenv("CHAOS_D12_OBSERVATION_ONLY")){printf("PASS %u D12 observation checks\n",checks);return 0;}
-    if(getenv("CHAOS_ALIAS_ONLY")){TestFullAlias34();TestLifecycle35();printf("PASS %u owned-alias experimental checks\n",checks);return 0;}
+    if(getenv("CHAOS_ALIAS_ONLY")){TestFullAlias34();TestLifecycle35();TestAliasWorldBoundary57();printf("PASS %u owned-alias experimental checks\n",checks);return 0;}
     if(getenv("CHAOS_CATCHUP_ONLY")){
         TestNormalAdaptiveAdmissionPolicy();
         TestNormalAdaptiveActualPartialArrivals();
@@ -7149,9 +7182,12 @@ int main(int argc, char** argv)
     }
     if (getenv("CHAOS_TELEMETRY_ONLY")) {
         TestDisappearanceTelemetryBoundedAndReadFree();
-        unsigned queue_before=trace_queue_logs;
         TestNormalAdaptiveActualPartialArrivals();
-        CHECK(trace_queue_logs>queue_before); /* Constructor mock returns IDs; callback itself tested above. */
+        /* Normal waves may use the separate transport callback path. This
+         * fixture explicitly drains three sourced constructor jobs. */
+        unsigned queue_before=trace_queue_logs;
+        TestNormalAdaptiveAcceptedQueueShrinkAndSafety();
+        CHECK(trace_queue_logs==queue_before+3u);
         printf("PASS %u targeted telemetry and preserved partial-arrival checks\n",checks);
         return 0;
     }
@@ -7188,7 +7224,7 @@ int main(int argc, char** argv)
     /* 0.5.51 Comprehensive Suite: Native 0x10631A43E2E7F735 Stratagem Beacons + Intercept vs Player Passthrough +
      * Pin-Refusal Fail-Closed + D12 Clone Wars Quota/Cargo Window Expiry + Clones HMP Gunship Cap */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.55") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.57") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);

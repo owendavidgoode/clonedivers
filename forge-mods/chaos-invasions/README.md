@@ -1,4 +1,10 @@
-# Chaos Invasions 0.5.55
+# Chaos Invasions 0.5.57
+
+Mission and authority changes detach known private actors from the next tracker. Their capacity stays charged. A reused ID, stale health or late kill cannot settle a detached identity. Emitter caches clear on both transitions. Unresolved aggregate requests still carry between missions. A fresh private birth does not prove which request produced it.
+
+The compact delivery journal records attempted physical sources separately from observed births. It uses a bounded queue of 512 rows, writes at most one batch every 125 ms during play, and reports the remaining queue and any lost rows at reset. The older per-event logs keep their original limits. A missing or delayed passenger callback cannot authorize a new spawn. Aircraft result summaries distinguish a requested effect from a verified impact. A failed emitter search never assigns damage to the local player.
+
+Empire uses its existing friendly fighters. Hostile runs without a compatible visual provider and hull-dependent strikes without a verified live surface source are suppressed. Clones hull salvos retain their short HUD notice without a ground marker.
 
 This candidate targets Helldivers 2 build 25480438 with HellForge SDK 20. It adds cross-faction battles and a distinct Difficulty 12.
 

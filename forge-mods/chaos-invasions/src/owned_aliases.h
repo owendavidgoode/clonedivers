@@ -15,7 +15,7 @@
 #define CD_ALIAS_DEATH_SLOTS 65536u
 #define CD_ALIAS_DEATH_LIMIT 49152u
 #define CD_ALIAS_COMPACT_AT 768u
-typedef struct CdAliasIdentity {uint32_t entity;uint8_t faction,status,seen_alive;uint64_t update;} CdAliasIdentity;
+typedef struct CdAliasIdentity {uint32_t entity;uint8_t faction,status,seen_alive,detached;uint64_t update;} CdAliasIdentity;
 typedef struct CdAliasPool {
     int initialized,enabled,blocked,ambiguous;
     uint64_t resources[CD_ALIAS_N];
@@ -23,6 +23,7 @@ typedef struct CdAliasPool {
     /* Definition pointers must survive for the loader process lifetime. */
     HfEntityDef no_credit_definitions[CD_ALIAS_N];
     unsigned pending[3],planned_pending[3],original_uncertain[3],issued,identity_count,death_count;
+    unsigned stale_births,stale_health,stale_kills;
     uint32_t deaths[CD_ALIAS_DEATH_SLOTS];
     uint8_t terminal_family[CD_ALIAS_DEATH_SLOTS]; /* 0 unknown, else faction + 1 */
     CdAliasIdentity identities[CD_ALIAS_IDENTITIES];
@@ -94,6 +95,9 @@ static inline void CdAliasCompactTerminal(CdAliasPool* p){
 static inline void CdAliasDeath(CdAliasPool* p,uint32_t entity){
     if(!entity || entity==UINT32_MAX || (!p->enabled && !p->issued))return;
     int found=CdAliasFind(p,entity);
+    /* The SDK kill contains no originating mission. Never use a later
+     * world's event to discharge an earlier world's capacity. */
+    if(found>=0 && p->identities[found].detached){++p->stale_kills;return;}
     if(found<0 && !p->pending[0] && !p->pending[1] && !p->pending[2])return;
     unsigned slot=CdAliasDeathSlot(p,entity);
     if(slot==CD_ALIAS_DEATH_SLOTS){p->blocked=1;return;}
@@ -110,12 +114,18 @@ static inline void CdAliasDeath(CdAliasPool* p,uint32_t entity){
 /* A zero/uninitialized first health record is not terminal evidence. */
 static inline void CdAliasHealth(CdAliasPool* p,uint32_t entity,int32_t hp,uint32_t life){
     int found=CdAliasFind(p,entity);if(found<0 || p->identities[found].status!=1)return;
+    if(p->identities[found].detached){++p->stale_health;return;}
     if(hp>0 && life<2u)p->identities[found].seen_alive=1;
     else if(p->identities[found].seen_alive)CdAliasDeath(p,entity);
 }
 static inline void CdAliasBoundary(CdAliasPool* p){
     /* Ordinary state boundary is not cancellation: all process debt stays.
      * Only current-observation planned promises reset, never safety commitments. */
+    if(p->identity_count>CD_ALIAS_IDENTITIES)p->blocked=1;
+    else for(unsigned i=0;i<p->identity_count;++i){
+        CdAliasIdentity* id=&p->identities[i];
+        if(id->status==1){id->detached=1;id->seen_alive=0;}
+    }
     memset(p->planned_pending,0,sizeof p->planned_pending);
     memset(p->rows,0,sizeof p->rows);
 }
@@ -158,7 +168,12 @@ static inline int CdAliasReserveD12(CdAliasPool* p,int f,unsigned total,unsigned
  * never expire or overwrite; late/dead/reused identities do not release credit. */
 static inline int CdAliasBirth(CdAliasPool* p,int f,uint32_t entity,uint64_t update){
     if(f<0 || f>=3 || !entity || entity==UINT32_MAX)return -1;
-    int old=CdAliasFind(p,entity);if(old>=0){if((int)p->identities[old].faction!=f){p->blocked=1;return -1;}return p->identities[old].status==1?0:-1;}
+    int old=CdAliasFind(p,entity);
+    if(old>=0){
+        if((int)p->identities[old].faction!=f){p->blocked=1;return -1;}
+        if(p->identities[old].detached){++p->stale_births;return -1;}
+        return p->identities[old].status==1?0:-1;
+    }
     unsigned slot=CdAliasDeathSlot(p,entity);
     if(slot==CD_ALIAS_DEATH_SLOTS){p->blocked=1;return -1;}
     if(p->deaths[slot]){

@@ -37,12 +37,16 @@ static void TestGroundHandoff54(void)
     g_pending.active=g_pending.is_transport=1;
     g_pending.faction=CHAOS_BOTS;g_pending.squad_size=2;
     g_pending.drop_zone_ids[0]=a->id;g_pending.drop_zone_ids[1]=b->id;
+    unsigned head=g_journal.count;
     CHECK(!ChaosPassengerEstimate(CHAOS_BOTS,941) && g_delivery_stats.carrier_ambiguous==1);
+    CHECK(g_journal.rows[head].tag=='A' && g_journal.rows[head].a==a->id && g_journal.rows[head].b==b->id);
     FixtureTransform(941,remote);
     CHECK(ChaosPassengerEstimate(CHAOS_BOTS,941)==b);
+    CHECK(g_journal.rows[head+1].tag=='C' && g_journal.rows[head+1].a==b->id && g_journal.rows[head+1].c);
     float wrong[3]={700,700,7};
     FixtureTransform(941,wrong);
     CHECK(!ChaosPassengerEstimate(CHAOS_BOTS,941) && g_delivery_stats.carrier_rejected);
+    CHECK(g_journal.rows[head+2].tag=='X' && g_journal.rows[head+2].b==2u);
     g_mock_dead_entities[g_mock_dead_count++]=710;
     ServiceChaosDropZones(game,0);
     CHECK(g_pending.active && g_tracker.reserved[CHAOS_BOTS]==1);

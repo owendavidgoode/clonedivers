@@ -125,6 +125,14 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Experimental owned-alias regression fixture failed' }
     } finally { $env:CHAOS_ALIAS_ONLY=$oldAlias }
 
+    $telemetryFixture=Join-Path $mod ('build\telemetry-fixture-'+[guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force (Join-Path $telemetryFixture 'mods\.unpacked') | Out-Null
+    try {
+        $env:CHAOS_TELEMETRY_ONLY='1'
+        & "$mod\build\chaos_test.exe" $telemetryFixture | Tee-Object "$mod\build\telemetry-tests.log"
+        if ($LASTEXITCODE -ne 0) { throw 'Bounded journal regression fixture failed' }
+    } finally { $env:CHAOS_TELEMETRY_ONLY=$null }
+
     # Run all ownership & kill-credit suites against this candidate's actual production headers.
     foreach ($ownershipLane in @('attribution','diagnostic','alias_registration','alias_publication','kill_credit_guard','map_capacity_guard','air_notifications')) {
         & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-function -I $sdk "$mod\tests\$($ownershipLane)_test.c" -o "$mod\build\$($ownershipLane)_test.exe"
@@ -165,7 +173,7 @@ try {
     # package-mod now scans both installed game trees. Package only this explicit
     # source stage offline instead; delivery.py verifies every byte against source.
     Add-Type -AssemblyName System.IO.Compression
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.55.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.57.zip'
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
     $archive=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$false)
@@ -186,7 +194,7 @@ try {
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.55.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.57.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage
