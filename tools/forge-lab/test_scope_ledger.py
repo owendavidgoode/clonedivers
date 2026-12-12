@@ -1,0 +1,99 @@
+from copy import deepcopy
+from pathlib import Path
+import tempfile
+import unittest
+
+import package_pins as package
+import scope_ledger as scope
+import qa_manifest as q
+
+
+class Scope(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.scope = scope.baseline_scope()
+        cls.flags = {k: False for k in scope.FLAGS}
+        cls.versions = [scope.resources(k) for k in (q.policy()["production"]["source"],
+                        q.policy()["control"]["source"], scope.revision("HEAD"))]
+
+    def test_exclusions_are_complements(self):
+        rows = set(self.scope["rows"])
+        self.assertEqual(len(rows), 53)
+        for name, expected in (("repair", 19), ("full", 44)):
+            case = self.scope["routes"][name]
+            self.assertEqual(len(case["required"]), expected)
+            self.assertEqual(set(case["excluded"]), rows-set(case["required"]))
+            self.assertFalse(set(case["required"]) & scope.HELD)
+            self.assertEqual(len(case["gates"]), 57)
+            self.assertEqual(set(case["issues"]), scope.ISSUES)
+            self.assertTrue(all(case["issues"].values()))
+        self.assertFalse(self.scope["authorizedForRelease"])
+
+    def test_held_steps_dont_hide_supported_requests(self):
+        rows = self.scope["requests"]
+        self.assertIn("C07b", rows["3773"]["rows"])
+        self.assertIn("C09", rows["3773"]["rows"])
+        self.assertIn("W06", rows["3773"]["rows"])
+        self.assertEqual(len(rows), 93)
+        self.assertIn("no action", rows["12477"]["disposition"])
+        self.assertEqual(self.scope["oneTimeActions"], [])
+        self.assertEqual([g for g, x in self.scope["routes"]["full"]["gates"].items() if not x["selected"]],
+                         ["G35", "G36", "G39"])
+
+    def test_source_ownership(self):
+        for bad in ("Clonedivers/NewFeature.cs", "Clonedivers/Resources/newgameplay.json",
+                    "forge-mods/beta/thing.cpp", "tools/forge-lab/plugin.dll", "../archive"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                scope.describe(bad)
+        for path in scope.CLIENT:
+            owners, tests = scope.describe(path)
+            self.assertTrue(owners and tests)
+            self.assertTrue(all((scope.ROOT / k).is_file() for k in tests))
+
+    def test_all_baselines(self):
+        data = scope.changed_content(self.versions, self.flags)
+        self.assertEqual([x["match"] for x in data["identities"][:2]], ["r21-baf2", "r22-269a"])
+        self.assertEqual(len(data["order"]), 22)
+        self.assertTrue(data["mods"]["clonedivers.chaos-invasions"]["fromControl"])
+        self.assertFalse(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
+        self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
+        self.assertEqual(len(data["packs"]["commandos"]["fromControl"]), 15)
+        self.assertEqual(len(data["packs"]["empire"]["fromControl"]), 1)
+
+    def test_flag_omissions_or_prototypes_fail(self):
+        for k in self.flags:
+            for flag in (True, 0, None):
+                with self.subTest(key=k, flag=flag), self.assertRaises(ValueError):
+                    scope.changed_content(self.versions, dict(self.flags, **{k: flag}))
+        with self.assertRaises(ValueError):
+            scope.changed_content(self.versions, {})
+
+    def test_content_replacement_or_toggle(self):
+        for k, value in [("Sha256", "4" * 64), ("Optional", True), ("Source", "gameplay false")]:
+            versions = deepcopy(self.versions)
+            target = next(a for a in versions[-1]["catalog"]["Artifacts"] if a["Id"] == "local.operation-reroller")
+            target[k] = value
+            with self.subTest(key=k), self.assertRaises(ValueError):
+                scope.changed_content(versions, self.flags)
+        with self.assertRaises(ValueError):
+            q.check_identity(dict(match="r22-269a", gameplay="unexpected"), [self.versions[1]["identity"]])
+
+    def test_metadata_and_both_staged_catalogs(self):
+        current = package.selected()
+        metadata = package.check(archive=current["gameplay"])
+        self.assertEqual(set(metadata), {"empire", "commandos", "gameplay"})
+        stale = current["gameplay"].with_name("forge-gameplay-build25480438-r22.json")
+        with self.assertRaises(ValueError):
+            package.check(archive=stale)
+        with tempfile.TemporaryDirectory() as temp:
+            bad = Path(temp)/"gameplay-catalog.json"
+            bad.write_bytes(current["gameplay"].read_bytes()+b"\n")
+            with self.assertRaises(ValueError):
+                package.check(archive=bad)
+        workflow = (scope.ROOT / ".github/workflows/forge-packages.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow.count(current["gameplay"].name), 2)
+        self.assertEqual(workflow.count("package_pins.py --staged"), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

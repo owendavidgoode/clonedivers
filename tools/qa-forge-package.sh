@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd -P)
 artifacts=$(realpath "${1:?artifacts directory}")
 cd "$artifacts"
 sha256sum --check SHA256SUMS
@@ -48,6 +49,10 @@ check_pair() {
     [[ $(jq -r .bridgeVersion "$root/forge/companion.json") == "$expected_bridge" ]]
     [[ $(jq -r .gameBuild "$root/forge/companion.json") == 25480438 ]]
     [[ $(jq -r .control "$root/forge/companion.json") == native-linux ]]
+    if [[ $version == 2.4.0 ]]; then
+        cmp "$root/preset.json" "$repo/docs/forge-preset-build25480438.json"
+        python3 "$repo/tools/forge-lab/package_pins.py" --staged "$root/gameplay-catalog.json"
+    fi
     [[ $(sha256sum "$root/forge/HellForge.Launcher.ClonediversBridge" | cut -d' ' -f1) == $(jq -r .bridgeSha256 "$root/forge/companion.json") ]]
     "$root/forge/HellForge.Launcher.ClonediversBridge" --help > /dev/null
     "$root/clonedivers" --version | grep -Fx "Clonedivers Forge Linux $version"

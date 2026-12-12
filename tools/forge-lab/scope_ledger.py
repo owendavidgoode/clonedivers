@@ -1,0 +1,368 @@
+"""Reconcile project scope without accepting runs or granting a release.
+
+A scope describes the requested work, not permission to upload a package. The
+repair route uses the published base and contains no implicit r22/r23 transfers.
+No raw session text, credentials or operator paths are recorded in this file.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import csv
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import subprocess
+
+from qa_manifest import HERE, RESOURCES, policy, digest, identity, check_identity, read, require, save_once, sha
+
+ROOT = HERE.parents[1]
+DOCS = ROOT / "docs/maintenance"
+PLAN = DOCS / "2026-12-11-implementation-plan.csv"
+GATES = DOCS / "2026-11-30-gate-audit.md"
+PLAN_SHA = "24eeb3e195b898f3593b19fbc1b9cb3dd9b6632d6674c254214089abfa96b8ed"
+GATES_SHA = "b179dad42fbcdf44522774f918e8512df8dec7e5dd60c0e3f7f8308df43c8eb9"
+REPAIR_ONLY = {"Q02r", "Q03r", "Q04r"}
+HELD = {"C04b", "C07b", "W03b", "W05b", "X01", "X02"}
+ISSUES = {"#" + x for x in "28 37 43 44 45 46 49 50 51 52 53".split()}
+REQUESTS = """0 1347 1352 1365 1779 1797 1928 1932 1943 3164 3216 3616 3626 3669 3698 3757 3773 3839 3958 4329
+4331 4341 4361 4367 4374 4394 4409 4411 4415 4448 4450 4457 4494 4532 4579 4739 4940 4957 4959 5000 5008
+5042 5169 5218 5335 5343 9726 9731 10479 10783 10785 10894 10909 10916 10949 11055 11067 11074 11084
+11092 11099 11182 11184 11191 11213 11218 11255 11270 11291 11406 11408 11416 11445 11514 11577 11602
+11613 11615 11641 12356 12473 12477 12501 12547 12568 12594 13143 13311 13324 13337 13341 13348 13423""".split()
+
+# Several notes describe multiple features. The CSV records their primary
+# provenance. Keep secondary requests explicit, including mixed held scopes.
+MORE = {
+    "1352": "C08 R06", "1365": "C08 R06", "1797": "X02", "1928": "X02",
+    "3164": "C06 C07 C08 R01 R04 R06 G01a G02 G06 W01 W03 W05 W05b",
+    "3216": "C05 C06 C08 G01a W02 W06", "3698": "R06", "3757": "R06",
+    "3773": "C09 R08 W06 G01a G05", "3839": "C09 G05",
+    "4532": "W01 G05 R04 R06", "4579": "W01 W03", "10909": "C01 G05",
+    "10916": "C01 C02 G06 W01", "11084": "A02 A03 G01a W01 W02",
+    "11099": "R05 G06", "11184": "C01", "11191": "C01", "11213": "C01",
+    "11514": "A01 R01 R03 L01a", "11577": "G02 G03 R07", "11602": "Q01",
+    "11641": "R04 R07 C01 C02 G01a G03 G05 G06", "12356": "Q02 Q03 Q04",
+    "12501": "R01 R03 Q01", "12547": "R01 R03 Q01", "12594": "A07 Q01",
+    "13341": "L02a Q03", "13423": "G02 Q01 R01 R02 R04",
+}
+
+
+
+def frozen_text(path: Path, expected: str) -> str:
+    content = path.read_bytes().replace(b"\r\n", b"\n")
+    require(hashlib.sha256(content).hexdigest() == expected, f"review scope drift in {path.name}")
+    return content.decode("utf-8-sig")
+
+
+def baseline_scope() -> dict:
+    rows = list(csv.DictReader(io.StringIO(frozen_text(PLAN, PLAN_SHA))))
+    assigned = {r["id"]: r for r in rows}
+    require(len(assigned) == len(rows) == 53, "duplicate or missing plan row")
+    stable = {key for key, r in assigned.items() if r["stable"] == "Required"}
+    repair = {key for key, r in assigned.items() if r["repair"] == "Required"}
+    require(len(stable) == 44 and len(repair) == 19 and repair - stable == REPAIR_ONLY
+            and set(assigned) - stable - repair == HELD, "unexpected route membership")
+    linked = defaultdict(set)
+    for row in rows:
+        if row["id"] == "Q04":
+            continue  # the reconciliation task itself cannot be its own proof
+        for s in row["source"].split():
+            linked[s].add(row["id"])
+    for step, extra in MORE.items():
+        require(step in REQUESTS and set(extra.split()) <= set(assigned), "unknown request mapping")
+        linked[step].update(extra.split())
+    index = re.findall(r"^\| ([GL]\d\d) ([^|\r\n]+) \|", frozen_text(GATES, GATES_SHA), re.MULTILINE)
+    gates = dict(index)
+    require(len(index) == len(gates) == 57 and set(gates) ==
+            {f"{k}{n:02d}" for k, count in (("G", 44), ("L", 13)) for n in range(1, count+1)},
+            "missing inherited gates")
+    require(set(linked) <= set(REQUESTS) | set(gates) | ISSUES, "unresolved source reference")
+    require(all(linked[s] for s in set(gates) | ISSUES), "unassigned issue or gate")
+    require({s for s in gates if not linked[s] & stable} == {"G35", "G36", "G39"},
+            "a supported gate lost its owner")
+    require(len(set(REQUESTS)) == len(REQUESTS) == 93, "request set changed")
+    steps = {}
+    for step in REQUESTS:
+        entries = sorted(linked[step])
+        state = "tracked" if entries else "historical coordination, access, follow-up or status only"
+        if step == "12477":
+            state = "historical one-time code clear, no action or carryover"
+        steps[step] = {"rows": entries, "disposition": state}
+    routes = {}
+    for route, selected in (("full", stable), ("repair", repair)):
+        routes[route] = {
+            "required": sorted(selected), "excluded": sorted(set(assigned) - selected),
+            "gates": {s: {"title": title.strip(), "selected": sorted(linked[s] & selected),
+                          "excluded": sorted(linked[s] - selected)} for s, title in gates.items()},
+            "issues": {s: sorted(linked[s] & selected) for s in sorted(ISSUES)},
+        }
+    return {"rows": {k: {"title": r["title"], "acceptance": r["acceptance"]} for k, r in assigned.items()},
+            "plan": PLAN_SHA, "audit": GATES_SHA, "requests": steps, "routes": routes,
+            "held": sorted(HELD), "oneTimeActions": [], "authorizedForRelease": False}
+
+
+# File-level source review in addition to the archive- and option-level checks.
+# Entries are intentionally explicit for all code linked into the three launchers.
+SOURCE_RULES = {
+    "R08": "AccountSyncRequests.cs HellForgeAccount.cs HellForgeAccountSync.cs",
+    "R08 L01a L02a": "HellForgeForm.cs Ui/WindowsForgeHost.cs",
+    "R08 R03 L01a": "HellForgeClient.cs",
+    "L01a A07": "HellForgeGameplayCatalog.cs HellForgeGameplayInstall.cs HellForgePreset.cs",
+    "R08 A07": "SquadFingerprint.cs HostMutatorConfig.cs SquadReportClient.cs",
+    "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs",
+    "R07 C03 C06": "HellForgePack.cs",
+    "L02a": "Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs",
+}
+CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
+CLIENT.update({
+    "Clonedivers.Linux/LinuxForgePlayer.cs": "R08 L02a",
+    "Clonedivers.Linux/LinuxForgeTransport.cs": "R03 R08",
+    "Clonedivers.ForgeBridge/PlayerCommands.cs": "R08 L01a",
+})
+for project in ("Clonedivers", "Clonedivers.ForgeBridge", "Clonedivers.Linux"):
+    CLIENT[f"{project}/{project}.csproj"] = "A07 L01a Q03"
+COMPONENTS = {
+    "chaos-invasions": "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
+    "clean-exit": "R01 R02 R03",
+    "dedicated-melee-slot": "C07 R02",
+    "empire-atst-writer": "W06 C06",
+    "empire-camera-pullback": "W05 W06",
+    "empire-lego-yoda": "C04",
+    "empire-tie-switch": "C05 W01",
+    "faster-corpse-cleanup": "R04 G03",
+    "heavy-seaf-presence": "R01 R02 R04 R05 W01 W02 W05",
+    "shared": "R01 R02 R03 W06",
+    "starwars-localization": "C03 C04 C08 C09 R06",
+    "titanfall-walker-hud": "W05 W06",
+    "vpm-compat": "G08",
+}
+
+
+MOD_TEST = {
+    "chaos-invasions": "chaos_test.c", "clean-exit": "clean_exit_test.c",
+    "dedicated-melee-slot": "melee_slot_test.c", "empire-atst-writer": "test_empire_atst_writer.c",
+    "empire-camera-pullback": "camera_pullback_test.c", "empire-lego-yoda": "yoda_test.c",
+    "empire-tie-switch": "tie_test.c", "faster-corpse-cleanup": "corpse_cleanup_test.c",
+    "heavy-seaf-presence": "heavy_seaf_test.cpp", "starwars-localization": "starwars_localization_test.c",
+    "titanfall-walker-hud": "titanfall_hud_test.c", "vpm-compat": "colors_disable_test.c",
+}
+APPEARANCE_CHECKS = ["Clonedivers.Tests/AppearanceCatalogTests.cs",
+                     "tools/forge-lab/test_audio_selection_witness.py"]
+CATALOG_CHECKS = ["Clonedivers.Tests/GameplayInstallTests.cs", "Clonedivers.Tests/Milestone2Tests.cs",
+                  "Clonedivers.Tests/TurnkeySetupTests.cs"]
+CLIENT_CHECKS = {
+    "Clonedivers": CATALOG_CHECKS + ["Clonedivers.Tests/HellForgeTests.cs",
+                    "Clonedivers.Tests/LauncherUiFixture.cs", "Clonedivers.Tests/AccountSyncTests.cs"],
+    "Clonedivers.Linux": ["Clonedivers.Linux.Tests/LinuxForgePlayerTests.cs"],
+    "Clonedivers.ForgeBridge": ["Clonedivers.ForgeBridge.Tests/GameplayNativeTests.cs",
+                                "Clonedivers.ForgeBridge.Tests/PlayerReviewTests.cs"],
+}
+RELEASE_CHECKS = ["tools/forge-lab/test_scope_ledger.py", "tools/qa-forge-package.sh"]
+APPEARANCE_OWNERS = "R07 C01 C02 C03 C04 C05 C06 C07 C08 C09 W01 W02 W03 W05 W06"
+FLAGS = {
+    "doubleStratagem": "X01", "hellforge06": "X02", "acclamatorTrial": "W03b",
+    "visiblePilotTrial": "W05b", "frvHoverTrial": "C04b", "studBlasterTrial": "C07b",
+    "unverifiedGreeting": "C04", "missingHullFallback": "W04", "matchYourColors": "G08",
+}
+
+
+def describe(path: str) -> tuple[str, list[str]]:
+    """Return owners and test sources. Unknown production files have no implicit owner."""
+    parts = path.split("/")
+    require(all(p and p not in {".", ".."} for p in parts) and "\\" not in path, f"bad source path {path}")
+    if path in CLIENT:
+        return CLIENT[path], CLIENT_CHECKS[parts[0]]
+    if path.startswith("forge-mods/") and len(parts) >= 3 and parts[1] in COMPONENTS:
+        folder = parts[1]
+        if folder == "shared":
+            return COMPONENTS[folder], ["forge-mods/chaos-invasions/tests/chaos_test.c",
+                                        "forge-mods/heavy-seaf-presence/tests/heavy_seaf_test.cpp"]
+        return COMPONENTS[folder], [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"]
+    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[23]\.json", path):
+        return "L01a A07 R08", CATALOG_CHECKS
+    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r3[01]|empire-r(?:59|60))\.json", path):
+        return APPEARANCE_OWNERS, APPEARANCE_CHECKS
+    if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
+                ".gitattributes", ".github/workflows/forge-packages.yml", "docs/STATUS.md",
+                "docs/FORGE-MIGRATION.md", "docs/forge-preset-build25480438.json",
+                "docs/releases/linux-v2.4.0.md", "docs/releases/v2.4.0.md",
+                "tools/qa-forge-package.sh"}:
+        return "Q03 A07", RELEASE_CHECKS
+    if path.startswith(("tools/forge-lab/", "docs/maintenance/")) or parts[0] in {
+            "Clonedivers.Tests", "Clonedivers.ForgeBridge.Tests", "Clonedivers.Linux.Tests"}:
+        require(path.endswith((".cs", ".csproj", ".py", ".csv", ".json", ".md", ".ps1", ".patch",
+                               ".txt", ".sh", ".c", ".pyi")), f"unrecognized test file {path}")
+        return "A02 A07", RELEASE_CHECKS
+    if "/".join(parts[:-1]) in {"tools", "tools/empire-forge"} and parts[-1] in {
+            "build_eweb_visual.py", "verify_lambda_surface.py", "audit-localization-catalogue.py",
+            "wwise-routing-r30-r59.json", "wwise-routing-r31-r60.json", "build-wwise-audio-packs.py", "hd2-bank-rebase.py",
+            "rebase-player-audio.py", "repair-extraction-voices.py", "test-hd2-bank-rebase.py", "test-wwise-routes.py",
+            "verify-wwise-audibility.py", "wwise-audio-packs.md", "wwise_routes.py"}:
+        return APPEARANCE_OWNERS, APPEARANCE_CHECKS
+    if path in {"tools/qa-d12-session.py", "tools/test-qa-d12-session.py"}:
+        return "A02 R06", ["tools/test-qa-d12-session.py"]
+    raise ValueError(f"unowned change {path}")
+
+
+def git(*args: str) -> bytes:
+    return subprocess.check_output(["git", *args], cwd=ROOT, timeout=120)
+
+
+def revision(name: str) -> str:
+    require(bool(re.fullmatch("[a-f0-9]{40}|HEAD", name)), "use an immutable commit or HEAD")
+    return git("rev-parse", "--verify", name + "^{commit}").decode("ascii").strip()
+
+
+def source_delta(base: str, target: str, required: list[str]) -> dict:
+    # Compare only committed trees. Separate current working files can never be
+    # silently attributed to this snapshot. Git's hashes are repository IDs.
+    require(revision(base) == base and revision(target) == target, "unbound revision")
+    def tree(commit):
+        entries = {}
+        for record in git("ls-tree", "-r", "-z", commit).split(b"\0"):
+            if not record:
+                continue
+            info, name = record.split(b"\t", 1)
+            mode, kind, oid = info.decode("ascii").split()
+            entries[name.decode()] = [mode, kind, oid]
+        return entries
+    a, b = tree(base), tree(target)
+    changed = {}
+    for name in sorted(set(a) | set(b)):
+        if a.get(name) == b.get(name):
+            continue
+        owners, tests = describe(name)
+        require(set(owners.split()) <= set(required), f"unsupported owner {name}")
+        if name in b:
+            require(b[name][0] in ("100644", "100755") and b[name][1] == "blob", f"non-file {name}")
+        require(all(t in b and b[t][1] == "blob" for t in tests), f"missing tests for {name}")
+        changed[name] = {"old": a.get(name), "new": b.get(name), "rows": owners.split(),
+                         "tests": {t: b[t][2] for t in tests}}
+    return changed
+
+
+def object_at(commit: str, rel: str) -> dict:
+    return json.loads(git("show", f"{commit}:{rel}"))
+
+
+def pins(commit: str) -> dict:
+    """Follow embedded resource names rather than choosing the largest file name."""
+    import xml.etree.ElementTree as ET
+    result = {}
+    for project in CLIENT_CHECKS:
+        doc = ET.fromstring(git("show", f"{commit}:{project}/{project}.csproj"))
+        names = {}
+        for tag in doc.iter("EmbeddedResource"):
+            logical = tag.attrib.get("LogicalName", "")
+            if logical not in {"Clonedivers.HellForge.Manifest.json", "Clonedivers.HellForge.Empire.Manifest.json",
+                               "Clonedivers.Forge.Gameplay.json"}:
+                continue
+            require(logical not in names, f"duplicate pin in {project}")
+            leaf = tag.attrib["Include"].replace("\\", "/").split("/")[-1]
+            require(bool(re.fullmatch("[a-z0-9.-]+[.]json", leaf)), f"invalid resource in {project}")
+            kind = "empire" if "Empire" in logical else "gameplay" if "Gameplay" in logical else "commandos"
+            require(kind not in names, f"multiple resources for {kind}")
+            names[kind] = "Clonedivers/Resources/" + leaf
+        require(set(names) == {"commandos", "empire", "gameplay"}, f"missing pins for {project}")
+        if result:
+            require(names == result, f"resource mismatch for {project}")
+        result = names
+    return result
+
+
+def resources(commit: str) -> dict:
+    files = pins(commit)
+    catalog = object_at(commit, files["gameplay"])
+    appearance = {m: object_at(commit, files[m])["pack"] for m in ("commandos", "empire")}
+    require(all(x["gameBuild"] == catalog["GameBuild"] for x in appearance.values()), "game version mismatch")
+    return {"source": commit, "resources": files, "catalog": catalog, "identity": identity(catalog),
+            "appearance": appearance}
+
+
+def changed_content(versions: list[dict], flags: dict) -> dict:
+    require(set(flags) == set(FLAGS) and all(v is False for v in flags.values()),
+            "unknown, missing or enabled restricted option")
+    require(len(versions) == 3, "need production, control and candidate")
+    prod, control, latest = versions
+    cfg = policy()
+    require(prod["source"] == cfg["production"]["source"] and control["source"] == cfg["control"]["source"]
+            and all(s["identity"]["match"] == cfg[k]["match"] for s, k in zip(versions, ("production", "control"))),
+            "unexpected baseline")
+    check_identity(latest["identity"], [x["identity"] for x in versions[:2]])
+    require(latest["catalog"]["Order"] == control["catalog"]["Order"] == prod["catalog"]["Order"],
+            "unreviewed mod order")
+    mods = [{a["Id"]: a for a in s["catalog"]["Artifacts"]} for s in versions]
+    require(mods[0].keys() == mods[1].keys() == mods[2].keys(), "unreviewed mod membership")
+    mod_plan = {}
+    for mid, art in mods[2].items():
+        prior = [m[mid] for m in mods]
+        require(len({a.get("Optional", False) for a in prior}) == 1, f"option changed {mid}")
+        require(len({a["Name"] for a in prior}) == 1, f"name changed {mid}")
+        require(len({"gameplay false" in a["Source"].lower() for a in prior}) == 1, f"scope changed {mid}")
+        require(len({v["Version"] for v in prior}) == len({v["ContentHash"] for v in prior})
+                == len({v["Sha256"] for v in prior}), f"version, bytes or Forge identity mismatched for {mid}")
+        folder = next((k for k in MOD_TEST if art["Url"].rsplit("/", 1)[-1].casefold().startswith(k+"-")), None)
+        if mid == "local.heavy-seaf-presence":
+            folder = "heavy-seaf-presence"
+        changed = art != prior[0]
+        require(not changed or folder in MOD_TEST, f"unowned archive {mid}")
+        owners = COMPONENTS[folder].split() if folder else ["L01a"]
+        tests = ([f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"] if folder else []) + CATALOG_CHECKS
+        mod_plan[mid] = {"artifact": art, "previous": [x["Sha256"] for x in prior[:2]], "rows": owners,
+                         "tests": tests, "fromControl": art != prior[1], "fromProduction": changed}
+    appearance_plan = {}
+    for mode in ("commandos", "empire"):
+        packs = [v["appearance"][mode] for v in versions]
+        hashes = [{f["sha256"] for f in p["files"]} for p in packs]
+        files = {}
+        for row in packs[2]["files"]:
+            key, size = row["sha256"], row["size"]
+            require(bool(re.fullmatch(r"[0-9a-f]{64}", key)) and type(size) is int and size >= 0, "bad asset")
+            require(size == files.get(key, size), "ambiguous asset size")
+            files[key] = size
+        require(packs[2]["options"] == packs[1]["options"], f"unreviewed pack defaults {mode}")
+        appearance_plan[mode] = {
+            "version": packs[2]["version"], "files": files, "manifest": latest["resources"][mode],
+            "defaults": packs[2]["options"], "rows": APPEARANCE_OWNERS.split(), "tests": APPEARANCE_CHECKS,
+            "fromControl": sorted(hashes[2]-hashes[1]), "fromProduction": sorted(hashes[2]-hashes[0]),
+            "removedSinceControl": sorted(hashes[1]-hashes[2]), "removedSinceProduction": sorted(hashes[0]-hashes[2]),
+            "content": digest(packs[2]),
+        }
+    return {"mods": mod_plan, "packs": appearance_plan, "mandatoryOff": dict(flags),
+            "identities": [v["identity"] for v in versions],
+            "catalog": digest(latest["catalog"]), "order": latest["catalog"]["Order"]}
+
+
+def snapshot() -> dict:
+    scope = baseline_scope()
+    config = policy()
+    current = revision("HEAD")
+    commits = [config[k]["source"] for k in ("production", "control")] + [current]
+    full = scope["routes"]["full"]
+    sources = source_delta(commits[0], current, full["required"])
+    control_paths = set(source_delta(commits[1], current, full["required"]))
+    for path, item in sources.items():
+        item["fromControl"] = path in control_paths
+    history = [resources(h) for h in commits]
+    full.update({"baseline": commits[1], "production": commits[0], "revision": current,
+                 "changedSources": sources, "changesRelativeToControl": sorted(control_paths),
+                 "content": changed_content(history, {k: False for k in FLAGS})})
+    scope["routes"]["repair"].update({
+        "baseline": commits[0], "references": config["production"]["releases"],
+        "backports": [], "suspended": True, "reason": "No separately isolated, rebuilt and qualified repair.",
+        "identity": history[0]["identity"], "publishedDefaults": history[0]["catalog"]["Order"],
+        "excludedFullPayloads": sorted(sources),
+    })
+    return scope
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    doc = snapshot()
+    save_once(args.out, doc)
+    print("Scope", digest(doc), "source", doc["routes"]["full"]["revision"], "release held")
