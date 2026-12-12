@@ -164,7 +164,13 @@ def packets(proc, src, seconds, wav, meta, running):
     frames = 0
     reader = meta.get("reader")
     last_poll = start
-    next_position = None
+    previous_position = previous_count = None
+    if reader is not None:
+        # Process-loopback virtual devices can repeat a constant position. Track
+        # that separately so it cannot evict actual clock and flag incidents.
+        device = meta["devicePosition"] = dict(packets=0, zeroPositions=0, repeated=0,
+                                             continuous=0, otherSteps=0)
+        meta["deviceSteps"] = deque(maxlen=32)
     meta.update(packets=0, gaps=[], trimmedFrames=0, discontinuities=[], timestampErrors=0)
     while frames < target:
         if running is not None and not running():
@@ -199,14 +205,24 @@ def packets(proc, src, seconds, wav, meta, running):
             # WASAPI reports QPC in 100 ns units. perf_counter uses QPC on Windows.
             at = round((qpc.value * 100 - start) * 48000 / 1e9)
             if reader is not None:
-                # Device positions diagnose starvation. They never replace QPC or
-                # authorize bridging a gap, even when device positions are contiguous.
-                step = None if next_position is None else pos.value - next_position
-                next_position = pos.value + n
-                if abs(at - frames) > 3 or flags.value & 1 or step:
+                # Only QPC and the WASAPI flags determine timing. A repeated
+                # device position is advisory even if it is nonzero throughout.
+                device["packets"] += 1
+                device["zeroPositions"] += int(pos.value == 0)
+                if previous_position is not None:
+                    step = pos.value - previous_position - previous_count
+                    if pos.value == previous_position:
+                        device["repeated"] += 1
+                    elif step == 0:
+                        device["continuous"] += 1
+                    else:
+                        device["otherSteps"] += 1
+                        meta["deviceSteps"].append(dict(frame=frames, deviceDeltaFrames=step))
+                previous_position, previous_count = pos.value, n
+                if abs(at - frames) > 3 or flags.value & 1:
                     reader["anomalyCount"] += 1
                     meta["anomalies"].append(dict(frame=frames, qpcDeltaFrames=at-frames,
-                                                  deviceDeltaFrames=step, flags=flags.value,
+                                                  flags=flags.value,
                                                   packetFrames=n, pollIntervalNs=interval))
             if abs(at - frames) <= 3:
                 at = frames

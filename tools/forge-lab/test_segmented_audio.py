@@ -156,6 +156,8 @@ class SegmentsTests(unittest.TestCase):
         meta.update(reader=dict(requestedBufferMs=500, capacityFrames=9600, anomalyCount=3),
                     anomalies=[dict(frame=3*sc.RATE-50, qpcDeltaFrames=70),
                                dict(frame=27*sc.RATE, qpcDeltaFrames=50)])
+        meta.update(devicePosition=dict(packets=1816, repeated=1815, zeroPositions=1816,
+                                        continuous=0, otherSteps=0), deviceSteps=[])
         self.broken_stream(pid, exe, duration, ring, meta, running)
 
     def test_buffered_partial_or_metadata_only_always_denied(self):
@@ -194,6 +196,9 @@ class SegmentsTests(unittest.TestCase):
             path = self.rec.wait("clean")
         result = json.loads(path.with_suffix(".json").read_bytes())
         self.assertEqual(result["readerAnomalies"], [])
+        self.assertEqual(result["readerDevicePosition"]["repeated"], 1815)
+        self.assertEqual(result["readerDeviceSteps"], [])
+        self.assertFalse(result["readerDeviceHistoryTruncated"])
         self.assertEqual(result["status"], "complete")
         self.assertEqual(result["reader"]["capacityFrames"], 9600)
 

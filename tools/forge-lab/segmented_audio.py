@@ -326,8 +326,16 @@ class Segments:
             start = item["frame"]
             if start < end and start + max(0, item["qpcDeltaFrames"]) >= first:
                 incidents.append(dict(item, frame=start-first))
-        return dict(reader=reader, readerWindowStartFrame=first, readerAnomalies=incidents,
-                    readerHistoryTruncated=reader["anomalyCount"] > len(history))
+        result = dict(reader=reader, readerWindowStartFrame=first, readerAnomalies=incidents,
+                      readerHistoryTruncated=reader["anomalyCount"] > len(history))
+        if "devicePosition" in src:
+            device = dict(src["devicePosition"])
+            steps = list(src["deviceSteps"])
+            result.update(readerDevicePosition=device,
+                          readerDeviceSteps=[dict(row, frame=row["frame"]-first) for row in steps
+                                             if first <= row["frame"] < end],
+                          readerDeviceHistoryTruncated=device["otherSteps"] > len(steps))
+        return result
 
     def _dropped(self, job, reason, gaps=(), cuts=()):
         if self.buffer_ms is None:

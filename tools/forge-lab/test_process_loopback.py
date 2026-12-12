@@ -41,6 +41,39 @@ class LoopbackTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 backend.stream_process(0, None, 1, None, {}, args[0], buffer_ms=args[1])
 
+    def test_constant_device_position_cannot_mask_clock_gap_or_discontinuity(self):
+        from collections import deque
+        for constant in (0, 9200):
+            frames = iter(range(1816))
+
+            def invoke(client, slot, types, *args):
+                if slot == 5:
+                    args[0]._obj.value = 480
+                elif slot == 3:
+                    index = next(frames)
+                    # One missing 10 ms interval, then a flagged packet. All
+                    # 1815 repeated device positions must stay out of the queue.
+                    sample = index + int(index >= 10)
+                    flags = 3 if index == 11 else 2
+                    for ptr, value in zip(args[1:], [480, flags, constant, 10_000_000 + sample*100000]):
+                        ptr._obj.value = value
+                else:
+                    self.assertEqual(slot, 4)
+
+            meta = dict(startNs=10**9, reader=dict(maxPollIntervalNs=0, anomalyCount=0), anomalies=deque(maxlen=128))
+            sink = Mock()
+            with patch.object(backend, "invoke", invoke), patch.object(backend.time, "perf_counter_ns",
+                    return_value=10**9), patch.object(backend, "kernel") as api:
+                api.WaitForSingleObject.return_value = 258
+                backend.packets(None, None, 18.17, sink, meta, lambda: True)
+            self.assertEqual(meta["devicePosition"], dict(packets=1816, zeroPositions=0 if constant else 1816,
+                                                          repeated=1815, continuous=0, otherSteps=0))
+            self.assertFalse(meta["deviceSteps"])
+            self.assertEqual(meta["reader"]["anomalyCount"], 2)
+            self.assertEqual([a["frame"] for a in meta["anomalies"]], [4800, 5760])
+            self.assertEqual(meta["gaps"], [[4800, 5280]])
+            self.assertEqual(meta["discontinuities"], [5760])
+
     def test_contiguous_device_positions_do_not_cover_qpc_gap(self):
         # A three-frame clock wobble remains within the original tolerance.
         # A subsequent four-frame gap and backward step must stay invalid.
@@ -67,7 +100,9 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual(meta["gaps"], [[960, 964]])
         self.assertEqual(meta["discontinuities"], [1444, 1920])
         self.assertEqual(meta["trimmedFrames"], 4)
-        self.assertEqual([a["deviceDeltaFrames"] for a in meta["anomalies"]], [0, 0, 80])
+        self.assertEqual([a["deviceDeltaFrames"] for a in meta["deviceSteps"]], [80])
+        self.assertEqual(meta["devicePosition"]["continuous"], 3)
+        self.assertFalse(any("deviceDeltaFrames" in a for a in meta["anomalies"]))
         self.assertEqual([a["qpcDeltaFrames"] for a in meta["anomalies"]], [4, -4, 0])
         self.assertEqual(sum(len(c.args[0]) for c in sink.writeframesraw.call_args_list), 2400 * 4)
 
