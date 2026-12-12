@@ -80,23 +80,7 @@ static void CarbonAbiTests51(HfApi* api)
     CHECK(ChaosCargoSafeForPeers(gb,CHAOS_BUGS,1));
     peers[1]=0;SetMockLobbyPeers(1,peers);ReconcilePeers(gb);role=HF_SESSION_SOLO;
     g_test_ship_meta=TestDefaultShipMeta;g_test_mount_table=TestDefaultMountTable;
-    /* Exact child identity only, including repeated calls and unreadable manager IDs. */
-    api->hook_function=MockHookFunction;CHECK(ChaosInitNativeBeaconHook(api,self));
-    g_pins_ok=1;ChaosRefreshEmSnapshot(gb,clock_state.age);float pos[3]={250,250,10};
-    CHECK(ChaosSpawnNativeBeacon(gb,1,pos,100));CHECK(ChaosSpawnNativeBeacon(gb,0,pos,100));
-    CHECK(CHAOS_BALL_NET_STRIDE==40 && g_last_spawned_resource==CHAOS_ENTITY_STRATAGEM_BALL);
-    uint8_t mgr[0x80]={0},desc[24]={0};uintptr_t dp=(uintptr_t)desc,ds=(uintptr_t)&dp;
-    uint32_t count=1,child=g_chaos_beacons.slots[0].beacon_entity;
-    CHECK(child!=g_chaos_beacons.slots[0].ball_entity);memcpy(mgr+0x38,&count,4);memcpy(mgr+0x60,&ds,8);memcpy(desc+8,&child,4);
-    unsigned originals=g_mock_orig_activate_calls;
-    for(int i=0;i<2;++i)CHECK(!ChaosHookActivateStratagemBeacon(mgr,0,0,pos,NULL,g_chaos_beacons.slots[0].strat_type,0,0,0,0));
-    CHECK(g_mock_orig_activate_calls==originals);
-    ++child;memcpy(desc+8,&child,4);
-    CHECK(ChaosHookActivateStratagemBeacon(mgr,0,0,pos,NULL,0x3E,0,0,0,0)==0xCAFEBABE12345678ULL);
-    CHECK(ChaosHookActivateStratagemBeacon(mgr,1,0,pos,NULL,0x3E,0,0,0,0)==0xCAFEBABE12345678ULL);
-    CHECK(ChaosHookActivateStratagemBeacon(mgr,0,0,pos,NULL,HF_STRATAGEM_REINFORCEMENT_BEACON,0,0,0,0)==0xCAFEBABE12345678ULL);
-    unsigned removed=g_remove_entity_calls;ChaosServiceNativeBeacons(gb,101,1);CHECK(g_remove_entity_calls==removed+4);
-    CHECK(!g_chaos_beacons.slots[0].active && !g_chaos_beacons.slots[1].active);
+    CHECK(!g_mock_installed_beacon_detour && !beacon_spawn_logs);
 }
 static void CarbonPolicyTests51(void)
 {

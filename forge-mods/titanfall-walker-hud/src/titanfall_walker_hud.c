@@ -1,4 +1,4 @@
-/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.6)
+/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.7)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 17+ (built against SDK v20).
  *
  * Client-side per-player Titanfall-inspired walker cockpit visor HUD (HfScreen / HfDraw)
@@ -242,6 +242,9 @@ static struct {
     uint32_t walker_ref;
     uint32_t walker_entity;
     int32_t pelvis_node;
+    uint64_t walker_resource;
+    uint32_t fallback_generation;
+    uint32_t fallback_retry;
 
     int mounted_prev;
     int first_person;
@@ -643,13 +646,15 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
                 uintptr_t hm_recs = 0u, hm_ext = 0u;
                 if (TfhReadU32(hm + TFH_HM_COUNT_OFFSET, &hm_cnt) &&
                     TfhMapFind(hm, TFH_HM_ENTITY_MAP, target_walker_ent, &hm_idx) && hm_idx < hm_cnt) {
-                    if (TfhReadPtr(hm + TFH_HM_RECORDS_PTR, &hm_recs) && hm_recs >= 0x10000u) {
-                        (void)TfhRead(hm_recs + (uintptr_t)hm_idx * TFH_HM_RECORD_STRIDE + TFH_HM_HEALTH_OFFSET,
-                                      &next.hull_hp, sizeof(next.hull_hp));
-                    }
-                    if (TfhReadPtr(hm + TFH_HM_EXT_PTR, &hm_ext) && hm_ext >= 0x10000u) {
-                        (void)TfhRead(hm_ext + (uintptr_t)hm_idx * TFH_HM_EXT_STRIDE + TFH_HM_HEALTH_OFFSET,
-                                      &next.hull_max_hp, sizeof(next.hull_max_hp));
+                    int32_t hp, maximum;
+                    if (TfhReadPtr(hm + TFH_HM_RECORDS_PTR, &hm_recs) && hm_recs >= 0x10000u &&
+                        TfhRead(hm_recs + (uintptr_t)hm_idx * TFH_HM_RECORD_STRIDE + TFH_HM_HEALTH_OFFSET,
+                                &hp, sizeof(hp)) && hp >= 0 &&
+                        TfhReadPtr(hm + TFH_HM_EXT_PTR, &hm_ext) && hm_ext >= 0x10000u &&
+                        TfhRead(hm_ext + (uintptr_t)hm_idx * TFH_HM_EXT_STRIDE + TFH_HM_HEALTH_OFFSET,
+                                &maximum, sizeof(maximum)) && maximum > 0) {
+                        next.hull_hp = hp;
+                        next.hull_max_hp = maximum;
                     }
                 }
             }
@@ -665,7 +670,8 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
                     float vel[3] = {0.0f, 0.0f, 0.0f};
                     if (TfhRead(mm_recs + (uintptr_t)mm_idx * TFH_MM_RECORD_STRIDE, vel, sizeof(vel)) &&
                         isfinite(vel[0]) && isfinite(vel[1]) && isfinite(vel[2])) {
-                        next.speed_mps = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+                        next.speed_mps = hypotf(vel[0], vel[1]);
+                        next.speed_valid = isfinite(next.speed_mps);
                     }
                 }
             }
@@ -687,7 +693,7 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
                             if (ce == 0u || ce == 0xFFFFFFFFu) continue;
                             int32_t cap = fn_cap ? fn_cap(NULL, ce) : 0;
                             int32_t rnd = fn_rounds(wmgr, ce);
-                            if (cap <= 0 && rnd <= 0) continue;
+                            if (rnd < 0 || (cap <= 0 && rnd == 0)) continue;
                             uint32_t slot_i = next.mount_count++;
                             next.mounts[slot_i].present = 1u;
                             next.mounts[slot_i].rounds = rnd >= 0 ? rnd : 0;
@@ -1053,7 +1059,7 @@ static int TfhIsVkDown(uint32_t vk)
 
 /* A live graph link is not a vehicle identity. Unit references can be
  * recycled before the cached pose pointer or spawn slot is replaced. */
-static int TfhCurrentUnit(uintptr_t unit, uint32_t reference, int rider)
+static int TfhCurrentUnit(uintptr_t unit, uint32_t reference, uint64_t expected)
 {
     uint32_t observed = 0u;
     uintptr_t resource_ptr = 0u;
@@ -1061,7 +1067,7 @@ static int TfhCurrentUnit(uintptr_t unit, uint32_t reference, int rider)
     if (!unit || !reference || !TfhReadU32(unit + TFH_UNIT_REF_OFFSET, &observed) ||
         observed != reference || !TfhReadPtr(unit + TFH_UNIT_RES_PTR_OFFSET, &resource_ptr) ||
         !TfhRead(resource_ptr, &resource, sizeof(resource))) return 0;
-    return rider ? resource == TFH_RES_HELLDIVER_AVATAR : TfhIsWalkerResource(resource);
+    return resource == expected && (resource == TFH_RES_HELLDIVER_AVATAR || TfhIsWalkerResource(resource));
 }
 
 /* Resolves the walker Unit* that avatar_graph->link_parent points into (via tracked HF_ON_SPAWN slots or bounded scan). */
@@ -1071,20 +1077,35 @@ static uintptr_t TfhResolveMountedWalker(uintptr_t world, uintptr_t avatar_link,
     if (avatar_link < 0x10000u || !g_lookupUnit) return 0u;
 
     /* 1. Fast O(1) check against cached walker_unit */
+    uintptr_t fallback = 0u;
     if (g_cam.walker_ref != 0u) {
         uintptr_t wu = g_lookupUnit(g_cam.walker_ref);
-        uintptr_t wg = wu == g_cam.walker_unit && TfhCurrentUnit(wu, g_cam.walker_ref, 0)
+        uintptr_t wg = wu == g_cam.walker_unit && TfhCurrentUnit(wu, g_cam.walker_ref, g_cam.walker_resource)
             ? TfhUnitGraph(wu) : 0u;
         uintptr_t wwposes = 0u;
         if (wg && TfhReadPtr(wg + TFH_GRAPH_WORLD_POSES, &wwposes) && wwposes == avatar_link) {
-            if (out_entity) *out_entity = g_cam.walker_entity;
-            return wu;
+            if (g_cam.walker_entity) {
+                if (out_entity) *out_entity = g_cam.walker_entity;
+                return wu;
+            }
+            /* A late join may resolve the chassis before the spawn event.
+             * Retry existing tracked slots on a notification, or every 30
+             * frames if the entity descriptor arrived after its event.
+             * Do not scan the world again while this link still matches. */
+            fallback = wu;
         }
     }
 
     /* 2. Check HF_ON_SPAWN tracked walker slots via EntityManager */
     TfhWalkerSlot snap[TFH_MAX_TRACKED_WALKERS];
     AcquireSRWLockShared(&g_walkerLock);
+    if (fallback && g_cam.fallback_generation == g_walkerGen && g_cam.fallback_retry) {
+        g_cam.fallback_retry--;
+        ReleaseSRWLockShared(&g_walkerLock);
+        return fallback;
+    }
+    g_cam.fallback_generation = g_walkerGen;
+    g_cam.fallback_retry = 29u;
     memcpy(snap, g_walkerSlots, sizeof(snap));
     ReleaseSRWLockShared(&g_walkerLock);
 
@@ -1096,11 +1117,12 @@ static uintptr_t TfhResolveMountedWalker(uintptr_t world, uintptr_t avatar_link,
             if (!TfhReadEntityDescById(em, snap[i].entity, &wd) || wd.reference == 0u ||
                 wd.resource != snap[i].entity_res) continue;
             uintptr_t wu = g_lookupUnit(wd.reference);
-            uintptr_t wg = TfhCurrentUnit(wu, wd.reference, 0) ? TfhUnitGraph(wu) : 0u;
+            uintptr_t wg = TfhCurrentUnit(wu, wd.reference, wd.resource) ? TfhUnitGraph(wu) : 0u;
             uintptr_t wwposes = 0u;
             if (wg && TfhReadPtr(wg + TFH_GRAPH_WORLD_POSES, &wwposes) && wwposes == avatar_link) {
                 g_cam.walker_unit = wu;
                 g_cam.walker_ref = wd.reference;
+                g_cam.walker_resource = wd.resource;
                 g_cam.walker_entity = wd.entity;
                 g_cam.pelvis_node = TfhFindNodeByHash(wu, TFH_NODE_HASH_WALKER_PELVIS);
                 if (out_entity) *out_entity = wd.entity;
@@ -1108,6 +1130,8 @@ static uintptr_t TfhResolveMountedWalker(uintptr_t world, uintptr_t avatar_link,
             }
         }
     }
+
+    if (fallback) return fallback;
 
     /* 3. Bounded world-tail scan fallback (at most 128 tail units if walker spawned before mod live-load) */
     uint32_t count = 0u;
@@ -1129,6 +1153,7 @@ static uintptr_t TfhResolveMountedWalker(uintptr_t world, uintptr_t avatar_link,
                 TfhReadU32(wu + TFH_UNIT_REF_OFFSET, &uref) && uref != 0u && g_lookupUnit(uref) == wu) {
                 g_cam.walker_unit = wu;
                 g_cam.walker_ref = uref;
+                g_cam.walker_resource = res;
                 g_cam.walker_entity = 0u;
                 g_cam.pelvis_node = TfhFindNodeByHash(wu, TFH_NODE_HASH_WALKER_PELVIS);
                 return wu;
@@ -1194,7 +1219,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
         return;
     }
     uintptr_t avatar_unit = g_lookupUnit(gt.avatar_ref);
-    if (!TfhCurrentUnit(avatar_unit, gt.avatar_ref, 1)) {
+    if (!TfhCurrentUnit(avatar_unit, gt.avatar_ref, TFH_RES_HELLDIVER_AVATAR)) {
         TfhResetCameraCache();
         return;
     }
@@ -1217,7 +1242,15 @@ static void TfhApplyCameraAndTelemetryStep(void)
         return;
     }
 
+    /* A recycled descriptor must not continue supplying the old walker.
+     * Keep the linked chassis for optics, but requalify its telemetry. */
+    if (g_cam.walker_entity && gt.walker_entity == g_cam.walker_entity &&
+        (gt.walker_ref != g_cam.walker_ref || gt.walker_res != g_cam.walker_resource)) {
+        g_cam.walker_entity = 0u;
+        g_cam.fallback_retry = 0u;
+    }
     uint32_t prior_ref = g_cam.walker_ref;
+    uint64_t prior_resource = g_cam.walker_resource;
     uint32_t walker_ent = 0u;
     uintptr_t walker_unit = TfhResolveMountedWalker(world, avatar_link, &walker_ent);
     if (!walker_unit) {
@@ -1271,7 +1304,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
         }
         return;
     }
-    if (g_cam.mounted_prev && prior_ref != g_cam.walker_ref) {
+    if (g_cam.mounted_prev && (prior_ref != g_cam.walker_ref || prior_resource != g_cam.walker_resource)) {
         TfhResetCameraCache();
         return;
     }
@@ -1552,6 +1585,11 @@ static void TfhApplyCameraAndTelemetryStep(void)
     TfhPoseTelemetry pt;
     memset(&pt, 0, sizeof(pt));
     pt.mounted = 1;
+    pt.avatar_entity = gt.avatar_entity;
+    pt.avatar_ref = gt.avatar_ref;
+    pt.walker_entity = walker_ent;
+    pt.walker_ref = g_cam.walker_ref;
+    pt.walker_resource = g_cam.walker_resource;
     pt.optics_ready = 1;
     pt.is_atst = is_atst;
     pt.first_person = applied_fp;
@@ -1632,7 +1670,11 @@ static int TfhDrawScreen(void* user, const HfDraw* draw, const HfInput* input, f
     TfhSnapshotAllTelemetry(&gt, &pt);
     /* A new rider/vehicle pose can precede the independent game tick.
      * Do not paint the previous hull or its ammunition over this vehicle. */
-    if (gt.walker_entity != (uint32_t)InterlockedCompareExchange(&g_activeWalkerEntity, 0, 0)) {
+    if (!pt.walker_entity || !pt.walker_ref || !pt.avatar_entity || !pt.avatar_ref ||
+        gt.walker_entity != pt.walker_entity || gt.walker_ref != pt.walker_ref ||
+        gt.walker_res != pt.walker_resource ||
+        gt.avatar_entity != pt.avatar_entity || gt.avatar_ref != pt.avatar_ref ||
+        gt.walker_entity != (uint32_t)InterlockedCompareExchange(&g_activeWalkerEntity, 0, 0)) {
         memset(&gt, 0, sizeof(gt));
     }
 
@@ -1771,7 +1813,7 @@ static void TfhTryInstallHooks(void)
     if (g_hf->set_status) {
         g_hf->set_status(g_mod, "ready (AT-TE tactical visor + F7 1P/3P optics)");
     }
-    g_hf->log(g_mod, "titanfall-walker-hud v0.1.6: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
+    g_hf->log(g_mod, "titanfall-walker-hud v0.1.7: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
               g_hookedRva, g_screenId, g_opts.dual_view_vk);
 }
 

@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.6.
+/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.7.
  * Exercises:
  *   1. INI parsing, UTF-8 BOM, bounds clamping, and VK_F8 (0x77) editor collision refusal.
  *   2. Compass heading [0..360), pitch [-89..+89], and signed shortest hull-vs-look delta wrap.
@@ -1344,6 +1344,100 @@ static void TestRecycledMountAndRider(void)
     }
 }
 
+static void TestLateSpawnAndUnavailableReadouts(void)
+{
+    for (unsigned w = 0; w < 4; ++w) {
+        ResetHarness(kTfhWalkerResources[w], 198u, 2.06f);
+        TfhClearWalkers();
+        g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+        g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+        TfhStepDetour(NULL);
+        CHECK(g_screen_open_state && !g_activeWalkerEntity, "late spawn starts with fallback optics only");
+        HfSpawnEvent sp = {{sizeof(sp), HF_ON_SPAWN, 1}, 0x2002u, 0x44u, kTfhWalkerResources[w], 1u};
+        g_ev_spawn((HfMod*)&g_mod_obj, &sp, NULL);
+        TfhStepDetour(NULL);
+        g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+        TfhGameTelemetry known;
+        TfhSnapshotGameTelemetry(&known);
+        CHECK(g_activeWalkerEntity == 0x2002 && known.walker_ref == g_u_walker.ref &&
+              known.hull_hp == 1350 && known.mount_count == 2, "delayed notification restores exact vehicle data");
+    }
+    ResetHarness(kTfhWalkerResources[0], 198u, 2.06f);
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    g_u_walker.res_storage = kTfhWalkerResources[1];
+    TfhStepDetour(NULL);
+    CHECK(!g_activeWalkerEntity, "changed chassis with matching reference gets no previous readings");
+    TfhEntityDescriptor later = {kTfhWalkerResources[1], 0x2002u, g_u_walker.ref, 0x44u, 1u};
+    HfSpawnEvent new_sp = {{sizeof(new_sp), HF_ON_SPAWN, 1}, 0x2002u, 0x44u, kTfhWalkerResources[1], 1u};
+    g_ev_spawn((HfMod*)&g_mod_obj, &new_sp, NULL);
+    TfhStepDetour(NULL);
+    CHECK(!g_activeWalkerEntity, "new event before matching descriptor remains pending");
+    memcpy(g_mock_em + TFH_EM_DESCRIPTORS + 2u * TFH_EM_DESC_STRIDE, &later, sizeof(later));
+    for(int i=0;i<29;i++) TfhStepDetour(NULL);
+    CHECK(!g_activeWalkerEntity, "no per-frame tracked rescan during descriptor delay");
+    TfhStepDetour(NULL);
+    CHECK(g_activeWalkerEntity == 0x2002, "bounded retry picks up delayed descriptor without repeat event");
+    ResetHarness(kTfhWalkerResources[0], 198u, 2.06f);
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    HfDraw draw;
+    memset(&draw, 0, sizeof(draw));
+    draw.size = sizeof(draw);
+    draw.width = 1920.0f;
+    draw.height = 1080.0f;
+    draw.pixels = 1.0f;
+    draw.rect = DrawRect;
+    draw.lines = DrawLines;
+    draw.polygon = DrawPolygon;
+    draw.circle = DrawCircle;
+    draw.text = DrawTextFn;
+    draw.text_width = DrawTextWidth;
+    draw.clip_push = DrawClipPush;
+    draw.clip_pop = DrawClipPop;
+
+    HfInput in;
+    memset(&in, 0, sizeof(in));
+    in.size = sizeof(in);
+
+
+    TfhGameTelemetry good;
+    TfhSnapshotGameTelemetry(&good);
+    for (int i=0;i<6;i++) {
+        TfhGameTelemetry stale = good;
+        if (i==0) stale.walker_entity++;
+        if (i==1) stale.walker_ref++;
+        if (i==2) stale.avatar_entity++;
+        if (i==3) stale.avatar_ref++;
+        if (i==4) memset(&stale,0,sizeof(stale));
+        if (i==5) stale.walker_res=kTfhWalkerResources[1];
+        TfhPublishGameTelemetry(&stale);
+        memset(&g_draw_stats, 0, sizeof(g_draw_stats));
+        g_registered_screen.draw(NULL, &draw, &in, 0.10f);
+        CHECK(!SeenDrawText("1350") && !SeenDrawText("750 / 1000") && !SeenDrawText("05.0 M/S"),
+              "stale identity never paints previous vehicle data");
+        CHECK(SeenDrawText("ARMOR INTEGRITY --") && SeenDrawText("VEL   --.- M/S") &&
+              SeenDrawText("TELEMETRY UNAVAILABLE") && !SeenDrawText("READY") && !SeenDrawText("HULL CRITICAL"),
+              "missing telemetry is neither healthy, stationary, ready nor critical");
+    }
+    float vertical[3] = {0.0f,0.0f,8.0f};
+    memcpy(g_mock_mm_recs + TFH_MM_RECORD_STRIDE, vertical, sizeof(vertical));
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    memset(&g_draw_stats, 0, sizeof(g_draw_stats));
+    g_registered_screen.draw(NULL, &draw, &in, 0.10f);
+    CHECK(SeenDrawText("VEL   00.0 M/S"), "vertical-only movement has measured zero ground speed");
+    g_cell_motion_mgr = 0;
+    memset(g_mock_hm + TFH_HM_RECORDS_PTR, 0, sizeof(uintptr_t));
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    memset(&g_draw_stats, 0, sizeof(g_draw_stats));
+    g_registered_screen.draw(NULL, &draw, &in, 0.10f);
+    CHECK(SeenDrawText("ARMOR INTEGRITY --") && SeenDrawText("VEL   --.- M/S") &&
+          SeenDrawText("750 / 1000") && !SeenDrawText("HULL CRITICAL"),
+          "partial reads retain known fields without a false zero or damage warning");
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = (argc > 1) ? argv[1] : "";
@@ -1351,6 +1445,7 @@ int main(int argc, char** argv)
     TestHudAppearsBeforeCameraDiscovery();
     TestAtteHudLifecycleTelemetryAndAtstGate();
     TestRecycledMountAndRider();
+    TestLateSpawnAndUnavailableReadouts();
     TestDualViewFirstPersonRaycastAndRestore();
     TestRelocated4096EntityManagerRaycastStrideAndPeerCoexistence();
     TestConcurrentTelemetryAndCustomWalkerLocks();
@@ -1360,6 +1455,6 @@ int main(int argc, char** argv)
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.1.6 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.1.7 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }

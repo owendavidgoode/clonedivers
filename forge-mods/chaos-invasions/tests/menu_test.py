@@ -222,6 +222,37 @@ e.stingray={
         set_local_rotation=function(u,n,q) check(type(n)=='number' and n>=1); rotations=rotations+1; u.rot=q end,
     },
 }
+local packets={}
+local markers={created=0,freed=0,blue=0,red=0,delivered=0}
+e.stingray.Color=function(a,r,g,b)return {a,r,g,b}end
+e.stingray.World.create_line_object=function(w,through)
+    assert(w==main_world and through==false);markers.created=markers.created+1;return {w=w}
+end
+e.stingray.World.destroy_line_object=function(w,l)
+    if not is_listed(w) then stale_touches=stale_touches+1 end
+    assert(l.w==w);markers.freed=markers.freed+1
+end
+e.stingray.LineObject={
+    reset=function(l) l.count=0 end,
+    add_line=function(l,c,a,b)
+        assert(is_listed(l.w))
+        if c[1]==0 then
+            assert(c[2]==0 and c[3]==0 and c[4]==0 and a[3]==-5000 and b[3]==-5000)
+            l.count=l.count+1;l.hide=true;return
+        end
+        assert(c[1]==255);l.hide=false
+        if b[3]-a[3]>170 and l.count%25==0 then
+            if c[2]>c[4] then markers.red=markers.red+1;markers.rxyz=a
+            else markers.blue=markers.blue+1;markers.bxyz=a end
+        end
+        l.count=l.count+1
+    end,
+    dispatch=function(w,l)
+        assert(w==l.w and w==main_world and l.count<=200 and l.count%25==0)
+        packets[l]=not l.hide
+        markers.delivered=markers.delivered+1
+    end
+}
 allow_sortie_io=true
 -- Pre-registration (active_session == nil): must NOT open ChaosAirSorties.values or fall back to disk read()
 other.stingray=e.stingray
@@ -237,17 +268,22 @@ sortie_text='session=123\nstate=4\n'..
     's=3,ywing,170.0,0.0,64.0,0.0,0.0,46.0,-150.0,0.0,68.0,1.95\n'
 for _=1,6 do e.update(1/60) end
 check(#spawned==3)
-check(receipt_text=='session=123\ns=1,arc170\ns=2,vulture\ns=3,ywing\ncomplete\n')
+check(not receipt_text:find('visual='))
+check(markers.blue>0 and markers.red>0 and markers.blue==2*markers.red)
+check(markers.bxyz[3]==10 and markers.rxyz[3]==8)
+check(markers.created==1 and markers.delivered>0)
 check(spawned[1].hash=='fb909f602a347374')
 check(spawned[2].hash=='5da3526b21f1dc24')
 check(spawned[3].hash=='4e401cc877093220') -- Y-Wing falls back to the resident stock Eagle-1 BTL-B unit
 for _=1,25 do e.update(1/60) end
+check(receipt_text=='session=123\nvisual=1,arc170\nvisual=2,vulture\nvisual=3,ywing\ncomplete\n')
 check(moves>=75 and rotations>=75) -- 3 aircraft x 26 animated frames each (1-based node=1)
 local p1=spawned[1].pos
 check(p1[1]>-170 and p1[1]<150 and p1[3]<66 and p1[3]>30) -- diving along the low-altitude spline
 check(#spawned==3) -- already-seen seqs never respawn
 for _=1,120 do e.update(1/60) end
 check(receipt_text=='session=123\ncomplete\n')
+for _,lit in pairs(packets) do check(not lit) end
 check(destroyed==3) -- each aircraft auto-destroys after dur_s
 check(#spawned==3)
 -- Zero-node unit (num_scene_graph_items <= 0) is destroyed immediately on spawn and never passed to set_local_position
@@ -270,6 +306,7 @@ check(destroyed==4 and live[spawned[5]]==true)
 sortie_text='session=123\nstate=0\n'
 for _=1,6 do e.update(1/60) end
 check(destroyed==5 and live[spawned[5]]==nil)
+for _,lit in pairs(packets) do check(not lit) end
 -- World switch while old world still exists: aircraft destroyed in their (listed) world
 sortie_text='session=123\nstate=4\ns=6,vulture,0.0,-170.0,66.0,0.0,0.0,42.0,0.0,150.0,68.0,5.0\n'
 for _=1,6 do e.update(1/60) end
@@ -348,6 +385,75 @@ check(live[climb_a]==true and climb_a.pos[1]>100 and climb_a.pos[3]>100)
 -- Advance another 1.6s (96 frames): all 8 aircraft finish & clean up cleanly!
 for _=1,96 do e.update(1/60) end
 check(destroyed==destroyed_50+8)
+for _=1,65 do e.update(1/60) end
+check(stale_touches==0 and markers.created==markers.freed+1)
+local function trial(seq,kind)
+    sortie_text='session=123\nstate=4\ns='..seq..','..kind..',-420,0,172,448,-336.2,98.7,650,0,292,4.20\n'
+    for _=1,32 do e.update(1/60) end
+end
+local dispatch=e.stingray.LineObject.dispatch
+trial(31,'arc170')
+check(receipt_text:find('visual=31,arc170') and markers.bxyz[1]==448 and markers.bxyz[2]==-336.2)
+check(math.abs(markers.bxyz[3]-62.7)<0.001)
+e.stingray.LineObject.dispatch=function(w,l)
+    if l.hide then return dispatch(w,l) end
+    return false
+end
+e.update(1/60)
+check(not receipt_text:find('visual=') and not live[spawned[#spawned]])
+trial(32,'vulture')
+check(not receipt_text:find('visual=') and not live[spawned[#spawned]])
+e.stingray.LineObject.dispatch=nil
+trial(33,'arc170')
+check(not receipt_text:find('visual=') and not live[spawned[#spawned]])
+e.stingray.LineObject.dispatch=dispatch
+trial(34,'vulture')
+check(receipt_text:find('visual=34,vulture'))
+sortie_text='session=123\nstate=0\n'
+e.update(1/60)
+check(not receipt_text:find('visual=') and not live[spawned[#spawned]] and stale_touches==0)
+RESIDENT['f62538008a0edc18']=true
+RESIDENT['81787742b65c43f4']=true
+local blue_before,red_before=markers.blue,markers.red
+trial(35,'tie_fighter')
+check(spawned[#spawned].hash=='f62538008a0edc18' and receipt_text:find('visual=35,tie_fighter'))
+trial(36,'tie_bomber')
+check(spawned[#spawned].hash=='81787742b65c43f4' and receipt_text:find('visual=36,tie_bomber'))
+check(markers.red==red_before and markers.blue>blue_before)
+sortie_text='session=123\nstate=0\n'
+e.update(1/60)
+check(not receipt_text:find('visual=') and stale_touches==0)
+for obj,lit in pairs(packets) do if is_listed(obj.w) then check(not lit) end end
+-- Distinct overlapping markers. Cancelling a red command must not suppress blue.
+local function both()
+    sortie_text='session=123\nstate=4\ns=37,arc170,-420,0,172,448,-336.2,98.7,650,0,292,4.20\ns=38,vulture,-310,0,172,448,-336.2,96.7,460,0,292,4.40\n'
+end
+both()
+for _=1,36 do e.update(1/60) end
+local blue,red=spawned[#spawned-1],spawned[#spawned]
+check(live[red] and live[blue] and receipt_text:find('visual=37,arc170') and receipt_text:find('visual=38,vulture'))
+local count=#spawned
+sortie_text=sortie_text:gsub('s=38,[^\n]+','cancel=38')
+local r0,b0=markers.red,markers.blue
+for _=1,12 do e.update(1/60) end
+check(live[blue] and not live[red] and #spawned==count)
+check(markers.red==r0 and markers.blue>b0)
+check(not receipt_text:find('visual=38,') and receipt_text:find('visual=37,arc170'))
+sortie_text='session=123\nstate=4\ncancel=37\ncancel=38\n'
+local f0=markers.freed
+for _=1,20 do e.update(1/60) end
+check(not live[blue] and markers.freed==f0 and not receipt_text:find('visual='))
+for obj,lit in pairs(packets) do if is_listed(obj.w) then check(not lit) end end
+-- An incoming pass during the clear interval immediately takes the same list.
+local c0=markers.created
+trial(39,'vulture')
+check(receipt_text:find('visual=39,vulture') and markers.created==c0)
+sortie_text='session=123\nstate=4\ncancel=37\ncancel=38\ncancel=39\n'
+for _=1,52 do e.update(1/60) end
+check(markers.freed==f0 and not live[spawned[#spawned]])
+for obj,lit in pairs(packets) do if is_listed(obj.w) then check(not lit) end end
+for _=1,15 do e.update(1/60) end
+check(markers.freed==f0+1 and stale_touches==0)
 return checks
 '''
     program = 'local SOURCE=' + json.dumps(source) + '\n' + harness
@@ -372,7 +478,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.59',
+        'version': '0.5.61',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -380,7 +486,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.59); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.61); mocked IO; no game launch')
     return 0
 
 

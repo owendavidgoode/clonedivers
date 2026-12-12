@@ -178,16 +178,80 @@ world_exists=function(s, w)
     for _,x in pairs(list) do if x==w then return true end end
     return false
 end
+-- One frame-local drawing list per world, never an entity, projectile or stratagem.
+-- World ownership is checked every frame. Never touch a retired world's handles.
+local lines,lines_world
+local parked_time=0
+local function park_lines(s)
+    if not lines or not world_exists(s,lines_world) then return false end
+    local L=s.LineObject
+    if L.reset(lines)==false then return false end
+    -- A non-empty replacement forces a fresh packet for this list.
+    -- No actor or resource. Transparent 1 cm segments parked below the deck.
+    local clear=s.Color(0,0,0,0)
+    local a,b=s.Vector3(0,0,-5000),s.Vector3(0.01,0,-5000)
+    for i=1,25 do if L.add_line(lines,clear,a,b)==false then return false end end
+    return L.dispatch(lines_world,lines)~=false
+end
+local function release_lines(s)
+    if lines and world_exists(s,lines_world) then
+        pcall(park_lines,s)
+        pcall(s.World.destroy_line_object,lines_world,lines)
+    end
+    lines,lines_world=nil,nil
+    parked_time=0
+end
+local function draw_warnings(s,w,dt)
+    if #active_sorties==0 then
+        -- A destroyed line list can leave its last submitted packet visible.
+        -- Replace that packet on the same handle for one second before retirement.
+        if lines then
+            pcall(park_lines,s)
+            parked_time=parked_time+dt
+            if parked_time>=1 then release_lines(s) end
+        end
+        return true
+    end
+    parked_time=0
+    local L=s.LineObject
+    if not L or type(L.reset)~='function' or type(L.dispatch)~='function' or
+       type(L.add_line)~='function' or type(s.World.create_line_object)~='function' or
+       type(s.World.destroy_line_object)~='function' or not s.Color then return false end
+    if not lines then
+        lines=s.World.create_line_object(w,false)
+        lines_world=w
+    end
+    if not lines or lines_world~=w or L.reset(lines)==false then return false end
+    for _,a in ipairs(active_sorties) do
+        local red=a.kind=='vulture'
+        local color=red and s.Color(255,255,48,26) or s.Color(255,25,142,255)
+        local core=red and s.Color(255,255,186,158) or s.Color(255,177,235,255)
+        local function vertex(angle,r,h)
+            return s.Vector3(a.tx+math.cos(angle)*r,a.ty+math.sin(angle)*r,a.tz+h)
+        end
+        -- Thin shaft, bright core and pulsing foot ring at the targeted terrain point.
+        if L.add_line(lines,core,vertex(0,0,0),vertex(0,0,180))==false then return false end
+        local r=1+0.18*math.sin(7*a.elapsed)
+        for i=0,15 do
+            local angle=i*math.pi/8
+            if L.add_line(lines,color,vertex(angle,r,0.18),vertex(angle+math.pi/8,r,0.18))==false then return false end
+            if i%2==0 and L.add_line(lines,color,vertex(angle,0.12,0),vertex(angle,0.12,180))==false then return false end
+        end
+    end
+    return L.dispatch(w,lines)~=false
+end
+
 local receipt_path=base and (base..'/Clonedivers/ChaosAirReceipt.values')
 local receipt_age,receipt_rows=0,0
 local function publish_air_receipt(dt)
-    local count=#active_sorties
+    local count=0
+    for _,a in ipairs(active_sorties) do if a.visual then count=count+1 end end
     receipt_age=receipt_age+dt
     if not receipt_path or not active_session or
        (count==receipt_rows and (count==0 or receipt_age<0.2)) then return end
     local body={'session='..tostring(active_session)..'\n'}
     for _,a in ipairs(active_sorties) do
-        body[#body+1]=string.format('s=%d,%s\n',a.seq,a.kind)
+        if a.visual then body[#body+1]=string.format('visual=%d,%s\n',a.seq,a.kind) end
     end
     body[#body+1]='complete\n'
     local file=io.open(receipt_path,'wb')
@@ -263,6 +327,7 @@ local function spawn_sortie_aircraft(s, w, cmd)
     -- Stingray's Lua Unit scene-graph bindings are 1-based (cis_fleet.lua); never pass 0.
     return {
         world=w,unit=unit,node=1,seq=cmd.seq,kind=cmd.kind,
+        tx=cmd.xm,ty=cmd.ym,tz=cmd.zm-(cmd.kind=='vulture' and 34 or 36),frames=0,
         x0=cmd.x0,y0=cmd.y0,z0=cmd.z0,cx=cx,cy=cy,cz=cz,x1=cmd.x1,y1=cmd.y1,z1=cmd.z1,
         dur=cmd.dur,elapsed=0,bank=((cmd.seq%2)==0 and 0.36 or -0.36),
     }
@@ -285,13 +350,15 @@ local function service_air_sorties(dt)
     end
     if w~=nil and not world_exists(s,w) then w=nil end
     if w~=active_sortie_world then
+        release_lines(s)
         destroy_all_sortie_units(s)
         active_sortie_world=w
     end
     if not w then return end
     sortie_poll_tick=sortie_poll_tick+1
-    if (sortie_poll_tick%6)==1 then
+    if #active_sorties>0 or (sortie_poll_tick%6)==1 then
         if active_session~=last_sortie_session then
+            destroy_all_sortie_units(s)
             last_sortie_session=active_session
             last_sortie_seq=0
         end
@@ -306,6 +373,12 @@ local function service_air_sorties(dt)
                 if f_state~=4 then
                     destroy_all_sortie_units(s)
                 else
+                    for serial in raw:gmatch('\ncancel=(%d+)%f[%D]') do
+                        local id=tonumber(serial)
+                        for _,a in ipairs(active_sorties) do
+                            if a.seq==id then a.cancelled=true end
+                        end
+                    end
                     for seq_s,kind,x0,y0,z0,xm,ym,zm,x1,y1,z1,dur in raw:gmatch(
                         's=(%d+),([%w_]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+)') do
                         local seq=tonumber(seq_s)
@@ -335,7 +408,7 @@ local function service_air_sorties(dt)
         local ok_a,alive=pcall(s.Unit.alive,a.unit)
         if not ok_a or not alive then
             -- already destroyed by engine
-        elseif a.elapsed>=a.dur then
+        elseif a.cancelled or a.elapsed>=a.dur then
             pcall(s.World.destroy_unit,a.world,a.unit)
         else
             local u=a.elapsed/a.dur
@@ -362,6 +435,16 @@ local function service_air_sorties(dt)
         end
     end
     for j=#active_sorties,keep,-1 do active_sorties[j]=nil end
+    local ok,drew=pcall(draw_warnings,s,w,dt)
+    if not ok or not drew then
+        if lines then pcall(park_lines,s) end
+        destroy_all_sortie_units(s)
+        return
+    end
+    for _,a in ipairs(active_sorties) do
+        a.frames=a.frames+1
+        a.visual=a.frames>=3 and a.elapsed>=0.35
+    end
     publish_air_receipt(dt)
 end
 local function read()

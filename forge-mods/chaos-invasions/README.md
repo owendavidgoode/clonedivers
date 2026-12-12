@@ -1,4 +1,12 @@
-# Chaos Invasions 0.5.59
+# Chaos Invasions 0.5.61
+
+A run can retire independently during another aircraft’s climb. After the last marker, a transparent drawing replaces the last visible packet for one second before the list is freed. This prevents an old red or blue ring from remaining visible.
+
+## 0.5.60
+
+Autonomous air runs use one terrain-anchored blue or red visual with the incoming HUD notice. They never throw a stratagem or intercept player calls. The air wing must report both a moving aircraft and a submitted marker before payload release. A missing or stale receipt from a connected peer cancels the run. A submission receipt cannot confirm visibility through terrain or weather. Capital-ship salvos keep the separate surprise policy.
+
+## 0.5.59
 
 The bounded ground journal follows each queued passenger from admission (V) through constructor entry (Q or N), pre-entry cancellation (D) or bulk queue clear (W). The key is the host epoch plus passenger number. Retry keeps that key. Bulk clears close all outstanding keys in the same epoch and carry the exact count. Native seats, delayed callbacks and returned entity handles remain separate evidence. A balanced queue cannot prove a visible arrival or identify a native callback parent.
 

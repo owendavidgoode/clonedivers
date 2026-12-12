@@ -1,4 +1,4 @@
-/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.9)
+/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.10)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 16.
  *
  * Per-player third-person follow-camera pullback and dorsal-hull clearance for occupied
@@ -724,7 +724,7 @@ static void EcpRefreshCustomWalkerEntities(HfMod* mod)
 
 /* Direct Stingray Unit child attachment walk (avatar + 0x1D8 -> child + 0x1E0, <= 32 children).
  * ZERO world->units scan: Helldiver armor garments attach directly on the avatar's child list. */
-static int EcpAvatarHasCompactLegoChild(uintptr_t avatar_unit, uintptr_t* out_first_child)
+static int EcpAvatarHasCompactLegoTorso(uintptr_t avatar_unit, uintptr_t* out_first_child)
 {
     if (out_first_child) *out_first_child = 0;
     if (avatar_unit == 0) return 0;
@@ -748,7 +748,7 @@ static int EcpAvatarHasCompactLegoChild(uintptr_t avatar_unit, uintptr_t* out_fi
         if (res != 0ULL) {
             uintptr_t cgraph = EcpUnitGraph(child);
             uint32_t nodes = cgraph != 0 ? EcpGraphNodeCount(cgraph) : 0u;
-            if (ecp_match_lego_garment(res, nodes)) return 1;
+            if (ecp_match_lego_torso(res, nodes)) return 1;
         }
 
         uintptr_t next = 0;
@@ -775,7 +775,7 @@ static void EcpBindAvatarUnit(uintptr_t u, uint32_t ref, uint64_t res)
 
     if (!same_unit || first_child != g_rt.last_first_child || (++g_rt.garment_recheck_tick >= 60u)) {
         g_rt.garment_recheck_tick = 0u;
-        g_rt.has_lego_garment = EcpAvatarHasCompactLegoChild(u, &first_child);
+        g_rt.has_lego_garment = EcpAvatarHasCompactLegoTorso(u, &first_child);
         g_rt.last_first_child = first_child;
     }
 }
@@ -949,7 +949,7 @@ static int EcpResolveLocalPlayerAndAvatar(
                         }
                     } else if (game_state == HF_STATE_SHIP && g_opts.ship_walk_enabled && EcpUnitCameraCount(u) == 0) {
                         uintptr_t fc = 0;
-                        if (!EcpAvatarHasCompactLegoChild(u, &fc)) continue;
+                        if (!EcpAvatarHasCompactLegoTorso(u, &fc)) continue;
                         int32_t head = EcpUnitFindNode(u, ECP_NODE_HASH_HEAD);
                         float m[16];
                         EcpVec3 hpos;
@@ -1461,7 +1461,7 @@ static EcpProfileKind EcpSelectActiveProfile(
         }
     }
 
-    /* 2. On-Foot Compact LEGO 3P Profile (61 verified Empire & Clone garments). */
+    /* 2. On-Foot Compact LEGO 3P Profile (20 verified Empire & Clone torso variants). */
     if (!g_opts.lego_enabled || !avatar_ok || !g_rt.has_lego_garment || g_rt.head_node < 0) {
         *out_bypass = ECP_BYPASS_NO_SUBJECT;
         return ECP_PROFILE_NONE;
@@ -2234,10 +2234,10 @@ static void EcpOnGameLoaded(HfMod* mod, HfEvent event, void* user)
     EcpUpdateArmForState(cur_state);
 
     if (g_opts.allow_experimental_spring_arm && g_hf->log) {
-        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.9; using verified post-solve Havok raycast clamp");
+        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.10; using verified post-solve Havok raycast clamp");
     }
     if (g_hf->log) {
-        g_hf->log(mod, "ready v0.1.9 (active-cam re-validation + film-scale AT-ST rig + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
+        g_hf->log(mod, "ready v0.1.10 (active-cam re-validation + film-scale AT-ST rig + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
             (unsigned long long)ECP_WATCHDOG_WARN_US,
             g_opts.walker_pullback_distance, g_opts.walker_lift_z,
             g_opts.atst_scaled_pullback_distance, g_opts.atst_scaled_lift_z,

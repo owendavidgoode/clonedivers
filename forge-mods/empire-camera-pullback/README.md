@@ -1,10 +1,10 @@
-# Empire & Clone Camera Pullback (`0.1.9`)
+# Empire & Clone Camera Pullback (`0.1.10`)
 
 Per-player third-person follow-camera framing mod for **Helldivers 2** (Steam build `25480438`, **HellForge Mod SDK 16**).
 
 `empire-camera-pullback` solves third-person dorsal-hull camera obstruction when piloting enlarged combat walkers (**Clonedivers AT-TE** and **EmpireDivers `2.28x` film-scale AT-ST**) and provides an optional, subtle third-person framing preset when wearing **Compact LEGO** armor kits—without altering weapon ballistics, projectile origin, or co-op simulation (`"gameplay": false`, `"coop": "per-player"`).
 
-## Key Features (`0.1.9`)
+## Key Features (`0.1.10`)
 
 - **Per-Frame Active-Viewport Camera Re-Validation & Wide Film-Scale AT-ST Rig (`0.1.8`):**
   - Checks the current engine pose, raw pose and previous displacement for the same camera and world. This keeps the camera attached across fresh engine frames while allowing immediate handoff when the Hellpod viewport changes.
@@ -21,7 +21,7 @@ Per-player third-person follow-camera framing mod for **Helldivers 2** (Steam bu
   - Recognizes the 106-node film-scale AT-ST even when the shared skeleton uses the original height. The raised cab view is capped at 12.40 m above the walker root.
   - Uses the local rider link first. When the link is missing, the camera only considers a nearby, elevated rider (at least 0.75 m above the root). Walking under a parked walker or stepping downhill on exit no longer engages the walker view.
 - **Compact LEGO 3P Framing Preset:**
-  - Walks the local avatar's direct child attachment chain (`avatar + 0x1D8 -> child + 0x1E0`, `<= 32` children) and matches all `61` Empire & Clone Compact LEGO garment unit resources **plus** their exact scene-graph `node_count` (`17..47`), ensuring zero false positives on vanilla armors.
+  - Checks up to 32 direct children of the local avatar for one of 20 compact torso variants and its exact scene graph node count. Independent helmets and full-size Empire hips that reuse Clone garment identifiers leave the camera unchanged.
 - **Havok Wall, Ceiling & Bulkhead Collision Clamping:**
   - Every frame's camera offset is cast through the engine's synchronous Havok physics raycast (`helldivers2.exe+0x77DEC0`, `damage_los_query` `0x80000004`) with a configurable `wall_safety_margin` (`0.28 m` default). If the physics raycast cannot be verified at runtime, the mod fails closed (`0.0 m` offset).
 - **Fail-Closed Guards, Pause Drift Guard & Instant Bypass:**

@@ -158,10 +158,11 @@ static int MockWrite(uintptr_t addr, const void* data, size_t sz)
     return 0;
 }
 
+static int completed_swaps;
 static void MockLog(HfMod* m, const char* fmt, ...)
 {
     (void)m;
-    (void)fmt;
+    if (strstr(fmt, "swap to %s complete")) completed_swaps++;
 }
 
 static const char* MockBuildId(void) { return "25480438"; }
@@ -498,10 +499,12 @@ static void test_secondary_table_and_modded_weapons(const char* dir)
     TEST_CHECK(IsSecondaryWeaponResource(0xA8CFFB316F0B5C5FULL) == 0, "AC-8 Autocannon support rejected");
 }
 
-static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir)
+static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir, size_t choice, int streamed)
 {
-    SetupHarness(dir, "machete");
-    TEST_CHECK(g_pkg_calls == 9, "HF_ON_MISSION_START preloaded all 9 Machete packages immediately without waiting for avatar");
+    SetupHarnessEx(dir, kMelee[choice].name, !streamed, 1);
+    uint64_t packages[DMS_MAX_REQ_PACKAGES];
+    size_t expected = ParsePackageIdList(kMelee[choice].packages, packages, DMS_MAX_REQ_PACKAGES);
+    TEST_CHECK(expected && (size_t)g_pkg_calls == expected, "all chosen packages requested before avatar");
 
     /* 1. Verify HF_ON_PLAYER_SPAWN does NOT poison g_avatar with p->entity (Player entity = 0x9999)! */
     HfPlayerEvent pev = {{sizeof(pev), HF_ON_PLAYER_SPAWN, 2}, 0xAABBCCDDEEFF0011ULL, 0x9999u, 1u};
@@ -526,13 +529,26 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir)
     SpawnReqDetour((uint64_t)(uintptr_t)&out_id, 0x968211C0033DCE64ULL, (uint64_t)(uintptr_t)local_info, 0, 0, 0);
     TEST_CHECK(g_spawn_calls == 2 && g_probeEntity == 0u, "local primary weapon spawn ignored");
 
-    /* 4. Local secondary spawns (e.g. 45s into hot-join, seq > 2!): P-4 Senator -> clones CQC-42 Machete with net_id = 0x7FFF!
+    /* 4. Local secondary spawns (e.g. 45s into hot-join, seq > 2!): P-4 Senator -> clones selected item with net_id = 0x7FFF!
      *    Also verify GetLastError() & SSE MXCSR preservation! */
     unsigned int orig_csr = _mm_getcsr();
     SetLastError(0x44556677u);
     SpawnReqDetour((uint64_t)(uintptr_t)&out_id, 0x8D3D52A3B2F19402ULL, (uint64_t)(uintptr_t)local_info, 0, 0, 0);
     TEST_CHECK(GetLastError() == 0x44556677u && _mm_getcsr() == orig_csr, "GetLastError and MXCSR preserved across SpawnReqDetour");
-    TEST_CHECK(g_spawn_calls == 4, "secondary + extra melee clone spawned synchronously when resident");
+    if (streamed) {
+        TEST_CHECK(g_spawn_calls == 3 && g_pendingSpawn && !g_probeEntity,
+                   "initial loading defers the extra slot");
+        for (size_t p=0; p<expected; p++) {
+            SetMockEnginePkgPartState(packages[p], 0u, 4u);
+            SetMockEnginePkgPartState(packages[p], 1u, p+1 == expected ? 2u : 4u);
+        }
+        g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
+        TEST_CHECK(g_spawn_calls == 3 && g_pendingSpawn && !g_probeEntity,
+                   "one missing part still blocks registration");
+        SetMockEnginePkgPartState(packages[expected-1], 1u, 4u);
+        g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
+    }
+    TEST_CHECK(g_spawn_calls == 4 && !g_pendingSpawn, "exactly one extra copy after residency");
     TEST_CHECK(g_probeOriginal == 502u && g_probeEntity == 503u, "tracked original pistol 502 and melee clone 503");
 
     uint32_t clone_net = 0u;
@@ -550,9 +566,9 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir)
     memcpy(g_mock_es_records + 0u * 0x30u + 4u, &owner_av, 4);
 
     PutHashEntry(g_mock_em_buckets, 64u, 503u, 0u);
-    uint64_t machete_res = 0x792D5D2A340FD6E6ULL;
+    uint64_t chosen = kMelee[choice].resource;
     uint32_t clone_eid = 503u, clone_unit = 0x400099u;
-    memcpy(g_mock_em + EM_DESCRIPTORS + 0u, &machete_res, 8);
+    memcpy(g_mock_em + EM_DESCRIPTORS + 0u, &chosen, 8);
     memcpy(g_mock_em + EM_DESCRIPTORS + 8u, &clone_eid, 4);
     memcpy(g_mock_em + EM_DESCRIPTORS + 12u, &clone_unit, 4);
 
@@ -565,7 +581,7 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir)
     g_probeTick = GetTickCount64() - 2000ULL;
     g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
     TEST_CHECK(g_attach_calls == 1 && g_regDone == 1, "AttachCopy attached melee to co-op slot-2 avatar");
-    TEST_CHECK(g_pkg_calls == 9, "no duplicate RefcountedPackageSystem requests after session preload");
+    TEST_CHECK((size_t)g_pkg_calls == expected, "no duplicate RefcountedPackageSystem requests after session preload");
 
     for (uint32_t s = 0; s < 4u; s++) {
         uint32_t w = 0u;
@@ -590,6 +606,19 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir)
     g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
     TEST_CHECK(g_swapStage == 0, "completed swap to melee");
 
+    /* Reverse the same transaction. The original instance must survive. */
+    InterlockedExchange(&g_tapFlag, 1);
+    g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
+    TEST_CHECK(g_swapStage == 1 && g_injectSel == 1, "begin swap-back");
+    sel = 1u;
+    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+    g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
+    memcpy(&cur_sec, g_mock_inv_records + 4u, 4);
+    TEST_CHECK(cur_sec == 502u && g_swapStage == 4, "swap-back selects exact original instance");
+    sel = 2u;
+    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+    g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
+    TEST_CHECK(g_swapStage == 0, "finished swap-back");
     /* 7. Death & reinforcement into new avatar 0x7002 -> drops old copy & re-arms cleanly! */
     uint32_t dead_life = 2u;
     memcpy(g_mock_pm + PLAYERS_LIFE_OFF + 2u * PLAYERS_SLOT_STRIDE, &dead_life, 4);
@@ -694,6 +723,8 @@ static void test_keybind_parser_and_clean_thread_shutdown(const char* dir)
     else ResetEvent(g_stopEvent);
     InterlockedExchange(&g_testSentKeyDowns, 0);
     InterlockedExchange(&g_testSentKeyUps, 0);
+    g_missionOn = 1;
+    g_swapStage = 1;
     g_testForceFocused = 1; /* Safe: DMS_UNIT_TEST mocks DmsSendInputKey without calling Win32 SendInput! */
     g_keyThread = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL);
     TEST_CHECK(g_keyThread != NULL, "KeyThread started (H3a: no InvThread)");
@@ -1130,12 +1161,69 @@ static void test_package_owner_transition(const char* dir)
     }
 }
 
+/* Same event order as 0.1.58 event_sources.c. No OS inputs, real profiles,
+ * player inventory or mission access. Test rows are local mock records. */
+static void test_transition_races(const char* dir, int scenario)
+{
+    SetupHarnessEx(dir, "machete", 1, 0);
+    HfMod* mod = (HfMod*)&g_mod_inst;
+    HfStateEvent mission = {{sizeof(mission), HF_ON_STATE, 1}, HF_STATE_PREPARE_MISSION, HF_STATE_MISSION};
+    g_ls_state(mod, &mission.info, NULL);
+    uint32_t sel=2, current=502, result=0;
+    PutHashEntry(g_mock_inv_buckets, 64u, 0x7001u, 0u);
+    memcpy(g_mock_inv_records + 4u, &current, 4);
+    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+    g_avatar=0x7001; g_probeOriginal=502; g_probeEntity=503; g_regDone=1; g_armed=0;
+    if (scenario == 0) {
+        mission.info.kind=HF_ON_MISSION_START;
+        g_ls_mstart(mod,&mission.info,NULL);
+        TEST_CHECK(g_probeOriginal==502 && g_probeEntity==503 && !g_armed, "paired start callbacks preserve live registration");
+    } else {
+        DoSwap(mod);
+        TEST_CHECK(g_swapStage==1, "mock transition is pending");
+        if (scenario == 1) {
+            g_tapFlag=1;
+            LONG before=g_swapEpoch;
+            TEST_CHECK(SelectionCurrent(1,before) && !SelectionCurrent(2,before), "only queued phase qualifies");
+            DropAttachedMeleeForRespawn("mock transition");
+            TEST_CHECK(!g_swapStage && !g_injectSel && !g_tapFlag,"no stale selection queued after removal");
+            g_swapStage=1;
+            TEST_CHECK(!SelectionCurrent(1,before), "old selection cannot resume on the next avatar");
+            EndSwap();
+        } else {
+            if(scenario==2) current=812;
+            if(scenario==3) g_probeEntity=614;
+            if(scenario==6) g_avatar=0x7002;
+            if(scenario==7) g_probeOriginal=997;
+            if(scenario==4) g_swapDeadline=0;
+            sel=1;
+            memcpy(g_mock_inv_records + 4u, &current, 4);
+            memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+            SwapStages(mod);
+            if(scenario==5) {
+                TEST_CHECK(g_swapStage==4, "mock draw pending");
+                int before=completed_swaps;
+                g_swapDeadline=0;
+                SwapStages(mod);
+                TEST_CHECK(completed_swaps==before && !g_swapStage && !g_injectSel, "timeout is not completion");
+            } else {
+                memcpy(&result, g_mock_inv_records + 4u, 4);
+                TEST_CHECK(result==current && !g_swapStage && !g_injectSel, "expired or changed slot is left alone");
+            }
+        }
+    }
+    TEST_CHECK(hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE)==0, "transition test shutdown");
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = argc > 1 ? argv[1] : NULL;
     test_offline_game_dll_pins_if_present();
     test_secondary_table_and_modded_weapons(temp_dir);
-    test_coop_hotjoin_authority_netid_attach_and_swap(temp_dir);
+    for (size_t i = 0; i < sizeof(kMelee)/sizeof(kMelee[0]); ++i)
+        for (int streamed=0;streamed<2;++streamed)
+            test_coop_hotjoin_authority_netid_attach_and_swap(temp_dir, i, streamed);
+    for (int scenario=0;scenario<8;scenario++) test_transition_races(temp_dir, scenario);
     test_keybind_parser_and_clean_thread_shutdown(temp_dir);
     test_h3c_h3d_failed_spawn_and_failed_attach_recovery(temp_dir);
     test_hellforge_05_relocated_4096_entity_manager(temp_dir);

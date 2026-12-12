@@ -28,6 +28,8 @@ static float g_last_spawned_pose[3];
 static unsigned g_atte_spawn_seen, g_gunship_spawn_seen;
 static unsigned spawn_logs, spawn_summary_logs, spawn_unmapped_logs, transport_spawn_logs, wave_complete_logs, wave_timeout_logs;
 static unsigned air_run_logs, gunship_spawn_logs, skybox_orbital_logs;
+static int VisualMockAdd(HfMod *m,const HfScreen *s){(void)m;(void)s;return 1;}
+static void VisualMockShow(HfMod*m,int id,int on){(void)m;(void)id;(void)on;}
 static unsigned beacon_spawn_logs, beacon_intercept_logs, beacon_refused_logs, beacon_hook_live_logs, chaos_init_0551_logs;
 static unsigned g_mock_orig_activate_calls = 0u, g_mock_chained_activate_calls = 0u, g_mock_hook_install_calls = 0u;
 static int g_mock_fail_hook_install = 0, g_mock_defer_hook_install = 0;
@@ -171,7 +173,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.59 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.61 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -5747,6 +5749,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     g_ultrakill.enemy_gunships_spawned_total = 0u;
     memset(g_air_runs.gunship_entities, 0, sizeof g_air_runs.gunship_entities);
     g_mock_beacon_calls = 0u;
+    g_air_notice_screen=1;
     uint32_t seq_before_air = g_air_sortie_seq;
 
     ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
@@ -5778,9 +5781,9 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         float vchord = sqrtf(vdx * vdx + vdy * vdy);
         float vspd = vchord / c1->dur_s;
         CHECK(fabsf(c1->dur_s - 4.40f) < 0.05f && fabsf(vchord - 770.0f) < 0.5f && fabsf(vspd - 175.0f) < 0.5f);
-        /* 0.5.51: ZERO fake cylinder pillars in ring or ChaosAirSorties.values; 2 real native beacons spawned! */
+        /* 0.5.51: ZERO fake cylinder pillars in ring or ChaosAirSorties.values; no native beacon allocations. */
         CHECK(g_pillar_ring.count == 0);
-        CHECK(g_chaos_beacons.spawned_total >= 2u);
+        CHECK(beacon_spawn_logs == 0u);
         char sortie_file[2048];
         snprintf(sortie_file, sizeof sortie_file, "%s\\Clonedivers\\ChaosAirSorties.values", fixture);
         FILE* sf = fopen(sortie_file, "rb");
@@ -5801,7 +5804,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
 
     {
         char record[128];
-        snprintf(record,sizeof record,"session=%lu\ns=%u,vulture\ncomplete\n",token,g_air_runs.strafe_seq);
+        snprintf(record,sizeof record,"session=%lu\nvisual=%u,vulture\ncomplete\n",token,g_air_runs.strafe_seq);
         g_test_air_receipt=NULL;
         CHECK(WriteTextWithMtime(air_receipt_path,record,ChaosHullFileTime()));
         CHECK(ChaosAirActorPresent(g_air_runs.strafe_seq,CHAOS_SORTIE_VULTURE));
@@ -5819,7 +5822,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(before_abort==g_mock_proj_calls && before_blast==g_mock_explosion_calls);
         CHECK(!g_air_notice_until[1] && g_air_notice_until[0]);
         float null_pos[3]={0}, null_dir[2]={1,0}, a[3],b[3],c[3];
-        CHECK(!ChaosBeginAirPass((uintptr_t)g_arena_game,0,CHAOS_SORTIE_NONE,null_pos,null_dir,a,b,c));
+        CHECK(!ChaosBeginAirPass((uintptr_t)g_arena_game,0,CHAOS_SORTIE_NONE,null_pos,null_dir,a,b,c,live_players,1));
         CHECK(g_air_sortie_seq==previous_seq);
         g_test_air_receipt=TestAirReceipt;
     }
@@ -6027,10 +6030,10 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         g_recent_proj_count = 0u;
         g_mock_explosion_calls = 0u;
         unsigned beacons_before_orb = g_mock_beacon_calls;
-        unsigned native_beacons_before_orb = g_chaos_beacons.spawned_total;
+        unsigned native_beacons_before_orb = beacon_spawn_logs;
 
         ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
-        CHECK(g_ultrakill.friendly_orbitals_total == 1u && g_mock_beacon_calls == beacons_before_orb && g_chaos_beacons.spawned_total == native_beacons_before_orb);
+        CHECK(g_ultrakill.friendly_orbitals_total == 1u && g_mock_beacon_calls == beacons_before_orb && beacon_spawn_logs == native_beacons_before_orb);
         CHECK(g_skybox_orbitals.rounds[0].active == 1);
         float imp0[3];
         memcpy(imp0, g_skybox_orbitals.rounds[0].impact, 12);
@@ -6038,8 +6041,8 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         float fdx = imp0[0] - 100.0f, fdy = imp0[1] - 200.0f;
         CHECK(sqrtf(fdx * fdx + fdy * fdy) >= 35.9f);
 
-        /* Friendly native Blue stratagem beacon spawned; zero fake pillars, zero projectiles during first 2.0s telegraph */
-        CHECK(g_pillar_ring.count == 0 && g_chaos_beacons.spawned_total >= 1u);
+        /* No orbital warning marker; zero fake pillars, zero projectiles during first 2.0s telegraph */
+        CHECK(g_pillar_ring.count == 0 && beacon_spawn_logs == 0u);
         for (int step = 0; step < 20; ++step) {
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
         }
@@ -6047,7 +6050,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         for (int step = 0; step < 25; ++step) {
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
         }
-        CHECK(g_mock_beacon_calls == beacons_before_orb && g_chaos_beacons.spawned_total == native_beacons_before_orb); /* ZERO beacon calls! */
+        CHECK(g_mock_beacon_calls == beacons_before_orb && beacon_spawn_logs == native_beacons_before_orb); /* ZERO beacon calls! */
         CHECK(g_recent_proj_count >= 3u);
         /* Round 0 main bolt originates at exact Venator skybox coordinate (-610, 640, 850) along unit vector (imp0 - origin) */
         CHECK(g_recent_projs[0].type == HF_PROJECTILE_PLAS39_ACCELERATOR_RIFLE);
@@ -6070,12 +6073,12 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         g_recent_proj_count = 0u;
         g_mock_explosion_calls = 0u;
         ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
-        CHECK(g_ultrakill.enemy_orbitals_total == 1u && g_mock_beacon_calls == beacons_before_orb && g_chaos_beacons.spawned_total == native_beacons_before_orb);
+        CHECK(g_ultrakill.enemy_orbitals_total == 1u && g_mock_beacon_calls == beacons_before_orb && beacon_spawn_logs == native_beacons_before_orb);
         float eimp0[3];
         memcpy(eimp0, g_skybox_orbitals.rounds[0].impact, 12);
         float edx = eimp0[0] - 100.0f, edy = eimp0[1] - 200.0f;
         CHECK(sqrtf(edx * edx + edy * edy) >= 21.9f); /* Survivable scatter >= 22 m! */
-        CHECK(g_pillar_ring.count == 0 && g_chaos_beacons.spawned_total >= 2u);
+        CHECK(g_pillar_ring.count == 0 && beacon_spawn_logs == 0u);
         for (int step = 0; step < 20; ++step) {
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
         }
@@ -7133,7 +7136,7 @@ int main(int argc, char** argv)
     api.build_id = Build;
     api.mod_folder = Folder;
     api.session = Session;
-    api.game_state = GameState;
+    api.game_state = GameState;api.add_screen=VisualMockAdd;api.screen_show=VisualMockShow;
     api.log = Log;
     api.set_status = Status;
     api.subscribe = Subscribe;
@@ -7247,10 +7250,9 @@ int main(int argc, char** argv)
     TestV231PlaytestDeliverables(&api);
     TestDirectorRosterExhaustion();
 
-    /* 0.5.51 Comprehensive Suite: Native 0x10631A43E2E7F735 Stratagem Beacons + Intercept vs Player Passthrough +
-     * Pin-Refusal Fail-Closed + D12 Clone Wars Quota/Cargo Window Expiry + Clones HMP Gunship Cap */
+    /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.59") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.61") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);
@@ -7259,157 +7261,10 @@ int main(int argc, char** argv)
         game_state = HF_STATE_MISSION;
         api.hook_function = MockHookFunction;
         g_mock_fail_hook_install = 0;
-        CHECK(ChaosInitNativeBeaconHook(&api, self) == 1);
-        CHECK(g_chaos_beacons.hook_installed == 1 && g_mock_installed_beacon_detour == ChaosHookActivateStratagemBeacon);
-        CHECK(ProveChaosRuntime() == 1);
-        g_em_snap.valid = 0;
-        ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, 50.0);
-
-        /* Populate mock StratagemInfo** table: verify Eagle (delivery==0) is skipped and Blue (beam=2) / Red (beam=1) Super Destroyer rows are selected */
-        static uint8_t s_fake_strat_rows[4][0x100];
-        static uintptr_t s_fake_strat_ptrs[256];
-        memset(s_fake_strat_rows, 0, sizeof s_fake_strat_rows);
-        memset(s_fake_strat_ptrs, 0, sizeof s_fake_strat_ptrs);
-        uint32_t deliv_eagle = 0u, deliv_sd = 2u, beam_red = 1u, beam_blue = 2u;
-        /* Make FX-12 look like delivery=0 (invalid) so EAT-17 (147) with delivery=2, beam=2 is selected! */
-        memcpy(s_fake_strat_rows[0] + 0x74u, &deliv_eagle, 4u);
-        memcpy(s_fake_strat_rows[0] + 0xD4u, &beam_blue, 4u);
-        memcpy(s_fake_strat_rows[1] + 0x74u, &deliv_sd, 4u);
-        memcpy(s_fake_strat_rows[1] + 0xD4u, &beam_blue, 4u);
-        /* Make OPS (118) delivery=0 so Orbital Gatling (4) with delivery=1, beam=1 is selected! */
-        uint32_t deliv_orb = 1u;
-        memcpy(s_fake_strat_rows[2] + 0x74u, &deliv_eagle, 4u);
-        memcpy(s_fake_strat_rows[2] + 0xD4u, &beam_red, 4u);
-        memcpy(s_fake_strat_rows[3] + 0x74u, &deliv_orb, 4u);
-        memcpy(s_fake_strat_rows[3] + 0xD4u, &beam_red, 4u);
-        s_fake_strat_ptrs[HF_STRATAGEM_FX12_SHIELD_GENERATOR_RELAY] = (uintptr_t)s_fake_strat_rows[0];
-        s_fake_strat_ptrs[HF_STRATAGEM_EAT17_EXPENDABLE_ANTITANK] = (uintptr_t)s_fake_strat_rows[1];
-        s_fake_strat_ptrs[HF_STRATAGEM_ORBITAL_PRECISION_STRIKE] = (uintptr_t)s_fake_strat_rows[2];
-        s_fake_strat_ptrs[HF_STRATAGEM_ORBITAL_GATLING_BARRAGE] = (uintptr_t)s_fake_strat_rows[3];
-        memcpy(g_arena_game + CHAOS_STRATAGEM_INFO_TABLE_RVA, s_fake_strat_ptrs, sizeof s_fake_strat_ptrs);
-
-        CHECK(ChaosSelectBeaconStratagemType((uintptr_t)g_arena_game, 1) == HF_STRATAGEM_EAT17_EXPENDABLE_ANTITANK);
-        CHECK(ChaosSelectBeaconStratagemType((uintptr_t)g_arena_game, 0) == HF_STRATAGEM_ORBITAL_GATLING_BARRAGE);
-
-        /* Spawn friendly Blue and enemy Red native beacons, then verify ActivateStratagemBeacon intercepts BOTH
-         * with return 0ULL (zero orig_activate calls) while passing a player's thrown beacon straight through! */
-        uint32_t no_ent = 0x7FFFFFFFu;
-        memcpy(g_arena_game + CHAOS_NO_ENTITY_RVA, &no_ent, 4u);
-        float bpos_blue[3] = {160.0f, 240.0f, 12.0f};
-        float bpos_red[3]  = {195.0f, 215.0f, 14.0f};
-        unsigned bsp_before = beacon_spawn_logs, bint_before = beacon_intercept_logs;
-        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 1, bpos_blue, 50.0) == 1);
-        uint32_t blue_eid = g_chaos_beacons.slots[0].beacon_entity;
-        CHECK(g_last_spawned_resource == CHAOS_ENTITY_STRATAGEM_BALL);
-        CHECK(fabsf(g_last_spawned_pose[2] - 12.0f) < 0.05f);
-
-        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 0, bpos_red, 51.0) == 1);
-        uint32_t red_eid = g_chaos_beacons.slots[1].beacon_entity;
-        CHECK(red_eid != 0u && red_eid != blue_eid && beacon_spawn_logs == bsp_before + 2u);
-
-        /* Fake StratagemBeaconManager (+0x38 = count, +0x60 = descs; slot 0 = blue_eid, slot 1 = player_eid) */
-        uint8_t fake_mgr[0x80] = {0};
-        uint8_t fake_desc0[24] = {0}, fake_desc1[24] = {0};
-        uintptr_t fake_descs[2] = {(uintptr_t)fake_desc0, (uintptr_t)fake_desc1};
-        uint32_t mgr_cnt = 2u, player_beacon_eid = 99111u, player_avatar = 101u;
-        memcpy(fake_desc0 + 8u, &blue_eid, 4u);
-        memcpy(fake_desc1 + 8u, &player_beacon_eid, 4u);
-        uintptr_t descs_ptr = (uintptr_t)fake_descs;
-        memcpy(fake_mgr + 0x38u, &mgr_cnt, 4u);
-        memcpy(fake_mgr + 0x60u, &descs_ptr, 8u);
-
-        g_mock_orig_activate_calls = 0u;
-        void* sentinel_rec = (void*)(uintptr_t)0x222233334444ULL;
-        const uint64_t kS7 = 0x1111222233334444ULL, kS8 = 0x5555666677778888ULL;
-        const uint64_t kS9 = 0x9999AAAABBBBCCCCULL, kS10 = 0xDDDDEEEEFFFF0001ULL;
-
-        /* 1) Chaos Blue beacon via manager slot 0 -> INTERCEPTED (returns 0, orig NOT called) */
-        CHECK(g_mock_installed_beacon_detour(fake_mgr, 0, no_ent, bpos_blue, sentinel_rec,
-                                             HF_STRATAGEM_EAT17_EXPENDABLE_ANTITANK, kS7, kS8, kS9, kS10) == 0ULL);
-        CHECK(g_mock_orig_activate_calls == 0u && beacon_intercept_logs == bint_before + 1u);
-
-        /* 2) Player stratagem at the EXACT SAME position & type as Red beacon (slot 1 -> player_beacon_eid != red_eid)
-         *    forwards all 10 register+stack arguments bit-for-bit and preserves full 64-bit return value! */
-        CHECK(g_mock_installed_beacon_detour(fake_mgr, 1, player_avatar, bpos_red, sentinel_rec,
-                                             HF_STRATAGEM_ORBITAL_GATLING_BARRAGE, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
-        CHECK(g_mock_orig_activate_calls == 1u && g_chaos_beacons.passthrough_total == 1u);
-        CHECK(g_last_activate_mgr == fake_mgr && g_last_activate_elem == 1 && g_last_activate_thrower == player_avatar &&
-              g_last_activate_pos == bpos_red && g_last_activate_rec == sentinel_rec &&
-              g_last_activate_type == HF_STRATAGEM_ORBITAL_GATLING_BARRAGE &&
-              g_last_activate_s[0] == kS7 && g_last_activate_s[1] == kS8 &&
-              g_last_activate_s[2] == kS9 && g_last_activate_s[3] == kS10);
-
-        /* 2b) Even with system thrower (no_ent), distinct mgr_eid (slot 1 -> player_beacon_eid != red_eid) NEVER
-         *     falls back to proximity matching! */
-        CHECK(g_mock_installed_beacon_detour(fake_mgr, 1, no_ent, bpos_red, sentinel_rec,
-                                             HF_STRATAGEM_ORBITAL_GATLING_BARRAGE, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
-        CHECK(g_mock_orig_activate_calls == 2u && g_chaos_beacons.passthrough_total == 2u);
-
-        AcquireSRWLockExclusive(&g_chaos_beacons.lock); /* Protected calls never enter synthetic state. */
-        /* 2c) Player Reinforce (124), Auto-Reinforce (124 + no_ent), and Heavy SEAF LAAT (element=-1, 116 & 150)
-         *     at the EXACT SAME position as an active Chaos beacon ALWAYS pass straight through! */
-        CHECK(g_mock_installed_beacon_detour(fake_mgr, 0, player_avatar, bpos_red, sentinel_rec,
-                                             HF_STRATAGEM_REINFORCEMENT_BEACON, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
-        CHECK(g_mock_installed_beacon_detour(fake_mgr, 2, no_ent, bpos_red, sentinel_rec,
-                                             HF_STRATAGEM_REINFORCEMENT_BEACON, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
-        CHECK(g_mock_installed_beacon_detour(fake_mgr, -1, no_ent, bpos_red, sentinel_rec,
-                                             HF_STRATAGEM_DROPOFF_SEAFSQUAD, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
-        CHECK(g_mock_installed_beacon_detour(fake_mgr, -1, player_avatar, bpos_red, sentinel_rec,
-                                             150u, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
-        ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
-        CHECK(g_mock_orig_activate_calls == 6u && g_chaos_beacons.passthrough_total == 6u);
-
-        /* 3) Chaos Red beacon when descriptor read yields mgr_eid==0 (element=2 >= mgr_cnt) with system no_ent thrower
-         *    -> INTERCEPTED cleanly via secondary fallback! */
-        CHECK(g_mock_installed_beacon_detour(fake_mgr, 2, no_ent, bpos_red, sentinel_rec,
-                                             HF_STRATAGEM_ORBITAL_GATLING_BARRAGE, kS7, kS8, kS9, kS10) == 0xCAFEBABE12345678ULL);
-        CHECK(g_mock_orig_activate_calls == 7u && beacon_intercept_logs == bint_before + 1u);
-
-        /* 4) 14.0s slot janitor expires tracking entries without calling RemoveEntity behind StratagemBeaconManager's back */
-        unsigned rem_before = g_remove_entity_calls;
-        ChaosServiceNativeBeacons((uintptr_t)g_arena_game, 70.0, 0);
-        CHECK(g_remove_entity_calls == rem_before + 4u);
-        for (int bi = 0; bi < CHAOS_MAX_NATIVE_BEACONS; ++bi) CHECK(!g_chaos_beacons.slots[bi].active);
-
-        /* 5) Deferred hook attachment ("waiting for the game's code" -> FnHooksTick -> HookChainAdd):
-         *    Proves original slot survives deep stack overwrites, fails closed before attachment, activates cleanly
-         *    once HellForge populates *original, and follows live chain re-pointing! */
-        g_mock_defer_hook_install = 1;
-        unsigned live_logs_before = beacon_hook_live_logs;
-        CHECK(ChaosInitNativeBeaconHook(&api, self) == 1);
-        CHECK(g_chaos_beacons.hook_queued == 1 && g_chaos_beacons.hook_installed == 0);
-        (void)StompStackFrame(16);
-        CHECK(g_mock_deferred_original_slot == (void**)&g_chaos_orig_activate);
-        CHECK(*g_mock_deferred_original_slot == NULL && ChaosBeaconHookReady() == 0);
-        unsigned sp_defer_before = g_req_entity_spawn_calls;
-        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 1, bpos_blue, 70.5) == 0);
-        CHECK(g_req_entity_spawn_calls == sp_defer_before);
-
-        /* Simulate FnHooksTick populating *original after game.dll unpacks */
-        *g_mock_deferred_original_slot = (void*)MockOrigActivateStratagemBeacon;
-        CHECK(ChaosBeaconHookReady() == 1 && g_chaos_beacons.hook_installed == 1);
-        CHECK(beacon_hook_live_logs == live_logs_before + 1u);
-        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 1, bpos_blue, 70.6) == 1);
-        ChaosServiceNativeBeacons((uintptr_t)g_arena_game, 90.0, 1);
-
-        /* Simulate HookChainAdd rewriting *original when HellForge's ActivateDetour attaches behind priority 1000 */
-        *g_mock_deferred_original_slot = (void*)MockChainedActivateDetour;
-        g_mock_chained_activate_calls = 0u;
-        CHECK(g_mock_installed_beacon_detour(fake_mgr, 1, player_avatar, bpos_blue, sentinel_rec,
-                                             HF_STRATAGEM_REINFORCEMENT_BEACON, kS7, kS8, kS9, kS10) ==
-              (0xCAFEBABE12345678ULL ^ 0xFFULL));
-        CHECK(g_mock_chained_activate_calls == 1u && g_last_activate_s[3] == kS10);
-        g_mock_defer_hook_install = 0;
-
-        /* 6) Fail-closed pin refusal when hook installation fails: spawns ZERO beacons and logs CHAOS_BEACON_PIN_REFUSED once */
-        g_mock_fail_hook_install = 1;
-        CHECK(ChaosInitNativeBeaconHook(&api, self) == 0 && g_chaos_beacons.hook_queued == 0 && g_chaos_beacons.hook_installed == 0);
-        unsigned sp_calls_before = g_req_entity_spawn_calls, bref_before = beacon_refused_logs;
-        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 1, bpos_blue, 71.0) == 0);
-        CHECK(ChaosSpawnNativeBeacon((uintptr_t)g_arena_game, 0, bpos_red, 72.0) == 0);
-        CHECK(g_req_entity_spawn_calls == sp_calls_before && beacon_refused_logs == bref_before + 1u);
-        g_mock_fail_hook_install = 0;
-        CHECK(ChaosInitNativeBeaconHook(&api, self) == 1);
+        CHECK(g_mock_installed_beacon_detour==NULL);
+        CHECK(beacon_spawn_logs==0 && beacon_intercept_logs==0);
+        CHECK(ProveChaosRuntime()==1);
+        #include "visual_checks.inc"
 
         /* 6) Clone Wars D12 quota floor, native starvation floor, hold-for-dropship, 30s transport pacing & 60s cargo decay */
         {

@@ -1,4 +1,4 @@
-/* Pinned engine RVAs, instruction byte signatures, walker resources, and the 61 Compact LEGO
+/* Pinned engine RVAs, instruction byte signatures, walker resources, and the 79 Compact LEGO
  * (resource_id, expected_node_count) pairs for Helldivers 2 build 25480438 (HellForge SDK 16). */
 #ifndef ECP_PULLBACK_PINS_H
 #define ECP_PULLBACK_PINS_H
@@ -230,7 +230,7 @@ static const EcpLegoGarmentPin kEcpLegoGarments[ECP_LEGO_GARMENT_COUNT] = {
 };
 
 /* Binary search verifying BOTH resource id AND exact Compact LEGO scene-graph node count.
- * Prevents false positives when vanilla armors share base resource ids without LEGO patch archives. */
+ * Registration alone does not imply a compact body. Use the torso predicate for framing. */
 static inline int ecp_match_lego_garment(uint64_t resource, uint32_t node_count)
 {
     if (resource == 0 || node_count == 0) return 0;
@@ -245,6 +245,38 @@ static inline int ecp_match_lego_garment(uint64_t resource, uint32_t node_count)
         else hi = mid;
     }
     return 0;
+}
+
+/* Only an equipped compact torso changes body proportions. Several Clone hip
+ * resources share IDs and node counts with full-size Empire meshes. Independent
+ * helmets must also leave ordinary bodies at the ordinary camera distance. */
+static inline int ecp_match_lego_torso(uint64_t resource, uint32_t node_count)
+{
+    switch (resource) {
+    case 0x003CC8A527711DA5ULL: /* dp40_tr9_stormtrooper_torso_lean */
+    case 0x088772986FCA2B13ULL: /* dp11_stormtrooper_torso_lean */
+    case 0x09AD5784B873E58FULL: /* cm09_af02_bikini_stormtrooper_torso_lean */
+    case 0x2B7598966411556FULL: /* commander_cody_torso_bt0 */
+    case 0x37D0A8598D125564ULL: /* phase2_501st_torso_bt0 */
+    case 0x4249A344A5268033ULL: /* coruscant_guard_torso_bt1 */
+    case 0x6B826D06AB7AF07CULL: /* coruscant_guard_torso_bt0 */
+    case 0x6FF15ACC991E8A9AULL: /* o44_stormtrooper_torso_brawny */
+    case 0x95EC84B1EFA977B3ULL: /* phase2_212th_torso_bt1 */
+    case 0x9E291E101E16DC4FULL: /* phase2_212th_torso_bt0 */
+    case 0xA4443F91278A5C5FULL: /* dp11_stormtrooper_torso_brawny */
+    case 0xBB11C8041C14C747ULL: /* empire_baked_6 */
+    case 0xC1141B792C1B621AULL: /* cm09_af02_bikini_stormtrooper_torso_brawny */
+    case 0xC6F9903FD728206BULL: /* o44_stormtrooper_torso_lean */
+    case 0xC86087DDDF60D9DEULL: /* commander_cody_torso_bt1 */
+    case 0xD184172E9096A6C2ULL: /* phase1_shiny_torso_bt1 */
+    case 0xD3D41E93EC4C7842ULL: /* captain_rex_torso_bt1 */
+    case 0xDAB5777BFBBD1A83ULL: /* phase1_shiny_torso_bt0 */
+    case 0xDDCAF179A5CF81B4ULL: /* captain_rex_torso_bt0 */
+    case 0xF2EEF185355BAE5EULL: /* phase2_501st_torso_bt1 */
+        return ecp_match_lego_garment(resource, node_count);
+    default:
+        return 0;
+    }
 }
 
 #endif /* ECP_PULLBACK_PINS_H */

@@ -408,6 +408,7 @@ static char air_sorties_path[2048], air_receipt_path[2048];
 static uint32_t g_air_sortie_seq = 0u;
 static ChaosPillarRingState g_pillar_ring;
 static int g_air_sorties_file_dirty = 0;
+static unsigned g_air_cancel_retries;
 static float g_recent_frame_dt = 0.016f;
 static float g_client_aux_time_s = 0.0f;
 static int g_client_host_empire_mode = -1;
@@ -5583,7 +5584,7 @@ static void OnGameLoaded(HfMod* mod, HfEvent ev, void* user)
     ChaosEnsureD12SlotAndItemEx(1);
 }
 
-static inline int ChaosBeaconHookReady(void);
+
 
 static void OnEntitiesReady(HfMod* mod, HfEvent ev, void* user)
 {
@@ -5597,7 +5598,7 @@ static void OnEntitiesReady(HfMod* mod, HfEvent ev, void* user)
     if (!g_passenger_hooks_ready) {
         ChaosInstallPassengerHooks(GameBase(NULL));
     }
-    (void)ChaosBeaconHookReady();
+
     UltrakillTryInstallTextHook("HF_EVENT_ENTITIES_READY");
     ChaosEnsureD12SlotAndItemEx(1);
     UltrakillSyncDifficulty12();
@@ -6609,7 +6610,7 @@ static int ChaosBuildGunshipBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_
     return n;
 }
 
-#include "chaos_native_beacon.h"
+
 
 static void ChaosRecordNativeGunship(uint32_t eid)
 {
@@ -6792,9 +6793,7 @@ static float ChaosSortieDuration(int kind)
     return 4.20f;
 }
 
-/* Atomically publishes the sortie state file (temp write + MoveFileExA REPLACE_EXISTING) so
- * menu_bridge.lua never reads a truncated payload. Fake bolt_blue/bolt_red cylinder pillars are removed
- * in 0.5.51 in favor of native 0x10631A43E2E7F735 stratagem balls & beams (chaos_native_beacon.h). */
+/* One atomic visual stream. Lua derives the marker from the spline midpoint minus low_alt. */
 static int ChaosWriteAirSortiesState(unsigned mission_state)
 {
     if (!air_sorties_path[0]) return 0;
@@ -6808,7 +6807,11 @@ static int ChaosWriteAirSortiesState(unsigned mission_state)
     if (ok && mission_state == HF_STATE_MISSION) {
         for (int i = 0; ok && i < g_air_runs.sortie_ring_count; ++i) {
             const ChaosAirSortieCmd* c = &g_air_runs.sortie_ring[i];
-            if (c->seq == 0u || c->kind == CHAOS_SORTIE_NONE) continue;
+            if (!c->seq) continue;
+            if (c->kind == CHAOS_SORTIE_NONE) {
+                ok = fprintf(f, "cancel=%u\n", c->seq) > 0;
+                continue;
+            }
             ok = fprintf(f, "s=%u,%s,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.2f\n",
                          c->seq, ChaosSortieKindName(c->kind),
                          (double)c->p0[0], (double)c->p0[1], (double)c->p0[2],
@@ -6823,8 +6826,27 @@ static int ChaosWriteAirSortiesState(unsigned mission_state)
         DeleteFileA(tmp_path);
         return 0;
     }
+    g_air_cancel_retries=0;
     g_air_sorties_file_dirty = (mission_state == HF_STATE_MISSION) ? 1 : 0;
     return 1;
+}
+
+/* A cancellation replaces only its own command in the bounded stream.
+ * A prior climb or the next pass keeps its own sequence and TTL. */
+static int ChaosCancelLocalVisual(uint32_t seq)
+{
+    if(!seq)return 0;
+    for(int i=0;i<g_air_runs.sortie_ring_count;i++){
+        ChaosAirSortieCmd* c=&g_air_runs.sortie_ring[i];
+        if(c->seq!=seq)continue;
+        c->kind=CHAOS_SORTIE_NONE;
+        if(!ChaosWriteAirSortiesState(HF_STATE_MISSION)){
+            g_air_cancel_retries=4;
+            return 0;
+        }
+        return 1;
+    }
+    return 0;
 }
 
 /* Publishes a 100% crash-proof 3D aircraft dive + steep climb-out spline to ChaosAirSorties.values:
@@ -6928,7 +6950,7 @@ static int ChaosAirActorPresent(unsigned seq,int kind)
         fa.nFileSizeHigh || !fa.nFileSizeLow || fa.nFileSizeLow>512) return 0;
     uint64_t stamp=((uint64_t)fa.ftLastWriteTime.dwHighDateTime<<32)|fa.ftLastWriteTime.dwLowDateTime;
     uint64_t now=ChaosHullFileTime();
-    if (stamp<g_air_runs.strafe_started || now<stamp || now-stamp>7500000ULL) return 0;
+    if (stamp<g_air_runs.strafe_started || now<stamp || now-stamp>4500000ULL) return 0;
     HANDLE file=CreateFileA(air_receipt_path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
                             NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
     if (file==INVALID_HANDLE_VALUE) return 0;
@@ -6939,25 +6961,11 @@ static int ChaosAirActorPresent(unsigned seq,int kind)
     if (!ok || got!=fa.nFileSizeLow || memchr(body,0,got)) return 0;
     body[got]=0;
     snprintf(head,sizeof head,"session=%lu\n",token);
-    snprintf(entry,sizeof entry,"\ns=%u,%s\n",seq,ChaosSortieKindName(kind));
+    snprintf(entry,sizeof entry,"\nvisual=%u,%s\n",seq,ChaosSortieKindName(kind));
     return !strncmp(head,body,strlen(head)) && strstr(body,entry) && strstr(body,"\ncomplete\n");
 }
 
-static int ChaosCheckAirMarker(unsigned serial,int cancel)
-{
-    if(!serial)return 0;
-    int ready=0;
-    AcquireSRWLockExclusive(&g_chaos_beacons.lock);
-    for(int i=0;i<CHAOS_MAX_NATIVE_BEACONS;i++){
-        ChaosNativeBeaconSlot* sl=&g_chaos_beacons.slots[i];
-        if(!sl->active || sl->serial!=serial)continue;
-        if(cancel)sl->cancelled=1;
-        ready=sl->mission==g_mission_epoch && sl->stuck && sl->beacon_entity && !sl->cancelled;
-        break;
-    }
-    ReleaseSRWLockExclusive(&g_chaos_beacons.lock);
-    return ready;
-}
+#include "air_visual.h"
 
 static void ChaosAirPassResult(const char* why)
 {
@@ -6969,46 +6977,64 @@ static void ChaosAirPassResult(const char* why)
 static void ChaosAbortAirPass(uintptr_t gbase,const char* why)
 {
     if(!g_air_runs.strafe_burst_rem)return;
+    (void)gbase;
     unsigned seq=g_air_runs.strafe_seq;
     g_air_runs.strafe_burst_rem=0;
     if(!seq)return;
     if (Host()) {
         ChaosCheckAirMarker(g_air_runs.marker_serial,1);
-        ChaosServiceNativeBeacons(gbase,clock_state.age,0);
-        g_air_runs.sortie_ring_count=0;
-        ChaosWriteAirSortiesState(0u);
+        (void)ChaosCancelLocalVisual(seq);
     }
     ChaosAirPassResult(why);
     ChaosAirNoticeCancel(hf,self,!g_air_runs.strafe_is_friendly,g_air_runs.warning_serial,g_mission_epoch);
     hf->log(self,"CHAOS_AIR_CANCEL: seq=%u epoch=%u marker=%u reason=%s",seq,g_mission_epoch,g_air_runs.marker_serial,why);
     g_air_runs.strafe_seq=0;
 }
-static int ChaosBeginAirPass(uintptr_t gbase,int friendly,int kind,const float tpos[3],const float tdir[2],
-                             float start[3],float mid[3],float end[3])
+/* Never draw the foot of a beam at flight altitude or guessed player height.
+ * Keep existing target and clearance policies, and recheck the projected point
+ * for the two air runs only. Orbitals and gunships do not call this helper. */
+static int AirVisualGround(uintptr_t gbase,float tpos[3],const float (*players)[3],int living,float clearance)
+{
+    uintptr_t em=0;
+    float point[3]={0};
+    if(!g_pins_ok || !players || living<=0 || !ReadPtr(gbase+CHAOS_ENCOUNTER_RVA,&em) ||
+       !isfinite(tpos[0]) || !isfinite(tpos[1]) || !isfinite(tpos[2]))return 0;
+    CallProjectAnchor(gbase,(void*)em,point,tpos);
+    if(!isfinite(point[0]) || !isfinite(point[1]) || !isfinite(point[2]) ||
+       !(point[0] || point[1] || point[2]) ||
+       !ChaosPointClearOfPlayers(point,players,living,clearance))return 0;
+    memcpy(tpos,point,sizeof point);
+    return 1;
+}
+static int ChaosBeginAirPass(uintptr_t gbase,int friendly,int kind,float tpos[3],const float tdir[2],
+                             float start[3],float mid[3],float end[3],const float (*players)[3],int living)
 {
     const char* deny=NULL;
     unsigned serial=0;
     if(kind==CHAOS_SORTIE_NONE)deny="no_hostile_aircraft_provider";
     else if(!g_air_runs.eagle_pkg_resident)deny="air_wing_not_resident";
     else if(!PeersReadyForAuxMask(gbase,CHAOS_RES_MASK_EAGLE))deny="peer_not_ready";
-    else if(!ChaosSpawnNativeBeacon(gbase,friendly,tpos,clock_state.age))deny="marker_unavailable";
+    else if(friendly!=(kind!=CHAOS_SORTIE_VULTURE))deny="wrong_marker_side";
+    else if(g_air_notice_screen<=0)deny="hud_unavailable";
+    else if(!AirVisualGround(gbase,tpos,players,living,friendly?36.0f:24.0f))deny="marker_not_grounded";
     else {
-        serial=g_chaos_beacons.serial;
-        if(!ChaosCheckAirMarker(serial,0))deny="marker_not_grounded";
-        else {
-            g_air_runs.strafe_started=ChaosHullFileTime();
-            if(!ChaosDispatchLuaAirSortie(kind,tpos,tdir,start,mid,end))deny="flight_publish_failed";
+        g_air_runs.strafe_started=ChaosHullFileTime();
+        if(!ChaosDispatchLuaAirSortie(kind,tpos,tdir,start,mid,end))deny="flight_publish_failed";
+        else{
+            serial=g_air_sortie_seq;
+            if(!AirVisualStart(gbase,serial))deny="visual_sync_failed";
         }
     }
     if(deny){
         if(serial){
             ChaosCheckAirMarker(serial,1);
-            ChaosServiceNativeBeacons(gbase,clock_state.age,0);
+            (void)ChaosCancelLocalVisual(serial);
         }
         hf->log(self,"CHAOS_AIR_DENIED: friendly=%d epoch=%u reason=%s",friendly,g_mission_epoch,deny);
         return 0;
     }
     g_air_runs.marker_serial=serial;
+    g_air_runs.warning_serial=0u;
     g_air_runs.pass_requested=g_air_runs.pass_waiting=g_air_runs.pass_refused=g_air_runs.pass_exhausted=g_air_runs.pass_done=g_air_runs.pass_queued=0;
     g_air_runs.strafe_seq=g_air_sortie_seq;
     hf->log(self,"CHAOS_AIR_LEASE: epoch=%u seq=%u marker=%u aircraft=%s friendly=%d lead=%.2f",
@@ -7101,8 +7127,15 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                 ChaosAbortAirPass(gbase,"lost_warning");
             else if (!PeersReadyForAuxMask(gbase,CHAOS_RES_MASK_EAGLE))
                 ChaosAbortAirPass(gbase,"peer_changed");
+            else if (!AirVisualPeersReady(gbase,g_air_runs.strafe_seq))
+                ChaosAbortAirPass(gbase,"peer_marker_unconfirmed");
             else if (!ChaosAirActorPresent(g_air_runs.strafe_seq,g_air_runs.strafe_kind))
-                ChaosAbortAirPass(gbase,"aircraft_not_confirmed");
+                ChaosAbortAirPass(gbase,"aircraft_or_marker_unconfirmed");
+            else if(!g_air_visual.ready){
+                g_air_visual.ready=1;
+                hf->log(self,"CHAOS_VISUAL_RECEIPT: epoch=%u seq=%u marker=%u side=%s peer_gate=1 submitted=1 visible_proven=0",
+                    g_mission_epoch,g_air_runs.strafe_seq,g_air_runs.marker_serial,g_air_runs.strafe_is_friendly?"blue":"red");
+            }
         }
         while (g_air_runs.strafe_burst_rem > 0 && g_air_runs.strafe_step_cd_s <= 0.0f) {
             int step = g_air_runs.strafe_step_idx;
@@ -7197,6 +7230,8 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
             --g_air_runs.strafe_burst_rem;
             if(!g_air_runs.strafe_burst_rem && g_air_runs.strafe_seq){
                 ChaosAirPassResult("finished");
+                if(IsCoopHost())(void)AirVisualSend(AIR_VIS_DONE,g_air_runs.strafe_seq,NULL);
+                g_air_visual.active=0;
                 g_air_runs.strafe_seq=0;
             }
         }
@@ -7226,7 +7261,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                             ? (use_bomber ? CHAOS_SORTIE_TIE_BOMBER : CHAOS_SORTIE_TIE_FIGHTER)
                             : (use_bomber ? CHAOS_SORTIE_YWING : CHAOS_SORTIE_ARC170);
                 float sp0[3] = {0}, spm[3] = {0}, sp1[3] = {0};
-                int sortie_ok = ChaosBeginAirPass(gbase,1,skind,tpos,tdir,sp0,spm,sp1);
+                int sortie_ok = ChaosBeginAirPass(gbase,1,skind,tpos,tdir,sp0,spm,sp1,living_pos,living_players);
                 if (sortie_ok) {
                     g_air_runs.strafe_is_friendly = 1;
                     g_air_runs.strafe_kind = sortie_ok ? skind : CHAOS_SORTIE_NONE;
@@ -7247,10 +7282,11 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                         memcpy(g_air_runs.strafe_pm, spm, 12);
                         memcpy(g_air_runs.strafe_p1, sp1, 12);
                     }
-                    ChaosAirNoticeReplicated(hf, self, 0, ChaosAirProfileName(profile), g_mission_epoch);
-                    g_air_runs.warning_serial=g_air_notice_current[0];
+                    int warned=ChaosAirNoticeReplicated(hf,self,0,ChaosAirProfileName(profile),g_mission_epoch);
+                    g_air_runs.warning_serial=warned?g_air_notice_current[0]:0u;
+                    if(!warned){ChaosAbortAirPass(gbase,"hud_unavailable");return;}
                     ++g_ultrakill.friendly_air_runs_total;
-                hf->log(self, "CHAOS_AIR_RUN: side=friendly_eagle_storm aircraft=%s sortie=%d beacon=%d profile=%d stratagem=\"%s\" pos=(%.1f,%.1f,%.1f) total=%u",
+                hf->log(self, "CHAOS_AIR_RUN: side=friendly_eagle_storm aircraft=%s sortie=%d visual=%d profile=%d stratagem=\"%s\" pos=(%.1f,%.1f,%.1f) total=%u",
                         ChaosSortieKindName(skind), sortie_ok, 1, profile, ChaosAirProfileName(profile),
                         (double)tpos[0], (double)tpos[1], (double)tpos[2],
                         g_ultrakill.friendly_air_runs_total);
@@ -7287,7 +7323,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                 ChaosPickAirRunTarget(gbase, living_pos, living_players, 38.0f, 105.0f, 24.0f, tpos, tdir)) {
                 float vp0[3] = {0}, vpm[3] = {0}, vp1[3] = {0};
                 int vulture_ok = ChaosBeginAirPass(gbase,0,empire_mode ? CHAOS_SORTIE_NONE : CHAOS_SORTIE_VULTURE,
-                                                     tpos,tdir,vp0,vpm,vp1);
+                                                     tpos,tdir,vp0,vpm,vp1,living_pos,living_players);
                 if (vulture_ok) {
                     g_air_runs.strafe_is_friendly = 0;
                     g_air_runs.strafe_profile = -1;
@@ -7308,10 +7344,11 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                         memcpy(g_air_runs.strafe_pm, vpm, 12);
                         memcpy(g_air_runs.strafe_p1, vp1, 12);
                     }
-                    ChaosAirNoticeReplicated(hf, self, 1, "Fighter strafing run", g_mission_epoch);
-                    g_air_runs.warning_serial=g_air_notice_current[1];
+                    int warned=ChaosAirNoticeReplicated(hf,self,1,"Fighter strafing run",g_mission_epoch);
+                    g_air_runs.warning_serial=warned?g_air_notice_current[1]:0u;
+                    if(!warned){ChaosAbortAirPass(gbase,"hud_unavailable");return;}
                     ++g_ultrakill.enemy_air_runs_total;
-                hf->log(self, "CHAOS_AIR_RUN: side=enemy_vulture_strafe sortie=%d beacon=%d active_gunships=%d pos=(%.1f,%.1f,%.1f) total=%u",
+                hf->log(self, "CHAOS_AIR_RUN: side=enemy_vulture_strafe sortie=%d visual=%d active_gunships=%d pos=(%.1f,%.1f,%.1f) total=%u",
                         vulture_ok, 1, active_gunships,
                         (double)tpos[0], (double)tpos[1], (double)tpos[2],
                         g_ultrakill.enemy_air_runs_total);
@@ -8371,11 +8408,12 @@ static void ResetMissionState(void)
     memset(&g_d12_ground_grace,0,sizeof g_d12_ground_grace);
     memset(&g_d12_observation_cache,0,sizeof g_d12_observation_cache);g_d12_observation_cache.log_age=-100.0;
     memset(g_owned_wait_log_age,0,sizeof g_owned_wait_log_age);memset(g_original_variant_log_age,0,sizeof g_original_variant_log_age);
+    ChaosAbortAirPass(GameBase(NULL),"mission_boundary");
     ChaosAirNoticeClear();
     uintptr_t cur_gbase = GameBase(NULL);
     /* Finish old-world flight cancellation before closing its journal. */
     UltrakillSyncDirectorPatrolValve(0);
-    ChaosServiceNativeBeacons(cur_gbase, clock_state.age, 1);
+    AirVisualReset();g_air_cancel_retries=0;
     ServiceChaosBugBreaches(cur_gbase, 1);
     ServiceChaosDropZones(cur_gbase, 1);
     g_breach_enqueue=NULL;
@@ -8594,6 +8632,7 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
         g_owned_alias.ambiguous = 1;
     g_normal_migration_block = 1;
     ChaosAbortAirPass(GameBase(NULL),"owner_change");
+    AirVisualReset();g_air_cancel_retries=0;
     g_air_runs.sortie_ring_count=0;
     ChaosWriteAirSortiesState(0u);
     ChaosAirNoticeClear();
@@ -8667,6 +8706,7 @@ static void OnMessage(HfMod* mod, const HfEventInfo* info, void* user)
     (void)mod; (void)user;
     if (!ReadyPhase() || !info || info->size < sizeof(HfMessageEvent)) return;
     const HfMessageEvent* m = (const HfMessageEvent*)info;
+    if (AirVisualReceive(m)) return;
     if (ChaosAirNoticeReceive(hf, self, m, g_mission_epoch)) return;
     if (m->bytes < sizeof(ChaosPeerMsg) || !m->from || !Host()) return;
 
@@ -9141,6 +9181,11 @@ static void Tick(HfMod* mod, float dt, void* user)
                 (long)g_map_capacity_guard.stamp_overflow_count);
     }
 
+    if(g_air_cancel_retries){
+        --g_air_cancel_retries;
+        if(!ChaosWriteAirSortiesState(HF_STATE_MISSION) && !g_air_cancel_retries)
+            hf->log(self,"CHAOS_VISUAL_RETIRE: publish_failed ttl_only=1");
+    }
     /* All-peer curated foreign package preloading (smoothly paced, with 5.0s residency watchdog) */
     PreloadForeignFactionPackagesPaced(gbase, ebase, esize, dt, now, 1);
     if (!host) {
@@ -9165,6 +9210,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (!host) {
         /* H4: Transmit in_mission: 0 -> 1 immediately on Tick 1 in HF_STATE_MISSION (even if Director context is still settling). */
         SendClientStatusIfNeeded(now, ChaosRequiredClientMask(g_native_faction));
+        AirVisualClientTick();
         /* Client / late-joiner: consume host state snapshot & keep clock aligned cleanly, NEVER spawn/mutate */
         if (landed) clock_state.age += (double)dt;
         g_share_poll -= dt;
@@ -9234,7 +9280,6 @@ static void Tick(HfMod* mod, float dt, void* user)
     {
         int live_diff_now = ChaosLiveMissionDifficulty(gbase);
         if (live_diff_now <= 0) live_diff_now = diff;
-        ChaosServiceNativeBeacons(gbase, clock_state.age, 0);
         ServiceTacticalAirRuns(gbase, ebase, esize, live_diff_now, living_pos, living_players, dt);
         ServiceSkyboxOrbitalStrikes(gbase, live_diff_now, living_pos, living_players, dt);
         ServiceAutonomousAtteWalker(gbase, ebase, esize, live_diff_now, living_pos, living_players, dt);
@@ -9435,7 +9480,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
 #endif
     g_normal_ownership_known=0; /* hotload in mission cannot reconstruct prior escrow */
     ChaosAirNoticeInit(api, mod);
-    (void)ChaosInitNativeBeaconHook(api, mod);
+    AirVisualReset();
     InterlockedExchange(&g_phase, PHASE_ACTIVE);
     config = ChaosDefaults();
     g_ini_config = config;
@@ -9542,7 +9587,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
 
     SetStatusOnce("Chaos Invasions " CHAOS_MOD_VERSION " ready");
     api->log(mod, "CHAOS_INIT: version=" CHAOS_MOD_VERSION " build=25480438 sdk=20 beacon_hook=%d preset=%s d12_name=\"%s\" enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
-             g_chaos_beacons.hook_queued,
+             0,
              cd_theater_preset_name(g_host_opts.theater_preset),
              ChaosD12DisplayName(),
              config.enabled, config.cooldown, config.grace, config.total_cap, config.faction_cap,

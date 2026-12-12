@@ -129,7 +129,7 @@ COMPONENTS = {
     "clean-exit": "R01 R02 R03",
     "dedicated-melee-slot": "C07 R02",
     "empire-atst-writer": "W06 C06",
-    "empire-camera-pullback": "W05 W06",
+    "empire-camera-pullback": "W05 W06 C07",
     "empire-lego-yoda": "C04",
     "empire-tie-switch": "C05 W01",
     "faster-corpse-cleanup": "R04 G03",

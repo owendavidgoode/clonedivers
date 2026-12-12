@@ -371,6 +371,38 @@ static void TestSyntheticWorkflows(const char* fixture_dir) {
     DeleteFileA(p3);
 }
 
+/* Exact timestamps and spoken phrases for both mode tables. */
+static void TestSpokenLines(const SwLocTable* table, int empire) {
+    static const struct { uint32_t id; int empire; const char* opening; } lines[] = {
+        {0x8DF321D0u, 0, "{0.00->3.30}Use a Stratagem now to take care of those Geonosians."},
+        {0x55D8BE3Cu, 0, "{0.00->5.87}The Geonosians are attempting to convert our worlds into swarming hives of fascism."},
+        {0x2607653Du, 0, "{0.00->5.11}Clone Troopers are willing to give their lives to protect our Republic."},
+        {0xCB61AB8Bu, 0, "{0.96->7.16}The Republic is proud to recommend New Republic Light, an official sponsor of the war effort."},
+        {0x1169A8CFu, 0, "{0.00->6.20}If you've ever lost a loved one to the Geonosian scourge, remember, they would want you to seek"},
+        {0x1DDD7F11u, 0, "{0.00->6.23}The word of your Republic officer is law. Laws must not be broken."},
+        {0xE8CDE0A4u, 0, "{0.00->5.45}Don't worry. Top Republic scientists have proven that Geonosians don't feel pain."},
+        {0xA3A17853u, 1, "{0.00->2.79}TIE-1 returns, locked and loaded."},
+        {0x6126BE3Cu, 1, "{0.00->1.26}TIE strike back in the fight."},
+        {0xB435750Du, 1, "{0.00->4.57}The Death Star is so large, it's run by ten shipmasters."},
+        {0x2E7FE7E6u, 1, "{0.00->1.38}With the Death Star around,"},
+        {0xF42D4623u, 1, "{0.00->4.89}The Imperial direction of the Death Star is an inspiration to behold."},
+        {0xE1E17B19u, 1, "{0.00->1.52}TIE strike back from the nest."},
+        {0x0C5D377Au, 1, "{0.02->1.50}A TIE pilot never misses."},
+        {0x05C38C49u, 1, "{0.08->4.92}So the Techno Union are back, after all those years of peaceful service to the Galactic Empire."},
+        {0x490C96ABu, 1, "{0.02->6.19}The Death Star, it's like a super, super Star Destroyer."},
+        {0x211B3EA5u, 1, "{0.06->3.04}TIE-1, ready to unleash Imperial order on your command."},
+        {0x36284E46u, 1, "{0.00->2.51}Those who sacrifice for Imperial glory"},
+    };
+    for (size_t i = 0; i < sizeof lines / sizeof lines[0]; ++i) {
+        const char* text = SwLocLookup(table, lines[i].id);
+        if (lines[i].empire == empire) {
+            CHECK(text && !strncmp(text, lines[i].opening, strlen(lines[i].opening)), "current speech caption");
+        } else {
+            CHECK(!text, "other mode keeps its own dialogue");
+        }
+    }
+}
+
 static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     char p_pack[MAX_PATH], p_fc[MAX_PATH];
     snprintf(p_pack, sizeof p_pack, "%s\\9ba626afa44a3aa3.patch_38", fixture_dir);
@@ -393,6 +425,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(SwLocLookup(&tbl, 0xBBB4B0BEu) == NULL && SwLocLookup(&tbl, 0x1FD64E46u) == NULL,
           "Clones and Commandos slot 4 keep their own labels");
     TestFrvCounterparts(&tbl);
+    TestSpokenLines(&tbl, rep.mode == SW_LOC_MODE_EMPIRE);
     const char* level = SwLocLookup(&tbl, 0x8D7B8ABCu);
     const char* cooldown = SwLocLookup(&tbl, 0xBF0A3EA6u);
     CHECK(level && !strcmp(level, "INVASION LEVEL"), "No unbound #LEVEL in the invasion panel");
@@ -456,6 +489,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers clobbered loads diff + curated");
     TestFrvCounterparts(&tbl);
+    TestSpokenLines(&tbl, rep.mode == SW_LOC_MODE_EMPIRE);
     CHECK(SwLocLookup(&tbl, 0xBBB4B0BEu) && !strcmp(SwLocLookup(&tbl, 0xBBB4B0BEu), "Imperial Voice 4"),
           "clean Imperial slot replaces stale picker label");
     CHECK(SwLocLookup(&tbl, 0x1FD64E46u) && !strcmp(SwLocLookup(&tbl, 0x1FD64E46u), "IMPERIAL VOICE 4"),
@@ -581,6 +615,7 @@ int main(int argc, char** argv) {
             CHECK(i ? !pilot : pilot && strstr(pilot, "Helldivers") && strstr(pilot, "Pelican 1")
                   && !strstr(pilot, "LAAT-1") && !strstr(pilot, "Clone Troopers"), "only r31 fallback captions change");
         }
+        TestSpokenLines(&tbl, i);
         const char* line = SwLocLookup(&tbl, SW_LOC_INTRO_ID);
         CHECK(line && !*line, "exact matching replacement suppresses recruitment narration");
         CHECK(!SwLocLookup(&tbl, SW_LOC_WARBOND_LOCKED_ID), "native warbond lock preserved");

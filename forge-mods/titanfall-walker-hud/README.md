@@ -1,4 +1,9 @@
-# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.6`)
+# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.7`)
+
+Version 0.1.7 binds displayed readings to the current rider and chassis.
+A delayed spawn event can now supply readings after the optics connect.
+Dashes indicate an unavailable value. Ground speed uses horizontal motion.
+No changes to controls, vehicle behavior or HUD defaults.
 
 Version 0.1.6 rechecks local rider and vehicle identities on the mounted
 path. Invalid graphs, recycled units and unrecognized rigs close the overlay

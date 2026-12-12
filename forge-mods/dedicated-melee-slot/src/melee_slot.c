@@ -1,4 +1,4 @@
-/* Dedicated Melee Slot 1.5.2-clonedivers.8 (vibeslacker.dedicated-melee-slot).
+/* Dedicated Melee Slot 1.5.2-clonedivers.9 (vibeslacker.dedicated-melee-slot).
  * Original work Copyright (c) 2026 vibeslacker (MIT License, tag v1.5.2 + LoadSlotKeys from v1.6.3).
  * Clonedivers 4-player co-op & SDK-16/20 patches Copyright (c) 2026 Clonedivers Contributors (MIT License).
  *
@@ -117,6 +117,7 @@ static int g_loggedPkgMapFull;
 
 static volatile LONG g_tapFlag;
 static volatile LONG g_swapStage;
+static volatile LONG g_swapEpoch;
 static volatile LONG g_injectSel;      /* 1 = primary key, 2 = secondary key */
 static volatile LONG g_retries;
 static volatile ULONGLONG g_swapDeadline;
@@ -124,6 +125,7 @@ static volatile ULONGLONG g_swapAt;
 static volatile ULONGLONG g_lastPress;
 static volatile ULONGLONG g_swapStarted;
 static volatile uint32_t g_swapTarget;
+static uint32_t g_swapSource, g_swapOwner, g_swapOriginal, g_swapCopy;
 static volatile uint64_t g_copyResource;
 static volatile uint64_t g_secondaryRes;
 
@@ -378,6 +380,14 @@ static void CancelPendingSpawn(void)
     g_pendingPkgCount = 0u;
 }
 
+static void EndSwap(void)
+{
+    InterlockedExchange(&g_swapStage, 0);
+    InterlockedIncrement(&g_swapEpoch);
+    InterlockedExchange(&g_injectSel, 0);
+    InterlockedExchange(&g_tapFlag, 0);
+}
+
 static void DropAttachedMeleeForRespawn(const char* reason)
 {
     int had_probe = (InterlockedExchange(&g_probeEntity, 0) != 0);
@@ -386,7 +396,7 @@ static void DropAttachedMeleeForRespawn(const char* reason)
     InterlockedExchange(&g_probeOriginal, 0);
     InterlockedExchange(&g_regDone, 1);
     InterlockedExchange(&g_pkgDone, 0);
-    InterlockedExchange(&g_swapStage, 0);
+    EndSwap();
     LONG prev_armed = InterlockedExchange(&g_armed, 1);
     if (g_hf && g_hf->log && reason && (had_probe || had_pending || prev_armed == 0)) {
         g_hf->log(g_mod, "respawn (%s): dropped stale/pending melee copy; re-armed for next secondary spawn", reason);
@@ -911,13 +921,11 @@ static void ResetMissionState(int arm_mission)
     InterlockedExchange(&g_probeOriginal, 0);
     InterlockedExchange(&g_regDone, 1);
     InterlockedExchange(&g_pkgDone, 0);
-    InterlockedExchange(&g_swapStage, 0);
+    EndSwap();
     g_probeTick = 0ULL;
     g_copySpawnTick = 0ULL;
     g_secondaryRes = 0ULL;
     g_customSecondariesCached = 0;
-    InterlockedExchange(&g_tapFlag, 0);
-    InterlockedExchange(&g_injectSel, 0);
     InterlockedExchange(&g_armed, arm_mission ? 1 : 0);
     InterlockedExchange(&g_missionOn, arm_mission ? 1 : 0);
 }
@@ -938,7 +946,9 @@ static void OnMission(HfMod* mod, const HfEventInfo* info, void* user)
     (void)user;
     if (!info) return;
     if (info->kind == HF_ON_MISSION_START) {
-        ResetMissionState(1);
+        /* HF_ON_STATE is dispatched first for the same transition. Keep
+         * registrations acquired in between. A standalone start still arms. */
+        if (!g_missionOn) ResetMissionState(1);
         EnsureMeleePackagesRequested(mod, 1);
         HF_API(mod)->log(mod, "mission start: preloaded melee packages & armed for local secondary weapon spawn");
     } else {
@@ -996,6 +1006,7 @@ static void OnSessionEnd(HfMod* mod, HfEvent event, void* user)
     (void)event;
     (void)user;
     InterlockedExchange(&g_stopThreads, 1);
+    EndSwap();
     CancelPendingSpawn();
     InterlockedExchange(&g_missionOn, 0);
     InterlockedExchange(&g_armed, 0);
@@ -1408,6 +1419,10 @@ static void DoSwap(HfMod* mod)
     if (selection != 2u) return;
     if (cur != clone && cur != orig) return;
 
+    g_swapOwner = avatar;
+    g_swapSource = cur;
+    g_swapOriginal = orig;
+    g_swapCopy = clone;
     g_swapTarget = (cur == clone) ? orig : clone;
     g_swapStarted = GetTickCount64();
     g_swapDeadline = g_swapStarted + SWAP_WAIT_MS + 1500ULL;
@@ -1424,9 +1439,23 @@ static void SwapStages(HfMod* mod)
     if (!g_swapStage) return;
     uintptr_t game = hf->module_base("game.dll", NULL), inv = 0, rec = 0;
     uint32_t avatar = (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0), selection = 0u;
-    if (!g_missionOn || !game || !avatar || !InvRecord(game, avatar, &inv, &rec) ||
-        hf->read(rec + 0x1Cu, &selection, 4) != 0) {
-        g_swapStage = 0;
+    uint32_t current = 0u;
+    if (now > g_swapDeadline) {
+        hf->log(mod, "slot change timed out at stage %ld", (long)g_swapStage);
+        EndSwap();
+        return;
+    }
+    /* The selected avatar and either item can change while the UI catches
+     * up. Before changing the slot, require its original contents. After
+     * that change, wait only while the expected target is still selected. */
+    if (!g_missionOn || !game || !avatar || avatar != g_swapOwner ||
+        (uint32_t)InterlockedCompareExchange(&g_probeOriginal, 0, 0) != g_swapOriginal ||
+        (uint32_t)InterlockedCompareExchange(&g_probeEntity, 0, 0) != g_swapCopy ||
+        !InterlockedCompareExchange(&g_regDone, 0, 0) || !InvRecord(game, avatar, &inv, &rec) ||
+        hf->read(rec + 0x1Cu, &selection, 4) != 0 ||
+        hf->read(rec + 4u, &current, 4) != 0 ||
+        current != ((g_swapStage == 1 || g_swapStage == 3) ? g_swapSource : g_swapTarget)) {
+        EndSwap();
         return;
     }
     if (g_swapStage == 1) {
@@ -1437,7 +1466,6 @@ static void SwapStages(HfMod* mod)
                 InterlockedExchange(&g_injectSel, 1);
                 return;
             }
-            if (now > g_swapDeadline) g_swapStage = 0;
             return;
         }
         g_swapAt = now + HOLSTER_MS;
@@ -1446,12 +1474,12 @@ static void SwapStages(HfMod* mod)
     if (g_swapStage == 3) {
         if (now < g_swapAt) return;
         if (selection != 1u) {
-            g_swapStage = 0;
+            EndSwap();
             return;
         }
         uint32_t target = g_swapTarget;
         if (!target || hf->write(rec + 4u, &target, 4) != 0) {
-            g_swapStage = 0;
+            EndSwap();
             return;
         }
         g_swapAt = now + DRAW_MS;
@@ -1459,19 +1487,16 @@ static void SwapStages(HfMod* mod)
     }
     if (g_swapStage == 2) {
         if (now < g_swapAt) return;
-        InterlockedExchange(&g_injectSel, 2);
         g_swapDeadline = now + SWAP_WAIT_MS;
         g_swapStage = 4;
+        InterlockedExchange(&g_injectSel, 2);
         return;
     }
-    if (selection == 2u || now > g_swapDeadline) {
-        uint32_t after = 0u;
-        uint32_t clone = (uint32_t)InterlockedCompareExchange(&g_probeEntity, 0, 0);
-        hf->read(rec + 4u, &after, 4);
+    if (g_swapStage == 4 && selection == 2u) {
         hf->log(mod, "swap to %s complete (%llu ms)",
-            (clone != 0u && after == clone) ? "melee" : "pistol",
+            current == g_swapCopy ? "melee" : "pistol",
             (unsigned long long)(now - g_swapStarted));
-        g_swapStage = 0;
+        EndSwap();
     }
 }
 
@@ -1800,6 +1825,15 @@ static int DmsIsVkDown(int vk)
 #endif
 }
 
+/* A pending selection may have been cancelled during a key release wait. */
+static int SelectionCurrent(LONG sel, LONG epoch)
+{
+    LONG stage = InterlockedCompareExchange(&g_swapStage, 0, 0);
+    return ((sel == 1 && stage == 1) || (sel == 2 && stage == 4)) &&
+           InterlockedCompareExchange(&g_missionOn, 0, 0) &&
+           InterlockedCompareExchange(&g_swapEpoch, 0, 0) == epoch;
+}
+
 static DWORD WINAPI KeyThread(LPVOID unused)
 {
     (void)unused;
@@ -1815,6 +1849,7 @@ static DWORD WINAPI KeyThread(LPVOID unused)
         }
 
         int focused = GameWindowFocused();
+        LONG epoch = InterlockedCompareExchange(&g_swapEpoch, 0, 0);
         LONG sel = InterlockedExchange(&g_injectSel, 0);
         if (sel >= 1 && sel <= 2 && focused) {
             WORD scan = (WORD)InterlockedCompareExchange(&g_keyScan[sel], 0, 0);
@@ -1825,7 +1860,8 @@ static DWORD WINAPI KeyThread(LPVOID unused)
                     if (WaitStopMs(16)) break;
                 }
             }
-            if (GameWindowFocused() && InterlockedCompareExchange(&g_stopThreads, 0, 0) == 0) {
+            if (GameWindowFocused() && InterlockedCompareExchange(&g_stopThreads, 0, 0) == 0 &&
+                SelectionCurrent(sel, epoch)) {
                 DmsSendInputKey(scan, KEYEVENTF_SCANCODE);
                 WaitStopMs(hold_ms >= 25u ? hold_ms : 25u);
                 DmsSendInputKey(scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP);
@@ -1921,7 +1957,7 @@ static void GameLoaded(HfMod* mod, HfEvent event, void* user)
             EnsureMeleePackagesRequested(mod, 1);
         }
     }
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.8 hooks ready");
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.9 hooks ready");
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
@@ -1959,7 +1995,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     /* H3a: No InvThread! SyncLocalAvatarAndRespawn runs strictly on the game thread via Tick & OnPlayer. */
     g_keyThread = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL);
 #endif
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.8 loaded (weapon=%d, tick=%d)", ok, tick);
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.9 loaded (weapon=%d, tick=%d)", ok, tick);
     return 0;
 }
 

@@ -620,8 +620,8 @@ static void ResetHarnessScene(void)
     InitIdentityWorldMatrix(g_diver_unit.world_poses[0], 0.0f, 0.0f, 0.0f);
     InitIdentityWorldMatrix(g_diver_unit.world_poses[90], 0.0f, 0.0f, 1.58f);
 
-    /* Compact LEGO helmet child attached to Helldiver (captain_rex_helmet: 21 nodes). */
-    InitMockUnit(&g_garment_unit, 0x400003u, 0x0208D1FFFB6C1675ULL, 21u, 0);
+    /* Compact LEGO torso attached to Helldiver (Captain Rex, body 0). */
+    InitMockUnit(&g_garment_unit, 0x400003u, 0xDDCAF179A5CF81B4ULL, 29u, 0);
     g_diver_unit.first_child = (uintptr_t)&g_garment_unit;
 
     g_mock_unit_list[0] = (uintptr_t)&g_cam_unit;
@@ -703,7 +703,7 @@ static void test_options_parser_and_bounds(const char* temp_dir)
     }
 }
 
-static void test_all_61_lego_garments_and_vanilla_rejection(void)
+static void test_all_79_lego_garments_and_vanilla_rejection(void)
 {
     TEST_CHECK(ECP_LEGO_GARMENT_COUNT == 79u, "exact 79 garments");
     for (size_t i = 0; i < ECP_LEGO_GARMENT_COUNT; i++) {
@@ -773,6 +773,45 @@ static void test_offline_capture_pins_if_present(void)
         TEST_CHECK(MatchPatternBytes(call_bytes, "E8 00 CD B3 FF") == 1, "CAMERA_STEP_CALLS_1C6900_RET_689C00");
     }
     fclose(f);
+}
+
+static void test_lego_torso_activation(void)
+{
+    /* Selected Empire r60 shares these IDs and node counts with compact Clone
+     * hip variants of KDM-73, O-2, and TG-122, including both body types. */
+    const EcpLegoGarmentPin excluded[] = {
+        {0x4185F04A2DD2FA90ULL, 18u}, {0x0ED7F5717E4DF15DULL, 18u},
+        {0x33F67BDEDFF4B04EULL, 17u}, {0x24105347EBD202F4ULL, 17u},
+        {0x4AF7E6656DA96318ULL, 17u}, {0x29A22CECE5427D2DULL, 17u},
+        {0x0208D1FFFB6C1675ULL, 21u}, /* Captain Rex helmet */
+        {0x48E63F84996BE394ULL, 21u}  /* DP-11 helmet */
+    };
+    unsigned torsos = 0;
+    for (size_t i = 0; i < ECP_LEGO_GARMENT_COUNT; i++) {
+        const EcpLegoGarmentPin* pin = &kEcpLegoGarments[i];
+        if (!ecp_match_lego_torso(pin->resource, pin->expected_nodes)) continue;
+        ++torsos;
+        TEST_CHECK(!ecp_match_lego_torso(pin->resource, pin->expected_nodes + 1u), "torso needs exact graph");
+        ResetHarnessScene();
+        InitMockUnit(&g_garment_unit, 0x400003u, pin->resource, pin->expected_nodes, 0);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_set_pose_calls == 1, "compact torso alone qualifies");
+    }
+    TEST_CHECK(torsos == 20u, "all twenty unique torso variants");
+    for (size_t i = 0; i < sizeof(excluded) / sizeof(excluded[0]); ++i) {
+        ResetHarnessScene();
+        TEST_CHECK(ecp_match_lego_garment(excluded[i].resource, excluded[i].expected_nodes),
+                   "regression fixture reproduces earlier broad match");
+        InitMockUnit(&g_garment_unit, 0x400003u, excluded[i].resource, excluded[i].expected_nodes, 0);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_set_pose_calls == 0, "isolated helmet or matching hip leaves framing unchanged");
+    }
+    ResetHarnessScene();
+    InitMockUnit(&g_garment_unit, 0x400003u, 0x3B695637FA81E193ULL, 18u, 0);
+    InitMockUnit(&g_teammate_garment, 0x400089u, 0xA4443F91278A5C5FULL, 27u, 0);
+    g_garment_unit.next_sibling = (uintptr_t)&g_teammate_garment;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 1, "mixed BFM helmet does not hide DP-11 torso later in the child list");
 }
 
 static void test_lego_on_foot_and_coop_slots_0_to_3(void)
@@ -1228,14 +1267,14 @@ static void test_coop_teammate_hijack_and_walker_fail_closed(void)
     g_teammate_unit.node_names[90] = ECP_NODE_HASH_HEAD;
     InitIdentityWorldMatrix(g_teammate_unit.world_poses[0], 0.0f, 0.5f, 0.0f);
     InitIdentityWorldMatrix(g_teammate_unit.world_poses[90], 0.0f, 0.5f, 1.58f);
-    InitMockUnit(&g_teammate_garment, 0x400089u, 0x0208D1FFFB6C1675ULL, 21u, 0);
+    InitMockUnit(&g_teammate_garment, 0x400089u, 0xDDCAF179A5CF81B4ULL, 29u, 0);
     g_teammate_unit.first_child = (uintptr_t)&g_teammate_garment;
 
     g_mock_unit_list[2] = (uintptr_t)&g_teammate_unit;
     g_mock_unit_count = 3u;
     memcpy(g_mock_world + ECP_WORLD_UNITS_COUNT, &g_mock_unit_count, 4);
 
-    /* 1. Local player wears vanilla non-LEGO armor -> teammate's LEGO helmet MUST NOT trigger pullback! */
+    /* 1. Local player wears vanilla non-LEGO armor -> teammate's LEGO torso MUST NOT trigger pullback! */
     g_diver_unit.first_child = 0;
     EcpStepDetour(NULL);
     TEST_CHECK(g_set_pose_calls == 0, "co-op teammate LEGO kit rejected when local player wears vanilla armor");
@@ -1963,8 +2002,9 @@ int main(int argc, char** argv)
 {
     const char* temp_dir = argc > 1 ? argv[1] : NULL;
     test_options_parser_and_bounds(temp_dir);
-    test_all_61_lego_garments_and_vanilla_rejection();
+    test_all_79_lego_garments_and_vanilla_rejection();
     test_offline_capture_pins_if_present();
+    test_lego_torso_activation();
     test_lego_on_foot_and_coop_slots_0_to_3();
     test_player_downed_dead_and_terminal_camera_guards();
     test_instant_bypass_ads_fpv_hellpod_ship_armory();
@@ -1984,6 +2024,6 @@ int main(int argc, char** argv)
     test_cf775894_hellpod_drop_camera_0x00400AE0_to_0x00000001_handoff();
     test_wide_atst_rig_framing_zoom_tighten_and_hull_cylinder_skip();
 
-    printf("empire-camera-pullback v0.1.9 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
+    printf("empire-camera-pullback v0.1.10 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

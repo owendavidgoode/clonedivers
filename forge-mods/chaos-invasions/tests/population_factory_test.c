@@ -5510,9 +5510,9 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     role = HF_SESSION_SOLO;
     ChaosSpawnQueueReset(&g_spawn_queue);
 
-    g_chaos_orig_activate=FactoryOriginalStub;
-    g_chaos_beacons.hook_queued=1;
-    CHECK(ChaosBeaconHookReady());
+
+    g_air_notice_screen=1;
+
     /* Legacy initial-clock/cadence cases below represent an already-established
      * full avatar with no pending gear window. They rewind synthetic clocks;
      * never inherit a fresh D12 window from the preceding unrelated Tick cases.

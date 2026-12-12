@@ -99,6 +99,15 @@ int main(void)
     role = HF_SESSION_JOINER; ChaosAirNoticeReplicated(&api, NULL, 0, ChaosAirProfileName(0), 79u);
     assert(sends == 16u); /* joiners never forward notices */
     ChaosAirNoticeClear(); assert(g_air_notice_recv_host == 0 && g_air_notice_recv_sequence == 0);
+    role=HF_SESSION_SOLO;
+    assert(ChaosAirNoticeReplicated(&api,NULL,0,ChaosAirProfileName(0),99));
+    uint32_t canceled=g_air_notice_current[0];
+    assert(canceled!=0 && ChaosAirNoticeReplicated(&api,NULL,0,"Orbital barrage",99));
+    assert(canceled!=g_air_notice_current[0]);
+    ChaosAirNoticeCancel(&api,NULL,0,canceled,99);
+    assert(g_air_notice_until[0] && sends==16u);
+    ChaosAirNoticeCancel(&api,NULL,0,g_air_notice_current[0],99);
+    assert(!g_air_notice_until[0]);
     input.closing = 1; assert(registered.draw(NULL, &d, &input, 0.016f) == 0);
     puts("PASS air notifications: all8 profiles, SDK guards, overlay, host broadcast, authoritative sender, duplicate/stale/TTL/malformed rejection, migration, rate cap, reset, close");
     printf("PASS %u air-notification checks\n",checks);

@@ -36,6 +36,7 @@ typedef struct TfhGameTelemetry {
     int32_t hull_hp;
     int32_t hull_max_hp;
     float speed_mps;
+    int speed_valid;
     uint32_t mount_count;
     TfhMountTelemetry mounts[TFH_MAX_MOUNTS];
 } TfhGameTelemetry;
@@ -51,6 +52,8 @@ typedef struct TfhPoseTelemetry {
     float walker_yaw_deg;  /* Chassis forward heading [0..360) */
     float pitch_deg;       /* [-89..+89] degrees */
     float cam_fov;
+    uint32_t avatar_entity, avatar_ref, walker_entity, walker_ref;
+    uint64_t walker_resource;
 } TfhPoseTelemetry;
 
 static inline TfhVec3 tfh_v3(float x, float y, float z)
@@ -171,12 +174,13 @@ static inline void tfh_render_cockpit_hud(
     }
 
     /* Hull health fraction & tactical color palette (Republic Tactical Cyan -> Amber -> Critical Crimson). */
-    float hp_frac = 1.0f;
-    if (gt->hull_max_hp > 0 && gt->hull_hp >= 0) {
+    int hull_known = gt->hull_max_hp > 0 && gt->hull_hp >= 0;
+    float hp_frac = 0.0f;
+    if (hull_known) {
         hp_frac = (float)gt->hull_hp / (float)gt->hull_max_hp;
         hp_frac = tfh_clampf(hp_frac, 0.0f, 1.0f, 1.0f);
     }
-    int crit_pulse = (hp_frac < 0.30f) ? 1 : 0;
+    int crit_pulse = (hull_known && hp_frac < 0.30f) ? 1 : 0;
     float pulse = crit_pulse ? (0.65f + 0.35f * sinf(anim_time * 9.0f)) : 1.0f;
 
     uint8_t pri_r = 76u, pri_g = 216u, pri_b = 255u; /* Titanfall / Republic Holo-Cyan */
@@ -184,9 +188,9 @@ static inline void tfh_render_cockpit_hud(
         pri_r = 120u; pri_g = 240u; pri_b = 156u;     /* Imperial Targeting Green if opted in */
     }
     uint8_t hull_r = pri_r, hull_g = pri_g, hull_b = pri_b;
-    if (hp_frac < 0.30f) {
+    if (hull_known && hp_frac < 0.30f) {
         hull_r = 255u; hull_g = 68u; hull_b = 56u;
-    } else if (hp_frac < 0.60f) {
+    } else if (hull_known && hp_frac < 0.60f) {
         hull_r = 255u; hull_g = 196u; hull_b = 58u;
     }
 
@@ -355,11 +359,11 @@ static inline void tfh_render_cockpit_hud(
     }
 
     char hp_buf[64];
-    if (gt->hull_max_hp > 0) {
+    if (hull_known) {
         int pct = (int)(hp_frac * 100.0f + 0.5f);
         snprintf(hp_buf, sizeof(hp_buf), "ARMOR INTEGRITY %3d%%  [%d / %d]", pct, gt->hull_hp, gt->hull_max_hp);
     } else {
-        snprintf(hp_buf, sizeof(hp_buf), "ARMOR INTEGRITY ONLINE");
+        snprintf(hp_buf, sizeof(hp_buf), "ARMOR INTEGRITY --");
     }
     d->text(cx, hb_y1 + 12.0f, hp_buf, 13.5f, HF_FACE_TITLE, HF_ALIGN_CENTRE, crit_pulse ? col_hull : col_text_dim);
 
@@ -439,7 +443,10 @@ static inline void tfh_render_cockpit_hud(
     d->circle(sx, sy, 3.5f, col_amber, 0u, 0.0f);
 
     char spd_buf[48];
-    snprintf(spd_buf, sizeof(spd_buf), "VEL   %04.1f M/S", gt->speed_mps >= 0.0f ? gt->speed_mps : 0.0f);
+    if (gt->speed_valid)
+        snprintf(spd_buf, sizeof(spd_buf), "VEL   %04.1f M/S", gt->speed_mps);
+    else
+        snprintf(spd_buf, sizeof(spd_buf), "VEL   --.- M/S");
     d->text(lp_x0 + 112.0f, lp_y0 + 48.0f, spd_buf, 16.0f, HF_FACE_TITLE, HF_ALIGN_LEFT, col_text);
 
     char pch_buf[48];
@@ -471,7 +478,7 @@ static inline void tfh_render_cockpit_hud(
         float ry = rp_y0 + 48.0f + (float)shown * 38.0f;
         int32_t rnd = gt->mounts[m].rounds;
         int32_t cap = gt->mounts[m].capacity;
-        if (cap < rnd && rnd > 0) cap = rnd;
+        if (cap < rnd) cap = 0;
 
         char wlbl[64];
         snprintf(wlbl, sizeof(wlbl), "MOUNT %u", shown + 1u);
@@ -483,7 +490,7 @@ static inline void tfh_render_cockpit_hud(
         } else {
             snprintf(abuf, sizeof(abuf), "%d RDS", rnd >= 0 ? rnd : 0);
         }
-        HfColour acol = (cap > 0 && rnd * 5 <= cap) ? tfh_rgba(255u, 82u, 64u, 235.0f, op) : col_text;
+        HfColour acol = (cap > 0 && rnd <= cap / 5) ? tfh_rgba(255u, 82u, 64u, 235.0f, op) : col_text;
         d->text(rp_x1 - 14.0f, ry, abuf, 16.0f, HF_FACE_TITLE, HF_ALIGN_RIGHT, acol);
 
         float bar_x0 = rp_x0 + 14.0f;
@@ -491,7 +498,7 @@ static inline void tfh_render_cockpit_hud(
         float bar_y0 = ry + 12.0f;
         float bar_y1 = bar_y0 + 8.0f;
         d->rect(bar_x0, bar_y0, bar_x1, bar_y1, col_bezel, col_trim_dim, 1.0f);
-        float afrac = (cap > 0 && rnd > 0) ? tfh_clampf((float)rnd / (float)cap, 0.0f, 1.0f, 0.0f) : (rnd > 0 ? 1.0f : 0.0f);
+        float afrac = (cap > 0 && rnd > 0) ? tfh_clampf((float)rnd / (float)cap, 0.0f, 1.0f, 0.0f) : 0.0f;
         if (afrac > 0.005f) {
             d->rect(bar_x0 + 1.5f, bar_y0 + 1.5f, bar_x0 + 1.5f + (bar_x1 - bar_x0 - 3.0f) * afrac, bar_y1 - 1.5f,
                     (afrac <= 0.20f) ? tfh_rgba(255u, 82u, 64u, 230.0f, op) : col_trim, 0u, 0.0f);
@@ -500,8 +507,7 @@ static inline void tfh_render_cockpit_hud(
     }
 
     if (shown == 0u) {
-        d->text(rp_x0 + 14.0f, rp_y0 + 58.0f, "PRIMARY CANNONS: READY", 14.5f, HF_FACE_TITLE, HF_ALIGN_LEFT, col_text);
-        d->text(rp_x0 + 14.0f, rp_y0 + 86.0f, "FIRE CONTROL: LINKED", 13.5f, HF_FACE_BODY, HF_ALIGN_LEFT, col_text_dim);
+        d->text(rp_x0 + 14.0f, rp_y0 + 58.0f, "TELEMETRY UNAVAILABLE", 14.5f, HF_FACE_TITLE, HF_ALIGN_LEFT, col_text);
     }
 }
 

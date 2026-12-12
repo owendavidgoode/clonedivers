@@ -9,6 +9,8 @@ $catalogs = @('--clones','Clonedivers/Resources/hellforge-clones-r31.json',
               '--index',"$out/index.json")
 python -B tools/forge-lab/garment_audit.py @catalogs --source $source --lab $lab --out "$out/checks.json"
 python -B tools/forge-lab/garment_geometry.py @catalogs --receipt "$out/checks.json" --out "$out/geometry.json"
+# Use the staged camera 0.1.10 directory or later.
+python -B tools/forge-lab/garment_camera.py "$out/checks.json" --header "$camera/src/pullback_pins.h" --out "$out/camera-cases.json"
 ~~~
 
 ## Scope and readback for build 25480438
@@ -20,10 +22,14 @@ python -B tools/forge-lab/garment_geometry.py @catalogs --receipt "$out/checks.j
 | Geometry | 161 distinct verified GPU/stream companions. 850 mode/tier/UNIT combinations across 79 compact, four Commando, RE-1861, BFM-220 and 23 B-27 targets, each with four LOD descriptors. 27,919,296 index references including repeated selections. Maximum positive-weight sum error 0.000367. | Checks indexed position, palette, range and weight integrity. Does not simulate clipping, panning, cloth or dismemberment. |
 | Helmet IDs | Scorch b4027b70, Fixer 45d80a38, Sev c25abb74 and Boss df8e4ada resolve with nonempty LODs. | Sev shares the same host resource as an Empire compact helmet. Always scope compact detection by faction. |
 | Historical selector data | Full map with 135 armor, 158 helmet and 118 cape selectors. The kit probe matches all 411 item IDs, types, archive IDs and name keys. The smaller occupancy inventory records only earlier replacements. RE-1861 helmet 677bee02 maps to b10f510b188438d4, separate from armor c71dbba4. | All armor selectors have drawable torso, hip, arm and leg coverage on both body types. RS-20 uses a combined lower body on Empire. Each helmet has at least one drawable piece with four or more nonempty descriptors. A count alone cannot establish that an LOD is active at a given distance. |
-| Capes | Empire retains stock medium and shock trooper UNIT and BONES providers, original Foesmasher mask and Gilded Quill override. | Native provider existence only. No proof of exact cape-to-piece routing or animated attachment. |
+| Capes | Empire uses the stock medium and shock trooper UNITs and shared GeometryGroup. The pack supplies the BONES overrides from patches 1030 and 1000. Retained expected resource hashes match in all five tiers. The Foesmasher mask stays native and the Gilded Quill override remains selected. | The selector supplies the mask. The armor supplies the cape mesh. These source checks do not validate cloth motion. |
 | K-2SO | B-27 helmet d11da85b and armor d2c578e1. Twelve armor UNITs draw geometry, ten have zero index counts at all four LODs in every tier. Both arm spans, both leg spans, shoulder, hip and chest geometry are present. | The ten empty donor slots are explicitly listed in garment_geometry.py. Keep them separate from visible pieces in reviews. Verify body shape and seams in motion. |
 
 The earlier K-2SO source audit covered only the 22 body entries. Its light material 602931f75369a56e belongs to the chest. The separate helmet UNIT 748fd144e22d74f4 uses **96e81fc26d6d5e04** on both eye regions, with emissive texture 6530e6c286c6b7aa and shared parent 87da288c087e87e2. Both materials and the parent have four positive emission scalars. Across all 20 Empire LOD and tier combinations, the smallest eye group has 372 indices. The lowest per-side RGB channel mean sampled at indexed UV0 coordinates in stored DDS order is 214/255. This establishes authored geometry and texture coverage. Shader behavior and brightness in the game still need a visual check.
+
+## Compact camera classification
+
+The 0.1.10 candidate checks 20 distinct torso UNIT and node-count pairs against all 4,050 armor, body, mode and tier cases. The 190 compact cases each had six compact body pieces and exactly one compact torso. Six full-height Empire hip variants matched the old garment test in each tier, affecting both bodies on KDM-73 Dragoon, O-2 Heavy Operator and TG-122 Demo-Trooper. The torso criterion removes those 30 false positives and ignores standalone helmets. In-game framing after a live outfit change still needs verification.
 
 ## Mixed helmet check
 

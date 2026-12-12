@@ -1,4 +1,9 @@
-# Dedicated Melee Slot (`1.5.2-clonedivers.8` candidate)
+# Dedicated Melee Slot (`1.5.2-clonedivers.9` candidate)
+
+The .9 candidate preserves registrations between the paired mission callbacks.
+A pending slot change cancels on timeout, loss of the local avatar, or a change
+to either item. Only a matching selection readback counts as complete.
+The six offline slot round trips exercise simulated records, without real inputs.
 
 A change of streaming owner during a level transition now invalidates the
 previous package request state, even if the selection stays the same. Offline
