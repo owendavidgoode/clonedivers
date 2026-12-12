@@ -4,9 +4,9 @@ Use an x86-64 Linux machine, Python 3.11 or newer, your own user account and the
 
 ## Before play
 
-1. Compare the package checksum against the independently supplied build receipt. Verify both the launcher and bridge came from the same build. Use the **launcher executable** SHA256 from the build owner for the command below. A checksum inside the same untrusted package cannot establish provenance.
+1. Compare the package checksum against the independently supplied build receipt. Verify both the launcher and bridge came from the same build. Obtain both the **launcher** and **bridge** executable SHA256 values from the build owner. Start a fresh baseline if either file changes. A checksum inside the same untrusted package cannot establish provenance.
 2. Use approved Forge setup normally. Confirm it shows the intended dedicated prefix, supported build 25480438, Forge 0.5.0-beta and engine 0.1.58. Stop if the sandbox, ownership, update or account checks fail. Keep the original failure. Avoid sharing raw logs, codes, profile files or account screenshots.
-3. Run the offline tests and take a baseline after setup, before your first launch. Replace the sample paths and the checksum. Use a fresh private results directory. Avoid shared or synced directories.
+3. Run the offline tests and take a baseline after setup, before your first launch. Replace the sample paths and both checksums. Use a fresh private results directory. Avoid shared or synced directories.
 
 ```bash
 umask 077
@@ -14,10 +14,11 @@ qa="$HOME/qa/ethan"
 app="$HOME/qa/Clonedivers"
 forge="$HOME/qa/dedicated/pfx/drive_c/HellForge"
 launcher_sha='replace-with-reviewed-launcher-digest'
+bridge_sha='replace-with-reviewed-bridge-digest'
 python3 -B "$qa/test_collect.py" || exit 1
 results=$(mktemp -d "$HOME/forge-checks.XXXXXXXX") || exit 1
 cd "$results" || exit 1
-common=(--app "$app" --forge "$forge" --launcher-sha256 "$launcher_sha")
+common=(--app "$app" --forge "$forge" --launcher-sha256 "$launcher_sha" --bridge-sha256 "$bridge_sha")
 python3 -B "$qa/collect.py" "${common[@]}" --out install.json
 ```
 

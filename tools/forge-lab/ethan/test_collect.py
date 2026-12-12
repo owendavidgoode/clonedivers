@@ -33,7 +33,7 @@ class CollectionTests(unittest.TestCase):
                      C.PROFILE+"profile.json", C.PROFILE+"clonedivers-account-import.json"):
             self.put(self.forge/name, b"DO-NOT-COPY")
         self.start = ["--app", str(self.app), "--forge", str(self.forge), "--launcher-sha256", self.sha,
-                      "--out", "install.json"]
+                      "--bridge-sha256", self.sha, "--out", "install.json"]
         self.follow = self.start[:-1]+["run.json", "--baseline", "install.json", "--mode", "empire",
                                       "--tier", "lighter", "--session", self.run, "--owned", "16", "--progression", "sync"]
         for key in C.CHECKS:
@@ -87,6 +87,27 @@ class CollectionTests(unittest.TestCase):
         self.assertFalse(self.read(self.start)["installation"]["candidatePair"])
         self.put(self.forge/"hellforge-install.json", dict(schemaVersion=1, buildId="other"))
         self.assertFalse(self.read(self.start)["installation"]["build"])
+
+    def test_different_bridge_and_matching_companion_are_not_the_same_candidate(self):
+        altered = (self.app/C.BRIDGE).read_bytes()+b"new bridge"
+        new_sha = hashlib.sha256(altered).hexdigest()
+        self.put(self.app/C.BRIDGE, altered)
+        companion = self.app/"forge/companion.json"
+        self.put(companion, json.loads(companion.read_text()) | dict(bridgeSha256=new_sha))
+        wrong = self.read(self.start)
+        self.assertFalse(wrong["checksPassed"])
+        self.assertIsNone(wrong["bridgeSha256"])
+        self.assertTrue(self.read(self.start+["--bridge-sha256", new_sha])["checksPassed"])
+        with self.assertRaises(ValueError):
+            self.read(self.follow+["--bridge-sha256", new_sha])
+
+    def test_old_baseline_missing_bridge_is_incomplete(self):
+        before = Path("install.json")
+        baseline = json.loads(before.read_text())
+        baseline.pop("bridgeSha256")
+        before.write_text(json.dumps(baseline))
+        with self.assertRaises(ValueError):
+            self.read(self.follow)
 
     def test_empty_pending_flag_and_unsafe_result_directories(self):
         self.put(self.forge/C.PROFILE/"clonedivers-account-import.pending.json", b"")

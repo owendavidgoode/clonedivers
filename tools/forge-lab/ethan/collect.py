@@ -109,14 +109,14 @@ def file_hash(root, relative):
         return sha.hexdigest()
 
 
-def installation(app, forge, expected):
+def installation(app, forge, expected, bridge):
     companion = document(app, "forge/companion.json")
     install = document(forge, "hellforge-install.json")
     build = document(forge, "app/app-build.json")
     checks = {
         "candidatePair": present(app, "clonedivers", executable=True) and present(app, BRIDGE, executable=True)
                          and file_hash(app, "clonedivers") == expected
-                         and file_hash(app, BRIDGE) == companion.get("bridgeSha256"),
+                         and file_hash(app, BRIDGE) == bridge == companion.get("bridgeSha256"),
         "companion": all(companion.get(k) == v for k, v in {
             "format": 1, "gameBuild": "25480438", "control": "native-linux", "engine": "0.1.58",
             "bridgeVersion": "0.5.0", "modSdk": 20, "hellforge": "0.5.0-beta"}.items()),
@@ -161,21 +161,23 @@ def collect(args):
     if os.name == "posix":
         info = results.stat()
         require(info.st_uid == os.getuid() and info.st_mode & 0o077 == 0)
-    require(re.fullmatch(r"[0-9a-f]{64}", args.launcher_sha256))
+    require(all(re.fullmatch(r"[0-9a-f]{64}", h) for h in (args.launcher_sha256, args.bridge_sha256)))
     if os.name == "posix":
         require(forge.stat().st_uid == os.getuid())
-    checks = installation(app, forge, args.launcher_sha256)
+    checks = installation(app, forge, args.launcher_sha256, args.bridge_sha256)
     state = {"profilePresent": present(forge, PROFILE+"profile.json"),
              "importReceiptPresent": present(forge, PROFILE+"clonedivers-account-import.json"),
              "pendingImportPresent": present(forge, PROFILE+"clonedivers-account-import.pending.json", empty_ok=True)}
-    report = {"format": 1, "phase": "installation", "installation": checks,
+    report = {"format": 2, "phase": "installation", "installation": checks,
               "profileMetadata": state, "recordedUtc": datetime.now(timezone.utc).isoformat(),
-              "launcherSha256": args.launcher_sha256 if checks["candidatePair"] else None}
+              "launcherSha256": args.launcher_sha256 if checks["candidatePair"] else None,
+              "bridgeSha256": args.bridge_sha256 if checks["candidatePair"] else None}
     ok = all(checks.values()) and not state["pendingImportPresent"]
     if args.session:
         require(args.baseline and args.mode and args.tier)
         baseline = document(root_path(args.baseline.parent.absolute()), args.baseline.name)
-        require(baseline.get("phase") == "installation" and baseline.get("format") == 1 and
+        require(baseline.get("phase") == "installation" and baseline.get("format") == 2 and
+                baseline.get("bridgeSha256") == args.bridge_sha256 and
                 baseline.get("launcherSha256") == args.launcher_sha256 and baseline.get("checksPassed") is True)
         flags = session(forge, args.session, instant(baseline["recordedUtc"]))
         report.update(phase="session", session=flags)
@@ -212,6 +214,7 @@ def parser():
     ap.add_argument("--app", required=True, type=Path, help="absolute extracted Forge launcher directory")
     ap.add_argument("--forge", required=True, type=Path, help="absolute private pfx/drive_c/HellForge directory")
     ap.add_argument("--launcher-sha256", required=True, help="trusted candidate launcher checksum, lowercase")
+    ap.add_argument("--bridge-sha256", required=True, help="trusted companion bridge checksum, lowercase")
     ap.add_argument("--out", required=True, type=Path, help="new simple lowercase .json filename in current folder")
     ap.add_argument("--session", help="local completed run directory name, never included in output")
     ap.add_argument("--baseline", type=Path)
