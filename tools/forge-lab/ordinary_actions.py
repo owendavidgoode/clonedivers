@@ -195,7 +195,13 @@ class Case:
             if answer['action'] == 'input':
                 require(allow_input, 'input forbidden during '+stage)
                 action = answer['input']
-                if isinstance(action, dict) and 'arrow' in action:
+                if stage == 'call-menu':
+                    require(self.mark and actions < 3 and isinstance(action, dict) and
+                            set(action) == {'dy'} and type(action['dy']) is int and 1 <= abs(action['dy']) <= 480 and
+                            isinstance(answer.get('observed'), str) and answer['observed'].strip(),
+                            'only a reviewed vertical camera adjustment is allowed here')
+                    self.live.input(action, self.check)
+                elif isinstance(action, dict) and 'arrow' in action:
                     require(self.record_only and stage in ('carousel', 'loadout') and
                             isinstance(answer.get('observed'), str) and answer['observed'].strip(),
                             'arrow sequence requires a reviewed navigation menu')
@@ -218,8 +224,8 @@ class Case:
         name, resource = ITEMS[item]
         labels = {22: ITEMS[22][0], 32: 'FWMB-10K Heavy Repeating Blaster' if self.mode == 'empire'
                   else 'DC-15LE Heavy Repeater'}
-        choice = self.ask('call-menu', allow_input=False, name=labels[item] if self.mark else name,
-                          resource=resource, confirmLanding=self.record_only)
+        choice = self.ask('call-menu', allow_input=bool(self.mark), name=labels[item] if self.mark else name,
+                          resource=resource, confirmLanding=self.record_only, reviewCamera=bool(self.mark))
         if self.record_only:
             require(choice.get('inControl') is True, 'landed view missing')
         if self.mark:

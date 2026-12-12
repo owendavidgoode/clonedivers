@@ -24,6 +24,10 @@ receipt = run_case(
 - Optionally pass `mark=functools.partial(record_game_audio.mark, label)` for 22 or 32. Start the separate A04 capture in the same session before accepting the relevant review. Allow capture time for all four marks. Item 22 marks the throw and deployment. Item 32 requires separate pickup and explicit approval for a 1.2 second in-game test action. Have the intended equipment and scene visible. An A03 observation alone does not qualify any audio.
 - The helper writes `ordinary-case.json` before fixture entry. Only `status=observed` with `qualified=true` after exit qualifies this observation. Treat missing, running and failed receipts as incomplete. Use `events.jsonl`, immutable request snapshots, replies, PNGs, the backend trace and harness input logs together. Never infer success from an accepted start, the observation-complete event or a legacy completed flag.
 
+## Audio placement
+
+During a marked item observation, review the call menu and terrain. A distant or obstructed field of view may be adjusted with up to three single vertical camera movements. For example, use `{"action":"input","observed":"open ground in the foreground","input":{"dy":340}}` to look down. The key holding the menu is already released. The next review captures the menu again. Verify control, availability and actual item code on this fresh image. Input at this stage is forbidden without a recorder. Multiple new matching entities invalidate deployment attribution, even if the intended shield is visible.
+
 ## Separate review process
 
 Read `pending.json` and inspect its PNG. Check the session, stage, evidence and nonce. Respond within 90 seconds using a small UTF-8 file and the exact nonce seen with that image. No foreground application switch is required.
