@@ -36,8 +36,9 @@ if($packagedHash -ne $sourceHash -or
 }
 Assert-LinuxBridgeHeader $packagedBridge
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $output 'LICENSE-CLONEDIVERS.txt')
-@{format=1;bridgeVersion='0.5.0';bridgeSha256=$packagedHash;gameBuild='25480438';
+$metadata=[ordered]@{format=1;bridgeVersion='0.5.0';bridgeSha256=$packagedHash;gameBuild='25480438';
  control='native-linux';hellforge='0.5.0-beta';engine='0.1.58';modSdk=20;
  qualification='Native control/package checks; actual Linux capture, gameplay and multiplayer need separate acceptance';
- runtime='Uses the installed official native CLI/backend/launcher and full official namespace/sandbox/relay helpers. No 0.3 helper scripts are overlaid.'}|
- ConvertTo-Json|Set-Content -LiteralPath (Join-Path $output 'companion.json') -Encoding utf8
+ runtime='Uses the installed official native CLI/backend/launcher and full official namespace/sandbox/relay helpers. No 0.3 helper scripts are overlaid.'}
+# Use stable key order and bytes across independent hosts.
+[IO.File]::WriteAllText((Join-Path $output 'companion.json'), (($metadata | ConvertTo-Json -Compress) + "`n"), [Text.UTF8Encoding]::new($false))

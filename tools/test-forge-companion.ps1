@@ -36,6 +36,19 @@ foreach($case in @('stable','source-changed','copy-corrupted')) {
         $manifest=Get-Content -LiteralPath $metadata -Raw|ConvertFrom-Json
         $actual=(Get-FileHash -LiteralPath (Join-Path $output 'HellForge.Launcher.ClonediversBridge') -Algorithm SHA256).Hash.ToLowerInvariant()
         if($manifest.bridgeSha256 -ne $actual){throw 'Packaged digest mismatch'}
+        $repeat=Join-Path $directory 'repeat'
+        & $builder -BridgeBinary $source -OutputFolder $repeat
+        $duplicate=Join-Path $repeat 'companion.json'
+        if((Get-FileHash -LiteralPath $duplicate).Hash -ne (Get-FileHash -LiteralPath $metadata).Hash){
+            throw 'Companion metadata must be byte-identical across builds'
+        }
+        $canonical=($manifest|ConvertTo-Json -Compress)+"`n"
+        $prefix='{"format":1,"bridgeVersion":"0.5.0","bridgeSha256":'
+        if(!$canonical.StartsWith($prefix) -or
+           [Convert]::ToBase64String([IO.File]::ReadAllBytes($metadata)) -ne
+           [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($canonical))){
+            throw 'Companion metadata ordering or encoding changed'
+        }
         $overwriteRejected=$false
         try { & $builder -BridgeBinary $source -OutputFolder $output } catch { if($_.Exception.Message -ne 'Use a fresh companion output folder.'){throw};$overwriteRejected=$true }
         if(!$overwriteRejected){throw 'Existing package overwritten'}
