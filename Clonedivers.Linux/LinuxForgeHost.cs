@@ -41,8 +41,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost
     string? reportPath;
     string? toastNotice;
     string? updateMessage;
-    PackSizePreview cachedSizePreview;
-    int sizeEstimateVersion;
+    readonly PackSizePreviewState sizePreview;
+    PackSizePreview cachedSizePreview => sizePreview.Current;
 
     internal Func<bool> IsGameProcessRunning { get; set; } = Game.IsRunning;
 
@@ -134,10 +134,10 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         if (preview && previewState is not ("ready" or "details" or "launching" or "running" or "setup" or "error" or "sync" or "installing" or "disconnected" or "recovery" or "update-available" or "update-checking" or "update-failed"))
             throw new ArgumentException("Unknown preview state.");
 
-        cachedSizePreview = new PackSizePreview(
+        sizePreview = new(new PackSizePreview(
             preferences.Mode == "regular", 0, 0, 0, 0, 0, 0, preview && previewState == "ready",
             preferences.Mode == "regular" ? "No pack download needed" : (preview ? "Ready · Active" : "Estimating size…"),
-            preferences.Mode == "regular" ? "Original HD2 appearance with required Forge gameplay mods." : "Checking local cache…");
+            preferences.Mode == "regular" ? "Original HD2 appearance with required Forge gameplay mods." : "Checking local cache…"));
 
         timer.Tick += async (_, _) =>
         {
@@ -346,14 +346,13 @@ internal sealed class LinuxForgeHost : IForgeUiHost
 
     void ScheduleSizeEstimate()
     {
-        var ver = Interlocked.Increment(ref sizeEstimateVersion);
         var isRegular = preferences.Mode == "regular";
         var root = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
         if (preview)
         {
-            cachedSizePreview = isRegular
+            sizePreview.Complete(sizePreview.Begin(root, isRegular, null, true), isRegular
                 ? new PackSizePreview(true, 0, 0, 0, 0, 0, 0, true, "Active · No download", "Original HD2 visuals with required Forge gameplay mods.")
-                : new PackSizePreview(false, 10_920_000_000, 10_920_000_000, 0, 378, 378, 0, true, "Ready · Active", "All 378 files found locally; switching needs no download.");
+                : new PackSizePreview(false, 10_920_000_000, 10_920_000_000, 0, 378, 378, 0, true, "Ready · Active", "All 378 files found locally; switching needs no download."));
             Notify();
             return;
         }
@@ -363,6 +362,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost
             try { selection = preferences.PackSelection(); }
             catch { selection = null; }
         }
+        var applied = player?.CanLaunch == true;
+        var ver = sizePreview.Begin(root, isRegular, selection, applied);
         Task.Run(() =>
         {
             PackSizePreview est;
@@ -370,19 +371,15 @@ internal sealed class LinuxForgeHost : IForgeUiHost
             {
                 var cache = ForgeDiskManager.GetCacheRoot(root);
                 var folders = PackSizeEstimator.CollectSearchFolders(root, cache, GameLocator.AutoDetect());
-                est = PackSizeEstimator.EstimateMemoized(isRegular, selection, folders, player?.CanLaunch == true, cache);
+                est = PackSizeEstimator.EstimateMemoized(isRegular, selection, folders, applied, cache);
             }
             catch
             {
-                est = new PackSizePreview(isRegular, 0, 0, 0, 0, 0, 0, player?.CanLaunch == true,
+                est = new PackSizePreview(isRegular, 0, 0, 0, 0, 0, 0, applied,
                     isRegular ? "No pack download needed" : "Size checked on apply",
                     "Exact download size is verified before any files download.");
             }
-            if (ver == Volatile.Read(ref sizeEstimateVersion) && !disposed)
-            {
-                cachedSizePreview = est;
-                Notify();
-            }
+            if (!disposed && sizePreview.Complete(ver, est)) Notify();
         });
     }
 
@@ -408,9 +405,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         if (preview || string.IsNullOrWhiteSpace(preferences.PendingStepDownReason) || preferences.Mode == "regular")
             return null;
         var current = CurrentConcreteTier();
-        var suggested = preferences.LastStepDownSuggestedTier;
-        if (string.IsNullOrWhiteSpace(suggested) || !PerformanceTierAdvisor.IsConcreteTier(suggested) || suggested == current)
-            suggested = PerformanceTierAdvisor.NextLowerTier(current, cachedHardware);
+        var suggested = PerformanceTierAdvisor.ResolveStepDown(current, preferences.LastStepDownSuggestedTier);
         if (suggested == null) return null;
 
         var def = PerformanceTierAdvisor.GetTier(suggested, cachedHardware);

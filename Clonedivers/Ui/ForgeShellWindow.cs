@@ -2891,7 +2891,7 @@ public sealed class ForgeShellWindow : Window
             corpseCleanupToggle.IsEnabled = !s.ControlsLocked;
 
             var p = s.SizePreview;
-            bool cached = p.DownloadBytes == 0;
+            bool cached = p.IsRegular || (p.TotalFiles > 0 && p.DownloadFiles == 0);
             drawerPreviewBox.Background = cached ? ForgeTheme.SuccessBg : ForgeTheme.WarningBg;
             drawerPreviewBox.BorderBrush = cached ? ForgeTheme.SuccessBorder : ForgeTheme.WarningBorder;
             drawerPreviewBadge.Foreground = cached ? ForgeTheme.SuccessText : ForgeTheme.WarningText;
@@ -2913,7 +2913,7 @@ public sealed class ForgeShellWindow : Window
             }
             else
             {
-                applyLabel = "Apply Now";
+                applyLabel = !isRegular && p.TotalFiles == 0 ? "Check & Apply" : "Apply Now";
                 applyTone = ForgeHeroTone.Action;
             }
 

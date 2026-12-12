@@ -8,6 +8,49 @@ namespace Clonedivers.Tests;
 
 internal static class LauncherRedesignTests
 {
+    internal static void CheckSelectionHints(string area, HellForgePack.Selection selection, Action<bool, string> check)
+    {
+        var tiers = PerformanceTierAdvisor.Tiers;
+        for (int current = 0; current < tiers.Count; current++)
+        for (int suggested = 0; suggested < tiers.Count; suggested++)
+        {
+            string? target = PerformanceTierAdvisor.ResolveStepDown(tiers[current].Id, tiers[suggested].Id);
+            check(target == (suggested > current ? tiers[suggested].Id : null),
+                $"tier advisory from {tiers[current].Id} only offers a lower preset ({tiers[suggested].Id})");
+        }
+        check(PerformanceTierAdvisor.ResolveStepDown("high", null) == "balanced",
+            "an older advisory with no explicit target uses the next lower tier");
+
+        var regular = PackSizeEstimator.Estimate(true, null, []);
+        var unavailable = PackSizeEstimator.EstimateMemoized(false, null, []);
+        check(regular.IsRegular && !unavailable.IsRegular && unavailable.BadgeText == "Size checked on apply",
+            "unavailable pack details never imply a Regular loadout");
+        var assets = Directory.CreateDirectory(Path.Combine(area, "offline-bundle", "appearance-assets"));
+        var folders = PackSizeEstimator.CollectSearchFolders(null, null, baseDirectory: assets.Parent!.FullName);
+        check(folders.SequenceEqual(new[] { assets.FullName }), "pack estimate sees the planner's adjacent assets");
+
+        var state = new PackSizePreviewState(regular);
+        var first = state.Begin(area, false, selection, false);
+        check(!state.Current.IsRegular && state.Current.TotalFiles == 0,
+            "leaving Regular clears its no-download badge before the directory scan");
+        var estimate = PackSizeEstimator.Estimate(false, selection, []);
+        check(state.Complete(first, estimate) && state.Current.DownloadBytes > 0,
+            "the completed estimate can be displayed");
+        var poll = state.Begin(area, false, selection, false);
+        check(state.Current == estimate, "same-loadout polling retains the completed estimate");
+        var option = selection with { Options = new() { ["droids"] = true } };
+        var changed = state.Begin(area, false, option, false);
+        check(!state.Complete(poll, estimate) && state.Current.TotalFiles == 0,
+            "a stale response cannot overwrite a changed selection");
+        check(state.Complete(changed, estimate), "the newest estimate publishes");
+        state.Begin(area, false, option with { Texture = "reduced512" }, false);
+        check(state.Current.TotalFiles == 0, "changing texture invalidates the displayed amount");
+        state.Begin(area, true, null, true);
+        check(state.Current.IsRegular && state.Current.IsAppliedOnDisk, "switching back to Regular is immediate");
+    }
+
+
+
     internal static async Task Run(string area, Action<bool, string> check)
     {
         Console.WriteLine("Launcher redesign: OperationProgress, SpeedTracker, Throttler, Drives, AccountSyncTracker, PackSizeEstimator, Recovery Pruning");
@@ -103,6 +146,7 @@ internal static class LauncherRedesignTests
             new PackFile { Name = "cached.patch_0", Size = b0.Length, Sha256 = Convert.ToHexString(SHA256.HashData(b0)).ToLowerInvariant(), Url = "https://github.com/owendavidgoode/clonedivers/releases/download/t/a" },
             new PackFile { Name = "missing.patch_1", Size = b1.Length, Sha256 = Convert.ToHexString(SHA256.HashData(b1)).ToLowerInvariant(), Url = "https://github.com/owendavidgoode/clonedivers/releases/download/t/b" }
         ]);
+        CheckSelectionHints(area, sel, check);
         var partialEst = PackSizeEstimator.Estimate(false, sel, [estDir], false);
         check(partialEst.CachedFiles == 1 && partialEst.DownloadFiles == 1 && partialEst.DownloadBytes == b1.Length && partialEst.CachedBytes == b0.Length,
             "PackSizeEstimator detects locally cached file and reports exact remaining download bytes");

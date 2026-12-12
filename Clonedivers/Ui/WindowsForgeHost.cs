@@ -66,8 +66,8 @@ public sealed class WindowsForgeHost : IForgeUiHost
     string? operationFailure;
     string? toastNotice;
     string? updateMessage;
-    PackSizePreview cachedSizePreview;
-    int sizeEstimateVersion;
+    readonly PackSizePreviewState sizePreview;
+    PackSizePreview cachedSizePreview => sizePreview.Current;
 
     // Embedded 4-stage setup state
     bool inSetup;
@@ -134,10 +134,10 @@ public sealed class WindowsForgeHost : IForgeUiHost
         var recommended = setupDrives.FirstOrDefault(d => d.IsRecommended) ?? setupDrives.FirstOrDefault();
         setupSelectedDrive = recommended?.Root;
         setupFolder = preferences.InstallRoot ?? recommended?.SuggestedInstallPath ?? HellForgeSetup.SeparateDefaultRoot();
-        cachedSizePreview = new PackSizePreview(
+        sizePreview = new(new PackSizePreview(
             preferences.IsRegular, 0, 0, 0, 0, 0, 0, false,
             preferences.IsRegular ? "No pack download needed" : "Estimating size…",
-            "Checking local cache…");
+            "Checking local cache…"));
 
         homeTimer.Tick += async (_, _) =>
         {
@@ -348,7 +348,6 @@ public sealed class WindowsForgeHost : IForgeUiHost
 
     void ScheduleSizeEstimate()
     {
-        var ver = Interlocked.Increment(ref sizeEstimateVersion);
         var isRegular = preferences.IsRegular;
         var installRoot = preferences.InstallRoot;
         var applied = IsSelectionAppliedOnDisk();
@@ -358,6 +357,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
             try { selection = preferences.Selection(); }
             catch { selection = null; }
         }
+        var ver = sizePreview.Begin(installRoot, isRegular, selection, applied);
         Task.Run(() =>
         {
             PackSizePreview estimate;
@@ -373,11 +373,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
                     isRegular ? "No pack download needed" : "Size checked on apply",
                     "Exact download size is verified before any files download.");
             }
-            if (ver == Volatile.Read(ref sizeEstimateVersion) && !disposed)
-            {
-                cachedSizePreview = estimate;
-                Notify();
-            }
+            if (!disposed && sizePreview.Complete(ver, estimate)) Notify();
         });
     }
 
@@ -593,9 +589,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
         if (string.IsNullOrWhiteSpace(preferences.PendingStepDownReason) || preferences.IsRegular)
             return null;
         var current = CurrentConcreteTier();
-        var suggested = preferences.LastStepDownSuggestedTier;
-        if (string.IsNullOrWhiteSpace(suggested) || !PerformanceTierAdvisor.IsConcreteTier(suggested) || suggested == current)
-            suggested = PerformanceTierAdvisor.NextLowerTier(current, cachedHardware);
+        var suggested = PerformanceTierAdvisor.ResolveStepDown(current, preferences.LastStepDownSuggestedTier);
         if (suggested == null) return null;
 
         var def = PerformanceTierAdvisor.GetTier(suggested, cachedHardware);
@@ -776,9 +770,11 @@ public sealed class WindowsForgeHost : IForgeUiHost
         if (NeedsModeSetup())
         {
             var modeName = preferences.IsRegular ? "Regular" : preferences.Mode == "empire" ? "EmpireDivers" : "Clones";
-            var dlHint = !preferences.IsRegular && cachedSizePreview.DownloadBytes > 0
-                ? $"Requires ~{Pack.FormatBytes(cachedSizePreview.DownloadBytes)} verified download."
-                : "Uses local cached files — no download required.";
+            var size = cachedSizePreview;
+            var dlHint = preferences.IsRegular ? "Regular uses the original game visuals."
+                : size.TotalFiles == 0 ? size.DetailText
+                : size.DownloadBytes > 0 ? $"Requires ~{Pack.FormatBytes(size.DownloadBytes)} verified download."
+                : "Local files will be verified before applying.";
             return ("Apply Loadout", ForgeHeroTone.Action, $"Apply {modeName} loadout",
                 dlHint,
                 $"SET UP {modeName.ToUpperInvariant()} MODE", true, ForgeHeroTone.Action, null);

@@ -143,6 +143,16 @@ public static class PerformanceTierAdvisor
     public static string ResolvePackTexture(string? tierId, HardwarePerformanceRecommendation? hardware = null) =>
         GetTier(tierId, hardware).MappedPackTexture;
 
+    // A previous session can leave a recommendation above today's Auto tier.
+    // Never present a higher preset as a step down, even on the lowest tier.
+    internal static string? ResolveStepDown(string current, string? suggested)
+    {
+        if (!IsConcreteTier(suggested)) return NextLowerTier(current);
+        for (var lower = NextLowerTier(current); lower != null; lower = NextLowerTier(lower))
+            if (suggested == lower) return lower;
+        return null;
+    }
+
     /// <summary>Returns the next lower tier on the 5-step ladder, or null when already at Ultra Potato.</summary>
     public static string? NextLowerTier(string? current, HardwarePerformanceRecommendation? hardware = null)
     {

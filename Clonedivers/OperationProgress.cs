@@ -451,6 +451,47 @@ public sealed record PackSizePreview(
     string BadgeText,
     string DetailText);
 
+// Each scheduled estimate belongs to one exact selection. Keep a completed
+// estimate during its own refresh but never show it under another loadout.
+internal sealed class PackSizePreviewState
+{
+    readonly object gate = new();
+    long revision;
+    (string? Root, bool Regular, bool Applied, string? Mode, string? Texture, string? Manifest, string Options)? key;
+    PackSizePreview current;
+
+    internal PackSizePreviewState(PackSizePreview initial) => current = initial;
+    internal PackSizePreview Current { get { lock (gate) return current; } }
+
+    internal long Begin(string? root, bool regular, HellForgePack.Selection? selection, bool applied)
+    {
+        var options = selection == null ? "" : string.Join('|', selection.Options
+            .OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => $"{x.Key}={x.Value}"));
+        var next = (root, regular, applied, selection?.Mode, selection?.Texture, selection?.ManifestSha256, options);
+        lock (gate)
+        {
+            if (key != next)
+            {
+                key = next;
+                current = regular
+                    ? PackSizeEstimator.Estimate(true, null, [], applied)
+                    : new PackSizePreview(false, 0, 0, 0, 0, 0, 0, applied, "Estimating size…", "Checking local cache…");
+            }
+            return ++revision;
+        }
+    }
+
+    internal bool Complete(long ticket, PackSizePreview result)
+    {
+        lock (gate)
+        {
+            if (ticket != revision) return false;
+            current = result;
+            return true;
+        }
+    }
+}
+
 public static class PackSizeEstimator
 {
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long ExpiresUtcTicks, PackSizePreview Preview)> MemoCache = new(StringComparer.Ordinal);
@@ -517,7 +558,7 @@ public static class PackSizeEstimator
         bool isAlreadyApplied = false,
         string? cacheRoot = null)
     {
-        if (isRegular || selection == null)
+        if (isRegular)
         {
             return new PackSizePreview(
                 IsRegular: true, TotalBytes: 0, CachedBytes: 0, DownloadBytes: 0,
@@ -525,6 +566,10 @@ public static class PackSizeEstimator
                 BadgeText: isAlreadyApplied ? "Active · No download" : "No pack download needed",
                 DetailText: "Standard Helldivers 2 visuals with required Forge gameplay mods.");
         }
+
+        if (selection == null)
+            return new PackSizePreview(false, 0, 0, 0, 0, 0, 0, isAlreadyApplied,
+                "Size checked on apply", "The launcher will verify the files before downloading.");
 
         // Index distinct file sizes present across local folders (fast directory stat scan, no multi-GB hashing).
         var availableSizes = new Dictionary<long, int>();
@@ -638,8 +683,8 @@ public static class PackSizeEstimator
         }
         else if (downloadFiles == 0)
         {
-            badge = "Ready — cached locally";
-            detail = $"All {uniqueFiles.Count} files ({Pack.FormatBytes(totalBytes)}) found locally; switching needs no download.";
+            badge = "Local match · verify on apply";
+            detail = $"Found local size matches for all {uniqueFiles.Count} files ({Pack.FormatBytes(totalBytes)}). Apply verifies each file.";
         }
         else if (hasInterruptedState && savedTotalBytes > 0)
         {
@@ -671,7 +716,7 @@ public static class PackSizeEstimator
     }
 
     /// <summary>Collects standard local search roots (exports, backups, mods, optional Steam HD2 folders) for fast estimation.</summary>
-    public static List<string> CollectSearchFolders(string? installRoot, string? cacheRoot, string? steamGameDir = null)
+    public static List<string> CollectSearchFolders(string? installRoot, string? cacheRoot, string? steamGameDir = null, string? baseDirectory = null)
     {
         var folders = new List<string>();
         if (!string.IsNullOrWhiteSpace(installRoot))
@@ -713,7 +758,7 @@ public static class PackSizeEstimator
                 if (Directory.Exists(p)) folders.Add(p);
             }
         }
-        return folders;
+        return HellForgePack.WithLocalAppearanceAssets(folders, baseDirectory ?? AppContext.BaseDirectory).ToList();
     }
 }
 
