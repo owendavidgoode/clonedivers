@@ -2913,6 +2913,14 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     memcpy(mock_lg + UK_LG_PLAYABLE_RADIUS_OFF, &r_init, 4);
     memcpy(mock_lg + UK_LG_BORDER_RADIUS_OFF, &r_border, 4);
 
+    /* This selector also runs without the preceding host-options fixture. */
+    char mods_dir[1600], unpacked_base[1650], unpacked_pkg[1700];
+    snprintf(mods_dir, sizeof mods_dir, "%s\\mods", fixture);
+    snprintf(unpacked_base, sizeof unpacked_base, "%s\\.unpacked", mods_dir);
+    snprintf(unpacked_pkg, sizeof unpacked_pkg, "%s\\hash031", unpacked_base);
+    CreateDirectoryA(mods_dir, NULL);
+    CreateDirectoryA(unpacked_base, NULL);
+    CreateDirectoryA(unpacked_pkg, NULL);
     char saved_fixture[1800], unpacked_mod[1750], host_json[1700];
     strcpy(saved_fixture, fixture);
     snprintf(unpacked_mod, sizeof unpacked_mod, "%s\\mods\\.unpacked\\hash031\\chaos-invasions", saved_fixture);
@@ -2945,6 +2953,8 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     CHECK(strcmp(UltrakillTextDetour(0x99999999u, NULL, NULL, NULL), "HELL FORGE") == 0);
 
     /* Run frames at 60 FPS -> verifies paced <= 2 SpawnRosterRow/frame, preserved lg+0x2D70 (0.76f), and 1,600+ virtual battalion units! */
+    const uint32_t entered_start = g_ultrakill.multi_ring_spawns_total;
+    const unsigned calls_start = g_roster_calls;
     unsigned max_roster_per_frame = 0u;
     for (int f = 0; f < 180; f++) {
         unsigned before = g_roster_calls;
@@ -2956,10 +2966,44 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
     memcpy(&live_r, mock_lg + UK_LG_PLAYABLE_RADIUS_OFF, 4);
     CHECK(fabsf(live_r - 0.76f) < 0.002f && fabsf(g_ultrakill.live_radius_factor - 0.76f) < 0.002f);
     CHECK(max_roster_per_frame <= UK_MAX_SPAWNS_PER_FRAME && UK_MAX_SPAWNS_PER_FRAME == 2u);
-    CHECK(g_ultrakill.multi_ring_spawns_total >= 12u);
     CHECK(g_ultrakill.virtual_units_total >= 1580u && g_ultrakill.virtual_units_total <= 2200u);
+    /* multi_ring_spawns_total is process-wide. At 3s only the first wave of
+     * the first portal is due. Require fresh progress, then allow the actual
+     * +3.6s / +6.8s schedule and a bounded 0.75s of paced queue service. */
+    ChaosActiveBugBreach* first = &g_bug_breaches[0];
+    CHECK(first->id && first->requested >= 12 && first->issued > 0);
+    CHECK(first->opened + 0.4 <= clock_state.age && clock_state.age < first->opened + 3.6);
+    CHECK(first->issued == ((unsigned)first->requested + 2u) / 3u);
+    const uint32_t first_id = first->id;
+    const unsigned early = first->issued;
+    unsigned remaining = 0, waves = 0;
+    double due = 0.0;
+    for (unsigned q = 0; q < g_spawn_queue.count; ++q) {
+        const ChaosSpawnJob* j = &g_spawn_queue.jobs[(g_spawn_queue.head + q) % UK_SPAWN_QUEUE_CAP];
+        if (j->breach_id != first_id) continue;
+        ++remaining;
+        double after_open = j->not_before - first->opened;
+        if (fabs(after_open - 3.6) < 1e-5) waves |= 1u;
+        if (fabs(after_open - 6.8) < 1e-5) waves |= 2u;
+        if (j->not_before > due) due = j->not_before;
+    }
+    CHECK(waves == 3u && early + remaining == (unsigned)first->requested);
+    CHECK(due <= first->opened + 6.80001);
+    const double deadline = due + 0.75; /* includes the latest +7.1s top-up */
+    for (int f = 0; f < 480 && clock_state.age < deadline; ++f) {
+        unsigned before = g_roster_calls;
+        Tick(self, 1.0f / 60.0f, NULL);
+        CHECK(g_roster_calls - before <= UK_MAX_SPAWNS_PER_FRAME);
+        CHECK(first->id == first_id);
+    }
+    CHECK(clock_state.age >= deadline && first->issued >= 12u);
+    CHECK(first->issued == (unsigned)first->requested);
+    CHECK(g_ultrakill.multi_ring_spawns_total - entered_start >= 12u);
+    CHECK(g_ultrakill.multi_ring_spawns_total - entered_start == g_roster_calls - calls_start);
+    printf("PRESSURE_FRESH inherited=%u at3s=%u queued3s=%u first_issued=%u calls=%u source_elapsed=%.3f\n",
+           entered_start, early, remaining, first->issued, g_roster_calls - calls_start, clock_state.age - first->opened);
 
-    /* Capacity assertions occur after the SDK20 solo D12 living-avatar gear window. */
+    /* Preserve the existing pressure checkpoint on the HOST path. */
     clock_state.age+=31.0;
     ServiceChaosDropZones((uintptr_t)g_arena_game, 1);
     ServiceChaosBugBreaches((uintptr_t)g_arena_game, 1);

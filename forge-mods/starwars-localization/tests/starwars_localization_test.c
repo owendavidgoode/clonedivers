@@ -1,4 +1,4 @@
-/* Offline C11 unit & real-archive verification suite for starwars-localization 0.2.0. */
+/* Offline C11 unit & real-archive verification suite for starwars-localization. */
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -212,6 +212,70 @@ static void TestFrvCounterparts(const SwLocTable* tbl) {
     }
 }
 
+/* This is a fixture check for the decimal markers used by these tables.
+ * Parse centiseconds directly so locale and floating point do not change
+ * whether two segments meet at the same instant. */
+static int CaptionTime(const char** cursor) {
+    const char* p = *cursor;
+    if (*p < '0' || *p > '9') return -1;
+    int seconds = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (seconds > 9999) return -1;
+        seconds = seconds * 10 + (*p++ - '0');
+    }
+    if (p[0] != '.' || p[1] < '0' || p[1] > '9' || p[2] < '0' || p[2] > '9') return -1;
+    *cursor = p + 3;
+    return seconds * 100 + 10 * (p[1] - '0') + (p[2] - '0');
+}
+
+static int CaptionSegments(const char* p) {
+    int count = 0, previous_end = 0;
+    if (!p || !*p) return -1;
+    while (*p) {
+        if (*p++ != '{') return -1;
+        int start = CaptionTime(&p);
+        if (start < previous_end || p[0] != '-' || p[1] != '>') return -1;
+        p += 2;
+        int stop = CaptionTime(&p);
+        if (stop <= start || *p++ != '}') return -1;
+        int visible = 0;
+        while (*p && *p != '{') {
+            if (*p == '}') return -1;
+            if ((unsigned char)*p > 32) visible = 1;
+            ++p;
+        }
+        if (!visible) return -1;
+        previous_end = stop;
+        ++count;
+    }
+    return count;
+}
+
+static void TestCaptionMarkers(void) {
+    CHECK(CaptionSegments("{0.00->1.10}a{1.10->2.05}b") == 2, "touching intervals");
+    CHECK(CaptionSegments("{0.00->1.10}a {1.11->2.05}b") == 2, "deliberate silence");
+    const char* bad[] = { "", "plain", "{0.00->1.00}", "{0.00->1.00}  ", "{1.00->1.00}a",
+        "{0.00->1.30}a{1.29->3.00}b", "{0.00->1.00}a{", "{0.00->1.00}a{1.00->",
+        "{0.0->2.00}b", "{0.01->4.0}a", "{0.00->1.00}a}", "{0.00->1.00}a{1.00->2.00} " };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+        CHECK(CaptionSegments(bad[i]) == -1, "invalid caption rejected");
+    const SwCuratedOverride* tables[] = { kSwClonesCuratedOverrides, kSwEmpireCuratedOverrides };
+    const size_t lengths[] = { SW_CLONES_CURATED_COUNT, SW_EMPIRE_CURATED_COUNT };
+    for (int empire = 0; empire <= 1; ++empire) {
+        int entries = 0, segments = 0;
+        for (size_t i = 0; i < lengths[empire]; ++i) {
+            const char* value = tables[empire][i].text;
+            if (!strstr(value, "->")) continue;
+            int n = CaptionSegments(value);
+            CHECK(n > 0, "caption contains ordered non-empty ranges");
+            ++entries;
+            segments += n;
+        }
+        CHECK(entries == (empire ? 19 : 8), "timed dialogue entry coverage");
+        CHECK(segments == (empire ? 50 : 14), "complete caption segment coverage");
+    }
+}
+
 static void TestCuratedTablesInvariants(void) {
     CHECK(SW_EMPIRE_CURATED_COUNT >= 100u, "Empire curated table covers DSS, TIE, E-Web, boosters, and Hellbombs");
     CHECK(SW_CLONES_CURATED_COUNT >= 20u, "Clones curated table covers Gonk Droid Hellbomb, boosters, walkers, and FRV");
@@ -371,39 +435,52 @@ static void TestSyntheticWorkflows(const char* fixture_dir) {
     DeleteFileA(p3);
 }
 
-/* Exact timestamps and spoken phrases for both mode tables. */
+/* Pin the full current text and marker sequence. Actual synchronization must
+ * still be checked against the selected recording in a running client. */
 static void TestSpokenLines(const SwLocTable* table, int empire) {
     const char* replacement = SwLocLookup(table, 0x682C08BAu);
     CHECK(replacement && !strcmp(replacement, empire ?
           "{0.00->1.90}Trooper lost. Sending replacement." :
           "{0.00->1.90}Man down! Deploying reinforcements."), "Mission Control reports the selected voice line");
     CHECK(!SwLocLookup(table, 0xFB9AB8C5u), "KIA variants retain the original pack caption");
-    static const struct { uint32_t id; int empire; const char* opening; } lines[] = {
-        {0x8DF321D0u, 0, "{0.00->3.30}Use a Stratagem now to take care of those Geonosians."},
-        {0x55D8BE3Cu, 0, "{0.00->5.87}The Geonosians are attempting to convert our worlds into swarming hives of fascism."},
-        {0x2607653Du, 0, "{0.00->5.11}Clone Troopers are willing to give their lives to protect our Republic."},
+    static const struct { uint32_t id; int empire; const char* caption; } lines[] = {
+        {0x8DF321D0u, 0, "{0.00->3.30}Use a Stratagem now to take care of those Geonosians. "
+                           "{4.00->6.84}Just make sure you take a few steps back."},
+        {0x55D8BE3Cu, 0, "{0.00->5.87}The Geonosians are attempting to convert our worlds into swarming hives of fascism. "
+                           "{6.37->7.22}Will you let them? "
+                           "{7.80->9.67}Or will you join the fight?"},
+        {0x2607653Du, 0, "{0.00->5.11}Clone Troopers are willing to give their lives to protect our Republic. "
+                           "{5.68->6.66}Clone Troopers. "
+                           "{7.06->9.32}All heroes wear capes."},
         {0xCB61AB8Bu, 0, "{0.96->7.16}The Republic is proud to recommend New Republic Light, an official sponsor of the war effort."},
-        {0x1169A8CFu, 0, "{0.00->6.20}If you've ever lost a loved one to the Geonosian scourge, remember, they would want you to seek"},
+        {0x1169A8CFu, 0, "{0.00->6.20}If you've ever lost a loved one to the Geonosian scourge, remember, they would want you to seek "
+                           "{6.20->6.95}retribution."},
         {0x1DDD7F11u, 0, "{0.00->6.23}The word of your Republic officer is law. Laws must not be broken."},
         {0xE8CDE0A4u, 0, "{0.00->5.45}Don't worry. Top Republic scientists have proven that Geonosians don't feel pain."},
         {0xA3A17853u, 1, "{0.00->2.79}TIE-1 returns, locked and loaded."},
         {0x6126BE3Cu, 1, "{0.00->1.26}TIE strike back in the fight."},
-        {0xB435750Du, 1, "{0.00->4.57}The Death Star is so large, it's run by ten shipmasters."},
-        {0x2E7FE7E6u, 1, "{0.00->1.38}With the Death Star around,"},
-        {0xF42D4623u, 1, "{0.00->4.89}The Imperial direction of the Death Star is an inspiration to behold."},
+        {0xB435750Du, 1, "{0.00->4.57}The Death Star is so large, it's run by ten shipmasters. "
+                           "{5.00->5.95}Can you imagine?"},
+        {0x2E7FE7E6u, 1, "{0.00->1.38}With the Death Star around, "
+                           "{1.77->3.76}this planet will be ours in no time."},
+        {0xF42D4623u, 1, "{0.00->4.89}The Imperial direction of the Death Star is an inspiration to behold. "
+                           "{5.67->8.58}It is enough to bring a tear to the eye."},
         {0xE1E17B19u, 1, "{0.00->1.52}TIE strike back from the nest."},
         {0x0C5D377Au, 1, "{0.02->1.50}A TIE pilot never misses."},
-        {0x05C38C49u, 1, "{0.08->4.92}So the Techno Union are back, after all those years of peaceful service to the Galactic Empire."},
+        {0x05C38C49u, 1, "{0.08->4.92}So the Techno Union are back, after all those years of peaceful service to the Galactic Empire. "
+                           "{5.76->9.66}And they'd rather die on the battlefield than live under the Empire? "
+                           "{10.26->11.21}That's stupid."},
         {0x490C96ABu, 1, "{0.02->6.19}The Death Star, it's like a super, super Star Destroyer."},
         {0x211B3EA5u, 1, "{0.06->3.04}TIE-1, ready to unleash Imperial order on your command."},
         {0x218A257Bu, 1, "{0.01->3.96}Proton Bomb secured. Give the troopers space to work."},
         {0xF196A9A3u, 1, "{0.00->3.13}Proton Bomb secured. Give the troopers space to work."},
-        {0x36284E46u, 1, "{0.00->2.51}Those who sacrifice for Imperial glory"},
+        {0x36284E46u, 1, "{0.00->2.51}Those who sacrifice for Imperial glory "
+                           "{2.96->5.37}live forever in our memory."},
     };
     for (size_t i = 0; i < sizeof lines / sizeof lines[0]; ++i) {
         const char* text = SwLocLookup(table, lines[i].id);
         if (lines[i].empire == empire) {
-            CHECK(text && !strncmp(text, lines[i].opening, strlen(lines[i].opening)), "current speech caption");
+            CHECK(text && !strcmp(text, lines[i].caption), "complete current speech caption and markers");
         } else {
             CHECK(!text, "other mode keeps its own dialogue");
         }
@@ -742,6 +819,7 @@ int main(int argc, char** argv) {
     }
     TestFilenameParsing();
     TestCuratedTablesInvariants();
+    TestCaptionMarkers();
     TestSyntheticWorkflows(argv[1]);
     TestCuratedClonesAndEmpireWorkflows(argv[1]);
     AuditRealPackArchive(
