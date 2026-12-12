@@ -2,7 +2,7 @@
   "format": 1,
   "id": "clonedivers.clean-exit",
   "name": "Clonedivers Clean Exit",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Prevents Stingray Bikeshed 8,192-task pool exhaustion crashes (+0x626296) during mid-mission host leave, level transitions, and Esc-menu Quit, samples 3s main-thread stalls, and guards clean shutdown (build 25480438). Client only; changes no game data.",
   "gameplay": false,
   "code": { "dll": "clean_exit.dll", "sdk": 16 }

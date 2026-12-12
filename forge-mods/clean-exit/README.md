@@ -1,4 +1,6 @@
-# Clonedivers Clean Exit (`clonedivers.clean-exit` `0.3.0`)
+# Clonedivers Clean Exit (`clonedivers.clean-exit` `0.3.1`)
+
+A committed quit gets a diagnostic after three seconds and up to 20 seconds to return normally. Window destruction with a stopped game loop gets 12 seconds. An acknowledged close with ongoing gameplay ticks is disarmed. A timeout or guarded teardown fault writes `guard_intervention=1` to the profile's clean-exit log. Check the PID and time interval even if the session runner reports zero. Only unassisted quits count as normal.
 
 Client-only (`gameplay: false`, SDK 16, Helldivers 2 build `25480438`) Stingray `Bikeshed` task-pool stability guard, main-thread stall sampler, and clean-shutdown helper:
 

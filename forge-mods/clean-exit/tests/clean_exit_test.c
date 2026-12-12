@@ -140,6 +140,30 @@ static HWND CreateTestGameWindow(void)
 
 int main(int argc, char** argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--private-desktop"))
+    {
+        /* Keep all visible window fixtures on their own desktop. Never switch the operator's desktop. */
+        wchar_t name[80], exe[MAX_PATH], args[MAX_PATH + 120];
+        DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+        assert(n > 0 && n < MAX_PATH && strlen(argv[2]) < 64 &&
+               strspn(argv[2], "abcdefghijklmnopqrstuvwxyz_") == strlen(argv[2]));
+        wsprintfW(name, L"ForgeQuitTest-%lu", GetCurrentProcessId());
+        HDESK target = CreateDesktopW(name, NULL, NULL, 0, GENERIC_ALL, NULL);
+        assert(target != NULL);
+        STARTUPINFOW si = {0};
+        PROCESS_INFORMATION pi = {0};
+        si.cb = sizeof(si);
+        si.lpDesktop = name;
+        wsprintfW(args, L"\"%s\" %S", exe, argv[2]);
+        assert(CreateProcessW(exe, args, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi));
+        assert(WaitForSingleObject(pi.hProcess, 60000) == WAIT_OBJECT_0);
+        DWORD rc = 1;
+        assert(GetExitCodeProcess(pi.hProcess, &rc));
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        CloseDesktop(target);
+        return (int)rc;
+    }
     assert(argc == 2);
     wchar_t luaPath[MAX_PATH];
     HMODULE library = NULL;
@@ -420,7 +444,14 @@ int main(int argc, char** argv)
             assert(TestRun(state, "return stingray.Application.quit(0)") == 0 && quitMs != 0);
             if (!strcmp(argv[1], "hang")) { Sleep(QUIT_GRACE_MS + 5000); return 42; }
             if (!strcmp(argv[1], "fault")) { SyntheticFault(EXCEPTION_ACCESS_VIOLATION, exeBase + TEARDOWN_FAULT_RVA); return 43; }
-            assert(!strcmp(argv[1], "normal"));
+            if (!strcmp(argv[1], "slow_normal"))
+            {
+                assert(QUIT_SLOW_MS < QUIT_GRACE_MS);
+                Sleep(QUIT_SLOW_MS + 750);
+                assert(WaitForSingleObject(worker, 0) == WAIT_TIMEOUT);
+                puts("PASS_SLOW_QUIT_STILL_FLUSHING");
+            }
+            else assert(!strcmp(argv[1], "normal"));
         }
     }
     SetEvent(stopEvent);

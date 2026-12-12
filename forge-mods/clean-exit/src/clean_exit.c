@@ -22,8 +22,11 @@
 
 #define TEARDOWN_FAULT_RVA 0x626296u
 #define LOOP_STOPPED_MS 150u
-#define QUIT_GRACE_MS 3000u
-#define WINDOW_QUIT_GRACE_MS 1500u
+/* Acknowledging the quit request does not prove that teardown completed.
+ * Use the old timeout for diagnostics and allow pending work to finish. */
+#define QUIT_SLOW_MS 3000u
+#define QUIT_GRACE_MS 20000u
+#define WINDOW_QUIT_GRACE_MS 12000u
 #define STALL_SAMPLE_THRESHOLD_MS 3000ULL
 #define STALL_MAX_RETURN_ADDRS 16u
 #define STALL_RAW_STACK_WORDS 256u
@@ -865,7 +868,7 @@ static LRESULT CALLBACK InspectCallWndProc(int code, WPARAM wParam, LPARAM lPara
     {
         const CWPSTRUCT* msg = (const CWPSTRUCT*)lParam;
         if (msg->message == WM_CLOSE && IsTopLevelGameWindow(msg->hwnd))
-            NoteWmClose("close requested: sent WM_CLOSE on top-level game window; waiting for loop stop (grace 3000 ms)");
+            NoteWmClose("close requested: sent WM_CLOSE on top-level game window; waiting for loop stop (grace 20000 ms)");
     }
     return CallNextHookEx(NULL, code, wParam, lParam);
 }
@@ -876,7 +879,7 @@ static LRESULT CALLBACK InspectGetMsgProc(int code, WPARAM wParam, LPARAM lParam
     {
         const MSG* msg = (const MSG*)lParam;
         if (msg->message == WM_CLOSE && IsTopLevelGameWindow(msg->hwnd))
-            NoteWmClose("close requested: posted WM_CLOSE retrieved for top-level game window; waiting for loop stop (grace 3000 ms)");
+            NoteWmClose("close requested: posted WM_CLOSE retrieved for top-level game window; waiting for loop stop (grace 20000 ms)");
     }
     return CallNextHookEx(NULL, code, wParam, lParam);
 }
@@ -959,7 +962,7 @@ static void CommitQuit(void)
     if (now == 0) now = 1;
     if (InterlockedCompareExchange64(&quitMs, (LONGLONG)now, 0) != 0) return;
     SetEvent(quitEvent);
-    Record("quit committed: stingray.Application.quit returned; grace 3000 ms");
+    Record("quit committed: stingray.Application.quit returned; grace 20000 ms");
 }
 
 static void Tick(HfMod* mod, float dt, void* user)
@@ -1029,7 +1032,7 @@ static int WrapQuit(lua_State* state)
     lua.rawset(state, application);
     InterlockedExchange(&wrapped, 1);
     Record("ready: wrapped native stingray.Application.quit");
-    HF_API(self)->log(self, "quit binding wrapped; watchdog monitors Application.quit (3000 ms), WM_CLOSE teardown (3000 ms), and window destruction (1500 ms)");
+    HF_API(self)->log(self, "quit binding wrapped; watchdog monitors Application.quit (20000 ms), WM_CLOSE teardown (20000 ms), and window destruction (12000 ms)");
     return 0;
 }
 
@@ -1091,7 +1094,13 @@ static DWORD WINAPI Watchdog(void* user)
         if (wait == WAIT_OBJECT_0) return 0;
         if (wait == WAIT_OBJECT_0 + 1)
         {
-            ULONGLONG elapsed = GetTickCount64() - (ULONGLONG)InterlockedCompareExchange64(&quitMs, 0, 0);
+            ULONGLONG started = (ULONGLONG)InterlockedCompareExchange64(&quitMs, 0, 0);
+            ULONGLONG elapsed = GetTickCount64() - started;
+            if (elapsed < QUIT_SLOW_MS &&
+                WaitForSingleObject(stopEvent, QUIT_SLOW_MS - (DWORD)elapsed) != WAIT_TIMEOUT) return 0;
+            if (InterlockedCompareExchange(&crashPassed, 0, 0)) return 0;
+            Record("slow quit: acknowledged 3000 ms ago; waiting for normal teardown; guard_intervention=0");
+            elapsed = GetTickCount64() - started;
             DWORD remaining = elapsed < QUIT_GRACE_MS ? QUIT_GRACE_MS - (DWORD)elapsed : 0;
             if (WaitForSingleObject(stopEvent, remaining) != WAIT_TIMEOUT || InterlockedCompareExchange(&crashPassed, 0, 0)) return 0;
             if (InterlockedCompareExchange(&inplayFaultPending, 0, 0))
@@ -1099,7 +1108,7 @@ static DWORD WINAPI Watchdog(void* user)
                 CancelWatchdogForPriorFault("passed on: unhandled fault preceded committed quit; watchdog cancelled");
                 return 0;
             }
-            Record("clean exit: committed quit exceeded 3000 ms; TerminateProcess(0)");
+            Record("guard_intervention=1 reason=committed_quit timeout_ms=20000 TerminateProcess(0)");
             TerminateProcess(GetCurrentProcess(), 0);
             return 0;
         }
@@ -1138,7 +1147,7 @@ static DWORD WINAPI Watchdog(void* user)
             else if (ownedPopups == 0 && (loopStopped || allDestroyed) && now >= (ULONGLONG)closeStart &&
                      (now - (ULONGLONG)closeStart) >= QUIT_GRACE_MS && !InterlockedCompareExchange(&crashPassed, 0, 0))
             {
-                Record("clean exit: WM_CLOSE teardown exceeded 3000 ms with game loop stopped; TerminateProcess(0)");
+                Record("guard_intervention=1 reason=wm_close timeout_ms=20000 TerminateProcess(0)");
                 TerminateProcess(GetCurrentProcess(), 0);
                 return 0;
             }
@@ -1154,11 +1163,11 @@ static DWORD WINAPI Watchdog(void* user)
             if (windowGoneSince == 0)
             {
                 windowGoneSince = now;
-                Record("window destroyed and game loop stopped: teardown grace 1500 ms");
+                Record("window destroyed and game loop stopped: teardown grace 12000 ms");
             }
             else if (now - windowGoneSince >= WINDOW_QUIT_GRACE_MS && !InterlockedCompareExchange(&crashPassed, 0, 0))
             {
-                Record("clean exit: game window destroyed and loop stopped > 1500 ms; TerminateProcess(0)");
+                Record("guard_intervention=1 reason=window_destroyed timeout_ms=12000 TerminateProcess(0)");
                 TerminateProcess(GetCurrentProcess(), 0);
                 return 0;
             }
@@ -1219,7 +1228,7 @@ static LONG CALLBACK Fault(EXCEPTION_POINTERS* info)
     {
         const char* kind = committedQuit ? "committed" : (wmCloseActive ? "wm-close" : "window-destroyed");
         char line[224];
-        wsprintfA(line, "clean exit: %s teardown fault at +0x%X; idle %lu ms, state %ld; TerminateProcess(0)",
+        wsprintfA(line, "guard_intervention=1 reason=%s teardown fault at +0x%X; idle %lu ms, state %ld; TerminateProcess(0)",
                   kind, TEARDOWN_FAULT_RVA, (unsigned long)idle, state);
         Record(line);
         TerminateProcess(GetCurrentProcess(), 0);
@@ -1292,8 +1301,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         }
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.0: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.0 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v0.3.1: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.1 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

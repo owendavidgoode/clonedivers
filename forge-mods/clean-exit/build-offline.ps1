@@ -85,14 +85,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'clean_exit_test.c build failed' }
     $luaDll = 'C:\Users\goode\Clonedivers-QA\project\HellForge\game\bin\lua51.dll'
     if (Test-Path -LiteralPath $luaDll) {
-        foreach ($mode in @('normal', 'fault', 'menu_fault', 'crash_before_window_close', 'crash_before_wm_close')) {
-            & $cleanExitTestExe $mode | Out-Null
+        foreach ($mode in @('normal', 'slow_normal', 'fault', 'menu_fault', 'crash_before_window_close', 'crash_before_wm_close')) {
+            & $cleanExitTestExe --private-desktop $mode | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "clean_exit_test.exe failed in mode '$mode' ($LASTEXITCODE)" }
         }
     }
 
     # 4. Deterministic ZIP package & ModSets.ContentHash (byte-identical across consecutive runs)
-    Get-ChildItem -LiteralPath $out -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
     $zipPath = Join-Path $out ("clean-exit-$version.zip")
 
     Add-Type -AssemblyName System.IO.Compression
