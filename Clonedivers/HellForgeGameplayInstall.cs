@@ -288,6 +288,7 @@ public sealed partial class HellForgeClient
         bool ultrakillActive = IsUltrakillHostTheaterActive();
         richProgress?.Report(new("Checking gameplay preset", "Inspecting installed gameplay mods…", IsIndeterminate: true, CanCancel: false));
         var before = await ModsAsync(ct);
+        var share = ReadSharing();
         var missing = await MissingGameplayAsync(before, activeMode, ct);
         var companionMissing = !string.IsNullOrEmpty(activeMode) && HellForgePreset.ModeCompanionProblem(before, activeMode) != null;
         if (missing.Count == 0 && !companionMissing && GameplayDefaultsApplied && HellForgePreset.Problem(before, checkOrder: true, ultrakillTheaterActive: ultrakillActive) == null) { progress?.Report("Required gameplay preset already verified."); return; }
@@ -319,7 +320,6 @@ public sealed partial class HellForgeClient
             if (await GameplayHashAsync(path, ct) != content) throw new InvalidDataException("Could not produce a restorable backup of " + old.Name);
             copies.Add(new(old.Id, name, new FileInfo(path).Length, await HellForgePack.HashAsync(path, ct), content));
         }
-        var share = ReadSharing();
         var snapshot = new GameplaySnapshot(Root, before, copies, share.HadShare, share.Share);
         var snapshotPath = FileSafety.Child(backup, "before.json");
         using (var file = new FileStream(snapshotPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -334,7 +334,11 @@ public sealed partial class HellForgeClient
         var intent = new GameplayIntent(Root, HellForgeGameplayCatalog.Pinned.Id, backup, await HellForgePack.HashAsync(snapshotPath, ct), "pending",
             GameplayDefaultsApplied, priorDefaults.Count == 0 ? null : priorDefaults.OrderBy(id => id, StringComparer.Ordinal).ToArray(),
             priorCatalog);
-        await RequireGameplayIdleAsync(ct); ct.ThrowIfCancellationRequested(); WriteGameplayIntent(intent);
+        await RequireGameplayIdleAsync(ct);
+        await RequireUnchangedGameplayAsync(snapshot, backup, ct);
+        await RequireGameplayIdleAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        WriteGameplayIntent(intent);
         try
         {
             for (int i = 0; i < missing.Count; i++)
@@ -375,6 +379,27 @@ public sealed partial class HellForgeClient
             catch (Exception restore) { throw new IOException("Gameplay setup stopped; recovery is pending. " + restore.Message, new AggregateException(error, restore)); }
             throw new IOException("Gameplay setup failed; the previous mod selection was restored. " + error.Message, error);
         }
+    }
+
+    async Task RequireUnchangedGameplayAsync(GameplaySnapshot snapshot, string backup, CancellationToken ct)
+    {
+        // The launcher lock does not exclude edits from another Mods window.
+        // A data pack's retained ZIP can still be pristine after the installed
+        // directory changes. Check the live folder as well as the rollback copy.
+        foreach (var copy in snapshot.Backups)
+        {
+            var archive = FileSafety.Child(backup, copy.Archive);
+            var old = snapshot.Mods.Mods.Single(m => m.Id == copy.Id);
+            FileSafety.RejectLink(archive);
+            if (new FileInfo(archive).Length != copy.Bytes || await HellForgePack.HashAsync(archive, ct) != copy.Sha256 ||
+                await ExistingGameplayContentHashAsync(old, ct) != copy.ContentHash)
+                throw new InvalidOperationException("Gameplay files changed while the backup was being prepared. Nothing was imported. Review the files and try again.");
+        }
+        var current = await ModsAsync(ct);
+        if (current.Problems.Length != 0 || current.Code != snapshot.Mods.Code ||
+            JsonSerializer.Serialize(current.Mods) != JsonSerializer.Serialize(snapshot.Mods.Mods) ||
+            ReadSharing() != (snapshot.HadShare, snapshot.Share))
+            throw new InvalidOperationException("The mod selection changed while the backup was being prepared. Nothing was imported. Review the selection and try again.");
     }
 
     async Task ConfigureGameplayAsync(List<GameplayArtifact> installed, CancellationToken ct, IProgress<OperationProgress>? richProgress = null, string? activeMode = null, bool ultrakillActive = false)

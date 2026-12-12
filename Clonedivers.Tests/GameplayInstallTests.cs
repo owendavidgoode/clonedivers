@@ -293,6 +293,50 @@ internal static class GameplayInstallTests
             check(missingDrifted.Count == 1 && missingDrifted[0].Id == HellForgePreset.SmarterSeaf,
                 "MissingGameplayAsync detects changed files inside an archive:null pack.* folder");
 
+            // A second Mods window can change the order, an option or unpacked
+            // bytes while our own launcher lock is held. Stop before the first import.
+            var existingIntent = client.PackIntentPath + ".gameplay.json";
+            var priorReceipt = File.ReadAllBytes(existingIntent);
+            var settings = Path.Combine(install, "mods", "hellforge-mods.json");
+            var originalSettings = File.ReadAllBytes(settings);
+            var originalMods = cli.Mods.ToArray();
+            var originalPatch = File.ReadAllBytes(seafPatch);
+            foreach (var edit in new[] { "order", "enabled", "share", "payload", "backup" })
+            {
+                var imports = cli.Imports;
+                var changed = false;
+                cli.AfterBackupHash = archive =>
+                {
+                    changed = true;
+                    if (edit == "order") cli.Mods.Reverse();
+                    if (edit == "enabled") cli.Mods[0] = cli.Mods[0] with { Enabled = !cli.Mods[0].Enabled };
+                    if (edit == "share") File.WriteAllText(settings, "{\"format\":1,\"share\":true}");
+                    if (edit == "payload")
+                    {
+                        var stamp = File.GetLastWriteTimeUtc(seafPatch);
+                        var replacement = originalPatch.ToArray();
+                        replacement[0] ^= 1;
+                        File.WriteAllBytes(seafPatch, replacement);
+                        File.SetLastWriteTimeUtc(seafPatch, stamp);
+                    }
+                    if (edit == "backup") File.AppendAllText(archive, "changed");
+                };
+                var refused = false;
+                try { await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire"); }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("changed while", StringComparison.Ordinal)) { refused = true; }
+                check(changed && refused && cli.Imports == imports && client.InterruptedGameplayProblem() == null &&
+                    File.ReadAllBytes(existingIntent).SequenceEqual(priorReceipt) &&
+                    (edit != "order" || cli.Mods.SequenceEqual(originalMods.Reverse())) &&
+                    (edit != "enabled" || cli.Mods[0].Enabled != originalMods[0].Enabled) &&
+                    (edit != "share" || File.ReadAllText(settings).Contains("\"share\":true", StringComparison.Ordinal)) &&
+                    (edit != "payload" || !File.ReadAllBytes(seafPatch).SequenceEqual(originalPatch)),
+                    $"gameplay preflight preserves concurrent {edit} changes before import (retained archives={retainArchives})");
+                cli.Mods.Clear();
+                cli.Mods.AddRange(originalMods);
+                File.WriteAllBytes(settings, originalSettings);
+                File.WriteAllBytes(seafPatch, originalPatch);
+            }
+
             cli.FailNextModPack = true;
             bool rolledBackCleanly = false;
             try { await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire"); }
@@ -334,6 +378,9 @@ internal static class GameplayInstallTests
         public List<HellForgeMod> Mods { get; } = [];
         public bool FailNextModPack;
         public bool LoseNextModAddAck;
+        public int Imports;
+        public Action<string>? AfterBackupHash;
+        string? backupToCheck;
 
         public Fake050CliCommands(string root)
         {
@@ -374,6 +421,13 @@ internal static class GameplayInstallTests
             switch (args[0])
             {
                 case "status":
+                    if (backupToCheck != null && AfterBackupHash != null)
+                    {
+                        var invoke = AfterBackupHash;
+                        AfterBackupHash = null;
+                        invoke(backupToCheck);
+                        backupToCheck = null;
+                    }
                     result = new
                     {
                         install = root,
@@ -408,6 +462,8 @@ internal static class GameplayInstallTests
                 case "mod-hash":
                 {
                     var target = args[2];
+                    if (AfterBackupHash != null && Path.GetFileName(Path.GetDirectoryName(target))?.StartsWith("gameplay-", StringComparison.Ordinal) == true)
+                        backupToCheck = target;
                     if (!target.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                     {
                         var mf = Path.Combine(target, "hellforge-mod.json");
@@ -444,6 +500,7 @@ internal static class GameplayInstallTests
                 }
                 case "mod-add":
                 {
+                    Imports++;
                     var zipPath = args[2];
                     var tempExtract = Path.Combine(Path.GetTempPath(), "fake050-mod-add-" + Guid.NewGuid().ToString("N"));
                     try
