@@ -12,6 +12,36 @@ import time
 from operation_receipt import ABANDON, END, OUTCOMES, START, require
 
 
+class ObservedDeaths:
+    """Deduplicate repeated status samples separately from the audio window budget.
+
+    Scope one instance to one field. A skipped audio window must not hide an
+    observation. A new avatar may be lost well within the prior window.
+    """
+
+    def __init__(self):
+        self.seen = set()
+        self.current = None
+
+    def first(self, actor):
+        life = actor.get("life")
+        if life != 2:
+            if life == 3:
+                self.current = None
+            return False
+        avatar = actor.get("avatar")
+        if type(avatar) is not int or not 0 < avatar < 0xffffffff:
+            # A missing ID during an open episode cannot establish a second loss.
+            if self.current is not None:
+                return False
+            self.current = 0
+            return True
+        first = avatar not in self.seen and self.current != 0
+        self.seen.add(avatar)
+        self.current = avatar
+        return first
+
+
 class DiagnosticField:
     """Follow one deployment using only the new bytes in its own backend trace."""
 

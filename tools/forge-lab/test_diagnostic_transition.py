@@ -3,8 +3,29 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from diagnostic_transition import DiagnosticField, await_ship
+from diagnostic_transition import DiagnosticField, ObservedDeaths, await_ship
 from operation_receipt import ABANDON, END, OUTCOMES, START
+
+
+class Deaths(unittest.TestCase):
+    def observe(self, pairs):
+        observed = ObservedDeaths()
+        return [i for i, (life, avatar) in enumerate(pairs)
+                if observed.first(dict(life=life, avatar=avatar))]
+
+    def test_fast_distinct_losses_and_repeated_polls(self):
+        self.assertEqual(self.observe([(2, 81), (2, 81), (3, 93), (2, 93), (2, 94), (2, 81)]), [0, 3, 4])
+
+    def test_missing_id_can_be_filled_without_duplicating_an_episode(self):
+        self.assertEqual(self.observe([(2, None), (2, 0), (2, 82), (2, None), (2, 82), (2, 83)]), [0, 5])
+        self.assertEqual(self.observe([(2, 31), (2, 0xffffffff), (1, 32), (2, 32)]), [0, 3])
+
+    def test_only_a_fresh_field_can_reuse_a_full_identity(self):
+        self.assertEqual(self.observe([(2, 44), (3, 44), (2, 44)]), [0])
+        self.assertEqual(self.observe([(2, 44)]), [0])
+
+    def test_unknown_identity_needs_an_alive_poll_for_a_new_episode(self):
+        self.assertEqual(self.observe([(2, False), (1, 99), (2, -1), (3, 99), (2, 0)]), [0, 4])
 
 
 class Transition(unittest.TestCase):
