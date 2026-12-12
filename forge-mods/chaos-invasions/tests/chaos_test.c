@@ -173,7 +173,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.61 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.63 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -5750,6 +5750,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     memset(g_air_runs.gunship_entities, 0, sizeof g_air_runs.gunship_entities);
     g_mock_beacon_calls = 0u;
     g_air_notice_screen=1;
+    #include "air_preflight63.inc"
     uint32_t seq_before_air = g_air_sortie_seq;
 
     ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, live_players, 1, 0.1f);
@@ -6941,7 +6942,8 @@ static void TestRespawnAirDirectOnly(HfApi* api) {
     float live_players[4][3]={{100,200,10}};
         unsigned before_checks=checks;
         static uint8_t air_world[0xaf000],air_level[0x3000];
-        HfApi air_api=*hf;air_api.version=20;hf=&air_api;
+        /* The source verifier requires the original registered SDK table. */
+        CHECK(hf==api && api->version==20);
         uintptr_t world=(uintptr_t)air_world,level=(uintptr_t)air_level;
         memcpy(g_arena_game+CD_LG_CONTEXT_RVA,&world,8);
         memcpy(air_world+CD_LG_CONTEXT_OFF,&level,8);air_level[CD_LG_DIFFICULTY_OFF]=12;
@@ -6984,7 +6986,7 @@ static void TestRespawnAirDirectOnly(HfApi* api) {
         ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);CHECK(g_ultrakill.enemy_air_runs_total==enemy+1);
         /* Existing nonD12/oldSDK/co-op policy is not broadened. */
         role=HF_SESSION_HOST;g_d12_ground_grace.ready=0;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;
-        air_api.version=16;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));air_api.version=20;
+        api->version=16;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));api->version=20;
         air_level[CD_LG_DIFFICULTY_OFF]=11;CHECK(!ChaosD12GroundGraceActive((uintptr_t)g_arena_game));air_level[CD_LG_DIFFICULTY_OFF]=12;
         /* Leave/reenter reset uses actual mission reset, never timer extension. */
         game_state=HF_STATE_SHIP;ResetMissionState();CHECK(!g_d12_ground_grace.avatar && !g_d12_ground_grace.ready && g_d12_ground_grace.until==0);
@@ -7252,7 +7254,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.61") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.63") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);
@@ -7351,6 +7353,9 @@ int main(int argc, char** argv)
             g_air_runs.eagle_pkg_requested = g_air_runs.eagle_pkg_resident = 1;
             g_air_runs.gunship_pkg_requested = g_air_runs.gunship_pkg_resident = 1;
             g_air_runs.friendly_cd_s = g_air_runs.enemy_cd_s = g_air_runs.gunship_cd_s = 0.05f;
+            /* End the quota-only alias fixture. SDK attribution must see the
+             * same API object as this mock mod's registered owner. */
+            hf=saved_hf;
             unsigned gs_before_cw = g_gunship_spawn_seen;
             ServiceTacticalAirRuns(game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, lpos, 1, 0.1f);
             CHECK(g_gunship_spawn_seen == gs_before_cw + 1u);

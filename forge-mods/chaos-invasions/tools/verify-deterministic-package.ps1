@@ -1,8 +1,8 @@
 ﻿$ErrorActionPreference='Stop'
 $mod=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $stage=Join-Path $mod 'build\workspace\mods\chaos-invasions'
-$original=Join-Path $mod 'dist\chaos-invasions-0.5.61.zip'
-$repeat=Join-Path $mod 'build\chaos-invasions-0.5.61-repeat.zip'
+$original=Join-Path $mod 'dist\chaos-invasions-0.5.63.zip'
+$repeat=Join-Path $mod 'build\chaos-invasions-0.5.63-repeat.zip'
 Add-Type -AssemblyName System.IO.Compression
 $stream=[IO.File]::Open($repeat,[IO.FileMode]::Create)
 $archive=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create,$false)

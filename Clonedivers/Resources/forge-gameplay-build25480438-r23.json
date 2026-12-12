@@ -83,12 +83,12 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.7",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.7.zip",
-      "Bytes": 27732,
-      "Sha256": "3418e0091c38b697f0d9e2c78e8620918a3655a6cfcbe666104a09fd895cbb62",
-      "ContentHash": "8464bdc6ab3eb00927463bdcd9935e307b6cb5cd358bfc3cede61f3d016a9050",
-      "Source": "Voice labels, mission terminology and matched opening captions (0.2.7, gameplay false, per-player)",
+      "Version": "0.2.8",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.8.zip",
+      "Bytes": 27886,
+      "Sha256": "738ce37578fe05e1b3e36354f04aeb505f1754feb5ee81dfc6d3e320f60f23fe",
+      "ContentHash": "57c4344aeeb217778a1ca639e154bab60a36d09d807814dfa2d4dde717825108",
+      "Source": "Voice labels, mission terminology and matched opening captions (0.2.8, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.61",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.61.zip",
-      "Bytes": 256862,
-      "Sha256": "f80a93f5cf1bf9af281fec0c43d5900801a8ed78423f03f4c34e0a2f20e936bb",
-      "ContentHash": "bb6781b51927523650d8d43902d15c023866f398490d698eb9e76b103f085d69",
-      "Source": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.61, gameplay true)",
+      "Version": "0.5.63",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.63.zip",
+      "Bytes": 257703,
+      "Sha256": "c784ec6262c339a0d5472493965c69505e6a71883e0d60d43b4f067ffedbd3b6",
+      "ContentHash": "5afd9b9febaf1a06c79cb851b8ee1ed3e96f6b01b055a9493e28b812db7406d2",
+      "Source": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.63, gameplay true)",
       "Optional": true
     },
     {

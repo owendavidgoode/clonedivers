@@ -948,6 +948,10 @@ static int EntityAlive(uint32_t entity, void* ctx)
 /* Explicit autonomous payloads: no player-credit high-level API fallback. */
 #include "autonomous_emitters.h"
 static CaSourceCache g_auto_sources[2];
+/* An air readiness check must not consume the next search page for any
+ * other service. The cache is only a hint. CaChooseSource verifies every
+ * identity anew and never dispatches a projectile or loads a package. */
+static CaSourceCache g_air_sources[2];
 static unsigned g_auto_refused,g_auto_accepted;
 static int ChaosAutoAllowed(uint32_t entity,uint64_t resource,int friendly,void* user)
 {
@@ -959,18 +963,37 @@ static int ChaosAutoAllowed(uint32_t entity,uint64_t resource,int friendly,void*
         if(resource==kCdAliasSpecs[i].base || (g_owned_alias.resources[i] && resource==g_owned_alias.resources[i]))return 1;
     return 0;
 }
+static int ChaosAirSourceReady(int friendly)
+{
+    int side=friendly?1:0;
+    CaDiagnostic d;CaDiagnosticInit(&d);
+    CaContext base={hf,self,EntityAlive,NULL,0,&d},selected={0};
+    CaSourceCache* hint=&g_air_sources[side];
+    if(!hint->entity && g_auto_sources[side].entity){
+        hint->entity=g_auto_sources[side].entity;
+        hint->resource=g_auto_sources[side].resource;
+    }
+    uint32_t entity=0;
+    int ok=CaChooseSource(&base,hint,ChaosAutoAllowed,side,0,0,&selected,&entity);
+    if(hf && hf->log && self)
+        hf->log(self,"CHAOS_AIR_PREFLIGHT: epoch=%u friendly=%d ready=%d stage=%s last_candidate=%s emitter=%u resource=%016llx",
+            g_mission_epoch,side,ok,d.stage,d.last_candidate,entity,selected.resource);
+    return ok;
+}
 static int ChaosAutoPayload(int explosion,int friendly,uint32_t preferred,uint64_t resource,
                             uint32_t type,const float* position,const float* direction,const char* consumer)
 {
     CaDiagnostic diagnostic;CaDiagnosticInit(&diagnostic);
     CaContext base={hf,self,EntityAlive,NULL,0,&diagnostic},selected={0};uint32_t entity=0;
     int rc=0;
-    if(CaChooseSource(&base,&g_auto_sources[friendly?1:0],ChaosAutoAllowed,friendly,
+    int air=g_air_runs.strafe_seq && consumer &&
+        (!strcmp(consumer,"air-strafe") || !strcmp(consumer,"friendly-air") || !strcmp(consumer,"enemy-air"));
+    CaSourceCache* hint=air?&g_air_sources[friendly?1:0]:&g_auto_sources[friendly?1:0];
+    if(CaChooseSource(&base,hint,ChaosAutoAllowed,friendly,
                       preferred,resource,&selected,&entity))
         rc=explosion?CaExplosion(&selected,entity,friendly,type,position):
                      CaProjectile(&selected,entity,friendly,type,position,direction);
-    if(g_air_runs.strafe_seq && consumer &&
-       (!strcmp(consumer,"air-strafe") || !strcmp(consumer,"friendly-air") || !strcmp(consumer,"enemy-air"))){
+    if(air){
         if(rc==HF_ACT_REQUESTED) ++g_air_runs.pass_requested;
         else if(rc==HF_ACT_WAITING) ++g_air_runs.pass_waiting;
         else if(rc==HF_ACT_DONE) ++g_air_runs.pass_done;
@@ -3427,6 +3450,16 @@ static void FlushChaosSpawnSummary(const char* reason)
     g_spawn_log_agg.accum_s = 0.0f;
 }
 
+/* V/D: passenger id, reason (zero on admission), source kind, source key.
+ * W: close the entire outstanding queue in this host epoch, recording its
+ * count in one row so teardown cost stays bounded even for a full queue. */
+enum ChaosPassengerEnd {
+    END_PURGED=1, END_SOURCE, END_PEER, END_BREACH, END_ZONE, END_SHIP,
+    END_INVALID, END_SURPLUS, END_ROSTER, END_PACKAGE, END_CACHE, END_BUDGET,
+    END_UNISSUED, END_REQUEUE, END_DISABLED, END_BOUNDARY, END_HANDOFF
+};
+static void ChaosPassengerRecord(const ChaosSpawnJob* job,unsigned reason);
+
 #include "chaos_bug_breach.h"
 
 /* Every reinforcement has a physical source. A remote camera or spectator
@@ -3453,14 +3486,6 @@ static ChaosActiveDropZone* ChaosFindDropZone(uint32_t id)
     return NULL;
 }
 
-/* V/D: passenger id, reason (zero on admission), source kind, source key.
- * W: close the entire outstanding queue in this host epoch, recording its
- * count in one row so teardown cost stays bounded even for a full queue. */
-enum ChaosPassengerEnd {
-    END_PURGED=1, END_SOURCE, END_PEER, END_BREACH, END_ZONE, END_SHIP,
-    END_INVALID, END_SURPLUS, END_ROSTER, END_PACKAGE, END_CACHE, END_BUDGET,
-    END_UNISSUED, END_REQUEUE, END_DISABLED, END_BOUNDARY, END_HANDOFF
-};
 static void ChaosPassengerRecord(const ChaosSpawnJob* job,unsigned reason)
 {
     if(reason) ++g_delivery_stats.queue_cancelled;
@@ -6990,6 +7015,18 @@ static void ChaosAbortAirPass(uintptr_t gbase,const char* why)
     hf->log(self,"CHAOS_AIR_CANCEL: seq=%u epoch=%u marker=%u reason=%s",seq,g_mission_epoch,g_air_runs.marker_serial,why);
     g_air_runs.strafe_seq=0;
 }
+/* A rejected step is terminal. A WAITING step is retried in place, before
+ * advancing the counter. Never try later steps to recover a denied first one. */
+static int ChaosStopOnAirRefusal(uintptr_t gbase)
+{
+    if(!g_air_runs.strafe_seq || !g_air_runs.pass_refused)return 0;
+    int partial=(g_air_runs.pass_requested || g_air_runs.pass_done || g_air_runs.pass_queued);
+    const char* reason=g_air_runs.pass_exhausted ?
+        (partial?"emitter_lost_partial":"emitter_lost_before_request") :
+        (partial?"payload_refused_partial":"payload_refused_before_request");
+    ChaosAbortAirPass(gbase,reason);
+    return 1;
+}
 /* Never draw the foot of a beam at flight altitude or guessed player height.
  * Keep existing target and clearance policies, and recheck the projected point
  * for the two air runs only. Orbitals and gunships do not call this helper. */
@@ -7016,6 +7053,7 @@ static int ChaosBeginAirPass(uintptr_t gbase,int friendly,int kind,float tpos[3]
     else if(!PeersReadyForAuxMask(gbase,CHAOS_RES_MASK_EAGLE))deny="peer_not_ready";
     else if(friendly!=(kind!=CHAOS_SORTIE_VULTURE))deny="wrong_marker_side";
     else if(g_air_notice_screen<=0)deny="hud_unavailable";
+    else if(!ChaosAirSourceReady(friendly))deny="no_verified_emitter";
     else if(!AirVisualGround(gbase,tpos,players,living,friendly?36.0f:24.0f))deny="marker_not_grounded";
     else {
         g_air_runs.strafe_started=ChaosHullFileTime();
@@ -7181,6 +7219,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                                 g_air_runs.strafe_run_id, g_air_runs.strafe_is_friendly,
                                 g_air_runs.strafe_profile, step, proj, fired,
                                 ChaosAirActionOutcome(fired));
+                        if (ChaosStopOnAirRefusal(gbase)) break;
                         if (fired == HF_ACT_WAITING) {
                             g_air_runs.strafe_wait_logged = 1;
                             g_air_runs.strafe_step_cd_s = 0.1f;
@@ -7214,6 +7253,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                                     g_air_runs.strafe_run_id, profile, step, payloads[profile], rc,
                                     ChaosAirActionOutcome(rc),
                                     (double)impact[0], (double)impact[1], (double)impact[2]);
+                            if (ChaosStopOnAirRefusal(gbase)) break;
                             if (rc == HF_ACT_WAITING) {
                                 g_air_runs.strafe_wait_logged = 1;
                                 g_air_runs.strafe_step_cd_s = 0.1f;
@@ -7222,6 +7262,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                         }
                     } else if (!g_air_runs.strafe_is_friendly && (drop_bomb || vulture_blast)) {
                         (void)ChaosAutoPayload(1,0,0,0,HF_EXPLOSION_ORBITAL_120MM_HE_BARRAGE_SHELL_IMPACT_2,impact,NULL,"enemy-air");
+                        if (ChaosStopOnAirRefusal(gbase)) break;
                     }
                 }
             }
@@ -8395,6 +8436,7 @@ static void ResetMissionState(void)
     g_coop_latch_logged = 0;
     if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1 closing_epoch=%u detached=1 process_stale_births=%u process_stale_health=%u process_stale_kills=%u",g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2),g_mission_epoch,g_owned_alias.stale_births,g_owned_alias.stale_health,g_owned_alias.stale_kills);
     memset(g_auto_sources,0,sizeof g_auto_sources);
+    memset(g_air_sources,0,sizeof g_air_sources);
     CdAliasBoundary(&g_owned_alias);
     memset(g_d12_null_plan, 0, sizeof g_d12_null_plan);
     memset(g_population_health_history,0,sizeof g_population_health_history);
@@ -8623,6 +8665,7 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
     memset(&g_skybox_orbitals,0,sizeof g_skybox_orbitals);
     g_skybox_orbitals.after_reset=ChaosHullFileTime();
     memset(g_auto_sources,0,sizeof g_auto_sources);
+    memset(g_air_sources,0,sizeof g_air_sources);
     CdAliasBoundary(&g_owned_alias);
     memset(g_d12_null_plan, 0, sizeof g_d12_null_plan);
     /* Unknown escrow blocks the accelerated normal lane for this mission.

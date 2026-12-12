@@ -74,13 +74,15 @@ static void ServiceChaosBugBreaches(uintptr_t gbase, int reset)
             ChaosSpawnJob job;
             if (!ChaosSpawnQueuePop(&g_spawn_queue, &job)) break;
             if (job.breach_id == b->id) {
+                ChaosPassengerRecord(&job, END_BREACH);
                 if (job.native_variety && job.row_slot < 16u) {
                     g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
                     if (g_d12_variety_total > 0u) --g_d12_variety_total;
                 }
                 continue;
             }
-            (void)ChaosSpawnQueuePush(&g_spawn_queue, &job);
+            if (!ChaosSpawnQueuePush(&g_spawn_queue, &job))
+                ChaosPassengerRecord(&job, END_REQUEUE);
         }
         memset(b, 0, sizeof *b);
     }

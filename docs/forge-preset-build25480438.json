@@ -199,14 +199,14 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.7",
-      "ArchiveSha256": "3418e0091c38b697f0d9e2c78e8620918a3655a6cfcbe666104a09fd895cbb62",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.7.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.7 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "8464bdc6ab3eb00927463bdcd9935e307b6cb5cd358bfc3cede61f3d016a9050",
+      "Version": "0.2.8",
+      "ArchiveSha256": "738ce37578fe05e1b3e36354f04aeb505f1754feb5ee81dfc6d3e320f60f23fe",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.8.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.8 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "57c4344aeeb217778a1ca639e154bab60a36d09d807814dfa2d4dde717825108",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Voice labels, mission terminology and matched opening captions (0.2.7, gameplay false, per-player)"
+      "ChangeSummary": "Voice labels, mission terminology and matched opening captions (0.2.8, gameplay false, per-player)"
     },
     {
       "Id": "vibeslacker.dedicated-melee-slot",
@@ -223,14 +223,14 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.61",
-      "ArchiveSha256": "f80a93f5cf1bf9af281fec0c43d5900801a8ed78423f03f4c34e0a2f20e936bb",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.61.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.61, gameplay true)",
-      "NativeContentHash": "bb6781b51927523650d8d43902d15c023866f398490d698eb9e76b103f085d69",
+      "Version": "0.5.63",
+      "ArchiveSha256": "c784ec6262c339a0d5472493965c69505e6a71883e0d60d43b4f067ffedbd3b6",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.63.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.63, gameplay true)",
+      "NativeContentHash": "5afd9b9febaf1a06c79cb851b8ee1ed3e96f6b01b055a9493e28b812db7406d2",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.61, gameplay true)"
+      "ChangeSummary": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.63, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -450,7 +450,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,032,491 B, r23-0e7d). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,033,486 B, r23-cad4). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

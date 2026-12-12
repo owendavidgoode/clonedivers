@@ -1,4 +1,12 @@
-# Chaos Invasions 0.5.61
+# Chaos Invasions 0.5.63
+
+Air runs require an eligible non-player source before announcing a warning. The bounded source probe has its own cursor per side. Actual requests still verify the current source and all existing safety checks. A failed request ends that run instead of resuming partway through. Waiting for a package retains the step. A successful request does not prove an impact.
+
+## 0.5.62
+
+Record a terminal cancellation for each unsent passenger discarded when a Bug breach closes or resets. Preserve unrelated jobs and account for any failed requeue. No population or placement change.
+
+## 0.5.61
 
 A run can retire independently during another aircraft’s climb. After the last marker, a transparent drawing replaces the last visible packet for one second before the list is freed. This prevents an old red or blue ring from remaining visible.
 

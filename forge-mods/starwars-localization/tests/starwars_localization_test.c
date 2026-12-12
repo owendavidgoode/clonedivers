@@ -391,6 +391,8 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
         {0x05C38C49u, 1, "{0.08->4.92}So the Techno Union are back, after all those years of peaceful service to the Galactic Empire."},
         {0x490C96ABu, 1, "{0.02->6.19}The Death Star, it's like a super, super Star Destroyer."},
         {0x211B3EA5u, 1, "{0.06->3.04}TIE-1, ready to unleash Imperial order on your command."},
+        {0x218A257Bu, 1, "{0.01->3.96}Proton Bomb secured. Give the troopers space to work."},
+        {0xF196A9A3u, 1, "{0.00->3.13}Proton Bomb secured. Give the troopers space to work."},
         {0x36284E46u, 1, "{0.00->2.51}Those who sacrifice for Imperial glory"},
     };
     for (size_t i = 0; i < sizeof lines / sizeof lines[0]; ++i) {

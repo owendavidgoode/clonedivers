@@ -13,6 +13,8 @@ static void TestAliasWorldBoundary57(void)
     for(int n=0;n<79;++n)CHECK(CdAliasReserveD12(&g_owned_alias,CHAOS_BUGS,560,420));
     CHECK(CdAliasOutstanding(&g_owned_alias)==191);
     g_auto_sources[1]=(CaSourceCache){base[0],987,9};
+    g_air_sources[1]=(CaSourceCache){base[0],987,9};
+    g_air_sources[0]=(CaSourceCache){base[1],654,8};
     g_auto_sources[0]=(CaSourceCache){base[1],654,8};
     float anchor[3]={110,115,8};
     CHECK(ChaosOpenDropZone(CHAOS_BOTS,710,1,anchor,anchor));
@@ -34,6 +36,8 @@ static void TestAliasWorldBoundary57(void)
     CHECK(!g_tracker.total_live && CdAliasKnown(&g_owned_alias,2)==93);
     CHECK(!g_auto_sources[0].entity && !g_auto_sources[1].entity);
     CHECK(!g_auto_sources[0].cursor && !g_auto_sources[1].cursor);
+    CHECK(!g_air_sources[0].entity && !g_air_sources[1].entity);
+    CHECK(!g_air_sources[0].cursor && !g_air_sources[1].cursor);
     CHECK(CdAliasOutstanding(&g_owned_alias)==191);
     /* Keep the exact issued and adopted counts observed on M2. */
     for(unsigned n=0;n<24;++n){

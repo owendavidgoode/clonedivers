@@ -62,6 +62,51 @@ static void TestGroundHandoff54(void)
     FixtureTransform(queued.outpost_eid,anchor);
     ChaosStampPassenger(&queued);
     CHECK(ChaosJobHasPhysicalSource(game,&queued));
+    /* .62 regression. Reproduce the 28+21 lost passenger ends in the retained
+     * two-mission sample. Close only the expiring breach and never double-end
+     * a surviving factory order. No queue or population budget changes. */
+    {
+        static const unsigned ids[] = {28,29,30,31,46,47,51,52,68,73};
+        static const unsigned sizes[] = {2,3,6,8,2,7,7,5,2,7};
+        const unsigned start_cancelled=g_delivery_stats.queue_cancelled;
+        const unsigned start_issued=g_delivery_stats.direct_issued;
+        const unsigned start_calls=g_req_entity_spawn_calls;
+        CHECK(!g_spawn_queue.count);
+        for (unsigned k=0;k<10;++k) {
+            unsigned passenger[8]={0};
+            ChaosActiveBugBreach* b=&g_bug_breaches[0];
+            CHECK(!b->id);
+            b->id=ids[k];b->portal=2510+k;b->opened=clock_state.age-14.1;
+            b->requested=(int)sizes[k];
+            for(unsigned i=0;i<sizes[k];++i){
+                if(i==1)CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&queued));
+                ChaosSpawnJob bug={0};
+                bug.delivery_kind=CHAOS_DELIVERY_BREACH;
+                bug.faction=CHAOS_BUGS;bug.breach_id=b->id;
+                ChaosStampPassenger(&bug);
+                passenger[i]=bug.passenger_id;
+                CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&bug));
+                ChaosPassengerRecord(&bug,0);
+            }
+            unsigned prev=g_delivery_stats.queue_cancelled;
+            unsigned idx=(g_journal.head+g_journal.count)%CHAOS_JOURNAL_CAP;
+            ServiceChaosBugBreaches(game,k==5 || k==9);
+            ServiceChaosBugBreaches(game,1);
+            CHECK(!b->id && g_spawn_queue.count==1);
+            CHECK(g_delivery_stats.queue_cancelled==prev+sizes[k]);
+            for(unsigned i=0;i<sizes[k];++i){
+                ChaosJournalRow row=g_journal.rows[(idx+i)%CHAOS_JOURNAL_CAP];
+                CHECK(row.tag=='D' && row.epoch==g_mission_epoch && row.entity==passenger[i]);
+                CHECK(row.a==END_BREACH && row.b==CHAOS_DELIVERY_BREACH && row.c==ids[k]);
+            }
+            ChaosSpawnJob survivor={0};
+            CHECK(ChaosSpawnQueuePop(&g_spawn_queue,&survivor));
+            CHECK(survivor.passenger_id==queued.passenger_id && survivor.outpost_eid==queued.outpost_eid);
+        }
+        CHECK(g_delivery_stats.queue_cancelled==start_cancelled+49);
+        CHECK(g_delivery_stats.direct_issued==start_issued && g_req_entity_spawn_calls==start_calls);
+        printf("BREACH62 28+21 closes, repeat and mixed queue PASS\n");
+    }
     CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&queued));
     unsigned cancelled_before=g_delivery_stats.queue_cancelled;
     unsigned admission=(g_journal.head+g_journal.count)%CHAOS_JOURNAL_CAP;
