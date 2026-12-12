@@ -18,6 +18,7 @@ namespace Clonedivers.Tests;
 internal static class LauncherUiFixture
 {
     [DllImport("kernel32")] static extern uint GetCurrentThreadId();
+    [DllImport("user32")] static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32")] static extern IntPtr GetThreadDesktop(uint id);
     [DllImport("user32", CharSet = CharSet.Unicode)]
     static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder result, int size, out int needed);
@@ -60,12 +61,16 @@ internal static class LauncherUiFixture
                         "temporary preferences preserve mute, integrations and manual tier after reopening");
                     await Exercise(window, preview);
                     await Highlights();
+                    await SessionTransitions();
+                    await SynchronousShutdown();
+                    LauncherLoopbackFixture.WindowsStatus(Check);
                     await Render(output);
                     AccessibilityIntegrationTests.Keyboard(Check);
                     await Task.Run(async () =>
                     {
                         await AccessibilityIntegrationTests.Discord(Check);
                         TelemetryTests.Run(output, Check);
+                        await LauncherLoopbackFixture.Services(output, Check);
                     });
                 }
                 catch (Exception e)
@@ -85,6 +90,9 @@ internal static class LauncherUiFixture
 
     static async Task Exercise(ForgeShellWindow w, PreviewForgeHost host)
     {
+        var dpi = GetDpiForWindow(w.TryGetPlatformHandle()!.Handle);
+        Check(dpi > 0 && Math.Abs(w.RenderScaling * 96 - dpi) < 1,
+            $"native window DPI {dpi} agrees with Avalonia scale {w.RenderScaling}");
         var settings = Field<Button>(w, "settingsButton");
         var customize = Field<Button>(w, "customizeOpenButton");
         var mute = Field<Button>(w, "muteButton");
@@ -147,12 +155,32 @@ internal static class LauncherUiFixture
     public class OfflineHost : DispatchProxy
     {
         readonly PreviewForgeHost preview = new();
-        public int PrimaryActions;
+        public int PrimaryActions, SecondaryActions, Disposals;
+        public ForgeHomeState? State;
+        public bool SimulateClose, AllowClose;
+        public TaskCompletionSource ShutdownDone { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ActionDone { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<WhatsNewResult> Held { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            if (method!.Name == nameof(IForgeUiHost.TriggerPrimaryActionAsync))
+            if (method!.Name == nameof(IForgeUiHost.GetHomeState) && State != null) return State;
+            if (method.Name == "get_IsPreview" && SimulateClose) return false;
+            if (method.Name == nameof(IForgeUiHost.CanClose) && SimulateClose)
+            {
+                args![0] = AllowClose ? null : "Wait for the game window.";
+                return AllowClose;
+            }
+            if (method.Name == nameof(IForgeUiHost.DisposeAsync) && SimulateClose)
+            {
+                Disposals++;
+                return new ValueTask(ShutdownDone.Task);
+            }
+            if (method.Name == nameof(IForgeUiHost.TriggerSecondaryActionAsync))
+            {
+                SecondaryActions++;
+                return ActionDone.Task;
+            }
+            if (method.Name == nameof(IForgeUiHost.TriggerPrimaryActionAsync))
             {
                 PrimaryActions++;
                 return ActionDone.Task;
@@ -161,6 +189,100 @@ internal static class LauncherUiFixture
             return (string?)args![0] == "1.1.1" ? Held.Task :
                 Task.FromException<WhatsNewResult>(new HttpRequestException("offline fixture"));
         }
+    }
+
+    static async Task SynchronousShutdown()
+    {
+        var host = DispatchProxy.Create<IForgeUiHost, OfflineHost>();
+        var proxy = (OfflineHost)host;
+        var w = new ForgeShellWindow(host);
+        try
+        {
+            w.Show();
+            proxy.SimulateClose = proxy.AllowClose = true;
+            proxy.ShutdownDone.SetResult();
+            w.Close();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Check(!w.IsVisible && proxy.Disposals == 1, "idle launcher closes when disposal completes synchronously");
+        }
+        finally
+        {
+            proxy.SimulateClose = false;
+            if (w.IsVisible) w.Close();
+        }
+    }
+
+    static async Task SessionTransitions()
+    {
+        var host = DispatchProxy.Create<IForgeUiHost, OfflineHost>();
+        var proxy = (OfflineHost)host;
+        var launching = new PreviewForgeHost("launching").GetHomeState();
+        var active = new PreviewForgeHost("running").GetHomeState();
+        Check(ForgeShellWindow.TrayStatus(launching).Contains("Launching") &&
+              ForgeShellWindow.TrayStatus(active).Contains("Session Running") &&
+              ForgeShellWindow.TrayStatus(host.GetHomeState()) == "Clonedivers",
+              "tray text returns to idle after terminal status");
+        proxy.State = launching;
+        var w = new ForgeShellWindow(host);
+        try
+        {
+            w.Show();
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic;
+            var menu = new NativeMenuItem("End Session");
+            typeof(ForgeShellWindow).GetField("trayEndSessionItem", priv)!.SetValue(w, menu);
+            void Refresh() => typeof(ForgeShellWindow).GetMethod("RefreshAll", priv)!.Invoke(w, null);
+            Refresh();
+            var secondary = Field<Button>(w, "secondaryButton");
+            Check(menu.IsEnabled && menu.Header == ForgeTacticalCopy.CancelLaunchButton &&
+                  secondary.IsVisible && Field<Avalonia.Controls.ProgressBar>(w, "homeProgress").IsVisible,
+                  "pending launch presents Cancel Launch and progress");
+            proxy.ActionDone.SetResult();
+            await w.HandleTraySessionActionAsync();
+            Check(proxy.SecondaryActions == 1 && proxy.PrimaryActions == 0, "tray can cancel pending launch");
+            proxy.State = active;
+            secondary.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Check(proxy.SecondaryActions == 1, "stale Cancel Launch click cannot run a different secondary action");
+            await w.HandleTraySessionActionAsync();
+            Check(proxy.PrimaryActions == 0, "stale tray Cancel Launch cannot end a new session");
+            Refresh();
+            Check(menu.IsEnabled && menu.Header == "End Session" && !secondary.IsVisible &&
+                  !Field<Avalonia.Controls.ProgressBar>(w, "homeProgress").IsVisible, "active game clears launch progress");
+            await (Task)typeof(ForgeShellWindow).GetMethod("DispatchTraySessionActionAsync", priv)!
+                .Invoke(w, [ForgeTacticalCopy.CancelLaunchButton])!;
+            Check(proxy.PrimaryActions == 0, "posted cancellation is discarded after tray label changes");
+            int before = proxy.PrimaryActions;
+            await w.HandleTraySessionActionAsync();
+            Check(proxy.PrimaryActions == before + 1, "active tray ends session");
+            proxy.State = active with { IsBusy = true };
+            Refresh();
+            Check(!menu.IsEnabled, "tray action disabled while busy");
+            w.Height = 460;
+            const string failure = "The last game session ended unexpectedly. Check Diagnostics before playing again.";
+            proxy.State = new PreviewForgeHost("home-clones").GetHomeState() with { ToastNotice = failure };
+            Refresh();
+            Check(!menu.IsEnabled && w.IsVisible && w.ShowInTaskbar, "session end restores launcher access");
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            var notice = Field<TextBlock>(w, "toastText");
+            var viewport = notice.GetVisualAncestors().OfType<ScrollViewer>().First();
+            var y = notice.TranslatePoint(default, viewport)?.Y;
+            Check(notice.IsEffectivelyVisible && notice.Text == failure && y >= 0 &&
+                  y + notice.Bounds.Height <= viewport.Bounds.Height + 1,
+                  $"compact session failure notice remains visible {y}+{notice.Bounds.Height}/{viewport.Bounds.Height}");
+            proxy.SimulateClose = true;
+            int cancelled = 0, closed = 0;
+            Task CloseAttempt() => w.HandleClosingCoreAsync(() => cancelled++, () => closed++);
+            await CloseAttempt();
+            Check(cancelled == 1 && proxy.Disposals == 0, "launch guard declines close before disposal");
+            proxy.AllowClose = true;
+            var first = CloseAttempt();
+            await CloseAttempt();
+            Check(cancelled == 3 && proxy.Disposals == 1 && closed == 0, "second close cannot bypass pending disposal");
+            proxy.ShutdownDone.SetResult();
+            await first;
+            await CloseAttempt();
+            Check(closed == 1 && proxy.Disposals == 1, "one final close after completed cleanup");
+        }
+        finally { proxy.SimulateClose = false; w.Close(); }
     }
 
     static async Task Highlights()
@@ -211,10 +333,18 @@ internal static class LauncherUiFixture
             try
             {
                 w.Show();
+                var standardHeight = w.Height;
                 await w.RenderSnapshotAsync(output, name, [1, 1.5]);
                 // 1920x1080 at 200% leaves 960x540 DIP before taskbar and frame.
                 w.Height = 460;
                 await w.RenderSnapshotAsync(output, name, [2]);
+                foreach (var (scale, tag) in new[] { (1d,100), (1.5,150), (2d,200) })
+                {
+                    using var bitmap = new Avalonia.Media.Imaging.Bitmap(Path.Combine(output, $"{name}-{tag}pct.png"));
+                    Check(bitmap.PixelSize.Width == Math.Ceiling(w.Bounds.Width * scale) &&
+                          bitmap.PixelSize.Height == Math.Ceiling((scale == 2 ? 460 : standardHeight) * scale),
+                          $"{name} {tag}% PNG dimensions {bitmap.PixelSize}");
+                }
                 if (name == "setup-step2-qr")
                 {
                     var image = Field<Avalonia.Controls.Image>(w, "setupQrImage");

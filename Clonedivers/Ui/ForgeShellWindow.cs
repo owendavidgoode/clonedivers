@@ -62,7 +62,8 @@ public sealed class ForgeShellWindow : Window
     bool showingAdvanced;
     bool showingSettings;
     bool showingWhatsNew;
-    bool closingConfirmed;
+    bool closingConfirmed, shutdownPending;
+    readonly HashSet<string> pendingActions = new(StringComparer.Ordinal);
     bool updatingControls;
     bool wasSessionRunning;
     bool wasGameWindowActive;
@@ -467,7 +468,12 @@ public sealed class ForgeShellWindow : Window
         {
             if (e.Property == WindowStateProperty && WindowState == WindowState.Minimized && minimizeToTrayActive && wasSessionRunning && trayIcon != null)
             {
-                Dispatcher.UIThread.Post(HideToTray);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!shutdownPending && !closingConfirmed && WindowState == WindowState.Minimized &&
+                        host.GetHomeState() is { IsSessionRunning: true, MinimizeToTray: true })
+                        HideToTray();
+                });
             }
         };
 
@@ -505,6 +511,11 @@ public sealed class ForgeShellWindow : Window
     internal async Task HandleClosingCoreAsync(Action cancelClose, Action invokeClose)
     {
         if (host.IsPreview || closingConfirmed) return;
+        if (shutdownPending)
+        {
+            cancelClose();
+            return;
+        }
         if (!host.CanClose(out var reason))
         {
             cancelClose();
@@ -516,7 +527,7 @@ public sealed class ForgeShellWindow : Window
             return;
         }
         cancelClose();
-        closingConfirmed = true;
+        shutdownPending = true;
         DisposeTrayIcon();
         try
         {
@@ -528,6 +539,8 @@ public sealed class ForgeShellWindow : Window
         }
         finally
         {
+            closingConfirmed = true;
+            shutdownPending = false;
             invokeClose();
         }
     }
@@ -669,7 +682,12 @@ public sealed class ForgeShellWindow : Window
             openItem.Click += (_, _) => Dispatcher.UIThread.Post(RestoreFromTray);
 
             trayEndSessionItem = new NativeMenuItem("End Session") { IsEnabled = false };
-            trayEndSessionItem.Click += (_, _) => Dispatcher.UIThread.Post(async () => await HandleTraySessionActionAsync());
+            trayEndSessionItem.Click += (_, _) =>
+            {
+                // Capture what was clicked. Launch can complete before the dispatcher drains its queue.
+                var label = trayEndSessionItem?.Header;
+                Dispatcher.UIThread.Post(async () => await DispatchTraySessionActionAsync(label));
+            };
 
             var quitItem = new NativeMenuItem("Quit");
             quitItem.Click += (_, _) => Dispatcher.UIThread.Post(() =>
@@ -714,12 +732,17 @@ public sealed class ForgeShellWindow : Window
         }
     }
 
+    internal static string TrayStatus(ForgeHomeState state) => !state.IsSessionRunning
+        ? "Clonedivers"
+        : state.SecondaryActionLabel == ForgeTacticalCopy.CancelLaunchButton
+            ? "Clonedivers — Launching (click to open)"
+            : "Clonedivers — Session Running (click to open)";
+
     void HideToTray()
     {
         if (trayIcon == null) return;
         try
         {
-            trayIcon.ToolTipText = "Clonedivers — Session Running (click to open)";
             ShowInTaskbar = false;
             Hide();
         }
@@ -741,21 +764,32 @@ public sealed class ForgeShellWindow : Window
         catch { }
     }
 
-    internal async Task HandleTraySessionActionAsync()
+    internal Task HandleTraySessionActionAsync() => DispatchTraySessionActionAsync(trayEndSessionItem?.Header);
+
+    async Task DispatchTraySessionActionAsync(string? label)
     {
+        if (shutdownPending || closingConfirmed || label == null || trayEndSessionItem?.Header != label) return;
         RestoreFromTray();
         var s = host.GetHomeState();
         if (!s.IsSessionRunning || s.IsBusy) return;
-        if (string.Equals(s.SecondaryActionLabel, ForgeTacticalCopy.CancelLaunchButton, StringComparison.Ordinal))
-            await host.TriggerSecondaryActionAsync();
-        else if (s.PrimaryActionEnabled)
-            await host.TriggerPrimaryActionAsync();
+        var cancel = s.SecondaryActionLabel == ForgeTacticalCopy.CancelLaunchButton;
+        var expected = cancel ? ForgeTacticalCopy.CancelLaunchButton : "End Session";
+        if (label != expected || (!cancel && !s.PrimaryActionEnabled)) return;
+        var action = cancel ? label : s.PrimaryActionLabel;
+        if (!pendingActions.Add(action)) return;
+        try
+        {
+            if (cancel) await host.TriggerSecondaryActionAsync();
+            else await host.TriggerPrimaryActionAsync();
+        }
+        finally { pendingActions.Remove(action); }
     }
 
     internal void DisposeTrayIcon()
     {
         var icon = trayIcon;
         trayIcon = null;
+        trayEndSessionItem = null;
         try
         {
             if (Application.Current != null)
@@ -1154,12 +1188,11 @@ public sealed class ForgeShellWindow : Window
         AutomationProperties.SetAutomationId(secondaryButton, "HeroSecondaryButton");
         // A second click on a stale Launch label must not invoke a new Cancel
         // action. Once visibly updated, distinct actions remain usable.
-        var pendingActions = new HashSet<string>(StringComparer.Ordinal);
         heroButton.Click += async (_, _) =>
         {
             var label = heroButton.Content?.ToString() ?? "";
             var state = host.GetHomeState();
-            if (!heroButton.IsEffectivelyEnabled || !state.PrimaryActionEnabled ||
+            if (shutdownPending || closingConfirmed || !heroButton.IsEffectivelyEnabled || !state.PrimaryActionEnabled ||
                 state.PrimaryActionLabel != label || !pendingActions.Add(label)) return;
             try
             {
@@ -1175,8 +1208,17 @@ public sealed class ForgeShellWindow : Window
         secondaryButton.Margin = new Thickness(10, 0, 0, 0);
         secondaryButton.Click += async (_, _) =>
         {
-            UiSoundEffects.PlayButtonBlip();
-            await host.TriggerSecondaryActionAsync();
+            var label = secondaryButton.Content?.ToString();
+            var state = host.GetHomeState();
+            if (shutdownPending || closingConfirmed || !secondaryButton.IsEffectivelyEnabled ||
+                !secondaryButton.IsVisible || state.IsBusy || label == null ||
+                state.SecondaryActionLabel != label || !pendingActions.Add(label)) return;
+            try
+            {
+                UiSoundEffects.PlayButtonBlip();
+                await host.TriggerSecondaryActionAsync();
+            }
+            finally { pendingActions.Remove(label); }
         };
 
         var ctaRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -2482,13 +2524,23 @@ public sealed class ForgeShellWindow : Window
 
         ApplyBadgeTone(headerStatusBadge, headerStatusText, home.HeaderBadgeText, home.HeaderBadgeTone);
 
+        if (trayIcon != null)
+        {
+            try { trayIcon.ToolTipText = TrayStatus(home); }
+            catch
+            {
+                DisposeTrayIcon();
+                if (!IsVisible && !shutdownPending && !closingConfirmed) RestoreFromTray();
+            }
+        }
+
         if (trayEndSessionItem != null)
         {
             bool canCancelLaunch = home.IsSessionRunning &&
                 !home.IsBusy &&
                 string.Equals(home.SecondaryActionLabel, ForgeTacticalCopy.CancelLaunchButton, StringComparison.Ordinal);
             trayEndSessionItem.Header = canCancelLaunch ? ForgeTacticalCopy.CancelLaunchButton : "End Session";
-            trayEndSessionItem.IsEnabled = canCancelLaunch || (home.IsSessionRunning && home.PrimaryActionEnabled);
+            trayEndSessionItem.IsEnabled = canCancelLaunch || (home.IsSessionRunning && !home.IsBusy && home.PrimaryActionEnabled);
         }
 
         var gameWindowActive = home.IsSessionRunning && !home.IsBusy && home.Progress == null;
