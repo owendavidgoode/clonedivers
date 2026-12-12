@@ -1,5 +1,6 @@
 /* Exercise the bootstrap gate only. No vendor mapping, module access or writes. */
 #include "layout_patch.h"
+static unsigned event_at_call;
 static unsigned probes, patches, colors, starts, logs, calls;
 static int layout_status, patch_status, colors_status, vendor_status, absent, wrong;
 static int fake_layout(CompatRead read, uintptr_t base, int32_t *offset, uint32_t *capacity)
@@ -32,6 +33,10 @@ static int fake_start(const HfApi *api,HfMod *mod)
 static uintptr_t fake_base(const char *name,size_t *size)
 {
     ++calls;*size=0x1000000u;
+    if (calls==event_at_call) {
+        EntitiesReady(NULL,HF_EVENT_ENTITIES_READY,NULL);
+        EntitiesReady(NULL,HF_EVENT_ENTITIES_READY,NULL);
+    }
     if (!strcmp(name,"game.dll")) return absent?0u:1u;
     return wrong?3u:2u;
 }
@@ -65,6 +70,28 @@ int main(void)
     CHECK(attempted && starts==1 && colors==1 && patches==1);
     event();Probe(NULL,5000);
     CHECK(starts==1 && colors==1 && patches==1);
+    /* Deterministic interleaving. A new loader event arrives after the
+     * game thread claims its final read but before failure is reported. */
+    attempted=0;wait_count=0;next_check=0;calls=patches=starts=colors=logs=0;
+    event_at_call=WAIT_LIMIT*2u-1u;layout_status=COMPAT_NOT_READABLE;
+    event();
+    for (unsigned i=0;i<WAIT_LIMIT;++i) Probe(NULL,i*WAIT_INTERVAL_MS);
+    CHECK(ready && !attempted && wait_count==0 && calls==WAIT_LIMIT*2u);
+    CHECK(!starts && !colors && !patches);
+    layout_status=0;
+    Probe(NULL,WAIT_LIMIT*WAIT_INTERVAL_MS-1);
+    CHECK(!attempted && !starts && calls==WAIT_LIMIT*2u);
+    Probe(NULL,WAIT_LIMIT*WAIT_INTERVAL_MS);
+    CHECK(attempted && starts==1 && colors==1 && patches==1);
+    event();Probe(NULL,5000);
+    CHECK(starts==1 && colors==1 && patches==1);
+    /* Repeated events earn one bounded new window if still unreadable. */
+    attempted=0;wait_count=0;next_check=0;calls=patches=starts=colors=logs=0;
+    layout_status=COMPAT_NOT_READABLE;event();
+    for (unsigned i=0;i<3*WAIT_LIMIT;++i) Probe(NULL,i*WAIT_INTERVAL_MS);
+    CHECK(!attempted && !ready && calls==4u*WAIT_LIMIT);
+    CHECK(!starts && !colors && !patches && wait_count==0);
+    event_at_call=0;
     for (unsigned mode=0;mode<5;++mode) {
         wrong=mode==0;layout_status=mode==1;patch_status=mode==2;
         colors_status=mode==3;vendor_status=mode==4;

@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.18 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.19 (SDK20 candidate)
+
+An accepted Heavy SEAF call takes priority over automatic waves for each admitted follow-up. Duplicate notifications do not replenish the wave. A mission change, loss of authority or expiry of the 90-second call window discards unissued work. Existing occupancy and landing checks still apply. Player revival remains independent.
 
 Transport reservations now check the spawn timestamp and resource before a repeat binding or a release. Delayed spawn notifications retain any ambiguity from the original batch. Enrollment diagnostics report the observed source and binding state. The wave settings and supported transport types are unchanged.
 

@@ -268,24 +268,24 @@
     {
       "Id": "cowboybingus.vanilla-plus-megapack",
       "Name": "Vanilla Plus Megapack",
-      "Version": "0.2.1-clonedivers.3",
-      "ArchiveSha256": "2862dc71a3e2eba812d48d3509492d444d1082987cee17f08b9ca819c36ba599",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.3.zip",
-      "License": "CowboyBingus; permissive 0BSD SDK-20 compatibility build (0.2.1-clonedivers.3 disables Match Your Colors v1.5 before initialization while keeping all other 24 VPM components byte-intact + HellForge 0.5.0 relocated EntityManager bootstrap + integrated Mod Options Menu 1.2.1 & Mod Bindings Menu 2.3)",
-      "NativeContentHash": "438450d9c63fd9f2ad3aeadd9921f982b3ac5edaa7cfdd91f6f8916839d7258a",
+      "Version": "0.2.1-clonedivers.4",
+      "ArchiveSha256": "8d2d2a3ed11a951c821291deac78aba684aff80654f5a671bfb3b41269ba6413",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.4.zip",
+      "License": "CowboyBingus; permissive 0BSD SDK-20 compatibility build (0.2.1-clonedivers.4 disables Match Your Colors v1.5 before initialization while keeping all other 24 VPM components byte-intact + HellForge 0.5.0 relocated EntityManager bootstrap + integrated Mod Options Menu 1.2.1 & Mod Bindings Menu 2.3)",
+      "NativeContentHash": "e43f809ce572a8b9ca466075325484947b168eef08e2361b36b5b1b58a7b8049",
       "Options": [],
-      "ChangeSummary": "CowboyBingus compatibility adapter with bounded startup retries (0.2.1-clonedivers.3, gameplay true)"
+      "ChangeSummary": "CowboyBingus compatibility adapter with bounded startup retries (0.2.1-clonedivers.4, gameplay true)"
     },
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.18",
-      "ArchiveSha256": "70bc61fe736506ef3b9df3946e438759a4e3edbeb7f4c76a9f529c1eec056d67",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.18.zip",
-      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.18 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "cb39c476e16d82497e0e0a73bc5e976b3fb6d1c03485bdb40eebcd706aad6aa9",
+      "Version": "1.2.0-clonedivers.19",
+      "ArchiveSha256": "25fe9d6dad62a4db5dde602d4e819e47ff8ee0ed79d486c147cb888ddac36627",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.19.zip",
+      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.19 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
+      "NativeContentHash": "9d023ef743954834bc7df14e85030a1e77b6a90215e7a6378c0f258c07f5c134",
       "Options": [],
-      "ChangeSummary": "Heavy SEAF combat transports with single-resolution passenger manifests (1.2.0-clonedivers.18, gameplay true)"
+      "ChangeSummary": "Heavy SEAF combat transports with single-resolution passenger manifests (1.2.0-clonedivers.19, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
@@ -452,7 +452,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,057,528 B, r23-f0d8). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,059,562 B, r23-ebc0). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

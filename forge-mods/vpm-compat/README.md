@@ -1,4 +1,6 @@
-# Vanilla Plus 0.2.1-clonedivers.3 compatibility candidate
+# Vanilla Plus 0.2.1-clonedivers.4 compatibility candidate
+
+If an entity reload is reported during the final startup probe, a fresh bounded retry window remains available. This guard affects startup only. Match Your Colors remains disabled.
 
 The game-thread bootstrap retries temporarily unavailable module metadata
 and unreadable layout probes at 250 ms intervals, up to eight checks. A new

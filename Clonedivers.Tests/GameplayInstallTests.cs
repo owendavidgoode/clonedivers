@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9057528 &&
-            SquadFingerprint.Compute(catalog) == "r23-f0d8",
-            "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-f0d8");
+        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9059562 &&
+            SquadFingerprint.Compute(catalog) == "r23-ebc0",
+            "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-ebc0");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)),
@@ -94,14 +94,14 @@ internal static class GameplayInstallTests
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.12" && corpseCleanup.Bytes == 102393 &&
             corpseCleanup.Sha256 == "be48d9ee911d1652e4ace3c6978adcb8826db5434d1bc4d80bd7a4c5edf71be1" &&
             corpseCleanup.ContentHash == "328af9fe5da9cc93c472951b17bb8b60b527b61383bf0f69f9def356111789fd" &&
-            !vpm.Optional && vpm.Version == "0.2.1-clonedivers.3" && vpm.Bytes == 825570 &&
-            vpm.Sha256 == "2862dc71a3e2eba812d48d3509492d444d1082987cee17f08b9ca819c36ba599" &&
-            vpm.ContentHash == "438450d9c63fd9f2ad3aeadd9921f982b3ac5edaa7cfdd91f6f8916839d7258a" &&
-            vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.3.zip" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.18" && heavySeaf.Bytes == 153235 &&
-            heavySeaf.Sha256 == "70bc61fe736506ef3b9df3946e438759a4e3edbeb7f4c76a9f529c1eec056d67" &&
-            heavySeaf.ContentHash == "cb39c476e16d82497e0e0a73bc5e976b3fb6d1c03485bdb40eebcd706aad6aa9",
-            "Faster Corpse Cleanup (1.0.6-clonedivers.12), VPM Compat (0.2.1-clonedivers.3), and Heavy SEAF Presence (1.2.0-clonedivers.18) are required in r23");
+            !vpm.Optional && vpm.Version == "0.2.1-clonedivers.4" && vpm.Bytes == 825740 &&
+            vpm.Sha256 == "8d2d2a3ed11a951c821291deac78aba684aff80654f5a671bfb3b41269ba6413" &&
+            vpm.ContentHash == "e43f809ce572a8b9ca466075325484947b168eef08e2361b36b5b1b58a7b8049" &&
+            vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.4.zip" &&
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.19" && heavySeaf.Bytes == 155099 &&
+            heavySeaf.Sha256 == "25fe9d6dad62a4db5dde602d4e819e47ff8ee0ed79d486c147cb888ddac36627" &&
+            heavySeaf.ContentHash == "9d023ef743954834bc7df14e85030a1e77b6a90215e7a6378c0f258c07f5c134",
+            "Faster Corpse Cleanup (1.0.6-clonedivers.12), VPM Compat (0.2.1-clonedivers.4), and Heavy SEAF Presence (1.2.0-clonedivers.19) are required in r23");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
             check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == cleanExit.Version &&

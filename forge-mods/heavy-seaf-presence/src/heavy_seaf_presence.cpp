@@ -1994,9 +1994,124 @@ static int g_call_left;
 static int g_call_k;
 static float g_beacon[3];
 static int g_have_beacon;
-static uint64_t g_support_update;
-static uint32_t g_support_last;
-static uint32_t g_support_thrower;
+/* The SDK stamps updates monotonically for a session. Remember all identities
+ * on one update, not just the last support callback. The four support types
+ * and the registered Heavy beacon each permit up to four local throwers. */
+struct HeavyCallSeen {
+    uint64_t update;
+    uint32_t type[20], thrower[20];
+    unsigned count;
+};
+static HeavyCallSeen g_call_seen;
+static uint64_t g_call_floor;
+static int g_call_exited;
+static uint32_t g_call_thrower;
+struct HeavyQueuedCall {
+    uint64_t stamp;
+    ULONGLONG started;
+    uint32_t thrower;
+    float beacon[3];
+};
+static HeavyQueuedCall g_call_wait[3]; /* One active and at most three other owners. */
+static unsigned g_call_waiting;
+static uint64_t g_call_event;
+static ULONGLONG g_call_started;
+static int g_call_dispatching;
+/* The registered Heavy call has a 90 s cooldown. Never resume an old
+ * follow-up when another throw can be legal. There is no ticket here. */
+static const ULONGLONG kHeavyCallWindowMs = 90000ULL;
+
+/* Initialization is once per session, before subscribing on the game thread.
+ * Never reset the stamp based on an arbitrary incoming low update. */
+static void HeavyResetCallSession(void)
+{
+    g_call_seen=HeavyCallSeen{};
+    g_call_floor=g_call_event=g_call_started=0;
+    g_call_thrower=g_call_waiting=0;
+    g_call_dispatching=g_have_beacon=g_call_left=g_call_k=g_call_exited=0;
+    memset(g_beacon,0,sizeof g_beacon);
+    memset(g_call_wait,0,sizeof g_call_wait);
+}
+
+static void HeavyBeginCall(const HeavyQueuedCall& call)
+{
+    g_call_started=call.started;
+    g_call_event=call.stamp;
+    g_call_thrower=call.thrower;
+    memcpy(g_beacon,call.beacon,sizeof g_beacon);
+    g_have_beacon=g_call_k=1;
+    g_call_left=2;
+    if (g_wave_sites<3) memcpy(g_wave_site[g_wave_sites++],g_beacon,sizeof g_beacon);
+}
+
+static void HeavyEndCall(const char* reason)
+{
+    if (g_have_beacon && g_call_left && reason)
+        Log("SEAF Reinforcement: %s; abandoning %d unissued follow-up(s)",reason,g_call_left);
+    g_have_beacon = g_call_left = g_call_k = 0;
+    g_call_started = g_call_event = 0;
+    g_call_thrower=0;
+    memset(g_beacon,0,sizeof g_beacon);
+    if (g_call_waiting) {
+        HeavyBeginCall(g_call_wait[0]);
+        --g_call_waiting;
+        memmove(g_call_wait,g_call_wait+1,g_call_waiting*sizeof g_call_wait[0]);
+        g_call_wait[g_call_waiting]=HeavyQueuedCall{};
+    }
+}
+
+static void HeavyAbandonCalls(const char* reason)
+{
+    if (g_call_waiting) Log("SEAF Reinforcement: %s; abandoning %u queued request(s)",reason,g_call_waiting);
+    g_call_waiting=0;
+    memset(g_call_wait,0,sizeof g_call_wait);
+    HeavyEndCall(reason);
+}
+
+static void HeavyExpireCall(ULONGLONG now)
+{
+    if (g_have_beacon && (now<g_call_started || (g_call_waiting && now<g_call_wait[g_call_waiting-1].started)))
+        HeavyAbandonCalls("clock reset");
+    while (g_have_beacon && now-g_call_started>=kHeavyCallWindowMs)
+        HeavyEndCall("expired");
+}
+
+static int HeavyFirstCall(const HfStratagemEvent* call)
+{
+    const uint64_t stamp=call->info.update;
+    if (stamp<g_call_floor || (stamp==g_call_floor && g_call_exited) || stamp<g_call_seen.update) return 0;
+    if (stamp!=g_call_seen.update) {
+        g_call_seen.update=stamp;
+        g_call_seen.count=0;
+    }
+    for (unsigned i=0;i<g_call_seen.count;i++)
+        if (g_call_seen.type[i]==call->type && g_call_seen.thrower[i]==call->thrower) return 0;
+    if (g_call_seen.count>=20u) return 0;
+    const unsigned i=g_call_seen.count++;
+    g_call_seen.type[i]=call->type;
+    g_call_seen.thrower[i]=call->thrower;
+    return 1;
+}
+
+static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
+{
+    if (!info || info->kind!=HF_ON_STATE || info->size<sizeof(HfStateEvent)) return;
+    const HfStateEvent* e=(const HfStateEvent*)info;
+    if (e->from==e->to || (e->from!=HF_STATE_MISSION && e->to!=HF_STATE_MISSION)) return;
+    const uint64_t stamp=info->update;
+    if (stamp<g_call_floor) return;
+    const int entering=e->to==HF_STATE_MISSION;
+    if (entering && g_call_exited && stamp==g_call_floor) return;
+    while (g_have_beacon && (g_call_event<stamp || (!entering && g_call_event==stamp)))
+        HeavyEndCall("mission changed");
+    /* Endpoint is inclusive on entry and exclusive on exit, even at UINT64_MAX. */
+    g_call_floor=stamp;
+    g_call_exited=!entering;
+    if (g_call_seen.update<g_call_floor) {
+        g_call_seen.count=0;
+        g_call_seen.update=g_call_floor;
+    }
+}
 
 static int HeavyIsHostOrSolo(void)
 {
@@ -2023,20 +2138,72 @@ static void OnCallIn(HfMod* mod, const HfEventInfo* event, void* user)
     if (!Finite3(thrown->position)) return;
     for (n = 0; n < 4; n++) {
         if (g_support_types[n] == 0 || thrown->type != g_support_types[n]) continue;
-        if (thrown->info.update == g_support_update && thrown->type == g_support_last && thrown->thrower == g_support_thrower) return;
-        g_support_update = thrown->info.update;
-        g_support_last = thrown->type;
-        g_support_thrower = thrown->thrower;
+        if (!HeavyFirstCall(thrown)) return;
         heavy_seaf_support_call(n, thrown->type, thrown->position);
         return;
     }
-    if (!g_call_type || thrown->type != g_call_type) return;
-    memcpy(g_beacon, thrown->position, sizeof g_beacon);
-    g_have_beacon = 1;
-    g_call_k = 1;
-    g_call_left = 2;
-    if (g_wave_sites < 3) memcpy(g_wave_site[g_wave_sites++], g_beacon, sizeof g_beacon);
+    if (!g_call_type || thrown->type != g_call_type || !HeavyFirstCall(thrown)) return;
+    const ULONGLONG now=HeavyNowMs();
+    HeavyExpireCall(now);
+    HeavyQueuedCall request={};
+    request.started=now;
+    request.stamp=thrown->info.update;
+    request.thrower=thrown->thrower;
+    memcpy(request.beacon,thrown->position,sizeof request.beacon);
+    if (g_have_beacon) {
+        if (g_call_thrower==request.thrower) return;
+        for (unsigned i=0;i<g_call_waiting;++i)
+            if (g_call_wait[i].thrower==request.thrower) return;
+        if (g_call_waiting>=3u) {
+            Log("SEAF Reinforcement: follow-up queue full");
+            return;
+        }
+        g_call_wait[g_call_waiting++]=request;
+        return;
+    }
+    HeavyBeginCall(request);
     Log("SEAF Reinforcement: wave of 3 at the beacon");
+}
+
+/* One original dispatch entry, one reservation. A stall before dispatch
+ * consumes neither a squad nor an automatic-service opportunity. */
+static int HeavyTryFollowup(ULONGLONG now,uintptr_t game,int admitted,int support)
+{
+    if (!g_have_beacon || g_call_left<=0 || g_call_dispatching) return 0;
+    HeavyExpireCall(now);
+    if (!g_have_beacon) return 0;
+    if (!admitted) {
+        HeavyEndCall("field ceiling or safety gate");
+        return 0;
+    }
+    const uint32_t call_type=WaveCallTypeFor(support);
+    const uint64_t update=g_call_event;
+    const uint32_t thrower=g_call_thrower;
+    g_have_last_seaf_landing=0;
+    g_call_dispatching=1;
+    int rc=TimedCallSeaf(game,g_call_k,call_type,g_beacon);
+    g_call_dispatching=0;
+    if (!g_have_beacon || g_call_event!=update || g_call_thrower!=thrower) return 1;
+    if (!HeavyIsHostOrSolo() || g_api->game_state(g_mod)!=HF_STATE_MISSION) {
+        HeavyAbandonCalls("inactive owner");
+        return 1;
+    }
+    if (rc==1) return 0; /* No invocation. Wait for a valid host or squad. */
+    if (rc!=0 && rc!=3) {
+        HeavyAbandonCalls("unsupported call-in");
+        return 0;
+    }
+    if (rc==0) {
+        HeavyRecordAdmittedSeafShuttle(now,g_inflight_last_living>=0?g_inflight_last_living:0,
+            0x3EC790806D0B0540ULL,g_have_last_seaf_landing?g_last_seaf_landing:NULL,0);
+    }
+    ++g_call_k;
+    --g_call_left;
+    if (rc==0)
+        Log("SEAF Reinforcement wave squad %d of 3 (%s)",g_call_k,call_type==116u?"regular SEAF":"SEAF support squad");
+    else Log("SEAF Reinforcement: no landing site for squad %d",g_call_k);
+    if (!g_call_left) HeavyEndCall(NULL);
+    return rc==0;
 }
 
 static HeavyLandingGate g_landing_gate;
@@ -2074,7 +2241,8 @@ static void Tick(HfMod* mod, float dt, void* user)
         const int demoted = state == HF_STATE_MISSION && was_host;
         mission_at = next_wave = 0;
         armed = tries = wave_left = wave_held = was_host = 0;
-        g_call_left = g_have_beacon = g_wave_sites = g_have_last_seaf_landing = 0;
+        HeavyAbandonCalls("inactive owner");
+        g_wave_sites = g_have_last_seaf_landing = 0;
         HeavyLandingGateReset(&g_landing_gate);
         HeavyClearInflightSeaf();
         HeavyClearRecentSeafSpawns();
@@ -2088,6 +2256,7 @@ static void Tick(HfMod* mod, float dt, void* user)
         }
     }
     active_last_frame = active;
+    if (active && g_have_beacon) HeavyExpireCall(HeavyNowMs());
     if (active && InterlockedExchange(&g_seaf_cull_urgent, 0) != 0) {
         uintptr_t urgent_game = g_api->module_base("game.dll", NULL);
         if (urgent_game != 0) {
@@ -2163,7 +2332,13 @@ static void Tick(HfMod* mod, float dt, void* user)
                 }
             }
 
-            if (armed && !drop_stop && game != 0 && eff_constant && gate == 1) {
+            /* Prefer an already thrown Heavy call when precisely one flight fits.
+             * A committed follow-up defers the automatic wave one service tick.
+             * Its deadline, requested squad count, landing gate and caps stay intact. */
+            if (g_have_beacon && (drop_stop || (!armed && tries>=8))) HeavyAbandonCalls("service unavailable");
+            const int used_turn=armed && !drop_stop && game!=0 &&
+                HeavyTryFollowup(now,game,bot_admit_ok,eff_support_squads);
+            if (!used_turn && armed && !drop_stop && game != 0 && eff_constant && gate == 1) {
                 int rc;
                 if (wave_left == 0 && now >= next_wave) {
                     if (!bot_admit_ok) {
@@ -2215,37 +2390,6 @@ static void Tick(HfMod* mod, float dt, void* user)
                             if (wave_left == 0) next_wave = now + (ULONGLONG)eff_interval_ms;
                         }
                     }
-                }
-            }
-        }
-        if (armed && !drop_stop && game != 0 && g_call_left > 0 && g_have_beacon) {
-            int beacon_diff = (g_api != NULL) ? cd_read_live_mission_difficulty(g_api->read, game) : 0;
-            int b_cw = 0, b_con = 0, b_sq = 1, b_iv = 120000, b_ceil = 24;
-            OptionsResolveForDifficulty(beacon_diff, &b_cw, &b_con, &b_sq, &b_iv, &b_ceil);
-            if (!HeavyCanAdmitSeafSpawn(game, b_ceil, NULL, NULL, NULL)) {
-                g_call_left = 0;
-                Log("SEAF Reinforcement held: field at SEAF ceiling or GwNav::Bot safety gate");
-            } else {
-                uint32_t call_type = WaveCallTypeFor(OptionsEffectiveSupportSquads(beacon_diff));
-                g_have_last_seaf_landing = 0;
-                int rc = TimedCallSeaf(game, g_call_k, call_type, g_beacon);
-                if (rc == 0) {
-                    HeavyRecordAdmittedSeafShuttle(
-                        now,
-                        g_inflight_last_living >= 0 ? g_inflight_last_living : 0,
-                        0x3EC790806D0B0540ULL,
-                        g_have_last_seaf_landing ? g_last_seaf_landing : NULL,
-                        0);
-                    g_call_k++;
-                    g_call_left--;
-                    Log("SEAF Reinforcement wave squad %d of 3 (%s)", g_call_k, call_type == 116u ? "regular SEAF" : "SEAF support squad");
-                } else if (rc == 2) {
-                    g_call_left = 0;
-                    Log("SEAF Reinforcement wave stopped: this build's call-in code does not match");
-                } else if (rc == 3) {
-                    g_call_k++;
-                    g_call_left--;
-                    Log("SEAF Reinforcement: no landing site for squad %d", g_call_k);
                 }
             }
         }
@@ -2532,12 +2676,15 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.18: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.19: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");
     /* Clonedivers local repair: the pool needs decoded game.dll; initialize in OnGameLoaded. */
+    HeavyResetCallSession();
     RegisterCallIn();
+    if (!hf->subscribe(mod, HF_ON_STATE, HeavyCallBoundary, NULL, 0))
+        Log("SEAF Reinforcement: state subscription unavailable; only tick boundaries observable");
     if (!hf->subscribe(mod, HF_ON_STRATAGEM, OnCallIn, NULL, 0)) Log("could not listen for the SEAF Reinforcement throw");
     if (!hf->subscribe(mod, HF_ON_SPAWN, OnSeafSpawnWatch, NULL, 0)) Log("could not listen for SEAF soldier spawns");
     if (hf->on(mod, HF_EVENT_GAME_LOADED, OnGameLoaded, NULL) != 0) Log("could not listen for game load");

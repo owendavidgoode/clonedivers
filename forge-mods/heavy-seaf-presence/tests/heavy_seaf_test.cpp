@@ -118,6 +118,7 @@ static uint8_t g_strat_manager[144];
 static uint8_t g_seaf_template[96];
 
 /* Recorded 10-arg ActivateStratagemBeacon call values */
+static HfStratagemEvent* g_replay_call;
 static unsigned g_activate_calls = 0;
 static int32_t g_last_element = 0;
 static uint32_t g_last_thrower = 0;
@@ -133,6 +134,7 @@ static uint64_t mock_activate_10arg(void* manager, int32_t element, uint32_t thr
 {
     (void)manager; (void)position; (void)record;
     ++g_activate_calls;
+    if (g_replay_call) OnCallIn(g_mod,&g_replay_call->info,NULL);
     g_last_element = element;
     g_last_thrower = thrower;
     g_last_type = type;
@@ -1196,9 +1198,137 @@ int main(int argc, char** argv)
         g_test_now_ms_override = 516900ULL;
         Tick(fake_mod, 0.5f, NULL);
         CHECK(g_landing_gate.grace_ready == 0 && g_activate_calls == 0u, "Clone Wars 7s grace holds at +6.9s");
-        g_test_now_ms_override = 517000ULL;
-        Tick(fake_mod, 0.5f, NULL);
-        CHECK(g_landing_gate.grace_ready == 1 && g_activate_calls == 1u, "Clone Wars 7s grace dispatches wave 1 at +7.0s");
+/* Exactly one shuttle fits when the manual and automatic requests coincide. */
+        {
+            const uint32_t previous_type=g_call_type;
+            g_call_type=2001u;
+            HeavyEnsureSeafSoldierHashes();
+            HeavyClearInflightSeaf();
+            for (uint32_t i=0;i<42u;++i) {
+                uint32_t eid=0x7000u+i;
+                unsigned char* d=g_factory_obj+0xF32F18u+(10u+i)*24u;
+                memcpy(d,&g_seaf_soldier_hashes[i%11u],8u);
+                memcpy(d+8,&eid,4u);
+            }
+            HfStratagemEvent call={};
+            call.info.kind=HF_ON_STRATAGEM;call.info.size=sizeof call;call.info.update=120;
+            call.type=g_call_type;call.thrower=77u;call.position[0]=400.0f;
+            OnCallIn(fake_mod,&call.info,NULL);
+            CHECK(g_call_left==2 && g_have_beacon,"manual throw queues only the two Heavy follow-ups");
+            g_test_now_ms_override=517000ULL;
+            g_replay_call=&call;
+            Tick(fake_mod,0.5f,NULL);
+            g_replay_call=NULL;
+            CHECK(g_landing_gate.grace_ready==1 && g_activate_calls==1 && g_call_left==1 && g_call_k==2,
+                  "manual occupies the only available shuttle at automatic eligibility");
+            OnCallIn(fake_mod,&call.info,NULL);
+            CHECK(g_call_left==1 && g_call_k==2,"duplicate before the next tick cannot reload the committed slot");
+            HfStratagemEvent newer=call;
+            ++newer.info.update;newer.position[0]+=100.0f;
+            OnCallIn(fake_mod,&newer.info,NULL);
+            CHECK(g_call_left==1 && g_beacon[0]==400.0f,"an overlap cannot replace accepted work");
+            CHECK(!HeavyCanAdmitSeafSpawn(g_fake_game,48,NULL,NULL,NULL),"one real admission covers last headroom");
+            CHECK(!HeavyTryFollowup(517001ULL,g_fake_game,0,0) && !g_have_beacon && !g_call_left,
+                  "blocked second follow-up is terminal without changing admission rules");
+            CHECK(!HeavyCanAdmitSeafSpawn(g_fake_game,48,NULL,NULL,NULL),"abandonment leaves committed reservation intact");
+            OnCallIn(fake_mod,&call.info,NULL);
+            CHECK(!g_have_beacon && g_activate_calls==1,"old update cannot replay after terminal");
+            memset(g_factory_obj+0xF32F18u+10u*24u,0,42u*24u);
+            HeavyClearInflightSeaf();
+            g_activate_calls=0;
+            g_wave_sites=0;
+            /* Leave the automatic request due. First dispatch without a competing legal call wins. */
+            g_test_now_ms_override=517250ULL;
+            Tick(fake_mod,0.25f,NULL);
+            CHECK(g_activate_calls==1 && g_landing_gate.grace_ready,"automatic service resumes on following director turn");
+            call.info.update=122;
+            OnCallIn(fake_mod,&call.info,NULL);
+            HeavyExpireCall(517250ULL+kHeavyCallWindowMs-1);
+            CHECK(g_have_beacon && g_call_left==2,"not expired before the next legal call window");
+            HeavyExpireCall(517250ULL+kHeavyCallWindowMs);
+            OnCallIn(fake_mod,&call.info,NULL);
+            CHECK(!g_have_beacon && !g_call_left,"expiry is terminal even for an exact duplicate");
+            call.info.update=123;
+            OnCallIn(fake_mod,&call.info,NULL);
+            HeavyExpireCall(517249ULL);
+            CHECK(!g_have_beacon,"clock rollback abandons unsent follow-ups");
+            call.info.update=124;
+            OnCallIn(fake_mod,&call.info,NULL);
+            HfStateEvent state_edge={};
+            state_edge.info.kind=HF_ON_STATE;state_edge.info.size=sizeof state_edge;state_edge.info.update=125;
+            state_edge.from=HF_STATE_MISSION;state_edge.to=HF_STATE_SHIP;
+            HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
+            CHECK(!g_call_left && !g_have_beacon,"world exit abandons pending work before any tick");
+            state_edge.info.update=130;state_edge.from=HF_STATE_SHIP;state_edge.to=HF_STATE_MISSION;
+            HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
+            call.info.update=126;
+            OnCallIn(fake_mod,&call.info,NULL);
+            CHECK(!g_have_beacon,"unseen prior-world update cannot be accepted after re-entry");
+            call.info.update=130;
+            OnCallIn(fake_mod,&call.info,NULL);
+            CHECK(g_call_left==2 && g_have_beacon,"a new mission accepts same-frame fresh input");
+            state_edge.info.update=125;state_edge.from=HF_STATE_MISSION;state_edge.to=HF_STATE_SHIP;
+            HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
+            CHECK(g_call_left==2,"late old transition cannot clear new ownership");
+            HeavyEndCall("end of fixture");
+            g_wave_sites=0;
+/* Zero is a legal first update. Another owner at exactly the
+             * same stamp must survive repeated callback re-entry. */
+            HeavyResetCallSession();
+            HeavyClearInflightSeaf();
+            g_wave_sites=0;
+            call.info.update=0;
+            call.thrower=111u;
+            newer=call;newer.thrower=222u;newer.position[0]=825.0f;
+            OnCallIn(fake_mod,&call.info,NULL);
+            OnCallIn(fake_mod,&newer.info,NULL);
+            OnCallIn(fake_mod,&call.info,NULL);
+            CHECK(g_call_left==2 && g_call_waiting==1 && g_call_thrower==111u,"distinct same-update requests queue once each");
+            state_edge.info.update=0;state_edge.from=HF_STATE_SHIP;state_edge.to=HF_STATE_MISSION;
+            HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
+            CHECK(g_call_left==2 && g_call_waiting==1,"a pre-state-signal call belongs to the entering mission");
+            const unsigned count_before=g_activate_calls;
+            for (unsigned turn=0;turn<4;turn++) {
+                g_replay_call=turn<2?&call:&newer;
+                CHECK(g_call_thrower==g_replay_call->thrower && g_beacon[0]==g_replay_call->position[0],"each explicit owner keeps the original landing target");
+                CHECK(HeavyCanAdmitSeafSpawn(g_fake_game,48,NULL,NULL,NULL),"one admission for one service turn");
+                CHECK(HeavyTryFollowup(517250ULL,g_fake_game,1,0),"each turn consumes exactly one eligible follow-up");
+                g_replay_call=NULL;
+                CHECK(g_activate_calls==count_before+turn+1,"reentrant duplicate cannot redispatch or refill a wave");
+            }
+            CHECK(!g_have_beacon && !g_call_left && !g_call_waiting,"both explicit waves finish after four unique follow-ups");
+            OnCallIn(fake_mod,&call.info,NULL);OnCallIn(fake_mod,&newer.info,NULL);
+            CHECK(!g_have_beacon,"interleaved replay after completion is ignored");
+            HeavyClearInflightSeaf();
+            g_wave_sites=0;
+            call.info.update=1;
+            OnCallIn(fake_mod,&call.info,NULL);
+            g_mock_player_life=2u;
+            for (unsigned i=0;i<360;++i) {
+                CHECK(!HeavyTryFollowup(517250ULL+250ULL*i,g_fake_game,1,0),"a pre-dispatch wait never consumes an automatic turn");
+            }
+            CHECK(g_call_left==2 && g_activate_calls==count_before+4u,"a long transient wait creates no reservation or dispatch");
+            CHECK(!HeavyTryFollowup(517250ULL+kHeavyCallWindowMs,g_fake_game,1,0) && !g_call_left && !g_have_beacon,
+                  "deadline closes even a permanently unavailable owner");
+            g_mock_player_life=3u;
+            call.info.update=UINT64_MAX;
+            OnCallIn(fake_mod,&call.info,NULL);
+            CHECK(g_call_left==2,"highest stamp remains representable");
+            state_edge.info.update=UINT64_MAX;state_edge.from=HF_STATE_MISSION;state_edge.to=HF_STATE_SHIP;
+            HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
+            OnCallIn(fake_mod,&newer.info,NULL);
+            newer.info.update=UINT64_MAX;
+            OnCallIn(fake_mod,&newer.info,NULL);
+            CHECK(!g_call_left && !g_have_beacon,"exit cannot wrap the mission floor or accept late input at its stamp");
+            HeavyResetCallSession();
+            newer.info.update=0;
+            OnCallIn(fake_mod,&newer.info,NULL);
+            CHECK(g_call_left==2 && g_call_thrower==222u,"fresh session starts at update zero despite prior high-water mark");
+            HeavyResetCallSession();
+            g_wave_sites=0;
+            g_call_type=previous_type;
+            g_call_seen=HeavyCallSeen{};g_call_floor=0;
+        }
 
         /* Under low population (1 player entity), native 1401 Pelican drop is allowed */
         Native1401SpawnDetour(0x1234u, 0u, 0u, 0u);

@@ -50,7 +50,11 @@ static void EntitiesReady(HfMod* mod,HfEvent event,void* user)
  * rearm a timed-out read probe, never the vendor initialization itself. */
 static void Probe(HfMod* mod,ULONGLONG now)
 {
-    if (attempted || now<next_check || !InterlockedCompareExchange(&ready,0,0)) return;
+    if (attempted || now<next_check) return;
+    /* Claim the final try before the read. A new load notification on the
+     * watch thread during that read then belongs to the next retry window. */
+    LONG keep=(wait_count+1u<WAIT_LIMIT)?1:0;
+    if (InterlockedCompareExchange(&ready,keep,1)!=1) return;
     size_t game_size=0,image_size=0;
     uintptr_t game=hf->module_base("game.dll",&game_size);
     uintptr_t image=hf->module_base("vanilla_plus_megapack.dll",&image_size);
@@ -67,9 +71,8 @@ static void Probe(HfMod* mod,ULONGLONG now)
         if (++wait_count==1u)
             hf->log(mod,"VPM compatibility pending: module or layout unavailable, bounded read retry");
         if (wait_count>=WAIT_LIMIT) {
-            InterlockedExchange(&ready,0);
             wait_count=0;
-            hf->log(mod,"VPM compatibility pending: read retry limit reached, waiting for another entities-ready event");
+            hf->log(mod,"VPM compatibility pending: read retry limit reached; another entities-ready event permits retry");
         }
         return;
     }
@@ -89,7 +92,7 @@ static void Probe(HfMod* mod,ULONGLONG now)
         hf->log(mod,"VPM compatibility refused: Match Your Colors disable result %d; vendor not initialized",result);
         return;
     }
-    hf->log(mod,"VPM compatibility 0.2.1-clonedivers.3: Match Your Colors v1.5 disabled before initialization; other components retained");
+    hf->log(mod,"VPM compatibility 0.2.1-clonedivers.4: Match Your Colors v1.5 disabled before initialization; other components retained");
     hf->log(mod,"VPM compatibility: verified upstream 0.2.1 / 6b59e34; patched 12 operands to %d, capacity %u",offset,capacity);
     result=vendor_init(hf,mod);
     hf->log(mod,"VPM compatibility: upstream initialization %s (%d)",result ? "FAILED" : "complete",result);

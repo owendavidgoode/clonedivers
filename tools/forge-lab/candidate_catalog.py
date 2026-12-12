@@ -38,9 +38,9 @@ CHANGES = {
                                    "Host-controlled population, visual air warnings, transport and fleet lifecycle"),
     "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.12", "R04 G03",
                                     "Native and custom corpse retention with entity lifetime checks"),
-    "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.3", "G08",
+    "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.4", "G08",
                                            "CowboyBingus compatibility adapter with bounded startup retries"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.18", "R01 R02 R04 R05 W01 W02 W05",
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.19", "R01 R02 R04 R05 W01 W02 W05",
                                   "Heavy SEAF combat transports with single-resolution passenger manifests"),
 }
 DEATH_WAVE = "audio/classic-lego-yoda-death.wav"
