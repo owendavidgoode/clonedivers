@@ -56,6 +56,33 @@ RELAY_R61 = {
     (0x616A7DD97B32A9D9, MATERIAL): "e5f48e01bab63cdb7386308f934ff1b37d3fc8d985aaf6f821b41514fad6604c",
     (0x93C73A6607B67D67, MATERIAL): "feb1b18615543dd8ded0d788158c23efdc0da09fb927511a3dfc51bbdcfc91dc",
 }
+# Archive identity only. No assertion about live shell color, event timing or release status.
+RELAY_R60 = {
+    (0xBDAB1D123CB4B577, PARTICLES): "e74439d2aea0f63058f2ad245e524fed73bfe473c9350f798f285d9c967b5379",
+    (0x616A7DD97B32A9D9, MATERIAL): "58c0139e8ae2e6d0275d0daa769dfa4485da26eb414e5531bb3f730391a43bf7",
+    (0x93C73A6607B67D67, MATERIAL): "0a78e0c764919e2f4c9f531417d8cbfc364553ba176aec3be8d6b41e7e7a525b",
+}
+SHELL_SHARED = {
+    (0x7ED1F941859987B4, 0xAD9C6D9ED1E5E77A): "67538478e3dd2c1a997f7fb3eae49907993050e1838351dfa627048896c8e4d5",
+    (0x89D9029BD76599E6, 0xC4F0F4BE7FB0C8D6): "bc4ae5f48de1116ba1782a9dc9bc01cbb5c673396a3547492b2290dbe30368f0",
+    (0xE78CA94F259277D9, MATERIAL): "57959071e0a619485279092e1cdfd5555a87fbca488c3e1602b4460ee74320b0",
+}
+SHELL_PINS = {
+    "r62": SHELL_SHARED | {
+        (0x274D3F4191C8320C, 0xE0A48D0BE9A7453F): "a483f9a895a24a5f31b009ca5bce365f0f56890fa7ac93170771388bc8f61ce3",
+    },
+    "r63": SHELL_SHARED | {
+        (0x046D4441A6DAE0A9, 0xAD9C6D9ED1E5E77A): "6cf08f404800f56d2db65400318adbed68d443a3387264e8c273e225608d1084",
+        (0xC6E942A840EF3E09, 0xE0A48D0BE9A7453F): "1320f14099fa434d258e79c0c737c22b672c597415c0942c86d06444805551fb",
+    },
+}
+SHELL_KEYS = set().union(*SHELL_PINS.values())
+SHELL_MAIN = {
+    "r62": (31040, "d8d0ebb41858e96f64779fb3b9942da27c1af1c2a5a1d0c8e70af54fce00b9b0"),
+    "r63": (58448, "0cafb01c1ec2bdf18129a17891e2239228ba66c5bad98cf53c37b3d615116080"),
+}
+SHELL_GPU = 317056, "08385919db7c498de4b162a74ac3fb14f4d15e237bf31132460d1a9e6beb9db2"
+SHELL_ARCHIVE = "9ba626afa44a3aa3.patch_1051"
 DOME = {
     0x438301BC21965F45: (1772, {12092: 0x4D66532712E63799, 23328: 0x2186E5B4FC0374BE, 26064: 0x2186E5B4FC0374BE}),
     0xBDAB1D123CB4B577: (1264, {8036: 0x288933897138A1F0, 5784: 0x7AA7D0DDCF913278}),
@@ -224,11 +251,28 @@ def selection_summary(resources, empire):
                 hmg=hmg_events(resources[HMG_BANK], empire))
 
 
+def shell_selection(by_name, chosen, revision):
+    for suffix, pin in (("", SHELL_MAIN[revision]), (".stream", (0, hashlib.sha256(b"").hexdigest())),
+                        (".gpu_resources", SHELL_GPU)):
+        f = by_name.get(SHELL_ARCHIVE + suffix)
+        require(f and (f["size"], f["sha256"]) == pin, "Wrong relay shell archive")
+    require(SHELL_KEYS.intersection(chosen) == SHELL_PINS[revision].keys()
+            and all(chosen[k][1] == SHELL_ARCHIVE for k in SHELL_PINS[revision]), "Wrong relay shell owner")
+
+
 def check_effects(raw, empire, version):
+    revision = version.rsplit("-", 1)[-1]
+    shell = SHELL_PINS.get(revision, {}) if empire else {}
+    require(SHELL_KEYS.intersection(raw) == shell.keys(), "Unexpected relay shell providers")
     if not empire or version.endswith("-r59"):
         require(EWEB not in raw and EWEB_LOADOUT not in raw, "Unexpected private E-Web appearance")
         return False
-    pins = EWEB_ASSETS if version.endswith("-r60") else EWEB_ASSETS | RELAY_R61
+    require(revision in ("r60", "r61") or shell, "Unreviewed Empire effect revision")
+    pins = EWEB_ASSETS | (RELAY_R61 if revision == "r61" else {})
+    if shell:
+        pins.update(RELAY_R60)
+        pins.update(shell)
+        pins[(0xBF6C75E150316E2A, MATERIAL)] = "3fe757c9e0534c67feac15be2ea3c8ca9bc41a7a3c2ee95726c0dae973706818"
     for key, digest in pins.items():
         require(key in raw and V.sha256_bytes(raw[key]) == digest, f"Effect dependency changed: {key[0]:016x}")
     return True
@@ -256,6 +300,9 @@ def catalog_content(entry, roots, peaks, out):
     wanted.update(cover)
     wanted.add(GONK)
     wanted.update(EWEB_ASSETS)
+    wanted.update(SHELL_KEYS)
+    wanted.update(RELAY_R61)
+    revision = pack["version"].rsplit("-", 1)[-1]
     tables = {}
     for sha in mains:
         p = paths[sha]
@@ -299,6 +346,9 @@ def catalog_content(entry, roots, peaks, out):
                     ref = f["sha256"], row[2], row[7]
                 chosen[key] = ref, f["name"]
         if empire:
+            if revision in SHELL_PINS:
+                shell_selection(by_name, chosen, revision)
+                streams[SHELL_GPU[1]] = SHELL_GPU[0]
             owners = Counter(int(chosen[k][1].split("_")[-1]) for k in cover)
             require(owners == {1035: 174, 1048: 46, 1049: 2}, "Unexpected atmospheric effect winner")
             require(all(by_name[chosen[k][1]]["sha256"] == ATMOSPHERE[i]
@@ -308,6 +358,9 @@ def catalog_content(entry, roots, peaks, out):
         key = stack_index.setdefault(sig, len(stack_index))
         selectors[selector] = {"content": key}
     paths.update(V.resolve_blob_index(streams, roots))
+    if empire and revision in SHELL_PINS:
+        gpu = paths[SHELL_GPU[1]].read_bytes()
+        require((len(gpu), V.sha256_bytes(gpu)) == SHELL_GPU, "Wrong relay shell geometry")
 
     @cache
     def read_extent(sha, offset, count):

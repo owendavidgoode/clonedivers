@@ -13,14 +13,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import zipfile
 
-from character_evidence import CUE, EXPECTED, LEGACY_SOURCE, verify_package
+from character_evidence import CUE, EXPECTED, GREETING, LEGACY_SOURCE, PREFIX, verify_package
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 V = importlib.import_module("verify-wwise-audibility")
 ROOT = Path(__file__).resolve().parents[2]
-MOD = ROOT / "forge-mods/empire-lego-yoda"
 
 
 def require(ok, message):
@@ -45,7 +45,24 @@ def verified_witness(rows):
     return witness
 
 
-def verify_pack(args, units, witness, label, cue):
+def fixture_assets(package, folder):
+    """Read only the reviewed ZIP. The test host looks in its working directory first."""
+    (folder/"audio").mkdir()
+    (folder/"audio/stormtrooper-salute.wav").write_bytes(package.read(GREETING))
+    (folder/"yoda-torsos.json").write_bytes(package.read(PREFIX + "yoda-torsos.json"))
+    units = {int(s, 16) for s in re.findall(rb"0x([0-9a-fA-F]{16})ull", package.read(PREFIX + "src/assets.h"))}
+    units.update(int(t["unit"], 16) for t in json.loads((folder/"yoda-torsos.json").read_bytes())["torsos"])
+    return units
+
+
+def offline_host(command, folder):
+    # The standalone host can optionally inspect an installation. Never inherit
+    # that developer opt-in during isolated archive verification.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "YODA_TEST_LIVE_MOD_DIR"}
+    return subprocess.run(command, cwd=folder, env=env, capture_output=True, text=True, check=True, timeout=120)
+
+
+def verify_pack(args, units, witness, label, cue, fixture):
     folder = getattr(args, label)
     file = getattr(args, label + "_catalog")
     catalog = sha(file)
@@ -87,8 +104,7 @@ def verify_pack(args, units, witness, label, cue):
             require(re.fullmatch(r"[0-9a-f]{16}\.patch_\d+(?:\.gpu_resources)?", name), "Invalid patch path")
             verify(digest)
             os.link(folder/digest, view/name)
-        trial = subprocess.run([args.host, view, args.out/f"{label}-fixture-{i}", cue],
-                               cwd=MOD, capture_output=True, text=True, check=True, timeout=120)
+        trial = offline_host([args.host, view, args.out/f"{label}-fixture-{i}", cue], fixture)
         expected = 14 if label == "empire" else (16 if args.legacy else 12)
         require(f"Verified {expected} staged" in trial.stdout and "PASS:" in trial.stdout,
                 "Unexpected character coverage")
@@ -103,18 +119,19 @@ def main():
         parser.add_argument(f"--{label}-catalog", type=Path,
                             default=ROOT / f"Clonedivers/Resources/hellforge-{label}-{release}.json")
     args = parser.parse_args()
-    units = {int(s, 16) for s in re.findall(r"0x([0-9a-fA-F]{16})ull", (MOD/"src/assets.h").read_text())}
-    units.update(int(t["unit"], 16) for t in json.loads((MOD/"yoda-torsos.json").read_bytes())["torsos"])
     witness = verified_witness(json.loads(args.witness.read_bytes()))
     args.out.mkdir(parents=True, exist_ok=False)
     cue = args.out/"cue.wav"
-    with zipfile.ZipFile(args.package) as z:
-        provenance = verify_package(z)
-        args.legacy = provenance["sourceSet"] == LEGACY_SOURCE
-        cue.write_bytes(z.read(CUE))
-    require(sha(cue) == EXPECTED, "Private WAV differs")
-    records = [row for name in ("clones", "empire")
-               for row in verify_pack(args, units, witness, name, cue)]
+    with tempfile.TemporaryDirectory(dir=args.out) as work:
+        fixture = Path(work)
+        with zipfile.ZipFile(args.package) as z:
+            provenance = verify_package(z)
+            args.legacy = provenance["sourceSet"] == LEGACY_SOURCE
+            cue.write_bytes(z.read(CUE))
+            units = fixture_assets(z, fixture)
+        require(sha(cue) == EXPECTED, "Private WAV differs")
+        records = [row for name in ("clones", "empire")
+                   for row in verify_pack(args, units, witness, name, cue, fixture)]
     require(sum(len(row["selectors"]) for row in records) == 360, "Missing selection evidence")
     report = dict(records=records, package=sha(args.package), host=sha(args.host), witness=sha(args.witness),
                   cue=EXPECTED, provenance=provenance, livePlaybackVerified=False)
