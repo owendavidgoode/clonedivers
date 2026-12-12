@@ -47,6 +47,8 @@ with Segments(manifest, paths, check, seconds=3600) as audio:
 
 Use `check` from the already armed idle monitor. It runs on background threads and must return exactly `True` while quiet. A false value, exception, stale activity monitor, game exit or changed manifest aborts the recording. On cancellation, let the exception leave the context. It discards unfinished audio. Prior completed windows remain under the bound run's `audio` folder. The game and harness directories must be canonical local paths. Do not share the capture folder or private manifest.
 
+Set `keep_partial=True` on `Segments` only when diagnosing intermittent gaps. An interrupted interval with a verified game route and trustworthy timestamps writes a separate `.partial.wav` and `.partial.json` pair. The sidecar records the gap and discontinuity positions relative to that WAV in 48 kHz frames. Affected intervals still fail `wait()`, timeline validation and normal context exit. This option cannot recover user-interrupted audio or change the result of a failed test. Keep any partial evidence private.
+
 Entry primes seven seconds of audio. The 125-second memory ring exports only requested controls and labeled windows. Controls start at the next whole second relative to stream start. Each action retains at least six seconds before trigger and eighteen after trigger, plus identity and a second after stop. Give each sequence a fresh label. Multiple windows can overlap. The maximum window is 120 seconds. Normal exit waits for queued windows. Keep the same private game open until all are written. Reject incomplete markers, silence, timing gaps, discontinuities or expired pre-roll. A loading gap elsewhere in the ring does not disqualify unrelated windows. A native timestamp fault ends capture. The session limit is 30 to 10,800 seconds.
 
 A bridge recording is a background control only. Use the actual personal pack for the relay negative. Use the observed Empire HMG label only when verified on screen. Guarded synthetic tests exercise windowing, concurrency, session changes and interruption offline. The streaming reader still needs a real private multi-mission trial with independent controls before relying on it for release evidence.
@@ -90,6 +92,17 @@ The check verifies active stream owners and SHA256 values for `Mission_SEAF_VO`,
 ## Character cue controls
 
 Keep the greeting disabled while interaction identity is unresolved. The SDK 20 `respond_to_emote` structure carries two entities and an undocumented integer. It does not establish that the actors performed the same salute. The synthetic pose and WAV checks in `forge-mods/empire-lego-yoda/tests/yoda_test.c` temporarily force qualification in that fixture only.
+
+Run this offline on the private 0.2.4 source ZIP. The optional input is a single completed character mod log from the same installation. Keep both local.
+
+```powershell
+python -B tools/forge-lab/character_evidence.py --package $package --mod-log $characterLog
+python -B -m unittest discover -s tools/forge-lab -p test_character_evidence.py
+```
+
+The 360-selection audit in `audit_character_audio.py` applies the same checks before calling the offline host. They pin both supplied WAVs, their exact format and duration, the greeting source declaration and the reviewed source files. The original excerpt's declared source hash and trim come from `audio/stormtrooper-salute.source.json`. The check does not fetch or reproduce that source, determine distribution rights or verify a compiled DLL. Re-review any source change before updating the pins.
+
+The optional log is an independent observation. The checker rejects missing or multiple arming lines, enabled greetings, greeting attempts and incomplete death requests. It only reports counts and variant coverage. A successful local playback request still requires listening and a matching visual death. The SDK event has no verified interaction type. Neither a log nor two simultaneous poses can count as a reciprocal receipt, so the greeting stays disabled.
 
 Use two consenting testers on separate private QA installations for any later qualification. Compare the ordinary on-screen interaction and timing on both sides. Record only the role, observed result and number of cues for each trial. Do not export player IDs, session logs, dialogue recordings or invitation details.
 

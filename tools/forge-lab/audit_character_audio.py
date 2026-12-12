@@ -15,12 +15,12 @@ import subprocess
 import sys
 import zipfile
 
+from character_evidence import CUE, EXPECTED, verify_package
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 V = importlib.import_module("verify-wwise-audibility")
 ROOT = Path(__file__).resolve().parents[2]
 MOD = ROOT / "forge-mods/empire-lego-yoda"
-CUE = "empire-lego-yoda/audio/classic-lego-yoda-death.wav"
-EXPECTED = "f5f49f73e435113295fef77add8c4941b2b6fd7f0c1958ba1a8b3a9d038f4cef"
 
 
 def require(ok, message):
@@ -91,14 +91,14 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     cue = args.out/"cue.wav"
     with zipfile.ZipFile(args.package) as z:
-        require(z.namelist().count(CUE) == 1 and z.getinfo(CUE).file_size == 29454, "Missing or wrong cue")
+        provenance = verify_package(z)
         cue.write_bytes(z.read(CUE))
     require(sha(cue) == EXPECTED, "Private WAV differs")
     records = [row for name, rev in [("clones", "r31"), ("empire", "r60")]
                for row in verify_pack(args, units, witness, name, rev, cue)]
     require(sum(len(row["selectors"]) for row in records) == 360, "Missing selection evidence")
     report = dict(records=records, package=sha(args.package), host=sha(args.host), witness=sha(args.witness),
-                  cue=EXPECTED, livePlaybackVerified=False)
+                  cue=EXPECTED, provenance=provenance, livePlaybackVerified=False)
     (args.out/"report.json").write_text(json.dumps(report, indent=2))
     print("360 selectors verified across", len(records), "distinct character archive sets")
 
