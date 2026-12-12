@@ -80,6 +80,11 @@ try {
     & "$mod\build\chaos_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Fixture failed' }
 
+    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -DCHAOS_UNIT_TEST -I $sdk -I "$mod\src" -I "$mod\..\shared" "$mod\tests\population_matrix.c" -o "$mod\build\population_matrix.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'Population controls build failed' }
+    & "$mod\build\population_matrix.exe" --controls | Tee-Object "$mod\build\population-controls.log"
+    if ($LASTEXITCODE -ne 0) { throw 'Population controls failed' }
+
     # Run the real roster picker in its own process, preserving baseline fixture state.
     & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -DCHAOS_UNIT_TEST -I $sdk -I "$mod\src" -I "$mod\..\shared" "$mod\tests\rockets_test.c" -o "$mod\build\rockets_test.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Rocket fixture build failed' }
@@ -160,7 +165,7 @@ try {
     # package-mod now scans both installed game trees. Package only this explicit
     # source stage offline instead; delivery.py verifies every byte against source.
     Add-Type -AssemblyName System.IO.Compression
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.53.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.55.zip'
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
     $archive=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$false)
@@ -181,7 +186,7 @@ try {
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.53.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.55.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage

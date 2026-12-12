@@ -31,14 +31,12 @@ if ((Test-Path -LiteralPath $compiler) -and !(Test-Path -LiteralPath (Join-Path 
 if (!(Test-Path -LiteralPath $compiler)) {
     New-Item -ItemType Junction -Path $compiler -Target $zigRoot | Out-Null
 }
-$sharedAssetCache = 'D:\ClaudeWork\hellforge-0.5-probe\asset-kit-cache'
-New-Item -ItemType Directory -Force $sharedAssetCache,(Join-Path $workspace 'temp') | Out-Null
-Set-Content -LiteralPath (Join-Path $workspace 'hellforge-install.json') -Value '{"schemaVersion":1,"buildId":"25480438","createdUtc":"2026-11-28T00:00:00Z"}' -Encoding UTF8
-$assetKitLink = Join-Path $workspace 'temp\asset-kit'
-if (!(Test-Path -LiteralPath $assetKitLink)) { New-Item -ItemType Junction -Path $assetKitLink -Target $sharedAssetCache | Out-Null }
 $gameLink = Join-Path $workspace 'game'
-if (!(Test-Path -LiteralPath $gameLink) -and (Test-Path -LiteralPath 'D:\HellForge\game\data\bundles.nxa')) {
-    New-Item -ItemType Junction -Path $gameLink -Target 'D:\HellForge\game' | Out-Null
+# Offline compilation and source packaging never need a game-directory junction.
+if (Test-Path -LiteralPath $gameLink) {
+    $oldGameLink=Get-Item -LiteralPath $gameLink -Force
+    if (!($oldGameLink.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Expected game junction' }
+    $oldGameLink.Delete()
 }
 
 # 1. Repack data/9ba626afa44a3aa3.patch_900 from updated src/menu_bridge.lua & verify in LuaJIT
@@ -83,16 +81,24 @@ try {
 
     # 5. Package zip & compute SHA-256 + ContentHash
     # Preserve earlier candidate ZIPs as immutable rollback evidence.
-    & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"
-    if ($LASTEXITCODE -ne 0) { throw 'HellForge.Cli package-mod failed' }
-    Get-ChildItem -LiteralPath $out -Filter '*.asset-report.md' -ErrorAction SilentlyContinue | Move-Item -Destination "$mod\build" -Force
-
-    $cliZip = Get-ChildItem -LiteralPath $out -Filter '*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (!$cliZip) { throw 'Packaged zip not found' }
-    $zipPath = Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.15.zip'
-    if ($cliZip.FullName -ne $zipPath) {
-        Copy-Item -LiteralPath $cliZip.FullName -Destination $zipPath -Force
-    }
+    $zipPath=Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.16.zip'
+    $partialZip=$zipPath+'.partial'
+    $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
+    $archive=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$false)
+    try {
+        foreach ($member in (Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName)) {
+            if ($member.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected staged link' }
+            $relative=$member.FullName.Substring($stage.Length+1).Replace('\','/')
+            $entry=$archive.CreateEntry('heavy/'+$relative,[IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime=[DateTimeOffset]::new(1980,1,1,0,0,0,[TimeSpan]::Zero)
+            $inputStream=[IO.File]::OpenRead($member.FullName)
+            $outputStream=$entry.Open()
+            try { $inputStream.CopyTo($outputStream) }
+            finally { $outputStream.Dispose(); $inputStream.Dispose() }
+        }
+    } finally { $archive.Dispose(); $zipStream.Dispose() }
+    Move-Item -LiteralPath $partialZip -Destination $zipPath -Force
+    'Offline source ZIP; installed game trees not accessed by packaging.' | Set-Content "$mod\build\package.log"
     $zipItem = Get-Item -LiteralPath $zipPath
     $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson = & $CliPath mod-hash --mod $stage

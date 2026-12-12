@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the private Lua archive and verify the chaos-invasions-0.3.5 ZIP artifact."""
+"""Prepare the private Lua archive and verify the Chaos Invasions ZIP artifact."""
 from __future__ import annotations
 
 import argparse
@@ -15,7 +15,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MIXING = Path('D:/ClaudeWork/mixing')
-VERSION = '0.5.53'
+VERSION = '0.5.55'
 ZIP = ROOT / f'dist/chaos-invasions-{VERSION}.zip'
 REFERENCE = MIXING / 'heavy-seaf-src/heavy-seaf-presence'
 ROW = struct.Struct('<7Q6I')

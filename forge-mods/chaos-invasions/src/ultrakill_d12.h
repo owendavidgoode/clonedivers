@@ -200,6 +200,7 @@ typedef struct ChaosActiveDropZone {
     uint8_t expected_passengers;
     uint8_t unloaded_passengers;
     uint8_t reserved_active;
+    uint32_t seat_entities[6]; /* full EIDs, one receipt per seat */
     float lz_pos[3];
     float target_pos[3];
     double opened_age;
@@ -215,6 +216,9 @@ typedef struct ChaosDeliveryTelemetry {
     uint32_t via_occluded_defilade;
     uint32_t blocked_no_source;
     uint32_t visible_bare_ground;
+    uint32_t carrier_matches, carrier_unlocated, carrier_ambiguous, carrier_rejected;
+    uint32_t seats_cancelled, peer_deferrals;
+    uint32_t owner_rejected, queue_cancelled, direct_issued, direct_requested;
 } ChaosDeliveryTelemetry;
 
 typedef struct ChaosSpawnJob {
@@ -230,6 +234,8 @@ typedef struct ChaosSpawnJob {
     uint32_t breach_id;
     uint32_t drop_zone_id;
     uint32_t outpost_eid;
+    uint32_t owner_epoch; /* host authority generation at reservation */
+    uint32_t passenger_id; /* unique within the owner epoch */
     double not_before;
 } ChaosSpawnJob;
 

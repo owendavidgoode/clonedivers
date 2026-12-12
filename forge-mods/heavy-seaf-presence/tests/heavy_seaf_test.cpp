@@ -426,6 +426,7 @@ static int mock_read(uintptr_t at, void* out, size_t n)
     memcpy(g_players_obj + 0x2E0u + 2u * 0x38u, &g_mock_player_life, 4);
     memcpy(g_health_rows + 1u * 0x1B8u + 0x14u, &g_mock_avatar_hp, 4);
 
+    if (g_mock_fail_passenger_read==2 && at == (uintptr_t)g_passenger_rows+0x280u+4u*4u) return 1;
     if (at == g_fake_game + 0x6A8F00u && n <= sizeof SEARCH_BYTES) { memcpy(out, SEARCH_BYTES, n); return 0; }
     if (at == g_fake_game + 0x13CAA80u && n <= sizeof QUERY_BYTES) { memcpy(out, QUERY_BYTES, n); return 0; }
     if (at == g_fake_game + 0x6ABDB0u && n <= sizeof DISPATCH_BYTES) { memcpy(out, DISPATCH_BYTES, n); return 0; }
@@ -452,7 +453,7 @@ static int mock_read(uintptr_t at, void* out, size_t n)
     if (at == g_fake_game + 0x3326658u && n == 8) { uintptr_t p = (uintptr_t)g_anchors_mgr; memcpy(out, &p, 8); return 0; }
     if (at == g_fake_game + 0x3326430u && n == 8) { uintptr_t p = (uintptr_t)g_bhv_flags_mgr; memcpy(out, &p, 8); return 0; }
     if (at == g_fake_game + 0x3326CC0u && n == 8) {
-        if (g_mock_fail_passenger_read) return 1;
+        if (g_mock_fail_passenger_read==1) return 1;
         uintptr_t p = (uintptr_t)g_passenger_mgr; memcpy(out, &p, 8); return 0;
     }
     if (at == g_fake_game + 0x3326A88u && n == 8) { uintptr_t p = (uintptr_t)g_ride_mgr; memcpy(out, &p, 8); return 0; }
@@ -1793,6 +1794,15 @@ int main(int argc, char** argv)
                 unsigned exp_at_defer = g_mock_explosion_count;
                 CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_CRASHING && s_removed_count == 0u,
                       "transient PassengerComponent read failure defers hull RemoveEntity and retains crash state");
+                g_mock_fail_passenger_read = 2;
+                Tick(fake_mod,0.05f,NULL);
+                CHECK(!g_tracked_laats[0].manifest_resolved && !s_removed_count &&
+                      g_mock_explosion_count==exp_at_defer,
+                      "seat 5 failure leaves first four passengers and hull intact, no second impact");
+                uint32_t first_seat=0;
+                memcpy(&first_seat,g_passenger_rows+0x280u,4);
+                CHECK(first_seat==0xE201u,"late read failure preserves earlier seat identity");
+                memcpy(g_passenger_rows+0x280u+6u*4u,&first_seat,4);
                 g_mock_fail_passenger_read = 0;
                 Tick(fake_mod, 0.05f, NULL);
                 CHECK(g_mock_explosion_count == exp_at_defer,

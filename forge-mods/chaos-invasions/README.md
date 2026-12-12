@@ -1,4 +1,4 @@
-# Chaos Invasions 0.5.53
+# Chaos Invasions 0.5.55
 
 This candidate targets Helldivers 2 build 25480438 with HellForge SDK 20. It adds cross-faction battles and a distinct Difficulty 12.
 
@@ -7,6 +7,10 @@ All Chaos ground reinforcements require a physical source in solo and co-op, on 
 In solo D12 Clone Wars, a private spawn request that returns no slot can delay a faction refill for 60 seconds. After that, the director can plan a replacement through a physical source. The original request still counts against every hard capacity limit and can still produce a late arrival. A long run with many unresolved requests may reach those limits. The delivery counters record requests. Use birth summaries to count actual arrivals.
 
 Normal Clone Wars keeps its 80/10/10 population target and D7–11 catch-up cadence. D12 Clone Wars aims for 50/25/25 under normal load. A busy channel may delay a wave. Population, peer readiness, package residency and capacity limits still apply. Native game spawners and other mods have their own rules.
+
+On an authority change, the old host drops unsent work and detaches its local breach records without removing entities from the new host's world. The new host requests fresh residency reports. A survivor with unknown prior ownership cannot safely run accelerated normal waves until mission reset. Exact IDs for confirmed deaths are retained separately from the active roster. The process stops accepting private reservations after 49,152 distinct tombstones.
+
+The ground summary reports candidate matches separately from confirmed births. SDK 20 supplies no carrier parent in a spawn callback. A foreign birth without a transform can be estimated against one available flight. Multiple candidates and conflicting positions leave seats untouched. This estimate never releases an outstanding private reservation.
 
 The spawn summary counts requested transport passengers and submitted roster calls separately. The blocked_no_source field records rejected queue jobs. These counters cannot confirm what every player's camera rendered. Co-op timing, carrier approach heights and observed population shares still need a live playtest.
 

@@ -89,7 +89,7 @@ static void CarbonAbiTests51(HfApi* api)
     uint32_t count=1,child=g_chaos_beacons.slots[0].beacon_entity;
     CHECK(child!=g_chaos_beacons.slots[0].ball_entity);memcpy(mgr+0x38,&count,4);memcpy(mgr+0x60,&ds,8);memcpy(desc+8,&child,4);
     unsigned originals=g_mock_orig_activate_calls;
-    for(int i=0;i<2;++i)CHECK(!ChaosHookActivateStratagemBeacon(mgr,0,0,pos,NULL,0x3E,0,0,0,0));
+    for(int i=0;i<2;++i)CHECK(!ChaosHookActivateStratagemBeacon(mgr,0,0,pos,NULL,g_chaos_beacons.slots[0].strat_type,0,0,0,0));
     CHECK(g_mock_orig_activate_calls==originals);
     ++child;memcpy(desc+8,&child,4);
     CHECK(ChaosHookActivateStratagemBeacon(mgr,0,0,pos,NULL,0x3E,0,0,0,0)==0xCAFEBABE12345678ULL);

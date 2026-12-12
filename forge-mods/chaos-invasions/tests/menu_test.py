@@ -37,6 +37,7 @@ local skybox_text=''
 local allow_skybox_io=false
 local allow_sortie_io=false
 local sortie_text=nil
+local receipt_text=''
 local old_calls=0
 local function env()
     local e={}
@@ -44,6 +45,10 @@ local function env()
     e._G=e
     e.os={getenv=function(k) check(k=='LOCALAPPDATA'); return 'X:/fixture' end}
     e.io={open=function(path,mode)
+        if allow_sortie_io and path=='X:/fixture/Clonedivers/ChaosAirReceipt.values' then
+            check(mode=='wb')
+            return {write=function(_,text) receipt_text=text end,close=function()end}
+        end
         if allow_sortie_io and path=='X:/fixture/Clonedivers/ChaosAirSorties.values' then
             check(mode=='rb')
             if sortie_text==nil then return nil end
@@ -117,30 +122,31 @@ local other=env(); other.ModOptionsMenu=nil
 chunk=assert(loadstring(SOURCE,'chaos-menu-absent')); setfenv(chunk,other); chunk(); other.update()
 check(old_calls==2 and skybox_writes==0)
 allow_skybox_io=true
-e.ClonediversCisFleet={orbital_origins={
-    friendly={{-560,620,820,kind='venator'},{-980,220,780,kind='acclamator'}},
-    enemy={{760,-720,980,kind='lucrehulk'},{560,-320,800,kind='providence'}},
-}}
+local alive=true
+e.stingray={Application={worlds=function() return {'fleet_world'} end, main_world=function() return 'fleet_world' end},
+            Unit={alive=function(u) return u~=nil and alive end}}
+local function fleet_fixture()
+    local v={-560,620,820,kind='venator'}
+    local l={760,-720,980,kind='lucrehulk'}
+    e.ClonediversCisFleet={scene='surface',world='fleet_world',orbital_origins={friendly={v},enemy={l}},
+        friendly_caps={{origin=v,kind=v.kind,row={unit=42}}},enemy_caps={{origin=l,kind=l.kind,row={unit=43}}}}
+end
+fleet_fixture()
 e.update()
-check(skybox_writes==1)
-check(skybox_text:find('session=123\n',1,true)~=nil)
-check(skybox_text:find('f=-560.0,620.0,820.0,venator\n',1,true)~=nil)
-check(skybox_text:find('e=760.0,-720.0,980.0,lucrehulk\n',1,true)~=nil)
-for _=1,200 do e.update() end
-check(skybox_writes==1)
+check(skybox_writes==1 and skybox_text:find('session=123\ngeneration=1\n',1,true))
+check(skybox_text:find('f=-560.00,620.00,820.00,venator,1\n',1,true))
+check(skybox_text:find('e=760.00,-720.00,980.00,lucrehulk,2\ncomplete=2\n',1,true))
 e.ClonediversCisFleet.orbital_origins.friendly[1][1]=-610
-for _=1,180 do e.update() end
-check(skybox_writes==2 and skybox_text:find('f=-610.0,620.0,820.0,venator\n',1,true)~=nil)
--- Clearing orbital_origins to empty tables immediately writes session=<tok> once (zero stale cache!)
-e.ClonediversCisFleet.orbital_origins={friendly={},enemy={}}
-e.update()
+e.update(0.25)
+check(skybox_writes==2 and skybox_text:find('f=-610.00,620.00,820.00,venator,1\n',1,true))
+alive=false
+e.update(0.25)
 check(skybox_writes==3 and skybox_text=='session=123\n')
-for _=1,200 do e.update() end
-check(skybox_writes==3)
--- Re-populating orbital_origins writes immediately, and setting ClonediversCisFleet=nil clears immediately once!
-e.ClonediversCisFleet.orbital_origins={friendly={{-520,1180,1160,kind='acclamator'}},enemy={}}
+alive=true
+fleet_fixture()
 e.update()
-check(skybox_writes==4 and skybox_text:find('f=-520.0,1180.0,1160.0,acclamator\n',1,true)~=nil)
+check(skybox_writes==4 and skybox_text:find('generation=2\n',1,true))
+check(skybox_text:find('venator,3\n',1,true))
 e.ClonediversCisFleet=nil
 e.update()
 check(skybox_writes==5 and skybox_text=='session=123\n')
@@ -207,6 +213,7 @@ sortie_text='session=123\nstate=4\n'..
     's=3,ywing,170.0,0.0,64.0,0.0,0.0,46.0,-150.0,0.0,68.0,1.95\n'
 for _=1,6 do e.update(1/60) end
 check(#spawned==3)
+check(receipt_text=='session=123\ns=1,arc170\ns=2,vulture\ns=3,ywing\ncomplete\n')
 check(spawned[1].hash=='fb909f602a347374')
 check(spawned[2].hash=='5da3526b21f1dc24')
 check(spawned[3].hash=='4e401cc877093220') -- Y-Wing falls back to the resident stock Eagle-1 BTL-B unit
@@ -216,6 +223,7 @@ local p1=spawned[1].pos
 check(p1[1]>-170 and p1[1]<150 and p1[3]<66 and p1[3]>30) -- diving along the low-altitude spline
 check(#spawned==3) -- already-seen seqs never respawn
 for _=1,120 do e.update(1/60) end
+check(receipt_text=='session=123\ncomplete\n')
 check(destroyed==3) -- each aircraft auto-destroys after dur_s
 check(#spawned==3)
 -- Zero-node unit (num_scene_graph_items <= 0) is destroyed immediately on spawn and never passed to set_local_position
@@ -340,7 +348,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.53',
+        'version': '0.5.55',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -348,7 +356,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.53); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.55); mocked IO; no game launch')
     return 0
 
 

@@ -10,8 +10,11 @@
 #define CD_ALIAS_PER_FACTION 32
 #define CD_ALIAS_TOTAL 64
 #define CD_ALIAS_IDENTITIES 4096
-#define CD_ALIAS_DEATH_SLOTS 8192u
-#define CD_ALIAS_DEATH_LIMIT 4096u
+/* One 25k-issue D12 mission plus unrelated prebirth deaths must fit.
+ * No growth, reuse or hash-only matching. Saturation still closes admission. */
+#define CD_ALIAS_DEATH_SLOTS 65536u
+#define CD_ALIAS_DEATH_LIMIT 49152u
+#define CD_ALIAS_COMPACT_AT 768u
 typedef struct CdAliasIdentity {uint32_t entity;uint8_t faction,status,seen_alive;uint64_t update;} CdAliasIdentity;
 typedef struct CdAliasPool {
     int initialized,enabled,blocked,ambiguous;
@@ -21,6 +24,7 @@ typedef struct CdAliasPool {
     HfEntityDef no_credit_definitions[CD_ALIAS_N];
     unsigned pending[3],planned_pending[3],original_uncertain[3],issued,identity_count,death_count;
     uint32_t deaths[CD_ALIAS_DEATH_SLOTS];
+    uint8_t terminal_family[CD_ALIAS_DEATH_SLOTS]; /* 0 unknown, else faction + 1 */
     CdAliasIdentity identities[CD_ALIAS_IDENTITIES];
 } CdAliasPool;
 #include "owned_alias_specs.h"
@@ -57,19 +61,51 @@ static inline unsigned CdAliasKnown(const CdAliasPool* p,int faction){
 static inline unsigned CdAliasOutstanding(const CdAliasPool* p){
     uint64_t n=0;for(int f=0;f<3;++f)n+=(uint64_t)p->pending[f]+CdAliasKnown(p,f);return n>UINT32_MAX?UINT32_MAX:(unsigned)n;
 }
+/* Fold the generation into the starting bucket. Always compare the full EID. */
+static inline unsigned CdAliasDeathSlot(const CdAliasPool* p,uint32_t entity){
+    unsigned at=((entity^(entity>>16))*2654435761u)&(CD_ALIAS_DEATH_SLOTS-1u);
+    for(unsigned i=0;i<CD_ALIAS_DEATH_SLOTS;++i){
+        unsigned slot=(at+i)&(CD_ALIAS_DEATH_SLOTS-1u);
+        if(!p->deaths[slot] || p->deaths[slot]==entity)return slot;
+    }
+    return CD_ALIAS_DEATH_SLOTS;
+}
 static inline int CdAliasDeathSeen(const CdAliasPool* p,uint32_t entity){
-    unsigned at=(entity*2654435761u)&(CD_ALIAS_DEATH_SLOTS-1u);
-    for(unsigned i=0;i<CD_ALIAS_DEATH_SLOTS;++i){uint32_t e=p->deaths[(at+i)&(CD_ALIAS_DEATH_SLOTS-1u)];if(e==entity)return 1;if(!e)return 0;}return 1;
+    unsigned slot=CdAliasDeathSlot(p,entity);
+    return slot==CD_ALIAS_DEATH_SLOTS || p->deaths[slot]==entity;
+}
+/* Reduce the hot identity scan only after an authoritative death. The exact
+ * retired ID and its family remain searchable for the process lifetime. */
+static inline void CdAliasCompactTerminal(CdAliasPool* p){
+    if(p->identity_count<CD_ALIAS_COMPACT_AT || p->identity_count>CD_ALIAS_IDENTITIES)return;
+    unsigned kept=0;
+    for(unsigned i=0;i<p->identity_count;++i){
+        CdAliasIdentity* id=&p->identities[i];
+        if(id->status==2){
+            unsigned slot=CdAliasDeathSlot(p,id->entity);
+            if(slot<CD_ALIAS_DEATH_SLOTS && p->deaths[slot]==id->entity &&
+               p->terminal_family[slot]==id->faction+1)continue;
+        }
+        if(kept!=i)p->identities[kept]=*id;
+        ++kept;
+    }
+    p->identity_count=kept;
 }
 static inline void CdAliasDeath(CdAliasPool* p,uint32_t entity){
     if(!entity || entity==UINT32_MAX || (!p->enabled && !p->issued))return;
-    int found=CdAliasFind(p,entity);if(found>=0)p->identities[found].status=2;
-    if(found<0 && !p->pending[0] && !p->pending[1] && !p->pending[2])return; /* no outstanding pre-birth victim possible */
-    if(CdAliasDeathSeen(p,entity))return;
+    int found=CdAliasFind(p,entity);
+    if(found<0 && !p->pending[0] && !p->pending[1] && !p->pending[2])return;
+    unsigned slot=CdAliasDeathSlot(p,entity);
+    if(slot==CD_ALIAS_DEATH_SLOTS){p->blocked=1;return;}
+    if(p->deaths[slot]==entity)return;
     if(p->death_count>=CD_ALIAS_DEATH_LIMIT){p->blocked=1;return;}
-    unsigned at=(entity*2654435761u)&(CD_ALIAS_DEATH_SLOTS-1u);
-    for(unsigned i=0;i<CD_ALIAS_DEATH_SLOTS;++i){uint32_t* e=&p->deaths[(at+i)&(CD_ALIAS_DEATH_SLOTS-1u)];if(!*e){*e=entity;++p->death_count;return;}}
-    p->blocked=1;
+    p->deaths[slot]=entity;
+    ++p->death_count;
+    if(found>=0){
+        p->identities[found].status=2;
+        p->terminal_family[slot]=(uint8_t)(p->identities[found].faction+1);
+        CdAliasCompactTerminal(p);
+    }
 }
 /* A zero/uninitialized first health record is not terminal evidence. */
 static inline void CdAliasHealth(CdAliasPool* p,uint32_t entity,int32_t hp,uint32_t life){
@@ -123,9 +159,14 @@ static inline int CdAliasReserveD12(CdAliasPool* p,int f,unsigned total,unsigned
 static inline int CdAliasBirth(CdAliasPool* p,int f,uint32_t entity,uint64_t update){
     if(f<0 || f>=3 || !entity || entity==UINT32_MAX)return -1;
     int old=CdAliasFind(p,entity);if(old>=0){if((int)p->identities[old].faction!=f){p->blocked=1;return -1;}return p->identities[old].status==1?0:-1;}
-    if(CdAliasDeathSeen(p,entity)){p->blocked=1;return -1;}
+    unsigned slot=CdAliasDeathSlot(p,entity);
+    if(slot==CD_ALIAS_DEATH_SLOTS){p->blocked=1;return -1;}
+    if(p->deaths[slot]){
+        if(p->terminal_family[slot]!=f+1)p->blocked=1;
+        return -1;
+    }
     if(p->identity_count>=CD_ALIAS_IDENTITIES){p->blocked=1;return -1;}
-    CdAliasIdentity* e=&p->identities[p->identity_count++];e->entity=entity;e->faction=(uint8_t)f;e->status=1;e->update=update;
+    CdAliasIdentity* e=&p->identities[p->identity_count++];memset(e,0,sizeof *e);e->entity=entity;e->faction=(uint8_t)f;e->status=1;e->update=update;
     if(p->pending[f]){--p->pending[f];if(p->planned_pending[f])--p->planned_pending[f];}else p->blocked=1; /* unexpected actor still counts */
     return 1;
 }

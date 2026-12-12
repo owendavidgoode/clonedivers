@@ -11,6 +11,7 @@ typedef struct ChaosAirNoticePacket {
 } ChaosAirNoticePacket;
 _Static_assert(sizeof(ChaosAirNoticePacket) == 20, "bounded notice wire packet");
 static uint32_t g_air_notice_send_sequence, g_air_notice_recv_sequence;
+static uint32_t g_air_notice_current[2];
 static uint64_t g_air_notice_recv_host;
 static uint32_t g_air_notice_recv_epoch;
 static uint64_t g_air_notice_state_host;
@@ -44,6 +45,7 @@ static void ChaosAirNoticeClear(void)
 {
     AcquireSRWLockExclusive(&g_air_notice_lock);
     memset(g_air_notice_until, 0, sizeof g_air_notice_until);
+    memset(g_air_notice_current, 0, sizeof g_air_notice_current);
     ReleaseSRWLockExclusive(&g_air_notice_lock);
     g_air_notice_send_sequence = g_air_notice_recv_sequence = 0;
     g_air_notice_recv_host = 0;
@@ -75,6 +77,7 @@ static int ChaosAirNoticeAdoptHostEpoch(const HfApi* api, HfMod* mod, uint64_t s
     if (g_air_notice_state_host != host || g_air_notice_state_epoch != stamped_epoch) {
         AcquireSRWLockExclusive(&g_air_notice_lock);
         memset(g_air_notice_until, 0, sizeof g_air_notice_until);
+    memset(g_air_notice_current, 0, sizeof g_air_notice_current);
         ReleaseSRWLockExclusive(&g_air_notice_lock);
         g_air_notice_recv_sequence = 0;
         g_air_notice_recv_host = host;
@@ -90,6 +93,7 @@ static int ChaosAirNoticeAdoptHostEpoch(const HfApi* api, HfMod* mod, uint64_t s
 static void ChaosAirNoticeReplicated(const HfApi* api, HfMod* mod, int enemy, const char* name, uint32_t epoch)
 {
     ChaosAirNotice(api, mod, enemy, name);
+    g_air_notice_current[!!enemy] = 0;
     if (!api || !api->session || api->size < offsetof(HfApi, send) + sizeof api->send || !api->send) return;
     HfSession session = {0}; session.role = UINT32_MAX; api->session(mod, &session);
     if (session.role != HF_SESSION_HOST || !epoch) return;
@@ -105,6 +109,25 @@ static void ChaosAirNoticeReplicated(const HfApi* api, HfMod* mod, int enemy, co
     packet.sequence = ++g_air_notice_send_sequence;
     if (!packet.sequence) packet.sequence = ++g_air_notice_send_sequence;
     packet.ttl_ms = 2500u; packet.kind = (uint8_t)kind; packet.enemy = enemy ? 1u : 0u;
+    g_air_notice_current[packet.enemy] = packet.sequence;
+    (void)api->send(mod, HF_TO_ALL, &packet, sizeof packet);
+}
+/* Exact warning serial, never a blanket reset of host/epoch or later orbital notices. */
+static void ChaosAirNoticeRetire(unsigned side, uint32_t serial)
+{
+    AcquireSRWLockExclusive(&g_air_notice_lock);
+    if (g_air_notice_current[side] == serial) g_air_notice_until[side] = 0;
+    ReleaseSRWLockExclusive(&g_air_notice_lock);
+}
+static void ChaosAirNoticeCancel(const HfApi* api, HfMod* mod, unsigned side, uint32_t serial, uint32_t epoch)
+{
+    ChaosAirNoticeRetire(side,serial);
+    if (!serial || !epoch || !api || !api->session || api->size < offsetof(HfApi,send)+sizeof api->send || !api->send) return;
+    HfSession session = {0}; session.role = UINT32_MAX; api->session(mod,&session);
+    if(session.role != HF_SESSION_HOST) return;
+    ChaosAirNoticePacket packet = {0};
+    packet.magic = 0x43414E31u; packet.version=1; packet.epoch=epoch;
+    packet.sequence=serial; packet.kind=10; packet.enemy=(uint8_t)side;
     (void)api->send(mod, HF_TO_ALL, &packet, sizeof packet);
 }
 static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEvent* event, uint32_t epoch)
@@ -116,18 +139,24 @@ static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEv
         api->size < offsetof(HfApi, global) + sizeof api->global || !api->global) return 1;
     HfSession session = {0}; session.role = UINT32_MAX; api->session(mod, &session);
     if (session.role != HF_SESSION_JOINER || api->game_state(mod) != HF_STATE_MISSION ||
-        packet.version != 1u || packet.kind >= 10u || packet.enemy > 1u ||
+        packet.version != 1u || packet.kind > 10u || packet.enemy > 1u ||
         packet.reserved[0] || packet.reserved[1] || packet.reserved[2] ||
-        !epoch || packet.epoch != epoch || !packet.sequence || !packet.ttl_ms || packet.ttl_ms > 2500u) return 1;
+        !epoch || packet.epoch != epoch || !packet.sequence || ((packet.kind==10u) != (!packet.ttl_ms)) || packet.ttl_ms > 2500u) return 1;
     uint64_t host = ChaosAirNoticeHostPeer(api, mod);
     if (!host || event->from != host || g_air_notice_state_host != host || g_air_notice_state_epoch != epoch) return 1;
     if (host != g_air_notice_recv_host || epoch != g_air_notice_recv_epoch) {
         g_air_notice_recv_host = host; g_air_notice_recv_epoch = epoch; g_air_notice_recv_sequence = 0;
     }
+    if (packet.kind == 10u) {
+        ChaosAirNoticeRetire(packet.enemy,packet.sequence);
+        if (packet.sequence > g_air_notice_recv_sequence) g_air_notice_recv_sequence=packet.sequence;
+        return 1;
+    }
     if (packet.sequence <= g_air_notice_recv_sequence) return 1;
     g_air_notice_recv_sequence = packet.sequence;
     ChaosAirNotice(api, mod, packet.enemy, ChaosAirNoticeKindName(packet.kind));
     AcquireSRWLockExclusive(&g_air_notice_lock);
+    g_air_notice_current[packet.enemy] = packet.sequence;
     g_air_notice_until[packet.enemy] = GetTickCount64() + packet.ttl_ms;
     ReleaseSRWLockExclusive(&g_air_notice_lock);
     return 1;

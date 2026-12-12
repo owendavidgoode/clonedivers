@@ -18,7 +18,7 @@ local rows = {
 local SORTIE_UNITS = {
     arc170      = {'fb909f602a347374', 'ca136dae685558c3', '4e401cc877093220'},
     ywing       = {'21f2f1745df2d0b9', '4e401cc877093220'},
-    vulture     = {'5da3526b21f1dc24', 'bb81ac6eceb5273a', '4e401cc877093220'},
+    vulture     = {'5da3526b21f1dc24', 'bb81ac6eceb5273a'},
     tie_fighter = {'f62538008a0edc18', '4e401cc877093220'},
     tie_bomber  = {'81787742b65c43f4', '4e401cc877093220'},
 }
@@ -34,53 +34,75 @@ local last_sortie_seq = 0
 local last_sortie_session = nil
 local active_sortie_world = nil
 local active_sorties = {}
-local function format_origin_list(prefix, list, out)
-    if type(list)~='table' then return 0 end
+-- Each surface spawn creates a distinct origins table and one persistent
+-- entry per living capital. Neither array position nor mesh identifies a hull.
+local world_exists
+local origin_set
+local generation, next_hull = 0, 0
+local hull_ids = setmetatable({}, {__mode='k'})
+local function format_origin_list(prefix, list, caps, s, out)
+    if type(list)~='table' or type(caps)~='table' then return 0 end
     local count=0
-    for i=1,8 do
-        local entry=list[i]
-        if type(entry)~='table' then break end
-        local x,y,z=entry[1],entry[2],entry[3]
-        if type(x)=='number' and type(y)=='number' and type(z)=='number' and
-           x==x and y==y and z==z and
-           math.abs(x)<50000 and math.abs(y)<50000 and z>100 and z<20000 then
-            local kind=type(entry.kind)=='string' and entry.kind:gsub('[^%w_%-]','') or 'capital'
-            if kind=='' then kind='capital' end
-            out[#out+1]=string.format('%s=%.1f,%.1f,%.1f,%s\n',prefix,x,y,z,kind)
-            count=count+1
+    for i=1,math.min(#list,8) do
+        local entry,cap=list[i],caps[i]
+        local unit=cap and cap.row and cap.row.unit
+        if type(entry)=='table' and cap and cap.origin==entry and unit and
+           s.Unit.alive(unit) and cap.kind==entry.kind then
+            local x,y,z=entry[1],entry[2],entry[3]
+            local kind=entry.kind
+            if type(x)=='number' and type(y)=='number' and type(z)=='number' and
+               math.abs(x)<50000 and math.abs(y)<50000 and z>100 and z<20000 and
+               ((prefix=='f' and kind=='venator') or
+                (prefix=='e' and (kind=='lucrehulk' or kind=='providence'))) then
+                if not hull_ids[entry] then
+                    next_hull=next_hull+1
+                    hull_ids[entry]=next_hull
+                end
+                out[#out+1]=string.format('%s=%.2f,%.2f,%.2f,%s,%d\n',prefix,x,y,z,kind,hull_ids[entry])
+                count=count+1
+            end
         end
     end
     return count
 end
 local function write_skybox_payload(payload)
-    if payload==last_skybox_payload then return end
     local f=io.open(skybox_path,'wb')
     if not f then return end
     f:write(payload)
     f:close()
     last_skybox_payload=payload
 end
-local function sync_skybox_origins()
-    if not skybox_path then return end
+local function sync_skybox_origins(dt)
+    if not skybox_path or not active_session then return end
     local fleet=rawget(_G,'ClonediversCisFleet')
-    local origins=(type(fleet)=='table') and fleet.orbital_origins or nil
-    if type(origins)~='table' then
-        if last_skybox_payload~=nil then
-            write_skybox_payload('session='..tostring(active_session or 0)..'\n')
-        end
+    local s=rawget(_G,'stingray')
+    local origins=type(fleet)=='table' and fleet.scene=='surface' and fleet.orbital_origins
+    local header='session='..tostring(active_session)..'\n'
+    if type(origins)~='table' or not fleet.world then
+        origin_set=nil
+        if last_skybox_payload and last_skybox_payload~=header then write_skybox_payload(header) end
         return
     end
-    local lines={'session='..tostring(active_session or 0)..'\n'}
-    local nf=format_origin_list('f',origins.friendly,lines)
-    local ne=format_origin_list('e',origins.enemy,lines)
-    if nf==0 and ne==0 then
-        if last_skybox_payload~=nil then
-            write_skybox_payload('session='..tostring(active_session or 0)..'\n')
-        end
+    skybox_tick=skybox_tick+dt
+    if origin_set==origins and skybox_tick<0.25 then return end
+    skybox_tick=0
+    if not world_exists(s,fleet.world) or s.Application.main_world()~=fleet.world then
+        origin_set=nil
+        if last_skybox_payload~=header then write_skybox_payload(header) end
         return
     end
-    skybox_tick=skybox_tick+1
-    if last_skybox_payload~=nil and last_skybox_payload:find('\n[fe]=',1)~=nil and (skybox_tick%180)~=1 then return end
+    if origin_set~=origins then
+        generation=generation+1
+        origin_set=origins
+    end
+    local lines={header,'generation='..generation..'\n'}
+    local nf=format_origin_list('f',origins.friendly,fleet.friendly_caps,s,lines)
+    local ne=format_origin_list('e',origins.enemy,fleet.enemy_caps,s,lines)
+    if nf+ne==0 then
+        if last_skybox_payload~=header then write_skybox_payload(header) end
+        return
+    end
+    lines[#lines+1]='complete='..(nf+ne)..'\n'
     write_skybox_payload(table.concat(lines))
 end
 local function make_flight_quat(s, vx, vy, vz, bank_rad)
@@ -124,7 +146,7 @@ local function make_flight_quat(s, vx, vy, vz, bank_rad)
 end
 -- A world handle is only touched while Application.worlds() still lists it (mirrors cis_fleet.lua world_exists);
 -- without that API we fail closed and never dereference possibly-destroyed native handles.
-local function world_exists(s, w)
+world_exists=function(s, w)
     if w==nil or type(s)~='table' or type(s.Application)~='table' or type(s.Application.worlds)~='function' then
         return false
     end
@@ -132,6 +154,24 @@ local function world_exists(s, w)
     if not ok or type(list)~='table' then return false end
     for _,x in pairs(list) do if x==w then return true end end
     return false
+end
+local receipt_path=base and (base..'/Clonedivers/ChaosAirReceipt.values')
+local receipt_age,receipt_rows=0,0
+local function publish_air_receipt(dt)
+    local count=#active_sorties
+    receipt_age=receipt_age+dt
+    if not receipt_path or not active_session or
+       (count==receipt_rows and (count==0 or receipt_age<0.2)) then return end
+    local body={'session='..tostring(active_session)..'\n'}
+    for _,a in ipairs(active_sorties) do
+        body[#body+1]=string.format('s=%d,%s\n',a.seq,a.kind)
+    end
+    body[#body+1]='complete\n'
+    local file=io.open(receipt_path,'wb')
+    if not file then return end
+    file:write(table.concat(body))
+    file:close()
+    receipt_age,receipt_rows=0,count
 end
 local function destroy_all_sortie_units(s)
     if #active_sorties>0 then
@@ -144,6 +184,7 @@ local function destroy_all_sortie_units(s)
             end
         end
         active_sorties={}
+        publish_air_receipt(0)
     end
 end
 -- Resource IDs must be IdString64 objects (cis_fleet.lua: IdString64.from_hex); a raw hex string would be
@@ -164,7 +205,8 @@ local function pick_resident_unit_from(s, cands)
     return nil
 end
 local function pick_resident_sortie_unit(s, kind)
-    return pick_resident_unit_from(s, SORTIE_UNITS[kind] or SORTIE_UNITS.arc170)
+    if not SORTIE_UNITS[kind] then return nil end
+    return pick_resident_unit_from(s, SORTIE_UNITS[kind])
 end
 local function spawn_checked_unit(s, w, unit_hash, pos, rot)
     local ok,unit=false,nil
@@ -284,15 +326,20 @@ local function service_air_sorties(dt)
             local pos=s.Vector3(px,py,pz)
             local rot=make_flight_quat(s,vx,vy,vz,a.bank*math.sin(u*math.pi))
             local ok_pos=pcall(s.Unit.set_local_position,a.unit,a.node,pos)
-            if ok_pos then
-                pcall(s.Unit.set_local_rotation,a.unit,a.node,rot)
-                if type(s.World.update_unit)=='function' then pcall(s.World.update_unit,a.world,a.unit) end
+            local valid=ok_pos and pcall(s.Unit.set_local_rotation,a.unit,a.node,rot)
+            if valid and type(s.World.update_unit)=='function' then
+                valid=pcall(s.World.update_unit,a.world,a.unit)
             end
-            active_sorties[keep]=a
-            keep=keep+1
+            if valid then
+                active_sorties[keep]=a
+                keep=keep+1
+            else
+                pcall(s.World.destroy_unit,a.world,a.unit)
+            end
         end
     end
     for j=#active_sorties,keep,-1 do active_sorties[j]=nil end
+    publish_air_receipt(dt)
 end
 local function read()
     if not path then return nil end
@@ -361,7 +408,7 @@ update=function(...)
     local dt=select(1,...)
     if type(dt)~='number' or dt~=dt or dt<=0 or dt>0.25 then dt=1/60 end
     if not registered then pcall(step) end
-    pcall(sync_skybox_origins)
+    pcall(sync_skybox_origins,dt)
     pcall(service_air_sorties,dt)
     if type(previous)=='function' then return previous(...) end
 end

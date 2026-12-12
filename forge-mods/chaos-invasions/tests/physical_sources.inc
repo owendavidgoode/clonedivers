@@ -10,6 +10,7 @@ static void FixtureTransform(uint32_t eid, const float pos[3])
 static int FixturePushJob(ChaosSpawnQueue* queue, const ChaosSpawnJob* original)
 {
     ChaosSpawnJob job = *original;
+    ChaosStampPassenger(&job);
     if (!job.delivery_kind && job.faction < CHAOS_BUGS) {
         job.outpost_eid = 32029u + job.faction;
         job.delivery_kind = CHAOS_DELIVERY_OUTPOST;

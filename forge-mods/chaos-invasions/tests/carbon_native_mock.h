@@ -15,6 +15,7 @@ static void __fastcall TestNativeStick(void* mgr,uint32_t eid,const float* pos)
     memcpy(test_ball_state+slot*0x4C+0x3C,&child,4);
     test_ball_net[slot*0x28]=1; test_ball_net[slot*0x28+1]=1;
 }
+static int TestAirReceipt(unsigned seq,int kind){return seq && kind!=CHAOS_SORTIE_NONE;}
 static void InitCarbonNativeMocks(void)
 {
     memset(test_ball_mgr,0,sizeof test_ball_mgr); memset(test_ball_map,0xFF,sizeof test_ball_map);
@@ -24,5 +25,6 @@ static void InitCarbonNativeMocks(void)
     memcpy(test_ball_mgr+0x38,&cap,4); memcpy(test_ball_mgr+0x3C,&empty,4); memcpy(test_ball_mgr+0x40,&mult,4);
     memcpy(test_ball_mgr+0x50,&state,8); memcpy(test_ball_mgr+0x60,&net,8);
     memcpy(g_arena_game+CHAOS_BALL_MANAGER_RVA,&mgr,8);
+    g_test_air_receipt=TestAirReceipt;
     g_test_ball_stick=TestNativeStick; g_test_ship_meta=TestDefaultShipMeta; g_test_mount_table=TestDefaultMountTable;
 }

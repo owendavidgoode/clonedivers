@@ -974,6 +974,6 @@ int main(void)
     TestTouchdownEscortAndShootDownCancellation53();
     TestSeafPelicanPassengerHookPassthrough53();
     TestPhysicalOutpostAndTelemetry53();
-    printf("PASS %u 0.5.53 diegetic spawn delivery and physical source checks\n", checks);
+    printf("PASS %u " CHAOS_MOD_VERSION " diegetic spawn delivery and physical source checks\n", checks);
     return 0;
 }
