@@ -208,8 +208,8 @@ internal static class PlayerReviewTests
                 SquidSkin = v21EmpResp.GetProperty("SquidSkin").GetString()!
             };
             var v21EmpSel = v21EmpPrefs.Selection();
-            check(v21EmpSel.Version == "2026.12.10-r59" && v21EmpSel.Texture == "potato256" && v21EmpSel.Options["mixed-covenant"] && v21EmpSel.Options["covenant"] && !v21EmpSel.Options.GetValueOrDefault("deathtrooper") && v21EmpSel.Files.Count == 150,
-                "bridge select-mode resolves potato256, mixed-covenant, and strips deathtrooper against Empire r59");
+            check(v21EmpSel.Version == "2026.12.12-r60" && v21EmpSel.Texture == "potato256" && v21EmpSel.Options["mixed-covenant"] && v21EmpSel.Options["covenant"] && !v21EmpSel.Options.GetValueOrDefault("deathtrooper") && v21EmpSel.Files.Count == 153,
+                "bridge select-mode resolves potato256, mixed-covenant, and strips deathtrooper against Empire r60");
             var backResp = await playPlayer.RunAsync(["select-mode", "--mode", "empire", "--delta", "no", "--texture", "lighter", "--droids", "no", "--covenant", "no"], CancellationToken.None);
             check(backResp.GetProperty("Mode").GetString() == "empire" && backResp.GetProperty("Texture").GetString() == "lighter" &&
                 !backResp.GetProperty("Droids").GetBoolean() && backResp.GetProperty("EnemySkin").GetString() == "native-automatons",
@@ -300,6 +300,32 @@ internal static class PlayerReviewTests
             var tRecovered = await transientPlayer.RunAsync(["player-status"], CancellationToken.None);
             check(backendCalls == callsBeforeRecover + 1 && tRecovered.GetProperty("account").GetProperty("Imported").GetBoolean(),
                 "#37 cleared fingerprint after transient Wine error re-verifies on the very next poll");
+
+            var ownerId = "active:111";
+            var switched = new PlayerCommands(root, official, backend: TransientBackend, reviewWarbondsWithStatus: _ => Task.FromResult<int?>(0))
+            {
+                UtcNow = () => now, CaptureBlockCheck = () => null, SteamUserProbe = () => ownerId
+            };
+            var wasVerified = await switched.RunAsync(["player-status"], CancellationToken.None);
+            ownerId = "active:222";
+            transientErr = true;
+            var nowUnverified = await switched.RunAsync(["player-status"], CancellationToken.None);
+            check(wasVerified.GetProperty("account").GetProperty("Imported").GetBoolean() &&
+                  !nowUnverified.GetProperty("account").GetProperty("Imported").GetBoolean(),
+                  "transient cleanup cannot reuse an import from a different signed-in player");
+            transientErr = false;
+            var duringReview = new PlayerCommands(root, official, backend: (args, token) =>
+            {
+                ownerId = "active:333";
+                return TransientBackend(args, token);
+            }, reviewWarbondsWithStatus: _ => throw new InvalidOperationException("no Warbond action allowed for a switched user"))
+            {
+                UtcNow = () => now, CaptureBlockCheck = () => null, SteamUserProbe = () => ownerId
+            };
+            var changedDuring = await duringReview.RunAsync(["player-status"], CancellationToken.None);
+            check(!changedDuring.GetProperty("account").GetProperty("Imported").GetBoolean() &&
+                  changedDuring.GetProperty("account").GetProperty("Message").GetString()!.Contains("changed during review"),
+                  "account change during verification discards the result before opening owned content");
 
             // #37d: OS-wide ManagerWindowOpen prevents spawning duplicate HellForge.Launcher child windows.
             var prevProcProbe = HellForgeWarbonds.AnyProcessNamed;

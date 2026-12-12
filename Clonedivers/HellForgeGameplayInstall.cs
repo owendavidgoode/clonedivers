@@ -22,7 +22,7 @@ public sealed partial class HellForgeClient
             if (!string.IsNullOrEmpty(id)) applied.Add(id);
         if (intent.OptionalDefaults == null && (intent.State == "applied" || intent.OptionalDefaultsApplied))
         {
-            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog is "build25480438-r21" or "build25480438-r20" or "build25480438-r19" or "build25480438-r18" or "build25480438-r17")
+            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog is "build25480438-r22" or "build25480438-r21" or "build25480438-r20" or "build25480438-r19" or "build25480438-r18" or "build25480438-r17")
                 foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional))
                     applied.Add(artifact.Id);
             else if (intent.Catalog is "build25480438-r16" or "build25480438-r15" or "build25480438-r14" or "build25480438-r13" or "build25480438-r12" or "build25480438-r11" or "build25480438-r10" or "build25480438-r9")
@@ -42,7 +42,14 @@ public sealed partial class HellForgeClient
         }
         return applied;
     }
-    static bool IsRetiredOptionalDefault(string id, string version) => (id, version) is
+    static bool IsPreviousCandidateDefault(string id, string version) => (id, version) is
+        (HellForgePreset.CleanExit, "0.3.0" or "0.3.1") or
+        (HellForgePreset.EmpireTieSwitch, "0.4.3") or
+        (HellForgePreset.TitanfallWalkerHud, "0.1.3" or "0.1.4" or "0.1.5") or
+        (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4") or
+        (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.7") or
+        (HellForgePreset.ChaosInvasions, "0.5.53" or "0.5.54");
+    static bool IsRetiredOptionalDefault(string id, string version) => IsPreviousCandidateDefault(id, version) || (id, version) is
         (HellForgePreset.CleanExit, "0.1.0" or "0.2.0" or "0.2.1") or
         (HellForgePreset.LegoCompactLeafWriter, "0.0.9" or "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2" or "0.2.3" or "0.2.4") or
         (HellForgePreset.EmpireLegoYoda, "0.1.0" or "0.1.2" or "0.2.0" or "0.2.1" or "0.2.2") or
@@ -54,7 +61,8 @@ public sealed partial class HellForgeClient
         (HellForgePreset.StarWarsLocalization, "0.1.0" or "0.1.1" or "0.2.0" or "0.2.1" or "0.2.2") or
         (HellForgePreset.DedicatedMeleeSlot, "1.5.2" or "1.5.2-clonedivers.1" or "1.5.2-clonedivers.2" or "1.5.2-clonedivers.3" or "1.5.2-clonedivers.4" or "1.5.2-clonedivers.5" or "1.5.2-clonedivers.6");
     static bool IsRetiredSameCatalogDefault(string catalogId, string id, string version) =>
-        (catalogId is "build25480438-r17" or "build25480438-r18" or "build25480438-r19" or "build25480438-r20" or "build25480438-r21" or "build25480438-r22") && (id, version) is
+        IsPreviousCandidateDefault(id, version) ||
+        (catalogId is "build25480438-r17" or "build25480438-r18" or "build25480438-r19" or "build25480438-r20" or "build25480438-r21" or "build25480438-r22" or "build25480438-r23") && (id, version) is
             (HellForgePreset.CleanExit, "0.2.1") or
             (HellForgePreset.EmpireAtstWriter, "0.2.7") or
             (HellForgePreset.LegoCompactLeafWriter, "0.2.4") or
@@ -172,9 +180,11 @@ public sealed partial class HellForgeClient
     public Task<List<GameplayArtifact>> MissingGameplayAsync(CancellationToken ct = default) =>
         MissingGameplayAsync(activeMode: null, ct);
 
-    public async Task<List<GameplayArtifact>> MissingGameplayAsync(string? activeMode, CancellationToken ct = default)
+    public async Task<List<GameplayArtifact>> MissingGameplayAsync(string? activeMode, CancellationToken ct = default) =>
+        await MissingGameplayAsync(await ModsAsync(ct), activeMode, ct);
+
+    async Task<List<GameplayArtifact>> MissingGameplayAsync(HellForgeMods catalog, string? activeMode, CancellationToken ct)
     {
-        var catalog = await ModsAsync(ct);
         if (catalog.Problems.Length != 0) throw new InvalidDataException("Resolve the mod catalog errors first: " + string.Join("; ", catalog.Problems));
         var missing = new List<GameplayArtifact>();
         var intent = ReadGameplayIntent();
@@ -274,7 +284,7 @@ public sealed partial class HellForgeClient
         bool ultrakillActive = IsUltrakillHostTheaterActive();
         richProgress?.Report(new("Checking gameplay preset", "Inspecting installed gameplay mods…", IsIndeterminate: true, CanCancel: false));
         var before = await ModsAsync(ct);
-        var missing = await MissingGameplayAsync(activeMode, ct);
+        var missing = await MissingGameplayAsync(before, activeMode, ct);
         var companionMissing = !string.IsNullOrEmpty(activeMode) && HellForgePreset.ModeCompanionProblem(before, activeMode) != null;
         if (missing.Count == 0 && !companionMissing && GameplayDefaultsApplied && HellForgePreset.Problem(before, checkOrder: true, ultrakillTheaterActive: ultrakillActive) == null) { progress?.Report("Required gameplay preset already verified."); return; }
         for (int i = 0; i < missing.Count; i++)
@@ -329,10 +339,11 @@ public sealed partial class HellForgeClient
                 await RequireGameplayIdleAsync(ct);
                 progress?.Report($"Installing {artifact.Name} ({i + 1}/{missing.Count})…");
                 richProgress?.Report(new("Installing gameplay mods", artifact.Name, i + 1, missing.Count, CanCancel: false));
-                await ImportGameplayArchiveAsync(FileSafety.Child(staged, artifact.FileName), ct);
+                await ImportGameplayArchiveAsync(FileSafety.Child(staged, artifact.FileName), artifact.Bytes, artifact.Sha256, ct);
             }
             var imported = await ModsAsync(ct);
-            var toVerify = HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => !a.Optional || missing.Contains(a)).ToList();
+            var toVerify = HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => !a.Optional || missing.Contains(a) ||
+                imported.Mods.Any(m => m.Id == a.Id && m.Enabled && m.Version == a.Version)).ToList();
             for (int i = 0; i < toVerify.Count; i++)
             {
                 var artifact = toVerify[i];
@@ -443,16 +454,22 @@ public sealed partial class HellForgeClient
         if (ReadSharing() != (present, present ? value : true)) throw new IOException("Forge mod sharing could not be confirmed.");
     }
 
-    async Task ImportGameplayArchiveAsync(string source, CancellationToken ct)
+    async Task ImportGameplayArchiveAsync(string source, long bytes, string expectedSha, CancellationToken ct)
     {
         // A unique author-archive filename makes the official importer create a
         // fresh unpacked cache even when repairing identical archive bytes.
         var imports = Path.Combine(GameplayCache, "imports"); RejectAncestors(imports); Directory.CreateDirectory(imports);
         var copy = FileSafety.Child(imports, Guid.NewGuid().ToString("N") + ".zip");
-        var expected = await HellForgePack.HashAsync(source, ct);
-        var copiedHash = await PackArtifactEngine.CopyAndHashAsync(source, copy, new FileInfo(source).Length, ct);
-        if (copiedHash != expected) throw new InvalidDataException("Gameplay import copy changed during preparation.");
+        // Bind the bytes handed off to the CLI to the reviewed catalog or the recovery snapshot.
+        // Rehashing the source and comparing only to that value would accept a swap after preflight.
+        HellForgeGameplayCatalog.RejectLinks(source);
+        var copiedHash = await PackArtifactEngine.CopyAndHashAsync(source, copy, bytes, ct);
+        if (!copiedHash.Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Gameplay import copy changed during preparation.");
         using var locked = new FileStream(copy, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (locked.Length != bytes ||
+            !Convert.ToHexString(await SHA256.HashDataAsync(locked, ct)).Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Gameplay archive changed before import.");
         await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-add", "--file", copy], ct);
     }
 
@@ -521,7 +538,7 @@ public sealed partial class HellForgeClient
         {
             var old = snapshot.Mods.Mods.SingleOrDefault(m => m.Id == artifact.Id);
             var copy = snapshot.Backups.SingleOrDefault(b => b.Id == artifact.Id);
-            if (copy != null) { await RequireGameplayIdleAsync(ct); await ImportGameplayArchiveAsync(FileSafety.Child(intent.Backup, copy.Archive), ct); }
+            if (copy != null) { await RequireGameplayIdleAsync(ct); await ImportGameplayArchiveAsync(FileSafety.Child(intent.Backup, copy.Archive), copy.Bytes, copy.Sha256, ct); }
             else if (old == null && current.Mods.Any(m => m.Id == artifact.Id)) { await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-remove", "--id", artifact.Id], ct); }
         }
         var restored = await ModsAsync(ct);

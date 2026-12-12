@@ -24,6 +24,7 @@ internal sealed class PlayerCommands
     string? managerOpenFingerprint;
     HellForgeAccountState? lastAccount;
     string? lastAccountFingerprint;
+    string? lastAccountOwner;
     DateTime lastAccountReview;
     string? warbondMessage;
     bool warbondsPending;
@@ -47,7 +48,7 @@ internal sealed class PlayerCommands
     }
     bool OpenOrReuseManager()
     {
-        try { managerOpenFingerprint = client.AccountFingerprint(); }
+        try { managerOpenFingerprint = ComputeAccountCacheKey(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { managerOpenFingerprint = null; }
         if (customOpenManager != null) { customOpenManager(); return false; }
         if (managedWindow != null)
@@ -86,11 +87,12 @@ internal sealed class PlayerCommands
                 return JsonSerializer.SerializeToElement(new { opened = "official-manager", alreadyOpen });
             case "account-status": return JsonSerializer.SerializeToElement(await account.ReadAsync(ct));
             case "select-account":
-                lastAccount = null; lastAccountFingerprint = null; warbondsPending = false;
+                ClearAccountReview();
                 await client.SelectAccountAsync(ct, reviewCapture: false); return JsonSerializer.SerializeToElement(new { selected = "default" });
             case "account-import":
-                lastAccount = null; lastAccountFingerprint = null;
+                ClearAccountReview();
                 var opened = await client.ImportAccountAsync(ct);
+                lastAccountOwner = account.TryReviewOwner(SteamUserProbe());
                 warbondsPending = opened == 0;
                 if (opened > 0) warbondMessage = $"Opened {opened} owned Warbonds.";
                 // The frontend ignores the mutation reply and displays the following player-status account message.
@@ -170,13 +172,15 @@ internal sealed class PlayerCommands
                 account = (object?)null, mods = (object?)null });
         var catalog = await client.ModsAsync(ct);
         HellForgeAccountState imported;
+        var owner = account.TryReviewOwner(SteamUserProbe());
+        if (owner == null || owner != lastAccountOwner) ClearAccountReview();
         try
         {
             if (CaptureBlockCheck() is { } capturing)
             {
-                lastAccount = null; lastAccountFingerprint = null; imported = new(false, false, capturing);
+                ClearAccountReview(); imported = new(false, false, capturing);
             }
-            else if (ManagerWindowOpen() && managerOpenFingerprint != null && client.AccountFingerprint() == managerOpenFingerprint)
+            else if (ManagerWindowOpen() && managerOpenFingerprint != null && ComputeAccountCacheKey() == managerOpenFingerprint)
             {
                 // Avoid spawning Proton ownership probes while the HellForge window we opened for sync is still active with unchanged files.
                 imported = lastAccount ?? new(false, false, "HellForge is open. Finish Sync Inventory in HellForge, quit HD2, and wait for cleanup.");
@@ -185,14 +189,18 @@ internal sealed class PlayerCommands
             else
             {
                 var fingerprint = ComputeAccountCacheKey();
-                if (lastAccount == null || fingerprint == null || fingerprint != lastAccountFingerprint || UtcNow() - lastAccountReview >= TimeSpan.FromMinutes(5))
+                if (lastAccount == null || fingerprint == null || fingerprint != lastAccountFingerprint ||
+                    UtcNow() < lastAccountReview || UtcNow() - lastAccountReview >= TimeSpan.FromMinutes(5))
                 {
                     imported = await account.ReadAsync(ct);
+                    RequireSameOwner(owner);
                     if (imported.Imported) await RunWarbondReviewAsync(ct);
                     else warbondsPending = false;
-                    if (fingerprint != null && ComputeAccountCacheKey() is { } refreshedFingerprint)
+                    RequireSameOwner(owner);
+                    if (owner != null && fingerprint != null && ComputeAccountCacheKey() is { } refreshedFingerprint)
                     {
                         lastAccount = imported;
+                        lastAccountOwner = owner;
                         lastAccountFingerprint = refreshedFingerprint; // opening Warbonds can update the profile/backups
                         lastAccountReview = UtcNow();
                     }
@@ -212,22 +220,19 @@ internal sealed class PlayerCommands
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or TimeoutException)
         {
-            if (HellForgeAccount.IsTransientReviewError(error, root) &&
-                ComputeAccountCacheKey() != null &&
-                (lastAccount is { Imported: true } || account.HasLocalImportReceipt()))
+            if (HellForgeAccount.IsTransientReviewError(error, root) && owner != null &&
+                lastAccountOwner == owner && account.TryReviewOwner(SteamUserProbe()) == owner &&
+                lastAccount is { Imported: true })
             {
                 // Transient Wine/SDK-shim/lock contention after a session: keep the verified local import state
                 // for UI presentation so we never falsely prompt "Sync account", while clearing fingerprint to retry next poll.
                 lastAccountFingerprint = null;
-                imported = lastAccount is { Imported: true } prev
-                    ? prev
-                    : new(true, true, "Your HD2 account is imported. Waiting for Wine/SDK cleanup to finish.");
+                imported = lastAccount;
                 imported = AccountMessage(imported);
             }
             else
             {
-                lastAccount = null;
-                lastAccountFingerprint = null;
+                ClearAccountReview();
                 imported = new(false, false, error.Message);
             }
         }
@@ -291,15 +296,31 @@ internal sealed class PlayerCommands
     async Task RetryPendingWarbondsAsync(CancellationToken ct)
     {
         if (!warbondsPending) return;
+        RequireSameOwner(lastAccountOwner);
         await RunWarbondReviewAsync(ct);
+        RequireSameOwner(lastAccountOwner);
         if (warbondsPending || lastAccount == null) return;
         if (ComputeAccountCacheKey() is { } refreshedKey) lastAccountFingerprint = refreshedKey;
         else { lastAccount = null; lastAccountFingerprint = null; }
     }
+    void ClearAccountReview()
+    {
+        lastAccount = null;
+        lastAccountFingerprint = null;
+        lastAccountOwner = null;
+        warbondsPending = false;
+        warbondMessage = null;
+    }
+    void RequireSameOwner(string? expected)
+    {
+        if (expected == account.TryReviewOwner(SteamUserProbe())) return;
+        ClearAccountReview();
+        throw new InvalidDataException("The active account or inventory changed during review. Refresh to verify the current account.");
+    }
     string? ComputeAccountCacheKey()
     {
-        var user = SteamUserProbe();
-        return string.IsNullOrWhiteSpace(user) ? null : client.AccountFingerprint() + "\n" + user;
+        var owner = account.TryReviewOwner(SteamUserProbe());
+        return owner == null ? null : client.AccountFingerprint() + "\n" + owner;
     }
     internal static string? LinuxSteamUser(string? home = null)
     {

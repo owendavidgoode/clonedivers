@@ -12,10 +12,28 @@ public static class HellForgeAccountSync
 {
     static readonly string[] SnapshotFiles = ["real-inventory.json", "progression.json", "seal.json", "snapshot.json"];
 
+    static readonly AccountSyncRequests Requests = new();
+
     public static async Task RunAsync(string root, IProgress<string>? progress = null, CancellationToken ct = default)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Use the native HellForge account sync on this platform.");
+        ct.ThrowIfCancellationRequested();
         root = HellForgeCommands.ValidateRoot(root);
+        var account = ActiveAccount();
+        var scope = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)).ToUpperInvariant() + "\n" + account.ToString(CultureInfo.InvariantCulture);
+        await Requests.RunAsync(scope, token => CaptureAsync(root, account, progress, token), ct);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    static int ActiveAccount()
+    {
+        var raw = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam\ActiveProcess", "ActiveUser", null);
+        return raw is int id && id != 0 ? id : throw new InvalidOperationException("Steam has no signed-in account.");
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    static async Task CaptureAsync(string root, int id, IProgress<string>? progress, CancellationToken ct)
+    {
         foreach (var dir in Ancestors(root)) FileSafety.RejectLink(dir);
         if (Game.IsRunning() || HellForgeWarbonds.ManagerWindowOpen() || HellForgeAccount.SessionShimsActive(root))
             throw new InvalidOperationException("Close HD2 and HellForge before syncing your account.");
@@ -23,8 +41,7 @@ public static class HellForgeAccountSync
         var status = await new HellForgeClient(root).StatusAsync(ct);
         if (status.Running) throw new InvalidOperationException("Finish the running Forge session before syncing.");
         if (!HellForgeForm.SteamReadyCheck()) throw new InvalidOperationException("Sign in to Steam before syncing your account.");
-        var raw = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam\ActiveProcess", "ActiveUser", null);
-        if (raw is not int id || id == 0) throw new InvalidOperationException("Steam has no signed-in account.");
+        if (ActiveAccount() != id) throw new InvalidOperationException("The active Steam account changed. Start sync again.");
         ulong steamAccount = 76561197960265728UL + unchecked((uint)id);
         var proxy = FileSafety.Child(FileSafety.Child(FileSafety.Child(root, "app"), "capture"), "HellForge.CaptureProxy.exe");
         if (!File.Exists(proxy)) throw new FileNotFoundException("The installed HellForge account capture is missing. Repair HellForge first.", proxy);
@@ -64,6 +81,7 @@ public static class HellForgeAccountSync
         // capture-state.json is deliberately deleted at shutdown. Exit 0 plus the official backend verifier is authoritative.
         if (Game.IsRunning() || HellForgeAccount.CaptureBlock() is not null)
             throw new IOException("Account capture finished, but HD2 or capture cleanup is still active. Finish cleanup before importing.");
+        if (ActiveAccount() != id) throw new InvalidOperationException("The active Steam account changed during sync. Start sync again.");
         progress?.Report("Verifying your captured account with HellForge…");
         await PromoteAsync(root, stage, VerifyStagedAsync, CancellationToken.None);
         progress?.Report("Account capture verified. Importing your account…");

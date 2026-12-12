@@ -108,7 +108,12 @@ def identity(catalog: Doc) -> Doc:
         content.append((mid, token, fingerprint))
     revision = catalog["Id"].split("-")[-1]
     require(bool(re.fullmatch("r[0-9]+[a-z0-9]*", revision)), "invalid catalog revision")
-    canonical = "clonedivers-squad-v1\n" + "\n".join(f"{mid}@{version}" for mid, version in sorted(entries))
+    generation = int(re.match(r"r([0-9]+)", revision)[1])
+    if generation >= 23:
+        canonical = "clonedivers-squad-v2\n" + "\n".join(
+            f"{mid}@{version}#{fingerprint}" for mid, version, fingerprint in sorted(content))
+    else:
+        canonical = "clonedivers-squad-v1\n" + "\n".join(f"{mid}@{version}" for mid, version in sorted(entries))
     short = hashlib.sha256(canonical.encode()).hexdigest()[:4]
     return {"match": f"{revision}-{short}", "gameplay": digest([catalog["GameBuild"], content])}
 

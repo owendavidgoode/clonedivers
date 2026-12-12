@@ -393,8 +393,8 @@ public sealed class PreviewForgeHost : IForgeUiHost
         [
             "EmpireDivers Difficulty 12 ('LEVEL 12: STORMTROOPER') + Clonedivers ('LEVEL 12: CLONE WARS') armed by default right after D11.",
             "Clonedivers & EmpireDivers: broader enemy variety, faction-balanced reinforcements, more frequent air support, and incoming stratagem notices.",
-            "Clonedivers r30 and EmpireDivers r59: restored audio, physical reinforcement arrivals, delayed corpse cleanup and a wider walker view.",
-            "HellForge 0.5.0-beta (Engine 0.1.58 / Mod SDK 20): Shared Galactic War, 4,096-record EntityManager support, and 'Play Now, Sync Later' instant onboarding (Squad Code r22)."
+            "Clonedivers r30 and EmpireDivers r60: restored audio, physical reinforcement arrivals, delayed corpse cleanup and a wider walker view.",
+            "HellForge 0.5.0-beta (Engine 0.1.58 / Mod SDK 20): Shared Galactic War, 4,096-record EntityManager support, and 'Play Now, Sync Later' instant onboarding (Squad Code r23)."
         ],
         IsFallback: false,
         ReleaseUrl: $"https://github.com/owendavidgoode/clonedivers/releases/tag/v{AppInfo.Version}"));

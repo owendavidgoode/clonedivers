@@ -451,7 +451,13 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         await connection.RunAsync(["open-manager"], ct);
         await RefreshAsync(ct);
     }
-    internal async Task BeginAccountSyncAsync(CancellationToken ct = default)
+    readonly AccountSyncRequests syncRequests = new();
+
+    // A player owns one bridge connection. Reconnecting creates a new player and request scope.
+    internal Task BeginAccountSyncAsync(CancellationToken ct = default) =>
+        syncRequests.RunAsync("select-account", BeginAccountSyncCoreAsync, ct);
+
+    async Task BeginAccountSyncCoreAsync(CancellationToken ct)
     {
         if (SessionActive) throw new InvalidOperationException("End the session before syncing your account.");
         var request = new SyncRequest(false);

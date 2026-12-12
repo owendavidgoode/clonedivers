@@ -187,6 +187,7 @@ public sealed class HellForgeForm : Form
     HellForgeAccountState? lastAccount;
     bool accountReviewFailed;
     string? lastAccountFingerprint;
+    string? lastAccountOwner;
     DateTime lastAccountReadUtc;
     string? captureBlock;
     bool captureBlockUnreadable, warbondsPending;
@@ -488,20 +489,34 @@ public sealed class HellForgeForm : Form
             HellForgeAccountState? account = lastAccount;
             if (!status.Running && !Game.IsRunning() && !HellForgeAccount.SessionShimsActive(root))
             {
+                var accountHelper = CreateAccount(root);
+                var owner = accountHelper.TryReviewOwner(SteamUser());
+                if (owner == null || owner != lastAccountOwner)
+                {
+                    account = null;
+                    lastAccount = null;
+                    lastAccountFingerprint = null;
+                    warbondsPending = false;
+                }
                 string? accountKey;
-                try { accountKey = root + "\n" + client.AccountFingerprint() + "\n" + SteamUser(); }
+                try { accountKey = owner == null ? null : owner + "\n" + client.AccountFingerprint(); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { accountKey = null; }
                 // The review starts HellForge's backend; idle, rerun it when the capture/profile/Steam user change or every 5 minutes.
-                if (account == null || accountKey == null || accountKey != lastAccountFingerprint || DateTime.UtcNow - lastAccountReadUtc >= TimeSpan.FromMinutes(5))
+                if (account == null || accountKey == null || accountKey != lastAccountFingerprint ||
+                    DateTime.UtcNow < lastAccountReadUtc || DateTime.UtcNow - lastAccountReadUtc >= TimeSpan.FromMinutes(5))
                 {
-                    var accountHelper = CreateAccount(root);
                     (var reviewedState, var reviewed, var reviewErr) = await ReviewAccountWithErrorAsync(accountHelper, lifetime.Token);
-                    if (!reviewed && reviewErr != null && HellForgeAccount.IsTransientReviewError(reviewErr, root) &&
-                        accountKey != null && (lastAccount is { Imported: true } || accountHelper.HasLocalImportReceipt()))
+                    if (owner != accountHelper.TryReviewOwner(SteamUser()))
                     {
-                        account = lastAccount is { Imported: true } prev
-                            ? prev
-                            : new(true, true, "Your HD2 account is imported for all three modes.");
+                        lastAccount = null;
+                        lastAccountFingerprint = lastAccountOwner = null;
+                        warbondsPending = false;
+                        throw new InvalidDataException("The active account or inventory changed during review. Refresh to verify the current account.");
+                    }
+                    if (!reviewed && reviewErr != null && HellForgeAccount.IsTransientReviewError(reviewErr, root) &&
+                        accountKey != null && owner == lastAccountOwner && lastAccount is { Imported: true })
+                    {
+                        account = lastAccount;
                         accountReviewFailed = false;
                         lastAccountFingerprint = null;
                         lastAccountReadUtc = DateTime.UtcNow;
@@ -530,6 +545,7 @@ public sealed class HellForgeForm : Form
                         else if (reviewed && !account.Imported)
                             warbondsPending = false;
                         accountReviewFailed = !reviewed;
+                        lastAccountOwner = reviewed ? owner : null;
                         lastAccountFingerprint = reviewed ? accountKey : null; lastAccountReadUtc = DateTime.UtcNow;
                     }
                 }

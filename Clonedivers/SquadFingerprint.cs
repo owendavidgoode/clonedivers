@@ -6,9 +6,8 @@ using System.Text.RegularExpressions;
 namespace Clonedivers;
 
 /// <summary>
-/// Computes a deterministic short squad match code (e.g. "r8-a9c4") from the sorted (Id, Version)
-/// of enabled gameplay mods, excluding client-only visual/cosmetic packs and gameplay:false client mods
-/// so co-op squads on different Star Wars skins or texture tiers share the exact same match code.
+/// Short label for comparing gameplay presets. Starting with r23, includes every pinned gameplay
+/// content hash. The launch integrity checks and Forge peer validation are still authoritative.
 /// </summary>
 public static class SquadFingerprint
 {
@@ -52,8 +51,8 @@ public static class SquadFingerprint
         if (KnownClientOnlyCodeMods.Contains(mod.Id)) return false;
 
         var catalogArtifact = HellForgeGameplayCatalog.Current.Artifacts.FirstOrDefault(a => a.Id == mod.Id);
-        if (catalogArtifact != null && catalogArtifact.Source.Contains("gameplay false", StringComparison.OrdinalIgnoreCase))
-            return false;
+        if (catalogArtifact != null)
+            return !catalogArtifact.Source.Contains("gameplay false", StringComparison.OrdinalIgnoreCase);
 
         // 3. Explicit client/cosmetic tags without a gameplay tag.
         if (mod.Tags is { Length: > 0 })
@@ -120,7 +119,7 @@ public static class SquadFingerprint
         if (entries.Count == 0)
             return $"{prefix}-0000";
 
-        return FormatCode(prefix, entries);
+        return FormatCode(prefix, entries, HellForgeGameplayCatalog.Current);
     }
 
     public static string Compute(HellForgeGameplayCatalog? catalog = null, bool includeOptionalGameplay = true)
@@ -158,7 +157,7 @@ public static class SquadFingerprint
             .ThenBy(e => e.VersionToken, StringComparer.Ordinal)
             .ToList();
 
-        return sorted.Count == 0 ? $"{prefix}-0000" : FormatCode(prefix, sorted);
+        return sorted.Count == 0 ? $"{prefix}-0000" : FormatCode(prefix, sorted, cat);
     }
 
     static string NormalizeVersion(string id, string? version, string? name)
@@ -174,10 +173,24 @@ public static class SquadFingerprint
         return string.IsNullOrWhiteSpace(name) ? "" : name.Trim();
     }
 
-    static string FormatCode(string prefix, IReadOnlyList<(string Id, string VersionToken)> sortedEntries)
+    static string FormatCode(string prefix, IReadOnlyList<(string Id, string VersionToken)> sortedEntries,
+        HellForgeGameplayCatalog catalog)
     {
-        var canonical = string.Join("\n", sortedEntries.Select(e => $"{e.Id}@{e.VersionToken}"));
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes("clonedivers-squad-v1\n" + canonical));
+        // Preserve prior labels in support reports and upgrade comparisons. The versions of the
+        // Forge-bundled modules are bound by the pinned runtime. Custom versions do not inherit
+        // the preset hash. An enabled preset with altered bytes is rejected by the launch gate.
+        var match = Regex.Match(prefix, @"^r([0-9]+)", RegexOptions.CultureInvariant);
+        bool v2 = match.Success && int.TryParse(match.Groups[1].Value, out var generation) && generation >= 23;
+        var canonical = string.Join("\n", sortedEntries.Select(e =>
+        {
+            var id = $"{e.Id}@{e.VersionToken}";
+            if (!v2) return id;
+            var artifact = catalog.Artifacts.SingleOrDefault(a => a.Id == e.Id);
+            var hash = artifact != null && NormalizeVersion(e.Id, artifact.Version, artifact.Name) == e.VersionToken
+                ? artifact.ContentHash.ToLowerInvariant() : e.VersionToken;
+            return $"{id}#{hash}";
+        }));
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes((v2 ? "clonedivers-squad-v2\n" : "clonedivers-squad-v1\n") + canonical));
         var hex4 = Convert.ToHexString(digest, 0, 2).ToLowerInvariant();
         return $"{prefix}-{hex4}";
     }

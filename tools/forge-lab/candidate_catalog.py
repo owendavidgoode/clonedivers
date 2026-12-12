@@ -1,0 +1,136 @@
+"""Rebuild the r23 QA catalog from checked source packages and official Forge content hashes.
+
+This command never publishes, installs, downloads, or modifies a profile. Run from a
+clean source checkout after the component builds. Supply the previous catalog roots
+when checking unchanged offline release files with the separate scope verifier.
+"""
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import subprocess
+import zipfile
+
+from qa_manifest import RESOURCES, check_identity, identity, policy, read, require, sha
+
+REPO = RESOURCES.parents[1]
+RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/"
+# IDs refer to the immutable execution plan, independent of file or version names.
+CHANGES = {
+    "clonedivers.clean-exit": ("clean-exit", "0.3.2", "R01 R02 R03", "Task pool guard and auditable shutdown"),
+    "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.4", "C05 W01", "TIE delivery and private E-Web effect"),
+    "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.1.6", "W05 W06", "Cockpit rider and camera handoff"),
+    "clonedivers.starwars-localization": ("starwars-localization", "0.2.5", "C03 C04 C08 C09 R06",
+                                          "Voice labels, mission terminology and matched opening captions"),
+    "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.8", "C07 R02",
+                                        "VibeSlacker MIT melee picker with per-mission package checks"),
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.56", "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
+                                   "Host-controlled population, air warnings, transport and fleet lifecycle"),
+    "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.11", "R04 G03",
+                                    "Native and custom corpse retention with entity lifetime checks"),
+    "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.3", "G08",
+                                           "CowboyBingus compatibility adapter with bounded startup retries"),
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.16", "R01 R02 R04 R05 W01 W02 W05",
+                                  "Heavy SEAF combat transports with single-resolution passenger manifests"),
+}
+VENDOR = "420d881fd496acbc6fa630b9d8af6b3e8ee1bc2d5f2c9ee7fab0066892024e1b"
+GENERATED = {"LICENSE", "UPSTREAM-README.md", "hellforge-mod.json", "icon.png",
+             "vendor/vanilla_plus_megapack.dll", "vpm_compat.dll"}
+
+
+def package_path(mod_id: str, root: Path = REPO) -> Path:
+    folder, version, _, _ = CHANGES[mod_id]
+    base = "Clonedivers-Heavy-SEAF" if folder == "heavy-seaf-presence" else folder
+    return root / "forge-mods" / folder / "dist" / f"{base}-{version}.zip"
+
+
+def archive_inputs(path: Path, folder: Path, mid: str, version: str) -> dict:
+    """Check every member against its source or a named build output. Never extract."""
+    expected_root = "heavy" if folder.name == "heavy-seaf-presence" else folder.name
+    member_hashes = {}
+    with zipfile.ZipFile(path) as z:
+        require(0 < len(z.infolist()) <= 256 and sum(x.file_size for x in z.infolist()) <= 64 * 1024 * 1024,
+                "unexpected source package size")
+        for a in z.infolist():
+            name = a.filename
+            parts = PurePosixPath(name).parts
+            require(not a.is_dir() and len(parts) > 1 and parts[0] == expected_root
+                    and all(s not in {"", "..", "."} for s in name.split("/")) and "\\" not in name and ":" not in name
+                    and (a.external_attr >> 16) & 0o170000 != 0o120000, f"unexpected member {name}")
+            inner = "/".join(parts[1:])
+            require(inner.casefold() not in member_hashes, f"duplicate member {inner}")
+            data = z.read(a)
+            member_hashes[inner.casefold()] = hashlib.sha256(data).hexdigest()
+            if folder.name == "vpm-compat" and inner in GENERATED:
+                if inner == "vendor/vanilla_plus_megapack.dll":
+                    require(member_hashes[inner] == VENDOR, "vendor DLL changed")
+                if inner == "vpm_compat.dll":
+                    require((folder/"build"/inner).read_bytes() == data, "stale compatibility binary")
+                continue
+            source = folder / inner
+            if inner == "src/clonedivers_em_layout.h" and not source.exists():
+                source = folder.parent / "shared" / source.name
+            require(source.resolve().is_relative_to(folder.parent.resolve()) and source.read_bytes() == data,
+                    f"{mid} changed or missing source {inner}")
+        manifest = json.loads(z.read(expected_root + "/hellforge-mod.json"))
+    require(manifest["id"] == mid and manifest["version"] == version, f"wrong package {mid}")
+    if folder.name == "vpm-compat":
+        require({x.casefold() for x in GENERATED}.issubset(member_hashes), "incomplete adapter package")
+    return {"members": member_hashes, "manifest": manifest}
+
+
+def content_hash(cli: Path, path: Path) -> str:
+    require(sha(cli) == policy()["runtime"]["sha256"]["app/cli/HellForge.Cli.exe"], "unqualified CLI")
+    got = subprocess.check_output([cli.resolve(strict=True), "mod-hash", "--mod", path.resolve(strict=True)],
+                                  cwd=cli.resolve().parents[2], timeout=120)
+    digest = json.loads(got)["hash"]
+    require(len(digest) == 64 and all(x in "0123456789abcdef" for x in digest), "invalid Forge hash")
+    return digest
+
+
+def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
+    resources = root / "Clonedivers/Resources"
+    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22)]
+    result = deepcopy(bases[-1])
+    require(result["Id"] == "build25480438-r22", "wrong base")
+    result["Id"] = "build25480438-r23"
+    witnesses = {}
+    for art in result["Artifacts"]:
+        mid = art["Id"]
+        if mid not in CHANGES:
+            continue
+        path = package_path(mid, root)
+        name, version, owners, description = CHANGES[mid]
+        check = archive_inputs(path, root / "forge-mods" / name, mid, version)
+        gameplay = "gameplay false" not in art["Source"].lower()
+        require(check["manifest"].get("gameplay", True) is gameplay, f"scope change in {mid}")
+        flag = "gameplay true" if gameplay else "gameplay false, per-player"
+        digest = content_hash(cli, path)
+        require(art["Version"] != version and art["ContentHash"] != digest and art["Sha256"] != sha(path),
+                f"unversioned, repacked or unchanged component {mid}")
+        art.update(Version=version, Url=RELEASE + path.name, Bytes=path.stat().st_size, Sha256=sha(path),
+                   ContentHash=digest, Source=f"{description} ({version}, {flag})")
+        witnesses[mid] = {"owners": owners.split(), "archive": art["Sha256"], "content": digest,
+                          "members": check["members"]}
+    require(witnesses.keys() == CHANGES.keys(), "missing changed component")
+    check_identity(identity(result), [identity(doc) for doc in bases])
+    return result, witnesses
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", required=True, type=Path)
+    parser.add_argument("--out", type=Path, required=True, help="fresh local QA directory")
+    args = parser.parse_args()
+    result, witnesses = generate(args.cli)
+    args.out.mkdir(parents=True, exist_ok=False)
+    for leaf, doc in (("forge-gameplay-build25480438-r23.json", result), ("sources.json", witnesses)):
+        (args.out / leaf).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    print(identity(result), sum(a["Bytes"] for a in result["Artifacts"]))
+
+
+if __name__ == "__main__":
+    main()

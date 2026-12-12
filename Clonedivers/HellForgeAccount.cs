@@ -225,6 +225,24 @@ public sealed class HellForgeAccount
         return path;
     }
 
+    // A cache key is only a partition for reusing an already verified UI review. Include the
+    // sealed capture bytes so an equal-size replacement with a preserved mtime is still new.
+    // A missing platform identity must never inherit the previous user's review or pending work.
+    internal string? ReviewOwner(string? user)
+    {
+        if (string.IsNullOrWhiteSpace(user) || user.Trim() == "0") return null;
+        var identity = (OperatingSystem.IsWindows() ? root.ToUpperInvariant() : root) + "\n" +
+                       user.Trim() + "\n" + (CaptureKey() ?? "absent");
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+    }
+
+    internal string? TryReviewOwner(string? user)
+    {
+        try { return ReviewOwner(user); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        { return null; }
+    }
+
     string? CaptureKey()
     {
         var metadata = Checked(snapshot, "snapshot.json", 64 * 1024);
