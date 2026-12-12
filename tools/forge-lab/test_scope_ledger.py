@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import candidate_catalog
 import package_pins as package
 import scope_ledger as scope
 import qa_manifest as q
@@ -67,6 +68,15 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         self.assertEqual(len(data["packs"]["commandos"]["fromControl"]), 15)
         self.assertEqual(len(data["packs"]["empire"]["fromControl"]), 1)
+
+    def test_integrated_packages_have_a_matching_owner_and_source_test(self):
+        plan = scope.changed_content(self.versions, self.flags)["mods"]
+        self.assertEqual({mid for mid, item in plan.items() if item["fromControl"]}, set(candidate_catalog.CHANGES))
+        for mid, (folder, version, owners, _) in candidate_catalog.CHANGES.items():
+            with self.subTest(component=mid):
+                self.assertEqual(plan[mid]["rows"], owners.split())
+                self.assertEqual(plan[mid]["artifact"]["Version"], version)
+                self.assertIn(f"forge-mods/{folder}/tests/{scope.MOD_TEST[folder]}", plan[mid]["tests"])
 
     def test_flag_omissions_or_prototypes_fail(self):
         for k in self.flags:

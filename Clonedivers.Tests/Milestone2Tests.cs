@@ -478,11 +478,12 @@ internal static class Milestone2Tests
         var changedR23 = new HashSet<string>(StringComparer.Ordinal)
         {
             HellForgePreset.CleanExit, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireTieSwitch,
-            HellForgePreset.EmpireCameraPullback, HellForgePreset.TitanfallWalkerHud,
+            HellForgePreset.EmpireCameraPullback, HellForgePreset.TitanfallWalkerHud, HellForgePreset.LegoCompactLeafWriter,
             HellForgePreset.StarWarsLocalization, HellForgePreset.DedicatedMeleeSlot, HellForgePreset.ChaosInvasions,
             HellForgePreset.FasterCorpseCleanup, "cowboybingus.vanilla-plus-megapack", "local.heavy-seaf-presence"
         };
-        check(r23.Order.SequenceEqual(r22.Order) && r23.Artifacts.Count == r22.Artifacts.Count &&
+        check(changedR23.Count == 12 && r23.Artifacts.Count(a => changedR23.Contains(a.Id)) == 12 &&
+            r23.Order.SequenceEqual(r22.Order) && r23.Artifacts.Count == r22.Artifacts.Count &&
             r22.Artifacts.All(old =>
             {
                 var current = r23.Artifacts.Single(a => a.Id == old.Id);
@@ -491,7 +492,7 @@ internal static class Milestone2Tests
                       current.Version != old.Version && current.Sha256 != old.Sha256 && current.ContentHash != old.ContentHash &&
                       current.Url.StartsWith("https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/", StringComparison.Ordinal)
                     : current == old;
-            }), "r23 updates eleven named components and preserves the eight other rows, opt-outs and load order");
+            }), "r23 updates twelve named components and preserves the seven other rows, opt-outs and load order");
         check(SquadFingerprint.Compute(baselineR21) == "r21-baf2" && SquadFingerprint.Compute(r22) == "r22-269a" &&
               SquadFingerprint.Compute(r23) == "r23-968e", "published, control and candidate squad identities stay distinct");
 

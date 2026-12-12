@@ -131,6 +131,7 @@ COMPONENTS = {
     "empire-atst-writer": "W06 C06",
     "empire-camera-pullback": "W05 W06 C07",
     "empire-lego-yoda": "C04",
+    "lego-compact-leaf-writer": "C06",
     "empire-tie-switch": "C05 W01",
     "faster-corpse-cleanup": "R04 G03",
     "heavy-seaf-presence": "R01 R02 R04 R05 W01 W02 W05",
@@ -146,6 +147,7 @@ MOD_TEST = {
     "dedicated-melee-slot": "melee_slot_test.c", "empire-atst-writer": "test_empire_atst_writer.c",
     "empire-camera-pullback": "camera_pullback_test.c", "empire-lego-yoda": "yoda_test.c",
     "empire-tie-switch": "tie_test.c", "faster-corpse-cleanup": "corpse_cleanup_test.c",
+    "lego-compact-leaf-writer": "coop_writer_test.c",
     "heavy-seaf-presence": "heavy_seaf_test.cpp", "starwars-localization": "starwars_localization_test.c",
     "titanfall-walker-hud": "titanfall_hud_test.c", "vpm-compat": "colors_disable_test.c",
 }
