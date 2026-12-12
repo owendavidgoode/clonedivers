@@ -21,6 +21,11 @@ INTRO_AUDIO = 0x27D6E984491581B2, V.STREAM
 INTRO_BANK = 0xE8C7DA3561BEE799, V.BANK
 RELAY_BANK = 0xE8A04C9D4EC99F36, V.BANK
 HMG_BANK = 0x9FBB55F24F28CA7B, V.BANK
+CAPTIONS = 0x1C978E745545D8AE, 0x0D972BAB10B40FD3
+CAPTION_HASH = {
+    False: "07d5d27eaeefcb16a24f0fe50ad1ea93efff298f069b6e968dfbdd83c4010e11",
+    True: "3e673bef8d1f0dbd2164e120e8ab72acebe000225895e16297e73c024228270a",
+}
 PICKER = 0x7C7587B563F10985, 0x0D972BAB10B40FD3
 SLOTS = (1849445015, 1048652091, 2441287808, 3149181118)
 TUNED = (343577731, 29742087, 16176572, 32541924, 430289425)
@@ -42,6 +47,16 @@ DOME = {
 }
 TINTS = {0x4D66532712E63799: 1484, 0x2186E5B4FC0374BE: 1292, 0x288933897138A1F0: 704, 0x7AA7D0DDCF913278: 712}
 CRIMSON = {k: V.murmur64(f"content/empire_r58/fx12/materials/{k:016x}_crimson") for k in TINTS}
+FX12_PACKAGE = 0xFE0DB34AC2B9AC61, 0xAD9C6D9ED1E5E77A
+TEXTURE = 0xCD4238C6A0C69E32
+FX12_TEXTURES = {
+    0x4D66532712E63799: (0xC50E6CB73384E90A, 0xB08A6CA79C87B378, 0xE079507242AA556A),
+    0x2186E5B4FC0374BE: (0x3516EACAE65D8D75, 0xE06923386F98966A, 0xF71196DB27B52A25, 0xC985B6D27A2CF931),
+    0x288933897138A1F0: (0x300A2845E596815E, 0xBBB618745407CFB6),
+    0x7AA7D0DDCF913278: (0x3B954D48597D6083, 0xDCB13BA86714ED32),
+}
+PRIVATE_TEX = {key: V.murmur64(f"content/empire_r58/fx12/textures/{key:016x}")
+               for textures in FX12_TEXTURES.values() for key in textures}
 # Hash the logical BINK and WEM extents, excluding alignment and adjacent assets.
 FILM = {
     False: ("df091b53441b89214c294f9c043a04ba87745a7ac73816fe1776e1fa5ffe2368",
@@ -121,7 +136,33 @@ def validate_dome(resources, empire):
     return colors
 
 
-def selection_summary(resources, empire):
+def relay_textures(resources, empire):
+    if empire:
+        package = resources[FX12_PACKAGE]
+        require(V.sha256_bytes(package) == "708fa3d02f82d449024d359866cadf880ddfce4609593642396d9fd1ca53c210",
+                "Unreviewed FX-12 package")
+        entries = set(struct.iter_unpack("<QQ", package[16:]))
+        expected = {(PARTICLES, k) for k in DOME} | {(MATERIAL, k) for k in CRIMSON.values()}
+        expected.update((TEXTURE, k) for k in PRIVATE_TEX.values())
+        require(expected | {RELAY_BANK[::-1]} <= entries, "Missing FX-12 visual or audio dependency")
+    else:
+        require(FX12_PACKAGE not in resources and not any((k, MATERIAL) in resources for k in CRIMSON.values()),
+                "Unexpected Empire FX-12 override in Clones")
+    textures = {}
+    for material, keys in FX12_TEXTURES.items():
+        data = resources[CRIMSON[material] if empire else material, MATERIAL]
+        count, = struct.unpack_from("<I", data, 64)
+        mapped = tuple(PRIVATE_TEX[k] if empire else k for k in keys)
+        require(count == len(mapped) and struct.unpack_from(f"<{count}Q", data, 136+4*count) == mapped,
+                "FX-12 texture bindings changed")
+        for original, key in zip(keys, mapped):
+            parts = resources[key, TEXTURE]
+            require(parts[0][192:196] == b"DDS " and parts[2], "Missing FX-12 texture data")
+            textures[f"{original:016x}"] = [V.sha256_bytes(p) for p in parts]
+    return textures
+
+
+def intro_summary(resources, empire):
     movie, audio = resources[MOVIE], resources[INTRO_AUDIO]
     require((V.sha256_bytes(movie), V.sha256_bytes(audio)) == FILM[empire], "Movie/audio pair changed")
     frames, num, den = struct.unpack_from("<I", movie, 8)[0], *struct.unpack_from("<II", movie, 28)
@@ -129,6 +170,31 @@ def selection_summary(resources, empire):
     intro = graph["sounds_by_oid"][628788775]
     require(intro["src_id"] == 193288922 and intro["bits"] & 1 and intro["stype"] in (1, 2),
             "Intro sound route changed")
+    require(movie[:4] == b"KB2n" and struct.unpack_from("<I", movie, 4)[0] + 8 == len(movie)
+            and struct.unpack_from("<2I", movie, 20) == (1920, 1080) and num == 24 and den == 1
+            and frames == (912 if empire else 1824), "Wrong Bink movie timing")
+    require(V.sha256_bytes(resources[INTRO_BANK]) == "1121100ad0ee7c49ce4bbb3f8e5dcba916d96bc54d76ae8770d7007b5512abf8"
+            and V.murmur64("content/audio/us/193288922") == INTRO_AUDIO[0]
+            and 628788775 in V.B.event_media_sounds(212772244, graph["events"], graph["play_actions"],
+                                                     graph["children_of"], graph["sounds_by_oid"]),
+            "Intro Wwise event no longer reaches its soundtrack")
+    seconds = V.voice_seconds(audio)
+    require(seconds and abs(seconds - frames*den/num) < den/num, "Movie and WEM lengths differ")
+    captions = resources[CAPTIONS]
+    n, lang = struct.unpack_from("<II", captions, 8)
+    require(lang == 0x03F97B57 and n <= (len(captions)-16)//8, "Wrong caption table")
+    ids = struct.unpack_from(f"<{n}I", captions, 16)
+    require(ids.count(0xE7E443A0) == 1, "Missing or duplicate recruitment key")
+    offset, = struct.unpack_from("<I", captions, 16+4*(n+ids.index(0xE7E443A0)))
+    caption = captions[offset:captions.index(b"\0", offset)]
+    require(V.sha256_bytes(caption) == CAPTION_HASH[empire], "Unexpected underlying timed caption")
+    return dict(movieSeconds=frames*den/num, filmPair=FILM[empire], frames=frames, fps=num/den,
+                wemSeconds=seconds, eventId=212772244, soundId=628788775, mediaId=193288922,
+                recruitmentTextPresent=True, captionSha256=CAPTION_HASH[empire],
+                liveCaptionSuppressionVerified=False)
+
+
+def selection_summary(resources, empire):
     data = resources[PICKER]
     n, lang = struct.unpack_from("<II", data, 8)
     require(lang == 0x03F97B57, "Wrong text language")
@@ -138,9 +204,9 @@ def selection_summary(resources, empire):
     labels = [text[k] for k in SLOTS]
     require(V.sha256_bytes(resources[RELAY_BANK]) == "f2aec2edce8c9f35cc02a8dc053d58080d236820fecb1a742a01e183cd37c4de",
             "Relay calibration bank changed")
-    return dict(movieSeconds=frames*den/num, filmPair=FILM[empire], domeRGB=validate_dome(resources, empire),
-                archiveVoicePicker=labels, needsSlot4Bridge=empire and "death trooper" in labels[3].lower(),
-                recruitmentTextPresent=bool(text.get(0xE7E443A0)), hmg=hmg_events(resources[HMG_BANK], empire))
+    return dict(**intro_summary(resources, empire), domeRGB=validate_dome(resources, empire),
+                relayTextures=relay_textures(resources, empire), archiveVoicePicker=labels, needsSlot4Bridge=empire and "death trooper" in labels[3].lower(),
+                hmg=hmg_events(resources[HMG_BANK], empire))
 
 
 def catalog_content(entry, roots, peaks, out):
@@ -149,8 +215,10 @@ def catalog_content(entry, roots, peaks, out):
     pack = json.loads(path.read_bytes())["pack"]
     empire = any("empire" in f["modes"] for f in pack["files"])
     prefix = "empire" if empire else "clones"
-    wanted = {MOVIE, INTRO_AUDIO, INTRO_BANK, RELAY_BANK, HMG_BANK, PICKER}
+    wanted = {MOVIE, INTRO_AUDIO, INTRO_BANK, RELAY_BANK, HMG_BANK, PICKER, CAPTIONS}
     wanted.update((k, PARTICLES) for k in DOME)
+    wanted.add(FX12_PACKAGE)
+    wanted.update((k, TEXTURE) for k in (*PRIVATE_TEX, *PRIVATE_TEX.values()))
     wanted.update((k, MATERIAL) for k in (*CRIMSON.values(), *TINTS))
     mains = {f["sha256"]: f["size"] for f in pack["files"] if f["name"].split("_")[-1].isdigit()}
     paths = V.resolve_blob_index(mains, roots)
@@ -180,7 +248,20 @@ def catalog_content(entry, roots, peaks, out):
                         key=lambda x: int(x["name"].split("_")[-1])):
             for row in tables[f["sha256"]]:
                 key = row[:2]
-                if key == GONK:
+                if key[1] == TEXTURE:
+                    if empire and key[0] not in PRIVATE_TEX.values():
+                        continue
+                    require((key[0] in PRIVATE_TEX.values()) == empire, "Wrong mode for FX-12 texture")
+                    parts = []
+                    for i, suffix in enumerate(("", ".stream", ".gpu_resources")):
+                        src = by_name[f["name"] + suffix]
+                        if row[7+i]:
+                            streams[src["sha256"]] = src["size"]
+                            parts.append((src["sha256"], row[2+i], row[7+i]))
+                        else:
+                            parts.append(None)
+                    ref = tuple(parts)
+                elif key == GONK:
                     src = by_name[f["name"] + ".gpu_resources"]
                     streams[src["sha256"]] = src["size"]
                     ref = src["sha256"], row[4], row[9]
@@ -214,7 +295,8 @@ def catalog_content(entry, roots, peaks, out):
 
     evidence = {}
     for sig, key in stack_index.items():
-        raw = {k: read_extent(*ref) for k, (ref, owner) in sig}
+        raw = {k: (tuple(read_extent(*p) if p else b"" for p in ref) if k[1] == TEXTURE else read_extent(*ref))
+               for k, (ref, owner) in sig}
         if require_delta:
             require(V.sha256_bytes(raw[EWEB_LOADOUT]) == "7e9c0e41bf5b7c158ed23a70e0e1678bb8070bcdff05288e2d207073194ff0c0"
                     and V.sha256_bytes(raw[EWEB]) == "20c746fddd887a9cbcb47ecd5e24326997d0d69dfc85bbac8039add29300059b"
@@ -225,7 +307,8 @@ def catalog_content(entry, roots, peaks, out):
                 tier = selector.split("/")[0]
                 require(V.sha256_bytes(raw[GONK]) == GONK_GPU.get(tier, GONK_GPU["default"]),
                         "Wrong Gonk geometry")
-        sources = {f"{k[0]:016x}": {"patch": owner, "sha256": V.sha256_bytes(raw[k])} for k, (ref, owner) in sig}
+        sources = {f"{k[0]:016x}": {"patch": owner, "sha256": V.sha256_bytes(b"".join(raw[k]) if k[1] == TEXTURE else raw[k])}
+                   for k, (ref, owner) in sig}
         evidence[key] = dict(selection_summary(raw, empire), winners=sources, privateEweb=require_delta,
                              atmosphereOwners=owners if empire else {}, gonkGeometry=V.sha256_bytes(raw[GONK]))
     coverage = {}
@@ -268,6 +351,12 @@ def main():
         report = catalog_content(catalog, args.blob_root, peaks, args.out)
         reports[catalog["version"]] = report
         print(catalog["version"], len(report["selectors"]), "selectors", len(report["variants"]), "variants", flush=True)
+    by_tier = {}
+    for pack in reports.values():
+        for selector, row in pack["selectors"].items():
+            tier = selector.split("/")[0]
+            textures = pack["variants"][row["content"]]["relayTextures"]
+            require(by_tier.setdefault(tier, textures) == textures, f"FX-12 texture mismatch at {tier}")
     (args.out / "content.json").write_text(json.dumps({"packs": reports, "runtimeAccepted": False}, indent=2),
                                            encoding="utf-8")
 

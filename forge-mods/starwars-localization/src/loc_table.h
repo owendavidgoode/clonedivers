@@ -486,8 +486,8 @@ static inline int SwLocIsProtectedAcrossBases(uint32_t id, const SwRawTextView* 
  *  - Protected Forge Credits & WARBOND LOCKED IDs across `protected_bases` are NEVER overridden.
  *  - When `skip_if_equal_in_bases` != 0 (unclobbered pack already topmost), curated entries already byte-identical
  *    to the topmost pack's text are omitted so no redundant overrides are held. */
-static inline int SwLocApplyCuratedOverrides(
-    SwLocMode mode,
+static inline int SwLocMergeOverrides(
+    const SwCuratedOverride* curated, uint32_t curated_count,
     const SwRawTextView* protected_bases,
     uint32_t protected_base_count,
     int skip_if_equal_in_bases,
@@ -496,8 +496,6 @@ static inline int SwLocApplyCuratedOverrides(
     uint32_t* io_preserved_fc)
 {
     if (out_curated_applied != NULL) *out_curated_applied = 0u;
-    const SwCuratedOverride* curated = NULL;
-    uint32_t curated_count = SwLocGetCuratedSpan(mode, &curated);
     if (curated == NULL || curated_count == 0u) return 0;
 
     /* Pass 1: compute exact merged entry count and string pool size. */
@@ -614,6 +612,21 @@ static inline int SwLocApplyCuratedOverrides(
     io_tbl->pool_size = merged_pool;
     if (out_curated_applied != NULL) *out_curated_applied = applied;
     return 0;
+}
+
+static inline int SwLocApplyCuratedOverrides(
+    SwLocMode mode,
+    const SwRawTextView* protected_bases,
+    uint32_t protected_base_count,
+    int skip_if_equal_in_bases,
+    SwLocTable* io_tbl,
+    uint32_t* out_curated_applied,
+    uint32_t* io_preserved_fc)
+{
+    const SwCuratedOverride* curated = NULL;
+    uint32_t count = SwLocGetCuratedSpan(mode, &curated);
+    return SwLocMergeOverrides(curated, count, protected_bases, protected_base_count,
+                               skip_if_equal_in_bases, io_tbl, out_curated_applied, io_preserved_fc);
 }
 
 /* Builds sorted diff table across N (pack_views[k] - base_views[k]) pairs while preserving every HellForge
@@ -771,6 +784,7 @@ typedef struct SwPatchCandidate {
 } SwPatchCandidate;
 
 #include "intro_caption.h"
+#include "pilot_captions.h"
 
 static int SwLocCmpPatch(const void* a, const void* b) {
     const SwPatchCandidate* pa = (const SwPatchCandidate*)a;
@@ -876,6 +890,8 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
         if (top_mode != SW_LOC_MODE_NONE) {
             int cur_rc = SwLocApplyCuratedOverrides(
                 top_mode, base_set.views, base_set.count, 1, out, &report->curated_applied, &report->preserved_forge_credits);
+            if (cur_rc == 0) cur_rc = SwLocApplyPilotCaptions(
+                list, count, base_set.views, base_set.count, base_set.views, base_set.count, out, report);
             if (cur_rc == 0) SwLocGuardNarration(list, count, out, report);
             SwLocFreeSet(&base_set);
             free(list);
@@ -957,6 +973,8 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
     if (build_rc == 0 && report->mode != SW_LOC_MODE_NONE) {
         build_rc = SwLocApplyCuratedOverrides(
             report->mode, base_set.views, base_set.count, 0, out, &report->curated_applied, &report->preserved_forge_credits);
+        if (build_rc == 0) build_rc = SwLocApplyPilotCaptions(
+            list, count, matched_packs, matched_pairs, base_set.views, base_set.count, out, report);
         if (build_rc == 0) SwLocGuardNarration(list, count, out, report);
     }
 

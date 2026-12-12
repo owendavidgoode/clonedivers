@@ -541,6 +541,26 @@ int main(int argc, char** argv) {
     }
     /* Optional verified launcher outputs are read only. Synthetic fixtures
      * remain in the separate, newly created test directory. */
+    char caption[256];
+    CHECK(SwLocPilotLine("{0.00->3.77}LAAT-1 for Clone Troopers.", "{0.00->3.77}", caption, sizeof caption)
+          && !strcmp(caption, "{0.00->3.77}Pelican 1 for Helldivers."), "ship-first timing preserved");
+    CHECK(SwLocPilotLine("{0.00->3.51}Clone Troopers, LAAT-1!", "{0.00->3.51}", caption, sizeof caption)
+          && !strcmp(caption, "{0.00->3.51}Helldivers, Pelican 1!"), "actor-first timing preserved");
+    CHECK(!SwLocPilotLine("Clone Troopers LAAT-1", "{0.00->3.51}", caption, sizeof caption), "non-timed labels preserved");
+    CHECK(!SwLocPilotLine("{0.00->3.51}Clone Troopers, LAAT-1!", "{0.00->3.77}", caption, sizeof caption),
+          "other timing untouched");
+    CHECK(!SwLocPilotLine("{0.00->3.51}Clone Troopers, LAAT-1!", "{0.00->3.51}", caption, 2), "bounded caption");
+    CHECK(!SwLocPilotLine("{0.00->3.51}Clone Troopers, LAAT-1 LAAT-1!", "{0.00->3.51}", caption, sizeof caption),
+          "ambiguous ship suppressed");
+    const uint32_t pilots[] = {0x3163F674u, 0xA70B2295u, 0xF4462291u};
+    const char* old = getenv("SW_LOC_CLONES_OLD_EXPORT");
+    if (old && *old) {
+        SwLocTable table;
+        SwLocLoadReport report;
+        CHECK(SwLocLoadFromDataDir(old, &table, &report) == 0, "r30 negative control loads");
+        for (int j = 0; j < 3; ++j) CHECK(!SwLocLookup(&table, pilots[j]), "r30 override prevents pilot correction");
+        SwLocFreeTable(&table);
+    }
     const char* vars[] = { "SW_LOC_CLONES_EXPORT", "SW_LOC_EMPIRE_EXPORT" };
     for (int i = 0; i < 2; ++i) {
         const char* path = getenv(vars[i]);
@@ -555,6 +575,11 @@ int main(int argc, char** argv) {
             CHECK(voice && !strcmp(voice, "Imperial Voice 4"), "launcher Imperial slot 4 picker corrected");
             CHECK(upper && !strcmp(upper, "IMPERIAL VOICE 4"), "launcher Imperial uppercase picker corrected");
             CHECK(!SwLocLookup(&tbl, 0x83D0BBDCu) && !SwLocLookup(&tbl, 0x3DEB1116u), "unrelated armor labels preserved");
+        }
+        for (int j = 0; j < 3; ++j) {
+            const char* pilot = SwLocLookup(&tbl, pilots[j]);
+            CHECK(i ? !pilot : pilot && strstr(pilot, "Helldivers") && strstr(pilot, "Pelican 1")
+                  && !strstr(pilot, "LAAT-1") && !strstr(pilot, "Clone Troopers"), "only r31 fallback captions change");
         }
         const char* line = SwLocLookup(&tbl, SW_LOC_INTRO_ID);
         CHECK(line && !*line, "exact matching replacement suppresses recruitment narration");

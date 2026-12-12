@@ -9,17 +9,9 @@
 #define SW_LOC_MOVIE_NAME 0xC4038098EC6384ABULL
 #define SW_LOC_MOVIE_TYPE 0x5EE65304478F8DB5ULL
 
-static int SwLocKnownMovie(const char* patch, uint64_t offset, uint32_t length, SwLocMode mode) {
-    const char* expected = NULL;
-    if (mode == SW_LOC_MODE_CLONES && length == 75998476u)
-        expected = "df091b53441b89214c294f9c043a04ba87745a7ac73816fe1776e1fa5ffe2368";
-    if (mode == SW_LOC_MODE_EMPIRE && length == 34746932u)
-        expected = "90fc8df0abfee0891ed6329b0ee2c3fd6e9ebf5b33b97d4ca498e9b742ec849e";
+static int SwLocKnownExtent(const char* path, uint64_t offset, uint32_t length, const char* expected) {
     if (!expected || offset > INT64_MAX - length) return 0;
-    char companion[MAX_PATH + 8];
-    int n = snprintf(companion, sizeof companion, "%s.stream", patch);
-    if (n < 0 || (size_t)n >= sizeof companion) return 0;
-    FILE* stream = fopen(companion, "rb");
+    FILE* stream = fopen(path, "rb");
     if (!stream) return 0;
 
     /* Keep the standard ModKit link line. BCrypt is provided by Windows. */
@@ -61,6 +53,19 @@ static int SwLocKnownMovie(const char* patch, uint64_t offset, uint32_t length, 
     }
     fclose(stream);
     return matched;
+}
+
+static int SwLocKnownMovie(const char* patch, uint64_t offset, uint32_t length, SwLocMode mode) {
+    const char* expected = NULL;
+    if (mode == SW_LOC_MODE_CLONES && length == 75998476u)
+        expected = "df091b53441b89214c294f9c043a04ba87745a7ac73816fe1776e1fa5ffe2368";
+    if (mode == SW_LOC_MODE_EMPIRE && length == 34746932u)
+        expected = "90fc8df0abfee0891ed6329b0ee2c3fd6e9ebf5b33b97d4ca498e9b742ec849e";
+    if (!expected || offset > INT64_MAX - length) return 0;
+    char companion[MAX_PATH + 8];
+    int n = snprintf(companion, sizeof companion, "%s.stream", patch);
+    if (n < 0 || (size_t)n >= sizeof companion) return 0;
+    return SwLocKnownExtent(companion, offset, length, expected);
 }
 
 /* 0 = absent, 1 = recognized, -1 = unknown winner or unreadable directory. */
