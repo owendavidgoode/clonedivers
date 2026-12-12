@@ -22,7 +22,7 @@ internal static class AccessibilityIntegrationTests
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
             new object[] { (Func<Task>)(() => { invoked++; return Task.CompletedTask; }) }, null)!;
         check(card.Focusable, "performance/Advanced action cards participate in keyboard focus navigation");
-        check(card.FocusAdorner != null, "action cards provide a visible keyboard focus adorner");
+        check(card.FocusAdorner == null, "action cards suppress the detached overlay and draw focus on the control");
         void Press(Avalonia.Input.Key key, KeyModifiers modifiers = KeyModifiers.None) => card.RaiseEvent(
             new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers });
         void Release(Avalonia.Input.Key key) => card.RaiseEvent(

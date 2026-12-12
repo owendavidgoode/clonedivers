@@ -62,6 +62,7 @@ internal static class LauncherUiFixture
                     await Exercise(window, preview);
                     await DelayedSettings();
                     await AccessibleSelections();
+                    await KeyboardReentry(output);
                     StaleDrawerActions();
                     await Highlights();
                     await SessionTransitions();
@@ -403,6 +404,184 @@ internal static class LauncherUiFixture
         }
     }
 
+
+    // Inspect the keyboard ring itself. A control can be focused while its
+    // outline is incorrectly rendered at the origin of the window.
+    static bool HasLightEdge(System.Drawing.Bitmap image, double scale, double x, double y, double width)
+    {
+        int first = (int)Math.Ceiling((x + 14) * scale);
+        int end = (int)Math.Floor((x + width - 14) * scale);
+        if (first < 0 || end > image.Width || first >= end) return false;
+        for (int line = (int)Math.Floor((y + 1) * scale); line < (y + 7) * scale; line++)
+        {
+            if (line < 0 || line >= image.Height) continue;
+            int light = 0;
+            for (int i = first; i < end; i++)
+            {
+                var p = image.GetPixel(i, line);
+                if (p.R > 210 && p.G > 210 && p.B > 210) light++;
+            }
+            if (light >= 0.8 * (end - first)) return true;
+        }
+        return false;
+    }
+
+    static async Task KeyboardReentry(string output)
+    {
+        static async Task Drain() => await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        static void Click(Button b) => b.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        static void Trace(ForgeShellWindow w, Avalonia.Controls.Control c, string label) =>
+            Console.WriteLine($"FOCUS {label} active={w.IsActive} focused={c.IsFocused} visible={c.IsEffectivelyVisible} " +
+                $"enabled={c.IsEffectivelyEnabled} scale={w.RenderScaling} bounds={c.Bounds} window={w.Bounds.Size}");
+
+        var host = DispatchProxy.Create<IForgeUiHost, OfflineHost>();
+        var proxy = (OfflineHost)host;
+        var diag = await host.GetDiagnosticsAsync();
+        var held = new TaskCompletionSource<ForgeDiagnosticsState>();
+        proxy.Diagnostics = held.Task;
+        var settings = new ForgeShellWindow(host, "settings");
+        try
+        {
+            settings.Show();
+            await Drain();
+            var close = Field<Button>(settings, "settingsCloseButton");
+            var sound = Field<Avalonia.Controls.CheckBox>(settings, "settingsSfxCheck");
+            var path = Field<TextBlock>(settings, "settingsInstallPath");
+            var copy = Field<Button>(settings, "settingsCopyReportButton");
+            // Ghost buttons animate their border for 150 ms.
+            for (int i = 0; i < 30 && (!close.IsFocused || !Equals(close.BorderBrush, ForgeTheme.TextPrimary)); i++)
+                await Task.Delay(25);
+            Trace(settings, close, "initial-settings");
+            Check(settings.IsSettingsOpen && !copy.IsEnabled && path.Text == "Loading diagnostics…" &&
+                  sound.IsChecked == host.GetHomeState().SoundEffectsEnabled, "initial Settings loads before diagnostics complete");
+            Check(close.IsFocused && Equals(close.BorderBrush, ForgeTheme.TextPrimary) && close.BorderThickness.Left > 0,
+                "initial Settings close has a visible focus outline");
+            sound.Focus(NavigationMethod.Tab);
+            sound.IsChecked = false;
+            Trace(settings, sound, "muted-while-loading");
+            Check(sound.IsFocused && !host.GetHomeState().SoundEffectsEnabled, "mute can change during the initial request");
+            held.SetResult(diag with { InstallRoot = "initial", SoundEffectsEnabled = true });
+            await Drain();
+            Check(path.Text == "initial" && copy.IsEnabled && sound.IsChecked == false && sound.IsFocused,
+                "completed diagnostics preserve current mute and focus");
+            settings.HandleShortcutKey(Key.Escape);
+            var opener = Field<Button>(settings, "settingsButton");
+            opener.Focus(NavigationMethod.Tab);
+            proxy.Diagnostics = Task.FromResult(diag with { InstallRoot = "reopened" });
+            Click(opener);
+            await Drain();
+            Trace(settings, close, "reopened-settings");
+            Check(path.Text == "reopened" && sound.IsChecked == false && close.IsFocused &&
+                  settings.HandleShortcutKey(Key.Escape) && opener.IsFocused, "settings reopen preserves mute and returns focus");
+        }
+        finally { settings.Close(); }
+
+        var preview = new PreviewForgeHost("home-clones");
+        var w = new ForgeShellWindow(preview) { Width = 760, Height = 420 };
+        try
+        {
+            w.Show();
+            await Drain();
+            var open = Field<Button>(w, "customizeOpenButton");
+            var drawer = Field<Avalonia.Controls.Grid>(w, "customizeOverlay");
+            var low = Field<Dictionary<string, Border>>(w, "tierRows")[PerformanceTierAdvisor.Low512];
+            var advanced = Field<Border>(w, "advancedHeaderBorder");
+            var view = Field<ScrollViewer>(w, "drawerScrollViewer");
+            void Open()
+            {
+                open.Focus(NavigationMethod.Tab);
+                Click(open);
+            }
+            async Task Reset()
+            {
+                if (w.IsCustomizeOpen) w.HandleShortcutKey(Key.Escape);
+                await preview.SetPerformanceTierAsync(PerformanceTierAdvisor.High);
+                await Drain();
+                Open();
+                await Drain();
+            }
+            bool Unchanged() => preview.GetHomeState().PerformanceTier == PerformanceTierAdvisor.High;
+            await Reset();
+            var peer = (Avalonia.Automation.Provider.IInvokeProvider)
+                Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(low)!;
+            low.Focus(NavigationMethod.Tab);
+            Check(low.IsFocused && drawer.IsKeyboardFocusWithin, "focused tier before posting automation");
+            Trace(w, low, "queued-before-close");
+            peer.Invoke();
+            w.HandleShortcutKey(Key.Escape);
+            await Drain();
+            Trace(w, open, "returned-after-close");
+            Check(!drawer.IsVisible && open.IsFocused && Unchanged(), "hidden tier callback cannot commit after Escape");
+            await Reset();
+            peer.Invoke();
+            w.HandleShortcutKey(Key.Escape);
+            Open();
+            await Drain();
+            Check(drawer.IsKeyboardFocusWithin && Unchanged(), "same tier control reopened before dispatch rejects old work");
+            await Reset();
+            peer.Invoke();
+            drawer.IsEnabled = false;
+            drawer.IsEnabled = true;
+            await Drain();
+            Check(Unchanged(), "suspended and resumed drawer rejects queued work");
+            await Reset();
+            peer.Invoke();
+            await Drain();
+            Check(preview.GetHomeState().PerformanceTier == PerformanceTierAdvisor.Low512, "fresh visible tier invocation works");
+            advanced.BringIntoView();
+            advanced.Focus(NavigationMethod.Tab);
+            await Drain();
+            Check(advanced.IsFocused, "Advanced has keyboard focus before activation");
+            Trace(w, advanced, "advanced-before");
+            foreach (var state in new[] { "Expanded", "Collapsed" })
+            {
+                advanced.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+                await Drain();
+                await w.RenderSnapshotAsync(Path.Combine(output, "focus"), state, [1, 1.5, 2]);
+                Trace(w, advanced, state);
+                var at = advanced.TranslatePoint(default, w);
+                foreach (var (scale, tag) in new[] { (1d, 100), (1.5, 150), (2d, 200) })
+                {
+                    using var image = new System.Drawing.Bitmap(Path.Combine(output, "focus", $"{state}-{tag}pct.png"));
+                    Check(at is { } posInWindow && HasLightEdge(image, scale, posInWindow.X, posInWindow.Y, advanced.Bounds.Width)
+                        && !HasLightEdge(image, scale, 0, 0, 275), $"{state} {tag}% keyboard outline tracks the card at {at}");
+                }
+                var pos = advanced.TranslatePoint(default, view);
+                Check(advanced.IsFocused && advanced.IsEffectivelyVisible && advanced.Bounds.Height > 0 && view.Bounds.Height > 0 &&
+                      pos is { } p && p.Y >= -1 && p.Y + advanced.Bounds.Height <= view.Bounds.Height + 1,
+                      $"keyboard focus stays within compact scroll region when {state} at {pos}");
+                Check(Avalonia.Automation.Peers.ControlAutomationPeer.CreatePeerForElement(advanced)?.GetItemStatus() == state,
+                    $"Advanced exposes {state} to assistive technology");
+            }
+            low.Focus(NavigationMethod.Tab);
+            await Drain();
+            Trace(w, low, "focus-left-advanced");
+            await w.RenderSnapshotAsync(Path.Combine(output, "focus"), "Transferred", [1]);
+            using (var image = new System.Drawing.Bitmap(Path.Combine(output, "focus", "Transferred-100pct.png")))
+            {
+                Check(low.IsFocused && low.TranslatePoint(default, w) is { } tierPoint &&
+                      HasLightEdge(image, 1, tierPoint.X, tierPoint.Y, low.Bounds.Width),
+                      "selected tier gains keyboard outline");
+                Check(!advanced.IsFocused && advanced.TranslatePoint(default, w) is { } advancedPoint &&
+                      advancedPoint.Y > 0 && advancedPoint.Y + 7 < image.Height &&
+                      !HasLightEdge(image, 1, advancedPoint.X, advancedPoint.Y, advanced.Bounds.Width),
+                      "Advanced loses keyboard outline when focus moves to the selected tier");
+            }
+            Check(w.HandleShortcutKey(Key.Escape) && open.IsFocused, "keyboard dismissal restores the compact drawer opener");
+            await Reset();
+            peer.Invoke();
+            drawer.IsVisible = false;
+            await Drain();
+            Check(Unchanged(), "hidden ancestor alone blocks posted work");
+            drawer.IsVisible = true;
+            await Drain();
+            peer.Invoke();
+            await Drain();
+            Check(preview.GetHomeState().PerformanceTier == PerformanceTierAdvisor.Low512,
+                "same control works when visible and explicitly requested again");
+        }
+        finally { w.Close(); }
+    }
 
     static async Task DelayedSettings()
     {

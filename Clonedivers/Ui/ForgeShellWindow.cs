@@ -13,6 +13,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 
 namespace Clonedivers.Ui;
 
@@ -213,7 +214,7 @@ public sealed class ForgeShellWindow : Window
     readonly Dictionary<string, Border> tierDots = new();
     readonly Dictionary<string, Border> tierRecPills = new();
 
-    readonly Border advancedHeaderBorder;
+    readonly ActionCardBorder advancedHeaderBorder;
     readonly TextBlock advancedHeaderLabel = ForgeTheme.Label("Advanced ▸", 12.5, ForgeTheme.TextPrimary, FontWeight.Bold, wrap: false);
     readonly TextBlock advancedHeaderHint = ForgeTheme.Label("Enemy Mix · Extras · Host Rules", 11, ForgeTheme.TextSecondary, wrap: false);
     readonly StackPanel advancedBodyPanel = new() { Spacing = 10, IsVisible = false, Margin = new Thickness(0, 4, 0, 0) };
@@ -492,7 +493,7 @@ public sealed class ForgeShellWindow : Window
                 RefreshAll();
                 Dispatcher.UIThread.Post(() => drawerScrollViewer?.ScrollToEnd(), DispatcherPriority.Loaded);
             }
-            else if (initialOverlay == "settings") { showingSettings = true; _ = LoadSettingsDiagnosticsAsync(); }
+            else if (initialOverlay == "settings") _ = OpenSettingsAsync();
             else if (initialOverlay == "whats-new") { _ = OpenWhatsNewAsync(AppInfo.Version); }
             RefreshAll();
             await host.InitializeAsync();
@@ -878,9 +879,7 @@ public sealed class ForgeShellWindow : Window
         settingsButton.Click += async (_, _) =>
         {
             UiSoundEffects.PlayButtonBlip();
-            showingSettings = true;
-            settingsOverlay.IsVisible = true;
-            await LoadSettingsDiagnosticsAsync();
+            await OpenSettingsAsync();
         };
 
         var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, VerticalAlignment = VerticalAlignment.Center };
@@ -1716,10 +1715,20 @@ public sealed class ForgeShellWindow : Window
         UiSoundEffects.PlayButtonBlip();
         showingAdvanced = !showingAdvanced;
         RefreshCustomizeDrawer();
-        if (showingAdvanced)
-            Dispatcher.UIThread.Post(() => drawerScrollViewer?.ScrollToEnd(), DispatcherPriority.Loaded);
-        else
-            Dispatcher.UIThread.Post(() => drawerScrollViewer?.ScrollToHome(), DispatcherPriority.Loaded);
+        var expanded = showingAdvanced;
+        var keepFocus = advancedHeaderBorder.IsFocused;
+        var generation = advancedHeaderBorder.Generation;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (generation != advancedHeaderBorder.Generation || expanded != showingAdvanced ||
+                !advancedHeaderBorder.IsEffectivelyVisible || !advancedHeaderBorder.IsEffectivelyEnabled) return;
+            if (keepFocus)
+            {
+                if (advancedHeaderBorder.IsFocused) advancedHeaderBorder.BringIntoView();
+            }
+            else if (expanded) drawerScrollViewer?.ScrollToEnd();
+            else drawerScrollViewer?.ScrollToHome();
+        }, DispatcherPriority.Loaded);
         return Task.CompletedTask;
     }
 
@@ -2481,6 +2490,13 @@ public sealed class ForgeShellWindow : Window
         return saved?.TryGetLocalPath();
     }
 
+    Task OpenSettingsAsync()
+    {
+        showingSettings = true;
+        settingsOverlay.IsVisible = true;
+        return LoadSettingsDiagnosticsAsync();
+    }
+
     int diagnosticsRequest;
 
     async Task LoadSettingsDiagnosticsAsync()
@@ -2846,6 +2862,7 @@ public sealed class ForgeShellWindow : Window
 
             bool showAdv = isRegular || showingAdvanced;
             advancedHeaderLabel.Text = showAdv ? "Advanced ▾" : "Advanced ▸";
+            AutomationProperties.SetItemStatus(advancedHeaderBorder, showAdv ? "Expanded" : "Collapsed");
             advancedHeaderBorder.BorderBrush = showAdv ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
             advancedBodyPanel.IsVisible = showAdv;
 
@@ -3247,15 +3264,28 @@ public sealed class ForgeShellWindow : Window
     {
         readonly Func<Task> onInvoke;
         bool spacePressed;
+        int generation;
+        public int Generation => Volatile.Read(ref generation);
+
+        void InvalidatePendingActions()
+        {
+            spacePressed = false;
+            Interlocked.Increment(ref generation);
+        }
+
+        void TrackPresentation(object? sender, AvaloniaPropertyChangedEventArgs e)
+        {
+            if (e.Property == IsVisibleProperty || e.Property == IsEffectivelyEnabledProperty) InvalidatePendingActions();
+        }
+
         public ActionCardBorder(Func<Task> onInvoke)
         {
             this.onInvoke = onInvoke;
             Focusable = true;
-            FocusAdorner = new Avalonia.Controls.Templates.FuncTemplate<Control>(() => new Border
-            {
-                BorderBrush = ForgeTheme.TextPrimary, BorderThickness = new Thickness(2),
-                CornerRadius = new CornerRadius(6), Margin = new Thickness(3), IsHitTestVisible = false
-            });
+            // A separate adorner can lag a scrolling card. Draw its outline
+            // inside the card so it moves and clips with the focused control.
+            FocusAdorner = null;
+            GotFocus += (_, _) => BoxShadow = FocusOutline;
             KeyDown += async (_, e) =>
             {
                 if (!IsEffectivelyEnabled || e.KeyModifiers != KeyModifiers.None || e.Key is not (Key.Enter or Key.Space)) return;
@@ -3272,12 +3302,33 @@ public sealed class ForgeShellWindow : Window
                 e.Handled = true;
                 await onInvoke();
             };
-            LostFocus += (_, _) => spacePressed = false;
-            PropertyChanged += (_, e) =>
+            LostFocus += (_, _) =>
             {
-                if (e.Property == IsEffectivelyEnabledProperty && !IsEffectivelyEnabled) spacePressed = false;
+                spacePressed = false;
+                BoxShadow = default;
+            };
+            // Hidden panes can remain enabled, and a close/reopen can reuse the same
+            // control before the automation callback reaches the UI thread.
+            PropertyChanged += TrackPresentation;
+            Visual[] ancestors = [];
+            AttachedToVisualTree += (_, _) =>
+            {
+                ancestors = this.GetVisualAncestors().ToArray();
+                foreach (var parent in ancestors) parent.PropertyChanged += TrackPresentation;
+                InvalidatePendingActions();
+            };
+            DetachedFromVisualTree += (_, _) =>
+            {
+                foreach (var parent in ancestors) parent.PropertyChanged -= TrackPresentation;
+                ancestors = [];
+                InvalidatePendingActions();
             };
         }
+        static readonly Avalonia.Media.BoxShadows FocusOutline = new(new Avalonia.Media.BoxShadow
+        {
+            IsInset = true, Color = Avalonia.Media.Colors.White, Spread = 4
+        });
+
         protected override AutomationPeer OnCreateAutomationPeer() => new ActionCardBorderPeer(this, onInvoke);
     }
 
@@ -3288,10 +3339,11 @@ public sealed class ForgeShellWindow : Window
         protected override bool IsControlElementCore() => true;
         public void Invoke()
         {
-            if (!owner.IsEffectivelyEnabled) return;
+            var issued = owner.Generation;
             Dispatcher.UIThread.Post(async () =>
             {
-                if (owner.IsEffectivelyEnabled) await onInvoke();
+                if (issued == owner.Generation && owner.IsEffectivelyEnabled && owner.IsEffectivelyVisible &&
+                    TopLevel.GetTopLevel(owner) != null) await onInvoke();
             });
         }
     }
