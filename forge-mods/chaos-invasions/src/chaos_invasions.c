@@ -359,6 +359,7 @@ typedef struct ChaosOrbitalSalvoRound {
     int active;
     int bolts_fired;
     unsigned generation,hull_id;
+    char hull_kind[24];
     int is_friendly;
     uint32_t explosion_type;
     float fire_delay_s;
@@ -3451,6 +3452,30 @@ static ChaosActiveDropZone* ChaosFindDropZone(uint32_t id)
     return NULL;
 }
 
+/* V/D: passenger id, reason (zero on admission), source kind, source key.
+ * W: close the entire outstanding queue in this host epoch, recording its
+ * count in one row so teardown cost stays bounded even for a full queue. */
+enum ChaosPassengerEnd {
+    END_PURGED=1, END_SOURCE, END_PEER, END_BREACH, END_ZONE, END_SHIP,
+    END_INVALID, END_SURPLUS, END_ROSTER, END_PACKAGE, END_CACHE, END_BUDGET,
+    END_UNISSUED, END_REQUEUE, END_DISABLED, END_BOUNDARY, END_HANDOFF
+};
+static void ChaosPassengerRecord(const ChaosSpawnJob* job,unsigned reason)
+{
+    if(reason) ++g_delivery_stats.queue_cancelled;
+    else ++g_delivery_stats.direct_requested;
+    unsigned key=job->breach_id?job->breach_id:(job->drop_zone_id?job->drop_zone_id:job->outpost_eid);
+    ChaosJournalAdd(reason?'D':'V',job->faction,job->passenger_id,0,reason,job->delivery_kind,key);
+}
+static void ChaosCancelQueuedPassengers(unsigned reason)
+{
+    unsigned count=g_spawn_queue.count;
+    if(count){
+        g_delivery_stats.queue_cancelled+=count;
+        ChaosJournalAdd('W',0,0,0,reason,count,0);
+    }
+    ChaosSpawnQueueReset(&g_spawn_queue);
+}
 static unsigned ChaosPurgeDropZoneJobs(uint32_t dz_id)
 {
     if (!dz_id || g_spawn_queue.count == 0u) return 0u;
@@ -3464,10 +3489,11 @@ static unsigned ChaosPurgeDropZoneJobs(uint32_t dz_id)
                 g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
                 if (g_d12_variety_total > 0u) --g_d12_variety_total;
             }
+            ChaosPassengerRecord(&job,END_PURGED);
             ++removed;
             continue;
         }
-        (void)ChaosSpawnQueuePush(&g_spawn_queue, &job);
+        if(!ChaosSpawnQueuePush(&g_spawn_queue,&job)) ChaosPassengerRecord(&job,END_REQUEUE);
     }
     return removed;
 }
@@ -3831,7 +3857,7 @@ static int ChaosEnqueueSpecificDiegeticJobs(int faction, const int* row_slots, i
          * second (unobservable) delay in the engine's queue. */
         job.delay_s = 0.0f;
         if (!ChaosSpawnQueuePush(&g_spawn_queue, &job)) break;
-        ++g_delivery_stats.direct_requested;
+        ChaosPassengerRecord(&job,0);
         ++enqueued;
     }
     return enqueued;
@@ -5651,7 +5677,7 @@ static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t fl
                 job.delay_s=0.0f;
             }
             if (!ChaosSpawnQueuePush(&g_spawn_queue, &job)) return enqueued;
-            ++g_delivery_stats.direct_requested;
+            ChaosPassengerRecord(&job,0);
             ++enqueued;
         }
     }
@@ -5738,7 +5764,7 @@ static int OriginalVariantReserve(int faction)
 }
 static void OwnedAliasWait(const ChaosSpawnJob* job,const char* reason)
 {
-    if(!ChaosSpawnQueuePush(&g_spawn_queue,job))g_owned_alias.blocked=1;
+    if(!ChaosSpawnQueuePush(&g_spawn_queue,job)){g_owned_alias.blocked=1;ChaosPassengerRecord(job,END_REQUEUE);}
     if(clock_state.age-g_owned_wait_log_age[job->faction]>=30.0){g_owned_wait_log_age[job->faction]=clock_state.age;
         hf->log(self,"CHAOS_OWNED_ALIAS_WAIT: faction=%u row=%u reason=%s pending=%u blocked=%d ambiguous=%d",job->faction,job->row_slot,reason,g_owned_alias.pending[job->faction],g_owned_alias.blocked,g_owned_alias.ambiguous);}
 }
@@ -5826,7 +5852,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
 {
     if(!Host() || ChaosD12GroundGraceActive(gbase))return;
     if (!config.enabled) {
-        ChaosSpawnQueueReset(&g_spawn_queue);
+        ChaosCancelQueuedPassengers(END_DISABLED);
         return;
     }
     if (g_spawn_queue.count == 0u) return;
@@ -5858,6 +5884,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         int allow_bg = ((uint64_t)g_em_snap.walking_ai_slots+(unsigned)(D12OwnedScope(gbase)?D12UnseenPotential(0):NormalUnseenPotential()) < bg_walk_cap) ? 1 : 0;
         if (!ChaosSpawnQueuePopEligible(&g_spawn_queue, allow_bg, clock_state.age, &job)) break;
         if (!ChaosJobHasPhysicalSource(gbase, &job)) {
+            ChaosPassengerRecord(&job,END_SOURCE);
             if (!job.passenger_id || job.owner_epoch != g_mission_epoch) ++g_delivery_stats.owner_rejected;
             ++g_delivery_stats.blocked_no_source;
             if (job.native_variety && job.row_slot < 16u) {
@@ -5873,14 +5900,16 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             (!g_faction_resident[job.faction] || !PeersReadyForFaction(gbase, (int)job.faction))) {
             ++g_delivery_stats.peer_deferrals;
             if (IsCoopHost() && g_faction_resident[job.faction]) {
-                if (!ChaosSpawnQueuePush(&g_spawn_queue, &job)) ++g_delivery_stats.queue_cancelled;
+                if (!ChaosSpawnQueuePush(&g_spawn_queue, &job)) ChaosPassengerRecord(&job,END_REQUEUE);
             } else if (OwnedAliasLane(gbase,job.faction) || D12OwnedScope(gbase))
                 OwnedAliasWait(&job,"faction_or_peer_not_ready");
+            else ChaosPassengerRecord(&job,END_PEER);
             continue;
         }
         if (job.breach_id) {
             ChaosActiveBugBreach* breach=ChaosFindBreach(job.breach_id);
             if (!ChaosVerifyBreachSource(gbase, breach)) {
+                ChaosPassengerRecord(&job,END_BREACH);
                 ++g_delivery_stats.blocked_no_source;
                 if (job.native_variety && job.row_slot < 16u) {
                     g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
@@ -5892,6 +5921,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         if (job.drop_zone_id) {
             ChaosActiveDropZone* dz = ChaosFindDropZone(job.drop_zone_id);
             if (!dz || dz->cancelled || (isfinite(clock_state.age) && clock_state.age >= dz->expires_age)) {
+                ChaosPassengerRecord(&job,END_ZONE);
                 if (job.native_variety && job.row_slot < 16u) {
                     g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
                     if (g_d12_variety_total > 0u) --g_d12_variety_total;
@@ -5905,6 +5935,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                     g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
                     if (g_d12_variety_total > 0u) --g_d12_variety_total;
                 }
+                ChaosPassengerRecord(&job,END_SHIP);
                 unsigned rest_cancelled = ChaosPurgeDropZoneJobs(dz->id) + 1u;
                 ChaosReleaseSingleDropZoneReservation(dz);
                 ChaosEndLostFlight(dz);
@@ -5921,7 +5952,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             if (!EntityPosition(gbase, dz->ship_eid, ship) ||
                 !ChaosNearSource(ship, dz->lz_pos, 18.0f, 60.0f) || ship[2] < dz->lz_pos[2] - 6.0f) {
                 job.not_before = clock_state.age + 0.1;
-                (void)ChaosSpawnQueuePush(&g_spawn_queue, &job);
+                if(!ChaosSpawnQueuePush(&g_spawn_queue,&job)) ChaosPassengerRecord(&job,END_REQUEUE);
                 continue;
             }
             if (!dz->touchdown_verified) {
@@ -5939,18 +5970,18 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                 }
             }
         }
-        if (job.faction >= CHAOS_FACTIONS || job.row_slot >= CHAOS_CURATED_PER_FACTION) continue;
+        if (job.faction >= CHAOS_FACTIONS || job.row_slot >= CHAOS_CURATED_PER_FACTION) {ChaosPassengerRecord(&job,END_INVALID);continue;}
         /* Pop excluded this unsent job's own promise exactly once. Other queued,
          * private pending and irrevocable original cargo still consume quota. */
         if (!job.native_variety && D12OwnedScope(gbase) && D12RatioAdmission(gbase,(int)job.faction,1)<=0) {
-            if(D12PoppedUnsentSurplus(gbase,(int)job.faction))continue;
+            if(D12PoppedUnsentSurplus(gbase,(int)job.faction)){ChaosPassengerRecord(&job,END_SURPLUS);continue;}
             OwnedAliasWait(&job,"d12_current_ratio_quota");
             continue;
         }
         if(D12OwnedScope(gbase) && D12OwnedGlobalRoom(gbase,director,(int)job.faction+3)<=0){OwnedAliasWait(&job,"d12_fresh_capacity_or_lifetime");continue;}
 
         const ChaosRosterUnit* u = &g_rosters[job.faction][job.row_slot];
-        if (!u->valid || !u->row_addr){if((OwnedAliasLane(gbase,(int)job.faction) || D12OwnedScope(gbase)))OwnedAliasWait(&job,"curated_row_not_ready");continue;}
+        if (!u->valid || !u->row_addr){if((OwnedAliasLane(gbase,(int)job.faction) || D12OwnedScope(gbase)))OwnedAliasWait(&job,"curated_row_not_ready");else ChaosPassengerRecord(&job,END_ROSTER);continue;}
         if (job.row_slot >= 6u) {
             /* Native rosters can reference optional heavy packages that the mission
              * did not stream. Foreign factions additionally passed the all-peer barrier. */
@@ -5963,6 +5994,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                 (p0 && !PackageResidentExe(ebase, esize, p0)) ||
                 (p1 && !PackageResidentExe(ebase, esize, p1))){
                 if((OwnedAliasLane(gbase,(int)job.faction) || D12OwnedScope(gbase)))OwnedAliasWait(&job,"heavy_base_package_not_resident");
+                else ChaosPassengerRecord(&job,END_PACKAGE);
                 continue;
             }
         }
@@ -5992,6 +6024,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             uint32_t occ = 0u;
             if (!ChaosEnemyCache64Allows(gbase, u->entity_hash, 0, &occ)) {
                 ++g_enemy_cache64.native_skips;
+                ChaosPassengerRecord(&job,END_CACHE);
                 if (job.native_variety && job.row_slot < 16u) {
                     g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
                     if (g_d12_variety_total > 0u) --g_d12_variety_total;
@@ -6010,6 +6043,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             if(OriginalVariantKnown((int)job.faction,job.row_slot)){
                 if(g_owned_alias.original_uncertain[job.faction]>=2u){
                     hf->log(self,"CHAOS_ORIGINAL_VARIANT_QUEUED_CANCEL: faction=%u row=%u reason=budget_exhausted constructor_sent=0",job.faction,job.row_slot);
+                    ChaosPassengerRecord(&job,END_BUDGET);
                     continue; /* cancel only OUR not-yet-issued queued promise */
                 }
                 original_row=OriginalVariantRow(gbase,(int)job.faction,job.row_slot);
@@ -6023,7 +6057,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         int uncertain=(alias_request || original_request || cache64_fallback_native)?0:NormalBeginConstructor(gbase,(int)job.faction);
         if(D12OwnedScope(gbase)){++g_d12_mission_issued;g_d12_owned_ever=1;}
         uint32_t trace_parent_job = g_trace.active_job;
-        uint32_t trace_job = ++g_trace.job_seq;
+        uint32_t trace_job = job.passenger_id;
         ChaosActiveBugBreach* src_breach=job.breach_id ? ChaosFindBreach(job.breach_id):NULL;
         ChaosActiveDropZone* src_zone=job.drop_zone_id ? ChaosFindDropZone(job.drop_zone_id):NULL;
         unsigned src_entity=src_breach?src_breach->portal:(src_zone?src_zone->ship_eid:job.outpost_eid);
@@ -6033,6 +6067,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                                         job.pos, 3u, job.flags, job.target, job.delay_s,&constructor_entered);
         g_trace.active_job = trace_parent_job;
         if(!constructor_entered){
+            ChaosPassengerRecord(&job,END_UNISSUED);
             int cancelled=0;
             if(alias_request)cancelled=CdAliasCancelUnissued(&g_owned_alias,(int)job.faction,alias_checkpoint,0);
             /* Other producer lanes keep their conservative existing debt; no claim of rollback. */
@@ -7454,7 +7489,10 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
         memset(g_skybox_orbitals.rounds, 0, sizeof g_skybox_orbitals.rounds);
         return;
     }
-    if (live_diff < 11 && !ChaosIsUltrakillActiveInMission(gbase)) return;
+    if (live_diff < 11 && !ChaosIsUltrakillActiveInMission(gbase)) {
+        memset(g_skybox_orbitals.rounds,0,sizeof g_skybox_orbitals.rounds);
+        return;
+    }
 
     ChaosRefreshEmSnapshot(gbase, clock_state.age);
     uint32_t reserve_floor = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
@@ -7472,7 +7510,8 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
         if (!any_active_round) LoadSkyboxOriginsFile();
         any_active_round = 1;
         ChaosSkyboxShipOrigin current;
-        if (!ChaosFindLiveHull(rd->is_friendly,rd->generation,rd->hull_id,&current)) {
+        if (!ChaosFindLiveHull(rd->is_friendly,rd->generation,rd->hull_id,&current) ||
+            strcmp(rd->hull_kind,current.kind)) {
             rd->active=0;
             hf->log(self,"CHAOS_SKYBOX_CANCEL: generation=%u hull=%u round=%d reason=lost_source",
                     rd->generation,rd->hull_id,r);
@@ -7482,7 +7521,6 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
             memcpy(rd->origin,current.pos,sizeof rd->origin);
             rd->fire_delay_s -= dt;
             if (rd->fire_delay_s <= 0.0f) {
-                rd->bolts_fired = 1;
                 if (can_proj) {
                     float vx = rd->impact[0] - rd->origin[0];
                     float vy = rd->impact[1] - rd->origin[1];
@@ -7498,7 +7536,16 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
                                                : HF_PROJECTILE_LAS58_TALON;
                         /* Fire directly from the skybox vessel's exact 3D coordinates + collinear mid-sky streak
                          * points along the identical 3D unit vector so the bolt is visible from ship to ground! */
-                        (void)ChaosAutoPayload(0,rd->is_friendly,0,0,main_proj,rd->origin,dir,"orbital-main");
+                        int main_rc=ChaosAutoPayload(0,rd->is_friendly,0,0,main_proj,rd->origin,dir,"orbital-main");
+                        if(main_rc!=HF_ACT_REQUESTED){
+                            rd->active=0;
+                            hf->log(self,"CHAOS_SKYBOX_CANCEL: generation=%u hull=%u round=%d reason=primary_not_requested rc=%d",
+                                    rd->generation,rd->hull_id,r,main_rc);
+                            continue;
+                        }
+                        rd->bolts_fired=1;
+                        hf->log(self,"CHAOS_SKYBOX_FIRE: generation=%u hull=%u kind=%s round=%d origin=(%.2f,%.2f,%.2f) primary_requested=1 impact_proven=0",
+                                rd->generation,rd->hull_id,rd->hull_kind,r,(double)rd->origin[0],(double)rd->origin[1],(double)rd->origin[2]);
                         const float seg_dists[2] = {240.0f, 110.0f};
                         for (int k = 0; k < 2; ++k) {
                             if (dist3d > seg_dists[k] + 20.0f) {
@@ -7511,6 +7558,11 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
                             }
                         }
                     }
+                }
+                if(!rd->bolts_fired){
+                    rd->active=0;
+                    hf->log(self,"CHAOS_SKYBOX_CANCEL: generation=%u hull=%u round=%d reason=primary_unavailable",
+                            rd->generation,rd->hull_id,r);
                 }
             }
         } else {
@@ -7572,6 +7624,7 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
         rd->bolts_fired = 0;
         rd->generation=ship.generation;
         rd->hull_id=ship.id;
+        memcpy(rd->hull_kind,ship.kind,sizeof rd->hull_kind);
         rd->is_friendly = is_friendly;
         rd->explosion_type = (heavy_hull && r == CHAOS_MAX_ORBITAL_ROUNDS - 1)
                              ? HF_EXPLOSION_ORBITAL_PRECISION_STRIKE_SHELL_IMPACT
@@ -8084,7 +8137,7 @@ static void LoadOptions(const char* path, int session_required)
         config = next;
         if (!config.enabled) {
             ServiceChaosDropZones(GameBase(NULL), 1);
-            ChaosSpawnQueueReset(&g_spawn_queue);
+            ChaosCancelQueuedPassengers(END_DISABLED);
             if (g_pending.active) {
                 ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
                 memset(&g_pending, 0, sizeof g_pending);
@@ -8113,7 +8166,7 @@ static void ChaosApplyEffectiveHostConfig(int live_diff, int is_poll, const char
         config = next;
         if (!config.enabled) {
             ServiceChaosDropZones(GameBase(NULL), 1);
-            ChaosSpawnQueueReset(&g_spawn_queue);
+            ChaosCancelQueuedPassengers(END_DISABLED);
             if (g_pending.active) {
                 ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
                 memset(&g_pending, 0, sizeof g_pending);
@@ -8150,7 +8203,7 @@ static void ChaosRestoreNonD12Config(int live_diff, const char* log_tag)
         config = target;
         if (!config.enabled) {
             ServiceChaosDropZones(GameBase(NULL), 1);
-            ChaosSpawnQueueReset(&g_spawn_queue);
+            ChaosCancelQueuedPassengers(END_DISABLED);
             if (g_pending.active) {
                 ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
                 memset(&g_pending, 0, sizeof g_pending);
@@ -8303,7 +8356,7 @@ static void ResetMissionState(void)
     ChaosLogAndResetEnemyCache64Summary();
     g_coop_seen_in_mission = 0;
     g_coop_latch_logged = 0;
-    if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1 closing_epoch=%u detached=1 process_stale_births=%u process_stale_health=%u process_stale_kills=%u",g_mission_epoch,g_owned_alias.stale_births,g_owned_alias.stale_health,g_owned_alias.stale_kills,g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2));
+    if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1 closing_epoch=%u detached=1 process_stale_births=%u process_stale_health=%u process_stale_kills=%u",g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2),g_mission_epoch,g_owned_alias.stale_births,g_owned_alias.stale_health,g_owned_alias.stale_kills);
     memset(g_auto_sources,0,sizeof g_auto_sources);
     CdAliasBoundary(&g_owned_alias);
     memset(g_d12_null_plan, 0, sizeof g_d12_null_plan);
@@ -8327,6 +8380,7 @@ static void ResetMissionState(void)
     ServiceChaosDropZones(cur_gbase, 1);
     g_breach_enqueue=NULL;
     g_breach_enqueue_min_not_before=0;
+    ChaosCancelQueuedPassengers(END_BOUNDARY);
     FlushChaosSpawnSummary("mission_reset");
     ChaosTraceReset();
     g_native_breach_requested=0;
@@ -8515,12 +8569,11 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
 {
     if (old_host == new_host) return;
     unsigned queued = g_spawn_queue.count, portals = 0;
-    g_delivery_stats.queue_cancelled += queued;
     for (unsigned i = 0; i < CHAOS_MAX_BUG_BREACHES; ++i)
         if (g_bug_breaches[i].id) ++portals;
     /* Discard only local unsent work. Do not issue world mutations against
      * portal EIDs after losing authority. Never cancel an entered alias. */
-    ChaosSpawnQueueReset(&g_spawn_queue);
+    ChaosCancelQueuedPassengers(END_HANDOFF);
     memset(g_bug_breaches, 0, sizeof g_bug_breaches);
     g_breach_enqueue = NULL;
     g_breach_enqueue_min_not_before = 0;

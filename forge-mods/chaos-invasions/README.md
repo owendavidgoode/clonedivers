@@ -1,4 +1,10 @@
-# Chaos Invasions 0.5.57
+# Chaos Invasions 0.5.59
+
+The bounded ground journal follows each queued passenger from admission (V) through constructor entry (Q or N), pre-entry cancellation (D) or bulk queue clear (W). The key is the host epoch plus passenger number. Retry keeps that key. Bulk clears close all outstanding keys in the same epoch and carry the exact count. Native seats, delayed callbacks and returned entity handles remain separate evidence. A balanced queue cannot prove a visible arrival or identify a native callback parent.
+
+## 0.5.58
+
+Surface orbital strikes read the current fleet unit's world position and require the same ship, kind and formation generation. A missing or refused primary projectile cancels follow-up effects for that round. The existing surprise notice stays in place. There is no ground marker for these salvos. Empire origins stay unavailable pending a proven provider.
 
 Mission and authority changes detach known private actors from the next tracker. Their capacity stays charged. A reused ID, stale health or late kill cannot settle a detached identity. Emitter caches clear on both transitions. Unresolved aggregate requests still carry between missions. A fresh private birth does not prove which request produced it.
 

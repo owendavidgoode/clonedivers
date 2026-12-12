@@ -1,7 +1,7 @@
 /* Diagnostic-only: existing callback/queue values and cached snapshots, no reads. */
 #pragma once
 #define CHAOS_TRACE_LIMIT 96u
-static struct { unsigned emitted[4], suppressed[4]; uint32_t job_seq, active_job; int pruning; } g_trace;
+static struct { unsigned emitted[4], suppressed[4]; uint32_t active_job; int pruning; } g_trace;
 static int ChaosTraceTake(unsigned kind)
 {
     if (kind >= 4u || !hf || !hf->log) return 0;
@@ -71,11 +71,12 @@ static void ChaosJournalPump(int final)
 static void ChaosJournalSummary(const char* reason)
 {
     if(!g_journal.seen || !hf || !hf->log)return;
-    hf->log(self,"CHAOS_LEDGER_TOTAL: reason=%s seen=%u sent=%u queued=%u dropped=%u highwater=%u births=%u,%u,%u null_returns=%u,%u,%u alias=%u near=%u unlocated=%u unrelated_or_late=%u",
+    hf->log(self,"CHAOS_LEDGER_TOTAL: reason=%s seen=%u sent=%u queued=%u dropped=%u highwater=%u births=%u,%u,%u null_returns=%u,%u,%u alias=%u near=%u unlocated=%u unrelated_or_late=%u passengers=%u entered=%u cancelled=%u open=%u ledger_version=2",
         reason,g_journal.seen,g_journal.sent,g_journal.count,g_journal.dropped,g_journal.highwater,
         g_journal.births[0],g_journal.births[1],g_journal.births[2],
         g_journal.nulls[0],g_journal.nulls[1],g_journal.nulls[2],
-        g_journal.callbacks[0],g_journal.callbacks[1],g_journal.callbacks[2],g_journal.callbacks[3]);
+        g_journal.callbacks[0],g_journal.callbacks[1],g_journal.callbacks[2],g_journal.callbacks[3],
+        g_delivery_stats.direct_requested,g_delivery_stats.direct_issued,g_delivery_stats.queue_cancelled,g_spawn_queue.count);
 }
 
 static void ChaosTraceBirthSource(int faction,uint32_t entity,uint64_t resource,

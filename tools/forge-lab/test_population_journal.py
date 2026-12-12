@@ -41,6 +41,25 @@ class Journal(unittest.TestCase):
         self.assertEqual(segment['constructors']['Q_outpost'], 1)
         self.assertEqual(segment['births'], [0, 1, 0])
 
+    def test_passenger_accounting(self):
+        def rowset(data):
+            n = len(data)
+            lines = [f"CHAOS_LEDGER: start=0 count={n} dropped=0 rows="+'|'.join(data)+'|',
+                     reset(n, 0)+' passengers=3 entered=1 cancelled=2 open=0 ledger_version=2']
+            return audit(lines)['segments'][0]
+        data=['V,10,1,0,4,0,0,3,12','V,10,1,0,5,0,0,4,23',
+              'Q,15,1,0,75,ab,4,3,700','D,16,1,0,5,0,2,4,23',
+              'V,21,2,0,4,0,0,4,23','W,24,2,0,0,0,17,1,0']
+        good=rowset(data)
+        self.assertTrue(good['journal_complete'])
+        self.assertTrue(good['passengers']['reconciled'])
+        self.assertEqual(good['passengers']['cancelled'],{'source':1,'handoff':1})
+        for bad in (data[:-1],data+[data[2]],data+[data[0]],data[:2]+data[3:],
+                    data[:-1]+['W,24,2,0,0,0,17,2,0'],
+                    data[:3]+['D,16,1,0,5,0,2,4,99']+data[4:],
+                    data[:2]+['Q,15,2,0,75,ab,4,3,700']+data[3:]):
+            self.assertFalse(rowset(bad)['journal_complete'])
+
     def test_balance_requires_continuous_eligible_seconds(self):
         full = [(5, t, t, True, (20, 10, 10), (0, 1, 0)) for t in range(300)]
         self.assertTrue(windows(full)[0]['complete'])

@@ -582,11 +582,14 @@ static void TestTouchdownEscortAndShootDownCancellation53(void)
         }
     }
     CHECK(shot_squid_ship != 0u);
+    unsigned lost_before = g_delivery_stats.queue_cancelled;
     /* Destroy Warp Ship right before DrainTheaterSpawnQueue runs at +3.9s (verifies Drain's direct liveness check too!) */
     clock_state.age = 513.9;
     g_mock_dead_entities[g_mock_dead_count++] = shot_squid_ship;
     DrainTheaterSpawnQueue(game, director);
     CHECK(g_log53_dropzone_cancel == 2u);
+    fprintf(stderr,"GROUND59 lost_ship=1 removed=4 cancelled=%u\n",g_delivery_stats.queue_cancelled-lost_before);
+    CHECK(g_delivery_stats.queue_cancelled == lost_before+4u);
     CHECK(g_spawn_queue.count == 0u && g_roster_calls == roster0);
 
     /* --- Case C: Surviving Bot Dropship (+4.2s -> G-3 smoke + heavies) & Squid Warp Ship (+3.8s -> heavies)! --- */
@@ -607,6 +610,9 @@ static void TestTouchdownEscortAndShootDownCancellation53(void)
     /* At +4.3s (>= 4.2s) with ship alive: G-3 smoke fires at dz->lz_pos and heavies drain! */
     unsigned exp_td = g_mock_explosion_calls;
     uint32_t esc_before = g_delivery_stats.via_dropzone_escort;
+    uint32_t expected[4]={0};
+    for(unsigned j=0;j<4;++j)expected[j]=g_spawn_queue.jobs[(g_spawn_queue.head+j)%UK_SPAWN_QUEUE_CAP].passenger_id;
+    unsigned journal_at=g_journal.count;
     clock_state.age = 534.3;
     g_recent_frame_dt = 0.016f;
     DrainTheaterSpawnQueue(game, director);
@@ -615,6 +621,15 @@ static void TestTouchdownEscortAndShootDownCancellation53(void)
     CHECK(g_log53_dropzone_touchdown == 1u);
     CHECK(g_roster_calls == roster0 + 4u && g_spawn_queue.count == 0u);
     CHECK(g_delivery_stats.via_dropzone_escort == esc_before + 4u);
+    CHECK(g_delivery_stats.queue_cancelled == lost_before+4u);
+    unsigned matched=0u;
+    for(unsigned j=journal_at;j<g_journal.count;++j){
+        ChaosJournalRow row=g_journal.rows[(g_journal.head+j)%CHAOS_JOURNAL_CAP];
+        if(row.tag=='Q'||row.tag=='N'){
+            for(unsigned k=0;k<4;k++)if(row.a==expected[k] && row.c && row.b==CHAOS_DELIVERY_DROPZONE_ESCORT)matched|=1u<<k;
+        }
+    }
+    CHECK(matched==15u);
 
     /* Surviving Squid Warp Ship (+3.8s touchdown column): held at +3.2s, drains at +3.9s! */
     clock_state.age = 545.0;

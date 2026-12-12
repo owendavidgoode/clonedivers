@@ -1,4 +1,4 @@
-"""Read saved Chaos .56 diagnostics without treating requests as visual proof."""
+"""Read saved Chaos .56–.59 diagnostics without treating requests as visual proof."""
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -8,7 +8,9 @@ from statistics import median
 
 ORIGINS = ('alias', 'near', 'unlocated', 'unrelated_or_late')
 SOURCES = {2:'breach', 3:'escort', 4:'outpost'}
-TAGS = 'QNBCAXTLPR'
+TAGS = 'QNBCAXTLPRVDW'
+REASONS = ('admit purged source peer breach zone ship invalid surplus roster package '
+           'cache budget unissued requeue disabled boundary handoff').split()
 PATTERN = re.compile(r'CHAOS_(LEDGER(?:_TOTAL|_LIVE)?|AIR_RESULT|TRACE_OVERFLOW): (.*)')
 
 
@@ -34,6 +36,51 @@ def windows(samples):
                             observed_median_pct=[round(median(100*r[3][f]/sum(r[3]) for r in valid), 2)
                                                  for f in range(3)] if valid else None))
     return results
+
+
+def passengers(rows, total, closed, errors):
+    if not (any(r[0] in 'VDW' for r in rows) or (total or {}).get('ledger_version') == '2'):
+        return None
+    outstanding, seen, cancel = {}, set(), Counter()
+    entered = 0
+    for tag, ms, epoch, family, entity, a, b, c, resource in rows:
+        if tag == 'W':
+            keys = [key for key in outstanding if key[0] == epoch]
+            if len(keys) != b or not b or not 15 <= a <= 17:
+                errors.append(f'queue clear mismatch in epoch {epoch}')
+            for key in keys:
+                del outstanding[key]
+            cancel[REASONS[a] if 15 <= a <= 17 else 'invalid_bulk'] += b
+        elif tag in 'VDQN':
+            key = (epoch, entity if tag in 'VD' else a)
+            if not key[1] or b not in SOURCES or c in (0, 2**32-1):
+                errors.append(f'missing passenger/source {key}')
+            if tag == 'V':
+                if key in seen or a:
+                    errors.append(f'duplicate or invalid admission {key}')
+                seen.add(key)
+                outstanding[key] = (family, b, c)
+                continue
+            source = outstanding.pop(key, None)
+            # Breach and escort start with a zone ID. Q/N records the physical
+            # entity instead. A factory must retain the same entity throughout.
+            if not source or source[:2] != (family, b) or ((tag == 'D' or b == 4) and source[2] != c):
+                errors.append(f'unknown, repeated or mismatched terminal {key}')
+            if tag == 'D':
+                if not 1 <= a <= 14:
+                    errors.append(f'unknown cancellation {a}')
+                cancel[REASONS[a] if 1 <= a <= 14 else 'invalid_reason'] += 1
+            else:
+                entered += 1
+    if closed:
+        try:
+            actual = tuple(int(total[k]) for k in ('passengers','entered','cancelled','open'))
+            if outstanding or actual != (len(seen),entered,sum(cancel.values()),0):
+                errors.append('passenger totals disagree or still open')
+        except (KeyError, ValueError):
+            errors.append('missing or invalid passenger totals')
+    return dict(admitted=len(seen), entered=entered, open=len(outstanding), cancelled=cancel,
+                reconciled=closed and not errors)
 
 
 def summarize(lines):
@@ -110,7 +157,8 @@ def summarize(lines):
                 errors.append('final counters disagree')
         except (KeyError, ValueError) as exc:
             errors.append(f'missing reset fields {exc}')
-    return dict(closed=closed, journal_complete=closed and bool(rows) and not errors,
+    direct = passengers(rows, total, closed, errors)
+    return dict(passengers=direct, closed=closed, journal_complete=closed and bool(rows) and not errors,
                 row_count=len(rows), errors=errors[:10], error_count=len(errors), final=total,
                 events=tags, epochs=sorted({r[2] for r in rows}), births=births, null_returns=nulls,
                 repeated_callback_ids=sum(n-1 for n in callback_ids.values()),

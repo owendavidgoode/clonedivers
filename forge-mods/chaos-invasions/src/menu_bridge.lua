@@ -37,28 +37,44 @@ local active_sorties = {}
 -- Each surface spawn creates a distinct origins table and one persistent
 -- entry per living capital. Neither array position nor mesh identifies a hull.
 local world_exists
-local origin_set
+local origin_set, origin_world
 local generation, next_hull = 0, 0
-local hull_ids = setmetatable({}, {__mode='k'})
-local function format_origin_list(prefix, list, caps, s, out)
+local hull_ids = {}
+local function read_hull_pose(s,unit)
+    if not s.Unit.alive(unit) or s.Unit.num_scene_graph_items(unit)<1 then return end
+    local p=s.Unit.world_position(unit,1)
+    return s.Vector3.x(p),s.Vector3.y(p),s.Vector3.z(p)
+end
+-- A duplicated unit (including a unit claimed by both sides) has no reliable owner.
+local function count_hulls(caps,seen)
+    if type(caps)~='table' then return end
+    for i=1,math.min(#caps,8) do
+        local cap=caps[i]
+        local unit=cap and cap.row and cap.row.unit
+        if unit then seen[unit]=(seen[unit] or 0)+1 end
+    end
+end
+local function format_origin_list(prefix, list, caps, s, out, present, seen)
     if type(list)~='table' or type(caps)~='table' then return 0 end
     local count=0
     for i=1,math.min(#list,8) do
         local entry,cap=list[i],caps[i]
         local unit=cap and cap.row and cap.row.unit
         if type(entry)=='table' and cap and cap.origin==entry and unit and
-           s.Unit.alive(unit) and cap.kind==entry.kind then
-            local x,y,z=entry[1],entry[2],entry[3]
+           cap.kind==entry.kind and seen[unit]==1 and not present[entry] then
+            local ok,x,y,z=pcall(read_hull_pose,s,unit)
             local kind=entry.kind
-            if type(x)=='number' and type(y)=='number' and type(z)=='number' and
+            if ok and type(x)=='number' and type(y)=='number' and type(z)=='number' and
                math.abs(x)<50000 and math.abs(y)<50000 and z>100 and z<20000 and
                ((prefix=='f' and kind=='venator') or
                 (prefix=='e' and (kind=='lucrehulk' or kind=='providence'))) then
-                if not hull_ids[entry] then
+                local old=hull_ids[entry]
+                if not old or old.unit~=unit or old.kind~=kind or old.side~=prefix then
                     next_hull=next_hull+1
-                    hull_ids[entry]=next_hull
+                    old={id=next_hull,unit=unit,kind=kind,side=prefix}
                 end
-                out[#out+1]=string.format('%s=%.2f,%.2f,%.2f,%s,%d\n',prefix,x,y,z,kind,hull_ids[entry])
+                present[entry]=old
+                out[#out+1]=string.format('%s=%.2f,%.2f,%.2f,%s,%d\n',prefix,x,y,z,kind,old.id)
                 count=count+1
             end
         end
@@ -79,25 +95,32 @@ local function sync_skybox_origins(dt)
     local origins=type(fleet)=='table' and fleet.scene=='surface' and fleet.orbital_origins
     local header='session='..tostring(active_session)..'\n'
     if type(origins)~='table' or not fleet.world then
-        origin_set=nil
+        origin_set,origin_world=nil,nil
+        hull_ids={}
         if last_skybox_payload and last_skybox_payload~=header then write_skybox_payload(header) end
         return
     end
     skybox_tick=skybox_tick+dt
-    if origin_set==origins and skybox_tick<0.25 then return end
+    if origin_set==origins and origin_world==fleet.world and skybox_tick<0.25 then return end
     skybox_tick=0
     if not world_exists(s,fleet.world) or s.Application.main_world()~=fleet.world then
-        origin_set=nil
+        origin_set,origin_world=nil,nil
+        hull_ids={}
         if last_skybox_payload~=header then write_skybox_payload(header) end
         return
     end
-    if origin_set~=origins then
+    if origin_set~=origins or origin_world~=fleet.world then
         generation=generation+1
-        origin_set=origins
+        origin_set,origin_world=origins,fleet.world
+        hull_ids={}
     end
     local lines={header,'generation='..generation..'\n'}
-    local nf=format_origin_list('f',origins.friendly,fleet.friendly_caps,s,lines)
-    local ne=format_origin_list('e',origins.enemy,fleet.enemy_caps,s,lines)
+    local present,seen={},{}
+    count_hulls(fleet.friendly_caps,seen)
+    count_hulls(fleet.enemy_caps,seen)
+    local nf=format_origin_list('f',origins.friendly,fleet.friendly_caps,s,lines,present,seen)
+    local ne=format_origin_list('e',origins.enemy,fleet.enemy_caps,s,lines,present,seen)
+    hull_ids=present
     if nf+ne==0 then
         if last_skybox_payload~=header then write_skybox_payload(header) end
         return

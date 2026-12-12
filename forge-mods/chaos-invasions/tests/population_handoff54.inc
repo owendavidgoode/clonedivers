@@ -63,11 +63,21 @@ static void TestGroundHandoff54(void)
     ChaosStampPassenger(&queued);
     CHECK(ChaosJobHasPhysicalSource(game,&queued));
     CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&queued));
+    unsigned cancelled_before=g_delivery_stats.queue_cancelled;
+    unsigned admission=(g_journal.head+g_journal.count)%CHAOS_JOURNAL_CAP;
+    ChaosPassengerRecord(&queued,0);
+    CHECK(g_journal.rows[admission].tag=='V' && g_journal.rows[admission].entity==queued.passenger_id &&
+          g_journal.rows[admission].c==queued.outpost_eid);
     g_bug_breaches[0].id=19;g_bug_breaches[0].portal=2510;
     unsigned old_epoch=g_mission_epoch, removed=g_remove_entity_calls;
     role=HF_SESSION_JOINER;
     HandleHostMigration(1,0);
     CHECK(!g_spawn_queue.count && !g_bug_breaches[0].id && removed==g_remove_entity_calls);
+    CHECK(g_delivery_stats.queue_cancelled==cancelled_before+1);
+    ChaosJournalRow cleared=g_journal.rows[(admission+1)%CHAOS_JOURNAL_CAP];
+    CHECK(cleared.tag=='W' && cleared.epoch==old_epoch && cleared.a==END_HANDOFF && cleared.b==1);
+    ChaosCancelQueuedPassengers(END_DISABLED);
+    CHECK(g_delivery_stats.queue_cancelled==cancelled_before+1);
     CHECK(g_mission_epoch!=old_epoch && !ChaosJobHasPhysicalSource(game,&queued));
     CHECK(!g_em_snap.valid && !g_d12_observation_cache.valid && !g_peer_sync[0].active);
     uint32_t demoted=g_mission_epoch;

@@ -171,7 +171,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.57 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.59 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -6104,8 +6104,34 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         ChaosOrbitalSalvoRound* rd=g_skybox_orbitals.rounds;
         memset(rd,0,sizeof *rd);
         rd->active=1; rd->is_friendly=1; rd->generation=7; rd->hull_id=1; rd->fire_delay_s=5;
+        strcpy(rd->hull_kind,"venator");
         ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,0.1f);
         CHECK(rd->active && rd->origin[0]==-510 && rd->origin[1]==660 && rd->origin[2]==860);
+        /* A valid live hull cannot substitute for a rejected primary bolt. */
+        ChaosOrbitalSalvoRound saved_round=*rd;
+        int before_rc=g_mock_proj_result;
+        for(int failure=0;failure<3;++failure){
+            *rd=saved_round;
+            rd->fire_delay_s=0;
+            rd->impact_delay_s=.01f;
+            rd->explosion_type=HF_EXPLOSION_ORBITAL_PRECISION_STRIKE_SHELL_IMPACT;
+            rd->impact[0]=180;rd->impact[1]=280;rd->impact[2]=10;
+            unsigned prior_impacts=g_mock_explosion_calls;
+            unsigned prior_bolts=g_recent_proj_count;
+            g_mock_proj_result=failure==0?0:HF_ACT_WAITING;
+            if(failure==2)api->spawn_projectile=NULL;
+            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,0.1f);
+            api->spawn_projectile=MockSpawnProjectile;
+            g_mock_proj_result=before_rc;
+            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,0.1f);
+            printf("ORBIT58 failure=%d bolts=%u impacts=%u active=%d\n",failure,g_recent_proj_count-prior_bolts,g_mock_explosion_calls-prior_impacts,rd->active);
+            CHECK(!rd->active && g_mock_explosion_calls==prior_impacts && g_recent_proj_count==prior_bolts);
+        }
+        *rd=saved_round;
+        strcpy(rd->hull_kind,"providence");
+        ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,.1f);
+        CHECK(!rd->active);
+        *rd=saved_round;
         unsigned before_lost=g_mock_explosion_calls, shots_before_lost=g_recent_proj_count;
         CHECK(WriteTextWithMtime(sky_file,moved,ChaosHullFileTime()-20000000ULL));
         ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,0.1f);
@@ -7224,7 +7250,7 @@ int main(int argc, char** argv)
     /* 0.5.51 Comprehensive Suite: Native 0x10631A43E2E7F735 Stratagem Beacons + Intercept vs Player Passthrough +
      * Pin-Refusal Fail-Closed + D12 Clone Wars Quota/Cargo Window Expiry + Clones HMP Gunship Cap */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.57") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.59") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);

@@ -123,8 +123,12 @@ chunk=assert(loadstring(SOURCE,'chaos-menu-absent')); setfenv(chunk,other); chun
 check(old_calls==2 and skybox_writes==0)
 allow_skybox_io=true
 local alive=true
+local poses={[42]={-560,620,820},[43]={760,-720,980},[44]={-611,621,821}}
 e.stingray={Application={worlds=function() return {'fleet_world'} end, main_world=function() return 'fleet_world' end},
-            Unit={alive=function(u) return u~=nil and alive end}}
+            Unit={alive=function(u) return u~=nil and alive end,
+                num_scene_graph_items=function() return 1 end,
+                world_position=function(u,i) assert(i==1) return poses[u] end},
+            Vector3={x=function(p) return p[1] end,y=function(p) return p[2] end,z=function(p) return p[3] end}}
 local function fleet_fixture()
     local v={-560,620,820,kind='venator'}
     local l={760,-720,980,kind='lucrehulk'}
@@ -136,7 +140,9 @@ e.update()
 check(skybox_writes==1 and skybox_text:find('session=123\ngeneration=1\n',1,true))
 check(skybox_text:find('f=-560.00,620.00,820.00,venator,1\n',1,true))
 check(skybox_text:find('e=760.00,-720.00,980.00,lucrehulk,2\ncomplete=2\n',1,true))
-e.ClonediversCisFleet.orbital_origins.friendly[1][1]=-610
+-- Deliberately stale formation coordinates must lose to the actual world pose.
+e.ClonediversCisFleet.orbital_origins.friendly[1][1]=-300
+poses[42][1]=-610
 e.update(0.25)
 check(skybox_writes==2 and skybox_text:find('f=-610.00,620.00,820.00,venator,1\n',1,true))
 alive=false
@@ -147,11 +153,29 @@ fleet_fixture()
 e.update()
 check(skybox_writes==4 and skybox_text:find('generation=2\n',1,true))
 check(skybox_text:find('venator,3\n',1,true))
+e.ClonediversCisFleet.friendly_caps[1].row.unit=44
+e.update(.25)
+check(skybox_text:find('f=-611.00,621.00,821.00,venator,5\n',1,true))
+poses[44]=nil
+e.update(.25)
+check(not skybox_text:find('venator',1,true) and skybox_text:find('lucrehulk,4',1,true))
+e.ClonediversCisFleet.friendly_caps[1].row.unit=43
+e.update(.25)
+check(skybox_text=='session=123\n')
+e.ClonediversCisFleet.friendly_caps[1].row.unit=42
+e.ClonediversCisFleet.world='new_world'
+e.stingray.Application={worlds=function() return {'new_world'} end,main_world=function() return 'new_world' end}
+e.update(.01)
+check(skybox_text:find('generation=3\n',1,true) and skybox_text:find('venator,6',1,true))
+e.stingray.Unit.world_position=nil
+e.update(.25)
+check(skybox_text=='session=123\n')
+local skybox_before_clear=skybox_writes
 e.ClonediversCisFleet=nil
 e.update()
-check(skybox_writes==5 and skybox_text=='session=123\n')
+check(skybox_writes==skybox_before_clear and skybox_text=='session=123\n')
 for _=1,200 do e.update() end
-check(skybox_writes==5)
+check(skybox_writes==skybox_before_clear)
 -- Crash-proof 3D low-altitude aircraft dive sorties: Stingray World.spawn_unit + 1-based scene-graph spline animation
 local spawned,destroyed,moves,rotations={},0,0,0
 local live={}
@@ -348,7 +372,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.57',
+        'version': '0.5.59',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -356,7 +380,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.57); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.59); mocked IO; no game launch')
     return 0
 
 
