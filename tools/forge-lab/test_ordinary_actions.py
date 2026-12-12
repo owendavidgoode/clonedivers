@@ -123,6 +123,18 @@ class CaseTests(unittest.TestCase):
         self.pending_inputs.add("call-menu")
         self.reject("input forbidden")
 
+    def test_stop_delivered_to_waiting_case_and_restored(self):
+        def stop(path, deadline, check):
+            packet = json.loads(path.read_text())
+            oa.submit(self.folder, packet["nonce"], {"action":"stop", "observed":"no current fixture"})
+            return oa.file_review(path, deadline, check)
+
+        self.review = stop
+        result = self.reject("reviewer stopped case")
+        self.assertEqual(result["restoration"], CLEAN)
+        self.live.input.assert_not_called()
+        self.live.ready.assert_not_called()
+
     def test_relay_only_after_restoration(self):
         mark = Mock(return_value={})
         result = self.execute(mark)

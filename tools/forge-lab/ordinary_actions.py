@@ -111,11 +111,12 @@ def check_manifest(manifest):
             'existing or diagnostic mission not admissible')
 
 
-def validate_reply(request, reply):
+def validate_reply(request, reply, *, submitting=False):
     require(isinstance(reply, dict) and reply.get('nonce') == request['nonce']
             and reply.get('sha256') == request['sha256'], 'unbound review')
     require(reply.get('action') in ('accept', 'input', 'recapture', 'stop'), 'unknown review action')
-    if reply['action'] == 'stop':
+    # A stop must reach the waiting supervisor before it raises there.
+    if reply['action'] == 'stop' and not submitting:
         raise RuntimeError('reviewer stopped case')
     if reply['action'] == 'accept':
         require(isinstance(reply.get('observed'), str) and reply['observed'].strip(),
@@ -421,7 +422,7 @@ def submit(folder: Path, nonce: str, answer: dict):
     require(frame.parent == folder and hashlib.sha256(frame.read_bytes()).hexdigest() == request['sha256'],
             'review image changed')
     answer = dict(answer, nonce=nonce, sha256=request['sha256'])
-    validate_reply(request, answer)
+    validate_reply(request, answer, submitting=True)
     require(request['inputAllowed'] or answer['action'] != 'input', 'input forbidden')
     tmp = folder/(uuid.uuid4().hex+'.tmp')
     try:
