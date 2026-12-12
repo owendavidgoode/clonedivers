@@ -46,7 +46,50 @@ def json_lines(path: Path) -> list[dict]:
     return result
 
 
-def summarize(session: Path, memory: Path | None) -> dict:
+def shutdown(session: Path, guard_log: Path | None = None) -> dict:
+    """Resolve the exact process and time interval. A zero exit code can be watchdog-assisted."""
+    result_file = session / 'result.json'
+    if not result_file.exists():
+        return {'reason': 'incomplete', 'clean': False}
+    result = json.loads(result_file.read_bytes())
+    if result.get('runId') != session.name or not re.fullmatch(r'[0-9a-f]{32}', session.name):
+        return {'reason': 'wrong-session', 'clean': False}
+    if (native_crashes(session) or any(session.rglob('*.dmp')) or result.get('exitCode') != 0
+            or int(str(result.get('gameExitCode', -1)), 0) != 0):
+        return {'reason': 'fault', 'clean': False}
+    if not all(result.get(k) is True for k in ('backendStopped', 'jobEmpty', 'gameExitedNaturally')):
+        return {'reason': 'runner-intervention', 'clean': False}
+    first = datetime.fromisoformat(result['startedUtc'])
+    last = datetime.fromisoformat(result['completedUtc'])
+    pid = result['gamePid']
+    if last <= first or not first.tzinfo or not last.tzinfo or type(pid) is not int or pid <= 0:
+        return {'reason': 'invalid-interval', 'clean': False}
+    if not guard_log:
+        guard_log = session / 'clean-exit.log'
+    if not guard_log.is_file():
+        return {'reason': 'guard-evidence-missing', 'clean': False}
+    markers = []
+    with guard_log.open(encoding='utf-8-sig') as log:
+        for line in log:
+            match = re.match(r'^(\S+) pid=(\d+) (.+)', line)
+            if not match or int(match[2]) != pid:
+                continue
+            when = datetime.fromisoformat(match[1])
+            if first <= when <= last:
+                if not line.endswith('\n'):
+                    return {'reason': 'truncated-guard', 'clean': False}
+                markers.append(match[3])
+    if any('TerminateProcess(' in m or 'guard_intervention=1' in m for m in markers):
+        return {'reason': 'guard-assisted', 'clean': False}
+    if any('unhandled fault' in m or 'teardown fault' in m for m in markers):
+        return {'reason': 'fault', 'clean': False}
+    if (sum(m.startswith('loaded v') for m in markers) != 1 or
+            not any(m.startswith('quit committed:') for m in markers)):
+        return {'reason': 'unconfirmed-quit', 'clean': False}
+    return {'reason': 'unassisted-quit', 'clean': True}
+
+
+def summarize(session: Path, memory: Path | None, guard_log: Path | None = None) -> dict:
     requests = json_lines(session / 'backend/requests.jsonl')
     lifecycle = [{k: event[k] for k in ('timeUtc', 'path', 'status', 'outcome') if k in event}
                  for event in requests if event.get('path') in
@@ -105,7 +148,7 @@ def summarize(session: Path, memory: Path | None) -> dict:
                          'spawnLogCounts': dict(spawns), 'skipReasons': dict(skipped),
                          'packageReleaseLines': releases},
             'memoryPhases': phases, 'crashDumps': [str(p) for p in session.rglob('*.dmp')],
-            'nativeCrashes': native_crashes(session),
+            'nativeCrashes': native_crashes(session), 'shutdown': shutdown(session, guard_log),
             'qualification': 'Observed evidence only. Logged spawns do not prove visual identity; no automatic QA pass.'}
 
 
@@ -113,9 +156,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--session', type=Path, required=True)
     parser.add_argument('--memory', type=Path)
+    parser.add_argument('--guard-log', type=Path, help='QA profile Local/Clonedivers/clean-exit.log')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
-    report = summarize(args.session, args.memory)
+    report = summarize(args.session, args.memory, args.guard_log)
     args.out.write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
     print(json.dumps({'report': str(args.out), 'missions': len(report['missionReports']),
                       'director': report['director']['max'], 'crashDumps': len(report['crashDumps']),

@@ -16,7 +16,7 @@ import sys
 
 
 def rows(path: Path, marker: str) -> list[dict[str, str]]:
-    with path.open(encoding="utf-8-sig", errors="replace") as stream:
+    with path.open(encoding="utf-8-sig") as stream:
         return [dict(re.findall(r"(\w+)=([^\s;]+)", line.split(marker, 1)[1]))
                 for line in stream if marker in line]
 
@@ -42,8 +42,17 @@ def inspect(root: Path, minimum_age: float = 20.0) -> dict:
         raise ValueError("Expected a positive minimum age")
     chaos = root / "mod-clonedivers.chaos-invasions.log"
     cleanup = root / "mod-local.faster-corpse-cleanup.log"
+    for path in (chaos, cleanup, root / "mod-clonedivers.clean-exit.log"):
+        with path.open("rb") as stream:
+            if stream.seek(0, 2) == 0:
+                raise ValueError(f"Empty trace {path.name}")
+            stream.seek(-1, 2)
+            if stream.read() != b"\n":
+                raise ValueError(f"Truncated trace {path.name}")
     guards = rows(root / "mod-clonedivers.clean-exit.log", "BIKESHED_POOL_GUARD:")
     result = json.loads((root / "result.json").read_text(encoding="utf-8-sig"))
+    if "runId" in result and (result["runId"] != root.name or not re.fullmatch("[a-f0-9]{32}", root.name)):
+        raise ValueError("Session identity mismatch")
     waves = rows(chaos, "CHAOS_SPAWN_SUMMARY:")
     traces = rows(chaos, "CHAOS_TRACE_SUMMARY:")
     templates = rows(cleanup, "Cleanup templates:")
@@ -59,6 +68,14 @@ def inspect(root: Path, minimum_age: float = 20.0) -> dict:
             if r["requested"] == "1"]
     last = templates[-1]
     errors = []
+    if any(int(n) < 0 for n in [*counts.values(), traces[0]["birth"], traces[0]["suppressed_birth"]]):
+        errors.append("Negative dispatch or birth counts")
+    recorded = rows(chaos, "CHAOS_TRACE_BIRTH:")
+    if "runId" in result and (len(recorded) != int(traces[0]["birth"]) or not recorded or
+                              any(not r.get("entity", "").isdecimal() or not r.get("resource") for r in recorded)):
+        errors.append("Detailed birth records absent, unstable or truncated")
+    if any(not 0 <= issued <= requested for issued, requested in portals):
+        errors.append("Invalid breach totals")
     if result["exitCode"] != 0 or int(str(result["gameExitCode"]), 0) != 0:
         errors.append("Session or game returned a failure code")
     if not all(result[k] is True for k in ("copyExeUnchanged", "copyDllUnchanged",
@@ -86,7 +103,9 @@ def inspect(root: Path, minimum_age: float = 20.0) -> dict:
         errors.append("No removal requests or early removal detected")
     if int(last["writes"]) <= 0 or last["writes"] != last["restores"] or int(last["conflicts"]):
         errors.append("Cleanup templates were not restored cleanly")
-    return {"session": root.name, "births": trace, "by_faction": totals, "dispatches": counts,
+    return {"session": root.name, "scope": "D12 telemetry only", "births": trace,
+            "recorded_births": len(recorded), "suppressed_births": int(traces[0]["suppressed_birth"]),
+            "by_faction": totals, "dispatches": counts,
             "open_cargo_at_last_summary": reserved,
             "completed_portals": len(portals), "issued": sum(a for a, _ in portals),
             "requested": sum(b for _, b in portals), "removals": len(ages),

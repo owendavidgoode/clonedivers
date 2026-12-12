@@ -1,0 +1,157 @@
+"""Negative controls for QA comparability, restore, bounded sessions and independent trials."""
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import qa_attempt as attempts
+import qa_cases as cases
+import qa_manifest as qa
+import qa_restore
+import session_report
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.catalog = qa.read(qa.RESOURCES / "forge-gameplay-build25480438-r22.json")
+        self.initial = qa.identity(self.catalog)
+
+    def test_reference_and_future_match_identity(self) -> None:
+        self.assertEqual(self.initial["match"], "r22-269a")
+        for revision in [22, 23, 440]:
+            new = deepcopy(self.catalog)
+            new["Id"] = f"build25480438-r{revision}"
+            ref = qa.identity(new)
+            next(a for a in new["Artifacts"] if "chaos-invasions" in a["Id"])["ContentHash"] = "8"*64
+            with self.assertRaisesRegex(ValueError, "match code"):
+                qa.check_identity(qa.identity(new), [ref])
+            new["Id"] += "a"
+            qa.check_identity(qa.identity(new), [ref])
+
+    def test_disabled_extra_and_out_of_order(self) -> None:
+        order = self.catalog["Order"] + [qa.PACKS["commandos"]]
+        status = {"mods": [{"id": x, "enabled": True} for x in order]}
+        settings = {"order": order, "share": False, "listPublic": False, "disabled": [], "strangers": "off"}
+        self.assertEqual(qa.active_order(status, settings, self.catalog, "commandos")[0], order)
+        for change in ({"disabled": [order[11]]}, {"order": order[::-1]}, {"share": True}):
+            with self.assertRaises(ValueError):
+                qa.active_order(status, settings | change, self.catalog, "commandos")
+        status["mods"][12]["enabled"] = False
+        with self.assertRaises(ValueError):
+            qa.active_order(status, settings, self.catalog, "commandos")
+        status["mods"].append({"id": "unknown", "enabled": True})
+        with self.assertRaises(ValueError):
+            qa.active_order(status, settings, self.catalog, "commandos")
+
+    def test_stale_same_version_pack(self) -> None:
+        folder, reference, manifest = self.root / "stage", self.root / "trusted", self.root / "pack.json"
+        folder.mkdir()
+        reference.mkdir()
+        qa.save_once(manifest, {"pack": {"version": "test"}})
+        blob = folder / "a.patch_0"
+        blob.write_bytes(b"abc")
+        selection = {"Mode": "empire", "Version": "test", "Texture": "full", "GameBuild": "25480438",
+                     "ManifestSha256": qa.sha(manifest), "Options": {"empire": True}, "Files": [
+                         {"Name": blob.name, "Size": 3, "Sha256": qa.sha(blob)}]}
+        for path in (folder, reference):
+            qa.save_once(path / "clonedivers-export.json", {"Selection": selection})
+        qa.save_once(folder / "manifest.json", {"Guid": qa.PACKS["empire"][5:]})
+        args = (folder, reference, manifest, "empire", "full", "25480438")
+        self.assertEqual(qa.pack_files(*args)["version"], "test")
+        blob.write_bytes(b"abc"[::-1])
+        with self.assertRaisesRegex(ValueError, "damaged"):
+            qa.pack_files(*args)
+        selection["Files"][0]["Sha256"] = qa.sha(blob)
+        (folder / "clonedivers-export.json").write_text(json.dumps({"Selection": selection}))
+        with self.assertRaisesRegex(ValueError, "pack file"):
+            qa.pack_files(*args)
+
+    def test_policy_and_runtime_drift(self) -> None:
+        rules = qa.policy()
+        rules["population"]["placementFractionExclusive"] = .051
+        path = self.root / "changed.json"
+        qa.save_once(path, rules)
+        with self.assertRaisesRegex(ValueError, "criteria"):
+            qa.policy(path)
+        sample = {"format": 1, "criteria": qa.POLICY_HASH, **self.initial, "runtime": {"sdk": 20}}
+        with self.assertRaisesRegex(ValueError, "runtime drift"):
+            qa.compare(sample, sample | {"runtime": {"sdk": 21}})
+
+    def test_unknown_profile_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            qa_restore.qa_root(self.root)
+
+    def test_shutdown_even_if_supervisor_reports_success(self) -> None:
+        session = self.root / ("1" * 32)
+        session.mkdir()
+        log = session / "clean-exit.log"
+        result = dict(runId=session.name, exitCode=0, gameExitCode="0x00000000", gamePid=17,
+                      gameExitedNaturally=True, backendStopped=True, jobEmpty=True,
+                      startedUtc="2026-12-12T01:00:00Z", completedUtc="2026-12-12T01:00:20Z")
+        qa.save_once(session / "result.json", result)
+        self.assertFalse(session_report.shutdown(session)["clean"])
+        loaded = ("2026-12-12T00:59:50Z pid=17 TerminateProcess(0)\n"
+                  "2026-12-12T01:00:01Z pid=17 loaded v0.3\n"
+                  "2026-12-12T01:00:02Z pid=18 TerminateProcess(0)\n"
+                  "2026-12-12T01:00:12Z pid=17 quit committed: ok\n")
+        log.write_text(loaded)
+        self.assertTrue(session_report.shutdown(session)["clean"])
+        log.write_text(loaded + "2026-12-12T01:00:15Z pid=17 clean exit: TerminateProcess(0)\n")
+        self.assertEqual(session_report.shutdown(session)["reason"], "guard-assisted")
+        log.write_text(loaded.rstrip())
+        self.assertFalse(session_report.shutdown(session)["clean"])
+        (session / "modloader.log").write_text("crash: c0000005 on thread 401 at game.dll+1042\n")
+        self.assertEqual(session_report.shutdown(session)["reason"], "fault")
+
+    def test_retry_does_not_replace_failure_or_cross_build(self) -> None:
+        first = {"format": 1, "case": "ship", "attempt": 1, "verdict": "failed", "runId": "1"*32,
+                 "artifact": "a"*64, "client": "W", "source": "2"*40, "criteria": qa.POLICY_HASH,
+                 **self.initial}
+        next_run = first | {"verdict": "observed", "attempt": 2, "runId": "2"*32}
+        self.assertEqual(attempts.combine([first, next_run])["failed"], ["1"*32])
+        for invalid in ([], [first, first], [first, next_run | {"artifact": "4"*64}]):
+            with self.assertRaises(ValueError):
+                attempts.combine(invalid)
+        dest = self.root / "result.json"
+        qa.save_once(dest, first)
+        with self.assertRaises(FileExistsError):
+            qa.save_once(dest, next_run)
+        self.assertEqual(qa.read(dest), first)
+
+    def test_missing_or_truncated_samples(self) -> None:
+        path = self.root / "events.jsonl"
+        for data in ("", '{"trigger": 1}', '{"trigger":1}\n{"end":'):
+            path.write_text(data)
+            with self.assertRaises(ValueError):
+                attempts.validate_evidence({"attachments": [{"path": path, "kind": "trace", "sha256": qa.sha(path)}]})
+        with self.assertRaises(ValueError):
+            attempts.validate_evidence({"attachments": []})
+
+    def test_intervals(self) -> None:
+        self.assertEqual(cases.qualification(0, 19, 1)["state"], "more-controls")
+        self.assertEqual(cases.qualification(0, 20, 1)["state"], "unreproduced")
+        self.assertEqual(cases.qualification(1, 20, 1)["state"], "new-amplified-control")
+        self.assertEqual(cases.qualification(1, 20, 1, amplified=True)["state"], "inconclusive")
+        for k in range(1, 21):
+            record = cases.qualification(k, 20, 96)
+            p, n = record["lower"], record["statistical"]
+            self.assertGreaterEqual(record["required"], 96)
+            self.assertLess((1 - p) ** n, .05)
+            self.assertGreaterEqual((1 - p) ** (n-1), .05)
+
+    def test_distinct_platform_matrix(self) -> None:
+        grid = cases.registry()
+        self.assertEqual(grid["departures"], {"Q01": 96, "Q02": 96})
+        self.assertEqual(len(grid["cases"]), 266)
+        self.assertTrue(all(len(row["slots"]) == 1 and row["slots"][0]["platform"] == "Windows"
+                            for row in grid["cases"] if row["status"] != "external"))
+
+
+if __name__ == "__main__":
+    unittest.main()
