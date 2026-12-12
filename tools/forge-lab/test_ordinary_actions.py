@@ -245,6 +245,18 @@ class CaseTests(unittest.TestCase):
 
 
 class BoundaryTests(unittest.TestCase):
+    def test_hmg_delivery_is_its_unique_rack(self):
+        rack = dict(entity(32), resource='0fd8b759412815dd')
+        pickup = dict(entity(32), resource='2152d5147b0ac418', entity=44)
+        self.assertIsNone(oa.new_entity([], [pickup], 32))
+        self.assertIsNone(oa.new_entity([rack], [rack, pickup], 32))
+        self.assertIsNone(oa.new_entity([], [rack], 22))
+        self.assertEqual(oa.new_entity([], [pickup, rack], 32), rack)
+        with self.assertRaisesRegex(RuntimeError, 'ambiguous'):
+            oa.new_entity([], [rack, dict(rack, entity=45)], 32)
+        with self.assertRaisesRegex(RuntimeError, 'invalid'):
+            oa.new_entity([], [dict(rack, distance=80)], 32)
+
     def test_wrong_and_old_entity(self):
         self.assertIsNone(oa.new_entity([entity(22)], [entity(22)], 22))
         self.assertIsNone(oa.new_entity([], [entity(32)], 22))

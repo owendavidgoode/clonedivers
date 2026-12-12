@@ -19,7 +19,9 @@ TREE = '6ce3ac2bc6ef8ebb7074cbbf5a3e5ce82512d2969b6fbfb53a266d9b5b0d450e'
 CONTROLS = 'e92d5c42c83d79ee48703635c57b8e890473c516bf870a3ef645d1b3d659ab05'
 # SDK 20 hellforge_content.h. Match entity resources, not item or projectile keys.
 ITEMS = {22: ('FX-12 Shield Generator Relay', 'ed13ddc480ec6910'),
-         32: ('MG-206 Heavy Machine Gun', '2152d5147b0ac418'),
+         # Build 25480438 references.json podRacks record 35. Nearby observes the
+         # dedicated rack. Its active pickup 2152d5147b0ac418 needs separate equip review.
+         32: ('MG-206 Heavy Machine Gun', '0fd8b759412815dd'),
          23: ('A/LAS-98 Laser Sentry', '56070f36cfffa8a8'),
          73: ('AX/AR-23 Guard Dog', 'dfc8b9519169b67a'),
          115: ('AX/LAS-5 Rover', 'af9b683ccb6ddc02'),
