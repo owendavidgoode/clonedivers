@@ -272,6 +272,8 @@ public sealed class ForgeShellWindow : Window
         CornerRadius = new CornerRadius(12),
         Padding = new Thickness(16, 14)
     };
+    readonly ScrollViewer setupViewport = new();
+    int visibleSetupStep;
     readonly Image setupQrImage = new() { Width = 210, Height = 210, Stretch = Stretch.Uniform };
     readonly Button setupOfficialFallbackButton = ForgeTheme.LinkStyleButton("Having trouble with QR? Open official HellForge setup", ForgeTheme.TextSecondary, 12);
 
@@ -363,6 +365,7 @@ public sealed class ForgeShellWindow : Window
     readonly Button whatsNewOpenWebButton = ForgeTheme.LinkStyleButton("Full release notes on GitHub ↗", ForgeTheme.InfoText, 12);
     readonly Button whatsNewCloseButton = ForgeTheme.PrimaryButton("Got It", 38, 13.5);
     string? currentWhatsNewUrl;
+    int highlightsRequest;
 
     // Dark Confirm Modal
     readonly Grid confirmOverlay = new() { IsVisible = false, Background = ForgeTheme.BgOverlay };
@@ -397,7 +400,10 @@ public sealed class ForgeShellWindow : Window
         Width = 900;
         Height = 680;
         MinWidth = 760;
-        MinHeight = 620;
+        MinHeight = 420;
+        // At 200% a 1080p work area may leave fewer than 500 logical pixels.
+        if (Screens.Primary is { Scaling: > 0 } monitor)
+            Height = Math.Clamp(monitor.WorkingArea.Height / monitor.Scaling - 48, MinHeight, Height);
         Background = ForgeTheme.BgCanvas;
         Foreground = ForgeTheme.TextPrimary;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -437,6 +443,7 @@ public sealed class ForgeShellWindow : Window
         rootLayers.Children.Add(confirmOverlay);
         rootLayers.Children.Add(unhandledErrorBanner);
         Content = rootLayers;
+        BindModalFocus(shell);
 
         // QA Bugfix #3: Keyboard shortcuts (Tunnel so Escape & Enter work reliably regardless of child focus)
         AddHandler(InputElement.KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
@@ -486,7 +493,11 @@ public sealed class ForgeShellWindow : Window
 
         Closing += async (_, e) => await HandleClosingCoreAsync(() => e.Cancel = true, Close);
 
-        Closed += (_, _) => DisposeTrayIcon();
+        Closed += (_, _) =>
+        {
+            ClearSetupQr();
+            DisposeTrayIcon();
+        };
 
         RefreshAll();
     }
@@ -518,6 +529,52 @@ public sealed class ForgeShellWindow : Window
         finally
         {
             invokeClose();
+        }
+    }
+
+    void BindModalFocus(Control shell)
+    {
+        // Each overlay keeps a separate return point, including confirmations
+        // opened inside Settings. Do not leave Play reachable behind a dialog.
+        Grid[] layers = [customizeOverlay, settingsOverlay, whatsNewOverlay, confirmOverlay];
+        // Keep the entry focus outline on the button itself. An overlay can
+        // become visible before Avalonia has positioned its adorner layer.
+        foreach (var button in new[] { settingsCloseButton, customizeCloseButton, whatsNewCloseButton, confirmOkButton })
+        {
+            var border = button.BorderBrush;
+            var thickness = button.BorderThickness;
+            button.GotFocus += (_, _) =>
+            {
+                button.BorderBrush = ForgeTheme.TextPrimary;
+                if (thickness.Left == 0) button.BorderThickness = new Thickness(2);
+            };
+            button.LostFocus += (_, _) =>
+            {
+                button.BorderBrush = border;
+                button.BorderThickness = thickness;
+            };
+        }
+        var previous = new Dictionary<Grid, IInputElement?>();
+        foreach (var layer in layers)
+        {
+            KeyboardNavigation.SetTabNavigation(layer, KeyboardNavigationMode.Cycle);
+            layer.PropertyChanged += (_, change) =>
+            {
+                if (change.Property != IsVisibleProperty) return;
+                if (layer.IsVisible) previous[layer] = FocusManager?.GetFocusedElement();
+                var top = layers.LastOrDefault(item => item.IsVisible);
+                shell.IsEnabled = top == null;
+                foreach (var item in layers)
+                    item.IsEnabled = item == top || !item.IsVisible;
+                if (!layer.IsVisible && previous.Remove(layer, out var restore) &&
+                    restore is Control { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } opener &&
+                    opener.Focus(NavigationMethod.Tab)) return;
+                if (top == null || top.IsKeyboardFocusWithin) return;
+                var first = top == confirmOverlay ? confirmOkButton :
+                    top == whatsNewOverlay ? whatsNewCloseButton :
+                    top == settingsOverlay ? settingsCloseButton : customizeCloseButton;
+                first.Focus();
+            };
         }
     }
 
@@ -653,7 +710,7 @@ public sealed class ForgeShellWindow : Window
         }
         catch
         {
-            trayIcon = null;
+            DisposeTrayIcon();
         }
     }
 
@@ -662,11 +719,15 @@ public sealed class ForgeShellWindow : Window
         if (trayIcon == null) return;
         try
         {
+            trayIcon.ToolTipText = "Clonedivers — Session Running (click to open)";
             ShowInTaskbar = false;
             Hide();
-            trayIcon.ToolTipText = "Clonedivers — Session Running (click to open)";
         }
-        catch { }
+        catch
+        {
+            // A missing tray must leave an ordinary route back to the launcher.
+            RestoreFromTray();
+        }
     }
 
     void RestoreFromTray()
@@ -965,9 +1026,18 @@ public sealed class ForgeShellWindow : Window
                 Margin = new Thickness(14, 13, 14, 13),
                 HorizontalAlignment = HorizontalAlignment.Center
             };
-            body.Children.Add(ForgeTheme.FactionEmblem(id, 60));
+            var emblem = ForgeTheme.FactionEmblem(id, 60);
+            var slogan = ForgeTheme.Label(tag, 10, accent, FontWeight.Bold, TextAlignment.Center, wrap: false);
+            SizeChanged += (_, e) =>
+            {
+                var compact = e.NewSize.Height < 600;
+                emblem.IsVisible = slogan.IsVisible = !compact;
+                body.Margin = compact ? new Thickness(10, 6) : new Thickness(14, 13);
+                body.Spacing = compact ? 3 : 6;
+            };
+            body.Children.Add(emblem);
             body.Children.Add(ForgeTheme.Label(title, 18, ForgeTheme.TextPrimary, FontWeight.Bold, TextAlignment.Center, wrap: false));
-            body.Children.Add(ForgeTheme.Label(tag, 10, accent, FontWeight.Bold, TextAlignment.Center, wrap: false));
+            body.Children.Add(slogan);
             body.Children.Add(ForgeTheme.Label(desc, 11.5, ForgeTheme.TextSecondary, FontWeight.Normal, TextAlignment.Center));
             body.Children.Add(badge);
 
@@ -1082,14 +1152,24 @@ public sealed class ForgeShellWindow : Window
         AutomationProperties.SetName(heroButton, "Primary action");
         AutomationProperties.SetAutomationId(heroButton, "HeroPrimaryButton");
         AutomationProperties.SetAutomationId(secondaryButton, "HeroSecondaryButton");
+        // A second click on a stale Launch label must not invoke a new Cancel
+        // action. Once visibly updated, distinct actions remain usable.
+        var pendingActions = new HashSet<string>(StringComparer.Ordinal);
         heroButton.Click += async (_, _) =>
         {
             var label = heroButton.Content?.ToString() ?? "";
-            if (label.Contains("LAUNCH", StringComparison.OrdinalIgnoreCase))
-                UiSoundEffects.PlayLaunchConfirm();
-            else
-                UiSoundEffects.PlayButtonBlip();
-            await host.TriggerPrimaryActionAsync();
+            var state = host.GetHomeState();
+            if (!heroButton.IsEffectivelyEnabled || !state.PrimaryActionEnabled ||
+                state.PrimaryActionLabel != label || !pendingActions.Add(label)) return;
+            try
+            {
+                if (label.Contains("LAUNCH", StringComparison.OrdinalIgnoreCase))
+                    UiSoundEffects.PlayLaunchConfirm();
+                else
+                    UiSoundEffects.PlayButtonBlip();
+                await host.TriggerPrimaryActionAsync();
+            }
+            finally { pendingActions.Remove(label); }
         };
         secondaryButton.IsVisible = false;
         secondaryButton.Margin = new Thickness(10, 0, 0, 0);
@@ -1113,6 +1193,9 @@ public sealed class ForgeShellWindow : Window
         };
     }
 
+    readonly Button customizeCloseButton = ForgeTheme.GhostButton("✕", 13, new Thickness(10, 5));
+    readonly Button settingsCloseButton = ForgeTheme.GhostButton("✕", 13, new Thickness(10, 5));
+
     void BuildCustomizeOverlay()
     {
         var backdrop = new Border { Background = Brushes.Transparent };
@@ -1124,7 +1207,7 @@ public sealed class ForgeShellWindow : Window
         };
         customizeOverlay.Children.Add(backdrop);
 
-        var closeBtn = ForgeTheme.GhostButton("✕", 13, new Thickness(10, 5));
+        var closeBtn = customizeCloseButton;
         AutomationProperties.SetName(closeBtn, "Close customize drawer");
         closeBtn.Click += (_, _) =>
         {
@@ -1878,12 +1961,11 @@ public sealed class ForgeShellWindow : Window
         setupDock.Children.Add(topRow);
         DockPanel.SetDock(setupBottom, Dock.Bottom);
         setupDock.Children.Add(setupBottom);
-        setupDock.Children.Add(new ScrollViewer
-        {
-            Content = middleStages,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        });
+        setupViewport.Content = middleStages;
+        setupViewport.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        setupViewport.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        setupViewport.SizeChanged += (_, _) => RevealSetupQr();
+        setupDock.Children.Add(setupViewport);
         return setupDock;
     }
 
@@ -1898,7 +1980,8 @@ public sealed class ForgeShellWindow : Window
         };
         settingsOverlay.Children.Add(backdrop);
 
-        var closeBtn = ForgeTheme.GhostButton("✕", 13, new Thickness(10, 5));
+        var closeBtn = settingsCloseButton;
+        AutomationProperties.SetName(closeBtn, "Close settings and diagnostics");
         closeBtn.Click += (_, _) =>
         {
             UiSoundEffects.PlayButtonBlip();
@@ -2122,6 +2205,22 @@ public sealed class ForgeShellWindow : Window
         settingsOverlay.Children.Add(modalCard);
     }
 
+    static DockPanel DialogContent(Control header, Control body, Control actions)
+    {
+        var panel = new DockPanel();
+        DockPanel.SetDock(header, Dock.Top);
+        DockPanel.SetDock(actions, Dock.Bottom);
+        panel.Children.Add(header);
+        panel.Children.Add(actions);
+        panel.Children.Add(new ScrollViewer
+        {
+            Content = body, Margin = new Thickness(0, 12),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        });
+        return panel;
+    }
+
     void BuildWhatsNewOverlay()
     {
         var backdrop = new Border { Background = Brushes.Transparent };
@@ -2133,6 +2232,7 @@ public sealed class ForgeShellWindow : Window
         whatsNewOverlay.Children.Add(backdrop);
 
         var closeIconBtn = ForgeTheme.GhostButton("✕", 12, new Thickness(9, 4));
+        AutomationProperties.SetName(closeIconBtn, "Close release highlights");
         closeIconBtn.Click += (_, _) =>
         {
             UiSoundEffects.PlayButtonBlip();
@@ -2179,33 +2279,36 @@ public sealed class ForgeShellWindow : Window
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(22, 18),
-            Child = new StackPanel
+            Child = DialogContent(new StackPanel
             {
                 Spacing = 12,
-                Children =
-                {
-                    topHeader,
-                    ForgeTheme.HoloAccentLine(ForgeTheme.ClonesBarMuted, new Thickness(0)),
-                    whatsNewBulletsPanel,
-                    bottomBar
-                }
-            }
+                Children = { topHeader, ForgeTheme.HoloAccentLine(ForgeTheme.ClonesBarMuted, new Thickness(0)) }
+            }, whatsNewBulletsPanel, bottomBar)
         };
         whatsNewOverlay.Children.Add(card);
     }
 
     async Task OpenWhatsNewAsync(string? versionOrTag)
     {
+        var request = ++highlightsRequest;
         showingWhatsNew = true;
+        currentWhatsNewUrl = null;
+        whatsNewOpenWebButton.IsEnabled = false;
         whatsNewTitle.Text = string.IsNullOrWhiteSpace(versionOrTag) ? "What's New" : $"What's New in {WhatsNewFetcher.NormalizeTag(versionOrTag)}";
         whatsNewSubtitle.Text = "Loading release highlights…";
         whatsNewBulletsPanel.Children.Clear();
         whatsNewOverlay.IsVisible = true;
 
-        var result = await host.FetchWhatsNewAsync(versionOrTag);
-        if (!showingWhatsNew) return;
+        WhatsNewResult result;
+        try { result = await host.FetchWhatsNewAsync(versionOrTag); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
+        {
+            result = WhatsNewFetcher.BuildFallback(versionOrTag);
+        }
+        if (!showingWhatsNew || request != highlightsRequest) return;
 
         currentWhatsNewUrl = result.ReleaseUrl;
+        whatsNewOpenWebButton.IsEnabled = !string.IsNullOrWhiteSpace(result.ReleaseUrl);
         whatsNewTitle.Text = $"What's New in {result.Tag}";
         whatsNewSubtitle.Text = result.IsFallback
             ? "Key highlights included in this launcher update:"
@@ -2264,7 +2367,7 @@ public sealed class ForgeShellWindow : Window
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(24, 20),
-            Child = new StackPanel { Spacing = 14, Children = { confirmTitle, confirmBody, buttons } }
+            Child = DialogContent(confirmTitle, confirmBody, buttons)
         };
         confirmOverlay.Children.Add(card);
     }
@@ -2443,6 +2546,7 @@ public sealed class ForgeShellWindow : Window
         RefreshHome(home);
         if (showingCustomize) RefreshCustomizeDrawer();
         if (showingSetup) RefreshSetup(host.GetSetupState());
+        else if (lastQrRows != null) ClearSetupQr();
     }
 
     void ApplyModeCardVisuals(ForgeHomeState s)
@@ -2724,8 +2828,35 @@ public sealed class ForgeShellWindow : Window
         finally { updatingControls = false; }
     }
 
+    void ClearSetupQr()
+    {
+        setupQrCard.IsVisible = false;
+        setupQrImage.Source = null;
+        currentQrBitmap?.Dispose();
+        currentQrBitmap = null;
+        lastQrRows = null;
+    }
+
+    void RevealSetupQr()
+    {
+        if (!setupQrCard.IsVisible || !setupStage2Panel.IsVisible) return;
+        var available = setupViewport.Bounds.Height;
+        if (available <= 0) return;
+        setupQrImage.Width = setupQrImage.Height = Math.Clamp(Math.Floor(available) - 16, 96, 156);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (setupQrImage.IsEffectivelyVisible) setupQrImage.BringIntoView();
+        }, DispatcherPriority.Loaded);
+    }
+
     void RefreshSetup(ForgeSetupState st)
     {
+        if (st.Step != visibleSetupStep)
+        {
+            if (st.Step != 2) ClearSetupQr();
+            setupViewport.ScrollToHome();
+            visibleSetupStep = st.Step;
+        }
         setupBackButton.IsEnabled = !st.IsBusy;
         setupHeadline.Text = st.Headline;
         setupDetail.Text = st.Detail;
@@ -2834,19 +2965,13 @@ public sealed class ForgeShellWindow : Window
                     setupQrImage.Source = currentQrBitmap;
                     lastQrRows = rows;
                 }
-                setupQrCard.IsVisible = true;
-            }
-            else
-            {
-                setupQrCard.IsVisible = false;
-                if (lastQrRows != null)
+                if (!setupQrCard.IsVisible)
                 {
-                    setupQrImage.Source = null;
-                    currentQrBitmap?.Dispose();
-                    currentQrBitmap = null;
-                    lastQrRows = null;
+                    setupQrCard.IsVisible = true;
+                    RevealSetupQr();
                 }
             }
+            else ClearSetupQr();
             setupOfficialFallbackButton.IsVisible = st.ShowOfficialFallback;
         }
 
