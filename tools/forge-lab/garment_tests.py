@@ -27,6 +27,33 @@ def eye_fixture():
 
 
 class TestGarments(unittest.TestCase):
+    def test_named_helmet_menu_routes_and_alias(self):
+        from garment_audit import MENU_HELMETS, menu_routes
+        routes = {k:[v[0]] for k,v in MENU_HELMETS.items()}
+        routes['7fa29b61'] = routes['5aaf5d66']
+        menu_routes(routes)
+        for key in routes:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError,'helmet route|alternate selector'):
+                menu_routes({**routes,key:['c96cb2e72d7a0525']})
+
+    def test_menu_gpu_material_bind_and_dp11_exception(self):
+        from garment_geometry import MENU_HELMETS, check_menu
+        items, records = {}, {}
+        for uid,donor,copy in MENU_HELMETS.values():
+            items[uid] = dict(gpu=donor if copy else uid,helmetRig=donor)
+            items[donor] = dict(gpu=donor,helmetRig=donor)
+            records[uid] = records[donor] = dict(references=[donor+'.cd4238c6a0c69e32'])
+        check_menu(items,records)
+        for uid,donor,copy in MENU_HELMETS.values():
+            altered = {**items,uid:dict(items[uid],gpu=uid if copy else donor)}
+            with self.subTest(uid=uid), self.assertRaises(ValueError):
+                check_menu(altered,records)
+            if copy:
+                with self.assertRaisesRegex(ValueError,'menu helmet'):
+                    check_menu({**items,uid:dict(items[uid],helmetRig=uid)},records)
+                with self.assertRaisesRegex(ValueError,'menu helmet'):
+                    check_menu(items,{**records,uid:dict(references=[])})
+
     def test_all_baked_and_dynamic_rest_closure(self):
         rows = pins()
         self.assertEqual(len(rows),79)

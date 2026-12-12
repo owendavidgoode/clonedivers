@@ -363,12 +363,30 @@ def validate_selectors(items,entries):
                             if p['body_type'] in (body,3)),f'empty helmet {key} body {body}')
 
 
+# Menu helmet, selected UNIT, donor UNIT, expected use of the donor.
+# The DP-11 body and helmet share a name key, not a model. Preserve the
+# authored DP-11 exception from tools/test_clones_r26.py.
+MENU_HELMETS = {
+    'affb955b': ('697d6a57971da101', 'c96cb2e72d7a0525', True),   # CE-35 Scorch
+    'b18b6c66': ('6c5bacf02c5aa0f0', '7b23e3c0ab4cf618', True),   # CM-10 Fixer
+    '5aaf5d66': ('651ccf16ab84901a', 'de118ad3932e0a23', True),   # SC-30 Sev
+    'ef6d2ad3': ('48e63f84996be394', '781134771dd69fbe', False),  # DP-11
+}
+
+
+def menu_routes(selectors):
+    for kit, (unit_id, donor, _) in MENU_HELMETS.items():
+        require(selectors.get(kit)==[unit_id] and donor in HELMETS, 'helmet route '+kit)
+    require(selectors.get('7fa29b61')==selectors['5aaf5d66'], 'SC-30 alternate selector')
+
+
 def audit(index, root, lab, clones, empire):
     inv,native,capes = supplied(root)
     specs = pins()
     occupied = {row['id']:[k.split('.')[0] for k in row['occupiedKeys']] for row in inv}
     entries = selector_map(lab)
     selectors = {k:sorted({p['unit'] for p in v['pieces'] if p['slot']!=1}) for k,v in entries.items()}
+    menu_routes(selectors)
     targets = {int(p['unit'],16) for row in entries.values() for p in row['pieces']} - {0}
     require(all(set(keys)<=set(selectors[k]) for k,keys in occupied.items()), 'historical selector mismatch')
     require(set(specs)<={f'{k:016x}' for k in targets}, 'unrouted compact garment')

@@ -8,8 +8,8 @@ import struct
 
 import numpy as np
 
-from garment_audit import (ENTRY, HELMET, HELMETS, LENS_TEXTURE, OPTIC, TEX, UNIT, digest,
-                           label, pins, q, require, table, u32)
+from garment_audit import (ENTRY, HELMET, HELMETS, LENS_TEXTURE, MENU_HELMETS, OPTIC, TEX, UNIT, digest,
+                           label, menu_routes, pins, q, require, table, u32)
 
 
 # Slots with zero indices across all four descriptors in the retained K-2SO
@@ -170,7 +170,46 @@ def assets(pack, row, targets, index, cache):
                 yield uid,body,gpu,key,pixels if int(uid,16)==HELMET else None
 
 
+def helmet_rig(blob):
+    # Sev has an extra unweighted node on the donor. Compare the actual
+    # named binding and palette routes, without equating whole skeletons.
+    root = u32(blob,52)
+    size = u32(blob,root)
+    names = struct.unpack_from(f'<{size}I',blob,root+16+132*size)
+    rigs = []
+    for mesh in table(blob,100):
+        if not u32(blob,mesh+36):
+            continue
+        at = table(blob,88)[u32(blob,mesh+56)]
+        count,matrix,mapping,groups = struct.unpack_from('<4I',blob,at)
+        bindings = []
+        for i in range(count):
+            name = names[u32(blob,at+mapping+4*i)]
+            bind = struct.unpack_from('<16f',blob,at+matrix+64*i)
+            bindings.append((name,bind))
+        palettes = []
+        for n in range(u32(blob,at+groups)):
+            off,length = struct.unpack_from('<2I',blob,at+groups+4+n*8)
+            palettes.append(tuple(bindings[u32(blob,at+groups+off+4*j)] for j in range(length)))
+        rigs.append(tuple(palettes))
+    return digest(repr(rigs).encode())
+
+
+def check_menu(items, records):
+    def materials(uid):
+        return sorted(r for r in records[uid]['references'] if r.endswith('.cd4238c6a0c69e32'))
+
+    for kit, (uid, donor, copy) in MENU_HELMETS.items():
+        same_gpu = items[uid]['gpu']==items[donor]['gpu']
+        if copy:
+            require(same_gpu and items[uid]['helmetRig']==items[donor]['helmetRig']
+                    and materials(uid) and materials(uid)==materials(donor), 'menu helmet drift '+kit)
+        else:
+            require(not same_gpu, 'DP-11 distinct helmet replaced')
+
+
 def audit(report, index, clones, empire):
+    menu_routes(report['selectors'])
     cache = set()
     specs = pins()
     results = []
@@ -185,6 +224,7 @@ def audit(report, index, clones, empire):
             targets.update(report['selectors']['d2c578e1']+report['selectors']['d11da85b'])
         else:
             targets.update(HELMETS)
+            targets.update(uid for uid,_,_ in MENU_HELMETS.values())
         for item in ('677bee02','37c61642'):
             targets.update(report['selectors'][item])
         items = {}
@@ -197,7 +237,11 @@ def audit(report, index, clones, empire):
             except Exception as exc:
                 raise ValueError(f"{mode}/{row['tier']}/{uid} {exc}") from exc
             items[uid] = dict(archive=key, gpu=digest(gpu), draws=draws)
+            if mode!='empire' and (uid in HELMETS or uid in {u for u,_,_ in MENU_HELMETS.values()}):
+                items[uid]['helmetRig'] = helmet_rig(blob)
         require(items.keys()==targets,'target count')
+        if mode!='empire':
+            check_menu(items,row['items'])
         results.append(dict(mode=mode,tier=row['tier'],items=items))
     return dict(archives=len(cache),checks=results)
 
