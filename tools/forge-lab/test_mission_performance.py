@@ -34,6 +34,59 @@ class Review(unittest.TestCase):
     def write(self, *values):
         self.path.write_text(self.prefix + "".join("helldivers2.exe,7," + row + "\n" for row in values))
 
+    def test_low_rate_exact_average(self):
+        cases = [([3000], True), ([2999], False), ([1000]*3, True), ([900]*10, False),
+                 ([999]*4, False), ([1900, 1500], True), ([780, 1230, 1030], True),
+                 ([1100, 950, 940, 1100], True), ([900, 900, 1199], False)]
+        for intervals, expected in cases:
+            with self.subTest(intervals=intervals):
+                t = 0
+                records = []
+                for interval in intervals:
+                    t += interval
+                    records.append(f"A,{t},{interval}")
+                self.write(*records)
+                r = field_frames(self.path, 7, 0, [], 20)["oneFps"]
+                self.assertEqual(r["secondsThreshold"], 3)
+                self.assertEqual(r["flagged"], expected)
+                for sample in r["firstByChainAndPhase"]:
+                    self.assertLessEqual(sample["fps"], 1)
+                    self.assertGreaterEqual(sample["seconds"], 3)
+
+    def test_no_joining_presents_across_gaps_chains_or_phases(self):
+        self.write("A,1800,1800", "B,2400,1800", "A,3000,NA", "A,4800,1800")
+        r = field_frames(self.path, 7, 0, [], 8)
+        self.assertFalse(r["oneFps"]["flagged"])
+        self.assertEqual(r["missing"], {"A": 1})
+        self.write("A,1800,3600")
+        r = field_frames(self.path, 7, 0, [], 8)
+        self.assertFalse(r["oneFps"]["flagged"])
+        self.assertEqual(r["slow"][0]["intervalMs"], 3600)
+        self.write("A,2500,1700", "A,4200,1700", "A,5900,1700")
+        fields = [dict(round=1, start=1, through=10)]
+        r = field_frames(self.path, 7, 0, fields, 12)
+        self.assertIn(("A", "whole"), {(i["chain"], i["phase"]) for i in r["oneFps"]["firstByChainAndPhase"]})
+        self.assertNotIn("1", {i["phase"] for i in r["oneFps"]["firstByChainAndPhase"]})
+
+    def test_detects_second_field_after_first_stall(self):
+        fields = [dict(round=1, start=0, through=10), dict(round=2, start=11, through=21)]
+        self.write("A,6100,3500", "A,14000,7900", "A,17300,3300")
+        report = field_frames(self.path, 7, 0, fields, 22)["oneFps"]
+        self.assertEqual({r["phase"] for r in report["firstByChainAndPhase"]}, {"whole", "1", "2", "other"})
+
+    def test_low_rate_window_against_full_enumeration(self):
+        from itertools import product
+        from mission_performance import LowRateWindow
+
+        for intervals in product((15, 850, 999, 1000, 1150, 1700, 3000), repeat=5):
+            t = 0
+            monitor = LowRateWindow(3)
+            for end, dt in enumerate(intervals, 1):
+                result = monitor.add(t/1000, (t+dt)/1000)
+                t += dt
+                expected = any(sum(intervals[i:end]) >= max(3000, 1000*(end-i)) for i in range(end))
+                self.assertEqual(bool(result), expected, (intervals, end))
+
     def test_two_rounds_and_early_backend_end(self):
         stages = [landing(1, 10), stage("status", 17, state=4), stage("return-intent", 20),
                   stage("return", 21, round=1), landing(2, 33), stage("status", 45, state=4)]

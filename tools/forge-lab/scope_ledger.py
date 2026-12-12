@@ -185,8 +185,13 @@ def describe(path: str) -> tuple[str, list[str]]:
                                    "tools/forge-lab/ethan/test_memory.py"]
     if path in {"tools/forge-lab/audit_pack_audio_content.py", "tools/forge-lab/test_shell_pins.py"}:
         return "C01 C02 C03 C04 C05 A04", ["tools/forge-lab/test_shell_pins.py", "tools/forge-lab/test_audio_selection_witness.py"]
-    if path in {"tools/forge-lab/retirement_memory.py", "tools/forge-lab/test_retirement_memory.py"}:
-        return "R03 R04 Q02", ["tools/forge-lab/test_retirement_memory.py", "tools/forge-lab/test_qa_memory.py"]
+    if path in {"tools/forge-lab/retirement_memory.py", "tools/forge-lab/test_retirement_memory.py",
+                "tools/forge-lab/retirement_review.py", "tools/forge-lab/test_retirement_review.py",
+                "tools/forge-lab/repeated-observations.md"}:
+        return "R03 R04 Q02", ["tools/forge-lab/test_retirement_memory.py", "tools/forge-lab/test_qa_memory.py",
+                               "tools/forge-lab/test_retirement_review.py"]
+    if path in {"tools/forge-lab/perf_capture.py", "tools/forge-lab/test_perf_capture.py"}:
+        return "R04 A03 Q02", ["tools/forge-lab/test_perf_capture.py", "tools/forge-lab/test_mission_performance.py"]
     if path in {"tools/forge-lab/population_respawns.py", "tools/forge-lab/test_population_respawns.py"}:
         return "R05 A03", ["tools/forge-lab/test_population_respawns.py"]
     if path in {"tools/title-fields-25480438.json", "tools/audit-localization-catalogue.py",

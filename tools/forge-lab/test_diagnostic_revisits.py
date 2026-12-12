@@ -6,7 +6,7 @@ import unittest
 import diagnostic_revisits as d
 
 
-def trial():
+def trial(duration=d.WINDOW):
     origin = datetime(2026, 12, 12, 23, 50, 0, tzinfo=timezone.utc)
     stages, requests = [], []
 
@@ -21,21 +21,23 @@ def trial():
                              method="POST", status=200))
 
     stage(0, "start", assisted=True, ordinary=False, extraFrames=False, frameMode="presents",
-          duration=1800, schedule=d.schedule())
-    for i, end in enumerate((422, 862, 1302, 1742), 1):
+          duration=duration, schedule=d.schedule(duration))
+    returns = d.schedule(duration)["returnAtSeconds"]
+    for i, end in enumerate(returns, 1):
         draw = dict(difficulty=12, mission=28+i, planet=70, seed=i, region_tags=[1], race=3,
                     operation_index=6+i, record_index=9+i, mission_type=3)
-        t = 10 if i == 1 else end-420
+        t = end-412 if (i-1) % 4 == 0 else end-420
         stage(t, "board-match", fixture=draw)
         op(t+4, d.CREATE)
         op(t+20, d.START)
         stage(t+50, "landed-fixture", fixture=deepcopy(draw))
-        stage(t+50, "landing", round=i, mission=28+i, planet=70, difficulty=12)
+        stage(t+50, "landing", round=i, mission=28+i, planet=70, difficulty=12,
+              in_control=stamp(t+50))
         stage(t+90, "status", state=4)
         stage(end+.1, "return-intent", state=4, phase="active")
         op(end+1, d.ABANDON)
         stage(end+11, "return", round=i)
-    stage(1804, "finished", rounds=4, observedState=3)
+    stage(duration+4, "finished", rounds=len(returns), observedState=3)
     return stages, requests
 
 
@@ -58,6 +60,39 @@ class RevisitTests(unittest.TestCase):
                      (True, 0), (2.0, 500), (1, False), (1, float("nan")), (1, float("inf"))):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 d.deadline(*args)
+
+    def test_single_clock_through_three_blocks(self):
+        self.assertEqual(d.LONG_WINDOW, 5400)
+        self.assertEqual(d.schedule(5400)["returnAtSeconds"],
+                         [422, 862, 1302, 1742, 2222, 2662, 3102, 3542, 4022, 4462, 4902, 5342])
+        stages, requests = trial(5400)
+        self.assertEqual(len(d.timeline(stages, requests)), 12)
+        self.assertEqual(d.deadline(9, 3660, duration=5400), 4022)
+        for bad in (True, 5400., 5401, 5399, 3600, 900, -1):
+            with self.subTest(duration=bad), self.assertRaises(ValueError):
+                d.schedule(bad)
+        for n, t in ((5, 1799), (9, 3599.9), (12, 5102.1), (13, 5500)):
+            with self.assertRaises(ValueError):
+                d.deadline(n, t, duration=5400)
+        for n in (4, 8):
+            late = deepcopy(stages)
+            board = late[1+6*n]
+            board["elapsed"] -= 3
+            board["utc"] = (datetime.fromisoformat(board["utc"])-timedelta(seconds=3)).isoformat()
+            with self.assertRaisesRegex(ValueError, "ship time"):
+                d.timeline(late, requests)
+            with self.assertRaises(ValueError):
+                d.timeline(stages[:1+6*n]+stages[-1:], requests[:3*n])
+        stages[0]["schedule"]["returnAtSeconds"][-1] += 1
+        with self.assertRaisesRegex(ValueError, "unregistered"):
+            d.timeline(stages, requests)
+
+    def test_long_control_proof(self):
+        for supplied in (False, None, "2026-12-13T00:00:00", "2025-02-01T00:00:00Z"):
+            s, r = trial(d.LONG_WINDOW)
+            next(row for row in s if row["event"] == "landing")["in_control"] = supplied
+            with self.subTest(supplied=supplied), self.assertRaises(ValueError):
+                d.timeline(s, r)
 
     def test_positive_across_utc_midnight(self):
         records = d.timeline(self.s, self.r)
@@ -93,6 +128,13 @@ class RevisitTests(unittest.TestCase):
                 self.rejected(alter)
 
     def test_closed_replay_and_unclean_controls(self):
+        self.closed_replay(d.WINDOW)
+
+    def test_closed_endurance_and_unclean_controls(self):
+        self.s, self.r = trial(d.LONG_WINDOW)
+        self.closed_replay(d.LONG_WINDOW)
+
+    def closed_replay(self, duration):
         import json
         from pathlib import Path
         import tempfile
@@ -130,43 +172,58 @@ class RevisitTests(unittest.TestCase):
             write("session.json", dict(session="demo", profile="clonedivers-armory", pid=7, created=3,
                                        hellforge_run=str(run)))
             write("process.json", dict(runId=run.name, process=7, created=3, events=[
-                dict(event="attached", utc=at(0)), dict(event="terminated", code=0, utc=at(1810))]))
+                dict(event="attached", utc=at(0)), dict(event="terminated", code=0, utc=at(duration+10))]))
             outcome = dict(processCode=0, clean=True, run=run.name, interrupted=False, engineLogError=False,
                            shutdown=dict(reason="unassisted-quit", runnerIntervention=False, guardAssistedQuit=False))
             restore = dict(unassisted=True, settingsRestored=True, profilesRestored=True,
                            guardAssistedQuit=False, sessionClean=True)
             write("outcome.json", outcome)
             write("restoration.json", restore)
-            capture = dict(pid=7, created=3, startedUtc=at(0), seconds=1800, frameMode="presents",
+            capture = dict(pid=7, created=3, startedUtc=at(0), seconds=duration, frameMode="presents",
                            presentMonSha256=PIN)
             write("perf-01/capture.json", capture)
             mem = [dict(pid=7, elapsedSeconds=t, utc=at(t), privateBytes=100, workingSetBytes=50)
-                   for t in range(0, 1800, 2)]
+                   for t in range(0, duration, 2)]
             rows("perf-01/memory.jsonl", mem)
             frame = perf/"frames.csv"
             frame.write_text("Application,ProcessID,SwapChainAddress,TimeInMs,MsBetweenPresents\n"+
-                             "".join(f"helldivers2.exe,7,A,{t},100\n" for t in range(100,1800001,100)),
+                             "".join(f"helldivers2.exe,7,A,{t},100\n" for t in range(100, duration*1000+1, 100)),
                              encoding="utf-8")
-            write("perf-01/summary.json", dict(capture, complete=True, sampledSeconds=1800,
-                                               memory=memory_summary(mem), chains=frames(frame, 7)))
-            report = d.review(folder)
+            meta = dict(capture, complete=True, sampledSeconds=duration, memory=memory_summary(mem),
+                        processExited=False, stopRequested=False, presentMonExit=0, chains=frames(frame, 7))
+            write("perf-01/summary.json", meta)
+            report = d.review(folder, duration=duration)
             self.assertTrue(report["coverage"]["wholeDuration"])
             self.assertFalse(report["qualified"] or report["paymentVerified"])
-            self.assertEqual([r["observation"]["retainedMedian"] for r in report["records"]], [100]*4)
+            self.assertEqual([r["observation"]["retainedMedian"] for r in report["records"]], [100]*len(d.schedule(duration)["returnAtSeconds"]))
+            if duration == d.LONG_WINDOW:
+                with self.assertRaisesRegex(ValueError, "different schedule"):
+                    d.review(folder)
+                restart = folder/"perf-02"
+                restart.mkdir()
+                with self.assertRaisesRegex(ValueError, "restarted"):
+                    d.review(folder, duration=duration)
+                restart.rmdir()
+                for tamper in (dict(recorderForced=True), dict(processExited=True), dict(stopRequested=True),
+                               dict(presentMonExit=False), dict(presentMonExit=-1)):
+                    write("perf-01/summary.json", dict(meta, **tamper))
+                    with self.assertRaisesRegex(ValueError, "recorder retirement"):
+                        d.review(folder, duration=duration)
+                write("perf-01/summary.json", meta)
             write("restoration.json", dict(restore, sessionClean=False))
             with self.assertRaisesRegex(ValueError, "assistance"):
-                d.review(folder)
+                d.review(folder, duration=duration)
             write("restoration.json", restore)
             write("outcome.json", dict(outcome, shutdown=dict(outcome["shutdown"], guardAssistedQuit=True)))
             with self.assertRaisesRegex(ValueError, "assistance"):
-                d.review(folder)
+                d.review(folder, duration=duration)
             write("outcome.json", dict(outcome, interrupted=True))
             with self.assertRaisesRegex(ValueError, "assistance"):
-                d.review(folder)
+                d.review(folder, duration=duration)
             write("outcome.json", outcome)
             rows("synthetic/backend/requests.jsonl", self.r[:-1])
             with self.assertRaisesRegex(ValueError, "missing abandon"):
-                d.review(folder)
+                d.review(folder, duration=duration)
 
     def test_terminal_controls(self):
         for i in range(len(self.r)):

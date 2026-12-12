@@ -150,6 +150,14 @@ class PerfTests(unittest.TestCase):
             process.kill.assert_not_called()
             return report, child
 
+    def test_single_long_capture_is_limited_to_the_fixed_presents_route(self):
+        for seconds, mode in ((1, False), (3600, False), (3600, True), (5400, True)):
+            perf.validate_duration(seconds, presents_only=mode)
+        for seconds, mode in ((True, False), (0, False), (3601, True), (5399, True), (5401, True),
+                              (5400, False), (5400, 1), (5400., True), (7200, True)):
+            with self.subTest(seconds=seconds, mode=mode), self.assertRaises(ValueError):
+                perf.validate_duration(seconds, presents_only=mode)
+
     def test_game_crash_recorder_timeout(self):
         report, child = self.interrupted([subprocess.TimeoutExpired("record", 1), 0])
         self.assertTrue(report["processExited"] and report["waitTimedOut"] and report["stopRequested"])

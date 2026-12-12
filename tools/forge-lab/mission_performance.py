@@ -8,7 +8,7 @@ This is diagnostic data only, even if the performance capture finished normally.
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
+from collections import defaultdict, deque
 import csv
 from datetime import datetime
 import json
@@ -18,7 +18,7 @@ import statistics
 
 from perf_capture import PIN, frames, memory_summary, samples, stats
 from operation_receipt import END, ABANDON, OUTCOMES, require
-from qa_manifest import save_once, sha
+from qa_manifest import policy, save_once, sha
 
 
 def utc(value):
@@ -69,11 +69,50 @@ def classify(first, last, fields, margin=2):
     return "other"
 
 
+class LowRateWindow:
+    """Find a continuous span at or below one app present per second.
+
+    For a prefix of n intervals ending at time t, use the score t - n seconds.
+    An eligible earlier prefix at or below that score proves the average rate
+    over the difference. Retain the minimum as prefixes reach the time limit.
+    Per-chain state is bounded by one threshold window, even for a long run.
+    """
+
+    SECOND = 1_000_000_000
+
+    def __init__(self, seconds):
+        require(type(seconds) is int and seconds > 0, "bad low-rate threshold")
+        self.minimum = seconds*self.SECOND
+        self.pending = deque()
+        self.best = None
+        self.count = 0
+        self.last = None
+
+    def add(self, begin, end):
+        first, last = round(begin*self.SECOND), round(end*self.SECOND)
+        require(first < last and (self.last is None or self.last == first), "discontinuous interval")
+        self.last = last
+        self.pending.append((first-self.count*self.SECOND, first, self.count))
+        self.count += 1
+        while self.pending and self.pending[0][1] <= last-self.minimum:
+            candidate = self.pending.popleft()
+            if self.best is None or candidate < self.best:
+                self.best = candidate
+        if self.best is None or self.best[0] > last-self.count*self.SECOND:
+            return None
+        _, start, prior = self.best
+        n = self.count-prior
+        return dict(startSeconds=start/self.SECOND, endSeconds=last/self.SECOND,
+                    intervals=n, seconds=(last-start)/self.SECOND, fps=n*self.SECOND/(last-start))
+
+
 def field_frames(path, pid, start, fields, length):
     """Keep swapchains distinct and never lose slow frames to an interval filter."""
     groups = defaultdict(list)
     previous = {}
     long_frames = []
+    rate_limit = policy()["performance"]["maxSustainedOneFpsSeconds"]
+    windows, phases, first_low = {}, {}, {}
     missing = defaultdict(int)
     with path.open(encoding="utf-8-sig", newline="") as stream:
         for row in csv.DictReader(stream):
@@ -87,6 +126,8 @@ def field_frames(path, pid, start, fields, length):
             previous[chain] = end
             if row["MsBetweenPresents"] in ("NA", ""):
                 missing[chain] += 1
+                windows.pop(chain, None)
+                phases.pop(chain, None)
                 continue
             interval = float(row["MsBetweenPresents"])
             require(math.isfinite(interval) and interval > 0, "invalid frame length")
@@ -95,6 +136,19 @@ def field_frames(path, pid, start, fields, length):
             point = start + end
             phase = classify(point-interval/1000, point, fields)
             groups[phase, chain].append(interval)
+            if chain not in windows:
+                windows[chain] = LowRateWindow(rate_limit)
+            if chain not in phases or phases[chain][0] != phase:
+                phases[chain] = (phase, LowRateWindow(rate_limit))
+            # A first present can report an interval that began before capture.
+            # Keep its full reported duration in the stall list. Use only observed
+            # time on the application-present clock for the low-rate witness.
+            begin = last if last is not None else max(0.0, end-interval/1000)
+            for scope, monitor in (("whole", windows[chain]), phases[chain]):
+                if begin < end and (chain, scope) not in first_low:
+                    hit = monitor.add(begin, end)
+                    if hit is not None:
+                        first_low[chain, scope] = dict(chain=chain, phase=scope, **hit)
             if interval >= 250:
                 long_frames.append(dict(chain=chain, phase=phase, endSeconds=end, intervalMs=interval))
     require(groups, "no frames")
@@ -103,7 +157,9 @@ def field_frames(path, pid, start, fields, length):
         report[phase][chain] = dict(intervalMs=stats(intervals), fps=1000*len(intervals)/sum(intervals),
                                     seconds=sum(intervals)/1000, over50Ms=sum(v > 50 for v in intervals),
                                     over100Ms=sum(v > 100 for v in intervals))
-    return dict(groups=dict(report), missing=dict(missing), slow=long_frames)
+    return dict(groups=dict(report), missing=dict(missing), slow=long_frames,
+                oneFps=dict(secondsThreshold=rate_limit, flagged=bool(first_low),
+                            firstByChainAndPhase=list(first_low.values())))
 
 
 def growth(rows, warmup=900, minimum=300):

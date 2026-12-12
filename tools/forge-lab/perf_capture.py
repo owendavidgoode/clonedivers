@@ -213,13 +213,22 @@ class Process:
         self.dll.CloseHandle(self.handle)
 
 
+def validate_duration(seconds, *, presents_only):
+    """Keep the original bounded acquisition, plus a single continuous R04 endurance route."""
+    if type(seconds) is not int or type(presents_only) is not bool:
+        raise ValueError("Invalid capture duration or mode")
+    if not (1 <= seconds <= 3600 or (presents_only and seconds == 5400)):
+        raise ValueError("Unsupported capture duration")
+
+
 def capture(session, out, seconds, *, presents_only=False):
+    validate_duration(seconds, presents_only=presents_only)
     info = json.loads(session.read_text(encoding="utf-8-sig"))
     pid, created = info["pid"], info["created"]
     if os.name != "nt" or ct.sizeof(ct.c_void_p) != 8:
         raise ValueError("Windows x64 required")
-    if type(pid) != int or not 0 < pid < 2**32 or type(created) != int or not 1 <= seconds <= 3600:
-        raise ValueError("Invalid identity or duration")
+    if type(pid) != int or not 0 < pid < 2**32 or type(created) != int or created <= 0:
+        raise ValueError("Invalid capture identity")
     if hashlib.sha256(PRESENTMON.read_bytes()).hexdigest() != PIN:
         raise ValueError("Expected pinned PresentMon 2.5.1")
     process = Process(pid)
@@ -259,6 +268,7 @@ def _retire(child, name, meta, kwargs):
 
 
 def record(process, gpu, pid, created, out, seconds, *, presents_only=False):
+    validate_duration(seconds, presents_only=presents_only)
     name = "Clonedivers-QA-" + uuid.uuid4().hex
     csv_path = out / "frames.csv"
     cmd = [str(PRESENTMON), "--session_name", name, "--process_id", str(pid), "--timed", str(seconds),
@@ -332,7 +342,8 @@ def main():
     live = actions.add_parser("capture")
     live.add_argument("--session", type=Path, required=True)
     live.add_argument("--out", type=Path, required=True)
-    live.add_argument("--seconds", type=int, default=1800)
+    live.add_argument("--seconds", type=int, default=1800,
+                      help="1 to 3600, or 5400 with --presents-only for a single 90-minute QA trace")
     live.add_argument("--presents-only", action="store_true",
                       help="Record application presents without GPU work or scanout timing")
     archive = actions.add_parser("frames")
