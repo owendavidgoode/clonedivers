@@ -226,6 +226,15 @@ def describe(path: str) -> tuple[str, list[str]]:
                 "Clonedivers.Linux.Tests/Program.cs"}:
         return "A02 R03 R04", ["Clonedivers.Tests/SessionMemoryTests.cs", "Clonedivers.Linux.Tests/Program.cs",
                                *RELEASE_CHECKS]
+    if path in {"tools/forge-lab/rebuild_comparison.py", "tools/forge-lab/test_rebuild_comparison.py",
+                "tools/forge-lab/pack-comparison.md"}:
+        return "R04 R07 C03 C06", ["tools/forge-lab/test_rebuild_comparison.py"]
+    if path in {"tools/forge-lab/landing_timing.py", "tools/forge-lab/test_landing_timing.py",
+                "tools/forge-lab/landing-timing.md"}:
+        return "R01 R04 R05 W02", ["tools/forge-lab/test_landing_timing.py"]
+    if path in {"tools/forge-lab/pressure_admission.py", "tools/forge-lab/test_pressure_admission.py",
+                "tools/forge-lab/pressure-admission.md"}:
+        return "G01a G02 G05 R02", ["tools/forge-lab/test_pressure_admission.py"]
     if path in CLIENT:
         tests = CLIENT_CHECKS[parts[0]]
         if "L02a" in CLIENT[path].split():

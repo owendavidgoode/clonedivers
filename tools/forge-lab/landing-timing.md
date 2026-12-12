@@ -1,0 +1,9 @@
+## Shuttle service timing
+
+Use the private assisted Windows QA profile with the existing frame recorder. Keep all failed and incomplete runs. Analyze only closed sessions with their original receipts and matching executable identity. Compare like tiers and boards and record unmatched seeds. This diagnostic cannot establish ordinary mission completion.
+
+For each listed frame gap of at least 250 milliseconds retain every timed call of at least 200 milliseconds ending within 75 milliseconds of the frame end and overlapping at least 80% of the shorter interval. Accept only one-to-one pairs. Keep unmatched turns, unpaired frames, and ambiguous groups in the raw result. Compare clock-only historical controls with the two wall clocks in the new records. A valid detailed record over 225 milliseconds must have a matching total. Reject mismatched results, missing records or clock differences above 25 milliseconds.
+
+Report a component when it accounts for at least 80% of elapsed time on a valid paired call. Search includes inter-probe preparation. Time spent in individual probes is a subset. Dispatch includes synchronous callbacks. Report other work and mixed samples separately. No mechanism can be established from clock overlap alone. Fast records stop after a per-mission allowance. Missing fast records cannot be interpreted as missing work.
+
+On the timing control keep the original candidate limit, priority and order. Only consider a bounded search a credible remedy for a costly series of individual placement queries. It cannot prevent one slow query or a costly final dispatch. Before adoption require a failing old-control assertion, passing boundary fixtures, reproducible archives, matching catalog and observations of unimpeded successful calls, movement, manual interruptions, late arrivals, ordinary allies and D12. Keep correlated observations, peer-only checks and failed witnesses visible in the tracker.
