@@ -1,6 +1,5 @@
 """Local cue-level timing report for a single private capture and its independent control."""
 import argparse
-import json
 from pathlib import Path
 
 import numpy as np
@@ -8,27 +7,9 @@ import numpy as np
 import audio_evidence as ev
 import record_game_audio as recorder
 
-PERSONAL = "Personal shield pack"
+PERSONAL = ev.PERSONAL
+independent = ev.independent
 ROLES = {18511614: "activation", 106073361: "repeating hum", 49360412: "shared layer"}
-
-
-def independent(path, other, kind):
-    positive, negative = [json.loads(p.with_suffix(".json").read_bytes()) for p in (path, other)]
-    for p, meta in ((path, positive), (other, negative)):
-        if (p.absolute().parent != Path(meta["run"])/"audio" or not meta.get("sha256")
-                or meta.get("callbackErrors") or meta["status"] != "complete"
-                or any(meta[k] != positive[k] for k in (*recorder.FIELDS, "game"))):
-            raise ValueError("Unbound or incomplete recording")
-    if positive["kind"] != "triggered" or max(positive["startNs"], negative["startNs"]) < min(
-            positive["stopNs"], negative["stopNs"]):
-        raise ValueError("Expected a marked action and non-overlapping control")
-    if negative["kind"] == "continuous" and "evidence" not in negative:
-        return "background"
-    if kind == "relay" and negative["kind"] == "triggered":
-        recorder.timeline(other, PERSONAL, 43)
-        return "personal pack"
-    raise ValueError("Wrong negative control")
-
 
 def cluster(matches):
     # Similar templates can peak on the same shot. Never count them as independent shots.
@@ -100,8 +81,8 @@ def analyze(args):
         x = ev.read(args.replay/f"clones-{kind}.wav")
         control, present = "historical", data["regressionPassed"]
     else:
-        control = independent(args.capture, args.negative, kind)
         data = ev.observed(args, refs, source)
+        control = data["control"]
         start, end = data["times"]["trigger"], data["windowEnd"]
         if start < 5 or (kind == "relay" and end-start < 18):
             raise ValueError("Insufficient pre-trigger or relay observation time")

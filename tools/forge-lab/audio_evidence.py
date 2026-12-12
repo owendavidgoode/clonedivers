@@ -202,7 +202,30 @@ def replay(folder, kind, refs):
     return report
 
 
+PERSONAL = "Personal shield pack"
+
+
+def independent(path, other, kind):
+    positive, negative = [json.loads(p.with_suffix(".json").read_bytes()) for p in (path, other)]
+    for p, meta in ((path, positive), (other, negative)):
+        if (p.absolute().parent != Path(meta["run"])/"audio" or not meta.get("sha256")
+                or meta.get("callbackErrors") or meta.get("callbackStatuses") or meta["status"] != "complete"
+                or not meta.get("captureId")
+                or any(meta[k] != positive[k] for k in (*recorder.FIELDS, "game"))):
+            raise ValueError("Unbound or incomplete recording")
+    if positive["kind"] != "triggered" or max(positive["startNs"], negative["startNs"]) < min(
+            positive["stopNs"], negative["stopNs"]):
+        raise ValueError("Expected a marked action and non-overlapping control")
+    if negative["kind"] == "continuous" and "evidence" not in negative:
+        return "background"
+    if kind == "relay" and negative["kind"] == "triggered":
+        recorder.timeline(other, PERSONAL, 43)
+        return "personal pack"
+    raise ValueError("Wrong negative control")
+
+
 def observed(args, refs, source):
+    control = independent(args.capture, args.negative, args.kind)
     item, item_type = source["item"], source["itemType"]
     marks = recorder.timeline(args.capture, item, item_type)
     manifest = json.loads(args.capture.with_suffix(".json").read_text())
@@ -226,7 +249,7 @@ def observed(args, refs, source):
     for hits in accepted.values():
         for hit in hits:
             hit["audioNs"] = manifest["startNs"] + round(hit["seconds"] * 1e9)
-    result = dict(capture=manifest, times=marks, windowEnd=end, positive=positive, preTrigger=pre, wrongEvent=negative,
+    result = dict(capture=manifest, control=control, times=marks, windowEnd=end, positive=positive, preTrigger=pre, wrongEvent=negative,
                 wrongSha256=neg["sha256"], matched=accepted, evidencePresent=ok and
                 not matches(args.kind, pre) and not matches(args.kind, negative))
     if item == EMPIRE_HMG:

@@ -85,6 +85,21 @@ class CueEvidence(unittest.TestCase):
         self.args.negative = self.fixture("contaminated", 31, 8, None, None, [(1, t)])
         self.assertEqual(cue.analyze(self.args)["status"], "inconclusive")
 
+    def test_core_comparison_cannot_bypass_separate_control(self):
+        self.args.kind = "hmg"
+        label = cue.ev.EMPIRE_HMG
+        self.args.capture = self.fixture("item", 12, 10, label, 32)
+        for n, at, item, item_type in (("overlap", 10, None, None), ("other", 25, label, 32)):
+            self.args.negative = self.fixture(n, at, 8, item, item_type)
+            with self.subTest(control=n), self.assertRaises(ValueError):
+                cue.ev.observed(self.args, {}, dict(item=label, itemType=32))
+        self.args.negative = self.fixture("failed", 34, 8, None, None)
+        receipt = self.args.negative.with_suffix(".json")
+        meta = json.loads(receipt.read_bytes())
+        receipt.write_text(json.dumps(meta | {"callbackStatuses": [1]}))
+        with self.assertRaisesRegex(ValueError, "Unbound"):
+            cue.ev.observed(self.args, {}, dict(item=label, itemType=32))
+
     def test_cluster_rejects_tied_variants(self):
         rows = cue.cluster({1: [dict(seconds=4, ncc=.8)], 2: [dict(seconds=4.001, ncc=.78)]})
         self.assertEqual(len(rows), 1)

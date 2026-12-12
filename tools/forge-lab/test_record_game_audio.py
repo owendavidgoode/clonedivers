@@ -143,6 +143,36 @@ class RecorderEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "gap"):
             recorder.timeline(self.path, "Relay", 22)
 
+    def test_reject_continuous_unbound_or_failed_receipts(self):
+        self.marked()
+        meta = self.read()
+        for change in (dict(kind="continuous"), dict(sha256=None), dict(callbackErrors=["overflow"]),
+                       dict(callbackStatuses=[1])):
+            self.path.with_suffix(".json").write_text(json.dumps(meta | change))
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Incomplete"):
+                recorder.timeline(self.path, "Relay", 22)
+
+    def test_image_time_and_identity_must_belong_to_event(self):
+        self.marked()
+        meta = self.read()
+        dest = self.folder / meta["captureId"]
+        first = dest / "identity.json"
+        identity = json.loads(first.read_text())
+        last = json.loads((dest / "effect.json").read_text())
+        for change in (dict(imageNs=meta["stopNs"]), dict(imageNs=meta["startNs"]+315_000_000),
+                       dict(image=last["image"], sha256=last["sha256"]), dict(timeNs=True)):
+            first.write_text(json.dumps(identity | change))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                recorder.timeline(self.path, "Relay", 22)
+        self.path.with_suffix(".json").write_text(json.dumps(meta | {"gaps": [[47000, 48000]]}))
+        first.write_text(json.dumps(identity))
+        last.update(imageNs=meta["startNs"]+990_000_000)
+        (dest / "stop.json").write_text(json.dumps(last | dict(
+            event="stop", timeNs=meta["startNs"]+900_000_000, image="final.png")))
+        (dest / "final.png").write_bytes((dest / last["image"]).read_bytes())
+        with self.assertRaisesRegex(ValueError, "gap"):
+            recorder.timeline(self.path, "Relay", 22)
+
     def test_reverse_timing(self):
         self.marked((1.1, 1.7, 1.2, 1.9))
         with self.assertRaisesRegex(ValueError, "order"):

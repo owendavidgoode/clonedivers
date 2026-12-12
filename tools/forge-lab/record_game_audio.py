@@ -207,24 +207,46 @@ def mark(label, event, item, item_type, screenshot=False):
 
 def timeline(path, expected_item, expected_type):
     meta = json.loads(path.with_suffix(".json").read_text())
-    if meta["status"] != "complete" or not re.fullmatch("[a-f0-9]{32}", meta["captureId"]):
-        raise ValueError("Incomplete capture")
+    if (meta["status"] != "complete" or meta.get("kind") != "triggered" or not meta.get("sha256")
+            or meta.get("callbackErrors") or meta.get("callbackStatuses")
+            or not re.fullmatch("[a-f0-9]{32}", meta["captureId"])):
+        raise ValueError("Incomplete capture or unmarked event")
     validate(path, meta, meta)
     dest = path.parent / meta["captureId"]
     marks = {}
+    images = set()
+    previous = None
+
+    def offset_ns(ns):
+        if type(ns) is not int:
+            raise ValueError("Invalid event clock")
+        elapsed = ns - meta["startNs"]
+        position = elapsed * RATE
+        if (not 0 <= elapsed < meta["stopNs"] - meta["startNs"]
+                or position >= meta["frames"] * 10**9
+                or any(a * 10**9 <= position < b * 10**9 for a, b in meta["gaps"])):
+            raise ValueError("Observation outside audio or inside a capture gap")
+        return elapsed / 1e9
+
     for event in ("identity", "trigger", "effect", "stop"):
         row = json.loads((dest / (event + ".json")).read_text())
         if (row["event"] != event or row["item"] != expected_item or row["itemType"] != expected_type
                 or any(row[k] != meta[k] for k in ("captureId", "pid", "session"))):
             raise ValueError("Wrong item, event or recording")
+        marks[event] = offset_ns(row["timeNs"])
+        if previous is not None and row["timeNs"] < previous:
+            raise ValueError("Invalid event or visual observation order")
+        previous = row["timeNs"]
         if event in ("identity", "effect") or "image" in row:
-            if (Path(row["image"]).name != row["image"] or identify(dest / row["image"]) != row["sha256"]
-                    or not row["timeNs"] <= row["imageNs"] <= meta["stopNs"]):
+            name = row["image"]
+            image = dest / name
+            offset_ns(row["imageNs"])
+            if (Path(name).name != name or image.suffix.lower() != ".png" or name.casefold() in images
+                    or image.is_symlink() or not image.is_file() or not image.stat().st_size
+                    or identify(image) != row["sha256"] or row["imageNs"] < row["timeNs"]):
                 raise ValueError("Visual identity evidence is missing or changed")
-        offset = (row["timeNs"] - meta["startNs"]) / 1e9
-        if not 0 <= offset < meta["frames"]/RATE or any(a <= offset*RATE < b for a, b in meta["gaps"]):
-            raise ValueError("Observation outside audio or inside a capture gap")
-        marks[event] = offset
+            images.add(name.casefold())
+            previous = row["imageNs"]
     if not marks["identity"] <= marks["trigger"] <= marks["effect"] < marks["stop"]:
         raise ValueError("Invalid event order")
     return marks

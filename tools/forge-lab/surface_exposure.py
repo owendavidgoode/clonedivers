@@ -99,6 +99,88 @@ def field_observations(field: Path) -> dict:
 
 
 
+def scene_observations(log: Path) -> dict:
+    """Pair game-only sampler intervals with a continuous process recording.
+
+    The frame interval is a bound on the capture time, not the start of a
+    sound or the first display of a model. The scene is not a marked cue.
+    """
+    import record_game_audio as recorder
+
+    log = log.absolute()
+    folder, root = log.parent, log.parent.parent
+    name = re.fullmatch(r"frames-(22|32|43)", folder.name)
+    require(name and log.name == "frames.ndjson" and not folder.is_symlink() and
+            not log.is_symlink() and log.resolve().parent == root.resolve()/folder.name, "unexpected scene path")
+    item = int(name[1])
+    bindings = {}
+
+    def read(path):
+        raw = path.read_bytes()
+        bindings[path] = hashlib.sha256(raw).hexdigest()
+        return json.loads(raw)
+
+    session = read(root/"session.json")
+    case = read(root/"input"/"ordinary-case.json")
+    require(session["profile"] == "clonedivers-armory" and type(session["pid"]) is int and session["pid"] > 0
+            and type(session["created"]) is int and session["created"] > 0 and
+            case["plan"]["item"] == item and all(session[k] == case["session"][k]
+            for k in (*recorder.FIELDS, "created")), "another operation, session or item")
+    audio = Path(session["run"])/"audio"/f"scene-{item}.wav"
+    meta = read(audio.with_suffix(".json"))
+    game = Path(session["hellforge_run"]).parents[2]/"game"/"bin"/"helldivers2.exe"
+    require(meta.get("kind") == "continuous" and "evidence" not in meta and
+            meta.get("status") == "complete" and bool(meta.get("sha256")) and
+            re.fullmatch(r"[0-9a-f]{32}", meta["captureId"]) and not meta.get("callbackErrors") and
+            not meta.get("callbackStatuses") and not meta["gaps"] and not meta["discontinuities"] and
+            type(meta["startNs"]) is int and type(meta["stopNs"]) is int and
+            meta["startNs"] < meta["stopNs"], "incomplete or unbound scene")
+    measured = recorder.validate(audio, meta, {**session, "game": str(game)})
+    require(not measured["clipped"] and
+            abs((meta["stopNs"] - meta["startNs"]) * recorder.RATE - measured["frames"] * 10**9)
+            <= 10**9, "clipped audio or frame clock drift")
+    samples = []
+    previous = meta["startNs"]
+    first_stamp = None
+    size = None
+    for n, line in enumerate(log.read_text(encoding="utf-8").splitlines()):
+        row = json.loads(line)
+        require(isinstance(row, dict) and "failed" not in row and row.get("file") == f"{n:04d}.png"
+                and row.get("pid") == session["pid"] and row.get("session") == session["session"],
+                "incomplete, reordered or foreign scene capture")
+        start, stop = row["startNs"], row["stopNs"]
+        require(type(start) is int and type(stop) is int and previous <= start < stop <= meta["stopNs"],
+                "scene image outside audio or overlapping")
+        stamp = datetime.fromisoformat(row["utc"])
+        require(stamp.tzinfo is not None, "untimed scene capture")
+        if first_stamp is None:
+            first_stamp, first_qpc = stamp, start
+        require(abs((stamp-first_stamp).total_seconds() - (start-first_qpc)/1e9) < .25 and
+                (not samples or stamp > datetime.fromisoformat(samples[-1]["utc"])), "scene clock drift")
+        path = folder/row["file"]
+        require(not path.is_symlink() and path.resolve(strict=True).parent == folder.resolve(),
+                "scene frame outside session")
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            require(digest == row["sha256"], "changed scene frame")
+            stream.seek(0)
+            with Image.open(stream) as image:
+                size = size or image.size
+                require(image.format == "PNG" and size == image.size and 0 < image.width * image.height <= 8_294_400,
+                        "invalid or changing scene dimensions")
+                samples.append(dict(file=path.name, utc=row["utc"], sha256=digest,
+                                    startSeconds=(start-meta["startNs"])/1e9, endSeconds=(stop-meta["startNs"])/1e9,
+                                    **measure(np.asarray(image.convert("RGB")))))
+        previous = stop
+    require(bool(samples) and all(sha(p) == h for p, h in bindings.items()), "empty scene or changed receipt")
+    return {"samples": len(samples), "flagged": sum(x["flag"] for x in samples),
+            "episodes": episodes(samples), "frames": samples, "item": item, "resolution": size,
+            "receiptHashes": {p.name: h for p, h in bindings.items()},
+            "audio": measured, "captureId": meta["captureId"], "session": session["session"],
+            "operationStatus": case["status"], "qualified": False,
+            "purpose": "Manual review only. Time offsets are relative to scene audio, independent of marked events."}
+
+
 def episodes(rows: list[dict]) -> list[dict]:
     """Summarize adjacent observations. The intervals between them are unobserved."""
     found, current = [], []
@@ -121,12 +203,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stages", type=Path)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--ordinary", action="store_true", help="Use an ordinary field.jsonl instead of stages.jsonl")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--ordinary", action="store_true", help="Use an ordinary field.jsonl instead of stages.jsonl")
+    source.add_argument("--scene", action="store_true", help="Use a closed frames-N/frames.ndjson with scene-N.wav")
     args = parser.parse_args()
     digest = sha(args.stages)
-    sessions = {"ordinary": field_observations(args.stages)} if args.ordinary else observations(args.stages)
+    label = "scene" if args.scene else "field" if args.ordinary else "stages"
+    if args.scene:
+        sessions = {"scene": scene_observations(args.stages)}
+    else:
+        sessions = {"ordinary": field_observations(args.stages)} if args.ordinary else observations(args.stages)
     require(sha(args.stages) == digest, "event log changed during review")
-    evidence = {("field" if args.ordinary else "stages"): digest, "qualified": False, "missions": sessions,
+    evidence = {label: digest, "qualified": False, "missions": sessions,
                 "purpose": "Manual review of white clipping. Sparse observations cannot prove continuity or cause."}
     save_once(args.out, evidence)
     print({k: (v["flagged"], v["samples"]) for k, v in sessions.items()})
