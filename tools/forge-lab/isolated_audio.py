@@ -1,4 +1,5 @@
 """Optional per-session WASAPI worker. Anonymous pipes only. No files, network or device fallback."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -67,6 +68,44 @@ def _prune(ring):
             del entries[:count]
 
 
+def _thread_api():
+    import ctypes as c
+    dll = c.WinDLL("kernel32", use_last_error=True)
+    dll.GetCurrentThread.argtypes = []
+    dll.GetCurrentThread.restype = c.c_void_p
+    dll.GetThreadPriority.argtypes = [c.c_void_p]
+    dll.GetThreadPriority.restype = c.c_int
+    dll.SetThreadPriority.argtypes = [c.c_void_p, c.c_int]
+    dll.SetThreadPriority.restype = c.c_int
+    return dll
+
+
+@contextmanager
+def _reader_priority(enabled):
+    """One relative priority step on the child capture thread only."""
+    if type(enabled) is not bool:
+        raise ValueError("Expected an explicit scheduling flag")
+    if not enabled:
+        yield None
+        return
+    api = _thread_api()
+    thread = api.GetCurrentThread()
+    previous = api.GetThreadPriority(thread)
+    if previous != 0:
+        raise RuntimeError("Expected normal thread scheduling before reader boost")
+    if not api.SetThreadPriority(thread, 1):  # THREAD_PRIORITY_ABOVE_NORMAL
+        raise RuntimeError("Reader scheduling request failed")
+    try:
+        actual = api.GetThreadPriority(thread)
+        if actual != 1:
+            raise RuntimeError("Reader scheduling could not be verified")
+        yield dict(threadId=threading.get_native_id(), initial=previous, applied=actual,
+                   scope="child-capture-thread", level="above-normal")
+    finally:
+        if not api.SetThreadPriority(thread, previous) or api.GetThreadPriority(thread) != previous:
+            raise RuntimeError("Reader scheduling restoration failed")
+
+
 def _worker(stream):
     from segmented_audio import Ring
     ring = Ring()
@@ -77,6 +116,7 @@ def _worker(stream):
         return
     pid, image, created, seconds, duration = _config(initial)
     pulse = initial["pulse"]
+    priority = None
     stop = threading.Event()
     requests = queue.Queue(1)
 
@@ -127,6 +167,8 @@ def _worker(stream):
                     continue
                 result["diagnostics"] = {k: list(src[k]) if k in ("anomalies", "deviceSteps") else dict(src[k])
                                          for k in ("reader", "anomalies", "devicePosition", "deviceSteps")}
+                if priority is not None:
+                    result["diagnostics"]["reader"]["scheduling"] = priority
                 if obtained is None:
                     _send(_line(result))
                     continue
@@ -146,7 +188,8 @@ def _worker(stream):
         threading.Thread(target=receive, daemon=True).start()
         threading.Thread(target=serve, daemon=True).start()
         if running():
-            stream(pid, image, seconds, ring, ring.meta, running, buffer_ms=duration, created=created)
+            with _reader_priority(initial.get("boostReader", False)) as priority:
+                stream(pid, image, seconds, ring, ring.meta, running, buffer_ms=duration, created=created)
         if not stop.is_set():
             raise TimeoutError("Reader deadline reached")
     finally:
@@ -161,7 +204,10 @@ def _command():
 
 class RemoteRing:
     """The parent retains the time origin and diagnostic snapshot, never a rolling PCM copy."""
-    def __init__(self):
+    def __init__(self, *, boost_reader=False):
+        if type(boost_reader) is not bool:
+            raise ValueError("Expected an explicit scheduling flag")
+        self.boost_reader = boost_reader
         self.frames = 0
         self.meta = {}
         self.send_lock = threading.Lock()
@@ -180,6 +226,8 @@ class RemoteRing:
 
     def run(self, session, created, seconds, buffer_ms, running):
         init = dict(pid=session["pid"], game=session["game"], created=created, seconds=seconds, bufferMs=buffer_ms)
+        if self.boost_reader:
+            init["boostReader"] = True
         _config(init)
         if not running():
             return
@@ -246,6 +294,8 @@ class RemoteRing:
             raise RuntimeError("Mismatched isolated window")
         if "diagnostics" in data:
             self.meta.update(data["diagnostics"])
+            if self.boost_reader and self.meta["reader"].get("scheduling", {}).get("applied") != 1:
+                raise RuntimeError("Reader scheduling evidence missing")
             self.meta["reader"].update(self.clock)
         if "error" in data:
             raise ValueError(data["error"])

@@ -119,7 +119,9 @@ def timestamp():
 class Segments:
     """One activation per fresh Windows harness process. Never starts or controls a game."""
     def __init__(self, manifest, paths, check, *, seconds=3600, keep_partial=False, buffer_ms=None,
-                 isolated=False):
+                 isolated=False, boost_reader=False):
+        if type(boost_reader) is not bool or (boost_reader and isolated is not True):
+            raise ValueError("Reader boost requires process isolation")
         if type(isolated) is not bool or (isolated and buffer_ms is None):
             raise ValueError("Isolated reader requires an explicit diagnostic buffer request")
         self.isolated = isolated
@@ -135,7 +137,7 @@ class Segments:
         self.manifest, self.paths = dict(manifest), paths
         if isolated:
             from isolated_audio import RemoteRing
-            self.ring = RemoteRing()
+            self.ring = RemoteRing(boost_reader=boost_reader)
         else:
             self.ring = Ring()
         self.ending = threading.Event()
@@ -283,12 +285,22 @@ class Segments:
             self.jobs[label.casefold()] = job
         return job
 
-    def control(self, label, seconds=30):
+    def control(self, label, seconds=30, *, pre_roll=0):
+        """Keep a bounded segment, optionally including existing guarded game audio.
+
+        With pre-roll, round back to the previous second so the requested
+        history is never shortened. The total duration includes the history.
+        """
         self._check()
         if type(seconds) is not int or not 1 <= seconds <= 120:
             raise ValueError("Invalid control length")
+        if type(pre_roll) is not int or not 0 <= pre_roll <= 10 or pre_roll >= seconds:
+            raise ValueError("Invalid control pre-roll")
+        elapsed = time.perf_counter_ns() - self.ring.meta["startNs"]
+        first = elapsed // NS - pre_roll if pre_roll else (elapsed + NS - 1) // NS
+        if elapsed < 0 or first < 0:
+            raise ValueError("Insufficient guarded audio history")
         job = self._begin(label, "continuous")
-        first = (time.perf_counter_ns() - self.ring.meta["startNs"] + NS - 1) // NS
         job["window"] = (first, first + seconds)
 
     def mark(self, label, event, item, item_type):

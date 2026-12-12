@@ -6,7 +6,7 @@ import sys
 import time
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 import isolated_audio as iso
 import segmented_audio as sc
@@ -28,11 +28,29 @@ def synthetic(pid, image, seconds, ring, meta, running, *, buffer_ms, created):
         time.sleep(.002)
 
 
+class FakeKernel:
+    def __init__(self):
+        self.value = 0
+
+    def GetCurrentThread(self):
+        return threading.get_native_id()
+
+    def GetThreadPriority(self, thread):
+        assert thread == threading.get_native_id()
+        return self.value
+
+    def SetThreadPriority(self, thread, value):
+        assert threading.current_thread() is threading.main_thread()
+        assert thread == threading.get_native_id() and value in (0, 1)
+        self.value = value
+        return 1
+
+
 def command():
     # The isolated child has no inherited test mocks or site directories.
     dirs = [str(Path(__file__).resolve().parent), str(Path(sc.recorder.__file__).resolve().parent)]
     code = (f"import sys; sys.path[:0]={dirs!r}; import test_isolated_audio as t; "
-            "t.iso._pipes(); t.iso._worker(t.synthetic)")
+            "t.iso._thread_api = t.FakeKernel; t.iso._pipes(); t.iso._worker(t.synthetic)")
     return [sys.executable, "-I", "-S", "-B", "-u", "-c", code]
 
 
@@ -49,6 +67,46 @@ class WorkerTests(unittest.TestCase):
     def recorder(self, **kwargs):
         f = self.base
         return sc.Segments(f.manifest, f.paths, f.guard, buffer_ms=500, isolated=True, **kwargs)
+
+    def test_reader_priority_opt_in_and_metadata(self):
+        f = self.base
+        for kw in (dict(boost_reader=True), dict(boost_reader=1, isolated=True)):
+            with self.assertRaises(ValueError):
+                sc.Segments(f.manifest, f.paths, f.guard, buffer_ms=500, **kw)
+        with patch.object(iso, "_thread_api") as api:
+            with iso._reader_priority(False) as off:
+                self.assertIsNone(off)
+            api.assert_not_called()
+            with self.recorder(boost_reader=True) as r:
+                job = r._begin("boost", "continuous")
+                job["window"] = (3, 5)
+                file = r.wait("boost")
+                meta = json.loads(file.with_suffix(".json").read_bytes())
+                scheduling = meta["reader"]["scheduling"]
+                self.assertEqual(scheduling["applied"], 1)
+                self.assertEqual(scheduling["initial"], 0)
+                self.assertEqual(scheduling["scope"], "child-capture-thread")
+                self.assertNotEqual(scheduling["threadId"], threading.get_native_id())
+            api.assert_not_called()
+
+    def test_reader_priority_restored_on_error(self):
+        fake = FakeKernel()
+        with patch.object(iso, "_thread_api", return_value=fake):
+            with self.assertRaisesRegex(RuntimeError, "synthetic"):
+                with iso._reader_priority(True):
+                    self.assertEqual(fake.value, 1)
+                    raise RuntimeError("synthetic")
+        self.assertEqual(fake.value, 0)
+
+    def test_reader_priority_refusal_or_mismatch(self):
+        for readings, writes in [([0x7fffffff], []), ([0], [0]), ([0, 0, 0], [1, 1]), ([0, 1], [1, 0])]:
+            fake = MagicMock()
+            fake.GetThreadPriority.side_effect = readings
+            fake.SetThreadPriority.side_effect = writes
+            with patch.object(iso, "_thread_api", return_value=fake), self.assertRaises(RuntimeError):
+                with iso._reader_priority(True):
+                    pass
+            self.assertEqual(fake.SetThreadPriority.call_count, len(writes))
 
     def test_real_subprocess_and_exact_windows(self):
         with self.recorder() as r:
@@ -67,6 +125,7 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(meta["reader"]["boundCreated"], 10000)
             self.assertEqual(meta["reader"]["processId"], r.ring.proc.pid)
             self.assertTrue(meta["reader"]["isolatedProcess"])
+            self.assertNotIn("scheduling", meta["reader"])
             self.assertEqual(meta["startNs"], r.ring.meta["startNs"]+3*sc.NS)
         self.assertEqual(r.ring.proc.returncode, 0)
 

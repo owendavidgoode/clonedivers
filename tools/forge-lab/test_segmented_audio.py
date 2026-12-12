@@ -123,6 +123,32 @@ class SegmentsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.rec.wait("test")
 
+    def test_pre_roll_retains_precise_guarded_window_and_defects(self):
+        self.now.return_value += sc.NS - 1
+        self.rec.control("forward", 1)
+        self.assertEqual(self.rec.jobs["forward"]["window"], (9, 10))
+        self.rec.control("scene", 30, pre_roll=6)
+        self.assertEqual(self.rec.jobs["scene"]["window"], (2, 32))
+        self.add(33)
+        self.ring.meta["gaps"] = [[3*sc.RATE, 3*sc.RATE+480]]
+        with self.assertRaises(ValueError):
+            self.ring.take(*self.rec.jobs["scene"]["window"])
+        self.rec.control("exact", 120, pre_roll=8)
+        self.assertEqual(self.rec.jobs["exact"]["window"], (0, 120))
+
+    def test_pre_roll_rejects_missing_or_unsafe_history_before_reserving(self):
+        for pre in (-1, True, "1", .5, 11, 9):
+            with self.assertRaises(ValueError):
+                self.rec.control("scene", 30, pre_roll=pre)
+        with self.assertRaises(ValueError):
+            self.rec.control("scene", 6, pre_roll=6)
+        self.assertFalse(self.rec.jobs)
+        self.assertFalse(list(self.rec.output.iterdir()))
+        self.guard.return_value = False
+        with self.assertRaises(RuntimeError):
+            self.rec.control("scene", 30, pre_roll=6)
+        self.assertFalse(self.rec.jobs)
+
     def test_background_control_and_trigger_overlap(self):
         def synthetic(pid, exe, duration, ring, meta, running):
             self.add(41)
