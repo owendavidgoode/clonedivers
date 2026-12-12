@@ -1215,6 +1215,60 @@ static void test_transition_races(const char* dir, int scenario)
     TEST_CHECK(hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE)==0, "transition test shutdown");
 }
 
+/* A brief unreadable roster must not resurrect an older local avatar. */
+static void test_avatar_fallback(const char* dir, size_t choice, int scenario)
+{
+    SetupHarness(dir, kMelee[choice].name);
+    HfMod* mod = (HfMod*)&g_mod_inst;
+    HfWeaponEvent event = {0};
+    event.info.kind = HF_ON_WEAPON;
+    event.avatar = 0x7001u;
+    SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+    g_ls_weapon(mod, (const HfEventInfo*)&event, NULL);
+    TEST_CHECK(g_avatar == 0x7001u, "initial local avatar");
+
+    uint32_t next = 0x23u, zero = 0;
+    HfPlayerEvent down = {{sizeof(down), HF_ON_PLAYER_DOWN, 3}, 0xAABBCCDDEEFF0011ULL, 0x9999u, 1u};
+    uint32_t expected = 0x7001u;
+    switch (scenario) {
+    case 0:
+        g_ls_pdown(mod, (const HfEventInfo*)&down, NULL);
+        expected = 0u;
+        break;
+    case 1:
+        memcpy(g_mock_pm + PLAYERS_LIFE_OFF + 2 * PLAYERS_SLOT_STRIDE, &zero, 4);
+        SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+        expected = 0u;
+        break;
+    case 2:
+        memcpy(g_mock_pm + PLAYERS_NET_OFF + 2 * PLAYERS_NET_STRIDE, &next, 4);
+        SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+        expected = 0x7002u;
+        break;
+    case 3:
+        down.local = 0;
+        g_ls_pdown(mod, (const HfEventInfo*)&down, NULL);
+        break;
+    case 4:
+        g_ls_pdown(mod, (const HfEventInfo*)&down, NULL);
+        event.avatar = 0x7002u;
+        g_ls_weapon(mod, (const HfEventInfo*)&event, NULL);
+        expected = 0x7002u;
+        break;
+    case 5:
+        /* The local event may still identify a new avatar while the roster is unavailable. */
+        event.avatar = 0x7002u;
+        g_ls_weapon(mod, (const HfEventInfo*)&event, NULL);
+        expected = 0x7002u;
+        break;
+    }
+    memcpy(g_mock_pm + PLAYERS_COUNT_OFF, &zero, 4);
+    SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+    uint32_t got = (uint32_t)g_avatar;
+    TEST_CHECK(hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE) == 0, "fallback test shutdown");
+    TEST_CHECK(got == expected, "roster loss respects avatar retirement and fresh events");
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = argc > 1 ? argv[1] : NULL;
@@ -1230,6 +1284,8 @@ int main(int argc, char** argv)
     test_wilderness_preload_and_residency_gated_deferred_spawn(temp_dir);
     test_finding2_multimission_external_ref_unload_recovery(temp_dir);
     test_package_owner_transition(temp_dir);
+    for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i)
+        for (int scenario = 0; scenario < 6; ++scenario) test_avatar_fallback(temp_dir, i, scenario);
 
     printf("dedicated-melee-slot C11 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

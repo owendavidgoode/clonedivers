@@ -14,13 +14,15 @@ static uint32_t role = HF_SESSION_HOST, state = HF_STATE_MISSION;
 static HfLocalUser local_user;
 static HfLocalUser* local_user_ptr = &local_user;
 static ChaosAirNoticePacket sent;
-static unsigned sends;
+static unsigned sends, successes, refuse;
 static void Session(HfMod* mod, HfSession* s) { (void)mod; s->role = role; }
 static uint32_t State(HfMod* mod) { (void)mod; return state; }
 static int Read(uintptr_t at, void* out, size_t n) { memcpy(out, (void*)at, n); return 0; }
 static uintptr_t Global(HfMod* mod, const char* name) { (void)mod; return strcmp(name, "LocalUser") ? 0 : (uintptr_t)&local_user_ptr; }
 static int Send(HfMod* mod, uint64_t to, const void* p, uint32_t n) {
-    (void)mod; assert(to == HF_TO_ALL && n == sizeof sent); memcpy(&sent, p, n); ++sends; return 0;
+    (void)mod; assert(to == HF_TO_ALL && n == sizeof sent); ++sends;
+    if (refuse) { --refuse; return 1; }
+    memcpy(&sent, p, n); ++successes; return 0;
 }
 static int Add(HfMod* mod, const HfScreen* screen) { (void)mod; registered = *screen; return 5; }
 static void Show(HfMod* mod, int id, int open) { (void)mod; assert(id == 5 && open == 1); ++shows; }
@@ -108,6 +110,85 @@ int main(void)
     assert(g_air_notice_until[0] && sends==16u);
     ChaosAirNoticeCancel(&api,NULL,0,g_air_notice_current[0],99);
     assert(!g_air_notice_until[0]);
+    // A refused terminal broadcast must never leave an old HUD entry alive for
+    // its full TTL once a later tick has spare capacity.
+    role = HF_SESSION_HOST;
+    ChaosAirNoticeClear();
+    sends = successes = 0;
+    assert(ChaosAirNoticeReplicated(&api, NULL, 1, "Fighter strafing run", 80u));
+    unsigned original = g_air_notice_current[1];
+    refuse = 1;
+    ChaosAirNoticeCancel(&api, NULL, 1u, original, 80u);
+    assert(!g_air_notice_until[1] && sends == 2u && successes == 1u);
+    assert(ChaosAirTerminalPending());
+    ULONGLONG retry = g_air_end[AIR_END_NOTICE].next;
+    ChaosAirTerminalTick(&api, NULL, 80u, retry - 1);
+    assert(sends == 2u);
+    ChaosAirTerminalTick(&api, NULL, 80u, retry);
+    assert(!ChaosAirTerminalPending());
+    assert(sends == 3u && successes == 2u && sent.kind == 10u && sent.sequence == original &&
+           sent.epoch == 80u && sent.enemy == 1u && sent.ttl_ms == 0u);
+    ChaosAirTerminalTick(&api, NULL, 80u, retry + 1);
+    assert(sends == 3u);
+    // A later friendly orbital must survive a delayed cancellation of the earlier friendly pass.
+    ChaosAirNoticeClear();
+    assert(ChaosAirNoticeReplicated(&api, NULL, 0, ChaosAirProfileName(6), 81u));
+    original = g_air_notice_current[0];
+    refuse = 1;
+    ChaosAirNoticeCancel(&api, NULL, 0, original, 81u);
+    assert(ChaosAirTerminalPending());
+    assert(ChaosAirNoticeReplicated(&api, NULL, 0, "Orbital barrage", 81u));
+    unsigned orbital = g_air_notice_current[0];
+    assert(orbital != original);
+    ChaosAirTerminalTick(&api, NULL, 81u, g_air_end[AIR_END_NOTICE].next);
+    assert(!ChaosAirTerminalPending() && sent.kind == 10u && sent.sequence == original);
+    assert(g_air_notice_current[0] == orbital && g_air_notice_until[0]);
+    // Failure for an opening notice does not become permission for a late warning.
+    refuse = 1;
+    assert(!ChaosAirNoticeReplicated(&api, NULL, 1, "Fighter strafing run", 81u));
+    assert(!ChaosAirTerminalPending() && !g_air_notice_until[1]);
+    // An SDK refusal can last the full one-second budget interval.
+    for (unsigned failures = 1; failures <= AIR_END_ATTEMPTS + 2; ++failures) {
+        ChaosAirNoticeClear();
+        role = HF_SESSION_HOST;
+        sends = successes = 0;
+        refuse = failures;
+        ChaosAirNoticeCancel(&api, NULL, 0, 70u, 93u);
+        ULONGLONG first = g_air_end[AIR_END_NOTICE].start;
+        for (unsigned ms = 0; ms <= 1600u; ++ms) {
+            ChaosAirTerminalTick(&api, NULL, 93u, first + ms);
+            assert(sends <= 1u + ms / AIR_END_INTERVAL_MS);
+        }
+        assert(!ChaosAirTerminalPending());
+        assert(successes == (unsigned)(failures <= AIR_END_ATTEMPTS));
+        assert(sends == (failures > AIR_END_ATTEMPTS ? AIR_END_ATTEMPTS + 1u : failures + 1u));
+        if (successes) assert(sent.kind == 10u && sent.sequence == 70u && sent.epoch == 93u);
+    }
+    // Never carry an old command through a boundary, blocked callback, clock reset or long stall.
+    for (int i = 0; i < 8; ++i) {
+        role = HF_SESSION_HOST;
+        state = HF_STATE_MISSION;
+        api.send = Send;
+        refuse = 1;
+        sends = successes = 0;
+        ChaosAirNoticeCancel(&api, NULL, 0, 78u, 94u);
+        assert(ChaosAirTerminalPending());
+        ULONGLONG when = g_air_end[AIR_END_NOTICE].next;
+        unsigned current = 94u;
+        switch (i) {
+        case 0: role = HF_SESSION_JOINER; break;
+        case 1: role = HF_SESSION_SOLO; break;
+        case 2: state = HF_STATE_SHIP; break;
+        case 3: ++current; break;
+        case 4: ChaosAirNoticeClear(); break;
+        case 5: when += 2000; break;
+        case 6: api.send = NULL; break;
+        default: when = 0; break;
+        }
+        ChaosAirTerminalTick(&api, NULL, current, when);
+        assert(!ChaosAirTerminalPending() && successes == 0u && sends == 1u);
+    }
+    api.send = Send;
     input.closing = 1; assert(registered.draw(NULL, &d, &input, 0.016f) == 0);
     puts("PASS air notifications: all8 profiles, SDK guards, overlay, host broadcast, authoritative sender, duplicate/stale/TTL/malformed rejection, migration, rate cap, reset, close");
     printf("PASS %u air-notification checks\n",checks);

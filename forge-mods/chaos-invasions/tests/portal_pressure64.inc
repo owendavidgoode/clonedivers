@@ -15,8 +15,37 @@ static void TestPortalPressure(void)
     float a[3]={250,250,20},t[3]={100,100,20},remote[3]={460,250,20};
     CHECK(D12OwnedScope(game) && ChaosCloneWarsD12Active());
     CHECK(ChaosBugBreachChannelReady(game,8));
+    {
+        unsigned prev_epoch=g_mission_epoch, saved_count=g_breach_geometry_count, saved_epoch=g_breach_geometry_epoch;
+        unsigned events=geometry_calls;
+        ChaosActiveBugBreach empty={0};
+        empty.portal=123;empty.requested=8;
+        g_breach_geometry_count=0;
+        float known[3]={247,246,32}, zero[3]={0}, bad[3]={NAN,1,2}, huge[3]={0,1,1e30f};
+        ChaosLogBreachOpen(&empty,a,known,"direct");
+        CHECK(strstr(geometry_open,"geo=1 horizontal_m=5.0 dz_m=-12.0 sample=1"));
+        CHECK(!strstr(geometry_open,"247") && !strstr(geometry_open,"246"));
+        const float* unknown[4]={NULL,zero,bad,huge};
+        for(unsigned i=0;i<4;++i){
+            ChaosLogBreachOpen(&empty,a,unknown[i],"direct");
+            CHECK(strstr(geometry_open,"geo=0 horizontal_m=-1.0 dz_m=0.0"));
+        }
+        for(unsigned i=6;i<=130;++i){
+            ChaosLogBreachOpen(&empty,a,known,"direct");
+            CHECK((strstr(geometry_open,"sample=")!=NULL)==(i<=128));
+        }
+        CHECK(geometry_calls==events+130);
+        ++g_mission_epoch;
+        ChaosLogBreachOpen(&empty,a,known,"direct");
+        CHECK(strstr(geometry_open,"sample=1") && geometry_calls==events+131);
+        g_mission_epoch=prev_epoch;
+        g_breach_geometry_count=saved_count;
+        g_breach_geometry_epoch=saved_epoch;
+    }
     unsigned before=g_roster_calls;
     CHECK(OpenChaosBugBreach(game,12,8,a,t,0)==8);
+    CHECK(strstr(geometry_open,"route=direct geo=1 horizontal_m=212.1 dz_m=0.0"));
+    printf("PASS geometry one-line cap, reset, unknown targets and real opening\n");
     ChaosActiveBugBreach* b=&g_bug_breaches[0];
     CHECK(b->id && b->requested==8 && b->portal);
     FixtureTransform(b->portal,a);

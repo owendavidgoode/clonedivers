@@ -18,6 +18,91 @@ static uint64_t g_air_notice_state_host;
 static uint32_t g_air_notice_state_epoch;
 static ULONGLONG g_air_notice_rate_start;
 static unsigned g_air_notice_rate_count;
+/* The SDK queues in sender order but can refuse an individual message.
+ * Only retry a refused closure, never a flight, payload or opening notice.
+ * There is one flight at a time. Hold admission until its terminal visual
+ * and optional HUD cancellation have either queued or reached their TTL. */
+enum { AIR_END_VISUAL, AIR_END_NOTICE, AIR_END_COUNT };
+enum { AIR_END_INTERVAL_MS = 125, AIR_END_ATTEMPTS = 10 };
+typedef struct {
+    uint32_t epoch, sequence, bytes;
+    unsigned retries;
+    ULONGLONG start, next;
+    unsigned char data[64];
+} ChaosAirTerminal;
+static ChaosAirTerminal g_air_end[AIR_END_COUNT];
+
+static int ChaosAirTerminalPending(void)
+{
+    return g_air_end[AIR_END_VISUAL].bytes || g_air_end[AIR_END_NOTICE].bytes;
+}
+static void ChaosAirTerminalClear(void)
+{
+    memset(g_air_end, 0, sizeof g_air_end);
+}
+static void ChaosAirTerminalLog(const HfApi* api, HfMod* mod, unsigned channel, const char* outcome)
+{
+    const ChaosAirTerminal* t = &g_air_end[channel];
+    if (api && api->log)
+        api->log(mod, "CHAOS_AIR_RETIRE: epoch=%u seq=%u channel=%s retries=%u status=%s",
+            t->epoch, t->sequence, channel == AIR_END_VISUAL ? "visual" : "hud", t->retries, outcome);
+}
+/* Both callers verify SDK, host role and mission context before first send. */
+static int ChaosAirTerminalSend(const HfApi* api, HfMod* mod, unsigned channel,
+                                uint32_t epoch, uint32_t serial, const void* payload, uint32_t bytes)
+{
+    if (channel >= AIR_END_COUNT || !epoch || !serial || !payload || !bytes ||
+        bytes > sizeof g_air_end[0].data || !api || !api->send) return 0;
+    ChaosAirTerminal* t = &g_air_end[channel];
+    if (t->bytes) return 0;
+    if (api->send(mod, HF_TO_ALL, payload, bytes) == 0) return 1;
+    t->epoch = epoch;
+    t->sequence = serial;
+    t->bytes = bytes;
+    t->retries = 0;
+    t->start = GetTickCount64();
+    t->next = t->start + AIR_END_INTERVAL_MS;
+    memcpy(t->data, payload, bytes);
+    ChaosAirTerminalLog(api, mod, channel, "refused");
+    return 0;
+}
+static void ChaosAirTerminalTick(const HfApi* api, HfMod* mod, uint32_t epoch, ULONGLONG now)
+{
+    if (!ChaosAirTerminalPending()) return;
+    HfSession session = {0};
+    session.role = UINT32_MAX;
+    if (api && api->size >= offsetof(HfApi, send) + sizeof api->send && api->send && api->session)
+        api->session(mod, &session);
+    if (session.role != HF_SESSION_HOST || !epoch || !api || !api->game_state ||
+        api->game_state(mod) != HF_STATE_MISSION) {
+        ChaosAirTerminalClear();
+        return;
+    }
+    for (unsigned channel = 0; channel < AIR_END_COUNT; ++channel) {
+        ChaosAirTerminal* t = &g_air_end[channel];
+        if (!t->bytes) continue;
+        if (t->epoch != epoch) {
+            memset(t, 0, sizeof *t);
+            continue;
+        }
+        if (now < t->start || now - t->start > AIR_END_INTERVAL_MS * AIR_END_ATTEMPTS) {
+            ChaosAirTerminalLog(api, mod, channel, "expired");
+        } else if (now < t->next) {
+            continue;
+        } else {
+            ++t->retries;
+            if (api->send(mod, HF_TO_ALL, t->data, t->bytes) == 0) {
+                ChaosAirTerminalLog(api, mod, channel, "queued");
+            } else if (t->retries < AIR_END_ATTEMPTS) {
+                t->next = now + AIR_END_INTERVAL_MS;
+                continue;
+            } else {
+                ChaosAirTerminalLog(api, mod, channel, "unavailable");
+            }
+        }
+        memset(t, 0, sizeof *t);
+    }
+}
 static int ChaosAirProfileForRun(uint32_t run)
 {
     /* All payloads occur, with the 500kg pass only once per 16 runs. */
@@ -43,6 +128,7 @@ static void ChaosAirNotice(const HfApi* api, HfMod* mod, int enemy, const char* 
 }
 static void ChaosAirNoticeClear(void)
 {
+    ChaosAirTerminalClear();
     AcquireSRWLockExclusive(&g_air_notice_lock);
     memset(g_air_notice_until, 0, sizeof g_air_notice_until);
     memset(g_air_notice_current, 0, sizeof g_air_notice_current);
@@ -75,6 +161,7 @@ static int ChaosAirNoticeAdoptHostEpoch(const HfApi* api, HfMod* mod, uint64_t s
     if (!host || stamped_host != host || !stamped_epoch || !local_epoch) return 0;
     if (g_air_notice_state_host == host && stamped_epoch < g_air_notice_state_epoch) return 0;
     if (g_air_notice_state_host != host || g_air_notice_state_epoch != stamped_epoch) {
+        ChaosAirTerminalClear();
         AcquireSRWLockExclusive(&g_air_notice_lock);
         memset(g_air_notice_until, 0, sizeof g_air_notice_until);
     memset(g_air_notice_current, 0, sizeof g_air_notice_current);
@@ -124,7 +211,7 @@ static void ChaosAirNoticeRetire(unsigned side, uint32_t serial)
 }
 static void ChaosAirNoticeCancel(const HfApi* api, HfMod* mod, unsigned side, uint32_t serial, uint32_t epoch)
 {
-    if(!serial)return;
+    if(!serial || side > 1u)return;
     ChaosAirNoticeRetire(side,serial);
     if (!serial || !epoch || !api || !api->session || api->size < offsetof(HfApi,send)+sizeof api->send || !api->send) return;
     HfSession session = {0}; session.role = UINT32_MAX; api->session(mod,&session);
@@ -132,7 +219,7 @@ static void ChaosAirNoticeCancel(const HfApi* api, HfMod* mod, unsigned side, ui
     ChaosAirNoticePacket packet = {0};
     packet.magic = 0x43414E31u; packet.version=1; packet.epoch=epoch;
     packet.sequence=serial; packet.kind=10; packet.enemy=(uint8_t)side;
-    (void)api->send(mod, HF_TO_ALL, &packet, sizeof packet);
+    (void)ChaosAirTerminalSend(api, mod, AIR_END_NOTICE, epoch, serial, &packet, sizeof packet);
 }
 static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEvent* event, uint32_t epoch)
 {

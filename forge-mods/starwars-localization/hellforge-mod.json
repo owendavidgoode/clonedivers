@@ -2,7 +2,7 @@
   "format": 1,
   "id": "clonedivers.starwars-localization",
   "name": "Star Wars Localization Bridge",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "Restores EmpireDivers and Clonedivers US English TEXT overrides across 14 US tables, preserves Forge Credits labels, adds curated vanilla HD2 counterpart references, names the mission Hellbomb in both packs Overloaded Gonk Droid, and converts EmpireDivers DSS strings to DS-1 Death Star. Suppresses the recruitment caption only with a verified matching replacement film. Aligns three Clones extraction captions with verified native pilot routes.",
   "gameplay": false,
   "coop": "per-player",

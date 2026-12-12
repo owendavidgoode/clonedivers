@@ -14,7 +14,7 @@
 --           dragged with the left mouse button and the new spot is saved)
 
 if rawget(_G, "JarvisMeleePicker") then return true end
-local REVISION = "Dedicated Melee Slot picker 1.5.2-clonedivers.9"
+local REVISION = "Dedicated Melee Slot picker 1.5.2-clonedivers.10"
 local state = { revision = REVISION, frames = 0, status = "starting" }
 rawset(_G, "JarvisMeleePicker", state)
 

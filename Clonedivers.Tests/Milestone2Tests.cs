@@ -494,7 +494,7 @@ internal static class Milestone2Tests
                     : current == old;
             }), "r23 updates twelve named components and preserves the seven other rows, opt-outs and load order");
         check(SquadFingerprint.Compute(baselineR21) == "r21-baf2" && SquadFingerprint.Compute(r22) == "r22-269a" &&
-              SquadFingerprint.Compute(r23) == "r23-968e", "published, control and candidate squad identities stay distinct");
+              SquadFingerprint.Compute(r23) == "r23-ccc8", "published, control and candidate squad identities stay distinct");
 
         check(r23.Id == "build25480438-r23" &&
               r23.GameBuild == HellForgePack.SupportedBuild &&

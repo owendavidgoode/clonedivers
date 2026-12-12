@@ -28,7 +28,9 @@ static int AirVisualSend(uint32_t op,uint32_t seq,const ChaosAirSortieCmd *cmd)
     AirVisualPacket p={0};
     p.magic=0x32564941u;p.epoch=g_mission_epoch;p.sequence=seq;p.op=op;
     if(cmd)p.cmd=*cmd;
-    return hf->send(self,(op==AIR_VIS_BEGIN||op==AIR_VIS_STOP||op==AIR_VIS_DONE)?HF_TO_ALL:HF_TO_HOST,&p,sizeof p)==0;
+    if(op==AIR_VIS_STOP || op==AIR_VIS_DONE)
+        return ChaosAirTerminalSend(hf,self,AIR_END_VISUAL,p.epoch,p.sequence,&p,sizeof p);
+    return hf->send(self,op==AIR_VIS_BEGIN?HF_TO_ALL:HF_TO_HOST,&p,sizeof p)==0;
 }
 static int AirVisualStart(uintptr_t gbase,uint32_t seq)
 {

@@ -51,6 +51,25 @@
             AIR63_TICK();
             CHECK(g_mock_proj_calls==shots && g_mock_explosion_calls==blasts);
         }
+        for (int mask=0;mask<16;mask++) {
+            const char* stop=ChaosAirStopReason(mask&1,mask&2,mask&4,mask&8);
+            CHECK((stop==NULL)==(mask==15));
+            if(stop)CHECK(!strcmp(stop,!(mask&1)?"lost_authority":!(mask&2)?"not_landed":
+                                   !(mask&8)?"air_runs_disabled":"no_living_players"));
+        }
+        CHECK(!strcmp(ChaosAirStopReason(1,1,-1,1),"no_living_players"));
+        g_mock_auth_deny_entity=0;
+        g_mock_proj_result=HF_ACT_DONE;
+        g_air_runs.friendly_cd_s=0.05f;
+        g_ultrakill.friendly_air_runs_total=0;
+        AIR63_TICK();
+        CHECK(g_air_runs.strafe_seq && g_air_runs.strafe_burst_rem==8);
+        unsigned stop_marker=g_air_runs.marker_serial;
+        ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,0,0.1f);
+        CHECK(!g_air_runs.strafe_burst_rem && !g_air_runs.strafe_seq);
+        CHECK(!ChaosCheckAirMarker(stop_marker,0));
+        CHECK(g_mock_proj_calls==shots && g_mock_explosion_calls==blasts);
+        printf("PASS 36 air stop predicates, simultaneous losses and actual no-living-player cancellation\n");
         #undef AIR63_TICK
         g_atte.entity=prior_atte;
         g_mock_auth_deny_entity=prior_auth;g_mock_proj_result=prior_result;

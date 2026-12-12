@@ -3974,11 +3974,14 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                     return added;
                 }
             }
+            const char* log_route = is_wave_timer ? "native_wave" : "native_input";
             float br_anchor[3], br_target[3];
             if (allow_anchor_adjust && living_pos && living_players > 0) {
+                log_route = "native_ring";
                 if (!FindDiegeticRingAnchor(gbase, living_pos, living_players, 75.0f, 150.0f, 55.0f,
                                             br_anchor, br_target)) {
                     if (!in_anchor) return 0;
+                    log_route = "native_fallback";
                     memcpy(br_anchor, base_anchor, 12);
                     memcpy(br_target, base_target, 12);
                 }
@@ -4019,8 +4022,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             ++g_em_snap.live_slots;
             ServiceChaosBugBreaches(gbase, 0);
             if (isfinite(clock_state.age)) g_last_faction_diegetic_age[CHAOS_BUGS] = clock_state.age;
-            hf->log(self, "CHAOS_BREACH_OPEN: portal=%u sq=%d subwaves=3 anchor=(%.1f,%.1f,%.1f)",
-                    b->portal, b->requested, br_anchor[0], br_anchor[1], br_anchor[2]);
+            ChaosLogBreachOpen(b, br_anchor, br_target, log_route);
             return b->requested;
         }
 
@@ -4045,11 +4047,14 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             return 0;
         }
 
+        const char* log_route = is_wave_timer ? "normal_wave" : "normal_input";
         float br_anchor[3], br_target[3];
         if (allow_anchor_adjust && living_pos && living_players > 0) {
+            log_route = "normal_ring";
             if (!FindDiegeticRingAnchor(gbase, living_pos, living_players, 75.0f, 150.0f, 55.0f,
                                         br_anchor, br_target)) {
                 if (!in_anchor) return 0;
+                log_route = "normal_fallback";
                 memcpy(br_anchor, base_anchor, 12);
                 memcpy(br_target, base_target, 12);
             }
@@ -4060,7 +4065,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         }
 
         int opened = OpenChaosBugBreachEx(gbase, diff, peek_sq, br_anchor, br_target,
-                                          (uint8_t)(is_wave_timer ? 1u : 0u), 0);
+                                          (uint8_t)(is_wave_timer ? 1u : 0u), 0, log_route);
         if (opened > 0) {
             if (isfinite(clock_state.age)) g_last_faction_diegetic_age[CHAOS_BUGS] = clock_state.age;
             if (CHAOS_BUGS != g_native_faction) g_last_foreign_faction = CHAOS_BUGS;
@@ -7012,31 +7017,54 @@ static uint64_t ChaosHullFileTime(void);
 #ifdef CHAOS_UNIT_TEST
 static int (*g_test_air_receipt)(unsigned,int);
 #endif
-static int ChaosAirActorPresent(unsigned seq,int kind)
+/* The host checks once before each step. A failed check aborts the pass,
+ * so there is at most one diagnostic per lease. Peer polling stays silent. */
+static int ChaosAirReceiptDenied(unsigned seq,int report,const char* reason,uint64_t age)
+{
+    if(report && hf && hf->log && self)
+        hf->log(self,"CHAOS_RECEIPT_DENIED: epoch=%u seq=%u reason=%s stale_age_ms=%llu",
+                g_mission_epoch,seq,reason,(unsigned long long)(age/10000u));
+    return 0;
+}
+
+static int ChaosAirActorPresentChecked(unsigned seq,int kind,int report)
 {
 #ifdef CHAOS_UNIT_TEST
     if (g_test_air_receipt) return g_test_air_receipt(seq,kind);
 #endif
     WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (!seq || !token || !air_receipt_path[0] ||
-        !GetFileAttributesExA(air_receipt_path,GetFileExInfoStandard,&fa) ||
-        (fa.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) ||
-        fa.nFileSizeHigh || !fa.nFileSizeLow || fa.nFileSizeLow>512) return 0;
+    if (!seq || !token || !air_receipt_path[0]) return ChaosAirReceiptDenied(seq,report,"uninitialized",0);
+    if (!GetFileAttributesExA(air_receipt_path,GetFileExInfoStandard,&fa))
+        return ChaosAirReceiptDenied(seq,report,"attributes_unavailable",0);
+    if ((fa.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        fa.nFileSizeHigh || !fa.nFileSizeLow || fa.nFileSizeLow>512)
+        return ChaosAirReceiptDenied(seq,report,"invalid_metadata",0);
     uint64_t stamp=((uint64_t)fa.ftLastWriteTime.dwHighDateTime<<32)|fa.ftLastWriteTime.dwLowDateTime;
     uint64_t now=ChaosHullFileTime();
-    if (stamp<g_air_runs.strafe_started || now<stamp || now-stamp>4500000ULL) return 0;
+    if (stamp<g_air_runs.strafe_started) return ChaosAirReceiptDenied(seq,report,"before_lease",0);
+    if (now<stamp) return ChaosAirReceiptDenied(seq,report,"future_stamp",0);
+    if (now-stamp>4500000ULL) return ChaosAirReceiptDenied(seq,report,"stale",now-stamp);
     HANDLE file=CreateFileA(air_receipt_path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
                             NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
-    if (file==INVALID_HANDLE_VALUE) return 0;
+    if (file==INVALID_HANDLE_VALUE) return ChaosAirReceiptDenied(seq,report,"open_failed",0);
     char body[513],head[64],entry[72];
     DWORD got=0;
     BOOL ok=ReadFile(file,body,fa.nFileSizeLow,&got,NULL);
     CloseHandle(file);
-    if (!ok || got!=fa.nFileSizeLow || memchr(body,0,got)) return 0;
+    if (!ok || got!=fa.nFileSizeLow || memchr(body,0,got))
+        return ChaosAirReceiptDenied(seq,report,"bad_read",0);
     body[got]=0;
     snprintf(head,sizeof head,"session=%lu\n",token);
     snprintf(entry,sizeof entry,"\nvisual=%u,%s\n",seq,ChaosSortieKindName(kind));
-    return !strncmp(head,body,strlen(head)) && strstr(body,entry) && strstr(body,"\ncomplete\n");
+    if (strncmp(head,body,strlen(head))) return ChaosAirReceiptDenied(seq,report,"other_session",0);
+    if (!strstr(body,"\ncomplete\n")) return ChaosAirReceiptDenied(seq,report,"incomplete",0);
+    if (!strstr(body,entry)) return ChaosAirReceiptDenied(seq,report,"entry_missing",0);
+    return 1;
+}
+
+static int ChaosAirActorPresent(unsigned seq,int kind)
+{
+    return ChaosAirActorPresentChecked(seq,kind,0);
 }
 
 #include "air_visual.h"
@@ -7102,6 +7130,7 @@ static int ChaosBeginAirPass(uintptr_t gbase,int friendly,int kind,float tpos[3]
     else if(!PeersReadyForAuxMask(gbase,CHAOS_RES_MASK_EAGLE))deny="peer_not_ready";
     else if(friendly!=(kind!=CHAOS_SORTIE_VULTURE))deny="wrong_marker_side";
     else if(g_air_notice_screen<=0)deny="hud_unavailable";
+    else if(ChaosAirTerminalPending())deny="previous_remote_close_pending";
     else if(!ChaosAirSourceReady(friendly))deny="no_verified_emitter";
     else if(!AirVisualGround(gbase,tpos,players,living,friendly?36.0f:24.0f))deny="marker_not_grounded";
     else {
@@ -7130,6 +7159,17 @@ static int ChaosBeginAirPass(uintptr_t gbase,int friendly,int kind,float tpos[3]
     return 1;
 }
 
+/* Return the first failing predicate. A missing living-player sample
+ * alone is not proof of a death or a host migration. */
+static const char* ChaosAirStopReason(int authority, int on_ground, int living, int enabled)
+{
+    if (!authority) return "lost_authority";
+    if (!on_ground) return "not_landed";
+    if (!enabled) return "air_runs_disabled";
+    if (living <= 0) return "no_living_players";
+    return NULL;
+}
+
 static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esize, int live_diff,
                                    const float (*living_pos)[3], int living_players, float dt)
 {
@@ -7138,8 +7178,9 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
     if (is_host && landed) {
         ResolvePendingMigratedGunships(gbase, dt);
     }
-    if (!is_host || !landed || living_players <= 0 || !config.air_runs_enabled) {
-        ChaosAbortAirPass(gbase,"lost_authority_or_disabled");
+    const char* stop_reason = ChaosAirStopReason(is_host, landed, living_players, config.air_runs_enabled);
+    if (stop_reason) {
+        ChaosAbortAirPass(gbase, stop_reason);
         if (is_host && !config.air_runs_enabled) {
             DespawnActiveGunships(gbase);
         }
@@ -7216,7 +7257,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                 ChaosAbortAirPass(gbase,"peer_changed");
             else if (!AirVisualPeersReady(gbase,g_air_runs.strafe_seq))
                 ChaosAbortAirPass(gbase,"peer_marker_unconfirmed");
-            else if (!ChaosAirActorPresent(g_air_runs.strafe_seq,g_air_runs.strafe_kind))
+            else if (!ChaosAirActorPresentChecked(g_air_runs.strafe_seq,g_air_runs.strafe_kind,1))
                 ChaosAbortAirPass(gbase,"aircraft_or_marker_unconfirmed");
             else if(!g_air_visual.ready){
                 g_air_visual.ready=1;
@@ -7609,15 +7650,29 @@ static int ChaosFindLiveHull(int friendly, unsigned generation, unsigned id, Cha
     return 0;
 }
 
+/* Close only still-active rounds. A post-fire clear cannot retract a
+ * submitted primary. It prevents any remaining scripted impact step. */
+static void ChaosClearSkyboxRounds(const char* reason)
+{
+    for (int r=0; r<CHAOS_MAX_ORBITAL_ROUNDS; ++r) {
+        const ChaosOrbitalSalvoRound* rd=&g_skybox_orbitals.rounds[r];
+        if (rd->active && hf && hf->log && self)
+            hf->log(self,"CHAOS_SKYBOX_CANCEL: generation=%u hull=%u round=%d reason=%s stage=%s",
+                    rd->generation,rd->hull_id,r,reason,rd->bolts_fired?"post_fire":"pre_fire");
+    }
+    memset(g_skybox_orbitals.rounds,0,sizeof g_skybox_orbitals.rounds);
+}
+
 static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
                                         const float (*living_pos)[3], int living_players, float dt)
 {
-    if (!Host() || !landed || living_players <= 0 || !config.air_runs_enabled) {
-        memset(g_skybox_orbitals.rounds, 0, sizeof g_skybox_orbitals.rounds);
+    const char* stop = ChaosAirStopReason(Host(), landed, living_players, config.air_runs_enabled);
+    if (stop) {
+        ChaosClearSkyboxRounds(stop);
         return;
     }
     if (live_diff < 11 && !ChaosIsUltrakillActiveInMission(gbase)) {
-        memset(g_skybox_orbitals.rounds,0,sizeof g_skybox_orbitals.rounds);
+        ChaosClearSkyboxRounds("difficulty_changed");
         return;
     }
 
@@ -7640,8 +7695,8 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
         if (!ChaosFindLiveHull(rd->is_friendly,rd->generation,rd->hull_id,&current) ||
             strcmp(rd->hull_kind,current.kind)) {
             rd->active=0;
-            hf->log(self,"CHAOS_SKYBOX_CANCEL: generation=%u hull=%u round=%d reason=lost_source",
-                    rd->generation,rd->hull_id,r);
+            hf->log(self,"CHAOS_SKYBOX_CANCEL: generation=%u hull=%u round=%d reason=lost_source stage=%s",
+                    rd->generation,rd->hull_id,r,rd->bolts_fired?"post_fire":"pre_fire");
             continue;
         }
         if (!rd->bolts_fired) {
@@ -7767,7 +7822,7 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
     ChaosAirNoticeReplicated(hf, self, !is_friendly, "Orbital barrage", g_mission_epoch);
 
     hf->log(self,
-            "CHAOS_SKYBOX_ORBITAL: side=%s ship=%s beacon=%d telegraph_s=%.2f origin=(%.1f,%.1f,%.1f) target=(%.1f,%.1f,%.1f) rounds=%d f_total=%u e_total=%u",
+            "CHAOS_SKYBOX_ORBITAL: side=%s ship=%s beacon=%d telegraph_s=%.2f origin=(%.1f,%.1f,%.1f) target=(%.1f,%.1f,%.1f) rounds=%d f_total=%u e_total=%u generation=%u hull=%u",
             is_friendly ? "friendly_republic" : "enemy_cis",
             ship.kind,
             beacon_ok,
@@ -7776,7 +7831,7 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
             (double)center_t[0], (double)center_t[1], (double)center_t[2],
             CHAOS_MAX_ORBITAL_ROUNDS,
             g_ultrakill.friendly_orbitals_total,
-            g_ultrakill.enemy_orbitals_total);
+            g_ultrakill.enemy_orbitals_total, ship.generation, ship.id);
 }
 
 /* ---- Deliverable 5B: Autonomous Friendly Republic AT-TE Fire-Support Walker Prototype (D12 Clones) ------------ */
@@ -8537,6 +8592,7 @@ static void ResetMissionState(void)
     memset((void*)s_sensor_seen_units, 0, sizeof s_sensor_seen_units);
     InterlockedExchange(&g_sensor_unique_logged, 0L);
 #endif
+    ChaosClearSkyboxRounds("mission_boundary");
     memset(&g_skybox_orbitals, 0, sizeof g_skybox_orbitals);
     g_skybox_orbitals.after_reset=ChaosHullFileTime();
     memset(&g_spawn_log_agg, 0, sizeof g_spawn_log_agg);
@@ -8711,6 +8767,7 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
     memset(g_peer_sync, 0, sizeof g_peer_sync);
     g_em_snap.valid = 0;
     g_d12_observation_cache.valid = 0;
+    ChaosClearSkyboxRounds("authority_handoff");
     memset(&g_skybox_orbitals,0,sizeof g_skybox_orbitals);
     g_skybox_orbitals.after_reset=ChaosHullFileTime();
     memset(g_auto_sources,0,sizeof g_auto_sources);
@@ -8777,7 +8834,7 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
         memset(g_air_runs.gunship_entities, 0, sizeof g_air_runs.gunship_entities);
         memset(g_air_runs.gunship_net_ids, 0, sizeof g_air_runs.gunship_net_ids);
         memset(g_air_runs.gunship_net_ttl_s, 0, sizeof g_air_runs.gunship_net_ttl_s);
-        memset(g_skybox_orbitals.rounds, 0, sizeof g_skybox_orbitals.rounds);
+        ChaosClearSkyboxRounds("lost_authority");
         g_atte.active = 0;
         g_atte.entity = 0u;
         g_atte.fire_cd_s = 0.0f;
@@ -9275,6 +9332,7 @@ static void Tick(HfMod* mod, float dt, void* user)
                 (long)g_map_capacity_guard.stamp_overflow_count);
     }
 
+    if(ChaosAirTerminalPending())ChaosAirTerminalTick(hf,self,g_mission_epoch,GetTickCount64());
     if(g_air_cancel_retries){
         --g_air_cancel_retries;
         if(!ChaosWriteAirSortiesState(HF_STATE_MISSION) && !g_air_cancel_retries)

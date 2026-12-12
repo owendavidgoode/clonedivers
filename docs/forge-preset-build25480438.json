@@ -200,38 +200,38 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.8",
-      "ArchiveSha256": "738ce37578fe05e1b3e36354f04aeb505f1754feb5ee81dfc6d3e320f60f23fe",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.8.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.8 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "57c4344aeeb217778a1ca639e154bab60a36d09d807814dfa2d4dde717825108",
+      "Version": "0.2.9",
+      "ArchiveSha256": "897ffb28bc6eafd03aef2672016c512ddc76a84e584f5c3b16138395d22a1ec5",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.9.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.9 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "4b456564970ad126c97a32ea8c5b1973c8f92cfd1fcba7764b45b1122e447bc4",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Voice labels, mission terminology and matched opening captions (0.2.8, gameplay false, per-player)"
+      "ChangeSummary": "Voice labels, mission terminology and matched opening captions (0.2.9, gameplay false, per-player)"
     },
     {
       "Id": "vibeslacker.dedicated-melee-slot",
       "Name": "Dedicated Melee Slot",
-      "Version": "1.5.2-clonedivers.9",
-      "ArchiveSha256": "ea85720acc8c70c83aea44d48298125bd33036494a71b39029d51a5f13b0e213",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.9.zip",
-      "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.9 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "e5e36683166111737916d9f79f837171db6302838732b203b1fbaa0d09fa7719",
+      "Version": "1.5.2-clonedivers.10",
+      "ArchiveSha256": "dd3c6df0c455354f3d854c5ce48d06b524655a767b213daffa68be3227d35f82",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.10.zip",
+      "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.10 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "8a06db0eff0600e57527053e85455a19861da8f127fa6f6769c58f649aa8f14b",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "VibeSlacker MIT melee picker with per-mission package checks (1.5.2-clonedivers.9, gameplay false, per-player)"
+      "ChangeSummary": "VibeSlacker MIT melee picker with per-mission package checks (1.5.2-clonedivers.10, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.64",
-      "ArchiveSha256": "ea1574be767382ca15a9439bf9b9ca858bb888ef44c77a001483be8bdd7b4ecc",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.64.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.64, gameplay true)",
-      "NativeContentHash": "4b0d89329f2bd693c72fec67991c6f5a8975643c9a064a9b7f1d512c1b3181db",
+      "Version": "0.5.65",
+      "ArchiveSha256": "ef135426d1c9575b59a790ab925fc6d6db38d39cae5437ee2e1f320501ebac36",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.65.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.65, gameplay true)",
+      "NativeContentHash": "ae96d33a4d132744edbaca83fee4d6516ae1304dd17c6443311aa7b1fa6c0136",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.64, gameplay true)"
+      "ChangeSummary": "Host-controlled population, visual air warnings, transport and fleet lifecycle (0.5.65, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -451,7 +451,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,051,329 B, r23-968e). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,054,382 B, r23-ccc8). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

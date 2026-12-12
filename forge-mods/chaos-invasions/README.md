@@ -1,4 +1,10 @@
-# Chaos Invasions 0.5.64
+# Chaos Invasions 0.5.65
+
+When the host cannot queue the end of an air warning, it retries only the refused visual or HUD closure at 125 ms intervals for up to 1.25 seconds. New warnings wait for those closures. A mission or host change clears the retries. Opening notices and gameplay requests are never retried by this logic. CHAOS_AIR_RETIRE reports local queue status. Peer display still requires a separate observation.
+
+Breach opening records now include the placement route, sampled horizontal distance and height difference when available. Logs distinguish a rejected warning receipt from a missing emitter and identify why a pending orbital was cleared. These observations keep the existing population and effect limits.
+
+## 0.5.64
 
 Incoming reinforcements use an existing breach only when its physical source can be verified at selection. The closest verified source in range remains eligible. Queued passengers still recheck their source at delivery. The controller retains all outstanding reservations. Population targets, supported settings and runtime limits are unchanged.
 

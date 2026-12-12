@@ -373,6 +373,11 @@ static void TestSyntheticWorkflows(const char* fixture_dir) {
 
 /* Exact timestamps and spoken phrases for both mode tables. */
 static void TestSpokenLines(const SwLocTable* table, int empire) {
+    const char* replacement = SwLocLookup(table, 0x682C08BAu);
+    CHECK(replacement && !strcmp(replacement, empire ?
+          "{0.00->1.90}Trooper lost. Sending replacement." :
+          "{0.00->1.90}Man down! Deploying reinforcements."), "Mission Control reports the selected voice line");
+    CHECK(!SwLocLookup(table, 0xFB9AB8C5u), "KIA variants retain the original pack caption");
     static const struct { uint32_t id; int empire; const char* opening; } lines[] = {
         {0x8DF321D0u, 0, "{0.00->3.30}Use a Stratagem now to take care of those Geonosians."},
         {0x55D8BE3Cu, 0, "{0.00->5.87}The Geonosians are attempting to convert our worlds into swarming hives of fascism."},
@@ -598,7 +603,9 @@ int main(int argc, char** argv) {
         SwLocFreeTable(&table);
     }
     const char* vars[] = { "SW_LOC_CLONES_EXPORT", "SW_LOC_EMPIRE_EXPORT" };
-    for (int i = 0; i < 2; ++i) {
+    /* Reopen Clones after Empire and check both sets of captions. */
+    for (int visit = 0; visit < 3; ++visit) {
+        int i = visit == 1;
         const char* path = getenv(vars[i]);
         if (!path || !*path) continue;
         SwLocLoadReport rep;
@@ -614,8 +621,18 @@ int main(int argc, char** argv) {
         }
         for (int j = 0; j < 3; ++j) {
             const char* pilot = SwLocLookup(&tbl, pilots[j]);
-            CHECK(i ? !pilot : pilot && strstr(pilot, "Helldivers") && strstr(pilot, "Pelican 1")
-                  && !strstr(pilot, "LAAT-1") && !strstr(pilot, "Clone Troopers"), "only r31 fallback captions change");
+            if (i) {
+                static const char* expected[] = {
+                    "{0.00->3.51}Troopers outside extraction radius \xe2""\x80""\x94"" Lambda-1 aborting pickup.\xc2""\xa0",
+                    "{0.00->4.57}Troopers not at extraction site. Lambda-1 landing aborted. Regaining altitude.",
+                    NULL
+                };
+                CHECK(expected[j] ? pilot && !strcmp(pilot, expected[j]) : !pilot,
+                      "Empire keeps its third pilot line and both corrected abort timings");
+            } else {
+                CHECK(pilot && strstr(pilot, "Helldivers") && strstr(pilot, "Pelican 1")
+                      && !strstr(pilot, "LAAT-1") && !strstr(pilot, "Clone Troopers"), "native pilot captions retained");
+            }
         }
         TestSpokenLines(&tbl, i);
         const char* line = SwLocLookup(&tbl, SW_LOC_INTRO_ID);

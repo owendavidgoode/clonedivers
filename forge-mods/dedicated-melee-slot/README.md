@@ -1,6 +1,11 @@
-# Dedicated Melee Slot (`1.5.2-clonedivers.9` candidate)
+# Dedicated Melee Slot (`1.5.2-clonedivers.10` candidate)
 
-The .9 candidate preserves registrations between the paired mission callbacks.
+The .10 candidate retires cached local equipment events after a roster
+resolution or local down. A temporary loss of roster data no longer selects
+a previous avatar after reinforcement. Fresh local events still work while
+the roster is unavailable.
+
+The .9 update preserves registrations between the paired mission callbacks.
 A pending slot change cancels on timeout, loss of the local avatar, or a change
 to either item. Only a matching selection readback counts as complete.
 The six offline slot round trips exercise simulated records, without real inputs.

@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9051329 &&
-            SquadFingerprint.Compute(catalog) == "r23-968e",
-            "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-968e");
+        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9054382 &&
+            SquadFingerprint.Compute(catalog) == "r23-ccc8",
+            "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-ccc8");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)),
@@ -76,21 +76,21 @@ internal static class GameplayInstallTests
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.TitanfallWalkerHud) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.TitanfallWalkerHud),
             "AT-TE Titanfall Tactical Cockpit HUD 0.1.8 is registered and enabled across Clonedivers and Empire presets");
-        check(dedicatedMelee.Name == "Dedicated Melee Slot" && dedicatedMelee.Version == "1.5.2-clonedivers.9" && dedicatedMelee.Bytes == 63574 &&
-            dedicatedMelee.Sha256 == "ea85720acc8c70c83aea44d48298125bd33036494a71b39029d51a5f13b0e213" &&
-            dedicatedMelee.ContentHash == "e5e36683166111737916d9f79f837171db6302838732b203b1fbaa0d09fa7719" &&
-            dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.9.zip",
-            "Dedicated Melee Slot is optional with the exact 1.5.2-clonedivers.9 SDK-20 residency-gated release pins");
-        check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.8" && swLoc.Bytes == 27886 &&
-            swLoc.Sha256 == "738ce37578fe05e1b3e36354f04aeb505f1754feb5ee81dfc6d3e320f60f23fe" &&
-            swLoc.ContentHash == "57c4344aeeb217778a1ca639e154bab60a36d09d807814dfa2d4dde717825108" &&
-            swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.8.zip",
-            "Star Wars Localization Bridge is optional with the exact 0.2.8 Empire support, intro and extraction radio captions, Death Star and Gonk Droid pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.64" && chaos.Bytes == 259203 &&
-            chaos.Sha256 == "ea1574be767382ca15a9439bf9b9ca858bb888ef44c77a001483be8bdd7b4ecc" &&
-            chaos.ContentHash == "4b0d89329f2bd693c72fec67991c6f5a8975643c9a064a9b7f1d512c1b3181db" &&
-            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.64.zip",
-            "Chaos Invasions is optional with the exact 0.5.64 physical reinforcement delivery pins");
+        check(dedicatedMelee.Name == "Dedicated Melee Slot" && dedicatedMelee.Version == "1.5.2-clonedivers.10" && dedicatedMelee.Bytes == 63795 &&
+            dedicatedMelee.Sha256 == "dd3c6df0c455354f3d854c5ce48d06b524655a767b213daffa68be3227d35f82" &&
+            dedicatedMelee.ContentHash == "8a06db0eff0600e57527053e85455a19861da8f127fa6f6769c58f649aa8f14b" &&
+            dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.10.zip",
+            "Dedicated Melee Slot is optional with the exact 1.5.2-clonedivers.10 SDK-20 residency-gated release pins");
+        check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.9" && swLoc.Bytes == 28153 &&
+            swLoc.Sha256 == "897ffb28bc6eafd03aef2672016c512ddc76a84e584f5c3b16138395d22a1ec5" &&
+            swLoc.ContentHash == "4b456564970ad126c97a32ea8c5b1973c8f92cfd1fcba7764b45b1122e447bc4" &&
+            swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.9.zip",
+            "Star Wars Localization Bridge is optional with the exact 0.2.9 Empire support, intro and extraction radio captions, Death Star and Gonk Droid pins");
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.65" && chaos.Bytes == 261768 &&
+            chaos.Sha256 == "ef135426d1c9575b59a790ab925fc6d6db38d39cae5437ee2e1f320501ebac36" &&
+            chaos.ContentHash == "ae96d33a4d132744edbaca83fee4d6516ae1304dd17c6443311aa7b1fa6c0136" &&
+            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.65.zip",
+            "Chaos Invasions is optional with the exact 0.5.65 physical reinforcement delivery pins");
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.12" && corpseCleanup.Bytes == 102393 &&
             corpseCleanup.Sha256 == "be48d9ee911d1652e4ace3c6978adcb8826db5434d1bc4d80bd7a4c5edf71be1" &&
             corpseCleanup.ContentHash == "328af9fe5da9cc93c472951b17bb8b60b527b61383bf0f69f9def356111789fd" &&

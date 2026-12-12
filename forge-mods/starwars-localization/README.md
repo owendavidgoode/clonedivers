@@ -1,6 +1,6 @@
-# Star Wars Localization Bridge (`clonedivers.starwars-localization` `0.2.8`)
+# Star Wars Localization Bridge (`clonedivers.starwars-localization` `0.2.9`)
 
-Per-player (`gameplay: false`, `coop: per-player`, SDK 16–20, build `25480438`) runtime localization bridge (`0.2.8`) for **Clonedivers** and **EmpireDivers**:
+Per-player (`gameplay: false`, `coop: per-player`, SDK 16–20, build `25480438`) runtime localization bridge (`0.2.9`) for **Clonedivers** and **EmpireDivers**:
 
 1. **Forge Credits Multi-Table Restoration:** Restores all `14` US English `TEXT` tables (`20,306` strings) in memory whenever HellForge's auto-generated `forge-credits` patch stages last in `9ba626afa44a3aa3`, while protecting every `Forge Credits` string (`"forge credit"`, case-insensitive) and `WARBOND LOCKED` (`0xF8AD8A16`) globally across all baseline US tables.
 2. **Curated Helldivers 2 Counterpart Descriptions:** Adds `(Replaces <Vanilla Name>)` / `[Vanilla: <Vanilla Name>]` citations for renamed weapons, boosters, vehicles and stratagems in Clonedivers and EmpireDivers. The supported-build audit maps 301 of 337 named SDK entries. Of those, 293 match normalized titles and eight use reviewed native keys. The remaining 36 labels include internal actions and variants without confirmed UI links. Unchanged native names are counted separately from renamed entries with citations. This does not establish complete catalogue or runtime UI coverage.
@@ -10,6 +10,8 @@ Per-player (`gameplay: false`, `coop: per-player`, SDK 16–20, build `25480438`
 6. **Custom intro captions:** The bridge suppresses the vanilla recruitment caption (`0xE7E443A0`) only when the current mode and the highest-priority startup movie match. It verifies the exact BINK stream extent against the Clones/Commandos Venator or Empire film. A missing, damaged, unknown or wrong-mode movie leaves the caption to the game. Regular mode and other dialogue keep their existing behavior.
 
 7. **Empire voice picker** shows Imperial Voice 4 for the clean Imperial slot in both text styles. The former encrypted voice is absent from the active catalog. Armor names and other modes are unchanged.
+
+0.2.9 aligns two Empire extraction abort captions with the pilot’s spoken “Troopers.” The third line retains “Stormtroopers.” Mission Control now reports “Man down! Deploying reinforcements.” in Clones and Commandos and “Trooper lost. Sending replacement.” in Empire. All timings and extraction instructions stay unchanged.
 
 0.2.8 updates two timed Empire support lines to say “Give the troopers space to work.” Both selected r60 takes use “troopers.” The timestamps, mission prompts, Clones and Commandos captions and all recordings stay unchanged.
 

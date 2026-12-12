@@ -186,9 +186,42 @@ static int AttachToActiveChaosBugBreach(uintptr_t gbase, int diff, int count,
                                           overflow, CHAOS_BREACH_ATTACH_DIST_M, 0);
 }
 
+/* Diagnostics only. Reuse the existing open line and its portal key.
+ * No new world reads, target coordinates, identities or extra events.
+ * A zero target can be a missing-target sentinel. Keep it unclassified. */
+static unsigned g_breach_geometry_epoch, g_breach_geometry_count;
+static void ChaosLogBreachOpen(const ChaosActiveBugBreach* b, const float anchor[3],
+                               const float target[3], const char* route)
+{
+    if (g_breach_geometry_epoch != g_mission_epoch) {
+        g_breach_geometry_epoch = g_mission_epoch;
+        g_breach_geometry_count = 0;
+    }
+    if (g_breach_geometry_count >= 128u) {
+        hf->log(self, "CHAOS_BREACH_OPEN: portal=%u sq=%d subwaves=3 anchor=(%.1f,%.1f,%.1f)",
+                b->portal, b->requested, anchor[0], anchor[1], anchor[2]);
+        return;
+    }
+    unsigned sample = ++g_breach_geometry_count;
+    double horizontal = -1.0, dz = 0.0;
+    if (target && isfinite(target[0]) && isfinite(target[1]) && isfinite(target[2]) &&
+        (target[0] != 0 || target[1] != 0 || target[2] != 0)) {
+        double x = (double)anchor[0] - target[0];
+        double y = (double)anchor[1] - target[1];
+        double z = (double)anchor[2] - target[2];
+        if (fabs(x) <= 4096.0 && fabs(y) <= 4096.0 && fabs(z) <= 4096.0) {
+            horizontal = sqrt(x*x + y*y);
+            dz = z;
+        }
+    }
+    hf->log(self, "CHAOS_BREACH_OPEN: portal=%u sq=%d subwaves=3 anchor=(%.1f,%.1f,%.1f) epoch=%u route=%s geo=%u horizontal_m=%.1f dz_m=%.1f sample=%u",
+            b->portal, b->requested, anchor[0], anchor[1], anchor[2], g_mission_epoch, route,
+            (unsigned)(horizontal >= 0.0), horizontal, dz, sample);
+}
+
 static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
                                 const float anchor[3], const float target[3],
-                                uint8_t overflow, int pre_admitted)
+                                uint8_t overflow, int pre_admitted, const char* log_route)
 {
     if (!ChaosBugBreachChannelReady(gbase, count)) return 0;
     ServiceChaosBugBreaches(gbase, 0);
@@ -225,14 +258,13 @@ static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
     --g_em_snap.free_slots;
     ++g_em_snap.live_slots;
     ServiceChaosBugBreaches(gbase, 0);
-    hf->log(self, "CHAOS_BREACH_OPEN: portal=%u sq=%d subwaves=3 anchor=(%.1f,%.1f,%.1f)",
-            b->portal, b->requested, anchor[0], anchor[1], anchor[2]);
+    ChaosLogBreachOpen(b, anchor, target, log_route);
     return b->requested;
 }
 
 static int OpenChaosBugBreach(uintptr_t gbase, int diff, int count,
                               const float anchor[3], const float target[3], uint8_t overflow)
 {
-    return OpenChaosBugBreachEx(gbase, diff, count, anchor, target, overflow, 0);
+    return OpenChaosBugBreachEx(gbase, diff, count, anchor, target, overflow, 0, "direct");
 }
 #endif

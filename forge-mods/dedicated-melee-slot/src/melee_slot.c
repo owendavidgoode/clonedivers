@@ -1,4 +1,4 @@
-/* Dedicated Melee Slot 1.5.2-clonedivers.9 (vibeslacker.dedicated-melee-slot).
+/* Dedicated Melee Slot 1.5.2-clonedivers.10 (vibeslacker.dedicated-melee-slot).
  * Original work Copyright (c) 2026 vibeslacker (MIT License, tag v1.5.2 + LoadSlotKeys from v1.6.3).
  * Clonedivers 4-player co-op & SDK-16/20 patches Copyright (c) 2026 Clonedivers Contributors (MIT License).
  *
@@ -412,6 +412,10 @@ static void SyncLocalAvatarAndRespawn(uintptr_t game)
     LONG pending = InterlockedCompareExchange(&g_pendingSpawn, 0, 0);
     LONG reg_done = InterlockedCompareExchange(&g_regDone, 0, 0);
     LONG armed = InterlockedCompareExchange(&g_armed, 0, 0);
+
+    /* A cached weapon event can bridge a missing roster, but it must never
+     * replace newer local state on the next unresolved frame. */
+    if (status >= 0) InterlockedExchange(&g_weaponEventAvatar, 0);
 
     if (status == 1 && resolved != 0u) {
         if (prev != resolved) {
@@ -991,6 +995,7 @@ static void OnPlayer(HfMod* mod, const HfEventInfo* info, void* user)
         if ((probe != 0u && reg_done != 0) || pending != 0 || (probe == 0u && armed == 0)) {
             DropAttachedMeleeForRespawn("HF_ON_PLAYER_DOWN");
         }
+        InterlockedExchange(&g_weaponEventAvatar, 0);
         InterlockedExchange(&g_avatar, 0);
     } else if (info->kind == HF_ON_PLAYER_SPAWN) {
         EnsureMeleePackagesRequested(mod, 0);
@@ -1957,7 +1962,7 @@ static void GameLoaded(HfMod* mod, HfEvent event, void* user)
             EnsureMeleePackagesRequested(mod, 1);
         }
     }
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.9 hooks ready");
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.10 hooks ready");
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
@@ -1995,7 +2000,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     /* H3a: No InvThread! SyncLocalAvatarAndRespawn runs strictly on the game thread via Tick & OnPlayer. */
     g_keyThread = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL);
 #endif
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.9 loaded (weapon=%d, tick=%d)", ok, tick);
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.10 loaded (weapon=%d, tick=%d)", ok, tick);
     return 0;
 }
 

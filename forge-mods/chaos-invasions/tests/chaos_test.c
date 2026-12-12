@@ -27,6 +27,7 @@ static uint64_t g_last_spawned_resource;
 static float g_last_spawned_pose[3];
 static unsigned g_atte_spawn_seen, g_gunship_spawn_seen;
 static unsigned spawn_logs, spawn_summary_logs, spawn_unmapped_logs, transport_spawn_logs, wave_complete_logs, wave_timeout_logs;
+static unsigned orbital_no_living_pre, orbital_no_living_post, orbital_handoff;
 static unsigned air_run_logs, gunship_spawn_logs, skybox_orbital_logs;
 static int VisualMockAdd(HfMod *m,const HfScreen *s){(void)m;(void)s;return 1;}
 static void VisualMockShow(HfMod*m,int id,int on){(void)m;(void)id;(void)on;}
@@ -51,6 +52,7 @@ static int g_mock_auth_deny_entity = 0;
 static uint8_t g_mock_local_user_mem[0xC000];
 static uint64_t g_mock_last_send_to = 0;
 static uint32_t g_mock_send_calls = 0;
+static uint32_t g_mock_air_refusals;
 static uint8_t g_mock_last_send_buf[256];
 static uint32_t g_mock_last_send_bytes = 0;
 static int g_mock_share_has_row = 0;
@@ -121,6 +123,8 @@ static int MockWrite(uintptr_t address, const void* data, size_t size)
     return 0;
 }
 
+static unsigned receipt_denials;
+static char receipt_failure[160];
 static const char* MockLogsFolder(HfMod* m)
 {
     (void)m;
@@ -132,6 +136,8 @@ static const char* Folder(HfMod* m) { (void)m; return fixture; }
 static void Session(HfMod* m, HfSession* s) { (void)m; memset(s, 0, sizeof *s); s->role = role; }
 static unsigned GameState(HfMod* m) { (void)m; return game_state; }
 
+static char geometry_open[256];
+static unsigned geometry_calls;
 static unsigned attach_skip64;
 static void Log(HfMod* m, const char* format, ...)
 {
@@ -141,6 +147,10 @@ static void Log(HfMod* m, const char* format, ...)
     va_start(ap, format);
     vsnprintf(buf, sizeof buf, format, ap);
     va_end(ap);
+    if (strstr(buf,"CHAOS_BREACH_OPEN:")) {
+        ++geometry_calls;
+        snprintf(geometry_open,sizeof geometry_open,"%s",buf);
+    }
     if (strstr(buf,"CHAOS_BREACH_ATTACH_SKIP:")) ++attach_skip64;
     if (strstr(buf,"CHAOS_LEDGER:")) {
         ++journal_lines;
@@ -170,16 +180,25 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_AIR_PAYLOAD:") && strstr(buf, "outcome=requested_not_impact_proof")) ++air_payload_ok_logs;
     if (strstr(buf, "CHAOS_AIR_PAYLOAD_EXPIRED:")) ++air_payload_expired_logs;
     if (strstr(buf, "CHAOS_GUNSHIP_SPAWN:")) ++gunship_spawn_logs;
+    if (strstr(buf,"CHAOS_SKYBOX_CANCEL: generation=7 hull=1 ")) {
+        if(strstr(buf,"reason=no_living_players stage=pre_fire"))++orbital_no_living_pre;
+        if(strstr(buf,"reason=no_living_players stage=post_fire"))++orbital_no_living_post;
+        if(strstr(buf,"reason=authority_handoff stage=pre_fire"))++orbital_handoff;
+    }
     if (strstr(buf, "CHAOS_SKYBOX_ORBITAL:")) ++skybox_orbital_logs;
     if (strstr(buf, "CHAOS_BEACON_SPAWN:")) ++beacon_spawn_logs;
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.64 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.65 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
     if (strstr(buf, "CHAOS_HOST_MIGRATION:")) ++host_migration_logs;
+    if (strstr(buf, "CHAOS_RECEIPT_DENIED:")) {
+        ++receipt_denials;
+        snprintf(receipt_failure,sizeof receipt_failure,"%s",buf);
+    }
     if (strstr(buf, "CHAOS_PEER_LEAVE:")) ++peer_leave_logs;
 }
 
@@ -601,6 +620,10 @@ static int MockSend(HfMod* m, uint64_t to, const void* data, uint32_t bytes)
     (void)m;
     if (!data || bytes > sizeof g_mock_last_send_buf) return 1;
     ++g_mock_send_calls;
+    if (g_mock_air_refusals && (bytes == sizeof(AirVisualPacket) || bytes == sizeof(ChaosAirNoticePacket))) {
+        --g_mock_air_refusals;
+        return 1;
+    }
     g_mock_last_send_to = to;
     g_mock_last_send_bytes = bytes;
     memcpy(g_mock_last_send_buf, data, bytes);
@@ -5816,6 +5839,23 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(!ChaosAirActorPresent(g_air_runs.strafe_seq,CHAOS_SORTIE_ARC170));
         CHECK(WriteTextWithMtime(air_receipt_path,record,ChaosHullFileTime()-10000000ULL));
         CHECK(!ChaosAirActorPresent(g_air_runs.strafe_seq,CHAOS_SORTIE_VULTURE));
+        unsigned prior_denials=receipt_denials;
+        uint64_t prior_start=g_air_runs.strafe_started;
+        g_air_runs.strafe_started=0;
+        CHECK(!ChaosAirActorPresentChecked(g_air_runs.strafe_seq,CHAOS_SORTIE_VULTURE,1));
+        CHECK(receipt_denials==prior_denials+1 && strstr(receipt_failure,"reason=stale "));
+        CHECK(!ChaosAirActorPresent(g_air_runs.strafe_seq,CHAOS_SORTIE_VULTURE));
+        CHECK(receipt_denials==prior_denials+1);
+        CHECK(WriteTextWithMtime(air_receipt_path,record,ChaosHullFileTime()));
+        CHECK(!ChaosAirActorPresentChecked(g_air_runs.strafe_seq+1,CHAOS_SORTIE_VULTURE,1));
+        CHECK(strstr(receipt_failure,"reason=entry_missing "));
+        CHECK(ChaosAirActorPresentChecked(g_air_runs.strafe_seq,CHAOS_SORTIE_VULTURE,1));
+        CHECK(receipt_denials==prior_denials+2);
+        CHECK(WriteTextWithMtime(air_receipt_path,"session=wrong\ncomplete\n",ChaosHullFileTime()));
+        CHECK(!ChaosAirActorPresentChecked(g_air_runs.strafe_seq,CHAOS_SORTIE_VULTURE,1));
+        CHECK(strstr(receipt_failure,"reason=other_session "));
+        CHECK(WriteTextWithMtime(air_receipt_path,record,ChaosHullFileTime()-10000000ULL));
+        g_air_runs.strafe_started=prior_start;
         unsigned before_abort=g_mock_proj_calls, before_blast=g_mock_explosion_calls;
         uint32_t previous_seq=g_air_sortie_seq, marker=g_air_runs.marker_serial;
         CHECK(ChaosCheckAirMarker(marker,0) && g_air_runs.strafe_burst_rem>0);
@@ -5825,6 +5865,8 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(!g_air_runs.strafe_burst_rem && !g_air_runs.strafe_seq && !ChaosCheckAirMarker(marker,0));
         CHECK(before_abort==g_mock_proj_calls && before_blast==g_mock_explosion_calls);
         CHECK(!g_air_notice_until[1] && g_air_notice_until[0]);
+        CHECK(receipt_denials==prior_denials+4);
+        printf("PASS air receipt denial reasons, silent peer polling and one host abort report\n");
         float null_pos[3]={0}, null_dir[2]={1,0}, a[3],b[3],c[3];
         CHECK(!ChaosBeginAirPass((uintptr_t)g_arena_game,0,CHAOS_SORTIE_NONE,null_pos,null_dir,a,b,c,live_players,1));
         CHECK(g_air_sortie_seq==previous_seq);
@@ -6116,6 +6158,24 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(rd->active && rd->origin[0]==-510 && rd->origin[1]==660 && rd->origin[2]==860);
         /* A valid live hull cannot substitute for a rejected primary bolt. */
         ChaosOrbitalSalvoRound saved_round=*rd;
+        {
+            unsigned prior_bolts=g_recent_proj_count, prior_impacts=g_mock_explosion_calls;
+            unsigned prior_beacons=g_mock_beacon_calls;
+            for(int i=0;i<CHAOS_MAX_ORBITAL_ROUNDS;++i)rd[i]=saved_round;
+            rd[1].bolts_fired=1;
+            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,0,.1f);
+            CHECK(orbital_no_living_pre==2 && orbital_no_living_post==1);
+            for(int i=0;i<CHAOS_MAX_ORBITAL_ROUNDS;++i)CHECK(!rd[i].active);
+            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,0,.1f);
+            CHECK(orbital_no_living_pre==2 && orbital_no_living_post==1);
+            *rd=saved_round;
+            ChaosClearSkyboxRounds("authority_handoff");
+            ChaosClearSkyboxRounds("authority_handoff");
+            CHECK(orbital_handoff==1 && !rd->active);
+            CHECK(g_mock_beacon_calls==prior_beacons && g_recent_proj_count==prior_bolts &&
+                  g_mock_explosion_calls==prior_impacts);
+            printf("PASS orbital pre/post clear, idle repeat, authority cleanup, no payload and no marker\n");
+        }
         int before_rc=g_mock_proj_result;
         for(int failure=0;failure<3;++failure){
             *rd=saved_round;
@@ -7260,7 +7320,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.64") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.65") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);
