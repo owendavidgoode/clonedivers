@@ -346,7 +346,7 @@ class Field:
 
         def read_terminal():
             return terminal_report(assess(self.trace.path.parent, include_diagnostics=False), self.case)
-        # No further inputs. An extraction cutscene may remove the original avatar.
+        # No input during the whole terminal review. Extraction can remove the initial avatar.
         self.data["stage"] = "awaiting-end"
         save(self.folder/"journey.json", self.data)
         save(self.folder/"pending.json", {"stage": "awaiting-end", "inputAllowed": False})
@@ -384,7 +384,8 @@ class Field:
 
 
 def run_journey(*, fixture, plan, output, guard, mode, request_focus=False,
-                timeout=1800, mark=None, review=ordinary.file_review, record_only=False, visual_only_hmg=False):
+                timeout=1800, mark=None, review=ordinary.file_review, record_only=False, visual_only_hmg=False,
+                review_ship_return=False):
     """Drive only through the existing private A03 fixture. No diagnostic mode."""
     from idle_desktop import IdleGuard
     require(isinstance(guard, IdleGuard) and guard() is True, "armed desktop idle guard required")
@@ -392,10 +393,14 @@ def run_journey(*, fixture, plan, output, guard, mode, request_focus=False,
             "D11/D12 appearance case required")
     require(type(request_focus) is bool, "invalid initial focus policy")
     require(type(record_only) is bool, "invalid recording policy")
+    require(type(review_ship_return) is bool and
+            (not review_ship_return or not (record_only or visual_only_hmg or mark is not None)),
+            "return review requires a separate ordinary journey")
     folder = Path(output).resolve()
     require(not folder.exists(), "use fresh output")
     data = dict(mode=mode, modeSource="operator declaration", plan=plan, startedUtc=utc(), stage="preflight", status="running",
-                qualified=False, paymentVerified=False, ordinaryObservation=False)
+                qualified=False, paymentVerified=False, ordinaryObservation=False,
+                reviewShipReturn=review_ship_return)
 
     complete = False
 
@@ -425,7 +430,12 @@ def run_journey(*, fixture, plan, output, guard, mode, request_focus=False,
                     require(case.get("deployment", {}).get("item") == plan["item"], "missing recorded deployment")
                     data.update(stage="observation", deployment=case["deployment"])
             else:
-                Field(live, case, review, folder, deadline, data).run()
+                field = Field(live, case, review, folder, deadline, data)
+                field.run()
+                if review_ship_return:
+                    from ordinary_return import review_after_end
+                    require(data["stage"] == "debrief", "expected a reviewed debrief before return")
+                    data["shipReturn"] = review_after_end(field)
             live.audit_controls()
             live.inputs.foreground()
         complete = True

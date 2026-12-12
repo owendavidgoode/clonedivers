@@ -312,6 +312,16 @@ class Windows:
         else:
             shoot()
 
+    def client_size(self):
+        """Recheck the foreground client after a review, including a resize during that review."""
+        from ctypes import wintypes as w
+        self.inputs.foreground()
+        rect = w.RECT()
+        require(self.inputs.user.GetClientRect(w.HWND(self.inputs.window), ctypes.byref(rect)),
+                "unknown QA client rectangle")
+        self.inputs.foreground()
+        return rect.right-rect.left, rect.bottom-rect.top
+
     def input(self, action, check):
         checked_action(action, self.keys, self.size)
         check(.6)

@@ -98,7 +98,12 @@ def read(folder):
     else:
         require(stages[-1] == "field" and accepted["field"]["finish"] == "observation",
                 "missing field review")
+    from ordinary_return import verify_archive
+    returned = verify_archive(folder, file, journey, nonces)
+    if returned:
+        inputs["confirm-return-to-ship"] += 1
     return dict(build=BUILD, session=case["session"]["session"], declaredMode=journey["mode"],
+                shipReturnObserved=returned,
                 difficulty=case["mission"]["difficulty"], mission=case["mission"],
                 deployment=deployment, reviewedFrames=len(nonces), otherStills=stills,
                 reviewedInputs=dict(inputs), terminal=terminal, qualified=False, paymentVerified=False)

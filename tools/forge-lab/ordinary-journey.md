@@ -50,7 +50,13 @@ One movement, interaction or displayed prompt key is allowed per request. Camera
 
 For G07 and W05/W06 the field context includes the deployed resource and observation of the matching nearby entity if present. Additional stills are bounded to six per recapture and are not automatic proof of mounting, effect placement, attribution or damage. Collect separate rear, profile, exit and destruction views. An avatar change stops input.
 
-For a real extraction set lastStep=true on a final reviewed W or E command, or accept with finish set to extraction when already aboard. The helper immediately enters observation-only mode and waits up to 240 seconds for the accepted end. No more input is permitted. Review the debrief and accept with debriefVisible=true and an observed rationale. Missing evidence, an abandoned mission or a mismatched terminal record fails verification. A reported failure and zero extraction remain failures even when debrief was reviewed.
+For a real extraction set lastStep=true on a final reviewed W or E command, or accept with finish set to extraction when already aboard. The helper immediately enters observation-only mode and waits up to 240 seconds for the accepted end. No input is permitted during the terminal review. Review the debrief and accept with debriefVisible=true and an observed rationale. Missing evidence, an abandoned mission or a mismatched terminal record fails verification. A reported failure and zero extraction remain failures even when debrief was reviewed.
+
+### Optional solo return
+
+An operator may request `review_ship_return=True` on a separate ordinary journey before launch. This option is off by default. Recordings, diagnostic journeys and early field observations cannot use it. After the debrief review the adapter checks the active mission receipt, a matching one-person roster at start and end, the invite-only session and stable menu 13. It presents a new 1280 × 720 image for at most 35 seconds. Refuse if the scene is changing, if another player is present or if the selected label is unclear.
+
+Only when the sole player's RETURN TO SHIP button is visibly highlighted, submit `accept` with the exact button text, a fresh observed rationale, the two integer client coordinates of the visible label center and true values for `alone`, `debriefVisible`, `highlighted` and `returnToShip`. Use the ordinary file submission so the original reply can be verified later. The request refuses direct input actions. A single approved click uses the regular cursor and foreground checks. There is no retry or focus acquisition. The adapter verifies the same end receipt and stable menu 0 afterward. A failure or timeout consumes the attempt. The result records the visible return separately from success, payment, exit and profile restoration.
 
 ## Readback
 

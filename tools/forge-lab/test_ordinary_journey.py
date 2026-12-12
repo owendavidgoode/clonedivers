@@ -200,7 +200,8 @@ class JourneyTests(unittest.TestCase):
         self.case.answers["debrief"] = dict(debriefVisible=True)
         self.guard = Mock(spec=IdleGuard, return_value=True)
 
-    def journey(self, review=None, mark=None, *, record_only=False, mode="empire", visual_only_hmg=False):
+    def journey(self, review=None, mark=None, *, record_only=False, mode="empire", visual_only_hmg=False,
+                review_ship_return=False):
         recipe = SimpleNamespace(objective_recipe=lambda fixture: {"family": "fixture"})
         with patch.dict(sys.modules, {"hd2h.objective_recipe": recipe}), \
                 patch.object(j.ordinary, "verify_harness", return_value=dict(head=j.ordinary.REVISION, treeSha256=j.ordinary.TREE, controls=j.ordinary.CONTROLS)), \
@@ -209,7 +210,8 @@ class JourneyTests(unittest.TestCase):
                 patch.object(j, "Windows", return_value=nullcontext(self.live)):
             return j.run_journey(fixture=self.case.fixture, plan=self.case.plan, output=self.case.folder,
                                  mode=mode, guard=self.guard, mark=mark, record_only=record_only,
-                                 review=review or self.case.review, timeout=30, visual_only_hmg=visual_only_hmg)
+                                 review=review or self.case.review, timeout=30, visual_only_hmg=visual_only_hmg,
+                                 review_ship_return=review_ship_return)
 
     def prepare_recording(self, item):
         self.case.plan.update(item=item, planet=100, mission_type=84)
@@ -345,6 +347,18 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(journey_coverage.read(self.case.folder)["otherStills"], 3)
         self.assertEqual(self.live.input.call_count, 2)
 
+    def test_return_refuses_recordings(self):
+        for flags in (dict(record_only=True), dict(mark=Mock()), dict(visual_only_hmg=True)):
+            with self.subTest(flags=flags), self.assertRaisesRegex(RuntimeError, "separate ordinary"):
+                self.journey(review_ship_return=True, **flags)
+        self.live.input.assert_not_called()
+
+    def test_return_refuses_early_observation(self):
+        with patch("ordinary_return.review_after_end") as action:
+            with self.assertRaisesRegex(RuntimeError, "reviewed debrief"):
+                self.journey(review_ship_return=True)
+            action.assert_not_called()
+
     def test_diagnostic_rejected(self):
         self.case.fixture.manifest["missions"] = [{"started": True}]
         with self.assertRaisesRegex(RuntimeError, "diagnostic"):
@@ -391,6 +405,8 @@ class JourneyTests(unittest.TestCase):
         with patch("operation_lifecycle.assess", return_value=dict(missions=[mission])):
             result = self.journey(review)
         self.assertFalse(result["backend"]["missionSuccess"] or result["qualified"])
+        self.assertFalse(result["reviewShipReturn"])
+        self.assertNotIn("shipReturn", result)
         self.assertEqual(self.live.input.call_count, 3)
         reviewed = journey_coverage.coverage([self.case.folder])["matrix"]["empire-d12"]
         self.assertEqual(reviewed["reviewedEnds"], 1)
