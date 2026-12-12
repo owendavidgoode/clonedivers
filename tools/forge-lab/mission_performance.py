@@ -1,0 +1,219 @@
+"""Summarize complete and interrupted Windows QA performance runs by mission.
+
+A nominal field is bounded by in-control and the first return request or backend
+end. The recorder's wall timestamp precedes its ETW clock, so display intervals
+near the boundaries are separated. All intervals remain in the whole-run review.
+This is diagnostic data only, even if the performance capture finished normally.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import csv
+from datetime import datetime
+import json
+import math
+from pathlib import Path
+import statistics
+
+from perf_capture import PIN, frames, memory_summary, samples, stats
+from operation_receipt import END, ABANDON, OUTCOMES, require
+from qa_manifest import save_once, sha
+
+
+def utc(value):
+    t = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    require(t.tzinfo is not None and t.utcoffset().total_seconds() == 0, "need UTC clock")
+    return t.timestamp()
+
+
+def split_fields(stages, backend):
+    """A mission that lost its terminal record only has a lower observation bound."""
+    ends = [(utc(row["timeUtc"]), row["path"]) for row in backend
+            if row["path"] in (END, ABANDON) and row["status"] == 200 and row["method"] == "POST"
+            and row["outcome"] == OUTCOMES[row["path"]]]
+    fields = []
+    current = None
+    last = None
+    for event in stages:
+        t = utc(event["utc"])
+        require(last is None or last <= t, "stage clock reversed")
+        last = t
+        kind = event["event"]
+        if kind == "landing":
+            require(event["round"] == len(fields)+1 and current is None, "missing or duplicate landing")
+            current = dict(round=event["round"], mission=event["mission"], planet=event["planet"],
+                           difficulty=event["difficulty"], start=t, through=t, endedBy="last observation")
+            fields.append(current)
+        elif current and not current.get("retired") and kind == "status" and event.get("state") == 4:
+            current["through"] = t
+        elif current and kind in ("return-intent", "state-change", "actor-retired") and not current.get("retired"):
+            current.update(through=t, endedBy=kind, retired=True)
+        elif kind == "return":
+            require(current and current["round"] == event["round"], "return without corresponding landing")
+            current.update(returned=t)
+            current = None
+    for f in fields:
+        for timestamp, reason in ends:
+            if f["start"] <= timestamp < f["through"]:
+                f.update(through=timestamp, endedBy=reason)
+        f.pop("retired", None)
+    require(fields, "no mission control observed")
+    return fields
+
+
+def classify(first, last, fields, margin=2):
+    for f in fields:
+        if f["start"] + margin <= first and last <= f["through"] - margin:
+            return str(f["round"])
+    return "other"
+
+
+def field_frames(path, pid, start, fields, length):
+    """Keep swapchains distinct and never lose slow frames to an interval filter."""
+    groups = defaultdict(list)
+    previous = {}
+    long_frames = []
+    missing = defaultdict(int)
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            chain = row["SwapChainAddress"]
+            require(row["Application"].lower() == "helldivers2.exe" and row["ProcessID"] == str(pid) and chain,
+                    "wrong frame process")
+            end = float(row["TimeInMs"])/1000
+            require(math.isfinite(end) and previous.get(chain, -1) < end and 0 <= end <= length+3,
+                    "invalid or unordered frame timestamp")
+            last = previous.get(chain)
+            previous[chain] = end
+            if row["MsBetweenPresents"] in ("NA", ""):
+                missing[chain] += 1
+                continue
+            interval = float(row["MsBetweenPresents"])
+            require(math.isfinite(interval) and interval > 0, "invalid frame length")
+            if last is not None:
+                require(abs((end-last)*1000 - interval) <= .5, "frame time mismatch")
+            point = start + end
+            phase = classify(point-interval/1000, point, fields)
+            groups[phase, chain].append(interval)
+            if interval >= 250:
+                long_frames.append(dict(chain=chain, phase=phase, endSeconds=end, intervalMs=interval))
+    require(groups, "no frames")
+    report = defaultdict(dict)
+    for (phase, chain), intervals in groups.items():
+        report[phase][chain] = dict(intervalMs=stats(intervals), fps=1000*len(intervals)/sum(intervals),
+                                    seconds=sum(intervals)/1000, over50Ms=sum(v > 50 for v in intervals),
+                                    over100Ms=sum(v > 100 for v in intervals))
+    return dict(groups=dict(report), missing=dict(missing), slow=long_frames)
+
+
+def growth(rows, warmup=900, minimum=300):
+    """Estimate a sustained rate after warmup, across the entire run and per field."""
+    pairs = [(r["elapsedSeconds"], r["privateBytes"]) for r in rows if r["elapsedSeconds"] >= warmup]
+    if not pairs or pairs[-1][0]-pairs[0][0] < minimum:
+        return dict(available=False, samples=len(pairs))
+    # Theil-Sen slope of one-minute medians. Equal time buckets avoid bias from
+    # different poll rates. Individual samples and peaks are always kept as well.
+    buckets = defaultdict(list)
+    for t, size in pairs:
+        buckets[int((t-warmup)//60)].append((t, size))
+    points = [(statistics.median(t for t, _ in bucket), statistics.median(b for _, b in bucket))
+              for bucket in buckets.values() if len(bucket) >= 3]
+    if len(points) < 5:
+        return dict(available=False, samples=len(pairs))
+    slope = statistics.median((y1-y0)/(x1-x0) for i, (x0, y0) in enumerate(points) for x1, y1 in points[i+1:])
+    rate = slope*3600/2**20
+    return dict(available=True, samples=len(pairs), buckets=points, MiBPerHour=rate,
+                flagAbove256=rate > 256, spanSeconds=pairs[-1][0]-pairs[0][0])
+
+
+def memory_check(rows, session, start, duration):
+    last = -1
+    for r in rows:
+        t = r["elapsedSeconds"]
+        require(r["pid"] == session["pid"] and math.isfinite(t) and last < t <= duration+3 and
+                abs(utc(r["utc"])-start-t) < 1, "wrong sample PID or clock")
+        for k in ("privateBytes", "workingSetBytes", "gpuSharedBytes", "gpuDedicatedBytes"):
+            require(k not in r or type(r[k]) is int and r[k] >= 0, "invalid memory counter")
+        require("privateBytes" in r and "workingSetBytes" in r, "missing process samples")
+        last = t
+
+
+def awaited_coverage(rows, total, duration, requested, complete):
+    """Sanity limits for the two-second poller, independent of release criteria."""
+    times = [0, *(r["elapsedSeconds"] for r in rows), duration]
+    max_gap = max(b-a for a, b in zip(times, times[1:]))
+    chain = max(total.values(), key=lambda v: v["observedSeconds"])
+    covered = chain["observedSeconds"]
+    ok = (complete is True and abs(duration-requested) <= 2 and
+          max_gap <= 5 and abs(covered-duration) <= 5 and chain["missingIntervals"] == 0)
+    return dict(wholeDuration=ok, maxMemoryGapSeconds=max_gap, longestChainSeconds=covered,
+                scope="Single capture. No concatenation across independent display chains or capture restarts.")
+
+
+def review(root: Path, part="perf-01"):
+    require(part in ("perf-01", "perf-02"), "unexpected capture name")
+    path = root/part
+    paths = [root/s for s in ("session.json", "before.json", "after.json", "process.json", "outcome.json",
+                              "restoration.json", "stages.jsonl")]
+    paths += [path/s for s in ("summary.json", "capture.json", "memory.jsonl", "frames.csv")]
+    session = json.loads(paths[0].read_bytes())
+    trace = Path(session["hellforge_run"])/"backend"/"requests.jsonl"
+    paths.append(trace)
+    pins = {p.name: sha(p) for p in paths}
+    case, before, after, process, outcome, restore = (json.loads(p.read_bytes()) for p in paths[:6])
+    require(session == case and before == after and session["profile"] == "clonedivers-armory" and
+            restore["settingsRestored"] is True and restore["profilesRestored"] is True,
+            "unbound or unrestored QA session")
+    require(process["created"] == session["created"] and process["process"] == session["pid"] and
+            process["runId"] == outcome["run"] == trace.parents[1].name and
+            process["events"][-1]["event"] == "terminated" and
+            process["events"][-1]["code"] == outcome["processCode"], "wrong process exit")
+    stages = [json.loads(line) for line in paths[6].read_bytes().splitlines()]
+    meta, capture = (json.loads(p.read_bytes()) for p in paths[7:9])
+    require(capture["pid"] == session["pid"] and capture["created"] == session["created"] and
+            capture["presentMonSha256"] == PIN and all(meta.get(k) == v for k, v in capture.items()),
+            "capture identity mismatch")
+    require(stages[0]["event"] == "start" and stages[0]["assisted"] is True and stages[0]["ordinary"] is False
+            and stages[0]["tier"] == before["pack"]["texture"] and stages[0]["mode"] == before["pack"]["mode"],
+            "missing diagnostic marker or mismatched selection")
+    start = utc(meta["startedUtc"])
+    duration = meta["sampledSeconds"]
+    require(utc(process["events"][0]["utc"]) <= start < utc(process["events"][-1]["utc"]) and
+            0 < duration < meta["seconds"]+15, "invalid trace duration")
+    fields = split_fields(stages, [json.loads(line) for line in trace.read_bytes().splitlines()])
+    rows, _ = samples(paths[9])
+    memory_check(rows, session, start, duration)
+    total = frames(paths[10], session["pid"])
+    require(total == meta["chains"] and memory_summary(rows) == meta["memory"], "recorder summary mismatch")
+    split = field_frames(paths[10], session["pid"], start, fields, duration)
+    for f in fields:
+        period = [row for row in rows if f["start"] <= utc(row["utc"]) <= f["through"]]
+        f["memory"] = memory_summary(period)
+        f["afterWarmup"] = growth(period)
+        if "returned" in f:
+            window = [r for r in rows if f["returned"] <= utc(r["utc"]) < f["returned"]+8]
+            f["postReturn"] = memory_summary(window)
+        for key in ("start", "through", "returned"):
+            if key in f:
+                f[key+"Seconds"] = round(f.pop(key)-start, 4)
+    require(all(sha(p) == pins[p.name] for p in paths), "evidence changed during review")
+    return dict(qualified=False, session=session["session"], machine=before["machine"], match=before["match"],
+                mode=stages[0]["mode"], tier=stages[0]["tier"], assisted=True, hashes=pins,
+                extraScreenshots=stages[0].get("extraFrames"), exit=outcome["shutdown"]["reason"],
+                complete=meta["complete"], trialFinished=stages[-1]["event"] == "finished",
+                sampledSeconds=duration, requestedSeconds=meta["seconds"], memory=meta["memory"],
+                coverage=awaited_coverage(rows, total, duration, meta["seconds"], meta["complete"]),
+                afterWarmup=growth(rows), wholeRun=total, fields=fields, frameBreakdown=split,
+                limitation="Approximate ETW origin. Other includes transitions and two-second margins. "
+                           "Growth across different scenes needs matched repeats. No hardware baseline inferred.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("case", type=Path)
+    parser.add_argument("--part", choices=("perf-01", "perf-02"), default="perf-01")
+    parser.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args()
+    result = review(args.case, args.part)
+    save_once(args.out, result)
+    print(result["session"], result["complete"], result["sampledSeconds"], result["exit"])
