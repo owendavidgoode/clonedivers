@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Require an idle interactive Windows desktop. Observe raw input arrival only, never its contents."""
+"""Pause on activity except for a matching one-use QA event receipt."""
 from __future__ import annotations
 
 import ctypes as c
@@ -39,8 +39,9 @@ class IdleGuard:
     """An attempt ends on input. A new attempt requires a fresh quiet period.
 
     SendInput updates the ordinary idle timestamp. After arming we instead
-    latch WM_INPUT notifications for physical keyboards, mice and controllers.
-    No keystrokes, cursor coordinates or unrelated window titles are read.
+    latch WM_INPUT notifications for keyboards, mice and controllers. Only
+    exact outstanding QA input tags are recognized as our own. No keystrokes,
+    cursor coordinates or unrelated window titles are read.
     """
     def __init__(self, minimum_seconds: float = 120.0):
         if not 60 <= minimum_seconds <= 3600:
@@ -54,6 +55,8 @@ class IdleGuard:
         self._error: Exception | None = None
         self._last_activity: float | None = None
         self._heartbeat = 0.0
+        from qa_input_receipts import Posted
+        self.receipts = Posted()
 
     def _watch(self) -> None:
         user = c.WinDLL("user32", use_last_error=True)
@@ -78,7 +81,7 @@ class IdleGuard:
             msg = w.MSG()
             while not self._closing.is_set():
                 while user.PeekMessageW(c.byref(msg), None, 0, 0, 1):
-                    if msg.message == 0x00ff:  # WM_INPUT, no data read
+                    if msg.message == 0x00ff and not self.receipts.owns(user, msg.lParam):
                         self._last_activity = time.monotonic()
                         self.interrupted.set()
                     if msg.message == 0x0012:

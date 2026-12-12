@@ -50,6 +50,13 @@ def foreground_input(manifest, guard):
             super().__init__(manifest)
             self.user = GuardedUser(self.user)
 
+        def _send(self, value):
+            # Stamp only our own reviewed event, including mandatory releases.
+            receipts = getattr(guard, 'receipts', None)
+            if receipts is not None:
+                receipts.stamp(value)
+            super()._send(value)
+
         def perform(self, *, before_send=None, **action):
             def gate(reserve):
                 callback = before_send or self.dial_check
