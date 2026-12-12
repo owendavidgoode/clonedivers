@@ -59,6 +59,8 @@ public sealed class ForgeShellWindow : Window
     readonly IForgeUiHost host;
     bool showingSetup;
     bool showingCustomize;
+    ForgeHomeState? shownDrawer;
+    ForgeStepDownBannerState? shownStepDown;
     bool showingAdvanced;
     bool showingSettings;
     bool showingWhatsNew;
@@ -939,6 +941,13 @@ public sealed class ForgeShellWindow : Window
         return updateBanner;
     }
 
+    bool IsCurrentStepDown()
+    {
+        var home = host.GetHomeState();
+        return !shutdownPending && !closingConfirmed && stepDownBanner.IsVisible &&
+            !home.IsBusy && !home.IsSessionRunning && shownStepDown != null && shownStepDown == home.StepDownBanner;
+    }
+
     Control BuildStepDownBanner()
     {
         stepDownAcceptButton.Background = ForgeTheme.CtaPrimary;
@@ -947,11 +956,13 @@ public sealed class ForgeShellWindow : Window
         stepDownAcceptButton.FontWeight = FontWeight.Bold;
         stepDownAcceptButton.Click += async (_, _) =>
         {
+            if (!IsCurrentStepDown()) return;
             UiSoundEffects.PlayButtonBlip();
             await host.AcceptStepDownAsync();
         };
         stepDownDismissButton.Click += (_, _) =>
         {
+            if (!IsCurrentStepDown()) return;
             UiSoundEffects.PlayButtonBlip();
             host.DismissStepDownBanner();
         };
@@ -1611,9 +1622,18 @@ public sealed class ForgeShellWindow : Window
         AutomationProperties.SetAutomationId(drawerApplyButton, "CustomizeApplyButton");
         drawerApplyButton.Click += async (_, _) =>
         {
-            UiSoundEffects.PlayButtonBlip();
+            if (!showingCustomize || shutdownPending || closingConfirmed || !drawerApplyButton.IsEffectivelyEnabled) return;
             var s = host.GetHomeState();
-            bool needsApply = s.HasInstallation && !s.IsModeAppliedOnDisk && !s.ControlsLocked;
+            if (s.ControlsLocked) return;
+            // Host changes are posted to the dispatcher. Never turn a visible Done
+            // into Apply, or start work for a loadout or download not yet shown.
+            if (shownDrawer == null || !SameDrawerAction(shownDrawer, s))
+            {
+                RefreshCustomizeDrawer();
+                return;
+            }
+            UiSoundEffects.PlayButtonBlip();
+            bool needsApply = s.HasInstallation && !s.IsModeAppliedOnDisk;
             showingCustomize = false;
             customizeOverlay.IsVisible = false;
             if (needsApply)
@@ -2611,12 +2631,14 @@ public sealed class ForgeShellWindow : Window
         // Step-Down Banner (#29)
         if (home.StepDownBanner is { } stepDown && !showingSetup && !home.IsBusy && !home.IsSessionRunning)
         {
+            shownStepDown = stepDown;
             stepDownBanner.IsVisible = true;
             stepDownBannerText.Text = stepDown.Reason;
             stepDownAcceptButton.Content = stepDown.ActionLabel;
         }
         else
         {
+            shownStepDown = null;
             stepDownBanner.IsVisible = false;
         }
 
@@ -2678,6 +2700,16 @@ public sealed class ForgeShellWindow : Window
         }
     }
 
+    static void ShowSizePreview(Border box, TextBlock badge, PackSizePreview preview)
+    {
+        bool cached = preview.IsRegular || (preview.TotalFiles > 0 && preview.DownloadFiles == 0);
+        bool info = preview.TotalFiles == 0 || preview.BadgeText.StartsWith("Resume:", StringComparison.OrdinalIgnoreCase);
+        box.Background = cached ? ForgeTheme.SuccessBg : info ? ForgeTheme.InfoBg : ForgeTheme.WarningBg;
+        box.BorderBrush = cached ? ForgeTheme.SuccessBorder : info ? ForgeTheme.InfoBorder : ForgeTheme.WarningBorder;
+        badge.Foreground = cached ? ForgeTheme.SuccessText : info ? ForgeTheme.InfoText : ForgeTheme.WarningText;
+        badge.Text = preview.BadgeText;
+    }
+
     void RefreshHome(ForgeHomeState s)
     {
         ApplyModeCardVisuals(s);
@@ -2705,13 +2737,7 @@ public sealed class ForgeShellWindow : Window
         customizeOpenButton.IsVisible = true;
         customizeOpenButton.IsEnabled = !s.ControlsLocked;
 
-        var preview = s.SizePreview;
-        bool isResume = preview.BadgeText.StartsWith("Resume:", StringComparison.OrdinalIgnoreCase);
-        bool cached = preview.DownloadBytes == 0;
-        customizeSizePill.Background = cached ? ForgeTheme.SuccessBg : isResume ? ForgeTheme.InfoBg : ForgeTheme.WarningBg;
-        customizeSizePill.BorderBrush = cached ? ForgeTheme.SuccessBorder : isResume ? ForgeTheme.InfoBorder : ForgeTheme.WarningBorder;
-        customizeSizePillText.Foreground = cached ? ForgeTheme.SuccessText : isResume ? ForgeTheme.InfoText : ForgeTheme.WarningText;
-        customizeSizePillText.Text = preview.BadgeText;
+        ShowSizePreview(customizeSizePill, customizeSizePillText, s.SizePreview);
 
         // Fixed-height Status & Progress Deck (also pulses indeterminately during pre-window HD2 launch staging!)
         if ((s.IsBusy || s.IsSessionRunning) && s.Progress is { } prog)
@@ -2759,6 +2785,13 @@ public sealed class ForgeShellWindow : Window
             secondaryButton.IsVisible = false;
         }
     }
+
+    static bool SameDrawerAction(ForgeHomeState shown, ForgeHomeState current) =>
+        shown.HasInstallation == current.HasInstallation && shown.InstallRoot == current.InstallRoot &&
+        shown.IsModeAppliedOnDisk == current.IsModeAppliedOnDisk && shown.Mode == current.Mode &&
+        shown.Texture == current.Texture && shown.EnemySkin == current.EnemySkin &&
+        shown.SquidSkin == current.SquidSkin && shown.DeltaSquad == current.DeltaSquad &&
+        shown.Covenant == current.Covenant && shown.SizePreview == current.SizePreview;
 
     void RefreshCustomizeDrawer()
     {
@@ -2891,11 +2924,7 @@ public sealed class ForgeShellWindow : Window
             corpseCleanupToggle.IsEnabled = !s.ControlsLocked;
 
             var p = s.SizePreview;
-            bool cached = p.IsRegular || (p.TotalFiles > 0 && p.DownloadFiles == 0);
-            drawerPreviewBox.Background = cached ? ForgeTheme.SuccessBg : ForgeTheme.WarningBg;
-            drawerPreviewBox.BorderBrush = cached ? ForgeTheme.SuccessBorder : ForgeTheme.WarningBorder;
-            drawerPreviewBadge.Foreground = cached ? ForgeTheme.SuccessText : ForgeTheme.WarningText;
-            drawerPreviewBadge.Text = p.BadgeText;
+            ShowSizePreview(drawerPreviewBox, drawerPreviewBadge, p);
             drawerPreviewDetail.Text = p.DetailText;
 
             // Smart single primary button (#1)
@@ -2917,6 +2946,7 @@ public sealed class ForgeShellWindow : Window
                 applyTone = ForgeHeroTone.Action;
             }
 
+            shownDrawer = s;
             drawerApplyButton.Content = applyLabel;
             AutomationProperties.SetName(drawerApplyButton, applyLabel);
             drawerApplyButton.IsEnabled = !s.ControlsLocked;

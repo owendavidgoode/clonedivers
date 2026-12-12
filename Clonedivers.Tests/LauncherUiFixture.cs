@@ -62,6 +62,7 @@ internal static class LauncherUiFixture
                     await Exercise(window, preview);
                     await DelayedSettings();
                     await AccessibleSelections();
+                    StaleDrawerActions();
                     await Highlights();
                     await SessionTransitions();
                     await SynchronousShutdown();
@@ -158,6 +159,7 @@ internal static class LauncherUiFixture
     {
         readonly PreviewForgeHost preview = new();
         public int PrimaryActions, SecondaryActions, Disposals;
+        public int Applies, Accepts, Dismissals;
         public ForgeHomeState? State;
         public Task<ForgeDiagnosticsState>? Diagnostics;
         public bool SimulateClose, AllowClose;
@@ -184,6 +186,9 @@ internal static class LauncherUiFixture
                 SecondaryActions++;
                 return ActionDone.Task;
             }
+            if (method.Name == nameof(IForgeUiHost.ApplyCustomizationNowAsync)) { Applies++; return Task.CompletedTask; }
+            if (method.Name == nameof(IForgeUiHost.AcceptStepDownAsync)) { Accepts++; return Task.CompletedTask; }
+            if (method.Name == nameof(IForgeUiHost.DismissStepDownBanner)) { Dismissals++; return null; }
             if (method.Name == nameof(IForgeUiHost.TriggerPrimaryActionAsync))
             {
                 PrimaryActions++;
@@ -287,6 +292,54 @@ internal static class LauncherUiFixture
             Check(closed == 1 && proxy.Disposals == 1, "one final close after completed cleanup");
         }
         finally { proxy.SimulateClose = false; w.Close(); }
+    }
+
+    static void StaleDrawerActions()
+    {
+        var host = DispatchProxy.Create<IForgeUiHost, OfflineHost>();
+        var proxy = (OfflineHost)host;
+        var home = new PreviewForgeHost("home-clones").GetHomeState() with
+        {
+            HasInstallation = true, IsModeAppliedOnDisk = true,
+            StepDownBanner = new("Memory pressure", "high", "High", "Try High")
+        };
+        proxy.State = home;
+        var w = new ForgeShellWindow(host);
+        try
+        {
+            w.Show();
+            void Click(string id) => Field<Button>(w, id).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            void Refresh() => typeof(ForgeShellWindow).GetMethod("RefreshAll", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(w, null);
+            Refresh();
+            proxy.State = home with { StepDownBanner = new("Memory pressure", "balanced", "Balanced", "Try Balanced") };
+            Click("stepDownAcceptButton");
+            Click("stepDownDismissButton");
+            Check(proxy.Accepts == 0 && proxy.Dismissals == 0, "stale advisory cannot accept or dismiss a revised tier");
+            Refresh();
+            Click("stepDownAcceptButton");
+            Check(proxy.Accepts == 1, "visible recommendation can be accepted");
+            Click("customizeOpenButton");
+            Check(Field<Button>(w, "drawerApplyButton").Content?.ToString() == "Done", "applied mode shows Done");
+            var pending = home with { IsModeAppliedOnDisk = false, SizePreview = PackSizeEstimator.Estimate(false, null, []) };
+            proxy.State = pending;
+            Click("drawerApplyButton");
+            Check(proxy.Applies == 0 && w.IsCustomizeOpen, "Done cannot start an unseen Apply");
+            Refresh();
+            var badge = Field<TextBlock>(w, "drawerPreviewBadge");
+            Check(!Equals(badge.Foreground, ForgeTheme.SuccessText) &&
+                Equals(Field<TextBlock>(w, "customizeSizePillText").Foreground, badge.Foreground),
+                "unknown size is consistent across both surfaces and never marked cached");
+            proxy.State = pending with { SizePreview = new(false, 42, 21, 21, 2, 1, 1, false, "Resume: 21 B", "Partial") };
+            Click("drawerApplyButton");
+            Check(proxy.Applies == 0 && w.IsCustomizeOpen, "changed amount requires the new action to be shown");
+            Refresh();
+            Check(Equals(badge.Foreground, ForgeTheme.InfoText) &&
+                Equals(Field<TextBlock>(w, "customizeSizePillText").Foreground, badge.Foreground),
+                "resumable download has matching status in both places");
+            Click("drawerApplyButton");
+            Check(proxy.Applies == 1 && !w.IsCustomizeOpen, "updated download applies exactly once and closes the drawer");
+        }
+        finally { w.Close(); }
     }
 
     static async Task AccessibleSelections()

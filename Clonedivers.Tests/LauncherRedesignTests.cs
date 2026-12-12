@@ -45,6 +45,21 @@ internal static class LauncherRedesignTests
         check(state.Complete(changed, estimate), "the newest estimate publishes");
         state.Begin(area, false, option with { Texture = "reduced512" }, false);
         check(state.Current.TotalFiles == 0, "changing texture invalidates the displayed amount");
+        var slow = state.Begin(area, false, selection, false);
+        var newer = state.Begin(area, false, selection, false);
+        check(state.Complete(slow, estimate) && state.Current == estimate,
+            "a slow scan can publish when a poll for the same selection is pending");
+        check(state.Complete(newer, unavailable) && !state.Complete(newer, estimate) && state.Current == unavailable,
+            "a completed ticket cannot publish twice");
+        var earlier = state.Begin(area, false, selection, false);
+        var later = state.Begin(area, false, selection, false);
+        check(state.Complete(later, estimate) && !state.Complete(earlier, unavailable) && state.Current == estimate,
+            "out-of-order replies cannot replace a fresher result");
+        var priorVisit = state.Begin(area, false, selection, false);
+        state.Begin(area, false, option, false);
+        state.Begin(area, false, selection, false);
+        check(!state.Complete(priorVisit, estimate) && state.Current.TotalFiles == 0,
+            "returning to a loadout cannot revive an old ticket");
         state.Begin(area, true, null, true);
         check(state.Current.IsRegular && state.Current.IsAppliedOnDisk, "switching back to Regular is immediate");
     }

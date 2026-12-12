@@ -456,7 +456,7 @@ public sealed record PackSizePreview(
 internal sealed class PackSizePreviewState
 {
     readonly object gate = new();
-    long revision;
+    long revision, ignoreThrough;
     (string? Root, bool Regular, bool Applied, string? Mode, string? Texture, string? Manifest, string Options)? key;
     PackSizePreview current;
 
@@ -473,6 +473,7 @@ internal sealed class PackSizePreviewState
             if (key != next)
             {
                 key = next;
+                ignoreThrough = revision;
                 current = regular
                     ? PackSizeEstimator.Estimate(true, null, [], applied)
                     : new PackSizePreview(false, 0, 0, 0, 0, 0, 0, applied, "Estimating size…", "Checking local cache…");
@@ -485,7 +486,10 @@ internal sealed class PackSizePreviewState
     {
         lock (gate)
         {
-            if (ticket != revision) return false;
+            // A directory scan can outlast the polling interval. Accept unfinished
+            // work on the same selection only until a newer estimate has published.
+            if (ticket <= ignoreThrough || ticket > revision) return false;
+            ignoreThrough = ticket;
             current = result;
             return true;
         }
