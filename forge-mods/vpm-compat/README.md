@@ -1,4 +1,11 @@
-# Vanilla Plus 0.2.1-clonedivers.2 compatibility candidate
+# Vanilla Plus 0.2.1-clonedivers.3 compatibility candidate
+
+The game-thread bootstrap retries temporarily unavailable module metadata
+and unreadable layout probes at 250 ms intervals, up to eight checks. A new
+entities-ready event can restart an exhausted read-only wait. Incompatible
+layouts, changes to the verified vendor, write failures and vendor errors
+remain terminal. Initialization runs at most once. This wrapper cannot reset
+an individual upstream component after initialization.
 
 This is an **unqualified development candidate**, not a published replacement.
 HellForge 0.5 relocates the EntityManager descriptor array. Upstream 0.2.1

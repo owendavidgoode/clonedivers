@@ -128,6 +128,20 @@ static unsigned factory_reported_observed,factory_reported_expired;
 /* Process-lifetime cap; never reset by mission/world cleanup. No health inference. */
 #define CC_REMOVAL_DIAGNOSTIC_LIMIT 120u
 static unsigned cc_removal_diagnostic_count;
+/* Queue telemetry only. Neither a native removal request nor a missed queue
+ * row proves a renderer disappearance. Bound logging even on mass deaths. */
+static unsigned cc_queue_diagnostics,cc_queue_this_tick;
+static void cc_observe_queue(const CcFactoryLife *life,const char *event)
+{
+    if(!life->classified||!life->supported||!hf||!hf->log||
+       cc_queue_diagnostics>=120u||cc_queue_this_tick>=4u)return;
+    ++cc_queue_this_tick;
+    uint64_t resource=0;memcpy(&resource,life->identity,sizeof resource);
+    hf->log(self,"CC_QUEUE: seq=%u event=%s entity=%u unit=%u resource=%016llx native_phase=%u factory_time=%.3f queue_age=%.3f tick_ms=%llu requested=%d tier=%u delay=%.3f",
+        ++cc_queue_diagnostics,event,life->entity,life->unit,(unsigned long long)resource,
+        life->checked_kind,factory_time,life->elapsed,(unsigned long long)GetTickCount64(),
+        life->requested,s_active_reaper_tier,s_effective_delay_s);
+}
 static int pending_state;
 static uintptr_t pending_root,pending_list;
 static uint32_t pending_count_snapshot;
@@ -413,7 +427,9 @@ static int cc_factory_pending(uintptr_t root,uint32_t index)
 
 /* Pass 1: Track corpse lifetimes and classify identities without spending
  * removal_budget on arbitrary factory_cursor hits. */
-static void cc_factory_track_row(uintptr_t root,uintptr_t at,const uint8_t row[64],float dt)
+static CcFactoryLife *s_scan_order[CC_MAX_LIVES];
+static unsigned s_scan_count;
+static void cc_factory_select_row(uintptr_t at,const uint8_t row[64],float dt)
 {
     if(!cc_is_host_or_solo())return;
     uint32_t unit=cc_u32(row),entity=cc_u32(row+4),kind=cc_u32(row+8);
@@ -423,6 +439,8 @@ static void cc_factory_track_row(uintptr_t root,uintptr_t at,const uint8_t row[6
     CcFactoryLife *life=cc_factory_life(unit,entity);if(!life)return;
     if(life->stamp!=factory_stamp)
     {
+        if(s_scan_count>=CC_MAX_LIVES)return;
+        s_scan_order[s_scan_count++]=life;
         life->stamp=factory_stamp;
         life->elapsed+=dt;
         life->row_stamp=0;
@@ -430,12 +448,38 @@ static void cc_factory_track_row(uintptr_t root,uintptr_t at,const uint8_t row[6
         life->row_at=0;
         life->row_ptr=NULL;
     }
-    if(life->row_stamp!=factory_stamp||kind>=life->current_kind)
+    /* A duplicate phase-one row cannot replace the already selected wreck
+     * identity, even when the scan starts partway through the queue. */
+    if(life->row_stamp==factory_stamp)
     {
-        life->row_stamp=factory_stamp;
-        life->current_kind=kind;
-        life->row_at=at;
-        life->row_ptr=row;
+        if(kind<life->current_kind)return;
+        if(kind==life->current_kind)
+        {
+            if(life->row_ptr&&cc_u32(life->row_ptr+4)!=entity)
+            {
+                /* Conflicting owners in the same phase. Neither may borrow
+                 * the other's age, regardless of the rotating scan cursor. */
+                life->row_ptr=NULL;
+                life->row_at=0;
+                life->elapsed=0.f;
+            }
+            return;
+        }
+    }
+    life->row_stamp=factory_stamp;
+    life->current_kind=kind;
+    life->row_at=at;
+    life->row_ptr=row;
+}
+
+static void cc_factory_classify(uintptr_t root,CcFactoryLife *life,float dt)
+{
+    if(!life->row_ptr)return;
+    uint32_t unit=life->unit,entity=cc_u32(life->row_ptr+4),kind=life->current_kind;
+    if(!life->classified&&life->entity!=entity)
+    {
+        life->entity=entity;
+        life->elapsed=dt;
     }
     if(life->retry_entity==entity&&life->retry_kind==kind&&life->elapsed<life->resolve_retry_at)
         return;
@@ -476,12 +520,23 @@ static void cc_factory_track_row(uintptr_t root,uintptr_t at,const uint8_t row[6
         s_unit_ht_dirty=1;
         return;
     }
-    int supported=cc_factory_resource(cc_u64(identity))||
-        (known&&life->supported&&kind==2&&cc_corpse_wrapper(cc_u64(identity)));
+    /* A unit handle is recycled independently of its entity. Inherit age
+     * only across the recognized owned phase-one -> phase-two wrapper handoff.
+     * A wrapper of the same entity remains classified on later observations. */
+    int wrapper=known&&life->supported&&kind==2u&&cc_corpse_wrapper(cc_u64(identity))&&
+        (life->entity==entity||life->checked_kind==1u);
+    if(known&&life->entity!=entity)cc_observe_queue(life,wrapper?"handoff":"replaced");
+    if(known&&life->entity!=entity&&!wrapper)
+    {
+        life->elapsed=dt;
+        life->last_request=-1000.f;
+    }
+    int supported=cc_factory_resource(cc_u64(identity))||wrapper;
     if(supported&&(!known||!life->supported))++factory_observed;
     if(life->entity!=entity){life->requested=0;life->retry_at=0;life->has_pos=0;life->pos_next_read=0;}
     life->classified=1;life->supported=supported;life->entity=entity;life->checked_kind=kind;
     life->descriptor=descriptor;memcpy(life->identity,identity,24);
+    if(changed)cc_observe_queue(life,wrapper?"wrapper":"phase");
     life->next_check=life->elapsed+(supported?(s_active_reaper_tier>=2u?0.05f:.25f):1.f);
 }
 
@@ -612,6 +667,11 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
 {
     if(!life||!life->row_ptr||!life->row_at)return;
     uint32_t entity=life->entity,unit=life->unit,kind=life->current_kind;
+    /* Resolution may have deferred or failed after a new row was selected.
+     * Comparing that row to a fresh copy alone cannot prove it belongs to
+     * the cached descriptor. Bind the entire tuple before any removal work. */
+    if(life->checked_kind!=kind||cc_u32(life->row_ptr)!=unit||
+       cc_u32(life->row_ptr+4)!=entity||cc_u32(life->row_ptr+8)!=kind)return;
     uintptr_t descriptor=life->descriptor;
     /* Phase 1 contributes to age; only phase 2 on SOLO/HOST may request removal. */
     if(!cc_is_host_or_solo()||!cc_extra_enabled()||!life->supported||kind!=2u||
@@ -804,12 +864,15 @@ static int cc_factory_scan(uintptr_t root,uintptr_t queue,uint32_t raw_count,flo
        (scan_count&&!cc_memory(queue+0x820,s_wreck_rows,(size_t)scan_count*64u)))return 0;
     unsigned total=32u+scan_count;
     unsigned step_stride=s_active_reaper_tier>=2u?64u:CC_RESOLVES_PER_UPDATE;
+    s_scan_count=0;
     for(unsigned j=0;j<total;++j)
     {
         unsigned i=(factory_cursor+j)%total;
-        if(i<32u)cc_factory_track_row(root,queue+0x18+(size_t)i*64u,s_initial_rows[i],dt);
-        else cc_factory_track_row(root,queue+0x820+(size_t)(i-32u)*64u,s_wreck_rows[i-32u],dt);
+        if(i<32u)cc_factory_select_row(queue+0x18+(size_t)i*64u,s_initial_rows[i],dt);
+        else cc_factory_select_row(queue+0x820+(size_t)(i-32u)*64u,s_wreck_rows[i-32u],dt);
     }
+    for(unsigned i=0;i<s_scan_count;++i)
+        cc_factory_classify(root,s_scan_order[i],dt);
     factory_cursor=(factory_cursor+step_stride)%total;
     cc_factory_evict_due(root,queue,base_delay_s);
     return 1;
@@ -818,6 +881,7 @@ static int cc_factory_scan(uintptr_t root,uintptr_t queue,uint32_t raw_count,flo
 static void cc_factory_before(uintptr_t queue,float dt)
 {
     cc_health_begin_update();
+    cc_queue_this_tick=0;
     factory_reads_left=2048u;factory_resolves_left=CC_RESOLVES_PER_UPDATE;pending_state=0;
     removal_budget=0;s_em_bulk_valid=0;s_removals_this_frame=0;
     if(!cc_is_host_or_solo()||!cc_extra_enabled()||!isfinite(dt)||dt<0||dt>1||
@@ -922,7 +986,10 @@ static void cc_factory_before(uintptr_t queue,float dt)
     for(unsigned i=0;i<CC_MAX_LIVES;++i)
     {
         if(factory_lives[i].used&&factory_lives[i].stamp!=factory_stamp)
-        {memset(&factory_lives[i],0,sizeof factory_lives[i]);evicted=1;}
+        {
+            cc_observe_queue(&factory_lives[i],"unseen");
+            memset(&factory_lives[i],0,sizeof factory_lives[i]);evicted=1;
+        }
     }
     if(evicted)cc_rebuild_unit_ht();
 

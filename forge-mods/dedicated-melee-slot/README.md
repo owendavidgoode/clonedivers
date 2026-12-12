@@ -1,6 +1,11 @@
-# Dedicated Melee Slot (`1.5.2-clonedivers.7` candidate)
+# Dedicated Melee Slot (`1.5.2-clonedivers.8` candidate)
 
-The picker supports keyboard opening: hover the actual `MELEE:` box,
+A change of streaming owner during a level transition now invalidates the
+previous package request state, even if the selection stays the same. Offline
+fixtures cover all six choices. City and outdoor rendering still require live
+checks, including return to the original secondary.
+
+The picker supports keyboard opening. To use it, hover the actual `MELEE:` box,
 release Space, then press Space to open it. Release again before W/S navigation
 and a fresh Space press to choose. The existing mouse route remains available.
 It also compares both FILETIME halves exactly and prefers Documents on ties,

@@ -13,6 +13,10 @@ static HMODULE vendor;
 static int (*vendor_init)(const HfApi*,HfMod*);
 static volatile LONG ready;
 static int attempted;
+static unsigned wait_count;
+static ULONGLONG next_check;
+#define WAIT_LIMIT 8u
+#define WAIT_INTERVAL_MS 250u
 
 static int VerifyFile(HANDLE file)
 {
@@ -42,17 +46,36 @@ static void EntitiesReady(HfMod* mod,HfEvent event,void* user)
     InterlockedExchange(&ready,1);
 }
 
-static void Tick(HfMod* mod,float dt,void* user)
+/* Only the game thread advances retry state. An entity-ready event can
+ * rearm a timed-out read probe, never the vendor initialization itself. */
+static void Probe(HfMod* mod,ULONGLONG now)
 {
-    (void)dt;(void)user;
-    if (attempted || !InterlockedCompareExchange(&ready,0,0)) return;
-    attempted=1;
+    if (attempted || now<next_check || !InterlockedCompareExchange(&ready,0,0)) return;
     size_t game_size=0,image_size=0;
     uintptr_t game=hf->module_base("game.dll",&game_size);
     uintptr_t image=hf->module_base("vanilla_plus_megapack.dll",&image_size);
     int32_t offset=0; uint32_t capacity=0;
-    if (!game || game_size<0xFDC073 || image!=(uintptr_t)vendor ||
-        compat_layout(hf->read,game,&offset,&capacity)) {
+    if ((game && game_size && game_size<0xFDC073) || (image && image!=(uintptr_t)vendor)) {
+        attempted=1;
+        hf->log(mod,"VPM compatibility refused: module identity or size mismatch");
+        return;
+    }
+    int layout=(!game || !game_size || !image || !image_size)
+        ? COMPAT_NOT_READABLE : compat_layout(hf->read,game,&offset,&capacity);
+    if (layout==COMPAT_NOT_READABLE) {
+        next_check=now+WAIT_INTERVAL_MS;
+        if (++wait_count==1u)
+            hf->log(mod,"VPM compatibility pending: module or layout unavailable, bounded read retry");
+        if (wait_count>=WAIT_LIMIT) {
+            InterlockedExchange(&ready,0);
+            wait_count=0;
+            hf->log(mod,"VPM compatibility pending: read retry limit reached, waiting for another entities-ready event");
+        }
+        return;
+    }
+    /* From this point even a partially failed modification is terminal. */
+    attempted=1;
+    if (layout) {
         hf->log(mod,"VPM compatibility refused: entity layout witnesses disagree; vendor not initialized");
         return;
     }
@@ -66,17 +89,23 @@ static void Tick(HfMod* mod,float dt,void* user)
         hf->log(mod,"VPM compatibility refused: Match Your Colors disable result %d; vendor not initialized",result);
         return;
     }
-    hf->log(mod,"VPM compatibility 0.2.1-clonedivers.2: Match Your Colors v1.5 disabled before initialization; other components retained");
+    hf->log(mod,"VPM compatibility 0.2.1-clonedivers.3: Match Your Colors v1.5 disabled before initialization; other components retained");
     hf->log(mod,"VPM compatibility: verified upstream 0.2.1 / 6b59e34; patched 12 operands to %d, capacity %u",offset,capacity);
     result=vendor_init(hf,mod);
     hf->log(mod,"VPM compatibility: upstream initialization %s (%d)",result ? "FAILED" : "complete",result);
+}
+
+static void Tick(HfMod* mod,float dt,void* user)
+{
+    (void)dt;(void)user;
+    if (!attempted) Probe(mod,GetTickCount64());
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api,HfMod* mod)
 {
     if (!api || api->version<20 || api->size<offsetof(HfApi,on_game_thread)+sizeof api->on_game_thread ||
         !api->build_id || !api->build_id() || strcmp(api->build_id(),"25480438") ||
-        !api->read || !api->write || !api->module_base || !api->on || !api->on_game_thread ||
+        !api->log || !api->mod_folder || !api->read || !api->write || !api->module_base || !api->on || !api->on_game_thread ||
         GetModuleHandleW(L"vanilla_plus_megapack.dll")) return 1;
     hf=api;
     const char* folder=api->mod_folder(mod);

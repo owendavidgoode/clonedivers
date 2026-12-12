@@ -1108,6 +1108,28 @@ static void test_finding2_multimission_external_ref_unload_recovery(const char* 
         "clean unload after Finding 2 multi-mission recovery suite");
 }
 
+/* The streaming owner can change after the PREPARE/MISSION callbacks.
+ * Exercise the ordinary throttled path with an unchanged selection. */
+static void test_package_owner_transition(const char* dir)
+{
+    for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i) {
+        uint64_t packages[DMS_MAX_REQ_PACKAGES];
+        size_t count = ParsePackageIdList(kMelee[i].packages, packages, DMS_MAX_REQ_PACKAGES);
+        SetupHarness(dir, kMelee[i].name);
+        TEST_CHECK(count > 0 && (size_t)g_pkg_calls == count && g_pkgDone, "first owner holds selected packages");
+        uint8_t second_system[sizeof(g_mock_pkg_sys)] = {0};
+        uintptr_t replacement = (uintptr_t)second_system;
+        memcpy(g_mock_game + PKG_SYSTEM_GLOBAL, &replacement, sizeof(replacement));
+        g_nextPkgCheckTick = 0;
+        EnsureMeleePackagesRequested((HfMod*)&g_mod_inst, 0);
+        TEST_CHECK((size_t)g_pkg_calls == 2 * count && g_pkgDone, "new stream owner must reacquire same selection");
+        EnsureMeleePackagesRequested((HfMod*)&g_mod_inst, 1);
+        TEST_CHECK((size_t)g_pkg_calls == 2 * count, "duplicate transition cannot reacquire held packages");
+        TEST_CHECK(hellforge_mod_unload(&g_api, (HfMod*)&g_mod_inst, HF_UNLOAD_REMOVE) == 0,
+                   "shutdown after package owner change");
+    }
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = argc > 1 ? argv[1] : NULL;
@@ -1119,6 +1141,7 @@ int main(int argc, char** argv)
     test_hellforge_05_relocated_4096_entity_manager(temp_dir);
     test_wilderness_preload_and_residency_gated_deferred_spawn(temp_dir);
     test_finding2_multimission_external_ref_unload_recovery(temp_dir);
+    test_package_owner_transition(temp_dir);
 
     printf("dedicated-melee-slot C11 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;

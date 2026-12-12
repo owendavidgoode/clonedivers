@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.5.
+/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.6.
  * Exercises:
  *   1. INI parsing, UTF-8 BOM, bounds clamping, and VK_F8 (0x77) editor collision refusal.
  *   2. Compass heading [0..360), pitch [-89..+89], and signed shortest hull-vs-look delta wrap.
@@ -1318,12 +1318,32 @@ static void TestDropCameraHandoffRevalidationWithPeerPullback(void)
     CHECK(hellforge_mod_unload(&g_api, (HfMod*)&g_mod_obj, HF_UNLOAD_REMOVE) == 0, "clean unload after drop-camera handoff test");
 }
 
+static void TestRecycledMountAndRider(void)
+{
+    for (int mode = 0; mode < 5; ++mode) {
+        ResetHarness(kTfhWalkerResources[0], 198u, 2.06f);
+        g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+        g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+        TfhStepDetour(NULL);
+        CHECK(g_screen_open_state == 1, "fixture begins mounted");
+        if (mode == 0) g_u_walker.res_storage = 0xBADBADULL;
+        if (mode == 1) g_u_avatar.res_storage = 0xBADBADULL;
+        if (mode == 2) g_u_walker.graph.node_count = 0;
+        if (mode == 3) g_u_walker.graph.node_count = 106;
+        if (mode == 4) g_u_walker.graph.node_count = 75;
+        TfhStepDetour(NULL);
+        CHECK(!g_screen_open_state && !g_fpCameraActive && !g_activeWalkerEntity,
+              "replacement rider, invalid vehicle, unqualified rig or AT-ST clears stale HUD");
+    }
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = (argc > 1) ? argv[1] : "";
     TestOptionsAndAngles(temp_dir);
     TestHudAppearsBeforeCameraDiscovery();
     TestAtteHudLifecycleTelemetryAndAtstGate();
+    TestRecycledMountAndRider();
     TestDualViewFirstPersonRaycastAndRestore();
     TestRelocated4096EntityManagerRaycastStrideAndPeerCoexistence();
     TestConcurrentTelemetryAndCustomWalkerLocks();
@@ -1333,6 +1353,6 @@ int main(int argc, char** argv)
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.1.5 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.1.6 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }

@@ -1,4 +1,9 @@
-# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.5`)
+# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.6`)
+
+Version 0.1.6 rechecks local rider and vehicle identities on the mounted
+path. Invalid graphs, recycled units and unrecognized rigs close the overlay
+and release the view. The HUD waits for matching telemetry before showing
+vehicle readings after a seat change.
 
 Client-side Titanfall-style tactical walker cockpit visor HUD and optional `F7` first-person forward-canopy / third-person tactical dual-view toggle for Clonedivers AT-TE combat walkers (`EXO-45` `0x79E4B3D2DA5E45E3`, `EXO-49` `0xC2D449ECF7FACAB1`, `EXO-51` `0x7B2326F6FD9C8069`, `EXO-55` `0x35DBF54F016F3624`, plus modded walker copies).
 

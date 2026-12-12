@@ -1,4 +1,4 @@
-/* Dedicated Melee Slot 1.5.2-clonedivers.5 (vibeslacker.dedicated-melee-slot).
+/* Dedicated Melee Slot 1.5.2-clonedivers.8 (vibeslacker.dedicated-melee-slot).
  * Original work Copyright (c) 2026 vibeslacker (MIT License, tag v1.5.2 + LoadSlotKeys from v1.6.3).
  * Clonedivers 4-player co-op & SDK-16/20 patches Copyright (c) 2026 Clonedivers Contributors (MIT License).
  *
@@ -791,7 +791,12 @@ static void EnsureMeleePackagesRequested(HfMod* mod, int force_now)
     if (g_pkgReq == NULL || game == 0u || !Ptr(game + PKG_SYSTEM_GLOBAL, &system)) return;
 
     if (g_sessionHeldPkgSys != system) {
+        /* A level transition can replace the stream owner between the forced
+         * mission callbacks. An unchanged selection is not proof of residency
+         * in the new system, even on the ordinary throttled update. */
         memset(g_sessionHeldSysReq, 0, sizeof(g_sessionHeldSysReq));
+        g_sessionHeldCount = 0u;
+        InterlockedExchange(&g_pkgDone, 0);
         g_sessionHeldPkgSys = system;
     }
 
@@ -1916,7 +1921,7 @@ static void GameLoaded(HfMod* mod, HfEvent event, void* user)
             EnsureMeleePackagesRequested(mod, 1);
         }
     }
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.5 hooks ready");
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.8 hooks ready");
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
@@ -1954,7 +1959,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     /* H3a: No InvThread! SyncLocalAvatarAndRespawn runs strictly on the game thread via Tick & OnPlayer. */
     g_keyThread = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL);
 #endif
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.5 loaded (weapon=%d, tick=%d)", ok, tick);
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.8 loaded (weapon=%d, tick=%d)", ok, tick);
     return 0;
 }
 

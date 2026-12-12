@@ -38,6 +38,7 @@ def main() -> None:
             '-O2', '-Wall', '-Wextra', '-Werror', '-I', str(args.sdk), '-I', str(root/'src')]
     patch = str(root/'src/layout_patch.c')
     for name, extra, command_args in [('layout_patch_test', [], []),
+                                      ('startup_retry_test', ['-lbcrypt'], []),
                                       ('hash_file_test', ['-lbcrypt'], [str(original)]),
                                       ('colors_disable_test', [], [str(original)])]:
         output = build/(name+'.exe')
@@ -45,7 +46,7 @@ def main() -> None:
         subprocess.run([str(output)]+command_args, check=True)
     dll = build/'vpm_compat.dll'
     subprocess.run(base+['-shared','-s',str(root/'src/vpm_compat.c'),patch,'-lbcrypt','-o',str(dll)],check=True)
-    manifest['version']='0.2.1-clonedivers.2'
+    manifest['version']='0.2.1-clonedivers.3'
     manifest['description'] += ' Clonedivers entity relocation compatibility; Match Your Colors v1.5 disabled before initialization.'
     manifest['code']={'dll':'vpm_compat.dll','sdk':20,'prebuilt':True,'game':'25480438'}
     files={'hellforge-mod.json':(json.dumps(manifest,indent=2)+'\n').encode(),
@@ -56,7 +57,7 @@ def main() -> None:
     for path in sorted((root/'src').glob('*')):
         files['src/'+path.name]=path.read_bytes()
     dist=root/'dist';dist.mkdir(exist_ok=True)
-    output=dist/'vpm-compat-0.2.1-clonedivers.2.zip'
+    output=dist/'vpm-compat-0.2.1-clonedivers.3.zip'
     with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as archive:
         for name, content in sorted(files.items()):
             entry=zipfile.ZipInfo('vpm-compat/'+name,date_time=(2026,1,1,0,0,0))

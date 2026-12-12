@@ -1,0 +1,80 @@
+/* Exercise the bootstrap gate only. No vendor mapping, module access or writes. */
+#include "layout_patch.h"
+static unsigned probes, patches, colors, starts, logs, calls;
+static int layout_status, patch_status, colors_status, vendor_status, absent, wrong;
+static int fake_layout(CompatRead read, uintptr_t base, int32_t *offset, uint32_t *capacity)
+{
+    (void)read;(void)base;
+    ++probes;*offset=32;*capacity=4096;
+    return layout_status;
+}
+static int fake_patch(CompatRead read, CompatWrite write, uintptr_t image, size_t size, int32_t offset)
+{
+    (void)read;(void)write;(void)image;(void)size;(void)offset;
+    ++patches;return patch_status;
+}
+static int fake_colors(CompatRead read, CompatWrite write, uintptr_t image, size_t size)
+{
+    (void)read;(void)write;(void)image;(void)size;
+    ++colors;return colors_status;
+}
+#define compat_layout fake_layout
+#define compat_patch fake_patch
+#define compat_disable_colors fake_colors
+#include "../src/vpm_compat.c"
+
+#define CHECK(x) do { ++checks; if (!(x)) { fprintf(stderr,"FAIL at %d: %s\n",__LINE__,#x);return 1; } } while(0)
+static int fake_start(const HfApi *api,HfMod *mod)
+{
+    (void)api;(void)mod;
+    ++starts;return vendor_status;
+}
+static uintptr_t fake_base(const char *name,size_t *size)
+{
+    ++calls;*size=0x1000000u;
+    if (!strcmp(name,"game.dll")) return absent?0u:1u;
+    return wrong?3u:2u;
+}
+static void fake_log(HfMod *mod,const char *text,...)
+{
+    (void)mod;(void)text;++logs;
+}
+static void event(void)
+{
+    EntitiesReady(NULL,HF_EVENT_ENTITIES_READY,NULL);
+}
+int main(void)
+{
+    unsigned checks=0;
+    HfApi api={0};
+    api.module_base=fake_base;api.log=fake_log;
+    hf=&api;vendor=(HMODULE)(uintptr_t)2;vendor_init=fake_start;
+    Probe(NULL,0);
+    CHECK(!calls);
+    absent=1;event();Probe(NULL,0);
+    CHECK(calls==2 && logs==1 && !attempted && !probes);
+    event();Probe(NULL,100);
+    CHECK(calls==2 && !attempted);
+    absent=0;layout_status=COMPAT_NOT_READABLE;
+    for (unsigned i=1;i<WAIT_LIMIT;++i) Probe(NULL,i*WAIT_INTERVAL_MS);
+    CHECK(!ready && !attempted && logs==2 && probes==WAIT_LIMIT-1);
+    CHECK(!colors && !patches && !starts);
+    Probe(NULL,3000);
+    CHECK(calls==2*WAIT_LIMIT);
+    event();layout_status=0;Probe(NULL,3100);
+    CHECK(attempted && starts==1 && colors==1 && patches==1);
+    event();Probe(NULL,5000);
+    CHECK(starts==1 && colors==1 && patches==1);
+    for (unsigned mode=0;mode<5;++mode) {
+        wrong=mode==0;layout_status=mode==1;patch_status=mode==2;
+        colors_status=mode==3;vendor_status=mode==4;
+        attempted=0;patches=colors=starts=logs=0;
+        event();Probe(NULL,6000);event();Probe(NULL,8000);
+        CHECK(attempted && logs);
+        CHECK(patches==(mode>=2));
+        CHECK(colors==(mode>=3));
+        CHECK(starts==(mode==4));
+    }
+    printf("startup_retry_test: %u checks, 0 failed\n",checks);
+    return 0;
+}

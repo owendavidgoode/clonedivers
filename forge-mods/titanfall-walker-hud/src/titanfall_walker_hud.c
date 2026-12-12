@@ -1,4 +1,4 @@
-/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.5)
+/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.6)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 17+ (built against SDK v20).
  *
  * Client-side per-player Titanfall-inspired walker cockpit visor HUD (HfScreen / HfDraw)
@@ -238,6 +238,7 @@ static struct {
     uint32_t cam_mismatch_streak;
 
     uintptr_t walker_unit;
+    uint32_t rider_entity;
     uint32_t walker_ref;
     uint32_t walker_entity;
     int32_t pelvis_node;
@@ -1050,6 +1051,19 @@ static int TfhIsVkDown(uint32_t vk)
 #endif
 }
 
+/* A live graph link is not a vehicle identity. Unit references can be
+ * recycled before the cached pose pointer or spawn slot is replaced. */
+static int TfhCurrentUnit(uintptr_t unit, uint32_t reference, int rider)
+{
+    uint32_t observed = 0u;
+    uintptr_t resource_ptr = 0u;
+    uint64_t resource = 0;
+    if (!unit || !reference || !TfhReadU32(unit + TFH_UNIT_REF_OFFSET, &observed) ||
+        observed != reference || !TfhReadPtr(unit + TFH_UNIT_RES_PTR_OFFSET, &resource_ptr) ||
+        !TfhRead(resource_ptr, &resource, sizeof(resource))) return 0;
+    return rider ? resource == TFH_RES_HELLDIVER_AVATAR : TfhIsWalkerResource(resource);
+}
+
 /* Resolves the walker Unit* that avatar_graph->link_parent points into (via tracked HF_ON_SPAWN slots or bounded scan). */
 static uintptr_t TfhResolveMountedWalker(uintptr_t world, uintptr_t avatar_link, uint32_t* out_entity)
 {
@@ -1059,7 +1073,8 @@ static uintptr_t TfhResolveMountedWalker(uintptr_t world, uintptr_t avatar_link,
     /* 1. Fast O(1) check against cached walker_unit */
     if (g_cam.walker_ref != 0u) {
         uintptr_t wu = g_lookupUnit(g_cam.walker_ref);
-        uintptr_t wg = wu ? TfhUnitGraph(wu) : 0u;
+        uintptr_t wg = wu == g_cam.walker_unit && TfhCurrentUnit(wu, g_cam.walker_ref, 0)
+            ? TfhUnitGraph(wu) : 0u;
         uintptr_t wwposes = 0u;
         if (wg && TfhReadPtr(wg + TFH_GRAPH_WORLD_POSES, &wwposes) && wwposes == avatar_link) {
             if (out_entity) *out_entity = g_cam.walker_entity;
@@ -1078,9 +1093,10 @@ static uintptr_t TfhResolveMountedWalker(uintptr_t world, uintptr_t avatar_link,
         for (uint32_t i = 0u; i < TFH_MAX_TRACKED_WALKERS; i++) {
             if (!snap[i].valid || snap[i].entity == 0u) continue;
             TfhEntityDescriptor wd;
-            if (!TfhReadEntityDescById(em, snap[i].entity, &wd) || wd.reference == 0u) continue;
+            if (!TfhReadEntityDescById(em, snap[i].entity, &wd) || wd.reference == 0u ||
+                wd.resource != snap[i].entity_res) continue;
             uintptr_t wu = g_lookupUnit(wd.reference);
-            uintptr_t wg = wu ? TfhUnitGraph(wu) : 0u;
+            uintptr_t wg = TfhCurrentUnit(wu, wd.reference, 0) ? TfhUnitGraph(wu) : 0u;
             uintptr_t wwposes = 0u;
             if (wg && TfhReadPtr(wg + TFH_GRAPH_WORLD_POSES, &wwposes) && wwposes == avatar_link) {
                 g_cam.walker_unit = wu;
@@ -1110,7 +1126,7 @@ static uintptr_t TfhResolveMountedWalker(uintptr_t world, uintptr_t avatar_link,
             uintptr_t wwposes = 0u;
             uint32_t uref = 0u;
             if (wg && TfhReadPtr(wg + TFH_GRAPH_WORLD_POSES, &wwposes) && wwposes == avatar_link &&
-                TfhReadU32(wu + TFH_UNIT_REF_OFFSET, &uref) && uref != 0u) {
+                TfhReadU32(wu + TFH_UNIT_REF_OFFSET, &uref) && uref != 0u && g_lookupUnit(uref) == wu) {
                 g_cam.walker_unit = wu;
                 g_cam.walker_ref = uref;
                 g_cam.walker_entity = 0u;
@@ -1173,8 +1189,16 @@ static void TfhApplyCameraAndTelemetryStep(void)
         return;
     }
 
+    if (g_cam.rider_entity && g_cam.rider_entity != gt.avatar_entity) {
+        TfhResetCameraCache();
+        return;
+    }
     uintptr_t avatar_unit = g_lookupUnit(gt.avatar_ref);
-    uintptr_t avatar_graph = avatar_unit ? TfhUnitGraph(avatar_unit) : 0u;
+    if (!TfhCurrentUnit(avatar_unit, gt.avatar_ref, 1)) {
+        TfhResetCameraCache();
+        return;
+    }
+    uintptr_t avatar_graph = TfhUnitGraph(avatar_unit);
     uintptr_t avatar_link = 0u;
     if (!avatar_graph || !TfhReadPtr(avatar_graph + TFH_GRAPH_LINK_PARENT, &avatar_link) || avatar_link == 0u) {
         /* Local player is on foot (or unmounted) -> close HUD & restore any 1P pose immediately. */
@@ -1193,6 +1217,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
         return;
     }
 
+    uint32_t prior_ref = g_cam.walker_ref;
     uint32_t walker_ent = 0u;
     uintptr_t walker_unit = TfhResolveMountedWalker(world, avatar_link, &walker_ent);
     if (!walker_unit) {
@@ -1212,16 +1237,13 @@ static void TfhApplyCameraAndTelemetryStep(void)
         return;
     }
 
-    if (walker_ent != 0u) {
-        InterlockedExchange(&g_activeWalkerEntity, (LONG)walker_ent);
-    }
-
     /* Inspect walker scene-graph node count & pelvis height to distinguish 198-node AT-TE from 106-node AT-ST. */
     uintptr_t wgraph = TfhUnitGraph(walker_unit);
     uint32_t wnodes = 0u;
     float wm[16];
-    if (!wgraph || !TfhReadU32(wgraph + TFH_GRAPH_NODE_COUNT, &wnodes) || !TfhUnitWorldPose(walker_unit, 0u, wm)) {
-        InterlockedExchange(&g_fpCameraActive, 0);
+    if (!wgraph || !TfhReadU32(wgraph + TFH_GRAPH_NODE_COUNT, &wnodes) || (wnodes != 198u && wnodes != TFH_ATST_S2C_NODES) ||
+        !TfhUnitWorldPose(walker_unit, 0u, wm)) {
+        TfhResetCameraCache();
         return;
     }
     TfhVec3 wroot = tfh_v3(wm[12], wm[13], wm[14]);
@@ -1229,7 +1251,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     TfhVec3 wfwd = tfh_v3(wm[4], wm[5], wm[6]);
     TfhVec3 wup = tfh_v3(wm[8], wm[9], wm[10]);
     if (!tfh_normalize(&wright) || !tfh_normalize(&wfwd) || !tfh_normalize(&wup)) {
-        InterlockedExchange(&g_fpCameraActive, 0);
+        TfhResetCameraCache();
         return;
     }
 
@@ -1245,14 +1267,16 @@ static void TfhApplyCameraAndTelemetryStep(void)
     if (is_atst && !g_opts.enable_on_atst) {
         if (g_cam.mounted_prev || TfhScreenRequested() || g_cam.has_last_written ||
             InterlockedCompareExchange(&g_fpCameraActive, 0, 0) != 0) {
-            TfhRestoreBasePoseIfNeeded();
-            TfhSetScreenVisible(0);
-            InterlockedExchange(&g_fpCameraActive, 0);
-            g_cam.mounted_prev = 0;
-            g_cam.first_person = 0;
+            TfhResetCameraCache();
         }
         return;
     }
+    if (g_cam.mounted_prev && prior_ref != g_cam.walker_ref) {
+        TfhResetCameraCache();
+        return;
+    }
+    g_cam.rider_entity = gt.avatar_entity;
+    InterlockedExchange(&g_activeWalkerEntity, (LONG)walker_ent);
 
     /* Visibility controls remain available while optics discovery is pending.
      * F7 view initialization and polling stay below camera qualification. */
@@ -1606,6 +1630,11 @@ static int TfhDrawScreen(void* user, const HfDraw* draw, const HfInput* input, f
     TfhGameTelemetry gt;
     TfhPoseTelemetry pt;
     TfhSnapshotAllTelemetry(&gt, &pt);
+    /* A new rider/vehicle pose can precede the independent game tick.
+     * Do not paint the previous hull or its ammunition over this vehicle. */
+    if (gt.walker_entity != (uint32_t)InterlockedCompareExchange(&g_activeWalkerEntity, 0, 0)) {
+        memset(&gt, 0, sizeof(gt));
+    }
 
     if (!pt.mounted && !input->closing) {
         return 0;
@@ -1742,7 +1771,7 @@ static void TfhTryInstallHooks(void)
     if (g_hf->set_status) {
         g_hf->set_status(g_mod, "ready (AT-TE tactical visor + F7 1P/3P optics)");
     }
-    g_hf->log(g_mod, "titanfall-walker-hud v0.1.5: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
+    g_hf->log(g_mod, "titanfall-walker-hud v0.1.6: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
               g_hookedRva, g_screenId, g_opts.dual_view_vk);
 }
 

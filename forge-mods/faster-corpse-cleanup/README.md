@@ -1,3 +1,16 @@
+## 1.0.6-clonedivers.11 - Queue ownership across death transitions
+
+The reaper now checks that the selected row still belongs to the exact unit,
+entity and phase it classified. Conflicting owners defer cleanup. A recycled
+unit starts a new timer. A recognized transition from an owned first phase to
+a second-phase wreck wrapper preserves elapsed queue time. The standard 15 s
+and theater 20 s defaults, host controls and pressure policy are unchanged.
+
+The bounded \`CC_QUEUE\` log samples phase, handoff, replacement and unseen
+events (up to four per tick and 120 per process). Correlate tick, unit and
+entity with \`CC_REMOVE_REQUEST\` and video. An unseen row means only that a scan
+no longer found the entry. Only a visual observation can confirm disappearance.
+
 ## 1.0.6-clonedivers.10 - natural corpse persistence & >75% EM oldest/off-screen reaper
 
 Restores natural 15-second standard and 20-second D12 Clone Wars / Stormtrooper

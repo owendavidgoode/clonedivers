@@ -4,7 +4,7 @@
 int main(void){
  HfApi api={0};api.size=sizeof api;api.version=16;api.global=h7_global;api.read=h7_read;api.build_id=mock_build_id;api.mod_id=mock_mod_id;api.mod_folder=mock_mod_folder;api.mods=mock_mods;api.component_record=mock_component_record;api.write=mock_write;api.on=mock_on;api.on_game_thread=mock_on_game_thread;api.hook=mock_hook;api.code_matches=mock_code_matches;api.module_base=mock_module_base;const HfApi* ap=&api;self=(HfMod*)&ap;
  /* Actual factory removal path, original native phase2, authority and age gates. */
- for(int mode=0;mode<15;++mode){
+ for(int mode=0;mode<21;++mode){
   h7_setup();g_mock_reloc_em_enabled=0;g_fake_registry_override=0;g_mock_fail_em_bulk_snapshot=0;g_mock_role=HF_SESSION_HOST;g_mock_state=HF_STATE_MISSION;
   config.enabled=1;config.extra_cleanup=1;config.seconds=5;g_corpse_explicit_delay=5;g_session_menu_edit_mtime=0;g_last_host_opts=cd_host_options_defaults();g_last_host_opts_init=1;
   setup_corpse_in_queue(0x101u,0x202u,2u,1u);cc_clear_factory_lives();factory_registry=0;factory_game=g_fake_game_base;s_em_desc_base=0;factory_time=0;factory_credit=0;factory_stamp=0;
@@ -25,12 +25,35 @@ int main(void){
   if(mode==12)h7_mode=8;
   if(mode==13)h7_mode=2;
   if(mode==14){uint32_t phase=1;memcpy(g_fake_queue+0x18+8,&phase,4);memcpy(g_fake_queue+0x820+8,&phase,4);}
-  for(unsigned frame=0;frame<320;++frame){if(mode==9)h7_gen_reads=0;
+  /* A reused unit handle must not give a different owner a mature queue age.
+   * An unresolved new row must never authorize eviction of the old entity. */
+  if(mode==16||mode==17||mode==19||mode==20)
+   setup_corpse_in_queue(0x101u,0x203u,(mode==17||mode==19)?1u:2u,1u);
+  if(mode==18){
+   memcpy(g_fake_queue+0x58,g_fake_queue+0x18,64);
+   uint32_t competing=0x203u;memcpy(g_fake_queue+0x58+4,&competing,4);
+  }
+  for(unsigned frame=0;frame<(mode==20?42u:(mode>=15?25u:320u));++frame){
+   if(frame==16&&mode==15){uint32_t unresolved=0x203u;memcpy(g_fake_queue+0x18+4,&unresolved,4);}
+   if(frame==16&&(mode==16||mode==17||mode==19||mode==20)){
+    setup_corpse_in_queue(0x101u,0x202u,2u,1u);
+    if(mode==19){
+     memcpy(g_fake_queue+0x58,g_fake_queue+0x18,64);
+     uint32_t prior=0x203u,phase=1u;
+     memcpy(g_fake_queue+0x58+4,&prior,4);
+     memcpy(g_fake_queue+0x58+8,&phase,4);
+    }
+    if(mode==17||mode==19){
+     uint64_t wrapper=UINT64_C(0x62928899DAC02979);
+     memcpy(g_fake_registry+0xF32F18u+24u*3u,&wrapper,8);
+    }
+   }
+   if(mode==9)h7_gen_reads=0;
    if(mode==10)h7_manager_reads=0;
    if(mode==11)h9_map_reads=0;
    if(mode==12){h9_bucket_reads=0;h7_buckets[0x202u%64u][0]=UINT32_MAX;}
    cc_factory_update((uintptr_t)g_fake_queue,.25f);}
-  printf("mode%d calls%u ops%u\n",mode,g_mock_remove_calls,cc_health_ops_left);CHECK((mode==1||mode==8)?g_mock_remove_calls>0:g_mock_remove_calls==0,"phase2 removes terminal or verified absent only; positive/nonterminal/mutation/error/phase1 refused");
+  printf("mode%d calls%u ops%u\n",mode,g_mock_remove_calls,cc_health_ops_left);CHECK((mode==1||mode==8||mode==17||mode==19||mode==20)?g_mock_remove_calls>0:g_mock_remove_calls==0,"phase2 removes terminal or verified absent only; positive/nonterminal/mutation/error/phase1 refused");
   CHECK(cc_health_attempts_total==256,"functional policy never renews/consumes process diagnostic allowance");
  }
  h7_setup();cc_health_ops_left=0;CcHealthSnapshot s=cc_health_removal_snapshot(&api,self,0x202u,h7_desc);CHECK(!s.identity_valid&&!h7_api_ops,"exhausted shared budget fails closed without reads");

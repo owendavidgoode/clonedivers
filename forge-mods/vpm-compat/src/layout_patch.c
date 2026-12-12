@@ -22,8 +22,10 @@ int compat_layout(CompatRead read, uintptr_t game, int32_t* offset, uint32_t* ca
     const uint8_t prefixes[4][3] = {{0x48,0x8d,0x80},{0x49,0x8d,0x85},
                                   {0x8b,0xd0,0xba},{0xf3,0,0x3d}};
     uint8_t rows[4][7]; int32_t scaled, direct; uint32_t a,b;
-    for (unsigned i=0;i<4;i++)
-        if (read(game+rvas[i],rows[i],7) || memcmp(rows[i],prefixes[i],3)) return 1;
+    for (unsigned i=0;i<4;i++) {
+        if (read(game+rvas[i],rows[i],7)) return COMPAT_NOT_READABLE;
+        if (memcmp(rows[i],prefixes[i],3)) return 1;
+    }
     memcpy(&scaled,rows[0]+3,4); memcpy(&direct,rows[1]+3,4);
     memcpy(&a,rows[2]+3,4); memcpy(&b,rows[3]+3,4);
     if ((int64_t)scaled*8 != direct || !direct || direct < -0x40000000 || direct > 0x40000000 ||
