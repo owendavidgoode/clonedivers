@@ -3,6 +3,7 @@
 Run one asynchronous activation per helper process. This keeps the COM callback
 and its vtable alive even if Windows finishes activation after our timeout.
 """
+from collections import deque
 import ctypes as c
 from datetime import datetime, timezone
 from pathlib import Path
@@ -87,7 +88,29 @@ def record(pid, expected_image, seconds, path, meta):
         stream_process(pid, expected_image, seconds, wav, meta)
 
 
-def stream_process(pid, expected_image, seconds, wav, meta, running=None):
+def initialize(client, fmt, meta, buffer_ms):
+    # WASAPI's duration is in 100 ns units. A request is not a capacity measurement.
+    duration = 100 if buffer_ms is None else buffer_ms
+    invoke(client, 3, [U, U, Q, Q, P, P], 0, 0x88020000, duration * 10000, 0, fmt, None)
+    if buffer_ms is None:
+        return
+    capacity = U()
+    hr = method(client, 4, P)(client, c.byref(capacity))  # IAudioClient::GetBufferSize
+    frames = capacity.value if hr >= 0 and capacity.value else None
+    meta["reader"] = dict(requestedBufferMs=duration, capacityFrames=frames,
+                          capacityMs=frames / 48 if frames else None,
+                          capacityResult=f"0x{hr & 0xffffffff:08x}",
+                          clock=time.get_clock_info("perf_counter").implementation,
+                          packetClock="IAudioCaptureClient.GetBuffer QPC (100 ns)",
+                          backgroundThread=threading.current_thread() is not threading.main_thread(),
+                          maxPollIntervalNs=0, maxPollAtFrame=0, anomalyCount=0)
+    # Keep a bounded history. No PCM or identifiers in the packet diagnostics.
+    meta["anomalies"] = deque(maxlen=128)
+
+
+def stream_process(pid, expected_image, seconds, wav, meta, running=None, *, buffer_ms=None):
+    if buffer_ms is not None and (not callable(running) or type(buffer_ms) is not int or not 100 <= buffer_ms <= 1000):
+        raise ValueError("Buffer override requires a guarded reader and 100–1000 ms")
     if c.sizeof(P) != 8 or done.is_set():
         raise RuntimeError("Use a fresh 64-bit Windows process for each capture")
     proc = P(kernel.OpenProcess(0x101000, 0, U(pid)))  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
@@ -111,7 +134,7 @@ def stream_process(pid, expected_image, seconds, wav, meta, running=None):
                 raise TimeoutError("Activation timed out")
             check(result.value)
             fmt = c.create_string_buffer(struct.pack("<HHIIHHH", 1, 2, 48000, 192000, 4, 16, 0))
-            invoke(client, 3, [U, U, Q, Q, P, P], 0, 0x88020000, 1000000, 0, fmt, None)
+            initialize(client, fmt, meta, buffer_ms)
             invoke(client, 14, [P, P], capture, c.byref(src))
             if kernel.WaitForSingleObject(proc, 0) != 258:
                 raise RuntimeError("Target exited before capture")
@@ -139,11 +162,20 @@ def packets(proc, src, seconds, wav, meta, running):
     target = round(48000 * seconds)
     start = meta["startNs"]
     frames = 0
+    reader = meta.get("reader")
+    last_poll = start
+    next_position = None
     meta.update(packets=0, gaps=[], trimmedFrames=0, discontinuities=[], timestampErrors=0)
     while frames < target:
         if running is not None and not running():
             return
-        if time.perf_counter_ns() - start > seconds * 1e9 + 250000000:
+        poll = time.perf_counter_ns()
+        if reader is not None:
+            interval = poll - last_poll
+            last_poll = poll
+            if interval > reader["maxPollIntervalNs"]:
+                reader.update(maxPollIntervalNs=interval, maxPollAtFrame=frames)
+        if poll - start > seconds * 1e9 + 250000000:
             raise RuntimeError("WASAPI timebase stalled")
         if kernel.WaitForSingleObject(proc, 0) != 258:
             raise RuntimeError("Target process exited during capture")
@@ -166,6 +198,16 @@ def packets(proc, src, seconds, wav, meta, running):
                 raise RuntimeError("Unreliable WASAPI timestamps")
             # WASAPI reports QPC in 100 ns units. perf_counter uses QPC on Windows.
             at = round((qpc.value * 100 - start) * 48000 / 1e9)
+            if reader is not None:
+                # Device positions diagnose starvation. They never replace QPC or
+                # authorize bridging a gap, even when device positions are contiguous.
+                step = None if next_position is None else pos.value - next_position
+                next_position = pos.value + n
+                if abs(at - frames) > 3 or flags.value & 1 or step:
+                    reader["anomalyCount"] += 1
+                    meta["anomalies"].append(dict(frame=frames, qpcDeltaFrames=at-frames,
+                                                  deviceDeltaFrames=step, flags=flags.value,
+                                                  packetFrames=n, pollIntervalNs=interval))
             if abs(at - frames) <= 3:
                 at = frames
             if running is not None and frames and at < frames:

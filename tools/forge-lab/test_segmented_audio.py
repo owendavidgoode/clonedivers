@@ -145,6 +145,58 @@ class SegmentsTests(unittest.TestCase):
         while running():
             self.rec.ending.wait(.005)
 
+    def test_buffer_option_requires_bounded_integer(self):
+        for ms in (True, 0, -1, 99, 500.0, 1001):
+            with self.subTest(ms=ms), self.assertRaises(ValueError):
+                sc.Segments(self.manifest, self.paths, self.guard, buffer_ms=ms)
+
+    def buffered_stream(self, pid, exe, duration, ring, meta, running, *, buffer_ms):
+        self.assertEqual(buffer_ms, 500)
+        self.assertTrue(self.rec.reader.is_alive())
+        meta.update(reader=dict(requestedBufferMs=500, capacityFrames=9600, anomalyCount=3),
+                    anomalies=[dict(frame=3*sc.RATE-50, qpcDeltaFrames=70),
+                               dict(frame=27*sc.RATE, qpcDeltaFrames=50)])
+        self.broken_stream(pid, exe, duration, ring, meta, running)
+
+    def test_buffered_partial_or_metadata_only_always_denied(self):
+        self.rec.buffer_ms = 500
+        self.backend.side_effect = self.buffered_stream
+        with self.assertRaisesRegex(ValueError, "3 process gaps and 2 discontinuities"):
+            with self.rec:
+                job = self.markers()
+        failure = json.loads(job["path"].with_suffix(".dropped.json").read_bytes())
+        self.assertEqual(failure["status"], "dropped")
+        self.assertEqual(failure["reader"]["capacityFrames"], 9600)
+        self.assertEqual(failure["readerWindowStartFrame"], 3*sc.RATE)
+        self.assertTrue(failure["readerHistoryTruncated"])
+        self.assertEqual(failure["readerAnomalies"], [dict(frame=-50, qpcDeltaFrames=70)])
+        self.assertEqual(failure["discontinuities"], [0, 8*sc.RATE+8])
+        self.assertEqual(failure["gaps"][0], [0, 20])
+        self.assertFalse(list(self.rec.output.rglob("*.wav")))
+
+    def test_measured_buffer_does_not_override_denied_media(self):
+        self.rec.buffer_ms = 500
+        self.rec.keep_partial = True
+        self.backend.side_effect = self.buffered_stream
+        with self.assertRaisesRegex(ValueError, "process gaps"):
+            with self.rec:
+                job = self.markers()
+        partial = json.loads(job["path"].with_suffix(".partial.json").read_bytes())
+        self.assertEqual(partial["status"], "partial")
+        self.assertEqual(partial["reader"]["requestedBufferMs"], 500)
+        self.assertFalse(job["path"].exists())
+
+    def test_buffered_control_excludes_prior_discontinuity(self):
+        self.rec.buffer_ms = 500
+        self.backend.side_effect = self.buffered_stream
+        with self.rec:
+            self.rec.control("clean", 1)
+            path = self.rec.wait("clean")
+        result = json.loads(path.with_suffix(".json").read_bytes())
+        self.assertEqual(result["readerAnomalies"], [])
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["reader"]["capacityFrames"], 9600)
+
     def test_partial_is_opt_in_and_never_qualifies(self):
         self.backend.side_effect = self.broken_stream
         self.rec.keep_partial = True

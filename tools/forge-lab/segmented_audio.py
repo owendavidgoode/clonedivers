@@ -118,7 +118,10 @@ def timestamp():
 
 class Segments:
     """One activation per fresh Windows harness process. Never starts or controls a game."""
-    def __init__(self, manifest, paths, check, *, seconds=3600, keep_partial=False):
+    def __init__(self, manifest, paths, check, *, seconds=3600, keep_partial=False, buffer_ms=None):
+        if buffer_ms is not None and (type(buffer_ms) is not int or not 100 <= buffer_ms <= 1000):
+            raise ValueError("Segment buffer must be 100–1000 ms")
+        self.buffer_ms = buffer_ms
         if type(keep_partial) is not bool:
             raise ValueError("Partial audio retention requires an explicit boolean")
         self.keep_partial = keep_partial
@@ -173,8 +176,9 @@ class Segments:
     def _read(self):
         try:
             import process_loopback
+            options = {} if self.buffer_ms is None else {"buffer_ms": self.buffer_ms}
             process_loopback.stream_process(self.session["pid"], self.session["game"], self.seconds,
-                                            self.ring, self.ring.meta, self._running)
+                                            self.ring, self.ring.meta, self._running, **options)
             if not self.ending.is_set():
                 raise TimeoutError("Recorder deadline reached")
         except BaseException as exc:
@@ -194,6 +198,7 @@ class Segments:
                         sample = self.ring.sample(*job["window"])
                     except ValueError as exc:
                         job["error"] = exc
+                        self._dropped(job, str(exc))
                         job["finished"].set()
                         continue
                     if sample is not None:
@@ -203,6 +208,8 @@ class Segments:
                                 f"Segment includes {len(gaps)} process gaps and {len(cuts)} discontinuities")
                             if self.keep_partial:
                                 self._save(job, chunks, gaps, cuts)
+                            else:
+                                self._dropped(job, "missing interval or discontinuity", gaps, cuts)
                         else:
                             self._save(job, chunks)
                         del chunks, sample
@@ -251,7 +258,7 @@ class Segments:
         if not re.fullmatch("[A-Za-z0-9_-]{1,80}", label):
             raise ValueError("Invalid label")
         path = self.output/(label+".wav")
-        if (any(path.with_suffix(ext).exists() for ext in (".wav", ".json", ".partial.wav", ".partial.json"))
+        if (any(path.with_suffix(ext).exists() for ext in (".wav", ".json", ".partial.wav", ".partial.json", ".dropped.json"))
                 or label.casefold() in self.jobs):
             raise ValueError("New recording label required")
         tag = uuid.uuid4().hex
@@ -305,6 +312,32 @@ class Segments:
             raise job["error"]
         return job["path"]
 
+    def _diagnostics(self, job):
+        if self.buffer_ms is None:
+            return {}
+        src = self.ring.meta
+        first, end = (t * RATE for t in job["window"])
+        # Counters and the high-water mark are cumulative through the snapshot.
+        # Incident details are window-relative and bounded independently of gap lists.
+        reader = dict(src["reader"])
+        history = list(src["anomalies"])
+        incidents = []
+        for item in history:
+            start = item["frame"]
+            if start < end and start + max(0, item["qpcDeltaFrames"]) >= first:
+                incidents.append(dict(item, frame=start-first))
+        return dict(reader=reader, readerWindowStartFrame=first, readerAnomalies=incidents,
+                    readerHistoryTruncated=reader["anomalyCount"] > len(history))
+
+    def _dropped(self, job, reason, gaps=(), cuts=()):
+        if self.buffer_ms is None:
+            return
+        self._check()
+        failure = dict(status="dropped", reason=reason, captureId=job["captureId"], kind=job["kind"],
+                       gaps=list(gaps), discontinuities=list(cuts), **self._diagnostics(job))
+        self._check()
+        recorder.publish(job["path"].with_suffix(".dropped.json"), failure)
+
     def _save(self, job, chunks, gaps=(), cuts=()):
         self._check()
         partial = bool(gaps or cuts)
@@ -322,6 +355,7 @@ class Segments:
                     startNs=start, stopNs=start+(b-a)*NS, segmented=True, packets=len(chunks),
                     startedUtc=datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
                     timestampErrors=0, gaps=list(gaps), discontinuities=list(cuts), callbackErrors=[], callbackStatuses=[])
+        meta.update(self._diagnostics(job))
         published = created = False
         try:
             with temp.open("xb") as stream, wave.open(stream, "wb") as wav:
