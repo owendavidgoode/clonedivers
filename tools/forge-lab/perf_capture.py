@@ -213,7 +213,7 @@ class Process:
         self.dll.CloseHandle(self.handle)
 
 
-def capture(session, out, seconds):
+def capture(session, out, seconds, *, presents_only=False):
     info = json.loads(session.read_text(encoding="utf-8-sig"))
     pid, created = info["pid"], info["created"]
     if os.name != "nt" or ct.sizeof(ct.c_void_p) != 8:
@@ -228,7 +228,7 @@ def capture(session, out, seconds):
         out.mkdir(parents=True, exist_ok=False)
         gpu = Counters(pid)
         try:
-            return record(process, gpu, pid, created, out, seconds)
+            return record(process, gpu, pid, created, out, seconds, presents_only=presents_only)
         finally:
             gpu.close()
     finally:
@@ -258,15 +258,20 @@ def _retire(child, name, meta, kwargs):
             meta["presentMonExit"] = child.wait(timeout=3)
 
 
-def record(process, gpu, pid, created, out, seconds):
+def record(process, gpu, pid, created, out, seconds, *, presents_only=False):
     name = "Clonedivers-QA-" + uuid.uuid4().hex
     csv_path = out / "frames.csv"
     cmd = [str(PRESENTMON), "--session_name", name, "--process_id", str(pid), "--timed", str(seconds),
            "--terminate_after_timed", "--terminate_on_proc_exit", "--no_console_stats", "--no_track_input",
            "--output_file", str(csv_path)]
+    # On some systems no ETW presents are published with the extra GPU and
+    # display providers. Use a named, separately paired route on those systems.
+    # It measures application presents only. GPU memory counters are independent.
+    if presents_only:
+        cmd.extend(["--no_track_display", "--no_track_gpu"])
     rows = []
     meta = dict(pid=pid, created=created, startedUtc=utc(), seconds=seconds, presentMonSha256=PIN,
-                sessionName=name, qualified=False)
+                sessionName=name, qualified=False, frameMode="presents" if presents_only else "full")
     (out / "capture.json").write_text(json.dumps(meta, indent=2))
     meta.update(complete=False, processExited=None, presentMonExit=None, stopRequested=False)
     t0 = time.monotonic()
@@ -328,6 +333,8 @@ def main():
     live.add_argument("--session", type=Path, required=True)
     live.add_argument("--out", type=Path, required=True)
     live.add_argument("--seconds", type=int, default=1800)
+    live.add_argument("--presents-only", action="store_true",
+                      help="Record application presents without GPU work or scanout timing")
     archive = actions.add_parser("frames")
     archive.add_argument("--csv", type=Path, required=True)
     archive.add_argument("--pid", type=int, required=True)
@@ -341,7 +348,7 @@ def main():
     elif args.mode == "frames":
         data = frames(args.csv, args.pid)
     else:
-        data = capture(args.session, args.out, args.seconds)
+        data = capture(args.session, args.out, args.seconds, presents_only=args.presents_only)
     print(json.dumps(data, indent=2))
 
 

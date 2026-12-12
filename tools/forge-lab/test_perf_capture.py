@@ -77,6 +77,29 @@ class PerfTests(unittest.TestCase):
             process.close()
 
     @unittest.skipUnless(os.name == "nt", "Windows capture")
+    def test_application_only_mode_is_explicit_and_pinned(self):
+        for requested in (False, True):
+            out = self.out/str(requested)
+            out.mkdir()
+            with patch.object(perf.subprocess, "Popen") as child, patch.object(perf, "Process") as process, \
+                    patch.object(perf, "Counters") as gpu, patch.object(perf.time, "sleep"), \
+                    patch.object(perf.subprocess, "CREATE_NO_WINDOW", 0, create=True):
+                process.exited.side_effect = [False, True]
+                process.sample.return_value = {"privateBytes": 10}
+                gpu.sample.return_value = {}
+                child.return_value.wait.return_value = 0
+                with self.assertRaisesRegex(RuntimeError, "Incomplete capture"):
+                    perf.record(process, gpu, 10, 23, out, 50, presents_only=requested)
+                command = child.call_args.args[0]
+                for flag in ("--no_track_display", "--no_track_gpu"):
+                    self.assertEqual(flag in command, requested)
+                self.assertIn("--no_track_input", command)
+                self.assertEqual(command[command.index("--process_id")+1], "10")
+                for name in ("capture.json", "summary.json"):
+                    meta = json.loads((out/name).read_bytes())
+                    self.assertEqual(meta["frameMode"], "presents" if requested else "full")
+                    self.assertFalse(meta["qualified"])
+
     def test_recorder_failure_preserves_memory(self):
         with patch.object(perf.subprocess, "Popen") as child, patch.object(perf, "Process") as process, \
                 patch.object(perf, "Counters") as gpu, patch.object(perf.time, "sleep"):

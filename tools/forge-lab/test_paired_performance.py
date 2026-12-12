@@ -15,7 +15,7 @@ def case(tag):
     draw = dict(planet=70, mission=73, difficulty=12, mission_type=3, race=3, region_tags=[1], seed=333)
     chain = dict(seconds=300, fps=65, intervalMs=dict(p95=20, p99=40, max=250))
     frame = dict(groups={"1": {"chain": chain}}, slow=[dict(phase="1"), dict(phase="other")])
-    report = dict(fields=[field], requestedSeconds=400, hashes={"session.json":tag}, frameBreakdown=frame)
+    report = dict(fields=[field], frameMode="presents", requestedSeconds=400, hashes={"session.json":tag}, frameBreakdown=frame)
     return dict(harness="same", runner="private", session=tag, draws=[draw], report=report, freeze=freeze)
 
 
@@ -97,6 +97,11 @@ class Pairs(unittest.TestCase):
         self.assertEqual(result["paired"], 0)
         self.assertEqual(result["rounds"][0]["unmatched"], ["seed"])
         self.assertNotIn("referenceFlags", result["rounds"][0])
+
+    def test_must_pair_same_recorder_mode(self):
+        self.b["report"]["frameMode"] = "full"
+        with self.assertRaisesRegex(ValueError, "frame route"):
+            p.compare(self.a, self.b)
 
     def test_chain_or_coverage(self):
         self.frames["groups"]["1"]["extra"] = {}

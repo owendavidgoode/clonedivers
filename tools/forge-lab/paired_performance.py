@@ -106,6 +106,8 @@ def compare(left, right, *, names=(), tier=False):
                left["report"]["hashes"]["session.json"] != right["report"]["hashes"]["session.json"],
                "reused session")
     qa.require(left["harness"] == right["harness"] and left["runner"] == right["runner"], "different runner")
+    mode = left["report"]["frameMode"]
+    qa.require(mode in ("full", "presents") and mode == right["report"]["frameMode"], "different frame route")
     change = delta(left["freeze"], right["freeze"], names=names, tier=tier)
     qa.require(left["report"]["requestedSeconds"] == right["report"]["requestedSeconds"], "different duration")
     result = []
@@ -133,7 +135,7 @@ def compare(left, right, *, names=(), tier=False):
             flags[key] = (dict(deltaPercent=(y/x-1)*100, above=y*100 > x*(100+threshold))
                           if x is not None and x > 0 and y is not None else None)
         record["referenceFlags"] = flags
-    return dict(qualified=False, change=change, rounds=result, paired=sum(r["matched"] for r in result),
+    return dict(qualified=False, frameMode=mode, change=change, rounds=result, paired=sum(r["matched"] for r in result),
                 sessions=[v["session"] for v in (left, right)],
                 receipts=[v["report"]["hashes"] for v in (left, right)],
                 runner=left["runner"], harness=left["harness"],

@@ -178,6 +178,10 @@ def review(root: Path, part="perf-01", *, memory_only=False):
     require(capture["pid"] == session["pid"] and capture["created"] == session["created"] and
             capture["presentMonSha256"] == PIN and all(meta.get(k) == v for k, v in capture.items()),
             "capture identity mismatch")
+    frame_mode = capture.get("frameMode", "full")
+    require(frame_mode in ("full", "presents") and meta.get("frameMode", "full") == frame_mode
+            and stages[0].get("frameMode", "full") == frame_mode,
+            "unknown frame route")
     require(stages[0]["event"] == "start" and stages[0]["assisted"] is True and stages[0]["ordinary"] is False
             and stages[0]["tier"] == before["pack"]["texture"] and stages[0]["mode"] == before["pack"]["mode"],
             "missing diagnostic marker or mismatched selection")
@@ -218,7 +222,7 @@ def review(root: Path, part="perf-01", *, memory_only=False):
                 extraScreenshots=stages[0].get("extraFrames"), exit=outcome["shutdown"]["reason"],
                 complete=meta["complete"], trialFinished=stages[-1]["event"] == "finished",
                 sampledSeconds=duration, requestedSeconds=meta["seconds"], memory=meta["memory"],
-                coverage=coverage, memoryOnly=memory_only, frameError=meta.get("frameError"),
+                coverage=coverage, memoryOnly=memory_only, frameError=meta.get("frameError"), frameMode=frame_mode,
                 afterWarmup=growth(rows), wholeRun=total, fields=fields, frameBreakdown=split,
                 limitation="Approximate ETW origin. Other includes transitions and two-second margins. "
                            "Growth across different scenes needs matched repeats. No hardware baseline inferred.")
