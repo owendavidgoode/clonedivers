@@ -84,7 +84,7 @@ def diagnostics(backend):
                                       debitVerified=False, missionBound=False))
 
 
-def assess(backend):
+def assess(backend, *, include_diagnostics=True):
     backend = Path(backend)
     original = receipt(backend)
     starts, identifiers, caps = {}, set(), {}
@@ -138,7 +138,7 @@ def assess(backend):
             transitions.append(dict(previous=before.get('missionId'), following=after.get('missionId'),
                                     abandonUtc=before['abandon']['timeUtc'], nextStartUtc=after['start']['timeUtc'],
                                     withdrawalUiVerified=False))
-    return dict(original, lifecycleSchema=1, missions=result, service=diagnostics(backend),
+    return dict(original, lifecycleSchema=1, missions=result, service=diagnostics(backend) if include_diagnostics else None,
                 afterAbandon=transitions, mandatorySitesVerified=False, unlockVerified=False,
                 statsVerified=False, progressionVerified=False)
 

@@ -67,10 +67,14 @@ class MissionTrace:
             if not line.endswith(b'\n'):
                 break
             event = json.loads(line)
-            self.prefix += line
+            # Never consume a terminal boundary on error. A second poll of this
+            # Ready cursor must not make a discarded mission actionable again.
             if event.get('path') == self.END:
                 raise RuntimeError('mission ended before observation finished')
+            if event.get('path') == '/Operation/Abandon' and self.accepted is not None:
+                raise RuntimeError('operation abandoned or changed during observation')
             if event.get('path') != self.START:
+                self.prefix += line
                 continue
             if self.accepted is not None:
                 raise RuntimeError('another mission started')
@@ -82,6 +86,7 @@ class MissionTrace:
             stamp = datetime.fromisoformat(event['timeUtc'].replace('Z', '+00:00'))
             if stamp.tzinfo is None or not self.after <= stamp <= datetime.now(timezone.utc):
                 raise RuntimeError('Mission/Start outside Ready window')
+            self.prefix += line
             self.accepted = dict(event, readyOffset=self.offset,
                                  prefixSha256=hashlib.sha256(raw[:self.offset]).hexdigest())
         return self.accepted
@@ -99,7 +104,7 @@ def mission_ended(manifest: dict) -> bool:
     trace = Path(folder) / 'backend/requests.jsonl'
     if not trace.exists():
         return False
-    ended = False
+    ended = abandoned = started = False
     for line in trace.read_text(encoding='utf-8-sig').splitlines(keepends=True):
         if not line.endswith('\n'):
             break
@@ -110,9 +115,15 @@ def mission_ended(manifest: dict) -> bool:
         if event.get('status') != 200:
             continue
         if event.get('path') == '/Operation/Mission/Start':
-            ended = False
+            started, ended, abandoned = True, False, False
         elif event.get('path') == '/Operation/Mission/end':
             ended = True
+        elif event.get('path') == '/Operation/Abandon' and started and not ended:
+            abandoned = True
+    if abandoned:
+        # An acknowledgement carries no operation ID. Stop controls rather
+        # than treating an ambiguous board change as a successful debrief.
+        raise RuntimeError('operation abandoned or changed during mission')
     return ended
 
 

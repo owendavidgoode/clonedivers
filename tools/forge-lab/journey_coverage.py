@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from ordinary_actions import BUILD, ITEMS, REVISION, TREE, CONTROLS, require, validate_reply
-from ordinary_journey import terminal_report
+from ordinary_journey import stable_terminal, terminal_report
 
 
 def read(folder):
@@ -37,6 +37,7 @@ def read(folder):
     stages, stills, nonces = [], 0, set()
     inputs = Counter()
     accepted = {}
+    reviewed_terminal = None
     for log in ("events.jsonl", "field.jsonl"):
         pending = None
         for line in file(log).splitlines():
@@ -66,6 +67,8 @@ def read(folder):
             if reply["action"] == "accept":
                 stages.append(stage)
                 accepted[stage] = reply
+                if stage == "debrief":
+                    reviewed_terminal = pending["context"]["backend"]
             if reply["action"] == "input":
                 require(pending["inputAllowed"] and stage != "debrief", "unexpected input")
                 inputs[stage] += 1
@@ -88,7 +91,9 @@ def read(folder):
         require(stages[-1] == "debrief" and accepted["debrief"]["debriefVisible"] is True,
                 "no debrief review")
         m = terminal_report({"missions": [journey["backend"]]}, case)
+        require(stable_terminal(reviewed_terminal, m), "debrief differs from reviewed result")
         terminal = dict(missionSuccess=m["missionSuccess"], extracted=m["extracted"],
+                        sameRoster=m["sameRoster"], extractionOfStarters=m["extractionOfStarters"],
                         objectives=m["objectives"], retries=len(m["retries"]))
     else:
         require(stages[-1] == "field" and accepted["field"]["finish"] == "observation",
@@ -108,7 +113,9 @@ def coverage(folders):
             runs = [r for r in records if (r["declaredMode"], r["difficulty"]) == (mode, difficulty)]
             ended = [r["terminal"] for r in runs if r["terminal"]]
             matrix[f"{mode}-d{difficulty}"] = dict(ordinaryObservations=len(runs), reviewedEnds=len(ended),
-                reportedSuccessfulWithExtraction=sum(m["missionSuccess"] is True and m["extracted"] > 0 for m in ended))
+                reportedSuccessfulWithExtraction=sum(m["missionSuccess"] is True and m["extracted"] > 0 for m in ended),
+                successfulWithStarterExtraction=sum(m["missionSuccess"] is True and m["sameRoster"] is True
+                    and m["extractionOfStarters"] > 0 for m in ended))
     return dict(scope="archived review chain only", qualified=False, matrix=matrix, observations=records)
 
 

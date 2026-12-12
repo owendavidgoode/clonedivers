@@ -186,7 +186,28 @@ def terminal_report(data, case):
             "backend mission does not match reviewed board")
     require(m["state"] == "ended" and m.get("missionId") and m.get("cap"),
             "no identified mission end")
+    # The board's mission_type is distinct from the backend type field.
+    # Both sources expose race. Never identify the local player by proximity.
+    require(type(fixture.get("race")) is int and m.get("race") == fixture["race"],
+            "terminal faction differs from reviewed board")
     return m
+
+
+def stable_terminal(reviewed, final):
+    """Only accepted retries and post-end cleanup may append during review."""
+    if not isinstance(reviewed, dict) or not isinstance(final, dict):
+        return False
+    extras = ("retries", "afterEnd")
+    fixed = {k: v for k, v in reviewed.items() if k not in extras}
+    if fixed != {k: v for k, v in final.items() if k not in extras}:
+        return False
+    for key in extras:
+        old, new = reviewed.get(key), final.get(key)
+        if not isinstance(old, list) or not isinstance(new, list) or new[:len(old)] != old:
+            return False
+        if key == "retries" and any(row["sha256"] != reviewed["end"]["sha256"] for row in new):
+            return False
+    return True
 
 
 def end_seen(path, prefix, identity):
@@ -224,7 +245,12 @@ class Field:
         self.live.check("field", self.case["mission"], self.avatar, self.selected)
         self.live.audit_controls()
         require(not end_seen(self.trace.path, self.before, self.trace.identity), "mission ended")
-        require(self.trace.path.stat().st_size == len(self.trace.prefix), "pending backend request")
+        # The local service can append complete heartbeat or stats rows while
+        # check() reads the avatar and controls. Validate the new suffix through
+        # the same cursor once. A torn record or any terminal event still fails.
+        if self.trace.path.stat().st_size != len(self.trace.prefix):
+            self.trace.read()
+            require(self.trace.path.stat().st_size == len(self.trace.prefix), "pending backend request")
         self.live.inputs.foreground()
         require(time.monotonic()+reserve < self.deadline, "field timeout")
 
@@ -316,7 +342,10 @@ class Field:
                 routes[0]["timeUtc"] == self.case["missionStart"]["timeUtc"], "unclean mission history")
 
     def end(self):
-        from operation_receipt import receipt
+        from operation_lifecycle import assess
+
+        def read_terminal():
+            return terminal_report(assess(self.trace.path.parent, include_diagnostics=False), self.case)
         # No further inputs. An extraction cutscene may remove the original avatar.
         self.data["stage"] = "awaiting-end"
         save(self.folder/"journey.json", self.data)
@@ -340,13 +369,15 @@ class Field:
             require(end_seen(self.trace.path, self.before, self.trace.identity), "terminal state changed")
 
         self.data["stage"] = "debrief"
-        self.data["backend"] = terminal_report(receipt(self.trace.path.parent), self.case)
+        self.data["backend"] = read_terminal()
         save(self.folder/"journey.json", self.data)
         while self.n < 420:
             answer = self.ask("debrief", {"backend": self.data["backend"]}, terminal)
             if answer["action"] == "accept":
                 require(answer.get("debriefVisible") is True, "debrief unverified")
-                self.data["backend"] = terminal_report(receipt(self.trace.path.parent), self.case)
+                updated = read_terminal()
+                require(stable_terminal(self.data["backend"], updated), "terminal record changed during review")
+                self.data["backend"] = updated
                 self.data["observed"] = answer["observed"]
                 return
         raise RuntimeError("debrief review budget exhausted")

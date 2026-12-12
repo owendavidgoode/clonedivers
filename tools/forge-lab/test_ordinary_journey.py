@@ -172,12 +172,12 @@ class RouteTests(unittest.TestCase):
                 j.pose(view, 4, base.SLOTS)
 
     def test_terminal_id(self):
-        case = dict(mission=dict(planet=7, mission=4, difficulty=12), missionStart=dict(timeUtc="T"))
-        mission = dict(start=dict(timeUtc="T"), state="ended", planetIndex=7, territoryIndex=4,
+        case = dict(mission=dict(planet=7, mission=4, difficulty=12, race=3), missionStart=dict(timeUtc="T"))
+        mission = dict(start=dict(timeUtc="T"), state="ended", race=3, planetIndex=7, territoryIndex=4,
                        difficulty=12, missionId="id", cap=True)
         self.assertEqual(j.terminal_report(dict(missions=[mission]), case), mission)
         for m in (dict(mission, state="abandoned"), dict(mission, difficulty=11), dict(mission, territoryIndex=2),
-                  dict(mission, start=dict(timeUtc="wrong")), dict(mission, missionId=None)):
+                  dict(mission, start=dict(timeUtc="wrong")), dict(mission, missionId=None), dict(mission, race=4)):
             with self.assertRaises(RuntimeError):
                 j.terminal_report(dict(missions=[m]), case)
 
@@ -195,7 +195,7 @@ class JourneyTests(unittest.TestCase):
                                            prefix=self.path.read_bytes())
         self.live.ready.return_value = self.start
         self.live.controls.call.return_value = tactical()
-        self.live.fixture.return_value.update(planet=100)
+        self.live.fixture.return_value.update(planet=100, race=3)
         self.case.answers["field"] = dict(finish="observation")
         self.case.answers["debrief"] = dict(debriefVisible=True)
         self.guard = Mock(spec=IdleGuard, return_value=True)
@@ -386,11 +386,21 @@ class JourneyTests(unittest.TestCase):
                     print(json.dumps(event), file=f)
         self.live.input.side_effect = action
         mission = dict(start=self.start, state="ended", planetIndex=100, territoryIndex=263,
-                       difficulty=12, missionId="id", cap=True, missionSuccess=False, extracted=0)
-        with patch.object(op, "receipt", return_value=dict(missions=[mission])):
+                       difficulty=12, race=3, missionId="id", cap=True, missionSuccess=False, extracted=0,
+                       retries=[], afterEnd=[], sameRoster=True, extractionOfStarters=0, objectives=[])
+        with patch("operation_lifecycle.assess", return_value=dict(missions=[mission])):
             result = self.journey(review)
         self.assertFalse(result["backend"]["missionSuccess"] or result["qualified"])
         self.assertEqual(self.live.input.call_count, 3)
+        reviewed = journey_coverage.coverage([self.case.folder])["matrix"]["empire-d12"]
+        self.assertEqual(reviewed["reviewedEnds"], 1)
+        self.assertEqual(reviewed["successfulWithStarterExtraction"], 0)
+        data = self.case.folder/"journey.json"
+        stored = json.loads(data.read_bytes())
+        stored["backend"].update(missionSuccess=True, extracted=1)
+        data.write_text(json.dumps(stored))
+        with self.assertRaisesRegex(RuntimeError, "debrief differs"):
+            journey_coverage.read(self.case.folder)
 
     def test_changed_trace(self):
         for route in (op.ABANDON, op.START):
