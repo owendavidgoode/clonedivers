@@ -266,8 +266,8 @@ def read_wwise_var_count(buf: bytes, pos: int) -> tuple[int, int]:
             return acc, pos
 
 
-def _parse_direct_parent_v154(kind: int, payload: bytes, plugin: int = 0) -> int | None:
-    """Extract DirectParentID from Wwise v154 NodeBaseParams."""
+def _node_route_v154(kind: int, payload: bytes, plugin: int = 0) -> tuple[int, int] | None:
+    """Extract OverrideBusId and DirectParentID from Wwise v154 NodeBaseParams."""
     candidates: tuple[int, ...]
     if kind == 2:
         if (plugin & 0xF) == 2:
@@ -297,8 +297,13 @@ def _parse_direct_parent_v154(kind: int, payload: bytes, plugin: int = 0) -> int
         off += 2 + 6 * nmeta
         if off + 8 > len(payload):
             continue
-        return struct.unpack_from("<I", payload, off + 4)[0]
+        return struct.unpack_from("<II", payload, off)
     return None
+
+
+def _parse_direct_parent_v154(kind: int, payload: bytes, plugin: int = 0) -> int | None:
+    route = _node_route_v154(kind, payload, plugin)
+    return route[1] if route else None
 
 
 def parse_hirc_v154(hirc: bytes) -> dict[str, Any]:
@@ -311,6 +316,7 @@ def parse_hirc_v154(hirc: bytes) -> dict[str, Any]:
     events: dict[int, list[int]] = {}
     play_actions: dict[int, int] = {}
     parent_of: dict[int, int] = {}
+    buses: dict[int, int] = {}
     children_of: dict[int, list[int]] = defaultdict(list)
 
     if len(hirc) <= 4:
@@ -325,6 +331,7 @@ def parse_hirc_v154(hirc: bytes) -> dict[str, Any]:
             "events": events,
             "play_actions": play_actions,
             "parent_of": parent_of,
+            "buses": buses,
             "children_of": children_of,
         }
 
@@ -376,7 +383,10 @@ def parse_hirc_v154(hirc: bytes) -> dict[str, Any]:
         if kind not in (2, 5, 6, 7, 9, 10, 11, 12, 13):
             continue
         plg = sounds_by_oid[oid]["plugin"] if kind == 2 else 0
-        pid = _parse_direct_parent_v154(kind, payload, plg)
+        route = _node_route_v154(kind, payload, plg)
+        if route is None:
+            continue
+        buses[oid], pid = route
         if pid is not None and pid != 0:
             parent_of[oid] = pid
             children_of[pid].append(oid)
@@ -390,6 +400,7 @@ def parse_hirc_v154(hirc: bytes) -> dict[str, Any]:
         "events": events,
         "play_actions": play_actions,
         "parent_of": parent_of,
+        "buses": buses,
         "children_of": children_of,
     }
 

@@ -1,0 +1,173 @@
+"""Only in-memory sample fixtures and temporary files. No Windows API, real game or desktop."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch, Mock
+
+import segmented_audio as sc
+
+SECOND = b"\x30\x00\x20\x00"*sc.RATE
+
+
+class SegmentsTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        forge, harness = root/"forge", root/"harness"
+        run = harness/"runs"/"local"
+        native = forge/"logs"/"sessions"/"native"
+        exe = forge/"game"/"bin"/"helldivers2.exe"
+        for path in (run, native, exe.parent, harness/"state"):
+            path.mkdir(parents=True)
+        exe.touch()
+        self.paths = SimpleNamespace(hellforge=forge, runs=harness/"runs", state=harness/"state", exe=exe,
+                                     target="hellforge", profile="clonedivers-armory")
+        self.manifest = dict(session="abc", target="hellforge", profile="clonedivers-armory", preset="private",
+                             privacy="invite", created=10000, pid=123, run=str(run), hellforge_run=str(native))
+        self.live = dict(self.manifest)
+        self.games = Mock(return_value=[123])
+        self.backend = Mock()
+        self.enterContext(patch.dict(sys.modules, {
+            "hd2h": SimpleNamespace(hellforge=SimpleNamespace(copy_games=self.games),
+                                     capture=SimpleNamespace(shoot=lambda pid, p: p.write_bytes(b"synthetic"))),
+            "hd2h.state": SimpleNamespace(State=lambda directory: SimpleNamespace(load=lambda: self.live)),
+            "process_loopback": SimpleNamespace(stream_process=self.backend)
+        }))
+        self.guard = Mock(return_value=True)
+        self.rec = sc.Segments(self.manifest, self.paths, self.guard)
+        self.rec.output = run/"audio"
+        self.rec.output.mkdir()
+        self.rec.session = sc.binding(self.manifest, self.paths)
+        self.ring = self.rec.ring
+        self.ring.meta.update(startNs=sc.NS, streamOpenRequestedUtc=sc.timestamp(), image=str(exe),
+                              gaps=[], discontinuities=[], timestampErrors=0)
+        self.now = self.enterContext(patch.object(sc.time, "perf_counter_ns", return_value=9*sc.NS))
+
+    def add(self, seconds):
+        for _ in range(seconds):
+            self.ring.writeframesraw(SECOND)
+
+    def markers(self):
+        for event, when in zip(sc.ORDER, (9, 10, 12, 13)):
+            self.now.return_value = when*sc.NS
+            self.rec.mark("test", event, "fixture", 32)
+        return self.rec.jobs["test"]
+
+    def test_early_long_reversed_markers(self):
+        for times in [(2, 6, 7, 8), (9, 80, 120, 132), (9, 11, 10, 12)]:
+            with self.assertRaises(ValueError):
+                sc.window(sc.NS, [dict(timeNs=t*sc.NS) for t in times])
+
+    def test_wrapped_pre_roll_gaps_and_corrupt_timestamp(self):
+        self.add(130)
+        self.assertLessEqual(len(self.ring.parts), 125)
+        with self.assertRaises(ValueError):
+            self.ring.take(0, 6)
+        self.ring.meta["gaps"] = [[0, 50], [12*sc.RATE, 13*sc.RATE]]
+        with self.assertRaises(ValueError):
+            self.ring.take(11, 14)
+        self.assertEqual(len(self.ring.take(13, 16)), 3)
+        self.ring.meta["discontinuities"].append(15*sc.RATE)
+        with self.assertRaises(ValueError):
+            self.ring.take(13, 16)
+        self.ring.meta["timestampErrors"] = 1
+        with self.assertRaises(ValueError):
+            self.ring.take(120, 122)
+
+    def test_real_sidecar_timeline_and_padding(self):
+        job = self.markers()
+        self.add(26)
+        self.assertIsNone(self.ring.take(*job["window"]))
+        self.add(1)
+        self.rec._save(job, self.ring.take(*job["window"]))
+        marks = sc.recorder.timeline(job["path"], "fixture", 32)
+        self.assertEqual(marks["trigger"], 6)
+        meta = json.loads(job["path"].with_suffix(".json").read_bytes())
+        self.assertEqual(meta["capturedSeconds"] - marks["trigger"], 18)
+        self.assertEqual(meta["frames"], 24*sc.RATE)
+        with self.assertRaises(ValueError):
+            sc.recorder.timeline(job["path"], "wrong", 32)
+
+    def test_abort_during_validation_removes_even_partial_samples(self):
+        self.rec.control("test", 1)
+        job = self.rec.jobs["test"]
+        self.add(10)
+        self.guard.side_effect = [True, True, False]
+        with self.assertRaises(RuntimeError):
+            self.rec._save(job, self.ring.take(*job["window"]))
+        self.assertTrue(self.rec.ending.is_set())
+        self.assertFalse(list(self.rec.output.rglob("*.wav")))
+
+    def test_invalid_local_state_and_changed_pid(self):
+        for key, bad in (("pid", 456), ("created", 10001), ("profile", "default"), ("preset", "public"), ("privacy", "public"),
+                         ("run", self.manifest["hellforge_run"]), ("session", "new")):
+            self.live = self.manifest | {key: bad}
+            with self.assertRaises(RuntimeError):
+                sc.binding(self.manifest, self.paths)
+        self.live = self.manifest
+        self.games.return_value = [123, 555]
+        with self.assertRaises(RuntimeError):
+            self.rec._check()
+        self.assertTrue(self.rec.ending.is_set())
+
+    def test_rejected_sequence_and_duplicate_paths(self):
+        self.rec.mark("test", "identity", "fixture", 32)
+        for event, item in (("trigger", "other"), ("effect", "fixture"), ("identity", "fixture")):
+            with self.assertRaises(ValueError):
+                self.rec.mark("test", event, item, 32)
+        for label in ("TEST", "../../outside"):
+            with self.assertRaises(ValueError):
+                self.rec.control(label)
+        with self.assertRaises(ValueError):
+            self.rec.wait("test")
+
+    def test_background_control_and_trigger_overlap(self):
+        def synthetic(pid, exe, duration, ring, meta, running):
+            self.add(41)
+            while running():
+                self.rec.ending.wait(.005)
+        self.backend.side_effect = synthetic
+        with self.rec:
+            self.rec.control("pre", 1)
+            self.markers()
+            self.assertTrue(self.rec.wait("pre").exists())
+            self.assertTrue(self.rec.wait("test").exists())
+        self.assertFalse(self.ring.parts)
+        self.assertEqual(self.backend.call_count, 1)
+
+    def test_ended_native_session_or_wrong_process(self):
+        result = Path(self.live["hellforge_run"])/"result.json"
+        result.write_text(json.dumps(dict(gamePid=123, completedUtc=None)))
+        self.rec._check()
+        for state in (dict(gamePid=123, completedUtc="ended"), dict(gamePid=234)):
+            result.write_text(json.dumps(state))
+            with self.assertRaises(RuntimeError):
+                sc.binding(self.manifest, self.paths)
+
+    def test_input_during_stream_discards_pending_capture(self):
+        def synthetic(pid, exe, duration, ring, meta, running):
+            self.add(9)
+            while running():
+                self.rec.ending.wait(.005)
+        self.backend.side_effect = synthetic
+        with self.assertRaises(RuntimeError):
+            with self.rec:
+                self.rec.control("pending")
+                self.guard.return_value = False
+                self.assertTrue(self.rec.ending.wait(1))
+        self.assertFalse(self.ring.parts)
+        self.assertFalse(list(self.rec.output.rglob("*.wav")))
+
+    def test_false_or_unavailable_guard_blocks_start(self):
+        for response in (False, None):
+            self.guard.return_value = response
+            with self.assertRaises(RuntimeError):
+                with sc.Segments(self.manifest, self.paths, self.guard):
+                    self.fail()
+        self.backend.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

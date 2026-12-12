@@ -1,125 +1,232 @@
-"""Record the default Windows output loopback during an isolated lab scenario.
-
-Requires PyAudioWPatch. This captures the output mix, not a microphone or an
-application-isolated stream; unrelated output must be excluded during review.
-"""
+"""Session-bound Windows process loopback. Never opens a microphone or desktop endpoint."""
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
+import multiprocessing
+import os
 from pathlib import Path
+import re
+import tempfile
 import time
+import uuid
 import wave
+from array import array
 
-import pyaudiowpatch as pa
+RATE = 48000
+SCOPE = "wasapi-process-tree"
+FIELDS = ("session", "pid", "run", "hellforge_run")
 
-import holistic_qa as qa
 
-
-def record(label: str, seconds: int) -> Path:
-    if not label or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in label):
-        raise ValueError('Invalid recording label')
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 1 <= seconds <= 120:
-        raise ValueError('Recording duration must be 1..120 seconds')
+def active():
+    import holistic_qa as qa
     manifest = qa.active()
-    output = Path(manifest['run'])/'audio'
-    output.mkdir(exist_ok=True)
-    path = output/(label+'.wav')
-    sidecar = path.with_suffix('.json')
-    if path.exists() or sidecar.exists():
-        raise ValueError('Recording already exists')
-    frames, statuses, callback_errors = 0, [], []
-    started = datetime.now(timezone.utc).isoformat()
-    started_clock = time.monotonic()
-    metadata = {'startedUtc': started, 'session': manifest['session'],
-                'scope': 'default-output-mix', 'requestedSeconds': seconds,
-                'status': 'recording', 'frames': 0, 'callbackStatuses': statuses,
-                'callbackErrors': callback_errors}
-    # Reserve the evidence name before opening a device; never replace an orphan
-    # sidecar or another recorder's WAV. A failed recording retains both artifacts.
-    with sidecar.open('x', encoding='utf-8') as output_metadata:
-        json.dump(metadata, output_metadata)
+    if (manifest.get("profile") != "clonedivers-armory" or type(manifest.get("pid")) is not int
+            or not 0 < manifest["pid"] < 2**32 or not all(manifest.get(k) for k in FIELDS)):
+        raise RuntimeError("No isolated lab session")
+    if (manifest.get("target") != "hellforge" or manifest.get("preset") != "private"
+            or manifest.get("privacy") != "invite" or qa.hellforge.copy_games(qa.paths()) != [manifest["pid"]]):
+        raise RuntimeError("Expected one private QA game in the bound installation")
+    return {**{k: manifest[k] for k in FIELDS}, "game": str(qa.FORGE / "game/bin/helldivers2.exe")}
 
-    def check_session() -> None:
-        current = qa.active()
-        if any(current.get(key) != manifest.get(key)
-               for key in ('session', 'pid', 'run', 'hellforge_run')):
-            raise RuntimeError('Recording session changed')
 
+def publish(path, value, *, replace=False):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as f:
+        tmp = Path(f.name)
+        json.dump(value, f, indent=2)
     try:
-        with pa.PyAudio() as host:
-            device = host.get_default_wasapi_loopback()
-            if not device.get('isLoopbackDevice'):
-                raise RuntimeError('Refusing a non-loopback recording device')
-            rate, channels = int(device['defaultSampleRate']), int(device['maxInputChannels'])
-            if rate <= 0 or channels <= 0 or rate != device['defaultSampleRate'] or channels != device['maxInputChannels']:
-                raise ValueError('Invalid loopback PCM format')
-            metadata.update(device=device['name'], rate=rate, channels=channels)
-            with path.open('xb') as output_wave, wave.open(output_wave, 'wb') as wav:
-                wav.setparams((channels, 2, rate, 0, 'NONE', 'not compressed'))
-                def callback(data, count, timing, status):
-                    nonlocal frames
-                    try:
-                        if not isinstance(count, int) or count < 0 or not isinstance(data, bytes) or len(data) != count*channels*2:
-                            raise RuntimeError('PCM callback byte count differs from frame count')
-                        wav.writeframesraw(data)
-                        frames += count
-                        if status:
-                            statuses.append(status)
-                        return None, pa.paContinue
-                    except Exception as error:
-                        callback_errors.append(f'{type(error).__name__}: {error}')
-                        return None, pa.paAbort
-                check_session()
-                metadata['streamOpenRequestedUtc'] = datetime.now(timezone.utc).isoformat()
-                with host.open(format=pa.paInt16, channels=channels, rate=rate,
-                               input=True, input_device_index=device['index'],
-                               frames_per_buffer=1024, stream_callback=callback) as stream:
-                    def check_stream() -> None:
-                        if callback_errors:
-                            raise RuntimeError('PCM callback failed: ' + callback_errors[0])
-                        if not stream.is_active():
-                            raise RuntimeError('Loopback stream stopped before recording completed')
-                    print(f'Recording output loopback for {seconds}s: {path}', flush=True)
-                    end = time.monotonic()+seconds
-                    while time.monotonic() < end:
-                        check_session()
-                        check_stream()
-                        time.sleep(min(.25, max(0, end-time.monotonic())))
-                    # Include the final poll interval; exiting the context will
-                    # normally stop the stream, so do not check activity after it.
-                    check_stream()
-            # Streams and WAV headers have finalized before success is declared.
-            check_session()
-            if callback_errors:
-                raise RuntimeError('PCM callback failed: ' + callback_errors[0])
-            if frames == 0:
-                raise RuntimeError('No output audio was captured')
-            with wave.open(str(path), 'rb') as saved:
-                if saved.getnframes() != frames:
-                    raise RuntimeError('Final WAV frame count differs from captured PCM')
-        check_session()
-        metadata['status'] = 'complete'
-    except BaseException as error:
-        metadata.update(status='failed', error=f'{type(error).__name__}: {error}')
+        if replace:
+            tmp.replace(path)
+        else:
+            os.link(tmp, path)  # Atomic create, never truncate a prior run.
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def identify(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def audio_metrics(path):
+    with wave.open(str(path), "rb") as saved:
+        if (saved.getframerate(), saved.getnchannels(), saved.getsampwidth()) != (RATE, 2, 2):
+            raise ValueError("Expected 48 kHz PCM16 stereo")
+        frames = peak = clipped = 0
+        while frames < saved.getnframes():
+            # Short blocks keep the interpreter available to concurrent WASAPI polling.
+            pcm = array("h", saved.readframes(RATE // 4))
+            if not pcm or len(pcm) % 2:
+                raise ValueError("Missing or truncated audio")
+            frames += len(pcm) // 2
+            peak = max(peak, max(pcm), -min(pcm))
+            clipped += pcm.count(32767) + pcm.count(-32768)
+        if not frames:
+            raise ValueError("Missing or truncated audio")
+    return dict(peak=peak, clipped=clipped, frames=frames, sha256=identify(path))
+
+
+def validate(path, meta, session):
+    if (meta.get("scope") != SCOPE or any(meta.get(k) != session[k] for k in FIELDS)
+            or Path(meta["image"]) != Path(session["game"])):
+        raise ValueError("Wrong recording PID, session or route")
+    measured = audio_metrics(path)
+    if not meta["packets"] or measured["peak"] <= 2:
+        raise ValueError("Silent or unavailable process route")
+    if (meta["rate"] != RATE or meta["channels"] != 2 or meta["frames"] != measured["frames"] or measured["frames"] != RATE * meta["requestedSeconds"]
+            or abs((meta["stopNs"] - meta["startNs"]) / 1e9 - meta["requestedSeconds"]) > .25
+            or meta["timestampErrors"] or meta["discontinuities"]):
+        raise ValueError("Timing, frame count or discontinuity error")
+    if any((a != 0 and b != measured["frames"]) or not 0 <= a < b <= measured["frames"]
+           or b - a > RATE // 10 for a, b in meta["gaps"]):
+        raise ValueError("Missing capture interval")
+    if "sha256" in meta and measured["sha256"] != meta["sha256"]:
+        raise ValueError("Recording changed after capture")
+    return measured
+
+
+def worker(pipe, session, seconds, path):
+    details = {}
+    try:
+        import process_loopback
+        process_loopback.record(session["pid"], session["game"], seconds, path, details)
+    except BaseException as exc:
+        details["error"] = f"{type(exc).__name__}: {exc}"
+    pipe.send(details)
+    pipe.close()
+
+
+def capture(session, seconds, path):
+    # Keep COM activation local to one process. The parent checks the live QA
+    # session independently of the time-sensitive packet reader.
+    ctx = multiprocessing.get_context("spawn")
+    receive, send = ctx.Pipe(duplex=False)
+    process = ctx.Process(target=worker, args=(send, session, seconds, path))
+    process.start()
+    send.close()
+    try:
+        deadline = time.monotonic() + seconds + 15
+        while not receive.poll(.25):
+            if active() != session:
+                raise RuntimeError("Recording session changed")
+            if time.monotonic() > deadline:
+                raise TimeoutError("Process loopback deadline")
+        result = receive.recv()
+        process.join(3)
+        if process.exitcode != 0:
+            raise RuntimeError("Process loopback helper failed")
+        return result
+    finally:
+        receive.close()
+        if process.is_alive():
+            process.terminate()
+            process.join()
+
+
+def record(label: str, seconds: int, *, kind="continuous") -> Path:
+    if not re.fullmatch("[a-zA-Z0-9_-]{1,80}", label) or kind not in ("continuous", "triggered"):
+        raise ValueError("Invalid recording label or kind")
+    if type(seconds) is not int or not 1 <= seconds <= 120:
+        raise ValueError("Recording duration must be 1..120 seconds")
+    session = active()
+    output = Path(session["run"]) / "audio"
+    output.mkdir(exist_ok=True)
+    path = output / (label + ".wav")
+    sidecar = path.with_suffix(".json")
+    if path.exists() or sidecar.exists():
+        raise ValueError("Recording already exists")
+    tag = uuid.uuid4().hex
+    meta = dict(session, scope=SCOPE, captureId=tag, kind=kind, requestedSeconds=seconds,
+                startedUtc=datetime.now(timezone.utc).isoformat(), status="recording", frames=0,
+                callbackStatuses=[], callbackErrors=[])
+    publish(sidecar, meta)
+    try:
+        scratch = output / tag
+        scratch.mkdir()
+        partial = scratch / "capture.partial.wav"
+        if active() != session:
+            raise RuntimeError("Recording session changed")
+        meta.update(capture(session, seconds, partial))
+        if "error" in meta:
+            raise RuntimeError(meta["error"])
+        if active() != session:
+            raise RuntimeError("Recording session changed")
+        meta.update(validate(partial, meta, session))
+        os.link(partial, path)
+        partial.unlink()
+        meta.update(status="complete", capturedSeconds=meta["frames"]/RATE,
+                    elapsedMonotonicSeconds=(meta["stopNs"] - meta["startNs"])/1e9)
+    except BaseException as exc:
+        meta.update(status="failed", error=f"{type(exc).__name__}: {exc}")
         raise
     finally:
-        metadata.update(frames=frames, finishedUtc=datetime.now(timezone.utc).isoformat(),
-                        elapsedMonotonicSeconds=time.monotonic()-started_clock)
-        if metadata.get('rate'):
-            metadata['capturedSeconds'] = frames/metadata['rate']
-        qa.save(sidecar, metadata)
+        meta["finishedUtc"] = datetime.now(timezone.utc).isoformat()
+        publish(sidecar, meta, replace=True)
     return path
 
 
-if __name__ == '__main__':
+def mark(label, event, item, item_type, screenshot=False):
+    """Bind a live observation to a capture. Does not send input to the game."""
+    if not re.fullmatch("[a-zA-Z0-9_-]{1,80}", label) or event not in ("identity", "trigger", "effect", "stop"):
+        raise ValueError("Invalid recording or event label")
+    session = active()
+    folder = Path(session["run"]) / "audio"
+    meta = json.loads((folder / (label + ".json")).read_text())
+    if meta["status"] != "recording" or any(meta[k] != session[k] for k in FIELDS):
+        raise RuntimeError("No matching active capture")
+    dest = folder / meta["captureId"]
+    row = dict(event=event, item=item, itemType=item_type, timeNs=time.perf_counter_ns(),
+               captureId=meta["captureId"], pid=session["pid"], session=session["session"])
+    if screenshot or event in ("identity", "effect"):
+        import holistic_qa as qa
+        image = dest / (uuid.uuid4().hex + ".png")
+        qa.capture.shoot(session["pid"], image)
+        row.update(image=image.name, sha256=identify(image), imageNs=time.perf_counter_ns())
+    if active() != session or json.loads((folder / (label + ".json")).read_text())["status"] != "recording":
+        raise RuntimeError("Observation session changed or capture finished")
+    publish(dest / (event + ".json"), row)
+    return row
+
+
+def timeline(path, expected_item, expected_type):
+    meta = json.loads(path.with_suffix(".json").read_text())
+    if meta["status"] != "complete" or not re.fullmatch("[a-f0-9]{32}", meta["captureId"]):
+        raise ValueError("Incomplete capture")
+    validate(path, meta, meta)
+    dest = path.parent / meta["captureId"]
+    marks = {}
+    for event in ("identity", "trigger", "effect", "stop"):
+        row = json.loads((dest / (event + ".json")).read_text())
+        if (row["event"] != event or row["item"] != expected_item or row["itemType"] != expected_type
+                or any(row[k] != meta[k] for k in ("captureId", "pid", "session"))):
+            raise ValueError("Wrong item, event or recording")
+        if event in ("identity", "effect") or "image" in row:
+            if (Path(row["image"]).name != row["image"] or identify(dest / row["image"]) != row["sha256"]
+                    or not row["timeNs"] <= row["imageNs"] <= meta["stopNs"]):
+                raise ValueError("Visual identity evidence is missing or changed")
+        offset = (row["timeNs"] - meta["startNs"]) / 1e9
+        if not 0 <= offset < meta["frames"]/RATE or any(a <= offset*RATE < b for a, b in meta["gaps"]):
+            raise ValueError("Observation outside audio or inside a capture gap")
+        marks[event] = offset
+    if not marks["identity"] <= marks["trigger"] <= marks["effect"] < marks["stop"]:
+        raise ValueError("Invalid event order")
+    return marks
+
+
+if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('label')
-    parser.add_argument('--seconds', type=int, default=30)
+    parser.add_argument("label")
+    parser.add_argument("--seconds", type=int, default=30)
+    parser.add_argument("--kind", choices=["continuous", "triggered"], default="continuous")
+    parser.add_argument("--mark", choices=["identity", "trigger", "effect", "stop"])
+    parser.add_argument("--item")
+    parser.add_argument("--item-type", type=int)
     args = parser.parse_args()
-    if not args.label or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in args.label):
-        parser.error('Invalid recording label')
-    if not 1 <= args.seconds <= 120:
-        parser.error('Recording duration must be 1..120 seconds')
-    print(record(args.label, args.seconds))
+    if args.mark:
+        if not args.item or args.item_type is None:
+            parser.error("Markers require --item and --item-type")
+        print(mark(args.label, args.mark, args.item, args.item_type))
+    else:
+        print(record(args.label, args.seconds, kind=args.kind))

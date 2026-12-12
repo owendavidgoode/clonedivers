@@ -170,7 +170,7 @@ def stage_view(cat: dict, cat_sha: str, mode: str, tier: str, opts_dict: dict[st
     active_opts = {k for k, v in opts_dict.items() if v}
     selected = [e for e in cat["pack"]["files"] if selected_entry(e, tier, mode, active_opts)]
     if launcher_names:
-        selected = V.effective_entries(selected)
+        selected = V.selection_entries(cat["pack"], tier, mode, active_opts)
     assert len({e["name"] for e in selected}) == len(selected)
 
     export_files = []
@@ -261,6 +261,8 @@ def main() -> int:
     parser.add_argument("--native-index", type=Path, required=True)
     parser.add_argument("--blob-root", type=Path, action="append", default=[])
     parser.add_argument("--peak-cache", type=Path, help="Existing SHA256 to decoded 16-bit peak cache")
+    parser.add_argument("--audit-routing", action="store_true",
+                        help="Audit actual emitted launcher views and record ordered Wwise routes")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if not __debug__:
@@ -1218,6 +1220,16 @@ def main() -> int:
                 for tier in ("full", "lighter")
             ]
             save_json(folder / "launcher" / "views.json", launcher_views)
+        if args.audit_routing:
+            reports = []
+            for tier in ("full", "lighter"):
+                view = (folder / "launcher" if mode == "empire" else folder) / tier
+                receipt = V.R.verify_launcher_export(path, view, V.selection_entries)
+                audit = V.verify_staged_folder(view, baseline, PEAK_CACHE_PATH, output / "routes")
+                reports.append({"selection": receipt, "audit": audit})
+            save_json(folder / "staged-routing.json", reports)
+            if not all(row["audit"]["passed"] for row in reports):
+                raise ValueError(f"Invalid audio routing in {folder}")
         save_json(folder / "summary.json", {
             "version": catalog["pack"]["version"], "releaseTag": plan["releaseTag"],
             "catalogPath": str(path), "catalogSha256": digest, "newDeltaBlobCount": plan["newBlobCount"],

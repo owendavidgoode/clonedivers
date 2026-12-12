@@ -1,179 +1,153 @@
-"""Recorder evidence tests with a fake device; never opens Windows audio."""
-import importlib.util
+"""Offline process recorder controls. Never loads WASAPI, the game, or the QA harness."""
 import json
 from pathlib import Path
 import sys
 import tempfile
-import types
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 import wave
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import record_game_audio as recorder
+
 
 class RecorderEvidence(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.folder = Path(self.temp.name)
-        self.manifest = {'run': str(self.folder), 'session': 'original', 'pid': 10,
-                         'hellforge_run': 'original-backend'}
-        self.clock = 0.0
-        self.payload = b'\x01\x00' * 8
-        self.count = 4
-        self.device = {'isLoopbackDevice': True, 'name': 'fake output',
-                       'defaultSampleRate': 44100, 'maxInputChannels': 2, 'index': 1}
-        self.opened = 0
-        self.stop_at = None
-        self.stream_exited = False
-        self.activity_checks = 0
-        owner = self
-        class Stream:
-            def __enter__(self):
-                owner.callback(owner.payload, owner.count, {}, 0)
-                return self
-            def __exit__(self, *args):
-                owner.stream_exited = True
-                return False
-            def is_active(self):
-                if owner.stream_exited:
-                    raise AssertionError('Stream activity checked after context exit')
-                owner.activity_checks += 1
-                return owner.stop_at is None or owner.clock < owner.stop_at
-        class Host:
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                return False
-            def get_default_wasapi_loopback(self):
-                return owner.device
-            def open(self, **kwargs):
-                owner.opened += 1
-                owner.callback = kwargs['stream_callback']
-                return Stream()
-        self.pa = types.SimpleNamespace(PyAudio=Host, paInt16=8, paContinue=0, paAbort=2)
-        spec = importlib.util.spec_from_file_location('fake_device_recorder', Path(__file__).with_name('record_game_audio.py'))
-        self.recorder = importlib.util.module_from_spec(spec)
-        with mock.patch.dict(sys.modules, {'pyaudiowpatch': self.pa}):
-            spec.loader.exec_module(self.recorder)
-        def save(path, value):
-            Path(path).write_text(json.dumps(value), encoding='utf-8')
-        for patch in (mock.patch.object(self.recorder.qa, 'active', return_value=self.manifest),
-                      mock.patch.object(self.recorder.qa, 'save', side_effect=save),
-                      mock.patch.object(self.recorder.time, 'monotonic', side_effect=lambda: self.clock),
-                      mock.patch.object(self.recorder.time, 'sleep', side_effect=self.advance)):
-            patch.start()
-            self.addCleanup(patch.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.session = dict(run=tmp.name, session="original", pid=10, hellforge_run="backend", game="game.exe")
+        self.folder = self.root / "audio"
+        self.path = self.folder / "test.wav"
+        self.payload = b"\x14\x00" * 96000
+        self.override = {}
+        self.active = self.enterContext(mock.patch.object(recorder, "active", return_value=self.session))
+        self.capture = self.enterContext(mock.patch.object(recorder, "capture", side_effect=self.fake_capture))
 
-    def advance(self, seconds):
-        self.clock += seconds
+    def fake_capture(self, session, seconds, path):
+        with wave.open(str(path), "wb") as w:
+            w.setparams((2, 2, 48000, 0, "NONE", "NONE"))
+            w.writeframes(self.payload)
+        details = dict(image="game.exe", pid=10, frames=48000, rate=48000, channels=2,
+                       startNs=1_000_000_000, stopNs=2_000_000_000, packets=100,
+                       timestampErrors=0, discontinuities=[], gaps=[])
+        details.update(self.override)
+        return details
 
-    def metadata(self):
-        return json.loads((self.folder / 'audio/test.json').read_text())
+    def read(self):
+        return json.loads(self.path.with_suffix(".json").read_text())
 
-    def test_success_metadata_matches_final_wav(self):
-        path = self.recorder.record('test', 1)
-        with wave.open(str(path)) as stream:
-            self.assertEqual(stream.getnframes(), self.metadata()['frames'])
-        self.assertEqual(self.metadata()['status'], 'complete')
-        self.assertEqual(self.metadata()['scope'], 'default-output-mix')
+    def test_complete_and_reverify(self):
+        self.assertEqual(recorder.record("test", 1), self.path)
+        meta = self.read()
+        self.assertEqual(meta["scope"], "wasapi-process-tree")
+        self.assertEqual(meta["status"], "complete")
+        self.assertEqual(meta["kind"], "continuous")
+        with wave.open(str(self.path)) as stream:
+            self.assertEqual(stream.getnframes(), meta["frames"])
+        recorder.record("triggered", 1, kind="triggered")
+        other = json.loads((self.folder / "triggered.json").read_text())
+        self.assertNotEqual(other["captureId"], meta["captureId"])
+        self.assertEqual(other["kind"], "triggered")
+        self.path.write_bytes(self.path.read_bytes()[:-4] + b"\x00"*4)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            recorder.validate(self.path, meta, self.session)
 
-    def test_stream_stopping_after_nonzero_samples_fails_with_partial_evidence(self):
-        self.stop_at = .25
-        with self.assertRaisesRegex(RuntimeError, 'Loopback stream stopped before recording completed'):
-            self.recorder.record('test', 1)
-        self.assertEqual(self.metadata()['status'], 'failed')
-        self.assertIn('Loopback stream stopped', self.metadata()['error'])
-        with wave.open(str(self.folder / 'audio/test.wav')) as stream:
-            self.assertEqual(stream.getnframes(), 4)
-            self.assertEqual(stream.getnframes(), self.metadata()['frames'])
+    def test_bad_labels_and_durations(self):
+        for label, seconds in [("../escape", 1), ("", 1), ("bad", 0), ("bad", True), ("bad", 121)]:
+            with self.assertRaises(ValueError):
+                recorder.record(label, seconds)
+        self.capture.assert_not_called()
 
-    def test_stop_in_final_poll_interval_is_not_misclassified_complete(self):
-        self.stop_at = .9
-        with self.assertRaisesRegex(RuntimeError, 'Loopback stream stopped'):
-            self.recorder.record('test', 1)
-        self.assertEqual(self.metadata()['status'], 'failed')
+    def test_preserve_wav_and_sidecar(self):
+        self.folder.mkdir()
+        for p in (self.path, self.path.with_suffix(".json")):
+            p.write_bytes(b"prior")
+            with self.assertRaises(ValueError):
+                recorder.record("test", 1)
+            self.assertEqual(p.read_bytes(), b"prior")
+            p.unlink()
+        self.capture.assert_not_called()
 
-    def test_normal_context_shutdown_is_not_an_early_stop(self):
-        self.recorder.record('test', 1)
-        self.assertTrue(self.stream_exited)
-        self.assertGreater(self.activity_checks, 0)
-        self.assertEqual(self.metadata()['status'], 'complete')
+    def test_competing_file_during_recording(self):
+        def race(*args):
+            self.path.write_bytes(b"prior")
+            return self.fake_capture(*args)
+        self.capture.side_effect = race
+        with self.assertRaises(FileExistsError):
+            recorder.record("test", 1)
+        self.assertEqual(self.path.read_bytes(), b"prior")
+        self.assertEqual(self.read()["status"], "failed")
 
-    def test_session_loss_preserves_partial_wav_and_failed_sidecar(self):
-        self.recorder.qa.active.side_effect = [self.manifest, self.manifest, RuntimeError('session ended')]
-        with self.assertRaisesRegex(RuntimeError, 'session ended'):
-            self.recorder.record('test', 1)
-        self.assertEqual(self.metadata()['status'], 'failed')
-        self.assertIn('session ended', self.metadata()['error'])
-        with wave.open(str(self.folder / 'audio/test.wav')) as stream:
-            self.assertEqual(stream.getnframes(), 4)
+    def test_untrusted_capture_rejected(self):
+        cases = ({"pid": 12}, {"image": "browser.exe"}, {"scope": "default-output-mix"},
+                 {"packets": 0}, {"frames": 12}, {"gaps": [[2000, 4000]]},
+                 {"discontinuities": [23]}, {"timestampErrors": 1}, {"stopNs": 0})
+        for i, changes in enumerate(cases):
+            self.override = changes
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                recorder.record(f"test{i}", 1)
+            self.assertFalse((self.folder / f"test{i}.wav").exists())
+            self.assertEqual(json.loads((self.folder / f"test{i}.json").read_text())["status"], "failed")
 
-    def test_replacement_session_is_not_attributed_to_original(self):
-        changed = dict(self.manifest, session='replacement')
-        self.recorder.qa.active.side_effect = [self.manifest] + [changed] * 10
-        with self.assertRaisesRegex(RuntimeError, 'session changed'):
-            self.recorder.record('test', 1)
-        self.assertEqual(self.metadata()['session'], 'original')
-        self.assertEqual(self.metadata()['status'], 'failed')
+    def test_silent_bus_and_empty_bus(self):
+        for i, data in enumerate((b"", bytes(192000))):
+            self.payload = data
+            with self.assertRaises(ValueError):
+                recorder.record(f"silent{i}", 1)
 
-    def test_short_callback_payload_cannot_claim_complete_frames(self):
-        self.payload = b'\x00' * 8  # Two actual stereo frames, callback claims four.
-        with self.assertRaisesRegex(RuntimeError, 'PCM'):
-            self.recorder.record('test', 1)
-        self.assertEqual(self.metadata()['status'], 'failed')
-        with wave.open(str(self.folder / 'audio/test.wav')) as stream:
-            self.assertEqual(stream.getnframes(), self.metadata()['frames'])
+    def test_no_route(self):
+        self.override = {"error": "activation unavailable"}
+        with self.assertRaisesRegex(RuntimeError, "activation unavailable"):
+            recorder.record("test", 1)
+        self.assertEqual(self.read()["status"], "failed")
+        self.assertFalse(self.path.exists())
 
-    def test_existing_sidecar_is_not_overwritten(self):
-        folder = self.folder / 'audio'
-        folder.mkdir()
-        (folder / 'test.json').write_text('prior evidence')
-        with self.assertRaises(ValueError):
-            self.recorder.record('test', 1)
-        self.assertEqual((folder / 'test.json').read_text(), 'prior evidence')
-        self.assertEqual(self.opened, 0)
+    def test_session_change_before_start_and_after_stop(self):
+        new = dict(self.session, session="other")
+        self.active.side_effect = [self.session, new]
+        with self.assertRaisesRegex(RuntimeError, "session changed"):
+            recorder.record("early", 1)
+        self.capture.assert_not_called()
+        self.active.side_effect = [self.session, self.session, new]
+        with self.assertRaisesRegex(RuntimeError, "session changed"):
+            recorder.record("test", 1)
+        self.assertEqual(self.read()["session"], "original")
+        self.assertEqual(self.read()["status"], "failed")
 
-    def test_non_loopback_device_is_rejected_before_stream_open(self):
-        self.device['isLoopbackDevice'] = False
-        with self.assertRaisesRegex(RuntimeError, 'non-loopback'):
-            self.recorder.record('test', 1)
-        self.assertEqual(self.opened, 0)
+    def marked(self, times=(1.1, 1.3, 1.5, 1.8)):
+        qa = SimpleNamespace(capture=SimpleNamespace(shoot=lambda pid, p: p.write_bytes(b"image")))
+        def observed(*args):
+            for event, t in zip(("identity", "trigger", "effect", "stop"), times):
+                with mock.patch.object(recorder.time, "perf_counter_ns", return_value=round(t * 1e9)):
+                    recorder.mark("test", event, "Relay", 22)
+            return self.fake_capture(*args)
+        with mock.patch.dict(sys.modules, {"holistic_qa": qa}):
+            self.capture.side_effect = observed
+            recorder.record("test", 1, kind="triggered")
 
-    def test_final_session_check_cannot_mark_a_switched_recording_complete(self):
-        self.recorder.time.sleep.side_effect = lambda _: self.advance(1)
-        changed = dict(self.manifest, hellforge_run='new-backend')
-        self.recorder.qa.active.side_effect = [self.manifest] * 3 + [changed]
-        with self.assertRaisesRegex(RuntimeError, 'session changed'):
-            self.recorder.record('test', 1)
-        self.assertEqual(self.metadata()['status'], 'failed')
-        self.assertEqual(self.metadata()['frames'], 4)
+    def test_visual_timing_and_wrong_item(self):
+        self.marked()
+        self.assertEqual(recorder.timeline(self.path, "Relay", 22)["trigger"], .3)
+        for args in [("Personal", 43), ("Relay", 43), ("Other", 22)]:
+            with self.assertRaisesRegex(ValueError, "Wrong item"):
+                recorder.timeline(self.path, *args)
+        next(self.folder.rglob("*.png")).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Visual"):
+            recorder.timeline(self.path, "Relay", 22)
 
-    def test_zero_audio_is_failed_with_metadata(self):
-        self.payload, self.count = b'', 0
-        with self.assertRaisesRegex(RuntimeError, 'No output audio'):
-            self.recorder.record('test', 1)
-        self.assertEqual(self.metadata()['status'], 'failed')
-        self.assertEqual(self.metadata()['frames'], 0)
+    def test_startup_padding_at_trigger_fails(self):
+        self.override = {"gaps": [[0, 1000]]}
+        self.marked((1.001, 1.01, 1.3, 1.8))
+        with self.assertRaisesRegex(ValueError, "gap"):
+            recorder.timeline(self.path, "Relay", 22)
 
-    def test_existing_wav_is_not_replaced(self):
-        folder = self.folder / 'audio'
-        folder.mkdir()
-        path = folder / 'test.wav'
-        path.write_bytes(b'prior audio')
-        with self.assertRaises(ValueError):
-            self.recorder.record('test', 1)
-        self.assertEqual(path.read_bytes(), b'prior audio')
-        self.assertEqual(self.opened, 0)
-
-    def test_invalid_format_and_direct_arguments_refuse_before_stream(self):
-        for label, seconds in [('../escape', 1), ('', 1), ('test', 0), ('test', 121)]:
-            with self.subTest(label=label, seconds=seconds), self.assertRaises(ValueError):
-                self.recorder.record(label, seconds)
-        self.device['maxInputChannels'] = 0
-        with self.assertRaisesRegex(ValueError, 'PCM format'):
-            self.recorder.record('test', 1)
-        self.assertEqual(self.opened, 0)
+    def test_reverse_timing(self):
+        self.marked((1.1, 1.7, 1.2, 1.9))
+        with self.assertRaisesRegex(ValueError, "order"):
+            recorder.timeline(self.path, "Relay", 22)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

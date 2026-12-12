@@ -32,6 +32,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
 
+import wwise_routes as R
+
 A = importlib.import_module("rebase-player-audio")
 B = importlib.import_module("hd2-bank-rebase")
 N = importlib.import_module("hd2-native-archives")
@@ -95,7 +97,7 @@ class NativeAudioBaseline:
         self.index: dict[str, list[dict[str, Any]]] = json.loads(native_index_path.read_text(encoding="utf-8"))
         self._res_cache: dict[tuple[int, int, int], bytes] = {}
         self.bank_names: dict[int, str] = {}
-        self.cross_bank_media_ids: set[int] | None = None
+        self.external_media: dict[int, dict[int, bytes]] = {}
 
         for k_str in self.index:
             rid_s, typ_s = k_str.split(".")
@@ -124,17 +126,24 @@ class NativeAudioBaseline:
             self._res_cache[ck] = raw
         return raw
 
-    def ensure_cross_bank_media_ids(self) -> set[int]:
-        if self.cross_bank_media_ids is not None:
-            return self.cross_bank_media_ids
-        mids: set[int] = set()
-        for k_str in self.index:
-            rid_s, typ_s = k_str.split(".")
-            if int(typ_s, 16) == BANK:
-                braw = self.resource(int(rid_s, 16), BANK, 0)
-                mids.update(A.media(A.chunks(braw)).keys())
-        self.cross_bank_media_ids = mids
-        return mids
+    def external_owners(self, ids: set[int]) -> None:
+        """Only index referenced DIDX entries. A shadowed native bank cannot supply media."""
+        missing = ids - self.external_media.keys()
+        if not missing:
+            return
+        self.external_media.update({mid: {} for mid in missing})
+        for key in self.index:
+            rid, kind = (int(k, 16) for k in key.split("."))
+            if kind != BANK:
+                continue
+            chunks = A.chunks(self.resource(rid, BANK))
+            for mid, off, count in struct.iter_unpack("<III", chunks.get(b"DIDX", b"")):
+                if mid in missing:
+                    raw = chunks[b"DATA"][off:off + count]
+                    if len(raw) != count or not count:
+                        raise ValueError(f"Invalid native media range: {mid}")
+                    self.external_media[mid][rid] = raw
+
 
 
 def enumerate_180_selectors(is_empire: bool) -> list[tuple[str, str, set[str]]]:
@@ -178,7 +187,7 @@ def entry_selected(entry: dict[str, Any], tier: str, mode: str, opts: set[str]) 
     return True
 
 
-def effective_entries(active: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def effective_entries(active: list[dict[str, Any]], *, empire: bool = False) -> list[dict[str, Any]]:
     """Mirror Pack.EffectiveFiles for the selected archive, including companions."""
     pattern = re.compile(r"(9ba626afa44a3aa3\.patch_)(\d+)(\.stream|\.gpu_resources)?")
     parsed = []
@@ -187,9 +196,28 @@ def effective_entries(active: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not match:
             raise ValueError(f"Unexpected catalog entry {entry['name']}")
         parsed.append((entry, int(match[2]), match[3] or ""))
+    # ResolveSelectionFromFeeds pre-prunes the Empire manifest. EffectiveFiles
+    # sees every remaining entry selected and returns the original slot names.
+    if empire:
+        return [dict(entry) for entry in active]
     ranks = {original: rank for rank, original in enumerate(sorted({x[1] for x in parsed}))}
     return [dict(entry, name=f"9ba626afa44a3aa3.patch_{ranks[number]}{suffix}")
             for entry, number, suffix in parsed]
+
+
+def selection_entries(pack, tier, mode, opts):
+    enabled = set(opts)
+    if mode != "commandos":
+        enabled.discard("commandos")
+    if pack.get("combinedRoster") and mode != "empire":
+        enabled.add("aimpoints")
+    selected = [f for f in pack["files"] if entry_selected(f, tier, mode, enabled)]
+    return effective_entries(selected, empire=mode == "empire")
+
+
+def selection_digest(files):
+    return sha256_bytes("".join(f"{f['name']}\t{f['size']}\t{f['sha256']}\n"
+                                for f in sorted(files, key=lambda row: row["name"])).encode())
 
 
 def resolve_blob_index(needed: dict[str, int], blob_roots: list[Path]) -> dict[str, Path]:
@@ -242,8 +270,10 @@ def audit_audio_stack(
     baseline: NativeAudioBaseline,
     peak_cache_path: Path | None,
     require_helldiver_standard_vo_custom: bool = True,
+    route_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Audit one complete ordered patch stack of (patch_name, main_path, stream_path_or_None, gpu_size, stream_size_override)."""
+    routing = R.Routing()
     dsar_errors: list[dict[str, Any]] = []
     stream_wrapper_errors: list[dict[str, Any]] = []
     codec_or_size_errors: list[dict[str, Any]] = []
@@ -274,6 +304,9 @@ def audit_audio_stack(
         rows = list(ROW.iter_unpack(main_bytes[72 + nt * 32 : 72 + nt * 32 + nf * 80]))
         for r in rows:
             rid, typ = r[0], r[1]
+            if typ in (DEP, BANK, STREAM):
+                routing.owner({BANK: "bank", DEP: "dependency", STREAM: "stream"}[typ], rid, pname,
+                              main_bytes[r[2]:r[2] + r[7]])
             if typ == BANK:
                 if r[8] != 0 or r[9] != 0:
                     dsar_errors.append({"patch": pname, "bank": f"{rid:016x}", "issue": "non-zero bank companion size"})
@@ -306,11 +339,20 @@ def audit_audio_stack(
         by_stream_file[sp].append((sid, off, ln))
 
     for sp, items in by_stream_file.items():
+        # Two different entries must not partially alias a stream extent.
+        prev = None
+        for sid, off, ln in sorted(items, key=lambda x: x[1]):
+            if prev and off < prev[1] and (off, off + ln) != prev:
+                raise ValueError(f"Overlapping Wwise stream {sid:016x}")
+            prev = (off, off + ln)
         with sp.open("rb") as f:
             for sid, off, ln in sorted(items, key=lambda x: x[1]):
                 f.seek(off)
                 raw = f.read(ln)
+                if len(raw) != ln:
+                    raise ValueError(f"Truncated winning stream {sid:016x}")
                 stream_hashes[sid] = sha256_bytes(raw)
+                routing.owners[f"stream/{sid:016x}"][-1].append(stream_hashes[sid])
                 stream_headers[sid] = raw[:256]
                 whole_wems.append(raw)
 
@@ -326,9 +368,20 @@ def audit_audio_stack(
     stock_parsed: dict[int, tuple[dict[bytes, bytes], dict[int, bytes], dict[str, Any]]] = {}
 
     for bid, (pname, braw) in winning_banks.items():
+        if bid in winning_deps or hasattr(baseline, "has_resource") and baseline.has_resource(bid, DEP):
+            dep = winning_deps[bid][1] if bid in winning_deps else baseline.resource(bid, DEP)
+            dep_name = dep[8:].rstrip(b"\0").decode("utf-8")
+            if (len(dep) < 9 or struct.unpack_from("<I", dep, 4)[0] != len(dep) - 8
+                    or murmur64(dep_name) != bid or struct.unpack_from("<Q", braw, 8)[0] != bid):
+                raise ValueError(f"Invalid bank identity or dependency for {bid:016x} in {pname}")
+        elif isinstance(baseline, NativeAudioBaseline):
+            raise ValueError(f"No dependency for {bid:016x}")
         ch = A.chunks(braw)
+        R.check_media_ranges(ch)
         nm = A.media(ch)
         ng = B.parse_hirc_v154(ch.get(b"HIRC", bytes(4)))
+        if len({(kind, oid) for _, kind, oid, _ in ng["objects_list"]}) != len(ng["objects_list"]):
+            raise ValueError(f"Duplicate hierarchy object in {bid:016x}")
         parsed_banks[bid] = (pname, ch, nm, ng)
         include_embedded(nm, ng)
 
@@ -339,6 +392,29 @@ def audit_audio_stack(
         stock_parsed[bid] = (sch, sm, sg)
         include_embedded(sm, sg)
 
+    external_ids = set()
+    fallback = {}
+    for bid, (_, _, media, graph) in parsed_banks.items():
+        for sound in graph["sounds_by_oid"].values():
+            if sound["plugin"] & 15 != 1:
+                continue
+            src = sound["src_id"]
+            if sound["stype"] == 0:
+                if src not in media and sound["cache_id"] not in media:
+                    external_ids.add(src)
+            elif sound["stype"] in (1, 2):
+                sid = murmur64(("content/audio/us/" if sound["bits"] & 1 else "content/audio/") + str(src))
+                if sid not in winning_streams and sid not in fallback and baseline.has_resource(sid, STREAM):
+                    fallback[sid] = baseline.resource(sid, STREAM, 1)
+                    whole_wems.append(fallback[sid])
+    if external_ids:
+        baseline.external_owners(external_ids)
+    externals = {}
+    for mid in external_ids:
+        owners = {bid: raw for bid, raw in baseline.external_media[mid].items() if bid not in parsed_banks}
+        owners.update({bid: media[mid] for bid, (_, _, media, _) in parsed_banks.items() if mid in media})
+        externals[mid] = owners
+        whole_wems.extend(owners.values())
     peaks = B.precompute_wem_peaks(whole_wems, cache_path=peak_cache_path, workers=6, max_bytes=None)
     missing_peaks = {sha256_bytes(raw) for raw in whole_wems} - peaks.keys()
     whole_wems.clear()
@@ -348,8 +424,8 @@ def audit_audio_stack(
     def _stream_header_and_len(sid: int) -> tuple[bytes | None, int, bool]:
         if sid in winning_streams:
             return stream_headers[sid], winning_streams[sid][3], True
-        if baseline.has_resource(sid, STREAM):
-            raw = baseline.resource(sid, STREAM, 1)
+        if sid in fallback:
+            raw = fallback[sid]
             return raw, len(raw), False
         return None, 0, False
 
@@ -367,7 +443,9 @@ def audit_audio_stack(
 
         # Verify every CAkSound codec, size, prefetch prefix, and stream resolution
         sound_state: dict[int, str] = {}  # oid -> CUST_AUD | VAN_AUD | SILENT_MUTE | NON_MEDIA
+        sound_routes = {}
         for oid, s in ng["sounds_by_oid"].items():
+            route = sound_routes[oid] = {"source": s["src_id"], "cache": s["cache_id"], "type": s["stype"]}
             plg = s["plugin"]
             if (plg & 0xF) != 1:
                 sound_state[oid] = "NON_MEDIA"
@@ -385,6 +463,7 @@ def audit_audio_stack(
             if st == 0:
                 if ek in nm:
                     w = nm[ek]
+                    route.update(embedded=ek, sha256=sha256_bytes(w))
                     if s["mem_size"] != len(w):
                         codec_or_size_errors.append(
                             {"bank": bname, "patch": pname, "sound": oid, "issue": f"stype0 size {s['mem_size']}!={len(w)}"}
@@ -399,7 +478,7 @@ def audit_audio_stack(
                     stk_w = sm.get(cek)
                     if B.is_silent_wem(w, peaks):
                         if stk_w is not None and B.is_silent_wem(stk_w, peaks):
-                            sound_state[oid] = "VAN_AUD"
+                            sound_state[oid] = "STOCK_SILENT"
                         else:
                             sound_state[oid] = "SILENT_MUTE"
                     elif stk_w is not None and w == stk_w:
@@ -408,11 +487,22 @@ def audit_audio_stack(
                         sound_state[oid] = "CUST_AUD"
                 else:
                     # Cross-bank embedded reference (e.g. foley_player_surface_media_*)
-                    if src_id not in baseline.ensure_cross_bank_media_ids():
-                        codec_or_size_errors.append(
-                            {"bank": bname, "patch": pname, "sound": oid, "issue": f"missing embedded media {src_id}"}
-                        )
-                    sound_state[oid] = "VAN_AUD"
+                    owners = externals.get(src_id, {})
+                    payloads = {sha256_bytes(w) for w in owners.values()}
+                    if len(payloads) != 1:
+                        codec_or_size_errors.append({"bank": bname, "patch": pname, "sound": oid,
+                                                     "issue": f"missing or competing external embedded media {src_id}"})
+                        sound_state[oid] = "SILENT_MUTE"
+                        continue
+                    w = next(iter(owners.values()))
+                    if B.wem_plugin_for_payload(w) != plg:
+                        codec_or_size_errors.append({"bank": bname, "sound": oid, "issue": "external media codec"})
+                    route.update(externalBanks=sorted(f"{k:016x}" for k in owners), sha256=sha256_bytes(w))
+                    original = w in baseline.external_media[src_id].values()
+                    if B.is_silent_wem(w, peaks):
+                        sound_state[oid] = "STOCK_SILENT" if original else "SILENT_MUTE"
+                    else:
+                        sound_state[oid] = "VAN_AUD" if original else "CUST_AUD"
 
             elif st in (1, 2):
                 prefix_dir = "content/audio/us/" if (s["bits"] & 1) else "content/audio/"
@@ -452,18 +542,23 @@ def audit_audio_stack(
                                 {"bank": bname, "patch": pname, "sound": oid, "media": src_id, "issue": "stype1 prefetch != stream prefix"}
                             )
 
+                route.update(stream=f"{sid:016x}", owner=winning_streams[sid][0] if is_mod_st else "native",
+                             sha256=stream_hashes[sid] if is_mod_st else sha256_bytes(hdr_or_raw))
                 if not is_mod_st:
-                    sound_state[oid] = "VAN_AUD"
+                    sound_state[oid] = "STOCK_SILENT" if B.is_silent_wem(hdr_or_raw, peaks) else "VAN_AUD"
                     continue
                 digest = stream_hashes[sid]
                 stk_raw = baseline.resource(sid, STREAM, 1) if baseline.has_resource(sid, STREAM) else None
                 if stk_raw is not None and len(stk_raw) == ext_len and sha256_bytes(stk_raw) == digest:
-                    sound_state[oid] = "VAN_AUD"
+                    sound_state[oid] = "STOCK_SILENT" if peaks[digest] <= B.SILENT_PEAK_THRESHOLD else "VAN_AUD"
                 elif peaks[digest] <= B.SILENT_PEAK_THRESHOLD:
                     silent_in_stock = stk_raw is not None and B.is_silent_wem(stk_raw, peaks)
-                    sound_state[oid] = "VAN_AUD" if silent_in_stock else "SILENT_MUTE"
+                    sound_state[oid] = "STOCK_SILENT" if silent_in_stock else "SILENT_MUTE"
                 else:
                     sound_state[oid] = "CUST_AUD"
+
+            else:
+                raise ValueError(f"Unknown sound type {st} for {bname}/{oid}")
 
         # Helldiver_Standard_VO strict 100% custom audible check
         if require_helldiver_standard_vo_custom and bid == HELLDIVER_STANDARD_VO_ID:
@@ -492,9 +587,11 @@ def audit_audio_stack(
                 if "SILENT_MUTE" in states and "CUST_AUD" not in states:
                     muted_branches.append({"bank": bname, "patch": pname, "container": parent, "child": child})
 
+        event_rows = {}
         for ev_id in sorted(ng["events"].keys() | sg["events"].keys()):
             lvs = B.event_media_sounds(ev_id, ng["events"], ng["play_actions"], ng["children_of"], ng["sounds_by_oid"])
 
+            event_rows[ev_id] = lvs
             # Determine whether stock 25480438 event had >= 1 audible leaf
             if ev_id in sg["events"]:
                 c_lvs = B.event_media_sounds(ev_id, sg["events"], sg["play_actions"], sg["children_of"], sg["sounds_by_oid"])
@@ -532,6 +629,8 @@ def audit_audio_stack(
                         {"bank": bname, "patch": pname, "event": f"0x{ev_id:08x}", "leaves": len(lvs), "silent": n_sil}
                     )
 
+        routing.bank(bid, bname, pname, ng, sound_routes, sound_state, event_rows)
+
     passed = not (
         dsar_errors
         or stream_wrapper_errors
@@ -544,6 +643,9 @@ def audit_audio_stack(
     )
     return {
         "label": label,
+        "routing": routing.report(route_dir),
+        "nativeStreamsDecoded": len(fallback),
+        "crossBankMediaDecoded": len(externals),
         "passed": passed,
         "patchesAudited": len(patch_triplets),
         "winningBanksAudited": len(parsed_banks),
@@ -577,10 +679,14 @@ def verify_catalog(
     blob_roots: list[Path],
     baseline: NativeAudioBaseline,
     peak_cache_path: Path | None,
+    route_dir: Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.time()
     doc = json.loads(catalog_path.read_text(encoding="utf-8"))
+    if doc["pack"]["gameBuild"] != "25480438":
+        raise ValueError("Wrong native game build")
     entries = doc["pack"]["files"]
+    selection_hashes = {}
     is_empire = any("empire" in e["modes"] for e in entries)
     base_patch_num = 1000 if is_empire else 0
 
@@ -644,10 +750,13 @@ def verify_catalog(
     # Order remains significant because the highest active patch wins.
     unique_stacks: dict[tuple[tuple[str, str], ...], tuple[str, list[tuple[str, Path, Path | None, int, int | None]]]] = {}
 
+    selectors_by_stack = defaultdict(list)
     for prof, mode, opts in selectors:
-        active = [e for e in entries if entry_selected(e, prof, mode, opts)]
+        selector = f"{prof}/{mode}/{','.join(sorted(opts))}"
+        active = selection_entries(doc["pack"], prof, mode, opts)
+        selection_hashes[selector] = selection_digest(active)
         by_name: dict[str, dict[str, Any]] = {}
-        for e in effective_entries(active):
+        for e in active:
             if e["name"] in by_name:
                 contiguity_errors.append(f"Duplicate {e['name']} for {prof}/{mode}/{sorted(opts)}")
             by_name[e["name"]] = e
@@ -657,7 +766,7 @@ def verify_catalog(
             for nm in by_name
             if re.fullmatch(r"9ba626afa44a3aa3\.patch_\d+", nm)
         )
-        expected = list(range(len(patch_nums)))
+        expected = patch_nums if is_empire else list(range(len(patch_nums)))
         if not patch_nums or patch_nums != expected or len(by_name) != 3 * len(patch_nums):
             contiguity_errors.append(f"Non-contiguous patches for {prof}/{mode}/{sorted(opts)}: {patch_nums[:3]}..{patch_nums[-3:]}")
             continue
@@ -704,6 +813,7 @@ def verify_catalog(
                 stack_triplets.append((stem, m_path, s_path, ge["size"], se["size"]))
 
         sig = tuple(stack_sig_items)
+        selectors_by_stack[sig].append(f"{prof}/{mode}/{','.join(sorted(opts))}")
         if sig not in unique_stacks:
             unique_stacks[sig] = (f"{prof}/{mode}/opts={len(opts)}", stack_triplets)
 
@@ -714,7 +824,9 @@ def verify_catalog(
             patch_triplets=stack_triplets,
             baseline=baseline,
             peak_cache_path=peak_cache_path,
+            route_dir=route_dir,
         )
+        rep["selectors"] = selectors_by_stack[sig]
         stack_reports.append(rep)
 
     agg_counts = Counter()
@@ -729,6 +841,8 @@ def verify_catalog(
     )
     return {
         "catalog": str(catalog_path),
+        "catalogSha256": sha256_bytes(catalog_path.read_bytes()),
+        "selectionHashes": selection_hashes,
         "version": doc["pack"]["version"],
         "passed": passed,
         "selectorTierCombinationsChecked": len(selectors),
@@ -748,6 +862,7 @@ def verify_staged_folder(
     staged_dir: Path,
     baseline: NativeAudioBaseline,
     peak_cache_path: Path | None,
+    route_dir: Path | None = None,
 ) -> dict[str, Any]:
     mains = sorted(
         [
@@ -768,6 +883,7 @@ def verify_staged_folder(
         patch_triplets=triplets,
         baseline=baseline,
         peak_cache_path=peak_cache_path,
+        route_dir=route_dir,
     )
 
 
@@ -779,6 +895,11 @@ def main() -> int:
     ap.add_argument("--native-data", type=Path, required=True)
     ap.add_argument("--native-index", type=Path, required=True)
     ap.add_argument("--peak-cache", type=Path, default=None)
+    ap.add_argument("--launcher-dir", type=Path, action="append", default=[],
+                    help="Verify an actual launcher export including its pinned catalog and attached streams")
+    ap.add_argument("--witness", type=Path, help="Exact PinnedSelection witnesses from AudioSelectionWitness.cs")
+    ap.add_argument("--allowlist", type=Path, help="Independently pinned selector-to-route baseline")
+    ap.add_argument("--route-dir", type=Path, help="Write compressed routing evidence keyed by content")
     ap.add_argument("--out", type=Path, help="Optional JSON report path")
     args = ap.parse_args()
 
@@ -790,14 +911,61 @@ def main() -> int:
         blob_roots.append(cat.parent.parent / "blobs")
     baseline = NativeAudioBaseline(args.native_data, args.native_index)
 
-    catalog_reports = [verify_catalog(cat, blob_roots, baseline, args.peak_cache) for cat in args.catalog]
-    staged_reports = [verify_staged_folder(sd, baseline, args.peak_cache) for sd in args.staged_dir]
-    overall_passed = all(r["passed"] for r in catalog_reports) and all(r["passed"] for r in staged_reports)
+    catalog_reports = [verify_catalog(cat, blob_roots, baseline, args.peak_cache, args.route_dir) for cat in args.catalog]
+    staged_reports = [verify_staged_folder(sd, baseline, args.peak_cache, args.route_dir) for sd in args.staged_dir]
+    if (args.launcher_dir or args.witness or args.allowlist) and not catalog_reports:
+        ap.error("--launcher-dir/--witness/--allowlist require --catalog")
+    launchers = []
+    errors = []
+    actual = {}
+    selectors = {}
+    for report in catalog_reports:
+        for stack in report["stackReports"]:
+            for key in stack["selectors"]:
+                if key in actual:
+                    raise ValueError(f"Duplicate selector {key}")
+                actual[key] = stack["routing"]["sha256"]
+        for key, digest in report["selectionHashes"].items():
+            selectors[key] = [report["catalogSha256"], digest]
+    for folder in args.launcher_dir:
+        try:
+            manifest_sha = json.loads((folder / "clonedivers-export.json").read_bytes())["Selection"]["ManifestSha256"]
+            catalog = next((Path(r["catalog"]) for r in catalog_reports if r["catalogSha256"] == manifest_sha), None)
+            if catalog is None:
+                raise ValueError("Export is not from one of the pinned catalogs")
+            launcher = R.verify_launcher_export(catalog, folder, selection_entries)
+            audited = verify_staged_folder(folder, baseline, args.peak_cache, args.route_dir)
+            key = f"{launcher['texture']}/{launcher['mode']}/" + ",".join(sorted(k for k, v in launcher["options"].items() if v))
+            if not audited["passed"] or actual.get(key) != audited["routing"]["sha256"]:
+                raise ValueError(f"Unexpected launcher audio providers for {key}")
+            launchers.append(dict(launcher, audit=audited))
+        except (OSError, ValueError, KeyError) as exc:
+            errors.append({"folder": str(folder), "issue": str(exc)})
+    if args.witness:
+        rows = json.loads(args.witness.read_bytes())
+        expected = {row["selector"]: [row["ManifestSha256"], row["sha256"]] for row in rows}
+        if len(rows) != len(expected):
+            raise ValueError("Duplicate selector in C# witness")
+        errors.extend(R.compare_routes(expected, selectors))
+    if args.allowlist:
+        expected = {}
+        for entry in json.loads(args.allowlist.read_bytes())["routes"]:
+            for key in entry["selectors"]:
+                if key in expected:
+                    raise ValueError(f"Duplicate allowlist selector: {key}")
+                expected[key] = entry["sha256"]
+        errors.extend(R.compare_routes(expected, actual))
+    overall_passed = not errors and all(r["passed"] for r in catalog_reports + staged_reports)
 
     full_report = {
         "passed": overall_passed,
         "gameBuild": "25480438",
         "catalogs": catalog_reports,
+        "launcherExports": launchers,
+        "selectionCompared": bool(args.witness),
+        "routesCompared": bool(args.allowlist),
+        "comparisonIssues": errors,
+        "runtimeAudioAccepted": False,
         "stagedFolders": staged_reports,
     }
     if args.out is not None:
@@ -805,6 +973,8 @@ def main() -> int:
         args.out.write_text(json.dumps(full_report, indent=2) + "\n", encoding="utf-8")
 
     summary_view = {
+        "comparisonIssues": errors[:3],
+        "launcherExports": len(launchers),
         "passed": overall_passed,
         "catalogs": [
             {

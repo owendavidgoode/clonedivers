@@ -1,0 +1,125 @@
+"""Routing evidence for the Wwise v154 offline gate. No runtime mixer assumptions."""
+from collections import defaultdict
+import gzip
+import hashlib
+import json
+import struct
+from pathlib import Path
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def bus_route(graph, oid):
+    """Follow the same v154 NodeBaseParams parent chain used by the HIRC parser."""
+    seen = set()
+    while oid:
+        if oid in seen:
+            raise ValueError(f"Cyclic HIRC parent at {oid}")
+        seen.add(oid)
+        if oid not in graph["payloads"]:
+            return {"externalParent": oid}
+        if oid in graph["buses"] and graph["buses"][oid]:
+            return {"override": graph["buses"][oid], "owner": oid}
+        if oid not in graph["buses"]:
+            return {"unresolvedParent": oid}
+        oid = graph["parent_of"].get(oid)
+    return {"inherited": True}
+
+
+def check_media_ranges(chunks):
+    previous_end = 0
+    seen = set()
+    for mid, start, count in sorted(struct.iter_unpack("<III", chunks.get(b"DIDX", b"")), key=lambda row: row[1]):
+        if mid in seen or not count or start < previous_end or start + count > len(chunks.get(b"DATA", b"")):
+            raise ValueError(f"Duplicate, empty, overlapping or out-of-range media {mid}")
+        previous_end = start + count
+        seen.add(mid)
+
+
+def verify_launcher_export(catalog, folder, selection_entries):
+    """An export must actually carry the ordered MAIN and attached stream bytes."""
+    feed = json.loads(catalog.read_bytes())["pack"]
+    receipt = json.loads((folder / "clonedivers-export.json").read_bytes())
+    s = receipt["Selection"]
+    if (receipt["Format"] != 1 or s["ManifestSha256"] != hashlib.sha256(catalog.read_bytes()).hexdigest()
+            or s["GameBuild"] != "25480438" or s["Version"] != feed["version"]):
+        raise ValueError("Launcher receipt is for a different catalog or game")
+    opts = s["Options"]
+    if any(type(v) is not bool for v in opts.values()) or any(
+            opts.get(k, False) != (s["Mode"] == k) for k in ("empire", "commandos")):
+        raise ValueError("Launcher option mismatch")
+    expected = selection_entries(feed, s["Texture"], s["Mode"], {k for k, v in opts.items() if v})
+    want = {f["name"]: (f["size"], f["sha256"]) for f in expected}
+    actual = {f["Name"]: (f["Size"], f["Sha256"]) for f in s["Files"]}
+    if (not want or actual != want or len(actual) != len(s["Files"]) or len(want) != len(expected)
+            or set(want) != {f.name for f in folder.iterdir() if ".patch_" in f.name.lower()}):
+        raise ValueError("Launcher selection, attached files or effective numbering differs from the pinned catalog")
+    for name, (size, digest) in want.items():
+        path = folder / name
+        if path.is_symlink() or path.stat().st_size != size:
+            raise ValueError(f"Launcher size or symlink mismatch: {name}")
+        if not name.endswith(".gpu_resources"):
+            with path.open("rb") as fp:
+                if hashlib.file_digest(fp, "sha256").hexdigest() != digest:
+                    raise ValueError(f"Launcher audio hash mismatch: {name}")
+    return {"mode": s["Mode"], "texture": s["Texture"], "options": opts, "files": len(want),
+            "catalogSha256": s["ManifestSha256"]}
+
+
+class Routing:
+    def __init__(self):
+        self.owners = defaultdict(list)
+        self.banks = {}
+        self.events = defaultdict(list)
+        self.embedded = defaultdict(dict)
+
+    def owner(self, kind, rid, patch, payload):
+        key = f"{kind}/{rid:016x}"
+        if self.owners[key] and self.owners[key][-1][0] == patch:
+            raise ValueError(f"Two providers for {key} inside {patch}")
+        self.owners[key].append([patch, hashlib.sha256(payload).hexdigest()])
+
+    def bank(self, bid, name, patch, graph, sounds, states, events):
+        key = f"{bid:016x}"
+        event_rows = {}
+        for eid, leaves in events.items():
+            self.events[eid].append(key)
+            event_rows[eid] = {"actions": graph["events"].get(eid, []), "sounds": sorted(leaves)}
+        for oid, sound in sounds.items():
+            sound.update(state=states[oid], bus=bus_route(graph, oid))
+            if "embedded" in sound and "sha256" in sound:
+                self.embedded[sound["embedded"]][key] = (sound["sha256"], sound["state"])
+        self.banks[key] = {"name": name, "winner": patch, "events": event_rows, "sounds": sounds}
+
+    def report(self, output):
+        duplicates = {m: owners for m, owners in self.embedded.items()
+                      if len({d for d, state in owners.values()}) > 1}
+        mixed = {m: owners for m, owners in duplicates.items()
+                 if len({state in ("SILENT_MUTE", "STOCK_SILENT") for d, state in owners.values()}) > 1}
+        duplicate_events = {e: b for e, b in self.events.items() if len(b) > 1}
+        proof = {"banks": self.banks, "providersInPatchOrder": self.owners, "duplicateEvents": duplicate_events,
+                 "differentEmbeddedMedia": duplicates, "mixedSilence": mixed}
+        digest = fingerprint(proof)
+        summary = {"sha256": digest, "distinctEventIds": len(self.events), "duplicateEventIds": len(duplicate_events),
+                   "overriddenResources": sum(len(v) > 1 for v in self.owners.values()),
+                   "differentEmbeddedIds": len(duplicates), "mixedSilenceIds": len(mixed),
+                   "runtimeAliasResolution": "unverified", "mixerOutput": "unverified"}
+        if output:
+            output.mkdir(exist_ok=True, parents=True)
+            path = output / (digest + ".json.gz")
+            with gzip.open(path, "wt", compresslevel=2, encoding="utf-8") as out:
+                json.dump(proof, out, separators=(",", ":"))
+            summary["file"] = str(path)
+        return summary
+
+
+def compare_routes(expected, current):
+    """The gate never learns new winners by automatically extending its baseline."""
+    mismatches = []
+    for selector in sorted(set(expected) | set(current)):
+        old, new = expected.get(selector), current.get(selector)
+        if not old or not new or old != new:
+            mismatches.append({"selector": selector, "expected": old, "actual": new})
+    return mismatches
