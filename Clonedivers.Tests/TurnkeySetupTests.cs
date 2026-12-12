@@ -618,7 +618,7 @@ internal static class TurnkeySetupTests
             {
                 fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
                 var previous = new[] { (cleanExit, "0.3.0"), (tieSwitch, "0.4.3"), (walkerHud, "0.1.5"),
-                    (dedicatedMelee, "1.5.2-clonedivers.7"), (chaos, "0.5.53"), (yoda, "0.2.3"),
+                    (dedicatedMelee, "1.5.2-clonedivers.7"), (chaos, "0.5.53"), (yoda, "0.2.3"), (cameraPullback, "0.1.8"),
                     (HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == HellForgePreset.StarWarsLocalization), "0.2.3") };
                 foreach (var (mod, version) in previous)
                     fake.Mods.Add(new(mod.Id, mod.Name, enabled, MakeOldDir(mod, version), ["code"], version));

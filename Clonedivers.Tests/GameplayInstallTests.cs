@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9026229 &&
-            SquadFingerprint.Compute(catalog) == "r23-98e3",
-            "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-98e3");
+        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9028541 &&
+            SquadFingerprint.Compute(catalog) == "r23-354e",
+            "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-354e");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)),
@@ -64,11 +64,11 @@ internal static class GameplayInstallTests
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.EmpireTieSwitch) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.EmpireTieSwitch),
             "Star Wars Per-Attack Air Wing 0.4.4 is optional and enabled across both Empire and Clonedivers mode presets");
-        check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.8" && cameraPullback.Bytes == 40318 &&
-            cameraPullback.Sha256 == "34009942822a436293bdea23313036e48f07fbbf237191982fa9c8e839010467" &&
-            cameraPullback.ContentHash == "627581712e76ef1124889b688f7d2e25baff99ee0f4b84ee21ac026637951170" &&
-            cameraPullback.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-11/empire-camera-pullback-0.1.8.zip",
-            "Empire & Clone Camera Pullback is optional with the exact 0.1.8 SDK-20 1P/3P peer-handoff release pins");
+        check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.9" && cameraPullback.Bytes == 40378 &&
+            cameraPullback.Sha256 == "f154823874f3f2797ec18136b09248b314ae2aa48cf18ead531c023c09c8769c" &&
+            cameraPullback.ContentHash == "d82987eb2e7d3e068e55f2822c0cc6659185bf2356f2caa8e41e02c75b9c791a" &&
+            cameraPullback.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-camera-pullback-0.1.9.zip",
+            "Empire & Clone Camera Pullback is optional with the exact 0.1.9 SDK-20 linked walker and cabin-check pins");
         check(walkerHud.Name == "AT-TE Titanfall Tactical Cockpit HUD" && walkerHud.Version == "0.1.6" && walkerHud.Bytes == 31751 &&
             walkerHud.Sha256 == "9b6b366e8ba095076f2e40f371c3dc0a8279448b0d920472136d75929b68a452" &&
             walkerHud.ContentHash == "debb33adbc023d61aed7e38f159ba70ca9e830ff16b77c675ba4ec00a8da55e5" &&
@@ -91,9 +91,9 @@ internal static class GameplayInstallTests
             chaos.ContentHash == "3686874ea44ec11f114f4a8e98f3ccff62dc446270cccaa55a5e00922a1a9a4c" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.57.zip",
             "Chaos Invasions is optional with the exact 0.5.57 physical reinforcement delivery pins");
-        check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.11" && corpseCleanup.Bytes == 100141 &&
-            corpseCleanup.Sha256 == "3f35515e4555e988b8dc839eb841c35249c583b4885a99dfa3f04fde1183e72e" &&
-            corpseCleanup.ContentHash == "f9eb0548be70056f3fe178b55648f204176ff97cd55958ee9233f0325cc804a8" &&
+        check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.12" && corpseCleanup.Bytes == 102393 &&
+            corpseCleanup.Sha256 == "be48d9ee911d1652e4ace3c6978adcb8826db5434d1bc4d80bd7a4c5edf71be1" &&
+            corpseCleanup.ContentHash == "328af9fe5da9cc93c472951b17bb8b60b527b61383bf0f69f9def356111789fd" &&
             !vpm.Optional && vpm.Version == "0.2.1-clonedivers.3" && vpm.Bytes == 825570 &&
             vpm.Sha256 == "2862dc71a3e2eba812d48d3509492d444d1082987cee17f08b9ca819c36ba599" &&
             vpm.ContentHash == "438450d9c63fd9f2ad3aeadd9921f982b3ac5edaa7cfdd91f6f8916839d7258a" &&
@@ -101,7 +101,7 @@ internal static class GameplayInstallTests
             !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.17" && heavySeaf.Bytes == 152722 &&
             heavySeaf.Sha256 == "2fe030d24a13d67e242061fb5d4930a4c0dac13b204e2dd7a55be0f88f913139" &&
             heavySeaf.ContentHash == "317b302aa3347dd8172b15581597f3af04b4b2d9719e3b2cd6b2bb8c82dc98a8",
-            "Faster Corpse Cleanup (1.0.6-clonedivers.11), VPM Compat (0.2.1-clonedivers.3), and Heavy SEAF Presence (1.2.0-clonedivers.17) are required in r23");
+            "Faster Corpse Cleanup (1.0.6-clonedivers.12), VPM Compat (0.2.1-clonedivers.3), and Heavy SEAF Presence (1.2.0-clonedivers.17) are required in r23");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
             check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == cleanExit.Version &&

@@ -477,7 +477,8 @@ internal static class Milestone2Tests
         r23.Validate();
         var changedR23 = new HashSet<string>(StringComparer.Ordinal)
         {
-            HellForgePreset.CleanExit, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireTieSwitch, HellForgePreset.TitanfallWalkerHud,
+            HellForgePreset.CleanExit, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireTieSwitch,
+            HellForgePreset.EmpireCameraPullback, HellForgePreset.TitanfallWalkerHud,
             HellForgePreset.StarWarsLocalization, HellForgePreset.DedicatedMeleeSlot, HellForgePreset.ChaosInvasions,
             HellForgePreset.FasterCorpseCleanup, "cowboybingus.vanilla-plus-megapack", "local.heavy-seaf-presence"
         };
@@ -490,9 +491,9 @@ internal static class Milestone2Tests
                       current.Version != old.Version && current.Sha256 != old.Sha256 && current.ContentHash != old.ContentHash &&
                       current.Url.StartsWith("https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/", StringComparison.Ordinal)
                     : current == old;
-            }), "r23 updates ten named components and preserves the nine other rows, opt-outs and load order");
+            }), "r23 updates eleven named components and preserves the eight other rows, opt-outs and load order");
         check(SquadFingerprint.Compute(baselineR21) == "r21-baf2" && SquadFingerprint.Compute(r22) == "r22-269a" &&
-              SquadFingerprint.Compute(r23) == "r23-98e3", "published, control and candidate squad identities stay distinct");
+              SquadFingerprint.Compute(r23) == "r23-354e", "published, control and candidate squad identities stay distinct");
 
         check(r23.Id == "build25480438-r23" &&
               r23.GameBuild == HellForgePack.SupportedBuild &&

@@ -48,6 +48,7 @@ public sealed partial class HellForgeClient
         (HellForgePreset.TitanfallWalkerHud, "0.1.3" or "0.1.4" or "0.1.5") or
         (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4") or
         (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.7") or
+        (HellForgePreset.EmpireCameraPullback, "0.1.8") or
         (HellForgePreset.EmpireLegoYoda, "0.2.3") or
         (HellForgePreset.ChaosInvasions, "0.5.53" or "0.5.54" or "0.5.55" or "0.5.56");
     static bool IsRetiredOptionalDefault(string id, string version) => IsPreviousCandidateDefault(id, version) || (id, version) is

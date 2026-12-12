@@ -20,6 +20,8 @@ REPO = RESOURCES.parents[1]
 RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/"
 # IDs refer to the immutable execution plan, independent of file or version names.
 CHANGES = {
+    "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.9", "W05 W06",
+                                               "Linked walker view with bounded cabin fallback"),
     "clonedivers.empire-lego-yoda": ("empire-lego-yoda", "0.2.4", "C04", "Verified local death cue with reciprocal greeting disabled"),
     "clonedivers.clean-exit": ("clean-exit", "0.3.2", "R01 R02 R03", "Task pool guard and auditable shutdown"),
     "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.4", "C05 W01", "TIE delivery and private E-Web effect"),
@@ -30,7 +32,7 @@ CHANGES = {
                                         "VibeSlacker MIT melee picker with per-mission package checks"),
     "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.57", "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
                                    "Host-controlled population, air warnings, transport and fleet lifecycle"),
-    "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.11", "R04 G03",
+    "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.12", "R04 G03",
                                     "Native and custom corpse retention with entity lifetime checks"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.3", "G08",
                                            "CowboyBingus compatibility adapter with bounded startup retries"),
