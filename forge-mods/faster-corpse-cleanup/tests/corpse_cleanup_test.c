@@ -21,6 +21,7 @@ static uint32_t g_mock_role = HF_SESSION_SOLO;
 static uint32_t g_mock_state = HF_STATE_MISSION;
 static char g_mock_folder[512];
 static unsigned g_mock_write_calls = 0;
+static unsigned journal_lines,journal_rows,journal_truncated,journal_closes,journal_reads;
 static unsigned g_mock_remove_calls = 0;
 static int g_remove_emits_kill;
 static void (*g_remove_side_effect)(void);
@@ -52,6 +53,16 @@ static uint8_t g_fake_queue[0x22000];
 static void mock_log(HfMod* m, const char* fmt, ...)
 {
     (void)m;
+    if(strstr(fmt,"CC_LEDGER:") || strstr(fmt,"CC_LEDGER_TOTAL:")){
+        char text[512];
+        va_list a;va_start(a,fmt);int len=vsnprintf(text,sizeof text,fmt,a);va_end(a);
+        if(len<0 || (size_t)len>=sizeof text)++journal_truncated;
+        if(strstr(text,"CC_LEDGER:")){
+            ++journal_lines;
+            for(char* p=text;*p;++p)if(*p=='|')++journal_rows;
+        }
+        if(strstr(text,"closed=1"))++journal_closes;
+    }
     if(strncmp(fmt,"CC_REMOVE_REQUEST:",18)==0){
         va_list ap;va_start(ap,fmt);vsnprintf(g_last_removal_log,sizeof g_last_removal_log,fmt,ap);va_end(ap);if(!g_removal_logs)memcpy(g_first_removal_log,g_last_removal_log,sizeof g_first_removal_log);++g_removal_logs;
     } else if(strncmp(fmt,"Host options ",13)==0){
@@ -109,6 +120,7 @@ static size_t g_fake_registry_override_size = 0u;
 
 static int mock_read(uintptr_t at, void* out, size_t n)
 {
+    ++journal_reads;
     if (g_mock_fail_em_bulk_snapshot && (n == 2048u * 24u || n == 4096u * 24u)) {
         return 1;
     }
@@ -1430,6 +1442,44 @@ int main(int argc, char** argv)
         CHECK(edits[0].held == 1, "returning to HF_STATE_MISSION re-applies mission HealthComponentData decay");
     }
 
+    {
+        cc_journal_report(1);
+        unsigned reads=journal_reads,writes_before=g_mock_write_calls,removes=g_mock_remove_calls;
+        unsigned saved_details=cc_removal_diagnostic_count;
+        unsigned saved_events=cc_queue_diagnostics,epoch=cc_journal_epoch;
+        cc_removal_diagnostic_count=120u;cc_queue_diagnostics=120u;
+        journal_lines=journal_rows=journal_truncated=journal_closes=0;
+        CcFactoryLife life={0};life.classified=life.supported=1;life.entity=101;life.unit=201;
+        life.checked_kind=1;life.elapsed=1.f;
+        uint64_t res=UINT64_MAX;memcpy(life.identity,&res,sizeof res);
+        CcHealthSnapshot h={0};h.absent_valid=1;
+        CcKillSnapshot kill={0};kill.active=kill.matched=1;
+        for(unsigned n=0;n<256u;++n){
+            factory_time+=.125;
+            cc_observe_queue(&life,"phase");
+            cc_observe_queue(&life,"handoff");
+            cc_observe_queue(&life,"wrapper");
+            cc_observe_queue(&life,"unseen");
+            cc_record_removal(life.entity,life.unit,res,2u,20.f,0,1,kill,h,0);
+            CHECK(cc_journal.count==5 && cc_journal.rows[(cc_journal.head+4)%CC_JOURNAL_LIMIT].flags==27u,
+                  "cached health and kill evidence survives detail saturation");
+            cc_journal_pump(0);
+            cc_journal_pump(0);
+            CHECK(journal_lines==n+1,"ledger paced per update");
+        }
+        CHECK(journal_rows==1280 && cc_journal.requests==256 && cc_journal.early_unseen==256 &&
+              cc_journal.sent==cc_journal.seen && !cc_journal.dropped,"ledger exceeds 120 detail records");
+        cc_clear_factory_lives();
+        CHECK(cc_journal_epoch==epoch+1 && !cc_journal.seen && journal_closes==1,"tracking reset closes ledger");
+        for(unsigned n=0;n<CC_JOURNAL_LIMIT+17u;++n)
+            cc_journal_add('P',UINT32_MAX,UINT32_MAX,UINT64_MAX,2,INFINITY,0);
+        CHECK(cc_journal.peak==CC_JOURNAL_LIMIT && cc_journal.dropped==17,"overload counted");
+        cc_journal_report(1);
+        CHECK(journal_closes==2 && !journal_truncated && journal_lines<=264u,"bounded teardown, no truncated records");
+        CHECK(reads==journal_reads && writes_before==g_mock_write_calls && removes==g_mock_remove_calls,
+              "no game access or removal from diagnostic pumping");
+        cc_removal_diagnostic_count=saved_details;cc_queue_diagnostics=saved_events;
+    }
     /* 8. HF_EVENT_SESSION_END disarms cleanly */
     g_on_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);
     CHECK(cc_stopped() == 1, "SESSION_END stops tick & hook observation");

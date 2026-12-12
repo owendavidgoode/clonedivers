@@ -1,3 +1,12 @@
+## 1.0.6-clonedivers.12 - Queue diagnostics across missions
+
+The first 120 detailed queue and removal messages keep their original limits.
+CC_LEDGER tracks later phase changes, identity replacements, handoffs, missed
+rows and requests in a 512-row ring. CC_LEDGER_TOTAL marks each tracking reset.
+A missing final checkpoint, dropped or pending rows mean incomplete evidence.
+An unseen queue row or a returned removal call cannot prove when a body stopped
+rendering. The log uses existing observations and does not change cleanup policy.
+
 ## 1.0.6-clonedivers.11 - Queue ownership across death transitions
 
 The reaper now checks that the selected row still belongs to the exact unit,

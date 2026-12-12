@@ -130,13 +130,18 @@ static unsigned factory_reported_observed,factory_reported_expired;
 static unsigned cc_removal_diagnostic_count;
 /* Queue telemetry only. Neither a native removal request nor a missed queue
  * row proves a renderer disappearance. Bound logging even on mass deaths. */
+#include "queue_journal.h"
 static unsigned cc_queue_diagnostics,cc_queue_this_tick;
 static void cc_observe_queue(const CcFactoryLife *life,const char *event)
 {
-    if(!life->classified||!life->supported||!hf||!hf->log||
-       cc_queue_diagnostics>=120u||cc_queue_this_tick>=4u)return;
-    ++cc_queue_this_tick;
+    if(!life->classified||!life->supported||!hf||!hf->log)return;
     uint64_t resource=0;memcpy(&resource,life->identity,sizeof resource);
+    char tag=event[0]=='p'?'P':event[0]=='h'?'H':event[0]=='w'?'W':
+             event[0]=='r'?'X':event[0]=='u'?'U':'D';
+    cc_journal_add(tag,life->entity,life->unit,resource,life->checked_kind,
+                   life->elapsed,life->requested?1u:0u);
+    if(cc_queue_diagnostics>=120u||cc_queue_this_tick>=4u)return;
+    ++cc_queue_this_tick;
     hf->log(self,"CC_QUEUE: seq=%u event=%s entity=%u unit=%u resource=%016llx native_phase=%u factory_time=%.3f queue_age=%.3f tick_ms=%llu requested=%d tier=%u delay=%.3f",
         ++cc_queue_diagnostics,event,life->entity,life->unit,(unsigned long long)resource,
         life->checked_kind,factory_time,life->elapsed,(unsigned long long)GetTickCount64(),
@@ -156,6 +161,11 @@ static uint64_t cc_u64(const void *at){uint64_t v;memcpy(&v,at,8);return v;}
 static float cc_f32(const void *at){float v;memcpy(&v,at,4);return v;}
 static void cc_record_removal(uint32_t entity,uint32_t unit,uint64_t resource,uint32_t kind,float age,uint32_t index,unsigned flags,CcKillSnapshot kill,CcHealthSnapshot health,uint64_t request_tick_ms)
 {
+    /* Preserve the pre-request health and optional session kill observations.
+     * A matching kill is not proof of a renderer change or a mission-local kill. */
+    cc_journal_add('R',entity,unit,resource,kind,age,1u|(health.absent_valid?2u:0u)|
+        (health.life_valid && health.life>=2u?4u:0u)|(kill.matched?8u:0u)|
+        (kill.active && !kill.busy && !kill.saturated && !kill.dropped && !kill.invalid?16u:0u));
     if(cc_removal_diagnostic_count<CC_REMOVAL_DIAGNOSTIC_LIMIT){
         ++cc_removal_diagnostic_count;
         hf->log(self,"CC_REMOVE_REQUEST: seq=%u entity=%u unit=%u resource=%016llx native_phase=%u factory_time=%.3f queue_age=%.3f descriptor_index=%u identity_flags=%u requested=1 call_returned=1 result=unknown health=%s kill_event=%s kill_observer_active=%d kill_event_seen_before_request=%d kill_saturated=%d kill_dropped=%d kill_busy=%d health_reason=%s health_current=%d health_max=%d health_life=%u health_current_valid=%u health_max_valid=%u health_life_valid=%u health_identity_valid=%u health_gen_first=%u health_gen_last=%u health_index=%u health_sample_tick_ms=%llu health_finish_tick_ms=%llu request_tick_ms=%llu health_ops=%u health_update_ops_left=%u health_update_attempts=%u health_lifetime_attempts=%u",
@@ -223,6 +233,7 @@ static uint32_t cc_hash_u32(uint32_t v)
 
 static void cc_clear_factory_lives(void)
 {
+    cc_journal_report(1);
     memset(factory_lives,0,sizeof factory_lives);
     memset(factory_unit_ht,0,sizeof factory_unit_ht);
     factory_free_cursor=0;
@@ -516,6 +527,7 @@ static void cc_factory_classify(uintptr_t root,CcFactoryLife *life,float dt)
     int known=life->classified;
     if(known&&life->entity==entity&&memcmp(life->identity,identity,16))
     {
+        cc_observe_queue(life,"descriptor_change");
         memset(life,0,sizeof *life);
         s_unit_ht_dirty=1;
         return;
@@ -993,8 +1005,10 @@ static void cc_factory_before(uintptr_t queue,float dt)
     }
     if(evicted)cc_rebuild_unit_ht();
 
+    cc_journal_pump(0);
     if(factory_time>=factory_next_report)
     {
+        cc_journal_report(0);
         factory_next_report=factory_time+CC_REPORT_INTERVAL_S;
         if(factory_observed!=factory_reported_observed||factory_expired!=factory_reported_expired)
         {

@@ -61,7 +61,7 @@ function Remove-CleanupBuildDirectory([string]$Path,[string]$AllowedRoot) {
     }
     Remove-Item -LiteralPath $Path -Recurse -Force
 }
-$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.11.zip'
+$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.12.zip'
 if(Test-Path -LiteralPath $expectedZip){Remove-Item -LiteralPath $expectedZip -Force}
 Remove-CleanupBuildDirectory $stage (Join-Path $mod 'build\workspace\mods')
 New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$out,$globalZigCache | Out-Null
@@ -115,7 +115,7 @@ try {
     & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"
     if ($LASTEXITCODE -ne 0) { throw 'HellForge.Cli package-mod failed' }
 
-    $zipPath = Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.11.zip'
+    $zipPath = Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.12.zip'
     if (!(Test-Path -LiteralPath $zipPath)) { throw "Official package did not produce exact expected archive: $zipPath" }
     $zipItem = Get-Item -LiteralPath $zipPath
     $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
