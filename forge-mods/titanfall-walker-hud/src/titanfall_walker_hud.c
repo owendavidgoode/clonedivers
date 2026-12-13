@@ -1,4 +1,4 @@
-/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.9)
+/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.10)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 17+ (built against SDK v20).
  *
  * Client-side per-player Titanfall-inspired walker cockpit visor HUD (HfScreen / HfDraw)
@@ -246,6 +246,7 @@ static struct {
     uint32_t fallback_generation;
     uint32_t fallback_retry;
 
+    int walker_linked; /* Occupancy begins before the camera is ready. */
     int mounted_prev;
     int first_person;
     int first_person_refused;
@@ -1187,6 +1188,29 @@ static uintptr_t TfhResolveMountedWalker(uintptr_t world, uintptr_t avatar_link,
     return 0u;
 }
 
+/* Pending optics can be hidden or disabled. Release the rider's link even
+ * when there is no overlay or camera override to close. Keep the user's
+ * visibility preference and the existing camera scan. */
+static void TfhLeaveWalker(void)
+{
+    if (!g_cam.walker_linked && !TfhScreenRequested() && !g_cam.has_last_written &&
+        !InterlockedCompareExchange(&g_fpCameraActive, 0, 0)) return;
+    TfhRestoreBasePoseIfNeeded();
+    TfhSetScreenVisible(0);
+    InterlockedExchange(&g_activeWalkerEntity, 0);
+    InterlockedExchange(&g_fpCameraActive, 0);
+    g_cam.walker_linked = 0;
+    g_cam.mounted_prev = 0;
+    g_cam.first_person = 0;
+    g_cam.rider_entity = 0u;
+    g_cam.walker_ref = 0u;
+    g_cam.walker_entity = 0u;
+    g_cam.walker_unit = 0u;
+    g_cam.walker_resource = 0u;
+    g_cam.pelvis_node = -1;
+    TfhPublishPoseTelemetry(NULL);
+}
+
 static void TfhApplyCameraAndTelemetryStep(void)
 {
     if (!g_opts.enabled) return;
@@ -1251,18 +1275,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     uintptr_t avatar_link = 0u;
     if (!avatar_graph || !TfhReadPtr(avatar_graph + TFH_GRAPH_LINK_PARENT, &avatar_link) || avatar_link == 0u) {
         /* Local player is on foot (or unmounted) -> close HUD & restore any 1P pose immediately. */
-        if (g_cam.mounted_prev || TfhScreenRequested() || g_cam.has_last_written ||
-            InterlockedCompareExchange(&g_fpCameraActive, 0, 0) != 0) {
-            TfhRestoreBasePoseIfNeeded();
-            TfhSetScreenVisible(0);
-            InterlockedExchange(&g_activeWalkerEntity, 0);
-            InterlockedExchange(&g_fpCameraActive, 0);
-            g_cam.mounted_prev = 0;
-            g_cam.first_person = 0;
-            TfhPoseTelemetry off_pt;
-            memset(&off_pt, 0, sizeof(off_pt));
-            TfhPublishPoseTelemetry(&off_pt);
-        }
+        TfhLeaveWalker();
         return;
     }
 
@@ -1279,18 +1292,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     uintptr_t walker_unit = TfhResolveMountedWalker(world, avatar_link, &walker_ent);
     if (!walker_unit) {
         /* Mounted in a non-walker (Hellpod, Pelican, FRV) -> keep HUD shut. */
-        if (g_cam.mounted_prev || TfhScreenRequested() || g_cam.has_last_written ||
-            InterlockedCompareExchange(&g_fpCameraActive, 0, 0) != 0) {
-            TfhRestoreBasePoseIfNeeded();
-            TfhSetScreenVisible(0);
-            InterlockedExchange(&g_activeWalkerEntity, 0);
-            InterlockedExchange(&g_fpCameraActive, 0);
-            g_cam.mounted_prev = 0;
-            g_cam.first_person = 0;
-            TfhPoseTelemetry off_pt;
-            memset(&off_pt, 0, sizeof(off_pt));
-            TfhPublishPoseTelemetry(&off_pt);
-        }
+        TfhLeaveWalker();
         return;
     }
 
@@ -1325,6 +1327,9 @@ static void TfhApplyCameraAndTelemetryStep(void)
         if (g_cam.mounted_prev || TfhScreenRequested() || g_cam.has_last_written ||
             InterlockedCompareExchange(&g_fpCameraActive, 0, 0) != 0) {
             TfhResetCameraCache();
+        } else if (g_cam.walker_linked) {
+            /* Hidden pending optics have no view to reset. Preserve the toggle. */
+            TfhLeaveWalker();
         }
         return;
     }
@@ -1332,6 +1337,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
         TfhResetCameraCache();
         return;
     }
+    g_cam.walker_linked = 1;
     g_cam.rider_entity = gt.avatar_entity;
     InterlockedExchange(&g_activeWalkerEntity, (LONG)walker_ent);
 
@@ -1837,7 +1843,7 @@ static void TfhTryInstallHooks(void)
     if (g_hf->set_status) {
         g_hf->set_status(g_mod, "ready (AT-TE tactical visor + F7 1P/3P optics)");
     }
-    g_hf->log(g_mod, "titanfall-walker-hud v0.1.9: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
+    g_hf->log(g_mod, "titanfall-walker-hud v0.1.10: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
               g_hookedRva, g_screenId, g_opts.dual_view_vk);
 }
 

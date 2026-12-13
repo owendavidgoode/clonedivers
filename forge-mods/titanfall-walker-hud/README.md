@@ -1,4 +1,8 @@
-# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.9`)
+# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.10`)
+
+Version 0.1.10 stops tracking a departed walker even if the HUD was
+hidden or disabled before the camera became available. Leaving for
+another vehicle also clears the pending cockpit readouts.
 
 Version 0.1.9 shows the optics sync indicator if the view temporarily
 becomes unreadable. A rider leaving canopy view can recover the original

@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.9.
+/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.10.
  * Exercises:
  *   1. INI parsing, UTF-8 BOM, bounds clamping, and VK_F8 (0x77) editor collision refusal.
  *   2. Compass heading [0..360), pitch [-89..+89], and signed shortest hull-vs-look delta wrap.
@@ -682,6 +682,47 @@ static void TestHudAppearsBeforeCameraDiscovery(void)
     g_u_avatar.graph.link_parent = 0u;
     TfhStepDetour(NULL);
     CHECK(g_screen_open_state == 0, "early-open HUD closes on disembark");
+}
+
+static void TestDismountBeforeOptics(void)
+{
+    int cleared = 0, released = 0, reboarded = 0;
+    for (int mode = 0; mode < 3; ++mode) {
+        ResetHarness(kTfhWalkerResources[mode], 198u, 2.06f);
+        g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+        g_u_cam.cam_count = 0;
+        if (mode == 1) g_opts.hud_enabled = 0;
+        else {
+            g_opts.hud_toggle_vk = 0x78u;
+            g_testSimulatedVkDown = 0x78u;
+        }
+        g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+        TfhStepDetour(NULL);
+        g_testSimulatedVkDown = 0u;
+        TfhPoseTelemetry pt;
+        TfhGameTelemetry gt;
+        TfhSnapshotAllTelemetry(NULL, &pt);
+        CHECK(pt.mounted && !pt.optics_ready && !g_screen_open_state && g_activeWalkerEntity,
+              "hidden or disabled pending optics still publish the linked walker");
+        if (mode == 0) g_u_avatar.graph.link_parent = 0u;
+        if (mode == 1) g_u_avatar.graph.link_parent = g_u_cam.graph.world_poses;
+        if (mode == 2) g_u_walker.graph.node_count = TFH_ATST_S2C_NODES;
+        TfhStepDetour(NULL);
+        TfhSnapshotAllTelemetry(NULL, &pt);
+        if (!pt.mounted && !g_activeWalkerEntity && !g_fpCameraActive && !g_set_pose_calls) cleared++;
+        g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+        TfhSnapshotAllTelemetry(&gt, NULL);
+        if (!gt.walker_entity && !gt.walker_ref && !gt.hull_max_hp) released++;
+        g_u_walker.graph.node_count = 198u;
+        g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+        g_u_cam.cam_count = 1;
+        TfhStepDetour(NULL);
+        TfhSnapshotAllTelemetry(NULL, &pt);
+        if (pt.mounted && pt.optics_ready && !g_screen_open_state && g_activeWalkerEntity) reboarded++;
+    }
+    printf("Hidden pending dismounts: %d/3 released immediately, %d/3 stopped telemetry on next tick\n", cleared, released);
+    CHECK(reboarded == 3, "reboarding recovers optics and preserves a hidden or disabled HUD");
+    CHECK(cleared == 3 && released == 3, "pending optics must stop tracking the departed walker");
 }
 
 static void TestAtteHudLifecycleTelemetryAndAtstGate(void)
@@ -1537,6 +1578,7 @@ int main(int argc, char** argv)
     const char* temp_dir = (argc > 1) ? argv[1] : "";
     TestOptionsAndAngles(temp_dir);
     TestHudAppearsBeforeCameraDiscovery();
+    TestDismountBeforeOptics();
     TestAtteHudLifecycleTelemetryAndAtstGate();
     TestRecycledMountAndRider();
     TestLateSpawnAndUnavailableReadouts();
@@ -1550,6 +1592,6 @@ int main(int argc, char** argv)
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.1.9 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.1.10 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }
