@@ -692,7 +692,7 @@ static void CallPkgRequest(uintptr_t gbase, void* sys, const uint64_t* ids, uint
  * package request, before or after its reference is actually acquired.
  * Quiesce immediately but do not tear down the in-flight ledger entry
  * until the request returns. No new references on the retired stack. */
-static void OnMissionEnd(HfMod* mod, const HfEventInfo* info, void* user);
+static void CompleteMissionEndLocked(void);
 static int package_request_active, package_end_pending;
 static int ChaosStreamCurrent(uint32_t epoch)
 {
@@ -706,8 +706,7 @@ static int ChaosRequestMissionPackage(uintptr_t gbase, uintptr_t system, uint64_
     package_request_active=0;
     if (package_end_pending) {
         package_end_pending=0;
-        InterlockedExchange(&g_resetting,0);
-        OnMissionEnd(self,NULL,NULL);
+        CompleteMissionEndLocked();
         return 0;
     }
     return ChaosStreamCurrent(epoch);
@@ -1905,6 +1904,7 @@ static void PreloadForeignFactionPackagesPaced(
     unsigned cur_state,
     int pace_requests)
 {
+    if (package_request_active || InterlockedCompareExchange(&g_resetting,0,0)) return;
     const uint32_t preload_epoch=g_mission_epoch;
     /* Stream foreign faction packages during BOTH HF_STATE_PREPARE_MISSION (Hellpod drop, gently paced at 4 pkgs/s)
      * and HF_STATE_MISSION (12 pkgs/s) so off-planet Chaos swarms are resident right as landing grace expires. */
@@ -7274,6 +7274,7 @@ static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t es
                                      const uint64_t* pkgs, int pkg_count,
                                      int* io_requested, int* io_resident)
 {
+    if (package_request_active || InterlockedCompareExchange(&g_resetting,0,0)) return 0;
     if (*io_resident) return 1;
     const uint32_t owner_epoch=g_mission_epoch;
     uint64_t unique_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
@@ -9334,9 +9335,9 @@ static int ReadyPhase(void)
            !InterlockedCompareExchange(&g_resetting, 0, 0);
 }
 
-static void ResetMissionState(void)
+/* Caller owns g_resetting until all retirement callbacks are complete. */
+static void ResetMissionStateLocked(void)
 {
-    if (InterlockedCompareExchange(&g_resetting, 1, 0) != 0) return;
     if ((g_kill_credit_guard.stripped_damage || g_kill_credit_guard.stripped_kills || g_kill_credit_guard.preserved_kills) &&
         hf && hf->log && self) {
         hf->log(self, "CHAOS_KILL_CREDIT_SUMMARY: stripped_damage=%u stripped_kills=%u preserved_kills=%u",
@@ -9481,6 +9482,24 @@ static void ResetMissionState(void)
     memset(&g_last_adopted_state, 0, sizeof g_last_adopted_state);
     ChaosReset(&clock_state, &config);
     ChaosTrackerReset(&g_tracker);
+}
+
+static void ResetMissionState(void)
+{
+    if (InterlockedCompareExchange(&g_resetting, 1, 0) != 0) return;
+    ResetMissionStateLocked();
+    InterlockedExchange(&g_resetting, 0);
+}
+
+/* The same gate covers request return, reset and state refresh. Session
+ * shutdown may have been signalled while the request was in progress. */
+static void CompleteMissionEndLocked(void)
+{
+    if (g_phase==PHASE_ACTIVE && !stopped) {
+        ResetMissionStateLocked();
+        if (g_phase==PHASE_ACTIVE && hf && self && hf->game_state)
+            state = hf->game_state(self);
+    }
     InterlockedExchange(&g_resetting, 0);
 }
 
@@ -9986,16 +10005,12 @@ static void OnOwnedAliasKill(HfMod* mod,const HfEventInfo* info,void* user)
 static void OnMissionEnd(HfMod* mod, const HfEventInfo* info, void* user)
 {
     (void)mod; (void)info; (void)user;
-    if (!ReadyPhase()) return;
+    if (!ReadyPhase() || InterlockedCompareExchange(&g_resetting,1,0) != 0) return;
     if (package_request_active) {
-        InterlockedExchange(&g_resetting,1);
         package_end_pending=1;
         return;
     }
-    ResetMissionState();
-    if (hf && self && hf->game_state) {
-        state = hf->game_state(self);
-    }
+    CompleteMissionEndLocked();
 }
 
 static void OnSessionEnd(HfMod* mod, HfEvent ev, void* user)

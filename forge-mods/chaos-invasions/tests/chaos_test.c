@@ -161,7 +161,16 @@ static const char* MockLogsFolder(HfMod* m)
 static const char* Build(void) { return "25480438"; }
 static const char* Folder(HfMod* m) { (void)m; return fixture; }
 static void Session(HfMod* m, HfSession* s) { (void)m; memset(s, 0, sizeof *s); s->role = role; }
-static unsigned GameState(HfMod* m) { (void)m; return game_state; }
+static int reenter_state, reset_gate_open;
+static unsigned GameState(HfMod* m) {
+    (void)m;
+    if (reenter_state) {
+        reenter_state=0;
+        reset_gate_open=ReadyPhase();
+        OnMissionEnd(self,NULL,NULL);
+    }
+    return game_state;
+}
 
 static char geometry_open[256];
 static unsigned geometry_calls;
@@ -496,6 +505,16 @@ static void MockPkgRequest(void* sys, const uint64_t* ids, uint32_t count)
 {
     int when=package_end_when;
     package_end_when=0;
+    if (when==5) {
+        int req=0,res=0;
+        uint64_t other=0x6677889900990088ULL;
+        PreloadForeignFactionPackages((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,
+                                       kArenaExeSize,1.0f,HF_STATE_MISSION);
+        if (ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,
+                                      &other,1,&req,&res) || req || res || !package_request_active)
+            package_end_invalid=1;
+        OnMissionEnd(self,NULL,NULL);
+    }
     if (when==1 || when==3) {
         unsigned releases=g_pkg_release_calls;
         OnMissionEnd(self,NULL,NULL);
@@ -5173,6 +5192,25 @@ static void TestV230OvernightDeliverables(HfApi* api)
                 CHECK(!g_air_runs.eagle_pkg_requested && !g_air_runs.gunship_pkg_requested &&
                       !g_bot_smoke_requested && !g_native_breach_requested);
             }
+            /* Nested stream entry cannot replace the outer owner, and even
+             * the state refresh callback runs inside the reset gate. */
+            for (int nested=0;nested<=1;++nested) {
+                unsigned before=g_pkg_request_calls;
+                uint32_t epoch=g_mission_epoch;
+                package_end_invalid=reset_gate_open=0;
+                reenter_state=1;
+                package_end_when=nested?5:2;
+                int asked=0,ready=0;
+                int finished=ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,
+                                                       kArenaExeSize,rpkgs,2,&asked,&ready);
+                printf("PKG_GATE nested=%d requests=%u open=%d delta=%u invalid=%d\n",nested,
+                       g_pkg_request_calls-before,reset_gate_open,g_mission_epoch-epoch,package_end_invalid);
+                if (finished || asked || ready || reenter_state || reset_gate_open || package_end_invalid ||
+                    package_end_when || package_request_active || package_end_pending || !ReadyPhase() ||
+                    g_mission_epoch!=epoch+1 || g_pkg_request_calls!=before+1 || g_chaos_owned_pkg_count ||
+                    g_pkg_double_free_errors) ++mismatches;
+            }
+            CHECK(!mismatches);
             /* A later independent load still succeeds. */
             int req=0,res=0;
             CHECK(ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,
