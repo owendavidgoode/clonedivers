@@ -6709,6 +6709,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
     if((D12OwnedScope(gbase)?D12UnseenPotential(0):NormalUnseenPotential())>0 && (int)budget>escrow_room)budget=(uint32_t)escrow_room;
     const uint32_t bg_walk_cap = UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE;
     ChaosSpawnJob job;
+    int arrival_mask = -1;
     for (uint32_t n = 0; n < budget; ++n) {
         if((D12OwnedScope(gbase)?D12UnseenPotential(0):NormalUnseenPotential())>0 && (D12OwnedScope(gbase)?D12OwnedGlobalRoom(gbase,director,-2):NormalGlobalRoom(director))<=0)break;
         int allow_bg = ((uint64_t)g_em_snap.walking_ai_slots+(unsigned)(D12OwnedScope(gbase)?D12UnseenPotential(0):NormalUnseenPotential()) < bg_walk_cap) ? 1 : 0;
@@ -6835,14 +6836,59 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         uintptr_t alias_row=OwnedAliasRowForJob(gbase,(int)job.faction,job.row_slot),original_row=0;
         int original_request=0;
         int cache64_fallback_native=0;
+        /* A timer wave's overflow waits for its carrier. Other factions can
+         * fill the private cache during the descent. For original escorts
+         * on this one-hull route, refresh the hint once per drain. Rows
+         * 0..2 are the three equally weighted Voteless in the same private
+         * group. Never change an explicit row, cargo or a different role. */
+        int changed_escort=0;
+        if (landed && job.owner_epoch!=g_mission_epoch) return;
+        if (alias_row && landed && job.is_wave_overflow && job.faction==CHAOS_SQUIDS &&
+            job.row_slot<3 && g_native_faction==CHAOS_BOTS && g_host_opts.loaded_from_file &&
+            ChaosSpareEscortScope(gbase,CHAOS_SQUIDS,job.owner_epoch)) {
+            if (arrival_mask<0) arrival_mask=(int)(ChaosD12AvailableRows(CHAOS_SQUIDS,12)&7u);
+            if (job.owner_epoch!=g_mission_epoch) return;
+            if (arrival_mask && !(arrival_mask & (1<<job.row_slot))) {
+                /* Split two ready alternatives without a new random draw. */
+                unsigned other=(job.row_slot+1u+(job.passenger_id&1u))%3u;
+                if (!(arrival_mask & (1<<other))) other=3u-job.row_slot-other;
+                const ChaosRosterUnit* candidate=&g_rosters[CHAOS_SQUIDS][other];
+                if (candidate->valid && candidate->row_addr) {
+                    uintptr_t sibling=OwnedAliasRowForJob(gbase,CHAOS_SQUIDS,other);
+                    /* The publication callback can retire or transfer ownership. */
+                    if (job.owner_epoch!=g_mission_epoch) return;
+                    if (!ChaosSpareEscortScope(gbase,CHAOS_SQUIDS,job.owner_epoch) ||
+                        ChaosD12GroundGraceActive(gbase) || g_native_faction!=CHAOS_BOTS ||
+                        !D12OriginalEscort(&job,landed) || landed->cancelled ||
+                        !landed->ship_bound || !landed->touchdown_verified ||
+                        !(clock_state.age>=landed->touchdown_age && clock_state.age<landed->expires_age)) {
+                        if (job.owner_epoch==g_mission_epoch) ChaosPassengerRecord(&job,END_SOURCE);
+                        return;
+                    }
+                    if (sibling) {
+                        changed_escort=1;
+                        alias_row=sibling;
+                        job.row_slot=(uint8_t)other;
+                        u=candidate;
+                    }
+                }
+            }
+        }
         if (alias_row) {
             uint64_t alias_hash = g_owned_alias.resources[(unsigned)job.row_slot * 3u + (unsigned)job.faction];
             uint32_t occ = 0u;
-            if (!ChaosEnemyCache64Allows(gbase, alias_hash, 1, &occ)) {
+            /* A changed escort must still be present at the normal final
+             * cache gate. Never take a new slot or retry a lost candidate. */
+            int present=0;
+            int allowed=changed_escort
+                ? ChaosEnemyCache64Eval(gbase,alias_hash,1,0,&occ,&present) && present
+                : ChaosEnemyCache64Allows(gbase,alias_hash,1,&occ);
+            if (changed_escort && job.owner_epoch!=g_mission_epoch) return;
+            if (!allowed) {
                 /* A blocked private D12 request has no escrow for a raw
                  * base constructor. End exactly this unsent job. Only
                  * the existing D7-11 policy retains its legacy fallback. */
-                if (!OwnedAliasLane(gbase,(int)job.faction)) {
+                if (changed_escort || !OwnedAliasLane(gbase,(int)job.faction)) {
                     ++g_enemy_cache64.owned_refusals;
                     ChaosRejectCacheJob(&job);
                     continue;
@@ -6891,7 +6937,11 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         }
         CdAliasUnissuedCheckpoint alias_checkpoint=CdAliasCheckpoint(&g_owned_alias,(int)job.faction);
         int alias_request=alias_row && (D12OwnedScope(gbase)?CdAliasReserveD12(&g_owned_alias,(int)job.faction,(unsigned)(config.total_cap<560?config.total_cap:560),(unsigned)(config.faction_cap<420?config.faction_cap:420)):CdAliasReserve(&g_owned_alias,(int)job.faction));
-        if(alias_row && !alias_request){OwnedAliasWait(&job,"alias_reservation_not_ready");continue;}
+        if(alias_row && !alias_request){
+            if (changed_escort) ChaosPassengerRecord(&job,END_BUDGET);
+            else OwnedAliasWait(&job,"alias_reservation_not_ready");
+            continue;
+        }
         int uncertain=(alias_request || original_request || cache64_fallback_native)?0:NormalBeginConstructor(gbase,(int)job.faction);
         if(D12OwnedScope(gbase)){++g_d12_mission_issued;g_d12_owned_ever=1;}
         uint32_t trace_parent_job = g_trace.active_job;

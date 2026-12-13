@@ -1888,6 +1888,130 @@ static void TestSingleWarpFit(void)
     CHECK(!mismatches);
 }
 
+/* Closed visit 2: one old hard hold, quota 22 at takeoff, 16 original
+ * escorts, two private rows still usable at touchdown. Isolate the three
+ * equally weighted Voteless rows. The log does not identify denied rows. */
+static int warp_fault, warp_hits;
+static uint64_t* warp_cache;
+static void* WarpArrivalRecord(HfMod* mod,HfRef entity,const char* comp,uint32_t layout,uint32_t size)
+{
+    if (entity==g_owned_alias.resources[7]) {
+        ++warp_hits;
+        if (warp_fault==6) return NULL;
+        if (warp_fault==7) warp_cache[1]=0x10001u;
+        if (warp_fault==8) ++g_mission_epoch;
+        if (warp_fault==9) role=HF_SESSION_HOST;
+        if (warp_fault==10) g_test_enemy_cache64=NULL;
+        if (warp_fault==11) g_d12_ground_grace.until=clock_state.age+30.0;
+        if (warp_fault==12) warp_cache[1]=0;
+    }
+    return AliasTestRecord(mod,entity,comp,layout,size);
+}
+
+static void TestWarpEscortArrival(void)
+{
+    const HfApi* saved=hf;
+    uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+    int mismatch=0;
+    for (int c=0;c<=12;++c) {
+        D12Setup38(80);
+        g_native_faction=CHAOS_BOTS;
+        SeedFairTiePrimaryDescriptors(CHAOS_BOTS,80);
+        WriteU32(director+0x518BCu,ChaosDirectorMaskFromFaction(CHAOS_BOTS));
+        WriteU64(director+0x660u,game+FactionRosterRva(CHAOS_BOTS));
+        g_em_snap.valid=0;
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+        g_fire_sync_transport_onspawn=1;
+        g_test_ship_meta=MockShipMeta53;
+        g_test_mount_table=MockMountTable53;
+        g_d12_cargo_calls[1]=1;
+        g_d12_cargo_troops[1]=g_d12_cargo_slot_troops[1][0]=g_d12_cargo_ratio_seen[1]=6;
+        g_d12_cargo_slot_until[1][0]=clock_state.age+30;
+        g_d12_cargo_ratio_expired[1]=1;
+        g_last_chaos_transport_age=g_last_faction_transport_age[1]=-1000.0;
+        g_last_faction_diegetic_age[1]=-1000.0;
+        float players[1][3]={{100,200,10}}, anchor[3]={220,200,10};
+        for (unsigned r=3;r<12;++r) g_rosters[1][r].valid=0;
+        Ratio41View(45,0,0);
+        g_prng_state=1;
+        uint64_t table[64]={0};
+        g_test_enemy_cache64=table;
+        int rows[24]={0};
+        unsigned ships=g_transport_calls;
+        CHECK(ChaosDispatchDiegeticPlatoonCore(game,director,1,12,24,c==2?rows:NULL,0,
+              players,NULL,1,anchor,players[0],0,c!=3)==22);
+        CHECK(g_transport_calls==ships+1 && g_spawn_queue.count==16 && g_d12_mission_issued==6);
+        ChaosSpawnJob* first=&g_spawn_queue.jobs[g_spawn_queue.head];
+        ChaosActiveDropZone* dz=ChaosFindDropZone(first->drop_zone_id);
+        CHECK(dz && dz->ship_bound && (c==2 || D12OriginalEscort(first,dz)));
+        FixtureTransform(dz->ship_eid,dz->lz_pos);
+        unsigned ready=0;
+        for (unsigned i=0;i<16;++i)
+            ready+=g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP].row_slot==2;
+        for (unsigned i=0;i<44;++i) table[i]=0x10000u+i;
+        g_rosters[1][4].valid=1;
+        table[0]=g_owned_alias.resources[13]; /* valid, different class */
+        if (c!=1) table[1]=g_owned_alias.resources[7];
+        if (c==4) g_test_enemy_cache64_pin_fail=1;
+        if (c==5) {
+            g_host_opts.chaos_intensity=CD_CHAOS_ULTRAKILL;
+            g_host_opts.theater_preset=CD_THEATER_LEVEL12_ULTRAKILL;
+        }
+        HfApi local=*hf;
+        if (c>=6) {
+            /* Force all arrivals to need the cached third alternative. */
+            for (unsigned i=0;i<16;++i)
+                g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP].row_slot=0;
+            ready=0;
+            warp_fault=c;
+            warp_cache=table;
+            warp_hits=0;
+            local.record=WarpArrivalRecord;
+            hf=&local;
+        }
+        clock_state.age=dz->touchdown_age+0.01;
+        Ratio41View(73,0,31);
+        if (c==10 || c==12) g_recent_frame_dt=0.025f;
+        unsigned journal=g_journal.count, calls=g_roster_calls;
+        unsigned refused=g_enemy_cache64.owned_refusals, rng=g_prng_state;
+        g_mock_return_roster_entities=1;
+        g_mock_roster_emit_sync_callback=1;
+        for (int i=0;i<(c>=8?1:12) && g_spawn_queue.count;++i) DrainTheaterSpawnQueue(game,director);
+        unsigned issued=g_roster_calls-calls,blocked=g_enemy_cache64.owned_refusals-refused;
+        printf("arrival case=%d ready=%u entered=%u refused=%u remaining=%u charges=%u holds=%u\n",
+               c,ready,issued,blocked,g_spawn_queue.count,g_d12_mission_issued,g_d12_cargo_troops[1]);
+        unsigned entries=0,ends=0;
+        for (unsigned i=journal;i<g_journal.count;++i) {
+            const ChaosJournalRow* row=&g_journal.rows[(g_journal.head+i)%CHAOS_JOURNAL_CAP];
+            if (row->tag=='Q') {
+                CHECK(row->resource==g_owned_alias.resources[7] && row->c==dz->ship_eid);
+                ++entries;
+            }
+            if (row->tag=='D' && row->a==END_CACHE) ++ends;
+        }
+        CHECK(entries==issued && ends==blocked);
+        if (c==0) mismatch += issued!=16 || blocked!=0 || ready!=9;
+        if (c==1 || c==2 || c==4 || c>=6) CHECK(!issued);
+        if (c==6) mismatch+=warp_hits!=16;
+        if (c==3 || c==5) CHECK(issued==ready);
+        if (c>=6) mismatch+=!warp_hits;
+        if (c>=8)
+            mismatch+=g_spawn_queue.count!=15 || warp_hits!=1 || blocked!=(unsigned)(c==10 || c==12);
+        else CHECK(!g_spawn_queue.count && issued+blocked==16);
+        CHECK(rng==g_prng_state);
+        role=HF_SESSION_SOLO;
+        warp_cache=NULL;
+        CHECK(g_transport_calls==ships+1 && g_d12_cargo_calls[1]==2 && g_d12_cargo_troops[1]==12);
+        CHECK(g_d12_mission_issued==6+issued);
+        g_test_enemy_cache64=NULL;
+        g_test_enemy_cache64_pin_fail=0;
+        hf=saved;
+    }
+    CHECK(!mismatch);
+}
+
 int main(void)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -1934,6 +2058,7 @@ int main(void)
     TestSoloBotOutpost78();
     TestSoloBotOutpostCache();
     TestSingleWarpFit();
+    TestWarpEscortArrival();
     printf("PASS %u " CHAOS_MOD_VERSION " diegetic spawn delivery and physical source checks\n", checks);
     return 0;
 }
