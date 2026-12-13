@@ -1917,6 +1917,129 @@ static const uint8_t* MarchTable(uint64_t unit)
     return FitMountTable(unit);
 }
 
+/* The patrol loop sees about 180 virtual groups in the four-return
+ * D12 fixture. Distant marches and allied scenery cannot be promoted. */
+static unsigned march_sessions, march_retire;
+static void MarchSession(HfMod* m,HfSession* s)
+{
+    ++march_sessions;
+    Session(m,s);
+    if (march_sessions==march_retire) {
+        ++g_mission_epoch;
+        memset(g_ultrakill.battalions,0,sizeof g_ultrakill.battalions);
+        ChaosVirtualBattalion* other=&g_ultrakill.battalions[179];
+        other->active=1; other->ttl=60.f; other->unit_count=11;
+        other->faction=UK_VIRTUAL_FACTION_CLONES;
+        g_ultrakill.virtual_regiments_active=1;
+        g_ultrakill.virtual_units_total=11;
+    }
+}
+
+static void TestRemoteMarchWork(void)
+{
+    const HfApi* saved=hf;
+    unsigned failures=0;
+    for(int c=0;c<6;++c) {
+        D12Setup38(80);
+        HfApi api=*hf;
+        api.session=MarchSession;
+        hf=&api;
+        uintptr_t game=(uintptr_t)g_arena_game;
+        g_native_faction=CHAOS_BOTS;
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+        g_host_opts.virtual_theater_budget=2050;
+        g_ultrakill.live_radius_factor=c==3 ? .38f : .92f;
+        g_coop_seen_in_mission=0;
+        role=c==2 ? HF_SESSION_HOST : HF_SESSION_SOLO;
+        float players[1][3]={{100,200,10}};
+        clock_state.age=250;
+        Ratio41View(80,1,25);
+        g_prng_state=7;
+        memset(g_ultrakill.battalions,0,sizeof g_ultrakill.battalions);
+        for(unsigned i=0;i<180;++i) {
+            ChaosVirtualBattalion* b=&g_ultrakill.battalions[i];
+            b->active=1; b->unit_count=12; b->ttl=60;
+            b->faction=(uint8_t)(c==1 ? UK_VIRTUAL_FACTION_CLONES : i%4u);
+            b->pos[0]=c==0 ? 260.f : c==1 ? 200.f : c==3 ? 236.f : 380.f;
+            b->pos[1]=200; b->pos[2]=10; b->fire_cooldown=2;
+        }
+        if(c>=4) {
+            ChaosVirtualBattalion* last=&g_ultrakill.battalions[179];
+            last->faction=CHAOS_SQUIDS;
+            last->pos[0]=259.9f;
+            if(c==5) g_d12_ground_grace.until=clock_state.age+1.;
+            /* Keep all physical offers unissued. Eligibility must still be
+             * tested afresh, including the last slot and the grace period. */
+            g_em_snap.free_slots=1u;
+        }
+        unsigned before=trace_read_calls;
+        const unsigned ships=g_transport_calls, actors=g_roster_calls;
+        march_sessions=0;
+        ServiceVirtualBattalions(game,CHAOS_BOTS,12,players,1,.1f);
+        unsigned reads=trace_read_calls-before;
+        printf("REMOTE case=%d reads=%u sessions=%u rng=%u count=%u units=%u coop=%d\n",
+               c,reads,march_sessions,g_prng_state,g_ultrakill.virtual_regiments_active,
+               g_ultrakill.virtual_units_total,g_coop_seen_in_mission);
+        CHECK(g_ultrakill.virtual_regiments_active==180 && g_ultrakill.virtual_units_total==2160);
+        CHECK(ships==g_transport_calls && actors==g_roster_calls && !g_spawn_queue.count);
+        CHECK(g_coop_seen_in_mission==(c==2));
+        if(c<4) CHECK(g_prng_state==7);
+        for(unsigned i=0;i<180;++i) {
+            const ChaosVirtualBattalion* b=&g_ultrakill.battalions[i];
+            CHECK(b->active && b->unit_count==12 && b->ttl<60.f && b->fire_cooldown<2.f);
+            CHECK(b->vel[1]!=0.f);
+        }
+        if(c<4 && (reads>100u || march_sessions>20u)) ++failures;
+        if(c>=4) CHECK(march_sessions>=4);
+        role=HF_SESSION_SOLO;
+        memset(&g_owned_alias,0,sizeof g_owned_alias);
+        hf=saved;
+        ResetMissionState();
+    }
+    /* A callback can retire this mission before a choice even qualifies.
+     * Its replacement's one group and totals must survive untouched. */
+    for(int point=1;point<=2;++point) {
+        D12Setup38(80);
+        HfApi api=*hf;
+        api.session=MarchSession;
+        hf=&api;
+        uintptr_t game=(uintptr_t)g_arena_game;
+        role=HF_SESSION_SOLO;
+        g_coop_seen_in_mission=0;
+        g_native_faction=CHAOS_BOTS;
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+        g_ultrakill.live_radius_factor=.92f;
+        clock_state.age=250;
+        Ratio41View(80,1,25);
+        memset(g_ultrakill.battalions,0,sizeof g_ultrakill.battalions);
+        ChaosVirtualBattalion* b=&g_ultrakill.battalions[0];
+        b->active=1; b->unit_count=12; b->faction=CHAOS_SQUIDS;
+        b->pos[0]=215.f; b->pos[1]=200.f; b->pos[2]=10.f;
+        b->ttl=10.f; b->fire_cooldown=2.f;
+        float players[1][3]={{100,200,10}};
+        unsigned before=g_mission_epoch;
+        march_sessions=0;
+        march_retire=point;
+        ServiceVirtualBattalions(game,CHAOS_BOTS,12,players,1,.1f);
+        march_retire=0;
+        const ChaosVirtualBattalion* other=&g_ultrakill.battalions[179];
+        printf("MARCH reset=%d sessions=%u active=%u units=%u other_ttl=%.2f\n",point,
+               march_sessions,g_ultrakill.virtual_regiments_active,g_ultrakill.virtual_units_total,other->ttl);
+        CHECK(g_mission_epoch!=before);
+        if (g_ultrakill.virtual_regiments_active!=1 || g_ultrakill.virtual_units_total!=11 ||
+            !other->active || other->ttl!=60.f || other->unit_count!=11 || b->active || g_spawn_queue.count)
+            ++failures;
+        memset(&g_owned_alias,0,sizeof g_owned_alias);
+        hf=saved;
+        ResetMissionState();
+    }
+    CHECK(!failures);
+}
+
 /* A marching outer regiment may spend only what its own verified ship
  * carries. The rest stays virtual. Model four returns worth of retained
  * capacity separately from the current decision and its physical quota. */
@@ -1931,7 +2054,7 @@ static void TestCrowdedWarpPromotion(void)
         {14,12,0,MARCH_SATURATED},{14,12,0,MARCH_SERVICE},{14,12,0,MARCH_MOUNT},
         {14,12,0,MARCH_REASSIGNED},{14,12,0,MARCH_WORLD},{14,12,0,MARCH_REVOKED},
         {14,12,0,MARCH_GRACE},
-        {13,12,0},{14,10,4},{14,12,4},{17,13,4},{18,14,4},{19,11,4},{20,12,6},{23,12,6},{33,10,6},{39,14,6}
+        {13,12,0},{14,10,4},{14,12,4},{17,13,4},{18,14,4},{19,11,4},{20,12,6},{23,12,6},{33,10,6},{39,14,6},{23,12,6}
     };
     unsigned mismatches=0;
     for (unsigned i=0;i<sizeof cases/sizeof cases[0];++i) {
@@ -1965,7 +2088,17 @@ static void TestCrowdedWarpPromotion(void)
         CHECK(!ChaosD12GroundGraceActive(game) && ChaosNoWarpFallbackCandidate());
         CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BOTS,12,20)==CHAOS_SQUIDS);
         memset(g_ultrakill.battalions,0,sizeof g_ultrakill.battalions);
-        ChaosVirtualBattalion* b=&g_ultrakill.battalions[0];
+        /* A real offer behind a full group of out-of-range marches must
+         * not inherit a decision from another slot or be skipped. */
+        const unsigned at=i+1==sizeof cases/sizeof cases[0] ? 179u : 0u;
+        for (unsigned j=0;j<at;++j) {
+            ChaosVirtualBattalion* other=&g_ultrakill.battalions[j];
+            other->active=1; other->unit_count=12; other->ttl=60;
+            other->faction=(uint8_t)(j%4u);
+            other->pos[0]=400; other->pos[1]=200; other->pos[2]=10;
+            other->fire_cooldown=2;
+        }
+        ChaosVirtualBattalion* b=&g_ultrakill.battalions[at];
         b->active=1;
         b->faction=CHAOS_SQUIDS;
         b->unit_count=(uint8_t)cases[i].units;
@@ -2621,6 +2754,7 @@ int main(void)
     TestPhysicalOutpostAndTelemetry53();
     TestSoloBotOutpost78();
     TestSoloBotOutpostCache();
+    TestRemoteMarchWork();
     TestSingleWarpFit();
     TestWarpEscortArrival();
     TestCrowdedWarpPromotion();

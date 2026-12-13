@@ -7253,7 +7253,9 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
                                      const float (*players)[3], int living, float dt)
 {
     if (living <= 0) return;
+    const uint32_t march_epoch = g_mission_epoch;
     int live_diff = ChaosLiveMissionDifficulty(gbase);
+    if (march_epoch != g_mission_epoch) return;
     int want_virtual = UltrakillTargetVirtualUnitsForDiff(&g_host_opts, live_diff);
     float max_map_r = (g_ultrakill.live_radius_factor > 0.40f && g_ultrakill.live_radius_factor <= 1.05f)
                       ? (g_ultrakill.live_radius_factor * 1024.0f - 25.0f)
@@ -7271,6 +7273,10 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
     uint32_t active_regs = 0u, active_units = 0u;
     int first_free = -1;
     int last_enemy_idx = -1, last_clone_idx = -1;
+    /* Maintain the co-op latch even with only distant or allied groups.
+     * Do not cache any admission, role, difficulty or readiness result. */
+    if (config.enabled) ChaosUpdateCoopSeenInMission(gbase);
+    if (march_epoch != g_mission_epoch) return;
 
     for (uint32_t i = 0; i < UK_MAX_VIRTUAL_BATTALIONS; i++) {
         ChaosVirtualBattalion* b = &g_ultrakill.battalions[i];
@@ -7307,20 +7313,24 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
             if (d2 < nearest_d2) { nearest_d2 = d2; nearest_p = p; }
         }
 
-        /* Promote outer enemy regiment diegetically when players close within < 160 m on 2.0x maps (135 m on 1.0x).
-         * If the faction's transport/breach/outpost channel is busy, keep b->active = 1 marching! */
-        {
-            const uint32_t march_epoch=g_mission_epoch;
+        /* Only an enemy inside the actual promotion radius can become a
+         * physical group. Keep marching, firing and counting everyone else.
+         * Each eligible offer still gets fresh readiness and grace checks. */
+        const float promo_r = 135.0f + 25.0f * (ChaosCurrentMapScale(gbase) - 1.0f);
+        if (march_epoch != g_mission_epoch) return;
+        if (b->faction < CHAOS_FACTIONS && nearest_d2 < promo_r * promo_r) {
             int eff_native = (native >= 0) ? native : g_native_faction;
-            int fac_ready = (b->faction < CHAOS_FACTIONS) &&
-                            g_rosters_loaded[b->faction] &&
+            int fac_ready = g_rosters_loaded[b->faction] &&
                             (((int)b->faction == eff_native) ||
                              (g_faction_resident[b->faction] && PeersReadyForFaction(gbase, (int)b->faction)));
-            float promo_r = 135.0f + 25.0f * (ChaosCurrentMapScale(gbase) - 1.0f);
+            if (march_epoch != g_mission_epoch) return;
+            const int in_grace = config.enabled && ChaosD12GroundGraceActive(gbase);
+            if (march_epoch != g_mission_epoch) return;
             int res_total = g_tracker.reserved[0] + g_tracker.reserved[1] + g_tracker.reserved[2];
             uint32_t res_walk = (res_total > 0) ? (uint32_t)res_total : 0u;
-            if (config.enabled && !ChaosD12GroundGraceActive(gbase) && fac_ready && nearest_d2 < promo_r * promo_r &&
+            if (config.enabled && !in_grace && fac_ready &&
                 ChoosePhysicalTheaterPopulationFaction(gbase, eff_native, diff, 20) == (int)b->faction &&
+                march_epoch == g_mission_epoch &&
                 g_tracker.mission_spawned + (int)g_spawn_queue.count + 24 <= config.mission_budget &&
                 g_spawn_queue.count + 24u < UK_SPAWN_QUEUE_CAP &&
                 g_em_snap.valid &&
@@ -7349,6 +7359,8 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
                 }
             }
         }
+
+        if (march_epoch != g_mission_epoch) return;
 
         /* Steer into the visible 150..365 m battle ring framing the squad */
         if (nearest_d2 > 1.0f) {
@@ -7385,6 +7397,7 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
                                     ? HF_PROJECTILE_LAS12_SAI
                                     : HF_PROJECTILE_LAS58_TALON;
                     int fired = ChaosAutoPayload(0,b->faction==UK_VIRTUAL_FACTION_CLONES,0,0,proj,muzzle,dir,"regiment");
+                    if (march_epoch != g_mission_epoch) return;
                     g_ultrakill.salvo_budget_tokens -= 1.0f;
                     if (ProjectileExecuted(fired)) ++g_ultrakill.salvos_fired_total;
                     b->fire_cooldown = 1.05f + (float)(NextRand() % 800u) * 0.001f;
