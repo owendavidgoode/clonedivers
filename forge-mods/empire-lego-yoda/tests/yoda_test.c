@@ -476,6 +476,19 @@ int wmain(int argc, wchar_t** argv)
     Reset(); Observe(); Put32(players, 0x2E0, 1); Put32(healthRecord, 0x19C, 2);
     clockMs += 100; Observe(); CHECK(calls == 0);
     Put32(players, 0x2E0, 2); clockMs += 100; Observe(); CHECK(calls == 1);
+    /* The intermediate state can bridge a missing mapping, but not a
+     * different mapped avatar returning to the old, already dead tuple. */
+    for (int changed = 0; changed < 2; ++changed) {
+        Reset(); Observe(); CHECK(saved.avatar == 210);
+        Put32(players, 0x2E0, 1);
+        missingMapping = !changed; replacementAvatar = changed ? 211 : 0;
+        clockMs += 100; Observe(); CHECK(calls == 0);
+        missingMapping = 0; replacementAvatar = 0;
+        MarkDead(); clockMs += 100; Observe(); Die();
+        CHECK(calls == (changed ? 0 : 1));
+        Put32(players, 0x2E0, 3); Put32(healthRecord, 0x19C, 0);
+        clockMs += 100; Observe(); Die(); Observe(); CHECK(calls == 1);
+    }
     Reset(); Observe(); MarkDead();
     missingMapping = 1; Observe(); CHECK(calls == 0);
     /* A temporarily missing mapping may recover. A different live binding

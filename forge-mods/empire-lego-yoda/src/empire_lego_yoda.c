@@ -739,6 +739,15 @@ static void Tick(HfMod* mod, float dt, void* user)
     /* The SDK only emits Down on consecutive 3 -> 2 samples. Check the same local life
      * independently while its eligible observation is still fresh. Never infer death from disappearance. */
     if (saved.avatar && !SameSlot(&now)) ClearSavedState();
+    /* An intermediate slot can still expose a different avatar for the same
+     * network ID. Invalidate only on a positive mismatch, never on absence. */
+    if (lifecycle == 1 && saved.avatar && clock - saved.observed <= 500 &&
+        now.network && now.network != UINT32_MAX && !Consumed())
+    {
+        uint32_t avatar = hf->entity_of_network(mod, now.network);
+        if (avatar && avatar != UINT32_MAX && avatar != saved.avatar) ClearSavedState();
+        return;
+    }
     if (lifecycle == 2 && saved.avatar && !Consumed())
     {
         uint64_t age = clock - saved.observed;
