@@ -710,6 +710,10 @@ static void coop_sync_roster_if_changed(const Manager *m, int force) {
                 avatarStale = 1; break;
             }
         }
+        /* With no authoritative peer, the descriptor alone can transfer
+         * local ownership. Never renew a solo helmet sample from stale flags. */
+        if (!avatarStale && rawCount == 1 && !localPeer && coopReg.player_count == 1 &&
+            CoopSlotLocal(players, 0) != coopReg.players[0].local) avatarStale = 1;
         if (!avatarStale) { bfm_confirm_sample(complete); return; }
     }
     CoopRoster roster;

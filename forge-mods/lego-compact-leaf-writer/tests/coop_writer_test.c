@@ -2365,6 +2365,25 @@ int main(int argc, char **argv) {
         TCHECK(CoopPlayersRead(&mgrSnap, &roster) == 1);
         TCHECK(roster.count == 1u && roster.entries[0].avatar_unit == avUnit->address && roster.entries[0].local == 1u);
 
+
+        /* A solo descriptor can lose and regain local ownership while the
+         * roster keys and the live avatar stay unchanged. */
+        PutU64(sContext, 0xB398u, 0u);
+        coop_sync_roster_if_changed(&mgrSnap, 1);
+        TCHECK(coopReg.player_count == 1u && coopReg.players[0].local && bfmScope.observed_ms);
+        PutU8(sPlayerDesc[0], 20u, 0u);
+        coop_sync_roster_if_changed(&mgrSnap, 0);
+        TCHECK(!bfmScope.observed_ms && !coopReg.players[0].local);
+        PutU8(sPlayerDesc[0], 20u, 1u);
+        coop_sync_roster_if_changed(&mgrSnap, 0);
+        TCHECK(bfmScope.observed_ms && coopReg.players[0].local);
+        PutU64(sPlayerRow, 0xE8u, 0u);
+        coop_sync_roster_if_changed(&mgrSnap, 0);
+        TCHECK(!bfmScope.observed_ms && !coopReg.players[0].local);
+        PutU64(sContext, 0xB398u, 0xCAFEBEEF11223344ULL);
+        coop_sync_roster_if_changed(&mgrSnap, 0);
+        TCHECK(bfmScope.observed_ms && coopReg.players[0].local);
+        PutU64(sPlayerRow, 0xE8u, sPlayerDesc[0]->address);
         g_mockHf05RelocatedEm = 0;
         api.version = 16u;
     }

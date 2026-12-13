@@ -86,6 +86,13 @@ static inline int HashLookup(uintptr_t at,uint32_t key,Lookup *out)
 { return HashLookupWithLimit(at,key,out,DESCRIPTOR_LIMIT); }
 static int CoopHashLookup(uintptr_t at,uint32_t key,Lookup *out)
 { return HashLookupBounded(at,key,out,COOP_HASH_CAPACITY_LIMIT,COOP_HASH_PROBE_LIMIT,COOP_DESCRIPTOR_LIMIT,0); }
+static int CoopSlotLocal(uintptr_t players,uint32_t slot)
+{
+    uintptr_t pdesc=0;
+    uint8_t flag=0;
+    return Read(players+0xE8+(uintptr_t)slot*8,&pdesc,8) && Address(pdesc) &&
+           Span(pdesc,21) && Read(pdesc+20,&flag,1) && (flag&1);
+}
 static int CoopPlayersRead(const Manager *mgr,CoopRoster *out)
 {
     memset(out,0,sizeof *out);ownerFailure="coop_players_unreadable";
@@ -99,13 +106,11 @@ static int CoopPlayersRead(const Manager *mgr,CoopRoster *out)
     if(!Read(gameModule+0x346BF98,&out->entities,8) || !Address(out->entities) || !Span(out->entities,0xF3EF18))return 1;
     CdEmLayout emLayout=ResolveLiveEmLayout();
     for(uint32_t i=0;i<out->raw_count;i++) {
-        uint64_t rowPeer=0;uint32_t life=0,network=0x7FFF;uint8_t localFlag=0;uintptr_t pdesc=0;
+        uint64_t rowPeer=0;uint32_t life=0,network=0x7FFF;
         if(!Read(out->players+0x2C8+(uintptr_t)i*0x38,&rowPeer,8))continue;
         Read(out->players+0x2E0+(uintptr_t)i*0x38,&life,4);
         if(!Read(out->players+0x3A8+(uintptr_t)i*0x20,&network,4))network=0x7FFF;
         out->row_peers[i]=rowPeer;out->networks[i]=network;out->lifes[i]=life;
-        if(Read(out->players+0xE8+(uintptr_t)i*8,&pdesc,8) && Address(pdesc) && Span(pdesc,21))
-            Read(pdesc+20,&localFlag,1);
         if(network==0x7FFF)continue;
         Lookup nl;if(!CoopHashLookup(out->entities+0xF22EC8,network,&nl) || (emLayout.relocated && nl.index>=emLayout.capacity))continue;
         Descriptor d,dAgain;
@@ -118,7 +123,7 @@ static int CoopPlayersRead(const Manager *mgr,CoopRoster *out)
         coop_player_entry *e=&out->entries[out->count++];
         memset(e,0,sizeof *e);
         e->peer=rowPeer;e->slot=i;e->life=life;e->network_id=network;
-        e->local=(out->local_peer!=0)?(rowPeer!=0 && rowPeer==out->local_peer):((localFlag&1)!=0);
+        e->local=(out->local_peer!=0)?(rowPeer!=0 && rowPeer==out->local_peer):CoopSlotLocal(out->players,i);
         e->avatar_unit=id.unit;e->avatar_handle=d.reference;e->avatar_gen=avatarGen;
     }
     ownerFailure="none";return 1;
