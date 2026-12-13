@@ -13,7 +13,8 @@ typedef struct {
     float x, y, speed;
 } Walker;
 typedef struct {
-    int waiting, f, kind, viewer, started, unload, loss, total, mounted;
+    int waiting, f, kind, viewer, unload, loss, total, mounted;
+    int requested_at[32];
     unsigned ticket, source, zone;
     float pos[3];
 } Delivery;
@@ -29,6 +30,7 @@ typedef struct {
     int asked[3], dispatch[3], arrived[3], interrupted[3], post_loss[3];
     int requests[SPECIES], births[SPECIES], by_source[3], losses[3], director, director_dead;
     int escort_added[3]; /* seats: ordinary fit, partial fit, below ship minimum */
+    int dry_room, dry_added[2]; /* seats from eligible 6 and 7 member openings */
     int denied_small[3], denied_cooldown[3], denied_full[3], placement[3], attempts[3];
     int age[3], absent[3], n_full, peak_walk, peak_pending, peak_total, peak_queue, peak_credit;
     int ceiling, raw_gap[3], raw_max[3], service_gap[3], service_max[3], denied_by_view[4][3];
@@ -173,6 +175,12 @@ static int view_policy(int known[3],int possible[3],int deferred[3],int room[3])
         }
         if(room[f]>0)ready|=1<<f;
     }
+    s.dry_room=0;
+    if(s.difficulty==12 && s.count==1 && !s.alternate && s.native!=BUG &&
+       ChaosD12DryBreachAllowed(s.native,known,possible,deferred,walking,room[BUG])){
+        g_last_faction_diegetic_age[BUG]=s.last_arrival[BUG];
+        if(ChaosDryBreachIdle(g_mission_epoch))s.dry_room=room[BUG];
+    }
     if(s.difficulty==11)return ChaosChooseNormalPopulationTarget(s.native,planned,ready,s.last);
     if(s.alternate)return ChaosD12RatioChoose(s.native,known,possible,deferred,ready,s.last);
     return ChaosD12CloneWarsRatioChoose(s.native,known,possible,deferred,ready,s.last,walking);
@@ -181,6 +189,7 @@ static int view_policy(int known[3],int possible[3],int deferred[3],int room[3])
 static int minimum_batch(int f){
     if(s.difficulty==11)return 1;
     if(f==BUG){
+        if(s.dry_room)return s.dry_room;
         if(experimental && s.alternate && f!=s.native && !s.live[f] &&
            s.t-s.last_arrival[f]>=CHAOS_DIEGETIC_DRY_SPELL_S)
             return CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
@@ -195,7 +204,7 @@ static int minimum_batch(int f){
  * The real descent cutoff precedes the model's delayed actor unload. */
 static int attach_escorts(int f,int requested){
     if(s.difficulty!=12 || s.count!=1 || s.alternate ||
-       s.native!=BUG || f==BUG || requested<=0 ||
+       f==s.native || f==BUG || requested<=0 ||
        !ChaosSpareEscortScope((uintptr_t)g_arena_game,f,g_mission_epoch))return 0;
     for(int i=0;i<32;i++){
         Delivery* d=s.tickets+i;
@@ -216,6 +225,7 @@ static int attach_escorts(int f,int requested){
         CHECK(ChaosPickPlatoonRows(f,12,n,rows)==n && d->total+n<=20);
         for(int j=0;j<n;j++){
             int k=d->total+j;
+            d->requested_at[k]=s.t;
             ChaosSpawnJob job={0};
             ChaosStampPassenger(&job);
             job.faction=(uint8_t)f;job.not_before=d->unload;
@@ -275,7 +285,7 @@ static void propose(int f,int room,int* added)
     CHECK(idx<32);
     Delivery* d=s.tickets+idx;
     memset(d,0,sizeof *d);
-    d->viewer=lane; d->kind=kind; d->f=f; d->started=s.t;
+    d->viewer=lane; d->kind=kind; d->f=f;
     d->ticket=++s.serial; d->source=(s.episode+1)*1000000+32*d->ticket+idx;
     float r=75+75*unit(5,f), a=6.2831853f*unit(6,f);
     d->pos[0]=view(lane,0)+r*cosf(a);d->pos[1]=view(lane,1)+r*sinf(a);d->pos[2]=5;
@@ -339,11 +349,16 @@ static void propose(int f,int room,int* added)
         job.delivery_kind=CHAOS_DELIVERY_BREACH;job.breach_id=b->id;
     }
     for(int i=0;i<n;i++){
+        d->requested_at[i]=s.t;
         job.row_slot=(uint8_t)rows[i];
         job.flags=(d->ticket<<10)|(idx<<5)|i;
         if(kind==PORTAL)job.not_before=d->unload+i/5;
         CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));
         audit("dispatch",d,rows[i],i);
+    }
+    if(f==BUG && s.dry_room){
+        CHECK(n==s.dry_room && n>=6 && n<=7);
+        s.dry_added[n-6]+=n;
     }
     s.dispatch[f]+=n;s.inflight[f]+=n;*added=n;
     s.last_arrival[f]=s.t;
@@ -377,7 +392,8 @@ static void deliver(void){
         }else{
             ++s.viewers[d->viewer].roster[f*CHAOS_CURATED_PER_FACTION+row];
             ++s.by_source[d->kind];++s.arrived[f];++s.births[f*CHAOS_CURATED_PER_FACTION+row];
-            ++s.physical_delay[smaller(63,s.t-d->started)];
+            CHECK(d->requested_at[idx]<=s.t);
+            ++s.physical_delay[smaller(63,s.t-d->requested_at[idx])];
             insert_actor(f,d->viewer,1,d->pos[0],d->pos[1],100+f*32+idx);
             if(d->loss==2)++s.post_loss[f];
             audit(d->loss==2?"birth_post_loss":"birth",d,row,idx);
@@ -432,7 +448,7 @@ static void report(void){
            s.grace,s.virtual_target,s.allies,s.ceiling,s.peak_walk,s.peak_total,s.peak_queue,s.peak_credit,
            s.n_full,s.invalid,s.cap_fault,s.director,s.director_dead);
 #define V(a) vector(#a,s.a,sizeof s.a/sizeof(int))
-    V(escort_added);V(live);V(owned);V(outside);V(inflight);V(asked);V(placement_units);V(dispatch);V(arrived);V(interrupted);
+    V(escort_added);V(dry_added);V(live);V(owned);V(outside);V(inflight);V(asked);V(placement_units);V(dispatch);V(arrived);V(interrupted);
     V(post_loss);V(requests);V(births);V(by_source);V(losses);V(denied_small);V(denied_cooldown);V(denied_full);
     V(placement);V(attempts);V(absent);V(raw_max);V(service_max);V(cumulative_live);V(physical_delay);
 #undef V
@@ -591,13 +607,40 @@ static void fault_cases(void){
     s.t+=60;clock_state.age=s.t;n=0;
     for(int i=0;!n && i<10;i++){s.seed++;propose(BOT,12,&n);}
     CHECK(n==12);
+    flight->loss=0;
+    int delay6=s.physical_delay[6],delay7=s.physical_delay[7];
     ++s.t;clock_state.age=s.t;
+    /* A foreign ship may also be descending on a non-Bug world. */
+    s.native=g_native_faction=SQ;
     n=0;propose(BOT,2,&n);CHECK(n==2 && flight->total==14);
     s.t+=3;clock_state.age=s.t;
     CHECK(!attach_escorts(BOT,1) && flight->unload>s.t);
     s.t=flight->unload;clock_state.age=s.t;deliver();
     CHECK(!sum3(s.inflight) && !g_spawn_queue.count);
-    puts("PASS same-flight 6+2, small 2, no extra cargo/placement, shared loss and descent cutoff");
+    CHECK(s.physical_delay[6]==delay6+2 && s.physical_delay[7]==delay7+12);
+    puts("PASS same-flight 6+2, small 2, no extra cargo/placement, shared loss and per-seat delay");
+
+    memset(&s,0,sizeof s);s.count=1;s.difficulty=12;s.native=g_native_faction=BOT;
+    s.ceiling=546;s.t=90;clock_state.age=s.t;
+    memset(g_d12_cargo_slot_until,0,sizeof g_d12_cargo_slot_until);
+    memset(g_d12_cargo_slot_troops,0,sizeof g_d12_cargo_slot_troops);
+    memset(g_d12_cargo_troops,0,sizeof g_d12_cargo_troops);
+    memset(g_d12_cargo_calls,0,sizeof g_d12_cargo_calls);
+    config.faction_cap=420;
+    s.live[BOT]=60;s.live[SQ]=30;
+    int known_live[3],possible_live[3],due[3],room[3];
+    for(int shortfall=6;shortfall<=7;shortfall++){
+        s.live[BUG]=30-shortfall;s.actors=sum3(s.live);
+        s.last_arrival[BUG]=s.t-14;
+        view_policy(known_live,possible_live,due,room);
+        CHECK(!s.dry_room && minimum_batch(BUG)==8);
+        s.last_arrival[BUG]=s.t-15;
+        view_policy(known_live,possible_live,due,room);
+        CHECK(s.dry_room==shortfall && minimum_batch(BUG)==shortfall);
+        s.count=2;view_policy(known_live,possible_live,due,room);CHECK(!s.dry_room);s.count=1;
+        s.alternate=1;view_policy(known_live,possible_live,due,room);CHECK(!s.dry_room);s.alternate=0;
+    }
+    puts("PASS six/seven Bug idle threshold, solo only and alternate excluded");
 
     memset(&g_owned_alias,0,sizeof g_owned_alias);
     g_owned_alias.enabled=1;
