@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.25 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.26 (SDK20 candidate)
+
+A transport stops repeating warmup requests once the package is resident. Pending packages still get checked. Mission changes retire unfinished warmups and effect requests. Confirmed effect packages are reused within the mission.
 
 Mission exit retires combat transports even when the next mission starts before the next update. After ground impact a transport stays still while passenger reads are retried. Duplicate seats are handled once per actor. A change of mission, transport identity, authority or extraction role stops the old cleanup.
 
