@@ -47,7 +47,7 @@ local function env()
     e.io={open=function(path,mode)
         if allow_sortie_io and path=='X:/fixture/Clonedivers/ChaosAirReceipt.values' then
             check(mode=='wb')
-            return {write=function(_,text) receipt_text=text end,close=function()end}
+            return {write=function(_,text) receipt_text=text return true end,close=function()return true end}
         end
         if allow_sortie_io and path=='X:/fixture/Clonedivers/ChaosAirSorties.values' then
             check(mode=='rb')
@@ -454,6 +454,158 @@ check(markers.freed==f0 and not live[spawned[#spawned]])
 for obj,lit in pairs(packets) do if is_listed(obj.w) then check(not lit) end end
 for _=1,15 do e.update(1/60) end
 check(markers.freed==f0+1 and stale_touches==0)
+-- Replacing an aircraft in the same frame keeps a count of one but must
+-- change the receipt immediately, even inside its normal 200 ms heartbeat.
+trial(40,'arc170')
+check(receipt_text:find('visual=40,arc170'))
+sortie_text=sortie_text..'s=41,vulture,-420,0,172,448,-336.2,98.7,650,0,292,4.20\n'
+e.update(0.05)
+e.update(0.21)
+check(receipt_text:find('visual=40,arc170') and not receipt_text:find('visual=41,'))
+sortie_text=sortie_text:gsub('s=40,[^\n]+','cancel=40')
+e.update(0.10)
+check(not receipt_text:find('visual=40,') and receipt_text:find('visual=41,vulture'))
+sortie_text='session=123\nstate=0\n'
+e.update(1/60)
+-- The engine can explicitly refuse a transform without throwing. No
+-- visible acknowledgement may outlive the last valid frame.
+trial(42,'arc170')
+check(receipt_text:find('visual=42,arc170'))
+local old_pos=e.stingray.Unit.set_local_position
+e.stingray.Unit.set_local_position=function() return false end
+e.update(1/60)
+check(not receipt_text:find('visual=') and not live[spawned[#spawned]])
+e.stingray.Unit.set_local_position=old_pos
+sortie_text='session=123\nstate=0\n'
+e.update(1/60)
+-- A failed world enumeration is inconclusive. Withdraw the visual, never
+-- touch the aircraft while uncertain, and retire it on confirmed ownership.
+trial(43,'arc170')
+local waiting=spawned[#spawned]
+check(receipt_text:find('visual=43,arc170') and live[waiting])
+local worlds=e.stingray.Application.worlds
+local moves_before=moves
+e.stingray.Application.worlds=function() error('world list temporarily unavailable') end
+e.update(1/60)
+check(not receipt_text:find('visual=') and live[waiting] and moves==moves_before)
+e.stingray.Application.worlds=worlds
+sortie_text='session=123\nstate=0\n'
+for _=1,7 do e.update(1/60) end
+check(not live[waiting] and stale_touches==0)
+-- A failed write to clear the receipt must be retried, including in idle frames.
+trial(44,'vulture')
+check(receipt_text:find('visual=44,vulture'))
+local open_before=e.io.open
+local refused=0
+e.io.open=function(p,m)
+    if p=='X:/fixture/Clonedivers/ChaosAirReceipt.values' then
+        return {write=function() refused=refused+1; return nil,'fixture refused' end,close=function()return true end}
+    end
+    return open_before(p,m)
+end
+sortie_text='session=123\nstate=0\n'
+e.update(1/60)
+check(refused>0 and not live[spawned[#spawned]])
+e.io.open=open_before
+e.update(1/60)
+check(not receipt_text:find('visual='))
+-- Each explicit engine refusal retires only the affected visual. A
+-- throwing vector conversion cannot abort compaction of the active table.
+local rotate=e.stingray.Unit.set_local_rotation
+local upload=e.stingray.World.update_unit
+local vector=e.stingray.Vector3
+for id=45,47 do
+    trial(id,'arc170')
+    check(receipt_text:find('visual='..id..',arc170'))
+    if id==45 then e.stingray.Unit.set_local_rotation=function() return false end end
+    if id==46 then e.stingray.World.update_unit=function() return false end end
+    if id==47 then e.stingray.Vector3=function() error('spline temporarily invalid') end end
+    e.update(1/60)
+    check(not live[spawned[#spawned]] and not receipt_text:find('visual='))
+    e.stingray.Unit.set_local_rotation=rotate
+    e.stingray.World.update_unit=upload
+    e.stingray.Vector3=vector
+    sortie_text='session=123\nstate=0\n'
+    e.update(1/60)
+end
+-- After a transient exception the bridge still owns the aircraft. Withdraw
+-- immediately and retry retirement only while that world is still present.
+trial(49,'arc170')
+local actor49=spawned[#spawned]
+local alive_ok=e.stingray.Unit.alive
+local prior_moves=moves
+e.stingray.Unit.alive=function() error('alive unavailable') end
+e.update(1/60)
+check(live[actor49] and moves==prior_moves and not receipt_text:find('visual='))
+e.stingray.Unit.alive=alive_ok
+for _=1,12 do e.update(1/60) end
+check(not live[actor49] and stale_touches==0 and moves==prior_moves,'actor lost on transient alive failure')
+-- Retry a refused release after state change without renewing the receipt.
+trial(50,'vulture')
+local actor50=spawned[#spawned]
+local destroy_ok=e.stingray.World.destroy_unit
+local release_calls=0
+e.stingray.World.destroy_unit=function() release_calls=release_calls+1 return false end
+sortie_text='session=123\nstate=0\n'
+e.update(1/60)
+check(live[actor50] and release_calls==1 and not receipt_text:find('visual='))
+e.stingray.World.destroy_unit=destroy_ok
+for _=1,12 do e.update(1/60) end
+check(not live[actor50] and stale_touches==0,'refused destroy leaked')
+-- A persistent write error must not schedule a disk write every frame.
+trial(51,'vulture')
+local open_ok=e.io.open
+local attempts=0
+e.io.open=function(p,m)
+    if p=='X:/fixture/Clonedivers/ChaosAirReceipt.values' then
+        attempts=attempts+1
+        return nil,'fixture unavailable'
+    end
+    return open_ok(p,m)
+end
+sortie_text='session=123\nstate=0\n'
+for _=1,120 do e.update(1/60) end
+print('two seconds / write attempts '..attempts)
+assert(attempts>=2 and attempts<=22,'two seconds / write attempts '..attempts)
+e.io.open=open_ok
+for _=1,12 do e.update(1/60) end
+check(not receipt_text:find('visual='))
+-- Apply the original eight-unit limit to active and unreleased actors
+-- together, even if all eight have been rejected repeatedly.
+local function batch(start)
+    local commands={'session=123\nstate=4\n'}
+    for i=0,7 do commands[#commands+1]='s='..(start+i)..',vulture,-420,0,172,448,-336.2,98.7,650,0,292,4.20\n' end
+    sortie_text=table.concat(commands)
+    for _=1,32 do e.update(1/60) end
+end
+local n0=#spawned
+batch(52)
+check(#spawned==n0+8 and receipt_text:find('visual=59,vulture'))
+local refuse_release=e.stingray.World.destroy_unit
+e.stingray.World.destroy_unit=function()return false end
+sortie_text='session=123\nstate=0\n'
+for _=1,3 do e.update(1/60) end
+check(not receipt_text:find('visual='))
+batch(60)
+check(#spawned==n0+8 and not receipt_text:find('visual='))
+e.stingray.World.destroy_unit=refuse_release
+for _=1,12 do e.update(1/60) end
+for j=1,8 do check(not live[spawned[n0+j]]) end
+check(stale_touches==0)
+-- A world vanishing during an inconclusive interval drops handles without
+-- calling the engine on a retired world. Release is never attempted twice.
+trial(68,'vulture')
+local missing=spawned[#spawned]
+local before_world_loss=destroyed
+local world_list=e.stingray.Application.worlds
+e.stingray.Application.worlds=function() return nil end
+e.update(1/60)
+check(live[missing] and not receipt_text:find('visual='))
+worlds_list={}
+main_world=nil
+e.stingray.Application.worlds=world_list
+for _=1,5 do e.update(1/60) end
+check(destroyed==before_world_loss and live[missing] and stale_touches==0)
 return checks
 '''
     program = 'local SOURCE=' + json.dumps(source) + '\n' + harness

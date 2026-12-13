@@ -174,11 +174,13 @@ end
 -- A world handle is only touched while Application.worlds() still lists it (mirrors cis_fleet.lua world_exists);
 -- without that API we fail closed and never dereference possibly-destroyed native handles.
 world_exists=function(s, w)
-    if w==nil or type(s)~='table' or type(s.Application)~='table' or type(s.Application.worlds)~='function' then
-        return false
+    if w==nil then return false end
+    -- nil means no trustworthy enumeration. Only a valid list proves absence.
+    if type(s)~='table' or type(s.Application)~='table' or type(s.Application.worlds)~='function' then
+        return nil
     end
     local ok,list=pcall(s.Application.worlds)
-    if not ok or type(list)~='table' then return false end
+    if not ok or type(list)~='table' then return nil end
     for _,x in pairs(list) do if x==w then return true end end
     return false
 end
@@ -256,31 +258,82 @@ end
 
 local receipt_path=base and (base..'/Clonedivers/ChaosAirReceipt.values')
 local receipt_age,receipt_rows=0,0
+-- Retain at most eight scalar identities. The actor table must never be kept
+-- alive by this cache. One arrival and one cancellation can share a frame.
+local receipt_ids,receipt_kinds,receipt_pending={},{},false
+local receipt_delay,receipt_attempted=0,false
 local function publish_air_receipt(dt)
-    local count=0
-    for _,a in ipairs(active_sorties) do if a.visual then count=count+1 end end
+    if receipt_pending and (receipt_attempted or receipt_delay>0) then return end
+    local count,changed=0,receipt_pending
+    for _,a in ipairs(active_sorties) do
+        if a.visual then
+            count=count+1
+            if receipt_ids[count]~=a.seq or receipt_kinds[count]~=a.kind then changed=true end
+        end
+    end
     receipt_age=receipt_age+dt
     if not receipt_path or not active_session or
-       (count==receipt_rows and (count==0 or receipt_age<0.2)) then return end
+       (not changed and count==receipt_rows and (count==0 or receipt_age<0.2)) then return end
     local body={'session='..tostring(active_session)..'\n'}
     for _,a in ipairs(active_sorties) do
         if a.visual then body[#body+1]=string.format('visual=%d,%s\n',a.seq,a.kind) end
     end
     body[#body+1]='complete\n'
+    -- Retry the next update once, then at most every 100 ms on persistent
+    -- storage failures. Never write a cached body after an identity change.
+    receipt_delay=receipt_pending and 0.1 or 0
+    receipt_attempted,receipt_pending=true,true
     local file=io.open(receipt_path,'wb')
     if not file then return end
-    file:write(table.concat(body))
-    file:close()
-    receipt_age,receipt_rows=0,count
+    local ok,written=pcall(file.write,file,table.concat(body))
+    local closed,flushed=pcall(file.close,file)
+    if not ok or not written or not closed or not flushed then return end
+    local row=0
+    for _,a in ipairs(active_sorties) do
+        if a.visual then
+            row=row+1
+            receipt_ids[row],receipt_kinds[row]=a.seq,a.kind
+        end
+    end
+    for i=count+1,receipt_rows do receipt_ids[i],receipt_kinds[i]=nil,nil end
+    receipt_age,receipt_rows,receipt_pending=0,count,false
+    receipt_delay,receipt_attempted=0,false
+end
+-- A rejected release or an inconclusive liveness query does not transfer
+-- ownership. Retiring units and active units share the eight-slot maximum.
+-- Only a newly confirmed world may be touched on the next service.
+local retiring={}
+local function release_aircraft(s,w,u,known_alive)
+    if not known_alive then
+        local listed=world_exists(s,w)
+        if listed~=true then return listed==false end
+        local ok,alive=pcall(s.Unit.alive,u)
+        if not ok then return false end
+        if not alive then return true end
+    end
+    local ok,released=pcall(s.World.destroy_unit,w,u)
+    return ok and released~=false
+end
+local function defer_aircraft(w,u)
+    retiring[#retiring+1]={world=w,unit=u,delay=0}
+end
+local function retry_releases(s,dt)
+    for i=#retiring,1,-1 do
+        local item=retiring[i]
+        item.delay=item.delay-dt
+        if item.delay<=0 then
+            if release_aircraft(s,item.world,item.unit) then table.remove(retiring,i)
+            else item.delay=0.1 end
+        end
+    end
 end
 local function destroy_all_sortie_units(s)
     if #active_sorties>0 then
         for i=1,#active_sorties do
             local a=active_sorties[i]
             if a and a.world and a.unit and type(s)=='table' and type(s.World)=='table' and type(s.Unit)=='table' and
-               world_exists(s,a.world) then
-                local ok_a,alive=pcall(s.Unit.alive,a.unit)
-                if ok_a and alive then pcall(s.World.destroy_unit,a.world,a.unit) end
+               not release_aircraft(s,a.world,a.unit) then
+                defer_aircraft(a.world,a.unit)
             end
         end
         active_sorties={}
@@ -321,7 +374,7 @@ local function spawn_checked_unit(s, w, unit_hash, pos, rot)
     if type(s.Unit.num_scene_graph_items)=='function' then
         local ok_n,n_items=pcall(s.Unit.num_scene_graph_items,unit)
         if not ok_n or type(n_items)~='number' or n_items<=0 then
-            pcall(s.World.destroy_unit,w,unit)
+            if not release_aircraft(s,w,unit,true) then defer_aircraft(w,unit) end
             return nil
         end
     end
@@ -345,13 +398,38 @@ local function spawn_sortie_aircraft(s, w, cmd)
         dur=cmd.dur,elapsed=0,bank=((cmd.seq%2)==0 and 0.36 or -0.36),
     }
 end
+-- Keep the entire transform inside one protected call. Void engine calls
+-- return nil on success. An explicit refusal cannot attest a rendered pass.
+local function move_sortie(s,a)
+    local u=a.elapsed/a.dur
+    local om=1-u
+    local px=om*om*a.x0+2*om*u*a.cx+u*u*a.x1
+    local py=om*om*a.y0+2*om*u*a.cy+u*u*a.y1
+    local pz=om*om*a.z0+2*om*u*a.cz+u*u*a.z1
+    local vx=2*om*(a.cx-a.x0)+2*u*(a.x1-a.cx)
+    local vy=2*om*(a.cy-a.y0)+2*u*(a.y1-a.cy)
+    local vz=2*om*(a.cz-a.z0)+2*u*(a.z1-a.cz)
+    local pos=s.Vector3(px,py,pz)
+    local rot=make_flight_quat(s,vx,vy,vz,a.bank*math.sin(u*math.pi))
+    if s.Unit.set_local_position(a.unit,a.node,pos)==false then return false end
+    if s.Unit.set_local_rotation(a.unit,a.node,rot)==false then return false end
+    return type(s.World.update_unit)~='function' or s.World.update_unit(a.world,a.unit)~=false
+end
+local function suspend_sorties()
+    for _,a in ipairs(active_sorties) do a.cancelled,a.visual=true,false end
+    publish_air_receipt(0)
+end
 local function service_air_sorties(dt)
+    receipt_attempted=false
+    receipt_delay=receipt_delay-dt
     local s=rawget(_G,'stingray')
     if not air_sorties_path or type(s)~='table' or type(s.World)~='table' or
        type(s.Unit)~='table' or (type(s.Vector3)~='table' and type(s.Vector3)~='function') or
        type(s.Quaternion)~='table' then
+        suspend_sorties()
         return
     end
+    if #retiring>0 then retry_releases(s,dt) end
     local w=nil
     if type(s.Application)=='table' and type(s.Application.main_world)=='function' then
         local ok_w,mw=pcall(s.Application.main_world)
@@ -364,17 +442,27 @@ local function service_air_sorties(dt)
     -- Between idle polls there is no handle to touch. Keep validating every
     -- active/parking frame, every poll and every main-world change.
     if w and w==active_sortie_world and #active_sorties==0 and not lines
-       and receipt_rows==0 and sortie_poll_tick%6~=0 then
+       and receipt_rows==0 and not receipt_pending and sortie_poll_tick%6~=0 then
         sortie_poll_tick=sortie_poll_tick+1
         return
     end
-    if w~=nil and not world_exists(s,w) then w=nil end
+    local listed=world_exists(s,w or active_sortie_world)
+    if listed==nil then
+        -- Never dereference unverified handles. Keep the existing bounded
+        -- list only until a later update can safely retire or discard them.
+        suspend_sorties()
+        return
+    end
+    if not listed then w=nil end
     if w~=active_sortie_world then
         release_lines(s)
         destroy_all_sortie_units(s)
         active_sortie_world=w
     end
-    if not w then return end
+    if not w then
+        if receipt_pending then publish_air_receipt(0) end
+        return
+    end
     sortie_poll_tick=sortie_poll_tick+1
     if #active_sorties>0 or (sortie_poll_tick%6)==1 then
         if active_session~=last_sortie_session then
@@ -405,7 +493,7 @@ local function service_air_sorties(dt)
                         local d=tonumber(dur)
                         if seq and d and d>=0.4 and d<=8.0 and seq>last_sortie_seq then
                             last_sortie_seq=seq
-                            if #active_sorties<8 then
+                            if #active_sorties+#retiring<8 then
                                 local spawned=spawn_sortie_aircraft(s,w,{
                                     seq=seq,kind=kind,
                                     x0=tonumber(x0) or 0,y0=tonumber(y0) or 0,z0=tonumber(z0) or 60,
@@ -426,31 +514,19 @@ local function service_air_sorties(dt)
         local a=active_sorties[i]
         a.elapsed=a.elapsed+dt
         local ok_a,alive=pcall(s.Unit.alive,a.unit)
-        if not ok_a or not alive then
+        if not ok_a then
+            defer_aircraft(a.world,a.unit)
+        elseif not alive then
             -- already destroyed by engine
         elseif a.cancelled or a.elapsed>=a.dur then
-            pcall(s.World.destroy_unit,a.world,a.unit)
+            if not release_aircraft(s,a.world,a.unit,true) then defer_aircraft(a.world,a.unit) end
         else
-            local u=a.elapsed/a.dur
-            local om=1-u
-            local px=om*om*a.x0+2*om*u*a.cx+u*u*a.x1
-            local py=om*om*a.y0+2*om*u*a.cy+u*u*a.y1
-            local pz=om*om*a.z0+2*om*u*a.cz+u*u*a.z1
-            local vx=2*om*(a.cx-a.x0)+2*u*(a.x1-a.cx)
-            local vy=2*om*(a.cy-a.y0)+2*u*(a.y1-a.cy)
-            local vz=2*om*(a.cz-a.z0)+2*u*(a.z1-a.cz)
-            local pos=s.Vector3(px,py,pz)
-            local rot=make_flight_quat(s,vx,vy,vz,a.bank*math.sin(u*math.pi))
-            local ok_pos=pcall(s.Unit.set_local_position,a.unit,a.node,pos)
-            local valid=ok_pos and pcall(s.Unit.set_local_rotation,a.unit,a.node,rot)
-            if valid and type(s.World.update_unit)=='function' then
-                valid=pcall(s.World.update_unit,a.world,a.unit)
-            end
-            if valid then
+            local ok_move,valid=pcall(move_sortie,s,a)
+            if ok_move and valid then
                 active_sorties[keep]=a
                 keep=keep+1
             else
-                pcall(s.World.destroy_unit,a.world,a.unit)
+                if not release_aircraft(s,a.world,a.unit,true) then defer_aircraft(a.world,a.unit) end
             end
         end
     end
@@ -552,7 +628,11 @@ if type(shutdown)=='function' then
             -- the list, release the aircraft or withdraw the visual receipt.
             local s=rawget(_G,'stingray')
             pcall(release_lines,s)
+            receipt_delay,receipt_attempted=0,false
             pcall(destroy_all_sortie_units,s)
+            if receipt_pending then pcall(publish_air_receipt,0) end
+            if type(s)=='table' and s.World and s.Unit then pcall(retry_releases,s,1) end
+            retiring={}
             active_sortie_world=nil
             clear_origins()
         end
