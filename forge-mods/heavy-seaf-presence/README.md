@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.29 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.30 (SDK20 candidate)
+
+Automatic shuttles now require a landing point at least six metres from the host at the time of the search. This helps keep the hull clear of the camera. The check uses the actual landing point even when a squad searches off to one side. It can delay a wave in a crowded area. Manual calls keep their existing clearance rules.
 
 After an unsuccessful terrain check that takes at least 16.667 ms, the first automatic Clone Wars shuttle skips the next optional search frame. Regular service, manual calls, reserved checks and the final opportunity keep priority. The director still tests the same locations in order. This spreads costly checks over more frames and can delay arrival on difficult terrain. A single check can still exceed the frame budget.
 
