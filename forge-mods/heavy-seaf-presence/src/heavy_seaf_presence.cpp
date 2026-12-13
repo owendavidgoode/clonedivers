@@ -2447,6 +2447,7 @@ static void Tick(HfMod* mod, float dt, void* user)
      * Local queues may already exist before the first director service. */
     static int active_last_frame;
     static uint64_t current_wave_epoch;
+    const uint64_t tick_epoch = g_wave_epoch;
     const int active = state == HF_STATE_MISSION && HeavyIsHostOrSolo();
     if (g_wave_epoch != current_wave_epoch) {
         current_wave_epoch = g_wave_epoch;
@@ -2486,7 +2487,9 @@ static void Tick(HfMod* mod, float dt, void* user)
             (void)HeavyCullExcessSeafOnGameThread(urgent_game, u_ceil);
         }
     }
+    if (tick_epoch != g_wave_epoch) return;
     HeavyLaatCombatTick(mod, dt, state);
+    if (tick_epoch != g_wave_epoch) return;
     static HeavySiteSurveyClock survey_clock;
     acc += dt;
     if (acc < (state == HF_STATE_MISSION ? 0.25f : 2.0f)) {

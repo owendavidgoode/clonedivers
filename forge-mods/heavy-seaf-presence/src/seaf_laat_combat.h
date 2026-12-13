@@ -1703,16 +1703,21 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
         g_laat_pkgs_warmed = 0;
         g_consecutive_laat_shootdowns = 0u;
         HeavyLaatSyncHealthTemplates(1);
+        if (epoch != g_wave_epoch) return;
         s_was_active_mission_host = 1;
     }
 
-    if (!g_laat_pkgs_warmed &&
+    // Both requests can change mission synchronously. Keep polling only
+    // the pending package. The SDK treats refusal as a terminal result.
+    if (g_laat_pkgs_warmed != 3 &&
         g_api->size >= offsetof(HfApi, load_package) + sizeof(g_api->load_package) &&
         g_api->load_package != NULL) {
-        int r1 = g_api->load_package(g_mod, HEAVY_LAAT_PKG_TALON_BOLT);
-        int r2 = g_api->load_package(g_mod, HEAVY_LAAT_PKG_THRUSTER_EXP);
-        if ((r1 == HF_PACKAGE_RESIDENT || r1 == 0) && (r2 == HF_PACKAGE_RESIDENT || r2 == 0)) {
-            g_laat_pkgs_warmed = 1;
+        const uint64_t ids[] = {HEAVY_LAAT_PKG_TALON_BOLT, HEAVY_LAAT_PKG_THRUSTER_EXP};
+        for (int k = 0; k < 2; ++k) {
+            if (g_laat_pkgs_warmed & (1 << k)) continue;
+            const int result = g_api->load_package(g_mod, ids[k]);
+            if (epoch != g_wave_epoch) return;
+            if (!result || result == HF_PACKAGE_RESIDENT) g_laat_pkgs_warmed |= (1 << k);
         }
     }
 
@@ -1747,6 +1752,7 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
             game, spawned_batch[i].entity, spawned_batch[i].resource, default_ground_z,
             1 /* from_spawn_event */, spawned_batch[i].spawn_ms,
             spawned_batch[i].in_admitted_scope, spawned_batch[i].ambiguous_origin);
+        if (epoch != g_wave_epoch) return;
         if (er == 0 && tick_now_ms >= spawned_batch[i].spawn_ms &&
             (tick_now_ms - spawned_batch[i].spawn_ms) <= 2500ULL && retry_n < 16u) {
             retry_batch[retry_n++] = spawned_batch[i];
@@ -1774,6 +1780,7 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
     if (g_laat_scan_accum_s >= 0.30f) {
         g_laat_scan_accum_s = 0.0f;
         HeavyLaatSyncHealthTemplates(1);
+        if (epoch != g_wave_epoch) return;
         static uint8_t s_scan_em_buf[CD_EM_MAX_CAPACITY * CD_EM_RECORD_STRIDE];
         uintptr_t factory = 0u;
         uint32_t invalid = 0xFFFFFFFFu;
@@ -1792,6 +1799,7 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                     if (eid == 0u || eid == 0xFFFFFFFFu || eid == invalid || (flags & 1u) == 0u) continue;
                     if (HeavyIsShootableSeafLaatResource(res)) {
                         (void)HeavyLaatEnrollEntity(game, eid, res, default_ground_z, 0, 0ULL, 0, 0);
+                        if (epoch != g_wave_epoch) return;
                     }
                 }
             }

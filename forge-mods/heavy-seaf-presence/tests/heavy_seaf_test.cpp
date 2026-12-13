@@ -2765,6 +2765,46 @@ int main(int argc, char** argv)
             g_mock_explosion_count = before_impact;
             entry.info.update = g_call_floor + 1;
             HeavyCallBoundary(g_mod, &entry.info, NULL);
+
+            static unsigned first, second, exit_at;
+            auto prior_loader = api.load_package;
+            api.load_package = [](HfMod*, uint64_t id) -> int {
+                bool bolt = id == HEAVY_LAAT_PKG_TALON_BOLT;
+                if (bolt) ++first;
+                else if (id == HEAVY_LAAT_PKG_THRUSTER_EXP) ++second;
+                else return HF_PACKAGE_RESIDENT;
+                if (exit_at && first + second == exit_at) {
+                    HfStateEvent leave{};
+                    leave.info.kind = HF_ON_STATE;
+                    leave.info.size = sizeof leave;
+                    leave.info.update = g_call_floor + 1;
+                    leave.from = HF_STATE_MISSION;
+                    leave.to = HF_STATE_SHIP;
+                    HeavyCallBoundary(g_mod, &leave.info, NULL);
+                }
+                if (!exit_at && !bolt && second < 4) return HF_PACKAGE_LOADING;
+                return HF_PACKAGE_RESIDENT;
+            };
+            unsigned bad = 0;
+            for (exit_at = 1; exit_at <= 2; ++exit_at) {
+                first = second = 0;
+                uint64_t prior_epoch = g_wave_epoch;
+                HeavyLaatCombatTick(fake_mod, 0.01f, HF_STATE_MISSION);
+                CHECK(prior_epoch != g_wave_epoch, "W02: load changed mission");
+                fprintf(stderr, "WARM26 exit=%u calls=%u warmed=%d scan=%.2f\n",
+                        exit_at, first + second, g_laat_pkgs_warmed, g_laat_scan_accum_s);
+                bad += first + second != exit_at || g_laat_pkgs_warmed || g_laat_scan_accum_s != 0;
+                entry.info.update = g_call_floor + 1;
+                HeavyCallBoundary(g_mod, &entry.info, NULL);
+                g_laat_pkgs_warmed = 0;
+            }
+            exit_at = first = second = 0;
+            for (int i = 0; i < 6; ++i) HeavyLaatCombatTick(fake_mod, 0.01f, HF_STATE_MISSION);
+            fprintf(stderr, "WARM26 resident=%u loading=%u\n", first, second);
+            api.load_package = prior_loader;
+            CHECK(!bad, "W02: a retired tick cannot finish warmup or touch the next scan");
+            CHECK(first == 1 && second == 4, "W02: only poll the package still loading");
+            g_laat_scan_accum_s = 0.0f;
         }
 
         HeavyClearInflightSeaf();
