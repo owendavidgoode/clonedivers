@@ -68,8 +68,8 @@ static int SwLocKnownMovie(const char* patch, uint64_t offset, uint32_t length, 
     return SwLocKnownExtent(companion, offset, length, expected);
 }
 
-/* 0 = absent, 1 = recognized, -1 = unknown winner or unreadable directory. */
-static int SwLocMovieInPatch(const char* path, SwLocMode mode) {
+/* 0 = absent, 1 = one candidate, -1 = unreadable or ambiguous directory. */
+static int SwLocMovieDirectory(const char* path, uint64_t* stream_off, uint32_t* stream_size) {
     FILE* fp = fopen(path, "rb");
     if (!fp) return -1;
     uint8_t header[72], row[80];
@@ -78,22 +78,43 @@ static int SwLocMovieInPatch(const char* path, SwLocMode mode) {
         SwLocReadU32(header) == SW_LOC_ARCHIVE_MAGIC) {
         uint32_t nt = SwLocReadU32(header + 4), nf = SwLocReadU32(header + 8);
         if (nt <= SW_LOC_MAX_TYPES && nf <= SW_LOC_MAX_FILES && fseek(fp, 32L*nt, SEEK_CUR) == 0) {
+            uint64_t main_off = 0;
             result = 0;
             for (uint32_t f = 0; f < nf; ++f) {
                 if (fread(row, 1, sizeof row, fp) != sizeof row) { result = -1; break; }
                 if (SwLocReadU64(row) != SW_LOC_MOVIE_NAME || SwLocReadU64(row + 8) != SW_LOC_MOVIE_TYPE)
                     continue;
-                if (result != 0 || SwLocReadU32(row + 56) != 16u ||
-                    !SwLocKnownMovie(path, SwLocReadU64(row + 24), SwLocReadU32(row + 60), mode)) {
+                if (result != 0 || SwLocReadU32(row + 56) != 16u) {
                     result = -1;
                     break;
                 }
+                main_off = SwLocReadU64(row + 16);
+                *stream_off = SwLocReadU64(row + 24);
+                *stream_size = SwLocReadU32(row + 60);
                 result = 1;
+            }
+            /* A matching companion can survive a truncated MAIN patch.
+             * Require the entire descriptor outside both directory tables. */
+            if (result == 1) {
+                uint8_t descriptor[16];
+                uint64_t data_start = 72ULL + 32ULL * nt + 80ULL * nf;
+                if (main_off < data_start || main_off > INT64_MAX - 16 ||
+                    _fseeki64(fp, (int64_t)main_off, SEEK_SET) != 0 ||
+                    fread(descriptor, 1, sizeof descriptor, fp) != sizeof descriptor)
+                    result = -1;
             }
         }
     }
     fclose(fp);
     return result;
+}
+
+static int SwLocMovieInPatch(const char* path, SwLocMode mode) {
+    uint64_t offset = 0;
+    uint32_t length = 0;
+    int rc = SwLocMovieDirectory(path, &offset, &length);
+    if (rc != 1) return rc;
+    return SwLocKnownMovie(path, offset, length, mode) ? 1 : -1;
 }
 
 static void SwLocGuardNarration(const SwPatchCandidate* list, int count, SwLocTable* table,

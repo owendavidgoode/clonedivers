@@ -725,6 +725,47 @@ static void AuditRealPackArchive(const char* label, const char* path, SwLocMode 
     SwLocFreeSet(&set);
 }
 
+/* Keep the companion metadata constant while changing only MAIN.
+ * The optional launcher checks below validate the actual companion hashes. */
+static void TestMovieDescriptor(const char* dir) {
+    char path[MAX_PATH];
+    int n = snprintf(path, sizeof path, "%s\\movie-main.bin", dir);
+    CHECK(n > 0 && (size_t)n < sizeof path, "movie test path fits");
+    if (n <= 0 || (size_t)n >= sizeof path) return;
+    uint8_t patch[200] = {0};
+    uint32_t magic = SW_LOC_ARCHIVE_MAGIC, one = 1, size = 16, length = 75998476u;
+    uint64_t name = SW_LOC_MOVIE_NAME, type = SW_LOC_MOVIE_TYPE, offset = 4096;
+    memcpy(patch, &magic, 4);
+    memcpy(patch+4, &one, 4);
+    memcpy(patch+8, &one, 4);
+    memcpy(patch+104, &name, 8);
+    memcpy(patch+112, &type, 8);
+    memcpy(patch+128, &offset, 8);
+    memcpy(patch+160, &size, 4);
+    memcpy(patch+164, &length, 4);
+    const struct { uint64_t main_off; size_t bytes; int expected; const char* label; } cases[] = {
+        {184, 200, 1, "descriptor ending at EOF"},
+        {184, 199, -1, "descriptor truncated by one byte"},
+        {184, 184, -1, "descriptor absent after directory"},
+        {183, 200, -1, "descriptor overlaps last directory byte"},
+        {UINT64_MAX, 200, -1, "unrepresentable descriptor position"}
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        memcpy(patch+120, &cases[i].main_off, 8);
+        FILE* fp = fopen(path, "wbx");
+        CHECK(fp != NULL, "create synthetic MAIN");
+        if (!fp) return;
+        CHECK(fwrite(patch, 1, cases[i].bytes, fp) == cases[i].bytes, "write synthetic MAIN");
+        fclose(fp);
+        uint64_t off = 0;
+        uint32_t len = 0;
+        int rc = SwLocMovieDirectory(path, &off, &len);
+        CHECK(rc == cases[i].expected, cases[i].label);
+        if (rc == 1) CHECK(off == offset && len == length, "companion metadata retained");
+        CHECK(DeleteFileA(path), "remove synthetic MAIN");
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         fprintf(stderr, "Usage: %s <fixture_dir>\n", argv[0]);
@@ -837,6 +878,8 @@ int main(int argc, char** argv) {
         memcpy(patch+8, &one, 4);
         memcpy(patch+104, &name, 8);
         memcpy(patch+112, &type, 8);
+        uint64_t main_off = 184;
+        memcpy(patch+120, &main_off, 8);
         memcpy(patch+160, &size, 4);
         FILE* other = fopen(list[1].path, "wbx");
         CHECK(other != NULL, "synthetic unknown later movie created");
@@ -851,6 +894,7 @@ int main(int argc, char** argv) {
             DeleteFileA(list[1].path);
         }
     }
+    TestMovieDescriptor(argv[1]);
     TestFilenameParsing();
     TestCuratedTablesInvariants();
     TestCaptionMarkers();
