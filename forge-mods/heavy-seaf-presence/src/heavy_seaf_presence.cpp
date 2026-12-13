@@ -80,6 +80,9 @@ static uint32_t g_support_types[4];
 static int g_support_scanned;
 extern "C" int heavy_seaf_squads_init(const HfApi* hf, HfMod* owner);
 extern "C" int heavy_squad_pool_init(const HfApi* hf, HfMod* owner);
+extern "C" void heavy_seaf_squads_exit(void);
+extern "C" void heavy_squad_pool_exit(void);
+extern "C" void heavy_squad_pool_enter(void);
 extern "C" int heavy_seaf_support_loaded(void);
 extern "C" int heavy_seaf_squads_ready(void);
 extern "C" int heavy_seaf_squads_can_spawn(void);
@@ -2234,12 +2237,15 @@ static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
      * outgoing admissions here, never on entry when new callbacks can
      * already have supplied their own reservations and recent IDs. */
     if (!entering) {
+        heavy_seaf_squads_exit();
+        heavy_squad_pool_exit();
         HeavyClearInflightSeaf();
         HeavyClearRecentSeafSpawns();
     }
     if (!entering || stamp != g_call_floor) {
         ++g_wave_epoch;
         HeavyLaatMissionBoundary(entering != 0);
+        if (entering && HeavyIsHostOrSolo()) heavy_squad_pool_enter();
         g_wave_plan.Clear();
         g_manual_plan.Clear();
     }

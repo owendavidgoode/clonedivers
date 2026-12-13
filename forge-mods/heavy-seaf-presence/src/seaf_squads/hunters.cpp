@@ -389,6 +389,10 @@ void forget(uint32_t id)
     for (const auto& h : it->second.hidden) unhide(h);
     states.erase(it);
 }
+void discard_retired()
+{
+    states.clear();
+}
 void reset()
 {
     for (auto& entry : states)

@@ -73,12 +73,14 @@ inline void prune_deliveries(){
  }
 }
 inline void clear_deliveries(){deliveries.clear();deliveries.shrink_to_fit();}
-inline uint32_t deliver(const float* position,const Loadout* roster,uint64_t shuttle){
+inline uint32_t deliver(const float* position,const Loadout* roster,uint64_t shuttle,const bool& retired){
  require(api->game_state(mod)==HF_STATE_MISSION,"delivery outside mission");prune_deliveries();require(deliveries.size()<128,"delivery session capacity exhausted");
  auto root=ptr(game+0x346BF98);require(read<uint16_t>(root+0xF3F828)==1,"constructor busy");require(has_free_entity_slot(root,em_layout()),"no free shuttle slot");
  auto defaults=bytes(root+15986472,0x8A0);require(std::all_of(defaults.begin(),defaults.end(),[](unsigned char b){return b==0;}),"default spawn context changed");
  auto d=std::make_unique<Delivery>(position,roster);auto p=d.get();deliveries.push_back(std::move(d));
- native<uint32_t*(*)(uint32_t*,uint64_t,void*)>(0xFD9710)(&p->out,shuttle,p->creation);auto desc=network_descriptor(p->out);
+ native<uint32_t*(*)(uint32_t*,uint64_t,void*)>(0xFD9710)(&p->out,shuttle,p->creation);
+ if(retired)return 0;
+ auto desc=network_descriptor(p->out);
  require(desc.type==shuttle&&desc.unit!=0x7FFF&&desc.network!=0x7FFF&&(desc.flags&1),"shuttle ownership or identity not verified");
  auto anchors=ptr(game+53634648);auto ai=index(anchors+48,p->out);require(ai>=0&&ai<65536,"dropship destination missing");auto anchor=ptr(anchors+96)+(size_t)ai*32;
  for(unsigned n=0;n<3;n++)require(std::abs(read<float>(anchor+n*4)-position[n])<.01f,"dropship destination differs from beacon");

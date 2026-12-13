@@ -9,6 +9,7 @@
 #include "loadouts.h"
 #include "assets.h"
 #include "hunters.h"
+#include "mission_lifetime.h"
 #include "../options_menu.h"
 #include "../heavy_gate_and_pacing.h"
 #include "../tm_tick.h"
@@ -105,6 +106,7 @@ static void AssetsStep(float dt) {
 
 /* ---------------------------------------------------------------- spawns */
 static SpawnInbox inbox;
+static bool pool_retired;
 static SpawnBatch history{}; // game thread only
 static SpawnLogBudget spawn_log;
 
@@ -366,7 +368,7 @@ static int census_update(ULONGLONG now) {
 }
 
 extern "C" int heavy_seaf_live_troops(void) {
-    if (!inbox.generation()) return 0;
+    if (!inbox.generation() || pool_retired) return 0;
     return census_update(GetTickCount64());
 }
 
@@ -670,15 +672,31 @@ static void ProcessShuttle(Pending& p) {
 }
 
 /* --------------------------------------------------------------- mission */
-static void ResetMission() {
-    // Close before external cleanup. No engine call runs under the callback lock.
+extern "C" void heavy_squad_pool_exit(void) {
+    // Rotate producer ownership immediately. A nested exit must not free
+    // references held by the current update, even when re-entry is quick.
     inbox.close();
+    pool_retired = true;
+    squad_buffers_retired = true;
+}
+
+extern "C" void heavy_squad_pool_enter(void) {
+    // The accepted host entry can precede the first tick and its spawns.
+    // Exit has already closed the old generation and dropped both batches.
+    if (!inbox.generation()) inbox.open();
+}
+
+static void ResetMission(bool in_mission, bool active) {
+    // Preserve any fresh entry batch. Never keep it across demotion.
+    if (!active) inbox.close();
     history.clear();
     pending.clear();
     tracked.clear();
     claimed.clear();
     census.clear();
-    clear_weapon_buffers();
+    const bool retired = pool_retired;
+    pool_retired = false;
+    reset_squad_buffers(retired, in_mission);
     census_live = 0;
     census_at = 0;
     live = 0;
@@ -687,7 +705,6 @@ static void ResetMission() {
     spawn_log.clear();
     assets_ready = assets_failed = false;
     assets_elapsed = assets_wait = 0.f;
-    hunters::reset();
 }
 static void DrainSpawns() {
     const SpawnBatch* fresh = inbox.take();
@@ -714,25 +731,34 @@ static void DrainSpawns() {
     }
 }
 static void Tick(HfMod*, float dt, void*) {
+    if (squad_tick_busy) return;
+    SquadTickScope scope;
     auto state = api->game_state(mod);
     static unsigned previous = HF_STATE_NONE;
     static bool was_host = false;
     const bool active = state == HF_STATE_MISSION && host();
-    if (state != previous || active != was_host) {
-        if (state == HF_STATE_MISSION || previous == HF_STATE_MISSION) {
-            ResetMission();
-            if (active) inbox.open();
+    const bool revoked = !active && inbox.generation();
+    if (pool_retired || revoked || state != previous || active != was_host) {
+        if (pool_retired || revoked || state == HF_STATE_MISSION || previous == HF_STATE_MISSION) {
+            ResetMission(state == HF_STATE_MISSION, active);
+            if (active && !pool_retired && !inbox.generation()) inbox.open();
         }
         previous = state;
         was_host = active;
     }
-    if (!active) return;
+    if (!active || pool_retired) return;
     try {
         hunters::frame(dt);
         DrainSpawns();
+        if (pool_retired) return;
         PoolStep(true);
+        if (pool_retired) return;
         AssetsStep(dt);
-        for (auto& shuttle : pending) if (shuttle.at) ProcessShuttle(shuttle);
+        for (auto& shuttle : pending) {
+            if (pool_retired) return;
+            if (shuttle.at) ProcessShuttle(shuttle);
+        }
+        if (pool_retired) return;
         for (size_t n = 0; n < pending.size();) {
             if (!pending[n].at) pending.erase(pending.begin() + n); else ++n;
         }
@@ -741,6 +767,7 @@ static void Tick(HfMod*, float dt, void*) {
         bool slice_frames = dt < 0.20f;
         float eff_dt = slice_frames ? (dt * 4.0f) : dt;
         for (size_t n = 0; n < tracked.size();) {
+            if (pool_retired) return;
             if (slice_frames && ((n & 3u) != bucket)) { ++n; continue; }
             try {
                 auto& t = tracked[n];
@@ -758,10 +785,12 @@ static void Tick(HfMod*, float dt, void*) {
                     continue;
                 }
                 maintain(t.soldier, eff_dt);
+                if (pool_retired) return;
                 if (hunter) hunters::maintain(t.soldier, eff_dt);
                 ++n;
             } catch (const std::exception& error) {
                 api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: %s", tracked[n].id, error.what());
+                if (pool_retired) return;
                 hunters::forget(tracked[n].id);
                 tracked.erase(tracked.begin() + n);
                 if (live) live--;

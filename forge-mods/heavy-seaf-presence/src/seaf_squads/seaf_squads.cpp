@@ -12,9 +12,11 @@
 #include "delivery.h"
 #include "maintenance.h"
 #include "hunters.h"
+#include "mission_lifetime.h"
 #include "assets.h"
 #include <deque>
 #include <set>
+extern "C" int heavy_seaf_support_loaded(void);
 namespace seaf {
 struct Squad {const char *key,*title,*description,*code,*icon;const Loadout* roster;uint32_t type{};uint64_t shuttle{};};
 static Squad squads[]={
@@ -29,6 +31,7 @@ static std::deque<Job> jobs;static std::vector<Soldier> soldiers;
 static std::vector<Descriptor> live_troops;
 struct PendingCall {unsigned squad;std::array<float,3> position;};
 static std::deque<PendingCall> pending_calls;
+static bool deliveries_retired;
 struct Arrival {unsigned squad;Descriptor identity;float elapsed{};};
 static std::vector<Arrival> arrivals;
 static bool prepared{},failed{},assets_ready{};static float asset_wait{},asset_elapsed{};static uint64_t patrol_package{};static unsigned state{};
@@ -51,6 +54,7 @@ static void prune_live(){
 }
 static bool capacity_for_squad(){
  size_t pending=pending_calls.size()*6;
+ if(deliveries_retired)return pending+6<=max_live_custom_troops;
  for(const auto& job:jobs){if(!job.equipped)pending+=6;else for(const auto& troop:job.troops)if(!troop.landed)pending++;}
  return live_troops.size()+pending+6<=max_live_custom_troops;
 }
@@ -107,9 +111,12 @@ static bool equip(Job& job){
 static void DispatchCalls(){
  // Activation notifications can run inside the native beacon dispatcher. Only
  // construct entities after that stack has returned, from the update callback.
- while(!pending_calls.empty()){
+ while(!deliveries_retired && !pending_calls.empty()){
   auto call=pending_calls.front();pending_calls.pop_front();auto& s=squads[call.squad];
-  try{mission();prove();population();auto id=deliver(call.position.data(),s.roster,s.shuttle);auto d=descriptor(id);
+  try{mission();prove();population();if(deliveries_retired)return;
+   auto id=deliver(call.position.data(),s.roster,s.shuttle,deliveries_retired);
+   if(deliveries_retired)return;
+   auto d=descriptor(id);
    require(jobs.size()<128,"too many pending deliveries");jobs.push_back(Job{call.squad,d,0.0f,false,false,0u,{}});
    arrivals.push_back(Arrival{call.squad,d,0.0f});api->log(mod,"SQUAD_CALLED: %s; shuttle %u; network %u; target %.1f %.1f %.1f",s.title,id,d.network,call.position[0],call.position[1],call.position[2]);
   }catch(const std::exception& e){api->log(mod,"SQUAD_CALL_REFUSED: %s: %s",s.title,e.what());}
@@ -120,30 +127,42 @@ static void Prepare(HfMod*,HfEvent,void*){
  catch(const std::exception& e){failed=true;api->log(mod,"SQUADS_REFUSED: %s",e.what());}
 }
 static void Tick(HfMod*,float dt,void*){
+ if(squad_tick_busy)return;
+ SquadTickScope scope;
  static float live_check;
  static bool was_host;
  HeavyEquipBeginFrame();
- if(!prepared||failed||!std::isfinite(dt)||dt<0)return;auto now=api->game_state(mod);
- if(now!=state){if(now!=HF_STATE_MISSION){jobs.clear();soldiers.clear();live_troops.clear();pending_calls.clear();arrivals.clear();clear_deliveries();clear_weapon_buffers();hunters::reset();was_host=false;}state=now;}
+ const auto now=api->game_state(mod);
+ const bool active=now==HF_STATE_MISSION && host();
+ if(deliveries_retired || (now!=state && now!=HF_STATE_MISSION) ||
+    (!active && (was_host || !pending_calls.empty()))){
+  const bool retired=deliveries_retired;
+  deliveries_retired=false;
+  if(!active)pending_calls.clear(); // an accepted exit already discarded older calls
+  jobs.clear();soldiers.clear();live_troops.clear();arrivals.clear();clear_deliveries();
+  live_check=0;
+  reset_squad_buffers(retired,now==HF_STATE_MISSION);
+ }
+ state=now;was_host=active;
+ if(deliveries_retired||!prepared||failed||!std::isfinite(dt)||dt<0)return;
  if(now!=HF_STATE_SHIP&&now!=HF_STATE_MISSION)return;
+ if(!heavy_seaf_support_loaded())return;
  if(!assets_ready){asset_elapsed+=dt;asset_wait-=dt;if(asset_wait>0)return;asset_wait=.5f;
   try {bool resident=true;auto load=[&](uint64_t p){auto status=load_squad_package(p);if(status==0||(status!=HF_PACKAGE_RESIDENT&&asset_elapsed>90)){char message[128];snprintf(message,sizeof message,"package %016llx %s",(unsigned long long)p,status==0?"request refused":"loading timed out");throw std::runtime_error(message);}resident&=status==HF_PACKAGE_RESIDENT;};load(patrol_package);for(auto p:asset_packages)load(p);if(resident)population();assets_ready=resident;if(resident)api->log(mod,"SQUADS_READY: all four squads available");}
   catch(const std::exception& e){failed=true;api->log(mod,"SQUAD_ASSETS_REFUSED: %s",e.what());}return;
  }
- if(now!=HF_STATE_MISSION)return;
- if(!host()){
-  if(was_host){jobs.clear();soldiers.clear();live_troops.clear();pending_calls.clear();arrivals.clear();clear_deliveries();clear_weapon_buffers();hunters::reset();was_host=false;}
-  return;
- }
- was_host=true;
+ if(!active)return;
  for(size_t n=0;n<arrivals.size();){bool done=false;auto& a=arrivals[n];try{
+  if(deliveries_retired)return;
   auto d=descriptor(a.identity.id);require(d.type==a.identity.type&&d.network==a.identity.network&&d.unit!=0x7FFF,"dropship disappeared after construction");
   a.elapsed+=dt;if(a.elapsed>=1){api->log(mod,"SQUAD_SHUTTLE_ACTIVE: %s; shuttle %u; network %u",squads[a.squad].title,d.id,d.network);done=true;}
  }catch(const std::exception& e){api->log(mod,"SQUAD_SHUTTLE_STOPPED: %s: %s",squads[a.squad].title,e.what());done=true;}
  if(done)arrivals.erase(arrivals.begin()+n);else ++n;
  }
  for(size_t n=0;n<jobs.size();){bool done=false;auto& job=jobs[n];try{
+  if(deliveries_retired)return;
   job.elapsed+=dt;require(job.elapsed<90,"passenger preparation timed out");if(!job.equipped)equip(job);
+  if(deliveries_retired)return;
   if(job.equipped){unsigned finished=0;for(auto& t:job.troops){if(!t.landed&&released(t)){t.released_for+=dt;if(t.released_seen&&t.released_for>=.1f){
     t.landed=true;track_live(t.identity);t.squad=job.squad;
     if(squads[job.squad].roster){
@@ -155,13 +174,23 @@ static void Tick(HfMod*,float dt,void*){
  }catch(const std::exception& e){api->log(mod,"SQUAD_SETUP_STOPPED: %s: %s",squads[job.squad].title,e.what());done=true;}
  if(done)jobs.erase(jobs.begin()+n);else ++n;
  }
+ if(deliveries_retired)return;
  hunters::frame(dt);
  static unsigned soldier_slice=0;unsigned sbucket=(++soldier_slice)&3u;bool sslice=dt<0.20f;float sdt=sslice?(dt*4.0f):dt;
- for(size_t n=0;n<soldiers.size();){if(sslice&&((n&3u)!=sbucket)){++n;continue;}try{maintain(soldiers[n],sdt);if(soldiers[n].squad==3&&OptionsTankHunters())hunters::maintain(soldiers[n],sdt);++n;}catch(const std::exception& e){api->log(mod,"SOLDIER_MAINTENANCE_STOPPED: %u: %s",soldiers[n].identity.id,e.what());hunters::forget(soldiers[n].identity.id);soldiers.erase(soldiers.begin()+n);}}
+ for(size_t n=0;n<soldiers.size();){if(deliveries_retired)return;if(sslice&&((n&3u)!=sbucket)){++n;continue;}try{maintain(soldiers[n],sdt);if(deliveries_retired)return;if(soldiers[n].squad==3&&OptionsTankHunters())hunters::maintain(soldiers[n],sdt);++n;}catch(const std::exception& e){api->log(mod,"SOLDIER_MAINTENANCE_STOPPED: %u: %s",soldiers[n].identity.id,e.what());if(deliveries_retired)return;hunters::forget(soldiers[n].identity.id);soldiers.erase(soldiers.begin()+n);}}
+ if(deliveries_retired)return;
  live_check-=dt;if(live_check<=0){prune_live();live_check=1.0f;}
  DispatchCalls();
 }
 }
+extern "C" void heavy_seaf_squads_exit(void){
+ // Pending calls are copied before dispatch. Retire them immediately so
+ // early calls for a new mission can queue while old jobs still unwind.
+ seaf::pending_calls.clear();
+ seaf::deliveries_retired=true;
+ seaf::squad_buffers_retired=true;
+}
+
 extern "C" int heavy_seaf_squads_init(const HfApi* hf,HfMod* owner){
  using namespace seaf;api=hf;mod=owner;
  try {require(hf&&hf->version>=9,"HellForge SDK 9 is required");require(hf->build_id()&&!strcmp(hf->build_id(),"25480438"),"game layout has not been validated");
@@ -190,6 +219,7 @@ extern "C" int heavy_seaf_squads_ready(void){return seaf::prepared&&!seaf::faile
  * the SEAF squad pool leaves it to this path. Game thread only. */
 extern "C" int heavy_seaf_squad_owned(uint32_t id){
  using namespace seaf;
+ if(deliveries_retired)return 0;
  for(const auto& job:jobs){if(job.shuttle.id==id)return 1;for(const auto& t:job.troops)if(t.identity.id==id)return 1;}
  for(const auto& a:arrivals)if(a.identity.id==id)return 1;
  for(const auto& t:live_troops)if(t.id==id)return 1;

@@ -12,6 +12,10 @@
 /* Stubs for squad delivery externs so heavy_seaf_presence + options_menu link cleanly in isolation */
 extern "C" int heavy_seaf_squads_init(const HfApi*, HfMod*) { return 0; }
 extern "C" int heavy_squad_pool_init(const HfApi*, HfMod*) { return 0; }
+static unsigned delivery_exits, pool_exits, pool_entries;
+extern "C" void heavy_seaf_squads_exit(void) { ++delivery_exits; }
+extern "C" void heavy_squad_pool_exit(void) { ++pool_exits; }
+extern "C" void heavy_squad_pool_enter(void) { ++pool_entries; }
 extern "C" int heavy_seaf_squads_ready(void) { return 1; }
 extern "C" int heavy_seaf_squads_can_spawn(void) { return 1; }
 extern "C" int heavy_seaf_spawn_squad(unsigned, const float*) { return 1; }
@@ -1850,6 +1854,8 @@ int main(int argc, char** argv)
             g_laat_crash_pub_table.host_mission_authorized=1;
             InterlockedExchange(&g_laat_crash_pub_active,1);
             HeavyRecordPendingFlagRestore(0xFE11u,HEAVY_LAAT_RES_STRAT116,HEAVY_LAAT_UNTARGETED_BIT);
+            const unsigned old_delivery_exits = delivery_exits, old_pool_exits = pool_exits;
+            const unsigned old_pool_entries = pool_entries;
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
             CHECK(!g_pending_laat_count && g_tracked_laats[0].state==HEAVY_LAAT_SLOT_FREE &&
                   !g_tracked_laats[0].manifest_resolved && !g_laat_crash_pub_active && !g_laat_crash_pub_table.count,
@@ -1880,6 +1886,9 @@ int main(int argc, char** argv)
             state_edge.info.update=125;state_edge.from=HF_STATE_MISSION;state_edge.to=HF_STATE_SHIP;
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
             CHECK(g_call_left==2 && g_manual_plan.next==13,"late old transition cannot clear new ownership");
+            CHECK(delivery_exits == old_delivery_exits + 1 && pool_exits == old_pool_exits + 1,
+                  "one accepted exit retires both squad paths exactly once before the next tick");
+            CHECK(pool_entries == old_pool_entries + 1, "one host re-entry accepts early squad observations");
             CHECK(g_pending_laat_count==1 && g_pending_laat_spawns[0].resource==HEAVY_LAAT_RES_MOD1401 &&
                   !HeavyLaatAnyFlagRestorePending(),
                   "W02: no-tick re-entry preserves reused ID for the new transport and retires old restoration");

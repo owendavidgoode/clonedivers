@@ -8,4 +8,5 @@ void frame(float dt);
 void maintain(const Soldier& soldier, float dt);
 void forget(uint32_t id);
 void reset();
+void discard_retired();
 }}
