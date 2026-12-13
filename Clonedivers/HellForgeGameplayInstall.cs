@@ -12,10 +12,10 @@ public sealed partial class HellForgeClient
     sealed record GameplayIntent(string Root, string Catalog, string Backup, string SnapshotSha256, string State,
         bool OptionalDefaultsApplied = false, string[]? OptionalDefaults = null, string? PriorCatalog = null);
     public string GameplayCache => Path.Combine(CacheRoot, "gameplay", HellForgeGameplayCatalog.Pinned.Id);
+    const int GameplayIntentLimit = 16384;
     string GameplayIntentPath => PackIntentPath + ".gameplay.json";
-    HashSet<string> AppliedOptionalDefaults()
+    static HashSet<string> AppliedOptionalDefaults(GameplayIntent? intent)
     {
-        var intent = ReadGameplayIntent();
         if (intent == null) return [];
         var applied = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in intent.OptionalDefaults ?? [])
@@ -80,7 +80,7 @@ public sealed partial class HellForgeClient
     {
         get
         {
-            var applied = AppliedOptionalDefaults();
+            var applied = AppliedOptionalDefaults(ReadGameplayIntent());
             return HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional).All(a => applied.Contains(a.Id));
         }
     }
@@ -192,7 +192,7 @@ public sealed partial class HellForgeClient
         if (catalog.Problems.Length != 0) throw new InvalidDataException("Resolve the mod catalog errors first: " + string.Join("; ", catalog.Problems));
         var missing = new List<GameplayArtifact>();
         var intent = ReadGameplayIntent();
-        var appliedDefaults = AppliedOptionalDefaults();
+        var appliedDefaults = AppliedOptionalDefaults(intent);
         var requiredForMode = string.IsNullOrEmpty(activeMode)
             ? new HashSet<string>(StringComparer.Ordinal)
             : HellForgePreset.RequiredCompanionsForMode(activeMode).ToHashSet(StringComparer.Ordinal);
@@ -228,7 +228,7 @@ public sealed partial class HellForgeClient
     {
         RejectAncestors(GameplayIntentPath);
         if (!File.Exists(GameplayIntentPath)) return null;
-        if (new FileInfo(GameplayIntentPath).Length > 16384) throw new InvalidDataException("Gameplay recovery record is oversized.");
+        if (new FileInfo(GameplayIntentPath).Length > GameplayIntentLimit) throw new InvalidDataException("Gameplay recovery record is oversized.");
         var value = JsonSerializer.Deserialize<GameplayIntent>(File.ReadAllText(GameplayIntentPath), HellForgePack.Json) ?? throw new InvalidDataException("Empty gameplay recovery record.");
         // Completed records from an earlier launcher's catalog stay inert; only
         // pending ones matter, and RecoverGameplayAsync handles their catalog.
@@ -236,7 +236,7 @@ public sealed partial class HellForgeClient
         var backupsRoot = Path.Combine(CacheRoot, "backups");
         var backupName = Path.GetFileName(backup);
         if (!Root.Equals(value.Root, RecoveryPathComparison) || value.Catalog is not { Length: > 0 and <= 64 } || !FileSafety.IsSha256(value.SnapshotSha256) ||
-            value.State is not ("pending" or "applied" or "restored") || !backup.Equals(value.Backup, RecoveryPathComparison) ||
+            value.State is not ("pending" or "applied" or "restored" or "retired") || !backup.Equals(value.Backup, RecoveryPathComparison) ||
             !backupName.StartsWith("gameplay-", StringComparison.Ordinal))
             throw new InvalidDataException("Gameplay recovery record does not match this installation.");
         if (!string.Equals(Path.GetDirectoryName(backup), backupsRoot, RecoveryPathComparison))
@@ -252,13 +252,20 @@ public sealed partial class HellForgeClient
         }
         RejectAncestors(backup); return value;
     }
-    void WriteGameplayIntent(GameplayIntent value)
+    void WriteGameplayIntent(GameplayIntent value, string? retireTo = null)
     {
         RejectAncestors(GameplayIntentPath); RejectAncestors(GameplayIntentPath + ".tmp");
         Directory.CreateDirectory(Path.GetDirectoryName(GameplayIntentPath)!);
         using (var file = new FileStream(GameplayIntentPath + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
-        { JsonSerializer.Serialize(file, value, HellForgePack.Json); file.Flush(flushToDisk: true); }
-        File.Move(GameplayIntentPath + ".tmp", GameplayIntentPath, true);
+        {
+            JsonSerializer.Serialize(file, value, HellForgePack.Json);
+            // A rewritten legacy record can grow when indented. Keep the readable
+            // journal in place if this replacement would exceed the reader's limit.
+            if (file.Length > GameplayIntentLimit) throw new InvalidDataException("Gameplay recovery record is oversized.");
+            file.Flush(flushToDisk: true);
+        }
+        if (retireTo == null) File.Move(GameplayIntentPath + ".tmp", GameplayIntentPath, true);
+        else File.Replace(GameplayIntentPath + ".tmp", GameplayIntentPath, retireTo);
     }
     public string? InterruptedGameplayProblem()
     {
@@ -325,10 +332,10 @@ public sealed partial class HellForgeClient
         using (var file = new FileStream(snapshotPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         { await JsonSerializer.SerializeAsync(file, snapshot, HellForgePack.Json, ct); file.Flush(flushToDisk: true); }
         var priorIntent = ReadGameplayIntent();
-        var priorDefaults = AppliedOptionalDefaults();
+        var priorDefaults = AppliedOptionalDefaults(priorIntent);
         var priorCatalog = priorIntent == null || (priorIntent.PriorCatalog == "none" && priorIntent.State != "applied")
             ? "none"
-            : priorIntent.State == "pending"
+            : priorIntent.State is "pending" or "retired"
                 ? (priorIntent.PriorCatalog ?? priorIntent.Catalog)
                 : priorIntent.Catalog;
         var intent = new GameplayIntent(Root, HellForgeGameplayCatalog.Pinned.Id, backup, await HellForgePack.HashAsync(snapshotPath, ct), "pending",
@@ -542,7 +549,15 @@ public sealed partial class HellForgeClient
             // This launcher cannot restore another catalog's preset. Keep the
             // record and backup for review rather than blocking setup forever.
             var retired = GameplayIntentPath + ".retired-" + Guid.NewGuid().ToString("N"); RejectAncestors(retired);
-            File.Move(GameplayIntentPath, retired);
+            // Preserve earlier one-time offers so a retry cannot reinstall removed defaults.
+            // Keep the original pending record intact without claiming its snapshot was restored.
+            var offered = AppliedOptionalDefaults(intent);
+            if (offered.Count != 0)
+                WriteGameplayIntent(intent with {
+                    State = "retired", OptionalDefaults = offered.OrderBy(id => id, StringComparer.Ordinal).ToArray()
+                }, retired);
+            else
+                File.Move(GameplayIntentPath, retired);
             throw new InvalidOperationException("Gameplay setup from an earlier launcher cannot be restored automatically. Its backup was kept at " + intent.Backup + ". Prepare again to install the current preset.");
         }
         await RestoreGameplayAsync(intent, ct);

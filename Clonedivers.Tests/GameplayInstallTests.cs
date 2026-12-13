@@ -195,6 +195,46 @@ internal static class GameplayInstallTests
                     client.InterruptedGameplayProblem() == null && commands.Calls.Count == 0, "recovering an earlier catalog's pending record retires it, keeps its backup and unblocks setup");
             }
         }
+        // An interrupted upgrade carries the last successfully offered optional defaults.
+        // Retiring its journal must neither re-offer removed mods nor hide newly added ones.
+        var fake = new Fake050CliCommands(install);
+        foreach (var legacy in new[] { false, true })
+        {
+            var original = JsonSerializer.Serialize(new
+            {
+                Root = client.Root, Catalog = legacy ? "build25480438-r16" : "build25480438-r22",
+                Backup = backup, SnapshotSha256 = new string('a', 64), State = "pending",
+                OptionalDefaultsApplied = legacy, OptionalDefaults = legacy ? null : new[] { HellForgePreset.CleanExit },
+                PriorCatalog = legacy ? null : "build25480438-r3"
+            });
+            File.WriteAllText(record, original);
+            try { await client.RecoverGameplayAsync(); check(false, "retiring an interrupted upgrade cannot claim a restore"); }
+            catch (InvalidOperationException error) { check(error.Message.Contains(backup), "retirement identifies the preserved backup"); }
+            var restarted = new HellForgeClient(install, fake) { RequireCliQuiescent = () => { } };
+            var offered = (await restarted.MissingGameplayAsync()).Where(a => a.Optional).Select(a => a.Id).ToHashSet();
+            var expected = HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional &&
+                (legacy ? a.Id == HellForgePreset.TitanfallWalkerHud : a.Id != HellForgePreset.CleanExit)).Select(a => a.Id);
+            check(offered.SetEquals(expected), $"retired upgrade preserves removed defaults and offers new ones on restart (legacy={legacy})");
+            check(restarted.InterruptedGameplayProblem() == null && Directory.Exists(backup) &&
+                Directory.EnumerateFiles(Path.GetDirectoryName(record)!, "*.gameplay.json.retired-*").Any(path => File.ReadAllText(path) == original),
+                "retiring an upgrade keeps its exact pending record and backup without blocking setup");
+        }
+        // A compact legacy journal can fit while its indented replacement does not.
+        var compact = JsonSerializer.Serialize(new
+        {
+            Root = client.Root, Catalog = "build25480438-r22", Backup = backup,
+            SnapshotSha256 = new string('a', 64), State = "pending",
+            OptionalDefaults = Enumerable.Range(0, 1100).Select(i => $"mod-{i:0000}").ToArray()
+        });
+        File.WriteAllText(record, compact);
+        check(client.InterruptedGameplayProblem()?.StartsWith("Gameplay setup from an earlier launcher", StringComparison.Ordinal) == true,
+            "compact recovery record fits the reader's limit");
+        try { await client.RecoverGameplayAsync(); check(false, "oversized retirement must stop before replacing the pending record"); }
+        catch (InvalidDataException error)
+        {
+            check(error.Message.Contains("oversized") && File.ReadAllText(record) == compact && Directory.Exists(backup),
+                "an oversized rewrite leaves the readable pending journal and backup intact");
+        }
         var zip = Path.Combine(backup, new string('b', 64) + ".zip");
         check(HellForgeClient.BackupHashSource(new(HellForgePreset.GuardDogs, "Smarter Guard Dogs", true, Path.Combine(install, "mods", "guard-dogs"), ["pack"]), zip) == zip &&
             HellForgeClient.BackupHashSource(new("local.operation-reroller", "Operation Reroller", true, Path.Combine(install, "mods", "reroller"), ["code"]), zip) == Path.Combine(install, "mods", "reroller"),
