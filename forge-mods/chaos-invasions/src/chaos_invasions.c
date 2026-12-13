@@ -329,6 +329,7 @@ typedef struct ChaosAirRunState {
     uint32_t gunship_entities[CHAOS_MAX_CONCURRENT_GUNSHIPS];
     uint32_t gunship_net_ids[CHAOS_MAX_CONCURRENT_GUNSHIPS];
     float gunship_net_ttl_s[CHAOS_MAX_CONCURRENT_GUNSHIPS];
+    int gunship_replica_only;
     int strafe_burst_rem;
     int strafe_is_friendly;
     int strafe_kind;
@@ -1615,6 +1616,9 @@ static void ApplySharedState(const ChaosSharedState* st)
         clock_state.next = clock_state.age + rem_s;
     }
     g_client_host_empire_mode = st->empire_mode ? 1 : 0;
+    /* A role change can coincide with exit, before reconciliation runs.
+     * A joiner's local network lookups alone never confer removal rights. */
+    g_air_runs.gunship_replica_only = 1;
     for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
         uint32_t net_id = st->gunship_net_ids[i];
         uint32_t resolved = ResolveSharedGunshipEntity(net_id);
@@ -7826,7 +7830,8 @@ static void DespawnActiveGunships(uintptr_t gbase)
 {
     uintptr_t em = 0;
     int is_host = Host();
-    int have_em = (is_host && gbase && g_pins_ok && hf && hf->read && ReadPtr(gbase + CHAOS_ENTITIES_RVA, &em));
+    int have_em = (is_host && !g_air_runs.gunship_replica_only && gbase && g_pins_ok &&
+                   hf && hf->read && ReadPtr(gbase + CHAOS_ENTITIES_RVA, &em));
     int changed = 0;
     for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
         uint32_t eid = g_air_runs.gunship_entities[i];
@@ -9773,6 +9778,7 @@ static void ReconcileMigratedGunships(uintptr_t gbase)
     memset(g_air_runs.gunship_entities, 0, sizeof g_air_runs.gunship_entities);
     memset(g_air_runs.gunship_net_ids, 0, sizeof g_air_runs.gunship_net_ids);
     memset(g_air_runs.gunship_net_ttl_s, 0, sizeof g_air_runs.gunship_net_ttl_s);
+    g_air_runs.gunship_replica_only = 0; /* Only validated local slots are installed below. */
     int keep_allowed = config.air_runs_enabled && (InterlockedCompareExchange(&g_empire_mode_active, 0, 0) == 0);
     int adopted = 0;
     for (int k = 0; k < found_cnt; ++k) {
@@ -9847,7 +9853,9 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
     memset(&g_last_adopted_state, 0, sizeof g_last_adopted_state);
 
     if (!old_host && new_host) {
-        if (!g_shared_applied && HasChannelShare()) {
+        /* During a mission retry the channel may still hold the previous
+         * world's row. Never bootstrap pending IDs from it in preparation. */
+        if (state == HF_STATE_MISSION && !g_shared_applied && HasChannelShare()) {
             ChaosSharedState st;
             if (hf->share_get(self, CHAOS_SHARE_KEY_STATE, &st, sizeof st) >= sizeof st &&
                 ChaosSharedStateValid(&st)) {

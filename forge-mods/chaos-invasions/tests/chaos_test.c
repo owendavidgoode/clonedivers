@@ -7227,6 +7227,33 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(g_atte.active == 0 && g_atte.entity == 0u);
         CHECK(EntityAlive(81999u, NULL) == 1);
 
+        /* A passive observation is not ownership. A cached network ID can
+         * map to a different local occupant before migration is validated.
+         * A retry can also leave the previous shared row readable. */
+        state = game_state = HF_STATE_MISSION;
+        g_em_net_buckets[29u].k = 29u;
+        g_em_net_buckets[29u].v = 12u;
+        mig_st.epoch = g_mission_epoch;
+        mig_st.gunship_net_ids[0] = 29u;
+        mig_st.gunship_net_ids[1] = 28u; /* pending */
+        memcpy(mig_sev.value, &mig_st, sizeof mig_st);
+        OnShare(self, (const HfEventInfo*)&mig_sev, NULL);
+        CHECK(g_shared_applied && g_air_runs.gunship_entities[0] == 81999u);
+        CHECK(g_air_runs.gunship_net_ids[1] == 28u);
+        role = HF_SESSION_HOST;
+        CHECK(MockShareSet(self, CHAOS_SHARE_KEY_STATE, &mig_st, sizeof mig_st) == 0);
+        game_state = HF_STATE_PREPARE_MISSION;
+        Tick(self, .016f, NULL);
+        CHECK(state == HF_STATE_PREPARE_MISSION && previous_role == 1u);
+        CHECK(g_remove_entity_calls == rem_client_reset && EntityAlive(81999u, NULL));
+        CHECK(!g_air_runs.gunship_net_ids[0] && !g_air_runs.gunship_net_ids[1]);
+        CHECK(!g_air_runs.gunship_entities[0] && !g_air_runs.gunship_entities[1]);
+        ChaosSharedState fresh = {0};
+        CHECK(MockShareGet(self, CHAOS_SHARE_KEY_STATE, &fresh, sizeof fresh) == sizeof fresh);
+        CHECK(fresh.epoch == g_mission_epoch && !fresh.gunship_net_ids[0] && !fresh.gunship_net_ids[1]);
+        g_em_net_buckets[29u].k = g_em_net_buckets[29u].v = 0xFFFFFFFFu;
+        state = game_state = HF_STATE_MISSION;
+
         role = HF_SESSION_SOLO;
         previous_role = 1u;
         g_em_net_buckets[19u % 32u].k = 0xFFFFFFFFu;
