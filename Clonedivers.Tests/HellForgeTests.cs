@@ -1156,10 +1156,10 @@ static class HellForgeTests
             "unknown preferences fail without silently overwriting recoverable state");
         var pinned = HellForgePack.PinnedSelection("commandos", "lighter");
         var pinnedClonesNoDelta = HellForgePack.PinnedSelection("clonedivers", "lighter");
-        check(pinned.GameBuild == HellForgePack.SupportedBuild && pinned.Version == "2026.12.13-r45" &&
-            pinned.ManifestSha256 == "f10dde96471a825581aee6b3314a5be42c3e223460af8507f000236a39891944" && pinned.Files.Count == 144 &&
+        check(pinned.GameBuild == HellForgePack.SupportedBuild && pinned.Version == "2026.12.13-r46" &&
+            pinned.ManifestSha256 == "32f18f258d1ac89c31e6e639b57d61f3a110da4d181c9712790912df3db24570" && pinned.Files.Count == 144 &&
             pinned.Options["mixed-droids"] && pinned.Options["mixed-covenant"],
-            "the shipped launcher carries pinned Clones r45 catalog with mixed-droids + mixed-covenant defaults independent of the live Steam feed");
+            "the shipped launcher carries pinned Clones r46 catalog with mixed-droids + mixed-covenant defaults independent of the live Steam feed");
         check(pinned.Options["commandos"] && !pinnedClonesNoDelta.Options["commandos"] &&
             pinned.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "fd7488932188b2db9c60e24249d6472a3518a6d4982057de46f628a3cd84288c" &&
             pinnedClonesNoDelta.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "c682704d250847586c1ada798010afbba208274da421b27e096d6f75ef00bb4a" &&
@@ -1323,27 +1323,30 @@ static class HellForgeTests
             "switching Empire textures invalidates the applied selection");
         oldEmpire.Texture = "lighter";
         oldEmpire.Mode = "clonedivers";
-        check(oldEmpire.SelectionKey == $"r45/{HellForgePack.SupportedBuild}/commandos/lighter/False/True" &&
+        check(oldEmpire.SelectionKey == $"r46/{HellForgePack.SupportedBuild}/commandos/lighter/False/True" &&
             oldEmpire.Selection().Version == pinned.Version && oldEmpire.Selection().Files.Count == 129 && oldEmpire.Selection().Files.Sum(f => f.Size) == 9027411164L,
-            "switching back to Clones selects r45 with saved textures and optional skins");
-        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r45/", "r44/", StringComparison.Ordinal);
+            "switching back to Clones selects r46 with saved textures and optional skins");
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r46/", "r45/", StringComparison.Ordinal);
+        check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
+            "r45 preparation is stale after the fleet cleanup update with saved choices intact");
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r46/", "r44/", StringComparison.Ordinal);
         check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
             "r44 preparation is stale after the fleet travel update with saved choices intact");
-        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r45/", "r42/", StringComparison.Ordinal);
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r46/", "r42/", StringComparison.Ordinal);
         check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
             "r42 preparation is stale after the fleet update with saved choices intact");
-        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r45/", "r41/", StringComparison.Ordinal);
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r46/", "r41/", StringComparison.Ordinal);
         check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
             "r41 preparation is stale after destination lifetime changes with saved choices intact");
-        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r45/", "r31/", StringComparison.Ordinal);
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r46/", "r31/", StringComparison.Ordinal);
         check(oldEmpire.SelectionKey != oldEmpire.AppliedSelection && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
-            "an r31 preparation is stale after the Clones r45 pack change");
+            "an r31 preparation is stale after the Clones r46 pack change");
         oldEmpire.AppliedSelection = $"r30/{HellForgePack.SupportedBuild}/commandos/lighter/False/True";
         check(oldEmpire.SelectionKey != oldEmpire.AppliedSelection && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
             "r30 requires the latest radio repair and retains the player-selected appearance and tier");
         oldEmpire.AppliedSelection = $"r27/{HellForgePack.SupportedBuild}/commandos/lighter/False/True";
         check(oldEmpire.SelectionKey != oldEmpire.AppliedSelection,
-            "an applied r27 Clones selection requires r45 preparation with identical saved options");
+            "an applied r27 Clones selection requires r46 preparation with identical saved options");
         using (var catalog = typeof(HellForgePack).Assembly.GetManifestResourceStream("Clonedivers.HellForge.Manifest.json")!)
         using (var reader = new StreamReader(catalog))
         {
@@ -1955,8 +1958,8 @@ static class HellForgeTests
         try { await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache); } catch (InvalidDataException) { caughtForgedMtime = true; }
         check(caughtForgedMtime, "VerifyForLaunchAsync detects CreationTimeUtc change even when LastWriteTimeUtc and size are preserved");
         var v2Reduced = HellForgePack.PinnedSelection("clonedivers", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["covenant"] = false, ["mixed-droids"] = true });
-        check(v2Reduced.Version == "2026.12.13-r45" && v2Reduced.Texture == "reduced512" && v2Reduced.Options["mixed-droids"] && v2Reduced.Options["droids"] && v2Reduced.Files.Count == 144,
-            "reduced512 and 80/20 mixed-droids resolve natively against Clones r45");
+        check(v2Reduced.Version == "2026.12.13-r46" && v2Reduced.Texture == "reduced512" && v2Reduced.Options["mixed-droids"] && v2Reduced.Options["droids"] && v2Reduced.Files.Count == 144,
+            "reduced512 and 80/20 mixed-droids resolve natively against Clones r46");
         var r19Compat = HellForgePack.ResolveSelection(ReadTestManifestForCompat("Clonedivers.Tests.Clones.R19.Manifest.json"), null, "clonedivers", "reduced512",
             new Dictionary<string, bool> { ["droids"] = true, ["covenant"] = false, ["mixed-droids"] = true });
         var r47Compat = HellForgePack.ResolveSelection(ReadTestManifestForCompat("Clonedivers.Tests.Empire.R47.Manifest.json"),
