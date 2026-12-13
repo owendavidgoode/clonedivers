@@ -550,7 +550,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             var path = Path.Combine(folder, "result.json");
             foreach (var entry in new[] { Root, Path.Combine(Root, "logs"), sessions, folder, path }) FileSafety.RejectLink(entry);
             if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return (null, null);
-            using var result = JsonDocument.Parse(File.ReadAllText(path));
+            using var result = CrashTriage.ReadSessionResult(path);
             var json = result.RootElement;
             if (json.ValueKind == JsonValueKind.Object && CleanupProblem(json) is { } cleanup)
                 return ($"HellForge did not finish cleaning up the last session ({cleanup}). Check HellForge's session logs before launching again.", null);

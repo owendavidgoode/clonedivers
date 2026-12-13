@@ -377,7 +377,7 @@ public static class CrashTriage
                     if (File.Exists(resultFile) && (File.GetAttributes(resultFile) & FileAttributes.ReparsePoint) == 0 &&
                         new FileInfo(resultFile).Length <= 1024 * 1024)
                     {
-                        using var doc = JsonDocument.Parse(File.ReadAllText(resultFile));
+                        using var doc = ReadSessionResult(resultFile);
                         if (doc.RootElement.ValueKind == JsonValueKind.Object &&
                             doc.RootElement.TryGetProperty("completedUtc", out var comp) &&
                             comp.ValueKind == JsonValueKind.String &&
@@ -471,6 +471,25 @@ public static class CrashTriage
         return false;
     }
 
+    // Status polls re-read the last session. Keep BOM detection and replacement
+    // decoding, but don't allocate a large UTF-16 string for every result.
+    internal static JsonDocument ReadSessionResult(string path)
+    {
+        using var reader = new StreamReader(path);
+        var length = reader.BaseStream.Length;
+        if (length > 1024 * 1024) throw new JsonException("Session result is too large.");
+        // Supported encodings produce at most one UTF-16 unit per source byte.
+        var chars = System.Buffers.ArrayPool<char>.Shared.Rent((int)length);
+        try
+        {
+            int count = reader.ReadBlock(chars, 0, (int)length);
+            if (reader.Peek() != -1) throw new IOException("Session result changed during the read.");
+            // The character overload copies into the document's own UTF-8 storage.
+            return JsonDocument.Parse(chars.AsMemory(0, count));
+        }
+        finally { System.Buffers.ArrayPool<char>.Shared.Return(chars, clearArray: true); }
+    }
+
     static (int? ExitCode, DateTimeOffset? CompletedUtc, string RawSummary, ForgeExitEvidence.Evidence? Exit) ReadResultJson(string sessionDir)
     {
         var path = Path.Combine(sessionDir, "result.json");
@@ -481,8 +500,7 @@ public static class CrashTriage
             if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024)
                 return (null, null, "", null);
 
-            var raw = File.ReadAllText(path);
-            using var doc = JsonDocument.Parse(raw);
+            using var doc = ReadSessionResult(path);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 return (null, null, "", null);
 

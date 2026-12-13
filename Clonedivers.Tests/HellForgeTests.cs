@@ -40,6 +40,47 @@ static class HellForgeTests
             }
         }
         const string completed = "\"completedUtc\":\"2026-11-29T11:21:33Z\"";
+        // Status rechecks the completed receipt every five seconds. A normal
+        // receipt exceeds the large-object threshold even with no fault.
+        {
+            var install = Path.Combine(root, Guid.NewGuid().ToString("N"));
+            var run = Path.Combine(install, "logs", "sessions", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(run);
+            var path = Path.Combine(run, "result.json");
+            var client = new HellForgeClient(install, new FakeCommands(install) { LastRun = run });
+            const int size = 146713, polls = 8;
+            var clean = "{" + completed + ",\"exitCode\":0,\"padding\":\"\"}";
+            long BytesPerPoll(string receipt)
+            {
+                File.WriteAllText(path, receipt);
+                // The fake status command completes synchronously.
+                for (int i = 0; i < 3; i++) client.StatusAsync().GetAwaiter().GetResult();
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < polls; i++) client.StatusAsync().GetAwaiter().GetResult();
+                return (GC.GetAllocatedBytesForCurrentThread() - before) / polls;
+            }
+            var small = BytesPerPoll(clean);
+            var large = BytesPerPoll(clean.Insert(clean.Length - 2, new string('x', size - clean.Length)));
+            check(large - small < size, $"completed session allocations: {small} small, {large} large bytes/poll");
+            foreach (var encoding in new[] { System.Text.Encoding.UTF8, System.Text.Encoding.Unicode,
+                         System.Text.Encoding.BigEndianUnicode, System.Text.Encoding.UTF32 })
+            {
+                File.WriteAllText(path, "{" + completed + ",\"exitCode\":2}", encoding);
+                var fault = await client.StatusAsync();
+                check(fault.LastFailure?.Contains("code 2") == true &&
+                    CrashTriage.AnalyzeLastSession(install, fault).Kind == CrashKind.UnexpectedCrash,
+                    "recheck encoded exit " + encoding.WebName);
+                File.WriteAllText(path, clean);
+                check((await client.StatusAsync()).LastFailure == null, "replacement receipt is read again");
+            }
+            var damaged = System.Text.Encoding.UTF8.GetBytes("{" + completed + ",\"exitCode\":2,\"message\":\"?\"}");
+            damaged[^3] = 0xFF;
+            File.WriteAllBytes(path, damaged);
+            var status = await client.StatusAsync();
+            check(status.LastFailure?.Contains("code 2") == true &&
+                CrashTriage.AnalyzeLastSession(install, status).Kind == CrashKind.UnexpectedCrash,
+                "malformed text in an unrelated message cannot hide the exit");
+        }
         const string crash = "11:20:59.076 crash: c0000005 on thread 1 at helldivers2.exe+0xd3e4ac (0x1234)\n";
         const string quit = "11:20:59.076 crash: c0000005 on thread 1 at helldivers2.exe+0x626296 (0x1234)\n";
         const string freeze = "04:17:43.973 freeze: the game's clock has not moved for 3006 ms\n";
