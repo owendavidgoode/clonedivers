@@ -1,4 +1,6 @@
-# Star Wars Localization Bridge (`clonedivers.starwars-localization` `0.2.15`)
+# Star Wars Localization Bridge (`clonedivers.starwars-localization` `0.2.16`)
+
+0.2.16 leaves existing captions alone if two custom files offer conflicting TEXT at the same highest numeric patch priority, including numbers with leading zeroes.
 
 0.2.15 corrects nine Empire subtitles for ship dialogue, a squad callout and radio warnings. The selected clips and caption timings are unchanged.
 
