@@ -1978,7 +1978,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
             }
             ++plan.next;
             if (!separate && cw_rings && !beacon && squad > 0 && !sample.invalid && HeavySiteFrequency())
-                plan.MissedFollowup(HeavySiteUs(after - before, HeavySiteFrequency()));
+                plan.MissedFollowup(HeavySiteUs(after - before, HeavySiteFrequency()), !found);
             if (survey && (plan.next + 1u >= plan.limit || plan.next == plan.regular_at)) return HEAVY_SITE_DEFER;
             if (separate) ok = 1;
             else if (plan.Pending() && HeavySiteBudgetSpent(sample, HeavySiteFrequency(), HeavySiteClock()))

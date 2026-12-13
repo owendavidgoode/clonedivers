@@ -102,6 +102,7 @@ struct HeavySiteCursor {
     unsigned spread_from;
     unsigned regular_at; // One expensive leading-wave position, zero if none.
     bool service_only;
+    bool paired_ring; // True only after an expensive, empty first terrain probe.
     bool recover_frame; // Consumed on the next tick, even if regular service is due.
     int squad;
     bool wait_for_service;
@@ -125,17 +126,29 @@ struct HeavySiteCursor {
         const unsigned first_xy = (spread_from + 4u) / 5u;
         const unsigned bases = limit / 5u - first_xy;
         const unsigned offset = next - spread_from;
+        if (paired_ring && offset < 8u) {
+            // Try tangential opposites on the nearest ring, then the radial
+            // and diagonal pairs. A blocked semicircle costs at most two
+            // ring checks. The accepted site still needs every normal check.
+            static const unsigned order[8] = {2, 6, 0, 4, 3, 7, 1, 5};
+            const unsigned angle = ((unsigned)squad * 2u + order[offset]) % 8u;
+            return (1u + angle) * 5u;
+        }
         if (offset < bases) return (first_xy + offset) * 5u;
         const unsigned raised = spread_from - first_xy + (offset - bases);
         return (raised / 4u) * 5u + 1u + raised % 4u;
     }
 
-    void MissedFollowup(uint64_t us) {
+    void MissedFollowup(uint64_t us, bool empty = false) {
         // Pause optional work after a single probe takes a full 60 Hz
         // frame. Regular service still retries. Resume optional work once
         // a fresh probe fits within the usual 2 ms search allowance.
         if (us >= 16667u) {
-            if (!spread_from) spread_from = next;
+            if (!spread_from) {
+                spread_from = next;
+                paired_ring = next == 1u && empty && us >= 50000u && limit == 165u &&
+                              squad > 0 && !provisional_used;
+            }
             service_only = true;
         } else if (us < HEAVY_SITE_TURN_US) service_only = false;
     }

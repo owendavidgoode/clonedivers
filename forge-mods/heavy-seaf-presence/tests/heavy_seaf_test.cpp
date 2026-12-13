@@ -528,6 +528,88 @@ static void verify_slow_followup()
     test_site_reset(-1);
 }
 
+// A slow terrain miss can lead to an entire sweep of one blocked side.
+// Try all eight rotations, then the adverse case of just one clear direction.
+static void verify_blocked_sectors()
+{
+    const unsigned before = g_activate_calls;
+    const ULONGLONG now = g_test_now_ms_override;
+    static unsigned clear;
+    const unsigned widths[] = {4u, 1u};
+    for (int squad=1; squad<=2; ++squad) {
+        // A costly empty center changes only the order of the first eight
+        // base heights. Provisional hits and nearby rejects retain priority.
+        HeavySiteCursor plan={};
+        plan.BeginTurn(1,8,9,squad,116,true);
+        plan.next=1;
+        plan.MissedFollowup(50000u,true);
+        bool seen[165]={};
+        bool ordered=true;
+        for (unsigned i=0;i<165u;++i) {
+            plan.next=i;
+            unsigned at=plan.Ordinal();
+            if (at>=165u || seen[at] ||
+                (i>=1u && i<=8u && (at<5u || at>40u || at%5u)) ||
+                (i>8u && i<=32u && at!=i*5u) ||
+                (i>=33u && at!=((i-33u)/4u)*5u+1u+(i-33u)%4u)) {
+                ordered=false;
+                break;
+            }
+            seen[at]=true;
+        }
+        CHECK(ordered, "all 165 points survive with later bases and all raised heights in their original order");
+        plan.BeginTurn(2,8,10,squad,116,true);
+        CHECK(plan.Ordinal()==0 && !plan.service_only, "a different character restores the original sweep");
+        for (int control=0;control<6;++control) {
+            HeavySiteCursor check={};
+            check.BeginTurn(1,8,9,control==5 ? 0 : squad,116,control!=3);
+            check.provisional_used = control==2;
+            check.next = control==4 ? 2u : 1u;
+            check.MissedFollowup(control==1 ? 49999u : 50000u,control!=0);
+            CHECK(check.Ordinal()==5u, "unchanged first base on rejection, shorter stall, recheck, ordinary, partial or lead search");
+        }
+        for (unsigned width : widths) {
+            unsigned worst=0, total=0;
+            for (unsigned first=0; first<8u; ++first) {
+                test_site_reset(-1);
+                clear=0;
+                for (unsigned i=0;i<width;++i) clear |= 1u << ((i + first) % 8u);
+                test_probe_us=50000;
+                g_test_search_override = [](void* mgr, uint32_t zero, const void* src, float* p, int flag) -> unsigned char {
+                    if (test_landing_n) {
+                        for (unsigned d=0; d<8u; ++d) {
+                            const float a=(float)d * 0.7853982f;
+                            if ((clear & (1u<<d)) && fabsf(p[0]-test_landing_points[0][0]-20.0f*cosf(a))<.002f &&
+                                fabsf(p[1]-test_landing_points[0][1]-20.0f*sinf(a))<.002f)
+                                test_landing_success=(int)test_landing_n;
+                        }
+                    }
+                    return test_landing_response(mgr,zero,src,p,flag);
+                };
+                const unsigned dispatched = g_activate_calls;
+                int rc=HEAVY_SITE_DEFER;
+                for (int i=0; i<9 && rc==HEAVY_SITE_DEFER; ++i) {
+                    g_test_now_ms_override += 250;
+                    rc=TimedCallSeaf(g_fake_game,squad,116u,NULL);
+                }
+                CHECK(rc==0 && g_activate_calls==dispatched+1u && test_landing_n>=2u,
+                      "one verified landing per slow directional search");
+                const unsigned ring=test_landing_n-1u;
+                total+=ring;
+                if (ring>worst) worst=ring;
+            }
+            fprintf(stderr,"SECTOR squad_index=%d clear=%u ring_checks=%u worst=%u\n",squad,width,total,worst);
+            if (width==4u)
+                CHECK(total==12u && worst==2u,"blocked semicircle finds a clear point within the first opposite pair");
+            else
+                CHECK(total==36u && worst==8u,"one open sector still gets a complete first ring");
+        }
+    }
+    g_activate_calls=before;
+    g_test_now_ms_override=now;
+    test_site_reset(-1);
+}
+
 static void verify_adaptive_slices()
 {
     const unsigned before = g_activate_calls;
@@ -2436,6 +2518,7 @@ int main(int argc, char** argv)
             verify_site_allowance();
             verify_adaptive_slices();
             verify_slow_followup();
+            verify_blocked_sectors();
             verify_stationary_wave(0);
             verify_stationary_wave(3);
             verify_stationary_wave(4);
