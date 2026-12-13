@@ -68,7 +68,9 @@ typedef struct {
 typedef struct {
     uintptr_t mesh;
     uint8_t hide_all;
-    uint8_t pad[7];
+    uint8_t walker_slot;
+    uint8_t pad[2];
+    uint32_t walker_epoch;
     uint64_t mask_lo;
     uint64_t mask_hi;
 } at_pilot_hide_entry;

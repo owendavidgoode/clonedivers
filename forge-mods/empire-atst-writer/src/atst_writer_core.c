@@ -8,9 +8,7 @@ typedef struct {
     int active;
     at_writer_state *state;
     DWORD owner_tid;
-    int hide_all;
-    uint64_t mask_lo;
-    uint64_t mask_hi;
+    at_pilot_hide_entry mask;
 } at_pilot_tls_frame;
 
 static __thread at_tls_frame *tls_active_frame = NULL;
@@ -67,6 +65,14 @@ static uint32_t at_hash_mesh_ptr(uintptr_t v) {
     return (uint32_t)x;
 }
 
+/* Called under the registry lock. The pilot step owns its source list,
+ * so retirement filters the published view without touching pose history. */
+static int mask_owned(const at_writer_state *s, const at_pilot_hide_entry *entry) {
+    if (entry->walker_slot >= AT_MAX_WALKERS || !entry->walker_epoch) return 0;
+    const at_walker_slot *slot = &s->reg.slots[entry->walker_slot];
+    return slot->occupied && slot->epoch == entry->walker_epoch;
+}
+
 static void at_fast_publish(at_writer_state *s) {
     /* Caller holds s->lock exclusive (or single-threaded init). */
     uint32_t seq = __atomic_load_n(&s->fast.seq, __ATOMIC_RELAXED);
@@ -77,10 +83,14 @@ static void at_fast_publish(at_writer_state *s) {
         __atomic_store_n(&s->fast.pilot_mesh_ht[i], (int16_t)-1, __ATOMIC_RELAXED);
     }
     uint32_t pcnt = s->pilot_hide_count <= AT_MAX_PILOT_HIDE_MESHES ? s->pilot_hide_count : AT_MAX_PILOT_HIDE_MESHES;
-    __atomic_store_n(&s->fast.pilot_mesh_count, pcnt, __ATOMIC_RELAXED);
+    uint32_t published = 0u;
     if (pcnt > 0u) {
-        for (uint32_t pm = 0; pm < pcnt; pm++) {
-            const at_pilot_hide_entry *src = &s->pilot_hide_entries[pm];
+        for (uint32_t i = 0; i < pcnt; i++) {
+            const at_pilot_hide_entry *src = &s->pilot_hide_entries[i];
+            if (!mask_owned(s, src)) continue;
+            uint32_t pm = published++;
+            __atomic_store_n(&s->fast.pilot_meshes[pm].walker_slot, src->walker_slot, __ATOMIC_RELAXED);
+            __atomic_store_n(&s->fast.pilot_meshes[pm].walker_epoch, src->walker_epoch, __ATOMIC_RELAXED);
             __atomic_store_n(&s->fast.pilot_meshes[pm].mesh, src->mesh, __ATOMIC_RELAXED);
             __atomic_store_n(&s->fast.pilot_meshes[pm].hide_all, src->hide_all, __ATOMIC_RELAXED);
             __atomic_store_n(&s->fast.pilot_meshes[pm].mask_lo, src->mask_lo, __ATOMIC_RELAXED);
@@ -104,6 +114,7 @@ static void at_fast_publish(at_writer_state *s) {
             __atomic_store_n(&s->fast.pilot_meshes[pm].mask_hi, 0ULL, __ATOMIC_RELAXED);
         }
     }
+    __atomic_store_n(&s->fast.pilot_mesh_count, published, __ATOMIC_RELAXED);
     uint32_t cnt = 0u;
     uint32_t all_resolved = 1u;
     for (unsigned i = 0; i < AT_MAX_WALKERS; i++) {
@@ -173,6 +184,8 @@ static int at_fast_lookup_pilot_hide(const at_writer_state *s, uintptr_t mesh, a
                 uintptr_t emesh = __atomic_load_n(&slot_e->mesh, __ATOMIC_RELAXED);
                 if (emesh == mesh) {
                     local_e.mesh = emesh;
+                    local_e.walker_slot = __atomic_load_n(&slot_e->walker_slot, __ATOMIC_RELAXED);
+                    local_e.walker_epoch = __atomic_load_n(&slot_e->walker_epoch, __ATOMIC_RELAXED);
                     local_e.hide_all = __atomic_load_n(&slot_e->hide_all, __ATOMIC_RELAXED);
                     local_e.mask_lo = __atomic_load_n(&slot_e->mask_lo, __ATOMIC_RELAXED);
                     local_e.mask_hi = __atomic_load_n(&slot_e->mask_hi, __ATOMIC_RELAXED);
@@ -190,7 +203,7 @@ static int at_fast_lookup_pilot_hide(const at_writer_state *s, uintptr_t mesh, a
     AcquireSRWLockShared((SRWLOCK *)&s->lock);
     int hit = 0;
     for (uint32_t i = 0; i < s->pilot_hide_count && i < AT_MAX_PILOT_HIDE_MESHES; i++) {
-        if (s->pilot_hide_entries[i].mesh == mesh) {
+        if (s->pilot_hide_entries[i].mesh == mesh && mask_owned(s, &s->pilot_hide_entries[i])) {
             *out_entry = s->pilot_hide_entries[i];
             hit = 1;
             break;
@@ -504,9 +517,7 @@ uint32_t at_writer_dispatch_512B80(
             pframe.active = 1;
             pframe.state = s;
             pframe.owner_tid = GetCurrentThreadId();
-            pframe.hide_all = ph_entry.hide_all ? 1 : 0;
-            pframe.mask_lo = ph_entry.mask_lo;
-            pframe.mask_hi = ph_entry.mask_hi;
+            pframe.mask = ph_entry;
             at_pilot_tls_frame *prev_p = tls_pilot_frame;
             tls_pilot_frame = &pframe;
             SetLastError(p_err);
@@ -683,8 +694,12 @@ uint32_t at_writer_leaf_5B2990(
             DWORD exit_err = GetLastError();
             uint32_t exit_csr = _mm_getcsr();
             tls_pilot_frame = pf;
-            if (at_pilot_collapse_leaf_output(
-                    dst, palette, map, count, pf->hide_all, pf->mask_lo, pf->mask_hi,
+            /* The original draw can retire or replace a walker after selection. */
+            at_pilot_hide_entry current;
+            if (at_fast_lookup_pilot_hide(s, pf->mask.mesh, &current) &&
+                memcmp(&current, &pf->mask, sizeof(current)) == 0 &&
+                at_pilot_collapse_leaf_output(
+                    dst, palette, map, count, current.hide_all, current.mask_lo, current.mask_hi,
                     s->read_fn, s->read_user) > 0u) {
                 InterlockedIncrement((LONG *)&s->pilot.hidden_leaf_calls);
             }

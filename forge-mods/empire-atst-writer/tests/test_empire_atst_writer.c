@@ -1642,6 +1642,11 @@ static uint32_t sim_pilot_skin_next(void *mesh_p, void *pool_p, void *opt_graph)
                     0.0f, 0.0f, 1.0f, 6.52f
                 }};
             }
+            if (g_retire_before_leaf) {
+                unsigned char pkt[8] = {0};
+                w_u32(pkt, 4u, g_retire_handle);
+                at_writer_retire_1E7CD0(g_hook_state, g_retire_world, pkt, 0u);
+            }
             return at_writer_leaf_5B2990(
                 g_hook_state, pu->dst, pu->dst, pu->dst, pu->dst,
                 pu->pal, pu->map, 4u, (uintptr_t)g_fake_engine + AT_RVA_LEAF_CUR_RET);
@@ -1862,6 +1867,59 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
         TEST_ASSERT(real_armor.dst[k].v[0] == 0.0f && real_armor.dst[k].v[5] == 0.0f && real_armor.dst[k].v[10] == 0.0f,
                     "realistic armor r_thigh, l_foot, and cape matrices collapsed to cab waist");
     }
+
+    /* A different walker can disappear while the pilot is drawing. Then
+     * retire the actual owner between selection and leaf on each chassis. */
+    sim_walker sibling;
+    bind_walker(&sibling, um, rs, (uintptr_t)g_fake_engine, 1u, 1u, 11u, 0u);
+    TEST_ASSERT(at_writer_tick(ws, 0u) == 1u, "admit independent second walker");
+    g_retire_world = (uintptr_t)rs->world;
+    g_retire_handle = sibling.handle;
+    g_retire_before_leaf = 1;
+    at_writer_dispatch_512B80(ws, lego_leg.mesh_obj, (void *)(rs->world + 0x318u), NULL,
+                              (uintptr_t)g_fake_engine + AT_RVA_CALLER_REST, NULL);
+    TEST_ASSERT(ws->fast.count == 1u && ws->fast.pilot_mesh_count == 3u && lego_leg.dst[0].v[0] == 0.f,
+                "unrelated retirement keeps the live pilot mask");
+    um->slots[1] = 0;
+    const uint64_t replacements[] = {
+        AT_UNIT_EXO49_RESOURCE_ID, AT_UNIT_EXO51_RESOURCE_ID, AT_UNIT_EXO55_RESOURCE_ID, AT_UNIT_RESOURCE_ID
+    };
+    unsigned stale_leaf = 0, stale_table = 0, stale_reuse = 0;
+    for (unsigned i = 0; i < 4u; ++i) {
+        g_retire_handle = w.handle;
+        g_retire_before_leaf = 1;
+        at_writer_dispatch_512B80(ws, lego_leg.mesh_obj, (void *)(rs->world + 0x318u), NULL,
+                                  (uintptr_t)g_fake_engine + AT_RVA_CALLER_REST, NULL);
+        g_retire_before_leaf = 0;
+        TEST_ASSERT(ws->fast.count == 0u, "draw retired the expected walker");
+        stale_table += ws->fast.pilot_mesh_count != 0u;
+        stale_leaf += lego_leg.dst[0].v[0] != 1.f;
+        w.unit.resource_id = replacements[i];
+        TEST_ASSERT(at_writer_tick(ws, 0u) == 1u && ws->reg.slots[0].resource_id == replacements[i],
+                    "same slot and handle now represent replacement chassis");
+        at_writer_dispatch_512B80(ws, lego_leg.mesh_obj, (void *)(rs->world + 0x318u), NULL,
+                                  (uintptr_t)g_fake_engine + AT_RVA_CALLER_REST, NULL);
+        stale_reuse += lego_leg.dst[0].v[0] != 1.f;
+        at_writer_step_pilots(ws, (uintptr_t)rs->world);
+        at_writer_dispatch_512B80(ws, lego_leg.mesh_obj, (void *)(rs->world + 0x318u), NULL,
+                                  (uintptr_t)g_fake_engine + AT_RVA_CALLER_REST, NULL);
+        TEST_ASSERT(ws->fast.pilot_mesh_count == 3u && lego_leg.dst[0].v[0] == 0.f,
+                    "current mount verification restores the correct mask");
+    }
+    /* A replacement detected by reconciliation alone owes the same handoff. */
+    unsigned stale_scavenged = 0;
+    for (unsigned i = 0; i < 4u; ++i) {
+        w.unit.resource_id = replacements[i];
+        TEST_ASSERT(at_writer_tick(ws, 0u) == 1u && ws->reg.slots[0].resource_id == replacements[i],
+                    "scavenge detects the changed model without removal notification");
+        stale_scavenged += ws->fast.pilot_mesh_count != 0u;
+        at_writer_step_pilots(ws, (uintptr_t)rs->world);
+        TEST_ASSERT(ws->fast.pilot_mesh_count == 3u, "current pilot masks recover after scavenge");
+    }
+    fprintf(stderr, "WRECK114 stale leaf=%u published=%u reused=%u scavenged=%u of 4 each\n",
+            stale_leaf, stale_table, stale_reuse, stale_scavenged);
+    TEST_ASSERT(!stale_leaf && !stale_table && !stale_reuse && !stale_scavenged,
+                "no mask persists past its walker owner");
 
     /* Unlink pilot -> base pose restored cleanly and pilot_mesh_count drops to 0 */
     w_u64(walker_padded, 0x1D8u, 0ULL);

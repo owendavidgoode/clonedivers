@@ -379,6 +379,8 @@ static void collect_unit_hide_meshes(
     at_writer_state *s,
     uintptr_t unit,
     int is_avatar_self,
+    uint8_t walker_slot,
+    uint32_t walker_epoch,
     at_pilot_hide_entry *out_entries,
     uint32_t *inout_count) {
     if (!s || !out_entries || !inout_count || *inout_count >= AT_MAX_PILOT_HIDE_MESHES) return;
@@ -485,6 +487,11 @@ static void collect_unit_hide_meshes(
         int dup = 0;
         for (uint32_t k = 0; k < *inout_count; k++) {
             if (out_entries[k].mesh == mobj) {
+                if (out_entries[k].walker_slot != walker_slot || out_entries[k].walker_epoch != walker_epoch) {
+                    out_entries[k].walker_epoch = 0u; /* ambiguous ownership, never publish */
+                    dup = 1;
+                    break;
+                }
                 out_entries[k].hide_all |= (uint8_t)hide_all;
                 out_entries[k].mask_lo |= mask_lo;
                 out_entries[k].mask_hi |= mask_hi;
@@ -496,6 +503,8 @@ static void collect_unit_hide_meshes(
             at_pilot_hide_entry *e = &out_entries[(*inout_count)++];
             memset(e, 0, sizeof(*e));
             e->mesh = mobj;
+            e->walker_slot = walker_slot;
+            e->walker_epoch = walker_epoch;
             e->hide_all = (uint8_t)hide_all;
             e->mask_lo = mask_lo;
             e->mask_hi = mask_hi;
@@ -604,6 +613,8 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
         uintptr_t unit;
         uint32_t idx;
         uint8_t gen;
+        uint8_t slot;
+        uint32_t epoch;
     } active_walkers[AT_MAX_WALKERS];
     uint32_t walker_cnt = 0u;
 
@@ -613,6 +624,8 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
             active_walkers[walker_cnt].unit = s->reg.slots[i].unit;
             active_walkers[walker_cnt].idx = s->reg.slots[i].unit_index;
             active_walkers[walker_cnt].gen = s->reg.slots[i].unit_gen;
+            active_walkers[walker_cnt].slot = (uint8_t)i;
+            active_walkers[walker_cnt].epoch = s->reg.slots[i].epoch;
             walker_cnt++;
         }
     }
@@ -629,6 +642,8 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
         uintptr_t wunit = active_walkers[wi].unit;
         uint32_t widx = active_walkers[wi].idx;
         uint8_t wgen = active_walkers[wi].gen;
+        const uint8_t slot = active_walkers[wi].slot;
+        const uint32_t epoch = active_walkers[wi].epoch;
         uint8_t live_wgen = 0u;
         uintptr_t live_wptr = 0u;
         if (widx >= umgr.capacity ||
@@ -755,7 +770,7 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
                                         __atomic_fetch_add(&s->pilot.lifted_frames, 1u, __ATOMIC_RELAXED);
 
                                         /* Update attached child units (armor/garments/cape/equipment) & collect lower-body/cape meshes. */
-                                        collect_unit_hide_meshes(s, child, 1, hide_list, &hide_count);
+                                        collect_unit_hide_meshes(s, child, 1, slot, epoch, hide_list, &hide_count);
                                         uintptr_t gchild = 0u;
                                         if (s->read_fn(child + AT_UNIT_CHILD_FIRST, &gchild, sizeof(gchild), s->read_user) == 0) {
                                             uintptr_t gvis[AT_MAX_PILOT_CHILDREN];
@@ -778,7 +793,7 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
                                                     gparent == child &&
                                                     unit_is_live_in_manager(s, &umgr, have_umgr, gref, gchild)) {
                                                     s->pilot.update_unit(world, gchild);
-                                                    collect_unit_hide_meshes(s, gchild, 0, hide_list, &hide_count);
+                                                    collect_unit_hide_meshes(s, gchild, 0, slot, epoch, hide_list, &hide_count);
                                                 }
                                                 gchild = gnext;
                                             }
@@ -851,7 +866,7 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
                                         s->pilot.update_unit(world, child);
 
                                         if (wpin->hide_skinned) {
-                                            collect_unit_hide_meshes(s, child, 0, hide_list, &hide_count);
+                                            collect_unit_hide_meshes(s, child, 0, slot, epoch, hide_list, &hide_count);
                                         }
 
                                         wslot->active = 1u;
