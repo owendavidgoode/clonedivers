@@ -115,8 +115,14 @@ public sealed class HellForgeAccount
                 var savedInfo = new FileInfo(savedSteam);
                 var liveInfo = new FileInfo(liveSteam);
                 if (savedInfo.Length != liveInfo.Length) return true;
-                var savedHash = SHA256.HashData(File.ReadAllBytes(savedSteam));
-                var liveHash = SHA256.HashData(File.ReadAllBytes(liveSteam));
+                // Both files normally remain after cleanup. Avoid two whole DLL allocations per idle refresh.
+                static byte[] HashFile(string path)
+                {
+                    using var stream = File.OpenRead(path);
+                    return SHA256.HashData(stream);
+                }
+                var savedHash = HashFile(savedSteam);
+                var liveHash = HashFile(liveSteam);
                 return !savedHash.AsSpan().SequenceEqual(liveHash);
             }
 

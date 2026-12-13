@@ -259,7 +259,12 @@ public sealed class WindowsForgeHost : IForgeUiHost
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { }
     }
 
-    void HandleSessionEnded(string installRoot, HellForgeStatus status)
+    // Session history grows with each launch. Reading every result and the
+    // final log tails must not block UI input during startup or after a quit.
+    static Task<CrashTriageResult> ReadTriageAsync(string? root, HellForgeStatus? status, string tier, CancellationToken ct) =>
+        Task.Run(() => CrashTriage.AnalyzeLastSession(root, status, tier), ct);
+
+    async Task HandleSessionEndedAsync(string installRoot, HellForgeStatus status, CancellationToken ct)
     {
         memoryTracker.TrySample(force: true);
         double? durationSec = sessionStartUtc is { } started
@@ -273,7 +278,8 @@ public sealed class WindowsForgeHost : IForgeUiHost
         UpdateDiscordPresence(running: false);
 
         var currentTier = CurrentConcreteTier();
-        var triage = CrashTriage.AnalyzeLastSession(installRoot, status, currentTier);
+        var triage = await ReadTriageAsync(installRoot, status, currentTier, ct);
+        if (disposed || ct.IsCancellationRequested || installRoot != preferences.InstallRoot || sessionWasActive) return;
         lastTriage = triage;
         if (!SquadReportClient.ShouldReportSessionCompletion(triage))
         {
@@ -440,7 +446,11 @@ public sealed class WindowsForgeHost : IForgeUiHost
             if (root == null) { lastError = null; return; }
 
             var client = CreateClient(root);
-            var status = await client.StatusAsync(lifetime.Token);
+            // Completing a status read may scan the previous game's logs and
+            // flush its exit receipt. Keep those operations off the UI thread.
+            var refreshToken = lifetime.Token;
+            var status = await Task.Run(() => client.StatusAsync(refreshToken), refreshToken);
+            if (refreshToken.IsCancellationRequested || disposed) return;
             if (root != preferences.InstallRoot) return;
             var wasPreWindow = lastStatus?.Running == true && !gameProcessObserved;
             lastStatus = status;
@@ -470,11 +480,14 @@ public sealed class WindowsForgeHost : IForgeUiHost
             }
             else if (sessionWasActive)
             {
-                HandleSessionEnded(root, status);
+                await HandleSessionEndedAsync(root, status, refreshToken);
+                if (refreshToken.IsCancellationRequested || disposed || root != preferences.InstallRoot || sessionWasActive) return;
             }
             else if (lastTriage == null && status.HasRun)
             {
-                lastTriage = CrashTriage.AnalyzeLastSession(root, status, CurrentConcreteTier());
+                var triage = await ReadTriageAsync(root, status, CurrentConcreteTier(), refreshToken);
+                if (refreshToken.IsCancellationRequested || disposed || root != preferences.InstallRoot || sessionWasActive) return;
+                lastTriage = triage;
             }
 
             string? fingerprint;
@@ -492,9 +505,19 @@ public sealed class WindowsForgeHost : IForgeUiHost
                 catch { }
             }
 
+            // Recheck the installation and session after the file comparison
+            // and before using account results, including transient errors.
+            bool ReviewStale() => refreshToken.IsCancellationRequested || disposed || inSetup || working ||
+                root != preferences.InstallRoot || lastStatus?.Running != false || Game.IsRunning();
+            var canReview = !status.Running && !Game.IsRunning();
+            if (canReview)
+            {
+                canReview = !await Task.Run(() => HellForgeAccount.SessionShimsActive(root), refreshToken);
+                if (ReviewStale()) return;
+            }
             var (block, blockUnreadable) = ReadCaptureBlock();
             HellForgeAccountState? account = lastAccount;
-            if (!status.Running && !Game.IsRunning() && !HellForgeAccount.SessionShimsActive(root))
+            if (canReview)
             {
                 var accountHelper = CreateAccount(root);
                 var owner = accountHelper.TryReviewOwner(SteamUser());
@@ -511,7 +534,10 @@ public sealed class WindowsForgeHost : IForgeUiHost
                 if (account == null || accountKey == null || accountKey != lastAccountFingerprint ||
                     DateTime.UtcNow < lastAccountReadUtc || DateTime.UtcNow - lastAccountReadUtc >= TimeSpan.FromMinutes(5))
                 {
-                    (var reviewedState, var reviewed, var reviewErr) = await HellForgeForm.ReviewAccountWithErrorAsync(accountHelper, lifetime.Token);
+                    (var reviewedState, var reviewed, var reviewErr) = await HellForgeForm.ReviewAccountWithErrorAsync(accountHelper, refreshToken);
+                    var transient = !reviewed && reviewErr != null &&
+                        await Task.Run(() => HellForgeAccount.IsTransientReviewError(reviewErr, root), refreshToken);
+                    if (ReviewStale()) return;
                     if (owner != accountHelper.TryReviewOwner(SteamUser()))
                     {
                         lastAccount = null;
@@ -519,8 +545,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
                         warbondsPending = false;
                         throw new InvalidDataException("The active account or inventory changed during review. Refresh to verify the current account.");
                     }
-                    if (!reviewed && reviewErr != null && HellForgeAccount.IsTransientReviewError(reviewErr, root) &&
-                        accountKey != null && owner == lastAccountOwner && lastAccount is { Imported: true })
+                    if (transient && accountKey != null && owner == lastAccountOwner && lastAccount is { Imported: true })
                     {
                         account = lastAccount;
                         accountReviewFailed = false;
@@ -1341,8 +1366,10 @@ public sealed class WindowsForgeHost : IForgeUiHost
             IsIndeterminate: true, CanCancel: false));
         var client = CreateClient(root);
         await client.EndSessionAsync(ct);
-        var afterStatus = await client.StatusAsync(ct);
-        HandleSessionEnded(root, afterStatus);
+        var afterStatus = await Task.Run(() => client.StatusAsync(ct), ct);
+        if (disposed || ct.IsCancellationRequested || root != preferences.InstallRoot) return;
+        await HandleSessionEndedAsync(root, afterStatus, ct);
+        if (disposed || ct.IsCancellationRequested || root != preferences.InstallRoot) return;
         if (lastTriage is { Kind: CrashKind.Clean })
             toastNotice = cancellingLaunch
                 ? "Launch cancelled and HellForge cleanup is complete."
@@ -2071,7 +2098,15 @@ public sealed class WindowsForgeHost : IForgeUiHost
         ct.ThrowIfCancellationRequested();
         if (context != GetHomeState().DiagnosticsContext)
             throw new InvalidOperationException("Settings changed while the disk report was loading.");
-        var triage = lastTriage ?? (hasInstall ? CrashTriage.AnalyzeLastSession(installRoot, lastStatus, CurrentConcreteTier()) : null);
+        var triage = lastTriage;
+        if (triage == null && hasInstall)
+        {
+            triage = await ReadTriageAsync(installRoot, lastStatus, CurrentConcreteTier(), ct);
+            ct.ThrowIfCancellationRequested();
+            if (context != GetHomeState().DiagnosticsContext)
+                throw new InvalidOperationException("Settings changed while the session report was loading.");
+            triage = lastTriage ?? triage;
+        }
         var matchHash = ComputeSquadMatchHash();
         var discordReport = DiscordReportFormatter.Format(
             appVersion: AppInfo.Version,

@@ -466,7 +466,11 @@ public sealed class HellForgeForm : Form
             }
             if (root == null) { lastError = null; return; }
             var client = CreateClient(root);
-            var status = await client.StatusAsync(lifetime.Token);
+            // Completing a status read may scan the previous game's logs and
+            // flush its exit receipt. Keep those operations off the UI thread.
+            var refreshToken = lifetime.Token;
+            var status = await Task.Run(() => client.StatusAsync(refreshToken), refreshToken);
+            if (refreshToken.IsCancellationRequested || IsDisposed || Disposing) return;
             // Keep the official runner state even if a later mods/account read fails.
             // End session must remain available during an unrelated catalog error.
             if (root != preferences.InstallRoot) return;
@@ -485,9 +489,19 @@ public sealed class HellForgeForm : Form
                 try { client.SweepHashPartials(DateTime.UtcNow.AddMinutes(-10)); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
             }
+            // Recheck the installation and session after the file comparison
+            // and before using account results, including transient errors.
+            bool ReviewStale() => refreshToken.IsCancellationRequested || IsDisposed || Disposing || working ||
+                root != preferences.InstallRoot || lastStatus?.Running != false || Game.IsRunning();
+            var canReview = !status.Running && !Game.IsRunning();
+            if (canReview)
+            {
+                canReview = !await Task.Run(() => HellForgeAccount.SessionShimsActive(root), refreshToken);
+                if (ReviewStale()) return;
+            }
             var (block, blockUnreadable) = ReadCaptureBlock();
             HellForgeAccountState? account = lastAccount;
-            if (!status.Running && !Game.IsRunning() && !HellForgeAccount.SessionShimsActive(root))
+            if (canReview)
             {
                 var accountHelper = CreateAccount(root);
                 var owner = accountHelper.TryReviewOwner(SteamUser());
@@ -505,7 +519,10 @@ public sealed class HellForgeForm : Form
                 if (account == null || accountKey == null || accountKey != lastAccountFingerprint ||
                     DateTime.UtcNow < lastAccountReadUtc || DateTime.UtcNow - lastAccountReadUtc >= TimeSpan.FromMinutes(5))
                 {
-                    (var reviewedState, var reviewed, var reviewErr) = await ReviewAccountWithErrorAsync(accountHelper, lifetime.Token);
+                    (var reviewedState, var reviewed, var reviewErr) = await ReviewAccountWithErrorAsync(accountHelper, refreshToken);
+                    var transient = !reviewed && reviewErr != null &&
+                        await Task.Run(() => HellForgeAccount.IsTransientReviewError(reviewErr, root), refreshToken);
+                    if (ReviewStale()) return;
                     if (owner != accountHelper.TryReviewOwner(SteamUser()))
                     {
                         lastAccount = null;
@@ -513,8 +530,7 @@ public sealed class HellForgeForm : Form
                         warbondsPending = false;
                         throw new InvalidDataException("The active account or inventory changed during review. Refresh to verify the current account.");
                     }
-                    if (!reviewed && reviewErr != null && HellForgeAccount.IsTransientReviewError(reviewErr, root) &&
-                        accountKey != null && owner == lastAccountOwner && lastAccount is { Imported: true })
+                    if (transient && accountKey != null && owner == lastAccountOwner && lastAccount is { Imported: true })
                     {
                         account = lastAccount;
                         accountReviewFailed = false;
