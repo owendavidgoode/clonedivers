@@ -1633,6 +1633,25 @@ static class HellForgeTests
                 "a committed import whose capture changed before its receipt was saved finishes bookkeeping without replaying the import");
         await account.ImportAsync();
         check(imports == before + 1 && (await account.ReadAsync()).Imported, "the newer capture then merges forward over the finished import");
+
+        // Fail before policy publication and before the import backend can run.
+        Capture(1, recoveryTime.AddSeconds(4)); before = imports;
+        var policyPath = Path.Combine(folder, "account-import.json");
+        var priorPolicy = File.ReadAllBytes(policyPath);
+        var priorReceipt = File.ReadAllBytes(receiptPath);
+        var priorProfile = File.ReadAllBytes(Path.Combine(folder, "profile.json"));
+        Directory.CreateDirectory(policyPath + ".tmp");
+        bool stagingFailed;
+        try { stagingFailed = await reject(() => account.ImportAsync()); }
+        finally { Directory.Delete(policyPath + ".tmp"); }
+        check(stagingFailed && imports == before && File.ReadAllBytes(policyPath).SequenceEqual(priorPolicy) &&
+              File.ReadAllBytes(receiptPath).SequenceEqual(priorReceipt) &&
+              File.ReadAllBytes(Path.Combine(folder, "profile.json")).SequenceEqual(priorProfile),
+            "blocked policy staging leaves the previous policy, receipt and character intact");
+        check(!account.HasPendingJournal(), "policy staging failure leaves no uncertain import journal");
+        check(!await reject(() => account.ImportAsync()) && !await reject(() => account.ImportAsync()) &&
+              imports == before + 1 && (await account.ReadAsync()).Imported,
+            "retry after policy staging recovers without a profile restore and imports exactly once");
     }
 
     static async Task AccountProcessLifetimeTests(string root, Action<bool, string> check)

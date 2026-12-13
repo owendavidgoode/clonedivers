@@ -475,13 +475,14 @@ public sealed class HellForgeAccount
         var beforeHash = ProfileHash();
         var nextReceipt = new Receipt("one-way-v1", key, DateTimeOffset.UtcNow, capture.Account);
         var pending = new Pending("started", nextReceipt, beforeHash);
-        bool backendSucceeded = false, journalStarted = false;
+        bool backendSucceeded = false, journalStarted = false, policyInstalled = false;
         try
         {
             WriteJson(PendingName, pending);
             journalStarted = true;
             File.WriteAllText(temporary, JsonSerializer.Serialize(new { autoApply = false, categories }, HellForgePack.Json));
             File.Move(temporary, settings, true);
+            policyInstalled = true;
             ct.ThrowIfCancellationRequested();
             if (CaptureKey() != key) throw new InvalidDataException("The capture changed before import. Retry after sync finishes.");
             var template = ReadProfileTemplate();
@@ -497,8 +498,13 @@ public sealed class HellForgeAccount
             // Do not undo policy or replay a capture after a commit succeeded, even if bookkeeping failed.
             if (!backendSucceeded && ProfileHash() == beforeHash)
             {
-                if (prior != null) { File.WriteAllText(temporary, prior); File.Move(temporary, settings, true); }
-                else if (File.Exists(settings)) File.Delete(settings);
+                // If staging failed, the original policy is untouched. Rewriting it
+                // through the same blocked path would strand the started journal.
+                if (policyInstalled)
+                {
+                    if (prior != null) { File.WriteAllText(temporary, prior); File.Move(temporary, settings, true); }
+                    else if (File.Exists(settings)) File.Delete(settings);
+                }
                 if (journalStarted) File.Delete(Checked(profile, PendingName, 64 * 1024));
             }
             throw;
