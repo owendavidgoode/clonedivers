@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.32 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.33 (SDK20 candidate)
+
+Automatic wide waves can try nearby ground sooner after a series of slow, empty landing checks. All 165 possible landing points still get their normal checks. A combat shuttle now checks its remaining passengers again after each release. If a follower spent a frame checking an empty raised point and found clear ground next door, the next matching pair can try that neighbor first. A raised center may wait one extra check.
 
 A lead shuttle in an automatic wide Clone Wars wave can spend several frames checking heights at the same empty spot. If the first check takes at least 33.334 ms and finds no surface, the survey tries one nearby site before the other heights. All 165 candidates and the usual clearance and service checks remain available. A raised center may take one extra probe.
 
