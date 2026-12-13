@@ -271,8 +271,8 @@ static void TestCaptionMarkers(void) {
             ++entries;
             segments += n;
         }
-        CHECK(entries == (empire ? 20 : 8), "timed dialogue entry coverage");
-        CHECK(segments == (empire ? 51 : 14), "complete caption segment coverage");
+        CHECK(entries == (empire ? 24 : 8), "timed dialogue entry coverage");
+        CHECK(segments == (empire ? 57 : 14), "complete caption segment coverage");
     }
 }
 
@@ -457,6 +457,10 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
                            "{6.20->6.95}retribution."},
         {0x1DDD7F11u, 0, "{0.00->6.23}The word of your Republic officer is law. Laws must not be broken."},
         {0xE8CDE0A4u, 0, "{0.00->5.45}Don't worry. Top Republic scientists have proven that Geonosians don't feel pain."},
+        {0x4DE71D76u, 1, "{0.00->2.95}The Rebel must be repelled from this planet."},
+        {0x633047F2u, 1, "{0.00->3.31}The Rebel would plunge this planet into darkness.{3.69->5.22}They must be stopped!"},
+        {0x8C7DAE27u, 1, "{0.00->0.56}Trooper. {1.15->2.23}Stomp any bugs lately?"},
+        {0xB885C8DFu, 1, "{0.00->3.08}The Rebel will wish they had remained in exile."},
         {0xA1E8318Fu, 1, "{0.00->1.87}The Rebel must be stopped."},
         {0xA3A17853u, 1, "{0.00->2.79}TIE-1 returns, locked and loaded."},
         {0x6126BE3Cu, 1, "{0.00->1.26}TIE strike back in the fight."},
