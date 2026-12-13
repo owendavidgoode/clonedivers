@@ -131,9 +131,148 @@ static void TestFullAliasReadBudget(void)
     CHECK(actual<=limit && worst<=33u);
 }
 
+/* A loader query can observe a changed roster before the pending actor
+ * enters a constructor. The caller must get no row for that request. */
+static const uint8_t* (*test_held_lookup)(uint64_t);
+static uintptr_t test_held_descriptor;
+static unsigned test_held_count, test_held_calls, test_held_fault;
+static const uint8_t* TestAliasHandoffLookup(uint64_t entity)
+{
+    const uint8_t* answer=test_held_lookup(entity);
+    ++test_held_calls;
+    if (test_held_fault==12 && answer) {
+        /* A borrowed lookup record is overwritten by the following query. */
+        static uint8_t transit[24];
+        memcpy(transit,answer,sizeof transit);
+        if (test_held_calls==1u) transit[8]^=1;
+        return transit;
+    }
+    if (test_held_calls!=1u) return answer;
+    uint8_t* candidate=alias_rows[0][test_held_count-12u];
+    switch (test_held_fault) {
+        case 1: ++g_mission_epoch; break;
+        case 2: g_phase=PHASE_ENDED; break;
+        case 3: {
+            uintptr_t other=(uintptr_t)alias_rows[1];
+            memcpy((void*)test_held_descriptor,&other,sizeof other);
+            break;
+        }
+        case 4: {
+            uint32_t smaller=test_held_count-1u;
+            memcpy((void*)(test_held_descriptor+8),&smaller,4);
+            break;
+        }
+        case 5: candidate[8]^=1;break;
+        case 6: memcpy(alias_rows[0][test_held_count-1u],candidate,128);break;
+        case 7: alias_rows[0][kCdAliasSpecs[0].row][0x20]^=1;break;
+        case 8: g_normal_ownership_known=0;break;
+        case 9: g_faction_resident[0]=0;break;
+        case 10: g_normal_population_dispatch=0;break;
+        case 11: alias_level[CD_LG_DIFFICULTY_OFF]=6;break;
+        case 13: ++g_owned_alias.resources[0];break;
+        case 14: role=HF_SESSION_JOINER;break;
+        case 15: role=HF_SESSION_HOST;break;
+    }
+    return answer;
+}
+
+static int TestFullAliasHandoff(void)
+{
+    uintptr_t game=(uintptr_t)g_arena_game, rows=(uintptr_t)alias_rows[0];
+    test_held_descriptor=game+FactionRosterRva(0);
+    test_held_count=0;
+    memcpy(&test_held_count,(const void*)(test_held_descriptor+8),4);
+    CHECK(test_held_count>=12u && test_held_count<=512u && g_mock.lookup_entity_pkgs);
+    uint8_t saved[3][128];
+    uint8_t* targets[]={alias_rows[0][test_held_count-12u],alias_rows[0][test_held_count-1u],
+                        alias_rows[0][kCdAliasSpecs[0].row]};
+    for (int i=0;i<3;++i) memcpy(saved[i],targets[i],128);
+    const uint32_t epoch=g_mission_epoch;
+    const LONG phase=g_phase;
+    const uint64_t resource=g_owned_alias.resources[0];
+    unsigned wrong=0, extra=0, changed=0, controls=0;
+    test_held_lookup=g_mock.lookup_entity_pkgs;
+    for (test_held_fault=0; test_held_fault<=13; ++test_held_fault) {
+        unsigned hard=CdAliasOutstanding(&g_owned_alias);
+        g_mock.lookup_entity_pkgs=TestAliasHandoffLookup;
+        test_held_calls=0;
+        uintptr_t at=OwnedAliasRowForJob(game,0,0);
+        g_mock.lookup_entity_pkgs=test_held_lookup;
+        if (test_held_fault==0) {
+            if (at!=(uintptr_t)targets[0] || test_held_calls!=2u) ++controls;
+        } else {
+            if (at || g_owned_alias.rows[0]) ++wrong;
+            if (test_held_fault<=2u && test_held_calls>1u) ++extra;
+        }
+        if (!test_held_calls || CdAliasOutstanding(&g_owned_alias)!=hard) ++changed;
+        memcpy((void*)test_held_descriptor,&rows,8);
+        memcpy((void*)(test_held_descriptor+8),&test_held_count,4);
+        for (int i=0;i<3;++i) memcpy(targets[i],saved[i],128);
+        g_mission_epoch=epoch;g_phase=phase;
+        g_normal_ownership_known=1;g_faction_resident[0]=1;
+        g_owned_alias.resources[0]=resource;
+        g_normal_population_dispatch=1;alias_level[CD_LG_DIFFICULTY_OFF]=11;
+        if (OwnedAliasRowForJob(game,0,0)!=(uintptr_t)targets[0]) ++controls;
+    }
+    printf("ROW_HANDOFF stale=%u extra=%u missed=%u controls=%u\n",wrong,extra,changed,controls);
+    return !wrong && !extra && !changed && !controls;
+}
+
+static int TestFullAliasInterruptedLookup(void)
+{
+    unsigned stale=0,missed=0,healthy=0;
+    const HfApi* saved=hf;
+    const unsigned changes[]={0,1,2,10,11,14,15};
+    const unsigned cases=sizeof changes/sizeof changes[0];
+    for (unsigned k=0; k<cases*2; ++k) {
+        hf=saved;
+        FullAliasSetup(CHAOS_BUGS);
+        const uintptr_t game=(uintptr_t)g_arena_game;
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        ChaosSpawnJob item={0};
+        item.faction=CHAOS_BOTS;
+        item.row_slot=k>=cases?7:0;
+        item.pos[0]=250;item.pos[1]=250;
+        CHECK(FixturePushJob(&g_spawn_queue,&item));
+        mixed_alias_count=0;
+        memset(mixed_alias_actors,0,sizeof mixed_alias_actors);
+        g_mock.spawn_roster_row=MixedAliasConstructor;
+        const uint32_t epoch=g_mission_epoch;
+        const LONG phase=g_phase;
+        const unsigned before=g_roster_calls;
+        test_held_descriptor=game+FactionRosterRva(0);
+        memcpy(&test_held_count,(const void*)(test_held_descriptor+8),4);
+        test_held_fault=changes[k%cases];
+        test_held_lookup=g_mock.lookup_entity_pkgs;
+        g_mock.lookup_entity_pkgs=TestAliasHandoffLookup;
+        test_held_calls=0;
+        DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);
+        g_mock.lookup_entity_pkgs=test_held_lookup;
+        if (!test_held_calls) ++missed;
+        if (test_held_fault) {
+            if (g_roster_calls!=before || g_spawn_queue.count || CdAliasOutstanding(&g_owned_alias) ||
+                ((test_held_fault<=2 || k>=cases) && test_held_calls!=1)) ++stale;
+        } else if (g_roster_calls==before+1 && !g_spawn_queue.count &&
+                   CdAliasOutstanding(&g_owned_alias)==1) ++healthy;
+        printf("ROW_QUEUE heavy=%d fault=%u lookups=%u constructors=%u pending=%u holds=%u\n",
+               k>=cases,test_held_fault,test_held_calls,(unsigned)g_roster_calls-before,
+               g_spawn_queue.count,CdAliasOutstanding(&g_owned_alias));
+        role=HF_SESSION_SOLO;
+        g_mission_epoch=epoch;g_phase=phase;
+        g_mock.spawn_roster_row=MockSpawnRosterRow;
+        memset(&g_owned_alias,0,sizeof g_owned_alias);
+        hf=saved;ResetMissionState();
+    }
+    printf("ROW_QUEUE stale=%u missed=%u healthy=%u\n",stale,missed,healthy);
+    return !stale && !missed && healthy==2;
+}
+
 static void TestFullAliasGuards34(void){
+    int steady=TestFullAliasInterruptedLookup();
     const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);uintptr_t game=(uintptr_t)g_arena_game;
     TestFullAliasReadBudget();
+    int current=TestFullAliasHandoff();
+    CHECK(steady && current);
     /* Base metadata/layout changes fail closed, even with a cached curated hash. */
     uint8_t* base=(uint8_t*)g_rosters[0][0].row_addr;uint8_t original[128];memcpy(original,base,128);
     float changed=99;memcpy(base+0x20,&changed,4);CHECK(!OwnedAliasRowForJob(game,0,0));memcpy(base,original,128);

@@ -6797,18 +6797,52 @@ static int OwnedAliasLane(uintptr_t gbase,int faction)
 }
 static uintptr_t OwnedAliasRowForJob(uintptr_t gbase,int faction,unsigned slot)
 {
-    if(!(OwnedAliasLane(gbase,faction) || D12OwnedScope(gbase)) || slot>=CHAOS_CURATED_PER_FACTION ||
+    const uint32_t epoch=g_mission_epoch;
+    if (!ChaosStreamCurrent(epoch) || g_normal_migration_block || faction<0 || faction>=CHAOS_FACTIONS ||
+        slot>=CHAOS_CURATED_PER_FACTION) return 0;
+    const int normal=OwnedAliasLane(gbase,faction);
+    if(!ChaosStreamCurrent(epoch) || (!normal && !D12OwnedScope(gbase)) || !ChaosStreamCurrent(epoch) ||
        g_owned_alias.blocked || g_owned_alias.ambiguous || !g_normal_ownership_known)return 0;
     unsigned index=slot*3u+(unsigned)faction;const CdAliasSpec* spec=&kCdAliasSpecs[index];
     if(!g_rosters_loaded[faction] || g_rosters[faction][slot].entity_hash!=spec->base ||
        !g_faction_resident[faction] || !PeersReadyForFaction(gbase,faction))return 0;
     uintptr_t descriptor=gbase+FactionRosterRva(faction),rows=0,found=0;uint32_t count=0;
+    if (!ChaosStreamCurrent(epoch)) return 0;
     g_owned_alias.rows[index]=0;
-    if(!CdAliasPublished(hf,self,g_owned_alias.resources[index],spec->base))return 0;
+    const uint64_t expected=g_owned_alias.resources[index];
+    if (!CdAliasPublished(hf,self,expected,spec->base) || !ChaosStreamCurrent(epoch) ||
+        g_owned_alias.resources[index]!=expected) return 0;
     if(!ReadPtr(descriptor,&rows) || !ReadMem(descriptor+8,&count,4) || !rows || !count || count>512)return 0;
     uint8_t current_base[128];
     if(spec->row>=count || !ReadMem(rows+(uintptr_t)spec->row*128u,current_base,sizeof current_base) || !CdAliasRowMatches(current_base,spec,0))return 0;
     uint32_t wanted_group=(uint32_t)(CdAliasHash(kCdAliasGroups[faction])>>32);unsigned matches=0;int collision=0;
+    /* A lookup may retire this mission or rebuild the roster. Read the
+     * borrowed package pair before the next lookup, then validate the
+     * complete roster against the original descriptor after callbacks. */
+    uint64_t ap[2]={0},bp[2]={0};
+    if (!ChaosStreamCurrent(epoch)) return 0;
+    const uint8_t* alias_pkgs=CallLookupEntityPkgs(gbase,expected);
+    if (!ChaosStreamCurrent(epoch) || g_owned_alias.resources[index]!=expected || !alias_pkgs ||
+        !ReadMem((uintptr_t)alias_pkgs+8,ap,sizeof ap) || (!ap[0] && !ap[1]) ||
+        !ChaosStreamCurrent(epoch)) return 0;
+    const uint8_t* base_pkgs=CallLookupEntityPkgs(gbase,spec->base);
+    if (!ChaosStreamCurrent(epoch) || !base_pkgs ||
+        !ReadMem((uintptr_t)base_pkgs+8,bp,sizeof bp) || memcmp(ap,bp,sizeof ap) ||
+        !ChaosStreamCurrent(epoch)) return 0;
+    size_t esize=0;
+    uintptr_t ebase=ExeBase(&esize);
+    if ((ap[0] && !PackageResidentExe(ebase,esize,ap[0])) || !ChaosStreamCurrent(epoch) ||
+        (ap[1] && !PackageResidentExe(ebase,esize,ap[1])) || !ChaosStreamCurrent(epoch)) return 0;
+    if (!(normal ? OwnedAliasLane(gbase,faction) : D12OwnedScope(gbase)) ||
+        !ChaosStreamCurrent(epoch) || g_coop_seen_in_mission || !g_normal_ownership_known ||
+        g_normal_migration_block || g_owned_alias.resources[index]!=expected ||
+        !g_faction_resident[faction] || !g_rosters_loaded[faction] ||
+        g_rosters[faction][slot].entity_hash!=spec->base ||
+        !(normal ? CdAliasCanReserve(&g_owned_alias,faction) : D12CanReserve(faction))) return 0;
+    uintptr_t active=0;
+    uint32_t active_count=0;
+    if (!ReadPtr(descriptor,&active) || active!=rows || !ReadMem(descriptor+8,&active_count,4) ||
+        active_count!=count || !ChaosStreamCurrent(epoch)) return 0;
     /* Read adjacent roster rows together. Keep the scan local to this
      * dispatch. A failed chunk, duplicate row or group collision still
      * invalidates the entire result before any reservation. */
@@ -6821,6 +6855,7 @@ static uintptr_t OwnedAliasRowForJob(uintptr_t gbase,int faction,unsigned slot)
         if (!ReadMem(start,block,n*CHAOS_ROSTER_ROW_STRIDE)) return 0;
         for (uint32_t i=0; i<n; ++i) {
             const uint8_t* row=block[i];
+            if (first+i==spec->row && !CdAliasRowMatches(row,spec,0)) return 0;
             uint64_t resource=0;
             uint32_t group=0;
             memcpy(&resource,row+8,8);
@@ -6834,16 +6869,9 @@ static uintptr_t OwnedAliasRowForJob(uintptr_t gbase,int faction,unsigned slot)
     }
     uintptr_t again=0;uint32_t again_count=0;
     if(matches!=1 || collision || !ReadPtr(descriptor,&again) || !ReadMem(descriptor+8,&again_count,4) || again!=rows || again_count!=count)return 0;
-    /* Inherited package lookup must be present, exact to its base and resident.
-     * Never assume an unused private group caused native preloading. */
-    const uint8_t* alias_pkgs=CallLookupEntityPkgs(gbase,g_owned_alias.resources[index]);
-    const uint8_t* base_pkgs=CallLookupEntityPkgs(gbase,spec->base);
-    uint64_t ap[2]={0},bp[2]={0};size_t esize=0;uintptr_t ebase=ExeBase(&esize);
-    if(!alias_pkgs || !base_pkgs || !ReadMem((uintptr_t)alias_pkgs+8,ap,16) || !ReadMem((uintptr_t)base_pkgs+8,bp,16) ||
-       (!ap[0] && !ap[1]) || memcmp(ap,bp,sizeof ap) || (ap[0] && !PackageResidentExe(ebase,esize,ap[0])) ||
-       (ap[1] && !PackageResidentExe(ebase,esize,ap[1])))return 0;
+    if (!ChaosStreamCurrent(epoch) || g_owned_alias.resources[index]!=expected) return 0;
     g_owned_alias.rows[index]=found;
-    return (D12OwnedScope(gbase)?D12CanReserve(faction):CdAliasCanReserve(&g_owned_alias,faction))?found:0;
+    return found;
 }
 
 /* Exactly the two observed SDK0.1.58 base-copy refusals; no component stripping. */
@@ -7106,7 +7134,11 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             OwnedAliasWait(&job,"d12_current_ratio_quota");
             continue;
         }
-        if(D12OwnedScope(gbase) && D12OwnedGlobalRoom(gbase,director,(int)job.faction+3)<=0){OwnedAliasWait(&job,"d12_fresh_capacity_or_lifetime");continue;}
+        const int private_d12=D12OwnedScope(gbase);
+        const int private_normal=!private_d12 && g_normal_population_dispatch &&
+                                 g_owned_alias.enabled && OwnedAliasLane(gbase,(int)job.faction);
+        if (!ChaosStreamCurrent(job.owner_epoch)) return;
+        if(private_d12 && D12OwnedGlobalRoom(gbase,director,(int)job.faction+3)<=0){OwnedAliasWait(&job,"d12_fresh_capacity_or_lifetime");continue;}
 
         const ChaosRosterUnit* u = &g_rosters[job.faction][job.row_slot];
         if (!u->valid || !u->row_addr){if((OwnedAliasLane(gbase,(int)job.faction) || D12OwnedScope(gbase)))OwnedAliasWait(&job,"curated_row_not_ready");else ChaosPassengerRecord(&job,END_ROSTER);continue;}
@@ -7114,6 +7146,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             /* Native rosters can reference optional heavy packages that the mission
              * did not stream. Foreign factions additionally passed the all-peer barrier. */
             const uint8_t* rec = CallLookupEntityPkgs(gbase, u->entity_hash);
+            if (!ChaosStreamCurrent(job.owner_epoch)) return;
             uint64_t p0 = 0u, p1 = 0u;
             size_t esize = 0u;
             uintptr_t ebase = ExeBase(&esize);
@@ -7136,7 +7169,17 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
          * 0..2 are the three equally weighted Voteless in the same private
          * group. Never change an explicit row, cargo or a different role. */
         int changed_escort=0;
-        if (landed && job.owner_epoch!=g_mission_epoch) return;
+        if (!ChaosStreamCurrent(job.owner_epoch)) return;
+        /* A role or difficulty change during lookup must not turn a
+         * private job into an unreserved native constructor. */
+        if (!alias_row && (private_d12 || private_normal)) {
+            const int current=private_d12 ? D12OwnedScope(gbase) : OwnedAliasLane(gbase,(int)job.faction);
+            if (!ChaosStreamCurrent(job.owner_epoch)) return;
+            if (!current) {
+                ChaosPassengerRecord(&job,END_PEER);
+                return;
+            }
+        }
         if (alias_row && landed && job.is_wave_overflow && job.faction==CHAOS_SQUIDS &&
             job.row_slot<3 && g_native_faction==CHAOS_BOTS && g_host_opts.loaded_from_file &&
             ChaosSpareEscortScope(gbase,CHAOS_SQUIDS,job.owner_epoch)) {
@@ -7170,7 +7213,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         }
         /* The refresh scope itself can retire the mission and return false.
          * The original alias belongs to the old owner even without a swap. */
-        if (landed && job.owner_epoch!=g_mission_epoch) return;
+        if (!ChaosStreamCurrent(job.owner_epoch)) return;
         if (alias_row) {
             uint64_t alias_hash = g_owned_alias.resources[(unsigned)job.row_slot * 3u + (unsigned)job.faction];
             uint32_t occ = 0u;
@@ -7180,7 +7223,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             int allowed=changed_escort
                 ? ChaosEnemyCache64Eval(gbase,alias_hash,1,0,&occ,&present) && present
                 : ChaosEnemyCache64Allows(gbase,alias_hash,1,&occ);
-            if (changed_escort && job.owner_epoch!=g_mission_epoch) return;
+            if (!ChaosStreamCurrent(job.owner_epoch)) return;
             if (!allowed) {
                 /* A blocked private D12 request has no escrow for a raw
                  * base constructor. End exactly this unsent job. Only
