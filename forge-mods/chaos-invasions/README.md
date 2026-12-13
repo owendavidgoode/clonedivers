@@ -1,4 +1,10 @@
-# Chaos Invasions 0.5.84
+# Chaos Invasions 0.5.85
+
+## Warning handoff, escort checks and D12 registration
+
+A warning that cannot transfer to the main display stays with its original owner until the display returns or the normal cleanup conditions apply. Each eligible escort gets a fresh check during arrival. A mission ending during the check stops the old delivery, even if the check declines the request.
+
+If another writer briefly locks the new D12 registry, registration rechecks which file it received and what the file contains before recovering a pending entry. Removing that registry also retires the previous entry.
 
 ## Mission cleanup, D12 registration and escort arrivals
 
