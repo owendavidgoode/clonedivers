@@ -225,14 +225,14 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.86",
-      "ArchiveSha256": "9a234dba8cff65e12901a5ebe7c4e1703b05992dc7e9b26fcd55e900aed90e51",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.86.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.86, gameplay true)",
-      "NativeContentHash": "ced2cd1468aa2ba98550941ef8cba13dc6b248039bd396f1d89f263a9050a95a",
+      "Version": "0.5.87",
+      "ArchiveSha256": "0323b2648fd7d5dd8b63bf419aad058ea30fd0b394af646605028c7af1869b6a",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.87.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.87, gameplay true)",
+      "NativeContentHash": "6e1a48abd61ec0246cde49ccda56ac4efa8cfc03154538837ccd28aafbcb3735",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Fit stalled D12 marches to one ship and hold redundant Bug reinforcements (0.5.86, gameplay true)"
+      "ChangeSummary": "Keep automatic solo D12 Bug surges within tracking range on Bot worlds (0.5.87, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -452,7 +452,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,137,844 B, r23-c8c8). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,138,526 B, r23-4c1b). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
