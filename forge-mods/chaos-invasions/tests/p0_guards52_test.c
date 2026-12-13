@@ -1068,6 +1068,119 @@ static void TestUnenteredOriginal(void)
     CHECK(!failures);
 }
 
+/* Solo D12 can still publish director tech 11. Compare to both the
+ * unmodified raw draw and the existing full-cache private selector, same seed. */
+static void TestPrivateTier11(void)
+{
+    const HfApi* saved=hf;
+    CdActiveMode old_mode=g_detected_mods_mode;
+    CdHostOptions old_opts=g_host_opts;
+    unsigned rare=0, missing=0, raw_missing=0, escorts=0, raw_escorts=0;
+    unsigned cold[2]={0}, hot[2]={0}, differences=0, ordinary_changed=0, controls=0;
+    for (int mode=0; mode<2; ++mode) for (int c=0;c<=13;++c) {
+        hf=saved;
+        D12Setup38(80);
+        g_native_faction=CHAOS_BOTS;
+        g_detected_mods_mode=mode ? CD_MODE_EMPIRE : CD_MODE_AUTO;
+        g_host_opts.active_mode=c==1 ? CD_MODE_REGULAR : CD_MODE_CLONES;
+        if (c==1) g_detected_mods_mode=CD_MODE_AUTO;
+        g_host_opts.loaded_from_file=c!=2;
+        g_host_opts.theater_preset=c==3 ? CD_THEATER_LEVEL12_ULTRAKILL : CD_THEATER_CLONE_WARS;
+        g_host_opts.chaos_intensity=c==4 ? CD_CHAOS_OFF : c==3 ? CD_CHAOS_ULTRAKILL : CD_CHAOS_CLONE_WARS;
+        if(c==5) alias_level[CD_LG_DIFFICULTY_OFF]=11;
+        if(c==6) role=HF_SESSION_HOST;
+        if(c==7) g_coop_seen_in_mission=1;
+        if(c==8) g_owned_alias.blocked=1;
+        if(c==9) g_native_faction=CHAOS_BUGS;
+        if(c==10) g_normal_migration_block=1;
+        if(c==11) config.bugs_weight=config.squids_weight=0;
+        if(c==12) g_owned_alias.ambiguous=1;
+        uint64_t table[64]={0};
+        g_test_enemy_cache64=table;
+        g_test_enemy_cache64_pin_fail=c==13;
+        ChaosEnemyCache64ClearInflight();
+        unsigned mask=(1u<<1)|(1u<<2)|(1u<<7);
+        if(!c)CHECK(D12OwnedScope((uintptr_t)g_arena_game));
+        float pos[3]={120,40,5};
+        ChaosActiveBugBreach owner={.id=19,.opened=30};
+        unsigned hard=CdAliasOutstanding(&g_owned_alias);
+        for(int full=0;full<=1;++full) {
+            if (full) {
+                for(unsigned i=0;i<44;++i)table[i]=0x8000u+i;
+                for(unsigned f=1;f<=2;++f)for(unsigned r=0;r<12;++r)
+                    if(mask&(1u<<r))table[f*12+r]=g_owned_alias.resources[3*r+f];
+                if(!c)CHECK(ChaosD12AvailableRows(CHAOS_BUGS,12)==mask && ChaosD12AvailableRows(CHAOS_SQUIDS,12)==mask);
+            }
+            for(unsigned seed=21000;seed<(c?21004u:21064u);++seed){
+                int raw[6], expected[6], rows[32], cargo[32], original[6];
+                uint32_t roles[6];
+                g_prng_state=seed;
+                PickRoleArrayAndRows(CHAOS_BUGS,11,6,roles,raw);
+                uint32_t end=g_prng_state;
+                g_prng_state=seed;
+                PickRoleArrayAndRowsMasked(CHAOS_BUGS,11,6,roles,expected,1,1,!c&&full?mask:0,NULL);
+                g_prng_state=seed;
+                g_breach_enqueue=&owner;
+                CHECK(EnqueueTheaterPlatoonEx(CHAOS_BUGS,11,6,0x24u,pos,pos,0)==6);
+                g_breach_enqueue=NULL;
+                CHECK(g_prng_state==end);
+                unsigned heavy=0;
+                for(int i=0;i<6;++i){
+                    ChaosSpawnJob job;
+                    CHECK(ChaosSpawnQueuePop(&g_spawn_queue,&job));
+                    CHECK(job.breach_id==19 && job.delivery_kind==CHAOS_DELIVERY_BREACH && job.faction==CHAOS_BUGS);
+                    unsigned r=job.row_slot;
+                    CHECK(r<12);
+                    heavy+=r>=6;
+                    if(c) {CHECK(r==(unsigned)raw[i]);++controls;}
+                    else if(!full || (mask&(1u<<raw[i]))) CHECK(r==(unsigned)raw[i]);
+                    if(!c) {
+                        if(full) {
+                            hot[mode]|=1u<<r;
+                            missing+=!(mask&(1u<<r));
+                            raw_missing+=!(mask&(1u<<raw[i]));
+                        } else {
+                            cold[mode]|=1u<<r;
+                            rare+=kCdAliasSpecs[3*r+CHAOS_BUGS].weights[10]==0;
+                        }
+                        differences+=r!=(unsigned)expected[i];
+                    }
+                }
+                CHECK(heavy<=1 && !g_spawn_queue.count);
+                g_prng_state=seed;
+                PickRoleArrayAndRows(CHAOS_SQUIDS,11,6,roles,original);
+                end=g_prng_state;
+                g_prng_state=seed;
+                CHECK(ChaosPickPlatoonCandidates(CHAOS_SQUIDS,11,6,rows,cargo)==6);
+                CHECK(g_prng_state==end);
+                for(int i=0;i<6;++i) {
+                    ordinary_changed+=cargo[i]!=original[i];
+                    if(c || !full || (mask&(1u<<original[i])) || OriginalVariantKnown(CHAOS_SQUIDS,cargo[i])) CHECK(rows[i]==original[i]);
+                    else {
+                        raw_escorts+=!(mask&(1u<<cargo[i]));
+                        escorts+=!(mask&(1u<<rows[i]));
+                    }
+                }
+            }
+        }
+        CHECK(hard==CdAliasOutstanding(&g_owned_alias));
+        g_test_enemy_cache64=NULL;
+        role=HF_SESSION_SOLO;
+        g_coop_seen_in_mission=0;
+        g_owned_alias.blocked=g_owned_alias.ambiguous=0;
+        g_test_enemy_cache64_pin_fail=0;
+        g_normal_migration_block=0;
+        g_host_opts=old_opts;g_detected_mods_mode=old_mode;
+    }
+    printf("TECH11 bugs_open=%x,%x rare=%u saturated=%x,%x misses=%u raw=%u escorts=%u raw_escorts=%u changed_cargo=%u controls=%u mask_diff=%u\n",
+           cold[0],cold[1],rare,hot[0],hot[1],missing,raw_missing,escorts,raw_escorts,ordinary_changed,controls,differences);
+    CHECK(!ordinary_changed && raw_escorts && !escorts);
+    CHECK(!rare && cold[0]==0xfa6 && cold[1]==0xfa6);
+    CHECK(raw_missing && !missing && !differences);
+    memset(&g_owned_alias,0,sizeof g_owned_alias);
+    hf=saved;ResetMissionState();
+}
+
 int main(void)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -1094,6 +1207,7 @@ int main(void)
     TestUnguardedSpawnPathsAndQuirks52();
     TestOwnedCachePressure77();
     TestUnenteredOriginal();
+    TestPrivateTier11();
     printf("PASS %u P0 0.5.52 wound-pool and enemy-cache64 guard checks\n", checks);
     return 0;
 }

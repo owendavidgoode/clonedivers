@@ -4485,6 +4485,23 @@ static int ChaosEnqueueSpecificDiegeticJobs(int faction, const int* row_slots, i
     return enqueued;
 }
 
+/* The director can advertise tech 11 on a solo D12 Bot world. Use
+ * the D12 cache hint only for ordinary private passengers. Leave
+ * raw manifest draws and their original weight tier untouched. */
+static unsigned ChaosPrivateAvailableRows(int faction, int tech)
+{
+    if (tech==11 && g_native_faction==CHAOS_BOTS &&
+        (faction==CHAOS_BUGS || faction==CHAOS_SQUIDS) &&
+        g_host_opts.loaded_from_file && g_host_opts.theater_preset==CD_THEATER_CLONE_WARS &&
+        g_normal_ownership_known && !g_normal_migration_block &&
+        ChaosCloneWarsD12Active() && ChaosWeight(&config,faction,12)>0 && D12CanReserve(faction)) {
+        CdActiveMode mode=g_detected_mods_mode!=CD_MODE_AUTO ? g_detected_mods_mode : g_host_opts.active_mode;
+        if (mode==CD_MODE_CLONES || mode==CD_MODE_EMPIRE)
+            tech=12; /* ChaosD12AvailableRows independently requires live solo D12. */
+    }
+    return ChaosD12AvailableRows(faction,tech);
+}
+
 /* Keep raw cargo choices alongside optional private escort choices.
  * A cache hint must never change mountability, hull count or manifest. */
 static int ChaosPickPlatoonCandidatesMasked(int faction, int diff, int count, int out_rows[32],
@@ -4508,6 +4525,13 @@ static int ChaosPickPlatoonCandidatesMasked(int faction, int diff, int count, in
 static int ChaosPickPlatoonCandidates(int faction, int diff, int count, int out_rows[32], int* ordinary)
 {
     if (count <= 0) return 0;
+    if (ordinary && faction==CHAOS_SQUIDS && diff==11) {
+        uint32_t epoch=g_mission_epoch;
+        unsigned available=ChaosPrivateAvailableRows(faction,diff);
+        if (!ChaosStreamCurrent(epoch)) return 0;
+        int picked=ChaosPickPlatoonCandidatesMasked(faction,diff,count,out_rows,ordinary,available);
+        return ChaosStreamCurrent(epoch) ? picked : 0;
+    }
     return ChaosPickPlatoonCandidatesMasked(faction,diff,count,out_rows,ordinary,ChaosD12AvailableRows(faction,diff));
 }
 
@@ -6711,13 +6735,18 @@ static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t fl
     if (faction != CHAOS_BUGS || flags != 0x24u || !g_breach_enqueue) return 0;
     if (faction < 0 || faction >= CHAOS_FACTIONS || !g_rosters_loaded[faction] || count <= 0) return 0;
     int enqueued = 0;
-    unsigned available = ChaosD12AvailableRows(faction,diff);
+    uint32_t epoch=g_mission_epoch;
+    ChaosActiveBugBreach* owner=g_breach_enqueue;
+    uint32_t source=owner->id;
+    unsigned available = ChaosPrivateAvailableRows(faction,diff);
+    if (diff==11 && (!ChaosStreamCurrent(epoch) || owner!=g_breach_enqueue || owner->id!=source)) return 0;
     for (int base = 0; base < count; base += 6) {
         int batch = (count - base < 6) ? (count - base) : 6;
         uint32_t roles[6] = {0};
         int idxs[6] = {0};
         if (available) PickRoleArrayAndRowsMasked(faction,diff,batch,roles,idxs,1,1,available,NULL);
         else PickRoleArrayAndRows(faction, diff, batch, roles, idxs);
+        if (diff==11 && (!ChaosStreamCurrent(epoch) || owner!=g_breach_enqueue || owner->id!=source)) return enqueued;
         for (int i = 0; i < batch; i++) {
             const ChaosRosterUnit* u = &g_rosters[faction][idxs[i]];
             if (!u->valid || !u->row_addr) continue;
