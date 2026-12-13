@@ -1423,7 +1423,6 @@ public sealed class ForgeShellWindow : Window
             };
             AutomationProperties.SetAutomationId(rowBorder, $"TierRow-{tier.Id}");
             AutomationProperties.SetName(rowBorder, $"{tier.DisplayName} — {CustomizeTierDescriptions.GetValueOrDefault(tier.Id, tier.Description)}");
-            rowBorder.PointerPressed += async (_, _) => await SelectTierAsync();
             tierRows[tier.Id] = rowBorder;
             tierListStack.Children.Add(rowBorder);
         }
@@ -1453,7 +1452,6 @@ public sealed class ForgeShellWindow : Window
         advancedHeaderBorder.Child = advHeaderGrid;
         AutomationProperties.SetAutomationId(advancedHeaderBorder, "CustomizeAdvancedToggle");
         AutomationProperties.SetName(advancedHeaderBorder, "Toggle advanced customization");
-        advancedHeaderBorder.PointerPressed += async (_, _) => await ToggleAdvancedSectionAsync();
 
         // Advanced 1: Enemy Skin & Squid Skin segmented pills
         var enemyWrap = new UniformGrid { Columns = 3 };
@@ -3159,7 +3157,6 @@ public sealed class ForgeShellWindow : Window
                         Padding = new Thickness(12, 9),
                         Cursor = new Cursor(StandardCursorType.Hand)
                     };
-                    card.PointerPressed += async (_, _) => await SelectDriveAsync();
                     setupDriveCards.Add(d.Root, card);
                     setupDrivesList.Children.Insert(driveIndex, card);
                 }
@@ -3348,12 +3345,15 @@ public sealed class ForgeShellWindow : Window
     {
         readonly Func<Task> onInvoke;
         bool spacePressed;
+        IPointer? pendingPointer;
+        Avalonia.Point pressOrigin;
         int generation;
         public int Generation => Volatile.Read(ref generation);
 
         void InvalidatePendingActions()
         {
             spacePressed = false;
+            pendingPointer = null;
             Interlocked.Increment(ref generation);
         }
 
@@ -3370,6 +3370,36 @@ public sealed class ForgeShellWindow : Window
             // inside the card so it moves and clips with the focused control.
             FocusAdorner = null;
             GotFocus += (_, _) => BoxShadow = FocusOutline;
+
+            // Let the surrounding ScrollViewer take a drag. A press alone
+            // must never save a preset, toggle Advanced or select a drive.
+            bool IsTap(PointerEventArgs e)
+            {
+                var movement = e.GetPosition(null) - pressOrigin;
+                return Math.Abs(movement.X) <= 6 && Math.Abs(movement.Y) <= 6 &&
+                       new Rect(Bounds.Size).Contains(e.GetPosition(this));
+            }
+            PointerPressed += (_, e) =>
+            {
+                pendingPointer = IsEffectivelyEnabled && IsVisible &&
+                    e.GetCurrentPoint(this).Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonPressed
+                    ? e.Pointer : null;
+                pressOrigin = e.GetPosition(null);
+            };
+            PointerMoved += (_, e) =>
+            {
+                if (pendingPointer == e.Pointer && !IsTap(e)) pendingPointer = null;
+            };
+            PointerExited += (_, e) => { if (pendingPointer == e.Pointer) pendingPointer = null; };
+            PointerCaptureLost += (_, e) => { if (pendingPointer == e.Pointer) pendingPointer = null; };
+            PointerReleased += async (_, e) =>
+            {
+                if (pendingPointer != e.Pointer) return;
+                pendingPointer = null;
+                if (e.InitialPressMouseButton != MouseButton.Left || !IsEffectivelyEnabled || !IsVisible || !IsTap(e)) return;
+                e.Handled = true;
+                await onInvoke();
+            };
             KeyDown += async (_, e) =>
             {
                 if (!IsEffectivelyEnabled || e.KeyModifiers != KeyModifiers.None || e.Key is not (Key.Enter or Key.Space)) return;

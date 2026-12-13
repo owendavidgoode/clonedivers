@@ -58,6 +58,7 @@ internal static class AccessibilityIntegrationTests
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         check(invoked == beforeQueuedInput, "queued automation respects a parent disabled before dispatch");
 
+        TierPointer(check);
         PreferenceFeedback(check);
 
         var host = new PreviewForgeHost("setup-step1");
@@ -88,6 +89,61 @@ internal static class AccessibilityIntegrationTests
                 "removed drives disappear while retained controls re-enable after setup work");
         }
         finally { shell.Close(); }
+    }
+
+    static void TierPointer(Action<bool, string> check)
+    {
+        var host = new PreviewForgeHost("home-clones");
+        var shell = new ForgeShellWindow(host);
+        bool wasEnabled = UiSoundEffects.Enabled;
+        UiSoundEffects.Enabled = false;
+        try
+        {
+            const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+            typeof(ForgeShellWindow).GetField("showingCustomize", flags)!.SetValue(shell, true);
+            typeof(ForgeShellWindow).GetMethod("RefreshAll", flags)!.Invoke(shell, null);
+            var rows = (Dictionary<string, Border>)typeof(ForgeShellWindow).GetField("tierRows", flags)!.GetValue(shell)!;
+            var row = rows[PerformanceTierAdvisor.Low512];
+            row.Measure(new Avalonia.Size(360, 80));
+            row.Arrange(new Rect(0, 0, 360, 80));
+            var mouse = new Avalonia.Input.Pointer(1, PointerType.Mouse, true);
+            var touch = new Avalonia.Input.Pointer(2, PointerType.Touch, true);
+            var start = new Avalonia.Point(15, 15);
+            void Down(IPointer pointer, bool right = false) => row.RaiseEvent(new PointerPressedEventArgs(
+                row, pointer, row, start, 1, new PointerPointProperties(
+                    right ? RawInputModifiers.RightMouseButton : RawInputModifiers.LeftMouseButton,
+                    right ? PointerUpdateKind.RightButtonPressed : PointerUpdateKind.LeftButtonPressed),
+                KeyModifiers.None, 1));
+            void Up(IPointer pointer, bool right = false) => row.RaiseEvent(new PointerReleasedEventArgs(
+                row, pointer, row, start, 3, new PointerPointProperties(RawInputModifiers.None,
+                    right ? PointerUpdateKind.RightButtonReleased : PointerUpdateKind.LeftButtonReleased),
+                KeyModifiers.None, right ? MouseButton.Right : MouseButton.Left));
+
+            Down(mouse, right: true);
+            Up(mouse, right: true);
+            check(host.GetHomeState().AutoPerformanceTier, "secondary click keeps the automatic tier");
+            host.SetPerformanceTierAsync(PerformanceTierAdvisor.Auto).GetAwaiter().GetResult();
+            Down(touch);
+            row.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, row, touch, row,
+                new Avalonia.Point(15, 45), 2, new PointerPointProperties(RawInputModifiers.LeftMouseButton,
+                    PointerUpdateKind.Other), KeyModifiers.None));
+            Up(touch);
+            check(host.GetHomeState().AutoPerformanceTier, "a scroll that returns to its origin does not select a tier");
+            host.SetPerformanceTierAsync(PerformanceTierAdvisor.Auto).GetAwaiter().GetResult();
+            Down(mouse);
+            row.IsEnabled = false;
+            row.IsEnabled = true;
+            Up(mouse);
+            check(host.GetHomeState().AutoPerformanceTier, "disabling a tier cancels the pending click");
+            host.SetPerformanceTierAsync(PerformanceTierAdvisor.Auto).GetAwaiter().GetResult();
+            Down(mouse);
+            check(host.GetHomeState().AutoPerformanceTier, "press alone does not change Auto");
+            Up(mouse);
+            check(!host.GetHomeState().AutoPerformanceTier &&
+                host.GetHomeState().PerformanceTier == PerformanceTierAdvisor.Low512,
+                "one primary click selects the released performance tier");
+        }
+        finally { UiSoundEffects.Enabled = wasEnabled; shell.Close(); }
     }
 
     public class OfflinePreferenceHost : LauncherUiFixture.OfflineHost, IForgePreferenceFeedback
