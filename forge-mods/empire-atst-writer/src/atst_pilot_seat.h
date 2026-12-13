@@ -1,4 +1,4 @@
-/* AT-ST Pilot Cab Seat Lift, Child-Weapon Chin/Cheek Mount Solver & Mesh Suppression (v0.2.9).
+/* AT-ST Pilot Cab Seat Lift, Child-Weapon Chin/Cheek Mount Solver & Mesh Suppression (v0.2.10).
  *
  * Raises any Helldiver avatar (0x4D1C334D294DFA97) mounted in an admitted 106-node S2c AT-ST
  * from native attach_driver (s2c=39, Z=2.68m dangling between the walker shins) into the
