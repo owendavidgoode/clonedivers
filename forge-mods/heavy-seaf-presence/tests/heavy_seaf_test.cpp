@@ -637,6 +637,96 @@ static void verify_slow_first_ring()
     test_site_reset(-1);
 }
 
+static void verify_repeated_lead_ring()
+{
+    // D12 automatic leaders 232, 237 and 242, same avatar. Prices
+    // belong to the physical test points. Every query uses a new origin.
+    static const unsigned times[3][9] = {
+        {32008,32139,32561,38531,47040,33934,35562,37607,49175},
+        {56243,50904,44819,56150,50651,51737,24181,35533,33499},
+        {34690,27198,34614,31335,33740,32644,24111,33172,35880}
+    };
+    const auto timing=g_lead_timing;
+    const ULONGLONG saved=g_test_now_ms_override;
+    const unsigned before=g_activate_calls;
+    static unsigned wave, long_probes;
+    long_probes=0;
+    unsigned probes=0,micros=0,wrong_service=0;
+    g_lead_timing={};
+    for(wave=0;wave<3;++wave) {
+        test_site_reset(-1);
+        g_test_search_override=[](void* mgr, uint32_t zero, const void* src, float* p, int flag) -> unsigned char {
+            const unsigned ordinal=g_wave_plan.Ordinal();
+            const unsigned order[2][9]={{0,1,2,3,4,5,10,15,20},{0,5,1,2,3,4,10,15,20}};
+            unsigned i=0;
+            while(i<9 && order[wave!=0][i]!=ordinal) ++i;
+            CHECK(i<9,"leader uses a measured first-ring site");
+            if(i>=9) return 0;
+            test_probe_us=times[wave][i];
+            if(test_probe_us>50000u) ++long_probes;
+            if(ordinal==20u) {
+                CHECK(test_landing_n && fabsf(p[0]-test_landing_points[0][0]+14.142136f)<.01f &&
+                      fabsf(p[1]-test_landing_points[0][1]-14.142136f)<.01f &&
+                      fabsf(p[2]-test_landing_points[0][2])<.01f,"same legal ring point relative to current host");
+                test_landing_success=(int)test_landing_n;
+            }
+            return test_landing_response(mgr,zero,src,p,flag);
+        };
+        const uint64_t start=g_test_site_clock_us;
+        int rc=HEAVY_SITE_DEFER;
+        for(unsigned n=0;n<10 && rc==HEAVY_SITE_DEFER;++n) {
+            g_test_now_ms_override+=220u;
+            rc=TimedCallSeaf(g_fake_game,0,116u,NULL);
+            if(wave && !n && g_wave_plan.CanSurvey()) ++wrong_service;
+        }
+        CHECK(!rc && g_activate_calls==before+wave+1u && g_lead_timing.ordinal==20u,
+              "one validated leader with the physical timing hint");
+        probes+=test_landing_n;
+        micros+=(unsigned)(g_test_site_clock_us-start);
+    }
+    fprintf(stderr,"LEAD_REPEAT probes=%u probe_us=%u over50=%u accepted=%u\n",
+            probes,micros,long_probes,g_activate_calls-before);
+    CHECK(probes==13 && micros==498869 && long_probes==1 && !wrong_service,"avoid repeating blocked prefixes");
+
+    // If the new check misses, no position can disappear, duplicate or
+    // move back more than one turn compared to the same unhinted sweep.
+    for(unsigned hint=10;hint<=40;hint+=5) for(unsigned slow=0;slow<=1;++slow)
+    for(unsigned early=0;early<=1;++early) {
+        HeavySiteCursor cur={},regular={};
+        HeavySiteCursor* cursors[]={&cur,&regular};
+        for(auto* ptr : cursors) {
+            ptr->BeginTurn(1,1,1,0,116u,true);
+            ptr->regular_at=ptr==&cur ? hint : 0u;
+            for(ptr->next=1;ptr->next<=6u;++ptr->next)
+                ptr->MissedLeadSite(ptr->next==1u ? (early?33334u:16667u) : (slow?3000u:500u));
+        }
+        bool exact=true;
+        unsigned original=0;
+        for(cur.next=0;cur.next<165u;++cur.next) {
+            if(cur.next==1u) { if(cur.Ordinal()!=hint || cur.CanSurvey()) exact=false; continue; }
+            if(regular.LeadOrdinal(original)==hint) ++original;
+            if(cur.Ordinal()!=regular.LeadOrdinal(original++)) exact=false;
+        }
+        CHECK(exact,"only the previous accepted base moves ahead of its neighbours");
+        cur.next=2;
+        cur.BeginTurn(2,1,2,0,116u,true);
+        cur.next=1;
+        CHECK(cur.Ordinal()==1u && !cur.regular_at,"replacement avatar retires the prior base");
+    }
+    for(int mode=0;mode<6;++mode) {
+        HeavySiteCursor c={};
+        c.BeginTurn(1,1,1,mode==1,mode==2?117u:116u,mode!=3);
+        c.regular_at=mode==4?45u:mode==5?16u:20u;
+        c.next=1;
+        c.MissedLeadSite(mode==0?16666u:16667u);
+        CHECK(c.Ordinal()==1u,"ordinary, follower, outer or raised sites keep their order");
+    }
+    g_lead_timing=timing;
+    g_activate_calls=before;
+    g_test_now_ms_override=saved;
+    test_site_reset(-1);
+}
+
 static void verify_expensive_lead_center()
 {
     // Reproduce four automatic leaders on the same map. The five center
@@ -3071,6 +3161,7 @@ int main(int argc, char** argv)
             verify_slow_followup();
             verify_expensive_lead_center();
             verify_slow_first_ring();
+            verify_repeated_lead_ring();
             verify_blocked_sectors();
             verify_stationary_wave(0);
             verify_stationary_wave(3);

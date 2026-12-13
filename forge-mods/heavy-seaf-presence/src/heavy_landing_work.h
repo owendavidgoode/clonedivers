@@ -101,6 +101,7 @@ struct HeavySiteCursor {
     unsigned next, limit, turns;
     unsigned spread_from;
     unsigned regular_at; // One expensive leading-wave position, zero if none.
+    unsigned prior_base; // Nearest-ring ordinal, never a saved position.
     bool service_only;
     bool paired_ring; // True only after an expensive, empty first terrain probe.
     bool early_lead_base;
@@ -120,12 +121,21 @@ struct HeavySiteCursor {
     bool Pending() const { return limit && next < limit; }
 
     unsigned LeadOrdinal(unsigned index) const {
+        // A slow first miss can precede the same long search on each
+        // shuttle. Try the previous leader's expensive base on the next
+        // regular service. Shift each intervening point by just one.
+        if (prior_base && index) {
+            if (index == 1u) return prior_base;
+            const unsigned previous = slow_lead_prefix == 6u ? 4u + prior_base / 5u : prior_base;
+            if (index <= previous) --index;
+        }
         if (early_lead_base && index && index <= 5u)
             return index == 1u ? 5u : index - 1u;
-        // The first six checks cover all center heights and the first
-        // 20 m base, in either order. After six full-budget empty turns
-        // visit the seven other bases before raising that ring. No point
-        // moves to a later ring and none is delayed more than seven turns.
+        // The ordinary first six positions cover the center heights
+        // and first 20 m base. Promoting a previous base can push the
+        // sixth to turn seven. After six full-budget misses, survey
+        // the other bases before raising the ring. No point moves to
+        // a later ring or waits more than seven extra turns.
         if (slow_lead_prefix != 6u || index < 6u || index >= 45u) return index;
         if (index < 13u) return (index - 4u) * 5u;
         const unsigned raised = index - 13u;
@@ -144,10 +154,15 @@ struct HeavySiteCursor {
                     if (LeadOrdinal(i) == regular_at) { regular_at = i; break; }
             }
         }
+        if (next == 1u && us >= 16667u && regular_at >= 10u &&
+            regular_at <= 40u && regular_at % 5u == 0u) {
+            prior_base = regular_at;
+            regular_at = 1u;
+        }
         if (next != 1u || early_lead_base || us < 33334u) return;
         early_lead_base = true;
         // The prior timing hint identifies a point, not a turn number.
-        if (regular_at && regular_at <= 5u)
+        if (!prior_base && regular_at && regular_at <= 5u)
             regular_at = regular_at == 5u ? 1u : regular_at + 1u;
     }
 
