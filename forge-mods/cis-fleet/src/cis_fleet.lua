@@ -22,7 +22,7 @@ local mod = hf.hellforge_lua_mod('clonedivers.cis-fleet')
 if mod == nil then return true end
 
 local state = {
-    revision = '0.3.5',
+    revision = '0.3.7',
     status = 'waiting',
     units = {},
     count = 0,
@@ -156,8 +156,16 @@ local function world_exists(world)
     return false
 end
 
-local function retire_unit(world, unit)
-    if s.Unit.alive(unit) then s.World.destroy_unit(world, unit) end
+-- A parked effect is reusable. A handle already observed dead is not.
+local function live_row(row)
+    if row.retired then return false end
+    if s.Unit.alive(row.unit) then return true end
+    row.retired, row.active = true, false
+    return false
+end
+
+local function retire_unit(world, row)
+    if live_row(row) then s.World.destroy_unit(world, row.unit) end
 end
 
 local function clear(preserve_bridge_watch)
@@ -181,7 +189,7 @@ local function clear(preserve_bridge_watch)
     if not world_exists(world) then return end
     local failure
     for _, row in ipairs(units) do
-        local ok, err = pcall(retire_unit, world, row.unit)
+        local ok, err = pcall(retire_unit, world, row)
         if not ok then
             failure = failure or err or 'skybox unit retirement failed'
             -- One rejected handle should not strand its peers. Recheck the
@@ -249,19 +257,20 @@ end
 local flash_cursor = 0
 local function trigger_flash(world, target, x, y, z)
     local n = #state.flashes
-    if n == 0 then return end
-    flash_cursor = (flash_cursor % n) + 1
-    local fl = state.flashes[flash_cursor]
-    if s.Unit.alive(fl.row.unit) then
-        fl.x, fl.y, fl.z = x, y, z
-        fl.timer = 0.34
-        fl.target = target
-        fl.row.active = true
-        local q = dir_quat(next_rand() - 0.5, next_rand() - 0.5, next_rand() - 0.5)
-        s.Unit.set_local_position(fl.row.unit, 1, s.Vector3(x, y, z))
-        s.Unit.set_local_rotation(fl.row.unit, 1, q)
-        s.World.update_unit(world, fl.row.unit)
-    else
+    for _ = 1, n do
+        flash_cursor = (flash_cursor % n) + 1
+        local fl = state.flashes[flash_cursor]
+        if live_row(fl.row) then
+            fl.x, fl.y, fl.z = x, y, z
+            fl.timer = 0.34
+            fl.target = target
+            fl.row.active = true
+            local q = dir_quat(next_rand() - 0.5, next_rand() - 0.5, next_rand() - 0.5)
+            s.Unit.set_local_position(fl.row.unit, 1, s.Vector3(x, y, z))
+            s.Unit.set_local_rotation(fl.row.unit, 1, q)
+            s.World.update_unit(world, fl.row.unit)
+            return
+        end
         fl.target, fl.timer, fl.row.active = nil, 0, false
     end
 end
@@ -463,7 +472,7 @@ local function update_caps(world, caps, origins_list, t, decay)
     for i = 1, #caps do
         local c = caps[i]
         local u = c.row.unit
-        if s.Unit.alive(u) then
+        if live_row(c.row) then
             write_i = write_i + 1
             caps[write_i] = c
             c.rx = c.rx * decay
@@ -510,7 +519,7 @@ local function step_simulation(world, scene, dt)
     for i = 1, #state.fighters do
         local f = state.fighters[i]
         local u = f.row.unit
-        if s.Unit.alive(u) then
+        if live_row(f.row) then
             local p = f.phase0 + t * f.omega * f.dir
             local sp, cp = math.sin(p), math.cos(p)
             local fx = scene.cx + f.rx * cp
@@ -529,12 +538,13 @@ local function step_simulation(world, scene, dt)
     for i = 1, #state.flashes do
         local fl = state.flashes[i]
         if fl.timer > 0.0 then
+            local alive = live_row(fl.row)
             fl.timer = fl.timer - dt
-            if fl.timer <= 0.0 or not fl.target or not fl.target.active then
+            if not alive or fl.timer <= 0.0 or not fl.target or not fl.target.active then
                 fl.timer = 0.0
                 fl.target = nil
                 fl.row.active = false
-                if s.Unit.alive(fl.row.unit) then
+                if alive then
                     s.Unit.set_local_position(fl.row.unit, 1, s.Vector3(0.0, 0.0, HIDE_Z))
                     s.World.update_unit(world, fl.row.unit)
                 end
@@ -546,7 +556,7 @@ local function step_simulation(world, scene, dt)
     for i = 1, #state.bolts do
         local b = state.bolts[i]
         local u = b.row.unit
-        if s.Unit.alive(u) then
+        if live_row(b.row) then
             if b.delay > 0.0 then
                 b.delay = b.delay - dt
                 if b.delay <= 0.0 then
@@ -585,7 +595,7 @@ local function step_simulation(world, scene, dt)
                     s.World.update_unit(world, u)
                 end
             end
-        elseif b.row.active then
+        elseif b.target then
             b.target, b.row.active, b.delay = nil, false, 0.25
         end
     end
@@ -656,7 +666,7 @@ local function make_bridge_watch()
             return false
         end
         for _, row in ipairs(own) do
-            if row.hex == REF_HEX and s.Unit.alive(row.unit) and
+            if row.hex == REF_HEX and live_row(row) and
                (not contains(list, row.unit) or not contains(repeated, row.unit)) then
                 error('owned reference exclusion ambiguous')
             end
@@ -682,11 +692,14 @@ local function make_bridge_watch()
         return {candidates = candidates, camera = camera_available(world), present = present,
                 absent = absent, arrival_present = arrival_present}
     end
+    function observer:waiting()
+        return report.mode == 'retired' or report.mode == 'settling'
+    end
     function observer:allow(world, own, dt)
         if watched_world ~= world then self:reset(world) end
         if report.mode == 'unsupported' then return true end
         elapsed = elapsed + dt
-        if elapsed < POLL_INTERVAL then return report.mode ~= 'retired' and report.mode ~= 'settling' end
+        if elapsed < POLL_INTERVAL then return not self:waiting() end
         local step = elapsed
         elapsed = 0
         local ok, sample = pcall(observe, world, own)
@@ -698,6 +711,13 @@ local function make_bridge_watch()
             return true
         end
         report.camera_available = sample.camera
+        -- A sparse census cannot initiate retirement. Once a cut is confirmed,
+        -- it cannot undo retirement while the cinematic camera is still up.
+        if self:waiting() and not sample.camera then
+            arrival_refs, stable = {}, 0
+            report.mode = 'retired'
+            return false
+        end
         if #sample.candidates < REF_LIMIT then
             -- No qualified replacement set: do not infer travel from an empty query.
             refs, arrival_refs, stable = {}, {}, 0
@@ -705,15 +725,14 @@ local function make_bridge_watch()
             diagnostic('insufficient validated native references; preserving ordinary formation')
             return true
         end
-        if report.mode == 'retired' or report.mode == 'settling' then
-            if not sample.camera then
-                arrival_refs, stable = {}, 0
-                report.mode = 'retired'
-                return false
-            end
+        if self:waiting() then
             local present = sample.arrival_present
             if #arrival_refs == 0 then
-                arrival_refs = sample.candidates; stable = 0; present = REF_LIMIT
+                -- This is the first confirmed arrival sample. Its preceding
+                -- interval was unobserved or still in transit.
+                arrival_refs, stable = sample.candidates, 0
+                report.mode = 'settling'
+                return false
             end
             if present ~= REF_LIMIT then
                 -- Do not wait indefinitely on an ambiguous continuously-changing set.
@@ -723,7 +742,6 @@ local function make_bridge_watch()
                 return true
             end
             stable = stable + step
-            report.mode = 'settling'
             if stable < STABLE_INTERVAL then return false end
             refs, arrival_refs, stable = arrival_refs, {}, 0
             report.mode, report.references = 'tracking', #refs
@@ -781,7 +799,9 @@ local function tick(dt)
         settle, poll, last_state = 0, 0, game
     end
     settle = settle + dt
-    if settle < 3 then return end
+    -- On a confirmed cut, observe arrival during the ordinary scene warmup.
+    -- Only the observer can run early. Formation creation stays gated below.
+    if settle < 3 and not bridge_watch:waiting() then return end
 
     -- Validate world existence first; if an active world disappeared or changed, clear immediately
     -- so stale orbital_origins are never left exposed during same-state world transitions.
@@ -804,6 +824,7 @@ local function tick(dt)
     end
 
     if not state.world then
+        if settle < 3 then return end
         poll = poll + dt
         if poll < 0.1 then return end
         poll = 0

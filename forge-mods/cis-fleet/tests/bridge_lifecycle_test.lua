@@ -253,6 +253,92 @@ local old_units=ClonediversCisFleet.units
 world={};worlds={world};native=replacement(4);run(45)
 check(count()==41 and mode()=='tracking','world replacement did not rearm')
 check(ClonediversCisFleet.bridge_lifecycle.generation==0,'world replacement kept stale reference generation')
+-- A one-second update ending at the first valid camera observation cannot
+-- count the preceding cinematic second toward the arrival interval.
+native=replacement(4);camera_identity=true;run(6,1)
+check(count()==0 and mode()=='retired','coarse travel precondition')
+camera_identity=false;run(3,1)
+check(count()==0 and mode()=='settling','credited time before the first stable camera sample')
+run(1,1)
+check(count()==41 and mode()=='tracking','missed three full observed arrival seconds')
+
+-- At a confirmed cut, arrival checks must keep running even when the
+-- cinematic ends before the ordinary new-scene warmup would have elapsed.
+native=replacement(4);camera_identity=true;run(1,0.25)
+check(count()==0 and mode()=='retired','short travel precondition')
+camera_identity=false;run(12,0.25)
+check(count()==0 and mode()=='settling','short travel settled early')
+run(1,0.25)
+check(count()==41 and mode()=='tracking','short travel applied a second warmup')
+
+-- A known retired formation is not an unarmed startup. Missing reference
+-- results during the identity-camera interval must not create a new fleet.
+native=replacement(4);camera_identity=true;run(1,0.25)
+check(count()==0 and mode()=='retired','sparse travel precondition')
+local before_sparse=spawned
+native={};run(16,0.25)
+check(count()==0 and mode()=='retired' and spawned==before_sparse,'empty census revived a retired fleet in transit')
+native=replacement(2);run(4,0.25)
+check(count()==0 and mode()=='retired' and spawned==before_sparse,'partial census revived a retired fleet in transit')
+native=replacement(4);camera_identity=false;run(8,0.25)
+check(count()==0 and mode()=='settling','sparse arrival settled early')
+camera_identity=true;native=replacement(1);run(1,0.25)
+check(count()==0 and mode()=='retired','interrupted arrival revived fleet')
+native=replacement(4);camera_identity=false;run(12,0.25)
+check(count()==0 and mode()=='settling','interrupted arrival kept stale timing')
+run(1,0.25)
+check(count()==41 and mode()=='tracking' and spawned==before_sparse+41,'sparse arrival missed a single rebuild')
+
+-- Lose an effect before its destination expires. Zero elapsed time isolates
+-- renderer loss from ordinary expiration and endpoint cancellation.
+local fleet=ClonediversCisFleet
+local flash, streak
+for _=1,80 do
+    run(1)
+    for _,fl in ipairs(fleet.flashes) do if fl.timer>0.1 then flash=fl;break end end
+    for _,b in ipairs(fleet.bolts) do if b.row.active then streak=b;break end end
+    if flash and streak then break end
+end
+check(flash and streak,'missing active effect controls')
+local fighter=fleet.fighters[1].row.unit
+local hull=fleet.friendly_caps[1].row.unit
+flash.row.unit.alive=false
+run(1,0)
+check(not flash.target and not flash.row.active and flash.timer==0,'dead impact renderer retained a destination')
+fighter.alive,hull.alive,streak.row.unit.alive=false,false,false
+run(1,0)
+check(not streak.target and not streak.row.active,'dead moving effect retained a destination')
+local retired={flash.row.unit,streak.row.unit,fighter,hull}
+local marker={0,0,0}
+for _,u in ipairs(retired) do u.alive,u.position=true,marker end
+
+-- One remaining renderer must receive the last valid impact of every
+-- update, even when a dead row would have won round-robin selection.
+local survivor
+for _,fl in ipairs(fleet.flashes) do
+    if fl~=flash and not survivor then survivor=fl
+    elseif fl~=flash then fl.row.unit.alive=false end
+end
+local before,arrivals=spawned,0
+for _=1,120 do
+    local expected
+    for _,b in ipairs(fleet.bolts) do
+        if b.row.active and b.target and b.target.active and b.t+0.05>=b.dur then expected=b end
+    end
+    run(1,0.05)
+    if expected then
+        arrivals=arrivals+1
+        check(survivor.row.active and survivor.x==expected.ex and survivor.y==expected.ey and survivor.z==expected.ez,
+              'dead impact slot swallowed an arrival while a renderer survived')
+    end
+end
+check(arrivals>=6 and spawned==before,'insufficient arrivals or unbounded pool replacement')
+game=0;run(1)
+for _,u in ipairs(retired) do
+    check(u.alive and u.position==marker,'a retired handle was moved or destroyed after reuse')
+end
+fresh()
+
 -- Shutdown during retirement stays stopped and preserves original return values.
 native=replacement(4);camera_identity=true;run(5);check(count()==0,'shutdown precondition')
 local spawns_before=spawned
