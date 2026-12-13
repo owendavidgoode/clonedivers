@@ -16,6 +16,33 @@
 #define UK_NETWORK_LIST_FLAGS 0x601Cu
 #define UK_NETWORK_LIST_MAP 0xB020u
 
+/* Compare metadata only, without dereferencing an unfamiliar table. */
+static inline int UkNetworkListMatches(const uint8_t* queue, const uint64_t* entries)
+{
+    uintptr_t table = 0;
+    uint32_t slots = 0;
+    memcpy(&table, queue+UK_NETWORK_LIST_MAP, sizeof table);
+    memcpy(&slots, queue+UK_NETWORK_LIST_MAP+8, sizeof slots);
+    return table == (uintptr_t)entries && slots == UK_NETWORK_LIST_MAP_SLOTS;
+}
+
+/* Retire only the exact pointer we published. A replacement belongs to
+ * its own publisher. Keep an already disabled queue disabled. */
+static inline void UkNetworkListRetire(uint8_t* queue, const uint64_t* entries)
+{
+    uintptr_t table = 0;
+    memcpy(&table, queue+UK_NETWORK_LIST_MAP, sizeof table);
+    if (table != (uintptr_t)entries) return;
+    uint32_t slots = 0;
+    memcpy(&slots, queue+UK_NETWORK_LIST_MAP+8, sizeof slots);
+    table = (uintptr_t)queue+0x3020u;
+    memcpy(queue+UK_NETWORK_LIST_MAP, &table, sizeof table);
+    if (slots > 4096u) {
+        slots = 4096u;
+        memcpy(queue+UK_NETWORK_LIST_MAP+8, &slots, sizeof slots);
+    }
+}
+
 static inline int UkNetworkListFunctionPinned(uintptr_t base, size_t size, uintptr_t rva,
     const uint8_t* expected, size_t count, UkReadFn read_fn)
 {

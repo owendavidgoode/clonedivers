@@ -1,4 +1,31 @@
+#include <windows.h>
+/* Record releases instead of freeing a foreign or repeated address. */
+static void* list_allocations[48];
+static unsigned list_allocated, list_released[48], list_unknown;
+static int list_recording;
+static void* ListFixtureAlloc(HANDLE heap, DWORD flags, SIZE_T size)
+{
+    if (!list_recording) return HeapAlloc(heap, flags, size);
+    if (list_allocated >= sizeof list_allocations / sizeof list_allocations[0] ||
+        flags != HEAP_GENERATE_EXCEPTIONS) abort();
+    return list_allocations[list_allocated++] = HeapAlloc(heap, flags, size);
+}
+static BOOL ListFixtureFree(HANDLE heap, DWORD flags, void* block)
+{
+    if (!list_recording) return HeapFree(heap, flags, block);
+    for (unsigned i = 0; i < list_allocated; ++i) {
+        if (list_allocations[i] == block) { ++list_released[i]; return TRUE; }
+    }
+    ++list_unknown;
+    return FALSE;
+}
+#define CHAOS_LIST_FIXTURE 1
+#define HeapAlloc ListFixtureAlloc
+#define HeapFree ListFixtureFree
 #include "../src/chaos_invasions.c"
+#undef HeapFree
+#undef HeapAlloc
+#undef CHAOS_LIST_FIXTURE
 #include <stdarg.h>
 static const HfApi* ownership_test_api;
 static void Ratio41View(int a,int b,int c);
@@ -5286,6 +5313,139 @@ static void TestCityScratchReservation(void)
     }
 }
 
+enum { LIST_PLAIN, LIST_NESTED, LIST_REBUILD, LIST_ADOPT, LIST_OTHER };
+static int list_mode;
+static uint64_t list_other[UK_NETWORK_LIST_MAP_SLOTS];
+static unsigned list_destructors;
+static uintptr_t list_replacement;
+static uintptr_t ListTable(uint8_t* q)
+{
+    uintptr_t p = 0;
+    memcpy(&p, q+UK_NETWORK_LIST_MAP, sizeof p);
+    return p;
+}
+static uintptr_t ListCtor(void* queue)
+{
+    uint8_t* q = queue;
+    uintptr_t table = (uintptr_t)q+0x3020u;
+    const uint32_t meta[] = {4096u, 0x7FFFu, 2u};
+    memset(q, 0, 0xB038u);
+    memcpy(q+UK_NETWORK_LIST_MAP, &table, sizeof table);
+    memcpy(q+UK_NETWORK_LIST_MAP+8, meta, sizeof meta);
+    if (list_mode == LIST_ADOPT) {
+        CHECK(EnsureNetworkList(q, "fixture"));
+        list_replacement = ListTable(q);
+    }
+    return 41;
+}
+static uintptr_t ListDtor(void* queue)
+{
+    ++list_destructors;
+    int mode = list_mode;
+    list_mode = LIST_PLAIN;
+    if (mode == LIST_NESTED) CHECK(DestroyNetworkList(queue) == 42);
+    if (mode == LIST_REBUILD) {
+        CHECK(InitializeNetworkList(queue) == 41);
+        list_replacement = ListTable(queue);
+    }
+    if (mode == LIST_OTHER) {
+        uintptr_t other = (uintptr_t)list_other;
+        memcpy((uint8_t*)queue+UK_NETWORK_LIST_MAP, &other, sizeof other);
+    }
+    return 42;
+}
+static void TestNetworkListOwnership(void)
+{
+    uint8_t* a = calloc(1, 0xB038u);
+    uint8_t* b = calloc(1, 0xB038u);
+    CHECK(a && b);
+    list_recording = 1;
+    g_network_list_ctor = ListCtor;
+    g_network_list_dtor = ListDtor;
+    g_network_list_ready = 1;
+    CHECK(InitializeNetworkList(a) == 41);
+    uintptr_t first = ListTable(a);
+    memcpy(b, a, 0xB038u);
+    CHECK(DestroyNetworkList(b) == 42);
+    int alias_ok = !list_released[0] && !list_unknown && ListTable(b) == first;
+    list_mode = LIST_NESTED;
+    CHECK(DestroyNetworkList(a) == 42);
+    int nested_ok = list_destructors == 3 && list_released[0] == 1 &&
+                    ListTable(a) == (uintptr_t)a+0x3020u;
+    CHECK(InitializeNetworkList(a) == 41);
+    list_mode = LIST_REBUILD;
+    CHECK(DestroyNetworkList(a) == 42);
+    int rebuilt_ok = ListTable(a) == list_replacement && list_released[1] == 1 && !list_released[2];
+    CHECK(DestroyNetworkList(a) == 42);
+    list_mode = LIST_ADOPT;
+    CHECK(InitializeNetworkList(b) == 41);
+    int adopted_ok = ListTable(b) == list_replacement;
+    CHECK(DestroyNetworkList(b) == 42);
+    CHECK(InitializeNetworkList(a) == 41);
+    CHECK(InitializeNetworkList(a) == 41);
+    CHECK(DestroyNetworkList(a) == 42);
+    CHECK(InitializeNetworkList(a) == 41 && InitializeNetworkList(b) == 41);
+    uintptr_t live = ListTable(b);
+    list_mode = LIST_OTHER;
+    CHECK(DestroyNetworkList(a) == 42);
+    int other_ok = ListTable(a) == (uintptr_t)list_other && ListTable(b) == live;
+    uintptr_t other = (uintptr_t)list_other;
+    uint32_t slots = UK_NETWORK_LIST_MAP_SLOTS;
+    memcpy(a+UK_NETWORK_LIST_MAP, &other, sizeof other);
+    memcpy(a+UK_NETWORK_LIST_MAP+8, &slots, sizeof slots);
+    CHECK(DestroyNetworkList(a) == 42);
+    other_ok &= ListTable(a) == other && !list_unknown && ListTable(b) == live;
+    CHECK(DestroyNetworkList(b) == 42);
+    CHECK(ListCtor(b) == 41);
+    uint32_t invalid = 2049;
+    memcpy(b+0x18, &invalid, sizeof invalid);
+    CHECK(!EnsureNetworkList(b, "fixture") && ListTable(b) == (uintptr_t)b+0x3020u);
+    CHECK(DestroyNetworkList(b) == 42);
+
+    /* Distinct queues prevent a later constructor at the same address
+     * from masking an orphan left by a previous destruction. */
+    enum { RETIRED = 24 };
+    uint8_t* retired = calloc(RETIRED, 0xB038u);
+    CHECK(retired && InitializeNetworkList(b) == 41);
+    const unsigned b_owner = list_allocated - 1;
+    live = ListTable(b);
+    unsigned unclaimed[4] = {0}, altered = 0;
+    for (unsigned n = 0; n < RETIRED; ++n) {
+        uint8_t* q = retired + n * 0xB038u;
+        CHECK(InitializeNetworkList(q) == 41);
+        unsigned owner = list_allocated - 1;
+        unsigned kind = n % 4;
+        uintptr_t replacement = kind == 0 ? other : live;
+        uint32_t expected = kind < 2 ? UK_NETWORK_LIST_MAP_SLOTS : kind == 2 ? 0u : 4096u;
+        if (kind < 2) memcpy(q+UK_NETWORK_LIST_MAP, &replacement, sizeof replacement);
+        else memcpy(q+UK_NETWORK_LIST_MAP+8, &expected, sizeof expected);
+        CHECK(DestroyNetworkList(q) == 42);
+        if (list_released[owner] != 1) ++unclaimed[kind];
+        uint32_t observed = 0;
+        memcpy(&observed, q+UK_NETWORK_LIST_MAP+8, sizeof observed);
+        if (ListTable(q) != (kind < 2 ? replacement : (uintptr_t)q+0x3020u) ||
+            observed != expected || ListTable(b) != live || list_released[b_owner]) ++altered;
+    }
+    CHECK(DestroyNetworkList(b) == 42 && list_released[b_owner] == 1);
+    printf("list ownership missed foreign=%u borrowed=%u zero=%u native=%u incorrect_fields=%u pending=%d\n",
+           unclaimed[0], unclaimed[1], unclaimed[2], unclaimed[3], altered, g_network_owners != NULL);
+    free(retired);
+    list_recording = 0;
+    unsigned releases_bad = 0;
+    for (unsigned i = 0; i < list_allocated; ++i) {
+        if (list_released[i] != 1) ++releases_bad;
+        HeapFree(GetProcessHeap(), 0, list_allocations[i]);
+    }
+    printf("list ownership alias=%d nested=%d rebuilt=%d adopted=%d other=%d bad_releases=%u unknown=%u\n",
+           alias_ok, nested_ok, rebuilt_ok, adopted_ok, other_ok, releases_bad, list_unknown);
+    CHECK(alias_ok && nested_ok && rebuilt_ok && adopted_ok && other_ok && !releases_bad && !list_unknown);
+    CHECK(!altered && !g_network_owners);
+    g_network_list_ready = 0;
+    g_network_list_ctor = g_network_list_dtor = NULL;
+    free(a);
+    free(b);
+}
+
 static void TestNetworkListExpansion(void)
 {
     uintptr_t base = (uintptr_t)g_arena_game;
@@ -7452,6 +7612,7 @@ int main(int argc, char** argv)
     TestCityScratchReservation();
     TestNetworkStateAvailability();
     TestNetworkListExpansion();
+    TestNetworkListOwnership();
     TestNonFiniteRayBoundary();
     TestQaRay();
     TestInternalTreeQuery();

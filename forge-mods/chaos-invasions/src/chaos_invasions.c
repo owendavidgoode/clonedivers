@@ -5640,13 +5640,57 @@ static void InstallRayQueryGuard(void)
 
 static UkNetworkReadFn g_network_read_original;
 static volatile LONG g_network_empty_states;
+#endif
 
+#if !defined(CHAOS_UNIT_TEST) || defined(CHAOS_LIST_FIXTURE)
 typedef uintptr_t (*UkNetworkListLifecycleFn)(void*);
 static UkNetworkListLifecycleFn g_network_list_ctor, g_network_list_dtor;
 typedef uintptr_t (*UkNetworkListAppendFn)(void*, uint32_t);
 static UkNetworkListAppendFn g_network_list_append;
 static HfFn_SpawnEntityAddComponents g_network_list_components;
 static int g_network_list_ready;
+
+/* Keep provenance with our own allocation. Never inspect a prefix of a
+ * table obtained from a queue. An equal capacity does not convey ownership. */
+typedef struct NetworkListOwner {
+    struct NetworkListOwner* next;
+    void* queue;
+    uint64_t entries[UK_NETWORK_LIST_MAP_SLOTS];
+} NetworkListOwner;
+static SRWLOCK g_network_owner_lock = SRWLOCK_INIT;
+static NetworkListOwner* g_network_owners;
+
+/* Only called with the owner lock held. No callback or allocation under it. */
+static NetworkListOwner** NetworkOwnerLink(void* queue)
+{
+    NetworkListOwner** link = &g_network_owners;
+    while (*link && (*link)->queue != queue) link = &(*link)->next;
+    return link;
+}
+
+static int PublishNetworkList(void* queue, NetworkListOwner* fresh, int adopt)
+{
+    NetworkListOwner* discard = fresh;
+    int ok = 1;
+    AcquireSRWLockExclusive(&g_network_owner_lock);
+    NetworkListOwner** link = NetworkOwnerLink(queue);
+    NetworkListOwner* prior = *link;
+    /* Registration inside the original constructor can already have
+     * adopted this queue. Preserve its populated map in that case. */
+    if (!prior || !UkNetworkListMatches(queue, prior->entries)) {
+        if (adopt) ok = UkNetworkListAdopt(queue, fresh->entries);
+        else UkNetworkListInitialize(queue, fresh->entries);
+        if (ok) {
+            fresh->queue = queue;
+            fresh->next = prior ? prior->next : NULL;
+            *link = fresh;
+            discard = prior;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_network_owner_lock);
+    if (discard) HeapFree(GetProcessHeap(), 0, discard);
+    return ok;
+}
 
 static int EnsureNetworkList(void* queue, const char* path)
 {
@@ -5655,12 +5699,10 @@ static int EnsureNetworkList(void* queue, const char* path)
     memcpy(&slots, (uint8_t*)queue+UK_NETWORK_LIST_MAP+8, 4);
     if (slots == 0) return 1; /* native non-networked component pass */
     if (slots != UK_NETWORK_LIST_MAP_SLOTS) {
-        uint64_t* entries = HeapAlloc(GetProcessHeap(), HEAP_GENERATE_EXCEPTIONS,
-                                      UK_NETWORK_LIST_MAP_SLOTS * sizeof(uint64_t));
+        NetworkListOwner* fresh = HeapAlloc(GetProcessHeap(), HEAP_GENERATE_EXCEPTIONS, sizeof *fresh);
         uint32_t count = 0;
         memcpy(&count, (uint8_t*)queue+0x18, 4);
-        if (!UkNetworkListAdopt(queue, entries)) {
-            HeapFree(GetProcessHeap(), 0, entries);
+        if (!PublishNetworkList(queue, fresh, 1)) {
             hf->log(self, "CHAOS_NETWORK_LIST: registration_refused=1 count=%u map_slots=%u", count, slots);
             return 0;
         }
@@ -5689,10 +5731,9 @@ static uintptr_t InitializeNetworkList(void* queue)
     if (!g_network_list_ready) return g_network_list_ctor(queue);
     /* Fail with the allocator's normal exception on OOM; never run with an
      * overlapping fallback map after the layout has been changed. */
-    uint64_t* entries = HeapAlloc(GetProcessHeap(), HEAP_GENERATE_EXCEPTIONS,
-                                  UK_NETWORK_LIST_MAP_SLOTS * sizeof(uint64_t));
+    NetworkListOwner* fresh = HeapAlloc(GetProcessHeap(), HEAP_GENERATE_EXCEPTIONS, sizeof *fresh);
     uintptr_t result = g_network_list_ctor(queue);
-    UkNetworkListInitialize(queue, entries);
+    PublishNetworkList(queue, fresh, 0);
     hf->log(self, "CHAOS_NETWORK_LIST: initialized=1 queue=0x%llx capacity=4096 map_slots=8192",
             (unsigned long long)(uintptr_t)queue);
     return result;
@@ -5700,22 +5741,30 @@ static uintptr_t InitializeNetworkList(void* queue)
 
 static uintptr_t DestroyNetworkList(void* queue)
 {
-    uintptr_t table = 0;
-    uint32_t slots = 0;
-    memcpy(&table, (uint8_t*)queue+UK_NETWORK_LIST_MAP, sizeof table);
-    memcpy(&slots, (uint8_t*)queue+UK_NETWORK_LIST_MAP+8, sizeof slots);
+    if (!queue || !g_network_list_ready) return g_network_list_dtor(queue);
+    /* The publication record identifies our allocation even if the queue
+     * has already switched maps or reset its slot count. Detach once so a
+     * nested destroy can forward without releasing this allocation twice. */
+    NetworkListOwner* claimed = NULL;
+    AcquireSRWLockExclusive(&g_network_owner_lock);
+    NetworkListOwner** link = NetworkOwnerLink(queue);
+    if (*link) {
+        claimed = *link;
+        *link = claimed->next;
+    }
+    ReleaseSRWLockExclusive(&g_network_owner_lock);
     uintptr_t result = g_network_list_dtor(queue);
-    if (g_network_list_ready && slots == UK_NETWORK_LIST_MAP_SLOTS &&
-        table != (uintptr_t)queue+0x3020u) {
-        HeapFree(GetProcessHeap(), 0, (void*)table);
-        table = (uintptr_t)queue+0x3020u;
-        slots = 4096u;
-        memcpy((uint8_t*)queue+UK_NETWORK_LIST_MAP, &table, sizeof table);
-        memcpy((uint8_t*)queue+UK_NETWORK_LIST_MAP+8, &slots, sizeof slots);
+    if (claimed) {
+        AcquireSRWLockExclusive(&g_network_owner_lock);
+        if (!*NetworkOwnerLink(queue)) UkNetworkListRetire(queue, claimed->entries);
+        ReleaseSRWLockExclusive(&g_network_owner_lock);
+        HeapFree(GetProcessHeap(), 0, claimed);
     }
     return result;
 }
 
+#endif
+#ifndef CHAOS_UNIT_TEST
 static void InstallNetworkListLayout(void)
 {
     size_t size = 0;
