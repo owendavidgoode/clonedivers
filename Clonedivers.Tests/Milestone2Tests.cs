@@ -674,6 +674,23 @@ internal static class Milestone2Tests
         check(rejectedSelectedOverlap && rejectedRegularStray,
               "RequireSelected and RequireRegular reject launching when a stray demo EmpireDivers/Clonedivers overhaul pack remains enabled (#66)");
 
+        // A lost mode switch can leave just a client-side companion, with no overhaul pack.
+        var independent = new HellForgeMod(HellForgePreset.CleanExit, "Clean Exit", true, dir, ["code"]);
+        foreach (var id in HellForgePreset.AllModeCompanions)
+        {
+            var companion = new HellForgeMod(id, id, true, dir, ["code"]);
+            var stale = new HellForgeMods([companion, independent, unrelatedGameplayPack], [], null);
+            bool rejected = false;
+            try { HellForgeClient.RequireRegular(stale); }
+            catch (InvalidDataException) { rejected = true; }
+            check(rejected && HellForgePreset.ModeCompanionProblem(stale, "regular")?.Contains(id) == true,
+                $"Regular repair and final validation both detect an enabled {id}");
+            var clean = stale with { Mods = [companion with { Enabled = false }, independent, unrelatedGameplayPack] };
+            HellForgeClient.RequireRegular(clean);
+            check(HellForgePreset.ModeCompanionProblem(clean, "regular") == null,
+                $"Regular accepts disabled {id} alongside independent client and gameplay mods");
+        }
+
         // Verify ConfigureAsync (via PrepareRegularAsync) actively disables the stray demo pack via mod-switch --on no!
         var install = Path.Combine(dir, "stray-pack-install", "HellForge");
         Directory.CreateDirectory(Path.Combine(install, "app", "cli"));
@@ -690,6 +707,22 @@ internal static class Milestone2Tests
         check(!fakeCmds.StrayEnabled &&
               fakeCmds.SwitchOffIds.Contains(strayDemo.Id),
               "ConfigureAsync disables stray demo EmpireDivers pack (pack.ef3458f5-f409-4f24-8933-05fdc10a2101) without deleting its custom folder (#66)");
+
+        var cue = new HellForgeMod(HellForgePreset.EmpireLegoYoda, "Death cue", true,
+            Path.Combine(install, "mods", "stray-demo"), ["code"]);
+        var cueCommands = new StrayPackCommands(install, cue);
+        var cueClient = new HellForgeClient(install, cueCommands) { RequireCliQuiescent = () => { } };
+        cueCommands.IgnoreSwitch = true;
+        bool rolledBack = false;
+        try { await cueClient.PrepareRegularAsync(); }
+        catch (IOException ex) when (ex.InnerException is InvalidDataException) { rolledBack = true; }
+        check(rolledBack && cueCommands.StrayEnabled, "Regular rejects a switch acknowledged without disabling the cue");
+        cueCommands.IgnoreSwitch = false;
+        cueCommands.SwitchOffIds.Clear();
+        await cueClient.PrepareRegularAsync();
+        await cueClient.PrepareRegularAsync();
+        check(!cueCommands.StrayEnabled && cueCommands.SwitchOffIds.SequenceEqual([cue.Id]),
+            "Regular disables the stray audio companion once across repeated setup");
 
         // M1: StatusAsync ignores session.pid (runner PID) and only reports GameLaunched from gameLaunched / gamePid
         fakeCmds.Running = true;
@@ -893,6 +926,7 @@ internal static class Milestone2Tests
     sealed class StrayPackCommands(string installRoot, HellForgeMod initialStray) : IHellForgeCommands
     {
         public bool StrayEnabled { get; private set; } = true;
+        public bool IgnoreSwitch { get; set; }
         public bool Running { get; set; }
         public int? SessionRunnerPid { get; set; }
         public int? SessionGamePid { get; set; }
@@ -956,7 +990,7 @@ internal static class Milestone2Tests
                 var on = args[4] == "yes";
                 if (id == initialStray.Id)
                 {
-                    StrayEnabled = on;
+                    if (!IgnoreSwitch) StrayEnabled = on;
                     if (!on) SwitchOffIds.Add(id);
                 }
                 return Task.FromResult(JsonDocument.Parse("""{"ok":true}""").RootElement.Clone());

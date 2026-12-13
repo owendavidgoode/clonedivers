@@ -300,7 +300,9 @@ public sealed partial class HellForgeClient
         var before = await ModsAsync(ct);
         var share = ReadSharing();
         var missing = await MissingGameplayAsync(before, activeMode, ct);
-        var companionMissing = !string.IsNullOrEmpty(activeMode) && HellForgePreset.ModeCompanionProblem(before, activeMode) != null;
+        // PrepareRegularAsync disables mode companions after the gameplay install.
+        var companionMissing = !string.IsNullOrEmpty(activeMode) && activeMode != "regular" &&
+            HellForgePreset.ModeCompanionProblem(before, activeMode) != null;
         if (missing.Count == 0 && !companionMissing && GameplayDefaultsApplied && HellForgePreset.Problem(before, checkOrder: true, ultrakillTheaterActive: ultrakillActive) == null) { progress?.Report("Required gameplay preset already verified."); return; }
         for (int i = 0; i < missing.Count; i++)
         {

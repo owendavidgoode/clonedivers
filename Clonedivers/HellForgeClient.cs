@@ -1408,7 +1408,6 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         RequireRegular(catalog);
         bool ultrakillActive = IsUltrakillHostTheaterActive();
         if (HellForgePreset.Problem(catalog, checkOrder: true, ultrakillTheaterActive: ultrakillActive) is { } preset) throw new InvalidDataException(preset);
-        if (HellForgePreset.ModeCompanionProblem(catalog, "regular") is { } companionIssue) throw new InvalidDataException(companionIssue);
         var missing = await MissingGameplayAsync(catalog, null, ct);
         RequireHealthyEnabledDefaults(catalog, missing);
         if (missing.Any(a => !a.Optional)) throw new InvalidDataException("Required gameplay content changed. Use Prepare to verify and repair the preset before launching.");
@@ -1438,6 +1437,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         if (ModConflict(catalog) is { } conflict) throw new InvalidDataException(conflict);
         if (catalog.Mods.Any(m => m.Enabled && HellForgePack.IsStarWarsOverhaulMod(m)))
             throw new InvalidDataException("Apply Regular mode to disable the Star Wars packs before playing.");
+        if (HellForgePreset.ModeCompanionProblem(catalog, "regular") is { } companionIssue) throw new InvalidDataException(companionIssue);
     }
 
     public static HellForgeMod RequireSelected(HellForgeMods catalog, HellForgePack.Selection selection)

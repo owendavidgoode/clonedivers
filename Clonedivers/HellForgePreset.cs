@@ -34,6 +34,11 @@ public static class HellForgePreset
     public static string? ModeCompanionProblem(HellForgeMods catalog, string mode)
     {
         var issues = new List<string>();
+        // Regular has no required companions, but its appearance transaction
+        // also owns switching off every Star Wars mode companion.
+        if (mode == "regular")
+            foreach (var mod in catalog.Mods.Where(m => m.Enabled && IsModeCompanion(m.Id)))
+                issues.Add("Disable " + mod.Name);
         foreach (var id in RequiredCompanionsForMode(mode))
         {
             var mod = catalog.Mods.SingleOrDefault(m => m.Id == id);
