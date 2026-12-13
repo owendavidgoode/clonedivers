@@ -211,7 +211,8 @@ static int g_normal_ownership_known;
 static double g_normal_failed_constructor_age=-10000.0;
 static int g_normal_population_dispatch = 0;
 
-static unsigned state, landed, stopped, previous_role;
+static unsigned state, landed, previous_role;
+static volatile LONG stopped, g_resetting;
 static float options_poll, perception_poll, preload_log_poll;
 static char bridge[2048], options[2048], stop_file[2048], status_text[192];
 static unsigned long token;
@@ -431,13 +432,16 @@ static int ChaosOwnsPkg(uint64_t pkg_id)
     return 0;
 }
 
-static void ChaosRecordOwnedPkg(uint64_t pkg_id)
+/* Reserve release bookkeeping before taking a reference. A partial previous
+ * teardown can leave the table full even when a new mission needs few packages. */
+static int ChaosRecordOwnedPkg(uint64_t pkg_id)
 {
-    if (!pkg_id || ChaosOwnsPkg(pkg_id)) return;
-    if (g_chaos_owned_pkg_count < CHAOS_MAX_OWNED_PKGS) {
-        g_chaos_owned_pkg_evicted[g_chaos_owned_pkg_count] = 0u;
-        g_chaos_owned_pkgs[g_chaos_owned_pkg_count++] = pkg_id;
-    }
+    if (!pkg_id || pkg_id == UINT64_MAX) return 0;
+    if (ChaosOwnsPkg(pkg_id)) return 1;
+    if (g_chaos_owned_pkg_count >= CHAOS_MAX_OWNED_PKGS) return 0;
+    g_chaos_owned_pkg_evicted[g_chaos_owned_pkg_count] = 0u;
+    g_chaos_owned_pkgs[g_chaos_owned_pkg_count++] = pkg_id;
+    return 1;
 }
 
 static int ChaosOwnedPkgEvicted(uint64_t pkg_id)
@@ -1878,10 +1882,12 @@ static void PreloadForeignFactionPackagesPaced(
             g_faction_resident[CHAOS_BUGS] = 1;
             g_preload_built[CHAOS_BUGS] = 1;
         }
-        const uint8_t* rec=CallLookupEntityPkgs(gbase,CHAOS_ENTITY_BUG_BREACH);
-        uint64_t pkgs[2]={0};
-        if (rec && ReadMem((uintptr_t)rec+8u,pkgs,sizeof pkgs))
-            (void)ChaosEnsureOwnedAuxBundle(gbase,ebase,esize,pkgs,2,&g_native_breach_requested,&g_native_breach_resident);
+        if (!g_native_breach_resident) {
+            const uint8_t* rec=CallLookupEntityPkgs(gbase,CHAOS_ENTITY_BUG_BREACH);
+            uint64_t pkgs[2]={0};
+            if (rec && ReadMem((uintptr_t)rec+8u,pkgs,sizeof pkgs))
+                (void)ChaosEnsureOwnedAuxBundle(gbase,ebase,esize,pkgs,2,&g_native_breach_requested,&g_native_breach_resident);
+        }
     }
     int all_foreign_resident = 1;
     for (int f = 0; f < CHAOS_FACTIONS; f++) {
@@ -2037,7 +2043,7 @@ static void PreloadForeignFactionPackagesPaced(
                     } else {
                         /* Acquire Chaos's own +1 ref (whether refcnt == 0 or already >= 1 from an external holder)
                          * so mission-end ReleaseChaosOwnedPackages symmetrically decrements N+1 -> N and never deadlocks. */
-                        ChaosRecordOwnedPkg(pkg_id);
+                        if (!ChaosRecordOwnedPkg(pkg_id)) break;
                         CallPkgRequest(gbase, (void*)pkg_sys, &pkg_id, 1u);
                         if (pace_requests) {
                             --req_budget;
@@ -4061,6 +4067,67 @@ static int ChaosPickPlatoonRows(int faction, int diff, int count, int out_rows[3
     return total;
 }
 
+/* Count every queued escort when testing the existing top-up limit. */
+static int ChaosRemainingEscortSeats(uint32_t zone_id)
+{
+    int remaining = 14;
+    for (unsigned q=0; q<g_spawn_queue.count; ++q) {
+        if (g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].drop_zone_id == zone_id &&
+            --remaining == 0) break;
+    }
+    return remaining;
+}
+
+/* Smaller top-ups belong only to the solo Clone Wars surge. Keep ordinary
+ * formation floors for fresh ships, host play, explicit orders and timers. */
+static int ChaosSpareEscortScope(uintptr_t gbase, int faction, uint32_t epoch)
+{
+    return epoch && epoch == g_mission_epoch && (faction == CHAOS_BOTS || faction == CHAOS_SQUIDS) &&
+           g_native_faction >= 0 && g_native_faction < CHAOS_FACTIONS && faction != g_native_faction &&
+           (g_host_opts.chaos_intensity == CD_CHAOS_CLONE_WARS ||
+            g_host_opts.theater_preset == CD_THEATER_CLONE_WARS) &&
+           ChaosCloneWarsD12Active() && D12OwnedScope(gbase) &&
+           g_faction_resident[faction] && ChaosWeight(&config,faction,12) > 0 &&
+           D12CanReserve(faction);
+}
+
+/* No fresh carrier or outpost request here. An ordinary full-size route
+ * always takes precedence. Only the bound ship can deliver these jobs. */
+static int ChaosFillSpareEscort(uintptr_t gbase, uintptr_t director, int faction,
+                                int requested, uint32_t epoch)
+{
+    if (!director || !isfinite(clock_state.age) || requested <= 0 ||
+        !ChaosSpareEscortScope(gbase,faction,epoch)) return 0;
+    int limit = requested > 6 ? 6 : requested;
+    int best = 0;
+    ChaosActiveDropZone* zone = NULL;
+    for (unsigned i = 0; i < CHAOS_MAX_DROP_ZONES; ++i) {
+        ChaosActiveDropZone* dz = &g_drop_zones[i];
+        if (!dz->id || !dz->ship_bound || dz->cancelled || dz->touchdown_verified ||
+            (int)dz->faction != faction || !isfinite(dz->opened_age) || !isfinite(dz->touchdown_age) ||
+            clock_state.age < dz->opened_age || clock_state.age + 0.35 >= dz->touchdown_age ||
+            !EntityAlive(dz->ship_eid,NULL)) continue;
+        int spare = ChaosRemainingEscortSeats(dz->id);
+        if (spare <= best) continue;
+        zone = dz;
+        best = spare < limit ? spare : limit;
+        if (best == limit) break;
+    }
+    if (!zone) return 0;
+    int admitted = D12RatioAdmission(gbase,faction,best);
+    if (admitted <= 0 || D12OwnedGlobalRoom(gbase,director,faction) < admitted ||
+        !ChaosSpareEscortScope(gbase,faction,epoch)) return 0;
+    int rows[32]={0};
+    int count = ChaosPickPlatoonRows(faction,12,admitted,rows);
+    int queued = ChaosEnqueueSpecificDiegeticJobs(faction,rows,count,0x3Cu,zone->lz_pos,
+        zone->target_pos,0u,0u,CHAOS_DELIVERY_DROPZONE_ESCORT,0u,zone->id,zone->touchdown_age);
+    if (queued > 0) {
+        g_last_faction_diegetic_age[faction] = clock_state.age;
+        g_last_foreign_faction = faction;
+    }
+    return queued;
+}
+
 static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                                             int faction, int diff, int requested_count,
                                             const int* explicit_rows, uint8_t native_variety,
@@ -4241,19 +4308,18 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
     }
 
     /* ---- Factions 0 & 1: BOTS & SQUIDS -> Dropships/Warp Ships + Touchdown Escort + Outpost ---- */
+    const uint32_t surge_epoch = cw_d12 && d12_scope && diff == 12 && !native_variety &&
+                                 !explicit_rows && !is_wave_timer && allow_anchor_adjust &&
+                                 !in_anchor && !in_target && living_players == 1 && director
+                               ? g_mission_epoch : 0u;
     int peek_sq = (!native_variety && d12_scope)
                   ? ChaosPeekD12FactionRoom(gbase, director, faction, sq)
                   : sq;
     if (peek_sq <= 0) return 0;
 
-    /* Cohesive Wave Coalescer (Solo + Co-op Parity!): hold 1..3 (or 1..5 non-dry-spell) micro-deficits
-     * so both Solo AND Co-op coalesce combat losses into real 6..12 troop CIS Dropships & Squid Warp Ships! */
-    if (!native_variety && d12_scope) {
-        int min_ship_batch = dry_spell ? CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH : CHAOS_DIEGETIC_MIN_SHIP_BATCH;
-        if (peek_sq < min_ship_batch) {
-            return 0;
-        }
-    }
+    const int min_ship_batch = dry_spell ? CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH : CHAOS_DIEGETIC_MIN_SHIP_BATCH;
+    if (!native_variety && d12_scope && peek_sq < min_ship_batch)
+        return ChaosFillSpareEscort(gbase,director,faction,peek_sq,surge_epoch);
 
     uintptr_t em = 0u, orig_dir_roster = 0u, pass_comp = 0u;
     uint32_t q_transports = 999u, orig_dir_faction = 0u, prev_pass_active = 0u;
@@ -4681,6 +4747,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
 
     /* ---- Transport Busy / Cooldown Fallbacks (ZERO Visible Bare-Ground Pop-Ins!) ---- */
     /* 1. For small native variety or escort top-ups (<= 6), attach to an already-descending pre-touchdown drop zone! */
+    int partial_fit = 0;
     if (peek_sq <= 6 || (allow_anchor_adjust && d12_scope && !is_wave_timer)) {
         for (unsigned i = 0u; i < CHAOS_MAX_DROP_ZONES; ++i) {
             ChaosActiveDropZone* dz = &g_drop_zones[i];
@@ -4692,13 +4759,12 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 float ddy = dz->lz_pos[1] - in_anchor[1];
                 if (ddx * ddx + ddy * ddy > 95.0f * 95.0f) continue;
             }
-            unsigned existing_escort = 0u;
-            for (uint32_t q = 0u; q < g_spawn_queue.count; ++q) {
-                if (g_spawn_queue.jobs[(g_spawn_queue.head + q) % UK_SPAWN_QUEUE_CAP].drop_zone_id == dz->id)
-                    ++existing_escort;
-            }
+            int remaining = ChaosRemainingEscortSeats(dz->id);
             int top_up = peek_sq > 6 ? 6 : peek_sq;
-            if (existing_escort + (unsigned)top_up > 14u) continue;
+            if (remaining < top_up) {
+                if (remaining > 0) partial_fit = 1;
+                continue;
+            }
 
             int admitted = (!native_variety && d12_scope) ? D12RatioAdmission(gbase, faction, top_up) : top_up;
             if (admitted <= 0) return 0;
@@ -4761,6 +4827,9 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         }
 
     }
+
+    if (partial_fit && surge_epoch)
+        return ChaosFillSpareEscort(gbase,director,faction,peek_sq,surge_epoch);
 
     /* No source yet. Keep the deficit for the next physical delivery. */
     if (is_wave_timer && isfinite(clock_state.age)) {
@@ -6714,7 +6783,10 @@ static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t es
                     all_handled = 0;
                     break;
                 }
-                ChaosRecordOwnedPkg(pid);
+                if (!ChaosRecordOwnedPkg(pid)) {
+                    all_handled = 0;
+                    break;
+                }
                 CallPkgRequest(gbase, (void*)pkg_sys, &pid, 1u);
                 if (!ReadMem(map_addr, map_buf, (size_t)map_cap * 16u)) {
                     all_handled = 0;
@@ -6865,6 +6937,33 @@ static int ChaosBuildGunshipBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_
 }
 
 
+
+/* Reuse the same per-mission residency flags as ChaosEnsureOwnedAuxBundle
+ * before resolving entity packages. Each bundle can become ready independently. */
+static void ChaosWarmAirBundles(uintptr_t gbase, uintptr_t ebase, size_t esize, int empire_mode)
+{
+    if (!g_air_runs.eagle_pkg_resident) {
+        uint64_t eagle_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
+        int eagle_cnt = ChaosBuildEagleAirBundle(gbase, eagle_pkgs);
+        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, eagle_pkgs, eagle_cnt,
+                                        &g_air_runs.eagle_pkg_requested, &g_air_runs.eagle_pkg_resident);
+    }
+    if (!empire_mode && !g_air_runs.gunship_pkg_resident) {
+        uint64_t gs_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
+        int gs_cnt = ChaosBuildGunshipBundle(gbase, gs_pkgs);
+        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, gs_pkgs, gs_cnt,
+                                        &g_air_runs.gunship_pkg_requested, &g_air_runs.gunship_pkg_resident);
+    }
+}
+
+static int ChaosWarmWalkerBundle(uintptr_t gbase, uintptr_t ebase, size_t esize)
+{
+    if (g_atte.pkg_resident) return 1;
+    uint64_t pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
+    int count = ChaosBuildAtteBundle(gbase, pkgs);
+    return ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, pkgs, count,
+                                     &g_atte.pkg_requested, &g_atte.pkg_resident);
+}
 
 static void ChaosRecordNativeGunship(uint32_t eid)
 {
@@ -7379,19 +7478,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                     hf->spawn_explosion != NULL &&
                     g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 8u);
 
-    {
-        uint64_t eagle_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
-        int eagle_cnt = ChaosBuildEagleAirBundle(gbase, eagle_pkgs);
-        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, eagle_pkgs, eagle_cnt,
-                                        &g_air_runs.eagle_pkg_requested, &g_air_runs.eagle_pkg_resident);
-
-        if (!empire_mode) {
-            uint64_t gs_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
-            int gs_cnt = ChaosBuildGunshipBundle(gbase, gs_pkgs);
-            (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, gs_pkgs, gs_cnt,
-                                            &g_air_runs.gunship_pkg_requested, &g_air_runs.gunship_pkg_resident);
-        }
-    }
+    ChaosWarmAirBundles(gbase, ebase, esize, empire_mode);
 
     /* Prune destroyed / shot-down CIS HMP Gunships so replacements can patrol in */
     int active_gunships = 0;
@@ -8048,14 +8135,7 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
 
     ChaosRefreshEmSnapshot(gbase, clock_state.age);
     uint32_t reserve_floor = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
-    {
-        uint64_t atte_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
-        int atte_cnt = ChaosBuildAtteBundle(gbase, atte_pkgs);
-        if (!ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, atte_pkgs, atte_cnt,
-                                       &g_atte.pkg_requested, &g_atte.pkg_resident)) {
-            return;
-        }
-    }
+    if (!ChaosWarmWalkerBundle(gbase, ebase, esize)) return;
 
     if (g_atte.redeploy_cd_s > 0.0f) g_atte.redeploy_cd_s -= dt;
     if (g_atte.spawn_retry_s > 0.0f) g_atte.spawn_retry_s -= dt;
@@ -8670,27 +8750,33 @@ static void LoadHostOptions(int is_poll)
 
 static void ResetMissionState(void);
 
+/* Initialization and the game-thread update are the stop-file poll points.
+ * Synchronous callbacks may run inside a package operation or mission teardown.
+ * Keep them free of filesystem I/O and never tear down from a readiness query. */
 static int Killed(void)
 {
-    if (!stopped && stop_file[0]) {
+    if (!InterlockedCompareExchange(&stopped, 0, 0) && stop_file[0]) {
         DWORD a = GetFileAttributesA(stop_file);
-        if (a != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) {
-            stopped = 1;
+        if ((a != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND) &&
+            InterlockedCompareExchange(&stopped, 1, 0) == 0) {
             ResetMissionState();
             hf->log(self, "CHAOS_STOP: latched until session restart");
             SetStatusOnce("Chaos stopped until next session");
         }
     }
-    return stopped;
+    return InterlockedCompareExchange(&stopped, 0, 0) != 0;
 }
 
 static int ReadyPhase(void)
 {
-    return InterlockedCompareExchange(&g_phase, PHASE_ACTIVE, PHASE_ACTIVE) == PHASE_ACTIVE && !Killed();
+    return InterlockedCompareExchange(&g_phase, PHASE_ACTIVE, PHASE_ACTIVE) == PHASE_ACTIVE &&
+           !InterlockedCompareExchange(&stopped, 0, 0) &&
+           !InterlockedCompareExchange(&g_resetting, 0, 0);
 }
 
 static void ResetMissionState(void)
 {
+    if (InterlockedCompareExchange(&g_resetting, 1, 0) != 0) return;
     if ((g_kill_credit_guard.stripped_damage || g_kill_credit_guard.stripped_kills || g_kill_credit_guard.preserved_kills) &&
         hf && hf->log && self) {
         hf->log(self, "CHAOS_KILL_CREDIT_SUMMARY: stripped_damage=%u stripped_kills=%u preserved_kills=%u",
@@ -8834,6 +8920,7 @@ static void ResetMissionState(void)
     memset(&g_last_adopted_state, 0, sizeof g_last_adopted_state);
     ChaosReset(&clock_state, &config);
     ChaosTrackerReset(&g_tracker);
+    InterlockedExchange(&g_resetting, 0);
 }
 
 static int ChaosIsInMissionFlow(unsigned s)
@@ -9338,7 +9425,7 @@ static void OnOwnedAliasKill(HfMod* mod,const HfEventInfo* info,void* user)
 static void OnMissionEnd(HfMod* mod, const HfEventInfo* info, void* user)
 {
     (void)mod; (void)info; (void)user;
-    if (InterlockedCompareExchange(&g_phase, PHASE_ACTIVE, PHASE_ACTIVE) != PHASE_ACTIVE) return;
+    if (!ReadyPhase()) return;
     ResetMissionState();
     if (hf && self && hf->game_state) {
         state = hf->game_state(self);
@@ -9371,29 +9458,14 @@ static void PreloadClientAuxBundles(uintptr_t gbase, uintptr_t ebase, size_t esi
     }
 
     int empire_mode = EffectiveClientEmpireMode();
-    {
-        uint64_t eagle_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
-        int eagle_cnt = ChaosBuildEagleAirBundle(gbase, eagle_pkgs);
-        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, eagle_pkgs, eagle_cnt,
-                                        &g_air_runs.eagle_pkg_requested, &g_air_runs.eagle_pkg_resident);
-    }
-    if (!empire_mode) {
-        uint64_t gs_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
-        int gs_cnt = ChaosBuildGunshipBundle(gbase, gs_pkgs);
-        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, gs_pkgs, gs_cnt,
-                                        &g_air_runs.gunship_pkg_requested, &g_air_runs.gunship_pkg_resident);
-
-        uint64_t atte_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
-        int atte_cnt = ChaosBuildAtteBundle(gbase, atte_pkgs);
-        (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, atte_pkgs, atte_cnt,
-                                        &g_atte.pkg_requested, &g_atte.pkg_resident);
-    }
+    ChaosWarmAirBundles(gbase, ebase, esize, empire_mode);
+    if (!empire_mode) (void)ChaosWarmWalkerBundle(gbase, ebase, esize);
 }
 
 static void Tick(HfMod* mod, float dt, void* user)
 {
     (void)mod; (void)user;
-    if (!ReadyPhase() || !isfinite(dt) || dt < 0.0f || dt > 5.0f) return;
+    if (!ReadyPhase() || Killed() || !isfinite(dt) || dt < 0.0f || dt > 5.0f) return;
     g_recent_frame_dt = dt;
 
     unsigned now = hf->game_state(self);

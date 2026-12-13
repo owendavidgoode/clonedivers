@@ -358,6 +358,143 @@ static void TestD12NullPlanning53(void)
     hf = saved;
 }
 
+/* A small deficit can ride a verified incoming ship. Never open a new
+ * ship for it, enlarge the 14-escort limit or convert it to a ground job. */
+static void TestForeignSurge76(void)
+{
+    const HfApi* saved=hf;
+    D12Setup38(80);
+    uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+    g_host_opts.loaded_from_file=1;
+    g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+    float players[1][3]={{100,200,10}}, lz[3]={210,200,10};
+    unsigned tr=g_transport_calls, calls=g_roster_calls;
+    int seats=0, partial=0, bugs=0;
+    clock_state.age=200;
+    for (int f=0; f<2; ++f) {
+        g_last_faction_transport_age[f]=g_last_faction_diegetic_age[f]=clock_state.age;
+        ChaosActiveDropZone* dz=ChaosOpenDropZone(f,5010u+f,0u,lz,players[0]);
+        CHECK(dz && dz->ship_bound && EntityAlive(dz->ship_eid,NULL));
+        Ratio41View(f?0:38,f?38:0,80);
+        CHECK(!ChaosFillSpareEscort(game,director,f,2,g_mission_epoch+1u));
+        CHECK(!ChaosDispatchDiegeticPlatoonCore(game,director,f,12,12,NULL,0,
+                                               players,NULL,1,NULL,NULL,1,1));
+        unsigned saved_walking=g_em_snap.walking_ai_slots;
+        g_em_snap.walking_ai_slots=560;
+        CHECK(!ChaosDispatchDiegeticPlatoonCore(game,director,f,12,12,NULL,0,
+                                               players,NULL,1,NULL,NULL,1,0));
+        g_em_snap.walking_ai_slots=saved_walking;
+        for(int n=1;n<=5;++n) {
+            Ratio41View(f?0:40-n,f?40-n:0,80);
+            CHECK(ChaosPeekD12FactionRoom(game,director,f,12)==n);
+            CHECK(!ChaosDispatchDiegeticPlatoonCore(game,director,f,12,12,NULL,0,
+                                                   players,NULL,1,lz,NULL,0,0));
+            int added=ChaosDispatchDiegeticPlatoonCore(game,director,f,12,12,NULL,0,
+                                                       players,NULL,1,NULL,NULL,1,0);
+            seats+=added;
+            CHECK(g_spawn_queue.count==(unsigned)added);
+            for(unsigned i=0;i<g_spawn_queue.count;i++){
+                ChaosSpawnJob* j=&g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP];
+                CHECK(j->drop_zone_id==dz->id && j->owner_epoch==g_mission_epoch &&
+                      j->delivery_kind==CHAOS_DELIVERY_DROPZONE_ESCORT && j->not_before==dz->touchdown_age);
+            }
+            DrainTheaterSpawnQueue(game,director);
+            CHECK(g_roster_calls==calls && g_transport_calls==tr);
+            ChaosSpawnQueueReset(&g_spawn_queue);
+        }
+        Ratio41View(0,0,80);
+        int rows[12]={0};
+        CHECK(ChaosEnqueueSpecificDiegeticJobs(f,rows,12,0x3c,lz,players[0],0,0,
+                CHAOS_DELIVERY_DROPZONE_ESCORT,0,dz->id,dz->touchdown_age)==12);
+        partial+=ChaosDispatchDiegeticPlatoonCore(game,director,f,12,12,NULL,0,
+                                                   players,NULL,1,NULL,NULL,1,0);
+        CHECK(!ChaosDispatchDiegeticPlatoonCore(game,director,f,12,12,NULL,0,
+                                               players,NULL,1,NULL,NULL,1,0));
+        CHECK(g_spawn_queue.count==14 && g_transport_calls==tr);
+        CHECK(!ChaosRemainingEscortSeats(dz->id));
+        /* A second hull can take the entire group. Prefer it to a partial
+         * fit on the first and cancel only its own jobs on loss. */
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        CHECK(ChaosEnqueueSpecificDiegeticJobs(f,rows,12,0x3c,lz,players[0],0,0,
+                CHAOS_DELIVERY_DROPZONE_ESCORT,0,dz->id,dz->touchdown_age)==12);
+        ChaosActiveDropZone* second=ChaosOpenDropZone(f,5020u+f,0u,lz,players[0]);
+        CHECK(second && ChaosDispatchDiegeticPlatoonCore(game,director,f,12,12,NULL,0,
+                                                  players,NULL,1,NULL,NULL,1,0)==6);
+        CHECK(g_spawn_queue.jobs[(g_spawn_queue.head+12)%UK_SPAWN_QUEUE_CAP].drop_zone_id==second->id);
+        g_mock_dead_entities[g_mock_dead_count++]=second->ship_eid;
+        ServiceChaosDropZones(game,0);
+        CHECK(g_spawn_queue.count==12 && !second->id && dz->id);
+        g_mock_dead_count=0;
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        Ratio41View(f?0:38,f?38:0,80);
+        CHECK(ChaosDispatchDiegeticPlatoonCore(game,director,f,12,12,NULL,0,
+                                               players,NULL,1,NULL,NULL,1,0)==2);
+        g_mock_dead_entities[g_mock_dead_count++]=dz->ship_eid;
+        ServiceChaosDropZones(game,0);
+        CHECK(!g_spawn_queue.count && !dz->id && g_roster_calls==calls);
+        g_mock_dead_count=0;
+        dz=ChaosOpenDropZone(f,5031u+f,0u,lz,players[0]);
+        CHECK(dz && dz->ship_bound);
+        clock_state.age=dz->touchdown_age-0.34;
+        CHECK(!ChaosDispatchDiegeticPlatoonCore(game,director,f,12,12,NULL,0,
+                                               players,NULL,1,NULL,NULL,1,0));
+        ServiceChaosDropZones(game,1);
+        CHECK(!ChaosDispatchDiegeticPlatoonCore(game,director,f,12,12,NULL,0,
+                                               players,NULL,1,NULL,NULL,1,0));
+    }
+    /* Real throttle timing with mock receipts. Two seats at 3.15 seconds
+     * on a Warp Ship only become issuable at a verified touchdown. */
+    Ratio41View(0,38,80);
+    ChaosActiveDropZone* incoming=ChaosOpenDropZone(CHAOS_SQUIDS,5030u,0u,lz,players[0]);
+    clock_state.age+=3.15;
+    CHECK(incoming && ChaosDispatchDiegeticPlatoonCore(game,director,1,12,12,NULL,0,
+                                                    players,NULL,1,NULL,NULL,1,0)==2);
+    FixtureTransform(incoming->ship_eid,lz);
+    DrainTheaterSpawnQueue(game,director);
+    CHECK(g_spawn_queue.count==2 && g_roster_calls==calls);
+    clock_state.age=incoming->touchdown_age+0.1;
+    g_mock_return_roster_entities=1;
+    g_mock_roster_emit_sync_callback=1;
+    DrainTheaterSpawnQueue(game,director);
+    CHECK(!g_spawn_queue.count && g_roster_calls==calls+2 && incoming->touchdown_verified);
+    CHECK(CdAliasKnown(&g_owned_alias,1)==2);
+    g_mock_roster_emit_sync_callback=0;g_mock_return_roster_entities=0;
+    ServiceChaosDropZones(game,1);
+    /* Known and possible counts sampled on a Bots world. Preserve the
+     * unknown members, the other foreign lane and all original quotas. */
+    g_native_faction=CHAOS_BOTS;
+    int known[3]={45,18,11}, possible[3]={54,22,15}, zero[3]={0};
+    CHECK(!ChaosD12DryBreachAllowed(0,known,(int[3]){54,18,15},zero,150,7));
+    CHECK(!ChaosD12DryBreachAllowed(0,known,(int[3]){54,30,15},zero,150,7));
+    CHECK(!ChaosD12DryBreachAllowed(0,known,possible,(int[3]){0,0,1},150,6));
+    CHECK(ChaosD12DryBreachAllowed(1,(int[3]){18,45,11},(int[3]){22,54,15},zero,150,7));
+    CHECK(!ChaosD12DryBreachAllowed(0,(int[3]){45,0,15},possible,zero,150,7)); /* exactly 25% */
+    CHECK(ChaosD12DryBreachAllowed(0,(int[3]){53,16,16},(int[3]){63,20,19},(int[3]){6,4,0},150,7));
+    for(int n=6;n<=7;++n){
+        Ratio41View(n==6?43:45,18,11);
+        memcpy(g_d12_observation_cache.view.possible,possible,sizeof possible);
+        g_last_faction_diegetic_age[2]=clock_state.age-16;
+        CHECK(ChaosPeekD12FactionRoom(game,director,2,12)==n);
+        bugs+=ChaosDispatchDiegeticPlatoonCore(game,director,2,12,12,NULL,0,
+                                                players,NULL,1,NULL,NULL,1,0);
+        ServiceChaosBugBreaches(game,1);
+        CHECK(!g_spawn_queue.count);
+    }
+    printf("FOREIGN76 small=%d partial=%d quiet=%d new_ships=%u\n",seats,partial,bugs,g_transport_calls-tr);
+    CHECK(seats==30 && partial==4 && bugs==13 && g_transport_calls==tr);
+    role=HF_SESSION_HOST;
+    g_native_faction=CHAOS_BUGS;
+    Host42View(38,0,80);
+    CHECK(ChaosPeekD12FactionRoom(game,director,0,12)==2);
+    CHECK(ChaosOpenDropZone(0,5040u,0u,lz,players[0]));
+    CHECK(!ChaosDispatchDiegeticPlatoonCore(game,director,0,12,12,NULL,0,
+                                            players,NULL,1,NULL,NULL,1,0));
+    CHECK(!g_spawn_queue.count && !D12OwnedScope(game));
+    role=HF_SESSION_SOLO;
+    memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
+
 /* Solo Clone Wars: ordinary surge, not a timer or a virtual promotion. */
 static void TestCrowdedBreach75(void)
 {
@@ -1134,6 +1271,7 @@ int main(void)
     TestCoopAndSoloWaveCoalescerAndVariety53();
     TestD12NullPlanning53();
     TestCrowdedBreach75();
+    TestForeignSurge76();
     TestBugBreach4SlotCoalescing53();
     TestTouchdownEscortAndShootDownCancellation53();
     TestSeafPelicanPassengerHookPassthrough53();

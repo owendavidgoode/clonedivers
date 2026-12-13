@@ -190,7 +190,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.75 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.76 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -496,9 +496,16 @@ static void MockPkgRequest(void* sys, const uint64_t* ids, uint32_t count)
     }
 }
 
+static int g_probe_nested_end, g_ready_in_release;
+
 static void MockPkgRelease(void* sys, const uint64_t* ids, uint32_t count)
 {
     (void)sys;
+    if (g_probe_nested_end) {
+        g_probe_nested_end = 0;
+        g_ready_in_release = ReadyPhase();
+        OnMissionEnd(self, NULL, NULL);
+    }
     ++g_pkg_release_calls;
     g_pkg_released_items += count;
     for (uint32_t k = 0; k < count; k++) {
@@ -4817,7 +4824,12 @@ static void TestV230OvernightDeliverables(HfApi* api)
         mend_ev.info.size = sizeof(HfStateEvent);
         mend_ev.info.kind = HF_ON_MISSION_END;
         game_state = HF_STATE_SHIP;
+        uint32_t pre_end_epoch = g_mission_epoch;
+        g_probe_nested_end = 1;
+        g_ready_in_release = 1;
         g_mock_on_mission_end(self, (const HfEventInfo*)&mend_ev, NULL);
+        CHECK(!g_probe_nested_end && !g_ready_in_release && ReadyPhase());
+        CHECK(g_mission_epoch == pre_end_epoch + 1u);
         CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
         CHECK(g_ref_slots[eh_slot].ref == 2ULL);
 
@@ -4826,8 +4838,38 @@ static void TestV230OvernightDeliverables(HfApi* api)
         Seconds(10);
         UltrakillSyncDirectorPatrolValve(1);
         CHECK(g_chaos_owned_pkg_count > 0u && g_atte.active == 1 && g_ultrakill.director_valve_closed == 1);
+        /* A resident joiner does no repeated entity lookups. A single unready
+         * bundle can retry independently of its already resident siblings. */
+        {
+            unsigned saved_role = role, lookups = g_lookup_pkg_calls, requests = g_pkg_request_calls;
+            int saved_mode = g_client_host_empire_mode, saved_e = g_air_runs.eagle_pkg_resident;
+            int saved_g = g_air_runs.gunship_pkg_resident, saved_a = g_atte.pkg_resident;
+            float saved_time = g_client_aux_time_s;
+            g_client_aux_time_s = 60.0f;
+            role = HF_SESSION_JOINER;
+            g_client_host_empire_mode = 0;
+            g_air_runs.eagle_pkg_resident = g_air_runs.gunship_pkg_resident = g_atte.pkg_resident = 1;
+            PreloadClientAuxBundles((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 0.1f, HF_STATE_MISSION);
+            CHECK(g_lookup_pkg_calls == lookups && g_pkg_request_calls == requests);
+            g_atte.pkg_resident = 0;
+            g_client_host_empire_mode = 1;
+            PreloadClientAuxBundles((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 0.1f, HF_STATE_MISSION);
+            CHECK(g_lookup_pkg_calls == lookups && g_pkg_request_calls == requests);
+            g_client_host_empire_mode = 0;
+            PreloadClientAuxBundles((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 0.1f, HF_STATE_MISSION);
+            CHECK(g_lookup_pkg_calls == lookups + 1u && g_atte.pkg_resident && g_pkg_request_calls == requests);
+            role = saved_role;
+            g_client_host_empire_mode = saved_mode;
+            g_client_aux_time_s = saved_time;
+            g_air_runs.eagle_pkg_resident = saved_e;
+            g_air_runs.gunship_pkg_resident = saved_g;
+            g_atte.pkg_resident = saved_a;
+        }
+        uint32_t before_stop = g_chaos_owned_pkg_count;
         FILE* sf = fopen(stop_file, "wb"); CHECK(sf != NULL); fclose(sf);
+        CHECK(ReadyPhase() && !stopped && g_chaos_owned_pkg_count == before_stop);
         Tick(self, 0.1f, NULL);
+        CHECK(!ReadyPhase());
         CHECK(stopped == 1 && g_chaos_owned_pkg_count == 0u && g_atte.active == 0 && g_atte.entity == 0u &&
               g_ultrakill.director_valve_closed == 0);
         CHECK(DeleteFileA(stop_file));
@@ -4937,6 +4979,28 @@ static void TestV230OvernightDeliverables(HfApi* api)
         g_mock_fail_read_countdown = -1;
         ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
         CHECK(g_pkg_release_calls == 3u && g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
+
+        /* Simulate a retained ledger. No room means no untracked request.
+         * A subsequent retry after space returns takes and releases one ref. */
+        {
+            for (uint32_t i = 0; i < CHAOS_MAX_OWNED_PKGS; ++i)
+                CHECK(ChaosRecordOwnedPkg(0x6699000000000001ULL + i));
+            uint64_t extra = rpkgs[1];
+            unsigned requests = g_pkg_request_calls, releases = g_pkg_release_calls;
+            int req = 0, res = 0;
+            CHECK(ChaosRecordOwnedPkg(g_chaos_owned_pkgs[0]));
+            CHECK(!ChaosRecordOwnedPkg(extra));
+            CHECK(!ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,
+                                             &extra, 1, &req, &res));
+            CHECK(!req && !res && requests == g_pkg_request_calls && g_chaos_owned_pkg_count == CHAOS_MAX_OWNED_PKGS);
+            memset(g_chaos_owned_pkgs, 0, sizeof g_chaos_owned_pkgs);
+            g_chaos_owned_pkg_count = 0u;
+            (void)ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,
+                                            &extra, 1, &req, &res);
+            CHECK(req && g_chaos_owned_pkg_count == 1u && g_pkg_request_calls == requests + 1u);
+            ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+            CHECK(g_pkg_release_calls == releases + 1u && !g_chaos_owned_pkg_count && !g_pkg_double_free_errors);
+        }
 
         /* (5c) Finding 7: HandleHostMigration (1 -> 0) zeroes g_atte without calling CallRemoveEntity */
         g_atte.active = 1;
@@ -7364,7 +7428,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.75") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.76") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);

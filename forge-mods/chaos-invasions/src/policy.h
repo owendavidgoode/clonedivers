@@ -1,9 +1,9 @@
-/* Chaos Invasions 0.5.75 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
+/* Chaos Invasions 0.5.76 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
  * Pure C helpers have no engine dependencies and are directly unit-tested offline. */
 #ifndef CHAOS_POLICY_H
 #define CHAOS_POLICY_H
 
-#define CHAOS_MOD_VERSION "0.5.75"
+#define CHAOS_MOD_VERSION "0.5.76"
 #define CHAOS_HAS_CLONE_WARS_D12_RATIO 1
 #define CHAOS_D12_CW_FOREIGN_DIVISOR 2
 #define CHAOS_D12_CW_FOREIGN_FLOOR 20
@@ -274,16 +274,26 @@ static inline int ChaosD12CloneWarsRatioRoom(int native, const int known[3], con
 }
 
 /* Only relax the fresh formation floor, never the quota or capacity.
- * Under crowding a normal 8-member opening can be permanently out of
- * reach even with no queued Bugs and a native share above 60 percent. */
+ * Above the soft ceiling preserve the crowded-field rule. Below it, a
+ * native floor can offer more native ships even with a native majority.
+ * Only yield that opportunity when Bugs are short and the other foreign
+ * faction cannot assemble even its smallest dry-spell ship. */
 static inline int ChaosD12DryBreachAllowed(int native, const int known[3], const int possible[3],
                                           const int deferred[3], int load, int room)
 {
     if (!known || !possible || !deferred || (native != CHAOS_BOTS && native != CHAOS_SQUIDS) ||
-        load <= CHAOS_D12_CW_WALKING_SOFT_CEIL ||
+        load < 0 ||
         room < CHAOS_DIEGETIC_DRY_BREACH_BATCH || room >= CHAOS_DIEGETIC_MIN_BREACH_BATCH ||
         known[native] < 30 || deferred[CHAOS_BUGS] != 0) return 0;
+    if (room != ChaosD12CloneWarsRatioRoom(native,known,possible,deferred,CHAOS_BUGS,load)) return 0;
     int other = 1 - native;
+    if (load <= CHAOS_D12_CW_WALKING_SOFT_CEIL) {
+        int64_t foreign = (int64_t)possible[other] + deferred[other] + possible[CHAOS_BUGS];
+        return known[native] > foreign &&
+               3LL * known[CHAOS_BUGS] < (int64_t)known[native] + known[other] &&
+               ChaosD12CloneWarsRatioRoom(native,known,possible,deferred,other,load) <
+                   CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
+    }
     if (2LL * known[native] <= 3LL * ((int64_t)possible[other] + possible[CHAOS_BUGS])) return 0;
     for (int f = CHAOS_BOTS; f <= CHAOS_SQUIDS; ++f)
         if (ChaosD12CloneWarsRatioRoom(native,known,possible,deferred,f,load) >=

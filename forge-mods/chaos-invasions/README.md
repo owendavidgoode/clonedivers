@@ -1,6 +1,16 @@
-# Chaos Invasions 0.5.75
+# Chaos Invasions 0.5.76
 
-In solo D12 Clone Wars, a crowded battlefield can leave room for only six or seven Bugs. After 15 seconds without a Bug dispatch, an ordinary surge can use that full remaining quota through a new ring breach if the native share exceeds 60%, no breach is active, no Bugs are deferred in the planner and neither ship faction has room for a minimum formation. The three timed groups each contain at least two scheduled arrivals. The normal eight-member floor stays in place for all other new formations. All source, roster, ownership and capacity checks still apply.
+## Mission callbacks and package lifetime
+
+Only startup and game-thread updates check `chaos.stop`. A stop takes effect at the next update and stays latched until restart. Callbacks that arrive during a mission reset leave the reset to its original caller. Resident support bundles skip repeated lookups until the mission clears their readiness flags. If retained package references fill the tracking table, new requests wait for a free record so each reference can still be released.
+
+## Solo D12 Clone Wars reinforcements
+
+An ordinary surge can assign one to five extra foreign escorts to a living dropship or warp ship already on approach. A full fit takes priority. If no descending ship can take the whole escort group, a partial fit can fill unused places up to the existing limit of 14 escorts per ship. The approach window closes 0.35 seconds before scheduled touchdown. These jobs still need a verified touchdown, and destroying the carrier can cancel them. Small deficits alone cannot launch a new ship.
+
+After 15 seconds without a Bug dispatch, a surge can use an exact remaining quota of six or seven Bugs at a new ring breach. This requires at least 30 confirmed natives, no active breach, no deferred Bugs and no viable minimum ship formation for the other foreign faction. At or below the walking soft ceiling, confirmed natives must outnumber both foreign factions combined, including their possible and deferred members, and confirmed Bugs must be below 25% of known troops. Above the ceiling the existing stricter rule requires over 60% native share against possible foreign troops and no minimum native ship formation either.
+
+The three timed groups each schedule at least two arrivals. The usual eight-member floor applies to other fresh breaches. These changes preserve quotas, physical caps, co-op rules, explicit locations, timed waves and the existing source and ownership checks.
 
 The marker renderer reuses geometry during active warnings and reduces idle world polling. Cleanup includes active markers at shutdown.
 
@@ -179,8 +189,7 @@ Features:
   stride `0x13F8`) leaving `BHV_FACTIONS` (`0x3326CB8`) untouched so players, SEAF,
   Sentries, and up to three enemy factions fight in 3/4/5-way battles.
 
-Kill switch: `chaos.stop` in the staged mod folder (`hf->mod_folder`), latched until
-session restart. Menu bridge: `%LOCALAPPDATA%/Clonedivers/ChaosInvasions.values`.
+Place `chaos.stop` in the staged mod folder (`hf->mod_folder`) to stop the session. Menu bridge: `%LOCALAPPDATA%/Clonedivers/ChaosInvasions.values`.
 Build & test: `powershell -NoProfile -ExecutionPolicy Bypass -File build-offline.ps1`.
 
 The 0.5.17 candidate handles the SDK projectile result contract. Air-run bolts
