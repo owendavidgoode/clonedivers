@@ -83,12 +83,12 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.11",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.11.zip",
-      "Bytes": 29134,
-      "Sha256": "0b8715908746d9663871fbfc4dab71730b2475c53686a7da58d79a46cf92c3a2",
-      "ContentHash": "09d9434d4227df0bc438c0690759fb753834b6556c58d49145c94c239ed474b9",
-      "Source": "Voice labels, original item descriptions and matched film and pilot captions (0.2.11, gameplay false, per-player)",
+      "Version": "0.2.12",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.12.zip",
+      "Bytes": 29339,
+      "Sha256": "6e68f958c4c58261bfede52b42891d68402fd74549498822b3b752372a74791f",
+      "ContentHash": "8dc81ecb5d70b28409770e5df5e7bba5a48b8fd78a7c4fc5ce6bfaa158aba279",
+      "Source": "Voice and pilot captions that respect the active text and movie providers (0.2.12, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.76",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.76.zip",
-      "Bytes": 270796,
-      "Sha256": "3bbc5c0cae90d2d62388678471169ab5e97442ce84d28d4a16ca87dffc93b789",
-      "ContentHash": "4e8a1fca2b6b68afa74a2fcd942cb19210cd1795fd02f260c7cf026897af7bfa",
-      "Source": "Host-controlled waves with bounded package ownership and solo D12 escort fills (0.5.76, gameplay true)",
+      "Version": "0.5.77",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.77.zip",
+      "Bytes": 275173,
+      "Sha256": "281a2368b35ee931f3f67410899c1e068d73c435138d6b73d9351033c254b24a",
+      "ContentHash": "2a8fde8358248c21c9040b14b1958a0d0dfed1a6e50e93f8f30a0c7fd6f9439a",
+      "Source": "Solo D12 cache-aware arrivals, capacity checks and air warning cleanup (0.5.77, gameplay true)",
       "Optional": true
     },
     {
@@ -136,32 +136,32 @@
     {
       "Id": "local.faster-corpse-cleanup",
       "Name": "Faster Corpse Cleanup",
-      "Version": "1.0.6-clonedivers.16",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/faster-corpse-cleanup-1.0.6-clonedivers.16.zip",
-      "Bytes": 105866,
-      "Sha256": "109e54c5f60d7b7a53e1abe2ea201665baccb014e73a5c44258d85f8575c212d",
-      "ContentHash": "56668574a932dd4557e0df794d3260d19d9501201ee7e63c9892f41c0b4f7003",
-      "Source": "Bounded cleanup tracking and duplicate suppression during queue updates (1.0.6-clonedivers.16, gameplay true)"
+      "Version": "1.0.6-clonedivers.17",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/faster-corpse-cleanup-1.0.6-clonedivers.17.zip",
+      "Bytes": 106301,
+      "Sha256": "a39cfdfec3014652f7c8572d505742e31b69a25aed9a15e29ce0fc311ff9f506",
+      "ContentHash": "7b62ada6b5b53b123566bb8acc6f685aef4da0561c24cc439664d88d063cddbf",
+      "Source": "Recheck wreck queue membership and pending removals after callbacks (1.0.6-clonedivers.17, gameplay true)"
     },
     {
       "Id": "cowboybingus.vanilla-plus-megapack",
       "Name": "Vanilla Plus Megapack",
-      "Version": "0.2.1-clonedivers.4",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.4.zip",
-      "Bytes": 825740,
-      "Sha256": "8d2d2a3ed11a951c821291deac78aba684aff80654f5a671bfb3b41269ba6413",
-      "ContentHash": "e43f809ce572a8b9ca466075325484947b168eef08e2361b36b5b1b58a7b8049",
-      "Source": "CowboyBingus compatibility adapter with bounded startup retries (0.2.1-clonedivers.4, gameplay true)"
+      "Version": "0.2.1-clonedivers.5",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.5.zip",
+      "Bytes": 847473,
+      "Sha256": "6a45bda5218560d0b528d96f22340fb210fd6ecfb806ad354cc9b684e3aa1c2a",
+      "ContentHash": "ff2b3de37d5b096005a6b2d86f19bffb76dbf72a69bf2dcc4254dc71caaabacd",
+      "Source": "CowboyBingus compatibility adapter with bounded retries for unreadable startup data (0.2.1-clonedivers.5, gameplay true)"
     },
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.24",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.24.zip",
-      "Bytes": 161973,
-      "Sha256": "41c70a7c426f526a0a214173bc7111b939f63f9ecb70b1277d840b0688a9af55",
-      "ContentHash": "b749490a870eb45111969158ca6c27ee7e8ec7e505698c4df534aa405e085707",
-      "Source": "Split expensive squad landing searches across updates and recheck before dispatch (1.2.0-clonedivers.24, gameplay true)"
+      "Version": "1.2.0-clonedivers.25",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.25.zip",
+      "Bytes": 162992,
+      "Sha256": "8e8234e7f020aace82569a0c9641c367047eb9b550fde9f4c26abc64d96f1953",
+      "ContentHash": "32cd5a8d98d2f488b439ef9ce82f4aa6145181d1e75af46528287c599088d33f",
+      "Source": "Bounded landing searches and combat transport ownership across mission changes (1.2.0-clonedivers.25, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",

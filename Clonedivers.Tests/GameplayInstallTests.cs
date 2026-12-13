@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9080417 &&
-            SquadFingerprint.Compute(catalog) == "r23-aed6",
-            "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-aed6");
+        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9108186 &&
+            SquadFingerprint.Compute(catalog) == "r23-ea65",
+            "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-ea65");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)),
@@ -81,27 +81,27 @@ internal static class GameplayInstallTests
             dedicatedMelee.ContentHash == "a9178ff8e2ba974eb05585a73aacf0d84ee1b0fc7fcb147fa7f416aa1309ee7a" &&
             dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.12.zip",
             "Dedicated Melee Slot is optional with the exact 1.5.2-clonedivers.12 SDK-20 residency-gated release pins");
-        check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.11" && swLoc.Bytes == 29134 &&
-            swLoc.Sha256 == "0b8715908746d9663871fbfc4dab71730b2475c53686a7da58d79a46cf92c3a2" &&
-            swLoc.ContentHash == "09d9434d4227df0bc438c0690759fb753834b6556c58d49145c94c239ed474b9" &&
-            swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.11.zip",
-            "Star Wars Localization Bridge is optional with the exact 0.2.11 Empire support, intro and extraction radio captions, Death Star and Gonk Droid pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.76" && chaos.Bytes == 270796 &&
-            chaos.Sha256 == "3bbc5c0cae90d2d62388678471169ab5e97442ce84d28d4a16ca87dffc93b789" &&
-            chaos.ContentHash == "4e8a1fca2b6b68afa74a2fcd942cb19210cd1795fd02f260c7cf026897af7bfa" &&
-            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.76.zip",
-            "Chaos Invasions is optional with the exact 0.5.76 physical reinforcement delivery pins");
-        check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.16" && corpseCleanup.Bytes == 105866 &&
-            corpseCleanup.Sha256 == "109e54c5f60d7b7a53e1abe2ea201665baccb014e73a5c44258d85f8575c212d" &&
-            corpseCleanup.ContentHash == "56668574a932dd4557e0df794d3260d19d9501201ee7e63c9892f41c0b4f7003" &&
-            !vpm.Optional && vpm.Version == "0.2.1-clonedivers.4" && vpm.Bytes == 825740 &&
-            vpm.Sha256 == "8d2d2a3ed11a951c821291deac78aba684aff80654f5a671bfb3b41269ba6413" &&
-            vpm.ContentHash == "e43f809ce572a8b9ca466075325484947b168eef08e2361b36b5b1b58a7b8049" &&
-            vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.4.zip" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.24" && heavySeaf.Bytes == 161973 &&
-            heavySeaf.Sha256 == "41c70a7c426f526a0a214173bc7111b939f63f9ecb70b1277d840b0688a9af55" &&
-            heavySeaf.ContentHash == "b749490a870eb45111969158ca6c27ee7e8ec7e505698c4df534aa405e085707",
-            "Faster Corpse Cleanup (1.0.6-clonedivers.16), VPM Compat (0.2.1-clonedivers.4), and Heavy SEAF Presence (1.2.0-clonedivers.24) are required in r23");
+        check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.12" && swLoc.Bytes == 29339 &&
+            swLoc.Sha256 == "6e68f958c4c58261bfede52b42891d68402fd74549498822b3b752372a74791f" &&
+            swLoc.ContentHash == "8dc81ecb5d70b28409770e5df5e7bba5a48b8fd78a7c4fc5ce6bfaa158aba279" &&
+            swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.12.zip",
+            "Star Wars Localization Bridge is optional with the exact 0.2.12 Empire support, intro and extraction radio captions, Death Star and Gonk Droid pins");
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.77" && chaos.Bytes == 275173 &&
+            chaos.Sha256 == "281a2368b35ee931f3f67410899c1e068d73c435138d6b73d9351033c254b24a" &&
+            chaos.ContentHash == "2a8fde8358248c21c9040b14b1958a0d0dfed1a6e50e93f8f30a0c7fd6f9439a" &&
+            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.77.zip",
+            "Chaos Invasions is optional with the exact 0.5.77 physical reinforcement delivery pins");
+        check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.17" && corpseCleanup.Bytes == 106301 &&
+            corpseCleanup.Sha256 == "a39cfdfec3014652f7c8572d505742e31b69a25aed9a15e29ce0fc311ff9f506" &&
+            corpseCleanup.ContentHash == "7b62ada6b5b53b123566bb8acc6f685aef4da0561c24cc439664d88d063cddbf" &&
+            !vpm.Optional && vpm.Version == "0.2.1-clonedivers.5" && vpm.Bytes == 847473 &&
+            vpm.Sha256 == "6a45bda5218560d0b528d96f22340fb210fd6ecfb806ad354cc9b684e3aa1c2a" &&
+            vpm.ContentHash == "ff2b3de37d5b096005a6b2d86f19bffb76dbf72a69bf2dcc4254dc71caaabacd" &&
+            vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.5.zip" &&
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.25" && heavySeaf.Bytes == 162992 &&
+            heavySeaf.Sha256 == "8e8234e7f020aace82569a0c9641c367047eb9b550fde9f4c26abc64d96f1953" &&
+            heavySeaf.ContentHash == "32cd5a8d98d2f488b439ef9ce82f4aa6145181d1e75af46528287c599088d33f",
+            "Faster Corpse Cleanup (1.0.6-clonedivers.17), VPM Compat (0.2.1-clonedivers.5), and Heavy SEAF Presence (1.2.0-clonedivers.25) are required in r23");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
             check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == cleanExit.Version &&
