@@ -108,11 +108,15 @@ def baseline_scope() -> dict:
 # Entries are intentionally explicit for all code linked into the three launchers.
 SOURCE_RULES = {
     "R08": "AccountSyncRequests.cs HellForgeAccount.cs HellForgeAccountSync.cs",
-    "R08 L01a L02a": "HellForgeForm.cs Ui/WindowsForgeHost.cs",
+    "R08 R03 L01a L02a": "HellForgeForm.cs Ui/WindowsForgeHost.cs",
     "R08 R03 L01a": "HellForgeClient.cs",
     "L01a A07": "HellForgeGameplayCatalog.cs HellForgeGameplayInstall.cs HellForgePreset.cs",
     "R08 A07": "SquadFingerprint.cs HostMutatorConfig.cs SquadReportClient.cs",
     "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs",
+    "R03 R08": "HellForgeModels.cs",
+    "L01a R08": "HellForgeRecovery.cs",
+    "L02a R03": "DiscordRpcClient.cs",
+    "L02a R07": "Ui/UiSoundEffects.cs",
     "R03 R04 Q02": "ProcessMemorySampler.cs",
     "R07 C03 C06": "HellForgePack.cs",
     "R08 C09 L02a": "Ui/ForgeUiModels.cs",
@@ -124,19 +128,20 @@ CLIENT.update({
     "Clonedivers.Linux/LinuxSupport.cs": "R03 R04 Q02",
     "Clonedivers.Linux/LinuxForgePlayer.cs": "R08 L02a",
     "Clonedivers.Linux/LinuxForgeTransport.cs": "R03 R08",
-    "Clonedivers.ForgeBridge/PlayerCommands.cs": "R08 L01a",
+    "Clonedivers.ForgeBridge/PlayerCommands.cs": "R08 L01a R03",
+    "Clonedivers.ForgeBridge/BridgeSession.cs": "R03 R08",
 })
 for project in ("Clonedivers", "Clonedivers.ForgeBridge", "Clonedivers.Linux"):
     CLIENT[f"{project}/{project}.csproj"] = "A07 L01a Q03"
 COMPONENTS = {
-    "chaos-invasions": "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
+    "chaos-invasions": "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
     "clean-exit": "R01 R02 R03",
-    "dedicated-melee-slot": "C07 R02",
+    "dedicated-melee-slot": "C07 R02 R04",
     "empire-atst-writer": "W06 C06",
     "empire-camera-pullback": "W05 W06 C07",
     "empire-lego-yoda": "C04",
     "lego-compact-leaf-writer": "C06",
-    "empire-tie-switch": "C05 W01",
+    "empire-tie-switch": "C05 W01 R04",
     "faster-corpse-cleanup": "R02 R04 G03",
     "heavy-seaf-presence": "R01 R02 R04 R05 W01 W02 W05",
     "shared": "R01 R02 R03 W06",
@@ -248,7 +253,20 @@ def describe(path: str) -> tuple[str, list[str]]:
         if path in {"Clonedivers/ProcessMemorySampler.cs", "Clonedivers.Linux/LinuxForgeHost.cs",
                     "Clonedivers.Linux/LinuxSupport.cs"}:
             tests = [*tests, "Clonedivers.Tests/SessionMemoryTests.cs", "Clonedivers.Linux.Tests/Program.cs"]
+        extra = {
+            "Clonedivers/HellForgeRecovery.cs": "Clonedivers.Tests/ModeRollbackTests.cs",
+            "Clonedivers/DiscordRpcClient.cs": "Clonedivers.Tests/AccessibilityIntegrationTests.cs",
+            "Clonedivers/Ui/UiSoundEffects.cs": "Clonedivers.Tests/Milestone1CoreTests.cs",
+            "Clonedivers.ForgeBridge/BridgeSession.cs": "Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
+            "Clonedivers.ForgeBridge/PlayerCommands.cs": "Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
+        }.get(path)
+        if extra and extra not in tests:
+            tests = [*tests, extra]
         return CLIENT[path], tests
+    if path in {"forge-mods/cis-fleet/README.md", "forge-mods/cis-fleet/src/cis_fleet.lua",
+                "forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua", "forge-mods/cis-fleet/tests/fleet_test.lua"}:
+        return "W03 R02 R04", ["forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua",
+                               "forge-mods/cis-fleet/tests/fleet_test.lua"]
     if path.startswith("forge-mods/") and len(parts) >= 3 and parts[1] in COMPONENTS:
         folder = parts[1]
         if folder == "shared":
@@ -257,7 +275,7 @@ def describe(path: str) -> tuple[str, list[str]]:
         return COMPONENTS[folder], [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"]
     if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[23]\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
-    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r3[01]|empire-r(?:59|60))\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45)|empire-r(?:59|60|64|65))\.json", path):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
                 ".gitattributes", ".github/workflows/forge-packages.yml", "docs/STATUS.md",

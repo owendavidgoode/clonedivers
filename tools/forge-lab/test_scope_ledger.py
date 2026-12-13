@@ -72,6 +72,7 @@ class Scope(unittest.TestCase):
 
     def test_source_ownership(self):
         for bad in ("Clonedivers/NewFeature.cs", "Clonedivers/Resources/newgameplay.json",
+                    "Clonedivers/Resources/hellforge-clones-r43.json", "forge-mods/cis-fleet/src/new.lua",
                     "forge-mods/beta/thing.cpp", "tools/forge-lab/plugin.dll", "../archive"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 scope.describe(bad)
@@ -106,8 +107,15 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.chaos-invasions"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
-        self.assertEqual(len(data["packs"]["commandos"]["fromControl"]), 15)
-        self.assertEqual(len(data["packs"]["empire"]["fromControl"]), 1)
+        for mode, version, added, removed, digest in (
+            ("commandos", "2026.12.13-r45", 30, 30, "dcf2aec3dcc88f472882fe25a8fb6b47019c93fe383f9ab012a54ca909fb39a5"),
+            ("empire", "2026.12.13-r65", 6, 2, "bc26375a87657c4a088f8adaf762ce7f863aff3b569566db831b29a0de6c1732"),
+        ):
+            with self.subTest(mode=mode):
+                pack = data["packs"][mode]
+                self.assertEqual((pack["version"], pack["content"]), (version, digest))
+                self.assertEqual(len(pack["fromControl"]), added)
+                self.assertEqual(len(pack["removedSinceControl"]), removed)
 
     def test_integrated_packages_have_a_matching_owner_and_source_test(self):
         plan = scope.changed_content(self.versions, self.flags)["mods"]
