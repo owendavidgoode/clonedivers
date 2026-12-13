@@ -3064,13 +3064,15 @@ static int ChaosCloneWarsAirPacingActive(void)
             g_detected_mods_mode == CD_MODE_CLONES ||
             g_detected_mods_mode == CD_MODE_EMPIRE);
 }
-static void ChaosExpireD12CargoWindows(double now_age)
+static int ChaosExpireD12CargoWindows(double now_age)
 {
-    if (!isfinite(now_age)) return;
+    if (!isfinite(now_age)) return 0;
+    int changed=0;
     for (int f = 0; f < 3; ++f) {
         if (g_pending.active && g_pending.is_transport && g_pending.faction == f) continue;
         for (int k = 0; k < 2; ++k) {
             if (g_d12_cargo_slot_until[f][k] > 0.0 && now_age >= g_d12_cargo_slot_until[f][k]) {
+                changed=1;
                 unsigned rel_troops = g_d12_cargo_slot_troops[f][k];
                 g_d12_cargo_slot_until[f][k] = 0.0;
                 g_d12_cargo_slot_troops[f][k] = 0u;
@@ -3089,6 +3091,7 @@ static void ChaosExpireD12CargoWindows(double now_age)
             }
         }
     }
+    return changed;
 }
 static unsigned ChaosActiveGlobalCargoCalls(void)
 {
@@ -3110,11 +3113,15 @@ static int D12EffectiveRatioRoom(int native, const int known[3], const int possi
 }
 static int D12CanReserve(int faction){return CdAliasCanReserveD12(&g_owned_alias,faction,(unsigned)(config.total_cap<560?config.total_cap:560),(unsigned)(config.faction_cap<420?config.faction_cap:420));}
 #include "field_pressure.h"
-static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int* valid){
-    ChaosExpireD12CargoWindows(clock_state.age);
+static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int* valid,int* paired_walk){
+    int changed=ChaosExpireD12CargoWindows(clock_state.age);
     if(!g_em_snap.valid)return 560;
-    /* Keep the exact counts local to this potential calculation. Between
-     * margins callbacks can change the ledger, so never cache across calls. */
+    /* WALK and EM are adjacent. Only expiry can call out between them.
+     * A changed slot or a failed walk requires a complete recount. */
+    if(descriptors_only && paired_walk && *paired_walk>=0 && !changed){
+        if(valid)*valid=1;
+        return *paired_walk+2*(int)ChaosActiveGlobalCargoCalls();
+    }
     unsigned known[3];
     unsigned outstanding=CdAliasD12Counts(&g_owned_alias,known);
     if(outstanding>560u)return 560;
@@ -3129,6 +3136,7 @@ static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int*
         if(descriptors_only)debt+=2*(int)g_d12_cargo_calls[f];
     }
     if (valid) *valid=1;
+    if (!descriptors_only && paired_walk) *paired_walk=debt;
     if (detail) {detail->complete=1; detail->weight=debt;}
     return debt;
 }
@@ -3136,14 +3144,14 @@ static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int*
  * existing potential calculations still runs at its original use site. */
 static int D12UnseenPotential(int descriptors_only)
 {
-    return D12MeasuredPotential(descriptors_only,NULL,NULL);
+    return D12MeasuredPotential(descriptors_only,NULL,NULL,NULL);
 }
 
-static int D12ObservePotential(CdObservedRoom* row, int which)
+static int D12ObservePotential(CdObservedRoom* row, int which, int* paired_walk)
 {
     int valid=0;
     int result = D12MeasuredPotential(which==CD_P_EM,
-        row && which==CD_P_WALK ? &row->debt : NULL, row ? &valid : NULL);
+        row && which==CD_P_WALK ? &row->debt : NULL, row ? &valid : NULL, paired_walk);
     if (row && !valid) row->debt.complete=0;
     if (row && which==CD_P_EM) row->descriptors=result;
     if (row && which==CD_P_ROSTER) row->roster=result;
@@ -3224,11 +3232,13 @@ static int D12MeasuredRoom(uintptr_t gbase,uintptr_t director,int faction,CdObse
     int64_t reserved=0;for(int f=0;f<3;++f){if(g_tracker.reserved[f]<0 || g_tracker.reserved[f]>64)return 0;reserved+=g_tracker.reserved[f];}
     int include_queue=faction!=-2 && faction<3;int selected=faction>=3?faction-3:faction;
     int64_t promises=(include_queue?g_spawn_queue.count:0u)+reserved;
-    int64_t room=(int64_t)UK_MAX_WALKING_AI_CAP-g_em_snap.walking_ai_slots-D12ObservePotential(row,CD_P_WALK)-promises;
+    /* Stack-local pair only. Never reuse across the director roster read. */
+    int paired_walk=-1;
+    int64_t room=(int64_t)UK_MAX_WALKING_AI_CAP-g_em_snap.walking_ai_slots-D12ObservePotential(row,CD_P_WALK,&paired_walk)-promises;
     int64_t walking_margin=room;
     uint32_t floor=g_em_snap.gwnav_reserve?g_em_snap.gwnav_reserve:UK_EM_RESERVE_SLOTS;
-    int64_t em=(int64_t)g_em_snap.free_slots-floor-D12ObservePotential(row,CD_P_EM)-promises;
-    int64_t roster=(int64_t)ChaosDirectorRosterFreeSlots(director)-CHAOS_DIRECTOR_ROSTER_RESERVE-D12ObservePotential(row,CD_P_ROSTER)-promises;
+    int64_t em=(int64_t)g_em_snap.free_slots-floor-D12ObservePotential(row,CD_P_EM,&paired_walk)-promises;
+    int64_t roster=(int64_t)ChaosDirectorRosterFreeSlots(director)-CHAOS_DIRECTOR_ROSTER_RESERVE-D12ObservePotential(row,CD_P_ROSTER,NULL)-promises;
     int64_t life=(int64_t)config.mission_budget-g_d12_mission_issued-promises;
     if(em<room)room=em;if(roster<room)room=roster;if(life<room)room=life;
     if (row) row->status=CD_P_BAD_FAMILY;

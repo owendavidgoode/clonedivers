@@ -230,4 +230,36 @@ static void TestD12SpeciesSnapshot38(void){
  CHECK(g_em_snap.walking_family_valid && g_em_snap.walking_family[0]==0 && !g_d12_seen_native_mask);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
-static void TestD12Capacity38(void){TestD12AliasSnapshot38();TestD12SpeciesSnapshot38();TestD12CommitmentCounts38();TestD12CapacityDelayed38();TestD12CargoAndRefusal38();TestD12Mixed38(0);TestD12Mixed38(1);TestD12ScopeAndTick38();}
+/* Expiry may reenter the scheduler between walking and descriptor margins.
+ * The first pass skips the pending family. The second sees its release. */
+static unsigned expiry_logs38;
+static void ExpiryLog38(HfMod* mod,const char* format,...){
+ (void)mod;
+ if(strstr(format,"CHAOS_D12_CARGO_WINDOW_EXPIRED:")){
+    if(++expiry_logs38==1)g_pending.active=0;
+    else if(expiry_logs38==2)g_normal_uncertain[1]=3;
+ }
+}
+static void TestMarginExpiry38(void){
+ const HfApi* saved=hf;D12Setup38(60);
+ HfApi api=*hf;api.log=ExpiryLog38;hf=&api;
+ expiry_logs38=0;
+ g_pending.active=1;g_pending.is_transport=1;g_pending.faction=0;
+ for(int f=0;f<2;++f){
+    g_d12_cargo_calls[f]=1;g_d12_cargo_troops[f]=6;
+    g_d12_cargo_slot_troops[f][0]=6;g_d12_cargo_slot_until[f][0]=clock_state.age+1;
+ }
+ CdObservedRoom row={0};
+ uintptr_t game=(uintptr_t)g_arena_game,director=(uintptr_t)g_director_mem;
+ CHECK(D12MeasuredRoom(game,director,1,&row)>0);
+ CHECK(!expiry_logs38 && row.debt.complete && row.debt.weight==24 &&
+       row.descriptors==28 && row.roster==24);
+ clock_state.age+=1;
+ memset(&row,0,sizeof row);
+ CHECK(D12MeasuredRoom(game,director,1,&row)>0);
+ CHECK(expiry_logs38==2 && row.debt.complete && row.debt.weight==12 &&
+       row.descriptors==3 && row.roster==3);
+ g_normal_uncertain[1]=0;
+ memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
+static void TestD12Capacity38(void){TestMarginExpiry38();TestD12AliasSnapshot38();TestD12SpeciesSnapshot38();TestD12CommitmentCounts38();TestD12CapacityDelayed38();TestD12CargoAndRefusal38();TestD12Mixed38(0);TestD12Mixed38(1);TestD12ScopeAndTick38();}
