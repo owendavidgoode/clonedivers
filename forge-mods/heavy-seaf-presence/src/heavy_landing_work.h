@@ -10,6 +10,8 @@ struct HeavySiteSample {
     uint64_t begin, first_probe, last_probe, native, longest, dispatch_begin, end;
     unsigned checks, misses, nonfinite, nearby, accepted, peak_index;
     int invalid;
+    unsigned first, turn, recheck;
+    uint64_t age, generation;
 
     uint64_t Duration(uint64_t a, uint64_t b) {
         if (a == 0 || b < a) {
@@ -42,7 +44,7 @@ struct HeavySiteSample {
         if (checks) (void)Duration(last_probe, end);
         if (dispatch_begin) (void)Duration(checks ? last_probe : begin, dispatch_begin);
         if (dispatch_begin) (void)Duration(dispatch_begin, end);
-        if (accepted > 1 || (accepted != 0) != (dispatch_begin != 0) ||
+        if (accepted > 1 || recheck > accepted || (accepted > recheck) != (dispatch_begin != 0) ||
             checks != misses + nonfinite + nearby + accepted) invalid = 1;
     }
 
@@ -60,4 +62,95 @@ static inline uint64_t HeavySiteUs(uint64_t ticks, uint64_t frequency)
     return (ticks / frequency) * 1000000ULL + ((ticks % frequency) * 1000000ULL) / frequency;
 }
 
+/* These indices represent work still owed by a single existing squad.
+ * The cursor retains no engine references or previous search results.
+ * The wide profile has the center and 32 surrounding XY positions. The ordinary
+ * search has the center and 16 surrounding positions. Each has five heights. */
+enum { HEAVY_SITE_DEFER = 4, HEAVY_SITE_INVALIDATED = 5, HEAVY_SITE_RECHECK = 6 };
+enum { HEAVY_SITE_TURN_US = 2000 };
+
+struct HeavySitePoint {
+    unsigned ring, angle, height;
+};
+
+static inline HeavySitePoint HeavySiteAt(unsigned ordinal)
+{
+    const unsigned xy = ordinal / 5u;
+    return HeavySitePoint{xy ? 1u + (xy - 1u) / 8u : 0u, xy ? (xy - 1u) % 8u : 0u, ordinal % 5u};
+}
+
+/* Intermediate work has no catch-up. Use the same simulation time as the
+ * quarter-second service. The total cap also bounds very fast machines. */
+struct HeavySiteSurveyClock {
+    unsigned slices;
+    float last;
+
+    void Reset() { slices = 0; last = 0.0f; }
+
+    bool Allow(float elapsed) {
+        if (!(elapsed < 0.25f && elapsed - last >= 0.015f) || slices >= 12u) return false;
+        ++slices;
+        last = elapsed;
+        return true;
+    }
+};
+
+struct HeavySiteCursor {
+    uint64_t generation, started, last;
+    uint32_t owner, character, type;
+    unsigned next, limit, turns;
+    int squad;
+    bool wait_for_service;
+    bool provisional_used;
+
+    void Clear() {
+        const uint64_t version = generation + 1u;
+        *this = HeavySiteCursor{};
+        generation = version;
+    }
+
+    bool Pending() const { return limit && next < limit; }
+
+    // Only a search that an ordinary service has already started can
+    // advance between services. Leave its last possible miss to that service.
+    bool CanSurvey() const {
+        // A provisional hit spends the only extra query for this search.
+        // If validation fails, continue on scheduled turns only. This bounds
+        // the total at 85/165 distinct ordinals plus one optional recheck.
+        return Pending() && next > 0 && next + 1u < limit && !wait_for_service && !provisional_used;
+    }
+
+    bool Same(uint32_t host, uint32_t person, int index, uint32_t selection, bool wide) const {
+        return owner == host && character == person && squad == index && type == selection &&
+               limit == (wide ? 165u : 85u);
+    }
+
+    void BeginTurn(uint64_t now, uint32_t host, uint32_t person, int index, uint32_t selection, bool wide) {
+        if (!Pending() || !Same(host, person, index, selection, wide) || now < last) {
+            Clear();
+            owner = host;
+            character = person;
+            type = selection;
+            squad = index;
+            limit = wide ? 165u : 85u;
+            started = now;
+        }
+        wait_for_service = false;
+        last = now;
+        ++turns;
+    }
+};
+
+/* Do not start another query after the soft time limit. A query already
+ * executing cannot be preempted. A missing clock permits just one attempt.
+ * Never consume a saved allowance on a later turn. */
+static inline bool HeavySiteBudgetSpent(const HeavySiteSample& sample, uint64_t frequency, uint64_t now)
+{
+    if (!sample.checks) return false;
+    // Cheap exhaustive searches still finish this frame. The finite cursor
+    // bounds even a stopped timer. Never launch an extra probe on clock error.
+    if (sample.invalid || !frequency || !sample.begin ||
+        now < sample.begin) return true;
+    return HeavySiteUs(now - sample.begin, frequency) >= HEAVY_SITE_TURN_US;
+}
 #endif

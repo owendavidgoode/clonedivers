@@ -1059,7 +1059,16 @@ extern "C" int heavy_seaf_support_loaded(void)
     return g_support_scanned && g_support_count == 4;
 }
 
-static uint32_t WaveCallTypeFor(int support_squads)
+/* Independent ordinals for the current automatic squad and accepted manual
+ * follow-up. Service is serialized. A manual search that used its allowance
+ * owns the entire turn, even when it found no legal site. */
+static HeavySiteCursor g_wave_plan;
+static HeavySiteCursor g_manual_plan;
+static uint64_t g_wave_epoch;
+static bool HeavySiteCanContinue(bool manual, int squad);
+static bool HeavySiteSearchBusy;
+
+static uint32_t WaveCallTypeFor(int support_squads, uint32_t pending_type = 0u)
 {
     if (!support_squads) return 116u;
     if (g_support_count != 4 || !heavy_seaf_squads_ready()) return 116u;
@@ -1068,6 +1077,7 @@ static uint32_t WaveCallTypeFor(int support_squads)
         return CUSTOM_SQUAD_WAIT;
     }
     g_custom_cap_waiting = 0;
+    if (pending_type >= CUSTOM_SQUAD_BASE && pending_type < CUSTOM_SQUAD_BASE + 4u) return pending_type;
     g_rng ^= g_rng << 13;
     g_rng ^= g_rng >> 17;
     g_rng ^= g_rng << 5;
@@ -1778,11 +1788,25 @@ static int ResolveLivingHostMissionGround(uintptr_t game, uint32_t* out_owner, u
     return 1;
 }
 
-/* 0 sent, 1 the player is not on the ground yet, 2 this build's call-in code does not match, 3 no landing site. */
 /* The legacy breadcrumb clock can use a nominal fallback. A placement
  * sample requires an observed frequency, even when that fallback was used. */
+#ifdef HEAVY_SEAF_UNIT_TEST
+static uint64_t g_test_site_clock_us;
+#endif
+
+static uint64_t HeavySiteClock()
+{
+#ifdef HEAVY_SEAF_UNIT_TEST
+    if (g_test_site_clock_us) return g_test_site_clock_us;
+#endif
+    return HeavyNowQpc();
+}
+
 static uint64_t HeavySiteFrequency()
 {
+#ifdef HEAVY_SEAF_UNIT_TEST
+    if (g_test_site_clock_us) return 1000000ULL;
+#endif
     static const uint64_t measured = []() -> uint64_t {
         LARGE_INTEGER f;
         if (!QueryPerformanceFrequency(&f) || f.QuadPart <= 0) return 0;
@@ -1791,7 +1815,9 @@ static uint64_t HeavySiteFrequency()
     return measured;
 }
 
-static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* beacon, HeavySiteSample& sample)
+/* 0 sent, 1 waiting, 2 unsupported, 3 exhausted. Only a normal service
+ * can dispatch. Deferred and provisional results consume no reservations. */
+static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* beacon, HeavySiteSample& sample, bool survey = false)
 {
     static const unsigned char SEARCH[] = { 0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x48,0x8d,0x6c,0x24,0x80,0x48,0x81,0xec,0x80,0x01,0x00,0x00,0x48,0x8b,0x05,0xf2,0x30,0xf9,0x01 };
     static const unsigned char QUERY[] = { 0x48,0x8b,0xc4,0x48,0x89,0x58,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8d,0xa8,0x48,0xfe,0xff,0xff };
@@ -1848,15 +1874,28 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         int live_diff_rings = (g_api != NULL) ? cd_read_live_mission_difficulty(g_api->read, game) : 0;
         int cw_rings = (beacon == NULL && OptionsEffectiveCloneWars(live_diff_rings));
         const float* ringd = cw_rings ? ringd_cw : ringd_std;
-        int n_rings = cw_rings ? 5 : 3;
         typedef unsigned char (*SearchFn)(void*, uint32_t, const void*, float*, int);
         SearchFn search_fn = (SearchFn)(game + 0x6a8f00u);
 #ifdef HEAVY_SEAF_UNIT_TEST
         if (g_test_search_override) search_fn = g_test_search_override;
 #endif
-        for (ring = 0; ring < n_rings && !ok; ring++)
-        for (ang = 0; ang < (ring ? 8 : 1) && !ok; ang++)
-        for (hz = 0; hz < 5 && !ok; hz++) {
+        HeavySiteCursor& plan = beacon ? g_manual_plan : g_wave_plan;
+        if (!HeavySiteCanContinue(beacon != NULL, squad)) return HEAVY_SITE_INVALIDATED;
+        const ULONGLONG started = HeavyNowMs();
+        if (survey && (!plan.CanSurvey() || started < plan.last ||
+                       !plan.Same(owner, character, squad, call_type, cw_rings != 0)))
+            return HEAVY_SITE_INVALIDATED;
+        plan.BeginTurn(started, owner, character, squad, call_type, cw_rings != 0);
+        const uint64_t version = plan.generation;
+        sample.first = plan.next;
+        sample.turn = plan.turns;
+        sample.age = plan.last - plan.started;
+        sample.generation = version;
+        while (plan.Pending() && !ok) {
+            const HeavySitePoint candidate = HeavySiteAt(plan.next);
+            ring = (int)candidate.ring;
+            ang = (int)candidate.angle;
+            hz = (int)candidate.height;
             float o[3];
             o[0] = origin[0] + ringd[ring] * cosf((float)ang * 0.7853982f);
             o[1] = origin[1] + ringd[ring] * sinf((float)ang * 0.7853982f);
@@ -1873,15 +1912,37 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
             memcpy(src + 16, o, 12);
             memcpy(src + 28, &invalid, 4);
             memcpy(approach, o, 12);
-            const uint64_t before = HeavyNowQpc();
+            const uint64_t before = HeavySiteClock();
             const bool found = search_fn(mgr_copy, 0, src, approach, 1) != 0;
-            const uint64_t after = HeavyNowQpc();
+            const uint64_t after = HeavySiteClock();
             const bool finite = found && Finite3(approach) && Finite3((const float*)(controller + 0x650));
             const bool separate = finite && FarFromWave((const float*)(controller + 0x650));
             sample.Probe(before, after, found, finite, separate);
+            if (plan.generation != version || !HeavySiteCanContinue(beacon != NULL, squad))
+                return HEAVY_SITE_INVALIDATED;
+            if (survey && separate) {
+                // Only the ordinal is retained. Re-test with a fresh origin
+                // and the normal service's full checks before any action.
+                plan.provisional_used = true;
+                plan.wait_for_service = true;
+                sample.recheck = 1;
+                return HEAVY_SITE_RECHECK;
+            }
+            ++plan.next;
+            if (survey && plan.next + 1u >= plan.limit) return HEAVY_SITE_DEFER;
             if (separate) ok = 1;
+            else if (plan.Pending() && HeavySiteBudgetSpent(sample, HeavySiteFrequency(), HeavySiteClock()))
+                return HEAVY_SITE_DEFER;
+        }
+        if (ok) {
+            uint32_t host_now = 0, actor_now = 0;
+            if (!ResolveLivingHostMissionGround(game, &host_now, &actor_now, NULL) ||
+                host_now != owner || actor_now != character || plan.generation != version ||
+                !HeavySiteCanContinue(beacon != NULL, squad))
+                return HEAVY_SITE_INVALIDATED;
         }
     }
+    if (survey) return HEAVY_SITE_INVALIDATED;
     if (!ok) return 3;
     memcpy(g_last_seaf_landing, controller + 0x650, 12);
     g_have_last_seaf_landing = 1;
@@ -1890,7 +1951,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
     memcpy(front + 0x3a4, &character, 4);
     memcpy(front + 0x3b4, &invalid, 4);
     memcpy(front + 0x3f8, &invalid, 4);
-    sample.dispatch_begin = HeavyNowQpc();
+    sample.dispatch_begin = HeavySiteClock();
     if (call_type >= CUSTOM_SQUAD_BASE) {
         if (!heavy_seaf_spawn_squad(call_type - CUSTOM_SQUAD_BASE, (const float*)(controller + 0x650))) return 1;
     } else {
@@ -1930,27 +1991,39 @@ static void ReportHeavySite(const HeavySiteSample& sample, int squad, int rc,
     if (g_site_reports < 64) ++g_site_reports;
     const auto micros = [](uint64_t ticks) { return (unsigned long long)HeavySiteUs(ticks, HeavySiteFrequency()); };
     Log("SEAF_SITE: lane=%s squad=%d rc=%d valid=%d probes=%u miss=%u bad=%u near=%u hit=%u "
-        "total_us=%llu search_us=%llu probe_us=%llu worst_us=%llu worst_at=%u dispatch_us=%llu other_us=%llu",
+        "total_us=%llu search_us=%llu probe_us=%llu worst_us=%llu worst_at=%u dispatch_us=%llu other_us=%llu "
+        "first=%u turn=%u age_ms=%llu version=%llu",
         manual ? "manual" : "wave", squad + 1, rc, !sample.invalid && HeavySiteFrequency() != 0, sample.checks,
         sample.misses, sample.nonfinite, sample.nearby, sample.accepted, micros(sample.Wall()),
         micros(sample.Search()), micros(sample.native), micros(sample.longest), sample.peak_index,
-        micros(sample.Dispatch()), micros(sample.Outside()));
+        micros(sample.Dispatch()), micros(sample.Outside()), sample.first, sample.turn,
+        (unsigned long long)sample.age, (unsigned long long)sample.generation);
 }
 
 /* Logs a call-in that held the game thread long enough to be felt as a hitch. */
-static int TimedCallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* beacon)
+static int TimedCallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* beacon, int* used = NULL, bool survey = false)
 {
+    if (used) *used = 0;
+    if (HeavySiteSearchBusy) return HEAVY_SITE_DEFER;
+    HeavySiteSearchBusy = true;
     ULONGLONG at = GetTickCount64();
     HeavySiteSample sample = {};
     sample.invalid = HeavySiteFrequency() == 0;
-    sample.begin = HeavyNowQpc();
-    const int rc = CallSeaf(game, squad, call_type, beacon, sample);
-    sample.Finish(HeavyNowQpc());
+    sample.begin = HeavySiteClock();
+    const int rc = CallSeaf(game, squad, call_type, beacon, sample, survey);
+    sample.Finish(HeavySiteClock());
+    if (used) *used = sample.checks > 0;
+    HeavySiteCursor& plan = beacon ? g_manual_plan : g_wave_plan;
+    if (rc != HEAVY_SITE_DEFER && rc != HEAVY_SITE_RECHECK && (rc != 1 || sample.checks)) plan.Clear();
+    HeavySiteSearchBusy = false;
     ULONGLONG took = GetTickCount64() - at;
     ReportHeavySite(sample, squad, rc, beacon != NULL, took);
     if (took >= 200)
         Log("SEAF call-in: squad %d took %llu ms (%s)", squad + 1, (unsigned long long)took,
-            rc == 0 ? "sent" : rc == 1 ? "not on the ground yet" : rc == 2 ? "call-in code mismatch" : "no landing site");
+            rc == 0 ? "sent" : rc == 1 ? "not on the ground yet" : rc == 2 ? "call-in code mismatch" :
+            rc == HEAVY_SITE_DEFER ? "search pending" :
+            rc == HEAVY_SITE_RECHECK ? "site to recheck" :
+            rc == HEAVY_SITE_INVALIDATED ? "inactive request" : "no landing site");
     return rc;
 }
 
@@ -2075,6 +2148,8 @@ static const ULONGLONG kHeavyCallWindowMs = 90000ULL;
  * Never reset the stamp based on an arbitrary incoming low update. */
 static void HeavyResetCallSession(void)
 {
+    g_wave_plan.Clear();
+    g_manual_plan.Clear();
     g_call_seen=HeavyCallSeen{};
     g_call_floor=g_call_event=g_call_started=0;
     g_call_thrower=g_call_waiting=0;
@@ -2085,6 +2160,7 @@ static void HeavyResetCallSession(void)
 
 static void HeavyBeginCall(const HeavyQueuedCall& call)
 {
+    g_manual_plan.Clear();
     g_call_started=call.started;
     g_call_event=call.stamp;
     g_call_thrower=call.thrower;
@@ -2096,6 +2172,7 @@ static void HeavyBeginCall(const HeavyQueuedCall& call)
 
 static void HeavyEndCall(const char* reason)
 {
+    g_manual_plan.Clear();
     if (g_have_beacon && g_call_left && reason)
         Log("SEAF Reinforcement: %s; abandoning %d unissued follow-up(s)",reason,g_call_left);
     g_have_beacon = g_call_left = g_call_k = 0;
@@ -2152,6 +2229,11 @@ static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
     if (stamp<g_call_floor) return;
     const int entering=e->to==HF_STATE_MISSION;
     if (entering && g_call_exited && stamp==g_call_floor) return;
+    if (!entering || stamp != g_call_floor) {
+        ++g_wave_epoch;
+        g_wave_plan.Clear();
+        g_manual_plan.Clear();
+    }
     while (g_have_beacon && (g_call_event<stamp || (!entering && g_call_event==stamp)))
         HeavyEndCall("mission changed");
     /* Endpoint is inclusive on entry and exclusive on exit, even at UINT64_MAX. */
@@ -2215,6 +2297,16 @@ static void OnCallIn(HfMod* mod, const HfEventInfo* event, void* user)
     Log("SEAF Reinforcement: wave of 3 at the beacon");
 }
 
+static bool HeavySiteCanContinue(bool manual, int squad)
+{
+    if (!g_api || !g_api->game_state || g_api->game_state(g_mod) != HF_STATE_MISSION ||
+        !HeavyIsHostOrSolo()) return false;
+    if (!manual) return true;
+    const ULONGLONG now = HeavyNowMs();
+    return g_call_dispatching && g_have_beacon && g_call_k == squad && g_call_left > 0 &&
+           now >= g_call_started && now - g_call_started < kHeavyCallWindowMs;
+}
+
 /* One original dispatch entry, one reservation. A stall before dispatch
  * consumes neither a squad nor an automatic-service opportunity. */
 static int HeavyTryFollowup(ULONGLONG now,uintptr_t game,int admitted,int support)
@@ -2226,19 +2318,25 @@ static int HeavyTryFollowup(ULONGLONG now,uintptr_t game,int admitted,int suppor
         HeavyEndCall("field ceiling or safety gate");
         return 0;
     }
-    const uint32_t call_type=WaveCallTypeFor(support);
+    const uint32_t call_type=WaveCallTypeFor(support, g_manual_plan.type);
     const uint64_t update=g_call_event;
     const uint32_t thrower=g_call_thrower;
     g_have_last_seaf_landing=0;
     g_call_dispatching=1;
-    int rc=TimedCallSeaf(game,g_call_k,call_type,g_beacon);
+    int spent = 0;
+    int rc=TimedCallSeaf(game,g_call_k,call_type,g_beacon,&spent);
     g_call_dispatching=0;
     if (!g_have_beacon || g_call_event!=update || g_call_thrower!=thrower) return 1;
     if (!HeavyIsHostOrSolo() || g_api->game_state(g_mod)!=HF_STATE_MISSION) {
         HeavyAbandonCalls("inactive owner");
         return 1;
     }
-    if (rc==1) return 0; /* No invocation. Wait for a valid host or squad. */
+    if (rc == HEAVY_SITE_DEFER) return 1;
+    if (rc == HEAVY_SITE_INVALIDATED) {
+        HeavyExpireCall(HeavyNowMs());
+        return 1;
+    }
+    if (rc == 1) return spent; /* A pre-search wait leaves the service available. */
     if (rc!=0 && rc!=3) {
         HeavyAbandonCalls("unsupported call-in");
         return 0;
@@ -2253,7 +2351,34 @@ static int HeavyTryFollowup(ULONGLONG now,uintptr_t game,int admitted,int suppor
         Log("SEAF Reinforcement wave squad %d of 3 (%s)",g_call_k,call_type==116u?"regular SEAF":"SEAF support squad");
     else Log("SEAF Reinforcement: no landing site for squad %d",g_call_k);
     if (!g_call_left) HeavyEndCall(NULL);
-    return rc==0;
+    return rc==0 || spent;
+}
+
+/* Advance only the rejected part of an already started search. No
+ * replenishment, capacity reconciliation or call is allowed here. The
+ * regular service retains the final miss, validates capacity, picks the
+ * active roster and re-queries any promising ordinal before committing. */
+static void HeavySurveyPending(int remaining, int squad)
+{
+    if (HeavySiteSearchBusy || g_call_dispatching) return;
+    const bool manual = g_have_beacon != 0;
+    HeavySiteCursor& plan = manual ? g_manual_plan : g_wave_plan;
+    if (!plan.CanSurvey()) return;
+    if (manual ? (g_call_left <= 0 || g_call_k != plan.squad)
+               : (remaining <= 0 || squad != plan.squad)) return;
+    const uintptr_t game = g_api->module_base("game.dll", NULL);
+    if (!game) return;
+    if (!manual) {
+        const int diff = cd_read_live_mission_difficulty(g_api->read, game);
+        int cw = 0, enabled = 0, squads = 1, interval = 120000, ceiling = 24;
+        OptionsResolveForDifficulty(diff, &cw, &enabled, &squads, &interval, &ceiling);
+        if (!enabled) return;
+    }
+    const uint64_t version = plan.generation;
+    if (manual) g_call_dispatching = 1;
+    const int rc = TimedCallSeaf(game, plan.squad, plan.type, manual ? g_beacon : NULL, NULL, true);
+    if (manual) g_call_dispatching = 0;
+    if (version == plan.generation && rc != HEAVY_SITE_DEFER) plan.wait_for_service = true;
 }
 
 static HeavyLandingGate g_landing_gate;
@@ -2285,13 +2410,22 @@ static void Tick(HfMod* mod, float dt, void* user)
     /* Authority and world boundaries cannot wait for a director interval.
      * Local queues may already exist before the first director service. */
     static int active_last_frame;
+    static uint64_t current_wave_epoch;
     const int active = state == HF_STATE_MISSION && HeavyIsHostOrSolo();
+    if (g_wave_epoch != current_wave_epoch) {
+        current_wave_epoch = g_wave_epoch;
+        mission_at = next_wave = 0;
+        armed = tries = wave_left = wave_held = 0;
+        g_wave_plan.Clear();
+        HeavyLandingGateReset(&g_landing_gate);
+    }
     if (!active && (active_last_frame || was_host || g_have_beacon || g_call_left ||
                     g_inflight_last_living >= 0 || InterlockedCompareExchange(&g_seaf_cull_urgent,0,0))) {
         const int demoted = state == HF_STATE_MISSION && was_host;
         mission_at = next_wave = 0;
         armed = tries = wave_left = wave_held = was_host = 0;
         HeavyAbandonCalls("inactive owner");
+        g_wave_plan.Clear();
         g_wave_sites = g_have_last_seaf_landing = 0;
         HeavyLandingGateReset(&g_landing_gate);
         HeavyClearInflightSeaf();
@@ -2317,8 +2451,16 @@ static void Tick(HfMod* mod, float dt, void* user)
         }
     }
     HeavyLaatCombatTick(mod, dt, state);
+    static HeavySiteSurveyClock survey_clock;
     acc += dt;
-    if (acc < (state == HF_STATE_MISSION ? 0.25f : 2.0f)) return;
+    if (acc < (state == HF_STATE_MISSION ? 0.25f : 2.0f)) {
+        if (active && armed && was_host && !drop_stop &&
+            (g_have_beacon ? g_manual_plan.CanSurvey() : g_wave_plan.CanSurvey()) &&
+            survey_clock.Allow(acc))
+            HeavySurveyPending(wave_left, squad_k);
+        return;
+    }
+    survey_clock.Reset();
     acc = 0.0f;
     PrepareCallIn();
     now = HeavyNowMs();
@@ -2333,6 +2475,7 @@ static void Tick(HfMod* mod, float dt, void* user)
             squad_k = 0;
             sent = 0;
             g_site_reports = 0;
+            g_wave_plan.Clear();
             drop_stop = 0;
             said_site = 0;
             wave_held = 0;
@@ -2387,6 +2530,7 @@ static void Tick(HfMod* mod, float dt, void* user)
              * A committed follow-up defers the automatic wave one service tick.
              * Its deadline, requested squad count, landing gate and caps stay intact. */
             if (g_have_beacon && (drop_stop || (!armed && tries>=8))) HeavyAbandonCalls("service unavailable");
+            if (!eff_constant || drop_stop || !armed || gate != 1) g_wave_plan.Clear();
             const int used_turn=armed && !drop_stop && game!=0 &&
                 HeavyTryFollowup(now,game,bot_admit_ok,eff_support_squads);
             if (!used_turn && armed && !drop_stop && game != 0 && eff_constant && gate == 1) {
@@ -2405,6 +2549,7 @@ static void Tick(HfMod* mod, float dt, void* user)
                             Log("SEAF field down to %d/%d living troops (walking_ai=%u); waves resume",
                                 living_seaf, eff_ceiling, walking_ai);
                         }
+                        g_wave_plan.Clear();
                         wave_left = eff_squads;
                         waves++;
                         squad_k = 0;
@@ -2414,9 +2559,11 @@ static void Tick(HfMod* mod, float dt, void* user)
                 if (wave_left > 0) {
                     if (!bot_admit_ok) {
                         wave_left = 0;
+                        g_wave_plan.Clear();
                         next_wave = now + 4000ULL;
                     } else {
-                        uint32_t call_type = eff_clone_wars ? 116u : WaveCallTypeFor(eff_support_squads);
+                        uint32_t call_type = eff_clone_wars ? 116u :
+                            WaveCallTypeFor(eff_support_squads, g_wave_plan.type);
                         g_have_last_seaf_landing = 0;
                         rc = TimedCallSeaf(game, squad_k, call_type, NULL);
                         if (rc == 0) {
@@ -2727,7 +2874,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.23: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.24: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

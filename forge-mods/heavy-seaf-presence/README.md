@@ -1,4 +1,13 @@
-Heavy SEAF Presence 1.2.0-clonedivers.23 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.24 (SDK20 candidate)
+
+Shuttle landing searches now yield after a miss takes the current search
+turn to 2 ms. A single terrain query can still exceed this time. Cheap
+searches can finish in one turn. A pending search can advance between
+director turns, but only a regular turn can send a shuttle. The director
+checks a provisional site again against the current host and admission
+conditions. At most one repeat query is allowed per search. Each turn uses
+the current position and keeps no terrain result or engine object.
+A changed host, mission or request cannot inherit a saved search.
 
 A returning host now discards delayed squad notifications from the previous
 mission. The inbox keeps the newest 512 entries in order and drains without

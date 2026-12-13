@@ -164,6 +164,7 @@ static __attribute__((noinline)) void poison_stack(void)
 }
 
 /* Synthetic placement responses. A negative index means every point misses. */
+static unsigned test_probe_us = 500;
 static int test_landing_success;
 static unsigned test_landing_n;
 static float test_landing_points[165][3];
@@ -171,6 +172,7 @@ static float test_landing_points[165][3];
 static unsigned char test_landing_response(void* mgr_copy, uint32_t zero, const void* src, float* approach, int flag)
 {
     const unsigned n = test_landing_n++;
+    if (g_test_site_clock_us) g_test_site_clock_us += test_probe_us;
     if (n < 165u) memcpy(test_landing_points[n], approach, sizeof test_landing_points[n]);
     if (test_landing_success == -2 && n == 1u) {
         approach[0] = NAN;
@@ -232,6 +234,411 @@ static void verify_landing_order(unsigned sites, int wide)
               fabsf(test_landing_points[i][2] - (origin[2] + heights[i % 5u])) < .002f,
               "stationary wave preserves candidate and height order");
     }
+}
+
+static int test_site_action;
+static int test_nested_request;
+static unsigned char test_site_event(void* mgr_copy, uint32_t zero, const void* src, float* approach, int flag)
+{
+    const unsigned char found = test_landing_response(mgr_copy, zero, src, approach, flag);
+    if (test_site_action == 1) g_mock_role = HF_SESSION_JOINER;
+    if (test_site_action == 2) g_test_now_ms_override = g_call_started + kHeavyCallWindowMs;
+    if (test_site_action == 3) g_wave_plan.Clear();
+    if (test_site_action == 4) {
+        test_site_action = 0;
+        test_nested_request = TimedCallSeaf(g_fake_game, 0, 116u, NULL);
+    }
+    if (test_site_action == 5) g_mock_player_life = 2u;
+    return found;
+}
+
+static void test_site_reset(int desired)
+{
+    // Exactly four 500 us misses in the standard deferred-search fixture.
+    // Use a deterministic clock rather than relying on processor speed.
+    g_test_site_clock_us = 1000000u;
+    test_probe_us = 500;
+    g_test_search_override = test_landing_response;
+    test_landing_n = 0;
+    test_landing_success = desired;
+    test_site_action = 0;
+    test_nested_request = 0;
+    g_wave_plan.Clear();
+    g_manual_plan.Clear();
+    g_wave_sites = 0;
+    g_have_last_seaf_landing = 0;
+}
+
+static void verify_site_allowance()
+{
+    HeavySiteSample sample = {};
+    sample.begin = 40000;
+    CHECK(!HeavySiteBudgetSpent(sample,1000000,45000), "a new turn permits a single indivisible probe");
+    sample.checks = 1;
+    CHECK(!HeavySiteBudgetSpent(sample,1000000,41999), "fast miss can continue");
+    CHECK(HeavySiteBudgetSpent(sample,1000000,42000), "two millisecond threshold is inclusive");
+    CHECK(HeavySiteBudgetSpent(sample,1000000,240000), "one slow candidate stops the turn");
+    CHECK(HeavySiteBudgetSpent(sample,0,40100), "missing frequency stops extra probes");
+    CHECK(HeavySiteBudgetSpent(sample,1000000,39999), "clock inversion stops extra probes");
+    sample.invalid = 1;
+    CHECK(HeavySiteBudgetSpent(sample,1000000,40100), "invalid measurement cannot expand work");
+    sample.invalid = 0;
+    sample.checks = 4;
+    CHECK(!HeavySiteBudgetSpent(sample,1000000,40001), "four cheap misses do not delay the next candidate");
+    HeavySiteCursor trial = {};
+    trial.BeginTurn(1000, 10, 20, 0, 116, true);
+    trial.next = 12;
+    const uint64_t g = trial.generation;
+    trial.BeginTurn(1250, 10, 20, 0, 116, true);
+    CHECK(trial.next == 12 && trial.turns == 2 && trial.started == 1000 && trial.generation == g,
+          "the same squad resumes its ordinal and start time");
+    trial.BeginTurn(1500, 11, 20, 0, 116, true);
+    CHECK(!trial.next && trial.turns == 1 && trial.generation != g, "different owner starts fresh");
+    trial.next = 4;
+    trial.BeginTurn(1750, 11, 21, 0, 116, true);
+    CHECK(!trial.next && trial.started == 1750, "replacement character cannot inherit work");
+    trial.next = 9;
+    trial.BeginTurn(2000, 11, 21, 1, 116, true);
+    CHECK(!trial.next && trial.squad == 1, "different squad cannot inherit work");
+    trial.next = 8;
+    trial.BeginTurn(2250, 11, 21, 1, 116, false);
+    CHECK(!trial.next && trial.limit == 85u, "search profile change starts at the center");
+    trial.next = 7;
+    trial.BeginTurn(2500, 11, 21, 1, CUSTOM_SQUAD_BASE, false);
+    CHECK(!trial.next && trial.type == CUSTOM_SQUAD_BASE, "different roster resets the sweep");
+    trial.next = 9;
+    trial.BeginTurn(2499, 11, 21, 1, CUSTOM_SQUAD_BASE, false);
+    CHECK(!trial.next && trial.started == 2499, "a clock discontinuity retires the ordinal");
+    trial.Clear();
+    CHECK(!trial.Pending() && !trial.next && !trial.type && !trial.started, "cleared plan retains no identity");
+}
+
+static void verify_adaptive_slices()
+{
+    const unsigned before = g_activate_calls;
+    const ULONGLONG prior = g_test_now_ms_override;
+    test_site_reset(-1);
+    test_probe_us = 7;
+    CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == 3 &&
+          test_landing_n == 165u && g_last_site_sample.Search() == 1155 &&
+          !g_wave_plan.Pending(), "cheap exhaustive misses finish on the initial service");
+    verify_landing_order(165u,1);
+    test_site_reset(164);
+    test_probe_us = 10;
+    CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == 0 &&
+          test_landing_n == 165u && g_activate_calls == before+1u &&
+          !g_wave_plan.Pending(), "fast last candidate dispatches without an arbitrary four-probe wait");
+
+    // Closed case retained aggregate probe cost and peak only. This is one
+    // synthetic distribution with the same sum, peak position and hit index.
+    test_site_reset(25);
+    uint64_t total = 0, longest = 0;
+    HeavySiteSurveyClock clock = {};
+    float elapsed = .25f;
+    for (unsigned i = 0; i < 26; ++i) {
+        test_probe_us = i == 4u ? 137972u : (i == 0u ? 62969u : 62958u);
+        if (elapsed >= .25f) {
+            elapsed = 0;
+            clock.Reset();
+            CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == HEAVY_SITE_DEFER,
+                  "slow miss defers a squad without consuming it");
+        } else {
+            CHECK(clock.Allow(elapsed), "intermediate probe follows the regular update clock");
+            HeavySurveyPending(1,0);
+        }
+        CHECK(test_landing_n == i + 1u && g_last_site_sample.first == i &&
+              !g_last_site_sample.invalid && g_last_site_sample.checks == 1 &&
+              !g_wave_sites && !g_have_last_seaf_landing && g_activate_calls == before+1u,
+              "one indivisible slow probe per update, no intervening dispatch");
+        const uint64_t cost = g_last_site_sample.Search();
+        if (cost > longest) longest = cost;
+        total += cost;
+        // Model a 16 ms game frame plus the cost of this query.
+        elapsed += .016f + (float)cost / 1000000.f;
+        g_test_now_ms_override += 16u + cost / 1000u;
+    }
+    CHECK(total == 1711933 && longest == 137972 && g_wave_plan.wait_for_service &&
+          g_wave_plan.next == 25u, "aggregate-shaped slow trace is split, pending revalidation");
+    verify_landing_order(26,1);
+    while (elapsed < .25f) {
+        if (clock.Allow(elapsed)) HeavySurveyPending(1,0);
+        elapsed += .016f;
+        g_test_now_ms_override += 16u;
+    }
+    CHECK(test_landing_n == 26u, "parked site cannot consume another early update");
+    test_landing_success = 26;
+    CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL) == 0 && test_landing_n == 27 &&
+          g_activate_calls == before+2u && !g_wave_plan.Pending() &&
+          !memcmp(test_landing_points[25], test_landing_points[26], 3*sizeof(float)),
+          "regular service rechecks exactly one provisional hit and commits exactly once");
+
+    // A candidate that evaporates at revalidation cannot keep forcing
+    // paired probes. Exhaust the tail without accepting a second survey.
+    test_site_reset(4);
+    CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL) == HEAVY_SITE_DEFER, "start failed validation case");
+    HeavySurveyPending(1,0);
+    CHECK(test_landing_n == 5 && g_wave_plan.wait_for_service, "one pending recheck");
+    int rc = HEAVY_SITE_DEFER;
+    for (unsigned i=0; i<165u && rc==HEAVY_SITE_DEFER; ++i) {
+        const unsigned was = test_landing_n;
+        HeavySurveyPending(1,0);
+        CHECK(test_landing_n == was, "never survey another successful position twice");
+        rc = TimedCallSeaf(g_fake_game,0,116u,NULL);
+    }
+    CHECK(rc == 3 && test_landing_n == 166 && !g_wave_plan.Pending() &&
+          g_activate_calls==before+2u, "finite 165 plus one validation even with a disappearing hit");
+    g_activate_calls = before;
+    g_test_now_ms_override = prior;
+    test_site_reset(-1);
+}
+
+static void verify_stationary_wave(int hit)
+{
+    const unsigned prior = g_activate_calls;
+    const unsigned expected = hit < 0 ? 165u : (unsigned)hit + 1u;
+    test_site_reset(hit);
+    for (unsigned turn = 0; turn < 165u; ++turn) {
+        const unsigned previous = test_landing_n;
+        int used = 0;
+        const int rc = TimedCallSeaf(g_fake_game, 0, 116u, NULL, &used);
+        CHECK(used && test_landing_n > previous && test_landing_n <= previous + 4, "bounded progress");
+        CHECK(g_last_site_sample.first == previous && g_last_site_sample.turn == turn + 1u &&
+              g_last_site_sample.checks == test_landing_n - previous, "reported turn and ordinal");
+        if (test_landing_n < expected) {
+            CHECK(rc == HEAVY_SITE_DEFER && g_wave_plan.Pending() && g_wave_plan.next == test_landing_n &&
+                  !g_wave_sites && !g_have_last_seaf_landing && g_activate_calls == prior,
+                  "a deferred search has no landing, reservation or dispatch");
+            g_test_now_ms_override += 250;
+            continue;
+        }
+        CHECK(rc == (hit < 0 ? 3 : 0) && !g_wave_plan.Pending(), "terminal result after final tested candidate");
+        break;
+    }
+    CHECK(g_activate_calls == prior + (hit >= 0 ? 1u : 0u), "exactly one dispatch for a legal site");
+    verify_landing_order(expected, 1);
+}
+
+static void verify_moving_wave()
+{
+    const unsigned prior = g_activate_calls;
+    float saved[3];
+    memcpy(saved, g_transform_rows + 1u * 0xA4u, sizeof saved);
+    test_site_reset(164);
+    for (unsigned i = 0; i < 165u && test_landing_n < 165u; ++i) {
+        const unsigned first = test_landing_n;
+        const float shift = (i % 5u == 2u ? 300.0f : 0.0f) + (float)i;
+        float pos[3] = {saved[0] + shift, saved[1], saved[2]};
+        memcpy(g_transform_rows + 1u * 0xA4u, pos, sizeof pos);
+        g_test_now_ms_override += 250;
+        int rc = TimedCallSeaf(g_fake_game,0,116u,NULL);
+        CHECK(test_landing_n > first && test_landing_n <= first + 4u && g_last_site_sample.first == first,
+              "motion and teleports do not starve the tail of the sequence");
+        CHECK(rc == (test_landing_n < 165u ? HEAVY_SITE_DEFER : 0),
+              "only the final legal point commits the moving wave");
+        /* Normalize each observed origin before checking every ordinal. */
+        for (unsigned j = first; j < test_landing_n && j < 165u; ++j)
+            test_landing_points[j][0] -= shift;
+    }
+    memcpy(g_transform_rows + 1u * 0xA4u, saved, sizeof saved);
+    verify_landing_order(165u, 1);
+    CHECK(g_activate_calls == prior + 1 && !g_wave_plan.Pending(), "single moving dispatch");
+}
+
+static void verify_queued_calls()
+{
+    HeavyResetCallSession();
+    HeavyClearInflightSeaf();
+    test_site_reset(-1);
+    const unsigned prior = g_activate_calls;
+    const uint32_t previous_type = g_call_type;
+    g_call_type = 2001u;
+    const ULONGLONG began = g_test_now_ms_override;
+    HfStratagemEvent msg = {};
+    msg.info.kind = HF_ON_STRATAGEM;
+    msg.info.size = sizeof msg;
+    msg.info.update = 771;
+    msg.type = g_call_type;
+    for (unsigned owner = 1; owner <= 5; ++owner) {
+        msg.thrower = owner * 10u;
+        msg.position[0] = 1000.0f * (float)owner;
+        OnCallIn(g_mod,&msg.info,NULL);
+        OnCallIn(g_mod,&msg.info,NULL);
+    }
+    CHECK(g_call_thrower == 10u && g_call_waiting == 3u, "one player per queue entry, full queue is bounded");
+    for (unsigned owner = 1; owner <= 4; ++owner) {
+        CHECK(g_call_thrower == owner * 10u && g_call_started == began && g_call_left == 2 &&
+              !g_manual_plan.Pending(), "FIFO retains original player time without inheriting a cursor");
+        test_landing_n = 0;
+        test_landing_success = -1;
+        g_test_now_ms_override += 250;
+        CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,0) && g_manual_plan.Pending(),
+              "first misses leave both slots intact");
+        const unsigned next = g_manual_plan.next;
+        msg.thrower = owner * 10u;
+        msg.position[0] = 1000.0f * (float)owner;
+        OnCallIn(g_mod,&msg.info,NULL);
+        CHECK(g_manual_plan.next == next && g_call_waiting == 4u - owner && g_call_started == began,
+              "same-timestamp replay cannot alter deferred state");
+        for (unsigned slot = 0; slot < 2; ++slot) {
+            test_landing_success = (int)test_landing_n;
+            g_test_now_ms_override += 250;
+            g_replay_call = &msg;
+            CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,0), "legal queued follow-up");
+            g_replay_call = NULL;
+            CHECK(g_activate_calls == prior + (owner-1)*2u + slot + 1u && !g_manual_plan.Pending(),
+                  "single commitment even when another notification arrives during dispatch");
+        }
+    }
+    CHECK(!g_have_beacon && !g_call_waiting && !g_call_left && g_activate_calls == prior + 8,
+          "all admitted player calls drain once");
+    g_call_type = previous_type;
+    HeavyResetCallSession();
+    HeavyClearInflightSeaf();
+}
+
+static void verify_between_services()
+{
+    const unsigned before = g_activate_calls;
+    const unsigned reports = g_site_reports;
+    const ULONGLONG save_time = g_test_now_ms_override;
+    HeavyResetCallSession();
+    HeavyClearInflightSeaf();
+    const int rates[] = {30, 60, 120, 240, 500};
+    for (int fps : rates) {
+        HeavySiteSurveyClock clock = {};
+        unsigned slices = 0;
+        for (int frame = 1; frame <= fps/4+1; ++frame) {
+            const float elapsed = (float)frame/(float)fps;
+            const float prior = clock.last;
+            if (clock.Allow(elapsed)) {
+                ++slices;
+                CHECK(elapsed - prior >= .015f && elapsed < .25f, "an early update cannot coincide with service");
+                CHECK(!clock.Allow(elapsed), "a delayed update cannot accumulate catch-up probes");
+            }
+        }
+        CHECK(slices <= 12 && slices == (fps == 30 ? 7u : 12u), "bounded budget across frame rates");
+        clock.Reset();
+        CHECK(clock.last == 0.f && !clock.slices && !clock.Allow(.01f) && clock.Allow(.21f) &&
+              !clock.Allow(.2101f) && !clock.Allow(.18f) && !clock.Allow(.25f) && !clock.Allow(NAN),
+              "late, regressed, missing and scheduled frames add no catch-up");
+    }
+    // Every possible survey hit, the last candidate and total exhaustion.
+    // At 500 us per probe the first turn has room for four attempts.
+    for (int hit = 4; hit <= 165; ++hit) {
+        test_site_reset(hit);
+        const unsigned prior = g_activate_calls;
+        HeavySurveyPending(1, 0);
+        CHECK(!test_landing_n, "an intermediate update cannot start a squad");
+        CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == HEAVY_SITE_DEFER, "start a scheduled search");
+        const unsigned initial = test_landing_n;
+        const uint64_t version = g_wave_plan.generation;
+        HeavySurveyPending(0, 0);
+        HeavySurveyPending(1, 1);
+        CHECK(test_landing_n == initial, "no survey for a completed wave or wrong squad");
+        for (int frame = 1; frame <= 165 && g_wave_plan.CanSurvey(); ++frame) {
+            const unsigned seen = test_landing_n;
+            g_test_now_ms_override += 12u;
+            HeavySurveyPending(1, 0);
+            CHECK(test_landing_n > seen && test_landing_n <= seen + 4 && g_last_site_sample.first == seen,
+                  "one bounded continuation per early update");
+            CHECK(!g_have_last_seaf_landing && !g_wave_sites && !g_inflight_shuttles[0].remaining_troops &&
+                  g_activate_calls == prior && g_wave_plan.Pending() && g_wave_plan.generation == version &&
+                  !g_last_site_sample.dispatch_begin && !g_last_site_sample.invalid,
+                  "an intermediate result has no dispatch, occupied site or reservation");
+        }
+        const bool needs_recheck = hit < 164;
+        const unsigned count = test_landing_n;
+        CHECK(count == (needs_recheck ? (unsigned)hit + 1 : 164u) &&
+              g_wave_plan.next == (needs_recheck ? (unsigned)hit : 164u) &&
+              g_wave_plan.wait_for_service == needs_recheck &&
+              g_last_site_sample.recheck == (unsigned)needs_recheck, "correct pending ordinal and final boundary");
+        verify_landing_order(count, 1);
+        for (int i = 0; i < 8; ++i) HeavySurveyPending(1, 0);
+        CHECK(count == test_landing_n && prior == g_activate_calls, "a parked survey stays idle");
+        if (needs_recheck) test_landing_success = (int)count;
+        g_test_now_ms_override += 16u;
+        CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == (hit == 165 ? 3 : 0) &&
+              test_landing_n == count + 1u && g_activate_calls == prior + (hit == 165 ? 0u : 1u) &&
+              !g_wave_plan.Pending() && !g_last_site_sample.recheck && !g_last_site_sample.invalid,
+              "a fresh scheduled result is required even after a successful survey");
+        if (needs_recheck && count < 165u && count)
+            CHECK(!memcmp(test_landing_points[count], test_landing_points[count-1], sizeof(float)*3),
+                  "a stationary host rechecks the same candidate");
+    }
+    // The first provisional hit disappears. Retesting must resume from that
+    // ordinal, using the current position rather than its previous result.
+    test_site_reset(-1);
+    const unsigned old = g_activate_calls;
+    CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL) == HEAVY_SITE_DEFER, "set up a moving recheck");
+    const unsigned p = test_landing_n;
+    test_landing_success = (int)p;
+    HeavySurveyPending(1, 0);
+    CHECK(g_wave_plan.wait_for_service && g_wave_plan.next == p, "provisional hit parked");
+    float saved[3];
+    memcpy(saved, g_transform_rows + 1u * 0xA4u, sizeof saved);
+    float moved[3] = {saved[0] + 145.f, saved[1], saved[2]};
+    memcpy(g_transform_rows + 1u * 0xA4u, moved, sizeof moved);
+    g_test_now_ms_override += 250;
+    CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL) == HEAVY_SITE_DEFER && g_last_site_sample.first == p &&
+          g_activate_calls == old && !g_wave_sites && !g_wave_plan.CanSurvey() && g_wave_plan.next > p &&
+          fabsf(test_landing_points[p+1][0] - test_landing_points[p][0] - 145.f) < .002f,
+          "disappeared point has no credit, recheck follows the new origin");
+    memcpy(g_transform_rows + 1u * 0xA4u, saved, sizeof saved);
+    const unsigned post_recheck = test_landing_n;
+    HeavySurveyPending(1, 0);
+    CHECK(test_landing_n == post_recheck, "no second provisional success after rejected recheck");
+    test_site_reset(-1);
+    CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL) == HEAVY_SITE_DEFER, "start a fresh survey");
+    test_site_action = 3;
+    g_test_search_override = test_site_event;
+    HeavySurveyPending(1, 0);
+    CHECK(!g_wave_plan.Pending() && g_activate_calls == old, "a retired generation cannot resume");
+    // Player requests take priority. A provisional manual hit still waits
+    // for the ordinary admission check. The original deadline still wins.
+    for (int stop = 0; stop < 3; ++stop) {
+        HeavyResetCallSession();
+        HeavyClearInflightSeaf();
+        test_site_reset(-1);
+        const unsigned prior = g_activate_calls;
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL) == HEAVY_SITE_DEFER, "wave waiting before request");
+        const unsigned previous = g_wave_plan.next;
+        HeavyQueuedCall call = {};
+        call.stamp = 50u + stop;
+        call.thrower = 490u;
+        call.started = g_test_now_ms_override;
+        call.beacon[0] = 700.0f;
+        call.beacon[1] = 200.0f;
+        call.beacon[2] = 40.0f;
+        HeavyBeginCall(call);
+        HeavySurveyPending(1, 0);
+        CHECK(g_wave_plan.next == previous && test_landing_n == previous, "a new request parks the automatic lane");
+        test_landing_n = 0;
+        CHECK(HeavyTryFollowup(HeavyNowMs(), g_fake_game, 1, 0) && g_manual_plan.CanSurvey(), "manual initial miss");
+        test_landing_success = (int)test_landing_n;
+        if (stop == 2) {
+            test_site_action = 2;
+            g_test_search_override = test_site_event;
+        }
+        HeavySurveyPending(1, 0);
+        CHECK(g_call_left == 2 && g_activate_calls == prior && !g_inflight_shuttles[0].remaining_troops &&
+              !g_call_dispatching && g_wave_plan.next == previous &&
+              g_manual_plan.wait_for_service == (stop != 2), "a survey cannot consume a manual squad");
+        test_landing_success = (int)test_landing_n;
+        g_test_now_ms_override += 250;
+        const int used = HeavyTryFollowup(HeavyNowMs(), g_fake_game, stop != 1, 0);
+        if (!stop)
+            CHECK(used && g_call_left == 1 && g_activate_calls == prior + 1 &&
+                  g_inflight_shuttles[0].remaining_troops == 6, "manual scheduled recheck charges one shuttle");
+        else
+            CHECK(!used && !g_have_beacon && g_activate_calls == prior && !g_inflight_shuttles[0].remaining_troops,
+                  "lost capacity and expired manual requests cannot dispatch a parked hit");
+    }
+    HeavyResetCallSession();
+    HeavyClearInflightSeaf();
+    test_site_reset(-1);
+    g_activate_calls = before;
+    g_test_now_ms_override = save_time;
+    g_site_reports = reports;
 }
 
 static void init_mock_world(void)
@@ -991,12 +1398,19 @@ int main(int argc, char** argv)
     g_heavy_auto_sources[0]=CaSourceCache{110000,123,1};
     g_heavy_auto_sources[1]=CaSourceCache{120000,456,2};
     g_call_left=2;g_have_beacon=1;g_recent_seaf_count=1;
+    g_wave_plan.BeginTurn(240000, 17, 18, 0, 116u, true);
+    g_manual_plan.BeginTurn(240000, 17, 18, 1, 116u, false);
+    g_wave_plan.next=40;
+    g_manual_plan.next=8;
+    g_manual_plan.wait_for_service=g_manual_plan.provisional_used=true;
     g_inflight_shuttles[0].remaining_troops=6;
     g_mock_role=HF_SESSION_JOINER;
     Tick(fake_mod,0.001f,NULL);
     CHECK(!g_heavy_auto_sources[0].entity && !g_heavy_auto_sources[1].entity &&
           !g_heavy_auto_sources[0].cursor && !g_heavy_auto_sources[1].cursor,
           "1ms demotion forgets both old source identities and scan positions");
+    CHECK(!g_wave_plan.Pending() && !g_manual_plan.Pending() && !g_manual_plan.provisional_used &&
+          !g_wave_plan.owner && !g_manual_plan.character, "1ms demotion discards both landing cursors");
     CHECK(!g_call_left && !g_have_beacon && !g_recent_seaf_count &&
           !g_inflight_shuttles[0].remaining_troops && !g_landing_gate.landed,
           "1ms demotion fences outgoing beacon, landing, cull and inflight work");
@@ -1367,11 +1781,18 @@ int main(int argc, char** argv)
             CHECK(!g_have_beacon,"clock rollback abandons unsent follow-ups");
             call.info.update=124;
             OnCallIn(fake_mod,&call.info,NULL);
+            g_wave_plan.BeginTurn(517250, 7, 8, 0, 116u, true);
+            g_manual_plan.BeginTurn(517250, 7, 8, 1, 116u, false);
+            g_manual_plan.next=49;
+            g_wave_plan.next=73;
+            g_wave_plan.wait_for_service=g_wave_plan.provisional_used=true;
             HfStateEvent state_edge={};
             state_edge.info.kind=HF_ON_STATE;state_edge.info.size=sizeof state_edge;state_edge.info.update=125;
             state_edge.from=HF_STATE_MISSION;state_edge.to=HF_STATE_SHIP;
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
             CHECK(!g_call_left && !g_have_beacon,"world exit abandons pending work before any tick");
+            CHECK(!g_wave_plan.Pending() && !g_manual_plan.Pending() && !g_wave_plan.provisional_used,
+                  "an exit with no intervening tick retires the pending scan and tentative site");
             state_edge.info.update=130;state_edge.from=HF_STATE_SHIP;state_edge.to=HF_STATE_MISSION;
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
             call.info.update=126;
@@ -1380,9 +1801,11 @@ int main(int argc, char** argv)
             call.info.update=130;
             OnCallIn(fake_mod,&call.info,NULL);
             CHECK(g_call_left==2 && g_have_beacon,"a new mission accepts same-frame fresh input");
+            g_manual_plan.BeginTurn(517250, 7, 8, 1, 116u, false);
+            g_manual_plan.next=13;
             state_edge.info.update=125;state_edge.from=HF_STATE_MISSION;state_edge.to=HF_STATE_SHIP;
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
-            CHECK(g_call_left==2,"late old transition cannot clear new ownership");
+            CHECK(g_call_left==2 && g_manual_plan.next==13,"late old transition cannot clear new ownership");
             HeavyEndCall("end of fixture");
             g_wave_sites=0;
 /* Zero is a legal first update. Another owner at exactly the
@@ -1443,44 +1866,136 @@ int main(int argc, char** argv)
             g_call_seen=HeavyCallSeen{};g_call_floor=0;
         }
 
-        /* No candidate or dispatch change in the timing control. */
         {
-            verify_clock_samples();
             const unsigned before_calls = g_activate_calls;
             const unsigned before_reports = g_site_reports;
-            g_test_search_override = test_landing_response;
-            g_wave_sites = 0;
-            test_landing_success = -1;
+            const ULONGLONG before_time = g_test_now_ms_override;
+            HeavyResetCallSession();
+            HeavyClearInflightSeaf();
+
+            verify_clock_samples();
+            verify_site_allowance();
+            verify_adaptive_slices();
+            verify_stationary_wave(0);
+            verify_stationary_wave(3);
+            verify_stationary_wave(4);
+            verify_stationary_wave(164);
+            verify_stationary_wave(-1);
+            verify_stationary_wave(-2);
+            verify_moving_wave();
+            verify_queued_calls();
+            verify_between_services();
+
+            /* A hit loses its authority if the owner leaves, the mission ends,
+             * or the character becomes invalid during the placement query. */
+            const unsigned after_sweeps = g_activate_calls;
+            for (int action = 1; action <= 5; action += 2) {
+                test_site_reset(0);
+                test_site_action = action;
+                g_test_search_override = test_site_event;
+                int spent = 0;
+                CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL, &spent) == HEAVY_SITE_INVALIDATED && spent,
+                      "ineligible late hit cannot activate");
+                CHECK(test_landing_n == 1 && !g_wave_plan.Pending() && !g_wave_sites &&
+                      !g_have_last_seaf_landing && g_activate_calls == after_sweeps,
+                      "invalidated turn retains no site or credit");
+                g_mock_role = HF_SESSION_SOLO;
+                g_mock_player_life = 3u;
+            }
+            test_site_reset(0);
+            test_site_action = 4;
+            g_test_search_override = test_site_event;
+            CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == 0 && test_nested_request == HEAVY_SITE_DEFER &&
+                  test_landing_n == 1 && g_activate_calls == after_sweeps + 1u && !HeavySiteSearchBusy,
+                  "reentrant work never nests a second probe");
+
+            test_site_reset(-1);
+            const unsigned prior = g_activate_calls;
+            CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == HEAVY_SITE_DEFER &&
+                  g_wave_plan.Pending() && g_wave_plan.next > 0 && g_wave_plan.next <= 4u,
+                  "automatic plan established before a player call");
+            const unsigned deferred = g_wave_plan.next;
+            const uint64_t version = g_wave_plan.generation;
+            HeavyQueuedCall request = {};
+            request.stamp = 9;
+            request.started = g_test_now_ms_override;
+            request.thrower = 500;
+            request.beacon[0] = 700.0f;
+            request.beacon[1] = 200.0f;
+            request.beacon[2] = 40.0f;
+            HeavyBeginCall(request);
             test_landing_n = 0;
-            CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == 3, "all misses remain terminal");
-            verify_landing_order(165u, 1);
-            CHECK(g_activate_calls == before_calls && g_wave_sites == 0 && g_last_site_sample.misses == 165u &&
-                  !g_last_site_sample.dispatch_begin, "failed search has no accepted work");
-            float beacon[] = {100.0f, 200.0f, 50.0f};
-            test_landing_success = -2;
-            test_landing_n = 0;
-            CHECK(TimedCallSeaf(g_fake_game, 1, 116u, beacon) == 3, "non-finite candidate remains invalid");
+            test_landing_success = 84;
+            for (unsigned i = 0; i < 85u && g_call_left == 2; ++i) {
+                const unsigned before = test_landing_n;
+                g_test_now_ms_override += 250u;
+                CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,0), "follow-up consumes this service");
+                CHECK(test_landing_n > before && test_landing_n <= before + 4, "bounded manual progress");
+                CHECK(g_call_started == request.started && g_call_thrower == request.thrower &&
+                      g_call_event == request.stamp && g_beacon[0] == request.beacon[0],
+                      "turns preserve the accepted player, beacon and deadline");
+                CHECK(g_wave_plan.next == deferred && g_wave_plan.generation == version, "automatic work suspended");
+                if (test_landing_n < 85u)
+                    CHECK(g_call_left == 2 && g_call_k == 1 && g_wave_sites == 1 && g_activate_calls == prior &&
+                          g_manual_plan.Pending() && g_manual_plan.next == test_landing_n &&
+                          !g_inflight_shuttles[0].remaining_troops && !g_have_last_seaf_landing,
+                          "a manual miss holds both requested squads and reserves nothing");
+            }
             verify_landing_order(85u, 0);
-            CHECK(g_last_site_sample.nonfinite == 1 && g_last_site_sample.misses == 84u,
-                  "bad coordinates are counted separately");
-            test_landing_success = 164;
+            CHECK(!g_manual_plan.Pending() && g_call_left == 1 && g_call_k == 2 && g_wave_sites == 2 &&
+                  g_activate_calls == prior + 1 && g_inflight_shuttles[0].remaining_troops == 6,
+                  "one legal manual landing commits exactly one shuttle");
             test_landing_n = 0;
-            CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == 0, "last site still dispatches");
-            verify_landing_order(165u, 1);
-            CHECK(g_activate_calls == before_calls + 1 && g_wave_sites == 1 && !g_last_site_sample.invalid &&
-                  g_last_site_sample.accepted == 1 && g_last_site_sample.checks == 165u,
-                  "last candidate has one dispatch and one accepted site");
-            test_landing_success = 164;
-            test_landing_n = 0;
-            CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == 3 && g_last_site_sample.nearby == 1 &&
-                  g_activate_calls == before_calls + 1, "nearby candidate remains disallowed");
-            g_site_reports = 64;
-            ReportHeavySite(g_last_site_sample, 0, 3, 0, 0);
-            CHECK(g_site_reports == 64, "healthy reporting is capped");
-            g_site_reports = before_reports;
-            g_test_search_override = mock_search_site;
+            test_landing_success = -1;
+            g_test_now_ms_override += 250u;
+            CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,0) && g_manual_plan.Pending() &&
+                  g_manual_plan.next == test_landing_n && g_manual_plan.squad == 2,
+                  "last requested squad starts with a fresh ordinal");
+            CHECK(!HeavyTryFollowup(HeavyNowMs(),g_fake_game,0,0) && !g_call_left && !g_manual_plan.Pending() &&
+                  !g_have_beacon && g_inflight_shuttles[0].remaining_troops == 6 && g_activate_calls == prior + 1,
+                  "capacity loss abandons pending work without revoking the committed shuttle");
+            CHECK(g_wave_plan.next == deferred && g_wave_plan.generation == version, "waiting wave remains separate");
+            CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL) == HEAVY_SITE_DEFER && g_last_site_sample.first == deferred &&
+                  g_wave_plan.next > deferred, "automatic wave resumes after the player turn");
+            HeavyClearInflightSeaf();
+
+            for (int action = 1; action <= 2; ++action) {
+                test_site_reset(0);
+                request.started = g_test_now_ms_override;
+                ++request.stamp;
+                HeavyBeginCall(request);
+                test_site_action = action;
+                g_test_search_override = test_site_event;
+                CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,0), "authority change used the manual turn");
+                CHECK(!g_call_left && !g_have_beacon && !g_manual_plan.Pending() && !g_have_last_seaf_landing &&
+                      !g_inflight_shuttles[0].remaining_troops && g_activate_calls == prior + 1 && test_landing_n == 1,
+                      "loss of authority or expiry during a probe cannot reserve or activate");
+                g_mock_role = HF_SESSION_SOLO;
+            }
+
+            test_site_reset(-1);
+            request.started = g_test_now_ms_override;
+            ++request.stamp;
+            HeavyBeginCall(request);
+            for (unsigned i = 0; i < 85u && g_call_left == 2; ++i) {
+                g_test_now_ms_override += 250;
+                CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,0), "even a terminal miss owns its service");
+            }
+            CHECK(test_landing_n == 85 && g_call_left == 1 && g_call_k == 2 && !g_manual_plan.Pending() &&
+                  !g_inflight_shuttles[0].remaining_troops && g_activate_calls == prior + 1,
+                  "all candidates must fail before consuming a squad as unplaceable");
+            g_test_now_ms_override = request.started + kHeavyCallWindowMs;
+            CHECK(!HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,0) && !g_have_beacon && test_landing_n == 85,
+                  "a timed out second follow-up cannot use another turn");
+
             g_activate_calls = before_calls;
+            g_test_now_ms_override = before_time;
+            g_site_reports = before_reports;
+            g_test_site_clock_us = 0;
+            g_test_search_override = mock_search_site;
             g_wave_sites = g_have_last_seaf_landing = 0;
+            HeavyResetCallSession();
+            HeavyClearInflightSeaf();
         }
 
         /* Under low population (1 player entity), native 1401 Pelican drop is allowed */
