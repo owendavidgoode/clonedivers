@@ -1,4 +1,12 @@
-# Chaos Invasions 0.5.82
+# Chaos Invasions 0.5.83
+
+## Solo D12 capacity
+
+A solo Clone Wars surge asking for twelve to eighteen Squids can now fit four seats when the faction quota allows six to nine, space will not accommodate six and no other carrier or gateway can take the request. The existing dry spell rules still apply. The director rechecks available space, quota, mission and cooldowns after placement and before committing a smaller ship. Capacity checks count current identities together and reuse the result between adjacent measurements only when no cargo window expired.
+
+## Returning to the ship
+
+If a mission ends while the game is loading a package, the old mission stops requesting further packages. Cleanup waits for the active request to finish before checking its reference. Nested callbacks cannot restart the old load. Replaying the difficulty registry recognizes an existing D12 item even after reformatting, and keeps newer sibling entries from a complete concurrent rewrite.
 
 ## Mission transitions
 
