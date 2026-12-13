@@ -102,6 +102,7 @@ struct HeavySiteCursor {
     unsigned spread_from;
     unsigned regular_at; // One expensive leading-wave position, zero if none.
     bool service_only;
+    bool recover_frame; // Consumed on the next tick, even if regular service is due.
     int squad;
     bool wait_for_service;
     bool provisional_used;

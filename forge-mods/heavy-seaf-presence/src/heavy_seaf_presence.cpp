@@ -2057,6 +2057,14 @@ static int TimedCallSeaf(uintptr_t game, int squad, uint32_t call_type, const fl
     sample.Finish(HeavySiteClock());
     if (used) *used = sample.checks > 0;
     HeavySiteCursor& plan = beacon ? g_manual_plan : g_wave_plan;
+    // A slow miss already ends this turn. Avoid immediately stacking a
+    // fresh optional leader search on the next frame. Never defer a regular
+    // service or the final survey opportunity, or change the point order.
+    if (rc == HEAVY_SITE_DEFER && !beacon && !squad && plan.type == 116u && plan.limit == 165u &&
+        plan.generation == sample.generation && !sample.invalid && sample.misses == sample.checks &&
+        plan.next + 2u < plan.limit && plan.next + 1u != plan.regular_at &&
+        HeavySiteUs(sample.longest, HeavySiteFrequency()) >= 16667u)
+        plan.recover_frame = true;
     // A provisional hit would force the regular service to repeat this
     // query. If the last leader paid a frame for it, leave that one point
     // to the regular service next time. A changed result resumes the sweep.
@@ -2527,10 +2535,12 @@ static void Tick(HfMod* mod, float dt, void* user)
     HeavyLaatCombatTick(mod, dt, state);
     if (tick_epoch != g_wave_epoch) return;
     static HeavySiteSurveyClock survey_clock;
+    const bool recover = g_wave_plan.recover_frame;
+    g_wave_plan.recover_frame = false;
     acc += dt;
     if (acc < (state == HF_STATE_MISSION ? 0.25f : 2.0f)) {
         if (active && armed && was_host && !drop_stop &&
-            (g_have_beacon ? g_manual_plan.CanSurvey() : g_wave_plan.CanSurvey()) &&
+            (g_have_beacon ? g_manual_plan.CanSurvey() : !recover && g_wave_plan.CanSurvey()) &&
             survey_clock.Allow(acc))
             HeavySurveyPending(wave_left, squad_k);
         return;

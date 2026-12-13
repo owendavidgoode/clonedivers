@@ -291,6 +291,112 @@ static void test_site_reset(int desired)
     g_have_last_seaf_landing = 0;
 }
 
+// Leader with a blocked prefix. Use the 45 measured misses in order,
+// a legal point at 45, and a synthetic 10 ms of other work per frame.
+// Measure the actual director tick, including ordinary service boundaries.
+static void verify_leader_recovery(HfMod* mod)
+{
+    static const unsigned cost[] = {
+        16761,21600,18438,20099,18268,24326,30951,34718,41848,25256,
+        49014,40431,50583,46416,30030,35129,37490,33002,36286,29438,
+        19273,20463,21836,28590,26824,10311,13521,9644,11886,10712,
+        9685,10107,8448,10858,8727,13792,20370,13052,13927,10878,
+        23951,20801,26095,22201,16914,4797,4876
+    };
+    const unsigned before=g_activate_calls;
+    const ULONGLONG prior=g_test_now_ms_override;
+    auto begin = [mod]() {
+        HeavyResetCallSession();
+        g_mock_state=HF_STATE_SHIP;
+        Tick(mod,2.5f,NULL);
+        g_mock_state=HF_STATE_MISSION;
+        g_test_now_ms_override+=10000u;
+        Tick(mod,0.25f,NULL);
+        g_test_now_ms_override+=3000u;
+        Tick(mod,0.25f,NULL);
+        g_test_now_ms_override+=4000u;
+        test_site_reset(-1);
+    };
+    begin();
+    unsigned run=0, peak=0, span=0, total=0;
+    float dt=.25f;
+    for (unsigned frame=0; frame<240u && g_activate_calls==before; ++frame) {
+        const unsigned n=test_landing_n;
+        if (n>=sizeof cost/sizeof cost[0]) break;
+        test_probe_us=cost[n];
+        if (n>=45u) test_landing_success=(int)n;
+        Tick(mod,dt,NULL);
+        const unsigned used=test_landing_n>n ? cost[n] : 0;
+        total+=used;
+        run=used>=16667u ? run+1u : 0u;
+        if (run>peak) peak=run;
+        dt=(10000u+used)/1000000.f;
+        span+=10000u+used;
+        g_test_now_ms_override+=10u+used/1000u;
+    }
+    fprintf(stderr,"leader recovery probes=%u calls=%u peak=%u probe_us=%u span_us=%u\n",
+            test_landing_n,g_activate_calls-before,peak,total,span);
+    CHECK(test_landing_n==47 && total==1052623u && g_activate_calls==before+1 &&
+          g_inflight_shuttles[0].remaining_troops==6,"same queries, one fresh dispatch and reservation");
+    CHECK(peak<=2u && span<=2000000u,"no long streak or accumulated director backoff");
+    CHECK(!memcmp(test_landing_points[45],test_landing_points[46],sizeof test_landing_points[45]),
+          "regular service revalidates the current site");
+    if (test_landing_n==47u) {
+        --test_landing_n; // The recheck repeated the last ordinal.
+        verify_landing_order(46u,1);
+    }
+
+    begin();
+    test_probe_us=16666u;
+    Tick(mod,.25f,NULL);
+    Tick(mod,.016f,NULL);
+    CHECK(test_landing_n==2u,"subthreshold miss never delays optional work");
+    test_probe_us=16667u;
+    Tick(mod,.016f,NULL);
+    Tick(mod,.016f,NULL);
+    CHECK(test_landing_n==3u,"one optional frame of recovery at the threshold");
+    const unsigned at_recovery=test_landing_n;
+    Tick(mod,.016f,NULL);
+    CHECK(test_landing_n==at_recovery+1,"the following frame resumes the same search");
+    Tick(mod,.25f,NULL);
+    CHECK(test_landing_n==at_recovery+2,"regular service is never held");
+    Tick(mod,.004f,NULL);
+    Tick(mod,.012f,NULL);
+    CHECK(test_landing_n==at_recovery+3,"even a frame without survey budget consumes recovery");
+
+    HeavyQueuedCall request={};
+    request.stamp=1u; request.started=g_test_now_ms_override; request.thrower=500;
+    request.beacon[0]=700.f; request.beacon[1]=200.f;
+    HeavyBeginCall(request);
+    CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,0),"manual search started");
+    Tick(mod,.016f,NULL);
+    CHECK(g_manual_plan.next==2u && g_wave_plan.next==at_recovery+3,"manual survey keeps priority");
+
+    begin();
+    test_probe_us=16667u;
+    Tick(mod,.25f,NULL);
+    g_wave_plan.regular_at=3u;
+    Tick(mod,.25f,NULL);
+    Tick(mod,.016f,NULL);
+    CHECK(g_wave_plan.next==3u && test_landing_n==3u,"keep the last survey before a reserved check");
+    Tick(mod,.016f,NULL);
+    CHECK(test_landing_n==3u,"a reserved check still waits for regular service");
+    g_wave_plan.next=162u; // final three positions
+    Tick(mod,.25f,NULL);
+    Tick(mod,.016f,NULL);
+    CHECK(g_wave_plan.next==164u,"preserve the final optional opportunity");
+    test_landing_success=(int)test_landing_n;
+    Tick(mod,.25f,NULL);
+    CHECK(g_activate_calls==before+2 && g_inflight_shuttles[0].remaining_troops==6,
+          "the last candidate remains available to regular service");
+    g_mock_state=HF_STATE_SHIP;
+    Tick(mod,2.5f,NULL);
+    g_mock_state=HF_STATE_MISSION;
+    test_site_reset(-1);
+    g_test_now_ms_override=prior;
+    g_activate_calls=before;
+}
+
 static void verify_site_allowance()
 {
     HeavySiteSample sample = {};
@@ -2224,6 +2330,7 @@ int main(int argc, char** argv)
             HeavyResetCallSession();
             HeavyClearInflightSeaf();
 
+            verify_leader_recovery(fake_mod);
             verify_clock_samples();
             verify_site_allowance();
             verify_adaptive_slices();
