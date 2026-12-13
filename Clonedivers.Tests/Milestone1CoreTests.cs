@@ -87,6 +87,29 @@ internal static class Milestone1CoreTests
               loadedV202.HostTheaterDefaultVersion == 4,
               "existing pre-v4 hellforge.json preserves native-automatons, migrates native-squids to mixed-covenant, and maps reduced512 to low-512");
 
+        // In v4, missing choices inherit the mixed defaults. A stale legacy
+        // checkbox must not override a more specific selection by JSON order.
+        var partialPath = Path.Combine(dir, "partial-skins.json");
+        foreach (var (json, enemy, squid) in new[]
+        {
+            ("""{"HostTheaterDefaultVersion":4}""", "mixed-droids", "mixed-covenant"),
+            ("""{"HostTheaterDefaultVersion":4,"EnemySkin":null,"SquidSkin":null}""", "mixed-droids", "mixed-covenant"),
+            ("""{"HostTheaterDefaultVersion":4,"Droids":false,"EnemySkin":null,"Covenant":true,"SquidSkin":null}""", "native-automatons", "all-covenant"),
+            ("""{"HostTheaterDefaultVersion":4,"Mode":"empire","EnemySkin":"mixed-droids","Droids":false,"SquidSkin":"mixed-covenant","Covenant":false}""", "mixed-droids", "mixed-covenant"),
+            ("""{"HostTheaterDefaultVersion":4,"enemySkin":"native-automatons","Droids":true,"SquidSkin":"all-covenant","Covenant":false}""", "native-automatons", "all-covenant"),
+            ("""{"HostTheaterDefaultVersion":4,"Droids":false,"EnemySkin":"all-droids","Covenant":true,"SquidSkin":"native-squids"}""", "all-droids", "native-squids"),
+            ("""{"HostTheaterDefaultVersion":4,"Droids":false,"Covenant":true}""", "native-automatons", "all-covenant")
+        })
+        {
+            File.WriteAllText(partialPath, json);
+            var loaded = HellForgePreferences.Load(partialPath);
+            var selected = loaded.Selection().Options;
+            check(loaded.EnemySkin == enemy && loaded.SquidSkin == squid && File.ReadAllText(partialPath) == json &&
+                  selected["droids"] == (enemy != "native-automatons") && selected["mixed-droids"] == (enemy == "mixed-droids") &&
+                  selected["covenant"] == (squid != "native-squids") && selected["mixed-covenant"] == (squid == "mixed-covenant"),
+                  $"Windows resolves partial v4 preferences without rewriting them: {loaded.Mode}/{enemy}/{squid}");
+        }
+
         // 4. Full round-trip of all new Milestone 1 fields
         var m1Path = Path.Combine(dir, "m1-full.json");
         var custom = new HellForgePreferences

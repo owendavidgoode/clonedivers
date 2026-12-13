@@ -39,6 +39,29 @@ internal static class LinuxForgePlayerTests
             !savedLinuxJson.Contains("DeathTrooperVoice", StringComparison.OrdinalIgnoreCase),
             "v2.3+ Linux forge.json with HostTheaterDefaultVersion=4 preserves explicit post-v4 all-droids/native-squids/standard choices and never writes DeathTrooperVoice");
 
+        // In v4, missing choices inherit the mixed defaults. A stale legacy
+        // checkbox must not override a more specific selection by JSON order.
+        var partialPath = Path.Combine(root, "partial-skins.json");
+        foreach (var (json, enemy, squid) in new[]
+        {
+            ("""{"HostTheaterDefaultVersion":4}""", "mixed-droids", "mixed-covenant"),
+            ("""{"HostTheaterDefaultVersion":4,"EnemySkin":null,"SquidSkin":null}""", "mixed-droids", "mixed-covenant"),
+            ("""{"HostTheaterDefaultVersion":4,"Droids":false,"EnemySkin":null,"Covenant":true,"SquidSkin":null}""", "native-automatons", "all-covenant"),
+            ("""{"HostTheaterDefaultVersion":4,"Mode":"empire","EnemySkin":"mixed-droids","Droids":false,"SquidSkin":"mixed-covenant","Covenant":false}""", "mixed-droids", "mixed-covenant"),
+            ("""{"HostTheaterDefaultVersion":4,"enemySkin":"native-automatons","Droids":true,"SquidSkin":"all-covenant","Covenant":false}""", "native-automatons", "all-covenant"),
+            ("""{"HostTheaterDefaultVersion":4,"Droids":false,"EnemySkin":"all-droids","Covenant":true,"SquidSkin":"native-squids"}""", "all-droids", "native-squids"),
+            ("""{"HostTheaterDefaultVersion":4,"Droids":false,"Covenant":true}""", "native-automatons", "all-covenant")
+        })
+        {
+            File.WriteAllText(partialPath, json);
+            var loaded = LinuxForgePreferences.Load(partialPath);
+            var selected = loaded.PackSelection().Options;
+            check(loaded.EnemySkin == enemy && loaded.SquidSkin == squid && File.ReadAllText(partialPath) == json &&
+                  selected["droids"] == (enemy != "native-automatons") && selected["mixed-droids"] == (enemy == "mixed-droids") &&
+                  selected["covenant"] == (squid != "native-squids") && selected["mixed-covenant"] == (squid == "mixed-covenant"),
+                  $"Linux resolves partial v4 preferences without rewriting them: {loaded.Mode}/{enemy}/{squid}");
+        }
+
         var legacyLinuxCovTruePath = Path.Combine(root, "legacy-linux-cov-true.json");
         File.WriteAllText(legacyLinuxCovTruePath, """{"Format":1,"Mode":"clonedivers","EnemySkin":"native-automatons","Covenant":true}""");
         var legacyLinuxCovTrue = LinuxForgePreferences.Load(legacyLinuxCovTruePath);

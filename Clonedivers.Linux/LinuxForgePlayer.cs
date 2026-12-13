@@ -159,11 +159,17 @@ internal sealed class LinuxForgePreferences
             {
                 value.VramTierAdvisoryVersion = vramVer;
             }
-            if (!TryGetJsonProperty(doc.RootElement, "EnemySkin", out _))
+            // Both legacy flags and explicit skin names can be present in any order.
+            // Reapply the specific choice after deserialization, as for SquidSkin.
+            if (TryGetJsonProperty(doc.RootElement, "EnemySkin", out var enemyProp) && enemyProp.ValueKind == JsonValueKind.String)
+            {
+                value.EnemySkin = enemyProp.GetString()!;
+            }
+            else
             {
                 value.EnemySkin = TryGetJsonProperty(doc.RootElement, "Droids", out var droidsProp) && droidsProp.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? (droidsProp.GetBoolean() ? "all-droids" : "native-automatons")
-                    : "all-droids";
+                    : "mixed-droids";
             }
             if (TryGetJsonProperty(doc.RootElement, "SquidSkin", out var squidProp) && squidProp.ValueKind == JsonValueKind.String)
             {
@@ -173,7 +179,7 @@ internal sealed class LinuxForgePreferences
             {
                 value.SquidSkin = TryGetJsonProperty(doc.RootElement, "Covenant", out var covProp) && covProp.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? (covProp.GetBoolean() ? "all-covenant" : "native-squids")
-                    : "native-squids";
+                    : "mixed-covenant";
             }
             if (!TryGetJsonProperty(doc.RootElement, "AutoPerformanceTier", out _))
             {
