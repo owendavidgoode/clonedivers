@@ -182,6 +182,30 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
     }
 
+    // A launcher can miss the entire idle interval between sessions. Preserve
+    // the previous identity through a blank poll, without making it available
+    // as the End session target for a runner that did not report an identity.
+    string? trackedRunFolder;
+    internal void ApplySessionStatus(HellForgeStatus? status, bool launchAccepted = false)
+    {
+        var folder = status?.RunFolder;
+        if (string.IsNullOrWhiteSpace(folder)) folder = null;
+        bool changed = folder != null && trackedRunFolder != null &&
+            !string.Equals(trackedRunFolder, folder, StringComparison.OrdinalIgnoreCase);
+        if (launchAccepted || status == null || changed)
+        {
+            if (sessionWasActive && status?.Running != true && !launchAccepted)
+                UpdateDiscordPresence(running: false);
+            sessionWasActive = false;
+            gameProcessObserved = false;
+            sessionStartUtc = null;
+            lastTriage = null;
+            memoryTracker.Reset();
+        }
+        if (launchAccepted || status == null || folder != null) trackedRunFolder = folder;
+        lastStatus = status;
+    }
+
     bool SyncGameProcessObserved()
     {
         if (lastStatus?.Running != true)
@@ -435,7 +459,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             installationMissing = root != null && HellForgeForm.InstallationMissing(root);
             if (installationMissing)
             {
-                lastStatus = null; lastMods = null; lastAccount = null;
+                ApplySessionStatus(null); lastMods = null; lastAccount = null;
                 lastModsFingerprint = lastAccountFingerprint = null;
                 syncRequested = false; warbondsPending = false; lastError = null;
                 sessionWasActive = false; gameProcessObserved = false;
@@ -454,7 +478,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             if (refreshToken.IsCancellationRequested || disposed) return;
             if (root != preferences.InstallRoot) return;
             var wasPreWindow = lastStatus?.Running == true && !gameProcessObserved;
-            lastStatus = status;
+            ApplySessionStatus(status);
             SyncGameProcessObserved();
             homeTimer.Interval = status.Running && !gameProcessObserved
                 ? TimeSpan.FromMilliseconds(1500)
@@ -1350,8 +1374,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
 
         var launchedNow = IsGameProcessRunning();
-        lastStatus = lastStatus != null ? lastStatus with { Running = true, GameLaunched = launchedNow ? true : null,
-            RunFolder = HellForgeClient.StartedRun(started) } : null;
+        ApplySessionStatus(lastStatus != null ? lastStatus with { Running = true, GameLaunched = launchedNow ? true : null,
+            RunFolder = HellForgeClient.StartedRun(started) } : null, launchAccepted: true);
         gameProcessObserved = launchedNow;
         homeTimer.Interval = launchedNow ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(1500);
         sessionWasActive = true;
@@ -1736,8 +1760,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 var client = CreateClient(setupInstallRoot);
                 try
                 {
-                    lastStatus = await client.StatusAsync(lifetime.Token);
-                    setupGameReady = lastStatus.GameCopyReady && lastStatus.RunnerReady && !lastStatus.Running && lastStatus.CompatibilityProblem == null;
+                    var setupStatus = await client.StatusAsync(lifetime.Token);
+                    ApplySessionStatus(setupStatus);
+                    setupGameReady = setupStatus.GameCopyReady && setupStatus.RunnerReady && !setupStatus.Running && setupStatus.CompatibilityProblem == null;
                 }
                 catch { }
                 if (setupStep >= 3 && captureBlock == null && !Game.IsRunning() && lastStatus?.Running != true)
@@ -1866,8 +1891,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             }
 
             await HellForgeSetup.PrepareGameAsync(setupInstallRoot!, report, workCts.Token, client: CreateClient(setupInstallRoot!));
-            lastStatus = await CreateClient(setupInstallRoot!).StatusAsync(workCts.Token);
-            setupGameReady = lastStatus.GameCopyReady && lastStatus.RunnerReady && !lastStatus.Running && lastStatus.CompatibilityProblem == null;
+            var setupStatus = await CreateClient(setupInstallRoot!).StatusAsync(workCts.Token);
+            ApplySessionStatus(setupStatus);
+            setupGameReady = setupStatus.GameCopyReady && setupStatus.RunnerReady && !setupStatus.Running && setupStatus.CompatibilityProblem == null;
             if (setupGameReady)
             {
                 setupQrRows = null;
@@ -2198,7 +2224,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             preferences.InstallRoot = HellForgeCommands.ValidateRoot(picked);
             SavePrefs();
             installationMissing = false;
-            lastStatus = null; lastMods = null; lastAccount = null; lastError = null; lastTriage = null;
+            ApplySessionStatus(null); lastMods = null; lastAccount = null; lastError = null;
             Notify();
             await RefreshAsync();
         }

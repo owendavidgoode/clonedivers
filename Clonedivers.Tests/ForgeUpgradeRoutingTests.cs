@@ -15,6 +15,58 @@ internal static class ForgeUpgradeRoutingTests
         static void Set(WindowsForgeHost host, string name, object value) =>
             typeof(WindowsForgeHost).GetField(name, fields)!.SetValue(host, value);
 
+        // A new game can replace the previous one between two five-second polls.
+        await using (var ui = new WindowsForgeHost(new HellForgePreferences
+        {
+            InstallRoot = root, Mode = "regular", AutoPerformanceTier = false, DiscordRpcEnabled = false
+        }) { IsGameProcessRunning = () => false })
+        {
+            var first = new HellForgeStatus(root, "0.5.0-beta", HellForgePack.SupportedBuild,
+                false, true, true, false, true, null, null)
+                { RunFolder = Path.Combine(root, "logs", "sessions", Guid.NewGuid().ToString("N")) };
+            var next = first with { RunFolder = Path.Combine(root, "logs", "sessions", Guid.NewGuid().ToString("N")) };
+            var samples = (SessionMemoryTracker)typeof(WindowsForgeHost).GetField("memoryTracker", fields)!.GetValue(ui)!;
+            void Seed()
+            {
+                samples.TrySample(true, () => new SessionMemoryObservation(DateTimeOffset.UtcNow,
+                    new SystemMemorySnapshot(4096, 500, 0, 0, 3000, 8192),
+                    [new ProcessMemorySample(1234, "helldivers2", 100, 101, 177, 0)]));
+                Set(ui, "gameProcessObserved", true);
+                Set(ui, "sessionWasActive", true);
+                Set(ui, "sessionStartUtc", DateTimeOffset.UtcNow.AddMinutes(-7));
+            }
+            bool Tracked() => (bool)typeof(WindowsForgeHost).GetField("sessionWasActive", fields)!.GetValue(ui)!;
+            bool HasDuration() => typeof(WindowsForgeHost).GetField("sessionStartUtc", fields)!.GetValue(ui) != null;
+
+            ui.ApplySessionStatus(first, launchAccepted: true);
+            Seed();
+            ui.ApplySessionStatus(first with { RunFolder = first.RunFolder!.ToUpperInvariant() });
+            check(samples.SampleCount == 1 && samples.PeakGamePrivateBytes == 177 && Tracked() && HasDuration(),
+                "a Windows path case change preserves this run's memory history and duration");
+            ui.ApplySessionStatus(first with { RunFolder = null });
+            check(samples.SampleCount == 1 && Tracked(), "a transient missing folder keeps the last known identity");
+            ui.ApplySessionStatus(next);
+            check(samples.SampleCount == 0 && samples.PeakGamePrivateBytes == 0 && !Tracked() && !HasDuration(),
+                "a replacement session gets its own samples and duration without an idle poll");
+            check(ui.GetHomeState().HeaderBadgeText == "Launching…",
+                "a replacement cannot inherit the previous game's observed window");
+            Seed();
+            ui.ApplySessionStatus(next with { Running = false });
+            check(samples.SampleCount == 1 && Tracked() && HasDuration(),
+                "a normal completion preserves the run until its exit report is collected");
+            ui.ApplySessionStatus(first with { Running = false });
+            check(samples.SampleCount == 0 && !Tracked() && !HasDuration(),
+                "an intervening completed game cannot become the previous game's report");
+            Seed();
+            ui.ApplySessionStatus(first with { RunFolder = null }, launchAccepted: true);
+            check(samples.SampleCount == 0 && !HasDuration(),
+                "a launch acknowledgement clears prior peaks before the next status poll");
+            Seed();
+            ui.ApplySessionStatus(null);
+            check(samples.SampleCount == 0 && !Tracked() && !HasDuration(),
+                "changing the installation clears game tracking and prior memory history");
+        }
+
         foreach (var (version, engine, sdk) in new[] { ("0.4.0-beta", "0.1.47", 16), ("0.3.0-beta", "0.1.41", 15) })
         {
             var status = new HellForgeStatus(root, version, HellForgePack.SupportedBuild, true, true,
