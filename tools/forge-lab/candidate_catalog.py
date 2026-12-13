@@ -34,14 +34,14 @@ CHANGES = {
                                           "Skip tied highest-priority text providers and retain unambiguous captions"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.14", "C07 R02",
                                         "Recheck pending selections and prevent untracked duplicate package requests"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.85", "R01 R02 R04 R05 R06 G01a G02 G04 G05 G06 W01 W03 W04",
-                                   "Respect warning ownership, recheck each escort and recover D12 registration safely"),
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.86", "R01 R02 R04 R05 R06 G01a G02 G04 G05 G06 W01 W03 W04",
+                                   "Fit stalled D12 marches to one ship and hold redundant Bug reinforcements"),
     "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.18", "R02 R04 G03",
                                     "Retire settled wreck queue ages on observed mission and host changes"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.5", "G08",
                                            "CowboyBingus compatibility adapter with bounded retries for unreadable startup data"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.32", "R01 R02 R04 R05 W01 W02 W05",
-                                  "Try one nearby site after a slow empty lead search in an automatic wide wave"),
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.33", "R01 R02 R04 R05 W01 W02 W05",
+                                  "Try fresh landing sites sooner and recheck passengers before each release"),
 }
 DEATH_WAVE = "audio/classic-lego-yoda-death.wav"
 DEATH_SHA = "f5f49f73e435113295fef77add8c4941b2b6fd7f0c1958ba1a8b3a9d038f4cef"
