@@ -21,10 +21,17 @@ static class ForgeClarityTests
     sealed class FakeCommands(string root) : IHellForgeCommands
     {
         public int PlayCalls;
+        public Task<JsonElement>? PendingStatus;
+        public int StatusReads;
         public List<HellForgeMod> Mods { get; } = BuildReadyMods(root);
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
+            if (args[0] == "status")
+            {
+                StatusReads++;
+                if (PendingStatus != null) return PendingStatus;
+            }
             object result = args[0] switch
             {
                 "status" => new
@@ -198,6 +205,7 @@ static class ForgeClarityTests
             States(area, check);
             Task.Run(() => AsyncFlowTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => ReviewHandoffTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => SetupHandoffTests(area, check)).GetAwaiter().GetResult();
         }
         finally
         {
@@ -313,6 +321,135 @@ static class ForgeClarityTests
         check(detState.Text == "Ready to launch" && detDetail.Text == "Forge is now the default launcher.",
             "startup notice also survives initial Detect transition from Let's get you ready to first live headline");
     }
+    static async Task SetupHandoffTests(string area, Action<bool, string> check)
+    {
+        var a = CreateForgeRoot(Path.Combine(area, "setup-owner-a"));
+        var b = CreateForgeRoot(Path.Combine(area, "setup-owner-b"));
+        var first = new FakeCommands(a);
+        var second = new FakeCommands(b);
+        var ready = await first.RunAsync(["status"]);
+        var readyB = await new FakeCommands(b).RunAsync(["status"]);
+        string user = "fixture-a";
+        HellForgeForm.ReviewUser = () => user;
+        HellForgeForm.CreateCommands = path => path == a ? first : path == b ? second : throw new InvalidOperationException();
+        HellForgeForm.CaptureBlockCheck = () => null;
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        Game.IsRunningCheck = () => false;
+        int imports = 0;
+        HellForgeForm.SelectAccountAction = (_, _) => { imports++; throw new IOException("Fixture stops before account selection."); };
+        var saved = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
+        Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", Path.Combine(area, "setup-owner-prefs.json"));
+        try
+        {
+            var prefs = new HellForgePreferences { InstallRoot = a, Mode = "regular", DiscordRpcEnabled = false, AutoPerformanceTier = false };
+            await using var host = new WindowsForgeHost(prefs) { IsGameProcessRunning = () => false };
+            void Put(string field, object? value) => typeof(WindowsForgeHost).GetField(field, Members)!.SetValue(host, value);
+            object? Read(string field) => typeof(WindowsForgeHost).GetField(field, Members)!.GetValue(host);
+            Task Poll() => (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", Members)!.Invoke(host, null)!;
+            Task Pick(Task<string?> result)
+            {
+                Put("pickFolderAsync", (Func<string, Task<string?>>)(_ => result));
+                return host.BrowseSetupFolderAsync(existing: true);
+            }
+            Put("inSetup", true);
+            Put("refreshing", true); // No Home refresh or file discovery on exit.
+            Put("setupInstallRoot", a);
+            Put("setupFolder", a);
+            Put("setupGameReady", true);
+            Put("setupPackReady", true);
+            Put("lastAccount", new HellForgeAccountState(true, true, "prior"));
+            var old = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            first.PendingStatus = old.Task;
+            var outstanding = Poll();
+            var selected = Pick(Task.FromResult<string?>(b));
+            check(Read("setupGameReady") is false && Read("setupPackReady") is false && Read("lastAccount") == null,
+                "setup target change withdraws old readiness while the previous status is pending");
+            old.SetResult(ready);
+            await Task.WhenAll(outstanding, selected);
+            check(second.StatusReads == 1 && Read("lastStatus") is HellForgeStatus current && current.Root == b &&
+                  Read("setupGameReady") is true, "setup refreshes the newly selected installation after a skipped poll");
+
+            var pending = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            second.PendingStatus = pending.Task;
+            first.PendingStatus = null;
+            var before = second.StatusReads;
+            outstanding = Poll();
+            var middle = Pick(Task.FromResult<string?>(a));
+            second.PendingStatus = Task.FromException<JsonElement>(new IOException("new review unavailable"));
+            selected = Pick(Task.FromResult<string?>(b));
+            pending.SetResult(readyB);
+            await Task.WhenAll(outstanding, middle, selected);
+            check(second.StatusReads == before + 2 && Read("setupGameReady") is false && Read("lastStatus") == null,
+                "setup A to B to A requires a fresh review and does not trust a stale success");
+            second.PendingStatus = null;
+
+            var late = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var picker = Pick(late.Task);
+            await Pick(Task.FromResult<string?>(null));
+            late.SetResult(a);
+            await picker;
+            check(prefs.InstallRoot == b && (string?)Read("setupInstallRoot") == b,
+                "cancelling the latest picker cannot revive a superseded choice");
+            await Pick(Task.FromResult<string?>(a));
+            late = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            picker = Pick(late.Task);
+            host.ExitSetup();
+            late.SetResult(b);
+            await picker;
+            check(prefs.InstallRoot == a && (string?)Read("setupInstallRoot") == a,
+                "a folder picker completing after wizard exit cannot change the saved installation");
+
+            Put("inSetup", true);
+            Put("setupPackReady", true);
+            Put("setupGameReady", true);
+            var drive = Path.GetPathRoot(a)!;
+            var target = Path.Combine(area, "fresh-target");
+            Put("setupDrives", new[] { new LocalDriveOption(drive, "fixture", 100, 200, true, target) });
+            late = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            picker = Pick(late.Task);
+            host.SelectSetupDrive(drive);
+            late.SetResult(b);
+            await picker;
+            check((string?)Read("setupFolder") == target && Read("setupInstallRoot") == null &&
+                  Read("setupPackReady") is false && Read("setupGameReady") is false && prefs.InstallRoot == a,
+                "new drive retires previous readiness and an outstanding picker without replacing saved installation");
+
+            SeedWarbondFixture(a, createReceipt: false);
+            const string preview = """{"categories":{"level":{"vanilla":"1,000 XP"}}}""";
+            for (int scenario = 0; scenario < 5; scenario++)
+            {
+                var response = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                int previews = 0;
+                HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (args, _) =>
+                {
+                    if (args[1] != "import-preview") throw new InvalidOperationException();
+                    previews++;
+                    return response.Task;
+                });
+                Put("inSetup", true);
+                Put("setupStep", 3);
+                Put("setupInstallRoot", a);
+                prefs.InstallRoot = a;
+                Put("syncRequested", true);
+                Put("lastAccount", null);
+                var prior = imports;
+                var review = Poll();
+                if (scenario == 0) host.ExitSetup();
+                if (scenario == 1) user = "fixture-b";
+                var switched = scenario == 2 ? Pick(Task.FromResult<string?>(b)) : Task.CompletedTask;
+                if (scenario == 3) HellForgeForm.CaptureBlockCheck = () => "Capture still active";
+                response.SetResult(preview);
+                await Task.WhenAll(review, switched);
+                HellForgeForm.CaptureBlockCheck = () => null;
+                check(previews == 1 && (scenario == 4
+                    ? imports == prior + 1 && Read("lastAccount") is HellForgeAccountState { Captured: true }
+                    : imports == prior && Read("lastAccount") == null),
+                    "wizard account review and import ownership: " + new[] { "exit", "changed user", "different installation", "new capture block", "active request" }[scenario]);
+            }
+        }
+        finally { Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", saved); }
+    }
+
     static async Task ReviewHandoffTests(string area, Action<bool, string> check)
     {
         foreach (bool avalonia in new[] { true, false })
