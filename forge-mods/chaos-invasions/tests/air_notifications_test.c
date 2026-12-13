@@ -8,7 +8,26 @@
 static unsigned checks;
 #define assert(x) do { ++checks; if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 static HfScreen registered;
-static int shows, texts;
+static int shows, texts, backplates, measurements;
+static float measure=360.0f;
+static float CaptionWidth(const char* utf8, float size, uint32_t face)
+{
+    ++measurements;
+    assert(utf8 && *utf8 && size==20.0f && face==HF_FACE_BODY);
+    return measure;
+}
+static void Backplate(float x0, float y0, float x1, float y1,
+                      HfColour fill, HfColour edge, float thickness)
+{
+    /* Both rows stay centered. A dark surround must precede each label,
+     * cover its measured width, and never reach the neighboring line. */
+    float center=190.0f+30.0f*backplates;
+    assert(texts==backplates && x0+x1==1920.0f && x1-x0>=measure+16.0f);
+    assert(y0>=center-14.5f && y1<=center+14.5f && y1-y0>=26.0f);
+    assert((fill>>24)>=240 && (fill&255u)<32 && ((fill>>8)&255u)<32 &&
+           ((fill>>16)&255u)<32 && !edge && !thickness);
+    ++backplates;
+}
 static char rendered[2][128];
 static uint32_t role = HF_SESSION_HOST, state = HF_STATE_MISSION;
 static HfLocalUser local_user;
@@ -48,13 +67,30 @@ int main(void)
     ChaosAirNotice(&api, NULL, 0, ChaosAirProfileName(6));
     ChaosAirNotice(&api, NULL, 1, "Orbital barrage");
     HfDraw d = {0}; d.size = sizeof d; d.width = 1920; d.text = Text;
+    d.rect=Backplate;
+    d.text_width=CaptionWidth;
     HfInput input = {0};
     assert(registered.draw(NULL, &d, &input, 0.016f) == 1);
     assert(shows == 2 && texts == 2);
+    assert(measurements==2 && backplates==2);
     assert(strcmp(rendered[0], "STRATAGEM INBOUND: Eagle 500kg Bomb") == 0);
     assert(strcmp(rendered[1], "ENEMY STRATAGEM INBOUND: Orbital barrage") == 0);
-    ChaosAirNoticeClear(); texts = 0;
+    for (int i=0;i<5;++i) {
+        HfDraw partial=d;
+        texts=measurements=backplates=0;
+        if (i==0) partial.size=offsetof(HfDraw,text_width);
+        if (i==1) partial.rect=NULL;
+        if (i==2) partial.text_width=NULL;
+        if (i==3) measure=0.0f;
+        if (i==4) measure=2000.0f;
+        assert(registered.draw(NULL,&partial,&input,.016f) && texts==2 && !backplates);
+        assert(measurements==(i<3?0:2));
+    }
+    measure=360.0f;
+    texts=measurements=backplates=0;
+    ChaosAirNoticeClear();
     assert(registered.draw(NULL, &d, &input, 0.016f) == 1 && texts == 0);
+    assert(!backplates && !measurements);
     api.session = Session; api.game_state = State; api.read = Read; api.global = Global; api.send = Send;
     ChaosAirNoticeReplicated(&api, NULL, 1, "Orbital barrage", 77u);
     assert(sends == 1 && sent.magic == 0x43414E31u && sent.kind == 9u && sent.enemy == 1u && sent.epoch == 77u);

@@ -263,9 +263,20 @@ static int ChaosAirNoticeDraw(void* user, const HfDraw* d, const HfInput* input,
     memcpy(until, g_air_notice_until, sizeof until);
     ReleaseSRWLockShared(&g_air_notice_lock);
     ULONGLONG now = GetTickCount64();
-    for (int i = 0; i < 2; ++i) if (now < until[i])
-        d->text(d->width * 0.5f, 190.0f + 30.0f * i, text[i], 20.0f,
-                HF_FACE_BODY, HF_ALIGN_CENTRE, i ? HF_RGBA(255,140,100,255) : HF_RGBA(150,220,255,255));
+    for (int i = 0; i < 2; ++i) if (now < until[i]) {
+        const float x = d->width * 0.5f, y = 190.0f + 30.0f * i;
+        /* Keep the thin orange and blue captions legible across bright sky,
+         * dust and flashes. Draw nothing extra on older text-only renderers. */
+        if (d->rect && d->size >= offsetof(HfDraw, text_width) + sizeof d->text_width && d->text_width) {
+            float width = d->text_width(text[i], 20.0f, HF_FACE_BODY);
+            if (width > 0.0f && width <= d->width - 20.0f) {
+                const float half = width * 0.5f + 10.0f;
+                d->rect(x-half, y-14.0f, x+half, y+14.0f, HF_RGBA(12,16,20,248), 0, 0.0f);
+            }
+        }
+        d->text(x, y, text[i], 20.0f, HF_FACE_BODY, HF_ALIGN_CENTRE,
+                i ? HF_RGBA(255,140,100,255) : HF_RGBA(150,220,255,255));
+    }
     return 1;
 }
 static void ChaosAirNoticeInit(const HfApi* api, HfMod* mod)
