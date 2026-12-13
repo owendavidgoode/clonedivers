@@ -31,6 +31,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
     bool updateFailed;
     bool disposed;
     bool sessionWasActive;
+    Guid? trackedRunId;
     bool gameProcessObserved;
     DateTimeOffset? sessionStartUtc;
     string? lastProcessedSessionKey;
@@ -228,6 +229,42 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         return gameProcessObserved;
     }
 
+    void ResetSessionObservation()
+    {
+        sessionWasActive = false;
+        trackedRunId = null;
+        sessionStartUtc = null;
+        gameProcessObserved = false;
+        lastTriage = null;
+        memoryTracker.Reset();
+    }
+
+    void ObserveRunningSession(bool fresh = false)
+    {
+        // Another launcher may start a run between status polls. Older bridges
+        // can omit the ID, so retain the last known one until a definite change.
+        var state = player!.State;
+        var runId = state?.ActiveRunId;
+        bool starting = fresh || !sessionWasActive ||
+            (trackedRunId.HasValue && runId.HasValue && trackedRunId != runId);
+        if (starting)
+        {
+            ResetSessionObservation();
+            sessionWasActive = true;
+            sessionStartUtc = DateTimeOffset.UtcNow;
+        }
+        trackedRunId ??= runId;
+        var wasPreWindow = !gameProcessObserved;
+        SyncGameProcessObserved(true, state?.Status);
+        timer.Interval = !gameProcessObserved ? TimeSpan.FromMilliseconds(1500) : TimeSpan.FromSeconds(5);
+        if (!gameProcessObserved)
+            taskbarProgress?.Invoke(new OperationProgress(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
+        else if (wasPreWindow && activeProgress == null)
+            taskbarProgress?.Invoke(null);
+        memoryTracker.TrySample(force: starting);
+        if (starting) UpdateDiscordPresence(running: true);
+    }
+
     void HandleSessionEnded(string? installRoot, HellForgeStatus? status)
     {
         if (!preview)
@@ -239,6 +276,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             ? Math.Max(0d, (DateTimeOffset.UtcNow - started).TotalSeconds)
             : null;
         sessionWasActive = false;
+        trackedRunId = null;
         gameProcessObserved = false;
         timer.Interval = TimeSpan.FromSeconds(5);
         taskbarProgress?.Invoke(null);
@@ -769,8 +807,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 case ForgeAction.Setup: await SetupAsync(ct); break;
                 case ForgeAction.Connect: await ConnectAsync(ct); break;
                 case ForgeAction.EndSession:
-                    await player!.EndSessionAsync(ct);
-                    HandleSessionEnded(player.ResolvedInstallRoot ?? preferences.InstallRoot, player.State?.Status);
+                    await EndSessionAsync(ct);
                     break;
                 case ForgeAction.Launch:
                     await LaunchCoreAsync(ct);
@@ -809,14 +846,22 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         TrySyncHostMutatorFile();
         SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
         await player.LaunchAsync(ct);
-        var launchedNow = player.State?.Status.GameLaunched == true || IsGameProcessRunning();
-        gameProcessObserved = launchedNow;
-        timer.Interval = launchedNow ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(1500);
-        sessionWasActive = true;
-        sessionStartUtc = DateTimeOffset.UtcNow;
-        memoryTracker.Reset();
-        memoryTracker.TrySample(force: true);
-        UpdateDiscordPresence(running: true);
+        ObserveRunningSession(fresh: true);
+    }
+
+    async Task EndSessionAsync(CancellationToken ct, bool cancelledLaunch = false)
+    {
+        await player!.EndSessionAsync(ct);
+        if (player.SessionActive)
+        {
+            // Stop succeeded for our run, but the refreshed status belongs
+            // to a new one. Do not attribute a completion to the active run.
+            ObserveRunningSession(fresh: true);
+            toastNotice = "Another Forge session is active.";
+            return;
+        }
+        HandleSessionEnded(player.ResolvedInstallRoot ?? preferences.InstallRoot, player.State?.Status);
+        if (cancelledLaunch) toastNotice = "Launch cancelled and Forge cleanup is complete.";
     }
 
     public async Task TriggerSecondaryActionAsync()
@@ -827,9 +872,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             await RunOpAsync(async ct =>
             {
                 SetProgress(new("Cancelling launch…", "Stopping staging and completing sandbox cleanup…", IsIndeterminate: true, CanCancel: false));
-                await player.EndSessionAsync(ct);
-                HandleSessionEnded(player.ResolvedInstallRoot ?? preferences.InstallRoot, player.State?.Status);
-                toastNotice = "Launch cancelled and Forge cleanup is complete.";
+                await EndSessionAsync(ct, cancelledLaunch: true);
             });
             return;
         }
@@ -867,16 +910,14 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         SetProgress(new("Connecting to HellForge", "Starting isolated Linux namespace bridge…", IsIndeterminate: true));
         await syncHandoff.ConnectAsync(() => LinuxForgePlayer.ConnectAsync(preferences, resources, ct), p => player = p, ct);
         if (player?.SessionActive == true)
+            ObserveRunningSession(fresh: true);
+        else
         {
-            sessionWasActive = true;
-            sessionStartUtc ??= DateTimeOffset.UtcNow;
-            memoryTracker.Reset();
-            memoryTracker.TrySample(force: true);
-            UpdateDiscordPresence(running: true);
-        }
-        else if (player?.State?.Status is { HasRun: true } st)
-        {
-            lastTriage = CrashTriage.AnalyzeLastSession(player.ResolvedInstallRoot ?? preferences.InstallRoot, st, CurrentConcreteTier());
+            ResetSessionObservation();
+            timer.Interval = TimeSpan.FromSeconds(5);
+            UpdateDiscordPresence(running: false);
+            if (player?.State?.Status is { HasRun: true } st)
+                lastTriage = CrashTriage.AnalyzeLastSession(player.ResolvedInstallRoot ?? preferences.InstallRoot, st, CurrentConcreteTier());
         }
         ScheduleSizeEstimate();
     }
@@ -899,27 +940,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (player == null) return;
         await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
         if (player.SessionActive)
-        {
-            var wasPreWindow = !gameProcessObserved;
-            SyncGameProcessObserved(true, player.State?.Status);
-            timer.Interval = !gameProcessObserved ? TimeSpan.FromMilliseconds(1500) : TimeSpan.FromSeconds(5);
-            if (!gameProcessObserved)
-                taskbarProgress?.Invoke(new OperationProgress(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
-            else if (wasPreWindow && activeProgress == null)
-                taskbarProgress?.Invoke(null);
-            if (!sessionWasActive)
-            {
-                sessionWasActive = true;
-                sessionStartUtc ??= DateTimeOffset.UtcNow;
-                memoryTracker.Reset();
-                memoryTracker.TrySample(force: true);
-                UpdateDiscordPresence(running: true);
-            }
-            else
-            {
-                memoryTracker.TrySample(force: false);
-            }
-        }
+            ObserveRunningSession();
         else if (sessionWasActive)
         {
             HandleSessionEnded(player.ResolvedInstallRoot ?? preferences.InstallRoot, player.State?.Status);

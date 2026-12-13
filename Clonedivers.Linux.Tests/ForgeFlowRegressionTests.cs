@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Clonedivers;
 
@@ -66,14 +67,62 @@ internal static class ForgeFlowRegressionTests
             connection.Running = false;
             await player.RefreshAsync();
             await player.DisposeAsync();
+
+            await VerifyRunHandoff(check);
         }
         finally { Game.IsRunningCheck = wasRunning; }
+    }
+
+    static async Task VerifyRunHandoff(Action<bool, string> check)
+    {
+        var prefs = new LinuxForgePreferences { DiscordRpcEnabled = false, InstallRoot = null };
+        var connection = new Connection { Account = new(true, true, "Imported") };
+        var player = new LinuxForgePlayer(connection, prefs);
+        await using var host = new LinuxForgeHost(["--forge"], prefs) { IsGameProcessRunning = () => true };
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        FieldInfo Field(string name) => typeof(LinuxForgeHost).GetField(name, fields)!;
+        Task Poll() => (Task)typeof(LinuxForgeHost).GetMethod("RefreshPlayerAsync", fields)!.Invoke(host, [true])!;
+        Field("player").SetValue(host, player);
+        await player.LaunchAsync();
+        await Poll();
+
+        var memory = (SessionMemoryTracker)Field("memoryTracker").GetValue(host)!;
+        var earlier = DateTimeOffset.UtcNow.AddMinutes(-7);
+        Field("sessionStartUtc").SetValue(host, earlier);
+        memory.Ingest(new(earlier, new(1, 1, 0, 0, 0, 0), [new(123, "helldivers2", 1, 1, long.MaxValue, 0)]));
+        host.IsGameProcessRunning = () => false;
+        connection.ActiveRunId = null;
+        await Poll();
+        check(player.OwnsSession && (bool)Field("gameProcessObserved").GetValue(host)! &&
+              memory.PeakGamePrivateBytes == long.MaxValue && Equals(Field("sessionStartUtc").GetValue(host), earlier),
+              "a missing run ID preserves Linux launch observation, start time and memory history");
+        connection.ActiveRunId = Guid.NewGuid();
+        await Poll();
+        check(!player.OwnsSession && player.SessionActive && !host.CanClose(out var reason) &&
+              reason?.Contains("another Forge window") == true,
+              "a new unowned run between polls starts in the pre-window state");
+        check(memory.PeakGamePrivateBytes != long.MaxValue && memory.SampleCount == 1 &&
+              Field("sessionStartUtc").GetValue(host) is DateTimeOffset start && start > earlier,
+              "a replacement run gets fresh memory and duration even after an unknown run ID");
+
+        connection.Running = false;
+        await player.RefreshAsync();
+        await player.LaunchAsync();
+        await Poll();
+        Field("gameProcessObserved").SetValue(host, false);
+        connection.ReplaceAfterStop = true;
+        await host.TriggerSecondaryActionAsync();
+        check(player.SessionActive && !player.OwnsSession && connection.Stops == 1 &&
+              (bool)Field("sessionWasActive").GetValue(host)! && Field("lastTriage").GetValue(host) == null &&
+              Field("sessionStartUtc").GetValue(host) is DateTimeOffset && memory.SampleCount == 1,
+              "a new run in the stop response is observed without reporting it as ended or stopping it");
     }
 
     sealed class Connection : IForgeConnection
     {
         internal ForgeAccountView Account = new(false, false, "Sync your account.");
-        internal bool Running, FailCleanup;
+        internal bool Running, FailCleanup, ReplaceAfterStop;
+        internal int Stops;
         internal Guid? ActiveRunId;
         internal int Imports, Managers, Selections;
         internal string? LastFailure, LastNotice;
@@ -96,7 +145,9 @@ internal static class ForgeFlowRegressionTests
                     ActiveRunId = Guid.NewGuid();
                     result = new { @event = "started", run = $@"C:\HellForge\logs\sessions\{ActiveRunId:N}" }; break;
                 case "stop":
-                    Running = false;
+                    Stops++;
+                    Running = ReplaceAfterStop;
+                    if (ReplaceAfterStop) ActiveRunId = Guid.NewGuid();
                     if (FailCleanup) { LastFailure = "sandboxCopyBackError: fixture copy-back failed"; throw new ForgeCommandException(LastFailure); }
                     result = new { @event = "ended" }; break;
             }
