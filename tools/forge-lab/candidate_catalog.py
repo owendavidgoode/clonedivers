@@ -22,8 +22,8 @@ RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge
 CHANGES = {
     "clonedivers.empire-atst-writer": ("empire-atst-writer", "0.2.9", "W06 C06",
                                         "Per-walker visual leg continuity through lateral hip crossings"),
-    "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.10", "W05 W06 C07",
-                                               "Linked walker view and validated camera pose selection"),
+    "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.11", "W05 W06 C07",
+                                               "Walker camera and HUD handoff with mission and pose ownership checks"),
     "clonedivers.empire-lego-yoda": ("empire-lego-yoda", "0.2.5", "C04", "Local death cue restricted to confirmed compact appearances"),
     "clonedivers.lego-compact-leaf-writer": ("lego-compact-leaf-writer", "0.2.10", "C06",
                                                "Local BFM-220 and compact DP-11 helmet alignment"),

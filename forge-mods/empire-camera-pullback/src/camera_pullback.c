@@ -1,4 +1,4 @@
-/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.10)
+/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.11)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 16.
  *
  * Per-player third-person follow-camera pullback and dorsal-hull clearance for occupied
@@ -147,6 +147,13 @@ static struct {
     uint32_t row;
 } g_health;
 
+/* A reference may survive a graph or pose-buffer replacement. A copied
+ * transform alone does not authorize restoring another camera's base. */
+typedef struct EcpCameraOwner {
+    uintptr_t world, unit, graph, poses;
+    uint32_t ref;
+} EcpCameraOwner;
+
 /* Cached render-camera & subject state (exclusively read & mutated on the render thread). */
 static struct {
     LONG seen_epoch;
@@ -179,8 +186,7 @@ static struct {
     EcpWalkerRefCache walker_slot_cache[ECP_MAX_TRACKED_WALKERS];
 
     int has_last_written;
-    uintptr_t last_written_world;
-    uint32_t last_written_cam_ref;
+    EcpCameraOwner last_owner;
     float last_base_pose[16];
     float last_written_pose[16];
 
@@ -189,8 +195,7 @@ static struct {
      * cam->graph->world_poses[0] into world + ECP_WORLD_RENDER_POSE (+0x230920). Comparing +0x230920
      * against prev_frame_written_pos eliminates Frame N+1 false camera invalidations on displaced frames. */
     int had_prev_frame_written;
-    uintptr_t prev_frame_world;
-    uint32_t prev_frame_cam_ref;
+    EcpCameraOwner prev_owner;
     float prev_frame_written_pos[3];
 
     float blend;
@@ -461,29 +466,41 @@ static int EcpPoseMatches12(const float a[16], const float b[16])
     return 1;
 }
 
+static int EcpSameCamera(const EcpCameraOwner* owner, uintptr_t world, uint32_t ref,
+                         uintptr_t unit, uintptr_t graph, uintptr_t poses)
+{
+    return owner->world == world && owner->ref == ref && owner->unit == unit &&
+           owner->graph == graph && owner->poses == poses;
+}
+
+/* The HUD can ask before this module's first render after a mission change.
+ * Refuse stale handoffs before calling any engine function. Always resolve
+ * the live unit first, never chase a pointer retained from a previous frame. */
+static int EcpCameraStillOwned(const EcpCameraOwner* owner, uintptr_t world, uint32_t ref)
+{
+    if (!world || !ref || world != owner->world || ref != owner->ref ||
+        !g_mainWorld || !g_lookupUnit ||
+        InterlockedCompareExchange(&g_sessionEnded, 0, 0) ||
+        InterlockedCompareExchange(&g_disarmed, 0, 0) ||
+        g_rt.seen_epoch != InterlockedCompareExchange(&g_cacheEpoch, 0, 0)) return 0;
+    if (g_mainWorld() != world) return 0;
+    uintptr_t unit = g_lookupUnit(ref);
+    if (!unit || unit != owner->unit) return 0;
+    uintptr_t graph = EcpUnitGraph(unit), poses = 0;
+    return graph && graph == owner->graph && EcpReadPtr(graph + ECP_GRAPH_LOCAL_POSES, &poses) &&
+           poses == owner->poses;
+}
+
 static void EcpRestoreBasePoseIfNeeded(void)
 {
     if (!g_rt.has_last_written) return;
     g_rt.has_last_written = 0;
-    if (g_mainWorld == NULL || g_lookupUnit == NULL || g_setLocalPose == NULL || g_updateUnit == NULL) return;
-    if (InterlockedCompareExchange(&g_sessionEnded, 0, 0) != 0 ||
-        InterlockedCompareExchange(&g_disarmed, 0, 0) != 0) {
-        return;
-    }
-    uintptr_t world = g_mainWorld();
-    if (world == 0 || world != g_rt.last_written_world || g_rt.last_written_cam_ref == 0u) return;
-
-    uintptr_t cam_unit = g_lookupUnit(g_rt.last_written_cam_ref);
-    uintptr_t cam_graph = cam_unit != 0 ? EcpUnitGraph(cam_unit) : 0;
-    uintptr_t local_poses = 0;
+    const EcpCameraOwner owner = g_rt.last_owner;
+    if (!g_setLocalPose || !g_updateUnit || !EcpCameraStillOwned(&owner, owner.world, owner.ref)) return;
     float cur_pose[16];
-    if (cam_graph == 0 || !EcpReadPtr(cam_graph + ECP_GRAPH_LOCAL_POSES, &local_poses) ||
-        !EcpRead(local_poses, cur_pose, sizeof(cur_pose))) {
-        return;
-    }
-    if (EcpPoseMatches12(cur_pose, g_rt.last_written_pose)) {
-        g_setLocalPose(g_rt.last_written_cam_ref, 0, g_rt.last_base_pose);
-        g_updateUnit(world, cam_unit);
+    if (EcpRead(owner.poses, cur_pose, sizeof(cur_pose)) && EcpPoseMatches12(cur_pose, g_rt.last_written_pose)) {
+        g_setLocalPose(owner.ref, 0, g_rt.last_base_pose);
+        g_updateUnit(owner.world, owner.unit);
     }
 }
 
@@ -525,10 +542,8 @@ HF_MOD_EXPORT int hellforge_ecp_query_base_pose(
     int consume)
 {
     if (raw_pose == NULL || world == 0u || cam_ref == 0u) return 0;
-    if (!g_rt.has_last_written ||
-        g_rt.last_written_world != world ||
-        g_rt.last_written_cam_ref != cam_ref ||
-        !EcpPoseMatches12(raw_pose, g_rt.last_written_pose)) {
+    if (!g_rt.has_last_written || !EcpPoseMatches12(raw_pose, g_rt.last_written_pose) ||
+        !EcpCameraStillOwned(&g_rt.last_owner, world, cam_ref)) {
         return 0;
     }
     if (out_base != NULL) {
@@ -560,17 +575,13 @@ HF_MOD_EXPORT int hellforge_ecp_peek_last_written_pos(
     float out_xyz[3])
 {
     if (out_xyz == NULL || world == 0u || cam_ref == 0u) return 0;
-    if (g_rt.had_prev_frame_written &&
-        g_rt.prev_frame_world == world &&
-        g_rt.prev_frame_cam_ref == cam_ref) {
+    if (g_rt.had_prev_frame_written && EcpCameraStillOwned(&g_rt.prev_owner, world, cam_ref)) {
         out_xyz[0] = g_rt.prev_frame_written_pos[0];
         out_xyz[1] = g_rt.prev_frame_written_pos[1];
         out_xyz[2] = g_rt.prev_frame_written_pos[2];
         return 1;
     }
-    if (g_rt.has_last_written &&
-        g_rt.last_written_world == world &&
-        g_rt.last_written_cam_ref == cam_ref) {
+    if (g_rt.has_last_written && EcpCameraStillOwned(&g_rt.last_owner, world, cam_ref)) {
         out_xyz[0] = g_rt.last_written_pose[9];
         out_xyz[1] = g_rt.last_written_pose[10];
         out_xyz[2] = g_rt.last_written_pose[11];
@@ -1663,8 +1674,7 @@ static void EcpApplyFrame(void)
     /* Snapshot Frame N's rendered written pose BEFORE any Frame N+1 early-return, restore, or overwrite,
      * matching what helldivers2.exe+0x318150 (World::render) copied into world + 0x230920 at end of Frame N. */
     g_rt.had_prev_frame_written = g_rt.has_last_written;
-    g_rt.prev_frame_world = g_rt.last_written_world;
-    g_rt.prev_frame_cam_ref = g_rt.last_written_cam_ref;
+    g_rt.prev_owner = g_rt.last_owner;
     g_rt.prev_frame_written_pos[0] = g_rt.last_written_pose[9];
     g_rt.prev_frame_written_pos[1] = g_rt.last_written_pose[10];
     g_rt.prev_frame_written_pos[2] = g_rt.last_written_pose[11];
@@ -1773,8 +1783,9 @@ static void EcpApplyFrame(void)
 
     float game_pose[16];
     int pose_was_unoverwritten = 0;
-    if (g_rt.has_last_written && g_rt.last_written_world == world &&
-        g_rt.last_written_cam_ref == g_rt.cam_ref && EcpPoseMatches12(raw_pose, g_rt.last_written_pose)) {
+    if (g_rt.has_last_written &&
+        EcpSameCamera(&g_rt.last_owner, world, g_rt.cam_ref, cam_unit, cam_graph, local_poses) &&
+        EcpPoseMatches12(raw_pose, g_rt.last_written_pose)) {
         memcpy(game_pose, g_rt.last_base_pose, sizeof(game_pose));
         pose_was_unoverwritten = 1;
     } else {
@@ -1803,8 +1814,7 @@ static void EcpApplyFrame(void)
 
             float active_sq = fminf(sq_game, sq_raw);
             if (g_rt.had_prev_frame_written &&
-                g_rt.prev_frame_world == world &&
-                g_rt.prev_frame_cam_ref == g_rt.cam_ref) {
+                EcpSameCamera(&g_rt.prev_owner, world, g_rt.cam_ref, cam_unit, cam_graph, local_poses)) {
                 float dxp = render_pose[12] - g_rt.prev_frame_written_pos[0];
                 float dyp = render_pose[13] - g_rt.prev_frame_written_pos[1];
                 float dzp = render_pose[14] - g_rt.prev_frame_written_pos[2];
@@ -1993,8 +2003,7 @@ static void EcpApplyFrame(void)
 
     memcpy(g_rt.last_base_pose, game_pose, sizeof(g_rt.last_base_pose));
     memcpy(g_rt.last_written_pose, out_pose, sizeof(g_rt.last_written_pose));
-    g_rt.last_written_world = world;
-    g_rt.last_written_cam_ref = g_rt.cam_ref;
+    g_rt.last_owner = (EcpCameraOwner){world, cam_unit, cam_graph, local_poses, g_rt.cam_ref};
     g_rt.has_last_written = 1;
     g_rt.applied_frames++;
 
@@ -2234,10 +2243,10 @@ static void EcpOnGameLoaded(HfMod* mod, HfEvent event, void* user)
     EcpUpdateArmForState(cur_state);
 
     if (g_opts.allow_experimental_spring_arm && g_hf->log) {
-        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.10; using verified post-solve Havok raycast clamp");
+        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.11; using verified post-solve Havok raycast clamp");
     }
     if (g_hf->log) {
-        g_hf->log(mod, "ready v0.1.10 (active-cam re-validation + film-scale AT-ST rig + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
+        g_hf->log(mod, "ready v0.1.11 (active-cam re-validation + film-scale AT-ST rig + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
             (unsigned long long)ECP_WATCHDOG_WARN_US,
             g_opts.walker_pullback_distance, g_opts.walker_lift_z,
             g_opts.atst_scaled_pullback_distance, g_opts.atst_scaled_lift_z,

@@ -636,6 +636,7 @@ static void ResetHarnessScene(void)
     int rc = hellforge_mod_init(&g_mock_api, (HfMod*)&g_mock_mod_obj);
     if (rc != 0) abort();
     g_opts.blend_in_seconds = 0.0f; /* Instant 1.0 blend in deterministic tests unless testing ramp. */
+    g_opts.toggle_vk = 0u; /* The fixture has no foreground or keyboard. */
     g_hookInstalled = 1;
     ecp_test_bind_engine_fns(
         (uintptr_t)g_mock_exe_module,
@@ -1335,6 +1336,75 @@ static void test_paused_unoverwritten_pose_drift_guard(void)
     TEST_NEAR(g_cam_unit.local_poses[0][11], 1.7f, 1e-4f, "unmodified base Z pose immediately restored on bypass");
 }
 
+static unsigned g_camera_world_probes;
+static uintptr_t CountCameraWorldProbe(void)
+{
+    ++g_camera_world_probes;
+    return MockMainWorld();
+}
+
+static void test_camera_pose_ownership(void)
+{
+    const uintptr_t world = (uintptr_t)g_mock_world;
+    float base[16], xyz[3];
+    ResetHarnessScene();
+    g_mutate_cam_pose_in_place = 1;
+    EcpStepDetour(NULL);
+    EcpStepDetour(NULL);
+    uint32_t ref = g_cam_unit.ref;
+    TEST_CHECK(g_rt.has_last_written && g_rt.had_prev_frame_written && g_set_pose_calls == 2,
+               "both displaced samples exist before a storage replacement");
+    g_drop_cam_unit = g_cam_unit;
+    g_cam_unit.ref = 0;
+    TEST_CHECK(!hellforge_ecp_peek_base_pose(world, ref, g_cam_unit.local_poses[0], base),
+               "reused reference on a different unit cannot inherit the old camera base");
+    g_cam_unit.ref = ref;
+    g_drop_cam_unit.ref = 0;
+    memcpy(g_cam_unit.local_poses[1], g_cam_unit.local_poses[0], sizeof(base));
+    g_cam_unit.graph.local_poses = (uintptr_t)g_cam_unit.local_poses[1];
+    TEST_CHECK(!hellforge_ecp_peek_base_pose(world, ref, g_cam_unit.local_poses[1], base),
+               "copied transform in replacement storage cannot inherit the peer base");
+    TEST_CHECK(!hellforge_ecp_peek_last_written_pos(world, ref, xyz),
+               "previous displaced position also belongs to the old storage");
+    EcpRestoreBasePoseIfNeeded();
+    TEST_CHECK(g_set_pose_calls == 2 && !g_rt.has_last_written,
+               "restore never writes an old base into a replacement pose buffer");
+
+    ResetHarnessScene();
+    g_mutate_cam_pose_in_place = 1;
+    EcpStepDetour(NULL);
+    memcpy(g_cam_unit.local_poses[1], g_cam_unit.local_poses[0], sizeof(base));
+    g_cam_unit.graph.local_poses = (uintptr_t)g_cam_unit.local_poses[1];
+    g_cam_unit.cam.vertical_fov = 0.70f;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 1 && !g_rt.has_last_written,
+               "profile bypass does not undo another camera's matching pose");
+
+    ResetHarnessScene();
+    g_mutate_cam_pose_in_place = 1;
+    EcpStepDetour(NULL);
+    EcpOnMissionEnd(NULL, NULL, NULL);
+    EcpOnMissionStart(NULL, NULL, NULL);
+    g_camera_world_probes = 0;
+    g_mainWorld = CountCameraWorldProbe;
+    TEST_CHECK(!hellforge_ecp_peek_last_written_pos(world, ref, xyz),
+               "previous mission position unavailable before render");
+    TEST_CHECK(!hellforge_ecp_query_base_pose(world, ref, g_cam_unit.local_poses[0], base, 1),
+               "no old mission handoff before the first new render");
+    TEST_CHECK(!g_camera_world_probes, "epoch mismatch rejected before querying the world");
+    InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0.0f, -2.0f, 1.7f);
+    EcpStepDetour(NULL);
+    TEST_CHECK(hellforge_ecp_peek_base_pose(world, ref, g_cam_unit.local_poses[0], base),
+               "new mission establishes its own pose");
+    EcpOnSessionEnd(NULL, HF_EVENT_SESSION_END, NULL);
+    g_camera_world_probes = 0;
+    TEST_CHECK(!hellforge_ecp_peek_last_written_pos(world, ref, xyz),
+               "terminal session stops previous position requests");
+    TEST_CHECK(!hellforge_ecp_peek_base_pose(world, ref, g_cam_unit.local_poses[0], base),
+               "end stops peer handoff even without another render step");
+    TEST_CHECK(!g_camera_world_probes, "terminal handoff never queries a retired world");
+}
+
 static void test_health_telemetry_and_hard_watchdog(void)
 {
     ResetHarnessScene();
@@ -2015,6 +2085,7 @@ int main(int argc, char** argv)
     test_level11_65672_unit_stress_and_qpc_budget();
     test_coop_teammate_hijack_and_walker_fail_closed();
     test_paused_unoverwritten_pose_drift_guard();
+    test_camera_pose_ownership();
     test_health_telemetry_and_hard_watchdog();
     test_h1_h2_m3_concurrency_and_vtable_guards();
     test_proton_fallback_substep_caller_filter();
@@ -2024,6 +2095,6 @@ int main(int argc, char** argv)
     test_cf775894_hellpod_drop_camera_0x00400AE0_to_0x00000001_handoff();
     test_wide_atst_rig_framing_zoom_tighten_and_hull_cylinder_skip();
 
-    printf("empire-camera-pullback v0.1.10 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
+    printf("empire-camera-pullback v0.1.11 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

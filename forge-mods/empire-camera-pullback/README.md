@@ -1,10 +1,15 @@
-# Empire & Clone Camera Pullback (`0.1.10`)
+# Empire & Clone Camera Pullback (`0.1.11`)
 
 Per-player third-person follow-camera framing mod for **Helldivers 2** (Steam build `25480438`, **HellForge Mod SDK 16**).
 
 `empire-camera-pullback` solves third-person dorsal-hull camera obstruction when piloting enlarged combat walkers (**Clonedivers AT-TE** and **EmpireDivers `2.28x` film-scale AT-ST**) and provides an optional, subtle third-person framing preset when wearing **Compact LEGO** armor kits—without altering weapon ballistics, projectile origin, or co-op simulation (`"gameplay": false`, `"coop": "per-player"`).
 
-## Key Features (`0.1.10`)
+Version 0.1.11 binds a displaced view to its camera unit, scene graph and
+pose buffer. When the game replaces one of them, the new view keeps its own
+base pose even if it starts at the same coordinates. The cockpit HUD can
+only request camera data from the current mission.
+
+## Key Features (`0.1.11`)
 
 - **Per-Frame Active-Viewport Camera Re-Validation & Wide Film-Scale AT-ST Rig (`0.1.8`):**
   - Checks the current engine pose, raw pose and previous displacement for the same camera and world. This keeps the camera attached across fresh engine frames while allowing immediate handoff when the Hellpod viewport changes.

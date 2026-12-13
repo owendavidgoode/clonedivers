@@ -61,12 +61,12 @@
     {
       "Id": "clonedivers.empire-camera-pullback",
       "Name": "Empire & Clone Camera Pullback",
-      "Version": "0.1.10",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-camera-pullback-0.1.10.zip",
-      "Bytes": 40726,
-      "Sha256": "cc4a935645b926f422ae7a612c0a768c668bf74506f20b95045ae2efc3a15adf",
-      "ContentHash": "182cde9cab15ac62c70834c099911b273480ec7f00d54a096748ae899c9ad3a6",
-      "Source": "Linked walker view and validated camera pose selection (0.1.10, gameplay false, per-player)",
+      "Version": "0.1.11",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-camera-pullback-0.1.11.zip",
+      "Bytes": 41103,
+      "Sha256": "07bb757a691010af1447f7fa407654a616a046689343ed4398e9fe6ba26a00fd",
+      "ContentHash": "588bd3e301e7310781080d108ba370958cf093a69f01b742814f81b2260ee5cc",
+      "Source": "Walker camera and HUD handoff with mission and pose ownership checks (0.1.11, gameplay false, per-player)",
       "Optional": true
     },
     {
