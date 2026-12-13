@@ -107,14 +107,14 @@ internal static class LinuxForgePlayerTests
             lp.Validate();
             var cmd = lp.SelectionCommand();
             var sel = lp.PackSelection();
-            check(sel.Version == "2026.12.12-r64" &&
+            check(sel.Version == "2026.12.13-r65" &&
                   sel.Texture == tex &&
                   sel.Options["mixed-covenant"] &&
                   sel.Options["covenant"] &&
                   !sel.Options.GetValueOrDefault("deathtrooper") &&
                   cmd.Contains("--squid-skin") && cmd.Contains("mixed-covenant") &&
                   !cmd.Contains("--deathtrooper"),
-                  $"LinuxForgePreferences accepts texture '{tex}', emits --squid-skin without --deathtrooper, and resolves Empire r64 without deathtrooper");
+                  $"LinuxForgePreferences accepts texture '{tex}', emits --squid-skin without --deathtrooper, and resolves Empire r65 without deathtrooper");
         }
 
         // HellForge 0.5: PlayWithoutAccountSync & GalacticWar preferences validate, persist, and propagate to SelectionCommand
@@ -194,14 +194,14 @@ internal static class LinuxForgePlayerTests
             var off = empire.PackSelection();
             var saved = Path.Combine(root, "empire-droids-" + texture + ".json"); empire.Save(saved);
             var restored = LinuxForgePreferences.Load(saved);
-            check(on.Version == "2026.12.12-r64" && mixed.Version == "2026.12.12-r64" && off.Version == "2026.12.12-r64" &&
+            check(on.Version == "2026.12.13-r65" && mixed.Version == "2026.12.13-r65" && off.Version == "2026.12.13-r65" &&
                 on.Texture == texture && mixed.Texture == texture && off.Texture == texture &&
                 on.Options["droids"] && !on.Options["mixed-droids"] && mixed.Options["droids"] && mixed.Options["mixed-droids"] && !off.Options["droids"] &&
                 on.Options["covenant"] && off.Options["covenant"] && !restored.Droids &&
                 restored.SelectionCommand().Skip(1).Chunk(2).Any(p => p[0] == "--droids" && p[1] == "no") &&
                 restored.SelectionCommand().Skip(1).Chunk(2).Any(p => p[0] == "--texture" && p[1] == texture),
                 "Linux Empire " + texture + " defaults CIS on, supports Mixed and Covenant, and persists/transmits all variant choices");
-            check(on.Files.Count == 153 && mixed.Files.Count == 153 && off.Files.Count == 141 &&
+            check(on.Files.Count == 156 && mixed.Files.Count == 156 && off.Files.Count == 144 &&
                 on.Files.Select(f => f.Name).SequenceEqual(mixed.Files.Select(f => f.Name)) &&
                 on.Files.Any(f => f.Sha256 != mixed.Files.Single(g => g.Name == f.Name).Sha256) &&
                 off.Files[0].Name == "9ba626afa44a3aa3.patch_1000",

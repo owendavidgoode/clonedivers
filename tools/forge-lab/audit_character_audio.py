@@ -115,7 +115,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("host", "package", "witness", "out", "clones", "empire"):
         parser.add_argument("--"+flag, type=lambda value: Path(value).resolve(), required=True)
-    for label, release in (("clones", "r44"), ("empire", "r64")):
+    for label, release in (("clones", "r44"), ("empire", "r65")):
         parser.add_argument(f"--{label}-catalog", type=Path,
                             default=ROOT / f"Clonedivers/Resources/hellforge-{label}-{release}.json")
     args = parser.parse_args()

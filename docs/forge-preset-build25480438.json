@@ -32,8 +32,8 @@
       "all-covenant",
       "native-squids"
     ],
-    "Catalog": "2026.12.12-r64",
-    "CatalogSha256": "6259d016b3276f96aa070fb3112a4f4f5487cfeac76c540bd72d3a649bb5f1fb",
+    "Catalog": "2026.12.13-r65",
+    "CatalogSha256": "2f3ba1d2bf3f4ebb287607762c3e354f590a62f48939181f4ccf3194a5aff913",
     "ClonesCatalog": {
       "Modes": [
         "clonedivers",
@@ -442,10 +442,10 @@
     },
     {
       "Id": "pack.ef3458f5-f409-4f24-8933-05fdc10a0061",
-      "Name": "EmpireDivers 2026.12.12-r64",
+      "Name": "EmpireDivers 2026.12.13-r65",
       "Version": "",
       "ArchiveSha256": null,
-      "Source": "Pinned Empire 2026.12.12-r64 and Clones 2026.12.12-r44",
+      "Source": "Pinned Empire 2026.12.13-r65 and Clones 2026.12.12-r44",
       "License": "Not included in launcher package; verified download during setup",
       "NativeContentHash": null,
       "Options": []

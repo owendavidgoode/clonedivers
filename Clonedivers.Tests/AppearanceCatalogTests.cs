@@ -126,15 +126,18 @@ internal static class AppearanceCatalogTests
         };
         var upgradedEmpire = new HellForgePreferences { Mode = "empire", Texture = "lighter",
             AppliedSelection = $"r55/{HellForgePack.SupportedBuild}/empire/lighter/True/True" };
-        check(upgradedEmpire.SelectionKey.StartsWith($"r64/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
+        check(upgradedEmpire.SelectionKey.StartsWith($"r65/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
             upgradedEmpire.SelectionKey != upgradedEmpire.AppliedSelection,
-            "Empire r64 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r64/", "r59/", StringComparison.Ordinal);
+            "Empire r65 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r65/", "r59/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r59 users must verify r64 while their selected tier is retained");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r64/", "r60/", StringComparison.Ordinal);
+            "Empire r59 users must verify r65 while their selected tier is retained");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r65/", "r60/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r60 preparation expires on r64 even though both packs have the same byte count");
+            "Empire r60 preparation expires on r65");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r65/", "r64/", StringComparison.Ordinal);
+        check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
+            "Empire r64 preparation expires when the relay shell is added and keeps the selected tier");
         int empireCombinations = 0;
         foreach (var tier in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
         foreach (var enemy in new[] { "native", "all", "mixed" })
@@ -186,14 +189,14 @@ internal static class AppearanceCatalogTests
             // Keep the earlier r30 -> r31 and r59 -> r60 checks independent of the latest cutover.
             var selected = HellForgePack.ResolveSelection(empire ? empire60 : clones31, null, mode, tier, options);
             var candidate = HellForgePack.PinnedSelection(mode, tier, options);
-            var expectedRevision = empire ? "2026.12.12-r64" : "2026.12.12-r44";
-            var expectedHash = empire ? "6259d016b3276f96aa070fb3112a4f4f5487cfeac76c540bd72d3a649bb5f1fb" : "049416c6ebe416e15b3d0b023543b7bc2667d8c212eb244952f76b46e4971516";
+            var expectedRevision = empire ? "2026.12.13-r65" : "2026.12.12-r44";
+            var expectedHash = empire ? "2f3ba1d2bf3f4ebb287607762c3e354f590a62f48939181f4ccf3194a5aff913" : "049416c6ebe416e15b3d0b023543b7bc2667d8c212eb244952f76b46e4971516";
             const string prefix = "9ba626afa44a3aa3.patch_";
             var changes = new Dictionary<string, (string Release, long Growth)>(StringComparer.Ordinal);
             if (empire)
             {
-                changes.Add(prefix + "1033", (expectedRevision, 0));
-                changes.Add(prefix + "1033.stream", (expectedRevision, 0));
+                changes.Add(prefix + "1033", ("2026.12.12-r64", 0));
+                changes.Add(prefix + "1033.stream", ("2026.12.12-r64", 0));
             }
             else
             {
@@ -201,8 +204,25 @@ internal static class AppearanceCatalogTests
                 changes.Add(prefix + "21", ("2026.12.12-r40", 0));
                 if (enemy != "native") changes.Add(prefix + "35", (expectedRevision, 2272));
             }
-            bool onlyExpected = candidate.Files.Count == selected.Files.Count &&
-                selected.Files.Zip(candidate.Files).All(pair => {
+            const string relay = prefix + "1051";
+            var shell = candidate.Files.Where(f => f.Name.StartsWith(relay, StringComparison.Ordinal)).ToArray();
+            if (empire)
+            {
+                bool low = tier is "reduced512" or "potato256";
+                var material = low ? "173d923cfd5db7ce72c7ea510a2454f13eee93dc34a4dbccda3c72925a67fe04" :
+                    "0cafb01c1ec2bdf18129a17891e2239228ba66c5bad98cf53c37b3d615116080";
+                const string geometry = "08385919db7c498de4b162a74ac3fb14f4d15e237bf31132460d1a9e6beb9db2";
+                const string empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+                var root = $"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{expectedRevision}-files/";
+                check(shell.Length == 3 &&
+                    shell.Any(f => f.Name == relay && f.Size == (low ? 58512 : 58448) && f.Sha256 == material && f.Url == root + material) &&
+                    shell.Any(f => f.Name == relay + ".gpu_resources" && f.Size == 317056 && f.Sha256 == geometry && f.Url == root + geometry) &&
+                    shell.Any(f => f.Name == relay + ".stream" && f.Size == 0 && f.Sha256 == empty && string.IsNullOrEmpty(f.Url)),
+                    $"Empire {tier}/{enemy}/{squid}/aim={aimpoints} carries exactly the selected relay shell");
+            }
+            var original = candidate.Files.Where(f => !f.Name.StartsWith(relay, StringComparison.Ordinal)).ToArray();
+            bool onlyExpected = shell.Length == (empire ? 3 : 0) && original.Length == selected.Files.Count &&
+                selected.Files.Zip(original).All(pair => {
                     var (before, after) = pair;
                     if (before.Name != after.Name) return false;
                     if (!changes.Remove(before.Name, out var delta))

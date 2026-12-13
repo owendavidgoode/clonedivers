@@ -76,7 +76,15 @@ SHELL_PINS = {
         (0xC6E942A840EF3E09, 0xE0A48D0BE9A7453F): "1320f14099fa434d258e79c0c737c22b672c597415c0942c86d06444805551fb",
     },
 }
-SHELL_KEYS = set().union(*SHELL_PINS.values())
+# Both r65 variants retain the sphere03 mesh. At 512 and 256 the two
+# packages and material use the reduced aliases already in the pack.
+R65_LOW_PINS = SHELL_PINS["r63"] | {
+    (0x046D4441A6DAE0A9, 0xAD9C6D9ED1E5E77A): "b07e1fd99b50acc286caa7551403bf6de64777bdaea294b24b83b5d59dc8d7b6",
+    (0x7ED1F941859987B4, 0xAD9C6D9ED1E5E77A): "bf0d5e58c555b774f68041e8a01b28c21e4e31fb4517d80c80cabb2ab1e186cc",
+    (0xE78CA94F259277D9, MATERIAL): "73212309e90fef7921369a8db7106cab0f441679ff0702fccf94050fe28a8ac3",
+}
+R65_LOW_MAIN = 58512, "173d923cfd5db7ce72c7ea510a2454f13eee93dc34a4dbccda3c72925a67fe04"
+SHELL_KEYS = set().union(*SHELL_PINS.values(), R65_LOW_PINS)
 SHELL_MAIN = {
     "r62": (31040, "d8d0ebb41858e96f64779fb3b9942da27c1af1c2a5a1d0c8e70af54fce00b9b0"),
     "r63": (58448, "0cafb01c1ec2bdf18129a17891e2239228ba66c5bad98cf53c37b3d615116080"),
@@ -251,18 +259,29 @@ def selection_summary(resources, empire):
                 hmg=hmg_events(resources[HMG_BANK], empire))
 
 
-def shell_selection(by_name, chosen, revision):
-    for suffix, pin in (("", SHELL_MAIN[revision]), (".stream", (0, hashlib.sha256(b"").hexdigest())),
+def shell_payload(revision, tier):
+    if revision == "r65":
+        if tier in ("reduced512", "potato256"):
+            return R65_LOW_PINS, R65_LOW_MAIN
+        require(tier in ("full", "lighter", "reduced1024"), "Unknown r65 texture profile")
+        revision = "r63"
+    return SHELL_PINS.get(revision, {}), SHELL_MAIN.get(revision)
+
+
+def shell_selection(by_name, chosen, revision, tier=None):
+    pins, main = shell_payload(revision, tier)
+    require(main, "Unreviewed relay shell")
+    for suffix, pin in (("", main), (".stream", (0, hashlib.sha256(b"").hexdigest())),
                         (".gpu_resources", SHELL_GPU)):
         f = by_name.get(SHELL_ARCHIVE + suffix)
         require(f and (f["size"], f["sha256"]) == pin, "Wrong relay shell archive")
-    require(SHELL_KEYS.intersection(chosen) == SHELL_PINS[revision].keys()
-            and all(chosen[k][1] == SHELL_ARCHIVE for k in SHELL_PINS[revision]), "Wrong relay shell owner")
+    require(SHELL_KEYS.intersection(chosen) == pins.keys()
+            and all(chosen[k][1] == SHELL_ARCHIVE for k in pins), "Wrong relay shell owner")
 
 
-def check_effects(raw, empire, version):
+def check_effects(raw, empire, version, tier=None):
     revision = version.rsplit("-", 1)[-1]
-    shell = SHELL_PINS.get(revision, {}) if empire else {}
+    shell = shell_payload(revision, tier)[0] if empire else {}
     require(SHELL_KEYS.intersection(raw) == shell.keys(), "Unexpected relay shell providers")
     if not empire or version.endswith("-r59"):
         require(EWEB not in raw and EWEB_LOADOUT not in raw, "Unexpected private E-Web appearance")
@@ -304,6 +323,7 @@ def catalog_content(entry, roots, peaks, out):
     wanted.update(SHELL_KEYS)
     wanted.update(RELAY_R61)
     revision = pack["version"].rsplit("-", 1)[-1]
+    has_shell = empire and (revision in SHELL_PINS or revision == "r65")
     tables = {}
     for sha in mains:
         p = paths[sha]
@@ -347,8 +367,8 @@ def catalog_content(entry, roots, peaks, out):
                     ref = f["sha256"], row[2], row[7]
                 chosen[key] = ref, f["name"]
         if empire:
-            if revision in SHELL_PINS:
-                shell_selection(by_name, chosen, revision)
+            if has_shell:
+                shell_selection(by_name, chosen, revision, tier)
                 streams[SHELL_GPU[1]] = SHELL_GPU[0]
             owners = Counter(int(chosen[k][1].split("_")[-1]) for k in cover)
             require(owners == {1035: 174, 1048: 46, 1049: 2}, "Unexpected atmospheric effect winner")
@@ -359,7 +379,7 @@ def catalog_content(entry, roots, peaks, out):
         key = stack_index.setdefault(sig, len(stack_index))
         selectors[selector] = {"content": key}
     paths.update(V.resolve_blob_index(streams, roots))
-    if empire and revision in SHELL_PINS:
+    if has_shell:
         gpu = paths[SHELL_GPU[1]].read_bytes()
         require((len(gpu), V.sha256_bytes(gpu)) == SHELL_GPU, "Wrong relay shell geometry")
 
@@ -375,12 +395,12 @@ def catalog_content(entry, roots, peaks, out):
     for sig, key in stack_index.items():
         raw = {k: (tuple(read_extent(*p) if p else b"" for p in ref) if k[1] == TEXTURE else read_extent(*ref))
                for k, (ref, owner) in sig}
-        require_delta = check_effects(raw, empire, pack["version"])
-        for selector, row in selectors.items():
-            if row["content"] == key:
-                tier = selector.split("/")[0]
-                require(V.sha256_bytes(raw[GONK]) == GONK_GPU.get(tier, GONK_GPU["default"]),
-                        "Wrong Gonk geometry")
+        tiers = {s.split("/")[0] for s, row in selectors.items() if row["content"] == key}
+        require(tiers, "No selectors for this effect stack")
+        for tier in sorted(tiers):
+            require_delta = check_effects(raw, empire, pack["version"], tier)
+            require(V.sha256_bytes(raw[GONK]) == GONK_GPU.get(tier, GONK_GPU["default"]),
+                    "Wrong Gonk geometry")
         sources = {f"{k[0]:016x}": {"patch": owner, "sha256": V.sha256_bytes(b"".join(raw[k]) if k[1] == TEXTURE else raw[k])}
                    for k, (ref, owner) in sig}
         evidence[key] = dict(selection_summary(raw, empire), winners=sources, privateEweb=require_delta,
