@@ -4609,6 +4609,149 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     VirtualFree(hf_table, 0, MEM_RELEASE);
 }
 
+/* Existing package and payload mocks, including synchronous ownership changes. */
+enum { ATTE_SWAP=1, ATTE_CLEAR, ATTE_EXIT, ATTE_EPOCH, ATTE_STOP, ATTE_REFUSED, ATTE_WAIT_AFTER_FIRST, ATTE_REENTER };
+static int walker_event, walker_retired, walker_late_query;
+static unsigned WalkerMockState(HfMod* m)
+{
+    if(walker_retired) ++walker_late_query;
+    return GameState(m);
+}
+static void WalkerMockSession(HfMod* m,HfSession* s)
+{
+    if(walker_retired) ++walker_late_query;
+    Session(m,s);
+}
+static float walker_players[1][3]={{100.0f,200.0f,10.0f}};
+static void WalkerStep(const float (*players)[3],float dt)
+{
+    ServiceAutonomousAtteWalker((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,players,1,dt);
+}
+static void WalkerInterrupt(void)
+{
+    switch(walker_event){
+    case ATTE_SWAP: ++g_atte.entity;break;
+    case ATTE_CLEAR: g_atte.active=0;g_atte.entity=0;break;
+    case ATTE_EXIT: game_state=HF_STATE_SHIP;break;
+    case ATTE_EPOCH: ++g_mission_epoch;walker_retired=1;break;
+    case ATTE_STOP: g_phase=PHASE_ENDED;walker_retired=1;break;
+    case ATTE_REFUSED: OwnershipColdPackages();g_mock_proj_result=0;break;
+    case ATTE_WAIT_AFTER_FIRST: OwnershipColdPackages();g_mock_proj_result=HF_ACT_WAITING;break;
+    case ATTE_REENTER: WalkerStep(walker_players,.1f);break;
+    }
+}
+static int WalkerReplaceDuringLoad(HfMod* m,uint64_t pkg)
+{
+    ++g_atte.entity;
+    return OwnershipLoadPackage(m,pkg);
+}
+static void TestWalkerDispatch(HfApi* api)
+{
+    static ChaosTracker previous_tracker;
+    previous_tracker=g_tracker;ChaosTrackerReset(&g_tracker);
+    ChaosAtteWalkerState original=g_atte,saved=g_atte;
+    uint32_t old_epoch=g_mission_epoch,old_salvos=g_ultrakill.atte_salvos_total;
+    unsigned old_state=game_state;
+    int old_anchor=g_has_last_wave_anchor;
+    LONG old_phase=g_phase;
+    unsigned old_recent=g_recent_proj_count;
+    RecordedProj previous_recent[32];memcpy(previous_recent,g_recent_projs,sizeof previous_recent);
+    api->session=WalkerMockSession;api->game_state=WalkerMockState;
+    float anchor[3];memcpy(anchor,g_last_wave_anchor,12);
+    memcpy(g_last_wave_anchor,saved.pos,12);
+    g_last_wave_anchor[0]+=saved.pos[0]>=100.0f?80.0f:-80.0f;
+    g_has_last_wave_anchor=1;
+    saved.fire_cd_s=0;saved.redeploy_cd_s=60;
+    for(int event=ATTE_SWAP;event<=ATTE_REENTER;++event){
+        g_atte=saved;OwnershipColdPackages();g_mock_proj_result=HF_ACT_DONE;
+        unsigned calls=g_mock_proj_calls, salvos=g_ultrakill.atte_salvos_total;
+        g_recent_proj_count=0;walker_late_query=walker_retired=0;
+        walker_event=event;nested_delay=0;g_nested_payload=WalkerInterrupt;
+        WalkerStep(walker_players,.1f);
+        CHECK(!g_nested_payload);
+        printf("ATTE event=%d initial=%u late=%d\n",event,g_mock_proj_calls-calls,walker_late_query);
+        CHECK(g_mock_proj_calls==calls+(event==ATTE_REENTER?6u:1u));
+        CHECK(!walker_late_query);
+        if(event==ATTE_REFUSED){
+            g_mock_proj_result=HF_ACT_DONE;
+            WalkerStep(walker_players,.11f);CHECK(g_mock_proj_calls==calls+1);
+        }
+        if(event==ATTE_WAIT_AFTER_FIRST){
+            CHECK(g_ultrakill.atte_salvos_total==salvos+1);
+            g_mock_proj_result=HF_ACT_DONE;
+            WalkerStep(walker_players,.05f);CHECK(g_mock_proj_calls==calls+1);
+            WalkerStep(walker_players,.06f);
+            printf("ATTE mixed total=%u salvos=%u\n",g_mock_proj_calls-calls,g_ultrakill.atte_salvos_total-salvos);
+            CHECK(g_mock_proj_calls==calls+6);
+            WalkerStep(walker_players,.1f);CHECK(g_mock_proj_calls==calls+6);
+            CHECK(g_recent_proj_count==6 && g_recent_projs[1].pos[2]-g_recent_projs[0].pos[2]==.25f);
+            for(int i=2;i<6;++i)CHECK(g_recent_projs[i].type==HF_PROJECTILE_LAS12_SAI);
+            CHECK(g_ultrakill.atte_salvos_total==salvos+1);
+        }
+        if(event==ATTE_SWAP)CHECK(g_atte.entity==saved.entity+1);
+        if(event==ATTE_CLEAR)CHECK(!g_atte.active && !g_atte.entity);
+        walker_retired=0;g_phase=old_phase;game_state=old_state;g_mission_epoch=old_epoch;
+    }
+    /* Owner replacement while the final package is being loaded must
+     * invalidate even slot 0, before the first request escapes. */
+    g_atte=saved;OwnershipColdPackages();g_mock_proj_result=HF_ACT_DONE;
+    unsigned start=g_mock_proj_calls;
+    api->load_package=WalkerReplaceDuringLoad;
+    WalkerStep(walker_players,.1f);
+    api->load_package=OwnershipLoadPackage;
+    CHECK(g_atte.entity!=saved.entity && g_mock_proj_calls==start);
+    for(int test=0;test<11;++test){
+        g_atte=saved;OwnershipColdPackages();g_mock_proj_result=HF_ACT_WAITING;
+        unsigned calls=g_mock_proj_calls, salvos=g_ultrakill.atte_salvos_total;
+        WalkerStep(walker_players,.1f);CHECK(g_mock_proj_calls==calls);
+        if(test==1)for(int frame=0;frame<9;++frame)WalkerStep(walker_players,.1f);
+        if(test==2)WalkerStep(walker_players,1.3f);
+        float near_player[1][3];memcpy(near_player[0],saved.pos,12);
+        near_player[0][0]+=(test==3?17.9f:18.1f);
+        if(test==4)g_atte.entity++;
+        if(test==5)++g_mission_epoch;
+        if(test==6)g_mock_auth_deny_entity=(int)saved.entity;
+        if(test==7)g_has_last_wave_anchor=0;
+        if(test==9)game_state=HF_STATE_SHIP;
+        if(test==10)memcpy(near_player[0],g_last_wave_anchor,12);
+        g_mock_proj_result=HF_ACT_DONE;
+        WalkerStep(test==3 || test==8 || test==10?near_player:walker_players,test==9?.05f:.1f);
+        game_state=old_state;
+        g_mock_auth_deny_entity=0;g_has_last_wave_anchor=1;g_mission_epoch=old_epoch;
+        WalkerStep(walker_players,.1f);
+        CHECK(g_mock_proj_calls==calls+((test==0 || test==8)?6u:0u));
+        CHECK(g_ultrakill.atte_salvos_total==salvos+(test==0 || test==8));
+    }
+    /* Losing the original tracked target is terminal. A still-valid
+     * anchor must not inherit delayed slots. */
+    uint32_t target=56340u;
+    if(target%32u==saved.entity%32u)++target;
+    unsigned slot=target%32u;
+    KV32 old_key=g_tm_buckets[slot];float old_pos[3];
+    memcpy(old_pos,g_tm_data[slot]+0x2E0u,12);
+    g_tm_buckets[slot].k=target;g_tm_buckets[slot].v=slot;
+    memcpy(g_tm_data[slot]+0x2E0u,g_last_wave_anchor,12);
+    for(int lost=0;lost<2;++lost){
+        CHECK(ChaosTrackerRecordSpawnAt(&g_tracker,CHAOS_BOTS,target,0,0));
+        g_atte=saved;OwnershipColdPackages();g_mock_proj_result=HF_ACT_WAITING;
+        unsigned calls=g_mock_proj_calls;
+        WalkerStep(walker_players,.1f);
+        if(lost)ChaosTrackerReset(&g_tracker);
+        g_mock_proj_result=HF_ACT_DONE;
+        WalkerStep(walker_players,.1f);
+        CHECK(g_mock_proj_calls==calls+(lost?0u:6u));
+        ChaosTrackerReset(&g_tracker);
+    }
+    g_tm_buckets[slot]=old_key;memcpy(g_tm_data[slot]+0x2E0u,old_pos,12);
+    api->session=Session;api->game_state=GameState;
+    g_recent_proj_count=old_recent;memcpy(g_recent_projs,previous_recent,sizeof previous_recent);
+    g_atte=original;
+    g_ultrakill.atte_salvos_total=old_salvos;
+    g_has_last_wave_anchor=old_anchor;memcpy(g_last_wave_anchor,anchor,12);
+    g_tracker=previous_tracker;
+    printf("WALKER ownership replacement/load, exit, reentry, mixed and bounded WAITING PASS\n");
+}
+
 static void TestV230OvernightDeliverables(HfApi* api)
 {
     /* 1. Co-op UltrakillTargetRealAiCap high density (no 420 slash!) & <= 560 GwNav::Bot Director valve */
@@ -4972,6 +5115,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         Seconds(7);
         CHECK(g_atte.active == 1 && g_atte.entity != 0u && g_ultrakill.atte_salvos_total >= 1u);
         CHECK(fabsf(g_atte.pos[2] - 12.0f) < 0.01f);
+        TestWalkerDispatch(api);
         /* Refused/loading package readiness never invokes void native FireProjectile or counts a salvo. */
         float salvo_players[1][3] = {{100.0f, 200.0f, 10.0f}};
         const int unconfirmed_results[] = {0, HF_ACT_WAITING, HF_ACT_QUEUED};

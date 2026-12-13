@@ -393,7 +393,17 @@ typedef struct ChaosSpawnLogAgg {
     float accum_s;
 } ChaosSpawnLogAgg;
 
+/* One bounded set of unsent slots. No package handles, actor pointers or
+ * accepted requests survive a tick. Each retry uses current hull geometry. */
+typedef struct ChaosAttePending {
+    uint32_t epoch, hull, tracked;
+    unsigned mask, attempts, counted;
+    ULONGLONG started;
+    float target[3], clearance, elapsed, delay;
+} ChaosAttePending;
+
 typedef struct ChaosAtteWalkerState {
+    ChaosAttePending pending;
     int pkg_requested;
     int pkg_resident;
     int active;
@@ -409,6 +419,7 @@ static ChaosAirRunState g_air_runs;
 static ChaosSkyboxOrbitalState g_skybox_orbitals;
 static ChaosSpawnLogAgg g_spawn_log_agg;
 static ChaosAtteWalkerState g_atte;
+static int g_atte_servicing;
 static char skybox_origins_path[2048];
 static char air_sorties_path[2048], air_receipt_path[2048];
 static uint32_t g_air_sortie_seq = 0u;
@@ -994,7 +1005,15 @@ static int EntityAlive(uint32_t entity, void* ctx)
 
 /* Explicit autonomous payloads: no player-credit high-level API fallback. */
 #include "autonomous_emitters.h"
-static uint64_t ChaosPayloadEpoch(void) { return g_mission_epoch; }
+/* CaCurrent also runs immediately before dispatch. Bind that check to the
+ * explicit walker owner even if a package callback changes it mid-request. */
+static int ChaosAtteCurrent(uint32_t hull, uint32_t epoch);
+static uint32_t g_payload_walker, g_payload_walker_epoch;
+static uint64_t ChaosPayloadEpoch(void)
+{
+    if (g_payload_walker && !ChaosAtteCurrent(g_payload_walker,g_payload_walker_epoch)) return UINT64_MAX;
+    return g_mission_epoch;
+}
 static CaPackageScope g_auto_packages = {ChaosPayloadEpoch, 0, NULL, NULL, 0};
 static CaSourceCache g_auto_sources[2];
 /* An air readiness check must not consume the next search page for any
@@ -1039,10 +1058,17 @@ static int ChaosAutoPayload(int explosion,int friendly,uint32_t preferred,uint64
     int air=flight_seq && consumer &&
         (!strcmp(consumer,"air-strafe") || !strcmp(consumer,"friendly-air") || !strcmp(consumer,"enemy-air"));
     CaSourceCache* hint=air?&g_air_sources[friendly?1:0]:&g_auto_sources[friendly?1:0];
-    if(CaChooseSource(&base,hint,ChaosAutoAllowed,friendly,
+    const uint32_t previous_walker=g_payload_walker, previous_epoch=g_payload_walker_epoch;
+    g_payload_walker_epoch=flight_epoch;
+    g_payload_walker=(resource==CHAOS_ENTITY_EXO49_ATTE)?preferred:0;
+    if((resource!=CHAOS_ENTITY_EXO49_ATTE || preferred) &&
+       CaChooseSource(&base,hint,ChaosAutoAllowed,friendly,
                       preferred,resource,&selected,&entity))
         rc=explosion?CaExplosion(&selected,entity,friendly,type,position):
                      CaProjectile(&selected,entity,friendly,type,position,direction);
+    g_payload_walker=previous_walker;
+    g_payload_walker_epoch=previous_epoch;
+    if(resource==CHAOS_ENTITY_EXO49_ATTE && (!ReadyPhase() || !ChaosStreamCurrent(flight_epoch)))return rc;
     if(air && flight_epoch==g_mission_epoch && flight_seq==g_air_runs.strafe_seq){
         if(rc==HF_ACT_REQUESTED) ++g_air_runs.pass_requested;
         else if(rc==HF_ACT_WAITING) ++g_air_runs.pass_waiting;
@@ -7695,10 +7721,11 @@ static int ChaosPointClearOfPlayers(const float pt[3], const float (*players)[3]
     return 1;
 }
 
-static int ChaosPickAirRunTarget(uintptr_t gbase, const float (*players)[3], int living,
+static int ChaosPickAirRunTargetWithIdentity(uintptr_t gbase, const float (*players)[3], int living,
                                  float min_r, float max_r, float min_clear_r,
-                                 float out_pos[3], float out_dir[2])
+                                 float out_pos[3], float out_dir[2], uint32_t* tracked)
 {
+    if (tracked) *tracked=0;
     if (living <= 0) return 0;
     /* Prefer a live tracked enemy inside min_r..max_r relative to the NEAREST living co-op player */
     int limit = (g_tracker.high_water > 0 && g_tracker.high_water <= CHAOS_MAX_TRACKED)
@@ -7706,7 +7733,8 @@ static int ChaosPickAirRunTarget(uintptr_t gbase, const float (*players)[3], int
     for (int i = 0; i < limit; ++i) {
         if (!g_tracker.units[i].active) continue;
         float epos[3];
-        if (!EntityPosition(gbase, g_tracker.units[i].entity, epos)) continue;
+        const uint32_t selected=g_tracker.units[i].entity;
+        if (!EntityPosition(gbase, selected, epos)) continue;
         if (!ChaosPointClearOfPlayers(epos, players, living, min_clear_r)) continue;
         float best_d2 = 1e30f;
         int best_p = 0;
@@ -7723,6 +7751,7 @@ static int ChaosPickAirRunTarget(uintptr_t gbase, const float (*players)[3], int
             float dx = epos[0] - players[best_p][0];
             float dy = epos[1] - players[best_p][1];
             float d = sqrtf(best_d2);
+            if (tracked) *tracked=selected;
             memcpy(out_pos, epos, 12);
             out_dir[0] = -dy / d;
             out_dir[1] = dx / d;
@@ -7756,6 +7785,13 @@ static int ChaosPickAirRunTarget(uintptr_t gbase, const float (*players)[3], int
         return 1;
     }
     return 0;
+}
+
+static int ChaosPickAirRunTarget(uintptr_t gbase, const float (*players)[3], int living,
+                                 float min_r, float max_r, float min_clear_r,
+                                 float out_pos[3], float out_dir[2])
+{
+    return ChaosPickAirRunTargetWithIdentity(gbase,players,living,min_r,max_r,min_clear_r,out_pos,out_dir,NULL);
 }
 
 static int ChaosBuildEagleAirBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS])
@@ -9003,6 +9039,7 @@ static void DespawnAtteWalkerIfActive(uintptr_t gbase)
     }
     g_atte.active = 0;
     g_atte.entity = 0u;
+    g_atte.pending.mask = 0;
 }
 
 static int SpawnAutonomousAtteHull(uintptr_t gbase, const float pos[3], float heading_rad, uint32_t* out_eid)
@@ -9010,9 +9047,85 @@ static int SpawnAutonomousAtteHull(uintptr_t gbase, const float pos[3], float he
     return SpawnEntityHullAtPose(gbase, CHAOS_ENTITY_EXO49_ATTE, pos, heading_rad, out_eid);
 }
 
-static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t esize, int live_diff,
+static int ChaosAtteCurrent(uint32_t hull, uint32_t epoch)
+{
+    if (!ReadyPhase() || !ChaosStreamCurrent(epoch) || !hull || hull==UINT32_MAX ||
+        !g_atte.active || g_atte.entity!=hull || !Host()) return 0;
+    return ReadyPhase() && ChaosStreamCurrent(epoch) &&
+           hf && hf->game_state && hf->game_state(self)==HF_STATE_MISSION &&
+           landed && config.atte_walker_support &&
+           !InterlockedCompareExchange(&g_empire_mode_active,0,0) &&
+           g_atte.active && g_atte.entity==hull && ReadyPhase() && ChaosStreamCurrent(epoch);
+}
+
+static int ChaosAtteRetryTarget(uintptr_t gbase, ChaosAttePending* work,
+                                const float (*players)[3], int count)
+{
+    if (work->tracked) {
+        if (!ChaosTrackerHasEntity(&g_tracker,work->tracked) || !EntityAlive(work->tracked,NULL) ||
+            !EntityPosition(gbase,work->tracked,work->target)) return 0;
+    } else if (work->clearance==24.0f &&
+               (!g_has_last_wave_anchor || memcmp(work->target,g_last_wave_anchor,sizeof work->target))) return 0;
+    if (!ChaosPointClearOfPlayers(work->target,players,count,work->clearance)) return 0;
+    float dx=work->target[0]-g_atte.pos[0], dy=work->target[1]-g_atte.pos[1];
+    float d2=dx*dx+dy*dy;
+    if (work->tracked && work->clearance==22.0f) return d2>=28*28 && d2<=205*205;
+    if (work->tracked) {
+        float nearest=1e30f;
+        for (int i=0;i<count;++i) {
+            float x=work->target[0]-players[i][0], y=work->target[1]-players[i][1];
+            if (x*x+y*y<nearest) nearest=x*x+y*y;
+        }
+        return d2>=25*25 && nearest>=95*95 && nearest<=165*165;
+    }
+    return d2>=25*25 && (work->clearance!=24.0f || d2<=220*220);
+}
+
+static void ChaosAtteDispatch(ChaosAttePending work)
+{
+    const uint32_t hull=work.hull, epoch=work.epoch;
+    if (!ChaosAtteCurrent(hull,epoch)) return;
+    float center[3]; memcpy(center,g_atte.pos,sizeof center);
+    float dx=work.target[0]-center[0], dy=work.target[1]-center[1];
+    float dz=(work.target[2]+1.0f)-(center[2]+4.8f);
+    float len=sqrtf(dx*dx+dy*dy+dz*dz);
+    if (!isfinite(len) || len<=5.0f) return;
+    float dir[3]={dx/len,dy/len,dz/len};
+    unsigned waiting=0;
+    for (unsigned i=0;i<6;++i) {
+        if (!(work.mask & (1u<<i))) continue;
+        float origin[3]={center[0],center[1],center[2]+4.8f};
+        if (i==1) origin[2]+=0.25f;
+        if (i>=2) {
+            float offset=(i&1)?1.35f:-1.35f;
+            origin[0]-=dir[1]*offset;
+            origin[1]+=dir[0]*offset;
+            origin[2]=center[2]+(i<4?2.9f:3.3f);
+        }
+        int rc=ChaosAutoPayload(0,1,hull,CHAOS_ENTITY_EXO49_ATTE,
+                  i<2?HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN:HF_PROJECTILE_LAS12_SAI,
+                  origin,dir,i<2?"atte-dorsal":"atte-ball");
+        if (!ChaosAtteCurrent(hull,epoch)) return;
+        if (rc==HF_ACT_WAITING) waiting|=1u<<i;
+        if (ProjectileExecuted(rc) && !work.counted) {
+            ++g_ultrakill.atte_salvos_total;
+            work.counted=1;
+        }
+    }
+    if (waiting && work.attempts<8) {
+        work.mask=waiting;
+        work.delay=0.1f;
+        g_atte.pending=work;
+    }
+}
+
+static void ChaosAtteService(uintptr_t gbase, uintptr_t ebase, size_t esize, int live_diff,
                                         const float (*living_pos)[3], int living_players, float dt)
 {
+    const uint32_t epoch=g_mission_epoch;
+    ChaosAttePending work;
+    if (g_atte.pending.mask) work=g_atte.pending; else work.mask=0;
+    g_atte.pending.mask=0; /* Every exit cancels unless explicitly rearmed. */
     int want_atte = Host() &&
                     landed &&
                     living_players > 0 &&
@@ -9028,7 +9141,7 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
 
     ChaosRefreshEmSnapshot(gbase, clock_state.age);
     uint32_t reserve_floor = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
-    if (!ChaosWarmWalkerBundle(gbase, ebase, esize)) return;
+    if (!ChaosWarmWalkerBundle(gbase, ebase, esize) || !ChaosStreamCurrent(epoch)) return;
 
     if (g_atte.redeploy_cd_s > 0.0f) g_atte.redeploy_cd_s -= dt;
     if (g_atte.spawn_retry_s > 0.0f) g_atte.spawn_retry_s -= dt;
@@ -9054,6 +9167,10 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
             float hdg = atan2f(living_pos[near_p][1] - wpos[1], living_pos[near_p][0] - wpos[0]);
             uint32_t eid = 0u;
             if (SpawnAutonomousAtteHull(gbase, wpos, hdg, &eid) && eid != 0u && eid != 0xFFFFFFFFu) {
+                if (!ReadyPhase() || !ChaosStreamCurrent(epoch) || !Host() ||
+                    !ReadyPhase() || !ChaosStreamCurrent(epoch) || !hf->game_state || hf->game_state(self)!=HF_STATE_MISSION ||
+                    !ChaosStreamCurrent(epoch) || g_atte.active) return;
+                work.mask=0;
                 g_atte.active = 1;
                 g_atte.entity = eid;
                 memcpy(g_atte.pos, wpos, 12);
@@ -9068,7 +9185,10 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
     if (!g_atte.active || g_atte.entity == 0u || g_atte.entity == 0xFFFFFFFFu) return;
 
     /* Require a live physical hull with a valid world transform every tick before firing any salvo */
-    if (!EntityAlive(g_atte.entity, NULL)) {
+    const uint32_t hull=g_atte.entity;
+    int alive=EntityAlive(hull,NULL);
+    if (!ChaosStreamCurrent(epoch) || g_atte.entity!=hull) return;
+    if (!alive) {
         g_atte.active = 0;
         g_atte.entity = 0u;
         g_atte.spawn_retry_s = 18.0f;
@@ -9076,7 +9196,9 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
     }
     {
         float live_hull[3];
-        if (!EntityPosition(gbase, g_atte.entity, live_hull)) {
+        int located=EntityPosition(gbase,hull,live_hull);
+        if (!ChaosStreamCurrent(epoch) || g_atte.entity!=hull) return;
+        if (!located) {
             DespawnAtteWalkerIfActive(gbase);
             g_atte.spawn_retry_s = 6.0f;
             return;
@@ -9104,11 +9226,25 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
 
     /* Fire heavy dorsal cannon + quad laser turret salvos from the live hull transform every 3.6..4.8s */
     g_atte.fire_cd_s -= dt;
+    if (work.mask && g_atte.fire_cd_s>0.0f) {
+        work.elapsed+=dt;
+        work.delay-=dt;
+        if (hull!=work.hull || epoch!=work.epoch || !ChaosAtteCurrent(hull,epoch) || work.elapsed>=1.2f ||
+            GetTickCount64()-work.started>=1200u || !g_em_snap.valid ||
+            g_em_snap.free_slots<reserve_floor+8u || !hf ||
+            hf->size<offsetof(HfApi,spawn_projectile)+sizeof(hf->spawn_projectile) || !hf->spawn_projectile) return;
+        if (work.delay>0.0f) { g_atte.pending=work; return; }
+        if (!ChaosAtteRetryTarget(gbase,&work,living_pos,living_players)) return;
+        ++work.attempts;
+        ChaosAtteDispatch(work);
+        return;
+    }
     if (g_atte.fire_cd_s <= 0.0f &&
         hf && hf->size >= offsetof(HfApi, spawn_projectile) + sizeof(hf->spawn_projectile) &&
         hf->spawn_projectile != NULL &&
         g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 8u) {
         g_atte.fire_cd_s = 3.6f + (float)(NextRand() % 1200u) * 0.001f;
+        work=(ChaosAttePending){.epoch=epoch,.hull=hull,.mask=63,.started=GetTickCount64(),.clearance=32.0f};
 
         float target[3] = {0.0f, 0.0f, 0.0f};
         int have_target = 0;
@@ -9117,13 +9253,16 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
         for (int i = 0; i < limit; ++i) {
             if (!g_tracker.units[i].active) continue;
             float epos[3];
-            if (!EntityPosition(gbase, g_tracker.units[i].entity, epos)) continue;
+            const uint32_t selected=g_tracker.units[i].entity;
+            if (!EntityPosition(gbase, selected, epos)) continue;
             if (!ChaosPointClearOfPlayers(epos, living_pos, living_players, 22.0f)) continue;
             float dx = epos[0] - g_atte.pos[0];
             float dy = epos[1] - g_atte.pos[1];
             float d2 = dx * dx + dy * dy;
             if (d2 >= 28.0f * 28.0f && d2 <= 205.0f * 205.0f) {
                 memcpy(target, epos, 12);
+                work.tracked=selected;
+                work.clearance=22.0f;
                 have_target = 1;
                 break;
             }
@@ -9135,12 +9274,13 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
             float d2 = dx * dx + dy * dy;
             if (d2 >= 25.0f * 25.0f && d2 <= 220.0f * 220.0f) {
                 memcpy(target, g_last_wave_anchor, 12);
+                work.clearance=24.0f;
                 have_target = 1;
             }
         }
         if (!have_target) {
             float tdir[2];
-            if (ChaosPickAirRunTarget(gbase, living_pos, living_players, 95.0f, 165.0f, 32.0f, target, tdir)) {
+            if (ChaosPickAirRunTargetWithIdentity(gbase, living_pos, living_players, 95.0f, 165.0f, 32.0f, target, tdir, &work.tracked)) {
                 float dx = target[0] - g_atte.pos[0];
                 float dy = target[1] - g_atte.pos[1];
                 if (dx * dx + dy * dy >= 25.0f * 25.0f) have_target = 1;
@@ -9148,32 +9288,19 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
         }
 
         if (have_target) {
-            float dorsal_muzzle[3] = {g_atte.pos[0], g_atte.pos[1], g_atte.pos[2] + 4.8f};
-            float dx = target[0] - dorsal_muzzle[0];
-            float dy = target[1] - dorsal_muzzle[1];
-            float dz = (target[2] + 1.0f) - dorsal_muzzle[2];
-            float len = sqrtf(dx * dx + dy * dy + dz * dz);
-            if (len > 5.0f) {
-                float dir[3] = {dx / len, dy / len, dz / len};
-                float side_x = -dir[1], side_y = dir[0];
-                /* 2 dorsal heavy mass-driver kinetic slugs + 4 forward anti-personnel Republic laser bolts */
-                unsigned fired = ProjectileExecuted(ChaosAutoPayload(0,1,g_atte.entity,CHAOS_ENTITY_EXO49_ATTE,HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN,dorsal_muzzle,dir,"atte-dorsal"));
-                dorsal_muzzle[2] += 0.25f;
-                fired += ProjectileExecuted(ChaosAutoPayload(0,1,g_atte.entity,CHAOS_ENTITY_EXO49_ATTE,HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN,dorsal_muzzle,dir,"atte-dorsal"));
-                for (int b = 0; b < 4; ++b) {
-                    float off = ((b & 1) ? 1.35f : -1.35f);
-                    float zoff = (b < 2) ? 2.9f : 3.3f;
-                    float ball_muzzle[3] = {
-                        g_atte.pos[0] + side_x * off,
-                        g_atte.pos[1] + side_y * off,
-                        g_atte.pos[2] + zoff
-                    };
-                    fired += ProjectileExecuted(ChaosAutoPayload(0,1,g_atte.entity,CHAOS_ENTITY_EXO49_ATTE,HF_PROJECTILE_LAS12_SAI,ball_muzzle,dir,"atte-ball"));
-                }
-                if (fired > 0u) ++g_ultrakill.atte_salvos_total;
-            }
+            memcpy(work.target,target,sizeof target);
+            ChaosAtteDispatch(work);
         }
     }
+}
+
+static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t esize, int live_diff,
+                                        const float (*living_pos)[3], int living_players, float dt)
+{
+    if (g_atte_servicing || !ReadyPhase()) return;
+    g_atte_servicing=1;
+    ChaosAtteService(gbase,ebase,esize,live_diff,living_pos,living_players,dt);
+    g_atte_servicing=0;
 }
 
 static void ServiceD12NativeVarietyPlatoon(uintptr_t gbase,uintptr_t director,int native,int diff,
@@ -10028,6 +10155,7 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
         ChaosClearSkyboxRounds("lost_authority");
         g_atte.active = 0;
         g_atte.entity = 0u;
+        g_atte.pending.mask = 0;
         g_atte.fire_cd_s = 0.0f;
         g_atte.redeploy_cd_s = 0.0f;
         g_atte.spawn_retry_s = 0.0f;
