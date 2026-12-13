@@ -104,13 +104,14 @@ static HfEventCallback g_mock_on_entities_ready = NULL;
 static HfEventCallback g_mock_on_session_end = NULL;
 static uintptr_t g_mock_fail_read_addr = 0u;
 static int g_mock_fail_read_countdown = -1;
+static unsigned ref_failures;
 
 static int MockRead(uintptr_t address, void* buffer, size_t size)
 {
     ++trace_read_calls;
     if (!address || !buffer) return 1;
     if (g_mock_fail_read_addr != 0u && address == g_mock_fail_read_addr && g_mock_fail_read_countdown >= 0) {
-        if (g_mock_fail_read_countdown == 0) return 1;
+        if (g_mock_fail_read_countdown == 0) {++ref_failures;return 1;}
         --g_mock_fail_read_countdown;
     }
     if (g_mock_fail_em_bulk_read &&
@@ -398,6 +399,31 @@ static uint8_t* g_pass_comp_mem;
 
 typedef struct RefSlot { uint64_t key; uint64_t ref; } RefSlot;
 static RefSlot g_ref_slots[256];
+static int ref_move_request, ref_move_release;
+static void MockRefChange(int* when)
+{
+    static RefSlot replacement[256];
+    static unsigned char other[32];
+    void* table=g_ref_slots;
+    void* system=g_pkg_sys_mem;
+    uint32_t cap=256;
+    uint64_t empty=0;
+    switch (*when) {
+    case 1:
+        memcpy(replacement,g_ref_slots,sizeof replacement);
+        table=replacement;
+        break;
+    case 2: cap=128; break;
+    case 3: empty=UINT64_MAX; break;
+    case 4: memcpy(other,g_pkg_sys_mem,24);system=other;break;
+    case 5: OnSessionEnd(self,HF_EVENT_SESSION_END,NULL);break;
+    }
+    *when=0;
+    memcpy(g_pkg_sys_mem,&table,8);
+    memcpy(g_pkg_sys_mem+8,&cap,4);
+    memcpy(g_pkg_sys_mem+16,&empty,8);
+    memcpy(g_arena_game+CHAOS_PKG_SYSTEM_RVA,&system,8);
+}
 static uint8_t g_bot_rows[61][0x80];
 static uint8_t g_squid_rows[46][0x80];
 static uint8_t g_bug_rows[45][0x80];
@@ -561,6 +587,7 @@ static void MockPkgRequest(void* sys, const uint64_t* ids, uint32_t count)
             }
         }
     }
+    if (ref_move_request) MockRefChange(&ref_move_request);
     if (when==4) {g_mock_fail_read_addr=(uintptr_t)g_ref_slots;g_mock_fail_read_countdown=0;}
     if (when==2 || when==4) OnMissionEnd(self,NULL,NULL);
 }
@@ -598,6 +625,7 @@ static void MockPkgRelease(void* sys, const uint64_t* ids, uint32_t count)
             ++g_pkg_double_free_errors;
         }
     }
+    if (ref_move_release) MockRefChange(&ref_move_release);
 }
 
 static void MockRemoveEntity(void* em_root, uint32_t entity)
@@ -5199,6 +5227,83 @@ static void TestV230OvernightDeliverables(HfApi* api)
         g_mock_fail_read_countdown = -1;
         ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
         CHECK(g_pkg_release_calls == 3u && g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
+
+        /* Any replacement during a callback must stop the old iteration.
+         * Every surviving reference can be reconciled once its owner returns. */
+        {
+            unsigned bad_request=0,bad_release=0,bad_ship=0;
+            for (int move=1;move<=5;++move) {
+                if (move<=4) {
+                    int asked=0,ready=0;
+                    ref_move_request=move;
+                    unsigned before=g_pkg_request_calls;
+                    (void)ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,
+                                                     rpkgs,3,&asked,&ready);
+                    if (asked || ready || ref_move_request || g_pkg_request_calls!=before+1 ||
+                        g_chaos_owned_pkg_count!=1u) ++bad_request;
+                    MockRefChange(&ref_move_request);
+                    (void)ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,
+                                                     rpkgs,3,&asked,&ready);
+                    CHECK(asked && g_pkg_request_calls==before+3 && g_chaos_owned_pkg_count==3u);
+                } else {
+                    MockPkgRequest(NULL,rpkgs,3);
+                    for (int k=0;k<3;++k) CHECK(ChaosRecordOwnedPkg(rpkgs[k]));
+                }
+                unsigned before=g_pkg_release_calls;
+                ref_move_release=move;
+                ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+                if (g_pkg_release_calls!=before+1 || ref_move_release || g_chaos_owned_pkg_count!=2u ||
+                    g_chaos_owned_pkgs[0]!=rpkgs[1] || g_chaos_owned_pkgs[1]!=rpkgs[2]) ++bad_release;
+                if (move==4 || move==5) {
+                    /* Even a separate pass must leave a different owner alone. */
+                    ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+                    if (g_pkg_release_calls!=before+1 || g_chaos_owned_pkg_count!=2u) ++bad_release;
+                }
+                InterlockedExchange(&g_phase,PHASE_ACTIVE);
+                MockRefChange(&ref_move_release);
+                ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+                CHECK(g_pkg_release_calls==before+3 && !g_chaos_owned_pkg_count && !g_pkg_double_free_errors);
+            }
+            /* Read failure at return. A stable ship gets at most three
+             * delayed attempts, including a nested end during successful retry. */
+            for(int mode=0;mode<3;++mode) {
+                unsigned before=g_pkg_release_calls;
+                MockPkgRequest(NULL,rpkgs,3);
+                MockPkgRequest(NULL,rpkgs+2,1); /* independent external owner */
+                for (int k=0;k<3;++k) CHECK(ChaosRecordOwnedPkg(rpkgs[k]));
+                game_state=HF_STATE_SHIP;
+                ref_failures=0;
+                g_mock_fail_read_addr=(uintptr_t)g_ref_slots;
+                g_mock_fail_read_countdown=mode==1;
+                OnMissionEnd(self,NULL,NULL);
+                unsigned initial=(mode==1);
+                CHECK(g_pkg_release_calls==before+initial && g_chaos_owned_pkg_count==3-initial);
+                Tick(self,0.75f,NULL);
+                CHECK(ref_failures==1 && g_pkg_release_calls==before+initial);
+                if(mode!=2) {
+                    g_probe_nested_end=g_ready_in_release=1;
+                    g_mock_fail_read_addr=0;
+                }
+                Tick(self,0.25f,NULL);
+                Seconds(7);
+                if(mode==2) {
+                    if (ref_failures!=4 || g_pkg_release_calls!=before || g_chaos_owned_pkg_count!=3u) ++bad_ship;
+                } else if (g_pkg_release_calls!=before+3 || g_chaos_owned_pkg_count ||
+                           g_probe_nested_end || g_ready_in_release || !ReadyPhase()) ++bad_ship;
+                printf("PKG_SHIP mode=%d failed_reads=%u released=%u retained=%u\n",mode,ref_failures,
+                       g_pkg_release_calls-before,g_chaos_owned_pkg_count);
+                g_mock_fail_read_addr=0;
+                g_mock_fail_read_countdown=-1;
+                g_probe_nested_end=0;
+                ResetMissionState();
+                CHECK(!g_chaos_owned_pkg_count && g_pkg_release_calls==before+3);
+                MockPkgRelease(NULL,rpkgs+2,1);
+                CHECK(!g_pkg_double_free_errors);
+            }
+            game_state=state=HF_STATE_MISSION;
+            printf("PKG_RETIRE stale_request=%u stale_release=%u recovery=%u\n",bad_request,bad_release,bad_ship);
+            CHECK(!bad_request && !bad_release && !bad_ship);
+        }
 
         /* Simulate a retained ledger. No room means no untracked request.
          * A subsequent retry after space returns takes and releases one ref. */

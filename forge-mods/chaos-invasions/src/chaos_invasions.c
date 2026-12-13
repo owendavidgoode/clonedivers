@@ -280,6 +280,10 @@ static int g_has_last_wave_anchor = 0;
 static uint64_t g_chaos_owned_pkgs[CHAOS_MAX_OWNED_PKGS];
 static uint8_t g_chaos_owned_pkg_evicted[CHAOS_MAX_OWNED_PKGS];
 static uint32_t g_chaos_owned_pkg_count = 0u;
+/* A retained claim belongs to the package system that received the request. */
+static uintptr_t g_chaos_owned_pkg_system;
+static unsigned g_ship_release_retries;
+static float g_ship_release_delay;
 static uint8_t s_refmap_scan_buf[4096u * 16u];
 
 enum {
@@ -702,6 +706,8 @@ static int ChaosStreamCurrent(uint32_t epoch)
 static int ChaosRequestMissionPackage(uintptr_t gbase, uintptr_t system, uint64_t id)
 {
     const uint32_t epoch=g_mission_epoch;
+    /* The caller reserved this ID after reading the current owner's map. */
+    g_chaos_owned_pkg_system=system;
     package_request_active=1;
     CallPkgRequest(gbase,(void*)system,&id,1u);
     package_request_active=0;
@@ -1809,6 +1815,7 @@ static uint8_t* ChaosReadRefMapBuffer(uintptr_t gbase, uintptr_t* out_pkg_sys, u
     uint64_t empty_key = 0;
     if (!gbase ||
         !ReadPtr(gbase + CHAOS_PKG_SYSTEM_RVA, &pkg_sys) ||
+        (g_chaos_owned_pkg_count && g_chaos_owned_pkg_system && pkg_sys!=g_chaos_owned_pkg_system) ||
         !ReadPtr(pkg_sys + 0x00u, &map_entries_addr) ||
         !ReadMem(pkg_sys + 0x08u, &map_cap, 4) ||
         !ReadMem(pkg_sys + 0x10u, &empty_key, 8) ||
@@ -1838,6 +1845,23 @@ static uint8_t* ChaosReadRefMapBuffer(uintptr_t gbase, uintptr_t* out_pkg_sys, u
     return buf;
 }
 
+/* A package callback can replace or resize the reference table. Never
+ * read its previous storage or apply its old capacity to a new table.
+ * The next pass acquires a fresh snapshot, including any heap storage. */
+static int ChaosRefreshRefMap(uintptr_t gbase, uintptr_t system, uintptr_t entries,
+                              uint32_t cap, uint64_t empty_key, uint8_t* buf)
+{
+    uintptr_t owner=0, table=0;
+    uint32_t size=0;
+    uint64_t empty=0;
+    return g_phase!=PHASE_ENDED &&
+           ReadPtr(gbase+CHAOS_PKG_SYSTEM_RVA,&owner) && owner==system &&
+           ReadPtr(owner,&table) && table==entries &&
+           ReadMem(owner+8u,&size,sizeof size) && size==cap &&
+           ReadMem(owner+16u,&empty,sizeof empty) && empty==empty_key &&
+           ReadMem(entries,buf,(size_t)size*16u);
+}
+
 static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t esize,
                                      const uint64_t* pkgs, int pkg_count,
                                      int* io_requested, int* io_resident);
@@ -1848,7 +1872,7 @@ static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t es
  * Retains any unreleased entries in g_chaos_owned_pkgs if refmap reads fail initially or mid-loop. */
 static void ReleaseChaosOwnedPackages(uintptr_t gbase)
 {
-    if (g_chaos_owned_pkg_count == 0u) return;
+    if (g_chaos_owned_pkg_count == 0u || g_phase==PHASE_ENDED) return;
     if (!gbase || !g_pins_ok || !hf || !hf->read) {
         return;
     }
@@ -1865,9 +1889,9 @@ static void ReleaseChaosOwnedPackages(uintptr_t gbase)
 
     uint32_t owned_before = g_chaos_owned_pkg_count;
     uint32_t released = 0u, skipped = 0u;
-    size_t map_bytes = (size_t)map_cap * 16u;
 
     for (uint32_t i = 0; i < g_chaos_owned_pkg_count; ++i) {
+        if (g_phase==PHASE_ENDED) break;
         uint64_t pkg_id = g_chaos_owned_pkgs[i];
         if (!pkg_id) continue;
         uint32_t used = 0u, slot_idx = 0xFFFFFFFFu;
@@ -1879,7 +1903,8 @@ static void ReleaseChaosOwnedPackages(uintptr_t gbase)
             g_chaos_owned_pkgs[i] = 0ULL;
             g_chaos_owned_pkg_evicted[i] = 0u;
             ++released;
-            if ((i + 1u < g_chaos_owned_pkg_count) && !ReadMem(map_entries_addr, map_buf, map_bytes)) {
+            if (i + 1u < g_chaos_owned_pkg_count &&
+                !ChaosRefreshRefMap(gbase,pkg_sys,map_entries_addr,map_cap,empty_key,map_buf)) {
                 break;
             }
         } else {
@@ -1903,6 +1928,8 @@ static void ReleaseChaosOwnedPackages(uintptr_t gbase)
         g_chaos_owned_pkg_evicted[i] = 0u;
     }
     g_chaos_owned_pkg_count = remaining;
+    if (!remaining) g_chaos_owned_pkg_system=0;
+    if (g_phase==PHASE_ENDED) return;
 
     if (hf && self && hf->log && (released > 0u || skipped > 0u || remaining > 0u)) {
         hf->log(self, "CHAOS_PKG_RELEASE: owned=%u released=%u skipped=%u retained=%u",
@@ -2054,9 +2081,9 @@ static void PreloadForeignFactionPackagesPaced(
                 (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, &smoke_pkg, 1,
                                                &g_bot_smoke_requested, &g_bot_smoke_resident);
                 if (!ChaosStreamCurrent(preload_epoch)) goto retired_preload;
-                if (map_buf && map_entries_addr) {
-                    (void)ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u);
-                }
+                if (map_buf &&
+                    !ChaosRefreshRefMap(gbase,pkg_sys,map_entries_addr,map_cap,empty_key,map_buf))
+                    goto retired_preload;
             }
 
             if (map_buf && g_preload_built[f]) {
@@ -2108,7 +2135,7 @@ static void PreloadForeignFactionPackagesPaced(
                                 g_preload_tokens -= 1.0f;
                                 if (g_preload_tokens < 0.0f) g_preload_tokens = 0.0f;
                             }
-                            if (!ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u)) {
+                            if (!ChaosRefreshRefMap(gbase,pkg_sys,map_entries_addr,map_cap,empty_key,map_buf)) {
                                 if (map_heap_owned) free(map_buf);
                                 map_buf = NULL;
                                 map_heap_owned = 0;
@@ -2121,7 +2148,7 @@ static void PreloadForeignFactionPackagesPaced(
                                 g_preload_tokens -= 1.0f;
                                 if (g_preload_tokens < 0.0f) g_preload_tokens = 0.0f;
                             }
-                            if (!ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u)) {
+                            if (!ChaosRefreshRefMap(gbase,pkg_sys,map_entries_addr,map_cap,empty_key,map_buf)) {
                                 if (map_heap_owned) free(map_buf);
                                 map_buf = NULL;
                                 map_heap_owned = 0;
@@ -2139,7 +2166,7 @@ static void PreloadForeignFactionPackagesPaced(
                             g_preload_tokens -= 1.0f;
                             if (g_preload_tokens < 0.0f) g_preload_tokens = 0.0f;
                         }
-                        if (!ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u)) {
+                        if (!ChaosRefreshRefMap(gbase,pkg_sys,map_entries_addr,map_cap,empty_key,map_buf)) {
                             if (map_heap_owned) free(map_buf);
                             map_buf = NULL;
                             map_heap_owned = 0;
@@ -7592,7 +7619,7 @@ static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t es
                     if (heap_owned) free(map_buf);
                     return 0;
                 }
-                if (!ReadMem(map_addr, map_buf, (size_t)map_cap * 16u)) {
+                if (!ChaosRefreshRefMap(gbase,pkg_sys,map_addr,map_cap,empty_key,map_buf)) {
                     all_handled = 0;
                     break;
                 }
@@ -9679,6 +9706,8 @@ static void ResetMissionStateLocked(void)
     DespawnActiveGunships(cur_gbase);
     DespawnAtteWalkerIfActive(cur_gbase);
     ReleaseChaosOwnedPackages(cur_gbase);
+    g_ship_release_retries = g_chaos_owned_pkg_count ? 3u : 0u;
+    g_ship_release_delay = 1.0f;
     memset(&g_air_runs, 0, sizeof g_air_runs);
     memset(&g_pillar_ring, 0, sizeof g_pillar_ring);
     memset(g_native_gunships, 0, sizeof g_native_gunships);
@@ -10357,6 +10386,20 @@ static void Tick(HfMod* mod, float dt, void* user)
             ResetMissionState();
         } else {
             previous_role = host;
+            /* Failed map reads can strand references for an entire ship
+             * stay. Only retry after a stable return, under the same gate
+             * as mission end. No work from session-end or a live mission. */
+            if (now==HF_STATE_SHIP && g_ship_release_retries &&
+                (g_ship_release_delay-=dt)<=0.0f &&
+                InterlockedCompareExchange(&g_resetting,1,0)==0) {
+                --g_ship_release_retries;
+                g_ship_release_delay=1.0f;
+                if (g_phase==PHASE_ACTIVE && !stopped && g_chaos_owned_pkg_count)
+                    ReleaseChaosOwnedPackages(GameBase(NULL));
+                if (!g_chaos_owned_pkg_count) g_ship_release_retries=0u;
+                InterlockedExchange(&g_resetting,0);
+                if (!ReadyPhase()) return;
+            }
         }
         if (role_changed) {
             UltrakillSyncDifficulty12();
