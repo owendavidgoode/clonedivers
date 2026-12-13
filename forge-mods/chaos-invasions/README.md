@@ -1,4 +1,8 @@
-# Chaos Invasions 0.5.90
+# Chaos Invasions 0.5.91
+
+## Ground-projected Bug virtual-march promotions
+
+Promoted outer-ring Bug virtual regiments now project their 2D march coordinates onto playable terrain via `CallProjectAnchor` and validate horizontal snap (`<= 36 m`), player range (`38..275 m`) and vertical separation (`<= 42 m`) before opening a Bug Breach portal. Ungroundable water, cliff or off-navmesh march points keep the regiment marching instead of opening floating or buried portals that fail native roster materialization and accumulate unretirable `pending[2]` alias debt.
 
 ## Transport reservation retirement and D12 foreign spare escorts
 
