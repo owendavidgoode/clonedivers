@@ -1553,6 +1553,7 @@ static void HeavyClearRecentSeafSpawns(void)
 
 static inline int HeavyIsShootableSeafLaatResource(uint64_t res);
 static inline void HeavyLaatNotifySpawn(uint32_t entity, uint64_t resource);
+static inline void HeavyLaatMissionBoundary(bool entering);
 
 static void OnSeafSpawnWatch(HfMod* mod, const HfEventInfo* event, void* user)
 {
@@ -2238,6 +2239,7 @@ static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
     }
     if (!entering || stamp != g_call_floor) {
         ++g_wave_epoch;
+        HeavyLaatMissionBoundary(entering != 0);
         g_wave_plan.Clear();
         g_manual_plan.Clear();
     }
@@ -2886,7 +2888,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.24: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.25: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

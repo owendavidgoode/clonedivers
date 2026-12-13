@@ -918,6 +918,13 @@ static int mock_read(uintptr_t at, void* out, size_t n)
     memcpy(g_health_rows + 1u * 0x1B8u + 0x14u, &g_mock_avatar_hp, 4);
 
     if (g_mock_fail_passenger_read==2 && at == (uintptr_t)g_passenger_rows+0x280u+4u*4u) return 1;
+    if ((g_mock_fail_passenger_read == 4 && at == (uintptr_t)g_passenger_mgr + 0x38u) ||
+        (g_mock_fail_passenger_read == 5 && at == (uintptr_t)g_ride_mgr + 0x30u)) return 1;
+    if (g_mock_fail_passenger_read==3 && at == (uintptr_t)g_passenger_rows+0x280u+15u*4u) {
+        uint64_t replacement=HEAVY_LAAT_RES_MOD1401;
+        memcpy(g_factory_obj+0xF32F18u+15u*24u,&replacement,8u);
+        g_mock_fail_passenger_read=0;
+    }
     if (at == g_fake_game + 0x6A8F00u && n <= sizeof SEARCH_BYTES) { memcpy(out, SEARCH_BYTES, n); return 0; }
     if (at == g_fake_game + 0x13CAA80u && n <= sizeof QUERY_BYTES) { memcpy(out, QUERY_BYTES, n); return 0; }
     if (at == g_fake_game + 0x6ABDB0u && n <= sizeof DISPATCH_BYTES) { memcpy(out, DISPATCH_BYTES, n); return 0; }
@@ -1120,6 +1127,7 @@ static uintptr_t mock_component_record(const char* component, uint64_t entity, u
     if (entity == HEAVY_LAAT_RES_MOD1401) return (uintptr_t)g_hcd_mod1401;
     return 0u;
 }
+static bool g_mock_exit_on_impact = false;
 static int mock_spawn_explosion(HfMod*, uint32_t type, const float* pos)
 {
     if (type == HF_EXPLOSION_DROPSHIPCRASH && g_mock_refuse_exp130) return 0;
@@ -1127,6 +1135,16 @@ static int mock_spawn_explosion(HfMod*, uint32_t type, const float* pos)
         g_mock_explosions[g_mock_explosion_count].type = type;
         if (pos) memcpy(g_mock_explosions[g_mock_explosion_count].pos, pos, 12u);
         ++g_mock_explosion_count;
+    }
+    if (g_mock_exit_on_impact) {
+        g_mock_exit_on_impact = false;
+        HfStateEvent edge{};
+        edge.info.kind = HF_ON_STATE;
+        edge.info.size = sizeof edge;
+        edge.info.update = g_call_floor + 1;
+        edge.from = HF_STATE_MISSION;
+        edge.to = HF_STATE_SHIP;
+        HeavyCallBoundary(g_mod, &edge.info, NULL);
     }
     return 1;
 }
@@ -1822,7 +1840,21 @@ int main(int argc, char** argv)
             HfStateEvent state_edge={};
             state_edge.info.kind=HF_ON_STATE;state_edge.info.size=sizeof state_edge;state_edge.info.update=125;
             state_edge.from=HF_STATE_MISSION;state_edge.to=HF_STATE_SHIP;
+            /* The transport subscriber can miss the inactive tick entirely. */
+            HeavyLaatNotifySpawn(0xFE11u, HEAVY_LAAT_RES_STRAT116);
+            g_tracked_laats[0].state=HEAVY_LAAT_SLOT_CRASHING;
+            g_tracked_laats[0].entity=0xFE11u;
+            g_tracked_laats[0].resource=HEAVY_LAAT_RES_STRAT116;
+            g_tracked_laats[0].manifest_resolved=1;
+            g_laat_crash_pub_table.count=1;
+            g_laat_crash_pub_table.host_mission_authorized=1;
+            InterlockedExchange(&g_laat_crash_pub_active,1);
+            HeavyRecordPendingFlagRestore(0xFE11u,HEAVY_LAAT_RES_STRAT116,HEAVY_LAAT_UNTARGETED_BIT);
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
+            CHECK(!g_pending_laat_count && g_tracked_laats[0].state==HEAVY_LAAT_SLOT_FREE &&
+                  !g_tracked_laats[0].manifest_resolved && !g_laat_crash_pub_active && !g_laat_crash_pub_table.count,
+                  "W02: exit withdraws outgoing arrival, crash pose and resolved manifest immediately");
+            CHECK(HeavyLaatAnyFlagRestorePending(),"W02: exit preserves outgoing restoration until re-entry");
             CHECK(!g_call_left && !g_have_beacon,"world exit abandons pending work before any tick");
             CHECK(!g_wave_plan.Pending() && !g_manual_plan.Pending() && !g_wave_plan.provisional_used,
                   "an exit with no intervening tick retires the pending scan and tentative site");
@@ -1831,6 +1863,7 @@ int main(int argc, char** argv)
                   "exit retires outgoing reservations and recent IDs without requiring a tick");
             /* Early new-world callbacks can precede their state notification. */
             HeavyRecordAdmittedSeafShuttle(517251ULL,1);
+            HeavyLaatNotifySpawn(0xFE11u, HEAVY_LAAT_RES_MOD1401);
             g_recent_seaf_count=1;
             InterlockedExchange(&g_seaf_cull_urgent,1);
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL); /* duplicate exit */
@@ -1847,6 +1880,9 @@ int main(int argc, char** argv)
             state_edge.info.update=125;state_edge.from=HF_STATE_MISSION;state_edge.to=HF_STATE_SHIP;
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
             CHECK(g_call_left==2 && g_manual_plan.next==13,"late old transition cannot clear new ownership");
+            CHECK(g_pending_laat_count==1 && g_pending_laat_spawns[0].resource==HEAVY_LAAT_RES_MOD1401 &&
+                  !HeavyLaatAnyFlagRestorePending(),
+                  "W02: no-tick re-entry preserves reused ID for the new transport and retires old restoration");
             CHECK(g_inflight_shuttles[0].remaining_troops==6 && g_inflight_last_living==1 &&
                   g_recent_seaf_count==1 && g_seaf_cull_urgent,
                   "duplicate exit, fresh entry and stale exit preserve early incoming evidence");
@@ -2445,7 +2481,10 @@ int main(int argc, char** argv)
         static uint32_t s_removed_order[32];
         static unsigned s_removed_count = 0u;
         static unsigned s_vel_calls = 0u;
+        static bool s_switch_to_extraction = false;
+        static bool s_exit_on_first = false;
         static float s_last_vel[3] = {0};
+        static float s_min_vz = 0.0f;
         static unsigned s_move_calls = 0u;
         static unsigned s_rep_calls = 0u;
         static uint32_t s_last_rep_mask = 0u;
@@ -2465,6 +2504,21 @@ int main(int argc, char** argv)
         struct CrashHooks {
             static void rem(void* em_root, uint32_t eid) {
                 if (em_root == (void*)g_factory_obj && eid != 0u) {
+                    if (s_exit_on_first && eid == 0xE201u) {
+                        s_exit_on_first = false;
+                        HfStateEvent edge{};
+                        edge.info.kind = HF_ON_STATE;
+                        edge.info.size = sizeof edge;
+                        edge.info.update = g_call_floor + 1;
+                        edge.from = HF_STATE_MISSION;
+                        edge.to = HF_STATE_SHIP;
+                        HeavyCallBoundary(g_mod, &edge.info, NULL);
+                    }
+                    if (s_switch_to_extraction && eid == 0xE205u) {
+                        s_switch_to_extraction = false;
+                        int32_t extraction = HEAVY_EXTRACTION_BEHAVIOUR_ID;
+                        memcpy(g_bhv_rows, &extraction, 4u);
+                    }
                     if (s_removed_count < 32u) s_removed_order[s_removed_count++] = eid;
                     for (uint32_t s = 0; s < 2048u; ++s) {
                         uint32_t cur = 0u;
@@ -2479,6 +2533,7 @@ int main(int argc, char** argv)
             static void vel(void*, uint32_t, const float* v) {
                 ++s_vel_calls;
                 if (v) memcpy(s_last_vel, v, 12u);
+                if (v && v[2] < s_min_vz) s_min_vz = v[2];
             }
             static void mov(void*, uint32_t, float, uint64_t, uint64_t, uint64_t) {
                 ++s_move_calls;
@@ -2559,6 +2614,19 @@ int main(int argc, char** argv)
 
             /* 6 SEAF passengers in PassengerComponent: 5 seated (0xE201..0xE205) + 1 unloaded on ground (0xE206) */
             mock_map_put(g_passenger_buckets, 256u, shuttle_eid, 0u);
+            /* A recycled ID may point to another eligible transport. Never
+             * commit the stale passenger snapshot to the replacement. */
+            uint32_t stale=0xE2FFu;
+            memcpy(g_passenger_rows+0x280u,&stale,4u);
+            unsigned stale_count=0;
+            g_mock_fail_passenger_read=3;
+            int stale_result=HeavyKillSeatedLaatPassengers(g_fake_game,(uintptr_t)g_factory_obj,
+                                                         shuttle_eid,sres,spos,0,&stale_count);
+            memcpy(&stale,g_passenger_rows+0x280u,4u);
+            CHECK(!g_mock_fail_passenger_read && !stale_result && !stale_count && stale==0xE2FFu,
+                  "W02: re-check the exact transport at manifest commit even for another eligible resource");
+            g_mock_fail_passenger_read=0;
+            memcpy(sd,&sres,8u);
             for (uint32_t p = 0u; p < 6u; ++p) {
                 uint32_t peid = 0xE201u + p;
                 uint64_t pres = g_seaf_soldier_hashes[p];
@@ -2582,6 +2650,78 @@ int main(int argc, char** argv)
                 uint32_t rval = (p < 5u) ? 1u : 0x7FFFu;
                 memcpy(g_ride_rows + (size_t)p * 8u, &rval, 4u);
             }
+
+            /* Isolate a two-actor manifest. The first callback exits the mission
+             * while the second actor is still reachable in the old factory. */
+            uint8_t* records = g_factory_obj + 0xF32F18u + 25u * 24u;
+            uint8_t* health = g_health_rows + 4u * 0x1B8u;
+            uint8_t* seats = g_passenger_rows + 0x280u;
+            uint8_t old_records[2 * 24], old_health[2 * 0x1B8], old_seats[6 * 4];
+            memcpy(old_records, records, sizeof old_records);
+            memcpy(old_health, health, sizeof old_health);
+            memcpy(old_seats, seats, sizeof old_seats);
+            /* An optional descriptor table may be explicitly absent. An
+             * unreadable pointer or non-null low address is indeterminate. */
+            for (int fault = 4; fault <= 7; ++fault) {
+                uint8_t* field = (fault & 1) ? g_ride_mgr + 0x30u : g_passenger_mgr + 0x38u;
+                uintptr_t bad = fault >= 6 ? 1u : 0u;
+                memcpy(field, &bad, sizeof bad);
+                g_mock_fail_passenger_read = fault;
+                memset(seats + 8, 0xFF, 16);
+                unsigned count = 0;
+                CHECK(!HeavyLaatCountSeatedPassengers(g_fake_game, (uintptr_t)g_factory_obj, shuttle_eid, &count) &&
+                      count == 0, "W02: an indeterminate descriptor cannot supply a confirmed seat count");
+                int result = HeavyKillSeatedLaatPassengers(g_fake_game, (uintptr_t)g_factory_obj,
+                                                          shuttle_eid, sres, spos, 0, &count);
+                CHECK(!result && !count && !s_removed_count && !memcmp(seats, old_seats, 8) &&
+                      !memcmp(records, old_records, sizeof old_records) &&
+                      !memcmp(health, old_health, sizeof old_health),
+                      "W02: indeterminate passenger or ride descriptor cannot authorize cleanup");
+                memset(field, 0, sizeof bad);
+                g_mock_fail_passenger_read = 0;
+                memcpy(records, old_records, sizeof old_records);
+                memcpy(health, old_health, sizeof old_health);
+                memcpy(seats, old_seats, sizeof old_seats);
+                s_removed_count = 0;
+            }
+            memset(seats + 8, 0xFF, 16);
+            const uint64_t outgoing = g_wave_epoch;
+            s_exit_on_first = true;
+            unsigned cleared = 0;
+            int resolved = HeavyKillSeatedLaatPassengers(g_fake_game, (uintptr_t)g_factory_obj,
+                                                        shuttle_eid, sres, spos, 0, &cleared);
+            CHECK(!s_exit_on_first && outgoing != g_wave_epoch, "W02: first removal accepted a mission exit");
+            CHECK(!resolved && !cleared && s_removed_count == 1 && s_removed_order[0] == 0xE201u,
+                  "W02: retired manifest cannot dispatch the next removal or report completion");
+            CHECK(!memcmp(records + 24, old_records + 24, 24) &&
+                  !memcmp(health + 0x1B8, old_health + 0x1B8, 0x1B8),
+                  "W02: second actor record and health remain byte-identical across exit");
+            memcpy(records, old_records, sizeof old_records);
+            memcpy(health, old_health, sizeof old_health);
+            memcpy(seats, old_seats, sizeof old_seats);
+            s_removed_count = 0;
+            HfStateEvent entry{};
+            entry.info.kind = HF_ON_STATE;
+            entry.info.size = sizeof entry;
+            entry.info.update = g_call_floor + 1;
+            entry.from = HF_STATE_SHIP;
+            entry.to = HF_STATE_MISSION;
+            HeavyCallBoundary(g_mod, &entry.info, NULL);
+
+            // Even if the test still exposes the same actors, the first
+            // world change must end this particular batch of effects.
+            const unsigned before_impact = g_mock_explosion_count;
+            const uint64_t impact_epoch = g_wave_epoch;
+            g_mock_exit_on_impact = true;
+            HeavyLaatSpawnCrashImpactExplosions(shuttle_eid, sres, spos);
+            CHECK(!g_mock_exit_on_impact && g_wave_epoch != impact_epoch,
+                  "W02: impact callback changes mission before the batch ends");
+            CHECK(g_mock_explosion_count == before_impact + 1,
+                  "W02: no effects from a retired impact may run after the callback");
+            g_mock_exit_on_impact = false;
+            g_mock_explosion_count = before_impact;
+            entry.info.update = g_call_floor + 1;
+            HeavyCallBoundary(g_mod, &entry.info, NULL);
         }
 
         HeavyClearInflightSeaf();
@@ -2666,6 +2806,11 @@ int main(int argc, char** argv)
             if (g_mock_fail_passenger_read && g_tracked_laats[0].impact_fx_spawned) {
                 injected_pass_fail = 1;
                 unsigned exp_at_defer = g_mock_explosion_count;
+                const unsigned impact_vel = s_vel_calls, impact_rep = s_rep_calls, impact_face = s_face_calls;
+                const float impact_time = g_tracked_laats[0].crash_elapsed_s;
+                const float impact_yaw = g_tracked_laats[0].spin_yaw_rad;
+                CHECK(s_last_vel[0]==0.f && s_last_vel[1]==0.f && s_last_vel[2]==0.f,
+                      "W02: first impact stops descent while waiting for the manifest");
                 CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_CRASHING && s_removed_count == 0u,
                       "transient PassengerComponent read failure defers hull RemoveEntity and retains crash state");
                 g_mock_fail_passenger_read = 2;
@@ -2673,11 +2818,32 @@ int main(int argc, char** argv)
                 CHECK(!g_tracked_laats[0].manifest_resolved && !s_removed_count &&
                       g_mock_explosion_count==exp_at_defer,
                       "seat 5 failure leaves first four passengers and hull intact, no second impact");
+                CHECK(s_vel_calls==impact_vel && s_rep_calls==impact_rep && s_face_calls==impact_face,
+                      "W02: a blocked manifest cannot reissue flight updates");
+                CHECK(g_tracked_laats[0].spin_yaw_rad==impact_yaw && g_tracked_laats[0].crash_elapsed_s==impact_time,
+                      "W02: blocked cleanup cannot extend the dive or rotate a grounded hull");
                 uint32_t first_seat=0;
                 memcpy(&first_seat,g_passenger_rows+0x280u,4);
                 CHECK(first_seat==0xE201u,"late read failure preserves earlier seat identity");
                 memcpy(g_passenger_rows+0x280u+6u*4u,&first_seat,4);
+                const uint32_t extra_seats[] = {0xE206u, 0xE2FFu, 0xE2FFu, 0xE205u};
+                memcpy(g_passenger_rows+0x280u+7u*4u,extra_seats,sizeof extra_seats);
                 g_mock_fail_passenger_read = 0;
+                s_switch_to_extraction = true;
+                Tick(fake_mod, 0.05f, NULL);
+                CHECK(!s_switch_to_extraction && s_removed_count==5u && g_tracked_laats[0].manifest_resolved &&
+                      g_tracked_laats[0].manifest_cleared==5u && g_tracked_laats[0].state==HEAVY_LAAT_SLOT_CRASHING,
+                      "W02: extraction behaviour after passenger callbacks vetoes hull retirement");
+                uint32_t seats[11];
+                memcpy(seats,g_passenger_rows+0x280u,sizeof seats);
+                CHECK(seats[0]==UINT32_MAX && seats[6]==UINT32_MAX && seats[10]==UINT32_MAX,
+                      "W02: every alias of a resolved passenger is cleared with one removal");
+                CHECK(seats[8]==UINT32_MAX && seats[9]==UINT32_MAX,
+                      "W02: all aliases of an absent entity are cleared");
+                CHECK(seats[5]==0xE206u && seats[7]==0xE206u,
+                      "W02: duplicated disembarked passenger remains untouched");
+                int32_t combat = 667;
+                memcpy(g_bhv_rows,&combat,4u);
                 Tick(fake_mod, 0.05f, NULL);
                 CHECK(g_mock_explosion_count == exp_at_defer,
                       "deferred retry does not duplicate ground impact explosions");
@@ -2720,7 +2886,7 @@ int main(int argc, char** argv)
         CHECK(injected_pass_fail == 1, "transient PassengerComponent failure & retry path exercised");
         CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_FREE && dive_seconds >= 1.45f && dive_seconds <= 2.35f,
               "Stage (b): crashing SEAF LAAT completes ballistic descent to ground impact in ~1.5-2.2s");
-        CHECK(s_vel_calls > 10u && s_last_vel[2] < -10.0f && s_move_calls > 10u &&
+        CHECK(s_vel_calls > 10u && s_min_vz < -10.0f && s_last_vel[2] == 0.0f && s_move_calls > 10u &&
               s_rep_calls > 10u && s_last_rep_mask == 0xE00u,
               "Stage (b): SetVelocity (0x4A7550), MoveObject (0x59FED0), and MarkReplicated(0xE00) driven throughout descent");
         CHECK(s_face_calls > 10u &&

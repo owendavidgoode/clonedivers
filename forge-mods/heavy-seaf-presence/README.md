@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.24 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.25 (SDK20 candidate)
+
+Mission exit retires combat transports even when the next mission starts before the next update. After ground impact a transport stays still while passenger reads are retried. Duplicate seats are handled once per actor. A change of mission, transport identity, authority or extraction role stops the old cleanup.
 
 Shuttle landing searches now yield after a miss takes the current search
 turn to 2 ms. A single terrain query can still exceed this time. Cheap
