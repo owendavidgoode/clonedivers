@@ -22,7 +22,7 @@ local mod = hf.hellforge_lua_mod('clonedivers.cis-fleet')
 if mod == nil then return true end
 
 local state = {
-    revision = '0.3.4',
+    revision = '0.3.5',
     status = 'waiting',
     units = {},
     count = 0,
@@ -164,6 +164,8 @@ local function clear(preserve_bridge_watch)
     -- Detach before calling the engine. Even a failed teardown must withdraw
     -- the old scene's origins and must not replay an uncertain destroy.
     local world, units = state.world, state.units
+    for _, b in ipairs(state.bolts) do b.target = nil end
+    for _, fl in ipairs(state.flashes) do fl.target = nil end
     state.units = {}
     state.friendly_caps = {}
     state.enemy_caps = {}
@@ -245,19 +247,22 @@ local function resolve_capital_candidates(spec)
 end
 
 local flash_cursor = 0
-local function trigger_flash(world, x, y, z)
+local function trigger_flash(world, target, x, y, z)
     local n = #state.flashes
     if n == 0 then return end
     flash_cursor = (flash_cursor % n) + 1
     local fl = state.flashes[flash_cursor]
-    fl.x, fl.y, fl.z = x, y, z
-    fl.timer = 0.34
-    fl.row.active = true
     if s.Unit.alive(fl.row.unit) then
+        fl.x, fl.y, fl.z = x, y, z
+        fl.timer = 0.34
+        fl.target = target
+        fl.row.active = true
         local q = dir_quat(next_rand() - 0.5, next_rand() - 0.5, next_rand() - 0.5)
         s.Unit.set_local_position(fl.row.unit, 1, s.Vector3(x, y, z))
         s.Unit.set_local_rotation(fl.row.unit, 1, q)
         s.World.update_unit(world, fl.row.unit)
+    else
+        fl.target, fl.timer, fl.row.active = nil, 0, false
     end
 end
 
@@ -281,6 +286,9 @@ local function launch_bolt(bolt)
     local di = math.min(#dst_list, math.floor(next_rand() * #dst_list) + 1)
     local src = src_list[si]
     local dst = dst_list[di]
+    -- A launched streak no longer depends on its source. Keep the exact
+    -- destination row, since dead hulls are removed by compacting the list.
+    bolt.target = dst.row
     local sx, sy, sz = hull_offset_world(src, 135.0, 48.0, -8.0, 28.0)
     local ex, ey, ez = hull_offset_world(dst, 155.0, 58.0, -14.0, 34.0)
     local dx, dy, dz = ex - sx, ey - sy, ez - sz
@@ -522,8 +530,9 @@ local function step_simulation(world, scene, dt)
         local fl = state.flashes[i]
         if fl.timer > 0.0 then
             fl.timer = fl.timer - dt
-            if fl.timer <= 0.0 then
+            if fl.timer <= 0.0 or not fl.target or not fl.target.active then
                 fl.timer = 0.0
+                fl.target = nil
                 fl.row.active = false
                 if s.Unit.alive(fl.row.unit) then
                     s.Unit.set_local_position(fl.row.unit, 1, s.Vector3(0.0, 0.0, HIDE_Z))
@@ -553,9 +562,15 @@ local function step_simulation(world, scene, dt)
                 end
             else
                 b.t = b.t + dt
-                if b.t >= b.dur then
-                    trigger_flash(world, b.ex, b.ey, b.ez)
-                    b.delay = 0.06 + next_rand() * 0.28
+                local target_active = b.target and b.target.active
+                if not target_active or b.t >= b.dur then
+                    if target_active then
+                        trigger_flash(world, b.target, b.ex, b.ey, b.ez)
+                        b.delay = 0.06 + next_rand() * 0.28
+                    else
+                        b.delay = 0.25
+                    end
+                    b.target = nil
                     b.row.active = false
                     s.Unit.set_local_position(u, 1, s.Vector3(0.0, 0.0, HIDE_Z))
                     s.World.update_unit(world, u)
@@ -570,6 +585,8 @@ local function step_simulation(world, scene, dt)
                     s.World.update_unit(world, u)
                 end
             end
+        elseif b.row.active then
+            b.target, b.row.active, b.delay = nil, false, 0.25
         end
     end
 end

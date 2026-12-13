@@ -319,15 +319,80 @@ for _, row in ipairs(ClonediversCisFleet.units) do
     end
 end
 
--- 6. Single dead capital pruning in surface mode
-ClonediversCisFleet.friendly_caps[2].row.unit.alive = false
-run(20)
+-- 6. Retire the first friendly hull one tick before an incoming streak
+-- arrives. Determine the destination independently from the two widely
+-- separated authored anchors, not from the implementation's target field.
+local fleet = ClonediversCisFleet
+local lost, survivor = fleet.friendly_caps[1], fleet.friendly_caps[2]
+local function near_hull(x, y, hull)
+    return (x-hull.ax)^2 + (y-hull.ay)^2 < 190^2
+end
+local incoming, outgoing, other, fading
+for _ = 1, 100 do
+    run(1)
+    incoming, outgoing, other, fading = nil, nil, nil, nil
+    for _, b in ipairs(fleet.bolts) do
+        if b.row.active then
+            if b.side == 'enemy' and near_hull(b.ex,b.ey,lost) and b.t+0.1 >= b.dur then incoming = b end
+            if b.side == 'enemy' and near_hull(b.ex,b.ey,survivor) and b.t+0.1 < b.dur then other = b end
+            if b.side == 'friendly' and near_hull(b.sx,b.sy,lost) and b.t+0.1 < b.dur then outgoing = b end
+        end
+    end
+    for _, fl in ipairs(fleet.flashes) do
+        if fl.timer > 0.1 and near_hull(fl.x,fl.y,lost) then fading = fl end
+    end
+    if incoming and outgoing and other and fading then break end
+end
+check(incoming and outgoing and other and fading, 'missing simultaneous destination-loss and source-loss controls')
+local px,py,pz = incoming.ex,incoming.ey,incoming.ez
+local departure, unaffected = outgoing.t, other.t
+local ox,oy,oz = outgoing.ex,outgoing.ey,outgoing.ez
+lost.row.unit.alive = false
+run(1)
+for _, fl in ipairs(fleet.flashes) do
+    check(not fl.row.active or fl.x~=px or fl.y~=py or fl.z~=pz, 'impact appeared on a retired destination')
+    check(not fl.row.active or not near_hull(fl.x,fl.y,lost), 'old flash remained on missing hull')
+end
+check(not incoming.row.active and not incoming.target and incoming.row.unit.position[3] == -25000,
+      'cancelled effect not parked and detached')
+check(outgoing.row.active and outgoing.t > departure, 'source loss cancelled an already launched effect')
+check(other.row.active and other.t > unaffected and other.target == survivor.row,
+      'array compaction changed an unrelated destination')
+local function outgoing_arrived()
+    for _, fl in ipairs(fleet.flashes) do
+        if fl.row.active and fl.x==ox and fl.y==oy and fl.z==oz then return true end
+    end
+end
+local arrived = false
+for _ = 1, 4 do
+    run(1)
+    arrived = arrived or outgoing_arrived()
+end
+check(incoming.row.active and incoming.target == survivor.row and near_hull(incoming.ex,incoming.ey,survivor),
+      'reused effect did not bind a fresh destination')
+for _ = 1, 35 do
+    run(1)
+    arrived = arrived or outgoing_arrived()
+end
+check(arrived, 'launched effect lost its surviving destination after source loss')
 check(#ClonediversCisFleet.friendly_caps == 1 and #ClonediversCisFleet.orbital_origins.friendly == 1,
     'dead friendly capital was not pruned from friendly_caps and orbital_origins')
 for i = 1, 1 do
     local o = ClonediversCisFleet.orbital_origins.friendly[i]
     check(o[1] == o.x and o[2] == o.y and o[3] == o.z, 'post-prune orbital_origins array/hash desync')
 end
+
+-- Empty one side completely. Outgoing effects finish but no new launches
+-- are possible. An expired or cancelled pool entry owns no target.
+survivor.row.unit.alive = false
+run(50)
+for _, pool in ipairs({fleet.bolts, fleet.flashes}) do
+    for _, fx in ipairs(pool) do
+        check(not fx.row.active and not fx.target and fx.row.unit.position[3] == -25000,
+              'empty formation retained an effect or destination')
+    end
+end
+check(spawned == spawns_at_surface_start, 'cancellation increased the pool')
 
 -- 7. State-4 world-loss clears stale orbital_origins immediately; surface fallback sets resolved kind
 worlds = {}
@@ -369,9 +434,13 @@ check(ClonediversCisFleet.scene == 'ship' and #ClonediversCisFleet.orbital_origi
 -- 9. Shutdown cleanup and return preservation
 local total_spawned_before_shutdown = spawned
 local destroyed_before_shutdown = destroyed
+local old_bolts, old_flashes = fleet.bolts, fleet.flashes
 local a, b = shutdown('marker')
 check(a == 'shutdown' and b == 'marker' and destroyed == destroyed_before_shutdown + 41,
     'shutdown cleanup or returns failed')
+for _, pool in ipairs({old_bolts, old_flashes}) do
+    for _, fx in ipairs(pool) do check(not fx.target, 'retired scene retained a destination') end
+end
 run(40)
 check(spawned == total_spawned_before_shutdown, 'respawned after shutdown')
 for _,row in ipairs(ClonediversCisFleet.units) do check(row.hex~='1d3164c519d7b0c1','removed Acclamator retained') end

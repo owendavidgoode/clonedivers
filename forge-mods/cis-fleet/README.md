@@ -1,25 +1,25 @@
-# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.0)
+# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.5)
 
-The Clones droids-only appearance shard embeds `src/cis_fleet.lua` as a Bingus
-Shared Loader addon inside `9ba626afa44a3aa3.patch_35` alongside procedural
-Republic *Acclamator*-class Assault Ships (`0x1d3164c519d7b0c1`), CIS
-*Lucrehulk*-class Battleships (`0x552a186dd607b6a8`), and HDR ship-to-ship
-turbolaser/impact VFX units (`bolt_blue`, `bolt_red`, `hull_flash`), registered
-in resident orbital skybox package `0xd7c2e611770fa32f`.
+The Clones droid appearance options use `src/cis_fleet.lua` as a Bingus
+Shared Loader addon in `9ba626afa44a3aa3.patch_35`. Updating the Lua source
+requires rebuilding the affected appearance packages.
 
 On game build `25480438`, both settled bridge orbit (`game == 3`) and planetary
-mission skyboxes (`game == 4`) spawn opposing Republic (*Venator* + *Acclamator*
-+ dogfighting *ARC-170*s) and CIS (*Lucrehulk* + *Providence* + *Vulture Droid*s)
-fleets exchanging continuous pooled broadside turbolaser salvos and hull impact
-flashes (`43` pooled render units in orbit, `48` on planetary missions, zero
-runtime spawn/destroy churn, `< 0.02 ms` per tick, zero `EntityManager` slots).
+mission skyboxes (`game == 4`) show Republic (*Venator* and *ARC-170*) and
+CIS (*Lucrehulk*, *Providence* and *Vulture Droid*) formations. With all
+resources available, the fleet uses 41 pooled render units in orbit and
+45 on the surface. These cosmetic units use no `EntityManager` slots.
+
+Each launched streak and impact flash tracks its destination hull. If the
+destination disappears, the effect returns to the pool without leaving a
+flash in empty space. Losing the source after launch still allows a streak
+to reach a surviving hull. Reuse binds a new destination.
 
 In planetary surface missions (`game == 4`), `_G.ClonediversCisFleet.orbital_origins`
-publishes live `{ x, y, z, yaw, kind }` world coordinates for all `5` Republic
-(`friendly`) and `5` CIS (`enemy`) capital hulls so `chaos-invasions` surprise
-orbital strikes trace directly down from visible hulls overhead.
+publishes live `{ x, y, z, yaw, kind }` world coordinates for up to 2 Republic
+(`friendly`) and 5 CIS (`enemy`) capital hulls for `chaos-invasions`.
 
-Run `tools/clonewars_v23/run_fleet_test.py` (or `tests/fleet_test.lua` on the
-game's LuaJIT VM) to verify resource lifetime, 3D broadside & fighter tangent
-alignment, 30+ minute zero-leak pooling, `orbital_origins`, fallbacks, world
-transitions, and callback error propagation.
+The standalone Lua fixtures in `tests/fleet_test.lua` and
+`tests/bridge_lifecycle_test.lua` cover destination loss and reuse, flight
+alignment, 30 simulated minutes of pooling, origin updates, fallbacks,
+scene changes, shutdown and callback errors.
