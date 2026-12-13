@@ -1,4 +1,5 @@
 /* SDK 16 native driver using the exported bridge's raw-field ownership/replay layer.
+ * 0.4.5: Retries a pending ownership check after a temporary lookup failure.
  * 0.4.4: Qualifies a private Empire-only E-Web effect independently of aircraft.
  * 0.4.2: Updates Clonedivers r28 patch_40 Republic/CIS air-wing UNIT pins (LODStep[0].visible_height_max=100.0f).
  * 0.4.0: Adds Clonedivers r26 Republic air wing closure support (ARC-170 strafe/110mm, BTL-B Y-Wing
@@ -929,7 +930,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     hf_on_state(mod, StateChange, NULL, 0);
     ewebLogCount = 0;
     hf->log(mod, "E-Web private effect qualified=%d", ewebVerified);
-    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.4)",
+    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.5)",
         activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire");
     return 0;
 }
