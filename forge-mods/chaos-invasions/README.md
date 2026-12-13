@@ -1,8 +1,12 @@
-# Chaos Invasions 0.5.81
+# Chaos Invasions 0.5.82
+
+## Mission transitions
+
+On a world change, the director removes redundant dead entries from its active search once both the identity and faction are on record. Unresolved arrivals still count. If the current world rejects a request to clear a warning, the display retries on the same drawing list and stops using it when that world ends.
 
 ## Solo D12 on Bot worlds
 
-When an automatic Clone Wars reinforcement needs two full Warp Ships and only one fits, the director can send six eligible passengers on that ship. If space only permits four, the director can use the existing four-seat minimum at the start of a mission or after 15 seconds without a Squid delivery. It keeps eligible passenger draws, uses the same roll to resolve an unsuitable seat, then rechecks the ship, passengers and mission. Explicit orders, smaller requests and multiplayer keep their existing rules.
+When an automatic Clone Wars reinforcement needs two full Warp Ships and only one fits, the director can send six eligible passengers on that ship. If space only permits four, the director can use the existing four-seat minimum at the start of a mission or after 15 seconds without a Squid delivery. It keeps eligible passenger draws, uses the same roll to resolve an unsuitable seat, then rechecks the ship, passengers and mission. When the faction quota trims a request of at least twelve to ten or eleven, the same one-ship option is available only if the director sees no gateway or bound ship that could take the original request. Explicit orders, smaller requests and multiplayer keep their existing rules.
 
 ## Population and status
 
