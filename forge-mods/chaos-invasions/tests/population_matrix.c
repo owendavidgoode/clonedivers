@@ -270,7 +270,8 @@ static void propose(int f,int room,int* added)
         int busy=0;
         for(int j=0;j<2;j++)for(int k=0;k<2;k++)
             if(s.slots[j][k]>s.t)busy++;else if(f==j)free_slot=k;
-        if(free_slot<0 || busy>=CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS ||
+        if(ChaosHoldNativeBotTransport(s.native,f,s.count==1,!s.alternate) ||
+           free_slot<0 || busy>=CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS ||
            (!s.alternate && (s.ship_next[f]>s.t || s.global_cd>s.t))){
             if(f==s.native && unit(14,f)<.35f)kind=FACTORY;
             else {

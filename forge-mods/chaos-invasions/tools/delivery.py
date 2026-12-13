@@ -15,7 +15,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MIXING = Path('D:/ClaudeWork/mixing')
-VERSION = '0.5.77'
+VERSION = '0.5.78'
 ZIP = ROOT / f'dist/chaos-invasions-{VERSION}.zip'
 REFERENCE = MIXING / 'heavy-seaf-src/heavy-seaf-presence'
 ROW = struct.Struct('<7Q6I')

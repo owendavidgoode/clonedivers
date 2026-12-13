@@ -1072,6 +1072,58 @@ static void TestSeafPelicanPassengerHookPassthrough53(void)
 /* -------------------------------------------------------------------------------------------------
  * 5. Large-Map Physical Sources, Outpost Apron, Flat-Map Hold & Telemetry
  * ------------------------------------------------------------------------------------------------- */
+/* Extra native Bot transports in solo D12 coincided with repeated landing
+ * failures. Exercise the real producer with an idle flight budget. */
+static void TestSoloBotOutpost78(void)
+{
+    const HfApi* saved = hf;
+    uintptr_t game = (uintptr_t)g_arena_game, director = (uintptr_t)g_director_mem;
+    float players[1][3] = {{100,200,10}}, anchor[3] = {240,200,10};
+    CHECK(ChaosHoldNativeBotTransport(CHAOS_BOTS,CHAOS_BOTS,1,1));
+    CHECK(!ChaosHoldNativeBotTransport(CHAOS_BOTS,CHAOS_BOTS,0,1));
+    CHECK(!ChaosHoldNativeBotTransport(CHAOS_BOTS,CHAOS_BOTS,1,0));
+    CHECK(!ChaosHoldNativeBotTransport(CHAOS_BOTS,CHAOS_SQUIDS,1,1));
+    CHECK(!ChaosHoldNativeBotTransport(CHAOS_BUGS,CHAOS_BOTS,1,1));
+    for (int scenario = 0; scenario < 5; ++scenario) {
+        const int source = scenario == 1 || scenario == 2 || scenario == 3;
+        const int variety = scenario == 3, timer = scenario == 4;
+        int rows[5] = {0,1,2,3,4};
+        D12Setup38(0);
+        g_native_faction = CHAOS_BOTS;
+        g_host_opts.loaded_from_file = 1;
+        g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+        clock_state.age = 400.0;
+        g_last_chaos_transport_age = g_last_faction_transport_age[CHAOS_BOTS] = -1000.0;
+        g_last_faction_diegetic_age[CHAOS_BOTS] = -1000.0;
+        if (source) SeedEntityWithTransform53(3u,6101u,0x4FB8EB356AC8553EULL,240,200,10);
+        g_em_snap.valid = 0;
+        Ratio41View(65,16,16);
+        CHECK(D12OwnedScope(game) && ChaosCloneWarsD12Active());
+        unsigned ships = g_transport_calls, before = g_roster_calls;
+        int queued = ChaosDispatchDiegeticPlatoonCore(game,director,CHAOS_BOTS,12,5,
+            variety ? rows : NULL,(uint8_t)variety,players,NULL,1,
+            variety ? NULL : anchor,variety ? NULL : players[0],variety,timer);
+        fprintf(stderr,"SOLO-BOT78 factory=%d submitted=%d ships=%u queued=%u debt=%u\n",
+            source,queued,g_transport_calls-ships,g_spawn_queue.count,g_d12_cargo_troops[CHAOS_BOTS]);
+        CHECK(g_transport_calls == ships);
+        CHECK(!g_d12_cargo_calls[CHAOS_BOTS] && !g_d12_cargo_troops[CHAOS_BOTS]);
+        CHECK(queued == 5*source && g_spawn_queue.count == (unsigned)queued);
+        if (source) {
+            for (unsigned i=0; i<g_spawn_queue.count; ++i) {
+                ChaosSpawnJob* j=&g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP];
+                CHECK(j->delivery_kind == CHAOS_DELIVERY_OUTPOST && j->outpost_eid == 6101u);
+            }
+            if (scenario == 1) g_mock_dead_entities[g_mock_dead_count++]=6101u;
+            for (int i=0; i<8; ++i) DrainTheaterSpawnQueue(game,director);
+            CHECK(!g_spawn_queue.count);
+            CHECK(g_roster_calls == before + (scenario == 1 ? 0u : 5u));
+            g_mock_dead_count=0;
+        }
+    }
+    hf = saved;
+}
+
 static void TestPhysicalOutpostAndTelemetry53(void)
 {
     const HfApi* saved = hf;
@@ -1276,6 +1328,7 @@ int main(void)
     TestTouchdownEscortAndShootDownCancellation53();
     TestSeafPelicanPassengerHookPassthrough53();
     TestPhysicalOutpostAndTelemetry53();
+    TestSoloBotOutpost78();
     printf("PASS %u " CHAOS_MOD_VERSION " diegetic spawn delivery and physical source checks\n", checks);
     return 0;
 }

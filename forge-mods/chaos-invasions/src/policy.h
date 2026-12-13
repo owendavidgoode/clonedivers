@@ -1,9 +1,9 @@
-/* Chaos Invasions 0.5.77 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
+/* Chaos Invasions 0.5.78 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
  * Pure C helpers have no engine dependencies and are directly unit-tested offline. */
 #ifndef CHAOS_POLICY_H
 #define CHAOS_POLICY_H
 
-#define CHAOS_MOD_VERSION "0.5.77"
+#define CHAOS_MOD_VERSION "0.5.78"
 #define CHAOS_HAS_CLONE_WARS_D12_RATIO 1
 #define CHAOS_D12_CW_FOREIGN_DIVISOR 2
 #define CHAOS_D12_CW_FOREIGN_FLOOR 20
@@ -231,6 +231,13 @@ static inline int ChaosD12RatioChoose(int native,const int known[3],const int po
     for(int f=0;f<3;++f){int room=ChaosD12RatioRoom(native,known,possible,deferred,f);if(room>best){best=room;chosen=f;}}
     if(chosen>=0 && chosen!=native && chosen==last){int other=3-native-chosen;if(other>=0 && other<3 && ChaosD12RatioRoom(native,known,possible,deferred,other)==best && (ready&(1u<<other)))chosen=other;}
     return chosen>=0 && (ready&(1u<<chosen))?chosen:-1;
+}
+
+/* Leave additional Bot carriers to the game in the observed failure
+ * cell. A held request may use an eligible physical outpost or retry. */
+static inline int ChaosHoldNativeBotTransport(int native, int faction, int solo_d12, int clone_wars)
+{
+    return solo_d12 && clone_wars && native == CHAOS_BOTS && faction == CHAOS_BOTS;
 }
 
 /* Clone Wars D12 targets a 50/25/25 split. Below the walking soft ceiling,

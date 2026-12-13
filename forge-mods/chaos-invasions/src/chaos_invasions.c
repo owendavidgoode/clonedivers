@@ -4457,7 +4457,13 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
     }
 
     uint32_t max_q_transports = cw_d12 ? 6u : 8u;
-    int can_transport = cd_ready &&
+    const int observe_owned = D12OwnedScope(gbase);
+    /* All four repeat faults followed our extra Bot hull on a solo Bot
+     * world by about seven seconds. Leave those flights to the game.
+     * Continue through the same verified source and retry paths below.
+     * The live mission and role check excludes co-op and lower levels. */
+    const int native_bot_fallback = ChaosHoldNativeBotTransport(g_native_faction, faction, observe_owned, cw_d12);
+    int can_transport = !native_bot_fallback && cd_ready &&
                         flights_avail &&
                         director != 0u &&
                         ChaosCargoSafeForPeers(gbase, faction, has_remote_peers) &&
@@ -4498,7 +4504,6 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         }
     }
 
-    const int observe_owned=D12OwnedScope(gbase);
     if (observe_owned && can_transport) {
         int want_ships = (!native_variety && peek_sq >= 10 && q_transports + 1u < max_q_transports) ? 2 : 1;
         const int requested=want_ships;

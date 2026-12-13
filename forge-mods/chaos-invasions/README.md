@@ -1,4 +1,10 @@
-# Chaos Invasions 0.5.77
+# Chaos Invasions 0.5.78
+
+## Solo D12 on Bot worlds
+
+Four private Windows runs failed about seven seconds after an extra Bot carrier launched. As a precaution, the Clone Wars director now routes its additional native Bot groups through a verified factory or holds the request when there is no eligible source. The game still sends its own dropships. A destroyed factory cancels the outstanding jobs. Fields without a suitable factory may have fewer reinforcements. The failure mechanism remains unconfirmed.
+
+This change leaves other planets, foreign transports, multiplayer and lower difficulty flight selection unchanged.
 
 ## Solo D12 squad selection at the Cache64 limit
 
