@@ -15,6 +15,7 @@ static uint32_t mapEntries[8];
 static int calls, saluteCalls, playback = 1, checks;
 static uint32_t state = HF_STATE_MISSION;
 static int badPin, missingMapping;
+static uint32_t replacementAvatar;
 #define CHECK(x) do { assert(x); checks++; } while (0)
 static void Put32(void* p, size_t at, uint32_t value) { memcpy((char*)p + at, &value, 4); }
 static void Put64(void* p, size_t at, uint64_t value) { memcpy((char*)p + at, &value, 8); }
@@ -34,6 +35,7 @@ static uint32_t Entity(HfMod* m, uint32_t network)
 {
     (void)m;
     if (missingMapping) return UINT32_MAX;
+    if (replacementAvatar) return replacementAvatar;
     if (network == 580) return 710;
     if (network == 606) return 738;
     if (network == 0x7FFF) return UINT32_MAX;
@@ -78,7 +80,7 @@ static void Reset(void)
     memset(consumedRing, 0, sizeof consumedRing); consumedRingCursor = 0; activeSlot = -1;
     consumedPeer = consumedAvatar = consumedNetwork = 0; reportedPollRejection = 0;
     ResetSaluteTracker(); saluteLastFiredMs = 0;
-    clockMs = 1000; lastSample = 0; missingMapping = 0;
+    clockMs = 1000; lastSample = 0; missingMapping = 0; replacementAvatar = 0;
     memset(players, 0, sizeof players); memset(user, 0, sizeof user); memset(manager, 0, sizeof manager);
     memset(health, 0, sizeof health); memset(kit, 0, sizeof kit); memset(healthRecord, 0, sizeof healthRecord);
     playerCell = (uintptr_t)players; userCell = (uintptr_t)user; healthCell = (uintptr_t)health;
@@ -476,6 +478,32 @@ int wmain(int argc, wchar_t** argv)
     Put32(players, 0x2E0, 2); clockMs += 100; Observe(); CHECK(calls == 1);
     Reset(); Observe(); MarkDead();
     missingMapping = 1; Observe(); CHECK(calls == 0);
+    /* A temporarily missing mapping may recover. A different live binding
+     * ends the old observation, even if its dead tuple comes back quickly. */
+    missingMapping = 0; clockMs += 100; Observe(); Die(); CHECK(calls == 1);
+    Reset(); Observe(); Put32(healthRecord, 0x19C, 2);
+    clockMs += 100; Observe(); CHECK(calls == 0);
+    Die(); Observe(); CHECK(calls == 1);
+    /* Network swap at Down, avatar swaps at Down or poll, and avatar
+     * change when health precedes the lifecycle transition. */
+    for (int change = 0; change < 4; ++change) {
+        Reset(); Observe(); CHECK(saved.avatar == 210);
+        if (!change) Put32(players, 0x3A8, 201);
+        else replacementAvatar = 211;
+        Put32(healthDesc, 8, 211);
+        if (change < 2) Die();
+        else {
+            if (change == 2) MarkDead();
+            else Put32(healthRecord, 0x19C, 2); /* Health before slot lifecycle. */
+            clockMs += 100; Observe();
+        }
+        CHECK(calls == 0);
+        Put32(players, 0x3A8, 200); replacementAvatar = 0;
+        Put32(healthDesc, 8, 210);
+        clockMs += 100; Observe(); Die(); CHECK(calls == 0);
+        Put32(players, 0x2E0, 3); Put32(healthRecord, 0x19C, 0);
+        clockMs += 100; Observe(); Die(); Observe(); CHECK(calls == 1);
+    }
     Reset(); Observe(); MarkDead();
     Put32(players, 0x3A8, 201); Observe(); CHECK(calls == 0 && !saved.avatar);
     Reset(); Observe(); MarkDead();

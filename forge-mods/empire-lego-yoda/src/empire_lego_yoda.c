@@ -694,7 +694,12 @@ static const char* ConfirmDeath(HfMod* mod, Snapshot* now, uint32_t lifecycle, u
     if (age > 500) return "stale LEGO observation";
     if (Consumed()) return "duplicate death";
     if (lifecycle != 2) return "local slot is not waiting to respawn";
-    if (!SameSlot(now) || hf->entity_of_network(mod, now->network) != saved.avatar) return "local avatar identity changed/unavailable";
+    /* A missing mapping can recover. A different binding requires a fresh
+     * living observation before either route may confirm another death. */
+    if (!SameSlot(now)) { ClearSavedState(); return "local slot changed"; }
+    uint32_t avatar = hf->entity_of_network(mod, now->network);
+    if (!avatar || avatar == UINT32_MAX) return "local avatar unavailable";
+    if (avatar != saved.avatar) { ClearSavedState(); return "local avatar changed"; }
     uint32_t life;
     if (!Life(mod, saved.avatar, &life)) return "native health unavailable";
     if (life < 2) return "native health has not confirmed death";
@@ -737,11 +742,12 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (lifecycle == 2 && saved.avatar && !Consumed())
     {
         uint64_t age = clock - saved.observed;
+        uint32_t observedAvatar = saved.avatar;
         const char* why = ConfirmDeath(mod, &now, lifecycle, age, "local-poll");
         if (why && !reportedPollRejection)
         {
             hf->log(mod, "skip death: route=local-poll slot=%u avatar=%u network=%u age_ms=%llu %s",
-                    now.slot, saved.avatar, saved.network, (unsigned long long)age, why);
+                    now.slot, observedAvatar, now.network, (unsigned long long)age, why);
             reportedPollRejection = 1;
         }
         if (age > 500) ClearSavedState();
@@ -750,7 +756,11 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (lifecycle != 3) return;
     now.avatar = hf->entity_of_network(mod, now.network);
     if (!now.avatar || now.avatar == UINT32_MAX || !Life(mod, now.avatar, &life)) { ClearSavedState(); return; }
-    if (life >= 2) return;
+    if (life >= 2)
+    {
+        if (saved.avatar && now.avatar != saved.avatar) ClearSavedState();
+        return;
+    }
     if (!Armor(&now)) { ClearSavedState(); return; }
     now.observed = GetTickCount64();
     if (saved.avatar != now.avatar || saved.network != now.network || saved.kit != now.kit || saved.body != now.body)
@@ -771,11 +781,12 @@ static void Down(HfMod* mod, const HfPlayerEvent* event, void* user)
     { hf->log(mod, "skip death: route=sdk-down update=%llu no matching local LEGO observation", (unsigned long long)event->info.update); return; }
     Snapshot now = {0}; uint32_t lifecycle; int slotIdx = -1;
     uint64_t age = GetTickCount64() - saved.observed;
+    uint32_t observedAvatar = saved.avatar;
     const char* why = LocalSlot(mod, &now, &lifecycle, &slotIdx)
         ? (SyncActiveSlotState(slotIdx, &now), ConfirmDeath(mod, &now, lifecycle, age, "sdk-down"))
         : "local slot unavailable";
     if (why) hf->log(mod, "skip death: route=sdk-down update=%llu slot=%u avatar=%u age_ms=%llu %s",
-                     (unsigned long long)event->info.update, saved.slot, saved.avatar, (unsigned long long)age, why);
+                     (unsigned long long)event->info.update, slotIdx >= 0 ? (uint32_t)slotIdx : saved.slot, observedAvatar, (unsigned long long)age, why);
 }
 
 static void State(HfMod* mod, const HfStateEvent* event, void* user)
