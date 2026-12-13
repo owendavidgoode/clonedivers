@@ -352,11 +352,33 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         squadReporter.ReportSessionCompletedFireAndForget(report, triage);
     }
 
+    // Progress<T> posts asynchronously. Finishing a job must retire both its
+    // pending reports and any work already queued on the UI dispatcher.
+    long homeProgressVersion, setupProgressVersion;
+
+    long ProgressVersion(bool forSetup) =>
+        forSetup ? Volatile.Read(ref setupProgressVersion) : Volatile.Read(ref homeProgressVersion);
+
+    IProgress<T> ScopedProgress<T>(bool forSetup, Action<T> apply)
+    {
+        var version = ProgressVersion(forSetup);
+        return new Progress<T>(value =>
+        {
+            if (!disposed && version == ProgressVersion(forSetup)) apply(value);
+        });
+    }
+
     void SetProgress(OperationProgress? p, bool forSetup = false)
     {
+        if (p == null)
+        {
+            if (forSetup) Interlocked.Increment(ref setupProgressVersion);
+            else Interlocked.Increment(ref homeProgressVersion);
+        }
+        var version = ProgressVersion(forSetup);
         void Apply()
         {
-            if (disposed) return;
+            if (disposed || version != ProgressVersion(forSetup)) return;
             if (forSetup)
             {
                 setupProgress = p;
@@ -1193,7 +1215,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     {
         var speed = new SpeedTracker();
         var throttler = new ProgressThrottler(p => SetProgress(p));
-        var report = new Progress<ForgeSetupProgress>(p =>
+        var report = ScopedProgress<ForgeSetupProgress>(forSetup: false, p =>
         {
             var (rate, eta) = p.Total > 0 ? speed.Update(p.Done, p.Total) : (null, null);
             throttler.Report(new(p.Message, null, 0, 0, p.Done, p.Total, rate, eta, IsIndeterminate: p.Total <= 0, CanCancel: p.CanCancel));
@@ -1857,7 +1879,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             var speed = new SpeedTracker();
             var throttler = new ProgressThrottler(p => SetProgress(p, forSetup: true));
-            var report = new Progress<ForgeSetupProgress>(p =>
+            var report = ScopedProgress<ForgeSetupProgress>(forSetup: true, p =>
             {
                 if (p.Message == "Signed in.") setupQrRows = null;
                 var (rate, eta) = p.Total > 100 ? speed.Update(p.Done, p.Total) : (null, null);
@@ -1941,7 +1963,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             CreateAccount(setupInstallRoot).DisableAutoApply();
             syncRequested = true;
             setupCanCancel = false;
-            await HellForgeAccountSync.RunAsync(setupInstallRoot, new Progress<string>(text =>
+            await HellForgeAccountSync.RunAsync(setupInstallRoot, ScopedProgress<string>(forSetup: true, text =>
             {
                 setupDetail = text;
                 SetProgress(new(text, IsIndeterminate: true, CanCancel: false), forSetup: true);
