@@ -1977,8 +1977,11 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
                 return HEAVY_SITE_RECHECK;
             }
             ++plan.next;
-            if (!separate && cw_rings && !beacon && squad > 0 && !sample.invalid && HeavySiteFrequency())
-                plan.MissedFollowup(HeavySiteUs(after - before, HeavySiteFrequency()), !found);
+            if (!separate && cw_rings && !beacon && !sample.invalid && HeavySiteFrequency()) {
+                const uint64_t elapsed_us = HeavySiteUs(after - before, HeavySiteFrequency());
+                if (squad > 0) plan.MissedFollowup(elapsed_us, !found);
+                else if (!found) plan.MissedLeadCenter(elapsed_us);
+            }
             if (survey && (plan.next + 1u >= plan.limit || plan.next == plan.regular_at)) return HEAVY_SITE_DEFER;
             if (separate) ok = 1;
             else if (plan.Pending() && HeavySiteBudgetSpent(sample, HeavySiteFrequency(), HeavySiteClock()))
@@ -2079,7 +2082,7 @@ static int TimedCallSeaf(uintptr_t game, int squad, uint32_t call_type, const fl
     HeavySiteCursor& plan = beacon ? g_manual_plan : g_wave_plan;
     // A slow miss already ends this turn. Avoid immediately stacking a
     // fresh optional leader search on the next frame. Never defer a regular
-    // service or the final survey opportunity, or change the point order.
+    // service or the final survey opportunity.
     if (rc == HEAVY_SITE_DEFER && !beacon && !squad && plan.type == 116u && plan.limit == 165u &&
         plan.generation == sample.generation && !sample.invalid && sample.misses == sample.checks &&
         plan.next + 2u < plan.limit && plan.next + 1u != plan.regular_at &&
@@ -2091,7 +2094,7 @@ static int TimedCallSeaf(uintptr_t game, int squad, uint32_t call_type, const fl
     if (!rc && !beacon && !squad && plan.type == 116u && plan.limit == 165u &&
         plan.generation == sample.generation && !sample.invalid && sample.accepted &&
         sample.checks == 1u && sample.first && HeavySiteUs(sample.native, HeavySiteFrequency()) >= 16667u)
-        g_lead_timing = {plan.owner, plan.character, sample.first};
+        g_lead_timing = {plan.owner, plan.character, plan.LeadOrdinal(sample.first)};
     if (rc != HEAVY_SITE_DEFER && rc != HEAVY_SITE_RECHECK && (rc != 1 || sample.checks)) plan.Clear();
     HeavySiteSearchBusy = false;
     ULONGLONG took = GetTickCount64() - at;

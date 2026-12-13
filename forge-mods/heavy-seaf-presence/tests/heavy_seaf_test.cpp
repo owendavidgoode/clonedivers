@@ -241,7 +241,7 @@ static void verify_clock_samples()
     CHECK(missing.invalid && !missing.Wall(), "missing counter cannot prove a fast result");
 }
 
-static void verify_landing_order(unsigned sites, int wide)
+static void verify_landing_order(unsigned sites, int wide, bool first_ring_early=false)
 {
     const float heights[] = {0.0f,3.0f,-3.0f,6.0f,-6.0f};
     const float regular[] = {0.0f,15.0f,30.0f};
@@ -249,14 +249,16 @@ static void verify_landing_order(unsigned sites, int wide)
     const float* radius = wide ? extended : regular;
     CHECK(test_landing_n == sites, "exact total placement attempts");
     for (unsigned i = 0; i < sites && i < 165u; ++i) {
-        const unsigned xy = i / 5u;
+        const unsigned early[] = {0,5,1,2,3,4};
+        const unsigned index = first_ring_early && i < 6u ? early[i] : i;
+        const unsigned xy = index / 5u;
         const unsigned ring = xy ? 1u + (xy - 1u) / 8u : 0u;
         const unsigned angle = xy ? (xy - 1u) % 8u : 0u;
         const float theta = (float)angle * .7853982f;
         const float* origin = test_landing_points[0];
         CHECK(fabsf(test_landing_points[i][0] - (origin[0] + radius[ring] * cosf(theta))) < .002f &&
               fabsf(test_landing_points[i][1] - (origin[1] + radius[ring] * sinf(theta))) < .002f &&
-              fabsf(test_landing_points[i][2] - (origin[2] + heights[i % 5u])) < .002f,
+              fabsf(test_landing_points[i][2] - (origin[2] + heights[index % 5u])) < .002f,
               "stationary wave preserves candidate and height order");
     }
 }
@@ -530,6 +532,106 @@ static void verify_slow_followup()
 
 // A slow terrain miss can lead to an entire sweep of one blocked side.
 // Try all eight rotations, then the adverse case of just one clear direction.
+static void verify_expensive_lead_center()
+{
+    // Reproduce four automatic leaders on the same map. The five center
+    // heights missed, then the first 20 m site passed survey and service.
+    static const unsigned times[4][7] = {
+        {46717,51102,60962,60142,58660,13420,12197},
+        {46884,58164,49609,70007,47740,12528,12232},
+        {46736,46405,45538,47406,48268,11497,11573},
+        {47400,51378,47172,49713,44670,10682,10709}
+    };
+    static unsigned wave, hits;
+    const unsigned before=g_activate_calls;
+    const ULONGLONG prior=g_test_now_ms_override;
+    const auto hint=g_lead_timing;
+    unsigned checks=0, micros=0;
+
+    for (wave=0;wave<4u;++wave) {
+        g_lead_timing={};
+        test_site_reset(-1);
+        hits=0;
+        g_test_search_override=[](void* mgr, uint32_t zero, const void* src, float* p, int flag) -> unsigned char {
+            unsigned idx=0;
+            if (test_landing_n) {
+                const float* origin=test_landing_points[0];
+                if (fabsf(p[0]-origin[0]-20.f)<.002f && fabsf(p[1]-origin[1])<.002f &&
+                    fabsf(p[2]-origin[2])<.002f) {
+                    idx=hits++ ? 6u : 5u;
+                    test_landing_success=(int)test_landing_n;
+                } else {
+                    const float z=p[2]-origin[2];
+                    idx=z==3.f ? 1u : z==-3.f ? 2u : z==6.f ? 3u : 4u;
+                }
+            }
+            test_probe_us=times[wave][idx];
+            return test_landing_response(mgr,zero,src,p,flag);
+        };
+        const uint64_t start=g_test_site_clock_us;
+        int rc=TimedCallSeaf(g_fake_game,0,116u,NULL);
+        for (unsigned i=0;rc==HEAVY_SITE_DEFER && i<6u;++i) {
+            g_test_now_ms_override+=100u;
+            HeavySurveyPending(1,0);
+            if (g_wave_plan.wait_for_service || !g_wave_plan.CanSurvey()) break;
+        }
+        CHECK(g_activate_calls==before+wave && hits==1u && !g_wave_sites,"first ring hit remains provisional");
+        g_test_now_ms_override+=250u;
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==0 && g_activate_calls==before+wave+1u &&
+              hits==2 && g_wave_sites==1,"fresh validation delivers the same request once");
+        checks+=test_landing_n;
+        micros+=(unsigned)(g_test_site_clock_us-start);
+    }
+    fprintf(stderr,"LEAD_CENTER checks=%u probe_us=%u accepted=%u\n",checks,micros,g_activate_calls-before);
+    CHECK(checks==12u && micros==282575u,"severe center misses avoid four repeats before the first low neighbour");
+    // All candidates survive when the neighbour is also blocked. A raised
+    // center is still reachable one probe later, even with a prior hint.
+    for (unsigned slow=0;slow<2u;++slow) {
+        test_site_reset(-1);
+        test_probe_us=33333u+slow;
+        g_lead_timing={};
+        int rc=HEAVY_SITE_DEFER;
+        for (unsigned i=0;i<165u && rc==HEAVY_SITE_DEFER;++i) {
+            rc=TimedCallSeaf(g_fake_game,0,116u,NULL);
+            g_test_now_ms_override+=250u;
+        }
+        CHECK(rc==3 && !g_wave_plan.Pending() && g_activate_calls==before+4u,
+              "threshold control preserves exhaustion without dispatch");
+        verify_landing_order(165u,1,slow!=0);
+    }
+    test_site_reset(2);
+    test_probe_us=50000;
+    CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==HEAVY_SITE_DEFER &&
+          TimedCallSeaf(g_fake_game,0,116u,NULL)==HEAVY_SITE_DEFER &&
+          TimedCallSeaf(g_fake_game,0,116u,NULL)==0 && g_activate_calls==before+5u &&
+          g_lead_timing.ordinal==1u, "a raised center still works and records its true ordinal");
+    verify_landing_order(3u,1,true);
+    test_site_reset(-1);
+    test_probe_us=50000;
+    CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==HEAVY_SITE_DEFER &&
+          g_wave_plan.regular_at==2u && g_wave_plan.CanSurvey(),
+          "a matching raised-site timing hint follows the original location");
+    HeavySurveyPending(1,0);
+    CHECK(g_wave_plan.next==2u && !g_wave_plan.CanSurvey(), "the reserved point waits for regular service");
+    for (unsigned j=0;j<7u;++j) {
+        HeavySiteCursor c={};
+        c.BeginTurn(1,10,20,j==1 ? 1 : 0,j==2 ? 117u : 116u,j!=3);
+        c.next=j==4 ? 2u : 1u;
+        c.provisional_used=j==5;
+        c.regular_at=5u;
+        c.MissedLeadCenter(j==6 ? 33333u : 33334u);
+        CHECK(c.Ordinal()==(j ? c.next : 5u) && c.regular_at==(j ? 5u : 1u),
+              "only a slow, fresh wide leader at the first point moves the prior check");
+        c.BeginTurn(2,10,21,0,116u,true);
+        c.next=1;
+        CHECK(c.Ordinal()==1u && c.regular_at==0u, "a new owner starts in the default order");
+    }
+    g_lead_timing=hint;
+    g_test_now_ms_override=prior;
+    g_activate_calls=before;
+    test_site_reset(-1);
+}
+
 static void verify_blocked_sectors()
 {
     const unsigned before = g_activate_calls;
@@ -656,7 +758,7 @@ static void verify_adaptive_slices()
     }
     CHECK(total == 1711933 && longest == 137972 && g_wave_plan.wait_for_service &&
           g_wave_plan.next == 25u, "aggregate-shaped slow trace is split, pending revalidation");
-    verify_landing_order(26,1);
+    verify_landing_order(26,1,true);
     while (elapsed < .25f) {
         if (clock.Allow(elapsed)) HeavySurveyPending(1,0);
         elapsed += .016f;
@@ -2518,6 +2620,7 @@ int main(int argc, char** argv)
             verify_site_allowance();
             verify_adaptive_slices();
             verify_slow_followup();
+            verify_expensive_lead_center();
             verify_blocked_sectors();
             verify_stationary_wave(0);
             verify_stationary_wave(3);

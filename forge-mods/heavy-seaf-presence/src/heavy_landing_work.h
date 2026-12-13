@@ -103,6 +103,7 @@ struct HeavySiteCursor {
     unsigned regular_at; // One expensive leading-wave position, zero if none.
     bool service_only;
     bool paired_ring; // True only after an expensive, empty first terrain probe.
+    bool early_lead_base;
     bool recover_frame; // Consumed on the next tick, even if regular service is due.
     int squad;
     bool wait_for_service;
@@ -121,8 +122,25 @@ struct HeavySiteCursor {
     // the base height at every still-unseen location. Visit the remaining
     // heights in their original order. The prefix never moves, including
     // a provisional hit that must be rechecked on a regular service.
+    unsigned LeadOrdinal(unsigned index) const {
+        if (!early_lead_base || !index || index > 5u) return index;
+        return index == 1u ? 5u : index - 1u;
+    }
+
+    // One slow empty center can be followed by four more expensive misses
+    // at the same XY. Give the nearest low neighbour one turn ahead of
+    // those heights. Even an isolated raised center waits only one probe.
+    void MissedLeadCenter(uint64_t us) {
+        if (next != 1u || limit != 165u || squad != 0 || type != 116u ||
+            provisional_used || early_lead_base || us < 33334u) return;
+        early_lead_base = true;
+        // The prior timing hint identifies a point, not a turn number.
+        if (regular_at && regular_at <= 5u)
+            regular_at = regular_at == 5u ? 1u : regular_at + 1u;
+    }
+
     unsigned Ordinal() const {
-        if (!spread_from || next < spread_from) return next;
+        if (!spread_from || next < spread_from) return LeadOrdinal(next);
         const unsigned first_xy = (spread_from + 4u) / 5u;
         const unsigned bases = limit / 5u - first_xy;
         const unsigned offset = next - spread_from;
