@@ -271,8 +271,8 @@ static void TestCaptionMarkers(void) {
             ++entries;
             segments += n;
         }
-        CHECK(entries == (empire ? 41 : 8), "timed dialogue entry coverage");
-        CHECK(segments == (empire ? 75 : 14), "complete caption segment coverage");
+        CHECK(entries == (empire ? 41 : 21), "timed dialogue entry coverage");
+        CHECK(segments == (empire ? 75 : 27), "complete caption segment coverage");
     }
 }
 
@@ -457,6 +457,19 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
                            "{6.20->6.95}retribution."},
         {0x1DDD7F11u, 0, "{0.00->6.23}The word of your Republic officer is law. Laws must not be broken."},
         {0xE8CDE0A4u, 0, "{0.00->5.45}Don't worry. Top Republic scientists have proven that Geonosians don't feel pain."},
+        {0xD3FC827Eu, 0, "{0.00->2.55}Allied Venator cruiser has joined squadron."},
+        {0xDDE42B81u, 0, "{0.00->2.62}Allied Venator cruiser has left squadron."},
+        {0xF235FF82u, 0, "{0.00->2.63}Allied Venator cruiser coordinates received."},
+        {0xC39E234Au, 0, "{0.00->1.95}Trooper needed on bridge."},
+        {0x9C5FAE0Fu, 0, "{0.00->2.70}Grand Army extracted. Rest is up to you, Trooper."},
+        {0x46FCE34Au, 0, "{0.00->5.30}Expect the unexpected, Trooper, and riddle it with bullets."},
+        {0x522B355Cu, 0, "{0.05->7.46}Horrors lurk, Trooper. You are all that stand between them and our children."},
+        {0x538F5558u, 0, "{0.04->8.14}The Void has changed this planet into something Separatist."},
+        {0xD324619Eu, 0, "{0.05->4.14}The Void becomes full of Republic honor."},
+        {0x4061613Bu, 0, "{0.03->5.73}Remember: There is no Enlightenment outside the Republic's light."},
+        {0xA71B38FFu, 0, "{0.00->4.94}Remember, only a firm hand can support the weight of Republic honor."},
+        {0xEB94FADCu, 0, "{0.00->4.75}Clone Troopers are heroes. Clone Troopers are the Republic."},
+        {0x112D7E3Bu, 0, "{0.00->4.95}The Syndicate eat brains. Only monsters would eat brains."},
         {0x4DE71D76u, 1, "{0.00->2.95}The Rebel must be repelled from this planet."},
         {0x633047F2u, 1, "{0.00->3.31}The Rebel would plunge this planet into darkness.{3.69->5.22}They must be stopped!"},
         {0x8C7DAE27u, 1, "{0.00->0.56}Trooper. {1.15->2.23}Stomp any bugs lately?"},
