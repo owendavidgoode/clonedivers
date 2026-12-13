@@ -408,6 +408,34 @@ internal static class LauncherRedesignTests
         check(!shellWin.HandleShortcutKey(Avalonia.Input.Key.Escape),
             "Pressing Escape with no overlays open is a safe no-op");
 
+        // In an unshown window the buttons have no visual route to the window.
+        // Exercise the shell tunnel first, then send unhandled Enter to the button.
+        Avalonia.Controls.Button DrawerButton(string field) => (Avalonia.Controls.Button)typeof(ForgeShellWindow)
+            .GetField(field, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(shellWin)!;
+        void Press(Avalonia.Controls.Button button)
+        {
+            if (!EnterEvent())
+                button.RaiseEvent(new Avalonia.Input.KeyEventArgs
+                    { RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+        }
+        var openDrawer = DrawerButton("customizeOpenButton");
+        var closeDrawer = DrawerButton("customizeCloseButton");
+        Press(openDrawer);
+        check(shellWin.IsCustomizeOpen, "Enter opens Customize");
+        Press(closeDrawer);
+        check(shellWin.IsCustomizeOpen, "holding Enter through drawer opening does not press Close");
+        EnterEvent(up: true);
+
+        // Start the dismissal case with an open drawer even if the preceding check failed.
+        if (!shellWin.IsCustomizeOpen)
+            openDrawer.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        Press(closeDrawer);
+        check(!shellWin.IsCustomizeOpen, "a fresh Enter closes Customize");
+        Press(openDrawer);
+        check(!shellWin.IsCustomizeOpen, "holding Enter through drawer dismissal does not reopen Customize");
+        EnterEvent(up: true);
+        if (shellWin.IsCustomizeOpen) shellWin.HandleShortcutKey(Avalonia.Input.Key.Escape);
+
         // 14. H4 regression: MinimizeToTray preference loads immediately on startup via ForgeHomeState without opening Settings!
         var trayHost = new PreviewForgeHost("home-clones");
         trayHost.SetMinimizeToTray(true);

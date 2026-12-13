@@ -595,6 +595,9 @@ public sealed class ForgeShellWindow : Window
             layer.PropertyChanged += (_, change) =>
             {
                 if (change.Property != IsVisibleProperty) return;
+                // A held Enter must not repeat into the newly focused dialog
+                // button or back into its opener when the dialog closes.
+                if (enterDown) suppressEnterUntilRelease = true;
                 if (layer.IsVisible) previous[layer] = FocusManager?.GetFocusedElement();
                 var top = layers.LastOrDefault(item => item.IsVisible);
                 shell.IsEnabled = top == null;
@@ -622,8 +625,6 @@ public sealed class ForgeShellWindow : Window
                 e.Handled = true;
                 return;
             }
-            // A deliberate confirmation must not repeat into the restored opener.
-            if (confirmOverlay.IsVisible) suppressEnterUntilRelease = true;
         }
         if (HandleShortcutKey(e.Key))
             e.Handled = true;
@@ -2539,8 +2540,6 @@ public sealed class ForgeShellWindow : Window
             confirmCancelButton.Content = request.CancelLabel;
             confirmOkButton.Background = request.IsDanger ? ForgeTheme.CtaDanger : ForgeTheme.CtaPrimary;
             confirmOkButton.Foreground = request.IsDanger ? ForgeTheme.TextPrimary : ForgeTheme.TextOnAccent;
-            // A held opener key can repeat after this asynchronous focus change.
-            suppressEnterUntilRelease = enterDown;
             confirmOverlay.IsVisible = true;
             confirmOkButton.Focus();
         });
