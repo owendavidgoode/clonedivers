@@ -154,12 +154,31 @@ static inline int CdAliasCancelUnissued(CdAliasPool* p,int f,CdAliasUnissuedChec
 }
 /* D12 reuses the same producer identities with its existing560/420 policy,
  * never changing the normal64/32 admission function above. */
+/* A D12 decision uses every faction. Take one local count of the exact
+ * process commitments, including detached actors. Never carry it past a
+ * call that could deliver a birth, death or owner change. */
+static inline unsigned CdAliasD12Counts(const CdAliasPool* p,unsigned known[3]){
+    known[0]=known[1]=known[2]=0;
+    if(p->identity_count>CD_ALIAS_IDENTITIES)return UINT32_MAX;
+    for(unsigned i=0;i<p->identity_count;++i){
+        const CdAliasIdentity* e=&p->identities[i];
+        if(e->status!=1)continue;
+        if(e->faction>=3)return UINT32_MAX;
+        ++known[e->faction];
+    }
+    uint64_t n=0;
+    for(int f=0;f<3;++f)n+=(uint64_t)p->pending[f]+known[f];
+    return n>UINT32_MAX?UINT32_MAX:(unsigned)n;
+}
 static inline int CdAliasCanReserveD12(const CdAliasPool* p,int f,unsigned total,unsigned faction){
     if(!total || total>560u || !faction || faction>420u || f<0 || f>=3)return 0;
     for(int i=0;i<3;++i)if(p->pending[i]>total || p->planned_pending[i]>p->pending[i] || p->original_uncertain[i]>2u)return 0;
     unsigned variants=p->original_uncertain[0]+p->original_uncertain[1]+p->original_uncertain[2];
-    return variants<=4u && p->enabled && !p->blocked && !p->ambiguous && p->identity_count<CD_ALIAS_IDENTITIES && p->death_count<CD_ALIAS_DEATH_LIMIT &&
-       (uint64_t)p->pending[f]+CdAliasKnown(p,f)+2u*p->original_uncertain[f]<faction && (uint64_t)CdAliasOutstanding(p)+2u*variants<total;
+    if(variants>4u || !p->enabled || p->blocked || p->ambiguous ||
+       p->identity_count>=CD_ALIAS_IDENTITIES || p->death_count>=CD_ALIAS_DEATH_LIMIT)return 0;
+    unsigned known[3],outstanding=CdAliasD12Counts(p,known);
+    return (uint64_t)outstanding+2u*variants<total &&
+        (uint64_t)p->pending[f]+known[f]+2u*p->original_uncertain[f]<faction;
 }
 static inline int CdAliasReserveD12(CdAliasPool* p,int f,unsigned total,unsigned faction){
     if(!CdAliasCanReserveD12(p,f,total,faction))return 0;++p->pending[f];++p->planned_pending[f];++p->issued;return 1;

@@ -141,6 +141,25 @@ static void TestD12AliasSnapshot38(void){
  memcpy(g_arena_game+UK_INVALID_ENTITY_RVA,&previous,4);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
+static void TestD12CommitmentCounts38(void){
+ static CdAliasPool p;
+ memset(&p,0,sizeof p);p.enabled=1;
+ CHECK(CdAliasReserveD12(&p,0,4,2));
+ CHECK(CdAliasBirth(&p,0,23451,1)==1);
+ CHECK(CdAliasReserveD12(&p,1,4,2));
+ CHECK(CdAliasBirth(&p,1,23452,2)==1);
+ CHECK(CdAliasReserveD12(&p,1,4,2));
+ CHECK(!CdAliasCanReserveD12(&p,1,4,2) && CdAliasCanReserveD12(&p,2,4,2));
+ CdAliasBoundary(&p);
+ CdAliasDeath(&p,23452);
+ CHECK(!CdAliasCanReserveD12(&p,1,4,2) && CdAliasCanReserveD12(&p,2,4,2));
+ CHECK(CdAliasReserveD12(&p,2,4,2) && !CdAliasCanReserveD12(&p,0,4,2));
+ CHECK(CdAliasBirth(&p,2,23453,3)==1 && !CdAliasCanReserveD12(&p,2,4,2));
+ CdAliasDeath(&p,23453);
+ CHECK(CdAliasCanReserveD12(&p,0,4,2) && CdAliasOutstanding(&p)==3);
+ p.identities[0].faction=3;
+ CHECK(!CdAliasCanReserveD12(&p,2,4,2));
+}
 static void TestD12SpeciesSnapshot38(void){
  const HfApi* saved=hf;D12Setup38(98);
  uintptr_t game=(uintptr_t)g_arena_game;
@@ -184,4 +203,4 @@ static void TestD12SpeciesSnapshot38(void){
  CHECK(g_em_snap.walking_family_valid && g_em_snap.walking_family[0]==0 && !g_d12_seen_native_mask);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
-static void TestD12Capacity38(void){TestD12AliasSnapshot38();TestD12SpeciesSnapshot38();TestD12CapacityDelayed38();TestD12CargoAndRefusal38();TestD12Mixed38(0);TestD12Mixed38(1);TestD12ScopeAndTick38();}
+static void TestD12Capacity38(void){TestD12AliasSnapshot38();TestD12SpeciesSnapshot38();TestD12CommitmentCounts38();TestD12CapacityDelayed38();TestD12CargoAndRefusal38();TestD12Mixed38(0);TestD12Mixed38(1);TestD12ScopeAndTick38();}

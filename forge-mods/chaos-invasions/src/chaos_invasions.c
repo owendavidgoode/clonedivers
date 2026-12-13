@@ -3066,11 +3066,7 @@ static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int*
     /* Keep the exact counts local to this potential calculation. Between
      * margins callbacks can change the ledger, so never cache across calls. */
     unsigned known[3];
-    uint64_t outstanding=0;
-    for(int f=0;f<3;++f){
-        known[f]=CdAliasKnown(&g_owned_alias,f);
-        outstanding+=(uint64_t)g_owned_alias.pending[f]+known[f];
-    }
+    unsigned outstanding=CdAliasD12Counts(&g_owned_alias,known);
     if(outstanding>560u)return 560;
     int aliases[3];if(!OwnedAliasDescriptors(aliases))return 560;int debt=0;
     for(int f=0;f<3;++f){
