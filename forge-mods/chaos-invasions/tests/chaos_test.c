@@ -3359,12 +3359,36 @@ static DWORD WINAPI MockConcurrentRegistryReplacerThread(LPVOID param)
 
 static void MockConcurrentRegistryWriterHook(const char* logs_folder_utf8, int stage)
 {
-    if (g_test_reg_race_fired) return;
+    if (g_test_reg_race_fired && !(stage==2 && g_test_reg_race_fired==1 && g_test_reg_race_mode>=6)) return;
     wchar_t wdir[MAX_PATH], wpath[MAX_PATH];
     MultiByteToWideChar(CP_UTF8, 0, logs_folder_utf8, -1, wdir, MAX_PATH - 48);
     swprintf(wpath, MAX_PATH, L"%ls\\registered-items.json", wdir);
 
-    if ((g_test_reg_race_mode == 1 || g_test_reg_race_mode == 5) && stage == 1) {
+    if (stage==2 && g_test_reg_race_mode>=6 && g_test_reg_race_fired==1) {
+        /* The producer rewrites the replacement in place. File ID and byte
+         * length are unchanged, but only this latest snapshot is current. */
+        BY_HANDLE_FILE_INFORMATION info;
+        CHECK(D12QueryPathHandleInfo(wpath,&info) && info.nFileSizeLow<1024u);
+        char newest[1024]="{\"format\":1,\"items\":[{\"mixId\":99887766},{\"mixId\":77889900},"
+                           "{\"kind\":\"difficulty\",\"mixId\":3369641098,\"level\":11}]}";
+        size_t n=strlen(newest);
+        if (g_test_reg_race_mode==7) {
+            DWORD bytes=0;
+            char* complete=D12BuildSplicedRegistryJson(newest,(DWORD)n,&bytes);
+            CHECK(complete && bytes<=info.nFileSizeLow);
+            memcpy(newest,complete,bytes);
+            free(complete);
+            n=bytes;
+        }
+        CHECK(n<=info.nFileSizeLow);
+        memset(newest+n,' ',info.nFileSizeLow-n);
+        HANDLE f=CreateFileW(wpath,GENERIC_WRITE,FILE_SHARE_READ,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
+        CHECK(f!=INVALID_HANDLE_VALUE);
+        DWORD written=0;
+        CHECK(WriteFile(f,newest,info.nFileSizeLow,&written,NULL) && written==info.nFileSizeLow);
+        CloseHandle(f);
+        g_test_reg_race_fired=2;
+    } else if ((g_test_reg_race_mode == 1 || g_test_reg_race_mode == 5 || g_test_reg_race_mode >= 6) && stage == 1) {
         /* Exact HellForge registry.c WriteRegisteredItems() pattern: in-place CREATE_ALWAYS + FILE_SHARE_READ
          * occurring ONE instruction before D12's POSIX rename! */
         g_test_reg_race_fired = 1;
@@ -4141,6 +4165,25 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             CHECK(strstr(vbuf,"\"mixId\":99887766") && strstr(vbuf,"\"mixId\":3369641098"));
             const char* own=strstr(vbuf,"\"mixId\":2686115976");
             CHECK(own && !strstr(own+1,"\"mixId\":2686115976"));
+
+            /* A second in-place snapshot after rename supersedes the old inode. */
+            for (int mode=6;mode<=7;++mode) {
+                ow=fopen(reg_file,"wb");CHECK(ow!=NULL);
+                fputs("{\"format\":1,\"items\":[{\"mixId\":99887766},{\"mixId\":77889901},"
+                          "{\"kind\":\"difficulty\",\"mixId\":3369641098,\"level\":11}]}",ow);fclose(ow);
+                g_test_reg_race_mode=mode;g_test_reg_race_fired=0;
+                g_d12_test_registry_hook=MockConcurrentRegistryWriterHook;
+                CHECK(D12RegisterUnlockItemInFolder(logs_dir)==2);
+                g_d12_test_registry_hook=NULL;
+                CHECK(g_test_reg_race_fired==2);
+                vf=fopen(reg_file,"rb");CHECK(vf!=NULL);
+                vlen=fread(vbuf,1,sizeof vbuf-1,vf);fclose(vf);vbuf[vlen]='\0';
+                CHECK(strstr(vbuf,"\"mixId\":77889900") && strstr(vbuf,"\"mixId\":99887766"));
+                CHECK(strstr(vbuf,"\"mixId\":3369641098") && !strstr(vbuf,"77889901"));
+                own=strstr(vbuf,"\"mixId\":2686115976");
+                CHECK(own && !strstr(own+1,"\"mixId\":2686115976"));
+                CHECK(D12RegisterUnlockItemInFolder(logs_dir)==1);
+            }
 
             /* Review #3 P1c & Review #5 P1: Concurrent atomic-replacement registry writers at BOTH stage 0 (mode 2)
              * AND stage 1 (modes 3 & 4) serialize via non-recursive LockFileEx on registered-items.json.lock with zero lost items! */

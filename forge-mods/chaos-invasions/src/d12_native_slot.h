@@ -494,6 +494,18 @@ static inline int D12ReadEntireHandle(HANDLE h, char** out_buf, DWORD* out_len, 
     return 1;
 }
 
+typedef struct D12RegistryCarry {
+    char* captured;
+    char* staged;
+} D12RegistryCarry;
+
+static inline void D12ClearRegistryCarry(D12RegistryCarry* carry)
+{
+    free(carry->captured);
+    free(carry->staged);
+    carry->captured = carry->staged = NULL;
+}
+
 /* Splices a registered item entry into <logs_folder>\registered-items.json atomically so
  * HellForge.LocalBackend's RegisteredItems.Load() grants level 12 to every Super Helldive player
  * and raises online max_difficulty override 48726272 -> 12.
@@ -526,11 +538,10 @@ static inline int D12RegisterRegistryItemLocked(
              wdir, (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId());
 
     int did_splice = 0;
-    char* carry_buf = NULL;
+    D12RegistryCarry carry = {0};
     DWORD carry_len = 0u;
     BY_HANDLE_FILE_INFORMATION carry_target_info;
     memset(&carry_target_info, 0, sizeof carry_target_info);
-    int have_carry = 0;
 
     for (int attempt = 0; attempt < 10; ++attempt) {
         HANDLE hIn = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -538,7 +549,7 @@ static inline int D12RegisterRegistryItemLocked(
         if (hIn == INVALID_HANDLE_VALUE) {
             DWORD err = GetLastError();
             if (err != ERROR_FILE_NOT_FOUND) {
-                free(carry_buf); carry_buf = NULL; have_carry = 0;
+                D12ClearRegistryCarry(&carry);
                 if (D12IsTransientOpenError(err)) {
                     Sleep(2u);
                     continue;
@@ -547,12 +558,12 @@ static inline int D12RegisterRegistryItemLocked(
             }
             /* File is genuinely absent: create exclusively with CREATE_NEW so a racing creator is never overwritten. */
             DWORD init_len = 0u;
-            char* init_buf = have_carry
-                             ? D12BuildSplicedRegistryJsonEntry(carry_buf, carry_len, entry_json,
-                                   D12RegistryContains(carry_buf, carry_len, mix_id_needle) == 1, &init_len)
+            char* init_buf = carry.captured
+                             ? D12BuildSplicedRegistryJsonEntry(carry.captured, carry_len, entry_json,
+                                   D12RegistryContains(carry.captured, carry_len, mix_id_needle) == 1, &init_len)
                              : D12BuildSplicedRegistryJsonEntry(NULL, 0u, entry_json, 0, &init_len);
             if (!init_buf) {
-                free(carry_buf);
+                D12ClearRegistryCarry(&carry);
                 return 0;
             }
             HANDLE hNew = CreateFileW(wpath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
@@ -564,7 +575,7 @@ static inline int D12RegisterRegistryItemLocked(
                     Sleep(1u);
                     continue;
                 }
-                free(carry_buf);
+                D12ClearRegistryCarry(&carry);
                 return 0;
             }
             DWORD written = 0u;
@@ -572,10 +583,10 @@ static inline int D12RegisterRegistryItemLocked(
             free(init_buf);
             CloseHandle(hNew);
             if (!wr_ok) {
-                free(carry_buf);
+                D12ClearRegistryCarry(&carry);
                 return 0;
             }
-            free(carry_buf); carry_buf = NULL; have_carry = 0;
+            D12ClearRegistryCarry(&carry);
             did_splice = 1;
             continue;
         }
@@ -591,20 +602,20 @@ static inline int D12RegisterRegistryItemLocked(
         }
 
         /* If a previous POSIX rename raced with an in-place WriteRegisteredItems() on the unlinked inode,
-         * use that captured snapshot ONLY if wpath still points to the temp file we just moved into place. */
+         * recover it only while our replacement is still intact. A second producer can overwrite the
+         * same file in place with the same length. In that case its newer snapshot wins. */
         const char* src_buf = disk_buf;
         DWORD src_len = disk_len;
-        if (have_carry) {
+        if (carry.captured) {
             if (bhfi_in.dwVolumeSerialNumber == carry_target_info.dwVolumeSerialNumber &&
                 bhfi_in.nFileIndexHigh == carry_target_info.nFileIndexHigh &&
                 bhfi_in.nFileIndexLow == carry_target_info.nFileIndexLow &&
-                bhfi_in.nFileSizeLow == carry_target_info.nFileSizeLow) {
-                src_buf = carry_buf;
+                bhfi_in.nFileSizeLow == carry_target_info.nFileSizeLow &&
+                memcmp(disk_buf, carry.staged, disk_len) == 0) {
+                src_buf = carry.captured;
                 src_len = carry_len;
             } else {
-                free(carry_buf);
-                carry_buf = NULL;
-                have_carry = 0;
+                D12ClearRegistryCarry(&carry);
             }
         }
 
@@ -615,7 +626,7 @@ static inline int D12RegisterRegistryItemLocked(
             Sleep(2u);
             continue;
         }
-        if (!have_carry && present) {
+        if (!carry.captured && present) {
             BY_HANDLE_FILE_INFORMATION bhfi_cur;
             int still_same = D12QueryPathHandleInfo(wpath, &bhfi_cur) && D12SameFileInfo(&bhfi_in, &bhfi_cur);
             free(disk_buf);
@@ -640,7 +651,7 @@ static inline int D12RegisterRegistryItemLocked(
         if (hOut == INVALID_HANDLE_VALUE) {
             free(out_buf);
             free(disk_buf);
-            free(carry_buf);
+            D12ClearRegistryCarry(&carry);
             CloseHandle(hIn);
             return 0;
         }
@@ -650,11 +661,11 @@ static inline int D12RegisterRegistryItemLocked(
         memset(&bhfi_tmp, 0, sizeof bhfi_tmp);
         BOOL have_tmp_info = ok && GetFileInformationByHandle(hOut, &bhfi_tmp);
         CloseHandle(hOut);
-        free(out_buf);
-        if (!ok || !have_tmp_info) {
+        if (!ok || !have_tmp_info || bhfi_tmp.nFileSizeHigh || bhfi_tmp.nFileSizeLow != out_len) {
+            free(out_buf);
             DeleteFileW(wtmp);
             free(disk_buf);
-            free(carry_buf);
+            D12ClearRegistryCarry(&carry);
             CloseHandle(hIn);
             return 0;
         }
@@ -669,6 +680,7 @@ static inline int D12RegisterRegistryItemLocked(
 
         if (!D12ReplaceFilePosixAtomic(wtmp, wpath)) {
             DWORD merr = GetLastError();
+            free(out_buf);
             DeleteFileW(wtmp);
             free(disk_buf);
             CloseHandle(hIn);
@@ -676,13 +688,11 @@ static inline int D12RegisterRegistryItemLocked(
                 Sleep(2u);
                 continue;
             }
-            free(carry_buf);
+            D12ClearRegistryCarry(&carry);
             return 0;
         }
         did_splice = 1;
-        free(carry_buf);
-        carry_buf = NULL;
-        have_carry = 0;
+        D12ClearRegistryCarry(&carry);
 
         /* Post-replace check on still-open hIn (POSIX rename on NTFS): if WriteRegisteredItems() truncated &
          * rewrote hIn's inode in-place immediately before rename unlinked it, hIn STILL holds all of those new items! */
@@ -696,20 +706,25 @@ static inline int D12RegisterRegistryItemLocked(
             post_len != disk_len || memcmp(post_buf, disk_buf, disk_len) != 0) {
             free(disk_buf);
             if (post_ok && post_len > 0u && D12RegistryContains(post_buf, post_len, mix_id_needle) >= 0) {
-                carry_buf = post_buf;
+                carry.captured = post_buf;
                 carry_len = post_len;
                 carry_target_info = bhfi_tmp;
-                have_carry = 1;
+                carry.staged = out_buf;
+#ifdef CHAOS_UNIT_TEST
+                if (invoke_test_hooks && g_d12_test_registry_hook) g_d12_test_registry_hook(logs_folder_utf8, 2);
+#endif
             } else {
+                free(out_buf);
                 free(post_buf);
             }
             continue;
         }
+        free(out_buf);
         free(post_buf);
         free(disk_buf);
         /* Loop back immediately to verify wpath in-handle and capture its exact handle info! */
     }
-    free(carry_buf);
+    D12ClearRegistryCarry(&carry);
     return 0;
 }
 
