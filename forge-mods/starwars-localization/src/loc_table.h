@@ -792,6 +792,25 @@ static int SwLocCmpPatch(const void* a, const void* b) {
     return pa->index - pb->index;
 }
 
+/* A numeric tie (e.g. patch_38 and patch_038) has no load-order winner.
+ * Higher positions were already checked by the descending search. */
+static inline int SwLocTiedText(const SwPatchCandidate* list, int pos, const uint64_t* name) {
+    for (int i = pos - 1; i >= 0 && list[i].index == list[pos].index; --i) {
+        if (name) {
+            SwRawTextView other;
+            int rc = SwLocReadNamedTextFromPatch(list[i].path, *name, &other);
+            if (rc == 1) SwLocFreeView(&other);
+            if (rc != 0) return 1;
+        } else {
+            SwRawTextSet other;
+            int rc = SwLocReadAllUsTextsFromPatch(list[i].path, &other);
+            if (rc == 1) SwLocFreeSet(&other);
+            if (rc != 0) return 1;
+        }
+    }
+    return 0;
+}
+
 /* Scans <data_dir>\9ba626afa44a3aa3.patch_*, restores multi-table diff if ForgeCredits clobbered pack US TEXTs,
  * and merges curated v2.3 Clones/Empire overrides in both clobbered and unclobbered Star Wars pack configurations. */
 static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, SwLocLoadReport* report) {
@@ -860,6 +879,10 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
     int base_pos = -1;
     for (int i = count - 1; i >= 0; i--) {
         int rc = SwLocReadAllUsTextsFromPatch(list[i].path, &base_set);
+        if (rc == 1 && SwLocTiedText(list, i, NULL)) {
+            SwLocFreeSet(&base_set);
+            rc = -1;
+        }
         if (rc < 0) {
             free(list);
             report->status = SW_LOC_ERROR;
@@ -938,6 +961,10 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
             SwRawTextView cand;
             memset(&cand, 0, sizeof cand);
             int rc = SwLocReadNamedTextFromPatch(list[i].path, target_nh, &cand);
+            if (rc == 1 && SwLocTiedText(list, i, &target_nh)) {
+                SwLocFreeView(&cand);
+                rc = -1;
+            }
             /* Only an absent table permits falling back to an older pack.
              * A read error leaves the winning localization undetermined. */
             if (rc < 0) {

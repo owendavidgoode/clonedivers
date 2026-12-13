@@ -597,6 +597,22 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
         { 0x130F2257u, "DEMOCRACY SPACE STATION" },
         { 0x19573AB4u, "EAGLE STORM" },
     };
+    /* Numeric aliases have the same priority regardless of directory order. */
+    char tied[MAX_PATH];
+    snprintf(tied, sizeof tied, "%s\\9ba626afa44a3aa3.patch_038", fixture_dir);
+    CHECK(WriteSyntheticTextPatch(tied, empire_ui, 4u, 1) == 0, "wrote competing Empire table at Clones priority");
+    CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == -1 && rep.status == SW_LOC_ERROR &&
+          tbl.count == 0, "ambiguous pack below Forge Credits leaves ordinary speech alone");
+    SwLocFreeTable(&tbl);
+    CHECK(DeleteFileA(p_fc), "removed credits overlay for topmost tie");
+    CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == -1 && rep.status == SW_LOC_ERROR &&
+          tbl.count == 0, "ambiguous topmost TEXT selects neither mode");
+    SwLocFreeTable(&tbl);
+    CHECK(WriteSyntheticTextPatch(tied, NULL, 0, 0) == 0, "replaced conflicting table with unrelated archive");
+    CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0 && rep.mode == SW_LOC_MODE_CLONES &&
+          !SwLocLookup(&tbl, SW_LOC_INTRO_ID), "unrelated tie allows normal Clones dialogue without movie suppression");
+    SwLocFreeTable(&tbl);
+    CHECK(DeleteFileA(tied) && WriteSyntheticTextPatch(p_fc, fc_base, 4u, 1) == 0, "restored credits overlay");
     /* A newer provider below Forge Credits may be missing, damaged or
      * valid. Do not resurrect old Clones dialogue on an unreadable winner. */
     char newer[MAX_PATH];
