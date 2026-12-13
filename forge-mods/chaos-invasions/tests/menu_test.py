@@ -78,6 +78,7 @@ local function env()
     return e
 end
 local e=env()
+e.shutdown=function() end
 local chunk=assert(loadstring(SOURCE,'chaos-menu')); setfenv(chunk,e); chunk()
 e.update()
 local n=0; for _ in pairs(specs) do n=n+1 end
@@ -592,9 +593,56 @@ e.stingray.World.destroy_unit=refuse_release
 for _=1,12 do e.update(1/60) end
 for j=1,8 do check(not live[spawned[n0+j]]) end
 check(stale_touches==0)
+-- Refusing a clear leaves the previous packet visible, even after destroy.
+-- Reuse just one list and start a fresh clean interval after recovery.
+do
+    local function idle(n)
+        sortie_text='session=123\nstate=0\n'
+        for _=1,n do e.update(1/60) end
+    end
+    idle(90)
+    local made,freed=markers.created,markers.freed
+    local deny,attempts,tracked=true,0,{}
+    e.stingray.LineObject.dispatch=function(w,l)
+        tracked[l]=true
+        if deny and l.hide then
+            attempts=attempts+1
+            if attempts%2==0 then error('clear unavailable') end
+            return false
+        end
+        return dispatch(w,l)
+    end
+    for i=68,71 do
+        trial(i,'vulture')
+        check(receipt_text:find('visual='..i..',vulture'))
+        idle(120)
+        check(not receipt_text:find('visual=') and not live[spawned[#spawned]])
+    end
+    local refused=attempts
+    deny=false
+    idle(30)
+    deny=true
+    idle(1)
+    deny=false
+    idle(42)
+    local early=markers.freed-freed
+    local get_worlds=e.stingray.Application.worlds
+    e.stingray.Application.worlds=function() return nil end
+    idle(1)
+    e.stingray.Application.worlds=get_worlds
+    idle(40)
+    local interrupted=markers.freed-freed
+    idle(30)
+    local lit=0
+    for l in pairs(tracked) do if packets[l] then lit=lit+1 end end
+    check(markers.created==made+1 and markers.freed==freed+1 and lit==0)
+    check(refused>=8 and refused<=88 and attempts==refused+1)
+    check(early==0 and interrupted==0 and stale_touches==0)
+    e.stingray.LineObject.dispatch=dispatch
+end
 -- A world vanishing during an inconclusive interval drops handles without
 -- calling the engine on a retired world. Release is never attempted twice.
-trial(68,'vulture')
+trial(72,'vulture')
 local missing=spawned[#spawned]
 local before_world_loss=destroyed
 local world_list=e.stingray.Application.worlds
@@ -606,6 +654,28 @@ main_world=nil
 e.stingray.Application.worlds=world_list
 for _=1,5 do e.update(1/60) end
 check(destroyed==before_world_loss and live[missing] and stale_touches==0)
+-- Permanent denial in the next world must not accumulate line lists or
+-- defer shutdown. The old world's vanished list is never touched again.
+do
+    local made,freed=markers.created,markers.freed
+    worlds_list={'W4'}
+    main_world='W4'
+    local calls=0
+    e.stingray.LineObject.dispatch=function(w,l)
+        if l.hide then calls=calls+1; return false end
+        return dispatch(w,l)
+    end
+    trial(73,'arc170')
+    check(receipt_text:find('visual=73,arc170'))
+    sortie_text='session=123\nstate=0\n'
+    for _=1,600 do e.update(1/60) end
+    check(markers.created==made+1 and markers.freed==freed and calls>=80 and calls<=103)
+    e.shutdown()
+    e.shutdown()
+    local final=calls
+    for _=1,30 do e.update(1/60) end
+    check(markers.freed==freed+1 and calls==final and stale_touches==0)
+end
 return checks
 '''
     program = 'local SOURCE=' + json.dumps(source) + '\n' + harness

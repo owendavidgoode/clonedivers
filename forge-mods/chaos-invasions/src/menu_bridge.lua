@@ -187,7 +187,7 @@ end
 -- One frame-local drawing list per world, never an entity, projectile or stratagem.
 -- World ownership is checked every frame. Never touch a retired world's handles.
 local lines,lines_world
-local parked_time=0
+local parked_time,park_retry=0,0
 local function park_lines(s)
     if not lines or not world_exists(s,lines_world) then return false end
     local L=s.LineObject
@@ -205,7 +205,7 @@ local function release_lines(s)
         pcall(s.World.destroy_line_object,lines_world,lines)
     end
     lines,lines_world=nil,nil
-    parked_time=0
+    parked_time,park_retry=0,0
 end
 -- Only scalar offsets survive the frame. Adjacent ring segments share one
 -- vertex within this dispatch, never a frame-temporary Vector3 across frames.
@@ -219,13 +219,21 @@ local function draw_warnings(s,w,dt)
         -- A destroyed line list can leave its last submitted packet visible.
         -- Replace that packet on the same handle for one second before retirement.
         if lines then
-            pcall(park_lines,s)
+            park_retry=park_retry-dt
+            if park_retry>0 then return true end
+            local ok,blanked=pcall(park_lines,s)
+            if not ok or not blanked then
+                -- Retiring on refusal can strand the last visible packet.
+                -- Retry on this list only. A new warning reuses it immediately.
+                parked_time,park_retry=0,0.1
+                return true
+            end
             parked_time=parked_time+dt
             if parked_time>=1 then release_lines(s) end
         end
         return true
     end
-    parked_time=0
+    parked_time,park_retry=0,0
     local L=s.LineObject
     if not L or type(L.reset)~='function' or type(L.dispatch)~='function' or
        type(L.add_line)~='function' or type(s.World.create_line_object)~='function' or
@@ -416,6 +424,7 @@ local function move_sortie(s,a)
     return type(s.World.update_unit)~='function' or s.World.update_unit(a.world,a.unit)~=false
 end
 local function suspend_sorties()
+    parked_time=0
     for _,a in ipairs(active_sorties) do a.cancelled,a.visual=true,false end
     publish_air_receipt(0)
 end
