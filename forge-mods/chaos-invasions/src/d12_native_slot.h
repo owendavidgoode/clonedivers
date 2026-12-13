@@ -23,6 +23,7 @@
 #include "hellforge_mod.h"
 #include "hellforge_content.h"
 #include "ultrakill_d12.h"
+#include "clonedivers_host_options.h"
 
 #define D12_UNLOCK_ITEM_ID      0xA01AE088u /* 2686115976 */
 #define D12_SUPER_HELLDIVE_ITEM 0xA0AE653Au /* 2695783738 */
@@ -348,10 +349,73 @@ static inline void D12ReleaseRegistryLock(D12RegistryLock* lk)
     lk->hFile = INVALID_HANDLE_VALUE;
 }
 
+/* Locate a direct object member, preserving the exact value span. Skip
+ * nested data and reject ambiguous keys or incomplete producer writes. */
+static inline int D12RegistryMember(CdJsonCursor_* c, const char* name, CdJsonCursor_* value)
+{
+    value->p = value->end = NULL;
+    cd_json_skip_ws_(c);
+    if (c->p == c->end || *c->p++ != '{') return 0;
+    cd_json_skip_ws_(c);
+    if (c->p < c->end && *c->p == '}') { ++c->p; return 1; }
+    for (;;) {
+        char key[16];
+        if (!cd_json_parse_string_(c, key, sizeof key)) return 0;
+        cd_json_skip_ws_(c);
+        if (c->p == c->end || *c->p++ != ':') return 0;
+        cd_json_skip_ws_(c);
+        const char* start = c->p;
+        if (!cd_json_skip_value_(c, 1)) return 0;
+        if (!strcmp(key, name)) {
+            if (value->p) return 0;
+            value->p = start;
+            value->end = c->p;
+        }
+        cd_json_skip_ws_(c);
+        if (c->p == c->end) return 0;
+        if (*c->p == '}') { ++c->p; return 1; }
+        if (*c->p++ != ',') return 0;
+    }
+}
+
+static inline int D12RegistryItems(const char* text, DWORD len, CdJsonCursor_* items)
+{
+    CdJsonCursor_ c = {text, text + len};
+    if (len >= 3 && !memcmp(text, "\xEF\xBB\xBF", 3)) c.p += 3;
+    if (!D12RegistryMember(&c, "items", items)) return 0;
+    cd_json_skip_ws_(&c);
+    return c.p == c.end && items->p && *items->p == '[';
+}
+
+/* Only an exact numeric mixId in a top-level item marks a replay.
+ * Return -1 for incomplete or ambiguous input so the caller retries. */
+static inline int D12RegistryContains(const char* text, DWORD len, const char* needle)
+{
+    CdJsonCursor_ items;
+    if (!D12RegistryItems(text, len, &items)) return -1;
+    const char* target = strchr(needle, ':');
+    if (!target || !target[1]) return -1;
+    ++target;
+    size_t size = strlen(target);
+    ++items.p;
+    --items.end;
+    cd_json_skip_ws_(&items);
+    int found = 0;
+    while (items.p < items.end) {
+        CdJsonCursor_ id;
+        if (!D12RegistryMember(&items, "mixId", &id)) return -1;
+        if (id.p && (size_t)(id.end - id.p) == size && !memcmp(id.p, target, size)) found = 1;
+        cd_json_skip_ws_(&items);
+        if (items.p < items.end && *items.p++ != ',') return -1;
+    }
+    return found;
+}
+
 static inline char* D12BuildSplicedRegistryJsonEntry(
     const char* existing,
     DWORD existing_len,
     const char* entry_json,
+    int already_present,
     DWORD* out_len_ptr)
 {
     if (out_len_ptr) *out_len_ptr = 0u;
@@ -362,54 +426,22 @@ static inline char* D12BuildSplicedRegistryJsonEntry(
     if (!out_buf) return NULL;
 
     int out_len = 0;
-    if (!existing) {
+    if (existing && already_present) {
+        /* A racing full rewrite may already include our item plus newer
+         * siblings. Preserve its complete bytes without adding a duplicate. */
+        memcpy(out_buf, existing, existing_len);
+        out_buf[existing_len] = 0;
+        out_len = (int)existing_len;
+    } else if (!existing) {
         out_len = snprintf(out_buf, out_cap, "{\"format\":1,\"items\":[%s]}\n", entry_json);
     } else {
-        /* HellForge 0.5.0-beta added both "capacity":{"items":40960,...} before "items":[...]
-         * and sibling arrays after "items" ("attachments":[], "patterns":[]).
-         * Loop through every "\"items\"" occurrence until we find one whose value starts with '[',
-         * then find its matching closing ']' while skipping JSON string literals. */
-        int open_br = -1;
-        int close_br = -1;
-        for (const char* cur = existing; ; ) {
-            const char* items_key = strstr(cur, "\"items\"");
-            if (!items_key) break;
-            int p = (int)(items_key - existing) + 7;
-            while (p < (int)existing_len && (existing[p] == ' ' || existing[p] == '\t' || existing[p] == '\r' || existing[p] == '\n')) ++p;
-            if (p < (int)existing_len && existing[p] == ':') {
-                ++p;
-                while (p < (int)existing_len && (existing[p] == ' ' || existing[p] == '\t' || existing[p] == '\r' || existing[p] == '\n')) ++p;
-                if (p < (int)existing_len && existing[p] == '[') {
-                    open_br = p;
-                    break;
-                }
-            }
-            cur = items_key + 7;
-        }
-        if (open_br >= 0) {
-            int depth = 0;
-            int in_str = 0;
-            int esc = 0;
-            for (int i = open_br; i < (int)existing_len; ++i) {
-                char ch = existing[i];
-                if (in_str) {
-                    if (esc) { esc = 0; }
-                    else if (ch == '\\') { esc = 1; }
-                    else if (ch == '"') { in_str = 0; }
-                    continue;
-                }
-                if (ch == '"') { in_str = 1; continue; }
-                if (ch == '[') { ++depth; }
-                else if (ch == ']') {
-                    --depth;
-                    if (depth == 0) { close_br = i; break; }
-                }
-            }
-        }
-        if (open_br < 0 || close_br < 0) {
+        CdJsonCursor_ items;
+        if (!D12RegistryItems(existing, existing_len, &items)) {
             free(out_buf);
             return NULL;
         }
+        int open_br = (int)(items.p - existing);
+        int close_br = (int)(items.end - existing - 1);
         int has_items = 0;
         for (int i = open_br + 1; i < close_br; ++i) {
             char ch = existing[i];
@@ -432,7 +464,7 @@ static inline char* D12BuildSplicedRegistryJson(const char* existing, DWORD exis
     static const char kD12EntryJson[] =
         "{\"kind\":\"difficulty\",\"mixId\":2686115976,\"copyOf\":2695783738,"
         "\"level\":12,\"mod\":\"clonedivers.chaos-invasions\",\"name\":\"clonedivers.chaos-invasions:clone_wars\"}";
-    return D12BuildSplicedRegistryJsonEntry(existing, existing_len, kD12EntryJson, out_len_ptr);
+    return D12BuildSplicedRegistryJsonEntry(existing, existing_len, kD12EntryJson, 0, out_len_ptr);
 }
 
 static inline int D12ReadEntireHandle(HANDLE h, char** out_buf, DWORD* out_len, BY_HANDLE_FILE_INFORMATION* out_info)
@@ -516,8 +548,9 @@ static inline int D12RegisterRegistryItemLocked(
             /* File is genuinely absent: create exclusively with CREATE_NEW so a racing creator is never overwritten. */
             DWORD init_len = 0u;
             char* init_buf = have_carry
-                             ? D12BuildSplicedRegistryJsonEntry(carry_buf, carry_len, entry_json, &init_len)
-                             : D12BuildSplicedRegistryJsonEntry(NULL, 0u, entry_json, &init_len);
+                             ? D12BuildSplicedRegistryJsonEntry(carry_buf, carry_len, entry_json,
+                                   D12RegistryContains(carry_buf, carry_len, mix_id_needle) == 1, &init_len)
+                             : D12BuildSplicedRegistryJsonEntry(NULL, 0u, entry_json, 0, &init_len);
             if (!init_buf) {
                 free(carry_buf);
                 return 0;
@@ -575,7 +608,14 @@ static inline int D12RegisterRegistryItemLocked(
             }
         }
 
-        if (!have_carry && strstr(src_buf, mix_id_needle) != NULL) {
+        int present = D12RegistryContains(src_buf, src_len, mix_id_needle);
+        if (present < 0) {
+            free(disk_buf);
+            CloseHandle(hIn);
+            Sleep(2u);
+            continue;
+        }
+        if (!have_carry && present) {
             BY_HANDLE_FILE_INFORMATION bhfi_cur;
             int still_same = D12QueryPathHandleInfo(wpath, &bhfi_cur) && D12SameFileInfo(&bhfi_in, &bhfi_cur);
             free(disk_buf);
@@ -588,7 +628,7 @@ static inline int D12RegisterRegistryItemLocked(
         /* An existing 0-byte or half-written file means WriteRegisteredItems() just truncated via CREATE_ALWAYS
          * and has not completed its WriteFile yet — wait and retry instead of clobbering! */
         DWORD out_len = 0u;
-        char* out_buf = (src_len > 0u) ? D12BuildSplicedRegistryJsonEntry(src_buf, src_len, entry_json, &out_len) : NULL;
+        char* out_buf = (src_len > 0u) ? D12BuildSplicedRegistryJsonEntry(src_buf, src_len, entry_json, present, &out_len) : NULL;
         if (!out_buf) {
             free(disk_buf);
             CloseHandle(hIn);
@@ -655,7 +695,7 @@ static inline int D12RegisterRegistryItemLocked(
         if (!post_ok || !D12SameFileInfo(&bhfi_in, &bhfi_post) ||
             post_len != disk_len || memcmp(post_buf, disk_buf, disk_len) != 0) {
             free(disk_buf);
-            if (post_ok && post_len > 0u && strstr(post_buf, mix_id_needle) == NULL) {
+            if (post_ok && post_len > 0u && D12RegistryContains(post_buf, post_len, mix_id_needle) >= 0) {
                 carry_buf = post_buf;
                 carry_len = post_len;
                 carry_target_info = bhfi_tmp;

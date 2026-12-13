@@ -3330,7 +3330,7 @@ static void MockConcurrentRegistryWriterHook(const char* logs_folder_utf8, int s
     MultiByteToWideChar(CP_UTF8, 0, logs_folder_utf8, -1, wdir, MAX_PATH - 48);
     swprintf(wpath, MAX_PATH, L"%ls\\registered-items.json", wdir);
 
-    if (g_test_reg_race_mode == 1 && stage == 1) {
+    if ((g_test_reg_race_mode == 1 || g_test_reg_race_mode == 5) && stage == 1) {
         /* Exact HellForge registry.c WriteRegisteredItems() pattern: in-place CREATE_ALWAYS + FILE_SHARE_READ
          * occurring ONE instruction before D12's POSIX rename! */
         g_test_reg_race_fired = 1;
@@ -3339,10 +3339,15 @@ static void MockConcurrentRegistryWriterHook(const char* logs_folder_utf8, int s
             "{\"mixId\":99887766,\"copyOf\":12345,\"mod\":\"test.weapon\",\"unit\":\"wep\"},"
             "{\"kind\":\"difficulty\",\"mixId\":3369641098,\"copyOf\":2695783738,\"level\":11,\"mod\":\"skyeshade.hell-forge\",\"name\":\"hell_forge\"}"
             "]}\n";
+        static const char complete[] =
+            "{\"format\":1,\"items\":[{\"mixId\":99887766},{\"kind\":\"difficulty\",\"mixId\":3369641098,\"level\":11},"
+            "{\"kind\":\"difficulty\",\"mixId\":2686115976,\"copyOf\":2695783738,\"level\":12,"
+            "\"mod\":\"clonedivers.chaos-invasions\",\"name\":\"clonedivers.chaos-invasions:clone_wars\"}]}";
+        const char* snapshot = g_test_reg_race_mode == 5 ? complete : kConcurrentJson;
         HANDLE hf_w = CreateFileW(wpath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         CHECK(hf_w != INVALID_HANDLE_VALUE);
         DWORD wr = 0u;
-        CHECK(WriteFile(hf_w, kConcurrentJson, (DWORD)strlen(kConcurrentJson), &wr, NULL) != 0);
+        CHECK(WriteFile(hf_w, snapshot, (DWORD)strlen(snapshot), &wr, NULL) != 0);
         CloseHandle(hf_w);
     } else if ((g_test_reg_race_mode == 2 && stage == 0) ||
                ((g_test_reg_race_mode == 3 || g_test_reg_race_mode == 4) && stage == 1)) {
@@ -3381,6 +3386,40 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
     reg_buf[rlen] = '\0';
     CHECK(strstr(reg_buf, "\"mixId\":111111") != NULL);
     CHECK(strstr(reg_buf, "\"mixId\":2686115976,\"copyOf\":2695783738,\"level\":12") != NULL);
+
+    /* A complete registry replay must recognize equivalent JSON and
+     * distinguish the primary items array from unrelated metadata. */
+    const char pretty[] =
+        "{\"format\":1,\"items\":[{\"kind\":\"difficulty\",\"mixId\" :\n 2686115976,"
+        "\"copyOf\":2695783738,\"level\":12,\"mod\":\"clonedivers.chaos-invasions\","
+        "\"name\":\"clonedivers.chaos-invasions:clone_wars\"}],\"attachments\":[]}\n";
+    rf=fopen(reg_file,"wb");CHECK(rf!=NULL);fputs(pretty,rf);fclose(rf);
+    CHECK(D12RegisterUnlockItemInFolder(logs_dir)==1);
+    rf=fopen(reg_file,"rb");CHECK(rf!=NULL);
+    rlen=fread(reg_buf,1,sizeof reg_buf,rf);fclose(rf);
+    CHECK(rlen==sizeof pretty-1 && !memcmp(reg_buf,pretty,rlen));
+
+    const char unrelated[] =
+        "{\"format\":1,\"metadata\":{\"items\":[]},"
+        "\"items\":[{\"mixId\":111111,\"extra\":{\"mixId\":2686115976}}],"
+        "\"attachments\":[{\"mixId\":2686115976}]}";
+    rf=fopen(reg_file,"wb");CHECK(rf!=NULL);fputs(unrelated,rf);fclose(rf);
+    CHECK(D12RegisterUnlockItemInFolder(logs_dir)==2);
+    CHECK(D12RegisterUnlockItemInFolder(logs_dir)==1);
+    rf=fopen(reg_file,"rb");CHECK(rf!=NULL);
+    rlen=fread(reg_buf,1,sizeof reg_buf-1,rf);fclose(rf);reg_buf[rlen]='\0';
+    CHECK(strstr(reg_buf,"\"metadata\":{\"items\":[]}")!=NULL);
+    CHECK(strstr(reg_buf,"\"extra\":{\"mixId\":2686115976}},{\"kind\":\"difficulty\",\"mixId\":2686115976,")!=NULL);
+    CHECK(strstr(reg_buf,"\"attachments\":[{\"mixId\":2686115976}]")!=NULL);
+
+    /* Snapshot truncated after the items array is still incomplete. */
+    const char partial[]="{\"format\":1,\"items\":[],\"attachments\":[";
+    rf=fopen(reg_file,"wb");CHECK(rf!=NULL);fputs(partial,rf);fclose(rf);
+    CHECK(D12RegisterUnlockItemInFolder(logs_dir)==0);
+    rf=fopen(reg_file,"rb");CHECK(rf!=NULL);
+    rlen=fread(reg_buf,1,sizeof reg_buf,rf);fclose(rf);
+    CHECK(rlen==sizeof partial-1 && !memcmp(reg_buf,partial,rlen));
+    rf=fopen(reg_file,"wb");CHECK(rf!=NULL);fputs(pretty,rf);fclose(rf);
 
     /* 2. Verify D12ComputeBoardSlot across standard (<=6 regions), Super Earth (7 regions), and Cyberstan (8 regions) */
     uint8_t std_regions[6 * 0x18] = {0};
@@ -4054,6 +4093,20 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             CHECK(strstr(vbuf, "\"mixId\":99887766") != NULL);
             CHECK(strstr(vbuf, "\"mixId\":3369641098") != NULL);
             CHECK(strstr(vbuf, "\"mixId\":2686115976") != NULL);
+
+            /* A full rewrite already containing D12 still owns newer siblings. */
+            ow=fopen(reg_file,"wb");CHECK(ow!=NULL);
+            fputs("{\"format\":1,\"items\":[]}",ow);fclose(ow);
+            g_test_reg_race_mode=5;g_test_reg_race_fired=0;
+            g_d12_test_registry_hook=MockConcurrentRegistryWriterHook;
+            CHECK(D12RegisterUnlockItemInFolder(logs_dir)==2);
+            g_d12_test_registry_hook=NULL;
+            CHECK(g_test_reg_race_fired==1);
+            vf=fopen(reg_file,"rb");CHECK(vf!=NULL);
+            vlen=fread(vbuf,1,sizeof vbuf-1,vf);fclose(vf);vbuf[vlen]='\0';
+            CHECK(strstr(vbuf,"\"mixId\":99887766") && strstr(vbuf,"\"mixId\":3369641098"));
+            const char* own=strstr(vbuf,"\"mixId\":2686115976");
+            CHECK(own && !strstr(own+1,"\"mixId\":2686115976"));
 
             /* Review #3 P1c & Review #5 P1: Concurrent atomic-replacement registry writers at BOTH stage 0 (mode 2)
              * AND stage 1 (modes 3 & 4) serialize via non-recursive LockFileEx on registered-items.json.lock with zero lost items! */
