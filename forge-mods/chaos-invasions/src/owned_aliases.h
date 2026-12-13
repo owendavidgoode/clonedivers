@@ -77,12 +77,15 @@ static inline int CdAliasDeathSeen(const CdAliasPool* p,uint32_t entity){
 }
 /* Reduce the hot identity scan only after an authoritative death. The exact
  * retired ID and its family remain searchable for the process lifetime. */
-static inline void CdAliasCompactTerminal(CdAliasPool* p){
-    if(p->identity_count<CD_ALIAS_COMPACT_AT || p->identity_count>CD_ALIAS_IDENTITIES)return;
+static inline void CdAliasCompactTerminal(CdAliasPool* p,int boundary){
+    if((!boundary && p->identity_count<CD_ALIAS_COMPACT_AT) || p->identity_count>CD_ALIAS_IDENTITIES)return;
     unsigned kept=0;
     for(unsigned i=0;i<p->identity_count;++i){
         CdAliasIdentity* id=&p->identities[i];
-        if(id->status==2){
+        /* Reuse the boundary walk. Only discard redundant terminal rows,
+         * never detached commitments or incomplete identity evidence. */
+        if(boundary && id->status==1){id->detached=1;id->seen_alive=0;}
+        if(id->status==2 && !id->detached && id->faction<3 && id->entity && id->entity!=UINT32_MAX){
             unsigned slot=CdAliasDeathSlot(p,id->entity);
             if(slot<CD_ALIAS_DEATH_SLOTS && p->deaths[slot]==id->entity &&
                p->terminal_family[slot]==id->faction+1)continue;
@@ -108,7 +111,7 @@ static inline void CdAliasDeath(CdAliasPool* p,uint32_t entity){
     if(found>=0){
         p->identities[found].status=2;
         p->terminal_family[slot]=(uint8_t)(p->identities[found].faction+1);
-        CdAliasCompactTerminal(p);
+        CdAliasCompactTerminal(p,0);
     }
 }
 /* A zero/uninitialized first health record is not terminal evidence. */
@@ -122,10 +125,7 @@ static inline void CdAliasBoundary(CdAliasPool* p){
     /* Ordinary state boundary is not cancellation: all process debt stays.
      * Only current-observation planned promises reset, never safety commitments. */
     if(p->identity_count>CD_ALIAS_IDENTITIES)p->blocked=1;
-    else for(unsigned i=0;i<p->identity_count;++i){
-        CdAliasIdentity* id=&p->identities[i];
-        if(id->status==1){id->detached=1;id->seen_alive=0;}
-    }
+    else CdAliasCompactTerminal(p,1);
     memset(p->planned_pending,0,sizeof p->planned_pending);
     memset(p->rows,0,sizeof p->rows);
 }

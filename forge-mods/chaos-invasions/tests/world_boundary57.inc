@@ -58,5 +58,41 @@ static void TestAliasWorldBoundary57(void)
     HandleHostMigration(1,0);
     CHECK(!g_auto_sources[0].entity && !g_auto_sources[0].cursor);
     CHECK(g_owned_alias.ambiguous && CdAliasOutstanding(&g_owned_alias)==213);
+    /* Both exact deaths remain witnessed across the ownership handoff.
+     * No pending or detached actor is released, even by late callbacks. */
+    CdAliasPool* p=&g_owned_alias;
+    CHECK(p->identity_count==134 && p->pending[2]==79 && p->death_count==2);
+    for(unsigned i=0;i<2;++i){
+        uint32_t retired=e.entity-i;
+        unsigned at=CdAliasDeathSlot(p,retired);
+        CHECK(at<CD_ALIAS_DEATH_SLOTS && p->deaths[at]==retired && p->terminal_family[at]==3);
+        CHECK(CdAliasBirth(p,2,retired,99)==-1 && !p->blocked);
+        CdAliasDeath(p,retired);
+    }
+    CdAliasBoundary(p);
+    CHECK(p->pending[2]==79 && CdAliasOutstanding(p)==213 && p->death_count==2);
+    CHECK(CdAliasBirth(p,1,e.entity,100)==-1 && p->blocked);
+
+    /* A mixed small ledger keeps the order and generations of surviving
+     * obligations. Missing or disagreeing evidence must never compact. */
+    memset(p,0,sizeof *p);p->enabled=1;
+    for(unsigned i=0;i<5;++i){
+        CHECK(CdAliasReserveD12(p,2,560,420));
+        CHECK(CdAliasBirth(p,2,77u+(i<<22),i+1)==1);
+    }
+    CdAliasDeath(p,77u);CdAliasDeath(p,77u+(2u<<22));CdAliasDeath(p,77u+(3u<<22));
+    p->terminal_family[CdAliasDeathSlot(p,77u+(2u<<22))]=1;
+    p->deaths[CdAliasDeathSlot(p,77u+(3u<<22))]=0;
+    CHECK(CdAliasReserveD12(p,2,560,420));
+    CdAliasBoundary(p);
+    CHECK(p->identity_count==4 && CdAliasOutstanding(p)==3 && p->pending[2]==1);
+    for(unsigned i=0;i<4;++i){
+        const CdAliasIdentity* id=&p->identities[i];
+        CHECK(id->entity==77u+((i+1)<<22) && id->update==i+2);
+        CHECK((i==0 || i==3) ? id->status==1 && id->detached : id->status==2);
+    }
+    CdAliasDeath(p,77u+(4u<<22));
+    CHECK(p->stale_kills==1 && CdAliasOutstanding(p)==3);
+    CHECK(CdAliasBirth(p,2,77u+(5u<<22),6)==1 && CdAliasOutstanding(p)==3);
     memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;role=HF_SESSION_SOLO;ResetMissionState();
 }
