@@ -552,7 +552,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return (null, null);
             using var result = CrashTriage.ReadSessionResult(path);
             var json = result.RootElement;
-            if (json.ValueKind == JsonValueKind.Object && CleanupProblem(json) is { } cleanup)
+            if (json.ValueKind == JsonValueKind.Object && ForgeExitEvidence.CleanupProblem(json) is { } cleanup)
                 return ($"HellForge did not finish cleaning up the last session ({cleanup}). Check HellForge's session logs before launching again.", null);
             // "observed" describes runner completion, even when the game crashed with exit1 or sandboxed hex gameExitCode.
             if (json.ValueKind == JsonValueKind.Object && json.TryGetProperty("completedUtc", out var completed) &&
@@ -621,17 +621,6 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         return false;
-    }
-
-    // HellForge 0.4 never writes "cleanup_failed": PlaySession.CleanUp records each failed step under its own key while
-    // status stays "observed". Mirror its SessionIntegrity.LastEndedUnclean, plus the steps that put files back.
-    internal static string? CleanupProblem(JsonElement result)
-    {
-        foreach (var key in new[] { "cleanupError", "jobStopTimeout", "jobStopError", "releaseHoldsError", "sdkShimRestoreFailure", "sandboxCopyBackError" })
-            if (result.TryGetProperty(key, out var value)) return value.ValueKind == JsonValueKind.String ? key + ": " + value.GetString() : key;
-        foreach (var key in new[] { "jobEmpty", "sdkShimOriginalsRestored" })
-            if (result.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.False) return key + " = false";
-        return null;
     }
 
     static bool HasAnyModloaderCrashLine(string folder) =>

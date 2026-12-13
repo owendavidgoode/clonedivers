@@ -535,7 +535,7 @@ public static class CrashTriage
             }
 
             return (exitCode, completedUtc, summaryBuilder.ToString(), evidence,
-                HellForgeClient.CleanupProblem(doc.RootElement) != null);
+                ForgeExitEvidence.CleanupProblem(doc.RootElement) != null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {

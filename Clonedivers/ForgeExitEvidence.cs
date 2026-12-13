@@ -17,6 +17,17 @@ internal static class ForgeExitEvidence
     sealed record Observed(string Directory, int Pid, DateTimeOffset Started, DateTimeOffset Created, Process Game);
     sealed record Receipt(string Run, int Pid, long StartedTicks, long CreatedTicks, int FinalCode);
 
+    // HellForge 0.4 never writes "cleanup_failed": PlaySession.CleanUp records each failed step under its own key while
+    // status stays "observed". Mirror its SessionIntegrity.LastEndedUnclean, plus the steps that put files back.
+    internal static string? CleanupProblem(JsonElement result)
+    {
+        foreach (var key in new[] { "cleanupError", "jobStopTimeout", "jobStopError", "releaseHoldsError", "sdkShimRestoreFailure", "sandboxCopyBackError" })
+            if (result.TryGetProperty(key, out var value)) return value.ValueKind == JsonValueKind.String ? key + ": " + value.GetString() : key;
+        foreach (var key in new[] { "jobEmpty", "sdkShimOriginalsRestored" })
+            if (result.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.False) return key + " = false";
+        return null;
+    }
+
     static readonly object Gate = new();
     static Observed? current;
     static (string Directory, Receipt Value)? lastConfirmed;

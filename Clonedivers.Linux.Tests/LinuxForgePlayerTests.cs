@@ -10,6 +10,20 @@ internal static class LinuxForgePlayerTests
         check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r23" && HellForgeGameplayCatalog.Pinned.Artifacts.Count == 19 &&
             HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional),
             "Linux embeds and validates the r23 gameplay catalog with all ten optional mods");
+        var cleanupRoot = Path.Combine(root, "portable-cleanup");
+        var cleanupRun = Path.Combine(cleanupRoot, "logs", "sessions", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(cleanupRun);
+        var cleanupResult = Path.Combine(cleanupRun, "result.json");
+        File.WriteAllText(cleanupResult, """{"status":"observed","completedUtc":"2026-11-03T17:58:43Z","exitCode":0,"sdkShimOriginalsRestored":false}""");
+        var cleanup = CrashTriage.AnalyzeLastSession(cleanupRoot, null);
+        check(cleanup.Kind == CrashKind.UnconfirmedExit && cleanup.ExitCode == 0 &&
+            !cleanup.ShouldUploadCrash && !cleanup.SuggestStepDown &&
+            cleanup.Summary.Contains("cleanup", StringComparison.OrdinalIgnoreCase),
+            "Portable triage warns when Forge could not restore files after a zero exit");
+        File.WriteAllText(cleanupResult, """{"status":"observed","completedUtc":"2026-11-03T17:58:43Z","exitCode":0,"sdkShimOriginalsRestored":true,"jobEmpty":true}""");
+        check(CrashTriage.AnalyzeLastSession(cleanupRoot, null).Kind == CrashKind.Clean,
+            "Portable triage accepts a clean zero exit with restored files");
+
         var brandNewLinux = LinuxForgePreferences.Load(Path.Combine(root, "brand-new-linux", "forge.json"));
         check(brandNewLinux.Mode == "clonedivers" && brandNewLinux.EnemySkin == "mixed-droids" && brandNewLinux.Covenant &&
             brandNewLinux.SquidSkin == "mixed-covenant" &&

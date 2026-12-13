@@ -150,7 +150,7 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
             foreach (var entry in new[] { root, Path.Combine(root, "logs"), sessions, folder, path }) FileSafety.RejectLink(entry);
             if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return null;
             using var result = JsonDocument.Parse(File.ReadAllText(path));
-            return result.RootElement.ValueKind == JsonValueKind.Object ? HellForgeClient.CleanupProblem(result.RootElement) : null;
+            return result.RootElement.ValueKind == JsonValueKind.Object ? ForgeExitEvidence.CleanupProblem(result.RootElement) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException) { return null; }
     }
