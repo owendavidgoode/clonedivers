@@ -1084,25 +1084,33 @@ static inline void HeavyLaatFireAaBolt(uint32_t entity,uint64_t resource,const f
 
 /* A live combat transport alone is insufficient. A recycled ID can also
  * refer to a different transport, or switch to extraction during cleanup. */
-static inline bool HeavyLaatOwnsManifest(uintptr_t game, uintptr_t factory, uint32_t entity, uint64_t resource)
+static inline bool HeavyLaatOwnsManifest(uintptr_t game, uintptr_t factory, uint32_t entity, uint64_t resource,
+                                         int cargo_released)
 {
     uintptr_t current_factory = 0;
     uint64_t current_resource = 0;
+    int32_t stage = 0;
+    uint32_t flags = 0;
+    /* A newly released load changes both proximity fallback and reservation
+     * ownership. Defer until the caller refreshes both on its next tick. */
     return g_api && g_mod && g_api->game_state && g_api->game_state(g_mod) == HF_STATE_MISSION &&
            HeavyIsHostOrSolo() &&
-           HeavyVerifyLiveShootableLaat(game, entity, &current_factory, &current_resource, NULL, NULL, NULL, NULL) &&
-           current_factory == factory && current_resource == resource && HeavyVerifyRemoveEntityPin(game);
+           HeavyVerifyLiveShootableLaat(game, entity, &current_factory, &current_resource, &stage, &flags, NULL, NULL) &&
+           current_factory == factory && current_resource == resource &&
+           (cargo_released || (!(flags & 1u) && stage < 7)) && HeavyVerifyRemoveEntityPin(game);
 }
 
-/* Kills/removes ONLY confirmed still-seated SEAF passengers in PassengerComponent (0x3326CC0)
- * BEFORE RemoveEntity (0xFDC310) is called on the crashed SEAF LAAT hull.
- * Returns 1 when passenger enumeration and cleanup are confirmed complete (safe to remove hull),
- * or 0 on transient read/pin error (caller MUST defer hull removal and retry next frame). */
-static inline int HeavyKillSeatedLaatPassengers(uintptr_t game, uintptr_t factory, uint32_t shuttle_eid,
-                                                uint64_t resource, const float shuttle_pos[3], int cargo_released,
-                                                unsigned* out_removed)
+/* Keep only the initial descriptor identities across synchronous removals.
+ * No seat, ride or actor pointer can outlive a callback. */
+struct HeavyLaatManifest {
+    uint8_t identity[16][20]; /* resource, entity, unit reference, network ID */
+};
+
+static inline int HeavyLaatCommitPassenger(uintptr_t game, uintptr_t factory, uint32_t shuttle_eid,
+                                          uint64_t resource, const float shuttle_pos[3], int cargo_released,
+                                          HeavyLaatManifest& initial, bool first, unsigned& seated)
 {
-    if (out_removed) *out_removed = 0u;
+    seated = 0;
     if (game == 0u || factory < 0x10000u || !HeavyVerifyRemoveEntityPin(game)) return 0;
 
     uintptr_t pm = 0u, ptable = 0u, pdescs = 0u, pseats = 0u;
@@ -1157,9 +1165,8 @@ static inline int HeavyKillSeatedLaatPassengers(uintptr_t game, uintptr_t factor
     uint32_t seen[16] = {0};
     /* Snapshot the complete manifest first. An unreadable late seat must
      * defer this entire impact, without partially resolving earlier rows. */
-    uint32_t seated[16] = {0};
+    uint32_t selected = 0u;
     uint32_t clear_mask = 0;
-    unsigned removed = 0u;
 
     HeavyEnsureSeafSoldierHashes();
     for (unsigned k = 0u; k < 16u; ++k) {
@@ -1180,17 +1187,17 @@ static inline int HeavyKillSeatedLaatPassengers(uintptr_t game, uintptr_t factor
         seen[k] = peid;
 
         uint64_t pres = 0ULL;
-        int found_in_em = 0;
+        const uint8_t* passenger = NULL;
         for (uint32_t si = 0u; si < layout.bounded_capacity; ++si) {
             uint32_t se = 0u;
             memcpy(&se, s_pass_em_buf + (size_t)si * CD_EM_RECORD_STRIDE + 8u, 4u);
             if (se == peid) {
                 memcpy(&pres, s_pass_em_buf + (size_t)si * CD_EM_RECORD_STRIDE + 0u, 8u);
-                found_in_em = 1;
+                passenger = s_pass_em_buf + (size_t)si * CD_EM_RECORD_STRIDE;
                 break;
             }
         }
-        if (!found_in_em) {
+        if (!passenger) {
             clear_mask |= (1u << k);
             continue;
         }
@@ -1234,20 +1241,26 @@ static inline int HeavyKillSeatedLaatPassengers(uintptr_t game, uintptr_t factor
             }
         }
         if (!still_seated) continue;
-        seated[removed++] = peid;
-        clear_mask |= (1u << k);
+        if (first) memcpy(initial.identity[k], passenger, sizeof initial.identity[k]);
+        else if (memcmp(initial.identity[k], passenger, sizeof initial.identity[k])) return 0;
+        /* Validate everyone before changing anyone. Leave the other actors
+         * and all their aliases intact until the next fresh pass. */
+        if (!seated) {
+            selected = peid;
+            memset(initial.identity[k], 0, sizeof initial.identity[k]);
+            clear_mask |= (1u << k);
+        }
+        ++seated;
     }
-    /* Recheck combat ownership and exclude extraction again at commit.
-     * No fallible passenger reads after this point. */
-    if (!HeavyLaatOwnsManifest(game, factory, shuttle_eid, resource)) return 0;
+    /* Recheck combat ownership and exclude extraction again at commit. */
+    if (!HeavyLaatOwnsManifest(game, factory, shuttle_eid, resource, cargo_released)) return 0;
     for (unsigned k = 0u; k < 16u; ++k) {
         if (!(clear_mask & (1u << k))) continue;
         uint32_t clear_seat = 0xFFFFFFFFu;
-        (void)ApiWr(seat_row + 0x280u + (size_t)k * 4u, &clear_seat, 4u);
+        if (!ApiWr(seat_row + 0x280u + (size_t)k * 4u, &clear_seat, 4u)) return 0;
     }
-    const uint64_t epoch = g_wave_epoch;
-    for (unsigned k = 0u; k < removed; ++k) {
-        uint32_t peid = seated[k];
+    if (selected) {
+        uint32_t peid = selected;
         uintptr_t phrec = 0u;
         int32_t php = 0;
         if (HeavyLaatAccessHealthRecord(game, peid, &phrec, &php) && phrec >= 0x10000u) {
@@ -1257,13 +1270,32 @@ static inline int HeavyKillSeatedLaatPassengers(uintptr_t game, uintptr_t factor
             (void)ApiWr(phrec + 0x19Cu, &dead_life, 4u);
         }
         HeavyCallRemoveEntity(game, (void*)factory, peid);
-        /* A synchronous exit retires this entire snapshot, including the
-         * factory used by the next passenger. Never resume it on re-entry. */
-        if (epoch != g_wave_epoch) return 0;
     }
-
-    if (out_removed) *out_removed = removed;
     return 1;
+}
+
+/* Each call can change the remaining seats, even without a mission exit.
+ * Preserve the ordinary same-tick cleanup and the original 16-seat bound. */
+static inline int HeavyKillSeatedLaatPassengers(uintptr_t game, uintptr_t factory, uint32_t shuttle_eid,
+                                                uint64_t resource, const float shuttle_pos[3], int cargo_released,
+                                                unsigned* out_removed)
+{
+    if (out_removed) *out_removed = 0u;
+    const uint64_t epoch = g_wave_epoch;
+    HeavyLaatManifest initial{};
+    for (unsigned pass = 0; pass < 16; ++pass) {
+        if (pass && !HeavyLaatOwnsManifest(game, factory, shuttle_eid, resource, cargo_released)) return 0;
+        unsigned seated = 0;
+        if (!HeavyLaatCommitPassenger(game, factory, shuttle_eid, resource, shuttle_pos,
+                                      cargo_released, initial, pass == 0, seated)) return 0;
+        if (epoch != g_wave_epoch) {
+            if (out_removed) *out_removed = 0u;
+            return 0;
+        }
+        if (seated && out_removed) ++*out_removed;
+        if (seated <= 1) return 1;
+    }
+    return 0;
 }
 
 static inline const char* HeavyLaatCohortName(const HeavyTrackedLaat& slot)
@@ -2234,10 +2266,11 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                         game, final_factory, slot.entity, final_res, slot.crash_pos, cargo_released, &cleared);
                     if (epoch != g_wave_epoch) return;
                     slot.manifest_resolved = resolved;
-                    slot.manifest_cleared = cleared;
+                    slot.manifest_cleared += cleared;
                 }
                 unsigned killed_passengers = slot.manifest_cleared;
-                if (!slot.manifest_resolved || !HeavyLaatOwnsManifest(game, final_factory, slot.entity, final_res)) {
+                if (!slot.manifest_resolved ||
+                    !HeavyLaatOwnsManifest(game, final_factory, slot.entity, final_res, cargo_released)) {
                     /* Defer hull RemoveEntity and retain slot for next-frame retry so seated passengers never strand! */
                     continue;
                 }

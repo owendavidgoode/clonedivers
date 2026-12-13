@@ -3288,6 +3288,7 @@ int main(int argc, char** argv)
         static unsigned s_vel_calls = 0u;
         static bool s_switch_to_extraction = false;
         static bool s_exit_on_first = false;
+        static unsigned s_change_after_first = 0u;
         static float s_last_vel[3] = {0};
         static float s_min_vz = 0.0f;
         static unsigned s_move_calls = 0u;
@@ -3309,6 +3310,24 @@ int main(int argc, char** argv)
         struct CrashHooks {
             static void rem(void* em_root, uint32_t eid) {
                 if (em_root == (void*)g_factory_obj && eid != 0u) {
+                    if (eid == 0xE201u && s_change_after_first) {
+                        if (s_change_after_first == 1u) {
+                            int32_t extraction = HEAVY_EXTRACTION_BEHAVIOUR_ID;
+                            memcpy(g_bhv_rows, &extraction, 4u);
+                        } else if (s_change_after_first == 2u) {
+                            uint32_t disembarked = 0x7FFFu;
+                            memcpy(g_ride_rows + 8u, &disembarked, 4u);
+                        } else if (s_change_after_first == 3u || s_change_after_first == 5u) {
+                            uint64_t other_resource = s_change_after_first == 3u ? 1234u : g_seaf_soldier_hashes[0];
+                            memcpy(g_factory_obj + 0xF32F18u + 26u * 24u, &other_resource, 8u);
+                        } else if (s_change_after_first == 6u) {
+                            int32_t released = 7;
+                            memcpy(g_bhv_rows + 8u, &released, 4u);
+                        } else {
+                            g_mock_fail_passenger_read = 4;
+                        }
+                        s_change_after_first = 0;
+                    }
                     if (s_exit_on_first && eid == 0xE201u) {
                         s_exit_on_first = false;
                         HfStateEvent edge{};
@@ -3484,6 +3503,41 @@ int main(int argc, char** argv)
                       "W02: indeterminate passenger or ride descriptor cannot authorize cleanup");
                 memset(field, 0, sizeof bad);
                 g_mock_fail_passenger_read = 0;
+                memcpy(records, old_records, sizeof old_records);
+                memcpy(health, old_health, sizeof old_health);
+                memcpy(seats, old_seats, sizeof old_seats);
+                s_removed_count = 0;
+            }
+            /* A synchronous callback can change another seat without a mission exit.
+             * Keep that actor and both aliases intact until fresh confirmation. */
+            for (unsigned change = 1; change <= 6; ++change) {
+                memset(seats + 8, 0xFF, 16);
+                memcpy(seats + 8, old_seats + 4, 4);
+                s_change_after_first = change;
+                unsigned count = 0;
+                int done = HeavyKillSeatedLaatPassengers(g_fake_game, (uintptr_t)g_factory_obj,
+                                                         shuttle_eid, sres, spos, 0, &count);
+                CHECK(!s_change_after_first && count == 1 && s_removed_count == 1 &&
+                      s_removed_order[0] == 0xE201u,
+                      "W02: extraction, unloading, occupant replacement or uncertainty stops stale cleanup");
+                CHECK(!memcmp(seats + 4, old_seats + 4, 4) && !memcmp(seats + 8, old_seats + 4, 4) &&
+                      !memcmp(health + 0x1B8, old_health + 0x1B8, 0x1B8) &&
+                      !memcmp(records + 24 + 8, old_records + 24 + 8, 16),
+                      "W02: pending seat aliases, actor and health must survive the callback unchanged");
+                if (change == 5) CHECK(!done, "W02: a new eligible actor needs a fresh manifest");
+                if (change == 1 || change == 4 || change == 6) {
+                    CHECK(!done, "W02: no completion under extraction, new cargo release or unreadable ownership");
+                    g_mock_fail_passenger_read = 0;
+                    memcpy(g_bhv_rows, &bid, 4u);
+                    count = 0;
+                    done = HeavyKillSeatedLaatPassengers(g_fake_game, (uintptr_t)g_factory_obj,
+                                                         shuttle_eid, sres, spos, change == 6, &count);
+                    CHECK(done && count == 1 && s_removed_count == 2 && s_removed_order[1] == 0xE202u,
+                          "W02: safe retry resumes only the remaining passenger");
+                }
+                memcpy(g_bhv_rows + 8u, &bstg, 4u);
+                uint32_t aboard = 1u;
+                memcpy(g_ride_rows + 8, &aboard, 4u);
                 memcpy(records, old_records, sizeof old_records);
                 memcpy(health, old_health, sizeof old_health);
                 memcpy(seats, old_seats, sizeof old_seats);
@@ -3675,6 +3729,12 @@ int main(int argc, char** argv)
                 memcpy(g_passenger_rows+0x280u+7u*4u,extra_seats,sizeof extra_seats);
                 g_mock_fail_passenger_read = 0;
                 s_switch_to_extraction = true;
+                s_change_after_first = 4;
+                Tick(fake_mod, 0.05f, NULL);
+                CHECK(g_mock_fail_passenger_read == 4 && !g_tracked_laats[0].manifest_resolved &&
+                      s_removed_count == 1 && g_tracked_laats[0].manifest_cleared == 1,
+                      "W02: preserve partial progress while a callback leaves the roster unreadable");
+                g_mock_fail_passenger_read = 0;
                 Tick(fake_mod, 0.05f, NULL);
                 CHECK(!s_switch_to_extraction && s_removed_count==5u && g_tracked_laats[0].manifest_resolved &&
                       g_tracked_laats[0].manifest_cleared==5u && g_tracked_laats[0].state==HEAVY_LAAT_SLOT_CRASHING,
