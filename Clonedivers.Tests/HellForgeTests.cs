@@ -88,6 +88,25 @@ static class HellForgeTests
             check(status.LastFailure?.Contains("code 2") == true &&
                 CrashTriage.AnalyzeLastSession(install, status).Kind == CrashKind.UnexpectedCrash,
                 "malformed text in an unrelated message cannot hide the exit");
+
+            // A complete receipt also rechecks the rotating guard log every poll.
+            var complete = JsonSerializer.Serialize(new { runId = Path.GetFileName(run), gamePid = 21, exitCode = 0,
+                startedUtc = "2026-11-29T11:21:00Z", completedUtc = "2026-11-29T11:21:33Z" });
+            var logDir = Directory.CreateDirectory(Path.Combine(install, "userdata", "environment", "Local", "Clonedivers"));
+            var guard = Path.Combine(logDir.FullName, "clean-exit.log");
+            const string row = "2026-11-29T11:21:13Z pid=21 guard_intervention=0\r\n";
+            File.WriteAllText(guard, row);
+            var shortTail = BytesPerPoll(complete);
+            File.WriteAllText(guard, string.Concat(Enumerable.Repeat(row, CrashTriage.MaxLogTailBytes / row.Length + 1)));
+            var fullTail = BytesPerPoll(complete);
+            check(fullTail - shortTail < CrashTriage.MaxLogTailBytes,
+                $"guard tail allocations: {shortTail} one row, {fullTail} full tail bytes/poll");
+            File.AppendAllText(guard, "2026-11-29T11:21:33Z pid=21 guard_intervention=1");
+            check((await client.StatusAsync()).LastNotice == ForgeExitEvidence.AssistedMessage,
+                "appended guard decision at end of session is visible without a trailing newline");
+            File.WriteAllText(guard, "2026-11-29T11:21:13Z pid=021 guard_intervention=1\n" + row);
+            check((await client.StatusAsync()).LastNotice == null,
+                "replacement guard log ignores noncanonical PID and stale bytes from the longer read");
         }
         const string crash = "11:20:59.076 crash: c0000005 on thread 1 at helldivers2.exe+0xd3e4ac (0x1234)\n";
         const string quit = "11:20:59.076 crash: c0000005 on thread 1 at helldivers2.exe+0x626296 (0x1234)\n";

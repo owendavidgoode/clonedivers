@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -102,18 +103,29 @@ internal static class ForgeExitEvidence
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out time);
     }
 
-    static string ReadTail(string path)
+    static string ReadTail(string path) => ReadTail(path, static bytes => Encoding.UTF8.GetString(bytes));
+
+    // Consume the exact snapshot before returning the buffer. Status polling
+    // must see replacements and appends, even at an unchanged file length.
+    delegate T TailReader<T>(ReadOnlySpan<byte> bytes);
+    static T ReadTail<T>(string path, TailReader<T> parse)
     {
-        if (!File.Exists(path)) return "";
+        if (!File.Exists(path)) return parse([]);
         for (int attempt = 0; ; attempt++)
         {
             try
             {
                 using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                file.Seek(Math.Max(0, file.Length - CrashTriage.MaxLogTailBytes), SeekOrigin.Begin);
-                var bytes = new byte[Math.Min(file.Length - file.Position, CrashTriage.MaxLogTailBytes)];
-                file.ReadExactly(bytes);
-                return Encoding.UTF8.GetString(bytes);
+                var length = file.Length;
+                int count = (int)Math.Min(length, CrashTriage.MaxLogTailBytes);
+                file.Seek(length - count, SeekOrigin.Begin);
+                var bytes = ArrayPool<byte>.Shared.Rent(count);
+                try
+                {
+                    file.ReadExactly(bytes.AsSpan(0, count));
+                    return parse(bytes.AsSpan(0, count));
+                }
+                finally { ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
             }
             catch (IOException) when (attempt < 3) { Thread.Sleep(15 << attempt); }
         }
@@ -214,19 +226,42 @@ internal static class ForgeExitEvidence
         }
     }
 
-    static (bool Assisted, bool Fault) GuardFlags(string tail, int pid, DateTimeOffset start, DateTimeOffset end)
+    static (bool Assisted, bool Fault) GuardFlags(ReadOnlySpan<byte> bytes, int pid, DateTimeOffset start, DateTimeOffset end)
+    {
+        if (bytes.IsEmpty) return default;
+        // UTF-8 with replacement decoding produces at most one UTF-16 unit per byte.
+        var chars = ArrayPool<char>.Shared.Rent(bytes.Length);
+        try
+        {
+            var length = Encoding.UTF8.GetChars(bytes, chars);
+            return GuardFlags(chars.AsSpan(0, length), pid, start, end);
+        }
+        finally { ArrayPool<char>.Shared.Return(chars, clearArray: true); }
+    }
+
+    static (bool Assisted, bool Fault) GuardFlags(ReadOnlySpan<char> tail, int pid, DateTimeOffset start, DateTimeOffset end)
     {
         bool assisted = false, fault = false;
-        foreach (var line in tail.Split('\n'))
+        var owner = $"pid={pid}";
+        Span<Range> fields = stackalloc Range[3];
+        while (!tail.IsEmpty)
         {
-            var fields = line.Split(' ', 3);
-            if (fields.Length != 3 || fields[1] != $"pid={pid}" ||
-                !DateTimeOffset.TryParse(fields[0], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp)
+            var lf = tail.IndexOf('\n');
+            var line = lf < 0 ? tail : tail[..lf];
+            tail = lf < 0 ? default : tail[(lf + 1)..];
+            if (line.Split(fields, ' ') != 3 || !line[fields[1]].SequenceEqual(owner)) continue;
+            var message = line[fields[2]];
+            var intervention = message.Contains("guard_intervention=1", StringComparison.Ordinal) ||
+                message.Contains("TerminateProcess(", StringComparison.Ordinal);
+            var failure = message.Contains("teardown fault", StringComparison.Ordinal) ||
+                message.Contains("unhandled fault", StringComparison.Ordinal) ||
+                message.StartsWith("passed on: exception", StringComparison.Ordinal) ||
+                message.StartsWith("passed on: severe fault", StringComparison.Ordinal);
+            if ((!intervention && !failure) ||
+                !DateTimeOffset.TryParse(line[fields[0]], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp)
                 || stamp < start || stamp > end) continue;
-            if (fields[2].Contains("guard_intervention=1") || fields[2].Contains("TerminateProcess(")) assisted = true;
-            if (fields[2].Contains("teardown fault") || fields[2].Contains("unhandled fault") ||
-                fields[2].StartsWith("passed on: exception", StringComparison.Ordinal) ||
-                fields[2].StartsWith("passed on: severe fault", StringComparison.Ordinal)) fault = true;
+            assisted |= intervention;
+            fault |= failure;
         }
         return (assisted, fault);
     }
@@ -324,10 +359,9 @@ internal static class ForgeExitEvidence
             if (final == CrashTriage.HellForgeStopExitCode) assisted = true;
             void ReadGuard(string parent, string name)
             {
-                string tail;
-                try { tail = ReadTail(FileSafety.Child(parent, name)); }
+                (bool Assisted, bool Fault) flags;
+                try { flags = ReadTail(FileSafety.Child(parent, name), bytes => GuardFlags(bytes, pid, start, end)); }
                 catch (Exception err) when (Recoverable(err)) { return; }
-                var flags = GuardFlags(tail, pid, start, end);
                 assisted |= flags.Assisted;
                 fault |= flags.Fault;
             }
