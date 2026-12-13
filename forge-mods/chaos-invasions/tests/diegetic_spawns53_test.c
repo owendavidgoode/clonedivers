@@ -1660,7 +1660,9 @@ enum FitCase {
     FIT_BLOCKED, FIT_TRACKER, FIT_QUOTA, FIT_COOLDOWN, FIT_MIXED, FIT_STOCK, FIT_QUEUE, FIT_DEBT, FIT_MISSING,
     FIT_RECENT, FIT_EDGE, FIT_RESET, FIT_HEAVY_ONLY,
     FIT_EPOCH, FIT_HOST, FIT_PEER, FIT_ROOM, FIT_RATIO, FIT_BUSY,
-    FIT_SHORT, FIT_STALE, FIT_STAGGER, FIT_NOROOM, FIT_RECOVER, FIT_LOST, FIT_CACHE, FIT_LATE, FIT_LATE_STOCK, FIT_LATE_EPOCH, FIT_BOUND
+    FIT_SHORT, FIT_STALE, FIT_STAGGER, FIT_NOROOM, FIT_RECOVER, FIT_LOST, FIT_CACHE, FIT_LATE, FIT_LATE_STOCK, FIT_LATE_EPOCH, FIT_BOUND,
+    FIT_FINAL_ROOM, FIT_FINAL_RATIO, FIT_FINAL_TIME, FIT_FINAL_ROLE, FIT_FINAL_SERVICE, FIT_FINAL_EPOCH,
+    FIT_FINAL_STAGGER, FIT_FINAL_QUEUE, FIT_FINAL_RECOVER, FIT_FINAL_QUOTA, FIT_FINAL_GRACE
 };
 static int fit_change;
 static unsigned fit_lookups;
@@ -1670,6 +1672,23 @@ static const uint8_t* FitMountTable(uint64_t unit)
     if (fit_change==FIT_LOST && fit_lookups>6) return NULL;
     if (fit_change==FIT_LATE && fit_lookups>(config.mission_budget==16 ? 16u : 18u)) return NULL;
     if (fit_change==FIT_LATE_EPOCH && fit_lookups==19) ++g_mission_epoch;
+    if (fit_lookups==(config.mission_budget==26 ? 19u : 17u)) {
+        if (fit_change==FIT_FINAL_ROOM) config.mission_budget=13;
+        if (fit_change==FIT_FINAL_RATIO) Ratio41View(80,37,0);
+        if (fit_change==FIT_FINAL_GRACE) g_d12_ground_grace.until=clock_state.age+30;
+        if (fit_change==FIT_FINAL_TIME) clock_state.age-=1.0;
+        if (fit_change==FIT_FINAL_ROLE) role=HF_SESSION_HOST;
+        if (fit_change==FIT_FINAL_SERVICE) g_last_faction_diegetic_age[1]=clock_state.age;
+        if (fit_change==FIT_FINAL_EPOCH) ++g_mission_epoch;
+        if (fit_change==FIT_FINAL_STAGGER) g_last_chaos_transport_age=clock_state.age;
+        if (fit_change==FIT_FINAL_RECOVER) config.mission_budget=20;
+        if (fit_change==FIT_FINAL_QUOTA) Ratio41View(80,35,0);
+        if (fit_change==FIT_FINAL_QUEUE) {
+            uintptr_t em=0;
+            CHECK(ReadPtr((uintptr_t)g_arena_game+CHAOS_ENCOUNTER_RVA,&em));
+            WriteU32(em+0x918u,6u);
+        }
+    }
     return MockMountTable53(unit);
 }
 static float* ChangeFitAnchor(void* em, float out[3], const float in[3], int radius)
@@ -1723,7 +1742,33 @@ static void TestSingleWarpFit(void)
         {FIT_BUSY,26,12,0,0,0,10}, {FIT_RATIO,26,12,0,0,0,11},
         {FIT_HOST,26,12,0,0,0,10}, {FIT_PEER,26,12,0,0,0,11},
         {FIT_LATE,26,12,0,0,10,10}, {FIT_SHORT,16,12,0,0,0,11},
-        {FIT_LATE_STOCK,16,12,0,0,11,11}, {FIT_BOUND,26,12,0,0,6,10}
+        {FIT_LATE_STOCK,16,12,0,0,11,11}, {FIT_BOUND,26,12,0,0,6,10},
+        /* A fresh surge clipped to 6..9 has room for exactly one dry four.
+         * Keep direct small orders and previously legal sources unchanged. */
+        {FIT_AUTO,14,12,1,4,0,6}, {FIT_AUTO,15,14,1,4,0,7},
+        {FIT_AUTO,18,17,1,4,0,8}, {FIT_AUTO,19,18,1,4,0,9},
+        {FIT_MIXED,16,12,1,4,0,7}, {FIT_EDGE,16,12,1,4,0,8},
+        {FIT_AUTO,20,12,1,6,0,6}, {FIT_AUTO,13,12,0,0,0,7},
+        {FIT_AUTO,16,6}, {FIT_AUTO,16,9}, {FIT_AUTO,16,19,0,0,0,8},
+        {FIT_RECENT,16,12,0,0,0,6}, {FIT_RESET,16,12,0,0,0,6},
+        {FIT_ORDER,16,12,0,0,0,7}, {FIT_TIMER,16,12,0,0,0,7},
+        {FIT_PAIR,16,12,0,0,0,7}, {FIT_COOLDOWN,16,12,0,0,0,7},
+        {FIT_LATE,16,12,0,0,8,8}, {FIT_BOUND,16,12,0,0,6,9},
+        {FIT_HOST,16,12,0,0,0,6}, {FIT_PEER,16,12,0,0,0,7},
+        {FIT_SHORT,16,12,0,0,0,8}, {FIT_RECOVER,16,12,0,0,0,9},
+        {FIT_BUSY,16,12,0,0,0,7}, {FIT_STAGGER,16,12,0,0,0,6},
+        {FIT_EPOCH,16,12,0,0,0,7}, {FIT_STALE,16,12,0,0,0,8},
+        {FIT_NOROOM,16,12,0,0,0,9}, {FIT_CACHE,16,12,0,0,0,6},
+        {FIT_FINAL_ROOM,16,12,0,0,0,7}, {FIT_FINAL_RATIO,16,12,0,0,0,7},
+        {FIT_FINAL_TIME,16,12,0,0,0,7}, {FIT_FINAL_ROLE,16,12,0,0,0,7},
+        {FIT_FINAL_SERVICE,16,12,0,0,0,7}, {FIT_FINAL_EPOCH,16,12,0,0,0,7},
+        /* Recheck earlier four- and six-seat fits at final mount as well. */
+        {FIT_FINAL_ROOM,16,12}, {FIT_FINAL_RATIO,16,12},
+        {FIT_FINAL_TIME,16,12}, {FIT_FINAL_SERVICE,16,12},
+        {FIT_FINAL_ROOM,26,12}, {FIT_FINAL_RATIO,26,12}, {FIT_FINAL_TIME,26,12},
+        {FIT_FINAL_STAGGER,16,12,0,0,0,8}, {FIT_FINAL_QUEUE,16,12,0,0,0,7},
+        {FIT_FINAL_RECOVER,16,12,0,0,0,8}, {FIT_FINAL_QUOTA,16,12,0,0,0,7},
+        {FIT_FINAL_GRACE,16,12,0,0,0,7}
     };
     int mismatches=0;
     uint32_t single_draw=0, dry_draw=0;
@@ -1742,6 +1787,10 @@ static void TestSingleWarpFit(void)
         g_fire_sync_transport_onspawn=1;
         float players[2][3]={{100,200,10},{101,201,10}};
         clock_state.age=60.039;
+        if (cases[i].entitlement>=6 && cases[i].entitlement<=9) {
+            clock_state.age=131.0;
+            CHECK(!ChaosD12GroundGraceActive(game));
+        }
         g_last_chaos_transport_age=g_last_faction_transport_age[f]=-1000.0;
         g_last_faction_diegetic_age[f]=-1000.0;
         Ratio41View(g_native_faction==0?80:0,g_native_faction==1?80:0,g_native_faction==2?80:0);
@@ -1778,7 +1827,7 @@ static void TestSingleWarpFit(void)
             table[0]=CHAOS_ENTITY_WARPSHIP;
             g_test_enemy_cache64=table;
         }
-        if (k>=FIT_LATE && k!=FIT_BOUND) {
+        if (k>=FIT_LATE && k<=FIT_LATE_EPOCH) {
             SeedEntityWithTransform53(4u,6202u,0x7DF314C744F0D935ULL,245,200,10);
             g_em_snap.valid=0;
             ChaosRefreshEmSnapshot(game,clock_state.age);
@@ -1808,6 +1857,7 @@ static void TestSingleWarpFit(void)
         if (ships!=cases[i].ships || troops!=cases[i].mounted || g_spawn_queue.count!=cases[i].queued ||
             n!=(k==FIT_VARIETY?0:cases[i].mounted)+cases[i].queued || g_tracker.reserved[f]!=cases[i].mounted ||
             g_d12_mission_issued!=cases[i].mounted || g_d12_cargo_calls[f]!=ships) ++mismatches;
+        if (k>=FIT_FINAL_ROOM && fit_lookups<(cases[i].room==26 ? 19u : 17u)) ++mismatches;
         if (k==FIT_AUTO && cases[i].count==6) single_draw=g_prng_state;
         if (k==FIT_AUTO && cases[i].count==4) dry_draw=g_prng_state;
         if (k==FIT_MIXED || (k==FIT_AUTO && ships==1 && cases[i].count>=12))

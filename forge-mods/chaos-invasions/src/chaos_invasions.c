@@ -4418,6 +4418,29 @@ static int ChaosDryWarpWindow(void)
            (last == -1000.0 || (last >= 0.0 && clock_state.age-last >= CHAOS_DIEGETIC_DRY_SPELL_S));
 }
 
+/* Placement and manifest validation can both invalidate a provisional
+ * one-hull fit. No hull, passengers or drop zone have been booked yet. */
+static int ChaosWarpFitCurrent(uintptr_t gbase, uintptr_t director, uintptr_t em, uint32_t max_q,
+                               uint32_t epoch, int seats, int quota, double age, double last_transport)
+{
+    if (clock_state.age!=age || last_transport!=g_last_chaos_transport_age ||
+        g_native_faction!=CHAOS_BOTS || !ChaosSpareEscortScope(gbase,CHAOS_SQUIDS,epoch) ||
+        g_d12_cargo_calls[CHAOS_SQUIDS] || ChaosActiveGlobalCargoCalls()>=CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS ||
+        (seats<6 && !ChaosDryWarpWindow()) || ReadU32(em + 0x918u,max_q)>=max_q) return 0;
+    const double last=g_last_faction_transport_age[CHAOS_SQUIDS];
+    if (!(last==-1000.0 || (last>=0.0 && age-last>=CHAOS_D12_CW_TRANSPORT_CD_S)) ||
+        !(last_transport==-1000.0 || (last_transport>=0.0 &&
+          age-last_transport>=CHAOS_D12_CW_TRANSPORT_GLOBAL_STAGGER_S))) return 0;
+    /* Check quota independently of the physical room for this hull. */
+    int allowed=ChaosPeekD12FactionRoom(gbase,0,CHAOS_SQUIDS,12);
+    if (allowed<seats || (quota<10 && allowed!=quota)) return 0;
+    CdObservedRoom check={0};
+    int room=D12MeasuredRoom(gbase,director,CHAOS_SQUIDS,&check);
+    if (check.status!=CD_P_COMPLETE || room<3*seats+2 || (seats<6 && room>=3*6+2)) return 0;
+    if (quota<10 && (ChaosD12GroundGraceActive(gbase) || !ChaosNoWarpFallbackCandidate())) return 0;
+    return epoch==g_mission_epoch;
+}
+
 static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                                             int faction, int diff, int requested_count,
                                             const int* explicit_rows, uint8_t native_variety,
@@ -4701,6 +4724,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
     }
 
     int fit_warp_seats = 0;
+    const double fit_age = clock_state.age;
     const double previous_transport = g_last_chaos_transport_age;
     if (observe_owned && can_transport) {
         int want_ships = (!native_variety && peek_sq >= 10 && q_transports + 1u < max_q_transports) ? 2 : 1;
@@ -4724,9 +4748,12 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             if (remaining<required && why.status==CD_P_COMPLETE &&
                 (remaining>=3*6+2 || (remaining>=3*CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH+2 &&
                  first_mountable_row<6 && ChaosDryWarpWindow())) &&
-                /* The solo surge starts at 12..18 but its quota can trim the
-                 * two-hull request to ten or eleven before pricing. */
-                want_ships==2 && sq>=12 && est_troops>=10 && !extra_escort && !has_remote_peers &&
+                /* A surge can price as two hulls, or one when quota is
+                 * 6..9. In the latter case remaining<required implies <20. */
+                surge_epoch && sq>=12 && !extra_escort && !has_remote_peers &&
+                ((want_ships==2 && est_troops>=10) ||
+                 (want_ships==1 && sq<=18 && peek_sq>=6 && peek_sq<=9 &&
+                  !g_d12_cargo_calls[faction] && clock_state.age>=CHAOS_DIEGETIC_DRY_SPELL_S)) &&
                 faction==CHAOS_SQUIDS && g_native_faction==CHAOS_BOTS &&
                 ChaosSpareEscortScope(gbase,faction,surge_epoch) &&
                 (est_troops==12 || ChaosNoWarpFallbackCandidate())) {
@@ -4770,19 +4797,9 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             admitted = D12RatioAdmission(gbase, faction, admitted);
             if (admitted <= 0) return 0;
         }
-        if (fit_warp_seats) {
-            /* Placement can cross a mission boundary or consume the last slot. */
-            CdObservedRoom check={0};
-            if (admitted != fit_warp_seats || g_native_faction != CHAOS_BOTS ||
-                (fit_warp_seats < 6 && (!ChaosDryWarpWindow() || previous_transport != g_last_chaos_transport_age)) ||
-                !ChaosSpareEscortScope(gbase,faction,surge_epoch) ||
-                g_d12_cargo_calls[faction] || ChaosActiveGlobalCargoCalls() >= CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS ||
-                ReadU32(em + 0x918u, max_q_transports) >= max_q_transports ||
-                surge_epoch!=g_mission_epoch) return 0;
-            int fresh_room=D12MeasuredRoom(gbase,director,faction,&check);
-            if (check.status!=CD_P_COMPLETE || fresh_room<3*fit_warp_seats+2 ||
-                (fit_warp_seats<6 && fresh_room>=3*6+2)) return 0;
-        }
+        if (fit_warp_seats && (admitted != fit_warp_seats ||
+            !ChaosWarpFitCurrent(gbase,director,em,max_q_transports,surge_epoch,fit_warp_seats,
+                                 peek_sq,fit_age,previous_transport))) return 0;
 
         int exact_manifest = fit_warp_seats == CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
         int picked_rows[32] = {0}, private_rows[32] = {0};
@@ -4941,8 +4958,9 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             }
 
             /* The final mount/cache checks can outlive the owning surge. */
-            if (fit_warp_seats && (g_native_faction!=CHAOS_BOTS ||
-                !ChaosSpareEscortScope(gbase,faction,surge_epoch))) {
+            if (fit_warp_seats &&
+                !ChaosWarpFitCurrent(gbase,director,em,max_q_transports,surge_epoch,fit_warp_seats,
+                                     peek_sq,fit_age,previous_transport)) {
                 g_tls_transport_init = previous_init;
                 return 0;
             }
