@@ -587,6 +587,40 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
         { 0x130F2257u, "DEMOCRACY SPACE STATION" },
         { 0x19573AB4u, "EAGLE STORM" },
     };
+    /* A newer provider below Forge Credits may be missing, damaged or
+     * valid. Do not resurrect old Clones dialogue on an unreadable winner. */
+    char newer[MAX_PATH];
+    snprintf(newer, sizeof newer, "%s\\9ba626afa44a3aa3.patch_80", fixture_dir);
+    CHECK(WriteSyntheticTextPatch(newer, NULL, 0, 0) == 0, "wrote unrelated patch");
+    CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0 && rep.pack_patch_index == 38 &&
+          rep.mode == SW_LOC_MODE_CLONES, "absent table still falls through to the current pack");
+    SwLocFreeTable(&tbl);
+
+    CHECK(WriteSyntheticTextPatch(newer, empire_ui, 4u, 1) == 0, "wrote newer Empire provider");
+    FILE* broken = fopen(newer, "r+b");
+    CHECK(broken != NULL, "can damage synthetic TEXT extent");
+    if (broken) {
+        const uint32_t invalid_size = 8;
+        CHECK(fseek(broken, 72 + 32 + 56, SEEK_SET) == 0 &&
+              fwrite(&invalid_size, sizeof invalid_size, 1, broken) == 1, "truncated winning TEXT row");
+        fclose(broken);
+    }
+    CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == -1 && rep.status == SW_LOC_ERROR,
+          "unreadable winner under Forge Credits blocks the stale pack");
+    CHECK(!SwLocLookup(&tbl, 0x682C08BAu), "no stale radio caption on failure");
+    CHECK(!SwLocLookup(&tbl, SW_LOC_MODE_PROBE_ID) && tbl.count == 0, "no stale mode text on failure");
+    SwLocFreeTable(&tbl);
+
+    CHECK(WriteSyntheticTextPatch(newer, empire_ui, 4u, 1) == 0, "restored newer Empire provider");
+    CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0 && rep.pack_patch_index == 80 &&
+          rep.mode == SW_LOC_MODE_EMPIRE && !SwLocLookup(&tbl, SW_LOC_WARBOND_LOCKED_ID),
+          "repaired Empire pack wins without replacing the protected page text");
+    const char* recovered = SwLocLookup(&tbl, 0x682C08BAu);
+    CHECK(recovered && !strcmp(recovered, "{0.00->1.90}Trooper lost. Sending replacement."),
+          "recovered Empire provider selects Empire dialogue");
+    SwLocFreeTable(&tbl);
+    CHECK(DeleteFileA(newer), "removed newer synthetic patch");
+
     CHECK(WriteSyntheticTextPatch(p_pack, empire_ui, 4u, 1) == 0, "wrote EmpireDivers patch_38");
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers clobbered loads diff + curated");

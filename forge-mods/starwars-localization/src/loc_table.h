@@ -938,6 +938,17 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
             SwRawTextView cand;
             memset(&cand, 0, sizeof cand);
             int rc = SwLocReadNamedTextFromPatch(list[i].path, target_nh, &cand);
+            /* Only an absent table permits falling back to an older pack.
+             * A read error leaves the winning localization undetermined. */
+            if (rc < 0) {
+                for (uint32_t m = 0; m < matched_pairs; ++m) SwLocFreeView(&matched_packs[m]);
+                free(matched_packs);
+                free(matched_bases);
+                SwLocFreeSet(&base_set);
+                free(list);
+                report->status = SW_LOC_ERROR;
+                return -1;
+            }
             if (rc == 1) {
                 if (!SwLocViewHasForgeCredits(&cand)) {
                     matched_packs[matched_pairs] = cand;
