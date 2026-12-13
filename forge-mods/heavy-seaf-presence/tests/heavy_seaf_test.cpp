@@ -607,7 +607,7 @@ static void verify_slow_first_ring()
             cur.BeginTurn(1,1,1,0,116u,true);
             cur.regular_at=hint;
             for (cur.next=1;cur.next<=6u;++cur.next)
-                cur.MissedLeadCenter(early ? 33334u : HEAVY_SITE_TURN_US);
+                cur.MissedLeadSite(early ? 33334u : HEAVY_SITE_TURN_US);
             bool seen[165]={};
             bool exact=true;
             for (cur.next=0;cur.next<165u;++cur.next) {
@@ -627,7 +627,7 @@ static void verify_slow_first_ring()
         if (mode==5u) cur.provisional_used=true;
         for (cur.next=1;cur.next<=6u;++cur.next) {
             if (mode==1u && cur.next==3u) continue;
-            cur.MissedLeadCenter(mode==0u && cur.next==3u ? HEAVY_SITE_TURN_US-1u : HEAVY_SITE_TURN_US);
+            cur.MissedLeadSite(mode==0u && cur.next==3u ? HEAVY_SITE_TURN_US-1u : HEAVY_SITE_TURN_US);
         }
         cur.next=6;
         CHECK(cur.Ordinal()==6u,"only an eligible full prefix moves raised sites");
@@ -724,7 +724,7 @@ static void verify_expensive_lead_center()
         c.next=j==4 ? 2u : 1u;
         c.provisional_used=j==5;
         c.regular_at=5u;
-        c.MissedLeadCenter(j==6 ? 33333u : 33334u);
+        c.MissedLeadSite(j==6 ? 33333u : 33334u);
         CHECK(c.Ordinal()==(j ? c.next : 5u) && c.regular_at==(j ? 5u : 1u),
               "only a slow, fresh wide leader at the first point moves the prior check");
         c.BeginTurn(2,10,21,0,116u,true);

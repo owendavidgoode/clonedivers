@@ -1069,7 +1069,7 @@ static HeavySiteCursor g_wave_plan;
 static HeavySiteCursor g_manual_plan;
 
 // One scheduling hint for the next automatic leader only. No terrain,
-// coordinates or engine objects survive. Every point stays in order.
+// coordinates or engine objects survive. All candidate points remain available.
 struct HeavyLeadTiming {
     uint32_t owner, character;
     unsigned ordinal;
@@ -2000,7 +2000,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
             if (!separate && cw_rings && !beacon && !sample.invalid && HeavySiteFrequency()) {
                 const uint64_t elapsed_us = HeavySiteUs(after - before, HeavySiteFrequency());
                 if (squad > 0) plan.MissedFollowup(elapsed_us, !found);
-                else if (!found) plan.MissedLeadCenter(elapsed_us);
+                else if (!found) plan.MissedLeadSite(elapsed_us);
             }
             if (survey && (plan.next + 1u >= plan.limit || plan.next == plan.regular_at)) return HEAVY_SITE_DEFER;
             if (separate) ok = 1;

@@ -135,7 +135,7 @@ struct HeavySiteCursor {
     // One slow empty center can be followed by four more expensive misses
     // at the same XY. Give the nearest low neighbour one turn ahead of
     // those heights. Even an isolated raised center waits only one probe.
-    void MissedLeadCenter(uint64_t us) {
+    void MissedLeadSite(uint64_t us) {
         if (limit != 165u || squad != 0 || type != 116u || provisional_used) return;
         if (next <= 6u && next == slow_lead_prefix + 1u && us >= HEAVY_SITE_TURN_US) {
             ++slow_lead_prefix;
