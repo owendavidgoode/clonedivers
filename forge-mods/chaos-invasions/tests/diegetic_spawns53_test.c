@@ -884,21 +884,16 @@ static void TestBugBreach4SlotCoalescing53(void)
 /* -------------------------------------------------------------------------------------------------
  * 3. CIS Dropship (+4.2s) & Squid Warp Ship (+3.8s) Touchdown Escort + Shoot-Down Cancellation
  * ------------------------------------------------------------------------------------------------- */
-static void TestTouchdownEscortAndShootDownCancellation53(void)
+static void InitDropFixture79(HfApi* api)
 {
-    const HfApi* saved = hf;
-    const HfApi* saved_own_api = ownership_test_api;
     InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 12u);
     ResetMockCountersAndModState();
     FullAliasSetup(CHAOS_BUGS);
-    HfApi cap_api = *hf;
-    cap_api.log = CaptureLog53;
-    cap_api.spawn_explosion = MockSpawnExplosion;
-    hf = &cap_api;
-    ownership_test_api = &cap_api;
-
-    uintptr_t game = (uintptr_t)g_arena_game;
-    uintptr_t director = (uintptr_t)g_director_mem;
+    *api = *hf;
+    api->log = CaptureLog53;
+    api->spawn_explosion = MockSpawnExplosion;
+    hf = api;
+    ownership_test_api = api;
     role = HF_SESSION_HOST;
     game_state = HF_STATE_MISSION;
     landed = 1u;
@@ -908,7 +903,83 @@ static void TestTouchdownEscortAndShootDownCancellation53(void)
     g_fire_sync_transport_onspawn = 1;
     g_bot_smoke_resident = 1;
     g_em_snap.valid = 0;
-    ChaosRefreshEmSnapshot(game, 500.0);
+    ChaosRefreshEmSnapshot((uintptr_t)g_arena_game, 500.0);
+}
+
+static int replace_director79;
+static void RetireTransport79(void* em, uint32_t eid, const uint32_t* roles, uint32_t count,
+                              const float pos[3], float spacing, const float drop[3],
+                              const float target[3], uint64_t ship)
+{
+    MockSpawnTransport(em, eid, roles, count, pos, spacing, drop, target, ship);
+    ResetMissionState();
+    if (replace_director79) {
+        /* A new owner published its own pair before the older call returned. */
+        WriteU32((uintptr_t)g_director_mem + 0x518BCu, CHAOS_NATIVE_SQUIDS_BIT);
+        WriteU64((uintptr_t)g_director_mem + 0x660u, (uintptr_t)g_arena_game);
+    }
+}
+
+static void TestRetiredDispatch79(void)
+{
+    const HfApi* saved = hf;
+    const HfApi* saved_own_api = ownership_test_api;
+    HfApi api;
+    unsigned failed = 0;
+    for (int point = 0; point < 3; ++point) {
+        InitDropFixture79(&api);
+        uintptr_t game = (uintptr_t)g_arena_game;
+        uintptr_t dir = (uintptr_t)g_director_mem;
+        clock_state.age = 500.0;
+        g_last_chaos_transport_age = g_last_faction_transport_age[CHAOS_BOTS] = -1000.0;
+        unsigned epoch = g_mission_epoch, before = g_transport_calls;
+        uint32_t mask = ReadU32(dir + 0x518BCu, 0u);
+        uintptr_t roster = 0, after = 0;
+        CHECK(ReadPtr(dir + 0x660u, &roster));
+        replace_director79 = point == 2;
+        if (point == 0) {
+            nested_delay = 0;
+            g_nested_payload = ResetMissionState;
+        } else {
+            g_mock.spawn_transport = RetireTransport79;
+        }
+        float anchor[3] = {210, 200, 12}, target[3] = {100, 200, 10};
+        int mixed[8] = {0, 1, 2, 3, 6, 7, 8, 9};
+        int sent = ChaosDispatchDiegeticPlatoonCore(game, dir, CHAOS_BOTS, 12, 8,
+                          mixed, 0u, NULL, NULL, 0, anchor, target, 0, 0);
+        CHECK(!g_nested_payload && g_mission_epoch != epoch);
+        if (replace_director79) {
+            mask = CHAOS_NATIVE_SQUIDS_BIT;
+            roster = game;
+        }
+        int kept = ReadU32(dir + 0x518BCu, 0u) == mask &&
+                   ReadPtr(dir + 0x660u, &after) && after == roster;
+        fprintf(stderr, "LAUNCH79 point=%d calls=%u sent=%d escorts=%u booked=%u scope=%d\n",
+                point, g_transport_calls - before, sent, g_spawn_queue.count,
+                g_delivery_stats.via_transport, kept);
+        failed += !kept || sent || g_transport_calls - before != (unsigned)(point != 0) ||
+                  g_spawn_queue.count || g_wave_seq || g_has_last_wave_anchor ||
+                  g_delivery_stats.via_transport || g_tracker.reserved[CHAOS_BOTS] ||
+                  g_pending.active || g_tls_transport_init.active;
+        g_test_ship_meta = TestDefaultShipMeta;
+        g_test_mount_table = TestDefaultMountTable;
+        g_mock.spawn_transport = MockSpawnTransport;
+        memset(&g_owned_alias, 0, sizeof g_owned_alias);
+        ownership_test_api = saved_own_api;
+        hf = saved;
+        ResetMissionState();
+    }
+    CHECK(failed == 0);
+}
+
+static void TestTouchdownEscortAndShootDownCancellation53(void)
+{
+    const HfApi* saved = hf;
+    const HfApi* saved_own_api = ownership_test_api;
+    HfApi cap_api;
+    InitDropFixture79(&cap_api);
+    uintptr_t game = (uintptr_t)g_arena_game;
+    uintptr_t director = (uintptr_t)g_director_mem;
 
     float anch[3] = {210.0f, 200.0f, 12.0f};
     float tgt[3]  = {100.0f, 200.0f, 10.0f};
@@ -1429,6 +1500,7 @@ int main(void)
     TestForeignSurge76();
     TestBugBreach4SlotCoalescing53();
     TestTouchdownEscortAndShootDownCancellation53();
+    TestRetiredDispatch79();
     TestSeafPelicanPassengerHookPassthrough53();
     TestPhysicalOutpostAndTelemetry53();
     TestSoloBotOutpost78();

@@ -4687,6 +4687,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
 
             uint32_t roles[6] = {0};
             int idxs[6] = {0};
+            const uint32_t launch_epoch = g_mission_epoch;
             ChaosTransportInit previous_init = g_tls_transport_init;
             memset(&g_tls_transport_init, 0, sizeof g_tls_transport_init);
             g_tls_transport_init.cargo_faction = cargo_faction;
@@ -4766,6 +4767,11 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 memcpy(g_pending.target, lz_target, 12);
                 if (faction == CHAOS_BOTS && g_bot_smoke_resident && hf && hf->spawn_explosion) {
                     ChaosAutoPayload(1, 0, 0, 0, CHAOS_EXPLOSION_G3_SMOKE, lz_anchor, NULL, "bot-drop-smoke");
+                    /* Smoke can synchronously retire the wave and its zone. */
+                    if (launch_epoch != g_mission_epoch) {
+                        memset(&g_tls_transport_init, 0, sizeof g_tls_transport_init);
+                        return 0;
+                    }
                 }
             } else {
                 g_pending.squad_size += ship_n;
@@ -4814,9 +4820,21 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                                drop_pt, lz_target, ship_hash);
             int hook_patched = g_tls_transport_init.patched;
             uint32_t tls_ship_eid = g_tls_transport_init.spawned_ship_eid;
-            g_tls_transport_init = previous_init;
+            int retired = launch_epoch != g_mission_epoch;
+            if (retired) {
+                /* A synchronous mission boundary can also replace the director.
+                 * Undo only a still-owned scope. New bookings belong to the next mission. */
+                uintptr_t current = 0, roster = 0;
+                memset(&g_tls_transport_init, 0, sizeof g_tls_transport_init);
+                if (!ReadPtr(gbase + CHAOS_DIRECTOR_RVA, &current) || current != director ||
+                    ReadU32(current + 0x518BCu, 0u) != scoped_mask ||
+                    !ReadPtr(current + 0x660u, &roster) || roster != scoped_roster) return 0;
+            } else {
+                g_tls_transport_init = previous_init;
+            }
             WriteU64(director + 0x660u, (uint64_t)orig_dir_roster);
             WriteU32(director + 0x518BCu, orig_dir_faction);
+            if (retired) return 0;
 
             if (hook_patched) cargo_patched_any = 1;
             if (faction != g_native_faction) {
