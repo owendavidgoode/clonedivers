@@ -22,7 +22,7 @@ local mod = hf.hellforge_lua_mod('clonedivers.cis-fleet')
 if mod == nil then return true end
 
 local state = {
-    revision = '0.3.9',
+    revision = '0.3.10',
     status = 'waiting',
     units = {},
     count = 0,

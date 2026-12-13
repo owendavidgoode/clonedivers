@@ -355,7 +355,7 @@ static int AttachToActiveChaosBugBreachEx(uintptr_t gbase, int diff, int count,
     return added;
 }
 
-static int AttachToActiveChaosBugBreach(uintptr_t gbase, int diff, int count,
+static inline int AttachToActiveChaosBugBreach(uintptr_t gbase, int diff, int count,
                                         const float desired_anchor[3], const float target[3], uint8_t overflow)
 {
     return AttachToActiveChaosBugBreachEx(gbase, diff, count, desired_anchor, target,
@@ -460,7 +460,7 @@ static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
                                      dry_epoch, NULL);
 }
 
-static int OpenChaosBugBreach(uintptr_t gbase, int diff, int count,
+static inline int OpenChaosBugBreach(uintptr_t gbase, int diff, int count,
                               const float anchor[3], const float target[3], uint8_t overflow)
 {
     return OpenChaosBugBreachEx(gbase, diff, count, anchor, target, overflow, 0, "direct", 0);

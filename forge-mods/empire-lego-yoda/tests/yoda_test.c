@@ -718,7 +718,7 @@ int wmain(int argc, wchar_t** argv)
         CHECK(visualCount == YODA_BUILTIN_VISUALS);
     }
 
-    /* 0.2.7 Stormtrooper Salute pose detector & optional drop-in WAV tests */
+    /* 0.2.8 Stormtrooper Salute pose detector & optional drop-in WAV tests */
     RunSaluteTests(argv[2]);
 
     const wchar_t* optLiveDir = _wgetenv(L"YODA_TEST_LIVE_MOD_DIR");
@@ -729,6 +729,6 @@ int wmain(int argc, wchar_t** argv)
     }
 
     free((void*)game);
-    printf("PASS: %d checks; 0.2.7 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
+    printf("PASS: %d checks; 0.2.8 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
     return 0;
 }

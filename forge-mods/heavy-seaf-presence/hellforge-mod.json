@@ -2,8 +2,8 @@
   "format": 1,
   "id": "local.heavy-seaf-presence",
   "name": "Heavy SEAF Presence Everywhere",
-  "version": "1.2.0-clonedivers.34",
-  "description": "Heavy SEAF Presence 1.2.0-clonedivers.34 for build 25480438 and SDK 20. Three SEAF transport cohorts check alternate landing sites after slow probes. Departure checks protect passengers during unload and confirm empty seats before scripted takeoff loss.",
+  "version": "1.2.0-clonedivers.35",
+  "description": "Heavy SEAF Presence 1.2.0-clonedivers.35 for build 25480438 and SDK 20. Three SEAF transport cohorts check alternate landing sites after slow probes, retain over-budget terrain timing logs past the routine sample cap, and confirm empty seats before scripted takeoff loss.",
   "gameplay": true,
   "code": {
     "dll": "heavy_seaf_presence.dll",

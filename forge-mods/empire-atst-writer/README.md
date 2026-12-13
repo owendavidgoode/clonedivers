@@ -1,10 +1,10 @@
-# Empire AT-ST Film-Scale Leaf Writer (`clonedivers.empire-atst-writer` v0.2.10)
+# Empire AT-ST Film-Scale Leaf Writer (`clonedivers.empire-atst-writer` v0.2.11)
 
-## Rider visibility
+## Pilot pose recovery and rider visibility
 
-The pilot's lower body is hidden only while the same walker still owns the seat. Dismount, retirement and a replacement reusing a handle now discard stale hide decisions without changing a second rider.
+A transient invalid parent transform on a paused, still-attached walker pilot preserves the verified base pose so subsequent valid frames and clean dismounts restore cab masks and zero residual Z offset. The pilot's lower body is hidden only while the same walker still owns the seat. Dismount, retirement and a replacement reusing a handle now discard stale hide decisions without changing a second rider.
 
-`clonedivers.empire-atst-writer` (`0.2.10`) is a visual-only HellForge SDK-16+ native C leaf writer, digitigrade leg joint solver, chin/cheek ordnance mount & cab pilot seat controller for Helldivers 2 build `25480438` (`gameplay: false`, `coop: per-player`).
+`clonedivers.empire-atst-writer` (`0.2.11`) is a visual-only HellForge SDK-16+ native C leaf writer, digitigrade leg joint solver, chin/cheek ordnance mount & cab pilot seat controller for Helldivers 2 build `25480438` (`gameplay: false`, `coop: per-player`).
 
 ## Changes in 0.2.9
 

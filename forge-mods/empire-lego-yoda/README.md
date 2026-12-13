@@ -1,10 +1,12 @@
-# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.2.7`)
+# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.2.8`)
+
+Version 0.2.8 clears death-cue eligibility when an intermediate lifecycle poll observes a different positive avatar mapped to the local network ID.
 
 Version 0.2.7 requires a new living observation after a confirmed change of local player or avatar. If the same player’s network mapping is briefly unavailable while a death is confirmed, the cue can still retry inside its existing time limit.
 
 Version 0.2.6 checks the current outfit again on death. It skips the cue if the entry was replaced, duplicated or removed. Offline packaging now checks the archive before replacing the last complete copy.
 
-Offline native mod (`v0.2.7`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
+Offline native mod (`v0.2.8`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
 Client only (`gameplay: false`, `coop: per-player`); no Lua loader, engine audio hooks, or memory writes.
 
 ## Features

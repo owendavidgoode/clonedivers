@@ -1,4 +1,6 @@
-# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.9)
+# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.10)
+
+After confirmed bridge travel, sparse live-camera censuses receive a three-second grace period before falling back to ordinary formation creation, and six live-camera seconds cap recovery across intermittent reference readings.
 
 Fleet cleanup now retries one interrupted world lookup during a transition or
 shutdown. If the world has gone away or its identity remains uncertain, cleanup

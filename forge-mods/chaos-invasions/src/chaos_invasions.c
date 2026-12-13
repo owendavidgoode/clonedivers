@@ -6789,6 +6789,7 @@ static int FindTheaterRingAnchor(uintptr_t gbase, const float (*players)[3], int
     return 0;
 }
 
+#ifdef CHAOS_UNIT_TEST
 static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t flags,
                                    const float anchor[3], const float target[3], uint8_t is_wave_overflow)
 {
@@ -6802,6 +6803,7 @@ static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t fl
     }
     return ChaosQueueBreachPassengers(faction, diff, count, flags, anchor, target, is_wave_overflow, NULL);
 }
+#endif
 
 static int ChaosQueueBreachPassengers(int faction, int diff, int count, uint32_t flags,
                                        const float anchor[3], const float target[3],

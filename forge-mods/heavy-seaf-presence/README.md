@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.34 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.35 (SDK20 candidate)
+
+Diagnostic site reporting continues to log turns taking at least 16,667 microseconds after the initial 64-sample routine cap, preserving cheap-turn suppression and the coarse 50 ms fallback.
 
 An automatic companion shuttle can check nearby ground sooner after six slow, empty probes. It still checks every eligible site if needed. A raised site may take two extra probes. Troop cleanup stops on a change of mission or ownership, including a second callback during the first removal.
 

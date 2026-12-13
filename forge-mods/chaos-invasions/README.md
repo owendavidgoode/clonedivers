@@ -1,4 +1,8 @@
-# Chaos Invasions 0.5.88
+# Chaos Invasions 0.5.89
+
+## Exact Warp passengers, Bug variety and handoff safety
+
+Exact Warp Ship passenger manifests check their own cache eligibility directly instead of being replaced or vetoed by a different cached Squid entry. Missing Bug species receive a bounded second-batch draw on ordinary solo D12 rings. Contiguous roster reads combine during private spawn checks, and stale alias, variety, and interrupted breach callbacks are rejected before changing successor mission state.
 
 ## D12 deliveries and mission handoff
 
