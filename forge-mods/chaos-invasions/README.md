@@ -1,4 +1,10 @@
-# Chaos Invasions 0.5.83
+# Chaos Invasions 0.5.84
+
+## Mission cleanup, D12 registration and escort arrivals
+
+The air warning renderer retains its own line list if the engine declines to remove it. It can reuse that list in the same world. A failed call with unknown results blocks reuse until the world is gone. Cleanup makes at most four spaced attempts per idle period plus shutdown. D12 registration also keeps a newer complete registry when a writer changes the content without changing the file size.
+
+In solo D12 Clone Wars on a native Bots planet, a timer escort arriving on the one-hull route after a slot expires may find its Voteless variant missing. After verified touchdown it can use an already cached, equally weighted Voteless variant from the same group. All existing placement and population limits still apply.
 
 ## Solo D12 capacity
 
