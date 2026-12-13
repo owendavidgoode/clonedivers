@@ -1570,6 +1570,7 @@ static uint32_t g_recent_seaf_spawns[64];
 static unsigned g_recent_seaf_count;
 static volatile LONG g_seaf_cull_urgent;
 static unsigned g_seaf_culled_total;
+static bool g_seaf_cull_callback; // serialized game thread only
 static ULONGLONG g_seaf_cull_last_log_ms;
 
 static int HeavyVerifyRemoveEntityPin(uintptr_t game)
@@ -1641,7 +1642,9 @@ static void OnSeafSpawnWatch(HfMod* mod, const HfEventInfo* event, void* user)
 static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
 {
     static uint8_t s_cull_desc_buf[CD_EM_MAX_CAPACITY * CD_EM_RECORD_STRIDE];
-    static uint32_t s_seaf_eids[512];
+    // Negative result retires the caller's service as well as this snapshot.
+    if (g_seaf_cull_callback) return -1;
+    static uint32_t s_seaf_slots[512];
     uintptr_t factory = 0, desc_base = 0;
     uint32_t invalid = 0xffffffffu;
     uint32_t walking_ai = 0u;
@@ -1666,7 +1669,7 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
         if (res == 0ULL || eid == 0u || eid == 0xffffffffu || eid == invalid) continue;
         if (HeavyIsWalkingAiResource(res)) ++walking_ai;
         if ((flags & 2u) == 0u && HeavyIsSeafSoldierResource(res)) {
-            if (seaf_count < 512) s_seaf_eids[seaf_count] = eid;
+            if (seaf_count < 512) s_seaf_slots[seaf_count] = i;
             ++seaf_count;
         }
     }
@@ -1691,28 +1694,51 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
     LeaveCriticalSection(&g_lock);
 
     int culled = 0;
+    const uint64_t epoch = g_wave_epoch;
+    const auto id_at = [&](int k) -> uint32_t {
+        if (s_seaf_slots[k] == UINT32_MAX) return 0;
+        uint32_t id;
+        memcpy(&id, s_cull_desc_buf + (size_t)s_seaf_slots[k] * CD_EM_RECORD_STRIDE + 8u, 4);
+        return id;
+    };
+    const auto remove_one = [&](int k, uint32_t eid) {
+        if (culled) {
+            // The preceding callback may have changed the remaining actors.
+            // On compaction or reuse defer to a fresh census, never chase IDs.
+            const CdEmLayout current = cd_em_resolve_hf(game, g_api->read);
+            const uint32_t slot = s_seaf_slots[k];
+            const size_t offset = (size_t)slot * CD_EM_RECORD_STRIDE;
+            uint8_t row[CD_EM_RECORD_STRIDE];
+            if (current.records_offset != layout.records_offset || slot >= current.bounded_capacity ||
+                !ApiRd(desc_base + offset, row, sizeof row) ||
+                memcmp(row, s_cull_desc_buf + offset, 0x15u) != 0) return false;
+        }
+        s_seaf_slots[k] = UINT32_MAX;
+        g_seaf_cull_callback = true;
+        HeavyCallRemoveEntity(game, (void*)factory, eid);
+        g_seaf_cull_callback = false;
+        ++culled;
+        ++g_seaf_culled_total;
+        // Even the last removal can retire its enclosing director service.
+        uintptr_t live = 0;
+        return epoch == g_wave_epoch && g_api && g_mod && g_api->game_state &&
+               g_api->game_state(g_mod) == HF_STATE_MISSION && HeavyIsHostOrSolo() &&
+               ApiRd(game + 0x346bf98u, &live, sizeof live) && live == factory;
+    };
     /* 1. Prefer culling newest freshly-unloaded SEAF troopers first */
     for (int r = (int)recent_n - 1; r >= 0 && culled < need; --r) {
         uint32_t reid = recent_snap[r];
         for (int k = 0; k < avail_list; ++k) {
-            if (s_seaf_eids[k] == reid && reid != 0u) {
-                HeavyCallRemoveEntity(game, (void*)factory, reid);
-                s_seaf_eids[k] = 0u;
-                ++culled;
-                ++g_seaf_culled_total;
+            if (reid != 0u && id_at(k) == reid) {
+                if (!remove_one(k, reid)) return -1;
                 break;
             }
         }
     }
     /* 2. Cull any remaining excess SEAF troopers from highest descriptor slots */
     for (int k = avail_list - 1; k >= 0 && culled < need; --k) {
-        uint32_t eid = s_seaf_eids[k];
-        if (eid != 0u) {
-            HeavyCallRemoveEntity(game, (void*)factory, eid);
-            s_seaf_eids[k] = 0u;
-            ++culled;
-            ++g_seaf_culled_total;
-        }
+        const uint32_t eid = id_at(k);
+        if (eid && !remove_one(k, eid)) return -1;
     }
 
     if (culled > 0) {
@@ -2569,6 +2595,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     uint32_t state;
     ULONGLONG now;
     (void)user;
+    if (g_seaf_cull_callback) return;
     if (!g_squads_tick_joined) HeavyEquipBeginFrame();
     OptionsMenuPoll(dt);
     state = g_api->game_state(mod);
@@ -2613,7 +2640,7 @@ static void Tick(HfMod* mod, float dt, void* user)
             int urgent_diff = cd_read_live_mission_difficulty(g_api->read, urgent_game);
             int u_cw = 0, u_con = 0, u_sq = 1, u_iv = 120000, u_ceil = 24;
             OptionsResolveForDifficulty(urgent_diff, &u_cw, &u_con, &u_sq, &u_iv, &u_ceil);
-            (void)HeavyCullExcessSeafOnGameThread(urgent_game, u_ceil);
+            if (HeavyCullExcessSeafOnGameThread(urgent_game, u_ceil) < 0) return;
         }
     }
     if (tick_epoch != g_wave_epoch) return;
@@ -2668,7 +2695,7 @@ static void Tick(HfMod* mod, float dt, void* user)
             int eff_support_squads = OptionsEffectiveSupportSquads(live_diff);
             OptionsResolveForDifficulty(live_diff, &eff_clone_wars, &eff_constant, &eff_squads, &eff_interval_ms, &eff_ceiling);
             if (game != 0) {
-                (void)HeavyCullExcessSeafOnGameThread(game, eff_ceiling);
+                if (HeavyCullExcessSeafOnGameThread(game, eff_ceiling) < 0) return;
             }
 
             ULONGLONG eff_grace_ms = eff_clone_wars ? HEAVY_CLONE_WARS_LANDING_GRACE_MS : HEAVY_LANDING_GRACE_MS;

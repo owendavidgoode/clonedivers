@@ -2679,6 +2679,34 @@ int main(int argc, char** argv)
             CHECK(ResolveLivingHostMissionGround(g_fake_game, &out_owner, &out_char, out_origin) == 1 && out_char == char_id,
                   "ResolveLivingHostMissionGround resolves local host avatar at relocated descriptor slot 2,800");
 
+            // Check the same limit on high slots. One callback replaces
+            // the factory or recycles the next identity in its original slot.
+            HeavyClearRecentSeafSpawns();
+            static unsigned high_calls, high_change;
+            g_test_remove_entity_override=[](void*,uint32_t eid) {
+                CHECK(eid==0x9000u+89u-high_calls,"preserve descending order in the high slots");
+                if (++high_calls!=1) return;
+                if (high_change==1) g_mock_factory_override=0;
+                if (high_change==2) {
+                    const uint32_t generation=86;
+                    memcpy(g_mock_reloc_em_base+4088u*24u+16u,&generation,4);
+                }
+            };
+            for (high_change=0;high_change<3;++high_change) {
+                high_calls=0;
+                g_mock_factory_override=(uintptr_t)near_mem;
+                for (uint32_t j=0;j<90u;++j) {
+                    uint8_t* row=g_mock_reloc_em_base+(4000u+j)*24u;
+                    const uint32_t id=0x9000u+j;
+                    memset(row,0,24u);
+                    memcpy(row,&g_seaf_soldier_hashes[j%11u],8u);
+                    memcpy(row+8u,&id,4u);
+                }
+                HeavyCullExcessSeafOnGameThread(g_fake_game,48);
+                fprintf(stderr,"BOUND111 high=%u count=%u\n",high_change,high_calls);
+                CHECK(high_calls==(high_change ? 1u : 32u),"bounded high-slot cleanup respects ownership");
+            }
+            g_test_remove_entity_override=NULL;
             g_mock_reloc_em_enabled = 0;
             g_mock_factory_override = 0u;
             g_mock_reloc_em_base = NULL;
@@ -3234,11 +3262,36 @@ int main(int argc, char** argv)
          *     - Surging walking_ai to 705 (>= 700) culls SEAF soldiers immediately on game thread! */
         static unsigned s_mock_removed_seaf = 0u;
         static uint32_t s_last_removed_eid = 0u;
+        static unsigned s_cull_edge;
+        static unsigned s_inner_removals;
         struct LocalRemoveHook {
             static void call(void* em_root, uint32_t eid) {
                 if (em_root == (void*)g_factory_obj && eid != 0u) {
                     ++s_mock_removed_seaf;
                     s_last_removed_eid = eid;
+                    const unsigned edge=s_cull_edge;
+                    s_cull_edge=0;
+                    if (edge==1) {
+                        HfStateEvent e={};
+                        e.info.kind=HF_ON_STATE; e.info.size=sizeof e; e.info.update=g_call_floor+1;
+                        e.from=HF_STATE_MISSION; e.to=HF_STATE_SHIP;
+                        HeavyCallBoundary(g_mod,&e.info,NULL);
+                        ++e.info.update; e.from=HF_STATE_SHIP; e.to=HF_STATE_MISSION;
+                        HeavyCallBoundary(g_mod,&e.info,NULL);
+                    } else if (edge==2) {
+                        g_mock_role=HF_SESSION_JOINER;
+                    } else if (edge==3) {
+                        g_mock_fail_factory_read=1;
+                    } else if (edge==4) {
+                        // Same numeric ID, different actor on the next descriptor.
+                        const uint64_t replacement=0x0002BA767DF856F3ULL;
+                        memcpy(g_factory_obj+0xF32F18u+62u*24u,&replacement,8u);
+                    } else if (edge==5 || edge==6) {
+                        const unsigned before=s_mock_removed_seaf;
+                        if (edge==5) HeavyCullExcessSeafOnGameThread(g_fake_game,48);
+                        else Tick(g_mod,0.30f,NULL);
+                        s_inner_removals=s_mock_removed_seaf-before;
+                    }
                     for (uint32_t s = 0; s < 2048u; ++s) {
                         uint32_t cur = 0u;
                         memcpy(&cur, g_factory_obj + 0xF32F18u + (size_t)s * 24u + 8u, 4u);
@@ -3271,6 +3324,57 @@ int main(int argc, char** argv)
             }
         }
         g_test_now_ms_override = 552000ULL;
+        // Both recent-first and reverse-order sweeps can lose ownership
+        // while the synchronous callback is still on the stack.
+        uint8_t* rows=g_factory_obj+0xF32F18u+10u*24u;
+        uint8_t original[54*24];
+        memcpy(original,rows,sizeof original);
+        for (unsigned edge=1;edge<=6;++edge) {
+            for (int recent=0;recent<2;++recent) {
+                memcpy(rows,original,sizeof original);
+                HeavyClearRecentSeafSpawns();
+                if (recent) {
+                    g_recent_seaf_spawns[0]=0x8134u;
+                    g_recent_seaf_spawns[1]=0x8135u;
+                    g_recent_seaf_count=2;
+                }
+                s_mock_removed_seaf=0;
+                s_cull_edge=edge;
+                HeavyCullExcessSeafOnGameThread(g_fake_game,48);
+                g_mock_fail_factory_read=0;
+                g_mock_role=HF_SESSION_SOLO;
+                fprintf(stderr,"BOUND111 edge=%u recent=%d removals=%u nested=%u\n",
+                        edge,recent,s_mock_removed_seaf,s_inner_removals);
+                if (edge>=5) {
+                    CHECK(!s_inner_removals && s_mock_removed_seaf==6,"nested pressure cannot repeat a removal");
+                } else {
+                    CHECK(!s_cull_edge && s_mock_removed_seaf==1 && s_last_removed_eid==0x8135u,
+                          "retired cull cannot continue after a synchronous ownership change");
+                    CHECK(!memcmp(rows+52u*24u+8u,original+52u*24u+8u,16),
+                          "next actor remains untouched after retirement");
+                }
+            }
+        }
+        // Reproduce a single 49/48 ordinary-service callback. Even when
+        // no other removal is due, admission must not resume in a new epoch.
+        memcpy(rows,original,49u*24u);
+        memset(rows+49u*24u,0,5u*24u);
+        HeavyClearRecentSeafSpawns();
+        s_cull_edge=1;
+        s_mock_removed_seaf=0;
+        Tick(fake_mod,0.30f,NULL);
+        fprintf(stderr,"BOUND111 regular removals=%u after=%d\n",s_mock_removed_seaf,g_inflight_last_living);
+        CHECK(!s_cull_edge && s_mock_removed_seaf==1 && g_inflight_last_living==-1,
+              "a retired service must not repopulate admission state");
+        memcpy(rows,original,sizeof original);
+        s_mock_removed_seaf=0;
+        for (unsigned i=48;i<54;++i) {
+            HfSpawnEvent incoming{};
+            incoming.info.size=sizeof incoming; incoming.info.kind=HF_ON_SPAWN;
+            incoming.entity=0x8100u+i; incoming.resource=g_seaf_soldier_hashes[i%11u];
+            incoming.authority=1;
+            OnSeafSpawnWatch(fake_mod,&incoming.info,NULL);
+        }
         Tick(fake_mod, 0.016f, NULL); /* Single 16ms frame (< 0.25s!) must still execute urgent spawn cull! */
         CHECK(s_mock_removed_seaf == 6u && s_last_removed_eid != 0u,
               "#82: urgent game-thread cull removes 6 excess SEAF soldiers (> 48 ceiling) on the very next 16ms frame");
