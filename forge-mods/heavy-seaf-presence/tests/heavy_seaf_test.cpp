@@ -181,6 +181,7 @@ static __attribute__((noinline)) void poison_stack(void)
 /* Synthetic placement responses. A negative index means every point misses. */
 static unsigned test_probe_us = 500;
 static int test_landing_success;
+static const float* test_manual_site;
 static unsigned test_landing_n;
 static float test_landing_points[165][3];
 
@@ -194,6 +195,10 @@ static unsigned char test_landing_response(void* mgr_copy, uint32_t zero, const 
         return 1;
     }
     if ((int)n != test_landing_success) return 0;
+    if (test_manual_site) {
+        float fixed[3] = {test_manual_site[0]-5.0f,test_manual_site[1]-5.0f,test_manual_site[2]};
+        return mock_search_site(mgr_copy,zero,src,fixed,flag);
+    }
     /* The last manual point ordinarily falls close to the beacon. Supply a
      * distinct legal response there to test the final-index success path. */
     if (n == 84u) {
@@ -2078,6 +2083,35 @@ int main(int argc, char** argv)
             CHECK(!HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,0) && !g_have_beacon && test_landing_n == 85,
                   "a timed out second follow-up cannot use another turn");
 
+            /* A previous automatic wave can fill the shared list before
+             * the throw. A new wave can reset it between follow-ups. */
+            test_site_reset(0);
+            HeavyClearInflightSeaf();
+            memset(g_wave_site,0,sizeof g_wave_site);
+            g_wave_sites=3;
+            request.started=g_test_now_ms_override;
+            ++request.stamp;
+            HeavyBeginCall(request);
+            const unsigned at_throw=g_activate_calls;
+            float fixed_site[3];
+            memcpy(fixed_site,request.beacon,sizeof fixed_site);
+            test_manual_site=fixed_site;
+            for (int k=0;k<4;++k) {
+                if (k==2) g_wave_sites=0;
+                fixed_site[0]=request.beacon[0]+(k==0?0.0f:k==3?40.0f:20.0f);
+                test_landing_success=(int)test_landing_n;
+                g_test_now_ms_override+=250u;
+                CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,0),"manual probe owns its turn");
+                const unsigned issued=(unsigned)(k+1)/2u;
+                CHECK(g_activate_calls==at_throw+issued && g_call_left==2-(int)issued,
+                      "own beacon and prior landing stay excluded, exact 20m is admitted");
+                if (!(k&1)) CHECK(g_manual_plan.Pending() && !g_have_last_seaf_landing,
+                      "an overlapping site cannot consume a squad");
+            }
+            CHECK(!g_have_beacon && !g_call_waiting,"both eligible follow-ups finish once");
+            test_manual_site=NULL;
+            HeavyClearInflightSeaf();
+            test_site_reset(-1);
             g_activate_calls = before_calls;
             g_test_now_ms_override = before_time;
             g_site_reports = before_reports;

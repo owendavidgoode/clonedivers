@@ -1090,8 +1090,22 @@ static uint32_t WaveCallTypeFor(int support_squads, uint32_t pending_type = 0u)
 static float g_wave_site[6][3];
 static int g_wave_sites;
 
-static int FarFromWave(const float* g)
+/* The shared site list is bounded and rotates with automatic waves.
+ * A manual wave has two follow-ups. Keep its beacon and the first
+ * accepted follow-up protected even if its shared entries rotate out. */
+static float g_manual_landing[3];
+static bool g_manual_landing_valid;
+
+static int FarFromWave(const float* g, const float* beacon = NULL)
 {
+    if (beacon) {
+        const float dx = g[0] - beacon[0], dy = g[1] - beacon[1];
+        if (dx * dx + dy * dy < 400.0f) return 0;
+        if (g_manual_landing_valid) {
+            const float x = g[0] - g_manual_landing[0], y = g[1] - g_manual_landing[1];
+            if (x * x + y * y < 400.0f) return 0;
+        }
+    }
     int i;
     for (i = 0; i < g_wave_sites; i++) {
         float dx = g[0] - g_wave_site[i][0];
@@ -1920,7 +1934,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
             const bool found = search_fn(mgr_copy, 0, src, approach, 1) != 0;
             const uint64_t after = HeavySiteClock();
             const bool finite = found && Finite3(approach) && Finite3((const float*)(controller + 0x650));
-            const bool separate = finite && FarFromWave((const float*)(controller + 0x650));
+            const bool separate = finite && FarFromWave((const float*)(controller + 0x650), beacon);
             sample.Probe(before, after, found, finite, separate);
             if (plan.generation != version || !HeavySiteCanContinue(beacon != NULL, squad))
                 return HEAVY_SITE_INVALIDATED;
@@ -2154,6 +2168,7 @@ static void HeavyResetCallSession(void)
 {
     g_wave_plan.Clear();
     g_manual_plan.Clear();
+    g_manual_landing_valid=false;
     g_call_seen=HeavyCallSeen{};
     g_call_floor=g_call_event=g_call_started=0;
     g_call_thrower=g_call_waiting=0;
@@ -2165,6 +2180,7 @@ static void HeavyResetCallSession(void)
 static void HeavyBeginCall(const HeavyQueuedCall& call)
 {
     g_manual_plan.Clear();
+    g_manual_landing_valid=false;
     g_call_started=call.started;
     g_call_event=call.stamp;
     g_call_thrower=call.thrower;
@@ -2179,6 +2195,7 @@ static void HeavyEndCall(const char* reason)
     g_manual_plan.Clear();
     if (g_have_beacon && g_call_left && reason)
         Log("SEAF Reinforcement: %s; abandoning %d unissued follow-up(s)",reason,g_call_left);
+    g_manual_landing_valid=false;
     g_have_beacon = g_call_left = g_call_k = 0;
     g_call_started = g_call_event = 0;
     g_call_thrower=0;
@@ -2357,6 +2374,10 @@ static int HeavyTryFollowup(ULONGLONG now,uintptr_t game,int admitted,int suppor
         return 0;
     }
     if (rc==0) {
+        if (g_call_k==1 && g_have_last_seaf_landing) {
+            memcpy(g_manual_landing,g_last_seaf_landing,sizeof g_manual_landing);
+            g_manual_landing_valid=true;
+        }
         HeavyRecordAdmittedSeafShuttle(now,g_inflight_last_living>=0?g_inflight_last_living:0,
             0x3EC790806D0B0540ULL,g_have_last_seaf_landing?g_last_seaf_landing:NULL,0);
     }
