@@ -555,6 +555,7 @@ internal static class LauncherUiFixture
             foreach (var state in new[] { "Expanded", "Collapsed" })
             {
                 advanced.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Enter });
+                advanced.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = Key.Enter });
                 await Drain();
                 await w.RenderSnapshotAsync(Path.Combine(output, "focus"), state, [1, 1.5, 2]);
                 Trace(w, advanced, state);

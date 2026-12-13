@@ -3344,7 +3344,7 @@ public sealed class ForgeShellWindow : Window
     sealed class ActionCardBorder : Border
     {
         readonly Func<Task> onInvoke;
-        bool spacePressed;
+        bool spacePressed, enterPressed;
         IPointer? pendingPointer;
         Avalonia.Point pressOrigin;
         int generation;
@@ -3352,7 +3352,7 @@ public sealed class ForgeShellWindow : Window
 
         void InvalidatePendingActions()
         {
-            spacePressed = false;
+            spacePressed = enterPressed = false;
             pendingPointer = null;
             Interlocked.Increment(ref generation);
         }
@@ -3405,10 +3405,15 @@ public sealed class ForgeShellWindow : Window
                 if (!IsEffectivelyEnabled || e.KeyModifiers != KeyModifiers.None || e.Key is not (Key.Enter or Key.Space)) return;
                 e.Handled = true;
                 if (e.Key == Key.Space) { spacePressed = true; return; }
+                // Enter activates on press. Auto-repeat must not toggle Advanced
+                // or reapply a drive or tier until the user releases the key.
+                if (enterPressed) return;
+                enterPressed = true;
                 await onInvoke();
             };
             KeyUp += async (_, e) =>
             {
+                if (e.Key == Key.Enter) { enterPressed = false; return; }
                 if (e.Key != Key.Space) return;
                 var invoke = spacePressed && IsEffectivelyEnabled && e.KeyModifiers == KeyModifiers.None;
                 spacePressed = false;
@@ -3418,7 +3423,7 @@ public sealed class ForgeShellWindow : Window
             };
             LostFocus += (_, _) =>
             {
-                spacePressed = false;
+                spacePressed = enterPressed = false;
                 BoxShadow = default;
             };
             // Hidden panes can remain enabled, and a close/reopen can reuse the same

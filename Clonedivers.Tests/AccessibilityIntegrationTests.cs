@@ -12,10 +12,8 @@ namespace Clonedivers.Tests;
 
 internal static class AccessibilityIntegrationTests
 {
-    internal static void Keyboard(Action<bool, string> check)
+    internal static void ActionCardKeyboard(Action<bool, string> check)
     {
-        if (Avalonia.Application.Current == null)
-            AppBuilder.Configure<ForgeAvaloniaApp>().UsePlatformDetect().SetupWithoutStarting();
         var type = typeof(ForgeShellWindow).GetNestedType("ActionCardBorder", BindingFlags.NonPublic)!;
         int invoked = 0;
         var card = (Avalonia.Controls.Control)Activator.CreateInstance(type,
@@ -27,8 +25,27 @@ internal static class AccessibilityIntegrationTests
             new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = key, KeyModifiers = modifiers });
         void Release(Avalonia.Input.Key key) => card.RaiseEvent(
             new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = key });
-        Press(Avalonia.Input.Key.Enter); Press(Avalonia.Input.Key.Space); Release(Avalonia.Input.Key.Space);
+        Press(Avalonia.Input.Key.Enter); Release(Avalonia.Input.Key.Enter);
+        Press(Avalonia.Input.Key.Space); Release(Avalonia.Input.Key.Space);
         check(invoked == 2, "Enter and Space activate an action card without pointer input");
+        var beforeEnter = invoked;
+        Press(Key.Enter); Press(Key.Enter); Press(Key.Enter);
+        check(invoked == beforeEnter + 1, "three Enter keydowns before release invoke the card once");
+        Release(Key.Enter);
+        var beforeTap = invoked;
+        Press(Key.Enter); Release(Key.Enter);
+        check(invoked == beforeTap + 1, "a separate Enter press activates the same card again");
+        var beforeBlur = invoked;
+        Press(Key.Enter);
+        card.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(InputElement.LostFocusEvent));
+        Press(Key.Enter); Release(Key.Enter);
+        check(invoked == beforeBlur + 2, "lost focus clears an Enter press released elsewhere");
+        var beforeHide = invoked;
+        Press(Key.Enter);
+        card.IsVisible = false;
+        card.IsVisible = true;
+        Press(Key.Enter); Release(Key.Enter);
+        check(invoked == beforeHide + 2, "reopening a card clears an Enter press released while hidden");
         var beforeHold = invoked;
         Press(Avalonia.Input.Key.Space); Press(Avalonia.Input.Key.Space); Press(Avalonia.Input.Key.Space);
         check(invoked == beforeHold, "holding Space does not repeatedly activate an action card");
@@ -57,7 +74,13 @@ internal static class AccessibilityIntegrationTests
         disabledParent.IsEnabled = false;
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         check(invoked == beforeQueuedInput, "queued automation respects a parent disabled before dispatch");
+    }
 
+    internal static void Keyboard(Action<bool, string> check)
+    {
+        if (Avalonia.Application.Current == null)
+            AppBuilder.Configure<ForgeAvaloniaApp>().UsePlatformDetect().SetupWithoutStarting();
+        ActionCardKeyboard(check);
         TierPointer(check);
         PreferenceFeedback(check);
 
@@ -73,6 +96,7 @@ internal static class AccessibilityIntegrationTests
             check(list.Children.All(c => c.Focusable && !string.IsNullOrWhiteSpace(AutomationProperties.GetName(c))),
                 "setup drive choices are keyboard-focusable and expose accessible labels");
             first.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+            first.RaiseEvent(new Avalonia.Input.KeyEventArgs { RoutedEvent = InputElement.KeyUpEvent, Key = Avalonia.Input.Key.Enter });
             check(host.GetSetupState().SelectedDriveRoot == drive.d.Root,
                 "setup drive can be selected with Enter in an unshown preview");
             typeof(ForgeShellWindow).GetMethod("RefreshSetup", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(shell, [host.GetSetupState()]);
