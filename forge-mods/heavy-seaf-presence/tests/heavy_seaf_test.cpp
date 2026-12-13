@@ -496,6 +496,76 @@ static void verify_adaptive_slices()
     test_site_reset(-1);
 }
 
+/* set83nat10 field 2. Actual high-cost successful probes and service
+ * ordinals, with a synthetic miss prefix (ordinary rows were capped).
+ * No terrain result from a preceding shuttle may be reused. */
+static void verify_repeated_lead_site()
+{
+    const unsigned before = g_activate_calls;
+    const unsigned reports = g_site_reports;
+    const ULONGLONG now = g_test_now_ms_override;
+    const unsigned optional[] = {63304u, 67619u};
+    const unsigned regular[] = {63988u, 63834u};
+    unsigned queries = 0, early = 0, us = 0;
+    for (unsigned wave = 0; wave < 2; ++wave) {
+        test_site_reset(20);
+        // Reach ordinal 20 after 16 or 15 turns, respectively. The first
+        // wave's third turn is the one recorded 52.821 ms miss.
+        for (unsigned turn = 0; turn < 16u - wave; ++turn) {
+            test_probe_us = !wave && turn == 2u ? 52821u :
+                            (turn >= 3u && turn < 7u + wave ? 1000u : 2000u);
+            if (turn % 7u == 0u)
+                CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==HEAVY_SITE_DEFER,
+                      "blocked leader remains pending");
+            else HeavySurveyPending(1,0);
+        }
+        CHECK(test_landing_n==20u && g_wave_plan.next==20u, "same twenty preceding candidates");
+        test_probe_us=optional[wave];
+        HeavySurveyPending(1,0);
+        if (test_landing_n>20u) { us+=optional[wave]; ++early; }
+        CHECK(g_activate_calls==before+wave && !g_wave_sites && !g_have_last_seaf_landing,
+              "optional work never launches a shuttle");
+        test_probe_us=regular[wave];
+        test_landing_success=(int)test_landing_n;
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==0 && g_activate_calls==before+wave+1u &&
+              g_last_site_sample.first==20u && g_last_site_sample.Search()==regular[wave],
+              "current service validates the current site and dispatches once");
+        queries+=test_landing_n;
+        us+=regular[wave];
+    }
+    fprintf(stderr,"SITES28 repeated leader total_queries=%u optional_hits=%u hit_us=%u services=2\n",queries,early,us);
+    CHECK(queries==43u && early==1u && us==191126u, "second costly provisional probe avoided");
+
+    // An optional batch may reach the reserved ordinal partway through.
+    // The player moves before ordinary service and that point now fails.
+    test_site_reset(-1);
+    test_probe_us=710u;
+    CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==HEAVY_SITE_DEFER, "begin changed terrain");
+    for (unsigned i=0;i<8u;++i) HeavySurveyPending(1,0);
+    CHECK(test_landing_n==20u && g_wave_plan.next==20u && g_activate_calls==before+2u,
+          "stop inside optional batch without consuming the reserved point");
+    if (test_landing_n==20u) {
+        float saved, moved;
+        memcpy(&saved,g_transform_rows+0xA4u,sizeof saved);
+        moved=saved+100.0f;
+        memcpy(g_transform_rows+0xA4u,&moved,sizeof moved);
+        test_probe_us=2000;
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==HEAVY_SITE_DEFER && test_landing_n==21u &&
+              g_wave_plan.next==21u && g_activate_calls==before+2u && !g_wave_sites,
+              "a moved or blocked target still needs a fresh successful query");
+        memcpy(g_transform_rows+0xA4u,&saved,sizeof saved);
+        test_landing_points[20][0]-=100.0f;
+        verify_landing_order(21,1);
+        test_landing_success=21;
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==0 && test_landing_n==22 &&
+              g_activate_calls==before+3u, "ordinary search resumes after a changed result");
+    }
+    g_activate_calls=before;
+    g_test_now_ms_override=now;
+    g_site_reports=reports;
+    test_site_reset(-1);
+}
+
 static void verify_stationary_wave(int hit)
 {
     const unsigned prior = g_activate_calls;
@@ -957,6 +1027,54 @@ static int32_t g_mock_reloc_em_offset = 0;
 static uint32_t g_mock_reloc_em_cap = 4096u;
 static uint8_t* g_mock_reloc_em_base = NULL;
 static size_t g_mock_reloc_em_bytes = 0u;
+
+// The hint only postpones optional work for one matching automatic leader.
+static void verify_lead_scope()
+{
+    // Reuse the synthetic player's keys without resetting the fixture's
+    // difficulty or the unrelated admission template.
+    const auto identity=[](uint32_t owner, uint32_t actor) {
+        memcpy(g_player_rec + 8u, &owner, sizeof owner);
+        mock_map_clear(g_player_map_buckets,16u);
+        mock_map_put(g_player_map_buckets,16u,owner,2u);
+        memcpy(g_factory_obj + 0xF32F18u + 5u * 24u + 8u, &actor, sizeof actor);
+        mock_map_clear(g_transform_buckets,256u);
+        mock_map_put(g_transform_buckets,256u,actor,1u);
+    };
+    const unsigned before = g_activate_calls, reports = g_site_reports;
+    for (unsigned i=0; i<7; ++i) {
+        HeavyResetCallSession();
+        test_site_reset(4);
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==HEAVY_SITE_DEFER && test_landing_n==4,
+              "ordinary leading prefix");
+        test_probe_us=i==1 ? 16666 : 16667;
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==0 && test_landing_n==5,
+              "regular service alone also qualifies a costly point");
+        if (i==2) identity(0x78u,0x555u);
+        if (i==3) identity(0x77u,0x556u);
+        if (i==4) {
+            HfStateEvent e={};
+            e.info.kind=HF_ON_STATE; e.info.size=sizeof e; e.info.update=1;
+            e.from=HF_STATE_MISSION; e.to=HF_STATE_SHIP;
+            HeavyCallBoundary(g_mod,&e.info,NULL);
+            e.info.update=2; e.from=HF_STATE_SHIP; e.to=HF_STATE_MISSION;
+            HeavyCallBoundary(g_mod,&e.info,NULL);
+        }
+        if (i==5) HeavyResetCallSession();
+        test_site_reset(-1);
+        int index=i==6 ? 1 : 0;
+        CHECK(TimedCallSeaf(g_fake_game,index,116u,NULL)==HEAVY_SITE_DEFER && test_landing_n==4,
+              "next search reaches the same index");
+        HeavySurveyPending(1,index);
+        CHECK(test_landing_n==(i==0 ? 4u : 8u),
+              "exclude cheap sites, different owners and characters, boundaries, sessions and followers");
+        if (i==2 || i==3) identity(0x77u,0x555u);
+    }
+    HeavyResetCallSession();
+    test_site_reset(-1);
+    g_activate_calls=before;
+    g_site_reports=reports;
+}
 
 static int OwnershipRead(uintptr_t at,void* out,size_t size);
 static int mock_read(uintptr_t at, void* out, size_t n)
@@ -2065,6 +2183,8 @@ int main(int argc, char** argv)
             verify_moving_wave();
             verify_queued_calls();
             verify_between_services();
+            verify_repeated_lead_site();
+            verify_lead_scope();
 
             /* A hit loses its authority if the owner leaves, the mission ends,
              * or the character becomes invalid during the placement query. */

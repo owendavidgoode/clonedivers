@@ -100,6 +100,7 @@ struct HeavySiteCursor {
     uint32_t owner, character, type;
     unsigned next, limit, turns;
     unsigned spread_from;
+    unsigned regular_at; // One expensive leading-wave position, zero if none.
     bool service_only;
     int squad;
     bool wait_for_service;
@@ -144,7 +145,7 @@ struct HeavySiteCursor {
         // A provisional hit spends the only extra query for this search.
         // If validation fails, continue on scheduled turns only. This bounds
         // the total at 85/165 distinct ordinals plus one optional recheck.
-        return Pending() && next > 0 && next + 1u < limit && !wait_for_service &&
+        return Pending() && next > 0 && next != regular_at && next + 1u < limit && !wait_for_service &&
                !provisional_used && !service_only;
     }
 
