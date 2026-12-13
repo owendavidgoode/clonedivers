@@ -632,6 +632,32 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
+
+    internal sealed record ModsSnapshot(string Root, string? Stamp, DateTime ReadUtc, HellForgeMods Value);
+
+    // A live session has a fixed mod list. Reuse it only on the same
+    // installation, without enumerating its directory on each UI poll.
+    internal async Task<ModsSnapshot> PollModsAsync(ModsSnapshot? previous, bool running, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (previous?.Root != Root) previous = null;
+        if (running && previous != null) return previous;
+
+        string? stamp = null;
+        if (!running)
+        {
+            try { stamp = await Task.Run(ModsFingerprint, ct).ConfigureAwait(false); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            if (stamp != null && previous != null && stamp == previous.Stamp)
+            {
+                var age = DateTime.UtcNow - previous.ReadUtc;
+                if (age >= TimeSpan.Zero && age < TimeSpan.FromMinutes(1)) return previous;
+            }
+        }
+        var value = await ModsAsync(ct).ConfigureAwait(false);
+        return new(Root, stamp, DateTime.UtcNow, value);
+    }
+
     // `HellForge.Cli mods` rewrites mods/.unpacked/.zip-hashes.json through a random .partial file and
     // leaves that file behind when another process holds the target (HellForge 0.4 Mods.SaveHashes).
     // A 5-second poll left one per poll (11,405 on the owner's PC), so the launcher rescans only when the

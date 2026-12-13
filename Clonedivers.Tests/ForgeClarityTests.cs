@@ -23,6 +23,8 @@ static class ForgeClarityTests
         public int PlayCalls;
         public Task<JsonElement>? PendingStatus;
         public int StatusReads;
+        public int ModReads;
+        public Action? DuringModRead;
         public List<HellForgeMod> Mods { get; } = BuildReadyMods(root);
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
@@ -31,6 +33,11 @@ static class ForgeClarityTests
             {
                 StatusReads++;
                 if (PendingStatus != null) return PendingStatus;
+            }
+            if (args[0] == "mods")
+            {
+                ModReads++;
+                DuringModRead?.Invoke();
             }
             object result = args[0] switch
             {
@@ -510,6 +517,56 @@ static class ForgeClarityTests
                 await Refresh();
                 check(retries == 1 && Cleared(), label + " rejects a replaced user's pending result, failure=" + fail);
             }
+
+            // The root can change between reading the directory and finishing
+            // account review. Returning to this install must retry the lost read.
+            user = "fixture-e";
+            HellForgeForm.TryOpenWarbondsAction = (_, _) => Task.FromResult(0);
+            HellForgeWarbonds.AnyProcessNamed = _ => false;
+            await Refresh();
+            var initial = Read("lastMods") as HellForgeMods;
+            int reads = cmds.ModReads;
+            check(initial?.Mods.Count == cmds.Mods.Count, label + " starts with the current mod list");
+            cmds.Mods.RemoveAt(cmds.Mods.Count - 1);
+            File.WriteAllText(Path.Combine(root, "mods", "pending-change.json"), "{}");
+            cmds.DuringModRead = () => prefs.InstallRoot = Path.Combine(area, "other-" + label);
+            await Refresh();
+            check(cmds.ModReads == reads + 1 && ReferenceEquals(initial, Read("lastMods")),
+                label + " drops a mod read when the installation changes");
+            prefs.InstallRoot = root;
+            cmds.DuringModRead = null;
+            await Refresh();
+            check(cmds.ModReads == reads + 2 && (Read("lastMods") as HellForgeMods)?.Mods.Count == cmds.Mods.Count,
+                label + " never reuses the old mod list with a discarded read's directory stamp");
+            var published = Read("lastMods");
+            await Refresh();
+            check(cmds.ModReads == reads + 2 && ReferenceEquals(published, Read("lastMods")),
+                label + " retains a completed mod read during an unchanged idle poll");
+
+            var client = new HellForgeClient(root, cmds);
+            var cache = await client.PollModsAsync(null, running: false, CancellationToken.None);
+            int start = cmds.ModReads;
+            File.WriteAllText(Path.Combine(root, "mods", "second-change.json"), "{}");
+            var current = await client.PollModsAsync(cache, running: true, CancellationToken.None);
+            check(ReferenceEquals(current, cache) && cmds.ModReads == start,
+                label + " preserves the active session list despite a pending disk change");
+            var changed = await client.PollModsAsync(current, running: false, CancellationToken.None);
+            check(changed.Stamp != current.Stamp && cmds.ModReads == start + 1,
+                label + " checks pending changes again when the session ends");
+            start++;
+            var expired = await client.PollModsAsync(changed with { ReadUtc = DateTime.UtcNow.AddMinutes(-2) },
+                running: false, CancellationToken.None);
+            check(cmds.ModReads == start + 1 && expired.Stamp == changed.Stamp,
+                label + " checks unchanged idle content after a minute");
+            start++;
+            var switched = await client.PollModsAsync(expired with { Root = Path.Combine(area, "other-" + label) },
+                running: true, CancellationToken.None);
+            check(cmds.ModReads == start + 1 && switched.Root == client.Root && switched.Stamp == null,
+                label + " never reuses a different install's mod list during play");
+            start++;
+            var returned = await client.PollModsAsync(switched, running: false, CancellationToken.None);
+            check(cmds.ModReads == start + 1 && returned.Stamp == changed.Stamp,
+                label + " confirms a first mid-session read at the next idle refresh");
         }
     }
 

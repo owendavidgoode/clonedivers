@@ -28,8 +28,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
     HellForgeStatus? lastStatus;
     HellForgeMods? lastMods;
-    string? lastModsFingerprint;
-    DateTime lastModsReadUtc, lastPartialSweepUtc;
+    HellForgeClient.ModsSnapshot? lastModsRead;
+    DateTime lastPartialSweepUtc;
     HellForgeAccountState? lastAccount;
     string? lastAccountFingerprint;
     string? lastAccountOwner;
@@ -478,7 +478,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             if (installationMissing)
             {
                 ApplySessionStatus(null); lastMods = null; lastAccount = null;
-                lastModsFingerprint = lastAccountFingerprint = null;
+                lastModsRead = null; lastAccountFingerprint = null;
                 syncRequested = false; warbondsPending = false; lastError = null;
                 sessionWasActive = false; gameProcessObserved = false;
                 homeTimer.Interval = TimeSpan.FromSeconds(5);
@@ -533,13 +533,11 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 lastTriage = triage;
             }
 
-            string? fingerprint;
-            try { fingerprint = root + "\n" + client.ModsFingerprint(); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { fingerprint = null; }
-            var reuse = lastMods != null && (status.Running ||
-                fingerprint != null && fingerprint == lastModsFingerprint && DateTime.UtcNow - lastModsReadUtc < TimeSpan.FromMinutes(1));
-            var mods = reuse ? lastMods! : await client.ModsAsync(lifetime.Token);
-            if (!reuse) { lastModsFingerprint = fingerprint; lastModsReadUtc = DateTime.UtcNow; }
+            var previousRead = lastModsRead;
+            var previousMods = lastMods;
+            var modsRead = await client.PollModsAsync(
+                ReferenceEquals(previousRead?.Value, previousMods) ? previousRead : null, status.Running, refreshToken);
+            if (refreshToken.IsCancellationRequested || root != preferences.InstallRoot) return;
 
             if (!status.Running && !Game.IsRunning() && DateTime.UtcNow - lastPartialSweepUtc > TimeSpan.FromMinutes(10))
             {
@@ -626,7 +624,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 }
             }
             if (root != preferences.InstallRoot) return;
-            lastStatus = status; lastMods = mods; lastAccount = account;
+            // Publish the list and its stamp together after every other
+            // asynchronous check has accepted this refresh.
+            if (refreshToken.IsCancellationRequested || !ReferenceEquals(lastModsRead, previousRead) ||
+                !ReferenceEquals(lastMods, previousMods)) return;
+            lastModsRead = modsRead;
+            lastStatus = status; lastMods = modsRead.Value; lastAccount = account;
             captureBlock = block; captureBlockUnreadable = blockUnreadable;
             lastError = null;
             ScheduleSizeEstimate();
@@ -637,6 +640,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             if (!disposed && root == preferences.InstallRoot)
             {
                 lastMods = null;
+                lastModsRead = null;
                 lastError = e.Message;
                 failureDetail = e.ToString();
             }
@@ -965,7 +969,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 {
                     var client = CreateClient(root);
                     await client.SyncUltrakillCompanionOptionsAsync(nowUltrakill, lifetime.Token);
-                    lastModsFingerprint = null;
+                    lastModsRead = null;
                 }
                 catch { }
             }
@@ -1598,7 +1602,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             ApplySessionStatus(null);
             lastMods = null;
-            lastModsFingerprint = null;
+            lastModsRead = null;
         }
         preferences.InstallRoot = root;
         installationMissing = false;
@@ -2342,7 +2346,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             preferences.InstallRoot = HellForgeCommands.ValidateRoot(picked);
             SavePrefs();
             installationMissing = false;
-            ApplySessionStatus(null); lastMods = null; lastAccount = null; lastError = null;
+            ApplySessionStatus(null); lastMods = null; lastModsRead = null; lastAccount = null; lastError = null;
             Notify();
             await RefreshAsync();
         }

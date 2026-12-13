@@ -183,8 +183,8 @@ public sealed class HellForgeForm : Form
     CancellationToken WorkToken => operation?.Token ?? lifetime.Token;
     HellForgeStatus? lastStatus;
     HellForgeMods? lastMods;
-    string? lastModsFingerprint;
-    DateTime lastModsReadUtc, lastPartialSweepUtc;
+    HellForgeClient.ModsSnapshot? lastModsRead;
+    DateTime lastPartialSweepUtc;
     HellForgeAccountState? lastAccount;
     bool accountReviewFailed;
     string? lastAccountFingerprint;
@@ -462,7 +462,7 @@ public sealed class HellForgeForm : Form
             if (root == null) { preferences.InstallRoot = HellForgeClient.Detect(); root = preferences.InstallRoot; if (root != null) Save(); }
             installationMissing = root != null && InstallationMissing(root);
             if (installationMissing) {
-                lastStatus = null; lastMods = null; lastAccount = null; lastModsFingerprint = lastAccountFingerprint = null;
+                lastStatus = null; lastMods = null; lastAccount = null; lastModsRead = null; lastAccountFingerprint = null;
                 syncRequested = false; warbondsPending = false; lastError = null; (captureBlock, captureBlockUnreadable) = ReadCaptureBlock(); return;
             }
             if (root == null) { lastError = null; return; }
@@ -476,14 +476,11 @@ public sealed class HellForgeForm : Form
             // End session must remain available during an unrelated catalog error.
             if (root != preferences.InstallRoot) return;
             lastStatus = status;
-            string? fingerprint;
-            try { fingerprint = root + "\n" + client.ModsFingerprint(); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { fingerprint = null; }
-            // A running session cannot change what is staged; idle, rescan when the folder changes or each minute.
-            var reuse = lastMods != null && (status.Running ||
-                fingerprint != null && fingerprint == lastModsFingerprint && DateTime.UtcNow - lastModsReadUtc < TimeSpan.FromMinutes(1));
-            var mods = reuse ? lastMods! : await client.ModsAsync(lifetime.Token);
-            if (!reuse) { lastModsFingerprint = fingerprint; lastModsReadUtc = DateTime.UtcNow; }
+            var previousRead = lastModsRead;
+            var previousMods = lastMods;
+            var modsRead = await client.PollModsAsync(
+                ReferenceEquals(previousRead?.Value, previousMods) ? previousRead : null, status.Running, refreshToken);
+            if (refreshToken.IsCancellationRequested || root != preferences.InstallRoot) return;
             if (!status.Running && !Game.IsRunning() && DateTime.UtcNow - lastPartialSweepUtc > TimeSpan.FromMinutes(10))
             {
                 lastPartialSweepUtc = DateTime.UtcNow;
@@ -590,10 +587,15 @@ public sealed class HellForgeForm : Form
             if ((status.Running != lastStatus?.Running || (!status.Running && (status.LastStatus is "failed" or "cleanup_failed" || status.LastFailure != null))) &&
                 message.Text == LaunchAcceptedMessage)
                 message.Text = "";
-            lastStatus = status; lastMods = mods; lastAccount = account; captureBlock = block; captureBlockUnreadable = blockUnreadable; lastError = null;
+            // Publish the list and its stamp together after every other
+            // asynchronous check has accepted this refresh.
+            if (refreshToken.IsCancellationRequested || !ReferenceEquals(lastModsRead, previousRead) ||
+                !ReferenceEquals(lastMods, previousMods)) return;
+            lastModsRead = modsRead;
+            lastStatus = status; lastMods = modsRead.Value; lastAccount = account; captureBlock = block; captureBlockUnreadable = blockUnreadable; lastError = null;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-        catch (Exception e) { if (!IsDisposed && root == preferences.InstallRoot) { lastMods = null; lastError = e.ToString(); if (!OfferUpdate || !updateFailed) failureDetail = lastError; message.Text = ""; } }
+        catch (Exception e) { if (!IsDisposed && root == preferences.InstallRoot) { lastMods = null; lastModsRead = null; lastError = e.ToString(); if (!OfferUpdate || !updateFailed) failureDetail = lastError; message.Text = ""; } }
         finally { refreshing = false; completed.TrySetResult(); if (!IsDisposed) UpdateView(); }
         // Only finish an import the player requested in this launcher. Startup never
         // replays an old capture, and the backend still verifies its account/PC seal.
@@ -1227,7 +1229,7 @@ public sealed class HellForgeForm : Form
         try {
             preferences.InstallRoot = HellForgeCommands.ValidateRoot(picker.SelectedPath); syncRequested = false; Save();
             installationMissing = false; warbondsPending = false; operationFailure = null;
-            lastStatus = null; lastMods = null; lastAccount = null; captureBlock = null; captureBlockUnreadable = false; lastError = null; UpdateView();
+            lastStatus = null; lastMods = null; lastModsRead = null; lastAccount = null; captureBlock = null; captureBlockUnreadable = false; lastError = null; UpdateView();
             if (refreshCompletion != null) await refreshCompletion.Task;
             if (!IsDisposed) await RefreshAsync();
         }
@@ -1242,7 +1244,7 @@ public sealed class HellForgeForm : Form
         if (setup.InstallationRoot is { } root)
         {
             preferences.InstallRoot = HellForgeCommands.ValidateRoot(root); syncRequested = false; installationMissing = false; warbondsPending = false; Save();
-            lastStatus = null; lastMods = null; lastAccount = null; captureBlock = null; captureBlockUnreadable = false;
+            lastStatus = null; lastMods = null; lastModsRead = null; lastAccount = null; captureBlock = null; captureBlockUnreadable = false;
             var client = Client();
             try
             {
