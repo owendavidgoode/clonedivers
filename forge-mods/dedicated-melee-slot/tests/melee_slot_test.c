@@ -1048,7 +1048,7 @@ static void test_wilderness_preload_and_residency_gated_deferred_spawn(const cha
         "clean unload after wilderness deferred spawn suite");
 }
 
-static void test_finding2_multimission_external_ref_unload_recovery(const char* dir)
+static void test_finding2_multimission_external_ref_unload_recovery(const char* dir, int reuse)
 {
     if (!dir || !*dir) return;
 
@@ -1078,6 +1078,11 @@ static void test_finding2_multimission_external_ref_unload_recovery(const char* 
         "Finding 2: Mission 1 acquired own +1 ref alongside external holder (refs 1 -> 2)");
 
     /* Mission 1 ends and co-op teammate leaves (decrementing external ref 2 -> 1; package stays alive!). */
+    /* The next mission can reuse a pending source ID from this one. */
+    if (reuse) {
+        g_pendingOriginal = g_pendingReverifiedOrig = g_next_spawn_id;
+        InterlockedExchange(&g_pendingSpawn, 1);
+    }
     HfEventInfo m1_end = {sizeof(HfStateEvent), HF_ON_MISSION_END, 2};
     g_ls_mend((HfMod*)&g_mod_inst, &m1_end, NULL);
     slot0_refs--;
@@ -1124,6 +1129,27 @@ static void test_finding2_multimission_external_ref_unload_recovery(const char* 
     memcpy(&slot1_refs, g_mock_pkg_ref_entries + 16u + 8u, 4u);
     TEST_CHECK(g_pkg_calls == 11 && g_last_pkg_req_id == machete_pkgs[1] && slot1_refs == 1u,
         "Finding 2: ProcessPendingSpawn re-verified refmap, cleared stale held flag, and re-requested ONLY dropped machete_pkgs[1]");
+
+    /* A second reset after the first pending tick must be detected by the
+     * existing half-second poll. Do not acquire any extra refs in between. */
+    memset(g_mock_pkg_ref_entries + 16u, 0, 16u);
+    g_last_pkg_req_id = 0ULL;
+    g_nextPkgCheckTick = GetTickCount64() + 500ULL;
+    g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
+    TEST_CHECK(g_pkg_calls == 11 && g_pendingSpawn, "pending recheck stays throttled");
+    memset(g_mock_pkg_sys, 0, 8u);
+    g_nextPkgCheckTick = 0;
+    g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
+    TEST_CHECK(g_pkg_calls == 11 && g_pendingSpawn, "no new hold from missing refmap evidence");
+    memcpy(g_mock_pkg_sys, &ref_ptr, 8u);
+    g_nextPkgCheckTick = 0;
+    g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
+    memcpy(&slot1_refs, g_mock_pkg_ref_entries + 16u + 8u, 4u);
+    TEST_CHECK(g_pkg_calls == 12 && g_last_pkg_req_id == machete_pkgs[1] && slot1_refs == 1u && g_pendingSpawn,
+        "a due poll recovers only the second missing hold while still pending");
+    g_nextPkgCheckTick = 0;
+    g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
+    TEST_CHECK(g_pkg_calls == 12 && g_pendingSpawn, "resident holds are not requested again during streaming");
 
     /* Streaming finishes -> next Tick spawns extra melee copy cleanly without stranding! */
     SetMockEnginePkgPartState(machete_pkgs[0], 0u, 4u);
@@ -1451,7 +1477,8 @@ int main(int argc, char** argv)
     test_h3c_h3d_failed_spawn_and_failed_attach_recovery(temp_dir);
     test_hellforge_05_relocated_4096_entity_manager(temp_dir);
     test_wilderness_preload_and_residency_gated_deferred_spawn(temp_dir);
-    test_finding2_multimission_external_ref_unload_recovery(temp_dir);
+    test_finding2_multimission_external_ref_unload_recovery(temp_dir, 0);
+    test_finding2_multimission_external_ref_unload_recovery(temp_dir, 1);
     test_package_owner_transition(temp_dir);
     for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i)
         for (int scenario = 0; scenario < 6; ++scenario) test_avatar_fallback(temp_dir, i, scenario);

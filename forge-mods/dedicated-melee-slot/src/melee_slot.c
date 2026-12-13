@@ -377,6 +377,7 @@ static void CancelPendingSpawn(void)
 {
     InterlockedExchange(&g_pendingSpawn, 0);
     g_pendingOriginal = 0u;
+    g_pendingReverifiedOrig = 0u;
     g_pendingMeleeRes = 0ULL;
     g_pendingSecondaryRes = 0ULL;
     g_pendingSpawnTick = 0ULL;
@@ -1264,7 +1265,6 @@ static void ProcessPendingSpawn(HfMod* mod)
 
     const HfApi* hf = HF_API(mod);
     ULONGLONG now = GetTickCount64();
-    EnsureMeleePackagesRequested(mod, 0);
 
     size_t resident_cnt = 0u;
     if (!AreMeleePackagesResident(mod, g_pendingPkgs, g_pendingPkgCount, &resident_cnt)) {
@@ -1280,7 +1280,6 @@ static void ProcessPendingSpawn(HfMod* mod)
                     resident_cnt, g_pendingPkgCount,
                     (unsigned long long)(now - g_pendingSpawnTick));
                 CancelPendingSpawn();
-                g_pendingReverifiedOrig = 0u;
                 InterlockedExchange(&g_probeEntity, 0);
                 InterlockedExchange(&g_probeOriginal, 0);
                 InterlockedExchange(&g_regDone, 1);
@@ -1288,6 +1287,9 @@ static void ProcessPendingSpawn(HfMod* mod)
             }
             return;
         }
+    } else {
+        /* Retain the ordinary owner check when the pending list is ready. */
+        EnsureMeleePackagesRequested(mod, 0);
     }
 
     uint32_t original = g_pendingOriginal;
@@ -1297,7 +1299,6 @@ static void ProcessPendingSpawn(HfMod* mod)
     char melee_label[32];
     snprintf(melee_label, sizeof(melee_label), "%s", g_pendingMeleeName[0] ? g_pendingMeleeName : "(by id)");
     CancelPendingSpawn();
-    g_pendingReverifiedOrig = 0u;
 
     uint8_t* data = g_spawnScratch + 0x1000u;
     uint32_t no_net = NET_ID_NONE;
@@ -1564,8 +1565,10 @@ static void Tick(HfMod* mod, float dt, void* user)
 #else
     if (game) SyncLocalAvatarAndRespawn(game);
 #endif
-    EnsureMeleePackagesRequested(mod, 0);
-    ProcessPendingSpawn(mod);
+    /* The ordinary dedupe poll advances the same 500 ms deadline even
+     * on a hit. A pending list must see its due time before that poll. */
+    if (InterlockedCompareExchange(&g_pendingSpawn, 0, 0)) ProcessPendingSpawn(mod);
+    else EnsureMeleePackagesRequested(mod, 0);
     AttachCopy(mod);
     if (InterlockedExchange(&g_tapFlag, 0)) DoSwap(mod);
     SwapStages(mod);
