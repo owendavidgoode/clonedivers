@@ -4967,8 +4967,25 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             if (limit_surge && (!D12OwnedScope(gbase) || preview_epoch != g_mission_epoch)) return 0;
         } else {
             if (!in_anchor) return 0;
-            memcpy(br_anchor, base_anchor, 12);
-            memcpy(br_target, base_target, 12);
+            if (march) {
+                uintptr_t em = 0u;
+                if (!ChaosMarchCurrent(march) || !living_pos || living_players <= 0 ||
+                    !ReadPtr(gbase + CHAOS_ENCOUNTER_RVA, &em)) return 0;
+                float seed[3] = { base_anchor[0], base_anchor[1], base_target[2] };
+                float projected[3] = { 0.0f, 0.0f, 0.0f };
+                CallProjectAnchor(gbase, (void*)em, projected, seed);
+                if (!ChaosMarchCurrent(march)) return 0;
+                float sdx = projected[0] - seed[0], sdy = projected[1] - seed[1];
+                if (!isfinite(sdx) || !isfinite(sdy) || sdx * sdx + sdy * sdy > 36.0f * 36.0f ||
+                    !ChaosAnchorValidRange(projected, base_target, living_pos, living_players,
+                                           38.0f, 275.0f, 38.0f, 42.0f))
+                    return 0;
+                memcpy(br_anchor, projected, 12);
+                memcpy(br_target, base_target, 12);
+            } else {
+                memcpy(br_anchor, base_anchor, 12);
+                memcpy(br_target, base_target, 12);
+            }
         }
 
         /* A verified solo D12 can report tier 11, excluding four curated
@@ -7775,10 +7792,11 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
                 int partial=D12PartialCardinalityScope(gbase);
                 if (march_epoch!=g_mission_epoch) return;
                 int swarm_n=partial ? (int)b->unit_count : (b->unit_count>=18u ? (int)b->unit_count : 20);
+                const int offer_scope=partial || b->faction==CHAOS_BUGS;
                 const ChaosMarchOffer offer={b,*b,march_epoch};
                 int promoted=ChaosDispatchDiegeticPlatoonFrom(gbase,promo_dir,(int)b->faction,diff,swarm_n,
-                    NULL,0u,players,NULL,living,b->pos,players[nearest_p],0,0,partial ? &offer : NULL);
-                if (march_epoch!=g_mission_epoch || (partial && !ChaosMarchCurrent(&offer))) return;
+                    NULL,0u,players,NULL,living,b->pos,players[nearest_p],0,0,offer_scope ? &offer : NULL);
+                if (march_epoch!=g_mission_epoch || (offer_scope && !ChaosMarchCurrent(&offer))) return;
                 if (promoted > 0) {
                     if ((int)b->faction != eff_native) g_last_foreign_faction = (int)b->faction;
                     g_ultrakill.promotions_total += (uint32_t)promoted;

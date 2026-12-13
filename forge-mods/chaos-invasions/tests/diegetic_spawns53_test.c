@@ -3360,6 +3360,135 @@ static void TestTier11LiveD12ForeignSpareEscort(void)
     ResetMissionState();
 }
 
+static int g_bug_march_proj_mode;
+static float g_bug_march_proj_z;
+static float* MockBugMarchProject(void* em, float out[3], const float in[3], int radius)
+{
+    (void)em;
+    (void)radius;
+    if (g_bug_march_proj_mode == 1) {
+        memset(out, 0, 12);
+        return out;
+    }
+    if (g_bug_march_proj_mode == 2) {
+        out[0] = in[0] + 40.0f;
+        out[1] = in[1];
+        out[2] = in[2];
+        return out;
+    }
+    if (g_bug_march_proj_mode == 3) {
+        out[0] = in[0];
+        out[1] = in[1];
+        out[2] = in[2] + 50.0f;
+        return out;
+    }
+    if (g_bug_march_proj_mode == 4) {
+        g_ultrakill.battalions[0].unit_count = 9u;
+    }
+    out[0] = in[0];
+    out[1] = in[1];
+    out[2] = g_bug_march_proj_z;
+    return out;
+}
+
+static void TestPromotedBugMarchProjectsGroundAnchor(void)
+{
+    const CdActiveMode prior_mode = g_detected_mods_mode;
+    const HfApi* saved = hf;
+    float* (*saved_proj)(void*, float*, const float*, int) = g_mock.project_anchor;
+
+    D12Setup38(80);
+    uintptr_t game = (uintptr_t)g_arena_game, director = (uintptr_t)g_director_mem;
+    role = HF_SESSION_SOLO;
+    g_coop_seen_in_mission = 0;
+    g_detected_mods_mode = CD_MODE_CLONES;
+    g_native_faction = CHAOS_BOTS;
+    g_host_opts.loaded_from_file = 1;
+    g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+    g_ultrakill.live_radius_factor = 0.92f;
+    BuildPreloadList(game, CHAOS_BUGS);
+    g_faction_resident[CHAOS_BUGS] = 1;
+    g_preload_built[CHAOS_BUGS] = 1;
+    clock_state.age = 220.0;
+    g_mock.project_anchor = MockBugMarchProject;
+
+    /* 1. Unnavigable water/chasm, far horizontal snap, steep cliff, or mutated
+     * march offer must decline promotion before opening a portal or booking debt. */
+    float players_hill[1][3] = {{100.0f, 200.0f, 47.1f}};
+    for (int mode = 1; mode <= 4; ++mode) {
+        ServiceChaosBugBreaches(game, 1);
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        Ratio41View(90, 24, 12);
+        memset(g_ultrakill.battalions, 0, sizeof g_ultrakill.battalions);
+        ChaosVirtualBattalion* b = &g_ultrakill.battalions[0];
+        b->active = 1u;
+        b->faction = CHAOS_BUGS;
+        b->unit_count = 11u;
+        b->ttl = 60.0f;
+        b->fire_cooldown = 3.0f;
+        b->pos[0] = 250.0f;
+        b->pos[1] = 200.0f;
+        b->pos[2] = 49.1f; /* unprojected player_z + 2.0 above a valley */
+        g_bug_march_proj_mode = mode;
+        g_bug_march_proj_z = 16.8f;
+        uint32_t promo_before = g_ultrakill.promotions_total;
+        ServiceVirtualBattalions(game, CHAOS_BOTS, 12, players_hill, 1, 0.1f);
+        CHECK(g_ultrakill.promotions_total == promo_before);
+        CHECK(g_spawn_queue.count == 0u && !g_bug_breaches[0].id);
+        CHECK(g_owned_alias.pending[CHAOS_BUGS] == 0u);
+        CHECK(b->active == 1u);
+    }
+
+    /* 2. Hilly valley below plateau (player z=47.1, virtual march z=49.1, real
+     * ground z=16.8 -> dz=-30.3 m) projects onto z=16.8 m and opens cleanly. */
+    g_bug_march_proj_mode = 0;
+    g_bug_march_proj_z = 16.8f;
+    ServiceChaosBugBreaches(game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    Ratio41View(90, 24, 12);
+    memset(g_ultrakill.battalions, 0, sizeof g_ultrakill.battalions);
+    ChaosVirtualBattalion* b = &g_ultrakill.battalions[0];
+    b->active = 1u;
+    b->faction = CHAOS_BUGS;
+    b->unit_count = 11u;
+    b->ttl = 60.0f;
+    b->fire_cooldown = 3.0f;
+    b->pos[0] = 250.0f;
+    b->pos[1] = 200.0f;
+    b->pos[2] = 49.1f;
+    uint32_t promo_before = g_ultrakill.promotions_total;
+    ServiceVirtualBattalions(game, CHAOS_BOTS, 12, players_hill, 1, 0.1f);
+    CHECK(g_ultrakill.promotions_total == promo_before + 11u);
+    CHECK(!b->active && g_bug_breaches[0].id != 0u);
+    CHECK(fabsf(g_bug_breaches[0].anchor[0] - 250.0f) < 0.01f);
+    CHECK(fabsf(g_bug_breaches[0].anchor[1] - 200.0f) < 0.01f);
+    CHECK(fabsf(g_bug_breaches[0].anchor[2] - 16.8f) < 0.01f);
+    CHECK(g_spawn_queue.count == 11u);
+    for (unsigned q = 0; q < g_spawn_queue.count; ++q) {
+        const ChaosSpawnJob* j = &g_spawn_queue.jobs[(g_spawn_queue.head + q) % UK_SPAWN_QUEUE_CAP];
+        CHECK(fabsf(j->pos[2] - 16.8f) < 0.01f);
+    }
+
+    /* 3. Explicit non-march Bug order keeps its caller-supplied anchor verbatim. */
+    ServiceChaosBugBreaches(game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    g_bug_march_proj_z = 29.5f;
+    float explicit_anchor[3] = {240.0f, 200.0f, 41.25f};
+    int explicit_added = ChaosDispatchDiegeticPlatoon(game, director, CHAOS_BUGS, 12, 8,
+                                                      explicit_anchor, players_hill[0], 0);
+    CHECK(explicit_added == 8 && g_bug_breaches[0].id != 0u);
+    CHECK(fabsf(g_bug_breaches[0].anchor[2] - 41.25f) < 0.01f);
+
+    ServiceChaosBugBreaches(game, 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    g_mock.project_anchor = saved_proj;
+    memset(&g_owned_alias, 0, sizeof g_owned_alias);
+    g_detected_mods_mode = prior_mode;
+    hf = saved;
+    ResetMissionState();
+}
+
 int main(void)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -3422,6 +3551,7 @@ int main(void)
     TestRespawnGracePendingTransportRetirement();
     TestAbortedDispatchDoesNotLeakInflightCache64();
     TestTier11LiveD12ForeignSpareEscort();
+    TestPromotedBugMarchProjectsGroundAnchor();
     printf("PASS %u " CHAOS_MOD_VERSION " diegetic spawn delivery and physical source checks\n", checks);
     return 0;
 }
