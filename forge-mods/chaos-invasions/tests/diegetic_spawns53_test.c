@@ -1570,6 +1570,115 @@ static void TestPhysicalOutpostAndTelemetry53(void)
     ResetMissionState();
 }
 
+/* Automatic solo D12 Bot-world pressure. Keep explicit/dry orders and other
+ * modes separate. Anchor projection can invalidate a provisional fit. */
+enum FitCase {
+    FIT_AUTO, FIT_ORDER, FIT_TIMER, FIT_VARIETY, FIT_PAIR, FIT_WORLD, FIT_BOT, FIT_PRESET,
+    FIT_BLOCKED, FIT_TRACKER, FIT_QUOTA, FIT_COOLDOWN, FIT_MIXED, FIT_STOCK, FIT_QUEUE, FIT_DEBT, FIT_MISSING,
+    FIT_EPOCH, FIT_HOST, FIT_PEER, FIT_ROOM, FIT_RATIO, FIT_BUSY
+};
+static int fit_change;
+static float* ChangeFitAnchor(void* em, float out[3], const float in[3], int radius)
+{
+    if (fit_change==FIT_EPOCH) ++g_mission_epoch;
+    if (fit_change==FIT_HOST) role=HF_SESSION_HOST;
+    if (fit_change==FIT_PEER) g_coop_seen_in_mission=1;
+    if (fit_change==FIT_ROOM) config.mission_budget=19;
+    if (fit_change==FIT_RATIO) Ratio41View(80,35,0);
+    if (fit_change==FIT_BUSY) WriteU32((uintptr_t)em+0x918u,6u);
+    return MockProjectAnchor(em,out,in,radius);
+}
+
+static void TestSingleWarpFit(void)
+{
+    const HfApi* saved=hf;
+    static const struct { int kind, room, count, ships, mounted, queued; } cases[]={
+        {FIT_AUTO,19,12,0,0,0}, {FIT_AUTO,20,6,1,6,0}, {FIT_AUTO,20,4,1,4,0},
+        {FIT_AUTO,32,10,0,0,0}, {FIT_AUTO,32,11,0,0,0}, {FIT_AUTO,40,12,2,12,0},
+        {FIT_AUTO,50,18,2,12,6}, {FIT_ORDER,32,12}, {FIT_TIMER,32,12}, {FIT_PAIR,32,12},
+        {FIT_VARIETY,32,12,1,4,12},
+        {FIT_WORLD,32,12}, {FIT_BOT,32,12}, {FIT_PRESET,32,12}, {FIT_BLOCKED,32,12},
+        {FIT_TRACKER,32,12}, {FIT_QUOTA,32,12}, {FIT_COOLDOWN,32,12}, {FIT_MIXED,32,12},
+        {FIT_QUEUE,32,12}, {FIT_DEBT,32,12}, {FIT_MISSING,32,12}, {FIT_BUSY,32,12},
+        {FIT_EPOCH,32,12}, {FIT_HOST,32,12}, {FIT_PEER,32,12}, {FIT_ROOM,32,12},
+        {FIT_RATIO,32,12}, {FIT_STOCK,32,12,1,6,0}, {FIT_AUTO,32,12,1,6,0}, {FIT_AUTO,20,12,1,6,0},
+        {FIT_AUTO,39,18,1,6,0}
+    };
+    int mismatches=0;
+    uint32_t single_draw=0;
+    for (unsigned i=0; i<sizeof cases/sizeof cases[0]; ++i) {
+        D12Setup38(80);
+        uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+        int k=cases[i].kind, f=k==FIT_BOT ? CHAOS_BOTS : CHAOS_SQUIDS;
+        g_native_faction=k==FIT_WORLD ? CHAOS_BUGS : k==FIT_BOT ? CHAOS_SQUIDS : CHAOS_BOTS;
+        SeedFairTiePrimaryDescriptors(g_native_faction,80);
+        WriteU32(director+0x518BCu,ChaosDirectorMaskFromFaction(g_native_faction));
+        WriteU64(director+0x660u,game+FactionRosterRva(g_native_faction));
+        g_em_snap.valid=0;
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.chaos_intensity=k==FIT_PRESET ? CD_CHAOS_ULTRAKILL : CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset=k==FIT_PRESET ? CD_THEATER_LEVEL12_ULTRAKILL : CD_THEATER_CLONE_WARS;
+        g_fire_sync_transport_onspawn=1;
+        float players[2][3]={{100,200,10},{101,201,10}};
+        clock_state.age=60.039;
+        g_last_chaos_transport_age=g_last_faction_transport_age[f]=-1000.0;
+        g_last_faction_diegetic_age[f]=-1000.0;
+        Ratio41View(g_native_faction==0?80:0,g_native_faction==1?80:0,g_native_faction==2?80:0);
+        config.mission_budget=cases[i].room;
+        if (k==FIT_BLOCKED) g_owned_alias.ambiguous=1;
+        if (k==FIT_TRACKER) g_tracker.reserved[0]=-1;
+        if (k==FIT_QUOTA) g_owned_alias.death_count=CD_ALIAS_DEATH_LIMIT;
+        if (k==FIT_COOLDOWN) g_last_chaos_transport_age=clock_state.age;
+        if (k==FIT_DEBT) g_normal_uncertain[0]=65;
+        if (k==FIT_MISSING) g_faction_resident[f]=0;
+        if (k==FIT_QUEUE) {
+            uintptr_t em=0;
+            CHECK(ReadPtr(game+CHAOS_ENCOUNTER_RVA,&em));
+            WriteU32(em+0x918u,6u);
+        }
+        if (k>=FIT_EPOCH) g_mock.project_anchor=ChangeFitAnchor;
+        fit_change=k;
+        /* Full roster seeds 1 and 7 yield mixed and all-mountable draws.
+         * The other controls isolate capacity using ordinary light rows. */
+        g_prng_state=k==FIT_STOCK ? 7u : 1u;
+        g_test_ship_meta=MockShipMeta53;
+        g_test_mount_table=MockMountTable53;
+        if (k!=FIT_STOCK && k!=FIT_MIXED)
+            for (int r=6;r<CHAOS_CURATED_PER_FACTION;++r) g_rosters[f][r].valid=0;
+        CdObservedRoom why={0};
+        int room=D12MeasuredRoom(game,director,f,&why);
+        if (k==FIT_BLOCKED || k==FIT_TRACKER || k==FIT_DEBT)
+            CHECK(!room && why.status!=CD_P_COMPLETE);
+        else CHECK(room==cases[i].room && why.status==CD_P_COMPLETE);
+        unsigned before=g_transport_calls;
+        int rows[12]={0};
+        int n=ChaosDispatchDiegeticPlatoonCore(game,director,f,12,cases[i].count,
+            k==FIT_ORDER?rows:NULL,k==FIT_VARIETY,players,NULL,k==FIT_PAIR?2:1,NULL,NULL,1,k==FIT_TIMER);
+        unsigned ships=g_transport_calls-before, troops=g_d12_cargo_troops[f];
+        printf("warp case=%u kind=%d room=%d valid=%d want=%d n=%d ships=%u mounted=%u jobs=%u held=%d charged=%u rng=%u\n",
+               i,k,room,why.status==CD_P_COMPLETE,cases[i].count,n,ships,troops,g_spawn_queue.count,
+               g_tracker.reserved[f],g_d12_mission_issued,g_prng_state);
+        if (ships!=cases[i].ships || troops!=cases[i].mounted || g_spawn_queue.count!=cases[i].queued ||
+            n!=(k==FIT_VARIETY?0:cases[i].mounted)+cases[i].queued || g_tracker.reserved[f]!=cases[i].mounted ||
+            g_d12_mission_issued!=cases[i].mounted || g_d12_cargo_calls[f]!=ships) ++mismatches;
+        if (k==FIT_AUTO && cases[i].count==6) single_draw=g_prng_state;
+        if (k==FIT_MIXED || (k==FIT_AUTO && ships==1 && cases[i].count>=12))
+            mismatches += g_prng_state!=single_draw;
+        if (ships==1) {
+            if (cases[i].count>=12 && k!=FIT_VARIETY) {
+                CdPressureLane* lane=CdCurrentPressure(CD_P_TRANSPORT,f);
+                CHECK(lane && lane->need_20==1 && !lane->need_40 && lane->admitted_hulls==1);
+                CHECK(lane->issued_hulls==1 && lane->issued_troops==6);
+            }
+            CHECK(g_last_ship==CHAOS_ENTITY_WARPSHIP && g_pending.squad_size==troops);
+            CHECK(g_d12_cargo_slot_troops[f][0]==troops && g_d12_cargo_ratio_seen[f]==troops);
+        }
+        g_mock.project_anchor=MockProjectAnchor;
+        hf=saved;
+    }
+    CHECK(!mismatches);
+}
+
 int main(void)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -1614,6 +1723,7 @@ int main(void)
     TestSeafPelicanPassengerHookPassthrough53();
     TestPhysicalOutpostAndTelemetry53();
     TestSoloBotOutpost78();
+    TestSingleWarpFit();
     printf("PASS %u " CHAOS_MOD_VERSION " diegetic spawn delivery and physical source checks\n", checks);
     return 0;
 }

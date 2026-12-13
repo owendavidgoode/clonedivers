@@ -4573,6 +4573,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         }
     }
 
+    int fit_one_warp = 0;
     if (observe_owned && can_transport) {
         int want_ships = (!native_variety && peek_sq >= 10 && q_transports + 1u < max_q_transports) ? 2 : 1;
         const int requested=want_ships;
@@ -4588,8 +4589,19 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             CdPressureExcluded(lane,CD_P_HULL);
         } else {
             CdObservedRoom why={0};
-            const int required=3*est_troops+2*want_ships+extra_escort;
+            int required=3*est_troops+2*want_ships+extra_escort;
             const int remaining=D12MeasuredRoom(gbase,director,faction,&why);
+            /* Size only a fresh solo Bot-world surge. Keep the original fallback
+             * request intact and never spend partial room on a new formation. */
+            if (remaining<required && remaining>=3*6+2 && why.status==CD_P_COMPLETE &&
+                want_ships==2 && est_troops==12 && !extra_escort && !has_remote_peers &&
+                faction==CHAOS_SQUIDS && g_native_faction==CHAOS_BOTS &&
+                ChaosSpareEscortScope(gbase,faction,surge_epoch)) {
+                fit_one_warp=1;
+                want_ships=1;
+                est_troops=6;
+                required=3*est_troops+2*want_ships;
+            }
             if (remaining<required) can_transport=0;
             CdPressureMeasured(lane,&why,clock_state.age,remaining,required,requested,want_ships,
                                est_troops,extra_escort);
@@ -4619,10 +4631,19 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             memcpy(lz_target, base_target, 12);
         }
 
-        int admitted = peek_sq;
+        int admitted = fit_one_warp ? 6 : peek_sq;
         if (!native_variety && d12_scope) {
-            admitted = D12RatioAdmission(gbase, faction, peek_sq);
+            admitted = D12RatioAdmission(gbase, faction, admitted);
             if (admitted <= 0) return 0;
+        }
+        if (fit_one_warp) {
+            /* Placement can cross a mission boundary or consume the last slot. */
+            CdObservedRoom check={0};
+            if (admitted != 6 || g_native_faction != CHAOS_BOTS ||
+                !ChaosSpareEscortScope(gbase,faction,surge_epoch) ||
+                g_d12_cargo_calls[faction] || ChaosActiveGlobalCargoCalls() >= CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS ||
+                ReadU32(em + 0x918u, max_q_transports) >= max_q_transports ||
+                D12MeasuredRoom(gbase,director,faction,&check) < 3*6+2 || check.status != CD_P_COMPLETE) return 0;
         }
 
         int picked_rows[32] = {0}, private_rows[32] = {0};
@@ -4656,6 +4677,8 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                     escort_rows[escort_cnt++] = explicit_rows ? r : private_rows[i];
                 }
             }
+            /* One normal draw only. No heavy replacement or overflow escort. */
+            if (fit_one_warp && mountable_cnt != 6) return 0;
             if (!native_variety && mountable_cnt == 0) {
                 /* Replace one heavy with its carrier passenger within the admitted limit. */
                 --escort_cnt;
