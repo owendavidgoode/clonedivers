@@ -5287,12 +5287,15 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
                     r = first_mountable_row;
                 }
                 uint32_t p_occ = 0u;
-                int p_cached = 0;
-                int p_would = ChaosEnemyCache64Eval(gbase, g_rosters[faction][r].entity_hash, 0, 0, &p_occ, &p_cached);
-                if (!p_cached && (!p_would || p_occ + 4u >= CHAOS_ENEMY_CACHE64_NATIVE_SOFT_CAP)) {
-                    int sub = ChaosFindCachedRosterUnit(gbase, faction, CHAOS_CURATED_PER_FACTION, 1, ship_hash);
-                    if (sub >= 0 && exact_manifest) break;
-                    if (sub >= 0) r = sub;
+                /* Exact passengers must pass their own cache check below. A cached
+                 * alternative must neither replace nor veto an allowed draw. */
+                if (!exact_manifest) {
+                    int p_cached = 0;
+                    int p_would = ChaosEnemyCache64Eval(gbase, g_rosters[faction][r].entity_hash, 0, 0, &p_occ, &p_cached);
+                    if (!p_cached && (!p_would || p_occ + 4u >= CHAOS_ENEMY_CACHE64_NATIVE_SOFT_CAP)) {
+                        int sub = ChaosFindCachedRosterUnit(gbase, faction, CHAOS_CURATED_PER_FACTION, 1, ship_hash);
+                        if (sub >= 0) r = sub;
+                    }
                 }
                 if (!ChaosEnemyCache64Allows(gbase, g_rosters[faction][r].entity_hash, 0, &p_occ)) {
                     ++g_enemy_cache64.native_skips;

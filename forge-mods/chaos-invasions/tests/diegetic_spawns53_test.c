@@ -1725,6 +1725,7 @@ enum FitCase {
     FIT_AUTO, FIT_ORDER, FIT_TIMER, FIT_VARIETY, FIT_PAIR, FIT_WORLD, FIT_BOT, FIT_PRESET,
     FIT_BLOCKED, FIT_TRACKER, FIT_QUOTA, FIT_COOLDOWN, FIT_MIXED, FIT_STOCK, FIT_QUEUE, FIT_DEBT, FIT_MISSING,
     FIT_RECENT, FIT_EDGE, FIT_RESET, FIT_HEAVY_ONLY,
+    FIT_CACHE_NO_SQUID, FIT_CACHE_ALT, FIT_CACHE_LIMIT,
     FIT_FIELD, FIT_REGULAR, FIT_D11, FIT_LOWER,
     FIT_EPOCH, FIT_HOST, FIT_PEER, FIT_ROOM, FIT_RATIO, FIT_BUSY,
     FIT_SHORT, FIT_STALE, FIT_STAGGER, FIT_NOROOM, FIT_RECOVER, FIT_LOST, FIT_CACHE, FIT_LATE, FIT_LATE_STOCK, FIT_LATE_EPOCH, FIT_BOUND,
@@ -1772,6 +1773,16 @@ static float* ChangeFitAnchor(void* em, float out[3], const float in[3], int rad
     if (fit_change==FIT_RATIO) Ratio41View(80,35,0);
     if (fit_change==FIT_BUSY) WriteU32((uintptr_t)em+0x918u,6u);
     return MockProjectAnchor(em,out,in,radius);
+}
+
+static void CheckExactWarpCargo(void* em, uint32_t eid, const uint32_t* roles, uint32_t count,
+                                const float pos[3], float spacing, const float drop[3],
+                                const float target[3], uint64_t ship)
+{
+    CHECK(count==4 && g_tls_transport_init.curated_count==4);
+    for (unsigned i=0;i<4;++i)
+        CHECK(g_tls_transport_init.curated_ridx[i]==kCuratedRows[CHAOS_SQUIDS][0]);
+    MockSpawnTransport(em,eid,roles,count,pos,spacing,drop,target,ship);
 }
 
 static int TestSingleWarpFit(int tech)
@@ -1838,6 +1849,7 @@ static int TestSingleWarpFit(int tech)
         {FIT_FINAL_RECOVER,16,12,0,0,0,8}, {FIT_FINAL_QUOTA,16,12,0,0,0,7},
         {FIT_FINAL_GRACE,16,12,0,0,0,7},
         {FIT_FIELD,30,12,1,6}, {FIT_FIELD,14,12,1,4},
+        {FIT_CACHE_NO_SQUID,14,12,1,4}, {FIT_CACHE_ALT,14,12,1,4}, {FIT_CACHE_LIMIT,14,12},
         {FIT_REGULAR,30,12}, {FIT_D11,30,12}, {FIT_LOWER,30,12}
     };
     int mismatches=0;
@@ -1905,6 +1917,18 @@ static int TestSingleWarpFit(int tech)
         fit_lookups=0;
         g_test_mount_table=FitMountTable;
         uint64_t table[64]={0};
+        /* Seed 31 draws row zero for all four exact seats. A different cached
+         * row must neither block an allowed draw nor evade the native limit. */
+        if (k==FIT_CACHE_NO_SQUID || k==FIT_CACHE_ALT || k==FIT_CACHE_LIMIT) {
+            g_mock.spawn_transport=CheckExactWarpCargo;
+            g_prng_state=31u;
+            ChaosEnemyCache64ClearInflight();
+            unsigned occupied=k==FIT_CACHE_LIMIT ? 56u : 52u;
+            for (unsigned j=0;j<occupied;++j) table[j]=0x10000u+j;
+            table[0]=CHAOS_ENTITY_WARPSHIP;
+            if (k!=FIT_CACHE_NO_SQUID) table[1]=g_rosters[f][1].entity_hash;
+            g_test_enemy_cache64=table;
+        }
         if (k==FIT_CACHE || k==FIT_LATE_STOCK) {
             for (unsigned j=0;j<56;++j) table[j]=0x10000u+j;
             table[0]=CHAOS_ENTITY_WARPSHIP;
@@ -1933,6 +1957,7 @@ static int TestSingleWarpFit(int tech)
         if (k==FIT_D11) alias_level[CD_LG_DIFFICULTY_OFF]=11;
         int n=ChaosDispatchDiegeticPlatoonCore(game,director,f,k==FIT_LOWER ? 10 : tech,cases[i].count,
             k==FIT_ORDER?rows:NULL,k==FIT_VARIETY,players,NULL,k==FIT_PAIR?2:1,NULL,NULL,1,k==FIT_TIMER);
+        if (g_mock.spawn_transport==CheckExactWarpCargo) g_mock.spawn_transport=MockSpawnTransport;
         g_test_enemy_cache64=NULL;
         unsigned ships=g_transport_calls-before, troops=g_d12_cargo_troops[f];
         printf("warp case=%u kind=%d room=%d valid=%d want=%d n=%d ships=%u mounted=%u jobs=%u held=%d charged=%u rng=%u\n",
