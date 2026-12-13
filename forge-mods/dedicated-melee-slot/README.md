@@ -1,4 +1,6 @@
-# Dedicated Melee Slot (`1.5.2-clonedivers.13` candidate)
+# Dedicated Melee Slot (`1.5.2-clonedivers.14` candidate)
+
+A delayed selection now checks for a missing package at the next half-second deadline. Cancelling one request allows another from the same source to start its own check. Existing package references stay in place. With custom selections, the current stream owner can hold up to 64 distinct packages. When all holds are in use, the picker skips further new requests until a slot becomes available or the stream owner changes. Existing selections can still be reused.
 
 The .13 candidate cancels a pending selection when the local player disappears before the roster updates. A newer player or confirmed roster takes precedence. Releasing an item keeps the current selection.
 
