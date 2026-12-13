@@ -10,6 +10,8 @@ $ErrorActionPreference = 'Stop'
 $mod = $PSScriptRoot
 $expected = 'f5f49f73e435113295fef77add8c4941b2b6fd7f0c1958ba1a8b3a9d038f4cef'
 if ((Get-FileHash -LiteralPath $DeathWave -Algorithm SHA256).Hash -ne $expected) { throw 'Wrong DeathWave SHA256.' }
+# Junctions return absolute Windows paths even when the input used '/'.
+$Zig = (Resolve-Path -LiteralPath $Zig -ErrorAction Stop).ProviderPath.TrimEnd('\','/')
 $BuildRoot = [IO.Path]::GetFullPath($BuildRoot)
 $Candidate = @($Candidate | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
 $workspace = Join-Path $BuildRoot ('workspace-' + [guid]::NewGuid().ToString('N').Substring(0,8))
