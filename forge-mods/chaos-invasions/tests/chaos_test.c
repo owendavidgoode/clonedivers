@@ -7087,6 +7087,40 @@ static void TestD12CargoDebtDecay49(void)
     Ratio41View(0, 35, 0);
     CHECK(D12RatioAdmission(game, CHAOS_BOTS, 24) == 20);
     CHECK(g_d12_cargo_troops[CHAOS_BOTS] == 12u && D12UnseenPotential(0) >= 24);
+    /* Two independent ship windows (5 + 4). The first capacity expiration
+     * cannot turn a decayed planning hold into a new four-person commitment. */
+    {
+        const int f = CHAOS_SQUIDS;
+        for (int expired = 1; expired >= 0; --expired) {
+            clock_state.age = 60.0;
+            g_d12_cargo_calls[f] = 2u;
+            g_d12_cargo_troops[f] = g_d12_cargo_ratio_seen[f] = 9u;
+            g_d12_cargo_slot_troops[f][0] = 5u;
+            g_d12_cargo_slot_troops[f][1] = 4u;
+            g_d12_cargo_slot_until[f][0] = 60.0;
+            g_d12_cargo_slot_until[f][1] = 77.0;
+            const double deadline = expired ? 55.0 : 65.0;
+            g_d12_cargo_ratio_until[f] = deadline;
+            g_d12_cargo_ratio_expired[f] = (uint8_t)expired;
+            g_pending.active = g_pending.is_transport = 1;
+            g_pending.faction = f;
+            ChaosExpireD12CargoWindows(clock_state.age);
+            CHECK(g_d12_cargo_calls[f] == 2u && g_d12_cargo_troops[f] == 9u);
+            g_pending.active = 0;
+            ChaosExpireD12CargoWindows(clock_state.age);
+            CHECK(g_d12_cargo_calls[f] == 1u && g_d12_cargo_troops[f] == 4u);
+            CHECK(D12ActiveCargoRatioTroops(f) == (expired ? 0u : 4u));
+            CHECK(g_d12_cargo_ratio_until[f] == deadline);
+            clock_state.age = 65.0;
+            CHECK(D12ActiveCargoRatioTroops(f) == 0u && g_d12_cargo_troops[f] == 4u);
+            ChaosExpireD12CargoWindows(77.0);
+            CHECK(!g_d12_cargo_calls[f] && !g_d12_cargo_troops[f] && !D12ActiveCargoRatioTroops(f));
+        }
+        g_d12_cargo_troops[f] = 4u;
+        CHECK(D12ActiveCargoRatioTroops(f) == 4u && g_d12_cargo_ratio_until[f] > clock_state.age);
+        g_d12_cargo_troops[f] = 0u;
+        CHECK(!D12ActiveCargoRatioTroops(f));
+    }
     /* Mission boundary clears any active cargo ratio lock immediately while preserving g_d12_cargo_troops */
     g_d12_cargo_troops[CHAOS_BUGS] = 6u;
     CHECK(D12ActiveCargoRatioTroops(CHAOS_BUGS) == 6u);

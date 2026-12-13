@@ -4,6 +4,10 @@
 
 Only startup and game-thread updates check `chaos.stop`. A stop takes effect at the next update and stays latched until restart. Callbacks that arrive during a mission reset leave the reset to its original caller. Resident support bundles skip repeated lookups until the mission clears their readiness flags. If retained package references fill the tracking table, new requests wait for a free record so each reference can still be released.
 
+## D12 transport accounting
+
+When one ship's capacity reservation expires, the other ship retains its original planning deadline. An expired hold stays expired. Each remaining capacity reservation is still counted until its own window closes. Pending transports still block expiry.
+
 ## Solo D12 Clone Wars reinforcements
 
 An ordinary surge can assign one to five extra foreign escorts to a living dropship or warp ship already on approach. A full fit takes priority. If no descending ship can take the whole escort group, a partial fit can fill unused places up to the existing limit of 14 escorts per ship. The approach window closes 0.35 seconds before scheduled touchdown. These jobs still need a verified touchdown, and destroying the carrier can cancel them. Small deficits alone cannot launch a new ship.

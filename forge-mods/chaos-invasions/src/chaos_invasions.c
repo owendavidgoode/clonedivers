@@ -2923,8 +2923,13 @@ static void ChaosExpireD12CargoWindows(double now_age)
                 g_d12_cargo_slot_until[f][k] = 0.0;
                 g_d12_cargo_slot_troops[f][k] = 0u;
                 if (g_d12_cargo_calls[f] > 0u) --g_d12_cargo_calls[f];
-                if (g_d12_cargo_troops[f] >= rel_troops) g_d12_cargo_troops[f] -= rel_troops;
-                else g_d12_cargo_troops[f] = 0u;
+                const unsigned before = g_d12_cargo_troops[f];
+                g_d12_cargo_troops[f] = before >= rel_troops ? before - rel_troops : 0u;
+                /* Expiring one ship is not a new dispatch. Keep the remaining
+                 * ship's planning deadline and decay state. An unseen addition
+                 * must still take the ordinary first-observation path. */
+                if (g_d12_cargo_ratio_seen[f] == before)
+                    g_d12_cargo_ratio_seen[f] = g_d12_cargo_troops[f];
                 if (hf && hf->log && self) {
                     hf->log(self, "CHAOS_D12_CARGO_WINDOW_EXPIRED: faction=%d released_troops=%u active_ships=%u active_troops=%u age=%.1f",
                             f, rel_troops, g_d12_cargo_calls[f], g_d12_cargo_troops[f], now_age);
