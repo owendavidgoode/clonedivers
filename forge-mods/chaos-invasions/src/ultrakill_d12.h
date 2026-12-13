@@ -172,6 +172,9 @@ typedef struct ChaosEmSnapshot {
     uint32_t em_walking_ai_slots;
     /* Same immutable descriptor snapshot and validity as raw[]. */
     int alias_slots[3];
+    /* Only the descriptor contribution. Roster changes invalidate it. */
+    int walking_family[3];
+    int walking_family_valid;
     uint32_t perc_ai_slots;
     uint32_t walking_ai_slots;
     uint32_t free_slots;

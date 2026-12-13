@@ -87,6 +87,27 @@ static void TestD12ScopeAndTick38(void){
  printf("D12_SCOPE38 solo_actual12_SDK17_only=1 D1_11_coop_oldSDK_baseline_lane=1 finite_mission_budget=1 unknownownership_zero_calls=1 actualTick_private_pending=1 processcarry=1\n");
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
+static void CheckD12WalkingSnapshot38(uintptr_t game){
+ int direct[3]={0};
+ CHECK(g_em_snap.valid && g_em_snap.walking_family_valid);
+ for(uint32_t i=0;i<g_em_snap.em_cap;i++){
+    const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;
+    uint32_t eid=0;uint64_t res=0;
+    memcpy(&eid,row+8,4);memcpy(&res,row,8);
+    int f=ChaosEnemyFamilyEx(res);
+    if(eid && eid!=UINT32_MAX && eid!=g_em_snap.invalid_entity && f>=0 &&
+       !ChaosIsProvenNonWalkingResource(res))++direct[f];
+ }
+ CHECK(!memcmp(g_em_snap.walking_family,direct,sizeof direct));
+ for(int f=0;f<3;++f){
+    CdObservedRoom fast={0},fallback={0};
+    int a=D12MeasuredRoom(game,(uintptr_t)g_director_mem,f,&fast);
+    g_em_snap.walking_family_valid=0;
+    int b=D12MeasuredRoom(game,(uintptr_t)g_director_mem,f,&fallback);
+    g_em_snap.walking_family_valid=1;
+    CHECK(a==b && fast.status==CD_P_COMPLETE && !memcmp(&fast,&fallback,sizeof fast));
+ }
+}
 static void TestD12AliasSnapshot38(void){
  const HfApi* saved=hf;D12Setup38(98);
  uintptr_t game=(uintptr_t)g_arena_game;
@@ -103,9 +124,11 @@ static void TestD12AliasSnapshot38(void){
  g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);
  CHECK(OwnedAliasDescriptors(seen) && seen[0]==2 && seen[1]==1 && seen[2]==1);
  uint64_t serial=g_em_capture_serial;
+ CheckD12WalkingSnapshot38(game);
  int debt=D12UnseenPotential(0);
  for(int i=0;i<3;i++)CHECK(CdAliasReserveD12(&g_owned_alias,0,560,420));
  CHECK(D12UnseenPotential(0)==debt+1 && serial==g_em_capture_serial);
+ CheckD12WalkingSnapshot38(game);
  memset(first,0,7u*UK_EM_DESCRIPTOR_STRIDE);
  ChaosRefreshEmSnapshot(game,clock_state.age);
  CHECK(OwnedAliasDescriptors(seen) && seen[0]==2 && seen[1]==1 && seen[2]==1);
@@ -113,6 +136,7 @@ static void TestD12AliasSnapshot38(void){
  CHECK(!OwnedAliasDescriptors(seen) && !seen[0] && !seen[1] && !seen[2]);
  ChaosRefreshEmSnapshot(game,clock_state.age);
  CHECK(g_em_capture_serial!=serial && OwnedAliasDescriptors(seen) && !seen[0] && !seen[1] && !seen[2]);
+ CheckD12WalkingSnapshot38(game);
  CHECK(D12UnseenPotential(0)==debt+3);
  memcpy(g_arena_game+UK_INVALID_ENTITY_RVA,&previous,4);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
