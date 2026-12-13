@@ -622,7 +622,8 @@ end
 local function make_bridge_watch()
     local REF_HEX, REF_LIMIT, SCAN_LIMIT = '0c6567f9e37920e1', 4, 256
     local POLL_INTERVAL, STABLE_INTERVAL = 0.25, 3.0
-    local refs, arrival_refs, watched_world, elapsed, stable = {}, {}, nil, 0, 0
+    local live_wait
+    local refs, arrival_refs, watched_world, elapsed, stable, sparse = {}, {}, nil, 0, 0, nil
     local notified = {}
     local report = { mode = 'unarmed', generation = 0, references = 0,
                      camera_available = false, scan_limit = SCAN_LIMIT }
@@ -636,7 +637,8 @@ local function make_bridge_watch()
         end
     end
     function observer:reset(world)
-        refs, arrival_refs, watched_world, elapsed, stable = {}, {}, world, 0, 0
+        live_wait = nil
+        refs, arrival_refs, watched_world, elapsed, stable, sparse = {}, {}, world, 0, 0, nil
         report.mode, report.references, report.camera_available = 'unarmed', 0, false
         report.generation, report.diagnostic = 0, nil
         notified = {}
@@ -721,7 +723,7 @@ local function make_bridge_watch()
         local ok, sample = pcall(observe, world, own)
         if not ok then
             -- A broken/unsupported observer must never permanently suppress the fleet.
-            refs, arrival_refs, stable = {}, {}, 0
+            refs, arrival_refs, stable, sparse = {}, {}, 0, nil
             report.mode, report.references = 'unsupported', 0
             diagnostic('observer unavailable or ambiguous; preserving ordinary formation')
             return true
@@ -730,22 +732,49 @@ local function make_bridge_watch()
         -- A sparse census cannot initiate retirement. Once a cut is confirmed,
         -- it cannot undo retirement while the cinematic camera is still up.
         if self:waiting() and not sample.camera then
-            arrival_refs, stable = {}, 0
+            arrival_refs, stable, sparse = {}, 0, nil
             report.mode = 'retired'
             return false
         end
+        -- After the first sparse arrival, allow one grace interval and one
+        -- full settling interval. Count only live polls. A camera dropout
+        -- restarts continuous evidence but cannot keep extending this limit.
+        if self:waiting() and live_wait then
+            live_wait = live_wait + step
+            if live_wait >= 2 * STABLE_INTERVAL then
+                refs, arrival_refs, stable, sparse = {}, {}, 0, nil
+                report.mode, report.references = 'unarmed', 0
+                diagnostic('arrival census unresolved; resuming ordinary formation')
+                return true
+            end
+        end
         if #sample.candidates < REF_LIMIT then
-            -- Both reads can lose the whole outgoing set before the new
-            -- ships stream in. Keep its four identities during that gap,
-            -- but require a full replacement set before retiring anything.
-            if not sample.camera and sample.absent == REF_LIMIT then return true end
+            -- After a confirmed cut, give a sparse live-camera census a bounded
+            -- observed grace before falling back to ordinary formation creation.
+            if self:waiting() then
+                arrival_refs, stable = {}, 0
+                report.mode = 'retired'
+                live_wait = live_wait or 0
+                if sparse == nil then
+                    sparse = 0
+                    return false
+                end
+                sparse = sparse + step
+                if sparse < STABLE_INTERVAL then return false end
+            elseif not sample.camera and sample.absent == REF_LIMIT then
+                -- Both reads can lose the whole outgoing set before the new
+                -- ships stream in. Keep its four identities during that gap,
+                -- but require a full replacement set before retiring anything.
+                return true
+            end
             -- No qualified replacement set: do not infer travel from an empty query.
-            refs, arrival_refs, stable = {}, {}, 0
+            refs, arrival_refs, stable, sparse = {}, {}, 0, nil
             report.mode, report.references = 'unarmed', 0
             diagnostic('insufficient validated native references; preserving ordinary formation')
             return true
         end
         if self:waiting() then
+            sparse = nil
             local present = sample.arrival_present
             if #arrival_refs == 0 then
                 -- This is the first confirmed arrival sample. Its preceding
@@ -756,14 +785,14 @@ local function make_bridge_watch()
             end
             if present ~= REF_LIMIT then
                 -- Do not wait indefinitely on an ambiguous continuously-changing set.
-                refs, arrival_refs, stable = {}, {}, 0
+                refs, arrival_refs, stable, sparse = {}, {}, 0, nil
                 report.mode, report.references = 'unsupported', 0
                 diagnostic('replacement references unstable; preserving ordinary formation')
                 return true
             end
             stable = stable + step
             if stable < STABLE_INTERVAL then return false end
-            refs, arrival_refs, stable = arrival_refs, {}, 0
+            refs, arrival_refs, stable, sparse = arrival_refs, {}, 0, nil
             report.mode, report.references = 'tracking', #refs
             diagnostic('stable bridge presentation restored; rebuilding cosmetic formation')
             return true
@@ -771,8 +800,9 @@ local function make_bridge_watch()
         if #refs == REF_LIMIT then
             local present, absent = sample.present, sample.absent
             if absent == REF_LIMIT then
-                refs, arrival_refs, stable = {}, {}, 0
+                refs, arrival_refs, stable, sparse = {}, {}, 0, nil
                 report.mode, report.references = 'retired', 0
+                live_wait = nil
                 report.generation = report.generation + 1
                 diagnostic('validated native generation replaced; retiring cosmetic bridge formation')
                 return false

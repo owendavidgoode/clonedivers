@@ -363,6 +363,158 @@ check(count()==0 and mode()=='settling','interrupted arrival kept stale timing')
 run(1,0.25)
 check(count()==41 and mode()=='tracking' and spawned==before_sparse+41,'sparse arrival missed a single rebuild')
 
+-- Post-cut sparse live-camera race (N2): after a long transit, returning with
+-- fewer than four candidates must not immediately respawn, and must still
+-- require three observed stable seconds once all four references appear.
+fresh()
+local before_long_sparse=spawned
+native=replacement(4);camera_identity=true;run(1,0.25)
+check(count()==0 and mode()=='retired','long-transit sparse precondition')
+run(16,0.25)
+camera_identity=false;native=replacement(2);run(1,0.25)
+check(count()==0 and mode()=='retired' and spawned==before_long_sparse,
+      'long transit sparse live camera immediately respawned fleet')
+native=replacement(4);run(12,0.25)
+check(count()==0 and mode()=='settling','long transit 2->4 arrival settled early')
+run(1,0.25)
+check(count()==41 and mode()=='tracking' and spawned==before_long_sparse+41,
+      'long transit 2->4 arrival missed a single settled rebuild')
+
+-- Short transition with an immediate sparse poll must also stay retired and
+-- verify three full stable seconds after four references arrive.
+fresh()
+local before_short_sparse=spawned
+native=replacement(4);camera_identity=true;run(1,0.25)
+camera_identity=false;native=replacement(2);run(1,0.25)
+check(count()==0 and mode()=='retired','short transit sparse poll disarmed waiting state')
+native=replacement(4);run(12,0.25)
+check(count()==0 and mode()=='settling','short transit 2->4 arrival spawned at ordinary warmup')
+run(1,0.25)
+check(count()==41 and mode()=='tracking' and spawned==before_short_sparse+41,
+      'short transit 2->4 arrival did not rebuild after three stable seconds')
+
+-- Permanently sparse live-camera samples after a confirmed cut fall back after
+-- an observed three-second grace (both fine and coarse steps), then can rearm.
+fresh()
+local before_perm_sparse=spawned
+native=replacement(4);camera_identity=true;run(1,0.25)
+run(16,0.25)
+camera_identity=false;native=replacement(2);run(12,0.25)
+check(count()==0 and mode()=='retired' and spawned==before_perm_sparse,
+      'persistent sparse fell back before three observed seconds')
+run(1,0.25)
+check(count()==41 and mode()=='unarmed' and spawned==before_perm_sparse+41,
+      'persistent sparse did not fall back after three-second grace')
+native=replacement(4);run(1,0.25)
+check(count()==41 and mode()=='tracking' and spawned==before_perm_sparse+41,
+      'persistent sparse fallback did not rearm cleanly')
+
+fresh()
+native=replacement(4);camera_identity=true;run(6,1)
+check(count()==0 and mode()=='retired','coarse sparse precondition')
+camera_identity=false;native=replacement(2);run(3,1)
+check(count()==0 and mode()=='retired','coarse sparse credited preceding cinematic second')
+run(1,1)
+check(count()==41 and mode()=='unarmed','coarse persistent sparse missed bounded fallback')
+
+-- Sparse dip during settling clears stale stability progress without immediate
+-- respawn, and flapping 4/2 samples still hit the bounded fallback.
+fresh()
+local before_dip=spawned
+native=replacement(4);camera_identity=true;run(1,0.25)
+run(16,0.25)
+camera_identity=false;native=replacement(4);run(8,0.25)
+check(count()==0 and mode()=='settling','settling dip precondition')
+native=replacement(2);run(1,0.25)
+check(count()==0 and mode()=='retired' and spawned==before_dip,
+      'sparse dip during settling immediately respawned fleet')
+native=replacement(4);run(12,0.25)
+check(count()==0 and mode()=='settling','sparse dip during settling kept stale stable timing')
+run(1,0.25)
+check(count()==41 and mode()=='tracking' and spawned==before_dip+41,
+      'recovery after settling sparse dip missed single rebuild')
+
+fresh()
+local before_flap=spawned
+native=replacement(4);camera_identity=true;run(1,0.25)
+run(16,0.25)
+camera_identity=false
+for _=1,12 do
+    native=replacement(4);run(1,0.25)
+    native=replacement(2);run(1,0.25)
+end
+check(count()==0 and mode()=='retired' and spawned==before_flap,
+      'flapping 4/2 fell back before bounded sparse grace')
+native=replacement(4);run(1,0.25)
+native=replacement(2);run(1,0.25)
+check(count()==41 and mode()=='unarmed' and spawned==before_flap+41,
+      'flapping 4/2 caused indefinite blackout')
+
+-- Camera interruption during sparse grace resets the grace window cleanly.
+fresh()
+local before_cam_int=spawned
+native=replacement(4);camera_identity=true;run(1,0.25)
+run(16,0.25)
+camera_identity=false;native=replacement(2);run(12,0.25)
+check(count()==0 and mode()=='retired','camera interruption precondition')
+camera_identity=true;run(1,0.25)
+check(count()==0 and mode()=='retired','camera interruption during sparse grace revived fleet')
+camera_identity=false;run(12,0.25)
+check(count()==0 and mode()=='retired' and spawned==before_cam_int,
+      'camera interruption carried stale sparse grace timing')
+run(1,0.25)
+check(count()==41 and mode()=='unarmed' and spawned==before_cam_int+41,
+      'camera interruption blocked bounded sparse fallback')
+
+-- A short full census breaks consecutive sparse time. Neither the preceding
+-- sparse interval nor the incomplete full arrival can qualify a rebuild.
+fresh()
+native=replacement(4);camera_identity=true;run(17,0.25)
+camera_identity=false;native=replacement(2);run(12,0.25)
+native=replacement(4);run(4,0.25)
+native=replacement(2);run(1,0.25)
+check(count()==0 and mode()=='retired','single dip reused stale sparse grace')
+
+-- Repeated brief camera dropouts cannot keep a sparse live bridge empty.
+fresh()
+native=replacement(4);camera_identity=true;run(17,0.25)
+native=replacement(2)
+for _=1,6 do
+    camera_identity=false;run(5,0.25)
+    camera_identity=true;run(1,0.25)
+end
+camera_identity=false;run(1,0.25)
+check(count()==41,'camera flicker starved sparse fallback')
+
+-- Mostly full arrivals with occasional gaps also need a bounded fallback.
+fresh()
+native=replacement(4);camera_identity=true;run(17,0.25)
+camera_identity=false
+for _=1,3 do
+    native=replacement(2);run(1,0.25)
+    native=replacement(4);run(10,0.25)
+end
+check(count()==41,'mostly full but intermittent census starved fallback')
+
+-- Reset (world replacement) and ordinary sparse startup/tracking controls.
+fresh()
+native=replacement(4);camera_identity=true;run(1,0.25)
+run(16,0.25)
+camera_identity=false;native=replacement(2);run(4,0.25)
+check(count()==0 and mode()=='retired','reset sparse precondition')
+world={};worlds={world};run(1,0.25)
+check(count()==41 and mode()=='unarmed' and ClonediversCisFleet.bridge_lifecycle.generation==0,
+      'world reset during sparse grace did not clear waiting state')
+
+game=0;run(2);native=replacement(2);camera_identity=false;game=3;run(45)
+check(count()==41 and mode()=='unarmed','ordinary sparse startup was delayed or suppressed')
+fresh()
+local held_sparse=spawned
+native=replacement(2);run(1,0.25)
+check(count()==41 and spawned==held_sparse and mode()=='unarmed',
+      'ordinary sparse tracking control did not preserve formation')
+fresh()
+
 -- Lose an effect before its destination expires. Zero elapsed time isolates
 -- renderer loss from ordinary expiration and endpoint cancellation.
 local fleet=ClonediversCisFleet
