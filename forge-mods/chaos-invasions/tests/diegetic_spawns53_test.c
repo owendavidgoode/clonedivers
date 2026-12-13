@@ -1660,7 +1660,7 @@ enum FitCase {
     FIT_BLOCKED, FIT_TRACKER, FIT_QUOTA, FIT_COOLDOWN, FIT_MIXED, FIT_STOCK, FIT_QUEUE, FIT_DEBT, FIT_MISSING,
     FIT_RECENT, FIT_EDGE, FIT_RESET, FIT_HEAVY_ONLY,
     FIT_EPOCH, FIT_HOST, FIT_PEER, FIT_ROOM, FIT_RATIO, FIT_BUSY,
-    FIT_SHORT, FIT_STALE, FIT_STAGGER, FIT_NOROOM, FIT_RECOVER, FIT_LOST, FIT_CACHE, FIT_LATE, FIT_LATE_STOCK, FIT_LATE_EPOCH
+    FIT_SHORT, FIT_STALE, FIT_STAGGER, FIT_NOROOM, FIT_RECOVER, FIT_LOST, FIT_CACHE, FIT_LATE, FIT_LATE_STOCK, FIT_LATE_EPOCH, FIT_BOUND
 };
 static int fit_change;
 static unsigned fit_lookups;
@@ -1691,7 +1691,7 @@ static float* ChangeFitAnchor(void* em, float out[3], const float in[3], int rad
 static void TestSingleWarpFit(void)
 {
     const HfApi* saved=hf;
-    static const struct { int kind, room, count, ships, mounted, queued; } cases[]={
+    static const struct { int kind, room, count, ships, mounted, queued, entitlement; } cases[]={
         {FIT_RECENT,19,12,0,0,0}, {FIT_AUTO,20,6,1,6,0}, {FIT_AUTO,20,4,1,4,0},
         {FIT_AUTO,32,10,0,0,0}, {FIT_AUTO,32,11,0,0,0}, {FIT_AUTO,40,12,2,12,0},
         {FIT_AUTO,50,18,2,12,6}, {FIT_ORDER,32,12}, {FIT_TIMER,32,12}, {FIT_PAIR,32,12},
@@ -1710,7 +1710,20 @@ static void TestSingleWarpFit(void)
         {FIT_LATE,32,12}, {FIT_LATE_STOCK,32,12,0,0,12}, {FIT_LATE_EPOCH,32,12},
         {FIT_LATE,16,12,0,0,12},
         {FIT_LOST,32,12}, {FIT_RECOVER,16,12}, {FIT_LOST,16,12}, {FIT_CACHE,16,12},
-        {FIT_NOROOM,16,12}, {FIT_STALE,16,12}, {FIT_STAGGER,16,12}
+        {FIT_NOROOM,16,12}, {FIT_STALE,16,12}, {FIT_STAGGER,16,12},
+        /* A 12..18-seat surge truncated by ratio is still a fresh two-hull
+         * request. Never resize a literal ten/eleven or an explicit order. */
+        {FIT_AUTO,27,12,1,6,0,10}, {FIT_AUTO,26,18,1,6,0,11},
+        {FIT_AUTO,16,12,1,4,0,10}, {FIT_AUTO,14,18,1,4,0,11},
+        {FIT_MIXED,20,12,1,6,0,10}, {FIT_MIXED,19,12,1,4,0,11},
+        {FIT_AUTO,34,12,2,10,0,10}, {FIT_AUTO,37,12,2,11,0,11},
+        {FIT_AUTO,13,12,0,0,0,10}, {FIT_RECENT,16,12,0,0,0,11},
+        {FIT_ORDER,26,12,0,0,0,10}, {FIT_PAIR,26,12,0,0,0,11},
+        {FIT_TIMER,26,12,0,0,0,10}, {FIT_EPOCH,26,12,0,0,0,11},
+        {FIT_BUSY,26,12,0,0,0,10}, {FIT_RATIO,26,12,0,0,0,11},
+        {FIT_HOST,26,12,0,0,0,10}, {FIT_PEER,26,12,0,0,0,11},
+        {FIT_LATE,26,12,0,0,10,10}, {FIT_SHORT,16,12,0,0,0,11},
+        {FIT_LATE_STOCK,16,12,0,0,11,11}, {FIT_BOUND,26,12,0,0,6,10}
     };
     int mismatches=0;
     uint32_t single_draw=0, dry_draw=0;
@@ -1733,6 +1746,10 @@ static void TestSingleWarpFit(void)
         g_last_faction_diegetic_age[f]=-1000.0;
         Ratio41View(g_native_faction==0?80:0,g_native_faction==1?80:0,g_native_faction==2?80:0);
         config.mission_budget=cases[i].room;
+        if (k==FIT_BOUND) {
+            float lz[3]={210,200,10};
+            CHECK(ChaosOpenDropZone(f,5011u,0u,lz,players[0])!=NULL);
+        }
         if (k==FIT_RECENT) g_last_faction_diegetic_age[f]=clock_state.age-14.99;
         if (k==FIT_EDGE) g_last_faction_diegetic_age[f]=clock_state.age-15.0;
         if (k==FIT_RESET) g_last_faction_diegetic_age[f]=clock_state.age+1.0;
@@ -1761,10 +1778,14 @@ static void TestSingleWarpFit(void)
             table[0]=CHAOS_ENTITY_WARPSHIP;
             g_test_enemy_cache64=table;
         }
-        if (k>=FIT_LATE) {
+        if (k>=FIT_LATE && k!=FIT_BOUND) {
             SeedEntityWithTransform53(4u,6202u,0x7DF314C744F0D935ULL,245,200,10);
             g_em_snap.valid=0;
             ChaosRefreshEmSnapshot(game,clock_state.age);
+        }
+        if (cases[i].entitlement) {
+            Ratio41View(80,40-cases[i].entitlement,0);
+            CHECK(ChaosPeekD12FactionRoom(game,director,f,cases[i].count)==cases[i].entitlement);
         }
         if (k==FIT_HEAVY_ONLY)
             for (int r=0;r<6;++r) g_rosters[f][r].valid=0;
@@ -1802,6 +1823,11 @@ static void TestSingleWarpFit(void)
                     CHECK(lane->calls==1 && lane->other_need==1 && !lane->need_20 && troops==4);
                     CHECK(g_d12_cargo_slot_until[f][0]==clock_state.age+60.0);
                 } else CHECK(lane->need_20==1 && troops==6);
+            }
+            if (cases[i].entitlement) {
+                CHECK(g_d12_cargo_slot_until[f][0]==clock_state.age+60.0);
+                ChaosExpireD12CargoWindows(clock_state.age+59.99);
+                CHECK(g_d12_cargo_calls[f]==1 && g_d12_cargo_troops[f]==troops);
             }
             CHECK(g_last_ship==CHAOS_ENTITY_WARPSHIP && g_pending.squad_size==troops);
             CHECK(g_d12_cargo_slot_troops[f][0]==troops && g_d12_cargo_ratio_seen[f]==troops);

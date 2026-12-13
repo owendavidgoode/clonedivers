@@ -4392,6 +4392,24 @@ static int ChaosFillSpareEscort(uintptr_t gbase, uintptr_t director, int faction
     return queued;
 }
 
+/* A quota-trimmed surge used to fall through to existing carriers and
+ * gateways. Preserve those paths if either is even plausible. Inspect only
+ * the current capture, without another placement query or random draw. */
+static int ChaosNoWarpFallbackCandidate(void)
+{
+    if (!g_em_snap.valid || g_em_snap.em_cap>UK_EM_MAX_DESCRIPTOR_CAP) return 0;
+    for (unsigned i=0;i<CHAOS_MAX_DROP_ZONES;++i) {
+        const ChaosActiveDropZone* dz=&g_drop_zones[i];
+        if (dz->id && dz->ship_bound && !dz->cancelled && dz->faction==CHAOS_SQUIDS) return 0;
+    }
+    for (uint32_t i=0;i<g_em_snap.em_cap;++i) {
+        uint64_t res=0;
+        memcpy(&res,g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE,sizeof res);
+        if (ChaosIsSquidOutpostResource(res)) return 0;
+    }
+    return 1;
+}
+
 /* A clock rollback is not evidence of a dry spell for a new hull. */
 static int ChaosDryWarpWindow(void)
 {
@@ -4706,9 +4724,12 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             if (remaining<required && why.status==CD_P_COMPLETE &&
                 (remaining>=3*6+2 || (remaining>=3*CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH+2 &&
                  first_mountable_row<6 && ChaosDryWarpWindow())) &&
-                want_ships==2 && est_troops==12 && !extra_escort && !has_remote_peers &&
+                /* The solo surge starts at 12..18 but its quota can trim the
+                 * two-hull request to ten or eleven before pricing. */
+                want_ships==2 && sq>=12 && est_troops>=10 && !extra_escort && !has_remote_peers &&
                 faction==CHAOS_SQUIDS && g_native_faction==CHAOS_BOTS &&
-                ChaosSpareEscortScope(gbase,faction,surge_epoch)) {
+                ChaosSpareEscortScope(gbase,faction,surge_epoch) &&
+                (est_troops==12 || ChaosNoWarpFallbackCandidate())) {
                 fit_warp_seats = remaining>=3*6+2 ? 6 : CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
                 want_ships=1;
                 est_troops=fit_warp_seats;
