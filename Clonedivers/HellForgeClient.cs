@@ -788,20 +788,43 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             return;
         }
         if (OptionalText(response, "event") != "stopping") throw new InvalidDataException("HellForge did not acknowledge the stop request.");
-        var clock = Stopwatch.StartNew();
-        do
-        {
-            status = await StatusAsync(ct);
-            if (!status.Running)
-            {
-                RequireCompletedCleanup(status);
-                return;
-            }
-            if (clock.Elapsed >= limit) break;
-            await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
-        } while (true);
-        throw new TimeoutException("HellForge accepted End session, but cleanup is still running. Keep the launcher open and check Session details; do not repair an active game.");
+        status = await WaitForCleanupAsync(StatusAsync, s => s.Running, limit, TimeSpan.FromMilliseconds(250),
+            "HellForge accepted End session. The wait timed out before the launcher could confirm whether cleanup is still running. Keep the launcher open and check Session details. Do not repair an active game.", ct);
+        RequireCompletedCleanup(status);
     }
+
+    // The independent CLI timeout can exceed the entire cleanup budget. Cancel the status
+    // command itself and await its shutdown before allowing a retry on the same transport.
+    internal static async Task<T> WaitForCleanupAsync<T>(Func<CancellationToken, Task<T>> readStatus, Func<T, bool> running,
+        TimeSpan limit, TimeSpan poll, string timeoutMessage, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var clock = Stopwatch.StartNew();
+        if (limit > TimeSpan.Zero) deadline.CancelAfter(limit);
+        try
+        {
+            do
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                var pending = readStatus(deadline.Token);
+                // A zero budget permits one immediately available result, never a wait.
+                if (limit == TimeSpan.Zero && !pending.IsCompleted) deadline.Cancel();
+                var status = await pending;
+                deadline.Token.ThrowIfCancellationRequested();
+                if (limit > TimeSpan.Zero && clock.Elapsed >= limit) break;
+                if (!running(status)) return status;
+                if (limit == TimeSpan.Zero) break;
+                await Task.Delay(poll, deadline.Token);
+            } while (clock.Elapsed < limit);
+        }
+        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(timeoutMessage, error);
+        }
+        ct.ThrowIfCancellationRequested();
+        throw new TimeoutException(timeoutMessage);
+    }
+
     static void RequireCompletedCleanup(HellForgeStatus status)
     {
         if (status.LastStatus == "cleanup_failed" || status.LastFailure != null || !status.GameCopyReady)

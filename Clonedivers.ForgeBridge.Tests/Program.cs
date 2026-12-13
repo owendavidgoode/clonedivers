@@ -98,6 +98,7 @@ if (args.Contains("--export-only"))
 }
 string Request(long id, params string[] args) => JsonSerializer.Serialize(new { id, args }) + "\n";
 await Clonedivers.ForgeBridge.Tests.CleanupFlowTests.Run(Check);
+if (args.Contains("--cleanup-only")) return;
 await Clonedivers.ForgeBridge.Tests.PlayerReviewTests.Run(Check);
 Check(ForgeEntryPolicy.Normalize([], true).SequenceEqual(new[] { "--forge" }), "Forge package defaults to Forge rather than silently opening the Steam-era UI");
 Check(ForgeEntryPolicy.Normalize(["--steam", "--gui"], true).SequenceEqual(new[] { "--gui" }), "explicit Steam fallback retains the existing desktop route");

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
@@ -87,21 +86,14 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
     {
         if ((await execute(["stop", "--run", run], ct)).GetProperty("event").GetString() != "stopping")
             throw new InvalidDataException("Official CLI did not acknowledge the stop request.");
-        var clock = Stopwatch.StartNew();
-        while (true)
-        {
-            var status = await execute(["status"], ct);
-            var session = status.GetProperty("session");
-            if (!session.GetProperty("running").GetBoolean())
-            {
-                ownedRun = null;
-                var last = session.TryGetProperty("lastStatus", out var text) && text.ValueKind == JsonValueKind.String ? text.GetString() : null;
-                RequireCompletedCleanup(status);
-                return JsonSerializer.SerializeToElement(new { @event = "ended", status = last, logs = run });
-            }
-            if (clock.Elapsed >= StopWait) throw new TimeoutException("HellForge accepted End session, but cleanup is still running. Keep the launcher open and retry End session; do not repair an active game.");
-            await Task.Delay(StopPoll, ct);
-        }
+        var status = await HellForgeClient.WaitForCleanupAsync(token => execute(["status"], token),
+            s => s.GetProperty("session").GetProperty("running").GetBoolean(), StopWait, StopPoll,
+            "HellForge accepted End session. The wait timed out before the launcher could confirm whether cleanup is still running. Keep the launcher open and retry End session. Do not repair an active game.", ct);
+        ownedRun = null;
+        var session = status.GetProperty("session");
+        var last = session.TryGetProperty("lastStatus", out var text) && text.ValueKind == JsonValueKind.String ? text.GetString() : null;
+        RequireCompletedCleanup(status);
+        return JsonSerializer.SerializeToElement(new { @event = "ended", status = last, logs = run });
     }
 
     static void RequireCompletedCleanup(JsonElement status)
