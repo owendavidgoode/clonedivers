@@ -695,6 +695,54 @@ do
     end
     local W=e.stingray.World
     local destroy=W.destroy_line_object
+    -- The last visible packet belongs to the list, not the aircraft.
+    -- A temporary loss of the main world cannot prove that packet cleared.
+    do
+        local stranded,early,attempts=0,0,{}
+        for i=1,3 do
+            local packet,denied=nil,false
+            local made,freed=markers.created,markers.freed
+            attempts[i]=0
+            e.stingray.LineObject.dispatch=function(w,l)
+                if not l.hide then packet=l end
+                if l.hide and (denied or (i==2 and w~=main_world)) then return false end
+                return dispatch(w,l)
+            end
+            W.destroy_line_object=function(w,l)
+                attempts[i]=attempts[i]+1
+                if i~=1 and w~=main_world then return false end
+                return destroy(w,l)
+            end
+            trial(i,'vulture')
+            check(packet and packets[packet] and receipt_text:find('visual='..i..',vulture'))
+            if i==1 then main_world=nil
+            else worlds_list={'W3','other'}; main_world='other' end
+            idle(i==2 and 4 or 90)
+            check(not receipt_text:find('visual=') and not live[spawned[#spawned]])
+            main_world='W3'; worlds_list={'W3'}
+            denied=true
+            idle(18)
+            denied=false
+            idle(46)
+            if markers.freed~=freed then early=early+1 end
+            idle(36)
+            if packets[packet] then stranded=stranded+1 end
+            check(stale_touches==0 and markers.created==made+1)
+            if i==3 then
+                -- A refused list at the retry limit remains reusable by a new marker.
+                trial(4,'arc170')
+                check(receipt_text:find('visual=4,arc170') and markers.created==made+1)
+                W.destroy_line_object=destroy
+                idle(90)
+            end
+            check(markers.freed==freed+1)
+        end
+        print('owner return: stranded='..stranded..' early='..early..' attempts='..table.concat(attempts,','))
+        check(stranded==0 and early==0)
+        check(attempts[1]==1 and attempts[2]==2 and attempts[3]==4)
+        W.destroy_line_object=destroy
+        e.stingray.LineObject.dispatch=dispatch
+    end
     local made,freed=markers.created,markers.freed
     local attempts,first,other=0,nil,0
     W.destroy_line_object=function(w,l)

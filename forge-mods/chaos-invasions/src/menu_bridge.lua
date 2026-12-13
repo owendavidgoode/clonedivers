@@ -200,11 +200,14 @@ local function park_lines(s)
     for i=1,25 do if L.add_line(lines,clear,a,b)==false then return false end end
     return L.dispatch(lines_world,lines)~=false
 end
-local function release_lines(s,final)
+local function release_lines(s,final,no_main)
     if not lines then return end
     local listed=world_exists(s,lines_world)
     if listed==nil then return end
     if listed then
+        -- Losing the main world briefly is not a handoff. A non-main
+        -- list can refuse the blank packet and retain its old marker.
+        if no_main then return end
         -- Refusal leaves the list ours. Limit each retirement to four
         -- attempts spaced 100 ms apart, plus the final shutdown attempt.
         if release_unknown or (not final and (release_delay>0 or release_tries>=4)) then return end
@@ -233,7 +236,10 @@ end
 local function draw_warnings(s,w,dt)
     if lines and (release_unknown or lines_world~=w) then return #active_sorties==0 end
     if #active_sorties==0 then
-        if release_tries>0 then
+        -- A refused handoff may return this list to its owner without
+        -- ever parking it. Finish the normal blank interval even when
+        -- the destroy budget is exhausted. Never reset that budget here.
+        if release_tries>0 and parked_time>=1 then
             if release_delay<=0 and release_tries<4 then release_lines(s) end
             return true
         end
@@ -487,7 +493,7 @@ local function service_air_sorties(dt)
         return
     end
     if not listed then w=nil end
-    if lines and w~=lines_world then release_lines(s) end
+    if lines and w~=lines_world then release_lines(s,false,not w) end
     if w~=active_sortie_world then
         destroy_all_sortie_units(s)
         active_sortie_world=w
