@@ -32,7 +32,7 @@ static int g_tests_failed = 0;
 
 /* ---- Mock Game/Exe Memory & HfApi ------------------------------------------------------------------------------- */
 
-#define MOCK_MAX_ENGINE_PKGS 64u
+#define MOCK_MAX_ENGINE_PKGS 128u
 #define MOCK_MAX_PARTS_PER_PKG 4u
 
 typedef struct {
@@ -61,7 +61,7 @@ static uint8_t g_mock_ent_state[0x200];
 static uint8_t g_mock_es_buckets[64 * 8];
 static uint8_t g_mock_es_records[8 * 0x30];
 static uint8_t g_mock_pkg_sys[0x100];
-static uint8_t g_mock_pkg_ref_entries[64 * 16];
+static uint8_t g_mock_pkg_ref_entries[MOCK_MAX_ENGINE_PKGS * 16];
 
 static uint32_t g_next_spawn_id = 500u;
 static int g_spawn_calls = 0;
@@ -159,9 +159,11 @@ static int MockWrite(uintptr_t addr, const void* data, size_t sz)
 }
 
 static int completed_swaps;
+static unsigned hold_limit_logs;
 static void MockLog(HfMod* m, const char* fmt, ...)
 {
     (void)m;
+    if (strstr(fmt, "session holds full")) hold_limit_logs++;
     if (strstr(fmt, "swap to %s complete")) completed_swaps++;
 }
 
@@ -301,7 +303,7 @@ static void MockPkgReqFn(uint64_t sys, uint64_t id_ptr, uint64_t one, uint64_t d
             uint32_t cap = 0u;
             memcpy(&entries_u64, g_mock_pkg_sys + 0u, 8u);
             memcpy(&cap, g_mock_pkg_sys + 8u, 4u);
-            if (entries_u64 >= 0x10000ULL && cap > 0u && cap <= 64u) {
+            if (entries_u64 >= 0x10000ULL && cap > 0u && cap <= MOCK_MAX_ENGINE_PKGS) {
                 uint8_t* entries = (uint8_t*)(uintptr_t)entries_u64;
                 int updated = 0;
                 for (uint32_t i = 0u; i < cap; i++) {
@@ -1460,6 +1462,76 @@ static void test_avatar_disappearance(const char* dir, size_t choice, int scenar
     TEST_CHECK(hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE) == 0, "loss fixture shutdown");
 }
 
+static int write_package_range(const char* path, unsigned start, unsigned n)
+{
+    FILE* f = fopen(path, "wb");
+    if (!f) return 0;
+    for (unsigned i = 0; i < n; ++i) fprintf(f, "a0000000%08x\n", start + i);
+    int ok = !ferror(f);
+    return fclose(f) == 0 && ok;
+}
+
+static void test_package_hold_capacity(const char* dir)
+{
+    if (!dir || !*dir) return;
+    char cfg[MAX_PATH], path[MAX_PATH + 64];
+    snprintf(cfg, sizeof(cfg), "%s\\hold-capacity", dir);
+    TEST_CHECK(CreateDirectoryA(cfg, NULL), "use a fresh, isolated package override directory");
+    snprintf(path, sizeof(path), "%s\\melee-slot-package.txt", cfg);
+    SetupHarnessEx(cfg, kMelee[0].name, 1, 0);
+    g_sim_refmap_updates = 1;
+    uintptr_t entries = (uintptr_t)g_mock_pkg_ref_entries;
+    uint32_t cap = MOCK_MAX_ENGINE_PKGS;
+    memcpy(g_mock_pkg_sys, &entries, sizeof(entries));
+    memcpy(g_mock_pkg_sys + 8u, &cap, sizeof(cap));
+    HfMod* mod = (HfMod*)&g_mod_inst;
+    HfEventInfo start = {sizeof(HfStateEvent), HF_ON_MISSION_START, 1};
+    HfEventInfo end = {sizeof(HfStateEvent), HF_ON_MISSION_END, 2};
+    /* Denied requests must not consume the 64 places for actual holds. */
+    for (unsigned i = 0; i < 96u; ++i) {
+        uint64_t key = i + 1u;
+        uint32_t refs = 1u;
+        memcpy(g_mock_pkg_ref_entries + 16u * i, &key, sizeof(key));
+        memcpy(g_mock_pkg_ref_entries + 16u * i + 8u, &refs, sizeof(refs));
+    }
+    g_ls_mstart(mod, &start, NULL);
+    g_ls_mend(mod, &end, NULL);
+    TEST_CHECK(g_pkg_calls == 0 && !g_pkgDone, "external map pressure refuses new references");
+    memset(g_mock_pkg_ref_entries, 0, sizeof(g_mock_pkg_ref_entries));
+    for (unsigned batch = 0; batch < 3u; ++batch) {
+        TEST_CHECK(write_package_range(path, batch * 32u, batch < 2u ? 32u : 1u), "synthetic override");
+        g_ls_mstart(mod, &start, NULL);
+        g_ls_mend(mod, &end, NULL);
+    }
+    for (int i = 0; i < 7; ++i) {
+        g_ls_mstart(mod, &start, NULL);
+        g_ls_mend(mod, &end, NULL);
+    }
+    g_ls_mstart(mod, &start, NULL);
+    uint32_t first = 0, extra = 0;
+    memcpy(&first, g_mock_pkg_ref_entries + 8u, sizeof(first));
+    memcpy(&extra, g_mock_pkg_ref_entries + 64u * 16u + 8u, sizeof(extra));
+    printf("64 tracked + overflow over nine visits: requests=%d first=%u extra=%u\n", g_pkg_calls, first, extra);
+    TEST_CHECK(g_sessionHeldCount == 64u && first == 1u && extra == 0u && g_pkg_calls == 64,
+               "no untracked repeated package holds");
+    TEST_CHECK(!g_pkgDone && hold_limit_logs == 1, "one explicit hold limit notice per owner");
+    /* Previously tracked selections remain usable and fully deduplicated. */
+    TEST_CHECK(write_package_range(path, 0u, 32u), "restore first 32 IDs");
+    EnsureMeleePackagesRequested(mod, 1);
+    TEST_CHECK(g_pkgDone && g_pkg_calls == 64, "no existing holds displaced by full ledger");
+    TEST_CHECK(write_package_range(path, 64u, 1u), "restore refused ID");
+    EnsureMeleePackagesRequested(mod, 1);
+    TEST_CHECK(!g_pkgDone && g_pkg_calls == 64 && hold_limit_logs == 1, "refusal persists without duplicates");
+    uint8_t replacement[sizeof(g_mock_pkg_sys)] = {0};
+    uintptr_t owner = (uintptr_t)replacement;
+    memcpy(g_mock_game + PKG_SYSTEM_GLOBAL, &owner, sizeof(owner));
+    g_sim_refmap_updates = 0;
+    EnsureMeleePackagesRequested(mod, 1);
+    EnsureMeleePackagesRequested(mod, 1);
+    TEST_CHECK(g_sessionHeldCount == 1u && g_pkg_calls == 65 && g_pkgDone, "new stream owner recovers once");
+    TEST_CHECK(hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE) == 0, "capacity fixture shutdown");
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = argc > 1 ? argv[1] : NULL;
@@ -1483,6 +1555,7 @@ int main(int argc, char** argv)
     for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i)
         for (int scenario = 0; scenario < 6; ++scenario) test_avatar_fallback(temp_dir, i, scenario);
 
+    test_package_hold_capacity(temp_dir);
     printf("dedicated-melee-slot C11 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

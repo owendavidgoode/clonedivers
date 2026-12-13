@@ -118,6 +118,7 @@ static uint32_t g_pendingReverifiedOrig;
 static char g_lastRequestedKey[64];
 static ULONGLONG g_nextPkgCheckTick;
 static int g_loggedPkgMapFull;
+static int g_loggedHoldLimit;
 
 static volatile LONG g_tapFlag;
 static volatile LONG g_swapStage;
@@ -663,11 +664,14 @@ static uint64_t ReadConfiguredMeleeAndPackages(
 
 static int FindOrAddSessionPkgSlot(uint64_t pkg_id)
 {
+    uint32_t idx = g_sessionHeldCount;
     for (uint32_t i = 0u; i < g_sessionHeldCount; i++) {
         if (g_sessionHeldPkgs[i] == pkg_id) return (int)i;
+        /* Refused or confirmed lost entries have no hold to preserve. */
+        if (!g_sessionHeldSysReq[i]) idx = i;
     }
-    if (g_sessionHeldCount >= DMS_MAX_HELD_PACKAGES) return -1;
-    uint32_t idx = g_sessionHeldCount++;
+    if (idx >= DMS_MAX_HELD_PACKAGES) return -1;
+    if (idx == g_sessionHeldCount) g_sessionHeldCount++;
     g_sessionHeldPkgs[idx] = pkg_id;
     g_sessionHeldSysReq[idx] = 0u;
     return (int)idx;
@@ -833,6 +837,7 @@ static void EnsureMeleePackagesRequested(HfMod* mod, int force_now)
         g_sessionHeldCount = 0u;
         InterlockedExchange(&g_pkgDone, 0);
         g_sessionHeldPkgSys = system;
+        g_loggedHoldLimit = 0;
     }
 
     if (!force_now &&
@@ -843,14 +848,20 @@ static void EnsureMeleePackagesRequested(HfMod* mod, int force_now)
 
     int sys_requested = 0;
     int sys_already_held = 0;
-    int map_full = 0;
+    int map_full = 0, hold_full = 0;
 
     for (size_t i = 0u; i < pkg_count; i++) {
         uint64_t id = pkgs[i];
         int slot = FindOrAddSessionPkgSlot(id);
-        int map_st = PkgSystemRefMapQuery(system, id);
+        /* Custom package selections can outgrow the session ledger.
+         * Never take a reference that we cannot deduplicate next visit. */
+        if (slot < 0) {
+            hold_full = 1;
+            continue;
+        }
+        int map_st = (force_now || !g_sessionHeldSysReq[slot]) ? PkgSystemRefMapQuery(system, id) : 0;
 
-        if (slot >= 0 && g_sessionHeldSysReq[slot]) {
+        if (g_sessionHeldSysReq[slot]) {
             /* When force_now != 0 and the RefcountedPackageSystem map is readable (map_st != 0),
              * verify our package is still present in the map (map_st == 2); if an external/transition
              * reset dropped it, clear g_sessionHeldSysReq[slot] and re-acquire below. */
@@ -867,11 +878,15 @@ static void EnsureMeleePackagesRequested(HfMod* mod, int force_now)
             /* Acquire dedicated-melee-slot's own +1 reference once per session slot even when map_st == 2
              * (incrementing an existing key uses 0 new open-addressed slots and survives external unloads). */
             g_pkgReq((uint64_t)system, (uint64_t)(uintptr_t)&id, 1, 0, 0, 0);
-            if (slot >= 0) g_sessionHeldSysReq[slot] = 1u;
+            g_sessionHeldSysReq[slot] = 1u;
             sys_requested++;
         }
     }
 
+    if (hold_full && !g_loggedHoldLimit && hf->log) {
+        g_loggedHoldLimit = 1;
+        hf->log(mod, "packages: session holds full (%u), skipped untracked package requests", DMS_MAX_HELD_PACKAGES);
+    }
     if (map_full && !g_loggedPkgMapFull && hf->log) {
         g_loggedPkgMapFull = 1;
         hf->log(mod, "packages: RefcountedPackageSystem map >= 75%% full; skipped unsafe raw package insert");
@@ -882,7 +897,7 @@ static void EnsureMeleePackagesRequested(HfMod* mod, int force_now)
             sys_requested, sys_already_held, pkg_count, key[0] ? key : "(by id)");
     }
     snprintf(g_lastRequestedKey, sizeof(g_lastRequestedKey), "%s", key);
-    InterlockedExchange(&g_pkgDone, map_full ? 0 : 1);
+    InterlockedExchange(&g_pkgDone, (map_full || hold_full) ? 0 : 1);
 }
 
 static volatile LONG g_dumps;
@@ -1947,6 +1962,7 @@ static void ResetSessionPackageCache(void)
     g_lastRequestedKey[0] = '\0';
     g_nextPkgCheckTick = 0ULL;
     g_loggedPkgMapFull = 0;
+    g_loggedHoldLimit = 0;
 }
 
 static void GameLoaded(HfMod* mod, HfEvent event, void* user)
