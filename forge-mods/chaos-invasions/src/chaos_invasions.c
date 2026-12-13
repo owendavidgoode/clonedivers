@@ -4637,8 +4637,12 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
         }
 
         /* 1. Always try coalescing top-ups (including 1..7 micro-deficits) into an already-open < 6.0s portal! */
+        int held = 0;
+        int flexible = allow_anchor_adjust && !in_anchor && !in_target && !is_wave_timer;
         int attached = AttachToActiveChaosBugBreachEx(gbase, diff, peek_sq, desired_pt, base_target,
-                                                      (uint8_t)(is_wave_timer ? 1u : 0u), attach_dist, 0);
+                                                      (uint8_t)(is_wave_timer ? 1u : 0u), attach_dist, 0,
+                                                      flexible, (!explicit_rows && !native_variety) ? &held : NULL);
+        if (held && !attached) return 0; /* Never turn a held top-up into a new portal. */
         if (attached > 0) {
             if (isfinite(clock_state.age)) g_last_faction_diegetic_age[CHAOS_BUGS] = clock_state.age;
             if (CHAOS_BUGS != g_native_faction) g_last_foreign_faction = CHAOS_BUGS;

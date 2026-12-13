@@ -171,7 +171,26 @@ static int ChaosAdmitBugBreachCount(uintptr_t gbase, int count, int pre_admitted
 
 static int ChaosVerifyBreachSource(uintptr_t gbase, ChaosActiveBugBreach* b);
 
-static ChaosActiveBugBreach* ChaosFindAttachableBugBreach(uintptr_t gbase, const float desired_anchor[3], float max_dist_m)
+/* A cold opening can recover. While the queued jobs already provide the
+ * outstanding second-burst probes, do not promise it more passengers.
+ * This is not a refusal or a release of any existing job or reservation. */
+static int ChaosBreachAwaitingProbes(const ChaosActiveBugBreach* b)
+{
+    if (b->opening_nulls<3 || b->issued!=b->opening_nulls || b->retry_nulls>=2) return 0;
+    uint32_t first=0;
+    for (unsigned q=0;q<g_spawn_queue.count;++q) {
+        const ChaosSpawnJob* job=&g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP];
+        if (job->breach_id!=b->id || job->owner_epoch!=g_mission_epoch || !job->passenger_id ||
+            job->faction!=CHAOS_BUGS || job->native_variety || job->delivery_kind!=CHAOS_DELIVERY_BREACH ||
+            !(job->not_before>=b->opened+3.2 && job->not_before<b->opened+14.0)) continue;
+        if (b->retry_nulls || (first && first!=job->passenger_id)) return 1;
+        first=job->passenger_id;
+    }
+    return 0;
+}
+
+static ChaosActiveBugBreach* ChaosFindAttachableBugBreachEx(uintptr_t gbase, const float desired_anchor[3],
+                                                          float max_dist_m, int skip_waiting)
 {
     ChaosActiveBugBreach* best = NULL;
     float best_d2 = max_dist_m * max_dist_m;
@@ -188,6 +207,7 @@ static ChaosActiveBugBreach* ChaosFindAttachableBugBreach(uintptr_t gbase, const
             d2 = dx * dx + dy * dy;
             if (!isfinite(d2) || d2 > best_d2) continue;
         }
+        if (skip_waiting && ChaosBreachAwaitingProbes(b)) continue;
         /* Only a verified candidate narrows the search radius. Never move,
          * cancel or reissue passengers already promised to another source. */
         if (!ChaosVerifyBreachSource(gbase, b)) {
@@ -204,13 +224,33 @@ static ChaosActiveBugBreach* ChaosFindAttachableBugBreach(uintptr_t gbase, const
     return best;
 }
 
+static ChaosActiveBugBreach* ChaosFindAttachableBugBreach(uintptr_t gbase, const float desired_anchor[3], float max_dist_m)
+{
+    return ChaosFindAttachableBugBreachEx(gbase, desired_anchor, max_dist_m, 0);
+}
+
 static int AttachToActiveChaosBugBreachEx(uintptr_t gbase, int diff, int count,
                                           const float desired_anchor[3], const float target[3],
-                                          uint8_t overflow, float max_dist_m, int pre_admitted)
+                                          uint8_t overflow, float max_dist_m, int pre_admitted,
+                                          int allow_alternate, int* held)
 {
+    uint32_t epoch = g_mission_epoch;
     if (!ChaosBugBreachChannelReady(gbase, count)) return 0;
     ChaosActiveBugBreach* b = ChaosFindAttachableBugBreach(gbase, desired_anchor, max_dist_m);
     if (!b) return 0;
+    if (held && diff == 12 && g_native_faction == CHAOS_BOTS &&
+        (g_host_opts.chaos_intensity == CD_CHAOS_CLONE_WARS ||
+         g_host_opts.theater_preset == CD_THEATER_CLONE_WARS) && ChaosBreachAwaitingProbes(b)) {
+        int solo = D12OwnedScope(gbase);
+        if (epoch != g_mission_epoch) { *held = 1; return 0; }
+        if (solo) {
+            *held = 1;
+            /* Only a free placement may use another verified, open source. */
+            if (!allow_alternate) return 0;
+            b = ChaosFindAttachableBugBreachEx(gbase, desired_anchor, max_dist_m, 1);
+            if (!b || epoch != g_mission_epoch) return 0;
+        }
+    }
     int cap_rem = CHAOS_BREACH_MAX_REQUESTED - b->requested;
     if (cap_rem <= 0) return 0;
     if (count > cap_rem) count = cap_rem;
@@ -238,7 +278,7 @@ static int AttachToActiveChaosBugBreach(uintptr_t gbase, int diff, int count,
                                         const float desired_anchor[3], const float target[3], uint8_t overflow)
 {
     return AttachToActiveChaosBugBreachEx(gbase, diff, count, desired_anchor, target,
-                                          overflow, CHAOS_BREACH_ATTACH_DIST_M, 0);
+                                          overflow, CHAOS_BREACH_ATTACH_DIST_M, 0, 0, NULL);
 }
 
 /* Diagnostics only. Reuse the existing open line and its portal key.
