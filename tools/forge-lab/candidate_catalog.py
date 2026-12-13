@@ -34,14 +34,14 @@ CHANGES = {
                                           "Voice labels, original item descriptions and matched film and pilot captions"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.11", "C07 R02",
                                         "VibeSlacker MIT melee picker with per-mission package checks"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.74", "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
-                                   "Host-controlled population with field admission observations, air warnings, transport and fleet lifecycle"),
-    "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.13", "R02 R04 G03",
-                                    "Corpse retention with lifetime checks and guarded startup and shutdown"),
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.75", "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
+                                   "Host-controlled waves with a solo D12 fallback for crowded fields and bounded visual cleanup"),
+    "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.15", "R02 R04 G03",
+                                    "Automatic D12 corpse expiry with sparse tracking and immediate pressure response"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.4", "G08",
                                            "CowboyBingus compatibility adapter with bounded startup retries"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.20", "R01 R02 R04 R05 W01 W02 W05",
-                                  "Heavy SEAF transport service with per-turn landing and dispatch timings"),
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.23", "R01 R02 R04 R05 W01 W02 W05",
+                                  "Host-specific squad notifications with bounded queues and one-pass census updates"),
 }
 DEATH_WAVE = "audio/classic-lego-yoda-death.wav"
 DEATH_SHA = "f5f49f73e435113295fef77add8c4941b2b6fd7f0c1958ba1a8b3a9d038f4cef"

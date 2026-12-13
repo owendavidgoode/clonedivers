@@ -225,14 +225,14 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.74",
-      "ArchiveSha256": "ee59e454be1b4661ce195d377a7276fbf5df3f6d10692622eb6b49d1f6cf8ae4",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.74.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.74, gameplay true)",
-      "NativeContentHash": "573e8c0af9bfeedb3fe06ae4646a4eb44f52f8502aaad2c6c5784ed01b52a3c4",
+      "Version": "0.5.75",
+      "ArchiveSha256": "3775cb79475b6a426b502580a5006c334215ab91104a2896de9eccff27a4f1f1",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.75.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.75, gameplay true)",
+      "NativeContentHash": "974440baa080473a8d353bac2943f8e1779a3c45c5521f5f043751cb835d0136",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Host-controlled population with field admission observations, air warnings, transport and fleet lifecycle (0.5.74, gameplay true)"
+      "ChangeSummary": "Host-controlled waves with a solo D12 fallback for crowded fields and bounded visual cleanup (0.5.75, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -257,13 +257,13 @@
     {
       "Id": "local.faster-corpse-cleanup",
       "Name": "Faster Corpse Cleanup",
-      "Version": "1.0.6-clonedivers.13",
-      "ArchiveSha256": "c36c06d256be4a77e5f26e3fbd3080f65ba7271860579cd306354383fd5aa213",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/faster-corpse-cleanup-1.0.6-clonedivers.13.zip",
-      "License": "MIT. Host-controlled corpse persistence for native and custom factions, with legacy option migration (1.0.6-clonedivers.13, gameplay true)",
-      "NativeContentHash": "7b3791aa57db276ae34f782c7665b3a9ddbb08a8e8c9ed9497a0074953a07feb",
+      "Version": "1.0.6-clonedivers.15",
+      "ArchiveSha256": "15b1e519aa18c4a69014610c09a6679e6feeb44d26c4d6cb4c2474fd9b3606da",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/faster-corpse-cleanup-1.0.6-clonedivers.15.zip",
+      "License": "MIT. Host-controlled corpse persistence for native and custom factions, with legacy option migration (1.0.6-clonedivers.15, gameplay true)",
+      "NativeContentHash": "f56d52a7539da6532c3e7ac81a59d37f0a27b16de15ce61f39e583b497159fec",
       "Options": [],
-      "ChangeSummary": "Corpse retention with lifetime checks and guarded startup and shutdown (1.0.6-clonedivers.13, gameplay true)"
+      "ChangeSummary": "Automatic D12 corpse expiry with sparse tracking and immediate pressure response (1.0.6-clonedivers.15, gameplay true)"
     },
     {
       "Id": "cowboybingus.vanilla-plus-megapack",
@@ -279,13 +279,13 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.20",
-      "ArchiveSha256": "16c80665f41350697608e38afcd58f83d6a2a3f1ff8765fb7ef75d34bf3adea4",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.20.zip",
-      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.20 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "d8acee6a23827865e0e1b7333e49971b4da203089be6435b38c918a9ef635f25",
+      "Version": "1.2.0-clonedivers.23",
+      "ArchiveSha256": "a064e07d991d547851ee789a30ac678133811e56903e619466da966803aa6662",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.23.zip",
+      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.23 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
+      "NativeContentHash": "18fc2fa7c89b345130f7e60d5e192004eddfa59eda254c51ec0a5d01ebd01108",
       "Options": [],
-      "ChangeSummary": "Heavy SEAF transport service with per-turn landing and dispatch timings (1.2.0-clonedivers.20, gameplay true)"
+      "ChangeSummary": "Host-specific squad notifications with bounded queues and one-pass census updates (1.2.0-clonedivers.23, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
@@ -452,7 +452,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,068,484 B, r23-ecdf). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,073,609 B, r23-3596). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
