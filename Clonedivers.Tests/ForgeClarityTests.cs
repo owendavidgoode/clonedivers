@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Clonedivers.Ui;
 
 namespace Clonedivers.Tests;
 
@@ -167,6 +168,7 @@ static class ForgeClarityTests
         var openSteam = HellForgeForm.OpenSteamClient; var anyProc = HellForgeWarbonds.AnyProcessNamed;
         var createCmds = HellForgeForm.CreateCommands; var createAccount = HellForgeForm.CreateAccount;
         var importAction = HellForgeForm.ImportAccountAction; var selectAction = HellForgeForm.SelectAccountAction;
+        var reviewUser = HellForgeForm.ReviewUser;
         var tryWarbonds = HellForgeForm.TryOpenWarbondsAction;
         var openWarbonds = HellForgeForm.OpenWarbondsAction; var ensureAccount = HellForgeForm.EnsureAccountAction;
         var showPrompt = HellForgeForm.ShowPrompt; var capture = HellForgeForm.CaptureBlockCheck;
@@ -195,6 +197,7 @@ static class ForgeClarityTests
             Task.Run(() => WarbondProcessTests(area, check)).GetAwaiter().GetResult();
             States(area, check);
             Task.Run(() => AsyncFlowTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => ReviewHandoffTests(area, check)).GetAwaiter().GetResult();
         }
         finally
         {
@@ -202,6 +205,7 @@ static class ForgeClarityTests
             HellForgeForm.OpenSteamClient = openSteam; HellForgeWarbonds.AnyProcessNamed = anyProc;
             HellForgeForm.CreateCommands = createCmds; HellForgeForm.CreateAccount = createAccount;
             HellForgeForm.ImportAccountAction = importAction; HellForgeForm.SelectAccountAction = selectAction;
+            HellForgeForm.ReviewUser = reviewUser;
             HellForgeForm.TryOpenWarbondsAction = tryWarbonds;
             HellForgeForm.OpenWarbondsAction = openWarbonds; HellForgeForm.EnsureAccountAction = ensureAccount;
             HellForgeForm.ShowPrompt = showPrompt; HellForgeForm.CaptureBlockCheck = capture;
@@ -309,6 +313,69 @@ static class ForgeClarityTests
         check(detState.Text == "Ready to launch" && detDetail.Text == "Forge is now the default launcher.",
             "startup notice also survives initial Detect transition from Let's get you ready to first live headline");
     }
+    static async Task ReviewHandoffTests(string area, Action<bool, string> check)
+    {
+        foreach (bool avalonia in new[] { true, false })
+        {
+            var label = avalonia ? "Avalonia" : "WinForms";
+            var root = CreateForgeRoot(Path.Combine(area, "review-handoff-" + label));
+            SeedWarbondFixture(root, createReceipt: true);
+            var cmds = new FakeCommands(root);
+            var user = "fixture-a";
+            HellForgeForm.ReviewUser = () => user;
+            HellForgeForm.CreateCommands = _ => cmds;
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (args, _) =>
+                args[1] == "import-preview" ? Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}""")
+                : throw new InvalidOperationException("Unexpected review action."));
+            var prefs = new HellForgePreferences
+            {
+                InstallRoot = root, Mode = "regular", AutoPerformanceTier = false, DiscordRpcEnabled = false
+            };
+            await using var host = avalonia ? new WindowsForgeHost(prefs) { IsGameProcessRunning = () => false } : null;
+            using var form = avalonia ? null : new HellForgeForm(prefs);
+            SynchronizationContext.SetSynchronizationContext(null);
+            object ui = (object?)host ?? form!;
+            object? Read(string name) => ui.GetType().GetField(name, Members)!.GetValue(ui);
+            Task Refresh() => (Task)ui.GetType().GetMethod("RefreshAsync", Members)!.Invoke(ui, null)!;
+            bool Cleared() => Read("lastAccount") == null && Read("lastAccountOwner") == null &&
+                Read("lastAccountFingerprint") == null && Read("warbondsPending") is false &&
+                Read("lastError")?.ToString()?.Contains("changed during review") == true;
+            int attempts = 0;
+            HellForgeWarbonds.AnyProcessNamed = _ => false;
+            HellForgeForm.TryOpenWarbondsAction = async (_, _) =>
+            {
+                await Task.Yield();
+                ++attempts;
+                user = "fixture-b";
+                return 1;
+            };
+            await Refresh();
+            check(attempts == 1 && Cleared(), label + " drops the old account after a switch during owned-item review");
+
+            foreach (var fail in new[] { false, true })
+            {
+                user = fail ? "fixture-c" : "fixture-d";
+                HellForgeWarbonds.AnyProcessNamed = name => name == "HellForge.Launcher";
+                HellForgeForm.TryOpenWarbondsAction = (_, _) => Task.FromResult(0);
+                await Refresh();
+                check(Read("lastAccount") is HellForgeAccountState { Imported: true } && Read("warbondsPending") is true,
+                    label + " keeps a retry after a verified same-user review");
+                HellForgeWarbonds.AnyProcessNamed = _ => false;
+                var retries = 0;
+                HellForgeForm.OpenWarbondsAction = async (_, _) =>
+                {
+                    await Task.Yield();
+                    ++retries;
+                    user = "fixture-b";
+                    if (fail) throw new IOException("Fixture retry failed");
+                    return 1;
+                };
+                await Refresh();
+                check(retries == 1 && Cleared(), label + " rejects a replaced user's pending result, failure=" + fail);
+            }
+        }
+    }
+
     static async Task AsyncFlowTests(string area, Action<bool, string> check)
     {
         SynchronizationContext.SetSynchronizationContext(null);

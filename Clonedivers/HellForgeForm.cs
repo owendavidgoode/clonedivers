@@ -76,6 +76,7 @@ public sealed class HellForgeForm : Form
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Security.SecurityException) { return false; }
         finally { foreach (var client in clients) client.Dispose(); }
     }
+    internal static Func<string> ReviewUser = SteamUser;
     static string SteamUser()
     {
         try { return Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam\ActiveProcess", "ActiveUser", null)?.ToString() ?? ""; }
@@ -504,7 +505,16 @@ public sealed class HellForgeForm : Form
             if (canReview)
             {
                 var accountHelper = CreateAccount(root);
-                var owner = accountHelper.TryReviewOwner(SteamUser());
+                var owner = accountHelper.TryReviewOwner(ReviewUser());
+                bool StillCurrent()
+                {
+                    if (ReviewStale()) return false;
+                    if (owner == accountHelper.TryReviewOwner(ReviewUser())) return true;
+                    lastAccount = null;
+                    lastAccountFingerprint = lastAccountOwner = null;
+                    warbondsPending = false;
+                    throw new InvalidDataException("The active account or inventory changed during review. Refresh to verify the current account.");
+                }
                 if (owner == null || owner != lastAccountOwner)
                 {
                     account = null;
@@ -522,14 +532,7 @@ public sealed class HellForgeForm : Form
                     (var reviewedState, var reviewed, var reviewErr) = await ReviewAccountWithErrorAsync(accountHelper, refreshToken);
                     var transient = !reviewed && reviewErr != null &&
                         await Task.Run(() => HellForgeAccount.IsTransientReviewError(reviewErr, root), refreshToken);
-                    if (ReviewStale()) return;
-                    if (owner != accountHelper.TryReviewOwner(SteamUser()))
-                    {
-                        lastAccount = null;
-                        lastAccountFingerprint = lastAccountOwner = null;
-                        warbondsPending = false;
-                        throw new InvalidDataException("The active account or inventory changed during review. Refresh to verify the current account.");
-                    }
+                    if (!StillCurrent()) return;
                     if (transient && accountKey != null && owner == lastAccountOwner && lastAccount is { Imported: true })
                     {
                         account = lastAccount;
@@ -543,6 +546,7 @@ public sealed class HellForgeForm : Form
                         if (reviewed && account.Imported && block == null)
                         {
                             var opened = await TryOpenWarbondsAction(client, lifetime.Token);
+                            if (!StillCurrent()) return;
                             if (opened > 0)
                             {
                                 warbondsPending = false;
@@ -567,22 +571,19 @@ public sealed class HellForgeForm : Form
                 }
                 else if (warbondsPending && account.Imported && block == null && !HellForgeWarbonds.ManagerWindowOpen())
                 {
-                    try
-                    {
-                        var opened = await OpenWarbondsAction(client, lifetime.Token);
-                        warbondsPending = false;
-                        if (opened > 0)
-                        {
-                            lastAccountFingerprint = null;
-                            message.Text = $"Opened {opened} owned Warbonds";
-                        }
-                        else if (message.Text == DeferredWarbondsMessage || message.Text == CloseHellForgeToUnlockWarbondsMessage)
-                            message.Text = "Your HD2 account is imported for all three modes.";
-                    }
+                    int? opened;
+                    try { opened = await OpenWarbondsAction(client, lifetime.Token); }
                     catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException or JsonException or TimeoutException)
+                    { opened = null; }
+                    if (!StillCurrent()) return;
+                    warbondsPending = opened == null;
+                    if (opened > 0)
                     {
-                        warbondsPending = true;
+                        lastAccountFingerprint = null;
+                        message.Text = $"Opened {opened} owned Warbonds";
                     }
+                    else if (opened == 0 && (message.Text == DeferredWarbondsMessage || message.Text == CloseHellForgeToUnlockWarbondsMessage))
+                        message.Text = "Your HD2 account is imported for all three modes.";
                 }
             }
             if (root != preferences.InstallRoot) return;
