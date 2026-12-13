@@ -1,6 +1,12 @@
 /* Exercise the bootstrap gate only. No vendor mapping, module access or writes. */
 #include "layout_patch.h"
 static unsigned event_at_call;
+static int fail_instruction_read;
+static int unavailable(uintptr_t at,void *out,size_t length)
+{
+    (void)at;(void)out;(void)length;
+    return 1;
+}
 static unsigned probes, patches, colors, starts, logs, calls;
 static int layout_status, patch_status, colors_status, vendor_status, absent, wrong;
 static int fake_layout(CompatRead read, uintptr_t base, int32_t *offset, uint32_t *capacity)
@@ -12,7 +18,9 @@ static int fake_layout(CompatRead read, uintptr_t base, int32_t *offset, uint32_
 static int fake_patch(CompatRead read, CompatWrite write, uintptr_t image, size_t size, int32_t offset)
 {
     (void)read;(void)write;(void)image;(void)size;(void)offset;
-    ++patches;return patch_status;
+    ++patches;
+    if (fail_instruction_read) return compat_patch(unavailable,write,image,size,offset);
+    return patch_status;
 }
 static int fake_colors(CompatRead read, CompatWrite write, uintptr_t image, size_t size)
 {
@@ -101,6 +109,30 @@ int main(void)
         CHECK(patches==(mode>=2));
         CHECK(colors==(mode>=3));
         CHECK(starts==(mode==4));
+    }
+    /* A transient instruction read shares the layout budget. Recheck all
+     * witnesses on retry and never retry any possible write failure. */
+    wrong=0;layout_status=colors_status=vendor_status=0;
+    attempted=0;wait_count=0;next_check=0;calls=patches=starts=colors=logs=probes=0;
+    fail_instruction_read=1;
+    event();Probe(NULL,0);
+    CHECK(!attempted && patches==1 && !colors && !starts && wait_count==1);
+    fail_instruction_read=0;event();Probe(NULL,WAIT_INTERVAL_MS-1);
+    CHECK(!attempted && patches==1 && !colors && !starts);
+    Probe(NULL,WAIT_INTERVAL_MS);event();Probe(NULL,2u*WAIT_INTERVAL_MS);
+    CHECK(attempted && probes==2 && patches==2 && colors==1 && starts==1);
+    attempted=0;wait_count=0;next_check=0;calls=patches=starts=colors=logs=probes=0;
+    layout_status=COMPAT_NOT_READABLE;event();Probe(NULL,0);
+    layout_status=0;fail_instruction_read=1;
+    for (unsigned i=1;i<=WAIT_LIMIT;++i) Probe(NULL,i*WAIT_INTERVAL_MS);
+    CHECK(!ready && !attempted && !wait_count && patches==WAIT_LIMIT-1 && !colors && !starts);
+    event();fail_instruction_read=0;layout_status=1;Probe(NULL,5000);
+    CHECK(attempted && patches==WAIT_LIMIT-1 && !colors && !starts);
+    for (int failure=1;failure<=3;++failure) {
+        attempted=0;wait_count=0;next_check=0;patches=starts=colors=0;
+        layout_status=0;patch_status=failure;
+        event();Probe(NULL,0);patch_status=0;event();Probe(NULL,5000);
+        CHECK(attempted && patches==1 && !colors && !starts);
     }
     printf("startup_retry_test: %u checks, 0 failed\n",checks);
     return 0;

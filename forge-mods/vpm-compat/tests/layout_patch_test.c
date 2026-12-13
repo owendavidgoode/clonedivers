@@ -10,8 +10,12 @@
 
 #define SIZE 0x1000000u
 static uint8_t image[SIZE],game[SIZE],original[SIZE];
-static unsigned writes,fail_at;
-static int Read(uintptr_t at,void* out,size_t size) { memcpy(out,(void*)at,size);return 0; }
+static unsigned writes,fail_at,reads,fail_read;
+static int Read(uintptr_t at,void* out,size_t size)
+{
+    if (++reads==fail_read) return 1;
+    memcpy(out,(void*)at,size);return 0;
+}
 static int Write(uintptr_t at,const void* data,size_t size)
 {
     writes++;
@@ -23,7 +27,7 @@ static void Reset(void)
     memset(image,0xCC,sizeof image);
     for (unsigned i=0;i<12;i++) memcpy(image+compat_sites[i].rva,compat_sites[i].bytes,compat_sites[i].size);
     memcpy(original,image,sizeof image);
-    writes=fail_at=0;
+    writes=fail_at=reads=fail_read=0;
 }
 static void Witness(int32_t offset,uint32_t count)
 {
@@ -68,6 +72,13 @@ int main(void)
         assert(compat_patch(Read,Write,(uintptr_t)image,SIZE,offset)==1 && !writes);
     }
     for(unsigned i=1;i<=12;i++) {
+        Reset();fail_read=i;
+        assert(compat_patch(Read,Write,(uintptr_t)image,SIZE,offset)==COMPAT_NOT_READABLE && !writes);
+        assert(!memcmp(image,original,SIZE));
+        assert(!compat_patch(Read,Write,(uintptr_t)image,SIZE,offset) && writes==12);
+        Reset();fail_read=12+i; /* A readback failure follows a write and is terminal. */
+        assert(compat_patch(Read,Write,(uintptr_t)image,SIZE,offset)==2 && writes>0);
+        assert(!memcmp(image,original,SIZE));
         Reset();fail_at=i;
         assert(compat_patch(Read,Write,(uintptr_t)image,SIZE,offset)==2);
         assert(!memcmp(image,original,SIZE)); /* Includes partially failed writes. */

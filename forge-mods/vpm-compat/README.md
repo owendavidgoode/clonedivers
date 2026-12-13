@@ -1,9 +1,10 @@
-# Vanilla Plus 0.2.1-clonedivers.4 compatibility candidate
+# Vanilla Plus 0.2.1-clonedivers.5 compatibility candidate
 
 If an entity reload is reported during the final startup probe, a fresh bounded retry window remains available. This guard affects startup only. Match Your Colors remains disabled.
 
 The game-thread bootstrap retries temporarily unavailable module metadata
-and unreadable layout probes at 250 ms intervals, up to eight checks. A new
+and unreadable layout or compatibility probes at 250 ms intervals, up to
+eight checks in total. A read failure after the first write stays terminal. A new
 entities-ready event can restart an exhausted read-only wait. Incompatible
 layouts, changes to the verified vendor, write failures and vendor errors
 remain terminal. Initialization runs at most once. This wrapper cannot reset

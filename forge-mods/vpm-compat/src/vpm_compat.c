@@ -66,23 +66,24 @@ static void Probe(HfMod* mod,ULONGLONG now)
     }
     int layout=(!game || !game_size || !image || !image_size)
         ? COMPAT_NOT_READABLE : compat_layout(hf->read,game,&offset,&capacity);
-    if (layout==COMPAT_NOT_READABLE) {
+    /* Claim before patching. Only a read failure before any write is retryable. */
+    attempted=1;
+    int result=layout ? 0 : compat_patch(hf->read,hf->write,image,image_size,offset);
+    if (layout==COMPAT_NOT_READABLE || result==COMPAT_NOT_READABLE) {
+        attempted=0;
         next_check=now+WAIT_INTERVAL_MS;
         if (++wait_count==1u)
-            hf->log(mod,"VPM compatibility pending: module or layout unavailable, bounded read retry");
+            hf->log(mod,"VPM compatibility pending: module, layout or instruction read unavailable, bounded read retry");
         if (wait_count>=WAIT_LIMIT) {
             wait_count=0;
             hf->log(mod,"VPM compatibility pending: read retry limit reached; another entities-ready event permits retry");
         }
         return;
     }
-    /* From this point even a partially failed modification is terminal. */
-    attempted=1;
     if (layout) {
         hf->log(mod,"VPM compatibility refused: entity layout witnesses disagree; vendor not initialized");
         return;
     }
-    int result=compat_patch(hf->read,hf->write,image,image_size,offset);
     if (result) {
         hf->log(mod,"VPM compatibility refused: instruction patch result %d; vendor not initialized",result);
         return;
@@ -92,7 +93,7 @@ static void Probe(HfMod* mod,ULONGLONG now)
         hf->log(mod,"VPM compatibility refused: Match Your Colors disable result %d; vendor not initialized",result);
         return;
     }
-    hf->log(mod,"VPM compatibility 0.2.1-clonedivers.4: Match Your Colors v1.5 disabled before initialization; other components retained");
+    hf->log(mod,"VPM compatibility 0.2.1-clonedivers.5: Match Your Colors v1.5 disabled before initialization; other components retained");
     hf->log(mod,"VPM compatibility: verified upstream 0.2.1 / 6b59e34; patched 12 operands to %d, capacity %u",offset,capacity);
     result=vendor_init(hf,mod);
     hf->log(mod,"VPM compatibility: upstream initialization %s (%d)",result ? "FAILED" : "complete",result);

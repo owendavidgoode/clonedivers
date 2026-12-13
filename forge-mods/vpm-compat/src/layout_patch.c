@@ -40,8 +40,9 @@ int compat_patch(CompatRead read, CompatWrite write, uintptr_t module, size_t si
     if (!offset || offset < -0x40000000 || offset > 0x40000000) return 1;
     for (unsigned i=0;i<12;i++) {
         const CompatSite* s=&compat_sites[i];
-        if (s->rva>size || s->size>size-s->rva ||
-            read(module+s->rva,before,s->size) || memcmp(before,s->bytes,s->size)) return 1;
+        if (s->rva>size || s->size>size-s->rva) return 1;
+        if (read(module+s->rva,before,s->size)) return COMPAT_NOT_READABLE;
+        if (memcmp(before,s->bytes,s->size)) return 1;
     }
     for (unsigned i=0;i<12;i++) {
         const CompatSite* s=&compat_sites[i];
