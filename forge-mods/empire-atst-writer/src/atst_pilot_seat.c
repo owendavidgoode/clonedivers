@@ -746,6 +746,10 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
                                     if (pslot->active && pslot->has_written && pslot->world == world &&
                                         pose_matches_12(raw_local, pslot->last_written_pose)) {
                                         memcpy(base_pose, pslot->last_base_pose, sizeof(base_pose));
+                                        /* The verified pilot is still attached. If this frame's
+                                         * parent pose is unusable, keep the original base for
+                                         * recovery or unlink. Only a fresh solve publishes masks. */
+                                        if (pslot->walker_unit == wunit) slot_seen[pslot_idx] = 1u;
                                     } else {
                                         memcpy(base_pose, raw_local, sizeof(base_pose));
                                     }

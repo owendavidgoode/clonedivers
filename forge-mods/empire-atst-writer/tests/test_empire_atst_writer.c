@@ -1907,7 +1907,8 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
                     "current mount verification restores the correct mask");
     }
     /* A replacement detected by reconciliation alone owes the same handoff. */
-    unsigned stale_scavenged = 0;
+    unsigned stale_scavenged = 0, lost_masks = 0, failed_unlinks = 0;
+    float worst_residual = 0.0f;
     for (unsigned i = 0; i < 4u; ++i) {
         w.unit.resource_id = replacements[i];
         TEST_ASSERT(at_writer_tick(ws, 0u) == 1u && ws->reg.slots[0].resource_id == replacements[i],
@@ -1915,11 +1916,53 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
         stale_scavenged += ws->fast.pilot_mesh_count != 0u;
         at_writer_step_pilots(ws, (uintptr_t)rs->world);
         TEST_ASSERT(ws->fast.pilot_mesh_count == 3u, "current pilot masks recover after scavenge");
+
+        /* A bad parent frame can interrupt a paused avatar whose local root
+         * still contains our cab lift. Never treat that lift as a new base. */
+        float *attach = walker_sg_holder.world_poses[AT_S2C_ATTACH_DRIVER_NODE];
+        float saved[16];
+        memcpy(saved, attach, sizeof saved);
+        if (i & 1u) attach[12] = NAN;
+        else memset(attach, 0, 3u * sizeof(float));
+        g_pilot_set_pose_calls = g_pilot_update_calls = 0u;
+        at_writer_step_pilots(ws, (uintptr_t)rs->world);
+        TEST_ASSERT(!g_pilot_set_pose_calls && !g_pilot_update_calls && !ws->fast.pilot_mesh_count,
+                    "rejected parent pose issues no writes or stale hide entries");
+        memcpy(attach, saved, sizeof saved);
+        at_writer_step_pilots(ws, (uintptr_t)rs->world);
+        lost_masks += ws->fast.pilot_mesh_count != 3u || g_pilot_set_pose_calls != 1u ||
+                      fabsf(avatar.local_poses[0][11] - lifted_pose[11]) > 1e-4f;
+        w_u64(walker_padded, 0x1D8u, 0ULL);
+        w_u64(avatar.hdr, 0x1D0u, 0ULL);
+        w_u64(avatar.scene_graph, 0x18u, 0ULL);
+        at_writer_step_pilots(ws, (uintptr_t)rs->world);
+        float residual = fabsf(avatar.local_poses[0][11]);
+        if (residual > worst_residual) worst_residual = residual;
+        failed_unlinks += residual > 1e-5f;
+
+        /* Give each chassis an independent fresh attachment. */
+        memcpy(avatar.local_poses[0], base_id, sizeof base_id);
+        w_u64(walker_padded, 0x1D8u, (uint64_t)(uintptr_t)avatar.hdr);
+        w_u64(avatar.hdr, 0x1D0u, (uint64_t)(uintptr_t)walker_padded);
+        w_u64(avatar.scene_graph, 0x18u, (uint64_t)(uintptr_t)walker_sg_holder.world_poses);
+        at_writer_step_pilots(ws, (uintptr_t)rs->world);
     }
+    fprintf(stderr, "W06 cab lost masks=%u failed exits=%u of 4, max local Z residual=%.6fm\n",
+            lost_masks, failed_unlinks, worst_residual);
+    TEST_ASSERT(!lost_masks && !failed_unlinks, "verified pilot recovers pose and unlink after a rejected parent frame");
     fprintf(stderr, "WRECK114 stale leaf=%u published=%u reused=%u scavenged=%u of 4 each\n",
             stale_leaf, stale_table, stale_reuse, stale_scavenged);
     TEST_ASSERT(!stale_leaf && !stale_table && !stale_reuse && !stale_scavenged,
                 "no mask persists past its walker owner");
+
+    /* No intervening valid solve before exit. */
+    float saved_z = walker_sg_holder.world_poses[AT_S2C_ATTACH_DRIVER_NODE][14];
+    walker_sg_holder.world_poses[AT_S2C_ATTACH_DRIVER_NODE][14] = NAN;
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->pilot.active_mount_count == 1u && !ws->fast.pilot_mesh_count,
+                "repeated rejected frames retain only the verified base");
+    walker_sg_holder.world_poses[AT_S2C_ATTACH_DRIVER_NODE][14] = saved_z;
 
     /* Unlink pilot -> base pose restored cleanly and pilot_mesh_count drops to 0 */
     w_u64(walker_padded, 0x1D8u, 0ULL);
@@ -1935,6 +1978,9 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
     w_u64(avatar.scene_graph, 0x18u, (uint64_t)(uintptr_t)walker_sg_holder.world_poses);
     at_writer_step_pilots(ws, (uintptr_t)rs->world);
     TEST_ASSERT(ws->pilot.active_mount_count == 1u, "pilot remounted");
+    walker_sg_holder.world_poses[AT_S2C_ATTACH_DRIVER_NODE][14] = NAN;
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    walker_sg_holder.world_poses[AT_S2C_ATTACH_DRIVER_NODE][14] = saved_z;
     w_u64(walker_padded, 0x1D8u, 0ULL);
     w_u64(avatar.hdr, 0x1D0u, 0ULL);
     w_u64(avatar.scene_graph, 0x18u, 0ULL);
