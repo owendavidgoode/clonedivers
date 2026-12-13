@@ -676,6 +676,110 @@ do
     for _=1,30 do e.update(1/60) end
     check(markers.freed==freed+1 and calls==final and stale_touches==0)
 end
+-- Destroy rejection must not leak one warning list per pass. A raised
+-- destroy has unknown side effects and must never replay the handle.
+do
+    local engine=e.stingray
+    e=env()
+    e.shutdown=function() end
+    e.stingray=engine
+    e.stingray.LineObject.dispatch=dispatch
+    specs,values,callbacks={},{},{}
+    text=text:gsub('session=456','session=123')
+    worlds_list={'W3'}
+    main_world='W3'
+    local reload=assert(loadstring(SOURCE,'chaos-menu')); setfenv(reload,e); reload()
+    local function idle(n)
+        sortie_text='session=123\nstate=0\n'
+        for _=1,n do e.update(1/60) end
+    end
+    local W=e.stingray.World
+    local destroy=W.destroy_line_object
+    local made,freed=markers.created,markers.freed
+    local attempts,first,other=0,nil,0
+    W.destroy_line_object=function(w,l)
+        attempts=attempts+1
+        if not first then first=l elseif first~=l then other=other+1 end
+        return false
+    end
+    for i=72,75 do
+        trial(i,'arc170')
+        check(receipt_text:find('visual='..i..',arc170'))
+        idle(180)
+    end
+    print('refused retirement over 4 cycles: created='..(markers.created-made)..' freed='..(markers.freed-freed)..' attempts='..attempts)
+    check(markers.created==made+1 and markers.freed==freed and other==0 and not packets[first])
+    check(attempts==16 and not receipt_text:find('visual='))
+    idle(180)
+    check(attempts==16)
+    trial(76,'vulture')
+    idle(62)
+    check(attempts==17)
+    W.destroy_line_object=destroy
+    idle(20)
+    check(markers.freed==freed+1 and markers.created==made+1)
+    -- On a world change the old list remains owned until confirmed absent
+    -- or released. No marker acknowledgements on the wrong world.
+    trial(77,'vulture')
+    attempts=0
+    W.destroy_line_object=function() attempts=attempts+1; return false end
+    worlds_list={'W3','W3b'}
+    main_world='W3b'
+    idle(4)
+    check(attempts==1 and not receipt_text:find('visual='))
+    local get=e.stingray.Application.worlds
+    e.stingray.Application.worlds=function() return nil end
+    idle(10)
+    check(attempts==1 and markers.freed==freed+1)
+    W.destroy_line_object=nil
+    e.stingray.Application.worlds=get
+    idle(10)
+    check(attempts==1 and markers.freed==freed+1)
+    W.destroy_line_object=destroy
+    idle(20)
+    check(markers.freed==freed+2)
+    -- A binding may raise after consuming the list. Neither reset nor
+    -- destruction can safely be attempted on that handle again.
+    local uncertain,touches=nil,0
+    local reset=e.stingray.LineObject.reset
+    e.stingray.LineObject.reset=function(l)
+        if l==uncertain then touches=touches+1 end
+        return reset(l)
+    end
+    W.destroy_line_object=function(w,l)
+        if l==uncertain then touches=touches+1 end
+        uncertain=l
+        destroy(w,l)
+        error('after destroy')
+    end
+    trial(78,'arc170')
+    idle(180)
+    check(uncertain and markers.freed==freed+3)
+    trial(79,'vulture')
+    check(not receipt_text:find('visual=') and markers.created==made+3 and touches==0)
+    worlds_list={'W3c'}
+    main_world='W3c'
+    W.destroy_line_object=destroy
+    trial(80,'arc170')
+    check(receipt_text:find('visual=80,arc170') and markers.created==made+4 and touches==0)
+    idle(90)
+    check(markers.freed==freed+4 and stale_touches==0)
+    e.stingray.LineObject.reset=reset
+    -- After capped refusals, shutdown gets one final opportunity.
+    attempts=0
+    W.destroy_line_object=function(w,l)
+        attempts=attempts+1
+        if attempts<=4 then return false end
+        return destroy(w,l)
+    end
+    trial(81,'vulture')
+    idle(180)
+    check(attempts==4 and markers.freed==freed+4)
+    e.shutdown()
+    e.shutdown()
+    idle(10)
+    check(attempts==5 and markers.freed==freed+5 and stale_touches==0)
+end
 return checks
 '''
     program = 'local SOURCE=' + json.dumps(source) + '\n' + harness

@@ -188,8 +188,9 @@ end
 -- World ownership is checked every frame. Never touch a retired world's handles.
 local lines,lines_world
 local parked_time,park_retry=0,0
+local release_tries,release_delay,release_unknown=0,0,false
 local function park_lines(s)
-    if not lines or not world_exists(s,lines_world) then return false end
+    if not lines or release_unknown or not world_exists(s,lines_world) then return false end
     local L=s.LineObject
     if L.reset(lines)==false then return false end
     -- A non-empty replacement forces a fresh packet for this list.
@@ -199,12 +200,27 @@ local function park_lines(s)
     for i=1,25 do if L.add_line(lines,clear,a,b)==false then return false end end
     return L.dispatch(lines_world,lines)~=false
 end
-local function release_lines(s)
-    if lines and world_exists(s,lines_world) then
-        pcall(park_lines,s)
-        pcall(s.World.destroy_line_object,lines_world,lines)
+local function release_lines(s,final)
+    if not lines then return end
+    local listed=world_exists(s,lines_world)
+    if listed==nil then return end
+    if listed then
+        -- Refusal leaves the list ours. Limit each retirement to four
+        -- attempts spaced 100 ms apart, plus the final shutdown attempt.
+        if release_unknown or (not final and (release_delay>0 or release_tries>=4)) then return end
+        if type(s.World)~='table' or type(s.World.destroy_line_object)~='function' then return end
+        if release_tries==0 then pcall(park_lines,s) end
+        if not world_exists(s,lines_world) then return end
+        release_tries,release_delay=release_tries+1,0.1
+        local ok,released=pcall(s.World.destroy_line_object,lines_world,lines)
+        -- Unlike aircraft, line lists have no liveness query. A throw can
+        -- follow destruction. Never touch that handle again or replace it
+        -- while its world could still own the list.
+        if not ok then release_unknown=true; return end
+        if released==false then return end
     end
     lines,lines_world=nil,nil
+    release_tries,release_delay,release_unknown=0,0,false
     parked_time,park_retry=0,0
 end
 -- Only scalar offsets survive the frame. Adjacent ring segments share one
@@ -215,7 +231,12 @@ for i=0,16 do
     ring_x[i],ring_y[i]=math.cos(angle),math.sin(angle)
 end
 local function draw_warnings(s,w,dt)
+    if lines and (release_unknown or lines_world~=w) then return #active_sorties==0 end
     if #active_sorties==0 then
+        if release_tries>0 then
+            if release_delay<=0 and release_tries<4 then release_lines(s) end
+            return true
+        end
         -- A destroyed line list can leave its last submitted packet visible.
         -- Replace that packet on the same handle for one second before retirement.
         if lines then
@@ -243,6 +264,8 @@ local function draw_warnings(s,w,dt)
         lines_world=w
     end
     if not lines or lines_world~=w or L.reset(lines)==false then return false end
+    -- A new same-world marker can reuse an explicitly refused list.
+    release_tries,release_delay=0,0
     for _,a in ipairs(active_sorties) do
         local red=a.kind=='vulture'
         local color=red and s.Color(255,255,48,26) or s.Color(255,25,142,255)
@@ -431,6 +454,7 @@ end
 local function service_air_sorties(dt)
     receipt_attempted=false
     receipt_delay=receipt_delay-dt
+    if release_delay>0 then release_delay=release_delay-dt end
     local s=rawget(_G,'stingray')
     if not air_sorties_path or type(s)~='table' or type(s.World)~='table' or
        type(s.Unit)~='table' or (type(s.Vector3)~='table' and type(s.Vector3)~='function') or
@@ -463,8 +487,8 @@ local function service_air_sorties(dt)
         return
     end
     if not listed then w=nil end
+    if lines and w~=lines_world then release_lines(s) end
     if w~=active_sortie_world then
-        release_lines(s)
         destroy_all_sortie_units(s)
         active_sortie_world=w
     end
@@ -542,7 +566,7 @@ local function service_air_sorties(dt)
     for j=#active_sorties,keep,-1 do active_sorties[j]=nil end
     local ok,drew=pcall(draw_warnings,s,w,dt)
     if not ok or not drew then
-        if lines then pcall(park_lines,s) end
+        if lines and lines_world==w then pcall(park_lines,s) end
         destroy_all_sortie_units(s)
         return
     end
@@ -636,7 +660,7 @@ if type(shutdown)=='function' then
             -- A shutdown during an active pass has no later update to retire
             -- the list, release the aircraft or withdraw the visual receipt.
             local s=rawget(_G,'stingray')
-            pcall(release_lines,s)
+            pcall(release_lines,s,true)
             receipt_delay,receipt_attempted=0,false
             pcall(destroy_all_sortie_units,s)
             if receipt_pending then pcall(publish_air_receipt,0) end
