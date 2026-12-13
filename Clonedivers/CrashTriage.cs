@@ -152,7 +152,7 @@ public static class CrashTriage
         }
 
         var sessionId = Path.GetFileName(sessionDir);
-        var (exitCode, completedUtc, resultText, evidence) = ReadResultJson(sessionDir);
+        var (exitCode, completedUtc, resultText, evidence, cleanupFailed) = ReadResultJson(sessionDir);
         var logLines = ReadBoundedModloaderEvidence(sessionDir);
         var engineLines = ReadBoundedEngineLogTail(sessionDir);
         var allSessionLines = logLines.Count > 0 && engineLines.Count > 0
@@ -192,6 +192,17 @@ public static class CrashTriage
         if (VramFaultPattern.IsMatch(combinedText))
         {
             return BuildOutOfVram(exitCode, currentTierId, allSessionLines.Count > 0 ? allSessionLines : SplitLines(combinedText), sessionId, completedUtc);
+        }
+
+        // A zero game exit cannot certify that the runner restored the session.
+        // Keep native faults and assisted stops distinct from cleanup errors.
+        if (!hasNativeCrash && cleanupFailed && exitCode is 0 or HellForgeStopExitCode)
+        {
+            bool assisted = evidence?.Assisted == true;
+            return new(assisted ? CrashKind.AssistedStop : CrashKind.UnconfirmedExit, exitCode,
+                assisted ? "Forge intervened during shutdown and reported incomplete session cleanup."
+                         : "HellForge reported incomplete session cleanup.",
+                "Open Session details before launching again.", false, null, false, [], sessionId, completedUtc);
         }
 
         // Preserve the runner stop separately. A forced end does not establish a crash or a clean quit.
@@ -490,7 +501,8 @@ public static class CrashTriage
         finally { System.Buffers.ArrayPool<char>.Shared.Return(chars, clearArray: true); }
     }
 
-    static (int? ExitCode, DateTimeOffset? CompletedUtc, string RawSummary, ForgeExitEvidence.Evidence? Exit) ReadResultJson(string sessionDir)
+    static (int? ExitCode, DateTimeOffset? CompletedUtc, string RawSummary, ForgeExitEvidence.Evidence? Exit,
+        bool CleanupFailed) ReadResultJson(string sessionDir)
     {
         var path = Path.Combine(sessionDir, "result.json");
         try
@@ -498,11 +510,11 @@ public static class CrashTriage
             FileSafety.RejectLink(sessionDir);
             FileSafety.RejectLink(path);
             if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024)
-                return (null, null, "", null);
+                return (null, null, "", null, false);
 
             using var doc = ReadSessionResult(path);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                return (null, null, "", null);
+                return (null, null, "", null, false);
 
             int? exitCode = ParseSessionExitCode(doc.RootElement);
             var evidence = ForgeExitEvidence.Read(sessionDir, doc.RootElement);
@@ -522,11 +534,12 @@ public static class CrashTriage
                     summaryBuilder.AppendLine($"{key}: {str}");
             }
 
-            return (exitCode, completedUtc, summaryBuilder.ToString(), evidence);
+            return (exitCode, completedUtc, summaryBuilder.ToString(), evidence,
+                HellForgeClient.CleanupProblem(doc.RootElement) != null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
-            return (null, null, "", null);
+            return (null, null, "", null, false);
         }
     }
 

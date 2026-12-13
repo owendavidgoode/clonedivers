@@ -11,7 +11,7 @@ static class HellForgeTests
     {
         async Task Session(string label, string result, string? log, bool dump,
             CrashKind kind, bool failure, bool notice = false, string? build = null, string? engineLog = null,
-            bool freezeReported = false)
+            bool freezeReported = false, bool cleanupWarning = false)
         {
             var install = Path.Combine(root, Guid.NewGuid().ToString("N"));
             var run = Path.Combine(install, "logs", "sessions", Guid.NewGuid().ToString("N"));
@@ -31,6 +31,14 @@ static class HellForgeTests
             var triage = CrashTriage.AnalyzeLastSession(install, status);
             check(triage.Kind == kind,
                 label + ": detailed triage agrees");
+            if (cleanupWarning)
+            {
+                check(triage.ExitCode == 0 && triage.SessionId == Path.GetFileName(run) &&
+                    triage.Summary.Contains("cleanup", StringComparison.OrdinalIgnoreCase) &&
+                    !triage.Summary.Contains("fixture detail", StringComparison.Ordinal) &&
+                    !triage.ShouldUploadCrash && !triage.SuggestStepDown && triage.RecommendedAction != null,
+                    label + ": reports incomplete cleanup without diagnosing a game or GPU fault");
+            }
             if (freezeReported)
             {
                 check(triage.Summary.Contains("game-clock freeze", StringComparison.Ordinal) &&
@@ -106,6 +114,22 @@ static class HellForgeTests
         await Session("explicit video allocation failure", "{" + completed + ",\"exitCode\":1}", "renderer: out of video memory", false, CrashKind.OutOfVram, true);
         await Session("D3D12 allocation HRESULT retains GPU advice", "{" + completed + ",\"exitCode\":1}", "E_OUTOFMEMORY (0x8007000e) creating a D3D12 resource", false, CrashKind.OutOfVram, true);
         await Session("ordinary zero exit", "{" + completed + ",\"exitCode\":0}", null, false, CrashKind.Clean, false);
+        // A zero game exit does not prove the runner restored the session.
+        foreach (var key in new[] { "jobEmpty", "sdkShimOriginalsRestored", "cleanupError",
+            "jobStopTimeout", "jobStopError", "releaseHoldsError", "sdkShimRestoreFailure", "sandboxCopyBackError" })
+        {
+            var value = key is "jobEmpty" or "sdkShimOriginalsRestored" ? "false" : "\"fixture detail\"";
+            await Session("incomplete cleanup " + key,
+                "{" + completed + ",\"status\":\"observed\",\"exitCode\":0,\"" + key + "\":" + value + "}",
+                null, false, CrashKind.UnconfirmedExit, true, cleanupWarning: true);
+        }
+        await Session("assisted stop and cleanup failure", "{" + completed + ",\"gameExitedNaturally\":false,\"exitCode\":0,\"jobEmpty\":false}",
+            null, false, CrashKind.AssistedStop, true, cleanupWarning: true);
+        await Session("cleanup failure does not mask native crash", "{" + completed + ",\"exitCode\":0,\"jobEmpty\":false}",
+            crash, false, CrashKind.UnexpectedCrash, true);
+        await Session("confirmed restoration and optional census failure", "{" + completed +
+            ",\"exitCode\":0,\"jobEmpty\":true,\"sdkShimOriginalsRestored\":true,\"networkCensusError\":\"fixture\"}",
+            null, false, CrashKind.Clean, false);
         await Session("installed pasta is not missing", "{" + completed + ",\"exitCode\":0}", "pasta installed successfully", false, CrashKind.Clean, false);
         await Session("verified passt installation is not missing", "{" + completed + ",\"exitCode\":0}", "passt installation verified", false, CrashKind.Clean, false);
         await Session("unsigned numeric Windows crash", "{" + completed + ",\"gameExitCode\":3221225477}", null, false, CrashKind.UnexpectedCrash, true);
