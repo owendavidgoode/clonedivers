@@ -199,6 +199,39 @@ internal static class AccessibilityIntegrationTests
 
     internal static async Task Discord(Action<bool, string> check)
     {
+        // No pipe has connected. Neither close path should wait for the
+        // connector or leave it probing the remaining local endpoints.
+        foreach (bool asyncClose in new[] { false, true })
+        {
+            var pending = new TaskCompletionSource<Stream?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationToken connecting = default;
+            using var rpc = new DiscordRpcClient("123456789012345678", ct =>
+            {
+                connecting = ct;
+                return pending.Task.WaitAsync(ct);
+            });
+            var send = rpc.SetPresenceAsync("fixture", "offline");
+            var queued = rpc.ClearPresenceAsync();
+            if (!asyncClose) rpc.Dispose();
+            var close = rpc.DisposeAsync();
+            bool finished = close.IsCompletedSuccessfully;
+            bool canceled = connecting.IsCancellationRequested;
+            pending.TrySetResult(null);
+            await close;
+            bool sent = await send;
+            bool cleared = await queued;
+            check(finished && canceled && !sent && !cleared && !rpc.IsConnected,
+                $"Discord cancels an absent connector and retires without a clear wait (async={asyncClose})");
+        }
+        using (var wire = new FakeIpc("valid"))
+        using (var rpc = new DiscordRpcClient("123456789012345678", _ => Task.FromResult<Stream?>(wire)))
+        {
+            bool sent = await rpc.SetPresenceAsync("fixture", "offline");
+            await rpc.DisposeAsync();
+            check(sent && wire.Writes == 3 && wire.Disposals == 1 && !rpc.IsConnected,
+                "Discord still clears established presence before asynchronous disposal");
+        }
+
         // A desktop IPC connection can finish after disposal. Do not start a
         // handshake on that late stream or leave a queued update waiting forever.
         foreach (var disposing in new[] { true, false })

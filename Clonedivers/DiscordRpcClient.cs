@@ -25,6 +25,8 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
     readonly string appId;
     readonly Func<CancellationToken, Task<Stream?>>? connectOverride;
     readonly SemaphoreSlim gate = new(1, 1);
+    readonly CancellationTokenSource shutdown = new();
+    readonly CancellationToken stopped;
     readonly long sessionStartUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     Stream? transport;
     bool handshakeCompleted;
@@ -39,6 +41,7 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
 
     public DiscordRpcClient(string? appId = null, Func<CancellationToken, Task<Stream?>>? connectOverride = null)
     {
+        stopped = shutdown.Token;
         this.appId = ResolveAppId(appId);
         this.connectOverride = connectOverride;
     }
@@ -77,7 +80,7 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
         if (IsDisposed || !Enabled || string.IsNullOrWhiteSpace(appId)) return false;
         if (generation != Volatile.Read(ref presenceGeneration)) return false;
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, stopped);
         timeout.CancelAfter(TimeSpan.FromSeconds(3));
 
         try
@@ -159,7 +162,7 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
         if (IsDisposed || string.IsNullOrWhiteSpace(appId)) return false;
         if (generation != Volatile.Read(ref presenceGeneration)) return false;
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, stopped);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
 
         try
@@ -403,6 +406,9 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
     {
         if (Interlocked.Exchange(ref disposedFlag, 1) != 0) return;
         Interlocked.Increment(ref presenceGeneration);
+        // Closing the stream alone cannot stop pending connects or queued changes.
+        try { shutdown.Cancel(); } catch (AggregateException) { }
+        shutdown.Dispose();
         ResetConnection();
         // Disposing SemaphoreSlim concurrently can strand its asynchronous
         // waiters. This gate never uses AvailableWaitHandle. Let in-flight
@@ -412,7 +418,12 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (IsDisposed) return;
-        try { await ClearPresenceAsync().ConfigureAwait(false); } catch { }
+        // No activity can have been sent before READY. Avoid waiting for a
+        // pending connector to relinquish the gate just to clear an empty session.
+        if (IsConnected)
+        {
+            try { await ClearPresenceAsync().ConfigureAwait(false); } catch { }
+        }
         Dispose();
     }
 }
