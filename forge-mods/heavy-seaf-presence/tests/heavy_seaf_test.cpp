@@ -128,6 +128,8 @@ static uint64_t g_last_s8 = 0xFFFFFFFFFFFFFFFFULL;
 static uint64_t g_last_s9 = 0xFFFFFFFFFFFFFFFFULL;
 static uint64_t g_last_s10 = 0xFFFFFFFFFFFFFFFFULL;
 
+static bool g_test_return_during_activation;
+
 static uint64_t mock_activate_10arg(void* manager, int32_t element, uint32_t thrower,
                                     const float* position, void* record, uint32_t type,
                                     uint64_t s7, uint64_t s8, uint64_t s9, uint64_t s10)
@@ -135,6 +137,15 @@ static uint64_t mock_activate_10arg(void* manager, int32_t element, uint32_t thr
     (void)manager; (void)position; (void)record;
     ++g_activate_calls;
     if (g_replay_call) OnCallIn(g_mod,&g_replay_call->info,NULL);
+    if (g_test_return_during_activation) {
+        g_test_return_during_activation=false;
+        HfStateEvent edge={};
+        edge.info.kind=HF_ON_STATE;edge.info.size=sizeof edge;edge.info.update=1;
+        edge.from=HF_STATE_MISSION;edge.to=HF_STATE_SHIP;
+        HeavyCallBoundary(g_mod,&edge.info,NULL);
+        edge.info.update=2;edge.from=HF_STATE_SHIP;edge.to=HF_STATE_MISSION;
+        HeavyCallBoundary(g_mod,&edge.info,NULL);
+    }
     g_last_element = element;
     g_last_thrower = thrower;
     g_last_type = type;
@@ -1427,6 +1438,24 @@ int main(int argc, char** argv)
     Tick(fake_mod, 2.5f, NULL);
     CHECK(g_landing_gate.landed == 0 && g_landing_gate.grace_ready == 0, "state != HF_STATE_MISSION resets landed=0");
 
+    /* Synchronous world change during an automatic dispatch. Its return
+     * must not publish the old mission's reservation into the next one. */
+    g_mock_state=HF_STATE_MISSION;
+    g_test_now_ms_override=258000ULL;
+    Tick(fake_mod,0.5f,NULL);
+    g_test_now_ms_override=261000ULL;
+    Tick(fake_mod,0.5f,NULL);
+    g_test_return_during_activation=true;
+    g_test_now_ms_override=276000ULL;
+    Tick(fake_mod,0.5f,NULL);
+    CHECK(!g_test_return_during_activation && g_activate_calls==2u && !HeavySiteSearchBusy,
+          "rapid exit and entry ran inside one automatic dispatch");
+    CHECK(!g_inflight_shuttles[0].remaining_troops && g_inflight_last_living<0,
+          "old dispatch result cannot reserve after mission identity changes");
+    g_mock_state=HF_STATE_SHIP;
+    Tick(fake_mod,0.5f,NULL);
+    HeavyResetCallSession();
+
     /* 4. Verify 1-unit/tick synchronous equip pacing & QPC breadcrumbs */
     unsigned equipped_slots = 0;
     for (unsigned frame = 0; frame < 6u; ++frame) {
@@ -1786,6 +1815,10 @@ int main(int argc, char** argv)
             g_manual_plan.next=49;
             g_wave_plan.next=73;
             g_wave_plan.wait_for_service=g_wave_plan.provisional_used=true;
+            HeavyClearInflightSeaf();
+            HeavyRecordAdmittedSeafShuttle(517250ULL,3);
+            g_recent_seaf_count=1;
+            InterlockedExchange(&g_seaf_cull_urgent,1);
             HfStateEvent state_edge={};
             state_edge.info.kind=HF_ON_STATE;state_edge.info.size=sizeof state_edge;state_edge.info.update=125;
             state_edge.from=HF_STATE_MISSION;state_edge.to=HF_STATE_SHIP;
@@ -1793,6 +1826,14 @@ int main(int argc, char** argv)
             CHECK(!g_call_left && !g_have_beacon,"world exit abandons pending work before any tick");
             CHECK(!g_wave_plan.Pending() && !g_manual_plan.Pending() && !g_wave_plan.provisional_used,
                   "an exit with no intervening tick retires the pending scan and tentative site");
+            CHECK(!g_inflight_shuttles[0].remaining_troops && g_inflight_last_living<0 &&
+                  !g_recent_seaf_count && !g_seaf_cull_urgent,
+                  "exit retires outgoing reservations and recent IDs without requiring a tick");
+            /* Early new-world callbacks can precede their state notification. */
+            HeavyRecordAdmittedSeafShuttle(517251ULL,1);
+            g_recent_seaf_count=1;
+            InterlockedExchange(&g_seaf_cull_urgent,1);
+            HeavyCallBoundary(fake_mod,&state_edge.info,NULL); /* duplicate exit */
             state_edge.info.update=130;state_edge.from=HF_STATE_SHIP;state_edge.to=HF_STATE_MISSION;
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
             call.info.update=126;
@@ -1806,6 +1847,10 @@ int main(int argc, char** argv)
             state_edge.info.update=125;state_edge.from=HF_STATE_MISSION;state_edge.to=HF_STATE_SHIP;
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
             CHECK(g_call_left==2 && g_manual_plan.next==13,"late old transition cannot clear new ownership");
+            CHECK(g_inflight_shuttles[0].remaining_troops==6 && g_inflight_last_living==1 &&
+                  g_recent_seaf_count==1 && g_seaf_cull_urgent,
+                  "duplicate exit, fresh entry and stale exit preserve early incoming evidence");
+            HeavyClearRecentSeafSpawns();
             HeavyEndCall("end of fixture");
             g_wave_sites=0;
 /* Zero is a legal first update. Another owner at exactly the

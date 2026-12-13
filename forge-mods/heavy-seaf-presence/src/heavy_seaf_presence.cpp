@@ -2228,7 +2228,14 @@ static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
     const uint64_t stamp=info->update;
     if (stamp<g_call_floor) return;
     const int entering=e->to==HF_STATE_MISSION;
-    if (entering && g_call_exited && stamp==g_call_floor) return;
+    if (g_call_exited && stamp==g_call_floor) return; /* duplicate exit or same-stamp entry */
+    /* Exit and re-entry can both precede the next director tick. Retire
+     * outgoing admissions here, never on entry when new callbacks can
+     * already have supplied their own reservations and recent IDs. */
+    if (!entering) {
+        HeavyClearInflightSeaf();
+        HeavyClearRecentSeafSpawns();
+    }
     if (!entering || stamp != g_call_floor) {
         ++g_wave_epoch;
         g_wave_plan.Clear();
@@ -2565,7 +2572,12 @@ static void Tick(HfMod* mod, float dt, void* user)
                         uint32_t call_type = eff_clone_wars ? 116u :
                             WaveCallTypeFor(eff_support_squads, g_wave_plan.type);
                         g_have_last_seaf_landing = 0;
+                        const uint64_t dispatch_epoch = g_wave_epoch;
                         rc = TimedCallSeaf(game, squad_k, call_type, NULL);
+                        /* A synchronous state callback can end this wave while
+                         * dispatch is still on the stack. Never publish its
+                         * reservation or advance the next mission's cursor. */
+                        if (dispatch_epoch != g_wave_epoch) return;
                         if (rc == 0) {
                             HeavyRecordAdmittedSeafShuttle(
                                 now,
