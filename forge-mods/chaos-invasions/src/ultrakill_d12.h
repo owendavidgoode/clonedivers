@@ -202,6 +202,9 @@ typedef struct ChaosActiveDropZone {
     uint8_t expected_passengers;
     uint8_t unloaded_passengers;
     uint8_t reserved_active;
+    uint8_t expired_peer_slot; /* 1-based hard hold already absent from planning at booking */
+    uint32_t original_escort_after;
+    uint32_t original_escort_through;
     uint32_t seat_entities[6]; /* full EIDs, one receipt per seat */
     float lz_pos[3];
     float target_pos[3];

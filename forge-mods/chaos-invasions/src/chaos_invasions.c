@@ -3300,13 +3300,46 @@ static void D12RatioDeferred(int deferred[3])
     for(int f=0;f<3;++f){int64_t extra=(int64_t)D12ActiveCargoRatioTroops(f)-g_tracker.reserved[f];
         if(extra>0){int64_t total=(int64_t)deferred[f]+extra;deferred[f]=total>INT32_MAX?INT32_MAX:(int)total;}}
 }
-static int D12RatioAdmissionEx(uintptr_t gbase,int faction,int requested,int dry_breach)
+/* An earlier ship can be outside the planning window, but still inside
+ * the 60s physical window. Booking this hull refreshes aggregate planning.
+ * Its own original escorts were admitted without that expired amount.
+ * Reduce only the planning top-up in this local recheck. Preserve every
+ * tracker reservation, queued job, private commitment and physical hold. */
+static int D12OriginalEscort(const ChaosSpawnJob* job,const ChaosActiveDropZone* dz)
+{
+    return dz && dz->expired_peer_slot && job->drop_zone_id==dz->id &&
+           job->faction==dz->faction && !job->native_variety &&
+           job->delivery_kind==CHAOS_DELIVERY_DROPZONE_ESCORT && job->owner_epoch==g_mission_epoch &&
+           job->passenger_id>dz->original_escort_after && job->passenger_id<=dz->original_escort_through;
+}
+static void D12EscortDeferred(int f,const ChaosActiveDropZone* dz,int deferred[3])
+{
+    if(!dz || !dz->expired_peer_slot || dz->expired_peer_slot>2 || f<0 || f>=CHAOS_BUGS ||
+       g_native_faction<0 || g_native_faction>=CHAOS_FACTIONS || f==g_native_faction ||
+       !ChaosCloneWarsD12Active() || dz->faction!=f ||
+       !dz->ship_bound || !dz->touchdown_verified || dz->cancelled ||
+       !(clock_state.age>=dz->touchdown_age && clock_state.age<dz->expires_age))return;
+    int peer=dz->expired_peer_slot-1;
+    unsigned prior=g_d12_cargo_slot_troops[f][peer], current=g_d12_cargo_slot_troops[f][1-peer];
+    if(!prior || prior>6 || !current || current>6 || current!=dz->expected_passengers ||
+       g_d12_cargo_calls[f]!=2 || g_d12_cargo_troops[f]!=prior+current ||
+       g_d12_cargo_ratio_seen[f]!=prior+current || g_d12_cargo_ratio_expired[f] ||
+       g_d12_cargo_slot_until[f][1-peer]!=dz->opened_age+CHAOS_D12_CARGO_WINDOW_TTL_S ||
+       !(g_d12_cargo_slot_until[f][peer]>clock_state.age &&
+         g_d12_cargo_slot_until[f][peer]<g_d12_cargo_slot_until[f][1-peer]))return;
+    if(g_tracker.reserved[f]>=0 && (unsigned)g_tracker.reserved[f]<=current &&
+       deferred[f]>=(int)(prior+current) && deferred[f]<INT32_MAX)
+        deferred[f]-=(int)prior;
+}
+static int D12RatioAdmissionFor(uintptr_t gbase,int faction,int requested,int dry_breach,
+                                const ChaosActiveDropZone* landed)
 {
     if(!D12OwnedScope(gbase))return dry_breach ? 0 : D12HostRatioAdmission(gbase,faction,requested);
     ChaosExpireD12CargoWindows(clock_state.age);
     ChaosPopulationObservation observation;
     if(requested<=0 || !ChaosReadD12Observation(&observation) || !observation.context_generation || !observation.context_health)return 0;
     int deferred[3];D12RatioDeferred(deferred);
+    if(landed)D12EscortDeferred(faction,landed,deferred);
     int load=0;
     int room=D12EffectiveRatioRoomWithLoad(g_native_faction,observation.known_live,observation.possible,deferred,faction,&load);
     /* A provisional dry opening cannot borrow the ordinary host path, accept
@@ -3321,6 +3354,10 @@ static int D12RatioAdmissionEx(uintptr_t gbase,int faction,int requested,int dry
     return accepted;
 }
 
+static int D12RatioAdmissionEx(uintptr_t gbase,int faction,int requested,int dry_breach)
+{
+    return D12RatioAdmissionFor(gbase,faction,requested,dry_breach,NULL);
+}
 static int D12RatioAdmission(uintptr_t gbase,int faction,int requested)
 {
     return D12RatioAdmissionEx(gbase,faction,requested,0);
@@ -3328,7 +3365,7 @@ static int D12RatioAdmission(uintptr_t gbase,int faction,int requested)
 
 /* Called only for an already-popped UNSENT job whose ordinary ratio room is0.
  * Surplus unsent promises must not deadlock the still-entitled requests. */
-static int D12PoppedUnsentSurplus(uintptr_t gbase,int faction)
+static int D12PoppedUnsentSurplus(uintptr_t gbase,int faction,const ChaosActiveDropZone* landed)
 {
     ChaosPopulationObservation observation;
     if(!D12OwnedScope(gbase) || faction<0 || faction>=CHAOS_FACTIONS ||
@@ -3336,8 +3373,14 @@ static int D12PoppedUnsentSurplus(uintptr_t gbase,int faction)
        !observation.context_health)return 0;
     int deferred[3];D12RatioDeferred(deferred);
     int queued=0;
-    for(uint32_t q=0;q<g_spawn_queue.count;++q)
-        if(g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].faction==faction)++queued;
+    for(uint32_t q=0;q<g_spawn_queue.count;++q){
+        const ChaosSpawnJob* other=&g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP];
+        if(other->faction!=faction)continue;
+        ++queued;
+        if(landed && !D12OriginalEscort(other,landed))landed=NULL;
+    }
+    /* Apply the same local recheck for surplus only for an unmixed cohort. */
+    if(landed)D12EscortDeferred(faction,landed,deferred);
     if(queued<=0 || deferred[faction]<queued)return 0;
     /* Local proof only. Never modify private pending, reservations or cargo. */
     deferred[faction]-=queued;
@@ -4743,6 +4786,11 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 if (cw_d12 && isfinite(clock_state.age)) {
                     for (int k = 0; k < 2; ++k) {
                         if (g_d12_cargo_slot_until[faction][k] <= 0.0) {
+                            unsigned prior=g_d12_cargo_slot_troops[faction][1-k];
+                            if (dz && !explicit_rows && !native_variety && faction!=g_native_faction &&
+                                g_d12_cargo_ratio_expired[faction] && g_d12_cargo_ratio_seen[faction]==prior &&
+                                prior>0 && prior<=6 && g_d12_cargo_slot_until[faction][1-k]>clock_state.age)
+                                dz->expired_peer_slot=(uint8_t)(2-k);
                             g_d12_cargo_slot_until[faction][k] = clock_state.age + CHAOS_D12_CARGO_WINDOW_TTL_S;
                             g_d12_cargo_slot_troops[faction][k] = (unsigned)ship_n;
                             break;
@@ -4798,6 +4846,8 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             }
 
             int queued_escort = 0;
+            if (ships_dispatched==1 && opened_dz[0] && opened_dz[0]->expired_peer_slot)
+                opened_dz[0]->original_escort_after=g_ground_sequence;
             if (escort_cnt > 0 && opened_dz[0] != NULL) {
                 if (ships_dispatched >= 2 && opened_dz[1] != NULL && escort_cnt >= 2) {
                     int half = escort_cnt / 2;
@@ -4823,6 +4873,8 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 }
             }
 
+            if (ships_dispatched==1 && queued_escort>0 && opened_dz[0] && opened_dz[0]->expired_peer_slot)
+                opened_dz[0]->original_escort_through=g_ground_sequence;
             g_pending.cargo_patched = cargo_patched_any;
             memcpy(g_last_wave_anchor, lz_anchor, 12);
             g_has_last_wave_anchor = 1;
@@ -6395,6 +6447,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                 continue;
             }
         }
+        const ChaosActiveDropZone* landed=NULL;
         if (job.drop_zone_id) {
             ChaosActiveDropZone* dz = ChaosFindDropZone(job.drop_zone_id);
             if (!dz || dz->cancelled || (isfinite(clock_state.age) && clock_state.age >= dz->expires_age)) {
@@ -6440,6 +6493,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                             dz->ship_eid, dz->lz_pos[0], dz->lz_pos[1], dz->lz_pos[2]);
                 }
             }
+            if (D12OriginalEscort(&job,dz)) landed=dz;
             if (dz->faction == CHAOS_BOTS && !dz->smoke_triggered) {
                 dz->smoke_triggered = 1u;
                 if (g_bot_smoke_resident && hf && hf->spawn_explosion) {
@@ -6450,8 +6504,8 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         if (job.faction >= CHAOS_FACTIONS || job.row_slot >= CHAOS_CURATED_PER_FACTION) {ChaosPassengerRecord(&job,END_INVALID);continue;}
         /* Pop excluded this unsent job's own promise exactly once. Other queued,
          * private pending and irrevocable original cargo still consume quota. */
-        if (!job.native_variety && D12OwnedScope(gbase) && D12RatioAdmission(gbase,(int)job.faction,1)<=0) {
-            if(D12PoppedUnsentSurplus(gbase,(int)job.faction)){ChaosPassengerRecord(&job,END_SURPLUS);continue;}
+        if (!job.native_variety && D12OwnedScope(gbase) && D12RatioAdmissionFor(gbase,(int)job.faction,1,0,landed)<=0) {
+            if(D12PoppedUnsentSurplus(gbase,(int)job.faction,landed)){ChaosPassengerRecord(&job,END_SURPLUS);continue;}
             OwnedAliasWait(&job,"d12_current_ratio_quota");
             continue;
         }

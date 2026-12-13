@@ -159,6 +159,93 @@ static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
     g_pending.active = 0;
     ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_BOTS);
 
+    /* Hull A still consumes 60s capacity after its planning window.
+     * A second ship cannot recreate those six old planning promises. */
+    clock_state.age=234.0;
+    Ratio41View(30,0,80);
+    g_pending.active=1;
+    CHECK(g_pending.is_transport && g_pending.faction==CHAOS_BOTS && D12ActiveCargoRatioTroops(0)==6);
+    g_pending.active=0;
+    CHECK(!D12ActiveCargoRatioTroops(CHAOS_BOTS));
+    CHECK(g_d12_cargo_troops[CHAOS_BOTS]==6 && D12RatioAdmission(game,CHAOS_BOTS,10)==10);
+    CHECK(ChaosDispatchDiegeticPlatoon(game,director,CHAOS_BOTS,12,10,anch,tgt,0)==10);
+    CHECK(g_transport_calls==tr0+3 && g_spawn_queue.count==4 && g_d12_cargo_calls[0]==2);
+    CHECK(g_d12_cargo_troops[0]==12 && D12UnseenPotential(0)>=24);
+    ChaosSpawnJob escort=g_spawn_queue.jobs[g_spawn_queue.head];
+    ChaosActiveDropZone* zone=ChaosFindDropZone(escort.drop_zone_id);
+    CHECK(zone && zone->ship_bound && !escort.native_variety);
+    FixtureTransform(zone->ship_eid,zone->lz_pos);
+    unsigned calls_before=g_roster_calls;
+    g_recent_frame_dt=0.016f;
+    clock_state.age=239;
+    Ratio41View(40,0,80);
+    DrainTheaterSpawnQueue(game,director);
+    CHECK(zone->touchdown_verified && g_roster_calls==calls_before && g_spawn_queue.count==4);
+    clock_state.age=240;
+    Ratio41View(30,0,80);
+    int deferred[3];D12RatioDeferred(deferred);
+    CHECK(D12RatioAdmission(game,CHAOS_BOTS,1)==0);
+    CHECK(D12ActiveCargoRatioTroops(0)==12 && deferred[0]==16);
+    /* Neither a later attachment nor a mismatched hold earns the adjustment. */
+    ChaosSpawnQueue originals=g_spawn_queue;
+    for(unsigned q=0;q<4;++q)
+        g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].passenger_id+=100;
+    DrainTheaterSpawnQueue(game,director);
+    CHECK(g_spawn_queue.count==4 && g_roster_calls==calls_before);
+    g_spawn_queue=originals;
+    g_d12_cargo_slot_until[0][1]+=1;
+    DrainTheaterSpawnQueue(game,director);
+    CHECK(g_spawn_queue.count==4 && g_roster_calls==calls_before);
+    g_d12_cargo_slot_until[0][1]-=1;
+    g_spawn_queue=originals;
+    g_tracker.reserved[0]++;
+    DrainTheaterSpawnQueue(game,director);
+    CHECK(g_spawn_queue.count==4 && g_roster_calls==calls_before);
+    g_tracker.reserved[0]--;
+    g_spawn_queue=originals;
+    for(int i=0;i<4;++i)DrainTheaterSpawnQueue(game,director);
+    fprintf(stderr,"CARGO77 hard=%u active=%u reserved=%d pre_deferred=%d queue=%u entered=%u\n",
+        g_d12_cargo_troops[0],D12ActiveCargoRatioTroops(0),g_tracker.reserved[0],deferred[0],g_spawn_queue.count,g_roster_calls-calls_before);
+    CHECK(g_roster_calls==calls_before+4 && !g_spawn_queue.count && g_d12_cargo_troops[0]==12);
+    ServiceChaosDropZones(game,1);
+    g_pending.active=0;
+    ChaosTrackerReleaseUnusedReservations(&g_tracker,CHAOS_BOTS);
+    clock_state.age=269;
+    ChaosExpireD12CargoWindows(clock_state.age);
+    CHECK(g_d12_cargo_calls[0]==1 && g_d12_cargo_troops[0]==6 && !D12ActiveCargoRatioTroops(0));
+
+    /* Reverse slot order, hold B until 294s. Keep any direct constructor debt.
+     * One newer Bot has consumed a seat since booking. */
+    D12RatioDeferred(deferred);
+    int other=deferred[0];
+    CHECK(other>=0 && other<=4);
+    Ratio41View(30-other,0,80);
+    CHECK(ChaosDispatchDiegeticPlatoon(game,director,CHAOS_BOTS,12,10,anch,tgt,0)==10);
+    CHECK(g_d12_cargo_calls[0]==2 && g_spawn_queue.count==4);
+    zone=ChaosFindDropZone(g_spawn_queue.jobs[g_spawn_queue.head].drop_zone_id);
+    CHECK(zone && zone->ship_bound);
+    FixtureTransform(zone->ship_eid,zone->lz_pos);
+    clock_state.age=274;
+    Ratio41View(31-other,0,80);
+    unsigned cancelled=g_delivery_stats.queue_cancelled;
+    calls_before=g_roster_calls;
+    originals=g_spawn_queue;
+    g_spawn_queue.jobs[(g_spawn_queue.head+3)%UK_SPAWN_QUEUE_CAP].passenger_id+=100;
+    DrainTheaterSpawnQueue(game,director);
+    CHECK(g_spawn_queue.count==4 && g_roster_calls==calls_before && g_delivery_stats.queue_cancelled==cancelled);
+    g_spawn_queue=originals;
+    for(int i=0;i<4;++i)DrainTheaterSpawnQueue(game,director);
+    fprintf(stderr,"CARGO77 reversed other=%d queue=%u entered=%u cancelled=%u\n",
+            other,g_spawn_queue.count,g_roster_calls-calls_before,g_delivery_stats.queue_cancelled-cancelled);
+    CHECK(g_roster_calls==calls_before+3 && !g_spawn_queue.count && g_d12_cargo_troops[0]==12);
+    CHECK(g_delivery_stats.queue_cancelled==cancelled+1);
+    ServiceChaosDropZones(game,1);
+    g_pending.active=0;
+    ChaosTrackerReleaseUnusedReservations(&g_tracker,CHAOS_BOTS);
+    clock_state.age=294;
+    ChaosExpireD12CargoWindows(clock_state.age);
+    CHECK(g_d12_cargo_calls[0]==1 && g_d12_cargo_troops[0]==6);
+
     /* A mission boundary must preserve the temporary capacity reservation and
      * its expiry together. Otherwise every following mission loses one slot. */
     CHECK(g_d12_cargo_calls[CHAOS_BOTS] == 1u);
