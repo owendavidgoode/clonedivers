@@ -1,6 +1,10 @@
-# Chaos Invasions 0.5.78
+# Chaos Invasions 0.5.79
 
 ## Solo D12 on Bot worlds
+
+When every Bug request from a portal has returned an empty slot, the director waits for a second scheduled burst. After at least three empty slots in total and two at or after the second burst, the director stops sending new passengers to that portal. Any accepted slot keeps the portal eligible. Existing requests keep their reservations, and other portals keep their place in the queue.
+
+Transport launches and queued passengers now discard results from missions that ended during the request. Confirmed effect packages are reused within a mission. Pending or refused packages are checked again.
 
 Four private Windows runs failed about seven seconds after an extra Bot carrier launched. As a precaution, the Clone Wars director now routes its additional native Bot groups through a verified factory or holds the request when there is no eligible source. The game still sends its own dropships. A destroyed factory cancels the outstanding jobs. Fields without a suitable factory may have fewer reinforcements. The failure mechanism remains unconfirmed.
 
