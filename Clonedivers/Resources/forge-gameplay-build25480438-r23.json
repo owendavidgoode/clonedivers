@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.89",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.89.zip",
-      "Bytes": 300944,
-      "Sha256": "3a827267dba7593ce54e178b29dd3b9f24a432db87075561df6c62f75f3fd279",
-      "ContentHash": "c795d4688355417f6643c405caa3e76f3a8238c69325d47521b237244f560f7b",
-      "Source": "Validate exact Warp passengers independently of cached alternatives, improve solo D12 Bug variety and protect handoffs (0.5.89, gameplay true)",
+      "Version": "0.5.90",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.90.zip",
+      "Bytes": 301939,
+      "Sha256": "2155dc85a79e8995f3a367eda0c1e12359a3ed3ad4544d272a0b7d276f33b855",
+      "ContentHash": "0bed542004b3e216462eb437eb35da9678219cd8a8969db87535d9e951d2a97c",
+      "Source": "Retire transport receipts across respawn grace, commit inflight cache hashes on dispatch and admit tier-11 solo D12 foreign spare escorts (0.5.90, gameplay true)",
       "Optional": true
     },
     {
