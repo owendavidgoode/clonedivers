@@ -1,4 +1,9 @@
-# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.7)
+# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.8)
+
+During bridge travel, an empty sample between the departing and arriving ships
+keeps the old references available for comparison. A new formation waits for
+confirmed replacements. Parked flashes and retired ships give up handles
+as soon as they observe a death. Reuse between two checks can still go undetected.
 
 The Clones droid appearance options use `src/cis_fleet.lua` as a Bingus
 Shared Loader addon in `9ba626afa44a3aa3.patch_35`. Updating the Lua source
