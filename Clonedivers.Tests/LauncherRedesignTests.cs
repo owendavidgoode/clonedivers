@@ -355,7 +355,10 @@ internal static class LauncherRedesignTests
 
         // Confirm dialog Enter -> true
         var confirmTask1 = (Task<bool>)showConfirmMethod.Invoke(shellWin, [new ForgeConfirmRequest("Test?", "Confirm body")])!;
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        // ShowConfirmOverlayAsync posts at default priority. Queue behind that post
+        // and let RunDesktopFixture pump, without recursively draining the dispatcher.
+        var dispatcher = Avalonia.Threading.Dispatcher.UIThread;
+        await dispatcher.InvokeAsync(() => { });
         check(shellWin.IsConfirmOpen, "ShowConfirmOverlayAsync opens confirm overlay");
         check(shellWin.HandleShortcutKey(Avalonia.Input.Key.Enter) && await confirmTask1 && !shellWin.IsConfirmOpen,
             "Pressing Enter when Confirm dialog is open confirms and closes it");
@@ -372,7 +375,7 @@ internal static class LauncherRedesignTests
         }
         EnterEvent();
         var held = (Task<bool>)showConfirmMethod.Invoke(shellWin, [new ForgeConfirmRequest("Download?", "Body")])!;
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        await dispatcher.InvokeAsync(() => { });
         check(EnterEvent() && shellWin.IsConfirmOpen && !held.IsCompleted,
             "holding the opener key cannot accept a newly focused confirmation");
         EnterEvent(up: true);
@@ -385,7 +388,7 @@ internal static class LauncherRedesignTests
 
         // Confirm dialog Escape -> false, leaving WhatsNew/Settings/Customize open underneath
         var confirmTask2 = (Task<bool>)showConfirmMethod.Invoke(shellWin, [new ForgeConfirmRequest("Cancel Test?", "Body")])!;
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        await dispatcher.InvokeAsync(() => { });
         check(shellWin.HandleShortcutKey(Avalonia.Input.Key.Escape) && !(await confirmTask2) && !shellWin.IsConfirmOpen && shellWin.IsWhatsNewOpen,
             "Pressing Escape cancels Confirm dialog first while keeping lower overlays open");
 
