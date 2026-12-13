@@ -95,16 +95,18 @@ static CcFactoryLife factory_lives[CC_MAX_LIVES];
  * not have to walk all 2048 records on every pass, including on the ship. */
 #define CC_LIFE_WORDS ((CC_MAX_LIVES+63u)/64u)
 static uint64_t s_used_lives[CC_LIFE_WORDS];
+static int s_lives_full;
 
-static unsigned cc_next_life(unsigned start)
+/* A zero mask selects occupied slots, an all-ones mask selects holes. */
+static unsigned cc_find_life_bit(unsigned start,uint64_t invert)
 {
     if(start>=CC_MAX_LIVES)return CC_MAX_LIVES;
     unsigned word=start>>6;
-    uint64_t bits=s_used_lives[word]&(UINT64_MAX<<(start&63u));
+    uint64_t bits=(s_used_lives[word]^invert)&(UINT64_MAX<<(start&63u));
     while(!bits)
     {
         if(++word>=CC_LIFE_WORDS)return CC_MAX_LIVES;
-        bits=s_used_lives[word];
+        bits=s_used_lives[word]^invert;
     }
 #ifdef _MSC_VER
     unsigned long bit;
@@ -115,9 +117,13 @@ static unsigned cc_next_life(unsigned start)
 #endif
 }
 
+static unsigned cc_next_life(unsigned start)
+{return cc_find_life_bit(start,0);}
+
 static void cc_release_life(CcFactoryLife *life)
 {
     unsigned i=(unsigned)(life-factory_lives);
+    s_lives_full=0;
     s_used_lives[i>>6]&=~(UINT64_C(1)<<(i&63u));
     memset(life,0,sizeof *life);
 }
@@ -183,6 +189,7 @@ static void cc_observe_queue(const CcFactoryLife *life,const char *event)
 static int pending_state;
 static uintptr_t pending_root,pending_list;
 static uint32_t pending_count_snapshot;
+static unsigned pending_checked_removals;
 static uint8_t pending_bits[CC_EM_MAX_DESC_CAP/8];
 typedef void (*CcQueueUpdate)(uintptr_t,float);
 typedef void (*CcRemoveEntity)(uintptr_t,uint32_t);
@@ -449,30 +456,42 @@ static CcFactoryLife *cc_factory_life(uint32_t unit,uint32_t entity)
         CcFactoryLife *life=&factory_lives[slot-1u];
         if(life->used&&life->unit==unit)return life;
     }
-    for(unsigned step=0;step<CC_MAX_LIVES;++step)
-    {
-        unsigned idx=(factory_free_cursor+step)%CC_MAX_LIVES;
-        CcFactoryLife *life=&factory_lives[idx];
-        if(!life->used)
-        {
-            factory_free_cursor=(idx+1u)%CC_MAX_LIVES;
-            memset(life,0,sizeof *life);
-            life->used=1;
-            s_used_lives[idx>>6]|=UINT64_C(1)<<(idx&63u);
-            life->unit=unit;
-            life->last_request=-1000.f;
-            cc_unit_ht_insert(unit,idx);
-            return life;
-        }
-    }
-    return NULL;
+    /* Old owners stay put until the scan finishes. Once full, no new slot
+     * can appear before cc_release_life. Existing owners still resolve above. */
+    if(s_lives_full)return NULL;
+    unsigned idx=cc_find_life_bit(factory_free_cursor,UINT64_MAX);
+    if(idx>=CC_MAX_LIVES&&factory_free_cursor)idx=cc_find_life_bit(0,UINT64_MAX);
+    if(idx>=CC_MAX_LIVES){s_lives_full=1;return NULL;}
+    CcFactoryLife *life=&factory_lives[idx];
+    factory_free_cursor=(idx+1u)%CC_MAX_LIVES;
+    memset(life,0,sizeof *life);
+    life->used=1;
+    s_used_lives[idx>>6]|=UINT64_C(1)<<(idx&63u);
+    life->unit=unit;
+    life->last_request=-1000.f;
+    cc_unit_ht_insert(unit,idx);
+    return life;
 }
 
 static int cc_corpse_wrapper(uint64_t resource)
 {return resource==UINT64_C(0x62928899DAC02979)||resource==UINT64_C(0xC6D5AF4610B26661)||resource==UINT64_C(0x9C311C48F9609212);}
 
-/* A snapshot of native pending membership is shared by every candidate in
- * this update. An existing request is a backoff, not more work per frame. */
+/* Union native membership with requests already observed this update.
+ * A callback can replace a slot without changing the count or address. */
+static int cc_merge_pending(uint32_t count,uint32_t em_cap)
+{
+    uint32_t rows[2048];
+    if(count>=CC_COUNT(rows)||(count&&!cc_memory(pending_list,rows,(size_t)count*sizeof rows[0])))return 0;
+    for(unsigned i=0;i<count;++i)
+    {
+        if(rows[i]>=em_cap)return 0;
+        pending_bits[rows[i]/8]|=(uint8_t)(1u<<(rows[i]%8));
+    }
+    pending_count_snapshot=count;
+    pending_checked_removals=s_removals_this_frame;
+    return 1;
+}
+
 static int cc_factory_pending(uintptr_t root,uint32_t index)
 {
     uint32_t em_cap=cc_em_cap_for(root);
@@ -480,13 +499,11 @@ static int cc_factory_pending(uintptr_t root,uint32_t index)
     if(pending_state&&pending_root!=root)return -1;
     if(!pending_state)
     {
-        uint32_t rows[2048];pending_root=root;pending_state=-1;
-        if(!cc_memory(root+0xF3EF18,&pending_count_snapshot,4)||pending_count_snapshot>=2048)return -1;
+        uint32_t count;pending_root=root;pending_state=-1;
+        if(!cc_memory(root+0xF3EF18,&count,4))return -1;
         pending_list=cc_pointer(root+0xF3EF20);
-        if(!pending_list||(pending_count_snapshot&&!cc_memory(pending_list,rows,(size_t)pending_count_snapshot*4)))return -1;
         memset(pending_bits,0,sizeof pending_bits);
-        for(unsigned i=0;i<pending_count_snapshot;++i)
-        {if(rows[i]>=em_cap)return -1;pending_bits[rows[i]/8]|=(uint8_t)(1u<<(rows[i]%8));}
+        if(!pending_list||!cc_merge_pending(count,em_cap))return -1;
         pending_state=1;
     }
     if(pending_state<0)return -1;
@@ -774,19 +791,31 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
        cc_pointer(root+0xF3EF20)!=pending_list)
     {pending_state=-1;life->retry_at=life->elapsed+.25f;return;}
 
-    if(cc_stopped())return;
-    pending_count_snapshot=count;
+    if(cc_stopped()||pending_state<0)return;
+    /* Only refresh when another candidate could actually issue a request. */
+    if((pending_checked_removals!=s_removals_this_frame||count!=pending_count_snapshot)&&
+       !cc_merge_pending(count,em_cap))
+    {pending_state=-1;life->retry_at=life->elapsed+.25f;return;}
+    if((pending_bits[index/8]>>(index%8))&1u)
+    {life->retry_at=life->elapsed+1.f;life->next_check=life->retry_at;return;}
+    if(cc_stopped()||pending_state<0)return;
     --removal_budget;
     factory_credit=fmaxf(0.f,factory_credit-1.f);
     ++s_removals_this_frame;
     CcKillSnapshot kill_before_request=cc_kill_snapshot(entity);
+    const float request_age=life->elapsed;
+    const uint32_t request_stamp=life->stamp;
     uint64_t request_tick_ms=GetTickCount64();
-    if(cc_stopped())return;
+    if(cc_stopped()||pending_state<0)return;
     native_remove_entity(root,entity);
     /* SESSION_END may have fired during the call. Keep all state resident,
      * without logging through the stopped host or issuing another request. */
     if(cc_stopped())return;
-    cc_record_removal(entity,unit,cc_u64(life->identity),kind,life->elapsed,index,life->identity[20],kill_before_request,health_before_request,request_tick_ms);
+    /* Report the issued request from the verified pre-call copy. Disable
+     * or authority changes can clear the owner during either callback. */
+    cc_record_removal(entity,unit,cc_u64(again),kind,request_age,index,again[20],kill_before_request,health_before_request,request_tick_ms);
+    if(cc_stopped()||!life->used||life->stamp!=request_stamp||life->unit!=unit||life->entity!=entity)
+    {pending_state=-1;return;}
     pending_bits[index/8]|=(uint8_t)(1u<<(index%8));
     life->last_request=life->elapsed;life->retry_at=life->elapsed+1.f;life->next_check=life->retry_at;
     life->requested=1;++factory_expired;
@@ -923,7 +952,7 @@ static void cc_factory_evict_due(uintptr_t root,uintptr_t queue,float base_delay
 
     for(unsigned ci=0;ci<active_cands;++ci)
     {
-        if(cc_stopped()||!removal_budget||!factory_reads_left||cc_health_attempts_update>=CC_HEALTH_ATTEMPTS_PER_UPDATE)
+        if(cc_stopped()||pending_state<0||!removal_budget||!factory_reads_left||cc_health_attempts_update>=CC_HEALTH_ATTEMPTS_PER_UPDATE)
             break;
         cc_factory_try_evict(root,queue,s_evict_cands[ci].life);
     }
@@ -1114,6 +1143,9 @@ static void cc_factory_update(uintptr_t queue,float dt)
     int own_thread=game_thread&&GetCurrentThreadId()==game_thread;
     int outer=own_thread&&!factory_observing;
     if(outer)factory_observing=1;
+    /* A nested original can consume/reorder the queue under the current
+     * batch. Forward it once, and resume only from a fresh outer scan. */
+    else if(own_thread&&pending_state>0)pending_state=-1;
     original_queue_update(queue,dt);
     if(outer)
     {

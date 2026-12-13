@@ -50,6 +50,8 @@ static uintptr_t g_fake_lg_ptr = 0;
 static uint8_t g_fake_registry[0xF40000];
 static uint8_t g_fake_buckets[64 * 8];
 static uint32_t g_fake_pending_rows[64];
+static int g_pending_unreadable;
+static unsigned g_pending_reads;
 static uint8_t g_fake_queue[0x22000];
 
 static void mock_log(HfMod* m, const char* fmt, ...)
@@ -183,6 +185,8 @@ static int mock_read(uintptr_t at, void* out, size_t n)
         return 0;
     }
     if (at >= (uintptr_t)g_fake_pending_rows && at + n <= (uintptr_t)g_fake_pending_rows + sizeof g_fake_pending_rows) {
+        ++g_pending_reads;
+        if(g_pending_unreadable)return 1;
         memcpy(out, (const void*)at, n);
         return 0;
     }
@@ -406,6 +410,36 @@ static void terminal_during_request(void)
 {
     g_remove_side_effect=NULL;
     g_on_session_end_cb(self,HF_EVENT_SESSION_END,NULL);
+}
+/* Model an earlier removal callback causing a different candidate to be
+ * queued by the owner. The count alone cannot identify the appended slot. */
+static uint32_t g_callback_slot;
+static void queue_next_pending(void)
+{
+    g_remove_side_effect=NULL;
+    g_fake_pending_rows[0]=g_callback_slot;
+    uint32_t count=1u;
+    memcpy(g_fake_registry+0xF3EF18u,&count,4);
+}
+static void nested_queue_update(uintptr_t queue,float dt)
+{
+    noop_queue_update(queue,dt);
+    g_fake_pending_rows[0]=11u;
+}
+static void reenter_queue(void)
+{
+    g_remove_side_effect=NULL;
+    CcQueueUpdate saved=original_queue_update;
+    original_queue_update=nested_queue_update;
+    cc_factory_update((uintptr_t)g_fake_queue,.016f);
+    original_queue_update=saved;
+}
+static void disable_during_request(void)
+{
+    g_remove_side_effect=NULL;
+    CcConfig disabled=config;
+    disabled.enabled=0;
+    cc_accept_config(&disabled);
 }
 static void check_late_callbacks(void)
 {
@@ -708,6 +742,79 @@ int main(int argc, char** argv)
     CHECK(g_mock_remove_calls == before_turbo_removes + 4u,
           "count=300 (>128) + critical exhaustion reaps four settled (>=1.75s) terminal corpses cleanly");
 
+    {
+        const struct { uint32_t slot; int unreadable; unsigned expected; } cases[]={
+            {11u,0,3u},{10u,0,4u},{UINT32_MAX,0,1u},{10u,1,1u}
+        };
+        for(unsigned i=0;i<CC_COUNT(cases);i++){
+            unsigned before=g_mock_remove_calls;
+            g_callback_slot=cases[i].slot;
+            g_pending_unreadable=cases[i].unreadable;
+            g_remove_side_effect=queue_next_pending;
+            CcFactoryLife *second=cc_factory_life(0x501u,0x901u);
+            float prior=second?second->last_request:-1.f;
+            cc_factory_update((uintptr_t)g_fake_queue,1.f);
+            g_pending_unreadable=0;
+            CHECK(!g_remove_side_effect&&g_mock_remove_calls==before+cases[i].expected&&s_removals_this_frame==cases[i].expected,
+                  "callback addition defers another pending owner, permits ordinary append, rejects invalid slot");
+            CHECK(second&&(second->last_request!=prior)==(cases[i].expected==4u),
+                  "newly pending and uncertain owners never receive a second request");
+            CHECK((cases[i].expected==1u)?pending_state<0:g_last_removed_entity==0x903u,
+                  "valid additions preserve unrelated candidates and invalid additions stop the batch");
+            uint32_t count=0u;
+            memcpy(g_fake_registry+0xF3EF18u,&count,4);
+        }
+    }
+
+    {
+        /* The original nested queue update consumes slot 40 and enqueues 11
+         * without changing either the list address or its length. */
+        unsigned before=g_mock_remove_calls,forwards=g_terminal_forwards;
+        unsigned reads=g_pending_reads;
+        uint32_t count=1u;
+        memcpy(g_fake_registry+0xF3EF18u,&count,4);
+        g_fake_pending_rows[0]=40u;
+        g_remove_side_effect=reenter_queue;
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(!g_remove_side_effect&&!factory_observing&&g_terminal_forwards==forwards+2u&&
+              g_fake_pending_rows[0]==11u,"outer and nested queue updates each forward exactly once");
+        CHECK(g_mock_remove_calls==before+1u&&g_last_removed_entity==0x900u&&s_removals_this_frame==1u,
+              "reentrant original invalidates the rest of the batch");
+        CHECK(g_pending_reads==reads+1u,"no speculative refresh after the interrupted request");
+        before=g_mock_remove_calls;
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(g_terminal_forwards==forwards+3u&&g_mock_remove_calls==before+3u&&
+              g_last_removed_entity==0x903u,"next update resumes with a fresh pending set excluding 11");
+
+        /* A callback may replace an entry even without a nested update. */
+        before=g_mock_remove_calls;
+        reads=g_pending_reads;
+        g_fake_pending_rows[0]=40u;
+        g_callback_slot=11u;
+        g_remove_side_effect=queue_next_pending;
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(!g_remove_side_effect&&g_mock_remove_calls==before+3u&&g_last_removed_entity==0x903u,
+              "same-count pending replacement skips slot 11 and preserves independent candidates");
+        CHECK(g_pending_reads==reads+3u,"one initial snapshot and two refreshes shared across four candidates");
+        count=0;
+        memcpy(g_fake_registry+0xF3EF18u,&count,4);
+
+        CcConfig saved=config;
+        CcFactoryLife *first=cc_factory_life(0x500u,0x900u);
+        before=g_mock_remove_calls;
+        unsigned expired=factory_expired;
+        g_remove_side_effect=disable_during_request;
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(!g_remove_side_effect&&!config.enabled&&g_mock_remove_calls==before+1u&&
+              cc_next_life(0)==CC_MAX_LIVES,"disable inside callback clears owners and stops the batch");
+        CHECK(first&&!first->used&&!first->requested&&first->retry_at==0.f&&factory_expired==expired,
+              "a cleared life cannot receive stale post-request accounting");
+        CHECK(strstr(g_last_removal_log,"entity=2304 unit=1280 ")&&
+              !strstr(g_last_removal_log,"resource=0000000000000000")&&strstr(g_last_removal_log,"identity_flags=1 "),
+              "issued request retains pre-call identity after disable");
+        cc_accept_config(&saved);
+    }
+
     /* 7b. Default clone-wars preset gates on live mission difficulty >= 12 (D1..11 stay at 15.0s; D12 persists 20.0s!)
      *     AND legacy v2.2.0-v2.3.5 JSON ("corpseDelaySeconds":0,"corpseTurboReaper":true) auto-migrates to 20.0s! */
     uint8_t* mock_ctx = (uint8_t*)calloc(1, 0xAF000u);
@@ -848,6 +955,35 @@ int main(int argc, char** argv)
         cc_clear_factory_lives();
         CHECK(cc_next_life(0)==CC_MAX_LIVES&&cc_next_life(CC_MAX_LIVES)==CC_MAX_LIVES,
               "empty bitmap and end sentinel after final release");
+
+        /* Unseen lives retire only after the whole queue has been classified.
+         * A full scan must never replace an owner to make room for another. */
+        unsigned filled=0,missed=0;
+        for(unsigned i=0;i<CC_MAX_LIVES;++i)
+            filled+=(cc_factory_life(1u+i,0x2000u+i)==&factory_lives[i]);
+        CHECK(filled==CC_MAX_LIVES,"dense allocation retains stable slot order");
+        factory_free_cursor=128u;
+        for(unsigned i=0;i<CC_MAX_WRECK_ROWS+32u;++i)
+            missed+=(cc_factory_life(0x4000u+i,0x6000u+i)==NULL);
+        CHECK(s_lives_full&&missed==CC_MAX_WRECK_ROWS+32u&&factory_free_cursor==128u,
+              "saturation rejects every untracked owner without moving the cursor");
+        CHECK(cc_factory_life(64u,0x203fu)==&factory_lives[63]&&
+              cc_factory_life(CC_MAX_LIVES,0x27ffu)==&factory_lives[CC_MAX_LIVES-1u],
+              "saturation still resolves existing owners");
+        for(unsigned i=0;i<CC_COUNT(slots);i++)cc_release_life(&factory_lives[slots[i]]);
+        cc_rebuild_unit_ht();
+        const unsigned expected[]={129u,CC_MAX_LIVES-1u,0u,63u,64u};
+        for(unsigned i=0;i<CC_COUNT(expected);i++)
+            CHECK(cc_factory_life(0x8000u+i,0x9000u+i)==&factory_lives[expected[i]],
+                  "first circular free slot reused after retirement across word boundaries");
+        CHECK(!cc_factory_life(0xa000u,0xb000u),"capacity limit reapplies after reuse");
+        cc_release_life(&factory_lives[63]);
+        cc_rebuild_unit_ht();
+        CHECK(cc_factory_life(0xa000u,0xb000u)==&factory_lives[63],
+              "single hole behind cursor found after a full wrap");
+        cc_clear_factory_lives();
+        CHECK(cc_factory_life(1u,2u)==factory_lives,"empty next mission starts at slot zero");
+        cc_clear_factory_lives();
         g_last_host_opts=old_host;
         config=old_config;
         g_session_menu_edit_mtime=old_edit;

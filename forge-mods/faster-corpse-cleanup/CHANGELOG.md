@@ -1,3 +1,15 @@
+## 1.0.6-clonedivers.16 - Full queues and pending removals
+
+When all 2,048 tracking slots are occupied, cleanup keeps the existing
+owners and skips repeated searches for free slots until a slot opens.
+Before a further request, cleanup checks for newly pending bodies even
+when the list length stays the same. Invalid entries or a nested queue
+update stop further requests until the next normal update. Each game
+update still runs once. Disabling cleanup during a request leaves its
+original identity in the log without changing the cleared tracking slot.
+
+The default timers, pressure thresholds and host controls are unchanged.
+
 ## 1.0.6-clonedivers.15 - D12 cleanup and frame cost
 
 On a fresh Clone Wars Difficulty 12 session with automatic cleanup, the game

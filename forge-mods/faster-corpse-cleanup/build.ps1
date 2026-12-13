@@ -10,4 +10,5 @@ $flags=@('-target','x86_64-windows-gnu','-std=c11','-Wall','-Wextra','-Werror','
 $sources=@('corpse_cleanup','c6_spike','c6_guard','c6_sha256','c6_mapping','c6_client','c6_trace','mom_adapter') | ForEach-Object {Join-Path $PSScriptRoot ('src/'+$_+'.c')}
 & $compiler cc @flags -O2 -s -shared @sources -o (Join-Path $PSScriptRoot 'corpse_cleanup.dll')
 if ($LASTEXITCODE -ne 0) {throw 'Corpse cleanup compilation failed.'}
-Write-Output 'Built experimental Faster Corpse Cleanup 1.0.6-alpha.5 (SDK 15); not executed.'
+$version=(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'hellforge-mod.json') -Raw | ConvertFrom-Json).version
+Write-Output "Built Faster Corpse Cleanup $version (SDK 16)."
