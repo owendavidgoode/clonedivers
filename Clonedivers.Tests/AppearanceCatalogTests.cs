@@ -189,8 +189,8 @@ internal static class AppearanceCatalogTests
             // Keep the earlier r30 -> r31 and r59 -> r60 checks independent of the latest cutover.
             var selected = HellForgePack.ResolveSelection(empire ? empire60 : clones31, null, mode, tier, options);
             var candidate = HellForgePack.PinnedSelection(mode, tier, options);
-            var expectedRevision = empire ? "2026.12.13-r65" : "2026.12.13-r46";
-            var expectedHash = empire ? "2f3ba1d2bf3f4ebb287607762c3e354f590a62f48939181f4ccf3194a5aff913" : "32f18f258d1ac89c31e6e639b57d61f3a110da4d181c9712790912df3db24570";
+            var expectedRevision = empire ? "2026.12.13-r65" : "2026.12.13-r47";
+            var expectedHash = empire ? "2f3ba1d2bf3f4ebb287607762c3e354f590a62f48939181f4ccf3194a5aff913" : "f5d08504b75e554f154c6a63e28176dc0a70df5f2b016a01ecc7470a91e203e1";
             const string prefix = "9ba626afa44a3aa3.patch_";
             var changes = new Dictionary<string, (string Release, long Growth)>(StringComparer.Ordinal);
             if (empire)
@@ -202,7 +202,7 @@ internal static class AppearanceCatalogTests
             {
                 changes.Add(prefix + "13", ("2026.12.12-r40", 0));
                 changes.Add(prefix + "21", ("2026.12.12-r40", 0));
-                if (enemy != "native") changes.Add(prefix + "35", (expectedRevision, 3296));
+                if (enemy != "native") changes.Add(prefix + "35", (expectedRevision, 4768));
             }
             const string relay = prefix + "1051";
             var shell = candidate.Files.Where(f => f.Name.StartsWith(relay, StringComparison.Ordinal)).ToArray();

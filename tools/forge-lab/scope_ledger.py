@@ -275,7 +275,7 @@ def describe(path: str) -> tuple[str, list[str]]:
         return COMPONENTS[folder], [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"]
     if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[23]\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
-    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45)|empire-r(?:59|60|64|65))\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47)|empire-r(?:59|60|64|65))\.json", path):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
                 ".gitattributes", ".github/workflows/forge-packages.yml", "docs/STATUS.md",

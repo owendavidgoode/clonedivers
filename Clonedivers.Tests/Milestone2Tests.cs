@@ -228,7 +228,7 @@ internal static class Milestone2Tests
             };
             if (mode == "empire" && dtCallerFlag) opts["deathtrooper"] = true;
             var sel = HellForgePack.PinnedSelection(mode, tex, opts);
-            var expectedVer = mode == "empire" ? "2026.12.13-r65" : "2026.12.13-r46";
+            var expectedVer = mode == "empire" ? "2026.12.13-r65" : "2026.12.13-r47";
             var expectedCount = mode == "empire"
                 ? (enemy == "native-automatons" ? 144 : 156)
                 : (enemy == "native-automatons" ? 129 : 144);
@@ -237,7 +237,7 @@ internal static class Milestone2Tests
                 check(false, $"PinnedSelection {mode}/{tex}/{enemy}/{squid}/dt={dtCallerFlag} mismatch");
             matrixChecked++;
         }
-        check(matrixChecked == 180, "PinnedSelection resolves all 180 r46/r65 combinations natively and strips/disables deathtrooper even if caller passes true");
+        check(matrixChecked == 180, "PinnedSelection resolves all 180 r47/r65 combinations natively and strips/disables deathtrooper even if caller passes true");
 
         // r19 / r47 fallback: both reduced1024 and potato256 fall back to lighter when reduced512 is absent
         var r19Bytes = ReadResourceBytes("Clonedivers.Tests.Clones.R19.Manifest.json");
@@ -495,7 +495,7 @@ internal static class Milestone2Tests
                     : current == old;
             }), "r23 updates thirteen named components and preserves the six other rows, opt-outs and load order");
         check(SquadFingerprint.Compute(baselineR21) == "r21-baf2" && SquadFingerprint.Compute(r22) == "r22-269a" &&
-              SquadFingerprint.Compute(r23) == "r23-9960", "published, control and candidate squad identities stay distinct");
+              SquadFingerprint.Compute(r23) == "r23-fb28", "published, control and candidate squad identities stay distinct");
 
         check(r23.Id == "build25480438-r23" &&
               r23.GameBuild == HellForgePack.SupportedBuild &&

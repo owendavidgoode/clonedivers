@@ -885,14 +885,14 @@ static class HellForgeTests
         commands.Mods.Add(SeedModOnDisk(install, "skyeshade.vanilla-plus", "Vanilla Plus", "vanilla-plus", ["code"]));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.CleanExit, "Clonedivers Clean Exit", "clean-exit", ["code"], "0.3.2"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.LegoCompactLeafWriter, "LEGO Compact Leaf Writer", "lego-compact-leaf-writer", ["code"], "0.2.12"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireLegoYoda, "Empire LEGO Yoda Death & Stormtrooper Salute", "empire-lego-yoda", ["code"], "0.2.7"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireAtstWriter, "Empire AT-ST Film-Scale Leaf Writer", "empire-atst-writer", ["code"], "0.2.10"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireLegoYoda, "Empire LEGO Yoda Death & Stormtrooper Salute", "empire-lego-yoda", ["code"], "0.2.8"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireAtstWriter, "Empire AT-ST Film-Scale Leaf Writer", "empire-atst-writer", ["code"], "0.2.11"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireTieSwitch, "Star Wars Per-Attack Air Wing (TIE & Republic)", "empire-tie-switch", ["code"], "0.4.5"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireCameraPullback, "Empire & Clone Camera Pullback", "empire-camera-pullback", ["code"], "0.1.11"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.TitanfallWalkerHud, "AT-TE Titanfall Tactical Cockpit HUD", "titanfall-walker-hud", ["code"], "0.1.11"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.StarWarsLocalization, "Star Wars Localization Bridge", "starwars-localization", ["code"], "0.2.17"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.DedicatedMeleeSlot, "Dedicated Melee Slot", "dedicated-melee-slot", ["code"], "1.5.2-clonedivers.15"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.ChaosInvasions, "Chaos Invasions", "chaos-invasions", ["gameplay", "code"], "0.5.88"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.ChaosInvasions, "Chaos Invasions", "chaos-invasions", ["gameplay", "code"], "0.5.89"));
         commands.Mods.Add(SeedModOnDisk(install, "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91", "Reinforcement Beacons Fixed", "beacons", ["data"]));
         var conflictPlays = commands.Calls.Count(c => c[0] == "play");
         check(await Reject(() => client.PlayAsync(selection)) && conflictPlays == commands.Calls.Count(c => c[0] == "play"),
@@ -1156,10 +1156,10 @@ static class HellForgeTests
             "unknown preferences fail without silently overwriting recoverable state");
         var pinned = HellForgePack.PinnedSelection("commandos", "lighter");
         var pinnedClonesNoDelta = HellForgePack.PinnedSelection("clonedivers", "lighter");
-        check(pinned.GameBuild == HellForgePack.SupportedBuild && pinned.Version == "2026.12.13-r46" &&
-            pinned.ManifestSha256 == "32f18f258d1ac89c31e6e639b57d61f3a110da4d181c9712790912df3db24570" && pinned.Files.Count == 144 &&
+        check(pinned.GameBuild == HellForgePack.SupportedBuild && pinned.Version == "2026.12.13-r47" &&
+            pinned.ManifestSha256 == "f5d08504b75e554f154c6a63e28176dc0a70df5f2b016a01ecc7470a91e203e1" && pinned.Files.Count == 144 &&
             pinned.Options["mixed-droids"] && pinned.Options["mixed-covenant"],
-            "the shipped launcher carries pinned Clones r46 catalog with mixed-droids + mixed-covenant defaults independent of the live Steam feed");
+            "the shipped launcher carries pinned Clones r47 catalog with mixed-droids + mixed-covenant defaults independent of the live Steam feed");
         check(pinned.Options["commandos"] && !pinnedClonesNoDelta.Options["commandos"] &&
             pinned.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "fd7488932188b2db9c60e24249d6472a3518a6d4982057de46f628a3cd84288c" &&
             pinnedClonesNoDelta.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "c682704d250847586c1ada798010afbba208274da421b27e096d6f75ef00bb4a" &&
@@ -1323,30 +1323,33 @@ static class HellForgeTests
             "switching Empire textures invalidates the applied selection");
         oldEmpire.Texture = "lighter";
         oldEmpire.Mode = "clonedivers";
-        check(oldEmpire.SelectionKey == $"r46/{HellForgePack.SupportedBuild}/commandos/lighter/False/True" &&
+        check(oldEmpire.SelectionKey == $"r47/{HellForgePack.SupportedBuild}/commandos/lighter/False/True" &&
             oldEmpire.Selection().Version == pinned.Version && oldEmpire.Selection().Files.Count == 129 && oldEmpire.Selection().Files.Sum(f => f.Size) == 9027411164L,
-            "switching back to Clones selects r46 with saved textures and optional skins");
-        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r46/", "r45/", StringComparison.Ordinal);
+            "switching back to Clones selects r47 with saved textures and optional skins");
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r47/", "r46/", StringComparison.Ordinal);
+        check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
+            "r46 preparation is stale after the bridge arrival grace update with saved choices intact");
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r47/", "r45/", StringComparison.Ordinal);
         check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
             "r45 preparation is stale after the fleet cleanup update with saved choices intact");
-        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r46/", "r44/", StringComparison.Ordinal);
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r47/", "r44/", StringComparison.Ordinal);
         check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
             "r44 preparation is stale after the fleet travel update with saved choices intact");
-        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r46/", "r42/", StringComparison.Ordinal);
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r47/", "r42/", StringComparison.Ordinal);
         check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
             "r42 preparation is stale after the fleet update with saved choices intact");
-        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r46/", "r41/", StringComparison.Ordinal);
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r47/", "r41/", StringComparison.Ordinal);
         check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
             "r41 preparation is stale after destination lifetime changes with saved choices intact");
-        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r46/", "r31/", StringComparison.Ordinal);
+        oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r47/", "r31/", StringComparison.Ordinal);
         check(oldEmpire.SelectionKey != oldEmpire.AppliedSelection && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
-            "an r31 preparation is stale after the Clones r46 pack change");
+            "an r31 preparation is stale after the Clones r47 pack change");
         oldEmpire.AppliedSelection = $"r30/{HellForgePack.SupportedBuild}/commandos/lighter/False/True";
         check(oldEmpire.SelectionKey != oldEmpire.AppliedSelection && oldEmpire.Texture == "lighter" && oldEmpire.DeltaSquad,
             "r30 requires the latest radio repair and retains the player-selected appearance and tier");
         oldEmpire.AppliedSelection = $"r27/{HellForgePack.SupportedBuild}/commandos/lighter/False/True";
         check(oldEmpire.SelectionKey != oldEmpire.AppliedSelection,
-            "an applied r27 Clones selection requires r46 preparation with identical saved options");
+            "an applied r27 Clones selection requires r47 preparation with identical saved options");
         using (var catalog = typeof(HellForgePack).Assembly.GetManifestResourceStream("Clonedivers.HellForge.Manifest.json")!)
         using (var reader = new StreamReader(catalog))
         {
@@ -1958,8 +1961,8 @@ static class HellForgeTests
         try { await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache); } catch (InvalidDataException) { caughtForgedMtime = true; }
         check(caughtForgedMtime, "VerifyForLaunchAsync detects CreationTimeUtc change even when LastWriteTimeUtc and size are preserved");
         var v2Reduced = HellForgePack.PinnedSelection("clonedivers", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["covenant"] = false, ["mixed-droids"] = true });
-        check(v2Reduced.Version == "2026.12.13-r46" && v2Reduced.Texture == "reduced512" && v2Reduced.Options["mixed-droids"] && v2Reduced.Options["droids"] && v2Reduced.Files.Count == 144,
-            "reduced512 and 80/20 mixed-droids resolve natively against Clones r46");
+        check(v2Reduced.Version == "2026.12.13-r47" && v2Reduced.Texture == "reduced512" && v2Reduced.Options["mixed-droids"] && v2Reduced.Options["droids"] && v2Reduced.Files.Count == 144,
+            "reduced512 and 80/20 mixed-droids resolve natively against Clones r47");
         var r19Compat = HellForgePack.ResolveSelection(ReadTestManifestForCompat("Clonedivers.Tests.Clones.R19.Manifest.json"), null, "clonedivers", "reduced512",
             new Dictionary<string, bool> { ["droids"] = true, ["covenant"] = false, ["mixed-droids"] = true });
         var r47Compat = HellForgePack.ResolveSelection(ReadTestManifestForCompat("Clonedivers.Tests.Empire.R47.Manifest.json"),
