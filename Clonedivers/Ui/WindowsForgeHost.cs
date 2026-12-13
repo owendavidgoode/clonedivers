@@ -13,7 +13,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     readonly DispatcherTimer homeTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     readonly DispatcherTimer setupTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     readonly DiscordRpcClient discordRpc = new();
-    readonly SquadReportClient squadReporter = new();
+    SquadReportClient squadReporter = new();
     readonly SessionMemoryTracker memoryTracker = new();
     readonly HardwarePerformanceRecommendation cachedHardware;
 
@@ -53,6 +53,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     bool gameProcessObserved;
     DateTimeOffset? sessionStartUtc;
     string? lastProcessedSessionKey;
+    string? pendingEndedSessionId;
+    double? pendingEndedDurationSec;
     CrashTriageResult? lastTriage;
     readonly ForgeDiagnosticsTracker diagnostics = new();
     AppRelease? launcherRelease;
@@ -200,6 +202,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             sessionWasActive = false;
             gameProcessObserved = false;
             sessionStartUtc = null;
+            pendingEndedSessionId = null;
+            pendingEndedDurationSec = null;
             lastTriage = null;
             memoryTracker.Reset();
         }
@@ -306,7 +310,28 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         var currentTier = CurrentConcreteTier();
         var triage = await ReadTriageAsync(installRoot, status, currentTier, ct);
         if (disposed || ct.IsCancellationRequested || installRoot != preferences.InstallRoot || sessionWasActive) return;
+        // Give a writer finishing this exact run one short chance to release
+        // the result before deciding whether we have a completion to report.
+        if (triage.ResultLocked && !string.IsNullOrWhiteSpace(status.RunFolder))
+        {
+            await Task.Delay(150, ct);
+            triage = await ReadTriageAsync(installRoot, status, currentTier, ct);
+            if (disposed || ct.IsCancellationRequested || installRoot != preferences.InstallRoot || sessionWasActive) return;
+        }
         lastTriage = triage;
+        if (triage.ResultLocked)
+        {
+            pendingEndedSessionId = triage.SessionId;
+            pendingEndedDurationSec = durationSec;
+            return;
+        }
+        pendingEndedSessionId = null;
+        pendingEndedDurationSec = null;
+        CompleteSessionTriage(triage, currentTier, durationSec);
+    }
+
+    void CompleteSessionTriage(CrashTriageResult triage, string currentTier, double? durationSec)
+    {
         if (!SquadReportClient.ShouldReportSessionCompletion(triage))
         {
             toastNotice = triage.Summary;
@@ -511,6 +536,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 if (!sessionWasActive)
                 {
                     sessionWasActive = true;
+                    pendingEndedSessionId = null;
+                    pendingEndedDurationSec = null;
                     sessionStartUtc ??= DateTimeOffset.UtcNow;
                     memoryTracker.Reset();
                     memoryTracker.TrySample(force: true);
@@ -526,11 +553,22 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 await HandleSessionEndedAsync(root, status, refreshToken);
                 if (refreshToken.IsCancellationRequested || disposed || root != preferences.InstallRoot || sessionWasActive) return;
             }
-            else if (lastTriage == null && status.HasRun)
+            else if (status.HasRun && (lastTriage == null ||
+                lastTriage.ResultLocked && HellForgeStatus.RunId(status.RunFolder) is { } run &&
+                string.Equals(run.ToString("N"), lastTriage.SessionId, StringComparison.OrdinalIgnoreCase)))
             {
-                var triage = await ReadTriageAsync(root, status, CurrentConcreteTier(), refreshToken);
+                var currentTier = CurrentConcreteTier();
+                var triage = await ReadTriageAsync(root, status, currentTier, refreshToken);
                 if (refreshToken.IsCancellationRequested || disposed || root != preferences.InstallRoot || sessionWasActive) return;
                 lastTriage = triage;
+                if (!triage.ResultLocked && pendingEndedSessionId != null &&
+                    string.Equals(pendingEndedSessionId, triage.SessionId, StringComparison.OrdinalIgnoreCase))
+                {
+                    var endedDuration = pendingEndedDurationSec;
+                    pendingEndedSessionId = null;
+                    pendingEndedDurationSec = null;
+                    CompleteSessionTriage(triage, currentTier, endedDuration);
+                }
             }
 
             var previousRead = lastModsRead;
@@ -743,7 +781,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             PlayWithoutAccountSync: CanPlayWithoutSync,
             GalacticWar: lastStatus?.GalacticWar ?? preferences.GalacticWar ?? "hellforge",
             DiagnosticsRevision: diagnostics.Observe(lastAccountOwner, lastAccount?.Captured, lastAccount?.Message,
-                lastStatus, lastTriage?.SessionId, failureDetail ?? lastError ?? captureBlock, checkingUpdates, updateMessage));
+                lastStatus, lastTriage?.ResultLocked == true ? null : lastTriage?.SessionId,
+                failureDetail ?? lastError ?? captureBlock, checkingUpdates, updateMessage));
     }
 
     (string Badge, ForgeHeroTone BadgeTone, string Headline, string Detail, string Cta, bool Enabled, ForgeHeroTone CtaTone, string? Secondary) ResolveHomePresentation()
@@ -877,7 +916,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             var msg = string.IsNullOrWhiteSpace(lastTriage.RecommendedAction)
                 ? lastTriage.Summary
                 : $"{lastTriage.Summary} {lastTriage.RecommendedAction}";
-            return ("Last Run Notice", ForgeHeroTone.Warning, "Last session ended unexpectedly",
+            return ("Last Run Notice", ForgeHeroTone.Warning,
+                lastTriage.ResultLocked ? "Session result pending" : "Last session ended unexpectedly",
                 msg, playLabel, true, ForgeHeroTone.Ready, syncLaterSecondary);
         }
         if (lastStatus.LastStatus is "failed" or "cleanup_failed" || lastStatus.LastFailure != null)

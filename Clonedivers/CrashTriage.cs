@@ -32,7 +32,10 @@ public sealed record CrashTriageResult(
     bool ShouldUploadCrash,
     IReadOnlyList<string> RelevantLogLines,
     string? SessionId = null,
-    DateTimeOffset? CompletedUtc = null);
+    DateTimeOffset? CompletedUtc = null)
+{
+    internal bool ResultLocked { get; init; }
+}
 
 /// <summary>
 /// Reads result.json and a bounded 64 KB tail of modloader.log (symlink-safe) to classify
@@ -152,7 +155,7 @@ public static class CrashTriage
         }
 
         var sessionId = Path.GetFileName(sessionDir);
-        var (exitCode, completedUtc, resultText, evidence, cleanupFailed) = ReadResultJson(sessionDir);
+        var (exitCode, completedUtc, resultText, evidence, cleanupFailed) = ReadResultJson(sessionDir, out bool resultLocked);
         var logLines = ReadBoundedModloaderEvidence(sessionDir);
         var engineLines = ReadBoundedEngineLogTail(sessionDir);
         var allSessionLines = logLines.Count > 0 && engineLines.Count > 0
@@ -243,6 +246,13 @@ public static class CrashTriage
                 SessionId: sessionId,
                 CompletedUtc: completedUtc);
         }
+
+        // A sharing violation is not crash evidence. Keep any independent
+        // failure above and let the next idle poll retry this specific run.
+        if (resultLocked && !hasNativeCrash && string.IsNullOrWhiteSpace(status?.LastFailure) &&
+            status?.LastStatus is not ("failed" or "cleanup_failed"))
+            return new(CrashKind.UnconfirmedExit, null, "The session result is temporarily locked.",
+                "Check Session details again shortly.", false, null, false, [], sessionId) { ResultLocked = true };
 
         // 6. Other non-zero or crash-dumped unexpected crash
         var codeLabel = exitCode is { } code && code != 0
@@ -502,8 +512,9 @@ public static class CrashTriage
     }
 
     static (int? ExitCode, DateTimeOffset? CompletedUtc, string RawSummary, ForgeExitEvidence.Evidence? Exit,
-        bool CleanupFailed) ReadResultJson(string sessionDir)
+        bool CleanupFailed) ReadResultJson(string sessionDir, out bool resultLocked)
     {
+        resultLocked = false;
         var path = Path.Combine(sessionDir, "result.json");
         try
         {
@@ -539,6 +550,8 @@ public static class CrashTriage
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
+            resultLocked = OperatingSystem.IsWindows() && e is IOException &&
+                e.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021);
             return (null, null, "", null, false);
         }
     }

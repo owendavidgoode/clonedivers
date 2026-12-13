@@ -22,6 +22,8 @@ static class ForgeClarityTests
     {
         public int PlayCalls;
         public Task<JsonElement>? PendingStatus;
+        public bool Running;
+        public string? LastRun;
         public int StatusReads;
         public int ModReads;
         public Action? DuringModRead;
@@ -50,7 +52,7 @@ static class ForgeClarityTests
                     networkBlock = "wfp",
                     gameBuild = HellForgePack.SupportedBuild,
                     ready = new { gameCopy = true, sessionRunner = true, linuxNamespace = false },
-                    session = new { running = false, lastStatus = (string?)null, lastFailure = (string?)null, lastRun = (string?)null },
+                    session = new { running = Running, lastStatus = (string?)null, lastFailure = (string?)null, lastRun = LastRun },
                     settings = new { multiplayer = true, localPlayFab = true, sandbox = true }
                 },
                 "mods" => new
@@ -567,6 +569,77 @@ static class ForgeClarityTests
             var returned = await client.PollModsAsync(switched, running: false, CancellationToken.None);
             check(cmds.ModReads == start + 1 && returned.Stamp == changed.Stamp,
                 label + " confirms a first mid-session read at the next idle refresh");
+
+            if (host != null)
+            {
+                void WriteField(string name, object? val) => typeof(WindowsForgeHost).GetField(name, Members)!.SetValue(host, val);
+                WriteField("squadReporter", new SquadReportClient(baseUrl: ""));
+                foreach (int exit in new[] { 0, 1 })
+                {
+                    var run = Guid.NewGuid().ToString("N");
+                    cmds.LastRun = Directory.CreateDirectory(Path.Combine(root, "logs", "sessions", run)).FullName;
+                    var result = Path.Combine(cmds.LastRun, "result.json");
+                    File.WriteAllText(result, JsonSerializer.Serialize(new { completedUtc = DateTimeOffset.UtcNow, exitCode = exit }));
+                    using (File.Open(result, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        await Refresh();
+                        var pending = Read("lastTriage") as CrashTriageResult;
+                        check(pending is { Kind: CrashKind.UnconfirmedExit, ExitCode: null, ShouldUploadCrash: false } &&
+                            pending.SessionId == run && !SquadReportClient.ShouldReportSessionCompletion(pending),
+                            $"a locked result cannot report an invented crash or completion, exit={exit}");
+                        if (exit == 1)
+                        {
+                            File.WriteAllText(Path.Combine(cmds.LastRun, "modloader.log"), "11:20:59.076 crash: game fault");
+                            var fault = CrashTriage.AnalyzeLastSession(root, await client.StatusAsync());
+                            check(fault is { Kind: CrashKind.UnexpectedCrash, ShouldUploadCrash: true },
+                                "a locked result cannot suppress independent crash evidence");
+                        }
+                    }
+                    await Refresh();
+                    var final = Read("lastTriage") as CrashTriageResult;
+                    check(final?.SessionId == run && final.ExitCode == exit &&
+                        final.Kind == (exit == 0 ? CrashKind.Clean : CrashKind.UnexpectedCrash) &&
+                        Read("lastProcessedSessionKey") == null,
+                        $"next idle refresh recovers the same session's exit after unlock without spurious cold-boot completion, exit={exit}");
+                    await Refresh();
+                    check(ReferenceEquals(final, Read("lastTriage")), $"resolved triage stays cached, exit={exit}");
+                }
+
+                // Active session ending while result.json stays locked past the 150 ms retry
+                // must defer post-session completion until the next unlocked idle refresh.
+                foreach (int exit in new[] { 0, 1 })
+                {
+                    var run = Guid.NewGuid().ToString("N");
+                    cmds.LastRun = Directory.CreateDirectory(Path.Combine(root, "logs", "sessions", run)).FullName;
+                    cmds.Running = true;
+                    await Refresh();
+                    check(Read("sessionWasActive") is true, $"active session observed before locked exit, exit={exit}");
+                    cmds.Running = false;
+                    var result = Path.Combine(cmds.LastRun, "result.json");
+                    var completedAt = DateTimeOffset.UtcNow;
+                    File.WriteAllText(result, JsonSerializer.Serialize(new { completedUtc = completedAt, exitCode = exit }));
+                    WriteField("toastNotice", null);
+                    WriteField("lastProcessedSessionKey", null);
+                    using (File.Open(result, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        await Refresh();
+                        var pending = Read("lastTriage") as CrashTriageResult;
+                        check(pending is { ResultLocked: true, Kind: CrashKind.UnconfirmedExit } &&
+                            Read("pendingEndedSessionId") as string == run &&
+                            Read("lastProcessedSessionKey") == null &&
+                            Read("toastNotice") == null,
+                            $"ended active session defers completion while result.json stays locked, exit={exit}");
+                    }
+                    await Refresh();
+                    var final = Read("lastTriage") as CrashTriageResult;
+                    var expectedKey = $"{run}|{completedAt.ToUnixTimeSeconds()}|{exit}";
+                    check(final?.SessionId == run && final.ExitCode == exit &&
+                        Read("pendingEndedSessionId") == null &&
+                        Read("lastProcessedSessionKey") as string == expectedKey &&
+                        (exit == 0 ? Read("toastNotice") == null : (Read("toastNotice") as string)?.Contains("closed unexpectedly") == true),
+                        $"unlocking ended active session executes deferred completion once, exit={exit}");
+                }
+            }
         }
     }
 

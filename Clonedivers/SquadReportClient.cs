@@ -72,7 +72,7 @@ public sealed class SquadReportClient
         triage.Kind is not (CrashKind.Clean or CrashKind.NoSession or CrashKind.AssistedStop or CrashKind.UnconfirmedExit or CrashKind.HarmlessQuit or CrashKind.ModMismatch or CrashKind.MissingLinuxNetwork);
 
     public static bool ShouldReportSessionCompletion(CrashTriageResult? triage) =>
-        triage?.Kind != CrashKind.NoSession;
+        triage?.Kind != CrashKind.NoSession && triage?.ResultLocked != true;
 
     /// <summary>Fire-and-forget post-session upload: sends /session, and sends /crash ONLY on real unexpected crashes (never HarmlessQuit).</summary>
     public void ReportSessionCompletedFireAndForget(
