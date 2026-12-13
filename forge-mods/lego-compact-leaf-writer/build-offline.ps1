@@ -6,7 +6,7 @@ $stage=Join-Path $workspace 'mods\lego-compact-leaf-writer'
 $sdk=Join-Path $workspace 'app\sdk'
 $tools=Join-Path $workspace 'tools'
 $out=Join-Path $PSScriptRoot 'dist'
-New-Item -ItemType Directory -Force $stage,$sdk,$tools,$out | Out-Null
+New-Item -ItemType Directory -Force $stage,$sdk,$tools,$out,(Join-Path $PSScriptRoot 'build') | Out-Null
 $cliSdk = Join-Path (Split-Path (Split-Path $Cli -Parent) -Parent) 'sdk'
 $SdkSource = if (Test-Path -LiteralPath (Join-Path $cliSdk 'hellforge_mod.h')) { $cliSdk } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'sdk\hellforge_mod.h')) { Join-Path $PSScriptRoot 'sdk' } else { 'D:\ClaudeWork\hellforge-src\native\mod-sdk' }
 Copy-Item -Path (Join-Path $SdkSource '*.h') -Destination $sdk -Force
@@ -35,7 +35,9 @@ try {
   $sources+=Join-Path $PSScriptRoot 'src\leaf_plan.c'
   if($fixture -eq 'leaf_test'){$sources+=Join-Path $PSScriptRoot 'src\envelope.c'}
   $binary=Join-Path $PSScriptRoot ('build\'+$fixture+'.exe')
-  $defines = if ($fixture -like 'mixed_*') { @() } else { @('-DGW_TEST_FATAL_CAS_PAUSE') }
+  # Splat an array even for a single flag. A scalar splits into individual characters.
+  $defines = @()
+  if ($fixture -notlike 'mixed_*') { $defines += '-DGW_TEST_FATAL_CAS_PAUSE' }
   & "$Zig\zig.exe" cc -std=c11 @defines -target x86_64-windows-gnu -O2 -ffp-contract=off -fno-fast-math -Wall -Werror -Wno-unused-parameter -Wno-unused-function -I $sdk -I (Join-Path $PSScriptRoot 'src') -I (Join-Path $PSScriptRoot '..\shared') @sources -o $binary
   if($LASTEXITCODE -ne 0){throw "Fixture compile failed: $fixture"}
   if($fixture -like 'mixed_*') {
