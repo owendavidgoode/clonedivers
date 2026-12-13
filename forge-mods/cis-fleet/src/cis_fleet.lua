@@ -22,7 +22,7 @@ local mod = hf.hellforge_lua_mod('clonedivers.cis-fleet')
 if mod == nil then return true end
 
 local state = {
-    revision = '0.3.3',
+    revision = '0.3.4',
     status = 'waiting',
     units = {},
     count = 0,
@@ -156,15 +156,14 @@ local function world_exists(world)
     return false
 end
 
+local function retire_unit(world, unit)
+    if s.Unit.alive(unit) then s.World.destroy_unit(world, unit) end
+end
+
 local function clear(preserve_bridge_watch)
-    -- Never dereference units from a world the engine has already destroyed.
-    if world_exists(state.world) then
-        for _, row in ipairs(state.units) do
-            if s.Unit.alive(row.unit) then
-                s.World.destroy_unit(state.world, row.unit)
-            end
-        end
-    end
+    -- Detach before calling the engine. Even a failed teardown must withdraw
+    -- the old scene's origins and must not replay an uncertain destroy.
+    local world, units = state.world, state.units
     state.units = {}
     state.friendly_caps = {}
     state.enemy_caps = {}
@@ -176,6 +175,20 @@ local function clear(preserve_bridge_watch)
     state.count = 0
     state.scene = nil
     if bridge_watch and not preserve_bridge_watch then bridge_watch:reset(nil) end
+
+    if not world_exists(world) then return end
+    local failure
+    for _, row in ipairs(units) do
+        local ok, err = pcall(retire_unit, world, row.unit)
+        if not ok then
+            failure = failure or err or 'skybox unit retirement failed'
+            -- One rejected handle should not strand its peers. Recheck the
+            -- world before touching another unit after a binding failure.
+            local known, present = pcall(world_exists, world)
+            if not known or not present then break end
+        end
+    end
+    if failure then error(failure, 0) end
 end
 
 local function can_spawn_hex(hex_list)
@@ -436,53 +449,54 @@ local function build_scene_formation(world, scene)
     return true
 end
 
+local function update_caps(world, caps, origins_list, t, decay)
+    local write_i = 0
+    local pruned = false
+    for i = 1, #caps do
+        local c = caps[i]
+        local u = c.row.unit
+        if s.Unit.alive(u) then
+            write_i = write_i + 1
+            caps[write_i] = c
+            c.rx = c.rx * decay
+            c.ry = c.ry * decay
+            c.x = c.ax + math.sin(t * 0.11 + c.phase) * 8.5 + c.rx
+            c.y = c.ay + math.cos(t * 0.09 + c.phase) * 8.5 + c.ry
+            c.z = c.az + math.sin(t * 0.14 + c.phase) * 4.0
+            c.yaw = c.ayaw + math.sin(t * 0.07 + c.phase) * 0.022
+            s.Unit.set_local_position(u, 1, s.Vector3(c.x, c.y, c.z))
+            s.Unit.set_local_rotation(u, 1, yaw_quat(c.yaw))
+            s.World.update_unit(world, u)
+            if c.origin then
+                c.origin[1], c.origin[2], c.origin[3] = c.x, c.y, c.z
+                c.origin.x, c.origin.y, c.origin.z = c.x, c.y, c.z
+                c.origin.yaw = c.yaw
+            end
+        else
+            c.row.active = false
+            pruned = true
+        end
+    end
+    for k = write_i + 1, #caps do
+        caps[k] = nil
+    end
+    if pruned and origins_list then
+        for i = 1, write_i do
+            origins_list[i] = caps[i].origin
+        end
+        for k = write_i + 1, #origins_list do
+            origins_list[k] = nil
+        end
+    end
+end
+
 local function step_simulation(world, scene, dt)
     local t = state.elapsed
     local decay = math.exp(-dt * 3.2)
 
     -- 1. Gentle capital-ship station-keeping drift + recoil + dead-unit pruning + orbital_origins sync
-    local function update_caps(caps, origins_list)
-        local write_i = 0
-        local pruned = false
-        for i = 1, #caps do
-            local c = caps[i]
-            local u = c.row.unit
-            if s.Unit.alive(u) then
-                write_i = write_i + 1
-                caps[write_i] = c
-                c.rx = c.rx * decay
-                c.ry = c.ry * decay
-                c.x = c.ax + math.sin(t * 0.11 + c.phase) * 8.5 + c.rx
-                c.y = c.ay + math.cos(t * 0.09 + c.phase) * 8.5 + c.ry
-                c.z = c.az + math.sin(t * 0.14 + c.phase) * 4.0
-                c.yaw = c.ayaw + math.sin(t * 0.07 + c.phase) * 0.022
-                s.Unit.set_local_position(u, 1, s.Vector3(c.x, c.y, c.z))
-                s.Unit.set_local_rotation(u, 1, yaw_quat(c.yaw))
-                s.World.update_unit(world, u)
-                if c.origin then
-                    c.origin[1], c.origin[2], c.origin[3] = c.x, c.y, c.z
-                    c.origin.x, c.origin.y, c.origin.z = c.x, c.y, c.z
-                    c.origin.yaw = c.yaw
-                end
-            else
-                c.row.active = false
-                pruned = true
-            end
-        end
-        for k = write_i + 1, #caps do
-            caps[k] = nil
-        end
-        if pruned and origins_list then
-            for i = 1, write_i do
-                origins_list[i] = caps[i].origin
-            end
-            for k = write_i + 1, #origins_list do
-                origins_list[k] = nil
-            end
-        end
-    end
-    update_caps(state.friendly_caps, scene.export_origins and state.orbital_origins.friendly or nil)
-    update_caps(state.enemy_caps, scene.export_origins and state.orbital_origins.enemy or nil)
+    update_caps(world, state.friendly_caps, scene.export_origins and state.orbital_origins.friendly or nil, t, decay)
+    update_caps(world, state.enemy_caps, scene.export_origins and state.orbital_origins.enemy or nil, t, decay)
 
     -- 2. Dogfighting ARC-170 & Vulture pursuit orbits
     for i = 1, #state.fighters do
@@ -550,9 +564,9 @@ local function step_simulation(world, scene, dt)
                     local px = b.sx + (b.ex - b.sx) * frac
                     local py = b.sy + (b.ey - b.sy) * frac
                     local pz = b.sz + (b.ez - b.sz) * frac
-                    local q = dir_quat(b.ex - b.sx, b.ey - b.sy, b.ez - b.sz)
+                    -- Both launch paths set the root rotation. This straight
+                    -- segment keeps the same endpoints until the next launch.
                     s.Unit.set_local_position(u, 1, s.Vector3(px, py, pz))
-                    s.Unit.set_local_rotation(u, 1, q)
                     s.World.update_unit(world, u)
                 end
             end
@@ -731,7 +745,7 @@ local dead = false
 local function tick(dt)
     if dead then return end
     dt = tonumber(dt) or 0
-    if dt < 0 or dt > 1 then dt = 0 end
+    if dt ~= dt or dt < 0 or dt > 1 then dt = 0 end
     state.elapsed = state.elapsed + dt
     local game = hf.hellforge_lua_game_state()
     local scene = scenes[game]
@@ -739,7 +753,7 @@ local function tick(dt)
         if state.world then
             clear()
             log('scene cleared on level transition')
-        else
+        elseif last_state ~= game then
             bridge_watch:reset(nil)
         end
         last_state, settle, poll = game, 0, 0
@@ -755,12 +769,13 @@ local function tick(dt)
     -- Validate world existence first; if an active world disappeared or changed, clear immediately
     -- so stale orbital_origins are never left exposed during same-state world transitions.
     local world = s.Application.main_world()
-    if state.world and (not world or world ~= state.world or not world_exists(state.world)) then
-        clear()
-        settle = 0
+    if (state.world and world ~= state.world) or not world_exists(world) then
+        if state.world then
+            clear()
+            settle = 0
+        end
         return
     end
-    if not world or not world_exists(world) then return end
 
     if scene.name == 'ship' and not bridge_watch:allow(world, state.units, dt) then
         if state.world then
@@ -786,19 +801,20 @@ if type(previous) ~= 'function' then
     log('stopped: no update callback')
     return true
 end
+local function finish(dt, ok, ...)
+    if not ok then error((...), 0) end
+    local fine, err = pcall(tick, dt)
+    if not fine then
+        dead = true
+        pcall(clear)
+        log('stopped: ' .. tostring(err))
+    end
+    return ...
+end
+
 -- Preserve every original return value: pcall must remain the final argument.
 rawset(_G, 'update', function(dt, ...)
-    local function finish(ok, ...)
-        if not ok then error((...), 0) end
-        local fine, err = pcall(tick, dt)
-        if not fine then
-            dead = true
-            pcall(clear)
-            log('stopped: ' .. tostring(err))
-        end
-        return ...
-    end
-    return finish(pcall(previous, dt, ...))
+    return finish(dt, pcall(previous, dt, ...))
 end)
 
 local shutdown = rawget(_G, 'shutdown')
