@@ -861,6 +861,49 @@ internal static class Milestone2Tests
         typeof(ForgeShellWindow).GetMethod("RefreshAll", priv)!.Invoke(trayTestWin, null);
         bool activeTrayHeaderOk = fakeTrayItem.Header == "End Session" && fakeTrayItem.IsEnabled;
         await trayTestWin.HandleTraySessionActionAsync();
+        // An intervening session may use exactly the same menu text.
+        var staleHost = new TrayRoutingMockHost();
+        var staleWindow = new ForgeShellWindow(staleHost);
+        var item = new NativeMenuItem("End Session");
+        typeof(ForgeShellWindow).GetField("trayEndSessionItem", priv)!.SetValue(staleWindow, item);
+        void RedrawTray() => typeof(ForgeShellWindow).GetMethod("RefreshAll", priv)!.Invoke(staleWindow, null);
+        RedrawTray();
+        staleHost.Revision++;
+        await staleWindow.HandleTraySessionActionAsync();
+        check(staleHost.SecondaryCalls == 0, "tray cannot cancel a replacement launch under an unchanged Cancel Launch label");
+        RedrawTray();
+        var cancelled = staleHost.SecondaryCalls;
+        await staleWindow.HandleTraySessionActionAsync();
+        check(staleHost.SecondaryCalls == cancelled + 1, "redrawn Cancel Launch acts on the replacement session");
+        staleHost.GameLaunched = true;
+        RedrawTray();
+        staleHost.Revision++;
+        await staleWindow.HandleTraySessionActionAsync();
+        check(staleHost.PrimaryCalls == 0, "tray cannot stop a replacement session under an unchanged End Session label");
+        RedrawTray();
+        var ended = staleHost.PrimaryCalls;
+        staleWindow.Hide();
+        await staleWindow.HandleTraySessionActionAsync();
+        check(staleHost.PrimaryCalls == ended + 1, "redrawn End Session acts after tray restoration");
+        check(staleHost.Initializations == 1, $"tray restoration initializes host once (observed {staleHost.Initializations})");
+        // A queued click must not follow the same item across a redraw.
+        var oldClick = staleWindow.CaptureTraySessionAction();
+        staleHost.Revision++;
+        RedrawTray();
+        ended = staleHost.PrimaryCalls;
+        await oldClick();
+        check(staleHost.PrimaryCalls == ended, "a posted End Session cannot follow a redraw onto a different session");
+        var currentClick = staleWindow.CaptureTraySessionAction();
+        RedrawTray();
+        await currentClick();
+        check(staleHost.PrimaryCalls == ended + 1, "a queued tray action survives an unchanged redraw");
+        staleWindow.Close();
+
+        var sessionStatus = (HellForgeStatus)typeof(WindowsForgeHost).GetField("lastStatus", priv)!.GetValue(winHost)!;
+        winHost.ApplySessionStatus(sessionStatus with { RunFolder = "fixture-session-a" });
+        var revision = winHost.GetHomeState().DiagnosticsRevision;
+        winHost.ApplySessionStatus(sessionStatus with { RunFolder = "fixture-session-b" });
+        check(winHost.GetHomeState().DiagnosticsRevision != revision, "run-folder-only changes invalidate Windows tray ownership");
         trayTestWin.Close();
 
         check(preWindowTrayHeaderOk && activeTrayHeaderOk && trayMockHost.SecondaryCalls == 1 && trayMockHost.PrimaryCalls == 1,
@@ -878,11 +921,14 @@ internal static class Milestone2Tests
         public bool IsPreview => true;
         public bool SupportsEmbeddedSetup => false;
         public bool SupportsSelfUpdate => false;
-        public ForgeHomeState GetHomeState() => new PreviewForgeHost(GameLaunched ? "running" : "launching").GetHomeState();
+        public long Revision { get; set; }
+        public int Initializations { get; private set; }
+        public ForgeHomeState GetHomeState() => new PreviewForgeHost(GameLaunched ? "running" : "launching").GetHomeState()
+            with { DiagnosticsRevision = Revision };
         public ForgeSetupState GetSetupState() => inner.GetSetupState();
         public Task<ForgeDiagnosticsState> GetDiagnosticsAsync(CancellationToken ct = default) => inner.GetDiagnosticsAsync(ct);
         public void AttachUiCallbacks(Func<ForgeConfirmRequest, Task<bool>> c, Func<string, Task<string?>> p, Func<string, string, Task<string?>> s, Action<OperationProgress?>? t = null, Action? r = null) { }
-        public Task InitializeAsync() => Task.CompletedTask;
+        public Task InitializeAsync() { Initializations++; return Task.CompletedTask; }
         public bool CanClose(out string? reason) { reason = null; return true; }
         public Task SelectModeAsync(string mode) => Task.CompletedTask;
         public Task UpdateCustomizationAsync(string enemySkin, bool deltaSquad, bool covenant, string texture, string? squidSkin = null) => Task.CompletedTask;

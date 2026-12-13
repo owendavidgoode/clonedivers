@@ -77,6 +77,7 @@ public sealed class ForgeShellWindow : Window
     string[]? lastQrRows;
     TrayIcon? trayIcon;
     NativeMenuItem? trayEndSessionItem;
+    (string? Root, long Revision)? traySession;
 
     // Header & contextual non-blocking banners
     readonly TextBlock headerSubtitle = ForgeTheme.Label("HellForge Edition", 12, ForgeTheme.TextSecondary);
@@ -486,10 +487,15 @@ public sealed class ForgeShellWindow : Window
             }
         };
 
+        // Avalonia raises Opened again after Hide/Show. A tray restore must
+        // not reopen startup overlays or run host setup a second time.
+        bool firstOpen = true;
         Opened += async (_, _) =>
         {
             WindowsTaskbar.ApplyDarkTitleBar(this);
             InitializeTrayIconIfSupported();
+            if (!firstOpen) { RefreshAll(); return; }
+            firstOpen = false;
             if (initialOverlay == "setup" && host.SupportsEmbeddedSetup) showingSetup = true;
             else if (initialOverlay == "customize") { showingCustomize = true; showingAdvanced = false; }
             else if (initialOverlay == "customize-advanced")
@@ -693,9 +699,8 @@ public sealed class ForgeShellWindow : Window
             trayEndSessionItem = new NativeMenuItem("End Session") { IsEnabled = false };
             trayEndSessionItem.Click += (_, _) =>
             {
-                // Capture what was clicked. Launch can complete before the dispatcher drains its queue.
-                var label = trayEndSessionItem?.Header;
-                Dispatcher.UIThread.Post(async () => await DispatchTraySessionActionAsync(label));
+                var dispatch = CaptureTraySessionAction();
+                Dispatcher.UIThread.Post(async () => await dispatch());
             };
 
             var quitItem = new NativeMenuItem("Quit");
@@ -773,14 +778,27 @@ public sealed class ForgeShellWindow : Window
         catch { }
     }
 
-    internal Task HandleTraySessionActionAsync() => DispatchTraySessionActionAsync(trayEndSessionItem?.Header);
+    // Bind a queued native click to the session displayed when it was clicked.
+    // A replacement can have exactly the same menu text.
+    internal Func<Task> CaptureTraySessionAction()
+    {
+        var item = trayEndSessionItem;
+        var label = item?.Header;
+        var displayed = traySession;
+        return () => displayed != null && displayed == traySession && item == trayEndSessionItem
+            ? DispatchTraySessionActionAsync(label) : Task.CompletedTask;
+    }
+
+    internal Task HandleTraySessionActionAsync() => CaptureTraySessionAction()();
 
     async Task DispatchTraySessionActionAsync(string? label)
     {
         if (shutdownPending || closingConfirmed || label == null || trayEndSessionItem?.Header != label) return;
+        var displayed = traySession;
         RestoreFromTray();
         var s = host.GetHomeState();
-        if (!s.IsSessionRunning || s.IsBusy) return;
+        if (!s.IsSessionRunning || s.IsBusy || displayed != traySession ||
+            displayed != (s.InstallRoot, s.DiagnosticsRevision)) return;
         var cancel = s.SecondaryActionLabel == ForgeTacticalCopy.CancelLaunchButton;
         var expected = cancel ? ForgeTacticalCopy.CancelLaunchButton : "End Session";
         if (label != expected || (!cancel && !s.PrimaryActionEnabled)) return;
@@ -799,6 +817,7 @@ public sealed class ForgeShellWindow : Window
         var icon = trayIcon;
         trayIcon = null;
         trayEndSessionItem = null;
+        traySession = null;
         try
         {
             if (Application.Current != null)
@@ -2696,6 +2715,7 @@ public sealed class ForgeShellWindow : Window
                 string.Equals(home.SecondaryActionLabel, ForgeTacticalCopy.CancelLaunchButton, StringComparison.Ordinal);
             trayEndSessionItem.Header = canCancelLaunch ? ForgeTacticalCopy.CancelLaunchButton : "End Session";
             trayEndSessionItem.IsEnabled = canCancelLaunch || (home.IsSessionRunning && !home.IsBusy && home.PrimaryActionEnabled);
+            traySession = trayEndSessionItem.IsEnabled ? (home.InstallRoot, home.DiagnosticsRevision) : null;
         }
 
         var gameWindowActive = home.IsSessionRunning && !home.IsBusy && home.Progress == null;
