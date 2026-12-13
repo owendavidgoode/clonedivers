@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.31 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.32 (SDK20 candidate)
+
+A lead shuttle in an automatic wide Clone Wars wave can spend several frames checking heights at the same empty spot. If the first check takes at least 33.334 ms and finds no surface, the survey tries one nearby site before the other heights. All 165 candidates and the usual clearance and service checks remain available. A raised center may take one extra probe.
 
 A refused manual follow-up can retry the same landing. Only an accepted custom flight commits the site in its mission. A manual beacon arriving during that decision still sees the occupied slot.
 
