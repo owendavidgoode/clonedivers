@@ -1,4 +1,8 @@
-Heavy SEAF Presence 1.2.0-clonedivers.30 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.31 (SDK20 candidate)
+
+A refused manual follow-up can retry the same landing. Only an accepted custom flight commits the site in its mission. A manual beacon arriving during that decision still sees the occupied slot.
+
+A slow automatic shuttle search can stall the game when adjacent sites are all blocked. In wide Clone Wars waves, when a follow-up spends at least 50 ms finding no site at its center, the first ring now checks opposite directions in pairs. All 165 candidates remain available. The bounds on player clearance and the regular recheck still apply. A single terrain query can still take longer than a frame.
 
 Automatic shuttles now require a landing point at least six metres from the host at the time of the search. This helps keep the hull clear of the camera. The check uses the actual landing point even when a squad searches off to one side. It can delay a wave in a crowded area. Manual calls keep their existing clearance rules.
 
