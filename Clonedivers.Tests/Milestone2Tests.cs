@@ -228,7 +228,7 @@ internal static class Milestone2Tests
             };
             if (mode == "empire" && dtCallerFlag) opts["deathtrooper"] = true;
             var sel = HellForgePack.PinnedSelection(mode, tex, opts);
-            var expectedVer = mode == "empire" ? "2026.12.12-r64" : "2026.12.12-r42";
+            var expectedVer = mode == "empire" ? "2026.12.12-r64" : "2026.12.12-r44";
             var expectedCount = mode == "empire"
                 ? (enemy == "native-automatons" ? 141 : 153)
                 : (enemy == "native-automatons" ? 129 : 144);
@@ -237,7 +237,7 @@ internal static class Milestone2Tests
                 check(false, $"PinnedSelection {mode}/{tex}/{enemy}/{squid}/dt={dtCallerFlag} mismatch");
             matrixChecked++;
         }
-        check(matrixChecked == 180, "PinnedSelection resolves all 180 r42/r64 combinations natively and strips/disables deathtrooper even if caller passes true");
+        check(matrixChecked == 180, "PinnedSelection resolves all 180 r44/r64 combinations natively and strips/disables deathtrooper even if caller passes true");
 
         // r19 / r47 fallback: both reduced1024 and potato256 fall back to lighter when reduced512 is absent
         var r19Bytes = ReadResourceBytes("Clonedivers.Tests.Clones.R19.Manifest.json");
