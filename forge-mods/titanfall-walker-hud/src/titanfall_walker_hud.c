@@ -239,6 +239,7 @@ static struct {
 
     uintptr_t walker_unit;
     uint32_t rider_entity;
+    uint32_t rider_ref;
     uint32_t walker_ref;
     uint32_t walker_entity;
     int32_t pelvis_node;
@@ -492,9 +493,13 @@ static int TfhReadEntityDescByNet(uintptr_t em, uint32_t net_id, TfhEntityDescri
 
 /* ---- Game-Thread Telemetry Publisher ---------------------------------------------------------------------------- */
 
-static void TfhPublishGameTelemetry(const TfhGameTelemetry* gt)
+static void TfhPublishGameTelemetryForEpoch(const TfhGameTelemetry* gt, LONG epoch)
 {
     AcquireSRWLockExclusive(&g_telLock);
+    if (epoch != InterlockedCompareExchange(&g_cacheEpoch, 0, 0)) {
+        ReleaseSRWLockExclusive(&g_telLock);
+        return;
+    }
     LONG nxt = (g_gameTelIdx == 0) ? 1 : 0;
     if (gt) {
         g_gameTelBuf[nxt] = *gt;
@@ -520,8 +525,17 @@ static void TfhSnapshotAllTelemetry(TfhGameTelemetry* out_gt, TfhPoseTelemetry* 
     ReleaseSRWLockShared(&g_telLock);
 }
 
-static void TfhPublishEmptyTelemetry(void)
+static void TfhPublishGameTelemetry(const TfhGameTelemetry* gt)
 {
+    TfhPublishGameTelemetryForEpoch(gt, InterlockedCompareExchange(&g_cacheEpoch, 0, 0));
+}
+
+/* A new mission can reuse every numeric identity before its first game tick.
+ * Retire the sample and the chassis request even if no render ran on exit. */
+static void TfhRetireMissionTelemetry(void)
+{
+    InterlockedIncrement(&g_cacheEpoch);
+    InterlockedExchange(&g_activeWalkerEntity, 0);
     TfhPublishGameTelemetry(NULL);
 }
 
@@ -529,6 +543,7 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
 {
     (void)dt;
     (void)user;
+    LONG epoch = InterlockedCompareExchange(&g_cacheEpoch, 0, 0);
     if (!g_opts.enabled || InterlockedCompareExchange(&g_sessionEnded, 0, 0) != 0 ||
         InterlockedCompareExchange(&g_disarmed, 0, 0) != 0) {
         return;
@@ -538,7 +553,7 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
                          ? g_hf->game_state(mod)
                          : HF_STATE_NONE;
     if (state != HF_STATE_MISSION) {
-        TfhPublishEmptyTelemetry();
+        TfhPublishGameTelemetryForEpoch(NULL, epoch);
         return;
     }
 
@@ -546,7 +561,7 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
     uintptr_t em = (uintptr_t)hf_global_EntityManager(mod);
     uintptr_t hm = (uintptr_t)hf_global_HealthManager(mod);
     if (pm < 0x10000u || em < 0x10000u) {
-        TfhPublishEmptyTelemetry();
+        TfhPublishGameTelemetryForEpoch(NULL, epoch);
         return;
     }
 
@@ -558,7 +573,7 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
 
     uint32_t pcount = 0u;
     if (!TfhReadU32(pm + TFH_PLAYERS_COUNT_OFFSET, &pcount) || pcount == 0u) {
-        TfhPublishEmptyTelemetry();
+        TfhPublishGameTelemetryForEpoch(NULL, epoch);
         return;
     }
     if (pcount > TFH_PLAYERS_MAX) pcount = TFH_PLAYERS_MAX;
@@ -583,11 +598,11 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
         }
         if (is_local) {
             if (life != TFH_PLAYER_LIFE_SPAWNED) {
-                TfhPublishEmptyTelemetry();
+                TfhPublishGameTelemetryForEpoch(NULL, epoch);
                 return;
             }
             if (!TfhReadU32(pm + TFH_PLAYERS_NET_OFFSET + i * TFH_PLAYERS_NET_STRIDE, &local_net)) {
-                TfhPublishEmptyTelemetry();
+                TfhPublishGameTelemetryForEpoch(NULL, epoch);
                 return;
             }
             found_slot = (int)i;
@@ -595,7 +610,7 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
         }
     }
     if (found_slot < 0 || local_net == 0u || local_net == TFH_NET_ID_NONE) {
-        TfhPublishEmptyTelemetry();
+        TfhPublishGameTelemetryForEpoch(NULL, epoch);
         return;
     }
 
@@ -607,7 +622,7 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
         got_avatar = TfhReadEntityDescById(em, ent, &adesc);
     }
     if (!got_avatar || adesc.reference == 0u) {
-        TfhPublishEmptyTelemetry();
+        TfhPublishGameTelemetryForEpoch(NULL, epoch);
         return;
     }
 
@@ -623,7 +638,7 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
             if (TfhRead(hm_recs + (uintptr_t)hm_idx * TFH_HM_RECORD_STRIDE + TFH_HM_HEALTH_OFFSET, &hp, 4u) &&
                 TfhReadU32(hm_recs + (uintptr_t)hm_idx * TFH_HM_RECORD_STRIDE + TFH_HM_LIFE_OFFSET, &hlife)) {
                 if (hp <= 0 || hlife != 0u) {
-                    TfhPublishEmptyTelemetry();
+                    TfhPublishGameTelemetryForEpoch(NULL, epoch);
                     return;
                 }
             }
@@ -709,7 +724,7 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
         }
     }
 
-    TfhPublishGameTelemetry(&next);
+    TfhPublishGameTelemetryForEpoch(&next, epoch);
 }
 
 /* ---- Stingray Unit Helpers & Camera Step Detour ----------------------------------------------------------------- */
@@ -1203,6 +1218,7 @@ static void TfhLeaveWalker(void)
     g_cam.mounted_prev = 0;
     g_cam.first_person = 0;
     g_cam.rider_entity = 0u;
+    g_cam.rider_ref = 0u;
     g_cam.walker_ref = 0u;
     g_cam.walker_entity = 0u;
     g_cam.walker_unit = 0u;
@@ -1236,6 +1252,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
                          : HF_STATE_NONE;
     if (state != HF_STATE_MISSION) {
         InterlockedExchange(&g_disarmed, 1);
+        TfhRetireMissionTelemetry();
         TfhResetCameraCache();
         return;
     }
@@ -1262,7 +1279,8 @@ static void TfhApplyCameraAndTelemetryStep(void)
         return;
     }
 
-    if (g_cam.rider_entity && g_cam.rider_entity != gt.avatar_entity) {
+    if (g_cam.walker_linked &&
+        (g_cam.rider_entity != gt.avatar_entity || g_cam.rider_ref != gt.avatar_ref)) {
         TfhResetCameraCache();
         return;
     }
@@ -1339,6 +1357,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     }
     g_cam.walker_linked = 1;
     g_cam.rider_entity = gt.avatar_entity;
+    g_cam.rider_ref = gt.avatar_ref;
     InterlockedExchange(&g_activeWalkerEntity, (LONG)walker_ent);
 
     /* Visibility controls remain available while optics discovery is pending.
@@ -1734,7 +1753,7 @@ static void TfhUpdateArmForState(uint32_t state)
     } else {
         InterlockedExchange(&g_disarmed, 1);
         InterlockedExchange(&g_fpCameraActive, 0);
-        InterlockedIncrement(&g_cacheEpoch);
+        TfhRetireMissionTelemetry();
         TfhSetScreenVisible(0);
         TfhClearWalkers();
     }

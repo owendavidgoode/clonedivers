@@ -137,7 +137,26 @@ static uintptr_t g_last_unhook_target = 0u;
 
 static void MockLog(HfMod* m, const char* fmt, ...) { (void)m; (void)fmt; }
 static const char* MockBuildId(void) { return "25480438"; }
-static uint32_t MockGameState(HfMod* m) { (void)m; return g_mock_state; }
+static int g_turn_mission_during_tick;
+
+static void MockMissionTurn(HfMod* m)
+{
+    HfStateEvent event = {{sizeof(event), HF_ON_STATE, 5}, HF_STATE_MISSION, HF_STATE_PREPARE_SHIP};
+    g_mock_state = event.to;
+    g_ev_state(m, &event, NULL);
+    HfStateEvent next = {{sizeof(next), HF_ON_STATE, 6}, HF_STATE_PREPARE_SHIP, HF_STATE_MISSION};
+    g_mock_state = next.to;
+    g_ev_state(m, &next, NULL);
+}
+
+static uint32_t MockGameState(HfMod* m)
+{
+    if (g_turn_mission_during_tick) {
+        g_turn_mission_during_tick = 0;
+        MockMissionTurn(m);
+    }
+    return g_mock_state;
+}
 static int g_deny_camera_pose;
 static int MockRead(uintptr_t addr, void* buf, size_t sz)
 {
@@ -1460,6 +1479,56 @@ static void TestDropCameraHandoffRevalidationWithPeerPullback(void)
     CHECK(hellforge_mod_unload(&g_api, (HfMod*)&g_mod_obj, HF_UNLOAD_REMOVE) == 0, "clean unload after drop-camera handoff test");
 }
 
+static void TestRiderTurnover(int mode)
+{
+    HfMod* mod = (HfMod*)&g_mod_obj;
+    ResetHarness(kTfhWalkerResources[1], 198u, 2.06f);
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_gt_tick(mod, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    g_gt_tick(mod, 0.016f, NULL);
+    g_testSimulatedVkDown = 0x76u;
+    TfhStepDetour(NULL);
+    g_testSimulatedVkDown = 0u;
+    CHECK(g_fpCameraActive && g_screen_open_state && g_activeWalkerEntity, "mounted with current rider and view");
+
+    if (mode == 0) {
+        /* The slot and entity survive but the avatar reference generation changes. */
+        g_u_avatar.ref += 1u << 22;
+        TfhEntityDescriptor next = {TFH_RES_HELLDIVER_AVATAR, 0x1001u, g_u_avatar.ref, 0x33u, 1u};
+        memcpy(g_mock_em + TFH_EM_DESCRIPTORS + TFH_EM_DESC_STRIDE, &next, sizeof(next));
+        g_gt_tick(mod, 0.016f, NULL);
+    } else {
+        /* Even with all numeric identities reused, a new mission must wait
+         * for its own game sample. Leave the previous linked units readable. */
+        if (mode == 1) MockMissionTurn(mod);
+        else if (mode == 3) {
+            /* The render step can observe the exit before a state event. */
+            g_mock_state = HF_STATE_PREPARE_SHIP;
+            TfhStepDetour(NULL);
+            HfStateEvent next = {{sizeof(next), HF_ON_STATE, 6}, HF_STATE_PREPARE_SHIP, HF_STATE_MISSION};
+            g_mock_state = next.to;
+            g_ev_state(mod, &next, NULL);
+        } else {
+            g_turn_mission_during_tick = 1;
+            g_gt_tick(mod, 0.016f, NULL);
+        }
+    }
+    TfhGameTelemetry sample;
+    TfhSnapshotGameTelemetry(&sample);
+    TfhStepDetour(NULL);
+    CHECK(!g_fpCameraActive && !g_screen_open_state && !g_activeWalkerEntity && !g_cam.walker_linked &&
+          (!mode || (!sample.avatar_ref && !sample.walker_ref)),
+          mode == 0 ? "replacement avatar cannot inherit the cockpit" :
+          mode == 1 ? "mission turnover drops stale rider and chassis" :
+          mode == 3 ? "render-observed mission exit retires prior game samples" :
+                      "an interrupted game tick cannot restore retired telemetry");
+    g_gt_tick(mod, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    CHECK(g_screen_open_state && g_cam.walker_linked && !g_fpCameraActive,
+          "freshly confirmed rider can board with default view");
+}
+
 static void TestRecycledMountAndRider(void)
 {
     for (int mode = 0; mode < 5; ++mode) {
@@ -1581,6 +1650,7 @@ int main(int argc, char** argv)
     TestDismountBeforeOptics();
     TestAtteHudLifecycleTelemetryAndAtstGate();
     TestRecycledMountAndRider();
+    for (int mode = 0; mode < 4; ++mode) TestRiderTurnover(mode);
     TestLateSpawnAndUnavailableReadouts();
     TestPendingOpticsAfterCameraLoss();
     TestDualViewFirstPersonRaycastAndRestore();
