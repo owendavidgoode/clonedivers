@@ -124,6 +124,7 @@ static const SwCuratedOverride kSwEmpireCuratedOverrides[] = {
     { 0x999D81A8u, "A TIE Bomber barrage of smoke canisters, creating a thick smoke screen to block enemies' line of sight. (Replaces Eagle Smoke Strike)" },
     { 0x9BE13B54u, "The E-Web Emplacement stratagem is temporarily available to all Stormtroopers. (Replaces E/MG-101 HMG Emplacement)" },
     { 0x9E66699Bu, "DEATH STAR LOGISTICS HUB" },
+    { 0xA1E8318Fu, "{0.00->1.87}The Rebel must be stopped." },
     { 0xA3A17853u, "{0.00->2.79}TIE-1 returns, locked and loaded." },
     { 0xA70B2295u, "{0.00->4.57}Troopers not at extraction site. Lambda-1 landing aborted. Regaining altitude." },
     { 0xA9BED932u, "TIE SQUADRON SWEEP\xe2""\x80""\x94""INCENDIARY" },

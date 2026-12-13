@@ -271,8 +271,8 @@ static void TestCaptionMarkers(void) {
             ++entries;
             segments += n;
         }
-        CHECK(entries == (empire ? 19 : 8), "timed dialogue entry coverage");
-        CHECK(segments == (empire ? 50 : 14), "complete caption segment coverage");
+        CHECK(entries == (empire ? 20 : 8), "timed dialogue entry coverage");
+        CHECK(segments == (empire ? 51 : 14), "complete caption segment coverage");
     }
 }
 
@@ -457,6 +457,7 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
                            "{6.20->6.95}retribution."},
         {0x1DDD7F11u, 0, "{0.00->6.23}The word of your Republic officer is law. Laws must not be broken."},
         {0xE8CDE0A4u, 0, "{0.00->5.45}Don't worry. Top Republic scientists have proven that Geonosians don't feel pain."},
+        {0xA1E8318Fu, 1, "{0.00->1.87}The Rebel must be stopped."},
         {0xA3A17853u, 1, "{0.00->2.79}TIE-1 returns, locked and loaded."},
         {0x6126BE3Cu, 1, "{0.00->1.26}TIE strike back in the fight."},
         {0xB435750Du, 1, "{0.00->4.57}The Death Star is so large, it's run by ten shipmasters. "
