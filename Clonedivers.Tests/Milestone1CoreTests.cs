@@ -577,6 +577,41 @@ internal static class Milestone1CoreTests
         check(Recheck().Kind == CrashKind.UnexpectedCrash, "Retained faults also survive rotation");
         File.Delete(savedLog);
         File.WriteAllText(Path.Combine(run, "result.json"), originalResult);
+        // A successful retry is the only retained log when runner collection
+        // failed and a later launch rotated the local file. The last eight
+        // display lines can omit the relevant row and include another PID.
+        void CollectRetry(string marker)
+        {
+            File.Delete(retryFile);
+            File.WriteAllText(guard, $"{start.AddSeconds(2):O} pid=21 {marker}\n" +
+                string.Concat(Enumerable.Repeat($"{start.AddSeconds(3):O} pid=22 guard_intervention=1 error\n", 9)));
+            File.SetLastWriteTimeUtc(guard, start.AddSeconds(4).UtcDateTime);
+            _ = Recheck();
+            File.WriteAllText(guard, "");
+        }
+        CollectRetry("guard_intervention=1");
+        check(Recheck() is { Kind: CrashKind.AssistedStop, ShouldUploadCrash: false } &&
+              File.ReadAllText(Path.Combine(run, "result.json")) == originalResult,
+              "Collected intervention survives log rotation without rewriting the runner failure");
+        var recoveredLog = File.ReadAllText(retryFile);
+        foreach (var changed in new[] {
+            recoveredLog.Replace(id, Guid.NewGuid().ToString("N")),
+            recoveredLog.Replace("/21/", "/22/"),
+            recoveredLog.Replace($"/{start.UtcTicks}/", $"/{start.AddTicks(1).UtcTicks}/"),
+            recoveredLog.Replace($"/{finish.UtcTicks}", $"/{finish.AddTicks(1).UtcTicks}"),
+            recoveredLog.Replace("clean-exit.log", "another.log"),
+            recoveredLog.Replace("{", "{\"GuardFault\":true,"),
+            "{"
+        })
+        {
+            File.WriteAllText(retryFile, changed);
+            check(Recheck().Kind == CrashKind.Clean, "Unrelated or damaged retry evidence cannot change a confirmed exit");
+        }
+        CollectRetry("guard_intervention=0");
+        check(Recheck().Kind == CrashKind.Clean, "Foreign display rows never establish intervention");
+        CollectRetry("passed on: severe fault");
+        check(Recheck().Kind == CrashKind.UnexpectedCrash, "Collected fault survives rotation independently of intervention");
+        File.Delete(retryFile);
         FinalReceipt(21, CrashTriage.HellForgeStopExitCode);
 
         var stopWithCrashRoot = WriteSession(dir, "hf-stop-crash", CrashTriage.HellForgeStopExitCode,

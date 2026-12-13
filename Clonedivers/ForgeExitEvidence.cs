@@ -203,31 +203,71 @@ internal static class ForgeExitEvidence
         }
     }
 
+    static (bool Assisted, bool Fault) GuardFlags(string tail, int pid, DateTimeOffset start, DateTimeOffset end)
+    {
+        bool assisted = false, fault = false;
+        foreach (var line in tail.Split('\n'))
+        {
+            var fields = line.Split(' ', 3);
+            if (fields.Length != 3 || fields[1] != $"pid={pid}" ||
+                !DateTimeOffset.TryParse(fields[0], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp)
+                || stamp < start || stamp > end) continue;
+            if (fields[2].Contains("guard_intervention=1") || fields[2].Contains("TerminateProcess(")) assisted = true;
+            if (fields[2].Contains("teardown fault") || fields[2].Contains("unhandled fault") ||
+                fields[2].StartsWith("passed on: exception", StringComparison.Ordinal) ||
+                fields[2].StartsWith("passed on: severe fault", StringComparison.Ordinal)) fault = true;
+        }
+        return (assisted, fault);
+    }
+
     // Retry only the recognized log name under the known profile. A diagnostic message
     // never supplies an arbitrary path. Preserve the runner's original result unchanged.
-    static void RetryCollection(string local, string folder, string error, DateTimeOffset start, DateTimeOffset end)
+    static (bool Assisted, bool Fault) RetryCollection(string local, string folder, string error,
+        int pid, DateTimeOffset start, DateTimeOffset end)
     {
-        if (!error.Contains("SharingViolation", StringComparison.OrdinalIgnoreCase)) return;
+        if (!error.Contains("SharingViolation", StringComparison.OrdinalIgnoreCase)) return default;
         var path = error.Replace('\\', '/');
         var name = path.Split('/').Last();
-        if (!name.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) return;
+        if (!name.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) return default;
         var allowed = new[] { "Clonedivers", "CowboyBingus/Helldivers2/Logs" }.FirstOrDefault(dir =>
             path.EndsWith("/Local/" + dir + "/" + name, StringComparison.OrdinalIgnoreCase));
-        if (allowed == null) return;
+        if (allowed == null) return default;
         var receipt = FileSafety.Child(folder, "clonedivers-log-retry.json");
-        if (File.Exists(receipt)) return;
+        bool guard = allowed == "Clonedivers" && name.Equals("clean-exit.log", StringComparison.OrdinalIgnoreCase);
+        // A recovered log can rotate before the next Diagnostics read. Keep
+        // only positive, session-bound signals. Never regrade display snippets.
+        var scope = FormattableString.Invariant($"{Path.GetFileName(folder)}/{pid}/{start.UtcTicks}/{end.UtcTicks}");
+        if (File.Exists(receipt))
+        {
+            if (!guard || !Small(receipt)) return default;
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(receipt));
+            var row = doc.RootElement;
+            if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 8 ||
+                !Text(row, "File", out var sourceName) || sourceName != name ||
+                !Text(row, "TailSha256", out var sha) || !FileSafety.IsSha256(sha) ||
+                !row.TryGetProperty("Lines", out var linesOnDisk) || linesOnDisk.ValueKind != JsonValueKind.Array ||
+                !Text(row, "InitialError", out var initial) || initial != "SharingViolation" ||
+                !row.TryGetProperty("Recovered", out var ok) || ok.ValueKind != JsonValueKind.True ||
+                !Text(row, "GuardScope", out var saved) || saved != scope ||
+                !row.TryGetProperty("GuardAssisted", out var assisted) || assisted.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                !row.TryGetProperty("GuardFault", out var fault) || fault.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return default;
+            return (assisted.GetBoolean(), fault.GetBoolean());
+        }
         var source = local;
         foreach (var segment in allowed.Split('/')) source = FileSafety.Child(source, segment);
         source = FileSafety.Child(source, name);
         var file = new FileInfo(source);
-        if (!file.Exists || file.LastWriteTimeUtc < start.UtcDateTime || file.LastWriteTimeUtc > end.UtcDateTime.AddSeconds(5)) return;
+        if (!file.Exists || file.LastWriteTimeUtc < start.UtcDateTime || file.LastWriteTimeUtc > end.UtcDateTime.AddSeconds(5)) return default;
         var text = ReadTail(source);
-        if (text.Length == 0) return;
+        if (text.Length == 0) return default;
         var lines = text.Split('\n').Where(line => line.Contains("guard_intervention=1", StringComparison.Ordinal)
             || line.Contains("crash: ", StringComparison.OrdinalIgnoreCase) || line.Contains("error", StringComparison.OrdinalIgnoreCase))
             .TakeLast(8).Select(CrashTriage.SanitizeLogLine).ToArray();
+        var flags = guard ? GuardFlags(text, pid, start, end) : default;
         TryPersist(receipt, new { File = name, InitialError = "SharingViolation", Recovered = true,
-            TailSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))), Lines = lines });
+            TailSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))), Lines = lines,
+            GuardScope = guard ? scope : null, GuardAssisted = flags.Assisted, GuardFault = flags.Fault });
+        return flags;
     }
 
     // The runner copies successful log collections as "<parent>-<name>".
@@ -276,17 +316,9 @@ internal static class ForgeExitEvidence
                 string tail;
                 try { tail = ReadTail(FileSafety.Child(parent, name)); }
                 catch (Exception err) when (Recoverable(err)) { return; }
-                foreach (var line in tail.Split('\n'))
-                {
-                    var fields = line.Split(' ', 3);
-                    if (fields.Length != 3 || fields[1] != $"pid={pid}" ||
-                        !DateTimeOffset.TryParse(fields[0], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var stamp)
-                        || stamp < start || stamp > end) continue;
-                    if (fields[2].Contains("guard_intervention=1") || fields[2].Contains("TerminateProcess(")) assisted = true;
-                    if (fields[2].Contains("teardown fault") || fields[2].Contains("unhandled fault") ||
-                        fields[2].StartsWith("passed on: exception", StringComparison.Ordinal) ||
-                        fields[2].StartsWith("passed on: severe fault", StringComparison.Ordinal)) fault = true;
-                }
+                var flags = GuardFlags(tail, pid, start, end);
+                assisted |= flags.Assisted;
+                fault |= flags.Fault;
             }
 
             // The retained copy can add evidence, never clear local or runner signals.
@@ -302,7 +334,12 @@ internal static class ForgeExitEvidence
                 var owner = FileSafety.Child(local, "Clonedivers");
                 ReadGuard(owner, "clean-exit.log");
                 ReadGuard(owner, "clean-exit.journal");
-                if (Text(result, "engineLogError", out var error)) RetryCollection(local, folder, error, start, end);
+                if (Text(result, "engineLogError", out var error))
+                {
+                    var retry = RetryCollection(local, folder, error, pid, start, end);
+                    assisted |= retry.Assisted;
+                    fault |= retry.Fault;
+                }
             }
         }
         catch (Exception error) when (Recoverable(error)) { }
