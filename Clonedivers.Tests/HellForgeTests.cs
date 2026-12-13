@@ -641,6 +641,28 @@ static class HellForgeTests
         File.WriteAllText(resultPath, """{"status":"observed","completedUtc":"2026-11-03T17:58:43Z","exitCode":1}""");
         check((await client.StatusAsync()).LastFailure?.Contains("code 1") == true,
             "observed runner completion still reports a nonzero game exit");
+        // A later folder can be created between the verified stop and triage.
+        // Diagnose the session returned by status, even if its sibling is newer.
+        var stoppedStatus = await client.StatusAsync();
+        var laterRun = Path.Combine(install, "logs", "sessions", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(laterRun);
+        File.WriteAllText(Path.Combine(laterRun, "result.json"),
+            """{"status":"observed","completedUtc":"2099-01-01T00:00:00Z","exitCode":0}""");
+        var firstTriage = CrashTriage.AnalyzeLastSession(install, stoppedStatus);
+        check(firstTriage.SessionId == Path.GetFileName(diagnosticRun) && firstTriage.ExitCode == 1,
+            "a newer completed session cannot replace the observed failure during triage");
+        foreach (var missingRun in new[] {
+            Path.Combine(install, "logs", "sessions", Guid.NewGuid().ToString("N")),
+            Path.Combine(area, Guid.NewGuid().ToString("N")) })
+        {
+            commands.LastRun = missingRun;
+            var noRecord = CrashTriage.AnalyzeLastSession(install, await client.StatusAsync());
+            check(noRecord.Kind == CrashKind.NoSession && noRecord.SessionId == null,
+                "unavailable or unrelated session evidence must not fall back to a sibling result");
+        }
+        commands.LastRun = diagnosticRun;
+        File.Delete(Path.Combine(laterRun, "result.json"));
+        Directory.Delete(laterRun);
         var gameLogFolder = Path.Combine(diagnosticRun, "game");
         Directory.CreateDirectory(gameLogFolder);
         var gameLog = Path.Combine(gameLogFolder, "modloader.log");
@@ -908,9 +930,52 @@ static class HellForgeTests
         var stops = commands.Calls.Count(c => c[0] == "stop");
         await client.EndSessionAsync();
         check(stops == commands.Calls.Count(c => c[0] == "stop"), "End session is harmless when this HellForge installation has no active session");
+        commands.Running = true;
+        check(await Reject(() => client.EndSessionAsync()) && commands.Running &&
+              commands.Calls.Count(c => c[0] == "stop") == stops,
+              "an active session with no identity never receives an unscoped stop");
+        commands.LastRun = Path.Combine(area, "logs", "sessions", Guid.NewGuid().ToString("N"));
+        check(await Reject(() => client.EndSessionAsync()) && commands.Running &&
+              commands.Calls.Count(c => c[0] == "stop") == stops,
+              "an active run outside this installation cannot be stopped");
+        var originalRun = Path.Combine(install, "logs", "sessions", Guid.NewGuid().ToString("N"));
+        var replacementRun = Path.Combine(install, "logs", "sessions", Guid.NewGuid().ToString("N"));
+        foreach (var replacement in new[] { replacementRun, null })
+        foreach (var failedRequest in new[] { false, true })
+        {
+            commands.Running = true;
+            commands.LastRun = originalRun;
+            commands.StopThrows = failedRequest;
+            commands.AfterStop = () => commands.LastRun = replacement;
+            var priorStops = commands.Calls.Count(c => c[0] == "stop");
+            check(await Reject(() => client.EndSessionAsync()) &&
+                  commands.Calls.Count(c => c[0] == "stop") == priorStops + 1 &&
+                  commands.Calls.Last(c => c[0] == "stop").SequenceEqual(new[] { "stop", "--run", originalRun }),
+                $"a different or missing completed run cannot verify the original cleanup (failed stop={failedRequest}, missing={replacement == null})");
+        }
+        commands.AfterStop = null;
+        commands.StopThrows = false;
+        commands.LastRun = originalRun;
+        var beforeReplacement = commands.Calls.Count(c => c[0] == "stop");
+        foreach (var active in new[] { false, true })
+        {
+            commands.Running = active;
+            commands.LastRun = replacementRun;
+            check(await Reject(() => client.EndSessionAndReadAsync(originalRun)) &&
+                  commands.Calls.Count(c => c[0] == "stop") == beforeReplacement,
+                $"a stale session button cannot stop or certify a replacement run (running={active})");
+        }
+        check(await Reject(() => client.EndSessionAndReadAsync(null)) && commands.Running &&
+              commands.Calls.Count(c => c[0] == "stop") == beforeReplacement,
+            "a button displayed without a session identity cannot stop a new session");
+        commands.LastRun = null;
+        check(await Reject(() => client.EndSessionAndReadAsync(originalRun)) && commands.Running &&
+              commands.Calls.Count(c => c[0] == "stop") == beforeReplacement,
+            "an active session with missing identity must be resolved before requesting a stop");
+        commands.LastRun = originalRun;
         commands.Running = true; commands.Ready = false; commands.Build = "different-build";
         await client.EndSessionAsync();
-        check(!commands.Running && commands.Calls.Last(c => c[0] == "stop").SequenceEqual(new[] { "stop" }),
+        check(!commands.Running && commands.Calls.Last(c => c[0] == "stop").SequenceEqual(new[] { "stop", "--run", originalRun }),
             "End session uses official stop and works during staged-copy readiness or build mismatch");
         commands.Ready = true; commands.Build = HellForgePack.SupportedBuild;
         commands.Running = true; commands.StopCompletes = false;
@@ -1781,6 +1846,7 @@ static class HellForgeTests
         public bool Ready = true, Running, Multiplayer = true;
         public bool StopCompletes = true, StopRestoresCopy = true;
         public bool StopThrows;
+        public Action? AfterStop;
         public bool CorruptChaosHash;
         public string? CorruptMod;
         public string StopAcknowledgement = "stopping";
@@ -1855,6 +1921,7 @@ static class HellForgeTests
                 case "play": result = new { @event = "started", runId = "fixture", pid = 123 }; break;
                 case "stop":
                     if (StopCompletes) { Running = false; Ready = StopRestoresCopy; }
+                    AfterStop?.Invoke();
                     if (StopThrows) throw new IOException("fixture stop race");
                     result = new { @event = StopAcknowledgement, run = "fixture" }; break;
                 default: throw new InvalidOperationException("Unexpected fake command: " + args[0]);

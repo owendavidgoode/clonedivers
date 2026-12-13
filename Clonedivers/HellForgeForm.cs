@@ -1150,26 +1150,29 @@ public sealed class HellForgeForm : Form
         }
         message.Text = "Checking the selected mode and asking HellForge to start…";
         var profile = await EnsureAccountAction(client, WorkToken);
-        if (preferences.IsRegular) await Task.Run(() => client.PlayRegularAsync(WorkToken, profile), WorkToken);
+        System.Text.Json.JsonElement started;
+        if (preferences.IsRegular) started = await Task.Run(() => client.PlayRegularAsync(WorkToken, profile), WorkToken);
         else
         {
             var verifying = true;
             Cancellable = true;
             var status = new Progress<string>(text => { if (!IsDisposed && working) message.Text = text; });
             var bytes = CreateByteProgress("Verifying Star Wars files", () => verifying);
-            try { await Task.Run(() => client.PlayAsync(preferences.Selection(), WorkToken, profile, status, bytes), WorkToken); }
+            try { started = await Task.Run(() => client.PlayAsync(preferences.Selection(), WorkToken, profile, status, bytes), WorkToken); }
             finally { verifying = false; Cancellable = false; progress.Style = ProgressBarStyle.Marquee; }
         }
+        if (lastStatus != null) lastStatus = lastStatus with { Running = true, GameLaunched = null, RunFolder = HellForgeClient.StartedRun(started) };
         awaitingGameWindow = !Game.IsRunning();
         message.Text = awaitingGameWindow ? ForgeTacticalCopy.LaunchingDetail : LaunchAcceptedMessage;
     });
-    async Task EndSessionAsync() => await OperationAsync(async () => {
+    // Capture the displayed session before waiting for an in-flight refresh.
+    Task EndSessionAsync() => EndSessionAsync(lastStatus?.RunFolder);
+    Task EndSessionAsync(string? displayedRun) => OperationAsync(async () => {
         awaitingGameWindow = false;
         state.Text = "Ending session…";
         launch.Text = "ENDING SESSION…";
         message.Text = "Asking HellForge to close the game and finish cleanup…";
-        await Client().EndSessionAsync(WorkToken);
-        lastStatus = await Client().StatusAsync(WorkToken);
+        lastStatus = await Client().EndSessionAndReadAsync(displayedRun, WorkToken);
         message.Text = "Your session ended and HellForge cleanup is complete.";
     });
     async Task SyncAccountAsync() => await OperationAsync(async () => {

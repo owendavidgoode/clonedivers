@@ -49,6 +49,22 @@ internal static class ForgeFlowRegressionTests
             connection.LastFailure = null; connection.LastNotice = "The last exit matches HellForge's documented quit-time crash."; await player.RefreshAsync();
             var notice = ForgePresentation.Resolve(player.State, connected: true, canLaunch: player.CanLaunch);
             check(notice.Action == ForgeAction.Launch && notice.Detail == connection.LastNotice, "last session notice remains visible with the ready Launch action");
+            connection.FailCleanup = false;
+            await player.LaunchAsync();
+            var original = connection.ActiveRunId;
+            check(player.OwnsSession && original.HasValue, "the launching client keeps its own session");
+            connection.ActiveRunId = null;
+            await player.RefreshAsync();
+            check(player.OwnsSession, "temporary missing run identity leaves cleanup available");
+            connection.ActiveRunId = Guid.NewGuid();
+            await player.RefreshAsync();
+            check(!player.OwnsSession && player.SessionActive,
+                "the Linux frontend relinquishes a replacement session without waiting for idle");
+            connection.ActiveRunId = original;
+            await player.RefreshAsync();
+            check(!player.OwnsSession, "a returning stale status cannot reclaim an unrelated session");
+            connection.Running = false;
+            await player.RefreshAsync();
             await player.DisposeAsync();
         }
         finally { Game.IsRunningCheck = wasRunning; }
@@ -58,6 +74,7 @@ internal static class ForgeFlowRegressionTests
     {
         internal ForgeAccountView Account = new(false, false, "Sync your account.");
         internal bool Running, FailCleanup;
+        internal Guid? ActiveRunId;
         internal int Imports, Managers, Selections;
         internal string? LastFailure, LastNotice;
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
@@ -66,12 +83,18 @@ internal static class ForgeFlowRegressionTests
             switch (args[0])
             {
                 case "player-status":
-                    result = new ForgePlayerState(new("/fixture", "0.5.0-beta", "25480438", true, true, Running, true, true, "observed", LastFailure, LastNotice),
-                        Account.Imported && !Running, "Fixture ready", Account, null); break;
+                    result = new {
+                        status = new HellForgeStatus("/fixture", "0.5.0-beta", "25480438", true, true, Running, true, true, "observed", LastFailure, LastNotice),
+                        ready = Account.Imported && !Running, detail = "Fixture ready", account = Account, mods = (object?)null,
+                        activeRunId = Running ? ActiveRunId : null
+                    }; break;
                 case "select-account": Selections++; break;
                 case "open-manager": Managers++; break;
                 case "account-import": Imports++; Account = new(true, true, "Imported"); break;
-                case "play": Running = true; result = new { @event = "started" }; break;
+                case "play":
+                    Running = true;
+                    ActiveRunId = Guid.NewGuid();
+                    result = new { @event = "started", run = $@"C:\HellForge\logs\sessions\{ActiveRunId:N}" }; break;
                 case "stop":
                     Running = false;
                     if (FailCleanup) { LastFailure = "sandboxCopyBackError: fixture copy-back failed"; throw new ForgeCommandException(LastFailure); }

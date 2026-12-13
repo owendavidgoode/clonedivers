@@ -265,7 +265,10 @@ internal sealed record ForgeAccountView(bool Captured, bool Imported, string Mes
 {
     internal bool NeedsFreshCapture => !Captured && !Imported && Message.Contains("fresh HD2 capture", StringComparison.OrdinalIgnoreCase);
 }
-internal sealed record ForgePlayerState(HellForgeStatus Status, bool Ready, string Detail, ForgeAccountView? Account, HellForgeMods? Mods);
+internal sealed record ForgePlayerState(HellForgeStatus Status, bool Ready, string Detail, ForgeAccountView? Account, HellForgeMods? Mods)
+{
+    public Guid? ActiveRunId { get; init; }
+}
 
 internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePreferences preferences, string? resolvedInstallRoot = null) : IAsyncDisposable
 {
@@ -275,6 +278,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     internal Action<string, string>? StaleCleanupLogger { get; init; }
     internal ForgePlayerState? State { get; private set; }
     internal bool OwnsSession { get; private set; }
+    Guid? ownedRunId;
     internal bool RequestedAccountSync { get; private set; }
     internal sealed record SyncRequest(bool SawAttempt);
     SyncRequest? syncRequest;
@@ -329,7 +333,13 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         {
             var json = await connection.RunAsync(["player-status"], ct);
             State = json.Deserialize<ForgePlayerState>(HellForgePack.Json) ?? throw new InvalidDataException("Missing player status.");
-            if (!State.Status.Running) OwnsSession = false;
+            // A replacement can start before we ever see an idle status.
+            // Older bridges may omit the ID. The bridge still checks each stop.
+            if (!State.Status.Running || (ownedRunId is { } ours && State.ActiveRunId is { } active && active != ours))
+            {
+                OwnsSession = false;
+                ownedRunId = null;
+            }
             if (!keepForegroundError) { Error = null; errorFromPoll = false; }
             var gameRunning = RequestedAccountSync && Game.IsRunning();
             if (RequestedAccountSync && syncRequest is { } request &&
@@ -383,6 +393,8 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         var result = await connection.RunAsync(["play", "--profile", "default"], ct);
         if (result.GetProperty("event").GetString() != "started") throw new InvalidDataException("Forge did not acknowledge starting a session.");
         OwnsSession = true; // keep End session available if the following refresh fails
+        ownedRunId = result.TryGetProperty("run", out var run) && run.ValueKind == JsonValueKind.String
+            ? HellForgeStatus.RunId(run.GetString()) : null;
         if (OperatingSystem.IsLinux() && ResolvedInstallRoot is { Length: > 0 } install &&
             connection.InstanceId is { Length: > 0 } instance && result.TryGetProperty("run", out var launched) &&
             launched.ValueKind == JsonValueKind.String &&
@@ -398,7 +410,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         {
         if (!OwnsSession) throw new InvalidOperationException("End this session using the launcher that started it.");
         await connection.RunAsync(["stop"], ct);
-        OwnsSession = false; State = null;
+        OwnsSession = false; ownedRunId = null; State = null;
         await RefreshAsync(ct);
         }
         catch (Exception error)

@@ -122,7 +122,7 @@ var fake = new Fake(); var output = new StringWriter();
 await new BridgeSession(fake.Execute).ServeAsync(new StringReader(Request(1, "play", "--profile", "default") + Request(2, "mods") + Request(3, "stop")), output);
 var replies = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonDocument.Parse(line)).ToArray();
 Check(replies.Length == 3 && replies.All(r => r.RootElement.GetProperty("ok").GetBoolean()), "persistent proxy serves launch, status and stop in one namespace lifetime");
-Check(fake.Calls.Any(c => c.SequenceEqual(new[] { "stop", "--run", Fake.Run })) && !fake.Running,
+Check(fake.Calls.Any(c => c.SequenceEqual(new[] { "stop", "--run", fake.Run })) && !fake.Running,
     "stop targets the acknowledged run and waits through official cleanup");
 
 fake = new Fake { StatusesUntilEnded = 2 }; output = new StringWriter();
@@ -150,7 +150,7 @@ Check(output.ToString().Contains("\"id\":2,\"ok\":false") && output.ToString().C
 
 fake = new Fake(); output = new StringWriter();
 await new BridgeSession(fake.Execute).ServeAsync(new StringReader(Request(1, "play", "--profile", "default")), output);
-Check(!fake.Running && fake.Calls.Last()[0] == "status" && fake.Calls.Any(c => c.SequenceEqual(new[] { "stop", "--run", Fake.Run })), "frontend EOF cleans up its owned session using official stop");
+Check(!fake.Running && fake.Calls.Last()[0] == "status" && fake.Calls.Any(c => c.SequenceEqual(new[] { "stop", "--run", fake.Run })), "frontend EOF cleans up its owned session using official stop");
 
 fake = new Fake { IsolationAfterPlay = "other-engine" }; output = new StringWriter();
 await new BridgeSession(fake.Execute).ServeAsync(new StringReader(Request(1, "play", "--profile", "default") + Request(2, "stop")), output);
@@ -455,7 +455,7 @@ sealed class FakeConnection : IForgeConnection
 
 sealed class Fake : IHellForgeCommands
 {
-    internal const string Run = @"C:\HellForge\logs\sessions\12345678901234567890123456789012";
+    internal string Run => Path.Combine(Root, "logs", "sessions", "12345678901234567890123456789012");
     internal bool Running;
     internal int StatusesUntilEnded; // official stop returns at once; the runner ends after this many status polls
     internal string LastStatus = "observed";

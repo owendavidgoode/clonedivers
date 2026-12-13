@@ -1324,10 +1324,11 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         var profile = lastAccount?.Imported != true && CanPlayWithoutSync
             ? await client.EnsureStarterOrImportedAccountAsync(ct)
             : await HellForgeForm.EnsureAccountAction(client, ct);
+        System.Text.Json.JsonElement started;
         if (preferences.IsRegular)
         {
             SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
-            await Task.Run(() => client.PlayRegularAsync(ct, profile), ct);
+            started = await Task.Run(() => client.PlayRegularAsync(ct, profile), ct);
         }
         else
         {
@@ -1345,11 +1346,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 else
                     SetProgress(new(msg, null, IsIndeterminate: true, CanCancel: false));
             });
-            await Task.Run(() => client.PlayAsync(preferences.Selection(), ct, profile, statusReport, bytes), ct);
+            started = await Task.Run(() => client.PlayAsync(preferences.Selection(), ct, profile, statusReport, bytes), ct);
         }
 
         var launchedNow = IsGameProcessRunning();
-        lastStatus = lastStatus != null ? lastStatus with { Running = true, GameLaunched = launchedNow ? true : null } : null;
+        lastStatus = lastStatus != null ? lastStatus with { Running = true, GameLaunched = launchedNow ? true : null,
+            RunFolder = HellForgeClient.StartedRun(started) } : null;
         gameProcessObserved = launchedNow;
         homeTimer.Interval = launchedNow ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(1500);
         sessionWasActive = true;
@@ -1358,7 +1360,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         toastNotice = null;
     }
 
-    async Task EndSessionAsync() => await RunWorkAsync(async ct =>
+    // Capture the displayed session before waiting for an in-flight refresh.
+    Task EndSessionAsync() => EndSessionAsync(lastStatus?.RunFolder);
+    Task EndSessionAsync(string? displayedRun) => RunWorkAsync(async ct =>
     {
         var root = preferences.InstallRoot!;
         bool cancellingLaunch = lastStatus?.Running == true && !gameProcessObserved;
@@ -1366,8 +1370,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             cancellingLaunch ? "Stopping staging and completing sandbox cleanup…" : "Closing game and completing sandbox cleanup…",
             IsIndeterminate: true, CanCancel: false));
         var client = CreateClient(root);
-        await client.EndSessionAsync(ct);
-        var afterStatus = await Task.Run(() => client.StatusAsync(ct), ct);
+        var afterStatus = await client.EndSessionAndReadAsync(displayedRun, ct);
         if (disposed || ct.IsCancellationRequested || root != preferences.InstallRoot) return;
         await HandleSessionEndedAsync(root, afterStatus, ct);
         if (disposed || ct.IsCancellationRequested || root != preferences.InstallRoot) return;

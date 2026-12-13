@@ -10,6 +10,12 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
     internal const string Build = "25480438";
     string? ownedRun;
 
+    static StringComparison RunComparison =>
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    static string? SessionRun(JsonElement session) =>
+        session.TryGetProperty("lastRun", out var path) && path.ValueKind == JsonValueKind.String ? path.GetString() : null;
+
     internal async Task ServeAsync(TextReader input, TextWriter output, CancellationToken ct = default)
     {
         try
@@ -34,9 +40,16 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
                         var running = status.GetProperty("session").GetProperty("running").GetBoolean();
                         if (args[0] == "stop")
                         {
+                            var session = status.GetProperty("session");
+                            var current = SessionRun(session);
+                            if (ownedRun != null && (!running || !string.IsNullOrWhiteSpace(current)) &&
+                                !string.Equals(current, ownedRun, RunComparison))
+                            {
+                                ownedRun = null;
+                                if (!running) throw new InvalidOperationException("Forge could not confirm cleanup for the original session. Check Session details before retrying.");
+                            }
                             if (!running) { ownedRun = null; RequireCompletedCleanup(status); reply = new { id, ok = true, result = new { @event = "already-stopped" } }; await WriteAsync(output, reply, ct); continue; }
-                            var current = status.GetProperty("session").GetProperty("lastRun").GetString();
-                            if (ownedRun == null || !string.Equals(current, ownedRun, StringComparison.OrdinalIgnoreCase))
+                            if (ownedRun == null || !string.Equals(current, ownedRun, RunComparison))
                                 throw new InvalidOperationException("This bridge does not own the running session. End it in the launcher that started it.");
                             reply = new { id, ok = true, result = await StopOwnedAsync(ownedRun, ct) }; await WriteAsync(output, reply, ct); continue;
                         }
@@ -71,7 +84,7 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
                 var status = await execute(["status"], cleanup.Token);
                 var session = status.GetProperty("session");
                 if (session.GetProperty("running").GetBoolean() &&
-                    string.Equals(session.GetProperty("lastRun").GetString(), ownedRun, StringComparison.OrdinalIgnoreCase))
+                    string.Equals(SessionRun(session), ownedRun, RunComparison))
                     await StopOwnedAsync(ownedRun, cleanup.Token);
             }
         }
@@ -87,7 +100,21 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
         if ((await execute(["stop", "--run", run], ct)).GetProperty("event").GetString() != "stopping")
             throw new InvalidDataException("Official CLI did not acknowledge the stop request.");
         var status = await HellForgeClient.WaitForCleanupAsync(token => execute(["status"], token),
-            s => s.GetProperty("session").GetProperty("running").GetBoolean(), StopWait, StopPoll,
+            s =>
+            {
+                var observed = s.GetProperty("session");
+                var running = observed.GetProperty("running").GetBoolean();
+                var current = SessionRun(observed);
+                // A live runner can briefly omit its path. Keep the existing
+                // deadline for that case, but never certify a different run.
+                if (string.IsNullOrWhiteSpace(current) && running) return true;
+                if (!string.Equals(current, run, RunComparison))
+                {
+                    ownedRun = null;
+                    throw new InvalidOperationException("Forge could not confirm cleanup for the original session. Check Session details before retrying.");
+                }
+                return running;
+            }, StopWait, StopPoll,
             "HellForge accepted End session. The wait timed out before the launcher could confirm whether cleanup is still running. Keep the launcher open and retry End session. Do not repair an active game.", ct);
         ownedRun = null;
         var session = status.GetProperty("session");
@@ -99,7 +126,7 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
     static void RequireCompletedCleanup(JsonElement status)
     {
         var session = status.GetProperty("session");
-        var run = session.TryGetProperty("lastRun", out var folder) && folder.ValueKind == JsonValueKind.String ? folder.GetString() : null;
+        var run = SessionRun(session);
         var last = session.TryGetProperty("lastStatus", out var text) && text.ValueKind == JsonValueKind.String ? text.GetString() : null;
         var failure = session.TryGetProperty("lastFailure", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null;
         failure ??= CompletedCleanupProblem(status.GetProperty("install").GetString()!, run);

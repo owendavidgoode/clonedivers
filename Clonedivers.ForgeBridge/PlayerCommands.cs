@@ -168,6 +168,7 @@ internal sealed class PlayerCommands
         // or while HellForge has swapped game/bin/steam_api64.dll for session SDK shims (unless cleanup already reported a restore failure).
         if (status.Running || (status.LastFailure == null && HellForgeAccount.SessionShimsActive(root, UtcNow())))
             return JsonSerializer.SerializeToElement(new { status, ready = false,
+                activeRunId = status.Running ? HellForgeStatus.RunId(status.RunFolder) : null,
                 detail = status.Running ? "Session running. End session waits for official cleanup." : "Session starting. Waiting for HellForge to launch the game.",
                 account = (object?)null, mods = (object?)null });
         var catalog = await client.ModsAsync(ct);

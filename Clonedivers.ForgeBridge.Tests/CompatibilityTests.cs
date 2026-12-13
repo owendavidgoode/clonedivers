@@ -70,14 +70,16 @@ internal static class CompatibilityTests
     }
     sealed class Commands(string root) : IHellForgeCommands
     {
+        readonly string run = Path.Combine(root, "logs", "sessions", Guid.NewGuid().ToString("N"));
         internal bool Running;
         internal List<string> Calls = [];
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested(); Calls.Add(args[0]);
-            if (args[0] == "stop") { Running = false; return Task.FromResult(JsonSerializer.SerializeToElement(new { @event = "stopping" })); }
+            if (args[0] == "stop" && args.SequenceEqual(new[] { "stop", "--run", run })) { Running = false; return Task.FromResult(JsonSerializer.SerializeToElement(new { @event = "stopping" })); }
             if (args[0] != "status") throw new Exception("Unexpected mutation in compatibility fixture: " + args[0]);
-            var status = Status(root); status["engine"] = "0.1.42"; status["session"]!["running"] = Running; status["ready"]!["gameCopy"] = !Running;
+            var status = Status(root); status["engine"] = "0.1.42"; status["session"]!["running"] = Running;
+            status["session"]!["lastRun"] = run; status["ready"]!["gameCopy"] = !Running;
             return Task.FromResult(Element(status));
         }
     }

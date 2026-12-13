@@ -105,7 +105,7 @@ public static class CrashTriage
         var statusHints = string.Join("\n", new[] { status?.LastFailure, status?.LastNotice, status?.CompatibilityProblem }
             .Where(s => !string.IsNullOrWhiteSpace(s)));
 
-        var sessionDir = FindLatestSessionDirectory(installRoot);
+        var sessionDir = FindSessionDirectory(installRoot, status?.RunFolder);
         // A startup prerequisite notice is useful when no session evidence exists yet.
         if (sessionDir == null && MissingPastaPattern.IsMatch(statusHints))
         {
@@ -339,7 +339,7 @@ public static class CrashTriage
         return sawQuitOffset;
     }
 
-    static string? FindLatestSessionDirectory(string? installRoot)
+    static string? FindSessionDirectory(string? installRoot, string? reportedRun)
     {
         if (string.IsNullOrWhiteSpace(installRoot)) return null;
         try
@@ -351,6 +351,18 @@ public static class CrashTriage
             FileSafety.RejectLink(logs);
             FileSafety.RejectLink(sessions);
             if (!Directory.Exists(sessions)) return null;
+
+            // An explicit session is authoritative. Never substitute a newer
+            // folder if that run has gone missing or belongs elsewhere.
+            if (!string.IsNullOrWhiteSpace(reportedRun))
+            {
+                if (!Path.IsPathFullyQualified(reportedRun)) return null;
+                var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(reportedRun));
+                if (!string.Equals(Path.GetDirectoryName(folder), sessions, PlatformPaths.Comparison) ||
+                    !Guid.TryParseExact(Path.GetFileName(folder), "N", out _)) return null;
+                FileSafety.RejectLink(folder);
+                return Directory.Exists(folder) ? folder : null;
+            }
 
             string? bestFolder = null;
             DateTimeOffset bestStamp = DateTimeOffset.MinValue;

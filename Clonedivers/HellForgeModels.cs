@@ -203,7 +203,20 @@ public static class HellForgeRelease
 public sealed record HellForgeStatus(string Root, string Version, string Build, bool GameCopyReady, bool RunnerReady,
     bool Running, bool Multiplayer, bool LocalBackend, string? LastStatus, string? LastFailure, string? LastNotice = null, string? RecoveryProblem = null, string? CompatibilityProblem = null,
     string? Engine = null, int? ModSdk = null, bool HasRun = true, bool? GameLaunched = null, string? GalacticWar = null,
-    bool? SteamUdp = null);
+    bool? SteamUdp = null)
+{
+    // Used by the local End session action. Keep the absolute path out
+    // of the public status object sent to the launcher UI.
+    internal string? RunFolder { get; init; }
+
+    // The bridge runs on Windows even when the receiving client runs on Linux.
+    internal static Guid? RunId(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return null;
+        var leaf = Path.GetFileName(folder.TrimEnd('/', '\\').Replace('\\', '/'));
+        return Guid.TryParseExact(leaf, "N", out var id) ? id : null;
+    }
+}
 public sealed record HellForgeOption(string Name, bool On);
 public sealed record HellForgeMod(string Id, string Name, bool Enabled, string Folder, string[] Tags, string Version = "", HellForgeOption[]? Options = null, string? Archive = null);
 public sealed record HellForgeMods(List<HellForgeMod> Mods, string[] Problems, string? Code, string? HostingProblem = null);

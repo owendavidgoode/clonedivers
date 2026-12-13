@@ -55,7 +55,7 @@ internal static class CleanupFlowTests
         check(bridge.Cancelled && bridge.Finished && !replies[1].GetProperty("ok").GetBoolean() &&
             replies[1].GetProperty("error").GetString()!.Contains("cleanup is still running") &&
             replies[2].GetProperty("result").GetProperty("event").GetString() == "ended" &&
-            bridge.Cli.Calls.Count(a => a.SequenceEqual(new[] { "stop", "--run", Fake.Run })) == 2,
+            bridge.Cli.Calls.Count(a => a.SequenceEqual(new[] { "stop", "--run", bridge.Cli.Run })) == 2,
             "Bridge cleanup deadline interrupts the poll, retains ownership and permits an explicit retry");
 
         // A normal status reply still saying "running" must not buy another poll
@@ -82,6 +82,48 @@ internal static class CleanupFlowTests
     internal static async Task Run(Action<bool, string> check)
     {
         await Deadlines(check);
+        // The next session can start and finish between stop acknowledgement
+        // and the first status poll. A later result cannot certify this run.
+        foreach (var state in new[] { "ended", "running", "unidentified", "transient", "before-ended", "before-unidentified", "before-original" })
+        {
+            var cli = new Fake { Root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")) };
+            int stops = 0, polls = 0;
+            bool beforeStop = state.StartsWith("before-", StringComparison.Ordinal);
+            async Task<JsonElement> Execute(IReadOnlyList<string> args, CancellationToken ct)
+            {
+                if (args[0] == "stop") ++stops;
+                if (args[0] == "status" && (stops > 0 || beforeStop && cli.Running))
+                {
+                    ++polls;
+                    var replacement = state == "transient" ? (polls == 1 ? null : cli.Run) :
+                        state == "before-original" ? cli.Run : state is "unidentified" or "before-unidentified" ? null :
+                        Path.Combine(cli.Root, "logs", "sessions", Guid.NewGuid().ToString("N"));
+                    return JsonSerializer.SerializeToElement(new {
+                        install = cli.Root, ready = new { gameCopy = true },
+                        session = new { running = (state is "running" or "transient") && polls == 1, lastRun = replacement, lastStatus = "observed" }
+                    });
+                }
+                return await cli.Execute(args, ct);
+            }
+            var output = new StringWriter();
+            await new BridgeSession(Execute) { StopPoll = TimeSpan.FromMilliseconds(1) }.ServeAsync(
+                new StringReader("{\"id\":1,\"args\":[\"play\",\"--profile\",\"default\"]}\n{\"id\":2,\"args\":[\"stop\"]}\n"), output);
+            var response = JsonSerializer.Deserialize<JsonElement>(output.ToString().Split('\n')[1]);
+            if (state == "before-original")
+            {
+                check(response.GetProperty("ok").GetBoolean() && stops == 0 && polls == 1,
+                    "a completed original run is recognized when the game ends before the stop request");
+                continue;
+            }
+            if (state == "transient")
+            {
+                check(response.GetProperty("ok").GetBoolean() && stops == 1 && polls == 2,
+                    "temporary missing path while running waits for the original completed session");
+                continue;
+            }
+            check(!response.GetProperty("ok").GetBoolean() && response.GetProperty("error").GetString()!.Contains("confirm cleanup") &&
+                stops == (beforeStop ? 0 : 1) && polls == 1, "unrelated or unidentified status cannot certify cleanup or extend the stop wait: " + state);
+        }
         var root = Path.Combine(Path.GetTempPath(), "bridge-cleanup-flow-" + Guid.NewGuid().ToString("N"));
         var run = Path.Combine(root, "logs", "sessions", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(run);
         try

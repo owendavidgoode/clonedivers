@@ -535,7 +535,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             HasRun: !string.IsNullOrWhiteSpace(lastRun) || !string.IsNullOrWhiteSpace(lastStatus), GameLaunched: gameLaunched,
             GalacticWar: OptionalText(settings, "war"),
             SteamUdp: settings.TryGetProperty("steamUdp", out var steamUdp) && steamUdp.ValueKind is JsonValueKind.True or JsonValueKind.False
-                ? steamUdp.GetBoolean() : null);
+                ? steamUdp.GetBoolean() : null) { RunFolder = lastRun };
     }
 
     (string? Failure, string? Notice) CompletedGameDiagnostic(string? run, string build)
@@ -545,7 +545,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         {
             var sessions = Path.Combine(Root, "logs", "sessions");
             var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(run));
-            if (!string.Equals(Path.GetDirectoryName(folder), sessions, StringComparison.OrdinalIgnoreCase) ||
+            if (!string.Equals(Path.GetDirectoryName(folder), sessions, RecoveryPathComparison) ||
                 !Guid.TryParseExact(Path.GetFileName(folder), "N", out _)) return (null, null);
             var path = Path.Combine(folder, "result.json");
             foreach (var entry in new[] { Root, Path.Combine(Root, "logs"), sessions, folder, path }) FileSafety.RejectLink(entry);
@@ -775,28 +775,60 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         if (status.Build != HellForgePack.SupportedBuild) throw new InvalidDataException("HellForge and the pack target different game builds.");
     }
 
-    public async Task EndSessionAsync(CancellationToken ct = default, TimeSpan? wait = null)
+    internal static string? StartedRun(JsonElement started) => OptionalText(started, "run");
+
+    public Task EndSessionAsync(CancellationToken ct = default, TimeSpan? wait = null) =>
+        EndSessionCoreAsync(null, ct, wait);
+
+    // The launcher button belongs to the session in the displayed status.
+    // A status refresh cannot safely supply a missing identity retroactively.
+    internal Task<HellForgeStatus> EndSessionAndReadAsync(string? displayedRun, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(displayedRun))
+            throw new InvalidOperationException("Refresh Session details to identify the session before ending it.");
+        return EndSessionCoreAsync(displayedRun, ct, null);
+    }
+
+    async Task<HellForgeStatus> EndSessionCoreAsync(string? displayedRun, CancellationToken ct, TimeSpan? wait)
     {
         var limit = wait ?? TimeSpan.FromSeconds(45);
         if (limit < TimeSpan.Zero || limit > TimeSpan.FromMinutes(2)) throw new ArgumentOutOfRangeException(nameof(wait));
         var status = await StatusAsync(ct);
-        // Never stop an unrelated Steam game, and allow recovery while the copy is staged or the build has changed.
-        // A session that ended before this request still has its cleanup checked before it is reported complete.
-        if (!status.Running) { RequireCompletedCleanup(status); return; }
+        var run = displayedRun ?? status.RunFolder;
+
+        // Keep cleanup available through readiness or build changes. Never
+        // send an unscoped stop or report a substitute session's result.
+        bool StillRunning(HellForgeStatus current)
+        {
+            if (current.Running && string.IsNullOrWhiteSpace(current.RunFolder)) return true;
+            if (!string.Equals(current.RunFolder, run, RecoveryPathComparison))
+                throw new InvalidOperationException("The session changed. Check Session details before trying again.");
+            return current.Running;
+        }
+
+        if (!StillRunning(status)) { RequireCompletedCleanup(status); return status; }
+        if (string.IsNullOrWhiteSpace(status.RunFolder) || string.IsNullOrWhiteSpace(run))
+            throw new InvalidOperationException("HellForge has not identified the active session. Refresh Session details and try again.");
+        var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(run));
+        if (!Path.IsPathFullyQualified(run) || HellForgeStatus.RunId(run) == null ||
+            !string.Equals(Path.GetDirectoryName(folder), Path.Combine(Root, "logs", "sessions"), RecoveryPathComparison))
+            throw new InvalidOperationException("HellForge reported a session outside this installation. Check Session details.");
         JsonElement response;
-        try { response = await commands.RunAsync(["stop"], ct); }
+        try { response = await commands.RunAsync(["stop", "--run", run], ct); }
         catch (IOException)
         {
-            // The game can finish quitting between status and the official stop request.
+            // Only the same session ending between status and stop can
+            // turn a transport failure into a verified cleanup.
             status = await StatusAsync(ct);
-            if (status.Running) throw;
+            if (StillRunning(status)) throw;
             RequireCompletedCleanup(status);
-            return;
+            return status;
         }
         if (OptionalText(response, "event") != "stopping") throw new InvalidDataException("HellForge did not acknowledge the stop request.");
-        status = await WaitForCleanupAsync(StatusAsync, s => s.Running, limit, TimeSpan.FromMilliseconds(250),
+        status = await WaitForCleanupAsync(StatusAsync, StillRunning, limit, TimeSpan.FromMilliseconds(250),
             "HellForge accepted End session. The wait timed out before the launcher could confirm whether cleanup is still running. Keep the launcher open and check Session details. Do not repair an active game.", ct);
         RequireCompletedCleanup(status);
+        return status;
     }
 
     // The independent CLI timeout can exceed the entire cleanup budget. Cancel the status
