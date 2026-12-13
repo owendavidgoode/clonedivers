@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9151145 &&
-            SquadFingerprint.Compute(catalog) == "r23-c1b6",
-            "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-c1b6");
+        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9151594 &&
+            SquadFingerprint.Compute(catalog) == "r23-4b23",
+            "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-4b23");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)),
@@ -86,11 +86,11 @@ internal static class GameplayInstallTests
             swLoc.ContentHash == "6750baea0fb54373ff0eed697eb2cc6b476d2886c573d2863aa2dbddd6376319" &&
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.17.zip",
             "Star Wars Localization Bridge is optional with the exact 0.2.17 Empire support, intro and extraction radio captions, Death Star and Gonk Droid pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.90" && chaos.Bytes == 301939 &&
-            chaos.Sha256 == "2155dc85a79e8995f3a367eda0c1e12359a3ed3ad4544d272a0b7d276f33b855" &&
-            chaos.ContentHash == "0bed542004b3e216462eb437eb35da9678219cd8a8969db87535d9e951d2a97c" &&
-            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.90.zip",
-            "Chaos Invasions is optional with the exact 0.5.90 physical reinforcement delivery pins");
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.91" && chaos.Bytes == 302388 &&
+            chaos.Sha256 == "7ecd04996fffe5a714a5ced7c35892feb1ae3a26e31fac3b383452ac491debdf" &&
+            chaos.ContentHash == "18fb835494ead7a1e6b024b4019727eaf37476308e3c5860ccd3b314c03d9a43" &&
+            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.91.zip",
+            "Chaos Invasions is optional with the exact 0.5.91 physical reinforcement delivery pins");
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.18" && corpseCleanup.Bytes == 106595 &&
             corpseCleanup.Sha256 == "b8ab9b73aa232fcf5bf3d5e25cf5e5de912b354aa069b95440370cbebac104cf" &&
             corpseCleanup.ContentHash == "cf414f53f1fe17a41f8d40b9293ee75e2a7c1a8c79ce62df2937f301b76a6bb4" &&
@@ -232,7 +232,7 @@ internal static class GameplayInstallTests
             (HellForgePreset.StarWarsLocalization, new[] { "0.2.9", "0.2.11", "0.2.12", "0.2.13", "0.2.14", "0.2.15", "0.2.16" }, "0.2.10"),
             (HellForgePreset.EmpireLegoYoda, new[] { "0.2.4", "0.2.5", "0.2.6", "0.2.7" }, "0.2.99"),
             (HellForgePreset.DedicatedMeleeSlot, new[] { "1.5.2-clonedivers.11", "1.5.2-clonedivers.12", "1.5.2-clonedivers.13", "1.5.2-clonedivers.14" }, "1.5.2-clonedivers.99"),
-            (HellForgePreset.ChaosInvasions, new[] { "0.5.66", "0.5.74", "0.5.75", "0.5.76", "0.5.77", "0.5.78", "0.5.79", "0.5.80", "0.5.81", "0.5.82", "0.5.83", "0.5.84", "0.5.85", "0.5.86", "0.5.87", "0.5.88", "0.5.89" }, "0.5.73")
+            (HellForgePreset.ChaosInvasions, new[] { "0.5.66", "0.5.74", "0.5.75", "0.5.76", "0.5.77", "0.5.78", "0.5.79", "0.5.80", "0.5.81", "0.5.82", "0.5.83", "0.5.84", "0.5.85", "0.5.86", "0.5.87", "0.5.88", "0.5.89", "0.5.90" }, "0.5.73")
         })
         {
             var artifact = HellForgeGameplayCatalog.Pinned.Artifacts.Single(item => item.Id == id);

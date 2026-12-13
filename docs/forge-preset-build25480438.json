@@ -225,14 +225,14 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.90",
-      "ArchiveSha256": "2155dc85a79e8995f3a367eda0c1e12359a3ed3ad4544d272a0b7d276f33b855",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.90.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.90, gameplay true)",
-      "NativeContentHash": "0bed542004b3e216462eb437eb35da9678219cd8a8969db87535d9e951d2a97c",
+      "Version": "0.5.91",
+      "ArchiveSha256": "7ecd04996fffe5a714a5ced7c35892feb1ae3a26e31fac3b383452ac491debdf",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.91.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.91, gameplay true)",
+      "NativeContentHash": "18fb835494ead7a1e6b024b4019727eaf37476308e3c5860ccd3b314c03d9a43",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Retire transport receipts across respawn grace, commit inflight cache hashes on dispatch and admit tier-11 solo D12 foreign spare escorts (0.5.90, gameplay true)"
+      "ChangeSummary": "Project promoted Bug virtual marches onto playable terrain, retire transport receipts across respawn grace and admit tier-11 solo D12 foreign spare escorts (0.5.91, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -452,7 +452,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,151,145 B, r23-c1b6). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,151,594 B, r23-4b23). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
