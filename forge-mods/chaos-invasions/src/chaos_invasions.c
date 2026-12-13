@@ -2638,8 +2638,9 @@ static int OriginalVariantKnown(int faction,unsigned slot);
 /* One cache snapshot for an ordinary mixed formation, never permission to
  * spawn. Prefer the faction's already available private species when the
  * alias ceiling is full. No saved state crosses a draw or a mission. */
-static unsigned ChaosD12AvailableRows(int faction, int diff)
+static unsigned ChaosD12AvailableRowsEx(int faction, int diff, int* saturated)
 {
+    if (saturated) *saturated = 0;
     if (diff != 12 || faction < 0 || faction >= CHAOS_FACTIONS || !g_owned_alias.enabled ||
         g_owned_alias.blocked || g_owned_alias.ambiguous || !g_faction_resident[faction]) return 0;
     uintptr_t game = GameBase(NULL);
@@ -2661,11 +2662,17 @@ static unsigned ChaosD12AvailableRows(int faction, int diff)
             if (g_owned_alias.resources[row*3u+faction]==item->hash) ready |= 1u<<row;
     }
     if (used < CHAOS_ENEMY_CACHE64_ALIAS_SOFT_CAP) return 0;
+    if (saturated) *saturated = 1;
     for (unsigned row=0; row<CHAOS_CURATED_PER_FACTION; ++row) {
         if (ChaosEnemyCache64TableContains(hashes,g_owned_alias.resources[row*3u+faction]))
             ready |= 1u<<row;
     }
     return ready;
+}
+
+static unsigned ChaosD12AvailableRows(int faction, int diff)
+{
+    return ChaosD12AvailableRowsEx(faction,diff,NULL);
 }
 
 static void PickRoleArrayAndRowsMasked(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn, unsigned available, int* ordinary)
@@ -4207,12 +4214,12 @@ static int ChaosEnqueueSpecificDiegeticJobs(int faction, const int* row_slots, i
 
 /* Keep raw cargo choices alongside optional private escort choices.
  * A cache hint must never change mountability, hull count or manifest. */
-static int ChaosPickPlatoonCandidates(int faction, int diff, int count, int out_rows[32], int* ordinary)
+static int ChaosPickPlatoonCandidatesMasked(int faction, int diff, int count, int out_rows[32],
+                                           int* ordinary, unsigned available)
 {
     if (count <= 0) return 0;
     if (count > 32) count = 32;
     int total = 0;
-    unsigned available = ChaosD12AvailableRows(faction,diff);
     for (int base = 0; base < count; base += 6) {
         int batch = (count - base < 6) ? (count - base) : 6;
         uint32_t roles[6] = {0};
@@ -4223,6 +4230,29 @@ static int ChaosPickPlatoonCandidates(int faction, int diff, int count, int out_
         }
     }
     return total;
+}
+
+static int ChaosPickPlatoonCandidates(int faction, int diff, int count, int out_rows[32], int* ordinary)
+{
+    if (count <= 0) return 0;
+    return ChaosPickPlatoonCandidatesMasked(faction,diff,count,out_rows,ordinary,ChaosD12AvailableRows(faction,diff));
+}
+
+/* Use the same single draw-time snapshot as other formations. Only defer an
+ * entirely cold discretionary factory group. Mixed groups and the separately
+ * budgeted originals still go through the normal per-job drain checks. */
+static int ChaosPickBotFactoryRows(int count, int out_rows[32])
+{
+    int saturated;
+    unsigned ready = ChaosD12AvailableRowsEx(CHAOS_BOTS,12,&saturated);
+    int n = ChaosPickPlatoonCandidatesMasked(CHAOS_BOTS,12,count,out_rows,NULL,ready);
+    if (!saturated) return n;
+    for (int i=0; i<n; ++i) {
+        unsigned row = (unsigned)out_rows[i];
+        if (row >= CHAOS_CURATED_PER_FACTION || !g_owned_alias.resources[3u*row+CHAOS_BOTS] ||
+            (ready & (1u<<row)) || OriginalVariantKnown(CHAOS_BOTS,row)) return n;
+    }
+    return 0;
 }
 
 static int ChaosPickPlatoonRows(int faction, int diff, int count, int out_rows[32])
@@ -5025,7 +5055,13 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             }
             if (admitted <= 0) return 0;
             int picked_rows[32] = {0};
-            int picked_cnt = explicit_rows ? admitted : ChaosPickPlatoonRows(faction, diff, admitted, picked_rows);
+            const int factory_surge = native_bot_fallback && surge_epoch && g_host_opts.loaded_from_file &&
+                (g_host_opts.chaos_intensity == CD_CHAOS_CLONE_WARS ||
+                 g_host_opts.theater_preset == CD_THEATER_CLONE_WARS);
+            int picked_cnt = explicit_rows ? admitted :
+                             factory_surge ? ChaosPickBotFactoryRows(admitted,picked_rows) :
+                             ChaosPickPlatoonRows(faction, diff, admitted, picked_rows);
+            if (factory_surge && (!picked_cnt || !D12OwnedScope(gbase) || surge_epoch != g_mission_epoch)) return 0;
             if (explicit_rows) {
                 for (int k = 0; k < admitted && k < 32; ++k) picked_rows[k] = explicit_rows[k];
             }

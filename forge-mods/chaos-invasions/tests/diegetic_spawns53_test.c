@@ -1407,6 +1407,89 @@ static void TestSoloBotOutpost78(void)
     hf = saved;
 }
 
+static void TestSoloBotOutpostCache(void)
+{
+    const HfApi* saved = hf;
+    uintptr_t game = (uintptr_t)g_arena_game, director = (uintptr_t)g_director_mem;
+    float players[1][3] = {{100,200,10}}, anchor[3] = {240,200,10};
+    int rows[5] = {0,1,2,3,4};
+    uint64_t table[64] = {0};
+    for (int c=0; c<=11; ++c) {
+        D12Setup38(0);
+        g_native_faction = CHAOS_BOTS;
+        g_host_opts.loaded_from_file = 1;
+        g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+        if (c==10) g_host_opts.loaded_from_file=0;
+        if (c==11) {
+            g_host_opts.chaos_intensity=CD_CHAOS_ULTRAKILL;
+            g_host_opts.theater_preset=CD_THEATER_LEVEL12_ULTRAKILL;
+        }
+        clock_state.age = 400.0;
+        g_last_faction_diegetic_age[CHAOS_BOTS] = -1000.0;
+        SeedEntityWithTransform53(3u,6101u,0x4FB8EB356AC8553EULL,240,200,10);
+        g_em_snap.valid = 0;
+        Ratio41View(60,16,16);
+        g_test_enemy_cache64 = c==6 ? NULL : table;
+        ChaosEnemyCache64ClearInflight();
+        for (unsigned i=0;i<44u;++i) table[i]=0x10000u+i;
+        if (c==1 || c==3 || c==4 || c==5) table[43]=0;
+        if (c==2) table[0]=g_owned_alias.resources[0];
+        if (c==3 || c==4) ChaosEnemyCache64RecordInflight(g_owned_alias.resources[0],clock_state.age);
+        if (c==4) clock_state.age+=CHAOS_ENEMY_CACHE64_INFLIGHT_TTL_S;
+        if (c==5) ChaosEnemyCache64RecordInflight(0x12345u,clock_state.age);
+        const int timer=c==7, target=c==8, variety=c==9;
+        g_prng_state = 21000u;
+        unsigned before=g_roster_calls, blocked=g_enemy_cache64.owned_refusals, ships=g_transport_calls;
+        int queued=ChaosDispatchDiegeticPlatoonCore(game,director,CHAOS_BOTS,12,variety?5:12,
+            variety?rows:NULL,(uint8_t)variety,players,NULL,1,target?anchor:NULL,
+            target?players[0]:NULL,!target,timer);
+        CHECK(g_spawn_queue.count==(unsigned)queued && g_transport_calls==ships);
+        CHECK(!g_tracker.reserved[CHAOS_BOTS] && !g_d12_cargo_calls[CHAOS_BOTS]);
+        if (c==1) table[43]=0x1002b;
+        for (int i=0; i<12 && g_spawn_queue.count; ++i) DrainTheaterSpawnQueue(game,director);
+        fprintf(stderr,"FACTORY-CACHE case=%d queued=%d sent=%u cache=%u remaining=%u\n",
+                c,queued,g_roster_calls-before,g_enemy_cache64.owned_refusals-blocked,g_spawn_queue.count);
+        CHECK(queued==((c==0 || c==5)?0:variety?5:10));
+        if (c==0 || c==5) CHECK(g_last_faction_diegetic_age[0]==-1000. && g_roster_calls==before);
+        if (c==1) CHECK(g_enemy_cache64.owned_refusals-blocked==10u && g_roster_calls==before);
+        if (c==2 || c==3) CHECK(g_roster_calls-before==10u);
+    }
+    /* The draw and service checks must agree for a frozen snapshot.
+     * Confirm mixed and named manifests retain every row and the RNG stream. */
+    for (int mode=0; mode<3; ++mode) {
+        D12Setup38(0);
+        g_native_faction=CHAOS_BOTS;
+        clock_state.age=400.;
+        g_test_enemy_cache64=table;
+        ChaosEnemyCache64ClearInflight();
+        for (unsigned i=0;i<44u;++i) table[i]=0x10000u+i;
+        if (mode) table[0]=g_owned_alias.resources[3u*(mode==1?7:0)];
+        unsigned held=0, mixed=0, named=0;
+        for (unsigned i=0;i<1024u;++i) {
+            int draw[32], actual[32], count=6+(int)(i%7), warm=0, original=0;
+            g_prng_state=21000u+i;
+            CHECK(ChaosPickPlatoonRows(CHAOS_BOTS,12,count,draw)==count);
+            uint32_t end=g_prng_state;
+            for (int j=0;j<count;++j) {
+                original |= OriginalVariantKnown(CHAOS_BOTS,(unsigned)draw[j]);
+                warm += ChaosEnemyCache64Eval(game,g_owned_alias.resources[3u*draw[j]],1,0,NULL,NULL);
+            }
+            g_prng_state=21000u+i;
+            int booked=ChaosPickBotFactoryRows(count,actual);
+            CHECK(g_prng_state==end && memcmp(draw,actual,(size_t)count*sizeof(int))==0);
+            CHECK(booked==((original || warm)?count:0));
+            held+=!booked; named+=original; mixed+=(warm && warm<count);
+        }
+        fprintf(stderr,"FACTORY-DRAW mode=%d held=%u mixed=%u named=%u\n",mode,held,mixed,named);
+        CHECK(named && (mode==0 ? held>0 : mixed>0));
+        if (mode==2) CHECK(!held);
+    }
+    g_test_enemy_cache64=NULL;
+    ChaosEnemyCache64ClearInflight();
+    hf = saved;
+}
+
 static void TestPhysicalOutpostAndTelemetry53(void)
 {
     const HfApi* saved = hf;
@@ -1723,6 +1806,7 @@ int main(void)
     TestSeafPelicanPassengerHookPassthrough53();
     TestPhysicalOutpostAndTelemetry53();
     TestSoloBotOutpost78();
+    TestSoloBotOutpostCache();
     TestSingleWarpFit();
     printf("PASS %u " CHAOS_MOD_VERSION " diegetic spawn delivery and physical source checks\n", checks);
     return 0;
