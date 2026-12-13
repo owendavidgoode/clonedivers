@@ -13,8 +13,8 @@ typedef struct {
     float x, y, speed;
 } Walker;
 typedef struct {
-    int waiting, f, kind, viewer, started, unload, loss, total;
-    unsigned ticket, source;
+    int waiting, f, kind, viewer, started, unload, loss, total, mounted;
+    unsigned ticket, source, zone;
     float pos[3];
 } Delivery;
 typedef struct {
@@ -28,6 +28,7 @@ typedef struct {
     int live[3], outside[3], owned[3], inflight[3], dead_descriptors[3][22];
     int asked[3], dispatch[3], arrived[3], interrupted[3], post_loss[3];
     int requests[SPECIES], births[SPECIES], by_source[3], losses[3], director, director_dead;
+    int escort_added[3]; /* seats: ordinary fit, partial fit, below ship minimum */
     int denied_small[3], denied_cooldown[3], denied_full[3], placement[3], attempts[3];
     int age[3], absent[3], n_full, peak_walk, peak_pending, peak_total, peak_queue, peak_credit;
     int ceiling, raw_gap[3], raw_max[3], service_gap[3], service_max[3], denied_by_view[4][3];
@@ -188,6 +189,53 @@ static int minimum_batch(int f){
     return s.t-s.last_arrival[f]>=CHAOS_DIEGETIC_DRY_SPELL_S ?
         CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH : CHAOS_DIEGETIC_MIN_SHIP_BATCH;
 }
+/* Model an ordinary solo surge poll, never a timer or explicit order.
+ * One hull per ticket. The first min(6,original) jobs proxy its mounted
+ * cargo. Only the remainder consume the 14 touchdown escort positions.
+ * The real descent cutoff precedes the model's delayed actor unload. */
+static int attach_escorts(int f,int requested){
+    if(s.difficulty!=12 || s.count!=1 || s.alternate ||
+       s.native!=BUG || f==BUG || requested<=0 ||
+       !ChaosSpareEscortScope((uintptr_t)g_arena_game,f,g_mission_epoch))return 0;
+    for(int i=0;i<32;i++){
+        Delivery* d=s.tickets+i;
+        if(!d->waiting || d->f!=f || d->kind!=SHIP || d->waiting!=d->total)continue;
+        ChaosActiveDropZone* dz=ChaosFindDropZone(d->zone);
+        if(!dz || !dz->ship_bound || dz->ship_eid!=d->source || dz->cancelled ||
+           dz->touchdown_verified || dz->faction!=f || !isfinite(dz->opened_age) ||
+           !isfinite(dz->touchdown_age) || s.t<dz->opened_age ||
+           s.t+.35>=dz->touchdown_age || !EntityAlive(d->source,NULL))continue;
+        /* The driver's landing queue proxies cargo and escorts together.
+         * ChaosRemainingEscortSeats() would charge mounted seats twice. */
+        int spare=14-(d->total-d->mounted);
+        if(spare<=0)continue;
+        int want=smaller(requested,6), n=smaller(spare,want);
+        int route=requested<minimum_batch(f)?2:n<want?1:0;
+        int rows[32]={0};
+        g_prng_state=draw32(10,f);
+        CHECK(ChaosPickPlatoonRows(f,12,n,rows)==n && d->total+n<=20);
+        for(int j=0;j<n;j++){
+            int k=d->total+j;
+            ChaosSpawnJob job={0};
+            ChaosStampPassenger(&job);
+            job.faction=(uint8_t)f;job.not_before=d->unload;
+            memcpy(job.pos,d->pos,sizeof d->pos);
+            job.delivery_kind=CHAOS_DELIVERY_DROPZONE_ESCORT;job.drop_zone_id=d->zone;
+            job.row_slot=(uint8_t)rows[j];
+            job.flags=(d->ticket<<10)|(i<<5)|k;
+            CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));
+            CHECK(rows[j]>=0 && rows[j]<CHAOS_CURATED_PER_FACTION && g_rosters[f][rows[j]].valid);
+            s.requests[f*CHAOS_CURATED_PER_FACTION+rows[j]]++;
+            audit("request",d,rows[j],k);
+            audit("dispatch",d,rows[j],k);
+        }
+        d->total+=n;d->waiting+=n;
+        s.asked[f]+=n;s.dispatch[f]+=n;s.inflight[f]+=n;s.escort_added[route]+=n;
+        s.last_arrival[f]=s.t;s.last=f;
+        return n;
+    }
+    return 0;
+}
 static void propose(int f,int room,int* added)
 {
     if(f<0 || room<1)return;
@@ -202,7 +250,11 @@ static void propose(int f,int room,int* added)
     int capacity=s.ceiling-commitments()-cargo_debt();
     if(capacity<minimum_batch(f)){s.denied_full[f]++;s.denied_by_view[lane][2]++;return;}
     n=smaller(capacity,n);
-    if(n<minimum_batch(f)){s.denied_small[f]++;s.denied_by_view[lane][0]++;return;}
+    if(n<minimum_batch(f)){
+        *added=attach_escorts(f,n);
+        if(!*added){s.denied_small[f]++;s.denied_by_view[lane][0]++;}
+        return;
+    }
     int kind=f==BUG?PORTAL:SHIP, free_slot=-1;
     if(kind==SHIP && s.difficulty==12){
         int busy=0;
@@ -211,7 +263,11 @@ static void propose(int f,int room,int* added)
         if(free_slot<0 || busy>=CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS ||
            (!s.alternate && (s.ship_next[f]>s.t || s.global_cd>s.t))){
             if(f==s.native && unit(14,f)<.35f)kind=FACTORY;
-            else {s.denied_cooldown[f]++;s.denied_by_view[lane][1]++;return;}
+            else {
+                *added=attach_escorts(f,n);
+                if(!*added){s.denied_cooldown[f]++;s.denied_by_view[lane][1]++;}
+                return;
+            }
         }
     }
     int idx=0;
@@ -246,6 +302,7 @@ static void propose(int f,int room,int* added)
         if(s.difficulty==12){
             if(s.count==1){
                 int seats=smaller(n,6);
+                d->mounted=seats;
                 s.slots[f][free_slot]=s.t+CHAOS_D12_CARGO_WINDOW_TTL_S;
                 g_d12_cargo_slot_until[f][free_slot]=s.slots[f][free_slot];
                 g_d12_cargo_slot_troops[f][free_slot]=seats;
@@ -269,6 +326,7 @@ static void propose(int f,int room,int* added)
          * Passenger mount callbacks require separate engine observation. */
         ChaosActiveDropZone* dz=ChaosOpenDropZone(f,d->source,0,d->pos,d->pos);
         CHECK(dz!=NULL);
+        d->zone=dz->id;
         job.delivery_kind=CHAOS_DELIVERY_DROPZONE_ESCORT;job.drop_zone_id=dz->id;
     }else if(kind==FACTORY){
         job.delivery_kind=CHAOS_DELIVERY_OUTPOST;job.outpost_eid=d->source;
@@ -374,7 +432,7 @@ static void report(void){
            s.grace,s.virtual_target,s.allies,s.ceiling,s.peak_walk,s.peak_total,s.peak_queue,s.peak_credit,
            s.n_full,s.invalid,s.cap_fault,s.director,s.director_dead);
 #define V(a) vector(#a,s.a,sizeof s.a/sizeof(int))
-    V(live);V(owned);V(outside);V(inflight);V(asked);V(placement_units);V(dispatch);V(arrived);V(interrupted);
+    V(escort_added);V(live);V(owned);V(outside);V(inflight);V(asked);V(placement_units);V(dispatch);V(arrived);V(interrupted);
     V(post_loss);V(requests);V(births);V(by_source);V(losses);V(denied_small);V(denied_cooldown);V(denied_full);
     V(placement);V(attempts);V(absent);V(raw_max);V(service_max);V(cumulative_live);V(physical_delay);
 #undef V
@@ -509,6 +567,37 @@ static void fault_cases(void){
     }
     CHECK(previous<sum3(s.placement));
     puts("PASS blocked anchor, pre-touchdown loss, post-touchdown loss and duplicate drain");
+
+    /* One proxy hull, ordinary fit then partial, no second dispatch,
+     * same original loss for all passengers. Also exercise a short request. */
+    s.t+=60;clock_state.age=s.t;
+    n=0;
+    for(int i=0;!n && i<10;i++){s.seed++;propose(BOT,12,&n);}
+    CHECK(n==12);
+    Delivery* flight=&s.tickets[0];flight->loss=1;
+    int original=flight->unload, attempts=s.attempts[SHIP];
+    unsigned issued=g_d12_cargo_calls[BOT];
+    ++s.t;clock_state.age=s.t;
+    CHECK(!attach_escorts(SQ,6));
+    s.count=2;CHECK(!attach_escorts(BOT,6));s.count=1;
+    s.alternate=1;CHECK(!attach_escorts(BOT,6));s.alternate=0;
+    g_mock.alive_override=no_source;CHECK(!attach_escorts(BOT,6));g_mock.alive_override=saved_alive;
+    n=0;propose(BOT,12,&n);CHECK(n==6);
+    ++s.t;clock_state.age=s.t;
+    n=0;propose(BOT,12,&n);CHECK(n==2 && flight->total==20 && !attach_escorts(BOT,6));
+    CHECK(s.attempts[SHIP]==attempts && g_d12_cargo_calls[BOT]==issued && flight->unload==original);
+    s.t=original;clock_state.age=s.t;deliver();
+    CHECK(s.interrupted[BOT]==32 && !sum3(s.inflight) && !g_spawn_queue.count);
+    s.t+=60;clock_state.age=s.t;n=0;
+    for(int i=0;!n && i<10;i++){s.seed++;propose(BOT,12,&n);}
+    CHECK(n==12);
+    ++s.t;clock_state.age=s.t;
+    n=0;propose(BOT,2,&n);CHECK(n==2 && flight->total==14);
+    s.t+=3;clock_state.age=s.t;
+    CHECK(!attach_escorts(BOT,1) && flight->unload>s.t);
+    s.t=flight->unload;clock_state.age=s.t;deliver();
+    CHECK(!sum3(s.inflight) && !g_spawn_queue.count);
+    puts("PASS same-flight 6+2, small 2, no extra cargo/placement, shared loss and descent cutoff");
 
     memset(&g_owned_alias,0,sizeof g_owned_alias);
     g_owned_alias.enabled=1;
