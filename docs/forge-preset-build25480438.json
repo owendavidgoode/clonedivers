@@ -213,14 +213,14 @@
     {
       "Id": "vibeslacker.dedicated-melee-slot",
       "Name": "Dedicated Melee Slot",
-      "Version": "1.5.2-clonedivers.11",
-      "ArchiveSha256": "977b873ece58d00380df0735a63e76555029611a68190c21bc66846a695b6983",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.11.zip",
-      "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.11 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "e4f99ae1414be178a92f69d29fd0682857513f3c23fc892ed7ad7eec6fc76a0a",
+      "Version": "1.5.2-clonedivers.12",
+      "ArchiveSha256": "967f37d95eeb0ff816536654c60dfa88b7b303b039c0428d955c7a4f3ff58ed6",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.12.zip",
+      "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.12 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "a9178ff8e2ba974eb05585a73aacf0d84ee1b0fc7fcb147fa7f416aa1309ee7a",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "VibeSlacker MIT melee picker with per-mission package checks (1.5.2-clonedivers.11, gameplay false, per-player)"
+      "ChangeSummary": "VibeSlacker MIT picker with per-mission package checks and panel restoration (1.5.2-clonedivers.12, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.chaos-invasions",
@@ -452,7 +452,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,079,736 B, r23-aed6). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,080,040 B, r23-aed6). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

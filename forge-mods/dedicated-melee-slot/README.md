@@ -1,4 +1,8 @@
-# Dedicated Melee Slot (`1.5.2-clonedivers.11` candidate)
+# Dedicated Melee Slot (`1.5.2-clonedivers.12` candidate)
+
+The .12 picker restores the same DiverKit panel it hid when the card disappears,
+the UI stops, or a new panel replaces it. A panel that was already hidden stays
+hidden. Leaving the box normally still waits three idle frames before release.
 
 The .11 candidate ignores late events from the last retired local avatar.
 A held-item release on the same avatar cannot establish a new owner.

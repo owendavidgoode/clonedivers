@@ -15,7 +15,7 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9079736 &&
+        check(catalog.Id == "build25480438-r23" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9080040 &&
             SquadFingerprint.Compute(catalog) == "r23-aed6",
             "the r23 preset pairs ten optional SDK-20/16 mods with nine required gameplay and author archives and computes match code r23-aed6");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 3 &&
@@ -76,11 +76,11 @@ internal static class GameplayInstallTests
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.TitanfallWalkerHud) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.TitanfallWalkerHud),
             "AT-TE Titanfall Tactical Cockpit HUD 0.1.9 is registered and enabled across Clonedivers and Empire presets");
-        check(dedicatedMelee.Name == "Dedicated Melee Slot" && dedicatedMelee.Version == "1.5.2-clonedivers.11" && dedicatedMelee.Bytes == 64175 &&
-            dedicatedMelee.Sha256 == "977b873ece58d00380df0735a63e76555029611a68190c21bc66846a695b6983" &&
-            dedicatedMelee.ContentHash == "e4f99ae1414be178a92f69d29fd0682857513f3c23fc892ed7ad7eec6fc76a0a" &&
-            dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.11.zip",
-            "Dedicated Melee Slot is optional with the exact 1.5.2-clonedivers.11 SDK-20 residency-gated release pins");
+        check(dedicatedMelee.Name == "Dedicated Melee Slot" && dedicatedMelee.Version == "1.5.2-clonedivers.12" && dedicatedMelee.Bytes == 64479 &&
+            dedicatedMelee.Sha256 == "967f37d95eeb0ff816536654c60dfa88b7b303b039c0428d955c7a4f3ff58ed6" &&
+            dedicatedMelee.ContentHash == "a9178ff8e2ba974eb05585a73aacf0d84ee1b0fc7fcb147fa7f416aa1309ee7a" &&
+            dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.12.zip",
+            "Dedicated Melee Slot is optional with the exact 1.5.2-clonedivers.12 SDK-20 residency-gated release pins");
         check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.11" && swLoc.Bytes == 29134 &&
             swLoc.Sha256 == "0b8715908746d9663871fbfc4dab71730b2475c53686a7da58d79a46cf92c3a2" &&
             swLoc.ContentHash == "09d9434d4227df0bc438c0690759fb753834b6556c58d49145c94c239ed474b9" &&

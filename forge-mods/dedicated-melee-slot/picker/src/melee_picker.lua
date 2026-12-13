@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/jarvis/melee_picker
--- Dedicated Melee Slot picker 1.0.11, for Bingus Shared Loader v15+ and Dedicated Melee Slot 1.5.2+.
+-- Dedicated Melee Slot picker 1.0.12, for Bingus Shared Loader v15+ and Dedicated Melee Slot 1.5.2+.
 --
 -- One clickable box on the pre-mission player card names the extra melee weapon of
 -- Dedicated Melee Slot (the HellForge code mod). A click opens a short list
@@ -14,7 +14,7 @@
 --           dragged with the left mouse button and the new spot is saved)
 
 if rawget(_G, "JarvisMeleePicker") then return true end
-local REVISION = "Dedicated Melee Slot picker 1.5.2-clonedivers.11"
+local REVISION = "Dedicated Melee Slot picker 1.5.2-clonedivers.12"
 local state = { revision = REVISION, frames = 0, status = "starting" }
 rawset(_G, "JarvisMeleePicker", state)
 
@@ -795,22 +795,27 @@ local function ui_note(text)
 end
 
 -- Holds DiverKit still, or lets it go. Only a flag this mod cleared itself is ever set again.
+local function release_diverkit()
+	local held = ui.held
+	ui.held, ui.free_frames = nil, 0
+	if held and held.visible == false then held.visible = true end
+end
+
 local function hold_diverkit(want)
 	local dk = rawget(_G, "CodexLoadouts")
-	if type(dk) ~= "table" then ui.held = false return end
+	-- A menu reload can install another table while the old one is held.
+	if ui.held and not rawequal(ui.held, dk) then release_diverkit() end
+	if type(dk) ~= "table" then return end
 	if want then
 		ui.free_frames = 0
 		if dk.visible == true then
 			dk.visible = false
-			ui.held = true
+			ui.held = dk
 			if not ui.held_said then ui.held_said = true; log("diverkit: held still while the mouse is on the box or the list is open") end
 		end
 	elseif ui.held then
 		ui.free_frames = (ui.free_frames or 0) + 1
-		if ui.free_frames >= 3 then
-			if dk.visible == false then dk.visible = true end
-			ui.held = false
-		end
+		if ui.free_frames >= 3 then release_diverkit() end
 	end
 end
 
@@ -830,6 +835,7 @@ local function drag_drop(card, lay)
 end
 
 local function ui_hide()
+	release_diverkit()
 	if ui.visible then ui_note("box: hidden (card not on screen)") end
 	ui_clear()
 	ui.visible, ui.open, ui.previous, ui.armed, ui.sel = false, nil, nil, nil, nil
@@ -840,6 +846,7 @@ end
 
 local function ui_step()
 	if not (engine and engine.Gui and engine.Application and engine.World) then
+		release_diverkit()
 		ui_note("box off: the game's Gui is unavailable")
 		ui.dead = true
 		return
@@ -979,6 +986,7 @@ local function tick()
 			local ok, err = pcall(ui_step)
 			if not ok then
 				ui.dead = true
+				pcall(release_diverkit)
 				log("box stopped on error: " .. tostring(err))
 				pcall(ui_clear)
 			end
@@ -990,6 +998,7 @@ end
 local function after(ok, ...)
 	local fine, err = pcall(tick)
 	if not fine then
+		pcall(release_diverkit)
 		log("stopped on error: " .. tostring(err))
 		phase = "dead"
 	end
@@ -1001,6 +1010,7 @@ rawset(_G, "update", function (...) return after(pcall(previous_update, ...)) en
 local previous_shutdown = rawget(_G, "shutdown")
 if type(previous_shutdown) == "function" then
 	rawset(_G, "shutdown", function (...)
+		pcall(release_diverkit)
 		pcall(ui_clear)
 		return previous_shutdown(...)
 	end)

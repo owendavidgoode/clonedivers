@@ -565,7 +565,7 @@ internal static class TurnkeySetupTests
                 "intra-r17 upgrade rollback restores retired intra-r17 versions and still offers all four upgrades on retry while keeping disabled/removed optionals opted out");
             fake.Calls.Clear(); await restarted.InstallGameplayAsync(restarted.GameplayCache);
             check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.76" } &&
-                fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.11" } &&
+                fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.12" } &&
                 fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.10" } &&
                 fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.11" } &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.2.2" } &&

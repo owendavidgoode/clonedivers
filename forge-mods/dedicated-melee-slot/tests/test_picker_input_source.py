@@ -46,14 +46,21 @@ local function hit(regions,x,y) if x<50 then return "box" elseif x<100 then retu
 local function write_choice(id) writes[#writes+1]=id; return save_ok end
 local function drag_drop() end
 local function draw() end
-local function hold_diverkit() end
+local REVISION="picker lifecycle fixture"
+local function prepare_scan() end
+local function scan_step() return true end
+local function resolve_globals() end
+local function resolve_input() end
 local function block_keys() blocks[#blocks+1]=state.frames end
 local MELEES = {{id="none"},{id="machete"},{id="saber"}}
 '''
         nav = between(self.source, "local VK_W,", "-- ------------------------------------------------------------------ signatures")
         pointer = between(self.source, "local function pointer_step", "local function draw")
         step = between(self.source, "local function ui_hide", "-- ------------------------------------------------------------------ driver")
-        self.api = self.lua.execute(setup + nav + pointer + step + r'''
+        hold = between(self.source, "-- Holds DiverKit", "local function drag_drop")
+        driver = self.source[self.source.index("local previous_update ="):]
+        self.api = self.lua.execute(setup + nav + pointer + hold + step +
+                                    "\nlocal function start_driver()\n" + driver + "\nend\n" + r'''
 return {
  tick=function(space, w, s, x, down, focus, card)
    keys[32],keys[87],keys[83]=space,w,s
@@ -63,6 +70,15 @@ return {
    return ui.open==true,#writes,ui.sel,writes[#writes]
  end,
  state=ui,
+ cfg=cfg,
+ disable_gui=function() engine.Gui=nil end,
+ start=function()
+    _G.update=function() end
+    _G.shutdown=function(arg) return arg,42 end
+    assert(start_driver())
+    for _=1,242 do _G.update() end
+ end,
+ fail_draw=function() draw=function() error("simulated redraw failure") end end,
  block_count=function() return #blocks end,
  save_ok=function(value) save_ok=value end,
 }
@@ -70,6 +86,63 @@ return {
 
     def tick(self, space=False, w=False, s=False, x=10, down=False, focus=True, card=True):
         return self.api.tick(space, w, s, x, down, focus, card)
+
+    def hold_visible_panel(self):
+        dk = self.lua.table(visible=True)
+        self.api.cfg.hold_diverkit = 1
+        self.lua.globals().CodexLoadouts = dk
+        self.tick()
+        self.assertFalse(dk.visible)
+        return dk
+
+    def test_hidden_card_restores_only_panel_held_by_picker(self):
+        dk = self.hold_visible_panel()
+        self.tick(card=False)
+        self.assertTrue(dk.visible)
+        self.setUp()
+        hidden = self.lua.table(visible=False)
+        self.lua.globals().CodexLoadouts = hidden
+        self.api.cfg.hold_diverkit = 1
+        self.tick()
+        self.tick(card=False)
+        self.assertFalse(hidden.visible)
+
+    def test_replaced_panel_never_inherits_visibility_from_old_panel(self):
+        old = self.hold_visible_panel()
+        replacement = self.lua.table(visible=False)
+        self.lua.globals().CodexLoadouts = replacement
+        for _ in range(3):
+            self.tick(x=140)
+        self.assertTrue(old.visible)
+        self.assertFalse(replacement.visible)
+
+    def test_normal_idle_release_still_waits_three_frames(self):
+        dk = self.hold_visible_panel()
+        for _ in range(2):
+            self.tick(x=140)
+            self.assertFalse(dk.visible)
+        self.tick(x=140)
+        self.assertTrue(dk.visible)
+
+    def test_gui_loss_releases_panel(self):
+        dk = self.hold_visible_panel()
+        self.api.disable_gui()
+        self.tick()
+        self.assertTrue(dk.visible)
+
+    def test_error_and_shutdown_restore_held_panel(self):
+        for event in ("draw error", "shutdown"):
+            with self.subTest(event=event):
+                self.setUp()
+                self.api.start()
+                dk = self.hold_visible_panel()
+                if event == "shutdown":
+                    self.assertEqual(self.lua.globals().shutdown("done"), ("done", 42))
+                else:
+                    self.api.fail_draw()
+                    self.lua.globals().update()
+                    self.assertTrue(self.api.state.dead)
+                self.assertTrue(dk.visible)
 
     def test_fresh_space_opens_without_selection_then_new_press_selects(self):
         self.tick()
