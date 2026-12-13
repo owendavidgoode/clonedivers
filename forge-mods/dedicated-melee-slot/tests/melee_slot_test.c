@@ -1369,11 +1369,78 @@ static void test_retired_event(const char* dir, size_t choice, int scenario)
 }
 
 
+/* The local avatar can disappear before a down callback, with no new
+ * roster observation. A same-avatar item release is a different event. */
+static void test_avatar_disappearance(const char* dir, size_t choice, int scenario)
+{
+    SetupHarness(dir, kMelee[choice].name);
+    HfMod* mod = (HfMod*)&g_mod_inst;
+    uintptr_t game = (uintptr_t)g_mock_game;
+    SyncLocalAvatarAndRespawn(game);
+    uint32_t zero = 0, sel = 2, current = 502;
+    PutHashEntry(g_mock_inv_buckets, 64u, 0x7001u, 0u);
+    memcpy(g_mock_inv_records + 4u, &current, 4);
+    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+    g_probeOriginal = 502;
+    g_probeEntity = 503;
+    g_regDone = 1;
+    g_armed = 0;
+    DoSwap(mod);
+    TEST_CHECK(g_swapStage == 1 && g_swapOwner == 0x7001u, "old selection pending before local loss");
+    if (scenario != 2) memcpy(g_mock_pm + PLAYERS_COUNT_OFF, &zero, 4);
+    HfWeaponEvent held = {0}, gone = {0};
+    held.info.kind = gone.info.kind = HF_ON_WEAPON;
+    held.avatar = gone.previous_avatar = 0x7001u;
+    held.entity = gone.previous = 502;
+    if (scenario != 1) g_ls_weapon(mod, &held.info, NULL);
+    if (scenario == 3) gone.previous_avatar = 0x7002u; /* stale other owner */
+    if (scenario == 4) gone.avatar = held.avatar; /* only the held item changed */
+    if (scenario == 5 || scenario == 6) held.avatar = 0x7002u;
+    if (scenario == 9) gone.previous_avatar = 0; /* no evidence for the active owner */
+    if (scenario == 5) g_ls_weapon(mod, &held.info, NULL);
+    g_ls_weapon(mod, &gone.info, NULL);
+    if (scenario == 8) {
+        HfEventInfo end = {sizeof(HfStateEvent), HF_ON_MISSION_END, 1};
+        HfEventInfo start = {sizeof(HfStateEvent), HF_ON_MISSION_START, 1};
+        g_ls_mend(mod, &end, NULL);
+        g_ls_mstart(mod, &start, NULL);
+    }
+    if (scenario == 6 || scenario == 7 || scenario == 8) g_ls_weapon(mod, &held.info, NULL);
+    SyncLocalAvatarAndRespawn(game);
+    if (scenario == 8) {
+        TEST_CHECK(g_avatar == 0x7001 && !g_swapStage && !g_probeEntity,
+                   "new mission can reuse a prior identity without stale pending loss");
+    } else if (scenario == 2 || scenario == 3 || scenario == 4 || scenario == 9) {
+        TEST_CHECK(g_avatar == 0x7001 && g_swapStage == 1 && g_probeEntity == 503,
+                   "positive roster, unrelated loss or item release preserves owner");
+    } else if (scenario == 5 || scenario == 6) {
+        TEST_CHECK(g_avatar == 0x7002 && !g_swapStage && !g_probeEntity && g_armed,
+                   "newer owner survives stale disappearance on either side of its event");
+    } else {
+        int retired = !g_avatar && !g_weaponEventAvatar && !g_swapStage && !g_injectSel && !g_probeEntity && g_armed;
+        g_ls_weapon(mod, &held.info, NULL);
+        SyncLocalAvatarAndRespawn(game);
+        int late_ignored = !g_avatar;
+        uint32_t count = 4;
+        memcpy(g_mock_pm + PLAYERS_COUNT_OFF, &count, 4);
+        SyncLocalAvatarAndRespawn(game);
+        int recovered = g_avatar == 0x7001;
+        TEST_CHECK(hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE) == 0, "loss fixture shutdown");
+        TEST_CHECK(retired, "confirmed owner loss retires stale selection during a roster gap");
+        TEST_CHECK(late_ignored, "late event cannot reinstate the lost owner");
+        TEST_CHECK(recovered, "authoritative roster permits a genuine return");
+        return;
+    }
+    TEST_CHECK(hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE) == 0, "loss fixture shutdown");
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = argc > 1 ? argv[1] : NULL;
     for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i)
         for (int scenario = 0; scenario < 10; ++scenario) test_retired_event(temp_dir, i, scenario);
+    for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i)
+        for (int scenario = 0; scenario < 10; ++scenario) test_avatar_disappearance(temp_dir, i, scenario);
     test_offline_game_dll_pins_if_present();
     test_secondary_table_and_modded_weapons(temp_dir);
     for (size_t i = 0; i < sizeof(kMelee)/sizeof(kMelee[0]); ++i)

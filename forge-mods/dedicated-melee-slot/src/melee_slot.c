@@ -83,6 +83,7 @@ static int g_hookInstalled;
 /* Avatar / probe / swap state: mutated strictly on the game thread (Tick / callbacks / SpawnReqDetour). */
 static volatile LONG g_avatar;
 static volatile LONG g_weaponEventAvatar;
+static volatile LONG g_lostAvatar; /* SDK disappearance pending the next roster check */
 /* A late held-item change can still name the last downed local avatar.
  * The authoritative roster may establish that ID again, or a new mission may reuse it. */
 static volatile LONG g_retiredAvatar;
@@ -416,10 +417,20 @@ static void SyncLocalAvatarAndRespawn(uintptr_t game)
     LONG reg_done = InterlockedCompareExchange(&g_regDone, 0, 0);
     LONG armed = InterlockedCompareExchange(&g_armed, 0, 0);
 
+    /* The SDK can report a missing local avatar before PLAYER_DOWN.
+     * An authoritative roster or newer fallback wins. Only consume a loss
+     * against the owner it named, never a different reinforcement. */
+    uint32_t lost = (uint32_t)InterlockedExchange(&g_lostAvatar, 0);
+    if (lost && status < 0 && g_missionOn) {
+        uint32_t latest = (uint32_t)InterlockedCompareExchange(&g_weaponEventAvatar, 0, 0);
+        if (lost == (latest ? latest : prev)) status = 0;
+    }
+
     /* A cached weapon event can bridge a missing roster, but it must never
      * replace newer local state on the next unresolved frame. */
     if (status >= 0) {
-        if (prev && prev != resolved) InterlockedExchange(&g_retiredAvatar, (LONG)prev);
+        if (lost && status == 0) InterlockedExchange(&g_retiredAvatar, (LONG)lost);
+        else if (prev && prev != resolved) InterlockedExchange(&g_retiredAvatar, (LONG)prev);
         if (resolved) InterlockedCompareExchange(&g_retiredAvatar, 0, (LONG)resolved);
         InterlockedExchange(&g_weaponEventAvatar, 0);
     }
@@ -931,6 +942,7 @@ static void ResetMissionState(int arm_mission)
     InterlockedExchange(&g_avatar, 0);
     InterlockedExchange(&g_weaponEventAvatar, 0);
     InterlockedExchange(&g_retiredAvatar, 0);
+    InterlockedExchange(&g_lostAvatar, 0);
     InterlockedExchange(&g_probeEntity, 0);
     InterlockedExchange(&g_probeOriginal, 0);
     InterlockedExchange(&g_regDone, 1);
@@ -949,7 +961,16 @@ static void OnWeapon(HfMod* mod, const HfEventInfo* info, void* user)
     (void)mod;
     (void)user;
     const HfWeaponEvent* w = (const HfWeaponEvent*)info;
-    if (w && w->avatar != 0u && g_missionOn &&
+    if (!w || !g_missionOn) return;
+    if (!w->avatar) {
+        /* An empty hand on a live avatar is not an avatar disappearance. */
+        if (w->entity || !w->previous_avatar) return;
+        uint32_t latest = (uint32_t)InterlockedCompareExchange(&g_weaponEventAvatar, 0, 0);
+        if (!latest) latest = (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0);
+        if (latest == w->previous_avatar) InterlockedExchange(&g_lostAvatar, (LONG)latest);
+        return;
+    }
+    if (w->avatar != (uint32_t)InterlockedCompareExchange(&g_lostAvatar, 0, 0) &&
         w->avatar != (uint32_t)InterlockedCompareExchange(&g_retiredAvatar, 0, 0)) {
         /* Releasing the last held item on the same avatar is not a new owner. */
         if (!w->entity && w->previous && w->avatar == w->previous_avatar) return;
@@ -1011,6 +1032,7 @@ static void OnPlayer(HfMod* mod, const HfEventInfo* info, void* user)
         LONG current = InterlockedCompareExchange(&g_avatar, 0, 0);
         if (current) InterlockedExchange(&g_retiredAvatar, current);
         InterlockedExchange(&g_weaponEventAvatar, 0);
+        InterlockedExchange(&g_lostAvatar, 0);
         InterlockedExchange(&g_avatar, 0);
     } else if (info->kind == HF_ON_PLAYER_SPAWN) {
         EnsureMeleePackagesRequested(mod, 0);
@@ -1533,6 +1555,7 @@ static void Tick(HfMod* mod, float dt, void* user)
 #ifndef DMS_UNIT_TEST
     static uint32_t s_syncDiv;
     int needFastSync = (InterlockedCompareExchange(&g_avatar, 0, 0) == 0) ||
+                       (g_lostAvatar != 0) ||
                        (InterlockedCompareExchange(&g_pendingSpawn, 0, 0) != 0) ||
                        (InterlockedCompareExchange(&g_regDone, 0, 0) == 0) ||
                        (g_swapStage != 0) ||
