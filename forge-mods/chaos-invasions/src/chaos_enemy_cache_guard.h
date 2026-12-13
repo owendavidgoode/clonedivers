@@ -56,6 +56,7 @@ typedef struct ChaosEnemyCacheGuardState {
     int pin_warned;
     uint32_t peak_occupied;
     uint32_t alias_fallbacks;
+    uint32_t owned_refusals;
     uint32_t native_skips;
     double last_fallback_log_age;
     double last_skip_log_age;
@@ -267,6 +268,10 @@ static void ChaosLogAndResetEnemyCache64Summary(void)
         hf->log(self, "CHAOS_ENEMY_CACHE64_SUMMARY: peak=%u/64 alias_fallbacks=%u native_skips=%u",
                 g_enemy_cache64.peak_occupied, g_enemy_cache64.alias_fallbacks, g_enemy_cache64.native_skips);
     }
+    if (g_enemy_cache64.owned_refusals && hf && hf->log && self)
+        hf->log(self, "CHAOS_OWNED_CACHE_REFUSAL: count=%u reason=END_CACHE constructor_sent=0",
+                g_enemy_cache64.owned_refusals);
+    g_enemy_cache64.owned_refusals = 0u;
     g_enemy_cache64.peak_occupied = 0u;
     g_enemy_cache64.alias_fallbacks = 0u;
     g_enemy_cache64.native_skips = 0u;

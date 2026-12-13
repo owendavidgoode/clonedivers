@@ -2612,7 +2612,40 @@ static const char* PendingWaveMode(const ChaosPendingWave* w)
 static int OwnedAliasLane(uintptr_t gbase,int faction);
 static uintptr_t OwnedAliasRowForJob(uintptr_t gbase,int faction,unsigned slot);
 static int OriginalVariantKnown(int faction,unsigned slot);
-static void PickRoleArrayAndRowsForDelivery(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn)
+/* One cache snapshot for an ordinary mixed formation, never permission to
+ * spawn. Prefer the faction's already available private species when the
+ * alias ceiling is full. No saved state crosses a draw or a mission. */
+static unsigned ChaosD12AvailableRows(int faction, int diff)
+{
+    if (diff != 12 || faction < 0 || faction >= CHAOS_FACTIONS || !g_owned_alias.enabled ||
+        g_owned_alias.blocked || g_owned_alias.ambiguous || !g_faction_resident[faction]) return 0;
+    uintptr_t game = GameBase(NULL);
+    if (!D12OwnedScope(game) || !ChaosEnemyCache64PinsVerified(game)) return 0;
+    uint64_t hashes[CHAOS_ENEMY_CACHE64_CAP];
+    uint32_t used = 0;
+    if (!ChaosEnemyCache64ReadTable(game,hashes,&used)) return 0;
+    const double now = ChaosEnemyCache64NowAge();
+    unsigned ready = 0;
+    /* Include each unexpired in-flight identity once, matching the regular
+     * guard without refreshing or pruning its reservations during a draw. */
+    for (unsigned i=0; i<CHAOS_ENEMY_CACHE64_INFLIGHT_CAP; ++i) {
+        const ChaosEnemyCache64Inflight* item = &g_enemy_cache64.inflight[i];
+        if (!item->hash || !isfinite(item->expires_age) || item->expires_age <= now ||
+            item->expires_age-now > CHAOS_ENEMY_CACHE64_INFLIGHT_TTL_S+1.0 ||
+            ChaosEnemyCache64TableContains(hashes,item->hash)) continue;
+        ++used;
+        for (unsigned row=0; row<CHAOS_CURATED_PER_FACTION; ++row)
+            if (g_owned_alias.resources[row*3u+faction]==item->hash) ready |= 1u<<row;
+    }
+    if (used < CHAOS_ENEMY_CACHE64_ALIAS_SOFT_CAP) return 0;
+    for (unsigned row=0; row<CHAOS_CURATED_PER_FACTION; ++row) {
+        if (ChaosEnemyCache64TableContains(hashes,g_owned_alias.resources[row*3u+faction]))
+            ready |= 1u<<row;
+    }
+    return ready;
+}
+
+static void PickRoleArrayAndRowsMasked(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn, unsigned available, int* ordinary)
 {
     int avail[CHAOS_CURATED_PER_FACTION], n_avail = 0;
     int weighted[CHAOS_CURATED_PER_FACTION], n_weighted = 0;
@@ -2668,11 +2701,33 @@ static void PickRoleArrayAndRowsForDelivery(int faction, int diff, int count, ui
                  g_rosters[faction][row].entity_hash == 0x44458A2C52B002FBULL))
                 eligible[eligible_n++] = row;
         }
-        int slot = eligible_n > 0 ? eligible[NextRand() % (uint32_t)eligible_n] : 0;
-        if (slot >= 6) heavy_used = 1; /* At most one heavy per six-unit batch. */
+        /* Keep the ordinary draw if usable. Reuse its quotient to choose
+         * among eligible private tickets only. Leave the two specially
+         * budgeted original variants on their existing selection path. */
+        uint32_t roll = eligible_n > 0 ? NextRand() : 0u;
+        int slot = eligible_n > 0 ? eligible[roll % (uint32_t)eligible_n] : 0;
+        if (ordinary) ordinary[i]=slot;
+        if (slot >= 6) heavy_used = 1; /* The original draw controls the six-ticket batch. */
+        if (available && eligible_n && !(available & (1u << slot)) &&
+            !OriginalVariantKnown(faction,slot)) {
+            /* Never promote light infantry to a heavy. Prefer a heavy
+             * replacement for a heavy slot when one is available. */
+            int kept=0;
+            for (int tier=slot>=6; tier>=0 && !kept; --tier)
+                for (int j=0; j<eligible_n; ++j)
+                    if ((eligible[j]>=6)==tier && (available & (1u<<eligible[j])) &&
+                        !OriginalVariantKnown(faction,eligible[j]))
+                        eligible[kept++]=eligible[j];
+            if (kept) slot = eligible[(roll/(uint32_t)eligible_n) % (uint32_t)kept];
+        }
         row_idx_out[i] = slot;
         roles_out[i] = pool_n > 0 ? g_rosters[faction][slot].role_id : 0u;
     }
+}
+
+static void PickRoleArrayAndRowsForDelivery(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn)
+{
+    PickRoleArrayAndRowsMasked(faction,diff,count,roles_out,row_idx_out,allow_heavy,direct_row_spawn,0u,NULL);
 }
 
 static void PickRoleArrayAndRowsEx(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy)
@@ -3647,6 +3702,14 @@ static void ChaosPassengerRecord(const ChaosSpawnJob* job,unsigned reason)
     unsigned key=job->breach_id?job->breach_id:(job->drop_zone_id?job->drop_zone_id:job->outpost_eid);
     ChaosJournalAdd(reason?'D':'V',job->faction,job->passenger_id,0,reason,job->delivery_kind,key);
 }
+static void ChaosRejectCacheJob(const ChaosSpawnJob* job)
+{
+    ChaosPassengerRecord(job,END_CACHE);
+    if (job->native_variety && job->row_slot < 16u) {
+        g_d12_variety_queued_mask &= (uint16_t)~(1u << job->row_slot);
+        if (g_d12_variety_total > 0u) --g_d12_variety_total;
+    }
+}
 static void ChaosCancelQueuedPassengers(unsigned reason)
 {
     unsigned count=g_spawn_queue.count;
@@ -4055,21 +4118,29 @@ static int ChaosEnqueueSpecificDiegeticJobs(int faction, const int* row_slots, i
     return enqueued;
 }
 
-static int ChaosPickPlatoonRows(int faction, int diff, int count, int out_rows[32])
+/* Keep raw cargo choices alongside optional private escort choices.
+ * A cache hint must never change mountability, hull count or manifest. */
+static int ChaosPickPlatoonCandidates(int faction, int diff, int count, int out_rows[32], int* ordinary)
 {
     if (count <= 0) return 0;
     if (count > 32) count = 32;
     int total = 0;
+    unsigned available = ChaosD12AvailableRows(faction,diff);
     for (int base = 0; base < count; base += 6) {
         int batch = (count - base < 6) ? (count - base) : 6;
         uint32_t roles[6] = {0};
         int idxs[6] = {0};
-        PickRoleArrayAndRows(faction, diff, batch, roles, idxs);
+        PickRoleArrayAndRowsMasked(faction,diff,batch,roles,idxs,1,1,available,ordinary ? ordinary+base : NULL);
         for (int i = 0; i < batch; ++i) {
             out_rows[total++] = idxs[i];
         }
     }
     return total;
+}
+
+static int ChaosPickPlatoonRows(int faction, int diff, int count, int out_rows[32])
+{
+    return ChaosPickPlatoonCandidates(faction,diff,count,out_rows,NULL);
 }
 
 /* Count every queued escort when testing the existing top-up limit. */
@@ -4462,16 +4533,18 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             if (admitted <= 0) return 0;
         }
 
-        int picked_rows[32] = {0};
+        int picked_rows[32] = {0}, private_rows[32] = {0};
         int picked_cnt = 0;
         if (explicit_rows) {
             for (int i = 0; i < admitted && i < 32; ++i) picked_rows[picked_cnt++] = explicit_rows[i];
         } else {
-            picked_cnt = ChaosPickPlatoonRows(faction, diff, admitted, picked_rows);
+            picked_cnt = ChaosPickPlatoonCandidates(faction,diff,admitted,private_rows,picked_rows);
         }
         if (picked_cnt <= 0) return 0;
 
         int mountable_rows[32] = {0}, mountable_cnt = 0;
+        /* Synthetic minimum-crew seats always use first_mountable_row. */
+        int overflow_rows[32] = {first_mountable_row,first_mountable_row,first_mountable_row,first_mountable_row};
         int escort_rows[32] = {0}, escort_cnt = 0;
 
         if (native_variety && D12OwnedScope(gbase)) {
@@ -4485,9 +4558,10 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 int r = picked_rows[i];
                 if (r >= 0 && r < CHAOS_CURATED_PER_FACTION && g_rosters[faction][r].valid &&
                     ChaosUnitCanMountTransport(gbase, ship_hash, g_rosters[faction][r].entity_hash)) {
+                    overflow_rows[mountable_cnt] = explicit_rows ? r : private_rows[i];
                     mountable_rows[mountable_cnt++] = r;
                 } else {
-                    escort_rows[escort_cnt++] = r;
+                    escort_rows[escort_cnt++] = explicit_rows ? r : private_rows[i];
                 }
             }
             if (!native_variety && mountable_cnt == 0) {
@@ -4515,7 +4589,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
 
         /* Move any mountable passengers exceeding max_ships * 6 into touchdown escort! */
         while (mountable_cnt > max_ships * 6 && escort_cnt < 32) {
-            escort_rows[escort_cnt++] = mountable_rows[--mountable_cnt];
+            escort_rows[escort_cnt++] = overflow_rows[--mountable_cnt];
         }
 
         float spacing = 4.0f;
@@ -4697,7 +4771,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         if (ships_dispatched > 0) {
             /* Any remaining mountable units (if 2nd ship was skipped by Cache64) become touchdown escort. */
             while (m_cursor < mountable_cnt && escort_cnt < 32) {
-                escort_rows[escort_cnt++] = mountable_rows[m_cursor++];
+                escort_rows[escort_cnt++] = overflow_rows[m_cursor++];
             }
 
             int queued_escort = 0;
@@ -5972,11 +6046,13 @@ static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t fl
     if (faction != CHAOS_BUGS || flags != 0x24u || !g_breach_enqueue) return 0;
     if (faction < 0 || faction >= CHAOS_FACTIONS || !g_rosters_loaded[faction] || count <= 0) return 0;
     int enqueued = 0;
+    unsigned available = ChaosD12AvailableRows(faction,diff);
     for (int base = 0; base < count; base += 6) {
         int batch = (count - base < 6) ? (count - base) : 6;
         uint32_t roles[6] = {0};
         int idxs[6] = {0};
-        PickRoleArrayAndRows(faction, diff, batch, roles, idxs);
+        if (available) PickRoleArrayAndRowsMasked(faction,diff,batch,roles,idxs,1,1,available,NULL);
+        else PickRoleArrayAndRows(faction, diff, batch, roles, idxs);
         for (int i = 0; i < batch; i++) {
             const ChaosRosterUnit* u = &g_rosters[faction][idxs[i]];
             if (!u->valid || !u->row_addr) continue;
@@ -6334,6 +6410,14 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             uint64_t alias_hash = g_owned_alias.resources[(unsigned)job.row_slot * 3u + (unsigned)job.faction];
             uint32_t occ = 0u;
             if (!ChaosEnemyCache64Allows(gbase, alias_hash, 1, &occ)) {
+                /* A blocked private D12 request has no escrow for a raw
+                 * base constructor. End exactly this unsent job. Only
+                 * the existing D7-11 policy retains its legacy fallback. */
+                if (!OwnedAliasLane(gbase,(int)job.faction)) {
+                    ++g_enemy_cache64.owned_refusals;
+                    ChaosRejectCacheJob(&job);
+                    continue;
+                }
                 ++g_enemy_cache64.alias_fallbacks;
                 if (clock_state.age - g_enemy_cache64.last_fallback_log_age >= 15.0 ||
                     clock_state.age < g_enemy_cache64.last_fallback_log_age) {
@@ -6353,11 +6437,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             uint32_t occ = 0u;
             if (!ChaosEnemyCache64Allows(gbase, u->entity_hash, 0, &occ)) {
                 ++g_enemy_cache64.native_skips;
-                ChaosPassengerRecord(&job,END_CACHE);
-                if (job.native_variety && job.row_slot < 16u) {
-                    g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
-                    if (g_d12_variety_total > 0u) --g_d12_variety_total;
-                }
+                ChaosRejectCacheJob(&job);
                 if (clock_state.age - g_enemy_cache64.last_skip_log_age >= 15.0 ||
                     clock_state.age < g_enemy_cache64.last_skip_log_age) {
                     g_enemy_cache64.last_skip_log_age = clock_state.age;

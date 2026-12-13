@@ -1,4 +1,10 @@
-# Chaos Invasions 0.5.76
+# Chaos Invasions 0.5.77
+
+## Solo D12 squad selection at the Cache64 limit
+
+When the private enemy cache budget fills, ordinary escorts and ground groups prefer available species from the same faction. An unavailable light unit can only be replaced by another light unit. Heavy slots prefer another eligible heavy. Explicit orders and the two separately budgeted original variants keep their species. Carrier manifests keep the original draw.
+
+If the selected private resource fails its final cache check, that passenger is cancelled with `END_CACHE` before a constructor call. This can reduce variety or leave a group short. Mission summaries count these cancellations under `CHAOS_OWNED_CACHE_REFUSAL`. Host, co-op and D7–11 policies are unchanged.
 
 ## Mission callbacks and package lifetime
 

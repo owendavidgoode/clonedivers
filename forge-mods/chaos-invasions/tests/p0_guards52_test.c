@@ -68,11 +68,12 @@ static const uint8_t* MockMountTable52(uint64_t unit)
     return g_test_mount_table_buf;
 }
 
-static unsigned g_test_refuse_after_issued_52;
+static unsigned g_test_refuse_after_issued_52, g_test_refusal_count_77;
 static int RefuseRosterAfterMissionIssued52(uintptr_t address, void* buffer, size_t size)
 {
     if (address == (uintptr_t)g_director_mem + CHAOS_DIRECTOR_ROSTER_OFFSET &&
         g_d12_mission_issued > g_test_refuse_after_issued_52) {
+        ++g_test_refusal_count_77;
         return 1;
     }
     return MockRead(address, buffer, size);
@@ -707,11 +708,13 @@ static void TestUnguardedSpawnPathsAndQuirks52(void)
     CHECK(SpawnEntityHullAtPose(game, CHAOS_ENTITY_GUNSHIP, anchor, 0.0f, &hull_eid) == 1);
     CHECK(g_req_entity_spawn_calls == before_req + 1u);
 
-    /* 4. P2-2.3 (a): Solo D12 cache64_fallback_native + !constructor_entered refunds g_d12_mission_issued cleanly! */
+    /* 4. Keep the pre-entry rollback test on the reachable cached alias
+     * path. A blocked private job now ends before any call (covered below). */
     D12Setup38(80);
     Ratio41View(0, 0, 80);
     memset(mock_cache, 0, sizeof mock_cache);
-    for (uint32_t i = 0u; i < 44u; ++i) mock_cache[i] = 0x4000ULL + i; /* 44/64 -> alias falls back to native! */
+    for (uint32_t i = 0u; i < 44u; ++i) mock_cache[i] = 0x4000ULL + i;
+    mock_cache[0]=g_owned_alias.resources[0];
     g_test_enemy_cache64 = mock_cache;
     ChaosEnemyCache64ClearInflight();
     /* Force CallSpawnRosterRowTracked to refuse before entering constructor right after ++g_d12_mission_issued. */
@@ -731,8 +734,11 @@ static void TestUnguardedSpawnPathsAndQuirks52(void)
     before_roster = g_roster_calls;
     DrainTheaterSpawnQueue(game, director);
     hf = pre_refuse_hf;
-    CHECK(g_enemy_cache64.alias_fallbacks == before_fb + 1u);
+    CHECK(g_test_refusal_count_77 > 0);
+    CHECK(g_enemy_cache64.alias_fallbacks == before_fb);
+    CHECK(!g_owned_alias.pending[0] && !g_owned_alias.planned_pending[0]);
     CHECK(g_roster_calls == before_roster);
+    mock_cache[0]=0x4000ULL;
     CHECK(g_d12_mission_issued == before_issued);
 
     /* 5. P2-2.3 (b): Solo Normal Clone Wars D10 cache64_fallback_native + NULL/deferred slot does NOT leak g_normal_uncertain! */
@@ -825,6 +831,171 @@ static void TestUnguardedSpawnPathsAndQuirks52(void)
     ResetMissionState();
 }
 
+/* Cache pressure may change an ordinary draw, never a stamped job. */
+static void TestOwnedCachePressure77(void)
+{
+    const HfApi* saved=hf;
+    D12Setup38(80);
+    uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+    uint64_t table[64]={0};
+    g_test_enemy_cache64=table;
+    g_test_enemy_cache64_pin_fail=0;
+    ChaosEnemyCache64ClearInflight();
+    clock_state.age=300;
+    Ratio41View(0,0,80);
+    CHECK(D12OwnedScope(game));
+    for(unsigned i=0;i<44;++i)table[i]=0x10000u+i;
+    const unsigned mask=(1u<<0)|(1u<<1)|(1u<<3)|(1u<<6)|(1u<<9);
+    for(unsigned f=0;f<3;++f)
+        for(unsigned r=0;r<12;++r)if(mask&(1u<<r))table[12*f+r]=g_owned_alias.resources[3*r+f];
+    table[43]=0;
+    CHECK(!ChaosD12AvailableRows(0,12));
+    ChaosEnemyCache64RecordInflight(g_owned_alias.resources[6],clock_state.age);
+    CHECK(ChaosD12AvailableRows(0,12)==(mask|(1u<<2)) && !ChaosD12AvailableRows(0,11));
+    clock_state.age+=CHAOS_ENEMY_CACHE64_INFLIGHT_TTL_S;
+    CHECK(!ChaosD12AvailableRows(0,12) && g_enemy_cache64.inflight[0].hash);
+    ChaosEnemyCache64ClearInflight();
+    table[43]=0x1002b;
+    unsigned missed=0, coverage[3]={0}, original_unavailable=0, named=0;
+    int rows[32]={0};
+    g_prng_state=21000;
+    for(int f=0;f<3;++f)for(int batch=0;batch<64;++batch) {
+        int raw[32], expected[6];
+        uint32_t roles[6], seed=g_prng_state;
+        PickRoleArrayAndRows(f,12,6,roles,expected);
+        uint32_t end=g_prng_state;
+        g_prng_state=seed;
+        CHECK(ChaosPickPlatoonCandidates(f,12,6,rows,raw)==6);
+        CHECK(g_prng_state==end && !memcmp(raw,expected,sizeof expected));
+        unsigned heavy=0;
+        for(int i=0;i<6;++i) {
+            CHECK(rows[i]>=0 && rows[i]<12);
+            if(mask&(1u<<raw[i])) CHECK(raw[i]==rows[i]);
+            else ++original_unavailable;
+            CHECK((raw[i]>=6)==(rows[i]>=6));
+            CHECK(OriginalVariantKnown(f,rows[i])==OriginalVariantKnown(f,raw[i]));
+            if(OriginalVariantKnown(f,raw[i])) { CHECK(rows[i]==raw[i]); ++named; }
+            coverage[f]|=1u<<rows[i];
+            if(!(mask&(1u<<rows[i])))++missed;
+            if(rows[i]>=6)++heavy;
+        }
+        CHECK(heavy<=1);
+    }
+    /* Evict one selected resource after registration. The cached base
+     * is no substitute for ownership. The rest of the group survives. */
+    unsigned before=g_roster_calls, issued=g_d12_mission_issued;
+    unsigned cancelled=g_delivery_stats.queue_cancelled;
+    ChaosSpawnJob job={0};
+    job.faction=CHAOS_BOTS;
+    job.flags=0x3Cu;
+    job.row_slot=0;
+    CHECK(FixturePushJob(&g_spawn_queue,&job));
+    const uint32_t id=g_spawn_queue.jobs[g_spawn_queue.head].passenger_id;
+    job.row_slot=1;
+    CHECK(FixturePushJob(&g_spawn_queue,&job));
+    table[0]=kCdAliasBases[0];
+    g_mock_return_roster_entities=1;
+    g_mock_roster_emit_sync_callback=1;
+    unsigned journal=g_journal.count;
+    DrainTheaterSpawnQueue(game,director);
+    unsigned ended=0;
+    for(unsigned i=journal;i<g_journal.count;++i) {
+        const ChaosJournalRow* r=&g_journal.rows[(g_journal.head+i)%CHAOS_JOURNAL_CAP];
+        if(r->tag=='D' && r->epoch==g_mission_epoch && r->entity==id && r->a==END_CACHE)++ended;
+    }
+    printf("OWNED77 draws=1152 raw_unavailable=%u unavailable=%u named=%u coverage=%03x,%03x,%03x issued=%u known=%u denied=%u\n",
+           original_unavailable,missed,named,coverage[0],coverage[1],coverage[2],g_roster_calls-before,
+           CdAliasKnown(&g_owned_alias,0),ended);
+    CHECK(original_unavailable>0);
+    CHECK(named>0 && missed==named && missed<original_unavailable);
+    CHECK(coverage[0]==(mask|(1u<<11)) && coverage[1]==(mask|(1u<<8)) && coverage[2]==mask);
+    CHECK(ended==1 && g_delivery_stats.queue_cancelled==cancelled+1);
+    CHECK(!g_spawn_queue.count && g_roster_calls==before+1 && g_d12_mission_issued==issued+1);
+    CHECK(CdAliasKnown(&g_owned_alias,0)==1 && !g_owned_alias.pending[0] &&
+          !g_owned_alias.original_uncertain[0] && !g_normal_uncertain[0]);
+
+    CHECK(g_enemy_cache64.owned_refusals==1);
+    HfSpawnEvent e={0};
+    e.info.size=sizeof e;e.info.kind=HF_ON_SPAWN;e.entity=109101;e.authority=1;
+    e.resource=kCdAliasBases[0];
+    OnSpawn(self,(const HfEventInfo*)&e,NULL);
+    CHECK(CdAliasKnown(&g_owned_alias,0)==1 && !g_owned_alias.pending[0]);
+
+    /* No other private ticket available. Do not recruit a different
+     * faction, burn named escrow or modify a committed passenger. */
+    for(int r=1;r<12;++r)table[r]=0x10000u+r;
+    CHECK(!ChaosD12AvailableRows(0,12));
+    CHECK(ChaosPickPlatoonRows(0,12,6,rows)==6);
+    job.row_slot=0;
+    CHECK(FixturePushJob(&g_spawn_queue,&job));
+    DrainTheaterSpawnQueue(game,director);
+    CHECK(!g_spawn_queue.count && g_enemy_cache64.owned_refusals==2 && g_roster_calls==before+1);
+    CHECK(!g_owned_alias.original_uncertain[0] && !g_owned_alias.pending[0]);
+    for(int r=1;r<12;++r)if(mask&(1u<<r))table[r]=g_owned_alias.resources[3*r];
+
+    /* An old queued miss does not become an order in the next mission.
+     * Preserve the hard census and retain dispatch checks at 64 of 64. */
+    unsigned epoch=g_mission_epoch, hard=CdAliasOutstanding(&g_owned_alias);
+    job.row_slot=0;
+    CHECK(FixturePushJob(&g_spawn_queue,&job));
+    Life35MissionRestart();
+    CHECK(g_mission_epoch!=epoch && !g_spawn_queue.count && !g_enemy_cache64.owned_refusals);
+    CHECK(CdAliasOutstanding(&g_owned_alias)==hard && !g_d12_mission_issued);
+    uint32_t avatar=78;
+    clock_state.age=150;
+    ChaosUpdateD12GroundGrace(game,&avatar,1);
+    clock_state.age=200;
+    g_recent_frame_dt=.016f;
+    Ratio41View(0,0,80);
+    for(unsigned i=44;i<64;++i)table[i]=0x10000u+i;
+    CHECK(ChaosD12AvailableRows(0,12)==(mask&~1u));
+    before=g_roster_calls;
+    CHECK(FixturePushJob(&g_spawn_queue,&job));
+    job.row_slot=1;
+    CHECK(FixturePushJob(&g_spawn_queue,&job));
+    DrainTheaterSpawnQueue(game,director);
+    printf("M2 queue=%u refused=%u calls=%u issued=%u hard=%u pending=%u cancelled=%u blocked=%u\n",g_spawn_queue.count,g_enemy_cache64.owned_refusals,g_roster_calls-before,g_d12_mission_issued,CdAliasOutstanding(&g_owned_alias),g_owned_alias.pending[0],g_delivery_stats.queue_cancelled,g_delivery_stats.blocked_no_source);
+    CHECK(!g_spawn_queue.count && g_enemy_cache64.owned_refusals==1 && g_roster_calls==before+1);
+    CHECK(g_d12_mission_issued==1 && CdAliasOutstanding(&g_owned_alias)==hard+1);
+    CHECK(!g_owned_alias.pending[0] && !g_owned_alias.original_uncertain[0]);
+
+    /* A genuine named original still takes exactly its own escrow
+     * when the private row is absent and the base is cached. */
+    Life35RemoveAlias(0,11);
+    table[63]=kCdAliasSpecs[33].base;
+    job.row_slot=11;
+    CHECK(FixturePushJob(&g_spawn_queue,&job));
+    DrainTheaterSpawnQueue(game,director);
+    CHECK(!g_spawn_queue.count && g_roster_calls==before+2 && g_owned_alias.original_uncertain[0]==1);
+    CHECK(g_enemy_cache64.owned_refusals==1 && !g_owned_alias.pending[0]);
+    job.row_slot=1;
+    /* Host mode still selects and checks raw rows. Cache hit on row 0,
+     * native miss on row 1. Neither takes ownership of a solo alias. */
+    Life35MissionRestart();
+    role=HF_SESSION_HOST;
+    g_recent_frame_dt=.016f;
+    clock_state.age=200;
+    Host42View(0,0,80);
+    CHECK(!ChaosD12AvailableRows(0,12) && D12HostCardinalityScope(game));
+    before=g_roster_calls;
+    hard=CdAliasOutstanding(&g_owned_alias);
+    unsigned skipped=g_enemy_cache64.native_skips;
+    CHECK(FixturePushJob(&g_spawn_queue,&job));
+    job.row_slot=0;
+    CHECK(FixturePushJob(&g_spawn_queue,&job));
+    DrainTheaterSpawnQueue(game,director);
+    CHECK(!g_spawn_queue.count && g_roster_calls==before+1);
+    CHECK(!g_enemy_cache64.owned_refusals && g_enemy_cache64.native_skips==skipped+1);
+    CHECK(CdAliasOutstanding(&g_owned_alias)==hard);
+    role=HF_SESSION_SOLO;
+    g_mock_return_roster_entities=g_mock_roster_emit_sync_callback=0;
+    g_test_enemy_cache64=NULL;
+    ChaosEnemyCache64ClearInflight();
+    memset(&g_owned_alias,0,sizeof g_owned_alias);
+    hf=saved;
+    ResetMissionState();
+}
+
 int main(void)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -849,6 +1020,7 @@ int main(void)
     TestInstallLoggingAndCarbonPin52();
     TestCoopLatchAndEnemyCache64();
     TestUnguardedSpawnPathsAndQuirks52();
+    TestOwnedCachePressure77();
     printf("PASS %u P0 0.5.52 wound-pool and enemy-cache64 guard checks\n", checks);
     return 0;
 }
