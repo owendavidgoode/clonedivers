@@ -271,8 +271,8 @@ static void TestCaptionMarkers(void) {
             ++entries;
             segments += n;
         }
-        CHECK(entries == (empire ? 24 : 8), "timed dialogue entry coverage");
-        CHECK(segments == (empire ? 57 : 14), "complete caption segment coverage");
+        CHECK(entries == (empire ? 29 : 8), "timed dialogue entry coverage");
+        CHECK(segments == (empire ? 62 : 14), "complete caption segment coverage");
     }
 }
 
@@ -462,6 +462,11 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
         {0x8C7DAE27u, 1, "{0.00->0.56}Trooper. {1.15->2.23}Stomp any bugs lately?"},
         {0xB885C8DFu, 1, "{0.00->3.08}The Rebel will wish they had remained in exile."},
         {0xA1E8318Fu, 1, "{0.00->1.87}The Rebel must be stopped."},
+        {0x1B07C37Fu, 1, "{0.00->0.93}A Commander!"},
+        {0x7C469A75u, 1, "{0.00->1.87}Return the Rebel raiders to oblivion."},
+        {0x7F1F0AE4u, 1, "{0.00->1.75}Rebel teleportation incoming!"},
+        {0xCD1DCDEAu, 1, "{0.01->2.17}Rebel teleportation signature detected."},
+        {0xF29192C0u, 1, "{0.00->2.65}Teleportation signature detected. Rebel raiders incoming."},
         {0xA3A17853u, 1, "{0.00->2.79}TIE-1 returns, locked and loaded."},
         {0x6126BE3Cu, 1, "{0.00->1.26}TIE strike back in the fight."},
         {0xB435750Du, 1, "{0.00->4.57}The Death Star is so large, it's run by ten shipmasters. "
