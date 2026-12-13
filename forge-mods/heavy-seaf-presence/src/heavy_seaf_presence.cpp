@@ -2383,6 +2383,7 @@ static int HeavyTryFollowup(ULONGLONG now,uintptr_t game,int admitted,int suppor
         return 0;
     }
     const uint32_t call_type=WaveCallTypeFor(support, g_manual_plan.type);
+    const uint64_t dispatch_epoch=g_wave_epoch;
     const uint64_t update=g_call_event;
     const uint32_t thrower=g_call_thrower;
     g_have_last_seaf_landing=0;
@@ -2390,11 +2391,18 @@ static int HeavyTryFollowup(ULONGLONG now,uintptr_t game,int admitted,int suppor
     int spent = 0;
     int rc=TimedCallSeaf(game,g_call_k,call_type,g_beacon,&spent);
     g_call_dispatching=0;
-    if (!g_have_beacon || g_call_event!=update || g_call_thrower!=thrower) return 1;
+    if (dispatch_epoch!=g_wave_epoch) return 1;
     if (!HeavyIsHostOrSolo() || g_api->game_state(g_mod)!=HF_STATE_MISSION) {
         HeavyAbandonCalls("inactive owner");
         return 1;
     }
+    /* A nested throw can expire the caller while dispatch is on the stack.
+     * Charge the issued flight to this mission, never to the next caller's slots. */
+    if (rc==0) {
+        HeavyRecordAdmittedSeafShuttle(now,g_inflight_last_living>=0?g_inflight_last_living:0,
+            0x3EC790806D0B0540ULL,g_have_last_seaf_landing?g_last_seaf_landing:NULL,0);
+    }
+    if (!g_have_beacon || g_call_event!=update || g_call_thrower!=thrower) return 1;
     if (rc == HEAVY_SITE_DEFER) return 1;
     if (rc == HEAVY_SITE_INVALIDATED) {
         HeavyExpireCall(HeavyNowMs());
@@ -2405,13 +2413,9 @@ static int HeavyTryFollowup(ULONGLONG now,uintptr_t game,int admitted,int suppor
         HeavyAbandonCalls("unsupported call-in");
         return 0;
     }
-    if (rc==0) {
-        if (g_call_k==1 && g_have_last_seaf_landing) {
-            memcpy(g_manual_landing,g_last_seaf_landing,sizeof g_manual_landing);
-            g_manual_landing_valid=true;
-        }
-        HeavyRecordAdmittedSeafShuttle(now,g_inflight_last_living>=0?g_inflight_last_living:0,
-            0x3EC790806D0B0540ULL,g_have_last_seaf_landing?g_last_seaf_landing:NULL,0);
+    if (rc==0 && g_call_k==1 && g_have_last_seaf_landing) {
+        memcpy(g_manual_landing,g_last_seaf_landing,sizeof g_manual_landing);
+        g_manual_landing_valid=true;
     }
     ++g_call_k;
     --g_call_left;

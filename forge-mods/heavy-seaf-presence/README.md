@@ -1,5 +1,7 @@
 Heavy SEAF Presence 1.2.0-clonedivers.28 (SDK20 candidate)
 
+An accepted manual flight keeps its population reservation if the call expires during dispatch. The next caller keeps both requested slots. A change of mission still clears the outgoing flight.
+
 If a regular turn finds a landing site for the first automatic Clone Wars shuttle with a single check lasting at least 16.667 ms, the next wave for the same host and character leaves that position to its regular turn. This avoids a duplicate check if the position works again. Position zero already starts on a regular turn. The search order stays the same and the director checks current terrain. A changed result can delay later checks until the next eligible service. Manual calls and later shuttles keep their existing scheduling.
 
 On later automatic Clone Wars shuttles, a missed terrain check lasting at least 16.667 ms pauses optional checks until a regular check takes less than 2 ms. The search tries the remaining horizontal locations at ground level before revisiting the other heights. This spreads the search across blocked terrain and can delay a site found only at a different height. The full list of 165 positions remains available. First shuttles, manual calls and ordinary waves keep their existing order. An individual engine query may still take longer than a frame.

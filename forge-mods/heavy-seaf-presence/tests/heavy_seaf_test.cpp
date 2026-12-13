@@ -133,6 +133,7 @@ static uint64_t g_last_s9 = 0xFFFFFFFFFFFFFFFFULL;
 static uint64_t g_last_s10 = 0xFFFFFFFFFFFFFFFFULL;
 
 static bool g_test_return_during_activation;
+static bool g_expire_at_activation;
 
 static uint64_t mock_activate_10arg(void* manager, int32_t element, uint32_t thrower,
                                     const float* position, void* record, uint32_t type,
@@ -140,6 +141,7 @@ static uint64_t mock_activate_10arg(void* manager, int32_t element, uint32_t thr
 {
     (void)manager; (void)position; (void)record;
     ++g_activate_calls;
+    if (g_expire_at_activation) { ++g_test_now_ms_override; g_expire_at_activation=false; }
     if (g_replay_call) OnCallIn(g_mod,&g_replay_call->info,NULL);
     if (g_test_return_during_activation) {
         g_test_return_during_activation=false;
@@ -616,6 +618,54 @@ static void verify_moving_wave()
     memcpy(g_transform_rows + 1u * 0xA4u, saved, sizeof saved);
     verify_landing_order(165u, 1);
     CHECK(g_activate_calls == prior + 1 && !g_wave_plan.Pending(), "single moving dispatch");
+}
+
+static void verify_manual_dispatch_expiry()
+{
+    const uint32_t old_type = g_call_type;
+    const ULONGLONG saved = g_test_now_ms_override;
+    g_call_type = 2001u;
+    for (int crossing=0; crossing<2; ++crossing) {
+        HeavyResetCallSession();
+        HeavyClearInflightSeaf();
+        test_site_reset(0);
+        const unsigned prior=g_activate_calls;
+        HfStratagemEvent msg={};
+        msg.info.kind=HF_ON_STRATAGEM;
+        msg.info.size=sizeof msg;
+        msg.info.update=0;
+        msg.type=g_call_type;
+        msg.thrower=10u;
+        msg.position[0]=1000.0f;
+        OnCallIn(g_mod,&msg.info,NULL);
+        CHECK(g_call_left==2 && g_call_thrower==10u,"first throw accepted");
+        g_test_now_ms_override=g_call_started+kHeavyCallWindowMs-1u;
+        const ULONGLONG issued=HeavyNowMs();
+        msg.info.update=1;
+        msg.thrower=20u;
+        msg.position[0]=2000.0f;
+        g_expire_at_activation=true;
+        g_test_return_during_activation=crossing!=0;
+        g_replay_call=&msg;
+        CHECK(HeavyTryFollowup(issued,g_fake_game,1,0),"dispatch owns one service turn");
+        g_replay_call=NULL;
+        CHECK(g_activate_calls==prior+1u && !g_expire_at_activation,"first call entered dispatch once");
+        if (crossing) {
+            CHECK(!g_have_beacon && !g_inflight_shuttles[0].remaining_troops,
+                  "outgoing dispatch cannot charge the next mission");
+        } else {
+            CHECK(g_call_thrower==20u && g_call_left==2 && g_call_k==1 && !g_manual_landing_valid,
+                  "fresh call keeps its own slots and sites");
+            CHECK(g_inflight_shuttles[0].admitted_ms==issued &&
+                  g_inflight_shuttles[0].remaining_troops==HEAVY_PELICAN_CARGO_TROOPS &&
+                  !g_inflight_shuttles[1].remaining_troops,
+                  "same-mission expiry retains the one dispatched shuttle");
+        }
+    }
+    g_test_now_ms_override=saved;
+    g_call_type=old_type;
+    HeavyResetCallSession();
+    HeavyClearInflightSeaf();
 }
 
 static void verify_queued_calls()
@@ -1462,8 +1512,12 @@ static void check_spawn_inbox()
 
 int main(int argc, char** argv)
 {
+    if (argc != 2 || !argv[1][0]) {
+        fprintf(stderr, "Provide the test fixture directory.\n");
+        return 2;
+    }
     check_spawn_inbox();
-    const char* root = (argc > 1) ? argv[1] : "D:\\ClaudeWork\\workstreams-v21\\code-mods\\heavy-seaf-presence\\build\\fixture";
+    const char* root = argv[1];
     char mods_dir[512], unpacked_base[512], unpacked_pkg[512], unpacked_mod[512], ini_path[512], host_json[512];
     snprintf(mods_dir, sizeof mods_dir, "%s\\mods", root);
     snprintf(unpacked_base, sizeof unpacked_base, "%s\\mods\\.unpacked", root);
@@ -2182,6 +2236,7 @@ int main(int argc, char** argv)
             verify_stationary_wave(-2);
             verify_moving_wave();
             verify_queued_calls();
+            verify_manual_dispatch_expiry();
             verify_between_services();
             verify_repeated_lead_site();
             verify_lead_scope();
