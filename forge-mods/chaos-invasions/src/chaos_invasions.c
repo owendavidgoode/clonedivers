@@ -4795,10 +4795,11 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
     }
 
     /* ---- Factions 0 & 1: BOTS & SQUIDS -> Dropships/Warp Ships + Touchdown Escort + Outpost ---- */
-    const uint32_t surge_epoch = cw_d12 && d12_scope && diff == 12 && !native_variety &&
-                                 !explicit_rows && !is_wave_timer && allow_anchor_adjust &&
-                                 !in_anchor && !in_target && living_players == 1 && director
-                               ? g_mission_epoch : 0u;
+    const uint32_t automatic_epoch = cw_d12 && d12_scope && !native_variety &&
+                                     !explicit_rows && !is_wave_timer && allow_anchor_adjust &&
+                                     !in_anchor && !in_target && living_players == 1 && director
+                                   ? g_mission_epoch : 0u;
+    const uint32_t surge_epoch = diff == 12 ? automatic_epoch : 0u;
     int peek_sq = (!native_variety && d12_scope)
                   ? ChaosPeekD12FactionRoom(gbase, director, faction, sq)
                   : sq;
@@ -4897,7 +4898,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
         }
     }
 
-    const uint32_t fit_epoch = march ? march->epoch : surge_epoch;
+    const uint32_t fit_epoch = march ? march->epoch : automatic_epoch;
     int fit_warp_seats = 0;
     const double fit_age = clock_state.age;
     const double previous_transport = g_last_chaos_transport_age;
@@ -4920,17 +4921,23 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             const int remaining=D12MeasuredRoom(gbase,director,faction,&why);
             /* A two-hull march can use the same complete one-hull manifest as a
              * surge, but only after a dry spell with no existing source. */
+            /* Director combat tech can be 11 on a live solo D12. Only this
+             * Squid fit uses that pairing. observe_owned and the preflight
+             * checks still require live D12, independent of director tech. */
+            const CdActiveMode mode = g_detected_mods_mode != CD_MODE_AUTO
+                                    ? g_detected_mods_mode : g_host_opts.active_mode;
             if (remaining<required && why.status==CD_P_COMPLETE &&
+                (diff==12 || (diff==11 && (mode==CD_MODE_CLONES || mode==CD_MODE_EMPIRE))) &&
                 (remaining>=3*6+2 || (remaining>=3*CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH+2 &&
                  first_mountable_row<6 && ChaosDryWarpWindow())) &&
                 /* A surge can price as two hulls, or one when quota is
                  * 6..9. In the latter case remaining<required implies <20. */
                 !extra_escort && !has_remote_peers &&
-                ((surge_epoch && sq>=12 &&
+                ((automatic_epoch && sq>=12 &&
                   ((want_ships==2 && est_troops>=10) ||
                    (want_ships==1 && sq<=18 && peek_sq>=6 && peek_sq<=9 &&
                     !g_d12_cargo_calls[faction] && clock_state.age>=CHAOS_DIEGETIC_DRY_SPELL_S))) ||
-                 (march && cw_d12 && d12_scope && diff==12 && !explicit_rows && !is_wave_timer &&
+                 (march && cw_d12 && d12_scope && !explicit_rows && !is_wave_timer &&
                   !allow_anchor_adjust && in_anchor && in_target && living_players==1 &&
                   want_ships==2 && est_troops>=10 && first_mountable_row<6 &&
                   clock_state.age>=CHAOS_DIEGETIC_DRY_SPELL_S && ChaosDryWarpWindow() &&

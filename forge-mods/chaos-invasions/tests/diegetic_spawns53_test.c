@@ -1659,6 +1659,7 @@ enum FitCase {
     FIT_AUTO, FIT_ORDER, FIT_TIMER, FIT_VARIETY, FIT_PAIR, FIT_WORLD, FIT_BOT, FIT_PRESET,
     FIT_BLOCKED, FIT_TRACKER, FIT_QUOTA, FIT_COOLDOWN, FIT_MIXED, FIT_STOCK, FIT_QUEUE, FIT_DEBT, FIT_MISSING,
     FIT_RECENT, FIT_EDGE, FIT_RESET, FIT_HEAVY_ONLY,
+    FIT_FIELD, FIT_REGULAR, FIT_D11, FIT_LOWER,
     FIT_EPOCH, FIT_HOST, FIT_PEER, FIT_ROOM, FIT_RATIO, FIT_BUSY,
     FIT_SHORT, FIT_STALE, FIT_STAGGER, FIT_NOROOM, FIT_RECOVER, FIT_LOST, FIT_CACHE, FIT_LATE, FIT_LATE_STOCK, FIT_LATE_EPOCH, FIT_BOUND,
     FIT_FINAL_ROOM, FIT_FINAL_RATIO, FIT_FINAL_TIME, FIT_FINAL_ROLE, FIT_FINAL_SERVICE, FIT_FINAL_EPOCH,
@@ -1707,8 +1708,9 @@ static float* ChangeFitAnchor(void* em, float out[3], const float in[3], int rad
     return MockProjectAnchor(em,out,in,radius);
 }
 
-static void TestSingleWarpFit(void)
+static int TestSingleWarpFit(int tech)
 {
+    const CdActiveMode prior_mode=g_detected_mods_mode;
     const HfApi* saved=hf;
     static const struct { int kind, room, count, ships, mounted, queued, entitlement; } cases[]={
         {FIT_RECENT,19,12,0,0,0}, {FIT_AUTO,20,6,1,6,0}, {FIT_AUTO,20,4,1,4,0},
@@ -1768,7 +1770,9 @@ static void TestSingleWarpFit(void)
         {FIT_FINAL_ROOM,26,12}, {FIT_FINAL_RATIO,26,12}, {FIT_FINAL_TIME,26,12},
         {FIT_FINAL_STAGGER,16,12,0,0,0,8}, {FIT_FINAL_QUEUE,16,12,0,0,0,7},
         {FIT_FINAL_RECOVER,16,12,0,0,0,8}, {FIT_FINAL_QUOTA,16,12,0,0,0,7},
-        {FIT_FINAL_GRACE,16,12,0,0,0,7}
+        {FIT_FINAL_GRACE,16,12,0,0,0,7},
+        {FIT_FIELD,30,12,1,6}, {FIT_FIELD,14,12,1,4},
+        {FIT_REGULAR,30,12}, {FIT_D11,30,12}, {FIT_LOWER,30,12}
     };
     int mismatches=0;
     uint32_t single_draw=0, dry_draw=0;
@@ -1776,6 +1780,8 @@ static void TestSingleWarpFit(void)
         D12Setup38(80);
         uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
         int k=cases[i].kind, f=k==FIT_BOT ? CHAOS_BOTS : CHAOS_SQUIDS;
+        if (tech==12 && k>=FIT_REGULAR && k<=FIT_LOWER) { hf=saved; continue; }
+        if (tech==11) g_detected_mods_mode=k==FIT_REGULAR ? CD_MODE_REGULAR : CD_MODE_CLONES;
         g_native_faction=k==FIT_WORLD ? CHAOS_BUGS : k==FIT_BOT ? CHAOS_SQUIDS : CHAOS_BOTS;
         SeedFairTiePrimaryDescriptors(g_native_faction,80);
         WriteU32(director+0x518BCu,ChaosDirectorMaskFromFaction(g_native_faction));
@@ -1795,6 +1801,17 @@ static void TestSingleWarpFit(void)
         g_last_faction_diegetic_age[f]=-1000.0;
         Ratio41View(g_native_faction==0?80:0,g_native_faction==1?80:0,g_native_faction==2?80:0);
         config.mission_budget=cases[i].room;
+        if (k==FIT_FIELD) {
+            /* set83nat19 roster pressure. Model the carried aggregate as
+             * pending in one other family, not a claim about its split. */
+            clock_state.age=cases[i].room==30 ? 30.011 : 31.062;
+            config.mission_budget=720;
+            g_owned_alias.issued=g_owned_alias.pending[CHAOS_BUGS]=401u;
+            g_em_snap.walking_ai_slots=104u;
+            const unsigned occupied=CHAOS_DIRECTOR_ROSTER_CAP-CHAOS_DIRECTOR_ROSTER_RESERVE-401u-cases[i].room;
+            memset(g_director_mem+CHAOS_DIRECTOR_ROSTER_OFFSET,1,occupied*CHAOS_DIRECTOR_ROSTER_STRIDE);
+            CHECK(ChaosDirectorRosterFreeSlots(director)==CHAOS_DIRECTOR_ROSTER_RESERVE+401u+cases[i].room);
+        }
         if (k==FIT_BOUND) {
             float lz[3]={210,200,10};
             CHECK(ChaosOpenDropZone(f,5011u,0u,lz,players[0])!=NULL);
@@ -1847,13 +1864,19 @@ static void TestSingleWarpFit(void)
         else CHECK(room==cases[i].room && why.status==CD_P_COMPLETE);
         unsigned before=g_transport_calls;
         int rows[12]={0};
-        int n=ChaosDispatchDiegeticPlatoonCore(game,director,f,12,cases[i].count,
+        if (k==FIT_D11) alias_level[CD_LG_DIFFICULTY_OFF]=11;
+        int n=ChaosDispatchDiegeticPlatoonCore(game,director,f,k==FIT_LOWER ? 10 : tech,cases[i].count,
             k==FIT_ORDER?rows:NULL,k==FIT_VARIETY,players,NULL,k==FIT_PAIR?2:1,NULL,NULL,1,k==FIT_TIMER);
         g_test_enemy_cache64=NULL;
         unsigned ships=g_transport_calls-before, troops=g_d12_cargo_troops[f];
         printf("warp case=%u kind=%d room=%d valid=%d want=%d n=%d ships=%u mounted=%u jobs=%u held=%d charged=%u rng=%u\n",
                i,k,room,why.status==CD_P_COMPLETE,cases[i].count,n,ships,troops,g_spawn_queue.count,
                g_tracker.reserved[f],g_d12_mission_issued,g_prng_state);
+        if (k==FIT_D11) {
+            CHECK(!D12OwnedScope(game) && !troops && !g_d12_mission_issued && ships==2 && n==12);
+            hf=saved;
+            continue;
+        }
         if (ships!=cases[i].ships || troops!=cases[i].mounted || g_spawn_queue.count!=cases[i].queued ||
             n!=(k==FIT_VARIETY?0:cases[i].mounted)+cases[i].queued || g_tracker.reserved[f]!=cases[i].mounted ||
             g_d12_mission_issued!=cases[i].mounted || g_d12_cargo_calls[f]!=ships) ++mismatches;
@@ -1885,7 +1908,9 @@ static void TestSingleWarpFit(void)
         g_mock.project_anchor=MockProjectAnchor;
         hf=saved;
     }
-    CHECK(!mismatches);
+    g_detected_mods_mode=prior_mode;
+    printf("warp %s tech=%d mismatches=%u\n",__func__,tech,(unsigned)mismatches);
+    return mismatches;
 }
 
 /* Closed visit 2: one old hard hold, quota 22 at takeoff, 16 original
@@ -2043,8 +2068,9 @@ static void TestRemoteMarchWork(void)
 /* A marching outer regiment may spend only what its own verified ship
  * carries. The rest stays virtual. Model four returns worth of retained
  * capacity separately from the current decision and its physical quota. */
-static void TestCrowdedWarpPromotion(void)
+static int TestCrowdedWarpPromotion(int tech)
 {
+    const CdActiveMode prior_mode=g_detected_mods_mode;
     const HfApi* saved=hf;
     static const struct { int room, units, deliver, fault; } cases[]={
         {14,12,0,MARCH_NEAR},{14,12,0,MARCH_FAR},{14,12,0,MARCH_RECENT},
@@ -2124,7 +2150,8 @@ static void TestCrowdedWarpPromotion(void)
         if (march_fault==MARCH_COOLDOWN) g_last_chaos_transport_age=clock_state.age;
         const unsigned ships=g_transport_calls, jobs=g_roster_calls;
         const unsigned before=g_ultrakill.promotions_total;
-        ServiceVirtualBattalions(game,CHAOS_BOTS,12,players,1,.1f);
+        if (tech==11) g_detected_mods_mode=CD_MODE_EMPIRE;
+        ServiceVirtualBattalions(game,CHAOS_BOTS,tech,players,1,.1f);
         const unsigned delivered=g_ultrakill.promotions_total-before;
         const unsigned expected=(unsigned)cases[i].deliver;
         if (march_fault) printf("MARCH fault=%d lookups=%u reached=%d ",march_fault,fit_lookups,march_triggered);
@@ -2160,7 +2187,9 @@ static void TestCrowdedWarpPromotion(void)
         }
         hf=saved;
     }
-    CHECK(!mismatches);
+    g_detected_mods_mode=prior_mode;
+    printf("warp %s tech=%d mismatches=%u\n",__func__,tech,(unsigned)mismatches);
+    return mismatches;
 }
 
 static int warp_fault, warp_hits, warp_scope_reads;
@@ -2755,9 +2784,12 @@ int main(void)
     TestSoloBotOutpost78();
     TestSoloBotOutpostCache();
     TestRemoteMarchWork();
-    TestSingleWarpFit();
+    CHECK(!TestSingleWarpFit(12));
     TestWarpEscortArrival();
-    TestCrowdedWarpPromotion();
+    CHECK(!TestCrowdedWarpPromotion(12));
+    int surge_miss=TestSingleWarpFit(11);
+    int march_miss=TestCrowdedWarpPromotion(11);
+    CHECK(!surge_miss && !march_miss);
     TestUnresolvedBugTopUp();
     TestExhaustedOpeningProbes();
     TestSoloBugRing(12u,CD_MODE_CLONES);
