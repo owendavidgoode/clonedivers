@@ -17,23 +17,23 @@
     {
       "Id": "clonedivers.lego-compact-leaf-writer",
       "Name": "LEGO Compact Leaf Writer",
-      "Version": "0.2.10",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/lego-compact-leaf-writer-0.2.10.zip",
-      "Bytes": 301063,
-      "Sha256": "c93fe49efd63e17e3f4ec11431c58112bcb52feba3584ebe3aab6015d5a76dc5",
-      "ContentHash": "cd02f4d447fe08b8e2ee7c38b88df8384b2954749f2994d9fc5fd3617c6eab4f",
-      "Source": "Local BFM-220 and compact DP-11 helmet alignment (0.2.10, gameplay false, per-player)",
+      "Version": "0.2.11",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/lego-compact-leaf-writer-0.2.11.zip",
+      "Bytes": 301521,
+      "Sha256": "afda1a367d483d76391f4c5e3b5a56583c51bac83551b8cee76e13fc7dc6e274",
+      "ContentHash": "1b2954ecef6098a60461b4c3515f93d488d2ccbe7a9d585db5723b53f308fcf8",
+      "Source": "Refresh local ownership for the compact DP-11 and BFM-220 helmet fit (0.2.11, gameplay false, per-player)",
       "Optional": true
     },
     {
       "Id": "clonedivers.empire-lego-yoda",
       "Name": "Empire LEGO Yoda Death & Stormtrooper Salute",
-      "Version": "0.2.6",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.6.zip",
-      "Bytes": 109809,
-      "Sha256": "1516dda5b15d1f20fb94da3bec30780f60c896a3724ae9621a490c9391da0f37",
-      "ContentHash": "0145006be7a98208a399ec07a354ef3f1605fc703b2b9b58d26f779d6ffc4d37",
-      "Source": "Exact compact appearance and character checks for the local death cue (0.2.6, gameplay false, per-player)",
+      "Version": "0.2.7",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.7.zip",
+      "Bytes": 110482,
+      "Sha256": "6169b3e8b2120d7b8b424edd0670442c218b77465c2440f833293946dd8e1e20",
+      "ContentHash": "5354a72f5ec812994e51730a3c502269c16757fd5cbc9c598baf850190363ace",
+      "Source": "Recheck avatar and outfit ownership before playing the local death cue (0.2.7, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -83,12 +83,12 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.14",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.14.zip",
-      "Bytes": 29817,
-      "Sha256": "83c44d6ff2849a0f57283119ada386e1265270e8754b8fd6593f3008b9aff00c",
-      "ContentHash": "763829a8edccc5bb207ef09bd1edeea7949eaf8a2040b2c01de2e85ecf2f7679",
-      "Source": "Imperial briefing subtitle, pilot captions and intro fallback (0.2.14, gameplay false, per-player)",
+      "Version": "0.2.15",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.15.zip",
+      "Bytes": 30152,
+      "Sha256": "33a6642b3d2560a0e9dbd9adb720b94b3a3004a14bc2e49ce2b005261d5ccaa6",
+      "ContentHash": "578ddd0edde3a11947bb075fd364283942642020cad1b5b2b8171230e4e4a908",
+      "Source": "Imperial radio, squad and ship captions with preserved timing (0.2.15, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.82",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.82.zip",
-      "Bytes": 285392,
-      "Sha256": "b4976ef61050391a9d9f4e5aa04ee1c6c5418dca4aabf4e208e0d3c791b9d850",
-      "ContentHash": "faf99153f06f56ee8f0520ec55f7bcf333f2694f8dc7cbb4c88378f468f825c1",
-      "Source": "Tighter solo D12 formations, world-boundary cleanup and warning retirement (0.5.82, gameplay true)",
+      "Version": "0.5.83",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.83.zip",
+      "Bytes": 287833,
+      "Sha256": "67cc7666f5a0ffc46fbaa070c6e02e2ed33600fb1a3a4ef7d2d39e855f30568c",
+      "ContentHash": "571833edf22c9a3f692472903568b7e6381216f1238a310d5e5aa32e485c345a",
+      "Source": "Recheck reduced D12 flights and avoid redundant capacity scans (0.5.83, gameplay true)",
       "Optional": true
     },
     {

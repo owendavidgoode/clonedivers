@@ -129,26 +129,26 @@
     {
       "Id": "clonedivers.lego-compact-leaf-writer",
       "Name": "LEGO Compact Leaf Writer",
-      "Version": "0.2.10",
-      "ArchiveSha256": "c93fe49efd63e17e3f4ec11431c58112bcb52feba3584ebe3aab6015d5a76dc5",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/lego-compact-leaf-writer-0.2.10.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.10 HellForge 0.5.0 relocated 4,096-record EntityManager support + wielded P-19 LEGO C-claw grip remap + scoped per-handle CoopRetireHandle eliminating global 5s render probe storms, fast-gated RenderRemoveObserved, 4096-slice CoopScan, 79 Empire + Clone Compact LEGO garments; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "cd02f4d447fe08b8e2ee7c38b88df8384b2954749f2994d9fc5fd3617c6eab4f",
+      "Version": "0.2.11",
+      "ArchiveSha256": "afda1a367d483d76391f4c5e3b5a56583c51bac83551b8cee76e13fc7dc6e274",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/lego-compact-leaf-writer-0.2.11.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.11 HellForge 0.5.0 relocated 4,096-record EntityManager support + wielded P-19 LEGO C-claw grip remap + scoped per-handle CoopRetireHandle eliminating global 5s render probe storms, fast-gated RenderRemoveObserved, 4096-slice CoopScan, 79 Empire + Clone Compact LEGO garments; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "1b2954ecef6098a60461b4c3515f93d488d2ccbe7a9d585db5723b53f308fcf8",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Local BFM-220 and compact DP-11 helmet alignment (0.2.10, gameplay false, per-player)"
+      "ChangeSummary": "Refresh local ownership for the compact DP-11 and BFM-220 helmet fit (0.2.11, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.empire-lego-yoda",
       "Name": "Empire LEGO Yoda Death & Stormtrooper Salute",
-      "Version": "0.2.6",
-      "ArchiveSha256": "1516dda5b15d1f20fb94da3bec30780f60c896a3724ae9621a490c9391da0f37",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.6.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.6 cached Armor kit validation + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing; unsafe pose-only greeting disabled, short original Robot Chicken audio excerpt staged; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "0145006be7a98208a399ec07a354ef3f1605fc703b2b9b58d26f779d6ffc4d37",
+      "Version": "0.2.7",
+      "ArchiveSha256": "6169b3e8b2120d7b8b424edd0670442c218b77465c2440f833293946dd8e1e20",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.7.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.7 cached Armor kit validation + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing; unsafe pose-only greeting disabled, short original Robot Chicken audio excerpt staged; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "5354a72f5ec812994e51730a3c502269c16757fd5cbc9c598baf850190363ace",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Exact compact appearance and character checks for the local death cue (0.2.6, gameplay false, per-player)"
+      "ChangeSummary": "Recheck avatar and outfit ownership before playing the local death cue (0.2.7, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.empire-atst-writer",
@@ -201,14 +201,14 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.14",
-      "ArchiveSha256": "83c44d6ff2849a0f57283119ada386e1265270e8754b8fd6593f3008b9aff00c",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.14.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.14 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "763829a8edccc5bb207ef09bd1edeea7949eaf8a2040b2c01de2e85ecf2f7679",
+      "Version": "0.2.15",
+      "ArchiveSha256": "33a6642b3d2560a0e9dbd9adb720b94b3a3004a14bc2e49ce2b005261d5ccaa6",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.15.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.15 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "578ddd0edde3a11947bb075fd364283942642020cad1b5b2b8171230e4e4a908",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Imperial briefing subtitle, pilot captions and intro fallback (0.2.14, gameplay false, per-player)"
+      "ChangeSummary": "Imperial radio, squad and ship captions with preserved timing (0.2.15, gameplay false, per-player)"
     },
     {
       "Id": "vibeslacker.dedicated-melee-slot",
@@ -225,14 +225,14 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.82",
-      "ArchiveSha256": "b4976ef61050391a9d9f4e5aa04ee1c6c5418dca4aabf4e208e0d3c791b9d850",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.82.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.82, gameplay true)",
-      "NativeContentHash": "faf99153f06f56ee8f0520ec55f7bcf333f2694f8dc7cbb4c88378f468f825c1",
+      "Version": "0.5.83",
+      "ArchiveSha256": "67cc7666f5a0ffc46fbaa070c6e02e2ed33600fb1a3a4ef7d2d39e855f30568c",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.83.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.83, gameplay true)",
+      "NativeContentHash": "571833edf22c9a3f692472903568b7e6381216f1238a310d5e5aa32e485c345a",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Tighter solo D12 formations, world-boundary cleanup and warning retirement (0.5.82, gameplay true)"
+      "ChangeSummary": "Recheck reduced D12 flights and avoid redundant capacity scans (0.5.83, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -452,7 +452,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,125,157 B, r23-4dba). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,129,064 B, r23-9112). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
