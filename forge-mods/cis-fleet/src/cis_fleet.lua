@@ -186,7 +186,19 @@ local function clear(preserve_bridge_watch)
     state.scene = nil
     if bridge_watch and not preserve_bridge_watch then bridge_watch:reset(nil) end
 
-    if not world_exists(world) then return end
+    if not world then return end
+    -- One interrupted world query must not orphan the entire detached pool.
+    -- Retry only this read, at most once per teardown. A confirmed absence
+    -- ends cleanup immediately and an uncertain destroy is never repeated.
+    local retried = false
+    local function present()
+        if retried then return world_exists(world) end
+        local ok, found = pcall(world_exists, world)
+        if ok then return found end
+        retried = true
+        return world_exists(world)
+    end
+    if not present() then return end
     local failure
     for _, row in ipairs(units) do
         local ok, err = pcall(retire_unit, world, row)
@@ -194,8 +206,8 @@ local function clear(preserve_bridge_watch)
             failure = failure or err or 'skybox unit retirement failed'
             -- One rejected handle should not strand its peers. Recheck the
             -- world before touching another unit after a binding failure.
-            local known, present = pcall(world_exists, world)
-            if not known or not present then break end
+            local known, found = pcall(present)
+            if not known or not found then break end
         end
     end
     if failure then error(failure, 0) end

@@ -124,6 +124,7 @@ shutdown = function(marker)
     return 'shutdown', marker
 end
 
+local original_update, original_shutdown = update, shutdown
 check(dofile(source) == true, 'load')
 local installed = update
 check(dofile(source) == true and update == installed, 'duplicate load wrapped update twice')
@@ -418,4 +419,55 @@ local spawns_before=spawned
 local a,b=shutdown('marker')
 check(a=='shutdown' and b=='marker','shutdown return changed')
 run(45);check(spawned==spawns_before and count()==0,'shutdown respawned retired scene')
+
+-- A transition can interrupt the read-only world census. Never retry a
+-- destructor, even when the next ownership check is also interrupted.
+local function teardown(scene, exiting, faults, gone, reject)
+    local app, api = stingray.Application, stingray.World
+    local read, destroy = app.worlds, api.destroy_unit
+    update, shutdown, ClonediversCisFleet = original_update, original_shutdown, nil
+    game, camera_identity, native = scene, false, replacement(4)
+    check(dofile(source), 'teardown fixture load')
+    run(45)
+    local n, prior = count(), destroyed
+    check(n==(scene==3 and 41 or 45), 'teardown formation incomplete')
+    local reads, calls, attempted = 0, 0, {}
+    app.worlds=function()
+        reads=reads+1
+        if faults[reads] then
+            error('world census interrupted')
+        end
+        return gone and {} or read()
+    end
+    api.destroy_unit=function(w,u)
+        calls=calls+1
+        check(not attempted[u], 'repeated destruction')
+        attempted[u]=true
+        if reject and calls==1 then error('destructor interrupted') end
+        return destroy(w,u)
+    end
+    if exiting then
+        local a,b=shutdown('done')
+        check(a=='shutdown' and b=='done','shutdown result changed')
+    else game=0;run(1) end
+    shutdown('again')
+    app.worlds,api.destroy_unit=read,destroy
+    local origins=ClonediversCisFleet.orbital_origins
+    check(count()==0 and not ClonediversCisFleet.world and #origins.friendly+#origins.enemy==0,
+          'former formation still published')
+    print('retire scene='..scene..' reads='..reads..' attempts='..calls..' released='..(destroyed-prior)..'/'..n)
+    return reads,calls,destroyed-prior
+end
+local a1,b1,c1=teardown(3,false,{true},false,false)
+local a2,b2,c2=teardown(4,true,{true},false,false)
+local a3,b3,c3=teardown(4,false,{true},true,false)
+local a4,b4,c4=teardown(3,true,{true,true},false,false)
+local a5,b5,c5=teardown(3,false,{[2]=true},false,true)
+local a6,b6,c6=teardown(3,false,{},true,false)
+local a7,b7,c7=teardown(3,false,{true,false,true},false,true)
+check(a1==2 and b1==41 and c1==41 and a2==2 and b2==45 and c2==45,'recoverable census stranded render units')
+check(a3==2 and b3==0 and c3==0 and a4==2 and b4==0 and c4==0,'unconfirmed world touched')
+check(a5==3 and b5==41 and c5==40,'replayed a destructor or stranded its peers')
+check(a6==1 and b6==0 and c6==0,'retried a confirmed missing world')
+check(a7==3 and b7==1 and c7==0,'retried more than once in one teardown')
 print('PASS bridge lifecycle candidate: startup/orbit, camera-only and partial ambiguity, same-world replacement, stable-camera arrival, eleven trips/zero growth, API fallback/errors, ownership exclusion, surface/world cleanup and return preservation')
