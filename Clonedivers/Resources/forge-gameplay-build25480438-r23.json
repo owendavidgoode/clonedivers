@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.80",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.80.zip",
-      "Bytes": 282504,
-      "Sha256": "0956c5dadd495852dacd77144e24854a44a76632a071c92d783321e4fe143f4c",
-      "ContentHash": "3bcec5550938af65d51c8fa9babd4faa5602cdd7055ef8bf5f34b36b6378b804",
-      "Source": "D12 single-ship arrivals, factory cache checks and bounded capacity accounting (0.5.80, gameplay true)",
+      "Version": "0.5.81",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.81.zip",
+      "Bytes": 284596,
+      "Sha256": "7fcf068dd45430a7421ac82bc4ddf9462a77ef1bb4915c65c9f8cec6db7ecc0c",
+      "ContentHash": "b308bf8a72e3c83d5f94b14bdebb2a677abab1c3d02e39356e072730c54e7589",
+      "Source": "Roster reuse, limited-space D12 arrivals and accurate preload status (0.5.81, gameplay true)",
       "Optional": true
     },
     {
@@ -156,12 +156,12 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.28",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.28.zip",
-      "Bytes": 166946,
-      "Sha256": "8a7ca505880896c25929a94621e43deb3630fd778215d574f04cbdb86b04239d",
-      "ContentHash": "72cae4bb1d2064a04afef0d3e5625cebaef945de9dd7060080f238402fcb3ffe",
-      "Source": "Stagger SEAF landing checks under heavy load and preserve mission ownership (1.2.0-clonedivers.28, gameplay true)"
+      "Version": "1.2.0-clonedivers.29",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.29.zip",
+      "Bytes": 167273,
+      "Sha256": "baeb200a351f3e584d7b53822d6d83b5b3f74193c2eeb90d4fafd54cdf9132d7",
+      "ContentHash": "ddb011acf00d79bdc6171ec7d225600c0b2a5fd9dd7bdd0c0d5b07f2672a5904",
+      "Source": "Spread expensive automatic leader landing checks across frames (1.2.0-clonedivers.29, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",

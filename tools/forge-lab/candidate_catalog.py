@@ -34,14 +34,14 @@ CHANGES = {
                                           "Pilot captions and voice fallback for malformed movie providers"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.12", "C07 R02",
                                         "VibeSlacker MIT picker with per-mission package checks and panel restoration"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.80", "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
-                                   "D12 single-ship arrivals, factory cache checks and bounded capacity accounting"),
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.81", "R01 R02 R04 R05 G01a G02 G04 G05 G06 W01 W03 W04",
+                                   "Roster reuse, limited-space D12 arrivals and accurate preload status"),
     "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.18", "R02 R04 G03",
                                     "Retire settled wreck queue ages on observed mission and host changes"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.5", "G08",
                                            "CowboyBingus compatibility adapter with bounded retries for unreadable startup data"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.28", "R01 R02 R04 R05 W01 W02 W05",
-                                  "Stagger SEAF landing checks under heavy load and preserve mission ownership"),
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.29", "R01 R02 R04 R05 W01 W02 W05",
+                                  "Spread expensive automatic leader landing checks across frames"),
 }
 DEATH_WAVE = "audio/classic-lego-yoda-death.wav"
 DEATH_SHA = "f5f49f73e435113295fef77add8c4941b2b6fd7f0c1958ba1a8b3a9d038f4cef"

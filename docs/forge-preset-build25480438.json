@@ -225,14 +225,14 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.80",
-      "ArchiveSha256": "0956c5dadd495852dacd77144e24854a44a76632a071c92d783321e4fe143f4c",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.80.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.80, gameplay true)",
-      "NativeContentHash": "3bcec5550938af65d51c8fa9babd4faa5602cdd7055ef8bf5f34b36b6378b804",
+      "Version": "0.5.81",
+      "ArchiveSha256": "7fcf068dd45430a7421ac82bc4ddf9462a77ef1bb4915c65c9f8cec6db7ecc0c",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.81.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.81, gameplay true)",
+      "NativeContentHash": "b308bf8a72e3c83d5f94b14bdebb2a677abab1c3d02e39356e072730c54e7589",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "D12 single-ship arrivals, factory cache checks and bounded capacity accounting (0.5.80, gameplay true)"
+      "ChangeSummary": "Roster reuse, limited-space D12 arrivals and accurate preload status (0.5.81, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -279,13 +279,13 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.28",
-      "ArchiveSha256": "8a7ca505880896c25929a94621e43deb3630fd778215d574f04cbdb86b04239d",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.28.zip",
-      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.28 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "72cae4bb1d2064a04afef0d3e5625cebaef945de9dd7060080f238402fcb3ffe",
+      "Version": "1.2.0-clonedivers.29",
+      "ArchiveSha256": "baeb200a351f3e584d7b53822d6d83b5b3f74193c2eeb90d4fafd54cdf9132d7",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.29.zip",
+      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.29 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
+      "NativeContentHash": "ddb011acf00d79bdc6171ec7d225600c0b2a5fd9dd7bdd0c0d5b07f2672a5904",
       "Options": [],
-      "ChangeSummary": "Stagger SEAF landing checks under heavy load and preserve mission ownership (1.2.0-clonedivers.28, gameplay true)"
+      "ChangeSummary": "Spread expensive automatic leader landing checks across frames (1.2.0-clonedivers.29, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
@@ -452,7 +452,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,121,215 B, r23-44cd). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,123,634 B, r23-7eba). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
