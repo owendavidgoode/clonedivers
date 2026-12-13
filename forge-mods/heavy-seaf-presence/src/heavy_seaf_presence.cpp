@@ -2097,16 +2097,19 @@ static void ReportHeavySite(const HeavySiteSample& sample, int squad, int rc,
     g_last_site_sample = sample;
 #endif
     if (!sample.checks && elapsed < 200) return;
+    const uint64_t freq = HeavySiteFrequency();
+    const bool valid = !sample.invalid && freq != 0;
+    const auto micros = [freq](uint64_t ticks) { return (unsigned long long)HeavySiteUs(ticks, freq); };
+    const unsigned long long total_us = micros(sample.Wall());
     // The first blocked site can consume all 64 normal reports. Preserve
-    // later turns that exceed the existing 50 ms frame-stall threshold.
-    if (g_site_reports >= 64 && elapsed < 50) return;
+    // later turns over one 60 Hz frame budget or the coarse 50 ms fallback.
+    if (g_site_reports >= 64 && elapsed < 50 && (!valid || total_us < 16667ULL)) return;
     if (g_site_reports < 64) ++g_site_reports;
-    const auto micros = [](uint64_t ticks) { return (unsigned long long)HeavySiteUs(ticks, HeavySiteFrequency()); };
     Log("SEAF_SITE: lane=%s squad=%d rc=%d valid=%d probes=%u miss=%u bad=%u near=%u hit=%u "
         "total_us=%llu search_us=%llu probe_us=%llu worst_us=%llu worst_at=%u dispatch_us=%llu other_us=%llu "
         "first=%u turn=%u age_ms=%llu version=%llu",
-        manual ? "manual" : "wave", squad + 1, rc, !sample.invalid && HeavySiteFrequency() != 0, sample.checks,
-        sample.misses, sample.nonfinite, sample.nearby, sample.accepted, micros(sample.Wall()),
+        manual ? "manual" : "wave", squad + 1, rc, valid ? 1 : 0, sample.checks,
+        sample.misses, sample.nonfinite, sample.nearby, sample.accepted, total_us,
         micros(sample.Search()), micros(sample.native), micros(sample.longest), sample.peak_index,
         micros(sample.Dispatch()), micros(sample.Outside()), sample.first, sample.turn,
         (unsigned long long)sample.age, (unsigned long long)sample.generation);

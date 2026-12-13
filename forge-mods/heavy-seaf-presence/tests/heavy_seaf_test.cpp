@@ -2412,6 +2412,104 @@ static void check_spawn_inbox()
     }
 }
 
+static void verify_site_report_cap()
+{
+    const unsigned before_calls = g_activate_calls;
+    const unsigned before_reports = g_site_reports;
+    const unsigned before_logs = g_mock_log_count;
+    const ULONGLONG before_time = g_test_now_ms_override;
+    const uint64_t before_clock = g_test_site_clock_us;
+
+    HeavyResetCallSession();
+    test_site_reset(-1);
+    g_site_reports = 0u;
+    g_mock_log_count = 0u;
+    test_probe_us = 500u;
+    for (unsigned i = 0u; i < 66u; ++i) {
+        g_test_now_ms_override += 250u;
+        (void)TimedCallSeaf(g_fake_game, 0, 116u, NULL);
+    }
+    CHECK(g_site_reports == 64u && g_mock_log_count == 64u && mock_logs_contain("SEAF_SITE:"),
+          "ordinary cheap site samples stop logging after the first 64");
+
+    g_mock_log_count = 0u;
+    test_probe_us = 16666u;
+    g_test_now_ms_override += 250u;
+    CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == HEAVY_SITE_DEFER &&
+          g_last_site_sample.Wall() == 16666u && g_site_reports == 64u && g_mock_log_count == 0u,
+          "capped sub-frame sample at 16666 us stays suppressed");
+
+    g_mock_log_count = 0u;
+    test_probe_us = 16667u;
+    g_test_now_ms_override += 250u;
+    CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == HEAVY_SITE_DEFER &&
+          g_last_site_sample.Wall() == 16667u && g_site_reports == 64u && g_mock_log_count == 1u &&
+          mock_logs_contain("SEAF_SITE:") && mock_logs_contain("total_us=16667 ") &&
+          mock_logs_contain("probe_us=16667 "),
+          "capped sample at the 16667 us frame budget boundary is logged");
+
+    const unsigned late_slow_us[] = { 17000u, 32000u, 49000u };
+    for (unsigned us : late_slow_us) {
+        char expect[32];
+        snprintf(expect, sizeof expect, "total_us=%u ", us);
+        g_mock_log_count = 0u;
+        test_probe_us = us;
+        g_test_now_ms_override += 250u;
+        CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == HEAVY_SITE_DEFER &&
+              g_site_reports == 64u && g_mock_log_count == 1u &&
+              mock_logs_contain("SEAF_SITE:") && mock_logs_contain(expect),
+              "late over-frame site in 17..49 ms range is still logged after cap");
+    }
+
+    g_mock_log_count = 0u;
+    test_probe_us = 500u;
+    g_test_now_ms_override += 250u;
+    CHECK(TimedCallSeaf(g_fake_game, 0, 116u, NULL) == HEAVY_SITE_DEFER &&
+          g_site_reports == 64u && g_mock_log_count == 0u,
+          "late cheap sample stays suppressed after late slow reports");
+
+    HeavySiteSample split = {};
+    split.begin = 1000u;
+    split.Probe(1000u, 2000u, true, true, true);
+    split.dispatch_begin = 2000u;
+    split.Finish(18000u);
+    g_mock_log_count = 0u;
+    ReportHeavySite(split, 0, 0, 0, 17u);
+    CHECK(g_mock_log_count == 1u && mock_logs_contain("total_us=17000 ") &&
+          mock_logs_contain("dispatch_us=16000 "),
+          "capped turn exceeding one frame across probe and dispatch is logged");
+
+    HeavySiteSample invalid = {};
+    invalid.begin = 0u;
+    invalid.Probe(1000u, 31000u, false, false, false);
+    invalid.Finish(31000u);
+    g_mock_log_count = 0u;
+    ReportHeavySite(invalid, 0, HEAVY_SITE_DEFER, 0, 0u);
+    CHECK(invalid.invalid && g_mock_log_count == 0u,
+          "invalid QPC sample below coarse threshold cannot bypass cap");
+    ReportHeavySite(invalid, 0, HEAVY_SITE_DEFER, 0, 50u);
+    CHECK(g_mock_log_count == 1u && mock_logs_contain("SEAF_SITE:") && mock_logs_contain("valid=0 "),
+          "existing 50 ms coarse fallback remains active after cap");
+
+    HeavySiteSample empty = {};
+    empty.begin = 1000u;
+    empty.Finish(30000u);
+    g_mock_log_count = 0u;
+    ReportHeavySite(empty, 0, 1, 0, 0u);
+    CHECK(g_mock_log_count == 0u, "zero-probe turn below 200 ms stays suppressed");
+    ReportHeavySite(empty, 0, 1, 0, 200u);
+    CHECK(g_mock_log_count == 1u && mock_logs_contain("probes=0 "),
+          "zero-probe 200 ms stall report stays compatible");
+
+    HeavyResetCallSession();
+    test_site_reset(-1);
+    g_test_site_clock_us = before_clock;
+    g_activate_calls = before_calls;
+    g_site_reports = before_reports;
+    g_mock_log_count = before_logs;
+    g_test_now_ms_override = before_time;
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 2 || !argv[1][0]) {
@@ -3156,6 +3254,7 @@ int main(int argc, char** argv)
 
             verify_leader_recovery(fake_mod);
             verify_clock_samples();
+            verify_site_report_cap();
             verify_site_allowance();
             verify_adaptive_slices();
             verify_slow_followup();
