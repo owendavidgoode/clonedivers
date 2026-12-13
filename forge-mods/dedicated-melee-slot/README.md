@@ -1,4 +1,6 @@
-# Dedicated Melee Slot (`1.5.2-clonedivers.12` candidate)
+# Dedicated Melee Slot (`1.5.2-clonedivers.13` candidate)
+
+The .13 candidate cancels a pending selection when the local player disappears before the roster updates. A newer player or confirmed roster takes precedence. Releasing an item keeps the current selection.
 
 The .12 picker restores the same DiverKit panel it hid when the card disappears,
 the UI stops, or a new panel replaces it. A panel that was already hidden stays
