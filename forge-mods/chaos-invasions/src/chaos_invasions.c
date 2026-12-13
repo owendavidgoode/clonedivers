@@ -6809,12 +6809,28 @@ static uintptr_t OwnedAliasRowForJob(uintptr_t gbase,int faction,unsigned slot)
     uint8_t current_base[128];
     if(spec->row>=count || !ReadMem(rows+(uintptr_t)spec->row*128u,current_base,sizeof current_base) || !CdAliasRowMatches(current_base,spec,0))return 0;
     uint32_t wanted_group=(uint32_t)(CdAliasHash(kCdAliasGroups[faction])>>32);unsigned matches=0;int collision=0;
-    for(uint32_t i=0;i<count;++i){uint8_t row[CHAOS_ROSTER_ROW_STRIDE];if(!ReadMem(rows+(uintptr_t)i*sizeof row,row,sizeof row))return 0;
-        uint64_t resource=0;uint32_t group=0;memcpy(&resource,row+8,8);memcpy(&group,row,4);
-        if(group==wanted_group && CdAliasFamily(&g_owned_alias,resource)!=faction)collision=1;
-        if(resource!=g_owned_alias.resources[index])continue;
-        ++matches;if(group!=wanted_group || !CdAliasRowMatches(row,spec,1))return 0;
-        found=rows+(uintptr_t)i*sizeof row;
+    /* Read adjacent roster rows together. Keep the scan local to this
+     * dispatch. A failed chunk, duplicate row or group collision still
+     * invalidates the entire result before any reservation. */
+    enum { ROSTER_BATCH = 16 };
+    uint8_t block[ROSTER_BATCH][CHAOS_ROSTER_ROW_STRIDE];
+    for (uint32_t first=0; first<count; first+=ROSTER_BATCH) {
+        uint32_t n=count-first;
+        if (n>ROSTER_BATCH) n=ROSTER_BATCH;
+        uintptr_t start=rows+(uintptr_t)first*CHAOS_ROSTER_ROW_STRIDE;
+        if (!ReadMem(start,block,n*CHAOS_ROSTER_ROW_STRIDE)) return 0;
+        for (uint32_t i=0; i<n; ++i) {
+            const uint8_t* row=block[i];
+            uint64_t resource=0;
+            uint32_t group=0;
+            memcpy(&resource,row+8,8);
+            memcpy(&group,row,4);
+            if (group==wanted_group && CdAliasFamily(&g_owned_alias,resource)!=faction) collision=1;
+            if (resource!=g_owned_alias.resources[index]) continue;
+            ++matches;
+            if (group!=wanted_group || !CdAliasRowMatches(row,spec,1)) return 0;
+            found=start+(uintptr_t)i*CHAOS_ROSTER_ROW_STRIDE;
+        }
     }
     uintptr_t again=0;uint32_t again_count=0;
     if(matches!=1 || collision || !ReadPtr(descriptor,&again) || !ReadMem(descriptor+8,&again_count,4) || again!=rows || again_count!=count)return 0;

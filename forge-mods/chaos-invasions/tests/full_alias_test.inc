@@ -65,8 +65,75 @@ static void TestFullAliasMixed34(int native){
     g_mock.spawn_roster_row=MockSpawnRosterRow;g_mock.alive_override=MockAlive;memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
 
+static uintptr_t test_roster_start, test_roster_end, test_roster_fault;
+static unsigned test_roster_calls, test_roster_bytes, test_roster_largest, test_roster_overread;
+static int TestRosterRead(uintptr_t address,void* data,size_t bytes)
+{
+    if (address>=test_roster_start && address<test_roster_end) {
+        ++test_roster_calls;
+        test_roster_bytes+=(unsigned)bytes;
+        if (bytes>test_roster_largest) test_roster_largest=(unsigned)bytes;
+        if (bytes>test_roster_end-address) { ++test_roster_overread; return -1; }
+        if (test_roster_fault && address<=test_roster_fault && bytes>test_roster_fault-address) return -1;
+    }
+    return MockRead(address,data,bytes);
+}
+
+static void TestFullAliasReadBudget(void)
+{
+    /* Existing roster, one-row tail and the supported ceiling. No
+     * independent base or identity check may be skipped. */
+    const uintptr_t game=(uintptr_t)g_arena_game;
+    unsigned actual=0, limit=0, old=0, worst=0, bad=0;
+    test_roster_largest=test_roster_overread=0;
+    alias_test_api.read=TestRosterRead;
+    for(int f=0; f<3; ++f) {
+        const uintptr_t descriptor=game+FactionRosterRva(f);
+        test_roster_start=(uintptr_t)alias_rows[f];
+        uint32_t original=0;
+        memcpy(&original,(const void*)(descriptor+8),4);
+        CHECK(original>=12 && original<496);
+        memset(alias_rows[f][original],0,(512u-original)*CHAOS_ROSTER_ROW_STRIDE);
+        uint32_t sizes[]={original,(original+15u)/16u*16u+1u,512u};
+        for (unsigned k=0; k<3; ++k) {
+            uint32_t count=sizes[k];
+            memcpy((void*)(descriptor+8),&count,4);
+            test_roster_end=test_roster_start+count*CHAOS_ROSTER_ROW_STRIDE;
+            for (unsigned row=0; row<12; ++row) {
+                test_roster_calls=test_roster_bytes=0;
+                uintptr_t expected=(uintptr_t)alias_rows[f][original-12u+row];
+                uintptr_t at=OwnedAliasRowForJob(game,f,row);
+                if (at!=expected || test_roster_bytes!=(count+1u)*CHAOS_ROSTER_ROW_STRIDE) ++bad;
+                if (k==0) {actual+=test_roster_calls;old+=count+1u;limit+=1u+(count+15u)/16u;}
+                if (test_roster_calls>worst) worst=test_roster_calls;
+            }
+            if (k==2) {
+                for (unsigned step=0;step<3;++step) {
+                    test_roster_fault=step==0?test_roster_start:step==1?test_roster_start+269u*128u+81u:test_roster_end-1u;
+                    CHECK(!OwnedAliasRowForJob(game,f,0) && !g_owned_alias.rows[f]);
+                }
+                test_roster_fault=0;
+                memcpy(alias_rows[f][511],alias_rows[f][original-12u],128);
+                CHECK(!OwnedAliasRowForJob(game,f,0));
+                memset(alias_rows[f][511]+8,0,8);
+                CHECK(!OwnedAliasRowForJob(game,f,0));
+                memset(alias_rows[f][511],0,128);
+                CHECK(OwnedAliasRowForJob(game,f,0)==(uintptr_t)alias_rows[f][original-12u]);
+            }
+        }
+        memcpy((void*)(descriptor+8),&original,4);
+    }
+    alias_test_api.read=MockRead;
+    test_roster_start=test_roster_end=0;
+    printf("ROSTER_READ ordinary=%u prior=%u bound=%u max=%u bytes_max=%u overread=%u wrong=%u\n",
+        actual,old,limit,worst,test_roster_largest,test_roster_overread,bad);
+    CHECK(!test_roster_overread && !bad && test_roster_largest<=2048u);
+    CHECK(actual<=limit && worst<=33u);
+}
+
 static void TestFullAliasGuards34(void){
     const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);uintptr_t game=(uintptr_t)g_arena_game;
+    TestFullAliasReadBudget();
     /* Base metadata/layout changes fail closed, even with a cached curated hash. */
     uint8_t* base=(uint8_t*)g_rosters[0][0].row_addr;uint8_t original[128];memcpy(original,base,128);
     float changed=99;memcpy(base+0x20,&changed,4);CHECK(!OwnedAliasRowForJob(game,0,0));memcpy(base,original,128);
