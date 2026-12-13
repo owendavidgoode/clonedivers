@@ -700,6 +700,32 @@ static void verify_stationary_wave(int hit)
     verify_landing_order(expected, 1);
 }
 
+static void verify_automatic_host_clearance()
+{
+    const unsigned prior = g_activate_calls;
+    float host[3];
+    memcpy(host, g_transform_rows + 1u * 0xA4u, sizeof host);
+    // Reproduce the observed horizontal offset from the stationary host.
+    float fixed[3] = {host[0] + 3.4776f, host[1] + 3.7875f, host[2]};
+    test_manual_site = fixed;
+    for (int squad = 0; squad < 2; ++squad) {
+        test_site_reset(0);
+        const int rc = TimedCallSeaf(g_fake_game, squad, 116u, NULL);
+        CHECK(rc == HEAVY_SITE_DEFER && g_last_site_sample.nearby == 1 &&
+              !g_have_last_seaf_landing && !g_wave_sites && g_activate_calls == prior,
+              "automatic shuttle excludes near-host site even for an offset squad");
+    }
+    fixed[0] = host[0] + 6.0f;
+    fixed[1] = host[1];
+    test_landing_success = (int)test_landing_n;
+    g_test_now_ms_override += 250u;
+    CHECK(TimedCallSeaf(g_fake_game, 1, 116u, NULL) == 0 &&
+          g_activate_calls == prior + 1 && g_wave_sites == 1,
+          "automatic retry accepts the six-metre boundary exactly once");
+    test_manual_site = NULL;
+    test_site_reset(-1);
+}
+
 static void verify_moving_wave()
 {
     const unsigned prior = g_activate_calls;
@@ -2341,6 +2367,7 @@ int main(int argc, char** argv)
             verify_stationary_wave(164);
             verify_stationary_wave(-1);
             verify_stationary_wave(-2);
+            verify_automatic_host_clearance();
             verify_moving_wave();
             verify_queued_calls();
             verify_manual_dispatch_expiry();

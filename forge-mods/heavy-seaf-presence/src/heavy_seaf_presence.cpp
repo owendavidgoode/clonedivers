@@ -1111,9 +1111,14 @@ static int g_wave_sites;
 static float g_manual_landing[3];
 static bool g_manual_landing_valid;
 
-static int FarFromWave(const float* g, const float* beacon = NULL)
+static int FarFromWave(const float* g, const float* beacon, const float* host)
 {
-    if (beacon) {
+    // A valid site can put the shuttle hull between the stationary host and
+    // camera. Check the returned site, not the (possibly offset) search ring.
+    if (!beacon) {
+        const float x = g[0] - host[0], y = g[1] - host[1];
+        if (x * x + y * y < 36.0f) return 0;
+    } else {
         const float dx = g[0] - beacon[0], dy = g[1] - beacon[1];
         if (dx * dx + dy * dy < 400.0f) return 0;
         if (g_manual_landing_valid) {
@@ -1888,6 +1893,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
     if (call_type == 116u && (!ApiRd(game + DIRECTOR_RVA, &ai, 8) || ai < 0x10000 || !ApiRd(ai + 0x518acu, &roster, 4) || roster == 0)) return 1;
     if (!ApiRd(game + 0x3483c34u, &invalid, 4)) return 2;
     if (!ResolveLivingHostMissionGround(game, &owner, &character, origin)) return 1;
+    const float host_xy[2] = {origin[0], origin[1]};
     if (beacon != NULL && Finite3(beacon)) memcpy(origin, beacon, 12);
     if (squad > 0) {
         int live_diff_cw = (g_api != NULL) ? cd_read_live_mission_difficulty(g_api->read, game) : 0;
@@ -1955,7 +1961,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
             const bool found = search_fn(mgr_copy, 0, src, approach, 1) != 0;
             const uint64_t after = HeavySiteClock();
             const bool finite = found && Finite3(approach) && Finite3((const float*)(controller + 0x650));
-            const bool separate = finite && FarFromWave((const float*)(controller + 0x650), beacon);
+            const bool separate = finite && FarFromWave((const float*)(controller + 0x650), beacon, host_xy);
             sample.Probe(before, after, found, finite, separate);
             if (plan.generation != version || !HeavySiteCanContinue(beacon != NULL, squad))
                 return HEAVY_SITE_INVALIDATED;
