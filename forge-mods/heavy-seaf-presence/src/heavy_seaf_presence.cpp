@@ -1104,6 +1104,9 @@ static uint32_t WaveCallTypeFor(int support_squads, uint32_t pending_type = 0u)
 
 static float g_wave_site[6][3];
 static int g_wave_sites;
+/* A synchronous throw sees the usual occupied slot while its caller's
+ * custom queue admission is in progress. No site is committed yet. */
+static bool g_custom_site_pending;
 
 /* The shared site list is bounded and rotates with automatic waves.
  * A manual wave has two follow-ups. Keep its beacon and the first
@@ -1991,16 +1994,27 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
     }
     if (survey) return HEAVY_SITE_INVALIDATED;
     if (!ok) return 3;
-    memcpy(g_last_seaf_landing, controller + 0x650, 12);
-    g_have_last_seaf_landing = 1;
-    if (g_wave_sites < 6) memcpy(g_wave_site[g_wave_sites++], controller + 0x650, 12);
+    const bool custom = call_type >= CUSTOM_SQUAD_BASE;
+    const auto commit_site = [&]() {
+        memcpy(g_last_seaf_landing, controller + 0x650, 12);
+        g_have_last_seaf_landing = 1;
+        if (g_wave_sites < 6) memcpy(g_wave_site[g_wave_sites++], controller + 0x650, 12);
+    };
+    if (!custom) commit_site();
     memcpy(front, controller + 0x40, sizeof front);
     memcpy(front + 0x3a4, &character, 4);
     memcpy(front + 0x3b4, &invalid, 4);
     memcpy(front + 0x3f8, &invalid, 4);
     sample.dispatch_begin = HeavySiteClock();
-    if (call_type >= CUSTOM_SQUAD_BASE) {
-        if (!heavy_seaf_spawn_squad(call_type - CUSTOM_SQUAD_BASE, (const float*)(controller + 0x650))) return 1;
+    if (custom) {
+        // Site search is serialized. A refused enqueue must leave its
+        // landing available on the next turn, even for the same beacon.
+        const uint64_t epoch = g_wave_epoch;
+        g_custom_site_pending = true;
+        const int queued = heavy_seaf_spawn_squad(call_type - CUSTOM_SQUAD_BASE, (const float*)(controller + 0x650));
+        g_custom_site_pending = false;
+        if (!queued) return 1;
+        if (epoch == g_wave_epoch) commit_site();
     } else {
         /* Disassembled game.dll+0x6ABDB0 (1,564 instructions) + SDK 16 ActivateDetour:
          * Must pass full 10-argument HfFn_ActivateStratagemBeacon signature so [rsp+0x38..0x50]
@@ -2233,7 +2247,7 @@ static void HeavyBeginCall(const HeavyQueuedCall& call)
     memcpy(g_beacon,call.beacon,sizeof g_beacon);
     g_have_beacon=g_call_k=1;
     g_call_left=2;
-    if (g_wave_sites<3) memcpy(g_wave_site[g_wave_sites++],g_beacon,sizeof g_beacon);
+    if (g_wave_sites+g_custom_site_pending<3) memcpy(g_wave_site[g_wave_sites++],g_beacon,sizeof g_beacon);
 }
 
 static void HeavyEndCall(const char* reason)
@@ -2307,6 +2321,7 @@ static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
     }
     if (!entering || stamp != g_call_floor) {
         ++g_wave_epoch;
+        g_custom_site_pending = false;
         HeavyLaatMissionBoundary(entering != 0);
         if (entering && HeavyIsHostOrSolo()) heavy_squad_pool_enter();
         HeavyResetWaveSearch();

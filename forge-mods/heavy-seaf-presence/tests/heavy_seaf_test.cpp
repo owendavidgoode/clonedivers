@@ -18,7 +18,10 @@ extern "C" void heavy_squad_pool_exit(void) { ++pool_exits; }
 extern "C" void heavy_squad_pool_enter(void) { ++pool_entries; }
 extern "C" int heavy_seaf_squads_ready(void) { return 1; }
 extern "C" int heavy_seaf_squads_can_spawn(void) { return 1; }
-extern "C" int heavy_seaf_spawn_squad(unsigned, const float*) { return 1; }
+static int (*custom_queue_result)();
+extern "C" int heavy_seaf_spawn_squad(unsigned, const float*) {
+    return custom_queue_result ? custom_queue_result() : 1;
+}
 extern "C" int heavy_seaf_support_call(unsigned, unsigned, const float*) { return 1; }
 extern "C" int heavy_seaf_live_troops(void) { return 0; }
 
@@ -750,6 +753,78 @@ static void verify_moving_wave()
     memcpy(g_transform_rows + 1u * 0xA4u, saved, sizeof saved);
     verify_landing_order(165u, 1);
     CHECK(g_activate_calls == prior + 1 && !g_wave_plan.Pending(), "single moving dispatch");
+}
+
+static void verify_custom_queue_site()
+{
+    const auto saved_support=g_support_count, saved_rng=g_rng, saved_type=g_call_type;
+    const ULONGLONG saved=g_test_now_ms_override;
+    const unsigned native=g_activate_calls;
+    const float site[3]={1100.0f,100.0f,0.0f};
+    g_support_count=4;
+    g_call_type=2001u;
+    for (int mode=0;mode<3;++mode) {
+        HeavyResetCallSession();
+        HeavyClearInflightSeaf();
+        test_site_reset(0);
+        test_manual_site=site;
+        HeavyQueuedCall call={};
+        call.started=HeavyNowMs();
+        call.thrower=10u;
+        call.beacon[0]=1000.0f;
+        HeavyBeginCall(call);
+        if (!mode) {
+            custom_queue_result=[](){return 0;};
+            CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,1) && test_landing_n==1,
+                  "a refused custom enqueue still spent its service turn");
+            CHECK(g_wave_sites==1 && !g_have_last_seaf_landing && !g_manual_landing_valid &&
+                  g_call_left==2 && !g_inflight_shuttles[0].remaining_troops,
+                  "the beacon alone survives refusal without a phantom landing");
+            custom_queue_result=NULL;
+            test_landing_n=0;
+            g_test_now_ms_override+=250;
+            CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,1) && g_call_left==1 &&
+                  g_wave_sites==2 && g_manual_landing_valid && g_have_last_seaf_landing &&
+                  !memcmp(g_manual_landing,site,sizeof site) && g_inflight_shuttles[0].remaining_troops==6,
+                  "the same legal landing on retry commits one flight");
+        } else if (mode==1) {
+            g_wave_sites=2;
+            memset(g_wave_site[1],0,sizeof site);
+            g_test_now_ms_override=g_call_started+kHeavyCallWindowMs-1;
+            custom_queue_result=[](){
+                ++g_test_now_ms_override;
+                HfStratagemEvent next={};
+                next.info.kind=HF_ON_STRATAGEM;next.info.size=sizeof next;next.info.update=1;
+                next.type=g_call_type;next.thrower=20;next.position[0]=2000.0f;
+                OnCallIn(g_mod,&next.info,NULL);
+                return 1;
+            };
+            CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,1) && g_call_thrower==20 &&
+                  g_call_left==2 && !g_manual_landing_valid && g_wave_sites==3 &&
+                  !memcmp(g_wave_site[2],site,sizeof site) && g_inflight_shuttles[0].remaining_troops==6,
+                  "inline throw preserves the original site threshold and both new slots");
+        } else {
+            custom_queue_result=[](){
+                HfStateEvent edge={};
+                edge.info.kind=HF_ON_STATE;edge.info.size=sizeof edge;edge.info.update=1;
+                edge.from=HF_STATE_MISSION;edge.to=HF_STATE_SHIP;
+                HeavyCallBoundary(g_mod,&edge.info,NULL);
+                edge.info.update=2;edge.from=HF_STATE_SHIP;edge.to=HF_STATE_MISSION;
+                HeavyCallBoundary(g_mod,&edge.info,NULL);
+                return 1;
+            };
+            CHECK(HeavyTryFollowup(HeavyNowMs(),g_fake_game,1,1) && !g_have_beacon &&
+                  !g_have_last_seaf_landing && g_wave_sites==1 && !g_inflight_shuttles[0].remaining_troops,
+                  "a retired queue cannot publish the site or reserve in a fresh mission");
+        }
+        CHECK(g_activate_calls==native,"custom service never calls the native beacon");
+    }
+    custom_queue_result=NULL;
+    test_manual_site=NULL;
+    g_test_now_ms_override=saved;
+    g_support_count=saved_support;g_rng=saved_rng;g_call_type=saved_type;
+    HeavyResetCallSession();
+    HeavyClearInflightSeaf();
 }
 
 static void verify_manual_dispatch_expiry()
@@ -2371,6 +2446,7 @@ int main(int argc, char** argv)
             verify_moving_wave();
             verify_queued_calls();
             verify_manual_dispatch_expiry();
+            verify_custom_queue_site();
             verify_between_services();
             verify_repeated_lead_site();
             verify_lead_scope();
