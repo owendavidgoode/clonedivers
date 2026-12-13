@@ -6633,9 +6633,11 @@ static uintptr_t OriginalVariantRow(uintptr_t gbase,int faction,unsigned slot)
     if(!ReadPtr(desc,&again) || !ReadMem(desc+8,&again_count,4) || again!=rows || again_count!=count)return 0;
     return rows+spec->row*128u;
 }
-static int OriginalVariantReserve(int faction)
+static int OriginalVariantReserveAt(int faction, uintptr_t* d12_director)
 {
+    *d12_director=0;
     uintptr_t game=GameBase(NULL);if(D12OwnedScope(game)){uintptr_t director=0;if(faction<0 || faction>=3 || !D12CanReserve(faction) || g_owned_alias.original_uncertain[faction]>=2u || !ReadDirectorContext(game,&director,NULL,NULL) || D12OwnedGlobalRoom(game,director,faction+3)<2)return 0;
+        *d12_director=director;
         ++g_owned_alias.original_uncertain[faction];return 1;}
 
     if(faction<0 || faction>=3 || g_owned_alias.blocked || g_owned_alias.ambiguous || g_normal_migration_block || !g_normal_ownership_known || g_owned_alias.original_uncertain[faction]>=2u ||
@@ -6649,6 +6651,13 @@ static int OriginalVariantReserve(int faction)
     ++g_owned_alias.original_uncertain[faction]; /* permanent BEFORE constructor; no callback/clock release */
     return 1;
 }
+#ifdef CHAOS_UNIT_TEST
+static int OriginalVariantReserve(int faction)
+{
+    uintptr_t director;
+    return OriginalVariantReserveAt(faction,&director);
+}
+#endif
 static void OwnedAliasWait(const ChaosSpawnJob* job,const char* reason)
 {
     if(!ChaosSpawnQueuePush(&g_spawn_queue,job)){g_owned_alias.blocked=1;ChaosPassengerRecord(job,END_REQUEUE);}
@@ -6984,6 +6993,8 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                 continue;
             }
         }
+        uintptr_t original_director=0;
+        unsigned original_before=0, issued_before=0;
         if(!cache64_fallback_native && (OwnedAliasLane(gbase,(int)job.faction) || D12OwnedScope(gbase)) && !alias_row){
             if(OriginalVariantKnown((int)job.faction,job.row_slot)){
                 if(g_owned_alias.original_uncertain[job.faction]>=2u){
@@ -6992,7 +7003,11 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                     continue; /* cancel only OUR not-yet-issued queued promise */
                 }
                 original_row=OriginalVariantRow(gbase,(int)job.faction,job.row_slot);
-                if(original_row)original_request=OriginalVariantReserve((int)job.faction);
+                if(original_row){
+                    original_before=g_owned_alias.original_uncertain[job.faction];
+                    issued_before=g_d12_mission_issued;
+                    original_request=OriginalVariantReserveAt((int)job.faction,&original_director);
+                }
             }
             if(!original_request){OwnedAliasWait(&job,"row_package_or_capacity_not_ready");continue;}
         }
@@ -7004,7 +7019,8 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             continue;
         }
         int uncertain=(alias_request || original_request || cache64_fallback_native)?0:NormalBeginConstructor(gbase,(int)job.faction);
-        if(D12OwnedScope(gbase)){++g_d12_mission_issued;g_d12_owned_ever=1;}
+        int charged_d12=D12OwnedScope(gbase);
+        if(charged_d12){++g_d12_mission_issued;g_d12_owned_ever=1;}
         uint32_t trace_parent_job = g_trace.active_job;
         uint32_t trace_job = job.passenger_id;
         ChaosActiveBugBreach* src_breach=job.breach_id ? ChaosFindBreach(job.breach_id):NULL;
@@ -7028,8 +7044,28 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             ChaosPassengerRecord(&job,END_UNISSUED);
             int cancelled=0;
             if(alias_request)cancelled=CdAliasCancelUnissued(&g_owned_alias,(int)job.faction,alias_checkpoint,0);
-            /* Other producer lanes keep their conservative existing debt; no claim of rollback. */
-            if((cancelled || cache64_fallback_native) && D12OwnedScope(gbase) && g_d12_mission_issued)--g_d12_mission_issued;
+            /* A last roster refusal can follow a successful original reservation.
+             * Restore only the two local increments, never an entered NULL or
+             * a prior world's holdings. Revalidate before touching either. */
+            if(original_request && charged_d12 && original_director && original_director==director){
+                uintptr_t current=0;
+                if(ReadDirectorContext(gbase,&current,NULL,NULL) && current==director && D12OwnedScope(gbase) &&
+                   job.owner_epoch==g_mission_epoch && !g_owned_alias.blocked && !g_owned_alias.ambiguous &&
+                   g_normal_ownership_known && !g_normal_migration_block &&
+                   original_before<2u && g_owned_alias.original_uncertain[job.faction]==original_before+1u &&
+                   issued_before<UINT32_MAX && g_d12_mission_issued==issued_before+1u &&
+                   g_owned_alias.pending[job.faction]==alias_checkpoint.pending &&
+                   g_owned_alias.planned_pending[job.faction]==alias_checkpoint.planned &&
+                   g_owned_alias.issued==alias_checkpoint.issued &&
+                   g_owned_alias.identity_count==alias_checkpoint.identities &&
+                   g_owned_alias.death_count==alias_checkpoint.deaths){
+                    --g_owned_alias.original_uncertain[job.faction];
+                    --g_d12_mission_issued;
+                    cancelled=1;
+                }
+                if(job.owner_epoch!=g_mission_epoch) return;
+            }else if((cancelled || cache64_fallback_native) && D12OwnedScope(gbase) && g_d12_mission_issued)
+                --g_d12_mission_issued;
             hf->log(self,"CHAOS_CONSTRUCTOR_NOT_ENTERED: faction=%u alias=%d refunded_exact_unissued=%d native_invoked=0 old_debt_preserved=1",job.faction,alias_request,cancelled);
             continue;
         }

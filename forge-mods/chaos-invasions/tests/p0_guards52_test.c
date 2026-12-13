@@ -68,12 +68,26 @@ static const uint8_t* MockMountTable52(uint64_t unit)
     return g_test_mount_table_buf;
 }
 
+static int original_fault;
 static unsigned g_test_refuse_after_issued_52, g_test_refusal_count_77;
 static int RefuseRosterAfterMissionIssued52(uintptr_t address, void* buffer, size_t size)
 {
     if (address == (uintptr_t)g_director_mem + CHAOS_DIRECTOR_ROSTER_OFFSET &&
         g_d12_mission_issued > g_test_refuse_after_issued_52) {
         ++g_test_refusal_count_77;
+        if (original_fault==2) ++g_owned_alias.original_uncertain[0];
+        if (original_fault==3) ++g_d12_mission_issued;
+        if (original_fault==4) ++g_mission_epoch;
+        if (original_fault==5) role=HF_SESSION_HOST;
+        if (original_fault==6) g_owned_alias.ambiguous=1;
+        if (original_fault==7) {
+            /* A different, readable director with the same faction/difficulty. */
+            uintptr_t other=(uintptr_t)g_director_mem+0x100u;
+            memcpy((void*)(other+0x518BCu),g_director_mem+0x518BCu,12);
+            memcpy(g_arena_game+CHAOS_DIRECTOR_RVA,&other,sizeof other);
+        }
+        if (original_fault==8) ++g_owned_alias.issued;
+        if (original_fault==9) g_normal_migration_block=1;
         return 1;
     }
     return MockRead(address, buffer, size);
@@ -996,6 +1010,64 @@ static void TestOwnedCachePressure77(void)
     ResetMissionState();
 }
 
+/* A direct original is budgeted before entry. Only a proved local refusal
+ * with unchanged ownership and accounting may restore that exact attempt. */
+static void TestUnenteredOriginal(void)
+{
+    const HfApi* saved=hf;
+    unsigned failures=0;
+    for (int c=0;c<=9;++c) {
+        D12Setup38(80);
+        uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+        int f=c==1?CHAOS_SQUIDS:CHAOS_BOTS;
+        ChaosSpawnJob job={0};
+        job.faction=(uint8_t)f;
+        job.row_slot=f==CHAOS_SQUIDS?8u:11u;
+        job.flags=0x3cu;
+        Life35RemoveAlias(f,job.row_slot);
+        CHECK(OriginalVariantRow(game,f,job.row_slot) && !OwnedAliasRowForJob(game,f,job.row_slot));
+        unsigned prior=g_owned_alias.original_uncertain[f]=(c==1);
+        g_test_refuse_after_issued_52=g_d12_mission_issued=7;
+        unsigned before=g_roster_calls,refused=g_test_refusal_count_77;
+        HfApi reject=*hf;
+        reject.read=RefuseRosterAfterMissionIssued52;
+        original_fault=c;
+        g_recent_frame_dt=0.024f;
+        CHECK(FixturePushJob(&g_spawn_queue,&job));
+        Ratio41View(0,0,80);
+        const HfApi* active=hf;
+        hf=&reject;
+        DrainTheaterSpawnQueue(game,director);
+        hf=active;
+        CHECK(g_test_refusal_count_77==refused+1 && g_roster_calls==before && !g_spawn_queue.count);
+        unsigned kept=g_owned_alias.original_uncertain[f], charged=g_d12_mission_issued;
+        failures+=kept!=prior+(c>=2)+(c==2) || charged!=7u+(c>=2)+(c==3);
+        if (c<2) {
+            /* A later real entry stays charged even on NULL. Two lifetime
+             * attempts, including any old one, remain the hard stop. */
+            g_mock_null_roster_remaining=1;
+            g_mock_return_roster_entities=1;
+            for (int n=0;n<3;++n) {
+                CHECK(FixturePushJob(&g_spawn_queue,&job));
+                Ratio41View(0,0,80);
+                DrainTheaterSpawnQueue(game,director);
+                if (!n && g_roster_calls>before)
+                    CHECK(!g_mock_null_roster_remaining && g_owned_alias.original_uncertain[f]==kept+1u);
+            }
+            failures+=g_roster_calls-before!=2u-prior || g_owned_alias.original_uncertain[f]!=2 ||
+                      g_d12_mission_issued!=7u+2u-prior;
+        }
+        printf("unentered case=%d prior=%u kept=%u charged=%u later=%u final=%u\n",
+               c,prior,kept,charged,g_roster_calls-before,g_owned_alias.original_uncertain[f]);
+        if (c==7) memcpy(g_arena_game+CHAOS_DIRECTOR_RVA,&director,sizeof director);
+        role=HF_SESSION_SOLO;
+        g_mock_null_roster_remaining=g_mock_return_roster_entities=0;
+        hf=saved;
+        ResetMissionState();
+    }
+    CHECK(!failures);
+}
+
 int main(void)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -1021,6 +1093,7 @@ int main(void)
     TestCoopLatchAndEnemyCache64();
     TestUnguardedSpawnPathsAndQuirks52();
     TestOwnedCachePressure77();
+    TestUnenteredOriginal();
     printf("PASS %u P0 0.5.52 wound-pool and enemy-cache64 guard checks\n", checks);
     return 0;
 }
