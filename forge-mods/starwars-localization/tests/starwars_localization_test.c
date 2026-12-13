@@ -271,8 +271,8 @@ static void TestCaptionMarkers(void) {
             ++entries;
             segments += n;
         }
-        CHECK(entries == (empire ? 29 : 8), "timed dialogue entry coverage");
-        CHECK(segments == (empire ? 62 : 14), "complete caption segment coverage");
+        CHECK(entries == (empire ? 41 : 8), "timed dialogue entry coverage");
+        CHECK(segments == (empire ? 75 : 14), "complete caption segment coverage");
     }
 }
 
@@ -463,6 +463,18 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
         {0xB885C8DFu, 1, "{0.00->3.08}The Rebel will wish they had remained in exile."},
         {0xA1E8318Fu, 1, "{0.00->1.87}The Rebel must be stopped."},
         {0x1B07C37Fu, 1, "{0.00->0.93}A Commander!"},
+        {0x04689029u, 1, "{0.03->3.81}Smells like Imperial order to me."},
+        {0x083421BDu, 1, "{0.00->1.87}You inspire me, Commander!"},
+        {0x1C7F8AEBu, 1, "{0.00->0.56}Commander.{1.19->2.37}Hail Imperial order."},
+        {0x231970D9u, 1, "{0.01->3.14}Price of Imperial order! Keep the change!"},
+        {0x261E3F03u, 1, "{0.00->1.53}All in good fun, eh, Commander?"},
+        {0x2E5068ADu, 1, "{0.28->2.91}By the Emperor, a Commander!"},
+        {0x69288F98u, 1, "{0.00->1.95}All in good fun, eh, Commander?"},
+        {0x77FD28A1u, 1, "{0.00->3.11}What the--?! They took out a Commander!"},
+        {0x961EC6D6u, 1, "{0.00->1.70}Great shot, Commander!"},
+        {0xB2F736CCu, 1, "{0.00->2.28}I'd follow you into oblivion, Commander!"},
+        {0xBE0095EEu, 1, "{0.00->1.79}Thank you for helping us, Commander."},
+        {0xEA53BC77u, 1, "{0.00->1.94}It's an honor, Commander."},
         {0x7C469A75u, 1, "{0.00->1.87}Return the Rebel raiders to oblivion."},
         {0x7F1F0AE4u, 1, "{0.00->1.75}Rebel teleportation incoming!"},
         {0xCD1DCDEAu, 1, "{0.01->2.17}Rebel teleportation signature detected."},
