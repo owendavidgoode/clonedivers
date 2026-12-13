@@ -104,6 +104,7 @@ struct HeavySiteCursor {
     bool service_only;
     bool paired_ring; // True only after an expensive, empty first terrain probe.
     bool early_lead_base;
+    bool follow_prefix, early_follow_base;
     unsigned slow_lead_prefix;
     bool recover_frame; // Consumed on the next tick, even if regular service is due.
     int squad;
@@ -153,8 +154,13 @@ struct HeavySiteCursor {
     // A costly follower miss can spend consecutive frames trying five
     // heights at the same XY. Try unseen bases before those heights.
     unsigned Ordinal() const {
-        if (!spread_from || next < spread_from) return LeadOrdinal(next);
-        const unsigned first_xy = (spread_from + 4u) / 5u;
+        if (!spread_from || next < spread_from) {
+            if (early_follow_base && next && next <= 5u) return next == 1u ? 5u : next - 1u;
+            return LeadOrdinal(next);
+        }
+        // If the first neighbour already ran, exclude its base from the
+        // remaining horizontal sweep, but retain every raised point.
+        const unsigned first_xy = early_follow_base && spread_from <= 5u ? 2u : (spread_from + 4u) / 5u;
         const unsigned bases = limit / 5u - first_xy;
         const unsigned offset = next - spread_from;
         if (paired_ring && offset < 8u) {
@@ -176,7 +182,9 @@ struct HeavySiteCursor {
         // a fresh probe fits within the usual 2 ms search allowance.
         if (us >= 16667u) {
             if (!spread_from) {
-                spread_from = next;
+                // Even a costly miss on the early neighbour owes the
+                // displaced +3 m point immediately on the next turn.
+                spread_from = early_follow_base && next == 2u ? 3u : next;
                 paired_ring = next == 1u && empty && us >= 50000u && limit == 165u &&
                               squad > 0 && !provisional_used;
             }

@@ -1076,10 +1076,30 @@ struct HeavyLeadTiming {
 };
 static HeavyLeadTiming g_lead_timing;
 
+// Only the immediately following two-shuttle wave may use this hint.
+// No position or terrain result survives. A leader never changes order.
+struct HeavyFollowTiming {
+    uint32_t owner, character;
+    bool learned, led;
+};
+static HeavyFollowTiming g_follow_timing;
+
+static void HeavyForgetFollowTiming()
+{
+    g_follow_timing = {};
+    g_wave_plan.follow_prefix = false;
+    // Do not undo an order change after the neighbour was visited.
+    if (g_wave_plan.early_follow_base && g_wave_plan.next == 1u) {
+        g_wave_plan.early_follow_base = false;
+        g_wave_plan.regular_at = 0;
+    }
+}
+
 static void HeavyResetWaveSearch()
 {
     g_wave_plan.Clear();
     g_lead_timing = {};
+    g_follow_timing = {};
 }
 
 static uint64_t g_wave_epoch;
@@ -2066,6 +2086,45 @@ static void ReportHeavySite(const HeavySiteSample& sample, int squad, int rc,
         (unsigned long long)sample.age, (unsigned long long)sample.generation);
 }
 
+static void HeavyObserveFollowTiming(const HeavySiteSample& sample, int squad, int rc, bool survey)
+{
+    HeavySiteCursor& plan = g_wave_plan;
+    HeavyFollowTiming& hint = g_follow_timing;
+    if (sample.invalid || !sample.checks || plan.generation != sample.generation ||
+        plan.type != 116u || plan.limit != 165u || squad > 1 ||
+        (rc && rc != HEAVY_SITE_DEFER && rc != HEAVY_SITE_RECHECK) ||
+        (hint.learned && (hint.owner != plan.owner || hint.character != plan.character))) {
+        HeavyForgetFollowTiming();
+        return;
+    }
+    if (!squad) {
+        if (hint.led) hint = {}; // another leader without the expected follower
+        else if (!rc && hint.learned) hint.led = true;
+        return;
+    }
+    if (sample.turn == 1u) {
+        // The center already consumed the turn. Keep cheap work, nearby
+        // rejections and the existing slow-center spread policy unchanged.
+        plan.follow_prefix = rc == HEAVY_SITE_DEFER && sample.checks == 1u && sample.misses &&
+                             !plan.spread_from && HeavySiteUs(sample.native, HeavySiteFrequency()) >= HEAVY_SITE_TURN_US;
+        if (hint.led && plan.follow_prefix) {
+            plan.early_follow_base = true;
+            plan.regular_at = 1u; // no speculative hit and mandatory duplicate query
+            plan.follow_prefix = false;
+        }
+        hint = {};
+    } else if (sample.turn == 2u) {
+        plan.follow_prefix = plan.follow_prefix && survey && sample.first == 1u &&
+                             sample.checks == 1u && sample.misses && plan.spread_from == 2u;
+    } else if (sample.turn == 3u && plan.follow_prefix && !rc && !survey &&
+               sample.first == 2u && sample.checks == 1u && sample.accepted &&
+               HeavySiteUs(sample.native, HeavySiteFrequency()) < 16667u) {
+        // A full-budget center, then a >=16.667 ms empty +3 m point,
+        // then regular success under one frame at the first 20 m base.
+        hint = {plan.owner, plan.character, true, false};
+    }
+}
+
 /* Logs a call-in that held the game thread long enough to be felt as a hitch. */
 static int TimedCallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* beacon, int* used = NULL, bool survey = false)
 {
@@ -2079,6 +2138,8 @@ static int TimedCallSeaf(uintptr_t game, int squad, uint32_t call_type, const fl
     const int rc = CallSeaf(game, squad, call_type, beacon, sample, survey);
     sample.Finish(HeavySiteClock());
     if (used) *used = sample.checks > 0;
+    if (!beacon && (squad || g_follow_timing.learned))
+        HeavyObserveFollowTiming(sample, squad, rc, survey);
     HeavySiteCursor& plan = beacon ? g_manual_plan : g_wave_plan;
     // A slow miss already ends this turn. Avoid immediately stacking a
     // fresh optional leader search on the next frame. Never defer a regular
@@ -2640,6 +2701,7 @@ static void Tick(HfMod* mod, float dt, void* user)
              * Its deadline, requested squad count, landing gate and caps stay intact. */
             if (g_have_beacon && (drop_stop || (!armed && tries>=8))) HeavyAbandonCalls("service unavailable");
             if (!eff_constant || drop_stop || !armed || gate != 1) HeavyResetWaveSearch();
+            else if (!eff_clone_wars || eff_squads != 2) HeavyForgetFollowTiming();
             const int used_turn=armed && !drop_stop && game!=0 &&
                 HeavyTryFollowup(now,game,bot_admit_ok,eff_support_squads);
             if (!used_turn && armed && !drop_stop && game != 0 && eff_constant && gate == 1) {

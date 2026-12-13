@@ -1574,6 +1574,200 @@ static uint32_t g_mock_reloc_em_cap = 4096u;
 static uint8_t* g_mock_reloc_em_base = NULL;
 static size_t g_mock_reloc_em_bytes = 0u;
 
+// set83nat18 versions 42,47,52,57,62,67. Each logged service made
+// a single probe. Costs are attached to points, not call positions.
+// Hold terrain and the host still for this timing replay.
+static void verify_follow_hint(void (*identity)(uint32_t,uint32_t))
+{
+    static const unsigned costs[][3]={
+        {7319,48741,16369},{7014,36424,13332},{4535,30741,9954},
+        {4092,27394,9525},{6160,28945,10614},{5583,29114,10049}
+    };
+    const unsigned prior=g_activate_calls;
+    const ULONGLONG saved=g_test_now_ms_override;
+    static unsigned wave;
+    static int target;
+    static unsigned charged, raised;
+    charged=raised=0;
+    HeavyResetWaveSearch();
+    auto start = []() {
+        test_site_reset(0);
+        g_test_now_ms_override+=25000u;
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==0,"preceding leader dispatched");
+        test_landing_n=0;
+        g_test_search_override=[](void* mgr,uint32_t zero,const void* src,float* p,int flag)->unsigned char {
+            int candidate=0;
+            if (test_landing_n) {
+                const float* base=test_landing_points[0];
+                if (fabsf(p[0]-base[0]-20.0f)<.002f && p[1]==base[1] && p[2]==base[2]) candidate=2;
+                else if (p[0]==base[0] && p[1]==base[1] && p[2]==base[2]+3.0f) candidate=1;
+                else candidate=3;
+            }
+            test_probe_us=candidate<3 ? costs[wave][candidate] : 500u;
+            charged+=test_probe_us;
+            raised+=candidate==1;
+            test_landing_success=candidate==target ? (int)test_landing_n : -1;
+            return test_landing_response(mgr,zero,src,p,flag);
+        };
+        g_test_now_ms_override+=250u;
+        CHECK(TimedCallSeaf(g_fake_game,1,116u,NULL)==HEAVY_SITE_DEFER && test_landing_n==1,
+              "automatic follower still starts with a fresh center");
+    };
+    auto serve = []() {
+        g_test_now_ms_override+=250u;
+        return TimedCallSeaf(g_fake_game,1,116u,NULL);
+    };
+    target=2;
+    unsigned probes=0;
+    for (wave=0; wave<6; ++wave) {
+        start();
+        g_test_now_ms_override+=16u;
+        HeavySurveyPending(1,1);
+        int rc=serve();
+        probes+=test_landing_n;
+        CHECK(rc==0 && g_activate_calls==prior+2u*(wave+1u) && g_wave_sites==2,
+              "same verified site, same regular turn, one follower");
+        CHECK(test_landing_n==(wave%2u ? 2u : 3u),
+              "one slow raised miss earns only one later early neighbor");
+    }
+    fprintf(stderr,"FOLLOW109 probes=%u raised=%u us=%u dispatch=%u\n",probes,raised,charged,g_activate_calls-prior);
+    CHECK(probes==15 && raised==3 && charged==212973u,
+          "avoid three expensive optional misses with no repeated base checks");
+    // A changed site can cost one extra ordinary service if the raised
+    // center is now the only hit. Always try it immediately on rejection.
+    auto train = [&]() {
+        HeavyResetWaveSearch();
+        wave=0;
+        target=2;
+        start();
+        HeavySurveyPending(1,1);
+        CHECK(serve()==0 && test_landing_n==3,"learn only after an actual dispatched neighbour");
+    };
+    train();
+    charged=0;
+    target=1;
+    start();
+    int rc=serve();
+    if (rc==HEAVY_SITE_DEFER) rc=serve();
+    fprintf(stderr,"FOLLOW109 raised-only probes=%u us=%u\n",test_landing_n,charged);
+    CHECK(rc==0 && test_landing_n<=3u && test_landing_points[test_landing_n-1u][2]==test_landing_points[0][2]+3.f,
+          "displaced height delayed by at most one check");
+
+    // Exercise every possible expensive switch after the promoted point.
+    train();
+    start();
+    CHECK(!g_wave_plan.CanSurvey(),"a predicted neighbour waits for ordinary service");
+    bool unique=true;
+    for (unsigned spent=2u;spent<=165u;++spent) {
+        HeavySiteCursor c=g_wave_plan;
+        c.next=spent;
+        c.MissedFollowup(50000u,true);
+        bool seen[165]={};
+        for (unsigned i=0;i<165u;++i) {
+            c.next=i;
+            const unsigned at=c.Ordinal();
+            if (at>=165u || seen[at] || (!i && at) || (i==1u && at!=5u) || (i==2u && at!=1u)) {
+                unique=false;
+                break;
+            }
+            seen[at]=true;
+        }
+    }
+    CHECK(unique,"all 165 points exactly once at every later switch including a failed hint");
+    // Even a hit at the promoted position must pass current host clearance.
+    float host[3];
+    memcpy(host,g_transform_rows+1u*0xA4u,sizeof host);
+    test_manual_site=host;
+    unsigned before=g_activate_calls;
+    CHECK(serve()==HEAVY_SITE_DEFER && g_last_site_sample.nearby && g_activate_calls==before,
+          "ordinary clearance vetoes an unsafe promoted base");
+    test_manual_site=NULL;
+    target=1;
+    CHECK(serve()==0 && g_activate_calls==before+1u,"resume at the raised point with one dispatch");
+
+    // Closed Empire cost profiles: set83nat16 v182 and set83nat17 v42/v47.
+    // These are negative controls by service index, not a terrain map.
+    const unsigned control_us[][5]={{73853,68085,73177,87000,0},
+                                     {17808,24169,17366,13647,0},
+                                     {15018,20353,14282,11847,9671}};
+    for (unsigned j=0;j<3;++j) {
+        if (j<2) train(); // even an available hint cannot preempt a slow center
+        test_site_reset(0);
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==0,"control leader");
+        test_landing_n=0;
+        const unsigned last=j==2 ? 4u : 3u;
+        test_landing_success=(int)last;
+        unsigned total=0;
+        for (unsigned i=0;i<=last;++i) {
+            test_probe_us=control_us[j][i];
+            if (j==2 && i==1) {
+                CHECK(g_wave_plan.CanSurvey() && g_wave_plan.Ordinal()==1u,"control retains height order");
+                HeavySurveyPending(1,1);
+            } else CHECK(serve()==(i==last ? 0 : HEAVY_SITE_DEFER),"preserve ordinary control sequence");
+            total+=(unsigned)g_last_site_sample.Search();
+        }
+        fprintf(stderr,"FOLLOW109 control=%u probes=%u us=%u\n",j,test_landing_n,total);
+        CHECK(test_landing_n==last+1u,"control count unchanged");
+        start();
+        CHECK(g_wave_plan.CanSurvey() && g_wave_plan.Ordinal()==1u,"no hint from a later hit");
+    }
+    // Drop stale timing across mission, missed leader, failed request
+    // and a different follower. Resetting the cursor alone models a new wave.
+    for (int control=0;control<8;++control) {
+        train();
+        if (control==4) identity(0x78u,0x555u);
+        if (control==5) identity(0x77u,0x556u);
+        if (control==0) HeavyResetWaveSearch();
+        if (control==6) {
+            test_site_reset(-1);
+            const uint8_t saved_diff=g_settings_obj[CD_LG_DIFFICULTY_OFF];
+            g_settings_obj[CD_LG_DIFFICULTY_OFF]=10u;
+            CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==HEAVY_SITE_DEFER && g_wave_plan.limit==85u,
+                  "ordinary profile replaces the wide search");
+            g_settings_obj[CD_LG_DIFFICULTY_OFF]=saved_diff;
+        }
+        if (control==7) HeavyResetCallSession();
+        if (control==1) {
+            test_site_reset(0);
+            CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==0,"leader without a matching follower");
+        }
+        if (control==2) {
+            test_site_reset(0);
+            g_mock_role=HF_SESSION_JOINER;
+            CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==HEAVY_SITE_INVALIDATED,"lost authority");
+            g_mock_role=HF_SESSION_SOLO;
+        }
+        if (control==3) {
+            test_site_reset(0);
+            CHECK(TimedCallSeaf(g_fake_game,2,116u,NULL)==0,"a different follower");
+        }
+        start();
+        CHECK(g_wave_plan.CanSurvey() && g_wave_plan.Ordinal()==1u,"no stale promotion");
+        if (control>=4) identity(0x77u,0x555u);
+    }
+    // A blocked or moved base under the promoted order must not launch
+    // from a saved world location or reuse a prior success.
+    train();
+    start();
+    const float shifted=host[0]+40.0f;
+    memcpy(g_transform_rows+0xA4u,&shifted,sizeof shifted);
+    g_test_search_override=test_landing_response;
+    test_landing_success=-1;
+    test_probe_us=50000u;
+    before=g_activate_calls;
+    CHECK(serve()==HEAVY_SITE_DEFER && g_activate_calls==before &&
+          fabsf(test_landing_points[1][0]-test_landing_points[0][0]-60.f)<.002f,
+          "the promoted probe follows this turn's live position");
+    CHECK(serve()==HEAVY_SITE_DEFER && test_landing_n==3u &&
+          test_landing_points[2][2]==test_landing_points[0][2]+3.0f,
+          "even a very slow failed promotion resumes at the displaced height");
+    memcpy(g_transform_rows+0xA4u,host,sizeof host);
+    HeavyResetWaveSearch();
+    g_activate_calls=prior;
+    g_test_now_ms_override=saved;
+    test_site_reset(-1);
+}
+
 // The hint only postpones optional work for one matching automatic leader.
 static void verify_lead_scope()
 {
@@ -1588,6 +1782,7 @@ static void verify_lead_scope()
         mock_map_put(g_transform_buckets,256u,actor,1u);
     };
     const unsigned before = g_activate_calls, reports = g_site_reports;
+    verify_follow_hint(identity);
     for (unsigned i=0; i<7; ++i) {
         HeavyResetCallSession();
         test_site_reset(4);
