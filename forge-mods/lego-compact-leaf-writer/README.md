@@ -1,4 +1,6 @@
-# LEGO Compact Leaf Writer 0.2.11
+# LEGO Compact Leaf Writer 0.2.12
+
+The compact garment fit now follows a changed local avatar even when the previous one is still visible. The existing quarter-second metadata check refreshes the list of current owners.
 
 When a solo session provides no local peer ID, the helmet fit now follows a change to the player’s local flag. It stops when the flag clears and resumes when the owner is confirmed again. A known peer ID still takes precedence.
 
