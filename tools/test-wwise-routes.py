@@ -342,7 +342,7 @@ class WrappedRoutePins(unittest.TestCase):
     def test_reviewed_selection_fingerprints_and_all_twenty_four_routes(self):
         # Separate constants from the reviewed effective-stack receipts.
         previous = {**self.groups, "clones": [self.a, self.b], "empire": [self.empire]}
-        self.assertEqual(R.fingerprint(self.groups), "3ef6a23000c5fcdd314a9bdbb8239f6343dee1d2a5461c1118a95b2e327006fb")
+        self.assertEqual(R.fingerprint(self.groups), "21686038a1208db342d852c4a2e29d5bb3d3e53895f11a75ebe065dfb0a1c151")
         self.assertEqual(R.fingerprint(previous), "25e6f425684b9c80638610d2682a0f42c3dceb5357873cd8e8bd89347612f622")
         digests = set()
         for group, reviewed in (
@@ -368,9 +368,10 @@ class WrappedRoutePins(unittest.TestCase):
                     self.assertEqual([r["selector"] for r in self.compare(*pair, actual=changed)], [key])
 
     def test_current_packs_require_their_own_audio_stacks(self):
-        clones, = self.r41["catalogs"]
+        prior, clones = self.r41["catalogs"]
         empire, = self.r64["catalogs"]
         actual = {**self.profile(self.r41), **self.profile(self.r64)}
+        self.assertEqual(self.compare(prior, empire, actual=actual), [])
         self.assertEqual(self.compare(clones, empire, actual=actual), [])
         self.assertEqual(len(self.compare(clones, empire)), 360)
         self.assertEqual(len(self.compare(clones, self.empire["catalogs"][0], actual=actual)), 180)

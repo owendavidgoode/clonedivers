@@ -186,8 +186,8 @@ internal static class AppearanceCatalogTests
             // Keep the earlier r30 -> r31 and r59 -> r60 checks independent of the latest cutover.
             var selected = HellForgePack.ResolveSelection(empire ? empire60 : clones31, null, mode, tier, options);
             var candidate = HellForgePack.PinnedSelection(mode, tier, options);
-            var expectedRevision = empire ? "2026.12.12-r64" : "2026.12.12-r41";
-            var expectedHash = empire ? "6259d016b3276f96aa070fb3112a4f4f5487cfeac76c540bd72d3a649bb5f1fb" : "849da0d11357524f627c82f54b4f3e92720996b53341c078aa5c7d7673b765da";
+            var expectedRevision = empire ? "2026.12.12-r64" : "2026.12.12-r42";
+            var expectedHash = empire ? "6259d016b3276f96aa070fb3112a4f4f5487cfeac76c540bd72d3a649bb5f1fb" : "837f265426d5a8e0bfd16a7ee912b6e4b696911e29cc7666328c23d55473667b";
             const string prefix = "9ba626afa44a3aa3.patch_";
             var changes = new Dictionary<string, (string Release, long Growth)>(StringComparer.Ordinal);
             if (empire)
@@ -199,7 +199,7 @@ internal static class AppearanceCatalogTests
             {
                 changes.Add(prefix + "13", ("2026.12.12-r40", 0));
                 changes.Add(prefix + "21", ("2026.12.12-r40", 0));
-                if (enemy != "native") changes.Add(prefix + "35", (expectedRevision, 496));
+                if (enemy != "native") changes.Add(prefix + "35", (expectedRevision, 1376));
             }
             bool onlyExpected = candidate.Files.Count == selected.Files.Count &&
                 selected.Files.Zip(candidate.Files).All(pair => {
