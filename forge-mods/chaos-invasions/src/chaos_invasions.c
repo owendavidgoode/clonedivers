@@ -914,7 +914,10 @@ static void ChaosPrepareAliveBatch(uintptr_t ebase, size_t esize, uintptr_t gbas
 
 #include "disappearance_telemetry.h"
 
-static int EntityAlive(uint32_t entity, void* ctx)
+/* A final tracker read may need to stage its result until all ownership
+ * callbacks have returned. Ordinary prune/health callers still commit inline. */
+typedef struct ChaosFinalHealth { uintptr_t generation; int32_t hp; uint32_t life; } ChaosFinalHealth;
+static int ChaosReadEntityAlive(uint32_t entity, void* ctx, ChaosFinalHealth* final)
 {
 #ifdef CHAOS_UNIT_TEST
     if (g_mock.alive_override) return g_mock.alive_override(entity);
@@ -966,12 +969,21 @@ static int EntityAlive(uint32_t entity, void* ctx)
             uint32_t life = 2;
             if (ReadMem(records + (uintptr_t)hidx * 0x1B8u + 0x14u, &hp, 4) &&
                 ReadMem(records + (uintptr_t)hidx * 0x1B8u + 0x19Cu, &life, 4)) {
+                if (final) {
+                    *final = (ChaosFinalHealth){gens + index, hp, life};
+                    return hp > 0 && life < 2u;
+                }
                 CdAliasHealth(&g_owned_alias,entity,hp,life);
                     if (life >= 2u || hp <= 0) { ChaosTracePrune(entity,"health_not_alive",1,hp,life); return 0; }
             }
         }
     }
     return 1;
+}
+
+static int EntityAlive(uint32_t entity, void* ctx)
+{
+    return ChaosReadEntityAlive(entity,ctx,NULL);
 }
 
 /* Explicit autonomous payloads: no player-credit high-level API fallback. */
@@ -2468,6 +2480,9 @@ typedef struct ChaosRecycleDeathPass {
     ChaosPopulationHealthCtx health;
     uintptr_t records;
     unsigned checks, hash_budget, live, unknown, dead;
+    int tracked_poll;
+    uint32_t tracked_index;
+    uint64_t tracked_resource;
 } ChaosRecycleDeathPass;
 typedef struct ChaosRecycleIdentityHistory {
     uint8_t descriptor[UK_EM_DESCRIPTOR_STRIDE];
@@ -2531,9 +2546,55 @@ static int ChaosRecyclePositiveDeath(ChaosRecycleDeathPass* pass,uint32_t entity
         /* Revalidate full descriptor identity after the health read as well. */
         if(!ReadMem(pass->records+(size_t)i*UK_EM_DESCRIPTOR_STRIDE,current,sizeof current) ||
            memcmp(current,row,sizeof current)!=0){++pass->unknown;return 0;}
+        pass->tracked_resource = history->positive && !history->killed ? resource : 0;
+        pass->tracked_index = i;
         ++pass->dead;return 1;
     }
     ++pass->unknown;return 0;
+}
+
+static int ChaosSameTrackedActor(uint32_t epoch,uintptr_t root,const ChaosTrackedUnit* slot,
+                                 const ChaosTrackedUnit* original)
+{
+    return ChaosStreamCurrent(epoch) && g_em_snap.valid && g_em_snap.em_root==root &&
+           slot->active && slot->entity==original->entity && slot->faction==original->faction &&
+           slot->spawn_age==original->spawn_age;
+}
+
+/* An approved tracked removal can fall between tracker polls. Offer at most
+ * one qualified actor an independent final read. Recycler observations and
+ * removal are never death credit. A conflicting read vetoes this removal. */
+static int ChaosFinalTrackerPoll(ChaosRecycleDeathPass* pass,uintptr_t gbase,uint32_t epoch,uintptr_t root,
+                                 const ChaosTrackedUnit* slot,const ChaosTrackedUnit* original)
+{
+    if(pass->tracked_poll || !pass->tracked_resource || !g_d12_owned_ever || !g_owned_alias.enabled ||
+       g_owned_alias.ambiguous || g_owned_alias.blocked || !g_owned_alias.identity_count ||
+       !g_normal_ownership_known || g_coop_seen_in_mission || !ReadyPhase() ||
+       state!=HF_STATE_MISSION || !config.enabled || g_last_mission_live_diff!=12)return 1;
+    if(CdAliasFamily(&g_owned_alias,pass->tracked_resource)!=(int)original->faction)return 1;
+    const uint32_t eid=original->entity;
+    int i=CdAliasFind(&g_owned_alias,eid);
+    if(i<0)return 1;
+    CdAliasIdentity id=g_owned_alias.identities[i];
+    if(id.detached || id.status!=1 || !id.seen_alive || id.faction!=original->faction)return 1;
+
+    pass->tracked_poll=1;
+    size_t offset=(size_t)pass->tracked_index*UK_EM_DESCRIPTOR_STRIDE;
+    uintptr_t address=pass->records+offset;
+    uint8_t expected[UK_EM_DESCRIPTOR_STRIDE],current[UK_EM_DESCRIPTOR_STRIDE],gen=0;
+    memcpy(expected,g_em_snap.raw+offset,sizeof expected);
+    ChaosFinalHealth fresh={0};
+    if(!D12OwnedScope(gbase) || !ChaosSameTrackedActor(epoch,root,slot,original) ||
+       ChaosReadEntityAlive(eid,NULL,&fresh) || !fresh.generation ||
+       !ChaosSameTrackedActor(epoch,root,slot,original) || !EntityAuthorityAllowed(eid,1u) ||
+       !D12OwnedScope(gbase) || !ChaosSameTrackedActor(epoch,root,slot,original) ||
+       !ReadMem(fresh.generation,&gen,1) || gen!=(uint8_t)(eid>>22) ||
+       !ReadMem(address,current,sizeof current) || memcmp(expected,current,sizeof current) ||
+       !ChaosSameTrackedActor(epoch,root,slot,original) || !ReadyPhase() ||
+       !g_owned_alias.enabled || g_owned_alias.ambiguous || g_owned_alias.blocked ||
+       (unsigned)i>=g_owned_alias.identity_count || memcmp(&id,&g_owned_alias.identities[i],sizeof id))return 0;
+    CdAliasHealth(&g_owned_alias,eid,fresh.hp,fresh.life);
+    return 1;
 }
 
 static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)[3], int living_players,
@@ -2555,6 +2616,8 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
     int budget = emergency_shed ? UK_EMERGENCY_SHED_MAX_PER_TICK : 12;
     int removed_this_call = 0;
     int tracker_changed = 0;
+    const uint32_t epoch=g_mission_epoch;
+    const uintptr_t root=g_em_snap.em_root;
     static ChaosRecycleDeathPass death_pass;
     ChaosPrepareRecycleDeathPass(&death_pass,gbase);
 
@@ -2574,9 +2637,20 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
             float d2 = dx * dx + dy * dy;
             if (d2 < min_d2) min_d2 = d2;
         }
-        if (min_d2 > max_d2 && EntityAuthorityAllowed(u->entity, 1u) && ChaosRecyclePositiveDeath(&death_pass,u->entity)) {
-            ChaosTraceRemoval(u->entity,emergency_shed ? "emergency_tracked" : "ordinary_straggler",sqrtf(min_d2),age);
-            CallRemoveEntity(gbase, (void*)g_em_snap.em_root, u->entity);
+        if (!(min_d2 > max_d2)) continue;
+        const ChaosTrackedUnit original=*u;
+        if (EntityAuthorityAllowed(original.entity, 1u) && ChaosRecyclePositiveDeath(&death_pass,original.entity)) {
+            if (!ChaosSameTrackedActor(epoch,root,u,&original)) return;
+            int allow=ChaosFinalTrackerPoll(&death_pass,gbase,epoch,root,u,&original);
+            if (!ChaosSameTrackedActor(epoch,root,u,&original)) return;
+            if (!allow) {
+                if (tracker_changed) { ChaosTrackerRecount(&g_tracker); g_em_snap.valid=0; }
+                return; /* A failed ownership check also ends this pass. */
+            }
+            CallRemoveEntity(gbase, (void*)root, original.entity);
+            if (!ChaosSameTrackedActor(epoch,root,u,&original)) return;
+            ChaosTraceRemoval(original.entity,emergency_shed ? "emergency_tracked" : "ordinary_straggler",sqrtf(min_d2),age);
+            if (!ChaosSameTrackedActor(epoch,root,u,&original)) return;
             u->active = 0u;
             tracker_changed = 1;
             --budget;

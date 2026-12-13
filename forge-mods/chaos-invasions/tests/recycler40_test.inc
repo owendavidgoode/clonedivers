@@ -1,4 +1,31 @@
 /* Actual recycler calls with full identity/health fixtures, no native world. */
+/* Inject changes at the independent poll and the removal return. */
+static unsigned final_trial,final_reads;
+static uint8_t *final_hp,*final_row;
+static uintptr_t final_life;
+static int FinalPollRead(uintptr_t address,void* buffer,size_t size)
+{
+    if(address==final_life && ++final_reads==2){
+        if(final_trial==8)final_row[12]^=1;
+        if(final_trial==9)++g_mission_epoch;
+        if(final_trial==10)role=HF_SESSION_JOINER;
+    }
+    if(final_trial==6 && address==(uintptr_t)final_hp+0x14 && final_reads==1){
+        int32_t hp=125;uint32_t life=0;memcpy(final_hp+0x14,&hp,4);memcpy(final_hp+0x19c,&life,4);
+    }
+    return MockRead(address,buffer,size);
+}
+static void FinalPollSession(HfMod* m,HfSession* s)
+{
+    if(final_trial==7 && final_reads==1)g_tracker.units[0].entity=810044u;
+    Session(m,s);
+}
+static void FinalPollRemove(void* em,uint32_t entity)
+{
+    MockRemoveEntity(em,entity);
+    if(final_trial==11)g_tracker.units[0].entity=810044u;
+    if(final_trial==12)++g_mission_epoch;
+}
 static void TestDeadOnlyRecycler40(void){
  const HfApi* saved=hf;FullAliasSetup(CHAOS_BUGS);ChaosTrackerReset(&g_tracker);
  memset(g_emgr_mem+UK_EM_DESCRIPTORS_OFF,0,(size_t)UK_EM_MAX_DESCRIPTOR_CAP*UK_EM_DESCRIPTOR_STRIDE);
@@ -43,6 +70,57 @@ static void TestDeadOnlyRecycler40(void){
  /* Unit changes between captures invalidate earlier positive and killed history even if EID/resource match. */
  hp=0;life=2;memcpy(health+0x14,&hp,4);memcpy(health+0x19c,&life,4);g_recycle_history[500].killed=1;row[12]^=1;g_em_snap.valid=0;ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,208);ChaosPrepareRecycleDeathPass(&pass,(uintptr_t)g_arena_game);CHECK(!ChaosRecyclePositiveDeath(&pass,eid) && !g_recycle_history[500].positive && !g_recycle_history[500].killed);
  CHECK(!memcmp(&debt,&g_owned_alias,sizeof debt));
+ /* A tracked alias can die between two 250ms tracker polls. The emergency
+  * pass removes it before the next poll. Exercise real independent health,
+  * including refusal when only the recycler saw the terminal record. */
+ alias_level[CD_LG_DIFFICULTY_OFF]=12;ChaosSyncLiveDifficultyConfig((uintptr_t)g_arena_game);
+ CHECK(D12OwnedScope((uintptr_t)g_arena_game));g_d12_owned_ever=1;
+ int (*saved_alive)(uint32_t)=g_mock.alive_override;g_mock.alive_override=NULL;
+ CHECK(CdAliasReserve(&g_owned_alias,1)); /* unrelated pending obligation */
+ for(unsigned n=0;n<14;++n){
+    unsigned trial=(n+7)%14;
+    ChaosTrackerReset(&g_tracker);
+    uint32_t id=eid|((trial+1)<<22);generations[eid]=(uint8_t)(trial+1);
+    buckets[eid%32][0]=id;g_tm_buckets[eid%32].k=id;
+    memset(row,0,UK_EM_DESCRIPTOR_STRIDE);memcpy(row,g_owned_alias.resources+(trial==4?1:2),8);memcpy(row+8,&id,4);row[0x14]=1;
+    CHECK(CdAliasReserve(&g_owned_alias,2) && CdAliasBirth(&g_owned_alias,2,id,1)==1);
+    CHECK(ChaosTrackerRecordSpawnAt(&g_tracker,CHAOS_BUGS,id,0,0));
+    for(uint32_t i=0;i<32;++i)ChaosTrackerRecordSpawnAt(&g_tracker,CHAOS_BUGS,10000+i,0,0);
+    CHECK(g_tracker.total_live==33);
+    hp=125;life=0;memcpy(health+0x14,&hp,4);memcpy(health+0x19c,&life,4);
+    if(trial!=0)CHECK(EntityAlive(id,NULL) && g_owned_alias.identities[CdAliasFind(&g_owned_alias,id)].seen_alive);
+    g_em_snap.valid=0;
+    before=g_remove_entity_calls;
+    RecycleFarEnemyStragglers((uintptr_t)g_arena_game,players,1,210+trial,.016f);
+    CHECK(g_em_snap.walking_ai_slots==700 && g_remove_entity_calls==before && g_recycle_history[500].positive);
+    hp=0;life=2;memcpy(health+0x14,&hp,4);memcpy(health+0x19c,&life,4);
+    unsigned known=CdAliasKnown(&g_owned_alias,2);
+    HfApi hooked=*hf;const HfApi* original_api=hf;
+    hooked.read=FinalPollRead;hooked.session=FinalPollSession;hf=&hooked;
+    final_trial=trial;final_reads=0;final_hp=health;final_row=row;final_life=(uintptr_t)health+0x19c;
+    g_mock.remove_entity=FinalPollRemove;
+    if(trial==1){g_mock_fail_read_addr=(uintptr_t)health+0x14;g_mock_fail_read_countdown=1;}
+    if(trial==2)g_owned_alias.ambiguous=1;
+    if(trial==3){g_mock_fail_read_addr=(uintptr_t)generations+eid;g_mock_fail_read_countdown=2;}
+    if(trial==5)CdAliasBoundary(&g_owned_alias);
+    RecycleFarEnemyStragglers((uintptr_t)g_arena_game,players,1,210.016+trial,.016f);
+    g_mock.remove_entity=MockRemoveEntity;hf=original_api;role=HF_SESSION_SOLO;
+    g_mock_fail_read_addr=0;g_mock_fail_read_countdown=-1;g_owned_alias.ambiguous=0;
+    int veto=trial==1 || trial==3 || (trial>=6 && trial<=10);
+    if(trial==7 || trial==6 || trial==11 || trial==12)
+        printf("TRACKER_FINAL trial=%u requested=%u removals=%u last=%u slot=%u active=%u\n",
+            trial,id,g_remove_entity_calls-before,g_last_removed_entity,g_tracker.units[0].entity,g_tracker.units[0].active);
+    CHECK(g_remove_entity_calls==before+!veto);
+    if(trial==7 || trial==11)CHECK(g_tracker.units[0].active && g_tracker.units[0].entity==810044u);
+    else if(trial==12)CHECK(g_tracker.units[0].active && g_tracker.units[0].entity==id);
+    else CHECK(ChaosTrackerHasEntity(&g_tracker,id)==veto);
+    if(trial==0 || trial==2 || trial==4 || trial==5)CHECK(final_reads==1);
+    if(trial>=6 && trial!=7)CHECK(final_reads==2);
+    CHECK(CdAliasKnown(&g_owned_alias,2)==known-(trial>=11));
+    CHECK(CdAliasDeathSeen(&g_owned_alias,id)==(trial>=11));
+ }
+ CHECK(g_owned_alias.pending[1]==1 && g_owned_alias.death_count==3);
+ g_mock.alive_override=saved_alive;
  printf("RECYCLE40 actual_ordinary_live_preserved=1 prior_positive_terminal_removed=1 emergency700_initialzero_unknown_preserved=1 kill_full_generation_required=1 unreadable_reuse_blocked=1 saturation_no_credit=1 bounded_reads=1\n");hf=saved;ResetMissionState();
 }
 
