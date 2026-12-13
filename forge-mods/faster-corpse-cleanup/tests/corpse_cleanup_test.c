@@ -434,6 +434,11 @@ static void ship_during_request(void)
     g_remove_side_effect=NULL;
     g_mock_state=HF_STATE_SHIP;
 }
+static void join_during_request(void)
+{
+    g_remove_side_effect=NULL;
+    g_mock_role=HF_SESSION_JOINER;
+}
 static void nested_queue_update(uintptr_t queue,float dt)
 {
     noop_queue_update(queue,dt);
@@ -846,6 +851,29 @@ int main(int argc, char** argv)
         CHECK(g_mock_remove_calls==before,"a new mission cannot inherit settled cleanup time");
         cc_factory_update((uintptr_t)g_fake_queue,1.f);
         CHECK(g_mock_remove_calls==before+4u,"newly settled rows remain eligible on the next mission");
+
+        /* Exit inside the request, with no intervening ship or joiner tick.
+         * Retain the same backing rows to expose any inherited age. */
+        for(int join=0;join<2;++join){
+            uint32_t prior_role=g_mock_role;
+            before=g_mock_remove_calls;
+            g_remove_side_effect=join?join_during_request:ship_during_request;
+            cc_factory_update((uintptr_t)g_fake_queue,1.f);
+            CHECK(!g_remove_side_effect&&g_mock_remove_calls==before+1u,
+                  "ownership loss ends the batch after its issued request");
+            CHECK(cc_next_life(0)==CC_MAX_LIVES&&factory_credit==0.f,
+                  "RAPID exit clears the previous cleanup owners and credit immediately");
+            g_mock_state=HF_STATE_MISSION;
+            g_mock_role=prior_role;
+            before=g_mock_remove_calls;
+            cc_factory_update((uintptr_t)g_fake_queue,1.f);
+            printf("RAPID join=%d at1s=%u\n",join,g_mock_remove_calls-before);
+            CHECK(g_mock_remove_calls==before,
+                  "RAPID return must not inherit elapsed time for identical rows");
+            cc_factory_update((uintptr_t)g_fake_queue,1.f);
+            CHECK(g_mock_remove_calls==before+4u,
+                  "RAPID freshly settled owners remain eligible after return");
+        }
 
         CcConfig saved=config;
         CcFactoryLife *first=cc_factory_life(0x500u,0x900u);

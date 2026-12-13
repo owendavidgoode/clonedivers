@@ -2,7 +2,7 @@
   "format": 1,
   "id": "local.faster-corpse-cleanup",
   "name": "Faster Corpse Cleanup",
-  "version": "1.0.6-clonedivers.17",
+  "version": "1.0.6-clonedivers.18",
   "description": "Host-gated enemy corpse cleanup for build 25480438. Natural 15s standard / 20s D12 theater persistence with >=4.0s template and >=3.5s (1.75s critical) ragdoll settle floors, >75% 4,096-EM occupancy pressure gate, oldest + off-screen/far (>35m) priority eviction with <28m forward view-cone shield, 36 Chaos owned aliases + 12 heavy Hulk/Charger/Impaler wrecks, and validated terminal/absent health guards.",
   "gameplay": true,
   "code": {

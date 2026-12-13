@@ -61,7 +61,7 @@ function Remove-CleanupBuildDirectory([string]$Path,[string]$AllowedRoot) {
     }
     Remove-Item -LiteralPath $Path -Recurse -Force
 }
-$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.17.zip'
+$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.18.zip'
 Remove-CleanupBuildDirectory $stage (Join-Path $mod 'build\workspace\mods')
 New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$out,$globalZigCache | Out-Null
 $cliSdk = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'

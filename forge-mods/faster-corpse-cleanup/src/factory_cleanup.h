@@ -1122,6 +1122,14 @@ static void cc_factory_before(uintptr_t queue,float dt)
 
     if(++factory_stamp==0){cc_clear_factory_lives();factory_stamp=1;}
     if(!cc_factory_scan(registry,queue,raw_count,dt,base_delay_s)||cc_stopped())return;
+    /* A request can return to ship or lose authority without a separate
+     * inactive tick. Never carry settled rows and credit into re-entry. */
+    if(s_removals_this_frame&&(!cc_in_mission_now()||!cc_is_host_or_solo()))
+    {
+        cc_clear_factory_lives();
+        factory_credit=0;
+        return;
+    }
     int evicted=s_unit_ht_dirty;
     for(unsigned i=cc_next_life(0);i<CC_MAX_LIVES;i=cc_next_life(i+1u))
     {

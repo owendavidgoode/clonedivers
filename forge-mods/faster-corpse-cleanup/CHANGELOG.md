@@ -1,3 +1,7 @@
+## 1.0.6-clonedivers.18 - Rapid return to a mission
+
+If a cleanup request returns to the ship or the player loses host authority, cleanup clears the old queue ages and unused work credit immediately. A matching row in the next mission starts with a fresh timer. The settling and pressure limits are unchanged.
+
 ## 1.0.6-clonedivers.17 - Wreck queue lifetime
 
 The game can shorten the wreck queue during a cleanup request and leave the previous row bytes in memory. The next request now checks that its row still belongs to the current queue. A retired row or unreadable count stops the batch until a fresh scan. Fixed rows, delay settings, pressure thresholds, host checks and health checks are unchanged.
