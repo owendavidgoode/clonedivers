@@ -3359,11 +3359,36 @@ static DWORD WINAPI MockConcurrentRegistryReplacerThread(LPVOID param)
 
 static void MockConcurrentRegistryWriterHook(const char* logs_folder_utf8, int stage)
 {
+    static HANDLE held=INVALID_HANDLE_VALUE;
+    if (stage==3 && held!=INVALID_HANDLE_VALUE) {
+        if (g_test_reg_race_mode==9) {
+            static const char updated[]="{\"format\":1,\"items\":[{\"mixId\":55443322}]}";
+            DWORD n=0;
+            CHECK(WriteFile(held,updated,sizeof updated-1u,&n,NULL) && n==sizeof updated-1u);
+            CHECK(SetEndOfFile(held));
+        }
+        CloseHandle(held);
+        held=INVALID_HANDLE_VALUE;
+        g_test_reg_race_fired=3;
+        return;
+    }
     if (g_test_reg_race_fired && !(stage==2 && g_test_reg_race_fired==1 && g_test_reg_race_mode>=6)) return;
     wchar_t wdir[MAX_PATH], wpath[MAX_PATH];
     MultiByteToWideChar(CP_UTF8, 0, logs_folder_utf8, -1, wdir, MAX_PATH - 48);
     swprintf(wpath, MAX_PATH, L"%ls\\registered-items.json", wdir);
 
+    if (stage==2 && g_test_reg_race_mode>=8 && g_test_reg_race_fired==1) {
+        if (g_test_reg_race_mode==10) {
+            CHECK(DeleteFileW(wpath));
+        } else {
+            // Hold the new target for exactly one open. The next retry
+            // sees either the identical staged bytes or a newer writer.
+            held=CreateFileW(wpath,GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+            CHECK(held!=INVALID_HANDLE_VALUE);
+        }
+        g_test_reg_race_fired=2;
+        return;
+    }
     if (stage==2 && g_test_reg_race_mode>=6 && g_test_reg_race_fired==1) {
         /* The producer rewrites the replacement in place. File ID and byte
          * length are unchanged, but only this latest snapshot is current. */
@@ -4182,6 +4207,27 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
                 CHECK(strstr(vbuf,"\"mixId\":3369641098") && !strstr(vbuf,"77889901"));
                 own=strstr(vbuf,"\"mixId\":2686115976");
                 CHECK(own && !strstr(own+1,"\"mixId\":2686115976"));
+                CHECK(D12RegisterUnlockItemInFolder(logs_dir)==1);
+            }
+
+            for (int mode=8;mode<=10;++mode) {
+                ow=fopen(reg_file,"wb");CHECK(ow!=NULL);
+                fputs("{\"format\":1,\"items\":[{\"mixId\":77889901}]}",ow);fclose(ow);
+                g_test_reg_race_mode=mode;g_test_reg_race_fired=0;
+                g_d12_test_registry_hook=MockConcurrentRegistryWriterHook;
+                CHECK(D12RegisterUnlockItemInFolder(logs_dir)==2);
+                g_d12_test_registry_hook=NULL;
+                CHECK(g_test_reg_race_fired==(mode==10 ? 2 : 3));
+                vf=fopen(reg_file,"rb");CHECK(vf!=NULL);
+                vlen=fread(vbuf,1,sizeof vbuf-1,vf);fclose(vf);vbuf[vlen]='\0';
+                own=strstr(vbuf,"\"mixId\":2686115976");
+                CHECK(own && !strstr(own+1,"\"mixId\":2686115976"));
+                const int old=strstr(vbuf,"99887766") && strstr(vbuf,"3369641098");
+                fprintf(stderr,"REG_CARRY mode=%d captured=%d newer=%d prior=%d\n",mode,
+                        old,!!strstr(vbuf,"55443322"),!!strstr(vbuf,"77889901"));
+                CHECK(old==(mode==8));
+                CHECK(!strstr(vbuf,"77889901"));
+                CHECK(!!strstr(vbuf,"55443322")==(mode==9));
                 CHECK(D12RegisterUnlockItemInFolder(logs_dir)==1);
             }
 

@@ -549,23 +549,24 @@ static inline int D12RegisterRegistryItemLocked(
         if (hIn == INVALID_HANDLE_VALUE) {
             DWORD err = GetLastError();
             if (err != ERROR_FILE_NOT_FOUND) {
-                D12ClearRegistryCarry(&carry);
                 if (D12IsTransientOpenError(err)) {
+                    // A sharing conflict says nothing about the replacement.
+                    // Keep the snapshot until the identity and byte checks below.
+#ifdef CHAOS_UNIT_TEST
+                    if (invoke_test_hooks && g_d12_test_registry_hook) g_d12_test_registry_hook(logs_folder_utf8, 3);
+#endif
                     Sleep(2u);
                     continue;
                 }
-                return 0;
-            }
-            /* File is genuinely absent: create exclusively with CREATE_NEW so a racing creator is never overwritten. */
-            DWORD init_len = 0u;
-            char* init_buf = carry.captured
-                             ? D12BuildSplicedRegistryJsonEntry(carry.captured, carry_len, entry_json,
-                                   D12RegistryContains(carry.captured, carry_len, mix_id_needle) == 1, &init_len)
-                             : D12BuildSplicedRegistryJsonEntry(NULL, 0u, entry_json, 0, &init_len);
-            if (!init_buf) {
                 D12ClearRegistryCarry(&carry);
                 return 0;
             }
+            // The staged file is gone. Never replay the retired writer's
+            // snapshot into an unrelated registry, even if CREATE_NEW wins.
+            D12ClearRegistryCarry(&carry);
+            DWORD init_len = 0u;
+            char* init_buf = D12BuildSplicedRegistryJsonEntry(NULL, 0u, entry_json, 0, &init_len);
+            if (!init_buf) return 0;
             HANDLE hNew = CreateFileW(wpath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
                                       NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
             if (hNew == INVALID_HANDLE_VALUE) {
@@ -575,18 +576,13 @@ static inline int D12RegisterRegistryItemLocked(
                     Sleep(1u);
                     continue;
                 }
-                D12ClearRegistryCarry(&carry);
                 return 0;
             }
             DWORD written = 0u;
             BOOL wr_ok = WriteFile(hNew, init_buf, init_len, &written, NULL) && written == init_len;
             free(init_buf);
             CloseHandle(hNew);
-            if (!wr_ok) {
-                D12ClearRegistryCarry(&carry);
-                return 0;
-            }
-            D12ClearRegistryCarry(&carry);
+            if (!wr_ok) return 0;
             did_splice = 1;
             continue;
         }
