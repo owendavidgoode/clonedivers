@@ -335,10 +335,22 @@ static int MockHookFunction(HfMod* m, const char* name, void* detour, void** ori
     return 1;
 }
 
+static int stale_air,nested_delay;
+static void (*g_nested_payload)(void);
+static void MockNestedPayload(void)
+{
+    if(g_nested_payload && nested_delay>0){--nested_delay;return;}
+    void (*after)(void)=g_nested_payload;
+    g_nested_payload=NULL;
+    if(after)after();
+}
+static void MockRetireAir(void){ChaosAbortAirPass(0,"nested_cancel");}
+static void MockRetireRound(void){ChaosClearSkyboxRounds("nested_cancel");}
 static int MockSpawnExplosion(HfMod* m, uint32_t type, const float pos[3])
 {
     (void)m; (void)pos;
     ++g_mock_explosion_calls;
+    MockNestedPayload();
     g_mock_explosion_type = type;
     memcpy(g_mock_explosion_pos, pos, sizeof g_mock_explosion_pos);
     if (g_mock_explosion_waits != 0) {
@@ -2864,6 +2876,7 @@ static int MockSpawnProjectile(HfMod* m, uint32_t type, const float pos[3], cons
         if (pos) memcpy(rp->pos, pos, 12);
         if (dir) memcpy(rp->dir, dir, 12);
     }
+    MockNestedPayload();
     return g_mock_proj_result;
 }
 #include "ownership_api_mock.h"
@@ -6259,6 +6272,19 @@ static void TestV231PlaytestDeliverables(HfApi* api)
             }
             CHECK(strstr(ChaosAirProfileName(profile), "Eagle") != NULL);
         }
+        for (int blast=0; blast<2; ++blast) {
+            g_air_runs.strafe_is_friendly=1;
+            g_air_runs.strafe_profile=blast;
+            g_air_runs.strafe_burst_rem=6;
+            g_air_runs.strafe_step_idx=2;
+            g_air_runs.strafe_seq=0;
+            g_air_runs.strafe_age_s=g_air_runs.strafe_step_cd_s=0.0f;
+            g_nested_payload=MockRetireAir;
+            ServiceTacticalAirRuns((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,12,live_players,1,.1f);
+            fprintf(stderr,"AIR92 blast=%d fired=%d remaining=%d step=%d\n",blast,!g_nested_payload,g_air_runs.strafe_burst_rem,g_air_runs.strafe_step_idx);
+            CHECK(!g_nested_payload);
+            stale_air += g_air_runs.strafe_burst_rem!=0 || g_air_runs.strafe_step_idx!=2;
+        }
         /* SDK WAITING must retry exactly this impact, not consume the payload. */
         g_air_runs.strafe_is_friendly = 1;
         g_air_runs.strafe_profile = 1;
@@ -6444,6 +6470,24 @@ static void TestV231PlaytestDeliverables(HfApi* api)
                   g_mock_explosion_calls==prior_impacts);
             printf("PASS orbital pre/post clear, idle repeat, authority cleanup, no payload and no marker\n");
         }
+        for(int point=0;point<3;point++) {
+            *rd=saved_round;
+            rd->fire_delay_s=0;
+            rd->impact_delay_s=.01f;
+            rd->explosion_type=HF_EXPLOSION_ORBITAL_PRECISION_STRIKE_SHELL_IMPACT;
+            if(point==2)rd->bolts_fired=1;
+            nested_delay=(point==1);
+            rd->impact[0]=180;rd->impact[1]=280;rd->impact[2]=10;
+            unsigned shots=g_mock_proj_calls, blasts=g_mock_explosion_calls;
+            g_nested_payload=MockRetireRound;
+            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,.1f);
+            fprintf(stderr,"ORBIT92 fired=%d requests=%u retired_write=%d active=%d\n",
+                    !g_nested_payload,g_mock_proj_calls-shots,rd->bolts_fired,rd->active);
+            CHECK(!g_nested_payload);
+            stale_air+=g_mock_proj_calls!=shots+(point==2?0u:1u+(unsigned)point) || rd->active || rd->bolts_fired;
+            CHECK(g_mock_explosion_calls==blasts+(point==2));
+        }
+        CHECK(!stale_air);
         int before_rc=g_mock_proj_result;
         for(int failure=0;failure<3;++failure){
             *rd=saved_round;

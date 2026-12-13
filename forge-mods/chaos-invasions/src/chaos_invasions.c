@@ -990,14 +990,15 @@ static int ChaosAutoPayload(int explosion,int friendly,uint32_t preferred,uint64
     CaDiagnostic diagnostic;CaDiagnosticInit(&diagnostic);
     CaContext base={hf,self,EntityAlive,NULL,0,&diagnostic},selected={0};uint32_t entity=0;
     int rc=0;
-    int air=g_air_runs.strafe_seq && consumer &&
+    const unsigned flight_epoch=g_mission_epoch,flight_seq=g_air_runs.strafe_seq;
+    int air=flight_seq && consumer &&
         (!strcmp(consumer,"air-strafe") || !strcmp(consumer,"friendly-air") || !strcmp(consumer,"enemy-air"));
     CaSourceCache* hint=air?&g_air_sources[friendly?1:0]:&g_auto_sources[friendly?1:0];
     if(CaChooseSource(&base,hint,ChaosAutoAllowed,friendly,
                       preferred,resource,&selected,&entity))
         rc=explosion?CaExplosion(&selected,entity,friendly,type,position):
                      CaProjectile(&selected,entity,friendly,type,position,direction);
-    if(air){
+    if(air && flight_epoch==g_mission_epoch && flight_seq==g_air_runs.strafe_seq){
         if(rc==HF_ACT_REQUESTED) ++g_air_runs.pass_requested;
         else if(rc==HF_ACT_WAITING) ++g_air_runs.pass_waiting;
         else if(rc==HF_ACT_DONE) ++g_air_runs.pass_done;
@@ -6498,6 +6499,8 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                 dz->smoke_triggered = 1u;
                 if (g_bot_smoke_resident && hf && hf->spawn_explosion) {
                     ChaosAutoPayload(1, 0, 0, 0, CHAOS_EXPLOSION_G3_SMOKE, dz->lz_pos, NULL, "bot-drop-smoke");
+                    /* The job is off-queue. A nested reset cannot retire it there. */
+                    if (job.owner_epoch != g_mission_epoch) return;
                 }
             }
         }
@@ -7655,6 +7658,22 @@ static const char* ChaosAirStopReason(int authority, int on_ground, int living, 
     return NULL;
 }
 
+/* External requests can synchronously retire a pass or clear the salvo.
+ * A nested service can still cancel, but cannot start or service another
+ * flight until this call returns. Do not write into its retired owner. */
+static int g_flight_request_busy;
+static int ChaosFlightRequest(ChaosOrbitalSalvoRound* round,int blast,int friendly,uint32_t type,
+                              const float* pos,const float* dir,const char* name,int* outcome)
+{
+    const unsigned epoch=g_mission_epoch, seq=g_air_runs.strafe_seq;
+    g_flight_request_busy=1;
+    int rc=ChaosAutoPayload(blast,friendly,0,0,type,pos,dir,name);
+    g_flight_request_busy=0;
+    if(outcome)*outcome=rc;
+    if(epoch!=g_mission_epoch)return 0;
+    return round ? round->active : (seq==g_air_runs.strafe_seq && g_air_runs.strafe_burst_rem>0);
+}
+
 static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esize, int live_diff,
                                    const float (*living_pos)[3], int living_players, float dt)
 {
@@ -7676,6 +7695,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
         DespawnActiveGunships(gbase);
         return;
     }
+    if (g_flight_request_busy) return;
     if (empire_mode) {
         DespawnActiveGunships(gbase);
     }
@@ -7775,7 +7795,8 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                                            ? HF_PROJECTILE_MG206_HEAVY_MACHINE_GUN
                                            : HF_PROJECTILE_LAS12_SAI)
                                         : HF_PROJECTILE_LAS58_TALON;
-                        int fired = ChaosAutoPayload(0,g_air_runs.strafe_is_friendly,0,0,proj,muzzle,dir,"air-strafe");
+                        int fired;
+                        if (!ChaosFlightRequest(NULL,0,g_air_runs.strafe_is_friendly,proj,muzzle,dir,"air-strafe",&fired)) return;
                         if ((fired == HF_ACT_WAITING && !g_air_runs.strafe_wait_logged) ||
                             (fired != HF_ACT_WAITING && (step == 0 || fired == 0)))
                             hf->log(self, "CHAOS_AIR_PAYLOAD: run=%u friendly=%d profile=%d step=%d kind=projectile type=%u rc=%d outcome=%s",
@@ -7810,7 +7831,8 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                         int release = profile == 6 ? step == 4 : (step == 2 || step == 4 || step == 6);
                         if (profile > 0 && profile < 8 && release &&
                             ChaosPointClearOfPlayers(impact, living_pos, living_players, clearance)) {
-                            int rc = ChaosAutoPayload(1,1,0,0,payloads[profile],impact,NULL,"friendly-air");
+                            int rc;
+                            if (!ChaosFlightRequest(NULL,1,1,payloads[profile],impact,NULL,"friendly-air",&rc)) return;
                             if (rc != HF_ACT_WAITING || !g_air_runs.strafe_wait_logged)
                                 hf->log(self, "CHAOS_AIR_PAYLOAD: run=%u friendly=1 profile=%d step=%d kind=explosion type=%u rc=%d outcome=%s pos=(%.1f,%.1f,%.1f)",
                                     g_air_runs.strafe_run_id, profile, step, payloads[profile], rc,
@@ -7824,7 +7846,7 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                             }
                         }
                     } else if (!g_air_runs.strafe_is_friendly && (drop_bomb || vulture_blast)) {
-                        (void)ChaosAutoPayload(1,0,0,0,HF_EXPLOSION_ORBITAL_120MM_HE_BARRAGE_SHELL_IMPACT_2,impact,NULL,"enemy-air");
+                        if (!ChaosFlightRequest(NULL,1,0,HF_EXPLOSION_ORBITAL_120MM_HE_BARRAGE_SHELL_IMPACT_2,impact,NULL,"enemy-air",NULL)) return;
                         if (ChaosStopOnAirRefusal(gbase)) break;
                     }
                 }
@@ -8148,6 +8170,7 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
         ChaosClearSkyboxRounds("difficulty_changed");
         return;
     }
+    if (g_flight_request_busy) return;
 
     ChaosRefreshEmSnapshot(gbase, clock_state.age);
     uint32_t reserve_floor = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
@@ -8191,7 +8214,8 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
                                                : HF_PROJECTILE_LAS58_TALON;
                         /* Fire directly from the skybox vessel's exact 3D coordinates + collinear mid-sky streak
                          * points along the identical 3D unit vector so the bolt is visible from ship to ground! */
-                        int main_rc=ChaosAutoPayload(0,rd->is_friendly,0,0,main_proj,rd->origin,dir,"orbital-main");
+                        int main_rc;
+                        if (!ChaosFlightRequest(rd,0,rd->is_friendly,main_proj,rd->origin,dir,"orbital-main",&main_rc)) return;
                         if(main_rc!=HF_ACT_REQUESTED){
                             rd->active=0;
                             hf->log(self,"CHAOS_SKYBOX_CANCEL: generation=%u hull=%u round=%d reason=primary_not_requested rc=%d",
@@ -8209,7 +8233,7 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
                                     rd->impact[1] - dir[1] * seg_dists[k],
                                     rd->impact[2] - dir[2] * seg_dists[k]
                                 };
-                                (void)ChaosAutoPayload(0,rd->is_friendly,0,0,streak_proj,mid,dir,"orbital-streak");
+                                if (!ChaosFlightRequest(rd,0,rd->is_friendly,streak_proj,mid,dir,"orbital-streak",NULL)) return;
                             }
                         }
                     }
@@ -8225,7 +8249,7 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
             if (rd->impact_delay_s <= 0.0f) {
                 float min_clear = rd->is_friendly ? 28.0f : 18.0f;
                 if (can_exp && ChaosPointClearOfPlayers(rd->impact, living_pos, living_players, min_clear)) {
-                    (void)ChaosAutoPayload(1,rd->is_friendly,0,0,rd->explosion_type,rd->impact,NULL,"orbital-impact");
+                    if (!ChaosFlightRequest(rd,1,rd->is_friendly,rd->explosion_type,rd->impact,NULL,"orbital-impact",NULL)) return;
                 }
                 rd->active = 0;
             }

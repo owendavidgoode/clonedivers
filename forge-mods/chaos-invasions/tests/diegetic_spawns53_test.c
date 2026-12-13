@@ -1068,6 +1068,22 @@ static void TestTouchdownEscortAndShootDownCancellation53(void)
     CHECK(g_tracker.reserved[CHAOS_SQUIDS] == 2 * CHAOS_MAX_DROP_ZONES);
     ServiceChaosDropZones(game, 1);
     CHECK(!g_tracker.reserved[CHAOS_SQUIDS]);
+
+    /* A synchronous reset during touchdown clears the queue. It must also
+     * stop the popped old escort before its constructor or a new admission. */
+    ChaosActiveDropZone* closing=ChaosOpenDropZone(CHAOS_BOTS,5098u,0u,anch,tgt);
+    CHECK(closing && closing->ship_bound);
+    FixtureTransform(closing->ship_eid,anch);
+    CHECK(ChaosEnqueueSpecificDiegeticJobs(CHAOS_BOTS,mixed_rows,4,0x3Cu,anch,tgt,1u,0u,
+           CHAOS_DELIVERY_DROPZONE_ESCORT,0u,closing->id,closing->touchdown_age)==4);
+    unsigned old_epoch=g_mission_epoch, old_calls=g_roster_calls;
+    nested_delay=0; g_nested_payload=ResetMissionState;
+    clock_state.age+=4.3;
+    DrainTheaterSpawnQueue(game,director);
+    fprintf(stderr,"NESTED epoch=%u->%u queue=%u stale_requests=%u\n",
+            old_epoch,g_mission_epoch,g_spawn_queue.count,g_roster_calls-old_calls);
+    CHECK(!g_nested_payload && old_epoch!=g_mission_epoch);
+    CHECK(!g_spawn_queue.count && g_roster_calls==old_calls);
     g_test_ship_meta = TestDefaultShipMeta;
     g_test_mount_table = TestDefaultMountTable;
     memset(&g_owned_alias, 0, sizeof g_owned_alias);

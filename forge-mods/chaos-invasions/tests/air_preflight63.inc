@@ -51,6 +51,21 @@
             AIR63_TICK();
             CHECK(g_mock_proj_calls==shots && g_mock_explosion_calls==blasts);
         }
+        /* Abort an actual warning lease from the first requested callback. */
+        g_mock_auth_deny_entity=0;
+        g_mock_proj_result=HF_ACT_DONE;
+        g_air_runs.friendly_cd_s=.05f;
+        g_ultrakill.friendly_air_runs_total=0;
+        AIR63_TICK();
+        CHECK(g_air_runs.strafe_seq && g_air_runs.strafe_burst_rem==8);
+        unsigned closed_marker=g_air_runs.marker_serial;
+        g_nested_payload=MockRetireAir;
+        g_air_runs.strafe_step_cd_s=.095f;
+        AIR63_TICK();
+        ++shots;
+        CHECK(!g_nested_payload && !g_air_runs.strafe_seq && !ChaosCheckAirMarker(closed_marker,0));
+        fprintf(stderr,"AIR92 lease remaining=%d stale_requests=%u\n",g_air_runs.strafe_burst_rem,g_air_runs.pass_requested);
+        stale_air+=g_air_runs.strafe_burst_rem!=0 || g_air_runs.pass_requested!=0;
         for (int mask=0;mask<16;mask++) {
             const char* stop=ChaosAirStopReason(mask&1,mask&2,mask&4,mask&8);
             CHECK((stop==NULL)==(mask==15));
