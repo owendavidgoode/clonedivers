@@ -226,6 +226,79 @@ check(count()==41 and spawned==held and mode()=='unarmed','empty census permanen
 native=replacement(4);unstable=true;run(10)
 check(count()==41 and mode()=='unarmed','ambiguous equality hid fleet')
 unstable=false;run(10);check(mode()=='tracking','did not rearm after ambiguity')
+-- A census gap alone never proves travel. Returning original handles must
+-- leave the formation intact, even when the camera is still identity.
+fresh()
+local saved, kept = native, spawned
+camera_identity=true;native={};run(2,0.25)
+native=saved;run(2,0.25)
+check(count()==41 and spawned==kept,'transient empty census triggered travel')
+-- A partial loss breaks the simultaneous-disappearance condition.
+native={saved[1]};run(1,0.25)
+native=replacement(4);run(1,0.25)
+check(count()==41 and spawned==kept,'partial reference loss triggered travel')
+
+-- On an ordinary camera, a sparse sample disarms tracking as before.
+fresh()
+local normal = spawned
+camera_identity=true;native={};run(1,0.25)
+camera_identity=false;run(1,0.25)
+native=replacement(4);run(1,0.25)
+check(count()==41 and spawned==normal and mode()=='tracking','gap retained stale references after camera recovery')
+
+-- A cut can arrive in stages. Neither sparse sample is a replacement
+-- set. Once four new references agree in both reads, retire exactly once.
+fresh()
+local pre_cut = spawned
+camera_identity=true;native={};run(1,0.25)
+native=replacement(2);run(1,0.25)
+check(count()==41 and spawned==pre_cut,'sparse observations alone suppressed the fleet')
+native[3],native[4]=replacement(1)[1],replacement(1)[1];run(1,0.25)
+check(count()==0 and mode()=='retired',
+      'lost the outgoing generation during a sparse cut: '..count()..' units in '..mode())
+run(16,0.25)
+check(count()==0 and spawned==pre_cut,'sparse cut rebuilt during the cinematic')
+camera_identity=false;run(12,0.25)
+check(count()==0 and mode()=='settling','sparse cut credited time before stable arrival')
+run(1,0.25)
+check(count()==41 and spawned==pre_cut+41 and ClonediversCisFleet.bridge_lifecycle.generation==1,
+      'sparse cut did not yield a single settled replacement')
+
+-- A retired render handle can be reused by a new native reference.
+-- The old row no longer owns it, including during formation teardown.
+fresh()
+local old_row = ClonediversCisFleet.friendly_caps[1].row
+old_row.unit.alive=false;run(1,0)
+check(old_row.retired,'missing retired-handle precondition')
+local reused, stamp = old_row.unit, {101,102,103}
+reused.alive,reused.resource,reused.position=true,REF,stamp
+native=replacement(3);native[4]=reused
+camera_identity=true;run(1,0.25)
+check(count()==0 and mode()=='retired',
+      'retired row hid a replacement reference: '..count()..' units in '..mode())
+check(reused.alive and reused.position==stamp,'teardown touched a reused native reference')
+camera_identity=false;run(13,0.25)
+check(count()==41 and mode()=='tracking','reused reference blocked settled arrival')
+
+-- A parked renderer can disappear between salvos. If its handle is
+-- recycled, neither an impact nor scene cleanup may touch the new unit.
+fresh()
+local parked
+for _,fl in ipairs(ClonediversCisFleet.flashes) do
+    if fl.timer==0 and not fl.row.active then parked=fl.row.unit;break end
+end
+check(parked,'missing parked impact control')
+parked.alive=false;run(1,0)
+local parked_stamp = {104,105,106}
+parked.alive,parked.position=true,parked_stamp
+local pre_salvo = spawned
+run(90,0.1)
+local moved=parked.position~=parked_stamp
+game=0;run(1)
+check(not moved and parked.alive and spawned==pre_salvo,
+      'parked renderer reuse: moved='..tostring(moved)..', destroyed='..tostring(not parked.alive))
+fresh()
+
 -- A truncated API result disables only the heuristic; loops remain bounded.
 native=replacement(257);run(10)
 check(count()==41 and mode()=='unsupported','truncation hid fleet')

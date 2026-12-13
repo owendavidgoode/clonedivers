@@ -537,8 +537,10 @@ local function step_simulation(world, scene, dt)
     -- 3. Active hull impact flashes
     for i = 1, #state.flashes do
         local fl = state.flashes[i]
+        -- Observe deaths while parked too. A recycled handle must not
+        -- be moved on the next salvo or destroyed on scene teardown.
+        local alive = live_row(fl.row)
         if fl.timer > 0.0 then
-            local alive = live_row(fl.row)
             fl.timer = fl.timer - dt
             if not alive or fl.timer <= 0.0 or not fl.target or not fl.target.active then
                 fl.timer = 0.0
@@ -662,7 +664,9 @@ local function make_bridge_watch()
         local repeated = s.World.units_by_resource(world, s.IdString64.from_hex(REF_HEX))
         if #list > SCAN_LIMIT or #repeated > SCAN_LIMIT then error('reference census truncated') end
         local function ours(unit)
-            for _, row in ipairs(own) do if row.unit == unit then return true end end
+            for _, row in ipairs(own) do
+                if not row.retired and row.unit == unit then return true end
+            end
             return false
         end
         for _, row in ipairs(own) do
@@ -719,6 +723,10 @@ local function make_bridge_watch()
             return false
         end
         if #sample.candidates < REF_LIMIT then
+            -- Both reads can lose the whole outgoing set before the new
+            -- ships stream in. Keep its four identities during that gap,
+            -- but require a full replacement set before retiring anything.
+            if not sample.camera and sample.absent == REF_LIMIT then return true end
             -- No qualified replacement set: do not infer travel from an empty query.
             refs, arrival_refs, stable = {}, {}, 0
             report.mode, report.references = 'unarmed', 0
