@@ -219,6 +219,32 @@ internal static class GameplayInstallTests
                 Directory.EnumerateFiles(Path.GetDirectoryName(record)!, "*.gameplay.json.retired-*").Any(path => File.ReadAllText(path) == original),
                 "retiring an upgrade keeps its exact pending record and backup without blocking setup");
         }
+        // Restrict upgrades to versions that were actually selected in a prior r23
+        // catalog. Other private builds and disabled opt-outs belong to the player.
+        var repair = new HellForgeClient(install, fake) { RequireCliQuiescent = () => { } };
+        foreach (var (id, retired, privateVersion) in new[]
+        {
+            (HellForgePreset.EmpireCameraPullback, new[] { "0.1.10" }, "0.1.99"),
+            (HellForgePreset.StarWarsLocalization, new[] { "0.2.9", "0.2.11" }, "0.2.10"),
+            (HellForgePreset.DedicatedMeleeSlot, new[] { "1.5.2-clonedivers.11" }, "1.5.2-clonedivers.99"),
+            (HellForgePreset.ChaosInvasions, new[] { "0.5.66", "0.5.74", "0.5.75", "0.5.76" }, "0.5.73")
+        })
+        {
+            var artifact = HellForgeGameplayCatalog.Pinned.Artifacts.Single(item => item.Id == id);
+            foreach (var version in retired.Append(privateVersion))
+            foreach (var enabled in new[] { false, true })
+            {
+                Write(HellForgeGameplayCatalog.Pinned.Id, "applied");
+                var dir = Path.Combine(install, "mods", id + "-" + version);
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "hellforge-mod.json"), JsonSerializer.Serialize(new { id, name = artifact.Name, version }));
+                fake.Mods.Add(new(id, artifact.Name, enabled, dir, ["code"], version));
+                var upgrades = (await repair.MissingGameplayAsync()).Where(mod => mod.Optional).Select(mod => mod.Id);
+                check(upgrades.SequenceEqual(enabled && version != privateVersion ? new[] { id } : Array.Empty<string>()),
+                    $"r23 honors the recorded default and opt-out for {id} {version} (enabled={enabled})");
+                fake.Mods.RemoveAll(mod => mod.Id == id);
+            }
+        }
         // A compact legacy journal can fit while its indented replacement does not.
         var compact = JsonSerializer.Serialize(new
         {
