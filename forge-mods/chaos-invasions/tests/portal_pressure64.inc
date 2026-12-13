@@ -1,17 +1,17 @@
 static int PortalUnavailable64(uint32_t eid){(void)eid;return 0;}
 /* Project mock adapter. Use the real .63 open, attach, drain, source check and hard-debt helpers. */
-static void TestPortalPressure(void)
+static void TestPortalPressureFor(int native, unsigned retained)
 {
     uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
-    FullAliasSetup(CHAOS_BOTS);
+    FullAliasSetup(native);
     alias_level[CD_LG_DIFFICULTY_OFF]=12;
     g_host_opts=cd_host_options_defaults();g_host_opts.loaded_from_file=1;
     g_host_opts.active_mode=CD_MODE_EMPIRE;g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
     ChaosSyncLiveDifficultyConfig(game);CHECK(ProveChaosRuntime());
     clock_state.age=100;uint32_t avatar=77;
     ChaosUpdateD12GroundGrace(game,&avatar,1);clock_state.age=131;landed=1;
-    SeedFairTiePrimaryDescriptors(CHAOS_BOTS,80);D12HealthMap38();g_em_snap.valid=0;
-    ChaosRefreshEmSnapshot(game,clock_state.age);g_recent_frame_dt=.016f;Ratio41View(80,0,0);
+    SeedFairTiePrimaryDescriptors(native,80);D12HealthMap38();g_em_snap.valid=0;
+    ChaosRefreshEmSnapshot(game,clock_state.age);g_recent_frame_dt=.016f;Ratio41View(native==CHAOS_BOTS?80:0,native==CHAOS_SQUIDS?80:0,0);
     float a[3]={250,250,20},t[3]={100,100,20},remote[3]={460,250,20};
     CHECK(D12OwnedScope(game) && ChaosCloneWarsD12Active());
     CHECK(ChaosBugBreachChannelReady(game,8));
@@ -62,7 +62,7 @@ static void TestPortalPressure(void)
         g_breach_geometry_count=saved_count;
         g_breach_geometry_epoch=saved_epoch;
     }
-    unsigned before=g_roster_calls;
+    unsigned before=g_roster_calls, closed=g_delivery_stats.queue_cancelled;
     CHECK(OpenChaosBugBreach(game,12,8,a,t,0)==8);
     CHECK(strstr(geometry_open,"route=direct geo=1 horizontal_m=212.1 dz_m=0.0"));
     printf("PASS geometry one-line cap, reset, unknown targets and real opening\n");
@@ -78,7 +78,7 @@ static void TestPortalPressure(void)
     for(int j=1;j<=160;j++){
         clock_state.age=131.+j*.1;
         ServiceChaosBugBreaches(game,0);
-        ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(80,0,0);
+        ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(native==CHAOS_BOTS?80:0,native==CHAOS_SQUIDS?80:0,0);
         if(j==12){
             CHECK(g_owned_alias.pending[CHAOS_BUGS]>0);
             CHECK(AttachToActiveChaosBugBreach(game,12,8,remote,t,0)==0);
@@ -91,28 +91,29 @@ static void TestPortalPressure(void)
         CHECK(g_owned_alias.pending[CHAOS_BUGS]+g_spawn_queue.count<=8u+(unsigned)added);
     }
     printf("PORTAL_SCOPE initial8 added=%d calls=%u hard=%u queue=%u aged=%u\n",added,g_roster_calls-before,g_owned_alias.pending[CHAOS_BUGS],g_spawn_queue.count,D12AgedNullPlan(CHAOS_BUGS));
-    CHECK(!ChaosFindBreach(old) && !g_spawn_queue.count && g_owned_alias.pending[CHAOS_BUGS]==16);
-    CHECK(g_owned_alias.planned_pending[CHAOS_BUGS]==16 && !D12AgedNullPlan(CHAOS_BUGS));
-    int estimate[3]={0};D12RatioDeferred(estimate);CHECK(estimate[CHAOS_BUGS]==16);
-    clock_state.age=204;ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(80,0,0);
-    CHECK(D12AgedNullPlan(CHAOS_BUGS)==16);D12RatioDeferred(estimate);
-    CHECK(estimate[CHAOS_BUGS]==0 && g_owned_alias.pending[CHAOS_BUGS]==16 && CdAliasOutstanding(&g_owned_alias)==16);
+    CHECK(g_roster_calls-before==retained && g_delivery_stats.queue_cancelled-closed==16u-retained);
+    CHECK(!ChaosFindBreach(old) && !g_spawn_queue.count && g_owned_alias.pending[CHAOS_BUGS]==retained);
+    CHECK(g_owned_alias.planned_pending[CHAOS_BUGS]==retained && !D12AgedNullPlan(CHAOS_BUGS));
+    int estimate[3]={0};D12RatioDeferred(estimate);CHECK(estimate[CHAOS_BUGS]==retained);
+    clock_state.age=204;ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(native==CHAOS_BOTS?80:0,native==CHAOS_SQUIDS?80:0,0);
+    CHECK(D12AgedNullPlan(CHAOS_BUGS)==retained);D12RatioDeferred(estimate);
+    CHECK(estimate[CHAOS_BUGS]==0 && g_owned_alias.pending[CHAOS_BUGS]==retained && CdAliasOutstanding(&g_owned_alias)==retained);
     CHECK(OpenChaosBugBreach(game,12,8,remote,t,0)==8);
     CHECK(b->id && b->id!=old && b->portal);FixtureTransform(b->portal,remote);
     g_mock_null_roster_remaining=0;g_mock_return_roster_entities=1;g_mock_roster_emit_sync_callback=1;
     for(int j=1;j<=160;j++){
         clock_state.age=204.+j*.1;
         ServiceChaosBugBreaches(game,0);
-        ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(80,0,0);
+        ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(native==CHAOS_BOTS?80:0,native==CHAOS_SQUIDS?80:0,0);
         DrainTheaterSpawnQueue(game,director);
     }
     printf("PORTAL_RECOVERY second8 calls=%u hard=%u known=%u queue=%u\n",g_roster_calls-before,g_owned_alias.pending[CHAOS_BUGS],CdAliasKnown(&g_owned_alias,CHAOS_BUGS),g_spawn_queue.count);
-    CHECK(g_roster_calls-before==24 && !g_spawn_queue.count);
-    CHECK(g_owned_alias.pending[CHAOS_BUGS]==16 && CdAliasKnown(&g_owned_alias,CHAOS_BUGS)==8);
+    CHECK(g_roster_calls-before==retained+8u && !g_spawn_queue.count);
+    CHECK(g_owned_alias.pending[CHAOS_BUGS]==retained && CdAliasKnown(&g_owned_alias,CHAOS_BUGS)==8);
     float off[3]={267,250,20}, alternate[3]={273,250,20};
     for(int mode=0;mode<3;mode++){
         ServiceChaosBugBreaches(game,1);
-        clock_state.age+=15;ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(80,0,0);
+        clock_state.age+=15;ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(native==CHAOS_BOTS?80:0,native==CHAOS_SQUIDS?80:0,0);
         unsigned counts=g_roster_calls, denied=g_delivery_stats.blocked_no_source;
         CHECK(OpenChaosBugBreach(game,12,8,a,t,0)==8);
         CHECK(b->id && b->portal);
@@ -138,15 +139,23 @@ static void TestPortalPressure(void)
         for(int j=1;j<=160;j++){
             clock_state.age=began+.1*j;
             ServiceChaosBugBreaches(game,0);
-            ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(80,0,0);
+            ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(native==CHAOS_BOTS?80:0,native==CHAOS_SQUIDS?80:0,0);
             DrainTheaterSpawnQueue(game,director);
         }
         g_mock.alive_override=prev;
         printf("DRAIN mode=%d calls=%u blocked=%u pending=%u queue=%u\n",mode,g_roster_calls-counts,g_delivery_stats.blocked_no_source-denied,g_owned_alias.pending[CHAOS_BUGS],g_spawn_queue.count);
-        CHECK(!g_spawn_queue.count && g_owned_alias.pending[CHAOS_BUGS]==16);
+        CHECK(!g_spawn_queue.count && g_owned_alias.pending[CHAOS_BUGS]==retained);
         CHECK(g_delivery_stats.blocked_no_source-denied==8 && g_roster_calls-counts==(mode==2?14u:0u));
     }
     puts("PASS isolated stale and alternate-source controls");
 
     puts("PASS existing portal pressure, no remote attachment, hard debt retained, separate verified portal recovery");
+}
+
+static void TestPortalPressure(void)
+{
+    /* Refusals on a non-Bot world still enter all 16 requests. On Bot
+     * worlds, the first three and two retries retain their hard debt. */
+    TestPortalPressureFor(CHAOS_BOTS,5u);
+    TestPortalPressureFor(CHAOS_SQUIDS,16u);
 }
