@@ -159,6 +159,33 @@ static void TestD12CommitmentCounts38(void){
  CHECK(CdAliasCanReserveD12(&p,0,4,2) && CdAliasOutstanding(&p)==3);
  p.identities[0].faction=3;
  CHECK(!CdAliasCanReserveD12(&p,2,4,2));
+ /* Even a detached record can be malformed. Preserve exact partial
+  * counts on refusal and legacy handling of out-of-range family keys. */
+ unsigned known[3];
+ CHECK(CdAliasKnown(&p,3)==1 && !CdAliasKnown(&p,-1) && !CdAliasKnown(&p,259));
+ CHECK(CdAliasOutstanding(&p)==2 && CdAliasD12Counts(&p,known)==UINT32_MAX);
+ CHECK(!known[0] && !known[1] && !known[2]);
+ p.identities[0].faction=2;p.identities[1].faction=UINT8_MAX;
+ CHECK(CdAliasD12Counts(&p,known)==UINT32_MAX && !known[0] && !known[1] && known[2]==1);
+ CHECK(CdAliasKnown(&p,UINT8_MAX)==1 && CdAliasKnown(&p,2)==1);
+ /* Exercise the largest possible single-family run and mixed tail. */
+ memset(&p,0,sizeof p);
+ p.identity_count=CD_ALIAS_IDENTITIES;
+ for(unsigned i=0;i<p.identity_count;++i){
+     p.identities[i]=(CdAliasIdentity){.entity=i+1,.status=1,.detached=1,.faction=1};
+ }
+ CHECK(CdAliasD12Counts(&p,known)==CD_ALIAS_IDENTITIES && !known[0] &&
+       known[1]==CD_ALIAS_IDENTITIES && !known[2]);
+ p.identities[0].faction=0;p.identities[1].faction=2;
+ p.identities[2].status=2;p.identities[2].faction=UINT8_MAX;
+ CHECK(CdAliasD12Counts(&p,known)==CD_ALIAS_IDENTITIES-1 && known[0]==1 &&
+       known[1]==CD_ALIAS_IDENTITIES-3 && known[2]==1);
+ CHECK(CdAliasOutstanding(&p)==CD_ALIAS_IDENTITIES-1);
+ p.pending[0]=UINT32_MAX;
+ CHECK(CdAliasOutstanding(&p)==UINT32_MAX && CdAliasD12Counts(&p,known)==UINT32_MAX);
+ ++p.identity_count;
+ CHECK(CdAliasKnown(&p,1)==UINT32_MAX && CdAliasD12Counts(&p,known)==UINT32_MAX);
+ CHECK(!known[0] && !known[1] && !known[2]);
 }
 static void TestD12SpeciesSnapshot38(void){
  const HfApi* saved=hf;D12Setup38(98);

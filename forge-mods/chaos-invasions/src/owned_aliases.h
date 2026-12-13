@@ -57,10 +57,29 @@ static inline int CdAliasFind(const CdAliasPool* p,uint32_t entity){
 }
 static inline unsigned CdAliasKnown(const CdAliasPool* p,int faction){
     if(p->identity_count>CD_ALIAS_IDENTITIES)return UINT32_MAX;
-    unsigned n=0;for(unsigned i=0;i<p->identity_count;++i)if(p->identities[i].status==1 && (int)p->identities[i].faction==faction)++n;return n;
+    /* Compare status and family together. Detached rows are still charged
+     * and all bytes are read from the current pool on every decision. */
+    if(faction<0 || faction>UINT8_MAX)return 0;
+    const unsigned wanted=(1u<<8)|(unsigned)faction;
+    unsigned n=0;
+    for(unsigned i=0;i<p->identity_count;++i){
+        const CdAliasIdentity* e=&p->identities[i];
+        unsigned key=((unsigned)e->status<<8)|e->faction;
+        n+=(key==wanted);
+    }
+    return n;
 }
 static inline unsigned CdAliasOutstanding(const CdAliasPool* p){
-    uint64_t n=0;for(int f=0;f<3;++f)n+=(uint64_t)p->pending[f]+CdAliasKnown(p,f);return n>UINT32_MAX?UINT32_MAX:(unsigned)n;
+    if(p->identity_count>CD_ALIAS_IDENTITIES)return UINT32_MAX;
+    /* One pass instead of three. Match the legacy sum of families 0..2,
+     * including its treatment of invalid family values. */
+    unsigned live=0;
+    for(unsigned i=0;i<p->identity_count;++i){
+        const CdAliasIdentity* e=&p->identities[i];
+        live+=(e->status==1) & (e->faction<3);
+    }
+    uint64_t n=(uint64_t)live+p->pending[0]+p->pending[1]+p->pending[2];
+    return n>UINT32_MAX?UINT32_MAX:(unsigned)n;
 }
 /* Fold the generation into the starting bucket. Always compare the full EID. */
 static inline unsigned CdAliasDeathSlot(const CdAliasPool* p,uint32_t entity){
@@ -160,12 +179,19 @@ static inline int CdAliasCancelUnissued(CdAliasPool* p,int f,CdAliasUnissuedChec
 static inline unsigned CdAliasD12Counts(const CdAliasPool* p,unsigned known[3]){
     known[0]=known[1]=known[2]=0;
     if(p->identity_count>CD_ALIAS_IDENTITIES)return UINT32_MAX;
+    /* One reduction with independent 16-bit family lanes. Even a full
+     * 4096-row pool cannot overflow into a neighbouring count. */
+    _Static_assert(CD_ALIAS_IDENTITIES<=UINT16_MAX,"family count overflow");
+    static const uint64_t weight[3]={1u,UINT64_C(1)<<16,UINT64_C(1)<<32};
+    uint64_t lanes=0;int invalid=0;
     for(unsigned i=0;i<p->identity_count;++i){
         const CdAliasIdentity* e=&p->identities[i];
         if(e->status!=1)continue;
-        if(e->faction>=3)return UINT32_MAX;
-        ++known[e->faction];
+        if(e->faction>=3){invalid=1;break;}
+        lanes+=weight[e->faction];
     }
+    known[0]=(uint16_t)lanes;known[1]=(uint16_t)(lanes>>16);known[2]=(uint16_t)(lanes>>32);
+    if(invalid)return UINT32_MAX;
     uint64_t n=0;
     for(int f=0;f<3;++f)n+=(uint64_t)p->pending[f]+known[f];
     return n>UINT32_MAX?UINT32_MAX:(unsigned)n;
