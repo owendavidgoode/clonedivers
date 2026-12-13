@@ -1574,6 +1574,126 @@ static uint32_t g_mock_reloc_em_cap = 4096u;
 static uint8_t* g_mock_reloc_em_base = NULL;
 static size_t g_mock_reloc_em_bytes = 0u;
 
+// Closed set83nat17 squad 2, versions 52 and 57. Charge the recorded probe
+// costs by terrain point, including the separate regular confirmation. The
+// raised-only sensitivity changes hit identity while keeping those costs.
+static void verify_sustained_followup()
+{
+    static const unsigned costs[][17]={
+        {10610,10599,10251,10253,12027,13677,13669,13893,13719,10688,10706,10527,10657,11231,12182,10606,11406},
+        {9558,9410,9657,11628,9464,14226,14227,13974,14420,11338,10106,9778,10224,10049,10309,11560,11631}
+    };
+    const unsigned expected[][2]={{100135,113804},{97240,111467}};
+    static unsigned wave, hit, accepted;
+    const unsigned before=g_activate_calls;
+    const ULONGLONG now=g_test_now_ms_override;
+    HeavyResetWaveSearch();
+    for (wave=0;wave<2u;++wave) for (unsigned raised=0;raised<2u;++raised) {
+        test_site_reset(0);
+        g_test_now_ms_override+=25000u;
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==0,"leader precedes follower");
+        const unsigned prior=g_activate_calls;
+        test_landing_n=accepted=0;
+        hit=raised ? 6u : 15u;
+        g_test_search_override=[](void* mgr,uint32_t zero,const void* src,float* p,int flag)->unsigned char {
+            unsigned i=0;
+            if (test_landing_n) {
+                const float* origin=test_landing_points[0];
+                const float height[]={0.f,3.f,-3.f,6.f,-6.f};
+                for (i=1;i<16u;++i) {
+                    const float angle=i>=5 ? (i/5u-1u)*.7853982f : 0.f;
+                    const float radius=i>=5 ? 20.f : 0.f;
+                    if (fabsf(p[0]-origin[0]-radius*cosf(angle))<.002f &&
+                        fabsf(p[1]-origin[1]-radius*sinf(angle))<.002f &&
+                        fabsf(p[2]-origin[2]-height[i%5u])<.002f) break;
+                }
+            }
+            CHECK(i<16u && (!accepted || i==hit),"only measured points, regular service confirms the same point");
+            test_landing_success=i==hit ? (int)test_landing_n : -1;
+            if (i==hit && accepted++) i=16u;
+            test_probe_us=costs[wave][i];
+            return test_landing_response(mgr,zero,src,p,flag);
+        };
+        const uint64_t start=g_test_site_clock_us;
+        CHECK(TimedCallSeaf(g_fake_game,1,116u,NULL)==HEAVY_SITE_DEFER,"begin measured follower");
+        for (unsigned i=0;i<16u && g_wave_plan.CanSurvey();++i) {
+            g_test_now_ms_override+=16u;
+            HeavySurveyPending(1,1);
+        }
+        CHECK(g_wave_plan.wait_for_service && accepted==1u && g_activate_calls==prior,"no dispatch from survey");
+        g_test_now_ms_override+=250u;
+        CHECK(TimedCallSeaf(g_fake_game,1,116u,NULL)==0 && accepted==2u && g_activate_calls==prior+1u,
+              "dispatch once on regular validation");
+        const unsigned elapsed=(unsigned)(g_test_site_clock_us-start);
+        fprintf(stderr,"FOLLOW112 version=%u hit=%u checks=%u us=%u\n",52u+5u*wave,hit,test_landing_n,elapsed);
+        CHECK(elapsed==expected[wave][raised] && test_landing_n==9u+raised,"fixed-cost replay including confirmation");
+    }
+
+    // Exercise the live timing observer with the same cursor as the director.
+    const auto prefix=[](unsigned control,bool hint) {
+        HeavyResetWaveSearch();
+        test_site_reset(-1);
+        const unsigned squad=control==1 ? 2u : 1u;
+        for (unsigned i=1;i<=6u;++i) {
+            HeavySiteCursor& plan=g_wave_plan;
+            plan.BeginTurn(i,8,9,squad,control==2 ? 117u : 116u,control!=3);
+            if (i==1u && hint) g_follow_timing={8,9,true,true};
+            HeavySiteSample s={};
+            s.first=i-1u; s.turn=i; s.generation=plan.generation;
+            s.checks=s.misses=1;
+            s.native=i%2u ? 2000u : 16666u;
+            if (i==3u) {
+                if (control==4) s.native=1999u;
+                if (control==5) s.native=16667u;
+                if (control==6) s.misses=0;
+                if (control==7) s.checks=s.misses=2;
+                if (control==8) plan.provisional_used=true;
+                if (control==9) s.invalid=1;
+            }
+            ++plan.next;
+            plan.MissedFollowup(s.native,s.misses!=0);
+            HeavyObserveFollowTiming(s,squad,HEAVY_SITE_DEFER,false);
+            if (hint && i==1u) CHECK(plan.Ordinal()==5u,"prior early base still first");
+        }
+        return g_wave_plan;
+    };
+    for (unsigned control=1;control<=9u;++control) {
+        HeavySiteCursor p=prefix(control,false);
+        CHECK(control==5 ? p.spread_from==3u && p.Ordinal()==20u : p.Ordinal()==6u,
+              "exclude later squads, other types, narrow, cheap, spread, nonempty, multiple, provisional and invalid");
+    }
+    for (unsigned hint=0;hint<2u;++hint) {
+        HeavySiteCursor trained=prefix(0,hint);
+        CHECK(trained.Ordinal()==10u,"six single empty turns at inclusive bounds promote next unseen base");
+        bool complete=true;
+        // 165 means no switch before exhaustion.
+        for (unsigned spent=7u;spent<=165u && complete;++spent) {
+            HeavySiteCursor c=trained;
+            bool seen[165]={};
+            for (unsigned i=0;i<165u;++i) {
+                c.next=i;
+                if (i==spent) c.MissedFollowup(16667u,true);
+                const unsigned at=c.Ordinal();
+                if (at>=165u || seen[at] || (i<spent && i>at+2u) ||
+                    (i==spent && i<=16u && at!=(i==7u ? 15u : 20u))) { complete=false; break; }
+                seen[at]=true;
+            }
+        }
+        CHECK(complete,"all 165 probes once with every subsequent spread and at most two positions of prefix delay");
+        for (unsigned change=0;change<7u;++change) {
+            HeavySiteCursor c=trained;
+            if (change==6) c.Clear();
+            c.BeginTurn(change==5 ? 1u : 7u,8u+(change==0),9u+(change==1),1+(change==2),116u+(change==3),change!=4);
+            c.next=6;
+            CHECK(c.Ordinal()==6u,"owner, actor, squad, type, profile, time reversal or reset drops all learning");
+        }
+    }
+    g_activate_calls=before;
+    g_test_now_ms_override=now;
+    HeavyResetWaveSearch();
+    test_site_reset(-1);
+}
+
 // set83nat18 versions 42,47,52,57,62,67. Each logged service made
 // a single probe. Costs are attached to points, not call positions.
 // Hold terrain and the host still for this timing replay.
@@ -1782,6 +1902,7 @@ static void verify_lead_scope()
         mock_map_put(g_transform_buckets,256u,actor,1u);
     };
     const unsigned before = g_activate_calls, reports = g_site_reports;
+    verify_sustained_followup();
     verify_follow_hint(identity);
     for (unsigned i=0; i<7; ++i) {
         HeavyResetCallSession();

@@ -105,7 +105,7 @@ struct HeavySiteCursor {
     bool paired_ring; // True only after an expensive, empty first terrain probe.
     bool early_lead_base;
     bool follow_prefix, early_follow_base;
-    unsigned slow_lead_prefix;
+    unsigned slow_lead_prefix, slow_follow_prefix;
     bool recover_frame; // Consumed on the next tick, even if regular service is due.
     int squad;
     bool wait_for_service;
@@ -156,11 +156,23 @@ struct HeavySiteCursor {
     unsigned Ordinal() const {
         if (!spread_from || next < spread_from) {
             if (early_follow_base && next && next <= 5u) return next == 1u ? 5u : next - 1u;
+            // After six expensive empty turns the first follower has
+            // covered 0..5 in either order. Bring forward only 10 and 15.
+            // Raised points 6..9 wait two checks, 11..14 wait one.
+            if (slow_follow_prefix == 6u && next >= 6u && next < 16u) {
+                if (next < 8u) return (next - 4u) * 5u;
+                return next < 12u ? next - 2u : next - 1u;
+            }
             return LeadOrdinal(next);
         }
         // If the first neighbour already ran, exclude its base from the
         // remaining horizontal sweep, but retain every raised point.
-        const unsigned first_xy = early_follow_base && spread_from <= 5u ? 2u : (spread_from + 4u) / 5u;
+        unsigned first_xy = (spread_from + 4u) / 5u;
+        if (early_follow_base && spread_from <= 5u) first_xy = 2u;
+        // Spread must skip every base already visited. The remaining
+        // raised heights still form a single ordered suffix.
+        if (slow_follow_prefix == 6u && spread_from >= 7u && spread_from <= 16u)
+            first_xy = spread_from == 7u ? 3u : 4u;
         const unsigned bases = limit / 5u - first_xy;
         const unsigned offset = next - spread_from;
         if (paired_ring && offset < 8u) {

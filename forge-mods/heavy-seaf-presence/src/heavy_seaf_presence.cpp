@@ -2128,6 +2128,14 @@ static void HeavyObserveFollowTiming(const HeavySiteSample& sample, int squad, i
         else if (!rc && hint.learned) hint.led = true;
         return;
     }
+    // Learn only the first six complete automatic follower turns.
+    // A skipped, multi-probe or nonempty turn breaks the prefix permanently.
+    if (squad == 1 && sample.turn <= 6u && sample.turn == plan.slow_follow_prefix + 1u &&
+        plan.next == sample.turn && rc == HEAVY_SITE_DEFER && !plan.spread_from && !plan.provisional_used &&
+        sample.checks == 1u && sample.misses == 1u) {
+        const uint64_t us = HeavySiteUs(sample.native, HeavySiteFrequency());
+        if (us >= HEAVY_SITE_TURN_US && us < 16667u) ++plan.slow_follow_prefix;
+    }
     if (sample.turn == 1u) {
         // The center already consumed the turn. Keep cheap work, nearby
         // rejections and the existing slow-center spread policy unchanged.
