@@ -115,6 +115,21 @@ internal static class ModeRollbackTests
             check(conflict != null && commands.Mods[companion].Version == "player-changed-version",
                 mode + " interrupted recovery still protects a changed companion version");
             commands.Mods[companion] = priorCompanion;
+            // Only the target import can replace a pack. A conflict elsewhere must
+            // be detected before removing that import or rolling back any switches.
+            foreach (var id in new[] { HellForgeClient.DifficultyId, before[0].Id })
+            {
+                var index = commands.Mods.FindIndex(m => m.Id == id);
+                var prior = commands.Mods[index];
+                commands.Mods[index] = prior with { Version = "independent-update" };
+                var atConflict = commands.Mods.ToArray();
+                var writes = commands.Writes;
+                conflict = null;
+                try { await recovery.RecoverInterruptedPackAsync(); } catch (InvalidDataException error) { conflict = error; }
+                check(conflict != null && commands.Writes == writes && commands.Mods.SequenceEqual(atConflict),
+                    mode + " interrupted recovery refuses changed " + id + " before any writes");
+                commands.Mods[index] = prior;
+            }
             Exception? failed = null;
             try { await recovery.RecoverInterruptedPackAsync(); } catch (InvalidDataException error) { failed = error; }
             check(failed == null && commands.Mods.Select(m => (m.Id, m.Enabled)).SequenceEqual(before) && !commands.SteamUdp,
@@ -129,6 +144,7 @@ internal static class ModeRollbackTests
         internal bool Multiplayer, LocalBackend, SteamUdp;
         internal bool EmitSteamUdp = true, IgnoreRestoreSteamUdp, ThrowUnknownOutcome;
         internal readonly List<string[]> SettingsCalls = [];
+        internal int Writes;
         bool failSettings = true;
 
         internal Commands(string root, string priorMode)
@@ -148,6 +164,7 @@ internal static class ModeRollbackTests
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
+            if (args[0] is "mod-add" or "mod-remove" or "mod-switch" or "mod-order" or "settings") Writes++;
             object result;
             switch (args[0])
             {

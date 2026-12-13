@@ -147,13 +147,15 @@ public sealed partial class HellForgeClient
         }
         else if (snapshot.Files.Count != 0) throw new InvalidDataException("The saved appearance backup does not match its selection.");
         var current = await ModsAsync(ct);
-        // Appearance configuration owns companion enablement, so an interrupted
-        // change may have toggled those bits itself. Still compare each companion's
-        // identity, version and options before restoring; unrelated edits stay protected.
-        HellForgeMods Unrelated(HellForgeMods catalog) => catalog with { Mods = catalog.Mods
-            .Where(m => !HellForgePack.IsStarWarsOverhaulMod(m) && m.Id != DifficultyId)
-            .Select(m => HellForgePreset.IsModeCompanion(m.Id) ? m with { Enabled = false } : m).ToList() };
-        if (current.Problems.Length != 0 || PackState(Unrelated(current)) != PackState(Unrelated(snapshot.Mods)))
+        // Only the target import can replace a mod. Configuration can switch
+        // other appearances, difficulty and companions, but cannot change their
+        // identity, version or options. Check those before the first rollback write.
+        var importedId = intent.Mode == "regular" ? null : HellForgePack.PackId(intent.Mode);
+        HellForgeMods ProtectedState(HellForgeMods catalog) => catalog with { Mods = catalog.Mods
+            .Where(m => m.Id != importedId)
+            .Select(m => HellForgePack.IsStarWarsOverhaulMod(m) || m.Id == DifficultyId || HellForgePreset.IsModeCompanion(m.Id)
+                ? m with { Enabled = false } : m).ToList() };
+        if (current.Problems.Length != 0 || PackState(ProtectedState(current)) != PackState(ProtectedState(snapshot.Mods)))
             throw new InvalidDataException("Other gameplay mods changed after the interrupted appearance operation. Review the saved snapshot before recovering; those choices were not overwritten.");
         await RequireIdleAsync(ct);
         RequireCliQuiescent();
