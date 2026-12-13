@@ -1,4 +1,10 @@
-Heavy SEAF Presence 1.2.0-clonedivers.33 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.34 (SDK20 candidate)
+
+An automatic companion shuttle can check nearby ground sooner after six slow, empty probes. It still checks every eligible site if needed. A raised site may take two extra probes. Troop cleanup stops on a change of mission or ownership, including a second callback during the first removal.
+
+When the lead shuttle finds the center blocked and its first check takes a full frame, it can check the previous leader's successful nearby base next. It calculates the site from the current approach and checks the ground again.
+
+A missing seat reading during departure no longer counts as an empty shuttle. After the four-second grace period above the ramp, the shuttle keeps taking normal damage while it waits for confirmation before any scripted loss.
 
 Automatic wide waves can try nearby ground sooner after a series of slow, empty landing checks. All 165 possible landing points still get their normal checks. A combat shuttle now checks its remaining passengers again after each release. If a follower spent a frame checking an empty raised point and found clear ground next door, the next matching pair can try that neighbor first. A raised center may wait one extra check.
 
