@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.chaos-invasions",
   "name": "Chaos Invasions",
-  "version": "0.5.87",
-  "description": "Chaos Invasions 0.5.87 for build 25480438 and SDK 20. Solo and co-op ground reinforcements use dropships, warp ships, active bug breaches or live factories and gateways. On solo Clone Wars D12 Bot worlds, extra native Bot groups require a live factory. Delayed jobs recheck their source. Includes SEAF passenger isolation and the wound-pool and Cache64 guards.",
+  "version": "0.5.88",
+  "description": "Chaos Invasions 0.5.88 for build 25480438 and SDK 20. Solo and co-op ground reinforcements use dropships, warp ships, active breaches and live outposts. Solo Clone Wars D12 limits extra factory orders in Bot-heavy fields. Package releases and walker support recheck ownership.",
   "gameplay": true,
   "code": {
     "dll": "chaos_invasions.dll",

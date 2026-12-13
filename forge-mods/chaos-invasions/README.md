@@ -1,4 +1,18 @@
-# Chaos Invasions 0.5.87
+# Chaos Invasions 0.5.88
+
+## D12 deliveries and mission handoff
+
+Solo D12 missions can use a tier 11 director. A Warp ship can deliver a smaller group when the full formation will not fit. The same capacity limits apply. An enemy's last health reading can now confirm a death between routine checks if its identity still matches the earlier living actor.
+
+Distant groups keep moving and firing. Only enemies close enough to arrive need the full arrival checks. If a mission ends during an update, the replacement mission keeps its own totals. Joining players who become host during a retry leave the previous mission's aircraft alone.
+
+A Bug breach with two inconclusive first attempts waits for an existing pair of scheduled retries before accepting another order. Cleanup of interrupted reinforcement markers can retry without touching newer warnings.
+
+On solo Clone Wars D12 Bot worlds with all three factions present and ready, extra Bot orders can wait when Bots hold at least 60% of a population of 30 or more. The opening minute and existing orders stay unchanged. Autonomous walkers retry only unresolved support slots and stop on vehicle or mission changes.
+
+Package callbacks recheck ownership and the reference table. A temporary release failure at mission end gets up to three retries back on the ship. A partial release leaves the remaining claims with their original owner.
+
+When the live D12 director reports tier 11 and the private unit cache is crowded, ordinary Bug breaches and Squid escorts prefer eligible entries already in that cache. Transport manifests still use their original roster.
 
 ## D12 Bug reinforcements
 
