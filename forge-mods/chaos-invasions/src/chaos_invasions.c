@@ -213,7 +213,7 @@ static int g_normal_population_dispatch = 0;
 
 static unsigned state, landed, previous_role;
 static volatile LONG stopped, g_resetting;
-static float options_poll, perception_poll, preload_log_poll;
+static float options_poll, perception_poll;
 static char bridge[2048], options[2048], stop_file[2048], status_text[192];
 static unsigned long token;
 static uint32_t g_prng_state = 0x9E3779B9u;
@@ -1870,6 +1870,8 @@ static void ReleaseChaosOwnedPackages(uintptr_t gbase)
     }
 }
 
+static void ReportPreloadStatus(unsigned cur_state, unsigned role, int active_d12, int ready);
+
 static void PreloadForeignFactionPackagesPaced(
     uintptr_t gbase,
     uintptr_t ebase,
@@ -1884,17 +1886,20 @@ static void PreloadForeignFactionPackagesPaced(
 
     /* On Solo / Host, skip foreign package preloading entirely while Chaos is disabled ("off" preset).
      * Joined clients still preload so they stay ready for the Host's active config. */
-    if (pace_requests && Host() && !config.enabled) {
-        preload_log_poll -= dt;
-        if (preload_log_poll <= 0.0f) {
-            preload_log_poll = 15.0f;
-            SetStatusOnce("Chaos Invasions standby (disabled)");
-        }
+    HfSession session = {0};
+    if (hf && hf->session) hf->session(self, &session);
+    else session.role = UINT32_MAX;
+    if (pace_requests && !config.enabled &&
+        (session.role == HF_SESSION_SOLO || session.role == HF_SESSION_HOST)) {
+        SetStatusOnce("Chaos Invasions standby (disabled)");
         return;
     }
 
     int native = -1, diff = 0;
-    if (!ReadDirectorContext(gbase, NULL, &native, &diff)) return;
+    if (!ReadDirectorContext(gbase, NULL, &native, &diff)) {
+        SetStatusOnce("Chaos Invasions: waiting for mission context");
+        return;
+    }
     if (g_native_faction != native) {
         g_native_faction = native;
         g_shared_dirty = 1;
@@ -1905,7 +1910,10 @@ static void PreloadForeignFactionPackagesPaced(
     /* Normal Clone Wars population selection also needs the native roster.
      * Resolve its already-authored rows before the foreign-resident fast path;
      * do not request/own native packages through the foreign preloader. */
-    if ((ChaosIsUltrakillActiveInMission(gbase) || ChaosNormalCloneWarsPopulation(diff)) &&
+    const int live_diff = ChaosLiveMissionDifficulty(gbase);
+    const int theater = cd_host_options_active_for_difficulty(&g_host_opts, live_diff);
+    const int d12 = live_diff == 12 && theater;
+    if ((theater || ChaosNormalCloneWarsPopulation(diff)) &&
         native >= 0 && native < CHAOS_FACTIONS) {
         if (ResolveCuratedRosterForFaction(gbase, native)) {
             g_faction_resident[native] = 1;
@@ -1937,6 +1945,7 @@ static void PreloadForeignFactionPackagesPaced(
         g_preload_watchdog_s += dt;
         if (g_preload_watchdog_s < 5.0f) {
             SendClientStatusIfNeeded(cur_state, ChaosRequiredClientMask(native));
+            ReportPreloadStatus(cur_state, session.role, d12, 1);
             return;
         }
         g_preload_watchdog_s = 0.0f;
@@ -1960,6 +1969,7 @@ static void PreloadForeignFactionPackagesPaced(
         }
         if (all_foreign_resident) {
             SendClientStatusIfNeeded(cur_state, ChaosRequiredClientMask(native));
+            ReportPreloadStatus(cur_state, session.role, d12, 1);
             return;
         }
     }
@@ -1972,6 +1982,7 @@ static void PreloadForeignFactionPackagesPaced(
         g_preload_mission_time += dt;
         if (g_preload_mission_time < settle_s) {
             SendClientStatusIfNeeded(cur_state, ChaosRequiredClientMask(native));
+            ReportPreloadStatus(cur_state, session.role, d12, 0);
             return;
         }
         g_preload_tokens += dt * rate_s;
@@ -2133,13 +2144,7 @@ static void PreloadForeignFactionPackagesPaced(
 
     SendClientStatusIfNeeded(cur_state, ChaosRequiredClientMask(native));
 
-    preload_log_poll -= dt;
-    if (preload_log_poll <= 0.0f) {
-        preload_log_poll = 15.0f;
-        if (ready_count < 2) SetStatusOnce("Preloading foreign Chaos packages...");
-        else if (Host()) SetStatusOnce("Chaos Invasions active (foreign factions ready)");
-        else SetStatusOnce("Chaos client: foreign packages resident");
-    }
+    ReportPreloadStatus(cur_state, session.role, d12, ready_count == 2);
 }
 /* Observation only: these reads NEVER call EntityAlive/CdAliasHealth/trace pruning.
  * History is local to descriptor identity and reset each mission; it grants no credit. */
@@ -2314,6 +2319,31 @@ static void ChaosPopulationObserveKill(uint32_t entity)
     }
 }
 
+
+static void ReportPreloadStatus(unsigned cur_state, unsigned role, int active_d12, int ready)
+{
+    /* SetStatusOnce deduplicates unchanged text. No timer, extra session
+     * query or ledger mutation on the resident/watchdog paths. */
+    if (!ready)
+        SetStatusOnce("Preloading foreign Chaos packages...");
+    else if (role != HF_SESSION_SOLO && role != HF_SESSION_HOST)
+        SetStatusOnce("Chaos client: foreign packages resident");
+    else if (cur_state == HF_STATE_PREPARE_MISSION)
+        SetStatusOnce("Chaos Invasions: foreign packages ready for landing");
+    else if (role == HF_SESSION_SOLO && active_d12 && !g_coop_seen_in_mission &&
+             hf->version >= 17u && config.enabled && g_owned_alias.initialized &&
+             (!g_owned_alias.enabled || g_owned_alias.blocked || g_owned_alias.ambiguous ||
+              g_owned_alias.death_count >= CD_ALIAS_DEATH_LIMIT)) {
+        /* CdAliasBoundary preserves the sticky flags and terminal history.
+         * Temporary actor counts, reservations and mission budgets do not
+         * prove a process-lifetime block. Registration failures may recur. */
+        if (g_owned_alias.enabled)
+            SetStatusOnce("Chaos solo D12: limited ground arrivals. Restart the game to retry.");
+        else
+            SetStatusOnce("Chaos solo D12: limited ground arrivals (registration unavailable)");
+    } else
+        SetStatusOnce("Chaos Invasions active (foreign factions ready)");
+}
 
 #ifdef CHAOS_UNIT_TEST
 static void PreloadForeignFactionPackages(uintptr_t gbase, uintptr_t ebase, size_t esize, float dt, unsigned cur_state)

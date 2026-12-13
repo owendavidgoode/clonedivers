@@ -115,7 +115,8 @@ static const char* MockLogsFolder(HfMod* m)
 
 static const char* Build(void) { return "25480438"; }
 static const char* Folder(HfMod* m) { (void)m; return fixture; }
-static void Session(HfMod* m, HfSession* s) { (void)m; memset(s, 0, sizeof *s); s->role = role; }
+static unsigned session_calls, status_calls;
+static void Session(HfMod* m, HfSession* s) { ++session_calls; (void)m; memset(s, 0, sizeof *s); s->role = role; }
 static unsigned GameState(HfMod* m) { (void)m; return game_state; }
 
 static void Log(HfMod* m, const char* format, ...)
@@ -156,7 +157,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_PEER_LEAVE:")) ++peer_leave_logs;
 }
 
-static void Status(HfMod* m, const char* s) { (void)m; (void)s; }
+static void Status(HfMod* m, const char* s) { (void)m; (void)s; ++status_calls; }
 
 static int Subscribe(HfMod* m, uint32_t k, HfListener cb, void* u, int32_t p)
 {
@@ -1133,6 +1134,120 @@ static void TestPolicyAndGuards(void)
     CHECK(ChaosEnemyFamily(0x74E2285C01DA4F71ull) == CHAOS_SQUIDS && ChaosIsTransportResource(0x74E2285C01DA4F71ull));
     CHECK(ChaosEnemyFamily(0x51EEA86BF6997E4Eull) == CHAOS_BUGS && !ChaosIsTransportResource(0x51EEA86BF6997E4Eull));
     CHECK(ChaosEnemyFamily(CHAOS_ENTITY_AVATAR) == -1);
+}
+
+static void PollPreload(float dt)
+{
+    PreloadForeignFactionPackagesPaced((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
+                                       kArenaExeSize, dt, game_state, 1);
+}
+
+static void TestPreloadStatus(HfApi* api)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 11u);
+    ResetMockCountersAndModState();
+    config = ChaosDefaults();
+    role = HF_SESSION_SOLO;
+    game_state = HF_STATE_MISSION;
+    CHECK(ProveChaosRuntime());
+    /* Live difficulty can differ from the clamped director. */
+    uint8_t* ctx = calloc(1, CD_LG_CONTEXT_OFF + sizeof(void*));
+    uint8_t lg[CD_LG_DIFFICULTY_OFF + 1] = {0}, *lg_ptr = lg;
+    CHECK(ctx != NULL);
+    memcpy(g_arena_game + CD_LG_CONTEXT_RVA, &ctx, sizeof ctx);
+    memcpy(ctx + CD_LG_CONTEXT_OFF, &lg_ptr, sizeof lg_ptr);
+    lg[CD_LG_DIFFICULTY_OFF] = 12;
+    CHECK(ChaosIsUltrakillActiveInMission((uintptr_t)g_arena_game));
+    CHECK(!g_owned_alias.enabled && !g_owned_alias.blocked && !g_owned_alias.ambiguous);
+    g_owned_alias.enabled = 1; /* Synthetic registered process. */
+    g_mock_idle = 0;
+    PollPreload(1.0f);
+    CHECK(!strcmp(status_text, "Preloading foreign Chaos packages..."));
+    g_mock_idle = 1;
+    for (unsigned i=0; i<20 && (!g_faction_resident[CHAOS_SQUIDS] || !g_faction_resident[CHAOS_BUGS]); ++i)
+        PollPreload(1.0f);
+    CHECK(g_faction_resident[CHAOS_SQUIDS] && g_faction_resident[CHAOS_BUGS]);
+    /* Both fast returns, including repeated successful watchdog polls. */
+    unsigned calls = status_calls, queries = session_calls, reads = trace_read_calls;
+    for (unsigned i=0; i<8; ++i) PollPreload(0.25f);
+    unsigned steady_reads = trace_read_calls - reads;
+    for (unsigned i=8; i<80; ++i) PollPreload(0.25f);
+    printf("resident x80: status=%s updates=%u sessions=%u reads=%u\n",
+           status_text, status_calls-calls, session_calls-queries, trace_read_calls-reads);
+    int resident_ok = !strcmp(status_text, "Chaos Invasions active (foreign factions ready)");
+    CHECK(status_calls == calls && session_calls-queries == 160u);
+    config.enabled = 0;
+    calls = status_calls; queries = session_calls; reads = trace_read_calls;
+    for (unsigned i=0; i<80; ++i) PollPreload(0.25f);
+    printf("resident first 8 reads=%u; disabled x80: status=%s updates=%u sessions=%u reads=%u\n",
+           steady_reads, status_text, status_calls-calls, session_calls-queries, trace_read_calls-reads);
+    CHECK(resident_ok);
+    CHECK(steady_reads == 8u*6u); /* Director and live difficulty, no watchdog yet. */
+    CHECK(!strcmp(status_text, "Chaos Invasions standby (disabled)"));
+    CHECK(status_calls == calls+1 && session_calls-queries == 80u && trace_read_calls == reads);
+    role = HF_SESSION_JOINER;
+    PollPreload(0.01f);
+    CHECK(!strcmp(status_text, "Chaos client: foreign packages resident"));
+    config.enabled = 1;
+    role = HF_SESSION_SOLO;
+    g_mock_fail_read_addr = (uintptr_t)g_arena_game + CHAOS_DIRECTOR_RVA;
+    g_mock_fail_read_countdown = 0;
+    PollPreload(0.01f);
+    CHECK(!strcmp(status_text, "Chaos Invasions: waiting for mission context"));
+    g_mock_fail_read_addr = 0;
+    g_mock_fail_read_countdown = -1;
+    g_owned_alias.pending[0] = 420; /* Temporary admission pressure. */
+    PollPreload(0.01f);
+    CHECK(!strcmp(status_text, "Chaos Invasions active (foreign factions ready)"));
+    g_owned_alias.pending[0] = 0;
+    CHECK(CdAliasCanReserveD12(&g_owned_alias, 0, 560, 420));
+    g_owned_alias.death_count = CD_ALIAS_DEATH_LIMIT;
+    CHECK(!CdAliasCanReserveD12(&g_owned_alias, 0, 560, 420));
+    PollPreload(0.01f);
+    CHECK(strstr(status_text, "limited ground arrivals") && strstr(status_text, "Restart"));
+    calls = status_calls; queries = session_calls; reads = trace_read_calls;
+    for (unsigned i=0; i<8; ++i) PollPreload(0.01f);
+    CHECK(status_calls == calls && session_calls-queries == 16u && trace_read_calls-reads == 48u);
+    CHECK(g_owned_alias.death_count == CD_ALIAS_DEATH_LIMIT);
+    g_owned_alias.death_count = 0;
+    g_owned_alias.blocked = 1;
+    role = HF_SESSION_HOST;
+    PollPreload(0.01f);
+    CHECK(!strcmp(status_text, "Chaos Invasions active (foreign factions ready)"));
+    role = HF_SESSION_SOLO;
+    g_coop_seen_in_mission = 1;
+    PollPreload(0.01f);
+    CHECK(!strstr(status_text, "Restart"));
+    ResetMissionState();
+    CHECK(g_owned_alias.blocked && !g_coop_seen_in_mission);
+    CHECK(!CdAliasCanReserveD12(&g_owned_alias, 0, 560, 420));
+    game_state = HF_STATE_PREPARE_MISSION;
+    PollPreload(0.01f);
+    CHECK(!strcmp(status_text, "Preloading foreign Chaos packages..."));
+    for (unsigned i=0; i<20; ++i) PollPreload(0.5f);
+    CHECK(!strcmp(status_text, "Chaos Invasions: foreign packages ready for landing"));
+    game_state = HF_STATE_MISSION;
+    PollPreload(0.01f);
+    CHECK(strstr(status_text, "limited ground arrivals") && strstr(status_text, "Restart"));
+    g_owned_alias.blocked = 0;
+    g_owned_alias.ambiguous = 1;
+    lg[CD_LG_DIFFICULTY_OFF] = 11;
+    PollPreload(0.01f);
+    CHECK(!strstr(status_text, "Restart"));
+    lg[CD_LG_DIFFICULTY_OFF] = 12;
+    unsigned version = api->version;
+    api->version = 16;
+    PollPreload(0.01f);
+    CHECK(!strstr(status_text, "Restart"));
+    api->version = version;
+    PollPreload(0.01f);
+    CHECK(strstr(status_text, "limited ground arrivals") && strstr(status_text, "Restart"));
+    g_owned_alias.ambiguous = 0;
+    g_owned_alias.enabled = 0;
+    PollPreload(0.01f);
+    CHECK(strstr(status_text, "limited ground arrivals") && !strstr(status_text, "Restart"));
+    memset(g_arena_game + CD_LG_CONTEXT_RVA, 0, sizeof ctx);
+    free(ctx);
 }
 
 static void TestFailClosedPinsAndResidencyGate(void)
@@ -6755,6 +6870,7 @@ int main(int argc, char** argv)
     subscriptions = fail_subscription = 0;
     CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 2 && ticks == 1);
 
+    TestPreloadStatus(&api);
     TestFailClosedPinsAndResidencyGate();
     TestSpawnersFallbacksAndJoiner();
     TestPerceptionMultiWay();
