@@ -1,4 +1,8 @@
-# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.8)
+# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.9)
+
+Fleet cleanup now retries one interrupted world lookup during a transition or
+shutdown. If the world has gone away or its identity remains uncertain, cleanup
+stops. A failed destroy request is never repeated.
 
 During bridge travel, an empty sample between the departing and arriving ships
 keeps the old references available for comparison. A new formation waits for
