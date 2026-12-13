@@ -333,6 +333,90 @@ static void verify_site_allowance()
     CHECK(!trial.Pending() && !trial.next && !trial.type && !trial.started, "cleared plan retains no identity");
 }
 
+/* The fourth set83nat09 visit had 59 measured slow misses on squad 2.
+ * A slow automatic follow-up still owes the entire sweep. Compare distinct
+ * points and the order of first visits without assuming a particular hit. */
+static void verify_slow_followup()
+{
+    const unsigned before = g_activate_calls;
+    const ULONGLONG now = g_test_now_ms_override;
+    test_site_reset(-1);
+    test_probe_us = 77006u;
+    CHECK(TimedCallSeaf(g_fake_game,1,116u,NULL)==HEAVY_SITE_DEFER, "costly second squad remains owed");
+    HeavySurveyPending(1,1);
+    const unsigned between = test_landing_n - 1u;
+    int rc = HEAVY_SITE_DEFER;
+    for (unsigned turn=1; turn<165u && rc==HEAVY_SITE_DEFER; ++turn) {
+        g_test_now_ms_override += 250;
+        rc=TimedCallSeaf(g_fake_game,1,116u,NULL);
+    }
+    CHECK(rc==3 && test_landing_n==165u && g_activate_calls==before,
+          "a difficult automatic follow-up still visits every distinct point exactly once");
+    unsigned firsts=0, distinct=0;
+    for (unsigned i=0;i<165u;++i) {
+        bool seen=false, same=false;
+        for (unsigned j=0;j<i;++j) {
+            if (!memcmp(test_landing_points[i],test_landing_points[j],2*sizeof(float))) {
+                seen=true;
+                if (test_landing_points[i][2]==test_landing_points[j][2]) same=true;
+            }
+        }
+        CHECK(!same, "backoff never repeats a rejected point");
+        if (!seen) { ++distinct; firsts += i+1u; }
+    }
+    fprintf(stderr,"SITES27 followup=165 distinct=%u total_to_first=%u between=%u\n",distinct,firsts,between);
+    CHECK(distinct==33u && firsts==561u, "costly wave spreads the next checks across 33 horizontal locations");
+    CHECK(!between, "a severe follow-up miss must not start another long query between services");
+
+    // Every possible switchover retains precisely the original 165 ordinals.
+    // A replacement owner or narrower profile must start in the old order.
+    for (unsigned spent=1;spent<=165u;++spent) {
+        HeavySiteCursor plan={};
+        plan.BeginTurn(1,8,9,1,116,true);
+        plan.next=spent;
+        plan.MissedFollowup(17000);
+        bool seen[165]={};
+        bool valid=true;
+        for (unsigned index=0;index<165u;++index) {
+            plan.next=index;
+            const unsigned at=plan.Ordinal();
+            if (at>=165u || seen[at] || (index<spent && at!=index)) { valid=false; break; }
+            seen[at]=true;
+            if (index>=spent) plan.MissedFollowup(22000);
+        }
+        CHECK(valid && plan.service_only, "all late switchover points retain a unique complete sweep");
+        plan.BeginTurn(2,8,10,1,116,false);
+        CHECK(!plan.service_only && !plan.spread_from && plan.Ordinal()==0,
+              "a fresh character does not inherit pacing or an offset");
+    }
+
+    // A slow regular miss, then cheap work again. Retain the same physical
+    // point for the ordinary validation of a promising survey result.
+    test_site_reset(5);
+    test_probe_us=16667u;
+    CHECK(TimedCallSeaf(g_fake_game,1,116u,NULL)==HEAVY_SITE_DEFER, "threshold miss deferred");
+    test_probe_us=500;
+    CHECK(TimedCallSeaf(g_fake_game,1,116u,NULL)==HEAVY_SITE_DEFER && test_landing_n==5u,
+          "ordinary services keep progressing");
+    HeavySurveyPending(1,1);
+    CHECK(test_landing_n==6u && g_wave_plan.wait_for_service && g_activate_calls==before,
+          "cheap work enables the optional survey again without dispatching");
+    test_landing_success=6;
+    CHECK(TimedCallSeaf(g_fake_game,1,116u,NULL)==0 && test_landing_n==7u &&
+          !memcmp(test_landing_points[5],test_landing_points[6],sizeof test_landing_points[5]) &&
+          g_activate_calls==before+1u,"regular service confirms exactly one shuttle");
+
+    test_site_reset(-1);
+    test_probe_us=16666u;
+    CHECK(TimedCallSeaf(g_fake_game,1,116u,NULL)==HEAVY_SITE_DEFER, "sub-threshold miss");
+    HeavySurveyPending(1,1);
+    CHECK(test_landing_n==2u && !memcmp(test_landing_points[0],test_landing_points[1],2*sizeof(float)),
+          "ordinary misses keep their prior order and cadence");
+    g_activate_calls=before;
+    g_test_now_ms_override=now;
+    test_site_reset(-1);
+}
+
 static void verify_adaptive_slices()
 {
     const unsigned before = g_activate_calls;
@@ -1971,6 +2055,7 @@ int main(int argc, char** argv)
             verify_clock_samples();
             verify_site_allowance();
             verify_adaptive_slices();
+            verify_slow_followup();
             verify_stationary_wave(0);
             verify_stationary_wave(3);
             verify_stationary_wave(4);

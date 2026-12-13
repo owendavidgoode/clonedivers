@@ -1910,7 +1910,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         sample.age = plan.last - plan.started;
         sample.generation = version;
         while (plan.Pending() && !ok) {
-            const HeavySitePoint candidate = HeavySiteAt(plan.next);
+            const HeavySitePoint candidate = HeavySiteAt(plan.Ordinal());
             ring = (int)candidate.ring;
             ang = (int)candidate.angle;
             hz = (int)candidate.height;
@@ -1947,6 +1947,8 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
                 return HEAVY_SITE_RECHECK;
             }
             ++plan.next;
+            if (!separate && cw_rings && !beacon && squad > 0 && !sample.invalid && HeavySiteFrequency())
+                plan.MissedFollowup(HeavySiteUs(after - before, HeavySiteFrequency()));
             if (survey && plan.next + 1u >= plan.limit) return HEAVY_SITE_DEFER;
             if (separate) ok = 1;
             else if (plan.Pending() && HeavySiteBudgetSpent(sample, HeavySiteFrequency(), HeavySiteClock()))
@@ -2005,7 +2007,9 @@ static void ReportHeavySite(const HeavySiteSample& sample, int squad, int rc,
     g_last_site_sample = sample;
 #endif
     if (!sample.checks && elapsed < 200) return;
-    if (g_site_reports >= 64 && elapsed < 200) return;
+    // The first blocked site can consume all 64 normal reports. Preserve
+    // later turns that exceed the existing 50 ms frame-stall threshold.
+    if (g_site_reports >= 64 && elapsed < 50) return;
     if (g_site_reports < 64) ++g_site_reports;
     const auto micros = [](uint64_t ticks) { return (unsigned long long)HeavySiteUs(ticks, HeavySiteFrequency()); };
     Log("SEAF_SITE: lane=%s squad=%d rc=%d valid=%d probes=%u miss=%u bad=%u near=%u hit=%u "
@@ -2918,7 +2922,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.26: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.27: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

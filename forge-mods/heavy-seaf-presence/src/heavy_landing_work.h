@@ -99,6 +99,8 @@ struct HeavySiteCursor {
     uint64_t generation, started, last;
     uint32_t owner, character, type;
     unsigned next, limit, turns;
+    unsigned spread_from;
+    bool service_only;
     int squad;
     bool wait_for_service;
     bool provisional_used;
@@ -111,13 +113,39 @@ struct HeavySiteCursor {
 
     bool Pending() const { return limit && next < limit; }
 
+    // A costly miss on a later wide wave can otherwise spend consecutive
+    // frames testing five heights at the same blocked location. First check
+    // the base height at every still-unseen location. Visit the remaining
+    // heights in their original order. The prefix never moves, including
+    // a provisional hit that must be rechecked on a regular service.
+    unsigned Ordinal() const {
+        if (!spread_from || next < spread_from) return next;
+        const unsigned first_xy = (spread_from + 4u) / 5u;
+        const unsigned bases = limit / 5u - first_xy;
+        const unsigned offset = next - spread_from;
+        if (offset < bases) return (first_xy + offset) * 5u;
+        const unsigned raised = spread_from - first_xy + (offset - bases);
+        return (raised / 4u) * 5u + 1u + raised % 4u;
+    }
+
+    void MissedFollowup(uint64_t us) {
+        // Pause optional work after a single probe takes a full 60 Hz
+        // frame. Regular service still retries. Resume optional work once
+        // a fresh probe fits within the usual 2 ms search allowance.
+        if (us >= 16667u) {
+            if (!spread_from) spread_from = next;
+            service_only = true;
+        } else if (us < HEAVY_SITE_TURN_US) service_only = false;
+    }
+
     // Only a search that an ordinary service has already started can
     // advance between services. Leave its last possible miss to that service.
     bool CanSurvey() const {
         // A provisional hit spends the only extra query for this search.
         // If validation fails, continue on scheduled turns only. This bounds
         // the total at 85/165 distinct ordinals plus one optional recheck.
-        return Pending() && next > 0 && next + 1u < limit && !wait_for_service && !provisional_used;
+        return Pending() && next > 0 && next + 1u < limit && !wait_for_service &&
+               !provisional_used && !service_only;
     }
 
     bool Same(uint32_t host, uint32_t person, int index, uint32_t selection, bool wide) const {

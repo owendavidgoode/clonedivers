@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.26 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.27 (SDK20 candidate)
+
+On later automatic Clone Wars shuttles, a missed terrain check lasting at least 16.667 ms pauses optional checks until a regular check takes less than 2 ms. The search tries the remaining horizontal locations at ground level before revisiting the other heights. This spreads the search across blocked terrain and can delay a site found only at a different height. The full list of 165 positions remains available. First shuttles, manual calls and ordinary waves keep their existing order. An individual engine query may still take longer than a frame.
 
 A transport stops repeating warmup requests once the package is resident. Pending packages still get checked. Mission changes retire unfinished warmups and effect requests. Confirmed effect packages are reused within the mission.
 
@@ -19,7 +21,7 @@ allocating on the game thread. Large departures compact the census in one pass.
 The spawn log prints its limit notice once per mission. Wave limits, timing
 and troop counts are unchanged.
 
-The landing-site diagnostic reports one aggregate per shuttle service. Slow operations are still timed end to end. A `SEAF_SITE` record includes candidate tests, rejections by reason, the search time including point preparation between probes, the total and longest time in individual probes, and time spent on the final request. The final request may include synchronous callbacks. All times use microseconds. An invalid clock cannot establish that a call was fast. Healthy reporting is limited to the first 64 active measurements in a mission. Preserve slow records and compare elapsed times with frame data. No extra probes or per-candidate output are generated.
+The landing-site diagnostic reports one aggregate per shuttle service. Slow operations are still timed end to end. A `SEAF_SITE` record includes candidate tests, rejections by reason, the search time including point preparation between probes, the total and longest time in individual probes, and time spent on the final request. The final request may include synchronous callbacks. All times use microseconds. An invalid clock cannot establish that a call was fast. Healthy reporting is limited to the first 64 active measurements in a mission. Subsequent searches lasting at least 50 ms still report their cost. Preserve slow records and compare elapsed times with frame data. No extra probes or per-candidate output are generated.
 
 An accepted Heavy SEAF call takes priority over automatic waves for each admitted follow-up. Duplicate notifications do not replenish the wave. A mission change, loss of authority or expiry of the 90-second call window discards unissued work. Existing occupancy and landing checks still apply. Player revival remains independent.
 
