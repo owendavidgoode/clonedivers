@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.77",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.77.zip",
-      "Bytes": 275173,
-      "Sha256": "281a2368b35ee931f3f67410899c1e068d73c435138d6b73d9351033c254b24a",
-      "ContentHash": "2a8fde8358248c21c9040b14b1958a0d0dfed1a6e50e93f8f30a0c7fd6f9439a",
-      "Source": "Solo D12 cache-aware arrivals, capacity checks and air warning cleanup (0.5.77, gameplay true)",
+      "Version": "0.5.78",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.78.zip",
+      "Bytes": 276978,
+      "Sha256": "76ae43faa685cccbb0fe95263b93ebf0466e3b42bf7e863e3d21c6ffbd870096",
+      "ContentHash": "593d4f88174044913c63b92f3b10d0305ace4c9408f87db0794a46c510e28b49",
+      "Source": "Solo D12 native Bot reinforcement through verified factories (0.5.78, gameplay true)",
       "Optional": true
     },
     {

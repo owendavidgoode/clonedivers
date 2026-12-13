@@ -225,14 +225,14 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.77",
-      "ArchiveSha256": "281a2368b35ee931f3f67410899c1e068d73c435138d6b73d9351033c254b24a",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.77.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.77, gameplay true)",
-      "NativeContentHash": "2a8fde8358248c21c9040b14b1958a0d0dfed1a6e50e93f8f30a0c7fd6f9439a",
+      "Version": "0.5.78",
+      "ArchiveSha256": "76ae43faa685cccbb0fe95263b93ebf0466e3b42bf7e863e3d21c6ffbd870096",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.78.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.78, gameplay true)",
+      "NativeContentHash": "593d4f88174044913c63b92f3b10d0305ace4c9408f87db0794a46c510e28b49",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Solo D12 cache-aware arrivals, capacity checks and air warning cleanup (0.5.77, gameplay true)"
+      "ChangeSummary": "Solo D12 native Bot reinforcement through verified factories (0.5.78, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -452,7 +452,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,108,186 B, r23-ea65). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,109,991 B, r23-f149). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

@@ -55,7 +55,7 @@ public sealed partial class HellForgeClient
         (HellForgePreset.EmpireLegoYoda, "0.2.3" or "0.2.4") or
         (HellForgePreset.LegoCompactLeafWriter, "0.2.5") or
         (HellForgePreset.ChaosInvasions, "0.5.53" or "0.5.54" or "0.5.55" or "0.5.56" or "0.5.57" or "0.5.58" or "0.5.59" or "0.5.61" or "0.5.63" or "0.5.64" or "0.5.65" or "0.5.66" or
-            "0.5.74" or "0.5.75" or "0.5.76");
+            "0.5.74" or "0.5.75" or "0.5.76" or "0.5.77");
     static bool IsRetiredOptionalDefault(string id, string version) => IsPreviousCandidateDefault(id, version) || (id, version) is
         (HellForgePreset.CleanExit, "0.1.0" or "0.2.0" or "0.2.1") or
         (HellForgePreset.LegoCompactLeafWriter, "0.0.9" or "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2" or "0.2.3" or "0.2.4") or
