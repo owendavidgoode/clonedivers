@@ -562,15 +562,24 @@ local function read_handles()
 end
 
 local function ui_clear()
-	if ui.gui and ui.world and engine and engine.Application and engine.World then
+	local released = true
+	if ui.gui and ui.world then
+		-- Keep a single owned surface for later cleanup if the world list is unavailable.
+		if not (engine and engine.Application and engine.World and engine.World.destroy_gui) then return false end
 		local ok, worlds = pcall(engine.Application.worlds)
-		local alive = false
-		if ok and type(worlds) == "table" then
-			for _, w in ipairs(worlds) do if w == ui.world then alive = true end end
+		if not ok or type(worlds) ~= "table" then return false end
+		for _, w in ipairs(worlds) do
+			if w == ui.world then
+				released = pcall(engine.World.destroy_gui, ui.world, ui.gui)
+				break
+			end
 		end
-		if alive then pcall(engine.World.destroy_gui, ui.world, ui.gui) end
 	end
 	ui.gui, ui.world, ui.sig = nil, nil, nil
+	-- A failed destroy may already have consumed the handle. Stop this picker
+	-- through its normal error path instead of retrying or stacking new surfaces.
+	if not released then error("screen surface cleanup failed", 0) end
+	return true
 end
 
 local TITLE_H = 20
@@ -667,7 +676,7 @@ local function draw(card, lay, handles, hover, gw, gh, current, tip, target)
 		.. "|save_error=" .. tostring(ui.save_error)
 		.. string.format("|%.1f,%.1f|%.1f,%.1f", lay.box.x, lay.box.y, lay.grid and lay.grid.x or 0, lay.grid and lay.grid.y or 0)
 	if ui.world == target and ui.sig == sig then return end
-	ui_clear()
+	if not ui_clear() then return end
 	local gui = World.create_screen_gui(target, "scale", 1, 1)
 	if not gui then error("screen surface unavailable", 0) end
 	ui.gui, ui.world = gui, target
@@ -833,7 +842,6 @@ end
 local function ui_hide()
 	release_diverkit()
 	if ui.visible then ui_note("box: hidden (card not on screen)") end
-	ui_clear()
 	ui.visible, ui.open, ui.previous, ui.armed, ui.sel = false, nil, nil, nil, nil
 	ui.open_armed, ui.block_until, ui.handles = nil, nil, nil
 	ui.slot, ui.card, ui.payload = nil, nil, nil
@@ -841,11 +849,12 @@ local function ui_hide()
 	ui.mx, ui.my = nil, nil
 	ui.save_error = nil
 	ui.press, ui.drag, ui.was_down = nil, nil, nil
+	ui_clear()
 end
 
 local function ui_step()
 	if not (engine and engine.Gui and engine.Application and engine.World) then
-		release_diverkit()
+		ui_hide()
 		ui_note("box off: the game's Gui is unavailable")
 		ui.dead = true
 		return

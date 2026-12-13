@@ -37,7 +37,11 @@ local user = {GetAsyncKeyState=function(k) return keys[k] and 32768 or 0 end}
 local bit = {band=function(a,b) return a==32768 and b==32768 and 32768 or 0 end}
 local function game_focused() return focused end
 local function find_card() if card_visible then return {x=0,y=100,w=420,h=28,slot=slot,card=widget,payload=payload} end end
-local function ui_clear() ui.world=nil end
+local destroyed, destroy_error = {}, false
+engine.World.destroy_gui=function(world, gui)
+ destroyed[#destroyed+1]={world,gui}
+ if destroy_error then error("simulated cleanup failure") end
+end
 local function ui_note() end
 local function log() end
 local function load_cfg() end
@@ -59,10 +63,11 @@ local MELEES = {{id="none"},{id="machete"},{id="saber"}}
 '''
         nav = between(self.source, "local VK_W,", "-- ------------------------------------------------------------------ signatures")
         pointer = between(self.source, "local function pointer_step", "local function draw")
+        clear = between(self.source, "local function ui_clear()", "local TITLE_H")
         step = between(self.source, "local function ui_hide", "-- ------------------------------------------------------------------ driver")
         hold = between(self.source, "-- Holds DiverKit", "local function drag_drop")
         driver = self.source[self.source.index("local previous_update ="):]
-        self.api = self.lua.execute(setup + nav + pointer + hold + step +
+        self.api = self.lua.execute(setup + nav + pointer + hold + clear + step +
                                     "\nlocal function start_driver()\n" + driver + "\nend\n" + r'''
 return {
  tick=function(space, w, s, x, down, focus, card)
@@ -83,6 +88,9 @@ return {
    elseif kind=="owner" then widget=widget+1; payload=payload+1 end
  end,
  disable_gui=function() engine.Gui=nil end,
+ worlds=function(live) worlds=live~=nil and (live and {1,2} or {1}) or nil end,
+ hide_with_destroy_error=function() card_visible=false; destroy_error=true end,
+ destroyed=destroyed,
  start=function()
     _G.update=function() end
     _G.shutdown=function(arg) return arg,42 end
@@ -185,6 +193,83 @@ return {
         self.api.disable_gui()
         self.tick()
         self.assertTrue(dk.visible)
+
+    def test_gui_loss_retires_only_our_live_surface_once(self):
+        for alive in (True, False):
+            with self.subTest(live_world=alive):
+                self.setUp()
+                self.api.start()
+                panel = self.hold_visible_panel()
+                state = self.api.state
+                state.gui, state.world, state.sig = "owned", 2, "drawn"
+                self.api.worlds(alive)
+                self.api.disable_gui()
+                self.lua.globals().update()
+                self.assertTrue(state.dead and panel.visible)
+                self.assertEqual(len(self.api.destroyed), int(alive))
+                if alive:
+                    self.assertEqual((self.api.destroyed[1][1], self.api.destroyed[1][2]), (2, "owned"))
+                self.assertEqual((state.gui, state.world, state.sig), (None, None, None))
+                self.lua.globals().update()
+                self.lua.globals().shutdown("done")
+                self.assertEqual(len(self.api.destroyed), int(alive))
+
+    def test_missing_world_list_defers_gui_release_to_shutdown(self):
+        self.api.start()
+        state = self.api.state
+        state.gui, state.world = "owned", 2
+        self.api.worlds(None)
+        self.api.disable_gui()
+        self.lua.globals().update()
+        self.assertTrue(state.dead)
+        self.assertEqual(len(self.api.destroyed), 0)
+        self.api.worlds(True)
+        self.lua.globals().shutdown("done")
+        self.assertEqual(len(self.api.destroyed), 1)
+        self.assertIsNone(state.gui)
+
+    def test_failed_destroy_stops_replacement_and_never_retries_a_stale_handle(self):
+        self.api.start()
+        panel = self.hold_visible_panel()
+        state = self.api.state
+        state.gui, state.world = "owned", 2
+        self.api.hide_with_destroy_error()
+        self.lua.globals().update()
+        self.assertTrue(state.dead and panel.visible)
+        self.assertIsNone(state.gui)
+        self.lua.globals().shutdown("done")
+        self.assertEqual(len(self.api.destroyed), 1)
+
+    def test_shutdown_forwards_return_values_even_if_destroy_throws(self):
+        self.api.start()
+        panel = self.hold_visible_panel()
+        self.api.state.gui = "owned"
+        self.api.hide_with_destroy_error()
+        self.assertEqual(self.lua.globals().shutdown("done"), ("done", 42))
+        self.assertTrue(panel.visible)
+        self.assertIsNone(self.api.state.gui)
+        self.assertEqual(len(self.api.destroyed), 1)
+
+    def test_unknown_world_cancels_actions_before_deferred_surface_cleanup(self):
+        panel = self.hold_visible_panel()
+        self.tick(space=True)
+        self.tick()
+        self.tick(x=70, down=True)
+        state = self.api.state
+        state.gui = "owned"
+        before = self.api.block_count()
+        self.api.worlds(None)
+        for _ in range(22):
+            self.assertEqual(self.tick(x=70)[:2], (False, 0))
+        self.assertTrue(panel.visible)
+        self.assertEqual(self.api.block_count(), before)
+        self.assertEqual((state.gui, len(self.api.destroyed)), ("owned", 0))
+        self.api.worlds(True)
+        for _ in range(22):
+            self.assertEqual(self.tick(space=True)[:2], (False, 0))
+        self.assertEqual(len(self.api.destroyed), 1)
+        self.tick()
+        self.assertTrue(self.tick(space=True)[0])
 
     def test_error_and_shutdown_restore_held_panel(self):
         for event in ("draw error", "shutdown"):
@@ -289,16 +374,20 @@ return {
         self.assertFalse(bool(self.api.state.save_error))
 
     def test_save_error_redraws_actual_box_and_clears_on_success(self):
+        clear = between(self.source, "local function ui_clear()", "local TITLE_H")
         draw_source = between(self.source, 'local function draw(', 'local function ui_note(')
         api = self.lua.execute(r'''
 local ui,cfg,MELEES={}, {box_alpha=220,grid_alpha=220}, {}
 local cfg_rev=0
-local texts,created={},0
-local function ui_clear() end
+local texts,created,destroyed,unavailable={},0,0,false
 local function short_of() return "NONE" end
 local engine={Application={},World={},Gui={},Material={},IdString64={from_hex=function(v)return v end}}
 engine.Application.main_world=function()return 1 end
-engine.Application.worlds=function()return {1,2} end
+engine.Application.worlds=function()
+ if unavailable then return nil end
+ return {1,2}
+end
+engine.World.destroy_gui=function()destroyed=destroyed+1 end
 engine.World.create_screen_gui=function()created=created+1;return {} end
 engine.Color=function(...)return {...} end
 engine.Vector3=function(...)return {...} end
@@ -308,21 +397,26 @@ engine.Gui.rect=function()end
 engine.Gui.text_extents=function(gui,value,font,size)return {0,0},{#value*size*.5,size} end
 engine.Gui.text=function(gui,value)texts[#texts+1]=value end
 for _,name in ipairs({"set_scalar","set_vector2","set_vector4","set_texture"}) do engine.Material[name]=function()end end
-''' + draw_source + r'''
-return function(failed)
+''' + clear + draw_source + r'''
+return function(failed, lost)
+ unavailable=lost
  ui.save_error=failed
  draw({x=0,y=0,w=420,h=28},{s=1,box={x=0,y=0,w=200,h=28,text=12},open=true},
       {key="same",font="f",material="m",atlas="a"},"box",1280,720,"none",nil,2)
- return created,texts[#texts]
+ return created,texts[#texts],destroyed
 end
 ''')
-        count, normal = api(False)
-        self.assertEqual(count, 1)
-        count, failed = api(True)
-        self.assertEqual(count, 2)
+        count, normal, destroyed = api(False)
+        self.assertEqual((count, destroyed), (1, 0))
+        # A redraw finds a target but cannot recheck its previous world.
+        for i in range(40):
+            count, _, destroyed = api(i % 2 == 0, True)
+        self.assertEqual((count, destroyed), (1, 0))
+        count, failed, destroyed = api(True)
+        self.assertEqual((count, destroyed), (2, 1))
         self.assertIn('SAVE FAILED', failed)
-        count, after = api(False)
-        self.assertEqual((count, after), (3, normal))
+        count, after, destroyed = api(False)
+        self.assertEqual((count, after, destroyed), (3, normal, 2))
 
     def test_full_source_syntax_and_visible_hint(self):
         # Compile only: the full module is never executed against FFI/native APIs.
