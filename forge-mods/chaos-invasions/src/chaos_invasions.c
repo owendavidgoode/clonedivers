@@ -4141,7 +4141,7 @@ static int ChaosPeekD12FactionRoom(uintptr_t gbase, uintptr_t director, int fact
 }
 
 static int FindDiegeticRingAnchor(uintptr_t gbase, const float (*players)[3], int living,
-                                  float min_r, float max_r, float min_all,
+                                  float min_r, float max_r, float min_all, int limit_bug_surge,
                                   float out_anchor[3], float out_player[3])
 {
     uintptr_t em = 0u;
@@ -4154,11 +4154,18 @@ static int FindDiegeticRingAnchor(uintptr_t gbase, const float (*players)[3], in
     }
     if (max_r < min_r + 10.0f) max_r = min_r + 10.0f;
     float span = max_r - min_r;
+    /* Three solo traces linked portals at >=300 m to near-immediate
+     * tracking loss. Leave room for the existing 12 m projection
+     * tolerance and for movement between the three bursts. Keep nearer
+     * draws and the RNG stream identical. This never credits a missing unit. */
+    const float outer = limit_bug_surge && min_r < 275.f && max_r > 275.f ? 275.f : max_r;
     int start_p = (int)(NextRand() % (uint32_t)living);
     for (int attempt = 0; attempt < 16; ++attempt) {
         int pi = (start_p + attempt) % living;
         float angle = (float)(NextRand() % 3600u) * (3.14159265f / 1800.0f);
         float radius = min_r + (float)(NextRand() % 1000u) * 0.001f * span;
+        if (outer < max_r && radius > outer)
+            radius = min_r + (radius - outer) * ((outer - min_r) / (max_r - outer));
         float seed[3] = {
             players[pi][0] + radius * cosf(angle),
             players[pi][1] + radius * sinf(angle),
@@ -4167,7 +4174,7 @@ static int FindDiegeticRingAnchor(uintptr_t gbase, const float (*players)[3], in
         float candidate[3] = {0.0f, 0.0f, 0.0f};
         CallProjectAnchor(gbase, (void*)em, candidate, seed);
         if (!ChaosAnchorValidRange(candidate, players[pi], players, living,
-                                   min_r - 6.0f, max_r + 12.0f, min_all, 42.0f))
+                                   min_r - 6.0f, outer + 12.0f, min_all, 42.0f))
             continue;
         memcpy(out_anchor, candidate, 12);
         memcpy(out_player, players[pi], 12);
@@ -4541,7 +4548,8 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
     if (!isfinite(clock_state.age) || living_players > 4) return 0;
     int sq = requested_count;
     if (sq > 32) sq = 32;
-    int d12_scope = D12PartialCardinalityScope(gbase);
+    const int owned_scope = D12OwnedScope(gbase);
+    const int d12_scope = owned_scope || D12HostCardinalityScope(gbase);
     int cw_d12 = (diff >= 12 || d12_scope) && ChaosCloneWarsD12Active();
     int dry_spell = !isfinite(clock_state.age) ||
                     g_last_faction_diegetic_age[faction] < -100.0 ||
@@ -4588,7 +4596,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             float br_anchor[3], br_target[3];
             if (allow_anchor_adjust && living_pos && living_players > 0) {
                 log_route = "native_ring";
-                if (!FindDiegeticRingAnchor(gbase, living_pos, living_players, 75.0f, 150.0f, 55.0f,
+                if (!FindDiegeticRingAnchor(gbase, living_pos, living_players, 75.0f, 150.0f, 55.0f, 0,
                                             br_anchor, br_target)) {
                     if (!in_anchor) return 0;
                     log_route = "native_fallback";
@@ -4667,13 +4675,24 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
         float br_anchor[3], br_target[3];
         if (allow_anchor_adjust && living_pos && living_players > 0) {
             log_route = "normal_ring";
+            /* diff is the director roster tier. An actual D12 mission can
+             * use tier 11. Only owned_scope confirms solo live difficulty 12. */
+            const CdActiveMode mode = g_detected_mods_mode != CD_MODE_AUTO
+                ? g_detected_mods_mode : g_host_opts.active_mode;
+            const int limit_surge = owned_scope && (diff == 11 || diff == 12) && cw_d12 && preview_epoch &&
+                (mode == CD_MODE_CLONES || mode == CD_MODE_EMPIRE) &&
+                g_native_faction == CHAOS_BOTS && !explicit_rows && !native_variety &&
+                !is_wave_timer && !in_anchor && !in_target && living_players == 1 &&
+                g_host_opts.loaded_from_file && g_host_opts.theater_preset == CD_THEATER_CLONE_WARS &&
+                g_host_opts.spawn_radius_min_m == 55 && g_host_opts.spawn_radius_max_m == 365;
             if (!FindDiegeticRingAnchor(gbase, living_pos, living_players, 75.0f, 150.0f, 55.0f,
-                                        br_anchor, br_target)) {
+                                        limit_surge, br_anchor, br_target)) {
                 if (!in_anchor) return 0;
                 log_route = "normal_fallback";
                 memcpy(br_anchor, base_anchor, 12);
                 memcpy(br_target, base_target, 12);
             }
+            if (limit_surge && (!D12OwnedScope(gbase) || preview_epoch != g_mission_epoch)) return 0;
         } else {
             if (!in_anchor) return 0;
             memcpy(br_anchor, base_anchor, 12);
@@ -4863,7 +4882,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
     if (can_transport) {
         float lz_anchor[3], lz_target[3];
         if (allow_anchor_adjust && living_pos && living_players > 0) {
-            if (!FindDiegeticRingAnchor(gbase, living_pos, living_players, 85.0f, 175.0f, 65.0f,
+            if (!FindDiegeticRingAnchor(gbase, living_pos, living_players, 85.0f, 175.0f, 65.0f, 0,
                                         lz_anchor, lz_target)) {
                 if (fit_warp_seats==CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH) goto warp_fallback;
                 if (!in_anchor) return 0;

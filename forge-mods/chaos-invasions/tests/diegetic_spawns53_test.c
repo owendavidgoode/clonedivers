@@ -2312,6 +2312,163 @@ static void TestUnresolvedBugTopUp(void)
     CHECK(!failures);
 }
 
+/* Default solo Clone Wars Bug surge. A custom 54 m lower bound is below
+ * the 75 m route floor, giving the original 75..365 sample for each seed. */
+static int ring_projects, ring_forced;
+static float* ProjectBugRing(void* em,float out[3],const float in[3],int radius)
+{
+    ++ring_projects;
+    MockProjectAnchor(em,out,in,radius);
+    if (ring_forced==3) ++g_mission_epoch;
+    if (ring_forced==4) role=HF_SESSION_HOST;
+    if (ring_forced==1 || (ring_forced==2 && ring_projects==1))
+        out[0]=412.f,out[1]=200.f,out[2]=12.f; /* valid terrain, 312 m */
+    return out;
+}
+
+static void TestSoloBugRing(uint32_t tech,CdActiveMode mode)
+{
+    const HfApi* saved=hf;
+    CdActiveMode prior_mode=g_detected_mods_mode;
+    D12Setup38(120);
+    g_detected_mods_mode=CD_MODE_AUTO;
+    g_host_opts.active_mode=mode;
+    uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+    /* Actual D12 campaigns can present a D11 director roster. Resolve
+     * both independently just as the game loop does. */
+    uint32_t bots=CHAOS_NATIVE_BOTS_BIT;
+    memcpy(g_director_mem+0x518BCu,&bots,sizeof bots);
+    memcpy(g_director_mem+0x518C4u,&tech,sizeof tech);
+    int native=-1,reported=0;
+    CHECK(ReadDirectorContext(game,&director,&native,&reported));
+    CHECK(native==CHAOS_BOTS && reported==(int)tech && ChaosLiveMissionDifficulty(game)==12);
+    g_native_faction=native;
+    g_host_opts.loaded_from_file=1;
+    g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+    g_host_opts.spawn_radius_max_m=365;
+    float players[1][3]={{100,200,10}};
+    clock_state.age=400.0;
+    ServiceChaosBugBreaches(game,1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    CHECK(D12OwnedScope(game) && ChaosBugBreachChannelReady(game,12));
+    g_mock.project_anchor=ProjectBugRing;
+    ring_forced=0;
+    unsigned old_far=0,new_far=0,old_tail=0,new_tail=0,stable=0,outer=0;
+    float highest=0.f;
+    for (uint32_t seed=1;seed<=128;++seed) {
+        uint32_t state=0;
+        float old_radius=0.f;
+        for (int guarded=0;guarded<2;++guarded) {
+            g_host_opts.spawn_radius_min_m=guarded ? 55 : 54;
+            Ratio41View(120,40,20);
+            g_em_snap.walking_ai_slots=321;
+            g_last_faction_diegetic_age[CHAOS_BUGS]=clock_state.age-15.0;
+            ring_projects=0;
+            g_prng_state=seed;
+            unsigned before=g_req_entity_spawn_calls;
+            int added=ChaosDispatchDiegeticPlatoonCore(game,director,CHAOS_BUGS,reported,12,NULL,0,
+                                                       players,NULL,1,NULL,NULL,1,0);
+            ChaosActiveBugBreach* b=&g_bug_breaches[0];
+            CHECK(added==12 && b->id && b->portal && b->requested==added && g_spawn_queue.count==12);
+            CHECK(g_req_entity_spawn_calls==before+1 && ring_projects==1);
+            float dx=b->anchor[0]-100.f,dy=b->anchor[1]-200.f;
+            float r=sqrtf(dx*dx+dy*dy);
+            CHECK(r>=74.999f && r<=365.f);
+            if (!guarded) {
+                old_far+=r>=300.f;
+                old_tail+=r>275.001f;
+                old_radius=r;
+                state=g_prng_state;
+            } else {
+                new_far+=r>=300.f;
+                new_tail+=r>275.001f;
+                if (r>highest) highest=r;
+                if (old_radius<=275.f) {
+                    CHECK(old_radius==r);
+                    ++stable;
+                }
+                outer+=r>200.f;
+                CHECK(state==g_prng_state);
+            }
+            ServiceChaosBugBreaches(game,1);
+            CHECK(!g_spawn_queue.count && !b->id && !CdAliasOutstanding(&g_owned_alias));
+        }
+    }
+    printf("RING tech=%d mode=%d seeds=128 at300=%u/%u over275=%u/%u stable=%u outer=%u max=%.2f\n",
+           reported,(int)mode,old_far,new_far,old_tail,new_tail,stable,outer,highest);
+    CHECK(old_far && !new_far && !new_tail && outer>0 && stable+old_tail==128);
+    /* Projection still needs the final distance and clearance check. */
+    for (ring_forced=1;ring_forced<=2;++ring_forced) {
+        Ratio41View(120,40,20);
+        g_em_snap.walking_ai_slots=321;
+        g_last_faction_diegetic_age[CHAOS_BUGS]=clock_state.age-15.0;
+        ring_projects=0;
+        unsigned openings=g_req_entity_spawn_calls;
+        int added=ChaosDispatchDiegeticPlatoonCore(game,director,CHAOS_BUGS,reported,12,NULL,0,
+                                                   players,NULL,1,NULL,NULL,1,0);
+        if (ring_forced==1) {
+            CHECK(!added && !g_spawn_queue.count && !g_bug_breaches[0].id);
+            CHECK(ring_projects==16 && openings==g_req_entity_spawn_calls);
+        } else {
+            CHECK(added==12 && g_spawn_queue.count==12 && ring_projects==2);
+            CHECK(g_req_entity_spawn_calls==openings+1);
+        }
+        ServiceChaosBugBreaches(game,1);
+    }
+    /* The default radius is not a global limit. Exercise the real callers
+     * using a 312 m site and leave the owner, quotas and charge rules intact. */
+    for (int c=0;c<12;++c) {
+        g_host_opts.active_mode=c==10 ? CD_MODE_REGULAR : mode;
+        g_coop_seen_in_mission=0;
+        role=HF_SESSION_SOLO;
+        g_host_opts.spawn_radius_max_m=c==0 ? 380 : 365;
+        g_host_opts.spawn_radius_min_m=c==1 ? 90 : 55;
+        if (c==2 || c==3) {
+            if (c==2) role=HF_SESSION_HOST;
+            else g_coop_seen_in_mission=1;
+            Host42View(120,40,20);
+            CHECK(!D12OwnedScope(game) && D12HostCardinalityScope(game));
+        } else {
+            Ratio41View(120,40,20);
+        }
+        if (c==4) {
+            alias_level[CD_LG_DIFFICULTY_OFF]=11;
+            CHECK(!D12OwnedScope(game));
+        }
+        g_em_snap.walking_ai_slots=321;
+        g_last_faction_diegetic_age[CHAOS_BUGS]=clock_state.age-15.0;
+        ring_projects=0;
+        ring_forced=c==8 ? 3 : c==9 ? 4 : 1;
+        unsigned openings=g_req_entity_spawn_calls;
+        const uint32_t epoch=g_mission_epoch;
+        const float explicit_site[3]={412,200,12};
+        float pair[2][3]={{100,200,10},{100,210,10}};
+        int added=ChaosDispatchDiegeticPlatoonCore(game,director,CHAOS_BUGS,c==11 ? 10 : reported,12,NULL,0,
+                          pair,NULL,c==5 ? 2 : 1,c==6 ? explicit_site : NULL,
+                          c==6 ? players[0] : NULL,c!=6,c==7);
+        printf("RING control=%d projected=%d count=%d\n",c,ring_projects,added);
+        if (c<8 || c>=10) {
+            CHECK(added==12 && g_spawn_queue.count==12 && ring_projects==(c==6 ? 0 : 1));
+            CHECK(g_req_entity_spawn_calls==openings+1 && g_bug_breaches[0].anchor[0]==412.f);
+        } else {
+            CHECK(!added && !g_spawn_queue.count && !g_bug_breaches[0].id && ring_projects==1);
+            CHECK(g_req_entity_spawn_calls==openings);
+        }
+        alias_level[CD_LG_DIFFICULTY_OFF]=12;
+        role=HF_SESSION_SOLO;
+        g_coop_seen_in_mission=0;
+        g_mission_epoch=epoch;
+        ServiceChaosBugBreaches(game,1);
+    }
+    ring_forced=0;
+    g_mock.project_anchor=MockProjectAnchor;
+    memset(&g_owned_alias,0,sizeof g_owned_alias);
+    hf=saved;
+    ResetMissionState();
+    g_detected_mods_mode=prior_mode;
+}
+
 int main(void)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -2361,6 +2518,9 @@ int main(void)
     TestWarpEscortArrival();
     TestCrowdedWarpPromotion();
     TestUnresolvedBugTopUp();
+    TestSoloBugRing(12u,CD_MODE_CLONES);
+    TestSoloBugRing(11u,CD_MODE_CLONES);
+    TestSoloBugRing(11u,CD_MODE_EMPIRE);
     printf("PASS %u " CHAOS_MOD_VERSION " diegetic spawn delivery and physical source checks\n", checks);
     return 0;
 }
