@@ -3029,11 +3029,20 @@ static int D12CanReserve(int faction){return CdAliasCanReserveD12(&g_owned_alias
 #include "field_pressure.h"
 static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int* valid){
     ChaosExpireD12CargoWindows(clock_state.age);
-    if(!g_em_snap.valid || CdAliasOutstanding(&g_owned_alias)>560u)return 560;
+    if(!g_em_snap.valid)return 560;
+    /* Keep the exact counts local to this potential calculation. Between
+     * margins callbacks can change the ledger, so never cache across calls. */
+    unsigned known[3];
+    uint64_t outstanding=0;
+    for(int f=0;f<3;++f){
+        known[f]=CdAliasKnown(&g_owned_alias,f);
+        outstanding+=(uint64_t)g_owned_alias.pending[f]+known[f];
+    }
+    if(outstanding>560u)return 560;
     int aliases[3];if(!OwnedAliasDescriptors(aliases))return 560;int debt=0;
     for(int f=0;f<3;++f){
         if(g_d12_cargo_calls[f]>2u || g_d12_cargo_troops[f]>12u || g_owned_alias.original_uncertain[f]>2u || g_normal_uncertain[f]<0 || g_normal_uncertain[f]>64)return 560;
-        int owned=(int)g_owned_alias.pending[f]+(int)CdAliasKnown(&g_owned_alias,f);
+        int owned=(int)g_owned_alias.pending[f]+(int)known[f];
         CdPressureDebt(detail,(int)g_owned_alias.pending[f],owned,aliases[f],g_normal_uncertain[f],
                        (int)g_owned_alias.original_uncertain[f],(int)g_d12_cargo_troops[f],(int)g_d12_cargo_calls[f]);
         if(owned>aliases[f])debt+=owned-aliases[f];
