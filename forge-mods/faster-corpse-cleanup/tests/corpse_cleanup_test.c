@@ -798,6 +798,61 @@ int main(int argc, char** argv)
               "Clone Wars D12 corpse reaps cleanly after 20.0s natural persistence window");
     }
 
+    /* A fresh, automatic D12 host uses the ordinary 20 second timer.
+     * The earlier case has a session menu edit and retains its explicit path. */
+    {
+        uint64_t old_edit=g_session_menu_edit_mtime;
+        CdHostOptions old_host=g_last_host_opts;
+        CcConfig old_config=config;
+        g_session_menu_edit_mtime=0;
+        config=(CcConfig){1,CC_DEFAULT_NATURAL_DECAY_S,1};
+        for(unsigned role=0;role<2;role++){
+            g_last_host_opts.active_mode=role?CD_MODE_CLONES:CD_MODE_EMPIRE;
+            cc_clear_factory_lives();
+            setup_corpse_in_queue(0x631u,0x632u,2u,1u);
+            unsigned prior=g_mock_remove_calls;
+            for(int step=0;step<108;step++)cc_factory_update((uintptr_t)g_fake_queue,.25f);
+            CHECK(cc_default_natural_decay(12)&&s_effective_delay_s==20.f&&removal_budget==0,
+                  "fresh D12 defaults keep 20 second timer with no second request budget");
+            CHECK(g_mock_remove_calls==prior&&!cc_journal.requests&&!s_em_index_valid,
+                  "cached healthy queue needs no lookup rebuild or duplicate removal");
+            CHECK(cc_next_life(0)<CC_MAX_LIVES&&cc_next_life(cc_next_life(0)+1u)==CC_MAX_LIVES,
+                  "cached queue has exactly one active life");
+            CHECK(!cc_default_natural_decay(11)&&!cc_default_natural_decay(0),
+                  "other or unknown difficulty retains ordinary cleanup");
+            g_corpse_explicit_delay=20;
+            CHECK(!cc_default_natural_decay(12),"explicit 20 seconds is still explicit");
+            g_corpse_explicit_delay=-1;
+            g_corpse_turbo_reaper=1;
+            CHECK(!cc_default_natural_decay(12),"turbo remains available when requested");
+            g_corpse_turbo_reaper=0;
+            uint32_t pressure=CC_TIER1_TRACKED_CORPSES;
+            memcpy(g_fake_queue+0x818,&pressure,4);
+            cc_factory_update((uintptr_t)g_fake_queue,.25f);
+            CHECK(s_active_reaper_tier==1&&g_mock_remove_calls==prior+1&&g_last_removed_entity==0x632u,
+                  "pressure resumes the normal request path immediately");
+        }
+        cc_clear_factory_lives();
+        CHECK(cc_next_life(0)==CC_MAX_LIVES,"clear retires all slots");
+        const unsigned slots[]={0u,63u,64u,129u,CC_MAX_LIVES-1u};
+        for(unsigned i=0;i<CC_COUNT(slots);i++){
+            factory_free_cursor=slots[i];
+            CHECK(cc_factory_life(100u+i,200u+i)==&factory_lives[slots[i]],"sparse allocation");
+        }
+        for(unsigned i=0;i<CC_COUNT(slots);i++){
+            unsigned idx=cc_next_life(0);
+            CHECK(idx==slots[i],"ascending order across bitmap words");
+            if(idx<CC_MAX_LIVES)cc_release_life(&factory_lives[idx]);
+        }
+        s_unit_ht_dirty=1;
+        cc_clear_factory_lives();
+        CHECK(cc_next_life(0)==CC_MAX_LIVES&&cc_next_life(CC_MAX_LIVES)==CC_MAX_LIVES,
+              "empty bitmap and end sentinel after final release");
+        g_last_host_opts=old_host;
+        config=old_config;
+        g_session_menu_edit_mtime=old_edit;
+    }
+
     /* .10: Hard ragdoll settle floors (MOM slider=0 or explicit 0 -> >=4.0s template, >=3.5s Phase-2 settle),
      *      cc_turbo_reaper_active() NEVER shortens Tier 0, and all 36 owned aliases + 12 heavy wrecks recognized. */
     {

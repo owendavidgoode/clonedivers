@@ -13,7 +13,7 @@
 #include "clonedivers_host_options.h"
 
 #define CC_BUILD "25480438"
-#define CC_VERSION "1.0.6-clonedivers.13"
+#define CC_VERSION "1.0.6-clonedivers.15"
 #define CC_DEFAULT_ENDPOINT 120
 #define CC_DEFAULT_NATURAL_DECAY_S 15
 #define CC_THEATER_NATURAL_DECAY_S 20.0f
@@ -46,8 +46,11 @@ static int cc_host_override_superseded(void)
     return g_session_menu_edit_mtime&&cd_session_override_is_newer(g_host_opts_mtime,g_session_menu_edit_mtime);
 }
 
-static int cc_theater_active_now(void)
+/* Sample the mission once for each cleanup decision. The same value governs
+ * pressure, delay and turbo, including transitions between difficulties. */
+static int cc_theater_active_observed(int *difficulty)
 {
+    if(difficulty)*difficulty=0;
     if(!g_last_host_opts_init){g_last_host_opts=cd_host_options_defaults();g_last_host_opts_init=1;}
     if(cc_host_override_superseded())return 0;
     if(g_last_host_opts.theater_preset==CD_THEATER_LEVEL12_ULTRAKILL||
@@ -61,44 +64,53 @@ static int cc_theater_active_now(void)
     size_t gsz=0;
     uintptr_t gbase=hf->module_base("game.dll",&gsz);
     int live_diff=cd_read_live_mission_difficulty(hf->read,gbase);
+    if(difficulty)*difficulty=live_diff;
     return cd_host_options_active_for_difficulty(&g_last_host_opts,live_diff);
 }
 
-static int cc_live_turbo_active(void)
+static int cc_theater_active_now(void)
 {
-    return g_corpse_turbo_reaper&&cc_theater_active_now();
+    return cc_theater_active_observed(NULL);
 }
 
-static inline int cc_turbo_reaper_active(void) { return cc_live_turbo_active(); }
-static int cc_explicit_delay_seconds(void)
+static int cc_turbo_for_theater(int theater)
+{
+    return g_corpse_turbo_reaper&&theater;
+}
+
+#ifdef CC_UNIT_TEST
+static int cc_turbo_reaper_active(void) { return cc_turbo_for_theater(cc_theater_active_now()); }
+#endif
+static int cc_explicit_delay_for_theater(int theater)
 {
     if(cc_host_override_superseded())return -1;
-    if(g_last_host_opts_init&&g_last_host_opts.theater_preset==CD_THEATER_CLONE_WARS&&!cc_theater_active_now())
+    if(g_last_host_opts_init&&g_last_host_opts.theater_preset==CD_THEATER_CLONE_WARS&&!theater)
         return -1;
     return g_corpse_explicit_delay;
 }
 
-static float cc_raw_requested_delay_seconds(void)
+static int cc_explicit_delay_seconds(void)
 {
-    int exp_delay=cc_explicit_delay_seconds();
-    if(cc_theater_active_now())
-    {
-        if(exp_delay>=0)return (float)exp_delay;
-        return CC_THEATER_NATURAL_DECAY_S;
-    }
-    return (float)((exp_delay>=0)?exp_delay:config.seconds);
+    return cc_explicit_delay_for_theater(cc_theater_active_now());
+}
+
+static float cc_raw_requested_delay_seconds(int theater,int explicit_delay)
+{
+    if(explicit_delay>=0)return (float)explicit_delay;
+    return theater?CC_THEATER_NATURAL_DECAY_S:(float)config.seconds;
 }
 
 static float cc_effective_decay_seconds(void)
 {
-    float raw=cc_raw_requested_delay_seconds();
+    int theater=cc_theater_active_now();
+    float raw=cc_raw_requested_delay_seconds(theater,cc_explicit_delay_for_theater(theater));
     if(raw>=(float)CC_DEFAULT_ENDPOINT)return (float)CC_DEFAULT_ENDPOINT;
     return fmaxf(CC_MIN_TEMPLATE_DECAY_S,raw);
 }
 
-static float cc_effective_reaper_base_seconds(void)
+static float cc_effective_reaper_base_seconds(int theater,int explicit_delay)
 {
-    float raw=cc_raw_requested_delay_seconds();
+    float raw=cc_raw_requested_delay_seconds(theater,explicit_delay);
     if(raw>=(float)CC_DEFAULT_ENDPOINT)return (float)CC_DEFAULT_ENDPOINT;
     return fmaxf(CC_MIN_PHASE2_SETTLE_S,raw);
 }
@@ -503,7 +515,7 @@ static void cc_tick(HfMod *mod,float dt,void *user)
     if(now>=g_next_host_opts_poll){g_next_host_opts_poll=now+1000;cc_poll_host_options();}
     {
         int cur_live_theater=cc_theater_active_now();
-        int cur_live_turbo=cc_live_turbo_active();
+        int cur_live_turbo=cc_turbo_for_theater(cur_live_theater);
         if(cur_live_theater!=g_prev_live_theater||cur_live_turbo!=g_prev_live_turbo)
         {
             g_prev_live_theater=cur_live_theater;

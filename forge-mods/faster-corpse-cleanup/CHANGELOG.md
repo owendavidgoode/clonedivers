@@ -1,3 +1,14 @@
+## 1.0.6-clonedivers.15 - D12 cleanup and frame cost
+
+On a fresh Clone Wars Difficulty 12 session with automatic cleanup, the game
+handles the 20 second timer while the queue is healthy. Extra removal requests
+resume immediately under pressure. Explicit delays, menu edits, turbo and
+disabled cleanup keep their previous behavior.
+
+Queue scans now visit occupied slots in order. Pressure checks still measure
+the entire current snapshot, but build the lookup table only for uncached
+entities. Returning to the ship clears tracked records once.
+
 ## 1.0.6-clonedivers.13 - Startup and session shutdown
 
 A game-loaded notification received during setup now waits for an active
