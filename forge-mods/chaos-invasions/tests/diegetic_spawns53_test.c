@@ -2657,6 +2657,151 @@ static void TestOpeningRetirement(void)
     CHECK(!bad && !removed && !missed && healthy==4);
 }
 
+static unsigned varied_checks, varied_held;
+static int varied_fault;
+static void* VariedRecord(HfMod* mod,HfRef entity,const char* comp,uint32_t layout,uint32_t size)
+{
+    ++varied_checks;
+    if(g_breach_enqueue)++varied_held;
+    if(varied_fault==1)return NULL;
+    if(varied_fault==2)++g_mission_epoch;
+    if(varied_fault==3)role=HF_SESSION_HOST;
+    if(varied_fault==4)g_phase=PHASE_ENDED;
+    if(varied_fault==5)++g_breach_sequence;
+    if(varied_fault==6)++g_ground_sequence;
+    return AliasTestRecord(mod,entity,comp,layout,size);
+}
+
+static void TestBugTicket(uint32_t tech,CdActiveMode mode)
+{
+    const HfApi* saved=hf;
+    CdActiveMode prior_mode=g_detected_mods_mode;
+    D12Setup38(120);
+    g_detected_mods_mode=CD_MODE_AUTO;
+    g_host_opts.active_mode=mode;
+    uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+    /* Actual D12 campaigns can present a D11 director roster. Resolve
+     * both independently just as the game loop does. */
+    uint32_t bots=CHAOS_NATIVE_BOTS_BIT;
+    memcpy(g_director_mem+0x518BCu,&bots,sizeof bots);
+    memcpy(g_director_mem+0x518C4u,&tech,sizeof tech);
+    int native=-1,reported=0;
+    CHECK(ReadDirectorContext(game,&director,&native,&reported));
+    CHECK(native==CHAOS_BOTS && reported==(int)tech && ChaosLiveMissionDifficulty(game)==12);
+    g_native_faction=native;
+    g_host_opts.loaded_from_file=1;
+    g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+    g_host_opts.spawn_radius_max_m=365;
+    float players[1][3]={{100,200,10}};
+    clock_state.age=400.0;
+    ServiceChaosBugBreaches(game,1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    CHECK(D12OwnedScope(game) && ChaosBugBreachChannelReady(game,12));
+    g_mock.project_anchor=ProjectBugRing;ring_forced=0;
+    g_host_opts.spawn_radius_min_m=55;
+    HfApi api=*hf;api.record=VariedRecord;hf=&api;
+    uint64_t table[64]={0};
+    g_test_enemy_cache64=table;
+    g_test_enemy_cache64_pin_fail=0;
+    ChaosEnemyCache64ClearInflight();
+    LONG phase=g_phase;g_phase=PHASE_ACTIVE;
+    unsigned landed_before=landed;landed=1;
+    const unsigned free0=g_em_snap.free_slots, live0=g_em_snap.live_slots;
+    unsigned changed=0,heavy=0,types=0,protected=0,proofs=0,seats=0,good_seed=0;
+    varied_checks=varied_held=0;
+    for(unsigned seed=21000;seed<21256;++seed) {
+        uint32_t state=0;
+        int known[18]={0};
+        unsigned num=8+seed%11;
+        for(int c=0;c<10;++c){
+            ServiceChaosBugBreaches(game,1);
+            ChaosSpawnQueueReset(&g_spawn_queue);
+            Ratio41View(120,30,10);
+            g_em_snap.walking_ai_slots=250;
+            g_em_snap.free_slots=free0;g_em_snap.live_slots=live0;
+            g_last_faction_diegetic_age[CHAOS_BUGS]=clock_state.age-15.0;
+            g_prng_state=seed;
+            for(unsigned i=0;i<33;++i)table[i]=i<32 || c==0 ? 0x88888000u+i : 0;
+            g_enemy_cache64.peak_occupied=0;
+            ChaosEnemyCache64ClearInflight();
+            if(c==2)ChaosEnemyCache64RecordInflight(0x9000u,clock_state.age);
+            if(c==3){
+                ChaosSpawnJob prior={0};prior.faction=CHAOS_SQUIDS;prior.row_slot=3;
+                CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&prior));
+            }
+            g_d12_ground_grace.until=c==7 ? 410 : 130;
+            g_host_opts.active_mode=c==8 ? CD_MODE_REGULAR : mode;
+            varied_fault=c==4;
+            g_test_enemy_cache64_pin_fail=c==5;
+            g_host_opts.theater_preset=c==6 ? CD_THEATER_LEVEL12_ULTRAKILL : CD_THEATER_CLONE_WARS;
+            unsigned before=g_req_entity_spawn_calls, proof=varied_checks, queued=g_spawn_queue.count;
+            int added=ChaosDispatchDiegeticPlatoonCore(game,director,CHAOS_BUGS,reported,(int)num,NULL,0,
+                                                       players,NULL,1,NULL,NULL,1,c==9);
+            ChaosActiveBugBreach* b=&g_bug_breaches[0];
+            if(added!=(int)num)printf("seed=%u c=%d added=%d num=%u\n",seed,c,added,num);
+            CHECK(added==(int)num && b->id && b->portal && b->requested==added && g_spawn_queue.count==num+queued);
+            CHECK(g_req_entity_spawn_calls==before+1 && varied_checks-proof<=1 && !varied_held);
+            if (c>=6) CHECK(varied_checks==proof);
+            if(!c)state=g_prng_state;
+            CHECK(state==g_prng_state);
+            unsigned first=0, delta=0;
+            for(unsigned i=0;i<num;++i){
+                const ChaosSpawnJob* job=&g_spawn_queue.jobs[(g_spawn_queue.head+i+queued)%UK_SPAWN_QUEUE_CAP];
+                int r=job->row_slot;
+                CHECK(job->breach_id==b->id && job->owner_epoch==g_mission_epoch && job->delivery_kind==CHAOS_DELIVERY_BREACH);
+                if(!c)known[i]=r;
+                if(i<6)first|=1u<<known[i];
+                if(c!=1){CHECK(r==known[i]);if(c)++protected;continue;}
+                ++seats;
+                if(known[i]==r)continue;
+                CHECK(++delta==1 && i>=6 && i<12 && (first&(1u<<known[i])) && (known[i]>=6)==(r>=6));
+                CHECK(kCdAliasSpecs[r*3+CHAOS_BUGS].weights[10]==0);
+                types|=1u<<r;++changed;heavy+=r>=6;
+                if(!good_seed)good_seed=seed;
+            }
+            if(c==1) proofs+=varied_checks-proof;
+            CHECK(!CdAliasOutstanding(&g_owned_alias));
+        }
+    }
+    printf("RING VARIETY mode=%d changed=%u seats=%u heavy=%u types=%x protected=%u proofs=%u held=%u seed=%u\n",
+            mode,changed,seats,heavy,types,protected,proofs,varied_held,good_seed);
+    CHECK(types==0x59 && good_seed);
+    ServiceChaosBugBreaches(game,1);ChaosSpawnQueueReset(&g_spawn_queue);
+    g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+    g_test_enemy_cache64_pin_fail=0;
+    for(int fault=2;fault<=6;++fault) {
+        unsigned epoch=g_mission_epoch, seq=g_breach_sequence, passenger=g_ground_sequence;
+        unsigned before=g_req_entity_spawn_calls;
+        Ratio41View(120,30,10);g_em_snap.walking_ai_slots=250;
+        g_prng_state=good_seed;varied_fault=fault;
+        int result=ChaosDispatchDiegeticPlatoonCore(game,director,CHAOS_BUGS,reported,8+good_seed%11,NULL,0,
+                                                     players,NULL,1,NULL,NULL,1,0);
+        CHECK(!result && !g_spawn_queue.count && !g_breach_enqueue && g_req_entity_spawn_calls==before);
+        g_mission_epoch=epoch;g_breach_sequence=seq;g_ground_sequence=passenger;
+        g_phase=PHASE_ACTIVE;role=HF_SESSION_SOLO;g_coop_seen_in_mission=0;
+    }
+    /* The dispatch caller alone can offer a scoped ticket. Direct calls,
+     * attachments and explicit requests never inherit that selection. */
+    varied_fault=0;
+    unsigned prior=varied_checks;
+    float point[3]={194,200,10};
+    Ratio41View(120,30,10);
+    g_prng_state=good_seed;
+    CHECK(OpenChaosBugBreach(game,11,8,point,players[0],0)==8);
+    CHECK(AttachToActiveChaosBugBreach(game,11,3,point,players[0],0)==3);
+    ServiceChaosBugBreaches(game,1);
+    int explicit_rows[4]={1,2,1,2};
+    CHECK(ChaosDispatchDiegeticPlatoonCore(game,director,CHAOS_BUGS,11,4,explicit_rows,1,
+                                          players,NULL,1,NULL,NULL,1,0)==4);
+    for(unsigned i=0;i<4;++i)CHECK(g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP].row_slot==explicit_rows[i]);
+    CHECK(varied_checks==prior);
+    ServiceChaosBugBreaches(game,1);
+    g_test_enemy_cache64=NULL;g_phase=phase;landed=landed_before;
+    g_detected_mods_mode=prior_mode;
+    hf=saved;memset(&g_owned_alias,0,sizeof g_owned_alias);ResetMissionState();
+}
+
 static void TestSoloBugRing(uint32_t tech,CdActiveMode mode)
 {
     const HfApi* saved=hf;
@@ -2962,6 +3107,7 @@ int main(void)
     CHECK(!surge_miss && !march_miss);
     TestUnresolvedBugTopUp();
     TestExhaustedOpeningProbes();
+    TestBugTicket(11,CD_MODE_CLONES);TestBugTicket(11,CD_MODE_EMPIRE);
     TestSoloBugRing(12u,CD_MODE_CLONES);
     TestSoloBugRing(11u,CD_MODE_CLONES);
     TestSoloBugRing(11u,CD_MODE_EMPIRE);

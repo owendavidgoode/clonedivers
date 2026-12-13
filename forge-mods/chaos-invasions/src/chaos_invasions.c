@@ -1821,8 +1821,10 @@ static void SendClientStatusIfNeeded(unsigned now, uint8_t required_mask)
 static int ChaosIsUltrakillActiveInMission(uintptr_t gbase);
 static int ChaosLiveMissionDifficulty(uintptr_t gbase);
 static int ChaosNormalCloneWarsPopulation(int diff);
-static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t flags,
-                                   const float anchor[3], const float target[3], uint8_t is_wave_overflow);
+struct ChaosBugTicket;
+static int ChaosQueueBreachPassengers(int faction, int diff, int count, uint32_t flags,
+                                       const float anchor[3], const float target[3],
+                                       uint8_t is_wave_overflow, const struct ChaosBugTicket* t);
 static int ChaosBuildEagleAirBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS]);
 static int ChaosBuildGunshipBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS]);
 static int ChaosBuildAtteBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS]);
@@ -2847,8 +2849,9 @@ static int OriginalVariantKnown(int faction,unsigned slot);
 /* One cache snapshot for an ordinary mixed formation, never permission to
  * spawn. Prefer the faction's already available private species when the
  * alias ceiling is full. No saved state crosses a draw or a mission. */
-static unsigned ChaosD12AvailableRowsEx(int faction, int diff, int* saturated)
+static unsigned ChaosD12AvailableRowsEx(int faction, int diff, int* saturated, int* roomy)
 {
+    if (roomy) *roomy=0;
     if (saturated) *saturated = 0;
     if (diff != 12 || faction < 0 || faction >= CHAOS_FACTIONS || !g_owned_alias.enabled ||
         g_owned_alias.blocked || g_owned_alias.ambiguous || !g_faction_resident[faction]) return 0;
@@ -2870,6 +2873,10 @@ static unsigned ChaosD12AvailableRowsEx(int faction, int diff, int* saturated)
         for (unsigned row=0; row<CHAOS_CURATED_PER_FACTION; ++row)
             if (g_owned_alias.resources[row*3u+faction]==item->hash) ready |= 1u<<row;
     }
+    /* A queued actor can still need a new cache entry. Charge every
+     * unsent seat plus all twelve possible types in the new opening. */
+    if (roomy && (uint64_t)used+g_spawn_queue.count+CHAOS_CURATED_PER_FACTION<=
+                 CHAOS_ENEMY_CACHE64_ALIAS_SOFT_CAP) *roomy=1;
     if (used < CHAOS_ENEMY_CACHE64_ALIAS_SOFT_CAP) return 0;
     if (saturated) *saturated = 1;
     for (unsigned row=0; row<CHAOS_CURATED_PER_FACTION; ++row) {
@@ -2881,11 +2888,11 @@ static unsigned ChaosD12AvailableRowsEx(int faction, int diff, int* saturated)
 
 static unsigned ChaosD12AvailableRows(int faction, int diff)
 {
-    return ChaosD12AvailableRowsEx(faction,diff,NULL);
+    return ChaosD12AvailableRowsEx(faction,diff,NULL,NULL);
 }
 
 static int PickRoleArrayAndRowsEligible(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn, unsigned available, int* ordinary,
-                                       unsigned mount, int* exact)
+                                       unsigned mount, int* exact, int* solo_draw)
 {
     int avail[CHAOS_CURATED_PER_FACTION], n_avail = 0;
     int weighted[CHAOS_CURATED_PER_FACTION], n_weighted = 0;
@@ -2896,6 +2903,7 @@ static int PickRoleArrayAndRowsEligible(int faction, int diff, int count, uint32
         ChaosUpdateCoopSeenInMission(GameBase(NULL));
         hf->session(self,&weight_session);owned_weights=(!g_coop_seen_in_mission && weight_session.role==HF_SESSION_SOLO);
     }
+    if (solo_draw) *solo_draw=owned_weights;
     for (int i = 0; i < CHAOS_CURATED_PER_FACTION; i++) {
         if (i >= 6 && (!allow_heavy || diff < 7)) continue;
         if (!g_rosters[faction][i].valid) continue;
@@ -2981,7 +2989,7 @@ static int PickRoleArrayAndRowsEligible(int faction, int diff, int count, uint32
 static void PickRoleArrayAndRowsMasked(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn, unsigned available, int* ordinary)
 {
     (void)PickRoleArrayAndRowsEligible(faction,diff,count,roles_out,row_idx_out,allow_heavy,direct_row_spawn,
-                                       available,ordinary,0u,NULL);
+                                       available,ordinary,0u,NULL,NULL);
 }
 
 static void PickRoleArrayAndRowsForDelivery(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn)
@@ -4488,8 +4496,9 @@ static int ChaosEnqueueSpecificDiegeticJobs(int faction, const int* row_slots, i
 /* The director can advertise tech 11 on a solo D12 Bot world. Use
  * the D12 cache hint only for ordinary private passengers. Leave
  * raw manifest draws and their original weight tier untouched. */
-static unsigned ChaosPrivateAvailableRows(int faction, int tech)
+static unsigned ChaosPrivateAvailableRows(int faction, int tech, int* roomy)
 {
+    if (roomy) *roomy=0;
     if (tech==11 && g_native_faction==CHAOS_BOTS &&
         (faction==CHAOS_BUGS || faction==CHAOS_SQUIDS) &&
         g_host_opts.loaded_from_file && g_host_opts.theater_preset==CD_THEATER_CLONE_WARS &&
@@ -4497,9 +4506,43 @@ static unsigned ChaosPrivateAvailableRows(int faction, int tech)
         ChaosCloneWarsD12Active() && ChaosWeight(&config,faction,12)>0 && D12CanReserve(faction)) {
         CdActiveMode mode=g_detected_mods_mode!=CD_MODE_AUTO ? g_detected_mods_mode : g_host_opts.active_mode;
         if (mode==CD_MODE_CLONES || mode==CD_MODE_EMPIRE)
-            tech=12; /* ChaosD12AvailableRows independently requires live solo D12. */
+            return ChaosD12AvailableRowsEx(faction,12,NULL,roomy); /* Requires live solo D12. */
     }
     return ChaosD12AvailableRows(faction,tech);
+}
+
+/* A ticket travels only down the synchronous opening call. No global
+ * pointer, package handle or saved row survives the request. */
+typedef struct ChaosBugTicket {
+    uint32_t epoch, previous, passenger, queued, roll, avatar;
+    double age;
+    unsigned slot;
+} ChaosBugTicket;
+
+static int ChaosBugTicketScope(const ChaosBugTicket* t)
+{
+    CdActiveMode mode=g_detected_mods_mode!=CD_MODE_AUTO ? g_detected_mods_mode : g_host_opts.active_mode;
+    return ReadyPhase() && ChaosStreamCurrent(t->epoch) && t->epoch && landed &&
+           t->age==clock_state.age && g_d12_ground_grace.ready && t->age>=g_d12_ground_grace.until &&
+           t->avatar && t->avatar==g_d12_ground_grace.avatar && !g_coop_seen_in_mission &&
+           g_native_faction==CHAOS_BOTS && (mode==CD_MODE_CLONES || mode==CD_MODE_EMPIRE) &&
+           g_host_opts.loaded_from_file && g_host_opts.theater_preset==CD_THEATER_CLONE_WARS &&
+           ChaosCloneWarsD12Active() && !g_normal_migration_block && g_normal_ownership_known &&
+           g_faction_resident[CHAOS_BUGS] && ChaosWeight(&config,CHAOS_BUGS,12)>0 &&
+           g_owned_alias.enabled && !g_owned_alias.blocked && !g_owned_alias.ambiguous;
+}
+
+static int ChaosSameBugOpening(const ChaosBugTicket* t, const ChaosBreachOwner* claim,
+                               unsigned submitted)
+{
+    const ChaosActiveBugBreach* owner=claim->slot;
+    const uint32_t source=claim->id, portal=claim->portal;
+    return ChaosBugTicketScope(t) && source && portal && portal!=UINT32_MAX &&
+           t->previous+1u==source && g_breach_sequence==source &&
+           (uint64_t)t->passenger+submitted==g_ground_sequence &&
+           t->queued+submitted==g_spawn_queue.count && claim->opened==t->age &&
+           !owner->requested && !owner->issued && !owner->opening_nulls && !owner->retry_nulls &&
+           owner->completed<0.0;
 }
 
 /* Keep raw cargo choices alongside optional private escort choices.
@@ -4527,7 +4570,7 @@ static int ChaosPickPlatoonCandidates(int faction, int diff, int count, int out_
     if (count <= 0) return 0;
     if (ordinary && faction==CHAOS_SQUIDS && diff==11) {
         uint32_t epoch=g_mission_epoch;
-        unsigned available=ChaosPrivateAvailableRows(faction,diff);
+        unsigned available=ChaosPrivateAvailableRows(faction,diff,NULL);
         if (!ChaosStreamCurrent(epoch)) return 0;
         int picked=ChaosPickPlatoonCandidatesMasked(faction,diff,count,out_rows,ordinary,available);
         return ChaosStreamCurrent(epoch) ? picked : 0;
@@ -4541,7 +4584,7 @@ static int ChaosPickPlatoonCandidates(int faction, int diff, int count, int out_
 static int ChaosPickBotFactoryRows(int count, int out_rows[32])
 {
     int saturated;
-    unsigned ready = ChaosD12AvailableRowsEx(CHAOS_BOTS,12,&saturated);
+    unsigned ready = ChaosD12AvailableRowsEx(CHAOS_BOTS,12,&saturated,NULL);
     int n = ChaosPickPlatoonCandidatesMasked(CHAOS_BOTS,12,count,out_rows,NULL,ready);
     if (!saturated) return n;
     for (int i=0; i<n; ++i) {
@@ -4880,9 +4923,28 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             memcpy(br_target, base_target, 12);
         }
 
-        int opened = OpenChaosBugBreachEx(gbase, diff, peek_sq, br_anchor, br_target,
+        /* A verified solo D12 can report tier 11, excluding four curated
+         * Bugs. Take one full-roster ticket from the existing ring roll.
+         * Prove its materialization BEFORE acquiring any portal. */
+        ChaosBugTicket t={preview_epoch,g_breach_sequence,g_ground_sequence,
+                          g_spawn_queue.count,g_prng_state,g_d12_ground_grace.avatar,
+                          clock_state.age,g_prng_state%CHAOS_CURATED_PER_FACTION};
+        int offer=0;
+        if (diff==11 && owned_scope && living_players==1 && !is_wave_timer && !explicit_rows &&
+            !in_anchor && !in_target && allow_anchor_adjust && !native_variety && !dry_breach &&
+            peek_sq>=CHAOS_DIEGETIC_MIN_BREACH_BATCH && !g_breach_enqueue &&
+            t.previous!=UINT32_MAX && t.passenger<=UINT32_MAX-32u &&
+            kCdAliasSpecs[t.slot*3+CHAOS_BUGS].weights[10]==0 && ChaosBugTicketScope(&t) &&
+            (uint64_t)g_enemy_cache64.peak_occupied+t.queued+CHAOS_CURATED_PER_FACTION<=CHAOS_ENEMY_CACHE64_ALIAS_SOFT_CAP &&
+            D12CanReserve(CHAOS_BUGS)) {
+            offer=OwnedAliasRowForJob(gbase,CHAOS_BUGS,t.slot)!=0;
+            if (!ChaosBugTicketScope(&t) || !D12OwnedScope(gbase) || !ChaosBugTicketScope(&t) ||
+                g_breach_enqueue || g_breach_sequence!=t.previous || g_ground_sequence!=t.passenger ||
+                g_spawn_queue.count!=t.queued || t.roll!=g_prng_state) return 0;
+        }
+        int opened = ChaosOpenBreachWithTicket(gbase, diff, peek_sq, br_anchor, br_target,
                                           (uint8_t)(is_wave_timer ? 1u : 0u), 0, log_route,
-                                          dry_breach ? preview_epoch : 0u);
+                                          dry_breach ? preview_epoch : 0u, offer ? &t : NULL);
         if (opened > 0) {
             if (isfinite(clock_state.age)) g_last_faction_diegetic_age[CHAOS_BUGS] = clock_state.age;
             if (CHAOS_BUGS != g_native_faction) g_last_foreign_faction = CHAOS_BUGS;
@@ -5107,7 +5169,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
                     mount |= 1u << i;
             uint32_t roles[6] = {0};
             if (!PickRoleArrayAndRowsEligible(faction,diff,admitted,roles,picked_rows,1,1,0u,NULL,
-                                              mount,&exact_manifest)) return 0;
+                                              mount,&exact_manifest,NULL)) return 0;
             for (int i=0; i<admitted; ++i) private_rows[i] = picked_rows[i];
             picked_cnt = admitted;
         } else {
@@ -6735,20 +6797,51 @@ static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t fl
         if (attached > 0) return attached;
         return OpenChaosBugBreach(gb, diff, count, anchor, target, is_wave_overflow);
     }
+    return ChaosQueueBreachPassengers(faction, diff, count, flags, anchor, target, is_wave_overflow, NULL);
+}
+
+static int ChaosQueueBreachPassengers(int faction, int diff, int count, uint32_t flags,
+                                       const float anchor[3], const float target[3],
+                                       uint8_t is_wave_overflow, const struct ChaosBugTicket* t)
+{
     if (faction != CHAOS_BUGS || flags != 0x24u || !g_breach_enqueue) return 0;
     if (faction < 0 || faction >= CHAOS_FACTIONS || !g_rosters_loaded[faction] || count <= 0) return 0;
     int enqueued = 0;
-    const ChaosBreachOwner owner=ChaosBreachCapture(g_breach_enqueue);
-    if (!ChaosBreachQueueCurrent(&owner)) return 0;
-    unsigned available = ChaosPrivateAvailableRows(faction,diff);
-    if (!ChaosBreachQueueCurrent(&owner)) return 0;
+    const ChaosBreachOwner claim = ChaosBreachCapture(g_breach_enqueue);
+    if (!ChaosBreachQueueCurrent(&claim)) return 0;
+    unsigned first=0;
+    int roomy=0;
+    unsigned available = ChaosPrivateAvailableRows(faction,diff,&roomy);
+    if (!ChaosBreachQueueCurrent(&claim)) return 0;
+    if (t && !ChaosSameBugOpening(t, &claim, 0)) return 0;
+    if (!roomy || is_wave_overflow || count<CHAOS_DIEGETIC_MIN_BREACH_BATCH ||
+        (t && t->roll!=g_prng_state)) t=NULL;
     for (int base = 0; base < count; base += 6) {
         int batch = (count - base < 6) ? (count - base) : 6;
         uint32_t roles[6] = {0};
         int idxs[6] = {0};
-        if (available) PickRoleArrayAndRowsMasked(faction,diff,batch,roles,idxs,1,1,available,NULL);
+        if (t) {
+            int solo=0;
+            if (!PickRoleArrayAndRowsEligible(faction,diff,batch,roles,idxs,1,1,0,NULL,0,NULL,&solo) ||
+                !solo) return enqueued;
+        } else if (available) PickRoleArrayAndRowsMasked(faction,diff,batch,roles,idxs,1,1,available,NULL);
         else PickRoleArrayAndRows(faction, diff, batch, roles, idxs);
-        if (!ChaosBreachQueueCurrent(&owner)) return enqueued;
+        if (!ChaosBreachQueueCurrent(&claim)) return enqueued;
+        if (t && !ChaosSameBugOpening(t, &claim, (unsigned)base)) return enqueued;
+        /* No new callbacks with a portal held. Check the complete opening
+         * and queue again after each draw. Never change stamped jobs. */
+        if (t && base==6 && (!g_rosters[faction][t->slot].valid ||
+            !g_rosters[faction][t->slot].row_addr ||
+            g_rosters[faction][t->slot].entity_hash!=kCdAliasSpecs[t->slot*3+faction].base)) t=NULL;
+        if (t && !base) {
+            for (int j=0;j<batch;++j) first|=1u<<idxs[j];
+        } else if (t && base==6 && !(first&(1u<<t->slot)) && D12CanReserve(CHAOS_BUGS)) {
+            for (int j=0;j<batch;++j)
+                if ((first&(1u<<idxs[j])) && (idxs[j]>=6)==(t->slot>=6)) {
+                    idxs[j]=(int)t->slot;
+                    break;
+                }
+        }
         for (int i = 0; i < batch; i++) {
             const ChaosRosterUnit* u = &g_rosters[faction][idxs[i]];
             if (!u->valid || !u->row_addr) continue;

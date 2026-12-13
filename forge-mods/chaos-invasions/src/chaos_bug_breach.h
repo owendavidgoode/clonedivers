@@ -104,12 +104,12 @@ static int ChaosBreachQueueCurrent(const ChaosBreachOwner* owner)
  * that as an empty opening and remove the current slot's portal. */
 static int ChaosEnqueueForBreach(const ChaosBreachOwner* owner, double first,
                                  int diff, int count, const float anchor[3],
-                                 const float target[3], uint8_t overflow)
+                                 const float target[3], uint8_t overflow, const struct ChaosBugTicket* ticket)
 {
     if (g_breach_enqueue || !ChaosBreachCurrent(owner)) return -1;
     g_breach_enqueue = owner->slot;
     g_breach_enqueue_min_not_before = first;
-    int added = EnqueueTheaterPlatoonEx(CHAOS_BUGS, diff, count, 0x24u, anchor, target, overflow);
+    int added = ChaosQueueBreachPassengers(CHAOS_BUGS, diff, count, 0x24u, anchor, target, overflow, ticket);
     int current = ChaosBreachQueueCurrent(owner);
     if (g_breach_enqueue == owner->slot && g_breach_enqueue_min_not_before == first) {
         g_breach_enqueue = NULL;
@@ -342,7 +342,7 @@ static int AttachToActiveChaosBugBreachEx(uintptr_t gbase, int diff, int count,
     double next_subwave = (elapsed < 3.2) ? (b->opened + 3.2) : (b->opened + 6.4);
     double soonest = clock_state.age + 0.2;
     int added = ChaosEnqueueForBreach(&owner, soonest > next_subwave ? soonest : next_subwave,
-                                      diff, count, b->anchor, target, overflow);
+                                      diff, count, b->anchor, target, overflow, NULL);
     if (added <= 0) {
         if (added < 0 && held) *held = 1;
         return 0;
@@ -395,9 +395,10 @@ static void ChaosLogBreachOpen(const ChaosActiveBugBreach* b, const float anchor
             (unsigned)(horizontal >= 0.0), horizontal, dz, sample, b->id);
 }
 
-static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
+static int ChaosOpenBreachWithTicket(uintptr_t gbase, int diff, int count,
                                 const float anchor[3], const float target[3],
-                                uint8_t overflow, int pre_admitted, const char* log_route, uint32_t dry_epoch)
+                                uint8_t overflow, int pre_admitted, const char* log_route, uint32_t dry_epoch,
+                                const struct ChaosBugTicket* ticket)
 {
     const uint32_t epoch = g_mission_epoch;
     if (g_breach_enqueue || !ChaosStreamCurrent(epoch) || !ChaosBugBreachChannelReady(gbase, count) ||
@@ -433,7 +434,7 @@ static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
     b->completed = -1.0;
     memcpy(b->anchor, anchor, 12);
     ChaosBreachOwner owner = ChaosBreachCapture(b);
-    int added = ChaosEnqueueForBreach(&owner, 0.0, diff, count, anchor, target, overflow);
+    int added = ChaosEnqueueForBreach(&owner, 0.0, diff, count, anchor, target, overflow, ticket);
     if (added < 0) return 0;
     if (!added) {
         uintptr_t em = 0;
@@ -449,6 +450,14 @@ static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
     if (!ChaosBreachCurrent(&owner)) return 0;
     ChaosLogBreachOpen(b, anchor, target, log_route);
     return ChaosBreachCurrent(&owner) ? added : 0;
+}
+
+static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
+                                const float anchor[3], const float target[3],
+                                uint8_t overflow, int pre_admitted, const char* log_route, uint32_t dry_epoch)
+{
+    return ChaosOpenBreachWithTicket(gbase, diff, count, anchor, target, overflow, pre_admitted, log_route,
+                                     dry_epoch, NULL);
 }
 
 static int OpenChaosBugBreach(uintptr_t gbase, int diff, int count,
