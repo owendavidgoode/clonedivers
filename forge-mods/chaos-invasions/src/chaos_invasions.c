@@ -1017,6 +1017,20 @@ static int ChaosAutoPayload(int explosion,int friendly,uint32_t preferred,uint64
 
 static int ChaosNonAliasFamily(uint64_t resource);
 
+/* Classification depends only on the descriptor and resolved roster. Keep
+ * first-match precedence for direct resources and their private aliases. */
+static void ChaosCountSpecies(unsigned* counts, int f, uint64_t resource)
+{
+    for (int r = 0; r < CHAOS_CURATED_PER_FACTION; ++r) {
+        if (g_rosters[f][r].valid && (g_rosters[f][r].entity_hash == resource ||
+            (g_owned_alias.resources[r*3u+f] == resource &&
+             g_rosters[f][r].entity_hash == kCdAliasBases[r*3u+f]))) {
+            ++counts[r];
+            break;
+        }
+    }
+}
+
 static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
 {
     if (g_em_snap.valid && (now_age - g_em_snap.captured_age) >= 0.0 && (now_age - g_em_snap.captured_age) < 0.20) {
@@ -1037,6 +1051,8 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
     }
     uint32_t live = 0u, em_walking_ai = 0u;
     int alias_slots[3]={0}, walking_family[3]={0};
+    unsigned species[CHAOS_FACTIONS][CHAOS_CURATED_PER_FACTION] = {{0}};
+    _Static_assert(sizeof species == sizeof g_em_snap.walking_species, "snapshot roster size");
     for (uint32_t i = 0; i < layout.bounded_capacity; i++) {
         uint32_t eid = 0;
         uint64_t res = 0;
@@ -1051,7 +1067,10 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
             if (family>=0) ++alias_slots[family];
             if (!ChaosIsProvenNonWalkingResource(res)) {
                 if (family < 0) family=ChaosNonAliasFamily(res);
-                if (family >= 0) ++walking_family[family];
+                if (family >= 0) {
+                    ++walking_family[family];
+                    ChaosCountSpecies(species[family],family,res);
+                }
                 if (family >= 0 || ChaosIsSeafSoldierResource(res)) ++em_walking_ai;
             }
         }
@@ -1076,6 +1095,7 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
     g_em_snap.em_walking_ai_slots = em_walking_ai;
     memcpy(g_em_snap.alias_slots,alias_slots,sizeof alias_slots);
     memcpy(g_em_snap.walking_family,walking_family,sizeof walking_family);
+    memcpy(g_em_snap.walking_species,species,sizeof species);
     g_em_snap.walking_family_valid = 1;
     g_em_snap.perc_ai_slots = g_last_active_perceivers;
     g_em_snap.walking_ai_slots = walking_ai;
@@ -1294,6 +1314,8 @@ static int ResolveCuratedRosterForFaction(uintptr_t gbase, int faction)
     if (!ReadPtr(gbase + rva, &rows_ptr) || !ReadMem(gbase + rva + 8u, &row_count, 4) || row_count == 0 || row_count > 512u)
         return 0;
 
+    /* A failed reload also clears rows from the previous mission. */
+    g_em_snap.walking_family_valid = 0;
     int loaded = 0;
     for (int i = 0; i < CHAOS_CURATED_PER_FACTION; i++) {
         uint32_t idx = kCuratedRows[faction][i];
@@ -1309,10 +1331,7 @@ static int ResolveCuratedRosterForFaction(uintptr_t gbase, int faction)
         u->valid = 1;
         ++loaded;
     }
-    if (loaded > 0) {
-        g_rosters_loaded[faction] = 1;
-        g_em_snap.walking_family_valid = 0;
-    }
+    if (loaded > 0) g_rosters_loaded[faction] = 1;
     return loaded > 0;
 }
 
@@ -3435,19 +3454,25 @@ static int ChooseTheaterPopulationFactionInternal(uintptr_t gbase, int native, i
     unsigned species[CHAOS_FACTIONS][CHAOS_CURATED_PER_FACTION] = {{0}};
     unsigned ready = 0u;
     if (!g_em_snap.valid) return -1;
-    for (uint32_t i = 0; i < g_em_snap.em_cap; ++i) {
-        const uint8_t* row = g_em_snap.raw + (size_t)i * UK_EM_DESCRIPTOR_STRIDE;
-        uint64_t resource = 0u;
-        uint32_t entity = 0u;
-        memcpy(&resource, row, 8u);
-        memcpy(&entity, row + 8u, 4u);
-        int f = ChaosEnemyFamilyEx(resource);
-        if (entity && entity != UINT32_MAX && entity != g_em_snap.invalid_entity &&
-            f >= 0 && !ChaosIsProvenNonWalkingResource(resource)) {
-            ++live[f];
-            for (int r = 0; r < CHAOS_CURATED_PER_FACTION; ++r)
-                if (g_rosters[f][r].valid && (g_rosters[f][r].entity_hash == resource ||
-                    (g_owned_alias.resources[r*3u+f]==resource && g_rosters[f][r].entity_hash==kCdAliasBases[r*3u+f]))) { ++species[f][r]; break; }
+    /* Many virtual battalions can ask about the same capture in one tick.
+     * Reuse only the immutable counts. Re-evaluate all queues, commitments,
+     * health and peer eligibility at their original call sites. */
+    if (g_em_snap.walking_family_valid) {
+        memcpy(live,g_em_snap.walking_family,sizeof live);
+        memcpy(species,g_em_snap.walking_species,sizeof species);
+    } else {
+        for (uint32_t i = 0; i < g_em_snap.em_cap; ++i) {
+            const uint8_t* row = g_em_snap.raw + (size_t)i * UK_EM_DESCRIPTOR_STRIDE;
+            uint64_t resource = 0u;
+            uint32_t entity = 0u;
+            memcpy(&resource, row, 8u);
+            memcpy(&entity, row + 8u, 4u);
+            int f = ChaosEnemyFamilyEx(resource);
+            if (entity && entity != UINT32_MAX && entity != g_em_snap.invalid_entity &&
+                f >= 0 && !ChaosIsProvenNonWalkingResource(resource)) {
+                ++live[f];
+                ChaosCountSpecies(species[f],f,resource);
+            }
         }
     }
     if (native>=0 && native<3) for (int r=0;r<12;++r)

@@ -141,4 +141,47 @@ static void TestD12AliasSnapshot38(void){
  memcpy(g_arena_game+UK_INVALID_ENTITY_RVA,&previous,4);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
 }
-static void TestD12Capacity38(void){TestD12AliasSnapshot38();TestD12CapacityDelayed38();TestD12CargoAndRefusal38();TestD12Mixed38(0);TestD12Mixed38(1);TestD12ScopeAndTick38();}
+static void TestD12SpeciesSnapshot38(void){
+ const HfApi* saved=hf;D12Setup38(98);
+ uintptr_t game=(uintptr_t)g_arena_game;
+ uint8_t* first=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+500u*UK_EM_DESCRIPTOR_STRIDE;
+ uint32_t ids[]={10110u,10111u,0u,UINT32_MAX};
+ uint64_t resources[]={kCdAliasBases[0],g_owned_alias.resources[3],kCdAliasBases[6],g_owned_alias.resources[9]};
+ for(unsigned i=0;i<4;++i){
+    uint8_t* row=first+i*UK_EM_DESCRIPTOR_STRIDE;
+    memcpy(row,&resources[i],8);memcpy(row+8,&ids[i],4);
+ }
+ g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);
+ CHECK(g_em_snap.walking_family_valid && g_em_snap.walking_family[0]==2);
+ g_d12_seen_native_mask=0;
+ int current=ChooseTheaterPopulationFactionInternal(game,0,12,20,0);
+ CHECK(g_d12_seen_native_mask==3u);
+ g_d12_seen_native_mask=0;
+ /* Selector snapshots must not alias a live roster or mutable descriptors. */
+ memset(first,0,4u*UK_EM_DESCRIPTOR_STRIDE);
+ CHECK(ChooseTheaterPopulationFactionInternal(game,0,12,20,0)==current);
+ CHECK(g_d12_seen_native_mask==3u);
+
+ /* Simulate the first refresh after the previous roster was unloaded.
+  * Even a failed reload zeroes all reused rows and invalidates counts. */
+ uint8_t* ptr=g_arena_game+FactionRosterRva(0);
+ uint8_t previous[12],empty[128]={0};memcpy(previous,ptr,sizeof previous);
+ uintptr_t temp=(uintptr_t)empty;uint32_t count=1;
+ memcpy(ptr,&temp,8);memcpy(ptr+8,&count,4);g_rosters_loaded[0]=0;
+ CHECK(!ResolveCuratedRosterForFaction(game,0));
+ CHECK(!g_em_snap.walking_family_valid);
+ g_d12_seen_native_mask=0;
+ (void)ChooseTheaterPopulationFactionInternal(game,0,12,20,0);
+ CHECK(g_d12_seen_native_mask==0u);
+ memcpy(ptr,previous,sizeof previous);
+ CHECK(ResolveCuratedRosterForFaction(game,0));
+ CHECK(!g_em_snap.walking_family_valid);
+ (void)ChooseTheaterPopulationFactionInternal(game,0,12,20,0);
+ CHECK(g_d12_seen_native_mask==3u);
+ g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);
+ g_d12_seen_native_mask=0;
+ (void)ChooseTheaterPopulationFactionInternal(game,0,12,20,0);
+ CHECK(g_em_snap.walking_family_valid && g_em_snap.walking_family[0]==0 && !g_d12_seen_native_mask);
+ memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
+static void TestD12Capacity38(void){TestD12AliasSnapshot38();TestD12SpeciesSnapshot38();TestD12CapacityDelayed38();TestD12CargoAndRefusal38();TestD12Mixed38(0);TestD12Mixed38(1);TestD12ScopeAndTick38();}

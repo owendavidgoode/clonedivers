@@ -174,6 +174,7 @@ typedef struct ChaosEmSnapshot {
     int alias_slots[3];
     /* Only the descriptor contribution. Roster changes invalidate it. */
     int walking_family[3];
+    unsigned walking_species[3][12];
     int walking_family_valid;
     uint32_t perc_ai_slots;
     uint32_t walking_ai_slots;
