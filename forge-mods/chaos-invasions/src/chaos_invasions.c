@@ -3646,6 +3646,22 @@ static int D12PoppedUnsentSurplus(uintptr_t gbase,int faction,const ChaosActiveD
     return 1; /* Pop already removed exactly this promise; do not requeue it. */
 }
 
+/* Foreign promises can make the native floor ask for another Bot
+ * outpost while actual Bots already occupy three of five live slots.
+ * On the solo physical route, let the other approved deliveries catch
+ * up first. Keep the opening and low-population recovery unchanged. */
+static unsigned D12LivingCandidates(int native, int tech, const int known[3], unsigned ready)
+{
+    if (native!=CHAOS_BOTS || g_native_faction!=native || (tech!=11 && tech!=12) ||
+        ready!=7u || !isfinite(clock_state.age) || clock_state.age<60.0 ||
+        !g_host_opts.loaded_from_file || g_host_opts.theater_preset!=CD_THEATER_CLONE_WARS ||
+        known[CHAOS_BOTS]<=0 || known[CHAOS_SQUIDS]<=0 || known[CHAOS_BUGS]<=0) return ready;
+    const CdActiveMode mode=g_detected_mods_mode!=CD_MODE_AUTO ? g_detected_mods_mode : g_host_opts.active_mode;
+    if (mode!=CD_MODE_CLONES && mode!=CD_MODE_EMPIRE) return ready;
+    int64_t bots=known[CHAOS_BOTS], total=bots+known[CHAOS_SQUIDS]+known[CHAOS_BUGS];
+    return total>=30 && 5*bots>=3*total ? ready & ~(1u<<CHAOS_BOTS) : ready;
+}
+
 static int ChooseTheaterPopulationFactionInternal(uintptr_t gbase, int native, int diff, int batch,int physical_only)
 {
     int live[CHAOS_FACTIONS] = {0};
@@ -3728,6 +3744,7 @@ static int ChooseTheaterPopulationFactionInternal(uintptr_t gbase, int native, i
         int deferred[3];D12RatioDeferred(deferred);
         if (ChaosCloneWarsD12Active()) {
             int walk_unseen = (g_em_snap.valid ? (int)g_em_snap.walking_ai_slots : 0) + D12UnseenPotential(0);
+            ready = D12LivingCandidates(native,diff,observation.known_live,ready);
             chosen = ChaosD12CloneWarsRatioChoose(native, observation.known_live, observation.possible,
                                                   deferred, ready, g_last_foreign_faction, walk_unseen);
         } else {

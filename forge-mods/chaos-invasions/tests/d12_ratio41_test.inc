@@ -7,7 +7,59 @@ static void Ratio41View(int bots,int squids,int bugs){
  g_d12_observation_cache.view.context_generation=1;g_d12_observation_cache.view.context_health=1;
  g_d12_observation_cache.capture=g_em_capture_serial;g_d12_observation_cache.valid=1;
 }
+/* Sampled D12 Bot-world choices in Clones and Empire. Use the real
+ * physical selector. The foreign deficit is at most three in each row. */
+static void TestLivingBotChoices(void)
+{
+    const HfApi* saved=hf;
+    const CdActiveMode saved_mode=g_detected_mods_mode;
+    static const struct {int live[3], possible[3], due[3], expected;} cases[]={
+        {{60,17,18},{68,18,22},{1,13,10},-1},
+        {{56, 8,17},{57,17,19},{6, 9, 9},CHAOS_SQUIDS},
+        {{47,15,16},{54,16,16},{6,10, 4},CHAOS_BUGS},
+        {{68,23,14},{70,30,23},{1,12, 9},CHAOS_BUGS},
+        {{18, 6, 6},{18, 6, 6},{0,14,14},-1}, /* exactly 60%, 30 living */
+        {{18, 5, 6},{18, 5, 6},{0,15,14},CHAOS_BOTS}, /* low population */
+        {{59,22,19},{59,22,19},{0,10,11},CHAOS_BOTS}  /* below the ceiling */
+    };
+    unsigned excess=0,wrong=0,controls=0,choices=0;
+    for (unsigned i=0;i<sizeof cases/sizeof *cases;++i) for(int mode=0;mode<2;++mode)
+    for(int tech=11;tech<=12;++tech) for(int c=0;c<=5;++c) {
+        D12Setup38(0);
+        g_native_faction=CHAOS_BOTS;
+        g_detected_mods_mode=CD_MODE_AUTO;
+        g_host_opts.active_mode=c==2 ? CD_MODE_REGULAR : mode ? CD_MODE_EMPIRE : CD_MODE_CLONES;
+        g_host_opts.loaded_from_file=c!=3;
+        g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset=c==4 ? CD_THEATER_LEVEL12_ULTRAKILL : CD_THEATER_CLONE_WARS;
+        clock_state.age=c==1 ? 59.99 : 220.0;
+        Ratio41View(cases[i].live[0],cases[i].live[1],cases[i].live[2]);
+        for(int f=0;f<3;++f) {
+            g_d12_observation_cache.view.possible[f]=cases[i].possible[f];
+            g_tracker.reserved[f]=cases[i].due[f];
+            g_rosters_loaded[f]=1;
+            g_faction_resident[f]=c!=5 || f!=CHAOS_SQUIDS;
+        }
+        unsigned before=CdAliasOutstanding(&g_owned_alias);
+        int chosen=ChoosePhysicalTheaterPopulationFaction((uintptr_t)g_arena_game,CHAOS_BOTS,tech,24);
+        int expected=c==0 ? cases[i].expected : CHAOS_BOTS;
+        if (chosen!=expected) {
+            if (c || i>4) ++controls;
+            else if (chosen==CHAOS_BOTS) ++excess;
+            else ++wrong;
+            if(choices<12) printf("BOT_PICK i=%u mode=%d tech=%d c=%d got=%d want=%d\n",i,mode,tech,c,chosen,expected);
+        }
+        ++choices;
+        CHECK(CdAliasOutstanding(&g_owned_alias)==before && !g_spawn_queue.count);
+        for(int f=0;f<3;++f) CHECK(g_tracker.reserved[f]==cases[i].due[f]);
+    }
+    printf("BOT_CHOICE choices=%u excess=%u wrong=%u controls=%u\n",choices,excess,wrong,controls);
+    CHECK(!excess && !wrong && !controls);
+    g_detected_mods_mode=saved_mode;
+    memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
 static void TestD12Ratio41(void){
+ TestLivingBotChoices();
  int k[3]={18,14,197},p[3]={18,14,197},d[3]={0};
  CHECK(ChaosD12RatioChoose(2,k,p,d,7,0)==1 && ChaosD12RatioRoom(2,k,p,d,1)==10);
  d[2]=95;CHECK(ChaosD12RatioRoom(2,k,p,d,1)==10);d[1]=10;CHECK(!ChaosD12RatioRoom(2,k,p,d,1));
