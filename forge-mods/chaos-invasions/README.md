@@ -1,8 +1,12 @@
-# Chaos Invasions 0.5.80
+# Chaos Invasions 0.5.81
 
 ## Solo D12 on Bot worlds
 
-In solo Clone Wars, an automatic Squid reinforcement that lacks room for two Warp Ships can now send one full ship. All six passengers must fit on board on the first draw. After choosing a landing site, the director checks the mission, population limits and transport capacity again. This does not change explicit orders, smaller requests or multiplayer.
+When an automatic Clone Wars reinforcement needs two full Warp Ships and only one fits, the director can send six eligible passengers on that ship. If space only permits four, the director can use the existing four-seat minimum at the start of a mission or after 15 seconds without a Squid delivery. It keeps eligible passenger draws, uses the same roll to resolve an unsuitable seat, then rechecks the ship, passengers and mission. Explicit orders, smaller requests and multiplayer keep their existing rules.
+
+## Population and status
+
+The director reuses the per-species counts from each 200 ms population snapshot. It reads current promises and capacity for every decision and still counts unresolved actors from previous missions. An unreadable faction on a live commitment blocks new private admissions. The mod status updates as soon as foreign packages are ready and can warn when solo D12 ground arrivals are limited for the session.
 
 When the enemy cache is full and none of a new automatic Bot factory group can enter, the director leaves the group out of the queue. Mixed groups retain their original draw and every queued passenger still gets its final cache check.
 
