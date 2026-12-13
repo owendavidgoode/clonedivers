@@ -259,6 +259,65 @@ int main(void)
     g_role = HF_SESSION_JOINER;
     CHECK(CdKcShouldStripKill(&g, &g_api, MOD, enemy_bot, seaf_a, 2u, 1u, peer, auto_atte, 138.0, mock_is_enemy) == 0);
 
+    /* 11. A sentry hit supports later actorless status damage, but those ticks
+     * cannot renew their own evidence. The 60 s boundary is inclusive. */
+    g_role = HF_SESSION_HOST;
+    CdKcReset(&g);
+    CHECK(CdKcShouldStripDamage(&g, &g_api, MOD, enemy_bot, 0u, 0u, sentry, g_player_avatar, peer, auto_atte, 140.0, mock_is_enemy) == 0);
+    CHECK(CdKcShouldStripDamage(&g, &g_api, MOD, enemy_bot, 2u, 4u, 0u, UINT32_MAX, peer, auto_atte, 170.0, mock_is_enemy) == 0);
+    CHECK(CdKcShouldStripDamage(&g, &g_api, MOD, enemy_bot, 2u, 4u, 0x7FFFu, 0u, peer, auto_atte, 200.0, mock_is_enemy) == 0);
+    CHECK(CdKcShouldStripKill(&g, &g_api, MOD, enemy_bot, UINT32_MAX, 2u, 4u, peer, auto_atte, 200.0, mock_is_enemy) == 0);
+    CHECK(CdKcShouldStripKill(&g, &g_api, MOD, enemy_bot, UINT32_MAX, 2u, 4u, peer, auto_atte, 200.125, mock_is_enemy) == 1);
+    CHECK(CdKcShouldStripDamage(&g, &g_api, MOD, enemy_bot, 2u, 4u, 0u, 0u, peer, auto_atte, 201.0, mock_is_enemy) == 1);
+    CHECK(CdKcShouldStripDamage(&g, &g_api, MOD, enemy_bot, 0u, 0u, sentry, 0u, peer, auto_atte, 202.0, mock_is_enemy) == 0);
+    CHECK(CdKcShouldStripKill(&g, &g_api, MOD, enemy_bot, UINT32_MAX, 2u, 4u, peer, auto_atte, 250.0, mock_is_enemy) == 0);
+    CHECK(CdKcShouldStripKill(&g, &g_api, MOD, enemy_bot, seaf_a, 2u, 4u, peer, auto_atte, 251.0, mock_is_enemy) == 1);
+    CHECK(CdKcShouldStripKill(&g, &g_api, MOD, enemy_bot, sentry, 0u, 0u, peer, auto_atte, 300.0, mock_is_enemy) == 0);
+
+    /* 12. A matching hazard within 25 s still establishes per-target credit.
+     * Ticks after that window alone cannot extend it or credit a different target. */
+    CdKcObserveExplosion(&g, &g_api, MOD, sentry, g_player_avatar, peer, auto_atte, 301.0, mock_is_enemy);
+    CHECK(CdKcShouldStripDamage(&g, &g_api, MOD, enemy_hulk, 2u, 1u, 0u, 0u, peer, auto_atte, 326.0, mock_is_enemy) == 0);
+    CHECK(CdKcShouldStripDamage(&g, &g_api, MOD, enemy_bot, 2u, 1u, 0u, 0u, peer, auto_atte, 326.125, mock_is_enemy) == 1);
+    CHECK(CdKcShouldStripDamage(&g, &g_api, MOD, enemy_hulk, 2u, 1u, 0u, 0u, peer, auto_atte, 360.0, mock_is_enemy) == 0);
+    CHECK(CdKcShouldStripKill(&g, &g_api, MOD, enemy_hulk, 0u, 2u, 1u, peer, auto_atte, 386.0, mock_is_enemy) == 0);
+    CHECK(CdKcShouldStripKill(&g, &g_api, MOD, enemy_hulk, 0u, 2u, 1u, peer, auto_atte, 386.125, mock_is_enemy) == 1);
+
+    /* 13. A different resource reusing a known ID must not inherit credit.
+     * Duplicate and incomplete spawn notifications are not proof of reuse. */
+    CdKcReset(&g);
+    int target_slot = add_ent(7001u, 0x29F970914108302DULL, 0, 0, 2u, 0);
+    int source_slot = add_ent(7002u, 0x75F7E96AF7DCD303ULL, 0, 0, 1u, 0);
+    rebuild_tables();
+    CdKcOnSpawn(&g, &g_api, MOD, 7001u, g_resources[target_slot], mock_is_enemy);
+    CdKcOnSpawn(&g, &g_api, MOD, 7002u, g_resources[source_slot], mock_is_enemy);
+    CHECK(CdKcShouldStripKill(&g, &g_api, MOD, 7001u, 7002u, 0u, 0u, peer, auto_atte, 400.0, mock_is_enemy) == 1);
+    CHECK(CdKcShouldStripDamage(&g, &g_api, MOD, 7001u, 0u, 0u, sentry, g_player_avatar, peer, auto_atte, 400.0, mock_is_enemy) == 0);
+    CdKcRecordPlayerHit(&g, enemy_bot, 400.0);
+    CdKcOnSpawn(&g, &g_api, MOD, 7001u, g_resources[target_slot], mock_is_enemy);
+    CdKcOnSpawn(&g, &g_api, MOD, 7001u, 0ULL, mock_is_enemy);
+    CHECK(CdKcTargetPlayerDamaged(&g, 7001u, 401.0));
+    g_resources[target_slot] = 0x137988CEA16458F7ULL;
+    g_resources[source_slot] = 0x9988776655443322ULL;
+    rebuild_tables();
+    CdKcOnSpawn(&g, &g_api, MOD, 7001u, g_resources[target_slot], mock_is_enemy);
+    CdKcOnSpawn(&g, &g_api, MOD, 7002u, g_resources[source_slot], mock_is_enemy);
+    CHECK(CdKcShouldStripKill(&g, &g_api, MOD, 7001u, 0u, 2u, 4u, peer, auto_atte, 402.0, mock_is_enemy) == 1);
+    CHECK(CdKcTargetPlayerDamaged(&g, enemy_bot, 402.0));
+    CHECK(CdKcShouldStripKill(&g, &g_api, MOD, 7001u, 7002u, 0u, 0u, peer, auto_atte, 402.0, mock_is_enemy) == 0);
+    CHECK(CdKcResolveResource(&g, &g_api, MOD, 7002u) == g_resources[source_slot]);
+    CHECK(CdKcResolveResource(&g, &g_api, MOD, 7001u) == g_resources[target_slot]);
+    g_wielders[player_gun_idx] = g_player_avatar;
+    CdKcOnSpawn(&g, &g_api, MOD, player_gun, g_resources[player_gun_idx], mock_is_enemy);
+    CHECK(CdKcClassifyEntity(&g, &g_api, MOD, player_gun, auto_atte, mock_is_enemy) == 1);
+    g_wielders[player_gun_idx] = 0u;
+    CdKcOnSpawn(&g, &g_api, MOD, player_gun, g_resources[player_gun_idx], mock_is_enemy);
+    CHECK(CdKcClassifyEntity(&g, &g_api, MOD, player_gun, auto_atte, mock_is_enemy) == 1);
+    g_resources[player_gun_idx] = 0x9988776655443322ULL;
+    rebuild_tables();
+    CdKcOnSpawn(&g, &g_api, MOD, player_gun, g_resources[player_gun_idx], mock_is_enemy);
+    CHECK(CdKcClassifyEntity(&g, &g_api, MOD, player_gun, auto_atte, mock_is_enemy) == 0);
+
     printf("KILL_CREDIT_GUARD_PASS %u checks; SEAF/Traitor/DoT/ATTE/Player-retention verified\n", checks);
     return 0;
 }

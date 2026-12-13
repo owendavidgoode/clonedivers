@@ -124,7 +124,19 @@ static inline CdKcSpawnEntry* CdKcUpsertSpawn(CdKillCreditGuard* g, uint32_t ent
     if (!g || !entity || entity == UINT32_MAX || entity == 0x7FFFu) return NULL;
     CdKcSpawnEntry* existing = CdKcFindSpawn(g, entity);
     if (existing) {
-        if (resource && !existing->resource) existing->resource = resource;
+        if (resource && existing->resource && resource != existing->resource) {
+            /* A different known resource is a replacement. Its predecessor's
+             * wielder and hit history cannot identify the new actor. */
+            existing->player_wielded = 0u;
+            existing->npc_or_enemy = 0u;
+            for (unsigned i = 0; i < CD_KC_DAMAGE_SLOTS; ++i) {
+                if (g->player_hits[i].target == entity) {
+                    g->player_hits[i].target = 0u;
+                    break;
+                }
+            }
+        }
+        if (resource) existing->resource = resource;
         existing->seq = ++g->spawn_seq;
         return existing;
     }
@@ -375,10 +387,13 @@ static inline int CdKcShouldStripDamage(CdKillCreditGuard* g, const HfApi* api, 
         int hazard_ok = (element == 1u || element == 5u) &&
                         now_age >= g->last_player_hazard_age &&
                         (now_age - g->last_player_hazard_age) <= CD_KC_PLAYER_HAZARD_WINDOW_S;
-        if (CdKcTargetPlayerDamaged(g, target, now_age) || hazard_ok) {
+        /* A recent hazard may establish credit. An actorless tick supported
+         * only by earlier damage cannot restart that damage's 60 s window. */
+        if (hazard_ok) {
             CdKcRecordPlayerHit(g, target, now_age);
             return 0;
         }
+        if (CdKcTargetPlayerDamaged(g, target, now_age)) return 0;
         ++g->stripped_damage;
         return 1;
     }
