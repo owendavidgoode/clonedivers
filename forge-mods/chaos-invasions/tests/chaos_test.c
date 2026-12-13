@@ -4760,6 +4760,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         for (unsigned result = 0; result < sizeof unconfirmed_results / sizeof unconfirmed_results[0]; ++result) {
             uint32_t old_salvos = g_ultrakill.atte_salvos_total;
             unsigned old_calls = g_mock_proj_calls;
+            OwnershipColdPackages();
             g_mock_proj_result = unconfirmed_results[result];
             g_atte.fire_cd_s = 0.0f;
             ServiceAutonomousAtteWalker((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe,
@@ -4780,6 +4781,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         g_air_runs.strafe_start[1] = 200.0f;
         g_air_runs.strafe_start[2] = 10.0f;
         g_air_runs.strafe_dir[1] = 1.0f;
+        OwnershipColdPackages();
         g_mock_proj_result = HF_ACT_WAITING;
         unsigned before_wait = g_mock_proj_calls;
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 12, salvo_players, 1, 0.1f);
@@ -4792,6 +4794,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         g_air_runs.strafe_burst_rem = 1;
         g_air_runs.strafe_step_idx = 0;
         g_air_runs.strafe_age_s = 0.0f;
+        OwnershipColdPackages();
         g_mock_proj_result = HF_ACT_WAITING;
         unsigned before_stall = g_mock_proj_calls;
         for (int i = 0; i < 60; ++i)
@@ -4818,6 +4821,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
             }
             g_ultrakill.salvo_budget_tokens = 3.0f;
             g_ultrakill.salvos_fired_total = 0;
+            OwnershipColdPackages();
             g_mock_proj_result = projectile_results[result];
             unsigned old_calls = g_mock_proj_calls;
             ServiceVirtualBattalions((uintptr_t)g_arena_game, CHAOS_BOTS, 12, salvo_players, 1, 0.1f);
@@ -6293,6 +6297,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         g_air_runs.strafe_step_idx = 2;
         g_air_runs.strafe_age_s = g_air_runs.strafe_step_cd_s = 0.0f;
         g_air_runs.strafe_wait_logged = 0;
+        OwnershipColdPackages();
         g_mock_explosion_waits = 2;
         unsigned waiting_before = air_payload_wait_logs, ok_before = air_payload_ok_logs;
         ServiceTacticalAirRuns((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,12,live_players,1,.1f);
@@ -6308,6 +6313,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         g_air_runs.strafe_burst_rem = 1; g_air_runs.strafe_step_idx = 2;
         g_air_runs.strafe_age_s = g_air_runs.strafe_step_cd_s = 0.0f;
         g_air_runs.strafe_wait_logged = 0;
+        OwnershipColdPackages();
         g_mock_explosion_waits = -1;
         waiting_before = air_payload_wait_logs;
         unsigned expired_before = air_payload_expired_logs, attempts_before = g_mock_explosion_calls;
@@ -6497,6 +6503,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
             rd->impact[0]=180;rd->impact[1]=280;rd->impact[2]=10;
             unsigned prior_impacts=g_mock_explosion_calls;
             unsigned prior_bolts=g_recent_proj_count;
+            OwnershipColdPackages();
             g_mock_proj_result=failure==0?0:HF_ACT_WAITING;
             if(failure==2)api->spawn_projectile=NULL;
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,0.1f);

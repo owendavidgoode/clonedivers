@@ -25,6 +25,10 @@ static void OwnershipBuild(void){
 }
 static uintptr_t MockGlobal(HfMod* mod,const char* name){(void)mod;if(!strcmp(name,"LocalUser"))return g_arena_game?(uintptr_t)(g_arena_game+CHAOS_LOCAL_USER_RVA):0;if(!strcmp(name,"EngineEntityIndex")||!strcmp(name,"HealthManager"))OwnershipBuild();const char* names[]={"EngineEntityIndex","HealthManager","WieldableManager","TagManager","FactionManager","PlayerManager","ProjectileSystem","ExplosionQueue"};for(unsigned i=0;i<8;i++)if(!strcmp(name,names[i]))return(uintptr_t)&own_cells[i];return 0;}
 static int OwnershipLive(HfMod* m,HfRef target,const HfField* field,HfLiveValue* v){(void)m;v->now.type=HF_TYPE_U32;v->now.number=!strcmp(field->component,"ProjectileSettings")?(double)target:450.;return HF_APPLIES_NOW;}
+/* HellForge holds a confirmed package for the session. A simulated
+ * loading or failed package is a new cold scenario, independent of the
+ * preceding positive case. Leave the checks and the provider intact. */
+static void OwnershipColdPackages(void) { g_auto_packages.resident = 0; }
 static int OwnershipLoadPackage(HfMod* m,uint64_t pkg){if(pkg==CHAOS_PKG_G3_SMOKE)return MockLoadPackage(m,pkg);for(unsigned i=0;i<sizeof ca_payloads/sizeof ca_payloads[0];i++)for(unsigned j=0;j<ca_payloads[i].count;j++)if(ca_payloads[i].packages[j]==pkg){if(ca_payloads[i].kind==1){if(g_mock_proj_result==0)return 0;if(g_mock_proj_result==HF_ACT_WAITING||g_mock_proj_result==HF_ACT_QUEUED)return HF_PACKAGE_LOADING;}else if(g_mock_explosion_waits){if(g_mock_explosion_waits>0)--g_mock_explosion_waits;return HF_PACKAGE_LOADING;}}return HF_PACKAGE_RESIDENT;}
 static uint64_t OwnershipCredit(void* unused,uint32_t e){CHECK(!unused&&e&&e!=UINT32_MAX);return 0;}
 static void OwnershipFire(void* sys,uint32_t type,const float* p,const float* d,uint32_t e,uint32_t z,uint64_t z2){CHECK(sys==&own_projectiles&&e&&e!=UINT32_MAX&&!z&&!z2);(void)MockSpawnProjectile(NULL,type,p,d);}

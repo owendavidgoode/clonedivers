@@ -30,6 +30,7 @@
             CHECK(!memcmp(g_auto_sources,original,sizeof original));
             unsigned marker=g_air_runs.marker_serial;
             if(scenario==0)g_mock_auth_deny_entity=60000;
+            OwnershipColdPackages();
             if(scenario==1)g_mock_proj_result=0;
             if(scenario==2)g_mock_proj_result=HF_ACT_WAITING;
             g_air_runs.strafe_step_cd_s=0.095f;
