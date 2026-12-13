@@ -409,7 +409,7 @@ static char air_sorties_path[2048], air_receipt_path[2048];
 static uint32_t g_air_sortie_seq = 0u;
 static ChaosPillarRingState g_pillar_ring;
 static int g_air_sorties_file_dirty = 0;
-static unsigned g_air_cancel_retries;
+static unsigned g_air_cancel_retries, g_air_clear_retries;
 static float g_recent_frame_dt = 0.016f;
 static float g_client_aux_time_s = 0.0f;
 static int g_client_host_empire_mode = -1;
@@ -7869,7 +7869,7 @@ static float ChaosSortieDuration(int kind)
 }
 
 /* One atomic visual stream. Lua derives the marker from the spline midpoint minus low_alt. */
-static int ChaosWriteAirSortiesState(unsigned mission_state)
+static int ChaosTryWriteAirSortiesState(unsigned mission_state)
 {
     if (!air_sorties_path[0]) return 0;
     if (mission_state == 0u && !g_air_sorties_file_dirty) return 1;
@@ -7901,9 +7901,19 @@ static int ChaosWriteAirSortiesState(unsigned mission_state)
         DeleteFileA(tmp_path);
         return 0;
     }
-    g_air_cancel_retries=0;
+    g_air_cancel_retries=g_air_clear_retries=0;
     g_air_sorties_file_dirty = (mission_state == HF_STATE_MISSION) ? 1 : 0;
     return 1;
+}
+
+/* Lua uses the process token across worlds. A reader can temporarily deny
+ * replacement at a boundary. Retry only the empty state, even on the ship.
+ * Any successful publication above supersedes this obligation. */
+static int ChaosWriteAirSortiesState(unsigned mission_state)
+{
+    int ok=ChaosTryWriteAirSortiesState(mission_state);
+    if(!mission_state && !ok && g_air_sorties_file_dirty)g_air_clear_retries=4;
+    return ok;
 }
 
 /* A cancellation replaces only its own command in the bounded stream.
@@ -10238,6 +10248,11 @@ static void Tick(HfMod* mod, float dt, void* user)
     (void)mod; (void)user;
     if (package_request_active || !ReadyPhase() || Killed() || !isfinite(dt) || dt < 0.0f || dt > 5.0f) return;
     g_recent_frame_dt = dt;
+    if(g_air_clear_retries){
+        --g_air_clear_retries;
+        if(!ChaosTryWriteAirSortiesState(0u) && !g_air_clear_retries)
+            hf->log(self,"CHAOS_VISUAL_RETIRE: clear_failed retries=4");
+    }
 
     unsigned now = hf->game_state(self);
     unsigned host = (unsigned)Host();
@@ -10698,6 +10713,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     air_sorties_path[0] = 0;
     g_air_sortie_seq = 0u;
     g_air_sorties_file_dirty = 0;
+    g_air_clear_retries = 0;
     g_recent_frame_dt = 0.016f;
     g_client_aux_time_s = 0.0f;
     g_client_host_empire_mode = -1;

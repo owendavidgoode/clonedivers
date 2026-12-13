@@ -7610,6 +7610,54 @@ static void TestD12CargoDebtDecay49(void)
 #include "d12_host_cardinality42_test.inc"
 #include "factory_mode_test.inc"
 
+static void TestAirRetireAfterBusyStream(void)
+{
+    /* Simulate a reader temporarily denying atomic replacement at exit. */
+    unsigned calls=g_mock_beacon_calls, strat=g_mock_strat_count;
+    const float pos[3]={100,200,10}, dir[2]={1,0};
+    char want[96], got[512]={0};
+    CHECK(state==HF_STATE_MISSION && game_state==HF_STATE_MISSION);
+    CHECK(ChaosDispatchLuaAirSortie(CHAOS_SORTIE_ARC170,pos,dir,NULL,NULL,NULL));
+    HANDLE reader=CreateFileA(air_sorties_path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
+    CHECK(reader!=INVALID_HANDLE_VALUE);
+    game_state=HF_STATE_SHIP;
+    Tick(self,.016f,NULL);
+    CHECK(state==HF_STATE_SHIP && !g_air_runs.sortie_ring_count && g_air_sorties_file_dirty);
+    CHECK(CloseHandle(reader));
+    Tick(self,.016f,NULL);
+    FILE* sf=fopen(air_sorties_path,"rb");CHECK(sf!=NULL);
+    CHECK(fread(got,1,sizeof got-1,sf)>0);fclose(sf);
+    snprintf(want,sizeof want,"session=%lu\nstate=0\n",token);
+    CHECK(strcmp(got,want)==0);
+    CHECK(!g_air_sorties_file_dirty && !g_air_cancel_retries);
+    /* A new stream after a boundary supersedes a failed clear. */
+    state=game_state=HF_STATE_MISSION;
+    CHECK(ChaosDispatchLuaAirSortie(CHAOS_SORTIE_ARC170,pos,dir,NULL,NULL,NULL));
+    reader=CreateFileA(air_sorties_path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
+    CHECK(reader!=INVALID_HANDLE_VALUE);
+    ResetMissionState();
+    CHECK(CloseHandle(reader));
+    CHECK(ChaosDispatchLuaAirSortie(CHAOS_SORTIE_VULTURE,pos,dir,NULL,NULL,NULL));
+    Tick(self,.016f,NULL);
+    sf=fopen(air_sorties_path,"rb");CHECK(sf!=NULL);
+    memset(got,0,sizeof got);
+    CHECK(fread(got,1,sizeof got-1,sf)>0);fclose(sf);
+    snprintf(want,sizeof want,"session=%lu\nstate=4\ns=%u,",token,g_air_sortie_seq);
+    CHECK(strncmp(got,want,strlen(want))==0);
+    /* A permanent denial has a finite retry budget. */
+    reader=CreateFileA(air_sorties_path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,0,NULL);
+    CHECK(reader!=INVALID_HANDLE_VALUE);
+    game_state=HF_STATE_SHIP;
+    Tick(self,.016f,NULL);
+    for(int i=0;i<4;++i)Tick(self,.016f,NULL);
+    CHECK(CloseHandle(reader));
+    Tick(self,.016f,NULL);
+    CHECK(g_air_sorties_file_dirty);
+    ResetMissionState();
+    CHECK(!g_air_sorties_file_dirty);
+    CHECK(g_mock_beacon_calls==calls && g_mock_strat_count==strat);
+}
+
 static void TestRespawnAirDirectOnly(HfApi* api) {
     InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT,12u);
     ResetMockCountersAndModState();
@@ -7670,6 +7718,7 @@ static void TestRespawnAirDirectOnly(HfApi* api) {
         /* Leave/reenter reset uses actual mission reset, never timer extension. */
         game_state=HF_STATE_SHIP;ResetMissionState();CHECK(!g_d12_ground_grace.avatar && !g_d12_ground_grace.ready && g_d12_ground_grace.until==0);
         game_state=HF_STATE_MISSION;config.enabled=1;config.grace=7;clock_state.age=0;ChaosUpdateD12GroundGrace((uintptr_t)g_arena_game,&avatar,1);CHECK(g_d12_ground_grace.avatar==avatar && g_d12_ground_grace.until==30);
+        TestAirRetireAfterBusyStream();
         printf("PASS %u new actual-air-service respawn-grace assertions\n",checks-before_checks);return;
 }
 
