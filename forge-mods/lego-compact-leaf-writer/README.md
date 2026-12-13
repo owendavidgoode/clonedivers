@@ -1,4 +1,6 @@
-# LEGO Compact Leaf Writer 0.2.10
+# LEGO Compact Leaf Writer 0.2.11
+
+When a solo session provides no local peer ID, the helmet fit now follows a change to the player’s local flag. It stops when the flag clears and resumes when the owner is confirmed again. A known peer ID still takes precedence.
 
 Visual-only per-player mod for HellForge SDK 16 or later and game build 25480438. The original 79 compact garment routes, Brawny and Lean body variants and wielded P-19 hand placement remain supported. No change to equipment selection, game stats, profiles or shared animation poses.
 
