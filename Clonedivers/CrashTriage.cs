@@ -639,13 +639,22 @@ public static class CrashTriage
 
     internal static IReadOnlyList<string> ReadBoundedEngineLogTail(string sessionDir)
     {
-        try
-        {
-            var candidates = FindEngineLogCandidates(sessionDir);
-            if (candidates.Count == 0) return [];
+        var lines = new List<string>();
+        AnyEngineLogLine(sessionDir, line => { lines.Add(line); return false; });
+        return lines;
+    }
 
-            var lines = new List<string>();
-            foreach (var file in candidates.TakeLast(2))
+    // A console can still be rotating after exit. A sharing failure must not
+    // suppress an independent sibling or expand the two-file selection.
+    internal static bool AnyEngineLogLine(string sessionDir, Func<string, bool> matches)
+    {
+        IReadOnlyList<string> candidates;
+        try { candidates = FindEngineLogCandidates(sessionDir); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
+
+        foreach (var file in candidates.TakeLast(2))
+        {
+            try
             {
                 FileSafety.RejectLink(file);
                 using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -655,16 +664,12 @@ public static class CrashTriage
                 if (start > 0) _ = reader.ReadLine();
                 while (reader.ReadLine() is { } line)
                 {
-                    if (!string.IsNullOrWhiteSpace(line))
-                        lines.Add(line);
+                    if (!string.IsNullOrWhiteSpace(line) && matches(line)) return true;
                 }
             }
-            return lines;
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            return [];
-        }
+        return false;
     }
 
     static IReadOnlyList<string> ExtractRelevantLines(IReadOnlyList<string> allLines, int maxLines = 8)

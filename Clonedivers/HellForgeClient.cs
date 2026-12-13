@@ -604,20 +604,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                     return true;
                 }
             }
-            foreach (var file in CrashTriage.FindEngineLogCandidates(sessionDir).TakeLast(2))
-            {
-                FileSafety.RejectLink(file);
-                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var start = Math.Max(0L, stream.Length - CrashTriage.MaxLogTailBytes);
-                stream.Position = start;
-                using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-                if (start > 0) _ = reader.ReadLine();
-                while (reader.ReadLine() is { } line)
-                {
-                    if (CrashTriage.HasEngineCrashLine(line))
-                        return true;
-                }
-            }
+            return CrashTriage.AnyEngineLogLine(sessionDir, CrashTriage.HasEngineCrashLine);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         return false;
