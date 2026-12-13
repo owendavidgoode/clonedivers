@@ -1658,15 +1658,31 @@ static void TestPhysicalOutpostAndTelemetry53(void)
 enum FitCase {
     FIT_AUTO, FIT_ORDER, FIT_TIMER, FIT_VARIETY, FIT_PAIR, FIT_WORLD, FIT_BOT, FIT_PRESET,
     FIT_BLOCKED, FIT_TRACKER, FIT_QUOTA, FIT_COOLDOWN, FIT_MIXED, FIT_STOCK, FIT_QUEUE, FIT_DEBT, FIT_MISSING,
-    FIT_EPOCH, FIT_HOST, FIT_PEER, FIT_ROOM, FIT_RATIO, FIT_BUSY
+    FIT_RECENT, FIT_EDGE, FIT_RESET, FIT_HEAVY_ONLY,
+    FIT_EPOCH, FIT_HOST, FIT_PEER, FIT_ROOM, FIT_RATIO, FIT_BUSY,
+    FIT_SHORT, FIT_STALE, FIT_STAGGER, FIT_NOROOM, FIT_RECOVER, FIT_LOST, FIT_CACHE, FIT_LATE, FIT_LATE_STOCK, FIT_LATE_EPOCH
 };
 static int fit_change;
+static unsigned fit_lookups;
+static const uint8_t* FitMountTable(uint64_t unit)
+{
+    ++fit_lookups;
+    if (fit_change==FIT_LOST && fit_lookups>6) return NULL;
+    if (fit_change==FIT_LATE && fit_lookups>(config.mission_budget==16 ? 16u : 18u)) return NULL;
+    if (fit_change==FIT_LATE_EPOCH && fit_lookups==19) ++g_mission_epoch;
+    return MockMountTable53(unit);
+}
 static float* ChangeFitAnchor(void* em, float out[3], const float in[3], int radius)
 {
     if (fit_change==FIT_EPOCH) ++g_mission_epoch;
     if (fit_change==FIT_HOST) role=HF_SESSION_HOST;
     if (fit_change==FIT_PEER) g_coop_seen_in_mission=1;
     if (fit_change==FIT_ROOM) config.mission_budget=19;
+    if (fit_change==FIT_SHORT) config.mission_budget=13;
+    if (fit_change==FIT_RECOVER) config.mission_budget=20;
+    if (fit_change==FIT_STALE) g_last_faction_diegetic_age[CHAOS_SQUIDS]=clock_state.age;
+    if (fit_change==FIT_STAGGER) g_last_chaos_transport_age=clock_state.age;
+    if (fit_change==FIT_NOROOM) Ratio41View(80,37,0);
     if (fit_change==FIT_RATIO) Ratio41View(80,35,0);
     if (fit_change==FIT_BUSY) WriteU32((uintptr_t)em+0x918u,6u);
     return MockProjectAnchor(em,out,in,radius);
@@ -1676,19 +1692,28 @@ static void TestSingleWarpFit(void)
 {
     const HfApi* saved=hf;
     static const struct { int kind, room, count, ships, mounted, queued; } cases[]={
-        {FIT_AUTO,19,12,0,0,0}, {FIT_AUTO,20,6,1,6,0}, {FIT_AUTO,20,4,1,4,0},
+        {FIT_RECENT,19,12,0,0,0}, {FIT_AUTO,20,6,1,6,0}, {FIT_AUTO,20,4,1,4,0},
         {FIT_AUTO,32,10,0,0,0}, {FIT_AUTO,32,11,0,0,0}, {FIT_AUTO,40,12,2,12,0},
         {FIT_AUTO,50,18,2,12,6}, {FIT_ORDER,32,12}, {FIT_TIMER,32,12}, {FIT_PAIR,32,12},
         {FIT_VARIETY,32,12,1,4,12},
         {FIT_WORLD,32,12}, {FIT_BOT,32,12}, {FIT_PRESET,32,12}, {FIT_BLOCKED,32,12},
-        {FIT_TRACKER,32,12}, {FIT_QUOTA,32,12}, {FIT_COOLDOWN,32,12}, {FIT_MIXED,32,12},
+        {FIT_TRACKER,32,12}, {FIT_QUOTA,32,12}, {FIT_COOLDOWN,32,12}, {FIT_MIXED,32,12,1,6,0},
         {FIT_QUEUE,32,12}, {FIT_DEBT,32,12}, {FIT_MISSING,32,12}, {FIT_BUSY,32,12},
         {FIT_EPOCH,32,12}, {FIT_HOST,32,12}, {FIT_PEER,32,12}, {FIT_ROOM,32,12},
         {FIT_RATIO,32,12}, {FIT_STOCK,32,12,1,6,0}, {FIT_AUTO,32,12,1,6,0}, {FIT_AUTO,20,12,1,6,0},
-        {FIT_AUTO,39,18,1,6,0}
+        {FIT_AUTO,39,18,1,6,0},
+        {FIT_AUTO,13,12}, {FIT_AUTO,14,12,1,4}, {FIT_AUTO,19,18,1,4}, {FIT_AUTO,16,11},
+        {FIT_MIXED,16,12,1,4}, {FIT_STOCK,16,12,1,4}, {FIT_EDGE,16,12,1,4}, {FIT_RESET,16,12},
+        {FIT_ORDER,16,12}, {FIT_TIMER,16,12}, {FIT_PAIR,16,12}, {FIT_WORLD,16,12}, {FIT_PRESET,16,12},
+        {FIT_HEAVY_ONLY,16,12}, {FIT_BLOCKED,16,12}, {FIT_COOLDOWN,16,12}, {FIT_MISSING,16,12},
+        {FIT_EPOCH,16,12}, {FIT_HOST,16,12}, {FIT_PEER,16,12}, {FIT_SHORT,16,12}, {FIT_BUSY,16,12},
+        {FIT_LATE,32,12}, {FIT_LATE_STOCK,32,12,0,0,12}, {FIT_LATE_EPOCH,32,12},
+        {FIT_LATE,16,12,0,0,12},
+        {FIT_LOST,32,12}, {FIT_RECOVER,16,12}, {FIT_LOST,16,12}, {FIT_CACHE,16,12},
+        {FIT_NOROOM,16,12}, {FIT_STALE,16,12}, {FIT_STAGGER,16,12}
     };
     int mismatches=0;
-    uint32_t single_draw=0;
+    uint32_t single_draw=0, dry_draw=0;
     for (unsigned i=0; i<sizeof cases/sizeof cases[0]; ++i) {
         D12Setup38(80);
         uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
@@ -1708,6 +1733,9 @@ static void TestSingleWarpFit(void)
         g_last_faction_diegetic_age[f]=-1000.0;
         Ratio41View(g_native_faction==0?80:0,g_native_faction==1?80:0,g_native_faction==2?80:0);
         config.mission_budget=cases[i].room;
+        if (k==FIT_RECENT) g_last_faction_diegetic_age[f]=clock_state.age-14.99;
+        if (k==FIT_EDGE) g_last_faction_diegetic_age[f]=clock_state.age-15.0;
+        if (k==FIT_RESET) g_last_faction_diegetic_age[f]=clock_state.age+1.0;
         if (k==FIT_BLOCKED) g_owned_alias.ambiguous=1;
         if (k==FIT_TRACKER) g_tracker.reserved[0]=-1;
         if (k==FIT_QUOTA) g_owned_alias.death_count=CD_ALIAS_DEATH_LIMIT;
@@ -1723,10 +1751,24 @@ static void TestSingleWarpFit(void)
         fit_change=k;
         /* Full roster seeds 1 and 7 yield mixed and all-mountable draws.
          * The other controls isolate capacity using ordinary light rows. */
-        g_prng_state=k==FIT_STOCK ? 7u : 1u;
+        g_prng_state=(k==FIT_STOCK || k==FIT_LATE_STOCK) ? 7u : 1u;
         g_test_ship_meta=MockShipMeta53;
-        g_test_mount_table=MockMountTable53;
-        if (k!=FIT_STOCK && k!=FIT_MIXED)
+        fit_lookups=0;
+        g_test_mount_table=FitMountTable;
+        uint64_t table[64]={0};
+        if (k==FIT_CACHE || k==FIT_LATE_STOCK) {
+            for (unsigned j=0;j<56;++j) table[j]=0x10000u+j;
+            table[0]=CHAOS_ENTITY_WARPSHIP;
+            g_test_enemy_cache64=table;
+        }
+        if (k>=FIT_LATE) {
+            SeedEntityWithTransform53(4u,6202u,0x7DF314C744F0D935ULL,245,200,10);
+            g_em_snap.valid=0;
+            ChaosRefreshEmSnapshot(game,clock_state.age);
+        }
+        if (k==FIT_HEAVY_ONLY)
+            for (int r=0;r<6;++r) g_rosters[f][r].valid=0;
+        if (k!=FIT_STOCK && k!=FIT_MIXED && k!=FIT_HEAVY_ONLY && k<FIT_LATE)
             for (int r=6;r<CHAOS_CURATED_PER_FACTION;++r) g_rosters[f][r].valid=0;
         CdObservedRoom why={0};
         int room=D12MeasuredRoom(game,director,f,&why);
@@ -1737,6 +1779,7 @@ static void TestSingleWarpFit(void)
         int rows[12]={0};
         int n=ChaosDispatchDiegeticPlatoonCore(game,director,f,12,cases[i].count,
             k==FIT_ORDER?rows:NULL,k==FIT_VARIETY,players,NULL,k==FIT_PAIR?2:1,NULL,NULL,1,k==FIT_TIMER);
+        g_test_enemy_cache64=NULL;
         unsigned ships=g_transport_calls-before, troops=g_d12_cargo_troops[f];
         printf("warp case=%u kind=%d room=%d valid=%d want=%d n=%d ships=%u mounted=%u jobs=%u held=%d charged=%u rng=%u\n",
                i,k,room,why.status==CD_P_COMPLETE,cases[i].count,n,ships,troops,g_spawn_queue.count,
@@ -1745,13 +1788,20 @@ static void TestSingleWarpFit(void)
             n!=(k==FIT_VARIETY?0:cases[i].mounted)+cases[i].queued || g_tracker.reserved[f]!=cases[i].mounted ||
             g_d12_mission_issued!=cases[i].mounted || g_d12_cargo_calls[f]!=ships) ++mismatches;
         if (k==FIT_AUTO && cases[i].count==6) single_draw=g_prng_state;
+        if (k==FIT_AUTO && cases[i].count==4) dry_draw=g_prng_state;
         if (k==FIT_MIXED || (k==FIT_AUTO && ships==1 && cases[i].count>=12))
-            mismatches += g_prng_state!=single_draw;
+            mismatches += g_prng_state!=(room<20 ? dry_draw : single_draw);
         if (ships==1) {
+            if (k==FIT_MIXED || k==FIT_STOCK)
+                CHECK(fit_lookups<=CHAOS_CURATED_PER_FACTION+2u*troops);
             if (cases[i].count>=12 && k!=FIT_VARIETY) {
                 CdPressureLane* lane=CdCurrentPressure(CD_P_TRANSPORT,f);
-                CHECK(lane && lane->need_20==1 && !lane->need_40 && lane->admitted_hulls==1);
-                CHECK(lane->issued_hulls==1 && lane->issued_troops==6);
+                CHECK(lane && !lane->need_40 && lane->admitted_hulls==1);
+                CHECK(lane->issued_hulls==1 && lane->issued_troops==troops);
+                if (room<20) {
+                    CHECK(lane->calls==1 && lane->other_need==1 && !lane->need_20 && troops==4);
+                    CHECK(g_d12_cargo_slot_until[f][0]==clock_state.age+60.0);
+                } else CHECK(lane->need_20==1 && troops==6);
             }
             CHECK(g_last_ship==CHAOS_ENTITY_WARPSHIP && g_pending.squad_size==troops);
             CHECK(g_d12_cargo_slot_troops[f][0]==troops && g_d12_cargo_ratio_seen[f]==troops);

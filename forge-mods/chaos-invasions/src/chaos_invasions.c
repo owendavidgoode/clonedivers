@@ -2724,7 +2724,8 @@ static unsigned ChaosD12AvailableRows(int faction, int diff)
     return ChaosD12AvailableRowsEx(faction,diff,NULL);
 }
 
-static void PickRoleArrayAndRowsMasked(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn, unsigned available, int* ordinary)
+static int PickRoleArrayAndRowsEligible(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn, unsigned available, int* ordinary,
+                                       unsigned mount, int* exact)
 {
     int avail[CHAOS_CURATED_PER_FACTION], n_avail = 0;
     int weighted[CHAOS_CURATED_PER_FACTION], n_weighted = 0;
@@ -2784,7 +2785,19 @@ static void PickRoleArrayAndRowsMasked(int faction, int diff, int count, uint32_
          * among eligible private tickets only. Leave the two specially
          * budgeted original variants on their existing selection path. */
         uint32_t roll = eligible_n > 0 ? NextRand() : 0u;
-        int slot = eligible_n > 0 ? eligible[roll % (uint32_t)eligible_n] : 0;
+        int ticket = eligible_n > 0 ? (int)(roll % (uint32_t)eligible_n) : 0;
+        /* One roll per seat. Keep every mountable ticket at its old index.
+         * Only unserviceable indices share the remaining weighted pool.
+         * Heavy limits still follow the actual row chosen for this seat. */
+        if (mount && (!eligible_n || !(mount & (1u<<eligible[ticket])))) {
+            int n=0;
+            for (int j=0; j<eligible_n; ++j)
+                if (mount & (1u<<eligible[j])) eligible[n++]=eligible[j];
+            if (!n || !exact) return 0;
+            ticket=(int)((roll/(uint32_t)eligible_n) % (uint32_t)n);
+            *exact=1;
+        }
+        int slot = eligible_n > 0 ? eligible[ticket] : 0;
         if (ordinary) ordinary[i]=slot;
         if (slot >= 6) heavy_used = 1; /* The original draw controls the six-ticket batch. */
         if (available && eligible_n && !(available & (1u << slot)) &&
@@ -2802,6 +2815,13 @@ static void PickRoleArrayAndRowsMasked(int faction, int diff, int count, uint32_
         row_idx_out[i] = slot;
         roles_out[i] = pool_n > 0 ? g_rosters[faction][slot].role_id : 0u;
     }
+    return 1;
+}
+
+static void PickRoleArrayAndRowsMasked(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn, unsigned available, int* ordinary)
+{
+    (void)PickRoleArrayAndRowsEligible(faction,diff,count,roles_out,row_idx_out,allow_heavy,direct_row_spawn,
+                                       available,ordinary,0u,NULL);
 }
 
 static void PickRoleArrayAndRowsForDelivery(int faction, int diff, int count, uint32_t roles_out[6], int row_idx_out[6], int allow_heavy, int direct_row_spawn)
@@ -4372,6 +4392,14 @@ static int ChaosFillSpareEscort(uintptr_t gbase, uintptr_t director, int faction
     return queued;
 }
 
+/* A clock rollback is not evidence of a dry spell for a new hull. */
+static int ChaosDryWarpWindow(void)
+{
+    const double last = g_last_faction_diegetic_age[CHAOS_SQUIDS];
+    return isfinite(clock_state.age) && clock_state.age >= 0.0 &&
+           (last == -1000.0 || (last >= 0.0 && clock_state.age-last >= CHAOS_DIEGETIC_DRY_SPELL_S));
+}
+
 static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                                             int faction, int diff, int requested_count,
                                             const int* explicit_rows, uint8_t native_variety,
@@ -4654,7 +4682,8 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         }
     }
 
-    int fit_one_warp = 0;
+    int fit_warp_seats = 0;
+    const double previous_transport = g_last_chaos_transport_age;
     if (observe_owned && can_transport) {
         int want_ships = (!native_variety && peek_sq >= 10 && q_transports + 1u < max_q_transports) ? 2 : 1;
         const int requested=want_ships;
@@ -4674,13 +4703,15 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             const int remaining=D12MeasuredRoom(gbase,director,faction,&why);
             /* Size only a fresh solo Bot-world surge. Keep the original fallback
              * request intact and never spend partial room on a new formation. */
-            if (remaining<required && remaining>=3*6+2 && why.status==CD_P_COMPLETE &&
+            if (remaining<required && why.status==CD_P_COMPLETE &&
+                (remaining>=3*6+2 || (remaining>=3*CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH+2 &&
+                 first_mountable_row<6 && ChaosDryWarpWindow())) &&
                 want_ships==2 && est_troops==12 && !extra_escort && !has_remote_peers &&
                 faction==CHAOS_SQUIDS && g_native_faction==CHAOS_BOTS &&
                 ChaosSpareEscortScope(gbase,faction,surge_epoch)) {
-                fit_one_warp=1;
+                fit_warp_seats = remaining>=3*6+2 ? 6 : CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
                 want_ships=1;
-                est_troops=6;
+                est_troops=fit_warp_seats;
                 required=3*est_troops+2*want_ships;
             }
             if (remaining<required) can_transport=0;
@@ -4702,6 +4733,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         if (allow_anchor_adjust && living_pos && living_players > 0) {
             if (!FindDiegeticRingAnchor(gbase, living_pos, living_players, 85.0f, 175.0f, 65.0f,
                                         lz_anchor, lz_target)) {
+                if (fit_warp_seats==CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH) goto warp_fallback;
                 if (!in_anchor) return 0;
                 memcpy(lz_anchor, base_anchor, 12);
                 memcpy(lz_target, base_target, 12);
@@ -4712,25 +4744,43 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             memcpy(lz_target, base_target, 12);
         }
 
-        int admitted = fit_one_warp ? 6 : peek_sq;
+        int admitted = fit_warp_seats ? fit_warp_seats : peek_sq;
         if (!native_variety && d12_scope) {
             admitted = D12RatioAdmission(gbase, faction, admitted);
             if (admitted <= 0) return 0;
         }
-        if (fit_one_warp) {
+        if (fit_warp_seats) {
             /* Placement can cross a mission boundary or consume the last slot. */
             CdObservedRoom check={0};
-            if (admitted != 6 || g_native_faction != CHAOS_BOTS ||
+            if (admitted != fit_warp_seats || g_native_faction != CHAOS_BOTS ||
+                (fit_warp_seats < 6 && (!ChaosDryWarpWindow() || previous_transport != g_last_chaos_transport_age)) ||
                 !ChaosSpareEscortScope(gbase,faction,surge_epoch) ||
                 g_d12_cargo_calls[faction] || ChaosActiveGlobalCargoCalls() >= CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS ||
                 ReadU32(em + 0x918u, max_q_transports) >= max_q_transports ||
-                D12MeasuredRoom(gbase,director,faction,&check) < 3*6+2 || check.status != CD_P_COMPLETE) return 0;
+                surge_epoch!=g_mission_epoch) return 0;
+            int fresh_room=D12MeasuredRoom(gbase,director,faction,&check);
+            if (check.status!=CD_P_COMPLETE || fresh_room<3*fit_warp_seats+2 ||
+                (fit_warp_seats<6 && fresh_room>=3*6+2)) return 0;
         }
 
+        int exact_manifest = fit_warp_seats == CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
         int picked_rows[32] = {0}, private_rows[32] = {0};
         int picked_cnt = 0;
         if (explicit_rows) {
             for (int i = 0; i < admitted && i < 32; ++i) picked_rows[picked_cnt++] = explicit_rows[i];
+        } else if (fit_warp_seats && first_mountable_row<6) {
+            /* One local mount mask, no persisted permission. Earlier rows
+             * failed the initial carrier check. Recheck each actual seat below. */
+            unsigned mount = 1u << first_mountable_row;
+            for (int i=first_mountable_row+1; i<CHAOS_CURATED_PER_FACTION; ++i)
+                if (g_rosters[faction][i].valid &&
+                    ChaosUnitCanMountTransport(gbase,ship_hash,g_rosters[faction][i].entity_hash))
+                    mount |= 1u << i;
+            uint32_t roles[6] = {0};
+            if (!PickRoleArrayAndRowsEligible(faction,diff,admitted,roles,picked_rows,1,1,0u,NULL,
+                                              mount,&exact_manifest)) return 0;
+            for (int i=0; i<admitted; ++i) private_rows[i] = picked_rows[i];
+            picked_cnt = admitted;
         } else {
             picked_cnt = ChaosPickPlatoonCandidates(faction,diff,admitted,private_rows,picked_rows);
         }
@@ -4759,7 +4809,12 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 }
             }
             /* One normal draw only. No heavy replacement or overflow escort. */
-            if (fit_one_warp && mountable_cnt != 6) return 0;
+            if (fit_warp_seats && mountable_cnt!=fit_warp_seats) {
+                if (fit_warp_seats==CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH) goto warp_fallback;
+                return 0;
+            }
+            if (fit_warp_seats && (g_native_faction!=CHAOS_BOTS ||
+                !ChaosSpareEscortScope(gbase,faction,surge_epoch))) return 0;
             if (!native_variety && mountable_cnt == 0) {
                 /* Replace one heavy with its carrier passenger within the admitted limit. */
                 --escort_cnt;
@@ -4837,6 +4892,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 int r = mountable_rows[m_cursor + k];
                 if (r < 0 || r >= CHAOS_CURATED_PER_FACTION || !g_rosters[faction][r].valid ||
                     !ChaosUnitCanMountTransport(gbase, ship_hash, g_rosters[faction][r].entity_hash)) {
+                    if (exact_manifest) break;
                     r = first_mountable_row;
                 }
                 uint32_t p_occ = 0u;
@@ -4844,6 +4900,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 int p_would = ChaosEnemyCache64Eval(gbase, g_rosters[faction][r].entity_hash, 0, 0, &p_occ, &p_cached);
                 if (!p_cached && (!p_would || p_occ + 4u >= CHAOS_ENEMY_CACHE64_NATIVE_SOFT_CAP)) {
                     int sub = ChaosFindCachedRosterUnit(gbase, faction, CHAOS_CURATED_PER_FACTION, 1, ship_hash);
+                    if (sub >= 0 && exact_manifest) break;
                     if (sub >= 0) r = sub;
                 }
                 if (!ChaosEnemyCache64Allows(gbase, g_rosters[faction][r].entity_hash, 0, &p_occ)) {
@@ -4862,6 +4919,12 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 g_tls_transport_init.curated_ridx[g_tls_transport_init.curated_count++] = kCuratedRows[faction][r];
             }
 
+            /* The final mount/cache checks can outlive the owning surge. */
+            if (fit_warp_seats && (g_native_faction!=CHAOS_BOTS ||
+                !ChaosSpareEscortScope(gbase,faction,surge_epoch))) {
+                g_tls_transport_init = previous_init;
+                return 0;
+            }
             if (g_tls_transport_init.curated_count != ship_n) {
                 g_tls_transport_init = previous_init;
                 break;
@@ -4987,6 +5050,9 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             ++ships_dispatched;
         }
 
+        /* A mixed six previously stopped before opening a zone. A late
+         * refusal must not turn it into a second draw at a different source. */
+        if (!ships_dispatched && fit_warp_seats==6 && exact_manifest) return 0;
         if (ships_dispatched > 0) {
             /* Any remaining mountable units (if 2nd ship was skipped by Cache64) become touchdown escort. */
             while (m_cursor < mountable_cnt && escort_cnt < 32) {
@@ -5047,6 +5113,9 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         }
     }
 
+warp_fallback:
+    if (fit_warp_seats && (g_native_faction!=CHAOS_BOTS ||
+        !ChaosSpareEscortScope(gbase,faction,surge_epoch))) return 0;
     /* ---- Transport Busy / Cooldown Fallbacks (ZERO Visible Bare-Ground Pop-Ins!) ---- */
     /* 1. For small native variety or escort top-ups (<= 6), attach to an already-descending pre-touchdown drop zone! */
     int partial_fit = 0;
