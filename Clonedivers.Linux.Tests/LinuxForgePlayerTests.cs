@@ -70,14 +70,14 @@ internal static class LinuxForgePlayerTests
             lp.Validate();
             var cmd = lp.SelectionCommand();
             var sel = lp.PackSelection();
-            check(sel.Version == "2026.12.12-r60" &&
+            check(sel.Version == "2026.12.12-r64" &&
                   sel.Texture == tex &&
                   sel.Options["mixed-covenant"] &&
                   sel.Options["covenant"] &&
                   !sel.Options.GetValueOrDefault("deathtrooper") &&
                   cmd.Contains("--squid-skin") && cmd.Contains("mixed-covenant") &&
                   !cmd.Contains("--deathtrooper"),
-                  $"LinuxForgePreferences accepts texture '{tex}', emits --squid-skin without --deathtrooper, and resolves Empire r60 without deathtrooper");
+                  $"LinuxForgePreferences accepts texture '{tex}', emits --squid-skin without --deathtrooper, and resolves Empire r64 without deathtrooper");
         }
 
         // HellForge 0.5: PlayWithoutAccountSync & GalacticWar preferences validate, persist, and propagate to SelectionCommand
@@ -157,7 +157,7 @@ internal static class LinuxForgePlayerTests
             var off = empire.PackSelection();
             var saved = Path.Combine(root, "empire-droids-" + texture + ".json"); empire.Save(saved);
             var restored = LinuxForgePreferences.Load(saved);
-            check(on.Version == "2026.12.12-r60" && mixed.Version == "2026.12.12-r60" && off.Version == "2026.12.12-r60" &&
+            check(on.Version == "2026.12.12-r64" && mixed.Version == "2026.12.12-r64" && off.Version == "2026.12.12-r64" &&
                 on.Texture == texture && mixed.Texture == texture && off.Texture == texture &&
                 on.Options["droids"] && !on.Options["mixed-droids"] && mixed.Options["droids"] && mixed.Options["mixed-droids"] && !off.Options["droids"] &&
                 on.Options["covenant"] && off.Options["covenant"] && !restored.Droids &&
@@ -170,9 +170,9 @@ internal static class LinuxForgePlayerTests
                 off.Files[0].Name == "9ba626afa44a3aa3.patch_1000",
                 "Linux Empire " + texture + " exports all three enemy variants with fixed 1000+ archive layers");
             restored.Mode = "clonedivers";
-            check(restored.PackSelection().Version == "2026.12.12-r31" && restored.PackSelection().Texture == texture &&
+            check(restored.PackSelection().Version == "2026.12.12-r41" && restored.PackSelection().Texture == texture &&
                 !restored.PackSelection().Options["droids"] && restored.PackSelection().Options["covenant"] && restored.PackSelection().Files.Count == 129,
-                "returning to Clones r31 preserves its saved texture, droid and Covenant selections");
+                "returning to Clones r41 preserves its saved texture, droid and Covenant selections");
         }
         var protocol = new ForgeProtocol(new StringReader(hello + "{\"id\":7,\"ok\":true,\"result\":{}}\n"), new StringWriter(), _ => { });
         await protocol.ConnectAsync(CancellationToken.None);
@@ -258,11 +258,11 @@ internal static class LinuxForgePlayerTests
 
         var v2Prefs = new LinuxForgePreferences { Mode = "clonedivers", Texture = "reduced512", EnemySkin = "mixed-droids", DeltaSquad = true, Covenant = false };
         var v2Sel = v2Prefs.PackSelection();
-        check(v2Prefs.Droids && v2Prefs.EnemySkin == "mixed-droids" && v2Sel.Version == "2026.12.12-r31" && v2Sel.Texture == "reduced512" &&
-            v2Sel.Options["commandos"] && v2Sel.Options["droids"] && v2Sel.Options["mixed-droids"] && v2Sel.Files.Count == 144 && v2Sel.Files.Sum(f => f.Size) == 5707078950L &&
-            v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_35").Sha256 == "42cd6959a711c650c1e5f0a35f9ddc8f4a42d0275e2768abaf74d9a15f1803ca" &&
+        check(v2Prefs.Droids && v2Prefs.EnemySkin == "mixed-droids" && v2Sel.Version == "2026.12.12-r41" && v2Sel.Texture == "reduced512" &&
+            v2Sel.Options["commandos"] && v2Sel.Options["droids"] && v2Sel.Options["mixed-droids"] && v2Sel.Files.Count == 144 && v2Sel.Files.Sum(f => f.Size) == 5707079446L &&
+            v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_35").Sha256 == "c1697c28bc823b419bea1d780afb3df1f50b8d7f01684ebffd257c2613d9b4b7" &&
             v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "fd7488932188b2db9c60e24249d6472a3518a6d4982057de46f628a3cd84288c",
-            $"Linux v2.1 EnemySkin and reduced512 resolve natively against Clones r31 Delta Squad (files={v2Sel.Files.Count}, bytes={v2Sel.Files.Sum(f => f.Size)}, intro={v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256})");
+            $"Linux v2.1 EnemySkin and reduced512 resolve natively against Clones r41 Delta Squad (files={v2Sel.Files.Count}, bytes={v2Sel.Files.Sum(f => f.Size)}, intro={v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256})");
         v2Prefs.DeltaSquad = false;
         var v2NoDelta = v2Prefs.PackSelection();
         check(v2NoDelta.Mode == "clonedivers" && !v2NoDelta.Options["commandos"] && v2NoDelta.Files.Count == 144 &&

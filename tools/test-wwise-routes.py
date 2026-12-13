@@ -326,8 +326,8 @@ class WrappedRoutePins(unittest.TestCase):
     def setUpClass(cls):
         cls.raw = (cls.tools / "wwise-routing-wrapped-native-v1.json").read_bytes()
         cls.groups = json.loads(cls.raw)
-        cls.a, cls.b = cls.groups["clones"]
-        cls.empire, = cls.groups["empire"]
+        cls.a, cls.b, cls.r41 = cls.groups["clones"]
+        cls.empire, cls.r64 = cls.groups["empire"]
 
     @staticmethod
     def profile(group):
@@ -339,20 +339,24 @@ class WrappedRoutePins(unittest.TestCase):
             actual = {**self.profile(self.a), **self.profile(self.empire)}
         return V.compare_allowlist(self.raw if raw is None else raw, reports, actual)
 
-    def test_reviewed_selection_fingerprints_and_all_fifteen_routes(self):
+    def test_reviewed_selection_fingerprints_and_all_twenty_four_routes(self):
         # Separate constants from the reviewed effective-stack receipts.
-        self.assertEqual(R.fingerprint(self.groups), "25e6f425684b9c80638610d2682a0f42c3dceb5357873cd8e8bd89347612f622")
+        previous = {**self.groups, "clones": [self.a, self.b], "empire": [self.empire]}
+        self.assertEqual(R.fingerprint(self.groups), "3ef6a23000c5fcdd314a9bdbb8239f6343dee1d2a5461c1118a95b2e327006fb")
+        self.assertEqual(R.fingerprint(previous), "25e6f425684b9c80638610d2682a0f42c3dceb5357873cd8e8bd89347612f622")
         digests = set()
         for group, reviewed in (
             (self.a, "956e76f289470eae1dffce6c0a8d620b860e3870e42dbb76bcbfec3f706e3768"),
             (self.b, "86abe6922d503531adb9d25a837c7deb7a0a8f2c915fabd7c0b70b5645c26e4c"),
             (self.empire, "f90ed310f289717f59e331db3a458df47c2d69f8dd6009280552ca880a3607e4"),
+            (self.r41, "91bfe91e8d94aeee8967e382773df2c3185013999ebb42594135ea373f82c87c"),
+            (self.r64, "c856c7fb5127df6e8954ed7b07f6e0edff12e0853806d7d65324e16f81514745"),
         ):
             profile = self.profile(group)
             self.assertEqual(len(profile), 180)
             self.assertEqual(R.fingerprint(profile), reviewed)
             digests.update(profile.values())
-        self.assertEqual(len(digests), 15)
+        self.assertEqual(len(digests), 24)
         for group in (self.a, self.b):
             actual = {**self.profile(group), **self.profile(self.empire)}
             for digest in group["catalogs"]:
@@ -362,6 +366,18 @@ class WrappedRoutePins(unittest.TestCase):
                     changed = dict(actual)
                     changed[key] = "0" * 64
                     self.assertEqual([r["selector"] for r in self.compare(*pair, actual=changed)], [key])
+
+    def test_current_packs_require_their_own_audio_stacks(self):
+        clones, = self.r41["catalogs"]
+        empire, = self.r64["catalogs"]
+        actual = {**self.profile(self.r41), **self.profile(self.r64)}
+        self.assertEqual(self.compare(clones, empire, actual=actual), [])
+        self.assertEqual(len(self.compare(clones, empire)), 360)
+        self.assertEqual(len(self.compare(clones, self.empire["catalogs"][0], actual=actual)), 180)
+        self.assertEqual(len(self.compare(self.a["catalogs"][0], empire, actual=actual)), 180)
+        for key in {v: k for k, v in actual.items()}.values():
+            changed = {**actual, key: "0" * 64}
+            self.assertEqual([x["selector"] for x in self.compare(clones, empire, actual=changed)], [key])
 
     def test_wrong_variant_missing_extra_and_unreviewed(self):
         a, = self.a["catalogs"]

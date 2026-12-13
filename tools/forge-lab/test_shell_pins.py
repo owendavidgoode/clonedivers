@@ -26,6 +26,21 @@ class ShellPins(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     content.check_effects(assets, False, "test-r31")
 
+    def test_r64_preserves_r60_effects(self):
+        with patch.object(content.V, "sha256_bytes", side_effect=lambda v: v):
+            raw = content.EWEB_ASSETS | content.RELAY_R60
+            version = "2026.12.12-r64"
+            self.assertTrue(content.check_effects(raw, True, version))
+            for k in raw:
+                with self.assertRaises(ValueError):
+                    content.check_effects(raw | {k: "altered"}, True, version)
+                with self.assertRaises(ValueError):
+                    content.check_effects({key: v for key, v in raw.items() if key != k}, True, version)
+            with self.assertRaises(ValueError):
+                content.check_effects(raw | content.RELAY_R61, True, version)
+            with self.assertRaises(ValueError):
+                content.check_effects(raw, True, "test-r65")
+
     def test_archive_and_priority(self):
         for rev in content.SHELL_PINS:
             name = content.SHELL_ARCHIVE

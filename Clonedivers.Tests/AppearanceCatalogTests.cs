@@ -15,7 +15,7 @@ internal static class AppearanceCatalogTests
             using var output = new MemoryStream(); stream.CopyTo(output); return output.ToArray();
         }
         // Keep the previous release's exact delta checks as historical regressions.
-        CandidateSelections(check);
+        CandidateSelections(check, Read("Clonedivers.Tests.Clones.R31.Manifest.json"), Read("Clonedivers.Tests.Empire.R60.Manifest.json"));
         var currentBytes = Read("Clonedivers.Tests.Clones.R28.Manifest.json");
         var r27Bytes = Read("Clonedivers.Tests.Clones.R27.Manifest.json");
         var oldBytes = Read("Clonedivers.Tests.Clones.R26.Manifest.json");
@@ -126,12 +126,15 @@ internal static class AppearanceCatalogTests
         };
         var upgradedEmpire = new HellForgePreferences { Mode = "empire", Texture = "lighter",
             AppliedSelection = $"r55/{HellForgePack.SupportedBuild}/empire/lighter/True/True" };
-        check(upgradedEmpire.SelectionKey.StartsWith($"r60/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
+        check(upgradedEmpire.SelectionKey.StartsWith($"r64/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
             upgradedEmpire.SelectionKey != upgradedEmpire.AppliedSelection,
-            "Empire r60 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r60/", "r59/", StringComparison.Ordinal);
+            "Empire r64 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r64/", "r59/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r59 users must verify r60 while their selected tier is retained");
+            "Empire r59 users must verify r64 while their selected tier is retained");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r64/", "r60/", StringComparison.Ordinal);
+        check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
+            "Empire r60 preparation expires on r64 even though both packs have the same byte count");
         int empireCombinations = 0;
         foreach (var tier in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
         foreach (var enemy in new[] { "native", "all", "mixed" })
@@ -165,7 +168,7 @@ internal static class AppearanceCatalogTests
         check(empireCombinations == 90, "all90 Empire r56 selections compared with exact preserved r55");
     }
 
-    static void CandidateSelections(Action<bool, string> check)
+    static void CandidateSelections(Action<bool, string> check, byte[] clones31, byte[] empire60)
     {
         int combinations = 0;
         foreach (var mode in new[] { "clonedivers", "commandos", "empire" })
@@ -180,7 +183,36 @@ internal static class AppearanceCatalogTests
                 ["aimpoints"] = aimpoints, ["commandos"] = mode == "commandos"
             };
             var empire = mode == "empire";
-            var selected = HellForgePack.PinnedSelection(mode, tier, options);
+            // Keep the earlier r30 -> r31 and r59 -> r60 checks independent of the latest cutover.
+            var selected = HellForgePack.ResolveSelection(empire ? empire60 : clones31, null, mode, tier, options);
+            var candidate = HellForgePack.PinnedSelection(mode, tier, options);
+            var expectedRevision = empire ? "2026.12.12-r64" : "2026.12.12-r41";
+            var expectedHash = empire ? "6259d016b3276f96aa070fb3112a4f4f5487cfeac76c540bd72d3a649bb5f1fb" : "849da0d11357524f627c82f54b4f3e92720996b53341c078aa5c7d7673b765da";
+            const string prefix = "9ba626afa44a3aa3.patch_";
+            var changes = new Dictionary<string, (string Release, long Growth)>(StringComparer.Ordinal);
+            if (empire)
+            {
+                changes.Add(prefix + "1033", (expectedRevision, 0));
+                changes.Add(prefix + "1033.stream", (expectedRevision, 0));
+            }
+            else
+            {
+                changes.Add(prefix + "13", ("2026.12.12-r40", 0));
+                changes.Add(prefix + "21", ("2026.12.12-r40", 0));
+                if (enemy != "native") changes.Add(prefix + "35", (expectedRevision, 496));
+            }
+            bool onlyExpected = candidate.Files.Count == selected.Files.Count &&
+                selected.Files.Zip(candidate.Files).All(pair => {
+                    var (before, after) = pair;
+                    if (before.Name != after.Name) return false;
+                    if (!changes.Remove(before.Name, out var delta))
+                        return before.Sha256 == after.Sha256 && before.Size == after.Size && before.Url == after.Url;
+                    return before.Sha256 != after.Sha256 && after.Size == before.Size + delta.Growth &&
+                        after.Url == $"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{delta.Release}-files/{after.Sha256}";
+                });
+            check(candidate.Version == expectedRevision && candidate.ManifestSha256 == expectedHash &&
+                onlyExpected && changes.Count == 0,
+                $"{expectedRevision} {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} changes only the approved files, sizes and URLs");
             var resource = empire ? "Clonedivers.Tests.Empire.R58.Manifest.json" : "Clonedivers.Tests.Clones.R29.Manifest.json";
             using var stream = typeof(HellForgePack).Assembly.GetManifestResourceStream(resource)!;
             using var memory = new MemoryStream(); stream.CopyTo(memory);

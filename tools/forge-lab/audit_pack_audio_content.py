@@ -267,10 +267,11 @@ def check_effects(raw, empire, version):
     if not empire or version.endswith("-r59"):
         require(EWEB not in raw and EWEB_LOADOUT not in raw, "Unexpected private E-Web appearance")
         return False
-    require(revision in ("r60", "r61") or shell, "Unreviewed Empire effect revision")
+    require(revision in ("r60", "r61", "r64") or shell, "Unreviewed Empire effect revision")
     pins = EWEB_ASSETS | (RELAY_R61 if revision == "r61" else {})
-    if shell:
+    if revision == "r64" or shell:
         pins.update(RELAY_R60)
+    if shell:
         pins.update(shell)
         pins[(0xBF6C75E150316E2A, MATERIAL)] = "3fe757c9e0534c67feac15be2ea3c8ca9bc41a7a3c2ee95726c0dae973706818"
     for key, digest in pins.items():
