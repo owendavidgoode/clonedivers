@@ -1012,6 +1012,8 @@ static int ChaosAutoPayload(int explosion,int friendly,uint32_t preferred,uint64
     return rc;
 }
 
+static int ChaosNonAliasFamily(uint64_t resource);
+
 static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
 {
     if (g_em_snap.valid && (now_age - g_em_snap.captured_age) >= 0.0 && (now_age - g_em_snap.captured_age) < 0.20) {
@@ -1031,6 +1033,7 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
         return;
     }
     uint32_t live = 0u, em_walking_ai = 0u;
+    int alias_slots[3]={0};
     for (uint32_t i = 0; i < layout.bounded_capacity; i++) {
         uint32_t eid = 0;
         uint64_t res = 0;
@@ -1039,8 +1042,12 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
         memcpy(&eid, slot + 8u, 4);
         if (res != 0ULL && eid != 0u && eid != 0xFFFFFFFFu && eid != inv) {
             ++live;
+            /* Registered resource IDs are fixed before the first capture.
+             * Count valid descriptors, including non-walkers, as before. */
+            int family=CdAliasFamily(&g_owned_alias,res);
+            if (family>=0) ++alias_slots[family];
             if (!ChaosIsProvenNonWalkingResource(res) &&
-                (ChaosEnemyFamilyEx(res) >= 0 || ChaosIsSeafSoldierResource(res))) {
+                (family >= 0 || ChaosNonAliasFamily(res) >= 0 || ChaosIsSeafSoldierResource(res))) {
                 ++em_walking_ai;
             }
         }
@@ -1063,6 +1070,7 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
     g_em_snap.invalid_entity = inv;
     g_em_snap.live_slots = live;
     g_em_snap.em_walking_ai_slots = em_walking_ai;
+    memcpy(g_em_snap.alias_slots,alias_slots,sizeof alias_slots);
     g_em_snap.perc_ai_slots = g_last_active_perceivers;
     g_em_snap.walking_ai_slots = walking_ai;
     g_em_snap.free_slots = (live < layout.bounded_capacity) ? (layout.bounded_capacity - live) : 0u;
@@ -2589,7 +2597,12 @@ static int FindSafeGroundAnchorEx(uintptr_t gbase, int squad_size, float out_anc
 
 static int ChaosEnemyFamilyEx(uint64_t resource)
 {
-    int own=CdAliasFamily(&g_owned_alias,resource);if(own>=0)return own;
+    int own=CdAliasFamily(&g_owned_alias,resource);
+    return own>=0 ? own : ChaosNonAliasFamily(resource);
+}
+
+static int ChaosNonAliasFamily(uint64_t resource)
+{
     int fam = ChaosEnemyFamily(resource);
     if (fam >= 0) return fam;
     for (int f = 0; f < CHAOS_FACTIONS; f++) {
@@ -2839,10 +2852,8 @@ static int OwnedAliasDebt(int faction)
 static int OwnedAliasDescriptors(int counts[3])
 {
     memset(counts,0,3*sizeof *counts);if(!g_em_snap.valid)return 0;
-    for(uint32_t i=0;i<g_em_snap.em_cap;++i){const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;uint64_t resource=0;uint32_t entity=0;
-        memcpy(&resource,row,8);memcpy(&entity,row+8,4);int f=CdAliasFamily(&g_owned_alias,resource);
-        if(f>=0 && entity && entity!=UINT32_MAX && entity!=g_em_snap.invalid_entity)++counts[f];
-    }return 1;
+    memcpy(counts,g_em_snap.alias_slots,sizeof g_em_snap.alias_slots);
+    return 1;
 }
 static int OwnedAliasAccountingActive(void)
 {
@@ -3132,7 +3143,14 @@ static int D12MeasuredRoom(uintptr_t gbase,uintptr_t director,int faction,CdObse
     if (row) row->status=CD_P_BAD_FAMILY;
     if(selected>=0 && selected<3){
         int raw[3]={0},aliases[3];if(!OwnedAliasDescriptors(aliases))return 0;
-        for(uint32_t i=0;i<g_em_snap.em_cap;++i){const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;uint64_t res=0;uint32_t eid=0;memcpy(&res,row,8);memcpy(&eid,row+8,4);int f=ChaosEnemyFamilyEx(res);if(eid && eid!=UINT32_MAX && eid!=g_em_snap.invalid_entity && f>=0 && !ChaosIsProvenNonWalkingResource(res))++raw[f];}
+        for(uint32_t i=0;i<g_em_snap.em_cap;++i){
+            const uint8_t* slot=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;
+            uint32_t eid=0;memcpy(&eid,slot+8,4);
+            if(!eid || eid==UINT32_MAX || eid==g_em_snap.invalid_entity)continue;
+            uint64_t res=0;memcpy(&res,slot,8);
+            int family=ChaosEnemyFamilyEx(res);
+            if(family>=0 && !ChaosIsProvenNonWalkingResource(res))++raw[family];
+        }
         int f=selected;int64_t owned=(int64_t)g_owned_alias.pending[f]+CdAliasKnown(&g_owned_alias,f);if(owned<aliases[f])owned=aliases[f];
         int64_t committed=raw[f]-aliases[f]+owned+g_tracker.reserved[f]+2u*g_d12_cargo_troops[f]+2u*g_owned_alias.original_uncertain[f];
         for(uint32_t q=0;include_queue && q<g_spawn_queue.count;++q)if(g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].faction==f)++committed;

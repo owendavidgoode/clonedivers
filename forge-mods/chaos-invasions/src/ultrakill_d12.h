@@ -170,6 +170,8 @@ typedef struct ChaosEmSnapshot {
     uint32_t invalid_entity;
     uint32_t live_slots;
     uint32_t em_walking_ai_slots;
+    /* Same immutable descriptor snapshot and validity as raw[]. */
+    int alias_slots[3];
     uint32_t perc_ai_slots;
     uint32_t walking_ai_slots;
     uint32_t free_slots;

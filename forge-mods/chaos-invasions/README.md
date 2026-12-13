@@ -6,9 +6,13 @@ When the private enemy cache budget fills, ordinary escorts and ground groups pr
 
 If the selected private resource fails its final cache check, that passenger is cancelled with `END_CACHE` before a constructor call. This can reduce variety or leave a group short. Mission summaries count these cancellations under `CHAOS_OWNED_CACHE_REFUSAL`. Host, co-op and D7–11 policies are unchanged.
 
+## D12 capacity checks
+
+Each entity snapshot records the three private faction counts once. Later admission decisions reuse those counts while still checking current reservations and roster rules. Empty slots are skipped before classification.
+
 ## Air warnings
 
-The visual receipt follows the aircraft identities, including replacements within a single frame. A rejected transform withdraws that aircraft. When the world list is unavailable the bridge suspends its visuals. It retries retirement as soon as it has a reliable update and leaves expired worlds untouched. Retiring aircraft count toward the existing limit of eight. Persistent receipt failures retry at most once every 100 ms after the first two attempts.
+Returning to a mission after a respawn cannot resume a warning that expired while the mission director was unavailable. A brief outage with a living player preserves the active warning. The visual receipt follows the aircraft identities, including replacements within a single frame. A rejected transform withdraws that aircraft. When the world list is unavailable the bridge suspends its visuals. It retries retirement as soon as it has a reliable update and leaves expired worlds untouched. Retiring aircraft count toward the existing limit of eight. Persistent receipt failures retry at most once every 100 ms after the first two attempts.
 
 ## Mission callbacks and package lifetime
 

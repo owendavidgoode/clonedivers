@@ -86,4 +86,35 @@ static void TestD12ScopeAndTick38(void){
  unsigned held=g_owned_alias.pending[0];ResetMissionState();CHECK(g_owned_alias.pending[0]==held);g_normal_ownership_known=1;g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);CHECK(D12UnseenPotential(0)>0);
  printf("D12_SCOPE38 solo_actual12_SDK17_only=1 D1_11_coop_oldSDK_baseline_lane=1 finite_mission_budget=1 unknownownership_zero_calls=1 actualTick_private_pending=1 processcarry=1\n");
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
-}static void TestD12Capacity38(void){TestD12CapacityDelayed38();TestD12CargoAndRefusal38();TestD12Mixed38(0);TestD12Mixed38(1);TestD12ScopeAndTick38();}
+}
+static void TestD12AliasSnapshot38(void){
+ const HfApi* saved=hf;D12Setup38(98);
+ uintptr_t game=(uintptr_t)g_arena_game;
+ uint8_t* first=g_emgr_mem+UK_EM_DESCRIPTORS_OFF+500u*UK_EM_DESCRIPTOR_STRIDE;
+ unsigned ids[]={771u,772u,773u,771u+(1u<<22),0u,UINT32_MAX,774u};
+ uint32_t previous=0;
+ memcpy(&previous,g_arena_game+UK_INVALID_ENTITY_RVA,4);
+ memcpy(g_arena_game+UK_INVALID_ENTITY_RVA,&ids[6],4);
+ for(unsigned i=0;i<7;++i){
+    uint8_t* row=first+i*UK_EM_DESCRIPTOR_STRIDE;
+    memcpy(row,&g_owned_alias.resources[i],8);memcpy(row+8,&ids[i],4);
+ }
+ int seen[3];
+ g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,clock_state.age);
+ CHECK(OwnedAliasDescriptors(seen) && seen[0]==2 && seen[1]==1 && seen[2]==1);
+ uint64_t serial=g_em_capture_serial;
+ int debt=D12UnseenPotential(0);
+ for(int i=0;i<3;i++)CHECK(CdAliasReserveD12(&g_owned_alias,0,560,420));
+ CHECK(D12UnseenPotential(0)==debt+1 && serial==g_em_capture_serial);
+ memset(first,0,7u*UK_EM_DESCRIPTOR_STRIDE);
+ ChaosRefreshEmSnapshot(game,clock_state.age);
+ CHECK(OwnedAliasDescriptors(seen) && seen[0]==2 && seen[1]==1 && seen[2]==1);
+ g_em_snap.valid=0;
+ CHECK(!OwnedAliasDescriptors(seen) && !seen[0] && !seen[1] && !seen[2]);
+ ChaosRefreshEmSnapshot(game,clock_state.age);
+ CHECK(g_em_capture_serial!=serial && OwnedAliasDescriptors(seen) && !seen[0] && !seen[1] && !seen[2]);
+ CHECK(D12UnseenPotential(0)==debt+3);
+ memcpy(g_arena_game+UK_INVALID_ENTITY_RVA,&previous,4);
+ memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
+static void TestD12Capacity38(void){TestD12AliasSnapshot38();TestD12CapacityDelayed38();TestD12CargoAndRefusal38();TestD12Mixed38(0);TestD12Mixed38(1);TestD12ScopeAndTick38();}
