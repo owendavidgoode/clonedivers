@@ -1,4 +1,8 @@
-# Chaos Invasions 0.5.86
+# Chaos Invasions 0.5.87
+
+## D12 Bug reinforcements
+
+In solo Clone Wars on a Bot world, the default theater can place an automatic Bug breach so far away that its units immediately disappear from tracking. Automatic surge placement now keeps rolls out to 275 m, redistributes more distant rolls inside that radius, and allows up to 12 m for terrain projection. Existing close placements, explicit orders, custom ranges, timed waves and co-op keep their previous rules. Losing sight of a unit never refunds its reservation.
 
 ## Crowded D12 missions and air warnings
 
