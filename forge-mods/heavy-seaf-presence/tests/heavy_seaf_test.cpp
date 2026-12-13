@@ -241,7 +241,7 @@ static void verify_clock_samples()
     CHECK(missing.invalid && !missing.Wall(), "missing counter cannot prove a fast result");
 }
 
-static void verify_landing_order(unsigned sites, int wide, bool first_ring_early=false)
+static void verify_landing_order(unsigned sites, int wide, bool first_ring_early=false, bool sweep=false)
 {
     const float heights[] = {0.0f,3.0f,-3.0f,6.0f,-6.0f};
     const float regular[] = {0.0f,15.0f,30.0f};
@@ -250,7 +250,12 @@ static void verify_landing_order(unsigned sites, int wide, bool first_ring_early
     CHECK(test_landing_n == sites, "exact total placement attempts");
     for (unsigned i = 0; i < sites && i < 165u; ++i) {
         const unsigned early[] = {0,5,1,2,3,4};
-        const unsigned index = first_ring_early && i < 6u ? early[i] : i;
+        static const unsigned ring_order[] = {
+            10,15,20,25,30,35,40, 6,7,8,9, 11,12,13,14, 16,17,18,19,
+            21,22,23,24, 26,27,28,29, 31,32,33,34, 36,37,38,39, 41,42,43,44
+        };
+        const unsigned index = first_ring_early && i < 6u ? early[i] :
+            sweep && i >= 6u && i < 45u ? ring_order[i-6u] : i;
         const unsigned xy = index / 5u;
         const unsigned ring = xy ? 1u + (xy - 1u) / 8u : 0u;
         const unsigned angle = xy ? (xy - 1u) % 8u : 0u;
@@ -348,7 +353,7 @@ static void verify_leader_recovery(HfMod* mod)
           "regular service revalidates the current site");
     if (test_landing_n==47u) {
         --test_landing_n; // The recheck repeated the last ordinal.
-        verify_landing_order(46u,1);
+        verify_landing_order(46u,1,false,true);
     }
 
     begin();
@@ -532,6 +537,106 @@ static void verify_slow_followup()
 
 // A slow terrain miss can lead to an entire sweep of one blocked side.
 // Try all eight rotations, then the adverse case of just one clear direction.
+static void verify_slow_first_ring()
+{
+    // Logged automatic leader searches, versions 166, 171 and 429.
+    // Each ends with survey and regular confirmation of the same point.
+    // Index by the actual candidate, not by its place in the new sequence.
+    static const unsigned probe[3][42]={
+        {5012,4242,4024,3199,3709,5795,6098,6827,3442,6776,14699,
+         13375,15859,5688,15546,14127,14262,11380,5554,17221,2236,2525},
+        {3893,4147,3763,4419,3687,5576,6276,5469,3479,5936,11300,
+         9769,11053,3789,11182,11135,11360,16251,4719,10469,1455,1457},
+        {3290,3556,2868,3005,2607,3547,5419,5255,3664,4164,5283,
+         3835,3631,3630,2617,3553,3231,2937,3095,2710,3090,3293,
+         2956,3160,2700,3020,3344,2945,3698,2844,3393,3987,4158,
+         2753,5660,7242,6443,8907,5305,7095,4589,3098}
+    };
+    static unsigned wave, accepted;
+    const unsigned prior=g_activate_calls;
+    const ULONGLONG saved=g_test_now_ms_override;
+    const auto timing=g_lead_timing;
+    unsigned total=0, us=0;
+    for (wave=0;wave<3u;++wave) {
+        test_site_reset(-1);
+        g_lead_timing={};
+        accepted=0;
+        g_test_search_override=[](void* mgr, uint32_t zero, const void* src, float* p, int flag) -> unsigned char {
+            unsigned index=0;
+            if (test_landing_n) {
+                const float* origin=test_landing_points[0];
+                const float height[]={0.f,3.f,-3.f,6.f,-6.f};
+                for (index=1;index<41u;++index) {
+                    const float angle=index>=5 ? (index/5u-1u)*.7853982f : 0.f;
+                    const float radius=index>=5 ? 20.f : 0.f;
+                    if (fabsf(p[0]-(origin[0]+radius*cosf(angle)))<.002f &&
+                        fabsf(p[1]-(origin[1]+radius*sinf(angle)))<.002f &&
+                        fabsf(p[2]-(origin[2]+height[index%5u]))<.002f) break;
+                }
+            }
+            const unsigned good=wave==2u ? 40u : 20u;
+            CHECK(index<=good && (!accepted || index==good),"only recorded sites tried before the hit");
+            if (index==good) {
+                if (accepted++) ++index;
+                test_landing_success=(int)test_landing_n;
+            }
+            test_probe_us=probe[wave][index];
+            return test_landing_response(mgr,zero,src,p,flag);
+        };
+        const uint64_t start=g_test_site_clock_us;
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==HEAVY_SITE_DEFER,"begin slow first ring");
+        for (unsigned i=0;i<42u && g_wave_plan.CanSurvey();++i) {
+            g_test_now_ms_override+=30u;
+            HeavySurveyPending(1,0);
+        }
+        CHECK(g_wave_plan.wait_for_service && !g_wave_sites && g_activate_calls==prior+wave && accepted==1,
+              "no flight from a provisional survey");
+        g_test_now_ms_override+=250u;
+        CHECK(TimedCallSeaf(g_fake_game,0,116u,NULL)==0 && g_activate_calls==prior+wave+1u &&
+              g_wave_sites==1 && accepted==2,"validate each leader exactly once on regular service");
+        total+=test_landing_n;
+        us+=(unsigned)(g_test_site_clock_us-start);
+    }
+    fprintf(stderr,"LEAD_RING probes=%u probe_us=%u accepted=%u\n",total,us,g_activate_calls-prior);
+    CHECK(total==34u && us==162541u,"slow empty prefixes try remaining first-ring base sites first");
+    // Every timing hint names a physical point. Preserve that fact even
+    // when the very early neighbour and the first-ring sweep both apply.
+    for (unsigned early=0;early<2u;++early) {
+        for (unsigned hint=1;hint<165u;++hint) {
+            HeavySiteCursor cur={};
+            cur.BeginTurn(1,1,1,0,116u,true);
+            cur.regular_at=hint;
+            for (cur.next=1;cur.next<=6u;++cur.next)
+                cur.MissedLeadCenter(early ? 33334u : HEAVY_SITE_TURN_US);
+            bool seen[165]={};
+            bool exact=true;
+            for (cur.next=0;cur.next<165u;++cur.next) {
+                const unsigned ordinal=cur.Ordinal();
+                if (ordinal>=165u || seen[ordinal] || (ordinal==hint)!=(cur.next==cur.regular_at))
+                    exact=false;
+                if (ordinal<165u) seen[ordinal]=true;
+            }
+            CHECK(exact,"all sites once with regular service at the original hinted point");
+        }
+    }
+    // A short turn, non-empty result or missing measurement breaks the
+    // six-miss prefix. Leave followers and other call types alone.
+    for (unsigned mode=0;mode<6u;++mode) {
+        HeavySiteCursor cur={};
+        cur.BeginTurn(1,1,1,mode==2u,mode==3u ? 117u : 116u,mode!=4u);
+        if (mode==5u) cur.provisional_used=true;
+        for (cur.next=1;cur.next<=6u;++cur.next) {
+            if (mode==1u && cur.next==3u) continue;
+            cur.MissedLeadCenter(mode==0u && cur.next==3u ? HEAVY_SITE_TURN_US-1u : HEAVY_SITE_TURN_US);
+        }
+        cur.next=6;
+        CHECK(cur.Ordinal()==6u,"only an eligible full prefix moves raised sites");
+    }
+    g_lead_timing=timing;
+    g_test_now_ms_override=saved;
+    test_site_reset(-1);
+}
+
 static void verify_expensive_lead_center()
 {
     // Reproduce four automatic leaders on the same map. The five center
@@ -597,7 +702,7 @@ static void verify_expensive_lead_center()
         }
         CHECK(rc==3 && !g_wave_plan.Pending() && g_activate_calls==before+4u,
               "threshold control preserves exhaustion without dispatch");
-        verify_landing_order(165u,1,slow!=0);
+        verify_landing_order(165u,1,slow!=0,true);
     }
     test_site_reset(2);
     test_probe_us=50000;
@@ -758,7 +863,7 @@ static void verify_adaptive_slices()
     }
     CHECK(total == 1711933 && longest == 137972 && g_wave_plan.wait_for_service &&
           g_wave_plan.next == 25u, "aggregate-shaped slow trace is split, pending revalidation");
-    verify_landing_order(26,1,true);
+    verify_landing_order(26,1,true,true);
     while (elapsed < .25f) {
         if (clock.Allow(elapsed)) HeavySurveyPending(1,0);
         elapsed += .016f;
@@ -2621,6 +2726,7 @@ int main(int argc, char** argv)
             verify_adaptive_slices();
             verify_slow_followup();
             verify_expensive_lead_center();
+            verify_slow_first_ring();
             verify_blocked_sectors();
             verify_stationary_wave(0);
             verify_stationary_wave(3);

@@ -104,6 +104,7 @@ struct HeavySiteCursor {
     bool service_only;
     bool paired_ring; // True only after an expensive, empty first terrain probe.
     bool early_lead_base;
+    unsigned slow_lead_prefix;
     bool recover_frame; // Consumed on the next tick, even if regular service is due.
     int squad;
     bool wait_for_service;
@@ -117,28 +118,40 @@ struct HeavySiteCursor {
 
     bool Pending() const { return limit && next < limit; }
 
-    // A costly miss on a later wide wave can otherwise spend consecutive
-    // frames testing five heights at the same blocked location. First check
-    // the base height at every still-unseen location. Visit the remaining
-    // heights in their original order. The prefix never moves, including
-    // a provisional hit that must be rechecked on a regular service.
     unsigned LeadOrdinal(unsigned index) const {
-        if (!early_lead_base || !index || index > 5u) return index;
-        return index == 1u ? 5u : index - 1u;
+        if (early_lead_base && index && index <= 5u)
+            return index == 1u ? 5u : index - 1u;
+        // The first six checks cover all center heights and the first
+        // 20 m base, in either order. After six full-budget empty turns
+        // visit the seven other bases before raising that ring. No point
+        // moves to a later ring and none is delayed more than seven turns.
+        if (slow_lead_prefix != 6u || index < 6u || index >= 45u) return index;
+        if (index < 13u) return (index - 4u) * 5u;
+        const unsigned raised = index - 13u;
+        return 6u + raised + raised / 4u;
     }
 
     // One slow empty center can be followed by four more expensive misses
     // at the same XY. Give the nearest low neighbour one turn ahead of
     // those heights. Even an isolated raised center waits only one probe.
     void MissedLeadCenter(uint64_t us) {
-        if (next != 1u || limit != 165u || squad != 0 || type != 116u ||
-            provisional_used || early_lead_base || us < 33334u) return;
+        if (limit != 165u || squad != 0 || type != 116u || provisional_used) return;
+        if (next <= 6u && next == slow_lead_prefix + 1u && us >= HEAVY_SITE_TURN_US) {
+            ++slow_lead_prefix;
+            if (next == 6u && regular_at >= 6u && regular_at < 45u) {
+                for (unsigned i = 6u; i < 45u; ++i)
+                    if (LeadOrdinal(i) == regular_at) { regular_at = i; break; }
+            }
+        }
+        if (next != 1u || early_lead_base || us < 33334u) return;
         early_lead_base = true;
         // The prior timing hint identifies a point, not a turn number.
         if (regular_at && regular_at <= 5u)
             regular_at = regular_at == 5u ? 1u : regular_at + 1u;
     }
 
+    // A costly follower miss can spend consecutive frames trying five
+    // heights at the same XY. Try unseen bases before those heights.
     unsigned Ordinal() const {
         if (!spread_from || next < spread_from) return LeadOrdinal(next);
         const unsigned first_xy = (spread_from + 4u) / 5u;
