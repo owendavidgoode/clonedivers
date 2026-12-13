@@ -772,8 +772,50 @@ static int write_file_mtime(const char* path, const char* text, uint64_t mtime_1
     return ok != 0;
 }
 
+#include "../src/seaf_squads/spawn_notes.h"
+
+static void check_spawn_inbox()
+{
+    seaf::SpawnInbox inbox;
+    seaf::SpawnNote note{1u, 2u, 0, 3u};
+    CHECK(!inbox.push(0, note) && !inbox.take(), "no ship spawns accepted");
+    inbox.open();
+    const auto first = inbox.generation();
+    for (unsigned i=0; i<529; ++i) {
+        note.entity = i;
+        CHECK(inbox.push(first, note), "accept current mission note");
+    }
+    const auto* old = inbox.take();
+    CHECK(old && old->count==512, "bound pending notes");
+    if (old) {
+        for (unsigned i=0; i<old->count; ++i)
+            CHECK((*old)[i].entity==i+17, "overflow preserves the newest 512 in order");
+        note.entity = 999;
+        CHECK(inbox.push(first, note) && (*old)[0].entity==17, "callback during a drain goes to the next batch");
+    }
+    const auto* next = inbox.take();
+    CHECK(next && next->count==1 && (*next)[0].entity==999 && !inbox.take(), "drain each note once");
+    CHECK(inbox.push(first, note), "queued before return");
+    inbox.close();
+    CHECK(!inbox.push(first, note) && !inbox.take(), "return abandons queued notes and rejects late callbacks");
+    inbox.open();
+    CHECK(inbox.generation()!=first && !inbox.push(first, note), "previous owner cannot join a new mission");
+    CHECK(inbox.push(inbox.generation(), note), "new host accepts current notes");
+    seaf::SpawnLogBudget log;
+    for (int mission=0; mission<2; ++mission) {
+        unsigned detail=0, notices=0;
+        for (unsigned i=0; i<4096; ++i) {
+            detail += log.admit();
+            notices += log.notify();
+        }
+        CHECK(detail==200 && notices==1, "one suppression line per mission");
+        log.clear();
+    }
+}
+
 int main(int argc, char** argv)
 {
+    check_spawn_inbox();
     const char* root = (argc > 1) ? argv[1] : "D:\\ClaudeWork\\workstreams-v21\\code-mods\\heavy-seaf-presence\\build\\fixture";
     char mods_dir[512], unpacked_base[512], unpacked_pkg[512], unpacked_mod[512], ini_path[512], host_json[512];
     snprintf(mods_dir, sizeof mods_dir, "%s\\mods", root);

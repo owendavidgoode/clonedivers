@@ -13,8 +13,7 @@
 #include "../heavy_gate_and_pacing.h"
 #include "../tm_tick.h"
 #include <cstddef>
-#include <deque>
-#include <mutex>
+#include "spawn_notes.h"
 
 /* heavy_seaf_presence.cpp: 1 when the original SEAF Squad Stratagems mod is
  * installed and its four squad call-ins were detected. Its author requires that
@@ -105,21 +104,17 @@ static void AssetsStep(float dt) {
 }
 
 /* ---------------------------------------------------------------- spawns */
-struct SpawnNote { uint32_t entity; uint64_t resource; int index; ULONGLONG at; };
-static std::mutex spawn_lock;
-static std::deque<SpawnNote> inbox;     /* filled by the spawn callback, emptied by the update */
-static std::deque<SpawnNote> history;   /* soldier spawns kept for the fallback grouping */
-static volatile LONG mission_active;
-static unsigned spawn_logged;
+static SpawnInbox inbox;
+static SpawnBatch history{}; // game thread only
+static SpawnLogBudget spawn_log;
 
 static void OnSpawn(HfMod*, const HfEventInfo* event, void*) {
-    if (!mission_active || event == NULL || event->size < sizeof(HfSpawnEvent) || event->kind != HF_ON_SPAWN) return;
+    const auto generation = inbox.generation();
+    if (!generation || event == NULL || event->size < sizeof(HfSpawnEvent) || event->kind != HF_ON_SPAWN) return;
     const HfSpawnEvent* spawn = (const HfSpawnEvent*)event;
-    if (spawn->resource != pelican_resource && spawn->resource != cargo_resource &&
-        soldier_index(spawn->resource) < 0) return;
-    std::lock_guard<std::mutex> guard(spawn_lock);
-    if (inbox.size() >= 512) inbox.pop_front();
-    inbox.push_back({spawn->entity, spawn->resource, soldier_index(spawn->resource), GetTickCount64()});
+    int index = soldier_index(spawn->resource);
+    if (spawn->resource != pelican_resource && spawn->resource != cargo_resource && index < 0) return;
+    inbox.push(generation, {spawn->entity, spawn->resource, index, GetTickCount64()});
 }
 
 /* ---------------------------------------------------------------- roster */
@@ -352,20 +347,26 @@ static void census_add(uint32_t id) {
 static int census_update(ULONGLONG now) {
     if (census_at && now - census_at < 2000) return census_live;
     census_at = now;
-    int living = 0;
-    for (size_t n = 0; n < census.size();) {
+    // Stable compaction makes a mass departure one pass, even when every
+    // row expires. Keep the existing fresh-spawn grace and refresh cadence.
+    size_t kept = 0;
+    for (size_t n = 0; n < census.size(); ++n) {
         bool here = now - census[n].at <= 5000;
         if (!here) {
             try { here = alive(census[n].id); } catch (...) {}
         }
-        if (here) { living++; n++; } else census.erase(census.begin() + n);
+        if (here) {
+            if (kept != n) census[kept] = census[n];
+            ++kept;
+        }
     }
-    census_live = living;
-    return living;
+    census.resize(kept);
+    census_live = static_cast<int>(kept);
+    return census_live;
 }
 
 extern "C" int heavy_seaf_live_troops(void) {
-    if (!mission_active) return 0;
+    if (!inbox.generation()) return 0;
     return census_update(GetTickCount64());
 }
 
@@ -533,15 +534,17 @@ static bool reconcile(Tracked& tr) {
 static bool fallback_group(const Pending& p, uint32_t ids[6], unsigned role[6]) {
     /* Six SEAF troopers spawned around the shuttle: used when the delivery's
      * passenger table is not there for this call-in. */
-    std::vector<SpawnNote> candidates;
-    {
-        std::lock_guard<std::mutex> guard(spawn_lock);
-        for (auto& note : history)
-            if (note.index >= 0 && !claimed_id(note.entity) && !heavy_seaf_squad_owned(note.entity) &&
-                note.at + 1500 >= p.at && note.at <= p.at + 4000)
-                candidates.push_back(note);
+    SpawnNote candidates[6];
+    unsigned found = 0;
+    for (unsigned n = 0; n < history.count; ++n) {
+        const auto& note = history[n];
+        if (note.index >= 0 && !claimed_id(note.entity) && !heavy_seaf_squad_owned(note.entity) &&
+            note.at + 1500 >= p.at && note.at <= p.at + 4000) {
+            if (found == 6) return false; // ambiguous group
+            candidates[found++] = note;
+        }
     }
-    if (candidates.size() != 6) return false;
+    if (found != 6) return false;
     for (unsigned n = 0; n < 6; n++) { ids[n] = candidates[n].entity; role[n] = role_of_index(candidates[n].index); }
     return true;
 }
@@ -668,8 +671,8 @@ static void ProcessShuttle(Pending& p) {
 
 /* --------------------------------------------------------------- mission */
 static void ResetMission() {
-    std::lock_guard<std::mutex> guard(spawn_lock);
-    inbox.clear();
+    // Close before external cleanup. No engine call runs under the callback lock.
+    inbox.close();
     history.clear();
     pending.clear();
     tracked.clear();
@@ -681,23 +684,19 @@ static void ResetMission() {
     live = 0;
     pool = PoolState{};
     mission_at = GetTickCount64();
-    spawn_logged = 0;
+    spawn_log.clear();
     assets_ready = assets_failed = false;
     assets_elapsed = assets_wait = 0.f;
     hunters::reset();
 }
 static void DrainSpawns() {
-    std::deque<SpawnNote> fresh;
-    {
-        std::lock_guard<std::mutex> guard(spawn_lock);
-        fresh.swap(inbox);
-    }
-    for (auto& note : fresh) {
+    const SpawnBatch* fresh = inbox.take();
+    if (!fresh) return;
+    for (unsigned i = 0; i < fresh->count; ++i) {
+        const auto& note = (*fresh)[i];
         if (note.index >= 0) {
             census_add(note.entity);
-            std::lock_guard<std::mutex> guard(spawn_lock);
-            if (history.size() >= 512) history.pop_front();
-            history.push_back(note);
+            history.push(note);
         }
         if (note.resource == pelican_resource) {
             if (heavy_seaf_squad_owned(note.entity)) continue;
@@ -706,33 +705,28 @@ static void DrainSpawns() {
                 entry.shuttle = note.entity;
                 entry.at = note.at;
                 pending.push_back(entry);
-                if (spawn_logged < 200) { api->log(mod, "SPAWN: pelican %u", note.entity); spawn_logged++; }
+                if (spawn_log.admit()) api->log(mod, "SPAWN: pelican %u", note.entity);
             }
-            continue;
-        }
-        if (spawn_logged < 200) {
+        } else if (spawn_log.admit()) {
             api->log(mod, "SPAWN: %s %u", note.index >= 0 ? name_of_index(note.index) : "cargo", note.entity);
-            spawn_logged++;
         }
-        if (spawn_logged == 200) api->log(mod, "SPAWN: further spawn lines this mission are skipped");
+        if (spawn_log.notify()) api->log(mod, "SPAWN: further spawn lines this mission are skipped");
     }
 }
 static void Tick(HfMod*, float dt, void*) {
     auto state = api->game_state(mod);
     static unsigned previous = HF_STATE_NONE;
     static bool was_host = false;
-    if (state != previous) {
-        if (state == HF_STATE_MISSION) { ResetMission(); mission_active = host() ? 1 : 0; }
-        else if (previous == HF_STATE_MISSION) { mission_active = 0; ResetMission(); was_host = false; }
+    const bool active = state == HF_STATE_MISSION && host();
+    if (state != previous || active != was_host) {
+        if (state == HF_STATE_MISSION || previous == HF_STATE_MISSION) {
+            ResetMission();
+            if (active) inbox.open();
+        }
         previous = state;
+        was_host = active;
     }
-    if (state != HF_STATE_MISSION) return;
-    bool is_host = host();
-    if (!is_host) {
-        if (was_host || mission_active) { mission_active = 0; ResetMission(); was_host = false; }
-        return;
-    }
-    if (!was_host) { ResetMission(); mission_active = 1; was_host = true; }
+    if (!active) return;
     try {
         hunters::frame(dt);
         DrainSpawns();

@@ -1,4 +1,10 @@
-Heavy SEAF Presence 1.2.0-clonedivers.20 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.23 (SDK20 candidate)
+
+A returning host now discards delayed squad notifications from the previous
+mission. The inbox keeps the newest 512 entries in order and drains without
+allocating on the game thread. Large departures compact the census in one pass.
+The spawn log prints its limit notice once per mission. Wave limits, timing
+and troop counts are unchanged.
 
 The landing-site diagnostic reports one aggregate per shuttle service. Slow operations are still timed end to end. A `SEAF_SITE` record includes candidate tests, rejections by reason, the search time including point preparation between probes, the total and longest time in individual probes, and time spent on the final request. The final request may include synchronous callbacks. All times use microseconds. An invalid clock cannot establish that a call was fast. Healthy reporting is limited to the first 64 active measurements in a mission. Preserve slow records and compare elapsed times with frame data. No extra probes or per-candidate output are generated.
 
