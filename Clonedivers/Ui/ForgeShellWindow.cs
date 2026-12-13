@@ -73,6 +73,7 @@ public sealed class ForgeShellWindow : Window
     bool minimizeToTrayActive;
     string? hoveredModeId;
     TaskCompletionSource<bool>? pendingConfirm;
+    bool enterDown, suppressEnterUntilRelease;
     WriteableBitmap? currentQrBitmap;
     string[]? lastQrRows;
     TrayIcon? trayIcon;
@@ -452,6 +453,11 @@ public sealed class ForgeShellWindow : Window
 
         // QA Bugfix #3: Keyboard shortcuts (Tunnel so Escape & Enter work reliably regardless of child focus)
         AddHandler(InputElement.KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
+        AddHandler(InputElement.KeyUpEvent, (_, e) =>
+        {
+            if (e.Key == Key.Enter) enterDown = suppressEnterUntilRelease = false;
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        Deactivated += (_, _) => enterDown = suppressEnterUntilRelease = false;
 
         host.AttachUiCallbacks(
             confirmAsync: ShowConfirmOverlayAsync,
@@ -608,6 +614,17 @@ public sealed class ForgeShellWindow : Window
 
     void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Enter)
+        {
+            enterDown = true;
+            if (suppressEnterUntilRelease)
+            {
+                e.Handled = true;
+                return;
+            }
+            // A deliberate confirmation must not repeat into the restored opener.
+            if (confirmOverlay.IsVisible) suppressEnterUntilRelease = true;
+        }
         if (HandleShortcutKey(e.Key))
             e.Handled = true;
     }
@@ -2522,6 +2539,8 @@ public sealed class ForgeShellWindow : Window
             confirmCancelButton.Content = request.CancelLabel;
             confirmOkButton.Background = request.IsDanger ? ForgeTheme.CtaDanger : ForgeTheme.CtaPrimary;
             confirmOkButton.Foreground = request.IsDanger ? ForgeTheme.TextPrimary : ForgeTheme.TextOnAccent;
+            // A held opener key can repeat after this asynchronous focus change.
+            suppressEnterUntilRelease = enterDown;
             confirmOverlay.IsVisible = true;
             confirmOkButton.Focus();
         });

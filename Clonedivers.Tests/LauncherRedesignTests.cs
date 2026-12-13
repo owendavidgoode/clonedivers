@@ -360,6 +360,29 @@ internal static class LauncherRedesignTests
         check(shellWin.HandleShortcutKey(Avalonia.Input.Key.Enter) && await confirmTask1 && !shellWin.IsConfirmOpen,
             "Pressing Enter when Confirm dialog is open confirms and closes it");
 
+        bool EnterEvent(bool up = false)
+        {
+            var key = new Avalonia.Input.KeyEventArgs
+            {
+                RoutedEvent = up ? Avalonia.Input.InputElement.KeyUpEvent : Avalonia.Input.InputElement.KeyDownEvent,
+                Key = Avalonia.Input.Key.Enter
+            };
+            shellWin.RaiseEvent(key);
+            return key.Handled;
+        }
+        EnterEvent();
+        var held = (Task<bool>)showConfirmMethod.Invoke(shellWin, [new ForgeConfirmRequest("Download?", "Body")])!;
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        check(EnterEvent() && shellWin.IsConfirmOpen && !held.IsCompleted,
+            "holding the opener key cannot accept a newly focused confirmation");
+        EnterEvent(up: true);
+        check(EnterEvent() && held.IsCompletedSuccessfully && await held && !shellWin.IsConfirmOpen,
+            "a fresh Enter press accepts the confirmation");
+        check(EnterEvent(), "confirmation repeat cannot activate the restored opener");
+        EnterEvent(up: true);
+        check(!EnterEvent() && !EnterEvent(), "outside confirmations Enter repeats still reach controls");
+        EnterEvent(up: true);
+
         // Confirm dialog Escape -> false, leaving WhatsNew/Settings/Customize open underneath
         var confirmTask2 = (Task<bool>)showConfirmMethod.Invoke(shellWin, [new ForgeConfirmRequest("Cancel Test?", "Body")])!;
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
