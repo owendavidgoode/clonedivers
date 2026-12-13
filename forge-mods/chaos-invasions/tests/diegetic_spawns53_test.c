@@ -2469,6 +2469,113 @@ static void TestSoloBugRing(uint32_t tech,CdActiveMode mode)
     g_detected_mods_mode=prior_mode;
 }
 
+static void TestExhaustedOpeningProbes(void)
+{
+    const HfApi* saved = hf;
+    unsigned failures = 0;
+    for (int c = 0; c < 5; ++c) {
+        D12Setup38(80);
+        uintptr_t game = (uintptr_t)g_arena_game, dir = (uintptr_t)g_director_mem;
+        g_native_faction = CHAOS_BOTS;
+        g_host_opts.loaded_from_file = 1;
+        g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+        clock_state.age = 400.0;
+        ServiceChaosBugBreaches(game, 1);
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        g_spawn_queue.head = g_spawn_queue.tail = UK_SPAWN_QUEUE_CAP - 5u;
+        float a[3] = {195,200,10}, b[3] = {230,200,10}, players[1][3] = {{100,200,10}};
+        Ratio41View(80,0,0);
+        CHECK(OpenChaosBugBreach(game,12,8,a,players[0],0u) == 8);
+        ChaosActiveBugBreach* first = &g_bug_breaches[0];
+        FixtureTransform(first->portal,first->anchor);
+        unsigned calls = g_roster_calls;
+        float dt = g_recent_frame_dt;
+        g_recent_frame_dt = 0.024f;
+        g_mock_return_roster_entities = g_mock_roster_emit_sync_callback = 1;
+        g_mock_null_roster_remaining = c == 1 ? 2 : c == 2 ? 3 : 4;
+        clock_state.age = 400.6;
+        /* One original job retired before entry. The next two entered. */
+        ChaosSpawnJob dropped;
+        CHECK(ChaosSpawnQueuePop(&g_spawn_queue,&dropped));
+        ChaosRejectCacheJob(&dropped);
+        for (int j = 0; j < 2; ++j) {
+            Ratio41View(80,0,0);
+            DrainTheaterSpawnQueue(game,dir);
+        }
+        CHECK(first->issued == 2 && first->opening_nulls == 2 && g_spawn_queue.count == 5);
+        if (c == 3) {
+            Ratio41View(80,0,0);
+            CHECK(OpenChaosBugBreach(game,12,8,b,players[0],0u) == 8);
+            FixtureTransform(g_bug_breaches[1].portal,b);
+        }
+        if (c == 4) {
+            ChaosSpawnQueue intact = g_spawn_queue;
+            /* Eight split into 3 / 3 / 2. Exclude one of the three probes
+             * before challenging whether the remaining pair is usable. */
+            ++g_spawn_queue.jobs[(g_spawn_queue.head+2)%UK_SPAWN_QUEUE_CAP].owner_epoch;
+            ChaosSpawnQueue savedQueue = g_spawn_queue;
+            ChaosSpawnJob* one = &g_spawn_queue.jobs[g_spawn_queue.head];
+            ChaosSpawnJob* two = &g_spawn_queue.jobs[(g_spawn_queue.head+1)%UK_SPAWN_QUEUE_CAP];
+            ++two->owner_epoch;
+            CHECK(!ChaosBreachAwaitingProbes(first));
+            g_spawn_queue = savedQueue;
+            two->passenger_id = one->passenger_id;
+            CHECK(!ChaosBreachAwaitingProbes(first));
+            g_spawn_queue = savedQueue;
+            two->pos[0] += 50.0f;
+            CHECK(!ChaosBreachAwaitingProbes(first));
+            g_spawn_queue = savedQueue;
+            g_spawn_queue.jobs[(g_spawn_queue.head+4)%UK_SPAWN_QUEUE_CAP].not_before = 400.4;
+            CHECK(!ChaosBreachAwaitingProbes(first));
+            g_spawn_queue = savedQueue;
+            two->not_before = 414.0;
+            CHECK(!ChaosBreachAwaitingProbes(first));
+            g_spawn_queue = intact;
+            clock_state.age = 403.2;
+            CHECK(!ChaosBreachAwaitingProbes(first));
+        }
+        ChaosSpawnQueue original = g_spawn_queue;
+        unsigned seq = g_breach_sequence;
+        Ratio41View(80,0,0);
+        int n = ChaosDispatchDiegeticPlatoonCore(game,dir,CHAOS_BUGS,12,4,NULL,0,
+            players,NULL,1,c == 3 ? NULL : a,c == 3 ? NULL : players[0],c == 3,0);
+        CHECK(seq == g_breach_sequence && g_spawn_queue.count == original.count+n);
+        for (unsigned j = 0; j < original.count; ++j) {
+            unsigned index = (original.head+j)%UK_SPAWN_QUEUE_CAP;
+            CHECK(!memcmp(&g_spawn_queue.jobs[index],&original.jobs[index],sizeof(ChaosSpawnJob)));
+        }
+        CHECK(g_owned_alias.pending[2] == 2 && g_roster_calls == calls+2);
+        unsigned added = first->requested-8, sibling = g_bug_breaches[1].requested;
+        failures += added != (c == 4 ? 4u : 0u) || sibling != (c == 3 ? 12u : 0u);
+        int after = 0;
+        if (c < 3) {
+            clock_state.age = 403.8;
+            ServiceChaosBugBreaches(game,0);
+            for (int j = 0; j < 2; ++j) {
+                Ratio41View(80,0,(int)CdAliasKnown(&g_owned_alias,2));
+                DrainTheaterSpawnQueue(game,dir);
+            }
+            CHECK(first->issued == 4 && g_roster_calls == calls+4);
+            CHECK(g_owned_alias.pending[2] == (c == 0 ? 4u : c == 1 ? 2u : 3u));
+            Ratio41View(80,0,(int)CdAliasKnown(&g_owned_alias,2));
+            after = ChaosDispatchDiegeticPlatoonCore(game,dir,CHAOS_BUGS,12,4,NULL,0,players,NULL,1,a,players[0],0,0);
+            CHECK(after == (c ? 4 : 0) && seq == g_breach_sequence);
+        }
+        printf("two-probe case=%d first=%u sibling=%u after=%d entered=%u pending=%u cancelled=%u\n",
+               c,added,sibling,after,first->issued,g_owned_alias.pending[2],g_delivery_stats.queue_cancelled);
+        g_recent_frame_dt = dt;
+        ServiceChaosBugBreaches(game,1);
+        g_mock_null_roster_remaining = 0;
+        g_mock_return_roster_entities = g_mock_roster_emit_sync_callback = 0;
+        memset(&g_owned_alias,0,sizeof g_owned_alias);
+        hf = saved;
+        ResetMissionState();
+    }
+    fflush(stdout);
+    CHECK(!failures);
+}
+
 int main(void)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -2518,6 +2625,7 @@ int main(void)
     TestWarpEscortArrival();
     TestCrowdedWarpPromotion();
     TestUnresolvedBugTopUp();
+    TestExhaustedOpeningProbes();
     TestSoloBugRing(12u,CD_MODE_CLONES);
     TestSoloBugRing(11u,CD_MODE_CLONES);
     TestSoloBugRing(11u,CD_MODE_EMPIRE);

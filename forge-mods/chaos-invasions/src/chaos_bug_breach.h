@@ -171,11 +171,39 @@ static int ChaosAdmitBugBreachCount(uintptr_t gbase, int count, int pre_admitted
 
 static int ChaosVerifyBreachSource(uintptr_t gbase, ChaosActiveBugBreach* b);
 
+static int ChaosNearSource(const float pos[3], const float source[3], float radius, float height);
+
 /* A cold opening can recover. While the queued jobs already provide the
  * outstanding second-burst probes, do not promise it more passengers.
  * This is not a refusal or a release of any existing job or reservation. */
 static int ChaosBreachAwaitingProbes(const ChaosActiveBugBreach* b)
 {
+    /* A roster refusal or surplus cancellation can exhaust the first
+     * subwave after just two entered NULLs. Additional orders would start
+     * at 3.2s, ahead of the original retries at 3.6s. Defer only while
+     * both retries are already scheduled from this verified source.
+     * Do not count cancellations as misses or retire any existing work. */
+    if (b->opening_nulls == 2u && b->issued == 2u && !b->retry_nulls &&
+        b->requested >= CHAOS_DIEGETIC_MIN_BREACH_BATCH && b->bursts == 1u && !g_trace.active_job &&
+        clock_state.age >= b->opened + 0.4 && clock_state.age < b->opened + 3.2) {
+        uint32_t probe = 0;
+        int pair = 0;
+        /* Match the original second subwave's calculation, not later attachments. */
+        for (unsigned q = 0; q < g_spawn_queue.count; ++q) {
+            const ChaosSpawnJob* job = &g_spawn_queue.jobs[(g_spawn_queue.head + q) % UK_SPAWN_QUEUE_CAP];
+            if (job->breach_id != b->id || job->owner_epoch != g_mission_epoch) continue;
+            /* Scan the whole ring: an outstanding opening can be at its tail. */
+            if (!(job->not_before >= b->opened + 3.2)) return 0;
+            if (job->not_before != b->opened + 0.4 + 3.2 || !job->passenger_id || job->delay_s != 0.0f ||
+                job->faction != CHAOS_BUGS || job->native_variety || job->delivery_kind != CHAOS_DELIVERY_BREACH ||
+                job->drop_zone_id || job->outpost_eid || job->row_slot >= CHAOS_CURATED_PER_FACTION ||
+                !g_rosters[CHAOS_BUGS][job->row_slot].valid || !g_rosters[CHAOS_BUGS][job->row_slot].row_addr ||
+                !ChaosNearSource(job->pos, b->anchor, 5.0f, 1.0f)) continue;
+            if (probe && probe != job->passenger_id) pair = 1;
+            probe = job->passenger_id;
+        }
+        return pair;
+    }
     if (b->opening_nulls<3 || b->issued!=b->opening_nulls || b->retry_nulls>=2) return 0;
     uint32_t first=0;
     for (unsigned q=0;q<g_spawn_queue.count;++q) {
