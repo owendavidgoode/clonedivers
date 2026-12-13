@@ -1357,8 +1357,74 @@ static void TestSeafPelicanPassengerHookPassthrough53(void)
  * ------------------------------------------------------------------------------------------------- */
 /* Extra native Bot transports in solo D12 coincided with repeated landing
  * failures. Exercise the real producer with an idle flight budget. */
+static const uint8_t* (*variety_lookup)(uint64_t);
+static unsigned variety_fault, variety_calls;
+static const uint8_t* VarietyBoundaryLookup(uint64_t hash)
+{
+    const uint8_t* answer=variety_lookup(hash);
+    if (++variety_calls==1u) {
+        if (variety_fault==1) ++g_mission_epoch;
+        if (variety_fault==2) g_phase=PHASE_ENDED;
+    }
+    return answer;
+}
+
+static void TestD12VarietyBoundary(void)
+{
+    const HfApi* saved=hf;
+    const uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+    float players[1][3]={{100,200,10}};
+    unsigned stale=0, missed=0, healthy=0;
+    for (int i=0; i<6; ++i) {
+        hf=saved;
+        D12Setup38(0);
+        g_native_faction=CHAOS_BOTS;
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+        landed=1;
+        clock_state.age=400;
+        g_last_chaos_transport_age=g_last_faction_transport_age[CHAOS_BOTS]=-1000;
+        g_last_faction_diegetic_age[CHAOS_BOTS]=-1000;
+        SeedEntityWithTransform53(3u,6101u,0x4FB8EB356AC8553EULL,240,200,10);
+        g_em_snap.valid=0;
+        Ratio41View(65,16,16);
+        ChaosRefreshEmSnapshot(game,clock_state.age);
+        const unsigned target=i>=3?7:0;
+        const uint16_t queued=(uint16_t)(0xFFFu^(1u<<target));
+        g_d12_seen_native_mask=0;
+        g_d12_variety_queued_mask=queued;
+        g_d12_variety_total=11;
+        g_d12_variety_next_age=399.0;
+        const LONG phase=g_phase;
+        const uint32_t epoch=g_mission_epoch;
+        const unsigned ships=g_transport_calls, calls=g_roster_calls;
+        variety_lookup=g_mock.lookup_entity_pkgs;
+        variety_fault=(unsigned)i%3;
+        variety_calls=0;
+        g_mock.lookup_entity_pkgs=VarietyBoundaryLookup;
+        ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BOTS,12,players,1);
+        g_mock.lookup_entity_pkgs=variety_lookup;
+        if (!variety_calls) ++missed;
+        if (variety_fault) {
+            if (variety_calls!=1 || g_d12_variety_total!=11 ||
+                g_d12_variety_queued_mask!=queued || g_d12_variety_next_age!=399 ||
+                g_spawn_queue.count || g_roster_calls!=calls || g_transport_calls!=ships) ++stale;
+        } else if (g_d12_variety_total==12 && g_spawn_queue.count==1 &&
+                   g_d12_variety_queued_mask==0xFFFu && g_d12_variety_next_age==435) ++healthy;
+        printf("VARIETY_GUARD row=%u fault=%u lookups=%u submitted=%u total=%u cooldown=%.1f\n",
+               target,variety_fault,variety_calls,g_spawn_queue.count,
+               (unsigned)g_d12_variety_total,g_d12_variety_next_age);
+        g_phase=phase;g_mission_epoch=epoch;
+        hf=saved;memset(&g_owned_alias,0,sizeof g_owned_alias);ResetMissionState();
+    }
+    printf("VARIETY_GUARD stale=%u missed=%u healthy=%u\n",stale,missed,healthy);
+    CHECK(!stale && !missed && healthy==2);
+}
+
 static void TestSoloBotOutpost78(void)
 {
+    TestD12VarietyBoundary();
     const HfApi* saved = hf;
     uintptr_t game = (uintptr_t)g_arena_game, director = (uintptr_t)g_director_mem;
     float players[1][3] = {{100,200,10}}, anchor[3] = {240,200,10};

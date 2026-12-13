@@ -9394,6 +9394,10 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
 static void ServiceD12NativeVarietyPlatoon(uintptr_t gbase,uintptr_t director,int native,int diff,
                                           const float (*players)[3],int living)
 {
+    /* Selection, package and dispatch callbacks may end or replace the
+     * active mission. Never update a successor's mask or cooldown. */
+    const uint32_t epoch=g_mission_epoch;
+    if (!ChaosStreamCurrent(epoch)) return;
     uint64_t unseen_walk = 0;
     if (D12OwnedScope(gbase)) {
         /* Tech 11 always fails the variety gate. Keep expiry and its log
@@ -9401,27 +9405,30 @@ static void ServiceD12NativeVarietyPlatoon(uintptr_t gbase,uintptr_t director,in
         if (diff==11) ChaosExpireD12CargoWindows(clock_state.age);
         else unseen_walk=(uint64_t)D12UnseenPotential(0);
     }
-    if (!Host() || !landed || diff<12 || !ChaosCloneWarsD12Active() || native<0 || native>=3 ||
+    if (!ChaosStreamCurrent(epoch) || !Host() || !landed || diff<12 || !ChaosCloneWarsD12Active() || native<0 || native>=3 ||
         !g_rosters_loaded[native] || !g_em_snap.valid || clock_state.age<g_d12_variety_next_age ||
         g_d12_variety_total>=12 || (uint64_t)g_em_snap.walking_ai_slots+unseen_walk+6ULL>480ULL) return;
     /* Refresh species evidence even when the population selector has no quota work. */
     (void)ChooseTheaterPopulationFactionInternal(gbase,native,diff,1,0);
+    if (!ChaosStreamCurrent(epoch)) return;
     size_t esize=0; uintptr_t ebase=ExeBase(&esize);
     int missing_rows[4] = {0};
     int missing_cnt = 0;
     unsigned rem_cap = (g_d12_variety_total < 12u) ? (12u - g_d12_variety_total) : 0u;
     int max_take = (rem_cap < 4u) ? (int)rem_cap : 4;
     for (unsigned r=0; r<12 && missing_cnt<max_take; ++r) {
+        if (!ChaosStreamCurrent(epoch)) return;
         if ((g_d12_seen_native_mask|g_d12_variety_queued_mask)&(1u<<r)) continue;
         const ChaosRosterUnit* u=&g_rosters[native][r];
         if (!u->valid || !u->row_addr) continue;
         if (r>=6) {
             const uint8_t* rec=CallLookupEntityPkgs(gbase,u->entity_hash); uint64_t pkgs[2]={0};
+            if (!ChaosStreamCurrent(epoch)) return;
             if (!rec || !ReadMem((uintptr_t)rec+8,pkgs,sizeof pkgs) || (!pkgs[0] && !pkgs[1])) continue;
             int resident=(!pkgs[0] || PackageResidentExe(ebase,esize,pkgs[0])) && (!pkgs[1] || PackageResidentExe(ebase,esize,pkgs[1]));
-            const uint32_t row_epoch=g_mission_epoch;
+            if (!ChaosStreamCurrent(epoch)) return;
             if (!resident && D12OwnedScope(gbase)) resident=ChaosEnsureOwnedAuxBundle(gbase,ebase,esize,pkgs,2,&g_d12_variety_requested[r],&g_d12_variety_resident[r]);
-            if (!ChaosStreamCurrent(row_epoch)) return;
+            if (!ChaosStreamCurrent(epoch)) return;
             /* Co-op optional heavy packages have no per-species client acknowledgement. */
             if (!resident) continue;
         }
@@ -9429,12 +9436,16 @@ static void ServiceD12NativeVarietyPlatoon(uintptr_t gbase,uintptr_t director,in
             if (D12OwnedGlobalRoom(gbase,director,native)<=0) continue;
             /* Two SDK base-copy refusals already have a bounded original-variant
              * lane. Keep its exact row proof and permanent reservation budget. */
-            if (!OwnedAliasRowForJob(gbase,native,r) &&
+            if (!ChaosStreamCurrent(epoch)) return;
+            const uintptr_t row=OwnedAliasRowForJob(gbase,native,r);
+            if (!ChaosStreamCurrent(epoch)) return;
+            if (!row &&
                 (!OriginalVariantKnown(native,r) || !OriginalVariantRow(gbase,native,r) ||
                  g_owned_alias.original_uncertain[native]>=2u)) continue;
         }
         missing_rows[missing_cnt++] = (int)r;
     }
+    if (!ChaosStreamCurrent(epoch)) return;
     if (missing_cnt <= 0) {
         g_d12_variety_next_age = clock_state.age + 35.0;
         hf->log(self,"CHAOS_D12_NATIVE_VARIETY: native=%s missing_mask=0x%03x enqueued=0",chaos_faction_names[native],(~g_d12_seen_native_mask)&0xFFF);
@@ -9443,6 +9454,7 @@ static void ServiceD12NativeVarietyPlatoon(uintptr_t gbase,uintptr_t director,in
     int dispatched = ChaosDispatchDiegeticPlatoonCore(gbase, director, native, diff, missing_cnt,
                                                       missing_rows, 1u, players, NULL, living,
                                                       NULL, NULL, 1, 0);
+    if (!ChaosStreamCurrent(epoch)) return;
     if (dispatched <= 0) {
         g_d12_variety_next_age = clock_state.age + 4.0;
         return;
