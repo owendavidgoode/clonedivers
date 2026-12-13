@@ -840,7 +840,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     }
     if (hf_on_game_loaded(mod, Loaded, NULL) || hf_on_player_down(mod, Down, NULL, 0) ||
         hf_on_state(mod, State, NULL, 0) || hf_on_game_thread(mod, Tick, NULL)) return 1;
-    hf->log(mod, "armed: version=0.2.6 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
+    hf->log(mod, "armed: version=0.2.7 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
             ready, qualified, visualCount - YODA_RETIRED_VISUALS, saluteReady && saluteInteractionQualified, saluteAudioSize);
     if (ready && saluteReady && saluteInteractionQualified)
         hf->set_status(mod, "armed: LEGO death + Stormtrooper Salute active");
