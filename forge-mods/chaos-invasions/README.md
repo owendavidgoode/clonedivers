@@ -1,6 +1,12 @@
-# Chaos Invasions 0.5.79
+# Chaos Invasions 0.5.80
 
 ## Solo D12 on Bot worlds
+
+In solo Clone Wars, an automatic Squid reinforcement that lacks room for two Warp Ships can now send one full ship. All six passengers must fit on board on the first draw. After choosing a landing site, the director checks the mission, population limits and transport capacity again. This does not change explicit orders, smaller requests or multiplayer.
+
+When the enemy cache is full and none of a new automatic Bot factory group can enter, the director leaves the group out of the queue. Mixed groups retain their original draw and every queued passenger still gets its final cache check.
+
+Each capacity check now reuses the walking counts in the current entity snapshot. Roster changes force a fresh count until the next snapshot.
 
 When every Bug request from a portal has returned an empty slot, the director waits for a second scheduled burst. After at least three empty slots in total and two at or after the second burst, the director stops sending new passengers to that portal. Any accepted slot keeps the portal eligible. Existing requests keep their reservations, and other portals keep their place in the queue.
 
