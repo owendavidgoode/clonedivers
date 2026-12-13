@@ -6709,7 +6709,6 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
     if((D12OwnedScope(gbase)?D12UnseenPotential(0):NormalUnseenPotential())>0 && (int)budget>escrow_room)budget=(uint32_t)escrow_room;
     const uint32_t bg_walk_cap = UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE;
     ChaosSpawnJob job;
-    int arrival_mask = -1;
     for (uint32_t n = 0; n < budget; ++n) {
         if((D12OwnedScope(gbase)?D12UnseenPotential(0):NormalUnseenPotential())>0 && (D12OwnedScope(gbase)?D12OwnedGlobalRoom(gbase,director,-2):NormalGlobalRoom(director))<=0)break;
         int allow_bg = ((uint64_t)g_em_snap.walking_ai_slots+(unsigned)(D12OwnedScope(gbase)?D12UnseenPotential(0):NormalUnseenPotential()) < bg_walk_cap) ? 1 : 0;
@@ -6838,7 +6837,8 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         int cache64_fallback_native=0;
         /* A timer wave's overflow waits for its carrier. Other factions can
          * fill the private cache during the descent. For original escorts
-         * on this one-hull route, refresh the hint once per drain. Rows
+         * on this one-hull route, sample each eligible pop independently.
+         * A prior constructor in this drain can change availability. Rows
          * 0..2 are the three equally weighted Voteless in the same private
          * group. Never change an explicit row, cargo or a different role. */
         int changed_escort=0;
@@ -6846,7 +6846,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         if (alias_row && landed && job.is_wave_overflow && job.faction==CHAOS_SQUIDS &&
             job.row_slot<3 && g_native_faction==CHAOS_BOTS && g_host_opts.loaded_from_file &&
             ChaosSpareEscortScope(gbase,CHAOS_SQUIDS,job.owner_epoch)) {
-            if (arrival_mask<0) arrival_mask=(int)(ChaosD12AvailableRows(CHAOS_SQUIDS,12)&7u);
+            const unsigned arrival_mask=ChaosD12AvailableRows(CHAOS_SQUIDS,12)&7u;
             if (job.owner_epoch!=g_mission_epoch) return;
             if (arrival_mask && !(arrival_mask & (1<<job.row_slot))) {
                 /* Split two ready alternatives without a new random draw. */
@@ -6874,6 +6874,9 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                 }
             }
         }
+        /* The refresh scope itself can retire the mission and return false.
+         * The original alias belongs to the old owner even without a swap. */
+        if (landed && job.owner_epoch!=g_mission_epoch) return;
         if (alias_row) {
             uint64_t alias_hash = g_owned_alias.resources[(unsigned)job.row_slot * 3u + (unsigned)job.faction];
             uint32_t occ = 0u;

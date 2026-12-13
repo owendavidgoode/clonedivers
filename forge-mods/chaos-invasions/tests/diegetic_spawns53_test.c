@@ -1891,10 +1891,11 @@ static void TestSingleWarpFit(void)
 /* Closed visit 2: one old hard hold, quota 22 at takeoff, 16 original
  * escorts, two private rows still usable at touchdown. Isolate the three
  * equally weighted Voteless rows. The log does not identify denied rows. */
-static int warp_fault, warp_hits;
+static int warp_fault, warp_hits, warp_scope_reads;
 static uint64_t* warp_cache;
 static void* WarpArrivalRecord(HfMod* mod,HfRef entity,const char* comp,uint32_t layout,uint32_t size)
 {
+    if (warp_fault==17 && entity==g_owned_alias.resources[1]) warp_scope_reads=1;
     if (entity==g_owned_alias.resources[7]) {
         ++warp_hits;
         if (warp_fault==6) return NULL;
@@ -1908,12 +1909,33 @@ static void* WarpArrivalRecord(HfMod* mod,HfRef entity,const char* comp,uint32_t
     return AliasTestRecord(mod,entity,comp,layout,size);
 }
 
+static unsigned RetireWarpScope(HfMod* mod)
+{
+    /* Once row publication finishes, the two state reads in the final
+     * D12OwnedScope belong to the lookup. The next is the refresh scope. */
+    if (warp_scope_reads && g_owned_alias.rows[1] && ++warp_scope_reads==4)
+        reenter_state=1;
+    return GameState(mod);
+}
+
+static void* ChangeWarpCache(void* dir, const void* row, const float pos[3], uint32_t kind,
+                             uint32_t flags, const float target[3], const float* quat,
+                             const void* extra, float delay, uint32_t z)
+{
+    void* result=MockSpawnRosterRow(dir,row,pos,kind,flags,target,quat,extra,delay,z);
+    if (warp_fault==13) warp_cache[1]=g_owned_alias.resources[1]; /* original replaces sibling */
+    if (warp_fault==14) warp_cache[2]=g_owned_alias.resources[1]; /* both ready */
+    if (warp_fault==15) warp_cache[43]=0x1002bu;                 /* full */
+    if (warp_fault==16) warp_cache[43]=0;                        /* room */
+    return result;
+}
+
 static void TestWarpEscortArrival(void)
 {
     const HfApi* saved=hf;
     uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
     int mismatch=0;
-    for (int c=0;c<=12;++c) {
+    for (int c=0;c<=17;++c) {
         D12Setup38(80);
         g_native_faction=CHAOS_BOTS;
         SeedFairTiePrimaryDescriptors(CHAOS_BOTS,80);
@@ -1969,11 +1991,24 @@ static void TestWarpEscortArrival(void)
             warp_cache=table;
             warp_hits=0;
             local.record=WarpArrivalRecord;
+            if (c>=13 && c<=16) {
+                first->row_slot=2; /* first pop uses the cached sibling */
+                ready=1;
+                if (c==15) table[43]=0;
+                g_mock.spawn_roster_row=ChangeWarpCache;
+            }
+            if (c==17) {
+                table[1]=g_owned_alias.resources[1];
+                ready=16;
+                warp_scope_reads=0;
+                local.game_state=RetireWarpScope;
+            }
             hf=&local;
         }
         clock_state.age=dz->touchdown_age+0.01;
         Ratio41View(73,0,31);
         if (c==10 || c==12) g_recent_frame_dt=0.025f;
+        uint32_t epoch=g_mission_epoch;
         unsigned journal=g_journal.count, calls=g_roster_calls;
         unsigned refused=g_enemy_cache64.owned_refusals, rng=g_prng_state;
         g_mock_return_roster_entities=1;
@@ -1982,22 +2017,40 @@ static void TestWarpEscortArrival(void)
         unsigned issued=g_roster_calls-calls,blocked=g_enemy_cache64.owned_refusals-refused;
         printf("arrival case=%d ready=%u entered=%u refused=%u remaining=%u charges=%u holds=%u\n",
                c,ready,issued,blocked,g_spawn_queue.count,g_d12_mission_issued,g_d12_cargo_troops[1]);
+        if (c==17) {
+            mismatch+=g_mission_epoch!=epoch+1 || issued || blocked || g_spawn_queue.count ||
+                      g_d12_mission_issued || g_owned_alias.pending[1] || warp_scope_reads<4;
+            hf=saved;
+            warp_cache=NULL;
+            g_test_enemy_cache64=NULL;
+            continue;
+        }
         unsigned entries=0,ends=0;
         for (unsigned i=journal;i<g_journal.count;++i) {
             const ChaosJournalRow* row=&g_journal.rows[(g_journal.head+i)%CHAOS_JOURNAL_CAP];
             if (row->tag=='Q') {
-                CHECK(row->resource==g_owned_alias.resources[7] && row->c==dz->ship_eid);
+                if (c>=13 && entries==1) {
+                    unsigned expected=c==15 ? 7 : 1;
+                    printf("second case=%d alias_index=%u expected=%u\n",c,
+                           row->resource==g_owned_alias.resources[1]?1u:
+                           row->resource==g_owned_alias.resources[7]?7u:UINT32_MAX,expected);
+                    mismatch+=row->resource!=g_owned_alias.resources[expected];
+                } else CHECK(row->resource==g_owned_alias.resources[7]);
+                CHECK(row->c==dz->ship_eid);
                 ++entries;
             }
             if (row->tag=='D' && row->a==END_CACHE) ++ends;
         }
         CHECK(entries==issued && ends==blocked);
         if (c==0) mismatch += issued!=16 || blocked!=0 || ready!=9;
-        if (c==1 || c==2 || c==4 || c>=6) CHECK(!issued);
+        if (c==1 || c==2 || c==4 || (c>=6 && c<=12)) CHECK(!issued);
         if (c==6) mismatch+=warp_hits!=16;
         if (c==3 || c==5) CHECK(issued==ready);
         if (c>=6) mismatch+=!warp_hits;
-        if (c>=8)
+        if (c>=13) {
+            mismatch+=issued!=2 || blocked || g_spawn_queue.count!=14;
+            g_mock.spawn_roster_row=MockSpawnRosterRow;
+        } else if (c>=8)
             mismatch+=g_spawn_queue.count!=15 || warp_hits!=1 || blocked!=(unsigned)(c==10 || c==12);
         else CHECK(!g_spawn_queue.count && issued+blocked==16);
         CHECK(rng==g_prng_state);
