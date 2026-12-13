@@ -5090,6 +5090,37 @@ int main(int argc, char** argv)
             CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_DEPARTING && clamped_hp >= 250,
                   "RideManager guard protects shuttle even above 14m while last trooper finishes disembarking");
 
+            /* The last passenger is still seated. Expiring the initial HP
+             * grace must not turn a failed manifest read into an empty hull. */
+            g_tracked_laats[0].depart_age_s = 3.90f;
+            g_mock_fail_passenger_read = 4;
+            memcpy(g_health_rows + 31u * 0x1B8u + 0x14u, &near_dead_hp, 4u);
+            Tick(fake_mod, 0.05f, NULL);
+            memcpy(&clamped_hp, g_health_rows + 31u * 0x1B8u + 0x14u, 4u);
+            CHECK(clamped_hp == HEAVY_LAAT_RAMP_PROTECT_MIN_HP,
+                  "W02: unknown seats retain the original grace below four seconds");
+            g_tracked_laats[0].depart_age_s = 4.0f;
+            memcpy(g_health_rows + 31u * 0x1B8u + 0x14u, &near_dead_hp, 4u);
+            const unsigned shots_before = g_mock_projectile_count;
+            for (int i = 0; i < 12; ++i) {
+                g_mock_fail_passenger_read = 4 + (i & 1);
+                Tick(fake_mod, 0.05f, NULL);
+            }
+            memcpy(&clamped_hp, g_health_rows + 31u * 0x1B8u + 0x14u, 4u);
+            printf("W02 unreadable departure: crashing=%d hp=%d removed=%u\n",
+                   g_tracked_laats[0].state == HEAVY_LAAT_SLOT_CRASHING, clamped_hp, s_d_removed);
+            CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_DEPARTING &&
+                  !g_tracked_laats[0].untargeted_cleared && !s_d_removed &&
+                  g_mock_projectile_count == shots_before && clamped_hp == near_dead_hp,
+                  "W02: persistent passenger/ride uncertainty defers departure loss without extending HP grace");
+            const HeavyTrackedLaat waiting = g_tracked_laats[0];
+            g_mock_fail_passenger_read = 0;
+            Tick(fake_mod, 0.05f, NULL);
+            memcpy(&clamped_hp, g_health_rows + 31u * 0x1B8u + 0x14u, 4u);
+            CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_DEPARTING &&
+                  clamped_hp == HEAVY_LAAT_RAMP_PROTECT_MIN_HP,
+                  "W02: resumed seat evidence protects the last rider before normal takeoff");
+
             uint32_t unseated = 0x7FFFu;
             memcpy(g_ride_rows + 15u * 8u, &unseated, 4u);
             float tk_climb_pos[3] = { 106.0f, 204.0f, 41.0f };
@@ -5117,6 +5148,14 @@ int main(int argc, char** argv)
                   mock_logs_contain("phase=takeoff") &&
                   mock_logs_contain("passengers_cleared=0"),
                   "SEAF_LAAT_SHOTDOWN logs phase=takeoff and passengers_cleared=0");
+
+            /* Replay the waiting slot against the now absent hull. */
+            g_tracked_laats[0] = waiting;
+            g_mock_fail_passenger_read = 5;
+            Tick(fake_mod, 0.05f, NULL);
+            CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_FREE && s_d_removed == 1u,
+                  "W02: a missing hull still retires once while seat evidence is unavailable");
+            g_mock_fail_passenger_read = 0;
         }
 
         /* 3. Verify phase=approach logged on an approach shootdown */

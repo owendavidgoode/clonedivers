@@ -1912,16 +1912,17 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                                  (seated_ok && seated_count > 0u) ||
                                  (alt_above_ground < 14.0f);
 
-            if (in_ramp_window) {
-                /* Protect the 3s touchdown ramp-unload window (hm_hp >= 250 / >= 420 floor):
-                 * never allow a landed/unloading gunship to blow up on the pad while Clones disembark! */
-                if (have_hrec && hm_hp < HEAVY_LAAT_RAMP_PROTECT_MIN_HP) {
+            if (in_ramp_window || !seated_ok) {
+                /* Expiry of the four-second grace ends HP protection for an
+                 * unknown load above the ramp. It cannot confirm empty seats.
+                 * Leave native HP alone then and retry on the next update. */
+                if (in_ramp_window && have_hrec && hm_hp < HEAVY_LAAT_RAMP_PROTECT_MIN_HP) {
                     int32_t protect_hp = HEAVY_LAAT_RAMP_PROTECT_MIN_HP;
                     (void)ApiWr(hrec + 0x14u, &protect_hp, 4u);
                     hm_hp = protect_hp;
                     slot.last_hm_hp = protect_hp;
                 }
-                if (slot.combat_hp < HEAVY_LAAT_RAMP_PROTECT_MIN_HP) {
+                if (in_ramp_window && slot.combat_hp < HEAVY_LAAT_RAMP_PROTECT_MIN_HP) {
                     slot.combat_hp = HEAVY_LAAT_RAMP_PROTECT_MIN_HP;
                 }
                 if (slot.cohort == HEAVY_LAAT_COHORT_TAKEOFF && seated_ok && seated_count == 0u &&
