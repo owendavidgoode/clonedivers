@@ -4457,10 +4457,37 @@ static int ChaosDryWarpWindow(void)
            (last == -1000.0 || (last >= 0.0 && clock_state.age-last >= CHAOS_DIEGETIC_DRY_SPELL_S));
 }
 
+/* Only an automatically promoted outer regiment can leave a remainder
+ * marching at this fixed point. It never relocates an explicit order. */
+typedef struct ChaosMarchOffer {
+    const ChaosVirtualBattalion* owner;
+    ChaosVirtualBattalion posted;
+    uint32_t epoch;
+} ChaosMarchOffer;
+
+static int ChaosMarchCurrent(const ChaosMarchOffer* offer)
+{
+    const ChaosVirtualBattalion* b=offer->owner;
+    return offer->epoch && offer->epoch==g_mission_epoch && b && b->active &&
+           b->faction==offer->posted.faction && b->unit_count==offer->posted.unit_count &&
+           b->ttl==offer->posted.ttl && !memcmp(b->pos,offer->posted.pos,sizeof b->pos);
+}
+
+static int ChaosMarchWarpSite(const ChaosMarchOffer* offer, const float target[3], int count)
+{
+    if (!ChaosMarchCurrent(offer) || offer->posted.faction!=CHAOS_SQUIDS ||
+        count!=offer->posted.unit_count || count<10 || count>14 ||
+        !(offer->posted.ttl>0) || !isfinite(offer->posted.ttl)) return 0;
+    const float* p=offer->posted.pos;
+    float dx=p[0]-target[0], dy=p[1]-target[1], d2=dx*dx+dy*dy;
+    return isfinite(target[2]) && isfinite(p[2]) && d2>=85.f*85.f && d2<=160.f*160.f;
+}
+
 /* Placement and manifest validation can both invalidate a provisional
  * one-hull fit. No hull, passengers or drop zone have been booked yet. */
 static int ChaosWarpFitCurrent(uintptr_t gbase, uintptr_t director, uintptr_t em, uint32_t max_q,
-                               uint32_t epoch, int seats, int quota, double age, double last_transport)
+                               uint32_t epoch, int seats, int quota, double age, double last_transport,
+                               const ChaosMarchOffer* march)
 {
     if (clock_state.age!=age || last_transport!=g_last_chaos_transport_age ||
         g_native_faction!=CHAOS_BOTS || !ChaosSpareEscortScope(gbase,CHAOS_SQUIDS,epoch) ||
@@ -4476,17 +4503,24 @@ static int ChaosWarpFitCurrent(uintptr_t gbase, uintptr_t director, uintptr_t em
     CdObservedRoom check={0};
     int room=D12MeasuredRoom(gbase,director,CHAOS_SQUIDS,&check);
     if (check.status!=CD_P_COMPLETE || room<3*seats+2 || (seats<6 && room>=3*6+2)) return 0;
+    if (march) {
+        const int priced=quota<12 ? quota : 12;
+        if (allowed<priced || room>=3*priced+4 || !ChaosDryWarpWindow() ||
+            ChaosD12GroundGraceActive(gbase) || !ChaosNoWarpFallbackCandidate() ||
+            !ChaosMarchCurrent(march)) return 0;
+    }
     if (quota<10 && (ChaosD12GroundGraceActive(gbase) || !ChaosNoWarpFallbackCandidate())) return 0;
     return epoch==g_mission_epoch;
 }
 
-static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
+static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
                                             int faction, int diff, int requested_count,
                                             const int* explicit_rows, uint8_t native_variety,
                                             const float (*living_pos)[3], const uint32_t* avatars,
                                             int living_players,
                                             const float in_anchor[3], const float in_target[3],
-                                            int allow_anchor_adjust, int is_wave_timer)
+                                            int allow_anchor_adjust, int is_wave_timer,
+                                            const ChaosMarchOffer* march)
 {
     if (!gbase || !Host() || faction < 0 || faction >= CHAOS_FACTIONS || requested_count <= 0) return 0;
     if (!g_rosters_loaded[faction] || !config.enabled) return 0;
@@ -4762,6 +4796,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         }
     }
 
+    const uint32_t fit_epoch = march ? march->epoch : surge_epoch;
     int fit_warp_seats = 0;
     const double fit_age = clock_state.age;
     const double previous_transport = g_last_chaos_transport_age;
@@ -4782,20 +4817,26 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             CdObservedRoom why={0};
             int required=3*est_troops+2*want_ships+extra_escort;
             const int remaining=D12MeasuredRoom(gbase,director,faction,&why);
-            /* Size only a fresh solo Bot-world surge. Keep the original fallback
-             * request intact and never spend partial room on a new formation. */
+            /* A two-hull march can use the same complete one-hull manifest as a
+             * surge, but only after a dry spell with no existing source. */
             if (remaining<required && why.status==CD_P_COMPLETE &&
                 (remaining>=3*6+2 || (remaining>=3*CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH+2 &&
                  first_mountable_row<6 && ChaosDryWarpWindow())) &&
                 /* A surge can price as two hulls, or one when quota is
                  * 6..9. In the latter case remaining<required implies <20. */
-                surge_epoch && sq>=12 && !extra_escort && !has_remote_peers &&
-                ((want_ships==2 && est_troops>=10) ||
-                 (want_ships==1 && sq<=18 && peek_sq>=6 && peek_sq<=9 &&
-                  !g_d12_cargo_calls[faction] && clock_state.age>=CHAOS_DIEGETIC_DRY_SPELL_S)) &&
+                !extra_escort && !has_remote_peers &&
+                ((surge_epoch && sq>=12 &&
+                  ((want_ships==2 && est_troops>=10) ||
+                   (want_ships==1 && sq<=18 && peek_sq>=6 && peek_sq<=9 &&
+                    !g_d12_cargo_calls[faction] && clock_state.age>=CHAOS_DIEGETIC_DRY_SPELL_S))) ||
+                 (march && cw_d12 && d12_scope && diff==12 && !explicit_rows && !is_wave_timer &&
+                  !allow_anchor_adjust && in_anchor && in_target && living_players==1 &&
+                  want_ships==2 && est_troops>=10 && first_mountable_row<6 &&
+                  clock_state.age>=CHAOS_DIEGETIC_DRY_SPELL_S && ChaosDryWarpWindow() &&
+                  ChaosMarchWarpSite(march,base_target,sq) && !ChaosD12GroundGraceActive(gbase))) &&
                 faction==CHAOS_SQUIDS && g_native_faction==CHAOS_BOTS &&
-                ChaosSpareEscortScope(gbase,faction,surge_epoch) &&
-                (est_troops==12 || ChaosNoWarpFallbackCandidate())) {
+                ChaosSpareEscortScope(gbase,faction,fit_epoch) &&
+                ((!march && est_troops==12) || ChaosNoWarpFallbackCandidate())) {
                 fit_warp_seats = remaining>=3*6+2 ? 6 : CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
                 want_ships=1;
                 est_troops=fit_warp_seats;
@@ -4837,8 +4878,8 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             if (admitted <= 0) return 0;
         }
         if (fit_warp_seats && (admitted != fit_warp_seats ||
-            !ChaosWarpFitCurrent(gbase,director,em,max_q_transports,surge_epoch,fit_warp_seats,
-                                 peek_sq,fit_age,previous_transport))) return 0;
+            !ChaosWarpFitCurrent(gbase,director,em,max_q_transports,fit_epoch,fit_warp_seats,
+                                 peek_sq,fit_age,previous_transport,march))) return 0;
 
         int exact_manifest = fit_warp_seats == CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
         int picked_rows[32] = {0}, private_rows[32] = {0};
@@ -4891,7 +4932,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
                 return 0;
             }
             if (fit_warp_seats && (g_native_faction!=CHAOS_BOTS ||
-                !ChaosSpareEscortScope(gbase,faction,surge_epoch))) return 0;
+                !ChaosSpareEscortScope(gbase,faction,fit_epoch))) return 0;
             if (!native_variety && mountable_cnt == 0) {
                 /* Replace one heavy with its carrier passenger within the admitted limit. */
                 --escort_cnt;
@@ -4998,8 +5039,8 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
 
             /* The final mount/cache checks can outlive the owning surge. */
             if (fit_warp_seats &&
-                !ChaosWarpFitCurrent(gbase,director,em,max_q_transports,surge_epoch,fit_warp_seats,
-                                     peek_sq,fit_age,previous_transport)) {
+                !ChaosWarpFitCurrent(gbase,director,em,max_q_transports,fit_epoch,fit_warp_seats,
+                                     peek_sq,fit_age,previous_transport,march)) {
                 g_tls_transport_init = previous_init;
                 return 0;
             }
@@ -5193,7 +5234,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
 
 warp_fallback:
     if (fit_warp_seats && (g_native_faction!=CHAOS_BOTS ||
-        !ChaosSpareEscortScope(gbase,faction,surge_epoch))) return 0;
+        !ChaosSpareEscortScope(gbase,faction,fit_epoch))) return 0;
     /* ---- Transport Busy / Cooldown Fallbacks (ZERO Visible Bare-Ground Pop-Ins!) ---- */
     /* 1. For small native variety or escort top-ups (<= 6), attach to an already-descending pre-touchdown drop zone! */
     int partial_fit = 0;
@@ -5292,6 +5333,19 @@ warp_fallback:
         if (clock_state.next > retry_at) clock_state.next = retry_at;
     }
     return 0;
+}
+
+static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
+                                            int faction, int diff, int requested_count,
+                                            const int* explicit_rows, uint8_t native_variety,
+                                            const float (*living_pos)[3], const uint32_t* avatars,
+                                            int living_players,
+                                            const float in_anchor[3], const float in_target[3],
+                                            int allow_anchor_adjust, int is_wave_timer)
+{
+    return ChaosDispatchDiegeticPlatoonFrom(gbase,director,faction,diff,requested_count,
+        explicit_rows,native_variety,living_pos,avatars,living_players,
+        in_anchor,in_target,allow_anchor_adjust,is_wave_timer,NULL);
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -7197,6 +7251,7 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
         /* Promote outer enemy regiment diegetically when players close within < 160 m on 2.0x maps (135 m on 1.0x).
          * If the faction's transport/breach/outpost channel is busy, keep b->active = 1 marching! */
         {
+            const uint32_t march_epoch=g_mission_epoch;
             int eff_native = (native >= 0) ? native : g_native_faction;
             int fac_ready = (b->faction < CHAOS_FACTIONS) &&
                             g_rosters_loaded[b->faction] &&
@@ -7214,15 +7269,23 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
                 g_em_snap.walking_ai_slots + g_spawn_queue.count + res_walk + 24u <= (UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE)) {
                 uintptr_t promo_dir = 0u;
                 (void)ReadDirectorContext(gbase, &promo_dir, NULL, NULL);
-                int swarm_n = D12PartialCardinalityScope(gbase)?(int)b->unit_count:((b->unit_count >= 18u) ? (int)b->unit_count : 20);
-                int promoted = ChaosDispatchDiegeticPlatoonCore(gbase, promo_dir, (int)b->faction, diff, swarm_n,
-                                                                NULL, 0u, players, NULL, living,
-                                                                b->pos, players[nearest_p], 0, 0);
+                int partial=D12PartialCardinalityScope(gbase);
+                if (march_epoch!=g_mission_epoch) return;
+                int swarm_n=partial ? (int)b->unit_count : (b->unit_count>=18u ? (int)b->unit_count : 20);
+                const ChaosMarchOffer offer={b,*b,march_epoch};
+                int promoted=ChaosDispatchDiegeticPlatoonFrom(gbase,promo_dir,(int)b->faction,diff,swarm_n,
+                    NULL,0u,players,NULL,living,b->pos,players[nearest_p],0,0,partial ? &offer : NULL);
+                if (march_epoch!=g_mission_epoch || (partial && !ChaosMarchCurrent(&offer))) return;
                 if (promoted > 0) {
                     if ((int)b->faction != eff_native) g_last_foreign_faction = (int)b->faction;
                     g_ultrakill.promotions_total += (uint32_t)promoted;
-                    if(D12PartialCardinalityScope(gbase) && (uint32_t)promoted<b->unit_count)b->unit_count-=(uint32_t)promoted;
-                    else b->active = 0u;
+                    if (partial && (uint32_t)promoted<b->unit_count) {
+                        b->unit_count-=(uint8_t)promoted;
+                        /* This remainder is still marching. Count it before the
+                         * replenish pass so the theater never replaces it twice. */
+                        ++active_regs;
+                        active_units += b->unit_count;
+                    } else b->active = 0u;
                     continue;
                 }
             }

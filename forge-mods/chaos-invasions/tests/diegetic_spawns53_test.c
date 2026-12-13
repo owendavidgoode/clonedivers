@@ -1891,6 +1891,145 @@ static void TestSingleWarpFit(void)
 /* Closed visit 2: one old hard hold, quota 22 at takeoff, 16 original
  * escorts, two private rows still usable at touchdown. Isolate the three
  * equally weighted Voteless rows. The log does not identify denied rows. */
+enum MarchCase {
+    MARCH_NORMAL, MARCH_NEAR, MARCH_FAR, MARCH_RECENT, MARCH_INVALID, MARCH_TIMEOUT,
+    MARCH_FALLBACK, MARCH_HOST, MARCH_PEER, MARCH_COOLDOWN, MARCH_STALE,
+    MARCH_MOVED, MARCH_QUOTA, MARCH_SATURATED, MARCH_SERVICE, MARCH_MOUNT,
+    MARCH_REASSIGNED, MARCH_WORLD, MARCH_REVOKED, MARCH_GRACE
+};
+static int march_fault, march_triggered;
+static const uint8_t* MarchTable(uint64_t unit)
+{
+    if (fit_lookups==16u && march_fault>=MARCH_STALE) {
+        ChaosVirtualBattalion* b=&g_ultrakill.battalions[0];
+        ++march_triggered;
+        if (march_fault==MARCH_STALE) ++g_mission_epoch;
+        if (march_fault==MARCH_MOVED) b->pos[1]+=1;
+        if (march_fault==MARCH_QUOTA) Ratio41View(80,37,0);
+        if (march_fault==MARCH_SATURATED) g_em_snap.walking_ai_slots+=14;
+        if (march_fault==MARCH_SERVICE) g_last_faction_diegetic_age[CHAOS_SQUIDS]=clock_state.age;
+        if (march_fault==MARCH_MOUNT) { ++fit_lookups; return NULL; }
+        if (march_fault==MARCH_REASSIGNED) b->faction=CHAOS_BUGS;
+        if (march_fault==MARCH_WORLD) g_native_faction=CHAOS_BUGS;
+        if (march_fault==MARCH_REVOKED) role=HF_SESSION_HOST;
+        if (march_fault==MARCH_GRACE) g_d12_ground_grace.until=clock_state.age+1.0;
+    }
+    return FitMountTable(unit);
+}
+
+/* A marching outer regiment may spend only what its own verified ship
+ * carries. The rest stays virtual. Model four returns worth of retained
+ * capacity separately from the current decision and its physical quota. */
+static void TestCrowdedWarpPromotion(void)
+{
+    const HfApi* saved=hf;
+    static const struct { int room, units, deliver, fault; } cases[]={
+        {14,12,0,MARCH_NEAR},{14,12,0,MARCH_FAR},{14,12,0,MARCH_RECENT},
+        {14,12,0,MARCH_INVALID},{14,12,0,MARCH_TIMEOUT},{14,12,0,MARCH_FALLBACK},
+        {14,12,0,MARCH_HOST},{14,12,0,MARCH_PEER},{14,12,0,MARCH_COOLDOWN},
+        {14,12,0,MARCH_STALE},{14,12,0,MARCH_MOVED},{14,12,0,MARCH_QUOTA},
+        {14,12,0,MARCH_SATURATED},{14,12,0,MARCH_SERVICE},{14,12,0,MARCH_MOUNT},
+        {14,12,0,MARCH_REASSIGNED},{14,12,0,MARCH_WORLD},{14,12,0,MARCH_REVOKED},
+        {14,12,0,MARCH_GRACE},
+        {13,12,0},{14,10,4},{14,12,4},{17,13,4},{18,14,4},{19,11,4},{20,12,6},{23,12,6},{33,10,6},{39,14,6}
+    };
+    unsigned mismatches=0;
+    for (unsigned i=0;i<sizeof cases/sizeof cases[0];++i) {
+        D12Setup38(80);
+        uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+        g_native_faction=CHAOS_BOTS;
+        SeedFairTiePrimaryDescriptors(CHAOS_BOTS,80);
+        WriteU32(director+0x518BCu,ChaosDirectorMaskFromFaction(CHAOS_BOTS));
+        WriteU64(director+0x660u,game+FactionRosterRva(CHAOS_BOTS));
+        g_em_snap.valid=0;
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+        g_fire_sync_transport_onspawn=1;
+        g_last_foreign_faction=CHAOS_BUGS;
+        float players[1][3]={{100,200,10}};
+        clock_state.age=250;
+        g_last_chaos_transport_age=g_last_faction_transport_age[CHAOS_SQUIDS]=-1000.0;
+        g_last_faction_diegetic_age[CHAOS_SQUIDS]=clock_state.age-15;
+        g_prng_state=7u;
+        g_test_ship_meta=MockShipMeta53;
+        g_test_mount_table=FitMountTable;
+        fit_change=FIT_AUTO;
+        fit_lookups=0;
+        Ratio41View(80,1,25);
+        g_owned_alias.issued=g_owned_alias.pending[CHAOS_BUGS]=400u;
+        g_em_snap.walking_ai_slots=560u-400u-cases[i].room;
+        CdObservedRoom why={0};
+        CHECK(D12MeasuredRoom(game,director,CHAOS_SQUIDS,&why)==cases[i].room &&
+              why.status==CD_P_COMPLETE && why.walking==g_em_snap.walking_ai_slots);
+        CHECK(!ChaosD12GroundGraceActive(game) && ChaosNoWarpFallbackCandidate());
+        CHECK(ChoosePhysicalTheaterPopulationFaction(game,CHAOS_BOTS,12,20)==CHAOS_SQUIDS);
+        memset(g_ultrakill.battalions,0,sizeof g_ultrakill.battalions);
+        ChaosVirtualBattalion* b=&g_ultrakill.battalions[0];
+        b->active=1;
+        b->faction=CHAOS_SQUIDS;
+        b->unit_count=(uint8_t)cases[i].units;
+        b->pos[0]=215;
+        b->pos[1]=200;
+        b->pos[2]=10;
+        b->ttl=60;
+        march_fault=cases[i].fault;
+        march_triggered=0;
+        g_test_mount_table=MarchTable;
+        if (march_fault==MARCH_NEAR) b->pos[0]=184.99f;
+        if (march_fault==MARCH_FAR) b->pos[0]=261.0f;
+        if (march_fault==MARCH_RECENT) g_last_faction_diegetic_age[CHAOS_SQUIDS]+=.01;
+        if (march_fault==MARCH_INVALID) b->ttl=NAN;
+        if (march_fault==MARCH_TIMEOUT) b->ttl=.10f;
+        if (march_fault==MARCH_FALLBACK) {
+            float lz[3]={95,200,10};
+            CHECK(ChaosOpenDropZone(CHAOS_SQUIDS,5011u,0u,lz,players[0])!=NULL);
+            CHECK(!ChaosNoWarpFallbackCandidate());
+        }
+        if (march_fault==MARCH_HOST) role=HF_SESSION_HOST;
+        if (march_fault==MARCH_PEER) g_coop_seen_in_mission=1;
+        if (march_fault==MARCH_COOLDOWN) g_last_chaos_transport_age=clock_state.age;
+        const unsigned ships=g_transport_calls, jobs=g_roster_calls;
+        const unsigned before=g_ultrakill.promotions_total;
+        ServiceVirtualBattalions(game,CHAOS_BOTS,12,players,1,.1f);
+        const unsigned delivered=g_ultrakill.promotions_total-before;
+        const unsigned expected=(unsigned)cases[i].deliver;
+        if (march_fault) printf("MARCH fault=%d lookups=%u reached=%d ",march_fault,fit_lookups,march_triggered);
+        printf("MARCH room=%d units=%d ships=%u seats=%u left=%u held=%u jobs=%u charged=%u\n",
+               cases[i].room,cases[i].units,g_transport_calls-ships,delivered,b->unit_count,
+               CdAliasOutstanding(&g_owned_alias),g_spawn_queue.count,g_d12_mission_issued);
+        if (march_fault==MARCH_HOST || march_fault==MARCH_PEER) {
+            /* Unchanged non-owned route on this fixture. */
+            CHECK(g_transport_calls==ships+2 && delivered==12 && !b->active &&
+                  g_tracker.reserved[CHAOS_SQUIDS]==10 && g_spawn_queue.count==2 &&
+                  !g_d12_mission_issued && !g_d12_cargo_calls[CHAOS_SQUIDS]);
+            hf=saved;
+            continue;
+        }
+        if (!march_fault) {
+            uint32_t regs=0, units=0;
+            for (unsigned j=0;j<UK_MAX_VIRTUAL_BATTALIONS;++j) {
+                const ChaosVirtualBattalion* live=&g_ultrakill.battalions[j];
+                if (live->active) { ++regs; units+=live->unit_count; }
+            }
+            CHECK(regs==g_ultrakill.virtual_regiments_active && units==g_ultrakill.virtual_units_total);
+        }
+        if (delivered!=expected || g_transport_calls!=ships+(expected!=0) ||
+            march_triggered!=(march_fault>=MARCH_STALE) ||
+            (march_fault==MARCH_TIMEOUT ? (b->active && b->ttl<65.0f) :
+             (!b->active || b->unit_count+expected!=(unsigned)cases[i].units)) ||
+            g_d12_cargo_calls[CHAOS_SQUIDS]!=(expected!=0) || g_d12_cargo_troops[CHAOS_SQUIDS]!=expected ||
+            g_tracker.reserved[CHAOS_SQUIDS]!=(int)expected || g_d12_mission_issued!=expected) ++mismatches;
+        CHECK(CdAliasOutstanding(&g_owned_alias)==400 && g_roster_calls==jobs && !g_spawn_queue.count);
+        if (expected && delivered) {
+            CHECK(g_last_ship==CHAOS_ENTITY_WARPSHIP && g_pending.squad_size==(int)expected &&
+                  g_d12_cargo_slot_until[CHAOS_SQUIDS][0]==clock_state.age+60.0);
+        }
+        hf=saved;
+    }
+    CHECK(!mismatches);
+}
+
 static int warp_fault, warp_hits, warp_scope_reads;
 static uint64_t* warp_cache;
 static void* WarpArrivalRecord(HfMod* mod,HfRef entity,const char* comp,uint32_t layout,uint32_t size)
@@ -2112,6 +2251,7 @@ int main(void)
     TestSoloBotOutpostCache();
     TestSingleWarpFit();
     TestWarpEscortArrival();
+    TestCrowdedWarpPromotion();
     printf("PASS %u " CHAOS_MOD_VERSION " diegetic spawn delivery and physical source checks\n", checks);
     return 0;
 }
