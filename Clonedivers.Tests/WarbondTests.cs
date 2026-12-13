@@ -63,11 +63,14 @@ static class WarbondTests
     sealed class Commands(string root) : IHellForgeCommands
     {
         public bool Running;
+        public Action? BeforeSecondStatus;
+        int statusCount;
         public string Install = root;
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
             if (!args.SequenceEqual(new[] { "status" })) throw new InvalidOperationException("Unexpected Warbond command.");
+            if (++statusCount == 2) BeforeSecondStatus?.Invoke();
             return Task.FromResult(JsonSerializer.SerializeToElement(new { install = Install, session = new { running = Running } }));
         }
     }
@@ -225,6 +228,32 @@ static class WarbondTests
         await Refuses("missing-snapshot", f => File.Delete(Path.Combine(f.Snapshot, "seal.json")));
         await Refuses("untrusted-seal-or-account", f => f.RefuseSeal = true, true);
         await Refuses("snapshot-changed-during-verification", f => f.ChangeSnapshot = true, true);
+        static string Metadata(Fixture f) => Path.Combine(Path.GetDirectoryName(f.ProfilePath)!, "launcher.json");
+        await Refuses("template-changed-before-commit", f =>
+        {
+            File.WriteAllText(Metadata(f), """{"template":"starter"}""");
+            f.Cli.BeforeSecondStatus = () => File.WriteAllText(Metadata(f), """{"template":"live-like"}""");
+        }, true);
+        await Refuses("catalogue-superseded-before-commit", f => f.Cli.BeforeSecondStatus = () =>
+        {
+            var newer = Directory.CreateDirectory(Path.Combine(f.Root, "app", "catalogue-default"));
+            File.WriteAllText(Path.Combine(newer.FullName, "progression-data.json"), Data.Replace("202", "208"));
+        }, true);
+        await Refuses("template-deleted-before-commit", f =>
+        {
+            File.WriteAllText(Metadata(f), """{"template":"starter"}""");
+            f.Cli.BeforeSecondStatus = () => File.Delete(Metadata(f));
+        }, true);
+        await Refuses("invalid-template", f => File.WriteAllText(Metadata(f), """{"template":"unlock-all"}"""));
+        var resumed = new Fixture(Path.Combine(area, "template-retry"));
+        File.WriteAllText(Metadata(resumed), """{"template":"starter"}""");
+        resumed.Cli.BeforeSecondStatus = () => File.WriteAllText(Metadata(resumed), """{"template":"live-like"}""");
+        try { await resumed.Open(); } catch (InvalidDataException) { }
+        check(await resumed.Open() == 0 && resumed.Verifications == 1 && File.ReadAllText(resumed.ProfilePath) == Profile &&
+              !Directory.Exists(resumed.Backups), "retry after template transition uses native ownership without stale writes");
+        File.WriteAllText(Metadata(resumed), """{"template":"starter"}""");
+        check(await resumed.Open() == 3 && await resumed.Open() == 0 && Directory.GetFiles(resumed.Backups, "*-warbonds.json").Length == 1,
+            "later valid starter retries open exactly the original eligible pages once");
         await Refuses("cancelled-before-write", f => f.Cancel = true, true);
         await Refuses("malformed-inventory", f => File.WriteAllText(f.ProfilePath, "{\"schemaVersion\":1,\"inventory\":{\"items\":[null]}}"), true);
         await Refuses("malformed-catalogue", f => File.WriteAllText(Path.Combine(f.Root, "app", "progression-data.json"), "{\"seasonPassDetails\":{}}"), true);

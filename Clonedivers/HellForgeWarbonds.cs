@@ -93,6 +93,23 @@ public sealed class HellForgeWarbonds
     }
     static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
+    // Legacy profiles have no metadata. Preserve that distinction at commit:
+    // missing or unreadable metadata after verification cannot authorize a write.
+    string? WarbondTemplate()
+    {
+        var path = FileSafety.Child(profile, "launcher.json");
+        try { _ = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return null; }
+        if (new FileInfo(path).Length > 64 * 1024)
+            throw new InvalidDataException("The Warbond profile metadata is oversized.");
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+            doc.RootElement.TryGetProperty("template", out var template) &&
+            template.ValueKind == JsonValueKind.String && template.GetString() is { } value &&
+            HellForgeAccount.IsSupportedAccountTemplate(value)) return value;
+        throw new InvalidDataException("Review the profile template in HellForge before opening owned Warbonds.");
+    }
+
     static string ResolveCatalogueDataPath(string appDir)
     {
         // 0.5 uses the modern catalogue even if an older installation left its flat file behind.
@@ -108,7 +125,7 @@ public sealed class HellForgeWarbonds
     {
         await RequireIdleAsync(ct);
         using var operation = account.Lease(); // excludes this launcher's imports, reviews and launches
-        var template = HellForgeAccount.ReadProfileTemplateFromDir(profile);
+        var template = WarbondTemplate();
         if (!HellForgeAccount.TemplateEarnsWarbonds(template)) return 0; // live-like opens owned warbonds natively via OwnershipFilter
         var path = FileSafety.Child(profile, "profile.json");
         var lockPath = FileSafety.Child(profile, "profile.lock");
@@ -131,6 +148,12 @@ public sealed class HellForgeWarbonds
         var added = AddOwned(updated, inventory.RootElement, data.RootElement);
         if (added == 0) return 0;
         await RequireIdleAsync(ct);
+        void RequireSameSource()
+        {
+            if (WarbondTemplate() != template || ResolveCatalogueDataPath(FileSafety.Child(root, "app")) != dataPath)
+                throw new InvalidDataException("The profile template or active catalogue changed. Retry after setup finishes.");
+        }
+        RequireSameSource();
         if (!Read(path).AsSpan().SequenceEqual(original) || !Read(dataPath).AsSpan().SequenceEqual(dataBytes) ||
             captured.Any(file => !Read(FileSafety.Child(snapshot, file.Key)).AsSpan().SequenceEqual(file.Value)))
             throw new InvalidDataException("The profile or account snapshot changed during Warbond verification. Retry after sync finishes.");
@@ -146,6 +169,7 @@ public sealed class HellForgeWarbonds
         try
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { stream.Write(payload); stream.Flush(true); }
+            RequireSameSource();
             File.Replace(temporary, path, fallback, ignoreMetadataErrors: true);
             if (!Read(path).AsSpan().SequenceEqual(payload) || !JsonNode.DeepEquals(JsonNode.Parse(Read(path)), updated))
                 throw new IOException("Saved Warbond profile verification failed. Backup saved at " + backup);
