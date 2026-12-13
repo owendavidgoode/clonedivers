@@ -1,4 +1,10 @@
-# Chaos Invasions 0.5.85
+# Chaos Invasions 0.5.86
+
+## Crowded D12 missions and air warnings
+
+A solo Clone Wars march on D12 can use one Warp Ship when the normal pair has been waiting for room and the smaller crew passes all arrival checks. Units still marching after a partial arrival count toward the remaining force. The usual limits on units and ships still apply.
+
+Bug reinforcements wait for the rest of a troubled opening wave before ordering more troops. An original-variant request refused before it enters the world can return its reservation if the world and reservation are unchanged. Air warnings gain a dark background on displays that can measure the text.
 
 ## Warning handoff, escort checks and D12 registration
 
