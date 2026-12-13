@@ -1,3 +1,7 @@
+## 1.0.6-clonedivers.17 - Wreck queue lifetime
+
+The game can shorten the wreck queue during a cleanup request and leave the previous row bytes in memory. The next request now checks that its row still belongs to the current queue. A retired row or unreadable count stops the batch until a fresh scan. Fixed rows, delay settings, pressure thresholds, host checks and health checks are unchanged.
+
 ## 1.0.6-clonedivers.16 - Full queues and pending removals
 
 When all 2,048 tracking slots are occupied, cleanup keeps the existing

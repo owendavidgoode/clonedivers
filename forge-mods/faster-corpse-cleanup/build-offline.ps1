@@ -61,8 +61,7 @@ function Remove-CleanupBuildDirectory([string]$Path,[string]$AllowedRoot) {
     }
     Remove-Item -LiteralPath $Path -Recurse -Force
 }
-$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.16.zip'
-if(Test-Path -LiteralPath $expectedZip){Remove-Item -LiteralPath $expectedZip -Force}
+$expectedZip=Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.17.zip'
 Remove-CleanupBuildDirectory $stage (Join-Path $mod 'build\workspace\mods')
 New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$out,$globalZigCache | Out-Null
 $cliSdk = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'
@@ -115,14 +114,33 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Live protection test compilation failed' }
     & "$mod\build\live_protection_test.exe" | Tee-Object "$mod\build\live-protection-tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Live protection tests failed' }
-    # 4. Package zip & compute SHA-256 + ContentHash
-    $fixedUtc = [datetime]::SpecifyKind([datetime]'2026-01-01T00:00:00', [DateTimeKind]::Utc)
-    Get-ChildItem -LiteralPath $stage -Recurse -Force | ForEach-Object { $_.LastWriteTimeUtc = $fixedUtc }
-    & $CliPath package-mod --mod $stage --out $out | Tee-Object "$mod\build\package.log"
-    if ($LASTEXITCODE -ne 0) { throw 'HellForge.Cli package-mod failed' }
-
-    $zipPath = Join-Path $out 'faster-corpse-cleanup-1.0.6-clonedivers.16.zip'
-    if (!(Test-Path -LiteralPath $zipPath)) { throw "Official package did not produce exact expected archive: $zipPath" }
+    # Package only this explicit stage. package-mod probes installed game
+    # trees, which are unrelated to the offline source ZIP.
+    $zipPath = $expectedZip
+    Add-Type -AssemblyName System.IO.Compression
+    $partialZip = $zipPath + '.partial'
+    $zipStream = [IO.File]::Open($partialZip, [IO.FileMode]::Create)
+    try {
+        $archive = [IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$true)
+        try {
+            foreach ($member in (Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName)) {
+                if ($member.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected staged link' }
+                $relative = $member.FullName.Substring($stage.Length+1).Replace('\','/')
+                if ($relative -eq 'corpse_cleanup.dll') { continue }
+                if ($relative -match '\.(dll|exe|pdb|lib)$') { throw "Unexpected binary $relative" }
+                $entry = $archive.CreateEntry('faster-corpse-cleanup/'+$relative,[IO.Compression.CompressionLevel]::Optimal)
+                $entry.LastWriteTime = [DateTimeOffset]::new(1980,1,1,0,0,0,[TimeSpan]::Zero)
+                $inputStream = [IO.File]::OpenRead($member.FullName)
+                try {
+                    $outputStream = $entry.Open()
+                    try { $inputStream.CopyTo($outputStream) }
+                    finally { $outputStream.Dispose() }
+                } finally { $inputStream.Dispose() }
+            }
+        } finally { $archive.Dispose() }
+    } finally { $zipStream.Dispose() }
+    Move-Item -LiteralPath $partialZip -Destination $zipPath -Force
+    "Offline source ZIP $zipPath" | Set-Content "$mod\build\package.log"
     $zipItem = Get-Item -LiteralPath $zipPath
     $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson = & $CliPath mod-hash --mod $stage

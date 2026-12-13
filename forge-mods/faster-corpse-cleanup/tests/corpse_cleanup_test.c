@@ -421,6 +421,19 @@ static void queue_next_pending(void)
     uint32_t count=1u;
     memcpy(g_fake_registry+0xF3EF18u,&count,4);
 }
+/* A queue object may keep the bytes of a retired tail or outlive the
+ * mission until the next regular game-thread tick. */
+static uint32_t g_callback_rows;
+static void change_wreck_count(void)
+{
+    g_remove_side_effect=NULL;
+    memcpy(g_fake_queue+0x818u,&g_callback_rows,4);
+}
+static void ship_during_request(void)
+{
+    g_remove_side_effect=NULL;
+    g_mock_state=HF_STATE_SHIP;
+}
 static void nested_queue_update(uintptr_t queue,float dt)
 {
     noop_queue_update(queue,dt);
@@ -798,6 +811,41 @@ int main(int argc, char** argv)
         CHECK(g_pending_reads==reads+3u,"one initial snapshot and two refreshes shared across four candidates");
         count=0;
         memcpy(g_fake_registry+0xF3EF18u,&count,4);
+
+        /* Rows 250..253 are byte-for-byte intact even after a contraction.
+         * Recheck the live extent, including when it stops at a row boundary. */
+        const struct { uint32_t rows,calls; } queue_sizes[]={
+            {251u,1u},{252u,2u},{65537u,1u},{304u,4u}
+        };
+        for(unsigned i=0;i<CC_COUNT(queue_sizes);++i){
+            before=g_mock_remove_calls;
+            g_callback_rows=queue_sizes[i].rows;
+            g_remove_side_effect=change_wreck_count;
+            cc_factory_update((uintptr_t)g_fake_queue,1.f);
+            printf("QUEUE_EXTENT after=%u delta=%u expected=%u\n",g_callback_rows,
+                   g_mock_remove_calls-before,queue_sizes[i].calls);
+            CHECK(!g_remove_side_effect&&g_mock_remove_calls==before+queue_sizes[i].calls,
+                  "retired tail rows cannot be requested through unchanged backing bytes");
+            memcpy(g_fake_queue+0x818u,&big_count,4);
+        }
+        before=g_mock_remove_calls;
+        g_remove_side_effect=ship_during_request;
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        printf("QUEUE_EXIT during=%u\n",g_mock_remove_calls-before);
+        CHECK(!g_remove_side_effect&&g_mock_state==HF_STATE_SHIP&&g_mock_remove_calls==before+1u,
+              "return to ship invalidates the rest of the current batch");
+        before=g_mock_remove_calls;
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        printf("QUEUE_EXIT before_tick=%u retained=%d\n",g_mock_remove_calls-before,cc_next_life(0)!=CC_MAX_LIVES);
+        CHECK(g_mock_remove_calls==before&&cc_next_life(0)==CC_MAX_LIVES,
+              "queue update before the first ship tick cannot retain or request mission cleanup");
+        g_mock_state=HF_STATE_MISSION;
+        cc_tick(self,.016f,NULL);
+        before=g_mock_remove_calls;
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(g_mock_remove_calls==before,"a new mission cannot inherit settled cleanup time");
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(g_mock_remove_calls==before+4u,"newly settled rows remain eligible on the next mission");
 
         CcConfig saved=config;
         CcFactoryLife *first=cc_factory_life(0x500u,0x900u);

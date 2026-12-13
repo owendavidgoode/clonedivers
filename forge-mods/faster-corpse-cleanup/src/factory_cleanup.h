@@ -747,6 +747,20 @@ static void cc_classify_corpse_view(const float pos[3],const CcPlayerView player
     *out_offscreen_or_far=all_offscreen_or_far;
 }
 
+/* A callback may shrink the dynamic wreck list without changing the queue
+ * pointer or clearing the retired rows. A byte match alone cannot establish
+ * that the candidate still belongs to the live range. */
+static int cc_queue_contains_row(uintptr_t queue,uintptr_t row)
+{
+    if(row<queue+0x18u)return 0;
+    uintptr_t offset=row-queue;
+    if(offset<0x818u)return (offset-0x18u)%64u==0;
+    if(offset<0x820u||(offset-0x820u)%64u)return 0;
+    uintptr_t idx=(offset-0x820u)/64u;
+    uint32_t n=0;
+    return idx<CC_MAX_WRECK_ROWS&&cc_memory(queue+0x818u,&n,4)&&n<=65536u&&idx<n;
+}
+
 /* Executes full health stability sandwich + live descriptor/queue/pending
  * revalidation before invoking native_remove_entity(root, entity). */
 static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *life)
@@ -785,6 +799,7 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
     uint8_t again[24],current[64];uint32_t count;
     if(!cc_memory(descriptor,again,24)||memcmp(again,life->identity,24)||
        cc_pointer(factory_game+0x346BF98)!=root||cc_pointer(factory_game+0x346D500)!=queue||
+       !cc_queue_contains_row(queue,life->row_at)||
        !cc_memory(life->row_at,current,64)||memcmp(current,life->row_ptr,64)||
        !cc_memory(root+0xF3EF18,&count,4)||count>=2040u||
        count<pending_count_snapshot||count>pending_count_snapshot+s_removals_this_frame||
