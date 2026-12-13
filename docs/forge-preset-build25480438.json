@@ -32,8 +32,8 @@
       "all-covenant",
       "native-squids"
     ],
-    "Catalog": "2026.12.12-r60",
-    "CatalogSha256": "3492f94c9624dfdaa748897211a86d7c153fd79e9670c7f3a3494d730dac1589",
+    "Catalog": "2026.12.12-r64",
+    "CatalogSha256": "6259d016b3276f96aa070fb3112a4f4f5487cfeac76c540bd72d3a649bb5f1fb",
     "ClonesCatalog": {
       "Modes": [
         "clonedivers",
@@ -57,8 +57,8 @@
         "all-covenant",
         "native-squids"
       ],
-      "Catalog": "2026.12.12-r31",
-      "CatalogSha256": "b32f4ae0087d6121d6cb983c25681638148568271f9ac4146050e384842d8c80"
+      "Catalog": "2026.12.12-r44",
+      "CatalogSha256": "049416c6ebe416e15b3d0b023543b7bc2667d8c212eb244952f76b46e4971516"
     }
   },
   "Order": [
@@ -442,10 +442,10 @@
     },
     {
       "Id": "pack.ef3458f5-f409-4f24-8933-05fdc10a0061",
-      "Name": "EmpireDivers 2026.12.12-r60",
+      "Name": "EmpireDivers 2026.12.12-r64",
       "Version": "",
       "ArchiveSha256": null,
-      "Source": "Pinned Empire 2026.12.12-r60 and Clones 2026.12.12-r31",
+      "Source": "Pinned Empire 2026.12.12-r64 and Clones 2026.12.12-r44",
       "License": "Not included in launcher package; verified download during setup",
       "NativeContentHash": null,
       "Options": []
