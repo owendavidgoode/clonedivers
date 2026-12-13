@@ -19,10 +19,24 @@ static BOOL ListFixtureFree(HANDLE heap, DWORD flags, void* block)
     ++list_unknown;
     return FALSE;
 }
+/* Count direct scans by the production caller without changing the pool. */
+#include "hellforge_mod.h"
+#include "../src/owned_aliases.h"
+static unsigned full_scans38,family_scans38;
+static unsigned FullCount38(const CdAliasPool* pool,unsigned out[3]){
+ ++full_scans38;return CdAliasD12Counts(pool,out);
+}
+static unsigned FamilyCount38(const CdAliasPool* pool,int f){
+ ++family_scans38;return CdAliasKnown(pool,f);
+}
+#define CdAliasD12Counts FullCount38
+#define CdAliasKnown FamilyCount38
 #define CHAOS_LIST_FIXTURE 1
 #define HeapAlloc ListFixtureAlloc
 #define HeapFree ListFixtureFree
 #include "../src/chaos_invasions.c"
+#undef CdAliasKnown
+#undef CdAliasD12Counts
 #undef HeapFree
 #undef HeapAlloc
 #undef CHAOS_LIST_FIXTURE
@@ -7661,6 +7675,67 @@ static void TestNormalCatchupPendingAndHeavyEligibility(void)
 static void D12HealthMap38(void);
 #include "d12_physical37_test.inc"
 #include "d12_capacity38_test.inc"
+/* Rearm the just-expired slot twice. Only the last (roster) pass sees
+ * the new commitment, so a WALK or EM snapshot cannot substitute for it. */
+static void AliasExpiry38(HfMod* mod,const char* format,...){
+ (void)mod;
+ if(!strstr(format,"CHAOS_D12_CARGO_WINDOW_EXPIRED:"))return;
+ if(++expiry_logs38<3){
+    g_d12_cargo_calls[0]=1;g_d12_cargo_troops[0]=1;
+    g_d12_cargo_slot_troops[0][0]=1;g_d12_cargo_slot_until[0][0]=clock_state.age;
+ }else g_owned_alias.identities[1].status=1;
+}
+static void TestD12ScanReuse38(void){
+ const HfApi* saved=hf;D12Setup38(60);
+ uintptr_t game=(uintptr_t)g_arena_game,director=(uintptr_t)g_director_mem;
+ HfApi api=*hf;api.log=ExpiryLog38;hf=&api;expiry_logs38=0;
+ g_d12_cargo_calls[1]=1;g_d12_cargo_troops[1]=g_d12_cargo_ratio_seen[1]=6;
+ g_d12_cargo_slot_troops[1][0]=6;g_d12_cargo_slot_until[1][0]=clock_state.age;
+ g_d12_variety_next_age=clock_state.age+1;
+ full_scans38=0;
+ alias_level[CD_LG_DIFFICULTY_OFF]=11;
+ ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BUGS,11,NULL,0);
+ CHECK(!expiry_logs38 && g_d12_cargo_calls[1]==1 && !full_scans38);
+ alias_level[CD_LG_DIFFICULTY_OFF]=12;
+ ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BUGS,11,NULL,0);
+ CHECK(expiry_logs38==1 && !g_d12_cargo_calls[1] && !g_d12_cargo_troops[1] && !g_d12_cargo_ratio_seen[1]);
+ unsigned discarded=full_scans38;
+ full_scans38=0;
+ ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BUGS,12,NULL,0);
+ CHECK(full_scans38==1 && expiry_logs38==1);
+
+ CdObservedRoom base={0},row={0};
+ CHECK(D12MeasuredRoom(game,director,1,&base)>0);
+ g_owned_alias.identity_count=2;
+ g_owned_alias.identities[0]=(CdAliasIdentity){.status=1,.faction=0};
+ g_owned_alias.identities[1]=(CdAliasIdentity){.status=1,.faction=1,.detached=1};
+ full_scans38=family_scans38=0;
+ CHECK(D12MeasuredRoom(game,director,1,&row)>0 && row.debt.complete);
+ CHECK(row.floor[CD_P_FAMILY]==base.floor[CD_P_FAMILY]-1);
+ printf("D12 scan counts: rejected=%u room=%u family=%u\n",discarded,full_scans38,family_scans38);
+ CHECK(!discarded && full_scans38==2 && !family_scans38);
+ g_owned_alias.identities[1].status=0;
+ CHECK(D12MeasuredRoom(game,director,1,NULL)>0 && !family_scans38);
+ api.log=AliasExpiry38;expiry_logs38=0;
+ g_d12_cargo_calls[0]=1;g_d12_cargo_troops[0]=1;
+ g_d12_cargo_slot_troops[0][0]=1;g_d12_cargo_slot_until[0][0]=clock_state.age;
+ memset(&row,0,sizeof row);full_scans38=0;
+ CHECK(D12MeasuredRoom(game,director,1,&row)>0 && expiry_logs38==3);
+ CHECK(full_scans38==3 && !family_scans38 && row.debt.complete);
+ CHECK(row.debt.weight==3 && row.descriptors==5 && row.roster==2);
+ CHECK(row.floor[CD_P_FAMILY]==base.floor[CD_P_FAMILY]-1);
+ /* Invalid family stops the reduction before the detached commitment.
+  * No partial result may replace the original independent family count. */
+ g_owned_alias.identities[0].faction=3;g_owned_alias.identities[1].status=1;
+ memset(&row,0,sizeof row);
+ CHECK(!D12MeasuredRoom(game,director,1,&row) && !row.debt.complete && family_scans38==1);
+ CHECK(row.floor[CD_P_FAMILY]==base.floor[CD_P_FAMILY]-1);
+ g_owned_alias.identity_count=CD_ALIAS_IDENTITIES+1;
+ memset(&row,0,sizeof row);
+ CHECK(!D12MeasuredRoom(game,director,1,&row) && !row.debt.complete && family_scans38==2);
+ CHECK(row.floor[CD_P_FAMILY]==base.floor[CD_P_FAMILY]-UINT32_MAX);
+ memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();
+}
 #include "d12_physical39_test.inc"
 #include "recycler40_test.inc"
 #include "d12_ratio41_test.inc"
@@ -8255,6 +8330,7 @@ int main(int argc, char** argv)
     Seconds(5);
     CHECK(stopped == 1); /* latched until session restart */
 
+    TestD12ScanReuse38();
     printf("PASS %u checks; 0.3.4 co-op policy, partial-headroom/fallback, Mega City anchor & stranded pruner, %u code pins verified\n",
            checks, (unsigned)CPIN_COUNT);
     return 0;

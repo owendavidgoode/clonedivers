@@ -3247,7 +3247,7 @@ static int D12EffectiveRatioRoom(int native, const int known[3], const int possi
 }
 static int D12CanReserve(int faction){return CdAliasCanReserveD12(&g_owned_alias,faction,(unsigned)(config.total_cap<560?config.total_cap:560),(unsigned)(config.faction_cap<420?config.faction_cap:420));}
 #include "field_pressure.h"
-static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int* valid,int* paired_walk){
+static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int* valid,int* paired_walk,unsigned* roster_known){
     int changed=ChaosExpireD12CargoWindows(clock_state.age);
     if(!g_em_snap.valid)return 560;
     /* WALK and EM are adjacent. Only expiry can call out between them.
@@ -3270,6 +3270,7 @@ static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int*
         if(descriptors_only)debt+=2*(int)g_d12_cargo_calls[f];
     }
     if (valid) *valid=1;
+    if (roster_known) memcpy(roster_known,known,sizeof known);
     if (!descriptors_only && paired_walk) *paired_walk=debt;
     if (detail) {detail->complete=1; detail->weight=debt;}
     return debt;
@@ -3278,14 +3279,14 @@ static int D12MeasuredPotential(int descriptors_only,CdObservedDebt* detail,int*
  * existing potential calculations still runs at its original use site. */
 static int D12UnseenPotential(int descriptors_only)
 {
-    return D12MeasuredPotential(descriptors_only,NULL,NULL,NULL);
+    return D12MeasuredPotential(descriptors_only,NULL,NULL,NULL,NULL);
 }
 
-static int D12ObservePotential(CdObservedRoom* row, int which, int* paired_walk)
+static int D12ObservePotential(CdObservedRoom* row, int which, int* paired_walk, unsigned* roster_known)
 {
     int valid=0;
     int result = D12MeasuredPotential(which==CD_P_EM,
-        row && which==CD_P_WALK ? &row->debt : NULL, row ? &valid : NULL, paired_walk);
+        row && which==CD_P_WALK ? &row->debt : NULL, row ? &valid : NULL, paired_walk, roster_known);
     if (row && !valid) row->debt.complete=0;
     if (row && which==CD_P_EM) row->descriptors=result;
     if (row && which==CD_P_ROSTER) row->roster=result;
@@ -3368,11 +3369,16 @@ static int D12MeasuredRoom(uintptr_t gbase,uintptr_t director,int faction,CdObse
     int64_t promises=(include_queue?g_spawn_queue.count:0u)+reserved;
     /* Stack-local pair only. Never reuse across the director roster read. */
     int paired_walk=-1;
-    int64_t room=(int64_t)UK_MAX_WALKING_AI_CAP-g_em_snap.walking_ai_slots-D12ObservePotential(row,CD_P_WALK,&paired_walk)-promises;
+    int64_t room=(int64_t)UK_MAX_WALKING_AI_CAP-g_em_snap.walking_ai_slots-D12ObservePotential(row,CD_P_WALK,&paired_walk,NULL)-promises;
     int64_t walking_margin=room;
     uint32_t floor=g_em_snap.gwnav_reserve?g_em_snap.gwnav_reserve:UK_EM_RESERVE_SLOTS;
-    int64_t em=(int64_t)g_em_snap.free_slots-floor-D12ObservePotential(row,CD_P_EM,&paired_walk)-promises;
-    int64_t roster=(int64_t)ChaosDirectorRosterFreeSlots(director)-CHAOS_DIRECTOR_ROSTER_RESERVE-D12ObservePotential(row,CD_P_ROSTER,NULL)-promises;
+    int64_t em=(int64_t)g_em_snap.free_slots-floor-D12ObservePotential(row,CD_P_EM,&paired_walk,NULL)-promises;
+    /* Finish the roster read and cargo expiry before taking the final counts.
+     * Only local snapshot arithmetic follows. A failed pass leaves the
+     * independent family count in place, including its overflow sentinel. */
+    int64_t slots=ChaosDirectorRosterFreeSlots(director);
+    unsigned known[3]={UINT32_MAX,UINT32_MAX,UINT32_MAX};
+    int64_t roster=slots-CHAOS_DIRECTOR_ROSTER_RESERVE-D12ObservePotential(row,CD_P_ROSTER,NULL,known)-promises;
     int64_t life=(int64_t)config.mission_budget-g_d12_mission_issued-promises;
     if(em<room)room=em;if(roster<room)room=roster;if(life<room)room=life;
     if (row) row->status=CD_P_BAD_FAMILY;
@@ -3393,7 +3399,9 @@ static int D12MeasuredRoom(uintptr_t gbase,uintptr_t director,int faction,CdObse
                 if(family>=0 && !ChaosIsProvenNonWalkingResource(res))++raw[family];
             }
         }
-        int f=selected;int64_t owned=(int64_t)g_owned_alias.pending[f]+CdAliasKnown(&g_owned_alias,f);if(owned<aliases[f])owned=aliases[f];
+        int f=selected;
+        if(known[f]==UINT32_MAX)known[f]=CdAliasKnown(&g_owned_alias,f);
+        int64_t owned=(int64_t)g_owned_alias.pending[f]+known[f];if(owned<aliases[f])owned=aliases[f];
         int64_t committed=raw[f]-aliases[f]+owned+g_tracker.reserved[f]+2u*g_d12_cargo_troops[f]+2u*g_owned_alias.original_uncertain[f];
         for(uint32_t q=0;include_queue && q<g_spawn_queue.count;++q)if(g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].faction==f)++committed;
         int64_t family=(int64_t)config.faction_cap-committed;if(family<room)room=family;
@@ -9154,7 +9162,13 @@ static void ServiceAutonomousAtteWalker(uintptr_t gbase, uintptr_t ebase, size_t
 static void ServiceD12NativeVarietyPlatoon(uintptr_t gbase,uintptr_t director,int native,int diff,
                                           const float (*players)[3],int living)
 {
-    uint64_t unseen_walk = D12OwnedScope(gbase) ? (uint64_t)D12UnseenPotential(0) : 0ULL;
+    uint64_t unseen_walk = 0;
+    if (D12OwnedScope(gbase)) {
+        /* Tech 11 always fails the variety gate. Keep expiry and its log
+         * callbacks before Host(), without counting unused commitments. */
+        if (diff==11) ChaosExpireD12CargoWindows(clock_state.age);
+        else unseen_walk=(uint64_t)D12UnseenPotential(0);
+    }
     if (!Host() || !landed || diff<12 || !ChaosCloneWarsD12Active() || native<0 || native>=3 ||
         !g_rosters_loaded[native] || !g_em_snap.valid || clock_state.age<g_d12_variety_next_age ||
         g_d12_variety_total>=12 || (uint64_t)g_em_snap.walking_ai_slots+unseen_walk+6ULL>480ULL) return;
