@@ -1725,7 +1725,7 @@ enum FitCase {
     FIT_AUTO, FIT_ORDER, FIT_TIMER, FIT_VARIETY, FIT_PAIR, FIT_WORLD, FIT_BOT, FIT_PRESET,
     FIT_BLOCKED, FIT_TRACKER, FIT_QUOTA, FIT_COOLDOWN, FIT_MIXED, FIT_STOCK, FIT_QUEUE, FIT_DEBT, FIT_MISSING,
     FIT_RECENT, FIT_EDGE, FIT_RESET, FIT_HEAVY_ONLY,
-    FIT_CACHE_NO_SQUID, FIT_CACHE_ALT, FIT_CACHE_LIMIT,
+    FIT_CACHE_NO_SQUID, FIT_CACHE_ALT, FIT_CACHE_ALT53, FIT_CACHE_ALT54, FIT_CACHE_ALT55, FIT_CACHE_LIMIT,
     FIT_FIELD, FIT_REGULAR, FIT_D11, FIT_LOWER,
     FIT_EPOCH, FIT_HOST, FIT_PEER, FIT_ROOM, FIT_RATIO, FIT_BUSY,
     FIT_SHORT, FIT_STALE, FIT_STAGGER, FIT_NOROOM, FIT_RECOVER, FIT_LOST, FIT_CACHE, FIT_LATE, FIT_LATE_STOCK, FIT_LATE_EPOCH, FIT_BOUND,
@@ -1849,7 +1849,9 @@ static int TestSingleWarpFit(int tech)
         {FIT_FINAL_RECOVER,16,12,0,0,0,8}, {FIT_FINAL_QUOTA,16,12,0,0,0,7},
         {FIT_FINAL_GRACE,16,12,0,0,0,7},
         {FIT_FIELD,30,12,1,6}, {FIT_FIELD,14,12,1,4},
-        {FIT_CACHE_NO_SQUID,14,12,1,4}, {FIT_CACHE_ALT,14,12,1,4}, {FIT_CACHE_LIMIT,14,12},
+        {FIT_CACHE_NO_SQUID,14,12,1,4},
+        {FIT_CACHE_ALT,14,12,1,4}, {FIT_CACHE_ALT53,14,12,1,4}, {FIT_CACHE_ALT54,14,12,1,4}, {FIT_CACHE_ALT55,14,12,1,4},
+        {FIT_CACHE_LIMIT,14,12},
         {FIT_REGULAR,30,12}, {FIT_D11,30,12}, {FIT_LOWER,30,12}
     };
     int mismatches=0;
@@ -1919,11 +1921,11 @@ static int TestSingleWarpFit(int tech)
         uint64_t table[64]={0};
         /* Seed 31 draws row zero for all four exact seats. A different cached
          * row must neither block an allowed draw nor evade the native limit. */
-        if (k==FIT_CACHE_NO_SQUID || k==FIT_CACHE_ALT || k==FIT_CACHE_LIMIT) {
+        if (k>=FIT_CACHE_NO_SQUID && k<=FIT_CACHE_LIMIT) {
             g_mock.spawn_transport=CheckExactWarpCargo;
             g_prng_state=31u;
             ChaosEnemyCache64ClearInflight();
-            unsigned occupied=k==FIT_CACHE_LIMIT ? 56u : 52u;
+            unsigned occupied=k==FIT_CACHE_LIMIT ? 56u : k>=FIT_CACHE_ALT ? 52u+(unsigned)(k-FIT_CACHE_ALT) : 52u;
             for (unsigned j=0;j<occupied;++j) table[j]=0x10000u+j;
             table[0]=CHAOS_ENTITY_WARPSHIP;
             if (k!=FIT_CACHE_NO_SQUID) table[1]=g_rosters[f][1].entity_hash;
