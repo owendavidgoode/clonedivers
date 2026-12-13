@@ -201,38 +201,38 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.13",
-      "ArchiveSha256": "f8b13987f6418e0ba3abac828f1a31e865dbf93e9e175280fb3779cd1d055da4",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.13.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.13 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "f5e0ff66efce9cdc1fa9be20624ab12c8b87724305f018c4f98592a12798c083",
+      "Version": "0.2.14",
+      "ArchiveSha256": "83c44d6ff2849a0f57283119ada386e1265270e8754b8fd6593f3008b9aff00c",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.14.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.14 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "763829a8edccc5bb207ef09bd1edeea7949eaf8a2040b2c01de2e85ecf2f7679",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Pilot captions and voice fallback for malformed movie providers (0.2.13, gameplay false, per-player)"
+      "ChangeSummary": "Imperial briefing subtitle, pilot captions and intro fallback (0.2.14, gameplay false, per-player)"
     },
     {
       "Id": "vibeslacker.dedicated-melee-slot",
       "Name": "Dedicated Melee Slot",
-      "Version": "1.5.2-clonedivers.12",
-      "ArchiveSha256": "967f37d95eeb0ff816536654c60dfa88b7b303b039c0428d955c7a4f3ff58ed6",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.12.zip",
-      "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.12 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "a9178ff8e2ba974eb05585a73aacf0d84ee1b0fc7fcb147fa7f416aa1309ee7a",
+      "Version": "1.5.2-clonedivers.13",
+      "ArchiveSha256": "de674c05453e57b935a8572839e0da215bda8fb48dda5037818689d5725d7977",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.13.zip",
+      "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.13 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "b768d14830a3e963854622a88e97f6af45cc225cd237cb72e84b100233923fce",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "VibeSlacker MIT picker with per-mission package checks and panel restoration (1.5.2-clonedivers.12, gameplay false, per-player)"
+      "ChangeSummary": "VibeSlacker MIT picker with per-mission package checks and local avatar retirement (1.5.2-clonedivers.13, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.81",
-      "ArchiveSha256": "7fcf068dd45430a7421ac82bc4ddf9462a77ef1bb4915c65c9f8cec6db7ecc0c",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.81.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.81, gameplay true)",
-      "NativeContentHash": "b308bf8a72e3c83d5f94b14bdebb2a677abab1c3d02e39356e072730c54e7589",
+      "Version": "0.5.82",
+      "ArchiveSha256": "b4976ef61050391a9d9f4e5aa04ee1c6c5418dca4aabf4e208e0d3c791b9d850",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.82.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.82, gameplay true)",
+      "NativeContentHash": "faf99153f06f56ee8f0520ec55f7bcf333f2694f8dc7cbb4c88378f468f825c1",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Roster reuse, limited-space D12 arrivals and accurate preload status (0.5.81, gameplay true)"
+      "ChangeSummary": "Tighter solo D12 formations, world-boundary cleanup and warning retirement (0.5.82, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -279,13 +279,13 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.29",
-      "ArchiveSha256": "baeb200a351f3e584d7b53822d6d83b5b3f74193c2eeb90d4fafd54cdf9132d7",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.29.zip",
-      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.29 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "ddb011acf00d79bdc6171ec7d225600c0b2a5fd9dd7bdd0c0d5b07f2672a5904",
+      "Version": "1.2.0-clonedivers.30",
+      "ArchiveSha256": "d0702834aef23100ca716356207ca04896effecafe18dd665aef6159cef39237",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.30.zip",
+      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.30 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
+      "NativeContentHash": "ee115f9224a341f95c7271bb4a2a72df7e7a32f4d4e00b042035712cea07dff9",
       "Options": [],
-      "ChangeSummary": "Spread expensive automatic leader landing checks across frames (1.2.0-clonedivers.29, gameplay true)"
+      "ChangeSummary": "Check automatic shuttle landings against the host and pace costly searches (1.2.0-clonedivers.30, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
@@ -452,7 +452,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,123,634 B, r23-7eba). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,125,157 B, r23-4dba). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
