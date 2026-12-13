@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.chaos-invasions",
   "name": "Chaos Invasions",
-  "version": "0.5.89",
-  "description": "Chaos Invasions 0.5.89 for build 25480438 and SDK 20. Solo and co-op ground reinforcements use dropships, warp ships, active breaches and live outposts. Exact Warp manifests validate independently of cached alternatives, missing Bug species receive a bounded solo D12 draw, and handoff callbacks recheck ownership.",
+  "version": "0.5.90",
+  "description": "Chaos Invasions 0.5.90 for build 25480438 and SDK 20. Solo and co-op ground reinforcements use dropships, warp ships, active breaches and live outposts. In-flight transport receipts retire across respawn grace, uncached inflight cache reservations commit only on dispatch, and tier-11 solo D12 directors admit foreign spare escorts.",
   "gameplay": true,
   "code": {
     "dll": "chaos_invasions.dll",

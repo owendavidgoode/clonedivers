@@ -1,4 +1,8 @@
-# Chaos Invasions 0.5.89
+# Chaos Invasions 0.5.90
+
+## Transport reservation retirement and D12 foreign spare escorts
+
+In-flight transport wave timers keep advancing and retire cleanly at 22 seconds during solo D12 respawn grace, and drop-zone expiry retires the owning transport receipt once its last bound drop zone expires so 60-second cargo windows cannot stay pinned across chained respawns. Uncached resource hashes enter the 2.5-second in-flight cache tracker only when a carrier or queued constructor commits, preventing aborted preflights or waiting jobs from occupying cache slots. Foreign spare-escort top-ups onto descending carriers now also run when a verified solo D12 mission reports a tier-11 director on Clonedivers or EmpireDivers.
 
 ## Exact Warp passengers, Bug variety and handoff safety
 
