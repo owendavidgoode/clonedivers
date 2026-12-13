@@ -1,4 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.28 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.29 (SDK20 candidate)
+
+After an unsuccessful terrain check that takes at least 16.667 ms, the first automatic Clone Wars shuttle skips the next optional search frame. Regular service, manual calls, reserved checks and the final opportunity keep priority. The director still tests the same locations in order. This spreads costly checks over more frames and can delay arrival on difficult terrain. A single check can still exceed the frame budget.
 
 An accepted manual flight keeps its population reservation if the call expires during dispatch. The next caller keeps both requested slots. A change of mission still clears the outgoing flight.
 
