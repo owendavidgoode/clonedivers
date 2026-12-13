@@ -3079,6 +3079,287 @@ static void TestExhaustedOpeningProbes(void)
     CHECK(!failures);
 }
 
+static unsigned CountInflightCache64Entries(void)
+{
+    unsigned n = 0u;
+    for (unsigned i = 0u; i < CHAOS_ENEMY_CACHE64_INFLIGHT_CAP; ++i) {
+        if (g_enemy_cache64.inflight[i].hash != 0ULL) ++n;
+    }
+    return n;
+}
+
+/* Reproduces set83nat21 Visit 4 (epoch=16): a 2-ship Squid flight whose
+ * passengers were unattributed ('A' carrier_ambiguous, unloaded=0/10) followed
+ * by chained respawn-grace windows must still retire g_pending at 22s and
+ * expire its 60s D12 cargo windows by age 120s rather than locking CD_P_HULL
+ * until grace ends at 196s. Also verifies direct drop-zone expiry retirement. */
+static void TestRespawnGracePendingTransportRetirement(void)
+{
+    const CdActiveMode prior_mode = g_detected_mods_mode;
+    const HfApi* saved = hf;
+    D12Setup38(80);
+    uintptr_t game = (uintptr_t)g_arena_game, director = (uintptr_t)g_director_mem;
+    g_native_faction = CHAOS_BOTS;
+    g_detected_mods_mode = CD_MODE_CLONES;
+    SeedFairTiePrimaryDescriptors(CHAOS_BOTS, 80);
+    WriteU32(director + 0x518BCu, ChaosDirectorMaskFromFaction(CHAOS_BOTS));
+    WriteU64(director + 0x660u, game + FactionRosterRva(CHAOS_BOTS));
+    g_em_snap.valid = 0;
+    g_host_opts.loaded_from_file = 1;
+    g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+    g_fire_sync_transport_onspawn = 1;
+    g_test_ship_meta = MockShipMeta53;
+    g_test_mount_table = MockMountTable53;
+    for (int r = 6; r < CHAOS_CURATED_PER_FACTION; ++r) g_rosters[CHAOS_SQUIDS][r].valid = 0;
+    config.mission_budget = 120;
+    g_prng_state = 7u;
+
+    float players[1][3] = {{100.0f, 200.0f, 10.0f}};
+    clock_state.age = 60.0;
+    g_last_chaos_transport_age = g_last_faction_transport_age[CHAOS_SQUIDS] = -1000.0;
+    g_last_faction_diegetic_age[CHAOS_SQUIDS] = -1000.0;
+    Ratio41View(80, 30, 0);
+
+    unsigned tr_before = g_transport_calls;
+    int launched = ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_SQUIDS, 11, 12,
+                                                    NULL, 0u, players, NULL, 1, NULL, NULL, 1, 0);
+    CHECK(launched == 10 && g_transport_calls == tr_before + 2u);
+    CHECK(g_pending.active == 1 && g_pending.is_transport == 1 && g_pending.faction == CHAOS_SQUIDS);
+    CHECK(g_pending.squad_size == 10 && g_pending.unloaded_count == 0);
+    CHECK(g_d12_cargo_calls[CHAOS_SQUIDS] == 2u);
+    CHECK(g_d12_cargo_slot_until[CHAOS_SQUIDS][0] == 120.0 && g_d12_cargo_slot_until[CHAOS_SQUIDS][1] == 120.0);
+
+    /* Chain respawn-grace windows from age 65..196s with zero unloaded credit. */
+    memset(&g_d12_ground_grace, 0, sizeof g_d12_ground_grace);
+    uint32_t gen = 1u;
+    for (int t = 61; t <= 195; ++t) {
+        clock_state.age = (double)t;
+        if (t == 65 || t == 90 || t == 115 || t == 140 || t == 166) {
+            uint32_t avatar = 77u + (gen++ << 22);
+            ChaosUpdateD12GroundGrace(game, &avatar, 1);
+            CHECK(ChaosD12GroundGraceActive(game));
+        }
+        if (t >= 65) CHECK(ChaosD12GroundGraceActive(game));
+        ServicePendingWave(game, director, 1.0f);
+        ServiceChaosDropZones(game, 0);
+        ChaosExpireD12CargoWindows(clock_state.age);
+        if (t == 81) CHECK(g_pending.active == 1);
+        if (t == 82) {
+            CHECK(!g_pending.active && g_tracker.reserved[CHAOS_SQUIDS] == 0);
+        }
+        if (t == 119) {
+            CHECK(g_d12_cargo_calls[CHAOS_SQUIDS] == 2u);
+        }
+        if (t == 120) {
+            CHECK(g_d12_cargo_calls[CHAOS_SQUIDS] == 0u && D12ActiveCargoRatioTroops(CHAOS_SQUIDS) == 0u);
+        }
+    }
+
+    /* Immediately after grace expires at age 196.1s, Squid Warp Ships can fly without CD_P_HULL block. */
+    clock_state.age = 196.1;
+    CHECK(!ChaosD12GroundGraceActive(game));
+    Ratio41View(80, 30, 0);
+    CdCurrentPressure(CD_P_TRANSPORT, CHAOS_SQUIDS)->kind[CD_P_HULL] = 0u;
+    tr_before = g_transport_calls;
+    int relaunched = ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_SQUIDS, 11, 12,
+                                                      NULL, 0u, players, NULL, 1, NULL, NULL, 1, 0);
+    CHECK(relaunched == 10 && g_transport_calls == tr_before + 2u);
+    CHECK(CdCurrentPressure(CD_P_TRANSPORT, CHAOS_SQUIDS)->kind[CD_P_HULL] == 0u);
+
+    /* Staggered bound drop zones: direct ServiceChaosDropZones expiry retires g_pending
+     * only when the final bound drop zone of g_pending expires. */
+    ChaosActiveDropZone* dz0 = ChaosFindDropZone(g_pending.drop_zone_ids[0]);
+    ChaosActiveDropZone* dz1 = ChaosFindDropZone(g_pending.drop_zone_ids[1]);
+    CHECK(dz0 != NULL && dz1 != NULL);
+    dz0->expires_age = 218.0;
+    dz1->expires_age = 219.0;
+    clock_state.age = 218.0;
+    ServiceChaosDropZones(game, 0);
+    CHECK(g_pending.active == 1 && g_tracker.reserved[CHAOS_SQUIDS] == 5);
+    clock_state.age = 219.0;
+    ServiceChaosDropZones(game, 0);
+    CHECK(!g_pending.active && g_tracker.reserved[CHAOS_SQUIDS] == 0);
+
+    ServiceChaosDropZones(game, 1);
+    memset(&g_d12_ground_grace, 0, sizeof g_d12_ground_grace);
+    memset(&g_owned_alias, 0, sizeof g_owned_alias);
+    g_detected_mods_mode = prior_mode;
+    hf = saved;
+    ResetMissionState();
+}
+
+/* Aborted transport manifests and unreserved queue waits must not record
+ * phantom hashes in g_enemy_cache64.inflight, while intra-ship uncached draws
+ * still enforce the 56-slot native soft cap and committed spawns record inflight. */
+static void TestAbortedDispatchDoesNotLeakInflightCache64(void)
+{
+    const CdActiveMode prior_mode = g_detected_mods_mode;
+    const HfApi* saved = hf;
+    D12Setup38(80);
+    uintptr_t game = (uintptr_t)g_arena_game, director = (uintptr_t)g_director_mem;
+    g_native_faction = CHAOS_BOTS;
+    g_detected_mods_mode = CD_MODE_CLONES;
+    SeedFairTiePrimaryDescriptors(CHAOS_BOTS, 80);
+    WriteU32(director + 0x518BCu, ChaosDirectorMaskFromFaction(CHAOS_BOTS));
+    WriteU64(director + 0x660u, game + FactionRosterRva(CHAOS_BOTS));
+    g_em_snap.valid = 0;
+    g_host_opts.loaded_from_file = 1;
+    g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+    g_fire_sync_transport_onspawn = 1;
+    g_test_ship_meta = MockShipMeta53;
+    g_test_mount_table = MockMountTable53;
+    for (int r = 6; r < CHAOS_CURATED_PER_FACTION; ++r) g_rosters[CHAOS_SQUIDS][r].valid = 0;
+    config.mission_budget = 60;
+
+    float players[1][3] = {{100.0f, 200.0f, 10.0f}};
+    float lz[3] = {210.0f, 200.0f, 10.0f};
+    clock_state.age = 100.0;
+    g_last_chaos_transport_age = g_last_faction_transport_age[CHAOS_SQUIDS] = -1000.0;
+    g_last_faction_diegetic_age[CHAOS_SQUIDS] = -1000.0;
+    Ratio41View(80, 28, 0);
+
+    uint64_t table[64] = {0};
+    for (unsigned j = 0u; j < 54u; ++j) table[j] = 0x20000ULL + j;
+    ChaosEnemyCache64ClearInflight();
+    g_test_enemy_cache64 = table;
+
+    /* At 54/64 occupied with no cached Squid rows, uncached Warp Ship (55) +
+     * row 0 (56) + row 1 (57 > 56) must abort without polluting inflight. */
+    int two_species[4] = {0, 0, 1, 1};
+    unsigned tr_before = g_transport_calls;
+    int aborted = ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_SQUIDS, 12, 4,
+                                                   two_species, 0u, players, NULL, 1, lz, players[0], 0, 0);
+    CHECK(aborted == 0 && g_transport_calls == tr_before && !g_pending.active);
+    CHECK(CountInflightCache64Entries() == 0u);
+
+    /* Because inflight was not polluted by the aborted attempt, a 1-species
+     * 4-seat Squid flight (Warp Ship = 55, row 0 = 56) succeeds immediately! */
+    int one_species[4] = {0, 0, 0, 0};
+    int committed = ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_SQUIDS, 12, 4,
+                                                     one_species, 0u, players, NULL, 1, lz, players[0], 0, 0);
+    CHECK(committed == 4 && g_transport_calls == tr_before + 1u);
+    CHECK(CountInflightCache64Entries() == 2u);
+    ServiceChaosDropZones(game, 1);
+    g_pending.active = 0;
+
+    /* Queued alias job waiting on alias reservation capacity must not leak inflight. */
+    g_test_enemy_cache64 = NULL;
+    hf = saved;
+    D12Setup38(80);
+    game = (uintptr_t)g_arena_game;
+    director = (uintptr_t)g_director_mem;
+    g_host_opts.loaded_from_file = 1;
+    g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+    memset(table, 0, sizeof table);
+    for (unsigned j = 0u; j < 43u; ++j) table[j] = 0x30000ULL + j;
+    ChaosEnemyCache64ClearInflight();
+    g_test_enemy_cache64 = table;
+    clock_state.age = 200.0;
+    Ratio41View(0, 38, 80);
+    ChaosActiveDropZone* dz = ChaosOpenDropZone(CHAOS_SQUIDS, 5030u, 0u, lz, players[0]);
+    CHECK(dz != NULL && dz->ship_bound && EntityAlive(dz->ship_eid, NULL));
+    FixtureTransform(dz->ship_eid, lz);
+    int escort_row[1] = {0};
+    CHECK(ChaosEnqueueSpecificDiegeticJobs(CHAOS_SQUIDS, escort_row, 1, 0x3Cu, lz, players[0],
+                                           0u, 0u, CHAOS_DELIVERY_DROPZONE_ESCORT, 0u,
+                                           dz->id, dz->touchdown_age) == 1);
+    clock_state.age = dz->touchdown_age + 0.1;
+    int saved_fcap = config.faction_cap;
+    config.faction_cap = 0;
+    unsigned calls_before = g_roster_calls;
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_spawn_queue.count == 1u && g_roster_calls == calls_before);
+    CHECK(CountInflightCache64Entries() == 0u);
+
+    /* Once capacity opens, draining commits the spawn and records inflight. */
+    config.faction_cap = saved_fcap;
+    g_mock_return_roster_entities = 1;
+    g_mock_roster_emit_sync_callback = 1;
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_spawn_queue.count == 0u && g_roster_calls == calls_before + 1u);
+    CHECK(CountInflightCache64Entries() == 1u);
+
+    g_mock_return_roster_entities = 0;
+    g_mock_roster_emit_sync_callback = 0;
+    g_test_enemy_cache64 = NULL;
+    ChaosEnemyCache64ClearInflight();
+    ServiceChaosDropZones(game, 1);
+    memset(&g_owned_alias, 0, sizeof g_owned_alias);
+    g_detected_mods_mode = prior_mode;
+    hf = saved;
+    ResetMissionState();
+}
+
+/* Live solo D12 missions whose director reports combat tech tier 11 must allow
+ * foreign Squid spare-escort top-ups on Clones and Empire, while rejecting
+ * Regular mode, non-D12 missions, wave timers, and native Bot carriers. */
+static void TestTier11LiveD12ForeignSpareEscort(void)
+{
+    const CdActiveMode prior_mode = g_detected_mods_mode;
+    const HfApi* saved = hf;
+    D12Setup38(80);
+    uintptr_t game = (uintptr_t)g_arena_game, director = (uintptr_t)g_director_mem;
+    g_native_faction = CHAOS_BOTS;
+    g_host_opts.loaded_from_file = 1;
+    g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+    g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+    float players[1][3] = {{100.0f, 200.0f, 10.0f}};
+    float lz[3] = {210.0f, 200.0f, 10.0f};
+    clock_state.age = 200.0;
+    g_last_faction_transport_age[CHAOS_SQUIDS] = g_last_faction_diegetic_age[CHAOS_SQUIDS] = clock_state.age;
+    ChaosActiveDropZone* squid_dz = ChaosOpenDropZone(CHAOS_SQUIDS, 5910u, 0u, lz, players[0]);
+    ChaosActiveDropZone* bot_dz = ChaosOpenDropZone(CHAOS_BOTS, 5911u, 0u, lz, players[0]);
+    CHECK(squid_dz && squid_dz->ship_bound && bot_dz && bot_dz->ship_bound);
+
+    const CdActiveMode allowed_modes[2] = {CD_MODE_CLONES, CD_MODE_EMPIRE};
+    for (int m = 0; m < 2; ++m) {
+        g_detected_mods_mode = allowed_modes[m];
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        Ratio41View(80, 37, 0);
+        CHECK(ChaosPeekD12FactionRoom(game, director, CHAOS_SQUIDS, 12) == 3);
+        int added = ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_SQUIDS, 11, 12,
+                                                     NULL, 0u, players, NULL, 1, NULL, NULL, 1, 0);
+        CHECK(added == 3 && g_spawn_queue.count == 3u);
+    }
+
+    /* Regular mode, wave timers, native Bots, and live D11 stay excluded. */
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    g_detected_mods_mode = CD_MODE_REGULAR;
+    Ratio41View(80, 37, 0);
+    CHECK(ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_SQUIDS, 11, 12,
+                                           NULL, 0u, players, NULL, 1, NULL, NULL, 1, 0) == 0);
+
+    g_detected_mods_mode = CD_MODE_CLONES;
+    CHECK(ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_SQUIDS, 11, 12,
+                                           NULL, 0u, players, NULL, 1, NULL, NULL, 1, 1) == 0);
+    Ratio41View(37, 80, 0);
+    CHECK(ChaosPeekD12FactionRoom(game, director, CHAOS_BOTS, 3) == 3);
+    g_last_faction_transport_age[CHAOS_BOTS] = g_last_faction_diegetic_age[CHAOS_BOTS] = clock_state.age;
+    CHECK(ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_BOTS, 11, 3,
+                                           NULL, 0u, players, NULL, 1, NULL, NULL, 1, 0) == 0);
+
+    role = HF_SESSION_HOST;
+    CHECK(!D12OwnedScope(game) && D12HostCardinalityScope(game));
+    CHECK(ChaosDispatchDiegeticPlatoonCore(game, director, CHAOS_SQUIDS, 11, 3,
+                                           NULL, 0u, players, NULL, 1, NULL, NULL, 1, 0) == 0);
+    role = HF_SESSION_SOLO;
+
+    alias_level[CD_LG_DIFFICULTY_OFF] = 11u;
+    CHECK(!D12OwnedScope(game));
+    CHECK(ChaosFillSpareEscort(game, director, CHAOS_SQUIDS, 3, g_mission_epoch) == 0);
+    alias_level[CD_LG_DIFFICULTY_OFF] = 12u;
+
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    ServiceChaosDropZones(game, 1);
+    memset(&g_owned_alias, 0, sizeof g_owned_alias);
+    g_detected_mods_mode = prior_mode;
+    hf = saved;
+    ResetMissionState();
+}
+
 int main(void)
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -3138,6 +3419,9 @@ int main(void)
     TestSoloBugRing(12u,CD_MODE_CLONES);
     TestSoloBugRing(11u,CD_MODE_CLONES);
     TestSoloBugRing(11u,CD_MODE_EMPIRE);
+    TestRespawnGracePendingTransportRetirement();
+    TestAbortedDispatchDoesNotLeakInflightCache64();
+    TestTier11LiveD12ForeignSpareEscort();
     printf("PASS %u " CHAOS_MOD_VERSION " diegetic spawn delivery and physical source checks\n", checks);
     return 0;
 }
