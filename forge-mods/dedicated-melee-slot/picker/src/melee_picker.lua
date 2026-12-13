@@ -659,12 +659,8 @@ local function keyboard_open_step(eligible, down)
 	return opened
 end
 
-local function draw(card, lay, handles, hover, gw, gh, current, tip)
-	local App, World, Gui = engine.Application, engine.World, engine.Gui
-	local target
-	local main = App.main_world()
-	for _, w in ipairs(App.worlds() or {}) do if w ~= main then target = w break end end
-	if not target then ui_clear() return end
+local function draw(card, lay, handles, hover, gw, gh, current, tip, target)
+	local World, Gui = engine.World, engine.Gui
 	local sig = string.format("%.1f,%.1f,%.1f,%.1f|%d,%d|%s|%s|%s|%s|%d", card.x, card.y, card.w, card.h, gw, gh, handles.key,
 		tostring(current), tostring(hover), tostring(lay.open), cfg_rev)
 		.. "|tip=" .. tostring(tip)
@@ -839,7 +835,10 @@ local function ui_hide()
 	if ui.visible then ui_note("box: hidden (card not on screen)") end
 	ui_clear()
 	ui.visible, ui.open, ui.previous, ui.armed, ui.sel = false, nil, nil, nil, nil
-	ui.open_armed = nil
+	ui.open_armed, ui.block_until, ui.handles = nil, nil, nil
+	ui.slot, ui.card, ui.payload = nil, nil, nil
+	ui.tip_key, ui.tip_at, ui.tip_shown = nil, nil, nil
+	ui.mx, ui.my = nil, nil
 	ui.save_error = nil
 	ui.press, ui.drag, ui.was_down = nil, nil, nil
 end
@@ -857,6 +856,17 @@ local function ui_step()
 	local gw, gh = engine.Gui.resolution()
 	-- same guard as SAPP and DiverKit: the button sits near the top while the screen slides in
 	if gh - (card.y + card.h) < 146 * (card.w / 420) then ui_hide() return end
+	-- The loadout card can outlive its menu surface or be reassigned without
+	-- a hidden frame. Never finish an old press or drag on another card.
+	local App, target = engine.Application, nil
+	local main = App.main_world()
+	for _, w in ipairs(App.worlds() or {}) do if w ~= main then target = w break end end
+	if not target or (ui.world and (ui.world ~= target or ui.slot ~= card.slot
+		or ui.card ~= card.card or ui.payload ~= card.payload)) then
+		ui_hide()
+		return
+	end
+	ui.slot, ui.card, ui.payload = card.slot, card.card, card.payload
 	if not ui.handles or state.frames % 60 == 0 then
 		local handles, why = read_handles()
 		if not handles then ui_note("box: waiting, " .. tostring(why)) ui_hide() return end
@@ -958,7 +968,7 @@ local function ui_step()
 	if tip_key ~= ui.tip_key then ui.tip_key, ui.tip_at, ui.tip_shown = tip_key, tip_key and TIP.wall() or nil, false end
 	if tip_key and not ui.tip_shown and TIP.wall() - ui.tip_at >= TIP.delay then ui.tip_shown = true end
 	local tip = tip_key and ui.tip_shown and tip_key or nil
-	draw(card, lay, ui.handles, hover, gw, gh, ui.choice, tip)
+	draw(card, lay, ui.handles, hover, gw, gh, ui.choice, tip, target)
 end
 
 -- ------------------------------------------------------------------ driver

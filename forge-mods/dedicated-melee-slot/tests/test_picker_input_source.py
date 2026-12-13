@@ -23,6 +23,7 @@ class PickerSourceTests(unittest.TestCase):
         setup = r'''
 local focused, card_visible = true, true
 local keys, writes, blocks = {}, {}, {}
+local worlds, slot, widget, payload = {1, 2}, 0, 20, 30
 local save_ok = true
 local ui = {visible=true, handles={}, choice="none", notes=0}
 local cfg = {drag=1, block_keys=1, hold_diverkit=0}
@@ -30,11 +31,13 @@ local state = {frames=1}
 local TIP = {delay=.5,wall=function() return 0 end}
 local sample = {x=10,y=10,down=false}
 local engine = {Gui={resolution=function() return 1280,720 end}, Application={},World={}}
+engine.Application.main_world=function() return 1 end
+engine.Application.worlds=function() return worlds end
 local user = {GetAsyncKeyState=function(k) return keys[k] and 32768 or 0 end}
 local bit = {band=function(a,b) return a==32768 and b==32768 and 32768 or 0 end}
 local function game_focused() return focused end
-local function find_card() if card_visible then return {x=0,y=100,w=420,h=28,slot=0} end end
-local function ui_clear() end
+local function find_card() if card_visible then return {x=0,y=100,w=420,h=28,slot=slot,card=widget,payload=payload} end end
+local function ui_clear() ui.world=nil end
 local function ui_note() end
 local function log() end
 local function load_cfg() end
@@ -45,7 +48,7 @@ local function layout(card,gw,gh,opened,drag) return {s=1,regions={},open=opened
 local function hit(regions,x,y) if x<50 then return "box" elseif x<100 then return "m:machete" end end
 local function write_choice(id) writes[#writes+1]=id; return save_ok end
 local function drag_drop() end
-local function draw() end
+local function draw(_,_,_,_,_,_,_,_,target) ui.world=target or worlds[2] end
 local REVISION="picker lifecycle fixture"
 local function prepare_scan() end
 local function scan_step() return true end
@@ -71,6 +74,14 @@ return {
  end,
  state=ui,
  cfg=cfg,
+ transition=function(kind)
+   if kind=="missing" then worlds={1}
+   elseif kind=="menu" then worlds={1,3}
+   elseif kind=="same" then worlds={1,2,3}
+   elseif kind=="slot" then slot=slot+1; payload=payload+1
+   elseif kind=="card" then widget=widget+1
+   elseif kind=="owner" then widget=widget+1; payload=payload+1 end
+ end,
  disable_gui=function() engine.Gui=nil end,
  start=function()
     _G.update=function() end
@@ -123,6 +134,51 @@ return {
             self.assertFalse(dk.visible)
         self.tick(x=140)
         self.assertTrue(dk.visible)
+
+    def test_invisible_picker_cannot_save_or_suppress_input(self):
+        dk = self.hold_visible_panel()
+        self.tick(space=True)
+        self.tick()
+        self.tick(s=True)
+        self.tick()
+        before = self.api.block_count()
+        self.api.transition("missing")  # loadout card still reports visible
+        self.assertEqual(self.tick(space=True)[:2], (False, 0))
+        self.assertEqual(self.api.block_count(), before)
+        self.assertTrue(dk.visible)
+        for _ in range(25):
+            self.assertEqual(self.tick()[:2], (False, 0))
+        self.assertEqual(self.api.block_count(), before)
+        self.assertTrue(dk.visible)
+
+    def test_card_or_surface_change_cancels_press_then_allows_fresh_selection(self):
+        for change in ("missing", "menu", "slot", "card", "owner"):
+            with self.subTest(change=change):
+                self.setUp()
+                dk = self.hold_visible_panel()
+                self.tick(space=True)
+                self.tick()
+                self.tick(x=70, down=True)
+                self.api.transition(change)
+                self.assertEqual(self.tick(x=70)[:2], (False, 0))
+                self.assertTrue(dk.visible)
+                if change == "missing":
+                    self.api.transition("menu")
+                for _ in range(12):
+                    self.assertEqual(self.tick(space=True)[:2], (False, 0))
+                self.tick()
+                self.assertTrue(self.tick(space=True)[0])
+                self.tick()
+                self.tick(x=70, down=True)
+                self.assertEqual(self.tick(x=70), (False, 1, None, "machete"))
+
+    def test_new_world_list_same_surface_preserves_selection(self):
+        self.tick()
+        self.tick(space=True)
+        self.tick()
+        self.tick(x=70, down=True)
+        self.api.transition("same")
+        self.assertEqual(self.tick(x=70), (False, 1, None, "machete"))
 
     def test_gui_loss_releases_panel(self):
         dk = self.hold_visible_panel()
@@ -256,7 +312,7 @@ for _,name in ipairs({"set_scalar","set_vector2","set_vector4","set_texture"}) d
 return function(failed)
  ui.save_error=failed
  draw({x=0,y=0,w=420,h=28},{s=1,box={x=0,y=0,w=200,h=28,text=12},open=true},
-      {key="same",font="f",material="m",atlas="a"},"box",1280,720,"none",nil)
+      {key="same",font="f",material="m",atlas="a"},"box",1280,720,"none",nil,2)
  return created,texts[#texts]
 end
 ''')
