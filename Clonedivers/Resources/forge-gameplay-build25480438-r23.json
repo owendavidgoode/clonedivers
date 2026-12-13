@@ -72,12 +72,12 @@
     {
       "Id": "clonedivers.titanfall-walker-hud",
       "Name": "AT-TE Titanfall Tactical Cockpit HUD",
-      "Version": "0.1.9",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/titanfall-walker-hud-0.1.9.zip",
-      "Bytes": 33024,
-      "Sha256": "6f8f7230cee4eef9ec5a83885b02a387dcbf2ea463a0137e2bad1277b465e118",
-      "ContentHash": "9954e6289ee891572946a01f46f4004cea146c3dfc6d26590e67087d950db078",
-      "Source": "Restore the rider view after missed canopy frames (0.1.9, gameplay false, per-player)",
+      "Version": "0.1.10",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/titanfall-walker-hud-0.1.10.zip",
+      "Bytes": 33171,
+      "Sha256": "eacfee0a611e757d18df4ca038907c08adfe91b7f4f192401c4a918472820720",
+      "ContentHash": "f5561f480b4a0476207aeb86503a99b22a815061aadd5382bfd1cf724212c85b",
+      "Source": "Release pending walker telemetry on exit while preserving visibility on reboarding (0.1.10, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.79",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.79.zip",
-      "Bytes": 281217,
-      "Sha256": "8c76f5ec34ca2a16e45073704fbca78a72eb89e51e66eb50688ad91f529d3605",
-      "ContentHash": "b2f00302d18dee2820e1377e69d2067547df3f99874826f81132b4aa3b8fd77b",
-      "Source": "Mission-owned effects and D12 physical reinforcements with bounded portal retries (0.5.79, gameplay true)",
+      "Version": "0.5.80",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.80.zip",
+      "Bytes": 282504,
+      "Sha256": "0956c5dadd495852dacd77144e24854a44a76632a071c92d783321e4fe143f4c",
+      "ContentHash": "3bcec5550938af65d51c8fa9babd4faa5602cdd7055ef8bf5f34b36b6378b804",
+      "Source": "D12 single-ship arrivals, factory cache checks and bounded capacity accounting (0.5.80, gameplay true)",
       "Optional": true
     },
     {
@@ -156,12 +156,12 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.27",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.27.zip",
-      "Bytes": 166145,
-      "Sha256": "d7563d134f6858152cce20c0f58b32f3ff962a40b56b1c027cc850dde8e0a75a",
-      "ContentHash": "43f890021ff9ba6d622d3eca99988886977b9de696580880282119792f72030a",
-      "Source": "SEAF squad lifetime, manual landing sites and transport effects across mission changes (1.2.0-clonedivers.27, gameplay true)"
+      "Version": "1.2.0-clonedivers.28",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.28.zip",
+      "Bytes": 166946,
+      "Sha256": "8a7ca505880896c25929a94621e43deb3630fd778215d574f04cbdb86b04239d",
+      "ContentHash": "72cae4bb1d2064a04afef0d3e5625cebaef945de9dd7060080f238402fcb3ffe",
+      "Source": "Stagger SEAF landing checks under heavy load and preserve mission ownership (1.2.0-clonedivers.28, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
