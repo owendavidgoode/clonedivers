@@ -57,8 +57,8 @@
         "all-covenant",
         "native-squids"
       ],
-      "Catalog": "2026.12.12-r44",
-      "CatalogSha256": "049416c6ebe416e15b3d0b023543b7bc2667d8c212eb244952f76b46e4971516"
+      "Catalog": "2026.12.13-r45",
+      "CatalogSha256": "f10dde96471a825581aee6b3314a5be42c3e223460af8507f000236a39891944"
     }
   },
   "Order": [
@@ -129,14 +129,14 @@
     {
       "Id": "clonedivers.lego-compact-leaf-writer",
       "Name": "LEGO Compact Leaf Writer",
-      "Version": "0.2.11",
-      "ArchiveSha256": "afda1a367d483d76391f4c5e3b5a56583c51bac83551b8cee76e13fc7dc6e274",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/lego-compact-leaf-writer-0.2.11.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.11 HellForge 0.5.0 relocated 4,096-record EntityManager support + wielded P-19 LEGO C-claw grip remap + scoped per-handle CoopRetireHandle eliminating global 5s render probe storms, fast-gated RenderRemoveObserved, 4096-slice CoopScan, 79 Empire + Clone Compact LEGO garments; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "1b2954ecef6098a60461b4c3515f93d488d2ccbe7a9d585db5723b53f308fcf8",
+      "Version": "0.2.12",
+      "ArchiveSha256": "54850adede21babad024aff88e1185a584ff48d8cf0481fc4b5ffcfe9adaa316",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/lego-compact-leaf-writer-0.2.12.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.12 HellForge 0.5.0 relocated 4,096-record EntityManager support + wielded P-19 LEGO C-claw grip remap + scoped per-handle CoopRetireHandle eliminating global 5s render probe storms, fast-gated RenderRemoveObserved, 4096-slice CoopScan, 79 Empire + Clone Compact LEGO garments; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "c40453c5ab85ee47d5a12320fe0961dd17e7dca0fae31ab6cab8e8bacccf0ced",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Refresh local ownership for the compact DP-11 and BFM-220 helmet fit (0.2.11, gameplay false, per-player)"
+      "ChangeSummary": "Refresh compact garment ownership during a local avatar handoff (0.2.12, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.empire-lego-yoda",
@@ -153,26 +153,26 @@
     {
       "Id": "clonedivers.empire-atst-writer",
       "Name": "Empire AT-ST Film-Scale Leaf Writer",
-      "Version": "0.2.9",
-      "ArchiveSha256": "6bb2973308c28e86f9c628c46332233cc16e2b37a17c2a2faec0f0936624e600",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-atst-writer-0.2.9.zip",
-      "License": "MIT. Client-only walker leg articulation, cab alignment and visual effect alignment (0.2.9, gameplay false)",
-      "NativeContentHash": "91312ae9f086f6486ce6a2dd48534a75d1ca31d7656d874fa029437018336033",
+      "Version": "0.2.10",
+      "ArchiveSha256": "cc445c198c17b9324323f641f00bc14059741252e5f1f12a6951eceff08b8e7b",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-atst-writer-0.2.10.zip",
+      "License": "MIT. Client-only walker leg articulation, cab alignment and visual effect alignment (0.2.10, gameplay false)",
+      "NativeContentHash": "6b72e5388e49629c4a52b8811215266159af9c04638bc61c5ef1bf63f18cac3c",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Per-walker visual leg continuity through lateral hip crossings (0.2.9, gameplay false, per-player)"
+      "ChangeSummary": "Release retired walker masks and preserve other occupied seats (0.2.10, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.empire-tie-switch",
       "Name": "Star Wars Per-Attack Air Wing (TIE & Republic)",
-      "Version": "0.4.4",
-      "ArchiveSha256": "9c2642e9bafd27e01670bc6a64a25b70a1851a0f957eb2d8ef04064fb644ab93",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-tie-switch-0.4.4.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.4.4 SRWLOCK + atomic armed/lastPackage sync, zero worker-thread HF API calls in Spawn(), dedicated +1 RefcountedPackageSystem residency with multi-mission re-verification & pinned game.dll+0x12FE4E0 unload release, unconditional StateChange beacon/BCrypt cleanup, main-thread deferred hf->set_status + per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship & Imperial TIE Fighter / TIE Bomber switching across Clones r28/r29 & Empire r57/r58 5-tier closures); gameplay false, coop per-player",
-      "NativeContentHash": "8757fcb654882612393fab9991386fecc6850866b54612055fa2c02e05f6f0e7",
+      "Version": "0.4.5",
+      "ArchiveSha256": "4d53c64cc1e674e0932e2dd9e71651fdd46273b23d85d53718a5d2689d8fcbfc",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-tie-switch-0.4.5.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.4.5 SRWLOCK + atomic armed/lastPackage sync, zero worker-thread HF API calls in Spawn(), dedicated +1 RefcountedPackageSystem residency with multi-mission re-verification & pinned game.dll+0x12FE4E0 unload release, unconditional StateChange beacon/BCrypt cleanup, main-thread deferred hf->set_status + per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship & Imperial TIE Fighter / TIE Bomber switching across Clones r28/r29 & Empire r57/r58 5-tier closures); gameplay false, coop per-player",
+      "NativeContentHash": "8c81c8ad273bae73577763f38e56743bd249a3fc852d2bac9d479e51cfc2e315",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "TIE delivery and private E-Web effect (0.4.4, gameplay false, per-player)"
+      "ChangeSummary": "Retry aircraft ownership checks after a temporary package lookup failure (0.4.5, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.empire-camera-pullback",
@@ -201,38 +201,38 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.16",
-      "ArchiveSha256": "d7895e17998430cd45ed48b6906266bd0ee369cbec20eb8338657e67ac449f0a",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.16.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.16 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "9d91b61470c8854651707a2a78c7de9ad3fbc8bd9f483e6945fb341689e40a49",
+      "Version": "0.2.17",
+      "ArchiveSha256": "3121d39c818470ae79b690970b25a4c1bcc36419deeabe929879dc4f7ea5d73c",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.17.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.17 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "6750baea0fb54373ff0eed697eb2cc6b476d2886c573d2863aa2dbddd6376319",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Skip tied highest-priority text providers and retain unambiguous captions (0.2.16, gameplay false, per-player)"
+      "ChangeSummary": "Match Republic and Imperial mission captions to their recordings (0.2.17, gameplay false, per-player)"
     },
     {
       "Id": "vibeslacker.dedicated-melee-slot",
       "Name": "Dedicated Melee Slot",
-      "Version": "1.5.2-clonedivers.14",
-      "ArchiveSha256": "fc67b7114b31f8ada08542f06181e2415a62ea478477a17118db0fa8d7d95ddb",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.14.zip",
-      "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.14 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "409efa5033d7364e7aa3a77d3ebdf7f65b45df54e30a69d965500466148a637f",
+      "Version": "1.5.2-clonedivers.15",
+      "ArchiveSha256": "00c991fa9d41c0f141bdb1c741e4e3b4001d5fc7e1d14bbc8e1fe2a1286a4ca9",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.15.zip",
+      "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.15 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "472646b5b8ba3690b749a9d94a02feddccb722f44ad86230ea343c05ca1ada67",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Recheck pending selections and prevent untracked duplicate package requests (1.5.2-clonedivers.14, gameplay false, per-player)"
+      "ChangeSummary": "Cancel stale picker actions and retain only one unresolved picker surface (1.5.2-clonedivers.15, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.87",
-      "ArchiveSha256": "0323b2648fd7d5dd8b63bf419aad058ea30fd0b394af646605028c7af1869b6a",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.87.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.87, gameplay true)",
-      "NativeContentHash": "6e1a48abd61ec0246cde49ccda56ac4efa8cfc03154538837ccd28aafbcb3735",
+      "Version": "0.5.88",
+      "ArchiveSha256": "b635cd9aff34d6bf71ba803ca1d1162cbe744b2b78efe131262e5337ff38de8f",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.88.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.88, gameplay true)",
+      "NativeContentHash": "a5cdf3c49cdcaae99416c02031ebf64f8bbced3a0ac370915ecf73bd9b205271",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Keep automatic solo D12 Bug surges within tracking range on Bot worlds (0.5.87, gameplay true)"
+      "ChangeSummary": "Limit crowded solo D12 Bot orders, retry package releases and protect mission handoffs (0.5.88, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -279,13 +279,13 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.33",
-      "ArchiveSha256": "c0ebcb963595d3ef4bb2c5db20dd3e56e3c8e45eb116a9eaf5349e6f92918684",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.33.zip",
-      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.33 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "1bef431bbdbc938e3ad215c39ac0becad2c1b3de7558c9504c142647a13dc201",
+      "Version": "1.2.0-clonedivers.34",
+      "ArchiveSha256": "895b01b61dfa1045c9e62ffa1cdce7c821bfa240fcac0dfd5d313119c1473939",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.34.zip",
+      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.34 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
+      "NativeContentHash": "11b6fdf2c6636b9fe3992ce0c57ce98d087e7a051cd2beef305b503225f06760",
       "Options": [],
-      "ChangeSummary": "Try fresh landing sites sooner and recheck passengers before each release (1.2.0-clonedivers.33, gameplay true)"
+      "ChangeSummary": "Reduce repeated slow shuttle searches and protect departing passengers (1.2.0-clonedivers.34, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
@@ -445,14 +445,14 @@
       "Name": "EmpireDivers 2026.12.13-r65",
       "Version": "",
       "ArchiveSha256": null,
-      "Source": "Pinned Empire 2026.12.13-r65 and Clones 2026.12.12-r44",
+      "Source": "Pinned Empire 2026.12.13-r65 and Clones 2026.12.13-r45",
       "License": "Not included in launcher package; verified download during setup",
       "NativeContentHash": null,
       "Options": []
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,138,526 B, r23-4c1b). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,148,321 B, r23-9960). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

@@ -46,16 +46,16 @@ public sealed partial class HellForgeClient
     // iterations between catalog revisions must stay in place.
     static bool IsPreviousCandidateDefault(string id, string version) => (id, version) is
         (HellForgePreset.CleanExit, "0.3.0" or "0.3.1") or
-        (HellForgePreset.EmpireTieSwitch, "0.4.3") or
+        (HellForgePreset.EmpireTieSwitch, "0.4.3" or "0.4.4") or
         (HellForgePreset.TitanfallWalkerHud, "0.1.3" or "0.1.4" or "0.1.5" or "0.1.6" or "0.1.7" or "0.1.8" or "0.1.9" or "0.1.10") or
-        (HellForgePreset.EmpireAtstWriter, "0.2.8") or
-        (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7" or "0.2.8" or "0.2.9" or "0.2.11" or "0.2.12" or "0.2.13" or "0.2.14" or "0.2.15") or
-        (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.7" or "1.5.2-clonedivers.8" or "1.5.2-clonedivers.9" or "1.5.2-clonedivers.10" or "1.5.2-clonedivers.11" or "1.5.2-clonedivers.12" or "1.5.2-clonedivers.13") or
+        (HellForgePreset.EmpireAtstWriter, "0.2.8" or "0.2.9") or
+        (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7" or "0.2.8" or "0.2.9" or "0.2.11" or "0.2.12" or "0.2.13" or "0.2.14" or "0.2.15" or "0.2.16") or
+        (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.7" or "1.5.2-clonedivers.8" or "1.5.2-clonedivers.9" or "1.5.2-clonedivers.10" or "1.5.2-clonedivers.11" or "1.5.2-clonedivers.12" or "1.5.2-clonedivers.13" or "1.5.2-clonedivers.14") or
         (HellForgePreset.EmpireCameraPullback, "0.1.8" or "0.1.9" or "0.1.10") or
         (HellForgePreset.EmpireLegoYoda, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6") or
-        (HellForgePreset.LegoCompactLeafWriter, "0.2.5" or "0.2.10") or
+        (HellForgePreset.LegoCompactLeafWriter, "0.2.5" or "0.2.10" or "0.2.11") or
         (HellForgePreset.ChaosInvasions, "0.5.53" or "0.5.54" or "0.5.55" or "0.5.56" or "0.5.57" or "0.5.58" or "0.5.59" or "0.5.61" or "0.5.63" or "0.5.64" or "0.5.65" or "0.5.66" or
-            "0.5.74" or "0.5.75" or "0.5.76" or "0.5.77" or "0.5.78" or "0.5.79" or "0.5.80" or "0.5.81" or "0.5.82" or "0.5.83" or "0.5.84" or "0.5.85" or "0.5.86");
+            "0.5.74" or "0.5.75" or "0.5.76" or "0.5.77" or "0.5.78" or "0.5.79" or "0.5.80" or "0.5.81" or "0.5.82" or "0.5.83" or "0.5.84" or "0.5.85" or "0.5.86" or "0.5.87");
     static bool IsRetiredOptionalDefault(string id, string version) => IsPreviousCandidateDefault(id, version) || (id, version) is
         (HellForgePreset.CleanExit, "0.1.0" or "0.2.0" or "0.2.1") or
         (HellForgePreset.LegoCompactLeafWriter, "0.0.9" or "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2" or "0.2.3" or "0.2.4") or
