@@ -589,6 +589,9 @@ static int AcquireEagleDirect(HfMod* mod, uint64_t now)
     uint64_t refcnt = 0;
     int mapRes = InspectEagleRefMap(gbase, &pkgSys, &mapCap, &used, &alreadyPresent, &refcnt, &headroom);
     if (mapRes == 0) {
+        /* Renderer residency alone cannot complete a transition check.
+         * Keep the ownership check due until the table can be inspected. */
+        if (recheck) directRecheckPending = 1;
         if (directStartMs == 0) directStartMs = now;
         if (now >= directStartMs && (now - directStartMs) > TIE_PKG_TIMEOUT_MS) {
             directPkgMode = -1;

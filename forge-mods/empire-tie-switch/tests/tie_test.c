@@ -1105,6 +1105,40 @@ static void TestEweb(void)
     Reset();
 }
 
+/* The renderer can still list a package while the transition's ownership
+ * table is unavailable. Exercise recovery with and without the prior hold. */
+static void TestDeferredPackageRecheck(void)
+{
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        Reset();
+        ResetFakePackageMemory(16u, 4u, 0, 4u);
+        directPkgMode = 1;
+        CHECK(AcquireEagleDirect(&mod, testClockMs) == HF_PACKAGE_RESIDENT);
+        CHECK(directReqCalls == 1 && FakeMapGetRef(EAGLE_PACKAGE) == 1);
+        HfStateEvent leave = {{sizeof leave, HF_ON_STATE, 30u}, HF_STATE_MISSION, HF_STATE_SHIP};
+        StateChange(&mod, &leave, NULL);
+        if (mode == 1) FakeMapReleaseOne(EAGLE_PACKAGE, 0);
+        Put32Mem(fakePkgSys, 0x08u, 0u); /* temporarily unavailable */
+        CHECK(AcquireEagleDirect(&mod, testClockMs) == HF_PACKAGE_LOADING);
+        testClockMs += 1000;
+        CHECK(AcquireEagleDirect(&mod, testClockMs) == HF_PACKAGE_LOADING);
+        CHECK(!failed && directReqCalls == 1 && !directRelCalls);
+        if (mode == 2) {
+            testClockMs += TIE_PKG_TIMEOUT_MS;
+            CHECK(!AcquireEagleDirect(&mod, testClockMs) && failed);
+        }
+        Put32Mem(fakePkgSys, 0x08u, 16u);
+        if (mode != 2) {
+            fakeIdleState = mode == 1;
+            CHECK(AcquireEagleDirect(&mod, testClockMs) == HF_PACKAGE_RESIDENT);
+            CHECK(!directStartMs && !directRecheckPending && directReqCalls == 1 + (int)mode);
+            CHECK(FakeMapGetRef(EAGLE_PACKAGE) == 1);
+        }
+        ReleaseEagleDirect(&mod);
+        CHECK(directRelCalls == 1 && !FakeMapGetRef(EAGLE_PACKAGE));
+    }
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc == 3 && !wcscmp(argv[1], L"--scan"))
@@ -1122,6 +1156,7 @@ int wmain(int argc, wchar_t** argv)
     }
     CHECK(argc == 3);
     TestEweb();
+    TestDeferredPackageRecheck();
     Reset(); Snapshot before[DELIVERY_COUNT], after[DELIVERY_COUNT];
     CHECK(SnapshotAll(before)); CHECK(Apply((HfMod*)&mod)); CHECK(armed && applied && !failed);
     CHECK(SnapshotAll(after));
