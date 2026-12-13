@@ -7,10 +7,21 @@ typedef struct CaPayload { uint32_t kind,type,count; uint64_t packages[2]; } CaP
 #define CA_DIAGNOSTIC_CONTEXT 1
 typedef struct CaDiagnostic { const char* stage; const char* phase; const char* last_candidate; int creditor_observation; } CaDiagnostic;
 static void CaDiagnosticInit(CaDiagnostic* d){d->stage="begin";d->phase="selection";d->last_candidate="none";d->creditor_observation=-1;}
+/* Game-thread use only. HellForge keeps resident packages for the session.
+ * Remember completed rows only for the current module and mission. */
+typedef struct CaPackageScope {
+    uint64_t (*current_epoch)(void);
+    uint64_t epoch;
+    const HfApi* api;
+    HfMod* mod;
+    uint32_t resident;
+} CaPackageScope;
 typedef struct CaContext {
     const HfApi* api; HfMod* mod;
     int (*alive)(uint32_t entity,void* user); void* user; uint64_t resource;
     CaDiagnostic* diagnostic;
+    CaPackageScope* packages;
+    uint64_t epoch;
 } CaContext;
 static void CaStage(const CaContext* c,const char* stage){if(c && c->diagnostic)c->diagnostic->stage=stage;}
 static void CaPhase(const CaContext* c,const char* phase){if(c && c->diagnostic)c->diagnostic->phase=phase;}
@@ -121,8 +132,16 @@ static int CaEmitter(const CaContext* c,uint32_t entity,int friendly)
 }
 static int CaPosition(const float* p)
 {if(!p)return 0;for(int i=0;i<3;++i)if(!isfinite(p[i]) || fabsf(p[i])>100000.0f)return 0;return 1;}
+static int CaCurrent(const CaContext* c)
+{
+    if (!c->packages || (c->packages->current_epoch && c->packages->current_epoch() == c->epoch))
+        return 1;
+    CaStage(c, "retired_mission");
+    return 0;
+}
 static int CaReady(const CaContext* c,uint32_t kind,uint32_t type)
 {
+    if (!CaCurrent(c)) return 0;
     const CaPayload* payload=NULL;
     for(unsigned i=0;i<sizeof ca_payloads/sizeof ca_payloads[0];++i)
         if(ca_payloads[i].kind==kind && ca_payloads[i].type==type){payload=&ca_payloads[i];break;}
@@ -134,9 +153,27 @@ static int CaReady(const CaContext* c,uint32_t kind,uint32_t type)
     if(!c->api->get_live(c->mod,type,kind==1u?&projectile:&explosion,&v) ||
        v.now.type!=HF_TYPE_U32 || !isfinite(v.now.number) || v.now.number<0 || v.now.number>4294967295.0 ||
        (kind==1u && v.now.number!=(double)type))return 0;
-    int waiting=0;
-    for(uint32_t i=0;i<payload->count;++i){int state=c->api->load_package(c->mod,payload->packages[i]);
-        CaStage(c,"payload_package_refused");if(state==0)return 0;if(state!=HF_PACKAGE_RESIDENT)waiting=1;
+    if (!CaCurrent(c)) return 0;
+    CaPackageScope* scope = c->packages;
+    unsigned index = (unsigned)(payload - ca_payloads);
+    uint32_t bit = index < 32 && payload->count ? 1u << index : 0u;
+    if (scope && (scope->api != c->api || scope->mod != c->mod || scope->epoch != c->epoch)) {
+        scope->api = c->api;
+        scope->mod = c->mod;
+        scope->epoch = c->epoch;
+        scope->resident = 0;
+    }
+    int waiting = 0;
+    if (!scope || !(scope->resident & bit)) {
+        for (uint32_t i = 0; i < payload->count; ++i) {
+            int state = c->api->load_package(c->mod, payload->packages[i]);
+            if (!CaCurrent(c)) return 0;
+            CaStage(c, "payload_package_refused");
+            if (!state) return 0;
+            if (state != HF_PACKAGE_RESIDENT) waiting = 1;
+        }
+        if (!waiting && scope && scope->api == c->api && scope->mod == c->mod &&
+            scope->epoch == c->epoch) scope->resident |= bit;
     }
     CaStage(c,waiting?"payload_package_waiting":"payload_ready");return waiting?HF_ACT_WAITING:HF_ACT_DONE;
 }
@@ -152,6 +189,7 @@ static int CaProjectile(const CaContext* c,uint32_t entity,int friendly,uint32_t
     CaPhase(c,"native_dispatch");CaStage(c,"projectile_function_or_system");if(!fn || !system)return 0;
     CaStage(c,"projectile_system_running");if(!CaRead(c,(uintptr_t)system+offsetof(HfProjectileSystem,running),&running,1) || running!=1u)return 0;
     CaPhase(c,"final_emitter");if(!CaEmitter(c,entity,friendly))return 0;
+    if (!CaCurrent(c)) return 0;
     fn(system,type,p,d,entity,0,0);CaPhase(c,"complete");CaStage(c,"requested");return HF_ACT_REQUESTED;
 }
 static int CaExplosion(const CaContext* c,uint32_t entity,int friendly,uint32_t type,const float* p)
@@ -163,6 +201,7 @@ static int CaExplosion(const CaContext* c,uint32_t entity,int friendly,uint32_t 
     CaPhase(c,"native_dispatch");CaStage(c,"explosion_function_or_queue");if(!fn || !queue)return 0;
     CaStage(c,"explosion_queue_capacity");if(!CaRead(c,(uintptr_t)queue+offsetof(HfExplosionQueue,count),&count,4) || count>=256u)return 0;
     CaPhase(c,"final_emitter");if(!CaEmitter(c,entity,friendly))return 0;
+    if (!CaCurrent(c)) return 0;
     (void)fn(queue,p,type,entity,entity,0,0,0,1,0,0,0,0,0,0);CaPhase(c,"complete");CaStage(c,"requested");return HF_ACT_REQUESTED;
 }
 #endif

@@ -1039,13 +1039,15 @@ static int HeavyAutoAllowed(uint32_t entity,uint64_t resource,int friendly,void*
         ? (HeavyIsShootableSeafLaatResource(resource) || CaSeafResource(resource))
         : HeavyIsKnownEnemyResource(resource);
 }
+static uint64_t HeavyPayloadEpoch(void) { return g_wave_epoch; }
+static CaPackageScope g_laat_packages = {HeavyPayloadEpoch, 0, NULL, NULL, 0};
 static int HeavyAutoPayload(int explosion,int friendly,uint32_t entity,uint64_t resource,
                             uint32_t type,const float* pos,const float* direction,const char* consumer)
 {
     if(!g_api || !g_mod || !g_api->module_base || !entity || entity==UINT32_MAX || !resource)return 0;
     uintptr_t game=g_api->module_base("game.dll",NULL);
     CaDiagnostic diagnostic;CaDiagnosticInit(&diagnostic);
-    CaContext base={g_api,g_mod,HeavyAutoAlive,(void*)game,0,&diagnostic},selected={0};uint32_t chosen=0;int rc=0;
+    CaContext base={g_api,g_mod,HeavyAutoAlive,(void*)game,0,&diagnostic,&g_laat_packages,g_wave_epoch},selected={0};uint32_t chosen=0;int rc=0;
     if(game){
         int found=CaChooseSource(&base,&g_heavy_auto_sources[friendly?1:0],HeavyAutoAllowed,
                                  friendly,entity,resource,&selected,&chosen);

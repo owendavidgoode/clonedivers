@@ -87,12 +87,64 @@ static CaContext reset(void){
     api=(HfApi){0};api.size=sizeof api;api.version=20;api.read=rd;api.build_id=build;api.game_state=game_state;api.session=session;api.is_authority=auth;api.entity_of_network=from_network;api.load_package=load;api.get_live=get_live;api.global=global;api.function=function;api.spawn_projectile=legacy_projectile;api.spawn_explosion=legacy_explosion;
     projectiles=explosions=legacy_calls=loads=0;
 #ifdef CA_DIAGNOSTIC_CONTEXT
-    return (CaContext){&api,MOD,generation,NULL,0x12345678ULL,NULL};
+    return (CaContext){&api,MOD,generation,NULL,0x12345678ULL,NULL,NULL,0};
 #else
     return (CaContext){&api,MOD,generation,NULL,0x12345678ULL};
 #endif
 }
 static int admitted(uint32_t entity,uint64_t resource,int friendly,void* user){(void)friendly;(void)user;return entity==eid&&resource==0x12345678ULL;}
+static uint64_t mission_epoch;
+static uint64_t current_mission(void) { return mission_epoch; }
+static int retire_on_load(HfMod* m, uint64_t id)
+{
+    ++mission_epoch;
+    return load(m, id);
+}
+
+static void test_resident_packages(void)
+{
+    const float p[3] = {1,2,3}, d[3] = {0,3,4};
+    CaPackageScope scope = {current_mission,0,NULL,NULL,0};
+    CaContext c = reset();
+    c.packages = &scope;
+    c.epoch = ++mission_epoch;
+    api.load_package = retire_on_load;
+    int late_fire = CaProjectile(&c, eid, 1, 236, p, d);
+    c.epoch = mission_epoch;
+    int late_fx = CaExplosion(&c, eid, 1, 43, p);
+    unsigned stale = projectiles + explosions;
+
+    c = reset();
+    c.packages = &scope;
+    c.epoch = ++mission_epoch;
+    unsigned accepted = 0;
+    for (unsigned i = 0; i < 128; ++i)
+        accepted += CaProjectile(&c, eid, 1, 236, p, d) == HF_ACT_REQUESTED;
+    printf("RESIDENCY retired=%u accepted=%u loads=%u\n", stale, accepted, loads);
+    CHECK(!late_fire && !late_fx && !stale);
+    CHECK(accepted == 128 && projectiles == 128 && loads == 1);
+    /* Only successful package loads are remembered. Live settings and
+     * source ownership still have to agree on every single request. */
+    wrong_row = 1;
+    CHECK(!CaProjectile(&c, eid, 1, 236, p, d));
+    wrong_row = 0;
+    creditor_peer = 1;
+    CHECK(!CaProjectile(&c, eid, 1, 236, p, d));
+    creditor_peer = 0;
+    CHECK(projectiles == 128 && loads == 1);
+    CHECK(CaExplosion(&c, eid, 1, 43, p) == HF_ACT_REQUESTED && loads == 2);
+    ++mission_epoch;
+    CHECK(!CaProjectile(&c, eid, 1, 236, p, d) && loads == 2);
+    c.epoch = mission_epoch;
+    package_state = 0;
+    CHECK(!CaProjectile(&c, eid, 1, 236, p, d) && loads == 3);
+    package_state = HF_PACKAGE_LOADING;
+    CHECK(CaProjectile(&c, eid, 1, 236, p, d) == HF_ACT_WAITING && loads == 4);
+    package_state = HF_PACKAGE_RESIDENT;
+    CHECK(CaProjectile(&c, eid, 1, 236, p, d) == HF_ACT_REQUESTED && loads == 5);
+    CHECK(CaProjectile(&c, eid, 1, 236, p, d) == HF_ACT_REQUESTED && loads == 5);
+    CHECK(projectiles == 130 && explosions == 1 && !legacy_calls);
+}
 int main(void){
     const float p[3]={1,2,3},d[3]={0,3,4};CaContext c=reset();
     CHECK(CaProjectile(&c,eid,1,HF_PROJECTILE_LAS12_SAI,p,d)==HF_ACT_REQUESTED);CHECK(projectiles==1&&last.source==eid&&legacy_calls==0);CHECK(fabsf(last.direction[1]-.6f)<1e-6f&&fabsf(last.direction[2]-.8f)<1e-6f);
@@ -138,5 +190,6 @@ int main(void){
     c=reset();{uint64_t atte=0xc2d449ecf7facab1ULL;put(descriptor,0,&atte,8);c.resource=atte;mask=0;CHECK(CaProjectile(&c,eid,1,236,p,d)==HF_ACT_REQUESTED);mask=2;CHECK(CaProjectile(&c,eid,1,236,p,d)==0);}
     /* No interception/global rewrite exists: a normal player's existing path remains callable. */
     c=reset();CHECK(api.spawn_projectile(MOD,236,p,d)==HF_ACT_REQUESTED&&legacy_calls==1);CHECK(api.spawn_explosion(MOD,194,p)==HF_ACT_REQUESTED&&legacy_calls==2);
+    test_resident_packages();
     trace_dump();printf("PASS %u actual SDK adapter attribution/lineage/readiness/native-argument checks; no game launched\n",checks);return 0;
 }

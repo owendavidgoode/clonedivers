@@ -951,6 +951,8 @@ static int EntityAlive(uint32_t entity, void* ctx)
 
 /* Explicit autonomous payloads: no player-credit high-level API fallback. */
 #include "autonomous_emitters.h"
+static uint64_t ChaosPayloadEpoch(void) { return g_mission_epoch; }
+static CaPackageScope g_auto_packages = {ChaosPayloadEpoch, 0, NULL, NULL, 0};
 static CaSourceCache g_auto_sources[2];
 /* An air readiness check must not consume the next search page for any
  * other service. The cache is only a hint. CaChooseSource verifies every
@@ -971,7 +973,7 @@ static int ChaosAirSourceReady(int friendly)
 {
     int side=friendly?1:0;
     CaDiagnostic d;CaDiagnosticInit(&d);
-    CaContext base={hf,self,EntityAlive,NULL,0,&d},selected={0};
+    CaContext base={hf,self,EntityAlive,NULL,0,&d,NULL,0},selected={0};
     CaSourceCache* hint=&g_air_sources[side];
     if(!hint->entity && g_auto_sources[side].entity){
         hint->entity=g_auto_sources[side].entity;
@@ -988,7 +990,7 @@ static int ChaosAutoPayload(int explosion,int friendly,uint32_t preferred,uint64
                             uint32_t type,const float* position,const float* direction,const char* consumer)
 {
     CaDiagnostic diagnostic;CaDiagnosticInit(&diagnostic);
-    CaContext base={hf,self,EntityAlive,NULL,0,&diagnostic},selected={0};uint32_t entity=0;
+    CaContext base={hf,self,EntityAlive,NULL,0,&diagnostic,&g_auto_packages,g_mission_epoch},selected={0};uint32_t entity=0;
     int rc=0;
     const unsigned flight_epoch=g_mission_epoch,flight_seq=g_air_runs.strafe_seq;
     int air=flight_seq && consumer &&
