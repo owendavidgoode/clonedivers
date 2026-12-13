@@ -6,7 +6,7 @@ using Clonedivers.Ui;
 namespace Clonedivers;
 
 /// <summary>Linux HellForge controller backing the shared unified Avalonia launcher shell.</summary>
-internal sealed class LinuxForgeHost : IForgeUiHost
+internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
 {
     readonly LinuxForgePreferences preferences;
     readonly string resources;
@@ -53,6 +53,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
     Action? requestAttention;
 
     public event Action? StateChanged;
+    public event Action? PreferenceSaveFailed;
     public event Action<bool>? SetupVisibilityChanged;
 
     public bool IsPreview => preview;
@@ -727,7 +728,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         if (!preview)
         {
             UiSoundEffects.Enabled = preferences.SoundEffectsEnabled;
-            try { preferences.Save(); } catch { }
+            IForgePreferenceFeedback.Save(() => preferences.Save(), PreferenceSaveFailed);
         }
         Notify();
     }
@@ -737,14 +738,14 @@ internal sealed class LinuxForgeHost : IForgeUiHost
         preferences.DiscordRpcEnabled = enabled;
         discordRpc.Enabled = !preview && enabled;
         UpdateDiscordPresence(running: player?.SessionActive == true);
-        if (!preview) { try { preferences.Save(); } catch { } }
+        if (!preview) IForgePreferenceFeedback.Save(() => preferences.Save(), PreferenceSaveFailed);
         Notify();
     }
 
     public void SetMinimizeToTray(bool enabled)
     {
         preferences.MinimizeToTray = enabled;
-        if (!preview) { try { preferences.Save(); } catch { } }
+        if (!preview) IForgePreferenceFeedback.Save(() => preferences.Save(), PreferenceSaveFailed);
         Notify();
     }
 

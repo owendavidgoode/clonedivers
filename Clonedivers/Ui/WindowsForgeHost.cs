@@ -6,7 +6,7 @@ using Avalonia.Threading;
 namespace Clonedivers.Ui;
 
 /// <summary>Production Windows HellForge controller backing the unified Avalonia launcher shell.</summary>
-public sealed class WindowsForgeHost : IForgeUiHost
+public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
 {
     readonly HellForgePreferences preferences;
     readonly CancellationTokenSource lifetime = new();
@@ -89,6 +89,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
     bool disposed;
 
     public event Action? StateChanged;
+    public event Action? PreferenceSaveFailed;
     public event Action<bool>? SetupVisibilityChanged;
 
     public bool IsPreview => false;
@@ -1019,7 +1020,7 @@ public sealed class WindowsForgeHost : IForgeUiHost
     {
         preferences.SoundEffectsEnabled = !preferences.SoundEffectsEnabled;
         UiSoundEffects.Enabled = preferences.SoundEffectsEnabled;
-        try { SavePrefs(); } catch { }
+        IForgePreferenceFeedback.Save(SavePrefs, PreferenceSaveFailed);
         Notify();
     }
 
@@ -1028,14 +1029,14 @@ public sealed class WindowsForgeHost : IForgeUiHost
         preferences.DiscordRpcEnabled = enabled;
         discordRpc.Enabled = enabled;
         UpdateDiscordPresence(running: lastStatus?.Running == true);
-        try { SavePrefs(); } catch { }
+        IForgePreferenceFeedback.Save(SavePrefs, PreferenceSaveFailed);
         Notify();
     }
 
     public void SetMinimizeToTray(bool enabled)
     {
         preferences.MinimizeToTray = enabled;
-        try { SavePrefs(); } catch { }
+        IForgePreferenceFeedback.Save(SavePrefs, PreferenceSaveFailed);
         Notify();
     }
 

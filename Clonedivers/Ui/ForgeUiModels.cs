@@ -155,6 +155,19 @@ public sealed record ForgeConfirmRequest(
     string CancelLabel = "Cancel",
     bool IsDanger = false);
 
+// Hosts that persist quick settings can report a failed write without
+// changing the effective session setting or exposing local paths to the UI.
+internal interface IForgePreferenceFeedback
+{
+    event Action? PreferenceSaveFailed;
+
+    static void Save(Action write, Action? failed)
+    {
+        try { write(); }
+        catch (Exception) { failed?.Invoke(); }
+    }
+}
+
 /// <summary>Platform bridge connecting the shared Avalonia shell to Windows or Linux HellForge engines.</summary>
 public interface IForgeUiHost : IAsyncDisposable
 {

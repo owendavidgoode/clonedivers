@@ -58,6 +58,8 @@ internal static class AccessibilityIntegrationTests
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         check(invoked == beforeQueuedInput, "queued automation respects a parent disabled before dispatch");
 
+        PreferenceFeedback(check);
+
         var host = new PreviewForgeHost("setup-step1");
         var shell = new ForgeShellWindow(host, host.InitialOverlay);
         try
@@ -86,6 +88,57 @@ internal static class AccessibilityIntegrationTests
                 "removed drives disappear while retained controls re-enable after setup work");
         }
         finally { shell.Close(); }
+    }
+
+    public class OfflinePreferenceHost : LauncherUiFixture.OfflineHost, IForgePreferenceFeedback
+    {
+        public event Action? PreferenceSaveFailed;
+        public bool RejectWrite;
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            var result = base.Invoke(method, args);
+            if (method?.Name is nameof(IForgeUiHost.ToggleSoundEffects) or nameof(IForgeUiHost.SetDiscordRpcEnabled)
+                or nameof(IForgeUiHost.SetMinimizeToTray))
+                IForgePreferenceFeedback.Save(() =>
+                {
+                    if (RejectWrite) throw new IOException("private-test-path");
+                }, PreferenceSaveFailed);
+            return result;
+        }
+    }
+
+    static void PreferenceFeedback(Action<bool, string> check)
+    {
+        var host = DispatchProxy.Create<IForgeUiHost, OfflinePreferenceHost>();
+        var shell = new ForgeShellWindow(host);
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        T Field<T>(string name) => (T)typeof(ForgeShellWindow).GetField(name, flags)!.GetValue(shell)!;
+        bool wasEnabled = UiSoundEffects.Enabled;
+        UiSoundEffects.Enabled = false;
+        try
+        {
+            void Mute() => Field<Avalonia.Controls.Button>("muteButton").RaiseEvent(
+                new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Mute();
+            check(!host.GetHomeState().SoundEffectsEnabled && !shell.IsErrorToastVisible,
+                "successful header mute does not warn");
+            ((OfflinePreferenceHost)host).RejectWrite = true;
+            Mute();
+            check(host.GetHomeState().SoundEffectsEnabled && shell.IsErrorToastVisible &&
+                shell.ErrorToastMessage.Contains("next launch") && !shell.ErrorToastMessage.Contains("private-test-path"),
+                "header save failure preserves the current choice and warns without private details");
+            ((Task)typeof(ForgeShellWindow).GetMethod("OpenSettingsAsync", flags)!.Invoke(shell, null)!).GetAwaiter().GetResult();
+            foreach (var name in new[] { "settingsSfxCheck", "settingsTrayCheck", "settingsDiscordCheck" })
+            {
+                Field<Border>("unhandledErrorBanner").IsVisible = false;
+                var box = Field<Avalonia.Controls.CheckBox>(name);
+                box.IsChecked = box.IsChecked != true;
+                check(shell.IsSettingsOpen && shell.IsErrorToastVisible && !shell.ErrorToastMessage.Contains("private-test-path"),
+                    $"Settings shows a safe persistence warning for {name}");
+            }
+            check(!host.GetHomeState().SoundEffectsEnabled, "failed Settings mute save keeps sound off this session");
+        }
+        finally { UiSoundEffects.Enabled = wasEnabled; shell.Close(); }
     }
 
     internal static async Task Discord(Action<bool, string> check)

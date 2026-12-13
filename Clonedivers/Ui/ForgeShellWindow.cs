@@ -459,6 +459,12 @@ public sealed class ForgeShellWindow : Window
             taskbarProgress: p => Dispatcher.UIThread.Post(() => WindowsTaskbar.SetProgress(this, p)),
             requestAttention: () => Dispatcher.UIThread.Post(HandleAttentionRequest));
 
+        if (host is IForgePreferenceFeedback feedback)
+        {
+            void Warn() => ShowErrorToast("This change is active now, but could not be saved for the next launch.");
+            feedback.PreferenceSaveFailed += Warn;
+            Closed += (_, _) => feedback.PreferenceSaveFailed -= Warn;
+        }
         host.StateChanged += () => Dispatcher.UIThread.Post(RefreshAll);
         host.SetupVisibilityChanged += show => Dispatcher.UIThread.Post(() =>
         {
