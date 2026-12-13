@@ -32,5 +32,43 @@ static void TestD12GraceActualTick37(void){
  for(int i=0;i<200;++i){Tick(self,.1f,NULL);CHECK(!g_roster_calls && g_d12_ground_grace.avatar==avatar && g_d12_ground_grace.until==30);}
  clock_state.age=29.999;Tick(self,0,NULL);CHECK(!g_roster_calls && g_d12_ground_grace.until==30);
  clock_state.age=30;Tick(self,0,NULL);CHECK(g_transport_calls>0 && !g_roster_calls);clock_state.age=34.5;Tick(self,1.2f,NULL);clock_state.age=39.5;Tick(self,0,NULL);CHECK(g_roster_calls>0 && !OwnedAliasLane(game,0));
+ /* A missing director must not hide a no-player transition. Keep a
+  * live player's lease during an unrelated temporary context gap. */
+ uint32_t tech=0, prior_tech=0, life=2;
+ memcpy(&prior_tech,g_director_mem+0x518C4u,4);
+ memcpy(g_director_mem+0x518C4u,&tech,4);
+ CHECK(!ReadDirectorContext(game,NULL,NULL,NULL));
+ config.air_runs_enabled=1;
+ g_air_runs.sortie_ring_count=1;
+ g_air_runs.sortie_ring[0].seq=771;
+ g_air_runs.sortie_ring[0].kind=CHAOS_SORTIE_VULTURE;
+ g_air_runs.marker_serial=g_air_runs.strafe_seq=771;
+ g_air_runs.strafe_burst_rem=2;
+ CHECK(AirVisualStart(game,771));
+ g_skybox_orbitals.rounds[0].active=1;
+ unsigned beacons=g_mock_beacon_calls, calls=g_roster_calls;
+ Tick(self,0,NULL);
+ CHECK(g_d12_ground_grace.ready && g_air_runs.strafe_burst_rem==2 && ChaosCheckAirMarker(771,0));
+ CHECK(g_skybox_orbitals.rounds[0].active);
+ memcpy(g_pm_mem+0x2E0u,&life,4);
+ Tick(self,0,NULL);
+ CHECK(!g_d12_ground_grace.ready);
+ printf("LIFECYCLE77 director=0 ready=0 air=%u marker=%d pending=%u\n",
+        g_air_runs.strafe_burst_rem,ChaosCheckAirMarker(771,0),g_skybox_orbitals.rounds[0].active);
+ CHECK(!g_air_runs.strafe_burst_rem && !g_air_runs.strafe_seq && !ChaosCheckAirMarker(771,0));
+ CHECK(g_air_runs.sortie_ring[0].kind==CHAOS_SORTIE_NONE && !g_skybox_orbitals.rounds[0].active);
+ Tick(self,0,NULL);
+ uint32_t next=avatar+(1u<<22);
+ life=3;
+ memcpy(g_pm_mem+0x2E0u,&life,4);
+ memcpy(g_emgr_mem+0xF32F20u,&next,4);
+ g_avatar_controller_buckets[next%32u].k=next;
+ g_tm_buckets[next%32u].k=next;
+ memcpy(g_director_mem+0x518C4u,&prior_tech,4);
+ CHECK(ReadDirectorContext(game,NULL,NULL,NULL));
+ Tick(self,0,NULL);
+ CHECK(g_d12_ground_grace.ready && g_d12_ground_grace.avatar==next && ChaosD12GroundGraceActive(game));
+ CHECK(!g_air_runs.strafe_seq && !g_skybox_orbitals.rounds[0].active);
+ CHECK(g_mock_beacon_calls==beacons && g_roster_calls==calls);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();printf("D12_GRACE37 actual_Tick_collect_living_ready=1 landingreset_preserves30s=1 repeated200sameavatar_noextension=1 boundary30_constructorprogress=1\n");
 }

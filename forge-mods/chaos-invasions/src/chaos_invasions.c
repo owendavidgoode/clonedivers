@@ -9733,7 +9733,17 @@ static void Tick(HfMod* mod, float dt, void* user)
 
     uintptr_t director = 0;
     int native = -1, diff = 0;
-    if (!ReadDirectorContext(gbase, &director, &native, &diff)) return;
+    if (!ReadDirectorContext(gbase, &director, &native, &diff)) {
+        /* Player state is already known here. Do not resume a stale warning
+         * or pending salvo after a respawn during a director outage. Keep
+         * the ordinary pause if the only missing input is the director. */
+        const char* stop = ChaosAirStopReason(host, landed, living_players, config.air_runs_enabled);
+        if (stop) {
+            ChaosAbortAirPass(gbase, stop);
+            ChaosClearSkyboxRounds(stop);
+        }
+        return;
+    }
 
     ServicePendingWave(gbase, director, dt);
     ServiceChaosBugBreaches(gbase, 0);
