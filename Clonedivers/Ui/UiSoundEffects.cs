@@ -25,7 +25,22 @@ public static class UiSoundEffects
     static readonly Lazy<byte[]> CompletionWav = new(SynthesizeCompletion);
     static readonly SemaphoreSlim PlaybackGate = new(2, 2);
 
-    public static bool Enabled { get; set; } = true;
+    // A request belongs to one continuous enabled interval. Turning sound
+    // back on must not revive queued work or a previously failed player.
+    static CancellationTokenSource? playback = new();
+
+    internal static CancellationToken PlaybackToken =>
+        Volatile.Read(ref playback)?.Token ?? new CancellationToken(canceled: true);
+
+    public static bool Enabled
+    {
+        get => Volatile.Read(ref playback) != null;
+        set
+        {
+            if (!value) Interlocked.Exchange(ref playback, null)?.Cancel();
+            else if (!Enabled) Interlocked.CompareExchange(ref playback, new CancellationTokenSource(), null);
+        }
+    }
 
     /// <summary>Optional test hook overriding OS audio output during unit tests.</summary>
     public static Action<UiSoundKind, byte[]>? CustomPlaybackHandler { get; set; }
@@ -45,7 +60,8 @@ public static class UiSoundEffects
 
     public static void Play(UiSoundKind kind)
     {
-        if (!Enabled) return;
+        var request = PlaybackToken;
+        if (request.IsCancellationRequested) return;
 
         var wav = GetCachedBuffer(kind);
         if (CustomPlaybackHandler is { } handler)
@@ -60,8 +76,8 @@ public static class UiSoundEffects
                 return;
             try
             {
-                if (!Enabled) return;
-                await PlayCoreAsync(kind, wav).ConfigureAwait(false);
+                if (request.IsCancellationRequested) return;
+                await PlayCoreAsync(kind, wav, request).ConfigureAwait(false);
             }
             catch
             {
@@ -83,25 +99,25 @@ public static class UiSoundEffects
         _ => BlipWav.Value
     };
 
-    static async Task PlayCoreAsync(UiSoundKind kind, byte[] wav)
+    static async Task PlayCoreAsync(UiSoundKind kind, byte[] wav, CancellationToken request)
     {
 #if WINDOWS
         if (OperatingSystem.IsWindows())
         {
             using var stream = new MemoryStream(wav, writable: false);
             using var player = new System.Media.SoundPlayer(stream);
-            player.PlaySync(); // Runs on background Task.Run thread so MemoryStream stays alive for the whole clip.
+            if (!request.IsCancellationRequested) player.PlaySync(); // Runs on background Task.Run thread so MemoryStream stays alive for the whole clip.
             await Task.CompletedTask;
             return;
         }
 #endif
         if (OperatingSystem.IsLinux())
         {
-            await PlayLinuxAsync(kind, wav).ConfigureAwait(false);
+            await PlayLinuxAsync(kind, wav, request).ConfigureAwait(false);
         }
     }
 
-    static async Task PlayLinuxAsync(UiSoundKind kind, byte[] wav)
+    static async Task PlayLinuxAsync(UiSoundKind kind, byte[] wav, CancellationToken request)
     {
         var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
         var baseDir = !string.IsNullOrWhiteSpace(runtimeDir) && Path.IsPathFullyQualified(runtimeDir) && Directory.Exists(runtimeDir)
@@ -116,50 +132,65 @@ public static class UiSoundEffects
             catch { }
         }
 
+        await PlayLinuxClipAsync(baseDir, kind, wav, request, TryLinuxPlayerAsync).ConfigureAwait(false);
+    }
+
+    internal static async Task PlayLinuxClipAsync(string baseDir, UiSoundKind kind, byte[] wav,
+        CancellationToken request, Func<string, string, CancellationToken, Task<bool>> tryPlayer)
+    {
+        if (request.IsCancellationRequested) return;
         var filePath = FileSafety.Child(baseDir, $"{kind.ToString().ToLowerInvariant()}.wav");
-        if (!File.Exists(filePath) || new FileInfo(filePath).Length != wav.Length)
+        if (!File.Exists(filePath) || new FileInfo(filePath).Length != wav.Length ||
+            !(await File.ReadAllBytesAsync(filePath).ConfigureAwait(false)).AsSpan().SequenceEqual(wav))
         {
             var tmp = FileSafety.Child(baseDir, $"{kind.ToString().ToLowerInvariant()}.{Guid.NewGuid():N}.tmp");
             await File.WriteAllBytesAsync(tmp, wav).ConfigureAwait(false);
             File.Move(tmp, filePath, overwrite: true);
         }
 
-        foreach (var (tool, extraArg) in new[] { ("paplay", (string?)null), ("aplay", "-q") })
+        foreach (var tool in new[] { "paplay", "aplay" })
         {
-            var exe = ResolveOnPath(tool);
-            if (exe == null) continue;
-
-            var psi = new ProcessStartInfo(exe)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = false,
-                RedirectStandardError = false
-            };
-            if (extraArg != null) psi.ArgumentList.Add(extraArg);
-            psi.ArgumentList.Add(filePath);
-
+            if (request.IsCancellationRequested) return;
             try
             {
-                using var proc = Process.Start(psi);
-                if (proc == null) continue;
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                try
-                {
-                    await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-                }
-                catch
-                {
-                    try { proc.Kill(); } catch { }
-                    continue;
-                }
-                if (proc.ExitCode == 0)
-                    return;
+                if (await tryPlayer(tool, filePath, request).ConfigureAwait(false)) return;
             }
             catch
             {
-                // Try next fallback player (e.g. aplay when paplay fails or is unavailable).
+                // Try the fallback player only while this request is current.
             }
+        }
+    }
+
+    static async Task<bool> TryLinuxPlayerAsync(string tool, string filePath, CancellationToken request)
+    {
+        var exe = ResolveOnPath(tool);
+        if (exe == null) return false;
+
+        var psi = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = false,
+            RedirectStandardError = false
+        };
+        if (tool == "aplay") psi.ArgumentList.Add("-q");
+        psi.ArgumentList.Add(filePath);
+
+        if (request.IsCancellationRequested) return false;
+        using var proc = Process.Start(psi);
+        if (proc == null) return false;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(request);
+        cts.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            try { proc.Kill(); } catch { }
+            return false;
         }
     }
 

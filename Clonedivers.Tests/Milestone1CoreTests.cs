@@ -30,7 +30,7 @@ internal static class Milestone1CoreTests
         TestSelfInstallHelper(Path.Combine(area, "self-install"), check);
         await TestSquadReportClientAsync(check);
         await TestWhatsNewFetcherAsync(check);
-        TestUiSoundEffects(check);
+        await TestUiSoundEffects(Path.Combine(area, "ui-sounds"), check);
         TestDiscordReportFormatter(check);
         SupportCollectionDiagnosticsTests.Run(check);
         await NoSessionTests.Run(check);
@@ -1079,7 +1079,7 @@ internal static class Milestone1CoreTests
               "WhatsNewFetcher returns clean 3–5 bullet offline fallback on network failure");
     }
 
-    static void TestUiSoundEffects(Action<bool, string> check)
+    static async Task TestUiSoundEffects(string dir, Action<bool, string> check)
     {
         foreach (var kind in Enum.GetValues<UiSoundKind>())
         {
@@ -1123,6 +1123,51 @@ internal static class Milestone1CoreTests
             UiSoundEffects.PlayCompletion();
             check(played.SequenceEqual([UiSoundKind.LaunchConfirm, UiSoundKind.Completion]),
                   "UiSoundEffects dispatches requested holoterminal clips when Enabled=true");
+
+            // Exercise the Linux cache and fallback order on any host, without an OS audio process.
+            Directory.CreateDirectory(dir);
+            const UiSoundKind clip = UiSoundKind.ButtonBlip;
+            var expected = UiSoundEffects.GetWavBytes(clip);
+            var stale = (byte[])expected.Clone();
+            stale[45] ^= 1;
+            File.WriteAllBytes(Path.Combine(dir, "buttonblip.wav"), stale);
+            var tools = new List<string>();
+            bool fresh = false, canceled = false;
+            var queued = UiSoundEffects.PlaybackToken;
+            await UiSoundEffects.PlayLinuxClipAsync(dir, clip, expected, queued, (tool, path, token) =>
+            {
+                tools.Add(tool);
+                fresh = File.ReadAllBytes(path).SequenceEqual(expected);
+                UiSoundEffects.Enabled = false;
+                canceled = token.IsCancellationRequested;
+                UiSoundEffects.Enabled = true;
+                return Task.FromResult(false);
+            });
+            check(fresh, "same-length stale UI WAV replaced before dispatch");
+            check(canceled && tools.SequenceEqual(["paplay"]), "mute cancels the active request and blocks fallback after re-enable");
+
+            tools.Clear();
+            Task<bool> SilentPlayer(string tool, string path, CancellationToken token)
+            {
+                tools.Add(tool);
+                return Task.FromResult(tool == "aplay");
+            }
+            await UiSoundEffects.PlayLinuxClipAsync(dir, clip, expected, queued, SilentPlayer);
+            check(tools.Count == 0, "queued UI sound cannot survive a fast mute and unmute");
+            tools.Clear();
+            var current = UiSoundEffects.PlaybackToken;
+            UiSoundEffects.Enabled = true;
+            await UiSoundEffects.PlayLinuxClipAsync(dir, clip, expected, current, SilentPlayer);
+            check(tools.SequenceEqual(["paplay", "aplay"]), "new sound can fall back after unmute and repeated enable");
+
+            tools.Clear();
+            await UiSoundEffects.PlayLinuxClipAsync(dir, clip, expected, current, (tool, _, _) =>
+            {
+                tools.Add(tool);
+                UiSoundEffects.Enabled = false;
+                throw new IOException("silent player unavailable");
+            });
+            check(tools.SequenceEqual(["paplay"]), "muted UI sound does not retry after a player error");
         }
         finally
         {
