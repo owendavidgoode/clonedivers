@@ -99,19 +99,38 @@ static int ChaosBugBreachChannelReady(uintptr_t gbase, int count)
            PeersReadyForAuxMask(gbase, (uint8_t)(1u << CHAOS_BUGS));
 }
 
-static int ChaosAdmitBugBreachCount(uintptr_t gbase, int count, int pre_admitted)
+static int ChaosDryBreachIdle(uint32_t epoch)
+{
+    double last = g_last_faction_diegetic_age[CHAOS_BUGS];
+    if (!epoch || epoch != g_mission_epoch || !isfinite(clock_state.age) ||
+        clock_state.age < CHAOS_DIEGETIC_DRY_SPELL_S || !isfinite(last) ||
+        clock_state.age - last < CHAOS_DIEGETIC_DRY_SPELL_S ||
+        (g_host_opts.chaos_intensity != CD_CHAOS_CLONE_WARS &&
+         g_host_opts.theater_preset != CD_THEATER_CLONE_WARS)) return 0;
+    for (unsigned i = 0; i < CHAOS_MAX_BUG_BREACHES; ++i)
+        if (g_bug_breaches[i].id) return 0;
+    return 1;
+}
+
+static int ChaosAdmitBugBreachCountEx(uintptr_t gbase, int count, int pre_admitted, int dry_breach)
 {
     if (count <= 0) return 0;
-    if (pre_admitted) return count;
-    if (D12HostCardinalityScope(gbase)) count = D12HostRatioAdmission(gbase, CHAOS_BUGS, count);
-    if (D12OwnedScope(gbase)) {
-        count = D12RatioAdmission(gbase, CHAOS_BUGS, count);
+    if (pre_admitted) return dry_breach ? 0 : count;
+    if (!dry_breach && D12HostCardinalityScope(gbase)) count = D12HostRatioAdmission(gbase, CHAOS_BUGS, count);
+    if (dry_breach || D12OwnedScope(gbase)) {
+        count = D12RatioAdmissionEx(gbase, CHAOS_BUGS, count, dry_breach);
+        if (dry_breach && count <= 0) return 0;
         uintptr_t director = 0;
         if (!ReadDirectorContext(gbase, &director, NULL, NULL)) return 0;
         int room = D12OwnedGlobalRoom(gbase, director, CHAOS_BUGS);
         if (count > room) count = room;
     }
     return count > 0 ? count : 0;
+}
+
+static int ChaosAdmitBugBreachCount(uintptr_t gbase, int count, int pre_admitted)
+{
+    return ChaosAdmitBugBreachCountEx(gbase,count,pre_admitted,0);
 }
 
 static int ChaosVerifyBreachSource(uintptr_t gbase, ChaosActiveBugBreach* b);
@@ -221,7 +240,7 @@ static void ChaosLogBreachOpen(const ChaosActiveBugBreach* b, const float anchor
 
 static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
                                 const float anchor[3], const float target[3],
-                                uint8_t overflow, int pre_admitted, const char* log_route)
+                                uint8_t overflow, int pre_admitted, const char* log_route, uint32_t dry_epoch)
 {
     if (!ChaosBugBreachChannelReady(gbase, count)) return 0;
     ServiceChaosBugBreaches(gbase, 0);
@@ -230,8 +249,15 @@ static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
         if (!g_bug_breaches[i].id) { b = &g_bug_breaches[i]; break; }
     }
     if (!b) return 0; /* All 4 portals busy: defer 1.05s rather than popping onto bare ground. */
-    count = ChaosAdmitBugBreachCount(gbase, count, pre_admitted);
+    int requested = count;
+    count = ChaosAdmitBugBreachCountEx(gbase, count, pre_admitted, dry_epoch != 0);
     if (count <= 0) return 0;
+    if (dry_epoch) {
+        if (!ChaosDryBreachIdle(dry_epoch) || count != requested || (unsigned)count > UK_SPAWN_QUEUE_CAP ||
+            g_spawn_queue.count > UK_SPAWN_QUEUE_CAP - (unsigned)count) return 0;
+        for (int i = 0; i < CHAOS_CURATED_PER_FACTION; ++i)
+            if (!g_rosters[CHAOS_BUGS][i].valid || !g_rosters[CHAOS_BUGS][i].row_addr) return 0;
+    }
     memset(b, 0, sizeof *b);
     b->creation[0] = 1;
     uint32_t sentinel = 0x7FFFu;
@@ -265,6 +291,6 @@ static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
 static int OpenChaosBugBreach(uintptr_t gbase, int diff, int count,
                               const float anchor[3], const float target[3], uint8_t overflow)
 {
-    return OpenChaosBugBreachEx(gbase, diff, count, anchor, target, overflow, 0, "direct");
+    return OpenChaosBugBreachEx(gbase, diff, count, anchor, target, overflow, 0, "direct", 0);
 }
 #endif

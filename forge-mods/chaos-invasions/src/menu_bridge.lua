@@ -40,6 +40,12 @@ local world_exists
 local origin_set, origin_world
 local generation, next_hull = 0, 0
 local hull_ids = {}
+local function clear_origins()
+    if origin_set or origin_world then
+        origin_set,origin_world=nil,nil
+        hull_ids={}
+    end
+end
 local function read_hull_pose(s,unit)
     if not s.Unit.alive(unit) or s.Unit.num_scene_graph_items(unit)<1 then return end
     local p=s.Unit.world_position(unit,1)
@@ -95,8 +101,7 @@ local function sync_skybox_origins(dt)
     local origins=type(fleet)=='table' and fleet.scene=='surface' and fleet.orbital_origins
     local header='session='..tostring(active_session)..'\n'
     if type(origins)~='table' or not fleet.world then
-        origin_set,origin_world=nil,nil
-        hull_ids={}
+        clear_origins()
         if last_skybox_payload and last_skybox_payload~=header then write_skybox_payload(header) end
         return
     end
@@ -104,8 +109,7 @@ local function sync_skybox_origins(dt)
     if origin_set==origins and origin_world==fleet.world and skybox_tick<0.25 then return end
     skybox_tick=0
     if not world_exists(s,fleet.world) or s.Application.main_world()~=fleet.world then
-        origin_set,origin_world=nil,nil
-        hull_ids={}
+        clear_origins()
         if last_skybox_payload~=header then write_skybox_payload(header) end
         return
     end
@@ -201,6 +205,13 @@ local function release_lines(s)
     lines,lines_world=nil,nil
     parked_time=0
 end
+-- Only scalar offsets survive the frame. Adjacent ring segments share one
+-- vertex within this dispatch, never a frame-temporary Vector3 across frames.
+local ring_x,ring_y={},{}
+for i=0,16 do
+    local angle=i*math.pi/8
+    ring_x[i],ring_y[i]=math.cos(angle),math.sin(angle)
+end
 local function draw_warnings(s,w,dt)
     if #active_sorties==0 then
         -- A destroyed line list can leave its last submitted packet visible.
@@ -226,16 +237,18 @@ local function draw_warnings(s,w,dt)
         local red=a.kind=='vulture'
         local color=red and s.Color(255,255,48,26) or s.Color(255,25,142,255)
         local core=red and s.Color(255,255,186,158) or s.Color(255,177,235,255)
-        local function vertex(angle,r,h)
-            return s.Vector3(a.tx+math.cos(angle)*r,a.ty+math.sin(angle)*r,a.tz+h)
-        end
-        -- Thin shaft, bright core and pulsing foot ring at the targeted terrain point.
-        if L.add_line(lines,core,vertex(0,0,0),vertex(0,0,180))==false then return false end
+        local x,y,z=a.tx,a.ty,a.tz
+        if L.add_line(lines,core,s.Vector3(x,y,z),s.Vector3(x,y,z+180))==false then return false end
         local r=1+0.18*math.sin(7*a.elapsed)
+        local prev=s.Vector3(x+r,y,z+0.18)
         for i=0,15 do
-            local angle=i*math.pi/8
-            if L.add_line(lines,color,vertex(angle,r,0.18),vertex(angle+math.pi/8,r,0.18))==false then return false end
-            if i%2==0 and L.add_line(lines,color,vertex(angle,0.12,0),vertex(angle,0.12,180))==false then return false end
+            local point=s.Vector3(x+ring_x[i+1]*r,y+ring_y[i+1]*r,z+0.18)
+            if L.add_line(lines,color,prev,point)==false then return false end
+            prev=point
+            if i%2==0 then
+                local sx,sy=x+ring_x[i]*0.12,y+ring_y[i]*0.12
+                if L.add_line(lines,color,s.Vector3(sx,sy,z),s.Vector3(sx,sy,z+180))==false then return false end
+            end
         end
     end
     return L.dispatch(w,lines)~=false
@@ -347,6 +360,13 @@ local function service_air_sorties(dt)
     if not w then
         local fleet=rawget(_G,'ClonediversCisFleet')
         if type(fleet)=='table' and fleet.world then w=fleet.world end
+    end
+    -- Between idle polls there is no handle to touch. Keep validating every
+    -- active/parking frame, every poll and every main-world change.
+    if w and w==active_sortie_world and #active_sorties==0 and not lines
+       and receipt_rows==0 and sortie_poll_tick%6~=0 then
+        sortie_poll_tick=sortie_poll_tick+1
+        return
     end
     if w~=nil and not world_exists(s,w) then w=nil end
     if w~=active_sortie_world then
@@ -510,11 +530,32 @@ end
 local loader=rawget(_G,'CowboyBingusModLoader')
 if type(loader)=='table' and type(loader.after_startup)=='function' then loader.after_startup(step) end
 local previous=rawget(_G,'update')
+local stopped=false
 update=function(...)
+    if stopped then
+        if type(previous)=='function' then return previous(...) end
+        return
+    end
     local dt=select(1,...)
     if type(dt)~='number' or dt~=dt or dt<=0 or dt>0.25 then dt=1/60 end
     if not registered then pcall(step) end
     pcall(sync_skybox_origins,dt)
     pcall(service_air_sorties,dt)
     if type(previous)=='function' then return previous(...) end
+end
+local shutdown=rawget(_G,'shutdown')
+if type(shutdown)=='function' then
+    rawset(_G,'shutdown',function(...)
+        if not stopped then
+            stopped=true
+            -- A shutdown during an active pass has no later update to retire
+            -- the list, release the aircraft or withdraw the visual receipt.
+            local s=rawget(_G,'stingray')
+            pcall(release_lines,s)
+            pcall(destroy_all_sortie_units,s)
+            active_sortie_world=nil
+            clear_origins()
+        end
+        return shutdown(...)
+    end)
 end

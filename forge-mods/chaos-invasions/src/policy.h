@@ -1,9 +1,9 @@
-/* Chaos Invasions 0.5.74 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
+/* Chaos Invasions 0.5.75 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
  * Pure C helpers have no engine dependencies and are directly unit-tested offline. */
 #ifndef CHAOS_POLICY_H
 #define CHAOS_POLICY_H
 
-#define CHAOS_MOD_VERSION "0.5.74"
+#define CHAOS_MOD_VERSION "0.5.75"
 #define CHAOS_HAS_CLONE_WARS_D12_RATIO 1
 #define CHAOS_D12_CW_FOREIGN_DIVISOR 2
 #define CHAOS_D12_CW_FOREIGN_FLOOR 20
@@ -17,6 +17,7 @@
 #define CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH 4
 #define CHAOS_DIEGETIC_DRY_SPELL_S 15.0
 #define CHAOS_DIEGETIC_MIN_BREACH_BATCH 8
+#define CHAOS_DIEGETIC_DRY_BREACH_BATCH 6 /* Three timed groups of at least two. */
 #define CHAOS_D12_CARGO_WINDOW_TTL_S 60.0
 #define CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS 3u
 
@@ -232,12 +233,13 @@ static inline int ChaosD12RatioChoose(int native,const int known[3],const int po
     return chosen>=0 && (ready&(1u<<chosen))?chosen:-1;
 }
 
-/* Clone Wars / Stormtrooper D12 theater quota (calibrated across 900 Monte Carlo missions):
- *   - Foreign target = max(known[native] / 4, 16) when walking_ai + unseen <= 460 (preserving >= 12% share
- *     and >= 10 live units per off-planet faction even when native director dips on open maps), smoothly
- *     tightening to known[native] / 8 above 460 so <= 560 walking-AI safety is untouched.
- *   - Native target = max(4 * sum(foreign), 58) when known[native] < 58 so native director lulls trigger
- *     Chaos native reinforcement waves instead of burning not_foreign_faction skips. */
+/* Clone Wars D12 targets a 50/25/25 split. Below the walking soft ceiling,
+ * each foreign faction gets half the known native population, with an
+ * opening floor when natives are present or pending and a ceiling of 110.
+ * The native side can catch up to the combined foreign commitments or
+ * its own starvation floor. Above the soft ceiling the floor is disabled
+ * and each foreign target falls to one third of the known native count.
+ * Formation size is a separate decision and never creates quota. */
 static inline int ChaosD12CloneWarsRatioRoom(int native, const int known[3], const int possible[3],
                                              const int deferred[3], int faction, int walking_plus_unseen)
 {
@@ -269,6 +271,24 @@ static inline int ChaosD12CloneWarsRatioRoom(int native, const int known[3], con
     }
     int64_t room = target - possible[faction] - deferred[faction];
     return room <= 0 ? 0 : (room > INT32_MAX ? INT32_MAX : (int)room);
+}
+
+/* Only relax the fresh formation floor, never the quota or capacity.
+ * Under crowding a normal 8-member opening can be permanently out of
+ * reach even with no queued Bugs and a native share above 60 percent. */
+static inline int ChaosD12DryBreachAllowed(int native, const int known[3], const int possible[3],
+                                          const int deferred[3], int load, int room)
+{
+    if (!known || !possible || !deferred || (native != CHAOS_BOTS && native != CHAOS_SQUIDS) ||
+        load <= CHAOS_D12_CW_WALKING_SOFT_CEIL ||
+        room < CHAOS_DIEGETIC_DRY_BREACH_BATCH || room >= CHAOS_DIEGETIC_MIN_BREACH_BATCH ||
+        known[native] < 30 || deferred[CHAOS_BUGS] != 0) return 0;
+    int other = 1 - native;
+    if (2LL * known[native] <= 3LL * ((int64_t)possible[other] + possible[CHAOS_BUGS])) return 0;
+    for (int f = CHAOS_BOTS; f <= CHAOS_SQUIDS; ++f)
+        if (ChaosD12CloneWarsRatioRoom(native,known,possible,deferred,f,load) >=
+            CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH) return 0;
+    return 1;
 }
 
 static inline int ChaosD12CloneWarsRatioChoose(int native, const int known[3], const int possible[3],

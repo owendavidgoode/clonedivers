@@ -478,7 +478,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.74',
+        'version': '0.5.75',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -486,7 +486,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.74); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.75); mocked IO; no game launch')
     return 0
 
 

@@ -2931,13 +2931,19 @@ static unsigned ChaosActiveGlobalCargoCalls(void)
 {
     return g_d12_cargo_calls[0] + g_d12_cargo_calls[1] + g_d12_cargo_calls[2];
 }
-static int D12EffectiveRatioRoom(int native, const int known[3], const int possible[3], const int deferred[3], int faction)
+static int D12EffectiveRatioRoomWithLoad(int native, const int known[3], const int possible[3],
+                                         const int deferred[3], int faction, int* load)
 {
     if (ChaosCloneWarsD12Active()) {
         int walk_unseen = (g_em_snap.valid ? (int)g_em_snap.walking_ai_slots : 0) + D12UnseenPotential(0);
+        if (load) *load = walk_unseen;
         return ChaosD12CloneWarsRatioRoom(native, known, possible, deferred, faction, walk_unseen);
     }
     return ChaosD12RatioRoom(native, known, possible, deferred, faction);
+}
+static int D12EffectiveRatioRoom(int native, const int known[3], const int possible[3], const int deferred[3], int faction)
+{
+    return D12EffectiveRatioRoomWithLoad(native,known,possible,deferred,faction,NULL);
 }
 static int D12CanReserve(int faction){return CdAliasCanReserveD12(&g_owned_alias,faction,(unsigned)(config.total_cap<560?config.total_cap:560),(unsigned)(config.faction_cap<420?config.faction_cap:420));}
 #include "field_pressure.h"
@@ -3210,19 +3216,30 @@ static void D12RatioDeferred(int deferred[3])
     for(int f=0;f<3;++f){int64_t extra=(int64_t)D12ActiveCargoRatioTroops(f)-g_tracker.reserved[f];
         if(extra>0){int64_t total=(int64_t)deferred[f]+extra;deferred[f]=total>INT32_MAX?INT32_MAX:(int)total;}}
 }
-static int D12RatioAdmission(uintptr_t gbase,int faction,int requested)
+static int D12RatioAdmissionEx(uintptr_t gbase,int faction,int requested,int dry_breach)
 {
-    if(!D12OwnedScope(gbase))return D12HostRatioAdmission(gbase,faction,requested);
+    if(!D12OwnedScope(gbase))return dry_breach ? 0 : D12HostRatioAdmission(gbase,faction,requested);
     ChaosExpireD12CargoWindows(clock_state.age);
     ChaosPopulationObservation observation;
     if(requested<=0 || !ChaosReadD12Observation(&observation) || !observation.context_generation || !observation.context_health)return 0;
     int deferred[3];D12RatioDeferred(deferred);
-    int room=D12EffectiveRatioRoom(g_native_faction,observation.known_live,observation.possible,deferred,faction);
+    int load=0;
+    int room=D12EffectiveRatioRoomWithLoad(g_native_faction,observation.known_live,observation.possible,deferred,faction,&load);
+    /* A provisional dry opening cannot borrow the ordinary host path, accept
+     * a different quota or displace a ship that became viable during placement. */
+    if (dry_breach && (faction != CHAOS_BUGS || room != requested ||
+        !ChaosD12DryBreachAllowed(g_native_faction,observation.known_live,observation.possible,
+                                  deferred,load,room))) return 0;
     int accepted=requested<room?requested:room;
     static double last=-100.0;
     if(clock_state.age<last || clock_state.age-last>=5.0){last=clock_state.age;
         hf->log(self,"CHAOS_D12_RATIO_ADMISSION: faction=%d requested=%d admitted=%d ratio_room=%d known_native=%d deferred=%d,%d,%d unknown_native_no_entitlement=1 capacity_unchanged=1",faction,requested,accepted,room,g_native_faction>=0&&g_native_faction<3?observation.known_live[g_native_faction]:0,deferred[0],deferred[1],deferred[2]);}
     return accepted;
+}
+
+static int D12RatioAdmission(uintptr_t gbase,int faction,int requested)
+{
+    return D12RatioAdmissionEx(gbase,faction,requested,0);
 }
 
 /* Called only for an already-popped UNSENT job whose ordinary ratio room is0.
@@ -3804,8 +3821,10 @@ static unsigned ChaosActiveFlightShipsGlobal(uintptr_t gbase)
            ChaosActiveFlightShipsForFaction(gbase, CHAOS_SQUIDS);
 }
 
-static int ChaosPeekD12FactionRoom(uintptr_t gbase, uintptr_t director, int faction, int requested)
+static int ChaosPeekD12FactionRoomEx(uintptr_t gbase, uintptr_t director, int faction, int requested,
+                                     int* dry_breach)
 {
+    if (dry_breach) *dry_breach = 0;
     if (requested <= 0 || faction < 0 || faction >= CHAOS_FACTIONS) return 0;
     if (D12OwnedScope(gbase)) {
         ChaosExpireD12CargoWindows(clock_state.age);
@@ -3814,10 +3833,15 @@ static int ChaosPeekD12FactionRoom(uintptr_t gbase, uintptr_t director, int fact
             !observation.context_health) return 0;
         int deferred[3];
         D12RatioDeferred(deferred);
-        int room = D12EffectiveRatioRoom(g_native_faction, observation.known_live,
-                                         observation.possible, deferred, faction);
+        int load = 0;
+        int room = D12EffectiveRatioRoomWithLoad(g_native_faction, observation.known_live,
+                                                 observation.possible, deferred, faction, &load);
         if (director) {
             int groom = D12OwnedGlobalRoom(gbase, director, faction);
+            if (dry_breach && faction == CHAOS_BUGS && requested >= CHAOS_DIEGETIC_MIN_BREACH_BATCH &&
+                groom >= room && ChaosD12DryBreachAllowed(g_native_faction, observation.known_live,
+                                                         observation.possible, deferred, load, room))
+                *dry_breach = 1;
             if (room > groom) room = groom;
         }
         if (room <= 0) return 0;
@@ -3831,6 +3855,11 @@ static int ChaosPeekD12FactionRoom(uintptr_t gbase, uintptr_t director, int fact
         return requested < room ? requested : room;
     }
     return requested;
+}
+
+static int ChaosPeekD12FactionRoom(uintptr_t gbase, uintptr_t director, int faction, int requested)
+{
+    return ChaosPeekD12FactionRoomEx(gbase,director,faction,requested,NULL);
 }
 
 static int FindDiegeticRingAnchor(uintptr_t gbase, const float (*players)[3], int living,
@@ -4074,8 +4103,10 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
 
     /* ---- Faction 2: BUGS -> 100% Real Bug Breaches (4-Portal Pool + Active Breach Coalescer) ---- */
     if (faction == CHAOS_BUGS) {
+        uint32_t preview_epoch = g_mission_epoch;
+        int dry_breach = 0;
         int peek_sq = (!native_variety && d12_scope)
-                      ? ChaosPeekD12FactionRoom(gbase, director, CHAOS_BUGS, sq)
+                      ? ChaosPeekD12FactionRoomEx(gbase, director, CHAOS_BUGS, sq, &dry_breach)
                       : sq;
         if (peek_sq <= 0) return 0;
 
@@ -4168,9 +4199,11 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
             return attached;
         }
 
-        /* 2. Cohesive Breach Floor (Solo + Co-op Parity): hold < 8 micro-breaches until >= 8 bugs accumulate! */
+        /* An idle solo surge may use its entire 6-7 Bug quota on a verified
+         * ring. Leave explicit anchors, wave timers and promotions alone. */
         if (d12_scope && peek_sq < CHAOS_DIEGETIC_MIN_BREACH_BATCH) {
-            return 0;
+            if (!dry_breach || !cw_d12 || explicit_rows || !allow_anchor_adjust || in_anchor ||
+                is_wave_timer || living_players != 1 || !ChaosDryBreachIdle(preview_epoch)) return 0;
         }
 
         const char* log_route = is_wave_timer ? "normal_wave" : "normal_input";
@@ -4191,7 +4224,8 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
         }
 
         int opened = OpenChaosBugBreachEx(gbase, diff, peek_sq, br_anchor, br_target,
-                                          (uint8_t)(is_wave_timer ? 1u : 0u), 0, log_route);
+                                          (uint8_t)(is_wave_timer ? 1u : 0u), 0, log_route,
+                                          dry_breach ? preview_epoch : 0u);
         if (opened > 0) {
             if (isfinite(clock_state.age)) g_last_faction_diegetic_age[CHAOS_BUGS] = clock_state.age;
             if (CHAOS_BUGS != g_native_faction) g_last_foreign_faction = CHAOS_BUGS;

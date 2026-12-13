@@ -1,4 +1,8 @@
-# Chaos Invasions 0.5.74
+# Chaos Invasions 0.5.75
+
+In solo D12 Clone Wars, a crowded battlefield can leave room for only six or seven Bugs. After 15 seconds without a Bug dispatch, an ordinary surge can use that full remaining quota through a new ring breach if the native share exceeds 60%, no breach is active, no Bugs are deferred in the planner and neither ship faction has room for a minimum formation. The three timed groups each contain at least two scheduled arrivals. The normal eight-member floor stays in place for all other new formations. All source, roster, ownership and capacity checks still apply.
+
+The marker renderer reuses geometry during active warnings and reduces idle world polling. Cleanup includes active markers at shutdown.
 
 A private D12 observation summarizes physical selection and transport admission by faction. Existing checks, including the separate alias and cargo accounting rules, still determine game behavior. Aggregate counts distinguish early exclusions, rejected reservation checks, unavailable ships, unresolved measurements, capacity denials and sufficient capacity. Sufficient capacity does not imply a dispatch. Compare the requested carrier load with actual cargo issuance and the corresponding journal independently.
 
