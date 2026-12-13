@@ -2554,6 +2554,109 @@ static float* ProjectBugRing(void* em,float out[3],const float in[3],int radius)
     return out;
 }
 
+static unsigned breach_interrupt, breach_swaps;
+static ChaosActiveBugBreach moved_breach;
+static void SwapOpeningOnSession(HfMod* m,HfSession* session)
+{
+    Session(m,session);
+    if (!g_breach_enqueue || breach_swaps) return;
+    ++breach_swaps;
+    ChaosActiveBugBreach* current=g_breach_enqueue;
+    switch (breach_interrupt) {
+      case 1: current->id=997; current->portal=58622; current->requested=17; break;
+      case 2: current->portal=58622; break;
+      case 3: ++g_mission_epoch; break;
+      case 4: g_phase=PHASE_ENDED; break;
+      case 5: current->opened+=1.0; break;
+      case 6:
+        g_breach_enqueue=&moved_breach;
+        g_breach_enqueue_min_not_before=123.5;
+        break;
+    }
+}
+
+static void TestOpeningRetirement(void)
+{
+    const HfApi* saved=hf;
+    const CdActiveMode prior=g_detected_mods_mode;
+    unsigned bad=0, healthy=0, missed=0, removed=0;
+    for (uint32_t tech=11;tech<=12;++tech)
+    for (int attach=0;attach<2;++attach)
+    for (breach_interrupt=0;breach_interrupt<7;++breach_interrupt) {
+        hf=saved;
+        D12Setup38(120);
+        g_detected_mods_mode=CD_MODE_AUTO;
+        uintptr_t game=(uintptr_t)g_arena_game, director=(uintptr_t)g_director_mem;
+        uint32_t bots=CHAOS_NATIVE_BOTS_BIT;
+        memcpy(g_director_mem+0x518BCu,&bots,sizeof bots);
+        memcpy(g_director_mem+0x518C4u,&tech,sizeof tech);
+        int native=-1,reported=0;
+        CHECK(ReadDirectorContext(game,&director,&native,&reported));
+        CHECK(native==CHAOS_BOTS && reported==(int)tech && ChaosLiveMissionDifficulty(game)==12);
+        g_native_faction=native;
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.active_mode=CD_MODE_CLONES;
+        g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+        float target[3]={100,200,10}, anchor[3]={200,200,10};
+        clock_state.age=400.0;
+        ServiceChaosBugBreaches(game,1);
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        CHECK(D12OwnedScope(game) && ChaosBugBreachChannelReady(game,12));
+        Ratio41View(120,40,20);
+        ChaosActiveBugBreach* b=&g_bug_breaches[0];
+        if (attach) {
+            CHECK(OpenChaosBugBreach(game,reported,8,anchor,target,0)==8);
+            FixtureTransform(b->portal,b->anchor);
+        }
+        HfApi temp=*hf;
+        const HfApi* base=hf;
+        temp.session=SwapOpeningOnSession;
+        hf=&temp;
+        unsigned before=g_remove_entity_calls, queued=g_spawn_queue.count;
+        uint32_t epoch=g_mission_epoch;
+        LONG phase=g_phase;
+        breach_swaps=0;
+        moved_breach=(ChaosActiveBugBreach){.id=998,.portal=58623,.opened=398,.requested=8};
+        int held=0;
+        int result=attach
+            ? AttachToActiveChaosBugBreachEx(game,reported,6,anchor,target,0,65.0f,1,0,&held)
+            : OpenChaosBugBreach(game,reported,12,anchor,target,0);
+        hf=base;
+        int expected=attach?6:12;
+        if (!breach_swaps) ++missed;
+        if (!breach_interrupt) {
+            if (result==expected && b->requested==(attach?14:12) && !held &&
+                g_spawn_queue.count==queued+expected && !g_breach_enqueue) ++healthy;
+        } else {
+            int stale=result || (attach && !held) || g_spawn_queue.count!=queued ||
+                b->requested!=(breach_interrupt==1 ? 17 : (attach?8:0)) ||
+                (breach_interrupt==1 && b->id!=997) ||
+                (breach_interrupt<=2 && b->portal!=58622) ||
+                (breach_interrupt==5 && b->opened!=401.0) ||
+                (breach_interrupt==6 ? (g_breach_enqueue!=&moved_breach ||
+                    g_breach_enqueue_min_not_before!=123.5) : g_breach_enqueue!=NULL);
+            if (before!=g_remove_entity_calls) ++removed;
+            bad+=stale!=0;
+            if (stale) printf("BREACH_HANDOFF tech=%u attach=%d fault=%u submitted=%d queued=%u id=%u portal=%u requested=%d removes=%u\n",
+                          tech,attach,breach_interrupt,result,g_spawn_queue.count-queued,b->id,
+                          b->portal,b->requested,g_remove_entity_calls-before);
+        }
+        g_mission_epoch=epoch;
+        g_phase=phase;
+        g_breach_enqueue=NULL;
+        g_breach_enqueue_min_not_before=0;
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        memset(g_bug_breaches,0,sizeof g_bug_breaches);
+        hf=saved;
+        memset(&g_owned_alias,0,sizeof g_owned_alias);
+        ResetMissionState();
+    }
+    g_detected_mods_mode=prior;
+    printf("BREACH_HANDOFF stale=%u removed=%u missed=%u healthy=%u\n",bad,removed,missed,healthy);
+    CHECK(!bad && !removed && !missed && healthy==4);
+}
+
 static void TestSoloBugRing(uint32_t tech,CdActiveMode mode)
 {
     const HfApi* saved=hf;
@@ -2842,6 +2945,7 @@ int main(void)
     TestCrowdedBreach75();
     TestForeignSurge76();
     TestBreachOpening79();
+    TestOpeningRetirement();
     TestBugBreach4SlotCoalescing53();
     TestTouchdownEscortAndShootDownCancellation53();
     TestRetiredDispatch79();

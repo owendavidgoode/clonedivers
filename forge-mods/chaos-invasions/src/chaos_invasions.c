@@ -4830,6 +4830,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
         int attached = AttachToActiveChaosBugBreachEx(gbase, diff, peek_sq, desired_pt, base_target,
                                                       (uint8_t)(is_wave_timer ? 1u : 0u), attach_dist, 0,
                                                       flexible, (!explicit_rows && !native_variety) ? &held : NULL);
+        if (!ChaosStreamCurrent(preview_epoch)) return 0;
         if (held && !attached) return 0; /* Never turn a held top-up into a new portal. */
         if (attached > 0) {
             if (isfinite(clock_state.age)) g_last_faction_diegetic_age[CHAOS_BUGS] = clock_state.age;
@@ -6727,26 +6728,27 @@ static int EnqueueTheaterPlatoonEx(int faction, int diff, int count, uint32_t fl
                                    const float anchor[3], const float target[3], uint8_t is_wave_overflow)
 {
     if (faction == CHAOS_BUGS && flags == 0x24u && !g_breach_enqueue) {
+        const uint32_t epoch=g_mission_epoch;
         uintptr_t gb = GameBase(NULL);
         int attached = AttachToActiveChaosBugBreach(gb, diff, count, anchor, target, is_wave_overflow);
+        if (!ChaosStreamCurrent(epoch) || g_breach_enqueue) return 0;
         if (attached > 0) return attached;
         return OpenChaosBugBreach(gb, diff, count, anchor, target, is_wave_overflow);
     }
     if (faction != CHAOS_BUGS || flags != 0x24u || !g_breach_enqueue) return 0;
     if (faction < 0 || faction >= CHAOS_FACTIONS || !g_rosters_loaded[faction] || count <= 0) return 0;
     int enqueued = 0;
-    uint32_t epoch=g_mission_epoch;
-    ChaosActiveBugBreach* owner=g_breach_enqueue;
-    uint32_t source=owner->id;
+    const ChaosBreachOwner owner=ChaosBreachCapture(g_breach_enqueue);
+    if (!ChaosBreachQueueCurrent(&owner)) return 0;
     unsigned available = ChaosPrivateAvailableRows(faction,diff);
-    if (diff==11 && (!ChaosStreamCurrent(epoch) || owner!=g_breach_enqueue || owner->id!=source)) return 0;
+    if (!ChaosBreachQueueCurrent(&owner)) return 0;
     for (int base = 0; base < count; base += 6) {
         int batch = (count - base < 6) ? (count - base) : 6;
         uint32_t roles[6] = {0};
         int idxs[6] = {0};
         if (available) PickRoleArrayAndRowsMasked(faction,diff,batch,roles,idxs,1,1,available,NULL);
         else PickRoleArrayAndRows(faction, diff, batch, roles, idxs);
-        if (diff==11 && (!ChaosStreamCurrent(epoch) || owner!=g_breach_enqueue || owner->id!=source)) return enqueued;
+        if (!ChaosBreachQueueCurrent(&owner)) return enqueued;
         for (int i = 0; i < batch; i++) {
             const ChaosRosterUnit* u = &g_rosters[faction][idxs[i]];
             if (!u->valid || !u->row_addr) continue;

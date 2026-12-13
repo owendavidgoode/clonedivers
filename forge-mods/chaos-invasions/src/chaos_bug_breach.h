@@ -72,6 +72,52 @@ static int ChaosBreachRefused(const ChaosActiveBugBreach* b)
     return b->opening_nulls >= 3u && b->retry_nulls >= 2u;
 }
 
+/* A session or package lookup can close a portal, recycle the same slot,
+ * or replace the entire mission. Never settle against a successor. */
+typedef struct ChaosBreachOwner {
+    ChaosActiveBugBreach* slot;
+    uint32_t epoch, id, portal;
+    double opened;
+    int requested;
+} ChaosBreachOwner;
+
+static ChaosBreachOwner ChaosBreachCapture(ChaosActiveBugBreach* b)
+{
+    ChaosBreachOwner owner = {b, g_mission_epoch, b->id, b->portal, b->opened, b->requested};
+    return owner;
+}
+
+static int ChaosBreachCurrent(const ChaosBreachOwner* owner)
+{
+    const ChaosActiveBugBreach* b = owner->slot;
+    return ChaosStreamCurrent(owner->epoch) && b->id == owner->id &&
+           b->portal == owner->portal && b->opened == owner->opened &&
+           b->requested == owner->requested && !ChaosBreachRefused(b);
+}
+
+static int ChaosBreachQueueCurrent(const ChaosBreachOwner* owner)
+{
+    return g_breach_enqueue == owner->slot && ChaosBreachCurrent(owner);
+}
+
+/* A negative result is a retired operation. Its caller must not treat
+ * that as an empty opening and remove the current slot's portal. */
+static int ChaosEnqueueForBreach(const ChaosBreachOwner* owner, double first,
+                                 int diff, int count, const float anchor[3],
+                                 const float target[3], uint8_t overflow)
+{
+    if (g_breach_enqueue || !ChaosBreachCurrent(owner)) return -1;
+    g_breach_enqueue = owner->slot;
+    g_breach_enqueue_min_not_before = first;
+    int added = EnqueueTheaterPlatoonEx(CHAOS_BUGS, diff, count, 0x24u, anchor, target, overflow);
+    int current = ChaosBreachQueueCurrent(owner);
+    if (g_breach_enqueue == owner->slot && g_breach_enqueue_min_not_before == first) {
+        g_breach_enqueue = NULL;
+        g_breach_enqueue_min_not_before = 0.0;
+    } else current = 0;
+    return current ? added : -1;
+}
+
 static void ChaosBreachNullOpening(const ChaosSpawnJob* job, uint32_t portal)
 {
     /* Solo D12 Bot worlds only. Some openings recover at the second
@@ -263,37 +309,44 @@ static int AttachToActiveChaosBugBreachEx(uintptr_t gbase, int diff, int count,
                                           int allow_alternate, int* held)
 {
     uint32_t epoch = g_mission_epoch;
-    if (!ChaosBugBreachChannelReady(gbase, count)) return 0;
+    if (g_breach_enqueue || !ChaosStreamCurrent(epoch) || !ChaosBugBreachChannelReady(gbase, count) ||
+        !ChaosStreamCurrent(epoch)) return 0;
     ChaosActiveBugBreach* b = ChaosFindAttachableBugBreach(gbase, desired_anchor, max_dist_m);
-    if (!b) return 0;
+    if (!b || !ChaosStreamCurrent(epoch)) return 0;
+    ChaosBreachOwner owner = ChaosBreachCapture(b);
     if (held && diff == 12 && g_native_faction == CHAOS_BOTS &&
         (g_host_opts.chaos_intensity == CD_CHAOS_CLONE_WARS ||
          g_host_opts.theater_preset == CD_THEATER_CLONE_WARS) && ChaosBreachAwaitingProbes(b)) {
         int solo = D12OwnedScope(gbase);
-        if (epoch != g_mission_epoch) { *held = 1; return 0; }
+        if (!ChaosBreachCurrent(&owner)) { *held = 1; return 0; }
         if (solo) {
             *held = 1;
             /* Only a free placement may use another verified, open source. */
             if (!allow_alternate) return 0;
             b = ChaosFindAttachableBugBreachEx(gbase, desired_anchor, max_dist_m, 1);
-            if (!b || epoch != g_mission_epoch) return 0;
+            if (!b || !ChaosStreamCurrent(epoch)) return 0;
+            owner = ChaosBreachCapture(b);
         }
     }
     int cap_rem = CHAOS_BREACH_MAX_REQUESTED - b->requested;
     if (cap_rem <= 0) return 0;
     if (count > cap_rem) count = cap_rem;
     count = ChaosAdmitBugBreachCount(gbase, count, pre_admitted);
+    if (!ChaosBreachCurrent(&owner)) {
+        if (held) *held = 1;
+        return 0;
+    }
     if (count <= 0) return 0;
 
     double elapsed = clock_state.age - b->opened;
     double next_subwave = (elapsed < 3.2) ? (b->opened + 3.2) : (b->opened + 6.4);
     double soonest = clock_state.age + 0.2;
-    g_breach_enqueue = b;
-    g_breach_enqueue_min_not_before = (soonest > next_subwave) ? soonest : next_subwave;
-    int added = EnqueueTheaterPlatoonEx(CHAOS_BUGS, diff, count, 0x24u, b->anchor, target, overflow);
-    g_breach_enqueue = NULL;
-    g_breach_enqueue_min_not_before = 0.0;
-    if (added <= 0) return 0;
+    int added = ChaosEnqueueForBreach(&owner, soonest > next_subwave ? soonest : next_subwave,
+                                      diff, count, b->anchor, target, overflow);
+    if (added <= 0) {
+        if (added < 0 && held) *held = 1;
+        return 0;
+    }
 
     b->requested += added;
     b->completed = -1.0;
@@ -346,8 +399,11 @@ static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
                                 const float anchor[3], const float target[3],
                                 uint8_t overflow, int pre_admitted, const char* log_route, uint32_t dry_epoch)
 {
-    if (!ChaosBugBreachChannelReady(gbase, count)) return 0;
+    const uint32_t epoch = g_mission_epoch;
+    if (g_breach_enqueue || !ChaosStreamCurrent(epoch) || !ChaosBugBreachChannelReady(gbase, count) ||
+        !ChaosStreamCurrent(epoch)) return 0;
     ServiceChaosBugBreaches(gbase, 0);
+    if (!ChaosStreamCurrent(epoch)) return 0;
     ChaosActiveBugBreach* b = NULL;
     for (unsigned i = 0; i < CHAOS_MAX_BUG_BREACHES; ++i) {
         if (!g_bug_breaches[i].id) { b = &g_bug_breaches[i]; break; }
@@ -355,7 +411,7 @@ static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
     if (!b) return 0; /* All 4 portals busy: defer 1.05s rather than popping onto bare ground. */
     int requested = count;
     count = ChaosAdmitBugBreachCountEx(gbase, count, pre_admitted, dry_epoch != 0);
-    if (count <= 0) return 0;
+    if (!ChaosStreamCurrent(epoch) || b->id || count <= 0) return 0;
     if (dry_epoch) {
         if (!ChaosDryBreachIdle(dry_epoch) || count != requested || (unsigned)count > UK_SPAWN_QUEUE_CAP ||
             g_spawn_queue.count > UK_SPAWN_QUEUE_CAP - (unsigned)count) return 0;
@@ -369,27 +425,30 @@ static int OpenChaosBugBreachEx(uintptr_t gbase, int diff, int count,
     memcpy(b->creation + 4, &sentinel, 4);
     memcpy(b->creation + 8, transform, sizeof transform);
     CallRequestEntitySpawn(gbase, &b->portal, CHAOS_ENTITY_BUG_BREACH, b->creation);
+    if (!ChaosStreamCurrent(epoch) || b->id) return 0;
     if (!b->portal || b->portal == UINT32_MAX) { memset(b, 0, sizeof *b); return 0; }
     if (++g_breach_sequence == 0) ++g_breach_sequence;
     b->id = g_breach_sequence;
     b->opened = clock_state.age;
     b->completed = -1.0;
     memcpy(b->anchor, anchor, 12);
-    g_breach_enqueue = b;
-    g_breach_enqueue_min_not_before = 0.0;
-    b->requested = EnqueueTheaterPlatoonEx(CHAOS_BUGS, diff, count, 0x24u, anchor, target, overflow);
-    g_breach_enqueue = NULL;
-    if (b->requested <= 0) {
+    ChaosBreachOwner owner = ChaosBreachCapture(b);
+    int added = ChaosEnqueueForBreach(&owner, 0.0, diff, count, anchor, target, overflow);
+    if (added < 0) return 0;
+    if (!added) {
         uintptr_t em = 0;
-        if (ReadPtr(gbase + CHAOS_ENTITIES_RVA, &em)) CallRemoveEntity(gbase, (void*)em, b->portal);
-        memset(b, 0, sizeof *b);
+        if (ReadPtr(gbase + CHAOS_ENTITIES_RVA, &em) && ChaosBreachCurrent(&owner))
+            CallRemoveEntity(gbase, (void*)em, owner.portal);
+        if (ChaosBreachCurrent(&owner)) memset(b, 0, sizeof *b);
         return 0;
     }
+    b->requested = owner.requested = added;
     --g_em_snap.free_slots;
     ++g_em_snap.live_slots;
     ServiceChaosBugBreaches(gbase, 0);
+    if (!ChaosBreachCurrent(&owner)) return 0;
     ChaosLogBreachOpen(b, anchor, target, log_route);
-    return b->requested;
+    return ChaosBreachCurrent(&owner) ? added : 0;
 }
 
 static int OpenChaosBugBreach(uintptr_t gbase, int diff, int count,
