@@ -491,8 +491,17 @@ static void AddExeResidentPkg(uint64_t id, uint32_t parts, uint32_t pstate)
     memcpy(g_exe_res_mem + 0x80u, &g_exe_pkg_count, 4);
 }
 
+static int package_end_when, package_end_invalid, package_end_idle;
 static void MockPkgRequest(void* sys, const uint64_t* ids, uint32_t count)
 {
+    int when=package_end_when;
+    package_end_when=0;
+    if (when==1 || when==3) {
+        unsigned releases=g_pkg_release_calls;
+        OnMissionEnd(self,NULL,NULL);
+        if (ReadyPhase() || releases!=g_pkg_release_calls) package_end_invalid=1;
+        OnMissionEnd(self,NULL,NULL);
+    }
     (void)sys;
     ++g_pkg_request_calls;
     g_pkg_requested_items += count;
@@ -533,6 +542,8 @@ static void MockPkgRequest(void* sys, const uint64_t* ids, uint32_t count)
             }
         }
     }
+    if (when==4) {g_mock_fail_read_addr=(uintptr_t)g_ref_slots;g_mock_fail_read_countdown=0;}
+    if (when==2 || when==4) OnMissionEnd(self,NULL,NULL);
 }
 
 static int g_probe_nested_end, g_ready_in_release;
@@ -627,7 +638,11 @@ static uint32_t* MockRequestEntitySpawn(uint32_t* out_entity, uint64_t resource,
     return out_entity;
 }
 
-static uint8_t MockPkgsIdle(void* unused) { (void)unused; return g_mock_idle; }
+static uint8_t MockPkgsIdle(void* unused) {
+    (void)unused;
+    if (package_end_idle) {package_end_idle=0;OnMissionEnd(self,NULL,NULL);}
+    return g_mock_idle;
+}
 static uint8_t MockHasHeadroom(void* d, uint32_t k, uint8_t b) { (void)d; (void)k; (void)b; return (uint8_t)g_mock_headroom; }
 static int MockAlive(uint32_t e)
 {
@@ -5097,6 +5112,74 @@ static void TestV230OvernightDeliverables(HfApi* api)
             CHECK(req && g_chaos_owned_pkg_count == 1u && g_pkg_request_calls == requests + 1u);
             ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
             CHECK(g_pkg_release_calls == releases + 1u && !g_chaos_owned_pkg_count && !g_pkg_double_free_errors);
+        }
+
+        /* If the mission ends synchronously inside a package request, complete
+         * that pair only. Neither the old bundle nor its ready bits survive. */
+        {
+            unsigned mismatches=0;
+            for (int when=1;when<=4;++when) {
+                uint64_t ids[2]={0x6677889900100000ULL+when,0x6677889900200000ULL+when};
+                int req=0,res=0;
+                unsigned external=when==3;
+                if (external) MockPkgRequest(NULL,ids,1);
+                package_end_invalid=0;
+                unsigned started=g_pkg_request_calls,returned=g_pkg_release_calls;
+                uint32_t epoch=g_mission_epoch;
+                CHECK(ReadyPhase() && !g_chaos_owned_pkg_count);
+                package_end_when=when;
+                int done=ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,
+                                                    kArenaExeSize,ids,2,&req,&res);
+                g_mock_fail_read_addr=0u;
+                g_mock_fail_read_countdown=-1;
+                unsigned refs=0;
+                for (int j=0;j<256;j++) if(g_ref_slots[j].key==ids[0] || g_ref_slots[j].key==ids[1])
+                    refs+=(unsigned)g_ref_slots[j].ref;
+                printf("PKG_END when=%d requests=%u releases=%u refs=%u ledger=%u ready=%d/%d epoch_delta=%u\n",
+                       when,g_pkg_request_calls-started,g_pkg_release_calls-returned,refs,
+                       g_chaos_owned_pkg_count,req,res,g_mission_epoch-epoch);
+                if (done || req || res || package_end_when || !ReadyPhase() || g_mission_epoch!=epoch+1 ||
+                    g_pkg_request_calls!=started+1 || g_pkg_release_calls!=returned+(when!=4) ||
+                    g_chaos_owned_pkg_count!=(when==4) || refs!=external+(when==4) ||
+                    package_end_invalid || g_pkg_double_free_errors) ++mismatches;
+                ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+                if (g_chaos_owned_pkg_count || g_pkg_release_calls!=returned+1) ++mismatches;
+                if (external) {
+                    for(int j=0;j<256;j++) if(g_ref_slots[j].key==ids[0] && g_ref_slots[j].ref!=1) ++mismatches;
+                    MockPkgRelease(NULL,ids,1);
+                }
+            }
+            /* The external references keep both packages resident even
+             * after the idle callback has retired this mission's bundle. */
+            MockPkgRequest(NULL,rpkgs,2);
+            package_end_idle=1;
+            int stale=ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,
+                                                kArenaExeSize,rpkgs,2,&g_air_runs.eagle_pkg_requested,
+                                                &g_air_runs.eagle_pkg_resident);
+            printf("PKG_END idle=%d stale=%d/%d\n",stale,g_air_runs.eagle_pkg_requested,g_air_runs.eagle_pkg_resident);
+            if (stale || package_end_idle || g_air_runs.eagle_pkg_requested || g_air_runs.eagle_pkg_resident ||
+                g_chaos_owned_pkg_count) ++mismatches;
+            MockPkgRelease(NULL,rpkgs,2);
+            CHECK(!mismatches && !g_pkg_double_free_errors);
+
+            /* No second bundle, foreign preload or ready bit from an old owner. */
+            for (int lane=0;lane<2;++lane) {
+                unsigned before=g_pkg_request_calls;
+                package_end_when=2;
+                if (!lane) ChaosWarmAirBundles((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,0);
+                else PreloadForeignFactionPackages((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,
+                                                   kArenaExeSize,1.0f,HF_STATE_MISSION);
+                CHECK(!package_end_when && g_pkg_request_calls==before+1 && !g_chaos_owned_pkg_count);
+                CHECK(!g_air_runs.eagle_pkg_requested && !g_air_runs.gunship_pkg_requested &&
+                      !g_bot_smoke_requested && !g_native_breach_requested);
+            }
+            /* A later independent load still succeeds. */
+            int req=0,res=0;
+            CHECK(ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,
+                                            kArenaExeSize,rpkgs,2,&req,&res));
+            CHECK(req && res && g_chaos_owned_pkg_count==2);
+            ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+            CHECK(!g_chaos_owned_pkg_count && !g_pkg_double_free_errors);
         }
 
         /* (5c) Finding 7: HandleHostMigration (1 -> 0) zeroes g_atte without calling CallRemoveEntity */

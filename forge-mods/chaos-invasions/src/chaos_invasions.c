@@ -688,6 +688,31 @@ static void CallPkgRequest(uintptr_t gbase, void* sys, const uint64_t* ids, uint
     ((Fn)(gbase + kChaosCodePins[CPIN_PKG_REQUEST].rva))(sys, ids, count);
 }
 
+/* Game thread only. A synchronous mission end can arrive inside a
+ * package request, before or after its reference is actually acquired.
+ * Quiesce immediately but do not tear down the in-flight ledger entry
+ * until the request returns. No new references on the retired stack. */
+static void OnMissionEnd(HfMod* mod, const HfEventInfo* info, void* user);
+static int package_request_active, package_end_pending;
+static int ChaosStreamCurrent(uint32_t epoch)
+{
+    return epoch==g_mission_epoch && g_phase!=PHASE_ENDED;
+}
+static int ChaosRequestMissionPackage(uintptr_t gbase, uintptr_t system, uint64_t id)
+{
+    const uint32_t epoch=g_mission_epoch;
+    package_request_active=1;
+    CallPkgRequest(gbase,(void*)system,&id,1u);
+    package_request_active=0;
+    if (package_end_pending) {
+        package_end_pending=0;
+        InterlockedExchange(&g_resetting,0);
+        OnMissionEnd(self,NULL,NULL);
+        return 0;
+    }
+    return ChaosStreamCurrent(epoch);
+}
+
 static void CallPkgRelease(uintptr_t gbase, void* sys, const uint64_t* ids, uint32_t count)
 {
 #ifdef CHAOS_UNIT_TEST
@@ -1880,6 +1905,7 @@ static void PreloadForeignFactionPackagesPaced(
     unsigned cur_state,
     int pace_requests)
 {
+    const uint32_t preload_epoch=g_mission_epoch;
     /* Stream foreign faction packages during BOTH HF_STATE_PREPARE_MISSION (Hellpod drop, gently paced at 4 pkgs/s)
      * and HF_STATE_MISSION (12 pkgs/s) so off-planet Chaos swarms are resident right as landing grace expires. */
     if (cur_state != HF_STATE_MISSION && cur_state != HF_STATE_PREPARE_MISSION) return;
@@ -1934,6 +1960,7 @@ static void PreloadForeignFactionPackagesPaced(
                 (void)ChaosEnsureOwnedAuxBundle(gbase,ebase,esize,pkgs,2,&g_native_breach_requested,&g_native_breach_resident);
         }
     }
+    if (!ChaosStreamCurrent(preload_epoch)) return;
     int all_foreign_resident = 1;
     for (int f = 0; f < CHAOS_FACTIONS; f++) {
         if (f != native && !g_faction_resident[f]) {
@@ -2008,13 +2035,10 @@ static void PreloadForeignFactionPackagesPaced(
             /* Smoke flare package for Bot dropship arrivals (in HF_STATE_MISSION only; managed via Chaos refmap, never hf->load_package). */
             if (!is_prepare && f == CHAOS_BOTS && !g_bot_smoke_resident) {
                 uint64_t smoke_pkg = CHAOS_PKG_G3_SMOKE;
-                if (ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, &smoke_pkg, 1,
-                                              &g_bot_smoke_requested, &g_bot_smoke_resident)) {
-                    /* Refresh local map_buf view if ChaosEnsureOwnedAuxBundle mutated pkg_sys */
-                    if (map_buf && map_entries_addr) {
-                        (void)ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u);
-                    }
-                } else if (map_buf && map_entries_addr) {
+                (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, &smoke_pkg, 1,
+                                               &g_bot_smoke_requested, &g_bot_smoke_resident);
+                if (!ChaosStreamCurrent(preload_epoch)) goto retired_preload;
+                if (map_buf && map_entries_addr) {
                     (void)ReadMem(map_entries_addr, map_buf, (size_t)map_cap * 16u);
                 }
             }
@@ -2024,6 +2048,7 @@ static void PreloadForeignFactionPackagesPaced(
                     if (g_preload_requested[f][i]) continue;
                     uint64_t pkg_id = g_preload_pkgs[f][i];
                     int pkg_state = PackageStateExe(ebase, esize, pkg_id);
+                    if (!ChaosStreamCurrent(preload_epoch)) goto retired_preload;
                     /* Already resident in Stingray PackageManager: no request or token needed. */
                     if (pkg_state == 2) {
                         ChaosSetOwnedPkgEvicted(pkg_id, 0u);
@@ -2061,7 +2086,7 @@ static void PreloadForeignFactionPackagesPaced(
                             hf->log(self, "CHAOS_PRELOAD_REARM: faction=%s pkg=%016llx slot=%u stale_ref=%llu",
                                     chaos_faction_names[f], (unsigned long long)pkg_id, slot_idx,
                                     (unsigned long long)refcnt);
-                            CallPkgRequest(gbase, (void*)pkg_sys, &pkg_id, 1u);
+                            if (!ChaosStreamCurrent(preload_epoch) || !ChaosRequestMissionPackage(gbase,pkg_sys,pkg_id)) goto retired_preload;
                             if (pace_requests) {
                                 --req_budget;
                                 g_preload_tokens -= 1.0f;
@@ -2074,7 +2099,7 @@ static void PreloadForeignFactionPackagesPaced(
                                 break;
                             }
                         } else if (pkg_state == 0 && (!already || refcnt == 0ULL)) {
-                            CallPkgRequest(gbase, (void*)pkg_sys, &pkg_id, 1u);
+                            if (!ChaosStreamCurrent(preload_epoch) || !ChaosRequestMissionPackage(gbase,pkg_sys,pkg_id)) goto retired_preload;
                             if (pace_requests) {
                                 --req_budget;
                                 g_preload_tokens -= 1.0f;
@@ -2092,7 +2117,7 @@ static void PreloadForeignFactionPackagesPaced(
                         /* Acquire Chaos's own +1 ref (whether refcnt == 0 or already >= 1 from an external holder)
                          * so mission-end ReleaseChaosOwnedPackages symmetrically decrements N+1 -> N and never deadlocks. */
                         if (!ChaosRecordOwnedPkg(pkg_id)) break;
-                        CallPkgRequest(gbase, (void*)pkg_sys, &pkg_id, 1u);
+                        if (!ChaosStreamCurrent(preload_epoch) || !ChaosRequestMissionPackage(gbase,pkg_sys,pkg_id)) goto retired_preload;
                         if (pace_requests) {
                             --req_budget;
                             g_preload_tokens -= 1.0f;
@@ -2112,7 +2137,9 @@ static void PreloadForeignFactionPackagesPaced(
 
         if (g_preload_built[f] && !g_faction_resident[f]) {
             int res = 0, idle = 0;
-            if (CheckFactionResidency(gbase, ebase, esize, f, &res, &idle)) {
+            int loaded=CheckFactionResidency(gbase, ebase, esize, f, &res, &idle);
+            if (!ChaosStreamCurrent(preload_epoch)) goto retired_preload;
+            if (loaded) {
                 g_faction_resident[f] = 1;
                 if (!g_preload_ready_logged[f]) {
                     g_preload_ready_logged[f] = 1;
@@ -2140,7 +2167,9 @@ static void PreloadForeignFactionPackagesPaced(
         }
     }
 
+retired_preload:
     if (map_heap_owned && map_buf) free(map_buf);
+    if (!ChaosStreamCurrent(preload_epoch)) return;
 
     SendClientStatusIfNeeded(cur_state, ChaosRequiredClientMask(native));
 
@@ -7246,6 +7275,7 @@ static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t es
                                      int* io_requested, int* io_resident)
 {
     if (*io_resident) return 1;
+    const uint32_t owner_epoch=g_mission_epoch;
     uint64_t unique_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
     int unique_cnt = 0;
     for (int i = 0; i < pkg_count; ++i) {
@@ -7269,6 +7299,7 @@ static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t es
         uint8_t* map_buf = ChaosReadRefMapBuffer(gbase, &pkg_sys, &map_addr, &map_cap, &empty_key, &heap_owned);
         if (map_buf && pkg_sys) {
             int all_handled = 1;
+            if (!ChaosStreamCurrent(owner_epoch)) { if (heap_owned) free(map_buf); return 0; }
             for (int k = 0; k < unique_cnt; ++k) {
                 uint64_t pid = unique_pkgs[k];
                 if (ChaosOwnsPkg(pid)) continue;
@@ -7283,7 +7314,10 @@ static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t es
                     all_handled = 0;
                     break;
                 }
-                CallPkgRequest(gbase, (void*)pkg_sys, &pid, 1u);
+                if (!ChaosRequestMissionPackage(gbase,pkg_sys,pid)) {
+                    if (heap_owned) free(map_buf);
+                    return 0;
+                }
                 if (!ReadMem(map_addr, map_buf, (size_t)map_cap * 16u)) {
                     all_handled = 0;
                     break;
@@ -7296,10 +7330,11 @@ static int ChaosEnsureOwnedAuxBundle(uintptr_t gbase, uintptr_t ebase, size_t es
 
     if (*io_requested) {
         int ready = CallPkgsIdle(gbase) != 0;
+        if (!ChaosStreamCurrent(owner_epoch)) return 0;
         for (int k = 0; ready && k < unique_cnt; ++k) {
             if (PackageStateExe(ebase, esize, unique_pkgs[k]) != 2) ready = 0;
         }
-        if (ready) {
+        if (ready && ChaosStreamCurrent(owner_epoch)) {
             *io_resident = 1;
             return 1;
         }
@@ -7438,11 +7473,13 @@ static int ChaosBuildGunshipBundle(uintptr_t gbase, uint64_t out_pkgs[CHAOS_MAX_
  * before resolving entity packages. Each bundle can become ready independently. */
 static void ChaosWarmAirBundles(uintptr_t gbase, uintptr_t ebase, size_t esize, int empire_mode)
 {
+    const uint32_t air_epoch=g_mission_epoch;
     if (!g_air_runs.eagle_pkg_resident) {
         uint64_t eagle_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
         int eagle_cnt = ChaosBuildEagleAirBundle(gbase, eagle_pkgs);
         (void)ChaosEnsureOwnedAuxBundle(gbase, ebase, esize, eagle_pkgs, eagle_cnt,
                                         &g_air_runs.eagle_pkg_requested, &g_air_runs.eagle_pkg_resident);
+        if (!ChaosStreamCurrent(air_epoch)) return;
     }
     if (!empire_mode && !g_air_runs.gunship_pkg_resident) {
         uint64_t gs_pkgs[CHAOS_MAX_AUX_BUNDLE_PKGS];
@@ -7991,7 +8028,9 @@ static void ServiceTacticalAirRuns(uintptr_t gbase, uintptr_t ebase, size_t esiz
                     hf->spawn_explosion != NULL &&
                     g_em_snap.valid && g_em_snap.free_slots >= reserve_floor + 8u);
 
+    const uint32_t bundle_epoch=g_mission_epoch;
     ChaosWarmAirBundles(gbase, ebase, esize, empire_mode);
+    if (!ChaosStreamCurrent(bundle_epoch)) return;
 
     /* Prune destroyed / shot-down CIS HMP Gunships so replacements can patrol in */
     int active_gunships = 0;
@@ -8822,7 +8861,9 @@ static void ServiceD12NativeVarietyPlatoon(uintptr_t gbase,uintptr_t director,in
             const uint8_t* rec=CallLookupEntityPkgs(gbase,u->entity_hash); uint64_t pkgs[2]={0};
             if (!rec || !ReadMem((uintptr_t)rec+8,pkgs,sizeof pkgs) || (!pkgs[0] && !pkgs[1])) continue;
             int resident=(!pkgs[0] || PackageResidentExe(ebase,esize,pkgs[0])) && (!pkgs[1] || PackageResidentExe(ebase,esize,pkgs[1]));
+            const uint32_t row_epoch=g_mission_epoch;
             if (!resident && D12OwnedScope(gbase)) resident=ChaosEnsureOwnedAuxBundle(gbase,ebase,esize,pkgs,2,&g_d12_variety_requested[r],&g_d12_variety_resident[r]);
+            if (!ChaosStreamCurrent(row_epoch)) return;
             /* Co-op optional heavy packages have no per-species client acknowledgement. */
             if (!resident) continue;
         }
@@ -8870,7 +8911,9 @@ static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int nat
     }
 
     ChaosRefreshEmSnapshot(gbase, clock_state.age);
+    const uint32_t variety_epoch=g_mission_epoch;
     ServiceD12NativeVarietyPlatoon(gbase,director,native,diff,living_pos,living_players);
+    if (!ChaosStreamCurrent(variety_epoch)) return;
     UltrakillSyncMissionTheater(gbase, director, dt);
     DrainTheaterSpawnQueue(gbase, director);
 
@@ -9944,6 +9987,11 @@ static void OnMissionEnd(HfMod* mod, const HfEventInfo* info, void* user)
 {
     (void)mod; (void)info; (void)user;
     if (!ReadyPhase()) return;
+    if (package_request_active) {
+        InterlockedExchange(&g_resetting,1);
+        package_end_pending=1;
+        return;
+    }
     ResetMissionState();
     if (hf && self && hf->game_state) {
         state = hf->game_state(self);
@@ -9976,14 +10024,16 @@ static void PreloadClientAuxBundles(uintptr_t gbase, uintptr_t ebase, size_t esi
     }
 
     int empire_mode = EffectiveClientEmpireMode();
+    const uint32_t bundle_epoch=g_mission_epoch;
     ChaosWarmAirBundles(gbase, ebase, esize, empire_mode);
+    if (!ChaosStreamCurrent(bundle_epoch)) return;
     if (!empire_mode) (void)ChaosWarmWalkerBundle(gbase, ebase, esize);
 }
 
 static void Tick(HfMod* mod, float dt, void* user)
 {
     (void)mod; (void)user;
-    if (!ReadyPhase() || Killed() || !isfinite(dt) || dt < 0.0f || dt > 5.0f) return;
+    if (package_request_active || !ReadyPhase() || Killed() || !isfinite(dt) || dt < 0.0f || dt > 5.0f) return;
     g_recent_frame_dt = dt;
 
     unsigned now = hf->game_state(self);
@@ -10063,8 +10113,11 @@ static void Tick(HfMod* mod, float dt, void* user)
             size_t pgsize = 0, pesize = 0;
             uintptr_t pgbase = GameBase(&pgsize), pebase = ExeBase(&pesize);
             if (pgbase) {
+                const uint32_t preparing=g_mission_epoch;
                 PreloadForeignFactionPackagesPaced(pgbase, pebase, pesize, dt, now, 1);
+                if (!ChaosStreamCurrent(preparing)) return;
                 if (!host) PreloadClientAuxBundles(pgbase, pebase, pesize, dt, now);
+                if (!ChaosStreamCurrent(preparing)) return;
             }
         }
         if (!host) {
@@ -10106,9 +10159,12 @@ static void Tick(HfMod* mod, float dt, void* user)
             hf->log(self,"CHAOS_VISUAL_RETIRE: publish_failed ttl_only=1");
     }
     /* All-peer curated foreign package preloading (smoothly paced, with 5.0s residency watchdog) */
+    const uint32_t stream_epoch=g_mission_epoch;
     PreloadForeignFactionPackagesPaced(gbase, ebase, esize, dt, now, 1);
+    if (!ChaosStreamCurrent(stream_epoch)) return;
     if (!host) {
         PreloadClientAuxBundles(gbase, ebase, esize, dt, now);
+        if (!ChaosStreamCurrent(stream_epoch)) return;
     }
 
     g_prune_accum_s += dt;
@@ -10195,6 +10251,7 @@ static void Tick(HfMod* mod, float dt, void* user)
 
     if (ChaosIsUltrakillActiveInMission(gbase)) {
         ServiceUltrakillTheater(gbase, director, native, diff, living_pos, living_players, dt);
+        if (!ChaosStreamCurrent(stream_epoch)) return;
     } else if (config.enabled && g_spawn_queue.count > 0u) {
         DrainTheaterSpawnQueue(gbase, director);
     }
@@ -10210,8 +10267,10 @@ static void Tick(HfMod* mod, float dt, void* user)
         int live_diff_now = ChaosLiveMissionDifficulty(gbase);
         if (live_diff_now <= 0) live_diff_now = diff;
         ServiceTacticalAirRuns(gbase, ebase, esize, live_diff_now, living_pos, living_players, dt);
+        if (!ChaosStreamCurrent(stream_epoch)) return;
         ServiceSkyboxOrbitalStrikes(gbase, live_diff_now, living_pos, living_players, dt);
         ServiceAutonomousAtteWalker(gbase, ebase, esize, live_diff_now, living_pos, living_players, dt);
+        if (!ChaosStreamCurrent(stream_epoch)) return;
     }
 
     g_share_poll -= dt;
