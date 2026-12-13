@@ -698,6 +698,9 @@ static const char* ConfirmDeath(HfMod* mod, Snapshot* now, uint32_t lifecycle, u
     uint32_t life;
     if (!Life(mod, saved.avatar, &life)) return "native health unavailable";
     if (life < 2) return "native health has not confirmed death";
+    /* The live table may have replaced or duplicated a kit while its old
+     * address is still readable. Require a unique current entry at death. */
+    s_kitCacheValid = 0;
     if (!Armor(now) || now->record != saved.record || memcmp(now->applied, saved.applied, sizeof now->applied)) return "applied outfit changed/unavailable";
     if (!Unchanged(&proofs[saved.visual])) return "staged visuals changed/unavailable";
     RecordConsumed(saved.peer, saved.avatar, saved.network);
@@ -826,7 +829,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     }
     if (hf_on_game_loaded(mod, Loaded, NULL) || hf_on_player_down(mod, Down, NULL, 0) ||
         hf_on_state(mod, State, NULL, 0) || hf_on_game_thread(mod, Tick, NULL)) return 1;
-    hf->log(mod, "armed: version=0.2.5 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
+    hf->log(mod, "armed: version=0.2.6 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
             ready, qualified, visualCount - YODA_RETIRED_VISUALS, saluteReady && saluteInteractionQualified, saluteAudioSize);
     if (ready && saluteReady && saluteInteractionQualified)
         hf->set_status(mod, "armed: LEGO death + Stormtrooper Salute active");

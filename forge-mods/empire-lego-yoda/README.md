@@ -1,6 +1,8 @@
-# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.2.5`)
+# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.2.6`)
 
-Offline native mod (`v0.2.5`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
+Version 0.2.6 checks the current outfit again on death. It skips the cue if the entry was replaced, duplicated or removed. Offline packaging now checks the archive before replacing the last complete copy.
+
+Offline native mod (`v0.2.6`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
 Client only (`gameplay: false`, `coop: per-player`); no Lua loader, engine audio hooks, or memory writes.
 
 ## Features

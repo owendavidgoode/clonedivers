@@ -440,6 +440,29 @@ int wmain(int argc, wchar_t** argv)
     }
     memset(proofs, 0, sizeof proofs); proofs[first] = good;
     RecordedMissingDown();
+    /* A manager can replace or duplicate a kit without moving the table or
+     * changing its count. The cached record can still be readable. */
+    {
+        unsigned char otherKit[64] = {0};
+        uintptr_t slots[2] = {(uintptr_t)kit, (uintptr_t)otherKit};
+        Reset(); Observe(); CHECK(saved.avatar == 210 && s_kitCacheValid);
+        Put32(otherKit, 0, saved.kit); Put32(otherKit, 40, 1);
+        kitPointer = (uintptr_t)otherKit;
+        Die(); CHECK(calls == 0);
+        Observe(); CHECK(calls == 0);
+        Put32(otherKit, 40, 0);
+        Observe(); Die(); CHECK(calls == 1);
+
+        Reset(); Put32(otherKit, 0, 123);
+        Put64(manager, 0, (uintptr_t)slots); Put32(manager, 8, 2);
+        Observe(); CHECK(saved.avatar == 210 && s_kitCacheValid);
+        Put32(otherKit, 0, saved.kit);
+        MarkDead(); Observe(); CHECK(calls == 0);
+        Die(); CHECK(calls == 0);
+        Put32(otherKit, 0, 123);
+        Die(); Observe(); CHECK(calls == 1 && saluteCalls == 0);
+        Reset();
+    }
     /* SDK samples run before Tick. A Down callback can see health before it confirms death. */
     Reset(); Observe(); Put32(players, 0x2E0, 2); Put32(healthRecord, 0x19C, 1);
     HfPlayerEvent event = {{sizeof event, HF_ON_PLAYER_DOWN, 1}, 42, 100, 1};
@@ -640,7 +663,7 @@ int wmain(int argc, wchar_t** argv)
         CHECK(visualCount == YODA_BUILTIN_VISUALS);
     }
 
-    /* 0.2.5 Stormtrooper Salute pose detector & optional drop-in WAV tests */
+    /* 0.2.6 Stormtrooper Salute pose detector & optional drop-in WAV tests */
     RunSaluteTests(argv[2]);
 
     const wchar_t* optLiveDir = _wgetenv(L"YODA_TEST_LIVE_MOD_DIR");
@@ -651,6 +674,6 @@ int wmain(int argc, wchar_t** argv)
     }
 
     free((void*)game);
-    printf("PASS: %d checks; 0.2.5 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
+    printf("PASS: %d checks; 0.2.6 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
     return 0;
 }
