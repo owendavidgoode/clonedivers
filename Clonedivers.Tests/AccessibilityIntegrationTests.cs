@@ -199,6 +199,25 @@ internal static class AccessibilityIntegrationTests
 
     internal static async Task Discord(Action<bool, string> check)
     {
+        // A desktop IPC connection can finish after disposal. Do not start a
+        // handshake on that late stream or leave a queued update waiting forever.
+        foreach (var disposing in new[] { true, false })
+        {
+            using var wire = new FakeIpc("valid");
+            var pending = new TaskCompletionSource<Stream?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var cancel = new CancellationTokenSource();
+            using var rpc = new DiscordRpcClient("123456789012345678", _ => pending.Task);
+            var send = rpc.SetPresenceAsync("fixture", "offline", ct: disposing ? default : cancel.Token);
+            var queued = disposing ? rpc.ClearPresenceAsync(cancel.Token) : Task.FromResult(false);
+            if (disposing) rpc.Dispose();
+            cancel.Cancel();
+            pending.SetResult(wire);
+            var result = await send.WaitAsync(TimeSpan.FromSeconds(3));
+            check(!result && !rpc.IsConnected && wire.Writes == 0 && wire.Disposals == 1,
+                $"Discord retires a late connection exactly once before any write (dispose={disposing})");
+            var settled = await Task.WhenAny(queued, Task.Delay(TimeSpan.FromSeconds(1)));
+            check(settled == queued && !await queued, $"Discord drains canceled presence changes (dispose={disposing})");
+        }
         foreach (var scenario in new[] { "bad-handshake", "error-handshake", "error-set", "malformed-set", "wrong-nonce", "ping-only" })
         {
             using var wire = new FakeIpc(scenario);
@@ -222,7 +241,12 @@ internal static class AccessibilityIntegrationTests
     {
         readonly Queue<byte> incoming = new();
         int commands;
-        internal int Pongs;
+        internal int Pongs, Disposals, Writes;
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) Disposals++;
+            base.Dispose(disposing);
+        }
         void Reply(int opcode, string json)
         {
             var bytes = Encoding.UTF8.GetBytes(json); var header = new byte[8];
@@ -232,6 +256,7 @@ internal static class AccessibilityIntegrationTests
         }
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
         {
+            Writes++;
             var opcode = BinaryPrimitives.ReadInt32LittleEndian(buffer.Span);
             if (opcode == DiscordRpcClient.OpcodePong) { Pongs++; return ValueTask.CompletedTask; }
             if (opcode == DiscordRpcClient.OpcodeHandshake)

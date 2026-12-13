@@ -143,7 +143,7 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
         }
         finally
         {
-            try { gate.Release(); } catch (ObjectDisposedException) { }
+            gate.Release();
         }
     }
 
@@ -206,7 +206,7 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
         }
         finally
         {
-            try { gate.Release(); } catch (ObjectDisposedException) { }
+            gate.Release();
         }
     }
 
@@ -221,11 +221,18 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
             : await OpenLocalIpcStreamAsync(ct).ConfigureAwait(false);
 
         if (stream == null) return false;
-        transport = stream;
+        // Dispose may have already swept the previous connection while the
+        // connector was awaiting IPC. Publish first so either side can close it.
+        Interlocked.Exchange(ref transport, stream);
+        if (IsDisposed || ct.IsCancellationRequested)
+        {
+            ResetConnection();
+            return false;
+        }
 
         var handshakeJson = JsonSerializer.Serialize(new { v = 1, client_id = appId });
         await WriteFrameAsync(stream, OpcodeHandshake, handshakeJson, ct).ConfigureAwait(false);
-        if (!await ReadReplyAsync(stream, null, ct).ConfigureAwait(false))
+        if (!await ReadReplyAsync(stream, null, ct).ConfigureAwait(false) || IsDisposed || ct.IsCancellationRequested)
         {
             ResetConnection();
             return false;
@@ -397,7 +404,9 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
         if (Interlocked.Exchange(ref disposedFlag, 1) != 0) return;
         Interlocked.Increment(ref presenceGeneration);
         ResetConnection();
-        gate.Dispose();
+        // Disposing SemaphoreSlim concurrently can strand its asynchronous
+        // waiters. This gate never uses AvailableWaitHandle. Let in-flight
+        // operations release it and queued operations observe IsDisposed.
     }
 
     public async ValueTask DisposeAsync()
