@@ -282,8 +282,8 @@ internal static class LinuxForgePlayerTests
         var v2Prefs = new LinuxForgePreferences { Mode = "clonedivers", Texture = "reduced512", EnemySkin = "mixed-droids", DeltaSquad = true, Covenant = false };
         var v2Sel = v2Prefs.PackSelection();
         check(v2Prefs.Droids && v2Prefs.EnemySkin == "mixed-droids" && v2Sel.Version == "2026.12.12-r44" && v2Sel.Texture == "reduced512" &&
-            v2Sel.Options["commandos"] && v2Sel.Options["droids"] && v2Sel.Options["mixed-droids"] && v2Sel.Files.Count == 144 && v2Sel.Files.Sum(f => f.Size) == 5707080326L &&
-            v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_35").Sha256 == "9de3e150d25d76f2b7dc02644a8dcb4e8eb84834505e9c2a9490b82b3866907e" &&
+            v2Sel.Options["commandos"] && v2Sel.Options["droids"] && v2Sel.Options["mixed-droids"] && v2Sel.Files.Count == 144 && v2Sel.Files.Sum(f => f.Size) == 5707081222L &&
+            v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_35").Sha256 == "f37696e142a5004572ce89a3ffa04333cf7ba51ddd0d8e769d95e34b6a9f8988" &&
             v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256 == "fd7488932188b2db9c60e24249d6472a3518a6d4982057de46f628a3cd84288c",
             $"Linux v2.1 EnemySkin and reduced512 resolve natively against Clones r44 Delta Squad (files={v2Sel.Files.Count}, bytes={v2Sel.Files.Sum(f => f.Size)}, intro={v2Sel.Files.Single(f => f.Name == "9ba626afa44a3aa3.patch_32").Sha256})");
         v2Prefs.DeltaSquad = false;

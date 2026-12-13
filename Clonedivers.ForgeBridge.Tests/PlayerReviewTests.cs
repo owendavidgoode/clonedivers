@@ -354,6 +354,12 @@ internal static class PlayerReviewTests
                 UtcNow = () => now, CaptureBlockCheck = () => null, SteamUserProbe = () => "active:111"
             };
             await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no", "--theater", "clone-wars"], CancellationToken.None);
+            official.StaleDeathCue = true;
+            var staleStatus = await ukPlayer.RunAsync(["player-status"], CancellationToken.None);
+            check(!staleStatus.GetProperty("ready").GetBoolean() &&
+                staleStatus.GetRawText().Contains("Disable Empire LEGO Yoda", StringComparison.Ordinal),
+                "Regular stays unavailable when the old mode's death cue was left enabled");
+            official.StaleDeathCue = false;
             var ukStatus = await ukPlayer.RunAsync(["player-status"], CancellationToken.None);
             check(!official.SmarterSeafAllOn && !official.GuardDogsSeafSafetyOn &&
                   !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn &&
@@ -412,6 +418,7 @@ internal static class PlayerReviewTests
 
     sealed class Commands(string root) : IHellForgeCommands
     {
+        internal bool StaleDeathCue;
         internal bool Running, BadProfile, IncludeGameplayMods, SmarterSeafAllOn = true, GuardDogsSeafSafetyOn = false, GuardDogsSentrySafetyOn = false, GuardDogsTargetingLaserOn = false;
         internal int FailModPackRemaining;
         internal readonly List<string> ModPackCalls = [];
@@ -522,7 +529,9 @@ internal static class PlayerReviewTests
                 : id == HellForgePreset.SmarterSeaf
                     ? new object[] { new { name = "Smarter SEAF", on = SmarterSeafAllOn } }
                     : null;
-            return (object)new { id, name, enabled = true, folder, archive = (string?)null, tags = new[] { "gameplay" }, version, options };
+            // These fixtures play Regular. Its appearance setup disables all seven mode companions.
+            var enabled = !HellForgePreset.IsModeCompanion(id) || (StaleDeathCue && id == HellForgePreset.EmpireLegoYoda);
+            return (object)new { id, name, enabled, folder, archive = (string?)null, tags = new[] { "gameplay" }, version, options };
         }).ToArray();
     }
 }

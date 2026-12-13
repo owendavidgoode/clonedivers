@@ -28,12 +28,12 @@
     {
       "Id": "clonedivers.empire-lego-yoda",
       "Name": "Empire LEGO Yoda Death & Stormtrooper Salute",
-      "Version": "0.2.5",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.5.zip",
-      "Bytes": 108907,
-      "Sha256": "01966d61e6857b6608a67c05ba684cb250e55669f05be387cba9c674ee36610f",
-      "ContentHash": "5ebaf74b5e598c8af4ef74d15865fb34872d822b10d370e8285921422d297f0d",
-      "Source": "Local death cue restricted to confirmed compact appearances (0.2.5, gameplay false, per-player)",
+      "Version": "0.2.6",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.6.zip",
+      "Bytes": 109809,
+      "Sha256": "1516dda5b15d1f20fb94da3bec30780f60c896a3724ae9621a490c9391da0f37",
+      "ContentHash": "0145006be7a98208a399ec07a354ef3f1605fc703b2b9b58d26f779d6ffc4d37",
+      "Source": "Exact compact appearance and character checks for the local death cue (0.2.6, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -83,12 +83,12 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.12",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.12.zip",
-      "Bytes": 29339,
-      "Sha256": "6e68f958c4c58261bfede52b42891d68402fd74549498822b3b752372a74791f",
-      "ContentHash": "8dc81ecb5d70b28409770e5df5e7bba5a48b8fd78a7c4fc5ce6bfaa158aba279",
-      "Source": "Voice and pilot captions that respect the active text and movie providers (0.2.12, gameplay false, per-player)",
+      "Version": "0.2.13",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.13.zip",
+      "Bytes": 29740,
+      "Sha256": "f8b13987f6418e0ba3abac828f1a31e865dbf93e9e175280fb3779cd1d055da4",
+      "ContentHash": "f5e0ff66efce9cdc1fa9be20624ab12c8b87724305f018c4f98592a12798c083",
+      "Source": "Pilot captions and voice fallback for malformed movie providers (0.2.13, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.78",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.78.zip",
-      "Bytes": 276978,
-      "Sha256": "76ae43faa685cccbb0fe95263b93ebf0466e3b42bf7e863e3d21c6ffbd870096",
-      "ContentHash": "593d4f88174044913c63b92f3b10d0305ace4c9408f87db0794a46c510e28b49",
-      "Source": "Solo D12 native Bot reinforcement through verified factories (0.5.78, gameplay true)",
+      "Version": "0.5.79",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.79.zip",
+      "Bytes": 281217,
+      "Sha256": "8c76f5ec34ca2a16e45073704fbca78a72eb89e51e66eb50688ad91f529d3605",
+      "ContentHash": "b2f00302d18dee2820e1377e69d2067547df3f99874826f81132b4aa3b8fd77b",
+      "Source": "Mission-owned effects and D12 physical reinforcements with bounded portal retries (0.5.79, gameplay true)",
       "Optional": true
     },
     {
@@ -136,12 +136,12 @@
     {
       "Id": "local.faster-corpse-cleanup",
       "Name": "Faster Corpse Cleanup",
-      "Version": "1.0.6-clonedivers.17",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/faster-corpse-cleanup-1.0.6-clonedivers.17.zip",
-      "Bytes": 106301,
-      "Sha256": "a39cfdfec3014652f7c8572d505742e31b69a25aed9a15e29ce0fc311ff9f506",
-      "ContentHash": "7b62ada6b5b53b123566bb8acc6f685aef4da0561c24cc439664d88d063cddbf",
-      "Source": "Recheck wreck queue membership and pending removals after callbacks (1.0.6-clonedivers.17, gameplay true)"
+      "Version": "1.0.6-clonedivers.18",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/faster-corpse-cleanup-1.0.6-clonedivers.18.zip",
+      "Bytes": 106595,
+      "Sha256": "b8ab9b73aa232fcf5bf3d5e25cf5e5de912b354aa069b95440370cbebac104cf",
+      "ContentHash": "cf414f53f1fe17a41f8d40b9293ee75e2a7c1a8c79ce62df2937f301b76a6bb4",
+      "Source": "Retire settled wreck queue ages on observed mission and host changes (1.0.6-clonedivers.18, gameplay true)"
     },
     {
       "Id": "cowboybingus.vanilla-plus-megapack",
@@ -156,12 +156,12 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.25",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.25.zip",
-      "Bytes": 162992,
-      "Sha256": "8e8234e7f020aace82569a0c9641c367047eb9b550fde9f4c26abc64d96f1953",
-      "ContentHash": "32cd5a8d98d2f488b439ef9ce82f4aa6145181d1e75af46528287c599088d33f",
-      "Source": "Bounded landing searches and combat transport ownership across mission changes (1.2.0-clonedivers.25, gameplay true)"
+      "Version": "1.2.0-clonedivers.27",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.27.zip",
+      "Bytes": 166145,
+      "Sha256": "d7563d134f6858152cce20c0f58b32f3ff962a40b56b1c027cc850dde8e0a75a",
+      "ContentHash": "43f890021ff9ba6d622d3eca99988886977b9de696580880282119792f72030a",
+      "Source": "SEAF squad lifetime, manual landing sites and transport effects across mission changes (1.2.0-clonedivers.27, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
