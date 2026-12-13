@@ -724,6 +724,115 @@ static void* CaptureStaticPortalRow53(void* dir, const void* row, const float po
     return MockSpawnRosterRow(dir, row, pos, kind, flags, target, quat4, extra, delay, z);
 }
 
+static void* RetireRoster79(void* dir, const void* row, const float pos[3], uint32_t kind,
+                            uint32_t flags, const float target_pos[3], const float* quat4,
+                            const void* extra, float delay, uint32_t z)
+{
+    (void)MockSpawnRosterRow(dir,row,pos,kind,flags,target_pos,quat4,extra,delay,z);
+    ResetMissionState();
+    return NULL;
+}
+
+static void TestBreachOpening79(void)
+{
+    const HfApi* saved = hf;
+    unsigned failures = 0;
+    for (int blocked = 0; blocked <= 2; ++blocked) {
+        D12Setup38(80);
+        uintptr_t game = (uintptr_t)g_arena_game;
+        uintptr_t dir = (uintptr_t)g_director_mem;
+        g_native_faction = CHAOS_BOTS;
+        g_host_opts.loaded_from_file = 1;
+        g_host_opts.chaos_intensity = CD_CHAOS_CLONE_WARS;
+        g_host_opts.theater_preset = CD_THEATER_CLONE_WARS;
+        clock_state.age = 400.0;
+        ServiceChaosBugBreaches(game, 1);
+        ChaosSpawnQueueReset(&g_spawn_queue);
+        g_spawn_queue.head = g_spawn_queue.tail = UK_SPAWN_QUEUE_CAP - 5u;
+        float a[3] = {195,200,10}, b[3] = {100,295,10}, target[3] = {100,200,10};
+        Ratio41View(80,0,0);
+        CHECK(D12OwnedScope(game));
+        CHECK(OpenChaosBugBreach(game, 12, 12, a, target, 0u) == 12);
+        CHECK(OpenChaosBugBreach(game, 12, 8, b, target, 0u) == 8);
+        ChaosActiveBugBreach* first = &g_bug_breaches[0];
+        ChaosActiveBugBreach* second = &g_bug_breaches[1];
+        FixtureTransform(first->portal, first->anchor);
+        FixtureTransform(second->portal, second->anchor);
+        uint32_t other[8];
+        for (unsigned j = 0; j < 8; ++j) {
+            ChaosSpawnJob* peer = &g_spawn_queue.jobs[(g_spawn_queue.head+12+j)%UK_SPAWN_QUEUE_CAP];
+            other[j] = peer->passenger_id;
+            peer->not_before = 406.8;
+        }
+
+        if (blocked == 2) {
+            uint32_t before = g_mission_epoch;
+            unsigned entered = g_roster_calls;
+            g_mock.spawn_roster_row = RetireRoster79;
+            g_trace.active_job = 999u;
+            clock_state.age += 0.6;
+            Ratio41View(80,0,0);
+            DrainTheaterSpawnQueue(game, dir);
+            CHECK(g_mission_epoch != before && g_roster_calls == entered + 1);
+            fprintf(stderr, "BREACH79 retired direct=%u parent=%u pending=%u\n",
+                    g_delivery_stats.direct_issued, g_trace.active_job, g_owned_alias.pending[2]);
+            failures += g_delivery_stats.direct_issued || g_trace.active_job || g_spawn_queue.count ||
+                        g_owned_alias.pending[2] != 1u || g_owned_alias.planned_pending[2] != 0u;
+            g_mock.spawn_roster_row = MockSpawnRosterRow;
+            memset(&g_owned_alias, 0, sizeof g_owned_alias);
+            hf = saved;
+            ResetMissionState();
+            continue;
+        }
+        unsigned before = g_roster_calls, closed = g_delivery_stats.queue_cancelled;
+        g_mock_return_roster_entities = g_mock_roster_emit_sync_callback = 1;
+        g_mock_null_roster_remaining = blocked ? 6 : 5;
+        float dt = g_recent_frame_dt;
+        g_recent_frame_dt = 0.024f;
+        clock_state.age += 0.6;
+        for (unsigned n = 1; n <= 6; ++n) {
+            if (n == 5) {
+                clock_state.age = 403.8;
+                ServiceChaosBugBreaches(game, 0);
+            }
+            Ratio41View(80,0,(int)CdAliasKnown(&g_owned_alias, 2));
+            DrainTheaterSpawnQueue(game, dir);
+            CHECK(g_roster_calls == before + n && first->issued == (unsigned)n);
+            if (n < 6) CHECK(g_spawn_queue.count == 20u - n);
+        }
+        g_recent_frame_dt = dt;
+        unsigned withdrawn = g_delivery_stats.queue_cancelled - closed;
+        int attach = ChaosFindAttachableBugBreach(game, a, 65.0f) == first;
+        fprintf(stderr, "BREACH79 null=%d withdrawn=%u remaining=%u attach=%d pending=%u\n",
+                5 + blocked, withdrawn, g_spawn_queue.count, attach, g_owned_alias.pending[2]);
+        failures += withdrawn != (blocked ? 6u : 0u) || attach == blocked ||
+                    g_spawn_queue.count != (blocked ? 8u : 14u);
+        CHECK(g_owned_alias.pending[2] == (unsigned)(5 + blocked));
+        CHECK(g_d12_null_plan[2].count == g_owned_alias.pending[2]);
+        CHECK(g_d12_null_plan[2].aged == 0 && CdAliasOutstanding(&g_owned_alias) == 6);
+        for (unsigned j = 0; j < 8; ++j) {
+            const ChaosSpawnJob* job = &g_spawn_queue.jobs[(g_spawn_queue.head+g_spawn_queue.count-8+j)%UK_SPAWN_QUEUE_CAP];
+            CHECK(job->passenger_id == other[j] && job->breach_id == second->id);
+        }
+        clock_state.age = 407.0;
+        ServiceChaosBugBreaches(game, 0);
+        for (unsigned tick = 0; tick < 25; ++tick) {
+            Ratio41View(80,0,(int)CdAliasKnown(&g_owned_alias, 2));
+            DrainTheaterSpawnQueue(game, dir);
+        }
+        CHECK(!g_spawn_queue.count && second->issued == 8u);
+        failures += first->issued != (blocked ? 6u : 12u);
+        CHECK(g_owned_alias.pending[2] == (unsigned)(5 + blocked));
+        CHECK(!g_delivery_stats.visible_bare_ground);
+        ServiceChaosBugBreaches(game, 1);
+        g_mock_roster_emit_sync_callback = g_mock_return_roster_entities = 0;
+        memset(&g_owned_alias, 0, sizeof g_owned_alias);
+        hf = saved;
+        ResetMissionState();
+    }
+    CHECK(failures == 0);
+}
+
 static void TestBugBreach4SlotCoalescing53(void)
 {
     const HfApi* saved = hf;
@@ -1498,6 +1607,7 @@ int main(void)
     TestD12NullPlanning53();
     TestCrowdedBreach75();
     TestForeignSurge76();
+    TestBreachOpening79();
     TestBugBreach4SlotCoalescing53();
     TestTouchdownEscortAndShootDownCancellation53();
     TestRetiredDispatch79();

@@ -6623,6 +6623,15 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         int constructor_entered=0;
         void* slot = CallSpawnRosterRowTracked(gbase, (void*)director, (const void*)(alias_request?alias_row:(original_request?original_row:u->row_addr)),
                                         job.pos, 3u, job.flags, job.target, job.delay_s,&constructor_entered);
+        if (job.owner_epoch != g_mission_epoch) {
+            /* An entered request keeps its capacity. Late completion cannot
+             * publish a result, settle debt or restore an old parent job. */
+            if (g_trace.active_job == trace_job) g_trace.active_job = 0;
+            if (hf && hf->log && self)
+                hf->log(self, "CHAOS_CONSTRUCTOR_RETIRED: epoch=%u job=%u entered=%d",
+                        job.owner_epoch, trace_job, constructor_entered);
+            return;
+        }
         g_trace.active_job = trace_parent_job;
         if(!constructor_entered){
             ChaosPassengerRecord(&job,END_UNISSUED);
@@ -6662,8 +6671,10 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             if (!slot) {
                 g_normal_failed_constructor_age = clock_state.age;
                 if (D12OwnedScope(gbase) && ChaosCloneWarsD12Active() &&
-                    g_owned_alias.planned_pending[job.faction] > alias_checkpoint.planned)
+                    g_owned_alias.planned_pending[job.faction] > alias_checkpoint.planned) {
                     D12RememberNullPlan((int)job.faction);
+                    ChaosBreachNullOpening(&job, src_entity);
+                }
             }
             hf->log(self,"CHAOS_OWNED_ALIAS_REQUEST: faction=%u resource=%016llx pending=%u known=%u returned_eid=%u return=provisional slot=%d",
                 job.faction,(unsigned long long)g_owned_alias.resources[job.row_slot*3u+job.faction],g_owned_alias.pending[job.faction],CdAliasKnown(&g_owned_alias,(int)job.faction),eid,slot!=NULL);

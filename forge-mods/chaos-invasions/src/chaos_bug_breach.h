@@ -12,6 +12,7 @@ typedef struct ChaosActiveBugBreach {
     double opened, completed;
     unsigned bursts, issued;
     unsigned attachment_skip_logged;
+    uint8_t opening_nulls, retry_nulls;
     const char* source_status;
     int requested;
     float anchor[3];
@@ -39,6 +40,56 @@ static int ChaosBreachBurst(uintptr_t gbase, const float anchor[3])
     CallTriggerParticleFx(gbase, (void*)queue, anchor, 0x7Bu, invalid);
     CallTriggerBreachBurst(gbase, (void*)queue, anchor, 0x7Bu, invalid);
     return 1;
+}
+
+/* Walk the original queue once. Unsubmitted jobs on other portals keep
+ * both their identity and order. No submitted reservation is released. */
+static unsigned ChaosWithdrawBreachPassengers(uint32_t id)
+{
+    if (!id) return 0;
+    unsigned withdrawn = 0;
+    unsigned count = g_spawn_queue.count;
+    for (unsigned q = 0; q < count; ++q) {
+        ChaosSpawnJob job;
+        if (!ChaosSpawnQueuePop(&g_spawn_queue, &job)) break;
+        if (job.breach_id == id) {
+            ChaosPassengerRecord(&job, END_BREACH);
+            ++withdrawn;
+            if (job.native_variety && job.row_slot < 16u) {
+                g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
+                if (g_d12_variety_total > 0u) --g_d12_variety_total;
+            }
+            continue;
+        }
+        if (!ChaosSpawnQueuePush(&g_spawn_queue, &job))
+            ChaosPassengerRecord(&job, END_REQUEUE);
+    }
+    return withdrawn;
+}
+
+static int ChaosBreachRefused(const ChaosActiveBugBreach* b)
+{
+    return b->opening_nulls >= 3u && b->retry_nulls >= 2u;
+}
+
+static void ChaosBreachNullOpening(const ChaosSpawnJob* job, uint32_t portal)
+{
+    /* Solo D12 Bot worlds only. Some openings recover at the second
+     * scheduled burst. Require two misses at or after that burst and no
+     * previous slot on this portal. Keep the existing lifetime and quota. */
+    if (g_native_faction != CHAOS_BOTS || job->faction != CHAOS_BUGS ||
+        job->native_variety || !job->breach_id || job->owner_epoch != g_mission_epoch ||
+        job->delivery_kind != CHAOS_DELIVERY_BREACH) return;
+    ChaosActiveBugBreach* b = ChaosFindBreach(job->breach_id);
+    if (!b || !portal || b->portal != portal || b->issued != b->opening_nulls + 1u ||
+        ChaosBreachRefused(b)) return;
+    ++b->opening_nulls;
+    if (job->not_before >= b->opened + 3.2) ++b->retry_nulls;
+    if (ChaosBreachRefused(b)) {
+        unsigned unsent = ChaosWithdrawBreachPassengers(b->id);
+        hf->log(self, "CHAOS_BREACH_WITHDRAW: epoch=%u portal=%u breach=%u entered=%u unsent=%u capacity_retained=1",
+                g_mission_epoch, b->portal, b->id, b->issued, unsent);
+    }
 }
 
 static void ServiceChaosBugBreaches(uintptr_t gbase, int reset)
@@ -69,22 +120,7 @@ static void ServiceChaosBugBreaches(uintptr_t gbase, int reset)
             hf->log(self, "CHAOS_WAVE_COMPLETE: faction=bugs event=bug_breach breach=%u issued=%u requested=%d",
                     b->id, b->issued, b->requested);
         }
-        /* Cancel only unsent jobs belonging to this portal; preserve other queue promises. */
-        unsigned count = g_spawn_queue.count;
-        for (unsigned q = 0; q < count; ++q) {
-            ChaosSpawnJob job;
-            if (!ChaosSpawnQueuePop(&g_spawn_queue, &job)) break;
-            if (job.breach_id == b->id) {
-                ChaosPassengerRecord(&job, END_BREACH);
-                if (job.native_variety && job.row_slot < 16u) {
-                    g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
-                    if (g_d12_variety_total > 0u) --g_d12_variety_total;
-                }
-                continue;
-            }
-            if (!ChaosSpawnQueuePush(&g_spawn_queue, &job))
-                ChaosPassengerRecord(&job, END_REQUEUE);
-        }
+        (void)ChaosWithdrawBreachPassengers(b->id);
         memset(b, 0, sizeof *b);
     }
 }
@@ -141,7 +177,7 @@ static ChaosActiveBugBreach* ChaosFindAttachableBugBreach(uintptr_t gbase, const
     float best_d2 = max_dist_m * max_dist_m;
     for (unsigned i = 0; i < CHAOS_MAX_BUG_BREACHES; ++i) {
         ChaosActiveBugBreach* b = &g_bug_breaches[i];
-        if (!b->id) continue;
+        if (!b->id || ChaosBreachRefused(b)) continue;
         double elapsed = clock_state.age - b->opened;
         if (elapsed < 0.0 || elapsed >= CHAOS_BREACH_ATTACH_MAX_S) continue;
         if (b->requested >= CHAOS_BREACH_MAX_REQUESTED) continue;
