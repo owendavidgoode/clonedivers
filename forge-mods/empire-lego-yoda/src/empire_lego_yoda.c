@@ -693,13 +693,13 @@ static const char* ConfirmDeath(HfMod* mod, Snapshot* now, uint32_t lifecycle, u
 {
     if (age > 500) return "stale LEGO observation";
     if (Consumed()) return "duplicate death";
-    if (lifecycle != 2) return "local slot is not waiting to respawn";
     /* A missing mapping can recover. A different binding requires a fresh
      * living observation before either route may confirm another death. */
     if (!SameSlot(now)) { ClearSavedState(); return "local slot changed"; }
     uint32_t avatar = hf->entity_of_network(mod, now->network);
     if (!avatar || avatar == UINT32_MAX) return "local avatar unavailable";
     if (avatar != saved.avatar) { ClearSavedState(); return "local avatar changed"; }
+    if (lifecycle != 2) return "local slot is not waiting to respawn";
     uint32_t life;
     if (!Life(mod, saved.avatar, &life)) return "native health unavailable";
     if (life < 2) return "native health has not confirmed death";

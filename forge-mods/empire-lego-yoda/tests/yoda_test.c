@@ -484,6 +484,20 @@ int wmain(int argc, wchar_t** argv)
     Reset(); Observe(); Put32(healthRecord, 0x19C, 2);
     clockMs += 100; Observe(); CHECK(calls == 0);
     Die(); Observe(); CHECK(calls == 1);
+    /* The callback can arrive before the waiting lifecycle is visible.
+     * Keep the same owner eligible, never a contradicted one. */
+    for (int early = 0; early < 3; ++early) {
+        Reset(); Observe();
+        Put32(healthRecord, 0x19C, 2);
+        if (early == 1) Put32(players, 0x3A8, 201);
+        if (early == 2) replacementAvatar = 211;
+        if (early) Put32(healthDesc, 8, 211);
+        Down((HfMod*)&mod, &event, NULL); CHECK(calls == 0);
+        Put32(players, 0x3A8, 200); replacementAvatar = 0;
+        Put32(healthDesc, 8, 210);
+        clockMs += 100; MarkDead(); Observe(); Die();
+        CHECK(calls == (early ? 0 : 1));
+    }
     /* Network swap at Down, avatar swaps at Down or poll, and avatar
      * change when health precedes the lifecycle transition. */
     for (int change = 0; change < 4; ++change) {
