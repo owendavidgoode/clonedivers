@@ -1236,6 +1236,39 @@ int main(int argc, char **argv) {
     TCHECK(coopReg.active_targets == 140u);
     TCHECK(writer.preview_hits == 28 && writer.corrected == 252 && writer.failed == 0);
 
+    /* Same player and network, but the owner resolves to a different live
+     * avatar before either set of meshes is retired. No new mesh admission. */
+    {
+        const coop_target_slot *old = coop_find_mesh(&coopReg, squad[1].meshes[0][1]->address);
+        const coop_target_slot *next = coop_find_mesh(&coopReg, preview.meshes[0][1]->address);
+        TCHECK(old && next && old->actor_kind == COOP_ACTOR_LOCAL_PLAYER &&
+               next->actor_kind == COOP_ACTOR_PREVIEW_OR_CORPSE);
+        SetPlayerSlot(1, 0x2002ULL, 11u, 3u, 1, 101u, &preview);
+        writerPollAt = 0;
+        WriterTick(&mod, 0.016f, NULL);
+        for (unsigned t = 0; t < 7u; t++) {
+            for (unsigned j = 1; j <= 4u; j++) {
+                old = coop_find_mesh(&coopReg, squad[1].meshes[t][j]->address);
+                next = coop_find_mesh(&coopReg, preview.meshes[t][j]->address);
+                const coop_target_slot *host = coop_find_mesh(&coopReg, squad[0].meshes[t][j]->address);
+                TCHECK(old && old->actor_kind == COOP_ACTOR_PREVIEW_OR_CORPSE && !old->peer);
+                TCHECK(next && next->actor_kind == COOP_ACTOR_LOCAL_PLAYER && next->peer == 0x2002ULL);
+                TCHECK(host && host->actor_kind == COOP_ACTOR_REMOTE_PLAYER && host->peer == 0x1001ULL);
+            }
+        }
+        TCHECK(bfmScope.observed_ms && coopReg.players[1].avatar_unit == preview.parentUnit->address);
+        PutU32(sEntities, 0xF32F18u + 2u * 24u + 12u, 0xFFFFFFFFu);
+        writerPollAt = 0;
+        WriterTick(&mod, 0.016f, NULL);
+        TCHECK(!bfmScope.observed_ms && next->actor_kind == COOP_ACTOR_PREVIEW_OR_CORPSE);
+        SetPlayerSlot(1, 0x2002ULL, 11u, 3u, 1, 101u, &squad[1]);
+        writerPollAt = 0;
+        WriterTick(&mod, 0.016f, NULL);
+        TCHECK(bfmScope.observed_ms && old->actor_kind == COOP_ACTOR_LOCAL_PLAYER);
+        TCHECK(next->actor_kind == COOP_ACTOR_PREVIEW_OR_CORPSE && !next->peer);
+        TCHECK(coopReg.active_targets == 140u && writer.dynamic_admissions == 140 && !writer.retires);
+    }
+
     /* Test 4: Non-107 parent & non-compact garment must fail admission cleanly (unclassified, passthrough) */
     activeGrouped = 0; activeAsset = NULL; expectSubstitution = 0;
     expectedMesh = badParent.meshes[0][1]->address;

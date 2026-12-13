@@ -79,6 +79,10 @@ static void WriterTick(HfMod *mod,float dt,void *context) {
         coopProbeActive=1;coopProbeReads=coopProbeBytes=0;
         Manager m;
         bfmScope.observed_ms=0;
+        /* The network descriptor may point to a replacement avatar while the
+         * previous unit and all roster keys remain live. Resolve it afresh
+         * once per 250 ms poll, retaining the cache between polls. */
+        coopHasRosterSnapshot=0;
         if(CoopManagerRead(&m)) {
             InterlockedExchange64(&writer.unit_cap,(LONG64)m.capacity);
             coop_refresh_units(&m,0);
