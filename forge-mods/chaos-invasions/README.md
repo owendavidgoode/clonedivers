@@ -1,4 +1,8 @@
-# Chaos Invasions 0.5.91
+# Chaos Invasions 0.5.92
+
+## Verified same-mission owned-alias DestroyEntity retirement
+
+Active solo D12 `owned_alias` units culled or despawned by the native director via `RemoveEntity` -> `DestroyEntity` (without emitting `KillDispatch` / `HF_ON_KILL` or leaving a `HealthManager` corpse row for 250 ms tracker polls) now retire their active same-mission `g_owned_alias` slot once `DestroyEntity` runs on the authoritative game thread and both `EngineEntityIndex` generation advancement and `EntityManager` descriptor clearing are confirmed in the same mission epoch. Refused `forced == 0` calls, partial mutations, off-thread calls and prior-mission (`detached == 1`) reservations remain untouched.
 
 ## Ground-projected Bug virtual-march promotions
 

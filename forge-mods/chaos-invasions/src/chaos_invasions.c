@@ -6540,6 +6540,8 @@ static uintptr_t DestroyNetworkList(void* queue)
 }
 
 #endif
+static volatile LONG g_game_thread_id;
+static uint32_t g_owned_alias_destroy_retired;
 #ifndef CHAOS_UNIT_TEST
 static void InstallNetworkListLayout(void)
 {
@@ -6801,6 +6803,25 @@ static void ChaosLoadEntitiesDetour(void* ent_state)
     }
 }
 
+static void ChaosHandleOwnedAliasDestroy(HfFn_DestroyEntity orig, void* world, void* record, uint8_t forced);
+
+static HfFn_DestroyEntity g_owned_alias_destroy_orig;
+static int g_owned_alias_destroy_hooked;
+
+static void ChaosDestroyEntityDetour(void* world, void* record, uint8_t forced)
+{
+    ChaosHandleOwnedAliasDestroy(g_owned_alias_destroy_orig, world, record, forced);
+}
+
+static void InstallOwnedAliasDestroyHook(void)
+{
+    if (g_owned_alias_destroy_hooked || !hf || !self) return;
+    int rc = hf_hook_DestroyEntity(self, ChaosDestroyEntityDetour, &g_owned_alias_destroy_orig, 20);
+    g_owned_alias_destroy_hooked = (rc == 0);
+    hf->log(self, "CHAOS_OWNED_ALIAS_DESTROY_HOOK: installed=%d rc=%d priority=20",
+            g_owned_alias_destroy_hooked, rc);
+}
+
 static void InstallD12EntityLoaderSyncHook(void)
 {
     if (g_d12_load_entities_hooked || !hf || !self) return;
@@ -6827,6 +6848,7 @@ static void OnGameLoaded(HfMod* mod, HfEvent ev, void* user)
     InstallNetworkListLayout();
     InstallKillCreditGuard();
     InstallMapCapacityGuard();
+    InstallOwnedAliasDestroyHook();
     InstallD12EntityLoaderSyncHook();
 #endif
     UltrakillTryInstallTextHook("HF_EVENT_GAME_LOADED");
@@ -10131,6 +10153,11 @@ static void ResetMissionStateLocked(void)
     CdEndPressure(0);
     g_coop_seen_in_mission = 0;
     g_coop_latch_logged = 0;
+    if (g_owned_alias_destroy_retired > 0u && hf && hf->log && self) {
+        hf->log(self, "CHAOS_OWNED_ALIAS_DESTROY_SUMMARY: epoch=%u retired=%u",
+                g_mission_epoch, g_owned_alias_destroy_retired);
+    }
+    g_owned_alias_destroy_retired = 0u;
     if(g_owned_alias.issued && hf && hf->log && self)hf->log(self,"CHAOS_OWNED_ALIAS_BOUNDARY: pending=%u,%u,%u known=%u,%u,%u carry=capacity_only current_planning=reset no_cancellation_claim=1 closing_epoch=%u detached=1 process_stale_births=%u process_stale_health=%u process_stale_kills=%u",g_owned_alias.pending[0],g_owned_alias.pending[1],g_owned_alias.pending[2],CdAliasKnown(&g_owned_alias,0),CdAliasKnown(&g_owned_alias,1),CdAliasKnown(&g_owned_alias,2),g_mission_epoch,g_owned_alias.stale_births,g_owned_alias.stale_health,g_owned_alias.stale_kills);
     memset(g_auto_sources,0,sizeof g_auto_sources);
     memset(g_air_sources,0,sizeof g_air_sources);
@@ -10778,6 +10805,148 @@ static void OnOwnedAliasKill(HfMod* mod,const HfEventInfo* info,void* user)
     CdAliasDeath(&g_owned_alias,event->victim);
 }
 
+/* Authoritative same-mission DestroyEntity (game.dll+0xFDC820) retirement witness:
+ * Native director patrol culling / distance despawns destroy owned_alias actors via
+ * RemoveEntity -> PendingRemovalPass -> DestroyEntity without emitting KillDispatch
+ * (HF_ON_KILL) or leaving a HealthManager corpse row for 250ms tracker polls.
+ * Retires an active (!detached, status==1) same-mission owned_alias actor ONLY when:
+ *   1. Executed on the authoritative game thread in HF_STATE_MISSION solo/host scope;
+ *   2. `world` matches live EntityManager and `record` aligns to offset +0 or +8 of a
+ *      valid 24-byte EntityDescriptor holding an owned_alias resource and matching EID;
+ *   3. EngineEntityIndex generation equals (eid >> 22) BEFORE `orig`; and
+ *   4. AFTER `orig` returns in the same mission epoch, EngineEntityIndex generation has
+ *      advanced AND the descriptor's EID slot no longer holds `eid` (refused `forced==0`
+ *      ownership checks or partial/unverified mutations fail closed).
+ * Prior-mission (`detached==1`) reservations are never touched. */
+static void ChaosHandleOwnedAliasDestroy(HfFn_DestroyEntity orig, void* world, void* record, uint8_t forced)
+{
+    if (!orig) return;
+    int qualified = 0;
+    DWORD gt = (DWORD)InterlockedCompareExchange(&g_game_thread_id, 0, 0);
+    size_t gsize = 0, esize = 0;
+    uintptr_t gbase = 0, ebase = 0, live_em = 0, desc_addr = 0, ent_mgr = 0, gens = 0;
+    uint32_t ent_size = 0, eid = 0, idx = 0, epoch_before = 0;
+    uint64_t res_before = 0ULL;
+    uint8_t want_gen = 0;
+    int fam = -1;
+    CdAliasIdentity id_before = {0};
+
+    if (gt != 0u && GetCurrentThreadId() == gt &&
+        world != NULL && record != NULL &&
+        ReadyPhase() && !package_request_active &&
+        hf != NULL && self != NULL && hf->read != NULL && hf->game_state != NULL &&
+        hf->game_state(self) == HF_STATE_MISSION &&
+        Host() && !g_coop_seen_in_mission &&
+        g_owned_alias.enabled && !g_owned_alias.blocked && !g_owned_alias.ambiguous &&
+        g_owned_alias.identity_count > 0u && g_owned_alias.identity_count <= CD_ALIAS_IDENTITIES) {
+        /* Fast 12-byte pre-screen inside the 24-byte slot (safe for both +0 and +8 offsets)
+         * so 99.9% of non-alias entity destructions skip layout/manager reads completely. */
+        uint8_t probe[12];
+        uintptr_t rec_ptr = (uintptr_t)record;
+        if (ReadMem(rec_ptr, probe, sizeof probe)) {
+            uint32_t eid_at_0 = 0u, eid_at_8 = 0u;
+            memcpy(&eid_at_0, probe + 0u, 4);
+            memcpy(&eid_at_8, probe + 8u, 4);
+            int hit8 = (eid_at_8 != 0u && eid_at_8 != UINT32_MAX) ? CdAliasFind(&g_owned_alias, eid_at_8) : -1;
+            int hit0 = (hit8 < 0 && eid_at_0 != 0u && eid_at_0 != UINT32_MAX) ? CdAliasFind(&g_owned_alias, eid_at_0) : -1;
+            if ((hit8 >= 0 && !g_owned_alias.identities[hit8].detached && g_owned_alias.identities[hit8].status == 1u) ||
+                (hit0 >= 0 && !g_owned_alias.identities[hit0].detached && g_owned_alias.identities[hit0].status == 1u)) {
+                gbase = GameBase(&gsize);
+                ebase = ExeBase(&esize);
+                if (gbase && gsize >= CHAOS_ENTITIES_RVA + 8u &&
+                    ebase && esize >= CHAOS_EXE_ENTITIES_RVA + 8u &&
+                    ReadPtr(gbase + CHAOS_ENTITIES_RVA, &live_em) && live_em == (uintptr_t)world) {
+                    CdEmLayout layout = cd_em_resolve_hf(gbase, hf->read);
+                    uintptr_t dbase = cd_em_records_base(live_em, layout.records_offset);
+                    size_t table_bytes = (size_t)layout.capacity * CD_EM_RECORD_STRIDE;
+                    if (dbase != 0u && table_bytes >= CD_EM_RECORD_STRIDE &&
+                        dbase <= UINTPTR_MAX - table_bytes &&
+                        rec_ptr >= dbase && rec_ptr < dbase + table_bytes) {
+                        size_t rel = rec_ptr - dbase;
+                        size_t rem = rel % CD_EM_RECORD_STRIDE;
+                        if (rem == 0u || rem == CD_EM_NET_ENTITY_FIELD) {
+                            desc_addr = dbase + (rel - rem);
+                            uint8_t desc_before[CD_EM_RECORD_STRIDE];
+                            if (desc_addr + CD_EM_RECORD_STRIDE <= dbase + table_bytes &&
+                                ReadMem(desc_addr, desc_before, sizeof desc_before)) {
+                                memcpy(&res_before, desc_before + 0u, 8);
+                                memcpy(&eid, desc_before + 8u, 4);
+                                uint32_t inv_eid = ReadU32(gbase + UK_INVALID_ENTITY_RVA, 0xFFFFFFFFu);
+                                fam = CdAliasFamily(&g_owned_alias, res_before);
+                                if (fam >= 0 && fam < CHAOS_FACTIONS &&
+                                    eid != 0u && eid != UINT32_MAX && eid != inv_eid) {
+                                    int found = CdAliasFind(&g_owned_alias, eid);
+                                    if (found >= 0) {
+                                        id_before = g_owned_alias.identities[found];
+                                        idx = eid & 0x3FFFFFu;
+                                        want_gen = (uint8_t)((eid >> 22) & 0xFFu);
+                                        uint8_t gen_before = 0u;
+                                        if (!id_before.detached && id_before.status == 1u &&
+                                            (int)id_before.faction == fam &&
+                                            ReadPtr(ebase + CHAOS_EXE_ENTITIES_RVA, &ent_mgr) &&
+                                            ReadMem(ent_mgr + 0x80u, &ent_size, 4) && idx < ent_size &&
+                                            ReadPtr(ent_mgr + 0x88u, &gens) &&
+                                            ReadMem(gens + idx, &gen_before, 1) && gen_before == want_gen) {
+                                            epoch_before = g_mission_epoch;
+                                            qualified = 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    orig(world, record, forced);
+    if (!qualified) return;
+
+    if (!ReadyPhase() || package_request_active || epoch_before != g_mission_epoch ||
+        (DWORD)InterlockedCompareExchange(&g_game_thread_id, 0, 0) != gt ||
+        !hf || !self || !hf->read || !hf->game_state ||
+        hf->game_state(self) != HF_STATE_MISSION ||
+        !Host() || g_coop_seen_in_mission ||
+        !g_owned_alias.enabled || g_owned_alias.blocked || g_owned_alias.ambiguous ||
+        g_owned_alias.identity_count > CD_ALIAS_IDENTITIES) {
+        return;
+    }
+    uintptr_t live_em_after = 0u, ent_mgr_after = 0u, gens_after = 0u;
+    uint32_t ent_size_after = 0u, eid_after = 0u;
+    uint8_t gen_after = want_gen;
+    uint8_t desc_after[CD_EM_RECORD_STRIDE];
+    if (!ReadPtr(gbase + CHAOS_ENTITIES_RVA, &live_em_after) || live_em_after != live_em ||
+        !ReadPtr(ebase + CHAOS_EXE_ENTITIES_RVA, &ent_mgr_after) || ent_mgr_after != ent_mgr ||
+        !ReadMem(ent_mgr + 0x80u, &ent_size_after, 4) || idx >= ent_size_after ||
+        !ReadPtr(ent_mgr + 0x88u, &gens_after) || gens_after != gens ||
+        !ReadMem(gens + idx, &gen_after, 1) ||
+        !ReadMem(desc_addr, desc_after, sizeof desc_after)) {
+        return;
+    }
+    memcpy(&eid_after, desc_after + 8u, 4);
+    if (gen_after == want_gen || eid_after == eid) return;
+
+    int found_after = CdAliasFind(&g_owned_alias, eid);
+    if (found_after < 0) return;
+    CdAliasIdentity id_after = g_owned_alias.identities[found_after];
+    if (id_after.detached || id_after.status != 1u || id_after.entity != eid ||
+        id_after.faction != id_before.faction || id_after.update != id_before.update) {
+        return;
+    }
+    ChaosPopulationObserveKill(eid);
+    ChaosRecycleObserveKill(eid);
+    CdAliasDeath(&g_owned_alias, eid);
+    if (CdAliasDeathSeen(&g_owned_alias, eid)) {
+        uint32_t n = ++g_owned_alias_destroy_retired;
+        if (hf->log && (n <= 8u || (n & (n - 1u)) == 0u)) {
+            hf->log(self, "CHAOS_OWNED_ALIAS_DESTROY_RETIRE: faction=%d entity=%u resource=%016llx retired=%u known=%u pending=%u",
+                    fam, eid, (unsigned long long)res_before, n,
+                    CdAliasKnown(&g_owned_alias, fam), g_owned_alias.pending[fam]);
+        }
+    }
+}
+
 static void OnMissionEnd(HfMod* mod, const HfEventInfo* info, void* user)
 {
     (void)mod; (void)info; (void)user;
@@ -10824,6 +10993,7 @@ static void PreloadClientAuxBundles(uintptr_t gbase, uintptr_t ebase, size_t esi
 static void Tick(HfMod* mod, float dt, void* user)
 {
     (void)mod; (void)user;
+    InterlockedExchange(&g_game_thread_id, (LONG)GetCurrentThreadId());
     if (package_request_active || !ReadyPhase() || Killed() || !isfinite(dt) || dt < 0.0f || dt > 5.0f) return;
     g_recent_frame_dt = dt;
     if(g_air_clear_retries){
