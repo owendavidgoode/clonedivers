@@ -225,14 +225,14 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.91",
-      "ArchiveSha256": "7ecd04996fffe5a714a5ced7c35892feb1ae3a26e31fac3b383452ac491debdf",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.91.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.91, gameplay true)",
-      "NativeContentHash": "18fb835494ead7a1e6b024b4019727eaf37476308e3c5860ccd3b314c03d9a43",
+      "Version": "0.5.92",
+      "ArchiveSha256": "30595d49f25204ce3327d3c3d03285ad3d22f2970579a85834978a8ac1f2e3c5",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.92.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.92, gameplay true)",
+      "NativeContentHash": "38a10a89d23de74e36a73dcbbccc62e7613135ae124836987f3d1e0f74fa8978",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Project promoted Bug virtual marches onto playable terrain, retire transport receipts across respawn grace and admit tier-11 solo D12 foreign spare escorts (0.5.91, gameplay true)"
+      "ChangeSummary": "Retire despawned same-mission owned-alias slots via verified DestroyEntity witness, project promoted Bug virtual marches onto playable terrain and retire transport receipts across respawn grace (0.5.92, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -452,7 +452,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,151,594 B, r23-4b23). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,154,500 B, r23-b02a). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
