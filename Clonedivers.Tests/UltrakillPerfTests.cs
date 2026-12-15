@@ -42,14 +42,14 @@ internal static class UltrakillPerfTests
               "ForgeShellWindow Customize -> Advanced defaults Theater Scale to L12 ULTRAKILL · Clone Wars in Clones mode");
 
         host.SelectModeAsync("empire").GetAwaiter().GetResult();
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        LauncherRedesignTests.FlushDispatcher();
         typeof(ForgeShellWindow).GetMethod("RefreshAll", priv)!.Invoke(win, null);
         check(theaterPills["clone-wars"].Content?.ToString() == "L12 ULTRAKILL · Stormtrooper" &&
               theaterDesc.Text?.Contains("LEVEL 12: STORMTROOPER", StringComparison.Ordinal) == true,
               "Switching ForgeShellWindow to Empire updates D12 pill & description to Stormtrooper ('LEVEL 12: STORMTROOPER')");
 
         host.UpdateHostMutatorsAsync("standard", "standard", true, "standard").GetAwaiter().GetResult();
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        LauncherRedesignTests.FlushDispatcher();
         typeof(ForgeShellWindow).GetMethod("RefreshAll", priv)!.Invoke(win, null);
         check(theaterPills["standard"].IsChecked == true && theaterPills["clone-wars"].IsChecked == false,
             "Selecting Standard (D1–11) updates Theater Scale pills in ForgeShellWindow");

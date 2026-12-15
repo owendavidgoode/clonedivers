@@ -80,7 +80,6 @@ internal static class ForgeUpgradeRoutingTests
             // Keep background polling out of this deterministic saved-status routing fixture.
             Set(host, "setupPolling", true);
             var calls = 0;
-            var dispatcher = Avalonia.Threading.Dispatcher.UIThread;
             IProgress<ForgeSetupProgress>? oldReport = null;
             host.UpdateForgeAsync = (target, report, _) =>
             {
@@ -90,11 +89,11 @@ internal static class ForgeUpgradeRoutingTests
                 if (calls == 2)
                 {
                     report!.Report(new("Checking current setup", CanCancel: true));
-                    dispatcher.RunJobs();
+                    LauncherRedesignTests.FlushDispatcher();
                     check(host.GetSetupState() is { IsBusy: true, CanCancel: true, Progress.Stage: "Checking current setup" },
                         version + " current setup progress reaches the wizard");
                     oldReport!.Report(new("Retired upgrade", CanCancel: true));
-                    dispatcher.RunJobs();
+                    LauncherRedesignTests.FlushDispatcher();
                     check(host.GetHomeState().Progress == null, version + " an old upgrade cannot revive Home progress during setup");
                     report.Report(new("Queued before failure", CanCancel: true, QrRows: ["fixture"]));
                 }
@@ -113,7 +112,7 @@ internal static class ForgeUpgradeRoutingTests
             // A routing regression must never fall through to installing at a real recommended drive.
             if (setup.HasInstallation && setup.InstallFolder == root && setup.Step == 2)
                 await host.TriggerSetupPrimaryActionAsync();
-            dispatcher.RunJobs();
+            LauncherRedesignTests.FlushDispatcher();
             check(host.GetSetupState() is { Progress: null, QrRows: null, CanCancel: false, IsBusy: false },
                 version + " delayed setup progress cannot restore a stale prompt after failure");
             check(calls == 2 && host.GetSetupState().Detail.Contains("stopped before download"),

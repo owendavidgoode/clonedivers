@@ -422,12 +422,12 @@ internal static class Milestone2Tests
               "ForgeShellWindow Customize renders 3-pill Squid Skin, 4-pill Galactic War, Clones Delta Squad, 5 Step-4 texture buttons, and zero Death Trooper controls");
 
         previewHost.SetGalacticWarAsync("open").GetAwaiter().GetResult();
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        LauncherRedesignTests.FlushDispatcher();
         check(warPills["open"].IsChecked == true && warPills["hellforge"].IsChecked != true,
             "selecting All Planets Open updates Galactic War pills in Customize -> Advanced");
 
         previewHost.SelectModeAsync("empire").GetAwaiter().GetResult();
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        LauncherRedesignTests.FlushDispatcher();
         check(!deltaRow.IsVisible && !extrasLabel.IsVisible,
             "switching to Empire hides Clones-only EXTRAS header and Delta Squad with no Death Trooper toggle");
         win.Close();
@@ -436,12 +436,12 @@ internal static class Milestone2Tests
         var step3Host = new PreviewForgeHost("setup-step3-sync");
         var step3Win = new ForgeShellWindow(step3Host, "setup");
         step3Host.EnterSetupAsync().GetAwaiter().GetResult();
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        LauncherRedesignTests.FlushDispatcher();
         var skipBtn = (Button)typeof(ForgeShellWindow).GetField("setupSkipSyncButton", priv)!.GetValue(step3Win)!;
         check(skipBtn.IsVisible && skipBtn.IsEnabled && skipBtn.Content?.ToString() == "Play Now, Sync Later",
             "Guided Setup Step 3 renders enabled 'Play Now, Sync Later' secondary button on HellForge 0.5");
         step3Host.SkipSetupAccountSyncAsync().GetAwaiter().GetResult();
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        LauncherRedesignTests.FlushDispatcher();
         check(step3Host.GetSetupState().Step == 4 && !skipBtn.IsVisible,
             "clicking 'Play Now, Sync Later' advances setup to Step 4 and hides the Step 3 skip button");
         step3Win.Close();

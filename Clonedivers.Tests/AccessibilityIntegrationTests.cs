@@ -66,13 +66,13 @@ internal static class AccessibilityIntegrationTests
         disabledParent.IsEnabled = false;
         var peer = (Avalonia.Automation.Provider.IInvokeProvider)type.GetMethod("OnCreateAutomationPeer", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(card, null)!;
         peer.Invoke();
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        LauncherRedesignTests.FlushDispatcher();
         check(invoked == beforeBlockedInput, "automation cannot activate a card inside a disabled parent");
         var beforeQueuedInput = invoked;
         disabledParent.IsEnabled = true;
         peer.Invoke();
         disabledParent.IsEnabled = false;
-        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        LauncherRedesignTests.FlushDispatcher();
         check(invoked == beforeQueuedInput, "queued automation respects a parent disabled before dispatch");
     }
 

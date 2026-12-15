@@ -267,6 +267,29 @@ internal static class LauncherRedesignTests
         RunDesktopFixture(keep => CheckWindows(area, check, keep));
     }
 
+    // Avalonia's background ServerCompositor.Render thread briefly wraps commits in
+    // Dispatcher.UIThread.DisableProcessing(); wait out transient render-thread suspension
+    // while still failing on any same-thread or stuck suspension.
+    internal static void FlushDispatcher()
+    {
+        var dispatcher = Avalonia.Threading.Dispatcher.UIThread;
+        var deadline = Environment.TickCount64 + 250;
+        while (true)
+        {
+            try
+            {
+                dispatcher.RunJobs();
+                return;
+            }
+            catch (InvalidOperationException ex) when (
+                Environment.TickCount64 < deadline &&
+                ex.Message.Contains("dispatcher processing is suspended", StringComparison.Ordinal))
+            {
+                Thread.Sleep(1);
+            }
+        }
+    }
+
     // SetupWithoutStarting has no desktop lifetime to close test windows or stop
     // the dispatcher. Keep its entire lifetime on one STA, off the worker pool.
     internal static void RunDesktopFixture(Func<Func<ForgeShellWindow, ForgeShellWindow>, Task> exercise)
@@ -296,7 +319,7 @@ internal static class LauncherRedesignTests
                     // Pump only the test dispatcher until async UI checks finish.
                     while (!task.IsCompleted)
                     {
-                        dispatcher.RunJobs();
+                        FlushDispatcher();
                         Thread.Sleep(5);
                     }
                     task.GetAwaiter().GetResult();
@@ -306,7 +329,7 @@ internal static class LauncherRedesignTests
                     try
                     {
                         while (windows.TryPop(out var window)) window.Close();
-                        dispatcher.RunJobs();
+                        FlushDispatcher();
                     }
                     finally { dispatcher.InvokeShutdown(); }
                 }
@@ -475,7 +498,7 @@ internal static class LauncherRedesignTests
             () => finalCloseInvoked = true);
         while (!closeTask.IsCompleted)
         {
-            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            FlushDispatcher();
             Thread.Sleep(5);
         }
         await closeTask;
