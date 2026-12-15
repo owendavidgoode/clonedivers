@@ -24,7 +24,7 @@ For a new installation, run `Clonedivers.exe`, pick your mode (**Regular**, **Cl
 1. **Step 1 · Preflight Check**: confirms Steam is signed in and at least **70 GB (`70 GiB`)** is free on your chosen local folder outside OneDrive and Steam (for example `D:\HellForge`).
 2. **Step 2 · Forge & Game Copy**: downloads and verifies the official HellForge installer and copies build `25480438` from Steam or downloads it via the in-app **Steam Mobile QR** flow (with **Official setup (fallback)** available). Steam sign-in and Windows UAC prompts remain player actions.
 3. **Step 3 · Guided Steam Account Sync (or Play Now, Sync Later)**: guides your one-way HD2 → Forge account capture so your real Warbonds, unlocks, and XP copy locally (or choose **Play Now, Sync Later** to start immediately on HellForge `0.5`'s built-in `live-like` starter profile and sync your Warbonds later from Home or Settings). Leave *Apply import* and *auto-apply* off — Clonedivers imports the sealed capture automatically as soon as Helldivers 2 and HellForge close. *(Never share account captures, seal keys, profiles, or import receipts.)*
-4. **Step 4 · Pack Download & Ready**: downloads and verifies the `build25480438-r22` gameplay preset (`19` archives, ~`9.00 MB`, Squad Match Code `r22-269a`) and your selected Star Wars pack (`Clonedivers 2026.12.10-r30` or `EmpireDivers 2026.12.10-r59`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
+4. **Step 4 · Pack Download & Ready**: downloads and verifies the `build25480438-r23` gameplay preset (`19` archives, ~`9.15 MB`, Squad Match Code `r23-b02a`) and your selected Star Wars pack (`Clonedivers 2026.12.13-r47` or `EmpireDivers 2026.12.13-r65`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
 
 An existing HellForge `0.4.0-beta` or `0.3.0-beta` installation offers **Upgrade HellForge**, snapshotting
 profile/settings and preserving your enabled mod list (`importDone: true`) across the supported `--unpack` upgrade with automatic
@@ -45,11 +45,11 @@ installations can be chosen with **Locate** and are never silently replaced.
 
 ## First Forge Setup
 
-**Set up selected mode** installs the pinned **`build25480438-r22`** catalog (`9` required
+**Set up selected mode** installs the pinned **`build25480438-r23`** catalog (`9` required
 gameplay/author archives + `10` optional SDK-16/20 defaults enabled once on fresh setup, zero
-`hf-mod.com` URLs; ~`9.00 MB`, `22` load-order entries, Squad Match Code `r22-269a`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
-pack (`23` active mods in Clones/Empire, `22` in Regular). Both **Clones (`2026.12.10-r30`)**
-and **Empire (`2026.12.10-r59`)** provide all **5 texture tiers**, **3 Enemy Skins** (`All CIS
+`hf-mod.com` URLs; ~`9.15 MB`, `22` load-order entries, Squad Match Code `r23-b02a`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
+pack (`23` active mods in Clones/Empire, `22` in Regular). Both **Clones (`2026.12.13-r47`)**
+and **Empire (`2026.12.13-r65`)** provide all **5 texture tiers**, **3 Enemy Skins** (`All CIS
 Droids`, `Mixed Bots + CIS Droids` default, `Native Automatons`), and **3-way Covenant + Squids**
 (`Mixed Covenant + Squids` default, `All Covenant`, `Native Squids`), plus **Delta Squad** (ON by default) in
 Clones, **Galactic War** campaign selection (`HellForge War` default, `All Planets Open`, `Live Mirror`, `Custom`), and host-driven
@@ -64,12 +64,14 @@ host mod sharing `OFF` so every squad member runs their own verified setup.
 
 ### Upgrading from 2.3.5
 
-Run **Set up selected mode** before playing. This refreshes the sound banks and streams for the current appearance and updates six companions. Enabled older Chaos versions and damaged current installs require repair. An explicit opt-out remains in effect. Players using the default gameplay set should see `r22-269a`. Everyone in a squad needs the same enabled gameplay mods.
+Run **Set up selected mode** before playing. This refreshes the sound banks, streams and pack deltas for your selected mode (`Clonedivers 2026.12.13-r47` or `EmpireDivers 2026.12.13-r65`) and updates the 13 project-maintained companions in `build25480438-r23`. Enabled defaults from `2.3.5` (`r21`) and earlier `2.4.0` candidates upgrade automatically while explicit opt-outs stay disabled. Players using the default gameplay set should see Squad Match Code `r23-b02a`. Everyone in a squad must run matching enabled gameplay mods.
 
-- Chaos Invasions `0.5.53` queues ground reinforcements for transports, breaches or factories. A missing source can delay a wave.
-- Faster Corpse Cleanup `1.0.6-clonedivers.10` respects the host toggle. New defaults are 15 seconds in standard play and 20 seconds in active theater mode. The reader recognizes the old automatic zero-delay and turbo combination. Existing custom standard delays remain in effect.
-- Walker Writer `0.2.8`, Camera Pullback `0.1.8` and Walker HUD `0.1.5` coordinate the wider walker view and correct joint and effect alignment.
-- Clean Exit `0.3.0` handles task pool exhaustion and records a diagnostic sample on prolonged stalls. Further multiplayer testing is needed for the reported join and exit failures.
+- **Chaos Invasions `0.5.92`** grounds promoted Bug virtual-march breaches onto playable terrain, preserves exact Warp Ship passenger archetype checks, expires completed cargo windows across solo respawn grace, and retires despawned same-mission `owned_alias` units on `DestroyEntity` while keeping prior-mission detached reservations intact.
+- **Heavy SEAF Presence `1.2.0-clonedivers.35`** yields slow landing terrain searches across frames, clears interrupted reservations across rapid mission exits, and retains over-budget (`>= 16.67 ms`) terrain diagnostics.
+- **Faster Corpse Cleanup `1.0.6-clonedivers.18`** bounds allocation and nested callback teardown while respecting the host cleanup toggle (`15 s` standard / `20 s` active theater default).
+- **Star Wars Per-Attack Air Wing `0.4.5` & CIS Fleet `0.3.10` (`Clones r47`)** add measured high-contrast air warning banners, dedicated Empire E-Web effect isolation (`Empire r65`), and bounded bridge camera arrival waits across FTL travel and mission returns.
+- **Empire AT-ST Writer `0.2.11`, Camera Pullback `0.1.11` & Titanfall Walker HUD `0.1.11`** align walker pilot offsets, pose owner validation, and per-rider HUD isolation.
+- **Clean Exit `0.3.2` & Launcher `2.4.0`** recover transiently locked `result.json` session files without false crash triage, isolate rapid-relaunch memory tracking, and harden keyboard/high-DPI overlays. Multi-PC co-op and native Linux/Proton gameplay still require live human verification.
 
 ## Steam Cleanup and Recovery
 

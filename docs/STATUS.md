@@ -1,10 +1,8 @@
 # Clonedivers Release and Project Status
 
-## December 11, 2026 — 2.4.0 local release candidate
+## December 15, 2026 — 2.4.0 release candidate (`build25480438-r23`, `r23-b02a`)
 
-Windows and Linux builds use gameplay catalog `build25480438-r22` and default Squad Match Code `r22-269a`. The six revised archives have local hashes. Clones `r30` and Empire `r59` include the audio repairs. The public channels still serve 2.3.5.
-
-See the [qualification record](maintenance/2026-12-11-r22-d12-qualification.md) for live Windows D12 results, installer recovery, package checks and remaining risks. [Windows release notes](releases/v2.4.0.md) and [Linux release notes](releases/linux-v2.4.0.md) cover the upgrade.
+Windows `2.4.0` ([notes](releases/v2.4.0.md)) and Linux Forge `2.4.0` prerelease ([notes](releases/linux-v2.4.0.md)) pair shared gameplay catalog `build25480438-r23` (`19` artifacts, `22` load-order entries, `9,154,500` B, default Squad Match Code **`r23-b02a`**) with **Clonedivers `2026.12.13-r47`** and **EmpireDivers `2026.12.13-r65`** on **HellForge `0.5.0-beta` / engine `0.1.58` / SDK `20` / game `25480438`**. All `13` updated project-maintained mod archives (`chaos-invasions 0.5.92`, `heavy-seaf-presence 1.2.0-clonedivers.35`, `faster-corpse-cleanup 1.0.6-clonedivers.18`, `empire-tie-switch 0.4.5`, `empire-atst-writer 0.2.11`, `empire-camera-pullback 0.1.11`, `titanfall-walker-hud 0.1.11`, `lego-compact-leaf-writer 0.2.12`, `empire-lego-yoda 0.2.8`, `dedicated-melee-slot 1.5.2-clonedivers.15`, `starwars-localization 0.2.17`, `vpm-compat 0.2.1-clonedivers.5`, `clean-exit 0.3.2`) and `cis-fleet 0.3.10` (`Clones r47`) passed deterministic duplicate offline builds, `704/704` `forge-lab` checks, `9,000/9,000` paired population simulations, `299/299` isolated-desktop `100%`/`150%`/`200%` DPI UI checks, `28/28` `2.3.5` upgrade/fault/rollback/reopen phases, and independent `claude-opus-4-6` code reviews (`PASS`). Twelve solo Windows Direct3D sessions (`34` missions, `0` crashes, `12/12` code-`0` exits) verified `r23-4b23` (`chaos-invasions 0.5.91`, Clones `r47`, Empire `r65`) live in-game; `0.5.92` (`DestroyEntity` retirement for despawned same-mission `owned_alias` units) is verified by unit tests, duplicate builds, and `9,000`-case simulation. Multi-PC human co-op and native Linux/Proton runtime remain open for live human verification. The public update feeds remain on `2.3.5` until release assets are uploaded and feeds are activated.
 
 ## December 9, 2026 — Windows 2.3.5 and Linux 2.3.5 published (unified versioning, gameplay r21)
 
