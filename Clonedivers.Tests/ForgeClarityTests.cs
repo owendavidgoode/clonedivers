@@ -189,7 +189,7 @@ static class ForgeClarityTests
         var openWarbonds = HellForgeForm.OpenWarbondsAction; var ensureAccount = HellForgeForm.EnsureAccountAction;
         var showPrompt = HellForgeForm.ShowPrompt; var capture = HellForgeForm.CaptureBlockCheck;
         var context = SynchronizationContext.Current;
-        Game.IsRunningCheck = () => false; HellForgeForm.SteamReadyCheck = () => true; HellForgeForm.CaptureBlockCheck = () => null;
+        Game.IsRunningCheck = () => false; HellForgeForm.SteamReadyCheck = () => true; HellForgeForm.ReviewUser = () => "fixture-a"; HellForgeForm.CaptureBlockCheck = () => null;
         try
         {
             Instructions(check);
@@ -648,6 +648,7 @@ static class ForgeClarityTests
         SynchronizationContext.SetSynchronizationContext(null);
         HellForgeWarbonds.AnyProcessNamed = _ => false;
         HellForgeForm.SteamReadyCheck = () => true;
+        HellForgeForm.ReviewUser = () => "fixture-a";
         HellForgeForm.CaptureBlockCheck = () => null;
         var root = CreateForgeRoot(Path.Combine(area, "forge-async-flows"));
         SeedWarbondFixture(root, createReceipt: false);

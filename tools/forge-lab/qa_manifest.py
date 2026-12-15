@@ -49,8 +49,11 @@ def digest(value: Any) -> str:
 
 
 def sha(path: Path) -> str:
+    h = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        while chunk := stream.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def checked(root: Path, name: str) -> Path:
