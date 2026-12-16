@@ -281,7 +281,7 @@ static void LoadHostOptions(int is_poll)
     int wc = (ho.seaf_wave_ceiling > 0) ? ho.seaf_wave_ceiling : (cw ? HEAVY_MAX_BOT_SAFE_SEAF_CEILING : 24);
     if (wc > HEAVY_MAX_BOT_SAFE_SEAF_CEILING) wc = HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
     HeavyApplyHostMode(eff_seaf, &c, &sup, &iv, &sq, &ex);
-    int tank = (g_session_edit_mask & MENU_EDIT_TANK_HUNTERS) ? g_tank_hunters : sup;
+    int tank = (g_session_edit_mask & MENU_EDIT_TANK_HUNTERS) ? g_tank_hunters : ((c || sup) ? 1 : 0);
     if (c != g_constant || sup != g_support_squads || tank != g_tank_hunters || iv != g_interval || sq != g_squads ||
         ex != g_extra_squads || wc != g_wave_ceiling || cw != g_clone_wars) {
         g_constant = c;

@@ -2642,6 +2642,18 @@ int main(int argc, char** argv)
           OptionsSquadsPerWave() == 2 && OptionsWaveIntervalMs() == 24000 &&
           OptionsWaveCeiling() == 48 && OptionsExtraSquads() == 0 && SquadStep() == 0,
           "clone-wars preset configures 24s 2-squad native 116u Clone Trooper drops with GwNav-safe ceiling=48 and extra_squads=0");
+    {
+        unsigned saved_mask = g_session_edit_mask;
+        g_session_edit_mask = 0u;
+        CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"fasterCorpseCleanup\":true,\"seafWaveCeiling\":200}", t0 + 910000000ULL),
+              "reload clone-wars without session opt-out");
+        OptionsMenuPoll(1.5f);
+        CHECK(OptionsTankHunters() == 1 && g_bridge_vals[2] == 1,
+              "clone-wars enables Tank Hunter heavy targeting by default for native 116u Tank Hunter drops");
+        g_session_edit_mask = saved_mask;
+        g_tank_hunters = 0;
+        BridgeWrite();
+    }
 
     /* Verify HeavyHasEntityHeadroom (<1,024 GwNav::Bot governor: <= 510 walking AI & <= 590 live EM) fails closed on read errors */
     memset(g_factory_obj + 0xF32F18u, 0, 2048u * 24u);

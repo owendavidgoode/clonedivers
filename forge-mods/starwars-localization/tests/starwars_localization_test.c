@@ -333,8 +333,8 @@ static void TestCaptionMarkers(void) {
             ++entries;
             segments += n;
         }
-        CHECK(entries == (empire ? 41 : 21), "timed dialogue entry coverage");
-        CHECK(segments == (empire ? 75 : 27), "complete caption segment coverage");
+        CHECK(entries == (empire ? 95 : 76), "timed dialogue entry coverage");
+        CHECK(segments == (empire ? 138 : 91), "complete caption segment coverage");
     }
 }
 
@@ -575,7 +575,8 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
         {0x1C7F8AEBu, 1, "{0.00->0.56}Commander.{1.19->2.37}Hail Imperial order."},
         {0x231970D9u, 1, "{0.01->3.14}Price of Imperial order! Keep the change!"},
         {0x261E3F03u, 1, "{0.00->1.53}All in good fun, eh, Commander?"},
-        {0x2E5068ADu, 1, "{0.28->2.91}By the Emperor, a Commander!"},
+        {0x1A4FEBBDu, 2, "{0.06->3.05}By the Emperor, here we go again..."},
+        {0x2E5068ADu, 2, "{0.28->2.91}By the Emperor, a Commander!"},
         {0x69288F98u, 1, "{0.00->1.95}All in good fun, eh, Commander?"},
         {0x77FD28A1u, 1, "{0.00->3.11}What the--?! They took out a Commander!"},
         {0x961EC6D6u, 1, "{0.00->1.70}Great shot, Commander!"},
@@ -610,7 +611,10 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
     };
     for (size_t i = 0; i < sizeof lines / sizeof lines[0]; ++i) {
         const char* text = SwLocLookup(table, lines[i].id);
-        if (lines[i].empire == empire) {
+        if (lines[i].empire == 2) {
+            const char* want = empire ? lines[i].caption : (lines[i].id == 0x1A4FEBBDu ? "{0.06->3.05}Stars above, here we go again..." : "{0.28->2.91}Stars above - a Clone Trooper!");
+            CHECK(text && !strcmp(text, want), "both modes replace Sweet Liberty / Democracy Above exclamations");
+        } else if (lines[i].empire == empire) {
             CHECK(text && !strcmp(text, lines[i].caption), "complete current speech caption and markers");
         } else {
             CHECK(!text, "other mode keeps its own dialogue");

@@ -10060,6 +10060,8 @@ static void RefreshActivePackMode(int is_poll)
 
     CdActiveMode eff = (g_detected_mods_mode != CD_MODE_AUTO) ? g_detected_mods_mode : g_host_opts.active_mode;
     InterlockedExchange(&g_empire_mode_active, (eff == CD_MODE_EMPIRE) ? 1L : 0L);
+    InterlockedExchange(&g_air_notice_theme_mode,
+                        (eff == CD_MODE_EMPIRE) ? 2L : ((eff == CD_MODE_CLONES) ? 1L : 0L));
 }
 
 static void LoadHostOptions(int is_poll)
@@ -11461,6 +11463,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     g_hellforge_mods_mtime = 0ULL;
     g_detected_mods_mode = CD_MODE_AUTO;
     InterlockedExchange(&g_empire_mode_active, 0L);
+    InterlockedExchange(&g_air_notice_theme_mode, 0L);
     g_published_bridge_mtime = 0ULL;
     g_published_bridge_text[0] = 0;
     g_last_bridge_seen_mtime = 0ULL;
