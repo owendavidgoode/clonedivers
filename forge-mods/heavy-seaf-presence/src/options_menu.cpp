@@ -21,6 +21,7 @@ static HfMod* g_self;
 static int g_constant = 0;
 static int g_support_squads = 0;
 static int g_tank_hunters = 0;
+static int g_smarter_seaf = 1;
 static int g_interval = 120;
 static int g_squads = 1;
 static int g_extra_squads = 0;
@@ -87,8 +88,8 @@ static void Save(void)
     snprintf(path, sizeof path, "%s\\options.ini", folder);
     file = fopen(path, "w");
     if (file == NULL) return;
-    fprintf(file, "constant=%d\nsupport_squads=%d\ntank_hunters=%d\ninterval_seconds=%d\nsquads_per_wave=%d\n",
-        g_constant ? 1 : 0, g_support_squads ? 1 : 0, g_tank_hunters ? 1 : 0, g_interval, g_squads);
+    fprintf(file, "constant=%d\nsupport_squads=%d\ntank_hunters=%d\ninterval_seconds=%d\nsquads_per_wave=%d\nsmarter_seaf=%d\n",
+        g_constant ? 1 : 0, g_support_squads ? 1 : 0, g_tank_hunters ? 1 : 0, g_interval, g_squads, g_smarter_seaf);
     fclose(file);
 }
 
@@ -101,6 +102,7 @@ static void Load(void)
     g_constant = 0;
     g_support_squads = 0;
     g_tank_hunters = 0;
+    g_smarter_seaf = 1;
     g_interval = 120;
     g_squads = 1;
     g_extra_squads = 0;
@@ -119,6 +121,8 @@ static void Load(void)
         else if (strncmp(line, "constant=0", 10) == 0) g_constant = 0;
         else if (strncmp(line, "support_squads=1", 16) == 0) g_support_squads = 1;
         else if (strncmp(line, "support_squads=0", 16) == 0) g_support_squads = 0;
+        else if (strncmp(line, "smarter_seaf=1", 14) == 0) g_smarter_seaf = 1;
+        else if (strncmp(line, "smarter_seaf=0", 14) == 0) g_smarter_seaf = 0;
         else if (strncmp(line, "tank_hunters=1", 14) == 0) g_tank_hunters = 1;
         else if (strncmp(line, "tank_hunters=0", 14) == 0) g_tank_hunters = 0;
         else if (strncmp(line, "interval_seconds=", 17) == 0) {
@@ -189,8 +193,8 @@ static void BridgeWrite(void)
     g_bridge_vals_valid = 1;
     if (g_bridge_path[0] == 0) return;
     snprintf(g_bridge_seen, sizeof g_bridge_seen,
-        "constant=%d\nsupport_squads=%d\ntank_hunters=%d\ninterval_seconds=%d\nsquads_per_wave=%d\n",
-        g_constant ? 1 : 0, g_support_squads ? 1 : 0, g_tank_hunters ? 1 : 0, g_interval, g_squads);
+        "constant=%d\nsupport_squads=%d\ntank_hunters=%d\ninterval_seconds=%d\nsquads_per_wave=%d\nsmarter_seaf=%d\n",
+        g_constant ? 1 : 0, g_support_squads ? 1 : 0, g_tank_hunters ? 1 : 0, g_interval, g_squads, g_smarter_seaf);
     file = fopen(g_bridge_path, "wb");
     if (file == NULL) return;
     fputs(g_bridge_seen, file);
@@ -203,10 +207,11 @@ static void Apply(int which, int on, const char* from);
 static void BridgePoll(void)
 {
     FILE* file;
-    char text[192];
+    char text[sizeof g_bridge_seen];
     size_t n;
     int constant, support, tank, interval, squads;
     int prev[5];
+    int smart = g_smarter_seaf;
     if (g_bridge_path[0] == 0) return;
     file = fopen(g_bridge_path, "rb");
     if (file == NULL) return;
@@ -215,8 +220,8 @@ static void BridgePoll(void)
     text[n] = 0;
     if (n == 0 || strcmp(text, g_bridge_seen) == 0) return;
     if (sscanf(text,
-            "constant=%d\nsupport_squads=%d\ntank_hunters=%d\ninterval_seconds=%d\nsquads_per_wave=%d",
-            &constant, &support, &tank, &interval, &squads) != 5)
+            "constant=%d\nsupport_squads=%d\ntank_hunters=%d\ninterval_seconds=%d\nsquads_per_wave=%d\nsmarter_seaf=%d",
+            &constant, &support, &tank, &interval, &squads, &smart) < 5)
         return;
     if (g_bridge_vals_valid) {
         memcpy(prev, g_bridge_vals, sizeof prev);
@@ -245,6 +250,7 @@ static void BridgePoll(void)
     Apply(0, constant, "MODS page");
     Apply(1, support, "MODS page");
     Apply(2, tank, "MODS page");
+    Apply(5, smart != 0, "MODS page");
     g_bridge_vals[0] = g_constant ? 1 : 0;
     g_bridge_vals[1] = g_support_squads ? 1 : 0;
     g_bridge_vals[2] = g_tank_hunters ? 1 : 0;
@@ -310,13 +316,20 @@ static void ApplyNumber(int which, int value, const char* from)
 
 static void Apply(int which, int on, const char* from)
 {
+    if (which == 5) {
+        if (on == g_smarter_seaf) return;
+        g_smarter_seaf = on;
+        Save();
+        g_hf->log(g_self, "Smarter SEAF %s (%s)", on ? "on" : "off", from);
+        return;
+    }
     if (which == 2) {
         if (on == g_tank_hunters) return;
         g_tank_hunters = on ? 1 : 0;
         Save();
         g_hf->log(g_self, "Tank Hunter heavy targeting %s (%s). %s",
             g_tank_hunters ? "on" : "off", from,
-            g_tank_hunters ? "Steering is not active on this build yet: the switch changes nothing."
+            g_tank_hunters ? "Tank Hunter squads prioritize visible heavy targets."
                            : "Tank Hunter squads target like any other SEAF squad.");
         return;
     }
@@ -324,9 +337,9 @@ static void Apply(int which, int on, const char* from)
         if (on == g_support_squads) return;
         g_support_squads = on ? 1 : 0;
         Save();
-        g_hf->log(g_self, "SEAF Squad Stratagems wave pool %s (%s). %s",
+        g_hf->log(g_self, "Custom SEAF wave pool %s (%s). %s",
             g_support_squads ? "on" : "off", from,
-            g_support_squads ? "When its mod is loaded, the next wave can call one of its four squads."
+            g_support_squads ? "The next wave can call any bundled squad."
                              : "Waves use the game's own SEAF drop; its roster already carries the stealth, riot and tank squads.");
         return;
     }
@@ -424,7 +437,7 @@ static int OnChange(umm_callback* callback, int argc, umm_value* argv, umm_arena
     (void)flags;
     if (argc < 1) return 0;
     g_session_edit_mtime = MenuNowFileTime100ns();
-    if (row >= 3) {
+    if (row == 3 || row == 4) {
         int v;
         if (argv[0].type != UMM_NUM) return 0;
         v = (int)(argv[0].u.n + 0.5);
@@ -438,12 +451,13 @@ static int OnChange(umm_callback* callback, int argc, umm_value* argv, umm_arena
     return 0;
 }
 
-static umm_callback g_callback[5] = {
+static umm_callback g_callback[6] = {
     { sizeof(umm_callback), 0, OnChange, Keep, Drop, &g_owner, 0 },
     { sizeof(umm_callback), 0, OnChange, Keep, Drop, &g_owner, 1 },
     { sizeof(umm_callback), 0, OnChange, Keep, Drop, &g_owner, 2 },
     { sizeof(umm_callback), 0, OnChange, Keep, Drop, &g_owner, 3 },
     { sizeof(umm_callback), 0, OnChange, Keep, Drop, &g_owner, 4 },
+    { sizeof(umm_callback), 0, OnChange, Keep, Drop, &g_owner, 5 },
 };
 
 static int Call(const umm_value* fn, int argc, umm_value* argv, Arena* out, umm_value* rets)
@@ -463,17 +477,18 @@ static int Register(const umm_api* api)
     const umm_value* get;
     const umm_value* set_fn;
     const umm_value* on_change;
-    static const char* ids[5] = { "constant_drops", "support_squads", "tank_hunters", "interval_seconds", "squads_per_wave" };
-    static const char* labels[5] = { "CONSTANT DROPS", "SEAF SQUAD STRATAGEMS IN WAVES", "TANK HUNTER SQUADS GO FOR HEAVIES", "SECONDS BETWEEN WAVES", "SQUADS PER WAVE" };
-    static const char* descriptions[5] = {
+    static const char* ids[6] = { "constant_drops", "support_squads", "tank_hunters", "interval_seconds", "squads_per_wave", "smarter_seaf" };
+    static const char* labels[6] = { "CONSTANT DROPS", "CUSTOM SEAF SQUADS IN WAVES", "TANK HUNTER SQUADS GO FOR HEAVIES", "SECONDS BETWEEN WAVES", "SQUADS PER WAVE", "SMARTER SEAF" };
+    static const char* descriptions[6] = {
         "On: automatic SEAF waves land after mission ground entry (+15s grace) and again every interval_seconds while fewer than 24 SEAF are alive. Off (default): SEAF lands from native modifier patrols and SEAF Reinforcement.",
-        "Requires SEAF Squad Stratagems. On: every squad in a wave is randomly Patrol, Stealth, Riot Control or Tank Hunter when that mod is loaded. Off: waves use the game's regular SEAF squad.",
-        "Not active yet on this build: the squad's AI record is not found, so this switch currently changes nothing. Kept off until that is fixed.",
+        "On: waves select from bundled Patrol, Stealth, Riot Control and Tank Hunter squads. Off: waves use the game's regular SEAF squad.",
+        "Prioritize heavy armor for Tank Hunter squads even with Smarter SEAF off.",
         "Time between automatic waves, 10 to 900 seconds. A new value applies from the next wave; no restart. Constant drops off makes this moot.",
-        "Squads in each automatic wave, 1 to 3. Each squad is a full Pelican landing, so fewer squads per wave means shorter hitches."
+        "Squads in each automatic wave, 1 to 3. Each squad is a full Pelican landing, so fewer squads per wave means shorter hitches.",
+        "Host or solo. Check friendly lines of fire and prefer visible, vulnerable and pinged targets."
     };
-    static const int defaults[5] = { 0, 0, 0, 120, 1 };
-    static int row_ready[5];
+    static const int defaults[6] = { 0, 0, 0, 120, 1, 1 };
+    static int row_ready[6];
     umm_pair pairs[9];
     umm_table spec;
     umm_value args[2];
@@ -498,7 +513,7 @@ static int Register(const umm_api* api)
         return 0;
     }
 
-    for (row = 0; row < 5; row++) {
+    for (row = 0; row < 6; row++) {
         if (row_ready[row]) continue;
         pairs[0].key = Str("mod");
         pairs[0].value = Str(MOD_NAME);
@@ -509,7 +524,7 @@ static int Register(const umm_api* api)
         pairs[3].key = Str("description");
         pairs[3].value = Str(descriptions[row]);
         pairs[4].key = Str("type");
-        if (row < 3) {
+        if (row < 3 || row == 5) {
             pairs[4].value = Str("toggle");
             pairs[5].key = Str("default");
             pairs[5].value = Bool(defaults[row]);
@@ -560,9 +575,9 @@ static int Register(const umm_api* api)
 
         if (g_host_opts_loaded && set_fn != NULL) {
             int cur_val = (row == 0) ? g_constant : (row == 1) ? g_support_squads :
-                          (row == 2) ? g_tank_hunters : (row == 3) ? g_interval : g_squads;
+                          (row == 2) ? g_tank_hunters : (row == 3) ? g_interval : (row == 4) ? g_squads : g_smarter_seaf;
             args[0] = Str(ids[row]);
-            args[1] = (row < 3) ? Bool(cur_val) : Num(cur_val);
+            args[1] = ((row < 3 || row == 5)) ? Bool(cur_val) : Num(cur_val);
             ArenaInit(&out);
             (void)Call(set_fn, 2, args, &out, rets);
             ArenaFree(&out);
@@ -570,8 +585,8 @@ static int Register(const umm_api* api)
             args[0] = Str(ids[row]);
             ArenaInit(&out);
             count = Call(get, 1, args, &out, rets);
-            if (count >= 1 && row < 3 && rets[0].type == UMM_BOOL) Apply(row, rets[0].u.b != 0, "MODS page");
-            else if (count >= 1 && row >= 3 && rets[0].type == UMM_NUM) ApplyNumber(row, (int)(rets[0].u.n + 0.5), "MODS page");
+            if (count >= 1 && (row < 3 || row == 5) && rets[0].type == UMM_BOOL) Apply(row, rets[0].u.b != 0, "MODS page");
+            else if (count >= 1 && (row == 3 || row == 4) && rets[0].type == UMM_NUM) ApplyNumber(row, (int)(rets[0].u.n + 0.5), "MODS page");
             g_ini_constant = g_constant;
             g_ini_support_squads = g_support_squads;
             g_ini_interval = g_interval;
@@ -581,7 +596,7 @@ static int Register(const umm_api* api)
         row_ready[row] = 1;
     }
     ArenaFree(&snap);
-    g_hf->log(g_self, "MODS page rows 5 of 5 ready (Universal Mod Menu %s)", api->build != NULL ? api->build : "");
+    g_hf->log(g_self, "MODS page rows 6 of 6 ready (Universal Mod Menu %s)", api->build != NULL ? api->build : "");
     return 1;
 }
 
@@ -607,7 +622,7 @@ void OptionsMenuStart(const HfApi* api, HfMod* mod)
     }
     BridgeLocate();
     BridgeWrite();
-    g_hf->log(mod, "Constant drops %s (every %d s, %d squads per wave, extra_squads=%d); SEAF Squad Stratagems pool %s; Tank Hunter heavy targeting %s.",
+    g_hf->log(mod, "Constant drops %s (every %d s, %d squads per wave, extra_squads=%d); Custom SEAF pool %s; Tank Hunter heavy targeting %s.",
         g_constant ? "on" : "off", g_interval, g_squads, g_extra_squads,
         g_support_squads ? "on" : "off", g_tank_hunters ? "on" : "off");
 }
@@ -626,8 +641,8 @@ void OptionsMenuPoll(float dt)
     api = umm_api_find();
     if (api == NULL) {
         if (++misses == 8)
-            g_hf->log(g_self, "Universal Mod Menu not found. Using Lua bridge + clonedivers-host-options.json: constant=%d, support_squads=%d, tank_hunters=%d, interval_seconds=%d, squads_per_wave=%d.",
-                g_constant ? 1 : 0, g_support_squads ? 1 : 0, g_tank_hunters ? 1 : 0, g_interval, g_squads);
+            g_hf->log(g_self, "Universal Mod Menu not found. Using Lua bridge + clonedivers-host-options.json: constant=%d, support_squads=%d, tank_hunters=%d, interval_seconds=%d, squads_per_wave=%d, smarter_seaf=%d.",
+                g_constant ? 1 : 0, g_support_squads ? 1 : 0, g_tank_hunters ? 1 : 0, g_interval, g_squads, g_smarter_seaf);
         return;
     }
     g_registered = Register(api);
@@ -642,6 +657,8 @@ int OptionsSupportSquads(void)
 {
     return g_support_squads;
 }
+
+int OptionsSmarterSeaf(void) { return g_smarter_seaf; }
 
 int OptionsTankHunters(void)
 {

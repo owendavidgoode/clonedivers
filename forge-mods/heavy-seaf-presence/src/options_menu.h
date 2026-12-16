@@ -9,6 +9,7 @@ void OptionsMenuStart(const HfApi* api, HfMod* mod);
 void OptionsMenuPoll(float dt);
 int OptionsConstant(void);
 int OptionsSupportSquads(void);
+int OptionsSmarterSeaf(void);
 int OptionsTankHunters(void);
 int OptionsWaveIntervalMs(void);
 int OptionsSquadsPerWave(void);

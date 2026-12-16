@@ -1,8 +1,6 @@
 /* Embedded squad delivery/loadout implementation for Heavy SEAF Presence.
- * Source pack: SEAF Squad Stratagems 0.1.7, provided by the user. When that mod
- * is installed its four squad stratagems are dispatched through this copy, and
- * the squad pool adds its compositions to the game's SEAF roster; without it,
- * neither happens. */
+ * Source pack: SEAF Squad Stratagems 0.1.7, provided by the user. Optional external
+ * beacon registrations can still dispatch through this copy. */
 #include "hellforge_mod.h"
 #include "hellforge_content.h"
 #include "../tm_tick.h"
@@ -11,12 +9,10 @@
 #include "equipment.h"
 #include "delivery.h"
 #include "maintenance.h"
-#include "hunters.h"
 #include "mission_lifetime.h"
 #include "assets.h"
 #include <deque>
 #include <set>
-extern "C" int heavy_seaf_support_loaded(void);
 namespace seaf {
 struct Squad {const char *key,*title,*description,*code,*icon;const Loadout* roster;uint32_t type{};uint64_t shuttle{};};
 static Squad squads[]={
@@ -141,12 +137,11 @@ static void Tick(HfMod*,float dt,void*){
   if(!active)pending_calls.clear(); // an accepted exit already discarded older calls
   jobs.clear();soldiers.clear();live_troops.clear();arrivals.clear();clear_deliveries();
   live_check=0;
-  reset_squad_buffers(retired,now==HF_STATE_MISSION);
+  reset_squad_buffers(retired);
  }
  state=now;was_host=active;
  if(deliveries_retired||!prepared||failed||!std::isfinite(dt)||dt<0)return;
  if(now!=HF_STATE_SHIP&&now!=HF_STATE_MISSION)return;
- if(!heavy_seaf_support_loaded())return;
  if(!assets_ready){asset_elapsed+=dt;asset_wait-=dt;if(asset_wait>0)return;asset_wait=.5f;
   try {bool resident=true;auto load=[&](uint64_t p){auto status=load_squad_package(p);if(status==0||(status!=HF_PACKAGE_RESIDENT&&asset_elapsed>90)){char message[128];snprintf(message,sizeof message,"package %016llx %s",(unsigned long long)p,status==0?"request refused":"loading timed out");throw std::runtime_error(message);}resident&=status==HF_PACKAGE_RESIDENT;};load(patrol_package);for(auto p:asset_packages)load(p);if(resident)population();assets_ready=resident;if(resident)api->log(mod,"SQUADS_READY: all four squads available");}
   catch(const std::exception& e){failed=true;api->log(mod,"SQUAD_ASSETS_REFUSED: %s",e.what());}return;
@@ -175,9 +170,8 @@ static void Tick(HfMod*,float dt,void*){
  if(done)jobs.erase(jobs.begin()+n);else ++n;
  }
  if(deliveries_retired)return;
- hunters::frame(dt);
  static unsigned soldier_slice=0;unsigned sbucket=(++soldier_slice)&3u;bool sslice=dt<0.20f;float sdt=sslice?(dt*4.0f):dt;
- for(size_t n=0;n<soldiers.size();){if(deliveries_retired)return;if(sslice&&((n&3u)!=sbucket)){++n;continue;}try{maintain(soldiers[n],sdt);if(deliveries_retired)return;if(soldiers[n].squad==3&&OptionsTankHunters())hunters::maintain(soldiers[n],sdt);++n;}catch(const std::exception& e){api->log(mod,"SOLDIER_MAINTENANCE_STOPPED: %u: %s",soldiers[n].identity.id,e.what());if(deliveries_retired)return;hunters::forget(soldiers[n].identity.id);soldiers.erase(soldiers.begin()+n);}}
+ for(size_t n=0;n<soldiers.size();){if(deliveries_retired)return;if(sslice&&((n&3u)!=sbucket)){++n;continue;}try{maintain(soldiers[n],sdt);if(deliveries_retired)return;++n;}catch(const std::exception& e){api->log(mod,"SOLDIER_MAINTENANCE_STOPPED: %u: %s",soldiers[n].identity.id,e.what());if(deliveries_retired)return;soldiers.erase(soldiers.begin()+n);}}
  if(deliveries_retired)return;
  live_check-=dt;if(live_check<=0){prune_live();live_check=1.0f;}
  DispatchCalls();
@@ -215,6 +209,12 @@ extern "C" int heavy_seaf_support_call(unsigned squad,unsigned type,const float*
 }
 
 extern "C" int heavy_seaf_squads_ready(void){return seaf::prepared&&!seaf::failed&&seaf::assets_ready;}
+extern "C" int heavy_delivery_role(uint32_t id) {
+    if (!seaf::deliveries_retired)
+        for (const auto& t : seaf::soldiers)
+            if (t.identity.id == id) return t.squad == 3 ? 2 : (t.squad ? 1 : 0);
+    return 0;
+}
 /* 1 for a shuttle, passenger or tracked trooper of a player-called delivery, so
  * the SEAF squad pool leaves it to this path. Game thread only. */
 extern "C" int heavy_seaf_squad_owned(uint32_t id){

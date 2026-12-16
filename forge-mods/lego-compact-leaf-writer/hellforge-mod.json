@@ -2,7 +2,7 @@
   "format": 1,
   "id": "clonedivers.lego-compact-leaf-writer",
   "name": "LEGO Compact Leaf Writer",
-  "version": "0.2.12",
+  "version": "0.2.13-experiment.1",
   "description": "Compact garment animation for both body types. Includes the local BFM-220 helmet fit on compact DP-11 armor and a restricted first-ship solo preview. Visual only. No automatic equipment changes.",
   "gameplay": false,
   "coop": "per-player",

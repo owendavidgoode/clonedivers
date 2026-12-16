@@ -1,15 +1,6 @@
-#define main inherited_observer_fixture_unused_main
-#include "attachment_test.c"
-#undef main
-static _Alignas(16) unsigned char retained[37][46400];
-static unsigned writerTestCalls;static uintptr_t expectedM,expectedP,expectedG;static uint32_t expectedCsr;
-static uint32_t WriterFakeNext(void *m,void *p,void *g){
- CHECK((uintptr_t)m==expectedM&&(uintptr_t)p==expectedP&&(uintptr_t)g!=expectedG&&g);
- CHECK(_mm_getcsr()==expectedCsr&&GetLastError()==0x2468);
- CHECK(U32((unsigned char*)g+16)>0&&U32((unsigned char*)g+16)==U32((unsigned char*)g+40));
- CHECK(U64((unsigned char*)g+24)!=U64((unsigned char*)g+48));writerTestCalls++;
- _mm_setcsr(0x5f81);SetLastError(0x13579);return 1234;
-}
+#define LEAF_MAIN inherited_leaf_fixture
+#include "leaf_integration_test.c"
+#undef LEAF_MAIN
 int main(int argc,char **argv){
  CHECK(argc==3);
  for(unsigned i=0;i<37;i++){char path[2048];snprintf(path,sizeof path,"%s/skin-invocation-%06u.bin",argv[1],i+1);FILE *f=fopen(path,"rb");CHECK(f&&fread(retained[i],1,46400,f)==46400&&fgetc(f)==EOF);fclose(f);}
@@ -21,32 +12,39 @@ int main(int argc,char **argv){
   for(unsigned j=1;j<5;j++){Put(descriptors[t][j],0x98,bases[t]+j-1,4);Put(meshes[t][j],0x30,bases[t]+j-1,4);}
  }
  gw_initialize(&writer,&invocationEnvelope,&shadowRig,engine,WriterCapture,NULL,WriterCompleted,NULL);
- writer.approved_next=(void*)WriterFakeNext;*se_next_slot(&invocationEnvelope)=(void*)WriterFakeNext;
+ FillSkins();writer.plan_capture=WriterPlan;writer.copy_sampler=SamplerCopy;
+ writer.approved_next=(void*)OuterNext;*se_next_slot(&invocationEnvelope)=(void*)OuterNext;
+ writer.leaf_next=writer.approved_leaf_next=(void*)LeafNext;
  wchar_t directory[1100];CHECK(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,argv[2],-1,directory,1100)>0);CHECK(InvocationDirectoryInit(directory));
  printLogs=1;PublishFixture();WriterTick(&mod,0,NULL);CHECK(writer.ready&&invocationWhitelistCount==28);
  /* Writer capture ignores ONLY old diagnostic lifetime/quota controls. */
  logicalTotal=READ_TOTAL_LIMIT;readTotal=READ_TOTAL_LIMIT;byteTotal=BYTE_TOTAL_LIMIT;armedAt=GetTickCount64()-ARM_MS-1;se_stop(&invocationEnvelope);
  for(unsigned i=0;i<37;i++){
   unsigned t=U32(retained[i]+28),ordinal=U32(retained[i]+32),count=nodeCounts[t];
+  SetActive(t,ordinal,1);
+  // Replay every retained sample independently of production per-route log quotas.
+  memset((void*)writerDiagnosticAttempts,0,sizeof writerDiagnosticAttempts);
+  memset((void*)writerDiagnosticRoutes,0,sizeof writerDiagnosticRoutes);
   memcpy(ivArrays[t][0]->bytes,retained[i]+256+1024,count*48);memcpy(ivArrays[t][1]->bytes,retained[i]+256+7168,count*48);
   memcpy(ivArrays[7][0]->bytes,retained[i]+256+13312,107*48);memcpy(ivArrays[7][1]->bytes,retained[i]+256+18448,107*48);
-  expectedM=meshes[t][ordinal]->address;expectedP=rw->address+0x318;expectedG=graphs[t]->address;expectedCsr=U32(retained[i]+108);
-  _mm_setcsr(expectedCsr);SetLastError(0x2468);
-  CHECK(gw_dispatch(&writer,(void*)expectedM,(void*)expectedP,(void*)expectedG,engine+0x258aab)==1234);
+  activeCsr=U32(retained[i]+108);
+  _mm_setcsr(activeCsr);SetLastError(0x2468);
+  CHECK(gw_dispatch(&writer,(void*)activeMesh,(void*)activePool,(void*)activeGraph,engine+0x258aab)==1234);
   CHECK(_mm_getcsr()==0x5f81&&GetLastError()==0x13579&&!writer.fatal);logsTick=0;CHECK(InvocationDrainOne(&mod));
  }
- CHECK(writer.corrected==37&&writerTestCalls==37&&shadowOk==37&&!shadowFail&&invocationMask==0x7f);
+ CHECK(writer.corrected==37&&outerCount==37&&leafOk==37&&shadowOk==37&&!shadowFail&&invocationMask==0x7f);
  /* Full diagnostic queue never occupies or suppresses a correction slot. */
  for(unsigned i=0;i<SE_SLOTS;i++)InterlockedExchange(&invocationEnvelope.slots[i].state,SE_WRITING);
- expectedM=meshes[4][1]->address;_mm_setcsr(expectedCsr);SetLastError(0x2468);
- CHECK(gw_dispatch(&writer,(void*)expectedM,(void*)expectedP,(void*)expectedG,engine+0x258aab)==1234);
+ SetActive(4,1,1); memset((void*)writerDiagnosticRoutes,0,sizeof writerDiagnosticRoutes);_mm_setcsr(activeCsr);SetLastError(0x2468);
+ CHECK(gw_dispatch(&writer,(void*)activeMesh,(void*)activePool,(void*)activeGraph,engine+0x258aab)==1234);
  CHECK(writer.corrected==38&&writerDiagnosticDropped==1&&!writer.failed);
  for(unsigned i=0;i<SE_SLOTS;i++)InterlockedExchange(&invocationEnvelope.slots[i].state,SE_FREE);
  /* Closing diagnostics waits for a producer already inside its admission. */
+ InterlockedExchange(&writer.diagnostics_closed,1);
  InterlockedExchange(&writerDiagnosticProducers,1);WriterTick(&mod,0,NULL);CHECK(!writerDiagnosticsDone);
  InterlockedExchange(&writerDiagnosticProducers,0);WriterTick(&mod,0,NULL);CHECK(writerDiagnosticsDone);
  InterlockedExchange(&writer.diagnostics_closed,1);WriterEnded(&mod,HF_EVENT_SESSION_END,NULL);
- for(unsigned i=0;i<70;i++){_mm_setcsr(expectedCsr);SetLastError(0x2468);CHECK(gw_dispatch(&writer,(void*)expectedM,(void*)expectedP,(void*)expectedG,engine+0x258aab)==1234);}
+ for(unsigned i=0;i<70;i++){_mm_setcsr(activeCsr);SetLastError(0x2468);CHECK(gw_dispatch(&writer,(void*)activeMesh,(void*)activePool,(void*)activeGraph,engine+0x258aab)==1234);}
  CHECK(writer.corrected==108&&!writer.failed&&!writer.fatal&&writer.teardown&&shadowRecords==37);
  /* Every admitted read position fails closed without stale payload/math. */
  se_record record={0};record.target=invocationEnvelope.targets[0];

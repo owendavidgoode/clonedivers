@@ -91,7 +91,8 @@ static uintptr_t b_mod_base(const char *n, size_t *sz) {
 }
 static const char *b_build(void) { return "25480438"; }
 static const char *b_mod_id(HfMod *m) { (void)m; return "clonedivers.lego-compact-leaf-writer"; }
-static const char *b_logs_dir(HfMod *m) { (void)m; return "D:\\ClaudeWork\\cache\\tmp\\lego-tier0-logs"; }
+static char bench_dir[MAX_PATH];
+static const char *b_logs_dir(HfMod *m) { (void)m; return bench_dir; }
 static const char *b_mod_folder(HfMod *m) { (void)m; return ""; }
 static uint32_t b_load_phase(HfMod *m) { (void)m; return HF_LOAD_BOOT; }
 static void b_log(HfMod *m, const char *fmt, ...) {
@@ -246,13 +247,14 @@ static int run_lego_case(const char *label, bench_mesh *foreign, void *pool, uin
 
 int main(void) {
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-    CreateDirectoryA("D:\\ClaudeWork\\cache\\tmp\\lego-tier0-logs", NULL);
+    DWORD len=GetCurrentDirectoryA(MAX_PATH,bench_dir);
+    if (!len || len>=MAX_PATH) return 2;
     LARGE_INTEGER freq;
     QueryPerformanceFrequency(&freq);
     g_qpf = (uint64_t)freq.QuadPart;
 
     g_eng = (uint8_t *)VirtualAlloc(NULL, 0x02000000u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    g_game = (uint8_t *)VirtualAlloc(NULL, 0x03000000u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    g_game = (uint8_t *)VirtualAlloc(NULL, 0x04000000u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     unsigned char *mgrHdr = (unsigned char *)calloc(1, 0xC0);
     uintptr_t *slots = (uintptr_t *)calloc(BENCH_UNIT_CAP, sizeof(uintptr_t));
     uint8_t *gens = (uint8_t *)calloc(BENCH_UNIT_CAP, sizeof(uint8_t));

@@ -40,7 +40,7 @@ int main(void) {
  double id[9]={1,0,0,0,1,0,0,0,1};
  CHECK(cm_prepare(&r4,id,1,CM_ARM_SHOULDER_HINGE)==CM_OK);
  CHECK(cm_prepare(&r5,id,1,CM_NECK_AND_ARM_SHOULDER_HINGE)==CM_OK);
- CHECK(cm_prepare(&bad,id,1,(cm_policy)6)==CM_POLICY);
+ CHECK(cm_prepare(&bad,id,1,(cm_policy)(CM_EXPERIMENTAL_ARM_CROUCH+1))==CM_POLICY);
 
  /* Rest pose: arm_policy produces rest within roundoff and keeps local translations bit-exact. */
  reset_rig(&r4,&w,CM_ARM_SHOULDER_HINGE); before=w;
@@ -144,11 +144,11 @@ int main(void) {
   }
  }
 
- /* MXCSR preserved + invalid policy 6 fails atomically. */
+ /* MXCSR preserved + invalid policy fails atomically. */
  memset(out4,0xA5,sizeof out4); memcpy(sentinel,out4,sizeof sentinel);
  cm_frame fbad={parent,107,graph,21,0,17,&h,&f,1};
  for(int i=0;i<21;i++) for(int j=0;j<12;j++) graph[i].v[j]=(j==0||j==5||j==10)?1.f:0.f;
- cm_rig r6=r5; r6.policy=6;
+ cm_rig r6=r5; r6.policy=CM_EXPERIMENTAL_ARM_CROUCH+1;
  CHECK(cm_evaluate(&r6,&fbad,&w,out4,21)==CM_POLICY);
  CHECK(!memcmp(out4,sentinel,21*48));
  _mm_setcsr(0x9fa0);

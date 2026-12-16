@@ -83,7 +83,8 @@ extern "C" int heavy_squad_pool_init(const HfApi* hf, HfMod* owner);
 extern "C" void heavy_seaf_squads_exit(void);
 extern "C" void heavy_squad_pool_exit(void);
 extern "C" void heavy_squad_pool_enter(void);
-extern "C" int heavy_seaf_support_loaded(void);
+extern "C" int heavy_delivery_role(uint32_t);
+extern "C" int heavy_pool_role(uint32_t);
 extern "C" int heavy_seaf_squads_ready(void);
 extern "C" int heavy_seaf_squads_can_spawn(void);
 extern "C" int heavy_seaf_spawn_squad(unsigned squad, const float* position);
@@ -1027,7 +1028,7 @@ static int Finite3(const float* p)
 
 /* The source mod registers the four squad call-ins but cannot deliver them on this build (its
  * game-thread subscription is refused), so its stratagem types are captured here and the
- * delivery is done by this mod. It stays an explicit prerequisite for the rosters. */
+ * delivery is done by this mod. */
 static void FindSupportSquads(HfMod* mod)
 {
     uint32_t i;
@@ -1052,15 +1053,9 @@ static void FindSupportSquads(HfMod* mod)
     }
     g_rng ^= (uint32_t)GetTickCount64();
     if (g_rng == 0) g_rng = 0x6d2b79f5u;
-    Log("SEAF Squad Stratagems dependency: %s (%u of 4 squad call-ins detected)", g_support_count == 4 ? "loaded" : "missing or incomplete", g_support_count);
+    Log("Optional squad beacon registrations: %s (%u of 4 squad call-ins detected)", g_support_count == 4 ? "loaded" : "missing or incomplete", g_support_count);
 }
 
-/* 1 while the original SEAF Squad Stratagems mod is installed and enabled: the
- * squad pool adds its compositions on the condition that it is present. */
-extern "C" int heavy_seaf_support_loaded(void)
-{
-    return g_support_scanned && g_support_count == 4;
-}
 
 /* Independent ordinals for the current automatic squad and accepted manual
  * follow-up. Service is serialized. A manual search that used its allowance
@@ -1109,7 +1104,7 @@ static bool HeavySiteSearchBusy;
 static uint32_t WaveCallTypeFor(int support_squads, uint32_t pending_type = 0u)
 {
     if (!support_squads) return 116u;
-    if (g_support_count != 4 || !heavy_seaf_squads_ready()) return 116u;
+    if (!heavy_seaf_squads_ready()) return 116u;
     if (!heavy_seaf_squads_can_spawn()) {
         if (!g_custom_cap_waiting) { g_custom_cap_waiting = 1; Log("custom SEAF limit reached (18 living troops); wave will resume after casualties"); }
         return CUSTOM_SQUAD_WAIT;
@@ -1159,6 +1154,70 @@ static int FarFromWave(const float* g, const float* beacon, const float* host)
 }
 
 #include "clonedivers_em_layout.h"
+#include "steer/core.h"
+
+static steer::Engine brain;
+static bool steering_busy;
+static uint64_t steering_epoch;
+
+static double SteeringClock() {
+    const auto ticks = HeavyNowQpc();
+    return ticks ? double(ticks) / g_qpc_freq : 0;
+}
+
+static bool SteeringWrite(uintptr_t at, const void* data, size_t size) {
+    uint64_t check = 0;
+    MEMORY_BASIC_INFORMATION region{};
+    return !WorkerStopped() && steering_epoch == g_wave_epoch && size <= sizeof check &&
+        VirtualQuery((void*)at, &region, sizeof region) == sizeof region &&
+        region.Type == MEM_PRIVATE && region.State == MEM_COMMIT && region.Protect == PAGE_READWRITE &&
+        region.RegionSize - (at - (uintptr_t)region.BaseAddress) >= size &&
+        ApiWr(at, data, size) && ApiRd(at, &check, size) && !memcmp(data, &check, size);
+}
+
+static void SteeringInit(uintptr_t game) {
+    using namespace steer::layout;
+    uintptr_t exe = g_api->module_base("helldivers2.exe", nullptr);
+    auto matches = [](uintptr_t base, uint32_t stamp, uint32_t image) {
+        uint32_t pe = 0, head[21]{};
+        return base && ApiRd(base + 60, &pe, 4) && pe < 4096 && ApiRd(base + pe, head, sizeof head) &&
+               head[0] == 0x4550 && head[2] == stamp && head[20] == image;
+    };
+    if (!matches(game, game_stamp, game_image) || !matches(exe, exe_stamp, exe_image)) {
+        Log("STEER: module stamps differ from 25480438, disabled");
+        return;
+    }
+    auto em = cd_em_resolve_hf(game, g_api->read);
+    brain.start({
+        [](uintptr_t at, void* out, size_t n) { return ApiRd(at, out, n) != 0; },
+        SteeringWrite, [](const char* message) { Log("%s", message); },
+        [](uint32_t id) { int role = heavy_pool_role(id); return role ? role : heavy_delivery_role(id); },
+        SteeringClock
+    }, {game, exe, em.records_offset, em.bounded_capacity});
+    Log("STEER: build 25480438, %u entity rows", em.bounded_capacity);
+}
+
+static void SteeringTick(bool active) {
+    if (!brain.cfg.game || steering_busy || WorkerStopped()) return;
+    steering_busy = true;
+    try {
+        // Never follow a saved address into a different mission, even on same-frame re-entry.
+        if (steering_epoch != g_wave_epoch) brain.leave(false);
+        steering_epoch = g_wave_epoch;
+        bool smart = OptionsSmarterSeaf() != 0, hunters = OptionsTankHunters() != 0;
+        if (smart != brain.cfg.smart || hunters != brain.cfg.hunters) {
+            if (brain.in_mission) brain.leave(true);
+            brain.cfg.smart = smart;
+            brain.cfg.hunters = hunters;
+        }
+        brain.update(SteeringClock(), active);
+    } catch (...) {
+        brain.leave(true);
+        brain.cfg.game = 0;
+        Log("STEER: disabled after update failure");
+    }
+    steering_busy = false;
+}
 
 /* Stingray MurmurHash64A (seed 0) so SEAF soldier entity hashes resolve offline & at runtime. */
 static uint64_t HeavyMurmur64A(const char* text)
@@ -2415,6 +2474,7 @@ static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
      * outgoing admissions here, never on entry when new callbacks can
      * already have supplied their own reservations and recent IDs. */
     if (!entering) {
+        SteeringTick(false);
         heavy_seaf_squads_exit();
         heavy_squad_pool_exit();
         HeavyClearInflightSeaf();
@@ -2616,6 +2676,8 @@ static void Tick(HfMod* mod, float dt, void* user)
     static uint64_t current_wave_epoch;
     const uint64_t tick_epoch = g_wave_epoch;
     const int active = state == HF_STATE_MISSION && HeavyIsHostOrSolo();
+    SteeringTick(active);
+    if (tick_epoch != g_wave_epoch) return;
     if (g_wave_epoch != current_wave_epoch) {
         current_wave_epoch = g_wave_epoch;
         mission_at = next_wave = 0;
@@ -3006,6 +3068,7 @@ static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
     FindSupportSquads(mod);
     game = g_api->module_base("game.dll", NULL);
     if (game == 0) { Log("game.dll is not loaded; the map tag cannot be added"); return; }
+    SteeringInit(game);
     if (heavy_squad_pool_init(g_api, mod) != 0) Log("the SEAF squad pool did not initialize after game load; custom roster is unavailable");
 
     if (g_native_1401_spawn == NULL) {
@@ -3088,7 +3151,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.35: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.36: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

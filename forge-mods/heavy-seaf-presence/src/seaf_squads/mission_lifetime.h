@@ -1,5 +1,5 @@
 #pragma once
-#include "hunters.h"
+#include "maintenance.h"
 
 namespace seaf {
 // Game-thread callbacks may nest. A nested update must never retire
@@ -14,13 +14,9 @@ struct SquadTickScope {
 // inside either client. Defer destruction until the first subsequent tick
 // and leave any state already created by that tick intact for the other.
 inline bool squad_buffers_retired;
-inline void reset_squad_buffers(bool retired, bool in_mission) {
+inline void reset_squad_buffers(bool retired) {
     if (retired && !squad_buffers_retired) return;
     squad_buffers_retired = false;
     clear_weapon_buffers();
-    // Restore on a sampled departure or demotion. If we already entered a
-    // different mission, old pointers and IDs cannot authorize restoration.
-    if (retired && in_mission) hunters::discard_retired();
-    else hunters::reset();
 }
 }
