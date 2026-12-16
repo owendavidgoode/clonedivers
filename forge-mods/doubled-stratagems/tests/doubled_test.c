@@ -5,6 +5,13 @@
 
 struct HfMod { const HfApi* api; };
 static HfApi mock;
+static HfListener onState;
+static int Subscribe(HfMod* m, uint32_t kind, HfListener fn, void* user, int32_t priority)
+{
+    if (kind!=HF_ON_STATE) return 0;
+    onState=fn;
+    return 1;
+}
 static struct HfMod mod = {&mock};
 static unsigned checks, hooks, refused, removed, moved, builds, uses, hudCalls;
 static unsigned bad, state = HF_STATE_MISSION;
@@ -119,7 +126,7 @@ static void Reset(void)
 static void TestGates(void)
 {
     mock = (HfApi){.version=20, .size=sizeof mock, .build_id=BuildId, .game_state=State,
-        .on=On, .module_base=Module, .read=Read, .code_matches=Matches,
+        .on=On, .subscribe=Subscribe, .module_base=Module, .read=Read, .code_matches=Matches,
         .hook=Hook, .unhook=Remove, .log=Log, .set_status=Status};
     id = "27243501";
     CHECK(hellforge_mod_init(&mock,&mod) && !hooks);
@@ -404,6 +411,24 @@ static void TestSlide(void)
 
 static void TestViewport(void)
 {
+    /* Project the same logical HUD at 720p height. DPI scales both the
+     * viewport and the cards. HUD scaling affects only the cards. */
+    static const int widths[]={1280,1152,1680,2560,960};
+    for (unsigned a=0; a<sizeof widths/sizeof *widths; ++a)
+    for (int dpi=100; dpi<=200; dpi+=25)
+    for (int hud=75; hud<=150; hud+=25)
+    for (unsigned p=0; p<=4; ++p)
+    {
+        float scale=34.5f/58 * hud/100 * dpi/100;
+        float width=240*58/34.5f;
+        MakeHud(p,0,width,-58,0);
+        Hud((uintptr_t)widgets,1,2,1);
+        CHECK(moved==p+4);
+        Point last=Current(6+p);
+        CHECK(last.x-403>width);
+        CHECK((29*dpi/100.0f)+(last.x-403+width)*scale<widths[a]*dpi/100.0f);
+        CHECK((48*dpi/100.0f)+(58-last.y)*scale<720*dpi/100.0f);
+    }
     /* Project the measured 58-unit pitch onto the D12 screenshot's 34.5 px
      * spacing and 29 px left margin. Include wider cards at both resolutions. */
     for (unsigned pixels=1280; pixels<=1920; pixels+=640)
@@ -479,6 +504,101 @@ static void TestPeerPlans(void)
     CHECK(moved==8);
 }
 
+/* https://divershub.app/database/stratagems, 113 published inputs (95 equipment,
+ * 18 mission). Zero marks extra codes without a confirmed SDK 20 mapping.
+ * Only compare against bonuses: vanilla aliases do not compete with them. */
+static void TestCodes(void)
+{
+    static const struct { uint32_t type; const char* code; } table[] = {
+        {81,"DLULLD"}, {25,"DLDUUR"}, {0,"DLLUDL"}, {141,"DLRUD"}, {68,"DRDULL"},
+        {87,"DLULUU"}, {14,"DRUURU"}, {114,"DLRRU"}, {51,"DLRRD"}, {100,"DLRLU"},
+        {147,"DDLUR"}, {16,"DDLUD"}, {39,"DDLUL"}, {75,"DDUDD"}, {112,"DLUDU"},
+        {80,"DLULD"}, {127,"DLULUU"}, {131,"DRULR"}, {130,"DLRRL"}, {0,"DLRDD"},
+        {63,"DLDUL"}, {149,"DDULR"}, {13,"DLDUUL"}, {110,"DLRDUU"}, {92,"DLDUR"},
+        {32,"DLUDD"}, {99,"DLDRUL"}, {6,"DLUDR"}, {89,"DURDD"}, {45,"DLULR"},
+        {54,"DUULR"}, {56,"DRDULR"}, {113,"DRDLUR"}, {97,"DDUDR"}, {61,"DLUDL"},
+        {140,"URUL"}, {3,"URDDD"}, {18,"URDR"}, {65,"URDDR"}, {126,"URLR"},
+        {133,"URDU"}, {38,"URUD"}, {30,"URR"}, {136,"RRDLRD"}, {125,"RDUULDD"},
+        {83,"RRR"}, {34,"RRLD"}, {41,"RRDR"}, {4,"RDLUU"}, {107,"RDURD"},
+        {106,"RRDLRU"}, {118,"RRU"}, {58,"RUDDR"}, {74,"RRDU"}, {21,"RDRDRD"},
+        {137,"DURULU"}, {104,"DURULR"}, {8,"DURDUU"}, {66,"DURL"}, {52,"DURDL"},
+        {23,"DURDUR"}, {117,"DURRD"}, {44,"DURDR"}, {121,"DURRU"}, {53,"DURRL"},
+        {9,"DULRRR"}, {59,"DRDLR"}, {144,"DULRRL"}, {22,"DDLRLR"}, {119,"DLUR"},
+        {46,"DLLR"}, {12,"DLUU"}, {139,"DLLD"}, {73,"DULURD"}, {2,"DULURL"},
+        {57,"DULULL"}, {115,"DULURR"}, {142,"DULURU"}, {101,"DLDUUD"}, {31,"DRUUU"},
+        {24,"DLRDLR"}, {134,"DUUDU"}, {55,"DUUDLR"}, {96,"DLDDUL"}, {43,"DULRLR"},
+        {67,"DULRUU"}, {27,"LDRULDD"}, {10,"LDRULDU"}, {91,"LDRURLU"}, {88,"LDRLRDU"},
+        {105,"LDRDRDU"}, {26,"LDLLDUR"}, {135,"LDRLDUU"}, {50,"UDRDLDULR"}, {1,"LDRDLDUDU"},
+        {123,"UUDDLRLR"}, {71,"UUDDRD"}, {29,"ULRDUU"}, {49,"UULUR"}, {0,"LUDRDD"},
+        {42,"DULDURDU"}, {5,"RRLL"}, {70,"DDLRDD"}, {124,"UDRLU"}, {0,"LRUUU"},
+        {33,"DDUR"}, {28,"RUUD"}, {19,"UULRDD"}, {145,"UDRU"}, {79,"DDDDDUU"},
+        {11,"DUDU"}, {0,"UDUDUD"}, {128,"LRUUU"},
+    };
+    _Static_assert(sizeof table / sizeof *table == 113, "directional code inventory");
+    uint32_t types[12]={124,145,33}, out[4];
+    /* Block the first choice successively to exercise all 13 reachable types. */
+    for (unsigned n=3; n<=12; ++n)
+    {
+        CHECK(Choose(types,n,out));
+        for (unsigned k=0; k<(n==12 ? 4u : 1u); ++k)
+        {
+            const char* code=NULL;
+            for (unsigned j=0; j<113; ++j)
+                if (table[j].type==out[k]) { CHECK(!code); code=table[j].code; }
+            CHECK(code && *code);
+            for (unsigned j=0; j<113; ++j)
+            {
+                if (table[j].type==out[k]) continue;
+                const char* pick=table[j].code;
+                CHECK(strncmp(code,pick,strlen(code)) && strncmp(pick,code,strlen(pick)));
+            }
+        }
+        if (n<12) types[n]=out[0];
+    }
+}
+
+static void TestTransitions(void)
+{
+    const uintptr_t menu=(uintptr_t)widgets;
+    HfStateEvent leave={.from=HF_STATE_MISSION,.to=HF_STATE_SHIP};
+    for (unsigned low=1; low<=10; ++low)
+    for (unsigned picks=0; picks<=4; ++picks)
+    {
+        difficulty=12;
+        MakeHud(picks,0,240,-58,0);
+        Hud(menu,1,2,1);
+        CHECK(moved==picks+4);
+        CHECK(onState);
+        onState(&mod,&leave.info,NULL);
+        difficulty=low;
+        MakeHud(picks,0,240,-58,0);
+        Hud(menu,1,2,1);
+        CHECK(sample.count==3+picks && !moved);
+        onState(&mod,&leave.info,NULL);
+        difficulty=12;
+        /* Same types in native grants before the new peer gets any bonuses. */
+        Reset(); sample.count=picks; sample.slots[0].type=183;
+        Original(0,&sample);
+        uint32_t types[12], bonus[4];
+        for (unsigned j=0; j<sample.count; ++j) types[j]=sample.slots[j].type;
+        CHECK(Choose(types,sample.count,bonus));
+        for (unsigned j=0; j<4; ++j) sample.slots[sample.count++]=(Slot){bonus[j],1,{0,1}};
+        FillHud(240,-58,0);
+        Hud(menu,1,2,1);
+        CHECK(!moved);
+        MakeHud(picks,0,240,-58,0);
+        for (unsigned i=3; i<sample.count; ++i)
+        {
+            widgets[FIRST+i*STRIDE+DISPLAY]=0;
+            Hud(menu,1,2,1);
+            CHECK(!moved);
+            widgets[FIRST+i*STRIDE+DISPLAY]=1;
+        }
+        Hud(menu,1,2,1);
+        CHECK(moved==picks+4);
+    }
+}
+
 int main(void)
 {
     TestGates();
@@ -490,6 +610,8 @@ int main(void)
     TestSlide();
     TestViewport();
     TestPeerPlans();
+    TestCodes();
+    TestTransitions();
     CHECK(diagnostics==4);
     printf("PASS: %u checks, %zu pins, D1-D10 unchanged, D11/D12 bonuses and two-column HUD\n",
            checks, sizeof pins / sizeof *pins);

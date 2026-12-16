@@ -120,6 +120,18 @@ static SRWLOCK planLock = SRWLOCK_INIT;
 static LayoutPlan plans[8];
 static unsigned planClock;
 
+/* A native list in a later mission can match an old bonus sequence exactly.
+ * Retire plans on exit, since the next grant may precede mission entry. */
+static void StateChanged(HfMod* mod, const HfStateEvent* event, void* user)
+{
+    (void)mod; (void)user;
+    if (event->from != HF_STATE_MISSION) return;
+    AcquireSRWLockExclusive(&planLock);
+    memset(plans, 0, sizeof plans);
+    planClock = 0;
+    ReleaseSRWLockExclusive(&planLock);
+}
+
 /* One plan per peer: a regrant replaces that peer's entry, otherwise the
  * oldest entry goes. Teammates cannot evict the local plan by regranting. */
 static void Remember(const Loadout* list, unsigned start, unsigned bonus)
@@ -410,5 +422,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         !hf->on || !hf->game_state || !hf->set_status || !hf->log) return 1;
     api = hf;
     self = mod;
+    if (!hf->subscribe || hf_on_state(mod, StateChanged, NULL, 0)) return 1;
     return hf_on_game_loaded(mod, Loaded, NULL);
 }
