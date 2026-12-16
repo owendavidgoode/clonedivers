@@ -435,7 +435,7 @@ internal static class TurnkeySetupTests
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.1.2" } &&
                 fake.Mods.All(m => m.Id != cleanExit.Id) &&
                 fake.Calls.Count(c => c[0] == "mod-add") == expectedR4Upgrade.Count,
-                "r4->r24 retry after RecoverGameplayAsync imports 0.2.12/0.2.18/0.5.92 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
+                "r4->r24 retry after RecoverGameplayAsync imports 0.2.12/0.2.19/0.5.92 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
 
             // Upgrading from r5 upgrades enabled 0.1.0 LEGO leaf writer and AT-ST writer while offering Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
             var r5OptionalIds = new[] { cleanExit.Id, leafWriter.Id, yoda.Id, atst.Id, tieSwitch.Id, chaos.Id };
@@ -568,7 +568,7 @@ internal static class TurnkeySetupTests
             check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.92" } &&
                 fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.15" } &&
                 fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.12" } &&
-                fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.18" } &&
+                fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.19" } &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.2.2" } &&
                 fake.Mods.All(m => m.Id != walkerHud.Id) &&
                 fake.Calls.Count(c => c[0] == "mod-add") == expectedSameR17Upgrade.Count &&
@@ -712,7 +712,7 @@ internal static class TurnkeySetupTests
                     $"r22 to r24 repairs only enabled old defaults, offers Doubled Stratagems, and preserves removals (enabled={enabled})");
             }
 
-            // r23 to r24 upgrades enabled 0.2.8 Yoda and 0.2.17 Star Wars Localization and offers Doubled Stratagems 0.1.2 while preserving opt-outs.
+            // r23 to r24 upgrades enabled 0.2.8 Yoda and 0.2.17 Star Wars Localization and offers Doubled Stratagems 0.1.3 while preserving opt-outs.
             foreach (var enabled in new[] { true, false })
             {
                 fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
@@ -722,7 +722,7 @@ internal static class TurnkeySetupTests
                 WriteRecord("build25480438-r23", "applied", true);
                 check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
                         .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id).Append(doubled.Id)),
-                    $"r23 to r24 upgrades only enabled 0.2.8/0.2.17 defaults, offers Doubled Stratagems 0.1.2, and preserves opt-outs and removals (enabled={enabled})");
+                    $"r23 to r24 upgrades only enabled 0.2.8/0.2.17 defaults, offers Doubled Stratagems 0.1.3, and preserves opt-outs and removals (enabled={enabled})");
             }
 
             // A recorded r21 install may contain a mix of enabled, disabled, removed and custom versions.

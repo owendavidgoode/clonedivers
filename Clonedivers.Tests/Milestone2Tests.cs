@@ -521,12 +521,12 @@ internal static class Milestone2Tests
               r24.Order.SequenceEqual(expectedR24Order) &&
               r24.Order[^1] == HellForgePreset.BingusSharedLoader &&
               !r24.Artifacts.Any(a => a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
-              SquadFingerprint.Compute(r24) == "r24-01b5" &&
-              doubledR24.Version == "0.1.2" && doubledR24.Optional &&
-              doubledR24.Bytes == 23412 &&
-              doubledR24.Sha256 == "4dc1003fc1ca0d04776bb374d3130c810f5ea89cba7bb7264a3122faca7ff0ac" &&
-              doubledR24.ContentHash == "8f32c25cbd5d39a64d5c2a66cc72c48fd9e5df7f1b3848cc3babee20b31d3fbb" &&
-              doubledR24.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/doubled-stratagems-0.1.2.zip" &&
+              SquadFingerprint.Compute(r24) == "r24-b740" &&
+              doubledR24.Version == "0.1.3" && doubledR24.Optional &&
+              doubledR24.Bytes == 23137 &&
+              doubledR24.Sha256 == "19dc9736513d45e054971f3c1964b90f8dbaa63668ceca7bef737653a935fd4a" &&
+              doubledR24.ContentHash == "57cc7094717e85d9317a35fac04e95743874c7c698a7cdefc413fc2fe12e3460" &&
+              doubledR24.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/doubled-stratagems-0.1.3.zip" &&
               !doubledR24.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) &&
               !r24.Artifacts.Any(a => a.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) || a.Source.Contains("Distribution held", StringComparison.Ordinal)) &&
               r23.Artifacts.Where(old => old.Id != HellForgePreset.SmarterSeaf).All(old =>
@@ -538,7 +538,7 @@ internal static class Milestone2Tests
                         current.Url.StartsWith("https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/", StringComparison.Ordinal)
                       : current == old;
               }),
-              "forge-gameplay-build25480438-r24.json updates three 2.5 components, promotes Doubled Stratagems 0.1.2, supersedes Smarter SEAF 1.0.4, preserves the other fifteen rows and order, and computes r24-01b5");
+              "forge-gameplay-build25480438-r24.json updates three 2.5 components, promotes Doubled Stratagems 0.1.3, supersedes Smarter SEAF 1.0.4, preserves the other fifteen rows and order, and computes r24-b740");
 
         // Verify all 13 updated/new code-mod manifests match r24 IDs, versions, and co-op/gameplay flags
         var expectedMods = new (string Resource, string Id, bool ExpectedGameplay, bool ExpectedOptional)[]

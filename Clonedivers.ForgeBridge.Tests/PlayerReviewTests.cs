@@ -343,7 +343,7 @@ internal static class PlayerReviewTests
             finally { HellForgeWarbonds.AnyProcessNamed = prevProcProbe; }
 
             // Linux theater switching keeps Guard Dogs SEAF Safety, Sentry Safety, Targeting Laser, and Targeting Marker OFF across both theaters,
-            // and flags standalone Smarter SEAF 1.0.4 as a conflicting alternative superseded by Heavy SEAF 1.2.0-clonedivers.36.
+            // and flags standalone Smarter SEAF 1.0.4 as a conflicting alternative superseded by Heavy SEAF 1.2.0-clonedivers.37.
             official.IncludeGameplayMods = true;
             official.GuardDogsSeafSafetyOn = true;
             official.GuardDogsSentrySafetyOn = true;

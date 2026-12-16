@@ -170,12 +170,12 @@ MEMBERSHIP = {
     "pack.f7c3abbe-902c-41a7-8183-057a6ab15768": {
         "change": "removed", "folder": "heavy-seaf-presence",
         "reason": "Smarter SEAF 1.0.4 is superseded by native host steering in local.heavy-seaf-presence "
-                  "1.2.0-clonedivers.36. Two steering loops must not run together.",
+                  "1.2.0-clonedivers.37. Two steering loops must not run together.",
     },
     "clonedivers.doubled-stratagems": {
         "change": "added", "after": "clonedivers.chaos-invasions", "optional": True,
         "folder": "doubled-stratagems",
-        "reason": "Doubled Stratagems 0.1.2 adds default-on D11/D12 mission bonuses and two-column HUD.",
+        "reason": "Doubled Stratagems 0.1.3 adds default-on D11/D12 mission bonuses and two-column HUD.",
     },
 }
 APPEARANCE_CHECKS = ["Clonedivers.Tests/AppearanceCatalogTests.cs",
@@ -265,7 +265,8 @@ def describe(path: str) -> tuple[str, list[str]]:
         return "R04 Q02", ["tools/forge-lab/test_paired_performance.py", "tools/forge-lab/test_mission_performance.py"]
     if path in {"tools/forge-lab/mission_performance.py", "tools/forge-lab/test_mission_performance.py"}:
         return "R01 R04 Q02", ["tools/forge-lab/test_perf_capture.py", "tools/forge-lab/test_mission_performance.py"]
-    if path in {"tools/forge-lab/audit_character_audio.py", "tools/forge-lab/test_character_host.py"}:
+    if path in {"tools/forge-lab/audit_character_audio.py", "tools/forge-lab/test_character_host.py",
+                "tools/empire-forge/build_salute_wav.py"}:
         return "C04 A04", ["tools/forge-lab/test_character_host.py", "tools/forge-lab/test_character_evidence.py"]
     if path in {"tools/forge-lab/diagnostic_transition.py", "tools/forge-lab/test_diagnostic_transition.py"}:
         return "R03 R04 R06 A03", ["tools/forge-lab/test_diagnostic_transition.py"]
@@ -313,7 +314,7 @@ def describe(path: str) -> tuple[str, list[str]]:
         return owners, list(tests)
     if path in {"forge-mods/cis-fleet/README.md", "forge-mods/cis-fleet/src/cis_fleet.lua",
                 "forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua", "forge-mods/cis-fleet/tests/fleet_test.lua",
-                "forge-mods/cis-fleet/repackage.py"}:
+                "forge-mods/cis-fleet/repackage.py", "tools/clonewars_v23/run_fleet_test.py"}:
         return "W03 R02 R04", ["forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua",
                                "forge-mods/cis-fleet/tests/fleet_test.lua"]
     if path.startswith("forge-mods/") and len(parts) >= 3 and parts[1] in COMPONENTS:

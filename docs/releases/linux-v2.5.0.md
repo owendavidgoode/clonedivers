@@ -1,6 +1,6 @@
 # Clonedivers Forge Linux 2.5.0 — prerelease
 
-Install the complete x86-64 Debian package (`Clonedivers-linux-x64.deb`) or extract the full portable archive (`Clonedivers-linux-x64.tar.gz`, keeping its `forge/` directory beside `clonedivers`). Replace both the launcher (`2.5.0`) and `HellForge.Launcher.ClonediversBridge` (`0.5.0`) together so both use gameplay catalog `build25480438-r24` (Squad Match Code **`r24-01b5`**), Clones **`2026.12.20-r48`**, and Empire **`2026.12.20-r66`**.
+Install the complete x86-64 Debian package (`Clonedivers-linux-x64.deb`) or extract the full portable archive (`Clonedivers-linux-x64.tar.gz`, keeping its `forge/` directory beside `clonedivers`). Replace both the launcher (`2.5.0`) and `HellForge.Launcher.ClonediversBridge` (`0.5.0`) together so both use gameplay catalog `build25480438-r24` (Squad Match Code **`r24-b740`**), Clones **`2026.12.20-r48`**, and Empire **`2026.12.20-r66`**.
 
 ## Highlights
 
