@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "id": "clonedivers.doubled-stratagems",
+  "name": "Doubled Stratagems",
+  "version": "0.1.0",
+  "description": "Opt-in D11 and D12 mission bonuses and two-row stratagem HUD for build 25480438.",
+  "gameplay": true,
+  "code": { "dll": "doubled_stratagems.dll", "sdk": 20, "game": "25480438" }
+}
