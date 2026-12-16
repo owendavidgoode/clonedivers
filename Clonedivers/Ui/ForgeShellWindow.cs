@@ -3253,7 +3253,9 @@ public sealed class ForgeShellWindow : Window
 
         if (st.Step is 1 or 4)
         {
-            var size = st.PendingDownloadBytes > 0 ? $"~{Pack.FormatBytes(st.PendingDownloadBytes)} download" : "Verify local files";
+            var size = !st.PendingSizeKnown ? "Estimating download…"
+                : st.PendingDownloadBytes > 0 ? $"~{Pack.FormatBytes(st.PendingDownloadBytes)} download"
+                : "Verify local files";
             setupStep4ModeText.Text = $"Texture quality · {size} · {st.SelectedModeSummary}";
             setupStep4ConsentBox.IsVisible = st.Step == 4;
             foreach (var (id, btn) in setupStep4TextureButtons)
@@ -3262,10 +3264,10 @@ public sealed class ForgeShellWindow : Window
                 AutomationProperties.SetItemStatus(btn, on ? "Selected" : "");
                 btn.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgElevated;
                 btn.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
-                btn.IsEnabled = !st.IsBusy && !st.PackReady;
+                btn.IsEnabled = !st.IsBusy;
             }
-            setupStep4ConsentText.Text = st.PackReady
-                ? "All gameplay mods and your Star Wars pack are verified and active. Windows may ask for network approval on first launch."
+            setupStep4ConsentText.Text = !st.PendingSizeKnown
+                ? "Setup checks local files and estimates your download before fetching missing assets."
                 : st.PendingDownloadBytes > 0
                     ? $"Pack download ~{Pack.FormatBytes(st.PendingDownloadBytes)} ({st.PendingCachedFiles} local files reused). Downloads resume safely if paused."
                     : "Setup verifies local files and downloads missing assets automatically.";
@@ -3287,7 +3289,7 @@ public sealed class ForgeShellWindow : Window
         setupPrimaryButton.Content = st.PrimaryActionLabel;
         AutomationProperties.SetName(setupPrimaryButton, st.PrimaryActionLabel);
         setupPrimaryButton.IsEnabled = st.PrimaryActionEnabled;
-        ApplyCtaTone(setupPrimaryButton, st.PackReady ? ForgeHeroTone.Ready : ForgeHeroTone.Action, "clonedivers", st.PrimaryActionEnabled);
+        ApplyCtaTone(setupPrimaryButton, ForgeHeroTone.Action, "clonedivers", st.PrimaryActionEnabled);
 
         setupSkipSyncButton.IsVisible = st.Step == 3 && st.CanSkipAccountSync;
         setupSkipSyncButton.IsEnabled = !st.IsBusy && st.CanSkipAccountSync;
@@ -3355,7 +3357,7 @@ public sealed class ForgeShellWindow : Window
         }
     }
 
-    /// <summary>Renders crisp visual QA PNGs at 1.0x and 1.5x DPI without touching real game/Forge folders.</summary>
+    /// <summary>Renders crisp visual QA PNGs at 1.0x, 1.5x, and 2.0x DPI without touching real game/Forge folders.</summary>
     public async Task RenderSnapshotAsync(string outputDir, string namePrefix, double[]? scales = null)
     {
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
@@ -3364,7 +3366,7 @@ public sealed class ForgeShellWindow : Window
         Arrange(new Rect(0, 0, Width, Height));
         UpdateLayout();
         Directory.CreateDirectory(outputDir);
-        foreach (var scale in scales ?? [1.0, 1.5])
+        foreach (var scale in scales ?? [1.0, 1.5, 2.0])
         {
             int pxW = (int)Math.Ceiling(Bounds.Width * scale);
             int pxH = (int)Math.Ceiling(Bounds.Height * scale);

@@ -125,7 +125,8 @@ public sealed record ForgeSetupState(
     OperationProgress? Progress,
     string[]? QrRows,
     bool CanSkipAccountSync = false,
-    bool SyncOnly = false);
+    bool SyncOnly = false,
+    bool PendingSizeKnown = true);
 
 public sealed record ForgeHealthItem(string Name, string Status, bool Healthy, bool Warning = false);
 

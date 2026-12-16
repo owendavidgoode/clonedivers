@@ -67,7 +67,7 @@ public sealed class ForgeAvaloniaApp : Application
                             await w.RenderSnapshotAsync(outDir, preset);
                             w.Close();
                         }
-                        Console.WriteLine($"Rendered {PreviewForgeHost.AllPresets.Length * 2} screenshots to {outDir}");
+                        Console.WriteLine($"Rendered {PreviewForgeHost.AllPresets.Length * 3} screenshots to {outDir}");
                     }
                     catch (Exception ex)
                     {

@@ -60,9 +60,14 @@ public static class HellForgeAccountSync
         if (status.Running || Game.IsRunning() || HellForgeAccount.SessionShimsActive(root) ||
             !AccountSyncTracker.CleanupPending(HellForgeAccount.CaptureBlock()))
             throw new InvalidOperationException("Cleanup requires an idle game and an interrupted capture.");
-        using var process = StartElevated(root, CleanupStartInfo(proxy), ct);
-        await WaitForProxyAsync(() => process.HasExited, CleanupTimeout);
-        VerifyCleanup(process.ExitCode, HellForgeAccount.CaptureBlock());
+        var handles = new List<FileStream>();
+        try
+        {
+            using var process = StartElevated(root, CleanupStartInfo(proxy), handles, ct);
+            await WaitForProxyAsync(() => process.HasExited, CleanupTimeout);
+            VerifyCleanup(process.ExitCode, HellForgeAccount.CaptureBlock());
+        }
+        finally { foreach (var handle in handles) handle.Dispose(); }
     }, ct);
 
     internal static void VerifyCleanup(int exitCode, string? block)
@@ -87,9 +92,8 @@ public static class HellForgeAccountSync
             throw new InvalidDataException("The account capture files do not match HellForge 0.5.0-beta. Repair HellForge before syncing.");
     }
 
-    static Process StartElevated(string root, ProcessStartInfo start, CancellationToken ct)
+    static Process StartElevated(string root, ProcessStartInfo start, List<FileStream> handles, CancellationToken ct)
     {
-        var handles = new List<FileStream>();
         try
         {
             VerifyProxy(root, handles);
@@ -99,7 +103,6 @@ public static class HellForgeAccountSync
         }
         catch (Win32Exception e) when (e.NativeErrorCode == 1223)
         { throw new InvalidOperationException("Administrator access was cancelled. Click again to retry.", e); }
-        finally { foreach (var handle in handles) handle.Dispose(); }
     }
 
     internal static async Task WaitForProxyAsync(Func<bool> exited, TimeSpan timeout, Action<TimeSpan>? poll = null)
@@ -152,6 +155,8 @@ public static class HellForgeAccountSync
         var stage = FileSafety.Child(snapshots, name);
         var evidence = FileSafety.Child(logs, name);
         int? exitCode = null;
+        bool keepEvidence = false;
+        var handles = new List<FileStream>();
         try
         {
             Directory.CreateDirectory(stage);
@@ -160,26 +165,34 @@ public static class HellForgeAccountSync
             var start = CaptureStartInfo(proxy, stage, evidence, FileSafety.Child(snapshots, "seal.key"), steamAccount,
                 identity.User?.Value);
             progress.Report(new(AccountSyncPhase.OpenHellForge, "Approve the Windows administrator prompt to sync your HD2 account."));
-            using var process = StartElevated(root, start, ct);
+            using var process = StartElevated(root, start, handles, ct);
             bool opened = false, seenGame = false;
             Exception? launchError = null;
             // Cancellation stops the Steam handoff, but the proxy still needs time to restore networking.
-            await WaitForProxyAsync(() => process.HasExited, CaptureTimeout, elapsed =>
+            try
             {
-                if (!opened && launchError == null && !ct.IsCancellationRequested && IsListening(evidence, process.Id))
+                await WaitForProxyAsync(() => process.HasExited, CaptureTimeout, elapsed =>
                 {
-                    try
+                    if (!opened && launchError == null && !ct.IsCancellationRequested && IsListening(evidence, process.Id))
                     {
-                        Process.Start(new ProcessStartInfo("steam://rungameid/" + GameLocator.SteamAppId) { UseShellExecute = true })?.Dispose();
-                        opened = true;
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo("steam://rungameid/" + GameLocator.SteamAppId) { UseShellExecute = true })?.Dispose();
+                            opened = true;
+                        }
+                        catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+                        { launchError = e; }
                     }
-                    catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
-                    { launchError = e; }
-                }
-                var running = Game.IsRunning();
-                seenGame |= running;
-                progress.Report(WaitingUpdate(elapsed, running, seenGame, launchError != null || ct.IsCancellationRequested));
-            });
+                    var running = Game.IsRunning();
+                    seenGame |= running;
+                    progress.Report(WaitingUpdate(elapsed, running, seenGame, launchError != null || ct.IsCancellationRequested));
+                });
+            }
+            catch (TimeoutException)
+            {
+                keepEvidence = true;
+                throw;
+            }
             exitCode = process.ExitCode;
             progress.Report(new(AccountSyncPhase.WaitingForCleanup, "Checking that HD2 closed and networking was restored…"));
             if (exitCode == 0)
@@ -195,7 +208,11 @@ public static class HellForgeAccountSync
             await PromoteAsync(root, stage, VerifyStagedAsync, CancellationToken.None);
             progress.Report(new(AccountSyncPhase.ReadyToImport, "Importing your account and opening owned Warbonds…"));
         }
-        finally { CleanAttempts(snapshots, logs, name, exitCode); }
+        finally
+        {
+            foreach (var handle in handles) handle.Dispose();
+            CleanAttempts(snapshots, logs, name, exitCode, keepEvidence);
+        }
     }
 
     internal static async Task WaitForTeardownAsync(Func<bool> running, Func<string?> block, CancellationToken ct,
@@ -212,10 +229,10 @@ public static class HellForgeAccountSync
 
     const string StagePrefix = "clonedivers-sync-";
 
-    internal static void CleanAttempts(string snapshots, string logs, string name, int? exitCode)
+    internal static void CleanAttempts(string snapshots, string logs, string name, int? exitCode, bool keepEvidence = false)
     {
         Prune(snapshots, keepCurrent: false);
-        Prune(logs, keepCurrent: exitCode is not null and not 0);
+        Prune(logs, keepCurrent: keepEvidence || exitCode is not null and not 0);
 
         void Prune(string parent, bool keepCurrent)
         {

@@ -433,7 +433,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     void ScheduleSizeEstimate()
     {
         var isRegular = preferences.IsRegular;
-        var installRoot = preferences.InstallRoot;
+        var installRoot = preferences.InstallRoot ?? (inSetup ? setupInstallRoot : null);
         var applied = IsSelectionAppliedOnDisk();
         HellForgePack.Selection? selection = null;
         if (!isRegular)
@@ -1379,7 +1379,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 setupPendingPlan = plan;
                 Notify();
             }
-            else if (ConfirmDownload(previewBytes, dlBytes))
+            if (ConfirmDownload(previewBytes, dlBytes))
             {
                 requestAttention?.Invoke();
                 var ok = await confirmAsync(new ForgeConfirmRequest(
@@ -1674,6 +1674,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         preferences.InstallRoot = root;
         installationMissing = false;
         SavePrefs();
+        ScheduleSizeEstimate();
     }
 
     async Task EnterSetupAsync(bool accountOnly)
@@ -1707,6 +1708,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             (preferences.PlayWithoutAccountSync && setupInstallRoot != null && HellForgeAccount.CanPlayWithoutSync(setupInstallRoot) && lastAccount is not { Captured: true, Imported: false });
         setupStep = syncOnly ? 3 : (setupInstallRoot == null ? 1 : !setupGameReady ? 2 : !setupAccountReady ? 3 : 4);
         inSetup = true;
+        ScheduleSizeEstimate();
         SetupVisibilityChanged?.Invoke(true);
         setupTimer.Start();
         if (syncOnly) await RunSetupStep3ActionAsync();
@@ -1846,10 +1848,13 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             headline = (syncOnly ? "" : "Step 3 of 4 · ") + syncSnap.Headline;
             detail = setupDetail ?? syncSnap.Detail;
+            bool sizeKnown = setupPendingPlan != null || cachedSizePreview.IsRegular || cachedSizePreview.TotalFiles > 0;
             if (!syncOnly && !setupBusy && captureBlock == null)
-                detail += cachedSizePreview.DownloadBytes > 0
-                    ? $" Setup then downloads ~{Pack.FormatBytes(cachedSizePreview.DownloadBytes)} and applies the pack."
-                    : " Setup then verifies local files and downloads missing assets.";
+                detail += !sizeKnown
+                    ? " Setup then checks local files and downloads missing assets."
+                    : cachedSizePreview.DownloadBytes > 0
+                        ? $" Setup then downloads ~{Pack.FormatBytes(cachedSizePreview.DownloadBytes)} and applies the pack."
+                        : " Setup then verifies local files and downloads missing assets.";
             cta = syncSnap.PrimaryActionLabel;
             ctaEnabled = !setupBusy && (captureBlock == null || captureBlockUnreadable || syncSnap.NeedsCleanupAction);
         }
@@ -1894,7 +1899,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             ShowOfficialFallback: setupStep <= 2 && setupInstallRoot != null,
             Progress: setupProgress,
             QrRows: setupQrRows,
-            CanSkipAccountSync: canSkipSync, SyncOnly: syncOnly);
+            CanSkipAccountSync: canSkipSync, SyncOnly: syncOnly,
+            PendingSizeKnown: setupPendingPlan != null || cachedSizePreview.IsRegular || cachedSizePreview.TotalFiles > 0);
     }
 
     Task RequestSetupPollAsync()
@@ -2202,7 +2208,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         Notify();
         try
         {
-            if (await PrepareSelectedModeCoreAsync(workCts.Token, forSetup: true))
+            var previewBytes = setupPendingPlan?.Missing.Sum(f => f.Size)
+                ?? (cachedSizePreview.IsRegular ? 0L : cachedSizePreview.EstimatedDownloadBytes);
+            if (await PrepareSelectedModeCoreAsync(workCts.Token, forSetup: true, previewBytes: previewBytes))
             {
                 setupDetail = toastNotice + " Click below to continue setup.";
                 return;

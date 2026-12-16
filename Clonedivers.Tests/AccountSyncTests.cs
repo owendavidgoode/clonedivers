@@ -212,6 +212,18 @@ internal static class AccountSyncTests
             if (Directory.Exists(entry)) Directory.Delete(entry);
             if (Directory.Exists(alias)) Directory.Delete(alias);
         }
+        var stockRoot = Environment.GetEnvironmentVariable("CLONEDIVERS_STOCK_HF05_ROOT")
+            ?? @"C:\Users\goode\Clonedivers-QA\qa\r22-24\HellForge";
+        if (OperatingSystem.IsWindows() && Directory.Exists(Path.Combine(stockRoot, "app", "capture")))
+        {
+            var stockHandles = new List<FileStream>();
+            try
+            {
+                HellForgeAccountSync.VerifyProxy(stockRoot, stockHandles);
+                check(stockHandles.Count == 191, "stock 0.5.0-beta app/capture passes VerifyProxy with 191 locked files");
+            }
+            finally { foreach (var file in stockHandles) file.Dispose(); }
+        }
     }
 
     static void CheckPruning(string root, Action<bool, string> check)
@@ -236,6 +248,10 @@ internal static class AccountSyncTests
             check(!Directory.Exists(Path.Combine(snapshots, name)) && Directory.Exists(Path.Combine(logs, name)) == (code == 7),
                 "snapshot staging is removed and only nonzero exits keep evidence: " + (code?.ToString() ?? "UAC cancelled"));
         }
+        var timedOut = Create(0);
+        HellForgeAccountSync.CleanAttempts(snapshots, logs, timedOut, null, keepEvidence: true);
+        check(!Directory.Exists(Path.Combine(snapshots, timedOut)) && Directory.Exists(Path.Combine(logs, timedOut)),
+            "timed-out sync attempt removes snapshot staging while keeping evidence logs");
         var stale = Create(25);
         var unrelated = Directory.CreateDirectory(Path.Combine(snapshots, "clonedivers-sync-not-a-guid"));
         HellForgeAccountSync.CleanAttempts(snapshots, logs, Create(0), 0);
