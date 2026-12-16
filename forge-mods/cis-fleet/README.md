@@ -1,4 +1,4 @@
-# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.10)
+# Clone Wars Skybox Battle Fleet (`cis-fleet` v0.3.11)
 
 After confirmed bridge travel, sparse live-camera censuses receive a three-second grace period before falling back to ordinary formation creation, and six live-camera seconds cap recovery across intermittent reference readings.
 
@@ -16,7 +16,7 @@ Shared Loader addon in `9ba626afa44a3aa3.patch_35`. Updating the Lua source
 requires rebuilding the affected appearance packages.
 
 On game build `25480438`, both settled bridge orbit (`game == 3`) and planetary
-mission skyboxes (`game == 4`) show Republic (*Venator* and *ARC-170*) and
+mission skyboxes (`game == 4`) show Republic (one *Venator*, one *Acclamator* and six *ARC-170s* in orbit) and
 CIS (*Lucrehulk*, *Providence* and *Vulture Droid*) formations. With all
 resources available, the fleet uses 41 pooled render units in orbit and
 45 on the surface. These cosmetic units use no `EntityManager` slots.

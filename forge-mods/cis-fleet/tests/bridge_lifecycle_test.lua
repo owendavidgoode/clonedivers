@@ -211,11 +211,23 @@ run(20)
 check(count()==41 and spawned==baseline_spawn+41 and mode()=='tracking','arrival did not rebuild once')
 check(ClonediversCisFleet.bridge_lifecycle.generation==1,'generation evidence lost')
 -- Repeated travel uses fixed-size pools/reference sets, without runtime growth.
+local function single_acclamator()
+    local found
+    for _,row in ipairs(ClonediversCisFleet.units) do
+        if row.hex == '1d3164c519d7b0c1' then
+            check(not found and row.unit.alive, 'duplicate or stale Acclamator')
+            found = row.unit
+        end
+    end
+    return assert(found, 'missing Acclamator on arrival')
+end
+local escort = single_acclamator()
 for trip=2,11 do
     native=replacement(4);camera_identity=true;run(45)
-    check(count()==0,'repeated transit not retired')
+    check(count()==0 and not escort.alive,'repeated transit retained escort')
     camera_identity=false;run(40)
     check(count()==41 and mode()=='tracking','repeated arrival not restored')
+    escort = single_acclamator()
     check(spawned-destroyed==41,'repeated lifecycle leaked units')
     check(ClonediversCisFleet.bridge_lifecycle.references==4,'reference set grew')
     check(ClonediversCisFleet.bridge_lifecycle.generation==trip,'generation counter incorrect')
