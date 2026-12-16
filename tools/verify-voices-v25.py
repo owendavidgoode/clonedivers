@@ -28,9 +28,11 @@ SLIM = importlib.import_module('slim-archive-preflight')
 BANK, STREAM = RB.BANK, RB.STREAM
 SEAF = AU.murmur64('content/audio/us/Mission_SEAF_VO')
 EFFORT = AU.murmur64('content/audio/Mission_SEAF_Exertions')
-MODES = {'empire': ('empire-r65', 'empire', 1052),
-         'commandos': ('clones-r47', 'clones/commandos', 48),
-         'clonedivers': ('clones-r47', 'clones/clonedivers', 48)}
+STANDARD = AU.murmur64('content/audio/Helldiver_Standard_VO')
+AUDIO_FINAL = Path(r'D:\ClaudeWork\swarm-packs\audio-final-03')
+MODES = {'empire': ('empire-r65', 'empire_v2', 1052),
+         'commandos': ('clones-r47', 'clones_v2/commandos', 48),
+         'clonedivers': ('clones-r47', 'clones_v2/clonedivers', 48)}
 MUTES = {'08e93e3bd7aa7c957364cff348fa2d9794abcefd675d708adacb0fa61288a698',
          '9b6d28aa742ab8f39a0048e09b36a4b79a1039e2ffaa5d0b9ee739cf88d51bcc'}
 
@@ -52,6 +54,16 @@ def save(path: Path, data: object) -> None:
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n', encoding='utf8')
 
 
+PEAK_SHA = 'fb74397451aa5e43eb414c7b41124a6ce33149ed78dfe6c52fb65e4bbc402999'
+
+
+@cache
+def decoded_peaks() -> dict:
+    data = (AUDIO_FINAL / 'wem_peaks_cache.json').read_bytes()
+    require(sha(data)==PEAK_SHA, 'Decoded peak cache drift')
+    return json.loads(data)
+
+
 @cache
 def targets() -> dict:
     data = (LIB / 'mapping/v2/current-native-targets.json').read_bytes()
@@ -60,7 +72,7 @@ def targets() -> dict:
 
 
 def stream(m: int, bid: int) -> tuple[int, int]:
-    prefix = 'content/audio/' if bid == EFFORT else 'content/audio/us/'
+    prefix = 'content/audio/' if bid in (EFFORT, STANDARD) else 'content/audio/us/'
     return AU.murmur64(prefix+str(m)), STREAM
 
 
@@ -148,7 +160,7 @@ def objects(hirc: bytes):
     require(pos == len(hirc), 'HIRC count')
 
 
-def routes(bank: bytes) -> tuple[dict, int, int]:
+def routes(bank: bytes, bid: int = 0) -> tuple[dict, int, int]:
     chunks = RB.chunks(bank)
     AU.R.check_media_ranges(chunks)
     embedded = RB.media(chunks)
@@ -157,7 +169,10 @@ def routes(bank: bytes) -> tuple[dict, int, int]:
     for kind, identity, data in objects(chunks[b'HIRC']):
         if kind == 2:
             plugin, mode, media = struct.unpack_from('<IBI', data)
-            require(mode == 2 and len(data) >= 18, 'Expected streamed voice')
+            require(len(data) >= 18 and (mode == 2 or bid == STANDARD and mode in (0,1)), 'Voice mode')
+            if mode != 2:
+                require(media in embedded and len(embedded[media]) == struct.unpack_from('<I', data, 13)[0],
+                        'Missing or truncated embedded media')
             sounds[identity] = (media, plugin)
         elif kind == 3:
             actions[identity] = struct.unpack_from('<I', data, 2)[0]
@@ -166,7 +181,10 @@ def routes(bank: bytes) -> tuple[dict, int, int]:
             require(len(data) == 1+4*data[0], 'Unexpected event layout')
             for action, in struct.iter_unpack('<I', data[1:]):
                 direct[action].append(identity)
-    require(not embedded and not chunks.get(b'DATA'), 'Unexpected DIDX in stream-only voice bank')
+    if bid == STANDARD:
+        require(len(embedded) == 336, 'Standard DIDX count')
+    else:
+        require(not embedded and not chunks.get(b'DATA'), 'Unexpected DIDX in stream-only voice bank')
     result = {}
     for sound, (media, plugin) in sounds.items():
         row = result.setdefault(media, dict(plugin=plugin, sounds=[], events=[]))
@@ -193,7 +211,7 @@ def output(mode: str) -> Path:
 def source(mode: str, number: int) -> tuple[bytes, dict, dict]:
     pack = read(ROOT / f'Clonedivers/Resources/hellforge-{MODES[mode][0]}.json')['pack']
     name = f'{RC.ARCHIVE}.patch_{number}'
-    files = {r['name']: r for r in pack['files'] if mode in r['modes'] and r['name'] in (name, name+'.stream')}
+    files = {r['name']: r for r in pack['files'] if 'full' in r.get('textureProfiles',['full']) and mode in r['modes'] and r['name'] in (name, name+'.stream')}
     paths = sorted(MODS.glob(('empire-*' if mode=='empire' else 'commandos-*')+'/'+name))
     if mode == 'clonedivers' and number == 32:
         paths = sorted(CACHE.glob('*/'+name))
@@ -209,7 +227,7 @@ def source(mode: str, number: int) -> tuple[bytes, dict, dict]:
         entries = RC.archive_entries(main)
         resources = {}
         for key, row in entries.items():
-            if key[1] == STREAM or key[1] == BANK and key[0] in {*RC.BANK_IDS.values(), SEAF, EFFORT}:
+            if key[1] == STREAM or key[1] == BANK and key[0] in {*RC.BANK_IDS.values(), SEAF, EFFORT, STANDARD}:
                 blobs = main[row[2]:row[2]+row[7]], audio[row[3]:row[3]+row[8]], b''
                 require(list(map(len, blobs)) == row[7:10], 'Source bounds')
                 resources[key] = V.Resource(row, blobs, name)
@@ -221,28 +239,44 @@ class Stack:
     def __init__(self, mode: str) -> None:
         self.mode = mode
         self.pins, self.resources, self.banks, self.audio = {}, {}, {}, {}
-        for number in ([1032, 1033] if mode == 'empire' else [32, 42]):
+        for number in ([*range(1000,1035)] if mode == 'empire' else [32, 42]):
             self.head, resources, pins = source(mode, number)
             self.resources.update(resources)
             self.pins.update(pins)
-        for bid in [*RC.BANK_IDS.values()] + ([SEAF, EFFORT] if mode == 'empire' else []):
+        for bid in [*RC.BANK_IDS.values()] + ([SEAF, EFFORT, STANDARD] if mode == 'empire' else []):
             bank = self.resources[bid, BANK].payloads[0]
             self.banks[bid] = bank
-            rows = routes(bank)[0]
-            require(len(rows) == {SEAF:2040, EFFORT:640}.get(bid,785), 'Unexpected coverage')
+            rows = routes(bank,bid)[0]
+            if bid == STANDARD:
+                require(sha(bank)=='fa02d76b5af1f17f68ce3de6b7c127eb4fdcc7cde5e04e05da068eb5f4754b8c',
+                        'Standard voice drift')
+                chunks = RB.chunks(bank)
+                embedded = RB.media(chunks)
+                sounds = RB.sounds(chunks[b'HIRC'])
+                for m in embedded.keys()-sounds.keys():
+                    wem(embedded[m],0x40001)
+                for m,(_,contract) in sounds.items():
+                    if contract[4]==0:
+                        self.audio[m] = embedded[m]
+                    elif contract[4]==1:
+                        require(self.resources[stream(m,bid)].payloads[1].startswith(embedded[m]),
+                                'Prefetch prefix mismatch')
+            require(len(rows) == {SEAF:2040, EFFORT:640, STANDARD:645}.get(bid,785), 'Unexpected coverage')
             for m, row in rows.items():
+                if bid == STANDARD and sounds[m][1][4]==0:
+                    continue
                 meta, data, _ = self.resources[stream(m,bid)].payloads
                 require(len(meta)==12 and int.from_bytes(meta[8:], 'little') == len(data), 'Stream header')
                 require(m not in self.audio, 'Cross-bank media collision')
                 self.audio[m] = data
-                if bid not in (SEAF, EFFORT):
+                if bid not in (SEAF, EFFORT, STANDARD):
                     require(targets()[m]['bankId'] == f'{bid:016x}', 'Bank mismatch')
 
     def stage(self, changes: dict, audit: list, evidence: dict) -> None:
         path = output(self.mode)
         result, captions = {}, []
         for bid, bank in self.banks.items():
-            rows = routes(bank)[0]
+            rows = routes(bank,bid)[0]
             selected = changes.keys() & rows.keys()
             require(selected, f'Empty bank {bid:x}')
             edited = rebase(bank, selected)
@@ -301,6 +335,83 @@ def measure(waveform: np.ndarray, rate: int) -> dict:
     return dict(rmsDbfs=20*math.log10(rms), lufs=level, frames=len(waveform))
 
 
+def check_sources(stack: Stack, audit: dict, lines: dict) -> dict:
+    """Re-render each unique donor to catch truncation, wrong takes and stale captions."""
+    rows = {r['media']:r for r in audit['rows']}
+    require(len(rows)==len(audit['rows']) and rows.keys()==stack.audio.keys(), 'Incomplete audit')
+    rendered = {}
+    proof = {}
+    if stack.mode=='empire':
+        builder = importlib.import_module('build-empire-voices-v25')
+        catalog = read(LIB/'library/catalog.json')['records']
+        allowed = {p['candidateNativeSlot']:p for p in
+                   read(LIB/'voice-choice-plan.json')['fourConsistentCombatPersonaCandidates']}
+        native = {t['mediaId']:t for t in read(LIB/'mapping/v2/current-native-targets.json')['targets']
+                  if t['bankFamily']=='player_nonverbal_shared'}
+        cast = {i:text for group in builder.CAST.values() for i,text in group.items()}
+        require({m for m,r in rows.items() if r['decision'] not in ('retain','timing')}==lines.keys(),
+                'Empire selection differs')
+        for m,line in lines.items():
+            index = line['sourceIndex']
+            record = catalog[index]
+            src = record['sources'][0]
+            bid = int(line['bank'],16)
+            require(record['id']==line['source'] and not record['audio']['digitalSilence']
+                    and src['persona']==line['persona'] and rows[m]['decision']==line['category'],
+                    'Source mismatch')
+            if bid==STANDARD or m in targets():
+                target = native[m] if bid==STANDARD else targets()[m]
+                candidate = allowed[target['voiceSlot']]
+                require(line['persona']==candidate['sourcePersona'] and record['id'] in candidate['canonicalIds'],
+                        'Player persona drift')
+                if bid==STANDARD:
+                    require(line['slot']==target['voiceSlot'] and line['group']==target['authorGroup'],
+                            'Player effort group drift')
+                else:
+                    require(record['audio']['durationSeconds']<=rows[m]['budget'], 'Overlong player cue')
+            if bid in (STANDARD,EFFORT):
+                groups = builder.PLAYER_EFFORT if bid==STANDARD else builder.SEAF_EFFORT
+                kind = groups[line['group']]
+                require(line['category']=='effort_'+kind and
+                        src['contexts'][0].rsplit('_',2)[0][7:] in builder.EFFORTS[kind], 'Wrong effort type')
+                expected = builder.effort_caption(kind)
+            else:
+                expected = cast.get(index) or src['subtitle'].strip()
+            require(expected==line['text'], f'Wrong Empire caption {m}')
+            if index not in rendered:
+                require(sha(Path(record['canonical']['path']).read_bytes())==record['canonical']['sha256'],
+                        'Donor hash drift')
+                rendered[index] = sha(render(*builder.samples(record),line['dsp']))
+            require(rendered[index]==line['sha256'], 'Rendered Empire media differs')
+        require(len(rendered)==audit['evidence']['distinctRecordings'], 'Incorrect source count')
+        proof['corpusPercent'] = round(100*len(rendered)/len(catalog),3)
+    else:
+        fill = importlib.import_module('build-voice-fill')
+        donor = stack if stack.mode=='commandos' else Stack('commandos')
+        peaks = decoded_peaks()
+        require(audit['evidence']['peakCacheSha256']==PEAK_SHA, 'Peak evidence drift')
+        require({m for m,r in rows.items() if 'donor' in r}==lines.keys(), 'RC selection differs')
+        for m,row in rows.items():
+            digest = sha(stack.audio[m])
+            require(row['sha256']==digest and row['decodedPeak']==peaks[digest], 'RC baseline drift')
+            require(peaks[digest]>2 or m in lines, 'Unfilled quiet RC line')
+        for m,line in lines.items():
+            i = line['sourceMedia']
+            require(i==rows[m]['donor'] and line['source']==sha(donor.audio[i]) and
+                    line['text']==fill.DONORS[i] and line['category']==rows[m]['category'] and
+                    line['persona']==rows[m]['after'] and line['dsp']=='preserve', 'RC donor or caption drift')
+            slot = targets()[i]['voiceSlot']
+            require(slot==4 or stack.mode=='commandos' and slot==targets()[m]['voiceSlot'], 'Wrong RC slot')
+            if i not in rendered:
+                rate,x = wem(donor.audio[i],0x10001)
+                rendered[i] = sha(render(x,rate))
+            require(rendered[i]==line['sha256'], 'Rendered RC media differs')
+        proof.update(peakRows=len(rows), quietBaselineFilled=sum(r['decodedPeak']<=2 for r in rows.values()),
+                     retainedPeakMin=min(r['decodedPeak'] for m,r in rows.items() if m not in lines))
+    proof['reproducedStreams'] = len(lines)
+    return proof
+
+
 def verify(mode: str) -> dict:
     path = output(mode)
     audit = read(path.parent/'audit.json')
@@ -317,8 +428,9 @@ def verify(mode: str) -> dict:
     banks, seen, checks = [], set(), {}
     for bid, original in stack.banks.items():
         bank = result[bid,BANK].payloads[0]
-        rows, events, count = routes(bank)
-        old_rows = routes(original)[0]
+        rows, events, count = routes(bank,bid)
+        old_rows = routes(original,bid)[0]
+        embedded = RB.media(RB.chunks(bank))
         selected = lines.keys() & rows.keys()
         require(selected and bank == rebase(original, selected), 'Non-codec bank edit')
         values, changed_events, codecs = [], set(), Counter()
@@ -331,6 +443,13 @@ def verify(mode: str) -> dict:
             require(route['events']==old_rows[m]['events'] and route['sounds']==old_rows[m]['sounds'],
                     'Event routing changed')
             key = stream(m,bid)
+            if m in embedded:
+                require(m not in selected, 'Changed an embedded or prefetched Sound')
+                if key not in stack.resources:
+                    rate, samples = wem(embedded[m], route['plugin'])
+                    require(samples is not None and np.max(abs(samples))>.01, 'Silent embedded media')
+                    codecs['PCM'] += 1
+                    continue
             resource = result[key] if m in selected else stack.resources[key]
             header, data, gpu = resource.payloads
             require(header==stack.resources[key].payloads[0][:8]+struct.pack('<I',len(data)) and not gpu,
@@ -357,9 +476,9 @@ def verify(mode: str) -> dict:
                 checks[digest] = measure(samples,rate)
             values.append(checks[digest])
             changed_events.update(route['events'])
-        banks.append(dict(bank=f'{bid:016x}', role={SEAF:'Mission_SEAF_VO',EFFORT:'Mission_SEAF_Exertions'}.get(
+        banks.append(dict(bank=f'{bid:016x}', distinctRecordings=len({lines[m]['source'] for m in selected}), role={SEAF:'Mission_SEAF_VO',EFFORT:'Mission_SEAF_Exertions',STANDARD:'Helldiver_Standard_VO'}.get(
             bid, 'slot '+str(next((i for i,k in RC.BANK_IDS.items() if k==bid),0))),
-            sha256=sha(bank), events=events, sounds=count, streams=len(rows), embedded=0,
+            sha256=sha(bank), events=events, sounds=count, streams=len(rows)-(bid==STANDARD), embedded=len(embedded),
             codecs=codecs, codecEdits=edits, changedEvents=len(changed_events), replaced=len(selected),
             personas=Counter(lines[m]['persona'] for m in sorted(selected)),
             rmsDbfs=distribution([x['rmsDbfs'] for x in values]), lufs=distribution([x['lufs'] for x in values])))
@@ -367,22 +486,18 @@ def verify(mode: str) -> dict:
     for name in ['audit.json','subtitle_updates.json']:
         files[name]=sha((path.parent/name).read_bytes())
     audit_rows = audit['rows']
+    proof = check_sources(stack,audit,lines)
     if mode=='empire':
-        catalog = read(LIB/'library/catalog.json')['records']
-        allowed = {p['candidateNativeSlot']:p for p in read(LIB/'voice-choice-plan.json')['fourConsistentCombatPersonaCandidates']}
-        for m,line in lines.items():
-            record = catalog[line['sourceIndex']]
-            require(record['id']==line['source'] and not record['audio']['digitalSilence'], 'Source mismatch')
-            if m in targets():
-                candidate = allowed[targets()[m]['voiceSlot']]
-                require(line['persona']==candidate['sourcePersona'] and record['id'] in candidate['canonicalIds']
-                        and record['sources'][0]['subtitle'].strip()==line['text'], 'Player persona or caption drift')
+        proof.update(verifiedSources=audit['evidence']['verifiedSources'],
+                     **audit['evidence']['sourceFamilies'])
+        proof['uniquePurgeEfforts'] = sum(n for role,n in audit['evidence']['seafEffortPersonas'].items()
+                                          if role.startswith('Purge Trooper'))
+        files['source-subtitles.json'] = sha((path.parent/'source-subtitles.json').read_bytes())
     else:
-        require(len(audit_rows)==3140 and {r['media'] for r in audit_rows}==stack.audio.keys(),
-                'Incomplete RC audit')
-        require({r['media'] for r in audit_rows if 'donor' in r}==seen, 'RC audit differs')
+        proof['correctedMismatches'] = audit['evidence']['correctedMismatches']
     return dict(mode=mode, path=str(path), inputs=stack.pins, files=files, banks=banks,
-                replaced=len(lines), distinctAudio=len(checks),
+                replaced=len(lines), distinctAudio=len(checks), proof=proof,
+                dsp=Counter(r['dsp'] for r in captions),
                 personas=Counter(r['persona'] for r in captions),
                 categories=Counter(r['category'] for r in captions),
                 before=Counter(r['before'] for r in audit_rows if 'before' in r),
@@ -391,15 +506,19 @@ def verify(mode: str) -> dict:
 
 
 def main() -> None:
-    report = OUT/'VOICE-VERIFICATION-REPORT'
+    report = OUT/'VOICE-VERIFICATION-REPORT-V2'
     status = dict(status='FAILED', tier='static checks only', modes=[])
     try:
         for mode in MODES:
             status['modes'].append(verify(mode))
         status.update(status='PASS', slimPreflight='PASS', codecMismatches=0, missingMedia=0, silentReplacements=0,
                       truncatedReplacements=0, loudnessTarget=-19, toleranceLU=.1,
-                      notes=['Only the selected voice banks are in scope. All are streamed with no DIDX.',
-                             'All replacements decoded as PCM. Retained Vorbis checked for packet bounds and native SHA-256, not decoded.',
+                      notes=['Full r65 and mode-specific r47 voice stacks. Standard VO retains 72 prefetch prefixes, 1 embedded sound and 263 unreferenced DIDX rows.',
+                             'Every replacement decoded as PCM and compared with a fresh render from its donor.',
+                             'Retained Vorbis checked by packet bounds and SHA-256. RC peaks use a pinned decode cache.',
+                             'SEAF intent is inferred from r65 mixer groups and sampled dialogue. Localization still needs playtesting.',
+                             'The four player IDs refer to Fallen Order personas. The seal does not establish a Death Trooper identity.',
+                             'Current ship and radio dialogue retained. Only matching command barks were used in SEAF.',
                              'Caption times are relative to stream start. Sidecars require localization integration.',
                              'Standard Clones and Commandos are mutually exclusive. Load only the matching delta after the pinned release.',
                              'RC classification uses shared winner hashes, pinned placeholders and source sample rates. It does not establish actors.',
@@ -409,25 +528,32 @@ def main() -> None:
         raise
     finally:
         save(report.with_suffix('.json'), status)
-        md = ['# Track 7 voice verification', '', status['status']+' — '+status['tier'], '']
+        md = ['# Track 7 voice verification V2', '', status['status']+' — '+status['tier'], '']
         if 'error' in status:
             md.append(status['error'])
         else:
             md += ['Zero codec mismatches, missing media, silent or truncated replacements.',
                    'Replacements target −19 LUFS within 0.1 LU. Measurements use BS.1770 DeMan filters.',
                    'Audio under 400 ms is zero-padded to one metering block.', '', *status['notes']]
+        md += ['', '## Offline reproduction', '',
+               'Run from the assigned worktree with the pinned source archives present.',
+               'Set TEMP, TMP and TMPDIR to the staging `_tmp` directory.',
+               '', '```powershell',
+               *['uv run --offline --no-project --python 3.13 python tools/'+job for job in
+                 ('build-empire-voices-v25.py','build-voice-fill.py --r47','test-voices-v25.py','verify-voices-v25.py')],
+               '```']
         for item in status['modes']:
             md += ['', '## '+item['mode'], '', str(item['replaced'])+' replacements from '+
                    str(item['distinctAudio'])+' unique rendered recordings.', '', '\x60'+item['path']+'\x60','',
-                   '|Bank|Role|Events|Sounds|PCM|Vorbis|DIDX|Changed events|Replaced|RMS dBFS min / median / max|LUFS min / median / max|Bank SHA-256|',
-                   '|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|']
+                   '|Bank|Role|Events|Sounds|PCM|Vorbis|DIDX|Changed events|Replaced|Distinct sources|RMS dBFS min / median / max|LUFS min / median / max|Bank SHA-256|',
+                   '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|']
             for b in item['banks']:
                 fields = [b['bank'], b['role'], b['events'], b['sounds'], b['codecs']['PCM'],
-                          b['codecs']['Vorbis'], b['embedded'], b['changedEvents'], b['replaced']]
+                          b['codecs']['Vorbis'], b['embedded'], b['changedEvents'], b['replaced'], b['distinctRecordings']]
                 for unit in ('rmsDbfs','lufs'):
                     fields.append(' / '.join(f'{b[unit][key]:.4f}' for key in ('min','median','max')))
                 md.append('|'.join(map(str, ['',*fields,b['sha256'],''])))
-            for key in ['personas','categories','before','after','files','inputs']:
+            for key in ['proof','personas','dsp','categories','before','after','files','inputs']:
                 if item[key]:
                     md += ['', '### '+key.capitalize(), '']
                     md.extend(f'- {k}  \x60{v}\x60' for k,v in item[key].items())

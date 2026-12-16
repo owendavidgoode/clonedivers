@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Use --r47 for Track 7 or --out for the historical r12 Delta build.
 
+--r47 builds two independent v2 PCM overlays from pinned release winners.
+Choose by native cue and auditioned donor. Preserve existing RC takes except
+for the explicit walker, equipment and supplies mismatches in build_r47.
+
+Historical --out mode
 Each of the four voice banks has ~785 transcribed lines. After r12 each slot still has lines
 that play silence (the Full Clone Voice mod mutes lines it could not match) or a Battlefront
 clone actor. This adds, per character:
@@ -363,7 +368,7 @@ TACTICAL = [
     ('grenade', r'(throw in|throwing|growing) grenade|grenade|fire in the hole', (225839537,709859380,648416041,690827065)),
     ('reinforce', r'.*(reinforc.*|deploying sos.*|sending out an sos|sos)', (814373099,828314385,921045689,922893601)),
     ('hostile', r'(bug|but|squid|enemy) out ?post( spotted)?|bugger post spotted|but our post spotted|squid warp gate|bot fabricator|but fabricator|contact|enemy (elite|emplacement|spotted)|bugs', (1070134571,937482353,435168685,266189929)),
-    ('pin', r'(tagging|marking) location|dropping a pin|drop in a pin|well drop in here|here|there', 461584948),
+    ('pin', r'tagging map|(tagging|marking) location|dropping a pin|drop in a pin|well drop in here|here|there', 461584948),
     ('drop', r'(dropping|drop in|chopping) ((high value )?item|package)|dropping idem', 366408766),
     ('vehicle_request', r'.*(down|requesting) (a )?(walker|vehicle)', 962961642),
     ('sentry_request', r'.*(down|requesting) (a )?(sentry|century)', 654902621),
@@ -393,12 +398,92 @@ def select_take(text: str, slot: int) -> tuple[str, int | None]:
     return '', None
 
 
+# Manually transcribed r47 commandos WEMs. Index by slot, then by intent.
+# Several IDs in the mapping play the same bytes. Balance actual hashes.
+DONORS.update({
+    52429637:"Reloading.", 74056074:"Cover me!", 695031946:"Cover me!",
+    993199798:"Ammunition exhausted.", 254308352:"I need bacta!",
+    890907328:"Fire in the hole!", 639602234:"Something's moving.",
+    508701187:"Look out!", 236987557:"Enemy detected.", 895280863:"Enemy units.",
+    251110497:"We got a non-friendly here.", 588149861:"Marks sighted.",
+    698107264:"We got company.", 840382904:"There's something here.",
+    227914784:"View obstructed.", 666712495:"Got it.", 383763659:"Got it.",
+    735786462:"Need a reload here.", 401586634:"Cover me!", 538207094:"Cover me!",
+    432893217:"Visibility low.", 656893352:"Got a visual on... something.",
+    307670659:"Enemies in sight.", 978544347:"Targets ahead.", 894350682:"Enemy detected.",
+    315307319:"Enemy sighted, sir!", 905244168:"Enemy spotted!",
+    934926514:"Unknown target ahead.", 321625785:"I'll take this one, sir.",
+    268012540:"Got it.", 965025113:"I got it.", 256986204:"Need medical assistance!",
+    340163483:"Need meds!", 1054243800:"Need medical assistance!",
+    959177936:"Reloading.", 411381862:"Cover me!", 111231854:"Cover me!",
+    594192390:"Bad guys ahead!", 1000953143:"Targets in view.", 923387931:"Enemy spotted!",
+    944973025:"Got a visual on some enemies!", 926220819:"Got one right here!",
+    274480880:"Got it!", 992673261:"Got it!", 577249402:"Got it, sir!",
+    280426868:"Ready, sir!", 917482905:"Ready as always.", 946151909:"View obstructed.",
+    71070584:"Cover me!", 514753809:"Ready to engage.", 95108094:"Good to go, sir.",
+    56965397:"Got it.", 127148408:"Got it.", 372045137:"Negative.",
+    563928657:"Affirmative.", 724457213:"Roger that.", 956604811:"Affirmative.",
+    933547710:"Cancel that order.", 751852387:"Cancel that, Commando.",
+    555312172:"I need backup!", 197738777:"I need backup!", 228065658:"Can I get some assistance here?",
+    700804671:"Look out!", 342880865:"It's getting a little dark here.",
+    1034584449:"Vehicle.", 385413243:"Right there.", 574175416:"Here.",
+    1035730325:"Requesting ordnance.", 782837217:"Need ordnance.",
+    1019615669:"Support.", 726450764:"Contact!", 217890717:"Hostile!",
+})
+VARIANTS = {
+    1: dict(reload=(52429637,74056074,695031946), health=(254308352,),
+            hostile=(236987557,895280863,698107264,251110497,588149861,1070134571),
+            pickup=(666712495,383763659), low_visibility=(227914784,),
+            grenade=(890907328,225839537), found=(840382904,), wildlife=(639602234,)),
+    2: dict(reload=(464767540,735786462,401586634,538207094), health=(256986204,),
+            hostile=(937482353,307670659,978544347,894350682,315307319),
+            pickup=(268012540,965025113), low_visibility=(432893217,),
+            target_ping=(934926514,321625785,905244168), found=(656893352,)),
+    3: dict(reload=(959177936,727123970,411381862,111231854), health=(340163483,1054243800),
+            hostile=(435168685,594192390,1000953143,944973025,923387931),
+            pickup=(274480880,992673261,577249402), low_visibility=(946151909,),
+            target_ping=(926220819,923387931), ready=(280426868,917482905), found=(926220819,)),
+    4: dict(reload=(790731728,71070584), ready=(514753809,95108094,15148264),
+            affirmative=(563928657,724457213,956604811), negative=(372045137,),
+            pickup=(56965397,127148408,965979552,31826015,338647079,710300897),
+            cancel=(901136409,933547710), reinforce=(555312172,197738777,228065658),
+            low_visibility=(342880865,1022972233), hostile=(266189929,726450764,217890717)),
+}
+
+
+def variants(slot: int, rule: str, text: str, default: int) -> tuple[int, ...]:
+    options = VARIANTS[slot]
+    key = norm(text)
+    if rule == 'walker_ping':
+        return (1034584449,)
+    if rule == 'empty' and slot == 1 and 'ammo' in key:
+        return (993199798,)
+    if rule == 'wildlife' and 'dangerous' in key:
+        return ({1:508701187,4:700804671}.get(slot,default),)
+    if rule == 'resupply':
+        return (782837217,679422479) if 'need' in key else (1035730325,)
+    if rule == 'equipment_ping' and 'support weapon' in key:
+        return (default,)
+    if rule in ('item_ping','equipment_ping','fortifications','supplies_ping','found_something'):
+        if slot < 4 and (rule != 'supplies_ping' or slot == 3):
+            return options['found']
+        if rule == 'equipment_ping' and 'equipment' in key:
+            return (1019615669,)
+    if rule == 'pin' and key in ('tagging location','marking location','dropping a pin','drop in a pin') and slot < 4:
+        return options['found']
+    if rule in ('pin','item_ping','fortifications'):
+        return (574175416,387143961) if 'here' in key or 'my position' in key else (461584948,385413243)
+    return options.get(rule,(default,))
+
+
 def build_r47() -> None:
     g = module('v25', ROOT/'tools/verify-voices-v25.py')
     delta, standard = g.Stack('commandos'), g.Stack('clonedivers')
     owners = {m:i for i,bid in RC.BANK_IDS.items() for m in g.routes(delta.banks[bid])[0]}
     rendered = {}
+    peaks = g.decoded_peaks()
     for stack in (delta, standard):
+        uses = Counter()
         changes, audit = {}, []
         for m, slot in sorted(owners.items()):
             data = stack.audio[m]
@@ -423,19 +508,25 @@ def build_r47() -> None:
                 state = 'distinct_pcm'
             rule, donor = select_take(text, slot if stack is delta else 4)
             row = dict(slot=slot, media=m, native=text, before=state, sha256=digest,
-                       category=rule, after=state, rate=rate)
+                       category=rule, after=state, rate=rate, decodedPeak=peaks[digest])
             if samples is not None:
                 row['rms'] = float((samples@samples/len(samples))**.5)
             audit.append(row)
-            if donor is None or state not in ('native','shared_clone','placeholder','quiet'):
+            # r47 uses "spider droid", "weapons cache" and "anti-armor
+            # supplies" for unrelated walker, equipment and supply pings.
+            mismatch = state=='rc' and (rule=='walker_ping' or
+                slot==2 and (rule=='supplies_ping' or norm(text)=='objective equipment'))
+            if donor is None or (not mismatch and state not in ('native','shared_clone','placeholder','quiet')):
                 continue
-            if rule == 'pickup' and donor == 338647079:
-                donor = (965979552,31826015,338647079,710300897)[m % 4]
+            row['correctedMismatch'] = mismatch
             if rule == 'vehicle_request' and data == delta.audio[174928212]:
                 row['after'] = 'retain_specific_walker'
                 continue
-            if rule in ('pin','item_ping','fortifications') and donor == 461584948 and m % 2:
-                donor = 387143961
+            voice = slot if stack is delta else 4
+            pool = variants(voice,rule,text,donor)
+            donor = min(pool,key=lambda i:uses[sha(delta.audio[i])])
+            uses[sha(delta.audio[donor])] += 1
+            g.require(owners[donor] in (voice,4), 'Cross-character RC donor')
             if donor not in rendered:
                 hz, x = g.wem(delta.audio[donor],0x10001)
                 rendered[donor] = g.render(x,hz)
@@ -447,7 +538,9 @@ def build_r47() -> None:
             row.update(after=who, donor=donor)
             changes[m] = data, dict(persona=who, category=rule, text=DONORS[donor],
                 sourceMedia=donor, source=sha(delta.audio[donor]), dsp='preserve')
-        stack.stage(changes, audit, dict(donorPins=delta.pins, comparisonPins=standard.pins))
+        stack.stage(changes, audit, dict(donorPins=delta.pins, comparisonPins=standard.pins,
+            peakCacheSha256=g.PEAK_SHA, correctedMismatches=sum(r.get('correctedMismatch',False) for r in audit),
+            donorCount=len(uses)))
 
 
 def main() -> int:

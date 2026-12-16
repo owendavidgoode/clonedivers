@@ -87,6 +87,58 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(E.choose('Enemy spotted!',{'enemy spotted':[7]}),('literal',[7]))
         self.assertEqual(E.choose('Enemy spotted!',{}),('contact',[]))
 
+    def test_deep_intents(self):
+        pool = {'get down':[1], 'call it off':[2], 'i need a second':[3],
+                'i copy you':[4], 'got it':[5], 'enemy above us':[6],
+                'reloading':[7], 'form up on me':[8], 'im hit':[9]}
+        for text, expected in [('Grenade!',1), ('Sending in an Eagle!',1),
+                               ('Cancel that.',2), ('Out of ammo!',3),
+                               ('Sample acquired.',5), ('Drop ships!',6),
+                               ('Reloading!',7), ('Follow me!',8)]:
+            self.assertIn(expected,E.choose(text,pool)[1],text)
+        for text in ['Thank you.', 'Requesting supplies.', 'Requesting objective equipment.',
+                     'Affirmative target.', 'Entering shuttle.']:
+            self.assertFalse(E.choose(text,pool)[1])
+        self.assertNotIn(7,E.choose('Sample acquired.',pool)[1])
+
+    def test_reviewed_seaf_groups(self):
+        positions = [p for spans in E.SQUAD.values() for lo,hi in spans for p in range(lo,hi)]
+        self.assertEqual(len(set(positions)),len(positions))
+        self.assertTrue(all(0<=p<2040 for p in positions))
+        cast = [i for group in E.CAST.values() for i in group]
+        self.assertEqual(len(set(cast)),len(cast))
+        self.assertNotIn(1736,cast)  # power to shields
+        self.assertEqual(E.CAST['secure'][2075],'Secure the area!')
+        self.assertEqual(E.CAST['rally'][1436],'For Empire and Emperor!')
+
+    def test_effort_groups_and_envelope(self):
+        self.assertNotIn('20',E.PLAYER_EFFORT)
+        self.assertNotIn('18',E.PLAYER_EFFORT)
+        self.assertEqual(E.PLAYER_EFFORT['15'],'death')
+        self.assertTrue(set(E.EFFORTS['death']).isdisjoint(E.EFFORTS['hit']))
+        x = np.linspace(0,1,9600)
+        np.testing.assert_allclose(E.shape(x),E.shape(.15*x))
+        self.assertFalse(np.allclose(E.shape(x),E.shape(x[::-1])))
+
+    def test_v2_outputs_and_caption_length(self):
+        for mode in G.MODES:
+            self.assertIn('_v2',str(G.output(mode).relative_to(G.OUT)))
+        self.assertNotEqual(G.stream(71,G.STANDARD),G.stream(71,G.SEAF))
+        data = G.render(np.sin(np.arange(11025)*.3),11025)
+        self.assertEqual(len(data),96064)
+
+    def test_character_first(self):
+        for slot in range(1,5):
+            for pool in F.VARIANTS[slot].values():
+                self.assertTrue(set(pool)<=F.DONORS.keys())
+            self.assertGreater(len(F.variants(slot,'reload','Reloading!',0)),1)
+            self.assertEqual(F.variants(slot,'vehicle_request','Requesting vehicle.',962961642),
+                             (962961642,))
+        self.assertEqual(F.variants(2,'low_visibility','Visibility decreasing.',0),(432893217,))
+        self.assertEqual(F.variants(3,'item_ping','Package.',0),(926220819,))
+        self.assertEqual(F.variants(1,'health','Out of stems.',0),(254308352,))
+        self.assertEqual(F.variants(2,'walker_ping','Walker.',0),(1034584449,))
+
     def test_tactical_categories(self):
         cases = {'First one.':'target_ping','Walker.':'walker_ping','Loadout confirmed.':'ready',
                  'Rare sample acquired.':'pickup','Found something.':'found_something',
