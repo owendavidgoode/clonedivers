@@ -1,21 +1,26 @@
-# Doubled Stratagems 0.1.0
+# Doubled Stratagems 0.1.1
 
 Private QA experiment for HellForge SDK 20 and build 25480438. Set `enabled=1` in
 `options.ini` on matching gameplay installs before starting a session. Default off.
 Remove this mod or restore `enabled=0` and restart to roll back.
 
-D11 and D12 keep the four player picks. Four automatic bonuses follow them, starting
-with Precision Strike, Shield Generator Relay, Supply Pack and Machine Gun Sentry.
-Duplicates draw deterministic replacements from the vanilla pool. Reinforce, SOS,
-Resupply and other existing mission grants stay separate. The mod does not edit
-the loadout picker, saved profiles, difficulty registration or the engine grant patch.
+On D11 and D12 the player keeps zero to four picks, including custom IDs.
+Four automatic bonuses follow the picks. The first choices are Precision Strike,
+Shield Generator Relay, Supply Pack and Machine Gun Sentry. The mod skips types
+already in the native list or selected for another bonus. Repeated native grants
+stay intact. Zero types, missing picks, a missing Reinforce/SOS/Resupply prefix
+or fewer than four free HUD slots leave the native result unchanged.
 
-The post-builder requires four incoming picks, the standard mission prefix, unique
-known stock types and space for all four additions inside 16 HUD slots. It copies
-initial mission grant state and resolves each type's uses through the game.
-The post-layout pass recognizes the bonus sequence and uses the measured native
-widgets in a four-column grid. It updates both slide endpoints and invokes the
-stock position setter. If it cannot identify the entries it leaves the layout alone.
+The first four builder calls log the input count, native output count, live
+difficulty, native type IDs and grant or skip reason. An unreadable count logs
+as -1. With zero picks, bonuses follow all existing native entries.
+
+The HUD matches the granted type sequence against the last eight builds.
+With Ctrl held, picks sit under the utilities and bonuses form a second
+column using the native vertical spacing and widest measured card. On release,
+each card slides back to its own native tucked X unless its individual animation
+keeps it visible. The hook changes current positions only. The game owns the
+animation endpoints, labels, icons, arrow codes and timers.
 
 Run `build-offline.ps1` with `-Cli`, `-Zig`, `-BuildRoot` and `-Out` for a private
 source ZIP, DLL and synthetic regression host. The build copies the shared

@@ -38,6 +38,15 @@ static const struct { unsigned rva; const char* bytes; } pins[] = {
     {0x1836767, "4C 37 00 00"},
     {0x1837558, "F3 41 0F 59 97 38 37 00 00"},
     {0x1837579, "F3 41 0F 59 87 40 37 00 00"},
+    {0x6AE435, "66 C7 44 24 28 00 01"},
+    {0x1834DAC, "4D 8D A5 91 01 00 00"},
+    {0x1834DE6, "41 80 3F 00 74 7F"},
+    {0x1834E9A, "41 80 3C 24 00 0F 85 80 00 00 00"},
+    {0x1834D40, "F3 0F 11 7C 24 28"},
+    {0x18374BD, "F3 0F 10 B5 78 01 00 00 F3 41 0F 11 87 34 37 00 00"},
+    {0x1837545, "F3 41 0F 5F 87 34 37 00 00"},
+    {0x18374D9, "F3 41 0F 10 AF FC 36 00 00"},
+    {0x183759B, "E8 00 01 C1 FF"},
     {POSITION, "48 89 5C 24 18 48 89 6C 24 20 48 89 54 24 10"}
 };
 
@@ -64,16 +73,14 @@ static HudFn hudOriginal;
 static UsesFn usesFor;
 static PositionFn position;
 static volatile LONG armed;
-static LONG loggedGrant, loggedHud;
+static LONG loggedBuilds, loggedHud;
 
-static int Active(void)
+static int Active(int d)
 {
-    if (!InterlockedCompareExchange(&armed, 0, 0)) return 0;
-    int d = cd_read_live_mission_difficulty(api->read, game);
     return d == 11 || d == 12;
 }
 
-/* Deterministic vanilla types. Preserve the four player picks and every native grant.
+/* Deterministic vanilla types. Preserve the player picks and every native grant.
  * No duplicate codes, Eagle rearm slots, profile changes or extra picker slots. */
 static int Choose(const uint32_t* types, unsigned n, uint32_t out[4])
 {
@@ -83,103 +90,166 @@ static int Choose(const uint32_t* types, unsigned n, uint32_t out[4])
         HF_STRATAGEM_ORBITAL_EMS_STRIKE, HF_STRATAGEM_LIFT850_JUMP_PACK,
         HF_STRATAGEM_ORBITAL_SMOKE_STRIKE, HF_STRATAGEM_AM23_EMS_MORTAR_SENTRY,
         HF_STRATAGEM_AG16_GATLING_SENTRY, HF_STRATAGEM_SH32_SHIELD_GENERATOR_PACK,
-        HF_STRATAGEM_ORBITAL_GATLING_BARRAGE, HF_STRATAGEM_ORBITAL_AIRBURST_STRIKE
+        HF_STRATAGEM_ORBITAL_GATLING_BARRAGE, HF_STRATAGEM_ORBITAL_AIRBURST_STRIKE,
+        HF_STRATAGEM_AAC8_AUTOCANNON_SENTRY
     };
-    if (n < 4 || n > 12) return 0;
-    for (unsigned i = 0; i < n; ++i)
-    {
-        if (!types[i] || types[i] >= 150) return 0;
-        for (unsigned j = 0; j < i; ++j) if (types[i] == types[j]) return 0;
-    }
+    if (n < 3 || n > 12) return 0;
+    for (unsigned i=0; i<n; ++i) if (!types[i]) return 0;
     unsigned used = 0;
     for (unsigned k = 0; k < sizeof pool / sizeof *pool && used < 4; ++k)
     {
         unsigned i = 0;
         while (i < n && types[i] != pool[k]) ++i;
-        if (i == n) out[used++] = pool[k];
+        if (i != n) continue;
+        i = 0;
+        while (i < used && out[i] != pool[k]) ++i;
+        if (i == used) out[used++] = pool[k];
     }
     return used == 4;
 }
 
-static uintptr_t Build(uintptr_t context, Loadout* live)
+/* Keep the exact boundary: a pick can itself be the first item in the bonus
+ * pool. Re-choosing from the HUD alone can identify two different runs of four.
+ * No borrowed player or widget pointers survive either hook. */
+typedef struct {
+    unsigned start, bonus, count;
+    uint32_t types[16];
+} LayoutPlan;
+
+static SRWLOCK planLock = SRWLOCK_INIT;
+static LayoutPlan plans[8];
+static unsigned nextPlan;
+
+static void Remember(const Loadout* list, unsigned start, unsigned bonus)
 {
-    Slot picks[4];
-    uint32_t before;
-    int candidate = Active() && (uintptr_t)live >= 65536 &&
-        !api->read((uintptr_t)&live->count, &before, sizeof before) && before == 4 &&
-        !api->read((uintptr_t)live->slots, picks, sizeof picks);
-    uintptr_t result = buildOriginal(context, live);
-    if (!candidate || !Active()) return result;
-    Loadout list;
-    uintptr_t customization;
-    if (api->read((uintptr_t)live, &list, sizeof list) || list.count < 7 || list.count > 12 ||
-        list.slots[0].type != HF_STRATAGEM_REINFORCEMENT_BEACON ||
-        list.slots[1].type != HF_STRATAGEM_SOSBEACON || list.slots[2].type != HF_STRATAGEM_RESUPPLY ||
-        api->read(game + 0x33264F8, &customization, 8) || customization < 65536) return result;
-    unsigned n = list.count, start = 3;
-    for (; start + 4 <= n; ++start)
+    LayoutPlan plan = {.start=start, .bonus=bonus, .count=list->count};
+    for (unsigned i=0; i<plan.count; ++i) plan.types[i] = list->slots[i].type;
+    AcquireSRWLockExclusive(&planLock);
+    plans[nextPlan++ % 8] = plan;
+    ReleaseSRWLockExclusive(&planLock);
+}
+
+static const char* Grant(Loadout* live, Loadout* list, const Slot picks[4], unsigned before,
+                         unsigned* inserted)
+{
+    unsigned n = list->count;
+    if (before > 4) return "skip: pick count";
+    if (n > 12) return "skip: HUD capacity";
+    if (n < 3 + before || list->slots[0].type != HF_STRATAGEM_REINFORCEMENT_BEACON ||
+        list->slots[1].type != HF_STRATAGEM_SOSBEACON || list->slots[2].type != HF_STRATAGEM_RESUPPLY)
+        return "skip: mission prefix";
+
+    /* The native builder prepends its grants, then appends dependent types.
+     * With no picks, treat the complete native list as the prefix. */
+    unsigned start = before ? UINT32_MAX : n;
+    for (unsigned i=3; before && i+before<=n; ++i)
     {
         unsigned j = 0;
-        while (j < 4 && list.slots[start+j].type == picks[j].type) ++j;
-        if (j == 4) break;
+        while (j < before && list->slots[i+j].type == picks[j].type) ++j;
+        if (j != before) continue;
+        /* Prefer the copied records when a planet grant shares a pick's ID. */
+        if (!memcmp(list->slots+i, picks, before*sizeof(Slot))) { start = i; break; }
+        if (start == UINT32_MAX) start = i;
     }
-    if (start + 4 > n) return result;
+    if (start == UINT32_MAX) return "skip: picks missing";
     uint32_t types[12], bonus[4];
-    for (unsigned i = 0; i < n; ++i) types[i] = list.slots[i].type;
-    if (!Choose(types, n, bonus)) return result;
-    /* Native grants have initialized timers and flags. Use the same initial state
-     * and ask the game's uses(customization, peer, type, 0) for each bonus. */
-    memmove(list.slots + start + 8, list.slots + start + 4, (n - start - 4) * sizeof(Slot));
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i=0; i<n; ++i) types[i] = list->slots[i].type;
+    if (!Choose(types, n, bonus)) return "skip: zero type or exhausted pool";
+    uintptr_t customization;
+    if (api->read(game + 0x33264F8, &customization, 8) || customization < 65536)
+        return "skip: customization unavailable";
+
+    unsigned at = start + before;
+    memmove(list->slots + at + 4, list->slots + at, (n - at) * sizeof(Slot));
+    for (unsigned i=0; i<4; ++i)
     {
-        Slot* s = &list.slots[start+4+i];
-        *s = list.slots[0];
-        s->type = bonus[i];
-        s->uses = usesFor(customization, list.peer, bonus[i], 0);
+        /* game.dll+6AE435 sets +8/+9 to 00/01 for a mission grant. */
+        list->slots[at+i] = (Slot){bonus[i], usesFor(customization, list->peer, bonus[i], 0), {0,1}};
     }
-    /* This is the caller-owned mission scratch record. Publish the count last. */
-    if (live->count != n || live->peer != list.peer) return result;
-    memcpy(live->slots + start + 4, list.slots + start + 4, (n - start) * sizeof(Slot));
-    live->count = n + 4;
-    if (!InterlockedExchange(&loggedGrant, 1))
-        api->log(self, "mission picks=%u..%u bonus=%u,%u,%u,%u total=%u", start, start+3,
-                 bonus[0], bonus[1], bonus[2], bonus[3], n+4);
+    if (live->count != n || live->peer != list->peer) return "skip: loadout changed";
+    memcpy(live->slots + at, list->slots + at, (n + 4 - at) * sizeof(Slot));
+    live->count = list->count = n + 4;
+    Remember(list, start, at);
+    *inserted = at;
+    return "granted";
+}
+
+static void LogBuild(uint32_t before, const Loadout* native, int diff, const char* reason,
+                     unsigned at, const Loadout* live)
+{
+    char types[32*11 + 1] = {0}, bonus[80] = {0};
+    size_t used = 0;
+    if (native)
+        for (unsigned i=0; i<native->count && i<32; ++i)
+            used += (size_t)snprintf(types+used, sizeof types-used, "%s%u", i ? "," : "", native->slots[i].type);
+    if (at)
+        snprintf(bonus, sizeof bonus, " at=%u bonus=[%u,%u,%u,%u] total=%u", at,
+                 live->slots[at].type, live->slots[at+1].type, live->slots[at+2].type,
+                 live->slots[at+3].type, live->count);
+    api->log(self, "mission build before=%lld after=%lld live_diff=%d types=[%s] %s%s",
+             before == UINT32_MAX ? -1LL : (long long)before,
+             native ? (long long)native->count : -1LL, diff, types, reason, bonus);
+}
+
+static uintptr_t Build(uintptr_t context, Loadout* live)
+{
+    if (!InterlockedCompareExchange(&armed, 0, 0)) return buildOriginal(context, live);
+    int trace = InterlockedCompareExchange(&loggedBuilds, 0, 0) < 4 &&
+                InterlockedIncrement(&loggedBuilds) <= 4;
+    int initial = cd_read_live_mission_difficulty(api->read, game);
+    if (!trace && !Active(initial)) return buildOriginal(context, live);
+    Slot picks[4];
+    uint32_t before = UINT32_MAX;
+    int readable = (uintptr_t)live >= 65536 &&
+        !api->read((uintptr_t)&live->count, &before, sizeof before) &&
+        (!before || before > 4 || !api->read((uintptr_t)live->slots, picks, before * sizeof(Slot)));
+    uintptr_t result = buildOriginal(context, live);
+    int diff = cd_read_live_mission_difficulty(api->read, game);
+    Loadout list, native;
+    int haveList = (uintptr_t)live >= 65536 && !api->read((uintptr_t)live, &list, sizeof list);
+    if (trace && haveList) native = list;
+    unsigned at = 0;
+    const char* reason;
+    if (!Active(diff) || initial != diff) reason = "skip: difficulty unavailable, changed or inactive";
+    else if (!readable || !haveList) reason = "skip: loadout unreadable";
+    else reason = Grant(live, &list, picks, before, &at);
+    if (trace) LogBuild(before, haveList ? &native : NULL, diff, reason, at, live);
     return result;
 }
 
-
 typedef struct { float x, y; } Point;
-typedef struct { Point closed, open; } Anchors;
+/* 1834E08/1834E37: local x=0 is tucked, x=ceil(403) is revealed.
+ * The parent offsets the whole list. Do not infer visibility from the sign. */
+typedef struct { Point open, closed; } Anchors;
 typedef struct {
-    uint8_t visible, pad[0x47];
+    uint8_t visible, pad[11];
+    float width;
+    uint8_t reserved[0x34];
+    float reveal;
     Anchors anchors;
     uint32_t slot, type;
 } Entry;
-_Static_assert(offsetof(Entry, slot) == 0x58, "entry +0x36f0 to +0x3748");
-enum { FIRST = 0x110, STRIDE = 0x3760, DISPLAY = 0x36F0, ANCHORS = 0x3738 };
-
+_Static_assert(offsetof(Entry, width) == 0xC && offsetof(Entry, reveal) == 0x44 &&
+               offsetof(Entry, anchors) == 0x48 && offsetof(Entry, slot) == 0x58, "entry +0x36f0");
+enum { FIRST = 0x110, STRIDE = 0x3760, DISPLAY = 0x36F0 };
 static uintptr_t Widget(uintptr_t menu, unsigned i) { return menu + FIRST + i * STRIDE; }
 
-/* Identify the exact four bonuses without keeping pointers to prior players or
- * carrying layout decisions over to another mission. Never move utilities. */
-static int FindGrid(const Entry entries[16], unsigned count)
+static int FindGrid(const Entry entries[16], unsigned count, LayoutPlan* out)
 {
-    if (count < 11 || count > 16 || entries[0].type != HF_STRATAGEM_REINFORCEMENT_BEACON ||
-        entries[1].type != HF_STRATAGEM_SOSBEACON || entries[2].type != HF_STRATAGEM_RESUPPLY) return -1;
-    int found = -1;
-    for (unsigned start = 3; start+8 <= count; ++start)
+    if (count < 7 || count > 16 || !TryAcquireSRWLockShared(&planLock)) return 0;
+    int found = 0;
+    for (unsigned k=0; k<8; ++k)
     {
-        uint32_t types[12], bonus[4];
-        unsigned n = 0;
-        for (unsigned j = 0; j < count; ++j)
-            if (j < start+4 || j >= start+8) types[n++] = entries[j].type;
-        if (!Choose(types, n, bonus)) continue;
-        unsigned k = 0;
-        while (k < 4 && entries[start+4+k].type == bonus[k]) ++k;
-        if (k != 4) continue;
-        if (found >= 0) return -1;
-        found = (int)start;
+        const LayoutPlan* plan = &plans[(nextPlan-1-k) % 8];
+        if (!plan->count || plan->count > count) continue;
+        unsigned j = 0;
+        while (j < plan->count && entries[j].type == plan->types[j]) ++j;
+        if (j != plan->count) continue;
+        *out = *plan;
+        found = 1;
+        break;
     }
+    ReleaseSRWLockShared(&planLock);
     return found;
 }
 
@@ -188,70 +258,91 @@ static int ValidPoint(Point p)
     return isfinite(p.x) && isfinite(p.y) && fabsf(p.x) < 16384 && fabsf(p.y) < 16384;
 }
 
-static int Grid(Anchors origin, float width, float height, Anchors out[8])
+/* Native entry update (183753F..183759B) uses the larger of the Ctrl
+ * animation and the individual active/cooldown reveal. Both range from 0 to 1. */
+static Point Interpolate(Anchors a, float blend, float reveal)
 {
-    if (!ValidPoint(origin.open) || !ValidPoint(origin.closed) ||
-        !(width > 0 && width < 4096 && height > 0 && height < 1024)) return 0;
-    for (unsigned i = 0; i < 8; ++i)
+    float t = fmaxf(blend, reveal);
+    return (Point){t*a.open.x + (1-t)*a.closed.x, t*a.open.y + (1-t)*a.closed.y};
+}
+
+static int Grid(const Entry entries[16], const LayoutPlan* plan, float width, float blend, Point out[8])
+{
+    if (!(blend >= 0 && blend <= 1 && width > 0 && width < 4096)) return 0;
+    /* The native first pass skips inactive grants. In particular, SOS can
+     * disappear on a full squad or a joiner (66C9E5). Ignore stale anchors. */
+    unsigned prefix = 0;
+    float first = 0, step = 0, last = 0;
+    for (unsigned i=0; i<plan->start; ++i)
     {
-        float dx = (i % 4) * (width + height * 0.25f);
-        float dy = -(float)(i / 4) * height * 1.125f;
-        out[i] = (Anchors){{origin.closed.x + dx, origin.closed.y + dy},
-                           {origin.open.x + dx, origin.open.y + dy}};
-        if (!ValidPoint(out[i].closed) || !ValidPoint(out[i].open)) return 0;
+        if (!entries[i].visible) continue;
+        last = entries[i].anchors.open.y;
+        if (!prefix) first = last;
+        if (prefix == 1) step = last-first;
+        ++prefix;
+    }
+    if (!(fabsf(step) > 0 && fabsf(step) < 1024)) return 0;
+    float pitch = width + fabsf(step) * 0.25f;
+    float top = last + step;
+    unsigned picks = plan->bonus - plan->start;
+    float left = entries[plan->start].anchors.open.x;
+    for (unsigned i=0; i<picks+4; ++i)
+    {
+        const Entry* e = &entries[plan->start+i];
+        Anchors a = e->anchors;
+        if (!e->visible || !ValidPoint(a.open) || !ValidPoint(a.closed) ||
+            !(e->reveal >= 0 && e->reveal <= 1)) return 0;
+        /* The native +9 pass stacks grants ahead of picks. Collapse those
+         * four extra rows in column zero and align bonuses beside the picks.
+         * Keep each card's tucked X, including during independent cooldowns. */
+        unsigned row = i < picks ? i : i-picks;
+        a.open.x = left + (i < picks ? 0 : pitch);
+        a.closed.y = a.open.y = top + row*step;
+        out[i] = Interpolate(a, blend, e->reveal);
+        if (!ValidPoint(out[i])) return 0;
     }
     return 1;
 }
 
-static void Layout(uintptr_t menu)
+static void Layout(uintptr_t menu, float blend)
 {
     Entry entries[16];
     unsigned count = 0;
-    for (unsigned i = 0; i < 16; ++i)
+    float width = 0;
+    for (unsigned i=0; i<16; ++i)
     {
-        Entry* e = entries+i;
+        Entry* e = &entries[i];
         if (api->read(Widget(menu,i)+DISPLAY, e, sizeof *e) || e->slot != i) return;
-        if (e->type) count = i+1;
+        if (!e->type) continue;
+        count = i+1;
+        if (!e->visible) continue;
+        /* Same max text/arrow card width as the native parent at 1834B69.
+         * +0x0C on the widget is still animating while Ctrl is changing. */
+        if (!(e->width > 0 && e->width < 4096)) return;
+        width = fmaxf(width, e->width);
     }
-    int start = FindGrid(entries, count);
-    if (start < 0) return;
-    float width = 0, height = 0;
-    for (unsigned i = 0; i < 8; ++i)
+    LayoutPlan plan;
+    Point grid[8];
+    if (!FindGrid(entries, count, &plan) || !Grid(entries, &plan, width, blend, grid)) return;
+    /* Change only this frame's positions. Native endpoints stay pristine for
+     * subsequent updates, mission changes and any failed layout check. */
+    for (unsigned i=plan.start; i<plan.bonus+4; ++i)
     {
-        const Entry* e = entries + start+i;
-        float rect[6]; /* +0x0c size.xy, +0x1c scale.xy */
-        if (!e->visible || !ValidPoint(e->anchors.open) || !ValidPoint(e->anchors.closed) ||
-            api->read(Widget(menu,start+i)+12, rect, sizeof rect)) return;
-        float w = rect[0]*rect[4], h = rect[1]*rect[5];
-        if (!(w > 0 && h > 0)) return;
-        width = fmaxf(width, w);
-        height = fmaxf(height, h);
-    }
-    Anchors grid[8];
-    Point current;
-    if (!Grid(entries[start].anchors, width, height, grid) ||
-        api->read(Widget(menu,start)+4, &current, sizeof current) || !ValidPoint(current)) return;
-    /* Native layout writes both animation endpoints. Keep the first cell fixed
-     * and derive all others from it on every pass, never from a previous delta. */
-    for (unsigned i = 1; i < 8; ++i)
-    {
-        uintptr_t widget = Widget(menu,start+i);
-        if (!memcmp(&entries[start+i].anchors, &grid[i], sizeof grid[i])) continue;
-        memcpy((void*)(widget + ANCHORS), grid+i, sizeof grid[i]);
-        Point pos = {current.x + (grid[i].open.x - grid[0].open.x),
-                     current.y + (grid[i].open.y - grid[0].open.y)};
         uint64_t packed;
-        memcpy(&packed, &pos, sizeof packed);
-        position(widget, packed);
+        memcpy(&packed, &grid[i-plan.start], sizeof packed);
+        position(Widget(menu,i), packed);
     }
     if (!InterlockedExchange(&loggedHud, 1))
-        api->log(self, "two-row HUD first=%d width=%.2f height=%.2f", start, width, height);
+        api->log(self, "two-column HUD first=%u bonus=%u width=%.2f step=%.2f", plan.start,
+                 plan.bonus, width, grid[plan.bonus-plan.start+1].y - grid[plan.bonus-plan.start].y);
 }
 
 static uintptr_t Hud(uintptr_t menu, float dt, uint32_t player, float blend)
 {
     uintptr_t result = hudOriginal(menu, dt, player, blend);
-    if (menu >= 65536 && Active() && api->game_state(self) == HF_STATE_MISSION) Layout(menu);
+    if (menu >= 65536 && InterlockedCompareExchange(&armed, 0, 0) &&
+        api->game_state(self) == HF_STATE_MISSION &&
+        Active(cd_read_live_mission_difficulty(api->read, game))) Layout(menu, blend);
     return result;
 }
 
@@ -276,7 +367,7 @@ static void Loaded(HfMod* mod, HfEvent event, void* user)
         goto off;
     }
     InterlockedExchange(&armed, 1);
-    api->set_status(mod, "D11/D12 mission bonuses and two-row HUD armed");
+    api->set_status(mod, "D11/D12 mission bonuses and two-column HUD armed");
     return;
 off:
     api->set_status(mod, "off: unverified code or unavailable hook");
