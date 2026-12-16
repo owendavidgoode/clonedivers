@@ -848,6 +848,8 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
     for (size_t i = ASSET_COUNT; i < STREAMED_COUNT; ++i)
     {
         CHECK(streamedAssets[i].part == 1);
+        CHECK(Hash(NULL, 0, streamedAssets[i].hashes) & 1u);
+        CHECK(!(Hash(NULL, 0, streamedAssets[i].hashes) & 2u));
         for (size_t j = 0; j < i; ++j)
             CHECK(streamedAssets[i].name != streamedAssets[j].name || streamedAssets[i].type != streamedAssets[j].type ||
                   streamedAssets[j].part != 1);
@@ -1184,13 +1186,42 @@ static void TestBeaconAttribution(void)
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc == 3 && !wcscmp(argv[1], L"--scan"))
+    /* --profiles r66[5] r48[5] r57 r65 scratch (manifest tier order).
+     * Supply independent provider directories. Only scratch is written. */
+    int profiles = argc == 15 && !wcscmp(argv[1], L"--profiles");
+    if (profiles || (argc == 3 && !wcscmp(argv[1], L"--scan")))
     {
         HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
         openHash = bcrypt ? (void*)GetProcAddress(bcrypt, "BCryptOpenAlgorithmProvider") : NULL;
         hashBytes = bcrypt ? (void*)GetProcAddress(bcrypt, "BCryptHash") : NULL;
         closeHash = bcrypt ? (void*)GetProcAddress(bcrypt, "BCryptCloseAlgorithmProvider") : NULL;
         CHECK(openHash && hashBytes && closeHash && openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0);
+        if (profiles)
+        {
+            for (int pack = 0; pack < 2; ++pack)
+            for (unsigned tier = 0; tier < TIE_TIER_COUNT; ++tier)
+            {
+                CHECK(ScanAssets(argv[2 + pack*TIE_TIER_COUNT + tier]));
+                CHECK(activeAssets == (pack ? cloneAssets : streamedAssets));
+                CHECK(activeAssetCount == (pack ? CLONE_ASSET_COUNT : STREAMED_COUNT));
+                CHECK(AssetsUnchanged());
+                uint8_t mask = TIE_ALL_TIERS_MASK;
+                for (size_t i = 0; i < activeAssetCount; ++i)
+                    CHECK(Part(&proofs[i], &activeAssets[i], &mask));
+                CHECK(mask == (1u << tier));
+            }
+            for (int i = 12; i <= 13; ++i)
+            {
+                CHECK(ScanAssets(argv[i]));
+                CHECK(activeAssets == assets && activeAssetCount == ASSET_COUNT);
+                CHECK(AssetsUnchanged());
+            }
+            CHECK(CreateDirectoryW(argv[14], NULL));
+            VerifyMixedTierPartFailsClosed(argv[2], argv[5], argv[14]);
+            CloseHashProvider();
+            printf("%d profile checks passed\n", checks);
+            return 0;
+        }
         int ok = ScanAssets(argv[2]);
         CloseHashProvider();
         if (ok) printf("qualified staged closure parts=%zu pack=%s eweb=%d\n", activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire", ewebVerified);

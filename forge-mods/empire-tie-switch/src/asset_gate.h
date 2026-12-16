@@ -1,7 +1,5 @@
-/* Effective staged-patch reader, adapted from empire-lego-yoda's visual_gate.h.
- * 0.4.0: Verifies either the 5-tier EmpireDivers TIE closure (assets[]) or the 5-tier Clonedivers r26
- * Republic air wing closure (cloneAssets[]) across [0]=full, [1]=lighter, [2]=reduced1024, [3]=reduced512,
- * [4]=potato256 with cross-part tier coherence (TIE_ALL_TIERS_MASK = 0x1Fu). */
+/* Effective staged-patch reader. A single texture tier must qualify every
+ * part of one profile: Empire r66, legacy Empire, or Republic air wing. */
 #pragma once
 #include <bcrypt.h>
 #include "streamed_assets.h"
@@ -212,6 +210,14 @@ static int RecordRowInSet(
     }
     return 1;
 }
+static size_t MatchedParts(Proof* found, const Asset* set, size_t count)
+{
+    uint8_t tierMask = TIE_ALL_TIERS_MASK;
+    for (size_t i = 0; i < count; ++i)
+        if (!found[i].found || !Part(&found[i], &set[i], &tierMask)) return i;
+    return count;
+}
+
 static int ScanAssets(const wchar_t* directory)
 {
     wchar_t pattern[1100]; WIN32_FIND_DATAW entry;
@@ -262,18 +268,24 @@ static int ScanAssets(const wchar_t* directory)
 
     if (empFound == ASSET_COUNT)
     {
-        /* The first ASSET_COUNT keys are identical in both tables. Any
-         * additional stream requires the entire r66 profile to match. */
-        int streamed = 0;
-        for (size_t i = ASSET_COUNT; i < STREAMED_COUNT; ++i)
-            if (empProofs[i].found && empProofs[i].row.d[1]) streamed = 1;
-        const Asset* set = streamed ? streamedAssets : assets;
-        size_t count = streamed ? STREAMED_COUNT : ASSET_COUNT;
-        uint8_t tierMask = TIE_ALL_TIERS_MASK;
-        int empOk = 1;
-        for (size_t i = 0; i < count; ++i)
-            if (!empProofs[i].found || !Part(&empProofs[i], &set[i], &tierMask)) { empOk = 0; break; }
-        if (empOk)
+        /* Empty streams occur in r66 full, and r57 lighter has nonempty
+         * streams. Select by all hashes with a fresh mask per profile. */
+        const Asset* set = streamedAssets;
+        size_t count = STREAMED_COUNT;
+        size_t matched = MatchedParts(empProofs, set, count);
+        if (matched != count)
+        {
+            char r66Error[sizeof assetError];
+            memcpy(r66Error, assetError, sizeof r66Error);
+            set = assets;
+            count = ASSET_COUNT;
+            size_t legacy = MatchedParts(empProofs, set, count);
+            /* Keep the more specific failure for mutation diagnostics. */
+            if (legacy != count && matched > legacy)
+                memcpy(assetError, r66Error, sizeof assetError);
+            matched = legacy;
+        }
+        if (matched == count)
         {
             memcpy(proofs, empProofs, count * sizeof *proofs);
             activeAssets = set;
@@ -288,11 +300,7 @@ static int ScanAssets(const wchar_t* directory)
 
     if (clnFound == CLONE_ASSET_COUNT)
     {
-        uint8_t tierMask = TIE_ALL_TIERS_MASK;
-        int clnOk = 1;
-        for (size_t i = 0; i < CLONE_ASSET_COUNT; i++)
-            if (!Part(&clnProofs[i], &cloneAssets[i], &tierMask)) { clnOk = 0; break; }
-        if (clnOk)
+        if (MatchedParts(clnProofs, cloneAssets, CLONE_ASSET_COUNT) == CLONE_ASSET_COUNT)
         {
             memcpy(proofs, clnProofs, sizeof clnProofs);
             activeAssets = cloneAssets;
