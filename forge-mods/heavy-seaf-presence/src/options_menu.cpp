@@ -53,6 +53,7 @@ static int g_bridge_vals_valid = 0;
 
 static char g_host_opts_path[CD_HOST_OPTIONS_MAX_PATH];
 static uint64_t g_host_opts_mtime;
+static uint64_t g_saved_tank_mtime;
 static uint64_t g_session_edit_mtime;
 static int g_host_opts_loaded;
 static CdHostOptions g_last_host_opts;
@@ -93,6 +94,14 @@ static void Save(void)
     fclose(file);
 }
 
+static int ReadTankSetting(const char* line)
+{
+    if (strncmp(line, "tank_hunters=", 13) || (line[13] != '0' && line[13] != '1') ||
+        (line[14] && line[14] != '\n')) return 0;
+    g_tank_hunters = line[13] == '1';
+    return 1;
+}
+
 static void Load(void)
 {
     char path[520];
@@ -123,9 +132,9 @@ static void Load(void)
         else if (strncmp(line, "support_squads=0", 16) == 0) g_support_squads = 0;
         else if (strncmp(line, "smarter_seaf=1", 14) == 0) g_smarter_seaf = 1;
         else if (strncmp(line, "smarter_seaf=0", 14) == 0) g_smarter_seaf = 0;
-        else if (strncmp(line, "tank_hunters=1", 14) == 0) g_tank_hunters = 1;
-        else if (strncmp(line, "tank_hunters=0", 14) == 0) g_tank_hunters = 0;
-        else if (strncmp(line, "interval_seconds=", 17) == 0) {
+        else if (ReadTankSetting(line)) {
+            cd_get_file_mtime_100ns(path, &g_saved_tank_mtime);
+        } else if (strncmp(line, "interval_seconds=", 17) == 0) {
             int seconds = atoi(line + 17);
             if (seconds >= 10 && seconds <= 900) g_interval = seconds;
         } else if (strncmp(line, "squads_per_wave=", 16) == 0) {
@@ -180,6 +189,23 @@ static void BridgeLocate(void)
     CreateDirectoryA(folder, NULL);
     snprintf(g_bridge_path, sizeof g_bridge_path,
         "%s\\CowboyBingus\\Helldivers2\\Logs\\" BRIDGE_FILE, base);
+}
+
+/* Read before BridgeWrite overwrites a persisted edit from a read-only mod folder. */
+static void LoadBridgeTargeting(void)
+{
+    uint64_t stamp = 0;
+    if (!g_bridge_path[0] || cd_get_file_mtime_100ns(g_bridge_path, &stamp) != 1 ||
+        stamp <= g_saved_tank_mtime) return;
+    FILE* file = fopen(g_bridge_path, "r");
+    if (!file) return;
+    char line[64];
+    while (fgets(line, sizeof line, file)) {
+        if (!ReadTankSetting(line)) continue;
+        g_saved_tank_mtime = stamp;
+        break;
+    }
+    fclose(file);
 }
 
 static void BridgeWrite(void)
@@ -281,7 +307,8 @@ static void LoadHostOptions(int is_poll)
     int wc = (ho.seaf_wave_ceiling > 0) ? ho.seaf_wave_ceiling : (cw ? HEAVY_MAX_BOT_SAFE_SEAF_CEILING : 24);
     if (wc > HEAVY_MAX_BOT_SAFE_SEAF_CEILING) wc = HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
     HeavyApplyHostMode(eff_seaf, &c, &sup, &iv, &sq, &ex);
-    int tank = (g_session_edit_mask & MENU_EDIT_TANK_HUNTERS) ? g_tank_hunters : ((c || sup) ? 1 : 0);
+    int keep_tank = (g_session_edit_mask & MENU_EDIT_TANK_HUNTERS) || g_saved_tank_mtime > hm;
+    int tank = keep_tank ? g_tank_hunters : (c || sup);
     if (c != g_constant || sup != g_support_squads || tank != g_tank_hunters || iv != g_interval || sq != g_squads ||
         ex != g_extra_squads || wc != g_wave_ceiling || cw != g_clone_wars) {
         g_constant = c;
@@ -487,7 +514,7 @@ static int Register(const umm_api* api)
         "On: waves select from bundled Patrol, Stealth, Riot Control and Tank Hunter squads. Off: waves use the game's regular SEAF squad.",
         "Prioritize heavy armor for Tank Hunter squads even with Smarter SEAF off.",
         "Time between automatic waves, 10 to 900 seconds. A new value applies from the next wave; no restart. Constant drops off makes this moot.",
-        "Squads in each automatic wave, 1 to 3. Each squad is a full Pelican landing, so fewer squads per wave means shorter hitches.",
+        "Squads in each automatic wave, 1 to 6. Each squad is a full Pelican landing, so fewer squads per wave means shorter hitches.",
         "Host or solo. Check friendly lines of fire and prefer visible, vulnerable and pinged targets."
     };
     static const int defaults[6] = { 0, 0, 0, 120, 1, 1 };
@@ -539,7 +566,7 @@ static int Register(const umm_api* api)
             pairs[6].key = Str("min");
             pairs[6].value = Num(row == 3 ? 10 : 1);
             pairs[7].key = Str("max");
-            pairs[7].value = Num(row == 3 ? 900 : 3);
+            pairs[7].value = Num(row == 3 ? 900 : 6);
             pairs[8].key = Str("step");
             pairs[8].value = Num(row == 3 ? 5 : 1);
             spec.count = 9;
@@ -615,7 +642,10 @@ void OptionsMenuStart(const HfApi* api, HfMod* mod)
     g_bridge_vals_valid = 0;
     g_host_opts_loaded = 0;
     g_last_host_opts = cd_host_options_defaults();
+    g_saved_tank_mtime = 0;
     Load();
+    BridgeLocate();
+    LoadBridgeTargeting();
     folder = g_hf ? g_hf->mod_folder(mod) : NULL;
     if (folder != NULL) {
         cd_resolve_host_options_path(folder, g_host_opts_path, sizeof g_host_opts_path);
@@ -623,7 +653,6 @@ void OptionsMenuStart(const HfApi* api, HfMod* mod)
             LoadHostOptions(0);
         }
     }
-    BridgeLocate();
     BridgeWrite();
     g_hf->log(mod, "Constant drops %s (every %d s, %d squads per wave, extra_squads=%d); Custom SEAF pool %s; Tank Hunter heavy targeting %s.",
         g_constant ? "on" : "off", g_interval, g_squads, g_extra_squads,

@@ -151,13 +151,13 @@ static const char* ChaosAirNoticeDisplayName(unsigned kind)
 {
     static const char* const kClonesNames[10] = {
         "ARC-170 Strafing Run", "Y-Wing Airstrike", "Y-Wing Cluster Bomb",
-        "Y-Wing Napalm Airstrike", "Y-Wing Smoke Strike", "ARC-170 110mm Rocket Pods",
-        "Y-Wing 500kg Bomb", "Y-Wing Gas Strike", "Vulture Droid strafing run", "Orbital barrage"
+        "LAAT/i Napalm Airstrike", "LAAT/i Smoke Strike", "ARC-170 110mm Rocket Pods",
+        "Y-Wing 500kg Bomb", "LAAT/i Gas Strike", "Vulture Droid Strafing Run", "Orbital barrage"
     };
     static const char* const kEmpireNames[10] = {
         "TIE Strafing Run", "TIE Airstrike", "TIE Cluster Bomb",
         "TIE Napalm Airstrike", "TIE Smoke Strike", "TIE 110mm Rocket Pods",
-        "TIE 500kg Bomb", "TIE Dioxis Gas Strike", "Fighter strafing run", "Orbital barrage"
+        "TIE 500kg Bomb", "TIE Dioxis Gas Strike", "TIE Fighter Strafing Run", "Orbital barrage"
     };
     if (kind >= 10u) return "Orbital barrage";
     LONG theme = InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L);

@@ -968,16 +968,15 @@ struct Engine {
             Mate& m = mates[k];
             double p[3];
             if (!unit_position(m.unit, p, nullptr, true)) continue;
-            if (m.vehicle) {
-                people.push_back(body_at(p, 0, 3.8, 1.0, who_mate, 0));
-                continue;
-            }
+            const double bottom = m.vehicle ? 0 : body_bottom;
+            const double top = m.vehicle ? 3.8 : body_top;
+            const double margin = m.vehicle ? 1.0 : 0.1;
             if (!m.has) { m.has = true; m.has_vel = false; memcpy(m.p, p, sizeof p); m.t = t; }
             else if (p[0] != m.p[0] || p[1] != m.p[1] || p[2] != m.p[2]) {
                 double dt = t - m.t;
                 if (dt > 0.004 && dt < 0.3) {
                     double v[3] = {(p[0] - m.p[0]) / dt, (p[1] - m.p[1]) / dt, (p[2] - m.p[2]) / dt};
-                    if (dot3(v, v) < 225) {
+                    if (dot3(v, v) < (m.vehicle ? 1600 : 225)) {
                         if (m.has_vel) for (int a = 0; a < 3; a++) m.vel[a] = m.vel[a] * 0.5 + v[a] * 0.5;
                         else { memcpy(m.vel, v, sizeof v); m.has_vel = true; }
                     } else m.has_vel = false;
@@ -985,10 +984,10 @@ struct Engine {
                 memcpy(m.p, p, sizeof p);
                 m.t = t;
             } else if (t - m.t > 0.3) m.has_vel = false;
-            people.push_back(body_at(p, body_bottom, body_top, 0.1, who_mate, 0));
+            people.push_back(body_at(p, bottom, top, margin, who_mate, 0));
             if (m.has_vel && m.vel[0] * m.vel[0] + m.vel[1] * m.vel[1] > 1) {
                 double ahead[3] = {p[0] + m.vel[0] * 0.2, p[1] + m.vel[1] * 0.2, p[2] + m.vel[2] * 0.2};
-                people.push_back(body_at(ahead, body_bottom, body_top, 0.1, who_mate, 0));
+                people.push_back(body_at(ahead, bottom, top, margin, who_mate, 0));
             }
         }
     }

@@ -67,7 +67,7 @@ static BOOL WINAPI Play(LPCWSTR wav, HMODULE module, DWORD flags)
 {
     (void)module;
     CHECK((flags & SND_MEMORY) && (flags & SND_ASYNC));
-    if (saluteAudio && wav == (LPCWSTR)saluteAudio) { saluteCalls++; return playback; }
+    if (saluteAudio && wav == (LPCWSTR)saluteAudio) { CHECK(flags & SND_NOSTOP); saluteCalls++; return playback; }
     CHECK(wav == (LPCWSTR)audio);
     calls++;
     return playback;
@@ -301,7 +301,7 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
     const uint32_t armor = visuals[resetVisual].kit;
     Put32(manager, 0x9B0 + 12, armor);
     SetCasualTempleSalutePose(partner);
-    for (int i = 0; i < SALUTE_AVATAR_NODES; i++) {
+    for (unsigned i = 0; i < SALUTE_AVATAR_NODES; i++) {
         partner[i][12] *= -1;
         partner[i][13] = 2 - partner[i][13];
     }
@@ -310,6 +310,30 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
     CHECK(!calls);
     if (empireReady)
     {
+        /* A refused cue must be retried while held, even with no new edges. */
+        memset(greetings, 0, sizeof greetings);
+        playback = 0;
+        for (int t = 0; t < 6; ++t) { clockMs += 100; Observe(); }
+        CHECK(saluteCalls == 3);
+        for (unsigned k = 0; k < 8; ++k) CHECK(!greetings[k].consumed && !greetings[k].fired);
+        playback = 1;
+        clockMs += 100; Observe();
+        CHECK(saluteCalls == 4);
+        Greeting* pair = NULL;
+        for (unsigned k = 0; k < 8; ++k) if (greetings[k].consumed) pair = &greetings[k];
+        CHECK(pair && pair->fired == clockMs);
+        SetBindPose(worldPoses);
+        clockMs += 100; Observe();
+        CHECK(!pair->consumed);
+        SetSuperEarthSalutePose(worldPoses);
+        for (int t = 0; t < 78; ++t) { clockMs += 100; Observe(); }
+        CHECK(saluteCalls == 4 && !pair->consumed);
+        clockMs += 100; Observe();
+        CHECK(saluteCalls == 5 && pair->consumed && pair->fired == clockMs);
+        pair->last[0].root[0] += 0.1f;
+        clockMs += 100; Observe();
+        CHECK(!pair->consumed && !pair->arm[0].held);
+
         /* Each client hears its own exchanges. Three peers facing the same
          * local player must consume three pairs with only one audio attempt. */
         for (unsigned i = 2; i < 4; ++i)
@@ -412,13 +436,13 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
         }
         memset(greetings, 0, sizeof greetings);
         state = HF_STATE_SHIP;
-        for (int t = 0; t < 140; ++t) {
-            if (t == 0 || t == 12 || t == 105) SetCasualTempleSalutePose(worldPoses);
-            if (t == 6 || t == 100 || t == 112) SetBindPose(worldPoses);
-            if (t == 6 || t == 100) partner[AV_NODE_R_HAND][14] = 0.92f;
-            if (t == 12 || t == 120) partner[AV_NODE_R_HAND][14] = 1.71f;
+        for (int t = 0; t < 190; ++t) {
+            if (t == 0 || t == 12 || t == 155) SetCasualTempleSalutePose(worldPoses);
+            if (t == 6 || t == 150 || t == 162) SetBindPose(worldPoses);
+            if (t == 6 || t == 150) partner[AV_NODE_R_HAND][14] = 0.92f;
+            if (t == 12 || t == 170) partner[AV_NODE_R_HAND][14] = 1.71f;
             clockMs += 100; Observe();
-            CHECK(saluteCalls == (t < 4 ? 1 : t < 124 ? 2 : 3));
+            CHECK(saluteCalls == (t < 4 ? 1 : t < 84 ? 2 : t < 174 ? 3 : 4));
         }
         /* The 100 ms sample must not walk the kit table. The uniqueness scan runs
          * only when a cue is due, and a duplicated kit refuses that cue. */
@@ -435,16 +459,16 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
             SetBindPose(worldPoses);
             clockMs += 100; Observe();
             reads = 0; clockMs += 100; Observe();
-            CHECK(reads < 200 && saluteCalls == 3);
+            CHECK(reads < 200 && saluteCalls == 4);
             Put32(spare, 0, armor);
             SetSuperEarthSalutePose(worldPoses);
             for (int t = 0; t < 10; ++t) { clockMs += 100; Observe(); }
-            CHECK(saluteCalls == 3);
+            CHECK(saluteCalls == 4);
             Put32(spare, 0, 123);
             memset(greetings, 0, sizeof greetings);
             reads = 0;
             for (int t = 0; t < 10; ++t) { clockMs += 100; Observe(); }
-            CHECK(saluteCalls == 4 && reads > 2 * 4096 && reads < 2 * 4096 + 2000);
+            CHECK(saluteCalls == 5 && reads > 2 * 4096 && reads < 2 * 4096 + 2000);
             Put64(manager, 0, (uintptr_t)&kitPointer); Put32(manager, 8, 1);
             free(table);
         }

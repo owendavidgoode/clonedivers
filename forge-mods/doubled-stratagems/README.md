@@ -21,8 +21,8 @@ native list unchanged.
 The HUD matches its type sequence against one remembered grant per peer (eight
 peers at most) and takes the longest match, so a teammate whose shorter list is a
 prefix of yours cannot change your layout. With Ctrl held, picks stack in Column 1
-under the mission grants and the four bonuses form Column 2, flush with the bottom
-of Column 1. With Ctrl released, revealed grants, picks and bonuses stack
+under the mission grants. Dependent grants follow the picks in Column 1.
+The four bonuses form Column 2 and align with the last pick. With Ctrl released, revealed grants, picks and bonuses stack
 continuously at the stock left margin in loadout order. The hook moves current
 widget positions only; the game owns animation endpoints, labels, icons and timers.
 

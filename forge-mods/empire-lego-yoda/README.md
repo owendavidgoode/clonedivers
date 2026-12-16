@@ -24,8 +24,8 @@ No Lua loader, hooks, engine audio calls or memory writes.
   Clone bindings. B-01 brawny qualifies for greetings only. A custom torso registry still works for
   deaths and turns greetings off.
 - Both players must be alive in reviewed Empire armor with a current 107-node Helldiver skeleton,
-  face each other within 8.5 m and salute: hold together, or reply within three seconds. Both must
-  lower the arm before the next exchange. Each machine applies an eight-second cooldown per pair.
+  face each other within 8.5 m and hold together or reply within three seconds. Either player can
+  lower their arm to start a new exchange. The eight-second cooldown starts when audio plays.
 - The pose check is heuristic: 400 ms stationary hold, right hand height and speed relative to the
   head, lowered left hand, free hands in missions, and a three-second pause after any heal.
 - Removing `audio/stormtrooper-salute.wav` turns greeting polling off. The clip and its source

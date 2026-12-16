@@ -1,4 +1,4 @@
-# Star Wars Per-Attack Air Wing — Empire TIE & Republic Air Wing (v0.4.5)
+# Star Wars Per-Attack Air Wing — Empire TIE & Republic Air Wing (v0.4.6)
 
 After a mission change, the next aircraft package check now retries if the ownership table is temporarily unavailable. Renderer visibility alone cannot confirm ownership.
 
@@ -20,7 +20,7 @@ Validation: 8,246 strict C11 checks; `--scan` passes for the actual r57 lighter 
 ## Existing behavior
 
 1. **Dual-Pack 5-Tier Closure Gate (`asset_gate.h`, `assets.h`, `clone_eagle_assets.h`):**
-   - Automatically detects and SHA-256-verifies either the **EmpireDivers r66** 165-part (legacy 135-part) TIE Fighter / TIE Bomber closure (`TIE_PACK_EMPIRE`) or the **Clonedivers r48** 101-part Republic air wing closure (`TIE_PACK_CLONES`) across `[0]=full`, `[1]=lighter`, `[2]=reduced1024`, `[3]=reduced512`, and `[4]=potato256` (`TIE_ALL_TIERS_MASK = 0x1Fu`).
+   - Automatically detects and SHA-256-verifies either the **EmpireDivers r66** 174-part (legacy 135-part) TIE Fighter / TIE Bomber closure (`TIE_PACK_EMPIRE`) or the **Clonedivers r48** 101-part Republic air wing closure (`TIE_PACK_CLONES`) across `[0]=full`, `[1]=lighter`, `[2]=reduced1024`, `[3]=reduced512`, and `[4]=potato256` (`TIE_ALL_TIERS_MASK = 0x1Fu`).
    - Enforces cross-part texture-tier coherence, non-ambiguous archive ownership, and runtime `AssetsUnchanged()` file-handle verification. Fails closed with zero crashes or partial edits if any staged archive payload differs by even 1 byte.
 2. **Per-Attack Aircraft Routing (`empire_tie_switch.c`):**
    - **EmpireDivers (`TIE_PACK_EMPIRE`):**
@@ -33,8 +33,7 @@ Validation: 8,246 strict C11 checks; `--scan` passes for the actual r57 lighter 
 3. **Direct `eagle_base` (`0x2C26BC4C6592FA14`) Residency Fallback (`package_pin.h`):**
    - Calls `hf->load_package(mod, 0x2C26BC4C6592FA14ull)` first.
    - When `kRefPackages` omits `0x2C26BC4C6592FA14` and returns `0`, verifies all four build `25480438` 32-byte code pins (`game.dll` `0x12FE350` `RefcountedPackageRequest`, `0x12FE680` `ArePackagesIdle`; `helldivers2.exe` `0x321330` `has_loaded`, `0x60DA80` `find`), checks `< 75%` refmap headroom at `[game.dll + 0x347CEB0]`, acquires/holds `0x2C26BC4C6592FA14` on the game thread, and confirms residency in `helldivers2.exe` (`0x1A10208 -> +0x400 -> +0x208`).
-4. **4-Player Concurrent Eagle Sortie Tracking (`TIE_MAX_SORTIES = 16`):**
-   - Correlates `HF_ON_STRATAGEM` throwers against `PlayerManager` slots `0..3` with `HF_ON_SPAWN` delivery spawns, prunes expired sorties on TTL / mission exit, and clears bridge edits cleanly in `hellforge_mod_unload`.
+4. Delivery spawn logs report the resource, entity, network authority, verified definition and package state.
 
 ## Offline Build & Verification
 

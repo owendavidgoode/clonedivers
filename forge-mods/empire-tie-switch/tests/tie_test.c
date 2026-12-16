@@ -47,7 +47,16 @@ static DWORD TestGetModuleFileNameW(HMODULE module, LPWSTR buffer, DWORD size)
 #define GetModuleHandleW TestGetModuleHandleW
 #define GetProcAddress TestGetProcAddress
 #define GetModuleFileNameW TestGetModuleFileNameW
+static unsigned fileOpens;
+static HANDLE WINAPI CountOpen(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES security,
+                               DWORD disposition, DWORD flags, HANDLE templateFile)
+{
+    ++fileOpens;
+    return CreateFileW(path, access, share, security, disposition, flags, templateFile);
+}
+#define CreateFileW CountOpen
 #include "../src/empire_tie_switch.c"
+#undef CreateFileW
 #undef GetModuleHandleW
 #undef GetProcAddress
 #undef GetModuleFileNameW
@@ -66,7 +75,7 @@ static HfTickCallback registeredTick;
 static void* registeredTickUser;
 static char lastLogLine[512], lastStatusLine[256];
 
-/* Fake memory/module harness for build-25480438 direct package pins + 4-player PlayerManager. */
+/* Fake memory/module harness for build-25480438 direct package pins. */
 #define FAKE_GAME_BASE ((uintptr_t)0x7FF000000000ull)
 #define FAKE_EXE_BASE  ((uintptr_t)0x7FF100000000ull)
 static int useFakeModules, badPinIndex = -1, directReqCalls, directRelCalls, fakeIdleState = 1;
@@ -74,10 +83,8 @@ static uint64_t lastDirectReqPkg, lastDirectRelPkg;
 static uint32_t fakeMapCapActive = 16u;
 static int recordCalls, findCalls, readCalls;
 static unsigned char fakePkgSys[32], fakeEngine[0x410], fakeManager[0x220], fakeResources[0x98], fakePkgObj[0x30], fakePartObj[0x30];
-static unsigned char fakePlayers[0x440];
 static uintptr_t fakePkgList[4], fakePartPtrs[2];
 static uint8_t fakeMapEntries[64 * 16];
-static uintptr_t fakePlayersPtr = (uintptr_t)fakePlayers;
 
 #define CHECK(x) do { assert(x); checks++; } while (0)
 static void Put32Mem(void* p, size_t at, uint32_t v) { memcpy((char*)p + at, &v, 4); }
@@ -218,18 +225,6 @@ static void FakeDirectRel(void* sys, const uint64_t* ids, uint32_t count)
     FakeMapReleaseOne(ids[0], 1);
 }
 static uint8_t FakeDirectIdle(void* unused) { (void)unused; return (uint8_t)fakeIdleState; }
-static uintptr_t FakeGlobal(HfMod* m, const char* name)
-{
-    (void)m;
-    if (!strcmp(name, "PlayerManager")) return (uintptr_t)&fakePlayersPtr;
-    return 0;
-}
-static uint32_t FakeEntityOfNet(HfMod* m, uint32_t network)
-{
-    (void)m;
-    if (network >= 500u && network <= 503u) return 600u + (network - 500u);
-    return UINT32_MAX;
-}
 static void Log(HfMod* m, const char* format, ...)
 {
     (void)m;
@@ -350,7 +345,7 @@ static void ResetDataAndFlags(void)
     shared = badSet = -1; applied = failed = 0; SetArmed(0);
     optionalPresent = 1;
     g_presentDeliveriesMask = 0;
-    ClearVerifiedDeliveries();
+    InterlockedExchange(&verifiedMask, 0);
     InterlockedExchange(&entitiesReady, 0L); lastCheck = 0; SetLastPackage(-1); packageState = HF_PACKAGE_LOADING;
     lastLogLine[0] = 0; lastStatusLine[0] = 0;
     testClockMs = 1000;
@@ -363,10 +358,6 @@ static void ResetDataAndFlags(void)
     directReqOverride = FakeDirectReq;
     directRelOverride = FakeDirectRel;
     directIdleOverride = FakeDirectIdle;
-    ClearSorties();
-    g_nextSortieId = 1u;
-    g_peakConcurrentSorties = 0;
-    memset(fakePlayers, 0, sizeof fakePlayers);
     ResetFakePackageMemory(16u, 4u, 0, 0u);
 }
 static void Reset(void)
@@ -377,7 +368,6 @@ static void Reset(void)
     api.build_id = FakeBuildId; api.on = FakeOn; api.on_game_thread = FakeOnGameThread; api.subscribe = FakeSubscribe;
     api.component_record = Record; api.find = FakeFind;
     api.read = Read; api.read_code = FakeReadCode; api.module_base = FakeModuleBase;
-    api.global = FakeGlobal; api.entity_of_network = FakeEntityOfNet;
     api.log = Log; api.set_status = Status; api.load_package = Package;
     mod.api = hf = &api; bridgeMod = (HfMod*)&luaBridgeMod;
     bridgeInfo = FakeBridgeInfo; bridgeRegister = FakeBridgeRegister; bridgeSet = Set; bridgeClear = Clear; bridgeGet = Get;
@@ -458,11 +448,11 @@ static void TestInitAndLazyBridgeRegistration(const wchar_t* stagedData, const w
     fakeModCount = 2;
     CHECK(hellforge_mod_init(&api, (HfMod*)&mod) == 0);
     CHECK(registerCalls == 0 && fakeModCount == 2 && bridgeMod == NULL);
-    CHECK(onReadyCalls == 1 && onTickCalls == 1 && onSpawnCalls == 1 && onStratagemCalls == 1);
+    CHECK(onReadyCalls == 1 && onTickCalls == 1 && onSpawnCalls == 1 && onStratagemCalls == 0);
     CHECK(registeredReady != NULL && registeredTick != NULL);
-    const char* expected = activeAssets == streamedAssets ? "qualified staged closure parts=165" :
+    const char* expected = activeAssets == streamedAssets ? "qualified staged closure parts=174" :
                                                            "qualified staged closure parts=135";
-    CHECK(strstr(lastLogLine, expected) != NULL && strstr(lastLogLine, "(v0.4.5)") != NULL);
+    CHECK(strstr(lastLogLine, expected) != NULL && strstr(lastLogLine, "(v0.4.6)") != NULL);
 
     /* 3. Tick() before Ready() must not register bridgeMod. */
     registeredTick((HfMod*)&mod, 0.016f, registeredTickUser);
@@ -613,6 +603,8 @@ static void VerifySingleByteMutationFailsAllParts(const wchar_t* compactDir)
 {
     const wchar_t* suffixes[] = {L"", L".stream", L".gpu_resources"};
     CHECK(ScanAssets(compactDir));
+    fileOpens = 0;
+    CHECK(AssetsUnchanged() && fileOpens == 3u);
     const Asset* targetSet = activeAssets;
     size_t targetCount = activeAssetCount;
 
@@ -841,7 +833,7 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
     CHECK(swprintf(compactFull, 1200, L"%ls\\compact_full", fixtureRoot) > 0);
     BuildCompactClosureBundle(stagedData, compactFull);
     const Asset* selected = activeAssets;
-    CHECK(STREAMED_COUNT == 165u);
+    CHECK(STREAMED_COUNT == 174u);
     for (size_t i = 0; i < ASSET_COUNT; ++i)
         CHECK(assets[i].name == streamedAssets[i].name && assets[i].type == streamedAssets[i].type &&
               assets[i].part == streamedAssets[i].part);
@@ -849,7 +841,7 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
     {
         CHECK(streamedAssets[i].part == 1);
         CHECK(Hash(NULL, 0, streamedAssets[i].hashes) & 1u);
-        CHECK(!(Hash(NULL, 0, streamedAssets[i].hashes) & 2u));
+        CHECK(!!(Hash(NULL, 0, streamedAssets[i].hashes) & 2u) == (i >= ASSET_COUNT + 30u));
         for (size_t j = 0; j < i; ++j)
             CHECK(streamedAssets[i].name != streamedAssets[j].name || streamedAssets[i].type != streamedAssets[j].type ||
                   streamedAssets[j].part != 1);
@@ -1016,7 +1008,7 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
     }
 
     /* Verify standalone mode when chaos-invasions is not loaded (optionalPresent=0 -> 9 required deliveries arm cleanly,
-     * then live appearance of enemy_vulture_strafe upgrades to 10 deliveries and tracks spawns). */
+     * then live appearance of enemy_vulture_strafe upgrades to 10 deliveries and logs spawns). */
     Reset();
     g_activePack = TIE_PACK_CLONES;
     optionalPresent = 0;
@@ -1039,8 +1031,9 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
         HfSpawnEvent sevDss = {{sizeof sevDss, HF_ON_SPAWN, 20u}, 9100u, 820u, EAGLE_STORM_ENTITY, 1u};
         HfSpawnEvent sevCis = {{sizeof sevCis, HF_ON_SPAWN, 21u}, 9101u, 821u, ENEMY_VULTURE_STRAFE_ENTITY, 1u};
         Spawn((HfMod*)&mod, &sevDss, NULL);
+        CHECK(strstr(lastLogLine, "spawn delivery=eagle_storm ") != NULL);
         Spawn((HfMod*)&mod, &sevCis, NULL);
-        CHECK(g_activeSortieCount == 2u && g_sorties[0].model == CLONE_FIGHTER && g_sorties[1].model == CIS_FIGHTER);
+        CHECK(strstr(lastLogLine, "spawn delivery=enemy_vulture_strafe ") != NULL);
     }
     CHECK(ClearAll((HfMod*)&mod));
     CHECK(!owned[8] && !owned[9]);
@@ -1156,34 +1149,6 @@ static void TestDeferredPackageRecheck(void)
     }
 }
 
-static void TestBeaconAttribution(void)
-{
-    Reset();
-    Put32Mem(fakePlayers, 0x84u, 2u);
-    Put32Mem(fakePlayers, 0x3A8u, 500u);
-    Put32Mem(fakePlayers, 0x3C8u, 501u);
-    HfStratagemEvent beacon = {{sizeof beacon, HF_ON_STRATAGEM, 1u}, HF_STRATAGEM_EAGLE_AIRSTRIKE, 600u, {0}};
-    Stratagem(&mod, &beacon, NULL);
-    beacon.thrower = 601u;
-    beacon.type = HF_STRATAGEM_EAGLE_500KG_BOMB;
-    Stratagem(&mod, &beacon, NULL);
-    const uint32_t bonus[] = {118,22,101,121,34,134,74,44,66,43,4,83,137};
-    for (unsigned i=0; i<TIE_MAX_BEACONS; ++i)
-    {
-        beacon.type = bonus[i % (sizeof bonus / sizeof *bonus)];
-        Stratagem(&mod, &beacon, NULL);
-    }
-    HfSpawnEvent spawn = {{sizeof spawn, HF_ON_SPAWN, 2u}, 9100u, 820u, ENEMY_VULTURE_STRAFE_ENTITY, 1u};
-    Spawn(&mod, &spawn, NULL);
-    CHECK(g_sorties[0].active && g_sorties[0].playerSlot == -1);
-    ++spawn.entity; spawn.resource = deliveries[1].entity;
-    Spawn(&mod, &spawn, NULL);
-    CHECK(g_sorties[1].active && g_sorties[1].playerSlot == 0);
-    ++spawn.entity; spawn.resource = deliveries[3].entity;
-    Spawn(&mod, &spawn, NULL);
-    CHECK(g_sorties[2].active && g_sorties[2].playerSlot == 1);
-}
-
 int wmain(int argc, wchar_t** argv)
 {
     /* --profiles r66[5] r48[5] r57 r65 scratch (manifest tier order).
@@ -1229,7 +1194,13 @@ int wmain(int argc, wchar_t** argv)
         return ok ? 0 : 1;
     }
     CHECK(argc == 3);
-    TestBeaconAttribution();
+    {
+        Proof unpinned = {0};
+        unpinned.found = 1;
+        unpinned.row.d[1] = 1;
+        CHECK(MatchedParts(&unpinned, streamedAssets, 1) == 0);
+        CHECK(strstr(assetError, "unverified texture stream") != NULL);
+    }
     TestEweb();
     TestDeferredPackageRecheck();
     Reset(); Snapshot before[DELIVERY_COUNT], after[DELIVERY_COUNT];
@@ -1337,7 +1308,7 @@ int wmain(int argc, wchar_t** argv)
     swprintf(to, 1200, L"%ls\\aaaaaaaaaaaaaaaa.patch_0", argv[2]); CopyFileChecked(from, to);
     CHECK(!ScanAssets(argv[2])); /* cross-family ownership ambiguous */
     CHECK(strstr(assetError, "ambiguous archive provider") && strstr(assetError, "resource="));
-    /* 0.3.0 Direct eagle_base (0x2C26BC4C6592FA14) residency fallback & 4-player concurrent sortie tests */
+    /* 0.3.0 Direct eagle_base (0x2C26BC4C6592FA14) residency fallback tests */
     /* A. Happy path: stock hf->load_package returns 0, pins match, refmap has headroom (<75%), direct load completes. */
     CHECK(ScanAssets(argv[1]));
     Reset();
@@ -1488,28 +1459,6 @@ int wmain(int argc, wchar_t** argv)
         CHECK(openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0 && sha != NULL);
     }
 
-    /* H. StateChange clears stale g_beacons[] even when g_activeSortieCount == 0 (P2-4.3). */
-    {
-        Reset();
-        ResetFakePackageMemory(16u, 4u, 0, 4u);
-        entitiesReady = 1; packageState = HF_PACKAGE_RESIDENT;
-        Tick((HfMod*)&mod, 0.016f, NULL);
-        CHECK(IsArmed() && !failed && g_activeSortieCount == 0u);
-        Put32Mem(fakePlayers, 0x84u, 2u);
-        Put32Mem(fakePlayers, 0x3A8u, 500u);
-        Put32Mem(fakePlayers, 0x3C8u, 501u);
-        HfStratagemEvent staleBeacon = {{sizeof staleBeacon, HF_ON_STRATAGEM, 40u}, HF_STRATAGEM_EAGLE_STRAFING_RUN, 601u, {1.0f, 2.0f, 3.0f}};
-        Stratagem((HfMod*)&mod, &staleBeacon, NULL);
-        CHECK(g_activeSortieCount == 0u && g_beacons[0].active == 1 && g_beacons[0].playerSlot == 1);
-        HfStateEvent exitZeroSorties = {{sizeof exitZeroSorties, HF_ON_STATE, 41u}, HF_STATE_MISSION, HF_STATE_SHIP};
-        StateChange((HfMod*)&mod, &exitZeroSorties, NULL);
-        for (unsigned b = 0; b < TIE_MAX_BEACONS; b++) CHECK(g_beacons[b].active == 0);
-        /* A Mission 2 spawn right after must not inherit Mission 1's stale beacon slot. */
-        HfSpawnEvent m2Spawn = {{sizeof m2Spawn, HF_ON_SPAWN, 42u}, 9200u, 850u, deliveries[0].entity, 1u};
-        Spawn((HfMod*)&mod, &m2Spawn, NULL);
-        CHECK(g_activeSortieCount == 1u && g_sorties[0].playerSlot == -1);
-    }
-
     /* I. Worker-thread Spawn() safety and atomic armed/lastPackage visibility (P1-4.2):
      *    Spawn() must NEVER call SnapshotAll / hf->component_record / hf->find / hf->read on the worker thread. */
     {
@@ -1524,12 +1473,12 @@ int wmain(int argc, wchar_t** argv)
         Spawn((HfMod*)&mod, &sevArmed, NULL);
         CHECK(recordCalls == recBefore && findCalls == findBefore && readCalls == readBefore);
         CHECK(strstr(lastLogLine, "definition_verified=1") != NULL && strstr(lastLogLine, "package_state=2") != NULL);
-        CHECK(g_sorties[0].model == deliveries[3].model);
+        CHECK(strstr(lastLogLine, "spawn delivery=500kg ") && !strstr(lastLogLine, "slot="));
 
         /* After disarming and dropping package state, Spawn() logs definition_verified=0 and atomic package_state=1 with 0 SDK reads. */
         SetArmed(0);
         SetLastPackage(HF_PACKAGE_LOADING);
-        ClearVerifiedDeliveries();
+        InterlockedExchange(&verifiedMask, 0);
         recBefore = recordCalls; findBefore = findCalls; readBefore = readCalls;
         HfSpawnEvent sevDisarmed = {{sizeof sevDisarmed, HF_ON_SPAWN, 51u}, 9301u, 861u, deliveries[0].entity, 1u};
         Spawn((HfMod*)&mod, &sevDisarmed, NULL);
@@ -1546,44 +1495,15 @@ int wmain(int argc, wchar_t** argv)
     Tick((HfMod*)&mod, 0.016f, NULL);
     CHECK(failed && !armed && strstr(lastStatusLine, "timed out") != NULL);
 
-    /* F. 4-player concurrent Eagle sortie tracking (Fighter + Bomber across slots 0..3 + remote spawn + TTL + exit + unload). */
+    /* Unload clears all bridge edits. */
     Reset();
     ResetFakePackageMemory(16u, 4u, 0, 4u);
     entitiesReady = 1; packageState = HF_PACKAGE_RESIDENT;
     Tick((HfMod*)&mod, 0.016f, NULL);
     CHECK(armed && !failed);
-    Put32Mem(fakePlayers, 0x84u, 4u);
-    for (uint32_t k = 0; k < 4u; k++) Put32Mem(fakePlayers, 0x3A8u + 0x20u * k, 500u + k);
-    for (uint32_t k = 0; k < 4u; k++)
     {
-        uint32_t type = k % 2u ? HF_STRATAGEM_EAGLE_500KG_BOMB : HF_STRATAGEM_EAGLE_STRAFING_RUN;
-        HfStratagemEvent bev = {{sizeof bev, HF_ON_STRATAGEM, k + 1u}, type, 600u + k, {10.0f * k, 0.0f, 5.0f}};
-        Stratagem((HfMod*)&mod, &bev, NULL);
-        size_t delIdx = (k % 2u == 0u) ? 0u : 3u; /* alternate strafe Fighter & 500kg Bomber */
-        HfSpawnEvent sev = {{sizeof sev, HF_ON_SPAWN, k + 1u}, 9000u + k, 800u + k, deliveries[delIdx].entity, (k == 0u) ? 1u : 0u};
-        Spawn((HfMod*)&mod, &sev, NULL);
-        CHECK(g_sorties[k].active && g_sorties[k].playerSlot == (int)k && g_sorties[k].model == deliveries[delIdx].model);
-    }
-    CHECK(g_activeSortieCount == 4u && g_peakConcurrentSorties == 4u);
-    /* Remote fifth concurrent sortie without local beacon also tracks concurrently in slot 4. */
-    {
-        HfSpawnEvent sevRemote = {{sizeof sevRemote, HF_ON_SPAWN, 9u}, 9005u, 805u, deliveries[1].entity, 0u};
-        Spawn((HfMod*)&mod, &sevRemote, NULL);
-        CHECK(g_activeSortieCount == 5u && g_peakConcurrentSorties == 5u);
-    }
-    /* TTL expiry prunes concurrent sorties and restores idle status. */
-    testClockMs += TIE_SORTIE_TTL_MS + 100ull;
-    Tick((HfMod*)&mod, 0.016f, NULL);
-    CHECK(g_activeSortieCount == 0u);
-    CHECK(!strcmp(lastStatusLine, "Fighter strafe/110mm, Bomber bombing; package resident"));
-    /* Leaving mission clears active sorties immediately, and hellforge_mod_unload clears bridge edits. */
-    {
-        HfSpawnEvent sevExit = {{sizeof sevExit, HF_ON_SPAWN, 10u}, 9010u, 810u, deliveries[7].entity, 1u};
-        Spawn((HfMod*)&mod, &sevExit, NULL);
-        CHECK(g_activeSortieCount == 1u);
         HfStateEvent leaveMission = {{sizeof leaveMission, HF_ON_STATE, 11u}, HF_STATE_MISSION, HF_STATE_SHIP};
         StateChange((HfMod*)&mod, &leaveMission, NULL);
-        CHECK(g_activeSortieCount == 0u);
         CHECK(hellforge_mod_unload(&api, (HfMod*)&mod, HF_UNLOAD_REMOVE) == 0);
         CHECK(!IsArmed() && !applied && sha == NULL);
         Snapshot cleared[DELIVERY_COUNT];

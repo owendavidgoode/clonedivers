@@ -230,12 +230,16 @@ static void player_recycling() {
     CHECK(e.unsafe_for(s,e.people,{})==1);
     s.st.muzzle[2]=16;
     CHECK(!e.unsafe_for(s,e.people,{}));
+    auto obj=le64((uint8_t*)w.objects,8*103);
+    auto pose=le64((uint8_t*)obj,un_pose);
+    e.t+=0.1; put(pose+48,12.f); bodies();
+    CHECK(e.people.size()==3 && e.mates[0].has_vel);
+    CHECK(fabs(e.people.back().at[0]-16)<0.001 && e.people.back().hi[2]==3.8 && e.people.back().extra==1);
+    put(pose+48,10.f);
     put(generations+103,uint8_t(1)); // the old object header still matches
     bodies(); CHECK(e.people.size()==1);
     put(generations+103,uint8_t(0));
     put(row,avatar_type);
-    auto obj=le64((uint8_t*)w.objects,8*103);
-    auto pose=le64((uint8_t*)obj,un_pose);
     e.t=1; e.find_players(); bodies();
     e.t+=0.1; put(pose+48,11.f); bodies();
     CHECK(e.people.size()==3 && e.mates[0].has_vel);

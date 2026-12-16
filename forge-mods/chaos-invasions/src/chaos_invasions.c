@@ -1545,10 +1545,23 @@ static uint8_t CurrentForeignResidentMask(void)
     return m;
 }
 
+static int UseHostAirMode(void)
+{
+    return g_detected_mods_mode == CD_MODE_AUTO &&
+           (g_host_opts.active_mode == CD_MODE_AUTO || g_host_opts.active_mode == CD_MODE_REGULAR);
+}
+
 static int EffectiveClientEmpireMode(void)
 {
-    if (g_client_host_empire_mode >= 0) return g_client_host_empire_mode;
-    return (InterlockedCompareExchange(&g_empire_mode_active, 0, 0) != 0);
+    if (UseHostAirMode() && g_client_host_empire_mode >= 0) return g_client_host_empire_mode;
+    return InterlockedCompareExchange(&g_empire_mode_active, 0, 0) != 0;
+}
+
+static void UpdateAirNoticeTheme(void)
+{
+    CdActiveMode mode = g_detected_mods_mode == CD_MODE_AUTO ? g_host_opts.active_mode : g_detected_mods_mode;
+    /* The shared bit distinguishes Empire only. A zero cannot identify Clones. */
+    InterlockedExchange(&g_air_notice_theme_mode, EffectiveClientEmpireMode() ? 2L : mode == CD_MODE_CLONES ? 1L : 0L);
 }
 
 static uint32_t ResolveSharedGunshipEntity(uint32_t shared_net_id)
@@ -1659,7 +1672,8 @@ static void ApplySharedState(const ChaosSharedState* st)
         double rem_s = (st->cooldown_rem_ms > 0) ? ((double)st->cooldown_rem_ms / 1000.0) : 0.0;
         clock_state.next = clock_state.age + rem_s;
     }
-    g_client_host_empire_mode = st->empire_mode ? 1 : 0;
+    g_client_host_empire_mode = UseHostAirMode() ? (st->empire_mode ? 1 : 0) : -1;
+    UpdateAirNoticeTheme();
     /* A role change can coincide with exit, before reconciliation runs.
      * A joiner's local network lookups alone never confer removal rights. */
     g_air_runs.gunship_replica_only = 1;
@@ -10060,39 +10074,22 @@ static void RefreshActivePackMode(int is_poll)
 
     CdActiveMode eff = (g_detected_mods_mode != CD_MODE_AUTO) ? g_detected_mods_mode : g_host_opts.active_mode;
     InterlockedExchange(&g_empire_mode_active, (eff == CD_MODE_EMPIRE) ? 1L : 0L);
-    InterlockedExchange(&g_air_notice_theme_mode,
-                        (eff == CD_MODE_EMPIRE) ? 2L : ((eff == CD_MODE_CLONES) ? 1L : 0L));
+    if (!UseHostAirMode()) g_client_host_empire_mode = -1;
+    UpdateAirNoticeTheme();
 }
 
 static void LoadHostOptions(int is_poll)
 {
-    if (!g_host_options_path[0]) {
-        RefreshActivePackMode(is_poll);
-        return;
-    }
     uint64_t hm = 0ULL;
-    int st = cd_get_file_mtime_100ns(g_host_options_path, &hm);
-    if (st != 1) {
-        RefreshActivePackMode(is_poll);
-        return;
-    }
-    if (is_poll && hm == g_host_options_mtime) {
-        RefreshActivePackMode(is_poll);
-        return;
-    }
-    g_host_options_mtime = hm;
-    if (is_poll && cd_session_override_is_newer(hm, g_bridge_user_edit_mtime)) {
-        RefreshActivePackMode(is_poll);
-        return;
-    }
-
     CdHostOptions ho;
-    if (cd_load_host_options_file(g_host_options_path, &ho) != 1) {
-        RefreshActivePackMode(is_poll);
-        return;
-    }
-    g_host_opts = ho;
+    int changed = g_host_options_path[0] && cd_get_file_mtime_100ns(g_host_options_path, &hm) == 1 &&
+                  (!is_poll || hm != g_host_options_mtime);
+    if (changed) g_host_options_mtime = hm;
+    int loaded = changed && !(is_poll && cd_session_override_is_newer(hm, g_bridge_user_edit_mtime)) &&
+                 cd_load_host_options_file(g_host_options_path, &ho) == 1;
+    if (loaded) g_host_opts = ho;
     RefreshActivePackMode(is_poll);
+    if (!loaded) return;
     g_has_session_config = 0;
     int live_diff = 0;
     if (hf && self && hf->game_state && hf->game_state(self) == HF_STATE_MISSION) {
@@ -10245,6 +10242,7 @@ static void ResetMissionStateLocked(void)
     g_preload_mission_time = 0.0f;
     g_client_aux_time_s = 0.0f;
     g_client_host_empire_mode = -1;
+    UpdateAirNoticeTheme();
     g_spawning_gunship_slot = -1;
     g_preload_tokens = 0.0f;
     g_preload_deferred_logged = 0;
@@ -10449,6 +10447,8 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
     g_ground_sequence = 0;
     g_last_sent_status_epoch = 0;
     memset(&g_last_adopted_state, 0, sizeof g_last_adopted_state);
+    g_client_host_empire_mode = -1;
+    UpdateAirNoticeTheme();
 
     if (!old_host && new_host) {
         /* During a mission retry the channel may still hold the previous
@@ -11496,7 +11496,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     cd_resolve_host_options_path(folder, g_host_options_path, sizeof g_host_options_path);
     cd_resolve_hellforge_mods_path(folder, g_hellforge_mods_path, sizeof g_hellforge_mods_path);
     LoadHostOptions(0);
-    RefreshActivePackMode(0);
 
     char base[1600];
     DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof base);

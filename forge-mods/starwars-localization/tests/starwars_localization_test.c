@@ -159,12 +159,13 @@ static int HasFormatArgument(const char* s) {
     return 0;
 }
 
-static int HasFactionLeak(const char* s) {
-    static const char* terms[] = {"helldiver", "super earth", "automaton", "terminid", "illuminate"};
+static int HasFactionLeakEx(const char* s, int strict_curated) {
+    static const char* terms[] = {"helldiver", "super earth", "automaton", "terminid", "illuminate", "federation", "light of democracy"};
+    size_t count = strict_curated ? (sizeof terms / sizeof *terms) : 5u;
     size_t end = BodyLengthWithoutVanillaTag(s);
     for (size_t i = 0; i < end; ++i) {
         if (i && isalnum((unsigned char)s[i-1])) continue;
-        for (size_t j = 0; j < sizeof terms / sizeof *terms; ++j) {
+        for (size_t j = 0; j < count; ++j) {
             size_t n = strlen(terms[j]);
             if (i+n > end || _strnicmp(s+i, terms[j], n)) continue;
             if (i+n < end && tolower((unsigned char)s[i+n]) == 's') ++n;
@@ -173,6 +174,8 @@ static int HasFactionLeak(const char* s) {
     }
     return 0;
 }
+
+static int HasFactionLeak(const char* s) { return HasFactionLeakEx(s, 1); }
 
 static int HasStandaloneSeafLeak(const char* s) {
     if (s == NULL) return 0;
@@ -246,7 +249,7 @@ static void TestFrvCounterparts(const SwLocTable* tbl, int empire) {
         { 0xA5BA4702u, empire ? "AT-ST" : "AT-TE" },
         { 0x2904703Au, empire ? "TIE DIOXIS GAS STRIKE" : "LAAT/i GAS STRIKE" },
         { 0x6E1A76ABu, empire ? "TIE DIOXIS GAS STRIKE" : "LAAT/i GAS STRIKE" },
-        { 0xC0E55784u, empire ? "TIE STRAFE" : "LAAT/i STRAFE" },
+        { 0xC0E55784u, empire ? "TIE STRAFE" : "ARC-170 STRAFE" },
         { 0x06727790u, empire ? "Rebel Drop Detected" : "Droid Drop Detected" },
         { 0xA45A33A5u, empire ? "Imperial Command" : "Republic Command" },
     };
@@ -362,6 +365,7 @@ static void TestCuratedTablesInvariants(void) {
           && HasFormatArgument("%.1f") && HasFormatArgument("{0}"), "format argument controls");
     CHECK(!HasFormatArgument("{0.00->3.51}#V_ONE% less, 1.2% survival, 100%%"), "literal percentage and cue times");
     CHECK(HasFactionLeak("AUTOMATONS!") && HasFactionLeak("Super Earth") &&
+          HasFactionLeak("Federation") && HasFactionLeak("the light of Democracy") &&
           !HasFactionLeak("Flag (Replaces Super Earth Flag)"), "faction and counterpart controls");
     CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 54u,
         "Empire keeps every citation of a renamed counterpart");
@@ -378,6 +382,8 @@ static void TestCuratedTablesInvariants(void) {
         CHECK(kSwEmpireCuratedOverrides[i].id != SW_LOC_WARBOND_LOCKED_ID, "Empire curated never touches WARBOND LOCKED");
         CHECK(!SwLocContainsCI(kSwEmpireCuratedOverrides[i].text, "forge credit"), "Empire curated never touches Forge Credits");
         CHECK(!HasStandaloneSeafLeak(kSwEmpireCuratedOverrides[i].text), "Empire curated has 0 SEAF leaks");
+        CHECK(*kSwEmpireCuratedOverrides[i].text || kSwEmpireCuratedOverrides[i].id == SW_LOC_INTRO_ID,
+              "only the verified intro may suppress Empire text");
         CHECK(!HasFactionLeak(kSwEmpireCuratedOverrides[i].text), "Empire curated faction names");
         CHECK(!HasFormatArgument(kSwEmpireCuratedOverrides[i].text), "Empire curated format arguments");
         CHECK(!HasStandaloneDssLeak(kSwEmpireCuratedOverrides[i].text), "Empire curated has 0 DSS / Democracy Space Station leaks");
@@ -391,6 +397,8 @@ static void TestCuratedTablesInvariants(void) {
         CHECK(kSwClonesCuratedOverrides[i].id != SW_LOC_WARBOND_LOCKED_ID, "Clones curated never touches WARBOND LOCKED");
         CHECK(!SwLocContainsCI(kSwClonesCuratedOverrides[i].text, "forge credit"), "Clones curated never touches Forge Credits");
         CHECK(!HasStandaloneSeafLeak(kSwClonesCuratedOverrides[i].text), "Clones curated has 0 SEAF leaks");
+        CHECK(*kSwClonesCuratedOverrides[i].text || kSwClonesCuratedOverrides[i].id == SW_LOC_INTRO_ID,
+              "only the verified intro may suppress Clones text");
         CHECK(!HasFactionLeak(kSwClonesCuratedOverrides[i].text), "Clones curated faction names");
         CHECK(!HasFormatArgument(kSwClonesCuratedOverrides[i].text), "Clones curated format arguments");
     }
@@ -651,7 +659,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
           strstr(repeater, "(Replaces MG-206 Heavy Machine Gun)"), "MG-206 description");
     TestFrvCounterparts(&tbl, rep.mode == SW_LOC_MODE_EMPIRE);
     CHECK(SwLocLookup(&tbl, 0x86864072u) != NULL &&
-          strcmp(SwLocLookup(&tbl, 0x86864072u), "The blinding beacon that bathes the stars in the light of Democracy. The patriotic paradise for citizens who truly serve their Federation. And the utopian future awaiting the entire galaxy.") == 0,
+          strcmp(SwLocLookup(&tbl, 0x86864072u), "Coruscant is the capital of the Galactic Republic. Senators from thousands of worlds gather here, beneath the spires of the Jedi Temple.") == 0,
           "Clones selected text for 86864072");
     CHECK(SwLocLookup(&tbl, 0x06AA6D46u) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x06AA6D46u), "A mounted flashlight that lights up your target while aiming.") == 0,
@@ -787,7 +795,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(!SwLocLookup(&tbl, 0xC43FFCDFu), "Clones designation stays out of Empire");
     TestFrvCounterparts(&tbl, rep.mode == SW_LOC_MODE_EMPIRE);
     CHECK(SwLocLookup(&tbl, 0x86864072u) != NULL &&
-          strcmp(SwLocLookup(&tbl, 0x86864072u), "The blinding beacon that bathes the stars in the light of Democracy. The patriotic paradise for citizens who truly serve their Federation. And the utopian future awaiting the entire galaxy.") == 0,
+          strcmp(SwLocLookup(&tbl, 0x86864072u), "Coruscant, known as Imperial Center, is the capital of the Galactic Empire. From the Imperial Palace, the Emperor rules over a city that spans the planet.") == 0,
           "Empire selected text for 86864072");
     CHECK(SwLocLookup(&tbl, 0x06AA6D46u) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x06AA6D46u), "A mounted flashlight that lights up your target while aiming.") == 0,
@@ -874,7 +882,7 @@ static void AuditRealPackArchive(const char* label, const char* path, SwLocMode 
         for (uint32_t i = 0; i < v->count; i++) {
             const char* s = (const char*)(v->blob + v->offsets[i]);
             CHECK(!HasFormatArgument(s), "unexpected English TEXT format argument");
-            CHECK(!HasFactionLeak(s), "unexpected English TEXT faction name");
+            CHECK(!HasFactionLeakEx(s, 0), "unexpected English TEXT faction name");
             if (HasStandaloneSeafLeak(s)) {
                 seaf_leaks++;
             }

@@ -5499,6 +5499,21 @@ int main(int argc, char** argv)
     CHECK(OptionsSmarterSeaf(), "UMM switches steering back on");
     CHECK(!mock_delivery_ready && WaveCallTypeFor(1)==116u, "unready bundled delivery uses native fallback");
 
+    /* Startup must read both saved sources before rewriting the bridge. */
+    const uint64_t restart = MenuNowFileTime100ns() + 1000000000ULL;
+    g_mock_role = HF_SESSION_SOLO;
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"standard\"}", restart), "standard on restart");
+    CHECK(write_file_mtime(ini_path, "tank_hunters=1\n", restart+10000000ULL), "newer targeting opt-in");
+    OptionsMenuStart(&api, fake_mod);
+    CHECK(OptionsTankHunters() && g_bridge_vals[2] && !OptionsConstant(), "saved opt-in beats standard");
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"heavy\"}", restart+20000000ULL), "heavy on restart");
+    CHECK(write_file_mtime(g_bridge_path, "tank_hunters=0\n", restart+30000000ULL), "newer bridge opt-out");
+    OptionsMenuStart(&api, fake_mod);
+    CHECK(!OptionsTankHunters() && !g_bridge_vals[2] && OptionsSupportSquads(), "saved opt-out beats heavy");
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"heavy\"}", restart+40000000ULL), "later Launcher Apply");
+    OptionsMenuStart(&api, fake_mod);
+    CHECK(OptionsTankHunters() && g_bridge_vals[2], "newer launcher preset restores default targeting");
+
     /* 5. Session end stops worker flag */
     if (g_session_end_cb) g_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);
     CHECK(WorkerStopped() == 1, "HF_EVENT_SESSION_END signals WorkerStopped");

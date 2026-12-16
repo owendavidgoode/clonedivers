@@ -151,10 +151,23 @@ static int CheckEwebAssets(void)
 static int ProofsUnchanged(const Asset* set, const Proof* checked, size_t count)
 {
     const wchar_t* suffixes[] = {L"", L".stream", L".gpu_resources"};
+    size_t unique[MAX_ASSET_COUNT], files = 0;
+    if (count > MAX_ASSET_COUNT) return 0;
     for (size_t i = 0; i < count; i++)
     {
         wchar_t path[1100]; BY_HANDLE_FILE_INFORMATION info;
         if (!checked[i].found) return AssetError("missing staged proof; restart required", &set[i], NULL);
+        size_t k = 0;
+        for (; k < files; ++k)
+        {
+            size_t j = unique[k];
+            if (set[j].part != set[i].part || wcscmp(checked[j].path, checked[i].path)) continue;
+            if (!SameInfo(&checked[j].info, &checked[i].info))
+                return AssetError("inconsistent staged proofs; restart required", &set[i], checked[i].path);
+            break;
+        }
+        if (k < files) continue;
+        unique[files++] = i;
         if (swprintf(path, 1100, L"%ls%ls", checked[i].path, suffixes[set[i].part]) < 0)
             return AssetError("staged payload path too long", &set[i], checked[i].path);
         HANDLE file = OpenRead(path);
@@ -214,7 +227,24 @@ static size_t MatchedParts(Proof* found, const Asset* set, size_t count)
 {
     uint8_t tierMask = TIE_ALL_TIERS_MASK;
     for (size_t i = 0; i < count; ++i)
-        if (!found[i].found || !Part(&found[i], &set[i], &tierMask)) return i;
+    {
+        if (!found[i].found) return i;
+        if (set[i].type == 0xcd4238c6a0c69e32ull && found[i].row.d[1] && set[i].part != 1)
+        {
+            /* The stream must qualify in this same profile and tier mask. */
+            size_t j = 0;
+            for (; j < count; ++j)
+                if (set[j].part == 1 && set[j].name == set[i].name && set[j].type == set[i].type &&
+                    found[j].found && !wcscmp(found[j].path, found[i].path) &&
+                    !memcmp(&found[j].row, &found[i].row, sizeof(ArchiveRow))) break;
+            if (j == count)
+            {
+                AssetError("unverified texture stream", &set[i], found[i].path);
+                return i;
+            }
+        }
+        if (!Part(&found[i], &set[i], &tierMask)) return i;
+    }
     return count;
 }
 
@@ -281,7 +311,7 @@ static int ScanAssets(const wchar_t* directory)
             count = ASSET_COUNT;
             size_t legacy = MatchedParts(empProofs, set, count);
             /* Keep the more specific failure for mutation diagnostics. */
-            if (legacy != count && matched > legacy)
+            if (legacy != count && matched >= legacy)
                 memcpy(assetError, r66Error, sizeof assetError);
             matched = legacy;
         }
