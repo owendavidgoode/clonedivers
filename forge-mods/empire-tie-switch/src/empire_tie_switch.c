@@ -10,7 +10,6 @@
  * build-25480438 pinned game.dll RefcountedPackageSystem when kRefPackages omits eagle_base
  * (fail-closed if pins mismatch). */
 #include "hellforge_mod.h"
-#include "hellforge_content.h"
 #include "hellforge_lua.h"
 #include <windows.h>
 #include <stdint.h>
@@ -642,7 +641,7 @@ HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* api, HfMod* mod, uint32_t re
 {
     (void)api; (void)reason;
     if (bridgeMod) ClearAll(mod);
-    else InterlockedExchange(&verifiedMask, 0);
+    InterlockedExchange(&verifiedMask, 0);
     ReleaseEagleDirect(mod);
     SetArmed(0);
     applied = 0;

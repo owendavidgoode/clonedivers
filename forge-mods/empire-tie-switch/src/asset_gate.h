@@ -229,7 +229,7 @@ static size_t MatchedParts(Proof* found, const Asset* set, size_t count)
     for (size_t i = 0; i < count; ++i)
     {
         if (!found[i].found) return i;
-        if (set[i].type == 0xcd4238c6a0c69e32ull && found[i].row.d[1] && set[i].part != 1)
+        if (set != assets && set[i].type == 0xcd4238c6a0c69e32ull && found[i].row.d[1] && set[i].part != 1)
         {
             /* The stream must qualify in this same profile and tier mask. */
             size_t j = 0;

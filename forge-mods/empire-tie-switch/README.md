@@ -11,11 +11,9 @@ The asset and bridge checks are offline qualification. Check the log for the ver
 HellForge SDK 16 (compiled cleanly against SDK v20 with `-std=c11 -O2 -Wall -Wextra -Werror`), Helldivers 2 Steam build `25480438`.
 Client-only (`gameplay: false`, `coop: per-player`) code driver supporting both **EmpireDivers** (`r57`/`r58`) and **Clonedivers** (`r28`/`r29`) across all 5 performance texture tiers (`full`, `lighter`, `reduced1024`, `reduced512`, `potato256`).
 
-## What v0.4.2 Adds
+## Streamed Texture Pins
 
-Updates the four Empire aircraft UNIT part-0 pins for the r57/r58 close-range LOD repair. All five tier columns use the exact r57 pin receipt. The Clones r28/r29 `clone_eagle_assets.h` is unchanged byte for byte. No aircraft routing or residency behavior changes.
-
-Validation: 8,246 strict C11 checks; `--scan` passes for the actual r57 lighter closure and all five complete Clones r28 folders. The other four Empire tiers have their exact aircraft pins updated, but complete `--scan` validation requires their missing texture companions. Synthetic tier-table/coherence tests are included in the C11 suite.
+Verifies all nine streamed aircraft and E-Web `.stream` payloads (`part=1`) across all five texture tiers alongside `.gpu_resources` (`part=2`) and main archive payloads (`part=0`), deduplicating file opens per archive part. Unpinned non-empty `.stream` payloads fail closed.
 
 ## Existing behavior
 

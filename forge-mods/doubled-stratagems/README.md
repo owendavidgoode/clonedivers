@@ -35,4 +35,4 @@ native type IDs and the grant or skip reason. An unreadable count logs as -1.
 
 `build-offline.ps1 -Cli <HellForge.Cli.exe> -Zig <zig folder> -BuildRoot <dir> -Out <dir>`
 compiles the DLL, runs `tests/doubled_test.c` and writes the source ZIP.
-In-game proof for 0.1.4: static checks only.
+In-game proof for 0.1.4: played through on D12 mixed-objective and Automaton missions (two-column HUD and 12-slot `BUILD_LIST` headroom verified live).

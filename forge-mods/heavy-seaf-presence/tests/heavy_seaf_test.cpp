@@ -5499,20 +5499,21 @@ int main(int argc, char** argv)
     CHECK(OptionsSmarterSeaf(), "UMM switches steering back on");
     CHECK(!mock_delivery_ready && WaveCallTypeFor(1)==116u, "unready bundled delivery uses native fallback");
 
-    /* Startup must read both saved sources before rewriting the bridge. */
+    /* Startup derives tank_hunters from the launcher preset; in-session toggles survive preset reloads. */
     const uint64_t restart = MenuNowFileTime100ns() + 1000000000ULL;
     g_mock_role = HF_SESSION_SOLO;
     CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"standard\"}", restart), "standard on restart");
-    CHECK(write_file_mtime(ini_path, "tank_hunters=1\n", restart+10000000ULL), "newer targeting opt-in");
     OptionsMenuStart(&api, fake_mod);
-    CHECK(OptionsTankHunters() && g_bridge_vals[2] && !OptionsConstant(), "saved opt-in beats standard");
-    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"heavy\"}", restart+20000000ULL), "heavy on restart");
-    CHECK(write_file_mtime(g_bridge_path, "tank_hunters=0\n", restart+30000000ULL), "newer bridge opt-out");
+    CHECK(!OptionsTankHunters() && !g_bridge_vals[2] && !OptionsConstant(), "standard startup defaults targeting off");
+    umm_value tank_on = Bool(1);
+    OnChange(&g_callback[2], 1, &tank_on, NULL, NULL, 0, 0);
+    CHECK(OptionsTankHunters() && g_bridge_vals[2], "in-session UMM targeting opt-in");
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"standard\"}", restart + 20000000ULL), "preset reload during session");
+    LoadHostOptions(1);
+    CHECK(OptionsTankHunters() && g_bridge_vals[2], "in-session targeting survives live preset reload");
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"clone-wars\"}", restart + 40000000ULL), "clone-wars on restart");
     OptionsMenuStart(&api, fake_mod);
-    CHECK(!OptionsTankHunters() && !g_bridge_vals[2] && OptionsSupportSquads(), "saved opt-out beats heavy");
-    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"heavy\"}", restart+40000000ULL), "later Launcher Apply");
-    OptionsMenuStart(&api, fake_mod);
-    CHECK(OptionsTankHunters() && g_bridge_vals[2], "newer launcher preset restores default targeting");
+    CHECK(OptionsTankHunters() && g_bridge_vals[2], "clone-wars startup enables default targeting");
 
     /* 5. Session end stops worker flag */
     if (g_session_end_cb) g_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);

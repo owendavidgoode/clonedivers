@@ -915,17 +915,17 @@ struct Engine {
     {
         using namespace layout;
         players_next = t + 0.25;
-        me.ok = false;
-        int previous = nmates;
-        nmates = 0;
         Rd r(&host);
         uintptr_t pm = r.ptr(g(players), "players"), em = r.ptr(g(entities), "entities");
         uint32_t count = r.u32(pm + 132, "player count");
         r.need(count <= 4, "player count");
         uintptr_t rows = entity_rows(em);
-        if (!r.ok || !rows || count == 0) return;
+        if (!r.ok || !rows) return;
+        if (count == 0) { me.ok = false; nmates = 0; return; }
         MapHead net;
         if (!map_head(r, em + em_network_map, 1048576, net)) return;
+        me.ok = false;
+        int previous = nmates;
         Mate next[max_mates]{};
         int nfound = 0;
         /* all four slots, wherever the players sit: an empty one holds 0x7FFF. (The u32 at +136 is not a slot count:

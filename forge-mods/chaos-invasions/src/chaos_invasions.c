@@ -1545,23 +1545,22 @@ static uint8_t CurrentForeignResidentMask(void)
     return m;
 }
 
-static int UseHostAirMode(void)
-{
-    return g_detected_mods_mode == CD_MODE_AUTO &&
-           (g_host_opts.active_mode == CD_MODE_AUTO || g_host_opts.active_mode == CD_MODE_REGULAR);
-}
-
 static int EffectiveClientEmpireMode(void)
 {
-    if (UseHostAirMode() && g_client_host_empire_mode >= 0) return g_client_host_empire_mode;
+    if (g_client_host_empire_mode >= 0) return g_client_host_empire_mode;
     return InterlockedCompareExchange(&g_empire_mode_active, 0, 0) != 0;
 }
 
 static void UpdateAirNoticeTheme(void)
 {
     CdActiveMode mode = g_detected_mods_mode == CD_MODE_AUTO ? g_host_opts.active_mode : g_detected_mods_mode;
+    int use_host = g_detected_mods_mode == CD_MODE_AUTO &&
+                   (g_host_opts.active_mode == CD_MODE_AUTO || g_host_opts.active_mode == CD_MODE_REGULAR);
+    int empire = (use_host && g_client_host_empire_mode >= 0)
+        ? g_client_host_empire_mode
+        : (mode == CD_MODE_AUTO ? (InterlockedCompareExchange(&g_empire_mode_active, 0, 0) != 0) : (mode == CD_MODE_EMPIRE));
     /* The shared bit distinguishes Empire only. A zero cannot identify Clones. */
-    InterlockedExchange(&g_air_notice_theme_mode, EffectiveClientEmpireMode() ? 2L : mode == CD_MODE_CLONES ? 1L : 0L);
+    InterlockedExchange(&g_air_notice_theme_mode, empire ? 2L : mode == CD_MODE_CLONES ? 1L : 0L);
 }
 
 static uint32_t ResolveSharedGunshipEntity(uint32_t shared_net_id)
@@ -1672,7 +1671,7 @@ static void ApplySharedState(const ChaosSharedState* st)
         double rem_s = (st->cooldown_rem_ms > 0) ? ((double)st->cooldown_rem_ms / 1000.0) : 0.0;
         clock_state.next = clock_state.age + rem_s;
     }
-    g_client_host_empire_mode = UseHostAirMode() ? (st->empire_mode ? 1 : 0) : -1;
+    g_client_host_empire_mode = st->empire_mode ? 1 : 0;
     UpdateAirNoticeTheme();
     /* A role change can coincide with exit, before reconciliation runs.
      * A joiner's local network lookups alone never confer removal rights. */
@@ -10074,7 +10073,6 @@ static void RefreshActivePackMode(int is_poll)
 
     CdActiveMode eff = (g_detected_mods_mode != CD_MODE_AUTO) ? g_detected_mods_mode : g_host_opts.active_mode;
     InterlockedExchange(&g_empire_mode_active, (eff == CD_MODE_EMPIRE) ? 1L : 0L);
-    if (!UseHostAirMode()) g_client_host_empire_mode = -1;
     UpdateAirNoticeTheme();
 }
 

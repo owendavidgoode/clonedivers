@@ -310,13 +310,15 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
     CHECK(!calls);
     if (empireReady)
     {
-        /* A refused cue must be retried while held, even with no new edges. */
+        /* A refused cue backs off for 1 s instead of spamming every 100 ms, then retries while held. */
         memset(greetings, 0, sizeof greetings);
         playback = 0;
-        for (int t = 0; t < 6; ++t) { clockMs += 100; Observe(); }
+        for (int t = 0; t < 15; ++t) { clockMs += 100; Observe(); }
         CHECK(saluteCalls == 3);
         for (unsigned k = 0; k < 8; ++k) CHECK(!greetings[k].consumed && !greetings[k].fired);
         playback = 1;
+        for (int t = 0; t < 9; ++t) { clockMs += 100; Observe(); }
+        CHECK(saluteCalls == 3);
         clockMs += 100; Observe();
         CHECK(saluteCalls == 4);
         Greeting* pair = NULL;

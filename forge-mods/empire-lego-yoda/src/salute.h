@@ -11,7 +11,7 @@ typedef struct Gesture {
 } Gesture;
 
 typedef struct Greeting {
-    uint64_t local, other, fired, sampled;
+    uint64_t local, other, fired, sampled, retryAt;
     Actor last[2];
     Gesture arm[2];
     int consumed;
@@ -115,7 +115,7 @@ static int Exchange(Greeting* pair, const Actor* a, const Actor* b, uint64_t ms)
                 VecDist(b->root, pair->last[1].root) > 0.00035f*delta;
     if (!pair->sampled || delta > 250 || changed || moved)
         memset(pair->arm, 0, sizeof pair->arm);
-    if (changed || moved || !a->raised || !b->raised) pair->consumed = 0;
+    if (changed || moved || !a->raised || !b->raised) { pair->consumed = 0; pair->retryAt = 0; }
     for (int i = 0; i < 2; ++i)
     {
         SampleArm(&pair->arm[i], now[i], &pair->last[i], ms, delta * 0.001f);
@@ -124,10 +124,12 @@ static int Exchange(Greeting* pair, const Actor* a, const Actor* b, uint64_t ms)
     pair->sampled = ms;
     Gesture* left = pair->arm;
     Gesture* right = left + 1;
-    if (pair->consumed || (pair->fired && ms - pair->fired < SALUTE_COOLDOWN_MS)) return 0;
+    if (pair->consumed || (pair->retryAt && ms < pair->retryAt) ||
+        (pair->fired && ms - pair->fired < SALUTE_COOLDOWN_MS)) return 0;
     if (!(left->held && right->held) &&
         !(left->edge && right->edge && ms - left->edge <= 3000 && ms - right->edge <= 3000)) return 0;
-    return OutfitCurrent(&a->id) && OutfitCurrent(&b->id);
+    if (!OutfitCurrent(&a->id) || !OutfitCurrent(&b->id)) { pair->retryAt = ms + 1000u; return 0; }
+    return 1;
 }
 
 static void PollSalute(HfMod* mod, uint32_t state, uint64_t ms)
@@ -192,8 +194,13 @@ static void PollSalute(HfMod* mod, uint32_t state, uint64_t ms)
                 Greeting* pair = pending[i];
                 pair->consumed = 1;
                 pair->fired = ms;
+                pair->retryAt = 0;
                 pair->arm[0].edge = pair->arm[1].edge = 0;
             }
+        }
+        else
+        {
+            for (unsigned i = 0; i < replies; ++i) pending[i]->retryAt = ms + 1000u;
         }
         hf->log(mod, "salute attempt avatar=%u pairs=%u result=%s", actors[local].id.avatar, replies,
                 played ? "started" : "refused");
