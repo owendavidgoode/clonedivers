@@ -51,7 +51,7 @@ def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
     result["GameplayCatalog"] = catalog["Id"]
     code = identity(catalog)["match"]
     result["Qualification"] = (
-        "Clonedivers 2.5.0 Windows and Linux Forge gameplay and appearance preset targeting official "
+        "Clonedivers 2.5.1 Windows and Linux Forge gameplay and appearance preset targeting official "
         "HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Verified across Windows "
         "Direct3D and WASAPI QA sessions; multi-PC co-op and native Linux/Proton gameplay require live "
         "player verification."

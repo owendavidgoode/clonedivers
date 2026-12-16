@@ -113,22 +113,23 @@ def baseline_scope() -> dict:
 # Entries are intentionally explicit for all code linked into the three launchers.
 SOURCE_RULES = {
     "R08": "AccountSyncRequests.cs HellForgeAccount.cs HellForgeAccountSync.cs",
-    "R08 R03 L01a L02a": "HellForgeForm.cs Ui/WindowsForgeHost.cs ForgeVerifier.cs",
+    "R08 R03 L01a L02a": "HellForgeForm.cs HellForgeSetupForm.cs Ui/WindowsForgeHost.cs ForgeVerifier.cs",
     "R08 R03 L01a": "HellForgeClient.cs",
     "L01a A07": "HellForgeGameplayCatalog.cs HellForgeGameplayInstall.cs HellForgePreset.cs",
     "R08 A07": "SquadFingerprint.cs HostMutatorConfig.cs SquadReportClient.cs",
     "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs",
     "R03 R08": "HellForgeModels.cs",
-    "L01a R08": "HellForgeRecovery.cs HellForgeGameSetup.cs",
+    "L01a R08": "HellForgeRecovery.cs HellForgeGameSetup.cs HellForgeUpgrade.cs",
     "L02a R03": "DiscordRpcClient.cs",
     "L02a R07": "Ui/UiSoundEffects.cs",
     "R03 R04 Q02": "ProcessMemorySampler.cs",
-    "R07 C03 C06": "HellForgePack.cs",
+    "R07 C03 C06": "HellForgePack.cs PackArtifactEngine.cs",
     "R08 C09 L02a": "Ui/ForgeUiModels.cs",
-    "L02a": "Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs WhatsNewFetcher.cs",
+    "L02a": "Ui/ForgeAvaloniaApp.cs Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs WhatsNewFetcher.cs",
 }
 CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
 CLIENT.update({
+    "Clonedivers.Linux/ForgeWindow.cs": "L02a R03",
     "Clonedivers.Linux/LinuxForgeHost.cs": "L02a R03 R04",
     "Clonedivers.Linux/LinuxSupport.cs": "R03 R04 Q02",
     "Clonedivers.Linux/LinuxForgePlayer.cs": "R08 L02a",
@@ -175,12 +176,12 @@ MEMBERSHIP = {
     "pack.f7c3abbe-902c-41a7-8183-057a6ab15768": {
         "change": "removed", "folder": "heavy-seaf-presence",
         "reason": "Smarter SEAF 1.0.4 is superseded by native host steering in local.heavy-seaf-presence "
-                  "1.2.0-clonedivers.38. Two steering loops must not run together.",
+                  "1.2.0-clonedivers.39. Two steering loops must not run together.",
     },
     "clonedivers.doubled-stratagems": {
         "change": "added", "after": "clonedivers.chaos-invasions", "optional": True,
         "folder": "doubled-stratagems",
-        "reason": "Doubled Stratagems 0.1.3 adds default-on D11/D12 mission bonuses and two-column HUD.",
+        "reason": "Doubled Stratagems 0.1.4 adds default-on D11/D12 mission bonuses and two-column HUD.",
     },
 }
 APPEARANCE_CHECKS = ["Clonedivers.Tests/AppearanceCatalogTests.cs",
@@ -332,9 +333,9 @@ def describe(path: str) -> tuple[str, list[str]]:
             return COMPONENTS[folder], ["forge-mods/chaos-invasions/tests/chaos_test.c",
                                         "forge-mods/heavy-seaf-presence/tests/heavy_seaf_test.cpp"]
         return COMPONENTS[folder], [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"]
-    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[234]\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[2345]\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
-    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48)|empire-r(?:59|60|64|65|66))\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49)|empire-r(?:59|60|64|65|66|67))\.json", path):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
                 ".gitattributes", ".github/workflows/forge-packages.yml",
@@ -343,6 +344,7 @@ def describe(path: str) -> tuple[str, list[str]]:
                 "docs/FORGE-MIGRATION.md", "docs/forge-preset-build25480438.json",
                 "docs/releases/linux-v2.4.0.md", "docs/releases/v2.4.0.md",
                 "docs/releases/linux-v2.5.0.md", "docs/releases/v2.5.0.md",
+                "docs/releases/linux-v2.5.1.md", "docs/releases/v2.5.1.md",
                 "tools/qa-forge-package.sh"}:
         return "Q03 A07", RELEASE_CHECKS
     if path.startswith(("tools/forge-lab/", "docs/maintenance/")) or parts[0] in {

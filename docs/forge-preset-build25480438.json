@@ -4,9 +4,9 @@
   "HellForge": "0.5.0-beta",
   "Engine": "0.1.58",
   "Sdk": 20,
-  "GameplayCatalog": "build25480438-r24",
+  "GameplayCatalog": "build25480438-r25",
   "ContainsAccountData": false,
-  "Qualification": "Clonedivers 2.5.0 Windows and Linux Forge gameplay and appearance preset targeting official HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Verified across Windows Direct3D and WASAPI QA sessions; multi-PC co-op and native Linux/Proton gameplay require live player verification.",
+  "Qualification": "Clonedivers 2.5.1 Windows and Linux Forge gameplay and appearance preset targeting official HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Verified across Windows Direct3D and WASAPI QA sessions; multi-PC co-op and native Linux/Proton gameplay require live player verification.",
   "Appearance": {
     "Mode": "empire",
     "Variants": [
@@ -32,8 +32,8 @@
       "all-covenant",
       "native-squids"
     ],
-    "Catalog": "2026.12.20-r66",
-    "CatalogSha256": "084be63efddb6efc7787e25285b17b56e7ce708c186c1159e3b8a1804954eec0",
+    "Catalog": "2026.12.20-r67",
+    "CatalogSha256": "29d7c80307621ee6d0e8f700e34735048b674636b5932fb91e30145f6c9ec537",
     "ClonesCatalog": {
       "Modes": [
         "clonedivers",
@@ -57,8 +57,8 @@
         "all-covenant",
         "native-squids"
       ],
-      "Catalog": "2026.12.20-r48",
-      "CatalogSha256": "b3b7a4a0807e2f74a10257aea2b4c3c56adc08c82a8e59203670e05b73431e68"
+      "Catalog": "2026.12.20-r49",
+      "CatalogSha256": "93ca249f950413a59ab7761adac42386530817ff8ca690cf0e12bf314c17e21e"
     }
   },
   "Order": [
@@ -135,14 +135,14 @@
     {
       "Id": "clonedivers.empire-lego-yoda",
       "Name": "Empire LEGO Yoda Death & Stormtrooper Salute",
-      "Version": "0.3.1",
-      "ArchiveSha256": "189a12e1f0e8ac31ec142d8dcaad71a0ec34b03dd50cdf1a4acb4ad96641f895",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/empire-lego-yoda-0.3.1.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.3.1 4-entry Life cache without 100ms kit-table polling + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing + reciprocal living two-Stormtrooper Robot Chicken salute greeting enabled locally; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "03ed31317a8bd2b71c677bef67aa30bcd2c650fb092b9b0517aa0c8faaff1511",
+      "Version": "0.3.2",
+      "ArchiveSha256": "137b210099170b3cfa19f7e4cbccca25868170aa7f0aa2fe004f76dc0b22a60d",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/empire-lego-yoda-0.3.2.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.3.2 4-entry Life cache without 100ms kit-table polling + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing + reciprocal living two-Stormtrooper Robot Chicken salute greeting enabled locally; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "b5984c466797346995526a943174d0c24a90efde118f1f0d16413ee37737f262",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Gate Empire salute playback on reciprocal living Stormtrooper pairs (0.3.1, gameplay false, per-player)"
+      "ChangeSummary": "Support potato256 Stormtrooper Salute chest hashes and gate salute latch on verified SND_NOSTOP playback and cooldown (0.3.2, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.empire-atst-writer",
@@ -159,14 +159,14 @@
     {
       "Id": "clonedivers.empire-tie-switch",
       "Name": "Star Wars Per-Attack Air Wing (TIE & Republic)",
-      "Version": "0.4.5",
-      "ArchiveSha256": "4d53c64cc1e674e0932e2dd9e71651fdd46273b23d85d53718a5d2689d8fcbfc",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-tie-switch-0.4.5.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.4.5 SRWLOCK + atomic armed/lastPackage sync, zero worker-thread HF API calls in Spawn(), dedicated +1 RefcountedPackageSystem residency with multi-mission re-verification & pinned game.dll+0x12FE4E0 unload release, unconditional StateChange beacon/BCrypt cleanup, main-thread deferred hf->set_status + per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship & Imperial TIE Fighter / TIE Bomber switching across Clones r28/r29 & Empire r57/r58 5-tier closures); gameplay false, coop per-player",
-      "NativeContentHash": "8c81c8ad273bae73577763f38e56743bd249a3fc852d2bac9d479e51cfc2e315",
+      "Version": "0.4.6",
+      "ArchiveSha256": "33462252b5379027bee65a4db6b717be5b4b9a409ac66b6f3a44f942eed7d2ba",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/empire-tie-switch-0.4.6.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.4.6 SRWLOCK + atomic armed/lastPackage sync, zero worker-thread HF API calls in Spawn(), dedicated +1 RefcountedPackageSystem residency with multi-mission re-verification & pinned game.dll+0x12FE4E0 unload release, unconditional StateChange beacon/BCrypt cleanup, main-thread deferred hf->set_status + per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship & Imperial TIE Fighter / TIE Bomber switching across Clones r28/r29 & Empire r57/r58 5-tier closures); gameplay false, coop per-player",
+      "NativeContentHash": "59f51e534d390f26e151600a049c47780b78b676eb2e35d14155123183e5ad0c",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Retry aircraft ownership checks after a temporary package lookup failure (0.4.5, gameplay false, per-player)"
+      "ChangeSummary": "Verify streamed r66/r67 TIE textures and deduplicate runtime proof checks across Empire and Republic wings (0.4.6, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.empire-camera-pullback",
@@ -195,14 +195,14 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.19",
-      "ArchiveSha256": "709fbcbdd8b92a6982c4c3e358d126667a5c99d04c6cc461df7256bc9c0b3f79",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/starwars-localization-0.2.19.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.19 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "3f8936f37c4aec6ece29364dc14bebf2d23562dc405f9fa46f29e8a3e037f403",
+      "Version": "0.2.20",
+      "ArchiveSha256": "18ffd09180d333ea1f710b055de007fe3a4855e588ce635410d68983ace62bfd",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/starwars-localization-0.2.20.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.20 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "42227a3391aad5431929a9228fbb26066cad41a90bbaaf70c2c363457b1e3366",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Supply missing English lookups and align DC-15LE and Empire station voice cues (0.2.19, gameplay false, per-player)"
+      "ChangeSummary": "Localize SEAF and Super Earth dialogue leaks, align Republic air labels, and clean VPM counterpart titles (0.2.20, gameplay false, per-player)"
     },
     {
       "Id": "vibeslacker.dedicated-melee-slot",
@@ -219,26 +219,26 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.92",
-      "ArchiveSha256": "30595d49f25204ce3327d3c3d03285ad3d22f2970579a85834978a8ac1f2e3c5",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.92.zip",
-      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.92, gameplay true)",
-      "NativeContentHash": "38a10a89d23de74e36a73dcbbccc62e7613135ae124836987f3d1e0f74fa8978",
+      "Version": "0.5.93",
+      "ArchiveSha256": "898ec05d042753ac1d03c26f8839fd7c1040c12158a77cf30f35beb6cc85189a",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/chaos-invasions-0.5.93.zip",
+      "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.93, gameplay true)",
+      "NativeContentHash": "9c82c4a8d449bf9ed953ffba713c237ce359af161025c655adb932c69962d6a7",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Retire despawned same-mission owned-alias slots via verified DestroyEntity witness, project promoted Bug virtual marches onto playable terrain and retire transport receipts across respawn grace (0.5.92, gameplay true)"
+      "ChangeSummary": "Localize STRATAGEM INBOUND air banners for Empire TIE and Republic LAAT/i, ARC-170, and Y-Wing sorties (0.5.93, gameplay true)"
     },
     {
       "Id": "clonedivers.doubled-stratagems",
       "Name": "Doubled Stratagems",
-      "Version": "0.1.3",
-      "ArchiveSha256": "19dc9736513d45e054971f3c1964b90f8dbaa63668ceca7bef737653a935fd4a",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/doubled-stratagems-0.1.3.zip",
-      "License": "MIT. D11 and D12 mission bonuses and two-column stratagem HUD (0.1.3, gameplay true)",
-      "NativeContentHash": "57cc7094717e85d9317a35fac04e95743874c7c698a7cdefc413fc2fe12e3460",
+      "Version": "0.1.4",
+      "ArchiveSha256": "dd4c512c9ff45527f3a15f1509b85147ebb8e3fb5b03c04f4c1607432b4d26a4",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/doubled-stratagems-0.1.4.zip",
+      "License": "MIT. D11 and D12 mission bonuses and two-column stratagem HUD (0.1.4, gameplay true)",
+      "NativeContentHash": "d3648884bc0595ed4b71730b905803eb26ab25582380d1f8679c425954f8e7b2",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "D11 and D12 mission bonuses and two-column stratagem HUD (0.1.3, gameplay true)"
+      "ChangeSummary": "D11 and D12 mission bonuses with 16-slot mixed-mission objective headroom and compacted two-column stratagem HUD (0.1.4, gameplay true)"
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -285,13 +285,13 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.38",
-      "ArchiveSha256": "308ab9496f36eb3649c27e8c9802edf70a98e61e65aedfa1175d55579aca759c",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.38.zip",
-      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.38 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "cc332f9e1638acb11c2242c338f1040a1098d302b6adca1297c01039e736e962",
+      "Version": "1.2.0-clonedivers.39",
+      "ArchiveSha256": "f44ac9df56ac207f16138c12dbca163939ecd32507b245b48e9569e976bbfeb5",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.39.zip",
+      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.39 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
+      "NativeContentHash": "459a013501e385671dfd3682917599e75f0ccc231add8e79eac1cb5a81f59d14",
       "Options": [],
-      "ChangeSummary": "Native host SEAF steering with bundled Stealth, Riot Control and Tank Hunter squads (1.2.0-clonedivers.38, gameplay true)"
+      "ChangeSummary": "Enable Tank Hunter heavy targeting in Clone Wars by default with session-persistent toggle, transient read-failure resilience, and remote vehicle look-ahead (1.2.0-clonedivers.39, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
@@ -432,17 +432,17 @@
     },
     {
       "Id": "pack.ef3458f5-f409-4f24-8933-05fdc10a0061",
-      "Name": "EmpireDivers 2026.12.20-r66",
+      "Name": "EmpireDivers 2026.12.20-r67",
       "Version": "",
       "ArchiveSha256": null,
-      "Source": "Pinned Empire 2026.12.20-r66 and Clones 2026.12.20-r48",
+      "Source": "Pinned Empire 2026.12.20-r67 and Clones 2026.12.20-r49",
       "License": "Not included in launcher package; verified download during setup",
       "NativeContentHash": null,
       "Options": []
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,290,195 B, r24-57bd). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,306,887 B, r25-3420). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

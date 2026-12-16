@@ -118,8 +118,8 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         for mode, version, added, removed, digest in (
-            ("commandos", "2026.12.20-r48", 37, 30, "afd9dda38ca3cf634dcea2a44fd34601f66e6fa54f4749030db492527a5601d8"),
-            ("empire", "2026.12.20-r66", 567, 551, "c90a584e86cc7a09f8f8a5960933cd919b1b6b945dcc9b8c4a6415f92a0d0512"),
+            ("commandos", "2026.12.20-r49", 47, 32, "f05e8d52acaf75f9128160a56b6228993d65435b7f059bb24ee58f82373a6a45"),
+            ("empire", "2026.12.20-r67", 583, 551, "23ec844e4f414e3df1d46f1e46d30fe4d602d78214b6688dde78cc29d0a9fab9"),
         ):
             with self.subTest(mode=mode):
                 pack = data["packs"][mode]
@@ -192,7 +192,7 @@ class Scope(unittest.TestCase):
         current = package.selected()
         metadata = package.check(archive=current["gameplay"])
         self.assertEqual(set(metadata), {"empire", "commandos", "gameplay"})
-        stale = current["gameplay"].with_name("forge-gameplay-build25480438-r23.json")
+        stale = current["gameplay"].with_name("forge-gameplay-build25480438-r24.json")
         with self.assertRaises(ValueError):
             package.check(archive=stale)
         with tempfile.TemporaryDirectory() as temp:
