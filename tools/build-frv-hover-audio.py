@@ -57,8 +57,16 @@ def embedded(parts: dict[bytes, bytes]) -> dict[int, bytes]:
     return result
 
 
-def replace(bank: bytes, replacements: dict[int, bytes]) -> tuple[bytes, list[dict]]:
-    if sha(bank) != NATIVE_SHA or set(replacements) != set(PROPULSION):
+V25_BANKS = {"ae848130b9238e6013a5b37e7e2c6013b3666bfc468cdec28113f39725b1061b",
+             "f842efa0b32af8c17c00cbd1bf6e932583d233a87e6f756ce8116992a77e9cfa"}
+START = (944246381, 502508924)
+STOP = (614745747, 489003809)
+
+
+def replace(bank: bytes, replacements: dict[int, bytes], *, v25: bool = False) -> tuple[bytes, list[dict]]:
+    allowed = V25_BANKS if v25 else {NATIVE_SHA}
+    expected = PROPULSION + START + STOP if v25 else PROPULSION
+    if sha(bank) not in allowed or set(replacements) != set(expected):
         raise ValueError('Expected the pinned native bank and exact propulsion set')
     parts = chunks(bank)
     old = embedded(parts)
