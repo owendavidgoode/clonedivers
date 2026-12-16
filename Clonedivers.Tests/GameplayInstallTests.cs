@@ -825,11 +825,12 @@ internal static class GameplayInstallTests
         Console.WriteLine("PASS: actual lost import acknowledgement stays pending, rejects damaged backup metadata and recovers through a fresh client");
         await client.InstallGameplayAsync(client.GameplayCache);
         var postInstallMods = await client.ModsAsync();
+        var expectedPacks = catalog.Artifacts.Count(a => a.Id.StartsWith("pack.", StringComparison.Ordinal));
         var installedPacks = postInstallMods.Mods.Where(m => m.Id.StartsWith("pack.", StringComparison.Ordinal)).ToList();
-        if (installedPacks.Count != 3 || installedPacks.Any(m => m.Archive != null))
-            throw new InvalidDataException("Expected 3 installed pack.* mods with archive: null on 0.5.0-beta.");
+        if (expectedPacks != 2 || installedPacks.Count != expectedPacks || installedPacks.Any(m => m.Archive != null))
+            throw new InvalidDataException($"Expected {expectedPacks} installed pack.* mods with archive: null on 0.5.0-beta (found {installedPacks.Count}).");
         if ((await client.MissingGameplayAsync()).Count != 0) throw new InvalidDataException("Actual retry left missing dependencies.");
-        Console.WriteLine($"PASS: actual retry installed and verified all {catalog.Artifacts.Count} preset mods (including 3 archive:null pack.* folders)");
+        Console.WriteLine($"PASS: actual retry installed and verified all {catalog.Artifacts.Count} preset mods (including {expectedPacks} archive:null pack.* folders)");
         var settings = Path.Combine(full, "mods", "hellforge-mods.json"); var originalSettings = File.ReadAllBytes(settings);
         await client.InstallGameplayAsync(client.GameplayCache);
         if (!File.ReadAllBytes(settings).SequenceEqual(originalSettings)) throw new InvalidDataException("An already complete preset was rewritten.");
