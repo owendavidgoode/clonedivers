@@ -32,8 +32,8 @@
       "all-covenant",
       "native-squids"
     ],
-    "Catalog": "2026.12.13-r65",
-    "CatalogSha256": "2f3ba1d2bf3f4ebb287607762c3e354f590a62f48939181f4ccf3194a5aff913",
+    "Catalog": "2026.12.20-r66",
+    "CatalogSha256": "048162ef7d06aa7896bfe3990edcb25280e1bb3f5fbb853e72d1ad2e329e8a70",
     "ClonesCatalog": {
       "Modes": [
         "clonedivers",
@@ -57,8 +57,8 @@
         "all-covenant",
         "native-squids"
       ],
-      "Catalog": "2026.12.13-r47",
-      "CatalogSha256": "f5d08504b75e554f154c6a63e28176dc0a70df5f2b016a01ecc7470a91e203e1"
+      "Catalog": "2026.12.20-r48",
+      "CatalogSha256": "3f9ee44afd12df169854e0261b4a1812e65499e052485b8f2a6e85a9f75642db"
     }
   },
   "Order": [
@@ -72,6 +72,7 @@
     "clonedivers.starwars-localization",
     "vibeslacker.dedicated-melee-slot",
     "clonedivers.chaos-invasions",
+    "clonedivers.doubled-stratagems",
     "local.hf-shared-dispatcher",
     "local.operation-reroller",
     "local.faster-corpse-cleanup",
@@ -226,6 +227,18 @@
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Retire despawned same-mission owned-alias slots via verified DestroyEntity witness, project promoted Bug virtual marches onto playable terrain and retire transport receipts across respawn grace (0.5.92, gameplay true)"
+    },
+    {
+      "Id": "clonedivers.doubled-stratagems",
+      "Name": "Doubled Stratagems",
+      "Version": "0.1.2",
+      "ArchiveSha256": "4dc1003fc1ca0d04776bb374d3130c810f5ea89cba7bb7264a3122faca7ff0ac",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/doubled-stratagems-0.1.2.zip",
+      "License": "MIT. D11 and D12 mission bonuses and two-column stratagem HUD (0.1.2, gameplay true)",
+      "NativeContentHash": "8f32c25cbd5d39a64d5c2a66cc72c48fd9e5df7f1b3848cc3babee20b31d3fbb",
+      "Optional": true,
+      "Options": [],
+      "ChangeSummary": "D11 and D12 mission bonuses and two-column stratagem HUD (0.1.2, gameplay true). Private 2.5 candidate, unreleased."
     },
     {
       "Id": "local.hf-shared-dispatcher",
@@ -419,17 +432,17 @@
     },
     {
       "Id": "pack.ef3458f5-f409-4f24-8933-05fdc10a0061",
-      "Name": "EmpireDivers 2026.12.13-r65",
+      "Name": "EmpireDivers 2026.12.20-r66",
       "Version": "",
       "ArchiveSha256": null,
-      "Source": "Pinned Empire 2026.12.13-r65 and Clones 2026.12.13-r47",
+      "Source": "Pinned Empire 2026.12.20-r66 and Clones 2026.12.20-r48",
       "License": "Not included in launcher package; verified download during setup",
       "NativeContentHash": null,
       "Options": []
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "18 downloads (8 required and 10 optional defaults, 8,272,240 B, r24-e1f9). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,295,652 B, r24-01b5). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

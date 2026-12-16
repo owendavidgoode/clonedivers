@@ -1,5 +1,5 @@
-/* Offline experiment for the decoded build 25480438. Use the SDK hook chain,
- * never replace the mission grant site shared by HellForge and Chaos. */
+/* D11/D12 mission stratagem bonuses and two-column HUD for build 25480438.
+ * Use the SDK hook chain; never replace the mission grant site shared by HellForge and Chaos. */
 #include "hellforge_mod.h"
 #include "hellforge_content.h"
 #include <math.h>
@@ -269,37 +269,55 @@ static Point Interpolate(Anchors a, float blend, float reveal)
 static int Grid(const Entry entries[16], const LayoutPlan* plan, float width, float blend, Point out[8])
 {
     if (!(blend >= 0 && blend <= 1 && width > 0 && width < 4096)) return 0;
+    if (plan->bonus < plan->start || plan->bonus - plan->start > 4 || plan->bonus + 4 > 16) return 0;
     /* The native first pass skips inactive grants. In particular, SOS can
-     * disappear on a full squad or a joiner (66C9E5). Ignore stale anchors. */
+     * disappear on a full squad or a joiner (66C9E5). Track visible Column-1
+     * reveals so closed-HUD bonus cooldowns hug the left margin unless paired
+     * with an active Column-1 row. */
+    float col1_reveal[16] = {0};
     unsigned prefix = 0;
-    float first = 0, step = 0, last = 0;
+    float first = 0, step = 0;
     for (unsigned i=0; i<plan->start; ++i)
     {
-        if (!entries[i].visible) continue;
-        last = entries[i].anchors.open.y;
-        if (!prefix) first = last;
-        if (prefix == 1) step = last-first;
-        ++prefix;
+        const Entry* pe = &entries[i];
+        if (!pe->visible) continue;
+        if (!ValidPoint(pe->anchors.open) || !(pe->reveal >= 0 && pe->reveal <= 1)) return 0;
+        if (!prefix) first = pe->anchors.open.y;
+        if (prefix == 1) step = pe->anchors.open.y - first;
+        col1_reveal[prefix++] = pe->reveal;
     }
-    if (!(fabsf(step) > 0 && fabsf(step) < 1024)) return 0;
+    if (prefix < 2 || !(fabsf(step) > 0 && fabsf(step) < 1024)) return 0;
     float pitch = width + fabsf(step) * 0.25f;
-    float top = last + step;
     unsigned picks = plan->bonus - plan->start;
+    unsigned col1_rows = prefix + picks;
+    unsigned bonus_row0 = (col1_rows >= 4) ? (col1_rows - 4) : 0;
     float left = entries[plan->start].anchors.open.x;
-    for (unsigned i=0; i<picks+4; ++i)
+    for (unsigned p=0; p<picks; ++p)
     {
-        const Entry* e = &entries[plan->start+i];
+        const Entry* e = &entries[plan->start+p];
         Anchors a = e->anchors;
         if (!e->visible || !ValidPoint(a.open) || !ValidPoint(a.closed) ||
             !(e->reveal >= 0 && e->reveal <= 1)) return 0;
-        /* The native +9 pass stacks grants ahead of picks. Collapse those
-         * four extra rows in column zero and align bonuses beside the picks.
-         * Keep each card's tucked X, including during independent cooldowns. */
-        unsigned row = i < picks ? i : i-picks;
-        a.open.x = left + (i < picks ? 0 : pitch);
-        a.closed.y = a.open.y = top + row*step;
-        out[i] = Interpolate(a, blend, e->reveal);
-        if (!ValidPoint(out[i])) return 0;
+        unsigned r = prefix + p;
+        col1_reveal[r] = e->reveal;
+        a.open.x = left;
+        a.closed.y = a.open.y = first + (float)r * step;
+        out[p] = Interpolate(a, blend, e->reveal);
+        if (!ValidPoint(out[p])) return 0;
+    }
+    for (unsigned b=0; b<4; ++b)
+    {
+        const Entry* e = &entries[plan->bonus+b];
+        Anchors a = e->anchors;
+        if (!e->visible || !ValidPoint(a.open) || !ValidPoint(a.closed) ||
+            !(e->reveal >= 0 && e->reveal <= 1)) return 0;
+        unsigned r = bonus_row0 + b;
+        float paired_reveal = (r < col1_rows) ? col1_reveal[r] : 0.0f;
+        float col_shift = fmaxf(blend, paired_reveal);
+        a.open.x = left + col_shift * pitch;
+        a.closed.y = a.open.y = first + (float)r * step;
+        out[picks+b] = Interpolate(a, blend, e->reveal);
+        if (!ValidPoint(out[picks+b])) return 0;
     }
     return 1;
 }
@@ -378,8 +396,8 @@ static int Enabled(const char* folder)
     wchar_t dir[1024], path[1100], value[16];
     if (!folder || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, folder, -1, dir, 1024) ||
         swprintf(path, 1100, L"%ls\\options.ini", dir) < 0) return 0;
-    return GetPrivateProfileStringW(L"doubled-stratagems", L"enabled", L"", value, 16, path) == 1 &&
-        value[0] == L'1';
+    DWORD len = GetPrivateProfileStringW(L"doubled-stratagems", L"enabled", L"1", value, 16, path);
+    return !(len == 1 && value[0] == L'0');
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
@@ -392,7 +410,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     self = mod;
     if (!Enabled(api->mod_folder(mod)))
     {
-        api->set_status(mod, "off: opt in with enabled=1 in options.ini");
+        api->set_status(mod, "off: disabled by enabled=0 in options.ini");
         return 0;
     }
     return hf_on_game_loaded(mod, Loaded, NULL);

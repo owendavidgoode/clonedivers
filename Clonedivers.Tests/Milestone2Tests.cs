@@ -228,16 +228,16 @@ internal static class Milestone2Tests
             };
             if (mode == "empire" && dtCallerFlag) opts["deathtrooper"] = true;
             var sel = HellForgePack.PinnedSelection(mode, tex, opts);
-            var expectedVer = mode == "empire" ? "2026.12.13-r65" : "2026.12.13-r47";
+            var expectedVer = mode == "empire" ? "2026.12.20-r66" : "2026.12.20-r48";
             var expectedCount = mode == "empire"
-                ? (enemy == "native-automatons" ? 144 : 156)
-                : (enemy == "native-automatons" ? 129 : 144);
+                ? (enemy == "native-automatons" ? 162 : 174)
+                : (enemy == "native-automatons" ? 138 : 153);
             bool dtNeverEnabled = !sel.Options.TryGetValue("deathtrooper", out var dtVal) || !dtVal;
             if (sel.Version != expectedVer || sel.Texture != tex || sel.Files.Count != expectedCount || !dtNeverEnabled)
                 check(false, $"PinnedSelection {mode}/{tex}/{enemy}/{squid}/dt={dtCallerFlag} mismatch");
             matrixChecked++;
         }
-        check(matrixChecked == 180, "PinnedSelection resolves all 180 r47/r65 combinations natively and strips/disables deathtrooper even if caller passes true");
+        check(matrixChecked == 180, "PinnedSelection resolves all 180 r48/r66 combinations natively and strips/disables deathtrooper even if caller passes true");
 
         // r19 / r47 fallback: both reduced1024 and potato256 fall back to lighter when reduced512 is absent
         var r19Bytes = ReadResourceBytes("Clonedivers.Tests.Clones.R19.Manifest.json");
@@ -451,8 +451,8 @@ internal static class Milestone2Tests
     {
         check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r24" &&
               HellForgeGameplayCatalog.Current.Id == "build25480438-r24" &&
-              HellForgeGameplayCatalog.Pinned.Artifacts.Count == 18,
-              "HellForgeGameplayCatalog activates build25480438-r24 (18 artifacts) as the pinned default");
+              HellForgeGameplayCatalog.Pinned.Artifacts.Count == 19,
+              "HellForgeGameplayCatalog activates build25480438-r24 (19 artifacts) as the pinned default");
 
         var r22Json = Encoding.UTF8.GetString(ReadResourceBytes("Clonedivers.Tests.Gameplay.R22.json"));
         var r22 = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(r22Json, HellForgePack.Json)!;
@@ -513,12 +513,21 @@ internal static class Milestone2Tests
         {
             HellForgePreset.EmpireLegoYoda, HellForgePreset.StarWarsLocalization, "local.heavy-seaf-presence"
         };
+        var expectedR24Order = r23.Order.Where(id => id != HellForgePreset.SmarterSeaf).ToList();
+        expectedR24Order.Insert(expectedR24Order.IndexOf(HellForgePreset.ChaosInvasions) + 1, HellForgePreset.DoubledStratagems);
+        var doubledR24 = r24.Artifacts.Single(a => a.Id == HellForgePreset.DoubledStratagems);
         check(changedR24.Count == 3 && r24.Artifacts.Count(a => changedR24.Contains(a.Id)) == 3 &&
-              r24.Artifacts.Count == 18 && r24.Order.Count == 21 &&
-              r24.Order.SequenceEqual(r23.Order.Where(id => id != HellForgePreset.SmarterSeaf)) &&
+              r24.Artifacts.Count == 19 && r24.Order.Count == 22 &&
+              r24.Order.SequenceEqual(expectedR24Order) &&
               r24.Order[^1] == HellForgePreset.BingusSharedLoader &&
               !r24.Artifacts.Any(a => a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
-              SquadFingerprint.Compute(r24) == "r24-e1f9" &&
+              SquadFingerprint.Compute(r24) == "r24-01b5" &&
+              doubledR24.Version == "0.1.2" && doubledR24.Optional &&
+              doubledR24.Bytes == 23412 &&
+              doubledR24.Sha256 == "4dc1003fc1ca0d04776bb374d3130c810f5ea89cba7bb7264a3122faca7ff0ac" &&
+              doubledR24.ContentHash == "8f32c25cbd5d39a64d5c2a66cc72c48fd9e5df7f1b3848cc3babee20b31d3fbb" &&
+              doubledR24.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/doubled-stratagems-0.1.2.zip" &&
+              doubledR24.Source.Contains("Private 2.5 candidate, unreleased.", StringComparison.Ordinal) &&
               r23.Artifacts.Where(old => old.Id != HellForgePreset.SmarterSeaf).All(old =>
               {
                   var current = r24.Artifacts.Single(a => a.Id == old.Id);
@@ -529,9 +538,9 @@ internal static class Milestone2Tests
                         current.Source.Contains("Private 2.5 candidate, unreleased.", StringComparison.Ordinal)
                       : current == old;
               }),
-              "forge-gameplay-build25480438-r24.json updates three 2.5 components under planned unpublished tag forge-mods-2026-12-16, supersedes Smarter SEAF 1.0.4, preserves the other fifteen rows and order, and computes r24-e1f9");
+              "forge-gameplay-build25480438-r24.json updates three 2.5 components, promotes Doubled Stratagems 0.1.2, supersedes Smarter SEAF 1.0.4, preserves the other fifteen rows and order, and computes r24-01b5");
 
-        // Verify all 12 updated/new code-mod manifests match r24 IDs, versions, and co-op/gameplay flags
+        // Verify all 13 updated/new code-mod manifests match r24 IDs, versions, and co-op/gameplay flags
         var expectedMods = new (string Resource, string Id, bool ExpectedGameplay, bool ExpectedOptional)[]
         {
             ("Clonedivers.Tests.CleanExit.json", HellForgePreset.CleanExit, false, true),
@@ -545,7 +554,8 @@ internal static class Milestone2Tests
             ("Clonedivers.Tests.DedicatedMeleeSlot.json", HellForgePreset.DedicatedMeleeSlot, false, true),
             ("Clonedivers.Tests.FasterCorpseCleanup.json", HellForgePreset.FasterCorpseCleanup, true, false),
             ("Clonedivers.Tests.HeavySeafPresence.json", "local.heavy-seaf-presence", true, false),
-            ("Clonedivers.Tests.ChaosInvasions.json", HellForgePreset.ChaosInvasions, true, true)
+            ("Clonedivers.Tests.ChaosInvasions.json", HellForgePreset.ChaosInvasions, true, true),
+            ("Clonedivers.Tests.DoubledStratagems.json", HellForgePreset.DoubledStratagems, true, true)
         };
 
         foreach (var (resName, id, expectedGameplay, expectedOptional) in expectedMods)

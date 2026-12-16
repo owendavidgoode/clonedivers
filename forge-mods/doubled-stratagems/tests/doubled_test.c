@@ -127,9 +127,20 @@ static void TestGates(void)
     CHECK(hellforge_mod_init(&mock,&mod) && !hooks);
     id = "25480438";
     CHECK(!Enabled(NULL));
+    /* Missing options.ini defaults to ON (enabled=1); explicit enabled=0 opts out. */
+    CHECK(Enabled("__nonexistent_default_on_dir__"));
     const char* enabled = folder;
-    folder = ".";
-    CHECK(!hellforge_mod_init(&mock,&mod) && !hooks);
+    char optOutDir[1024], optOutIni[1060];
+    snprintf(optOutDir, sizeof optOutDir, "%s\\optout", enabled);
+    CreateDirectoryA(optOutDir, NULL);
+    snprintf(optOutIni, sizeof optOutIni, "%s\\options.ini", optOutDir);
+    FILE* f = fopen(optOutIni, "wb");
+    CHECK(f != NULL);
+    fputs("[doubled-stratagems]\r\nenabled=0\r\n", f);
+    fclose(f);
+    CHECK(!Enabled(optOutDir));
+    folder = optOutDir;
+    CHECK(!hellforge_mod_init(&mock,&mod) && !armed && !hooks);
     folder = enabled;
     CHECK(Enabled(folder));
     badSize = 1;
@@ -325,13 +336,23 @@ static void TestHud(void)
     MakeHud(4,0,200,0,0); Hud(menu,1,2,1); CHECK(!moved);
     MakeHud(4,0,NAN,50,0); Hud(menu,1,2,1); CHECK(!moved);
     MakeHud(1,0,270,-58,0);
-    /* Native SOS hidden. Resupply occupies the second row instead. */
+    /* Native SOS hidden: prefix=2, picks=1 -> col1_rows=3 (<4), so bonus_row0 clamps to 0. */
     widgets[FIRST+STRIDE+DISPLAY]=0;
     Anchors second={{403,-58},{0,-58}};
     memcpy((void*)(Card(2)+DISPLAY+offsetof(Entry,anchors)),&second,sizeof second);
     Hud(menu,1,2,1);
-    CHECK(moved==5 && Current(3).y==-116 && Current(4).y==-116);
+    CHECK(moved==5 && Current(3).y==-116 && Current(4).y==0 && Current(6).y==-116 && Current(7).y==-174);
     CHECK(Current(3).x==403 && Current(4).x==687.5f);
+    /* With prefix=5 and picks=1 -> col1_rows=6 -> bonus_row0=2 (flush bottom row 5 == -290). */
+    MakeHud(1,5,270,-58,0);
+    Hud(menu,1,2,1);
+    CHECK(moved==5 && Current(5).y==-290 && Current(6).y==-116 && Current(9).y==-290);
+    CHECK(Current(5).x==403 && Current(6).x==687.5f && Current(9).x==687.5f);
+}
+
+static void SetReveal(unsigned idx, float rev)
+{
+    memcpy((void*)(Card(idx)+DISPLAY+offsetof(Entry,reveal)),&rev,4);
 }
 
 static void TestSlide(void)
@@ -339,25 +360,58 @@ static void TestSlide(void)
     for (unsigned p=0; p<=4; ++p)
     for (int sign=-1; sign<=1; sign+=2)
     {
-        float step=sign*58.0f, tucked=sign<0 ? 0 : -403;
+        float step=sign*58.0f, tucked=sign<0 ? 0 : -403, pitch=270+14.5f;
         MakeHud(p,5,270,step,tucked);
-        unsigned first=p ? 5 : 6;
-        unsigned bonus=first+p;
-        float cooldown=0.75f;
-        memcpy((void*)(Card(bonus)+DISPLAY+offsetof(Entry,reveal)),&cooldown,4);
+        unsigned prefix=p ? 5 : 6;
+        unsigned col1_rows=prefix+p;
+        unsigned bonus_row0=col1_rows>=4 ? col1_rows-4 : 0;
+        unsigned first=prefix, bonus=first+p;
+        /* Case A: Bonus 0 on cooldown (reveal=1.0), paired Col-1 row hidden (paired_reveal=0).
+         * At blend=0 (Ctrl closed), bonus hugs left margin (403); as blend 0->1, glides to 403+pitch. */
+        SetReveal(bonus, 1.0f);
         for (int frame=0; frame<=8; ++frame)
         {
             float blend=frame<=4 ? frame*.25f : (8-frame)*.25f;
             Hud((uintptr_t)widgets,1,2,blend);
-            for (unsigned i=first; i<bonus+4; ++i)
+            for (unsigned p_i=0; p_i<p; ++p_i)
             {
-                Point pos=Current(i);
-                float open=i<bonus ? 403 : 403+270+14.5f;
-                float t=i==bonus && blend<cooldown ? cooldown : blend;
-                CHECK(pos.x==open*t+tucked*(1-t));
-                CHECK(pos.y==step*(first+(i<bonus ? i-first : i-bonus)));
-                if (!blend && i!=bonus) CHECK(pos.x==tucked);
+                Point pos=Current(first+p_i);
+                CHECK(pos.x==403*blend + tucked*(1-blend));
+                CHECK(pos.y==step*(float)(prefix+p_i));
             }
+            for (unsigned b=0; b<4; ++b)
+            {
+                Point pos=Current(bonus+b);
+                unsigned r=bonus_row0+b;
+                CHECK(pos.y==step*(float)r);
+                if (b==0) CHECK(pos.x==403 + blend*pitch);
+                else {
+                    CHECK(pos.x==(403+blend*pitch)*blend + tucked*(1-blend));
+                    if (!blend) CHECK(pos.x==tucked);
+                }
+            }
+        }
+        /* Case B: Partial bonus reveal (0.75) while paired Col-1 row is hidden (0). */
+        SetReveal(bonus, 0.75f);
+        Hud((uintptr_t)widgets,1,2,0.0f);
+        CHECK(Current(bonus).x==403*0.75f + tucked*0.25f);
+        /* Case C: Ctrl closed (blend=0), BOTH paired Col-1 row and Bonus b on cooldown (reveal=1).
+         * Test b=0 (paired with prefix or pick row bonus_row0) and b=3 (paired with bottom row col1_rows-1). */
+        for (unsigned b=0; b<4; b+=3)
+        {
+            MakeHud(p,5,270,step,tucked);
+            unsigned r=bonus_row0+b;
+            /* Map visual Col-1 row r back to widget slot index (prefix rows are 0..prefix-1 here). */
+            unsigned col1_slot=r;
+            SetReveal(col1_slot, 1.0f);
+            SetReveal(bonus+b, 1.0f);
+            Hud((uintptr_t)widgets,1,2,0.0f);
+            if (col1_slot >= first) CHECK(Current(col1_slot).x==403);
+            CHECK(Current(bonus+b).x==403+pitch && Current(bonus+b).y==step*(float)r);
+            /* Partial paired_reveal=0.5 shifts bonus halfway to Column 2 while closed. */
+            SetReveal(col1_slot, 0.5f);
+            Hud((uintptr_t)widgets,1,2,0.0f);
+            CHECK(Current(bonus+b).x==403+0.5f*pitch);
         }
     }
 }
@@ -374,15 +428,23 @@ static void TestViewport(void)
         float card=width*ratio;
         MakeHud(p,0,card/scale,-58,0);
         Hud((uintptr_t)widgets,1,2,1);
+        unsigned col1_rows=3+p;
+        unsigned bonus_row0=col1_rows>=4 ? col1_rows-4 : 0;
         Point top=Current(3+p);
         float right=29*ratio+(top.x-403)*scale+card;
         CHECK(right<0.45f*pixels);
         CHECK(48*ratio-Current(6+p).y*scale+34.5f*ratio<720*ratio);
-        for (unsigned i=0; i<p; ++i)
+        for (unsigned b=0; b<4; ++b)
         {
-            Point left=Current(3+i), other=Current(3+p+i);
-            CHECK(left.y==other.y && left.x==403);
-            CHECK((other.x-left.x)*scale>card);
+            unsigned r=bonus_row0+b;
+            Point bon=Current(3+p+b);
+            CHECK(bon.y==-58.0f*(float)r);
+            if (r>=3 && r<col1_rows)
+            {
+                Point left=Current(r);
+                CHECK(left.y==bon.y && left.x==403);
+                CHECK((bon.x-left.x)*scale>card);
+            }
         }
     }
 }

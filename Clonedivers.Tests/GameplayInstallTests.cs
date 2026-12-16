@@ -15,10 +15,10 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r24" && catalog.Artifacts.Count == 18 && catalog.Artifacts.Sum(a => a.Bytes) == 8272240 &&
-            SquadFingerprint.Compute(catalog) == "r24-e1f9",
-            "the r24 preset pairs ten optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r24-e1f9");
-        check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 16 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
+        check(catalog.Id == "build25480438-r24" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8295652 &&
+            SquadFingerprint.Compute(catalog) == "r24-01b5",
+            "the r24 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r24-01b5");
+        check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => a.Id != HellForgePreset.SmarterSeaf) &&
@@ -38,6 +38,7 @@ internal static class GameplayInstallTests
         var swLoc = catalog.Artifacts.Single(a => a.Id == HellForgePreset.StarWarsLocalization);
         var dedicatedMelee = catalog.Artifacts.Single(a => a.Id == HellForgePreset.DedicatedMeleeSlot);
         var chaos = catalog.Artifacts.Single(a => a.Id == HellForgePreset.ChaosInvasions);
+        var doubled = catalog.Artifacts.Single(a => a.Id == HellForgePreset.DoubledStratagems);
         var corpseCleanup = catalog.Artifacts.Single(a => a.Id == HellForgePreset.FasterCorpseCleanup);
         var vpm = catalog.Artifacts.Single(a => a.Id == "cowboybingus.vanilla-plus-megapack");
         var heavySeaf = catalog.Artifacts.Single(a => a.Id == "local.heavy-seaf-presence");
@@ -98,6 +99,12 @@ internal static class GameplayInstallTests
             chaos.ContentHash == "38a10a89d23de74e36a73dcbbccc62e7613135ae124836987f3d1e0f74fa8978" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.92.zip",
             "Chaos Invasions is optional with the exact 0.5.92 physical reinforcement delivery pins");
+        check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.1.2" && doubled.Bytes == 23412 &&
+            doubled.Sha256 == "4dc1003fc1ca0d04776bb374d3130c810f5ea89cba7bb7264a3122faca7ff0ac" &&
+            doubled.ContentHash == "8f32c25cbd5d39a64d5c2a66cc72c48fd9e5df7f1b3848cc3babee20b31d3fbb" &&
+            doubled.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/doubled-stratagems-0.1.2.zip" &&
+            doubled.Source.Contains("Private 2.5 candidate, unreleased.", StringComparison.Ordinal),
+            "Doubled Stratagems 0.1.2 is optional and default-enabled in r24 with exact archive and content-hash pins");
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.18" && corpseCleanup.Bytes == 106595 &&
             corpseCleanup.Sha256 == "b8ab9b73aa232fcf5bf3d5e25cf5e5de912b354aa069b95440370cbebac104cf" &&
             corpseCleanup.ContentHash == "cf414f53f1fe17a41f8d40b9293ee75e2a7c1a8c79ce62df2937f301b76a6bb4" &&
@@ -131,6 +138,12 @@ internal static class GameplayInstallTests
             check(manifest.RootElement.GetProperty("id").GetString() == tieSwitch.Id && manifest.RootElement.GetProperty("version").GetString() == tieSwitch.Version &&
                 !manifest.RootElement.GetProperty("gameplay").GetBoolean() && manifest.RootElement.GetProperty("coop").GetString() == "per-player",
                 "Empire per-attack TIE switch declares 0.3.1, gameplay false and per-player co-op scope");
+        using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.DoubledStratagems.json")!)
+        using (var manifest = JsonDocument.Parse(stream))
+            check(manifest.RootElement.GetProperty("id").GetString() == doubled.Id && manifest.RootElement.GetProperty("version").GetString() == doubled.Version &&
+                manifest.RootElement.GetProperty("gameplay").GetBoolean() &&
+                manifest.RootElement.GetProperty("code").GetProperty("sdk").GetInt32() == 20,
+                "Doubled Stratagems declares 0.1.2, gameplay true and SDK 20");
         using (var r8Stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Forge.Gameplay.json")!)
         {
             var r8Catalog = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(r8Stream, HellForgePack.Json)!;
@@ -223,7 +236,7 @@ internal static class GameplayInstallTests
             var restarted = new HellForgeClient(install, fake) { RequireCliQuiescent = () => { } };
             var offered = (await restarted.MissingGameplayAsync()).Where(a => a.Optional).Select(a => a.Id).ToHashSet();
             var expected = HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional &&
-                (legacy ? a.Id == HellForgePreset.TitanfallWalkerHud : a.Id != HellForgePreset.CleanExit)).Select(a => a.Id);
+                (legacy ? a.Id is HellForgePreset.TitanfallWalkerHud or HellForgePreset.DoubledStratagems : a.Id != HellForgePreset.CleanExit)).Select(a => a.Id);
             check(offered.SetEquals(expected), $"retired upgrade preserves removed defaults and offers new ones on restart (legacy={legacy})");
             check(restarted.InterruptedGameplayProblem() == null && Directory.Exists(backup) &&
                 Directory.EnumerateFiles(Path.GetDirectoryName(record)!, "*.gameplay.json.retired-*").Any(path => File.ReadAllText(path) == original),
@@ -328,7 +341,7 @@ internal static class GameplayInstallTests
                     else
                     {
                         using (var w = new StreamWriter(archive.CreateEntry("hellforge-mod.json").Open()))
-                            w.Write(JsonSerializer.Serialize(new { id = orig.Id, name = orig.Name, version = orig.Version, gameplay = orig.Id == HellForgePreset.ChaosInvasions }));
+                            w.Write(JsonSerializer.Serialize(new { id = orig.Id, name = orig.Name, version = orig.Version, gameplay = orig.Id is HellForgePreset.ChaosInvasions or HellForgePreset.DoubledStratagems }));
                         using (var w = new StreamWriter(archive.CreateEntry("payload.bin").Open()))
                             w.Write("clean-mod-payload:" + orig.Id + ":" + orig.Version);
                     }
@@ -445,6 +458,33 @@ internal static class GameplayInstallTests
             check((await freshRecoveryClient.MissingGameplayAsync("empire")).Count == 0 &&
                 File.ReadAllText(seafPatch) == "clean-pack-payload:" + HellForgePreset.GuardDogs,
                 "subsequent InstallGameplayAsync after RecoverGameplayAsync repairs archive:null pack.* content cleanly");
+
+            // 5. Upgrading a 2.4.0 (build25480438-r23) installation with legacy OptionalDefaults == null and State == "applied"
+            // still reports clonedivers.doubled-stratagems in MissingGameplayAsync, installs and enables 0.1.2 once, and preserves prior r23 opt-outs.
+            cli.Mods.RemoveAll(m => m.Id is HellForgePreset.DoubledStratagems or HellForgePreset.CleanExit);
+            var r23Backup = Path.Combine(freshRecoveryClient.CacheRoot, "backups", "gameplay-r23-applied");
+            Directory.CreateDirectory(r23Backup);
+            File.WriteAllText(freshRecoveryClient.PackIntentPath + ".gameplay.json", JsonSerializer.Serialize(new
+            {
+                Root = freshRecoveryClient.Root,
+                Catalog = "build25480438-r23",
+                Backup = r23Backup,
+                SnapshotSha256 = new string('a', 64),
+                State = "applied",
+                OptionalDefaultsApplied = true,
+                OptionalDefaults = (string[]?)null
+            }));
+            var r23UpgradeMissing = await freshRecoveryClient.MissingGameplayAsync("empire");
+            check(r23UpgradeMissing.Select(a => a.Id).SequenceEqual([HellForgePreset.DoubledStratagems]),
+                "an applied build25480438-r23 intent with OptionalDefaults == null still reports clonedivers.doubled-stratagems in MissingGameplayAsync while preserving prior r23 opt-outs");
+            await freshRecoveryClient.InstallGameplayAsync(freshRecoveryClient.GameplayCache, activeMode: "empire");
+            check(cli.Mods.Single(m => m.Id == HellForgePreset.DoubledStratagems) is { Enabled: true, Version: "0.1.2" } &&
+                cli.Mods.All(m => m.Id != HellForgePreset.CleanExit) &&
+                (await freshRecoveryClient.MissingGameplayAsync("empire")).Count == 0,
+                "r23 -> r24 upgrade installs and enables Doubled Stratagems 0.1.2 once while keeping removed r23 Clean Exit opted out");
+            cli.Mods.RemoveAll(m => m.Id == HellForgePreset.DoubledStratagems);
+            check((await freshRecoveryClient.MissingGameplayAsync("empire")).Count == 0,
+                "once offered on r24, removing Doubled Stratagems 0.1.2 is respected as an opt-out without reinstalling");
         }
         finally
         {

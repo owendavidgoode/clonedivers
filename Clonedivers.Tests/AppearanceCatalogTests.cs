@@ -14,8 +14,9 @@ internal static class AppearanceCatalogTests
                 ?? throw new InvalidDataException("Missing appearance resource: " + name);
             using var output = new MemoryStream(); stream.CopyTo(output); return output.ToArray();
         }
-        // Keep the previous release's exact delta checks as historical regressions.
-        CandidateSelections(check, Read("Clonedivers.Tests.Clones.R31.Manifest.json"), Read("Clonedivers.Tests.Empire.R60.Manifest.json"));
+        // Keep the previous releases' exact delta checks as historical regressions, plus verify pinned r48/r66.
+        CandidateSelections(check, Read("Clonedivers.Tests.Clones.R31.Manifest.json"), Read("Clonedivers.Tests.Empire.R60.Manifest.json"),
+            Read("Clonedivers.Tests.Clones.R47.Manifest.json"), Read("Clonedivers.Tests.Empire.R65.Manifest.json"));
         var currentBytes = Read("Clonedivers.Tests.Clones.R28.Manifest.json");
         var r27Bytes = Read("Clonedivers.Tests.Clones.R27.Manifest.json");
         var oldBytes = Read("Clonedivers.Tests.Clones.R26.Manifest.json");
@@ -126,18 +127,21 @@ internal static class AppearanceCatalogTests
         };
         var upgradedEmpire = new HellForgePreferences { Mode = "empire", Texture = "lighter",
             AppliedSelection = $"r55/{HellForgePack.SupportedBuild}/empire/lighter/True/True" };
-        check(upgradedEmpire.SelectionKey.StartsWith($"r65/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
+        check(upgradedEmpire.SelectionKey.StartsWith($"r66/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
             upgradedEmpire.SelectionKey != upgradedEmpire.AppliedSelection,
-            "Empire r65 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r65/", "r59/", StringComparison.Ordinal);
+            "Empire r66 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r66/", "r59/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r59 users must verify r65 while their selected tier is retained");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r65/", "r60/", StringComparison.Ordinal);
+            "Empire r59 users must verify r66 while their selected tier is retained");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r66/", "r60/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r60 preparation expires on r65");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r65/", "r64/", StringComparison.Ordinal);
+            "Empire r60 preparation expires on r66");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r66/", "r64/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
             "Empire r64 preparation expires when the relay shell is added and keeps the selected tier");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r66/", "r65/", StringComparison.Ordinal);
+        check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
+            "Empire r65 preparation expires on r66 while keeping the selected tier");
         int empireCombinations = 0;
         foreach (var tier in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
         foreach (var enemy in new[] { "native", "all", "mixed" })
@@ -171,7 +175,7 @@ internal static class AppearanceCatalogTests
         check(empireCombinations == 90, "all90 Empire r56 selections compared with exact preserved r55");
     }
 
-    static void CandidateSelections(Action<bool, string> check, byte[] clones31, byte[] empire60)
+    static void CandidateSelections(Action<bool, string> check, byte[] clones31, byte[] empire60, byte[] clones47, byte[] empire65)
     {
         int combinations = 0;
         foreach (var mode in new[] { "clonedivers", "commandos", "empire" })
@@ -186,11 +190,14 @@ internal static class AppearanceCatalogTests
                 ["aimpoints"] = aimpoints, ["commandos"] = mode == "commandos"
             };
             var empire = mode == "empire";
-            // Keep the earlier r30 -> r31 and r59 -> r60 checks independent of the latest cutover.
+            // Keep the earlier r30 -> r31 -> r47 and r59 -> r60 -> r65 checks independent of the latest r48/r66 cutover.
             var selected = HellForgePack.ResolveSelection(empire ? empire60 : clones31, null, mode, tier, options);
-            var candidate = HellForgePack.PinnedSelection(mode, tier, options);
+            var candidate = HellForgePack.ResolveSelection(empire ? empire65 : clones47, null, mode, tier, options);
+            var pinned = HellForgePack.PinnedSelection(mode, tier, options);
             var expectedRevision = empire ? "2026.12.13-r65" : "2026.12.13-r47";
             var expectedHash = empire ? "2f3ba1d2bf3f4ebb287607762c3e354f590a62f48939181f4ccf3194a5aff913" : "f5d08504b75e554f154c6a63e28176dc0a70df5f2b016a01ecc7470a91e203e1";
+            var pinnedRevision = empire ? "2026.12.20-r66" : "2026.12.20-r48";
+            var pinnedHash = empire ? "048162ef7d06aa7896bfe3990edcb25280e1bb3f5fbb853e72d1ad2e329e8a70" : "3f9ee44afd12df169854e0261b4a1812e65499e052485b8f2a6e85a9f75642db";
             const string prefix = "9ba626afa44a3aa3.patch_";
             var changes = new Dictionary<string, (string Release, long Growth)>(StringComparer.Ordinal);
             if (empire)
@@ -218,7 +225,37 @@ internal static class AppearanceCatalogTests
                     shell.Any(f => f.Name == relay && f.Size == (low ? 58512 : 58448) && f.Sha256 == material && f.Url == root + material) &&
                     shell.Any(f => f.Name == relay + ".gpu_resources" && f.Size == 317056 && f.Sha256 == geometry && f.Url == root + geometry) &&
                     shell.Any(f => f.Name == relay + ".stream" && f.Size == 0 && f.Sha256 == empty && string.IsNullOrEmpty(f.Url)),
-                    $"Empire {tier}/{enemy}/{squid}/aim={aimpoints} carries exactly the selected relay shell");
+                    $"Empire r65 {tier}/{enemy}/{squid}/aim={aimpoints} carries exactly the selected relay shell");
+                bool pinnedPotato = tier == "potato256";
+                var pinnedMaterial = pinnedPotato ? "173d923cfd5db7ce72c7ea510a2454f13eee93dc34a4dbccda3c72925a67fe04" :
+                    "0cafb01c1ec2bdf18129a17891e2239228ba66c5bad98cf53c37b3d615116080";
+                var pinnedShell = pinned.Files.Where(f => f.Name.StartsWith(relay, StringComparison.Ordinal)).ToArray();
+                var overlays = Enumerable.Range(1052, 6).SelectMany(s => new[] { "", ".stream", ".gpu_resources" }.Select(sfx => prefix + s + sfx));
+                check(pinned.Version == pinnedRevision && pinned.ManifestSha256 == pinnedHash &&
+                    pinned.Files.Count == (enemy == "native" ? 162 : 174) &&
+                    pinnedShell.Length == 3 &&
+                    pinnedShell.Any(f => f.Name == relay && f.Size == (pinnedPotato ? 58512 : 58448) && f.Sha256 == pinnedMaterial && f.Url == root + pinnedMaterial) &&
+                    pinnedShell.Any(f => f.Name == relay + ".gpu_resources" && f.Size == 317056 && f.Sha256 == geometry && f.Url == root + geometry) &&
+                    pinnedShell.Any(f => f.Name == relay + ".stream" && f.Size == 0 && f.Sha256 == empty && string.IsNullOrEmpty(f.Url)) &&
+                    overlays.All(name => pinned.Files.Any(f => f.Name == name)),
+                    $"Empire r66 {tier}/{enemy}/{squid}/aim={aimpoints} pins relay shell 1051 and all six 2.5 overlays 1052..1057");
+            }
+            else
+            {
+                var r48Count = enemy == "native" ? 46 : 51;
+                var expectedR48Names = Enumerable.Range(0, r48Count).SelectMany(s => new[] { "", ".stream", ".gpu_resources" }.Select(sfx => prefix + s + sfx)).ToHashSet(StringComparer.Ordinal);
+                var basePreserved = candidate.Files.All(before =>
+                {
+                    var after = pinned.Files.Single(f => f.Name == before.Name);
+                    if (enemy != "native" && before.Name == prefix + "35")
+                        return after.Sha256 != before.Sha256 && after.Url == $"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{pinnedRevision}-files/{after.Sha256}";
+                    return after.Sha256 == before.Sha256 && after.Size == before.Size && after.Url == before.Url;
+                });
+                check(pinned.Version == pinnedRevision && pinned.ManifestSha256 == pinnedHash &&
+                    pinned.Files.Count == r48Count * 3 &&
+                    pinned.Files.Select(f => f.Name).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR48Names) &&
+                    basePreserved,
+                    $"Clones r48 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} preserves r47 base slots, updates cis-fleet patch_35, and appends three 2.5 overlays");
             }
             var original = candidate.Files.Where(f => !f.Name.StartsWith(relay, StringComparison.Ordinal)).ToArray();
             bool onlyExpected = shell.Length == (empire ? 3 : 0) && original.Length == selected.Files.Count &&

@@ -55,6 +55,30 @@ class ShellPins(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         content.check_effects(pins, False, "test-r44", tier)
 
+    def test_r66_tier_specific_payloads(self):
+        name = content.SHELL_ARCHIVE
+        assets = content.EWEB_ASSETS | content.RELAY_R60 | {
+            (0xBF6C75E150316E2A, content.MATERIAL):
+                "3fe757c9e0534c67feac15be2ea3c8ca9bc41a7a3c2ee95726c0dae973706818"}
+        cases = (("full", "lighter", "reduced1024", "reduced512"), ("potato256",))
+        with patch.object(content.V, "sha256_bytes", side_effect=lambda v: v):
+            for tiers, pins, main in (
+                    (cases[0], content.SHELL_PINS["r63"], content.SHELL_MAIN["r63"]),
+                    (cases[1], content.R65_LOW_PINS, content.R65_LOW_MAIN)):
+                files = {name + suffix: dict(size=n, sha256=h) for suffix, (n, h) in (
+                    ("", main), (".stream", (0, hashlib.sha256(b"").hexdigest())),
+                    (".gpu_resources", content.SHELL_GPU))}
+                owners = {k: (None, name) for k in pins}
+                for tier in (*cases[0], *cases[1], "unknown", None):
+                    if tier in tiers:
+                        content.shell_selection(files, owners, "r66", tier)
+                        self.assertTrue(content.check_effects(assets | pins, True, "test-r66", tier))
+                    else:
+                        with self.assertRaises(ValueError):
+                            content.shell_selection(files, owners, "r66", tier)
+                        with self.assertRaises(ValueError):
+                            content.check_effects(assets | pins, True, "test-r66", tier)
+
     def test_r64_preserves_r60_effects(self):
         with patch.object(content.V, "sha256_bytes", side_effect=lambda v: v):
             raw = content.EWEB_ASSETS | content.RELAY_R60

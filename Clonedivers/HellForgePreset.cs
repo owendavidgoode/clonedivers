@@ -21,7 +21,8 @@ public static class HellForgePreset
     public const string DedicatedMeleeSlot = "vibeslacker.dedicated-melee-slot";
     public const string FasterCorpseCleanup = "local.faster-corpse-cleanup";
     public const string ChaosInvasions = "clonedivers.chaos-invasions";
-    public static readonly string[] Optional = [CleanExit, LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization, DedicatedMeleeSlot, ChaosInvasions];
+    public const string DoubledStratagems = "clonedivers.doubled-stratagems";
+    public static readonly string[] Optional = [CleanExit, LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization, DedicatedMeleeSlot, ChaosInvasions, DoubledStratagems];
     public static readonly string[] AllModeCompanions = [LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization];
     public static string[] RequiredCompanionsForMode(string mode) => mode switch
     {

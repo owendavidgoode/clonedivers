@@ -50,6 +50,8 @@ CHANGES = {
                                            "CowboyBingus compatibility adapter with bounded retries for unreadable startup data"),
     "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.36", "R01 R02 R04 R05 W01 W02 W05",
                                   "Native host SEAF steering with bundled Stealth, Riot Control and Tank Hunter squads"),
+    "clonedivers.doubled-stratagems": ("doubled-stratagems", "0.1.2", "R06 A07",
+                                       "D11 and D12 mission bonuses and two-column stratagem HUD"),
 }
 DEATH_WAVE = "audio/classic-lego-yoda-death.wav"
 DEATH_SHA = "f5f49f73e435113295fef77add8c4941b2b6fd7f0c1958ba1a8b3a9d038f4cef"
@@ -92,7 +94,7 @@ def archive_inputs(path: Path, folder: Path, mid: str, version: str) -> dict:
                 require(member_hashes[inner] == DEATH_SHA, "wrong local death cue")
                 continue
             source = folder / inner
-            if inner == "src/clonedivers_em_layout.h" and not source.exists():
+            if inner in {"src/clonedivers_em_layout.h", "src/clonedivers_host_options.h"} and not source.exists():
                 source = folder.parent / "shared" / source.name
             require(source.resolve().is_relative_to(folder.parent.resolve()) and source.read_bytes() == data,
                     f"{mid} changed or missing source {inner}")

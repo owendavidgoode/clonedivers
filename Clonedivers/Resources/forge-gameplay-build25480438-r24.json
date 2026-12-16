@@ -192,6 +192,17 @@
       "Sha256": "a42e43e7afe520d0ccd23fe25f9ac5d818c00419d9401de51e59553c87866742",
       "ContentHash": "666a6247b6c9cd47c14fa2a13f9a80e021058fc085a1704049a5853f3c5c6954",
       "Source": "Direct author original on GitHub; 0BSD plus separate resource notices"
+    },
+    {
+      "Id": "clonedivers.doubled-stratagems",
+      "Name": "Doubled Stratagems",
+      "Version": "0.1.2",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/doubled-stratagems-0.1.2.zip",
+      "Bytes": 23412,
+      "Sha256": "4dc1003fc1ca0d04776bb374d3130c810f5ea89cba7bb7264a3122faca7ff0ac",
+      "ContentHash": "8f32c25cbd5d39a64d5c2a66cc72c48fd9e5df7f1b3848cc3babee20b31d3fbb",
+      "Source": "D11 and D12 mission bonuses and two-column stratagem HUD (0.1.2, gameplay true). Private 2.5 candidate, unreleased.",
+      "Optional": true
     }
   ],
   "Order": [
@@ -205,6 +216,7 @@
     "clonedivers.starwars-localization",
     "vibeslacker.dedicated-melee-slot",
     "clonedivers.chaos-invasions",
+    "clonedivers.doubled-stratagems",
     "local.hf-shared-dispatcher",
     "local.operation-reroller",
     "local.faster-corpse-cleanup",

@@ -148,9 +148,7 @@ COMPONENTS = {
     "starwars-localization": "C03 C04 C08 C09 R06 R07",
     "titanfall-walker-hud": "W05 W06",
     "vpm-compat": "G08",
-    # X01 is held, so this prototype is not in the gameplay catalog. Until
-    # it is promoted, artifact ownership alone covers keeping it unshipped.
-    "doubled-stratagems": "A07",
+    "doubled-stratagems": "R06 A07",
 }
 
 
@@ -173,6 +171,11 @@ MEMBERSHIP = {
         "change": "removed", "folder": "heavy-seaf-presence",
         "reason": "Smarter SEAF 1.0.4 is superseded by native host steering in local.heavy-seaf-presence "
                   "1.2.0-clonedivers.36. Two steering loops must not run together.",
+    },
+    "clonedivers.doubled-stratagems": {
+        "change": "added", "after": "clonedivers.chaos-invasions", "optional": True,
+        "folder": "doubled-stratagems",
+        "reason": "Doubled Stratagems 0.1.2 adds default-on D11/D12 mission bonuses and two-column HUD.",
     },
 }
 APPEARANCE_CHECKS = ["Clonedivers.Tests/AppearanceCatalogTests.cs",
@@ -321,7 +324,7 @@ def describe(path: str) -> tuple[str, list[str]]:
         return COMPONENTS[folder], [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"]
     if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[234]\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
-    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47)|empire-r(?:59|60|64|65))\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48)|empire-r(?:59|60|64|65|66))\.json", path):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
                 ".gitattributes", ".github/workflows/forge-packages.yml", "docs/STATUS.md",

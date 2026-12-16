@@ -22,11 +22,14 @@ public sealed partial class HellForgeClient
             if (!string.IsNullOrEmpty(id)) applied.Add(id);
         if (intent.OptionalDefaults == null && (intent.State == "applied" || intent.OptionalDefaultsApplied))
         {
-            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog is "build25480438-r23" or "build25480438-r22" or "build25480438-r21" or "build25480438-r20" or "build25480438-r19" or "build25480438-r18" or "build25480438-r17")
+            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id)
                 foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional))
                     applied.Add(artifact.Id);
+            else if (intent.Catalog is "build25480438-r23" or "build25480438-r22" or "build25480438-r21" or "build25480438-r20" or "build25480438-r19" or "build25480438-r18" or "build25480438-r17")
+                foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional && a.Id != HellForgePreset.DoubledStratagems))
+                    applied.Add(artifact.Id);
             else if (intent.Catalog is "build25480438-r16" or "build25480438-r15" or "build25480438-r14" or "build25480438-r13" or "build25480438-r12" or "build25480438-r11" or "build25480438-r10" or "build25480438-r9")
-                foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional && a.Id != HellForgePreset.TitanfallWalkerHud))
+                foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional && a.Id != HellForgePreset.TitanfallWalkerHud && a.Id != HellForgePreset.DoubledStratagems))
                     applied.Add(artifact.Id);
             else if (intent.Catalog == "build25480438-r8")
                 foreach (var id in new[] { HellForgePreset.CleanExit, HellForgePreset.LegoCompactLeafWriter, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireTieSwitch, HellForgePreset.EmpireCameraPullback, HellForgePreset.DedicatedMeleeSlot, HellForgePreset.ChaosInvasions })
