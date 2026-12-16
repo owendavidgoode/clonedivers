@@ -190,7 +190,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
        !api->on||!api->on_game_thread||!api->hook_ex||!api->logs_folder||!api->log||!api->build_id()||
        strcmp(api->build_id(),"25480438")||!api->mod_id(mod)||strcmp(api->mod_id(mod),OBS_ID)||
        api->load_phase(mod)!=HF_LOAD_BOOT)return 1;
-    int experimental_arm_crouch=0;
     hf=api;
     s_hasCachedEmLayout=0;
     cm_reset_dynamic_garments();
@@ -199,16 +198,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
         const char *modFolder=api->mod_folder(mod);
         if(modFolder && *modFolder && strlen(modFolder)<960u) {
             char cfgPath[1024], cfgErr[192];
-            snprintf(cfgPath,sizeof cfgPath,"%s\\options.ini",modFolder);
-            FILE *options=fopen(cfgPath,"r");
-            if(options) {
-                char line[128];
-                if(fgets(line,sizeof line,options)) {
-                    line[strcspn(line,"\r\n")]=0;
-                    experimental_arm_crouch=!strcmp(line,"experimental_arm_crouch=1");
-                }
-                fclose(options);
-            }
             int cfgFound=0; uint32_t cfgLoaded=0;
             snprintf(cfgPath,sizeof cfgPath,"%s\\lego-garments.json",modFolder);
             if(!lg_load_garments_file(cfgPath,&cfgFound,&cfgLoaded,cfgErr,sizeof cfgErr)) {
@@ -224,10 +213,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
     api->log(mod,"LEGO_COMPACT_LEAF_WRITER private_bfm_pair=%d", mixed_register());
     coop_registry_init(&coopReg);
     if(sm_prepare(&shadowRig)!=CM_OK)return 1;
-    if(experimental_arm_crouch) {
-        shadowRig.policy=CM_EXPERIMENTAL_ARM_CROUCH;
-        api->log(mod,"LEGO_COMPACT_LEAF_WRITER experimental_arm_crouch=1");
-    }
     if(se_initialize(&invocationEnvelope,InvocationObserve,NULL,IV_ATTEMPTS,IV_PER_MESH)!=SE_OK)return 1;
     gw_initialize(&writer,&invocationEnvelope,&shadowRig,0,WriterCapture,NULL,WriterCompleted,NULL);
     writer.plan_capture=WriterPlan;

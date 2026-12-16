@@ -23,22 +23,7 @@ static void capture(const se_observe_context *ctx,se_observation_result *result,
 }
 static void completion(const se_record *record,void *user){
  (void)user;CHECK(record->delegate_mxcsr==csr && record->return_mxcsr==0x5f81 && record->return_last_error==0x13579);
- CHECK(record->result==0x1234567);InterlockedIncrement(&completed);
-}
-// A single temporal pair, supplied by a synthetic leaf plan. The outer graph
-// must stay original even when the two leaf arrays are privately corrected.
-static int test_plan(lp_plan *p,se_record *r,int recheck,void *user){
- if(recheck)return 1;
- p->groups=1;p->pool_base=0x100000;p->output_count=2;
- p->arrays[0]=word(r->payload+200);p->arrays[1]=word(r->payload+208);
- p->group[0].count=1;p->group[0].offset[1]=48;
- return 1;
-}
-static _Thread_local const unsigned char *pair[2];
-static uint32_t test_leaf(void *dst,const void *factor,const void *g,const void *bind,const uint32_t *pal,const uint32_t *map,uint32_t count){
- unsigned t=(uintptr_t)dst==0x100000+0x1234567ull*16+48;
- CHECK(g && (uintptr_t)g!=word(raw[selected]+256+200+t*8)); pair[t]=g;
- return count;
+ CHECK(record->result==0x12345678);InterlockedIncrement(&completed);
 }
 static void invoke(void);
 static uint32_t delegate(void *mesh,void *pool,void *graph){
@@ -46,13 +31,10 @@ static uint32_t delegate(void *mesh,void *pool,void *graph){
  CHECK(_mm_getcsr()==csr&&GetLastError()==error);InterlockedIncrement(&delegates);
  if(expectOriginal)CHECK((uintptr_t)graph==word(raw[selected]+88));
  else {
-  CHECK((uintptr_t)graph==word(raw[selected]+88));
-  _Alignas(16) unsigned char factors[96]={0};
-  for(unsigned t=0;t<2;t++)CHECK(gw_leaf_dispatch(&state,(void*)(0x100000+0x1234567ull*16+t*48),factors+t*48,
-   (void*)word(raw[selected]+256+200+t*8),NULL,NULL,NULL,1,state.engine+(t?0x513054:0x512fea))==1);
+  CHECK((uintptr_t)graph!=word(raw[selected]+88));
   unsigned count=u32(raw[selected]+256+184),node=u32(raw[selected]+256+112);
-  CHECK(u32(raw[selected]+256+16+256)==count&&u32(raw[selected]+256+40+256)==count);
-  const unsigned char *now=pair[0],*previous=pair[1];
+  CHECK(u32((unsigned char*)graph+16)==count&&u32((unsigned char*)graph+40)==count);
+  const unsigned char *now=(const unsigned char*)word((unsigned char*)graph+24),*previous=(const unsigned char*)word((unsigned char*)graph+48);
   CHECK(now!=previous && !memcmp(now+node*48,raw[selected]+256+1024+node*48,48));
   CHECK(!memcmp(previous+node*48,raw[selected]+256+7168+node*48,48));
   unsigned char before[48];memcpy(before,now+node*48,48);
@@ -60,12 +42,12 @@ static uint32_t delegate(void *mesh,void *pool,void *graph){
   if(block){InterlockedIncrement(&blocked);CHECK(WaitForSingleObject(resumeNative,10000)==WAIT_OBJECT_0);}
   CHECK(!memcmp(before,now+node*48,48));
  }
- SetLastError(0x13579);_mm_setcsr(0x5f81);return 0x1234567;
+ SetLastError(0x13579);_mm_setcsr(0x5f81);return 0x12345678;
 }
 static void invoke(void){
  SetLastError(error);_mm_setcsr(csr);
  uint32_t result=gw_dispatch(&state,(void*)word(raw[selected]+72),(void*)word(raw[selected]+80),(void*)word(raw[selected]+88),0x7ff649048aab);
- CHECK(result==0x1234567&&_mm_getcsr()==0x5f81&&GetLastError()==0x13579);
+ CHECK(result==0x12345678&&_mm_getcsr()==0x5f81&&GetLastError()==0x13579);
 }
 static uint32_t changed_delegate(void *m,void *p,void *g){return delegate(m,p,g);}
 static DWORD WINAPI thread(void *arg){(void)arg;invoke();return 0;}
@@ -80,7 +62,7 @@ static void setup(void){
   memcpy(targets[count].identity+56,raw[i]+88,8);count++;
  }
  CHECK(count==19&&se_publish(&binding,targets,count)==SE_OK);
- gw_initialize(&state,&binding,&rig,0x7ff648df0000,capture,NULL,completion,NULL);state.plan_capture=test_plan;state.leaf_next=state.approved_leaf_next=(void*)test_leaf;state.approved_next=(void*)delegate;InterlockedExchange(&state.ready,1);
+ gw_initialize(&state,&binding,&rig,0x7ff648df0000,capture,NULL,completion,NULL);state.approved_next=(void*)delegate;InterlockedExchange(&state.ready,1);
 }
 static void wait_blocked(unsigned count){for(unsigned n=0;n<10000&&blocked!=(LONG)count;n++)Sleep(1);CHECK(blocked==(LONG)count);}
 int main(int argc,char **argv){

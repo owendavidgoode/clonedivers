@@ -1,8 +1,4 @@
-# LEGO Compact Leaf Writer 0.2.13-experiment.1
-
-This Batch C candidate defaults to the 0.2.12 neck and shoulder policy. Set the single line in the mod folder's options.ini to experimental_arm_crouch=1 before startup to try bilateral leg compression compensation and a gentler shoulder swing. Look for experimental_arm_crouch=1 in the startup log. Restore 0 and restart to return to the baseline. Visual transforms only.
-
-## 0.2.12 baseline
+# LEGO Compact Leaf Writer 0.2.12
 
 The compact garment fit now follows a changed local avatar even when the previous one is still visible. The existing quarter-second metadata check refreshes the list of current owners.
 

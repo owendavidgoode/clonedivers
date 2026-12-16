@@ -21,8 +21,7 @@ typedef enum { CM_INHERIT_HELPERS=0, CM_HEADPEG_ONLY=1,
  CM_YAW_TORSO_NECK=2, /* Explicit opt-in: baseline arms, no hand IK. */
  CM_NECK_AIM_ONLY=3, /* Baseline torso/arms; only NeckPeg/HeadPeg branch changes. */
  CM_ARM_SHOULDER_HINGE=4, /* Baseline neck; torso-sagittal shoulder hinge on arms. */
- CM_NECK_AND_ARM_SHOULDER_HINGE=5, /* Combined neck aim + torso-sagittal shoulder hinge arms. */
- CM_EXPERIMENTAL_ARM_CROUCH=6 } cm_policy;
+ CM_NECK_AND_ARM_SHOULDER_HINGE=5 /* Combined neck aim + torso-sagittal shoulder hinge arms. */ } cm_policy;
 /* render48 is row-major 3x4 float; mat4 is row-major column-vector affine double. */
 typedef struct { float v[12]; } cm_render48;
 typedef struct { double v[16]; } cm_mat4;

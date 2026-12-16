@@ -3,9 +3,6 @@ static uint64_t writerTickQpf,writerTickUsSum,writerTickUsMax,writerTickCount;
 static unsigned writerHealthRows,writerDiagnosticsDone;static LONG writerReportedFatal;
 static uint32_t writerLastAdmissions,writerLastRetires,writerLastAba,writerLastPlayers;
 static LONG64 WriterCounter(volatile LONG64 *value){return InterlockedCompareExchange64(value,0,0);}
-static const char *WriterPolicy(void) {
-    return shadowRig.policy==CM_EXPERIMENTAL_ARM_CROUCH ? "experimental_arm_crouch" : "neck_and_arm_shoulder_hinge";
-}
 static void WriterTick(HfMod *mod,float dt,void *context) {
     if(coopDynamicMode && InterlockedCompareExchange(&mirrorGate,0,0)!=MIRROR_SEALED) {
         LONG oldGate=InterlockedCompareExchange(&mirrorGate,0,0);
@@ -48,8 +45,8 @@ static void WriterTick(HfMod *mod,float dt,void *context) {
                 writerDiagnosticsDone=1;
             }
             InterlockedExchange(&writer.ready,1);
-            hf->log(mod,"LEGO_COMPACT_LEAF_WRITER writer_ready grouped=1 normal=1 coop=1 dynamic=1 max_targets=%u warmup=unqualified policy=%s approved_next=%llX approved_leaf_next=%llX approved_remove_next=%llX players=%u diag_capture=%u",
-                COOP_MAX_TARGETS,WriterPolicy(),(unsigned long long)(uintptr_t)writer.approved_next,(unsigned long long)(uintptr_t)writer.approved_leaf_next,(unsigned long long)(uintptr_t)writer.approved_remove_next,pc,(unsigned)coopDiagnosticCapture);
+            hf->log(mod,"LEGO_COMPACT_LEAF_WRITER writer_ready grouped=1 normal=1 coop=1 dynamic=1 max_targets=%u warmup=unqualified policy=neck_and_arm_shoulder_hinge approved_next=%llX approved_leaf_next=%llX approved_remove_next=%llX players=%u diag_capture=%u",
+                COOP_MAX_TARGETS,(unsigned long long)(uintptr_t)writer.approved_next,(unsigned long long)(uintptr_t)writer.approved_leaf_next,(unsigned long long)(uintptr_t)writer.approved_remove_next,pc,(unsigned)coopDiagnosticCapture);
             InterlockedExchange(&tickLock,0);
             return;
         }
@@ -61,7 +58,7 @@ static void WriterTick(HfMod *mod,float dt,void *context) {
                 gw_fail(&writer,GW_CHAIN,0);WriterFaultTick(mod);Finish(mod,"chain_changed_before_ready");return;
             }
             InterlockedExchange(&writer.ready,1);
-            hf->log(mod,"LEGO_COMPACT_LEAF_WRITER writer_ready grouped=1 normal=1 correction_active=1 slots=32 eligible_objects=28 expected_mask=7F warmup=unqualified policy=%s approved_next=%llX approved_leaf_next=%llX",WriterPolicy(),(unsigned long long)(uintptr_t)writer.approved_next,(unsigned long long)(uintptr_t)writer.approved_leaf_next);
+            hf->log(mod,"LEGO_COMPACT_LEAF_WRITER writer_ready grouped=1 normal=1 correction_active=1 slots=32 eligible_objects=28 expected_mask=7F warmup=unqualified policy=neck_and_arm_shoulder_hinge approved_next=%llX approved_leaf_next=%llX",(unsigned long long)(uintptr_t)writer.approved_next,(unsigned long long)(uintptr_t)writer.approved_leaf_next);
         }
         return;
     }

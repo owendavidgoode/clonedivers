@@ -155,7 +155,7 @@ CM_API cm_status cm_prepare(cm_rig *out,const double basis[9],uint32_t known,cm_
  out->magic=0;
  TRY(environment());
  if(known!=1) return CM_BASIS_UNKNOWN;
- if(policy!=CM_INHERIT_HELPERS && policy!=CM_HEADPEG_ONLY && policy!=CM_YAW_TORSO_NECK && policy!=CM_NECK_AIM_ONLY && policy!=CM_ARM_SHOULDER_HINGE && policy!=CM_NECK_AND_ARM_SHOULDER_HINGE && policy!=CM_EXPERIMENTAL_ARM_CROUCH) return CM_POLICY;
+ if(policy!=CM_INHERIT_HELPERS && policy!=CM_HEADPEG_ONLY && policy!=CM_YAW_TORSO_NECK && policy!=CM_NECK_AIM_ONLY && policy!=CM_ARM_SHOULDER_HINGE && policy!=CM_NECK_AND_ARM_SHOULDER_HINGE) return CM_POLICY;
  TRY(finite64(basis,9));
  if(gram(basis)>=1e-10 || fabs(det(basis)-1)>=1e-10) return CM_BASIS;
  memcpy(out->basis,basis,9*sizeof(double)); TRY(inverse(basis,out->basis_inverse));
@@ -294,7 +294,7 @@ static void cross3(const double a[3],const double b[3],double out[3]) {
 }
 /* Align arm chains 14..31 (left) and 32..49 (right) to torso-locked sagittal shoulder hinges
  * matching arm_profile.py authored_profile(..., hinge=True). Non-arm rows 0..13, 50..64 untouched. */
-static cm_status arm_swing(const cm_rig *rig,cm_workspace *work,double crouch) {
+static cm_status arm_policy(const cm_rig *rig,cm_workspace *work) {
  if(cm_parents[14]!=5 || cm_parents[15]!=14 || cm_parents[32]!=5 || cm_parents[33]!=32) return CM_MAPPING;
  if(cm_helpers[14] || cm_helpers[15] || cm_helpers[32] || cm_helpers[33]) return CM_MAPPING;
  for(int i=0;i<65;i++) {
@@ -352,10 +352,7 @@ static cm_status arm_swing(const cm_rig *rig,cm_workspace *work,double crouch) {
   double cosine=rel_basis[1*3+1]+rel_basis[2*3+2];
   if(!isfinite(sine) || !isfinite(cosine)) return CM_NONFINITE;
   if(hypot(sine,cosine)<1e-8) return CM_POLICY;
-  double angle=atan2(sine,cosine);
-  // Continuous through +/-pi. Ease the swing towards neutral by at most 0.12 radians.
-  if(crouch>0.) angle-=0.12*crouch*sin(angle);
-  double c=cos(angle),sn=sin(angle);
+  double angle=atan2(sine,cosine),c=cos(angle),sn=sin(angle);
   double swing[9]={1.,0.,0.,0.,c,-sn,0.,sn,c};
   multiply(basis,swing,t); multiply(t,basis_t,rel);
   multiply(chest_delta_r,rel,side_delta[s]);
@@ -402,47 +399,11 @@ static cm_status arm_swing(const cm_rig *rig,cm_workspace *work,double crouch) {
  }
  return CM_OK;
 }
-static cm_status arm_policy(const cm_rig *rig,cm_workspace *work) {
- return arm_swing(rig,work,0.);
-}
-
-/* Infer bilateral flexion from loss of hip-to-ankle reach. Rigid turns and
-   one lifted leg cannot trigger it. No native root, gameplay or socket edits. */
-static cm_status arm_crouch(const cm_rig *rig,cm_workspace *work) {
- double loss=1.;
- for(int hip=51;hip<=55;hip+=4) {
-  double rest[3],posed[3];
-  for(int j=0;j<3;j++) {
-   int k=j*4+3;
-   rest[j]=rig->source[hip].v[k]-rig->source[hip+2].v[k];
-   posed[j]=work->world[hip].v[k]-work->world[hip+2].v[k];
-  }
-  double reach=sqrt(dot3(rest,rest)), current=sqrt(dot3(posed,posed));
-  if(!isfinite(reach)||!isfinite(current)) return CM_NONFINITE;
-  if(reach<1e-6 || current<1e-6) return CM_POLICY;
-  loss=fmin(loss,reach-current);
- }
- if(loss<=0.01) return arm_policy(rig,work);
- double blend=fmin(1.,(loss-0.01)/0.08);
- blend=blend*blend*(3.-2.*blend);
- TRY(arm_swing(rig,work,blend));
- // Lower the whole pelvis subtree along root-local Z by <= 4 cm.
- // Source nodes 62..64 are independent root helpers.
- double drop=0.04*blend;
- work->local[1].v[11]-=drop;
- for(int i=1;i<=61;i++) {
-  if(cm_parents[i]<(i==1?0:1) || cm_parents[i]>=i) return CM_MAPPING;
-  for(int j=0;j<3;j++) work->world[i].v[j*4+3]-=drop*work->world[0].v[j*4+2];
-  TRY(finite64(work->world[i].v,16));
- }
- return CM_OK;
-}
-
 CM_API cm_status cm_evaluate(const cm_rig *rig,const cm_frame *frame,cm_workspace *work,cm_render48 *out,size_t capacity) {
  TRY(buffers(rig,frame,work,out,capacity));
  TRY(environment());
  if(rig->magic!=CM_MAGIC) return CM_UNPREPARED;
- if(rig->policy>CM_EXPERIMENTAL_ARM_CROUCH) return CM_POLICY;
+ if(rig->policy>CM_NECK_AND_ARM_SHOULDER_HINGE) return CM_POLICY;
  if(frame->basis_known!=1) return CM_BASIS_UNKNOWN;
  const cm_garment *garment=cm_garment_at(frame->garment_index);
  if(!garment) return CM_MAPPING;
@@ -502,9 +463,8 @@ CM_API cm_status cm_evaluate(const cm_rig *rig,const cm_frame *frame,cm_workspac
   TRY(rigid(&quantized,2e-6));
  }
  if(rig->policy==CM_YAW_TORSO_NECK) TRY(contact_policy(rig,work));
- if(rig->policy==CM_NECK_AIM_ONLY || rig->policy==CM_NECK_AND_ARM_SHOULDER_HINGE || rig->policy==CM_EXPERIMENTAL_ARM_CROUCH) TRY(neck_policy(rig,work));
+ if(rig->policy==CM_NECK_AIM_ONLY || rig->policy==CM_NECK_AND_ARM_SHOULDER_HINGE) TRY(neck_policy(rig,work));
  if(rig->policy==CM_ARM_SHOULDER_HINGE || rig->policy==CM_NECK_AND_ARM_SHOULDER_HINGE) TRY(arm_policy(rig,work));
- if(rig->policy==CM_EXPERIMENTAL_ARM_CROUCH) TRY(arm_crouch(rig,work));
  memcpy(work->graph,frame->graph,frame->graph_count*48);
  for(uint32_t i=0;i<garment->alias_count;i++) {
   const cm_alias a=garment->aliases[i];
@@ -527,7 +487,7 @@ CM_API cm_status cm_solve_parent(const cm_rig *rig,const cm_render48 *parent,siz
     overlaps(source_packed,CM_SOURCE*48,parent,parent_count*48)) return CM_OVERLAP;
  TRY(environment());
  if(rig->magic!=CM_MAGIC) return CM_UNPREPARED;
- if(rig->policy>CM_EXPERIMENTAL_ARM_CROUCH) return CM_POLICY;
+ if(rig->policy>CM_NECK_AND_ARM_SHOULDER_HINGE) return CM_POLICY;
  TRY(finite_rows(parent,107));
  TRY(rigid(parent_graph_to_native_rest_model,2e-6));
  memset(&work->diagnostics,0,sizeof work->diagnostics);
@@ -578,9 +538,8 @@ CM_API cm_status cm_solve_parent(const cm_rig *rig,const cm_render48 *parent,siz
   TRY(rigid(&quantized,2e-6));
  }
  if(rig->policy==CM_YAW_TORSO_NECK) TRY(contact_policy(rig,work));
- if(rig->policy==CM_NECK_AIM_ONLY || rig->policy==CM_NECK_AND_ARM_SHOULDER_HINGE || rig->policy==CM_EXPERIMENTAL_ARM_CROUCH) TRY(neck_policy(rig,work));
+ if(rig->policy==CM_NECK_AIM_ONLY || rig->policy==CM_NECK_AND_ARM_SHOULDER_HINGE) TRY(neck_policy(rig,work));
  if(rig->policy==CM_ARM_SHOULDER_HINGE || rig->policy==CM_NECK_AND_ARM_SHOULDER_HINGE) TRY(arm_policy(rig,work));
- if(rig->policy==CM_EXPERIMENTAL_ARM_CROUCH) TRY(arm_crouch(rig,work));
  for(int i=0;i<CM_SOURCE;i++) TRY(to_rows(&work->world[i],&source_packed[i]));
  return CM_OK;
 }
@@ -598,7 +557,7 @@ CM_API cm_status cm_apply_garment(const cm_rig *rig,uint32_t garment_index,uint3
     overlaps(out,capacity*48,source_packed,CM_SOURCE*48)) return CM_OVERLAP;
  TRY(environment());
  if(rig->magic!=CM_MAGIC) return CM_UNPREPARED;
- if(rig->policy>CM_EXPERIMENTAL_ARM_CROUCH) return CM_POLICY;
+ if(rig->policy>CM_NECK_AND_ARM_SHOULDER_HINGE) return CM_POLICY;
  const cm_garment *garment=cm_garment_at(garment_index);
  if(!garment) return CM_MAPPING;
  if(graph_count!=garment->count) return CM_COUNT;

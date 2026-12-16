@@ -66,7 +66,7 @@ int main(void){
  for(int policy=0;policy<3;policy++){r.policy=(cm_policy)policy;CHECK(cm_evaluate(&r,&frame,&w,out,21)==CM_OK);}
  memset(out,0xA5,sizeof out);memcpy(sentinel,out,sizeof out);reset(&r,&w);r.local[13].v[11]*=2;
  CHECK(cm_evaluate(&r,&frame,&w,out,21)==CM_POLICY);CHECK(!memcmp(out,sentinel,sizeof out));
- reset(&r,&w);r.policy=CM_EXPERIMENTAL_ARM_CROUCH+1;CHECK(cm_evaluate(&r,&frame,&w,out,21)==CM_POLICY);CHECK(!memcmp(out,sentinel,sizeof out));
+ reset(&r,&w);r.policy=6;CHECK(cm_evaluate(&r,&frame,&w,out,21)==CM_POLICY);CHECK(!memcmp(out,sentinel,sizeof out));
  reset(&r,&w);h.v[0]=1.01;CHECK(cm_evaluate(&r,&frame,&w,out,21)==CM_BASIS);CHECK(!memcmp(out,sentinel,sizeof out));h.v[0]=1;
  _mm_setcsr(0x9fa0);CHECK(cm_evaluate(&r,&frame,&w,out,21)==CM_NUMERICAL);CHECK(!memcmp(out,sentinel,sizeof out));
  _mm_setcsr(csr);printf("PASS %u neck policy assertions\n",checks);return 0;
