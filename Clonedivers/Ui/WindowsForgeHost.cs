@@ -1827,6 +1827,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
         string headline, detail, cta;
         bool ctaEnabled = !setupBusy;
+        bool sizeKnown = setupPendingPlan != null || cachedSizePreview.IsRegular || cachedSizePreview.TotalFiles > 0;
         if (setupStep == 1)
         {
             headline = "Step 1 of 4 · Space & Steam";
@@ -1848,7 +1849,6 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             headline = (syncOnly ? "" : "Step 3 of 4 · ") + syncSnap.Headline;
             detail = setupDetail ?? syncSnap.Detail;
-            bool sizeKnown = setupPendingPlan != null || cachedSizePreview.IsRegular || cachedSizePreview.TotalFiles > 0;
             if (!syncOnly && !setupBusy && captureBlock == null)
                 detail += !sizeKnown
                     ? " Setup then checks local files and downloads missing assets."
@@ -1900,7 +1900,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             Progress: setupProgress,
             QrRows: setupQrRows,
             CanSkipAccountSync: canSkipSync, SyncOnly: syncOnly,
-            PendingSizeKnown: setupPendingPlan != null || cachedSizePreview.IsRegular || cachedSizePreview.TotalFiles > 0);
+            PendingSizeKnown: sizeKnown);
     }
 
     Task RequestSetupPollAsync()

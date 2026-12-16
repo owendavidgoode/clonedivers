@@ -212,9 +212,8 @@ internal static class AccountSyncTests
             if (Directory.Exists(entry)) Directory.Delete(entry);
             if (Directory.Exists(alias)) Directory.Delete(alias);
         }
-        var stockRoot = Environment.GetEnvironmentVariable("CLONEDIVERS_STOCK_HF05_ROOT")
-            ?? @"C:\Users\goode\Clonedivers-QA\qa\r22-24\HellForge";
-        if (OperatingSystem.IsWindows() && Directory.Exists(Path.Combine(stockRoot, "app", "capture")))
+        var stockRoot = Environment.GetEnvironmentVariable("CLONEDIVERS_STOCK_HF05_ROOT");
+        if (OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(stockRoot) && Directory.Exists(Path.Combine(stockRoot, "app", "capture")))
         {
             var stockHandles = new List<FileStream>();
             try
