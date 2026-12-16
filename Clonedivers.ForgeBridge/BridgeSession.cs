@@ -7,7 +7,7 @@ namespace Clonedivers.ForgeBridge;
 internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToken, Task<JsonElement>> execute)
 {
     internal const int MaxRequest = 16 * 1024;
-    internal const string Build = "25480438";
+    internal const string Build = HellForgePack.SupportedBuild;
     string? ownedRun;
 
     static StringComparison RunComparison =>

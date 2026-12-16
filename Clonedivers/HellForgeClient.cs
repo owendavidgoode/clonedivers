@@ -751,6 +751,8 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         if (!HellForgeRelease.Supports(OptionalText(json, "hellforge")) || OptionalText(json, "engine") != HellForgeRelease.Engine ||
             !json.TryGetProperty("modSdk", out var sdk) || sdk.ValueKind != JsonValueKind.Number || !sdk.TryGetInt32(out var sdkNumber) || sdkNumber != HellForgeRelease.Sdk)
             return "This preset requires HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Use Upgrade HellForge or review the installed version in official HellForge before preparing or launching.";
+        if (OptionalText(json, "gameBuild") != HellForgePack.SupportedBuild)
+            return $"HellForge requires a separate Helldivers 2 copy on build {HellForgePack.SupportedBuild}. Check the game copy in HellForge setup. Steam can stay up to date.";
         static bool True(JsonElement parent, string key) => parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
         if (!json.TryGetProperty("settings", out var settings) || !True(settings, "sandbox") ||
             (linuxNamespace ? OptionalText(json, "networkBlock") != "linux-netns" : OptionalText(json, "networkBlock") is not ("wfp" or "firewall")) ||

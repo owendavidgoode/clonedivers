@@ -18,6 +18,12 @@ internal static class CompatibilityTests
         var root = Path.Combine(Path.GetTempPath(), "clonedivers-compatibility-" + Guid.NewGuid().ToString("N"));
         var install = Path.Combine(root, "installation");
         check(HellForgeClient.PinnedProblem(Element(Status(install))) == null, "the pinned Windows HF/engine/SDK/WFP/sandbox status is accepted");
+        var updated = Status(install);
+        updated["gameBuild"] = "27243501";
+        check(HellForgeClient.PinnedProblem(Element(updated))?.Contains("25480438") == true,
+            "a ready Forge copy on Steam build 27243501 reports the required separate build 25480438");
+        updated.Remove("gameBuild");
+        check(HellForgeClient.PinnedProblem(Element(updated)) != null, "missing Forge build cannot pass the compatibility check");
         foreach (var name in new[] { "engine", "sdk", "sdk-string", "sdk-overflow", "hf", "hf-040", "missing-engine", "missing-sdk", "sandbox-off", "missing-sandbox", "no-isolation", "linux-marker-in-windows" })
         {
             var status = Status(install);
