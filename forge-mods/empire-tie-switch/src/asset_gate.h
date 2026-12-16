@@ -4,6 +4,7 @@
  * [4]=potato256 with cross-part tier coherence (TIE_ALL_TIERS_MASK = 0x1Fu). */
 #pragma once
 #include <bcrypt.h>
+#include "streamed_assets.h"
 #define TIE_TIER_COUNT 5u
 #define TIE_ALL_TIERS_MASK ((uint8_t)((1u << TIE_TIER_COUNT) - 1u))
 #define TIE_PACK_NONE   0
@@ -22,8 +23,10 @@ typedef struct Proof
 } Proof;
 
 #define ASSET_COUNT (sizeof assets / sizeof assets[0])
+#define STREAMED_COUNT (sizeof streamedAssets / sizeof streamedAssets[0])
 #define MAX_ASSET_COUNT 256u
 _Static_assert(ASSET_COUNT <= MAX_ASSET_COUNT, "empire asset closure exceeds MAX_ASSET_COUNT");
+_Static_assert(STREAMED_COUNT <= MAX_ASSET_COUNT, "streamed closure exceeds MAX_ASSET_COUNT");
 _Static_assert(CLONE_ASSET_COUNT <= MAX_ASSET_COUNT, "clones asset closure exceeds MAX_ASSET_COUNT");
 
 static Proof proofs[MAX_ASSET_COUNT];
@@ -212,7 +215,7 @@ static int RecordRowInSet(
 static int ScanAssets(const wchar_t* directory)
 {
     wchar_t pattern[1100]; WIN32_FIND_DATAW entry;
-    static Proof empProofs[ASSET_COUNT];
+    static Proof empProofs[STREAMED_COUNT];
     static Proof clnProofs[CLONE_ASSET_COUNT];
     memset(proofs, 0, sizeof proofs);
     int unambiguous = 1;
@@ -242,7 +245,9 @@ static int ScanAssets(const wchar_t* directory)
             if (!ReadAt(file, 72ull+32ull*head[1]+80ull*r, &row, sizeof row)) { ok = AssetError("archive row unreadable", NULL, path); break; }
             if (unambiguous && !RecordRowInSet(ewebAssets, EWEB_COUNT, ewebProofs, &row, entry.cFileName, path, index))
                 unambiguous = 0;
-            if (!RecordRowInSet(assets, ASSET_COUNT, empProofs, &row, entry.cFileName, path, index)) { ok = 0; break; }
+            if (!RecordRowInSet(assets, ASSET_COUNT, empProofs, &row, entry.cFileName, path, index) ||
+                !RecordRowInSet(streamedAssets + ASSET_COUNT, STREAMED_COUNT - ASSET_COUNT,
+                                empProofs + ASSET_COUNT, &row, entry.cFileName, path, index)) { ok = 0; break; }
             if (!RecordRowInSet(cloneAssets, CLONE_ASSET_COUNT, clnProofs, &row, entry.cFileName, path, index)) { ok = 0; break; }
         }
         CloseHandle(file);
@@ -257,15 +262,22 @@ static int ScanAssets(const wchar_t* directory)
 
     if (empFound == ASSET_COUNT)
     {
+        /* The first ASSET_COUNT keys are identical in both tables. Any
+         * additional stream requires the entire r66 profile to match. */
+        int streamed = 0;
+        for (size_t i = ASSET_COUNT; i < STREAMED_COUNT; ++i)
+            if (empProofs[i].found && empProofs[i].row.d[1]) streamed = 1;
+        const Asset* set = streamed ? streamedAssets : assets;
+        size_t count = streamed ? STREAMED_COUNT : ASSET_COUNT;
         uint8_t tierMask = TIE_ALL_TIERS_MASK;
         int empOk = 1;
-        for (size_t i = 0; i < ASSET_COUNT; i++)
-            if (!Part(&empProofs[i], &assets[i], &tierMask)) { empOk = 0; break; }
+        for (size_t i = 0; i < count; ++i)
+            if (!empProofs[i].found || !Part(&empProofs[i], &set[i], &tierMask)) { empOk = 0; break; }
         if (empOk)
         {
-            memcpy(proofs, empProofs, sizeof empProofs);
-            activeAssets = assets;
-            activeAssetCount = ASSET_COUNT;
+            memcpy(proofs, empProofs, count * sizeof *proofs);
+            activeAssets = set;
+            activeAssetCount = count;
             g_activePack = TIE_PACK_EMPIRE;
             ewebVerified = unambiguous && CheckEwebAssets();
             assetError[0] = 0;

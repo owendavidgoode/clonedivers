@@ -460,7 +460,9 @@ static void TestInitAndLazyBridgeRegistration(const wchar_t* stagedData, const w
     CHECK(registerCalls == 0 && fakeModCount == 2 && bridgeMod == NULL);
     CHECK(onReadyCalls == 1 && onTickCalls == 1 && onSpawnCalls == 1 && onStratagemCalls == 1);
     CHECK(registeredReady != NULL && registeredTick != NULL);
-    CHECK(strstr(lastLogLine, "qualified staged closure parts=135") != NULL && strstr(lastLogLine, "(v0.4.5)") != NULL);
+    const char* expected = activeAssets == streamedAssets ? "qualified staged closure parts=165" :
+                                                           "qualified staged closure parts=135";
+    CHECK(strstr(lastLogLine, expected) != NULL && strstr(lastLogLine, "(v0.4.5)") != NULL);
 
     /* 3. Tick() before Ready() must not register bridgeMod. */
     registeredTick((HfMod*)&mod, 0.016f, registeredTickUser);
@@ -834,10 +836,22 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
     CHECK(Hash(bFull, sizeof bFull, invariantList));
     CHECK(!Hash(bLighter, sizeof bLighter, invariantList));
 
-    /* 2. Exhaustive 1-byte mutation fail-closed proof across all 135/135 parts in compact full bundle. */
+    /* 2. Mutate every part in the selected profile, including empty streams. */
     wchar_t compactFull[1200];
     CHECK(swprintf(compactFull, 1200, L"%ls\\compact_full", fixtureRoot) > 0);
     BuildCompactClosureBundle(stagedData, compactFull);
+    const Asset* selected = activeAssets;
+    CHECK(STREAMED_COUNT == 165u);
+    for (size_t i = 0; i < ASSET_COUNT; ++i)
+        CHECK(assets[i].name == streamedAssets[i].name && assets[i].type == streamedAssets[i].type &&
+              assets[i].part == streamedAssets[i].part);
+    for (size_t i = ASSET_COUNT; i < STREAMED_COUNT; ++i)
+    {
+        CHECK(streamedAssets[i].part == 1);
+        for (size_t j = 0; j < i; ++j)
+            CHECK(streamedAssets[i].name != streamedAssets[j].name || streamedAssets[i].type != streamedAssets[j].type ||
+                  streamedAssets[j].part != 1);
+    }
     VerifySingleByteMutationFailsAllParts(compactFull);
 
     /* 2b. Unconditional deterministic 5-tier table, AssetError non-truncation, and cross-tier mask splice checks. */
@@ -1030,7 +1044,8 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
     CHECK(!owned[8] && !owned[9]);
 
     CHECK(ScanAssets(stagedData));
-    CHECK(g_activePack == TIE_PACK_EMPIRE && activeAssetCount == ASSET_COUNT);
+    CHECK(g_activePack == TIE_PACK_EMPIRE && activeAssets == selected);
+    CHECK(activeAssetCount == (selected == streamedAssets ? STREAMED_COUNT : ASSET_COUNT));
 }
 static uint64_t fx[2], previous;
 static unsigned fxSets, fxClears, fxMode;
