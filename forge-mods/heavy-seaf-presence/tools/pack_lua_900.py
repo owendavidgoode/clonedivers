@@ -81,6 +81,7 @@ def main() -> int:
         + source_bytes.decode('utf-8')
         + "\nupdate()\n"
         "assert(specs['heavy_seaf.constant_drops'].default == false, 'constant_drops must default to false')\n"
+        "assert(specs['heavy_seaf.smarter_seaf'].default == true, 'smarter_seaf must default to true')\n"
         "assert(specs['heavy_seaf.interval'].default == 120, 'interval must default to 120')\n"
         "assert(specs['heavy_seaf.squads'].default == 1, 'squads must default to 1')\n"
         "return 'OK'\n"

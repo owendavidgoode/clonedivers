@@ -11,15 +11,18 @@ local MOD_ID = 'local.heavy-seaf-presence'
 local VALUES = 'HeavySeafMenu.values'
 
 local ROWS = {
+    { id = 'heavy_seaf.smarter_seaf', key = 'smarter_seaf', type = 'toggle',
+      label = 'SMARTER SEAF', default = true,
+      description = 'Host or solo. Check friendly lines of fire and prefer visible, vulnerable and pinged targets.' },
     { id = 'heavy_seaf.constant_drops', key = 'constant', type = 'toggle',
       label = 'CONSTANT DROPS', default = false,
       description = 'On: automatic SEAF waves land after mission ground entry (+15s grace) and every interval_seconds while fewer than 24 SEAF are alive. Off (default): SEAF lands from native modifier patrols and when you call SEAF Reinforcement.' },
     { id = 'heavy_seaf.support_squads', key = 'support_squads', type = 'toggle',
-      label = 'SEAF SQUAD STRATAGEMS IN WAVES', default = false,
-      description = "Requires SEAF Squad Stratagems. On: every squad in a wave is randomly Patrol, Stealth, Riot Control or Tank Hunter when that mod is loaded. Off: waves use the game's regular SEAF squad." },
+      label = 'CUSTOM SEAF SQUADS IN WAVES', default = false,
+      description = "On: waves select from bundled Patrol, Stealth, Riot Control and Tank Hunter squads. Off: waves use the game's regular SEAF squad." },
     { id = 'heavy_seaf.tank_hunters', key = 'tank_hunters', type = 'toggle',
       label = 'TANK HUNTER SQUADS GO FOR HEAVIES', default = false,
-      description = "Not active yet on this build: the squad's AI record is not found, so this switch currently changes nothing. Kept off until that is fixed." },
+      description = "Prioritize heavy armor for Tank Hunter squads even with Smarter SEAF off." },
     { id = 'heavy_seaf.interval', key = 'interval_seconds', type = 'slider',
       label = 'SECONDS BETWEEN WAVES', default = 120, min = 10, max = 900, step = 5,
       description = 'How often constant drops call a wave. A new value applies to the next wave.' },
@@ -76,6 +79,7 @@ local function write_values(values)
     file:write('tank_hunters=', tostring(values.tank_hunters or 0), '\n')
     file:write('interval_seconds=', tostring(values.interval_seconds or 120), '\n')
     file:write('squads_per_wave=', tostring(values.squads_per_wave or 1), '\n')
+    file:write('smarter_seaf=', tostring(values.smarter_seaf or 1), '\n')
     file:close()
 end
 

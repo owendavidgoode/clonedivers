@@ -16,7 +16,10 @@ static unsigned delivery_exits, pool_exits, pool_entries;
 extern "C" void heavy_seaf_squads_exit(void) { ++delivery_exits; }
 extern "C" void heavy_squad_pool_exit(void) { ++pool_exits; }
 extern "C" void heavy_squad_pool_enter(void) { ++pool_entries; }
-extern "C" int heavy_seaf_squads_ready(void) { return 1; }
+extern "C" int heavy_delivery_role(uint32_t) { return 0; }
+extern "C" int heavy_pool_role(uint32_t) { return 0; }
+static int mock_delivery_ready;
+extern "C" int heavy_seaf_squads_ready(void) { return mock_delivery_ready; }
 extern "C" int heavy_seaf_squads_can_spawn(void) { return 1; }
 static int (*custom_queue_result)();
 extern "C" int heavy_seaf_spawn_squad(unsigned, const float*) {
@@ -1140,7 +1143,8 @@ static void verify_custom_queue_site()
     const ULONGLONG saved=g_test_now_ms_override;
     const unsigned native=g_activate_calls;
     const float site[3]={1100.0f,100.0f,0.0f};
-    g_support_count=4;
+    mock_delivery_ready=1;
+    g_support_count=0; // Bundled waves work without external beacon registrations.
     g_call_type=2001u;
     for (int mode=0;mode<3;++mode) {
         HeavyResetCallSession();
@@ -1201,6 +1205,7 @@ static void verify_custom_queue_site()
     custom_queue_result=NULL;
     test_manual_site=NULL;
     g_test_now_ms_override=saved;
+    mock_delivery_ready=0;
     g_support_count=saved_support;g_rng=saved_rng;g_call_type=saved_type;
     HeavyResetCallSession();
     HeavyClearInflightSeaf();
@@ -2643,6 +2648,7 @@ int main(int argc, char** argv)
     CHECK(OptionsCloneWars() == 0 && OptionsWaveCeiling() == 24 && SquadStep() == 0,
           "reverting from clone-wars to constant keeps standard ceiling=24 and extra_squads=0");
 
+    CHECK(OptionsSmarterSeaf() == 1, "old five-field bridge and INI retain default steering");
     /* 3. Positive Mission-Ground Landing Gate & Stale Ship-Spawn Immunity + 10-arg 0x6ABDB0 ABI */
     /* On ship (state=HF_STATE_SHIP) with player life==3 (reproducing stale ship spawn!): */
     g_mock_state = HF_STATE_SHIP;
@@ -5310,6 +5316,14 @@ int main(int argc, char** argv)
 
         g_test_remove_entity_override = NULL;
     }
+
+    CHECK(write_file_mtime(g_bridge_path, "constant=1\nsupport_squads=1\ntank_hunters=0\ninterval_seconds=90\nsquads_per_wave=1\nsmarter_seaf=0\n", t0+1100000000ULL), "six-field bridge");
+    BridgePoll();
+    CHECK(!OptionsSmarterSeaf(), "Lua bridge turns steering off");
+    umm_value smart_value = Bool(1);
+    OnChange(&g_callback[5],1,&smart_value,NULL,NULL,0,0);
+    CHECK(OptionsSmarterSeaf(), "UMM switches steering back on");
+    CHECK(!mock_delivery_ready && WaveCallTypeFor(1)==116u, "unready bundled delivery uses native fallback");
 
     /* 5. Session end stops worker flag */
     if (g_session_end_cb) g_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);

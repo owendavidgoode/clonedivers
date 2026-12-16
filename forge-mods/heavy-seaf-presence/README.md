@@ -1,4 +1,4 @@
-Heavy SEAF Presence 1.2.0-clonedivers.35 (SDK20 candidate)
+Heavy SEAF Presence 1.2.0-clonedivers.36 (SDK20 candidate)
 
 Diagnostic site reporting continues to log turns taking at least 16,667 microseconds after the initial 64-sample routine cap, preserving cheap-turn suppression and the coarse 50 ms fallback.
 
@@ -78,21 +78,17 @@ SEAF Reinforcement is a supply stratagem, code `LRLRUD`. One throw starts a Heav
 
 The timer's two numbers are on the MODS page as sliders, and in `options.ini`: `interval_seconds` (10 to 900, default 90) and `squads_per_wave` (1 to 3, default 2). A new value applies to the next wave; `options.ini` needs a new session. Waves stop being added while 24 SEAF are alive and resume after casualties; the game's own drops are unaffected.
 
-All five rows appear when a menu loads. **Universal Mod Menu** (the MODS page inside giblett's megapack v42) is a code mod, and this mod registers with its C API. The native **Vanilla Plus Megapack** replaced that menu with its own Mod Options Menu, which only Lua addons can register into: this mod ships a small Lua addon (`data/9ba626afa44a3aa3.patch_900`) that adds the same five rows there and passes values back and forth through `HeavySeafMenu.values` beside the game's logs. With neither menu, `options.ini` is the only place.
+All six rows appear when a menu loads. **Universal Mod Menu** (the MODS page inside giblett's megapack v42) is a code mod, and this mod registers with its C API. The native **Vanilla Plus Megapack** replaced that menu with its own Mod Options Menu, which only Lua addons can register into: this mod ships a small Lua addon (`data/9ba626afa44a3aa3.patch_900`) that adds the same six rows there and passes values back and forth through `HeavySeafMenu.values` beside the game's logs. With neither menu, `options.ini` is the only place.
 
 ## Custom squads
 
-**SEAF Squad Stratagems must be installed and enabled** (on every co-op player's machine, using the same package): its author allows these compositions only while that mod is present. With it loaded, the mission's SEAF squad roster gets the game's own patrol entry plus the **Stealth**, **Riot Control** and **Tank Hunter** compositions appended. The game's own SEAF drop (this mod's waves, SEAF Reinforcement, or any other SEAF call-in) draws from that roster, so those squads arrive by ordinary Pelican, and this mod equips each six-person squad as it lands. Without the source mod, the log says `POOL: SEAF Squad Stratagems is not loaded` and the roster keeps the game's own composition.
+Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside the ordinary patrol. JohnnyGrease's [SEAF Squad Stratagems](https://hf-mod.com/Mods/Details/59) 0.1.7 supplied the compositions and equipment routines. Its external call-ins are optional for this local trial. If installed, their four beacons still dispatch through Heavy. The original permission required the companion to be enabled. Keep this standalone candidate private.
 
-Throwing one of its four squad stratagems brings that squad down at its own beacon; this mod dispatches them because that mod's delivery code cannot run on this game build.
+**CUSTOM SEAF SQUADS IN WAVES** selects bundled deliveries when ready (support_squads=1). With this off, ordinary drops still draw from the expanded roster.
 
-On the MODS page, **SEAF SQUAD STRATAGEMS IN WAVES** switches waves back to this mod's own delivery path (the 1.0 behavior; it also requires the source mod's four call-ins to be detected). The option defaults off. Without the MODS page, set `support_squads=1` in `options.ini` to turn it on. Its four-squad cap of 18 living troops applies only to that path.
+## Smarter SEAF
 
-## Tank Hunter targeting (not active yet)
-
-**TANK HUNTER SQUADS GO FOR HEAVIES** is off by default on this build. The steering code cannot find the squad's AI record, so the switch currently changes nothing: Tank Hunter troops target like any other SEAF squad and the log prints `HUNTER_NO_AI` for them while it is on. Keep it off (`tank_hunters=0` in `options.ini`) until that is fixed; the code stays in the mod for the follow-up.
-
-Squad compositions and delivery/equipment routines are bundled from SEAF Squad Stratagems 0.1.7, with permission from its author, JohnnyGrease. Install and enable the original SEAF Squad Stratagems mod: the custom squads are only added while it is loaded, and its four squad stratagems then work through this mod. [Original mod page](https://hf-mod.com/Mods/Details/59).
+The host or solo game runs native perception steering by default (smarter_seaf=1). Disable standalone Smarter SEAF, including the Lua version, before testing. The integrated policy follows chef.smarter-seaf 1.1.0. It checks friendly lines of fire, armor and nearby pings. The separate Tank Hunter toggle (tank_hunters=0 by default) gives heavy armor priority even with the general policy disabled.
 
 ## Enable
 
@@ -110,13 +106,12 @@ Do not run this beside **SEAF Squad Pool**; the roster integration is bundled he
 - `planet table: N copy(ies)` when the galaxy table is found
 - `modifier 1401 written into M planet record(s)` the first time planets are updated
 - `SEAF Squad Pool ready` and `POOL: roster 1 -> 4 entries` once per mission (the roster now carries patrol, stealth, riot and tank)
-- `POOL: SEAF Squad Stratagems is not loaded` instead, and no pool lines, when the source mod is missing or disabled
 - `POOL_PACKAGES: 22 weapon packages resident` before the first custom squad can be equipped
 - `SQUAD_EQUIPPED: SEAF … Squad; shuttle N; six passengers` for each custom squad the game drops
-- `HUNTER_NO_AI: soldier N has no AI record yet` only if the Tank Hunter switch is turned on; it is off by default
+- STEER reports the entity capacity and steering activity. STEER_WAIT indicates missing or unverified ownership.
 - `SEAF field holds N living troops; the next wave waits for casualties` when the wave timer is paused at the 24-SEAF ceiling, and `SEAF field down to N living troops; waves resume` when it lifts
 - `SEAF call-in: squad N took M ms (sent|no landing site|…)` only when a call-in held the game thread for 200 ms or more
-- `MODS page rows 5 of 5 ready (Universal Mod Menu …)` when Universal Mod Menu serves the rows, or `Universal Mod Menu not found. The Lua bridge shows the rows when a menu serves ModOptionsMenu …` once when the bridge is the path
+- `MODS page rows 6 of 6 ready (Universal Mod Menu …)` when Universal Mod Menu serves the rows, or `Universal Mod Menu not found. The Lua bridge shows the rows when a menu serves ModOptionsMenu …` once when the bridge is the path
 - `rows added to the MODS page (Heavy SEAF Presence Everywhere).` in `HeavySeafMenu.log`, from the Lua addon, when the native megapack's Mod Options Menu takes the rows
 - a squad line only when `EXTRA_SQUADS` is not 0
 
