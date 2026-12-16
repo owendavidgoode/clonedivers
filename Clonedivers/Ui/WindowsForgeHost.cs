@@ -39,6 +39,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     bool captureBlockUnreadable;
     bool warbondsPending;
     bool syncRequested;
+    bool syncOnly;
+    AccountSyncPhase? syncPhase;
+    internal Func<string, IProgress<HellForgeAccountSync.Update>, CancellationToken, Task> CaptureAccountAsync { get; set; } =
+        HellForgeAccountSync.RunTrackedAsync;
     bool installationMissing;
     bool working;
     bool refreshing;
@@ -690,11 +694,6 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             if (!disposed) Notify();
         }
 
-        if (!disposed && !inSetup && syncRequested && captureBlock == null && lastStatus?.Running == false &&
-            !Game.IsRunning() && lastAccount is { Captured: true, Imported: false })
-        {
-            await SyncAccountFromSettingsAsync();
-        }
     }
 
     ForgeStepDownBannerState? ResolveStepDownBanner()
@@ -856,10 +855,13 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 "Open Steam and sign in with the account that owns Helldivers 2 before launching.",
                 "OPEN STEAM", true, ForgeHeroTone.Action, null);
         if (captureBlock != null)
-            return ("Sync Pending", ForgeHeroTone.Warning, "Finish account sync cleanup",
+        {
+            bool cleanup = !captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock);
+            return ("Sync Pending", ForgeHeroTone.Warning, cleanup ? "Restore normal networking" : "Check account sync",
                 captureBlockUnreadable ? "Couldn't read hosts file to verify cleanup. Check Settings → Diagnostics."
-                    : "In HellForge choose Profile → Account sync → Clean up, then close HellForge.",
-                captureBlockUnreadable ? "RETRY CHECK" : "OPEN HELLFORGE TO CLEAN UP", true, ForgeHeroTone.Action, null);
+                    : cleanup ? "Approve administrator access to clean up the interrupted sync." : captureBlock,
+                cleanup ? "CLEAN UP SYNC" : "RETRY CHECK", true, ForgeHeroTone.Action, null);
+        }
         if (lastMods?.Problems.Length > 0)
             return ("Mod Notice", ForgeHeroTone.Warning, "Review duplicate or custom mods",
                 "HellForge flagged mod conflicts. Resolve them in HellForge's Mods page, then retry.",
@@ -873,10 +875,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             var headline = NeedsGameplaySetup() || lastMods?.HostingProblem != null
                 ? "Update mods & launch"
                 : $"Switch to {modeName} & launch";
-            var dlHint = !preferences.IsRegular && NeedsModeSetup() && cachedSizePreview.DownloadBytes > 0
-                ? $"Downloads ~{Pack.FormatBytes(cachedSizePreview.DownloadBytes)}, applies your loadout, and launches automatically."
-                : "Applies your selected loadout and launches Helldivers 2 in one click.";
-            return ("Update & Launch", ForgeHeroTone.Action, headline, dlHint, "UPDATE & LAUNCH", true, ForgeHeroTone.Action, null);
+            var bytes = cachedSizePreview.DownloadBytes;
+            var dlHint = bytes > 0
+                ? $"Downloads ~{Pack.FormatBytes(bytes)} for {modeName}, applies your loadout, and launches automatically."
+                : $"Verifies local files and launches {modeName}.";
+            return ("Update & Launch", ForgeHeroTone.Action, headline, dlHint,
+                bytes > 0 ? $"SET UP & LAUNCH ({Pack.FormatBytes(bytes)})" : "APPLY & LAUNCH", true, ForgeHeroTone.Action, null);
         }
 
         if (NeedsGameplaySetup() || lastMods?.HostingProblem != null)
@@ -1176,22 +1180,27 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
         if (captureBlock != null)
         {
-            if (captureBlockUnreadable) await RefreshAsync();
-            else await OpenManagerAsync();
+            if (captureBlockUnreadable || !AccountSyncTracker.CleanupPending(captureBlock)) await RefreshAsync();
+            else await RunWorkAsync(async ct =>
+            {
+                SetProgress(new("Restoring networking", "Approve the administrator prompt.", IsIndeterminate: true));
+                if (await HellForgeAccountSync.CleanupOrOpenManagerAsync(preferences.InstallRoot!, ct))
+                    toastNotice = "Account sync cleanup verified.";
+            });
             return;
         }
         if (lastMods?.Problems.Length > 0) { await OpenManagerAsync(); return; }
         if (NeedsGameplaySetup() || lastMods?.HostingProblem != null || NeedsModeSetup())
         {
             if (lastAccount?.Imported == true || CanPlayWithoutSync)
-                await PrepareAndLaunchAsync();
+                await PrepareAndLaunchAsync(cachedSizePreview.DownloadBytes);
             else
                 await PrepareSelectedModeAsync();
             return;
         }
         if (lastAccount?.Imported != true && !CanPlayWithoutSync)
         {
-            await EnterSetupAsync(forceStep: 3);
+            await SyncAccountFromSettingsAsync();
             return;
         }
         await LaunchGameAsync();
@@ -1291,9 +1300,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         requestAttention?.Invoke();
     });
 
-    async Task PrepareAndLaunchAsync() => await RunWorkAsync(async ct =>
+    async Task PrepareAndLaunchAsync(long previewBytes) => await RunWorkAsync(async ct =>
     {
-        bool recoveredOnly = await PrepareSelectedModeCoreAsync(ct);
+        bool recoveredOnly = await PrepareSelectedModeCoreAsync(ct, previewBytes);
         if (recoveredOnly)
         {
             UiSoundEffects.PlayCompletion();
@@ -1302,11 +1311,13 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         await LaunchGameCoreAsync(ct);
     });
 
+    internal static bool ConfirmDownload(long? previewBytes, long actualBytes) =>
+        actualBytes > 0 && (previewBytes == null || actualBytes > previewBytes && actualBytes >= 1L << 30);
+
     /// <summary>Returns true when this run only recovered an interrupted transaction (so caller stops before launching).</summary>
-    async Task<bool> PrepareSelectedModeCoreAsync(CancellationToken ct)
+    async Task<bool> PrepareSelectedModeCoreAsync(CancellationToken ct, long? previewBytes = null)
     {
         var client = CreateClient(preferences.InstallRoot!);
-        var throttler = new ProgressThrottler(p => SetProgress(p));
         if (client.InterruptedGameplayProblem() != null)
         {
             SetProgress(new("Recovering gameplay preset", "Restoring previous gameplay mods…", IsIndeterminate: true, CanCancel: false));
@@ -1327,16 +1338,28 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         TrySyncHostMutatorFile(preferences.InstallRoot);
         await client.SyncUltrakillCompanionOptionsAsync(HostMutatorConfig.IsUltrakillTheater(preferences.HostTheaterPreset, preferences.HostChaosIntensity), ct);
 
+        await ApplyAppearanceAsync(client, forSetup: false, previewBytes, ct);
+        toastNotice = preferences.IsRegular ? "Regular HellForge is ready to play." : "Star Wars loadout installed and verified.";
+        return false;
+    }
+
+    async Task ApplyAppearanceAsync(HellForgeClient client, bool forSetup, long? previewBytes, CancellationToken ct)
+    {
+        var throttler = new ProgressThrottler(p => SetProgress(p, forSetup));
         if (preferences.IsRegular)
         {
-            SetProgress(new("Applying Regular mode", "Disabling Star Wars packs while keeping gameplay mods…", IsIndeterminate: true, CanCancel: false));
+            SetProgress(new("Applying Regular mode", "Disabling Star Wars packs while keeping gameplay mods…", IsIndeterminate: true), forSetup);
             await client.PrepareRegularAsync(ct);
             preferences.AppliedSelection = preferences.SelectionKey; SavePrefs();
-            toastNotice = "Regular HellForge is ready to play.";
-            return false;
+            return;
         }
-
         var selection = preferences.Selection();
+        SetProgress(new("Checking installed pack", "Verifying your selected loadout…", IsIndeterminate: true, CanCancel: true), forSetup);
+        if (await Task.Run(() => client.ActivateInstalledPackAsync(selection, ct), ct))
+        {
+            preferences.AppliedSelection = preferences.SelectionKey; SavePrefs();
+            return;
+        }
         HellForgePack.Plan? freshPlan = null;
         var prepared = await FindPreparedAsync(client, selection, throttler.AsProgress(), ct);
         if (prepared == null)
@@ -1344,9 +1367,14 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             var sources = CollectLocalSources(client);
             var output = Path.Combine(client.CacheRoot, "exports", preferences.PackMode + "-" + Guid.NewGuid().ToString("N"));
             var plan = await Task.Run(() => HellForgePack.PlanAsync(selection, output, sources, null, ct, throttler.AsProgress()), ct);
-            if (plan.Missing.Count > 0)
+            var dlBytes = plan.Missing.Sum(f => f.Size);
+            if (forSetup)
             {
-                var dlBytes = plan.Missing.Sum(f => f.Size);
+                setupPendingPlan = plan;
+                Notify();
+            }
+            else if (ConfirmDownload(previewBytes, dlBytes))
+            {
                 requestAttention?.Invoke();
                 var ok = await confirmAsync(new ForgeConfirmRequest(
                     "Download Star Wars Pack?",
@@ -1375,8 +1403,6 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             throw;
         }
         preferences.AppliedSelection = preferences.SelectionKey; SavePrefs();
-        toastNotice = "Star Wars loadout installed and verified.";
-        return false;
     }
 
     async Task LaunchGameAsync() => await RunWorkAsync(LaunchGameCoreAsync);
@@ -1389,11 +1415,6 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
         if (warbondsPending)
         {
-            if (HellForgeWarbonds.ManagerWindowOpen())
-            {
-                toastNotice = "Close the HellForge window before launching so your owned Warbonds can unlock.";
-                return;
-            }
             SetProgress(new("Unlocking owned Warbonds", null, IsIndeterminate: true, CanCancel: false));
             await HellForgeForm.OpenWarbondsAction(client, ct);
             warbondsPending = false;
@@ -1609,7 +1630,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
     // ── Embedded 4-Stage Guided Setup ────────────────────────────────────────
 
-    public Task EnterSetupAsync() => EnterSetupAsync(forceStep: null);
+    public Task EnterSetupAsync() => EnterSetupAsync(false);
 
     // A path alone cannot distinguish a return to the same installation.
     void AdvanceSetup()
@@ -1649,11 +1670,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         SavePrefs();
     }
 
-    async Task EnterSetupAsync(int? forceStep)
+    async Task EnterSetupAsync(bool accountOnly)
     {
         if (working || setupBusy || disposed) return;
         AdvanceSetup();
-        setupDrives = LocalDriveCatalog.EnumerateLocalDrives();
+        syncOnly = accountOnly;
+        setupDrives = syncOnly ? [] : LocalDriveCatalog.EnumerateLocalDrives();
         var separate = lastStatus?.CompatibilityProblem != null && !HellForgeSetup.MatchesPreviousRuntime(lastStatus) &&
             (!HellForgeSetup.SupportsVersion(lastStatus.Version) || lastStatus.Engine != HellForgeRelease.Engine || lastStatus.ModSdk != HellForgeRelease.Sdk);
         setupInstallRoot = installationMissing || separate ? null : preferences.InstallRoot;
@@ -1677,11 +1699,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             string.Equals(lastStatus.Root, setupInstallRoot, StringComparison.OrdinalIgnoreCase);
         bool setupAccountReady = lastAccount?.Imported == true ||
             (preferences.PlayWithoutAccountSync && setupInstallRoot != null && HellForgeAccount.CanPlayWithoutSync(setupInstallRoot) && lastAccount is not { Captured: true, Imported: false });
-        setupStep = forceStep ?? (setupInstallRoot == null ? 1 : !setupGameReady ? 2 : !setupAccountReady ? 3 : 4);
+        setupStep = syncOnly ? 3 : (setupInstallRoot == null ? 1 : !setupGameReady ? 2 : !setupAccountReady ? 3 : 4);
         inSetup = true;
         SetupVisibilityChanged?.Invoke(true);
         setupTimer.Start();
-        await RequestSetupPollAsync();
+        if (syncOnly) await RunSetupStep3ActionAsync();
+        else await RequestSetupPollAsync();
         Notify();
     }
 
@@ -1690,7 +1713,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (setupBusy) return;
         AdvanceSetup();
         syncRequested = false;
-        inSetup = false;
+        inSetup = syncOnly = false;
         setupTimer.Stop();
         SetupVisibilityChanged?.Invoke(false);
         _ = RefreshAsync();
@@ -1750,7 +1773,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         preferences.PerformanceTier = PerformanceTierAdvisor.TierFromPackTexture(texture);
         SavePrefs();
         setupPendingPlan = null;
-        setupDetail = "Texture quality updated. Click below to compute the exact download size.";
+        setupDetail = null;
         Notify();
         ScheduleSizeEstimate();
         return Task.CompletedTask;
@@ -1771,8 +1794,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
     public ForgeSetupState GetSetupState()
     {
-        var steamReady = HellForgeForm.SteamReadyCheck();
-        var freeBytes = HellForgeSetup.AvailableDriveBytes(setupFolder);
+        var steamReady = syncOnly || HellForgeForm.SteamReadyCheck();
+        var freeBytes = syncOnly ? null : HellForgeSetup.AvailableDriveBytes(setupFolder);
         var spaceOk = freeBytes is not long b || b >= HellForgeSetup.SetupBudget;
         var driveName = Path.GetPathRoot(setupFolder) ?? "Drive";
         var spaceSummary = freeBytes is long fb
@@ -1780,14 +1803,14 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             : "Space: 70 GB required";
 
         var syncSnap = AccountSyncTracker.Evaluate(
-            managerOpen: HellForgeWarbonds.ManagerWindowOpen(),
+            managerOpen: syncPhase == null && HellForgeWarbonds.ManagerWindowOpen(),
             captureBlock: captureBlock,
             captureBlockUnreadable: captureBlockUnreadable,
-            gameRunning: Game.IsRunning(),
+            gameRunning: syncPhase == null && Game.IsRunning(),
             accountCaptured: lastAccount?.Captured == true,
-            accountImported: lastAccount?.Imported == true,
+            accountImported: !syncOnly && lastAccount?.Imported == true,
             syncRequested: syncRequested,
-            directSync: true);
+            directSync: true, activePhase: syncPhase);
 
         var modeDesc = preferences.IsRegular
             ? $"Regular Helldivers 2 + {HellForgeGameplayCatalog.Pinned.Artifacts.Count}-mod gameplay preset"
@@ -1814,25 +1837,28 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
         else if (setupStep == 3)
         {
-            headline = "Step 3 of 4 · " + syncSnap.Headline;
+            headline = (syncOnly ? "" : "Step 3 of 4 · ") + syncSnap.Headline;
             detail = setupDetail ?? syncSnap.Detail;
+            if (!syncOnly && !setupBusy && captureBlock == null)
+                detail += cachedSizePreview.DownloadBytes > 0
+                    ? $" Setup then downloads ~{Pack.FormatBytes(cachedSizePreview.DownloadBytes)} and applies the pack."
+                    : " Setup then verifies local files and downloads missing assets.";
             cta = syncSnap.PrimaryActionLabel;
-            ctaEnabled = !setupBusy && syncSnap.Phase != AccountSyncPhase.LaunchHd2AndPassTitle;
+            ctaEnabled = !setupBusy && (captureBlock == null || captureBlockUnreadable || syncSnap.NeedsCleanupAction);
         }
         else
         {
-            headline = setupPackReady ? "Step 4 of 4 · Ready to Play!" : "Step 4 of 4 · Gameplay & Star Wars Pack";
-            detail = setupDetail ?? (setupPackReady
-                ? "Everything is installed and verified. Return to Home to launch!"
+            headline = "Step 4 of 4 · Gameplay & Star Wars Pack";
+            detail = setupDetail ?? (setupBusy ? "Applying your loadout. Setup returns to Home when verification finishes."
                 : setupPendingPlan is { Missing.Count: > 0 } plan
                     ? $"Ready to download {Pack.FormatBytes(plan.Missing.Sum(f => f.Size))} ({plan.Local.Count} local files reused)."
                     : "Choose your preferred texture quality, then click below to prepare your loadout.");
-            cta = setupPackReady ? "FINISH & GO TO LAUNCHER"
+            cta = setupBusy ? "APPLYING LOADOUT…"
                 : setupPendingPlan is { Missing.Count: > 0 } p ? $"DOWNLOAD PACK ({Pack.FormatBytes(p.Missing.Sum(f => f.Size))})"
                 : "INSTALL MODS & FINISH";
         }
 
-        bool canSkipSync = setupStep == 3 && !setupBusy && captureBlock == null &&
+        bool canSkipSync = !syncOnly && setupStep == 3 && !setupBusy && captureBlock == null &&
             lastAccount is not { Captured: true } && setupInstallRoot != null && HellForgeAccount.CanPlayWithoutSync(setupInstallRoot);
 
         return new ForgeSetupState(
@@ -1852,8 +1878,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             AccountSync: syncSnap,
             SelectedModeSummary: modeDesc,
             SelectedTexture: preferences.Texture,
-            PendingDownloadBytes: setupPendingPlan?.Missing.Sum(f => f.Size) ?? 0,
-            PendingCachedFiles: setupPendingPlan?.Local.Count ?? 0,
+            PendingDownloadBytes: setupPendingPlan?.Missing.Sum(f => f.Size) ?? cachedSizePreview.DownloadBytes,
+            PendingCachedFiles: setupPendingPlan?.Local.Count ?? cachedSizePreview.CachedFiles,
             Headline: headline,
             Detail: detail,
             PrimaryActionLabel: cta,
@@ -1861,7 +1887,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             ShowOfficialFallback: setupStep <= 2 && setupInstallRoot != null,
             Progress: setupProgress,
             QrRows: setupQrRows,
-            CanSkipAccountSync: canSkipSync);
+            CanSkipAccountSync: canSkipSync, SyncOnly: syncOnly);
     }
 
     Task RequestSetupPollAsync()
@@ -1921,16 +1947,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
             if (captureBlock != null || Game.IsRunning() || lastStatus != status) return;
             lastAccount = review;
-            if (setupStep == 3 && review.Imported)
-            {
-                setupStep = 4;
-                setupDetail = null;
-            }
-            else if (setupStep == 3 && syncRequested && review.Captured && !HellForgeWarbonds.ManagerWindowOpen())
-            {
-                syncRequested = false;
-                await RunSetupAccountImportAsync();
-            }
+            if (setupStep == 3 && review.Imported && !syncOnly)
+                await FinishSetupAccountAsync();
+            else if (setupStep == 3 && syncRequested && review is { Captured: true, Imported: false } && !HellForgeWarbonds.ManagerWindowOpen())
+                await RunSetupStep3ActionAsync();
         }
         catch (OperationCanceledException) { }
         catch (Exception e)
@@ -1983,27 +2003,19 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             await RunSetupStep3ActionAsync();
             return;
         }
-        if (setupPackReady)
-        {
-            ExitSetup();
-            return;
-        }
-        await RunSetupStep4Async(allowDownload: setupPendingPlan is { Missing.Count: > 0 });
+        await RunSetupStep4Async();
     }
 
     public async Task SkipSetupAccountSyncAsync()
     {
-        if (!inSetup || disposed || setupBusy || setupPicking || setupReviewPending || setupStep != 3 || setupInstallRoot == null || captureBlock != null || lastAccount is { Captured: true })
+        if (!inSetup || syncOnly || disposed || setupBusy || setupPicking || setupReviewPending || setupStep != 3 || setupInstallRoot == null || captureBlock != null || lastAccount is { Captured: true })
             return;
-        if (!HellForgeAccount.CanPlayWithoutSync(setupInstallRoot)) return;
+        (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
+        if (captureBlock != null || IsGameProcessRunning() || !HellForgeAccount.CanPlayWithoutSync(setupInstallRoot)) return;
         AdvanceSetup();
         preferences.PlayWithoutAccountSync = true;
         SavePrefs();
-        syncRequested = false;
-        setupStep = 4;
-        setupDetail = null;
-        Notify();
-        await RunSetupStep4Async(allowDownload: false);
+        await FinishSetupAccountAsync();
     }
 
     async Task RunSetupStep2Async()
@@ -2081,75 +2093,89 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             workCts = null;
             SetProgress(null, forSetup: true);
         }
+        if (setupStep == 4 && !disposed) await RunSetupStep4Async();
     }
 
     async Task RunSetupStep3ActionAsync()
     {
-        if (setupInstallRoot == null) return;
-        if (captureBlock != null)
-        {
-            if (!captureBlockUnreadable) HellForgeForm.OpenManager(setupInstallRoot);
-            else await PollSetupAsync();
-            return;
-        }
-        if (lastAccount is { Captured: true, Imported: false })
-        {
-            await RunSetupAccountImportAsync();
-            return;
-        }
+        if (setupInstallRoot is not { } root || setupBusy) return;
         setupBusy = true;
+        setupDetail = null;
+        syncRequested = false;
         Notify();
         try
         {
-            var client = CreateClient(setupInstallRoot);
-            await HellForgeForm.SelectAccountAction(client, lifetime.Token);
-            CreateAccount(setupInstallRoot).DisableAutoApply();
-            syncRequested = true;
-            setupCanCancel = false;
-            await HellForgeAccountSync.RunAsync(setupInstallRoot, ScopedProgress<string>(forSetup: true, text =>
+            (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
+            if (captureBlock != null)
             {
-                setupDetail = text;
-                SetProgress(new(text, IsIndeterminate: true, CanCancel: false), forSetup: true);
-                Notify();
-            }), lifetime.Token);
-            await HellForgeForm.ImportAccountAction(client, lifetime.Token);
-            await HellForgeForm.TryOpenWarbondsAction(client, lifetime.Token);
-            lastAccount = await CreateAccount(setupInstallRoot).ReadAsync(lifetime.Token);
-            syncRequested = false;
-            if (lastAccount.Imported) { setupStep = 4; setupDetail = null; UiSoundEffects.PlayCompletion(); }
-        }
-        catch (Exception e) { syncRequested = false; setupDetail = e.Message; }
-        finally { setupBusy = false; SetProgress(null, forSetup: true); Notify(); }
-    }
-
-    async Task RunSetupAccountImportAsync()
-    {
-        if (setupInstallRoot == null || setupBusy) return;
-        setupBusy = true;
-        SetProgress(new("Importing verified HD2 account", "Merging sealed capture into Forge with backup…", IsIndeterminate: true, CanCancel: false), forSetup: true);
-        try
-        {
-            var client = CreateClient(setupInstallRoot);
-            await HellForgeForm.SelectAccountAction(client, lifetime.Token);
-            await HellForgeForm.ImportAccountAction(client, lifetime.Token);
-            lastAccount = await CreateAccount(setupInstallRoot).ReadAsync(lifetime.Token);
-            if (lastAccount.Imported)
-            {
-                await HellForgeForm.TryOpenWarbondsAction(client, lifetime.Token);
-                setupStep = 4;
-                setupDetail = null;
-                UiSoundEffects.PlayCompletion();
+                if (!captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock))
+                {
+                    setupDetail = "Approve administrator access to restore networking.";
+                    Notify();
+                    if (await HellForgeAccountSync.CleanupOrOpenManagerAsync(root, lifetime.Token))
+                        setupDetail = "Networking restored. You can retry sync.";
+                }
+                return;
             }
+            var client = CreateClient(root);
+            await HellForgeForm.SelectAccountAction(client, lifetime.Token);
+            if (lastAccount is not { Captured: true, Imported: false })
+            {
+                CreateAccount(root).DisableAutoApply();
+                if (!HellForgeAccountSync.Available(root))
+                {
+                    HellForgeForm.OpenManager(root);
+                    syncRequested = true;
+                    setupDetail = HellForgeForm.SyncInstructions;
+                    return;
+                }
+                syncPhase = AccountSyncPhase.OpenHellForge;
+                await CaptureAccountAsync(root, ScopedProgress<HellForgeAccountSync.Update>(true, update =>
+                {
+                    (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
+                    syncPhase = update.Phase;
+                    setupDetail = update.Detail;
+                    SetProgress(new("Account sync", IsIndeterminate: true, CanCancel: false), forSetup: true);
+                }), lifetime.Token);
+            }
+            SetProgress(null, forSetup: true);
+            syncPhase = AccountSyncPhase.ReadyToImport;
+            setupDetail = "Importing your sealed account and opening owned Warbonds…";
+            SetProgress(new("Importing verified HD2 account", IsIndeterminate: true, CanCancel: false), forSetup: true);
+            var opened = await HellForgeForm.ImportAccountAction(client, lifetime.Token);
+            if (opened == 0) await HellForgeForm.TryOpenWarbondsAction(client, lifetime.Token);
+            lastAccount = await CreateAccount(root).ReadAsync(lifetime.Token);
+            if (!lastAccount.Imported) throw new InvalidOperationException(lastAccount.Message);
+            lastAccountFingerprint = null;
+            warbondsPending = HellForgeWarbonds.ManagerWindowOpen();
         }
-        catch (Exception e) { setupDetail = e.Message; }
+        catch (Exception e) { setupDetail = e.Message; return; }
         finally
         {
+            (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
             setupBusy = false;
+            syncPhase = null;
             SetProgress(null, forSetup: true);
         }
+        if (!disposed) await FinishSetupAccountAsync();
     }
 
-    async Task RunSetupStep4Async(bool allowDownload)
+    async Task FinishSetupAccountAsync()
+    {
+        syncRequested = false;
+        setupDetail = null;
+        if (syncOnly)
+        {
+            toastNotice = "HD2 account synced.";
+            UiSoundEffects.PlayCompletion();
+            ExitSetup();
+            return;
+        }
+        setupStep = 4;
+        await RunSetupStep4Async();
+    }
+
+    async Task RunSetupStep4Async()
     {
         if (setupInstallRoot == null || setupBusy) return;
         setupBusy = true;
@@ -2161,68 +2187,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             var ct = workCts.Token;
             var client = CreateClient(setupInstallRoot);
-            var throttler = new ProgressThrottler(p => SetProgress(p, forSetup: true));
-
             await InstallGameplayWithProgressAsync(client, p => SetProgress(p, forSetup: true), ct);
             TrySyncHostMutatorFile(setupInstallRoot);
-
-            if (preferences.IsRegular)
-            {
-                SetProgress(new("Applying Regular mode", "Configuring HellForge…", IsIndeterminate: true, CanCancel: false), forSetup: true);
-                await client.PrepareRegularAsync(ct);
-                preferences.AppliedSelection = preferences.SelectionKey; SavePrefs();
-                setupPackReady = true;
-                UiSoundEffects.PlayCompletion();
-                requestAttention?.Invoke();
-                return;
-            }
-
-            var consentedBytes = allowDownload && setupPendingPlan != null ? setupPendingPlan.Missing.Sum(f => f.Size) : 0L;
-            var selection = preferences.Selection();
-            if (setupPendingPlan == null ||
-                HellForgePack.SelectionIdentity(setupPendingPlan.Selection) != HellForgePack.SelectionIdentity(selection) ||
-                Directory.Exists(setupPendingPlan.Output) || File.Exists(setupPendingPlan.Output))
-            {
-                var reused = await FindPreparedAsync(client, selection, throttler.AsProgress(), ct);
-                if (reused != null)
-                {
-                    setupPendingPlan = null;
-                    preferences.PreparedPack = reused; SavePrefs();
-                    await Task.Run(() => client.InstallPackAsync(reused, selection, throttler.AsProgress(), ct), ct);
-                    preferences.AppliedSelection = preferences.SelectionKey; SavePrefs();
-                    setupPackReady = true;
-                    UiSoundEffects.PlayCompletion();
-                    requestAttention?.Invoke();
-                    return;
-                }
-                var sources = CollectLocalSources(client);
-                var output = Path.Combine(client.CacheRoot, "exports", preferences.PackMode + "-" + Guid.NewGuid().ToString("N"));
-                setupPendingPlan = await Task.Run(() => HellForgePack.PlanAsync(selection, output, sources, null, ct, throttler.AsProgress()), ct);
-                var newMissing = setupPendingPlan.Missing.Sum(f => f.Size);
-                if (!allowDownload && newMissing > 0) return;
-                if (allowDownload && newMissing > consentedBytes)
-                {
-                    setupDetail = $"Download size updated to {Pack.FormatBytes(newMissing)}. Click Download Pack to confirm.";
-                    return;
-                }
-            }
-
-            if (setupPendingPlan.Missing.Count > 0 && !allowDownload) return;
-            var plan = setupPendingPlan;
-            await client.EnsureExportAndInstallCapacityAsync(plan, ct);
-            await Task.Run(() => HellForgePack.ExportAsync(plan, true, null, ct, null, throttler.AsProgress()), ct);
-            preferences.PreparedPack = plan.Output; SavePrefs();
-            try
-            {
-                await Task.Run(() => client.InstallPackAsync(plan.Output, selection, throttler.AsProgress(), ct), ct);
-            }
-            catch (Exception ex)
-            {
-                HellForgePack.ReclaimFailedInstallExport(plan, ex);
-                if (!Directory.Exists(plan.Output)) { preferences.PreparedPack = null; SavePrefs(); }
-                throw;
-            }
-            preferences.AppliedSelection = preferences.SelectionKey; SavePrefs();
+            await ApplyAppearanceAsync(client, forSetup: true, previewBytes: null, ct);
             setupPendingPlan = null;
             setupPackReady = true;
             UiSoundEffects.PlayCompletion();
@@ -2241,6 +2208,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             workCts?.Dispose();
             workCts = null;
             SetProgress(null, forSetup: true);
+            if (setupPackReady && !disposed)
+            {
+                lastModsRead = null;
+                toastNotice = "Setup complete. Your loadout is ready to launch.";
+                ExitSetup();
+            }
         }
     }
 
@@ -2255,7 +2228,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             report.Report(new("Checking cached pack exports", Path.GetFileName(candidate), IsIndeterminate: true, CanCancel: true));
-            try { await Task.Run(() => HellForgePack.VerifyAsync(candidate, selection, ct), ct); return candidate; }
+            try { await Task.Run(() => HellForgePack.VerifyExportAsync(candidate, selection, null, ct, client.CacheRoot), ct); return candidate; }
             catch (Exception e) when (e is IOException or InvalidDataException or JsonException or KeyNotFoundException) { }
         }
         return null;
@@ -2407,7 +2380,14 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         return Task.CompletedTask;
     }
 
-    public async Task SyncAccountFromSettingsAsync() => await EnterSetupAsync(forceStep: 3);
+    public async Task SyncAccountFromSettingsAsync()
+    {
+        if (working || inSetup || disposed) return;
+        if (refreshCompletion != null) await refreshCompletion.Task;
+        if (working || inSetup || disposed || IsGameProcessRunning() || lastStatus?.Running == true) return;
+        await EnterSetupAsync(!installationMissing && preferences.InstallRoot != null &&
+            lastStatus is { GameCopyReady: true, RunnerReady: true, CompatibilityProblem: null, RecoveryProblem: null });
+    }
 
     public Task CheckUpdatesAsync() => CheckLauncherUpdateCoreAsync(interactive: true);
 

@@ -199,7 +199,7 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
     {
         if (args.Length == 0 || args.Length > 23 || args.Any(a => string.IsNullOrWhiteSpace(a) || a.Length > 4096 || a.Contains('\0') || a.Contains('\n') || a.Contains('\r')))
             throw new ArgumentException("Invalid bridge command.");
-        if (args.Length == 1 && args[0] is "status" or "mods" or "profiles" or "settings" or "logs" or "stop" or "account-status" or "account-import" or "select-account" or "player-status" or "prepare-regular" or "recover-pack" or "open-manager" or "gameplay-status" or "recover-gameplay") return;
+        if (args.Length == 1 && args[0] is "status" or "mods" or "profiles" or "settings" or "logs" or "stop" or "account-status" or "account-import" or "select-account" or "player-status" or "prepare-regular" or "activate-pack" or "recover-pack" or "open-manager" or "gameplay-status" or "recover-gameplay") return;
         if (args.SequenceEqual(new[] { "play", "--profile", "default" })) return;
         var allowed = args[0] switch {
             "mod-switch" => new[] { "--id", "--on" },

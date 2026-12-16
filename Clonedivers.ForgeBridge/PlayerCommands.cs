@@ -122,6 +122,9 @@ internal sealed class PlayerCommands
             case "prepare-regular":
                 if (!selection.IsRegular) throw new InvalidOperationException("Select Regular before applying that mode.");
                 await client.PrepareRegularAsync(ct); return JsonSerializer.SerializeToElement(new { prepared = true });
+            case "activate-pack":
+                if (selection.IsRegular) throw new InvalidOperationException("Regular uses no appearance pack.");
+                return JsonSerializer.SerializeToElement(new { activated = await client.ActivateInstalledPackAsync(selection.Selection(), ct) });
             case "prepare-pack":
                 if (selection.IsRegular) throw new InvalidOperationException("Regular uses no appearance pack.");
                 await client.InstallPackAsync(args[2], selection.Selection(), ct);

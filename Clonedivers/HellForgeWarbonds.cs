@@ -73,6 +73,41 @@ public sealed class HellForgeWarbonds
             if (AnyProcessNamed(name)) return true;
         return false;
     }
+    internal static bool IsManagerForRoot(string root, string? executable) =>
+        executable != null && ManagerProcessNames.Any(name =>
+            string.Equals(Path.GetFileName(executable), name + ".exe", StringComparison.OrdinalIgnoreCase)) &&
+        Path.GetFullPath(executable).StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) +
+            Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+    internal static async Task CloseIdleManagerAsync(string root, IHellForgeCommands commands, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows() || !ManagerWindowOpen()) return;
+        foreach (var name in ManagerProcessNames)
+        {
+            var processes = Process.GetProcessesByName(name);
+            try
+            {
+                foreach (var process in processes)
+                {
+                    if (process.Id == Environment.ProcessId) continue;
+                    var status = await commands.RunAsync(["status"], ct);
+                    if (!string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(status.GetProperty("install").GetString()!)),
+                            root, PlatformPaths.Comparison) ||
+                        status.GetProperty("session").GetProperty("running").ValueKind != JsonValueKind.False ||
+                        Game.IsRunning() || HellForgeAccount.SessionShimsActive(root) || HellForgeAccount.CaptureBlock() != null) return;
+                    try
+                    {
+                        if (!IsManagerForRoot(root, process.MainModule?.FileName) || Game.IsRunning() || !process.CloseMainWindow()) continue;
+                        await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
+                    }
+                    catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException)
+                    { /* Unreadable or unresponsive windows remain blockers. */ }
+                }
+            }
+            finally { foreach (var process in processes) process.Dispose(); }
+        }
+    }
+
     // Linux comm may truncate the native launcher's name to 15 characters; Proton keeps the game's .exe suffix.
     static bool BlocksLinuxManager(string name) => name is "HellForge" or "HellForge.exe" ||
         name.StartsWith("HellForge.Launc", StringComparison.Ordinal);
@@ -123,6 +158,7 @@ public sealed class HellForgeWarbonds
 
     public async Task<int> OpenAsync(CancellationToken ct = default)
     {
+        if (processesRunning == ProcessesRunning) await CloseIdleManagerAsync(root, commands, ct);
         await RequireIdleAsync(ct);
         using var operation = account.Lease(); // excludes this launcher's imports, reviews and launches
         var template = WarbondTemplate();

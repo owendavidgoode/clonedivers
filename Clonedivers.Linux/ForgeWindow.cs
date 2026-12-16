@@ -322,6 +322,7 @@ internal sealed class ForgeWindow : Window
         var progress = new Progress<string>(text => message.Text = text);
         await player.InstallGameplayAsync(progress, lifetime.Token);
         if (preferences.Mode == "regular") { await player.PrepareAppearanceAsync(null, false, ct: lifetime.Token); await FinishAccountAsync(); return; }
+        if (await player.ActivateInstalledAsync(lifetime.Token)) { await FinishAccountAsync(); return; }
         var plan = await Task.Run(() => player.PlanAppearanceAsync(progress, lifetime.Token));
         if (plan.Missing.Count > 0 && !await ConfirmAsync("Prepare Star Wars appearance?", $"Download {Pack.FormatBytes(plan.Missing.Sum(f => f.Size))} of verified appearance assets? Existing local files are reused. Required gameplay mods were handled by this setup flow.")) return;
         await Task.Run(() => player.PrepareAppearanceAsync(plan, true, progress, lifetime.Token));

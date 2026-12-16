@@ -35,7 +35,48 @@ internal static class AccountSyncTests
         check(start.ArgumentList[start.ArgumentList.IndexOf("--output") + 1] == Path.Combine("C:/Stage folder", "real-inventory.json") &&
             start.ArgumentList[start.ArgumentList.IndexOf("--grant-sid") + 1] == "S-1-5-21-1",
             "capture arguments preserve paths with spaces and grant the initiating user access");
+        check(start.ArgumentList[start.ArgumentList.IndexOf("--timeout-min") + 1] == "5",
+            "Steam launch waits have an official bounded capture timeout");
+        var cleanup = HellForgeAccountSync.CleanupStartInfo("C:/Forge folder/capture.exe");
+        check(cleanup.Verb == "runas" && cleanup.UseShellExecute && cleanup.ArgumentList.SequenceEqual(["--cleanup"]),
+            "cleanup elevates only the official cleanup operation");
+        foreach (var (code, block) in new[] { (0, "Account sync cleanup is pending."), (1, (string?)null) })
+        {
+            bool refused = false;
+            try { HellForgeAccountSync.VerifyCleanup(code, block); } catch (IOException) { refused = true; }
+            check(refused, "cleanup requires both successful exit and a clear capture probe");
+        }
+        HellForgeAccountSync.VerifyCleanup(0, null);
+        var running = AccountSyncTracker.Evaluate(false, "Account sync is still running. Let HellForge finish capture cleanup.",
+            false, true, false, false, true, true);
+        var pending = AccountSyncTracker.Evaluate(false, "Account sync cleanup is pending.", false, false, false, false, false, true);
+        check(!running.NeedsCleanupAction && running.Steps[1].Active && pending.NeedsCleanupAction &&
+            pending.PrimaryActionLabel == "CLEAN UP SYNC", "a running capture mentioning cleanup never offers premature cleanup");
+        var elapsed = TimeSpan.FromSeconds(69);
+        var waitingUpdate = HellForgeAccountSync.WaitingUpdate(elapsed, false, false, false);
+        check(waitingUpdate.Detail.Contains("1:09") && waitingUpdate.Detail.Contains("Steam") &&
+            HellForgeAccountSync.WaitingUpdate(elapsed, false, false, true).Detail.Contains("automatic cleanup"),
+            "Steam offline and failed handoff show elapsed time and safe timeout guidance");
+        AccountSyncPhase[] phases = [AccountSyncPhase.OpenHellForge, waitingUpdate.Phase,
+            HellForgeAccountSync.WaitingUpdate(elapsed, false, true, false).Phase,
+            AccountSyncPhase.VerifySeal, AccountSyncPhase.ReadyToImport];
+        for (int i = 0; i < phases.Length; i++)
+        {
+            var live = AccountSyncTracker.Evaluate(false, null, false, false, true, true, true, true, phases[i]);
+            check(live.Steps[i].Active && live.Steps.Count(step => step.Active) == 1 && live.Steps.Count(step => step.Completed) == i,
+                $"live sync phase {i + 1} supersedes stale imported state");
+        }
         var root = Path.Combine(area, "direct-account-sync");
+        check(HellForgeWarbonds.IsManagerForRoot(root, Path.Combine(root, "HellForge.exe")) &&
+            HellForgeWarbonds.IsManagerForRoot(root, Path.Combine(root, "app", "HellForge.Launcher.exe")) &&
+            !HellForgeWarbonds.IsManagerForRoot(root, Path.Combine(root + "-other", "HellForge.exe")) &&
+            !HellForgeWarbonds.IsManagerForRoot(root, Path.Combine(root, "HellForge.CaptureProxy.exe")) &&
+            !HellForgeWarbonds.IsManagerForRoot(root, null), "only readable same-install manager paths qualify for graceful close");
+        const long gb = 1L << 30;
+        check(!Ui.WindowsForgeHost.ConfirmDownload(3 * gb, 3 * gb) && !Ui.WindowsForgeHost.ConfirmDownload(3 * gb, gb) &&
+            !Ui.WindowsForgeHost.ConfirmDownload(0, 50) && Ui.WindowsForgeHost.ConfirmDownload(0, 2 * gb) &&
+            Ui.WindowsForgeHost.ConfirmDownload(gb, 2 * gb) && Ui.WindowsForgeHost.ConfirmDownload(null, 50),
+            "Home consumes the clicked preview, prompts on an unexpected large plan and preserves explicit Apply confirmation");
         var snapshots = Path.Combine(root, "account-snapshot");
         var target = Path.Combine(snapshots, "default");
         var stage = Path.Combine(snapshots, "clonedivers-sync-fixture");

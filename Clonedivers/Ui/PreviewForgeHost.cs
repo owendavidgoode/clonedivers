@@ -238,13 +238,13 @@ public sealed class PreviewForgeHost : IForgeUiHost
         var selected = drives.FirstOrDefault(d => d.Root == selectedDrive) ?? drives[0];
 
         var syncSnap = AccountSyncTracker.Evaluate(
-            managerOpen: true,
-            captureBlock: "Account sync is still running.",
+            managerOpen: false,
+            captureBlock: null,
             captureBlockUnreadable: false,
-            gameRunning: true,
+            gameRunning: false,
             accountCaptured: false,
             accountImported: false,
-            syncRequested: true);
+            syncRequested: false, directSync: true);
 
         string[]? qrRows = null;
         OperationProgress? prog = null;

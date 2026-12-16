@@ -39,6 +39,7 @@ internal static class ModeRollbackTests
             using var intent = JsonDocument.Parse(await File.ReadAllTextAsync(client.PackIntentPath));
             check(intent.RootElement.GetProperty("State").GetString() == "restored", mode + " rollback durably records restored outcome");
         }
+        await InstalledSwitchAsync(Path.Combine(area, "installed"), check);
         foreach (var scenario in new[] { "relay-only", "already-enabled", "legacy-status", "restore-not-applied" })
         {
             var root = Path.Combine(area, scenario, "Forge"); Directory.CreateDirectory(Path.Combine(root, "mods"));
@@ -137,6 +138,71 @@ internal static class ModeRollbackTests
         }
     }
 
+    static async Task InstalledSwitchAsync(string area, Action<bool, string> check)
+    {
+        var root = Path.Combine(area, "Forge");
+        var commands = new Commands(root, "clonedivers");
+        var client = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { } };
+        var source = Path.Combine(area, "source");
+        await File.WriteAllTextAsync(source, "immutable fixture");
+        var sha = await HellForgePack.HashAsync(source);
+        var file = new PackFile { Name = "appearance.patch_0", Size = new FileInfo(source).Length, Sha256 = sha };
+        var clones = new HellForgePack.Selection("clonedivers", "full", "fixture", HellForgePack.SupportedBuild, sha, new(), [file]);
+        var empire = clones with { Mode = "empire" };
+        check(!await client.ActivateInstalledPackAsync(empire) && commands.Writes == 0, "missing pack falls back without CLI writes");
+        foreach (var selection in new[] { clones, empire })
+        {
+            var id = HellForgePack.PackId(selection.Mode);
+            var folder = Path.Combine(root, "mods", id);
+            var export = Path.Combine(client.CacheRoot, "exports", selection.Mode);
+            await HellForgePack.ExportAsync(new(selection, export, new() { [sha] = source }), false);
+            var payload = Path.Combine(export, file.Name);
+            var stamps = PackArtifactEngine.LoadHashCache(Path.Combine(client.CacheRoot, PackArtifactEngine.HashCacheFileName));
+            check(stamps.TryGetValue(payload, out var entry) && entry.Sha256 == sha, selection.Mode + " export records the inline copy hash");
+            Directory.CreateDirectory(folder);
+            File.Delete(Path.Combine(folder, "sentinel"));
+            foreach (var path in Directory.GetFiles(export)) File.Copy(path, Path.Combine(folder, Path.GetFileName(path)));
+            if (selection == empire) commands.Mods.Add(new(id, id, false, folder, []));
+            File.SetLastWriteTimeUtc(payload, DateTime.UtcNow.AddMinutes(-2));
+            File.SetCreationTimeUtc(payload, DateTime.UtcNow.AddMinutes(-3));
+            await HellForgePack.VerifyExportAsync(export, selection, null, default, client.CacheRoot);
+            using (File.Open(payload, FileMode.Open, FileAccess.Read, FileShare.None))
+                await HellForgePack.VerifyExportAsync(export, selection, null, default, client.CacheRoot);
+            await File.WriteAllTextAsync(payload, "IMMUTABLE FIXTURE");
+            bool rejected = false;
+            try { await HellForgePack.VerifyExportAsync(export, selection, null, default, client.CacheRoot); }
+            catch (InvalidDataException) { rejected = true; }
+            check(rejected, selection.Mode + " unchanged export avoids a second read and same-length change forces verification");
+            var installed = Path.Combine(folder, file.Name);
+            File.SetCreationTimeUtc(installed, DateTime.UtcNow.AddMinutes(-3));
+            File.SetLastWriteTimeUtc(installed, DateTime.UtcNow.AddMinutes(-2));
+        }
+        check(!await client.ActivateInstalledPackAsync(empire with { Texture = "lighter" }) && commands.Writes == 0,
+            "changed options use the normal import without toggling mods");
+        var prior = commands.Mods.ToArray();
+        bool restored = false;
+        try { await client.ActivateInstalledPackAsync(empire); }
+        catch (IOException e) { restored = e.Message.Contains("restored"); }
+        check(restored && prior.SequenceEqual(commands.Mods) && !commands.SteamUdp, "activation failure restores switches and network settings");
+        foreach (var selection in new[] { empire, clones, empire })
+            check(await client.ActivateInstalledPackAsync(selection) &&
+                commands.Mods.Single(m => m.Id == HellForgePack.PackId(selection.Mode)).Enabled,
+                selection.Mode + " activates the previously disabled verified folder");
+        await client.PrepareRegularAsync();
+        foreach (var selection in new[] { clones, empire })
+        {
+            var folder = commands.Mods.Single(m => m.Id == HellForgePack.PackId(selection.Mode)).Folder;
+            using var held = File.Open(Path.Combine(folder, file.Name), FileMode.Open, FileAccess.Read, FileShare.None);
+            check(await client.ActivateInstalledPackAsync(selection), selection.Mode + " stays warm across Regular and other packs even with payload locked");
+        }
+        check(commands.Imports == 0 && !Directory.EnumerateDirectories(Path.Combine(client.CacheRoot, "backups"), "previous-pack", SearchOption.AllDirectories).Any(),
+            "settings-only transactions never copy the old appearance or call mod-add");
+        var writes = commands.Writes;
+        await File.WriteAllTextAsync(Path.Combine(commands.Mods[0].Folder, file.Name), "IMMUTABLE FIXTURE");
+        check(!await client.ActivateInstalledPackAsync(clones) && commands.Writes == writes,
+            "changed installed bytes invalidate the per-pack cache before any switches");
+    }
+
     sealed class Commands : IHellForgeCommands
     {
         readonly string root;
@@ -144,7 +210,7 @@ internal static class ModeRollbackTests
         internal bool Multiplayer, LocalBackend, SteamUdp;
         internal bool EmitSteamUdp = true, IgnoreRestoreSteamUdp, ThrowUnknownOutcome;
         internal readonly List<string[]> SettingsCalls = [];
-        internal int Writes;
+        internal int Writes, Imports;
         bool failSettings = true;
 
         internal Commands(string root, string priorMode)
@@ -181,6 +247,7 @@ internal static class ModeRollbackTests
                         folder = m.Folder, tags = m.Tags, version = m.Version }), problems = Array.Empty<string>() };
                     break;
                 case "mod-add":
+                    Imports++;
                     using (var manifest = JsonDocument.Parse(File.ReadAllText(args[2])))
                     {
                         var id = "pack." + manifest.RootElement.GetProperty("Guid").GetString();

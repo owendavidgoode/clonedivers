@@ -97,6 +97,8 @@ if (args.Contains("--export-only"))
     return;
 }
 string Request(long id, params string[] args) => JsonSerializer.Serialize(new { id, args }) + "\n";
+BridgeSession.Validate(["activate-pack"]);
+Check(ForgeProtocol.ResultBudget("activate-pack") == ForgeProtocol.ResultBudget("prepare-pack"), "Installed pack activation includes full verification and recovery budget");
 await Clonedivers.ForgeBridge.Tests.CleanupFlowTests.Run(Check);
 if (args.Contains("--cleanup-only")) return;
 await Clonedivers.ForgeBridge.Tests.PlayerReviewTests.Run(Check);

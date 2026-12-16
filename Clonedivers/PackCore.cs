@@ -256,7 +256,7 @@ public static class GameLocator
             foreach (var candidate in LinuxPlatform.CandidateGameDirs()) yield return candidate;
             yield break;
         }
-        var steam = SteamPath();
+        var steam = SteamLibraryFixture ?? SteamPath();
         if (steam is null) yield break;
 
         var libs = new List<string>();
@@ -276,6 +276,7 @@ public static class GameLocator
             yield return Path.Combine(lib, "steamapps", "common", GameFolderName);
     }
 
+    internal static string? SteamLibraryFixture { get; set; }
     public static string? AutoDetect() => CandidateGameDirs().FirstOrDefault(IsGameDir);
 
     static string? SafeFullPath(string? p)

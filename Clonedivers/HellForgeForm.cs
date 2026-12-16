@@ -357,7 +357,17 @@ public sealed class HellForgeForm : Form
             else if (lastStatus?.CompatibilityProblem != null) await SetupAsync();
             else if (lastStatus?.RecoveryProblem != null) await PrepareAsync();
             else if (!SteamReadyCheck()) await LaunchAsync();
-            else if (captureBlock != null && !captureBlockUnreadable) OpenHellForge();
+            else if (captureBlock != null && !captureBlockUnreadable)
+            {
+                if (!AccountSyncTracker.CleanupPending(captureBlock)) await RefreshAsync();
+                else if (!HellForgeAccountSync.Available(preferences.InstallRoot)) OpenHellForge();
+                else await OperationAsync(async () =>
+                {
+                    message.Text = "Approve administrator access to restore networking.";
+                    await HellForgeAccountSync.CleanupAsync(preferences.InstallRoot, WorkToken);
+                    message.Text = "Account sync cleanup verified.";
+                });
+            }
             else if (lastMods?.Problems.Length > 0) ReviewModNotices();
             else if (NeedsGameplaySetup()) await PrepareAsync();
             else if (NeedsModeSetup()) await PrepareAsync();
@@ -817,6 +827,16 @@ public sealed class HellForgeForm : Form
                 EnableDetails();
                 return;
             }
+            if (!AccountSyncTracker.CleanupPending(captureBlock))
+            {
+                state.Text = "Account sync in progress"; detail.Text = captureBlock;
+                launch.Text = "CHECK SYNC STATUS"; launch.Enabled = true; return;
+            }
+            if (HellForgeAccountSync.Available(preferences.InstallRoot))
+            {
+                state.Text = "Restore normal networking"; detail.Text = "Approve administrator access to clean up the interrupted sync.";
+                launch.Text = "CLEAN UP SYNC"; launch.Enabled = true; return;
+            }
             state.Text = "Finish account sync"; detail.Text = "In HellForge, finish sync or choose Profile > Account sync > Clean up. If its window is stuck, close it and retry."; launch.Text = "OPEN HELLFORGE TO CLEAN UP"; launch.Enabled = true; return;
         }
         if (!lastStatus.GameCopyReady || !lastStatus.RunnerReady) { state.Text = "Finish HellForge setup"; detail.Text = "Continue guided setup to download or resume the supported game copy."; launch.Text = "FINISH SETUP"; launch.Enabled = true; return; }
@@ -1050,6 +1070,13 @@ public sealed class HellForgeForm : Form
         var selection = preferences.Selection();
         Cancellable = true;
         var report = new Progress<string>(text => { if (!IsDisposed) message.Text = text; });
+        message.Text = "Checking installed pack…";
+        if (await Task.Run(() => client.ActivateInstalledPackAsync(selection, WorkToken), WorkToken))
+        {
+            preferences.AppliedSelection = preferences.SelectionKey; Save();
+            message.Text = "Installed loadout verified and activated.";
+            return;
+        }
         HellForgePack.Plan? freshPlan = null;
         var folder = await FindPreparedAsync(client, selection, report);
         if (folder == null)
@@ -1093,7 +1120,7 @@ public sealed class HellForgeForm : Form
         foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             report.Report("Checking previously prepared pack files…");
-            try { await Task.Run(() => HellForgePack.VerifyAsync(candidate, selection, WorkToken), WorkToken); return candidate; }
+            try { await Task.Run(() => HellForgePack.VerifyExportAsync(candidate, selection, null, WorkToken, client.CacheRoot), WorkToken); return candidate; }
             catch (Exception e) when (e is IOException or InvalidDataException or JsonException or KeyNotFoundException) { }
         }
         return null;
@@ -1130,11 +1157,6 @@ public sealed class HellForgeForm : Form
         var client = Client();
         if (warbondsPending)
         {
-            if (HellForgeWarbonds.ManagerWindowOpen())
-            {
-                message.Text = CloseHellForgeToUnlockWarbondsMessage;
-                return;
-            }
             message.Text = "Unlocking owned Warbonds…";
             try
             {
@@ -1187,38 +1209,43 @@ public sealed class HellForgeForm : Form
         syncRequested = false;
         await SelectAccountAction(client, WorkToken);
         lastAccount = await CreateAccount(client.Root).ReadAsync(WorkToken);
-        if (lastAccount is { Captured: true, Imported: false })
+        if (lastAccount is not { Captured: true, Imported: false })
         {
-            message.Text = "Importing your HD2 account with a local backup…";
-            var managerWasOpen = HellForgeWarbonds.ManagerWindowOpen();
-            var opened = await ImportAccountAction(client, WorkToken);
-            if (opened == 0 && managerWasOpen && !HellForgeWarbonds.ManagerWindowOpen())
-                opened = await TryOpenWarbondsAction(client, WorkToken);
-            lastAccount = await CreateAccount(client.Root).ReadAsync(WorkToken);
-            if (opened > 0)
+            CreateAccount(client.Root).DisableAutoApply();
+            if (!HellForgeAccountSync.Available(client.Root))
             {
-                warbondsPending = false;
-                message.Text = $"Account imported with {opened} owned Warbonds opened.";
+                ShowPrompt(this, SyncInstructions, "Sync HD2 account", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                OpenManager(client.Root);
+                syncRequested = true;
+                message.Text = "Complete Sync Inventory in HellForge, then return here to import your account.";
+                return;
             }
-            else if (HellForgeWarbonds.ManagerWindowOpen())
+            await HellForgeAccountSync.RunAsync(client.Root, new Progress<string>(text =>
             {
-                warbondsPending = true;
-                lastAccountFingerprint = null;
-                message.Text = DeferredWarbondsMessage;
-            }
-            else
-            {
-                warbondsPending = false;
-                message.Text = "Your HD2 account is imported for all three modes.";
-            }
+                if (!IsDisposed && working) message.Text = text;
+            }), WorkToken);
+        }
+        message.Text = "Importing your HD2 account with a local backup…";
+        var managerWasOpen = HellForgeWarbonds.ManagerWindowOpen();
+        var opened = await ImportAccountAction(client, WorkToken);
+        if (opened == 0 && managerWasOpen && !HellForgeWarbonds.ManagerWindowOpen())
+            opened = await TryOpenWarbondsAction(client, WorkToken);
+        lastAccount = await CreateAccount(client.Root).ReadAsync(WorkToken);
+        if (opened > 0)
+        {
+            warbondsPending = false;
+            message.Text = $"Account imported with {opened} owned Warbonds opened.";
+        }
+        else if (HellForgeWarbonds.ManagerWindowOpen())
+        {
+            warbondsPending = true;
+            lastAccountFingerprint = null;
+            message.Text = DeferredWarbondsMessage;
         }
         else
         {
-            CreateAccount(client.Root).DisableAutoApply();
-            ShowPrompt(this, SyncInstructions, "Sync HD2 account", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            OpenManager(client.Root);
-            syncRequested = true;
-            message.Text = "Complete Sync Inventory in HellForge, then return here to import your account.";
+            warbondsPending = false;
+            message.Text = "Your HD2 account is imported for all three modes.";
         }
     }
     async void Locate()

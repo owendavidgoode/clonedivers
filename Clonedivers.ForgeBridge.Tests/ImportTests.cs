@@ -138,6 +138,26 @@ internal static class ImportTests
     }
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        foreach (var recent in new[] { false, true })
+        {
+            await using var fixture = await Fixture.CreateAsync("backup-drift");
+            var client = new HellForgeClient(fixture.Install, fixture) { RequireCliQuiescent = () => { } };
+            var old = Path.Combine(fixture.Mods.Single(m => m.Id == HellForgePack.PackId("clonedivers")).Folder, "a.patch_0");
+            var stamp = DateTime.UtcNow.AddMinutes(recent ? 1 : -5);
+            File.SetCreationTimeUtc(old, stamp);
+            File.SetLastWriteTimeUtc(old, stamp);
+            fixture.Checkpoint = () =>
+            {
+                File.WriteAllText(old, "OLD APPEARANCE");
+                File.SetLastWriteTimeUtc(old, recent ? stamp : stamp.AddSeconds(10));
+            };
+            bool refused = false;
+            try { await client.InstallPackAsync(fixture.NewFolder, fixture.Selection); }
+            catch (InvalidOperationException e) when (e.Message.Contains("backup was being prepared")) { refused = true; }
+            check(refused && fixture.AddCalls == 0 && File.ReadAllText(old) == "OLD APPEARANCE",
+                recent ? "racy-clean backup timestamp forces rehash even at the same length and mtime" :
+                    "changed backup source mtime forces rehash and refuses replacement before mod-add");
+        }
         foreach (var mode in new[] { "success", "copy-fails", "cancel-after-delete", "settings-fail", "fresh-settings-fail", "unknown", "active", "restore-fails", "restore-corrupt", "tampered-backup", "nested-backup", "low-space", "concurrent-choice" })
         {
             await using var fixture = await Fixture.CreateAsync(mode);
@@ -204,6 +224,7 @@ internal static class ImportTests
     sealed class Fixture : IHellForgeCommands, IAsyncDisposable
     {
         internal string mode;
+        internal Action? Checkpoint;
         internal readonly string Root, Install, NewFolder, Profile, Privacy, Cache;
         internal HellForgePack.Selection Selection = null!;
         internal List<Mod> Mods = [];
@@ -270,6 +291,12 @@ internal static class ImportTests
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested(); Calls.Add(args.ToArray()); object result;
+            if (Checkpoint != null && args[0] == "status" && Directory.Exists(Cache) &&
+                Directory.EnumerateFiles(Cache, "before.json", SearchOption.AllDirectories).Any())
+            {
+                Checkpoint();
+                Checkpoint = null;
+            }
             switch (args[0])
             {
                 case "status": result = new { install = Install, hellforge = "0.5.0-beta (d8a8b46)", engine = "0.1.58", modSdk = 20, networkBlock = "wfp", gameBuild = HellForgePack.SupportedBuild,

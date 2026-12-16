@@ -24,6 +24,13 @@ internal static class LinuxForgePlayerTests
         check(CrashTriage.AnalyzeLastSession(cleanupRoot, null).Kind == CrashKind.Clean,
             "Portable triage accepts a clean zero exit with restored files");
 
+        var activation = new Connection();
+        var reusePlayer = new LinuxForgePlayer(activation, new LinuxForgePreferences { InstallRoot = root, Mode = "empire" });
+        check(!await reusePlayer.ActivateInstalledAsync(default) && activation.Calls.Select(call => call[0]).SequenceEqual(["select-mode", "activate-pack"]),
+            "Linux selects the current mode before probing installed files and falls back on a miss");
+        activation.Activated = true;
+        check(await reusePlayer.ActivateInstalledAsync(default) && activation.Calls.Last()[0] == "player-status" && !activation.Calls.Any(call => call[0] == "prepare-pack"),
+            "Linux refreshes after activation without exporting or importing again");
         var brandNewLinux = LinuxForgePreferences.Load(Path.Combine(root, "brand-new-linux", "forge.json"));
         check(brandNewLinux.Mode == "clonedivers" && brandNewLinux.EnemySkin == "mixed-droids" && brandNewLinux.Covenant &&
             brandNewLinux.SquidSkin == "mixed-covenant" &&
@@ -337,6 +344,7 @@ internal static class LinuxForgePlayerTests
 
     sealed class Connection : IForgeConnection
     {
+        internal bool Activated;
         internal bool RefuseSelect, FailDispose, Running, Disposed;
         internal ForgeAccountView? Account;
         public bool Faulted { get; set; }
@@ -348,6 +356,7 @@ internal static class LinuxForgePlayerTests
             if (args[0] == "select-mode" && RefuseSelect) { RefuseSelect = false; Refused.Add(args.ToArray()); throw new ForgeCommandException("Finish the running session before changing or launching Forge."); }
             Calls.Add(args.ToArray());
             object result = args[0] switch {
+                "activate-pack" => new { activated = Activated },
                 "player-status" => new ForgePlayerState(new(Path.GetTempPath(), "fixture", "25480438", !Running, true, Running, true, true, "observed", null), !Running, "Fixture ready", Account, null),
                 "play" => new { @event = "started" },
                 _ => new { fixture = true }

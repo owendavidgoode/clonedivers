@@ -64,6 +64,7 @@ static class ForgeClarityTests
                 },
                 "mod-hash" => HashTarget(args[2]),
                 "profiles" => new { profiles = new[] { new { name = HellForgeAccount.Profile, template = "starter" } } },
+                "mod-switch" when args[2] == HellForgeClient.DifficultyId && args[4] == "yes" => new { ok = true },
                 "settings" => new { ok = true },
                 "play" => RecordPlay(),
                 _ => throw new InvalidOperationException("Unexpected fake command: " + args[0])
@@ -215,6 +216,7 @@ static class ForgeClarityTests
             Task.Run(() => AsyncFlowTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => ReviewHandoffTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => SetupHandoffTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => DirectSyncTests(area, check)).GetAwaiter().GetResult();
         }
         finally
         {
@@ -330,6 +332,90 @@ static class ForgeClarityTests
         check(detState.Text == "Ready to launch" && detDetail.Text == "Forge is now the default launcher.",
             "startup notice also survives initial Detect transition from Let's get you ready to first live headline");
     }
+    static async Task DirectSyncTests(string area, Action<bool, string> check)
+    {
+        var root = CreateForgeRoot(Path.Combine(area, "sync-only"));
+        var commands = new FakeCommands(root);
+        var status = await new HellForgeClient(root, commands).StatusAsync();
+        Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+        File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+        File.WriteAllText(Path.Combine(root, "app", "catalogue-pinned.json"), "{}");
+        var calls = new List<string>();
+        HellForgeForm.CreateCommands = _ => commands;
+        HellForgeForm.CaptureBlockCheck = () => null;
+        HellForgeForm.SelectAccountAction = (_, _) => { calls.Add("select"); return Task.CompletedTask; };
+        HellForgeForm.ImportAccountAction = (_, _) => { calls.Add("import"); SeedWarbondFixture(root, true); return Task.FromResult(0); };
+        HellForgeForm.TryOpenWarbondsAction = (_, _) => { calls.Add("warbonds"); return Task.FromResult(1); };
+        HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) =>
+            Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
+        var prefs = new HellForgePreferences { Mode = "regular", InstallRoot = root, PlayWithoutAccountSync = true,
+            AutoPerformanceTier = false, DiscordRpcEnabled = false };
+        await using var host = new WindowsForgeHost(prefs) { IsGameProcessRunning = () => false };
+        void Put(string field, object? value) => typeof(WindowsForgeHost).GetField(field, Members)!.SetValue(host, value);
+        Put("lastStatus", status);
+        Put("refreshing", true); // No background discovery after the fixture exits.
+        var visibility = new List<bool>();
+        host.SetupVisibilityChanged += visibility.Add;
+        host.CaptureAccountAsync = (_, _, _) =>
+        {
+            check(host.GetSetupState() is { SyncOnly: true, IsBusy: true, CanSkipAccountSync: false },
+                "direct sync shows the live tracker without wizard navigation or the skip action");
+            calls.Add("capture");
+            return Task.CompletedTask;
+        };
+        foreach (var settings in new[] { false, true })
+        {
+            calls.Clear(); visibility.Clear();
+            if (settings) await host.SyncAccountFromSettingsAsync();
+            else await host.TriggerSecondaryActionAsync();
+            check(visibility.SequenceEqual([true, false]) && calls.SequenceEqual(["select", "capture", "import", "warbonds"]) &&
+                host.GetSetupState().Step == 3 && !host.GetSetupState().PackReady,
+                (settings ? "Settings resync" : "Home sync") + " starts on one click and returns without entering pack setup");
+        }
+        calls.Clear(); visibility.Clear();
+        Put("lastAccount", new HellForgeAccountState(true, false, "verified"));
+        await host.SyncAccountFromSettingsAsync();
+        check(visibility.SequenceEqual([true, false]) && calls.SequenceEqual(["select", "import", "warbonds"]),
+            "a verified capture resumes import without starting another proxy");
+        visibility.Clear();
+        host.CaptureAccountAsync = (_, _, _) => throw new IOException("UAC declined");
+        await host.SyncAccountFromSettingsAsync();
+        check(visibility.SequenceEqual([true]) && host.GetSetupState() is { SyncOnly: true, IsBusy: false, Detail: "UAC declined", PrimaryActionEnabled: true },
+            "failed resync cannot advance an old imported account to pack setup and enables retry");
+        host.ExitSetup();
+
+        var saved = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
+        Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", Path.Combine(area, "quick-setup-prefs.json"));
+        try
+        {
+            var client = new HellForgeClient(root, commands);
+            Directory.CreateDirectory(Path.GetDirectoryName(client.PackIntentPath)!);
+            File.WriteAllText(client.PackIntentPath + ".gameplay.json", JsonSerializer.Serialize(new
+            {
+                Root = root, Catalog = HellForgeGameplayCatalog.Pinned.Id, State = "applied",
+                Backup = Path.Combine(client.CacheRoot, "backups", "gameplay-fixture"), SnapshotSha256 = new string('a', 64)
+            }));
+            if ((await client.MissingGameplayAsync("regular")).Count != 0)
+                throw new InvalidOperationException("Quick setup fixture requires a complete offline preset.");
+            foreach (var skip in new[] { true, false })
+            {
+                visibility.Clear();
+                Put("inSetup", true);
+                Put("setupStep", 3);
+                Put("setupPackReady", false);
+                Put("lastAccount", skip ? null : new HellForgeAccountState(true, false, "verified"));
+                prefs.PlayWithoutAccountSync = false;
+                if (skip) await host.SkipSetupAccountSyncAsync();
+                else await host.TriggerSetupPrimaryActionAsync();
+                var result = host.GetSetupState();
+                check(visibility.SequenceEqual([false]) && result.PackReady && prefs.AppliedSelection == prefs.SelectionKey &&
+                    prefs.PlayWithoutAccountSync == skip, (skip ? "Skip" : "Verified import") +
+                    " applies the loadout and exits without extra setup clicks: " + result.Detail);
+            }
+        }
+        finally { Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", saved); }
+    }
+
     static async Task SetupHandoffTests(string area, Action<bool, string> check)
     {
         var a = CreateForgeRoot(Path.Combine(area, "setup-owner-a"));

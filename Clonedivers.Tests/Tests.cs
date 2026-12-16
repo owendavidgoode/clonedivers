@@ -34,6 +34,8 @@ static class TestProgram
 
     static int Main(string[] args)
     {
+        // Never scan a player's installed game during tests, including background size previews.
+        GameLocator.SteamLibraryFixture = Path.Combine(Path.GetTempPath(), "fixture-steam-" + Guid.NewGuid().ToString("N"));
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine("UNHANDLED TEST EXCEPTION: " + e.ExceptionObject); Environment.Exit(3); };
         if (args is ["--appearance-catalog-only"])
         {
@@ -77,6 +79,21 @@ static class TestProgram
             }
             finally { fixtures.Delete(recursive: true); }
             Console.WriteLine(failures == 0 ? "ALL GAMEPLAY INTEGRITY TESTS PASSED" : $"{failures} GAMEPLAY INTEGRITY TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
+        if (args is ["--launcher-ux-only"])
+        {
+            Game.IsRunningCheck = () => false;
+            HellForgeClient.DefaultCliQuiescentOverride = () => { };
+            var fixtures = Directory.CreateTempSubdirectory("clonedivers-ux-");
+            try
+            {
+                ForgeClarityTests.Run(fixtures.FullName, Check);
+                Task.Run(() => AccountSyncTests.Run(fixtures.FullName, Check)).GetAwaiter().GetResult();
+                Task.Run(() => ModeRollbackTests.Run(Path.Combine(fixtures.FullName, "switch"), Check)).GetAwaiter().GetResult();
+            }
+            finally { fixtures.Delete(recursive: true); }
+            Console.WriteLine(failures == 0 ? "ALL LAUNCHER UX TESTS PASSED" : $"{failures} LAUNCHER UX TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
         }
         if (args is ["--mode-rollback-only"])
