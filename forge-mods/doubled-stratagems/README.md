@@ -1,4 +1,4 @@
-# Doubled Stratagems 0.1.3
+# Doubled Stratagems 0.1.4
 
 D11 and D12 mission stratagem bonuses and a two-column stratagem HUD for HellForge
 SDK 20 and build 25480438. Difficulties 1-10 are untouched.
@@ -21,9 +21,9 @@ native list unchanged.
 The HUD matches its type sequence against one remembered grant per peer (eight
 peers at most) and takes the longest match, so a teammate whose shorter list is a
 prefix of yours cannot change your layout. With Ctrl held, picks stack in Column 1
-under the mission grants and the four bonuses form Column 2, flush with the bottom
-of Column 1. With Ctrl released, an active or cooling-down bonus sits at the stock
-left margin unless its paired Column-1 row is also visible. The hook moves current
+under the mission grants. Dependent grants follow the picks in Column 1.
+The four bonuses form Column 2 and align with the last pick. With Ctrl released, revealed grants, picks and bonuses stack
+continuously at the stock left margin in loadout order. The hook moves current
 widget positions only; the game owns animation endpoints, labels, icons and timers.
 
 ## Logs
@@ -35,4 +35,4 @@ native type IDs and the grant or skip reason. An unreadable count logs as -1.
 
 `build-offline.ps1 -Cli <HellForge.Cli.exe> -Zig <zig folder> -BuildRoot <dir> -Out <dir>`
 compiles the DLL, runs `tests/doubled_test.c` and writes the source ZIP.
-In-game proof for 0.1.3: static checks only.
+In-game proof for 0.1.4: played through on D12 mixed-objective and Automaton missions (two-column HUD and 12-slot `BUILD_LIST` headroom verified live).

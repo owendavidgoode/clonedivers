@@ -215,7 +215,7 @@ static bool write_entry(uintptr_t ai, unsigned n, const unsigned char* entry) {
     return !api->read(at, back, sizeof back) && !memcmp(back, entry, ENTRY_SIZE);
 }
 
-struct PoolState { bool decided, refused, done, tag_seen; unsigned tries; unsigned long long last; unsigned before; };
+struct PoolState { bool decided, refused, done, tag_seen; unsigned tries; unsigned long long last; };
 static PoolState pool;
 static unsigned long long mission_at;
 
@@ -223,7 +223,7 @@ static void PoolStep(bool mission_running) {
     if (!mission_running || !mission_at || !host()) return;
     unsigned long long now = GetTickCount64();
     if (now - mission_at < 1500) return;
-    if (pool.decided && (pool.refused || pool.done)) return;
+    if (pool.decided) return;
     if (pool.last && now - pool.last < 3000) return;
     pool.last = now;
     if (pool.tries++ > 10) { pool.decided = true; pool.refused = true; return; }
@@ -264,7 +264,6 @@ static void PoolStep(bool mission_running) {
         entry_roles(entry, rows, role);
         int kind = identify(role);
         if (kind >= 0 && kind < 3) have[kind] = true;
-        if (n == 0) continue;
     }
     if (have[0] && have[1] && have[2]) {
         pool.decided = true; pool.done = true;
@@ -291,21 +290,20 @@ static void PoolStep(bool mission_running) {
     unsigned added = 0;
     /* With an empty roster the native patrol entry joins as well. */
     if (!d.count) {
-        if (!write_entry(d.ai, next, base)) { pool.refused = true; api->log(mod, "POOL: could not write the patrol entry"); return; }
+        if (!write_entry(d.ai, next, base)) { pool.decided = pool.refused = true; api->log(mod, "POOL: could not write the patrol entry"); return; }
         next++; added++;
     }
     for (unsigned n = 0; n < 3; n++) {
         if (have[n]) continue;
         unsigned char entry[ENTRY_SIZE];
         if (!build_entry(base, squads[n], entry) || !write_entry(d.ai, next, entry)) {
-            pool.refused = true;
+            pool.decided = pool.refused = true;
             api->log(mod, "POOL: could not write the %s entry", squads[n].key);
             return;
         }
         next++; added++;
     }
-    if (api->write(d.ai + ROSTER_COUNT_RVA, &next, 4)) { pool.refused = true; api->log(mod, "POOL: could not publish the roster count"); return; }
-    pool.before = d.count;
+    if (api->write(d.ai + ROSTER_COUNT_RVA, &next, 4)) { pool.decided = pool.refused = true; api->log(mod, "POOL: could not publish the roster count"); return; }
     pool.decided = true; pool.done = true;
     api->log(mod, "POOL: roster %u -> %u entries (%u added): %s%s%s%s", d.count, next, added,
         d.count ? "patrol kept" : "patrol", have[0] ? ", stealth was there" : ", stealth",
@@ -321,7 +319,8 @@ static bool alive(uint32_t id) {
 /* Every SEAF trooper seen spawning is counted until it dies, so the wave timer
  * can hold a wave on a field the game is already carrying. Fresh spawns get a
  * grace period because a just-created soldier is not readable yet. */
-struct CensusRow { uint32_t id; ULONGLONG at; };
+static constexpr unsigned max_read_failures = 8;
+struct CensusRow { uint32_t id; ULONGLONG at; unsigned failures = 0; };
 static std::vector<CensusRow> census;
 static int census_live;
 static ULONGLONG census_at;
@@ -343,7 +342,9 @@ static int census_update(ULONGLONG now) {
     for (size_t n = 0; n < census.size(); ++n) {
         bool here = now - census[n].at <= 5000;
         if (!here) {
-            try { here = alive(census[n].id); } catch (...) {}
+            try { here = alive(census[n].id); census[n].failures = 0; }
+            catch (const ReadFailure&) { here = ++census[n].failures < max_read_failures; }
+            catch (...) {}
         }
         if (here) {
             if (kept != n) census[kept] = census[n];
@@ -396,12 +397,16 @@ static bool group_roles(const uint32_t ids[6], unsigned role[6]) {
 }
 static unsigned live = 0;
 static const unsigned max_live = 96;
-struct Tracked { Soldier soldier; unsigned squad; unsigned id; const Loadout* spec; unsigned reapplied; };
+struct Tracked {
+    Soldier soldier; unsigned squad; unsigned id; const Loadout* spec; unsigned reapplied;
+    bool unconfirmed = false;
+    unsigned failures = 0;
+};
 static std::vector<Tracked> tracked;
 extern "C" int heavy_pool_role(uint32_t id) {
     if (!pool_retired)
         for (const auto& t : tracked)
-            if (t.id == id) return t.squad == 2 ? 2 : 1;
+            if (t.id == id && !t.unconfirmed) return t.squad == 2 ? 2 : 1;
     return 0;
 }
 
@@ -520,6 +525,9 @@ static bool reconcile(Tracked& tr) {
                 return true;
             }
             HeavyBreadcrumbLeave(bc, -1);
+        } catch (const ReadFailure&) {
+            HeavyBreadcrumbLeave(bc, -1);
+            throw;
         } catch (...) {
             HeavyBreadcrumbLeave(bc, -1);
         }
@@ -734,31 +742,36 @@ static void MaintainTracked(float dt) {
     for (size_t n = 0; n < tracked.size();) {
         if (pool_retired) return;
         if (slice_frames && ((n & 3u) != bucket)) { ++n; continue; }
+        auto& t = tracked[n];
         try {
-            auto& t = tracked[n];
-            if (t.soldier.weapon == 0x587878FB76F4B9B1ull) {     /* native MG-43 gunner: nothing to maintain */
-                bool here = false;
-                try { here = alive(t.id); } catch (...) {}
-                if (here) { n++; continue; }
-                tracked.erase(tracked.begin() + n);
-                if (live) live--;
+            if (t.soldier.weapon == 0x587878FB76F4B9B1ull) {
+                auto status = presence(t.soldier.identity);
+                t.unconfirmed = status == Presence::unknown;
+                if (t.unconfirmed && ++t.failures < max_read_failures) { ++n; continue; }
+                if (status == Presence::alive) {
+                    t.failures = 0;
+                    ++n;
+                    continue;
+                }
+            } else if (reconcile(t)) {
+                maintain(t.soldier, eff_dt);
+                if (pool_retired) return;
+                t.failures = 0;
+                ++n;
                 continue;
-            }
-            if (!reconcile(t)) {
+            } else {
                 api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: tracked primary changed", t.id);
-                tracked.erase(tracked.begin() + n);
-                if (live) live--;
-                continue;
             }
-            maintain(t.soldier, eff_dt);
+        } catch (const ReadFailure& error) {
             if (pool_retired) return;
-            ++n;
+            if (++t.failures < max_read_failures) { ++n; continue; }
+            api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: %s", t.id, error.what());
         } catch (const std::exception& error) {
-            api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: %s", tracked[n].id, error.what());
-            if (pool_retired) return;
-            tracked.erase(tracked.begin() + n);
-            if (live) live--;
+            api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: %s", t.id, error.what());
         }
+        if (pool_retired) return;
+        tracked.erase(tracked.begin() + n);
+        if (live) live--;
     }
 }
 static void Tick(HfMod*, float dt, void*) {

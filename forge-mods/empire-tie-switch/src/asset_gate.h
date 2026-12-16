@@ -1,9 +1,8 @@
-/* Effective staged-patch reader, adapted from empire-lego-yoda's visual_gate.h.
- * 0.4.0: Verifies either the 5-tier EmpireDivers TIE closure (assets[]) or the 5-tier Clonedivers r26
- * Republic air wing closure (cloneAssets[]) across [0]=full, [1]=lighter, [2]=reduced1024, [3]=reduced512,
- * [4]=potato256 with cross-part tier coherence (TIE_ALL_TIERS_MASK = 0x1Fu). */
+/* Effective staged-patch reader. A single texture tier must qualify every
+ * part of one profile: Empire r66, legacy Empire, or Republic air wing. */
 #pragma once
 #include <bcrypt.h>
+#include "streamed_assets.h"
 #define TIE_TIER_COUNT 5u
 #define TIE_ALL_TIERS_MASK ((uint8_t)((1u << TIE_TIER_COUNT) - 1u))
 #define TIE_PACK_NONE   0
@@ -22,8 +21,10 @@ typedef struct Proof
 } Proof;
 
 #define ASSET_COUNT (sizeof assets / sizeof assets[0])
+#define STREAMED_COUNT (sizeof streamedAssets / sizeof streamedAssets[0])
 #define MAX_ASSET_COUNT 256u
 _Static_assert(ASSET_COUNT <= MAX_ASSET_COUNT, "empire asset closure exceeds MAX_ASSET_COUNT");
+_Static_assert(STREAMED_COUNT <= MAX_ASSET_COUNT, "streamed closure exceeds MAX_ASSET_COUNT");
 _Static_assert(CLONE_ASSET_COUNT <= MAX_ASSET_COUNT, "clones asset closure exceeds MAX_ASSET_COUNT");
 
 static Proof proofs[MAX_ASSET_COUNT];
@@ -150,10 +151,23 @@ static int CheckEwebAssets(void)
 static int ProofsUnchanged(const Asset* set, const Proof* checked, size_t count)
 {
     const wchar_t* suffixes[] = {L"", L".stream", L".gpu_resources"};
+    size_t unique[MAX_ASSET_COUNT], files = 0;
+    if (count > MAX_ASSET_COUNT) return 0;
     for (size_t i = 0; i < count; i++)
     {
         wchar_t path[1100]; BY_HANDLE_FILE_INFORMATION info;
         if (!checked[i].found) return AssetError("missing staged proof; restart required", &set[i], NULL);
+        size_t k = 0;
+        for (; k < files; ++k)
+        {
+            size_t j = unique[k];
+            if (set[j].part != set[i].part || wcscmp(checked[j].path, checked[i].path)) continue;
+            if (!SameInfo(&checked[j].info, &checked[i].info))
+                return AssetError("inconsistent staged proofs; restart required", &set[i], checked[i].path);
+            break;
+        }
+        if (k < files) continue;
+        unique[files++] = i;
         if (swprintf(path, 1100, L"%ls%ls", checked[i].path, suffixes[set[i].part]) < 0)
             return AssetError("staged payload path too long", &set[i], checked[i].path);
         HANDLE file = OpenRead(path);
@@ -209,10 +223,35 @@ static int RecordRowInSet(
     }
     return 1;
 }
+static size_t MatchedParts(Proof* found, const Asset* set, size_t count)
+{
+    uint8_t tierMask = TIE_ALL_TIERS_MASK;
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (!found[i].found) return i;
+        if (set != assets && set[i].type == 0xcd4238c6a0c69e32ull && found[i].row.d[1] && set[i].part != 1)
+        {
+            /* The stream must qualify in this same profile and tier mask. */
+            size_t j = 0;
+            for (; j < count; ++j)
+                if (set[j].part == 1 && set[j].name == set[i].name && set[j].type == set[i].type &&
+                    found[j].found && !wcscmp(found[j].path, found[i].path) &&
+                    !memcmp(&found[j].row, &found[i].row, sizeof(ArchiveRow))) break;
+            if (j == count)
+            {
+                AssetError("unverified texture stream", &set[i], found[i].path);
+                return i;
+            }
+        }
+        if (!Part(&found[i], &set[i], &tierMask)) return i;
+    }
+    return count;
+}
+
 static int ScanAssets(const wchar_t* directory)
 {
     wchar_t pattern[1100]; WIN32_FIND_DATAW entry;
-    static Proof empProofs[ASSET_COUNT];
+    static Proof empProofs[STREAMED_COUNT];
     static Proof clnProofs[CLONE_ASSET_COUNT];
     memset(proofs, 0, sizeof proofs);
     int unambiguous = 1;
@@ -242,7 +281,9 @@ static int ScanAssets(const wchar_t* directory)
             if (!ReadAt(file, 72ull+32ull*head[1]+80ull*r, &row, sizeof row)) { ok = AssetError("archive row unreadable", NULL, path); break; }
             if (unambiguous && !RecordRowInSet(ewebAssets, EWEB_COUNT, ewebProofs, &row, entry.cFileName, path, index))
                 unambiguous = 0;
-            if (!RecordRowInSet(assets, ASSET_COUNT, empProofs, &row, entry.cFileName, path, index)) { ok = 0; break; }
+            if (!RecordRowInSet(assets, ASSET_COUNT, empProofs, &row, entry.cFileName, path, index) ||
+                !RecordRowInSet(streamedAssets + ASSET_COUNT, STREAMED_COUNT - ASSET_COUNT,
+                                empProofs + ASSET_COUNT, &row, entry.cFileName, path, index)) { ok = 0; break; }
             if (!RecordRowInSet(cloneAssets, CLONE_ASSET_COUNT, clnProofs, &row, entry.cFileName, path, index)) { ok = 0; break; }
         }
         CloseHandle(file);
@@ -257,15 +298,28 @@ static int ScanAssets(const wchar_t* directory)
 
     if (empFound == ASSET_COUNT)
     {
-        uint8_t tierMask = TIE_ALL_TIERS_MASK;
-        int empOk = 1;
-        for (size_t i = 0; i < ASSET_COUNT; i++)
-            if (!Part(&empProofs[i], &assets[i], &tierMask)) { empOk = 0; break; }
-        if (empOk)
+        /* Empty streams occur in r66 full, and r57 lighter has nonempty
+         * streams. Select by all hashes with a fresh mask per profile. */
+        const Asset* set = streamedAssets;
+        size_t count = STREAMED_COUNT;
+        size_t matched = MatchedParts(empProofs, set, count);
+        if (matched != count)
         {
-            memcpy(proofs, empProofs, sizeof empProofs);
-            activeAssets = assets;
-            activeAssetCount = ASSET_COUNT;
+            char r66Error[sizeof assetError];
+            memcpy(r66Error, assetError, sizeof r66Error);
+            set = assets;
+            count = ASSET_COUNT;
+            size_t legacy = MatchedParts(empProofs, set, count);
+            /* Keep the more specific failure for mutation diagnostics. */
+            if (legacy != count && matched >= legacy)
+                memcpy(assetError, r66Error, sizeof assetError);
+            matched = legacy;
+        }
+        if (matched == count)
+        {
+            memcpy(proofs, empProofs, count * sizeof *proofs);
+            activeAssets = set;
+            activeAssetCount = count;
             g_activePack = TIE_PACK_EMPIRE;
             ewebVerified = unambiguous && CheckEwebAssets();
             assetError[0] = 0;
@@ -276,11 +330,7 @@ static int ScanAssets(const wchar_t* directory)
 
     if (clnFound == CLONE_ASSET_COUNT)
     {
-        uint8_t tierMask = TIE_ALL_TIERS_MASK;
-        int clnOk = 1;
-        for (size_t i = 0; i < CLONE_ASSET_COUNT; i++)
-            if (!Part(&clnProofs[i], &cloneAssets[i], &tierMask)) { clnOk = 0; break; }
-        if (clnOk)
+        if (MatchedParts(clnProofs, cloneAssets, CLONE_ASSET_COUNT) == CLONE_ASSET_COUNT)
         {
             memcpy(proofs, clnProofs, sizeof clnProofs);
             activeAssets = cloneAssets;

@@ -3907,6 +3907,34 @@ static void TestV050GenuineDifficulty12SlotAndGating(HfApi* api)
             "\"order\":[\"clonedivers.chaos-invasions\",\"pack.b7b312b3-d764-4c7e-a287-3ce7e6b65851\",\"pack.ef3458f5-f409-4f24-8933-05fdc10a0061\"]}";
         CHECK(cd_parse_hellforge_mods_mode(hf_reg_mods, strlen(hf_reg_mods), &det_mode) == 1 && det_mode == CD_MODE_REGULAR);
 
+        g_host_opts.active_mode = CD_MODE_REGULAR;
+        g_detected_mods_mode = CD_MODE_AUTO;
+        InterlockedExchange(&g_empire_mode_active, 0);
+        g_client_host_empire_mode = 1;
+        UpdateAirNoticeTheme();
+        CHECK(!strcmp(ChaosAirNoticeDisplayName(8), "TIE Fighter Strafing Run"));
+        g_detected_mods_mode = CD_MODE_CLONES;
+        UpdateAirNoticeTheme();
+        CHECK(EffectiveClientEmpireMode() == 1);
+        CHECK(!strcmp(ChaosAirNoticeDisplayName(0), "ARC-170 Strafing Run"));
+        CHECK(!strcmp(ChaosAirNoticeDisplayName(3), "LAAT/i Napalm Airstrike"));
+        CHECK(!strcmp(ChaosAirNoticeDisplayName(4), "LAAT/i Smoke Strike"));
+        CHECK(!strcmp(ChaosAirNoticeDisplayName(7), "LAAT/i Gas Strike"));
+        CHECK(!strcmp(ChaosAirNoticeDisplayName(8), "Vulture Droid Strafing Run"));
+        /* Empire joiner on a Clones/Regular host must follow host preload bit (0) while keeping local TIE banners. */
+        g_client_host_empire_mode = 0;
+        g_detected_mods_mode = CD_MODE_EMPIRE;
+        InterlockedExchange(&g_empire_mode_active, 1);
+        UpdateAirNoticeTheme();
+        CHECK(EffectiveClientEmpireMode() == 0);
+        CHECK(!strcmp(ChaosAirNoticeDisplayName(8), "TIE Fighter Strafing Run"));
+        InterlockedExchange(&g_empire_mode_active, 0);
+        g_client_host_empire_mode = 1;
+        g_detected_mods_mode = CD_MODE_REGULAR;
+        UpdateAirNoticeTheme();
+        CHECK(!strcmp(ChaosAirNoticeDisplayName(8), "Fighter strafing run"));
+        g_client_host_empire_mode = -1;
+        g_detected_mods_mode = CD_MODE_AUTO;
         g_host_opts = cd_host_options_defaults();
         RefreshActivePackMode(0);
         CHECK(strcmp(UltrakillTextDetour(D12_NAME_TEXT_ID, NULL, NULL, NULL), "CLONE WARS") == 0);

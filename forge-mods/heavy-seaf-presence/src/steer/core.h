@@ -401,7 +401,7 @@ struct Engine {
     struct Troop { uint32_t id, unit; bool civ, used, has_at, has_v; double at[3], t, v[3]; } troops[max_troops]{};
     struct Post { uint32_t id, unit; const Sentry* def; bool used, has_body; double next, at[3], h; } posts[max_posts]{};
     struct Player { bool ok = false, vehicle = false; uint32_t unit = 0; } me;
-    struct Mate { uint32_t unit; bool has, has_vel; double p[3], t, vel[3]; } mates[max_mates]{};
+    struct Mate { uint32_t unit, network; bool vehicle, has, has_vel; double p[3], t, vel[3]; } mates[max_mates]{};
     int nmates = 0;
     double players_next = 0, scan_next = 0, scan_last = -1, troops_next = 0, posts_next = 0, summary_next = 0;
     int last_count = -1;
@@ -463,11 +463,13 @@ struct Engine {
     }
 
     /* ---- units ---- */
-    uintptr_t unit_object(Rd& r, uint32_t id, uint8_t* head)
+    uintptr_t unit_object(Rd& r, uint32_t id, uint8_t* head, bool refresh)
     {
         using namespace layout;
         uint32_t home = (id * 2654435761u) & 4095;
-        for (uint32_t i = 0; i < 16; i++) {
+        /* A released player's old object may still carry the old ID. Check the
+         * registry generation even on a warm cache for those four bodies. */
+        for (uint32_t i = 0; !refresh && i < 16; i++) {
             UnitSlot& u = units[(home + i) & 4095];
             if (!u.obj) break;
             if (u.id != id) continue;
@@ -496,7 +498,7 @@ struct Engine {
         return obj;
     }
     /* a unit's place (and its pose, for its parts); once per update per unit */
-    bool unit_position(uint32_t id, double* p, uintptr_t* pose = nullptr)
+    bool unit_position(uint32_t id, double* p, uintptr_t* pose = nullptr, bool refresh = false)
     {
         if (id == 0 || id == 0xFFFFFFFFu) return false;
         PosSlot* slot = nullptr;
@@ -513,7 +515,7 @@ struct Engine {
         uint8_t head[144], matrix[64];
         bool ok = false;
         uintptr_t at = 0;
-        if (unit_object(r, id, head) && r.ok) {
+        if (unit_object(r, id, head, refresh) && r.ok) {
             at = (uintptr_t)le64(head, layout::un_pose);
             if (user_ptr(at) && soft_read(&host, at, matrix, 64)) {
                 double x = lef(matrix, 48), y = lef(matrix, 52), z = lef(matrix, 56);
@@ -913,16 +915,18 @@ struct Engine {
     {
         using namespace layout;
         players_next = t + 0.25;
-        me.ok = false;
         Rd r(&host);
         uintptr_t pm = r.ptr(g(players), "players"), em = r.ptr(g(entities), "entities");
         uint32_t count = r.u32(pm + 132, "player count");
         r.need(count <= 4, "player count");
         uintptr_t rows = entity_rows(em);
-        if (!r.ok || !rows || count == 0) return;
+        if (!r.ok || !rows) return;
+        if (count == 0) { me.ok = false; nmates = 0; return; }
         MapHead net;
         if (!map_head(r, em + em_network_map, 1048576, net)) return;
-        uint32_t found[max_mates];
+        me.ok = false;
+        int previous = nmates;
+        Mate next[max_mates]{};
         int nfound = 0;
         /* all four slots, wherever the players sit: an empty one holds 0x7FFF. (The u32 at +136 is not a slot count:
          * heavy_seaf_presence.cpp reads it as the local player's index, so it cannot bound this loop.) */
@@ -935,15 +939,16 @@ struct Engine {
             uint8_t row[row_size];
             if (!soft_read(&host, rows + (uintptr_t)index * row_size, row, sizeof row)) continue;
             uint32_t unit = le32(row, 12);
-            if (unit == 0 || unit == 0xFFFFFFFFu) continue;
-            if (row_local(row) && !me.ok) { me.ok = true; me.unit = unit; me.vehicle = le64(row, 0) != avatar_type; }
-            else if (nfound < max_mates) found[nfound++] = unit;
-        }
-        /* what was known of each teammate still here is kept: where he was and how he moves */
-        Mate next[max_mates]{};
-        for (int k = 0; k < nfound; k++) {
-            next[k].unit = found[k];
-            for (int j = 0; j < nmates; j++) if (mates[j].unit == found[k]) { next[k] = mates[j]; break; }
+            if (unit == 0 || unit == 0xFFFFFFFFu || le32(row, 16) != network) continue;
+            bool vehicle = le64(row, 0) != avatar_type;
+            if (row_local(row) && !me.ok) { me.ok = true; me.unit = unit; me.vehicle = vehicle; }
+            else if (nfound < max_mates) {
+                Mate& m = next[nfound++];
+                m.unit = unit; m.network = network; m.vehicle = vehicle;
+                for (int j = 0; j < previous; ++j)
+                    if (mates[j].unit == unit && mates[j].network == network && mates[j].vehicle == vehicle)
+                        { m = mates[j]; break; }
+            }
         }
         memcpy(mates, next, sizeof mates);
         nmates = nfound;
@@ -955,31 +960,34 @@ struct Engine {
         double* mine = me_pos;
         people.clear();
         *me_at = nullptr;
-        if (me.ok && unit_position(me.unit, mine)) {
+        if (me.ok && unit_position(me.unit, mine, nullptr, true)) {
             *me_at = mine;
             people.push_back(me.vehicle ? body_at(mine, 0, 3.8, 1.0, who_you, 0) : body_at(mine, body_bottom, body_top, 0, who_you, 0));
         }
         for (int k = 0; k < nmates; k++) {
             Mate& m = mates[k];
             double p[3];
-            if (!unit_position(m.unit, p)) continue;
+            if (!unit_position(m.unit, p, nullptr, true)) continue;
+            const double bottom = m.vehicle ? 0 : body_bottom;
+            const double top = m.vehicle ? 3.8 : body_top;
+            const double margin = m.vehicle ? 1.0 : 0.1;
             if (!m.has) { m.has = true; m.has_vel = false; memcpy(m.p, p, sizeof p); m.t = t; }
             else if (p[0] != m.p[0] || p[1] != m.p[1] || p[2] != m.p[2]) {
                 double dt = t - m.t;
                 if (dt > 0.004 && dt < 0.3) {
                     double v[3] = {(p[0] - m.p[0]) / dt, (p[1] - m.p[1]) / dt, (p[2] - m.p[2]) / dt};
-                    if (dot3(v, v) < 225) {
+                    if (dot3(v, v) < (m.vehicle ? 1600 : 225)) {
                         if (m.has_vel) for (int a = 0; a < 3; a++) m.vel[a] = m.vel[a] * 0.5 + v[a] * 0.5;
                         else { memcpy(m.vel, v, sizeof v); m.has_vel = true; }
-                    }
+                    } else m.has_vel = false;
                 } else m.has_vel = false;
                 memcpy(m.p, p, sizeof p);
                 m.t = t;
             } else if (t - m.t > 0.3) m.has_vel = false;
-            people.push_back(body_at(p, body_bottom, body_top, 0.1, who_mate, 0));
+            people.push_back(body_at(p, bottom, top, margin, who_mate, 0));
             if (m.has_vel && m.vel[0] * m.vel[0] + m.vel[1] * m.vel[1] > 1) {
                 double ahead[3] = {p[0] + m.vel[0] * 0.2, p[1] + m.vel[1] * 0.2, p[2] + m.vel[2] * 0.2};
-                people.push_back(body_at(ahead, body_bottom, body_top, 0.1, who_mate, 0));
+                people.push_back(body_at(ahead, bottom, top, margin, who_mate, 0));
             }
         }
     }

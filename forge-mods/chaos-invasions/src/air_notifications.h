@@ -4,6 +4,8 @@ static SRWLOCK g_air_notice_lock = SRWLOCK_INIT;
 static char g_air_notice_text[2][128];
 static ULONGLONG g_air_notice_until[2];
 static int g_air_notice_screen;
+/* 0 = regular/vanilla, 1 = Republic/Clones, 2 = Galactic Empire */
+static volatile LONG g_air_notice_theme_mode;
 typedef struct ChaosAirNoticePacket {
     uint32_t magic, epoch, sequence;
     uint16_t ttl_ms;
@@ -145,6 +147,24 @@ static const char* ChaosAirNoticeKindName(unsigned kind)
 {
     return kind < 8u ? ChaosAirProfileName((int)kind) : kind == 8u ? "Fighter strafing run" : "Orbital barrage";
 }
+static const char* ChaosAirNoticeDisplayName(unsigned kind)
+{
+    static const char* const kClonesNames[10] = {
+        "ARC-170 Strafing Run", "Y-Wing Airstrike", "Y-Wing Cluster Bomb",
+        "LAAT/i Napalm Airstrike", "LAAT/i Smoke Strike", "ARC-170 110mm Rocket Pods",
+        "Y-Wing 500kg Bomb", "LAAT/i Gas Strike", "Vulture Droid Strafing Run", "Orbital barrage"
+    };
+    static const char* const kEmpireNames[10] = {
+        "TIE Strafing Run", "TIE Airstrike", "TIE Cluster Bomb",
+        "TIE Napalm Airstrike", "TIE Smoke Strike", "TIE 110mm Rocket Pods",
+        "TIE 500kg Bomb", "TIE Dioxis Gas Strike", "TIE Fighter Strafing Run", "Orbital barrage"
+    };
+    if (kind >= 10u) return "Orbital barrage";
+    LONG theme = InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L);
+    if (theme == 2L) return kEmpireNames[kind];
+    if (theme == 1L) return kClonesNames[kind];
+    return ChaosAirNoticeKindName(kind);
+}
 static uint64_t ChaosAirNoticeHostPeer(const HfApi* api, HfMod* mod)
 {
     if (!api || !api->read || api->size < offsetof(HfApi, global) + sizeof api->global || !api->global) return 0;
@@ -198,7 +218,7 @@ static int ChaosAirNoticeReplicated(const HfApi* api, HfMod* mod, int enemy, con
         ++g_air_notice_rate_count;
         if(api->send(mod,HF_TO_ALL,&packet,sizeof packet)!=0)return 0;
     }
-    ChaosAirNotice(api,mod,enemy,name);
+    ChaosAirNotice(api,mod,enemy,ChaosAirNoticeDisplayName(kind));
     g_air_notice_current[packet.enemy]=packet.sequence;
     return 1;
 }
@@ -245,7 +265,7 @@ static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEv
     }
     if (packet.sequence <= g_air_notice_recv_sequence) return 1;
     g_air_notice_recv_sequence = packet.sequence;
-    ChaosAirNotice(api, mod, packet.enemy, ChaosAirNoticeKindName(packet.kind));
+    ChaosAirNotice(api, mod, packet.enemy, ChaosAirNoticeDisplayName(packet.kind));
     AcquireSRWLockExclusive(&g_air_notice_lock);
     g_air_notice_current[packet.enemy] = packet.sequence;
     g_air_notice_until[packet.enemy] = GetTickCount64() + packet.ttl_ms;

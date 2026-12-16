@@ -13,9 +13,11 @@ static unsigned checks;
 // Synthetic game with real RVAs, compact component arrays and a negative EM displacement.
 static uint8_t arena[56000000];
 static uintptr_t base = (uintptr_t)arena;
+static unsigned readIndex, failAt;
 static bool valid(uintptr_t at, size_t n) { return n <= sizeof arena && at-base <= sizeof arena-n; }
 static bool rd(uintptr_t at, void* out, size_t n) {
     if (!valid(at,n)) return false;
+    if (++readIndex==failAt) { memcpy(out,(void*)at,n/2); return false; }
     memcpy(out,(void*)at,n); return true;
 }
 static bool wr(uintptr_t at, const void* p, size_t n) {
@@ -201,6 +203,60 @@ static void heavies() {
         CHECK(h.e->soldiers[0].hunter && h.mask(101)==blank_mask && h.mask(102)==2 && h.e->stats.hunts==1);
     }
 }
+static void player_recycling() {
+    World w({{0,true,-10,0},{3,false,10,0}},0,rifleman,0,false,{{101,light,20,0}},101);
+    Engine& e=*w.e;
+    auto pm=le64(arena,players), row=e.entity_rows(le64(arena,entities))+3*row_size;
+    auto reg=le64(arena,exe_units);
+    auto generations=le64((uint8_t*)reg,un_generations);
+    const double* mine=nullptr;
+    auto bodies=[&]{ ++e.frame; e.people_bodies(&mine); };
+    e.find_players(); bodies();
+    CHECK(mine && e.people.size()==2);
+    put(pm+132,0u); e.find_players(); bodies();
+    CHECK(!mine && e.people.empty());
+    put(pm+132,2u);
+    put(row+16,92u); // network map still points at the recycled row
+    e.find_players(); bodies();
+    CHECK(mine && e.people.size()==1);
+    put(row+16,91u);
+    put(row,light); // remote vehicle, with the same position as the avatar
+    e.find_players(); bodies();
+    CHECK(e.people.size()==2 && e.people.back().hi[2]==3.8 && e.people.back().extra==1);
+    Soldier s{};
+    s.st.n=1; s.st.c[0].eligible=s.st.c[0].has_pos=true;
+    s.st.c[0].id=101; s.st.c[0].pos[0]=20;
+    s.st.muzzle[2]=6;
+    CHECK(e.unsafe_for(s,e.people,{})==1);
+    s.st.muzzle[2]=16;
+    CHECK(!e.unsafe_for(s,e.people,{}));
+    auto obj=le64((uint8_t*)w.objects,8*103);
+    auto pose=le64((uint8_t*)obj,un_pose);
+    e.t+=0.1; put(pose+48,12.f); bodies();
+    CHECK(e.people.size()==3 && e.mates[0].has_vel);
+    CHECK(fabs(e.people.back().at[0]-16)<0.001 && e.people.back().hi[2]==3.8 && e.people.back().extra==1);
+    put(pose+48,10.f);
+    put(generations+103,uint8_t(1)); // the old object header still matches
+    bodies(); CHECK(e.people.size()==1);
+    put(generations+103,uint8_t(0));
+    put(row,avatar_type);
+    e.t=1; e.find_players(); bodies();
+    e.t+=0.1; put(pose+48,11.f); bodies();
+    CHECK(e.people.size()==3 && e.mates[0].has_vel);
+    e.t+=0.1; put(pose+48,-10.f); bodies();
+    CHECK(e.people.size()==2 && !e.mates[0].has_vel);
+    readIndex=0; e.find_players(); bodies();
+    unsigned reads=readIndex;
+    for (unsigned i=1;i<=reads;++i) {
+        readIndex=0; failAt=i;
+        e.find_players(); bodies();
+        for (auto& b:e.people) CHECK(b.at[0]==10 || b.at[0]==-10);
+        failAt=0; e.find_players(); bodies();
+        CHECK(mine && e.people.size()==2);
+    }
+    e.leave(false);
+    CHECK(!e.me.ok && !e.nmates && e.people.empty());
+}
 int main() {
     const uint8_t r8[]={0x48,0x8D,0x80,0,0xc0,0xff,0xff}, r1[]={0x49,0x8D,0x85,0,0,0xfe,0xff};
     const uint8_t c1[]={0x8b,0xd0,0xba,0,16,0,0}, c2[]={0xf3,0,0x3d,0,16,0,0};
@@ -213,7 +269,7 @@ int main() {
     const auto mgr=base+300000, pm=base+400000, row=e.entity_rows(mgr)+4095*24;
     put(base+entities,mgr); put(base+players,pm); put(pm+132,1u); put(pm+136,1u); put(pm+936,88u);
     map(mgr+em_network_map,base+128,88,4095);
-    put(row,avatar_type); put(row+12,123u); put(row+20,1u);
+    put(row,avatar_type); put(row+12,123u); put(row+16,88u); put(row+20,1u);
     e.find_players(); CHECK(e.me.ok && e.me.unit==123 && !e.me.vehicle);
     put(base+132,4096u); e.find_players(); CHECK(!e.me.ok);
     const auto tg=base+1000,bh=base+2000,pc=base+3000,rec=base+4000,per=base+5000,rows=base+16000;
@@ -302,5 +358,6 @@ int main() {
     CHECK(!e.any_live()); // foreign simulation owner
     coop();
     heavies();
+    player_recycling();
     printf("PASS %u steering checks\n",checks);
 }

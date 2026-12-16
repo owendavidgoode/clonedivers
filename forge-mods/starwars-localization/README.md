@@ -1,4 +1,4 @@
-# Star Wars Localization Bridge 0.2.19
+# Star Wars Localization Bridge 0.2.20
 
 Per-player runtime localization bridge `clonedivers.starwars-localization` (`gameplay: false`,
 `coop: per-player`, SDK 16-20, build `25480438`) for Clonedivers, Commandos and EmpireDivers.
@@ -10,11 +10,9 @@ It installs no hooks in Regular Helldivers 2.
    memory when HellForge's generated `forge-credits` patch stages last in `9ba626afa44a3aa3`. Every
    Forge Credits string and `WARBOND LOCKED` (`0xF8AD8A16`) is left to HellForge.
 2. **Counterpart citations.** Adds `(Replaces <Vanilla Name>)` or `[Vanilla: <Vanilla Name>]` to
-   renamed weapons, boosters, vehicles and stratagems. A description never cites a name that its own
-   table already shows as the title: 0.2.19 drops 12 such citations per mode, for example
-   `(Replaces Nuke)` under the title `Nuke`. Citations of renamed counterparts are unchanged (56 in
-   Empire, 20 in Clones). The supported-build audit maps 301 of 337 named SDK entries; this is not
-   complete catalogue or in-game UI coverage.
+   renamed weapons, boosters, vehicles and stratagems. The FRV model codes and names
+   are separate strings. Empire uses TX-225 variants and Clones uses TX-130 variants.
+   Both sets of descriptions retain the original vehicle name for reference.
 3. **Overloaded Gonk Droid.** Names the mission `NUX-223 Hellbomb` in both packs
    (`0x0772BEDB`, `0xEDC80AFC`, `0xEF0D2866`), updates the non-voiced call-in prompts and appends
    `[Vanilla: NUX-223 Hellbomb]` to its descriptions.
@@ -48,4 +46,4 @@ Optional read-only inputs for the test: `SW_LOC_CLONES_TEXT` (a Clones `TEXT` pa
 `SW_LOC_CLONES_EXPORT`, `SW_LOC_CLONES_OLD_EXPORT` and `SW_LOC_EMPIRE_EXPORT` (full launcher
 exports). The tests read them without installing anything.
 
-Proof for 0.2.19: offline tests only. In-game subtitle and UI acceptance is separate.
+In-game subtitle and UI acceptance is separate from the offline tests.

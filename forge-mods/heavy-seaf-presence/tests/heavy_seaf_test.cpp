@@ -2605,6 +2605,14 @@ int main(int argc, char** argv)
     CHECK(OptionsConstant() == 0 && OptionsSupportSquads() == 1 && OptionsExtraSquads() == 2 && OptionsSquadsPerWave() == 2,
           "heavySeaf=heavy sets support=1, extra=2 while keeping constant=0!");
 
+    CHECK(OptionsTankHunters() == 1 && g_bridge_vals[2] == 1, "support enables targeting without a menu");
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"standard\"}", t0 + 10000000ULL), "standard preset");
+    OptionsMenuPoll(1.5f);
+    CHECK(!OptionsTankHunters() && !g_bridge_vals[2], "standard resets automatic targeting");
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"constant\"}", t0 + 20000000ULL), "constant preset");
+    OptionsMenuPoll(1.5f);
+    CHECK(OptionsTankHunters() && g_bridge_vals[2], "constant enables targeting");
+
     /* Live in-game MODS page edit via HeavySeafMenu.values with newer mtime (t0 + 40s) */
     CHECK(write_file_mtime(g_bridge_path, "constant=0\nsupport_squads=0\ntank_hunters=0\ninterval_seconds=180\nsquads_per_wave=3\n", t0 + 400000000ULL),
           "write newer session bridge edit");
@@ -2624,6 +2632,8 @@ int main(int argc, char** argv)
     CHECK(OptionsConstant() == 1 && OptionsSupportSquads() == 1 && OptionsSquadsPerWave() == 1 && OptionsWaveIntervalMs() == 90000,
           "newer Launcher Apply enables constant mode");
 
+    CHECK(!OptionsTankHunters() && !g_bridge_vals[2], "session targeting opt-out survives newer launcher preset");
+
     /* Verify Clone Wars Grand Army preset ("heavySeaf":"clone-wars") -> 1-slot native 116u squads (support=0), 24s cadence, ceiling clamped <= 48, extra_squads=0 (SquadStep=0) */
     CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"fasterCorpseCleanup\":true,\"seafWaveCeiling\":200}", t0 + 900000000ULL),
           "write clone-wars host options");
@@ -2632,6 +2642,18 @@ int main(int argc, char** argv)
           OptionsSquadsPerWave() == 2 && OptionsWaveIntervalMs() == 24000 &&
           OptionsWaveCeiling() == 48 && OptionsExtraSquads() == 0 && SquadStep() == 0,
           "clone-wars preset configures 24s 2-squad native 116u Clone Trooper drops with GwNav-safe ceiling=48 and extra_squads=0");
+    {
+        unsigned saved_mask = g_session_edit_mask;
+        g_session_edit_mask = 0u;
+        CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"fasterCorpseCleanup\":true,\"seafWaveCeiling\":200}", t0 + 910000000ULL),
+              "reload clone-wars without session opt-out");
+        OptionsMenuPoll(1.5f);
+        CHECK(OptionsTankHunters() == 1 && g_bridge_vals[2] == 1,
+              "clone-wars enables Tank Hunter heavy targeting by default for native 116u Tank Hunter drops");
+        g_session_edit_mask = saved_mask;
+        g_tank_hunters = 0;
+        BridgeWrite();
+    }
 
     /* Verify HeavyHasEntityHeadroom (<1,024 GwNav::Bot governor: <= 510 walking AI & <= 590 live EM) fails closed on read errors */
     memset(g_factory_obj + 0xF32F18u, 0, 2048u * 24u);
@@ -3904,6 +3926,7 @@ int main(int argc, char** argv)
         CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"standard\",\"chaosIntensity\":\"standard\",\"heavySeaf\":\"standard\",\"fasterCorpseCleanup\":true}", MenuNowFileTime100ns() + 400000000ULL),
               "write standard host options for LAAT isolation tests");
         OptionsMenuPoll(1.5f);
+        CHECK(OptionsTankHunters() && g_bridge_vals[2], "explicit targeting survives standard preset");
 
         /* Enter mission as host -> lowers armor on 116 & 1401 ONLY; leaves Extraction & Vehicle records untouched */
         g_mock_state = HF_STATE_MISSION;
@@ -5475,6 +5498,22 @@ int main(int argc, char** argv)
     OnChange(&g_callback[5],1,&smart_value,NULL,NULL,0,0);
     CHECK(OptionsSmarterSeaf(), "UMM switches steering back on");
     CHECK(!mock_delivery_ready && WaveCallTypeFor(1)==116u, "unready bundled delivery uses native fallback");
+
+    /* Startup derives tank_hunters from the launcher preset; in-session toggles survive preset reloads. */
+    const uint64_t restart = MenuNowFileTime100ns() + 1000000000ULL;
+    g_mock_role = HF_SESSION_SOLO;
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"standard\"}", restart), "standard on restart");
+    OptionsMenuStart(&api, fake_mod);
+    CHECK(!OptionsTankHunters() && !g_bridge_vals[2] && !OptionsConstant(), "standard startup defaults targeting off");
+    umm_value tank_on = Bool(1);
+    OnChange(&g_callback[2], 1, &tank_on, NULL, NULL, 0, 0);
+    CHECK(OptionsTankHunters() && g_bridge_vals[2], "in-session UMM targeting opt-in");
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"standard\"}", restart + 20000000ULL), "preset reload during session");
+    LoadHostOptions(1);
+    CHECK(OptionsTankHunters() && g_bridge_vals[2], "in-session targeting survives live preset reload");
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"clone-wars\"}", restart + 40000000ULL), "clone-wars on restart");
+    OptionsMenuStart(&api, fake_mod);
+    CHECK(OptionsTankHunters() && g_bridge_vals[2], "clone-wars startup enables default targeting");
 
     /* 5. Session end stops worker flag */
     if (g_session_end_cb) g_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);

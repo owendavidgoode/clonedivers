@@ -1,4 +1,4 @@
-Heavy SEAF Presence 1.2.0-clonedivers.38
+Heavy SEAF Presence 1.2.0-clonedivers.39
 
 HellForge port for build **25480438**. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 
@@ -48,7 +48,7 @@ Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside 
 
 ## Smarter SEAF
 
-The host or solo game runs native perception steering by default (`smarter_seaf=1`). Standalone Smarter SEAF, including the Lua version, must stay disabled: two steering loops must not run on the same soldiers. The integrated policy follows chef.smarter-seaf 1.1.0. It checks friendly lines of fire (every Helldiver in the squad, sentries, other SEAF and civilians), armor and nearby pings. The separate Tank Hunter toggle (`tank_hunters=0` by default) gives heavy armor priority even with the general policy disabled.
+The host or solo game runs native perception steering by default (`smarter_seaf=1`). Standalone Smarter SEAF, including the Lua version, must stay disabled: two steering loops must not run on the same soldiers. The integrated policy follows chef.smarter-seaf 1.1.0. It checks friendly lines of fire (every Helldiver in the squad, sentries, other SEAF and civilians), armor and nearby pings. Host presets enable Tank Hunter targeting when support squads are enabled. An explicit menu choice persists for the session, even after a preset reload. Without host options, the INI default is off.
 
 ## Enable
 

@@ -142,6 +142,41 @@ static size_t BodyLengthWithoutVanillaTag(const char* s) {
     return len;
 }
 
+/* These English tables use named # tokens. Percentage prose and timed
+ * subtitles are common, but printf arguments and positional fields are not. */
+static int HasFormatArgument(const char* s) {
+    for (; *s; ++s) {
+        const char* p = s + 1;
+        if (*s == '{' && isdigit((unsigned char)*p)) {
+            p += strspn(p, "0123456789");
+            if (*p == '}') return 1;
+        }
+        if (*s != '%') continue;
+        if (*p == '%') { ++s; continue; }
+        p += strspn(p, "-+#0.123456789*$hljztL");
+        if (*p && strchr("diuoxXfFeEgGaAcspn", *p)) return 1;
+    }
+    return 0;
+}
+
+static int HasFactionLeakEx(const char* s, int strict_curated) {
+    static const char* terms[] = {"helldiver", "super earth", "automaton", "terminid", "illuminate", "federation", "light of democracy"};
+    size_t count = strict_curated ? (sizeof terms / sizeof *terms) : 5u;
+    size_t end = BodyLengthWithoutVanillaTag(s);
+    for (size_t i = 0; i < end; ++i) {
+        if (i && isalnum((unsigned char)s[i-1])) continue;
+        for (size_t j = 0; j < count; ++j) {
+            size_t n = strlen(terms[j]);
+            if (i+n > end || _strnicmp(s+i, terms[j], n)) continue;
+            if (i+n < end && tolower((unsigned char)s[i+n]) == 's') ++n;
+            if (i+n == end || !isalnum((unsigned char)s[i+n])) return 1;
+        }
+    }
+    return 0;
+}
+
+static int HasFactionLeak(const char* s) { return HasFactionLeakEx(s, 1); }
+
 static int HasStandaloneSeafLeak(const char* s) {
     if (s == NULL) return 0;
     size_t limit = BodyLengthWithoutVanillaTag(s);
@@ -198,7 +233,38 @@ static void TestFilenameParsing(void) {
     CHECK(SwLocParsePatchFilename("otherhash.patch_0") == -1, "other archive rejected");
 }
 
-static void TestFrvCounterparts(const SwLocTable* tbl) {
+static void TestFrvCounterparts(const SwLocTable* tbl, int empire) {
+    /* The model code, picker and interaction prompt are distinct TEXT keys. */
+    const KvPair titles[] = {
+        { 0x425BAB6Au, empire ? "TX-225" : "TX-130" },
+        { 0xA92C6437u, empire ? "TX-225" : "TX-130" },
+        { 0xBFE31AB7u, empire ? "TX-225" : "TX-130" },
+        { 0x0BBA93E8u, empire ? "ASSAULT TANK" : "GUNNER TANK" },
+        { 0x79ADF0ABu, empire ? "ASSAULT TANK" : "GUNNER TANK" },
+        { 0x7EA8A210u, empire ? "ASSAULT TANK" : "GUNNER TANK" },
+        { 0xEB49FBC1u, empire ? "CARGO TANK" : "SUPPLY TANK" },
+        { 0xE2EB2F93u, empire ? "Cargo Tank" : "Supply Tank" },
+        { 0x2FAC2673u, "FLAME TANK" }, { 0xF3DC6DF1u, "Flame Tank" },
+        { 0x5C08ACECu, "HEAVY WALKER" }, { 0x0AF4407Cu, "Heavy Walker" },
+        { 0xA5BA4702u, empire ? "AT-ST" : "AT-TE" },
+        { 0x2904703Au, empire ? "TIE DIOXIS GAS STRIKE" : "LAAT/i GAS STRIKE" },
+        { 0x6E1A76ABu, empire ? "TIE DIOXIS GAS STRIKE" : "LAAT/i GAS STRIKE" },
+        { 0xC0E55784u, empire ? "TIE STRAFE" : "ARC-170 STRAFE" },
+        { 0x06727790u, empire ? "Rebel Drop Detected" : "Droid Drop Detected" },
+        { 0xA45A33A5u, empire ? "Imperial Command" : "Republic Command" },
+    };
+    for (size_t i = 0; i < sizeof titles / sizeof titles[0]; i++) {
+        const char* text = SwLocLookup(tbl, titles[i].id);
+        CHECK(text && !strcmp(text, titles[i].text), titles[i].text);
+    }
+    const uint32_t uncited[] = {
+        0x08B20119u, 0x134400AFu, 0x17B118A4u, 0x29404B7Du, 0x471EACF0u,
+        0x9DD4641Bu, 0xA411751Du, 0xCCF2822Au, 0xE6BF383Fu, 0xF5796C70u
+    };
+    for (size_t i = 0; i < sizeof uncited / sizeof uncited[0]; i++) {
+        const char* text = SwLocLookup(tbl, uncited[i]);
+        CHECK(text && !strstr(text, "(Replaces ") && !strstr(text, "[Vanilla: "), "unchanged utility");
+    }
     /* Build25480438 SDK20 distinguishes the Gunner, Supply and Incinerator FRVs. */
     const KvPair expected[] = {
         { 0x07C64326u, "(Replaces M-102 Gunner FRV)" },
@@ -270,8 +336,8 @@ static void TestCaptionMarkers(void) {
             ++entries;
             segments += n;
         }
-        CHECK(entries == (empire ? 41 : 21), "timed dialogue entry coverage");
-        CHECK(segments == (empire ? 75 : 27), "complete caption segment coverage");
+        CHECK(entries == (empire ? 95 : 76), "timed dialogue entry coverage");
+        CHECK(segments == (empire ? 138 : 91), "complete caption segment coverage");
     }
 }
 
@@ -280,8 +346,11 @@ static uint32_t CountCitations(const SwCuratedOverride* rows, uint32_t count, co
     uint32_t citations = 0u;
     for (uint32_t i = 0; i < count; i++) {
         const char* cite = strstr(rows[i].text, " (Replaces ");
-        const char* end = cite ? strchr(cite, ')') : NULL;
-        if (end == NULL) continue;
+        if (!cite) cite = strstr(rows[i].text, " [Vanilla: ");
+        if (!cite) continue;
+        const char* end = strrchr(cite, cite[1] == '(' ? ')' : ']');
+        CHECK(end && end > cite + 11, "complete counterpart tag");
+        if (!end) continue;
         citations++;
         cite += 11;
         for (uint32_t j = 0; j < count; j++) {
@@ -292,9 +361,15 @@ static uint32_t CountCitations(const SwCuratedOverride* rows, uint32_t count, co
 }
 
 static void TestCuratedTablesInvariants(void) {
-    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 56u,
+    CHECK(HasFormatArgument("%s") && HasFormatArgument("%d") && HasFormatArgument("%u")
+          && HasFormatArgument("%.1f") && HasFormatArgument("{0}"), "format argument controls");
+    CHECK(!HasFormatArgument("{0.00->3.51}#V_ONE% less, 1.2% survival, 100%%"), "literal percentage and cue times");
+    CHECK(HasFactionLeak("AUTOMATONS!") && HasFactionLeak("Super Earth") &&
+          HasFactionLeak("Federation") && HasFactionLeak("the light of Democracy") &&
+          !HasFactionLeak("Flag (Replaces Super Earth Flag)"), "faction and counterpart controls");
+    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 54u,
         "Empire keeps every citation of a renamed counterpart");
-    CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 20u,
+    CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 18u,
         "Clones keeps every citation of a renamed counterpart");
     CHECK(SW_EMPIRE_CURATED_COUNT >= 100u, "Empire curated table covers DSS, TIE, E-Web, boosters, and Hellbombs");
     CHECK(SW_CLONES_CURATED_COUNT >= 20u, "Clones curated table covers Gonk Droid Hellbomb, boosters, walkers, and FRV");
@@ -307,6 +382,10 @@ static void TestCuratedTablesInvariants(void) {
         CHECK(kSwEmpireCuratedOverrides[i].id != SW_LOC_WARBOND_LOCKED_ID, "Empire curated never touches WARBOND LOCKED");
         CHECK(!SwLocContainsCI(kSwEmpireCuratedOverrides[i].text, "forge credit"), "Empire curated never touches Forge Credits");
         CHECK(!HasStandaloneSeafLeak(kSwEmpireCuratedOverrides[i].text), "Empire curated has 0 SEAF leaks");
+        CHECK(*kSwEmpireCuratedOverrides[i].text || kSwEmpireCuratedOverrides[i].id == SW_LOC_INTRO_ID,
+              "only the verified intro may suppress Empire text");
+        CHECK(!HasFactionLeak(kSwEmpireCuratedOverrides[i].text), "Empire curated faction names");
+        CHECK(!HasFormatArgument(kSwEmpireCuratedOverrides[i].text), "Empire curated format arguments");
         CHECK(!HasStandaloneDssLeak(kSwEmpireCuratedOverrides[i].text), "Empire curated has 0 DSS / Democracy Space Station leaks");
     }
 
@@ -318,6 +397,10 @@ static void TestCuratedTablesInvariants(void) {
         CHECK(kSwClonesCuratedOverrides[i].id != SW_LOC_WARBOND_LOCKED_ID, "Clones curated never touches WARBOND LOCKED");
         CHECK(!SwLocContainsCI(kSwClonesCuratedOverrides[i].text, "forge credit"), "Clones curated never touches Forge Credits");
         CHECK(!HasStandaloneSeafLeak(kSwClonesCuratedOverrides[i].text), "Clones curated has 0 SEAF leaks");
+        CHECK(*kSwClonesCuratedOverrides[i].text || kSwClonesCuratedOverrides[i].id == SW_LOC_INTRO_ID,
+              "only the verified intro may suppress Clones text");
+        CHECK(!HasFactionLeak(kSwClonesCuratedOverrides[i].text), "Clones curated faction names");
+        CHECK(!HasFormatArgument(kSwClonesCuratedOverrides[i].text), "Clones curated format arguments");
     }
 }
 
@@ -500,7 +583,8 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
         {0x1C7F8AEBu, 1, "{0.00->0.56}Commander.{1.19->2.37}Hail Imperial order."},
         {0x231970D9u, 1, "{0.01->3.14}Price of Imperial order! Keep the change!"},
         {0x261E3F03u, 1, "{0.00->1.53}All in good fun, eh, Commander?"},
-        {0x2E5068ADu, 1, "{0.28->2.91}By the Emperor, a Commander!"},
+        {0x1A4FEBBDu, 2, "{0.06->3.05}By the Emperor, here we go again..."},
+        {0x2E5068ADu, 2, "{0.28->2.91}By the Emperor, a Commander!"},
         {0x69288F98u, 1, "{0.00->1.95}All in good fun, eh, Commander?"},
         {0x77FD28A1u, 1, "{0.00->3.11}What the--?! They took out a Commander!"},
         {0x961EC6D6u, 1, "{0.00->1.70}Great shot, Commander!"},
@@ -535,7 +619,10 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
     };
     for (size_t i = 0; i < sizeof lines / sizeof lines[0]; ++i) {
         const char* text = SwLocLookup(table, lines[i].id);
-        if (lines[i].empire == empire) {
+        if (lines[i].empire == 2) {
+            const char* want = empire ? lines[i].caption : (lines[i].id == 0x1A4FEBBDu ? "{0.06->3.05}Stars above, here we go again..." : "{0.28->2.91}Stars above - a Clone Trooper!");
+            CHECK(text && !strcmp(text, want), "both modes replace Sweet Liberty / Democracy Above exclamations");
+        } else if (lines[i].empire == empire) {
             CHECK(text && !strcmp(text, lines[i].caption), "complete current speech caption and markers");
         } else {
             CHECK(!text, "other mode keeps its own dialogue");
@@ -570,9 +657,9 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     const char* repeater = SwLocLookup(&tbl, 0x7B142870u);
     CHECK(repeater && strstr(repeater, "DC-15LE Heavy Repeater") &&
           strstr(repeater, "(Replaces MG-206 Heavy Machine Gun)"), "MG-206 description");
-    TestFrvCounterparts(&tbl);
+    TestFrvCounterparts(&tbl, rep.mode == SW_LOC_MODE_EMPIRE);
     CHECK(SwLocLookup(&tbl, 0x86864072u) != NULL &&
-          strcmp(SwLocLookup(&tbl, 0x86864072u), "The blinding beacon that bathes the stars in the light of Democracy. The patriotic paradise for citizens who truly serve their Federation. And the utopian future awaiting the entire galaxy.") == 0,
+          strcmp(SwLocLookup(&tbl, 0x86864072u), "Coruscant is the capital of the Galactic Republic. Senators from thousands of worlds gather here, beneath the spires of the Jedi Temple.") == 0,
           "Clones selected text for 86864072");
     CHECK(SwLocLookup(&tbl, 0x06AA6D46u) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x06AA6D46u), "A mounted flashlight that lights up your target while aiming.") == 0,
@@ -593,8 +680,8 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     const char* level = SwLocLookup(&tbl, 0x8D7B8ABCu);
     const char* cooldown = SwLocLookup(&tbl, 0xBF0A3EA6u);
     CHECK(level && !strcmp(level, "INVASION LEVEL"), "No unbound #LEVEL in the invasion panel");
-    CHECK(cooldown && strstr(cooldown, "DSS") && strstr(cooldown, "-35%") && !strchr(cooldown, '#'),
-        "Preserve the native DSS cooldown in Clones without #AMOUNT");
+    CHECK(cooldown && strstr(cooldown, "Republic Fleet") && strstr(cooldown, "AT-TE Walker") && strstr(cooldown, "-35%") && !strchr(cooldown, '#'),
+        "Preserve the Fleet cooldown in Clones without #AMOUNT");
     CHECK(SwLocLookup(&tbl, 0x4A6BFA7Du) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x4A6BFA7Du), "ENEMY RESISTANCE") == 0,
         "Clones resistance label has no unbound grade/percent placeholders");
@@ -706,9 +793,9 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(artillery && strstr(artillery, "Imperial artillery") &&
           strstr(artillery, "(Replaces SEAF Artillery)"), "Empire type 28 description");
     CHECK(!SwLocLookup(&tbl, 0xC43FFCDFu), "Clones designation stays out of Empire");
-    TestFrvCounterparts(&tbl);
+    TestFrvCounterparts(&tbl, rep.mode == SW_LOC_MODE_EMPIRE);
     CHECK(SwLocLookup(&tbl, 0x86864072u) != NULL &&
-          strcmp(SwLocLookup(&tbl, 0x86864072u), "The blinding beacon that bathes the stars in the light of Democracy. The patriotic paradise for citizens who truly serve their Federation. And the utopian future awaiting the entire galaxy.") == 0,
+          strcmp(SwLocLookup(&tbl, 0x86864072u), "Coruscant, known as Imperial Center, is the capital of the Galactic Empire. From the Imperial Palace, the Emperor rules over a city that spans the planet.") == 0,
           "Empire selected text for 86864072");
     CHECK(SwLocLookup(&tbl, 0x06AA6D46u) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x06AA6D46u), "A mounted flashlight that lights up your target while aiming.") == 0,
@@ -776,7 +863,8 @@ static void AuditRealPackArchive(const char* label, const char* path, SwLocMode 
     memset(&set, 0, sizeof set);
     int rc = SwLocReadAllUsTextsFromPatch(path, &set);
     if (rc != 1) {
-        CHECK(!getenv("SW_LOC_CLONES_TEXT"), "explicit Clones archive must be readable");
+        CHECK(expected_mode == SW_LOC_MODE_CLONES && !getenv("SW_LOC_CLONES_TEXT"),
+              "explicit archive must be readable");
         printf("INFO: skipped optional real archive %s (rc=%d)\n", label, rc);
         return;
     }
@@ -793,6 +881,8 @@ static void AuditRealPackArchive(const char* label, const char* path, SwLocMode 
         total_strings += v->count;
         for (uint32_t i = 0; i < v->count; i++) {
             const char* s = (const char*)(v->blob + v->offsets[i]);
+            CHECK(!HasFormatArgument(s), "unexpected English TEXT format argument");
+            CHECK(!HasFactionLeakEx(s, 0), "unexpected English TEXT faction name");
             if (HasStandaloneSeafLeak(s)) {
                 seaf_leaks++;
             }
@@ -990,6 +1080,9 @@ int main(int argc, char** argv) {
         "D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\full\\9ba626afa44a3aa3.patch_38",
         SW_LOC_MODE_CLONES,
         "Republic Artillery: Explosive");
+    const char* empire = getenv("SW_LOC_EMPIRE_TEXT");
+    if (empire && *empire)
+        AuditRealPackArchive("empire", empire, SW_LOC_MODE_EMPIRE, "Imperial Artillery: Explosive");
     if (g_failed != 0) {
         fprintf(stderr, "FAILED %d / %d checks\n", g_failed, g_checks);
         return 1;
