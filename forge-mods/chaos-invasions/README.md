@@ -1,4 +1,4 @@
-# Chaos Invasions 0.5.92
+# Chaos Invasions 0.5.93
 
 ## Verified same-mission owned-alias DestroyEntity retirement
 

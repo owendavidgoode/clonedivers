@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r25" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8306887 &&
-            SquadFingerprint.Compute(catalog) == "r25-3420",
-            "the r25 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r25-3420");
+        check(catalog.Id == "build25480438-r25" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8306886 &&
+            SquadFingerprint.Compute(catalog) == "r25-4e1d",
+            "the r25 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r25-4e1d");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)) &&
@@ -64,9 +64,9 @@ internal static class GameplayInstallTests
             atst.ContentHash == "72a3ae93b8a60586912fa7a2bebcab2c80c9b42a8f7b5aea2da97c0165278420" &&
             atst.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-atst-writer-0.2.11.zip",
             "Empire AT-ST Film-Scale Leaf Writer is optional with the exact 0.2.11 articulation SDK-20 release pins");
-        check(tieSwitch.Name == "Star Wars Per-Attack Air Wing (TIE & Republic)" && tieSwitch.Version == "0.4.6" && tieSwitch.Bytes == 48735 &&
-            tieSwitch.Sha256 == "33462252b5379027bee65a4db6b717be5b4b9a409ac66b6f3a44f942eed7d2ba" &&
-            tieSwitch.ContentHash == "59f51e534d390f26e151600a049c47780b78b676eb2e35d14155123183e5ad0c" &&
+        check(tieSwitch.Name == "Star Wars Per-Attack Air Wing (TIE & Republic)" && tieSwitch.Version == "0.4.6" && tieSwitch.Bytes == 48734 &&
+            tieSwitch.Sha256 == "627b87203618364eb1c4df7464a06938ed55ce5c498bed354d28eeb8d3720f62" &&
+            tieSwitch.ContentHash == "df89939908862e676a71c421d43998475a438de81682d833b5e465c8507eefae" &&
             tieSwitch.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/empire-tie-switch-0.4.6.zip" &&
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.EmpireTieSwitch) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.EmpireTieSwitch),
@@ -95,8 +95,8 @@ internal static class GameplayInstallTests
             !swLoc.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Star Wars Localization Bridge is optional with the exact 0.2.20 SEAF leak elimination and Republic air label pins");
         check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.93" && chaos.Bytes == 305905 &&
-            chaos.Sha256 == "898ec05d042753ac1d03c26f8839fd7c1040c12158a77cf30f35beb6cc85189a" &&
-            chaos.ContentHash == "9c82c4a8d449bf9ed953ffba713c237ce359af161025c655adb932c69962d6a7" &&
+            chaos.Sha256 == "25edfc9bb5d88efdf18d64fa71bd30727fbea7011bcf744285d2555d9f89707a" &&
+            chaos.ContentHash == "4de0ac16b129ad6ca22cff2f12cecd7c2789c7aee1a609d9a33235b4aeae443f" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/chaos-invasions-0.5.93.zip",
             "Chaos Invasions is optional with the exact 0.5.93 localized air banner and host preload authority pins");
         check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.1.4" && doubled.Bytes == 24880 &&

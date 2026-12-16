@@ -160,10 +160,10 @@
       "Id": "clonedivers.empire-tie-switch",
       "Name": "Star Wars Per-Attack Air Wing (TIE & Republic)",
       "Version": "0.4.6",
-      "ArchiveSha256": "33462252b5379027bee65a4db6b717be5b4b9a409ac66b6f3a44f942eed7d2ba",
+      "ArchiveSha256": "627b87203618364eb1c4df7464a06938ed55ce5c498bed354d28eeb8d3720f62",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/empire-tie-switch-0.4.6.zip",
       "License": "Project-owned client-only SDK-20 code mod (0.4.6 SRWLOCK + atomic armed/lastPackage sync, zero worker-thread HF API calls in Spawn(), dedicated +1 RefcountedPackageSystem residency with multi-mission re-verification & pinned game.dll+0x12FE4E0 unload release, unconditional StateChange beacon/BCrypt cleanup, main-thread deferred hf->set_status + per-attack Republic ARC-170 / BTL-B Y-Wing / LAAT/i Gunship & Imperial TIE Fighter / TIE Bomber switching across Clones r28/r29 & Empire r57/r58 5-tier closures); gameplay false, coop per-player",
-      "NativeContentHash": "59f51e534d390f26e151600a049c47780b78b676eb2e35d14155123183e5ad0c",
+      "NativeContentHash": "df89939908862e676a71c421d43998475a438de81682d833b5e465c8507eefae",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Verify streamed r66/r67 TIE textures and deduplicate runtime proof checks across Empire and Republic wings (0.4.6, gameplay false, per-player)"
@@ -220,10 +220,10 @@
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
       "Version": "0.5.93",
-      "ArchiveSha256": "898ec05d042753ac1d03c26f8839fd7c1040c12158a77cf30f35beb6cc85189a",
+      "ArchiveSha256": "25edfc9bb5d88efdf18d64fa71bd30727fbea7011bcf744285d2555d9f89707a",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/chaos-invasions-0.5.93.zip",
       "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.93, gameplay true)",
-      "NativeContentHash": "9c82c4a8d449bf9ed953ffba713c237ce359af161025c655adb932c69962d6a7",
+      "NativeContentHash": "4de0ac16b129ad6ca22cff2f12cecd7c2789c7aee1a609d9a33235b4aeae443f",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Localize STRATAGEM INBOUND air banners for Empire TIE and Republic LAAT/i, ARC-170, and Y-Wing sorties (0.5.93, gameplay true)"
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,306,887 B, r25-3420). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,306,886 B, r25-4e1d). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

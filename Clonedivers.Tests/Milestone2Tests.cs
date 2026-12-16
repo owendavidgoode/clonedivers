@@ -549,7 +549,7 @@ internal static class Milestone2Tests
             HellForgePreset.ChaosInvasions, "local.heavy-seaf-presence", HellForgePreset.DoubledStratagems
         };
         check(changedR25.Count == 6 && r25.Artifacts.Count == 19 && r25.Order.SequenceEqual(r24.Order) &&
-              SquadFingerprint.Compute(r25) == "r25-3420" &&
+              SquadFingerprint.Compute(r25) == "r25-4e1d" &&
               !r25.Artifacts.Any(a => a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
               r24.Artifacts.All(old =>
               {
@@ -560,7 +560,7 @@ internal static class Milestone2Tests
                         current.Url.StartsWith("https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/", StringComparison.Ordinal)
                       : current == old;
               }),
-              "forge-gameplay-build25480438-r25.json updates six 2.5.1 components on forge-mods-2026-12-16-r25, preserves the other thirteen rows and order, and computes r25-3420");
+              "forge-gameplay-build25480438-r25.json updates six 2.5.1 components on forge-mods-2026-12-16-r25, preserves the other thirteen rows and order, and computes r25-4e1d");
 
         // Verify all 13 updated/new code-mod manifests match r24 IDs, versions, and co-op/gameplay flags
         var expectedMods = new (string Resource, string Id, bool ExpectedGameplay, bool ExpectedOptional)[]
