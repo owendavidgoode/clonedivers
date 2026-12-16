@@ -69,15 +69,16 @@ class ShellPins(unittest.TestCase):
                     ("", main), (".stream", (0, hashlib.sha256(b"").hexdigest())),
                     (".gpu_resources", content.SHELL_GPU))}
                 owners = {k: (None, name) for k in pins}
-                for tier in (*cases[0], *cases[1], "unknown", None):
-                    if tier in tiers:
-                        content.shell_selection(files, owners, "r66", tier)
-                        self.assertTrue(content.check_effects(assets | pins, True, "test-r66", tier))
-                    else:
-                        with self.assertRaises(ValueError):
-                            content.shell_selection(files, owners, "r66", tier)
-                        with self.assertRaises(ValueError):
-                            content.check_effects(assets | pins, True, "test-r66", tier)
+                for rev in ("r66", "r67"):
+                    for tier in (*cases[0], *cases[1], "unknown", None):
+                        if tier in tiers:
+                            content.shell_selection(files, owners, rev, tier)
+                            self.assertTrue(content.check_effects(assets | pins, True, "test-" + rev, tier))
+                        else:
+                            with self.assertRaises(ValueError):
+                                content.shell_selection(files, owners, rev, tier)
+                            with self.assertRaises(ValueError):
+                                content.check_effects(assets | pins, True, "test-" + rev, tier)
 
     def test_r64_preserves_r60_effects(self):
         with patch.object(content.V, "sha256_bytes", side_effect=lambda v: v):

@@ -112,11 +112,6 @@ internal sealed class HellForgeSetupForm : Form
         storage.Margin = new Padding(0, 0, 0, 8);
         layout.Controls.Add(storage);
 
-        syncGuide.Text = "Steam Account Sync is required before first launch so your real HD2 inventory & progression carry into Forge (Forge progress stays local).\r\n\r\n" +
-            "1. Click OPEN HELLFORGE TO SYNC below (approve the Windows UAC prompt for the sync proxy).\r\n" +
-            "2. In HellForge choose Profile > Account sync > Sync Inventory (default is selected).\r\n" +
-            "3. Pass HD2's title screen, wait for HD2 to close, then close HellForge.\r\n" +
-            "4. Leave Apply import and auto-apply off — Clonedivers detects and imports your sealed capture automatically.";
         syncGuide.Margin = new Padding(0, 6, 0, 10);
         layout.Controls.Add(syncGuide);
 
@@ -315,12 +310,16 @@ internal sealed class HellForgeSetupForm : Form
         }
         else if (onStep3)
         {
+            bool direct = InstallationRoot != null && HellForgeAccountSync.Available(InstallationRoot);
+            syncGuide.Text = direct
+                ? "Approve Windows administrator access, then pass the normal HD2 title screen. HellForge closes the game and restores networking. Clonedivers verifies and imports your account automatically."
+                : HellForgeForm.SyncInstructions;
             next.Enabled = !preview && !busy;
             if (captureBlock != null && !captureBlockUnreadable)
             {
-                bool cleanup = captureBlock.Contains("cleanup", StringComparison.OrdinalIgnoreCase);
-                next.Text = cleanup ? "OPEN HELLFORGE TO CLEAN UP" : "OPEN HELLFORGE";
-                detail.Text = cleanup
+                bool cleanup = AccountSyncTracker.CleanupPending(captureBlock);
+                next.Text = !cleanup ? "CHECK SYNC STATUS" : direct ? "CLEAN UP SYNC" : "OPEN HELLFORGE TO CLEAN UP";
+                detail.Text = cleanup && direct ? "Approve administrator access to restore networking." : cleanup
                     ? "An interrupted sync left a hosts redirect behind. Click OPEN HELLFORGE TO CLEAN UP, then in HellForge choose Profile > Account sync > Clean up."
                     : "Account sync capture is running. Pass HD2's title screen, wait for HD2 to exit, then close HellForge.";
             }
@@ -336,7 +335,7 @@ internal sealed class HellForgeSetupForm : Form
             }
             else
             {
-                next.Text = "OPEN HELLFORGE TO SYNC";
+                next.Text = direct ? "SYNC HD2 ACCOUNT" : "OPEN HELLFORGE TO SYNC";
                 if (!busy && string.IsNullOrWhiteSpace(detail.Text))
                     detail.Text = "Waiting for your sealed HD2 capture. Account sync is required before first launch.";
             }
@@ -563,7 +562,9 @@ internal sealed class HellForgeSetupForm : Form
             await RefreshAccountAndCaptureAsync(lifetime.Token);
             if (captureBlock != null)
             {
-                if (!captureBlockUnreadable) HellForgeForm.OpenManager(InstallationRoot);
+                if (!captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock) &&
+                    await HellForgeAccountSync.CleanupOrOpenManagerAsync(InstallationRoot, lifetime.Token))
+                    await RefreshAccountAndCaptureAsync(lifetime.Token);
                 return;
             }
             if (accountState?.Imported == true)
@@ -578,8 +579,16 @@ internal sealed class HellForgeSetupForm : Form
                 await ImportDetectedCaptureAsync(lifetime.Token);
                 return;
             }
-            var client = CreateClient(InstallationRoot);
-            await HellForgeForm.SelectAccountAction(client, lifetime.Token);
+            CreateAccount(InstallationRoot).DisableAutoApply();
+            if (HellForgeAccountSync.Available(InstallationRoot))
+            {
+                await HellForgeAccountSync.RunTrackedAsync(InstallationRoot, new Progress<HellForgeAccountSync.Update>(update =>
+                {
+                    if (!IsDisposed && step == WizardStep.AccountSync && busy) detail.Text = update.Detail;
+                }), lifetime.Token);
+                await ImportDetectedCaptureAsync(lifetime.Token);
+                return;
+            }
             HellForgeForm.OpenManager(InstallationRoot);
             detail.Text = "HellForge opened. Choose Profile > Account sync > Sync Inventory (default), pass HD2's title screen, then close HD2 and HellForge.";
         }
@@ -597,12 +606,10 @@ internal sealed class HellForgeSetupForm : Form
         detail.Text = "Sealed HD2 capture detected! Importing your account into Forge…";
         progress.Visible = true;
         progress.Style = ProgressBarStyle.Marquee;
-        await HellForgeForm.SelectAccountAction(client, ct);
         await HellForgeForm.ImportAccountAction(client, ct);
         accountState = await CreateAccount(InstallationRoot!).ReadAsync(ct);
         if (accountState.Imported)
         {
-            await HellForgeForm.TryOpenWarbondsAction(client, ct);
             step = WizardStep.PackAndReady;
             detail.Text = "";
             progress.Visible = false;
@@ -685,10 +692,24 @@ internal sealed class HellForgeSetupForm : Form
             }
 
             var consentedBytes = allowDownload && pendingPackPlan != null ? pendingPackPlan.Missing.Sum(f => f.Size) : 0L;
+            var packBytes = new Progress<(long Done, long Total)>(p =>
+            {
+                if (IsDisposed || !busy) return;
+                progress.Style = ProgressBarStyle.Continuous;
+                progress.Value = p.Total > 0 ? (int)Math.Clamp(p.Done * 100d / p.Total, 0, 100) : 0;
+                detail.Text = $"Preparing Star Wars pack · {Pack.FormatBytes(p.Done)} / {Pack.FormatBytes(p.Total)} · {progress.Value}%";
+            });
             var selection = SelectionOverride != null ? SelectionOverride() : preferences.Selection();
             if (pendingPackPlan == null || !SameSelection(pendingPackPlan.Selection, selection) ||
                 Directory.Exists(pendingPackPlan.Output) || File.Exists(pendingPackPlan.Output))
             {
+                if (await Task.Run(() => client.ActivateInstalledPackAsync(selection, ct, packBytes), ct))
+                {
+                    preferences.AppliedSelection = preferences.SelectionKey;
+                    SavePrefs();
+                    packReady = step4Checked = true;
+                    return;
+                }
                 var reused = await FindPreparedAsync(client, selection, installReport, ct);
                 if (reused != null)
                 {
@@ -718,12 +739,6 @@ internal sealed class HellForgeSetupForm : Form
             progress.Visible = true;
             progress.Style = ProgressBarStyle.Continuous;
             progress.Value = 0;
-            var packBytes = new Progress<(long Done, long Total)>(p =>
-            {
-                if (IsDisposed || !busy) return;
-                progress.Value = p.Total > 0 ? (int)Math.Clamp(p.Done * 100d / p.Total, 0, 100) : 0;
-                detail.Text = $"Preparing Star Wars pack · {Pack.FormatBytes(p.Done)} / {Pack.FormatBytes(p.Total)} · {progress.Value}%";
-            });
             var plan = pendingPackPlan;
             if (ExportPackOverride != null)
             {
@@ -793,7 +808,7 @@ internal sealed class HellForgeSetupForm : Form
         foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             report.Report("Checking previously prepared pack files…");
-            try { await Task.Run(() => HellForgePack.VerifyAsync(candidate, selection, ct), ct); return candidate; }
+            try { await Task.Run(() => HellForgePack.VerifyExportAsync(candidate, selection, null, ct, client.CacheRoot), ct); return candidate; }
             catch (Exception e) when (e is IOException or InvalidDataException or JsonException or KeyNotFoundException) { }
         }
         return null;

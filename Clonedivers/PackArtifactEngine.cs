@@ -203,7 +203,8 @@ public static class PackArtifactEngine
         IReadOnlyList<PackFile> expectedFiles,
         IProgress<(long Done, long Total)>? bytes = null,
         CancellationToken ct = default,
-        int maxParallelism = DefaultParallelism)
+        int maxParallelism = DefaultParallelism,
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null)
     {
         long total = expectedFiles.Sum(f => f.Size);
         bytes?.Report((0, total));
@@ -270,7 +271,7 @@ public static class PackArtifactEngine
                         }
                     });
 
-                var actual = await HashFileAsync(item.FullPath, token, progress).ConfigureAwait(false);
+                var actual = await HashWithMetadataCacheAsync(item.FullPath, cache, token, progress).ConfigureAwait(false);
                 if (!string.Equals(actual, item.File.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Pack file changed: {item.File.Name}. Prepare the pack again.");
 
@@ -351,8 +352,9 @@ public static class PackArtifactEngine
     public static async Task<string> HashWithMetadataCacheAsync(
         string path,
         ConcurrentDictionary<string, CachedArtifactStamp>? cache,
-        CancellationToken ct = default)
+        CancellationToken ct = default, IProgress<long>? progress = null)
     {
+        ct.ThrowIfCancellationRequested();
         var full = Path.GetFullPath(path);
         FileSafety.RejectLink(full);
         var info = new FileInfo(full);
@@ -368,13 +370,13 @@ public static class PackArtifactEngine
             existing.Size == size &&
             existing.LastWriteUtcTicks == mtime &&
             existing.CreationUtcTicks == ctime &&
-            existing.VerifiedUtcTicks >= mtime + RacyGuardTicks &&
+            existing.VerifiedUtcTicks >= Math.Max(mtime, ctime) + RacyGuardTicks &&
             FileSafety.IsSha256(existing.Sha256))
         {
             return existing.Sha256;
         }
 
-        var computed = await HashFileAsync(full, ct).ConfigureAwait(false);
+        var computed = await HashFileAsync(full, ct, progress).ConfigureAwait(false);
         if (cache != null && safeFromRacyWrite)
         {
             // Re-stat after hashing so a concurrent writer during read can never poison the cache.

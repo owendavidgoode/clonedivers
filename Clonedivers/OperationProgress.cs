@@ -292,7 +292,8 @@ public enum AccountSyncPhase
     WaitingForCleanup = 3,
     CloseHellForge = 4,
     ReadyToImport = 5,
-    Imported = 6
+    Imported = 6,
+    VerifySeal = 7
 }
 
 public sealed record AccountSyncStepState(int Number, string Title, string Subtitle, bool Completed, bool Active);
@@ -308,6 +309,10 @@ public sealed record AccountSyncSnapshot(
 /// <summary>Computes live 5-step Account Sync progress from existing HellForge/process probes.</summary>
 public static class AccountSyncTracker
 {
+    internal const string ManagerCleanup = "Open HellForge → Profile → Account sync → Clean up so normal Steam networking is restored.";
+    public static bool CleanupPending(string? block) =>
+        block?.Contains("cleanup is pending", StringComparison.OrdinalIgnoreCase) == true;
+
     public static AccountSyncSnapshot Evaluate(
         bool managerOpen,
         string? captureBlock,
@@ -316,15 +321,16 @@ public static class AccountSyncTracker
         bool accountCaptured,
         bool accountImported,
         bool syncRequested,
-        bool directSync = false)
+        bool directSync = false,
+        AccountSyncPhase? activePhase = null,
+        bool syncOnly = false)
     {
-        bool cleanupPending = captureBlock != null && !captureBlockUnreadable &&
-            captureBlock.Contains("cleanup", StringComparison.OrdinalIgnoreCase);
+        bool cleanupPending = !captureBlockUnreadable && CleanupPending(captureBlock);
         bool proxyRunning = captureBlock != null && !captureBlockUnreadable && !cleanupPending;
 
         AccountSyncPhase phase;
         string headline, detail, action;
-        if (accountImported && captureBlock == null)
+        if (accountImported && !syncOnly && captureBlock == null)
         {
             phase = AccountSyncPhase.Imported;
             headline = "HD2 account synced";
@@ -342,7 +348,7 @@ public static class AccountSyncTracker
         {
             phase = AccountSyncPhase.WaitingForCleanup;
             headline = "Finish capture cleanup in HellForge";
-            detail = "Open HellForge → Profile → Account sync → Clean up so normal Steam networking is restored.";
+            detail = ManagerCleanup;
             action = "OPEN HELLFORGE TO CLEAN UP";
         }
         else if (proxyRunning && gameRunning)
@@ -393,14 +399,37 @@ public static class AccountSyncTracker
 
         if (directSync && phase is AccountSyncPhase.NotStarted or AccountSyncPhase.OpenHellForge)
         {
-            headline = "Sync your HD2 account";
+            headline = accountImported ? "Refresh your HD2 account snapshot" : "Sync your HD2 account";
             detail = "Approve Windows administrator access, then pass the normal HD2 title screen. Clonedivers verifies and imports the capture automatically.";
             action = "SYNC HD2 ACCOUNT";
         }
         else if (directSync && proxyRunning)
         {
+            headline = gameRunning ? "Pass the HD2 title screen" : "Waiting for account capture";
             detail = "Pass the normal HD2 title screen. HellForge closes the game after capturing your account and restores normal networking.";
             action = "SYNC IN PROGRESS…";
+        }
+
+        if (directSync && cleanupPending)
+        {
+            headline = "Restore normal networking";
+            detail = "Approve Windows administrator access to clean up the interrupted sync.";
+            action = "CLEAN UP SYNC";
+        }
+        if (activePhase is { } active)
+        {
+            phase = active;
+            headline = phase switch
+            {
+                AccountSyncPhase.OpenHellForge => "Approve account sync",
+                AccountSyncPhase.LaunchHd2AndPassTitle => "Pass the HD2 title screen",
+                AccountSyncPhase.WaitingForCleanup => "Closing HD2 and restoring networking",
+                AccountSyncPhase.VerifySeal => "Verifying account seal",
+                _ => "Importing account and opening owned Warbonds"
+            };
+            detail = headline;
+            action = "SYNC IN PROGRESS…";
+            cleanupPending = false;
         }
 
         int completedCount = phase switch
@@ -409,7 +438,7 @@ public static class AccountSyncTracker
             AccountSyncPhase.OpenHellForge => 0,
             AccountSyncPhase.LaunchHd2AndPassTitle => 1,
             AccountSyncPhase.WaitingForCleanup => 2,
-            AccountSyncPhase.CloseHellForge => 3,
+            AccountSyncPhase.CloseHellForge or AccountSyncPhase.VerifySeal => 3,
             AccountSyncPhase.ReadyToImport => 4,
             AccountSyncPhase.Imported => 5,
             _ => 0
@@ -418,7 +447,7 @@ public static class AccountSyncTracker
         var steps = new[]
         {
             new AccountSyncStepState(1, directSync ? "Approve account sync" : "Open HellForge & click Sync Inventory",
-                directSync ? "Click Sync HD2 Account and approve the Windows administrator prompt." : "Profile → Account sync → Sync Inventory (approve UAC prompt; leave auto-apply OFF).",
+                directSync ? "Click Sync HD2 Account and approve the Windows administrator prompt." : "Profile → Account sync → Sync Inventory (leave auto-apply OFF).",
                 completedCount >= 1, phase is AccountSyncPhase.NotStarted or AccountSyncPhase.OpenHellForge),
             new AccountSyncStepState(2, "Pass HD2 title screen",
                 directSync ? "Pass the normal HD2 title screen; HellForge closes the game after capture." : "Wait until you load onto your ship, then quit Helldivers 2 normally.",
@@ -428,7 +457,7 @@ public static class AccountSyncTracker
                 completedCount >= 3, phase == AccountSyncPhase.WaitingForCleanup),
             new AccountSyncStepState(4, directSync ? "Verify captured account" : "Close HellForge window",
                 directSync ? "HellForge verifies the account seal before your previous snapshot is replaced." : "Closing HellForge lets Clonedivers safely import your profile and unlock Warbonds.",
-                completedCount >= 4, phase == AccountSyncPhase.CloseHellForge),
+                completedCount >= 4, phase is AccountSyncPhase.CloseHellForge or AccountSyncPhase.VerifySeal),
             new AccountSyncStepState(5, "Import verified account",
                 "Clonedivers merges your sealed capture into Forge automatically.",
                 completedCount >= 5, phase == AccountSyncPhase.ReadyToImport),
@@ -449,7 +478,10 @@ public sealed record PackSizePreview(
     int DownloadFiles,
     bool IsAppliedOnDisk,
     string BadgeText,
-    string DetailText);
+    string DetailText)
+{
+    public long? EstimatedDownloadBytes => TotalFiles > 0 ? DownloadBytes : null;
+}
 
 // Each scheduled estimate belongs to one exact selection. Keep a completed
 // estimate during its own refresh but never show it under another loadout.

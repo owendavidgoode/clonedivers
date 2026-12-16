@@ -59,8 +59,8 @@ public sealed class HellForgePreferences
     string EnemyKeySegment => enemySkin == "mixed-droids" ? "mixed-droids" : Droids.ToString();
     string SquidKeySegment => squidSkin == "mixed-covenant" ? "mixed-covenant" : Covenant.ToString();
     public string SelectionKey => IsRegular ? $"regular/{HellForgePack.SupportedBuild}" :
-        Mode == "empire" ? $"r66/{HellForgePack.SupportedBuild}/empire/{Texture}/{EnemyKeySegment}/{SquidKeySegment}" :
-        $"r48/{HellForgePack.SupportedBuild}/{PackMode}/{Texture}/{EnemyKeySegment}/{SquidKeySegment}";
+        Mode == "empire" ? $"r67/{HellForgePack.SupportedBuild}/empire/{Texture}/{EnemyKeySegment}/{SquidKeySegment}" :
+        $"r49/{HellForgePack.SupportedBuild}/{PackMode}/{Texture}/{EnemyKeySegment}/{SquidKeySegment}";
     internal static string? CustomPreferencesPath()
     {
         var custom = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
@@ -962,11 +962,11 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         using var batch = BeginCliBatch();
         var verifySpeed = new SpeedTracker();
         progress?.Report(new("Verifying prepared pack", "Checking file integrity before install…", 0, selection.Files.Count, 0, selection.Files.Sum(f => f.Size), CanCancel: true));
-        await HellForgePack.VerifyAsync(folder, selection, progress == null ? null : new SyncProgress<(long Done, long Total)>(p =>
+        await HellForgePack.VerifyExportAsync(folder, selection, progress == null ? null : new SyncProgress<(long Done, long Total)>(p =>
         {
             var (rate, eta) = verifySpeed.Update(p.Done, p.Total);
             progress.Report(new("Verifying prepared pack", null, 0, 0, p.Done, p.Total, rate, eta, CanCancel: true));
-        }), ct);
+        }), ct, CacheRoot);
         var before = await ModsAsync(ct).ConfigureAwait(false);
         if (before.Problems.Length > 0) throw new InvalidDataException("Resolve HellForge's mod notices before installing: " + string.Join("; ", before.Problems));
         var beforeStatus = await StatusAsync(ct);
@@ -995,6 +995,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         Directory.CreateDirectory(backup);
         if (File.Exists(settingsPath)) await HellForgePack.CopyLocalAsync(settingsPath, Path.Combine(backup, "hellforge-mods.json"), new FileInfo(settingsPath).Length, ct);
         var evidence = new List<PackBackupFile>();
+        var copied = PackArtifactEngine.LoadHashCache(null); // only this checkpoint may reuse the copy hashes
         long totalBackupBytes = sources.Sum(f => f.Bytes);
         long doneBackupBytes = 0;
         var backupSpeed = new SpeedTracker();
@@ -1004,11 +1005,15 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             var target = Path.Combine(backup, "previous-pack", file.Relative);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             long baseBytes = doneBackupBytes;
+            var initial = new FileInfo(file.Source);
+            initial.Refresh();
+            var started = DateTime.UtcNow.Ticks;
             var backupSha = await PackArtifactEngine.CopyAndHashAsync(file.Source, target, file.Bytes, ct, progress == null ? null : copied =>
             {
                 var (rate, eta) = backupSpeed.Update(baseBytes + copied, totalBackupBytes);
                 progress.Report(new("Backing up current appearance", file.Relative, i + 1, sources.Count, baseBytes + copied, totalBackupBytes, rate, eta, CanCancel: true));
             });
+            copied[file.Source] = new(file.Bytes, initial.LastWriteTimeUtc.Ticks, initial.CreationTimeUtc.Ticks, backupSha, started);
             doneBackupBytes += file.Bytes;
             evidence.Add(new(file.Relative, file.Bytes, backupSha));
         }
@@ -1016,7 +1021,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         await RequireIdleAsync(ct);
         var checkpoint = await StatusAsync(ct);
         if (checkpoint.Running || Game.IsRunning() || PackState(before) != PackState(await ModsAsync(ct)) || !SamePackSettings(checkpoint, beforeStatus) ||
-            old != null && !await MatchesPackBackupAsync(old.Folder, evidence, ct))
+            old != null && !await MatchesPackBackupAsync(old.Folder, evidence, ct, copied))
             throw new InvalidOperationException("The mod selection changed while its backup was being prepared. Nothing was imported; review your selection and try again.");
         var intent = await BeginPackIntentAsync(backup, selection.Mode, ct);
         try
@@ -1035,7 +1040,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 var (rate, eta) = postVerifySpeed.Update(p.Done, p.Total);
                 progress.Report(new("Verifying installed pack", null, 0, 0, p.Done, p.Total, rate, eta, CanCancel: false));
             }), ct);
-            HellForgePack.SaveVerifiedLayout(selected.Folder, selection, Path.Combine(CacheRoot, "verify-cache.json"));
+            HellForgePack.SaveVerifiedLayout(selected.Folder, selection, VerifyCachePath(selection));
             SavePackOutcome(backup, "applied");
             WritePackIntent(intent with { State = "applied" });
             PrunePackStorage(backup, after);
@@ -1239,7 +1244,8 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         using var doc = JsonDocument.Parse(File.ReadAllText(manifest));
         if ("pack." + doc.RootElement.GetProperty("Guid").GetString() != id) throw new InvalidDataException("The previous appearance manifest has a different ID; nothing was replaced.");
     }
-    static async Task<bool> MatchesPackBackupAsync(string folder, List<PackBackupFile> evidence, CancellationToken ct)
+    static async Task<bool> MatchesPackBackupAsync(string folder, List<PackBackupFile> evidence, CancellationToken ct,
+        System.Collections.Concurrent.ConcurrentDictionary<string, PackArtifactEngine.CachedArtifactStamp>? copied = null)
     {
         try
         {
@@ -1253,7 +1259,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 if (!path.StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return false;
                 for (var parent = new DirectoryInfo(Path.GetDirectoryName(path)!); parent != null && parent.FullName.Length >= folder.Length; parent = parent.Parent) FileSafety.RejectLink(parent.FullName);
                 FileSafety.RejectLink(path);
-                if (!File.Exists(path) || new FileInfo(path).Length != file.Bytes || await HellForgePack.HashAsync(path, ct) != file.Sha256) return false;
+                if (!File.Exists(path) || new FileInfo(path).Length != file.Bytes || await PackArtifactEngine.HashWithMetadataCacheAsync(path, copied, ct) != file.Sha256) return false;
             }
             return true;
         }
@@ -1322,7 +1328,17 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         }
     }
 
-    public async Task PrepareRegularAsync(CancellationToken ct = default)
+    internal string VerifyCachePath(HellForgePack.Selection selection) =>
+        Path.Combine(CacheRoot, $"verify-cache-{HellForgePack.PackId(selection.Mode)}.json");
+
+    public async Task PrepareRegularAsync(CancellationToken ct = default) =>
+        await ConfigureInstalledAsync(null, ct, null);
+
+    public Task<bool> ActivateInstalledPackAsync(HellForgePack.Selection selection, CancellationToken ct = default,
+        IProgress<(long Done, long Total)>? bytes = null) => ConfigureInstalledAsync(selection, ct, bytes);
+
+    async Task<bool> ConfigureInstalledAsync(HellForgePack.Selection? selection, CancellationToken ct,
+        IProgress<(long Done, long Total)>? bytes)
     {
         await RequireIdleAsync(ct);
         using var operation = LockPackChange();
@@ -1331,7 +1347,27 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         using var batch = BeginCliBatch();
         var before = await ModsAsync(ct).ConfigureAwait(false);
         if (before.Problems.Length > 0) throw new InvalidDataException("Resolve HellForge's mod notices before changing modes: " + string.Join("; ", before.Problems));
+        HellForgeMod? installed = null;
+        if (selection != null)
+        {
+            installed = before.Mods.SingleOrDefault(m => m.Id == HellForgePack.PackId(selection.Mode));
+            if (installed == null) return false;
+            ValidateModFolder(installed.Folder);
+            try
+            {
+                await HellForgePack.VerifyForLaunchAsync(installed.Folder, selection, VerifyCachePath(selection), bytes, ct);
+            }
+            catch (Exception e) when (e is InvalidDataException or FileNotFoundException or DirectoryNotFoundException or JsonException or KeyNotFoundException)
+            {
+                return false; // Different options or damaged files need the normal verified import.
+            }
+            await RequireIdleAsync(ct);
+            if (PackState(before) != PackState(await ModsAsync(ct)))
+                throw new InvalidOperationException("The mod selection changed during verification. Try again.");
+        }
         if (!before.Mods.Any(m => m.Id == DifficultyId)) throw new InvalidDataException("Finish official HellForge setup to install its bundled difficulty mod.");
+        // The regular journal represents a settings-only transaction. Recovery protects every mod
+        // and restores switches, order and network settings without adding or removing any files.
         var backup = Path.Combine(CacheRoot, "backups", DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss") + "-regular-" + Guid.NewGuid().ToString("N"));
         RejectAncestors(Path.Combine(backup, "before.json"));
         var settingsPath = Path.Combine(Root, "mods", "hellforge-mods.json");
@@ -1344,12 +1380,20 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         var intent = await BeginPackIntentAsync(backup, "regular", ct);
         try
         {
-            await ConfigureAsync(null, ct);
+            await ConfigureAsync(selection, ct);
             var after = await ModsAsync(ct);
-            RequireRegular(after);
+            if (selection == null) RequireRegular(after);
+            else
+            {
+                var active = RequireSelected(after, selection);
+                ValidateModFolder(active.Folder);
+                if (!string.Equals(active.Folder, installed!.Folder, RecoveryPathComparison))
+                    throw new InvalidDataException("The installed pack moved during activation.");
+            }
             SavePackOutcome(backup, "applied");
             WritePackIntent(intent with { State = "applied" });
             PrunePackStorage(backup, after);
+            return true;
         }
         catch (HellForgeCommandOutcomeUnknownException) { SavePackOutcome(backup, "outcome-unknown"); throw; }
         catch (Exception error)
@@ -1362,8 +1406,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 WritePackIntent(intent with { State = "restored" });
                 PrunePackStorage(backup, before);
             }
-            catch (Exception recoveryError) { throw new IOException("Regular mode failed and recovery needs attention. Backup: " + backup, new AggregateException(error, recoveryError)); }
-            throw new IOException("Regular mode did not finish. The previous appearance selection was restored through HellForge. Backup: " + backup, error);
+            catch (Exception recoveryError) { throw new IOException("Mode switch failed and recovery needs attention. Backup: " + backup, new AggregateException(error, recoveryError)); }
+            if (error is OperationCanceledException) throw;
+            throw new IOException("Mode switch did not finish. The previous appearance selection was restored through HellForge. Backup: " + backup, error);
         }
     }
 
@@ -1430,7 +1475,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         if (!catalog.Mods.Any(m => m.Id == DifficultyId && m.Enabled)) throw new InvalidDataException("Open HellForge setup to install its built-in difficulty 11, then enable it on the Mods page.");
         ValidateModFolder(selected.Folder);
         progress?.Report($"Verifying {Pack.FormatBytes(selection.Files.Sum(f => f.Size))} of Star Wars files…");
-        var cachePath = useVerifyCache ? Path.Combine(CacheRoot, "verify-cache.json") : null;
+        var cachePath = useVerifyCache ? VerifyCachePath(selection) : null;
         await HellForgePack.VerifyForLaunchAsync(selected.Folder, selection, cachePath, bytes, ct);
         progress?.Report("Starting HellForge session…");
         return await StartAsync(ct, profile);

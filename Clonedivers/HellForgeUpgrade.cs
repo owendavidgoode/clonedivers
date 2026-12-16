@@ -43,7 +43,7 @@ internal static partial class HellForgeSetup
             return intent.State == "pending"
                 ? "A Forge upgrade was interrupted. Restore the previous Forge application before continuing." : null;
         }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { return "Forge upgrade recovery needs review: " + error.Message; }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException) { return "Forge upgrade recovery needs review: " + error.Message; }
     }
 
     static void SaveUpgrade(string file, UpgradeIntent intent)

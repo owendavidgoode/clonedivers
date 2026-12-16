@@ -11,12 +11,12 @@ $zigExe = Join-Path $Zig 'zig.exe'
 if (!(Test-Path -LiteralPath $zigExe)) { throw "Offline Zig compiler not found at $zigExe" }
 if (!(Test-Path -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h'))) { throw "SDK v20 headers not found at $SdkRoot" }
 
-$workspace = Join-Path $BuildRoot ('workspace-0.4.5-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$workspace = Join-Path $BuildRoot ('workspace-0.4.6-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $stage = Join-Path $workspace 'mods\empire-tie-switch'
 $sdk = Join-Path $workspace 'app\sdk'
 $stagedData = Join-Path $BuildRoot 'staged-data'
-# prepare_tie.py stages the pinned r57 lighter closure under BuildRoot.
-if (!(Test-Path -LiteralPath "$stagedData\9ba626afa44a3aa3.patch_2000")) { throw 'Run empire-r58-visuals/prepare_tie.py first' }
+# prepare_tie.py stages the legacy 135-part fixture closure under BuildRoot for regression testing.
+if (!(Test-Path -LiteralPath "$stagedData\9ba626afa44a3aa3.patch_2000")) { throw 'Run prepare_tie.py first to stage patch_2000 test fixture' }
 if (Test-Path -LiteralPath $stage) { throw "Use a fresh build workspace: $stage" }
 New-Item -ItemType Directory -Force $BuildRoot, $sdk, $stage, $Out | Out-Null
 
@@ -53,12 +53,12 @@ try {
     # 3. Scan installable Empire & Clones staged packs
     '' | Set-Content -LiteralPath "$BuildRoot\candidate-gate.log" -Encoding UTF8
     & "$BuildRoot\tie_test.exe" --scan $stagedData | Tee-Object -FilePath "$BuildRoot\candidate-gate.log" -Append
-    if ($LASTEXITCODE -ne 0) { throw 'Empire r57 lighter closure failed' }
+    if ($LASTEXITCODE -ne 0) { throw 'Empire staged closure failed' }
     foreach ($tier in @('full', 'lighter', 'reduced1024', 'reduced512', 'potato256')) {
         $tierDir = Join-Path $ClonesStagedRoot $tier
-        if (!(Test-Path -LiteralPath $tierDir)) { throw "Missing Clones r28 tier: $tierDir" }
+        if (!(Test-Path -LiteralPath $tierDir)) { throw "Missing Clones tier: $tierDir" }
         & "$BuildRoot\tie_test.exe" --scan $tierDir | Tee-Object -FilePath "$BuildRoot\candidate-gate.log" -Append
-        if ($LASTEXITCODE -ne 0) { throw "Clones r28 closure failed: $tier" }
+        if ($LASTEXITCODE -ne 0) { throw "Clones closure failed: $tier" }
     }
 
     if (Test-Path -LiteralPath (Join-Path $stage 'data')) { throw 'Code-only package unexpectedly holds data' }

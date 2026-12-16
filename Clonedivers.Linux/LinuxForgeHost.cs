@@ -996,6 +996,13 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             return true;
         }
 
+        SetProgress(new("Checking installed pack", IsIndeterminate: true, CanCancel: true));
+        if (await player.ActivateInstalledAsync(ct))
+        {
+            await FinishAccountAsync(ct);
+            ScheduleSizeEstimate();
+            return true;
+        }
         var plan = await player.PlanAppearanceAsync(null, ct, throttler.AsProgress());
         if (plan.Missing.Count > 0)
         {

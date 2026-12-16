@@ -18,9 +18,6 @@
 #define TIE_EXE_MIN_IMAGE_SIZE   0x1A11000u
 
 #define TIE_PKG_TIMEOUT_MS       90000ull
-#define TIE_SORTIE_TTL_MS        20000ull
-#define TIE_MAX_SORTIES          16u
-#define TIE_MAX_BEACONS          8u
 
 static const uint8_t kTiePkgRequestPin[32] = {
     0x45, 0x85, 0xc0, 0x0f, 0x84, 0x75, 0x01, 0x00, 0x00, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec,

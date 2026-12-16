@@ -17,13 +17,16 @@ Clonedivers/Resources/hellforge-clones-r45.json text eol=lf
 Clonedivers/Resources/hellforge-clones-r46.json text eol=lf
 Clonedivers/Resources/hellforge-clones-r47.json text eol=lf
 Clonedivers/Resources/hellforge-clones-r48.json text eol=lf
+Clonedivers/Resources/hellforge-clones-r49.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r59.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r60.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r64.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r65.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r66.json text eol=lf
+Clonedivers/Resources/hellforge-empire-r67.json text eol=lf
 Clonedivers/Resources/forge-gameplay-build25480438-r23.json text eol=lf
 Clonedivers/Resources/forge-gameplay-build25480438-r24.json text eol=lf
+Clonedivers/Resources/forge-gameplay-build25480438-r25.json text eol=lf
 # Keep the diagnostic package README byte-identical to its reviewed archive.
 forge-mods/chaos-invasions/README.md -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 # Preserve exact tested native source/package inputs on Windows and Linux checkouts.
@@ -251,3 +254,4 @@ forge-mods/doubled-stratagems/build-offline.ps1 text eol=crlf
 forge-mods/doubled-stratagems/hellforge-mod.json text eol=crlf
 forge-mods/doubled-stratagems/src/doubled_stratagems.c text eol=crlf
 forge-mods/doubled-stratagems/tests/doubled_test.c text eol=crlf
+forge-mods/starwars-localization/src/sw_curated_overrides.h text eol=crlf

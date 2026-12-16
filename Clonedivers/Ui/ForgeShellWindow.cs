@@ -250,6 +250,7 @@ public sealed class ForgeShellWindow : Window
 
     // Embedded 4-Stage Guided Setup View
     readonly Button setupBackButton = ForgeTheme.GhostButton("← Back to Home", 12, new Thickness(12, 6));
+    readonly UniformGrid stepper = new() { Columns = 4 };
     readonly Border[] setupStepPills = new Border[4];
     readonly TextBlock[] setupStepLabels = new TextBlock[4];
     readonly TextBlock setupHeadline = ForgeTheme.Label("", 19, ForgeTheme.TextPrimary, FontWeight.Bold);
@@ -1813,7 +1814,6 @@ public sealed class ForgeShellWindow : Window
             host.ExitSetup();
         };
 
-        var stepper = new UniformGrid { Columns = 4 };
         string[] stepNames = ["1. Space & Steam", "2. Install & Copy", "3. Account Sync", "4. Mod Pack"];
         for (int i = 0; i < 4; i++)
         {
@@ -1979,15 +1979,14 @@ public sealed class ForgeShellWindow : Window
             setupStage3Panel.Children.Add(card);
         }
 
-        var step4TopGrid = new UniformGrid { Columns = 3 };
-        var step4BottomGrid = new UniformGrid { Columns = 2 };
+        var textures = new UniformGrid { Columns = 5 };
         var step4Specs = new[]
         {
             ("full", "Full (Ultra)", TierMemoryHints[PerformanceTierAdvisor.Ultra]),
             ("lighter", "High (Streamed)", TierMemoryHints[PerformanceTierAdvisor.High]),
             ("reduced1024", "1024px (Medium)", TierMemoryHints[PerformanceTierAdvisor.Balanced]),
             ("reduced512", "512px (Low / Deck)", TierMemoryHints[PerformanceTierAdvisor.Low512]),
-            ("potato256", "256px + Decimated Meshes (Ultra-Potato)", TierMemoryHints[PerformanceTierAdvisor.UltraPotato])
+            ("potato256", "256px (Ultra-Potato)", TierMemoryHints[PerformanceTierAdvisor.UltraPotato])
         };
         for (int idx = 0; idx < step4Specs.Length; idx++)
         {
@@ -2001,9 +2000,7 @@ public sealed class ForgeShellWindow : Window
                     ForgeTheme.Label(sub, 10.5, ForgeTheme.TextSecondary, FontWeight.Normal, TextAlignment.Center)
                 }
             };
-            bool inTopRow = idx < 3;
-            int colIdx = inTopRow ? idx : idx - 3;
-            int colMax = inTopRow ? 2 : 1;
+
             var btn = new Button
             {
                 Content = content,
@@ -2012,7 +2009,7 @@ public sealed class ForgeShellWindow : Window
                 BorderThickness = new Thickness(2),
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(8, 8),
-                Margin = new Thickness(colIdx == 0 ? 0 : 4, 0, colIdx == colMax ? 0 : 4, 0),
+                Margin = new Thickness(idx == 0 ? 0 : 4, 0, idx == step4Specs.Length - 1 ? 0 : 4, 0),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 Cursor = new Cursor(StandardCursorType.Hand)
@@ -2025,14 +2022,11 @@ public sealed class ForgeShellWindow : Window
                 await host.SetSetupTextureAsync(id);
             };
             setupStep4TextureButtons[id] = btn;
-            if (inTopRow) step4TopGrid.Children.Add(btn);
-            else step4BottomGrid.Children.Add(btn);
+            textures.Children.Add(btn);
         }
-        var step4TexGrid = new StackPanel { Spacing = 8, Children = { step4TopGrid, step4BottomGrid } };
         setupStep4ConsentBox.Child = setupStep4ConsentText;
         setupStage4Panel.Children.Add(setupStep4ModeText);
-        setupStage4Panel.Children.Add(ForgeTheme.Label("CHOOSE TEXTURE QUALITY BEFORE DOWNLOADING", 11, ForgeTheme.TextMuted, FontWeight.Bold));
-        setupStage4Panel.Children.Add(step4TexGrid);
+        setupStage4Panel.Children.Add(textures);
         setupStage4Panel.Children.Add(setupStep4ConsentBox);
 
         var progTop = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
@@ -3122,6 +3116,7 @@ public sealed class ForgeShellWindow : Window
             visibleSetupStep = st.Step;
         }
         setupBackButton.IsEnabled = !st.IsBusy;
+        stepper.IsVisible = !st.SyncOnly;
         setupHeadline.Text = st.Headline;
         setupDetail.Text = st.Detail;
 
@@ -3138,7 +3133,7 @@ public sealed class ForgeShellWindow : Window
         setupStage1Panel.IsVisible = st.Step == 1;
         setupStage2Panel.IsVisible = st.Step == 2;
         setupStage3Panel.IsVisible = st.Step == 3;
-        setupStage4Panel.IsVisible = st.Step == 4;
+        setupStage4Panel.IsVisible = st.Step is 1 or 4;
 
         if (st.Step == 1)
         {
@@ -3256,22 +3251,26 @@ public sealed class ForgeShellWindow : Window
             }
         }
 
-        if (st.Step == 4)
+        if (st.Step is 1 or 4)
         {
-            setupStep4ModeText.Text = st.SelectedModeSummary;
+            var size = !st.PendingSizeKnown ? "Estimating download…"
+                : st.PendingDownloadBytes > 0 ? $"~{Pack.FormatBytes(st.PendingDownloadBytes)} download"
+                : "Verify local files";
+            setupStep4ModeText.Text = $"Texture quality · {size} · {st.SelectedModeSummary}";
+            setupStep4ConsentBox.IsVisible = st.Step == 4;
             foreach (var (id, btn) in setupStep4TextureButtons)
             {
                 bool on = string.Equals(st.SelectedTexture, id, StringComparison.OrdinalIgnoreCase);
                 AutomationProperties.SetItemStatus(btn, on ? "Selected" : "");
                 btn.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgElevated;
                 btn.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
-                btn.IsEnabled = !st.IsBusy && !st.PackReady;
+                btn.IsEnabled = !st.IsBusy;
             }
-            setupStep4ConsentText.Text = st.PackReady
-                ? "All gameplay mods and your Star Wars pack are verified and active. Windows may ask for network approval on first launch."
+            setupStep4ConsentText.Text = !st.PendingSizeKnown
+                ? "Setup checks local files and estimates your download before fetching missing assets."
                 : st.PendingDownloadBytes > 0
-                    ? $"Ready to download {Pack.FormatBytes(st.PendingDownloadBytes)} of verified Star Wars assets ({st.PendingCachedFiles} local files reused). Downloads resume safely if paused."
-                    : "Click below to install the required gameplay mods and verify your selected Star Wars pack.";
+                    ? $"Pack download ~{Pack.FormatBytes(st.PendingDownloadBytes)} ({st.PendingCachedFiles} local files reused). Downloads resume safely if paused."
+                    : "Setup verifies local files and downloads missing assets automatically.";
         }
 
         if (st.IsBusy && st.Progress is { } p)
@@ -3290,7 +3289,7 @@ public sealed class ForgeShellWindow : Window
         setupPrimaryButton.Content = st.PrimaryActionLabel;
         AutomationProperties.SetName(setupPrimaryButton, st.PrimaryActionLabel);
         setupPrimaryButton.IsEnabled = st.PrimaryActionEnabled;
-        ApplyCtaTone(setupPrimaryButton, st.PackReady ? ForgeHeroTone.Ready : ForgeHeroTone.Action, "clonedivers", st.PrimaryActionEnabled);
+        ApplyCtaTone(setupPrimaryButton, ForgeHeroTone.Action, "clonedivers", st.PrimaryActionEnabled);
 
         setupSkipSyncButton.IsVisible = st.Step == 3 && st.CanSkipAccountSync;
         setupSkipSyncButton.IsEnabled = !st.IsBusy && st.CanSkipAccountSync;
@@ -3358,7 +3357,7 @@ public sealed class ForgeShellWindow : Window
         }
     }
 
-    /// <summary>Renders crisp visual QA PNGs at 1.0x and 1.5x DPI without touching real game/Forge folders.</summary>
+    /// <summary>Renders crisp visual QA PNGs at 1.0x, 1.5x, and 2.0x DPI without touching real game/Forge folders.</summary>
     public async Task RenderSnapshotAsync(string outputDir, string namePrefix, double[]? scales = null)
     {
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Loaded);
@@ -3367,7 +3366,7 @@ public sealed class ForgeShellWindow : Window
         Arrange(new Rect(0, 0, Width, Height));
         UpdateLayout();
         Directory.CreateDirectory(outputDir);
-        foreach (var scale in scales ?? [1.0, 1.5])
+        foreach (var scale in scales ?? [1.0, 1.5, 2.0])
         {
             int pxW = (int)Math.Ceiling(Bounds.Width * scale);
             int pxH = (int)Math.Ceiling(Bounds.Height * scale);

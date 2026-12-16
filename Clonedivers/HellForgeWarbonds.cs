@@ -35,7 +35,10 @@ public sealed class HellForgeWarbonds
         try { return processes.Length != 0; }
         finally { foreach (var process in processes) process.Dispose(); }
     }
-    static bool ProcessesRunning()
+    static bool ProcessesRunning() => AnyBlockingProcess(WindowsProcessNames, BlocksLinuxProcess);
+    internal static bool ManagerWindowOpen() => AnyBlockingProcess(ManagerProcessNames, BlocksLinuxManager);
+
+    static bool AnyBlockingProcess(string[] names, Func<string, bool> blocksLinux)
     {
         if (OperatingSystem.IsLinux())
         {
@@ -43,36 +46,48 @@ public sealed class HellForgeWarbonds
             try
             {
                 foreach (var process in processes)
-                    try { if (process.Id != Environment.ProcessId && BlocksLinuxProcess(process.ProcessName)) return true; }
+                    try { if (process.Id != Environment.ProcessId && blocksLinux(process.ProcessName)) return true; }
                     catch (InvalidOperationException) { } // exited during enumeration
                     catch (System.ComponentModel.Win32Exception) { return true; } // an unreadable process cannot establish idle
                 return false;
             }
             finally { foreach (var process in processes) process.Dispose(); }
         }
-        foreach (var name in WindowsProcessNames)
-            if (AnyProcessNamed(name)) return true;
-        return false;
+        return names.Any(AnyProcessNamed);
     }
-    internal static bool ManagerWindowOpen()
+    internal static bool IsManagerForRoot(string root, string? executable) =>
+        executable != null && ManagerProcessNames.Any(name =>
+            string.Equals(Path.GetFileName(executable), name + ".exe", StringComparison.OrdinalIgnoreCase)) &&
+        Path.GetFullPath(executable).StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) +
+            Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+    internal static async Task CloseIdleManagerAsync(string root, HellForgeStatus status, CancellationToken ct)
     {
-        if (OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsWindows() || status.Running ||
+            !string.Equals(status.Root, root, PlatformPaths.Comparison) || !ManagerWindowOpen()) return;
+        foreach (var name in ManagerProcessNames)
         {
-            var processes = Process.GetProcesses();
+            var processes = Process.GetProcessesByName(name);
             try
             {
                 foreach (var process in processes)
-                    try { if (process.Id != Environment.ProcessId && BlocksLinuxManager(process.ProcessName)) return true; }
-                    catch (InvalidOperationException) { }
-                    catch (System.ComponentModel.Win32Exception) { return true; }
-                return false;
+                {
+                    if (process.Id == Environment.ProcessId) continue;
+                    ct.ThrowIfCancellationRequested();
+                    if (Game.IsRunning() || HellForgeAccount.SessionShimsActive(root) || HellForgeAccount.CaptureBlock() != null) return;
+                    try
+                    {
+                        if (!IsManagerForRoot(root, process.MainModule?.FileName) || Game.IsRunning() || !process.CloseMainWindow()) continue;
+                        await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
+                    }
+                    catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException)
+                    { /* Unreadable or unresponsive windows remain blockers. */ }
+                }
             }
             finally { foreach (var process in processes) process.Dispose(); }
         }
-        foreach (var name in ManagerProcessNames)
-            if (AnyProcessNamed(name)) return true;
-        return false;
     }
+
     // Linux comm may truncate the native launcher's name to 15 characters; Proton keeps the game's .exe suffix.
     static bool BlocksLinuxManager(string name) => name is "HellForge" or "HellForge.exe" ||
         name.StartsWith("HellForge.Launc", StringComparison.Ordinal);

@@ -537,6 +537,7 @@ public static class HellForgePack
         Func<PackFile, string, IProgress<(long Done, long Total)>, CancellationToken, Task>? downloadWithProgress,
         IProgress<OperationProgress>? richProgress = null)
     {
+        var written = new List<(FileInfo Info, string Hash)>();
         var exported = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int done = 0; long completed = 0;
         int totalFiles = plan.Selection.Files.Count;
@@ -604,6 +605,9 @@ public static class HellForgePack
             }
             if (new FileInfo(target).Length != file.Size || !string.Equals(actualSha, file.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Export hash mismatch: {file.Name}");
+            var info = new FileInfo(target);
+            info.Refresh();
+            written.Add((info, actualSha));
             writing(null); exported.TryAdd(file.Sha256, target);
             Report(file.Size); completed += file.Size;
             // The verified export is now the reusable copy. Keep only unfinished downloads.
@@ -628,6 +632,16 @@ public static class HellForgePack
             }
             ct.ThrowIfCancellationRequested();
             File.Move(receiptTemp, receiptPath, overwrite: true);
+            var cacheFile = ExportCacheFile(plan.Output);
+            if (cacheFile != null)
+            {
+                var stamps = PackArtifactEngine.LoadHashCache(cacheFile);
+                // Use the write-time observations, never re-label a later replacement with our hash.
+                var verified = DateTime.UtcNow.Ticks;
+                foreach (var (info, hash) in written)
+                    stamps[info.FullName] = new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, hash, verified);
+                PackArtifactEngine.SaveHashCache(cacheFile, stamps);
+            }
         }
         finally
         {
@@ -795,6 +809,26 @@ public static class HellForgePack
         long ManifestSize, long ManifestTicks, long ManifestCreationTicks, Dictionary<string, VerifyFileStamp> Files);
     sealed record VerifyFileStamp(long Size, long LastWriteTicks, long CreationTicks);
 
+    static string? ExportCacheFile(string folder)
+    {
+        var exports = new DirectoryInfo(folder).Parent;
+        return exports?.Parent != null && exports.Name.Equals("exports", PlatformPaths.Comparison)
+            ? Path.Combine(exports.Parent.FullName, PackArtifactEngine.HashCacheFileName) : null;
+    }
+
+    internal static async Task VerifyExportAsync(string folder, Selection expected, IProgress<(long Done, long Total)>? bytes,
+        CancellationToken ct, string? cacheRoot = null)
+    {
+        await VerifyMetadataAsync(folder, expected, ct);
+        var cacheFile = ExportCacheFile(folder);
+        if (cacheRoot == null || !string.Equals(cacheFile, Path.Combine(cacheRoot, PackArtifactEngine.HashCacheFileName), PlatformPaths.Comparison))
+            cacheFile = null;
+        var stamps = PackArtifactEngine.LoadHashCache(cacheFile);
+        await PackArtifactEngine.VerifyPackFilesAsync(folder, expected.Files, bytes, ct, cache: stamps);
+        await VerifyFolderMetadataAsync(folder, expected, ct);
+        PackArtifactEngine.SaveHashCache(cacheFile, stamps);
+    }
+
     public static Task VerifyAsync(string folder, Selection expected, CancellationToken ct = default) =>
         VerifyAsync(folder, expected, null, ct);
 
@@ -810,9 +844,13 @@ public static class HellForgePack
     {
         await VerifyMetadataAsync(folder, expected, ct);
         var total = expected.Files.Sum(f => f.Size);
-        if (verifyCachePath != null && TryMatchVerifiedLayout(folder, expected, verifyCachePath))
+        var cached = verifyCachePath != null && TryMatchVerifiedLayout(folder, expected, verifyCachePath);
+        if (cached || verifyCachePath != null &&
+            Path.GetFileName(verifyCachePath) == $"verify-cache-{PackId(expected.Mode)}.json" &&
+            TryMatchVerifiedLayout(folder, expected, Path.Combine(Path.GetDirectoryName(verifyCachePath)!, "verify-cache.json")))
         {
             await VerifyFolderMetadataAsync(folder, expected, ct);
+            if (!cached) SaveVerifiedLayout(folder, expected, verifyCachePath!);
             bytes?.Report((total, total));
             return true;
         }

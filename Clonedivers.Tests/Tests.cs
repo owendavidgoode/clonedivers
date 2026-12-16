@@ -34,6 +34,8 @@ static class TestProgram
 
     static int Main(string[] args)
     {
+        // Never scan a player's installed game during tests, including background size previews.
+        GameLocator.SteamLibraryFixture = Path.Combine(Path.GetTempPath(), "fixture-steam-" + Guid.NewGuid().ToString("N"));
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine("UNHANDLED TEST EXCEPTION: " + e.ExceptionObject); Environment.Exit(3); };
         if (args is ["--appearance-catalog-only"])
         {
@@ -282,6 +284,7 @@ static class TestProgram
             Task.Run(() => HellForgeTests.CrashDiagnosticsTests(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => ForgeFormRecoveryTests.Run(root, Check)).GetAwaiter().GetResult();
             ForgeClarityTests.Run(root, Check);
+            Task.Run(() => AccountSyncTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => AccountLeaseTests.Run(Check)).GetAwaiter().GetResult();
             Task.Run(() => WarbondTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => ForgeMigrationTests.Run(root, Check)).GetAwaiter().GetResult();

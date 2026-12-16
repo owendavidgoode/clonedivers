@@ -12,7 +12,7 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
     // prepare-pack includes hash verification, backup, a bounded official import and possible recovery.
     // Do not abandon its authoritative reply at the direct mod-add deadline.
     internal static TimeSpan ResultBudget(string? command) => TimeSpan.FromMinutes(command switch {
-        "prepare-pack" or "prepare-regular" => 45,
+        "prepare-pack" or "activate-pack" or "prepare-regular" => 45,
         "install-gameplay" => 35,
         "recover-gameplay" => 15,
         "mod-add" or "account-import" or "recover-pack" => 20,

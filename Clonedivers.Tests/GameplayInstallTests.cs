@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r24" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8290195 &&
-            SquadFingerprint.Compute(catalog) == "r24-57bd",
-            "the r24 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r24-57bd");
+        check(catalog.Id == "build25480438-r25" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8306886 &&
+            SquadFingerprint.Compute(catalog) == "r25-4e1d",
+            "the r25 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r25-4e1d");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)) &&
@@ -53,24 +53,24 @@ internal static class GameplayInstallTests
             leafWriter.ContentHash == "c40453c5ab85ee47d5a12320fe0961dd17e7dca0fae31ab6cab8e8bacccf0ced" &&
             leafWriter.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/lego-compact-leaf-writer-0.2.12.zip",
             "LEGO Compact Leaf Writer is optional with the exact 0.2.12 local mixed-armor and existing grip pins");
-        check(yoda.Name == "Empire LEGO Yoda Death & Stormtrooper Salute" && yoda.Version == "0.3.1" && yoda.Bytes == 115008 &&
-            yoda.Sha256 == "189a12e1f0e8ac31ec142d8dcaad71a0ec34b03dd50cdf1a4acb4ad96641f895" &&
-            yoda.ContentHash == "03ed31317a8bd2b71c677bef67aa30bcd2c650fb092b9b0517aa0c8faaff1511" &&
-            yoda.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/empire-lego-yoda-0.3.1.zip" &&
+        check(yoda.Name == "Empire LEGO Yoda Death & Stormtrooper Salute" && yoda.Version == "0.3.2" && yoda.Bytes == 116126 &&
+            yoda.Sha256 == "137b210099170b3cfa19f7e4cbccca25868170aa7f0aa2fe004f76dc0b22a60d" &&
+            yoda.ContentHash == "b5984c466797346995526a943174d0c24a90efde118f1f0d16413ee37737f262" &&
+            yoda.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/empire-lego-yoda-0.3.2.zip" &&
             !yoda.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
-            "Empire LEGO Yoda Death & Stormtrooper Salute is optional with the exact 0.3.1 reciprocal salute pins");
+            "Empire LEGO Yoda Death & Stormtrooper Salute is optional with the exact 0.3.2 potato256 salute and retry back-off pins");
         check(atst.Name == "Empire AT-ST Film-Scale Leaf Writer" && atst.Version == "0.2.11" && atst.Bytes == 64275 &&
             atst.Sha256 == "77a9d7d90987704d7f08d9bf918bba630d5a11a5f6d3e685e622388a960af356" &&
             atst.ContentHash == "72a3ae93b8a60586912fa7a2bebcab2c80c9b42a8f7b5aea2da97c0165278420" &&
             atst.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-atst-writer-0.2.11.zip",
             "Empire AT-ST Film-Scale Leaf Writer is optional with the exact 0.2.11 articulation SDK-20 release pins");
-        check(tieSwitch.Name == "Star Wars Per-Attack Air Wing (TIE & Republic)" && tieSwitch.Version == "0.4.5" && tieSwitch.Bytes == 37775 &&
-            tieSwitch.Sha256 == "4d53c64cc1e674e0932e2dd9e71651fdd46273b23d85d53718a5d2689d8fcbfc" &&
-            tieSwitch.ContentHash == "8c81c8ad273bae73577763f38e56743bd249a3fc852d2bac9d479e51cfc2e315" &&
-            tieSwitch.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-tie-switch-0.4.5.zip" &&
+        check(tieSwitch.Name == "Star Wars Per-Attack Air Wing (TIE & Republic)" && tieSwitch.Version == "0.4.6" && tieSwitch.Bytes == 48734 &&
+            tieSwitch.Sha256 == "627b87203618364eb1c4df7464a06938ed55ce5c498bed354d28eeb8d3720f62" &&
+            tieSwitch.ContentHash == "df89939908862e676a71c421d43998475a438de81682d833b5e465c8507eefae" &&
+            tieSwitch.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/empire-tie-switch-0.4.6.zip" &&
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.EmpireTieSwitch) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.EmpireTieSwitch),
-            "Star Wars Per-Attack Air Wing 0.4.5 is optional and enabled across both Empire and Clonedivers mode presets");
+            "Star Wars Per-Attack Air Wing 0.4.6 is optional and enabled across both Empire and Clonedivers mode presets");
         check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.11" && cameraPullback.Bytes == 41103 &&
             cameraPullback.Sha256 == "07bb757a691010af1447f7fa407654a616a046689343ed4398e9fe6ba26a00fd" &&
             cameraPullback.ContentHash == "588bd3e301e7310781080d108ba370958cf093a69f01b742814f81b2260ee5cc" &&
@@ -88,23 +88,23 @@ internal static class GameplayInstallTests
             dedicatedMelee.ContentHash == "472646b5b8ba3690b749a9d94a02feddccb722f44ad86230ea343c05ca1ada67" &&
             dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/dedicated-melee-slot-1.5.2-clonedivers.15.zip",
             "Dedicated Melee Slot is optional with the exact 1.5.2-clonedivers.15 SDK-20 residency-gated release pins");
-        check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.19" && swLoc.Bytes == 30808 &&
-            swLoc.Sha256 == "709fbcbdd8b92a6982c4c3e358d126667a5c99d04c6cc461df7256bc9c0b3f79" &&
-            swLoc.ContentHash == "3f8936f37c4aec6ece29364dc14bebf2d23562dc405f9fa46f29e8a3e037f403" &&
-            swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/starwars-localization-0.2.19.zip" &&
+        check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.20" && swLoc.Bytes == 32497 &&
+            swLoc.Sha256 == "18ffd09180d333ea1f710b055de007fe3a4855e588ce635410d68983ace62bfd" &&
+            swLoc.ContentHash == "42227a3391aad5431929a9228fbb26066cad41a90bbaaf70c2c363457b1e3366" &&
+            swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/starwars-localization-0.2.20.zip" &&
             !swLoc.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
-            "Star Wars Localization Bridge is optional with the exact 0.2.19 English lookup, DC-15LE and Empire station voice cue pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.92" && chaos.Bytes == 305294 &&
-            chaos.Sha256 == "30595d49f25204ce3327d3c3d03285ad3d22f2970579a85834978a8ac1f2e3c5" &&
-            chaos.ContentHash == "38a10a89d23de74e36a73dcbbccc62e7613135ae124836987f3d1e0f74fa8978" &&
-            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/chaos-invasions-0.5.92.zip",
-            "Chaos Invasions is optional with the exact 0.5.92 physical reinforcement delivery pins");
-        check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.1.3" && doubled.Bytes == 23137 &&
-            doubled.Sha256 == "19dc9736513d45e054971f3c1964b90f8dbaa63668ceca7bef737653a935fd4a" &&
-            doubled.ContentHash == "57cc7094717e85d9317a35fac04e95743874c7c698a7cdefc413fc2fe12e3460" &&
-            doubled.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/doubled-stratagems-0.1.3.zip" &&
+            "Star Wars Localization Bridge is optional with the exact 0.2.20 SEAF leak elimination and Republic air label pins");
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.93" && chaos.Bytes == 305905 &&
+            chaos.Sha256 == "25edfc9bb5d88efdf18d64fa71bd30727fbea7011bcf744285d2555d9f89707a" &&
+            chaos.ContentHash == "4de0ac16b129ad6ca22cff2f12cecd7c2789c7aee1a609d9a33235b4aeae443f" &&
+            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/chaos-invasions-0.5.93.zip",
+            "Chaos Invasions is optional with the exact 0.5.93 localized air banner and host preload authority pins");
+        check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.1.4" && doubled.Bytes == 24880 &&
+            doubled.Sha256 == "dd4c512c9ff45527f3a15f1509b85147ebb8e3fb5b03c04f4c1607432b4d26a4" &&
+            doubled.ContentHash == "d3648884bc0595ed4b71730b905803eb26ab25582380d1f8679c425954f8e7b2" &&
+            doubled.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/doubled-stratagems-0.1.4.zip" &&
             !doubled.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
-            "Doubled Stratagems 0.1.3 is optional and default-enabled in r24 with exact archive and content-hash pins");
+            "Doubled Stratagems 0.1.4 is optional and default-enabled in r25 with exact archive and content-hash pins");
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.18" && corpseCleanup.Bytes == 106595 &&
             corpseCleanup.Sha256 == "b8ab9b73aa232fcf5bf3d5e25cf5e5de912b354aa069b95440370cbebac104cf" &&
             corpseCleanup.ContentHash == "cf414f53f1fe17a41f8d40b9293ee75e2a7c1a8c79ce62df2937f301b76a6bb4" &&
@@ -112,13 +112,13 @@ internal static class GameplayInstallTests
             vpm.Sha256 == "6a45bda5218560d0b528d96f22340fb210fd6ecfb806ad354cc9b684e3aa1c2a" &&
             vpm.ContentHash == "ff2b3de37d5b096005a6b2d86f19bffb76dbf72a69bf2dcc4254dc71caaabacd" &&
             vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.5.zip" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.38" && heavySeaf.Bytes == 195629 &&
-            heavySeaf.Sha256 == "308ab9496f36eb3649c27e8c9802edf70a98e61e65aedfa1175d55579aca759c" &&
-            heavySeaf.ContentHash == "cc332f9e1638acb11c2242c338f1040a1098d302b6adca1297c01039e736e962" &&
-            heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.38.zip" &&
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.39" && heavySeaf.Bytes == 196200 &&
+            heavySeaf.Sha256 == "f44ac9df56ac207f16138c12dbca163939ecd32507b245b48e9569e976bbfeb5" &&
+            heavySeaf.ContentHash == "459a013501e385671dfd3682917599e75f0ccc231add8e79eac1cb5a81f59d14" &&
+            heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16-r25/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.39.zip" &&
             !heavySeaf.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) &&
             !heavySeaf.Source.Contains("Distribution held", StringComparison.Ordinal),
-            "Faster Corpse Cleanup (1.0.6-clonedivers.18), VPM Compat (0.2.1-clonedivers.5), and Heavy SEAF Presence (1.2.0-clonedivers.38) are required in r24");
+            "Faster Corpse Cleanup (1.0.6-clonedivers.18), VPM Compat (0.2.1-clonedivers.5), and Heavy SEAF Presence (1.2.0-clonedivers.39) are required in r25");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
             check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == cleanExit.Version &&
@@ -479,13 +479,13 @@ internal static class GameplayInstallTests
             check(r23UpgradeMissing.Select(a => a.Id).SequenceEqual([HellForgePreset.DoubledStratagems]),
                 "an applied build25480438-r23 intent with OptionalDefaults == null still reports clonedivers.doubled-stratagems in MissingGameplayAsync while preserving prior r23 opt-outs");
             await freshRecoveryClient.InstallGameplayAsync(freshRecoveryClient.GameplayCache, activeMode: "empire");
-            check(cli.Mods.Single(m => m.Id == HellForgePreset.DoubledStratagems) is { Enabled: true, Version: "0.1.3" } &&
+            check(cli.Mods.Single(m => m.Id == HellForgePreset.DoubledStratagems) is { Enabled: true, Version: "0.1.4" } &&
                 cli.Mods.All(m => m.Id != HellForgePreset.CleanExit) &&
                 (await freshRecoveryClient.MissingGameplayAsync("empire")).Count == 0,
-                "r23 -> r24 upgrade installs and enables Doubled Stratagems 0.1.3 once while keeping removed r23 Clean Exit opted out");
+                "r23 -> r25 upgrade installs and enables Doubled Stratagems 0.1.4 once while keeping removed r23 Clean Exit opted out");
             cli.Mods.RemoveAll(m => m.Id == HellForgePreset.DoubledStratagems);
             check((await freshRecoveryClient.MissingGameplayAsync("empire")).Count == 0,
-                "once offered on r24, removing Doubled Stratagems 0.1.3 is respected as an opt-out without reinstalling");
+                "once offered on r25, removing Doubled Stratagems 0.1.4 is respected as an opt-out without reinstalling");
 
             // 6. InstallGameplayAsync automatically disables enabled standalone Smarter SEAF 1.0.4 via mod-switch --on no,
             // and RestoreGameplayAsync rollback re-enables it if configuration fails mid-transaction.

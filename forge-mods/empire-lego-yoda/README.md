@@ -1,4 +1,4 @@
-# Empire LEGO Yoda Death & Stormtrooper Salute 0.3.1
+# Empire LEGO Yoda Death & Stormtrooper Salute 0.3.2
 
 Client-only native mod `clonedivers.empire-lego-yoda` (`gameplay: false`, `coop: per-player`) for
 HellForge SDK 16 or later and build `25480438`. It reads game memory and plays two local sounds.
@@ -24,8 +24,8 @@ No Lua loader, hooks, engine audio calls or memory writes.
   Clone bindings. B-01 brawny qualifies for greetings only. A custom torso registry still works for
   deaths and turns greetings off.
 - Both players must be alive in reviewed Empire armor with a current 107-node Helldiver skeleton,
-  face each other within 8.5 m and salute: hold together, or reply within three seconds. Both must
-  lower the arm before the next exchange. Each machine applies an eight-second cooldown per pair.
+  face each other within 8.5 m and hold together or reply within three seconds. Either player can
+  lower their arm to start a new exchange. The eight-second cooldown starts when audio plays.
 - The pose check is heuristic: 400 ms stationary hold, right hand height and speed relative to the
   head, lowered left hand, free hands in missions, and a three-second pause after any heal.
 - Removing `audio/stormtrooper-salute.wav` turns greeting polling off. The clip and its source
@@ -44,7 +44,7 @@ No Lua loader, hooks, engine audio calls or memory writes.
 ## Playback and logs
 
 Playback uses `winmm` `PlaySoundW` from memory: local, non-positional and additive. A request can be
-refused while another cue plays. Logs `armed: version=0.3.1 ...`, `yoda attempt ...` and
+refused while another cue plays. Logs `armed: version=0.3.2 ...`, `yoda attempt ...` and
 `salute attempt ... result=started/refused`. Restart the game after changing staged packs or
 `audio/` files. A salute WAV whose RIFF size runs past the file is rejected.
 

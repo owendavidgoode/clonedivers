@@ -483,6 +483,16 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         await connection.RunAsync(["open-manager"], ct);
         ResumeAccountSync(request);
     }
+    internal async Task<bool> ActivateInstalledAsync(CancellationToken ct)
+    {
+        if (SessionActive) throw new InvalidOperationException("End the current session before applying this mode.");
+        await SelectAsync(ct);
+        var result = await connection.RunAsync(["activate-pack"], ct);
+        if (!result.GetProperty("activated").GetBoolean()) return false;
+        await RefreshAsync(ct);
+        return true;
+    }
+
     internal async Task<HellForgePack.Plan> PlanAppearanceAsync(IProgress<string>? progress = null, CancellationToken ct = default, IProgress<OperationProgress>? richProgress = null)
     {
         if (SessionActive) throw new InvalidOperationException("End the current session before preparing this mode.");
@@ -516,7 +526,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
                         var (rate, eta) = speed.Update(p.Done, p.Total);
                         richProgress.Report(new("Checking cached pack exports", Path.GetFileName(export), 0, 0, p.Done, p.Total, rate, eta, CanCancel: true));
                     });
-                await HellForgePack.VerifyAsync(export, selection, byteProgress, ct);
+                await HellForgePack.VerifyExportAsync(export, selection, byteProgress, ct, new DirectoryInfo(export).Parent?.Parent?.FullName);
                 Directory.SetLastWriteTimeUtc(export, DateTime.UtcNow); // most recent, so pruning keeps it
                 return new(selection, export, selection.Files.Where(f => f.Size > 0).DistinctBy(f => f.Sha256)
                     .ToDictionary(f => f.Sha256, f => FileSafety.Child(export, f.Name), StringComparer.OrdinalIgnoreCase));

@@ -17,7 +17,8 @@
     <PackageReference Include="Avalonia.Desktop" Version="11.3.22" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.22" />
     <EmbeddedResource Include="../Clonedivers/clonedivers.ico" LogicalName="Clonedivers.Icon.ico" />
-    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r48.json" LogicalName="Clonedivers.HellForge.Manifest.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r49.json" LogicalName="Clonedivers.HellForge.Manifest.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r48.json" LogicalName="Clonedivers.Tests.Clones.R48.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r47.json" LogicalName="Clonedivers.Tests.Clones.R47.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r31.json" LogicalName="Clonedivers.Tests.Clones.R31.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r30.json" LogicalName="Clonedivers.Tests.Clones.R30.Manifest.json" />
@@ -26,7 +27,8 @@
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r59.json" LogicalName="Clonedivers.Tests.Empire.R59.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r28.json" LogicalName="Clonedivers.Tests.Clones.R28.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r27.json" LogicalName="Clonedivers.Tests.Clones.R27.Manifest.json" />
-    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r66.json" LogicalName="Clonedivers.HellForge.Empire.Manifest.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r67.json" LogicalName="Clonedivers.HellForge.Empire.Manifest.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r66.json" LogicalName="Clonedivers.Tests.Empire.R66.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r65.json" LogicalName="Clonedivers.Tests.Empire.R65.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r60.json" LogicalName="Clonedivers.Tests.Empire.R60.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r56.json" LogicalName="Clonedivers.Tests.Empire.R56.Manifest.json" />
@@ -42,7 +44,8 @@
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r46.json" LogicalName="Clonedivers.Tests.Empire.R46.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r46-lighter.json" LogicalName="Clonedivers.Tests.Empire.R46.Lighter.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r45-v4-lighter.json" LogicalName="Clonedivers.Tests.Empire.R45.Lighter.Manifest.json" />
-    <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r24.json" LogicalName="Clonedivers.Forge.Gameplay.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r25.json" LogicalName="Clonedivers.Forge.Gameplay.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r24.json" LogicalName="Clonedivers.Tests.Gameplay.R24.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r23.json" LogicalName="Clonedivers.Tests.Gameplay.R23.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r22.json" LogicalName="Clonedivers.Tests.Gameplay.R22.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r21.json" LogicalName="Clonedivers.Tests.Gameplay.R21.json" />

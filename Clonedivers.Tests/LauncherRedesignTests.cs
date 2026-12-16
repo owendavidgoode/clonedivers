@@ -31,11 +31,15 @@ internal static class LauncherRedesignTests
 
         var state = new PackSizePreviewState(regular);
         var first = state.Begin(area, false, selection, false);
+        check(state.Current.EstimatedDownloadBytes == null && WindowsForgeHost.ConfirmDownload(state.Current.EstimatedDownloadBytes, 50),
+            "a pending estimate requires confirmation even for a small download");
         check(!state.Current.IsRegular && state.Current.TotalFiles == 0,
             "leaving Regular clears its no-download badge before the directory scan");
         var estimate = PackSizeEstimator.Estimate(false, selection, []);
         check(state.Complete(first, estimate) && state.Current.DownloadBytes > 0,
             "the completed estimate can be displayed");
+        check(state.Current.EstimatedDownloadBytes == estimate.DownloadBytes,
+            "a completed estimate supplies the advertised amount for confirmation");
         var poll = state.Begin(area, false, selection, false);
         check(state.Current == estimate, "same-loadout polling retains the completed estimate");
         var option = selection with { Options = new() { ["droids"] = true } };
@@ -206,10 +210,10 @@ internal static class LauncherRedesignTests
                   !string.IsNullOrWhiteSpace(setup.Headline) &&
                   diag.HealthChecks.Count > 0 &&
                   diag.HealthChecks.Single(h => h.Name == "Gameplay Preset").Status.StartsWith("19/19 (", StringComparison.Ordinal) &&
-                  System.Text.RegularExpressions.Regex.IsMatch(home.SquadMatchHash, @"^r24-[0-9a-f]{4}$") &&
+                  System.Text.RegularExpressions.Regex.IsMatch(home.SquadMatchHash, @"^r25-[0-9a-f]{4}$") &&
                   !string.IsNullOrWhiteSpace(diag.DiscordReportText) &&
                   !string.IsNullOrWhiteSpace(diag.DiskUsageSummary),
-                $"PreviewForgeHost preset '{preset}' produces complete Home/Setup/Diagnostics state with 19/19 r24 match hash and Discord report");
+                $"PreviewForgeHost preset '{preset}' produces complete Home/Setup/Diagnostics state with 19/19 r25 match hash and Discord report");
         }
 
         var stepDownHome = new PreviewForgeHost("home-stepdown").GetHomeState();

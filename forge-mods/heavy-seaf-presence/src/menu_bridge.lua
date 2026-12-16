@@ -27,8 +27,8 @@ local ROWS = {
       label = 'SECONDS BETWEEN WAVES', default = 120, min = 10, max = 900, step = 5,
       description = 'How often constant drops call a wave. A new value applies to the next wave.' },
     { id = 'heavy_seaf.squads', key = 'squads_per_wave', type = 'slider',
-      label = 'SQUADS PER WAVE', default = 1, min = 1, max = 3, step = 1,
-      description = 'How many squads one wave calls in. A new value applies to the next wave.' },
+      label = 'SQUADS PER WAVE', default = 1, min = 1, max = 6, step = 1,
+      description = 'Squads in each automatic wave, 1 to 6. A new value applies to the next wave.' },
 }
 
 local log_handle

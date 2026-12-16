@@ -7,16 +7,17 @@ typedef struct Actor {
 
 typedef struct Gesture {
     uint64_t since, edge;
-    int held, released;
+    int held;
 } Gesture;
 
 typedef struct Greeting {
-    uint64_t local, other, fired, sampled;
+    uint64_t local, other, fired, sampled, retryAt;
     Actor last[2];
     Gesture arm[2];
     int consumed;
 } Greeting;
 
+#define SALUTE_COOLDOWN_MS 8000u
 static Greeting greetings[8];
 static uint64_t healUntil;
 
@@ -77,11 +78,9 @@ static void SampleArm(Gesture* g, const Actor* now, const Actor* last, uint64_t 
     if (!now->raised)
     {
         g->since = 0;
-        if (g->released < 2) ++g->released;
-        if (g->released == 2) g->held = 0;
+        g->held = 0;
         return;
     }
-    g->released = 0;
     if (!last->raised || VecDist(now->hand, last->hand) > 0.25f*dt)
         g->since = ms;
     if (!g->since) g->since = ms;
@@ -107,21 +106,16 @@ static int OutfitCurrent(const Snapshot* s)
         !memcmp(now.applied, s->applied, sizeof now.applied) && ClothesUnchanged(s);
 }
 
-static void Exchange(HfMod* mod, Greeting* pair, const Actor* a, const Actor* b, uint64_t ms)
+static int Exchange(Greeting* pair, const Actor* a, const Actor* b, uint64_t ms)
 {
     const Actor* now[] = {a, b};
     uint64_t delta = ms - pair->sampled;
-    int fresh = !pair->sampled || delta > 250;
-    for (int i = 0; i < 2; ++i)
-        if (!SameActor(&now[i]->id, &pair->last[i].id) ||
-            VecDist(now[i]->root, pair->last[i].root) > 0.00035f*delta) fresh = 1;
-    if (fresh)
-    {
+    int changed = !SameActor(&a->id, &pair->last[0].id) || !SameActor(&b->id, &pair->last[1].id);
+    int moved = VecDist(a->root, pair->last[0].root) > 0.00035f*delta ||
+                VecDist(b->root, pair->last[1].root) > 0.00035f*delta;
+    if (!pair->sampled || delta > 250 || changed || moved)
         memset(pair->arm, 0, sizeof pair->arm);
-        /* A stalled tick or momentary occlusion is not a release. */
-        if (!SameActor(&a->id, &pair->last[0].id) || !SameActor(&b->id, &pair->last[1].id))
-            pair->consumed = 0;
-    }
+    if (changed || moved || !a->raised || !b->raised) { pair->consumed = 0; pair->retryAt = 0; }
     for (int i = 0; i < 2; ++i)
     {
         SampleArm(&pair->arm[i], now[i], &pair->last[i], ms, delta * 0.001f);
@@ -130,24 +124,12 @@ static void Exchange(HfMod* mod, Greeting* pair, const Actor* a, const Actor* b,
     pair->sampled = ms;
     Gesture* left = pair->arm;
     Gesture* right = left + 1;
-    if (pair->consumed)
-    {
-        if (left->released == 2 && right->released == 2)
-        {
-            left->edge = right->edge = 0;
-            pair->consumed = 0;
-        }
-        return;
-    }
+    if (pair->consumed || (pair->retryAt && ms < pair->retryAt) ||
+        (pair->fired && ms - pair->fired < SALUTE_COOLDOWN_MS)) return 0;
     if (!(left->held && right->held) &&
-        !(left->edge && right->edge && ms - left->edge <= 3000 && ms - right->edge <= 3000)) return;
-    pair->consumed = 1;
-    if ((pair->fired && ms - pair->fired < 8000) || !OutfitCurrent(&a->id) ||
-        !OutfitCurrent(&b->id)) return;
-    pair->fired = ms;
-    int played = play((LPCWSTR)saluteAudio, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOSTOP);
-    hf->log(mod, "salute attempt avatars=%u,%u result=%s", a->id.avatar, b->id.avatar,
-            played ? "started" : "refused");
+        !(left->edge && right->edge && ms - left->edge <= 3000 && ms - right->edge <= 3000)) return 0;
+    if (!OutfitCurrent(&a->id) || !OutfitCurrent(&b->id)) { pair->retryAt = ms + 1000u; return 0; }
+    return 1;
 }
 
 static void PollSalute(HfMod* mod, uint32_t state, uint64_t ms)
@@ -156,6 +138,8 @@ static void PollSalute(HfMod* mod, uint32_t state, uint64_t ms)
     int valid[YODA_SLOTS] = {0}, local = -1;
     uintptr_t players = (uintptr_t)hf_global_PlayerManager(mod), user = (uintptr_t)hf_global_LocalUser(mod);
     uint32_t count;
+    Greeting* pending[YODA_SLOTS];
+    unsigned replies = 0;
     uint64_t peer;
     if (!saluteAudio || ms < healUntil || (state != HF_STATE_SHIP && state != HF_STATE_MISSION) ||
         !Read(players + 0x84, &count, 4) || count < 2 || count > YODA_SLOTS ||
@@ -190,15 +174,37 @@ static void PollSalute(HfMod* mod, uint32_t state, uint64_t ms)
         {
             Greeting* p = &greetings[k];
             if (p->local == peer && p->other == partner) { pair = p; break; }
-            if (!p->sampled && (!p->fired || ms - p->fired >= 8000)) pair = p;
+            if (!p->sampled && (!p->fired || ms - p->fired >= SALUTE_COOLDOWN_MS)) pair = p;
         }
         if (!pair) continue;
         if (pair->local != peer || pair->other != partner)
             *pair = (Greeting){.local = peer, .other = partner};
-        Exchange(mod, pair, &actors[local], &actors[i], ms);
+        if (Exchange(pair, &actors[local], &actors[i], ms)) pending[replies++] = pair;
     }
     for (unsigned k = 0; k < 8; ++k)
         if (greetings[k].sampled != ms) greetings[k].sampled = 0;
+    /* Advance every pair before submitting one shared local cue. */
+    if (replies)
+    {
+        int played = play((LPCWSTR)saluteAudio, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOSTOP);
+        if (played)
+        {
+            for (unsigned i = 0; i < replies; ++i)
+            {
+                Greeting* pair = pending[i];
+                pair->consumed = 1;
+                pair->fired = ms;
+                pair->retryAt = 0;
+                pair->arm[0].edge = pair->arm[1].edge = 0;
+            }
+        }
+        else
+        {
+            for (unsigned i = 0; i < replies; ++i) pending[i]->retryAt = ms + 1000u;
+        }
+        hf->log(mod, "salute attempt avatar=%u pairs=%u result=%s", actors[local].id.avatar, replies,
+                played ? "started" : "refused");
+    }
     return;
 invalid:
     ResetSaluteTracker();
