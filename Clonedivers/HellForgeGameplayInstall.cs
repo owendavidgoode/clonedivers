@@ -22,7 +22,7 @@ public sealed partial class HellForgeClient
             if (!string.IsNullOrEmpty(id)) applied.Add(id);
         if (intent.OptionalDefaults == null && (intent.State == "applied" || intent.OptionalDefaultsApplied))
         {
-            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog is "build25480438-r22" or "build25480438-r21" or "build25480438-r20" or "build25480438-r19" or "build25480438-r18" or "build25480438-r17")
+            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog is "build25480438-r23" or "build25480438-r22" or "build25480438-r21" or "build25480438-r20" or "build25480438-r19" or "build25480438-r18" or "build25480438-r17")
                 foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional))
                     applied.Add(artifact.Id);
             else if (intent.Catalog is "build25480438-r16" or "build25480438-r15" or "build25480438-r14" or "build25480438-r13" or "build25480438-r12" or "build25480438-r11" or "build25480438-r10" or "build25480438-r9")
@@ -49,10 +49,10 @@ public sealed partial class HellForgeClient
         (HellForgePreset.EmpireTieSwitch, "0.4.3" or "0.4.4") or
         (HellForgePreset.TitanfallWalkerHud, "0.1.3" or "0.1.4" or "0.1.5" or "0.1.6" or "0.1.7" or "0.1.8" or "0.1.9" or "0.1.10") or
         (HellForgePreset.EmpireAtstWriter, "0.2.8" or "0.2.9" or "0.2.10") or
-        (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7" or "0.2.8" or "0.2.9" or "0.2.11" or "0.2.12" or "0.2.13" or "0.2.14" or "0.2.15" or "0.2.16") or
+        (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7" or "0.2.8" or "0.2.9" or "0.2.11" or "0.2.12" or "0.2.13" or "0.2.14" or "0.2.15" or "0.2.16" or "0.2.17") or
         (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.7" or "1.5.2-clonedivers.8" or "1.5.2-clonedivers.9" or "1.5.2-clonedivers.10" or "1.5.2-clonedivers.11" or "1.5.2-clonedivers.12" or "1.5.2-clonedivers.13" or "1.5.2-clonedivers.14") or
         (HellForgePreset.EmpireCameraPullback, "0.1.8" or "0.1.9" or "0.1.10") or
-        (HellForgePreset.EmpireLegoYoda, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7") or
+        (HellForgePreset.EmpireLegoYoda, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7" or "0.2.8") or
         (HellForgePreset.LegoCompactLeafWriter, "0.2.5" or "0.2.10" or "0.2.11") or
         (HellForgePreset.ChaosInvasions, "0.5.53" or "0.5.54" or "0.5.55" or "0.5.56" or "0.5.57" or "0.5.58" or "0.5.59" or "0.5.61" or "0.5.63" or "0.5.64" or "0.5.65" or "0.5.66" or
             "0.5.74" or "0.5.75" or "0.5.76" or "0.5.77" or "0.5.78" or "0.5.79" or "0.5.80" or "0.5.81" or "0.5.82" or "0.5.83" or "0.5.84" or "0.5.85" or "0.5.86" or "0.5.87" or "0.5.88" or "0.5.89" or "0.5.90" or "0.5.91");
@@ -69,7 +69,7 @@ public sealed partial class HellForgeClient
         (HellForgePreset.DedicatedMeleeSlot, "1.5.2" or "1.5.2-clonedivers.1" or "1.5.2-clonedivers.2" or "1.5.2-clonedivers.3" or "1.5.2-clonedivers.4" or "1.5.2-clonedivers.5" or "1.5.2-clonedivers.6");
     static bool IsRetiredSameCatalogDefault(string catalogId, string id, string version) =>
         IsPreviousCandidateDefault(id, version) ||
-        (catalogId is "build25480438-r17" or "build25480438-r18" or "build25480438-r19" or "build25480438-r20" or "build25480438-r21" or "build25480438-r22" or "build25480438-r23") && (id, version) is
+        (catalogId is "build25480438-r17" or "build25480438-r18" or "build25480438-r19" or "build25480438-r20" or "build25480438-r21" or "build25480438-r22" or "build25480438-r23" or "build25480438-r24") && (id, version) is
             (HellForgePreset.CleanExit, "0.2.1") or
             (HellForgePreset.EmpireAtstWriter, "0.2.7") or
             (HellForgePreset.LegoCompactLeafWriter, "0.2.4") or
@@ -434,7 +434,8 @@ public sealed partial class HellForgeClient
             .Concat(HellForgePreset.GuardDogsRequiredOffOptions.Select(name => (Name: name, On: false)))
             .Concat(presentAuxOff.Select(name => (Name: name, On: false)))
             .ToArray();
-        int totalSteps = switches.Count + 2 + dogOptions.Length + 2;
+        _ = ultrakillActive;
+        int totalSteps = switches.Count + 1 + dogOptions.Length + 2;
         int step = 0;
         void ReportStep(string detail) => richProgress?.Report(new("Configuring gameplay preset", detail, ++step, totalSteps, CanCancel: false));
 
@@ -445,13 +446,9 @@ public sealed partial class HellForgeClient
             await RequireGameplayIdleAsync(ct);
             await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", on ? "yes" : "no"], ct);
         }
-        foreach (var id in new[] { HellForgePreset.BingusSharedLoader, HellForgePreset.SmarterSeaf })
-        {
-            ReportStep("Configuring " + id);
-            await RequireGameplayIdleAsync(ct);
-            var wantAllOn = !(ultrakillActive && id == HellForgePreset.SmarterSeaf);
-            await commands.RunAsync(["mod-pack", "--id", id, "--all", wantAllOn ? "yes" : "no"], ct);
-        }
+        ReportStep("Configuring " + HellForgePreset.BingusSharedLoader);
+        await RequireGameplayIdleAsync(ct);
+        await commands.RunAsync(["mod-pack", "--id", HellForgePreset.BingusSharedLoader, "--all", "yes"], ct);
         foreach (var (option, wantDogOption) in dogOptions)
         {
             ReportStep("Configuring Guard Dogs: " + option);

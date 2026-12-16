@@ -4,9 +4,9 @@ namespace Clonedivers;
 public static class HellForgePreset
 {
     public static bool IsConflictingAlternative(HellForgeMod mod) =>
-        mod.Id is "local.clonedivers-mine-boundary" or "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91" or "pack.95ef276a-6287-465f-ac5b-8512d2227b74" or "chef.smarter-seaf" ||
+        mod.Id is "local.clonedivers-mine-boundary" or "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91" or "pack.95ef276a-6287-465f-ac5b-8512d2227b74" or "chef.smarter-seaf" or SmarterSeaf ||
         System.Text.RegularExpressions.Regex.IsMatch(mod.Name, @"(?i)SEAF[ -]?Companion|Pick\s*Your\s*(Bots|Bugs|Squids|Enemies)|Gameplay Reforged|Supreme Command|SEAF Commander|Armored Overhaul|Scope Framing|Captain of the S\.E\.A\.F\.|Chaos Divers|Cyberstan Rising") ||
-        mod.Name.Contains("Smarter SEAF", StringComparison.OrdinalIgnoreCase) && mod.Id != SmarterSeaf;
+        mod.Name.Contains("Smarter SEAF", StringComparison.OrdinalIgnoreCase);
     public const string BingusSharedLoader = "pack.612eaf70-d682-43c7-9efd-16dcc695f977";
     public const string SmarterSeaf = "pack.f7c3abbe-902c-41a7-8183-057a6ab15768";
     public const string GuardDogs = "pack.6f1d2c8e-5a47-4b93-9e0a-3c7b1f4d8a21";
@@ -57,10 +57,9 @@ public static class HellForgePreset
         ("local.operation-reroller", "Operation Reroller", "0.1.6"),
         (FasterCorpseCleanup, "Faster Corpse Cleanup", "1.0.6-clonedivers.18"),
         ("cowboybingus.vanilla-plus-megapack", "Vanilla Plus Megapack", "0.2.1-clonedivers.5"),
-        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.35"),
+        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.36"),
         ("local.mod-9fd7880666f6", "SEAF Squad Stratagems", "0.1.4-clonedivers.3"),
         (BingusSharedLoader, "Bingus Shared Loader - v20", ""),
-        (SmarterSeaf, "Smarter SEAF 1.0.4", ""),
         (GuardDogs, "Smarter Guard Dogs & Sentries 5.2.0", "")
     ];
 

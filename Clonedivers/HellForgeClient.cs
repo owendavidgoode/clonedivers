@@ -1487,8 +1487,12 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     public static string? ModConflict(HellForgeMods catalog)
     {
         bool Enabled(string id) => catalog.Mods.Any(m => m.Enabled && m.Id == id);
-        return Enabled("skyeshade.vanilla-plus") && Enabled("pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91")
-            ? "Vanilla Plus and Reinforcement Beacons Fixed both change beacon landing. Disable one in HellForge's Mods page before launching." : null;
+        if (Enabled("skyeshade.vanilla-plus") && Enabled("pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91"))
+            return "Vanilla Plus and Reinforcement Beacons Fixed both change beacon landing. Disable one in HellForge's Mods page before launching.";
+        if (Enabled("local.heavy-seaf-presence") && (Enabled(HellForgePreset.SmarterSeaf) || Enabled("chef.smarter-seaf") ||
+            catalog.Mods.Any(m => m.Enabled && m.Name.Contains("Smarter SEAF", StringComparison.OrdinalIgnoreCase))))
+            return "Heavy SEAF Presence now includes native Smarter SEAF steering. Disable standalone Smarter SEAF in HellForge's Mods page before launching.";
+        return null;
     }
     void ValidateModFolder(string folder)
     {

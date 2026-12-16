@@ -1,8 +1,10 @@
-"""Rebuild the r23 QA catalog from checked source packages and official Forge content hashes.
+"""Rebuild the r24 QA catalog from the published r23 catalog, checked source packages and official Forge content hashes.
 
 This command never publishes, installs, downloads, or modifies a profile. Run from a
 clean source checkout after the component builds. Supply the previous catalog roots
 when checking unchanged offline release files with the separate scope verifier.
+Only components whose version differs from r23 are rebuilt; reviewed membership
+changes come from scope_ledger.MEMBERSHIP.
 """
 from __future__ import annotations
 
@@ -15,23 +17,29 @@ import subprocess
 import zipfile
 
 from qa_manifest import RESOURCES, check_identity, identity, policy, read, require, sha
+from scope_ledger import MEMBERSHIP
 
 REPO = RESOURCES.parents[1]
 RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/"
-# IDs refer to the immutable execution plan, independent of file or version names.
+# Planned 2.5 asset tag. Nothing is uploaded there yet; rows built for it say so.
+PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/"
+STATUS = "Private 2.5 candidate, unreleased."
+HELD = {"local.heavy-seaf-presence": "Distribution held pending Smarter SEAF rights confirmation."}
+# Changes relative to the r22 control. IDs refer to the immutable execution
+# plan, independent of file or version names.
 CHANGES = {
     "clonedivers.empire-atst-writer": ("empire-atst-writer", "0.2.11", "W06 C06",
                                         "Preserve verified pilot pose across rejected parent transforms and release retired walker masks"),
     "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.11", "W05 W06 C07",
                                                "Walker camera and HUD handoff with mission and pose ownership checks"),
-    "clonedivers.empire-lego-yoda": ("empire-lego-yoda", "0.2.8", "C04", "Clear stale death-cue eligibility on conflicting intermediate avatar mappings"),
+    "clonedivers.empire-lego-yoda": ("empire-lego-yoda", "0.3.0", "C04", "Gate Empire salute playback on reciprocal living Stormtrooper pairs"),
     "clonedivers.lego-compact-leaf-writer": ("lego-compact-leaf-writer", "0.2.12", "C06",
                                                "Refresh compact garment ownership during a local avatar handoff"),
     "clonedivers.clean-exit": ("clean-exit", "0.3.2", "R01 R02 R03", "Task pool guard and auditable shutdown"),
     "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.5", "C05 W01 R04", "Retry aircraft ownership checks after a temporary package lookup failure"),
     "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.1.11", "W05 W06", "Clear walker readings on a change of rider or mission during an update"),
-    "clonedivers.starwars-localization": ("starwars-localization", "0.2.17", "C03 C04 C08 C09 R06 R07",
-                                          "Match Republic and Imperial mission captions to their recordings"),
+    "clonedivers.starwars-localization": ("starwars-localization", "0.2.18", "C03 C04 C08 C09 R06 R07",
+                                          "Supply missing English lookups and align DC-15LE and Empire station voice cues"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.15", "C07 R02 R04",
                                         "Cancel stale picker actions and retain only one unresolved picker surface"),
     "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.92", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
@@ -40,8 +48,8 @@ CHANGES = {
                                     "Retire settled wreck queue ages on observed mission and host changes"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.5", "G08",
                                            "CowboyBingus compatibility adapter with bounded retries for unreadable startup data"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.35", "R01 R02 R04 R05 W01 W02 W05",
-                                  "Retain over-budget terrain timing logs past the routine sample cap and protect departing passengers"),
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.36", "R01 R02 R04 R05 W01 W02 W05",
+                                  "Native host SEAF steering with bundled Stealth, Riot Control and Tank Hunter squads"),
 }
 DEATH_WAVE = "audio/classic-lego-yoda-death.wav"
 DEATH_SHA = "f5f49f73e435113295fef77add8c4941b2b6fd7f0c1958ba1a8b3a9d038f4cef"
@@ -108,29 +116,43 @@ def content_hash(cli: Path, path: Path) -> str:
 
 def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
     resources = root / "Clonedivers/Resources"
-    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22)]
+    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23)]
     result = deepcopy(bases[-1])
-    require(result["Id"] == "build25480438-r22", "wrong base")
-    result["Id"] = "build25480438-r23"
+    require(result["Id"] == "build25480438-r23", "wrong base")
+    result["Id"] = "build25480438-r24"
+    removed = {k for k, v in MEMBERSHIP.items() if v["change"] == "removed"}
+    require(removed <= {a["Id"] for a in result["Artifacts"]}, "unknown removal")
+    result["Artifacts"] = [a for a in result["Artifacts"] if a["Id"] not in removed]
+    result["Order"] = [mid for mid in result["Order"] if mid not in removed]
+    for mid, entry in MEMBERSHIP.items():
+        if entry["change"] == "added":
+            require(mid in CHANGES and mid not in result["Order"], f"unreviewed addition {mid}")
+            result["Artifacts"].append({"Id": mid, "Name": "", "Version": "", "Url": "", "Bytes": 0, "Sha256": "",
+                                        "ContentHash": "", "Source": "", "Optional": entry["optional"]})
+            result["Order"].insert(result["Order"].index(entry["after"]) + 1, mid)
     witnesses = {}
     for art in result["Artifacts"]:
         mid = art["Id"]
-        if mid not in CHANGES:
+        if mid not in CHANGES or art["Version"] == CHANGES[mid][1]:
             continue
         path = package_path(mid, root)
         name, version, owners, description = CHANGES[mid]
         check = archive_inputs(path, root / "forge-mods" / name, mid, version)
-        gameplay = "gameplay false" not in art["Source"].lower()
+        added = not art["Version"]
+        gameplay = check["manifest"].get("gameplay", True) if added else "gameplay false" not in art["Source"].lower()
         require(check["manifest"].get("gameplay", True) is gameplay, f"scope change in {mid}")
         flag = "gameplay true" if gameplay else "gameplay false, per-player"
         digest = content_hash(cli, path)
         require(art["Version"] != version and art["ContentHash"] != digest and art["Sha256"] != sha(path),
                 f"unversioned, repacked or unchanged component {mid}")
-        art.update(Version=version, Url=RELEASE + path.name, Bytes=path.stat().st_size, Sha256=sha(path),
-                   ContentHash=digest, Source=f"{description} ({version}, {flag})")
+        status = " ".join(filter(None, (STATUS, HELD.get(mid))))
+        art.update(Version=version, Url=PLANNED + path.name, Bytes=path.stat().st_size, Sha256=sha(path),
+                   ContentHash=digest, Source=f"{description} ({version}, {flag}). {status}")
+        if added:
+            art["Name"] = check["manifest"]["name"]
         witnesses[mid] = {"owners": owners.split(), "archive": art["Sha256"], "content": digest,
                           "members": check["members"]}
-    require(witnesses.keys() == CHANGES.keys(), "missing changed component")
+    require(witnesses, "no changed component")
     check_identity(identity(result), [identity(doc) for doc in bases])
     return result, witnesses
 
@@ -142,7 +164,7 @@ def main() -> None:
     args = parser.parse_args()
     result, witnesses = generate(args.cli)
     args.out.mkdir(parents=True, exist_ok=False)
-    for leaf, doc in (("forge-gameplay-build25480438-r23.json", result), ("sources.json", witnesses)):
+    for leaf, doc in (("forge-gameplay-build25480438-r24.json", result), ("sources.json", witnesses)):
         (args.out / leaf).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     print(identity(result), sum(a["Bytes"] for a in result["Artifacts"]))
 

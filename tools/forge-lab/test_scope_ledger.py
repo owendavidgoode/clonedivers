@@ -103,7 +103,12 @@ class Scope(unittest.TestCase):
     def test_all_baselines(self):
         data = scope.changed_content(self.versions, self.flags)
         self.assertEqual([x["match"] for x in data["identities"][:2]], ["r21-baf2", "r22-269a"])
-        self.assertEqual(len(data["order"]), 22)
+        expected = (22 - sum(v["change"] == "removed" for v in scope.MEMBERSHIP.values())
+                    + sum(v["change"] == "added" for v in scope.MEMBERSHIP.values()))
+        self.assertEqual(len(data["order"]), expected)
+        smarter = data["membership"]["pack.f7c3abbe-902c-41a7-8183-057a6ab15768"]
+        self.assertEqual(smarter["change"], "removed")
+        self.assertIn("forge-mods/heavy-seaf-presence/tests/heavy_seaf_test.cpp", smarter["tests"])
         self.assertTrue(data["mods"]["clonedivers.chaos-invasions"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
@@ -144,11 +149,36 @@ class Scope(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.check_identity(dict(match="r22-269a", gameplay="unexpected"), [self.versions[1]["identity"]])
 
+    def test_unreviewed_membership_or_order_changes_fail(self):
+        removed = deepcopy(self.versions)
+        cat = removed[-1]["catalog"]
+        cat["Artifacts"] = [a for a in cat["Artifacts"] if a["Id"] != "local.operation-reroller"]
+        cat["Order"] = [m for m in cat["Order"] if m != "local.operation-reroller"]
+        removed[-1]["identity"] = q.identity(cat)
+        with self.subTest("unreviewed removal"), self.assertRaisesRegex(ValueError, "unreviewed mod (order|membership)"):
+            scope.changed_content(removed, self.flags)
+
+        added = deepcopy(self.versions)
+        cat = added[-1]["catalog"]
+        extra = dict(cat["Artifacts"][0], Id="clonedivers.unreviewed", Name="Unreviewed")
+        cat["Artifacts"].append(extra)
+        cat["Order"].insert(0, extra["Id"])
+        added[-1]["identity"] = q.identity(cat)
+        with self.subTest("unreviewed addition"), self.assertRaisesRegex(ValueError, "unreviewed mod (order|membership)"):
+            scope.changed_content(added, self.flags)
+
+        reordered = deepcopy(self.versions)
+        cat = reordered[-1]["catalog"]
+        cat["Order"][0], cat["Order"][1] = cat["Order"][1], cat["Order"][0]
+        reordered[-1]["identity"] = q.identity(cat)
+        with self.subTest("unreviewed reorder"), self.assertRaisesRegex(ValueError, "unreviewed mod order"):
+            scope.changed_content(reordered, self.flags)
+
     def test_metadata_and_both_staged_catalogs(self):
         current = package.selected()
         metadata = package.check(archive=current["gameplay"])
         self.assertEqual(set(metadata), {"empire", "commandos", "gameplay"})
-        stale = current["gameplay"].with_name("forge-gameplay-build25480438-r22.json")
+        stale = current["gameplay"].with_name("forge-gameplay-build25480438-r23.json")
         with self.assertRaises(ValueError):
             package.check(archive=stale)
         with tempfile.TemporaryDirectory() as temp:

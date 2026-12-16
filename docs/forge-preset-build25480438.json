@@ -4,9 +4,9 @@
   "HellForge": "0.5.0-beta",
   "Engine": "0.1.58",
   "Sdk": 20,
-  "GameplayCatalog": "build25480438-r23",
+  "GameplayCatalog": "build25480438-r24",
   "ContainsAccountData": false,
-  "Qualification": "Private Windows and Linux 2.4.0 candidate. Release held for runtime, multiplayer and independent qualification. The published download remains 2.3.5.",
+  "Qualification": "Private Windows and Linux 2.5.0 candidate, unreleased. Release held for runtime, multiplayer and independent qualification; Heavy SEAF 1.2.0-clonedivers.36 distribution held pending Smarter SEAF rights confirmation. The published download remains 2.4.0.",
   "Appearance": {
     "Mode": "empire",
     "Variants": [
@@ -81,7 +81,6 @@
     "hellforge.editor",
     "skyeshade.hell-forge",
     "skyeshade.vanilla-plus",
-    "pack.f7c3abbe-902c-41a7-8183-057a6ab15768",
     "pack.6f1d2c8e-5a47-4b93-9e0a-3c7b1f4d8a21",
     "pack.612eaf70-d682-43c7-9efd-16dcc695f977",
     "pack.ef3458f5-f409-4f24-8933-05fdc10a0061"
@@ -94,12 +93,6 @@
     "squads_per_wave": 1
   },
   "OriginalSources": [
-    {
-      "Name": "Smarter-SEAF-1.0.4.zip",
-      "Url": "https://github.com/Th3chef/Smarter-SEAF/releases/download/v1.0.4/Smarter-SEAF-1.0.4.zip",
-      "Sha256": "f393a03543642b5360c39dcfeb1c48ef34555126c9109a7ab06841d07feebb3a",
-      "Page": "https://github.com/Th3chef/Smarter-SEAF/releases/tag/v1.0.4"
-    },
     {
       "Name": "Bingus-Shared-Loader-v20.zip",
       "Url": "https://github.com/CowboyBingus/BingusSharedLoader/releases/download/v20/Bingus-Shared-Loader-v20.zip",
@@ -141,14 +134,14 @@
     {
       "Id": "clonedivers.empire-lego-yoda",
       "Name": "Empire LEGO Yoda Death & Stormtrooper Salute",
-      "Version": "0.2.8",
-      "ArchiveSha256": "b37af90cad444004078e758ffa30191e7d6610c3b62109c55b009757446b99bb",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/empire-lego-yoda-0.2.8.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.8 cached Armor kit validation + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing; unsafe pose-only greeting disabled, short original Robot Chicken audio excerpt staged; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "4d9ea64c65b67f4bb8bc429167d56c9dc1ef7add8152f6289ec037f08fdff061",
+      "Version": "0.3.0",
+      "ArchiveSha256": "bed9ef7d645343c2f9bc259294f5feded321f5dee306a41da943253aab293184",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/empire-lego-yoda-0.3.0.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.3.0 cached Armor kit validation + O(1) hash-indexed Life lookup across 30 Empire & Clone LEGO visuals + local death routing; unsafe pose-only greeting disabled, short original Robot Chicken audio excerpt staged; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "16f9863d1389e86a06aa695250b232cdad239d1b722997cf7aec5f8cc1739d5f",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Clear stale death-cue eligibility on conflicting intermediate avatar mappings (0.2.8, gameplay false, per-player)"
+      "ChangeSummary": "Gate Empire salute playback on reciprocal living Stormtrooper pairs (0.3.0, gameplay false, per-player). Private 2.5 candidate, unreleased."
     },
     {
       "Id": "clonedivers.empire-atst-writer",
@@ -201,14 +194,14 @@
     {
       "Id": "clonedivers.starwars-localization",
       "Name": "Star Wars Localization Bridge",
-      "Version": "0.2.17",
-      "ArchiveSha256": "3121d39c818470ae79b690970b25a4c1bcc36419deeabe929879dc4f7ea5d73c",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/starwars-localization-0.2.17.zip",
-      "License": "Project-owned client-only SDK-20 code mod (0.2.17 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "6750baea0fb54373ff0eed697eb2cc6b476d2886c573d2863aa2dbddd6376319",
+      "Version": "0.2.18",
+      "ArchiveSha256": "9d32b0b004f59d93145ea4e3b6131c81bf4b6371134bd611f9f3d5b1540c0230",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/starwars-localization-0.2.18.zip",
+      "License": "Project-owned client-only SDK-20 code mod (0.2.18 runtime US TEXT diff bridge across all 14 US tables with Empire DS-1 DEATH STAR overrides, Overloaded Gonk Droid objective strings, 0 DSS/SEAF leaks, [Vanilla: ...] Armory tooltips, and removal of mismatched vanilla recruitment captions over custom intros; gameplay: false, coop: per-player, optional default)",
+      "NativeContentHash": "9cc10b17f5d5c8a8973062f19932dde52cc46b901f7a636aa6cb2f3bffe8b912",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Match Republic and Imperial mission captions to their recordings (0.2.17, gameplay false, per-player)"
+      "ChangeSummary": "Supply missing English lookups and align DC-15LE and Empire station voice cues (0.2.18, gameplay false, per-player). Private 2.5 candidate, unreleased."
     },
     {
       "Id": "vibeslacker.dedicated-melee-slot",
@@ -279,13 +272,13 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.35",
-      "ArchiveSha256": "73c34f268d91c742448846d7ccdd2cc5621cc00fa7d941f4003a4ec106cfc65b",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.35.zip",
-      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.35 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "b0cb985e402a354baaa1cb7b29b54e92763eb622e1081adc02535156bd14c18a",
+      "Version": "1.2.0-clonedivers.36",
+      "ArchiveSha256": "e6aa69771f8a969b6b5aa7a79cc87be1b5d20384f517169ca828d74bf3295df0",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.36.zip",
+      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.36 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
+      "NativeContentHash": "4e01e6a0fab572833eaab44ccf93274a013aeaad1ea1a95a8e89dc6044175be6",
       "Options": [],
-      "ChangeSummary": "Retain over-budget terrain timing logs past the routine sample cap and protect departing passengers (1.2.0-clonedivers.35, gameplay true)"
+      "ChangeSummary": "Native host SEAF steering with bundled Stealth, Riot Control and Tank Hunter squads (1.2.0-clonedivers.36, gameplay true). Private 2.5 candidate, unreleased. Distribution held pending Smarter SEAF rights confirmation."
     },
     {
       "Id": "local.mod-9fd7880666f6",
@@ -326,22 +319,6 @@
       "License": "Not included in launcher package; author acquisition required",
       "NativeContentHash": "0726ef1b980b6b0c81ae8f4020c24207d6b7bb2dd57169452ed753b46b5b89be",
       "Options": []
-    },
-    {
-      "Id": "pack.f7c3abbe-902c-41a7-8183-057a6ab15768",
-      "Name": "Smarter SEAF 1.0.4",
-      "Version": "",
-      "ArchiveSha256": "f393a03543642b5360c39dcfeb1c48ef34555126c9109a7ab06841d07feebb3a",
-      "Source": "https://github.com/Th3chef/Smarter-SEAF/releases/download/v1.0.4/Smarter-SEAF-1.0.4.zip",
-      "License": "All rights reserved; direct author GitHub acquisition only; no mirror or redistribution",
-      "NativeContentHash": "c7d181a91097a219b97e290d23b15280c84a4f8daedde9d4225ff826913f24f9",
-      "Options": [
-        {
-          "name": "Smarter SEAF",
-          "on": true,
-          "picked": null
-        }
-      ]
     },
     {
       "Id": "pack.6f1d2c8e-5a47-4b93-9e0a-3c7b1f4d8a21",
@@ -452,7 +429,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (9 required and 10 optional defaults, 9,154,500 B, r23-b02a). Local verification only. Remote asset availability pending.",
+  "InstallerQualification": "18 downloads (8 required and 10 optional defaults, 8,272,240 B, r24-e1f9). Local verification only. Remote asset availability pending.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
@@ -460,7 +437,8 @@
   ],
   "RetiredMods": [
     "local.clonedivers-mine-boundary: disabled; engine 0.1.47+ supplies the bounds fix",
-    "chef.smarter-seaf: disabled; hf-mod.com File/144 retired 2026-11-19 and replaced by official GitHub Smarter SEAF 1.0.4",
+    "chef.smarter-seaf: disabled; superseded by native host steering in Heavy SEAF Presence 1.2.0-clonedivers.36",
+    "pack.f7c3abbe-902c-41a7-8183-057a6ab15768: disabled; Smarter SEAF 1.0.4 superseded by native host steering in Heavy SEAF Presence 1.2.0-clonedivers.36",
     "pack.95ef276a-6287-465f-ac5b-8512d2227b74: disabled; Mod Options Menu v1.2.1 integrated natively in Vanilla Plus Megapack 0.2.1",
     "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91: disabled; Reinforcement Beacons Fixed 4.6.1 superseded by Vanilla Plus / Vanilla Plus Megapack 0.2.1"
   ]
