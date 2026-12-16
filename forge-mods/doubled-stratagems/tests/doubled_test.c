@@ -13,12 +13,10 @@ static const uintptr_t base = 0x180000000ull, world = 0x200000000ull, level = 0x
 static uint8_t widgets[0x37720];
 static Loadout sample;
 static const char* id = "25480438";
-static const char* folder;
 static int memFail, badSize;
 #define CHECK(x) do { assert(x); ++checks; } while (0)
 
 static const char* BuildId(void) { return id; }
-static const char* Folder(HfMod* m) { return folder; }
 static uint32_t State(HfMod* m) { return state; }
 static unsigned diagnostics;
 static char lines[4][640];
@@ -100,7 +98,7 @@ static int Hook(HfMod* m, uintptr_t target, void* detour, void** original)
 static int Remove(HfMod* m, uintptr_t target) { CHECK(target == base + HUD); ++removed; return 0; }
 static uint32_t Uses(uintptr_t mgr, int64_t peer, uint32_t type, char flag)
 {
-    CHECK(mgr == world && peer == 77 && !flag);
+    CHECK(mgr == world && peer == sample.peer && !flag);
     ++uses;
     return type + 1000;
 }
@@ -121,28 +119,11 @@ static void Reset(void)
 static void TestGates(void)
 {
     mock = (HfApi){.version=20, .size=sizeof mock, .build_id=BuildId, .game_state=State,
-        .mod_folder=Folder, .on=On, .module_base=Module, .read=Read, .code_matches=Matches,
+        .on=On, .module_base=Module, .read=Read, .code_matches=Matches,
         .hook=Hook, .unhook=Remove, .log=Log, .set_status=Status};
     id = "27243501";
     CHECK(hellforge_mod_init(&mock,&mod) && !hooks);
     id = "25480438";
-    CHECK(!Enabled(NULL));
-    /* Missing options.ini defaults to ON (enabled=1); explicit enabled=0 opts out. */
-    CHECK(Enabled("__nonexistent_default_on_dir__"));
-    const char* enabled = folder;
-    char optOutDir[1024], optOutIni[1060];
-    snprintf(optOutDir, sizeof optOutDir, "%s\\optout", enabled);
-    CreateDirectoryA(optOutDir, NULL);
-    snprintf(optOutIni, sizeof optOutIni, "%s\\options.ini", optOutDir);
-    FILE* f = fopen(optOutIni, "wb");
-    CHECK(f != NULL);
-    fputs("[doubled-stratagems]\r\nenabled=0\r\n", f);
-    fclose(f);
-    CHECK(!Enabled(optOutDir));
-    folder = optOutDir;
-    CHECK(!hellforge_mod_init(&mock,&mod) && !armed && !hooks);
-    folder = enabled;
-    CHECK(Enabled(folder));
     badSize = 1;
     CHECK(!hellforge_mod_init(&mock,&mod) && !armed && !hooks);
     badSize = 0;
@@ -282,11 +263,8 @@ static Point Current(unsigned i)
 
 /* Reproduce both native grant-first passes and the animation endpoints.
  * +0x0C is intentionally narrower than the measured label+arrows at +0x36FC. */
-static void MakeHud(unsigned picks, unsigned context, float width, float step, float tucked)
+static void FillHud(float width, float step, float tucked)
 {
-    Reset(); sample.count=picks;
-    sample.slots[0].type=183;
-    Build(context,&sample);
     memset(widgets,0,sizeof widgets);
     float y=0;
     for (int grant=1; grant>=0; --grant)
@@ -300,6 +278,14 @@ static void MakeHud(unsigned picks, unsigned context, float width, float step, f
         if (e.visible) y+=step;
     }
     moved=hudCalls=0;
+}
+
+static void MakeHud(unsigned picks, unsigned context, float width, float step, float tucked)
+{
+    Reset(); sample.count=picks;
+    sample.slots[0].type=183;
+    Build(context,&sample);
+    FillHud(width,step,tucked);
 }
 
 static void TestHud(void)
@@ -449,10 +435,52 @@ static void TestViewport(void)
     }
 }
 
-int main(int argc, char** argv)
+/* A teammate's two picks plus bonuses can be an exact prefix of the local
+ * four picks plus bonuses. Each HUD must resolve to its own boundary. */
+static void Picks(int64_t peer, unsigned n)
 {
-    CHECK(argc==2);
-    folder=argv[1];
+    static const uint32_t picks[4]={19,20,118,22};
+    Reset(); sample.count=n; sample.peer=peer;
+    for (unsigned i=0; i<n; ++i) sample.slots[i].type=picks[i];
+    Build(0,&sample);
+    CHECK(sample.count==7+n);
+}
+
+static void TestPeerPlans(void)
+{
+    const uintptr_t menu=(uintptr_t)widgets;
+    difficulty=12;
+    Picks(77,4);
+    Loadout local=sample;
+    /* The teammate is granted last, and again on eight later builds. */
+    for (unsigned i=0; i<9; ++i) Picks(78,2);
+    for (unsigned i=0; i<9; ++i) CHECK(sample.slots[i].type==local.slots[i].type);
+    FillHud(200,-50,0);
+    Hud(menu,1,2,1);
+    CHECK(moved==6 && Current(4).x==403 && Current(5).x==615.5f && Current(8).y==-200);
+    sample=local;
+    FillHud(200,-50,0);
+    Hud(menu,1,2,1);
+    CHECK(moved==8);
+    for (unsigned i=3; i<11; ++i)
+    {
+        Point pos=Current(i);
+        CHECK(pos.x==(i<7 ? 403 : 615.5f) && pos.y==-150-50*(float)((i-3)%4));
+    }
+    /* Eight other peers do retire the oldest plan; the HUD then stays native. */
+    for (int64_t peer=79; peer<87; ++peer) Picks(peer,1);
+    sample=local;
+    FillHud(200,-50,0);
+    Hud(menu,1,2,1);
+    CHECK(!moved);
+    Picks(77,4);
+    FillHud(200,-50,0);
+    Hud(menu,1,2,1);
+    CHECK(moved==8);
+}
+
+int main(void)
+{
     TestGates();
     TestDiagnostics();
     TestBuild();
@@ -461,6 +489,7 @@ int main(int argc, char** argv)
     TestHud();
     TestSlide();
     TestViewport();
+    TestPeerPlans();
     CHECK(diagnostics==4);
     printf("PASS: %u checks, %zu pins, D1-D10 unchanged, D11/D12 bonuses and two-column HUD\n",
            checks, sizeof pins / sizeof *pins);

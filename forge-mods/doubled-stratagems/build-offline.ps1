@@ -21,9 +21,9 @@ if (!(Test-Path -LiteralPath $compiler)) { New-Item -ItemType Junction -Path $co
 $compilerLink = Get-Item -LiteralPath $compiler
 if ($compilerLink.LinkType -ne 'Junction' -or @($compilerLink.Target)[0] -ne $Zig) { throw 'Compiler junction target differs; refusing build.' }
 Copy-Item -LiteralPath "$mod\src","$mod\tests" -Destination $stage -Recurse
-Copy-Item -LiteralPath "$mod\hellforge-mod.json","$mod\README.md","$mod\options.ini","$mod\build-offline.ps1" -Destination $stage
+Copy-Item -LiteralPath "$mod\hellforge-mod.json","$mod\README.md","$mod\build-offline.ps1" -Destination $stage
 if (!(Test-Path -LiteralPath "$stage\src\clonedivers_host_options.h")) {
-    Copy-Item -LiteralPath "$mod\..\chaos-invasions\src\clonedivers_host_options.h" -Destination "$stage\src"
+    Copy-Item -LiteralPath "$mod\..\shared\clonedivers_host_options.h" -Destination "$stage\src"
 }
 $oldTemp = $env:TEMP; $oldTmp = $env:TMP; $oldGlobal = $env:ZIG_GLOBAL_CACHE_DIR; $oldLocal = $env:ZIG_LOCAL_CACHE_DIR
 try {
@@ -36,17 +36,14 @@ try {
     $test = "$BuildRoot\doubled_test.exe"
     & "$Zig\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-parameter -I $sdk "$stage\tests\doubled_test.c" -o $test
     if ($LASTEXITCODE -ne 0) { throw 'Test host compilation failed' }
-    $fixture = Join-Path $workspace 'enabled'
-    New-Item -ItemType Directory -Path $fixture | Out-Null
-    "[doubled-stratagems]`nenabled=1" | Set-Content -LiteralPath "$fixture\options.ini" -Encoding Ascii
     Push-Location $stage
     try {
-        & $test $fixture | Tee-Object -FilePath "$BuildRoot\test.log"
+        & $test | Tee-Object -FilePath "$BuildRoot\test.log"
         if ($LASTEXITCODE -ne 0) { throw 'Offline regression checks failed' }
     } finally { Pop-Location }
     $modVer = (Get-Content -LiteralPath "$mod\hellforge-mod.json" -Raw | ConvertFrom-Json).version
     $zipPath = Join-Path $Out "doubled-stratagems-$modVer.zip"
-    $members = @('README.md','build-offline.ps1','hellforge-mod.json','options.ini',
+    $members = @('README.md','build-offline.ps1','hellforge-mod.json',
                  'src/clonedivers_host_options.h','src/doubled_stratagems.c','tests/doubled_test.c')
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem

@@ -5,11 +5,10 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
-#include <wchar.h>
 #if __has_include("clonedivers_host_options.h")
 #include "clonedivers_host_options.h"
 #else
-#include "../../chaos-invasions/src/clonedivers_host_options.h"
+#include "../../shared/clonedivers_host_options.h"
 #endif
 
 enum { BUILD_LIST = 0x6AE1F0, USES = 0x879550, HUD = 0x1834A10, POSITION = 0x14476A0 };
@@ -112,20 +111,30 @@ static int Choose(const uint32_t* types, unsigned n, uint32_t out[4])
  * pool. Re-choosing from the HUD alone can identify two different runs of four.
  * No borrowed player or widget pointers survive either hook. */
 typedef struct {
-    unsigned start, bonus, count;
+    unsigned start, bonus, count, age;
+    int64_t peer;
     uint32_t types[16];
 } LayoutPlan;
 
 static SRWLOCK planLock = SRWLOCK_INIT;
 static LayoutPlan plans[8];
-static unsigned nextPlan;
+static unsigned planClock;
 
+/* One plan per peer: a regrant replaces that peer's entry, otherwise the
+ * oldest entry goes. Teammates cannot evict the local plan by regranting. */
 static void Remember(const Loadout* list, unsigned start, unsigned bonus)
 {
-    LayoutPlan plan = {.start=start, .bonus=bonus, .count=list->count};
+    LayoutPlan plan = {.start=start, .bonus=bonus, .count=list->count, .peer=list->peer};
     for (unsigned i=0; i<plan.count; ++i) plan.types[i] = list->slots[i].type;
     AcquireSRWLockExclusive(&planLock);
-    plans[nextPlan++ % 8] = plan;
+    LayoutPlan* slot = plans;
+    for (unsigned k=0; k<8; ++k)
+    {
+        if (plans[k].count && plans[k].peer == plan.peer) { slot = &plans[k]; break; }
+        if (plans[k].age < slot->age) slot = &plans[k];
+    }
+    plan.age = ++planClock;
+    *slot = plan;
     ReleaseSRWLockExclusive(&planLock);
 }
 
@@ -237,20 +246,22 @@ static uintptr_t Widget(uintptr_t menu, unsigned i) { return menu + FIRST + i * 
 static int FindGrid(const Entry entries[16], unsigned count, LayoutPlan* out)
 {
     if (count < 7 || count > 16 || !TryAcquireSRWLockShared(&planLock)) return 0;
-    int found = 0;
+    /* A teammate's shorter list can be an exact prefix of the local one.
+     * Take the longest match, then the newest. */
+    const LayoutPlan* best = NULL;
     for (unsigned k=0; k<8; ++k)
     {
-        const LayoutPlan* plan = &plans[(nextPlan-1-k) % 8];
+        const LayoutPlan* plan = &plans[k];
         if (!plan->count || plan->count > count) continue;
         unsigned j = 0;
         while (j < plan->count && entries[j].type == plan->types[j]) ++j;
         if (j != plan->count) continue;
-        *out = *plan;
-        found = 1;
-        break;
+        if (!best || plan->count > best->count || (plan->count == best->count && plan->age > best->age))
+            best = plan;
     }
+    if (best) *out = *best;
     ReleaseSRWLockShared(&planLock);
-    return found;
+    return best != NULL;
 }
 
 static int ValidPoint(Point p)
@@ -391,27 +402,13 @@ off:
     api->set_status(mod, "off: unverified code or unavailable hook");
 }
 
-static int Enabled(const char* folder)
-{
-    wchar_t dir[1024], path[1100], value[16];
-    if (!folder || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, folder, -1, dir, 1024) ||
-        swprintf(path, 1100, L"%ls\\options.ini", dir) < 0) return 0;
-    DWORD len = GetPrivateProfileStringW(L"doubled-stratagems", L"enabled", L"1", value, 16, path);
-    return !(len == 1 && value[0] == L'0');
-}
-
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
 {
     if (!hf || hf->version < 20 || hf->size < offsetof(HfApi, unhook) + sizeof hf->unhook ||
         !hf->build_id || !hf->build_id() || strcmp(hf->build_id(), "25480438") ||
         !hf->read || !hf->hook || !hf->unhook || !hf->code_matches || !hf->module_base ||
-        !hf->on || !hf->game_state || !hf->mod_folder || !hf->set_status || !hf->log) return 1;
+        !hf->on || !hf->game_state || !hf->set_status || !hf->log) return 1;
     api = hf;
     self = mod;
-    if (!Enabled(api->mod_folder(mod)))
-    {
-        api->set_status(mod, "off: disabled by enabled=0 in options.ini");
-        return 0;
-    }
     return hf_on_game_loaded(mod, Loaded, NULL);
 }
