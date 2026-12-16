@@ -197,7 +197,7 @@ internal static class AppearanceCatalogTests
             var expectedRevision = empire ? "2026.12.13-r65" : "2026.12.13-r47";
             var expectedHash = empire ? "2f3ba1d2bf3f4ebb287607762c3e354f590a62f48939181f4ccf3194a5aff913" : "f5d08504b75e554f154c6a63e28176dc0a70df5f2b016a01ecc7470a91e203e1";
             var pinnedRevision = empire ? "2026.12.20-r66" : "2026.12.20-r48";
-            var pinnedHash = empire ? "048162ef7d06aa7896bfe3990edcb25280e1bb3f5fbb853e72d1ad2e329e8a70" : "3f9ee44afd12df169854e0261b4a1812e65499e052485b8f2a6e85a9f75642db";
+            var pinnedHash = empire ? "084be63efddb6efc7787e25285b17b56e7ce708c186c1159e3b8a1804954eec0" : "b3b7a4a0807e2f74a10257aea2b4c3c56adc08c82a8e59203670e05b73431e68";
             const string prefix = "9ba626afa44a3aa3.patch_";
             var changes = new Dictionary<string, (string Release, long Growth)>(StringComparer.Ordinal);
             if (empire)

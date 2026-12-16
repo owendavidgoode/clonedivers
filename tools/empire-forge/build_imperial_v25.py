@@ -10,10 +10,9 @@ import numpy as np
 import empire_port as P
 import imperial_art as art
 import imperial_pack as pack
-from imperial_preview import preview, triangles
 import visuals_v25 as V
 from visuals_v25 import require, u
-from imperial_pack import B, D, M, VC, KEYS
+from imperial_pack import B, D, M, VC, KEYS, triangles
 
 OUT = V.STAGE/"imperial_blasters_v25"
 NAME = V.BUNDLE+"1052"
@@ -252,8 +251,6 @@ def build(verify_only: bool) -> None:
     if verify_only:
         require(P.read(OUT/"weapons.json")==report, "receipt changed")
     else:
-        for i in art.TARGETS:
-            preview(i,actual[i,V.UNIT].parts(),cells[i],OUT/f"{i:016x}.png")
         V.save(OUT/"weapons.json",report)
     print(len(records),"targets",len(resolved),"dependencies",files)
 

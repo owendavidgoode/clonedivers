@@ -57,7 +57,7 @@ internal static class GameplayInstallTests
             yoda.Sha256 == "bed9ef7d645343c2f9bc259294f5feded321f5dee306a41da943253aab293184" &&
             yoda.ContentHash == "16f9863d1389e86a06aa695250b232cdad239d1b722997cf7aec5f8cc1739d5f" &&
             yoda.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/empire-lego-yoda-0.3.0.zip" &&
-            yoda.Source.Contains("Private 2.5 candidate, unreleased.", StringComparison.Ordinal),
+            !yoda.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Empire LEGO Yoda Death & Stormtrooper Salute is optional with the exact 0.3.0 reciprocal salute pins");
         check(atst.Name == "Empire AT-ST Film-Scale Leaf Writer" && atst.Version == "0.2.11" && atst.Bytes == 64275 &&
             atst.Sha256 == "77a9d7d90987704d7f08d9bf918bba630d5a11a5f6d3e685e622388a960af356" &&
@@ -92,7 +92,7 @@ internal static class GameplayInstallTests
             swLoc.Sha256 == "9d32b0b004f59d93145ea4e3b6131c81bf4b6371134bd611f9f3d5b1540c0230" &&
             swLoc.ContentHash == "9cc10b17f5d5c8a8973062f19932dde52cc46b901f7a636aa6cb2f3bffe8b912" &&
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/starwars-localization-0.2.18.zip" &&
-            swLoc.Source.Contains("Private 2.5 candidate, unreleased.", StringComparison.Ordinal),
+            !swLoc.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Star Wars Localization Bridge is optional with the exact 0.2.18 English lookup, DC-15LE and Empire station voice cue pins");
         check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.92" && chaos.Bytes == 305294 &&
             chaos.Sha256 == "30595d49f25204ce3327d3c3d03285ad3d22f2970579a85834978a8ac1f2e3c5" &&
@@ -103,7 +103,7 @@ internal static class GameplayInstallTests
             doubled.Sha256 == "4dc1003fc1ca0d04776bb374d3130c810f5ea89cba7bb7264a3122faca7ff0ac" &&
             doubled.ContentHash == "8f32c25cbd5d39a64d5c2a66cc72c48fd9e5df7f1b3848cc3babee20b31d3fbb" &&
             doubled.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/doubled-stratagems-0.1.2.zip" &&
-            doubled.Source.Contains("Private 2.5 candidate, unreleased.", StringComparison.Ordinal),
+            !doubled.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Doubled Stratagems 0.1.2 is optional and default-enabled in r24 with exact archive and content-hash pins");
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.18" && corpseCleanup.Bytes == 106595 &&
             corpseCleanup.Sha256 == "b8ab9b73aa232fcf5bf3d5e25cf5e5de912b354aa069b95440370cbebac104cf" &&
@@ -116,8 +116,8 @@ internal static class GameplayInstallTests
             heavySeaf.Sha256 == "e6aa69771f8a969b6b5aa7a79cc87be1b5d20384f517169ca828d74bf3295df0" &&
             heavySeaf.ContentHash == "4e01e6a0fab572833eaab44ccf93274a013aeaad1ea1a95a8e89dc6044175be6" &&
             heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.36.zip" &&
-            heavySeaf.Source.Contains("Private 2.5 candidate, unreleased.", StringComparison.Ordinal) &&
-            heavySeaf.Source.Contains("Distribution held pending Smarter SEAF rights confirmation.", StringComparison.Ordinal),
+            !heavySeaf.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) &&
+            !heavySeaf.Source.Contains("Distribution held", StringComparison.Ordinal),
             "Faster Corpse Cleanup (1.0.6-clonedivers.18), VPM Compat (0.2.1-clonedivers.5), and Heavy SEAF Presence (1.2.0-clonedivers.36) are required in r24");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
@@ -485,6 +485,32 @@ internal static class GameplayInstallTests
             cli.Mods.RemoveAll(m => m.Id == HellForgePreset.DoubledStratagems);
             check((await freshRecoveryClient.MissingGameplayAsync("empire")).Count == 0,
                 "once offered on r24, removing Doubled Stratagems 0.1.2 is respected as an opt-out without reinstalling");
+
+            // 6. InstallGameplayAsync automatically disables enabled standalone Smarter SEAF 1.0.4 via mod-switch --on no,
+            // and RestoreGameplayAsync rollback re-enables it if configuration fails mid-transaction.
+            var smarterDir = Path.Combine(install, "mods", HellForgePreset.SmarterSeaf);
+            Directory.CreateDirectory(Path.Combine(smarterDir, "core"));
+            File.WriteAllText(Path.Combine(smarterDir, "manifest.json"),
+                JsonSerializer.Serialize(new { Version = 1, Guid = HellForgePreset.SmarterSeaf["pack.".Length..], Name = "Smarter SEAF 1.0.4", Options = new[] { new { Name = "Smarter SEAF", Include = new[] { "core" } } } }));
+            File.WriteAllText(Path.Combine(smarterDir, "core", "0000000000000002.patch_0"), "smarter-seaf-1.0.4");
+            cli.Mods.Add(new(HellForgePreset.SmarterSeaf, "Smarter SEAF 1.0.4", true, smarterDir, ["pack"], "", [new HellForgeOption("Smarter SEAF", true)], Archive: null));
+
+            cli.Calls.Clear();
+            cli.FailNextModPack = true;
+            bool smarterRolledBack = false;
+            try { await freshRecoveryClient.InstallGameplayAsync(freshRecoveryClient.GameplayCache, activeMode: "empire"); }
+            catch (IOException ex) when (ex.Message.Contains("previous mod selection was restored", StringComparison.Ordinal)) { smarterRolledBack = true; }
+            check(smarterRolledBack &&
+                cli.Calls.Any(c => c.SequenceEqual(["mod-switch", "--id", HellForgePreset.SmarterSeaf, "--on", "no"])) &&
+                cli.Mods.Single(m => m.Id == HellForgePreset.SmarterSeaf).Enabled,
+                "failed InstallGameplayAsync disables Smarter SEAF 1.0.4 during configuration and rollback re-enables it");
+
+            cli.Calls.Clear();
+            await freshRecoveryClient.InstallGameplayAsync(freshRecoveryClient.GameplayCache, activeMode: "empire");
+            check(cli.Calls.Any(c => c.SequenceEqual(["mod-switch", "--id", HellForgePreset.SmarterSeaf, "--on", "no"])) &&
+                !cli.Mods.Single(m => m.Id == HellForgePreset.SmarterSeaf).Enabled &&
+                HellForgePreset.Problem(await freshRecoveryClient.ModsAsync(), checkOrder: true) == null,
+                "InstallGameplayAsync automatically disables superseded Smarter SEAF 1.0.4 via mod-switch --on no");
         }
         finally
         {
@@ -497,6 +523,7 @@ internal static class GameplayInstallTests
     {
         readonly string root;
         public List<HellForgeMod> Mods { get; } = [];
+        public List<string[]> Calls { get; } = [];
         public bool FailNextModPack;
         public bool LoseNextModAddAck;
         public int Imports;
@@ -538,6 +565,7 @@ internal static class GameplayInstallTests
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
+            Calls.Add(args.ToArray());
             object result;
             switch (args[0])
             {

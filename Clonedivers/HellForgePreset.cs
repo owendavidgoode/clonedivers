@@ -73,9 +73,8 @@ public static class HellForgePreset
     public static readonly string[] GuardDogsAuxiliaryOffOptions =
         ["Laser Color", "Laser Brightness", "Marker Opacity", "Marker Size"];
 
-    public static string? Problem(HellForgeMods catalog, bool checkOrder = false, bool ultrakillTheaterActive = false)
+    public static string? Problem(HellForgeMods catalog, bool checkOrder = false)
     {
-        _ = ultrakillTheaterActive;
         if (catalog.HostingProblem != null) return catalog.HostingProblem;
         var issues = new List<string>();
         foreach (var conflict in catalog.Mods.Where(m => m.Enabled && IsConflictingAlternative(m))) issues.Add("Disable conflicting " + conflict.Name);

@@ -55,6 +55,7 @@ internal static partial class HellForgeSetup
             if (steamRoot != null)
             {
                 progress?.Report(new("Checking Steam for the supported game build…", CanCancel: true));
+                bool inspectFailed = false;
                 try
                 {
                     var manifests = await run(["discover", "--steam-root", steamRoot], null, ct);
@@ -62,13 +63,21 @@ internal static partial class HellForgeSetup
                     {
                         var path = manifest.GetString();
                         if (string.IsNullOrWhiteSpace(path)) continue;
-                        var inspected = await run(["inspect", "--manifest", path], null, ct);
-                        if (inspected.GetProperty("pin").GetProperty("buildId").GetString() == HellForgePack.SupportedBuild) { source = path; break; }
+                        try
+                        {
+                            var inspected = await run(["inspect", "--manifest", path], null, ct);
+                            if (inspected.TryGetProperty("pin", out var pin) &&
+                                pin.TryGetProperty("buildId", out var bid) &&
+                                bid.GetString() == HellForgePack.SupportedBuild) { source = path; break; }
+                        }
+                        catch (HellForgeCommandOutcomeUnknownException) { throw; }
+                        catch (Exception e) when (e is IOException or InvalidDataException or JsonException or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException) { inspectFailed = true; }
                     }
                 }
                 catch (HellForgeCommandOutcomeUnknownException) { throw; }
-                catch (Exception e) when (e is IOException or InvalidDataException or JsonException or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException)
-                { progress?.Report(new("Steam's local copy could not be reused. Getting the supported build through Steam sign-in instead.", CanCancel: true)); }
+                catch (Exception e) when (e is IOException or InvalidDataException or JsonException or KeyNotFoundException or InvalidOperationException or UnauthorizedAccessException) { inspectFailed = true; }
+                if (source == null && inspectFailed)
+                    progress?.Report(new("Steam's local copy could not be reused. Getting the supported build through Steam sign-in instead.", CanCancel: true));
             }
             await Idle();
             progress?.Report(new(source == null ? "Getting the supported game build from Steam. Approve the QR sign-in with Steam Guard on your phone." : "Copying the supported build from Steam…", CanCancel: true));

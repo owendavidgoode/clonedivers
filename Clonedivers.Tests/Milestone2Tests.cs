@@ -527,15 +527,15 @@ internal static class Milestone2Tests
               doubledR24.Sha256 == "4dc1003fc1ca0d04776bb374d3130c810f5ea89cba7bb7264a3122faca7ff0ac" &&
               doubledR24.ContentHash == "8f32c25cbd5d39a64d5c2a66cc72c48fd9e5df7f1b3848cc3babee20b31d3fbb" &&
               doubledR24.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/doubled-stratagems-0.1.2.zip" &&
-              doubledR24.Source.Contains("Private 2.5 candidate, unreleased.", StringComparison.Ordinal) &&
+              !doubledR24.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) &&
+              !r24.Artifacts.Any(a => a.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) || a.Source.Contains("Distribution held", StringComparison.Ordinal)) &&
               r23.Artifacts.Where(old => old.Id != HellForgePreset.SmarterSeaf).All(old =>
               {
                   var current = r24.Artifacts.Single(a => a.Id == old.Id);
                   return changedR24.Contains(old.Id)
                       ? current.Name == old.Name && current.Optional == old.Optional &&
                         current.Version != old.Version && current.Sha256 != old.Sha256 && current.ContentHash != old.ContentHash &&
-                        current.Url.StartsWith("https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/", StringComparison.Ordinal) &&
-                        current.Source.Contains("Private 2.5 candidate, unreleased.", StringComparison.Ordinal)
+                        current.Url.StartsWith("https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/", StringComparison.Ordinal)
                       : current == old;
               }),
               "forge-gameplay-build25480438-r24.json updates three 2.5 components, promotes Doubled Stratagems 0.1.2, supersedes Smarter SEAF 1.0.4, preserves the other fifteen rows and order, and computes r24-01b5");

@@ -25,10 +25,11 @@ class StreamTests(unittest.TestCase):
     def test_exact_floor(self):
         for fmt in (28,71,77,80,83,98):
             before = self.example(1024,fmt)
-            after = stream(before)
-            texture_streamed(before,after)
-            self.assertEqual(V.check(after)["resident"],(512,512))
-            self.assertEqual(before[2],after[1])
+            for floor_px in (512, 128, 64):
+                after = stream(before, floor_px)
+                texture_streamed(before, after, floor_px)
+                self.assertEqual(V.check(after)["resident"], (floor_px, floor_px))
+                self.assertEqual(before[2], after[1])
 
     def test_odd_floor_and_no_stream(self):
         before = self.example(1000,98)

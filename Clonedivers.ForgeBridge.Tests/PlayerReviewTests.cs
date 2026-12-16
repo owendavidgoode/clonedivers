@@ -363,9 +363,23 @@ internal static class PlayerReviewTests
             official.StaleSmarterSeaf = true;
             var conflictStatus = await ukPlayer.RunAsync(["player-status"], CancellationToken.None);
             check(!conflictStatus.GetProperty("ready").GetBoolean() &&
-                conflictStatus.GetRawText().Contains("Disable standalone Smarter SEAF", StringComparison.Ordinal),
-                "player-status blocks launch when superseded standalone Smarter SEAF 1.0.4 is left enabled alongside Heavy SEAF 1.2.0-clonedivers.36");
+                conflictStatus.GetRawText().Contains("Required gameplay setup: Disable conflicting Smarter SEAF 1.0.4", StringComparison.Ordinal),
+                "player-status routes superseded standalone Smarter SEAF 1.0.4 through Required gameplay setup so automatic preset install disables it");
             official.StaleSmarterSeaf = false;
+
+            foreach (var badStatusJson in new[]
+            {
+                """{"hellforge":"0.5.0-beta","engine":"0.1.58","modSdk":20,"gameBuild":"27243501","networkBlock":"linux-netns","ready":{"linuxNamespace":true},"settings":{"sandbox":true}}""",
+                """{"hellforge":"0.5.0-beta","engine":"0.1.58","modSdk":20,"networkBlock":"linux-netns","ready":{"linuxNamespace":true},"settings":{"sandbox":true}}"""
+            })
+            {
+                string? caughtBuildMsg = null;
+                using var doc = JsonDocument.Parse(badStatusJson);
+                try { BridgeSession.RequirePinnedIsolation(doc.RootElement); }
+                catch (InvalidDataException ex) { caughtBuildMsg = ex.Message; }
+                check(caughtBuildMsg == HellForgeClient.UnsupportedGameBuildMessage,
+                    "BridgeSession.RequirePinnedIsolation reports UnsupportedGameBuildMessage cleanly on mismatched or missing gameBuild");
+            }
             var ukStatus = await ukPlayer.RunAsync(["player-status"], CancellationToken.None);
             check(!official.GuardDogsSeafSafetyOn &&
                   !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn &&

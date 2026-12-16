@@ -21,11 +21,10 @@ from scope_ledger import MEMBERSHIP
 
 REPO = RESOURCES.parents[1]
 RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/"
-# Planned 2.5 asset tag. Nothing is uploaded there yet; rows built for it say so.
 PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/"
-STATUS = "Private 2.5 candidate, unreleased."
-HELD = {"local.heavy-seaf-presence": "Distribution held pending Smarter SEAF rights confirmation."}
-# Changes relative to the r22 control. IDs refer to the immutable execution
+STATUS = ""
+HELD: dict[str, str] = {}
+# Changes relative to the r23 baseline. IDs refer to the immutable execution
 # plan, independent of file or version names.
 CHANGES = {
     "clonedivers.empire-atst-writer": ("empire-atst-writer", "0.2.11", "W06 C06",
@@ -148,8 +147,9 @@ def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
         require(art["Version"] != version and art["ContentHash"] != digest and art["Sha256"] != sha(path),
                 f"unversioned, repacked or unchanged component {mid}")
         status = " ".join(filter(None, (STATUS, HELD.get(mid))))
+        suffix = f". {status}" if status else ""
         art.update(Version=version, Url=PLANNED + path.name, Bytes=path.stat().st_size, Sha256=sha(path),
-                   ContentHash=digest, Source=f"{description} ({version}, {flag}). {status}")
+                   ContentHash=digest, Source=f"{description} ({version}, {flag}){suffix}")
         if added:
             art["Name"] = check["manifest"]["name"]
         witnesses[mid] = {"owners": owners.split(), "archive": art["Sha256"], "content": digest,

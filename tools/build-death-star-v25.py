@@ -122,8 +122,19 @@ def build(assets: Assets, out: Path) -> None:
     gpu = packed.ljust(io, b"\0") + struct.pack(f"<{len(indices)}H", *indices)
     (la,) = B.V.pointers(raw, 92)
     layout = bytearray(raw[la : la + 448])
-    if B.u32(layout, 356) != 36 or B.u32(layout, 328) != 7:
+    expected_attrs = [(5, 4, 0), (0, 2, 0), (1, 30, 0), (4, 33, 0), (4, 33, 1), (7, 0, 0), (6, 28, 0)]
+    if (
+        B.u32(layout, 356) != 36
+        or B.u32(layout, 328) != 7
+        or [struct.unpack_from("<3I", layout, 8 + 20 * j) for j in range(7)] != expected_attrs
+    ):
         raise ValueError("Unexpected vertex attributes")
+    native_vo = B.u32(layout, 416)
+    if B.u32(layout, 352) == 0 or native[2][native_vo : native_vo + 4] != bytes((0, 0, 0, 255)):
+        raise ValueError("Unexpected native leading vertex bytes")
+    mesh_ptrs = B.V.pointers(raw, 100)
+    if B.V.lod_descriptors(raw) != [[1]] or len(mesh_ptrs) != 2 or B.u32(raw, mesh_ptrs[0] + 36) != 2:
+        raise ValueError("Unexpected native station LOD or shadow mesh contract")
     for offset, value in (
         (352, count),
         (392, len(indices)),

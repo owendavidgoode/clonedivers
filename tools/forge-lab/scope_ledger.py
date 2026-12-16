@@ -108,19 +108,19 @@ def baseline_scope() -> dict:
 # Entries are intentionally explicit for all code linked into the three launchers.
 SOURCE_RULES = {
     "R08": "AccountSyncRequests.cs HellForgeAccount.cs HellForgeAccountSync.cs",
-    "R08 R03 L01a L02a": "HellForgeForm.cs Ui/WindowsForgeHost.cs",
+    "R08 R03 L01a L02a": "HellForgeForm.cs Ui/WindowsForgeHost.cs ForgeVerifier.cs",
     "R08 R03 L01a": "HellForgeClient.cs",
     "L01a A07": "HellForgeGameplayCatalog.cs HellForgeGameplayInstall.cs HellForgePreset.cs",
     "R08 A07": "SquadFingerprint.cs HostMutatorConfig.cs SquadReportClient.cs",
     "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs",
     "R03 R08": "HellForgeModels.cs",
-    "L01a R08": "HellForgeRecovery.cs",
+    "L01a R08": "HellForgeRecovery.cs HellForgeGameSetup.cs",
     "L02a R03": "DiscordRpcClient.cs",
     "L02a R07": "Ui/UiSoundEffects.cs",
     "R03 R04 Q02": "ProcessMemorySampler.cs",
     "R07 C03 C06": "HellForgePack.cs",
     "R08 C09 L02a": "Ui/ForgeUiModels.cs",
-    "L02a": "Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs",
+    "L02a": "Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs WhatsNewFetcher.cs",
 }
 CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
 CLIENT.update({
@@ -200,11 +200,11 @@ V25 = [
     ("L01a C06", "tools/Hd2Compatibility.Select/Hd2Compatibility.Select.csproj tools/Hd2Compatibility.Select/Select.cs",
      "Clonedivers.Tests/Tests.cs Clonedivers.Tests/AppearanceCatalogTests.cs"),
     (APPEARANCE_OWNERS, "tools/build-empire-visuals-v25.py tools/verify-empire-textures-v25.py " + " ".join(
-        FORGE + leaf for leaf in ("visuals_v25.py", "visual_checks_v25.py", "compare_lighter_v25.py", "test_visuals_v25.py",
+        FORGE + leaf for leaf in ("visuals_v25.py", "visual_checks_v25.py", "test_visuals_v25.py",
                                   "ultra_streamed.py", "codec/EmpireBC.csproj", "codec/Mode6.cs", "codec/Program.cs")),
      " ".join([*APPEARANCE_CHECKS, FORGE + "test_visuals_v25.py", FORGE + "test_imperial_v25.py"])),
     (APPEARANCE_OWNERS, " ".join(FORGE + leaf for leaf in ("build_imperial_v25.py", "imperial_art.py", "imperial_pack.py",
-                                                          "imperial_preview.py", "test_imperial_v25.py")),
+                                                          "test_imperial_v25.py")),
      " ".join([*APPEARANCE_CHECKS, FORGE + "test_imperial_v25.py"])),
     (APPEARANCE_OWNERS, "tools/build-empire-voices-v25.py tools/verify-voices-v25.py tools/test-voices-v25.py "
                         "tools/build-voice-fill.py", " ".join([*APPEARANCE_CHECKS, "tools/test-voices-v25.py"])),
@@ -327,9 +327,12 @@ def describe(path: str) -> tuple[str, list[str]]:
     if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48)|empire-r(?:59|60|64|65|66))\.json", path):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
-                ".gitattributes", ".github/workflows/forge-packages.yml", "docs/STATUS.md",
+                ".gitattributes", ".github/workflows/forge-packages.yml",
+                ".github/workflows/forge-readiness.yml", ".github/workflows/linux-launcher.yml",
+                ".github/workflows/nightly-link-check.yml", "docs/STATUS.md",
                 "docs/FORGE-MIGRATION.md", "docs/forge-preset-build25480438.json",
                 "docs/releases/linux-v2.4.0.md", "docs/releases/v2.4.0.md",
+                "docs/releases/linux-v2.5.0.md", "docs/releases/v2.5.0.md",
                 "tools/qa-forge-package.sh"}:
         return "Q03 A07", RELEASE_CHECKS
     if path.startswith(("tools/forge-lab/", "docs/maintenance/")) or parts[0] in {

@@ -176,12 +176,22 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
 
     internal static void RequirePinnedIsolation(JsonElement status)
     {
-        if (status.GetProperty("gameBuild").GetString() != Build || status.GetProperty("engine").GetString() != HellForgeRelease.Engine ||
-            status.GetProperty("modSdk").GetInt32() != HellForgeRelease.Sdk || !HellForgeRelease.Supports(status.GetProperty("hellforge").GetString()))
+        static string? PropText(JsonElement obj, string key) =>
+            obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        static int? PropInt(JsonElement obj, string key) =>
+            obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : null;
+        static bool PropBool(JsonElement obj, string key) =>
+            obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
+
+        if (!HellForgeRelease.Supports(PropText(status, "hellforge")) ||
+            PropText(status, "engine") != HellForgeRelease.Engine ||
+            PropInt(status, "modSdk") != HellForgeRelease.Sdk)
             throw new InvalidDataException("This Forge version is outside the pinned Clonedivers trial. No engine upgrade is applied.");
-        if (status.GetProperty("networkBlock").GetString() != "linux-netns" ||
-            !OperatingSystem.IsLinux() && !status.GetProperty("ready").GetProperty("linuxNamespace").GetBoolean() ||
-            !status.GetProperty("settings").GetProperty("sandbox").GetBoolean())
+        if (PropText(status, "gameBuild") != Build)
+            throw new InvalidDataException(HellForgeClient.UnsupportedGameBuildMessage);
+        if (PropText(status, "networkBlock") != "linux-netns" ||
+            !OperatingSystem.IsLinux() && (!status.TryGetProperty("ready", out var ready) || !PropBool(ready, "linuxNamespace")) ||
+            !status.TryGetProperty("settings", out var settings) || !PropBool(settings, "sandbox"))
             throw new InvalidOperationException("Official Linux namespace and sandbox checks must pass; no isolation setting will be changed.");
     }
 

@@ -200,22 +200,16 @@ forge-mods/empire-tie-switch/src/*.h text eol=crlf
 forge-mods/empire-tie-switch/src/asset_gate.h text eol=lf
 forge-mods/empire-tie-switch/src/empire_tie_switch.c text eol=lf
 forge-mods/heavy-seaf-presence/hellforge-mod.json text eol=lf
-forge-mods/heavy-seaf-presence/options.ini text eol=crlf
 forge-mods/heavy-seaf-presence/src/*.cpp text eol=crlf
 forge-mods/heavy-seaf-presence/src/heavy_seaf_presence.cpp text eol=lf
 forge-mods/heavy-seaf-presence/src/heavy_landing_work.h text eol=lf
 forge-mods/heavy-seaf-presence/src/*.lua text eol=crlf
 forge-mods/heavy-seaf-presence/src/clonedivers_host_options.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/heavy_gate_and_pacing.h text eol=crlf
-forge-mods/heavy-seaf-presence/src/options_menu.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/tm_tick.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/umm_api.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/seaf_squads/** text eol=crlf
 # Preserve the private cue package sources and the late cleanup journal across exports.
-forge-mods/empire-lego-yoda/README.md text eol=lf
-forge-mods/empire-lego-yoda/build-offline.ps1 text eol=lf
-forge-mods/empire-lego-yoda/hellforge-mod.json text eol=lf
-forge-mods/empire-lego-yoda/src/empire_lego_yoda.c text eol=lf
 forge-mods/empire-lego-yoda/src/*.h text eol=crlf
 forge-mods/lego-compact-leaf-writer/src/** text eol=crlf
 forge-mods/lego-compact-leaf-writer/tests/** text eol=crlf
@@ -227,7 +221,6 @@ forge-mods/chaos-invasions/src/field_pressure.h text eol=lf
 forge-mods/chaos-invasions/tests/field_pressure_test.c text eol=lf
 forge-mods/chaos-invasions/tests/ray_window64.inc text eol=lf
 forge-mods/heavy-seaf-presence/build-offline.ps1 text eol=crlf
-forge-mods/empire-lego-yoda/tests/yoda_test.c text eol=lf
 forge-mods/faster-corpse-cleanup/src/queue_journal.h text eol=lf
 
 # Preserve the packaged r24 (2.5) source bytes for HellForge content hashes on Windows and Linux.

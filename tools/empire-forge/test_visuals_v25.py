@@ -69,14 +69,33 @@ class TextureTests(unittest.TestCase):
         with subprocess.Popen([codec],stdin=-1,stdout=-1) as proc:
             try:
                 for fmt in (83,98):
+                    channels = 2 if fmt==83 else 4
                     for width in (1,4,7,16):
                         for color in ((255,0,0,255),(26,132,247,0),(127,127,255,255)):
                             image = Image.new("RGBA",(width,5),color)
                             data = B.encode(proc,image,fmt)
                             self.assertEqual(data,B.encode(proc,image,fmt))
                             pixels = np.array(B.decode(data,width,5,fmt),dtype=int)
-                            channels = 2 if fmt==83 else 4
                             self.assertLessEqual(np.abs(pixels[:,:,:channels]-color[:channels]).max(),1)
+                    # Non-flat collinear RGBA/RG blocks (both ramp directions + interior pixel-0 near the far endpoint)
+                    # exercise Mode 6 4-bit weights, anchor swap (pixel 0 <= 7), and endpoint order.
+                    for weights in (np.linspace(0.0, 1.0, 16),
+                                    np.array([0.78, 0.0, 1.0, 0.07, 0.14, 0.21, 0.29, 0.36,
+                                              0.43, 0.50, 0.57, 0.64, 0.71, 0.85, 0.93, 1.0])):
+                        for start, end in (((12, 240, 40, 255), (236, 28, 220, 15)),
+                                           ((236, 28, 220, 240), (12, 240, 40, 0))):
+                            t = weights.reshape(4, 4, 1)
+                            a = np.array(start, dtype=float).reshape(1, 1, 4)
+                            b = np.array(end, dtype=float).reshape(1, 1, 4)
+                            grad = np.rint(a + (b - a) * t).astype(np.uint8)
+                            image = Image.fromarray(grad, "RGBA")
+                            data = B.encode(proc, image, fmt)
+                            if fmt == 98:
+                                self.assertEqual(data[0] & 0x7F, 0x40)
+                            decoded = np.array(B.decode(data, 4, 4, fmt), dtype=int)
+                            err = np.abs(decoded[:, :, :channels] - grad.astype(int)[:, :, :channels]).max()
+                            # BC7 Mode 6 has 16 steps across 240 (half-step 8 + shared P-bit 1 = 9); BC5 has 8 steps (half-step = 16).
+                            self.assertLessEqual(err, 9 if fmt == 98 else 17)
             finally:
                 proc.stdin.write(bytes(4))
                 proc.stdin.close()

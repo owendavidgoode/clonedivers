@@ -212,3 +212,35 @@ def compile_unit(target: int, stock: tuple, ids: dict) -> tuple:
     require(B.P.unit_safe(parts,raw) and VC.lod_descriptors(parts[0])==lods, "unit_safe or LOD")
     return parts,dict(draws=proof,anchors={name:matrices[j,3,:3].tolist() for name,j in anchors.items()},
                       nativeJointCount=len(matrices),unit_safe=True)
+
+
+def triangles(parts: tuple, magazine: tuple | None = None) -> tuple:
+    raw, _, gpu = parts
+    matrices, anchors = rig(raw)
+    result, paints = [], []
+
+    def collect(x, data, transform, cell):
+        meshes = VC.pointers(x,100)
+        layouts = VC.pointers(x,92)
+        for mi in VC.lod_descriptors(x)[0]:
+            at = meshes[mi]
+            if u(x,at+36) not in (9,265):
+                continue
+            la = layouts[u(x,at+60)]
+            nv, stride = u(x,la+352), u(x,la+356)
+            pos = np.ndarray((nv,3),"<f4",data,u(x,la+416)+(4 if stride==40 else 0),(stride,4))
+            idx = np.frombuffer(data,"<u2",u(x,la+392),u(x,la+424))
+            ma = u(x,52)
+            frame = np.frombuffer(x,"<f4",16,ma+16+64*(u(x,ma)+u(x,at+48))).reshape(4,4)
+            frame = frame @ transform
+            xyz = pos @ frame[:3,:3]+frame[3,:3]
+            for slot,base,_,first,n,_ in groups(x,at):
+                pts = xyz[idx[first:first+n].astype(int)+base].reshape(-1,3,3)
+                result.append(pts)
+                key = keys(x,at)[slot]
+                paints.extend([5 if cell else list(KEYS.values()).index(key) if key in KEYS.values() else 4]*len(pts))
+
+    collect(raw,gpu,np.eye(4),False)
+    if magazine:
+        collect(magazine[0],magazine[2],matrices[anchors["attach_mag"]],True)
+    return np.concatenate(result), np.asarray(paints)

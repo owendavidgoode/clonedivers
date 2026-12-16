@@ -33,7 +33,7 @@
       "Bytes": 113485,
       "Sha256": "bed9ef7d645343c2f9bc259294f5feded321f5dee306a41da943253aab293184",
       "ContentHash": "16f9863d1389e86a06aa695250b232cdad239d1b722997cf7aec5f8cc1739d5f",
-      "Source": "Gate Empire salute playback on reciprocal living Stormtrooper pairs (0.3.0, gameplay false, per-player). Private 2.5 candidate, unreleased.",
+      "Source": "Gate Empire salute playback on reciprocal living Stormtrooper pairs (0.3.0, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -88,7 +88,7 @@
       "Bytes": 32959,
       "Sha256": "9d32b0b004f59d93145ea4e3b6131c81bf4b6371134bd611f9f3d5b1540c0230",
       "ContentHash": "9cc10b17f5d5c8a8973062f19932dde52cc46b901f7a636aa6cb2f3bffe8b912",
-      "Source": "Supply missing English lookups and align DC-15LE and Empire station voice cues (0.2.18, gameplay false, per-player). Private 2.5 candidate, unreleased.",
+      "Source": "Supply missing English lookups and align DC-15LE and Empire station voice cues (0.2.18, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -161,7 +161,7 @@
       "Bytes": 200183,
       "Sha256": "e6aa69771f8a969b6b5aa7a79cc87be1b5d20384f517169ca828d74bf3295df0",
       "ContentHash": "4e01e6a0fab572833eaab44ccf93274a013aeaad1ea1a95a8e89dc6044175be6",
-      "Source": "Native host SEAF steering with bundled Stealth, Riot Control and Tank Hunter squads (1.2.0-clonedivers.36, gameplay true). Private 2.5 candidate, unreleased. Distribution held pending Smarter SEAF rights confirmation."
+      "Source": "Native host SEAF steering with bundled Stealth, Riot Control and Tank Hunter squads (1.2.0-clonedivers.36, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
@@ -201,7 +201,7 @@
       "Bytes": 23412,
       "Sha256": "4dc1003fc1ca0d04776bb374d3130c810f5ea89cba7bb7264a3122faca7ff0ac",
       "ContentHash": "8f32c25cbd5d39a64d5c2a66cc72c48fd9e5df7f1b3848cc3babee20b31d3fbb",
-      "Source": "D11 and D12 mission bonuses and two-column stratagem HUD (0.1.2, gameplay true). Private 2.5 candidate, unreleased.",
+      "Source": "D11 and D12 mission bonuses and two-column stratagem HUD (0.1.2, gameplay true)",
       "Optional": true
     }
   ],

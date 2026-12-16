@@ -474,7 +474,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
     bool NeedsGameplaySetup() =>
         lastMods != null &&
-        HellForgePreset.Problem(lastMods, checkOrder: true, ultrakillTheaterActive: HostMutatorConfig.IsUltrakillTheater(preferences.HostTheaterPreset, preferences.HostChaosIntensity)) != null;
+        HellForgePreset.Problem(lastMods, checkOrder: true) != null;
     bool NeedsModeSetup() => !IsSelectionAppliedOnDisk();
 
 

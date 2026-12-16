@@ -35,20 +35,6 @@ static class TestProgram
     static int Main(string[] args)
     {
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine("UNHANDLED TEST EXCEPTION: " + e.ExceptionObject); Environment.Exit(3); };
-        if (args is ["--hd2-compatibility-only"])
-        {
-            var area = Directory.CreateTempSubdirectory("clonedivers-hd2-");
-            try
-            {
-                VdfTests();
-                NormalizeTests(area.FullName);
-                SteamBuildTests(area.FullName);
-                EffectiveFilesTests();
-                InstallationSettingsTests();
-            }
-            finally { area.Delete(recursive: true); }
-            return failures == 0 ? 0 : 1;
-        }
         if (args is ["--appearance-catalog-only"])
         {
             AppearanceCatalogTests.Run(Check);
@@ -1273,7 +1259,11 @@ static class TestProgram
         File.Delete(Path.Combine(game, "bin", "helldivers2.exe"));
         Check(!GameLocator.IsGameDir(game), "the protected launcher alone cannot identify a complete Steam game folder");
         Check(Diagnostics.ErrorCategory("Easy Anti-Cheat error 114") == "Easy Anti-Cheat reported" &&
-            Diagnostics.ErrorCategory("EOS_EAC 110") == "Easy Anti-Cheat reported", "EAC errors are not attributed to GameGuard");
+            Diagnostics.ErrorCategory("EasyAntiCheat_EOS service start failed") == "Easy Anti-Cheat reported" &&
+            Diagnostics.ErrorCategory("EOS_EAC 110") == "Easy Anti-Cheat reported", "EAC and EasyAntiCheat_EOS errors are classified as EAC without GameGuard confusion");
+        Check(Diagnostics.ErrorCategory(@"UnauthorizedAccessException: Access to the path 'C:\Games\Helldivers 2\EasyAntiCheat\Settings.json' is denied") == "file access" &&
+            Diagnostics.ErrorCategory(@"FileNotFoundException: Could not find 'C:\Games\Helldivers 2\EasyAntiCheat_EOS\Settings.json'") == "reported (message omitted for privacy)",
+            "folder paths containing EasyAntiCheat or EasyAntiCheat_EOS are not misclassified as EAC errors");
         Check(Diagnostics.ErrorCategory("Download stopped after 114 MB") == "download or network" &&
             Diagnostics.ErrorCategory("GameGuard error 110") == "GameGuard 110 reported", "only explicit GameGuard errors get legacy codes");
         var history = Path.Combine(root, "eac-history.json");

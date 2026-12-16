@@ -10,7 +10,6 @@ from PIL import Image
 
 sys.path.insert(0,str(Path(__file__).resolve().parent/"empire-forge"))
 import empire_port as P
-import compare_lighter_v25
 import visual_checks_v25 as C
 import visuals_v25 as V
 
@@ -110,7 +109,7 @@ def main() -> None:
     graph = C.bindings(resources)
     donors = C.donor_scan(resources)
     eweb = C.eweb(resources)
-    lighter = compare_lighter_v25.compare()
+    lighter = C.compare_lighter()
     actions = P.read(stage/"actions.json")
     files,records,summary = {},{},{}
     for tier in V.TIERS:

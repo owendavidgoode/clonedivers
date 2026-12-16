@@ -12,7 +12,7 @@ import numpy as np
 import build_eweb_visual as E
 import empire_port as P
 import verify_candidate as VC
-from visuals_v25 import (FORGE, MAT, UNIT, TEX, archive, cpu, require, table, textures, u)
+from visuals_v25 import (FORGE, MAT, UNIT, TEX, archive, check, cpu, dimensions, require, sources, table, textures, u)
 
 
 def closed_surface(triangles: np.ndarray) -> dict:
@@ -209,3 +209,32 @@ def donor_scan(resources: dict) -> dict:
         inspect(path.name,io.BytesIO(subprocess.check_output(["tar","-xOf",str(path),"9ba626afa44a3aa3.patch_0"])))
     return dict(newSlots=[],missing={f"{i:016x}":r["catalogLabels"] for i,r in gaps.items()},
                 sameRigLeads=leads,members=members,nonStingrayMembers=non_archives)
+
+
+def compare_lighter() -> dict:
+    full, lighter = sources(), sources("lighter")
+    require(full.keys()==lighter.keys(),"selector mismatch")
+    records, stale, unaligned = {}, [], []
+    for name,path in full.items():
+        src,other = archive(path),{}
+        parts = tuple(Path(str(lighter[name])+suffix) for suffix in P.SUFFIXES)
+        lengths = [p.stat().st_size for p in parts]
+        for row in P.directory(lighter[name]):
+            for lane,length in enumerate(lengths):
+                if row[2+lane]+row[7+lane] > length:
+                    require(lane==2 and row[1]==MAT and row[9]==0,("extent",name,row))
+                    stale.append(dict(archive=name,material=f"{row[0]:016x}",gpuOffset=row[4],gpuLength=length))
+            other[row[:2]] = P.Resource(lighter[name],row,parts)
+        require(src.keys()==other.keys(),name)
+        for key,r in src.items():
+            if key[1]!=TEX:
+                continue
+            before,after = r.parts(),other[key].parts()
+            meta = check(after)
+            label = f"{key[0]:016x}"
+            require(label not in records and dimensions(before[0])==dimensions(after[0]) and
+                    check(before)["chainSHA256"]==meta["chainSHA256"],("lighter lost detail",label))
+            if after[1] and other[key].row[3]%64:
+                unaligned.append(dict(archive=name,texture=label,offset=other[key].row[3]))
+            records[label] = meta
+    return dict(textures=records,staleEmptyMaterialOffsets=stale,streamOffsetsNot64Aligned=unaligned)

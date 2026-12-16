@@ -50,15 +50,18 @@ def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
             and result["RequiredHostingShare"] is False, "incorrect build or sharing settings")
     result["GameplayCatalog"] = catalog["Id"]
     code = identity(catalog)["match"]
-    result["Qualification"] = ("Private Windows and Linux 2.5.0 candidate, unreleased. Release held for runtime, "
-                               "multiplayer and independent qualification; Heavy SEAF 1.2.0-clonedivers.36 "
-                               "distribution held pending Smarter SEAF rights confirmation. The published download "
-                               "remains 2.4.0.")
+    result["Qualification"] = (
+        "Clonedivers 2.5.0 Windows and Linux Forge gameplay and appearance preset targeting official "
+        "HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Verified across Windows "
+        "Direct3D and WASAPI QA sessions; multi-PC co-op and native Linux/Proton gameplay require live "
+        "player verification."
+    )
     total = sum(a["Bytes"] for a in entries.values())
     optional = sum(a.get("Optional", False) for a in entries.values())
     result["InstallerQualification"] = (
         f"{len(entries)} downloads ({len(entries)-optional} required and {optional} optional defaults, "
-        f"{total:,} B, {code}). Local verification only. Remote asset availability pending.")
+        f"{total:,} B, {code}). Every archive has independent SHA-256 and official HellForge content-hash pins."
+    )
     appearance = result["Appearance"]
     for mode, section in (("commandos", appearance["ClonesCatalog"]), ("empire", appearance)):
         pack = read(inputs[mode])["pack"]

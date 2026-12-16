@@ -78,7 +78,8 @@ public static class Diagnostics
         if (string.IsNullOrWhiteSpace(error)) return "none reported";
         // Never reproduce arbitrary exception messages: they can contain paths, URLs or account names.
         const RegexOptions match = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-        if (Regex.IsMatch(error, @"\b(?:Easy\s*Anti[- ]?Cheat|EOS_EAC|EAC)\b", match)) return "Easy Anti-Cheat reported";
+        if (error.Contains("access", StringComparison.OrdinalIgnoreCase) || error.Contains("permission", StringComparison.OrdinalIgnoreCase)) return "file access";
+        if (Regex.IsMatch(error, @"(?<![/\\A-Za-z0-9_])(?:Easy\s*Anti[- ]?Cheat(?:_EOS)?|EOS_EAC|EAC)(?![/\\A-Za-z0-9_])", match)) return "Easy Anti-Cheat reported";
         if (error.Contains("GameGuard", StringComparison.OrdinalIgnoreCase))
         {
             if (Regex.IsMatch(error, @"\b114\b", match)) return "GameGuard 114 reported";
@@ -87,7 +88,6 @@ public static class Diagnostics
         if (error.Contains("space", StringComparison.OrdinalIgnoreCase)) return "disk space";
         if (error.Contains("hash", StringComparison.OrdinalIgnoreCase) || error.Contains("checksum", StringComparison.OrdinalIgnoreCase)) return "file integrity";
         if (error.Contains("download", StringComparison.OrdinalIgnoreCase) || error.Contains("network", StringComparison.OrdinalIgnoreCase)) return "download or network";
-        if (error.Contains("access", StringComparison.OrdinalIgnoreCase) || error.Contains("permission", StringComparison.OrdinalIgnoreCase)) return "file access";
         return "reported (message omitted for privacy)";
     }
 

@@ -1171,7 +1171,7 @@ static class HellForgeTests
         var pinned = HellForgePack.PinnedSelection("commandos", "lighter");
         var pinnedClonesNoDelta = HellForgePack.PinnedSelection("clonedivers", "lighter");
         check(pinned.GameBuild == HellForgePack.SupportedBuild && pinned.Version == "2026.12.20-r48" &&
-            pinned.ManifestSha256 == "3f9ee44afd12df169854e0261b4a1812e65499e052485b8f2a6e85a9f75642db" && pinned.Files.Count == 153 &&
+            pinned.ManifestSha256 == "b3b7a4a0807e2f74a10257aea2b4c3c56adc08c82a8e59203670e05b73431e68" && pinned.Files.Count == 153 &&
             pinned.Options["mixed-droids"] && pinned.Options["mixed-covenant"],
             "the shipped launcher carries pinned Clones r48 catalog with mixed-droids + mixed-covenant defaults independent of the live Steam feed");
         check(pinned.Options["commandos"] && !pinnedClonesNoDelta.Options["commandos"] &&
@@ -1188,7 +1188,7 @@ static class HellForgeTests
         check(oldEmpire.SelectionKey == $"r66/{HellForgePack.SupportedBuild}/empire/lighter/False/True" &&
             !new HellForgePreferences { Mode = "empire", Texture = "lighter" }.SelectionKey.Contains("deathtrooper", StringComparison.OrdinalIgnoreCase) &&
             oldEmpire.AppliedSelection != oldEmpire.SelectionKey && newEmpire.Version == "2026.12.20-r66" &&
-            newEmpire.ManifestSha256 == "048162ef7d06aa7896bfe3990edcb25280e1bb3f5fbb853e72d1ad2e329e8a70" &&
+            newEmpire.ManifestSha256 == "084be63efddb6efc7787e25285b17b56e7ce708c186c1159e3b8a1804954eec0" &&
             newEmpire.Texture == "lighter" && !newEmpire.Options["droids"] && newEmpire.Options["covenant"] && !newEmpire.Options.GetValueOrDefault("deathtrooper") && newEmpire.Files.Count == 162 &&
             newEmpire.Files.Sum(f => f.Size) == 14530025004L,
             "Empire honors saved texture, droid, and Covenant choices with DeathTrooperVoice removed while requiring preparation of the r66 catalog");
