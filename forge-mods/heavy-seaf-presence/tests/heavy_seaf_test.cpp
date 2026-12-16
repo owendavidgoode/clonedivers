@@ -2605,6 +2605,14 @@ int main(int argc, char** argv)
     CHECK(OptionsConstant() == 0 && OptionsSupportSquads() == 1 && OptionsExtraSquads() == 2 && OptionsSquadsPerWave() == 2,
           "heavySeaf=heavy sets support=1, extra=2 while keeping constant=0!");
 
+    CHECK(OptionsTankHunters() == 1 && g_bridge_vals[2] == 1, "support enables targeting without a menu");
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"standard\"}", t0 + 10000000ULL), "standard preset");
+    OptionsMenuPoll(1.5f);
+    CHECK(!OptionsTankHunters() && !g_bridge_vals[2], "standard resets automatic targeting");
+    CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"constant\"}", t0 + 20000000ULL), "constant preset");
+    OptionsMenuPoll(1.5f);
+    CHECK(OptionsTankHunters() && g_bridge_vals[2], "constant enables targeting");
+
     /* Live in-game MODS page edit via HeavySeafMenu.values with newer mtime (t0 + 40s) */
     CHECK(write_file_mtime(g_bridge_path, "constant=0\nsupport_squads=0\ntank_hunters=0\ninterval_seconds=180\nsquads_per_wave=3\n", t0 + 400000000ULL),
           "write newer session bridge edit");
@@ -2623,6 +2631,8 @@ int main(int argc, char** argv)
     OptionsMenuPoll(1.5f);
     CHECK(OptionsConstant() == 1 && OptionsSupportSquads() == 1 && OptionsSquadsPerWave() == 1 && OptionsWaveIntervalMs() == 90000,
           "newer Launcher Apply enables constant mode");
+
+    CHECK(!OptionsTankHunters() && !g_bridge_vals[2], "session targeting opt-out survives newer launcher preset");
 
     /* Verify Clone Wars Grand Army preset ("heavySeaf":"clone-wars") -> 1-slot native 116u squads (support=0), 24s cadence, ceiling clamped <= 48, extra_squads=0 (SquadStep=0) */
     CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"fasterCorpseCleanup\":true,\"seafWaveCeiling\":200}", t0 + 900000000ULL),
@@ -3904,6 +3914,7 @@ int main(int argc, char** argv)
         CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"standard\",\"chaosIntensity\":\"standard\",\"heavySeaf\":\"standard\",\"fasterCorpseCleanup\":true}", MenuNowFileTime100ns() + 400000000ULL),
               "write standard host options for LAAT isolation tests");
         OptionsMenuPoll(1.5f);
+        CHECK(OptionsTankHunters() && g_bridge_vals[2], "explicit targeting survives standard preset");
 
         /* Enter mission as host -> lowers armor on 116 & 1401 ONLY; leaves Extraction & Vehicle records untouched */
         g_mock_state = HF_STATE_MISSION;

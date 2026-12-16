@@ -274,16 +274,19 @@ static void LoadHostOptions(int is_poll)
 
     g_host_opts_loaded = 1;
     g_last_host_opts = ho;
-    g_session_edit_mask = 0u;
+    /* Host presets do not expose the independent targeting toggle. */
+    g_session_edit_mask &= MENU_EDIT_TANK_HUNTERS;
     CdHeavySeafMode eff_seaf = cd_effective_heavy_seaf(&ho);
     int cw = (eff_seaf == CD_HEAVY_SEAF_CLONE_WARS) ? 1 : 0;
     int wc = (ho.seaf_wave_ceiling > 0) ? ho.seaf_wave_ceiling : (cw ? HEAVY_MAX_BOT_SAFE_SEAF_CEILING : 24);
     if (wc > HEAVY_MAX_BOT_SAFE_SEAF_CEILING) wc = HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
     HeavyApplyHostMode(eff_seaf, &c, &sup, &iv, &sq, &ex);
-    if (c != g_constant || sup != g_support_squads || iv != g_interval || sq != g_squads ||
+    int tank = (g_session_edit_mask & MENU_EDIT_TANK_HUNTERS) ? g_tank_hunters : sup;
+    if (c != g_constant || sup != g_support_squads || tank != g_tank_hunters || iv != g_interval || sq != g_squads ||
         ex != g_extra_squads || wc != g_wave_ceiling || cw != g_clone_wars) {
         g_constant = c;
         g_support_squads = sup;
+        g_tank_hunters = tank;
         g_interval = iv;
         g_squads = sq;
         g_extra_squads = ex;
@@ -292,9 +295,9 @@ static void LoadHostOptions(int is_poll)
         BridgeWrite();
         if (g_hf && g_self) {
             g_hf->log(g_self,
-                "Host options (%s): heavySeaf=%s -> constant=%d support_squads=%d interval=%ds squads_per_wave=%d extra_squads=%d ceiling=%d",
+                "Host options (%s): heavySeaf=%s -> constant=%d support_squads=%d tank_hunters=%d interval=%ds squads_per_wave=%d extra_squads=%d ceiling=%d",
                 is_poll ? "reloaded" : "startup", cd_heavy_seaf_name(eff_seaf),
-                g_constant, g_support_squads, g_interval, g_squads, g_extra_squads, g_wave_ceiling);
+                g_constant, g_support_squads, g_tank_hunters, g_interval, g_squads, g_extra_squads, g_wave_ceiling);
         }
     }
 }
