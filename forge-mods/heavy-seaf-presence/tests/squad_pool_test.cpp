@@ -9,8 +9,15 @@ static uintptr_t ai = (uintptr_t)director;
 // [+4168], 440-byte rows at [+4184] with the hit points at +20.
 static unsigned char health[8192];
 static uintptr_t hp = (uintptr_t)health;
+static unsigned fault, reads;
+static unsigned char entities[0xF33000];
+static uintptr_t em = (uintptr_t)entities;
 static void log_stub(HfMod*,const char*,...) {}
 static int read_stub(uintptr_t at,void *out,size_t n) {
+    if (at == seaf::game + CD_EM_SITE_REC8_RVA) return 1; // default layout
+    if (++reads == fault) { memset(out,0xAB,n/2); return 1; }
+    if (at == seaf::game + 0x346BF98 && n == sizeof em) { memcpy(out,&em,n); return 0; }
+    if (n <= sizeof entities && at-em <= sizeof entities-n) { memcpy(out,(void*)at,n); return 0; }
     if (at == seaf::game + seaf::DIRECTOR_RVA && n == sizeof ai) memcpy(out,&ai,n);
     else if (at == seaf::game + 53634696 && n == sizeof hp) memcpy(out,&hp,n);
     else if (n <= sizeof director && at-ai <= sizeof director-n) memcpy(out,(void*)at,n);
@@ -68,10 +75,29 @@ int main() {
     pool_retired=false; tracked.clear();
     Soldier gunner{}; gunner.weapon=0x587878FB76F4B9B1ull;
     soldier(0,42,100); soldier(1,43,100);       // even ids land on map slot 0, odd ones on slot 1
+    memcpy(entities+15838896,health+4144,20);
+    seaf::Descriptor identities[2]={{1,42,142,242,1},{1,43,143,243,1}};
+    memcpy(entities+CD_EM_DEFAULT_OFFSET,identities,sizeof identities);
+    gunner.identity=identities[0];
     tracked.push_back({gunner,2,42,nullptr,0}); tracked.push_back({gunner,2,43,nullptr,0}); live=2;
+    tracked.back().soldier.identity=identities[1];
     CHECK(alive(42) && alive(43));
     for(int i=0;i<8;++i) MaintainTracked(.016f); // sliced: every entry is visited once in four frames
     CHECK(tracked.size()==2 && live==2 && heavy_pool_role(42)==2 && heavy_pool_role(43)==2);
+    reads=0; CHECK(presence(identities[0])==Presence::alive);
+    unsigned steps=reads;
+    for (unsigned i=1;i<=steps;i++) {
+        reads=0; fault=i;
+        MaintainTracked(.25f);
+        CHECK(tracked.size()==2 && live==2 && !heavy_pool_role(42));
+        fault=0; MaintainTracked(.25f);
+        CHECK(heavy_pool_role(42)==2 && heavy_pool_role(43)==2);
+    }
+    census_add(42);
+    auto now=GetTickCount64()+6000;
+    reads=0; fault=1;
+    CHECK(census_update(now)==1);
+    fault=0; CHECK(census_update(now+2100)==1);
     soldier(1,43,0);                            // killed: his health row stays, at zero
     for(int i=0;i<8;++i) MaintainTracked(.016f);
     CHECK(tracked.size()==1 && live==1 && heavy_pool_role(42)==2 && !heavy_pool_role(43));
@@ -84,5 +110,12 @@ int main() {
     live=max_live;
     for(int i=0;i<8;++i) MaintainTracked(.016f);
     CHECK(tracked.empty() && !live);
+    // Same numeric entity and positive HP, different network lifetime.
+    soldier(0,42,100);
+    ++identities[0].network;
+    memcpy(entities+CD_EM_DEFAULT_OFFSET,identities,sizeof identities);
+    tracked.push_back({gunner,2,42,nullptr,0}); live=1;
+    MaintainTracked(.25f);
+    CHECK(tracked.empty() && !live && !heavy_pool_role(42));
     printf("PASS %u bundled roster checks\n",checks);
 }

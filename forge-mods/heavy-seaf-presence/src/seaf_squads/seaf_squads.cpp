@@ -43,9 +43,8 @@ static void track_live(const Descriptor& identity){
 }
 static void prune_live(){
  for(size_t n=0;n<live_troops.size();){
-  bool alive=false;
-  try{auto d=descriptor(live_troops[n].id);require(d.type==live_troops[n].type&&d.network==live_troops[n].network,"SEAF identity changed");auto h=instance(53634696,4144,4168,4184,440,d.id);alive=read<int32_t>(h.row+20)>0;}catch(...){alive=false;}
-  if(alive)++n;else live_troops.erase(live_troops.begin()+n);
+  if(presence(live_troops[n])==Presence::gone)live_troops.erase(live_troops.begin()+n);
+  else ++n;
  }
 }
 static bool capacity_for_squad(){

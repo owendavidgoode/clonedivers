@@ -18,7 +18,13 @@
 namespace seaf {
 inline const HfApi* api; inline HfMod* mod; inline uintptr_t game;
 inline void require(bool value,const char* why){if(!value)throw std::runtime_error(why);}
-template<class T> T read(uintptr_t at){T v{};require(at>=65536&&!api->read(at,&v,sizeof v),"unreadable game data");return v;}
+struct ReadFailure : std::runtime_error { ReadFailure():std::runtime_error("unreadable game data"){} };
+template<class T> T read(uintptr_t at){
+ T v{};
+ require(at>=65536,"invalid game address");
+ if(api->read(at,&v,sizeof v))throw ReadFailure{};
+ return v;
+}
 inline uintptr_t ptr(uintptr_t at){auto p=read<uintptr_t>(at);require(p>=65536&&p<0x800000000000ull,"invalid game pointer");return p;}
 inline std::vector<unsigned char> bytes(uintptr_t at,size_t n){std::vector<unsigned char> b(n);require(!api->read(at,b.data(),n),"unreadable record");return b;}
 inline bool writable(uintptr_t at,size_t size){

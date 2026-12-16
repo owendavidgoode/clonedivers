@@ -1,6 +1,17 @@
 #pragma once
 #include "equipment.h"
 namespace seaf {
+/* A failed read reserves capacity but cannot authorize a role for this ID. */
+enum class Presence { gone, unknown, alive };
+inline Presence presence(const Descriptor& old){
+ try{
+  auto h=instance(53634696,4144,4168,4184,440,old.id);
+  if(read<int32_t>(h.row+20)<=0)return Presence::gone;
+  auto d=descriptor(old.id);
+  return d.type==old.type&&d.network==old.network&&d.unit==old.unit ? Presence::alive : Presence::gone;
+ }catch(const ReadFailure&){return Presence::unknown;}
+ catch(const std::runtime_error&){return Presence::gone;}
+}
 constexpr uint64_t recoilless=0x9F80D67A12A7E40Full,rrpack=0x96DFC6542AA22980ull;
 struct Soldier {
  Descriptor identity{};uint32_t primary{},primary_network{},support{},support_network{},backpack{},backpack_network{};uint64_t weapon{};

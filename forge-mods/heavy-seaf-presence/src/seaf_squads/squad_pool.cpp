@@ -343,7 +343,9 @@ static int census_update(ULONGLONG now) {
     for (size_t n = 0; n < census.size(); ++n) {
         bool here = now - census[n].at <= 5000;
         if (!here) {
-            try { here = alive(census[n].id); } catch (...) {}
+            try { here = alive(census[n].id); }
+            catch (const ReadFailure&) { here = true; } // reserve capacity until a conclusive read
+            catch (...) {}
         }
         if (here) {
             if (kept != n) census[kept] = census[n];
@@ -396,12 +398,12 @@ static bool group_roles(const uint32_t ids[6], unsigned role[6]) {
 }
 static unsigned live = 0;
 static const unsigned max_live = 96;
-struct Tracked { Soldier soldier; unsigned squad; unsigned id; const Loadout* spec; unsigned reapplied; };
+struct Tracked { Soldier soldier; unsigned squad; unsigned id; const Loadout* spec; unsigned reapplied; bool unconfirmed = false; };
 static std::vector<Tracked> tracked;
 extern "C" int heavy_pool_role(uint32_t id) {
     if (!pool_retired)
         for (const auto& t : tracked)
-            if (t.id == id) return t.squad == 2 ? 2 : 1;
+            if (t.id == id && !t.unconfirmed) return t.squad == 2 ? 2 : 1;
     return 0;
 }
 
@@ -737,9 +739,9 @@ static void MaintainTracked(float dt) {
         try {
             auto& t = tracked[n];
             if (t.soldier.weapon == 0x587878FB76F4B9B1ull) {     /* native MG-43 gunner: nothing to maintain */
-                bool here = false;
-                try { here = alive(t.id); } catch (...) {}
-                if (here) { n++; continue; }
+                auto status = presence(t.soldier.identity);
+                t.unconfirmed = status == Presence::unknown;
+                if (status != Presence::gone) { ++n; continue; }
                 tracked.erase(tracked.begin() + n);
                 if (live) live--;
                 continue;
