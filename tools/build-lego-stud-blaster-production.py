@@ -38,7 +38,7 @@ def verify_parts(label: str, parts: tuple[bytes, ...], expected: tuple[str, ...]
 
 
 def compose(native_unit: tuple[bytes, ...], material: tuple[bytes, ...],
-            lut: tuple[bytes, ...], parent: tuple[bytes, ...]) -> tuple[dict, dict]:
+            lut: tuple[bytes, ...], parent: tuple[bytes, ...], *, mesh: B.S.Mesh | None = None) -> tuple[dict, dict]:
     """Pure asset authoring. Never opens a path or consumes prior candidates."""
     empty=M.sha(b'')
     verify_parts('P19 UNIT',native_unit,(B.NATIVE_MAIN_SHA,empty,B.NATIVE_GPU_SHA))
@@ -51,7 +51,7 @@ def compose(native_unit: tuple[bytes, ...], material: tuple[bytes, ...],
     # byte-for-byte, but restore the original live map below; its old private
     # IDs are unreferenced bytes, not resources/dependencies or placeholder shaders.
     compatibility_ids={name:B.H.murmur64('clonedivers/lego_stud_blaster/v1/'+name) for name in B.COLORS}
-    generated,gpu,geometry=B.build_unit(native_unit[0],B.S.make_mesh(),compatibility_ids)
+    generated,gpu,geometry=B.build_unit(native_unit[0],mesh or B.S.make_mesh(),compatibility_ids)
     unit=bytearray(generated)
     unit[112:116]=native_unit[0][112:116]
     for authored,native in zip(B.V.pointers(generated,100),B.V.pointers(native_unit[0],100),strict=True):

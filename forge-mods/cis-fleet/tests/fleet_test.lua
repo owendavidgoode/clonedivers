@@ -97,7 +97,6 @@ stingray = {
     },
     World = {
         spawn_unit = function(w, id, pose)
-            check(id.hex ~= '1d3164c519d7b0c1', 'removed Acclamator spawn attempted')
             id_ok(id)
             check(w == world, 'wrong world')
             spawned = spawned + 1
@@ -155,8 +154,8 @@ local seen_hex = {}
 for _, row in ipairs(ClonediversCisFleet.units) do
     seen_hex[row.hex] = (seen_hex[row.hex] or 0) + 1
 end
-check((seen_hex['1d3164c519d7b0c1'] or 0) == 0, 'removed Acclamator spawned')
-check((seen_hex['7dcb6f44af36ada1'] or 0) == 2, 'missing ship Venators')
+check((seen_hex['1d3164c519d7b0c1'] or 0) == 1, 'expected exactly one bridge Acclamator')
+check((seen_hex['7dcb6f44af36ada1'] or 0) == 1, 'expected one ship Venator')
 check((seen_hex['552a186dd607b6a8'] or 0) == 2, 'missing ship Lucrehulks')
 check((seen_hex['0f3f333c23700d53'] or 0) >= 1, 'missing ship Providence')
 check((seen_hex['ca136dae685558c3'] or 0) == 6, 'missing ship ARC-170s')
@@ -202,7 +201,7 @@ local function check_authored_clearance()
     for _, group in ipairs({ClonediversCisFleet.friendly_caps,ClonediversCisFleet.enemy_caps}) do
         for _, c in ipairs(group) do if authored_bounds[c.kind] then caps[#caps+1]=c end end
     end
-    check(#caps == 2, 'expected exactly two authored Lucrehulks')
+    check(#caps == 3, 'expected one Acclamator and two Lucrehulks')
     for i=1,#caps do for j=i+1,#caps do
         local a,b=caps[i],caps[j]
         local ba,bb=authored_bounds[a.kind],authored_bounds[b.kind]
@@ -254,9 +253,14 @@ check_continuity()
 local orig = ClonediversCisFleet.orbital_origins
 check(#orig.friendly == 2 and #orig.enemy == 5, 'expected 2 friendly and 5 enemy orbital_origins')
 
+local acclamators = 0
+for _,row in ipairs(ClonediversCisFleet.units) do
+    if row.hex == '1d3164c519d7b0c1' then acclamators = acclamators + 1 end
+end
+check(acclamators == 1 and orig.friendly[2].kind == 'acclamator', 'surface duplicate or missing origin')
 local expected_friendly = {
     { -560.0,  620.0,  820.0, 'venator' },
-    { -920.0,  880.0, 1080.0, 'venator' },
+    { -920.0,  880.0, 1080.0, 'acclamator' },
 }
 local expected_enemy = {
     {  760.0,  -720.0,  980.0, 'lucrehulk' },
@@ -443,7 +447,7 @@ for _, pool in ipairs({old_bolts, old_flashes}) do
 end
 run(40)
 check(spawned == total_spawned_before_shutdown, 'respawned after shutdown')
-for _,row in ipairs(ClonediversCisFleet.units) do check(row.hex~='1d3164c519d7b0c1','removed Acclamator retained') end
+for _,row in ipairs(ClonediversCisFleet.units) do check(row.hex~='1d3164c519d7b0c1','Acclamator retained after shutdown') end
 check(original_calls > 18650, 'original update callback not preserved')
 
 -- 10. Partial spawn fault cleans up its own units without retry storm and propagates original errors
@@ -468,4 +472,4 @@ local ok, err = pcall(update, 0.1)
 check(not ok and tostring(err):find('original callback sentinel', 1, true), 'swallowed original error')
 stingray.Unit.num_scene_graph_items = real_nodes
 
-print('Isolated Acclamator-free fleet: ship+surface battle, array+hash orbital_origins, world-loss/dead-cap pruning, 30-min zero-leak pool, fallbacks, and lifecycle tests PASSED')
+print('Isolated single-Acclamator fleet: ship+surface battle, array+hash orbital_origins, world-loss/dead-cap pruning, 30-min zero-leak pool, fallbacks, and lifecycle tests PASSED')
