@@ -1139,6 +1139,34 @@ static void TestDeferredPackageRecheck(void)
     }
 }
 
+static void TestBeaconAttribution(void)
+{
+    Reset();
+    Put32Mem(fakePlayers, 0x84u, 2u);
+    Put32Mem(fakePlayers, 0x3A8u, 500u);
+    Put32Mem(fakePlayers, 0x3C8u, 501u);
+    HfStratagemEvent beacon = {{sizeof beacon, HF_ON_STRATAGEM, 1u}, HF_STRATAGEM_EAGLE_AIRSTRIKE, 600u, {0}};
+    Stratagem(&mod, &beacon, NULL);
+    beacon.thrower = 601u;
+    beacon.type = HF_STRATAGEM_EAGLE_500KG_BOMB;
+    Stratagem(&mod, &beacon, NULL);
+    const uint32_t bonus[] = {118,22,101,121,34,134,74,44,66,43,4,83,137};
+    for (unsigned i=0; i<TIE_MAX_BEACONS; ++i)
+    {
+        beacon.type = bonus[i % (sizeof bonus / sizeof *bonus)];
+        Stratagem(&mod, &beacon, NULL);
+    }
+    HfSpawnEvent spawn = {{sizeof spawn, HF_ON_SPAWN, 2u}, 9100u, 820u, ENEMY_VULTURE_STRAFE_ENTITY, 1u};
+    Spawn(&mod, &spawn, NULL);
+    CHECK(g_sorties[0].active && g_sorties[0].playerSlot == -1);
+    ++spawn.entity; spawn.resource = deliveries[1].entity;
+    Spawn(&mod, &spawn, NULL);
+    CHECK(g_sorties[1].active && g_sorties[1].playerSlot == 0);
+    ++spawn.entity; spawn.resource = deliveries[3].entity;
+    Spawn(&mod, &spawn, NULL);
+    CHECK(g_sorties[2].active && g_sorties[2].playerSlot == 1);
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc == 3 && !wcscmp(argv[1], L"--scan"))
@@ -1155,6 +1183,7 @@ int wmain(int argc, wchar_t** argv)
         return ok ? 0 : 1;
     }
     CHECK(argc == 3);
+    TestBeaconAttribution();
     TestEweb();
     TestDeferredPackageRecheck();
     Reset(); Snapshot before[DELIVERY_COUNT], after[DELIVERY_COUNT];
@@ -1423,7 +1452,7 @@ int wmain(int argc, wchar_t** argv)
         Put32Mem(fakePlayers, 0x84u, 2u);
         Put32Mem(fakePlayers, 0x3A8u, 500u);
         Put32Mem(fakePlayers, 0x3C8u, 501u);
-        HfStratagemEvent staleBeacon = {{sizeof staleBeacon, HF_ON_STRATAGEM, 40u}, 77u, 601u, {1.0f, 2.0f, 3.0f}};
+        HfStratagemEvent staleBeacon = {{sizeof staleBeacon, HF_ON_STRATAGEM, 40u}, HF_STRATAGEM_EAGLE_STRAFING_RUN, 601u, {1.0f, 2.0f, 3.0f}};
         Stratagem((HfMod*)&mod, &staleBeacon, NULL);
         CHECK(g_activeSortieCount == 0u && g_beacons[0].active == 1 && g_beacons[0].playerSlot == 1);
         HfStateEvent exitZeroSorties = {{sizeof exitZeroSorties, HF_ON_STATE, 41u}, HF_STATE_MISSION, HF_STATE_SHIP};
@@ -1481,7 +1510,8 @@ int wmain(int argc, wchar_t** argv)
     for (uint32_t k = 0; k < 4u; k++) Put32Mem(fakePlayers, 0x3A8u + 0x20u * k, 500u + k);
     for (uint32_t k = 0; k < 4u; k++)
     {
-        HfStratagemEvent bev = {{sizeof bev, HF_ON_STRATAGEM, k + 1u}, 10u + k, 600u + k, {10.0f * k, 0.0f, 5.0f}};
+        uint32_t type = k % 2u ? HF_STRATAGEM_EAGLE_500KG_BOMB : HF_STRATAGEM_EAGLE_STRAFING_RUN;
+        HfStratagemEvent bev = {{sizeof bev, HF_ON_STRATAGEM, k + 1u}, type, 600u + k, {10.0f * k, 0.0f, 5.0f}};
         Stratagem((HfMod*)&mod, &bev, NULL);
         size_t delIdx = (k % 2u == 0u) ? 0u : 3u; /* alternate strafe Fighter & 500kg Bomber */
         HfSpawnEvent sev = {{sizeof sev, HF_ON_SPAWN, k + 1u}, 9000u + k, 800u + k, deliveries[delIdx].entity, (k == 0u) ? 1u : 0u};

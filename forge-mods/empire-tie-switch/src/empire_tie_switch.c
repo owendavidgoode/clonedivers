@@ -10,6 +10,7 @@
  * build-25480438 pinned game.dll RefcountedPackageSystem when kRefPackages omits eagle_base
  * (fail-closed if pins mismatch), plus 4-player concurrent Eagle sortie tracking. */
 #include "hellforge_mod.h"
+#include "hellforge_content.h"
 #include "hellforge_lua.h"
 #include <windows.h>
 #include <stdint.h>
@@ -34,18 +35,19 @@ typedef struct Delivery {
     const char* name;
     const char* modEntityName;
     uint64_t entity, model, cloneModel;
+    uint32_t stratagem; /* zero for autonomous deliveries */
 } Delivery;
 static const Delivery deliveries[] = {
-    {"strafe",               NULL,                      0x23a60681dd4383ecull, TIE_FIGHTER, CLONE_FIGHTER},
-    {"airstrike",            NULL,                      0x2ea01cb1676aca29ull, TIE_BOMBER,  CLONE_BOMBER},
-    {"smoke",                NULL,                      0x1b3bcadabc7ef8d6ull, TIE_BOMBER,  CLONE_GUNSHIP},
-    {"500kg",                NULL,                      0xe44b691dc039a505ull, TIE_BOMBER,  CLONE_BOMBER},
-    {"cluster",              NULL,                      0x9d4f7cb4eb34515dull, TIE_BOMBER,  CLONE_BOMBER},
-    {"gas",                  NULL,                      0xdbb286ad7ed9df96ull, TIE_BOMBER,  CLONE_GUNSHIP},
-    {"napalm",               NULL,                      0x27bb558c893383ccull, TIE_BOMBER,  CLONE_GUNSHIP},
-    {"110mm",                NULL,                      0x397792815583da29ull, TIE_FIGHTER, CLONE_FIGHTER},
-    {"eagle_storm",          NULL,                      EAGLE_STORM_ENTITY,    TIE_FIGHTER, CLONE_FIGHTER},
-    {"enemy_vulture_strafe", ENEMY_VULTURE_STRAFE_NAME, ENEMY_VULTURE_STRAFE_ENTITY, TIE_FIGHTER, CIS_FIGHTER}
+    {"strafe",               NULL,                      0x23a60681dd4383ecull, TIE_FIGHTER, CLONE_FIGHTER, HF_STRATAGEM_EAGLE_STRAFING_RUN},
+    {"airstrike",            NULL,                      0x2ea01cb1676aca29ull, TIE_BOMBER,  CLONE_BOMBER, HF_STRATAGEM_EAGLE_AIRSTRIKE},
+    {"smoke",                NULL,                      0x1b3bcadabc7ef8d6ull, TIE_BOMBER,  CLONE_GUNSHIP, HF_STRATAGEM_EAGLE_SMOKE_STRIKE},
+    {"500kg",                NULL,                      0xe44b691dc039a505ull, TIE_BOMBER,  CLONE_BOMBER, HF_STRATAGEM_EAGLE_500KG_BOMB},
+    {"cluster",              NULL,                      0x9d4f7cb4eb34515dull, TIE_BOMBER,  CLONE_BOMBER, HF_STRATAGEM_EAGLE_CLUSTER_BOMB},
+    {"gas",                  NULL,                      0xdbb286ad7ed9df96ull, TIE_BOMBER,  CLONE_GUNSHIP, HF_STRATAGEM_EAGLE_GAS_AIRSTRIKE},
+    {"napalm",               NULL,                      0x27bb558c893383ccull, TIE_BOMBER,  CLONE_GUNSHIP, HF_STRATAGEM_EAGLE_NAPALM_AIRSTRIKE},
+    {"110mm",                NULL,                      0x397792815583da29ull, TIE_FIGHTER, CLONE_FIGHTER, HF_STRATAGEM_EAGLE_110MM_ROCKET_PODS},
+    {"eagle_storm",          NULL,                      EAGLE_STORM_ENTITY,    TIE_FIGHTER, CLONE_FIGHTER, 0},
+    {"enemy_vulture_strafe", ENEMY_VULTURE_STRAFE_NAME, ENEMY_VULTURE_STRAFE_ENTITY, TIE_FIGHTER, CIS_FIGHTER, 0}
 };
 #define DELIVERY_COUNT (sizeof deliveries / sizeof deliveries[0])
 #define REQUIRED_DELIVERY_COUNT 9u
@@ -814,7 +816,7 @@ static void Spawn(HfMod* mod, const HfSpawnEvent* event, void* user)
     uint64_t bestTime = 0;
     for (unsigned b = 0; b < TIE_MAX_BEACONS; b++)
     {
-        if (!g_beacons[b].active) continue;
+        if (!g_beacons[b].active || g_beacons[b].type != deliveries[i].stratagem) continue;
         if (now >= g_beacons[b].timestampMs && (now - g_beacons[b].timestampMs) <= 10000ull &&
             g_beacons[b].timestampMs >= bestTime)
         {
@@ -864,7 +866,11 @@ static void Spawn(HfMod* mod, const HfSpawnEvent* event, void* user)
 static void Stratagem(HfMod* mod, const HfStratagemEvent* event, void* user)
 {
     (void)user;
-    if (!event) return;
+    if (!event || !event->type) return;
+    /* Keep unrelated calls out of the finite attribution ring. */
+    size_t i = 0;
+    while (i < DELIVERY_COUNT && deliveries[i].stratagem != event->type) ++i;
+    if (i == DELIVERY_COUNT) return;
     uint64_t now = GetTickCount64();
     int pslot = ResolvePlayerSlot(mod, event->thrower);
     AcquireSRWLockExclusive(&g_tie_lock);
