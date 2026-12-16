@@ -281,23 +281,11 @@ static int ValidPoint(Point p)
     return isfinite(p.x) && isfinite(p.y) && fabsf(p.x) < 16384 && fabsf(p.y) < 16384;
 }
 
-/* Native entry update (183753F..183759B) uses the larger of the Ctrl
- * animation and the individual active/cooldown reveal. Both range from 0 to 1. */
-static Point Interpolate(Anchors a, float blend, float reveal)
-{
-    float t = fmaxf(blend, reveal);
-    return (Point){t*a.open.x + (1-t)*a.closed.x, t*a.open.y + (1-t)*a.closed.y};
-}
-
-static int Grid(const Entry entries[16], const LayoutPlan* plan, float width, float blend, Point out[8])
+static int Grid(const Entry entries[16], const LayoutPlan* plan, float width, float blend, Point out[16])
 {
     if (!(blend >= 0 && blend <= 1 && width > 0 && width < 4096)) return 0;
     if (plan->bonus < plan->start || plan->bonus - plan->start > 4 || plan->bonus + 4 > 16) return 0;
-    /* The native first pass skips inactive grants. In particular, SOS can
-     * disappear on a full squad or a joiner (66C9E5). Track visible Column-1
-     * reveals so closed-HUD bonus cooldowns hug the left margin unless paired
-     * with an active Column-1 row. */
-    float col1_reveal[16] = {0};
+    /* Native 1834DD0 skips inactive grants (e.g. SOS on a full squad). */
     unsigned prefix = 0;
     float first = 0, step = 0;
     for (unsigned i=0; i<plan->start; ++i)
@@ -307,7 +295,7 @@ static int Grid(const Entry entries[16], const LayoutPlan* plan, float width, fl
         if (!ValidPoint(pe->anchors.open) || !(pe->reveal >= 0 && pe->reveal <= 1)) return 0;
         if (!prefix) first = pe->anchors.open.y;
         if (prefix == 1) step = pe->anchors.open.y - first;
-        col1_reveal[prefix++] = pe->reveal;
+        ++prefix;
     }
     if (prefix < 2 || !(fabsf(step) > 0 && fabsf(step) < 1024)) return 0;
     float pitch = width + fabsf(step) * 0.25f;
@@ -315,32 +303,25 @@ static int Grid(const Entry entries[16], const LayoutPlan* plan, float width, fl
     unsigned col1_rows = prefix + picks;
     unsigned bonus_row0 = (col1_rows >= 4) ? (col1_rows - 4) : 0;
     float left = entries[plan->start].anchors.open.x;
-    for (unsigned p=0; p<picks; ++p)
+    /* 1834E08/1834E37 supply tucked and open endpoints. Native 1837545
+     * reveals a cooldown even with Ctrl up. Use that weight only for X,
+     * so an active card cannot force its row or column fully open. */
+    float compact = 0;
+    unsigned row = 0;
+    for (unsigned i=0; i<plan->bonus+4; ++i)
     {
-        const Entry* e = &entries[plan->start+p];
-        Anchors a = e->anchors;
-        if (!e->visible || !ValidPoint(a.open) || !ValidPoint(a.closed) ||
+        const Entry* e = &entries[i];
+        if (!e->visible && i < plan->start) continue;
+        if (!e->visible || !ValidPoint(e->anchors.open) || !ValidPoint(e->anchors.closed) ||
             !(e->reveal >= 0 && e->reveal <= 1)) return 0;
-        unsigned r = prefix + p;
-        col1_reveal[r] = e->reveal;
-        a.open.x = left;
-        a.closed.y = a.open.y = first + (float)r * step;
-        out[p] = Interpolate(a, blend, e->reveal);
-        if (!ValidPoint(out[p])) return 0;
-    }
-    for (unsigned b=0; b<4; ++b)
-    {
-        const Entry* e = &entries[plan->bonus+b];
-        Anchors a = e->anchors;
-        if (!e->visible || !ValidPoint(a.open) || !ValidPoint(a.closed) ||
-            !(e->reveal >= 0 && e->reveal <= 1)) return 0;
-        unsigned r = bonus_row0 + b;
-        float paired_reveal = (r < col1_rows) ? col1_reveal[r] : 0.0f;
-        float col_shift = fmaxf(blend, paired_reveal);
-        a.open.x = left + col_shift * pitch;
-        a.closed.y = a.open.y = first + (float)r * step;
-        out[picks+b] = Interpolate(a, blend, e->reveal);
-        if (!ValidPoint(out[picks+b])) return 0;
+        int bonus = i >= plan->bonus;
+        unsigned openRow = bonus ? bonus_row0 + i - plan->bonus : row++;
+        float x = bonus ? left + blend*pitch : left;
+        float t = fmaxf(blend, e->reveal);
+        out[i].x = t*x + (1-t)*e->anchors.closed.x;
+        out[i].y = first + ((1-blend)*compact + blend*(float)openRow)*step;
+        if (!ValidPoint(out[i])) return 0;
+        compact += e->reveal;
     }
     return 1;
 }
@@ -363,19 +344,20 @@ static void Layout(uintptr_t menu, float blend)
         width = fmaxf(width, e->width);
     }
     LayoutPlan plan;
-    Point grid[8];
+    Point grid[16];
     if (!FindGrid(entries, count, &plan) || !Grid(entries, &plan, width, blend, grid)) return;
     /* Change only this frame's positions. Native endpoints stay pristine for
      * subsequent updates, mission changes and any failed layout check. */
-    for (unsigned i=plan.start; i<plan.bonus+4; ++i)
+    for (unsigned i=0; i<plan.bonus+4; ++i)
     {
+        if (!entries[i].visible || (i < plan.start && blend == 1)) continue;
         uint64_t packed;
-        memcpy(&packed, &grid[i-plan.start], sizeof packed);
+        memcpy(&packed, &grid[i], sizeof packed);
         position(Widget(menu,i), packed);
     }
     if (!InterlockedExchange(&loggedHud, 1))
         api->log(self, "two-column HUD first=%u bonus=%u width=%.2f step=%.2f", plan.start,
-                 plan.bonus, width, grid[plan.bonus-plan.start+1].y - grid[plan.bonus-plan.start].y);
+                 plan.bonus, width, grid[plan.bonus+1].y - grid[plan.bonus].y);
 }
 
 static uintptr_t Hud(uintptr_t menu, float dt, uint32_t player, float blend)

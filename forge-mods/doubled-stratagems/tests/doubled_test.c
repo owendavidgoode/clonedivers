@@ -72,11 +72,12 @@ static uintptr_t Original(uintptr_t context, Loadout* l)
     ++builds;
     if (l->count <= 4)
     {
-        unsigned prefix = context == 5 ? 5 : 3;
+        unsigned prefix = (context == 5 || context == 8) ? 5 : 3;
         memmove(l->slots+prefix, l->slots, l->count*sizeof(Slot));
         memset(l->slots, 0, prefix*sizeof(Slot));
         l->slots[0].type = 124; l->slots[1].type = 145; l->slots[2].type = 33;
         if (prefix == 5) l->slots[3].type = l->slots[4].type = 128;
+        if (context == 8) l->slots[4].type = HF_STRATAGEM_CALL_IN_DESTROYER;
         for (unsigned j=0; j<prefix; ++j) l->slots[j].state[1] = 1;
         l->count += prefix;
         if (context == 1 || context == 5) l->slots[l->count++] = (Slot){128, 8, {0,1,22}};
@@ -354,58 +355,58 @@ static void TestSlide(void)
     for (int sign=-1; sign<=1; sign+=2)
     {
         float step=sign*58.0f, tucked=sign<0 ? 0 : -403, pitch=270+14.5f;
-        MakeHud(p,5,270,step,tucked);
-        unsigned prefix=p ? 5 : 6;
+        MakeHud(p,8,270,step,tucked);
+        CHECK(sample.slots[4].type==HF_STRATAGEM_CALL_IN_DESTROYER);
+        unsigned prefix=5;
         unsigned col1_rows=prefix+p;
         unsigned bonus_row0=col1_rows>=4 ? col1_rows-4 : 0;
         unsigned first=prefix, bonus=first+p;
-        /* Case A: Bonus 0 on cooldown (reveal=1.0), paired Col-1 row hidden (paired_reveal=0).
-         * At blend=0 (Ctrl closed), bonus hugs left margin (403); as blend 0->1, glides to 403+pitch. */
-        SetReveal(bonus, 1.0f);
-        for (int frame=0; frame<=8; ++frame)
+        /* Five grants include Call In Star Destroyer. Four picks fill row nine. */
+        SetReveal(0,1);
+        SetReveal(bonus+1,1);
+        Hud((uintptr_t)widgets,1,2,0);
+        CHECK(Current(0).x==403 && Current(0).y==0);
+        CHECK(Current(bonus+1).x==403 && Current(bonus+1).y==step);
+        CHECK(Current(bonus).x==tucked);
+        SetReveal(bonus+3,1);
+        Hud((uintptr_t)widgets,1,2,0);
+        CHECK(Current(bonus+3).x==403 && Current(bonus+3).y==2*step);
+
+        /* The last bonus shares its open row with the last pick (or grant). */
+        SetReveal(bonus-1,1);
+        for (int frame=0; frame<=32; ++frame)
         {
-            float blend=frame<=4 ? frame*.25f : (8-frame)*.25f;
+            float blend=(frame<=16 ? frame : 32-frame)/16.0f;
+            /* NativeHud is a stub. Restore the grant positions the original
+             * supplies at full open, where Layout leaves them untouched. */
+            if (blend==1)
+                for (unsigned i=0; i<prefix; ++i)
+                    memcpy((void*)(Card(i)+4),(void*)(Card(i)+DISPLAY+offsetof(Entry,anchors)),sizeof(Point));
             Hud((uintptr_t)widgets,1,2,blend);
-            for (unsigned p_i=0; p_i<p; ++p_i)
+            for (unsigned i=0; i<bonus+4; ++i)
             {
-                Point pos=Current(first+p_i);
-                CHECK(pos.x==403*blend + tucked*(1-blend));
-                CHECK(pos.y==step*(float)(prefix+p_i));
-            }
-            for (unsigned b=0; b<4; ++b)
-            {
-                Point pos=Current(bonus+b);
-                unsigned r=bonus_row0+b;
-                CHECK(pos.y==step*(float)r);
-                if (b==0) CHECK(pos.x==403 + blend*pitch);
-                else {
-                    CHECK(pos.x==(403+blend*pitch)*blend + tucked*(1-blend));
-                    if (!blend) CHECK(pos.x==tucked);
-                }
+                Point pos=Current(i);
+                unsigned r=i<bonus ? i : bonus_row0+i-bonus;
+                unsigned closed=(i>0)+(i>=bonus)+(i>bonus+1);
+                float t=(i==0 || i==bonus-1 || i==bonus+1 || i==bonus+3) ? 1 : blend;
+                float x=403+(i>=bonus ? blend*pitch : 0);
+                CHECK(pos.x==t*x+(1-t)*tucked);
+                CHECK(pos.y==step*(closed*(1-blend)+r*blend));
             }
         }
-        /* Case B: Partial bonus reveal (0.75) while paired Col-1 row is hidden (0). */
-        SetReveal(bonus, 0.75f);
-        Hud((uintptr_t)widgets,1,2,0.0f);
-        CHECK(Current(bonus).x==403*0.75f + tucked*0.25f);
-        /* Case C: Ctrl closed (blend=0), BOTH paired Col-1 row and Bonus b on cooldown (reveal=1).
-         * Test b=0 (paired with prefix or pick row bonus_row0) and b=3 (paired with bottom row col1_rows-1). */
-        for (unsigned b=0; b<4; b+=3)
+        for (int f=0; f<=16; ++f)
         {
-            MakeHud(p,5,270,step,tucked);
-            unsigned r=bonus_row0+b;
-            /* Map visual Col-1 row r back to widget slot index (prefix rows are 0..prefix-1 here). */
-            unsigned col1_slot=r;
-            SetReveal(col1_slot, 1.0f);
-            SetReveal(bonus+b, 1.0f);
-            Hud((uintptr_t)widgets,1,2,0.0f);
-            if (col1_slot >= first) CHECK(Current(col1_slot).x==403);
-            CHECK(Current(bonus+b).x==403+pitch && Current(bonus+b).y==step*(float)r);
-            /* Partial paired_reveal=0.5 shifts bonus halfway to Column 2 while closed. */
-            SetReveal(col1_slot, 0.5f);
-            Hud((uintptr_t)widgets,1,2,0.0f);
-            CHECK(Current(bonus+b).x==403+0.5f*pitch);
+            float reveal=f/16.0f;
+            SetReveal(first-1,reveal);
+            Hud((uintptr_t)widgets,1,2,0);
+            CHECK(Current(first-1).x==403*reveal+tucked*(1-reveal));
+            CHECK(Current(bonus+1).y==step*((p ? 2 : 1)+reveal));
+            CHECK(Current(bonus+3).y==Current(bonus+1).y+step);
         }
+        SetReveal(bonus+2,NAN);
+        moved=0;
+        Hud((uintptr_t)widgets,1,2,0.5f);
+        CHECK(!moved);
     }
 }
 
