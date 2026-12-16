@@ -142,6 +142,38 @@ static size_t BodyLengthWithoutVanillaTag(const char* s) {
     return len;
 }
 
+/* These English tables use named # tokens. Percentage prose and timed
+ * subtitles are common, but printf arguments and positional fields are not. */
+static int HasFormatArgument(const char* s) {
+    for (; *s; ++s) {
+        const char* p = s + 1;
+        if (*s == '{' && isdigit((unsigned char)*p)) {
+            p += strspn(p, "0123456789");
+            if (*p == '}') return 1;
+        }
+        if (*s != '%') continue;
+        if (*p == '%') { ++s; continue; }
+        p += strspn(p, "-+#0.123456789*$hljztL");
+        if (*p && strchr("diuoxXfFeEgGaAcspn", *p)) return 1;
+    }
+    return 0;
+}
+
+static int HasFactionLeak(const char* s) {
+    static const char* terms[] = {"helldiver", "super earth", "automaton", "terminid", "illuminate"};
+    size_t end = BodyLengthWithoutVanillaTag(s);
+    for (size_t i = 0; i < end; ++i) {
+        if (i && isalnum((unsigned char)s[i-1])) continue;
+        for (size_t j = 0; j < sizeof terms / sizeof *terms; ++j) {
+            size_t n = strlen(terms[j]);
+            if (i+n > end || _strnicmp(s+i, terms[j], n)) continue;
+            if (i+n < end && tolower((unsigned char)s[i+n]) == 's') ++n;
+            if (i+n == end || !isalnum((unsigned char)s[i+n])) return 1;
+        }
+    }
+    return 0;
+}
+
 static int HasStandaloneSeafLeak(const char* s) {
     if (s == NULL) return 0;
     size_t limit = BodyLengthWithoutVanillaTag(s);
@@ -292,6 +324,11 @@ static uint32_t CountCitations(const SwCuratedOverride* rows, uint32_t count, co
 }
 
 static void TestCuratedTablesInvariants(void) {
+    CHECK(HasFormatArgument("%s") && HasFormatArgument("%d") && HasFormatArgument("%u")
+          && HasFormatArgument("%.1f") && HasFormatArgument("{0}"), "format argument controls");
+    CHECK(!HasFormatArgument("{0.00->3.51}#V_ONE% less, 1.2% survival, 100%%"), "literal percentage and cue times");
+    CHECK(HasFactionLeak("AUTOMATONS!") && HasFactionLeak("Super Earth") &&
+          !HasFactionLeak("Flag (Replaces Super Earth Flag)"), "faction and counterpart controls");
     CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 56u,
         "Empire keeps every citation of a renamed counterpart");
     CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 20u,
@@ -307,6 +344,8 @@ static void TestCuratedTablesInvariants(void) {
         CHECK(kSwEmpireCuratedOverrides[i].id != SW_LOC_WARBOND_LOCKED_ID, "Empire curated never touches WARBOND LOCKED");
         CHECK(!SwLocContainsCI(kSwEmpireCuratedOverrides[i].text, "forge credit"), "Empire curated never touches Forge Credits");
         CHECK(!HasStandaloneSeafLeak(kSwEmpireCuratedOverrides[i].text), "Empire curated has 0 SEAF leaks");
+        CHECK(!HasFactionLeak(kSwEmpireCuratedOverrides[i].text), "Empire curated faction names");
+        CHECK(!HasFormatArgument(kSwEmpireCuratedOverrides[i].text), "Empire curated format arguments");
         CHECK(!HasStandaloneDssLeak(kSwEmpireCuratedOverrides[i].text), "Empire curated has 0 DSS / Democracy Space Station leaks");
     }
 
@@ -318,6 +357,8 @@ static void TestCuratedTablesInvariants(void) {
         CHECK(kSwClonesCuratedOverrides[i].id != SW_LOC_WARBOND_LOCKED_ID, "Clones curated never touches WARBOND LOCKED");
         CHECK(!SwLocContainsCI(kSwClonesCuratedOverrides[i].text, "forge credit"), "Clones curated never touches Forge Credits");
         CHECK(!HasStandaloneSeafLeak(kSwClonesCuratedOverrides[i].text), "Clones curated has 0 SEAF leaks");
+        CHECK(!HasFactionLeak(kSwClonesCuratedOverrides[i].text), "Clones curated faction names");
+        CHECK(!HasFormatArgument(kSwClonesCuratedOverrides[i].text), "Clones curated format arguments");
     }
 }
 
@@ -776,7 +817,8 @@ static void AuditRealPackArchive(const char* label, const char* path, SwLocMode 
     memset(&set, 0, sizeof set);
     int rc = SwLocReadAllUsTextsFromPatch(path, &set);
     if (rc != 1) {
-        CHECK(!getenv("SW_LOC_CLONES_TEXT"), "explicit Clones archive must be readable");
+        CHECK(expected_mode == SW_LOC_MODE_CLONES && !getenv("SW_LOC_CLONES_TEXT"),
+              "explicit archive must be readable");
         printf("INFO: skipped optional real archive %s (rc=%d)\n", label, rc);
         return;
     }
@@ -793,6 +835,8 @@ static void AuditRealPackArchive(const char* label, const char* path, SwLocMode 
         total_strings += v->count;
         for (uint32_t i = 0; i < v->count; i++) {
             const char* s = (const char*)(v->blob + v->offsets[i]);
+            CHECK(!HasFormatArgument(s), "unexpected English TEXT format argument");
+            CHECK(!HasFactionLeak(s), "unexpected English TEXT faction name");
             if (HasStandaloneSeafLeak(s)) {
                 seaf_leaks++;
             }
@@ -990,6 +1034,9 @@ int main(int argc, char** argv) {
         "D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\full\\9ba626afa44a3aa3.patch_38",
         SW_LOC_MODE_CLONES,
         "Republic Artillery: Explosive");
+    const char* empire = getenv("SW_LOC_EMPIRE_TEXT");
+    if (empire && *empire)
+        AuditRealPackArchive("empire", empire, SW_LOC_MODE_EMPIRE, "Imperial Artillery: Explosive");
     if (g_failed != 0) {
         fprintf(stderr, "FAILED %d / %d checks\n", g_failed, g_checks);
         return 1;
