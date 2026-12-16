@@ -1,53 +1,63 @@
-# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.3.0`)
+# Empire LEGO Yoda Death & Stormtrooper Salute 0.3.1
 
-Version 0.2.8 clears death-cue eligibility when an intermediate lifecycle poll observes a different positive avatar mapped to the local network ID.
+Client-only native mod `clonedivers.empire-lego-yoda` (`gameplay: false`, `coop: per-player`) for
+HellForge SDK 16 or later and build `25480438`. It reads game memory and plays two local sounds.
+No Lua loader, hooks, engine audio calls or memory writes.
 
-Version 0.2.7 requires a new living observation after a confirmed change of local player or avatar. If the same player’s network mapping is briefly unavailable while a death is confirmed, the cue can still retry inside its existing time limit.
+## LEGO Yoda death
 
-Version 0.2.6 checks the current outfit again on death. It skips the cue if the entry was replaced, duplicated or removed. Offline packaging now checks the archive before replacing the last complete copy.
+- Plays `audio/classic-lego-yoda-death.wav` once when the local player dies in a compact LEGO body.
+  Remote deaths stay silent.
+- Reads applied category-0 armor, never the menu selection or helmet. The built-in list and
+  `yoda-torsos.json` cover 14 Empire and 12 Clone compact LEGO bindings (26 active). Four retired
+  slots keep older visual indices stable.
+- Works in 1-4 player co-op. The local peer is found across player slots 0-3 and followed when slots
+  compact after a disconnect. A death needs a fresh living observation, native health confirming
+  death, the same applied armor record and unchanged staged archives.
+- The SDK down event and the 100 ms poll share an eight-entry `(peer, avatar, network)` ring, so one
+  death requests one cue.
 
-Offline native mod (`v0.3.0`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
-Client only (`gameplay: false`, `coop: per-player`); no Lua loader, engine audio hooks, or memory writes.
+## Reciprocal Stormtrooper salute
 
-## Features
+- Each client listens for its own pair, on the ship or in a mission. Nothing is broadcast.
+- The reviewed registry must resolve all 14 Empire bindings, both r58 Storm chest assets and zero
+  Clone bindings. B-01 brawny qualifies for greetings only. A custom torso registry still works for
+  deaths and turns greetings off.
+- Both players must be alive in reviewed Empire armor with a current 107-node Helldiver skeleton,
+  face each other within 8.5 m and salute: hold together, or reply within three seconds. Both must
+  lower the arm before the next exchange. Each machine applies an eight-second cooldown per pair.
+- The pose check is heuristic: 400 ms stationary hold, right hand height and speed relative to the
+  head, lowered left hand, free hands in missions, and a three-second pause after any heal.
+- Removing `audio/stormtrooper-salute.wav` turns greeting polling off. The clip and its source
+  receipt ship together.
+- Proof for the salute: offline host tests only. Validate stims, reloads and both salute emotes on
+  two clients before relying on it.
 
-1. **LEGO Yoda Death (`audio/classic-lego-yoda-death.wav`):**
-   - Reads applied category-0 armor, never menu selection or helmet. Built-in and `yoda-torsos.json` pairs cover
-     14 Empire and 12 Clone compact LEGO body bindings across the supplied five tiers.
-     Version 0.2.5 retires Clone DP-40 and AF-02 on both body types. The r31 models use
-     ordinary Clone geometry. Empire keeps its compact models. The four unused slots
-     preserve historical visual indices. The active total in new logs is 26.
-   - Supports 1-4 player co-op by resolving the local peer across `PlayerManager` slots `0..3`, surviving
-     mid-mission slot compaction on peer disconnects, caching a fresh local avatar with native health `life < 2`
-     and the exact applied record, and sharing an 8-slot consumed `(peer, avatar, network)` deduplication ring
-     across `HF_ON_PLAYER_DOWN` and the 100 ms poll route. Remote player deaths remain silent.
+## Cost per 100 ms sample
 
-2. **Reciprocal Stormtrooper salute in 0.3.0**
-   - Each client listens for its own pair on the ship or in a mission. The reviewed registry must resolve all
-     14 Empire bindings, both r58 Storm chest assets and zero Clone bindings. B-01 brawny qualifies only
-     for greetings. Custom torso registries remain usable for deaths and disable greetings.
-   - Both peers must have distinct living avatars, unique applied category-0 armor, current unit generations
-     and the 107-node Helldiver skeleton. The detector uses a 400 ms stationary hold, right hand height and
-     speed relative to the head, lowered left hand, inventory in missions and a three-second veto after a heal.
-     Pose recognition is heuristic. Validate stims, reloading and both salute animations on two clients.
-   - Face each other within 8.5 m. Hold together or reply within three seconds. Both must release before
-     another exchange. Each machine enforces an eight-second cooldown per pair. No cue is broadcast.
-   - Removing `audio/stormtrooper-salute.wav` disables greeting polling. The supplied 1.2 s clip and its
-     source receipt ship together. Playback is local and may be refused while another cue plays.
+- The entity table layout is resolved once when the game loads.
+- Health lookups use a four-entry cache, one per polled avatar.
+- The poll reads each player's applied armor record only. The full kit-table uniqueness scan and
+  the staged-archive check run once, when a salute cue is due.
+- Startup scans the staged patch directory once, with one row-table read per archive.
 
-## Playback & Operational Notes
+## Playback and logs
 
-Playback uses Windows `winmm` `PlaySoundW` with in-memory WAV buffers. Local, non-positional, additive; does not
-modify Wwise soundbanks or game state. Logs `yoda attempt ...` and `salute attempt ... result=started/refused`.
-Restart the game after changing staged packs or drop-in `audio/` files.
+Playback uses `winmm` `PlaySoundW` from memory: local, non-positional and additive. A request can be
+refused while another cue plays. Logs `armed: version=0.3.1 ...`, `yoda attempt ...` and
+`salute attempt ... result=started/refused`. Restart the game after changing staged packs or
+`audio/` files. A salute WAV whose RIFF size runs past the file is rejected.
 
 ## Private offline build
 
-Supply the authorized original `classic-lego-yoda-death.wav` from the existing local preview library. Its SHA256 is listed in `CREDITS.md`. Keep it outside source control. A clean build requires this input, local Forge CLI with adjacent SDK headers, Zig and one or more staged launcher selections. Use PowerShell from this folder.
+Supply the authorized `classic-lego-yoda-death.wav` (SHA256 in `CREDITS.md`) from outside source
+control, the local Forge CLI with its SDK headers, Zig and one or more staged launcher exports.
 
 ```powershell
 .\build-offline.ps1 -Cli $cli -Zig $zigFolder -Candidate $empireExport,$clonesExport `
   -DeathWave $privatePreview -BuildRoot $privateBuild -Out $privateOutput
 ```
 
-Version 0.2.3 could package without the death recording, leaving the cue silent. Version 0.2.4 checks the original input, verifies the exact staged recording with the runtime loader and verifies the finished ZIP. The offline host rejects a missing or altered recording and tests local death, duplicate, remote, stale, non-LEGO and unqualified pose cases using a playback stub. These checks do not establish audible playback in a live client. Keep all generated workspaces and ZIPs private.
+The script checks the death recording, builds the DLL, runs `tests/yoda_test.c` against each export
+and verifies the finished ZIP. The host uses a playback stub: it does not establish audible playback
+in a live client. Keep generated workspaces and ZIPs private.

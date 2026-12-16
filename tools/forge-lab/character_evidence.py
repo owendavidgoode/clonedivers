@@ -1,5 +1,7 @@
-"""Check the reviewed 0.2.5 or historical 0.2.4 source package and optional private local diagnostics.
+"""Check the reviewed 0.3.1, 0.2.5 or historical 0.2.4 source package and optional private local diagnostics.
 
+0.3.1 enables the reciprocal Stormtrooper greeting; its receipt must say so. The
+earlier packages shipped the clip with playback disabled.
 No playback, player identifiers, pairing assertions or authorization decisions.
 """
 import argparse
@@ -22,6 +24,9 @@ ORIGINAL = "6dc20c4b0c194e583a17dbc1d50ac6e862b798385cbf2c828c5e72dc2d9ba510"
 # torso mapping and provenance together across LF and CRLF source checkouts.
 SOURCE = "111ff126f88aecd6ed539bf1578d1c844d2873e8e447a768fa72ecf8df96af40"
 LEGACY_SOURCE = "0f0faeff26072602baa8499e6a827d280f49861a7bd280451144bf96bd884d84"
+# 0.3.1: greeting enabled. Its package adds the pair detector in src/salute.h.
+GREETING_SOURCE = "5e0753ff786c0450ad2d3f39829942987cdaf0aa89ef4bc8f76a2e0429d57bbe"
+DETECTOR = PREFIX + "src/salute.h"
 MEMBERS = {CUE, GREETING, ORIGIN} | {PREFIX + n for n in (
     "CREDITS.md", "README.md", "build-offline.ps1", "hellforge-mod.json",
     "src/assets.h", "src/clonedivers_em_layout.h", "src/empire_lego_yoda.c",
@@ -43,7 +48,9 @@ def verify_wave(data, expected, rate, frames):
 
 def verify_package(archive):
     names = archive.namelist()
-    check(len(names) == len(MEMBERS) and set(names) == MEMBERS, "Unexpected or ambiguous package members")
+    enabled = DETECTOR in names
+    members = MEMBERS | {DETECTOR} if enabled else MEMBERS
+    check(len(names) == len(members) and set(names) == members, "Unexpected or ambiguous package members")
     check(all(entry.file_size <= 2_000_000 for entry in archive.infolist()), "Unexpected package member size")
     verify_wave(archive.read(CUE), EXPECTED, 11025, 14705)
     verify_wave(archive.read(GREETING), SALUTE, 24000, 28800)
@@ -52,13 +59,15 @@ def verify_package(archive):
         if name.endswith((".json", ".c", ".h")):
             normalized = archive.read(name).replace(b"\r\n", b"\n")
             source.update(name.encode() + b"\0" + hashlib.sha256(normalized).digest())
-    check(source.hexdigest() in (SOURCE, LEGACY_SOURCE), "Unreviewed character source or provenance")
+    check(source.hexdigest() in ((GREETING_SOURCE,) if enabled else (SOURCE, LEGACY_SOURCE)),
+          "Unreviewed character source or provenance")
     record = json.loads(archive.read(ORIGIN))
+    # The receipt must match the code: enabled exactly when the pair detector ships.
     check(record["sha256"] == SALUTE and record["sourceSha256"] == ORIGINAL
-          and record["runtimeEnabled"] is False, "Unexpected greeting status")
+          and record["runtimeEnabled"] is enabled, "Unexpected greeting status")
     return dict(deathSha256=EXPECTED, greetingSha256=SALUTE, sourceSet=source.hexdigest(),
                 declaredSourceSha256=ORIGINAL, startSeconds=record["startSeconds"],
-                durationSeconds=record["durationSeconds"], runtimeGreetingEnabled=False,
+                durationSeconds=record["durationSeconds"], runtimeGreetingEnabled=enabled,
                 originalMediaReproduced=False, reciprocalSaluteVerified=False, livePlaybackVerified=False)
 
 
@@ -66,14 +75,20 @@ def observation(data, source_set=None):
     """Report a single offline mod log. A PlaySound success is only a request."""
     text = data.decode("utf-8")
     arms = [line for line in text.splitlines() if "armed:" in line]
-    check(len(arms) == 1 and "salute attempt" not in text, "Missing, ambiguous or unsafe character state")
-    pattern = (r"armed: version=(0\.2\.[45]) yoda=1 \(LEGO torso variants=(12|14|16)/(26|30)\) "
-               r"salute=0 \(57678 B\)$")
+    check(len(arms) == 1, "Missing, ambiguous or unsafe character state")
+    pattern = (r"armed: version=(0\.2\.[45]|0\.3\.1) yoda=1 \(LEGO torso variants=(12|14|16)/(26|30)\) "
+               r"salute=([01]) \(57678 B\)$")
     arm = re.search(pattern, arms[0])
     check(arm, "Missing character identity")
-    version, eligible, total = arm.groups()
+    version, eligible, total, salute = arm.groups()
     legacy = version == "0.2.4"
-    check(source_set is None or source_set == (LEGACY_SOURCE if legacy else SOURCE), "Package/log mismatch")
+    # Only 0.3.1 with the complete Empire registry can arm the greeting.
+    greetings = re.findall(r"salute attempt avatars=\d+,\d+ result=(?:started|refused)$", text, re.M)
+    check(salute == "0" or (version == "0.3.1" and eligible == "14"), "Unsafe character state")
+    check(text.count("salute attempt") == (len(greetings) if salute == "1" else 0)
+          and all(text.index(arms[0]) < text.index(line) for line in greetings), "Unsafe character state")
+    reviewed = {"0.2.4": LEGACY_SOURCE, "0.2.5": SOURCE, "0.3.1": GREETING_SOURCE}[version]
+    check(source_set is None or source_set == reviewed, "Package/log mismatch")
     check((total == "30" and eligible in ("14", "16")) if legacy
           else (total == "26" and eligible in ("12", "14")), "Unexpected character coverage")
     attempts = [line for line in text.splitlines() if "yoda attempt" in line]
@@ -87,13 +102,13 @@ def observation(data, source_set=None):
             check(not re.search(r"kit=(B513FD54|E9ADD047) ", line), "Ordinary Clone armor triggered cue")
         results.append(match.group(1))
     return dict(eligibleVariants=int(eligible), deathRequestsStarted=results.count("started"),
-                deathRequestsRefused=results.count("refused"), greetingAttempts=0)
+                deathRequestsRefused=results.count("refused"), greetingAttempts=len(greetings))
 
 
 def bound_observation(data, source_set, mode, torsos):
-    """Cross-check visible 0.2.5 log fields. The log cannot prove the health read or playback."""
-    check(source_set == SOURCE and mode in ("clonedivers", "commandos", "empire"),
-          "Bound observations require a reviewed 0.2.5 package and mode")
+    """Cross-check visible 0.2.5 or 0.3.1 log fields. The log cannot prove the health read or playback."""
+    check(source_set in (SOURCE, GREETING_SOURCE) and mode in ("clonedivers", "commandos", "empire"),
+          "Bound observations require a reviewed 0.2.5 or 0.3.1 package and mode")
     result = observation(data, source_set)
     # The four retired slots stay absent. Extension numbering in the reviewed
     # source starts at 8, with non-interleaved body order for slots 26-29.
@@ -129,7 +144,7 @@ def main():
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--mod-log", type=Path)
     parser.add_argument("--mode", choices=("clonedivers", "commandos", "empire"),
-                        help="Require matching 0.2.5 eligibility for every observed request")
+                        help="Require matching 0.2.5 or 0.3.1 eligibility for every observed request")
     args = parser.parse_args()
     if args.mode and not args.mod_log:
         parser.error("--mode needs a mod log")

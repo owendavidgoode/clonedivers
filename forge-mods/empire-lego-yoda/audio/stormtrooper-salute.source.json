@@ -8,6 +8,6 @@
   "channels": 1,
   "bits": 16,
   "sha256": "18fb99c0fd67afce6b327ea0fcd727d63feee7dbdc860587cb4cb3127e0ce40c",
-  "runtimeEnabled": false,
-  "qualification": "Two-Stormtrooper emote trigger pending"
+  "runtimeEnabled": true,
+  "qualification": "0.3.1 requests this clip on the local machine only, for a reciprocal pair: the local player and one other living player, both in reviewed Empire Stormtrooper armor, facing each other within 8.5 m and both saluting. Eight-second cooldown per pair; nothing is broadcast. Offline host tests only; not yet proven on two clients."
 }

@@ -27,6 +27,29 @@ class CharacterEvidenceTest(unittest.TestCase):
             with self.subTest(case=bad), self.assertRaises(ValueError):
                 c.observation(bad)
 
+    def test_enabled_greeting(self):
+        """Only the reviewed 0.3.1 Empire registry may arm or request the greeting."""
+        arm = self.ARM.replace(b"0.2.4", b"0.3.1").replace(b"14/30", b"14/26").replace(b"salute=0", b"salute=1")
+        greeting = b"salute attempt avatars=710,738 result=started\n"
+        result = c.observation(arm + greeting + greeting.replace(b"started", b"refused") + self.ATTEMPT,
+                               c.GREETING_SOURCE)
+        self.assertEqual(result, dict(eligibleVariants=14, deathRequestsStarted=1,
+                                      deathRequestsRefused=0, greetingAttempts=2))
+        clones = arm.replace(b"14/26", b"12/26").replace(b"salute=1", b"salute=0")
+        self.assertEqual(c.observation(clones, c.GREETING_SOURCE)["greetingAttempts"], 0)
+        ready = b"eligible local slot=2 avatar=888 network=7 kit=B513FD54 body=1 visual=1\n"
+        call = self.ATTEMPT.replace(b"0123ABCD", b"B513FD54")
+        torsos = [dict(kit=f"{i:08X}", body=1) for i in range(8, 30)]
+        bound = c.bound_observation(arm + ready + greeting + call, c.GREETING_SOURCE, "empire", torsos)
+        self.assertEqual((bound["boundAttempts"], bound["greetingAttempts"]), (1, 1))
+        for log, source in [(arm, c.SOURCE), (arm.replace(b"0.3.1", b"0.2.5"), c.SOURCE),
+                            (clones.replace(b"salute=0", b"salute=1"), c.GREETING_SOURCE),
+                            (clones + greeting, c.GREETING_SOURCE), (greeting + arm, c.GREETING_SOURCE),
+                            (arm + greeting[:-9], c.GREETING_SOURCE),
+                            (arm + b"salute attempt result=started\n", c.GREETING_SOURCE)]:
+            with self.subTest(case=log), self.assertRaises(ValueError):
+                c.observation(log, source)
+
     def test_compact_only_and_history(self):
         current = self.ARM.replace(b"0.2.4", b"0.2.5").replace(b"14/30", b"12/26")
         empire = current.replace(b"12/26", b"14/26")
@@ -95,6 +118,15 @@ class CharacterEvidenceTest(unittest.TestCase):
                     z.writestr(name, data)
                 return c.verify_package(z)
 
+        def receipt(enabled):
+            return json.dumps(dict(sha256=c.SALUTE, sourceSha256=c.ORIGINAL, runtimeEnabled=enabled,
+                                   startSeconds=40.64, durationSeconds=1.2)).encode()
+
+        def source_pin(blob):
+            return hashlib.sha256(b"".join(name.encode() + b"\0" + hashlib.sha256(data).digest()
+                                           for name, data in sorted(blob.items())
+                                           if name.endswith((".h", ".c", ".json")))).hexdigest()
+
         with patch.object(c, "verify_wave") as check, patch.object(c, "SOURCE", pin):
             evidence = read(files)
             self.assertEqual(check.call_count, 2)
@@ -105,6 +137,19 @@ class CharacterEvidenceTest(unittest.TestCase):
                         files | {c.PREFIX + "src/empire_lego_yoda.c": b"changed"},
                         {k: v for k, v in files.items() if k != c.GREETING}]:
                 with self.assertRaises(ValueError):
+                    read(bad)
+            # 0.3.1 ships the pair detector and plays the clip. Its receipt must say so,
+            # and a package without the detector must not claim it.
+            current = files | {c.DETECTOR: b"fixture\n", c.ORIGIN: receipt(True)}
+            stale = current | {c.ORIGIN: receipt(False)}
+            claimed = files | {c.ORIGIN: receipt(True)}
+            with patch.object(c, "GREETING_SOURCE", source_pin(current)):
+                evidence = read(current)
+                self.assertTrue(evidence["runtimeGreetingEnabled"])
+                self.assertFalse(evidence["reciprocalSaluteVerified"])
+                self.assertFalse(evidence["livePlaybackVerified"])
+            for bad, name in [(stale, "GREETING_SOURCE"), (claimed, "SOURCE"), (current, "SOURCE")]:
+                with self.subTest(case=name), patch.object(c, name, source_pin(bad)), self.assertRaises(ValueError):
                     read(bad)
 
 

@@ -42,7 +42,7 @@ static int ActorPose(HfMod* mod, Actor* actor, uint32_t state)
         !s->network || s->network == UINT32_MAX) return 0;
     s->avatar = hf->entity_of_network(mod, s->network);
     if (!s->avatar || s->avatar == UINT32_MAX || !Life(mod, s->avatar, &life) || life ||
-        !AppliedArmor(s, 1) || (state == HF_STATE_MISSION && !HandsAvailable(mod, s->avatar)) ||
+        !AppliedRecord(s, 1) || (state == HF_STATE_MISSION && !HandsAvailable(mod, s->avatar)) ||
         !ReadAvatarWorldPoses(mod, s->avatar, s->network, pos)) return 0;
     memcpy(actor->root, pos[AV_NODE_ROOT], sizeof actor->root);
     VecSub(pos[AV_NODE_R_HAND], pos[AV_NODE_HEAD], actor->hand);
@@ -98,6 +98,15 @@ static int ClothesUnchanged(const Snapshot* s)
         Unchanged(&chestProofs[0]) && Unchanged(&chestProofs[1]) : Unchanged(&proofs[s->visual]);
 }
 
+/* Only when a cue is due: the polled record must still be the applied one
+ * and its kit must have exactly one entry in the full kit table. */
+static int OutfitCurrent(const Snapshot* s)
+{
+    Snapshot now = *s;
+    return AppliedArmor(&now, 1) && now.record == s->record &&
+        !memcmp(now.applied, s->applied, sizeof now.applied) && ClothesUnchanged(s);
+}
+
 static void Exchange(HfMod* mod, Greeting* pair, const Actor* a, const Actor* b, uint64_t ms)
 {
     const Actor* now[] = {a, b};
@@ -133,8 +142,8 @@ static void Exchange(HfMod* mod, Greeting* pair, const Actor* a, const Actor* b,
     if (!(left->held && right->held) &&
         !(left->edge && right->edge && ms - left->edge <= 3000 && ms - right->edge <= 3000)) return;
     pair->consumed = 1;
-    if ((pair->fired && ms - pair->fired < 8000) || !ClothesUnchanged(&a->id) ||
-        !ClothesUnchanged(&b->id)) return;
+    if ((pair->fired && ms - pair->fired < 8000) || !OutfitCurrent(&a->id) ||
+        !OutfitCurrent(&b->id)) return;
     pair->fired = ms;
     int played = play((LPCWSTR)saluteAudio, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOSTOP);
     hf->log(mod, "salute attempt avatars=%u,%u result=%s", a->id.avatar, b->id.avatar,
