@@ -285,13 +285,13 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.37",
-      "ArchiveSha256": "7699fe4ed6ac5bb5873df1d9d05bfd1d63e5b437fded4791ad9c56415a9d1202",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.37.zip",
-      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.37 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "eb6c317d39c5e0c021f0ce821e7a4621e3615a3dac2423f0e4c0c81120e3e954",
+      "Version": "1.2.0-clonedivers.38",
+      "ArchiveSha256": "308ab9496f36eb3649c27e8c9802edf70a98e61e65aedfa1175d55579aca759c",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.38.zip",
+      "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.38 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
+      "NativeContentHash": "cc332f9e1638acb11c2242c338f1040a1098d302b6adca1297c01039e736e962",
       "Options": [],
-      "ChangeSummary": "Native host SEAF steering with bundled Stealth, Riot Control and Tank Hunter squads (1.2.0-clonedivers.37, gameplay true)"
+      "ChangeSummary": "Native host SEAF steering with bundled Stealth, Riot Control and Tank Hunter squads (1.2.0-clonedivers.38, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,290,108 B, r24-b740). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,290,195 B, r24-57bd). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
@@ -450,8 +450,8 @@
   ],
   "RetiredMods": [
     "local.clonedivers-mine-boundary: disabled; engine 0.1.47+ supplies the bounds fix",
-    "chef.smarter-seaf: disabled; superseded by native host steering in Heavy SEAF Presence 1.2.0-clonedivers.37",
-    "pack.f7c3abbe-902c-41a7-8183-057a6ab15768: disabled; Smarter SEAF 1.0.4 superseded by native host steering in Heavy SEAF Presence 1.2.0-clonedivers.37",
+    "chef.smarter-seaf: disabled; superseded by native host steering in Heavy SEAF Presence 1.2.0-clonedivers.38",
+    "pack.f7c3abbe-902c-41a7-8183-057a6ab15768: disabled; Smarter SEAF 1.0.4 superseded by native host steering in Heavy SEAF Presence 1.2.0-clonedivers.38",
     "pack.95ef276a-6287-465f-ac5b-8512d2227b74: disabled; Mod Options Menu v1.2.1 integrated natively in Vanilla Plus Megapack 0.2.1",
     "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91: disabled; Reinforcement Beacons Fixed 4.6.1 superseded by Vanilla Plus / Vanilla Plus Megapack 0.2.1"
   ]

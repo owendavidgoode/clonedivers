@@ -25,7 +25,7 @@ For a new installation, run `Clonedivers.exe`, pick your mode (**Regular**, **Cl
 1. **Step 1 · Preflight Check**: confirms Steam is signed in and at least **70 GB (`70 GiB`)** is free on your chosen local folder outside OneDrive and Steam (for example `D:\HellForge`).
 2. **Step 2 · Forge & Game Copy**: downloads and verifies the official HellForge installer and copies build `25480438` from Steam if present or downloads it via the in-app **Steam Mobile QR** flow (with **Official setup (fallback)** available). Steam sign-in and Windows UAC prompts remain player actions.
 3. **Step 3 · Guided Steam Account Sync (or Play Now, Sync Later)**: guides your one-way HD2 → Forge account capture so your real Warbonds, unlocks, and XP copy locally (or choose **Play Now, Sync Later** to start immediately on HellForge `0.5`'s built-in `live-like` starter profile and sync your Warbonds later from Home or Settings). Leave *Apply import* and *auto-apply* off — Clonedivers imports the sealed capture automatically as soon as Helldivers 2 and HellForge close. *(Never share account captures, seal keys, profiles, or import receipts.)*
-4. **Step 4 · Pack Download & Ready**: downloads and verifies the `build25480438-r24` gameplay preset (`19` archives, ~`8.29 MB`, Squad Match Code `r24-b740`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r48` or `EmpireDivers 2026.12.20-r66`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
+4. **Step 4 · Pack Download & Ready**: downloads and verifies the `build25480438-r24` gameplay preset (`19` archives, ~`8.29 MB`, Squad Match Code `r24-57bd`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r48` or `EmpireDivers 2026.12.20-r66`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
 
 An existing HellForge `0.4.0-beta` or `0.3.0-beta` installation offers **Upgrade HellForge**, snapshotting
 profile/settings and preserving your enabled mod list (`importDone: true`) across the supported `--unpack` upgrade with automatic
@@ -48,7 +48,7 @@ installations can be chosen with **Locate** and are never silently replaced.
 
 **Set up selected mode** installs the pinned **`build25480438-r24`** catalog (`8` required
 gameplay/author archives + `11` optional SDK-16/20 defaults enabled once on fresh setup, zero
-`hf-mod.com` URLs; ~`8.29 MB`, `22` load-order entries, Squad Match Code `r24-b740`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
+`hf-mod.com` URLs; ~`8.29 MB`, `22` load-order entries, Squad Match Code `r24-57bd`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
 pack (`23` active mods in Clones/Empire, `22` in Regular). Both **Clones (`2026.12.20-r48`)**
 and **Empire (`2026.12.20-r66`)** provide all **5 texture tiers**, **3 Enemy Skins** (`All CIS
 Droids`, `Mixed Bots + CIS Droids` default, `Native Automatons`), and **3-way Covenant + Squids**
@@ -65,7 +65,7 @@ host mod sharing `OFF` so every squad member runs their own verified setup.
 
 ### Upgrading from 2.4.0
 
-Run **Set up selected mode** once before playing. This updates your selected Star Wars pack (`Clonedivers 2026.12.20-r48` or `EmpireDivers 2026.12.20-r66`), upgrades enabled `build25480438-r23` companions to `build25480438-r24`, automatically disables standalone `Smarter SEAF 1.0.4` (now built natively into `Heavy SEAF Presence`), and offers default-on `Doubled Stratagems` once while keeping prior optional opt-outs untouched. Players using the default gameplay set match on Squad Match Code `r24-b740`; everyone in a co-op squad must run matching enabled gameplay mods.
+Run **Set up selected mode** once before playing. This updates your selected Star Wars pack (`Clonedivers 2026.12.20-r48` or `EmpireDivers 2026.12.20-r66`), upgrades enabled `build25480438-r23` companions to `build25480438-r24`, automatically disables standalone `Smarter SEAF 1.0.4` (now built natively into `Heavy SEAF Presence`), and offers default-on `Doubled Stratagems` once while keeping prior optional opt-outs untouched. Players using the default gameplay set match on Squad Match Code `r24-57bd`; everyone in a co-op squad must run matching enabled gameplay mods.
 
 - **EmpireDivers `2026.12.20-r66` Visuals & 3D Arsenal**: Upgrades `2,509` textures to BC7 across 5 resident/streamed tiers (lowering High Streamed resident GPU archives to `3.28 GiB` and Ultra-Potato to `1.68 GiB`), adds 5 rigged Imperial 3D blasters (`E-11 Patrol`, `DLT-19 Sentinel`, `E-11D Eclipse`, `SX-21 Breach`, `SE-14r Officer`), and adds the 3D `DS-1` Death Star station with spoken Imperial bridge voiceover.
 - **Star Wars Voice Expansion, FRV Repulsor Audio & LEGO Megaphone (`Empire r66` & `Clones r48`)**: Adds `3,469` Empire Star Wars voice/exertion replacements and fills `409` Republic Commando + `776` Standard Clone lines (eliminating silent placeholders), restores one Republic *Acclamator* per formation across all 5 Clones tiers, and adds FRV repulsorlift hover loops plus the `P-19` LEGO megaphone gem-stud blaster.

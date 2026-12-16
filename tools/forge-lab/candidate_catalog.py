@@ -47,9 +47,9 @@ CHANGES = {
                                     "Retire settled wreck queue ages on observed mission and host changes"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.5", "G08",
                                            "CowboyBingus compatibility adapter with bounded retries for unreadable startup data"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.37", "R01 R02 R04 R05 W01 W02 W05",
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.38", "R01 R02 R04 R05 W01 W02 W05",
                                   "Native host SEAF steering with bundled Stealth, Riot Control and Tank Hunter squads"),
-    "clonedivers.doubled-stratagems": ("doubled-stratagems", "0.1.3", "R06 A07",
+    "clonedivers.doubled-stratagems": ("doubled-stratagems", "0.1.3", "X01 R06 A07",
                                        "D11 and D12 mission bonuses and two-column stratagem HUD"),
 }
 DEATH_WAVE = "audio/classic-lego-yoda-death.wav"

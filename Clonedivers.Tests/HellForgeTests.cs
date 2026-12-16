@@ -902,7 +902,7 @@ static class HellForgeTests
         {
             commands.Mods.Add(SeedModOnDisk(install, conflictId, conflictName, conflictId, ["gameplay", "data"]));
             check(await Reject(() => client.PlayAsync(selection)) && conflictPlays == commands.Calls.Count(c => c[0] == "play"),
-                $"superseded standalone {conflictId} cannot run alongside Heavy SEAF 1.2.0-clonedivers.37");
+                $"superseded standalone {conflictId} cannot run alongside Heavy SEAF 1.2.0-clonedivers.38");
             commands.Mods.RemoveAll(m => m.Id == conflictId);
         }
         commands.Mods.Sort((a, b) => HellForgeGameplayCatalog.Pinned.Order.IndexOf(a.Id).CompareTo(HellForgeGameplayCatalog.Pinned.Order.IndexOf(b.Id)));
@@ -998,7 +998,7 @@ static class HellForgeTests
         {
             commands.Mods.Add(SeedModOnDisk(install, conflictId, conflictName, conflictId, ["gameplay", "data"]));
             check(await Reject(() => client.PlayRegularAsync()) && regularPlays == commands.Calls.Count(c => c[0] == "play"),
-                $"Regular also blocks superseded standalone {conflictId} alongside Heavy SEAF 1.2.0-clonedivers.37");
+                $"Regular also blocks superseded standalone {conflictId} alongside Heavy SEAF 1.2.0-clonedivers.38");
             commands.Mods.RemoveAll(m => m.Id == conflictId);
         }
         await CheckChaosLaunchGuard(() => client.PlayRegularAsync(), "Regular");

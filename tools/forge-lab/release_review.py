@@ -12,7 +12,7 @@ import scope_ledger as scope
 
 WORKFLOWS = ("forge-packages", "forge-readiness", "linux-launcher", "nightly-link-check")
 UNTESTED = "BLOCKED"
-PROTOTYPES = {"G35", "G36"}
+PROTOTYPES: set[str] = set()
 OUTCOMES = ("FAIL", "INVALID", "BLOCKED", "PASS")
 BOARD = {"Open", "In progress", "Implemented", "Verified locally", "External check", "Failed", "Held"}
 
@@ -35,7 +35,9 @@ def binding(ledger: dict, matrix: dict) -> dict:
     require(matrix["criteria"] == POLICY_HASH, "criteria changed")
     require(ledger["plan"] == scope.PLAN_SHA and ledger["audit"] == scope.GATES_SHA, "scope changed")
     require(not any(route["content"]["mandatoryOff"].values()), "unexpected experimental flag")
-    require(set(ledger["held"]) == scope.HELD and not ledger["authorizedForRelease"], "invalid exclusions")
+    require(all(route["content"].get("promoted25", {}).values()), "inactive promoted 2.5 feature")
+    require(set(ledger["held"]) == scope.HELD and set(ledger.get("promoted25", ())) == scope.PROMOTED_25
+            and not ledger["authorizedForRelease"], "invalid exclusions")
     return {"format": 1, "route": "full", "revision": route["revision"], "ledger": digest(ledger),
             "content": digest(route["content"]), "matrix": digest(matrix), "criteria": POLICY_HASH}
 
@@ -142,7 +144,8 @@ def reconcile(ledger: dict, matrix: dict, project: dict | None = None, packet: P
             "authorizedForRelease": False, "rowTotals": totals, "rows": rows, "gates": gates,
             "requests": requests, "issues": issues, "caseTotals": dict(Counter(operational.values())),
             "cases": operational, "workflows": jobs, "signOffEvidence": signatures, "records": records,
-            "prototypes": sorted(PROTOTYPES), "deferred": ledger["held"], "ownerExceptions": [],
+            "prototypes": sorted(PROTOTYPES), "promoted25": ledger.get("promoted25", []),
+            "deferred": ledger["held"], "ownerExceptions": [],
             "missingEmpireOrigin": check("W04/empire-origin"), "repair": ledger["routes"]["repair"]["reason"],
             "repairOnly": sorted(scope.REPAIR_ONLY), "excludedFromFull": full["excluded"],
             "note": "Independent signature and content review required. Board progress cannot certify a test."}

@@ -11,7 +11,10 @@ import release_review as review
 class ReleaseReview(unittest.TestCase):
     def setUp(self):
         self.scope = review.scope.baseline_scope()
-        self.scope["routes"]["full"].update(revision="1"*40, content={"mandatoryOff": {"experimental": False}})
+        self.scope["routes"]["full"].update(revision="1"*40, content={
+            "mandatoryOff": {"experimental": False},
+            "promoted25": {k: True for k in review.scope.PROMOTED_FLAGS},
+        })
         self.scope["routes"]["repair"].update(reason="suspended")
         self.matrix = review.registry()
         self.rows = self.scope["routes"]["full"]["required"]
@@ -35,15 +38,19 @@ class ReleaseReview(unittest.TestCase):
 
     def test_work_log_is_never_acceptance(self):
         a = self.run_review()
-        self.assertEqual(a["rowTotals"], {"BLOCKED": 44})
+        self.assertEqual(a["rowTotals"], {"BLOCKED": 48})
         self.assertEqual([len(a[k]) for k in ("gates", "requests", "issues", "cases")], [57, 93, 11, 266])
         self.assertEqual(a["caseTotals"], {"BLOCKED": 266})
         self.assertEqual(a["missingEmpireOrigin"], "BLOCKED")
-        self.assertEqual(a["gates"]["G39"]["status"], "DEFERRED")
-        self.assertEqual(a["prototypes"], ["G35", "G36"])
-        self.assertEqual(len(a["deferred"]), 6)
+        self.assertEqual(a["gates"]["G39"]["status"], "BLOCKED")
+        self.assertEqual(a["prototypes"], [])
+        self.assertEqual(a["promoted25"], ["C04b", "C07b", "W03b", "X01"])
+        self.assertEqual(a["deferred"], ["W05b", "X02"])
         self.assertEqual(a["decision"], "HOLD")
         self.assertFalse(a["authorizedForRelease"])
+        live = review.reconcile(review.scope.snapshot(), self.matrix)
+        self.assertEqual(live["promoted25"], ["C04b", "C07b", "W03b", "X01"])
+        self.assertEqual(live["deferred"], ["W05b", "X02"])
 
     def test_no_circular_or_unsourced_pass(self):
         for key in self.rows:

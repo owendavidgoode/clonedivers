@@ -521,7 +521,7 @@ internal static class Milestone2Tests
               r24.Order.SequenceEqual(expectedR24Order) &&
               r24.Order[^1] == HellForgePreset.BingusSharedLoader &&
               !r24.Artifacts.Any(a => a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
-              SquadFingerprint.Compute(r24) == "r24-b740" &&
+              SquadFingerprint.Compute(r24) == "r24-57bd" &&
               doubledR24.Version == "0.1.3" && doubledR24.Optional &&
               doubledR24.Bytes == 23137 &&
               doubledR24.Sha256 == "19dc9736513d45e054971f3c1964b90f8dbaa63668ceca7bef737653a935fd4a" &&
@@ -538,7 +538,7 @@ internal static class Milestone2Tests
                         current.Url.StartsWith("https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-16/", StringComparison.Ordinal)
                       : current == old;
               }),
-              "forge-gameplay-build25480438-r24.json updates three 2.5 components, promotes Doubled Stratagems 0.1.3, supersedes Smarter SEAF 1.0.4, preserves the other fifteen rows and order, and computes r24-b740");
+              "forge-gameplay-build25480438-r24.json updates three 2.5 components, promotes Doubled Stratagems 0.1.3, supersedes Smarter SEAF 1.0.4, preserves the other fifteen rows and order, and computes r24-57bd");
 
         // Verify all 13 updated/new code-mod manifests match r24 IDs, versions, and co-op/gameplay flags
         var expectedMods = new (string Resource, string Id, bool ExpectedGameplay, bool ExpectedOptional)[]

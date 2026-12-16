@@ -126,6 +126,7 @@ static uint8_t g_strat_row_custom[0x200];
 static uint64_t g_strat_payload_buf[2] = { 0x1122334455667788ULL, 0ULL };
 static uint8_t g_strat_manager[144];
 static uint8_t g_seaf_template[96];
+static int g_mock_fail_template_read = 0;
 
 /* Recorded 10-arg ActivateStratagemBeacon call values */
 static HfStratagemEvent* g_replay_call;
@@ -1633,6 +1634,7 @@ static void init_mock_world(void)
     g_mock_fail_passenger_read = 0;
     g_mock_fail_motion_row = -1;
     g_mock_fail_parent_row = -1;
+    g_mock_fail_template_read = 0;
 
     /* Stratagem 116 definition & StratagemManager */
     uint32_t stype = 116u, sdeliv = 6u, smark = 0xC0u, swaves = 0u, spcount = 1u;
@@ -2178,6 +2180,11 @@ static int mock_read(uintptr_t at, void* out, size_t n)
     if (g_mock_fail_parent_row >= 0) {
         uintptr_t bad_par = (uintptr_t)g_transform_records + (size_t)g_mock_fail_parent_row * 0x84u + 0x3Cu;
         if (at <= bad_par && at + n > bad_par) return 1;
+    }
+    if (g_mock_fail_template_read &&
+        at >= (uintptr_t)g_seaf_template &&
+        at < (uintptr_t)g_seaf_template + sizeof g_seaf_template) {
+        return 1;
     }
     for (const auto& r : regions) {
         if (at >= r.base && at + n <= r.base + r.size) {
@@ -2862,6 +2869,53 @@ int main(int argc, char** argv)
         g_mock_role = HF_SESSION_SOLO;
         g_mock_state = HF_STATE_SHIP;
         g_test_now_ms_override = 293000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+
+        /* (5) Transient ApiRd failure after gating to 0/0, 0/0 preserves g_tpl and g_applied_vals while latching
+         *     g_squad = 3, allowing ship-return and host-loss recovery to restore 12/18, 10/18 once readable again. */
+        CHECK(gate(), "P1-4: gate closed before transient template read failure");
+        g_mock_fail_template_read = 1;
+        SyncTemplateState(g_tpl, 0, 0, 0);
+        CHECK(g_squad == 3 && g_tpl == (uintptr_t)g_seaf_template &&
+              tpl_is(0u, 0u, 0u, 0u) && applied_is(0u, 0u, 0u, 0u) &&
+              mock_logs_contain("could not be read"),
+              "P1-4: transient template read failure latches g_squad = 3 while preserving g_tpl and applied 0/0, 0/0");
+        g_mock_state = HF_STATE_SHIP;
+        g_test_now_ms_override = 295000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+        CHECK(g_squad == 3 && g_tpl == (uintptr_t)g_seaf_template && tpl_is(0u, 0u, 0u, 0u),
+              "P1-4: ship retry while template remains unreadable keeps g_tpl armed");
+        g_mock_fail_template_read = 0;
+        g_test_now_ms_override = 297000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+        CHECK(g_squad == 3 && tpl_is(12u, 18u, 10u, 18u) && applied_is(12u, 18u, 10u, 18u),
+              "P1-4: ship return restores native 12/18, 10/18 once transient read failure clears");
+
+        CHECK(gate(), "P1-4: gate closed before transient read failure + host-loss recovery");
+        g_mock_fail_template_read = 1;
+        SyncTemplateState(g_tpl, 0, 0, 0);
+        g_mock_state = HF_STATE_MISSION;
+        g_mock_mission_mode = 3u;
+        g_mock_player_life = 3u;
+        g_test_now_ms_override = 298000ULL;
+        Tick(fake_mod, 0.5f, NULL);
+        g_mock_fail_template_read = 0;
+        g_mock_role = HF_SESSION_JOINER;
+        g_test_now_ms_override = 300000ULL;
+        Tick(fake_mod, 0.5f, NULL);
+        CHECK(g_squad == 3 && tpl_is(12u, 18u, 10u, 18u),
+              "P1-4: host-loss recovery restores native 12/18, 10/18 after transient read failure clears");
+        g_mock_role = HF_SESSION_SOLO;
+
+        /* (6) Genuine framing change when ApiRd succeeds drops g_tpl without claiming stock values. */
+        CHECK(gate(), "P1-4: gate closed before framing mismatch");
+        g_seaf_template[0] ^= 0xFFu;
+        SyncTemplateState(g_tpl, 0, 0, 0);
+        CHECK(g_squad == 3 && g_tpl == 0u && applied_is(0u, 0u, 0u, 0u) &&
+              mock_logs_contain("does not match the game's framing bytes"),
+              "P1-4: genuine framing mismatch drops g_tpl without falsely claiming stock values");
+        g_mock_state = HF_STATE_SHIP;
+        g_test_now_ms_override = 301000ULL;
         Tick(fake_mod, 2.5f, NULL);
     }
 

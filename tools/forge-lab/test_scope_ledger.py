@@ -13,7 +13,7 @@ class Scope(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.scope = scope.baseline_scope()
-        cls.flags = {k: False for k in scope.FLAGS}
+        cls.flags = dict(scope.EXPECTED_FLAGS)
         cls.versions = [scope.resources(k) for k in (q.policy()["production"]["source"],
                         q.policy()["control"]["source"], scope.revision("HEAD"))]
 
@@ -49,11 +49,15 @@ class Scope(unittest.TestCase):
     def test_exclusions_are_complements(self):
         rows = set(self.scope["rows"])
         self.assertEqual(len(rows), 53)
-        for name, expected in (("repair", 19), ("full", 44)):
+        self.assertEqual(set(self.scope["promoted25"]), scope.PROMOTED_25)
+        self.assertEqual(set(self.scope["held"]), scope.HELD)
+        for name, expected in (("repair", 19), ("full", 48)):
             case = self.scope["routes"][name]
             self.assertEqual(len(case["required"]), expected)
             self.assertEqual(set(case["excluded"]), rows-set(case["required"]))
             self.assertFalse(set(case["required"]) & scope.HELD)
+            if name == "full":
+                self.assertTrue(scope.PROMOTED_25 <= set(case["required"]))
             self.assertEqual(len(case["gates"]), 57)
             self.assertEqual(set(case["issues"]), scope.ISSUES)
             self.assertTrue(all(case["issues"].values()))
@@ -67,8 +71,9 @@ class Scope(unittest.TestCase):
         self.assertEqual(len(rows), 93)
         self.assertIn("no action", rows["12477"]["disposition"])
         self.assertEqual(self.scope["oneTimeActions"], [])
-        self.assertEqual([g for g, x in self.scope["routes"]["full"]["gates"].items() if not x["selected"]],
-                         ["G35", "G36", "G39"])
+        self.assertEqual([g for g, x in self.scope["routes"]["full"]["gates"].items() if not x["selected"]], [])
+        for gate_id, promoted_row in (("G35", "C04b"), ("G36", "C07b"), ("G39", "X01")):
+            self.assertIn(promoted_row, self.scope["routes"]["full"]["gates"][gate_id]["selected"])
 
     def test_source_ownership(self):
         for bad in ("Clonedivers/NewFeature.cs", "Clonedivers/Resources/newgameplay.json",
@@ -132,8 +137,17 @@ class Scope(unittest.TestCase):
                 self.assertIn(f"forge-mods/{folder}/tests/{scope.MOD_TEST[folder]}", plan[mid]["tests"])
 
     def test_flag_omissions_or_prototypes_fail(self):
-        for k in self.flags:
-            for flag in (True, 0, None):
+        data = scope.changed_content(self.versions, self.flags)
+        self.assertEqual(data["promoted25"], {
+            "acclamatorTrial": True, "doubleStratagem": True,
+            "frvHoverTrial": True, "studBlasterTrial": True,
+        })
+        self.assertEqual(data["mandatoryOff"], {
+            "hellforge06": False, "matchYourColors": False, "missingHullFallback": False,
+            "unverifiedGreeting": False, "visiblePilotTrial": False,
+        })
+        for k, expected in self.flags.items():
+            for flag in (not expected, 0, None):
                 with self.subTest(key=k, flag=flag), self.assertRaises(ValueError):
                     scope.changed_content(self.versions, dict(self.flags, **{k: flag}))
         with self.assertRaises(ValueError):

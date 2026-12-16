@@ -771,12 +771,25 @@ static void SyncTemplateState(uintptr_t at, int want_step, int block_native, int
         ((is_stock_want && cur_squad == 1) || (!is_stock_want && cur_squad == 2)))
         return;
 
-    if (!ApiRd(at, raw, 96) || !TemplateFramingMatches(raw)) {
-        Log("SEAF cap not changed: the template at %llx does not match the game's framing bytes", (unsigned long long)at);
+    int rd_ok = ApiRd(at, raw, 96);
+    if (!rd_ok || !TemplateFramingMatches(raw)) {
+        Log(!rd_ok
+                ? "SEAF cap not changed: the template at %llx could not be read"
+                : "SEAF cap not changed: the template at %llx does not match the game's framing bytes",
+            (unsigned long long)at);
         EnterCriticalSection(&g_lock);
         g_squad = 3;
-        g_tpl = 0;
-        HeavyResetTemplateState();
+        if (!rd_ok) {
+            if (g_tpl != at || memcmp(g_applied_vals, expect, sizeof expect) == 0) {
+                g_tpl = 0;
+                HeavyResetTemplateState();
+            }
+        } else {
+            g_tpl = 0;
+            if (memcmp(g_applied_vals, expect, sizeof expect) == 0) {
+                HeavyResetTemplateState();
+            }
+        }
         LeaveCriticalSection(&g_lock);
         return;
     }
@@ -3201,7 +3214,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.37: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.38: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");
