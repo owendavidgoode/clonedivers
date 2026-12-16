@@ -230,7 +230,38 @@ static void TestFilenameParsing(void) {
     CHECK(SwLocParsePatchFilename("otherhash.patch_0") == -1, "other archive rejected");
 }
 
-static void TestFrvCounterparts(const SwLocTable* tbl) {
+static void TestFrvCounterparts(const SwLocTable* tbl, int empire) {
+    /* The model code, picker and interaction prompt are distinct TEXT keys. */
+    const KvPair titles[] = {
+        { 0x425BAB6Au, empire ? "TX-225" : "TX-130" },
+        { 0xA92C6437u, empire ? "TX-225" : "TX-130" },
+        { 0xBFE31AB7u, empire ? "TX-225" : "TX-130" },
+        { 0x0BBA93E8u, empire ? "ASSAULT TANK" : "GUNNER TANK" },
+        { 0x79ADF0ABu, empire ? "ASSAULT TANK" : "GUNNER TANK" },
+        { 0x7EA8A210u, empire ? "ASSAULT TANK" : "GUNNER TANK" },
+        { 0xEB49FBC1u, empire ? "CARGO TANK" : "SUPPLY TANK" },
+        { 0xE2EB2F93u, empire ? "Cargo Tank" : "Supply Tank" },
+        { 0x2FAC2673u, "FLAME TANK" }, { 0xF3DC6DF1u, "Flame Tank" },
+        { 0x5C08ACECu, "HEAVY WALKER" }, { 0x0AF4407Cu, "Heavy Walker" },
+        { 0xA5BA4702u, empire ? "AT-ST" : "AT-TE" },
+        { 0x2904703Au, empire ? "TIE DIOXIS GAS STRIKE" : "LAAT/i GAS STRIKE" },
+        { 0x6E1A76ABu, empire ? "TIE DIOXIS GAS STRIKE" : "LAAT/i GAS STRIKE" },
+        { 0xC0E55784u, empire ? "TIE STRAFE" : "LAAT/i STRAFE" },
+        { 0x06727790u, empire ? "Rebel Drop Detected" : "Droid Drop Detected" },
+        { 0xA45A33A5u, empire ? "Imperial Command" : "Republic Command" },
+    };
+    for (size_t i = 0; i < sizeof titles / sizeof titles[0]; i++) {
+        const char* text = SwLocLookup(tbl, titles[i].id);
+        CHECK(text && !strcmp(text, titles[i].text), titles[i].text);
+    }
+    const uint32_t uncited[] = {
+        0x08B20119u, 0x134400AFu, 0x17B118A4u, 0x29404B7Du, 0x471EACF0u,
+        0x9DD4641Bu, 0xA411751Du, 0xCCF2822Au, 0xE6BF383Fu, 0xF5796C70u
+    };
+    for (size_t i = 0; i < sizeof uncited / sizeof uncited[0]; i++) {
+        const char* text = SwLocLookup(tbl, uncited[i]);
+        CHECK(text && !strstr(text, "(Replaces ") && !strstr(text, "[Vanilla: "), "unchanged utility");
+    }
     /* Build25480438 SDK20 distinguishes the Gunner, Supply and Incinerator FRVs. */
     const KvPair expected[] = {
         { 0x07C64326u, "(Replaces M-102 Gunner FRV)" },
@@ -312,8 +343,11 @@ static uint32_t CountCitations(const SwCuratedOverride* rows, uint32_t count, co
     uint32_t citations = 0u;
     for (uint32_t i = 0; i < count; i++) {
         const char* cite = strstr(rows[i].text, " (Replaces ");
-        const char* end = cite ? strchr(cite, ')') : NULL;
-        if (end == NULL) continue;
+        if (!cite) cite = strstr(rows[i].text, " [Vanilla: ");
+        if (!cite) continue;
+        const char* end = strrchr(cite, cite[1] == '(' ? ')' : ']');
+        CHECK(end && end > cite + 11, "complete counterpart tag");
+        if (!end) continue;
         citations++;
         cite += 11;
         for (uint32_t j = 0; j < count; j++) {
@@ -329,9 +363,9 @@ static void TestCuratedTablesInvariants(void) {
     CHECK(!HasFormatArgument("{0.00->3.51}#V_ONE% less, 1.2% survival, 100%%"), "literal percentage and cue times");
     CHECK(HasFactionLeak("AUTOMATONS!") && HasFactionLeak("Super Earth") &&
           !HasFactionLeak("Flag (Replaces Super Earth Flag)"), "faction and counterpart controls");
-    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 56u,
+    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 54u,
         "Empire keeps every citation of a renamed counterpart");
-    CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 20u,
+    CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 18u,
         "Clones keeps every citation of a renamed counterpart");
     CHECK(SW_EMPIRE_CURATED_COUNT >= 100u, "Empire curated table covers DSS, TIE, E-Web, boosters, and Hellbombs");
     CHECK(SW_CLONES_CURATED_COUNT >= 20u, "Clones curated table covers Gonk Droid Hellbomb, boosters, walkers, and FRV");
@@ -611,7 +645,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     const char* repeater = SwLocLookup(&tbl, 0x7B142870u);
     CHECK(repeater && strstr(repeater, "DC-15LE Heavy Repeater") &&
           strstr(repeater, "(Replaces MG-206 Heavy Machine Gun)"), "MG-206 description");
-    TestFrvCounterparts(&tbl);
+    TestFrvCounterparts(&tbl, rep.mode == SW_LOC_MODE_EMPIRE);
     CHECK(SwLocLookup(&tbl, 0x86864072u) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x86864072u), "The blinding beacon that bathes the stars in the light of Democracy. The patriotic paradise for citizens who truly serve their Federation. And the utopian future awaiting the entire galaxy.") == 0,
           "Clones selected text for 86864072");
@@ -634,8 +668,8 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     const char* level = SwLocLookup(&tbl, 0x8D7B8ABCu);
     const char* cooldown = SwLocLookup(&tbl, 0xBF0A3EA6u);
     CHECK(level && !strcmp(level, "INVASION LEVEL"), "No unbound #LEVEL in the invasion panel");
-    CHECK(cooldown && strstr(cooldown, "DSS") && strstr(cooldown, "-35%") && !strchr(cooldown, '#'),
-        "Preserve the native DSS cooldown in Clones without #AMOUNT");
+    CHECK(cooldown && strstr(cooldown, "Republic Fleet") && strstr(cooldown, "AT-TE Walker") && strstr(cooldown, "-35%") && !strchr(cooldown, '#'),
+        "Preserve the Fleet cooldown in Clones without #AMOUNT");
     CHECK(SwLocLookup(&tbl, 0x4A6BFA7Du) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x4A6BFA7Du), "ENEMY RESISTANCE") == 0,
         "Clones resistance label has no unbound grade/percent placeholders");
@@ -747,7 +781,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(artillery && strstr(artillery, "Imperial artillery") &&
           strstr(artillery, "(Replaces SEAF Artillery)"), "Empire type 28 description");
     CHECK(!SwLocLookup(&tbl, 0xC43FFCDFu), "Clones designation stays out of Empire");
-    TestFrvCounterparts(&tbl);
+    TestFrvCounterparts(&tbl, rep.mode == SW_LOC_MODE_EMPIRE);
     CHECK(SwLocLookup(&tbl, 0x86864072u) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x86864072u), "The blinding beacon that bathes the stars in the light of Democracy. The patriotic paradise for citizens who truly serve their Federation. And the utopian future awaiting the entire galaxy.") == 0,
           "Empire selected text for 86864072");
