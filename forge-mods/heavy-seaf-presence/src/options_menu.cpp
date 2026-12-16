@@ -49,7 +49,6 @@ static int g_sess_interval = 120;
 static int g_sess_squads = 1;
 
 static int g_bridge_vals[5] = { 0, 0, 0, 120, 1 };
-static int g_bridge_vals_valid = 0;
 
 static char g_host_opts_path[CD_HOST_OPTIONS_MAX_PATH];
 static uint64_t g_host_opts_mtime;
@@ -197,7 +196,6 @@ static void BridgeWrite(void)
     g_bridge_vals[2] = g_tank_hunters ? 1 : 0;
     g_bridge_vals[3] = g_interval;
     g_bridge_vals[4] = g_squads;
-    g_bridge_vals_valid = 1;
     if (g_bridge_path[0] == 0) return;
     snprintf(g_bridge_seen, sizeof g_bridge_seen,
         "constant=%d\nsupport_squads=%d\ntank_hunters=%d\ninterval_seconds=%d\nsquads_per_wave=%d\nsmarter_seaf=%d\n",
@@ -230,15 +228,7 @@ static void BridgePoll(void)
             "constant=%d\nsupport_squads=%d\ntank_hunters=%d\ninterval_seconds=%d\nsquads_per_wave=%d\nsmarter_seaf=%d",
             &constant, &support, &tank, &interval, &squads, &smart) < 5)
         return;
-    if (g_bridge_vals_valid) {
-        memcpy(prev, g_bridge_vals, sizeof prev);
-    } else {
-        prev[0] = g_ini_constant ? 1 : 0;
-        prev[1] = g_ini_support_squads ? 1 : 0;
-        prev[2] = g_tank_hunters ? 1 : 0;
-        prev[3] = g_ini_interval;
-        prev[4] = g_ini_squads;
-    }
+    memcpy(prev, g_bridge_vals, sizeof prev);
     memcpy(g_bridge_seen, text, n + 1);
     {
         uint64_t bm = 0ULL;
@@ -263,7 +253,6 @@ static void BridgePoll(void)
     g_bridge_vals[2] = g_tank_hunters ? 1 : 0;
     g_bridge_vals[3] = g_interval;
     g_bridge_vals[4] = g_squads;
-    g_bridge_vals_valid = 1;
 }
 
 static void LoadHostOptions(int is_poll)
@@ -620,7 +609,6 @@ void OptionsMenuStart(const HfApi* api, HfMod* mod)
     g_host_opts_mtime = 0ULL;
     g_session_edit_mtime = 0ULL;
     g_session_edit_mask = 0u;
-    g_bridge_vals_valid = 0;
     g_host_opts_loaded = 0;
     g_last_host_opts = cd_host_options_defaults();
     Load();

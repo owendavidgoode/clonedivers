@@ -1,4 +1,5 @@
 /* SDK 16 native driver using the exported bridge's raw-field ownership/replay layer.
+ * 0.4.6: Verifies all nine streamed aircraft/E-Web .stream payloads (part=1) and deduplicates archive opens.
  * 0.4.5: Retries a pending ownership check after a temporary lookup failure.
  * 0.4.4: Qualifies a private Empire-only E-Web effect independently of aircraft.
  * 0.4.2: Updates Clonedivers r28 patch_40 Republic/CIS air-wing UNIT pins (LODStep[0].visible_height_max=100.0f).
