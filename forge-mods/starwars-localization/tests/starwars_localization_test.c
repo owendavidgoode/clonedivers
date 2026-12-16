@@ -1,5 +1,4 @@
 /* Offline C11 unit & real-archive verification suite for starwars-localization. */
-#include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -276,7 +275,27 @@ static void TestCaptionMarkers(void) {
     }
 }
 
+/* A description must not cite the title this same table already shows for it. */
+static uint32_t CountCitations(const SwCuratedOverride* rows, uint32_t count, const char* mode) {
+    uint32_t citations = 0u;
+    for (uint32_t i = 0; i < count; i++) {
+        const char* cite = strstr(rows[i].text, " (Replaces ");
+        const char* end = cite ? strchr(cite, ')') : NULL;
+        if (end == NULL) continue;
+        citations++;
+        cite += 11;
+        for (uint32_t j = 0; j < count; j++) {
+            CHECK(strlen(rows[j].text) != (size_t)(end - cite) || _strnicmp(rows[j].text, cite, (size_t)(end - cite)) != 0, mode);
+        }
+    }
+    return citations;
+}
+
 static void TestCuratedTablesInvariants(void) {
+    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 56u,
+        "Empire keeps every citation of a renamed counterpart");
+    CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 20u,
+        "Clones keeps every citation of a renamed counterpart");
     CHECK(SW_EMPIRE_CURATED_COUNT >= 100u, "Empire curated table covers DSS, TIE, E-Web, boosters, and Hellbombs");
     CHECK(SW_CLONES_CURATED_COUNT >= 20u, "Clones curated table covers Gonk Droid Hellbomb, boosters, walkers, and FRV");
 
