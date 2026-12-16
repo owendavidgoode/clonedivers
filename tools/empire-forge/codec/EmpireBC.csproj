@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <EncoderDir>$(LocalAppData)\Programs\stingray-tex</EncoderDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="BCnEncoder" HintPath="$(EncoderDir)\BCnEncoder.dll" />
+    <Reference Include="CommunityToolkit.HighPerformance" HintPath="$(EncoderDir)\CommunityToolkit.HighPerformance.dll" />
+  </ItemGroup>
+</Project>
