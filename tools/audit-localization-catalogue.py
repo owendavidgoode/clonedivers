@@ -186,7 +186,11 @@ def observed_fields(native, effective, keys, mode):
             status = "renamed-cited"
         else:
             status = "renamed-uncited"
+        effective_missing = [r for r, k in binding.items() if not effective.get(k)]
         result.append(dict(type=kind, stable=stable, name=name, status=status,
+                           effectiveMissing=effective_missing,
+                           suppliedDescription="description" in missing and bool(effective.get(desc)),
+                           counterpartVerified=counterpart(effective.get(desc, ""), candidates),
                            missing=missing, renamed=changed, descriptionIsTitle=desc in title,
                            fields={role: dict(key=f"{k:08x}", native=native.get(k), effective=effective.get(k))
                                    for role, k in binding.items()}))
@@ -265,6 +269,7 @@ def main() -> int:
         packages["commandos"] = args.commandos_archive
     report = {"build": "25480438", "nativeData": str(args.native_data), "nativeBundlesSha256": bundles_sha,
               "catalogSha256": digest(args.catalog), "curatedSourceSha256": digest(args.curated), "modes": {}}
+    failures = []
     for mode, path in packages.items():
         blobs = archive_text(path)
         pack = {key: parse_text(blob) for key, blob in blobs.items()}
@@ -293,14 +298,46 @@ def main() -> int:
                                   "citationStringCount": sum(bool(re.search(r"\(Replaces |\[Vanilla:", value)) for value in effective.values()),
                                   "observedFields": observed_fields(baseline, effective, observed, mode),
                                   **coverage(baseline, effective, catalog)}
-    failures = []
+        if mode in ("clones", "commandos"):
+            mg_keys = {0xc43ffcdf: "DC-15LE", 0x64a0a14d: "HEAVY REPEATER", 0x7a3258e4: "Heavy Repeater"}
+            for key in (*mg_keys, 0x7b142870, 0x5e7b2f83, 0xbd3ec2f6):
+                text = effective.get(key, "")
+                report["modes"][mode].setdefault("mg206", {})[f"{key:08x}"] = text
+                correct = text == mg_keys[key] if key in mg_keys else "DC-15LE Heavy Repeater" in text
+                if not correct:
+                    failures.append(f"{mode}: inconsistent MG-206 key {key:08x}")
+                if "DC-15A" in text:
+                    failures.append(f"{mode}: MG-206 conflicts with DC-15A")
     for mode, data in report["modes"].items():
         if data["missingNativeKeys"] or data["placeholderDifferencesForReview"]:
             failures.append(f"{mode}: missing keys or changed placeholders")
         for row in data["rows"]:
             if row["basis"] == "unresolved" or row["status"] == "renamed-uncited":
                 failures.append(f"{mode}: {row['name']}")
-        for row in data["observedFields"]["rows"]:
+        observed_rows = data["observedFields"]["rows"]
+        by_type = {r["type"]: r for r in observed_rows}
+        for row in data["rows"]:
+            if row["category"] == "stratagems":
+                bound = by_type[int(row["sdkIdentity"]["id"])]
+                row["observedKeys"] = {role: field["key"] for role, field in bound["fields"].items()}
+                row["effectiveTitle"] = bound["fields"]["cased"]["effective"]
+        data["sdkJoin"] = {
+            "entries": len(data["rows"]),
+            "observedStratagems": len(observed_rows),
+            "namedItemsAndBoosters": sum(r["category"] != "stratagems" and bool(r["nameKeys"])
+                                         for r in data["rows"]),
+        }
+        data["effectiveCoverage"] = {
+            "completeDistinctRoles": sum(not r["effectiveMissing"] and not r["descriptionIsTitle"]
+                                         for r in observed_rows),
+            "suppliedDescriptions": [r["type"] for r in observed_rows if r["suppliedDescription"]],
+            "sharedTitleAndDescription": [r["type"] for r in observed_rows if r["descriptionIsTitle"]],
+        }
+        for row in observed_rows:
+            if row["effectiveMissing"]:
+                failures.append(f"{mode} type {row['type']}: missing effective fields")
+            if row["missing"] and not row["counterpartVerified"]:
+                failures.append(f"{mode} type {row['type']}: incorrect supplied counterpart")
             if row["status"] == "renamed-uncited":
                 failures.append(f"{mode} type {row['type']}: uncited selected description")
             if args.require_complete_fields and (row["missing"] or row["descriptionIsTitle"]):
@@ -309,7 +346,7 @@ def main() -> int:
     report["failures"] = failures
     report["limitations"] = ["The name index is independent of the three observed fields per stratagem.",
                               "Keys observed in Commandos are projected onto Clones and Empire without runtime claims.",
-                              "Unmapped SDK labels remain open. Their categories are review notes, not confirmed UI wiring.",
+                              "Name-only misses retain their original classification alongside observed stratagem keys.",
                               "Armor, cosmetics, mission prompts and spoken audio are outside the three SDK categories.",
                               "Curated source is audited separately from the previously built runtime DLL; no live acceptance."]
     args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

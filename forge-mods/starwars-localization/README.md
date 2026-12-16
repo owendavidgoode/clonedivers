@@ -1,4 +1,6 @@
-# Star Wars Localization Bridge (`clonedivers.starwars-localization` `0.2.17`)
+# Star Wars Localization Bridge (`clonedivers.starwars-localization` `0.2.18`)
+
+0.2.18 supplies missing titles and descriptions for 29 observed stratagem rows, including type 28 artillery. It aligns the Clones MG-206 with DC-15LE Heavy Repeater and times five Death Star captions to the Empire bridge recordings. Scrambler uses the same key for its uppercase title and description, so the title stays intact.
 
 0.2.17 corrects twelve Imperial mission captions and thirteen Republic command captions to match their recordings. The playback and timing are unchanged.
 
