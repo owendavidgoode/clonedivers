@@ -35,7 +35,7 @@ internal static class TurnkeySetupTests
             if (args[0] == "inspect")
             {
                 if (localSource == "unreadable") throw new IOException("local copy unavailable");
-                return Task.FromResult(JsonSerializer.SerializeToElement(new { pin = new { buildId = localSource == "supported" ? HellForgePack.SupportedBuild : "newer" } }));
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { pin = new { buildId = localSource } }));
             }
             if (args[0] == "settings") { settings++; fake.Sandbox = true; return Task.FromResult(JsonSerializer.SerializeToElement(new { ok = true })); }
             if (args[0] == "install-game")
@@ -82,12 +82,12 @@ internal static class TurnkeySetupTests
         fake.Engine = HellForgeRelease.Engine; fake.Runner = true; fake.Running = false; fake.Ready = false;
         await HellForgeSetup.PrepareGameAsync(root, null, default, Client(), Run, _ => { });
         check(fake.Ready && settings == 3, "a retry after download failure reuses the same destination and completes setup");
-        foreach (var source in new[] { "supported", "newer", "unreadable" })
+        foreach (var source in new[] { "25480438", "27243501", "unreadable" })
         {
             fake.Ready = false; localSource = source;
             var previousDownloads = downloads; var previousCopies = copies;
             await HellForgeSetup.PrepareGameAsync(root, null, default, Client(), Run, _ => { }, Path.Combine(area, "Steam"));
-            check(fake.Ready && downloads == previousDownloads + (source == "supported" ? 0 : 1) && copies == previousCopies + (source == "supported" ? 1 : 0),
+            check(fake.Ready && downloads == previousDownloads + (source == "25480438" ? 0 : 1) && copies == previousCopies + (source == "25480438" ? 1 : 0),
                 source + " Steam build selects direct copy or the resumable QR download automatically");
         }
         await LinkTests(root, fake, Client(), check);

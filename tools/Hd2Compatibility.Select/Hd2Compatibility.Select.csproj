@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><StartupObject>CompatibilitySelect</StartupObject></PropertyGroup>
-  <ItemGroup><Compile Include="../../Clonedivers/*.cs" Link="%(Filename)%(Extension)" /></ItemGroup>
+  <!-- ForgeBridge already compiles the shared pack selectors without the desktop UI. -->
+  <ItemGroup><ProjectReference Include="../../Clonedivers.ForgeBridge/Clonedivers.ForgeBridge.csproj" /></ItemGroup>
 </Project>

@@ -404,7 +404,7 @@ public static class Game
         return any;
     }
 
-    /// <summary>The game needs Steam running (Steamworks + GameGuard), so always go through Steam.</summary>
+    /// <summary>Let Steam choose the installed build's launch entry point.</summary>
     public static void LaunchViaSteam() =>
         Process.Start(new ProcessStartInfo("steam://rungameid/" + GameLocator.SteamAppId) { UseShellExecute = true });
 }
@@ -986,9 +986,13 @@ public static class Pack
             explicitMode != null && string.Equals(id, "commandos", StringComparison.OrdinalIgnoreCase)
                 ? string.Equals(explicitMode, "commandos", StringComparison.OrdinalIgnoreCase)
                 : PackExtras.AlwaysOn(pack, id) || (string.Equals(id, "skinny", StringComparison.OrdinalIgnoreCase) ? profile != "full" : optionEnabled(id));
+        // Steam catalogs can omit mixed variants. Callers may only have flags for declared options.
+        bool MixedEnabled(string dashed, string underscored) => pack.Options.Any(o =>
+            (o.Id.Equals(dashed, StringComparison.OrdinalIgnoreCase) || o.Id.Equals(underscored, StringComparison.OrdinalIgnoreCase))
+            && RawEnabled(o.Id));
         bool Enabled(string id) => RawEnabled(id)
-            || (string.Equals(id, "droids", StringComparison.OrdinalIgnoreCase) && (RawEnabled("mixed-droids") || RawEnabled("mixed_droids")))
-            || (string.Equals(id, "covenant", StringComparison.OrdinalIgnoreCase) && (RawEnabled("mixed-covenant") || RawEnabled("mixed_covenant")));
+            || (string.Equals(id, "droids", StringComparison.OrdinalIgnoreCase) && MixedEnabled("mixed-droids", "mixed_droids"))
+            || (string.Equals(id, "covenant", StringComparison.OrdinalIgnoreCase) && MixedEnabled("mixed-covenant", "mixed_covenant"));
         var mode = explicitMode ?? (LauncherModes.SupportsEmpire(pack) && Enabled(LauncherModes.EmpireOption) ? "empire" :
             (pack.TextureProfiles.Count > 0 || pack.Options.Any(o => string.Equals(o.Id, "commandos", StringComparison.OrdinalIgnoreCase))) && Enabled("commandos") ? "commandos" : "clonedivers");
         var kept = pack.Files.Where(f => PackProfiles.Includes(f, mode, profile) && (f.Option is null || Enabled(f.Option)) && (f.UnlessOption is null || !Enabled(f.UnlessOption))).Select(f => f.Clone()).ToList();
