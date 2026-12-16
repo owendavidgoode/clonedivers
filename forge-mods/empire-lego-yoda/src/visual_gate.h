@@ -104,11 +104,11 @@ static int PatchName(const wchar_t* name, unsigned* index)
     return 1;
 }
 
-static int ScanVisuals(const wchar_t* directory)
+static int ScanBindings(const wchar_t* directory, const Visual* bindings, Proof* results, size_t count)
 {
     wchar_t pattern[1100];
     WIN32_FIND_DATAW entry;
-    memset(proofs, 0, sizeof proofs);
+    memset(results, 0, count * sizeof *results);
     if (swprintf(pattern, 1100, L"%ls\\*.patch_*", directory) < 0) return 0;
     HANDLE scan = FindFirstFileW(pattern, &entry);
     if (scan == INVALID_HANDLE_VALUE) return 0;
@@ -131,9 +131,9 @@ static int ScanVisuals(const wchar_t* directory)
             ArchiveRow row;
             if (!ReadAt(file, 72ull + 32ull * head[1] + 80ull * i, &row, sizeof row)) { ok = 0; break; }
             if (row.q[1] != 0xE0A48D0BE9A7453Full) continue;
-            for (size_t v = 0; v < visualCount; v++) if (visuals[v].unit && row.q[0] == visuals[v].unit)
+            for (size_t v = 0; v < count; v++) if (bindings[v].unit && row.q[0] == bindings[v].unit)
             {
-                Proof* p = &proofs[v];
+                Proof* p = &results[v];
                 const wchar_t* prior = wcsrchr(p->path, L'\\');
                 /* Across families there is no reviewed load-order rule: refuse ambiguity. */
                 if (p->found && (!prior || wcsncmp(prior + 1, entry.cFileName, 16) || p->index == index)) { ok = 0; break; }
@@ -146,14 +146,39 @@ static int ScanVisuals(const wchar_t* directory)
     if (ok && GetLastError() != ERROR_NO_MORE_FILES) ok = 0;
     FindClose(scan);
     int qualified = 0;
-    if (ok) for (size_t v = 0; v < visualCount; v++)
+    if (ok) for (size_t v = 0; v < count; v++)
     {
-        Proof* p = &proofs[v];
+        Proof* p = &results[v];
         p->valid = p->found && p->row.d[1] == 0 && (
-            MatchesPair(p, visuals[v].mainHash, visuals[v].gpuHash) ||
-            MatchesPair(p, visuals[v].altMainHash, visuals[v].altGpuHash));
+            MatchesPair(p, bindings[v].mainHash, bindings[v].gpuHash) ||
+            MatchesPair(p, bindings[v].altMainHash, bindings[v].altGpuHash));
         qualified += p->valid;
     }
-    if (!ok) memset(proofs, 0, sizeof proofs);
+    if (!ok) memset(results, 0, count * sizeof *results);
     return qualified;
+}
+
+static int ScanVisuals(const wchar_t* directory)
+{
+    return ScanBindings(directory, visuals, proofs, visualCount);
+}
+
+/* REPORT-r45 torso75, both shared Storm chest resources from the r58 Empire export.
+ * Only B-01 brawny has independent kit evidence here. Never extend the death list. */
+static const Visual stormChests[] = {
+    {0x61B31723u, 0, 0x18902007139A6060ull,
+     "5715349a7fb451acaf2ae38e54afdba5da0bd5c71c103bd5434a614ff167a7ab",
+     "e4b05eea53df5c0b1b15d5351f9e2858494bfc866d252f0d4e02dc488e850c2a", NULL, NULL},
+    {0x61B31723u, 0, 0x2D9CE590011788ACull,
+     "8801712132f38077de686aeee903dfd90beab9aded09c5683a9ab2b1d087606c",
+     "e4b05eea53df5c0b1b15d5351f9e2858494bfc866d252f0d4e02dc488e850c2a", NULL, NULL}
+};
+static Proof chestProofs[2];
+
+static int EmpireAssets(const wchar_t* directory)
+{
+    if (!reviewedTorsos || visualCount != 30) return 0;
+    for (size_t i = 0; i < visualCount; ++i)
+        if (proofs[i].valid != (i < 4 || i >= 20)) return 0;
+    return ScanBindings(directory, stormChests, chestProofs, 2) == 2;
 }
