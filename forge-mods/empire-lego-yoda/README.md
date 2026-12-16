@@ -1,4 +1,4 @@
-# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.2.8`)
+# Empire & Clone LEGO Yoda Death & Stormtrooper Salute (`clonedivers.empire-lego-yoda` `0.3.0`)
 
 Version 0.2.8 clears death-cue eligibility when an intermediate lifecycle poll observes a different positive avatar mapped to the local network ID.
 
@@ -6,7 +6,7 @@ Version 0.2.7 requires a new living observation after a confirmed change of loca
 
 Version 0.2.6 checks the current outfit again on death. It skips the cue if the entry was replaced, duplicated or removed. Offline packaging now checks the archive before replacing the last complete copy.
 
-Offline native mod (`v0.2.8`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
+Offline native mod (`v0.3.0`) for HellForge `0.4.0-beta` / `0.5.0-beta` / SDK 16 / build `25480438`.
 Client only (`gameplay: false`, `coop: per-player`); no Lua loader, engine audio hooks, or memory writes.
 
 ## Features
@@ -22,23 +22,18 @@ Client only (`gameplay: false`, `coop: per-player`); no Lua loader, engine audio
      and the exact applied record, and sharing an 8-slot consumed `(peer, avatar, network)` deduplication ring
      across `HF_ON_PLAYER_DOWN` and the 100 ms poll route. Remote player deaths remain silent.
 
-2. **Stormtrooper greeting (playback currently disabled):**
-   - Vanilla Helldivers 2 Salute emotes (*Super Earth Salute* and *Casual Salute*) have no dedicated Wwise VO event.
-   - Contains the requested short Robot Chicken excerpt (`audio/stormtrooper-salute.wav`,
-     24 kHz 16-bit mono PCM, 1.2 seconds); source, trim and hashes are recorded beside it.
-     Any valid replacement RIFF/WAVE file (`<= 4 MB`, 1-2 ch PCM or IEEE float, 8-96 kHz) placed at
-     `<mod_folder>\audio\stormtrooper-salute.wav` automatically overrides the default clip, and removing the file
-     gracefully disables Salute polling with zero per-tick overhead.
-   - The previous detector monitored the **local** player's 107-node Helldiver avatar scene graph (`0x4D1C334D294DFA97`) read-only
-     in both `HF_STATE_SHIP` (Star Destroyer bridge) and `HF_STATE_MISSION` (compatible with both 2,048-slot and
-     relocated 4,096-slot `EntityManager` tables via `clonedivers_em_layout.h`), firing `PlaySoundW`
-     (`SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOSTOP`) once per rising edge after 3 consecutive stationary
-     Salute samples (~200-300 ms) with hold-latch and 1.5 s re-trigger cooldown while rejecting two-handed emotes,
-     weapon aiming/reloading, sprinting, grenade/stratagem throws, and remote co-op players.
-     Live testing showed that a stim can match this pose. It also lacked mode and
-     partner checks. This detector is now unreachable in production. Re-enabling
-     greetings requires verified Empire Stormtrooper identities for both actors,
-     a real reciprocal salute interaction, proximity/facing checks, and stim rejection.
+2. **Reciprocal Stormtrooper salute in 0.3.0**
+   - Each client listens for its own pair on the ship or in a mission. The reviewed registry must resolve all
+     14 Empire bindings, both r58 Storm chest assets and zero Clone bindings. B-01 brawny qualifies only
+     for greetings. Custom torso registries remain usable for deaths and disable greetings.
+   - Both peers must have distinct living avatars, unique applied category-0 armor, current unit generations
+     and the 107-node Helldiver skeleton. The detector uses a 400 ms stationary hold, right hand height and
+     speed relative to the head, lowered left hand, inventory in missions and a three-second veto after a heal.
+     Pose recognition is heuristic. Validate stims, reloading and both salute animations on two clients.
+   - Face each other within 8.5 m. Hold together or reply within three seconds. Both must release before
+     another exchange. Each machine enforces an eight-second cooldown per pair. No cue is broadcast.
+   - Removing `audio/stormtrooper-salute.wav` disables greeting polling. The supplied 1.2 s clip and its
+     source receipt ship together. Playback is local and may be refused while another cue plays.
 
 ## Playback & Operational Notes
 
