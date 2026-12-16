@@ -299,6 +299,7 @@ static class TestProgram
             Task.Run(() => HellForgeTests.CrashDiagnosticsTests(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => ForgeFormRecoveryTests.Run(root, Check)).GetAwaiter().GetResult();
             ForgeClarityTests.Run(root, Check);
+            Task.Run(() => AccountSyncTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => AccountLeaseTests.Run(Check)).GetAwaiter().GetResult();
             Task.Run(() => WarbondTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => ForgeMigrationTests.Run(root, Check)).GetAwaiter().GetResult();

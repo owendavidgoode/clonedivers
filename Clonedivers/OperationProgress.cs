@@ -309,6 +309,7 @@ public sealed record AccountSyncSnapshot(
 /// <summary>Computes live 5-step Account Sync progress from existing HellForge/process probes.</summary>
 public static class AccountSyncTracker
 {
+    internal const string ManagerCleanup = "Open HellForge → Profile → Account sync → Clean up so normal Steam networking is restored.";
     public static bool CleanupPending(string? block) =>
         block?.Contains("cleanup is pending", StringComparison.OrdinalIgnoreCase) == true;
 
@@ -321,14 +322,15 @@ public static class AccountSyncTracker
         bool accountImported,
         bool syncRequested,
         bool directSync = false,
-        AccountSyncPhase? activePhase = null)
+        AccountSyncPhase? activePhase = null,
+        bool syncOnly = false)
     {
         bool cleanupPending = !captureBlockUnreadable && CleanupPending(captureBlock);
         bool proxyRunning = captureBlock != null && !captureBlockUnreadable && !cleanupPending;
 
         AccountSyncPhase phase;
         string headline, detail, action;
-        if (accountImported && captureBlock == null)
+        if (accountImported && !syncOnly && captureBlock == null)
         {
             phase = AccountSyncPhase.Imported;
             headline = "HD2 account synced";
@@ -346,7 +348,7 @@ public static class AccountSyncTracker
         {
             phase = AccountSyncPhase.WaitingForCleanup;
             headline = "Finish capture cleanup in HellForge";
-            detail = "Open HellForge → Profile → Account sync → Clean up so normal Steam networking is restored.";
+            detail = ManagerCleanup;
             action = "OPEN HELLFORGE TO CLEAN UP";
         }
         else if (proxyRunning && gameRunning)
@@ -397,7 +399,7 @@ public static class AccountSyncTracker
 
         if (directSync && phase is AccountSyncPhase.NotStarted or AccountSyncPhase.OpenHellForge)
         {
-            headline = "Sync your HD2 account";
+            headline = accountImported ? "Refresh your HD2 account snapshot" : "Sync your HD2 account";
             detail = "Approve Windows administrator access, then pass the normal HD2 title screen. Clonedivers verifies and imports the capture automatically.";
             action = "SYNC HD2 ACCOUNT";
         }
@@ -408,11 +410,6 @@ public static class AccountSyncTracker
             action = "SYNC IN PROGRESS…";
         }
 
-        if (directSync && phase == AccountSyncPhase.CloseHellForge)
-        {
-            headline = "Sealed capture ready";
-            detail = "Clonedivers will request that idle HellForge windows close before importing your account.";
-        }
         if (directSync && cleanupPending)
         {
             headline = "Restore normal networking";
@@ -450,7 +447,7 @@ public static class AccountSyncTracker
         var steps = new[]
         {
             new AccountSyncStepState(1, directSync ? "Approve account sync" : "Open HellForge & click Sync Inventory",
-                directSync ? "Click Sync HD2 Account and approve the Windows administrator prompt." : "Profile → Account sync → Sync Inventory (approve UAC prompt; leave auto-apply OFF).",
+                directSync ? "Click Sync HD2 Account and approve the Windows administrator prompt." : "Profile → Account sync → Sync Inventory (leave auto-apply OFF).",
                 completedCount >= 1, phase is AccountSyncPhase.NotStarted or AccountSyncPhase.OpenHellForge),
             new AccountSyncStepState(2, "Pass HD2 title screen",
                 directSync ? "Pass the normal HD2 title screen; HellForge closes the game after capture." : "Wait until you load onto your ship, then quit Helldivers 2 normally.",
@@ -481,7 +478,10 @@ public sealed record PackSizePreview(
     int DownloadFiles,
     bool IsAppliedOnDisk,
     string BadgeText,
-    string DetailText);
+    string DetailText)
+{
+    public long? EstimatedDownloadBytes => TotalFiles > 0 ? DownloadBytes : null;
+}
 
 // Each scheduled estimate belongs to one exact selection. Keep a completed
 // estimate during its own refresh but never show it under another loadout.

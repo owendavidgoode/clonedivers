@@ -31,11 +31,15 @@ internal static class LauncherRedesignTests
 
         var state = new PackSizePreviewState(regular);
         var first = state.Begin(area, false, selection, false);
+        check(state.Current.EstimatedDownloadBytes == null && WindowsForgeHost.ConfirmDownload(state.Current.EstimatedDownloadBytes, 50),
+            "a pending estimate requires confirmation even for a small download");
         check(!state.Current.IsRegular && state.Current.TotalFiles == 0,
             "leaving Regular clears its no-download badge before the directory scan");
         var estimate = PackSizeEstimator.Estimate(false, selection, []);
         check(state.Complete(first, estimate) && state.Current.DownloadBytes > 0,
             "the completed estimate can be displayed");
+        check(state.Current.EstimatedDownloadBytes == estimate.DownloadBytes,
+            "a completed estimate supplies the advertised amount for confirmation");
         var poll = state.Begin(area, false, selection, false);
         check(state.Current == estimate, "same-loadout polling retains the completed estimate");
         var option = selection with { Options = new() { ["droids"] = true } };

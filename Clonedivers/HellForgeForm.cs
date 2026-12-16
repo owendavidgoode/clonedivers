@@ -84,7 +84,7 @@ public sealed class HellForgeForm : Form
     }
     internal const string SetupRequirements = "Keep Helldivers 2 installed in Steam. Allow about 70 GB free for Forge and your pack. " +
         "Use the Steam phone app to scan the sign-in QR code, or choose Official setup (fallback). Windows will ask for administrator approval two or three times.";
-    internal const string SyncInstructions = "Keep Helldivers 2 installed and up to date in Steam. Windows will ask for administrator approval for the sync proxy. " +
+    internal const string SyncInstructions = "Keep Helldivers 2 installed and up to date in Steam. " +
         "In HellForge choose Profile > Account sync > Sync Inventory (default is selected). Pass HD2's title screen, then quit HD2 yourself. " +
         "Once HellForge finishes cleanup, close HellForge and return here. Leave Apply import and auto-apply off. Clonedivers verifies and merges your sealed capture automatically.";
     const string DeferredWarbondsMessage = "Account imported. Close the HellForge window to unlock your owned Warbonds.";
@@ -1071,7 +1071,11 @@ public sealed class HellForgeForm : Form
         Cancellable = true;
         var report = new Progress<string>(text => { if (!IsDisposed) message.Text = text; });
         message.Text = "Checking installed pack…";
-        if (await Task.Run(() => client.ActivateInstalledPackAsync(selection, WorkToken), WorkToken))
+        bool checking = true;
+        var verifyBytes = CreateByteProgress("Checking installed pack", () => checking);
+        var activated = await Task.Run(() => client.ActivateInstalledPackAsync(selection, WorkToken, verifyBytes), WorkToken);
+        checking = false;
+        if (activated)
         {
             preferences.AppliedSelection = preferences.SelectionKey; Save();
             message.Text = "Installed loadout verified and activated.";
@@ -1220,9 +1224,9 @@ public sealed class HellForgeForm : Form
                 message.Text = "Complete Sync Inventory in HellForge, then return here to import your account.";
                 return;
             }
-            await HellForgeAccountSync.RunAsync(client.Root, new Progress<string>(text =>
+            await HellForgeAccountSync.RunTrackedAsync(client.Root, new Progress<HellForgeAccountSync.Update>(update =>
             {
-                if (!IsDisposed && working) message.Text = text;
+                if (!IsDisposed && working) message.Text = update.Detail;
             }), WorkToken);
         }
         message.Text = "Importing your HD2 account with a local backup…";

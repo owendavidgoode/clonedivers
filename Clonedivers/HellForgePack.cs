@@ -844,11 +844,13 @@ public static class HellForgePack
     {
         await VerifyMetadataAsync(folder, expected, ct);
         var total = expected.Files.Sum(f => f.Size);
-        if (verifyCachePath != null && (TryMatchVerifiedLayout(folder, expected, verifyCachePath) ||
+        var cached = verifyCachePath != null && TryMatchVerifiedLayout(folder, expected, verifyCachePath);
+        if (cached || verifyCachePath != null &&
             Path.GetFileName(verifyCachePath) == $"verify-cache-{PackId(expected.Mode)}.json" &&
-            TryMatchVerifiedLayout(folder, expected, Path.Combine(Path.GetDirectoryName(verifyCachePath)!, "verify-cache.json"))))
+            TryMatchVerifiedLayout(folder, expected, Path.Combine(Path.GetDirectoryName(verifyCachePath)!, "verify-cache.json")))
         {
             await VerifyFolderMetadataAsync(folder, expected, ct);
+            if (!cached) SaveVerifiedLayout(folder, expected, verifyCachePath!);
             bytes?.Report((total, total));
             return true;
         }

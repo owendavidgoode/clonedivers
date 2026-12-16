@@ -347,7 +347,7 @@ internal static class StorageTests
         check(probePlan.Local.ContainsKey(restoredOnly.File.Sha256) && probePlan.Missing.Select(m => m.Sha256).SequenceEqual([unknownOnly.File.Sha256]),
             "PlanAsync reuses previous-pack from restored backups and excludes incomplete or outcome-unknown backups");
     }
-    static bool TryCreateJunction(string link, string target)
+    internal static bool TryCreateJunction(string link, string target)
     {
         if (!OperatingSystem.IsWindows()) return false;
         var script = "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path '" + link.Replace("'", "''") + "' -Target '" + target.Replace("'", "''") + "' | Out-Null";

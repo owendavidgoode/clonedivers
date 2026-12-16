@@ -1332,12 +1332,13 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         Path.Combine(CacheRoot, $"verify-cache-{HellForgePack.PackId(selection.Mode)}.json");
 
     public async Task PrepareRegularAsync(CancellationToken ct = default) =>
-        await ConfigureInstalledAsync(null, ct);
+        await ConfigureInstalledAsync(null, ct, null);
 
-    public Task<bool> ActivateInstalledPackAsync(HellForgePack.Selection selection, CancellationToken ct = default) =>
-        ConfigureInstalledAsync(selection, ct);
+    public Task<bool> ActivateInstalledPackAsync(HellForgePack.Selection selection, CancellationToken ct = default,
+        IProgress<(long Done, long Total)>? bytes = null) => ConfigureInstalledAsync(selection, ct, bytes);
 
-    async Task<bool> ConfigureInstalledAsync(HellForgePack.Selection? selection, CancellationToken ct)
+    async Task<bool> ConfigureInstalledAsync(HellForgePack.Selection? selection, CancellationToken ct,
+        IProgress<(long Done, long Total)>? bytes)
     {
         await RequireIdleAsync(ct);
         using var operation = LockPackChange();
@@ -1354,7 +1355,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             ValidateModFolder(installed.Folder);
             try
             {
-                await HellForgePack.VerifyForLaunchAsync(installed.Folder, selection, VerifyCachePath(selection), ct: ct);
+                await HellForgePack.VerifyForLaunchAsync(installed.Folder, selection, VerifyCachePath(selection), bytes, ct);
             }
             catch (Exception e) when (e is InvalidDataException or FileNotFoundException or DirectoryNotFoundException or JsonException or KeyNotFoundException)
             {
@@ -1406,6 +1407,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 PrunePackStorage(backup, before);
             }
             catch (Exception recoveryError) { throw new IOException("Mode switch failed and recovery needs attention. Backup: " + backup, new AggregateException(error, recoveryError)); }
+            if (error is OperationCanceledException) throw;
             throw new IOException("Mode switch did not finish. The previous appearance selection was restored through HellForge. Backup: " + backup, error);
         }
     }

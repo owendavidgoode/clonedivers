@@ -181,9 +181,31 @@ internal static class ModeRollbackTests
             "changed options use the normal import without toggling mods");
         var prior = commands.Mods.ToArray();
         bool restored = false;
-        try { await client.ActivateInstalledPackAsync(empire); }
+        (long Done, long Total) verified = default;
+        var bytes = new SyncProgress<(long Done, long Total)>(p => verified = p);
+        try { await client.ActivateInstalledPackAsync(empire, bytes: bytes); }
         catch (IOException e) { restored = e.Message.Contains("restored"); }
+        check(verified == (file.Size, file.Size), "cold activation reports verification byte progress");
         check(restored && prior.SequenceEqual(commands.Mods) && !commands.SteamUdp, "activation failure restores switches and network settings");
+        var empireFolder = commands.Mods.Single(m => m.Id == HellForgePack.PackId(empire.Mode)).Folder;
+        var legacy = Path.Combine(client.CacheRoot, "verify-cache.json");
+        var current = client.VerifyCachePath(empire);
+        File.Move(current, legacy);
+        using (File.Open(Path.Combine(empireFolder, file.Name), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            check(await HellForgePack.VerifyForLaunchAsync(empireFolder, empire, current) && File.Exists(current),
+                "legacy verification hit persists the per-pack stamp without reading locked payload");
+            File.Delete(legacy);
+            check(await HellForgePack.VerifyForLaunchAsync(empireFolder, empire, current),
+                "per-pack verification remains warm after removing the legacy receipt");
+        }
+        using var cancel = new CancellationTokenSource();
+        commands.CancelSettings = cancel;
+        bool cancelled = false;
+        try { await client.ActivateInstalledPackAsync(empire, cancel.Token); }
+        catch (OperationCanceledException e) { cancelled = e.CancellationToken == cancel.Token; }
+        check(cancelled && prior.SequenceEqual(commands.Mods) && !commands.SteamUdp && client.InterruptedPackProblem() == null,
+            "activation cancellation propagates after restoring settings, order and switches");
         foreach (var selection in new[] { empire, clones, empire })
             check(await client.ActivateInstalledPackAsync(selection) &&
                 commands.Mods.Single(m => m.Id == HellForgePack.PackId(selection.Mode)).Enabled,
@@ -212,6 +234,7 @@ internal static class ModeRollbackTests
         internal readonly List<string[]> SettingsCalls = [];
         internal int Writes, Imports;
         bool failSettings = true;
+        internal CancellationTokenSource? CancelSettings;
 
         internal Commands(string root, string priorMode)
         {
@@ -272,6 +295,12 @@ internal static class ModeRollbackTests
                             case "--local-playfab": LocalBackend = args[i + 1] == "yes"; break;
                             case "--steam-udp": if (!IgnoreRestoreSteamUdp || failSettings) SteamUdp = args[i + 1] == "yes"; break;
                         }
+                    if (CancelSettings is { } cancel)
+                    {
+                        CancelSettings = null;
+                        cancel.Cancel();
+                        ct.ThrowIfCancellationRequested();
+                    }
                     if (failSettings)
                     {
                         failSettings = false;

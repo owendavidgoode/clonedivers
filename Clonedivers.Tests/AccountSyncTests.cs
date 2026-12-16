@@ -47,6 +47,27 @@ internal static class AccountSyncTests
             check(refused, "cleanup requires both successful exit and a clear capture probe");
         }
         HellForgeAccountSync.VerifyCleanup(0, null);
+        check(HellForgeAccountSync.CleanupTimeout == TimeSpan.FromSeconds(90) &&
+            HellForgeAccountSync.CaptureTimeout == TimeSpan.FromSeconds(390), "cleanup and five-minute capture have bounded grace periods");
+        bool timedOut = false;
+        try { await HellForgeAccountSync.WaitForProxyAsync(() => false, TimeSpan.Zero); }
+        catch (TimeoutException e) { timedOut = e.Message.Contains("cleanup"); }
+        check(timedOut, "a hung elevated proxy times out with cleanup guidance");
+        await HellForgeAccountSync.WaitForProxyAsync(() => true, TimeSpan.Zero);
+        int ticks = 0;
+        Task Tick(int ms, CancellationToken ct)
+        {
+            if (ms != 250) throw new InvalidOperationException("Bad cleanup poll interval");
+            ticks++;
+            return Task.CompletedTask;
+        }
+        await HellForgeAccountSync.WaitForTeardownAsync(() => ticks < 3, () => ticks < 5 ? "pending" : null, default, Tick);
+        check(ticks == 5, "successful capture waits for both HD2 exit and networking cleanup");
+        ticks = 0;
+        bool blocked = false;
+        try { await HellForgeAccountSync.WaitForTeardownAsync(() => false, () => "pending", default, Tick); }
+        catch (IOException) { blocked = true; }
+        check(blocked && ticks == 60, "a persistent cleanup block still prevents promotion after fifteen seconds");
         var running = AccountSyncTracker.Evaluate(false, "Account sync is still running. Let HellForge finish capture cleanup.",
             false, true, false, false, true, true);
         var pending = AccountSyncTracker.Evaluate(false, "Account sync cleanup is pending.", false, false, false, false, false, true);
@@ -66,7 +87,9 @@ internal static class AccountSyncTests
             check(live.Steps[i].Active && live.Steps.Count(step => step.Active) == 1 && live.Steps.Count(step => step.Completed) == i,
                 $"live sync phase {i + 1} supersedes stale imported state");
         }
-        var root = Path.Combine(area, "direct-account-sync");
+        var root = Path.Combine(area, "direct-account-sync-" + Guid.NewGuid().ToString("N"));
+        CheckProxy(root, check);
+        CheckPruning(root, check);
         check(HellForgeWarbonds.IsManagerForRoot(root, Path.Combine(root, "HellForge.exe")) &&
             HellForgeWarbonds.IsManagerForRoot(root, Path.Combine(root, "app", "HellForge.Launcher.exe")) &&
             !HellForgeWarbonds.IsManagerForRoot(root, Path.Combine(root + "-other", "HellForge.exe")) &&
@@ -120,7 +143,20 @@ internal static class AccountSyncTests
         check(failedWrite && checkedSibling && files.All(f => File.ReadAllText(Path.Combine(target, f)) == "previous:" + f),
             "promotion failure after partial writes restores the complete previous snapshot");
         Directory.Delete(Path.Combine(target, "snapshot.json.sync-tmp"));
-        // Keep the first attempt's backup as evidence; use a fresh capture for the successful retry.
+        var id = Guid.NewGuid().ToString("N");
+        var locked = Directory.CreateDirectory(Path.Combine(snapshots, "clonedivers-sync-" + id));
+        foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(locked.FullName, file));
+        var recovery = Path.Combine(snapshots, "clonedivers-restore-" + id);
+        bool warned = false;
+        using (File.Open(Path.Combine(target, "seal.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            try { await HellForgeAccountSync.PromoteAsync(root, locked.FullName, Verify, default); }
+            catch (IOException e) { warned = e.Message.Contains(recovery); }
+        }
+        HellForgeAccountSync.CleanAttempts(snapshots, Path.Combine(root, "logs"), locked.Name, 0);
+        check(warned && !Directory.Exists(locked.FullName) &&
+            files.All(f => File.ReadAllText(Path.Combine(recovery, f)) == "previous:" + f),
+            "failed rollback keeps the previous snapshot outside disposable staging and reports its path");
         var next = Path.Combine(snapshots, "clonedivers-sync-next"); Directory.CreateDirectory(next);
         foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(next, file));
         await HellForgeAccountSync.PromoteAsync(root, next, (_, _, _) => Task.CompletedTask, default);
@@ -145,5 +181,71 @@ internal static class AccountSyncTests
         check(partial, "inventory-only capture cannot replace a complete account snapshot");
         var ui = AccountSyncTracker.Evaluate(false, null, false, false, false, false, false, directSync: true);
         check(ui.PrimaryActionLabel == "SYNC HD2 ACCOUNT", "Windows setup offers direct sync instead of sending the player through HellForge menus");
+    }
+
+    static void CheckProxy(string root, Action<bool, string> check)
+    {
+        var capture = Directory.CreateDirectory(Path.Combine(root, "app", "capture")).FullName;
+        check(!HellForgeAccountSync.Available(root), "only an absent proxy selects the manager fallback");
+        foreach (var file in new[] { "HellForge.CaptureProxy.exe", "HellForge.CaptureProxy.dll", "HellForge.CaptureProxy.deps.json",
+            "HellForge.CaptureProxy.runtimeconfig.json", "hostfxr.dll", "hostpolicy.dll", "coreclr.dll" })
+            File.WriteAllText(Path.Combine(capture, file), "fixture");
+        bool Refused(string path, string reason)
+        {
+            var handles = new List<FileStream>();
+            try { HellForgeAccountSync.VerifyProxy(path, handles); return false; }
+            catch (InvalidDataException e) { return e.Message.Contains(reason); }
+            finally { foreach (var file in handles) file.Dispose(); }
+        }
+        check(HellForgeAccountSync.Available(root) && Refused(root, "Repair HellForge"),
+            "proxy lookalikes fail integrity verification instead of falling back or elevating");
+        var alias = root + "-link";
+        var entry = Path.Combine(capture, "extra");
+        var target = Directory.CreateDirectory(Path.Combine(root, "outside")).FullName;
+        try
+        {
+            check(StorageTests.TryCreateJunction(alias, root) && Refused(alias, "linked"), "proxy rejects a linked ancestor");
+            check(StorageTests.TryCreateJunction(entry, target) && Refused(root, "linked"), "proxy rejects linked capture entries");
+        }
+        finally
+        {
+            if (Directory.Exists(entry)) Directory.Delete(entry);
+            if (Directory.Exists(alias)) Directory.Delete(alias);
+        }
+    }
+
+    static void CheckPruning(string root, Action<bool, string> check)
+    {
+        var snapshots = Path.Combine(root, "account-snapshot");
+        var logs = Path.Combine(root, "logs");
+        string Create(int hours)
+        {
+            var name = "clonedivers-sync-" + Guid.NewGuid().ToString("N");
+            foreach (var parent in new[] { snapshots, logs })
+            {
+                var dir = Directory.CreateDirectory(Path.Combine(parent, name));
+                File.WriteAllText(Path.Combine(dir.FullName, "data"), "fixture");
+                dir.LastWriteTimeUtc = DateTime.UtcNow.AddHours(-hours);
+            }
+            return name;
+        }
+        foreach (int? code in new int?[] { null, 0, 7 })
+        {
+            var name = Create(0);
+            HellForgeAccountSync.CleanAttempts(snapshots, logs, name, code);
+            check(!Directory.Exists(Path.Combine(snapshots, name)) && Directory.Exists(Path.Combine(logs, name)) == (code == 7),
+                "snapshot staging is removed and only nonzero exits keep evidence: " + (code?.ToString() ?? "UAC cancelled"));
+        }
+        var stale = Create(25);
+        var unrelated = Directory.CreateDirectory(Path.Combine(snapshots, "clonedivers-sync-not-a-guid"));
+        HellForgeAccountSync.CleanAttempts(snapshots, logs, Create(0), 0);
+        check(!Directory.Exists(Path.Combine(snapshots, stale)) && !Directory.Exists(Path.Combine(logs, stale)) && unrelated.Exists,
+            "24-hour cleanup preserves unrelated folders");
+        var oldest = Create(6);
+        Create(5); Create(4); Create(3);
+        HellForgeAccountSync.CleanAttempts(snapshots, logs, Create(0), 0);
+        check(Directory.GetDirectories(snapshots).Length == 4 && Directory.GetDirectories(logs).Length == 3 &&
+            !Directory.Exists(Path.Combine(snapshots, oldest)) && !Directory.Exists(Path.Combine(logs, oldest)),
+            "pruning keeps at most three recent sync directories in each parent");
     }
 }

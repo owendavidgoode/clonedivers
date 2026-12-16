@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 using System.Text.Json;
 
 namespace Clonedivers;
@@ -12,10 +13,13 @@ public static class HellForgeAccountSync
 {
     static readonly string[] SnapshotFiles = ["real-inventory.json", "progression.json", "seal.json", "snapshot.json"];
 
-    static readonly AccountSyncRequests Requests = new();
-
     internal sealed record Update(AccountSyncPhase Phase, string Detail);
     const int TimeoutMinutes = 5;
+    internal static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(90);
+    internal static readonly TimeSpan CaptureTimeout = TimeSpan.FromMinutes(TimeoutMinutes) + CleanupTimeout;
+    // v0.5.0-beta Windows self-contained app/capture, including the apphost, deps,
+    // runtimeconfig, managed assemblies, hostfxr, hostpolicy and coreclr (191 files).
+    const string CaptureManifestSha256 = "BA55822A48032F73E5C2BC40431B4EC5EDE87552B8A7B0832BCA5E4E18C9C740";
 
     internal static string ProxyPath(string root)
     {
@@ -45,21 +49,21 @@ public static class HellForgeAccountSync
         ArgumentList = { "--cleanup" }
     };
 
-    public static async Task CleanupAsync(string root, CancellationToken ct)
+    public static Task CleanupAsync(string root, CancellationToken ct) => Task.Run(async () =>
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         ct.ThrowIfCancellationRequested();
         root = HellForgeCommands.ValidateRoot(root);
         var proxy = ProxyPath(root);
-        var status = await new HellForgeClient(root).StatusAsync(ct);
+        var status = await new HellForgeClient(root, HellForgeForm.CreateCommands(root)).StatusAsync(ct);
         using var lease = new HellForgeAccount(root).Lease();
         if (status.Running || Game.IsRunning() || HellForgeAccount.SessionShimsActive(root) ||
             !AccountSyncTracker.CleanupPending(HellForgeAccount.CaptureBlock()))
             throw new InvalidOperationException("Cleanup requires an idle game and an interrupted capture.");
-        using var process = await StartElevatedAsync(CleanupStartInfo(proxy), ct);
-        await process.WaitForExitAsync(CancellationToken.None);
+        using var process = StartElevated(root, CleanupStartInfo(proxy), ct);
+        await WaitForProxyAsync(() => process.HasExited, CleanupTimeout);
         VerifyCleanup(process.ExitCode, HellForgeAccount.CaptureBlock());
-    }
+    }, ct);
 
     internal static void VerifyCleanup(int exitCode, string? block)
     {
@@ -67,25 +71,56 @@ public static class HellForgeAccountSync
             throw new IOException($"Networking cleanup could not be confirmed (code {exitCode}). Retry cleanup before launching.");
     }
 
-    static async Task<Process> StartElevatedAsync(ProcessStartInfo start, CancellationToken ct)
+    internal static void VerifyProxy(string root, List<FileStream> handles)
     {
-        try { return await Task.Run(() => Process.Start(start) ?? throw new IOException("The official capture did not start."), ct); }
-        catch (Win32Exception e) when (e.NativeErrorCode == 1223)
-        { throw new InvalidOperationException("Administrator access was cancelled. Click again to retry.", e); }
+        var folder = Path.GetDirectoryName(ProxyPath(root))!;
+        var manifest = new StringBuilder();
+        foreach (var path in Directory.EnumerateFileSystemEntries(folder).Order(StringComparer.Ordinal))
+        {
+            FileSafety.RejectLink(path);
+            if (Directory.Exists(path)) throw new InvalidDataException("Unexpected capture folder. Repair HellForge before syncing.");
+            var stream = File.OpenRead(path);
+            handles.Add(stream); // Deny writes and replacement through the elevation prompt.
+            manifest.Append(Path.GetFileName(path)).Append(' ').Append(Convert.ToHexString(SHA256.HashData(stream))).Append('\n');
+        }
+        if (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.ToString()))) != CaptureManifestSha256)
+            throw new InvalidDataException("The account capture files do not match HellForge 0.5.0-beta. Repair HellForge before syncing.");
     }
 
-    public static Task RunAsync(string root, IProgress<string>? progress = null, CancellationToken ct = default) =>
-        RunTrackedAsync(root, new SyncProgress<Update>(update => progress?.Report(update.Detail)), ct);
+    static Process StartElevated(string root, ProcessStartInfo start, CancellationToken ct)
+    {
+        var handles = new List<FileStream>();
+        try
+        {
+            VerifyProxy(root, handles);
+            start.FileName = ProxyPath(root);
+            ct.ThrowIfCancellationRequested();
+            return Process.Start(start) ?? throw new IOException("The official capture did not start.");
+        }
+        catch (Win32Exception e) when (e.NativeErrorCode == 1223)
+        { throw new InvalidOperationException("Administrator access was cancelled. Click again to retry.", e); }
+        finally { foreach (var handle in handles) handle.Dispose(); }
+    }
 
-    internal static async Task RunTrackedAsync(string root, IProgress<Update> progress, CancellationToken ct)
+    internal static async Task WaitForProxyAsync(Func<bool> exited, TimeSpan timeout, Action<TimeSpan>? poll = null)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!exited())
+        {
+            if (clock.Elapsed >= timeout)
+                throw new TimeoutException("HellForge account sync timed out. Let the proxy finish, then check sync cleanup before retrying.");
+            poll?.Invoke(clock.Elapsed);
+            await Task.Delay(500);
+        }
+    }
+
+    internal static Task RunTrackedAsync(string root, IProgress<Update> progress, CancellationToken ct) => Task.Run(async () =>
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Use the native HellForge account sync on this platform.");
         ct.ThrowIfCancellationRequested();
         root = HellForgeCommands.ValidateRoot(root);
-        var account = ActiveAccount();
-        var scope = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)).ToUpperInvariant() + "\n" + account.ToString(CultureInfo.InvariantCulture);
-        await Requests.RunAsync(scope, token => CaptureAsync(root, account, progress, token), ct);
-    }
+        await CaptureAsync(root, ActiveAccount(), progress, ct);
+    }, ct);
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     static int ActiveAccount()
@@ -98,73 +133,111 @@ public static class HellForgeAccountSync
     static async Task CaptureAsync(string root, int id, IProgress<Update> progress, CancellationToken ct)
     {
         var proxy = ProxyPath(root);
-        await HellForgeWarbonds.CloseIdleManagerAsync(root, new HellForgeCommands(root), ct);
+        var status = await new HellForgeClient(root, HellForgeForm.CreateCommands(root)).StatusAsync(ct);
+        if (status.Running) throw new InvalidOperationException("Finish the running Forge session before syncing.");
+        if (status.RecoveryProblem != null || HellForgeSetup.UpgradeProblem(root) != null)
+            throw new InvalidOperationException("Recover your interrupted pack change before syncing your account.");
+        if (!HellForgeForm.SteamReadyCheck()) throw new InvalidOperationException("Sign in to Steam before syncing your account.");
+        if (!File.Exists(proxy)) throw new FileNotFoundException("The installed HellForge account capture is missing. Repair HellForge first.", proxy);
+        using var lease = new HellForgeAccount(root).Lease();
+        await HellForgeWarbonds.CloseIdleManagerAsync(root, status, ct);
         if (Game.IsRunning() || HellForgeWarbonds.ManagerWindowOpen() || HellForgeAccount.SessionShimsActive(root))
             throw new InvalidOperationException("Close HD2 and HellForge before syncing your account.");
         if (HellForgeAccount.CaptureBlock() is { } block) throw new InvalidOperationException(block);
-        var status = await new HellForgeClient(root).StatusAsync(ct);
-        if (status.Running) throw new InvalidOperationException("Finish the running Forge session before syncing.");
-        if (!HellForgeForm.SteamReadyCheck()) throw new InvalidOperationException("Sign in to Steam before syncing your account.");
         if (ActiveAccount() != id) throw new InvalidOperationException("The active Steam account changed. Start sync again.");
         ulong steamAccount = 76561197960265728UL + unchecked((uint)id);
-        if (!File.Exists(proxy)) throw new FileNotFoundException("The installed HellForge account capture is missing. Repair HellForge first.", proxy);
-        var name = "clonedivers-sync-" + Guid.NewGuid().ToString("N");
+        var name = StagePrefix + Guid.NewGuid().ToString("N");
         var snapshots = FileSafety.Child(root, "account-snapshot");
+        var logs = FileSafety.Child(root, "logs");
         var stage = FileSafety.Child(snapshots, name);
-        var evidence = FileSafety.Child(FileSafety.Child(root, "logs"), name);
-        Directory.CreateDirectory(stage);
-        Directory.CreateDirectory(evidence);
-        using var lease = new HellForgeAccount(root).Lease();
-        ct.ThrowIfCancellationRequested();
-        using var identity = WindowsIdentity.GetCurrent();
-        var start = CaptureStartInfo(proxy, stage, evidence, FileSafety.Child(snapshots, "seal.key"), steamAccount,
-            identity.User?.Value);
-        progress.Report(new(AccountSyncPhase.OpenHellForge, "Approve the Windows administrator prompt to sync your HD2 account."));
-        using (var process = await StartElevatedAsync(start, ct))
+        var evidence = FileSafety.Child(logs, name);
+        int? exitCode = null;
+        try
         {
-            var elapsed = Stopwatch.StartNew();
+            Directory.CreateDirectory(stage);
+            Directory.CreateDirectory(evidence);
+            using var identity = WindowsIdentity.GetCurrent();
+            var start = CaptureStartInfo(proxy, stage, evidence, FileSafety.Child(snapshots, "seal.key"), steamAccount,
+                identity.User?.Value);
+            progress.Report(new(AccountSyncPhase.OpenHellForge, "Approve the Windows administrator prompt to sync your HD2 account."));
+            using var process = StartElevated(root, start, ct);
             bool opened = false, seenGame = false;
             Exception? launchError = null;
-            // Never abandon an elevated proxy. Its own timeout owns teardown even if Steam fails.
-            try
+            // Cancellation stops the Steam handoff, but the proxy still needs time to restore networking.
+            await WaitForProxyAsync(() => process.HasExited, CaptureTimeout, elapsed =>
             {
-                while (!process.HasExited)
+                if (!opened && launchError == null && !ct.IsCancellationRequested && IsListening(evidence, process.Id))
                 {
                     try
                     {
-                        if (!opened && launchError == null && !ct.IsCancellationRequested && IsListening(evidence, process.Id))
-                        {
-                            Process.Start(new ProcessStartInfo("steam://rungameid/" + GameLocator.SteamAppId) { UseShellExecute = true })?.Dispose();
-                            opened = true;
-                        }
-                        var running = Game.IsRunning();
-                        seenGame |= running;
-                        progress.Report(WaitingUpdate(elapsed.Elapsed, running, seenGame, launchError != null || ct.IsCancellationRequested));
+                        Process.Start(new ProcessStartInfo("steam://rungameid/" + GameLocator.SteamAppId) { UseShellExecute = true })?.Dispose();
+                        opened = true;
                     }
-                    catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException or InvalidDataException or UnauthorizedAccessException)
-                    {
-                        launchError = e;
-                        progress.Report(WaitingUpdate(elapsed.Elapsed, false, seenGame, true));
-                    }
-                    await Task.Delay(500);
+                    catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+                    { launchError = e; }
                 }
-            }
-            finally { await process.WaitForExitAsync(CancellationToken.None); }
+                var running = Game.IsRunning();
+                seenGame |= running;
+                progress.Report(WaitingUpdate(elapsed, running, seenGame, launchError != null || ct.IsCancellationRequested));
+            });
+            exitCode = process.ExitCode;
             progress.Report(new(AccountSyncPhase.WaitingForCleanup, "Checking that HD2 closed and networking was restored…"));
-            if (HellForgeAccount.CaptureBlock() != null)
+            if (exitCode == 0)
+                await WaitForTeardownAsync(Game.IsRunning, HellForgeAccount.CaptureBlock, ct);
+            else if (HellForgeAccount.CaptureBlock() != null)
                 throw new IOException("Capture cleanup is incomplete. Use Clean Up Sync before retrying.");
             ct.ThrowIfCancellationRequested();
             if (launchError != null) throw new IOException("Steam could not start HD2. Check Steam and retry sync.", launchError);
-            if (process.ExitCode != 0)
-                throw new IOException($"Account capture ended with code {process.ExitCode}. Retry Sync. Details in {evidence}");
+            if (exitCode != 0)
+                throw new IOException($"Account capture ended with code {exitCode}. Retry Sync. Details in {evidence}");
+            if (ActiveAccount() != id) throw new InvalidOperationException("The active Steam account changed during sync. Start sync again.");
+            progress.Report(new(AccountSyncPhase.VerifySeal, "Verifying your captured account with HellForge…"));
+            await PromoteAsync(root, stage, VerifyStagedAsync, CancellationToken.None);
+            progress.Report(new(AccountSyncPhase.ReadyToImport, "Importing your account and opening owned Warbonds…"));
         }
-        // capture-state.json is deliberately deleted at shutdown. Exit 0 plus the official backend verifier is authoritative.
-        if (Game.IsRunning() || HellForgeAccount.CaptureBlock() is not null)
-            throw new IOException("Account capture finished, but HD2 or capture cleanup is still active. Finish cleanup before importing.");
-        if (ActiveAccount() != id) throw new InvalidOperationException("The active Steam account changed during sync. Start sync again.");
-        progress.Report(new(AccountSyncPhase.VerifySeal, "Verifying your captured account with HellForge…"));
-        await PromoteAsync(root, stage, VerifyStagedAsync, CancellationToken.None);
-        progress.Report(new(AccountSyncPhase.ReadyToImport, "Importing your account and opening owned Warbonds…"));
+        finally { CleanAttempts(snapshots, logs, name, exitCode); }
+    }
+
+    internal static async Task WaitForTeardownAsync(Func<bool> running, Func<string?> block, CancellationToken ct,
+        Func<int, CancellationToken, Task>? delay = null)
+    {
+        delay ??= Task.Delay;
+        for (int attempt = 0; running() || block() != null; attempt++)
+        {
+            if (attempt >= 60)
+                throw new IOException("Account capture finished, but HD2 or capture cleanup is still active. Finish cleanup before importing.");
+            await delay(250, ct);
+        }
+    }
+
+    const string StagePrefix = "clonedivers-sync-";
+
+    internal static void CleanAttempts(string snapshots, string logs, string name, int? exitCode)
+    {
+        Prune(snapshots, keepCurrent: false);
+        Prune(logs, keepCurrent: exitCode is not null and not 0);
+
+        void Prune(string parent, bool keepCurrent)
+        {
+            try
+            {
+                foreach (var dir in Ancestors(parent)) FileSafety.RejectLink(dir);
+                var cutoff = DateTime.UtcNow.AddHours(-24);
+                var attempts = new DirectoryInfo(parent).EnumerateDirectories(StagePrefix + "*")
+                    .Where(d => d.Name.StartsWith(StagePrefix, StringComparison.Ordinal) &&
+                        Guid.TryParseExact(d.Name[StagePrefix.Length..], "N", out _) &&
+                        !d.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    .OrderByDescending(d => d.LastWriteTimeUtc).ToArray();
+                int retained = 0;
+                foreach (var dir in attempts)
+                {
+                    if ((dir.Name != name || keepCurrent) && dir.LastWriteTimeUtc >= cutoff && retained++ < 3) continue;
+                    try { Directory.Delete(FileSafety.Child(parent, dir.Name), recursive: true); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
+        }
     }
 
     internal static Update WaitingUpdate(TimeSpan elapsed, bool running, bool seenGame, bool failed)
@@ -202,7 +275,7 @@ public static class HellForgeAccountSync
     {
         var parent = FileSafety.Child(root, "account-snapshot");
         var name = Path.GetFileName(stage);
-        if (!name.StartsWith("clonedivers-sync-", StringComparison.Ordinal) ||
+        if (!name.StartsWith(StagePrefix, StringComparison.Ordinal) ||
             !string.Equals(Path.GetFullPath(stage), FileSafety.Child(parent, name), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The captured account must be staged inside this installation.");
         foreach (var dir in Ancestors(stage)) FileSafety.RejectLink(dir);
@@ -245,13 +318,24 @@ public static class HellForgeAccountSync
                 File.Move(temporary, FileSafety.Child(target, file), true);
             }
         }
-        catch
+        catch (Exception writeError)
         {
-            foreach (var file in SnapshotFiles)
+            try
             {
-                var old = FileSafety.Child(backup, file);
-                if (File.Exists(old)) File.Copy(old, FileSafety.Child(target, file), true);
-                else File.Delete(FileSafety.Child(target, file));
+                foreach (var file in SnapshotFiles)
+                {
+                    var old = FileSafety.Child(backup, file);
+                    if (File.Exists(old)) File.Copy(old, FileSafety.Child(target, file), true);
+                    else File.Delete(FileSafety.Child(target, file));
+                }
+            }
+            catch (Exception restoreError)
+            {
+                // Never prune the only rollback copy if restoring it failed.
+                var recovery = FileSafety.Child(parent, "clonedivers-restore-" + name[StagePrefix.Length..]);
+                Directory.Move(backup, recovery);
+                throw new IOException("Account snapshot restore needs attention. Backup: " + recovery,
+                    new AggregateException(writeError, restoreError));
             }
             throw;
         }

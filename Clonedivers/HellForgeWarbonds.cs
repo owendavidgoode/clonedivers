@@ -35,7 +35,10 @@ public sealed class HellForgeWarbonds
         try { return processes.Length != 0; }
         finally { foreach (var process in processes) process.Dispose(); }
     }
-    static bool ProcessesRunning()
+    static bool ProcessesRunning() => AnyBlockingProcess(WindowsProcessNames, BlocksLinuxProcess);
+    internal static bool ManagerWindowOpen() => AnyBlockingProcess(ManagerProcessNames, BlocksLinuxManager);
+
+    static bool AnyBlockingProcess(string[] names, Func<string, bool> blocksLinux)
     {
         if (OperatingSystem.IsLinux())
         {
@@ -43,35 +46,14 @@ public sealed class HellForgeWarbonds
             try
             {
                 foreach (var process in processes)
-                    try { if (process.Id != Environment.ProcessId && BlocksLinuxProcess(process.ProcessName)) return true; }
+                    try { if (process.Id != Environment.ProcessId && blocksLinux(process.ProcessName)) return true; }
                     catch (InvalidOperationException) { } // exited during enumeration
                     catch (System.ComponentModel.Win32Exception) { return true; } // an unreadable process cannot establish idle
                 return false;
             }
             finally { foreach (var process in processes) process.Dispose(); }
         }
-        foreach (var name in WindowsProcessNames)
-            if (AnyProcessNamed(name)) return true;
-        return false;
-    }
-    internal static bool ManagerWindowOpen()
-    {
-        if (OperatingSystem.IsLinux())
-        {
-            var processes = Process.GetProcesses();
-            try
-            {
-                foreach (var process in processes)
-                    try { if (process.Id != Environment.ProcessId && BlocksLinuxManager(process.ProcessName)) return true; }
-                    catch (InvalidOperationException) { }
-                    catch (System.ComponentModel.Win32Exception) { return true; }
-                return false;
-            }
-            finally { foreach (var process in processes) process.Dispose(); }
-        }
-        foreach (var name in ManagerProcessNames)
-            if (AnyProcessNamed(name)) return true;
-        return false;
+        return names.Any(AnyProcessNamed);
     }
     internal static bool IsManagerForRoot(string root, string? executable) =>
         executable != null && ManagerProcessNames.Any(name =>
@@ -79,9 +61,10 @@ public sealed class HellForgeWarbonds
         Path.GetFullPath(executable).StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) +
             Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
-    internal static async Task CloseIdleManagerAsync(string root, IHellForgeCommands commands, CancellationToken ct)
+    internal static async Task CloseIdleManagerAsync(string root, HellForgeStatus status, CancellationToken ct)
     {
-        if (!OperatingSystem.IsWindows() || !ManagerWindowOpen()) return;
+        if (!OperatingSystem.IsWindows() || status.Running ||
+            !string.Equals(status.Root, root, PlatformPaths.Comparison) || !ManagerWindowOpen()) return;
         foreach (var name in ManagerProcessNames)
         {
             var processes = Process.GetProcessesByName(name);
@@ -90,11 +73,8 @@ public sealed class HellForgeWarbonds
                 foreach (var process in processes)
                 {
                     if (process.Id == Environment.ProcessId) continue;
-                    var status = await commands.RunAsync(["status"], ct);
-                    if (!string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(status.GetProperty("install").GetString()!)),
-                            root, PlatformPaths.Comparison) ||
-                        status.GetProperty("session").GetProperty("running").ValueKind != JsonValueKind.False ||
-                        Game.IsRunning() || HellForgeAccount.SessionShimsActive(root) || HellForgeAccount.CaptureBlock() != null) return;
+                    ct.ThrowIfCancellationRequested();
+                    if (Game.IsRunning() || HellForgeAccount.SessionShimsActive(root) || HellForgeAccount.CaptureBlock() != null) return;
                     try
                     {
                         if (!IsManagerForRoot(root, process.MainModule?.FileName) || Game.IsRunning() || !process.CloseMainWindow()) continue;
@@ -158,7 +138,6 @@ public sealed class HellForgeWarbonds
 
     public async Task<int> OpenAsync(CancellationToken ct = default)
     {
-        if (processesRunning == ProcessesRunning) await CloseIdleManagerAsync(root, commands, ct);
         await RequireIdleAsync(ct);
         using var operation = account.Lease(); // excludes this launcher's imports, reviews and launches
         var template = WarbondTemplate();
