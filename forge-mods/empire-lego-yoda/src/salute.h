@@ -107,7 +107,7 @@ static int OutfitCurrent(const Snapshot* s)
         !memcmp(now.applied, s->applied, sizeof now.applied) && ClothesUnchanged(s);
 }
 
-static void Exchange(HfMod* mod, Greeting* pair, const Actor* a, const Actor* b, uint64_t ms)
+static int Exchange(Greeting* pair, const Actor* a, const Actor* b, uint64_t ms)
 {
     const Actor* now[] = {a, b};
     uint64_t delta = ms - pair->sampled;
@@ -137,17 +137,15 @@ static void Exchange(HfMod* mod, Greeting* pair, const Actor* a, const Actor* b,
             left->edge = right->edge = 0;
             pair->consumed = 0;
         }
-        return;
+        return 0;
     }
     if (!(left->held && right->held) &&
-        !(left->edge && right->edge && ms - left->edge <= 3000 && ms - right->edge <= 3000)) return;
+        !(left->edge && right->edge && ms - left->edge <= 3000 && ms - right->edge <= 3000)) return 0;
     pair->consumed = 1;
     if ((pair->fired && ms - pair->fired < 8000) || !OutfitCurrent(&a->id) ||
-        !OutfitCurrent(&b->id)) return;
+        !OutfitCurrent(&b->id)) return 0;
     pair->fired = ms;
-    int played = play((LPCWSTR)saluteAudio, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOSTOP);
-    hf->log(mod, "salute attempt avatars=%u,%u result=%s", a->id.avatar, b->id.avatar,
-            played ? "started" : "refused");
+    return 1;
 }
 
 static void PollSalute(HfMod* mod, uint32_t state, uint64_t ms)
@@ -155,7 +153,7 @@ static void PollSalute(HfMod* mod, uint32_t state, uint64_t ms)
     Actor actors[YODA_SLOTS] = {0};
     int valid[YODA_SLOTS] = {0}, local = -1;
     uintptr_t players = (uintptr_t)hf_global_PlayerManager(mod), user = (uintptr_t)hf_global_LocalUser(mod);
-    uint32_t count;
+    uint32_t count, reply = 0;
     uint64_t peer;
     if (!saluteAudio || ms < healUntil || (state != HF_STATE_SHIP && state != HF_STATE_MISSION) ||
         !Read(players + 0x84, &count, 4) || count < 2 || count > YODA_SLOTS ||
@@ -195,10 +193,17 @@ static void PollSalute(HfMod* mod, uint32_t state, uint64_t ms)
         if (!pair) continue;
         if (pair->local != peer || pair->other != partner)
             *pair = (Greeting){.local = peer, .other = partner};
-        Exchange(mod, pair, &actors[local], &actors[i], ms);
+        if (Exchange(pair, &actors[local], &actors[i], ms)) reply = actors[i].id.avatar;
     }
     for (unsigned k = 0; k < 8; ++k)
         if (greetings[k].sampled != ms) greetings[k].sampled = 0;
+    /* Advance every pair before submitting one shared local cue. */
+    if (reply)
+    {
+        int played = play((LPCWSTR)saluteAudio, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOSTOP);
+        hf->log(mod, "salute attempt avatars=%u,%u result=%s", actors[local].id.avatar, reply,
+                played ? "started" : "refused");
+    }
     return;
 invalid:
     ResetSaluteTracker();

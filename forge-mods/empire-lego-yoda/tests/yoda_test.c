@@ -272,8 +272,8 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
     Put64(fakeInv, 0x50, (uintptr_t)invRecords);
 
     unsigned char partnerDesc[24] = {0}, otherHealth[24] = {0}, secondUnit[0x200];
-    unsigned char records[2][0x1B8] = {0};
-    uintptr_t descriptors[] = {(uintptr_t)healthDesc, (uintptr_t)otherHealth};
+    unsigned char records[4][0x1B8] = {0}, extraHealth[2][24] = {0}, extraDesc[2][24] = {0};
+    uintptr_t descriptors[4] = {(uintptr_t)healthDesc, (uintptr_t)otherHealth};
     float partner[SALUTE_AVATAR_NODES][16];
     Put32(partnerDesc, 8, 101);
     Put32(otherHealth, 8, 211);
@@ -310,6 +310,63 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
     CHECK(!calls);
     if (empireReady)
     {
+        /* Each client hears its own exchanges. Three peers facing the same
+         * local player must consume three pairs with only one audio attempt. */
+        for (unsigned i = 2; i < 4; ++i)
+        {
+            Put32(extraDesc[i-2], 8, 100+i);
+            Put32(extraHealth[i-2], 8, 210+i);
+            descriptors[i] = (uintptr_t)extraHealth[i-2];
+            Put64(players, 0x2C8+i*0x38, 42+i);
+            Put32(players, 0x2E0+i*0x38, 3);
+            Put32(players, 0x3A8+i*0x20, 200+i);
+            Put64(players, 0xE8+i*8, (uintptr_t)extraDesc[i-2]);
+            Put64(manager, 0x948+i*8, (uintptr_t)extraDesc[i-2]);
+            Put32(manager, 0x96C+i*0x44+12, armor);
+            mapEntries[i*2] = 100+i; mapEntries[i*2+1] = i;
+            emBuckets[4+i*2] = invBuckets[4+i*2] = 210+i;
+            emBuckets[5+i*2] = 3+i; invBuckets[5+i*2] = i;
+            uintptr_t row = descAt + 24*i;
+            memcpy((void*)row, (void*)descAt, 24);
+            Put32((void*)row, 8, 210+i); Put32((void*)row, 12, unitHandle+i);
+            Put32((void*)row, 16, 200+i);
+            umSlots[2+i] = (uintptr_t)secondUnit; umGens[2+i] = unitGen;
+            Put32(players, 0x84, i+1); Put32(health, 0x1020, i+1); Put32(manager, 0x8E8, i+1);
+            memset(greetings, 0, sizeof greetings);
+            saluteCalls = 0;
+            for (int t = 0; t < 10; ++t) { clockMs += 100; Observe(); }
+            unsigned consumed = 0;
+            for (unsigned k = 0; k < 8; ++k) consumed += greetings[k].consumed;
+            CHECK(consumed == i);
+            CHECK(saluteCalls == 1);
+        }
+        Put32(players, 0x84, 2); Put32(health, 0x1020, 2); Put32(manager, 0x8E8, 2);
+        /* Interrupt a real pending reply for one sample, then reuse the
+         * same IDs and outfit. A reply must not complete the old exchange. */
+        for (int gap = 0; gap < 5; ++gap)
+        {
+            memset(greetings, 0, sizeof greetings);
+            SetBindPose(worldPoses);
+            for (int t = 0; t < 6; ++t) { clockMs += 100; Observe(); }
+            partner[AV_NODE_R_HAND][14] = 0.92f;
+            if (gap == 0) Put32(players, 0x84, 1);
+            if (gap == 1) Put32(records[1], 0x19C, 2);
+            if (gap == 2) Put64((void*)descAt, 24, 123);
+            if (gap == 3) Put32(manager, 0x9B0 + 12, 123);
+            if (gap == 4)
+            {
+                HfStateEvent leave = {.from=HF_STATE_MISSION, .to=HF_STATE_SHIP};
+                State(&mod, &leave, NULL);
+            }
+            clockMs += 100; Observe();
+            Put32(players, 0x84, 2); Put32(records[1], 0x19C, 0);
+            Put64((void*)descAt, 24, SALUTE_AVATAR_RESOURCE);
+            Put32(manager, 0x9B0 + 12, armor);
+            SetSuperEarthSalutePose(worldPoses);
+            for (int t = 0; t < 7; ++t) { clockMs += 100; Observe(); }
+            CHECK(saluteCalls == 1);
+            partner[AV_NODE_R_HAND][14] = 1.71f;
+        }
         enum { SINGLE, STIM, AIM, RELOAD, HUG, THROW, SPRINT, FAST_HAND, AWAY, TOO_FAR,
                DEAD, DOWN, UNKNOWN, WRONG_LOCAL, ALIAS, BAD_UNIT, HEAL, WRONG_STATE, LATE, CASES };
         for (int test = 0; test < CASES; ++test)
