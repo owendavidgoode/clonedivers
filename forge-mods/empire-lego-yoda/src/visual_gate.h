@@ -104,11 +104,59 @@ static int PatchName(const wchar_t* name, unsigned* index)
     return 1;
 }
 
+typedef struct BindingSet { const Visual* bindings; Proof* results; size_t count; int ok; } BindingSet;
+
+static void MatchRow(BindingSet* set, const ArchiveRow* row, const wchar_t* path, const wchar_t* name, unsigned index)
+{
+    for (size_t v = 0; v < set->count && set->ok; v++)
+        if (set->bindings[v].unit && row->q[0] == set->bindings[v].unit)
+        {
+            Proof* p = &set->results[v];
+            const wchar_t* prior = wcsrchr(p->path, L'\\');
+            /* Across families there is no reviewed load-order rule: refuse ambiguity. */
+            if (p->found && (!prior || wcsncmp(prior + 1, name, 16) || p->index == index)) set->ok = 0;
+            else if (!p->found || index > p->index)
+            { wcscpy(p->path, path); p->row = *row; p->index = index; p->found = 1; }
+        }
+}
+
+static int Qualify(const BindingSet* set)
+{
+    int qualified = 0;
+    if (!set->ok) memset(set->results, 0, set->count * sizeof *set->results);
+    else for (size_t v = 0; v < set->count; v++)
+    {
+        Proof* p = &set->results[v];
+        p->valid = p->found && p->row.d[1] == 0 && (
+            MatchesPair(p, set->bindings[v].mainHash, set->bindings[v].gpuHash) ||
+            MatchesPair(p, set->bindings[v].altMainHash, set->bindings[v].altGpuHash));
+        qualified += p->valid;
+    }
+    return qualified;
+}
+
+/* REPORT-r45 torso75, both shared Storm chest resources from the r58 Empire export.
+ * Only B-01 brawny has independent kit evidence here. Never extend the death list. */
+static const Visual stormChests[] = {
+    {0x61B31723u, 0, 0x18902007139A6060ull,
+     "5715349a7fb451acaf2ae38e54afdba5da0bd5c71c103bd5434a614ff167a7ab",
+     "e4b05eea53df5c0b1b15d5351f9e2858494bfc866d252f0d4e02dc488e850c2a", NULL, NULL},
+    {0x61B31723u, 0, 0x2D9CE590011788ACull,
+     "8801712132f38077de686aeee903dfd90beab9aded09c5683a9ab2b1d087606c",
+     "e4b05eea53df5c0b1b15d5351f9e2858494bfc866d252f0d4e02dc488e850c2a", NULL, NULL}
+};
+static Proof chestProofs[2];
+
+/* One directory pass and one row-table read per archive cover the death registry
+ * and both Storm chests. An ambiguous chest never disables the death registry.
+ * Returns the qualified death bindings. */
 static int ScanVisuals(const wchar_t* directory)
 {
+    BindingSet sets[2] = {{visuals, proofs, visualCount, 1}, {stormChests, chestProofs, 2, 1}};
     wchar_t pattern[1100];
     WIN32_FIND_DATAW entry;
-    memset(proofs, 0, sizeof proofs);
+    memset(proofs, 0, visualCount * sizeof *proofs);
+    memset(chestProofs, 0, sizeof chestProofs);
     if (swprintf(pattern, 1100, L"%ls\\*.patch_*", directory) < 0) return 0;
     HANDLE scan = FindFirstFileW(pattern, &entry);
     if (scan == INVALID_HANDLE_VALUE) return 0;
@@ -122,38 +170,32 @@ static int ScanVisuals(const wchar_t* directory)
         HANDLE file = OpenRead(path);
         uint32_t head[3];
         LARGE_INTEGER size;
+        ArchiveRow* rows = NULL;
         if (file == INVALID_HANDLE_VALUE || !ReadAt(file, 0, head, sizeof head) || head[0] != 0xF0000011u ||
             head[1] > 100000 || head[2] > 1000000 || !GetFileSizeEx(file, &size) ||
-            72ull + 32ull * head[1] + 80ull * head[2] > (uint64_t)size.QuadPart)
-        { if (file != INVALID_HANDLE_VALUE) CloseHandle(file); ok = 0; break; }
-        for (uint32_t i = 0; i < head[2] && ok; i++)
+            72ull + 32ull * head[1] + 80ull * head[2] > (uint64_t)size.QuadPart ||
+            (head[2] && (!(rows = malloc(80u * head[2])) || !ReadAt(file, 72ull + 32ull * head[1], rows, 80u * head[2]))))
+            ok = 0;
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+        for (uint32_t i = 0; ok && i < head[2]; i++)
         {
-            ArchiveRow row;
-            if (!ReadAt(file, 72ull + 32ull * head[1] + 80ull * i, &row, sizeof row)) { ok = 0; break; }
-            if (row.q[1] != 0xE0A48D0BE9A7453Full) continue;
-            for (size_t v = 0; v < visualCount; v++) if (visuals[v].unit && row.q[0] == visuals[v].unit)
-            {
-                Proof* p = &proofs[v];
-                const wchar_t* prior = wcsrchr(p->path, L'\\');
-                /* Across families there is no reviewed load-order rule: refuse ambiguity. */
-                if (p->found && (!prior || wcsncmp(prior + 1, entry.cFileName, 16) || p->index == index)) { ok = 0; break; }
-                if (!p->found || index > p->index)
-                { wcscpy(p->path, path); p->row = row; p->index = index; p->found = 1; }
-            }
+            if (rows[i].q[1] != 0xE0A48D0BE9A7453Full) continue;
+            MatchRow(&sets[0], &rows[i], path, entry.cFileName, index);
+            MatchRow(&sets[1], &rows[i], path, entry.cFileName, index);
         }
-        CloseHandle(file);
+        free(rows);
     } while (ok && FindNextFileW(scan, &entry));
     if (ok && GetLastError() != ERROR_NO_MORE_FILES) ok = 0;
     FindClose(scan);
-    int qualified = 0;
-    if (ok) for (size_t v = 0; v < visualCount; v++)
-    {
-        Proof* p = &proofs[v];
-        p->valid = p->found && p->row.d[1] == 0 && (
-            MatchesPair(p, visuals[v].mainHash, visuals[v].gpuHash) ||
-            MatchesPair(p, visuals[v].altMainHash, visuals[v].altGpuHash));
-        qualified += p->valid;
-    }
-    if (!ok) memset(proofs, 0, sizeof proofs);
-    return qualified;
+    if (!ok) sets[0].ok = sets[1].ok = 0;
+    Qualify(&sets[1]);
+    return Qualify(&sets[0]);
+}
+
+static int EmpireAssets(void)
+{
+    if (!reviewedTorsos || visualCount != 30) return 0;
+    for (size_t i = 0; i < visualCount; ++i)
+        if (proofs[i].valid != (i < 4 || i >= 20)) return 0;
+    return chestProofs[0].valid && chestProofs[1].valid;
 }

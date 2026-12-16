@@ -13,7 +13,7 @@ class Scope(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.scope = scope.baseline_scope()
-        cls.flags = {k: False for k in scope.FLAGS}
+        cls.flags = dict(scope.EXPECTED_FLAGS)
         cls.versions = [scope.resources(k) for k in (q.policy()["production"]["source"],
                         q.policy()["control"]["source"], scope.revision("HEAD"))]
 
@@ -49,11 +49,15 @@ class Scope(unittest.TestCase):
     def test_exclusions_are_complements(self):
         rows = set(self.scope["rows"])
         self.assertEqual(len(rows), 53)
-        for name, expected in (("repair", 19), ("full", 44)):
+        self.assertEqual(set(self.scope["promoted25"]), scope.PROMOTED_25)
+        self.assertEqual(set(self.scope["held"]), scope.HELD)
+        for name, expected in (("repair", 19), ("full", 48)):
             case = self.scope["routes"][name]
             self.assertEqual(len(case["required"]), expected)
             self.assertEqual(set(case["excluded"]), rows-set(case["required"]))
             self.assertFalse(set(case["required"]) & scope.HELD)
+            if name == "full":
+                self.assertTrue(scope.PROMOTED_25 <= set(case["required"]))
             self.assertEqual(len(case["gates"]), 57)
             self.assertEqual(set(case["issues"]), scope.ISSUES)
             self.assertTrue(all(case["issues"].values()))
@@ -67,8 +71,9 @@ class Scope(unittest.TestCase):
         self.assertEqual(len(rows), 93)
         self.assertIn("no action", rows["12477"]["disposition"])
         self.assertEqual(self.scope["oneTimeActions"], [])
-        self.assertEqual([g for g, x in self.scope["routes"]["full"]["gates"].items() if not x["selected"]],
-                         ["G35", "G36", "G39"])
+        self.assertEqual([g for g, x in self.scope["routes"]["full"]["gates"].items() if not x["selected"]], [])
+        for gate_id, promoted_row in (("G35", "C04b"), ("G36", "C07b"), ("G39", "X01")):
+            self.assertIn(promoted_row, self.scope["routes"]["full"]["gates"][gate_id]["selected"])
 
     def test_source_ownership(self):
         for bad in ("Clonedivers/NewFeature.cs", "Clonedivers/Resources/newgameplay.json",
@@ -103,13 +108,18 @@ class Scope(unittest.TestCase):
     def test_all_baselines(self):
         data = scope.changed_content(self.versions, self.flags)
         self.assertEqual([x["match"] for x in data["identities"][:2]], ["r21-baf2", "r22-269a"])
-        self.assertEqual(len(data["order"]), 22)
+        expected = (22 - sum(v["change"] == "removed" for v in scope.MEMBERSHIP.values())
+                    + sum(v["change"] == "added" for v in scope.MEMBERSHIP.values()))
+        self.assertEqual(len(data["order"]), expected)
+        smarter = data["membership"]["pack.f7c3abbe-902c-41a7-8183-057a6ab15768"]
+        self.assertEqual(smarter["change"], "removed")
+        self.assertIn("forge-mods/heavy-seaf-presence/tests/heavy_seaf_test.cpp", smarter["tests"])
         self.assertTrue(data["mods"]["clonedivers.chaos-invasions"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         for mode, version, added, removed, digest in (
-            ("commandos", "2026.12.13-r47", 30, 30, "b70407d3c4a43fbb2a621b6e707d8649d36549642f6cac515fec10c196fbd585"),
-            ("empire", "2026.12.13-r65", 6, 2, "bc26375a87657c4a088f8adaf762ce7f863aff3b569566db831b29a0de6c1732"),
+            ("commandos", "2026.12.20-r48", 37, 30, "afd9dda38ca3cf634dcea2a44fd34601f66e6fa54f4749030db492527a5601d8"),
+            ("empire", "2026.12.20-r66", 567, 551, "c90a584e86cc7a09f8f8a5960933cd919b1b6b945dcc9b8c4a6415f92a0d0512"),
         ):
             with self.subTest(mode=mode):
                 pack = data["packs"][mode]
@@ -127,8 +137,17 @@ class Scope(unittest.TestCase):
                 self.assertIn(f"forge-mods/{folder}/tests/{scope.MOD_TEST[folder]}", plan[mid]["tests"])
 
     def test_flag_omissions_or_prototypes_fail(self):
-        for k in self.flags:
-            for flag in (True, 0, None):
+        data = scope.changed_content(self.versions, self.flags)
+        self.assertEqual(data["promoted25"], {
+            "acclamatorTrial": True, "doubleStratagem": True,
+            "frvHoverTrial": True, "studBlasterTrial": True,
+        })
+        self.assertEqual(data["mandatoryOff"], {
+            "hellforge06": False, "matchYourColors": False, "missingHullFallback": False,
+            "unverifiedGreeting": False, "visiblePilotTrial": False,
+        })
+        for k, expected in self.flags.items():
+            for flag in (not expected, 0, None):
                 with self.subTest(key=k, flag=flag), self.assertRaises(ValueError):
                     scope.changed_content(self.versions, dict(self.flags, **{k: flag}))
         with self.assertRaises(ValueError):
@@ -144,11 +163,36 @@ class Scope(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.check_identity(dict(match="r22-269a", gameplay="unexpected"), [self.versions[1]["identity"]])
 
+    def test_unreviewed_membership_or_order_changes_fail(self):
+        removed = deepcopy(self.versions)
+        cat = removed[-1]["catalog"]
+        cat["Artifacts"] = [a for a in cat["Artifacts"] if a["Id"] != "local.operation-reroller"]
+        cat["Order"] = [m for m in cat["Order"] if m != "local.operation-reroller"]
+        removed[-1]["identity"] = q.identity(cat)
+        with self.subTest("unreviewed removal"), self.assertRaisesRegex(ValueError, "unreviewed mod (order|membership)"):
+            scope.changed_content(removed, self.flags)
+
+        added = deepcopy(self.versions)
+        cat = added[-1]["catalog"]
+        extra = dict(cat["Artifacts"][0], Id="clonedivers.unreviewed", Name="Unreviewed")
+        cat["Artifacts"].append(extra)
+        cat["Order"].insert(0, extra["Id"])
+        added[-1]["identity"] = q.identity(cat)
+        with self.subTest("unreviewed addition"), self.assertRaisesRegex(ValueError, "unreviewed mod (order|membership)"):
+            scope.changed_content(added, self.flags)
+
+        reordered = deepcopy(self.versions)
+        cat = reordered[-1]["catalog"]
+        cat["Order"][0], cat["Order"][1] = cat["Order"][1], cat["Order"][0]
+        reordered[-1]["identity"] = q.identity(cat)
+        with self.subTest("unreviewed reorder"), self.assertRaisesRegex(ValueError, "unreviewed mod order"):
+            scope.changed_content(reordered, self.flags)
+
     def test_metadata_and_both_staged_catalogs(self):
         current = package.selected()
         metadata = package.check(archive=current["gameplay"])
         self.assertEqual(set(metadata), {"empire", "commandos", "gameplay"})
-        stale = current["gameplay"].with_name("forge-gameplay-build25480438-r22.json")
+        stale = current["gameplay"].with_name("forge-gameplay-build25480438-r23.json")
         with self.assertRaises(ValueError):
             package.check(archive=stale)
         with tempfile.TemporaryDirectory() as temp:

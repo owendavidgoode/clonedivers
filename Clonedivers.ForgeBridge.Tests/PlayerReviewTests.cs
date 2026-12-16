@@ -197,8 +197,8 @@ internal static class PlayerReviewTests
             var v2Prefs = new HellForgePreferences { Mode = v2Resp.GetProperty("Mode").GetString()!, Texture = v2Resp.GetProperty("Texture").GetString()!, EnemySkin = v2Resp.GetProperty("EnemySkin").GetString()!, Droids = v2Resp.GetProperty("Droids").GetBoolean(), Covenant = v2Resp.GetProperty("Covenant").GetBoolean() };
             var v2Selected = v2Prefs.Selection();
             check(v2Prefs.Mode == "clonedivers" && v2Prefs.Texture == "reduced512" && v2Prefs.EnemySkin == "mixed-droids" && v2Prefs.Droids && v2Prefs.Covenant &&
-                v2Selected.Version == "2026.12.13-r47" && v2Selected.Texture == "reduced512" && v2Selected.Options["mixed-droids"] && v2Selected.Options["droids"] && v2Selected.Options["covenant"] && v2Selected.Files.Count == 144,
-                "bridge select-mode resolves reduced512, mixed-droids, and covenant natively against Clones r47");
+                v2Selected.Version == "2026.12.20-r48" && v2Selected.Texture == "reduced512" && v2Selected.Options["mixed-droids"] && v2Selected.Options["droids"] && v2Selected.Options["covenant"] && v2Selected.Files.Count == 153,
+                "bridge select-mode resolves reduced512, mixed-droids, and covenant natively against Clones r48");
             var v21EmpResp = await playPlayer.RunAsync(["select-mode", "--mode", "empire", "--delta", "no", "--texture", "potato256", "--droids", "yes", "--covenant", "yes", "--enemy-skin", "mixed-droids", "--squid-skin", "mixed-covenant"], CancellationToken.None);
             var v21EmpPrefs = new HellForgePreferences
             {
@@ -208,8 +208,8 @@ internal static class PlayerReviewTests
                 SquidSkin = v21EmpResp.GetProperty("SquidSkin").GetString()!
             };
             var v21EmpSel = v21EmpPrefs.Selection();
-            check(v21EmpSel.Version == "2026.12.13-r65" && v21EmpSel.Texture == "potato256" && v21EmpSel.Options["mixed-covenant"] && v21EmpSel.Options["covenant"] && !v21EmpSel.Options.GetValueOrDefault("deathtrooper") && v21EmpSel.Files.Count == 156,
-                "bridge select-mode resolves potato256, mixed-covenant, and strips deathtrooper against Empire r65");
+            check(v21EmpSel.Version == "2026.12.20-r66" && v21EmpSel.Texture == "potato256" && v21EmpSel.Options["mixed-covenant"] && v21EmpSel.Options["covenant"] && !v21EmpSel.Options.GetValueOrDefault("deathtrooper") && v21EmpSel.Files.Count == 174,
+                "bridge select-mode resolves potato256, mixed-covenant, and strips deathtrooper against Empire r66");
             var backResp = await playPlayer.RunAsync(["select-mode", "--mode", "empire", "--delta", "no", "--texture", "lighter", "--droids", "no", "--covenant", "no"], CancellationToken.None);
             check(backResp.GetProperty("Mode").GetString() == "empire" && backResp.GetProperty("Texture").GetString() == "lighter" &&
                 !backResp.GetProperty("Droids").GetBoolean() && backResp.GetProperty("EnemySkin").GetString() == "native-automatons",
@@ -342,9 +342,9 @@ internal static class PlayerReviewTests
             }
             finally { HellForgeWarbonds.AnyProcessNamed = prevProcProbe; }
 
-            // v2.3 Linux theater switching synchronizes Smarter SEAF while keeping Guard Dogs SEAF Safety, Sentry Safety, Targeting Laser, and Targeting Marker OFF across both theaters!
+            // Linux theater switching keeps Guard Dogs SEAF Safety, Sentry Safety, Targeting Laser, and Targeting Marker OFF across both theaters,
+            // and flags standalone Smarter SEAF 1.0.4 as a conflicting alternative superseded by Heavy SEAF 1.2.0-clonedivers.38.
             official.IncludeGameplayMods = true;
-            official.SmarterSeafAllOn = true;
             official.GuardDogsSeafSafetyOn = true;
             official.GuardDogsSentrySafetyOn = true;
             official.GuardDogsTargetingLaserOn = true;
@@ -360,38 +360,56 @@ internal static class PlayerReviewTests
                 staleStatus.GetRawText().Contains("Disable Empire LEGO Yoda", StringComparison.Ordinal),
                 "Regular stays unavailable when the old mode's death cue was left enabled");
             official.StaleDeathCue = false;
+            official.StaleSmarterSeaf = true;
+            var conflictStatus = await ukPlayer.RunAsync(["player-status"], CancellationToken.None);
+            check(!conflictStatus.GetProperty("ready").GetBoolean() &&
+                conflictStatus.GetRawText().Contains("Required gameplay setup: Disable conflicting Smarter SEAF 1.0.4", StringComparison.Ordinal),
+                "player-status routes superseded standalone Smarter SEAF 1.0.4 through Required gameplay setup so automatic preset install disables it");
+            official.StaleSmarterSeaf = false;
+
+            foreach (var badStatusJson in new[]
+            {
+                """{"hellforge":"0.5.0-beta","engine":"0.1.58","modSdk":20,"gameBuild":"27243501","networkBlock":"linux-netns","ready":{"linuxNamespace":true},"settings":{"sandbox":true}}""",
+                """{"hellforge":"0.5.0-beta","engine":"0.1.58","modSdk":20,"networkBlock":"linux-netns","ready":{"linuxNamespace":true},"settings":{"sandbox":true}}"""
+            })
+            {
+                string? caughtBuildMsg = null;
+                using var doc = JsonDocument.Parse(badStatusJson);
+                try { BridgeSession.RequirePinnedIsolation(doc.RootElement); }
+                catch (InvalidDataException ex) { caughtBuildMsg = ex.Message; }
+                check(caughtBuildMsg == HellForgeClient.UnsupportedGameBuildMessage,
+                    "BridgeSession.RequirePinnedIsolation reports UnsupportedGameBuildMessage cleanly on mismatched or missing gameBuild");
+            }
             var ukStatus = await ukPlayer.RunAsync(["player-status"], CancellationToken.None);
-            check(!official.SmarterSeafAllOn && !official.GuardDogsSeafSafetyOn &&
+            check(!official.GuardDogsSeafSafetyOn &&
                   !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn &&
-                  official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.SmarterSeaf} --all no") &&
                   official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.GuardDogs} --option SEAF Safety --on no") &&
                   official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.GuardDogs} --option Sentry Safety --on no") &&
                   official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.GuardDogs} --option Targeting Laser --on no") &&
                   ukStatus.GetProperty("ready").GetBoolean(),
-                  "v2.3 Linux select-mode --theater clone-wars suppresses Smarter SEAF & turns off Guard Dogs SEAF Safety, Sentry Safety, and Targeting Laser");
+                  "Linux select-mode --theater clone-wars turns off Guard Dogs SEAF Safety, Sentry Safety, and Targeting Laser");
 
             official.ModPackCalls.Clear();
             await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no"], CancellationToken.None);
             var stdStatus = await ukPlayer.RunAsync(["player-status"], CancellationToken.None);
-            check(official.SmarterSeafAllOn && !official.GuardDogsSeafSafetyOn &&
+            check(!official.GuardDogsSeafSafetyOn &&
                   !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn &&
-                  official.ModPackCalls.Contains($"mod-pack --id {HellForgePreset.SmarterSeaf} --all yes") &&
                   stdStatus.GetProperty("ready").GetBoolean(),
-                  "v2.3 Linux select-mode returning to Standard restores Smarter SEAF while keeping Guard Dogs SEAF Safety, Sentry Safety, and Targeting Laser OFF");
+                  "Linux select-mode returning to Standard keeps Guard Dogs SEAF Safety, Sentry Safety, and Targeting Laser OFF");
 
-            // Injected failure during Clone Wars -> Standard restoration retries cleanly on repeated Standard select-mode AND across fresh bridge restart + play!
+            // Injected failure during Clone Wars -> Standard companion option sync retries cleanly on repeated Standard select-mode AND across fresh bridge restart + play!
             await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no", "--theater", "clone-wars"], CancellationToken.None);
+            official.GuardDogsSeafSafetyOn = true;
             official.FailModPackRemaining = 1;
             var failedDisarm = false;
             try { await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no"], CancellationToken.None); }
             catch (IOException) { failedDisarm = true; }
-            check(failedDisarm && !official.SmarterSeafAllOn, "injected mod-pack failure leaves Standard Smarter SEAF restoration incomplete");
+            check(failedDisarm && official.GuardDogsSeafSafetyOn, "injected mod-pack failure leaves Guard Dogs safety cleanup incomplete");
             await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no"], CancellationToken.None);
-            check(official.SmarterSeafAllOn && !official.GuardDogsSeafSafetyOn,
-                "repeating Standard select-mode after failed disarm retries companion restoration until reconciled");
+            check(!official.GuardDogsSeafSafetyOn,
+                "repeating Standard select-mode after failed companion sync retries until reconciled");
 
-            // Simulate bridge restart while companions are still suppressed/legacy-enabled on disk -> Standard play repairs before PlayRegularAsync!
-            official.SmarterSeafAllOn = false;
+            // Simulate bridge restart while Guard Dogs options are legacy-enabled on disk -> Standard play repairs before PlayRegularAsync!
             official.GuardDogsSeafSafetyOn = true;
             official.GuardDogsSentrySafetyOn = true;
             official.GuardDogsTargetingLaserOn = true;
@@ -403,13 +421,13 @@ internal static class PlayerReviewTests
             await restartedBridge.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no"], CancellationToken.None);
             var gameplayMissing = await restartedBridge.RunAsync(["gameplay-status"], CancellationToken.None);
             bool packFolderHashRejected = false;
-            try { await official.RunAsync(["mod-hash", "--mod", Path.Combine(root, "mods", HellForgePreset.SmarterSeaf)]); }
+            try { await official.RunAsync(["mod-hash", "--mod", Path.Combine(root, "mods", HellForgePreset.GuardDogs)]); }
             catch (IOException) { packFolderHashRejected = true; }
             check(packFolderHashRejected && gameplayMissing.GetArrayLength() == 0,
                 "ForgeBridge gameplay-status hashes archive:null pack.* folders via temporary zip while non-zip pack.* directory mod-hash fails like real 0.5.0-beta");
             await restartedBridge.RunAsync(["play", "--profile", "default"], CancellationToken.None);
-            check(official.SmarterSeafAllOn && !official.GuardDogsSeafSafetyOn && !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn && official.Running,
-                "fresh bridge restart in Standard mode repairs Smarter SEAF and clears Guard Dogs SEAF Safety / Sentry Safety / Targeting Laser during play before preset validation");
+            check(!official.GuardDogsSeafSafetyOn && !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn && official.Running,
+                "fresh bridge restart in Standard mode clears Guard Dogs SEAF Safety / Sentry Safety / Targeting Laser during play before preset validation");
             official.Running = false;
             official.IncludeGameplayMods = false;
         }
@@ -418,7 +436,7 @@ internal static class PlayerReviewTests
 
     sealed class Commands(string root) : IHellForgeCommands
     {
-        internal bool StaleDeathCue;
+        internal bool StaleDeathCue, StaleSmarterSeaf;
         internal bool Running, BadProfile, IncludeGameplayMods, SmarterSeafAllOn = true, GuardDogsSeafSafetyOn = false, GuardDogsSentrySafetyOn = false, GuardDogsTargetingLaserOn = false;
         internal int FailModPackRemaining;
         internal readonly List<string> ModPackCalls = [];
@@ -532,6 +550,10 @@ internal static class PlayerReviewTests
             // These fixtures play Regular. Its appearance setup disables all seven mode companions.
             var enabled = !HellForgePreset.IsModeCompanion(id) || (StaleDeathCue && id == HellForgePreset.EmpireLegoYoda);
             return (object)new { id, name, enabled, folder, archive = (string?)null, tags = new[] { "gameplay" }, version, options };
-        }).ToArray();
+        }).Concat(StaleSmarterSeaf
+            ? new object[] { new { id = HellForgePreset.SmarterSeaf, name = "Smarter SEAF 1.0.4", enabled = true,
+                folder = Path.Combine(root, "mods", HellForgePreset.SmarterSeaf), archive = (string?)null,
+                tags = new[] { "gameplay" }, version = "", options = (object[]?)null } }
+            : Array.Empty<object>()).ToArray();
     }
 }

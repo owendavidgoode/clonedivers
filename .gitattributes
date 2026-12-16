@@ -16,11 +16,14 @@ Clonedivers/Resources/hellforge-clones-r44.json text eol=lf
 Clonedivers/Resources/hellforge-clones-r45.json text eol=lf
 Clonedivers/Resources/hellforge-clones-r46.json text eol=lf
 Clonedivers/Resources/hellforge-clones-r47.json text eol=lf
+Clonedivers/Resources/hellforge-clones-r48.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r59.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r60.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r64.json text eol=lf
 Clonedivers/Resources/hellforge-empire-r65.json text eol=lf
+Clonedivers/Resources/hellforge-empire-r66.json text eol=lf
 Clonedivers/Resources/forge-gameplay-build25480438-r23.json text eol=lf
+Clonedivers/Resources/forge-gameplay-build25480438-r24.json text eol=lf
 # Keep the diagnostic package README byte-identical to its reviewed archive.
 forge-mods/chaos-invasions/README.md -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 # Preserve exact tested native source/package inputs on Windows and Linux checkouts.
@@ -197,22 +200,16 @@ forge-mods/empire-tie-switch/src/*.h text eol=crlf
 forge-mods/empire-tie-switch/src/asset_gate.h text eol=lf
 forge-mods/empire-tie-switch/src/empire_tie_switch.c text eol=lf
 forge-mods/heavy-seaf-presence/hellforge-mod.json text eol=lf
-forge-mods/heavy-seaf-presence/options.ini text eol=crlf
 forge-mods/heavy-seaf-presence/src/*.cpp text eol=crlf
 forge-mods/heavy-seaf-presence/src/heavy_seaf_presence.cpp text eol=lf
 forge-mods/heavy-seaf-presence/src/heavy_landing_work.h text eol=lf
 forge-mods/heavy-seaf-presence/src/*.lua text eol=crlf
 forge-mods/heavy-seaf-presence/src/clonedivers_host_options.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/heavy_gate_and_pacing.h text eol=crlf
-forge-mods/heavy-seaf-presence/src/options_menu.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/tm_tick.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/umm_api.h text eol=crlf
 forge-mods/heavy-seaf-presence/src/seaf_squads/** text eol=crlf
 # Preserve the private cue package sources and the late cleanup journal across exports.
-forge-mods/empire-lego-yoda/README.md text eol=lf
-forge-mods/empire-lego-yoda/build-offline.ps1 text eol=lf
-forge-mods/empire-lego-yoda/hellforge-mod.json text eol=lf
-forge-mods/empire-lego-yoda/src/empire_lego_yoda.c text eol=lf
 forge-mods/empire-lego-yoda/src/*.h text eol=crlf
 forge-mods/lego-compact-leaf-writer/src/** text eol=crlf
 forge-mods/lego-compact-leaf-writer/tests/** text eol=crlf
@@ -224,5 +221,33 @@ forge-mods/chaos-invasions/src/field_pressure.h text eol=lf
 forge-mods/chaos-invasions/tests/field_pressure_test.c text eol=lf
 forge-mods/chaos-invasions/tests/ray_window64.inc text eol=lf
 forge-mods/heavy-seaf-presence/build-offline.ps1 text eol=crlf
-forge-mods/empire-lego-yoda/tests/yoda_test.c text eol=lf
 forge-mods/faster-corpse-cleanup/src/queue_journal.h text eol=lf
+
+# Preserve the packaged r24 (2.5) source bytes for HellForge content hashes on Windows and Linux.
+forge-mods/empire-lego-yoda/CREDITS.md text eol=crlf
+forge-mods/empire-lego-yoda/README.md text eol=crlf
+forge-mods/empire-lego-yoda/audio/stormtrooper-salute.source.json text eol=crlf
+forge-mods/empire-lego-yoda/build-offline.ps1 text eol=crlf
+forge-mods/empire-lego-yoda/hellforge-mod.json text eol=crlf
+forge-mods/empire-lego-yoda/src/empire_lego_yoda.c text eol=crlf
+forge-mods/empire-lego-yoda/tests/yoda_test.c text eol=crlf
+forge-mods/empire-lego-yoda/yoda-torsos.json text eol=crlf
+forge-mods/heavy-seaf-presence/CMakeLists.txt text eol=lf
+forge-mods/heavy-seaf-presence/CMakePresets.json text eol=crlf
+forge-mods/heavy-seaf-presence/data/9ba626afa44a3aa3.patch_900 -text
+forge-mods/heavy-seaf-presence/data/9ba626afa44a3aa3.patch_900.gpu_resources -text
+forge-mods/heavy-seaf-presence/data/9ba626afa44a3aa3.patch_900.stream -text
+forge-mods/heavy-seaf-presence/galactic-war-effects.json text eol=lf
+forge-mods/heavy-seaf-presence/options.ini text eol=lf
+forge-mods/heavy-seaf-presence/src/menu_bridge.lua text eol=lf
+forge-mods/heavy-seaf-presence/src/options_menu.cpp text eol=lf
+forge-mods/heavy-seaf-presence/src/options_menu.h text eol=lf
+forge-mods/heavy-seaf-presence/src/seaf_squads/mission_lifetime.h text eol=lf
+forge-mods/heavy-seaf-presence/src/seaf_squads/seaf_squads.cpp text eol=lf
+forge-mods/heavy-seaf-presence/src/seaf_squads/squad_pool.cpp text eol=lf
+forge-mods/heavy-seaf-presence/src/steer/*.h text eol=lf
+forge-mods/doubled-stratagems/README.md text eol=crlf
+forge-mods/doubled-stratagems/build-offline.ps1 text eol=crlf
+forge-mods/doubled-stratagems/hellforge-mod.json text eol=crlf
+forge-mods/doubled-stratagems/src/doubled_stratagems.c text eol=crlf
+forge-mods/doubled-stratagems/tests/doubled_test.c text eol=crlf

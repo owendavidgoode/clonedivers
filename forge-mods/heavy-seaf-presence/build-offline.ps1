@@ -1,6 +1,8 @@
 param(
     [string]$CliPath = 'D:\HellForge\app\cli\HellForge.Cli.exe',
-    [string]$ZigRoot = ''
+    [string]$ZigRoot = '',
+    # The HellForge install whose game files, SDK globals and Smarter SEAF 1.1.0 archive the steering layout is checked against.
+    [string]$HellForgeRoot = ''
 )
 $ErrorActionPreference='Stop'
 $mod=$PSScriptRoot
@@ -40,8 +42,13 @@ if (Test-Path -LiteralPath $gameLink) {
 }
 
 # 1. Repack data/9ba626afa44a3aa3.patch_900 from updated src/menu_bridge.lua & verify in LuaJIT
-& 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\pack_lua_900.py"
+& 'C:\Users\goode\AppData\Local\Programs\Python\Python311\Scripts\uv.exe' run --no-project --offline --python 3.13 python -I "$mod\tools\pack_lua_900.py"
 if ($LASTEXITCODE -ne 0) { throw 'Lua patch_900 pack/verify failed' }
+
+# 1b. src/steer/layout.h must match build 25480438: file hashes, PE stamps, SDK globals and the upstream constants
+if (!$HellForgeRoot) { $HellForgeRoot = Split-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) -Parent }
+& 'C:\Users\goode\AppData\Local\Programs\Python\Python311\Scripts\uv.exe' run --no-project --offline --python 3.13 python -I "$mod\tools\verify_steer_layout.py" --known-build $HellForgeRoot
+if ($LASTEXITCODE -ne 0) { throw 'Steering layout known-build check failed' }
 
 Copy-Item "$mod\src","$mod\data" $stage -Recurse -Force
 Copy-Item "$mod\..\shared\clonedivers_host_options.h" "$stage\src\clonedivers_host_options.h" -Force
@@ -81,6 +88,18 @@ try {
     & "$mod\build\heavy_seaf_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'heavy_seaf_test failed' }
 
+    & "$compiler\zig.exe" c++ -std=c++17 -target x86_64-windows-gnu -O2 -Wall -Werror -I "$mod\src" -I "$mod\..\shared" "$mod\tests\steer_test.cpp" -o "$mod\build\steer_test.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'steer_test compilation failed' }
+    & "$mod\build\steer_test.exe" | Tee-Object "$mod\build\steer-tests.log"
+    if ($LASTEXITCODE -ne 0) { throw 'steer_test failed' }
+
+    # The pool fixture includes squad_pool.cpp and links the other production units.
+    $poolSources = @($cppSources | Where-Object { [IO.Path]::GetFileName($_) -ne 'squad_pool.cpp' })
+    & "$compiler\zig.exe" c++ -std=c++17 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-parameter -Wno-unused-function -I $sdk -I "$stage\src" "$mod\tests\squad_pool_test.cpp" @poolSources -o "$mod\build\squad_pool_test.exe"
+    if ($LASTEXITCODE -ne 0) { throw 'squad_pool_test compilation failed' }
+    & "$mod\build\squad_pool_test.exe" | Tee-Object "$mod\build\squad-pool-tests.log"
+    if ($LASTEXITCODE -ne 0) { throw 'squad_pool_test failed' }
+
     # Run both ownership suites against this candidate's actual production headers.
     foreach ($ownershipLane in @('attribution','diagnostic')) {
         & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-function -I $sdk "$mod\tests\$($ownershipLane)_test.c" -o "$mod\build\$($ownershipLane)_test.exe"
@@ -91,7 +110,7 @@ try {
 
     # 5. Package zip & compute SHA-256 + ContentHash
     # Preserve earlier candidate ZIPs as immutable rollback evidence.
-    $zipPath=Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.35.zip'
+    $zipPath=Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.38.zip'
     Add-Type -AssemblyName System.IO.Compression
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)

@@ -1,5 +1,4 @@
 /* Offline C11 unit & real-archive verification suite for starwars-localization. */
-#include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -276,7 +275,27 @@ static void TestCaptionMarkers(void) {
     }
 }
 
+/* A description must not cite the title this same table already shows for it. */
+static uint32_t CountCitations(const SwCuratedOverride* rows, uint32_t count, const char* mode) {
+    uint32_t citations = 0u;
+    for (uint32_t i = 0; i < count; i++) {
+        const char* cite = strstr(rows[i].text, " (Replaces ");
+        const char* end = cite ? strchr(cite, ')') : NULL;
+        if (end == NULL) continue;
+        citations++;
+        cite += 11;
+        for (uint32_t j = 0; j < count; j++) {
+            CHECK(strlen(rows[j].text) != (size_t)(end - cite) || _strnicmp(rows[j].text, cite, (size_t)(end - cite)) != 0, mode);
+        }
+    }
+    return citations;
+}
+
 static void TestCuratedTablesInvariants(void) {
+    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 56u,
+        "Empire keeps every citation of a renamed counterpart");
+    CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 20u,
+        "Clones keeps every citation of a renamed counterpart");
     CHECK(SW_EMPIRE_CURATED_COUNT >= 100u, "Empire curated table covers DSS, TIE, E-Web, boosters, and Hellbombs");
     CHECK(SW_CLONES_CURATED_COUNT >= 20u, "Clones curated table covers Gonk Droid Hellbomb, boosters, walkers, and FRV");
 
@@ -494,18 +513,20 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
         {0xF29192C0u, 1, "{0.00->2.65}Teleportation signature detected. Rebel raiders incoming."},
         {0xA3A17853u, 1, "{0.00->2.79}TIE-1 returns, locked and loaded."},
         {0x6126BE3Cu, 1, "{0.00->1.26}TIE strike back in the fight."},
-        {0xB435750Du, 1, "{0.00->4.57}The Death Star is so large, it's run by ten shipmasters. "
-                           "{5.00->5.95}Can you imagine?"},
-        {0x2E7FE7E6u, 1, "{0.00->1.38}With the Death Star around, "
-                           "{1.77->3.76}this planet will be ours in no time."},
-        {0xF42D4623u, 1, "{0.00->4.89}The Imperial direction of the Death Star is an inspiration to behold. "
-                           "{5.67->8.58}It is enough to bring a tear to the eye."},
+        {0x1A73503Au, 1, "{0.00->2.06}The logistics involved in running the Death Star..."
+                           "{2.06->3.70}I could think about it all day."},
+        {0xB435750Du, 1, "{0.00->2.88}The Death Star is so large, it's run by ten shipmasters. "
+                           "{3.28->4.09}Can you imagine?"},
+        {0x2E7FE7E6u, 1, "{0.00->1.22}With the Death Star around, "
+                           "{1.30->3.25}this planet will be ours in no time."},
+        {0xF42D4623u, 1, "{0.00->3.83}The Imperial direction of the Death Star is an inspiration to behold. "
+                           "{4.04->6.39}It is enough to bring a tear to the eye."},
         {0xE1E17B19u, 1, "{0.00->1.52}TIE strike back from the nest."},
         {0x0C5D377Au, 1, "{0.02->1.50}A TIE pilot never misses."},
         {0x05C38C49u, 1, "{0.08->4.92}So the Techno Union are back, after all those years of peaceful service to the Galactic Empire. "
                            "{5.76->9.66}And they'd rather die on the battlefield than live under the Empire? "
                            "{10.26->11.21}That's stupid."},
-        {0x490C96ABu, 1, "{0.02->6.19}The Death Star, it's like a super, super Star Destroyer."},
+        {0x490C96ABu, 1, "{0.00->2.86}The Death Star, it's like a super, super Star Destroyer."},
         {0x211B3EA5u, 1, "{0.06->3.04}TIE-1, ready to unleash Imperial order on your command."},
         {0x218A257Bu, 1, "{0.01->3.96}Proton Bomb secured. Give the troopers space to work."},
         {0xF196A9A3u, 1, "{0.00->3.13}Proton Bomb secured. Give the troopers space to work."},
@@ -543,6 +564,12 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(rep.curated_applied == SW_CLONES_CURATED_COUNT - 1, "text-only Clones omits movie override");
     CHECK(SwLocLookup(&tbl, 0xBBB4B0BEu) == NULL && SwLocLookup(&tbl, 0x1FD64E46u) == NULL,
           "Clones and Commandos slot 4 keep their own labels");
+    const char* artillery = SwLocLookup(&tbl, 0x0DDB82A0u);
+    CHECK(artillery && strstr(artillery, "(Replaces SEAF Artillery)") &&
+          strstr(artillery, "Republic artillery"), "Clones type 28 description");
+    const char* repeater = SwLocLookup(&tbl, 0x7B142870u);
+    CHECK(repeater && strstr(repeater, "DC-15LE Heavy Repeater") &&
+          strstr(repeater, "(Replaces MG-206 Heavy Machine Gun)"), "MG-206 description");
     TestFrvCounterparts(&tbl);
     CHECK(SwLocLookup(&tbl, 0x86864072u) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x86864072u), "The blinding beacon that bathes the stars in the light of Democracy. The patriotic paradise for citizens who truly serve their Federation. And the utopian future awaiting the entire galaxy.") == 0,
@@ -675,6 +702,10 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(WriteSyntheticTextPatch(p_pack, empire_ui, 4u, 1) == 0, "wrote EmpireDivers patch_38");
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers clobbered loads diff + curated");
+    artillery = SwLocLookup(&tbl, 0x0DDB82A0u);
+    CHECK(artillery && strstr(artillery, "Imperial artillery") &&
+          strstr(artillery, "(Replaces SEAF Artillery)"), "Empire type 28 description");
+    CHECK(!SwLocLookup(&tbl, 0xC43FFCDFu), "Clones designation stays out of Empire");
     TestFrvCounterparts(&tbl);
     CHECK(SwLocLookup(&tbl, 0x86864072u) != NULL &&
           strcmp(SwLocLookup(&tbl, 0x86864072u), "The blinding beacon that bathes the stars in the light of Democracy. The patriotic paradise for citizens who truly serve their Federation. And the utopian future awaiting the entire galaxy.") == 0,
@@ -745,6 +776,7 @@ static void AuditRealPackArchive(const char* label, const char* path, SwLocMode 
     memset(&set, 0, sizeof set);
     int rc = SwLocReadAllUsTextsFromPatch(path, &set);
     if (rc != 1) {
+        CHECK(!getenv("SW_LOC_CLONES_TEXT"), "explicit Clones archive must be readable");
         printf("INFO: skipped optional real archive %s (rc=%d)\n", label, rc);
         return;
     }
@@ -951,8 +983,10 @@ int main(int argc, char** argv) {
     TestCaptionMarkers();
     TestSyntheticWorkflows(argv[1]);
     TestCuratedClonesAndEmpireWorkflows(argv[1]);
+    const char* real = getenv("SW_LOC_CLONES_TEXT");
     AuditRealPackArchive(
-        "clones-r26-patch_38",
+        "clones-patch_38",
+        real ? real :
         "D:\\ClaudeWork\\swarm-packs\\clones-r26\\staged\\all-droids\\full\\9ba626afa44a3aa3.patch_38",
         SW_LOC_MODE_CLONES,
         "Republic Artillery: Explosive");

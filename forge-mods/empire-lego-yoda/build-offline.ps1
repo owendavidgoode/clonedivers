@@ -66,7 +66,7 @@ try {
         'CREDITS.md', 'README.md',
         'audio/classic-lego-yoda-death.wav', 'audio/stormtrooper-salute.source.json', 'audio/stormtrooper-salute.wav',
         'build-offline.ps1', 'hellforge-mod.json',
-        'src/assets.h', 'src/clonedivers_em_layout.h', 'src/empire_lego_yoda.c', 'src/passive_pins.h', 'src/visual_gate.h',
+        'src/assets.h', 'src/salute.h', 'src/clonedivers_em_layout.h', 'src/empire_lego_yoda.c', 'src/passive_pins.h', 'src/visual_gate.h',
         'tests/yoda_test.c', 'yoda-torsos.json'
     )
     Add-Type -AssemblyName System.IO.Compression

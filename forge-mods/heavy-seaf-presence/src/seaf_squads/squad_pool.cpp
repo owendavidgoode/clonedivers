@@ -8,7 +8,6 @@
 #include "maintenance.h"
 #include "loadouts.h"
 #include "assets.h"
-#include "hunters.h"
 #include "mission_lifetime.h"
 #include "../options_menu.h"
 #include "../heavy_gate_and_pacing.h"
@@ -16,10 +15,6 @@
 #include <cstddef>
 #include "spawn_notes.h"
 
-/* heavy_seaf_presence.cpp: 1 when the original SEAF Squad Stratagems mod is
- * installed and its four squad call-ins were detected. Its author requires that
- * mod for the custom compositions, so the pool only acts while it is loaded. */
-extern "C" int heavy_seaf_support_loaded(void);
 /* seaf_squads.cpp: 1 for a shuttle or trooper of a player-called delivery. */
 extern "C" int heavy_seaf_squad_owned(uint32_t id);
 
@@ -79,7 +74,7 @@ static const char* name_of_index(int n) {
 static bool assets_ready, assets_failed;
 static float assets_elapsed, assets_wait;
 static void AssetsStep(float dt) {
-    if (assets_ready || assets_failed || !heavy_seaf_support_loaded()) return;
+    if (assets_ready || assets_failed) return;
     assets_elapsed += dt;
     assets_wait -= dt;
     if (assets_wait > 0) return;
@@ -229,13 +224,6 @@ static void PoolStep(bool mission_running) {
     unsigned long long now = GetTickCount64();
     if (now - mission_at < 1500) return;
     if (pool.decided && (pool.refused || pool.done)) return;
-    if (!heavy_seaf_support_loaded()) {
-        /* The compositions are used with that mod's permission, on condition
-         * that it is installed and enabled. */
-        pool.decided = true; pool.refused = true;
-        api->log(mod, "POOL: SEAF Squad Stratagems is not loaded; the SEAF roster keeps the game's own composition");
-        return;
-    }
     if (pool.last && now - pool.last < 3000) return;
     pool.last = now;
     if (pool.tries++ > 10) { pool.decided = true; pool.refused = true; return; }
@@ -410,6 +398,12 @@ static unsigned live = 0;
 static const unsigned max_live = 96;
 struct Tracked { Soldier soldier; unsigned squad; unsigned id; const Loadout* spec; unsigned reapplied; };
 static std::vector<Tracked> tracked;
+extern "C" int heavy_pool_role(uint32_t id) {
+    if (!pool_retired)
+        for (const auto& t : tracked)
+            if (t.id == id) return t.squad == 2 ? 2 : 1;
+    return 0;
+}
 
 struct Pending {
     uint32_t shuttle; ULONGLONG at; bool said, fallback, grouped, said_assets, roles_matched; int kind;
@@ -553,7 +547,6 @@ static bool fallback_group(const Pending& p, uint32_t ids[6], unsigned role[6]) 
 
 static void ProcessShuttle(Pending& p) {
     if (heavy_seaf_squad_owned(p.shuttle)) { p.at = 0; return; }  /* player-called delivery */
-    if (!heavy_seaf_support_loaded()) { p.at = 0; return; }       /* compositions require that mod */
     ULONGLONG now = GetTickCount64();
     if (!p.grouped) {
         uint32_t ids[6] = {0};
@@ -696,7 +689,7 @@ static void ResetMission(bool in_mission, bool active) {
     census.clear();
     const bool retired = pool_retired;
     pool_retired = false;
-    reset_squad_buffers(retired, in_mission);
+    reset_squad_buffers(retired);
     census_live = 0;
     census_at = 0;
     live = 0;
@@ -730,6 +723,44 @@ static void DrainSpawns() {
         if (spawn_log.notify()) api->log(mod, "SPAWN: further spawn lines this mission are skipped");
     }
 }
+/* Upkeep of the squads this pool equipped, a quarter of them a frame. A soldier leaves `tracked` when he dies or his
+ * tracked weapon is no longer his, so the list never fills with the dead and heavy_pool_role() cannot give a dead
+ * soldier's squad to whoever is given his entity id next. */
+static void MaintainTracked(float dt) {
+    static unsigned maint_slice = 0;
+    unsigned bucket = (++maint_slice) & 3u;
+    bool slice_frames = dt < 0.20f;
+    float eff_dt = slice_frames ? (dt * 4.0f) : dt;
+    for (size_t n = 0; n < tracked.size();) {
+        if (pool_retired) return;
+        if (slice_frames && ((n & 3u) != bucket)) { ++n; continue; }
+        try {
+            auto& t = tracked[n];
+            if (t.soldier.weapon == 0x587878FB76F4B9B1ull) {     /* native MG-43 gunner: nothing to maintain */
+                bool here = false;
+                try { here = alive(t.id); } catch (...) {}
+                if (here) { n++; continue; }
+                tracked.erase(tracked.begin() + n);
+                if (live) live--;
+                continue;
+            }
+            if (!reconcile(t)) {
+                api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: tracked primary changed", t.id);
+                tracked.erase(tracked.begin() + n);
+                if (live) live--;
+                continue;
+            }
+            maintain(t.soldier, eff_dt);
+            if (pool_retired) return;
+            ++n;
+        } catch (const std::exception& error) {
+            api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: %s", tracked[n].id, error.what());
+            if (pool_retired) return;
+            tracked.erase(tracked.begin() + n);
+            if (live) live--;
+        }
+    }
+}
 static void Tick(HfMod*, float dt, void*) {
     if (squad_tick_busy) return;
     SquadTickScope scope;
@@ -748,7 +779,6 @@ static void Tick(HfMod*, float dt, void*) {
     }
     if (!active || pool_retired) return;
     try {
-        hunters::frame(dt);
         DrainSpawns();
         if (pool_retired) return;
         PoolStep(true);
@@ -762,40 +792,7 @@ static void Tick(HfMod*, float dt, void*) {
         for (size_t n = 0; n < pending.size();) {
             if (!pending[n].at) pending.erase(pending.begin() + n); else ++n;
         }
-        static unsigned maint_slice = 0;
-        unsigned bucket = (++maint_slice) & 3u;
-        bool slice_frames = dt < 0.20f;
-        float eff_dt = slice_frames ? (dt * 4.0f) : dt;
-        for (size_t n = 0; n < tracked.size();) {
-            if (pool_retired) return;
-            if (slice_frames && ((n & 3u) != bucket)) { ++n; continue; }
-            try {
-                auto& t = tracked[n];
-                bool hunter = t.squad == 2 && OptionsTankHunters();  /* the Tank Hunter squad */
-                if (t.soldier.weapon == 0x587878FB76F4B9B1ull) {     /* native MG-43 gunner */
-                    if (hunter) hunters::maintain(t.soldier, eff_dt);
-                    n++;
-                    continue;
-                }
-                if (!reconcile(t)) {
-                    api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: tracked primary changed", t.id);
-                    hunters::forget(t.id);
-                    tracked.erase(tracked.begin() + n);
-                    if (live) live--;
-                    continue;
-                }
-                maintain(t.soldier, eff_dt);
-                if (pool_retired) return;
-                if (hunter) hunters::maintain(t.soldier, eff_dt);
-                ++n;
-            } catch (const std::exception& error) {
-                api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: %s", tracked[n].id, error.what());
-                if (pool_retired) return;
-                hunters::forget(tracked[n].id);
-                tracked.erase(tracked.begin() + n);
-                if (live) live--;
-            }
-        }
+        MaintainTracked(dt);
     } catch (const std::exception& error) {
         api->log(mod, "POOL_STOPPED: %s", error.what());
     }
@@ -818,7 +815,7 @@ extern "C" int heavy_squad_pool_init(const HfApi* hf, HfMod* owner) {
         }
         require(tm_tick_join(hf, owner, Tick, NULL, "SEAF Squad Pool") != 0, "shared game-thread update unavailable");
         require(hf->subscribe(owner, HF_ON_SPAWN, OnSpawn, NULL, 0) != 0, "spawn subscription failed");
-        hf->log(owner, "SEAF Squad Pool ready: stealth, riot and tank join the SEAF roster while SEAF Squad Stratagems is loaded");
+        hf->log(owner, "SEAF Squad Pool ready: stealth, riot and tank join the SEAF roster on tagged host missions");
         return 0;
     } catch (const std::exception& error) {
         if (hf) hf->log(owner, "POOL_REGISTRATION_FAILED: %s", error.what());

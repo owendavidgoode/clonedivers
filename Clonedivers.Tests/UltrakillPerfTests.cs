@@ -685,8 +685,7 @@ internal static class UltrakillPerfTests
                 ? [new("Smarter Guard Dogs and Sentries", true), new("Guard Dogs", true), new("Sentries", true), new("Intelligence", true), new("Safety", true),
                    new("Sentry Safety", false), new("SEAF Safety", false), new("Targeting Laser", false), new("Targeting Marker", false)]
                 : null)).Append(new("skyeshade.vanilla-plus", "Vanilla Plus", true, "fixture", [])).ToList();
-        check(HellForgePreset.Problem(new HellForgeMods(baseDogsMods, [], null), checkOrder: false, ultrakillTheaterActive: false) == null &&
-              HellForgePreset.Problem(new HellForgeMods(baseDogsMods, [], null), checkOrder: false, ultrakillTheaterActive: true) == null,
+        check(HellForgePreset.Problem(new HellForgeMods(baseDogsMods, [], null), checkOrder: false) == null,
               "v2.3 HellForgePreset.Problem passes when Sentry Safety, SEAF Safety, Targeting Laser, and Targeting Marker are OFF across both theaters");
         foreach (var badOpt in new[] { "Sentry Safety", "SEAF Safety", "Targeting Laser", "Targeting Marker", "Laser Color" })
         {

@@ -30,10 +30,6 @@
 #define SALUTE_EXE_UNITS_RVA       0x1A100F0u
 #define SALUTE_EXE_UNIT_VTABLE_RVA 0x1676D80u
 #define SALUTE_MAX_WAV_BYTES       (4u * 1024u * 1024u)
-#define SALUTE_HOLD_TICKS_REQUIRED 3u
-#define SALUTE_RELEASE_TICKS       2u
-#define SALUTE_COOLDOWN_MS         1500ull
-
 /* Helldiver avatar (4d1c334d294dfa97) verified node indices */
 #define AV_NODE_ROOT       4u
 #define AV_NODE_HIPS       9u
@@ -55,15 +51,6 @@ typedef struct Snapshot
     uint32_t slot;
 } Snapshot;
 
-typedef struct SlotTracker
-{
-    int active;
-    Snapshot saved;
-    uint64_t consumedPeer;
-    uint32_t consumedAvatar, consumedNetwork;
-    int reportedPollRejection;
-} SlotTracker;
-
 typedef struct ConsumedTuple
 {
     uint64_t peer;
@@ -75,53 +62,22 @@ static uintptr_t game;
 static uintptr_t exeBase;
 static int proven, ready;
 static int saluteReady;
-/* A pose is not an emote event: stimming matches it too. Keep production
- * greetings off until a verified, reciprocal two-Stormtrooper interaction
- * supplies identity, emote and partner evidence. Offline geometry fixtures
- * may exercise the old detector, but runtime code never arms this gate. */
-/* No SDK proof of a reciprocal, authenticated Stormtrooper pair.
- * Only the standalone fixture may exercise the obsolete pose detector. */
-#ifdef YODA_TEST_POSES
-static int saluteInteractionQualified;
-#else
-static const int saluteInteractionQualified = 0;
-#endif
+static int empireReady;
 static volatile LONG gameLoaded;
 static Snapshot saved;
-static SlotTracker slotStates[YODA_SLOTS];
 static ConsumedTuple consumedRing[YODA_CONSUMED_RING];
 static unsigned consumedRingCursor;
-static int activeSlot = -1;
 static uint64_t lastSample, sampleEvery = 100;
-static uint32_t consumedAvatar, consumedNetwork;
-static uint64_t consumedPeer;
 static int reportedPollRejection;
+/* Resolved once in Loaded. The default matches HellForge 0.4 and the test arena. */
+static CdEmLayout emLayout = {CD_EM_DEFAULT_OFFSET, CD_EM_DEFAULT_CAPACITY, CD_EM_DEFAULT_CAPACITY, 0};
 static unsigned char audio[29454];
 static unsigned char* saluteAudio;
 static uint32_t saluteAudioSize;
-static uint32_t saluteHoldCount;
-static uint32_t saluteReleaseCount;
-static int saluteLatched;
-static uint32_t saluteLastAvatar;
-static float saluteLastRoot[3];
-static int saluteHasLastRoot;
-static uint64_t saluteLastSampleMs;
-static uint64_t saluteLastFiredMs;
 static BOOL (WINAPI *play)(LPCWSTR, HMODULE, DWORD);
 
 static int Read(uintptr_t p, void* out, size_t n) { return p >= 65536 && !hf->read(p, out, n); }
 static int Pointer(uintptr_t p, uintptr_t* out) { return Read(p, out, 8) && *out >= 65536; }
-
-static void ResetSaluteTracker(void)
-{
-    saluteHoldCount = 0;
-    saluteReleaseCount = 0;
-    saluteLatched = 0;
-    saluteLastAvatar = 0;
-    saluteHasLastRoot = 0;
-    saluteLastSampleMs = 0;
-    memset(saluteLastRoot, 0, sizeof saluteLastRoot);
-}
 
 static int ValidateWaveBuffer(const unsigned char* buf, uint32_t size)
 {
@@ -129,7 +85,7 @@ static int ValidateWaveBuffer(const unsigned char* buf, uint32_t size)
     if (memcmp(buf, "RIFF", 4) != 0 || memcmp(buf + 8, "WAVE", 4) != 0) return 0;
     uint32_t riffSize = 0;
     memcpy(&riffSize, buf + 4, 4);
-    if (riffSize < 36u) return 0;
+    if (riffSize < 36u || riffSize > size - 8u) return 0;
 
     int hasFmt = 0, hasData = 0;
     uint32_t at = 12u;
@@ -223,12 +179,12 @@ static int Prove(HfMod* mod)
 }
 
 /* Match local slot across 0..count-1 by peer (supports 1-4 co-op players, slot 0..3 compaction-safe). */
-static int LocalSlot(HfMod* mod, Snapshot* out, uint32_t* lifecycle, int* slotOut)
+static int LocalSlot(HfMod* mod, Snapshot* out, uint32_t* lifecycle)
 {
     uintptr_t players = (uintptr_t)hf_global_PlayerManager(mod), user = (uintptr_t)hf_global_LocalUser(mod);
     uint32_t count; uint64_t peer;
     if (!Read(players + 0x84, &count, 4) || count > YODA_SLOTS || !Read(user + 0xB398, &peer, 8) || !peer) return 0;
-    int found = 0, matchedSlot = -1;
+    int found = 0;
     for (uint32_t i = 0; i < count; i++)
     {
         uint64_t candidate; uintptr_t descriptor;
@@ -236,12 +192,10 @@ static int LocalSlot(HfMod* mod, Snapshot* out, uint32_t* lifecycle, int* slotOu
         if (candidate != peer) continue;
         if (found++ || !Pointer(players + 0xE8 + 8 * i, &descriptor) || !Read(descriptor + 8, &out->player, 4) ||
             !Read(players + 0x2E0 + 0x38 * i, lifecycle, 4) || !Read(players + 0x3A8 + 0x20 * i, &out->network, 4)) return 0;
-        matchedSlot = (int)i;
+        out->slot = i;
     }
     out->peer = peer;
-    out->slot = matchedSlot >= 0 ? (uint32_t)matchedSlot : 0u;
-    if (slotOut) *slotOut = matchedSlot;
-    return found == 1 && matchedSlot >= 0 && out->player && out->player != UINT32_MAX;
+    return found == 1 && out->player && out->player != UINT32_MAX;
 }
 
 static uintptr_t s_kitCacheMgr;
@@ -250,10 +204,12 @@ static uint32_t s_kitCacheId;
 static uintptr_t s_kitCachePtr;
 static int s_kitCacheValid;
 
-static int Armor(Snapshot* out)
+/* The applied category-0 record and its reviewed visual. No kit-table walk:
+ * the greeting calls this for every living player on every sample. */
+static uintptr_t AppliedRecord(Snapshot* out, int greeting)
 {
-    uintptr_t manager, slots, descriptor, kits;
-    uint32_t count, capacity, empty, multiplier, index = UINT32_MAX, carried, kitCount;
+    uintptr_t manager, slots, descriptor;
+    uint32_t count, capacity, empty, multiplier, index = UINT32_MAX, carried;
     if (!Pointer(game + 0x33264F8u, &manager) || !Read(manager + 0x8E8, &count, 4) || count > 4 ||
         !Pointer(manager + 0x930, &slots) || !Read(manager + 0x938, &capacity, 4) || !capacity || capacity > 64 || capacity % 2 ||
         !Read(manager + 0x93C, &empty, 4) || !Read(manager + 0x940, &multiplier, 4)) return 0;
@@ -273,8 +229,23 @@ static int Armor(Snapshot* out)
     for (size_t v = 0; v < visualCount; v++)
         if (out->kit == visuals[v].kit && out->body == visuals[v].body && proofs[v].valid)
         { out->visual = (int)v; break; }
-    if (out->visual < 0 || !Pointer(manager, &kits) || !Read(manager + 8, &kitCount, 4) || !kitCount || kitCount > 2048) return 0;
-    if (s_kitCacheValid && saved.avatar != 0 && saved.kit == out->kit &&
+    if (greeting)
+    {
+        if (out->kit == stormChests[0].kit && !out->body && chestProofs[0].valid && chestProofs[1].valid)
+            out->visual = YODA_MAX_VISUALS;
+        else if (out->visual < 0 || (out->visual >= 4 && out->visual < 20) || out->visual >= 30)
+            return 0;
+    }
+    return out->visual < 0 ? 0 : manager;
+}
+
+/* The record plus exactly one category-0 kit entry. A greeting always walks the table. */
+static int AppliedArmor(Snapshot* out, int greeting)
+{
+    uintptr_t manager = AppliedRecord(out, greeting), kits;
+    uint32_t kitCount;
+    if (!manager || !Pointer(manager, &kits) || !Read(manager + 8, &kitCount, 4) || !kitCount || kitCount > 2048) return 0;
+    if (!greeting && s_kitCacheValid && saved.avatar != 0 && saved.kit == out->kit &&
         s_kitCacheMgr == kits && s_kitCacheCount == kitCount && s_kitCacheId == out->kit)
     {
         uint32_t cachedId = 0, cachedType = 0;
@@ -294,6 +265,7 @@ static int Armor(Snapshot* out)
         matchedKit = kit;
         matches++;
     }
+    if (greeting) return matches == 1;
     if (matches == 1)
     {
         s_kitCacheMgr = kits;
@@ -306,18 +278,33 @@ static int Armor(Snapshot* out)
     return 0;
 }
 
+static int Armor(Snapshot* out) { return AppliedArmor(out, 0); }
+
+/* One entry per avatar: the greeting reads up to four players on every sample. */
+static struct LifeCache { uintptr_t health; uint32_t avatar, index; } lifeCache[YODA_SLOTS];
+static unsigned lifeCacheCursor;
+
+static int RememberLife(uintptr_t health, uint32_t avatar, uint32_t index)
+{
+    unsigned at = 0;
+    while (at < YODA_SLOTS && lifeCache[at].avatar != avatar) at++;
+    if (at == YODA_SLOTS) at = lifeCacheCursor++ % YODA_SLOTS;
+    lifeCache[at] = (struct LifeCache){health, avatar, index};
+    return 1;
+}
+
 static int Life(HfMod* mod, uint32_t avatar, uint32_t* life)
 {
-    static uintptr_t lastHealth;
-    static uint32_t lastAvatar, lastIndex = UINT32_MAX;
     uintptr_t health = (uintptr_t)hf_global_HealthManager(mod), descriptors, records;
     uint32_t count;
     if (!Read(health + 0x1020, &count, 4) || count > 16384 || !Pointer(health + 0x1048, &descriptors) || !Pointer(health + 0x1058, &records)) return 0;
-    if (health == lastHealth && avatar == lastAvatar && lastIndex < count)
+    for (unsigned i = 0; i < YODA_SLOTS; i++)
     {
-        uintptr_t descriptor; uint32_t entity;
-        if (Pointer(descriptors + 8u * lastIndex, &descriptor) && Read(descriptor + 8, &entity, 4) && entity == avatar)
-            return Read(records + 0x1B8u * lastIndex + 0x19C, life, 4);
+        uintptr_t descriptor; uint32_t entity, index = lifeCache[i].index;
+        if (lifeCache[i].health != health || lifeCache[i].avatar != avatar || index >= count) continue;
+        if (Pointer(descriptors + 8u * index, &descriptor) && Read(descriptor + 8, &entity, 4) && entity == avatar)
+            return Read(records + 0x1B8u * index + 0x19C, life, 4);
+        break;
     }
     /* Fast O(1) HealthManager + 0x1030 hash-map lookup when populated (3,000-unit safe), falling back cleanly if unpopulated. */
     uintptr_t buckets = 0;
@@ -339,26 +326,23 @@ static int Life(HfMod* mod, uint32_t avatar, uint32_t* life)
                 if (idx < count && Pointer(descriptors + 8u * idx, &descriptor) &&
                     Read(descriptor + 8, &entity, 4) && entity == avatar &&
                     Read(records + 0x1B8u * idx + 0x19C, life, 4))
-                {
-                    lastHealth = health; lastAvatar = avatar; lastIndex = idx;
-                    return 1;
-                }
+                    return RememberLife(health, avatar, idx);
                 break;
             }
             if (entry[0] == hempty) break;
         }
     }
-    int found = 0;
+    uint32_t found = UINT32_MAX;
     for (uint32_t i = 0; i < count; i++)
     {
         uintptr_t descriptor; uint32_t entity;
         if (!Pointer(descriptors + 8u * i, &descriptor)) continue;
         if (!Read(descriptor + 8, &entity, 4)) return 0;
         if (entity != avatar) continue;
-        if (found++ || !Read(records + 0x1B8u * i + 0x19C, life, 4)) return 0;
-        lastHealth = health; lastAvatar = avatar; lastIndex = i;
+        if (found != UINT32_MAX || !Read(records + 0x1B8u * i + 0x19C, life, 4)) return 0;
+        found = i;
     }
-    return found == 1;
+    return found != UINT32_MAX && RememberLife(health, avatar, found);
 }
 
 /* Bounded u32 hash-map lookup matching HellForge event_polls.c EvpHash */
@@ -392,7 +376,7 @@ static int MapLookupU32(uintptr_t header, uint32_t key, uint32_t* valueOut)
     return 0;
 }
 
-static int HoldingThrowableOrStratagem(HfMod* mod, uint32_t avatar)
+static int HandsAvailable(HfMod* mod, uint32_t avatar)
 {
     uintptr_t inv = (uintptr_t)hf_global_InventoryManager(mod);
     if (!inv && game) Pointer(game + SALUTE_INVENTORY_RVA, &inv);
@@ -404,12 +388,12 @@ static int HoldingThrowableOrStratagem(HfMod* mod, uint32_t avatar)
         Read(records + (uintptr_t)recIdx * 0x30u + 0x1Cu, &selection, 4))
     {
         /* selection 4 or 5: held grenade / stratagem ball / carryable item */
-        if (selection == 4u || selection == 5u) return 1;
+        return selection <= 3u;
     }
     return 0;
 }
 
-static int ReadAvatarWorldPoses(HfMod* mod, uint32_t avatar, float outPos[SALUTE_AVATAR_NODES][3])
+static int ReadAvatarWorldPoses(HfMod* mod, uint32_t avatar, uint32_t network, float outPos[SALUTE_AVATAR_NODES][3])
 {
     if (!avatar || avatar == UINT32_MAX) return 0;
     if (!exeBase) exeBase = hf->module_base("helldivers2.exe", NULL);
@@ -418,15 +402,13 @@ static int ReadAvatarWorldPoses(HfMod* mod, uint32_t avatar, float outPos[SALUTE
     uintptr_t em = (uintptr_t)hf_global_EntityManager(mod);
     if (!em && !Pointer(game + SALUTE_EM_RVA, &em)) return 0;
 
-    CdEmLayout layout = cd_em_resolve_hf(game, hf->read_code);
     uint32_t descIdx = 0;
-    if (!MapLookupU32(em + SALUTE_EM_ENTITY_MAP, avatar, &descIdx) || descIdx >= layout.capacity) return 0;
+    if (!MapLookupU32(em + SALUTE_EM_ENTITY_MAP, avatar, &descIdx) || descIdx >= emLayout.bounded_capacity) return 0;
 
-    uintptr_t descAt = cd_em_record_at(em, layout.records_offset, descIdx);
-    struct { uint64_t resource; uint32_t entity, reference, network, flags; } d, dAgain;
-    if (!descAt || !Read(descAt, &d, sizeof d) || !Read(descAt, &dAgain, sizeof dAgain) || memcmp(&d, &dAgain, sizeof d) != 0)
-        return 0;
-    if (d.resource != SALUTE_AVATAR_RESOURCE || d.entity != avatar || !d.reference) return 0;
+    uintptr_t descAt = cd_em_record_at(em, emLayout.records_offset, descIdx);
+    struct { uint64_t resource; uint32_t entity, reference, network, flags; } d;
+    if (!descAt || !Read(descAt, &d, sizeof d)) return 0;
+    if (d.resource != SALUTE_AVATAR_RESOURCE || d.entity != avatar || d.network != network || !d.reference) return 0;
 
     uint32_t unitIdx = d.reference & 0x3FFFFFu;
     uint8_t unitGen = (uint8_t)((d.reference >> 22) & 0xFFu);
@@ -497,7 +479,7 @@ static int IsSaluteGeometry(const float pos[SALUTE_AVATAR_NODES][3])
     float rHandAboveChest = VecDot(rHandChest, up);
     float rHandRelHeadUp = VecDot(rHandHead, up);
     float rHandHeadDist = VecLen(rHandHead);
-    if (rHandAboveChest < 0.22f || rHandRelHeadUp < -0.15f || rHandRelHeadUp > 0.24f) return 0;
+    if (rHandAboveChest < 0.30f || rHandRelHeadUp < -0.015f || rHandRelHeadUp > 0.15f) return 0;
     if (rHandHeadDist < 0.08f || rHandHeadDist > 0.62f) return 0;
 
     /* 2. Right elbow raised near shoulder level and extended right; forearm angled up */
@@ -505,156 +487,27 @@ static int IsSaluteGeometry(const float pos[SALUTE_AVATAR_NODES][3])
     float rElbowRight = VecDot(rElbowChest, rightAxis);
     float rHandRight = VecDot(rHandHead, rightAxis);
     float forearmLen = VecLen(rForearm);
-    if (rElbowAboveChest < -0.06f || rElbowRight < 0.22f || rHandRight < 0.03f) return 0;
+    if (rElbowAboveChest < -0.06f || rElbowRight < 0.22f || rHandRight < 0.10f) return 0;
     if (forearmLen < 0.16f || forearmLen > 0.45f || VecDot(rForearm, up) < 0.08f) return 0;
 
     /* 3. Reject cocked-back throw / far-forward handshake or high-five */
     float rHandFwd = VecDot(rHandHead, fwd);
-    if (rHandFwd < -0.18f || rHandFwd > 0.30f) return 0;
+    if (rHandFwd < -0.08f || rHandFwd > 0.18f) return 0;
 
     /* 4. Left hand strictly down at side (rejects two-handed rifles, reloads, Hug, binoculars) */
     float lHandBelowHead = VecDot(headLHand, up);
     float handsApart = VecDist(pos[AV_NODE_L_HAND], pos[AV_NODE_R_HAND]);
-    if (lHandBelowHead < 0.36f || handsApart < 0.45f) return 0;
+    if (lHandBelowHead < 0.54f || handsApart < 0.45f) return 0;
 
     return 1;
 }
 
-static void PollSalute(HfMod* mod, uint32_t gameState, uint64_t clock)
-{
-    if (!saluteReady || !saluteAudio) return;
-    if (gameState != HF_STATE_SHIP && gameState != HF_STATE_MISSION)
-    {
-        ResetSaluteTracker();
-        return;
-    }
-
-    Snapshot now = {0};
-    uint32_t lifecycle = 0, life = 0;
-    int slotIdx = -1;
-    if (!LocalSlot(mod, &now, &lifecycle, &slotIdx))
-    {
-        ResetSaluteTracker();
-        return;
-    }
-    if (gameState == HF_STATE_MISSION && lifecycle != 3u)
-    {
-        ResetSaluteTracker();
-        return;
-    }
-    now.avatar = hf->entity_of_network(mod, now.network);
-    if (!now.avatar || now.avatar == UINT32_MAX)
-    {
-        ResetSaluteTracker();
-        return;
-    }
-    if (gameState == HF_STATE_MISSION && (!Life(mod, now.avatar, &life) || life != 0u))
-    {
-        ResetSaluteTracker();
-        return;
-    }
-    if (saluteLastAvatar != now.avatar)
-    {
-        ResetSaluteTracker();
-        saluteLastAvatar = now.avatar;
-    }
-
-    float poses[SALUTE_AVATAR_NODES][3];
-    if (!ReadAvatarWorldPoses(mod, now.avatar, poses))
-    {
-        ResetSaluteTracker();
-        return;
-    }
-
-    /* Require stationary stance (< 0.40 m/s horizontal root speed) */
-    int stationary = 1;
-    if (saluteHasLastRoot && clock > saluteLastSampleMs)
-    {
-        float dtSec = (float)(clock - saluteLastSampleMs) * 0.001f;
-        if (dtSec > 0.005f && dtSec < 1.0f)
-        {
-            float dx = poses[AV_NODE_ROOT][0] - saluteLastRoot[0];
-            float dy = poses[AV_NODE_ROOT][1] - saluteLastRoot[1];
-            float horizSpeed = sqrtf(dx * dx + dy * dy) / dtSec;
-            if (horizSpeed > 0.45f) stationary = 0;
-        }
-    }
-    memcpy(saluteLastRoot, poses[AV_NODE_ROOT], sizeof saluteLastRoot);
-    saluteHasLastRoot = 1;
-    saluteLastSampleMs = clock;
-
-    int blockedItem = (gameState == HF_STATE_MISSION) ? HoldingThrowableOrStratagem(mod, now.avatar) : 0;
-    int inSalute = stationary && !blockedItem && IsSaluteGeometry(poses);
-
-    if (inSalute)
-    {
-        saluteReleaseCount = 0;
-        if (saluteHoldCount < 1000u) saluteHoldCount++;
-        if (!saluteLatched && saluteHoldCount >= SALUTE_HOLD_TICKS_REQUIRED)
-        {
-            saluteLatched = 1;
-            if (!saluteLastFiredMs || clock - saluteLastFiredMs >= SALUTE_COOLDOWN_MS)
-            {
-                saluteLastFiredMs = clock;
-                int played = play((LPCWSTR)saluteAudio, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOSTOP);
-                hf->log(mod, "salute attempt slot=%u avatar=%u state=%u result=%s",
-                        now.slot, now.avatar, gameState, played ? "started" : "refused");
-            }
-        }
-    }
-    else
-    {
-        saluteHoldCount = 0;
-        if (saluteLatched)
-        {
-            saluteReleaseCount++;
-            if (saluteReleaseCount >= SALUTE_RELEASE_TICKS)
-            {
-                saluteLatched = 0;
-                saluteReleaseCount = 0;
-            }
-        }
-    }
-}
-
-static void SyncActiveSlotState(int sidx, const Snapshot* now)
-{
-    if (sidx < 0 || (unsigned)sidx >= YODA_SLOTS) return;
-    if (!slotStates[sidx].active || slotStates[sidx].saved.peer != now->peer ||
-        slotStates[sidx].saved.player != now->player || slotStates[sidx].saved.network != now->network)
-    {
-        for (int k = 0; k < (int)YODA_SLOTS; k++)
-        {
-            if (k == sidx || !slotStates[k].active) continue;
-            if (slotStates[k].saved.peer == now->peer &&
-                slotStates[k].saved.player == now->player &&
-                slotStates[k].saved.network == now->network)
-            {
-                slotStates[sidx] = slotStates[k];
-                slotStates[sidx].saved.slot = (uint32_t)sidx;
-                memset(&slotStates[k], 0, sizeof slotStates[k]);
-                saved = slotStates[sidx].saved;
-                consumedPeer = slotStates[sidx].consumedPeer;
-                consumedAvatar = slotStates[sidx].consumedAvatar;
-                consumedNetwork = slotStates[sidx].consumedNetwork;
-                break;
-            }
-        }
-    }
-    for (int k = 0; k < (int)YODA_SLOTS; k++)
-        if (k != sidx) memset(&slotStates[k], 0, sizeof slotStates[k]);
-    activeSlot = sidx;
-}
+#include "salute.h"
 
 static void ClearSavedState(void)
 {
     memset(&saved, 0, sizeof saved);
     s_kitCacheValid = 0;
-    if (activeSlot >= 0 && (unsigned)activeSlot < YODA_SLOTS)
-    {
-        slotStates[activeSlot].active = 0;
-        memset(&slotStates[activeSlot].saved, 0, sizeof slotStates[activeSlot].saved);
-    }
 }
 
 static int SameSlot(const Snapshot* now)
@@ -664,7 +517,6 @@ static int SameSlot(const Snapshot* now)
 
 static int Consumed(void)
 {
-    if (consumedPeer == saved.peer && consumedAvatar == saved.avatar && consumedNetwork == saved.network) return 1;
     for (unsigned i = 0; i < YODA_CONSUMED_RING; i++)
     {
         if (consumedRing[i].peer && consumedRing[i].peer == saved.peer &&
@@ -676,13 +528,6 @@ static int Consumed(void)
 
 static void RecordConsumed(uint64_t peer, uint32_t avatar, uint32_t network)
 {
-    consumedPeer = peer; consumedAvatar = avatar; consumedNetwork = network;
-    if (activeSlot >= 0 && (unsigned)activeSlot < YODA_SLOTS)
-    {
-        slotStates[activeSlot].consumedPeer = peer;
-        slotStates[activeSlot].consumedAvatar = avatar;
-        slotStates[activeSlot].consumedNetwork = network;
-    }
     consumedRing[consumedRingCursor % YODA_CONSUMED_RING] = (ConsumedTuple){peer, avatar, network};
     consumedRingCursor++;
 }
@@ -719,7 +564,7 @@ static const char* ConfirmDeath(HfMod* mod, Snapshot* now, uint32_t lifecycle, u
 static void Tick(HfMod* mod, float dt, void* user)
 {
     (void)dt; (void)user;
-    if ((!ready && !(saluteReady && saluteInteractionQualified)) || !InterlockedCompareExchange(&gameLoaded, 0, 0) || !Prove(mod))
+    if ((!ready && !(saluteReady && empireReady)) || !InterlockedCompareExchange(&gameLoaded, 0, 0) || !Prove(mod))
     { ClearSavedState(); ResetSaluteTracker(); return; }
 
     uint32_t gstate = hf->game_state(mod);
@@ -727,18 +572,19 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (clock - lastSample < sampleEvery) return;
     lastSample = clock;
 
-    if (saluteReady && saluteInteractionQualified)
+    if (saluteReady && empireReady)
         PollSalute(mod, gstate, clock);
 
     if (!ready || gstate != HF_STATE_MISSION)
     { ClearSavedState(); return; }
 
-    Snapshot now = {0}; uint32_t lifecycle, life; int slotIdx = -1;
-    if (!LocalSlot(mod, &now, &lifecycle, &slotIdx)) { ClearSavedState(); return; }
-    SyncActiveSlotState(slotIdx, &now);
+    Snapshot now = {0}; uint32_t lifecycle, life;
+    if (!LocalSlot(mod, &now, &lifecycle)) { ClearSavedState(); return; }
     /* The SDK only emits Down on consecutive 3 -> 2 samples. Check the same local life
-     * independently while its eligible observation is still fresh. Never infer death from disappearance. */
-    if (saved.avatar && !SameSlot(&now)) ClearSavedState();
+     * independently while its eligible observation is still fresh. Never infer death from disappearance.
+     * The observation is keyed by peer, player and network: it follows the peer when slots compact. */
+    if (SameSlot(&now)) saved.slot = now.slot;
+    else if (saved.avatar) ClearSavedState();
     /* An intermediate slot can still expose a different avatar for the same
      * network ID. Invalidate only on a positive mismatch, never on absence. */
     if (lifecycle == 1 && saved.avatar && clock - saved.observed <= 500 &&
@@ -776,9 +622,6 @@ static void Tick(HfMod* mod, float dt, void* user)
         hf->log(mod, "eligible local slot=%u avatar=%u network=%u kit=%08X body=%u visual=%d",
                 now.slot, now.avatar, now.network, now.kit, now.body, now.visual);
     saved = now;
-    slotStates[slotIdx].active = 1;
-    slotStates[slotIdx].saved = now;
-    slotStates[slotIdx].reportedPollRejection = 0;
     reportedPollRejection = 0;
 }
 
@@ -788,14 +631,18 @@ static void Down(HfMod* mod, const HfPlayerEvent* event, void* user)
     if (!event->local) { hf->log(mod, "skip remote death"); return; }
     if (!ready || !saved.avatar || hf->game_state(mod) != HF_STATE_MISSION || event->peer != saved.peer || event->entity != saved.player)
     { hf->log(mod, "skip death: route=sdk-down update=%llu no matching local LEGO observation", (unsigned long long)event->info.update); return; }
-    Snapshot now = {0}; uint32_t lifecycle; int slotIdx = -1;
+    Snapshot now = {0}; uint32_t lifecycle;
     uint64_t age = GetTickCount64() - saved.observed;
-    uint32_t observedAvatar = saved.avatar;
-    const char* why = LocalSlot(mod, &now, &lifecycle, &slotIdx)
-        ? (SyncActiveSlotState(slotIdx, &now), ConfirmDeath(mod, &now, lifecycle, age, "sdk-down"))
-        : "local slot unavailable";
+    uint32_t observedAvatar = saved.avatar, slot = saved.slot;
+    const char* why = "local slot unavailable";
+    if (LocalSlot(mod, &now, &lifecycle))
+    {
+        if (SameSlot(&now)) saved.slot = now.slot;
+        slot = now.slot;
+        why = ConfirmDeath(mod, &now, lifecycle, age, "sdk-down");
+    }
     if (why) hf->log(mod, "skip death: route=sdk-down update=%llu slot=%u avatar=%u age_ms=%llu %s",
-                     (unsigned long long)event->info.update, slotIdx >= 0 ? (uint32_t)slotIdx : saved.slot, observedAvatar, (unsigned long long)age, why);
+                     (unsigned long long)event->info.update, slot, observedAvatar, (unsigned long long)age, why);
 }
 
 static void State(HfMod* mod, const HfStateEvent* event, void* user)
@@ -804,18 +651,36 @@ static void State(HfMod* mod, const HfStateEvent* event, void* user)
     ResetSaluteTracker();
     if (event->to != HF_STATE_MISSION)
     {
-        memset(&saved, 0, sizeof saved);
-        s_kitCacheValid = 0;
-        memset(slotStates, 0, sizeof slotStates);
+        ClearSavedState();
         memset(consumedRing, 0, sizeof consumedRing);
-        consumedRingCursor = 0; activeSlot = -1;
-        consumedPeer = 0; consumedAvatar = consumedNetwork = 0;
+        consumedRingCursor = 0;
     }
+}
+
+/* HellForge event_polls.c pins for avatar lookup, inventory and engine unit slots.
+ * A failed greeting check must not disable LEGO deaths. */
+static int SaluteCode(uintptr_t dll, uintptr_t exe)
+{
+    return dll && exe && hf->code_matches &&
+        hf->code_matches(dll + 0xFD9D83, "49 8B 9A B0 AE F1 00") &&
+        hf->code_matches(dll + 0xA96062, "48 8B 0D CF 06 89 02") &&
+        hf->code_matches(dll + 0x9AAA9D, "4C 8B 59 28") &&
+        hf->code_matches(dll + 0x9AAB0A, "4D 8B 7D 50") &&
+        hf->code_matches(dll + 0x9AAC0F, "41 89 6F 1C") &&
+        hf->code_matches(exe + 0x86A97, "48 89 05 1A CB A8 01") &&
+        hf->code_matches(exe + 0x604755, "48 8B 83 88 00 00 00");
 }
 
 static void Loaded(HfMod* mod, HfEvent event, void* user)
 {
-    (void)mod; (void)event; (void)user;
+    (void)event; (void)user;
+    uintptr_t dll = hf->module_base("game.dll", NULL);
+    emLayout = cd_em_resolve_hf(dll, hf->read_code);
+    if (empireReady && !SaluteCode(dll, hf->module_base("helldivers2.exe", NULL)))
+    {
+        empireReady = 0;
+        hf->set_status(mod, "salute off: avatar pins unavailable");
+    }
     InterlockedExchange(&gameLoaded, 1);
 }
 
@@ -840,8 +705,9 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     LoadOptionalSaluteWave(folder);
     int audioOk = LoadDeathWave(wave);
     int qualified = ScanVisuals(directory);
+    empireReady = saluteReady && EmpireAssets() && !hf_on_heal(mod, Healed, NULL, 0);
     ready = (audioOk && qualified) ? 1 : 0;
-    if (!ready && !saluteReady)
+    if (!ready && !empireReady)
     {
         hf->log(mod, "off: WAV qualified=%d LEGO torso variants=%d/%zu saluteWAV=%d", audioOk, qualified, visualCount - YODA_RETIRED_VISUALS, saluteReady);
         hf->set_status(mod, "off: exact Empire/Clonedivers LEGO torso assets and salute WAV absent");
@@ -849,10 +715,10 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     }
     if (hf_on_game_loaded(mod, Loaded, NULL) || hf_on_player_down(mod, Down, NULL, 0) ||
         hf_on_state(mod, State, NULL, 0) || hf_on_game_thread(mod, Tick, NULL)) return 1;
-    hf->log(mod, "armed: version=0.2.8 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
-            ready, qualified, visualCount - YODA_RETIRED_VISUALS, saluteReady && saluteInteractionQualified, saluteAudioSize);
-    if (ready && saluteReady && saluteInteractionQualified)
-        hf->set_status(mod, "armed: LEGO death + Stormtrooper Salute active");
+    hf->log(mod, "armed: version=0.3.1 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
+            ready, qualified, visualCount - YODA_RETIRED_VISUALS, saluteReady && empireReady, saluteAudioSize);
+    if (empireReady)
+        hf->set_status(mod, ready ? "LEGO death + reciprocal Stormtrooper salute" : "reciprocal Stormtrooper salute");
     else if (ready)
         hf->set_status(mod, "waiting for a confirmed local LEGO death (Empire / Clonedivers)");
     else

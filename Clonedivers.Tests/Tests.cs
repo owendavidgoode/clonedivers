@@ -257,6 +257,7 @@ static class TestProgram
             StateTests(root);
             VdfTests();
             NormalizeTests(root);
+            SteamBuildTests(root);
             PackZipTests(root);
             ManifestTests();
             DownloadTests(root).GetAwaiter().GetResult();
@@ -876,6 +877,19 @@ static class TestProgram
         Check(off.Single(f => f.Name == "A.patch_2").Sha256 == ShaOf("c"), "the renumbered entry keeps its bytes");
         Check(!ReferenceEquals(on[0], pack.Files[0]), "EffectiveFiles returns copies, the manifest is not mutated");
 
+        var steam = new PackManifest
+        {
+            Options = { new() { Id = "droids" }, new() { Id = "covenant" } },
+            Files = { F("A.patch_0", "bots", "droids"), F("B.patch_0", "squids", "covenant") }
+        };
+        var flags = new Settings { Options = new() { ["droids"] = false, ["covenant"] = false } }.OptionsFor(steam);
+        Check(Pack.EffectiveFiles(steam, id => flags[id]).Count == 0, "Steam catalogs without mixed variants respect disabled factions");
+        Check(Pack.EffectiveFiles(steam, id => flags.GetValueOrDefault(id, true)).Count == 0, "unknown option defaults cannot re-enable disabled factions");
+        steam.Options.Add(new() { Id = "mixed-droids" });
+        steam.Options.Add(new() { Id = "mixed_covenant" });
+        flags["mixed-droids"] = flags["mixed_covenant"] = true;
+        Check(Pack.EffectiveFiles(steam, id => flags[id]).Count == 2, "declared mixed options enable both base groups with either spelling");
+
         // Variant pair: the base texture is used unless "skinny" is on; then its lighter twin with the same name takes over.
         var skinny = new PackManifest { Options = { new PackOption { Id = "skinny", Name = "Lighter textures", Default = false } } };
         skinny.Files.Add(F("A.patch_0", "base"));
@@ -1217,6 +1231,45 @@ static class TestProgram
         Check(SteamAcf.Parse(acf.Replace("\"TargetBuildID\"\t\t\"24826606\"", "\"TargetBuildID\"\t\t\"24900000\"")).UpdatePending, "different target → pending");
         Check(!SteamAcf.Parse(acf.Replace("\"TargetBuildID\"\t\t\"24826606\"", "\"TargetBuildID\"\t\t\"0\"")).UpdatePending, "target 0 → not pending");
         Check(SteamAcf.Parse("nothing here").BuildId is null, "missing keys → null");
+    }
+
+    static void SteamBuildTests(string root)
+    {
+        var apps = Path.Combine(root, "SteamLibrary", "steamapps");
+        var game = MakeGame(Path.Combine(apps, "common"), "Helldivers 2");
+        Directory.CreateDirectory(Path.Combine(game, "EasyAntiCheat"));
+        File.WriteAllText(Path.Combine(game, "start_protected_game.exe"), "fixture");
+        File.WriteAllText(Path.Combine(game, "bin", "preloader.dll"), "fixture");
+        File.WriteAllText(Path.Combine(game, "data", "bundles.nxa"), "fixture");
+        File.WriteAllText(Path.Combine(apps, "appmanifest_553850.acf"), """
+            "AppState"
+            {
+                "appid" "553850"
+                "StateFlags" "4"
+                "buildid" "27243501"
+                "TargetBuildID" "27243501"
+            }
+            """);
+        Check(GameLocator.IsGameDir(game) && GameLocator.NormalizeGameDir(Path.Combine(game, "data")) == game &&
+            ModFiles.GetState(game) == ModState.NoModFiles, "Steam slim layout needs neither GameGuard nor loose archives");
+        var live = SteamAcf.Read(game);
+        Check(live is { BuildId: "27243501", StateFlags: "4", UpdatePending: false } &&
+            new Settings { InstalledGameBuild = "25480438" }.BuildChanged(null, live),
+            "completed Steam update flags a changed pack base, not a pending download");
+        File.Delete(Path.Combine(game, "bin", "helldivers2.exe"));
+        Check(!GameLocator.IsGameDir(game), "the protected launcher alone cannot identify a complete Steam game folder");
+        Check(Diagnostics.ErrorCategory("Easy Anti-Cheat error 114") == "Easy Anti-Cheat reported" &&
+            Diagnostics.ErrorCategory("EasyAntiCheat_EOS service start failed") == "Easy Anti-Cheat reported" &&
+            Diagnostics.ErrorCategory("EOS_EAC 110") == "Easy Anti-Cheat reported", "EAC and EasyAntiCheat_EOS errors are classified as EAC without GameGuard confusion");
+        Check(Diagnostics.ErrorCategory(@"UnauthorizedAccessException: Access to the path 'C:\Games\Helldivers 2\EasyAntiCheat\Settings.json' is denied") == "file access" &&
+            Diagnostics.ErrorCategory(@"FileNotFoundException: Could not find 'C:\Games\Helldivers 2\EasyAntiCheat_EOS\Settings.json'") == "reported (message omitted for privacy)",
+            "folder paths containing EasyAntiCheat or EasyAntiCheat_EOS are not misclassified as EAC errors");
+        Check(Diagnostics.ErrorCategory("Download stopped after 114 MB") == "download or network" &&
+            Diagnostics.ErrorCategory("GameGuard error 110") == "GameGuard 110 reported", "only explicit GameGuard errors get legacy codes");
+        var history = Path.Combine(root, "eac-history.json");
+        SupportHistory.Record("error", null, null, "EasyAntiCheat 114 private-detail", history);
+        var report = Diagnostics.FormatHistory(SupportHistory.Read(history));
+        Check(report.Contains("Easy Anti-Cheat reported") && !report.Contains("private-detail"), "support history retains only the EAC category");
     }
 
     static void NormalizeTests(string root)

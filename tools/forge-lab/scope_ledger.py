@@ -25,7 +25,8 @@ GATES = DOCS / "2026-11-30-gate-audit.md"
 PLAN_SHA = "24eeb3e195b898f3593b19fbc1b9cb3dd9b6632d6674c254214089abfa96b8ed"
 GATES_SHA = "b179dad42fbcdf44522774f918e8512df8dec7e5dd60c0e3f7f8308df43c8eb9"
 REPAIR_ONLY = {"Q02r", "Q03r", "Q04r"}
-HELD = {"C04b", "C07b", "W03b", "W05b", "X01", "X02"}
+PROMOTED_25 = {"C04b", "C07b", "W03b", "X01"}
+HELD = {"W05b", "X02"}
 ISSUES = {"#" + x for x in "28 37 43 44 45 46 49 50 51 52 53".split()}
 REQUESTS = """0 1347 1352 1365 1779 1797 1928 1932 1943 3164 3216 3616 3626 3669 3698 3757 3773 3839 3958 4329
 4331 4341 4361 4367 4374 4394 4409 4411 4415 4448 4450 4457 4494 4532 4579 4739 4940 4957 4959 5000 5008
@@ -61,10 +62,12 @@ def baseline_scope() -> dict:
     rows = list(csv.DictReader(io.StringIO(frozen_text(PLAN, PLAN_SHA))))
     assigned = {r["id"]: r for r in rows}
     require(len(assigned) == len(rows) == 53, "duplicate or missing plan row")
-    stable = {key for key, r in assigned.items() if r["stable"] == "Required"}
+    csv_stable = {key for key, r in assigned.items() if r["stable"] == "Required"}
     repair = {key for key, r in assigned.items() if r["repair"] == "Required"}
-    require(len(stable) == 44 and len(repair) == 19 and repair - stable == REPAIR_ONLY
-            and set(assigned) - stable - repair == HELD, "unexpected route membership")
+    require(len(csv_stable) == 44 and len(repair) == 19 and repair - csv_stable == REPAIR_ONLY
+            and PROMOTED_25.isdisjoint(HELD)
+            and set(assigned) - csv_stable - repair == PROMOTED_25 | HELD, "unexpected route membership")
+    stable = csv_stable | PROMOTED_25
     linked = defaultdict(set)
     for row in rows:
         if row["id"] == "Q04":
@@ -81,7 +84,8 @@ def baseline_scope() -> dict:
             "missing inherited gates")
     require(set(linked) <= set(REQUESTS) | set(gates) | ISSUES, "unresolved source reference")
     require(all(linked[s] for s in set(gates) | ISSUES), "unassigned issue or gate")
-    require({s for s in gates if not linked[s] & stable} == {"G35", "G36", "G39"},
+    require({s for s in gates if not linked[s] & csv_stable} == {"G35", "G36", "G39"}
+            and all(linked[s] & stable for s in gates),
             "a supported gate lost its owner")
     require(len(set(REQUESTS)) == len(REQUESTS) == 93, "request set changed")
     steps = {}
@@ -101,26 +105,27 @@ def baseline_scope() -> dict:
         }
     return {"rows": {k: {"title": r["title"], "acceptance": r["acceptance"]} for k, r in assigned.items()},
             "plan": PLAN_SHA, "audit": GATES_SHA, "requests": steps, "routes": routes,
-            "held": sorted(HELD), "oneTimeActions": [], "authorizedForRelease": False}
+            "promoted25": sorted(PROMOTED_25), "held": sorted(HELD),
+            "oneTimeActions": [], "authorizedForRelease": False}
 
 
 # File-level source review in addition to the archive- and option-level checks.
 # Entries are intentionally explicit for all code linked into the three launchers.
 SOURCE_RULES = {
     "R08": "AccountSyncRequests.cs HellForgeAccount.cs HellForgeAccountSync.cs",
-    "R08 R03 L01a L02a": "HellForgeForm.cs Ui/WindowsForgeHost.cs",
+    "R08 R03 L01a L02a": "HellForgeForm.cs Ui/WindowsForgeHost.cs ForgeVerifier.cs",
     "R08 R03 L01a": "HellForgeClient.cs",
     "L01a A07": "HellForgeGameplayCatalog.cs HellForgeGameplayInstall.cs HellForgePreset.cs",
     "R08 A07": "SquadFingerprint.cs HostMutatorConfig.cs SquadReportClient.cs",
     "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs",
     "R03 R08": "HellForgeModels.cs",
-    "L01a R08": "HellForgeRecovery.cs",
+    "L01a R08": "HellForgeRecovery.cs HellForgeGameSetup.cs",
     "L02a R03": "DiscordRpcClient.cs",
     "L02a R07": "Ui/UiSoundEffects.cs",
     "R03 R04 Q02": "ProcessMemorySampler.cs",
     "R07 C03 C06": "HellForgePack.cs",
     "R08 C09 L02a": "Ui/ForgeUiModels.cs",
-    "L02a": "Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs",
+    "L02a": "Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs WhatsNewFetcher.cs",
 }
 CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
 CLIENT.update({
@@ -148,6 +153,7 @@ COMPONENTS = {
     "starwars-localization": "C03 C04 C08 C09 R06 R07",
     "titanfall-walker-hud": "W05 W06",
     "vpm-compat": "G08",
+    "doubled-stratagems": "X01 R06 A07",
 }
 
 
@@ -159,6 +165,23 @@ MOD_TEST = {
     "lego-compact-leaf-writer": "coop_writer_test.c",
     "heavy-seaf-presence": "heavy_seaf_test.cpp", "starwars-localization": "starwars_localization_test.c",
     "titanfall-walker-hud": "titanfall_hud_test.c", "vpm-compat": "colors_disable_test.c",
+    "doubled-stratagems": "doubled_test.c",
+}
+# Reviewed gameplay catalog membership changes against the published and
+# control presets. Any other addition, removal or reordering still fails.
+# An addition also names the ID it follows in the reviewed load order and
+# whether it is optional, and needs a candidate_catalog.CHANGES row.
+MEMBERSHIP = {
+    "pack.f7c3abbe-902c-41a7-8183-057a6ab15768": {
+        "change": "removed", "folder": "heavy-seaf-presence",
+        "reason": "Smarter SEAF 1.0.4 is superseded by native host steering in local.heavy-seaf-presence "
+                  "1.2.0-clonedivers.38. Two steering loops must not run together.",
+    },
+    "clonedivers.doubled-stratagems": {
+        "change": "added", "after": "clonedivers.chaos-invasions", "optional": True,
+        "folder": "doubled-stratagems",
+        "reason": "Doubled Stratagems 0.1.3 adds default-on D11/D12 mission bonuses and two-column HUD.",
+    },
 }
 APPEARANCE_CHECKS = ["Clonedivers.Tests/AppearanceCatalogTests.cs",
                      "tools/forge-lab/test_audio_selection_witness.py"]
@@ -173,11 +196,42 @@ CLIENT_CHECKS = {
 }
 RELEASE_CHECKS = ["tools/forge-lab/test_scope_ledger.py", "tools/qa-forge-package.sh"]
 APPEARANCE_OWNERS = "R07 C01 C02 C03 C04 C05 C06 C07 C08 C09 W01 W02 W03 W05 W06"
+# 2.5 track sources: (owners, files, tests). Every file is listed by name.
+FORGE = "tools/empire-forge/"
+V25 = [
+    ("R03 L02a", "Clonedivers/Diagnostics.cs Clonedivers/SupportHistory.cs",
+     "Clonedivers.Tests/Tests.cs Clonedivers.Tests/LauncherRedesignTests.cs"),
+    ("L01a R03", "Clonedivers/PackCore.cs", "Clonedivers.Tests/Tests.cs"),
+    ("L01a C06", "tools/Hd2Compatibility.Select/Hd2Compatibility.Select.csproj tools/Hd2Compatibility.Select/Select.cs",
+     "Clonedivers.Tests/Tests.cs Clonedivers.Tests/AppearanceCatalogTests.cs"),
+    (APPEARANCE_OWNERS, "tools/build-empire-visuals-v25.py tools/verify-empire-textures-v25.py " + " ".join(
+        FORGE + leaf for leaf in ("visuals_v25.py", "visual_checks_v25.py", "test_visuals_v25.py",
+                                  "ultra_streamed.py", "codec/EmpireBC.csproj", "codec/Mode6.cs", "codec/Program.cs")),
+     " ".join([*APPEARANCE_CHECKS, FORGE + "test_visuals_v25.py", FORGE + "test_imperial_v25.py"])),
+    (APPEARANCE_OWNERS, " ".join(FORGE + leaf for leaf in ("build_imperial_v25.py", "imperial_art.py", "imperial_pack.py",
+                                                          "test_imperial_v25.py")),
+     " ".join([*APPEARANCE_CHECKS, FORGE + "test_imperial_v25.py"])),
+    (APPEARANCE_OWNERS, "tools/build-empire-voices-v25.py tools/verify-voices-v25.py tools/test-voices-v25.py "
+                        "tools/build-voice-fill.py", " ".join([*APPEARANCE_CHECKS, "tools/test-voices-v25.py"])),
+    (APPEARANCE_OWNERS + " C04b", "tools/build-frv-hover-audio.py tools/audit-frv-hover-audio.py",
+     " ".join([*APPEARANCE_CHECKS, "tools/test_frv_package_source.py"])),
+    (APPEARANCE_OWNERS + " C07b", "tools/build-lego-stud-blaster-production.py",
+     " ".join([*APPEARANCE_CHECKS, "tools/test_lego_stud_production.py"])),
+    # New one-shot builders without unit tests of their own. Their archives
+    # are reviewed through the appearance catalog checks when composed.
+    (APPEARANCE_OWNERS, "tools/build-death-star-v25.py", " ".join(APPEARANCE_CHECKS)),
+    (APPEARANCE_OWNERS + " C04b", "tools/build-frv-v25.py", " ".join(APPEARANCE_CHECKS)),
+    (APPEARANCE_OWNERS + " C07b", "tools/build-lego-stud-blaster-v25.py", " ".join(APPEARANCE_CHECKS)),
+]
+V25_FILES = {name: (owners, tests.split()) for owners, names, tests in V25 for name in names.split()}
 FLAGS = {
     "doubleStratagem": "X01", "hellforge06": "X02", "acclamatorTrial": "W03b",
     "visiblePilotTrial": "W05b", "frvHoverTrial": "C04b", "studBlasterTrial": "C07b",
     "unverifiedGreeting": "C04", "missingHullFallback": "W04", "matchYourColors": "G08",
 }
+PROMOTED_FLAGS = {k for k, row in FLAGS.items() if row in PROMOTED_25}
+MANDATORY_OFF_FLAGS = {k for k, row in FLAGS.items() if row not in PROMOTED_25}
+EXPECTED_FLAGS = {k: (row in PROMOTED_25) for k, row in FLAGS.items()}
 
 
 def describe(path: str) -> tuple[str, list[str]]:
@@ -220,7 +274,8 @@ def describe(path: str) -> tuple[str, list[str]]:
         return "R04 Q02", ["tools/forge-lab/test_paired_performance.py", "tools/forge-lab/test_mission_performance.py"]
     if path in {"tools/forge-lab/mission_performance.py", "tools/forge-lab/test_mission_performance.py"}:
         return "R01 R04 Q02", ["tools/forge-lab/test_perf_capture.py", "tools/forge-lab/test_mission_performance.py"]
-    if path in {"tools/forge-lab/audit_character_audio.py", "tools/forge-lab/test_character_host.py"}:
+    if path in {"tools/forge-lab/audit_character_audio.py", "tools/forge-lab/test_character_host.py",
+                "tools/empire-forge/build_salute_wav.py"}:
         return "C04 A04", ["tools/forge-lab/test_character_host.py", "tools/forge-lab/test_character_evidence.py"]
     if path in {"tools/forge-lab/diagnostic_transition.py", "tools/forge-lab/test_diagnostic_transition.py"}:
         return "R03 R04 R06 A03", ["tools/forge-lab/test_diagnostic_transition.py"]
@@ -263,24 +318,31 @@ def describe(path: str) -> tuple[str, list[str]]:
         if extra and extra not in tests:
             tests = [*tests, extra]
         return CLIENT[path], tests
+    if path in V25_FILES:
+        owners, tests = V25_FILES[path]
+        return owners, list(tests)
     if path in {"forge-mods/cis-fleet/README.md", "forge-mods/cis-fleet/src/cis_fleet.lua",
-                "forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua", "forge-mods/cis-fleet/tests/fleet_test.lua"}:
-        return "W03 R02 R04", ["forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua",
-                               "forge-mods/cis-fleet/tests/fleet_test.lua"]
+                "forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua", "forge-mods/cis-fleet/tests/fleet_test.lua",
+                "forge-mods/cis-fleet/repackage.py", "tools/clonewars_v23/run_fleet_test.py"}:
+        return "W03 W03b R02 R04", ["forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua",
+                                    "forge-mods/cis-fleet/tests/fleet_test.lua"]
     if path.startswith("forge-mods/") and len(parts) >= 3 and parts[1] in COMPONENTS:
         folder = parts[1]
         if folder == "shared":
             return COMPONENTS[folder], ["forge-mods/chaos-invasions/tests/chaos_test.c",
                                         "forge-mods/heavy-seaf-presence/tests/heavy_seaf_test.cpp"]
         return COMPONENTS[folder], [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"]
-    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[23]\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[234]\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
-    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47)|empire-r(?:59|60|64|65))\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48)|empire-r(?:59|60|64|65|66))\.json", path):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
-                ".gitattributes", ".github/workflows/forge-packages.yml", "docs/STATUS.md",
+                ".gitattributes", ".github/workflows/forge-packages.yml",
+                ".github/workflows/forge-readiness.yml", ".github/workflows/linux-launcher.yml",
+                ".github/workflows/nightly-link-check.yml", "docs/STATUS.md",
                 "docs/FORGE-MIGRATION.md", "docs/forge-preset-build25480438.json",
                 "docs/releases/linux-v2.4.0.md", "docs/releases/v2.4.0.md",
+                "docs/releases/linux-v2.5.0.md", "docs/releases/v2.5.0.md",
                 "tools/qa-forge-package.sh"}:
         return "Q03 A07", RELEASE_CHECKS
     if path.startswith(("tools/forge-lab/", "docs/maintenance/")) or parts[0] in {
@@ -376,8 +438,9 @@ def resources(commit: str) -> dict:
 
 
 def changed_content(versions: list[dict], flags: dict) -> dict:
-    require(set(flags) == set(FLAGS) and all(v is False for v in flags.values()),
-            "unknown, missing or enabled restricted option")
+    require(set(flags) == set(FLAGS)
+            and all(type(v) is bool and v is EXPECTED_FLAGS[k] for k, v in flags.items()),
+            "unknown, missing or mismatched feature flag state")
     require(len(versions) == 3, "need production, control and candidate")
     prod, control, latest = versions
     cfg = policy()
@@ -385,12 +448,34 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
             and all(s["identity"]["match"] == cfg[k]["match"] for s, k in zip(versions, ("production", "control"))),
             "unexpected baseline")
     check_identity(latest["identity"], [x["identity"] for x in versions[:2]])
-    require(latest["catalog"]["Order"] == control["catalog"]["Order"] == prod["catalog"]["Order"],
-            "unreviewed mod order")
+    removed = {k for k, v in MEMBERSHIP.items() if v["change"] == "removed"}
+    added = {k: v for k, v in MEMBERSHIP.items() if v["change"] == "added"}
+    require(set(MEMBERSHIP) == removed | set(added) and all(v["folder"] in MOD_TEST for v in MEMBERSHIP.values()),
+            "invalid membership review")
+    reviewed = [mid for mid in control["catalog"]["Order"] if mid not in removed]
+    for mid, entry in added.items():
+        require(mid not in reviewed and entry["after"] in reviewed, f"invalid addition {mid}")
+        reviewed.insert(reviewed.index(entry["after"]) + 1, mid)
+    require(control["catalog"]["Order"] == prod["catalog"]["Order"] and set(removed) <= set(prod["catalog"]["Order"])
+            and latest["catalog"]["Order"] == reviewed, "unreviewed mod order")
     mods = [{a["Id"]: a for a in s["catalog"]["Artifacts"]} for s in versions]
-    require(mods[0].keys() == mods[1].keys() == mods[2].keys(), "unreviewed mod membership")
+    require(mods[0].keys() == mods[1].keys() and set(removed) <= mods[1].keys()
+            and mods[2].keys() == (mods[1].keys() - removed) | set(added), "unreviewed mod membership")
+    require(("clonedivers.doubled-stratagems" in mods[2]) is flags["doubleStratagem"],
+            "doubleStratagem flag disagrees with gameplay catalog")
     mod_plan = {}
+    membership = {}
+    for mid, entry in MEMBERSHIP.items():
+        folder = entry["folder"]
+        membership[mid] = {"change": entry["change"], "reason": entry["reason"], "rows": COMPONENTS[folder].split(),
+                           "tests": [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"] + CATALOG_CHECKS}
     for mid, art in mods[2].items():
+        if mid in added:
+            folder = added[mid]["folder"]
+            mod_plan[mid] = {"artifact": art, "previous": [], "rows": COMPONENTS[folder].split(),
+                             "tests": [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"] + CATALOG_CHECKS,
+                             "fromControl": True, "fromProduction": True}
+            continue
         prior = [m[mid] for m in mods]
         require(len({a.get("Optional", False) for a in prior}) == 1, f"option changed {mid}")
         require(len({a["Name"] for a in prior}) == 1, f"name changed {mid}")
@@ -424,7 +509,10 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
             "removedSinceControl": sorted(hashes[1]-hashes[2]), "removedSinceProduction": sorted(hashes[0]-hashes[2]),
             "content": digest(packs[2]),
         }
-    return {"mods": mod_plan, "packs": appearance_plan, "mandatoryOff": dict(flags),
+    return {"mods": mod_plan, "membership": membership, "packs": appearance_plan,
+            "flags": dict(flags),
+            "promoted25": {k: flags[k] for k in sorted(PROMOTED_FLAGS)},
+            "mandatoryOff": {k: flags[k] for k in sorted(MANDATORY_OFF_FLAGS)},
             "identities": [v["identity"] for v in versions],
             "catalog": digest(latest["catalog"]), "order": latest["catalog"]["Order"]}
 
@@ -442,7 +530,7 @@ def snapshot() -> dict:
     history = [resources(h) for h in commits]
     full.update({"baseline": commits[1], "production": commits[0], "revision": current,
                  "changedSources": sources, "changesRelativeToControl": sorted(control_paths),
-                 "content": changed_content(history, {k: False for k in FLAGS})})
+                 "content": changed_content(history, dict(EXPECTED_FLAGS))})
     scope["routes"]["repair"].update({
         "baseline": commits[0], "references": config["production"]["releases"],
         "backports": [], "suspended": True, "reason": "No separately isolated, rebuilt and qualified repair.",

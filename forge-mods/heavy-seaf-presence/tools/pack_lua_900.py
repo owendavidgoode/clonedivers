@@ -9,8 +9,9 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-ORIG = next((p for p in (Path('D:/ClaudeWork/workstreams-v21/code-mods/refs/heavy-seaf-1.2.0-clonedivers.4-orig/heavy/data/9ba626afa44a3aa3.patch_900'), Path('D:/ClaudeWork/mixing/heavy-seaf-src/heavy-seaf-presence/data/9ba626afa44a3aa3.patch_900'), ROOT / 'data/9ba626afa44a3aa3.patch_900') if p.is_file()), ROOT / 'data/9ba626afa44a3aa3.patch_900')
 OUT = ROOT / 'data/9ba626afa44a3aa3.patch_900'
+# The repo's own archive is the template: only its 192-byte header is reused, so the output does not depend on the machine.
+ORIG = OUT
 LUA_SRC = ROOT / 'src/menu_bridge.lua'
 LUA_DLL = Path('D:/ClaudeWork/clonedivers-lab/hang-integration-reviewed-astra/inputs/lua-vm/lua51.dll')
 ROW = struct.Struct('<7Q6I')
@@ -81,6 +82,7 @@ def main() -> int:
         + source_bytes.decode('utf-8')
         + "\nupdate()\n"
         "assert(specs['heavy_seaf.constant_drops'].default == false, 'constant_drops must default to false')\n"
+        "assert(specs['heavy_seaf.smarter_seaf'].default == true, 'smarter_seaf must default to true')\n"
         "assert(specs['heavy_seaf.interval'].default == 120, 'interval must default to 120')\n"
         "assert(specs['heavy_seaf.squads'].default == 1, 'squads must default to 1')\n"
         "return 'OK'\n"

@@ -82,8 +82,8 @@ public static class ForgeVerifier
             }
             if (status.Build != HellForgePack.SupportedBuild)
             {
-                steps.Add(new(1, "Forge install & game build", false, false, $"Found game build '{status.Build}'; Clonedivers requires build {HellForgePack.SupportedBuild}."));
-                return FailEarly(steps, $"Game build mismatch ({status.Build} vs {HellForgePack.SupportedBuild}). Update HellForge's game copy first.");
+                steps.Add(new(1, "Forge install & game build", false, false, $"Found game build '{status.Build}'. {HellForgeClient.UnsupportedGameBuildMessage}"));
+                return FailEarly(steps, HellForgeClient.UnsupportedGameBuildMessage);
             }
             if (status.CompatibilityProblem != null)
             {
@@ -162,7 +162,7 @@ public static class ForgeVerifier
             HostMutatorConfig.Write(validatedRoot, prefs.ToHostMutatorOptions());
             UltrakillRuntimeProfile.SyncEngineFiles(validatedRoot, ultrakillActive);
             var missing = await client.MissingGameplayAsync(activeMode, ct);
-            var presetProblem = HellForgePreset.Problem(modsBefore, checkOrder: true, ultrakillTheaterActive: ultrakillActive) ?? modsBefore.HostingProblem;
+            var presetProblem = HellForgePreset.Problem(modsBefore, checkOrder: true) ?? modsBefore.HostingProblem;
 
             if (missing.Count > 0 || presetProblem != null)
             {
@@ -182,7 +182,7 @@ public static class ForgeVerifier
                 gameplayRepairedCount = Math.Max(missing.Count, 1);
 
                 var modsAfter = await client.ModsAsync(ct);
-                var afterProblem = HellForgePreset.Problem(modsAfter, checkOrder: true, ultrakillTheaterActive: ultrakillActive) ?? modsAfter.HostingProblem;
+                var afterProblem = HellForgePreset.Problem(modsAfter, checkOrder: true) ?? modsAfter.HostingProblem;
                 if (afterProblem != null)
                 {
                     steps.Add(new(3, $"Gameplay preset ({presetTag})", false, false, afterProblem));

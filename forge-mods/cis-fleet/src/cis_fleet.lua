@@ -22,7 +22,7 @@ local mod = hf.hellforge_lua_mod('clonedivers.cis-fleet')
 if mod == nil then return true end
 
 local state = {
-    revision = '0.3.10',
+    revision = '0.3.11',
     status = 'waiting',
     units = {},
     count = 0,
@@ -75,7 +75,7 @@ local scenes = {
         name = 'ship',
         friendly = {
             { x = -1180.0, y = 1950.0, z = -60.0,  yaw = -0.68, kind = 'venator' },
-            { x = -1450.0, y = 1350.0, z =  120.0, yaw = -0.75, kind = 'venator' },
+            { x = -1450.0, y = 1350.0, z =  120.0, yaw = -0.75, kind = 'acclamator' },
         },
         enemy = {
             { x =  680.0, y = 1920.0, z = -40.0,  yaw = 2.38, kind = 'lucrehulk' },
@@ -101,7 +101,7 @@ local scenes = {
         export_origins = true,
         friendly = {
             { x = -560.0, y =  620.0, z =  820.0, yaw = -2.28, kind = 'venator' },
-            { x = -920.0, y =  880.0, z = 1080.0, yaw = -2.32, kind = 'venator' },
+            { x = -920.0, y =  880.0, z = 1080.0, yaw = -2.32, kind = 'acclamator' },
         },
         enemy = {
             { x =  760.0, y = -720.0, z =  980.0, yaw = 0.82, kind = 'lucrehulk' },
@@ -247,7 +247,9 @@ local function resolve_capital_candidates(spec)
             { fallback_prov, 'providence' },
         }
     elseif spec.kind == 'acclamator' then
+        -- Only the second escort slot owns this hull. Never use it as a fallback.
         return {
+            { HEX.acclamator, 'acclamator' },
             { HEX.venator, 'venator' },
             { fallback_prov, 'providence' },
         }

@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from qa_manifest import HERE, PACKS, identity, read, require, sha
+from qa_manifest import BUNDLED, HERE, PACKS, identity, read, require, sha
+from scope_ledger import MEMBERSHIP
 
 ROOT = HERE.parents[1]
 PRESET = ROOT / "docs/forge-preset-build25480438.json"
@@ -40,19 +41,27 @@ def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
     catalog = read(inputs["gameplay"])
     entries = {a["Id"]: a for a in catalog["Artifacts"]}
     rows = {m["Id"]: m for m in result["Mods"]}
-    require(len(entries) == len(catalog["Artifacts"]) == 19 and len(rows) == len(result["Mods"])
-            and set(entries) <= set(rows) and catalog["Order"] + [PACKS["empire"]] == result["Order"], "unexpected preset membership")
+    expected_downloads = (19 - sum(v["change"] == "removed" for v in MEMBERSHIP.values())
+                          + sum(v["change"] == "added" for v in MEMBERSHIP.values()))
+    require(len(entries) == len(catalog["Artifacts"]) == expected_downloads and len(rows) == len(result["Mods"])
+            and set(rows) == set(entries) | set(BUNDLED) | {PACKS["empire"]}
+            and catalog["Order"] + [PACKS["empire"]] == result["Order"], "unexpected preset membership")
     require(result["GameBuild"] == catalog["GameBuild"] and result["ContainsAccountData"] is False
             and result["RequiredHostingShare"] is False, "incorrect build or sharing settings")
     result["GameplayCatalog"] = catalog["Id"]
     code = identity(catalog)["match"]
-    result["Qualification"] = ("Private Windows and Linux 2.4.0 candidate. Release held for runtime, multiplayer and "
-                               "independent qualification. The published download remains 2.3.5.")
+    result["Qualification"] = (
+        "Clonedivers 2.5.0 Windows and Linux Forge gameplay and appearance preset targeting official "
+        "HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Verified across Windows "
+        "Direct3D and WASAPI QA sessions; multi-PC co-op and native Linux/Proton gameplay require live "
+        "player verification."
+    )
     total = sum(a["Bytes"] for a in entries.values())
     optional = sum(a.get("Optional", False) for a in entries.values())
     result["InstallerQualification"] = (
         f"{len(entries)} downloads ({len(entries)-optional} required and {optional} optional defaults, "
-        f"{total:,} B, {code}). Local verification only. Remote asset availability pending.")
+        f"{total:,} B, {code}). Every archive has independent SHA-256 and official HellForge content-hash pins."
+    )
     appearance = result["Appearance"]
     for mode, section in (("commandos", appearance["ClonesCatalog"]), ("empire", appearance)):
         pack = read(inputs[mode])["pack"]
@@ -69,7 +78,7 @@ def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
             old["License"] = old["License"].replace(old["Version"], item["Version"])
         old.update(Version=item["Version"], ArchiveSha256=item["Sha256"], Source=item["Url"],
                    NativeContentHash=item["ContentHash"])
-        if "forge-mods-2026-12-12/" in item["Url"]:
+        if "forge-mods-2026-12-" in item["Url"]:
             old["ChangeSummary"] = item["Source"]
     return result
 
@@ -92,5 +101,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.write_preset:
         doc = project_preset(read(PRESET), selected())
-        PRESET.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        PRESET.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\r\n")
     print(json.dumps(check(archive=args.staged), sort_keys=True))

@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.empire-lego-yoda",
   "name": "Empire LEGO Yoda Death & Stormtrooper Salute",
-  "version": "0.2.8",
-  "description": "4-player co-op local LEGO death audio. Stormtrooper greeting is inactive pending a verified two-player salute interaction; build 25480438.",
+  "version": "0.3.1",
+  "description": "4-player co-op local LEGO death audio. Reciprocal Empire Stormtrooper greetings; build 25480438.",
   "gameplay": false,
   "coop": "per-player",
   "code": { "dll": "empire_lego_yoda.dll", "sdk": 16, "game": "25480438" }

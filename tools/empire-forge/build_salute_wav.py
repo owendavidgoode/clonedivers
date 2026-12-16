@@ -1,6 +1,6 @@
 """Cut the requested short Robot Chicken greeting from the pinned official source.
 
-The runtime greeting remains disabled until a two-actor emote trigger is qualified.
+The runtime greeting plays locally only for a qualified reciprocal two-Stormtrooper salute.
 No speech synthesis or substitute recording is used.
 """
 from __future__ import annotations
@@ -39,7 +39,8 @@ def main() -> None:
     metadata = {'source': SOURCE_URL, 'credit': 'Robot Chicken / Adult Swim UK, Emperor Escalator',
                 'sourceSha256': SOURCE_SHA256, 'startSeconds': 40.64, 'durationSeconds': 1.2,
                 'sampleRate': 24000, 'channels': 1, 'bits': 16, 'sha256': digest,
-                'runtimeEnabled': False, 'qualification': 'Two-Stormtrooper emote trigger pending'}
+                'runtimeEnabled': True,
+                'qualification': '0.3.1 requests this clip on the local machine only, for a reciprocal pair: the local player and one other living player, both in reviewed Empire Stormtrooper armor, facing each other within 8.5 m and both saluting. Eight-second cooldown per pair; nothing is broadcast. Offline host tests only; not yet proven on two clients.'}
     args.output.with_suffix('.source.json').write_text(json.dumps(metadata, indent=2)+'\n', encoding='utf-8')
     print(json.dumps(metadata, indent=2))
 

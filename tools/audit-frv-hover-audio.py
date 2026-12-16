@@ -46,12 +46,15 @@ def media(parts: dict[bytes, bytes]) -> dict[int, bytes]:
     return result
 
 
-def validate(native: bytes, candidate: bytes) -> dict:
+def validate(native: bytes, candidate: bytes, *, v25: bool = False) -> dict:
     if len(candidate) < 24 or candidate[16:20] != b"BKHD":
         raise ValueError("Missing game bank wrapper")
     if struct.unpack_from("<I", candidate, 4)[0] != len(candidate) - 16:
         raise ValueError("Invalid game bank length")
-    if sha(native) != NATIVE_SHA:
+    pins = {"ae848130b9238e6013a5b37e7e2c6013b3666bfc468cdec28113f39725b1061b",
+            "f842efa0b32af8c17c00cbd1bf6e932583d233a87e6f756ce8116992a77e9cfa"} if v25 else {NATIVE_SHA}
+    expected = PROPULSION | {944246381, 502508924, 614745747, 489003809} if v25 else PROPULSION
+    if sha(native) not in pins:
         raise ValueError("Native bank pin mismatch")
     if native[:4] != candidate[:4] or native[8:16] != candidate[8:16]:
         raise ValueError("Changed game bank wrapper identity")
@@ -65,7 +68,7 @@ def validate(native: bytes, candidate: bytes) -> dict:
     if before.keys() != after.keys():
         raise ValueError("Changed media inventory")
     changed = {key for key in before if before[key] != after[key]}
-    if changed != PROPULSION:
+    if changed != expected:
         raise ValueError("Changed media differs from exact propulsion set")
     hierarchy = bytearray(old[b"HIRC"])
     at, edited = 4, set()
@@ -75,14 +78,14 @@ def validate(native: bytes, candidate: bytes) -> dict:
             raise ValueError("Invalid hierarchy object")
         if kind == 2:
             codec, stream, source = struct.unpack_from("<IBI", hierarchy, at + 9)
-            if source in PROPULSION:
+            if source in expected:
                 if (codec, stream) != (0x40001, 0):
                     raise ValueError("Expected embedded Vorbis source")
                 struct.pack_into("<I", hierarchy, at + 9, 0x10001)
                 struct.pack_into("<I", hierarchy, at + 22, len(after[source]))
                 edited.add(source)
         at += 5 + size
-    if at != len(hierarchy) or edited != PROPULSION or hierarchy != new[b"HIRC"]:
+    if at != len(hierarchy) or edited != expected or hierarchy != new[b"HIRC"]:
         raise ValueError("Unexpected hierarchy/routing/property change")
     return {"nativeSha256": sha(native), "candidateSha256": sha(candidate),
             "changedMedia": sorted(changed), "preservedMediaCount": len(before) - len(changed),

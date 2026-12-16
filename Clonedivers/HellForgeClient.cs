@@ -59,8 +59,8 @@ public sealed class HellForgePreferences
     string EnemyKeySegment => enemySkin == "mixed-droids" ? "mixed-droids" : Droids.ToString();
     string SquidKeySegment => squidSkin == "mixed-covenant" ? "mixed-covenant" : Covenant.ToString();
     public string SelectionKey => IsRegular ? $"regular/{HellForgePack.SupportedBuild}" :
-        Mode == "empire" ? $"r65/{HellForgePack.SupportedBuild}/empire/{Texture}/{EnemyKeySegment}/{SquidKeySegment}" :
-        $"r47/{HellForgePack.SupportedBuild}/{PackMode}/{Texture}/{EnemyKeySegment}/{SquidKeySegment}";
+        Mode == "empire" ? $"r66/{HellForgePack.SupportedBuild}/empire/{Texture}/{EnemyKeySegment}/{SquidKeySegment}" :
+        $"r48/{HellForgePack.SupportedBuild}/{PackMode}/{Texture}/{EnemyKeySegment}/{SquidKeySegment}";
     internal static string? CustomPreferencesPath()
     {
         var custom = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
@@ -527,9 +527,10 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         var lastRun = OptionalText(session, "lastRun");
         if (running) ForgeExitEvidence.Observe(Root, lastRun);
         var lastStatus = OptionalText(session, "lastStatus");
+        var gameBuild = OptionalText(json, "gameBuild") ?? "";
         string? notice = null;
-        if (!running && failure == null) (failure, notice) = CompletedGameDiagnostic(lastRun, Text(json, "gameBuild"));
-        return new(returned, Text(json, "hellforge"), Text(json, "gameBuild"), Bool(ready, "gameCopy"), Bool(ready, "sessionRunner"),
+        if (!running && failure == null) (failure, notice) = CompletedGameDiagnostic(lastRun, gameBuild);
+        return new(returned, Text(json, "hellforge"), gameBuild, Bool(ready, "gameCopy"), Bool(ready, "sessionRunner"),
             running, Bool(settings, "multiplayer"), Bool(settings, "localPlayFab"), lastStatus, failure, notice, InterruptedGameplayProblem() ?? InterruptedPackProblem(), PinnedProblem(json, LinuxNamespace),
             OptionalText(json, "engine"), json.TryGetProperty("modSdk", out var sdk) && sdk.ValueKind == JsonValueKind.Number && sdk.TryGetInt32(out var number) ? number : null,
             HasRun: !string.IsNullOrWhiteSpace(lastRun) || !string.IsNullOrWhiteSpace(lastStatus), GameLaunched: gameLaunched,
@@ -571,12 +572,12 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 {
                     // The pinned upstream debugging guide documents this exact game's quit-time fault.
                     // Keep it visible, without treating it as evidence of a mission/mod failure.
-                    if (nonZero == 1 && build == "25480438" && HasDocumentedQuitCrash(folder))
+                    if (nonZero == 1 && build == HellForgePack.SupportedBuild && HasDocumentedQuitCrash(folder))
                         return (null, "The last exit matches HellForge's documented quit-time crash (EXE+0x626296, code 1). This does not establish mission stability; details remain in the session logs.");
                     var label = (uint)nonZero >= 0x10000u ? $"0x{(uint)nonZero:X8}" : nonZero.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     return ($"The last game exited unexpectedly (code {label}). Check HellForge's session logs before retrying.", null);
                 }
-                if (hasCrashArtifact && !(build == "25480438" && HasDocumentedQuitCrash(folder)))
+                if (hasCrashArtifact && !(build == HellForgePack.SupportedBuild && HasDocumentedQuitCrash(folder)))
                     return ("The last game crashed during the session. Check HellForge's session logs before retrying.", null);
             }
         }
@@ -746,11 +747,16 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         await commands.RunAsync(["settings", "--war", warMode], ct);
     }
 
+    public static string UnsupportedGameBuildMessage =>
+        $"HellForge requires a separate Helldivers 2 copy on build {HellForgePack.SupportedBuild}. Check the game copy in HellForge setup. Steam can stay up to date.";
+
     internal static string? PinnedProblem(JsonElement json, bool linuxNamespace = false)
     {
         if (!HellForgeRelease.Supports(OptionalText(json, "hellforge")) || OptionalText(json, "engine") != HellForgeRelease.Engine ||
             !json.TryGetProperty("modSdk", out var sdk) || sdk.ValueKind != JsonValueKind.Number || !sdk.TryGetInt32(out var sdkNumber) || sdkNumber != HellForgeRelease.Sdk)
             return "This preset requires HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Use Upgrade HellForge or review the installed version in official HellForge before preparing or launching.";
+        if (OptionalText(json, "gameBuild") != HellForgePack.SupportedBuild)
+            return UnsupportedGameBuildMessage;
         static bool True(JsonElement parent, string key) => parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
         if (!json.TryGetProperty("settings", out var settings) || !True(settings, "sandbox") ||
             (linuxNamespace ? OptionalText(json, "networkBlock") != "linux-netns" : OptionalText(json, "networkBlock") is not ("wfp" or "firewall")) ||
@@ -764,7 +770,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         if (status.Running || Game.IsRunning()) throw new InvalidOperationException("Close the running Helldivers session before changing or launching HellForge.");
         if (status.CompatibilityProblem != null) throw new InvalidDataException(status.CompatibilityProblem);
         if (status.RecoveryProblem != null) throw new InvalidOperationException(status.RecoveryProblem);
-        if (status.Build != HellForgePack.SupportedBuild) throw new InvalidDataException("This HellForge game build does not match the pinned Star Wars pack.");
+        if (status.Build != HellForgePack.SupportedBuild) throw new InvalidDataException(UnsupportedGameBuildMessage);
         if (!status.GameCopyReady || !status.RunnerReady) throw new InvalidDataException("Finish setup in HellForge before playing.");
     }
     async Task RequireIdleAsync(CancellationToken ct)
@@ -1416,8 +1422,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         if (!status.Multiplayer || !status.LocalBackend) throw new InvalidDataException("Enable Steam co-op and the local backend in HellForge settings.");
         var catalog = await ModsAsync(ct);
         var selected = RequireSelected(catalog, selection);
-        bool ultrakillActive = IsUltrakillHostTheaterActive();
-        if (HellForgePreset.Problem(catalog, checkOrder: true, ultrakillTheaterActive: ultrakillActive) is { } preset) throw new InvalidDataException(preset);
+        if (HellForgePreset.Problem(catalog, checkOrder: true) is { } preset) throw new InvalidDataException(preset);
         if (HellForgePreset.ModeCompanionProblem(catalog, selection.Mode) is { } companionIssue) throw new InvalidDataException(companionIssue);
         var missing = await MissingGameplayAsync(catalog, selection.Mode, ct);
         RequireHealthyEnabledDefaults(catalog, missing);
@@ -1440,8 +1445,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         if (!status.Multiplayer || !status.LocalBackend) throw new InvalidDataException("Enable Steam co-op and the local backend in HellForge settings.");
         var catalog = await ModsAsync(ct);
         RequireRegular(catalog);
-        bool ultrakillActive = IsUltrakillHostTheaterActive();
-        if (HellForgePreset.Problem(catalog, checkOrder: true, ultrakillTheaterActive: ultrakillActive) is { } preset) throw new InvalidDataException(preset);
+        if (HellForgePreset.Problem(catalog, checkOrder: true) is { } preset) throw new InvalidDataException(preset);
         var missing = await MissingGameplayAsync(catalog, null, ct);
         RequireHealthyEnabledDefaults(catalog, missing);
         if (missing.Any(a => !a.Optional)) throw new InvalidDataException("Required gameplay content changed. Use Prepare to verify and repair the preset before launching.");
@@ -1485,8 +1489,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     public static string? ModConflict(HellForgeMods catalog)
     {
         bool Enabled(string id) => catalog.Mods.Any(m => m.Enabled && m.Id == id);
-        return Enabled("skyeshade.vanilla-plus") && Enabled("pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91")
-            ? "Vanilla Plus and Reinforcement Beacons Fixed both change beacon landing. Disable one in HellForge's Mods page before launching." : null;
+        if (Enabled("skyeshade.vanilla-plus") && Enabled("pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91"))
+            return "Vanilla Plus and Reinforcement Beacons Fixed both change beacon landing. Disable one in HellForge's Mods page before launching.";
+        return null;
     }
     void ValidateModFolder(string folder)
     {

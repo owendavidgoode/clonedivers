@@ -153,8 +153,12 @@ static int YodaJsonU64(const char* obj, const char* objEnd, const char* key, uin
     return 1;
 }
 
+static int reviewedTorsos;
+static int Hash(const void*, uint32_t, const char*);
+
 static void LoadExtraTorsos(const wchar_t* modFolder)
 {
+    reviewedTorsos = 0;
     visualCount = YODA_BUILTIN_VISUALS;
     if (!modFolder || !*modFolder) return;
     wchar_t path[1100];
@@ -169,6 +173,9 @@ static void LoadExtraTorsos(const wchar_t* modFolder)
     CloseHandle(f);
     if (!ok) { free(buf); return; }
     buf[got] = 0;
+    /* Extensions still work for death cues. Only the reviewed registry proves faction. */
+    reviewedTorsos = Hash(buf, got, "142e207795e95b4726a70fef5e7bbe91c153591b945aadd9243a45976033fe24") ||
+                      Hash(buf, got, "5a96f954f4ca563951de5721b3215577e83df0aa81df90c34cafba3d3b53e8e3");
 
     const char* torsosKey = strstr(buf, "\"torsos\"");
     const char* arrStart = torsosKey ? strchr(torsosKey + 8, '[') : NULL;

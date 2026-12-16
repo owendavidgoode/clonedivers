@@ -239,9 +239,9 @@ public static class WhatsNewFetcher
 
     static readonly IReadOnlyList<string> DefaultFallbackLines =
     [
-        "Smart 5-tier performance advisor with automatic low-VRAM protection.",
-        "One-click Verify & Repair plus automatic cache and backup cleanup.",
-        "Squad Match Code and plain-English crash diagnostics for co-op sessions."
+        "Empire BC7 streamed textures, 5 Imperial 3D blasters, and DS-1 Death Star station & bridge VO.",
+        "4,654 new Star Wars voice lines across Empire and Clones, plus FRV repulsor audio & LEGO gem-stud blaster.",
+        "Default-on Doubled Stratagems D11/D12 two-column HUD and native Heavy SEAF squad steering."
     ];
 
     static string CleanMarkdownLine(string input)

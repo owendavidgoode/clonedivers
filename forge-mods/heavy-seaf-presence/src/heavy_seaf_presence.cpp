@@ -83,7 +83,8 @@ extern "C" int heavy_squad_pool_init(const HfApi* hf, HfMod* owner);
 extern "C" void heavy_seaf_squads_exit(void);
 extern "C" void heavy_squad_pool_exit(void);
 extern "C" void heavy_squad_pool_enter(void);
-extern "C" int heavy_seaf_support_loaded(void);
+extern "C" int heavy_delivery_role(uint32_t);
+extern "C" int heavy_pool_role(uint32_t);
 extern "C" int heavy_seaf_squads_ready(void);
 extern "C" int heavy_seaf_squads_can_spawn(void);
 extern "C" int heavy_seaf_spawn_squad(unsigned squad, const float* position);
@@ -295,7 +296,7 @@ static int g_range_count;
 static int g_tail;
 static int g_rescan;
 static uintptr_t g_tpl;
-static int g_squad; /* 0 searching, 1 address ready, 2 applied, 3 gave up */
+static int g_squad; /* 0 searching, 1 address ready, 2 applied, 3 gave up (RestoreNativeTemplate puts the native caps back) */
 static int g_squad_tries;
 static int g_removed;
 static ULONGLONG g_next_squad;
@@ -675,6 +676,51 @@ static int TemplateFramingMatches(const uint8_t* p)
     return 1;
 }
 
+/* Giving up on the template (g_squad 3) must not leave this mod's numbers in it: a gate left at 0/0, 0/0 would keep
+ * the game's own SEAF drops off until the game is restarted. Every field still holding the number this mod last
+ * wrote goes back to the native 12/18, 10/18 by compare-and-swap; a number this mod did not write is never replaced.
+ * Called before g_squad latches to 3, and again (retry, at most every 2 s) from the ship and on losing the host role
+ * for as long as one of this mod's numbers is still there. Returns 1 once none is. */
+static int RestoreNativeTemplate(uintptr_t at, int retry)
+{
+    static const uint32_t expect[4] = {12u, 18u, 10u, 18u};
+    static const uintptr_t OFFS[4] = {12u, 16u, 40u, 44u};
+    static ULONGLONG next_try;
+    uint8_t raw[96];
+    uint32_t ours[4];
+    int i, wrote = 0, left = 0;
+
+    EnterCriticalSection(&g_lock);
+    memcpy(ours, g_applied_vals, sizeof ours);
+    LeaveCriticalSection(&g_lock);
+    if (memcmp(ours, expect, sizeof ours) == 0) return 1;
+    if (retry) {
+        ULONGLONG now = HeavyNowMs();
+        if (now < next_try) return 0;
+        next_try = now + 2000u;
+    }
+    if (!ApiRd(at, raw, 96) || !TemplateFramingMatches(raw)) return 0;
+    for (i = 0; i < 4; i++) {
+        uint32_t held;
+        memcpy(&held, raw + OFFS[i], 4);
+        if (held == expect[i] || held != ours[i]) continue; /* native already, or not this mod's number */
+        if (g_api->write_u32_if != NULL && g_api->write_u32_if(g_mod, at + OFFS[i], held, expect[i]) == 0) wrote++;
+        else left++;
+    }
+    if (!left) {
+        EnterCriticalSection(&g_lock);
+        HeavyResetTemplateState();
+        LeaveCriticalSection(&g_lock);
+    }
+    if (wrote && !left) {
+        Log("SEAF cap given up: native defaults 12/18, admission 10/18 put back (template %llx)", (unsigned long long)at);
+    } else if (!retry && left) {
+        Log("SEAF cap given up: %d of this mod's number(s) could not be put back yet (template %llx); retried from the ship",
+            left, (unsigned long long)at);
+    }
+    return !left;
+}
+
 static void SyncTemplateState(uintptr_t at, int want_step, int block_native, int cap_single_shuttle)
 {
     uint8_t raw[96];
@@ -725,12 +771,25 @@ static void SyncTemplateState(uintptr_t at, int want_step, int block_native, int
         ((is_stock_want && cur_squad == 1) || (!is_stock_want && cur_squad == 2)))
         return;
 
-    if (!ApiRd(at, raw, 96) || !TemplateFramingMatches(raw)) {
-        Log("SEAF cap not changed: the template at %llx does not match the game's framing bytes", (unsigned long long)at);
+    int rd_ok = ApiRd(at, raw, 96);
+    if (!rd_ok || !TemplateFramingMatches(raw)) {
+        Log(!rd_ok
+                ? "SEAF cap not changed: the template at %llx could not be read"
+                : "SEAF cap not changed: the template at %llx does not match the game's framing bytes",
+            (unsigned long long)at);
         EnterCriticalSection(&g_lock);
         g_squad = 3;
-        g_tpl = 0;
-        HeavyResetTemplateState();
+        if (!rd_ok) {
+            if (g_tpl != at || memcmp(g_applied_vals, expect, sizeof expect) == 0) {
+                g_tpl = 0;
+                HeavyResetTemplateState();
+            }
+        } else {
+            g_tpl = 0;
+            if (memcmp(g_applied_vals, expect, sizeof expect) == 0) {
+                HeavyResetTemplateState();
+            }
+        }
         LeaveCriticalSection(&g_lock);
         return;
     }
@@ -755,6 +814,7 @@ static void SyncTemplateState(uintptr_t at, int want_step, int block_native, int
         Log("SEAF cap left alone: template %llx holds %u,%u / %u,%u, not expected %u,%u / %u,%u",
             (unsigned long long)at, gotv[0], gotv[1], gotv[2], gotv[3],
             prev_vals[0], prev_vals[1], prev_vals[2], prev_vals[3]);
+        RestoreNativeTemplate(at, 0);
         EnterCriticalSection(&g_lock);
         g_squad = 3;
         LeaveCriticalSection(&g_lock);
@@ -766,12 +826,13 @@ static void SyncTemplateState(uintptr_t at, int want_step, int block_native, int
         if (g_api->write_u32_if == NULL ||
             g_api->write_u32_if(g_mod, at + OFFS[i], gotv[i], want_vals[i]) != 0) {
             int j;
-            for (j = 0; j < i && g_api->write_u32_if != NULL; j++) {
-                if (gotv[j] != want_vals[j]) {
-                    (void)g_api->write_u32_if(g_mod, at + OFFS[j], want_vals[j], gotv[j]);
-                }
-            }
             Log("SEAF cap: write %u at template+%u did not apply", want_vals[i], (unsigned)OFFS[i]);
+            /* The fields written so far are this mod's as much as the earlier ones: all of them go back to the
+             * native numbers (not to the earlier ones, which may be a closed gate) before giving up. */
+            EnterCriticalSection(&g_lock);
+            for (j = 0; j < i; j++) g_applied_vals[j] = want_vals[j];
+            LeaveCriticalSection(&g_lock);
+            RestoreNativeTemplate(at, 0);
             EnterCriticalSection(&g_lock);
             g_squad = 3;
             LeaveCriticalSection(&g_lock);
@@ -1027,7 +1088,7 @@ static int Finite3(const float* p)
 
 /* The source mod registers the four squad call-ins but cannot deliver them on this build (its
  * game-thread subscription is refused), so its stratagem types are captured here and the
- * delivery is done by this mod. It stays an explicit prerequisite for the rosters. */
+ * delivery is done by this mod. */
 static void FindSupportSquads(HfMod* mod)
 {
     uint32_t i;
@@ -1052,15 +1113,9 @@ static void FindSupportSquads(HfMod* mod)
     }
     g_rng ^= (uint32_t)GetTickCount64();
     if (g_rng == 0) g_rng = 0x6d2b79f5u;
-    Log("SEAF Squad Stratagems dependency: %s (%u of 4 squad call-ins detected)", g_support_count == 4 ? "loaded" : "missing or incomplete", g_support_count);
+    Log("Optional squad beacon registrations: %s (%u of 4 squad call-ins detected)", g_support_count == 4 ? "loaded" : "missing or incomplete", g_support_count);
 }
 
-/* 1 while the original SEAF Squad Stratagems mod is installed and enabled: the
- * squad pool adds its compositions on the condition that it is present. */
-extern "C" int heavy_seaf_support_loaded(void)
-{
-    return g_support_scanned && g_support_count == 4;
-}
 
 /* Independent ordinals for the current automatic squad and accepted manual
  * follow-up. Service is serialized. A manual search that used its allowance
@@ -1109,7 +1164,7 @@ static bool HeavySiteSearchBusy;
 static uint32_t WaveCallTypeFor(int support_squads, uint32_t pending_type = 0u)
 {
     if (!support_squads) return 116u;
-    if (g_support_count != 4 || !heavy_seaf_squads_ready()) return 116u;
+    if (!heavy_seaf_squads_ready()) return 116u;
     if (!heavy_seaf_squads_can_spawn()) {
         if (!g_custom_cap_waiting) { g_custom_cap_waiting = 1; Log("custom SEAF limit reached (18 living troops); wave will resume after casualties"); }
         return CUSTOM_SQUAD_WAIT;
@@ -1159,6 +1214,70 @@ static int FarFromWave(const float* g, const float* beacon, const float* host)
 }
 
 #include "clonedivers_em_layout.h"
+#include "steer/core.h"
+
+static steer::Engine brain;
+static bool steering_busy;
+static uint64_t steering_epoch;
+
+static double SteeringClock() {
+    const auto ticks = HeavyNowQpc();
+    return ticks ? double(ticks) / g_qpc_freq : 0;
+}
+
+static bool SteeringWrite(uintptr_t at, const void* data, size_t size) {
+    uint64_t check = 0;
+    MEMORY_BASIC_INFORMATION region{};
+    return !WorkerStopped() && steering_epoch == g_wave_epoch && size <= sizeof check &&
+        VirtualQuery((void*)at, &region, sizeof region) == sizeof region &&
+        region.Type == MEM_PRIVATE && region.State == MEM_COMMIT && region.Protect == PAGE_READWRITE &&
+        region.RegionSize - (at - (uintptr_t)region.BaseAddress) >= size &&
+        ApiWr(at, data, size) && ApiRd(at, &check, size) && !memcmp(data, &check, size);
+}
+
+static void SteeringInit(uintptr_t game) {
+    using namespace steer::layout;
+    uintptr_t exe = g_api->module_base("helldivers2.exe", nullptr);
+    auto matches = [](uintptr_t base, uint32_t stamp, uint32_t image) {
+        uint32_t pe = 0, head[21]{};
+        return base && ApiRd(base + 60, &pe, 4) && pe < 4096 && ApiRd(base + pe, head, sizeof head) &&
+               head[0] == 0x4550 && head[2] == stamp && head[20] == image;
+    };
+    if (!matches(game, game_stamp, game_image) || !matches(exe, exe_stamp, exe_image)) {
+        Log("STEER: module stamps differ from 25480438, disabled");
+        return;
+    }
+    auto em = cd_em_resolve_hf(game, g_api->read);
+    brain.start({
+        [](uintptr_t at, void* out, size_t n) { return ApiRd(at, out, n) != 0; },
+        SteeringWrite, [](const char* message) { Log("%s", message); },
+        [](uint32_t id) { int role = heavy_pool_role(id); return role ? role : heavy_delivery_role(id); },
+        SteeringClock
+    }, {game, exe, em.records_offset, em.bounded_capacity});
+    Log("STEER: build 25480438, %u entity rows", em.bounded_capacity);
+}
+
+static void SteeringTick(bool active) {
+    if (!brain.cfg.game || steering_busy || WorkerStopped()) return;
+    steering_busy = true;
+    try {
+        // Never follow a saved address into a different mission, even on same-frame re-entry.
+        if (steering_epoch != g_wave_epoch) brain.leave(false);
+        steering_epoch = g_wave_epoch;
+        bool smart = OptionsSmarterSeaf() != 0, hunters = OptionsTankHunters() != 0;
+        if (smart != brain.cfg.smart || hunters != brain.cfg.hunters) {
+            if (brain.in_mission) brain.leave(true);
+            brain.cfg.smart = smart;
+            brain.cfg.hunters = hunters;
+        }
+        brain.update(SteeringClock(), active);
+    } catch (...) {
+        brain.leave(true);
+        brain.cfg.game = 0;
+        Log("STEER: disabled after update failure");
+    }
+    steering_busy = false;
+}
 
 /* Stingray MurmurHash64A (seed 0) so SEAF soldier entity hashes resolve offline & at runtime. */
 static uint64_t HeavyMurmur64A(const char* text)
@@ -2415,6 +2534,7 @@ static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
      * outgoing admissions here, never on entry when new callbacks can
      * already have supplied their own reservations and recent IDs. */
     if (!entering) {
+        SteeringTick(false);
         heavy_seaf_squads_exit();
         heavy_squad_pool_exit();
         HeavyClearInflightSeaf();
@@ -2616,6 +2736,8 @@ static void Tick(HfMod* mod, float dt, void* user)
     static uint64_t current_wave_epoch;
     const uint64_t tick_epoch = g_wave_epoch;
     const int active = state == HF_STATE_MISSION && HeavyIsHostOrSolo();
+    SteeringTick(active);
+    if (tick_epoch != g_wave_epoch) return;
     if (g_wave_epoch != current_wave_epoch) {
         current_wave_epoch = g_wave_epoch;
         mission_at = next_wave = 0;
@@ -2640,6 +2762,7 @@ static void Tick(HfMod* mod, float dt, void* user)
             tpl = g_tpl;
             LeaveCriticalSection(&g_lock);
             if ((squad == 1 || squad == 2) && tpl > 0x10000) SyncTemplateState(tpl, 0, 0, 0);
+            else if (squad == 3 && tpl > 0x10000) RestoreNativeTemplate(tpl, 1);
             Log("mission: host role lost; SEAF director mutations and wave spawns paused");
         }
     }
@@ -2815,6 +2938,8 @@ static void Tick(HfMod* mod, float dt, void* user)
     LeaveCriticalSection(&g_lock);
     if ((squad == 1 || squad == 2) && tpl > 0x10000) {
         SyncTemplateState(tpl, 0, 0, 0);
+    } else if (squad == 3 && tpl > 0x10000) {
+        RestoreNativeTemplate(tpl, 1);
     }
 }
 
@@ -3006,6 +3131,7 @@ static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
     FindSupportSquads(mod);
     game = g_api->module_base("game.dll", NULL);
     if (game == 0) { Log("game.dll is not loaded; the map tag cannot be added"); return; }
+    SteeringInit(game);
     if (heavy_squad_pool_init(g_api, mod) != 0) Log("the SEAF squad pool did not initialize after game load; custom roster is unavailable");
 
     if (g_native_1401_spawn == NULL) {
@@ -3088,7 +3214,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.35: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.38: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

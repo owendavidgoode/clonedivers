@@ -250,13 +250,12 @@ internal sealed class PlayerCommands
                 var chosen = HellForgeClient.RequireSelected(catalog, chosenSelection);
                 await HellForgePack.VerifyMetadataAsync(chosen.Folder, chosenSelection, ct);
             }
-            var ultrakillActive = HostMutatorConfig.IsUltrakillTheater(selection.HostTheaterPreset, selection.HostChaosIntensity) || client.IsUltrakillHostTheaterActive();
-            if (HellForgePreset.Problem(catalog, ultrakillTheaterActive: ultrakillActive) is { } preset) throw new InvalidDataException(preset);
+            if (HellForgePreset.Problem(catalog) is { } preset) throw new InvalidDataException(preset);
             if (HellForgePreset.ModeCompanionProblem(catalog, selection.IsRegular ? "regular" : selection.PackMode) is { } companionIssue) throw new InvalidDataException(companionIssue);
             if (!status.Multiplayer || !status.LocalBackend) throw new InvalidDataException("Enable the official local backend and Steam multiplayer in HellForge.");
             if (!imported.Imported && !CanPlayWithoutSync(imported)) throw new InvalidDataException(imported.Message);
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or JsonException) { problem = error.Message; }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or JsonException or KeyNotFoundException) { problem = error.Message; }
         return JsonSerializer.SerializeToElement(new { status, mods = catalog, account = imported, ready = problem == null,
             detail = problem ?? "Ready for a private Linux trial. Appearance hashes are checked before launch; Linux gameplay and squad compatibility remain unqualified." });
     }

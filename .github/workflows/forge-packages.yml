@@ -26,13 +26,13 @@ jobs:
           dotnet publish Clonedivers -c Release -o artifacts/windows -p:DebugType=None -p:DebugSymbols=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = Get-Item artifacts/windows/Clonedivers.exe
-          if ($exe.VersionInfo.FileVersion -ne '2.4.0.0') { throw 'Unexpected Windows version.' }
+          if ($exe.VersionInfo.FileVersion -ne '2.5.0.0') { throw 'Unexpected Windows version.' }
           Copy-Item LICENSE artifacts/windows/LICENSE-CLONEDIVERS.txt
           Copy-Item docs/FORGE-MIGRATION.md artifacts/windows/README.md
           Copy-Item docs/FORGE-0.4-TURNKEY-2026-11-05.md artifacts/windows/FORGE-0.4-INTEGRATION.md
           Copy-Item docs/SEAF-COMPATIBILITY-PERMISSION.md artifacts/windows/SEAF-COMPATIBILITY-PERMISSION.md
           Copy-Item docs/releases/pack-2026.11.09-r47-full.md artifacts/windows/EMPIREDIVERS-CREDITS.md
-          Copy-Item Clonedivers/Resources/forge-gameplay-build25480438-r23.json artifacts/windows/gameplay-catalog.json
+          Copy-Item Clonedivers/Resources/forge-gameplay-build25480438-r24.json artifacts/windows/gameplay-catalog.json
           python tools/forge-lab/package_pins.py --staged artifacts/windows/gameplay-catalog.json
           if ($LASTEXITCODE -ne 0) { throw 'Inconsistent package metadata.' }
           Copy-Item Clonedivers/Licenses/PresentMon.txt artifacts/windows/LICENSE-PresentMon.txt
@@ -69,8 +69,7 @@ jobs:
             "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
             Write-Host "Azure Trusted Signing secrets detected; signing artifacts/windows/Clonedivers.exe."
           } else {
-            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Host "Skipping Windows Authenticode signing: secrets not configured ($($missing -join ', ')). Packaging unsigned binary; see docs/CODE-SIGNING-SETUP.md."
+            throw "Azure Trusted Signing secrets are required when EVENT_NAME='$($env:EVENT_NAME)' ($($missing -join ', ')). Refusing to package an unsigned Clonedivers.exe; see docs/CODE-SIGNING-SETUP.md."
           }
       - name: Sign Clonedivers.exe with Azure Trusted Signing
         if: steps.check-signing.outputs.enabled == 'true'
@@ -100,8 +99,8 @@ jobs:
         run: |
           $exe = Get-Item -LiteralPath artifacts/windows/Clonedivers.exe
           $files = @(Get-ChildItem artifacts/windows -File | Select-Object -ExpandProperty FullName)
-          Compress-Archive -LiteralPath $files -DestinationPath artifacts/windows/Clonedivers-windows-2.4.0.zip
-          Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName, 'artifacts/windows/Clonedivers-windows-2.4.0.zip' |
+          Compress-Archive -LiteralPath $files -DestinationPath artifacts/windows/Clonedivers-windows-2.5.0.zip
+          Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName, 'artifacts/windows/Clonedivers-windows-2.5.0.zip' |
             ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($_.Path) } |
             Set-Content artifacts/windows/SHA256SUMS -Encoding utf8
       - uses: actions/upload-artifact@v4
@@ -140,14 +139,14 @@ jobs:
           cp docs/forge-preset-build25480438.json dist/forge-stage/preset.json
           cp docs/SEAF-COMPATIBILITY-PERMISSION.md dist/forge-stage/SEAF-COMPATIBILITY-PERMISSION.md
           cp docs/releases/pack-2026.11.09-r47-full.md dist/forge-stage/EMPIREDIVERS-CREDITS.md
-          cp Clonedivers/Resources/forge-gameplay-build25480438-r23.json dist/forge-stage/gameplay-catalog.json
+          cp Clonedivers/Resources/forge-gameplay-build25480438-r24.json dist/forge-stage/gameplay-catalog.json
           python3 tools/forge-lab/package_pins.py --staged dist/forge-stage/gameplay-catalog.json
           cp Clonedivers.Linux/THIRD-PARTY-NOTICES.txt dist/forge-stage/licenses/Avalonia-Skia-HarfBuzz.txt
           python3 tools/forge-lab/runtime_notices.py Clonedivers.Linux/obj/project.assets.json linux dist/forge-stage/licenses
-          jq -n '{format:1,channel:"forge",architecture:"x64",gameBuild:"25480438",engine:"0.1.58",hellforge:"0.5.0-beta",versions:{windows:"2.4.0",linux:"2.4.0",bridge:"0.5.0"},qualification:"Launcher/package migration; actual Linux gameplay and multiplayer unqualified",includesGameOrThirdPartyMods:false}' > artifacts/linux/clonedivers-forge-channel.json
+          jq -n '{format:1,channel:"forge",architecture:"x64",gameBuild:"25480438",engine:"0.1.58",hellforge:"0.5.0-beta",versions:{windows:"2.5.0",linux:"2.5.0",bridge:"0.5.0"},qualification:"Launcher/package migration; actual Linux gameplay and multiplayer unqualified",includesGameOrThirdPartyMods:false}' > artifacts/linux/clonedivers-forge-channel.json
           cp artifacts/linux/clonedivers-forge-channel.json dist/forge-stage/clonedivers-forge-channel.json
           bash tools/package-forge-portable.sh dist/forge-stage artifacts/linux/Clonedivers-linux-x64.tar.gz
-          bash tools/package-forge-deb.sh dist/forge-stage 2.4.0 artifacts/linux/Clonedivers-linux-x64.deb
+          bash tools/package-forge-deb.sh dist/forge-stage 2.5.0 artifacts/linux/Clonedivers-linux-x64.deb
           cd artifacts/linux
           sha256sum Clonedivers-linux-x64.tar.gz Clonedivers-linux-x64.deb clonedivers-forge-channel.json > SHA256SUMS
       - uses: actions/upload-artifact@v4

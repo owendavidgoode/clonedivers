@@ -1,4 +1,4 @@
-/* Star Wars Localization Bridge (clonedivers.starwars-localization 0.2.0)
+/* Star Wars Localization Bridge (clonedivers.starwars-localization)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 16-20.
  *
  * Restores EmpireDivers / Clonedivers US English TEXT overrides in memory whenever

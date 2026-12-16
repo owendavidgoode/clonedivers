@@ -4,7 +4,6 @@
 #include <windows.h>
 static ULONGLONG clockMs;
 #define GetTickCount64() clockMs
-#define YODA_TEST_POSES 1
 #include "../src/empire_lego_yoda.c"
 struct HfMod { const HfApi* api; };
 static HfApi api;
@@ -14,12 +13,13 @@ static uintptr_t playerCell, userCell, healthCell, emCell, invCell, kitPointer, 
 static uint32_t mapEntries[8];
 static int calls, saluteCalls, playback = 1, checks;
 static uint32_t state = HF_STATE_MISSION;
-static int badPin, missingMapping;
+static int badPin, missingMapping, relocated;
+static unsigned reads, codeReads;
 static uint32_t replacementAvatar;
 #define CHECK(x) do { assert(x); checks++; } while (0)
 static void Put32(void* p, size_t at, uint32_t value) { memcpy((char*)p + at, &value, 4); }
 static void Put64(void* p, size_t at, uint64_t value) { memcpy((char*)p + at, &value, 8); }
-static int TestRead(uintptr_t p, void* out, size_t n) { if (p < 65536) return 1; memcpy(out, (void*)p, n); return 0; }
+static int TestRead(uintptr_t p, void* out, size_t n) { reads++; if (p < 65536) return 1; memcpy(out, (void*)p, n); return 0; }
 static uintptr_t Global(HfMod* m, const char* name)
 {
     (void)m;
@@ -51,6 +51,13 @@ static uintptr_t Module(const char* name, size_t* size)
 }
 static int Code(uintptr_t p, void* out, size_t n)
 {
+    /* HellForge 0.5 entity table: 4,096 records at EntityManager + 0x1000. */
+    static const struct { uint32_t rva; unsigned char bytes[7]; } sites[] = {
+        {CD_EM_SITE_REC8_RVA, {0x48, 0x8D, 0x80, 0x00, 0x02, 0, 0}}, {CD_EM_SITE_REC1_RVA, {0x49, 0x8D, 0x85, 0x00, 0x10, 0, 0}},
+        {CD_EM_SITE_CNT1_RVA, {0x8B, 0xD0, 0xBA, 0x00, 0x10, 0, 0}}, {CD_EM_SITE_CNT2_RVA, {0xF3, 0x00, 0x3D, 0x00, 0x10, 0, 0}}};
+    codeReads++;
+    for (size_t i = 0; relocated && i < 4; i++)
+        if (p == game + sites[i].rva && n == 7) { memcpy(out, sites[i].bytes, 7); return 0; }
     for (size_t i = 0; i < sizeof kPassivePins / sizeof kPassivePins[0]; i++)
         if (p == game + kPassivePins[i].rva && n == kPassivePins[i].size)
         { memcpy(out, kPassivePins[i].bytes, n); if (badPin && !i) ((unsigned char*)out)[0] ^= 1; return 0; }
@@ -76,10 +83,9 @@ static void Die(void)
 static size_t resetVisual;
 static void Reset(void)
 {
-    memset(&saved, 0, sizeof saved); memset(slotStates, 0, sizeof slotStates);
-    memset(consumedRing, 0, sizeof consumedRing); consumedRingCursor = 0; activeSlot = -1;
-    consumedPeer = consumedAvatar = consumedNetwork = 0; reportedPollRejection = 0;
-    ResetSaluteTracker(); saluteLastFiredMs = 0;
+    memset(&saved, 0, sizeof saved);
+    memset(consumedRing, 0, sizeof consumedRing); consumedRingCursor = 0; reportedPollRejection = 0;
+    memset(greetings, 0, sizeof greetings); healUntil = 0;
     clockMs = 1000; lastSample = 0; missingMapping = 0; replacementAvatar = 0;
     memset(players, 0, sizeof players); memset(user, 0, sizeof user); memset(manager, 0, sizeof manager);
     memset(health, 0, sizeof health); memset(kit, 0, sizeof kit); memset(healthRecord, 0, sizeof healthRecord);
@@ -104,8 +110,8 @@ static void WriteMinimalWave(const wchar_t* path, int corrupt)
 {
     unsigned char wav[64] = {0};
     memcpy(wav + 0, "RIFF", 4);
-    Put32(wav, 4, 56u);
-    memcpy(wav + 8, corrupt ? "XXXX" : "WAVE", 4);
+    Put32(wav, 4, corrupt == 2 ? 57u : 56u); /* 2: RIFF size runs past the file */
+    memcpy(wav + 8, corrupt == 1 ? "XXXX" : "WAVE", 4);
     memcpy(wav + 12, "fmt ", 4);
     Put32(wav, 16, 16u);
     uint16_t pcmTag = 1u, ch = 1u, blockAlign = 2u, bits = 16u;
@@ -179,20 +185,31 @@ static void RecordedMissingDown(void)
     sampleEvery = 0;
 }
 
+static int pinNumber, refusePin;
+static int SaluteMatch(uintptr_t address, const char* pattern)
+{
+    return address && *pattern && ++pinNumber != refusePin;
+}
+
 static void RunSaluteTests(const wchar_t* fixtureDir)
 {
-    /* Legacy pose geometry is only reachable in this offline fixture.
-     * Production must never treat the pose as a qualified interaction. */
-    CHECK(!saluteInteractionQualified);
-    saluteInteractionQualified = 1;
+    api.code_matches = SaluteMatch;
+    for (refusePin = 0; refusePin <= 7; ++refusePin)
+    {
+        pinNumber = 0;
+        CHECK(SaluteCode(1, 2) == !refusePin);
+    }
     /* 1. Optional WAV loader: absent -> graceful silent fallback; corrupt -> rejected; valid -> loaded */
     CHECK(!LoadOptionalSaluteWave(fixtureDir) && !saluteReady && saluteAudio == NULL);
     wchar_t audioDir[1100], salutePath[1100];
     swprintf(audioDir, 1100, L"%ls\\audio", fixtureDir);
     CHECK(CreateDirectoryW(audioDir, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
     swprintf(salutePath, 1100, L"%ls\\stormtrooper-salute.wav", audioDir);
-    WriteMinimalWave(salutePath, 1);
-    CHECK(!LoadOptionalSaluteWave(fixtureDir) && !saluteReady);
+    for (int corrupt = 1; corrupt <= 2; ++corrupt)
+    {
+        WriteMinimalWave(salutePath, corrupt);
+        CHECK(!LoadOptionalSaluteWave(fixtureDir) && !saluteReady);
+    }
     WriteMinimalWave(salutePath, 0);
     CHECK(LoadOptionalSaluteWave(fixtureDir) && saluteReady && saluteAudio != NULL && saluteAudioSize == 64u);
 
@@ -254,74 +271,135 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
     Put32(fakeInv, 0x28 + 16, 1u);
     Put64(fakeInv, 0x50, (uintptr_t)invRecords);
 
-    /* Test A: Idle bind pose never triggers Salute */
-    Reset(); ready = 0; saluteReady = 1; sampleEvery = 100;
-    SetBindPose(worldPoses);
-    for (int t = 0; t < 6; t++) { clockMs += 100; Observe(); }
-    CHECK(saluteCalls == 0 && calls == 0);
-
-    /* A salute-like/stim-like pose without interaction proof is silent. */
-    saluteInteractionQualified = 0;
+    unsigned char partnerDesc[24] = {0}, otherHealth[24] = {0}, secondUnit[0x200];
+    unsigned char records[2][0x1B8] = {0};
+    uintptr_t descriptors[] = {(uintptr_t)healthDesc, (uintptr_t)otherHealth};
+    float partner[SALUTE_AVATAR_NODES][16];
+    Put32(partnerDesc, 8, 101);
+    Put32(otherHealth, 8, 211);
+    memcpy(secondUnit, fakeUnit, sizeof secondUnit);
+    Put64(secondUnit, 0x88, (uintptr_t)partner);
+    umSlots[3] = (uintptr_t)secondUnit;
+    umGens[3] = unitGen;
+    emBuckets[6] = 211; emBuckets[7] = 4;
+    invBuckets[6] = 211; invBuckets[7] = 2;
+    memcpy((void*)(descAt + 24), (void*)descAt, 24);
+    Put32((void*)descAt, 32, 211);
+    Put32((void*)descAt, 36, unitHandle + 1);
+    Put32((void*)descAt, 40, 201);
+    Reset(); ready = 0; sampleEvery = 100; codeReads = 0;
     SetSuperEarthSalutePose(worldPoses);
-    for (int t = 0; t < 6; t++) { clockMs += 100; Observe(); }
-    CHECK(saluteCalls == 0 && calls == 0);
-    /* No greeting even with the death route armed and a sustained pose. */
-    for (int phase = 0; phase < 2; phase++) {
-        Reset(); ready = 1; saluteReady = 1; state = phase ? HF_STATE_SHIP : HF_STATE_MISSION;
-        SetSuperEarthSalutePose(worldPoses);
-        for (int t = 0; t < 40; t++) { clockMs += 100; Observe(); }
-        CHECK(saluteCalls == 0 && calls == 0);
+    for (int t = 0; t < 10; ++t) { clockMs += 100; Observe(); }
+    CHECK(!saluteCalls); /* solo */
+    Put32(players, 0x84, 2);
+    Put64(players, 0x300, 43); Put32(players, 0x318, 3); Put32(players, 0x3C8, 201);
+    Put64(players, 0xF0, (uintptr_t)partnerDesc);
+    Put32(health, 0x1020, 2); Put64(health, 0x1048, (uintptr_t)descriptors);
+    Put64(health, 0x1058, (uintptr_t)records);
+    Put32(manager, 0x8E8, 2); Put64(manager, 0x950, (uintptr_t)partnerDesc);
+    mapEntries[2] = 101; mapEntries[3] = 1;
+    const uint32_t armor = visuals[resetVisual].kit;
+    Put32(manager, 0x9B0 + 12, armor);
+    SetCasualTempleSalutePose(partner);
+    for (int i = 0; i < SALUTE_AVATAR_NODES; i++) {
+        partner[i][12] *= -1;
+        partner[i][13] = 2 - partner[i][13];
     }
-    saluteInteractionQualified = 1;
-
-    /* Test B: Super Earth Salute in HF_STATE_SHIP triggers once after 3 samples and latches while held */
-    Reset(); ready = 0; saluteReady = 1; state = HF_STATE_SHIP; sampleEvery = 100;
-    SetSuperEarthSalutePose(worldPoses);
-    clockMs += 100; Observe(); CHECK(saluteCalls == 0);
-    clockMs += 100; Observe(); CHECK(saluteCalls == 0);
-    clockMs += 100; Observe(); CHECK(saluteCalls == 1);
-    /* Holding salute for 3 full seconds must NOT loop/repeat */
-    for (int t = 0; t < 30; t++) { clockMs += 100; Observe(); }
-    CHECK(saluteCalls == 1);
-    /* Dropping back to bind pose unlatches after 2 samples, then Casual Temple Salute fires in HF_STATE_MISSION! */
-    SetBindPose(worldPoses);
-    clockMs += 100; Observe();
-    clockMs += 100; Observe();
-    CHECK(!saluteLatched && saluteCalls == 1);
-
-    state = HF_STATE_MISSION;
-    SetCasualTempleSalutePose(worldPoses);
-    clockMs += 1600; Observe(); CHECK(saluteCalls == 1);
-    clockMs += 100;  Observe(); CHECK(saluteCalls == 1);
-    clockMs += 100;  Observe(); CHECK(saluteCalls == 2);
-
-    /* Test C: Rejections — two-handed raise (Hug), grenade/stratagem selection=4, sprinting, downed/dead */
-    Reset(); ready = 0; saluteReady = 1; state = HF_STATE_MISSION; sampleEvery = 100;
-    SetSuperEarthSalutePose(worldPoses);
-    worldPoses[AV_NODE_L_HAND][14] = 1.55f; /* Left hand raised too (two-handed emote / support weapon) */
-    for (int t = 0; t < 5; t++) { clockMs += 100; Observe(); }
-    CHECK(saluteCalls == 0);
-
-    Reset(); ready = 0; saluteReady = 1; state = HF_STATE_MISSION; sampleEvery = 100;
-    SetSuperEarthSalutePose(worldPoses);
-    Put32(invRecords, 0x30u * 1u + 0x1Cu, 4u); /* Holding grenade/stratagem orb */
-    for (int t = 0; t < 5; t++) { clockMs += 100; Observe(); }
-    CHECK(saluteCalls == 0);
-    Put32(invRecords, 0x30u * 1u + 0x1Cu, 1u); /* Primary equipped on hip while saluting -> allowed */
-    for (int t = 0; t < 3; t++) { clockMs += 100; Observe(); }
-    CHECK(saluteCalls == 1);
-
-    /* Moving fast (>0.45 m/s) rejects salute */
-    Reset(); ready = 0; saluteReady = 1; state = HF_STATE_MISSION; sampleEvery = 100;
-    SetSuperEarthSalutePose(worldPoses);
-    for (int t = 0; t < 5; t++)
+    for (int t = 0; t < 8; ++t) { clockMs += 100; Observe(); }
+    CHECK(saluteCalls == (empireReady ? 1 : 0));
+    CHECK(!calls);
+    if (empireReady)
     {
-        worldPoses[AV_NODE_ROOT][12] += 0.20f; /* 2.0 m/s */
-        clockMs += 100;
-        Observe();
+        enum { SINGLE, STIM, AIM, RELOAD, HUG, THROW, SPRINT, FAST_HAND, AWAY, TOO_FAR,
+               DEAD, DOWN, UNKNOWN, WRONG_LOCAL, ALIAS, BAD_UNIT, HEAL, WRONG_STATE, LATE, CASES };
+        for (int test = 0; test < CASES; ++test)
+        {
+            memset(greetings, 0, sizeof greetings);
+            state = HF_STATE_MISSION;
+            SetSuperEarthSalutePose(worldPoses);
+            switch (test) {
+            case SINGLE: case LATE: SetBindPose(worldPoses); break;
+            case STIM: SetCasualTempleSalutePose(worldPoses); worldPoses[AV_NODE_R_HAND][14] = 1.59f; break;
+            case AIM: worldPoses[AV_NODE_R_HAND][13] = 0.55f; break;
+            case RELOAD: worldPoses[AV_NODE_L_HAND][14] = 1.35f; break;
+            case HUG: worldPoses[AV_NODE_L_HAND][14] = 1.60f; break;
+            case THROW: Put32(invRecords, 0x7C, 4); break;
+            case AWAY: worldPoses[AV_NODE_ROOT][13] = 4; break;
+            case TOO_FAR: worldPoses[AV_NODE_ROOT][13] = -6.51f; break;
+            case DEAD: Put32(records[1], 0x19C, 2); break;
+            case DOWN: Put32(players, 0x2E0, 2); break;
+            case UNKNOWN: Put32(manager, 0x9B0 + 12, 123); break;
+            case WRONG_LOCAL: Put32(manager, 0x96C + 12, 123); break;
+            case ALIAS: Put32(players, 0x3C8, 200); break;
+            case BAD_UNIT: umGens[3]++; break;
+            case HEAL: Healed(&mod, NULL, NULL); break;
+            case WRONG_STATE: state = 0; break;
+            }
+            for (int t = 0; t < 10; ++t) {
+                if (test == SPRINT) worldPoses[AV_NODE_ROOT][12] += 0.10f;
+                if (test == FAST_HAND) worldPoses[AV_NODE_R_HAND][12] = t % 2 ? .43f : .48f;
+                clockMs += 100; Observe();
+            }
+            if (test == LATE) {
+                partner[AV_NODE_R_HAND][14] = 0.92f;
+                for (int t = 0; t < 32; ++t) { clockMs += 100; Observe(); }
+                SetSuperEarthSalutePose(worldPoses);
+                for (int t = 0; t < 8; ++t) { clockMs += 100; Observe(); }
+                partner[AV_NODE_R_HAND][14] = 1.71f;
+            }
+            CHECK(saluteCalls == 1);
+            Put32(invRecords, 0x7C, 0); Put32(records[1], 0x19C, 0);
+            Put32(players, 0x2E0, 3); Put32(players, 0x3C8, 201);
+            Put32(manager, 0x9B0 + 12, armor); Put32(manager, 0x96C + 12, armor);
+            umGens[3] = unitGen; healUntil = 0;
+        }
+        memset(greetings, 0, sizeof greetings);
+        state = HF_STATE_SHIP;
+        for (int t = 0; t < 140; ++t) {
+            if (t == 0 || t == 12 || t == 105) SetCasualTempleSalutePose(worldPoses);
+            if (t == 6 || t == 100 || t == 112) SetBindPose(worldPoses);
+            if (t == 6 || t == 100) partner[AV_NODE_R_HAND][14] = 0.92f;
+            if (t == 12 || t == 120) partner[AV_NODE_R_HAND][14] = 1.71f;
+            clockMs += 100; Observe();
+            CHECK(saluteCalls == (t < 4 ? 1 : t < 124 ? 2 : 3));
+        }
+        /* The 100 ms sample must not walk the kit table. The uniqueness scan runs
+         * only when a cue is due, and a duplicated kit refuses that cue. */
+        {
+            uintptr_t* table = (uintptr_t*)calloc(2048, sizeof *table);
+            unsigned char spare[64] = {0};
+            CHECK(table != NULL);
+            for (int i = 0; i < 2047; ++i) table[i] = (uintptr_t)spare;
+            table[2047] = (uintptr_t)kit;
+            Put32(spare, 0, 123);
+            Put64(manager, 0, (uintptr_t)table); Put32(manager, 8, 2048);
+            memset(greetings, 0, sizeof greetings);
+            state = HF_STATE_MISSION;
+            SetBindPose(worldPoses);
+            clockMs += 100; Observe();
+            reads = 0; clockMs += 100; Observe();
+            CHECK(reads < 200 && saluteCalls == 3);
+            Put32(spare, 0, armor);
+            SetSuperEarthSalutePose(worldPoses);
+            for (int t = 0; t < 10; ++t) { clockMs += 100; Observe(); }
+            CHECK(saluteCalls == 3);
+            Put32(spare, 0, 123);
+            memset(greetings, 0, sizeof greetings);
+            reads = 0;
+            for (int t = 0; t < 10; ++t) { clockMs += 100; Observe(); }
+            CHECK(saluteCalls == 4 && reads > 2 * 4096 && reads < 2 * 4096 + 2000);
+            Put64(manager, 0, (uintptr_t)&kitPointer); Put32(manager, 8, 1);
+            free(table);
+        }
+        /* Both reviewed full-size chests, still no death eligibility. */
+        Put32(manager, 0x96C + 12, 0x61B31723); Put32(manager, 0x9B0 + 12, 0x61B31723);
+        Put32(kit, 0, 0x61B31723);
+        Snapshot full = {.player=100};
+        CHECK(!Armor(&full) && AppliedArmor(&full, 1));
+        chestProofs[0].valid = 0;
+        CHECK(!AppliedArmor(&full, 1));
+        chestProofs[0].valid = 1;
     }
-    CHECK(saluteCalls == 0);
-
     /* Clean up synthetic Salute file, then verify real bundled out-of-the-box audio/stormtrooper-salute.wav! */
     CHECK(DeleteFileW(salutePath) && RemoveDirectoryW(audioDir));
     {
@@ -330,13 +408,16 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
                                     L"forge-mods\\empire-lego-yoda";
         CHECK(LoadOptionalSaluteWave(prodModDir) && saluteReady && saluteAudio != NULL &&
               saluteAudioSize >= 8000u && saluteAudioSize <= 80u * 1024u);
-        Reset(); ready = 0; saluteReady = 1; state = HF_STATE_SHIP; sampleEvery = 100; saluteCalls = 0;
+        memset(greetings, 0, sizeof greetings);
+        saluteCalls = 0;
+        state = HF_STATE_SHIP;
         SetSuperEarthSalutePose(worldPoses);
-        for (int t = 0; t < 3; t++) { clockMs += 100; Observe(); }
-        CHECK(saluteCalls == 1);
+        for (int t = 0; t < 10; t++) { clockMs += 100; Observe(); }
+        CHECK(saluteCalls == (empireReady ? 1 : 0));
     }
+    CHECK(!codeReads); /* The entity table layout is never resolved while polling. */
     LoadOptionalSaluteWave(NULL);
-    saluteInteractionQualified = 0;
+    empireReady = 0;
     exeBase = 0; emCell = 0; invCell = 0; sampleEvery = 0;
     free(worldPoses); free(fakeUnit); free(umGens); free(umSlots);
     free(invRecords); free(invBuckets); free(emBuckets);
@@ -361,6 +442,56 @@ static void WritePart(const wchar_t* target, const Proof* original, int gpu, int
     }
     CHECK(WriteFile(out, bytes, n, &wrote, NULL) && wrote == n); CloseHandle(out); free(bytes);
 }
+/* HealthManager +0x1030 map and the four-avatar cache. A populated map answers in a fixed
+ * number of reads; a steady four-player poll then costs seven reads per avatar. */
+static void LifeTests(void)
+{
+    enum { RECORDS = 512, CAPACITY = 8 };
+    static unsigned char descriptor[RECORDS][24], record[RECORDS][0x1B8];
+    static uintptr_t descriptors[RECORDS];
+    static const uint32_t index[5] = {100, 200, 300, 511, 400};
+    uint32_t buckets[2 * CAPACITY], life;
+    Reset();
+    for (uint32_t i = 0; i < RECORDS; i++) { descriptors[i] = (uintptr_t)descriptor[i]; Put32(descriptor[i], 8, 5000 + i); }
+    for (uint32_t i = 0; i < 2 * CAPACITY; i++) buckets[i] = UINT32_MAX;
+    for (uint32_t i = 0; i < 5; i++)
+    {
+        /* 908 hashes onto 900 and probes past 901..903 to wrap into bucket 0. */
+        uint32_t avatar = i < 4 ? 900 + i : 908, at = i < 4 ? 4 + i : 0;
+        Put32(descriptor[index[i]], 8, avatar); Put32(record[index[i]], 0x19C, 10 + i);
+        buckets[2 * at] = avatar; buckets[2 * at + 1] = index[i];
+    }
+    Put32(health, 0x1020, RECORDS); Put64(health, 0x1048, (uintptr_t)descriptors); Put64(health, 0x1058, (uintptr_t)record);
+    Put64(health, 0x1030, (uintptr_t)buckets); Put32(health, 0x1038, CAPACITY);
+    Put32(health, 0x103C, UINT32_MAX); Put32(health, 0x1040, 1);
+    memset(lifeCache, 0, sizeof lifeCache);
+    for (uint32_t i = 0; i < 4; i++)
+    { reads = 0; CHECK(Life((HfMod*)&mod, 900 + i, &life) && life == 10 + i && reads <= 12); }
+    for (int round = 0; round < 3; round++)
+        for (uint32_t i = 0; i < 4; i++)
+        {
+            Put32(record[index[i]], 0x19C, 20 + i + round);
+            reads = 0; CHECK(Life((HfMod*)&mod, 900 + i, &life) && life == 20 + i + round && reads == 7);
+        }
+    reads = 0; CHECK(Life((HfMod*)&mod, 908, &life) && life == 14 && reads <= 16);
+    reads = 0; CHECK(!Life((HfMod*)&mod, 909, &life) && reads > RECORDS);
+    /* A stale map entry or an unpopulated map falls back to one full scan, then the cache. */
+    for (int unpopulated = 0; unpopulated < 2; unpopulated++)
+    {
+        memset(lifeCache, 0, sizeof lifeCache);
+        if (unpopulated) Put64(health, 0x1030, 0); else buckets[2 * 5 + 1] = 7;
+        reads = 0; CHECK(Life((HfMod*)&mod, 901, &life) && life == 23 && reads > RECORDS);
+        reads = 0; CHECK(Life((HfMod*)&mod, 901, &life) && life == 23 && reads == 7);
+    }
+    /* A moved record invalidates its entry, and a duplicate entity is never accepted. */
+    Put32(descriptor[index[1]], 8, 5200); Put32(descriptor[201], 8, 901); Put32(record[201], 0x19C, 1);
+    CHECK(Life((HfMod*)&mod, 901, &life) && life == 1);
+    Put32(descriptor[202], 8, 901);
+    memset(lifeCache, 0, sizeof lifeCache);
+    CHECK(!Life((HfMod*)&mod, 901, &life) && !Life((HfMod*)&mod, 901, &life));
+    Reset();
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     CHECK(argc == 4);
@@ -544,6 +675,12 @@ int wmain(int argc, wchar_t** argv)
     Reset(); Put32(manager, 0x96C + 12, 0x61B31723); Observe(); CHECK(!saved.avatar);
     Die(); Observe(); CHECK(calls == 0);
     Reset(); gameLoaded = 0; Observe(); CHECK(!saved.avatar); Loaded((HfMod*)&mod, HF_EVENT_GAME_LOADED, NULL); Observe(); CHECK(saved.avatar == 210);
+    /* Loaded resolves the entity table from its four code sites, once. */
+    CHECK(!emLayout.relocated && emLayout.records_offset == CD_EM_DEFAULT_OFFSET && emLayout.bounded_capacity == 2048);
+    relocated = 1; codeReads = 0; Loaded((HfMod*)&mod, HF_EVENT_GAME_LOADED, NULL);
+    CHECK(codeReads == 4 && emLayout.relocated && emLayout.records_offset == 0x1000 && emLayout.bounded_capacity == 4096);
+    relocated = 0; Loaded((HfMod*)&mod, HF_EVENT_GAME_LOADED, NULL); CHECK(!emLayout.relocated);
+    LifeTests();
     Reset(); Observe(); CHECK(saved.avatar == 210 && saved.kit == visuals[resetVisual].kit); Die(); CHECK(calls == 1); Die(); Observe(); CHECK(calls == 1);
     Reset(); Observe(); HfPlayerEvent remote = {{sizeof remote, HF_ON_PLAYER_DOWN, 1}, 42, 100, 0}; Down((HfMod*)&mod, &remote, NULL); CHECK(calls == 0);
     Reset(); Put32(manager, 0x96C + 12, 123); Observe(); Die(); CHECK(calls == 0);
@@ -590,7 +727,7 @@ int wmain(int argc, wchar_t** argv)
         mapEntries[((100u + s) % 4u) * 2u + 1u] = 0;
         Put32(healthDesc, 8, 210u + s);
         Observe();
-        CHECK(saved.avatar == 210u + s && saved.slot == s && activeSlot == (int)s && calls == 0);
+        CHECK(saved.avatar == 210u + s && saved.slot == s && calls == 0);
         /* Remote peer dying must stay silent. */
         uint32_t remoteSlot = (s + 1u) % 4u;
         Put32(players, 0x2E0 + 0x38 * remoteSlot, 2);
@@ -626,7 +763,7 @@ int wmain(int argc, wchar_t** argv)
     mapEntries[(303u % 4u) * 2u + 1u] = 0;
     Put32(healthDesc, 8, 413u);
     Observe();
-    CHECK(saved.avatar == 413u && saved.slot == 3 && activeSlot == 3);
+    CHECK(saved.avatar == 413u && saved.slot == 3);
     /* Compact: slots 0 and 2 leave; local peer moves to slot 1 keeping player=303, network=403. */
     Put32(players, 0x84, 2);
     Put64(players, 0x2C8 + 0x38 * 0, 2001ull); Put32(slotDesc[0], 8, 301u); Put32(players, 0x3A8 + 0x20 * 0, 401u);
@@ -637,7 +774,7 @@ int wmain(int argc, wchar_t** argv)
     {
         HfPlayerEvent compEv = {{sizeof compEv, HF_ON_PLAYER_DOWN, 1}, 42ull, 303u, 1};
         Down((HfMod*)&mod, &compEv, NULL);
-        CHECK(calls == 1 && activeSlot == 1 && saved.slot == 1);
+        CHECK(calls == 1 && saved.slot == 1);
     }
 
     /* Extensible yoda-torsos.json test + Clonedivers real staged check if present on disk. */
@@ -718,7 +855,10 @@ int wmain(int argc, wchar_t** argv)
         CHECK(visualCount == YODA_BUILTIN_VISUALS);
     }
 
-    /* 0.2.8 Stormtrooper Salute pose detector & optional drop-in WAV tests */
+    LoadExtraTorsos(prodModDir);
+    CHECK(ScanVisuals(argv[1]) == (first ? 12 : 14));
+    empireReady = EmpireAssets();
+    CHECK(empireReady == !first);
     RunSaluteTests(argv[2]);
 
     const wchar_t* optLiveDir = _wgetenv(L"YODA_TEST_LIVE_MOD_DIR");
@@ -729,6 +869,6 @@ int wmain(int argc, wchar_t** argv)
     }
 
     free((void*)game);
-    printf("PASS: %d checks; 0.2.8 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
+    printf("PASS: %d checks; 0.3.1 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
     return 0;
 }

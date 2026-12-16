@@ -77,12 +77,17 @@ public static class Diagnostics
     {
         if (string.IsNullOrWhiteSpace(error)) return "none reported";
         // Never reproduce arbitrary exception messages: they can contain paths, URLs or account names.
-        if (Regex.IsMatch(error, @"\b114\b", RegexOptions.CultureInvariant)) return "GameGuard 114 reported";
-        if (Regex.IsMatch(error, @"\b110\b", RegexOptions.CultureInvariant)) return "GameGuard 110 reported";
+        const RegexOptions match = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        if (error.Contains("access", StringComparison.OrdinalIgnoreCase) || error.Contains("permission", StringComparison.OrdinalIgnoreCase)) return "file access";
+        if (Regex.IsMatch(error, @"(?<![/\\A-Za-z0-9_])(?:Easy\s*Anti[- ]?Cheat(?:_EOS)?|EOS_EAC|EAC)(?![/\\A-Za-z0-9_])", match)) return "Easy Anti-Cheat reported";
+        if (error.Contains("GameGuard", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Regex.IsMatch(error, @"\b114\b", match)) return "GameGuard 114 reported";
+            if (Regex.IsMatch(error, @"\b110\b", match)) return "GameGuard 110 reported";
+        }
         if (error.Contains("space", StringComparison.OrdinalIgnoreCase)) return "disk space";
         if (error.Contains("hash", StringComparison.OrdinalIgnoreCase) || error.Contains("checksum", StringComparison.OrdinalIgnoreCase)) return "file integrity";
         if (error.Contains("download", StringComparison.OrdinalIgnoreCase) || error.Contains("network", StringComparison.OrdinalIgnoreCase)) return "download or network";
-        if (error.Contains("access", StringComparison.OrdinalIgnoreCase) || error.Contains("permission", StringComparison.OrdinalIgnoreCase)) return "file access";
         return "reported (message omitted for privacy)";
     }
 
@@ -93,8 +98,7 @@ public static class Diagnostics
         if (safe.Length == 0) b.AppendLine("  No recorded operations.");
         foreach (var entry in safe)
         {
-            var category = entry.ErrorCategory is "none reported" or "GameGuard 114 reported" or "GameGuard 110 reported" or "disk space" or "file integrity" or "download or network" or "file access"
-                ? entry.ErrorCategory : "reported (message omitted for privacy)";
+            var category = SupportHistory.SafeCategory(entry.ErrorCategory);
             b.AppendLine($"  {entry.Utc.ToUniversalTime():O} | {entry.Event} | pack {VersionToken(entry.Pack) ?? "unavailable"} | {ProfileToken(entry.Profile)} | {category}");
         }
         return b.ToString();

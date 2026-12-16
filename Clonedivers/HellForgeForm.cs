@@ -820,7 +820,7 @@ public sealed class HellForgeForm : Form
             state.Text = "Finish account sync"; detail.Text = "In HellForge, finish sync or choose Profile > Account sync > Clean up. If its window is stuck, close it and retry."; launch.Text = "OPEN HELLFORGE TO CLEAN UP"; launch.Enabled = true; return;
         }
         if (!lastStatus.GameCopyReady || !lastStatus.RunnerReady) { state.Text = "Finish HellForge setup"; detail.Text = "Continue guided setup to download or resume the supported game copy."; launch.Text = "FINISH SETUP"; launch.Enabled = true; return; }
-        if (lastStatus.Build != HellForgePack.SupportedBuild) { state.Text = "Pack update needed"; detail.Text = "This pack requires a compatible HellForge game build."; EnableDetails(); return; }
+        if (lastStatus.Build != HellForgePack.SupportedBuild) { state.Text = "Separate game copy needed"; detail.Text = HellForgeClient.UnsupportedGameBuildMessage; EnableDetails(); return; }
         if (lastMods?.Problems.Length > 0) { state.Text = "Review conflicting mod files"; detail.Text = "Choose which duplicate or custom mods to keep in HellForge."; launch.Text = "REVIEW MOD CHOICES"; launch.Enabled = true; return; }
         if (NeedsGameplaySetup()) {
             state.Text = "Set up your required gameplay mods";
