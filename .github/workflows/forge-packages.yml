@@ -68,8 +68,11 @@ jobs:
           if ($missing.Count -eq 0) {
             "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
             Write-Host "Azure Trusted Signing secrets detected; signing artifacts/windows/Clonedivers.exe."
+          } elseif ($missing.Count -eq $required.Count) {
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Skipping Windows Authenticode signing: secrets not configured ($($missing -join ', ')). Packaging unsigned binary; see docs/CODE-SIGNING-SETUP.md."
           } else {
-            throw "Azure Trusted Signing secrets are required when EVENT_NAME='$($env:EVENT_NAME)' ($($missing -join ', ')). Refusing to package an unsigned Clonedivers.exe; see docs/CODE-SIGNING-SETUP.md."
+            throw "Partial Azure Trusted Signing secrets detected when EVENT_NAME='$($env:EVENT_NAME)' (missing: $($missing -join ', ')). Refusing to package an unsigned Clonedivers.exe; see docs/CODE-SIGNING-SETUP.md."
           }
       - name: Sign Clonedivers.exe with Azure Trusted Signing
         if: steps.check-signing.outputs.enabled == 'true'
