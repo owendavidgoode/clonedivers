@@ -1,4 +1,4 @@
-# Empire LEGO Yoda Death & Stormtrooper Salute 0.3.1
+# Empire LEGO Yoda Death & Stormtrooper Salute 0.3.2
 
 Client-only native mod `clonedivers.empire-lego-yoda` (`gameplay: false`, `coop: per-player`) for
 HellForge SDK 16 or later and build `25480438`. It reads game memory and plays two local sounds.
@@ -44,7 +44,7 @@ No Lua loader, hooks, engine audio calls or memory writes.
 ## Playback and logs
 
 Playback uses `winmm` `PlaySoundW` from memory: local, non-positional and additive. A request can be
-refused while another cue plays. Logs `armed: version=0.3.1 ...`, `yoda attempt ...` and
+refused while another cue plays. Logs `armed: version=0.3.2 ...`, `yoda attempt ...` and
 `salute attempt ... result=started/refused`. Restart the game after changing staged packs or
 `audio/` files. A salute WAV whose RIFF size runs past the file is rejected.
 

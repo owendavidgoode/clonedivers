@@ -926,6 +926,6 @@ int wmain(int argc, wchar_t** argv)
     }
 
     free((void*)game);
-    printf("PASS: %d checks; 0.3.1 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
+    printf("PASS: %d checks; 0.3.2 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
     return 0;
 }
