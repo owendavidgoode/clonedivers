@@ -2225,10 +2225,17 @@ static int mock_write(uintptr_t at, const void* src, size_t n)
     return 1;
 }
 
+/* After g_mock_cas_pass more template writes, the next g_mock_cas_refuse are refused. */
+static unsigned g_mock_cas_pass = 0u, g_mock_cas_refuse = 0u;
+
 static int mock_write_u32_if(HfMod*, uintptr_t at, uint32_t expected, uint32_t replacement)
 {
     if (at >= (uintptr_t)g_seaf_template && at + 4u <= (uintptr_t)g_seaf_template + sizeof g_seaf_template) {
         uint32_t cur = 0u;
+        if (g_mock_cas_refuse) {
+            if (g_mock_cas_pass) --g_mock_cas_pass;
+            else { --g_mock_cas_refuse; return 1; }
+        }
         memcpy(&cur, (const void*)at, 4u);
         if (cur != expected) return 1;
         memcpy((void*)at, &replacement, 4u);
@@ -2767,6 +2774,96 @@ int main(int argc, char** argv)
     unsigned bc_count = 0, bc_head = 0;
     const HeavyBreadcrumb* ring = HeavyBreadcrumbRing(&bc_count, &bc_head);
     CHECK(ring != NULL && bc_count >= 7u, "breadcrumb ring recorded CallSeaf + 6 soldier equips without disk flush");
+
+    /* 4a. rev2 P1-4: giving up on the SEAF template (g_squad 3) never strands this mod's numbers in it. Before the
+     *     latch the native 12/18, 10/18 go back; when that write fails too, the ship and the loss of the host role
+     *     keep trying, while g_squad stays 3. */
+    {
+        auto tpl_is = [](uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+            uint32_t v[4];
+            memcpy(&v[0], g_seaf_template + 12u, 4u); memcpy(&v[1], g_seaf_template + 16u, 4u);
+            memcpy(&v[2], g_seaf_template + 40u, 4u); memcpy(&v[3], g_seaf_template + 44u, 4u);
+            return v[0] == a && v[1] == b && v[2] == c && v[3] == d;
+        };
+        auto applied_is = [](uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+            return g_applied_vals[0] == a && g_applied_vals[1] == b && g_applied_vals[2] == c && g_applied_vals[3] == d;
+        };
+        auto gate = [&]() {
+            init_mock_world();
+            g_mock_log_count = 0u;
+            g_mock_cas_pass = g_mock_cas_refuse = 0u;
+            g_tpl = (uintptr_t)g_seaf_template;
+            g_squad = 1;
+            SyncTemplateState(g_tpl, 0, 1, 0);
+            return g_squad == 2 && tpl_is(0u, 0u, 0u, 0u) && applied_is(0u, 0u, 0u, 0u);
+        };
+        g_mock_role = HF_SESSION_SOLO;
+
+        /* (1) A write fails midway (6 over the first 0 applies, the second is refused): no half-written cap and no
+         *     closed gate is left behind. */
+        CHECK(gate(), "P1-4: the gate closes native drops (0/0, 0/0) before the failing write");
+        g_mock_cas_pass = 1u; g_mock_cas_refuse = 1u;
+        SyncTemplateState(g_tpl, 1, 0, 1); /* wants 6/6, 16/24 */
+        CHECK(g_mock_cas_refuse == 0u && mock_logs_contain("did not apply"), "P1-4: the second template write was refused");
+        CHECK(g_squad == 3 && tpl_is(12u, 18u, 10u, 18u) && applied_is(12u, 18u, 10u, 18u),
+              "P1-4: a failed template write restores native 12/18, 10/18 before latching g_squad = 3");
+        CHECK(mock_logs_contain("native defaults 12/18, admission 10/18 put back"), "P1-4: the restore before the latch is logged");
+
+        /* (2) Every write refused: latched with the gate still closed; the ship puts the native caps back. */
+        CHECK(gate(), "P1-4: gate closed again");
+        g_mock_cas_refuse = 1000u;
+        SyncTemplateState(g_tpl, 0, 0, 0);
+        CHECK(g_squad == 3 && tpl_is(0u, 0u, 0u, 0u) && applied_is(0u, 0u, 0u, 0u),
+              "P1-4: with every write refused the latch still holds this mod's closed gate");
+        CHECK(mock_logs_contain("could not be put back yet"), "P1-4: the failed restore is logged once");
+        g_mock_state = HF_STATE_SHIP;
+        g_test_now_ms_override = 280000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+        CHECK(g_squad == 3 && tpl_is(0u, 0u, 0u, 0u), "P1-4: a ship retry that is refused changes nothing");
+        g_mock_cas_refuse = 0u;
+        g_test_now_ms_override = 281000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+        CHECK(tpl_is(0u, 0u, 0u, 0u), "P1-4: ship retries are at most every 2 s");
+        g_test_now_ms_override = 282000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+        CHECK(g_squad == 3 && tpl_is(12u, 18u, 10u, 18u) && applied_is(12u, 18u, 10u, 18u),
+              "P1-4: ship state restores native 12/18, 10/18 while g_squad == 3");
+        memset(g_seaf_template + 12u, 0, 8u);
+        g_test_now_ms_override = 285000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+        CHECK(g_squad == 3 && tpl_is(0u, 0u, 10u, 18u), "P1-4: once restored, a given-up template is no longer written");
+
+        /* (3) Numbers this mod did not write are left alone; its own closed per-drop gate beside them is not. */
+        CHECK(gate(), "P1-4: gate closed a third time");
+        { uint32_t other[2] = {7u, 9u}; memcpy(g_seaf_template + 40u, other, 8u); }
+        SyncTemplateState(g_tpl, 0, 0, 0);
+        CHECK(g_squad == 3 && tpl_is(12u, 18u, 7u, 9u) && mock_logs_contain("SEAF cap left alone"),
+              "P1-4: unexpected admission 7/9 is left alone while this mod's 0/0 per drop returns to 12/18");
+        g_test_now_ms_override = 288000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+        CHECK(g_squad == 3 && tpl_is(12u, 18u, 7u, 9u), "P1-4: the ship never overwrites numbers this mod did not write");
+
+        /* (4) Latched in a mission with the gate closed: the mission leaves it alone, losing the host role restores. */
+        CHECK(gate(), "P1-4: gate closed a fourth time");
+        g_mock_cas_refuse = 1000u;
+        SyncTemplateState(g_tpl, 0, 0, 0);
+        g_mock_cas_refuse = 0u;
+        g_mock_state = HF_STATE_MISSION;
+        g_mock_mission_mode = 3u;
+        g_mock_player_life = 3u;
+        g_test_now_ms_override = 291000ULL;
+        Tick(fake_mod, 0.5f, NULL);
+        CHECK(g_squad == 3 && tpl_is(0u, 0u, 0u, 0u), "P1-4: a given-up template is not managed during the mission");
+        g_mock_role = HF_SESSION_JOINER;
+        g_test_now_ms_override = 292000ULL;
+        Tick(fake_mod, 0.5f, NULL);
+        CHECK(g_squad == 3 && tpl_is(12u, 18u, 10u, 18u) && mock_logs_contain("host role lost"),
+              "P1-4: losing the host role restores native 12/18, 10/18 while g_squad == 3");
+        g_mock_role = HF_SESSION_SOLO;
+        g_mock_state = HF_STATE_SHIP;
+        g_test_now_ms_override = 293000ULL;
+        Tick(fake_mod, 2.5f, NULL);
+    }
 
     /* 4b. Verify Difficulty-12 gating of default Clone Wars SEAF drops AND SEAF troop template (D1..11 keep native 12/18, 10/18; D12 raises to 72/78, 70/78; Ship/D5 restores 12/18, 10/18!) */
     init_mock_world();

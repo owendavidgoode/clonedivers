@@ -7,7 +7,9 @@ Every pattern must match exactly once and every group must agree with the pinned
 
     uv run --offline --no-project python -I verify_steer_layout.py <game.dll> <helldivers2.exe>
 
-For the packed retail files, use --known-build <game.dll> <helldivers2.exe> <hellforge_globals.h> <seaf_data.c>.
+For the packed retail files, use --known-build <game.dll> <helldivers2.exe> <hellforge_globals.h> <seaf_data.c>, or
+--known-build <HellForge folder> to take all four from an install (seaf_data.c is read out of the Smarter SEAF 1.1.0
+archive in its mods folder, without extracting it). build-offline.ps1 runs the second form.
 This separate check proves file and constant identity only. It cannot verify instruction patterns.
 
 The patterns are the ones Smarter SEAF 1.1.0 (chef.smarter-seaf, HellForge portal 144) searches with on unknown
@@ -18,6 +20,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import zipfile
 
 GAME_STAMP = (1790161983, 74727424)   # game.dll TimeDateStamp / SizeOfImage
 EXE_STAMP = (1790149348, 60719104)    # helldivers2.exe
@@ -121,10 +124,17 @@ def check_group(text, rva, name, pinned, patterns):
     return ok
 
 
-def known_build(game, exe, sdk, source):
+def install_inputs(root):
+    root = Path(root)
+    with zipfile.ZipFile(root / "mods/SmarterSEAF-native-HF-1.1.0-portal144.zip") as archive:
+        source = archive.read("smarter-seaf/src/seaf_data.c").decode("utf-8")
+    return (root / "game/data/game/game.dll", root / "game/bin/helldivers2.exe",
+            (root / "app/sdk/hellforge_globals.h").read_text(encoding="utf-8"), source)
+
+
+def known_build(game, exe, globals_h, source):
     header = (Path(__file__).resolve().parents[1] / "src/steer/layout.h").read_text()
-    globals_h = Path(sdk).read_text(encoding="utf-8")
-    known = Path(source).read_text(encoding="utf-8").split("const KnownBuild KNOWN = {", 1)[1].split("};", 1)[0]
+    known = source.split("const KnownBuild KNOWN = {", 1)[1].split("};", 1)[0]
     names = ["game_mode", "players", "entities", "targeting", "behaviours", "perception",
              "factions", "clock", "weapons", "wielder", "spotted", "exe_units"]
     managers = ["GameMode", "PlayerManager", "EntityManager", "WeaponTargeting", "BehaviourManager",
@@ -162,7 +172,9 @@ def known_build(game, exe, sdk, source):
 
 def main(argv):
     if len(argv) == 6 and argv[1] == "--known-build":
-        return known_build(*argv[2:])
+        return known_build(argv[2], argv[3], Path(argv[4]).read_text(encoding="utf-8"), Path(argv[5]).read_text(encoding="utf-8"))
+    if len(argv) == 3 and argv[1] == "--known-build":
+        return known_build(*install_inputs(argv[2]))
     if len(argv) != 3:
         raise SystemExit(__doc__)
     ok = True

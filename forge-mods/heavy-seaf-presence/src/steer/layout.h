@@ -8,7 +8,7 @@ namespace steer { namespace layout {
 
 /* game.dll: each a pointer to the object (RVA; SDK name) */
 constexpr uint32_t game_mode   = 0x33266A0; /* GameMode: +8 mode, +64 mission */
-constexpr uint32_t players     = 0x3326468; /* PlayerManager: +132 count, +136 slots, +936 + 32 i a Helldiver's network id */
+constexpr uint32_t players     = 0x3326468; /* PlayerManager: +132 count, +936 + 32 i a Helldiver's network id (0x7FFF: empty), i 0..3 */
 constexpr uint32_t entities    = 0x346BF98; /* the entity manager: network id map, entity rows */
 constexpr uint32_t targeting   = 0x3326D30; /* WeaponTargeting: every AI agent */
 constexpr uint32_t behaviours  = 0x3326740; /* BehaviourManager */

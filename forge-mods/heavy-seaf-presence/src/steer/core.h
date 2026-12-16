@@ -25,7 +25,6 @@
 #include <vector>
 #include "layout.h"
 #include "tables.h"
-#include "../seaf_squads/heavy_types.h"
 
 namespace steer {
 
@@ -196,16 +195,6 @@ inline const Armor* armor_of(uint64_t type)
     }
     return lo < sizeof armor_table / sizeof armor_table[0] && armor_table[lo].type == type ? &armor_table[lo] : nullptr;
 }
-inline const seaf::hunters::HeavyType* hunted_heavy(uint64_t type)
-{
-    using seaf::hunters::heavy_types;
-    size_t lo = 0, hi = sizeof heavy_types / sizeof heavy_types[0];
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (heavy_types[mid].type < type) lo = mid + 1; else hi = mid;
-    }
-    return lo < sizeof heavy_types / sizeof heavy_types[0] && heavy_types[lo].type == type ? &heavy_types[lo] : nullptr;
-}
 inline uint8_t trooper_kind(uint64_t type)
 {
     for (const auto& t : trooper_types) if (t.type == type) return t.kind;
@@ -331,17 +320,14 @@ struct IdTimes {
 
 enum Reason : uint8_t { r_none, r_safety, r_target_lost, r_dropship, r_out_of_sight, r_cannot_hurt, r_priority, r_resume,
     r_ping, r_structure, r_cannot_damage, r_eat, r_count };
-inline constexpr const char* reason_name[r_count] = {"-", "safety", "target lost", "aboard a dropship", "out of sight",
-    "cannot hurt", "priority", "resume", "ping", "structure", "cannot damage", "EAT kept"};
 
 struct Hidden { uintptr_t mask_at, entry; uint32_t id, before; };
 struct Policy {
     IdTimes unsafe_seen, dead;
     int ignored = 0;
-    bool has_kicked = false, has_hold = false, hold_deaf = false, has_lost_target = false, has_lost_from = false, has_drop = false;
-    uint8_t kick_reason = 0, hold_reason = 0, drop_reason = 0;
-    uint32_t kicked = 0, hold_target = 0, hold_block = 0, safety_enemy = 0, on_target = 0, prev_target = 0, lost_target = 0,
-        lost_from = 0, drop_target = 0;
+    bool has_kicked = false, has_hold = false, hold_deaf = false, has_lost_target = false, has_lost_from = false;
+    uint8_t kick_reason = 0, hold_reason = 0;
+    uint32_t kicked = 0, hold_target = 0, hold_block = 0, on_target = 0, prev_target = 0, lost_target = 0, lost_from = 0;
     int lost_again = 0, lost_tries = 0;
     double hold_until = 0, last_kick = -99, safety_seen = -99, prio_t = -99, lost_t = 0, clear_t = 0, on_fire = 0;
     bool has_loss_left = false;
@@ -354,7 +340,7 @@ struct Sight {
     double base[3], muzzle[3], aim[3];
     Cand c[max_cand];
     int n = 0, cur = -1;
-    uint32_t target = 0, friend_target = 0, step = 0, ai = 0;
+    uint32_t target = 0, friend_target = 0, step = 0;
     uint64_t deadline = 0, aboard = 0;
     bool synced = false, has_aim = false, dups = false, unsafe_target = false;
     double dt = 0;
@@ -362,7 +348,6 @@ struct Sight {
     uint8_t why[max_cand];
     double gap[max_cand];
     bool checked[max_cand];
-    uint8_t unsafe_target_why = 0;
 };
 
 struct Soldier {
@@ -388,8 +373,8 @@ struct Soldier {
     int64_t gun_id = -1;
     double gun_next = 0, gun_hold = 0, eat_gone_t = 0, gun_m[3], gun_axes[3][3];
     /* pings and structures */
-    bool has_ping = false, ping_on = false, has_struct = false, struct_on = false, struct_drawn = false, never_on = false;
-    uint32_t ping_id = 0, ping_word = 0, struct_id = 0, never_target = 0;
+    bool has_ping = false, ping_on = false, has_struct = false, struct_on = false, struct_drawn = false;
+    uint32_t ping_id = 0, ping_word = 0, struct_id = 0;
     double ping_t0 = 0, struct_t0 = 0, struct_on_t = 0;
     IdTimes ping_skip, struct_skip;
 };
@@ -445,6 +430,16 @@ struct Engine {
 
     int notes = 0;
     const char* last_error = nullptr;
+    bool said_no_players = false; /* once a mission */
+
+    /* working space kept between updates (never shared between engines) */
+    std::vector<uint64_t> scan_rows;
+    Soldier fresh;
+    double me_pos[3] = {0, 0, 0};
+    std::vector<Body> troop_kept, near_bodies;
+    uint8_t record[layout::pc_read];
+    std::vector<double> reach;
+    std::vector<uint32_t> listed;
 
     /* ---- logging ---- */
     void say(const char* format, ...)
@@ -802,7 +797,7 @@ struct Engine {
         if (from >= 0 && (uint32_t)from >= used) return true;
         uint32_t first = from >= 0 ? (uint32_t)from : 0;
         bool full = from < 0;
-        static std::vector<uint64_t> rows;
+        std::vector<uint64_t>& rows = scan_rows;
         rows.resize(used - first);
         if (used > first) r.get(r.ptr(targ + tg_rows, "targeting rows") + 8 * (uintptr_t)first, rows.data(), 8 * (size_t)(used - first), "targeting rows");
         if (!r.ok) { fail(r.why); return false; }
@@ -846,7 +841,6 @@ struct Engine {
             Soldier* s = soldier_of(id, Soldier::live);
             if (s) soldier_seen[s - soldiers] = true;
             if (s && !s->moved && s->row_at == (uintptr_t)at && memcmp(s->row, key, 17) == 0) { set_role(*s); if (!wanted(*s)) drop(*s); continue; }
-            static Soldier fresh;
             fresh = Soldier{};
             fresh.def = def;
             fresh.id = id;
@@ -922,16 +916,17 @@ struct Engine {
         me.ok = false;
         Rd r(&host);
         uintptr_t pm = r.ptr(g(players), "players"), em = r.ptr(g(entities), "entities");
-        uint32_t counts[2];
-        r.get(pm + 132, counts, 8, "player count");
-        r.need(counts[0] <= 4 && counts[1] <= 4, "player count");
+        uint32_t count = r.u32(pm + 132, "player count");
+        r.need(count <= 4, "player count");
         uintptr_t rows = entity_rows(em);
-        if (!r.ok || !rows || counts[0] == 0) return;
+        if (!r.ok || !rows || count == 0) return;
         MapHead net;
         if (!map_head(r, em + em_network_map, 1048576, net)) return;
         uint32_t found[max_mates];
         int nfound = 0;
-        for (uint32_t slot = 0; slot < counts[1] && slot < 4; slot++) {
+        /* all four slots, wherever the players sit: an empty one holds 0x7FFF. (The u32 at +136 is not a slot count:
+         * heavy_seaf_presence.cpp reads it as the local player's index, so it cannot bound this loop.) */
+        for (uint32_t slot = 0; slot < 4; slot++) {
             uint32_t network = 0;
             if (!soft_read(&host, pm + 936 + 32 * (uintptr_t)slot, &network, 4) || network == 0x7FFF) continue;
             Rd q(&host);
@@ -957,7 +952,7 @@ struct Engine {
      * in network steps, so his speed is taken between changes of place and smoothed */
     void people_bodies(const double** me_at)
     {
-        static double mine[3];
+        double* mine = me_pos;
         people.clear();
         *me_at = nullptr;
         if (me.ok && unit_position(me.unit, mine)) {
@@ -992,7 +987,7 @@ struct Engine {
     void troop_bodies(const double* me_at)
     {
         friends = people;
-        static std::vector<Body> kept;
+        std::vector<Body>& kept = troop_kept;
         if (t >= troops_next) {
             troops_next = t + 0.1;
             kept.clear();
@@ -1048,14 +1043,12 @@ struct Engine {
         if (!soft_read(&host, s.rec, rec, sizeof rec) || le32(rec, bh_ai) != s.ai || le32(rec, bh_entity) != s.id) { *why = "gone"; return false; }
         if (!unit_position(s.unit, st.base)) { *why = "no position"; return false; }
         st.muzzle[0] = st.base[0]; st.muzzle[1] = st.base[1]; st.muzzle[2] = st.base[2] + muzzle_up;
-        static uint8_t record[pc_read];
         if (!soft_read(&host, s.pbase, record, sizeof record)) { *why = "perception unreadable"; return false; }
         Cand all[max_cand];
         int n = parse_candidates(record, s.pbase, st.muzzle, [this](uint32_t id) { return entity_info(id); }, all);
         if (n < 0) { *why = "perception record changing"; return false; }
         st.target = le32(rec, bh_target);
         st.step = le32(rec, bh_step);
-        st.ai = le32(rec, bh_ai);
         st.deadline = le64(rec, bh_deadline);
         /* his friends in his list (who he follows, heals or covers) are never enemies: left out, never hidden; while one
          * is his "target" he is left alone */
@@ -1094,7 +1087,6 @@ struct Engine {
         Sight& st = s.st;
         const double* m = st.muzzle;
         size_t total = nearby.size() + posts_now.size();
-        static std::vector<double> reach;
         reach.resize(total);
         auto body = [&](size_t i) -> const Body& { return i < nearby.size() ? nearby[i] : posts_now[i - nearby.size()]; };
         for (size_t i = 0; i < total; i++) {
@@ -1137,7 +1129,6 @@ struct Engine {
                 if (b.entity && b.entity == s.id) continue;
                 if (segment_distance(m, st.aim, b.lo, b.hi) - (line_width + line_spread * reach[i] + b.extra) < 0) {
                     st.unsafe_target = true;
-                    st.unsafe_target_why = b.who;
                     unsafe |= id_mask(st, st.target);
                     break;
                 }
@@ -1149,12 +1140,12 @@ struct Engine {
         for (int i = st.n - 1; i >= 0; i--) if (st.c[i].id == id && st.checked[i]) { *gap = st.gap[i]; return true; }
         return false;
     }
-    static uint8_t why_of(const Sight& st, uint32_t id)
+    static bool why_of(const Sight& st, uint32_t id)
     {
-        for (int i = st.n - 1; i >= 0; i--) if (st.c[i].id == id && st.why[i] != who_none) return st.why[i];
-        return id == st.target && st.unsafe_target ? st.unsafe_target_why : (uint8_t)who_none;
+        for (int i = st.n - 1; i >= 0; i--) if (st.c[i].id == id && st.why[i] != who_none) return true;
+        return id == st.target && st.unsafe_target;
     }
-    static bool unsafe_now(const Soldier& s, uint32_t id) { return why_of(s.st, id) != who_none || s.P.unsafe_seen.get(id); }
+    static bool unsafe_now(const Soldier& s, uint32_t id) { return why_of(s.st, id) || s.P.unsafe_seen.get(id); }
 
     /* ---- armor and priority ---- */
     static int penetration(const Soldier& s) { return s.squad ? 10 : s.def->pen; } /* a re-equipped soldier's weapon is not the table's */
@@ -1167,14 +1158,11 @@ struct Engine {
         return a->av > penetration(s);
     }
     static bool prefers_heavy(const Soldier& s) { return s.hunter || s.def->prefer_heavy; }
-    /* 1: heavy armor worth going for first */
+    /* 1: heavy armor worth going for first. A Tank Hunter takes all of it; a specialist what is worth the EAT */
     static int heavy_tier(const Soldier& s, const Cand& c)
     {
-        if (!c.has_kind) return 0;
-        const Armor* a = armor_of(c.kind);
-        if (a && a->skip) return 0;
-        if (s.hunter) return (a && a->av >= 4) || hunted_heavy(c.kind) ? 1 : 0;
-        return a && a->av >= 4 && !a->no_eat ? 1 : 0;
+        const Armor* a = c.has_kind ? armor_of(c.kind) : nullptr;
+        return a && a->av >= 4 && !a->skip && (s.hunter || !a->no_eat) ? 1 : 0;
     }
     static bool near_any(const std::vector<Body>& bodies, const Cand& c, double r2)
     {
@@ -1198,7 +1186,6 @@ struct Engine {
         P.hold_reason = reason;
         P.hold_deaf = deaf;
         P.last_kick = t;
-        if (reason == r_safety) P.safety_enemy = st.target;
         Request q;
         q.block = hide | id_mask(st, block_id);
         q.kick = true;
@@ -1209,11 +1196,7 @@ struct Engine {
      * with nothing to pick, the game gives him a fresh second of firing at nothing); otherwise it is only hidden */
     Request drop_target(Soldier& s, uint64_t hide, uint8_t reason)
     {
-        Policy& P = s.P;
         const Sight& st = s.st;
-        P.has_drop = true;
-        P.drop_target = st.target;
-        P.drop_reason = reason;
         for (int i = 0; i < st.n; i++)
             if (st.c[i].id != st.target && open(st.c[i]) && !(hide >> i & 1)) return kick(s, hide, st.target, reason);
         Request q;
@@ -1489,20 +1472,20 @@ struct Engine {
         for (uint32_t one : layout::step_stagger) if (one == step) return true;
         return false;
     }
-    /* does his barrel's line (60 m, or just past his target) pass a friend? Returns who. */
-    uint8_t gun_on_friend(Soldier& s)
+    /* does his barrel's line (60 m, or just past his target) pass a friend? */
+    bool gun_on_friend(Soldier& s)
     {
         Sight& st = s.st;
         s.staggered = stagger_step(st.step);
-        if (friends.empty() && sentries.empty()) return who_none;
-        if (st.target == 0 && !s.staggered) return who_none; /* no target: he is not firing */
-        if (!gun_pose(s)) return who_none;
+        if (friends.empty() && sentries.empty()) return false;
+        if (st.target == 0 && !s.staggered) return false; /* no target: he is not firing */
+        if (!gun_pose(s)) return false;
         int a = axis_of(s.gun.kind);
         bool aiming = st.target != 0 && st.synced && st.has_aim && !st.aboard && !s.staggered;
         double aim_dir[3];
         if (aiming && (a < 0 || axes[a].preset) && unit3(st.aim[0] - s.gun_m[0], st.aim[1] - s.gun_m[1], st.aim[2] - s.gun_m[2], aim_dir))
             learn_barrel(s.gun.kind, s.gun_axes, aim_dir);
-        if (a < 0) return who_none;
+        if (a < 0) return false;
         double barrel[3];
         for (int i = 0; i < 3; i++) barrel[i] = s.gun_axes[axes[a].axis - 1][i] * axes[a].sign;
         const double* m = s.gun_m;
@@ -1513,9 +1496,9 @@ struct Engine {
             for (const Body& b : pass == 0 ? friends : sentries) {
                 if (b.entity && b.entity == s.id) continue;
                 double chest[3] = {b.at[0] - m[0], b.at[1] - m[1], b.at[2] + 1 - m[2]}, along = dot3(chest, barrel);
-                if (along > 0.3 && along < length && segment_distance(m, far_end, b.lo, b.hi) < 0.35 + b.extra) return b.who;
+                if (along > 0.3 && along < length && segment_distance(m, far_end, b.lo, b.hi) < 0.35 + b.extra) return true;
             }
-        return who_none;
+        return false;
     }
     /* between full checks: is his barrel's line, as it is now, anywhere nearby a friend (1 m more margin)? */
     bool gun_watch(Soldier& s)
@@ -1562,7 +1545,6 @@ struct Engine {
         if (!mgr || !map_head(r, mgr + sp_map, 65536, head) || !clock_now(&now)) return;
         uintptr_t rows = soft_ptr(&host, mgr + sp_rows);
         if (!rows) return;
-        static std::vector<uint32_t> listed;
         listed.clear();
         for (auto& s : soldiers) {
             if (s.state != Soldier::live || !s.has_sight || !me_at || dist2(s.st.base, me_at) > 2500) continue;
@@ -1660,7 +1642,7 @@ struct Engine {
             if (!(c.alive && c.visible)) continue;
             if (c.has_kind && armor_of(c.kind) && eat_worthy(c)) { s.has_struct = false; return; } /* a heavy enemy comes first */
             bool eat_target = c.has_kind && named(eat_structures, c.kind);
-            bool structure = eat_target || (c.has_kind && named(other_structures, c.kind));
+            bool structure = eat_target || (c.has_kind && (named(immune_structures, c.kind) || named(other_structures, c.kind)));
             if (!structure && c.has_d2 && c.d2 < 64) { s.has_struct = false; return; }            /* so does one at his feet */
             if (eat_target && c.has_pos && c.has_d2 && c.d2 < 80.0 * 80.0 && !s.struct_skip.get(c.id) && !unsafe_now(s, c.id) && !(st.aboard >> i & 1))
                 if (best < 0 || c.d2 < st.c[best].d2) best = i;
@@ -1693,7 +1675,7 @@ struct Engine {
         using namespace layout;
         Sight& st = s.st;
         uint32_t ai = 0, owner = 0;
-        if (!soft_read(&host, s.rec + bh_ai, &ai, 4) || ai != st.ai || !soft_read(&host, s.rec + bh_entity, &owner, 4) || owner != s.id) return; /* changed under us */
+        if (!soft_read(&host, s.rec + bh_ai, &ai, 4) || ai != s.ai || !soft_read(&host, s.rec + bh_entity, &owner, 4) || owner != s.id) return; /* changed under us */
         if ((q.block || s.nhidden || q.kick || q.release) && records_current(s) != 1) return;
         apply_hidden(s, q.block);
         uint64_t now = 0;
@@ -1733,7 +1715,7 @@ struct Engine {
         if (st.target != 0 || st.step != step_fire) return;
         uint32_t ai = 0;
         uint64_t stamp = 0, now = 0;
-        if (!soft_read(&host, s.rec + bh_ai, &ai, 4) || ai != st.ai || !soft_read(&host, s.rec + bh_loss, &stamp, 8) || !clock_now(&now)) return;
+        if (!soft_read(&host, s.rec + bh_ai, &ai, 4) || ai != s.ai || !soft_read(&host, s.rec + bh_loss, &stamp, 8) || !clock_now(&now)) return;
         if (P.has_loss_left && stamp == P.loss_left) return;
         P.has_loss_left = false;
         if (stamp > now || now - stamp >= 1000000) { P.has_loss_left = true; P.loss_left = stamp; return; } /* not from the last second */
@@ -1752,7 +1734,7 @@ struct Engine {
             if (s.def->eat >= 0) s.def = s.eat_gone && t - s.eat_gone_t > 1 ? &def_spent : &def_specialist;
         }
         /* only the friends that could be in his line of fire: within reach of the enemies he lists, plus a margin */
-        static std::vector<Body> nearby;
+        std::vector<Body>& nearby = near_bodies;
         nearby.clear();
         double far2 = 0;
         for (int i = 0; i < st.n; i++) if (st.c[i].has_d2 && st.c[i].d2 > far2) far2 = st.c[i].d2;
@@ -1768,10 +1750,9 @@ struct Engine {
         if (q.kick && q.reason == r_priority && s.hunter) stats.hunts++;
         /* his gun pointing at a friend (staggered, getting up, swinging round): every enemy hidden from him for that
          * moment and 0.3 s after, so he cannot fire */
-        if (uint8_t who = gun_on_friend(s)) {
+        if (gun_on_friend(s)) {
             s.gun_hold = t + 0.3;
             stats.gun_blocks++;
-            (void)who;
         }
         bool holding = s.gun_hold > t;
         if (!holding) { ping_step(s, q, me_at); structure_step(s, q); }
@@ -1780,10 +1761,7 @@ struct Engine {
         for (int i = 0; i < st.n; i++) if (st.c[i].has_kind && named(immune_structures, st.c[i].kind)) immune |= 1ull << i;
         if (immune) {
             q.block |= same_id(st, immune);
-            if (has_id(st, q.block, st.target)) {
-                if (!s.never_on || s.never_target != st.target) { s.never_on = true; s.never_target = st.target; }
-                if (!q.kick) { q.kick = true; q.reason = r_cannot_damage; if (s.P.ignored < 1) s.P.ignored = 1; }
-            } else s.never_on = false;
+            if (has_id(st, q.block, st.target) && !q.kick) { q.kick = true; q.reason = r_cannot_damage; if (s.P.ignored < 1) s.P.ignored = 1; }
         }
         /* a specialist keeps the EAT for heavy armor: lighter enemies are hidden while it is in his hands */
         s.eat_out = eat_in_hand(s);
@@ -1839,7 +1817,8 @@ struct Engine {
         nmates = 0;
         last_count = -1;
         scan_next = players_next = troops_next = posts_next = ping_next = 0;
-        people.clear(); friends.clear(); sentries.clear();
+        people.clear(); friends.clear(); sentries.clear(); troop_kept.clear();
+        said_no_players = false;
         in_mission = false;
     }
     void summary()
@@ -1876,6 +1855,13 @@ struct Engine {
         if (t >= players_next) find_players();
         const double* me_at = nullptr;
         people_bodies(&me_at);
+        if (people.empty() && !said_no_players) {
+            said_no_players = true;
+            int live = 0;
+            for (const auto& s : soldiers) live += s.state == Soldier::live;
+            say("STEER_PLAYERS: %d soldier(s) steered but no Helldiver was found (none alive, or the player table is not readable): "
+                "until one is, friendly fire is only checked against SEAF, civilians and sentries", live);
+        }
         troop_bodies(me_at);
         sentry_bodies();
         /* records moved: found again in this same update, so he is never left an update unsteered */

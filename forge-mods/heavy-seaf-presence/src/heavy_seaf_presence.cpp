@@ -296,7 +296,7 @@ static int g_range_count;
 static int g_tail;
 static int g_rescan;
 static uintptr_t g_tpl;
-static int g_squad; /* 0 searching, 1 address ready, 2 applied, 3 gave up */
+static int g_squad; /* 0 searching, 1 address ready, 2 applied, 3 gave up (RestoreNativeTemplate puts the native caps back) */
 static int g_squad_tries;
 static int g_removed;
 static ULONGLONG g_next_squad;
@@ -676,6 +676,51 @@ static int TemplateFramingMatches(const uint8_t* p)
     return 1;
 }
 
+/* Giving up on the template (g_squad 3) must not leave this mod's numbers in it: a gate left at 0/0, 0/0 would keep
+ * the game's own SEAF drops off until the game is restarted. Every field still holding the number this mod last
+ * wrote goes back to the native 12/18, 10/18 by compare-and-swap; a number this mod did not write is never replaced.
+ * Called before g_squad latches to 3, and again (retry, at most every 2 s) from the ship and on losing the host role
+ * for as long as one of this mod's numbers is still there. Returns 1 once none is. */
+static int RestoreNativeTemplate(uintptr_t at, int retry)
+{
+    static const uint32_t expect[4] = {12u, 18u, 10u, 18u};
+    static const uintptr_t OFFS[4] = {12u, 16u, 40u, 44u};
+    static ULONGLONG next_try;
+    uint8_t raw[96];
+    uint32_t ours[4];
+    int i, wrote = 0, left = 0;
+
+    EnterCriticalSection(&g_lock);
+    memcpy(ours, g_applied_vals, sizeof ours);
+    LeaveCriticalSection(&g_lock);
+    if (memcmp(ours, expect, sizeof ours) == 0) return 1;
+    if (retry) {
+        ULONGLONG now = HeavyNowMs();
+        if (now < next_try) return 0;
+        next_try = now + 2000u;
+    }
+    if (!ApiRd(at, raw, 96) || !TemplateFramingMatches(raw)) return 0;
+    for (i = 0; i < 4; i++) {
+        uint32_t held;
+        memcpy(&held, raw + OFFS[i], 4);
+        if (held == expect[i] || held != ours[i]) continue; /* native already, or not this mod's number */
+        if (g_api->write_u32_if != NULL && g_api->write_u32_if(g_mod, at + OFFS[i], held, expect[i]) == 0) wrote++;
+        else left++;
+    }
+    if (!left) {
+        EnterCriticalSection(&g_lock);
+        HeavyResetTemplateState();
+        LeaveCriticalSection(&g_lock);
+    }
+    if (wrote && !left) {
+        Log("SEAF cap given up: native defaults 12/18, admission 10/18 put back (template %llx)", (unsigned long long)at);
+    } else if (!retry && left) {
+        Log("SEAF cap given up: %d of this mod's number(s) could not be put back yet (template %llx); retried from the ship",
+            left, (unsigned long long)at);
+    }
+    return !left;
+}
+
 static void SyncTemplateState(uintptr_t at, int want_step, int block_native, int cap_single_shuttle)
 {
     uint8_t raw[96];
@@ -756,6 +801,7 @@ static void SyncTemplateState(uintptr_t at, int want_step, int block_native, int
         Log("SEAF cap left alone: template %llx holds %u,%u / %u,%u, not expected %u,%u / %u,%u",
             (unsigned long long)at, gotv[0], gotv[1], gotv[2], gotv[3],
             prev_vals[0], prev_vals[1], prev_vals[2], prev_vals[3]);
+        RestoreNativeTemplate(at, 0);
         EnterCriticalSection(&g_lock);
         g_squad = 3;
         LeaveCriticalSection(&g_lock);
@@ -767,12 +813,13 @@ static void SyncTemplateState(uintptr_t at, int want_step, int block_native, int
         if (g_api->write_u32_if == NULL ||
             g_api->write_u32_if(g_mod, at + OFFS[i], gotv[i], want_vals[i]) != 0) {
             int j;
-            for (j = 0; j < i && g_api->write_u32_if != NULL; j++) {
-                if (gotv[j] != want_vals[j]) {
-                    (void)g_api->write_u32_if(g_mod, at + OFFS[j], want_vals[j], gotv[j]);
-                }
-            }
             Log("SEAF cap: write %u at template+%u did not apply", want_vals[i], (unsigned)OFFS[i]);
+            /* The fields written so far are this mod's as much as the earlier ones: all of them go back to the
+             * native numbers (not to the earlier ones, which may be a closed gate) before giving up. */
+            EnterCriticalSection(&g_lock);
+            for (j = 0; j < i; j++) g_applied_vals[j] = want_vals[j];
+            LeaveCriticalSection(&g_lock);
+            RestoreNativeTemplate(at, 0);
             EnterCriticalSection(&g_lock);
             g_squad = 3;
             LeaveCriticalSection(&g_lock);
@@ -2702,6 +2749,7 @@ static void Tick(HfMod* mod, float dt, void* user)
             tpl = g_tpl;
             LeaveCriticalSection(&g_lock);
             if ((squad == 1 || squad == 2) && tpl > 0x10000) SyncTemplateState(tpl, 0, 0, 0);
+            else if (squad == 3 && tpl > 0x10000) RestoreNativeTemplate(tpl, 1);
             Log("mission: host role lost; SEAF director mutations and wave spawns paused");
         }
     }
@@ -2877,6 +2925,8 @@ static void Tick(HfMod* mod, float dt, void* user)
     LeaveCriticalSection(&g_lock);
     if ((squad == 1 || squad == 2) && tpl > 0x10000) {
         SyncTemplateState(tpl, 0, 0, 0);
+    } else if (squad == 3 && tpl > 0x10000) {
+        RestoreNativeTemplate(tpl, 1);
     }
 }
 
@@ -3151,7 +3201,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.36: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.37: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

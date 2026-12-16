@@ -1,67 +1,29 @@
-Heavy SEAF Presence 1.2.0-clonedivers.36 (SDK20 candidate)
-
-Diagnostic site reporting continues to log turns taking at least 16,667 microseconds after the initial 64-sample routine cap, preserving cheap-turn suppression and the coarse 50 ms fallback.
-
-An automatic companion shuttle can check nearby ground sooner after six slow, empty probes. It still checks every eligible site if needed. A raised site may take two extra probes. Troop cleanup stops on a change of mission or ownership, including a second callback during the first removal.
-
-When the lead shuttle finds the center blocked and its first check takes a full frame, it can check the previous leader's successful nearby base next. It calculates the site from the current approach and checks the ground again.
-
-A missing seat reading during departure no longer counts as an empty shuttle. After the four-second grace period above the ramp, the shuttle keeps taking normal damage while it waits for confirmation before any scripted loss.
-
-Automatic wide waves can try nearby ground sooner after a series of slow, empty landing checks. All 165 possible landing points still get their normal checks. A combat shuttle now checks its remaining passengers again after each release. If a follower spent a frame checking an empty raised point and found clear ground next door, the next matching pair can try that neighbor first. A raised center may wait one extra check.
-
-A lead shuttle in an automatic wide Clone Wars wave can spend several frames checking heights at the same empty spot. If the first check takes at least 33.334 ms and finds no surface, the survey tries one nearby site before the other heights. All 165 candidates and the usual clearance and service checks remain available. A raised center may take one extra probe.
-
-A refused manual follow-up can retry the same landing. Only an accepted custom flight commits the site in its mission. A manual beacon arriving during that decision still sees the occupied slot.
-
-A slow automatic shuttle search can stall the game when adjacent sites are all blocked. In wide Clone Wars waves, when a follow-up spends at least 50 ms finding no site at its center, the first ring now checks opposite directions in pairs. All 165 candidates remain available. The bounds on player clearance and the regular recheck still apply. A single terrain query can still take longer than a frame.
-
-Automatic shuttles now require a landing point at least six metres from the host at the time of the search. This helps keep the hull clear of the camera. The check uses the actual landing point even when a squad searches off to one side. It can delay a wave in a crowded area. Manual calls keep their existing clearance rules.
-
-After an unsuccessful terrain check that takes at least 16.667 ms, the first automatic Clone Wars shuttle skips the next optional search frame. Regular service, manual calls, reserved checks and the final opportunity keep priority. The director still tests the same locations in order. This spreads costly checks over more frames and can delay arrival on difficult terrain. A single check can still exceed the frame budget.
-
-An accepted manual flight keeps its population reservation if the call expires during dispatch. The next caller keeps both requested slots. A change of mission still clears the outgoing flight.
-
-If a regular turn finds a landing site for the first automatic Clone Wars shuttle with a single check lasting at least 16.667 ms, the next wave for the same host and character leaves that position to its regular turn. This avoids a duplicate check if the position works again. Position zero already starts on a regular turn. The search order stays the same and the director checks current terrain. A changed result can delay later checks until the next eligible service. Manual calls and later shuttles keep their existing scheduling.
-
-On later automatic Clone Wars shuttles, a missed terrain check lasting at least 16.667 ms pauses optional checks until a regular check takes less than 2 ms. The search tries the remaining horizontal locations at ground level before revisiting the other heights. This spreads the search across blocked terrain and can delay a site found only at a different height. The full list of 165 positions remains available. First shuttles, manual calls and ordinary waves keep their existing order. An individual engine query may still take longer than a frame.
-
-A transport stops repeating warmup requests once the package is resident. Pending packages still get checked. Mission changes retire unfinished warmups and effect requests. Confirmed effect packages are reused within the mission.
-
-Mission exit retires combat transports even when the next mission starts before the next update. After ground impact a transport stays still while passenger reads are retried. Duplicate seats are handled once per actor. A change of mission, transport identity, authority or extraction role stops the old cleanup.
-
-Shuttle landing searches now yield after a miss takes the current search
-turn to 2 ms. A single terrain query can still exceed this time. Cheap
-searches can finish in one turn. A pending search can advance between
-director turns, but only a regular turn can send a shuttle. The director
-checks a provisional site again against the current host and admission
-conditions. At most one repeat query is allowed per search. Each turn uses
-the current position and keeps no terrain result or engine object.
-A changed host, mission or request cannot inherit a saved search.
-
-A returning host now discards delayed squad notifications from the previous
-mission. The inbox keeps the newest 512 entries in order and drains without
-allocating on the game thread. Large departures compact the census in one pass.
-The spawn log prints its limit notice once per mission. Wave limits, timing
-and troop counts are unchanged.
-
-The landing-site diagnostic reports one aggregate per shuttle service. Slow operations are still timed end to end. A `SEAF_SITE` record includes candidate tests, rejections by reason, the search time including point preparation between probes, the total and longest time in individual probes, and time spent on the final request. The final request may include synchronous callbacks. All times use microseconds. An invalid clock cannot establish that a call was fast. Healthy reporting is limited to the first 64 active measurements in a mission. Subsequent searches lasting at least 50 ms still report their cost. Preserve slow records and compare elapsed times with frame data. No extra probes or per-candidate output are generated.
-
-An accepted Heavy SEAF call takes priority over automatic waves for each admitted follow-up. Duplicate notifications do not replenish the wave. A mission change, loss of authority or expiry of the 90-second call window discards unissued work. Existing occupancy and landing checks still apply. Player revival remains independent.
-
-Transport reservations now check the spawn timestamp and resource before a repeat binding or a release. Delayed spawn notifications retain any ambiguity from the original batch. Enrollment diagnostics report the observed source and binding state. The wave settings and supported transport types are unchanged.
-
-Host loss and mission exit clear queued wave work, landing state, pending culls and both emitter caches on the first observed frame. Ship call-ins cannot queue work for the next mission. Restore retries keep their independent ownership checks.
+Heavy SEAF Presence 1.2.0-clonedivers.37
 
 HellForge port for build **25480438**. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 
-On a mission, a wave of SEAF squads is called in once the player is on the ground, and another every 90 seconds after that: two squads per wave by default. Waves pause while 24 SEAF are alive, so the field cannot pile up past what the game carries. A fresh mission after the new session is what picks this up.
+On a mission, SEAF arrive with the game's own Heavy SEAF Presence patrols and when **SEAF Reinforcement** is called. Automatic waves are off by default; with **CONSTANT DROPS** on, a wave is called in once the player is on the ground and another every 120 seconds after that, one squad per wave by default. Waves pause while 24 SEAF are alive, so the field cannot pile up past what the game carries.
+
+## Defaults
+
+`options.ini` in this folder ships these values; they are also the defaults on the MODS page.
+
+| Key | Default | MODS page row |
+| --- | --- | --- |
+| `constant` | 0 | CONSTANT DROPS |
+| `support_squads` | 0 | CUSTOM SEAF SQUADS IN WAVES |
+| `tank_hunters` | 0 | TANK HUNTER SQUADS GO FOR HEAVIES |
+| `smarter_seaf` | 1 | SMARTER SEAF |
+| `interval_seconds` | 120 (10 to 900) | SECONDS BETWEEN WAVES |
+| `squads_per_wave` | 1 (1 to 3) | SQUADS PER WAVE |
+
+On a host or solo game the Clonedivers launcher's host options (`mods/clonedivers-host-options.json`) override `options.ini`; between those and an edit on the MODS page, the newer one wins. A new value applies to the next wave; a change to `options.ini` needs a new session.
 
 ## Squad cap
 
-The battlefield cap stays at the game's default (about 18 SEAF) until you change `EXTRA_SQUADS` at the top of `src/heavy_seaf_presence.cpp` and start a new session.
+The battlefield cap stays at the game's default (about 18 SEAF) unless the launcher's host options raise it. Each step adds one squad of six:
 
-| Value | SEAF on the field at once |
+| Step | SEAF on the field at once |
 | --- | --- |
 | 0 | about 18 (default) |
 | 1 | 24 |
@@ -70,25 +32,23 @@ The battlefield cap stays at the game's default (about 18 SEAF) until you change
 | 4 | 42 |
 | 5 | 48 |
 
-5 is the highest step. The cap is written into the game's SEAF template once, and only when exactly one copy of that template is found. The session log says whether it was applied. Set it before the session starts.
+5 is the highest step. The cap is written into the game's SEAF template only when exactly one copy of that template is found and it holds the expected numbers. The game's own numbers (12/18 per drop, admission 10/18) are put back on the ship and when the host role is lost. If a template write is refused the mod stops managing the cap for the session and puts the game's numbers back first. The session log says what was applied.
 
-## Call-in instead of constant drops
+## Call-in and constant drops
 
-SEAF Reinforcement is a supply stratagem, code `LRLRUD`. One throw starts a Heavy SEAF Presence wave at the beacon: three squads, on a 90 second cooldown. Constant drops stay on, so the timer still sends waves as well, until **CONSTANT DROPS** is turned off on the MODS page. Off means a wave shows up only when that stratagem is called. Without the MODS page, `constant=0` in `options.ini` in this folder does the same thing.
-
-The timer's two numbers are on the MODS page as sliders, and in `options.ini`: `interval_seconds` (10 to 900, default 90) and `squads_per_wave` (1 to 3, default 2). A new value applies to the next wave; `options.ini` needs a new session. Waves stop being added while 24 SEAF are alive and resume after casualties; the game's own drops are unaffected.
+SEAF Reinforcement is a supply stratagem, code `LRLRUD`. One throw starts a Heavy SEAF Presence wave at the beacon: three squads, on a 90 second cooldown. With **CONSTANT DROPS** off (the default, `constant=0`) a wave shows up only when that stratagem is called; turned on, the timer sends waves as well. The game's own drops are unaffected by either.
 
 All six rows appear when a menu loads. **Universal Mod Menu** (the MODS page inside giblett's megapack v42) is a code mod, and this mod registers with its C API. The native **Vanilla Plus Megapack** replaced that menu with its own Mod Options Menu, which only Lua addons can register into: this mod ships a small Lua addon (`data/9ba626afa44a3aa3.patch_900`) that adds the same six rows there and passes values back and forth through `HeavySeafMenu.values` beside the game's logs. With neither menu, `options.ini` is the only place.
 
 ## Custom squads
 
-Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside the ordinary patrol. JohnnyGrease's [SEAF Squad Stratagems](https://hf-mod.com/Mods/Details/59) 0.1.7 supplied the compositions and equipment routines. Its external call-ins are optional for this local trial. If installed, their four beacons still dispatch through Heavy. The original permission required the companion to be enabled. Keep this standalone candidate private.
+Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside the ordinary patrol. JohnnyGrease's [SEAF Squad Stratagems](https://hf-mod.com/Mods/Details/59) 0.1.7 supplied the compositions and equipment routines, and the permission for bundling them requires that mod to be enabled. The Clonedivers preset therefore requires SEAF Squad Stratagems (`local.mod-9fd7880666f6`) and enables it alongside Heavy SEAF. Its four beacons dispatch through the delivery bundled here.
 
-**CUSTOM SEAF SQUADS IN WAVES** selects bundled deliveries when ready (support_squads=1). With this off, ordinary drops still draw from the expanded roster.
+**CUSTOM SEAF SQUADS IN WAVES** selects bundled deliveries when ready (`support_squads=1`). With this off, ordinary drops still draw from the expanded roster.
 
 ## Smarter SEAF
 
-The host or solo game runs native perception steering by default (smarter_seaf=1). Disable standalone Smarter SEAF, including the Lua version, before testing. The integrated policy follows chef.smarter-seaf 1.1.0. It checks friendly lines of fire, armor and nearby pings. The separate Tank Hunter toggle (tank_hunters=0 by default) gives heavy armor priority even with the general policy disabled.
+The host or solo game runs native perception steering by default (`smarter_seaf=1`). Standalone Smarter SEAF, including the Lua version, must stay disabled: two steering loops must not run on the same soldiers. The integrated policy follows chef.smarter-seaf 1.1.0. It checks friendly lines of fire (every Helldiver in the squad, sentries, other SEAF and civilians), armor and nearby pings. The separate Tank Hunter toggle (`tank_hunters=0` by default) gives heavy armor priority even with the general policy disabled.
 
 ## Enable
 
@@ -109,16 +69,11 @@ Do not run this beside **SEAF Squad Pool**; the roster integration is bundled he
 - `POOL_PACKAGES: 22 weapon packages resident` before the first custom squad can be equipped
 - `SQUAD_EQUIPPED: SEAF … Squad; shuttle N; six passengers` for each custom squad the game drops
 - STEER reports the entity capacity and steering activity. STEER_WAIT indicates missing or unverified ownership.
+- `STEER_PLAYERS: N soldier(s) steered but no Helldiver was found` at most once a mission; expected while every Helldiver is dead, a fault if it appears with players on the ground
 - `SEAF field holds N living troops; the next wave waits for casualties` when the wave timer is paused at the 24-SEAF ceiling, and `SEAF field down to N living troops; waves resume` when it lifts
 - `SEAF call-in: squad N took M ms (sent|no landing site|…)` only when a call-in held the game thread for 200 ms or more
 - `MODS page rows 6 of 6 ready (Universal Mod Menu …)` when Universal Mod Menu serves the rows, or `Universal Mod Menu not found. The Lua bridge shows the rows when a menu serves ModOptionsMenu …` once when the bridge is the path
 - `rows added to the MODS page (Heavy SEAF Presence Everywhere).` in `HeavySeafMenu.log`, from the Lua addon, when the native megapack's Mod Options Menu takes the rows
-- a squad line only when `EXTRA_SQUADS` is not 0
+- `SEAF cap configured …` or `SEAF native template gated …` only while the cap differs from the game's own, `SEAF cap restored to native defaults 12/18, admission 10/18` when it is put back, and `SEAF cap given up: native defaults … put back` if a template write was refused
 
 If the table is not found, nothing is written.
-
-1.2.0-clonedivers.10 uses catalogued core crash effects39/153/81 without probing unsupported explosion130. The December .9 short run recorded its predictable130 refusal; survivor and extraction behavior is unchanged.
-
-## Unqualified combined candidate 1.2.0-clonedivers.12
-
-Explicit autonomous payloads use a fresh real nonplayer actor, current engine generation, authority, complete player lineage and native zero-credit peer. No local-avatar fallback or live NPC tag rewrite is used. Real player call-ins and native AI shots retain their existing paths. Missing or unsafe sources skip the automatic payload with bounded diagnostics; visual cadence is retained, so throughput must be runtime-qualified. Dying-hull effects precede existing removal, without a dead-owner bypass. Kill attribution and the separate TRAITOR/desertion state must be tested independently.

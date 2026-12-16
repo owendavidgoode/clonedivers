@@ -723,6 +723,44 @@ static void DrainSpawns() {
         if (spawn_log.notify()) api->log(mod, "SPAWN: further spawn lines this mission are skipped");
     }
 }
+/* Upkeep of the squads this pool equipped, a quarter of them a frame. A soldier leaves `tracked` when he dies or his
+ * tracked weapon is no longer his, so the list never fills with the dead and heavy_pool_role() cannot give a dead
+ * soldier's squad to whoever is given his entity id next. */
+static void MaintainTracked(float dt) {
+    static unsigned maint_slice = 0;
+    unsigned bucket = (++maint_slice) & 3u;
+    bool slice_frames = dt < 0.20f;
+    float eff_dt = slice_frames ? (dt * 4.0f) : dt;
+    for (size_t n = 0; n < tracked.size();) {
+        if (pool_retired) return;
+        if (slice_frames && ((n & 3u) != bucket)) { ++n; continue; }
+        try {
+            auto& t = tracked[n];
+            if (t.soldier.weapon == 0x587878FB76F4B9B1ull) {     /* native MG-43 gunner: nothing to maintain */
+                bool here = false;
+                try { here = alive(t.id); } catch (...) {}
+                if (here) { n++; continue; }
+                tracked.erase(tracked.begin() + n);
+                if (live) live--;
+                continue;
+            }
+            if (!reconcile(t)) {
+                api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: tracked primary changed", t.id);
+                tracked.erase(tracked.begin() + n);
+                if (live) live--;
+                continue;
+            }
+            maintain(t.soldier, eff_dt);
+            if (pool_retired) return;
+            ++n;
+        } catch (const std::exception& error) {
+            api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: %s", tracked[n].id, error.what());
+            if (pool_retired) return;
+            tracked.erase(tracked.begin() + n);
+            if (live) live--;
+        }
+    }
+}
 static void Tick(HfMod*, float dt, void*) {
     if (squad_tick_busy) return;
     SquadTickScope scope;
@@ -754,35 +792,7 @@ static void Tick(HfMod*, float dt, void*) {
         for (size_t n = 0; n < pending.size();) {
             if (!pending[n].at) pending.erase(pending.begin() + n); else ++n;
         }
-        static unsigned maint_slice = 0;
-        unsigned bucket = (++maint_slice) & 3u;
-        bool slice_frames = dt < 0.20f;
-        float eff_dt = slice_frames ? (dt * 4.0f) : dt;
-        for (size_t n = 0; n < tracked.size();) {
-            if (pool_retired) return;
-            if (slice_frames && ((n & 3u) != bucket)) { ++n; continue; }
-            try {
-                auto& t = tracked[n];
-                if (t.soldier.weapon == 0x587878FB76F4B9B1ull) {     /* native MG-43 gunner */
-                    n++;
-                    continue;
-                }
-                if (!reconcile(t)) {
-                    api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: tracked primary changed", t.id);
-                    tracked.erase(tracked.begin() + n);
-                    if (live) live--;
-                    continue;
-                }
-                maintain(t.soldier, eff_dt);
-                if (pool_retired) return;
-                ++n;
-            } catch (const std::exception& error) {
-                api->log(mod, "SQUAD_MAINTENANCE_STOPPED: %u: %s", tracked[n].id, error.what());
-                if (pool_retired) return;
-                tracked.erase(tracked.begin() + n);
-                if (live) live--;
-            }
-        }
+        MaintainTracked(dt);
     } catch (const std::exception& error) {
         api->log(mod, "POOL_STOPPED: %s", error.what());
     }

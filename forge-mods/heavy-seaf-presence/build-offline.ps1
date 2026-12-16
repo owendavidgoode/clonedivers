@@ -1,6 +1,8 @@
 param(
     [string]$CliPath = 'D:\HellForge\app\cli\HellForge.Cli.exe',
-    [string]$ZigRoot = ''
+    [string]$ZigRoot = '',
+    # The HellForge install whose game files, SDK globals and Smarter SEAF 1.1.0 archive the steering layout is checked against.
+    [string]$HellForgeRoot = ''
 )
 $ErrorActionPreference='Stop'
 $mod=$PSScriptRoot
@@ -42,6 +44,11 @@ if (Test-Path -LiteralPath $gameLink) {
 # 1. Repack data/9ba626afa44a3aa3.patch_900 from updated src/menu_bridge.lua & verify in LuaJIT
 & 'C:\Users\goode\AppData\Local\Programs\Python\Python311\Scripts\uv.exe' run --no-project --offline --python 3.13 python -I "$mod\tools\pack_lua_900.py"
 if ($LASTEXITCODE -ne 0) { throw 'Lua patch_900 pack/verify failed' }
+
+# 1b. src/steer/layout.h must match build 25480438: file hashes, PE stamps, SDK globals and the upstream constants
+if (!$HellForgeRoot) { $HellForgeRoot = Split-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) -Parent }
+& 'C:\Users\goode\AppData\Local\Programs\Python\Python311\Scripts\uv.exe' run --no-project --offline --python 3.13 python -I "$mod\tools\verify_steer_layout.py" --known-build $HellForgeRoot
+if ($LASTEXITCODE -ne 0) { throw 'Steering layout known-build check failed' }
 
 Copy-Item "$mod\src","$mod\data" $stage -Recurse -Force
 Copy-Item "$mod\..\shared\clonedivers_host_options.h" "$stage\src\clonedivers_host_options.h" -Force
@@ -103,7 +110,7 @@ try {
 
     # 5. Package zip & compute SHA-256 + ContentHash
     # Preserve earlier candidate ZIPs as immutable rollback evidence.
-    $zipPath=Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.36.zip'
+    $zipPath=Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.37.zip'
     Add-Type -AssemblyName System.IO.Compression
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
