@@ -334,29 +334,111 @@ public sealed class SquadReportClient
         return text.Length;
     }
 
-    internal static string ScrubCredentials(string text) =>
-        ScrubStructuredOrPlain(text, fullSensitive: false, depth: 0, out _);
+    readonly record struct JsonSpan(int Start, int End, char Kind, string? DecodedString = null);
 
-    static string ScrubStructuredOrPlain(string text, bool fullSensitive, int depth, out bool wasTopLevelJson)
+    internal static string ScrubCredentials(string text) =>
+        ScrubStructuredOrPlain(text, fullSensitive: false, depth: 0);
+
+    static string ScrubStructuredOrPlain(string text, bool fullSensitive, int depth, List<JsonSpan>? jsonSpans = null)
     {
-        wasTopLevelJson = false;
         if (string.IsNullOrEmpty(text)) return text;
-        if (depth >= 4 || text.IndexOfAny(['{', '[']) < 0)
+        if (depth >= 4)
             return ScrubPlainGap(text, fullSensitive);
 
         var trimmed = text.Trim();
         if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
         {
             var trimmedUtf8 = Encoding.UTF8.GetBytes(trimmed);
-            if (TryScrubLeadingJson(trimmedUtf8, fullSensitive, depth, out int consumed, out var fullJson, out _) &&
+            if (TryScrubLeadingJson(trimmedUtf8, fullSensitive, depth, out int consumed, out var fullJson) &&
                 consumed == trimmedUtf8.Length)
             {
-                wasTopLevelJson = true;
+                jsonSpans?.Add(new JsonSpan(0, fullJson.Length, fullJson[0]));
                 return fullJson;
             }
         }
 
-        return ScrubMixedText(text, fullSensitive, depth);
+        if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
+        {
+            var trimmedUtf8 = Encoding.UTF8.GetBytes(trimmed);
+            if (TryScrubJsonStringScalar(trimmedUtf8, fullSensitive, depth, out var strJson, out var decodedInner))
+            {
+                jsonSpans?.Add(new JsonSpan(0, strJson.Length, '"', decodedInner));
+                return strJson;
+            }
+        }
+
+        if (depth == 0 && trimmed.Length > 0 &&
+            (trimmed[0] is '-' or (>= '0' and <= '9') || trimmed is "true" or "false" or "null") &&
+            TryScrubJsonPrimitiveScalar(trimmed, fullSensitive, out var primJson, out var primSpan))
+        {
+            jsonSpans?.Add(primSpan);
+            return primJson;
+        }
+
+        if (text.IndexOfAny(['{', '[']) < 0)
+            return ScrubPlainGap(text, fullSensitive);
+
+        return ScrubMixedText(text, fullSensitive, depth, jsonSpans);
+    }
+
+    static bool TryScrubJsonStringScalar(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out string scrubbedJson, out string decodedInner)
+    {
+        scrubbedJson = "";
+        decodedInner = "";
+        var reader = new Utf8JsonReader(utf8);
+        try
+        {
+            if (!reader.Read() || reader.TokenType != JsonTokenType.String || (int)reader.BytesConsumed != utf8.Length)
+                return false;
+            decodedInner = ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1);
+            var sb = new StringBuilder(decodedInner.Length + 8);
+            AppendJsonString(sb, decodedInner);
+            scrubbedJson = sb.ToString();
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    static bool TryScrubJsonPrimitiveScalar(string trimmed, bool fullSensitive, out string scrubbedJson, out JsonSpan span)
+    {
+        scrubbedJson = "";
+        span = default;
+        if (trimmed is "true" or "false" or "null")
+        {
+            scrubbedJson = trimmed;
+            span = new JsonSpan(0, trimmed.Length, 'L');
+            return true;
+        }
+        var utf8 = Encoding.UTF8.GetBytes(trimmed);
+        var reader = new Utf8JsonReader(utf8);
+        try
+        {
+            if (!reader.Read() || reader.TokenType != JsonTokenType.Number || (int)reader.BytesConsumed != utf8.Length)
+                return false;
+            if (fullSensitive && ExactSteamIdRegex.IsMatch(trimmed))
+            {
+                scrubbedJson = "\"<steam-id>\"";
+                span = new JsonSpan(0, scrubbedJson.Length, '"', "<steam-id>");
+            }
+            else if (ExactLongDigitsRegex.IsMatch(trimmed))
+            {
+                scrubbedJson = "\"<hex-redacted>\"";
+                span = new JsonSpan(0, scrubbedJson.Length, '"', "<hex-redacted>");
+            }
+            else
+            {
+                scrubbedJson = trimmed;
+                span = new JsonSpan(0, trimmed.Length, '0');
+            }
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     static void AppendJsonString(StringBuilder sb, string value) =>
@@ -382,11 +464,10 @@ public sealed class SquadReportClient
         return true;
     }
 
-    static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out int consumedBytes, out string scrubbed, out bool hitEof)
+    static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out int consumedBytes, out string scrubbed)
     {
         scrubbed = "";
         consumedBytes = 1;
-        hitEof = false;
         if (!HasValidJsonOpening(utf8)) return false;
         var reader = new Utf8JsonReader(utf8, new JsonReaderOptions { MaxDepth = Math.Max(64, utf8.Length) });
         try
@@ -438,7 +519,7 @@ public sealed class SquadReportClient
                         sb.Append(':');
                         if (IsSecretKeyName(propName))
                         {
-                            if (!reader.Read()) { hitEof = true; consumedBytes = utf8.Length; return false; }
+                            if (!reader.Read()) { consumedBytes = utf8.Length; return false; }
                             if (reader.TokenType == JsonTokenType.Null)
                             {
                                 sb.Append("null");
@@ -447,7 +528,6 @@ public sealed class SquadReportClient
                             {
                                 if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray && !reader.TrySkip())
                                 {
-                                    hitEof = true;
                                     consumedBytes = utf8.Length;
                                     return false;
                                 }
@@ -461,7 +541,7 @@ public sealed class SquadReportClient
                         break;
                     case JsonTokenType.String:
                         BeforeValue();
-                        AppendJsonString(sb, ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1, out _));
+                        AppendJsonString(sb, ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1));
                         break;
                     case JsonTokenType.Number:
                         BeforeValue();
@@ -488,7 +568,6 @@ public sealed class SquadReportClient
                 }
                 if (!reader.Read())
                 {
-                    hitEof = true;
                     consumedBytes = utf8.Length;
                     return false;
                 }
@@ -517,18 +596,18 @@ public sealed class SquadReportClient
         return pos;
     }
 
-    static bool TryMatchPlainSecretAssignment(string text, int start, out int keyEnd, out int valStart, out int valEnd)
+    static bool TryMatchPlainSecretAssignment(string text, int start, out int keyEnd, out int valEnd)
     {
         keyEnd = start + 1;
         while (keyEnd < text.Length && (char.IsAsciiLetterOrDigit(text[keyEnd]) || text[keyEnd] is '_' or '-' or '.'))
             keyEnd++;
-        valStart = valEnd = keyEnd;
+        valEnd = keyEnd;
         var keySpan = text.AsSpan(start, keyEnd - start);
         if (!IsSecretKeyName(keySpan)) return false;
         int sep = SkipBracketSubscripts(text, keyEnd);
         while (sep < text.Length && char.IsWhiteSpace(text[sep])) sep++;
         if (sep >= text.Length || text[sep] is not (':' or '=')) return false;
-        valStart = sep + 1;
+        int valStart = sep + 1;
         while (valStart < text.Length && char.IsWhiteSpace(text[valStart])) valStart++;
         valEnd = ScanPastPlainSecretValue(text, keySpan, valStart);
         return valEnd > valStart;
@@ -541,7 +620,7 @@ public sealed class SquadReportClient
         for (int i = 0; i < text.Length; i++)
         {
             if (!(char.IsAsciiLetterOrDigit(text[i]) || text[i] is '_' or '-' or '.')) continue;
-            if (TryMatchPlainSecretAssignment(text, i, out int keyEnd, out _, out int valEnd))
+            if (TryMatchPlainSecretAssignment(text, i, out int keyEnd, out int valEnd))
             {
                 sb ??= new StringBuilder(text.Length);
                 if (i > lastEnd) sb.Append(text, lastEnd, i - lastEnd);
@@ -802,7 +881,7 @@ public sealed class SquadReportClient
         return p;
     }
 
-    static string ScrubMixedText(string text, bool fullSensitive, int depth)
+    static string ScrubMixedText(string text, bool fullSensitive, int depth, List<JsonSpan>? jsonSpans)
     {
         byte[]? utf8 = null;
         int prevCharIdx = 0;
@@ -845,7 +924,7 @@ public sealed class SquadReportClient
 
             if (char.IsAsciiLetterOrDigit(text[i]) || text[i] is '_' or '-' or '.')
             {
-                if (TryMatchPlainSecretAssignment(text, i, out int keyEnd, out _, out int valEnd))
+                if (TryMatchPlainSecretAssignment(text, i, out int keyEnd, out int valEnd))
                     i = Math.Max(i, valEnd - 1);
                 else
                     i = keyEnd - 1;
@@ -861,13 +940,15 @@ public sealed class SquadReportClient
                 prevCharIdx = i;
             }
 
-            if (TryScrubLeadingJson(utf8.AsSpan(bytePos), fullSensitive, depth, out int consumedBytes, out var scrubbedSpan, out bool hitEof))
+            if (TryScrubLeadingJson(utf8.AsSpan(bytePos), fullSensitive, depth, out int consumedBytes, out var scrubbedSpan))
             {
                 int spanChars = Encoding.UTF8.GetCharCount(utf8, bytePos, consumedBytes);
                 sb ??= new StringBuilder(text.Length);
                 if (i > lastEnd)
                     sb.Append(ScrubPlainGap(text.Substring(lastEnd, i - lastEnd), fullSensitive));
+                int spanStart = sb.Length;
                 sb.Append(scrubbedSpan);
+                jsonSpans?.Add(new JsonSpan(spanStart, sb.Length, scrubbedSpan[0]));
                 lastEnd = i + spanChars;
                 bytePos += consumedBytes;
                 prevCharIdx = lastEnd;
@@ -875,7 +956,6 @@ public sealed class SquadReportClient
             }
             else
             {
-                if (hitEof) break;
                 int advChars = Math.Max(1, Encoding.UTF8.GetCharCount(utf8, bytePos, Math.Min(consumedBytes, utf8.Length - bytePos)));
                 i += advChars - 1;
             }
@@ -1036,21 +1116,64 @@ public sealed class SquadReportClient
         }
     }
 
+    static string TruncateJsonStringLiteral(string decoded, int maxLength)
+    {
+        if (maxLength < 2) return "";
+        var sb = new StringBuilder(Math.Min(maxLength, decoded.Length + 2));
+        sb.Append('"');
+        int budget = maxLength - 2;
+        for (int i = 0; i < decoded.Length && budget > 0;)
+        {
+            int step = (i + 1 < decoded.Length && char.IsHighSurrogate(decoded[i]) && char.IsLowSurrogate(decoded[i + 1])) ? 2 : 1;
+            var enc = JsonEncodedText.Encode(decoded.AsSpan(i, step), JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString();
+            if (enc.Length > budget) break;
+            sb.Append(enc);
+            budget -= enc.Length;
+            i += step;
+        }
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    static string TruncatePreservingJson(string s, int maxLength, List<JsonSpan> jsonSpans)
+    {
+        foreach (var span in jsonSpans)
+        {
+            if (span.End <= maxLength) continue;
+            if (span.Start >= maxLength) break;
+            int avail = maxLength - span.Start;
+            var prefix = s[..span.Start];
+            return span.Kind switch
+            {
+                '{' => avail >= 18 ? prefix + "{\"truncated\":true}" : avail >= 2 ? prefix + "{}" : prefix,
+                '[' => avail >= 2 ? prefix + "[]" : prefix,
+                '"' => prefix + TruncateJsonStringLiteral(span.DecodedString ?? "", avail),
+                '0' => prefix + TruncateJsonNumberPrefix(s.AsSpan(span.Start, avail)),
+                _ => prefix
+            };
+        }
+        int cut = maxLength;
+        if (cut > 0 && cut < s.Length && char.IsHighSurrogate(s[cut - 1]) && char.IsLowSurrogate(s[cut]))
+            cut--;
+        return s[..cut];
+    }
+
+    static string TruncateJsonNumberPrefix(ReadOnlySpan<char> numPrefix)
+    {
+        int len = numPrefix.Length;
+        while (len > 0 && !char.IsAsciiDigit(numPrefix[len - 1])) len--;
+        return numPrefix[..len].ToString();
+    }
+
     /// <summary>Strips Steam IDs, Bearer/auth tokens, hex secrets, Discord @everyone/@here mentions, URL queries, account capture files, and OS user home paths.</summary>
     public static string ScrubSensitiveText(string? value, int maxLength = 240)
     {
         if (string.IsNullOrWhiteSpace(value) || maxLength <= 0) return "";
         var normalized = NormalizeControlChars(value);
         if (normalized.Length == 0) return "";
-        var s = ScrubStructuredOrPlain(normalized, fullSensitive: true, depth: 0, out bool wasTopLevelJson);
-        if (s.Length <= maxLength) return s;
-        if (wasTopLevelJson)
-        {
-            if (maxLength < 2) return "";
-            if (s.StartsWith('[')) return "[]";
-            return maxLength >= 18 ? "{\"truncated\":true}" : "{}";
-        }
-        return s[..maxLength];
+        var jsonSpans = new List<JsonSpan>(2);
+        var s = ScrubStructuredOrPlain(normalized, fullSensitive: true, depth: 0, jsonSpans);
+        return s.Length <= maxLength ? s : TruncatePreservingJson(s, maxLength, jsonSpans);
     }
 
     static string SanitizeToken(string? value, int maxLength)

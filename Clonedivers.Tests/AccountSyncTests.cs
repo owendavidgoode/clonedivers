@@ -270,7 +270,7 @@ internal static class AccountSyncTests
         Volatile.Write(ref proxyRunning, false);
         retainedCleanup!.GetAwaiter().GetResult();
         check(!cleanupLockStream.CanRead,
-              "DisposeOrRetainProxy releases capture file locks only after proxy exit is confirmed and block clears");
+              "DisposeOrRetainProxy releases capture file locks after proxy exit is confirmed and block clears within bounded cleanup window");
 
         try
         {

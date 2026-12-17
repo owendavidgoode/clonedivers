@@ -1474,9 +1474,38 @@ internal static class Milestone1CoreTests
         check(!SquadReportClient.ScrubSensitiveText("Prefix {\"url\":\"https://example.com/cb?a=1\\u0026token=Canary42\"}", 1000).Contains("Canary42"),
               "ScrubSensitiveText redacts \\u0026 URL query tails in non-JSON prefixed log lines");
         var truncatedJson = SquadReportClient.ScrubSensitiveText("{\"message\":\"" + new string('x', 500) + "\"}", 60);
+        var truncatedArr = SquadReportClient.ScrubSensitiveText("[\"item1\",\"item2\",\"item3\"]", 10);
+        var truncatedStrScalar = SquadReportClient.ScrubSensitiveText("\"Bearer abc\\u002BCanary42 and long tail " + new string('z', 60) + "\"", 28);
+        var truncatedEscStrScalar = SquadReportClient.ScrubSensitiveText("\"hello\\nworld\"", 8);
+        var truncatedNumScalar = SquadReportClient.ScrubSensitiveText("123.45", 4);
+        var truncatedSteamScalar = SquadReportClient.ScrubSensitiveText("76561198012345678", 240);
+        var truncatedBoolTooShort = SquadReportClient.ScrubSensitiveText("true", 2);
+        var truncatedNegTooShort = SquadReportClient.ScrubSensitiveText("-5", 1);
+        var mixedTruncObj = SquadReportClient.ScrubSensitiveText("Prefix {\"x\":1}", 12);
+        var mixedTruncTight = SquadReportClient.ScrubSensitiveText("Prefix {\"x\":1}", 8);
+        var mixedTruncTwo = SquadReportClient.ScrubSensitiveText("Prefix {\"x\":1} Mid [1,2,3,4]", 23);
         using (var _ = System.Text.Json.JsonDocument.Parse(truncatedJson))
+        using (var _2 = System.Text.Json.JsonDocument.Parse(truncatedArr))
+        using (var _3 = System.Text.Json.JsonDocument.Parse(truncatedStrScalar))
+        using (var _4 = System.Text.Json.JsonDocument.Parse(truncatedEscStrScalar))
+        using (var _5 = System.Text.Json.JsonDocument.Parse(truncatedNumScalar))
+        using (var _6 = System.Text.Json.JsonDocument.Parse(truncatedSteamScalar))
+        using (var _7 = System.Text.Json.JsonDocument.Parse(mixedTruncObj["Prefix ".Length..]))
+        using (var _8 = System.Text.Json.JsonDocument.Parse(mixedTruncTwo.Substring("Prefix ".Length, 7)))
+        using (var _9 = System.Text.Json.JsonDocument.Parse(mixedTruncTwo["Prefix {\"x\":1} Mid ".Length..]))
         {
-            check(truncatedJson.Length <= 60, "ScrubSensitiveText keeps top-level JSON parseable even when exceeding maxLength");
+            check(truncatedJson.Length <= 60 &&
+                  truncatedArr == "[]" &&
+                  truncatedStrScalar.Length <= 28 && !truncatedStrScalar.Contains("Canary42") &&
+                  truncatedEscStrScalar == "\"hello\"" &&
+                  truncatedNumScalar == "123" &&
+                  truncatedSteamScalar == "\"<steam-id>\"" &&
+                  truncatedBoolTooShort == "" &&
+                  truncatedNegTooShort == "" &&
+                  mixedTruncObj == "Prefix {}" &&
+                  mixedTruncTight == "Prefix " &&
+                  mixedTruncTwo == "Prefix {\"x\":1} Mid []",
+                  "ScrubSensitiveText preserves valid JSON across truncated top-level containers, top-level scalars, and mixed-text JSON spans");
         }
         static string BuildAdversarialPayload(int unit) =>
             "token=\"" + new string('\\', unit * 2) + " Bearer \"" + new string('a', unit * 2)

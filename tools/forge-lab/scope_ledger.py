@@ -312,18 +312,26 @@ def describe(path: str) -> tuple[str, list[str]]:
                     "Clonedivers.Linux/LinuxSupport.cs"}:
             tests = [*tests, "Clonedivers.Tests/SessionMemoryTests.cs", "Clonedivers.Linux.Tests/Program.cs"]
         extra = {
-            "Clonedivers/HellForgeRecovery.cs": "Clonedivers.Tests/ModeRollbackTests.cs",
-            "Clonedivers/DiscordRpcClient.cs": "Clonedivers.Tests/AccessibilityIntegrationTests.cs",
-            "Clonedivers/DiscordReportFormatter.cs": "Clonedivers.Tests/Milestone1CoreTests.cs",
-            "Clonedivers/ForgeDiskManager.cs": "Clonedivers.Tests/StorageTests.cs",
-            "Clonedivers/FpvDefaults.cs": "Clonedivers.Tests/Milestone1CoreTests.cs",
-            "Clonedivers/Ui/UiSoundEffects.cs": "Clonedivers.Tests/Milestone1CoreTests.cs",
-            "Clonedivers.Linux/LinuxForgeBootstrap.cs": "Clonedivers.Linux.Tests/LinuxBootstrapTests.cs",
-            "Clonedivers.ForgeBridge/BridgeSession.cs": "Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
-            "Clonedivers.ForgeBridge/PlayerCommands.cs": "Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
-        }.get(path)
-        if extra and extra not in tests:
-            tests = [*tests, extra]
+            "Clonedivers/HellForgeRecovery.cs": ["Clonedivers.Tests/ModeRollbackTests.cs"],
+            "Clonedivers/DiscordRpcClient.cs": ["Clonedivers.Tests/AccessibilityIntegrationTests.cs"],
+            "Clonedivers/DiscordReportFormatter.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
+                                                      "Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs"],
+            "Clonedivers/SquadReportClient.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
+                                                 "Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs"],
+            "Clonedivers/ForgeDiskManager.cs": ["Clonedivers.Tests/StorageTests.cs",
+                                                "Clonedivers.Tests/UltrakillPerfTests.cs"],
+            "Clonedivers/FpvDefaults.cs": ["Clonedivers.Tests/FpvDefaultsTests.cs"],
+            "Clonedivers/Ui/UiSoundEffects.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
+                                                 "Clonedivers.Tests/AccessibilityIntegrationTests.cs"],
+            "Clonedivers.Linux/LinuxForgeBootstrap.cs": ["Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
+            "Clonedivers.ForgeBridge/BridgeSession.cs": ["Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
+                                                         "Clonedivers.ForgeBridge.Tests/Program.cs"],
+            "Clonedivers.ForgeBridge/PlayerCommands.cs": ["Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
+                                                          "Clonedivers.ForgeBridge.Tests/Program.cs"],
+        }.get(path, [])
+        for item in extra:
+            if item not in tests:
+                tests = [*tests, item]
         return CLIENT[path], tests
     if path in V25_FILES:
         owners, tests = V25_FILES[path]

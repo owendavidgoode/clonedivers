@@ -268,8 +268,7 @@ public static class HellForgeAccountSync
     }
 
     internal static Task? DisposeOrRetainProxy(Process? process, IReadOnlyList<IDisposable> handles,
-        string? proxyPath = null, Func<int, bool>? pidProbe = null, Func<bool>? proxyProbe = null,
-        Func<string?>? blockProbe = null)
+        string? proxyPath = null, Func<bool>? proxyProbe = null, Func<string?>? blockProbe = null)
     {
         if (process == null)
         {
@@ -285,7 +284,7 @@ public static class HellForgeAccountSync
         if (proxyAlive)
         {
             proxyProbe ??= !string.IsNullOrWhiteSpace(proxyPath) ? () => IsProxyExecutableRunning(proxyPath) : null;
-            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe, blockProbe, proxyProbe);
+            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe: null, blockProbe, proxyProbe);
         }
         process.Dispose();
         foreach (var handle in handles) handle.Dispose();
