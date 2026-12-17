@@ -28,7 +28,6 @@ public static class LinuxSupport
             wrappedScalar: writerDepth == 0);
         if (omitSensitiveLines)
             value = OmitSensitiveLines(value);
-        value = SquadReportClient.SupportIdRegex.Replace(value, "[Steam ID]");
         if (value.Contains('@'))
             value = EmailRegex.Replace(value, "[email]");
         return value;

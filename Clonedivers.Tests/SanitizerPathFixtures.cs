@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Clonedivers.Tests;
 
 internal static class SanitizerPathFixtures
@@ -298,6 +300,15 @@ internal static class SanitizerPathFixtures
             ("/home/Jane HTTP/2 200 OK text/plain; sub/child", "/home/<user>/2 200 OK text/plain; sub/child"),
             ("/home/Jane HTTP/2 200 OK text/plain; a$b=1/child", "/home/<user>/2 200 OK text/plain; a$b=1/child"),
             ("/home/Jane HTTP/2 200 OK text/plain; v=1; sub/child", "/home/<user>/2 200 OK text/plain; v=1; sub/child"),
+            ("/home/Jane HTTP/2 200 OK text/plain; charset =utf-8/child", "/home/<user>/2 200 OK text/plain; charset =utf-8/child"),
+            ("/home/Jane HTTP/2 200 OK text/plain; charset =utf-8", "/home/<user>/2 200 OK text/plain; charset =utf-8"),
+            ("/home/Jane HTTP/2 200 OK text/plain; connection closed/child", "/home/<user>/2 200 OK text/plain; connection closed/child"),
+            (@"/home/Jane HTTP/2 200 OK text/plain; connection closed\child", @"/home/<user>/2 200 OK text/plain; connection closed\child"),
+            ("/home/Jane HTTP/2 200 OK text/plain; v=1; charset =utf-8", "/home/<user>/2 200 OK text/plain; v=1; charset =utf-8"),
+            ("'/home/Jane HTTP/2 200 OK text/plain; Team/child'", "'/home/<user>/2 200 OK text/plain; Team/child'"),
+            ("'/home/Jane HTTP/2 200 OK text/plain; Team''s folder/child'", "'/home/<user>/2 200 OK text/plain; Team''s folder/child'"),
+            ("'/home/Alice HTTP/2 200 OK text/plain; done','backup/log'", "'/home/<user> HTTP/2 200 OK text/plain; done','backup/log'"),
+            ("'/home/Alice HTTP/2 200 OK text/plain;','backup/log'", "'/home/<user> HTTP/2 200 OK text/plain;','backup/log'"),
             ("/home/Alice HTTP/2 200 OK text/plain;", "/home/<user> HTTP/2 200 OK text/plain;"),
             ("/home/Alice HTTP/2 200 OK text/plain; done!", "/home/<user> HTTP/2 200 OK text/plain; done!"),
             ("/home/Alice HTTP/1.1 200 OK text/plain; charset=utf-8", "/home/<user> HTTP/1.1 200 OK text/plain; charset=utf-8"),
@@ -312,6 +323,30 @@ internal static class SanitizerPathFixtures
 
 internal static class SanitizerControlFixtures
 {
+    internal static void CheckJsonEscapes(Action<bool, string> check, Func<string, string> scrub, string marker, string label)
+    {
+        // The four digits of a JSON escape must never count toward a 17-digit ID.
+        foreach (var (json, expected) in new[]
+        {
+            ("""{"log":"\u20281234567890123"}""", "\u20281234567890123"),
+            ("""{"log":"\u202876561198012345678"}""", "\u2028" + marker),
+            ("""{"log":"76561198012345678\u2029"}""", marker + "\u2029")
+        })
+        {
+            using var result = JsonDocument.Parse(scrub(json));
+            using var outer = JsonDocument.Parse(scrub(JsonSerializer.Serialize(new { nested = json })));
+            using var nested = JsonDocument.Parse(outer.RootElement.GetProperty("nested").GetString()!);
+            check(result.RootElement.GetProperty("log").GetString() == expected &&
+                nested.RootElement.GetProperty("log").GetString() == expected,
+                $"{label} masks decoded IDs independently of JSON escapes in {json}");
+        }
+
+        using var keys = JsonDocument.Parse(scrub("""{"id\u000076561198012345678":1}"""));
+        var key = keys.RootElement.EnumerateObject().Single();
+        check(key.Name == "id" + marker && key.Value.GetInt32() == 1,
+            $"{label} cleans decoded property names before masking IDs");
+    }
+
     internal static IEnumerable<(string Input, string Expected, string Decoded)> Cases(bool linux)
     {
         string id = linux ? "[Steam ID]" : "<steam-id>";
@@ -334,6 +369,11 @@ internal static class SanitizerControlFixtures
             ("abcdef0123456789abcd\00123456789abcdef0123", "<hex-redacted>"),
             ("0123456789abcdef0123\u200c456789abcdef01234567", "<hex-redacted>"),
             ("abcdef\076561198012345678abcdef0123456789ab", "<hex-redacted>"),
+            ("hash\00123456789abcdef0123456789abcdef01234567", "hash<hex-redacted>"),
+            ("hash\u200c0123456789abcdef0123456789abcdef01234567", "hash<hex-redacted>"),
+            ("key_0123456789abcdef0123456789abcdef01234567", "key_<hex-redacted>"),
+            ("abcdef0123456789abcd0123456789abcdef0123\0ok", "<hex-redacted>ok"),
+            ("hash0123456789abcdef0123456789abcdef0123456", "hash0123456789abcdef0123456789abcdef0123456"),
             ("count=123456789012345678", "count=123456789012345678"),
             ("count=765611980123456789", "count=765611980123456789"),
             ("count=176561198012345678", "count=176561198012345678"),

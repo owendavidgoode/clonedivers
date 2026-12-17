@@ -259,7 +259,7 @@ public sealed class SquadReportClient
     internal static readonly Regex SupportIdRegex = new(@"(?<![0-9])[0-9]{17}(?![0-9])", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex ExactLongDigitsRegex = new(@"^-?[0-9]{40,}$", RegexOptions.Compiled, RegexTimeout);
 
-    static readonly Regex HexSecretRegex = new(@"\b[0-9a-fA-F]{40,}\b", RegexOptions.Compiled, RegexTimeout);
+    static readonly Regex HexSecretRegex = new(@"[0-9a-fA-F]{40,}", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex SteamIdRegex = new(@"(?<![0-9])7656119[0-9]{10}(?![0-9])", RegexOptions.Compiled, RegexTimeout);
     // Start at the drive letter so doubled JSON separators cannot turn a drive
     // into a UNC host. Include the host for UNC paths, even when named "home".
@@ -752,7 +752,7 @@ public sealed class SquadReportClient
                         if (hasItem[^1]) sb.Append(',');
                         if (hadNewline) sb.Append('\n');
                         hasItem[^1] = true;
-                        AppendJsonString(sb, ScrubStructuredOrPlain(propName, policy, depth + 1));
+                        AppendJsonString(sb, ScrubStructuredOrPlain(CleanControls(propName), policy, depth + 1));
                         sb.Append(':');
                         afterPropName = true;
                         break;
@@ -3078,10 +3078,11 @@ public sealed class SquadReportClient
         if (policy.FullSensitive) s = ApplyNonCredentialScrubs(s);
         else if (policy.Diagnostic && policy.MaskPaths) s = ScrubUserPaths(s, "<user>");
         if (policy.Diagnostic) return SupportIdRegex.Replace(s, "<steam-id>");
-        // Mask paths in decoded JSON strings and plain gaps, never across JSON escape sequences.
+        // Mask paths and IDs before encoding. Digits in JSON escapes are not part of an ID.
         if (policy.SupportHome is not { } home) return s;
         if (home.Length > 0) s = s.Replace(home, "$HOME", StringComparison.Ordinal);
-        return ScrubUserPaths(s, "[user]");
+        s = ScrubUserPaths(s, "[user]");
+        return SupportIdRegex.Replace(s, "[Steam ID]");
     }
 
     static readonly string[] AuthSchemePrefixes = ["Bearer", "Basic", "Digest", "Negotiate", "Token", "ApiKey"];
@@ -3470,7 +3471,7 @@ public sealed class SquadReportClient
         {
             if (end == text.Length || !char.IsAsciiLetterOrDigit(text[end])) return false;
             while (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] is '.' or '+' or '-')) end++;
-            if (!TrySkipMediaParameters(text, ref end)) return false;
+            if (!TrySkipMediaParameters(text, close, singleQuoted, ref end)) return false;
             if (close != '\0')
                 while (end < text.Length && IsHorizontalWhitespace(text[end])) end++;
         }
@@ -3487,7 +3488,27 @@ public sealed class SquadReportClient
 
     static bool IsDiagnosticFieldChar(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.';
 
-    static bool TrySkipMediaParameters(string text, ref int end)
+    static bool IsMediaProseTail(string text, int name, int end, bool singleQuoted)
+    {
+        if (end == text.Length) return true;
+        if (end == name)
+            return singleQuoted && text[end] == '\'' && (end + 1 == text.Length || text[end + 1] != '\'');
+        if (!char.IsWhiteSpace(text[end]) && !IsDiagnosticPunctuation(text[end])) return false;
+
+        // A spaced assignment or a child separator still belongs to the path.
+        for (int i = end; i < text.Length && text[i] is not ('\r' or '\n'); i++)
+        {
+            if (text[i] is '=' or '/' or '\\') return false;
+            if (singleQuoted && text[i] == '\'')
+            {
+                if (i + 1 == text.Length || text[i + 1] != '\'') break;
+                i++;
+            }
+        }
+        return true;
+    }
+
+    static bool TrySkipMediaParameters(string text, char close, bool singleQuoted, ref int end)
     {
         while (true)
         {
@@ -3501,9 +3522,7 @@ public sealed class SquadReportClient
             while (end < text.Length && IsDiagnosticFieldChar(text[end])) end++;
             if (end == name || end == text.Length || text[end] != '=')
             {
-                // Only a complete word or an empty tail can start an outer prose clause.
-                if (end < text.Length && (end == name || (!char.IsWhiteSpace(text[end]) && !IsDiagnosticPunctuation(text[end]))))
-                    return false;
+                if (close != '\0' || !IsMediaProseTail(text, name, end, singleQuoted)) return false;
                 end = semi;
                 return true;
             }

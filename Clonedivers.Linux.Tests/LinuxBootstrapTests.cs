@@ -52,6 +52,8 @@ internal static class LinuxBootstrapTests
         foreach (string tail in new[] { " https://example.org/next", "\nnext/path" })
             check(LinuxSupport.Redact("/home/Alice [1]" + tail, otherHome) == "/home/[user] [1]" + tail,
                 "A separator inside a later URL or line cannot extend the profile");
+        SanitizerControlFixtures.CheckJsonEscapes(check, s => LinuxSupport.Redact(s, otherHome), "[Steam ID]", "Linux text");
+        SanitizerControlFixtures.CheckJsonEscapes(check, s => LinuxSupport.RedactJsonDocument(s, otherHome), "[Steam ID]", "Linux document");
         foreach (var (input, expected, field) in SanitizerControlFixtures.Cases(linux: true))
         {
             string json = JsonSerializer.Serialize(new { log = input });

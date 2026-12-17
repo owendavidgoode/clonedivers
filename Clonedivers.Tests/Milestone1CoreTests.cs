@@ -2245,6 +2245,8 @@ internal static class Milestone1CoreTests
         foreach (string tail in new[] { " https://example.org/next", "\nnext/path" })
             check(SquadReportClient.ScrubUserPaths("/home/Alice [1]" + tail, "<user>") == "/home/<user> [1]" + tail,
                 "A separator inside a later URL or line cannot extend the profile");
+        SanitizerControlFixtures.CheckJsonEscapes(check, s => SquadReportClient.ScrubSensitiveText(s), "<steam-id>", "Sensitive text");
+        SanitizerControlFixtures.CheckJsonEscapes(check, s => SquadReportClient.ScrubDiagnosticText(s, 240), "<steam-id>", "Diagnostic text");
         foreach (var (input, expected, field) in SanitizerControlFixtures.Cases(linux: false))
         {
             string json = JsonSerializer.Serialize(new { log = input });
