@@ -111,6 +111,14 @@ class Accounting(unittest.TestCase):
             assert_run_controls_and_grid(self, valid_run, dup_controls, scale_ok)
         with self.assertRaises(AssertionError):
             assert_run_controls_and_grid(self, valid_run, controls_ok, dup_scale)
+        sample_grid = sim.cases(1)[:24]
+        sample_records = [" ".join(map(str, c)) + self.record()[len(" ".join(map(str, self.case))):] for c in sample_grid]
+        lookup = dict(zip(sample_grid, sample_records, strict=True))
+        assert_recorded_replay(self, lambda batch: [lookup[c] for c in batch], sample_grid, sample_records)
+        drifted_records = list(sample_records)
+        drifted_records[11] = drifted_records[11].replace("| 9000 ", "| 9001 ", 1)
+        with self.assertRaises(AssertionError):
+            assert_recorded_replay(self, lambda batch: [lookup[c] for c in batch], sample_grid, drifted_records)
 
     def test_reject_corruption(self) -> None:
         for index in (3, 4, 5, 7, 8, 9, 16, 17, 24, 34, 75):
@@ -332,6 +340,27 @@ def assert_run_controls_and_grid(
     return sim.cases(300)
 
 
+def replay_indices(grid_len: int) -> list[int]:
+    if grid_len < 24:
+        raise AssertionError(f"grid too small for 24-case replay: {grid_len}")
+    return [*range(11, -1, -1), *range(grid_len - 1, grid_len - 13, -1)]
+
+
+def assert_recorded_replay(
+    case: unittest.TestCase,
+    runner,
+    grid: list[sim.Case],
+    records: list[str],
+) -> None:
+    case.assertEqual(len(records), len(grid))
+    indices = replay_indices(len(grid))
+    case.assertEqual(len(indices), 24)
+    case.assertEqual(len(set(indices)), 24)
+    expected = [records[i] for i in indices]
+    case.assertEqual(runner([grid[i] for i in indices]), expected)
+    case.assertEqual(runner([grid[i] for i in reversed(indices)]), list(reversed(expected)))
+
+
 def reconcile_summary_episodes(
     case: unittest.TestCase,
     summary: dict[str, object],
@@ -406,10 +435,16 @@ class Validation(unittest.TestCase):
 
     def test_mixed_order_and_bad_input(self) -> None:
         exe = self.out / (sim.NAME + ".exe")
-        sample = sim.cases(1)[-12:]
-        env = dict(os.environ, APPDATA=str(self.out), LOCALAPPDATA=str(self.out))
-        rows = sim.run_batch(exe, env, sample)
-        self.assertEqual(rows[::-1], sim.run_batch(exe, env, sample[::-1]))
+        grid = assert_run_controls_and_grid(
+            self,
+            self.result["run"],
+            (self.out / "controls.log").read_text(encoding="utf-8"),
+            (self.out / "scale_controls.log").read_text(encoding="utf-8"),
+        )
+        records = (self.out / "episodes.txt").read_text(encoding="ascii").splitlines()
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("CHAOS_")}
+        env.update(APPDATA=str(self.out), LOCALAPPDATA=str(self.out))
+        assert_recorded_replay(self, lambda batch: sim.run_batch(exe, env, batch), grid, records)
         with self.assertRaises(RuntimeError):
             sim.run_batch(exe, env, [(0, 9, 0, 0, 1, 0, 900, 50000)])
 

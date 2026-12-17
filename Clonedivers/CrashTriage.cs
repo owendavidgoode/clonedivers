@@ -702,42 +702,34 @@ public static class CrashTriage
     internal static IReadOnlyList<string> SelectDiagnosticLines(IReadOnlyList<string> lines, int maxLines, bool preserveAllNonFrames = false)
     {
         if (maxLines <= 0 || lines.Count == 0) return [];
-        var blocks = new List<List<string>>();
-        List<string>? currentBlock = null;
-        bool isFrame = SquadReportClient.IsDiagnosticFrameLine(lines[0]);
-        for (int idx = 0; idx < lines.Count; idx++)
-        {
-            string line = lines[idx];
-            bool nextIsFrame = idx + 1 < lines.Count && SquadReportClient.IsDiagnosticFrameLine(lines[idx + 1]);
-            if (isFrame)
-            {
-                currentBlock?.Add(line);
-            }
-            else if (preserveAllNonFrames || IsRelevantDiagnosticLine(line) || nextIsFrame)
-            {
-                currentBlock = [line];
-                blocks.Add(currentBlock);
-            }
-            else
-            {
-                currentBlock = null;
-            }
-            isFrame = nextIsFrame;
-        }
-
-        if (blocks.Count == 0)
-            return lines.Count <= maxLines ? lines : lines.TakeLast(maxLines).ToList();
-
         var result = new List<string>(Math.Min(lines.Count, maxLines));
         int remaining = maxLines;
-        for (int i = blocks.Count - 1; i >= 0 && remaining > 0; i--)
+        int idx = lines.Count - 1;
+        while (idx >= 0 && remaining > 0)
         {
-            var block = blocks[i];
-            int take = Math.Min(block.Count, remaining);
-            for (int j = take - 1; j >= 0; j--)
-                result.Add(block[j]);
-            remaining -= take;
+            int frameEnd = idx;
+            while (idx >= 0 && SquadReportClient.IsDiagnosticFrameLine(lines[idx]))
+                idx--;
+            if (idx < 0)
+                break;
+            if (frameEnd > idx)
+            {
+                int take = Math.Min(1 + (frameEnd - idx), remaining);
+                for (int j = idx + take - 1; j >= idx; j--)
+                    result.Add(lines[j]);
+                remaining -= take;
+            }
+            else if (preserveAllNonFrames || IsRelevantDiagnosticLine(lines[idx]))
+            {
+                result.Add(lines[idx]);
+                remaining--;
+            }
+            idx--;
         }
+
+        if (result.Count == 0)
+            return lines.Count <= maxLines ? lines : lines.TakeLast(maxLines).ToList();
+
         result.Reverse();
         return result;
     }
