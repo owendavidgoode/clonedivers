@@ -174,6 +174,62 @@ class RoutingCases(unittest.TestCase):
         self.assertEqual(result["counts"]["silentVoEvents"], 1)
         self.assertEqual(result["counts"]["deadEvents"], 1)
 
+    def test_random_vo_redirect_to_silent_native_stream(self):
+        audible = T.wem(pcm=True, payload=struct.pack("<h", 4096) * 16)
+        silent = T.silent_wem(pcm=True)
+        streams = {V.murmur64("content/audio/98"): audible,
+                   V.murmur64("content/audio/99"): silent,
+                   V.murmur64("content/audio/us/99"): audible}
+
+        def bank(source, bits=0):
+            return T.build_graph_bank([
+                T.make_container_node(5, 11, child_ids=(12, 13)),
+                T.make_sound_node(12, 98, 0, plugin=T.B.PLUGIN_PCM, mode=2, parent_id=11),
+                T.make_sound_node(13, source, 0, plugin=T.B.PLUGIN_PCM, mode=2, parent_id=11, bits=bits),
+                T.make_play_action_node(20, 11), T.make_event_node(30, [20])], {})
+
+        class Baseline:
+            bank_names = {42: "content/audio/Mission_SEAF_Exertions"}
+
+            def has_resource(self, rid, kind):
+                return kind == V.STREAM and rid in streams
+
+            def resource(self, rid, kind, part):
+                if (rid, kind, part) == (42, V.BANK, 0):
+                    return self.stock
+                return streams[rid]
+
+        mod = bank(99)
+        header = struct.pack("<III", 0xf0000011, 1, 1) + bytes(60)
+        descriptor = V.P.TYPE.pack(0, 0, V.BANK, 1, 0, 0, 0)
+        row = V.ROW.pack(42, V.BANK, 256, 0, 0, 0, 0, len(mod), 0, 0, 0, 0, 0)
+        (self.root / "9ba626afa44a3aa3.patch_0").write_bytes((header + descriptor + row).ljust(256, b"\0") + mod)
+        baseline = Baseline()
+        baseline.stock = mod
+        self.assertTrue(V.verify_staged_folder(self.root, baseline, None)["passed"])
+        for source, bits in ((98, 0), (99, 1)):
+            with self.subTest(source=source, bits=bits):
+                baseline.stock = bank(source, bits)
+                result = V.verify_staged_folder(self.root, baseline, None)
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["counts"]["mutedBranches"], 1)
+                self.assertEqual(result["samples"]["mutedBranches"][0]["child"], 13)
+                self.assertEqual(result["counts"]["silentVoEvents"], 1)
+
+    def test_embedded_cache_redirect_cannot_claim_native_silence(self):
+        media = {98: T.wem(pcm=True), 99: T.silent_wem(pcm=True)}
+
+        def bank(cache):
+            return T.build_graph_bank([
+                T.make_sound_node(13, 98, len(media[cache]), plugin=T.B.PLUGIN_PCM, cache_id=cache),
+                T.make_play_action_node(20, 13), T.make_event_node(30, [20])], media)
+
+        audit = T.AudibilityGateTests().audit
+        self.assertTrue(audit(bank(99), bank(99))["passed"])
+        result = audit(bank(98), bank(99))
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["counts"]["silentVoEvents"], 1)
+
     def test_invalid_event_actions_fail_audit(self):
         stock = T.build_graph_bank([T.make_event_node(19, [])], {})
         for action in [(3, 18, struct.pack('<HI', 0x0403, 17)), T.make_container_node(5, 18)]:

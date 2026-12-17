@@ -561,8 +561,16 @@ def audit_audio_stack(
             src_id = s["src_id"]
             cid = s["cache_id"]
             ek = cid if (cid != 0 and cid in nm) else src_id
+            # A native media ID can be silent without being the original route
+            # of this sound. Check event membership separately below.
+            cs = sg["sounds_by_oid"].get(oid)
+            same_source = (cs is not None and cs["plugin"] == plg and cs["stype"] == st
+                           and cs["src_id"] == src_id and (cs["bits"] & 1) == (s["bits"] & 1))
 
             if st == 0:
+                cek = ek
+                if cs:
+                    cek = cs["cache_id"] if cs["cache_id"] and cs["cache_id"] in sm else cs["src_id"]
                 if ek in nm:
                     w = nm[ek]
                     route.update(embedded=ek, sha256=sha256_bytes(w))
@@ -575,11 +583,9 @@ def audit_audio_stack(
                         codec_or_size_errors.append(
                             {"bank": bname, "patch": pname, "sound": oid, "issue": f"stype0 codec {plg:#x}!={w_plg:#x}"}
                         )
-                    cs = sg["sounds_by_oid"].get(oid)
-                    cek = (cs["cache_id"] if (cs["cache_id"] != 0 and cs["cache_id"] in sm) else cs["src_id"]) if cs else ek
                     stk_w = sm.get(cek)
                     if B.is_silent_wem(w, peaks) or (vo_bank and voice_placeholder(w, peaks[sha256_bytes(w)], stk_w)):
-                        if stk_w is not None and B.is_silent_wem(stk_w, peaks):
+                        if same_source and ek == cek and stk_w is not None and B.is_silent_wem(stk_w, peaks):
                             sound_state[oid] = "STOCK_SILENT"
                         else:
                             sound_state[oid] = "SILENT_MUTE"
@@ -607,7 +613,10 @@ def audit_audio_stack(
                         for candidate in baseline.external_media[src_id].values()
                     )
                     if B.is_silent_wem(w, peaks) or placeholder:
-                        sound_state[oid] = "STOCK_SILENT" if original else "SILENT_MUTE"
+                        native_silence = (same_source and cek not in sm and original and
+                                          all(B.is_silent_wem(raw, peaks)
+                                              for raw in baseline.external_media[src_id].values()))
+                        sound_state[oid] = "STOCK_SILENT" if native_silence else "SILENT_MUTE"
                     else:
                         sound_state[oid] = "VAN_AUD" if original else "CUST_AUD"
 
@@ -651,23 +660,23 @@ def audit_audio_stack(
 
                 route.update(stream=f"{sid:016x}", owner=winning_streams[sid][0] if is_mod_st else "native",
                              sha256=stream_hashes[sid] if is_mod_st else sha256_bytes(hdr_or_raw))
-                if not is_mod_st:
-                    sound_state[oid] = "STOCK_SILENT" if B.is_silent_wem(hdr_or_raw, peaks) else "VAN_AUD"
-                    continue
-                digest = stream_hashes[sid]
-                stk_raw = baseline.resource(sid, STREAM, 1) if baseline.has_resource(sid, STREAM) else None
-                recording = stream_recordings[sid]
-                if stk_raw is not None and (
-                    (len(stk_raw) == ext_len and sha256_bytes(stk_raw) == digest)
-                    or (recording is not None and recording == recording_sha256(stk_raw))
-                ):
-                    sound_state[oid] = "STOCK_SILENT" if peaks[digest] <= B.SILENT_PEAK_THRESHOLD else "VAN_AUD"
-                elif (peaks[digest] <= B.SILENT_PEAK_THRESHOLD
-                      or vo_bank and voice_placeholder(hdr_or_raw, peaks[digest], stk_raw)):
-                    silent_in_stock = stk_raw is not None and B.is_silent_wem(stk_raw, peaks)
+                digest = route["sha256"]
+                if is_mod_st:
+                    stk_raw = baseline.resource(sid, STREAM, 1) if baseline.has_resource(sid, STREAM) else None
+                    recording = stream_recordings[sid]
+                    original = stk_raw is not None and (
+                        (len(stk_raw) == ext_len and sha256_bytes(stk_raw) == digest)
+                        or (recording is not None and recording == recording_sha256(stk_raw))
+                    )
+                else:
+                    stk_raw = hdr_or_raw
+                    original = True
+                if (peaks[digest] <= B.SILENT_PEAK_THRESHOLD
+                        or not original and vo_bank and voice_placeholder(hdr_or_raw, peaks[digest], stk_raw)):
+                    silent_in_stock = same_source and stk_raw is not None and B.is_silent_wem(stk_raw, peaks)
                     sound_state[oid] = "STOCK_SILENT" if silent_in_stock else "SILENT_MUTE"
                 else:
-                    sound_state[oid] = "CUST_AUD"
+                    sound_state[oid] = "VAN_AUD" if original else "CUST_AUD"
 
             else:
                 raise ValueError(f"Unknown sound type {st} for {bname}/{oid}")
@@ -719,6 +728,8 @@ def audit_audio_stack(
                 stock_leaves.update(c_lvs)
                 stk_audible = False
                 for cs_oid in c_lvs:
+                    if sound_state.get(cs_oid) == "STOCK_SILENT":
+                        continue  # Same stock event, sound and verified silent media route.
                     cs = sg["sounds_by_oid"][cs_oid]
                     if cs["stype"] != 0:
                         stk_audible = True

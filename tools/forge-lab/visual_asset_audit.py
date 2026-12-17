@@ -125,7 +125,7 @@ def check_lod_steps(blob, meshes):
 
 
 def check_draws(blob, gpu):
-    """Return only material IDs used by nonempty, enabled local draws."""
+    """Check GPU draws and bindings after unit(..., weapon=True) validates LODs."""
     layouts = table(blob, 92)
     binding = u32(blob, 112)
     mapping = {}
@@ -139,9 +139,7 @@ def check_draws(blob, gpu):
             if mapping.setdefault(thin, value) != value:
                 raise ValueError('ambiguous material binding')
     used = set()
-    meshes = table(blob, 100)
-    check_lod_steps(blob, meshes)
-    for m in meshes:
+    for m in table(blob, 100):
         if not u32(blob, m+36):
             continue
         layout = u32(blob, m+60)
