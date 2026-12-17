@@ -260,6 +260,12 @@ def describe(path: str) -> tuple[str, list[str]]:
     if path in {"tools/forge-lab/perf_capture.py", "tools/forge-lab/test_perf_capture.py",
                 "tools/forge-lab/perf-capture.md"}:
         return "R04 A03 Q02", ["tools/forge-lab/test_perf_capture.py", "tools/forge-lab/test_mission_performance.py"]
+    if path in {"tools/forge-lab/population_d10_d12_scale.py", "tools/forge-lab/test_population_d10_d12_scale.py"}:
+        return "G02 G04 R05 A03", ["tools/forge-lab/test_population_d10_d12_scale.py"]
+    if path in {"tools/forge-lab/visual_asset_audit.py", "tools/forge-lab/test_visual_asset_audit.py"}:
+        return APPEARANCE_OWNERS, [*APPEARANCE_CHECKS, "tools/forge-lab/test_visual_asset_audit.py"]
+    if path == "tools/forge-lab/test_competing_hirc.py":
+        return APPEARANCE_OWNERS, [*APPEARANCE_CHECKS, "tools/forge-lab/test_competing_hirc.py"]
     if path in {"tools/forge-lab/population_respawns.py", "tools/forge-lab/test_population_respawns.py"}:
         return "R05 A03", ["tools/forge-lab/test_population_respawns.py"]
     if path in {"tools/title-fields-25480438.json", "tools/audit-localization-catalogue.py",
@@ -313,7 +319,9 @@ def describe(path: str) -> tuple[str, list[str]]:
             tests = [*tests, "Clonedivers.Tests/SessionMemoryTests.cs", "Clonedivers.Linux.Tests/Program.cs"]
         extra = {
             "Clonedivers/HellForgeRecovery.cs": ["Clonedivers.Tests/ModeRollbackTests.cs"],
-            "Clonedivers/DiscordRpcClient.cs": ["Clonedivers.Tests/AccessibilityIntegrationTests.cs"],
+            "Clonedivers/HellForgeModels.cs": ["Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
+            "Clonedivers/DiscordRpcClient.cs": ["Clonedivers.Tests/AccessibilityIntegrationTests.cs",
+                                                "Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
             "Clonedivers/DiscordReportFormatter.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
                                                       "Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs"],
             "Clonedivers/SquadReportClient.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
@@ -324,6 +332,7 @@ def describe(path: str) -> tuple[str, list[str]]:
             "Clonedivers/Ui/UiSoundEffects.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
                                                  "Clonedivers.Tests/AccessibilityIntegrationTests.cs"],
             "Clonedivers.Linux/LinuxForgeBootstrap.cs": ["Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
+            "Clonedivers.Linux/LinuxSupport.cs": ["Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
             "Clonedivers.ForgeBridge/BridgeSession.cs": ["Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
                                                          "Clonedivers.ForgeBridge.Tests/Program.cs"],
             "Clonedivers.ForgeBridge/PlayerCommands.cs": ["Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
@@ -372,7 +381,8 @@ def describe(path: str) -> tuple[str, list[str]]:
             "wwise-routing-r30-r59.json", "wwise-routing-r31-r60.json", "build-wwise-audio-packs.py", "hd2-bank-rebase.py",
             "rebase-player-audio.py", "repair-extraction-voices.py", "test-hd2-bank-rebase.py", "test-wwise-routes.py",
             "verify-wwise-audibility.py", "wwise-audio-packs.md", "wwise_routes.py"}:
-        return APPEARANCE_OWNERS, APPEARANCE_CHECKS
+        return APPEARANCE_OWNERS, [*APPEARANCE_CHECKS, "tools/test-wwise-routes.py",
+                                   "tools/forge-lab/test_competing_hirc.py"]
     if path in {"tools/qa-d12-session.py", "tools/test-qa-d12-session.py"}:
         return "A02 R06", ["tools/test-qa-d12-session.py"]
     raise ValueError(f"unowned change {path}")

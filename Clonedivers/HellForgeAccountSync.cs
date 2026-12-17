@@ -372,10 +372,10 @@ public static class HellForgeAccountSync
 
     internal static void CleanAttempts(string snapshots, string logs, string name, int? exitCode, bool keepEvidence = false, bool keepStage = false)
     {
-        Prune(snapshots, keepCurrent: keepStage);
-        Prune(logs, keepCurrent: keepEvidence || keepStage || exitCode is not null and not 0);
+        Prune(snapshots, liveProxyCurrent: keepStage, retainCurrent: false);
+        Prune(logs, liveProxyCurrent: keepStage, retainCurrent: keepEvidence || exitCode is not null and not 0);
 
-        void Prune(string parent, bool keepCurrent)
+        void Prune(string parent, bool liveProxyCurrent, bool retainCurrent)
         {
             try
             {
@@ -389,8 +389,16 @@ public static class HellForgeAccountSync
                 int retained = 0;
                 foreach (var dir in attempts)
                 {
-                    if (dir.Name == name && keepCurrent) continue;
-                    if (dir.Name != name && dir.LastWriteTimeUtc >= cutoff && retained++ < 3) continue;
+                    if (dir.Name == name)
+                    {
+                        if (liveProxyCurrent) { retained++; continue; }
+                        if (retainCurrent && dir.LastWriteTimeUtc >= cutoff && retained < 3) { retained++; continue; }
+                    }
+                    else if (dir.LastWriteTimeUtc >= cutoff && retained < 3)
+                    {
+                        retained++;
+                        continue;
+                    }
                     try { Directory.Delete(FileSafety.Child(parent, dir.Name), recursive: true); }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
                 }

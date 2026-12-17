@@ -799,20 +799,78 @@ public sealed class SquadReportClient
         return text.Length;
     }
 
-    static int ScanPastUrlToken(string text, int start, bool stopAtSingleQuote)
+    static bool TryMatchHttpScheme(string text, int index, out int schemeLen, out bool singleQuoted)
     {
-        int end = start;
+        singleQuoted = index > 0 && text[index - 1] == '\'';
+        if (index + 8 <= text.Length && text.AsSpan(index, 8).Equals("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            schemeLen = 8;
+            return true;
+        }
+        if (index + 7 <= text.Length && text.AsSpan(index, 7).Equals("http://", StringComparison.OrdinalIgnoreCase))
+        {
+            schemeLen = 7;
+            return true;
+        }
+        schemeLen = 0;
+        return false;
+    }
+
+    static int ScanPastUrlToken(string text, int urlStart, int schemeLen, bool stopAtSingleQuote)
+    {
+        int minEnd = urlStart + schemeLen;
+        int end = minEnd;
+        int openParens = 0;
+        int openBrackets = 0;
         while (end < text.Length)
         {
             char c = text[end];
-            if (char.IsWhiteSpace(c) || c == '"' || (stopAtSingleQuote && c == '\'')) break;
+            if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '<' or '>' or '|' or '`' or '^' ||
+                (stopAtSingleQuote && c == '\''))
+            {
+                break;
+            }
             if (c == '\\')
             {
-                if (end + 1 < text.Length && text[end + 1] == '"') break;
-                if (end + 6 <= text.Length && text.AsSpan(end, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase)) break;
+                if (end + 1 >= text.Length || text[end + 1] is '"' or 'n' or 'r' or 't' or ' ') break;
+                if (end + 6 <= text.Length)
+                {
+                    var uSeq = text.AsSpan(end, 6);
+                    if (uSeq.Equals("\\u0022", StringComparison.OrdinalIgnoreCase) ||
+                        uSeq.Equals("\\u0020", StringComparison.OrdinalIgnoreCase) ||
+                        uSeq.Equals("\\u0009", StringComparison.OrdinalIgnoreCase) ||
+                        uSeq.Equals("\\u000a", StringComparison.OrdinalIgnoreCase) ||
+                        uSeq.Equals("\\u000d", StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+                }
+            }
+            else if (c == '(')
+            {
+                openParens++;
+            }
+            else if (c == ')')
+            {
+                if (openParens == 0) break;
+                openParens--;
+            }
+            else if (c == '[')
+            {
+                bool ipv6Host = end == minEnd;
+                bool paramSubscript = end > minEnd && (char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']');
+                if (!ipv6Host && !paramSubscript) break;
+                openBrackets++;
+            }
+            else if (c == ']')
+            {
+                if (openBrackets == 0) break;
+                openBrackets--;
             }
             end++;
         }
+        while (end > minEnd && text[end - 1] is ',' or ';' or '.')
+            end--;
         return end;
     }
 
@@ -913,12 +971,9 @@ public sealed class SquadReportClient
                 continue;
             }
 
-            if (text[i] is 'h' or 'H' &&
-                ((i + 8 <= text.Length && text.AsSpan(i, 8).Equals("https://", StringComparison.OrdinalIgnoreCase)) ||
-                 (i + 7 <= text.Length && text.AsSpan(i, 7).Equals("http://", StringComparison.OrdinalIgnoreCase))))
+            if (text[i] is 'h' or 'H' && TryMatchHttpScheme(text, i, out int urlSchemeLen, out bool singleQuotedUrl))
             {
-                bool singleQuotedUrl = i > 0 && text[i - 1] == '\'';
-                i = Math.Max(i, ScanPastUrlToken(text, i, singleQuotedUrl) - 1);
+                i = Math.Max(i, ScanPastUrlToken(text, i, urlSchemeLen, singleQuotedUrl) - 1);
                 continue;
             }
 
@@ -984,18 +1039,22 @@ public sealed class SquadReportClient
         {
             int idx = text.IndexOf("http", pos, StringComparison.OrdinalIgnoreCase);
             if (idx < 0) break;
-            int schemeLen = (idx + 8 <= text.Length && text.AsSpan(idx, 8).Equals("https://", StringComparison.OrdinalIgnoreCase)) ? 8
-                          : (idx + 7 <= text.Length && text.AsSpan(idx, 7).Equals("http://", StringComparison.OrdinalIgnoreCase)) ? 7
-                          : 0;
-            if (schemeLen == 0) { pos = idx + 4; continue; }
-            bool singleQuotedUrl = idx > 0 && text[idx - 1] == '\'';
+            if (!TryMatchHttpScheme(text, idx, out int schemeLen, out bool singleQuotedUrl))
+            {
+                pos = idx + 4;
+                continue;
+            }
             int authStart = idx + schemeLen;
             int j = authStart;
             int atIdx = -1;
             while (j < text.Length)
             {
                 char c = text[j];
-                if (char.IsWhiteSpace(c) || c is '/' or '?' or '#' or '"' or '\\' || (singleQuotedUrl && c == '\'')) break;
+                if (char.IsWhiteSpace(c) || c is '/' or '?' or '#' or '"' or '\\' or '{' or '}' or '<' or '>' or '|' or '`' or '^' or ';' or ',' or ')' or ']' ||
+                    (singleQuotedUrl && c == '\''))
+                {
+                    break;
+                }
                 if (c == '@') atIdx = j;
                 j++;
             }
@@ -1039,32 +1098,18 @@ public sealed class SquadReportClient
         {
             int idx = text.IndexOf("http", pos, StringComparison.OrdinalIgnoreCase);
             if (idx < 0) break;
-            int schemeLen = 0;
-            if (idx + 8 <= text.Length && text.AsSpan(idx, 8).Equals("https://", StringComparison.OrdinalIgnoreCase))
-                schemeLen = 8;
-            else if (idx + 7 <= text.Length && text.AsSpan(idx, 7).Equals("http://", StringComparison.OrdinalIgnoreCase))
-                schemeLen = 7;
-            if (schemeLen == 0)
+            if (!TryMatchHttpScheme(text, idx, out int schemeLen, out bool singleQuotedUrl))
             {
                 pos = idx + 4;
                 continue;
             }
-            bool singleQuotedUrl = idx > 0 && text[idx - 1] == '\'';
-            int j = idx + schemeLen;
-            int qMark = -1;
-            while (j < text.Length)
+            int end = ScanPastUrlToken(text, idx, schemeLen, singleQuotedUrl);
+            int qMark = text.IndexOf('?', idx + schemeLen, end - (idx + schemeLen));
+            if (qMark <= idx + schemeLen)
             {
-                char c = text[j];
-                if (char.IsWhiteSpace(c) || c == '"' || c == '\\' || (singleQuotedUrl && c == '\'')) break;
-                if (c == '?') { qMark = j; break; }
-                j++;
-            }
-            if (qMark < 0 || qMark == idx + schemeLen)
-            {
-                pos = qMark == idx + schemeLen ? idx + schemeLen : Math.Max(idx + schemeLen, j);
+                pos = Math.Max(idx + schemeLen, end);
                 continue;
             }
-            int end = ScanPastUrlToken(text, qMark + 1, singleQuotedUrl);
             sb ??= new StringBuilder(text.Length);
             if (idx > lastEnd) sb.Append(text, lastEnd, idx - lastEnd);
             sb.Append("<url-redacted>");

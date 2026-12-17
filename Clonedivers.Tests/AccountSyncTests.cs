@@ -354,10 +354,20 @@ internal static class AccountSyncTests
         check(!Directory.Exists(Path.Combine(snapshots, stale)) && !Directory.Exists(Path.Combine(logs, stale)) && unrelated.Exists,
             "24-hour cleanup preserves unrelated folders");
         var oldest = Create(6);
-        Create(5); Create(4); Create(3);
+        var third = Create(5); Create(4); Create(3);
         HellForgeAccountSync.CleanAttempts(snapshots, logs, Create(0), 0);
         check(Directory.GetDirectories(snapshots).Length == 4 && Directory.GetDirectories(logs).Length == 3 &&
             !Directory.Exists(Path.Combine(snapshots, oldest)) && !Directory.Exists(Path.Combine(logs, oldest)),
             "pruning keeps at most three recent sync directories in each parent");
+        var failedCurrent = Create(0);
+        HellForgeAccountSync.CleanAttempts(snapshots, logs, failedCurrent, 7);
+        check(Directory.GetDirectories(logs).Length == 3 &&
+            Directory.Exists(Path.Combine(logs, failedCurrent)) &&
+            !Directory.Exists(Path.Combine(logs, third)),
+            "failed capture counts retained current evidence toward the three-directory limit");
+        var liveStage = Create(10);
+        HellForgeAccountSync.CleanAttempts(snapshots, logs, liveStage, null, keepStage: true);
+        check(Directory.Exists(Path.Combine(snapshots, liveStage)) && Directory.Exists(Path.Combine(logs, liveStage)),
+            "live-proxy exception preserves active stage and evidence directories even when older than three newer attempts");
     }
 }

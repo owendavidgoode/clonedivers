@@ -1507,6 +1507,19 @@ internal static class Milestone1CoreTests
                   mixedTruncTwo == "Prefix {\"x\":1} Mid []",
                   "ScrubSensitiveText preserves valid JSON across truncated top-level containers, top-level scalars, and mixed-text JSON spans");
         }
+        var mixedUrlPipeJson = SquadReportClient.ScrubSensitiveText("https://example.org?q=x|{\"code\":401,\"token\":\"Canary42\"}", 240);
+        var mixedUrlPipeTrunc = SquadReportClient.ScrubSensitiveText("https://example.org?q=x|{\"code\":401,\"msg\":\"longtail\"}", 20);
+        var mixedUrlCommaArr = SquadReportClient.ScrubSensitiveText("https://example.org?fields=a,b&code=Canary42,[1,2]", 240);
+        using (var _10 = System.Text.Json.JsonDocument.Parse(mixedUrlPipeJson["<url-redacted>|".Length..]))
+        using (var _11 = System.Text.Json.JsonDocument.Parse(mixedUrlPipeTrunc["<url-redacted>|".Length..]))
+        using (var _12 = System.Text.Json.JsonDocument.Parse(mixedUrlCommaArr["<url-redacted>,".Length..]))
+        {
+            check(!mixedUrlPipeJson.Contains("Canary42") &&
+                  mixedUrlPipeJson.StartsWith("<url-redacted>|{", StringComparison.Ordinal) &&
+                  mixedUrlPipeTrunc == "<url-redacted>|{}" &&
+                  mixedUrlCommaArr == "<url-redacted>,[1,2]",
+                  "ScrubSensitiveText stops URL query redaction before delimiter-separated adjacent JSON and tracks its JsonSpan");
+        }
         static string BuildAdversarialPayload(int unit) =>
             "token=\"" + new string('\\', unit * 2) + " Bearer \"" + new string('a', unit * 2)
             + new string('{', unit * 2) + string.Concat(Enumerable.Repeat("a.b.", unit))
@@ -1528,8 +1541,6 @@ internal static class Milestone1CoreTests
               outLarge.Contains("a.b.", StringComparison.Ordinal),
               $"ScrubSensitiveText scales linearly from 1x ({swSmall.Elapsed.TotalMilliseconds:F2} ms) to 4x ({largeMs:F2} ms) malformed input without timeout fallback");
         check(SquadReportClient.ScrubSensitiveText(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
-        check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
-              DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");
         var scrubbedSquad = SquadReportClient.ScrubSensitiveText("Failed loading C:/Users/ForwardAlice/AppData and /Users/MacBob/Library");
         var scrubbedTriage = CrashTriage.SanitizeLogLine("Fault at C:/Users/ForwardAlice/HellForge and /Users/MacBob/HellForge");
         check(fwdDiscord1.Contains("C:/Users/<user>/HellForge", StringComparison.Ordinal) &&
