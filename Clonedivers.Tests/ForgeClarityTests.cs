@@ -912,7 +912,7 @@ static class ForgeClarityTests
             if (args[1] == "import-preview") { previewCalls++; return Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""); }
             if (args[1] == "import")
             {
-                File.WriteAllText(Path.Combine(root, "profiles", "default", "profile.json"),
+                File.WriteAllText(Path.Combine(args[2], "profile.json"),
                     """{"schemaVersion":1,"progression":{"experience":1000},"customization":{"items":[]},"inventory":{"items":[]}}""");
                 return Task.FromResult("fixture imported");
             }

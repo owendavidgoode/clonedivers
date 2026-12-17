@@ -94,20 +94,21 @@ static class AccountLeaseTests
         {
             if (args[1] == "import-preview") { verifications++; return "{\"categories\":{\"level\":{\"vanilla\":\"1,000 XP\"}}}"; }
             imports++; entered.SetResult(); await finish.Task;
-            File.WriteAllText(Path.Combine(folder, "profile.json"), "{\"revision\":1}"); return "fixture committed";
+            File.WriteAllText(Path.Combine(args[2], "profile.json"), "{\"revision\":1}"); return "fixture committed";
         }
         using var cancellation = new CancellationTokenSource(); Task? committing = null;
         try
         {
             var first = new HellForgeAccount(install, Backend); var second = new HellForgeAccount(install, Backend);
             committing = first.ImportAsync(cancellation.Token); await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); cancellation.Cancel();
-            var policy = File.ReadAllText(Path.Combine(folder, "account-import.json")); var pending = File.ReadAllText(Path.Combine(folder, "clonedivers-account-import.pending.json"));
+            var policyPath = Path.Combine(Directory.GetDirectories(Path.GetDirectoryName(folder)!, ".clonedivers-import-*").Single(), "account-import.json");
+            var policy = File.ReadAllText(policyPath); var pending = File.ReadAllText(Path.Combine(folder, "clonedivers-account-import.pending.json"));
             foreach (var action in new Func<Task>[] { () => second.ReadAsync(), () => second.ImportAsync(), () => second.BindLegacyReceiptAsync() })
             {
                 bool blocked = false; try { await action(); } catch (IOException) { blocked = true; }
                 check(blocked && verifications == 1 && imports == 1, "a canceled but committing import keeps exclusive ownership ahead of any second verifier or writer");
             }
-            check(File.ReadAllText(Path.Combine(folder, "account-import.json")) == policy && File.ReadAllText(Path.Combine(folder, "clonedivers-account-import.pending.json")) == pending,
+            check(!File.Exists(Path.Combine(folder, "account-import.json")) && File.ReadAllText(policyPath) == policy && File.ReadAllText(Path.Combine(folder, "clonedivers-account-import.pending.json")) == pending,
                 "refused second clients leave the active policy and pending journal byte-identical");
             finish.SetResult(); await committing;
             check((await second.ReadAsync()).Imported && !File.Exists(Path.Combine(folder, "clonedivers-account-import.pending.json")), "the canceled first caller completes its receipt and releases account ownership after commit");
