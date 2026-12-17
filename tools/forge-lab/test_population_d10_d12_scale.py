@@ -12,7 +12,22 @@ import unittest
 
 import population_d10_d12_scale as sim
 
-SDK_HEADERS = frozenset({"hellforge_mod.h", "hellforge_components.h", "hellforge_content.h"})
+SDK_HEADER_SHA256 = {
+    "hellforge_mod.h": "91005938101737c189366b311ba5cebb979eacd23ccc6e92d2131085de5464cf",
+    "hellforge_components.h": "7836aef6ae1e9ed5120adc579290d02961c1354b95868f0293dc8a3a1f234b57",
+    "hellforge_content.h": "e2661f6f043848085a9c472b6340b468e19b650fafb379f5422ca4a6eaa22b3a",
+    "hellforge_customization.h": "472b4aa6c08affae8d7ad64f5f4925b8f2a2f4c222b2ff2faa98c5cb51d940a0",
+    "hellforge_functions.h": "a9a8a82439e9d9fe5149d57035b13554518ff587092abfa910b41debae74c1bf",
+    "hellforge_globals.h": "52186d59ad75a5e0f6cfa601d9bfc9faa5e8a6e9542d2e4992ff9ec2c6bf4df0",
+    "hellforge_net.h": "555fcb24f2639cb08f836633922a5165af16326395d1f2fa2e60d37ca98f07ee",
+    "hellforge_overlay.h": "6079087dcc76701fb17279c46634327e83724e79920af7abbcadd688706c75b5",
+    "hellforge_ui.h": "697fbba1a9f8dc615d315ec235c711e7a261d3d0d935dc8fd916637e566002dc",
+}
+DEFAULT_SDK_DIRS = (
+    Path(r"C:\Users\goode\Clonedivers-QA\qa\r22-24\HellForge\app\sdk"),
+    Path(r"C:\Users\goode\Clonedivers-QA\project\HellForge\app\sdk"),
+    Path(r"D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk"),
+)
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
 
 
@@ -77,12 +92,20 @@ class Accounting(unittest.TestCase):
             sim.parse(self.record(), self.case[:-1] + (9,))
 
     def test_provenance_verifies_production_sources(self) -> None:
+        local_deps, sdk_names = transitive_includes()
+        self.assertEqual(sdk_names, set(SDK_HEADER_SHA256))
         unrecorded = unrecorded_transitive_includes()
         self.assertIn("forge-mods/chaos-invasions/tests/chaos_test.c", unrecorded)
         self.assertIn("forge-mods/chaos-invasions/tests/physical_sources.inc", unrecorded)
         self.assertIn("forge-mods/shared/clonedivers_em_layout.h", unrecorded)
         current = current_source_provenance()
         assert_source_provenance(self, current)
+        for sdk_hdr in ("hellforge_mod.h", "hellforge_components.h", "hellforge_content.h"):
+            drifted_sdk = dict(SDK_HEADER_SHA256, **{sdk_hdr: "0" * 64})
+            with self.subTest(sdk_hdr=sdk_hdr), self.assertRaises(AssertionError):
+                assert_source_provenance(self, current, sdk_digests=drifted_sdk)
+        with self.assertRaises(AssertionError):
+            assert_source_provenance(self, current, sdk_digests={}, require_sdk=True)
         for dep in ("forge-mods/chaos-invasions/tests/chaos_test.c",
                     "forge-mods/chaos-invasions/tests/physical_sources.inc",
                     "forge-mods/shared/clonedivers_em_layout.h"):
@@ -107,24 +130,46 @@ class Accounting(unittest.TestCase):
             assert_source_provenance(self, missing_section)
 
 
-def transitive_local_includes() -> set[str]:
+def resolve_sdk_dir() -> Path | None:
+    env_sdk = os.getenv("HELLFORGE_SDK")
+    candidates = (Path(env_sdk), *DEFAULT_SDK_DIRS) if env_sdk else DEFAULT_SDK_DIRS
+    return next((d for d in candidates if (d / "hellforge_mod.h").is_file()), None)
+
+
+def transitive_includes(sdk_dir: Path | None = None) -> tuple[set[str], set[str]]:
+    sdk = sdk_dir if sdk_dir is not None else resolve_sdk_dir()
     roots = (sim.MOD / "tests", sim.MOD / "src", sim.MOD.parent / "shared")
-    seen: set[str] = set()
-    queue = [sim.C_SOURCE.resolve(), sim.LOCK[0].resolve()]
+    seen_local: set[str] = set()
+    seen_sdk: set[str] = set()
+    queue: list[tuple[Path, bool]] = [(sim.C_SOURCE.resolve(), False), (sim.LOCK[0].resolve(), False)]
     while queue:
-        cur = queue.pop()
-        rel = cur.relative_to(sim.ROOT).as_posix()
-        if rel in seen:
-            continue
-        seen.add(rel)
+        cur, is_sdk = queue.pop()
+        if is_sdk:
+            if cur.name in seen_sdk:
+                continue
+            seen_sdk.add(cur.name)
+        else:
+            rel = cur.relative_to(sim.ROOT).as_posix()
+            if rel in seen_local:
+                continue
+            seen_local.add(rel)
         for inc in INCLUDE_RE.findall(cur.read_text(encoding="utf-8", errors="replace")):
-            if Path(inc).name in SDK_HEADERS:
+            inc_name = Path(inc).name
+            if inc_name in SDK_HEADER_SHA256:
+                if sdk is not None and (sdk / inc_name).is_file():
+                    queue.append(((sdk / inc_name).resolve(), True))
+                else:
+                    seen_sdk.add(inc_name)
                 continue
             cand = next((base / inc for base in (cur.parent, *roots) if (base / inc).is_file()), None)
             if cand is None:
-                raise AssertionError(f"unresolved local #include {inc!r} in {rel}")
-            queue.append(cand.resolve())
-    return seen
+                raise AssertionError(f"unresolved #include {inc!r} in {cur}")
+            queue.append((cand.resolve(), False))
+    return seen_local, seen_sdk
+
+
+def transitive_local_includes() -> set[str]:
+    return transitive_includes()[0]
 
 
 def unrecorded_transitive_includes() -> list[str]:
@@ -167,12 +212,27 @@ def assert_source_provenance(
     case: unittest.TestCase,
     run: dict[str, object],
     include_digests: dict[str, str] | None = None,
+    sdk_digests: dict[str, str] | None = None,
+    require_sdk: bool = False,
 ) -> None:
+    criteria_mod_sha = json.loads(sim.LOCK[2].read_text())["runtime"]["sha256"]["app/sdk/hellforge_mod.h"]
+    case.assertEqual(SDK_HEADER_SHA256["hellforge_mod.h"], criteria_mod_sha)
     expected = current_source_provenance()
     for key in ("simulator_sha256", "runner_sha256", "locked", "production"):
         case.assertIn(key, run)
         case.assertEqual(run[key], expected[key])
     case.assertIn("git", run)
+    sdk_dir = resolve_sdk_dir()
+    _, needed_sdk = transitive_includes(sdk_dir)
+    if sdk_digests is not None:
+        actual_sdk = sdk_digests
+    elif sdk_dir is not None:
+        actual_sdk = {name: sim.digest(sdk_dir / name) for name in needed_sdk}
+    else:
+        actual_sdk = None
+    if require_sdk or actual_sdk is not None:
+        case.assertIsNotNone(actual_sdk, "HellForge SDK headers required for provenance verification")
+        case.assertEqual(actual_sdk, {name: SDK_HEADER_SHA256[name] for name in needed_sdk})
     unrecorded = unrecorded_transitive_includes()
     actual_includes = (
         include_digests
@@ -200,7 +260,7 @@ class Validation(unittest.TestCase):
                                 for row in self.result["comparisons"].values()))
         self.assertEqual(run["raw_sha256"], sim.digest(self.out / "episodes.txt"))
         self.assertEqual(run["exe_sha256"], sim.digest(self.out / (sim.NAME + ".exe")))
-        assert_source_provenance(self, run)
+        assert_source_provenance(self, run, require_sdk=True)
         self.assertEqual((self.out / "controls.log").read_text().count("PASS "), 6)
         self.assertEqual((self.out / "tuned_report.md").read_text(encoding="utf-8"), sim.report(self.result))
 

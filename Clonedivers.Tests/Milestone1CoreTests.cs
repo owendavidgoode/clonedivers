@@ -1535,7 +1535,7 @@ internal static class Milestone1CoreTests
         var quotedAssignLikeValues = SquadReportClient.ScrubCredentials("\"token\": abc=CanaryEqVal, \"password\": abc:CanaryColonVal");
         var unquotedAuthContainers = SquadReportClient.ScrubCredentials("Authorization: [\"CanaryAuthArr\"]\nAuthorization: {\"v\":\"CanaryAuthObj\"}\nAuthorization: Bearer [\"CanaryBearerArr\"]\nAuthorization: Hawk [\"CanaryHawkArr\"]");
         var semiUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;token=abc;code=CanarySemiSuffix", 500);
-        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix and https://example.org/cb?x=1;ids=['a']&code=CanaryQuotedBracketSuffix and https://example.org/cb?ids=[\"a\"]&code=CanaryDoubleQuotedBracketSuffix and https://example.org/cb?x=1;ids=[\"a\",\"b\"]&code=CanarySemiDoubleQuotedBracketSuffix and https://example.org/cb?scope=read,urn:example&code=CanaryUrnScopeSuffix and https://example.org/cb?ids=[[1,2]]&code=CanaryNestedBracketSuffix and https://example.org/cb?x=1;ids=[[1,2]]&code=CanarySemiNestedBracketSuffix and https://example.org/cb?ids=[O'Brien] crash: retained_after_bracket_apostrophe and https://example.org/cb?x=1;ids=[O'Brien]&code=CanarySemiBracketApostrophe crash: retained_after_semi_bracket_apostrophe and https://example.org/cb?filter=[name='Jane Doe']&code=CanaryBracketAssignTail crash: retained_after_bracket_assign and https://example.org/cb?x=1;filter=[name='Jane Doe']&code=CanarySemiBracketAssignTail crash: retained_after_semi_bracket_assign", 1200);
+        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix and https://example.org/cb?x=1;ids=['a']&code=CanaryQuotedBracketSuffix and https://example.org/cb?ids=[\"a\"]&code=CanaryDoubleQuotedBracketSuffix and https://example.org/cb?x=1;ids=[\"a\",\"b\"]&code=CanarySemiDoubleQuotedBracketSuffix and https://example.org/cb?scope=read,urn:example&code=CanaryUrnScopeSuffix and https://example.org/cb?ids=[[1,2]]&code=CanaryNestedBracketSuffix and https://example.org/cb?x=1;ids=[[1,2]]&code=CanarySemiNestedBracketSuffix and https://example.org/cb?ids=[O'Brien] crash: retained_after_bracket_apostrophe and https://example.org/cb?x=1;ids=[O'Brien]&code=CanarySemiBracketApostrophe crash: retained_after_semi_bracket_apostrophe and https://example.org/cb?filter=[name='Jane Doe']&code=CanaryBracketAssignTail crash: retained_after_bracket_assign and https://example.org/cb?x=1;filter=[name='Jane Doe']&code=CanarySemiBracketAssignTail crash: retained_after_semi_bracket_assign and https://example.org/cb?x=1;'field'=value&code=CanarySingleQuotedFieldTail and https://example.org/cb?x=1;'field'='Jane Doe'&code=CanarySingleQuotedFieldValTail", 1400);
         var swUnclosedUrlBrackets = System.Diagnostics.Stopwatch.StartNew();
         var manyUnclosedUrlBrackets = SquadReportClient.ScrubSensitiveText(
             string.Concat(Enumerable.Repeat("https://e/p?x=1;ids=[", 4000)) + " https://example.org/cb?code=CanaryUrlBatchTail crash: survived_url_bracket_batch", 200_000);
@@ -1669,10 +1669,9 @@ internal static class Milestone1CoreTests
                   "end-to-end CrashTriage, DiscordReportFormatter, and SquadReportClient redact quoted semicolon/comma/escaped-JSON URL queries and trailing query parameters while retaining all four diagnostic lines");
 
             var prettyJsonLog =
-                "{\n" +
-                "  \"description\": \"" + new string('x', 300) + "\",\n" +
-                "  \"token\": \"CanaryPrettyJsonSecret\",\n" +
-                "  \"message\": \"crash: device lost\"\n" +
+                "{\"description\": \"" + new string('x', 300) + "\", \"token\": \"CanaryPrettyJsonSecret\", \"message\":\n" +
+                "  \"crash: device lost\",\n" +
+                "  \"p1\": 1,\n  \"p2\": 2,\n  \"p3\": 3,\n  \"p4\": 4,\n  \"p5\": 5,\n  \"p6\": 6,\n  \"p7\": 7,\n  \"p8\": 8\n" +
                 "}\n";
             using var parsedPrettyCred = System.Text.Json.JsonDocument.Parse(SquadReportClient.ScrubCredentials(prettyJsonLog));
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), prettyJsonLog);
@@ -1680,14 +1679,17 @@ internal static class Milestone1CoreTests
             var prettyDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, prettyTriage);
             var prettyCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
                 new SquadSessionReport("Rex", "2.5.2", 1), prettyTriage));
+            var prettyDirectCrash = SquadReportClient.SanitizeCrashReport(
+                new SquadCrashReport("Rex", "2.5.2", 1, "UnexpectedCrash", "Unexpected", LogTail: prettyJsonLog));
             var prettyTriageJoined = string.Join("\n", prettyTriage.RelevantLogLines);
             check(prettyTriage.Kind == CrashKind.UnexpectedCrash &&
                   parsedPrettyCred.RootElement.GetProperty("message").GetString() == "crash: device lost" &&
                   prettyCrash.LogTail != null &&
-                  new[] { prettyTriageJoined, prettyDiscord, prettyCrash.LogTail }.All(outText =>
+                  prettyDirectCrash.LogTail != null &&
+                  new[] { prettyTriageJoined, prettyDiscord, prettyCrash.LogTail, prettyDirectCrash.LogTail }.All(outText =>
                       !outText.Contains("CanaryPrettyJsonSecret") &&
                       outText.Contains("crash: device lost")),
-                  "pretty-printed multiline JSON preserves line boundaries so 300-char fields do not truncate subsequent crash diagnostics");
+                  "pretty-printed multiline JSON preserves value-line breaks and diagnostic prioritization across 8+ trailing properties");
         }
         finally
         {

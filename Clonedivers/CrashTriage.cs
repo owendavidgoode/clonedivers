@@ -685,6 +685,13 @@ public static class CrashTriage
         return false;
     }
 
+    static readonly Regex RelevantDiagnosticRegex = new(
+        @"(crash:|freeze: (?:the game's clock has not moved|thread\b)|error|exception|fault|fail|hung|out of memory|ALAMO041|pasta|passt|700AFB|626296)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    internal static bool IsRelevantDiagnosticLine(string line) =>
+        RelevantDiagnosticRegex.IsMatch(line);
+
     static IReadOnlyList<string> ExtractRelevantLines(IReadOnlyList<string> allLines, int maxLines = 8)
     {
         if (allLines.Count == 0) return [];
@@ -692,12 +699,11 @@ public static class CrashTriage
         if (scrubbed.Count == 0) return [];
 
         var prioritized = scrubbed
-            .Where(l => Regex.IsMatch(l, @"(crash:|freeze: (?:the game's clock has not moved|thread\b)|error|exception|fault|fail|hung|out of memory|ALAMO041|pasta|passt|700AFB|626296)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            .Where(IsRelevantDiagnosticLine)
             .TakeLast(maxLines)
             .ToList();
 
-        if (prioritized.Count >= Math.Min(3, scrubbed.Count) || prioritized.Count == maxLines ||
-            prioritized.Any(line => line.Contains("freeze: the game's clock has not moved", StringComparison.OrdinalIgnoreCase)))
+        if (prioritized.Count > 0)
             return prioritized.Select(SanitizeLogLine).ToList();
 
         return scrubbed.TakeLast(maxLines).Select(SanitizeLogLine).ToList();

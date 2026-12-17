@@ -218,8 +218,10 @@ public sealed class SquadReportClient
         var normalized = NormalizeControlChars(logTail);
         if (normalized.Length == 0) return null;
         var multilineScrubbed = ScrubStructuredOrPlain(normalized, fullSensitive: true, depth: 0);
-        var cleanedLines = multilineScrubbed
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        var allLines = multilineScrubbed
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var prioritizedLines = allLines.Where(CrashTriage.IsRelevantDiagnosticLine).ToArray();
+        var cleanedLines = (prioritizedLines.Length > 0 ? prioritizedLines : allLines)
             .TakeLast(8)
             .Select(l => ScrubSensitiveText(l, 220))
             .Where(l => l.Length > 0)
@@ -497,7 +499,7 @@ public sealed class SquadReportClient
         return true;
     }
 
-    static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out int consumedBytes, out string scrubbed, bool preserveLineBreaks = false)
+    static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out int consumedBytes, out string scrubbed, bool preserveLineBreaks)
     {
         scrubbed = "";
         consumedBytes = 1;
@@ -521,9 +523,9 @@ public sealed class SquadReportClient
                 if (!afterPropName && hasItem.Count > 0)
                 {
                     if (hasItem[^1]) sb.Append(',');
-                    if (hadNewline) sb.Append('\n');
                     hasItem[^1] = true;
                 }
+                if (hadNewline) sb.Append('\n');
                 afterPropName = false;
             }
 
@@ -1141,9 +1143,9 @@ public sealed class SquadReportClient
         return lastParamEnd;
     }
 
-    static bool TryMatchQuotedKeyAssignment(string text, int pos, out char sepChar)
+    static bool TryMatchQuotedKeyAssignment(string text, int pos, out int sepPos)
     {
-        sepChar = '\0';
+        sepPos = pos;
         if (!TryMatchQuoteToken(text, pos, out int qLen, allowSingleQuote: true) ||
             !TryReadDecodedKeyName(text, pos + qLen, qLen, out int qKeyEnd, out _))
         {
@@ -1152,7 +1154,7 @@ public sealed class SquadReportClient
         int qSep = qKeyEnd + qLen;
         while (qSep < text.Length && char.IsWhiteSpace(text[qSep])) qSep++;
         if (qSep >= text.Length || text[qSep] is not (':' or '=')) return false;
-        sepChar = text[qSep];
+        sepPos = qSep;
         return true;
     }
 
@@ -1179,8 +1181,8 @@ public sealed class SquadReportClient
 
     static bool StartsColonAssignment(string text, int pos)
     {
-        if (TryMatchQuotedKeyAssignment(text, pos, out char qSep))
-            return qSep == ':';
+        if (TryMatchQuotedKeyAssignment(text, pos, out int qSepPos))
+            return text[qSepPos] == ':';
         return TryReadUnquotedAssignmentSeparator(text, pos, out int sepPos) && text[sepPos] == ':';
     }
 
@@ -1264,9 +1266,17 @@ public sealed class SquadReportClient
     static bool StartsUrlAdjacentAssignment(string text, int pos, bool inQuery, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos)
     {
         if (pos >= text.Length) return false;
-        if (TryMatchQuotedKeyAssignment(text, pos, out _)) return true;
-        if (!TryReadUnquotedAssignmentSeparator(text, pos, out int sepPos))
+        int sepPos;
+        if (TryMatchQuotedKeyAssignment(text, pos, out int qSepPos))
+        {
+            if (!inQuery || text[pos] != '\'' || text[qSepPos] != '=' || char.IsWhiteSpace(text[qSepPos - 1]))
+                return true;
+            sepPos = qSepPos;
+        }
+        else if (!TryReadUnquotedAssignmentSeparator(text, pos, out sepPos))
+        {
             return false;
+        }
         int valPos = sepPos + 1;
         while (valPos < text.Length && char.IsWhiteSpace(text[valPos])) valPos++;
         if (text[sepPos] == ':' && (!inQuery || valPos > sepPos + 1))
