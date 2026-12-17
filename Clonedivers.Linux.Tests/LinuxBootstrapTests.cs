@@ -47,6 +47,28 @@ internal static class LinuxBootstrapTests
             check(LinuxSupport.Redact(callback + "name='SampleVal msg=''" + suffix) == omitted + " msg=''" + suffix &&
                   LinuxSupport.Redact(callback + "name='SampleVal still private'" + suffix) == omitted + suffix,
                   $"Linux support distinguishes empty diagnostic fields from quoted query values before {suffix}");
+        foreach (var (tail, secret) in new[]
+        {
+            (", crash: disk full, code=12, retry failed", false),
+            (". Clients' sockets closed", false),
+            (", crash: disk full, code=12, retry failed\" status=401", true),
+            (". failed\" status=401", true)
+        })
+        {
+            string message = "msg=\"foo ticket=\" status=401 detail=\"" + (secret ? " SampleVal" : "offline") + "\"" + tail;
+            static string Log(string value) => "{\"log\":\"" + value.Replace("\"", "\\\"") + "\"}";
+            static string Outer(string value) => "{\"outer\":\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}";
+            string json = Log(message);
+            string nested = Outer(json.Replace("\\\"", "\\u0022"));
+            // Partial records exercise the escaped wrappers before JSON decoding.
+            static string Fragment(string value) => "\\\"log\\\": \\\"" + value.Replace("\"", "\\u0022") + "\\\"";
+            check(LinuxSupport.Redact(json) == (secret ? "[sensitive line omitted]" : json) &&
+                  LinuxSupport.Redact(nested) == (secret ? "[sensitive line omitted]" : Outer(json)),
+                  $"Linux support handles JSON and nested JSON diagnostic tails {tail}");
+            check(LinuxSupport.Redact(json[..^1]) == (secret ? "[sensitive line omitted]" : json[..^1]) &&
+                  LinuxSupport.Redact(Fragment(message)) == (secret ? "[sensitive line omitted]" : Fragment(message)),
+                  $"Linux support handles escaped diagnostic tails in partial JSON {tail}");
+        }
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
             check(LinuxSupport.Redact($"msg={q}foo password={q} status=Canary YWI={q}{q}\ncrash: retained") ==
@@ -70,6 +92,53 @@ internal static class LinuxBootstrapTests
                   LinuxSupport.Redact($"msg={q}foo ticket={q} status=SampleVal {q}{q} status=401") == "[sensitive line omitted]" &&
                   LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q} failed{q}") == "[sensitive line omitted]",
                   $"Linux support rejects ambiguous {q} padding, stray quotes and trailing prose");
+            string ticketMessage = $"msg={q}foo ticket={q} status=401 detail={q}offline{q}";
+            string hidden = $"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}";
+            if (q.Length > 1)
+            {
+                string outer = q.Length == 6 ? "\\\"" : "\"";
+                check(LinuxSupport.Redact(ticketMessage + $", msg={outer}foo ticket={outer} status=401 detail={outer} SampleVal{outer}, crash: retry failed{outer} status=401") ==
+                          "[sensitive line omitted]", $"Linux support isolates cached diagnostic tails for {q} and {outer}");
+            }
+            check(LinuxSupport.Redact(ticketMessage + ", crash: disk full, " + hidden + ", code=12, retry failed") == "[sensitive line omitted]" &&
+                  LinuxSupport.Redact(hidden + ", crash: disk full; code=12, retry failed") == "[sensitive line omitted]",
+                  $"Linux support isolates cached {q} diagnostic fields inside and outside colon clauses");
+            check(LinuxSupport.Redact(hidden + $". requests{q} and {{\"code\":401}}") == "[sensitive line omitted]" &&
+                  LinuxSupport.Redact(hidden + $". requests{q} and [1,2]") == "[sensitive line omitted]",
+                  $"Linux support recognizes {q} wrapper closes before joined JSON");
+            if (q != "'")
+                check(LinuxSupport.Redact(ticketMessage + ", msg='foo ticket=' status=401 detail=' SampleVal', crash: requests' status=401") ==
+                          "[sensitive line omitted]", $"Linux support isolates cached {q} and single-quoted tails");
+            foreach (string tail in new[]
+            {
+                ", crash: disk full, code=12, retry failed",
+                $", crash: disk full, reason={q}timeout{q}, retry failed",
+                $", crash: disk full, code=12, retry failed, reason={q}timeout{q}, no response",
+                ", crash: disk full, 'reason'='timeout', Clients' sockets closed",
+                ", crash: disk full, code=12 , retry failed, retry=0, Clients' sockets closed",
+                ", crash: disk full, code=12; retry=0, error: timeout, code=15, still offline",
+                ". Clients' sockets closed", "! Users' profiles unavailable", "? Process' exit delayed",
+                ". USERS' sessions expired", ", crash: Clients' sockets closed", ", crash: process' exit delayed",
+                ", crash: disk full, code=12, Users' profiles missing; error: no connection"
+            })
+            {
+                string message = ticketMessage + tail;
+                check(LinuxSupport.Redact(message) == message, $"Linux support preserves {q} diagnostic prose in {tail}");
+            }
+            foreach (string tail in new[]
+            {
+                ", crash: disk full, code=12, retry failed",
+                $", crash: disk full, reason={q}timeout{q}, retry failed",
+                ", crash: disk full, code=12, Clients' sockets failed",
+                ", crash: disk full, reason=\"timeout\", requests",
+                ". failed", ". requests", ". Clients' sockets failed", ", crash: requests"
+            })
+            {
+                string message = $"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}{tail}{q}";
+                check(LinuxSupport.Redact(message + " status=401") == "[sensitive line omitted]" &&
+                      LinuxSupport.Redact(message + "\nok=1") == "[sensitive line omitted]\nok=1",
+                      $"Linux support protects {q} credentials before a wrapper close in {tail}");
+            }
             string spacedField = $"msg={q}foo ticket={q} status=401 message= {q}offline{q}";
             check(LinuxSupport.Redact(spacedField) == spacedField &&
                   LinuxSupport.Redact($"msg={q}Negotiate ticket={q} abcdabc= {q} failed{q} status=401") == "[sensitive line omitted]" &&

@@ -779,7 +779,7 @@ public sealed class SquadReportClient
         public int NoSingleQuoteUntil0;
         public int NoSingleQuoteUntil1;
         public Dictionary<int, int>?[]? StepMemo;
-        public Dictionary<int, bool>? SiblingTails;
+        public Dictionary<int, bool>?[]? SiblingTails;
     }
 
     struct ContainerFrame(int state, int pos, int visitedStart)
@@ -845,36 +845,56 @@ public sealed class SquadReportClient
                StartsUnquotedSecretAssignment(text, field) || IsKnownPaddedFieldName(token[..^1]);
     }
 
-    static bool IsProseQuote(string text, int pos, int start) =>
-        TryMatchQuoteToken(text, pos, out _, allowSingleQuote: true) &&
-        !(text[pos] == '\'' && pos > start && pos + 1 < text.Length &&
-          char.IsAsciiLetterOrDigit(text[pos - 1]) && char.IsAsciiLetterOrDigit(text[pos + 1]));
-
-    static int SkipFieldSeparator(string text, int pos)
+    static bool IsProseQuote(string text, int pos, int start, bool wrapperSingle)
     {
+        if (text[pos] != '\'') return TryMatchQuoteToken(text, pos, out _);
+        if (!wrapperSingle) return false;
+        if (pos > start && pos + 1 < text.Length &&
+            char.IsAsciiLetterOrDigit(text[pos - 1]) && char.IsAsciiLetterOrDigit(text[pos + 1]))
+            return false;
+
+        // A possessive like "Clients' sockets" needs a following word. A field
+        // or joined JSON object after the apostrophe instead closes the message.
+        if (pos < start + 2 || !char.IsAsciiLetter(text[pos - 2]) || text[pos - 1] is not ('s' or 'S') ||
+            pos + 2 >= text.Length || !IsHorizontalWhitespace(text[pos + 1])) return true;
+        int word = pos + 2;
+        while (word < text.Length && IsHorizontalWhitespace(text[word])) word++;
+        if (word == text.Length || !char.IsAsciiLetter(text[word]) || StartsNextAssignment(text, word)) return true;
+        return text.AsSpan(word).StartsWith("and ", StringComparison.OrdinalIgnoreCase) &&
+               (word + 4 == text.Length || text[word + 4] is '{' or '[');
+    }
+
+    static int SkipFieldSeparator(string text, int pos, out char separator)
+    {
+        separator = '\0';
         while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
         if (pos < text.Length && text[pos] is ',' or ';')
         {
-            pos++;
+            separator = text[pos++];
             while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
         }
         return pos;
     }
 
-    static bool IsSiblingFieldEnd(string text, int end, int quoteLen, ref ContainerScanState scanState)
+    static bool IsSiblingFieldEnd(string text, int end, int wrapperQuoteLen, bool wrapperSingle, ref ContainerScanState scanState)
     {
         // A valid first sibling can still be followed by wrapper prose. Cache the
         // result at each field start so later quotes don't rescan the same line.
         List<int>? visited = null;
+        // An enclosing JSON quote can end a tail only at a deeper escape level.
+        int mode = wrapperSingle ? 0 : wrapperQuoteLen == 1 ? 1 : wrapperQuoteLen == 2 ? 2 : 3;
+        var tails = scanState.SiblingTails?[mode];
+        bool inColonProse = false;
         bool valid = false;
         int nextQuote = -1;
         while (true)
         {
             // A colon or parenthesis can also introduce wrapper prose before its final quote.
             if (end + 1 < text.Length && text[end] is ':' or ')' && IsHorizontalWhitespace(text[end + 1])) end++;
-            int pos = SkipFieldSeparator(text, end);
+            int pos = SkipFieldSeparator(text, end, out char separator);
+            if (separator == ';') inColonProse = false;
             if (pos < text.Length && text[pos] is ',' or ';') break;
-            if (IsImmediateClosingBoundary(text, pos, quoteLen > 1, quoteLen == 6))
+            if (IsImmediateClosingBoundary(text, pos, wrapperQuoteLen > 1, wrapperQuoteLen == 6))
             {
                 valid = true;
                 break;
@@ -888,8 +908,8 @@ public sealed class SquadReportClient
                 // must belong to a balanced sibling, not to the message wrapper.
                 nextQuote = Math.Max(nextQuote, pos);
                 while (nextQuote < text.Length && text[nextQuote] is not ('\r' or '\n') &&
-                       !IsProseQuote(text, nextQuote, pos)) nextQuote++;
-                if (nextQuote == text.Length || text[nextQuote] is '\r' or '\n')
+                       !IsProseQuote(text, nextQuote, pos, wrapperSingle)) nextQuote++;
+                if (IsImmediateClosingBoundary(text, nextQuote, wrapperQuoteLen > 1, wrapperQuoteLen == 6))
                 {
                     valid = true;
                     break;
@@ -906,41 +926,53 @@ public sealed class SquadReportClient
                     break;
                 }
             }
-            if (scanState.SiblingTails?.TryGetValue(pos, out valid) == true) break;
-            if (!TryMatchQuotedKeyAssignment(text, pos, out int sep) &&
-                !TryReadUnquotedAssignmentSeparator(text, pos, out sep)) break;
-            if (text.AsSpan(pos, sep - pos).IndexOfAny('\r', '\n') >= 0) break;
-            (visited ??= new()).Add(pos);
-            int value = sep + 1;
-            while (value < text.Length && IsHorizontalWhitespace(text[value])) value++;
-            if (TryMatchQuoteToken(text, value, out quoteLen, allowSingleQuote: true))
+            // A field inside a colon clause may be followed by more prose.
+            // Use negative keys for that context, separate from ordinary fields.
+            int memoKey = inColonProse ? ~pos : pos;
+            if (tails?.TryGetValue(memoKey, out valid) == true) break;
+            int value;
+            bool prose;
+            if (TryMatchQuotedKeyAssignment(text, pos, out int sep) ||
+                TryReadUnquotedAssignmentSeparator(text, pos, out sep))
             {
-                end = ScanPastQuotedLiteral(text, value, quoteLen, out bool closed);
-                if (!closed) break;
+                if (text.AsSpan(pos, sep - pos).IndexOfAny('\r', '\n') >= 0) break;
+                (visited ??= new()).Add(memoKey);
+                value = sep + 1;
+                while (value < text.Length && IsHorizontalWhitespace(text[value])) value++;
+                prose = text[sep] == ':' && value > sep + 1;
+                inColonProse |= prose;
+                if (TryMatchQuoteToken(text, value, out int valQuoteLen, allowSingleQuote: true))
+                {
+                    end = ScanPastQuotedLiteral(text, value, valQuoteLen, out bool closed);
+                    if (!closed) break;
+                    continue;
+                }
             }
             else
             {
-                // A colon followed by whitespace introduces a multi-word diagnostic.
-                bool prose = text[sep] == ':' && value > sep + 1;
-                end = value;
-                while (end < text.Length && text[end] is not ('\r' or '\n' or '}' or ']' or ')' or ';'))
-                {
-                    if (prose)
-                    {
-                        if (IsProseQuote(text, end, value) ||
-                            (text[end] == ',' && StartsNextAssignment(text, end + 1))) break;
-                    }
-                    else if (IsFieldSeparator(text[end]) || TryMatchQuoteToken(text, end, out _, allowSingleQuote: true))
-                        break;
-                    end++;
-                }
-                if (end == value) break;
+                if (!inColonProse || separator != ',') break;
+                value = pos;
+                prose = true;
             }
+            end = value;
+            while (end < text.Length && text[end] is not ('\r' or '\n' or '}' or ']' or ')' or ';'))
+            {
+                if (prose)
+                {
+                    if (IsProseQuote(text, end, value, wrapperSingle) ||
+                        (text[end] == ',' && StartsNextAssignment(text, end + 1))) break;
+                }
+                else if (IsFieldSeparator(text[end]) || TryMatchQuoteToken(text, end, out _, allowSingleQuote: true))
+                    break;
+                end++;
+            }
+            if (end == value) break;
         }
         if (visited != null)
         {
-            var memo = scanState.SiblingTails ??= new(visited.Count);
-            foreach (int start in visited) memo[start] = valid;
+            scanState.SiblingTails ??= new Dictionary<int, bool>?[4];
+            tails = scanState.SiblingTails[mode] ??= new(visited.Count);
+            foreach (int start in visited) tails[start] = valid;
         }
         return valid;
     }
@@ -959,7 +991,7 @@ public sealed class SquadReportClient
             if (scalar.IsEmpty || (scalar.ContainsAnyExceptInRange('0', '9') &&
                 !(text.AsSpan(pos, sep - pos).TrimEnd().Equals("status", StringComparison.OrdinalIgnoreCase) &&
                   scalar.Equals("offline", StringComparison.OrdinalIgnoreCase)))) return false;
-            pos = SkipFieldSeparator(text, end);
+            pos = SkipFieldSeparator(text, end, out _);
         }
         return pos == limit;
     }
@@ -979,7 +1011,7 @@ public sealed class SquadReportClient
         return TryMatchQuoteToken(text, value, out quoteLen, allowSingleQuote: true);
     }
 
-    static bool OpensSiblingQuotedAssignment(string text, int candidate, int next, int innerClosePos, int quoteLen, ref ContainerScanState scanState)
+    static bool OpensSiblingQuotedAssignment(string text, int candidate, int next, int innerClosePos, int wrapperQuoteLen, ref ContainerScanState scanState)
     {
         if (!TryMatchQuotedKeyAssignment(text, next, out int sepPos) &&
             !TryReadUnquotedAssignmentSeparator(text, next, out sepPos)) return false;
@@ -988,6 +1020,7 @@ public sealed class SquadReportClient
         while (value < text.Length && IsHorizontalWhitespace(text[value])) value++;
         int laterKey = -1;
         int quote = innerClosePos;
+        int quoteLen = wrapperQuoteLen;
         if (value != innerClosePos && !TryFindQuotedFieldValue(text, next, innerClosePos, ref quoteLen, out laterKey, out quote))
             return false;
 
@@ -996,7 +1029,7 @@ public sealed class SquadReportClient
         bool secretPrefix = key >= 0 && StartsUnquotedSecretAssignment(text, key);
         // A truncated diagnostic can still follow a complete padded credential.
         if (!closed) return !secretPrefix && laterKey > value;
-        if (!IsSiblingFieldEnd(text, end, quoteLen, ref scanState)) return false;
+        if (!IsSiblingFieldEnd(text, end, wrapperQuoteLen, text[candidate] == '\'', ref scanState)) return false;
         if (!secretPrefix) return true;
 
         if (text[quote + quoteLen] is ',' or ';') return false;
@@ -2385,14 +2418,15 @@ public sealed class SquadReportClient
             int end = ScanPastQuotedLiteral(text, valStart, vqLen, out bool closed, stopAtDouble, allowFoldedContinuation: true);
             // If wrapper prose follows a nested field, its opening quote was not
             // the end of the secret. Include that field's value in the replacement.
+            int nestedLen = vqLen;
             if (closed && keyQuoteLen == 0 &&
-                TryFindQuotedFieldValue(text, valStart + vqLen, end - vqLen, ref vqLen, out _, out int nestedQuote))
+                TryFindQuotedFieldValue(text, valStart + vqLen, end - vqLen, ref nestedLen, out _, out int nestedQuote))
             {
-                int nestedEnd = ScanPastQuotedLiteral(text, nestedQuote, vqLen, out bool nestedClosed, stopAtDouble);
+                int nestedEnd = ScanPastQuotedLiteral(text, nestedQuote, nestedLen, out bool nestedClosed, stopAtDouble);
                 if (nestedClosed && nestedEnd < text.Length &&
-                    !IsSiblingFieldEnd(text, nestedEnd, vqLen, ref scanState) &&
-                    !TryMatchQuotedKeyAssignment(text, nestedEnd - vqLen, out _) &&
-                    !IsQuotedAssignmentGap(text, nestedQuote + vqLen, nestedEnd - vqLen))
+                    !IsSiblingFieldEnd(text, nestedEnd, vqLen, text[valStart] == '\'', ref scanState) &&
+                    !TryMatchQuotedKeyAssignment(text, nestedEnd - nestedLen, out _) &&
+                    !IsQuotedAssignmentGap(text, nestedQuote + nestedLen, nestedEnd - nestedLen))
                     return nestedEnd;
             }
             return end;

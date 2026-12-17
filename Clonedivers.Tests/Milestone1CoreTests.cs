@@ -1331,6 +1331,27 @@ internal static class Milestone1CoreTests
             redacted + " crash: retained " + redacted + "]", omitted + " crash: retained " + next + "[query omitted]]");
         Expect(url + "ids=[private " + next + "code=Canary]",
             redacted + " " + redacted + "]", omitted + " " + next + "[query omitted]]");
+        foreach (var (tail, secret) in new[]
+        {
+            (", crash: disk full, code=12, retry failed", false),
+            (". Clients' sockets closed", false),
+            (", crash: disk full, code=12, retry failed\" status=401", true),
+            (". failed\" status=401", true)
+        })
+        {
+            string message = "msg=\"foo ticket=\" status=401 detail=\"" + (secret ? " SampleVal" : "offline") + "\"" + tail;
+            static string Log(string value) => "{\"log\":\"" + value.Replace("\"", "\\\"") + "\"}";
+            static string Outer(string value) => "{\"outer\":\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}";
+            string json = Log(message);
+            string nested = Outer(json.Replace("\\\"", "\\u0022"));
+            // Partial records exercise the escaped wrappers before JSON decoding.
+            static string Fragment(string value) => "\\\"log\\\": \\\"" + value.Replace("\"", "\\u0022") + "\\\"";
+            string safe = secret ? "msg=\"foo [redacted-credential]" + tail : message;
+            Expect(json, Log(safe));
+            Expect(nested, Outer(Log(safe)));
+            Expect(json[..^1], Log(safe)[..^1]);
+            Expect(Fragment(message), Fragment(safe));
+        }
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
             Expect($"msg={q}foo password={q} status=Canary YWI={q}{q}", $"msg={q}foo [redacted-credential]{q}");
@@ -1360,6 +1381,56 @@ internal static class Milestone1CoreTests
             Expect($"ticket={q} YWI={q} api_key={q} Canary{q}", "[redacted-credential] [redacted-credential]");
             Expect($"msg={q}foo ticket={q} status=401 detail={q} Z/token={q}, failed{q} status=401",
                 $"msg={q}foo [redacted-credential], failed{q} status=401");
+            string ticketMessage = $"msg={q}foo ticket={q} status=401 detail={q}offline{q}";
+            string hidden = $"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}";
+            string scrubbed = $"msg={q}foo [redacted-credential]";
+            if (q.Length > 1)
+            {
+                string outer = q.Length == 6 ? "\\\"" : "\"";
+                string tail = $", crash: retry failed{outer} status=401";
+                Expect(ticketMessage + $", msg={outer}foo ticket={outer} status=401 detail={outer} SampleVal{outer}" + tail,
+                    ticketMessage + $", msg={outer}foo [redacted-credential]" + tail);
+            }
+            string clause = ticketMessage + ", crash: disk full, ";
+            // The same code field is seen first inside the crash clause, then
+            // outside it when the second message is scrubbed independently.
+            Expect(clause + hidden + ", code=12, retry failed", clause + scrubbed + ", code=12, retry failed");
+            Expect(hidden + ", crash: disk full; code=12, retry failed", scrubbed + ", crash: disk full; code=12, retry failed");
+            Expect(hidden + $". requests{q} and {{\"code\":401}}", scrubbed + $". requests{q} and {{\"code\":401}}");
+            Expect(hidden + $". requests{q} and [1,2]", scrubbed + $". requests{q} and [1,2]");
+            if (q != "'")
+                Expect(ticketMessage + ", msg='foo ticket=' status=401 detail=' SampleVal', crash: requests' status=401",
+                    ticketMessage + ", msg='foo [redacted-credential], crash: requests' status=401");
+            foreach (string tail in new[]
+            {
+                ", crash: disk full, code=12, retry failed",
+                $", crash: disk full, reason={q}timeout{q}, retry failed",
+                $", crash: disk full, code=12, retry failed, reason={q}timeout{q}, no response",
+                ", crash: disk full, 'reason'='timeout', Clients' sockets closed",
+                ", crash: disk full, code=12 , retry failed, retry=0, Clients' sockets closed",
+                ", crash: disk full, code=12; retry=0, error: timeout, code=15, still offline",
+                ". Clients' sockets closed", "! Users' profiles unavailable", "? Process' exit delayed",
+                ". USERS' sessions expired", ", crash: Clients' sockets closed", ", crash: process' exit delayed",
+                ", crash: disk full, code=12, Users' profiles missing; error: no connection"
+            })
+            {
+                string message = ticketMessage + tail;
+                Expect(message, message);
+            }
+            foreach (string tail in new[]
+            {
+                ", crash: disk full, code=12, retry failed",
+                $", crash: disk full, reason={q}timeout{q}, retry failed",
+                ", crash: disk full, code=12, Clients' sockets failed",
+                ", crash: disk full, reason=\"timeout\", requests",
+                ". failed", ". requests", ". Clients' sockets failed", ", crash: requests"
+            })
+            {
+                string message = $"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}{tail}{q}";
+                string safe = $"msg={q}foo [redacted-credential]{tail}{q}";
+                Expect(message + " status=401", safe + " status=401");
+                Expect(message, safe);
+            }
             string spacedField = $"msg={q}foo ticket={q} status=401 message= {q}offline{q}";
             Expect(spacedField, spacedField);
             foreach (string tail in new[] { ". Couldn't connect", "! Server's socket closed", "? Retry didn't work",
