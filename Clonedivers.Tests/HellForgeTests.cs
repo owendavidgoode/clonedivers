@@ -1421,6 +1421,8 @@ static class HellForgeTests
         check(await Reject(async () => { await client.EnsureAccountAsync(); }), "launch cannot proceed with an uncaptured account");
         await AccountImportTests(install, check, Reject);
         await AccountLifecycleTests(Path.Combine(area, "account-lifecycle"), check, Reject).ConfigureAwait(false);
+        await ImportJournalTests(Path.Combine(area, "journal-recovery"), check, Reject, recovering: true);
+        await ImportJournalTests(Path.Combine(area, "journal-no-op"), check, Reject, recovering: false);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-resync"), check, Reject);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-restore"), check, Reject, restored: true);
         await NativeAccountMigrationTests(Path.Combine(area, "native-account-migration"), check, Reject);
@@ -1755,6 +1757,83 @@ static class HellForgeTests
             check(await reject(() => account.ImportAsync()) && File.ReadAllBytes(path).SequenceEqual(savedReceipt) &&
                 account.HasPendingJournal() && imports == 1, "an older committed journal cannot roll back the consumed seal time");
         }
+    }
+
+    static async Task ImportJournalTests(string root, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject, bool recovering)
+    {
+        var profile = Directory.CreateDirectory(Path.Combine(root, "profiles", "default")).FullName;
+        var backups = Directory.CreateDirectory(Path.Combine(profile, "backups")).FullName;
+        var snapshot = Directory.CreateDirectory(Path.Combine(root, "account-snapshot", "default")).FullName;
+        var character = Path.Combine(profile, "profile.json");
+        var journal = Path.Combine(profile, HellForgeAccount.PendingName);
+        var receipt = Path.Combine(profile, HellForgeAccount.ReceiptName);
+        const string spent = """{"currencies":0}""", credited = """{"currencies":100}""";
+        File.WriteAllText(character, spent);
+        File.WriteAllText(Path.Combine(snapshot, "snapshot.json"), """{"progression":true}""");
+        File.WriteAllText(Path.Combine(snapshot, "real-inventory.json"), """{"items":[]}""");
+        File.WriteAllText(Path.Combine(snapshot, "progression.json"), "{}");
+        void Capture(string owner, int day) => File.WriteAllText(Path.Combine(snapshot, "seal.json"),
+            JsonSerializer.Serialize(new { steamAccount = owner, capturedUtc = new DateTimeOffset(2099, 1, day, 0, 0, 0, TimeSpan.Zero) }));
+
+        int calls = 0;
+        Action onImport = () => throw new IOException("Fixture failure before commit");
+        var account = new HellForgeAccount(root, (args, _) =>
+        {
+            if (args[1] == "import-preview") return Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}""");
+            calls++;
+            onImport();
+            return Task.FromResult("fixture import committed");
+        });
+        if (recovering)
+        {
+            Capture("1", 1);
+            onImport = () => { File.WriteAllText(character, credited); throw new IOException("Interrupted first import"); };
+            check(await reject(() => account.ImportAsync()) && calls == 1 && File.Exists(journal) && !File.Exists(receipt),
+                "an interrupted first import leaves the owner bound only in the started journal");
+            File.AppendAllText(journal, "\n"); // Ensure rollback preserves the actual bytes.
+            var original = File.ReadAllBytes(journal);
+            // Simulate a clock rollback. The dated restore may authorize only one uncertain attempt.
+            File.WriteAllText(Path.Combine(backups, "20990102-000000-000-restore.json"), credited);
+            File.WriteAllText(character, spent);
+            Capture("1", 3);
+            var blocked = Directory.CreateDirectory(Path.Combine(profile, "account-import.json.tmp")).FullName;
+            check(await reject(() => account.ImportAsync()) && calls == 1 && File.ReadAllBytes(journal).SequenceEqual(original),
+                "failed policy staging during recovery preserves the prior journal byte for byte");
+            Directory.Delete(blocked);
+            onImport = () => throw new IOException("Fixture failure before commit");
+            check(await reject(() => account.ImportAsync()) && calls == 2 && File.ReadAllBytes(journal).SequenceEqual(original),
+                "pre-commit failure during recovery restores the prior journal byte for byte");
+            Capture("2", 3);
+            check(await reject(() => account.ImportAsync()) && calls == 2 && !File.Exists(receipt) &&
+                File.ReadAllBytes(journal).SequenceEqual(original) && File.ReadAllText(character) == spent,
+                "failed recovery retry cannot release the character to another Steam owner");
+        }
+
+        Capture("1", 3); // A passes preview and the pre-dispatch digest check.
+        byte[] started = [];
+        var before = calls;
+        onImport = () =>
+        {
+            started = File.ReadAllBytes(journal);
+            Capture("1", 4); // B replaces A before the backend consumes it.
+            if (recovering) File.WriteAllText(character, credited);
+        };
+        check(await reject(() => account.ImportAsync()) && calls == before + 1 && !File.Exists(receipt) &&
+            File.ReadAllBytes(journal).SequenceEqual(started) && File.ReadAllText(character) == (recovering ? credited : spent),
+            $"capture swap during successful import keeps the started journal even for unchanged bytes (recovery={recovering})");
+        File.WriteAllText(character, spent);
+        using (account.Lease())
+            check(await reject(() => account.RequireImportedForLaunchAsync(default)), "capture swap blocks launch until recovery");
+        check(await reject(() => account.ReadAsync()) && await reject(() => account.ImportAsync()) &&
+            await reject(() => account.ImportAsync()) && calls == before + 1 && !File.Exists(receipt) &&
+            File.ReadAllBytes(journal).SequenceEqual(started) && File.ReadAllText(character) == spent,
+            "retries cannot publish A's receipt or replay replacement capture B over spent currencies");
+        File.WriteAllText(Path.Combine(backups, "20990105-000000-000-restore.json"), spent);
+        Capture("1", 6);
+        onImport = () => File.WriteAllText(character, credited);
+        await account.ImportAsync();
+        check(calls == before + 2 && (await account.ReadAsync()).Imported && !File.Exists(journal),
+            "a new restore and fresh same-owner capture resolve the uncertain import exactly once");
     }
 
     static async Task AccountLifecycleTests(string install, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject)
