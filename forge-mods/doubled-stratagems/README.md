@@ -1,4 +1,4 @@
-# Doubled Stratagems 0.1.4
+# Doubled Stratagems 0.1.5
 
 D11 and D12 mission stratagem bonuses and a two-column stratagem HUD for HellForge
 SDK 20 and build 25480438. Difficulties 1-10 are untouched.

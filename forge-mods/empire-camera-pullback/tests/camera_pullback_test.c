@@ -2099,6 +2099,6 @@ int main(int argc, char** argv)
     test_cf775894_hellpod_drop_camera_0x00400AE0_to_0x00000001_handoff();
     test_wide_atst_rig_framing_zoom_tighten_and_hull_cylinder_skip();
 
-    printf("empire-camera-pullback v0.1.11 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
+    printf("empire-camera-pullback v0.1.12 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

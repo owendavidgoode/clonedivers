@@ -861,6 +861,22 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(SwLocLookup(&tbl, 0x130F2257u) != NULL && strcmp(SwLocLookup(&tbl, 0x130F2257u), "DS-1 DEATH STAR") == 0,
         "EmpireDivers topmost still serves DS-1 DEATH STAR");
     SwLocFreeTable(&tbl);
+    /* A protected vanilla row alone does not identify a credits overlay. */
+    const KvPair picker[] = {
+        { SW_LOC_MODE_PROBE_ID, "Imperial Artillery: Explosive" },
+        { 0x1FD64E46u, "DEATH TROOPER" },
+        { 0xBBB4B0BEu, "Death Trooper" },
+        { SW_LOC_WARBOND_LOCKED_ID, "WARBOND LOCKED" },
+    };
+    CHECK(!WriteSyntheticTextPatch(p_pack, picker, 4u, 1), "standalone Empire voice picker");
+    CHECK(!SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) && rep.mode == SW_LOC_MODE_EMPIRE,
+          "warbond label does not mask pack identity");
+    const char* voice = SwLocLookup(&tbl, 0xBBB4B0BEu);
+    const char* uppercase = SwLocLookup(&tbl, 0x1FD64E46u);
+    CHECK(voice && !strcmp(voice, "Imperial Voice 4") && uppercase && !strcmp(uppercase, "IMPERIAL VOICE 4"),
+          "standalone picker corrects both raw voice labels");
+    CHECK(!SwLocLookup(&tbl, SW_LOC_WARBOND_LOCKED_ID), "warbond label stays native");
+    SwLocFreeTable(&tbl);
     DeleteFileA(p_pack);
 }
 

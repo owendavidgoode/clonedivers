@@ -439,17 +439,12 @@ static inline SwLocMode SwLocDetectModeFromViews(const SwRawTextView* views, uin
     return SW_LOC_MODE_NONE;
 }
 
-static inline int SwLocIsProtectedHellForgeEntry(uint32_t id, const char* s) {
-    if (id == SW_LOC_WARBOND_LOCKED_ID) return 1;
-    if (s != NULL && SwLocContainsCI(s, "forge credit")) return 1;
-    return 0;
-}
-
+/* WARBOND LOCKED is protected during merging but can also ship in a pack. */
 static inline int SwLocViewHasForgeCredits(const SwRawTextView* view) {
     if (view == NULL) return 0;
     for (uint32_t i = 0; i < view->count; i++) {
         const char* s = (const char*)(view->blob + view->offsets[i]);
-        if (SwLocIsProtectedHellForgeEntry(view->keys[i], s)) return 1;
+        if (SwLocContainsCI(s, "forge credit")) return 1;
     }
     return 0;
 }

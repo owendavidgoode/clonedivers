@@ -131,6 +131,11 @@ coop_actor_kind coop_admit_mesh(coop_registry *reg, const coop_mesh_probe *probe
         coop_target_slot *slot = &reg->targets[existing_idx];
         /* Fast path: same render handle, child/parent unit, generation, descriptor, skin, and resource. */
         if (slot->render_handle == probe->render_handle &&
+            slot->normal_graph == (probe->normal_graph ? probe->normal_graph : probe->graph) &&
+            slot->child_index == probe->child_unit_index &&
+            slot->parent_index == probe->parent_unit_index &&
+            slot->node_index == probe->node_index &&
+            slot->garment_ordinal == probe->garment_ordinal &&
             slot->parent_unit == probe->parent_unit &&
             slot->parent_handle == probe->parent_unit_handle &&
             slot->parent_gen == probe->parent_unit_gen &&

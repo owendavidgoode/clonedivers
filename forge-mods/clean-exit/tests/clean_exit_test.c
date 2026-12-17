@@ -165,6 +165,27 @@ int main(int argc, char** argv)
         return (int)rc;
     }
     assert(argc == 2);
+    if (!strcmp(argv[1], "window_churn")) {
+        for (int i = 0; i < MAX_SHOWN_WINDOWS; ++i) {
+            HWND old = CreateTestGameWindow();
+            RememberShownWindow(old);
+            assert(DestroyWindow(old));
+        }
+        HWND current = CreateTestGameWindow();
+        RememberShownWindow(current);
+        ShowWindow(current, SW_HIDE);
+        assert(WasShownWindow(current) && !AllShownWindowsDestroyed());
+        assert(DestroyWindow(current) && AllShownWindowsDestroyed());
+        HWND live[MAX_SHOWN_WINDOWS + 1];
+        for (int i = 0; i <= MAX_SHOWN_WINDOWS; ++i) {
+            live[i] = CreateTestGameWindow();
+            RememberShownWindow(live[i]);
+        }
+        for (int i = 0; i < MAX_SHOWN_WINDOWS; ++i) assert(DestroyWindow(live[i]));
+        assert(!AllShownWindowsDestroyed() && !IsCleanExitQuitting());
+        assert(DestroyWindow(live[MAX_SHOWN_WINDOWS]));
+        return 0;
+    }
     wchar_t luaPath[MAX_PATH];
     HMODULE library = NULL;
     if (GetEnvironmentVariableW(L"CLEAN_EXIT_LUA51_DLL", luaPath, MAX_PATH) > 0)

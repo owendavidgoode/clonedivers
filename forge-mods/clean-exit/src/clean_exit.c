@@ -65,6 +65,7 @@ static int (*originalPcall)(lua_State*, int, int, int);
 static volatile LONGLONG lastTickMs, quitMs, wmCloseMs, wmCloseTickSnap, tickCount, stallSampledTick = -1;
 static volatile LONG lastState, gameThread, gameThreadHooked, enabled, wrapped, crashPassed, shownCount, windowClosed, ownedPopupsOpen, inplayFaultPending, hookCount;
 static HWND volatile shownWindows[MAX_SHOWN_WINDOWS];
+static volatile LONG incompleteWindowHistory;
 static DWORD hookedThreads[MAX_HOOKED_THREADS];
 static HHOOK callWndHooks[MAX_HOOKED_THREADS];
 static HHOOK getMsgHooks[MAX_HOOKED_THREADS];
@@ -168,7 +169,19 @@ static void RememberShownWindow(HWND window)
 {
     if (window == NULL || WasShownWindow(window)) return;
     LONG count = InterlockedCompareExchange(&shownCount, 0, 0);
-    if (count < 0 || count >= MAX_SHOWN_WINDOWS) return;
+    if (count < 0) return;
+    if (count >= MAX_SHOWN_WINDOWS) {
+        for (LONG i = 0; i < MAX_SHOWN_WINDOWS; ++i) {
+            if (!IsWindow(shownWindows[i])) {
+                InterlockedExchangePointer((PVOID volatile*)&shownWindows[i], window);
+                return;
+            }
+        }
+        /* An untracked window could later be hidden. Destruction alone can
+         * no longer prove shutdown, but explicit quit signals still work. */
+        InterlockedExchange(&incompleteWindowHistory, 1);
+        return;
+    }
     InterlockedExchangePointer((PVOID volatile*)&shownWindows[count], window);
     InterlockedExchange(&shownCount, count + 1);
 }
@@ -178,6 +191,7 @@ static void RememberShownWindow(HWND window)
  * hidden (SW_HIDE), and Windows "Not Responding" ghosted windows keep IsWindow == TRUE and never trip this check. */
 static BOOL AllShownWindowsDestroyed(void)
 {
+    if (InterlockedCompareExchange(&incompleteWindowHistory, 0, 0)) return FALSE;
     LONG count = InterlockedCompareExchange(&shownCount, 0, 0);
     if (count <= 0) return FALSE;
     for (LONG i = 0; i < count; i++)
@@ -959,7 +973,8 @@ static BOOL PollAllShownWindowsDestroyed(int* ownedPopupsOut)
     WindowPoll poll;
     poll.pid = GetCurrentProcessId();
     poll.ownedPopupCount = 0;
-    EnumWindows(InspectWindowCallback, (LPARAM)&poll);
+    if (!EnumWindows(InspectWindowCallback, (LPARAM)&poll))
+        InterlockedExchange(&incompleteWindowHistory, 1);
     InterlockedExchange(&ownedPopupsOpen, (LONG)poll.ownedPopupCount);
     if (ownedPopupsOut != NULL) *ownedPopupsOut = poll.ownedPopupCount;
     BOOL allDestroyed = AllShownWindowsDestroyed();
