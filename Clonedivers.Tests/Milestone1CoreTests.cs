@@ -1484,6 +1484,14 @@ internal static class Milestone1CoreTests
         var quotedEmptyUnindentedSecret = SquadReportClient.ScrubCredentials("\"Authorization\":\r\n\"token\": \"CanaryAfterUnindentedAuth\"");
         var quotedEmptyNextCode = SquadReportClient.ScrubCredentials("\"Authorization\":\r\n  \"code\": 401");
         var quotedEmptySameLineSecret = SquadReportClient.ScrubCredentials("\"Authorization\": \"token\": \"CanarySameLineAuth\"");
+        var quotedAssignLikeValues = SquadReportClient.ScrubCredentials("\"token\": abc=CanaryEqVal, \"password\": abc:CanaryColonVal");
+        var unquotedAuthContainers = SquadReportClient.ScrubCredentials("Authorization: [\"CanaryAuthArr\"]\nAuthorization: {\"v\":\"CanaryAuthObj\"}\nAuthorization: Bearer [\"CanaryBearerArr\"]\nAuthorization: Hawk [\"CanaryHawkArr\"]");
+        var semiUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;token=abc;code=CanarySemiSuffix", 500);
+        var commaUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=abc,code=CanaryCommaSuffix", 500);
+        var pathAdjUnquoted = SquadReportClient.ScrubCredentials("https://example.org/path,token=CanaryPathAdj");
+        var emptyBearerStack = SquadReportClient.ScrubSensitiveText("Authorization: Bearer\r\n  at Clonedivers.Program.EmptyBearerFrame()", 500);
+        var emptyHawkStack = SquadReportClient.ScrubSensitiveText("Authorization: Hawk\r\n  at Clonedivers.Program.EmptyHawkFrame()", 500);
+        var schemelessPaddedStack = SquadReportClient.ScrubSensitiveText("Authorization: CanaryRawPadded==\r\n  at Clonedivers.Program.SchemelessFrame()", 500);
         var foldedPaddedPw = SquadReportClient.ScrubCredentials("password =\r\n  CanaryPaddedPw==");
         var escapedSlashUrlSens = SquadReportClient.ScrubSensitiveText("{\"url\":\"https:\\/\\/user:CanaryEscUser@example.org\\/cb?code=CanaryEscQuery\", oops}", 500);
         var digestFoldDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest\r\n  username=\"alice\",\r\n  response=\"CanaryDigestFold==\"\r\n  at Clonedivers.Program.DigestFrame()\r\ncrash: survived_digest_fold", 500);
@@ -1497,6 +1505,14 @@ internal static class Milestone1CoreTests
               !quotedEmptyUnindentedSecret.Contains("CanaryAfterUnindentedAuth") &&
               quotedEmptyNextCode.Contains("\"code\": 401") &&
               !quotedEmptySameLineSecret.Contains("CanarySameLineAuth") &&
+              !quotedAssignLikeValues.Contains("CanaryEqVal") && !quotedAssignLikeValues.Contains("CanaryColonVal") &&
+              !unquotedAuthContainers.Contains("CanaryAuthArr") && !unquotedAuthContainers.Contains("CanaryAuthObj") &&
+              !unquotedAuthContainers.Contains("CanaryBearerArr") && !unquotedAuthContainers.Contains("CanaryHawkArr") &&
+              !semiUrlQuerySuffix.Contains("CanarySemiSuffix") && !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
+              !pathAdjUnquoted.Contains("CanaryPathAdj") &&
+              emptyBearerStack.Contains("at Clonedivers.Program.EmptyBearerFrame()") &&
+              emptyHawkStack.Contains("at Clonedivers.Program.EmptyHawkFrame()") &&
+              !schemelessPaddedStack.Contains("CanaryRawPadded") && schemelessPaddedStack.Contains("at Clonedivers.Program.SchemelessFrame()") &&
               !foldedPaddedPw.Contains("CanaryPaddedPw") &&
               !escapedSlashUrlSens.Contains("CanaryEscUser") && !escapedSlashUrlSens.Contains("CanaryEscQuery") &&
               !digestFoldDiag.Contains("CanaryDigestFold") && digestFoldDiag.Contains("at Clonedivers.Program.DigestFrame()") && digestFoldDiag.Contains("crash: survived_digest_fold") &&

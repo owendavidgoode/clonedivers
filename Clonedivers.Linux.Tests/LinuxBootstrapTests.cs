@@ -15,6 +15,7 @@ internal static class LinuxBootstrapTests
         var linuxUrlKeepLine = LinuxSupport.Redact("Redirect https://user:Canary42@[::1]/cb?state=a)b&code=Secret99");
         var linuxEscapedJsonUrl = LinuxSupport.Redact("{\"url\":\"https:\\/\\/user:CanaryJsonUser@example.org\\/cb?code=CanaryJsonUrl\",\"u2\":\"https://example.org/cb\\u003fcode=CanaryJsonU3f\"}");
         var linuxMalformedEscapedUrl = LinuxSupport.Redact("{\"url\":\"https:\\/\\/user:CanaryBadUser@example.org\\/cb\\u003fcode=CanaryBadUrl\", oops}");
+        var linuxSemiQuerySuffix = LinuxSupport.Redact("Redirect https://example.org/cb?x=1;token=abc;code=CanaryLinuxSemi");
         var swLinuxUrl = System.Diagnostics.Stopwatch.StartNew();
         var linuxManyUrls = LinuxSupport.Redact(
             string.Concat(Enumerable.Repeat("https://example.org/path,", 4000))
@@ -31,6 +32,7 @@ internal static class LinuxBootstrapTests
               !linuxEscapedJsonUrl.Contains("CanaryJsonUser") && !linuxEscapedJsonUrl.Contains("CanaryJsonUrl") && !linuxEscapedJsonUrl.Contains("CanaryJsonU3f") &&
               linuxEscapedJsonUrl.Contains("?[query omitted]") &&
               !linuxMalformedEscapedUrl.Contains("CanaryBadUser") && !linuxMalformedEscapedUrl.Contains("CanaryBadUrl") &&
+              !linuxSemiQuerySuffix.Contains("CanaryLinuxSemi") && linuxSemiQuerySuffix.Contains("?[query omitted]") &&
               !linuxManyUrls.Contains("Canary42") && swLinuxUrl.Elapsed.TotalMilliseconds < 200,
               "LinuxSupport.Redact redacts URL-adjacent credentials, multi-word sensitive lines, IPv6 userinfo, CRLF invitation lines, and punctuation-heavy @ text in linear time");
 
@@ -56,7 +58,7 @@ internal static class LinuxBootstrapTests
             File.WriteAllText(Path.Combine(reportSessionDir, "proton", "steam-553850.log"),
                 "password =\n  correct horse CanaryMultilinePlain\n" +
                 protonFoldedBlock +
-                "Authorization: Digest username=\"alice\",\r\n  response=\"CanaryMultilineDigest==\"\n  at Clonedivers.Program.DigestFrame()\ncrash: diag_after_digest\nAuthorization: Digest\r\ncrash: diag_after_empty_digest\n{\"url\":\"https:\\/\\/example.org\\/cb?code=CanaryProtonJsonUrl\"}\n\"Authorization\":\r\n  \"token\": \"CanaryAfterEmptyQuotedAuth\"\n{\n  \"access_token\":\n    \"CanaryMultilineJson\"\n}\nok\n");
+                "Authorization: Digest username=\"alice\",\r\n  response=\"CanaryMultilineDigest==\"\n  at Clonedivers.Program.DigestFrame()\ncrash: diag_after_digest\nAuthorization: Digest\r\ncrash: diag_after_empty_digest\nAuthorization: Bearer\r\n  at Clonedivers.Program.EmptyBearerProtonFrame()\nAuthorization: CanaryRawProton==\r\n  at Clonedivers.Program.RawProtonFrame()\nAuthorization: [\"CanaryProtonAuthArr\"]\n\"token\": abc=CanaryProtonEqVal\n{\"url\":\"https:\\/\\/example.org\\/cb?code=CanaryProtonJsonUrl\"}\n\"Authorization\":\r\n  \"token\": \"CanaryAfterEmptyQuotedAuth\"\n{\n  \"access_token\":\n    \"CanaryMultilineJson\"\n}\nok\n");
             var exportedZip = LinuxSupport.SaveReport(
                 reportGameDir,
                 new Settings(),
@@ -97,6 +99,11 @@ internal static class LinuxBootstrapTests
                   exportedProtonLog.Contains("at Clonedivers.Program.DigestFrame()") &&
                   exportedProtonLog.Contains("crash: diag_after_digest") &&
                   exportedProtonLog.Contains("crash: diag_after_empty_digest") &&
+                  exportedProtonLog.Contains("at Clonedivers.Program.EmptyBearerProtonFrame()") &&
+                  !exportedProtonLog.Contains("CanaryRawProton") &&
+                  exportedProtonLog.Contains("at Clonedivers.Program.RawProtonFrame()") &&
+                  !exportedProtonLog.Contains("CanaryProtonAuthArr") &&
+                  !exportedProtonLog.Contains("CanaryProtonEqVal") &&
                   !exportedProtonLog.Contains("CanaryProtonJsonUrl") &&
                   !exportedProtonLog.Contains("CanaryAfterEmptyQuotedAuth") &&
                   exportedProtonLog.Contains("\nok\n") &&
