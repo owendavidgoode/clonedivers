@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 namespace Clonedivers;
 
@@ -26,11 +27,26 @@ public sealed partial class HellForgeClient
         try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
         catch (IOException error) { throw new IOException("Another launcher is changing or recovering this appearance. Wait for it to finish before retrying.", error); }
     }
+    // Keep the writer's case-insensitive contract, but never infer a switch or
+    // setting from a missing property. Older snapshots may omit SteamUdp.
+    static readonly JsonSerializerOptions RecoveryJson = new(HellForgePack.Json)
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver().WithAddedModifier(info =>
+        {
+            if (info.Type != typeof(HellForgeStatus) && info.Type != typeof(HellForgeMod) &&
+                info.Type != typeof(HellForgeOption) && info.Type != typeof(PackBackupFile)) return;
+            foreach (var property in info.Properties)
+                if ((property.PropertyType == typeof(bool) && property.Name != nameof(HellForgeStatus.HasRun)) ||
+                    property.Name == nameof(PackBackupFile.Bytes))
+                    property.IsRequired = true;
+        })
+    };
+
     static T ParseRecovery<T>(string json) where T : class
     {
         try
         {
-            return JsonSerializer.Deserialize<T>(json, HellForgePack.Json)
+            return JsonSerializer.Deserialize<T>(json, RecoveryJson)
                 ?? throw new InvalidDataException("Empty appearance recovery record.");
         }
         catch (JsonException ex) { throw new InvalidDataException("Invalid appearance recovery record.", ex); }

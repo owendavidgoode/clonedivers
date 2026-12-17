@@ -7,6 +7,13 @@ internal static class LinuxBootstrapTests
 {
     static void TestSanitizerParity(Action<bool, string> check)
     {
+        const string supplementary = "\U0001F680\U00020000";
+        string customHome = "/srv/" + supplementary + "/SampleUser";
+        check(LinuxSupport.Redact(customHome + "/logs " + supplementary + "\t\r\n\uD800!\uDC00", customHome) ==
+            "$HOME/logs " + supplementary + "\t\r\n\uFFFD!\uFFFD",
+            "Linux masks supplementary HOME and preserves valid pairs, tabs and line breaks");
+        check(LinuxSupport.Redact("a\u0001\u009F\u200B" + supplementary + "/home/" + supplementary + "/logs", "/srv/none") ==
+            "a" + supplementary + "/home/[user]/logs", "Linux removes controls without damaging non-BMP text and profiles");
         check(LinuxSupport.Redact(@"C:\Users\FuzzUser\logs \\host\Users\FuzzUser\data /mnt/c/Users/FuzzUser/logs") ==
               @"C:\Users\[user]\logs \\host\Users\[user]\data /mnt/c/Users/[user]/logs",
               "Linux logs mask drive, UNC and WSL profile names without losing the remaining path");
@@ -844,7 +851,7 @@ internal static class LinuxBootstrapTests
         for (int i = 0; i < 96; i++)
             log.AppendLine($"capture-{i} {new string('x', bundleRandom.Next(40))} {probes[i % probes.Length]}");
         string status = Path.Combine(reportSessionDir, "status.txt");
-        File.WriteAllText(status, log + "capture-end", System.Text.Encoding.Unicode);
+        File.WriteAllText(status, log + "capture-end\U0001F680\U00020000", System.Text.Encoding.Unicode);
         LinuxSupport.Record("token=SampleVal", "76561198012345678", Path.Combine(root, "linux-report-cfg"));
         check(bundleTimer.ElapsedMilliseconds < 1500, $"Wave 23 bundle fixture 96 rows in {bundleTimer.Elapsed.TotalMilliseconds:F2} ms");
         foreach (var badJsonCase in new[]
@@ -886,7 +893,7 @@ internal static class LinuxBootstrapTests
                 privateBundle &= !content.Contains("SampleVal") && !content.Contains("SampleUser") &&
                     !content.Contains("12345678901234567") && !content.Contains("76561198012345678");
                 if (entry.FullName == "session/status.txt")
-                    retained = content.Contains("capture-end") && content.Contains("capture-2") && !content.Contains('\0');
+                    retained = content.Contains("capture-end\U0001F680\U00020000") && content.Contains("capture-2") && !content.Contains('\0');
             }
             check(privateBundle && retained && scan.ElapsedMilliseconds < 1500,
                 $"Wave 23 bundle fuzz validates every entry and UTF-16 capture in {scan.Elapsed.TotalMilliseconds:F2} ms");

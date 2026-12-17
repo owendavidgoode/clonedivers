@@ -3037,40 +3037,44 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    static string NormalizeControlChars(string value)
+    // Compact in place so log polling can reuse its pooled character buffer.
+    internal static int CleanControls(Span<char> text, bool normalizeLines = false)
     {
-        var sb = new StringBuilder(value.Length);
-        bool inControlRun = false;
-        for (int i = 0; i < value.Length; i++)
+        int used = 0;
+        for (int i = 0; i < text.Length; i++)
         {
-            char c = value[i];
-            if (c is '\r' or '\n')
+            char c = text[i];
+            if (c is '\r' or '\n' or '\t')
             {
-                if (c == '\r' && i + 1 < value.Length && value[i + 1] == '\n') i++;
-                sb.Append('\n');
-                inControlRun = false;
+                if (normalizeLines && c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+                text[used++] = normalizeLines ? (c == '\t' ? ' ' : '\n') : c;
             }
-            else if (char.IsControl(c) && !char.IsWhiteSpace(c)) continue;
-            else if (char.IsSurrogate(c) &&
-                !(char.IsHighSurrogate(c) ? i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]) :
-                  i > 0 && char.IsHighSurrogate(value[i - 1])))
-                sb.Append('\uFFFD');
-            else if (char.IsControl(c))
+            else if (char.IsSurrogate(c))
             {
-                if (!inControlRun)
+                if (i + 1 < text.Length && char.IsSurrogatePair(c, text[i + 1]))
                 {
-                    sb.Append(' ');
-                    inControlRun = true;
+                    char low = text[++i];
+                    if (Rune.GetUnicodeCategory(new Rune(c, low)) == UnicodeCategory.Format) continue;
+                    text[used++] = c;
+                    text[used++] = low;
                 }
+                else text[used++] = '\uFFFD';
             }
-            else
-            {
-                sb.Append(c);
-                inControlRun = false;
-            }
+            else if (!char.IsControl(c) && char.GetUnicodeCategory(c) != UnicodeCategory.Format)
+                text[used++] = c;
         }
-        return sb.ToString().Trim();
+        return used;
     }
+
+    internal static string CleanControls(string value, bool normalizeLines = false)
+    {
+        if (!value.AsSpan().ContainsAnyExceptInRange(' ', '~')) return value;
+        var buffer = value.ToCharArray();
+        int length = CleanControls(buffer.AsSpan(), normalizeLines);
+        return new string(buffer, 0, length);
+    }
+
+    static string NormalizeControlChars(string value) => CleanControls(value, normalizeLines: true).Trim();
 
     static string FlattenNewlines(string s, List<JsonSpan> jsonSpans)
     {

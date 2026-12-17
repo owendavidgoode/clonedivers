@@ -72,6 +72,7 @@ internal static class ModeRollbackTests
                         "rollback cannot report restored when relay settings acknowledgement did not apply");
                     commands.IgnoreRestoreSteamUdp = false;
                     var recoveryClient = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { } };
+                    await MissingSettings(recoveryClient, commands, check);
                     await recoveryClient.RecoverInterruptedPackAsync();
                     using (var recovered = JsonDocument.Parse(await File.ReadAllTextAsync(client.PackIntentPath)))
                         check(!commands.SteamUdp && recovered.RootElement.GetProperty("State").GetString() == "restored",
@@ -226,6 +227,38 @@ internal static class ModeRollbackTests
             "changed installed bytes invalidate the per-pack cache before any switches");
     }
 
+    static async Task MissingSettings(HellForgeClient client, Commands commands, Action<bool, string> check)
+    {
+        var originalIntent = await File.ReadAllBytesAsync(client.PackIntentPath);
+        var intent = System.Text.Json.Nodes.JsonNode.Parse(originalIntent)!;
+        var path = Path.Combine(intent["Backup"]!.GetValue<string>(), "before.json");
+        var original = await File.ReadAllBytesAsync(path);
+        var writes = commands.Writes;
+        try
+        {
+            foreach (var name in new[] { "Running", "Multiplayer", "LocalBackend", "GameCopyReady", "RunnerReady", "Enabled" })
+            {
+                var partial = System.Text.Json.Nodes.JsonNode.Parse(original)!;
+                var owner = name == "Enabled" ? partial["mods"]!["Mods"]![0]! : partial["status"]!;
+                if (!owner.AsObject().Remove(name)) throw new InvalidDataException("Snapshot fixture is missing " + name);
+                await File.WriteAllTextAsync(path, partial.ToJsonString());
+                intent["BeforeSha256"] = await HellForgePack.HashAsync(path, default);
+                var pending = intent.ToJsonString();
+                await File.WriteAllTextAsync(client.PackIntentPath, pending);
+                bool rejected = false;
+                try { await client.RecoverInterruptedPackAsync(); }
+                catch (InvalidDataException) { rejected = true; }
+                check(rejected && commands.Writes == writes && await File.ReadAllTextAsync(client.PackIntentPath) == pending,
+                    $"Recovery refuses missing {name} before any write, even with a matching snapshot digest");
+            }
+        }
+        finally
+        {
+            await File.WriteAllBytesAsync(path, original);
+            await File.WriteAllBytesAsync(client.PackIntentPath, originalIntent);
+        }
+    }
+
     static async Task InvalidSnapshots(string root, Action<bool, string> check)
     {
         var commands = new Commands(root, "clonedivers");
@@ -241,7 +274,8 @@ internal static class ModeRollbackTests
         }
         foreach (var data in new[] { "", "{", "null", "{}", """{"Status":null,"Files":[null]}""",
             JsonSerializer.Serialize(new {
-                Status = new { Root = root, Build = HellForgePack.SupportedBuild },
+                Status = new { Root = root, Build = HellForgePack.SupportedBuild, GameCopyReady = true,
+                    RunnerReady = true, Running = false, Multiplayer = false, LocalBackend = false },
                 Mods = new { Mods = commands.Mods, Problems = Array.Empty<string>() },
                 Files = new[] { new { Relative = "bad:stream", Bytes = 1, Sha256 = new string('a', 64) } }
             }) })

@@ -104,7 +104,7 @@ public static class Diagnostics
         return b.ToString();
     }
 
-    static string? VersionToken(string? value) => value is not null && !SquadReportClient.SupportIdRegex.IsMatch(value) && Regex.IsMatch(value, @"\A[0-9][0-9A-Za-z._-]{0,63}\z", RegexOptions.CultureInvariant) ? value : null;
+    internal static string? VersionToken(string? value) => value is not null && !SquadReportClient.SupportIdRegex.IsMatch(value) && Regex.IsMatch(value, @"\A[0-9][0-9A-Za-z._-]{0,63}\z", RegexOptions.CultureInvariant) ? value : null;
     static string ProfileToken(string? value) => value?.ToLowerInvariant() switch
     {
         "full" => "Full", "skinny" => "Lighter", "lighter" => "Lighter", "reduced" => "Reduced",

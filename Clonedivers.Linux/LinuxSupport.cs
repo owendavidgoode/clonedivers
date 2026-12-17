@@ -15,7 +15,6 @@ public static class LinuxSupport
         @"authorization|bearer[^\S\r\n]|password|steamloginsecure|sessionid|access[_-]?token|refresh[_-]?token|\btoken\b|api[_-]?key|invitation",
         RegexOptions.IgnoreCase | FastRegex);
     static readonly Regex EmailRegex = new(@"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", RegexOptions.IgnoreCase | FastRegex);
-    static readonly Regex ControlCharRegex = new(@"[\p{C}-[\r\n\t]]", FastRegex);
 
     public static string Redact(string value, string? home = null) =>
         RedactCore(value, home, omitSensitiveLines: true);
@@ -23,8 +22,9 @@ public static class LinuxSupport
     static string RedactCore(string value, string? home, bool omitSensitiveLines, bool decodedString = false)
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        value = ControlCharRegex.Replace(value, "");
-        if (!string.IsNullOrEmpty(home)) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
+        value = SquadReportClient.CleanControls(value);
+        home = SquadReportClient.CleanControls(home);
+        if (home.Length > 0) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
         value = SquadReportClient.ScrubCredentials(value, decodedString);
         if (omitSensitiveLines)
             value = OmitSensitiveLines(value);
@@ -114,7 +114,9 @@ public static class LinuxSupport
             var directory = configDirectory ?? PlatformPaths.ConfigDirectory;
             var path = FileSafety.Child(directory, "linux-history.json");
             var safe = Redact(detail);
-            var history = ReadHistory(directory).Append(new Observation(DateTimeOffset.UtcNow, Redact(kind), safe[..Math.Min(safe.Length, 2000)])).TakeLast(40).ToArray();
+            int end = Math.Min(safe.Length, 2000);
+            if (end > 0 && char.IsHighSurrogate(safe[end - 1])) end--;
+            var history = ReadHistory(directory).Append(new Observation(DateTimeOffset.UtcNow, Redact(kind), safe[..end])).TakeLast(40).ToArray();
             Directory.CreateDirectory(directory);
             WritePrivate(path, JsonSerializer.Serialize(history, Json));
         }

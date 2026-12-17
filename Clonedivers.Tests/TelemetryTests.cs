@@ -12,6 +12,7 @@ static class TelemetryTests
         check(TelemetryStore.ParseFrame(new[]{"CPUFrameTime"},"1,2").Count==0,"malformed frame rows are rejected");
         var folder=Path.Combine(root,"telemetry");
         var chunk=new TelemetryStore.Chunk(1,new('a',32),new('b',32),new('c',32),"Tester",new[]{new TelemetryStore.Row("event",DateTimeOffset.UtcNow,new(){["event"]="game-exit-observed"})});
+        TestFieldBoundaries(chunk, folder, check);
         var path=TelemetryStore.Save(chunk,folder);
         using(var doc=JsonDocument.Parse(File.ReadAllText(path)))check(doc.RootElement.GetProperty("records")[0].GetProperty("kind").GetString()=="event","queued telemetry matches receiver schema");
         TelemetryStore.Save(chunk,folder);check(Directory.GetFiles(folder,"*.json").Length==1,"retrying a queued chunk keeps its stable ID");
@@ -49,5 +50,37 @@ static class TelemetryTests
             File.ReadAllText(path) == stored && badPaths.All(f => !File.Exists(f) && File.Exists(Path.ChangeExtension(f, "invalid"))),
             "Only malformed chunks quarantined, BOM-prefixed foreign chunk preserved without upload");
         check(queueTimer.ElapsedMilliseconds < 1500, $"Wave 23 queue fuzz 26 cases in {queueTimer.Elapsed.TotalMilliseconds:F2} ms");
+    }
+
+    static void TestFieldBoundaries(TelemetryStore.Chunk template, string folder, Action<bool, string> check)
+    {
+        const string suffix = " SampleApiKey=x";
+        var input = new string('x', 1024 - suffix.Length) + suffix;
+        var expanded = SquadReportClient.ScrubSensitiveText(input, int.MaxValue);
+        check(input.Length == 1024 && expanded.Length > 1024 && expanded.EndsWith("[redacted-credential]"),
+            "Telemetry fixture expands across the collector field boundary");
+        var chunk = template with { Records = [new("context", DateTimeOffset.UnixEpoch, new() {
+            ["expanded"] = input, ["split"] = new string('y', 1023) + "\U0001F680",
+            ["fits"] = new string('z', 1022) + "\U00020000", ["longId"] = 99999999999999999L,
+            ["unsigned"] = 99999999999999999UL, ["decimalId"] = 99999999999999999.0m,
+            ["lower"] = 10000000000000000m, ["below"] = 9999999999999999L,
+            ["above"] = 100000000000000000UL, ["fraction"] = 12345678901234567.5m
+        })] };
+        var queued = JsonSerializer.Deserialize<TelemetryStore.Chunk>(
+            JsonSerializer.Serialize(chunk, TelemetryStore.Json), TelemetryStore.Json)!;
+        foreach (var (sample, label) in new[] { (chunk, "native"), (queued, "queued JSON") })
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(TelemetryStore.Save(sample, folder)));
+            var fields = doc.RootElement.GetProperty("records")[0].GetProperty("fields");
+            check(fields.GetProperty("expanded").GetString() == new string('x', 1024 - suffix.Length) + " " &&
+                fields.GetProperty("split").GetString() == new string('y', 1023) &&
+                fields.GetProperty("fits").GetString() == new string('z', 1022) + "\U00020000",
+                $"Telemetry {label} masks before truncation without partial markers or surrogate pairs");
+            check(new[] { "longId", "unsigned", "decimalId", "lower" }.All(k => fields.GetProperty(k).ValueKind == JsonValueKind.Null) &&
+                fields.GetProperty("below").GetInt64() == 9999999999999999L &&
+                fields.GetProperty("above").GetUInt64() == 100000000000000000UL &&
+                fields.GetProperty("fraction").GetDecimal() == 12345678901234567.5m,
+                $"Telemetry {label} handles exact 17-digit boundaries and preserves fractional measurements");
+        }
     }
 }

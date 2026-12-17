@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace Clonedivers;
 
@@ -17,8 +16,7 @@ public static class SessionLog
         "launcher-opened", "launcher-closed", "previous-monitor-interrupted", "launch-requested", "steam-handoff-failed",
         "game-observed-running", "game-exit-observed", "launch-not-observed", "process-check-unavailable"
     };
-    static string? Version(string? value) => value is not null && !SquadReportClient.SupportIdRegex.IsMatch(value) && Regex.IsMatch(value, @"\A[0-9][0-9A-Za-z._-]{0,63}\z") ? value : null;
-    static Context Safe(Context? c) => new(Version(c?.Pack), Version(c?.GameBuild),
+    static Context Safe(Context? c) => new(Diagnostics.VersionToken(c?.Pack), Diagnostics.VersionToken(c?.GameBuild),
         c?.Profile is "full" or "lighter" or "reduced1024" or "reduced512" or "potato256" ? c.Profile : null,
         Enum.GetValues<LauncherMode>().Any(m => LauncherModes.Name(m) == c?.Mode) ? c!.Mode : null, c?.Delta, c?.Droids, c?.AimPoints);
     static Entry Clean(Entry e) => e with { Selection = Safe(e.Selection), Seconds = e.Seconds is double s && double.IsFinite(s) && s >= 0 && s <= 31536000 ? Math.Round(s, 1) : null };

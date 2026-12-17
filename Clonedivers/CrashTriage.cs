@@ -90,11 +90,9 @@ public static class CrashTriage
                 int newline = chars.AsSpan(0, n).IndexOfAny('\r', '\n');
                 first = newline < 0 ? n : newline + 1;
             }
-            int used = 0;
-            for (int i = first; i < n; i++)
-                if (!char.IsControl(chars[i]) || chars[i] is '\r' or '\n' or '\t')
-                    chars[used++] = chars[i];
-            return consume(chars.AsSpan(0, used));
+            var tail = chars.AsSpan(first, n - first);
+            int used = SquadReportClient.CleanControls(tail);
+            return consume(tail[..used]);
         }
         finally
         {

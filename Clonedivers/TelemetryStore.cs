@@ -27,12 +27,24 @@ public static class TelemetryStore
     public const long MaxQueueBytes = 512L * 1024 * 1024;
     public static bool ValidEndpoint(string text) => Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "" && uri.AbsolutePath == "/";
     internal static bool ValidId(string? id) => id is { Length: 32 } && Regex.IsMatch(id, "^[a-f0-9]{32}$");
-    public static string SafeText(string? text, int limit = 1024) => SquadReportClient.ScrubDiagnosticText(text, limit);
+    public static string SafeText(string? text, int limit = 1024)
+    {
+        if (limit <= 0) return "";
+        var safe = SquadReportClient.ScrubDiagnosticText(text, int.MaxValue);
+        if (safe.Length <= limit) return safe;
+        // Keep a replacement whole, or omit it entirely when it straddles the collector limit.
+        int marker = safe.LastIndexOf('[', limit - 1);
+        if (marker >= 0 && safe.AsSpan(marker).StartsWith("[redacted", StringComparison.OrdinalIgnoreCase) &&
+            safe.IndexOf(']', marker) >= limit) limit = marker;
+        if (limit > 0 && char.IsHighSurrogate(safe[limit - 1])) limit--;
+        return safe[..limit];
+    }
+
+    static bool IsIdentifier(decimal value) =>
+        value is >= 10_000_000_000_000_000m and < 100_000_000_000_000_000m && decimal.IsInteger(value);
 
     // Rebuild queued data from the same scalar-only schema used by the recorder.
     // Device/session/chunk identifiers are protocol fields, never free-form log text.
-    static bool IsIdentifier(double value) => value is >= 1e16 and < 1e17 && Math.Truncate(value) == value;
-
     static byte[] Encode(Chunk chunk)
     {
         if (chunk.Version != 1 || !ValidId(chunk.ChunkId) || !ValidId(chunk.DeviceId) || !ValidId(chunk.SessionId) ||
@@ -54,16 +66,19 @@ public static class TelemetryStore
                     value = el.ValueKind switch
                     {
                         JsonValueKind.String => el.GetString(),
-                        JsonValueKind.Number when el.TryGetDouble(out var n) && IsIdentifier(n) => null,
+                        JsonValueKind.Number when el.TryGetDecimal(out var n) && IsIdentifier(n) => null,
                         JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null => el,
                         _ => throw new InvalidDataException("Invalid telemetry field.")
                     };
                 fields[key] = value switch
                 {
-                    string s => SafeText(s, MaxChunkBytes),
+                    string s when s.Length >= MaxChunkBytes => throw new InvalidDataException("Telemetry chunk exceeded its bound."),
+                    string s => SafeText(s),
                     long l when IsIdentifier(l) => null,
                     ulong u when IsIdentifier(u) => null,
-                    double d when IsIdentifier(d) => null,
+                    decimal m when IsIdentifier(m) => null,
+                    double d when d is >= 1e16 and < 1e17 => null,
+                    float f when f is >= 1e16f and < 1e17f => null,
                     null or JsonElement or bool or byte or int or uint or long or ulong or float or double or decimal => value,
                     _ => throw new InvalidDataException("Invalid telemetry field.")
                 };

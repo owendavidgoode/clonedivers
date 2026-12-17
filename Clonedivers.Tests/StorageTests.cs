@@ -29,6 +29,19 @@ internal static class StorageTests
         var timer = Stopwatch.StartNew();
         File.WriteAllText(path, good, Encoding.UTF8);
         check(ManifestStore.Load(path)?.Pack?.Files.Single().Name == leaf, "BOM-prefixed manifest retains valid metadata");
+        string Sized(long first) => JsonSerializer.Serialize(new { format = 2, pack = new {
+            files = new[] { first, 1L }.Select((size, i) => new { name = $"9ba626afa44a3aa3.patch_{i}",
+                size, sha256 = new string('a', 64), url = "https://example.invalid/pack" })
+        } });
+        var overflow = Sized(long.MaxValue);
+        File.WriteAllText(path, overflow);
+        check(ManifestStore.Load(path) == null, "Cache rejects cumulative pack size above Int64.MaxValue");
+        ManifestStore.Save(path, Manifest.Parse(Sized(long.MaxValue - 1)));
+        bool overflowRejected = false;
+        try { ManifestStore.Save(path, Manifest.Parse(overflow)); }
+        catch (InvalidDataException) { overflowRejected = true; }
+        check(overflowRejected && ManifestStore.Load(path)?.Pack?.TotalSize == long.MaxValue,
+            "An overflowing save preserves the previous exact Int64.MaxValue cache");
         File.WriteAllText(path, """[{"Event":"verified","Pack":"76561198012345678","Profile":"full"}]""", Encoding.UTF8);
         check(SupportHistory.Read(path).Single().Pack == null, "History masks account numbers even in version labels");
         string[] malformed = ["", "null", "[]", """{"pack":{"files":[null]}}""", """{"pack":{"files":null}}""",

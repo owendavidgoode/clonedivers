@@ -26,7 +26,16 @@ public static class ManifestStore
 
     public static void ValidateForUse(Manifest manifest)
     {
-        if (manifest.Pack is not { IsPublished: true, IsPerFile: true })
+        if (manifest.Pack?.Files is not { Count: > 0 } files)
+            throw new InvalidDataException("Pack information is incomplete. Using previously saved information if available.");
+        long total = 0;
+        foreach (var file in files)
+        {
+            if (file == null || file.Size < 0 || file.Size > long.MaxValue - total)
+                throw new InvalidDataException("Invalid total pack size.");
+            total += file.Size;
+        }
+        if (!manifest.Pack.IsPublished || !manifest.Pack.IsPerFile)
             throw new InvalidDataException("Pack information is incomplete. Using previously saved information if available.");
     }
 
@@ -46,7 +55,8 @@ public static class ManifestStore
             FileSafety.RejectLink(path);
             if (!File.Exists(path) || new FileInfo(path).Length > 16 * 1024 * 1024) return null;
             var manifest = Manifest.Parse(File.ReadAllText(path));
-            return manifest.Pack is { IsPublished: true, IsPerFile: true } ? manifest : null;
+            ValidateForUse(manifest);
+            return manifest;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or JsonException or ArgumentException)
         { return null; }
@@ -54,9 +64,10 @@ public static class ManifestStore
 
     public static void Save(string path, Manifest manifest)
     {
+        // Serialization itself evaluates the computed TotalSize property.
+        ValidateForUse(manifest);
         var json = JsonSerializer.Serialize(manifest);
-        var checkedManifest = Manifest.Parse(json);
-        ValidateForUse(checkedManifest);
+        Manifest.Parse(json);
         FileSafety.RejectLink(path); FileSafety.RejectLink(path + ".tmp");
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         FileSafety.RejectLink(directory);

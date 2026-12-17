@@ -441,12 +441,17 @@ internal static class Milestone1CoreTests
         var random = new Random(23001);
         Encoding[] formats = [new UTF8Encoding(true), Encoding.Unicode, Encoding.BigEndianUnicode,
             new UnicodeEncoding(false, false), new UTF8Encoding(false)];
+        const string nonBmp = "\U0001F680\U00020000";
+        check(CrashTriage.SanitizeLogLine("ok " + nonBmp + "\u200B\u009F\uD800! C:\\Users\\" + nonBmp + "\\logs") ==
+            "ok " + nonBmp + "\uFFFD! C:\\Users\\<user>\\logs", "Windows preserves supplementary text and masks non-BMP profiles");
+        check(SquadReportClient.ScrubSensitiveText("to\u200Bken=SampleVal " + nonBmp) == "[redacted-credential] " + nonBmp,
+            "Format controls cannot hide a credential or strip adjacent supplementary text");
         var timer = System.Diagnostics.Stopwatch.StartNew();
         for (int i = 0; i < 40; i++)
         {
             var encoding = formats[i % formats.Length];
             // Move the byte cut through an emoji and its adjacent code units.
-            var row = "worker cr\0as\u0002h: [Crash] \U0001F680 token=SampleVal C:\\Users\\SampleUser\\logs 12345678901234567";
+            var row = "worker cr\0as\u0002h: [Crash] \U0001F680\u200B\U00020000 token=SampleVal C:\\Users\\SampleUser\U00020000\\logs 12345678901234567";
             var padding = i < 5 ? 0 : (CrashTriage.MaxLogTailBytes - encoding.GetByteCount("\n" + row)) /
                 encoding.GetByteCount("x") - random.Next(4);
             var text = i < 5 ? row : new string('x', 32) + "\U0001F680" + new string('a', padding) + "\n" + row;
@@ -459,8 +464,8 @@ internal static class Milestone1CoreTests
             var logs = CrashTriage.ReadBoundedModloaderTail(session);
             var engines = CrashTriage.ReadBoundedEngineLogTail(session);
             check(evidence.Assisted == (i % 2 == 0) && evidence.Fault == (i % 2 != 0) &&
-                engines.Count == 1 && engines[0].Contains("crash: [Crash] \U0001F680") &&
-                logs.Count == 1 && logs[0].Contains("crash: [Crash] \U0001F680") &&
+                engines.Count == 1 && engines[0].Contains("crash: [Crash] " + nonBmp) &&
+                logs.Count == 1 && logs[0].Contains("crash: [Crash] " + nonBmp) &&
                 !logs[0].Contains("Sample") && !logs[0].Contains("12345678901234567"),
                 $"Encoded modloader, engine and PID-bound exit evidence {i}");
         }

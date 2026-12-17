@@ -260,12 +260,7 @@ public static class PackArtifactEngine
             },
             async (item, token) =>
             {
-                if (item.File.Size == 0)
-                {
-                    if (!string.Equals(PackFile.EmptySha, item.File.Sha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException($"Pack file changed: {item.File.Name}. Prepare the pack again.");
-                    return;
-                }
+                if (item.File.Size == 0) return;
 
                 long prevFileBytes = 0;
                 var progress = bytes == null && payloadRead == null
