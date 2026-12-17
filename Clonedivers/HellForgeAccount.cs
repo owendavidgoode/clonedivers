@@ -408,15 +408,27 @@ public sealed class HellForgeAccount
         return JsonDocument.Parse(reader.ReadToEnd());
     }
 
+    // JsonDocument can accept an unpaired surrogate escape and throw only when
+    // the identity or a payload hash is decoded.
+    static bool IsSealDecodingError(Exception e) =>
+        e is InvalidOperationException or DecoderFallbackException or FormatException;
+
     static (ulong Id, DateTimeOffset Utc) SealIdentity(JsonElement seal)
     {
-        if (seal.ValueKind != JsonValueKind.Object ||
-            !seal.TryGetProperty("steamAccount", out var owner) || owner.ValueKind != JsonValueKind.String ||
-            !ulong.TryParse(owner.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id == 0 ||
-            !seal.TryGetProperty("capturedUtc", out var captured) || captured.ValueKind != JsonValueKind.String ||
-            !captured.TryGetDateTimeOffset(out var utc) || utc == default)
-            throw new InvalidDataException("The verified account capture has incomplete identity metadata. Sync again.");
-        return (id, utc);
+        try
+        {
+            if (seal.ValueKind != JsonValueKind.Object ||
+                !seal.TryGetProperty("steamAccount", out var owner) || owner.ValueKind != JsonValueKind.String ||
+                !ulong.TryParse(owner.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id == 0 ||
+                !seal.TryGetProperty("capturedUtc", out var captured) || captured.ValueKind != JsonValueKind.String ||
+                !captured.TryGetDateTimeOffset(out var utc) || utc == default)
+                throw new InvalidDataException("The verified account capture has incomplete identity metadata. Sync again.");
+            return (id, utc);
+        }
+        catch (Exception e) when (IsSealDecodingError(e))
+        {
+            throw new InvalidDataException("The account seal contains invalid identity data. Sync again.", e);
+        }
     }
 
     async Task<VerifiedCapture?> InspectAsync(CancellationToken ct, Stage? import = null)
@@ -713,7 +725,8 @@ public sealed class HellForgeAccount
                        (!inventory || payload.RootElement.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array);
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException ||
+                                  IsSealDecodingError(e))
         {
             return false;
         }

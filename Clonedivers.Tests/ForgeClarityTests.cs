@@ -595,6 +595,14 @@ static class ForgeClarityTests
         }
     }
 
+    static void WriteUnpairedSurrogate(string seal, string field)
+    {
+        var fields = JsonNode.Parse(File.ReadAllText(seal))!;
+        fields[field] = "invalid-escape";
+        // Write the literal JSON escape after serialization so it isn't sanitized.
+        File.WriteAllText(seal, fields.ToJsonString().Replace("invalid-escape", @"\uD800"));
+    }
+
     static async Task LocalCaptureUsabilityTests(string area, Action<bool, string> check)
     {
         var root = CreateForgeRoot(Path.Combine(area, "local-capture-check"));
@@ -618,7 +626,18 @@ static class ForgeClarityTests
             fields.Remove(field);
             File.WriteAllText(seal, fields.ToJsonString());
             await Check(true, "rejects a seal without " + field);
+            SeedWarbondFixture(root, false);
+            WriteUnpairedSurrogate(seal, field);
+            await Check(true, "rejects an unpaired surrogate in " + field);
         }
+        SeedWarbondFixture(root, false);
+        WriteUnpairedSurrogate(seal, "steamAccount");
+        var account = new HellForgeAccount(root, (_, _) =>
+            Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
+        bool rejected = false;
+        try { await account.ReadAsync(); }
+        catch (InvalidDataException) { rejected = true; }
+        check(rejected, "an unpaired surrogate in the Steam identity is reported as corrupt account data");
         foreach (var (name, text, hashField) in new[]
         {
             ("snapshot.json", """{"progression":false}""", ""),
@@ -648,8 +667,9 @@ static class ForgeClarityTests
         HellForgeWarbonds.AnyProcessNamed = _ => false;
         foreach (var classic in new[] { false, true })
         foreach (var poll in new[] { false, true })
+        foreach (var damage in new[] { "truncated JSON", "unpaired surrogate" })
         {
-            var label = (classic ? "Classic" : "Modern") + (poll ? " poll" : " retry click");
+            var label = (classic ? "Classic" : "Modern") + (poll ? " poll " : " retry click ") + damage;
             var root = CreateForgeRoot(Path.Combine(area, label));
             SeedWarbondFixture(root, createReceipt: false);
             Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
@@ -693,7 +713,9 @@ static class ForgeClarityTests
             check(Button() == "RETRY IMPORT" && previews == before + 1 && imports == 1,
                 label + " preserves retry after a transient preview timeout without another preview");
             timeout = false;
-            File.WriteAllText(Path.Combine(root, "account-snapshot", "default", "seal.json"), "{");
+            var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
+            if (damage == "truncated JSON") File.WriteAllText(seal, "{");
+            else WriteUnpairedSurrogate(seal, "steamAccount");
             await Review();
             check(Button() == "SYNC HD2 ACCOUNT" && imports == 1 && captures == 0 && managers == 0 && commands.PlayCalls == 0,
                 label + " requires an explicit fresh sync for a corrupt seal");
