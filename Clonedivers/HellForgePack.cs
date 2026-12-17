@@ -47,7 +47,7 @@ public static class HellForgePack
         if (!mod.Id.StartsWith("pack.", StringComparison.OrdinalIgnoreCase)) return false;
         if (mod.Id.StartsWith("pack.ef3458f5-f409-4f24-8933-", StringComparison.OrdinalIgnoreCase) ||
             mod.Id.StartsWith("pack.b7b312b3-d764-4c7e-a287-", StringComparison.OrdinalIgnoreCase) ||
-            mod.Id.StartsWith("pack.e9f12495-c8e7-49f8-89d3-", StringComparison.OrdinalIgnoreCase))
+            mod.Id.StartsWith("pack.e9f12495-", StringComparison.OrdinalIgnoreCase))
             return true;
         var trimmed = mod.Name?.TrimStart() ?? "";
         return trimmed.StartsWith("Clonedivers", StringComparison.OrdinalIgnoreCase) ||

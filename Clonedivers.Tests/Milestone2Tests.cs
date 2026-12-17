@@ -592,9 +592,13 @@ internal static class Milestone2Tests
                 (HellForgePreset.EmpireTieSwitch, "0.4.6") => "0.4.7",
                 (HellForgePreset.CleanExit, "0.3.2") => "0.3.3",
                 (HellForgePreset.EmpireAtstWriter, "0.2.11") => "0.2.12",
+                (HellForgePreset.EmpireCameraPullback, "0.1.11") => "0.1.12",
+                (HellForgePreset.TitanfallWalkerHud, "0.1.11") => "0.1.12",
                 (HellForgePreset.StarWarsLocalization, "0.2.20") => "0.2.21",
+                (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.15") => "1.5.2-clonedivers.16",
                 (HellForgePreset.FasterCorpseCleanup, "1.0.6-clonedivers.18") => "1.0.6-clonedivers.19",
                 (HellForgePreset.ChaosInvasions, "0.5.93") => "0.5.94",
+                (HellForgePreset.DoubledStratagems, "0.1.4") => "0.1.5",
                 ("local.heavy-seaf-presence", "1.2.0-clonedivers.39") => "1.2.0-clonedivers.40",
                 _ => art.Version
             };
@@ -727,11 +731,26 @@ internal static class Milestone2Tests
             Path.Combine(dir, "mods", "bingus"),
             []);
 
+        var repackedShortClone = new HellForgeMod(
+            "pack.e9f12495-repacked",
+            "Repacked Visuals",
+            true,
+            Path.Combine(dir, "mods", "repacked-clone"),
+            []);
+        var nonMatchingShortPrefix = new HellForgeMod(
+            "pack.e9f12494-c8e7-49f8-89d3-53538a9e9938",
+            "Repacked Visuals",
+            true,
+            Path.Combine(dir, "mods", "other-pack"),
+            []);
+
         check(HellForgePack.IsStarWarsOverhaulMod(strayDemo) &&
               HellForgePack.IsStarWarsOverhaulMod(customNamedClone) &&
               HellForgePack.IsStarWarsOverhaulMod(officialClones) &&
+              HellForgePack.IsStarWarsOverhaulMod(repackedShortClone) &&
+              !HellForgePack.IsStarWarsOverhaulMod(nonMatchingShortPrefix) &&
               !HellForgePack.IsStarWarsOverhaulMod(unrelatedGameplayPack),
-              "HellForgePack.IsStarWarsOverhaulMod catches official, stray GUID-family, and Clonedivers/EmpireDivers-named overhaul packs without touching gameplay packs (#66)");
+              "HellForgePack.IsStarWarsOverhaulMod catches official, stray GUID-family (including pack.e9f12495-* matching native host options), and Clonedivers/EmpireDivers-named overhaul packs without touching gameplay packs (#66)");
 
         var clonesSel = HellForgePack.PinnedSelection("clonedivers", "full");
         var overlappingCatalog = new HellForgeMods([officialClones, strayDemo, unrelatedGameplayPack], [], null);
@@ -744,8 +763,12 @@ internal static class Milestone2Tests
         try { HellForgeClient.RequireRegular(new HellForgeMods([strayDemo, unrelatedGameplayPack], [], null)); }
         catch (InvalidDataException) { rejectedRegularStray = true; }
 
-        check(rejectedSelectedOverlap && rejectedRegularStray,
-              "RequireSelected and RequireRegular reject launching when a stray demo EmpireDivers/Clonedivers overhaul pack remains enabled (#66)");
+        bool rejectedRegularRepackedShortClone = false;
+        try { HellForgeClient.RequireRegular(new HellForgeMods([repackedShortClone, unrelatedGameplayPack], [], null)); }
+        catch (InvalidDataException) { rejectedRegularRepackedShortClone = true; }
+
+        check(rejectedSelectedOverlap && rejectedRegularStray && rejectedRegularRepackedShortClone,
+              "RequireSelected and RequireRegular reject launching when a stray demo or repacked pack.e9f12495-* overhaul pack remains enabled (#66)");
 
         // A lost mode switch can leave just a client-side companion, with no overhaul pack.
         var independent = new HellForgeMod(HellForgePreset.CleanExit, "Clean Exit", true, dir, ["code"]);

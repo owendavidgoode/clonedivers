@@ -140,10 +140,10 @@ internal static class GameplayInstallTests
                 "Empire per-attack TIE switch declares 0.4.7, gameplay false and per-player co-op scope");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.DoubledStratagems.json")!)
         using (var manifest = JsonDocument.Parse(stream))
-            check(manifest.RootElement.GetProperty("id").GetString() == doubled.Id && manifest.RootElement.GetProperty("version").GetString() == doubled.Version &&
+            check(manifest.RootElement.GetProperty("id").GetString() == doubled.Id && manifest.RootElement.GetProperty("version").GetString() == "0.1.5" && doubled.Version == "0.1.4" &&
                 manifest.RootElement.GetProperty("gameplay").GetBoolean() &&
                 manifest.RootElement.GetProperty("code").GetProperty("sdk").GetInt32() == 20,
-                "Doubled Stratagems declares 0.1.3, gameplay true and SDK 20");
+                "Doubled Stratagems source 0.1.5 targets the r25 (0.1.4) upgrade, gameplay true and SDK 20");
         using (var r8Stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Forge.Gameplay.json")!)
         {
             var r8Catalog = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(r8Stream, HellForgePack.Json)!;

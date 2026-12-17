@@ -302,6 +302,44 @@ class RoutingCases(unittest.TestCase):
             self.assertFalse(result["passed"])
             self.assertEqual(result["counts"]["unresolvedPlays"], 1)
 
+    def test_deep_route_traversal_scales_linearly_and_collects_unresolved(self):
+        import time
+
+        def make_deep_graph(depth):
+            kinds = {1: 4, 2: 3, 3: 3}
+            payloads = {1: b"ev", 2: b"play_media", 3: b"play_opaque", 999999: b"music"}
+            children_of = {}
+            for i in range(10, 10 + depth):
+                kinds[i] = 7
+                children_of[i] = [i + 1]
+            leaf = 10 + depth
+            kinds[leaf] = 2
+            kinds[999999] = 12
+            return {
+                "events": {1: [2, 3]},
+                "play_actions": {2: 10, 3: 999999},
+                "kinds": kinds,
+                "payloads": payloads,
+                "sounds_by_oid": {leaf: {"plugin": 1}},
+                "children_of": children_of,
+            }
+
+        g4 = make_deep_graph(4000)
+        g16 = make_deep_graph(16000)
+        t0 = time.perf_counter()
+        paths4, unres4 = V.event_routes(g4, 1)
+        dt4 = (time.perf_counter() - t0) * 1000.0
+        t1 = time.perf_counter()
+        paths16, unres16 = V.event_routes(g16, 1)
+        dt16 = (time.perf_counter() - t1) * 1000.0
+        self.assertEqual(set(paths4.keys()), {4010})
+        self.assertEqual(len(next(iter(paths4[4010]))[1]), 4001)
+        self.assertEqual(set(unres4.keys()), {3})
+        self.assertEqual(set(paths16.keys()), {16010})
+        self.assertEqual(len(next(iter(paths16[16010]))[1]), 16001)
+        self.assertEqual(set(unres16.keys()), {3})
+        self.assertLess(dt16, 50.0, f"16k chain took {dt16:.2f}ms (4k={dt4:.2f}ms)")
+
     def test_residual_vorbis_click_does_not_count_as_dialogue(self):
         def vorbis(frames, rate=44100):
             raw = bytearray(96)

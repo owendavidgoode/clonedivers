@@ -344,44 +344,58 @@ def resolve_blob_index(needed: dict[str, int], blob_roots: list[Path]) -> dict[s
     return resolved
 
 
-def event_media_paths(graph, event):
-    """Retain each Play action and typed branch chain, even for a shared leaf."""
+def event_routes(graph, event):
+    """Retain each Play action, typed branch chain, and opaque Play branch in one linear pass."""
     paths = defaultdict(set)
+    unresolved = {}
+    kinds = graph["kinds"]
+    payloads = graph["payloads"]
+    play_actions = graph["play_actions"]
+    sounds_by_oid = graph["sounds_by_oid"]
+    children_of = graph["children_of"]
     for action in graph["events"].get(event, ()):
-        target = graph["play_actions"].get(action)
+        target = play_actions.get(action)
         if target is None:
+            if action not in kinds:
+                unresolved[action] = tuple(
+                    (key, kinds.get(key), payloads.get(key)) for key in (event, action, target)
+                )
             continue
         # v154 children have one direct parent. Guard cycles per action,
         # never across actions that independently reach the same sound.
         seen = set()
-        stack = [(target, ())]
+        trail = []
+        stack = [(target, 0)]
+        found_media = False
         while stack:
-            node, prefix = stack.pop()
+            node, depth = stack.pop()
             if node in seen:
                 continue
             seen.add(node)
-            path = prefix + ((node, graph["kinds"].get(node)),)
-            sound = graph["sounds_by_oid"].get(node)
+            del trail[depth:]
+            trail.append((node, kinds.get(node)))
+            sound = sounds_by_oid.get(node)
             if sound is None:
-                stack.extend((child, path) for child in reversed(graph["children_of"].get(node, ())))
+                next_depth = depth + 1
+                stack.extend((child, next_depth) for child in reversed(children_of.get(node, ())))
             elif sound["plugin"] & 15 == 1:
-                paths[node].add((action, path))
-    return paths
+                found_media = True
+                paths[node].add((action, tuple(trail)))
+        if not found_media:
+            unresolved[action] = tuple(
+                (key, kinds.get(key), payloads.get(key)) for key in (event, action, target)
+            )
+    return paths, unresolved
+
+
+def event_media_paths(graph, event):
+    """Retain each Play action and typed branch chain, even for a shared leaf."""
+    return event_routes(graph, event)[0]
 
 
 def unresolved_plays(graph, event):
     """Keep opaque Play branches visible even alongside resolved siblings."""
-    unresolved = {}
-    for action in graph["events"].get(event, ()):
-        target = graph["play_actions"].get(action)
-        if target is None and action in graph["kinds"]:
-            continue  # Non-Play or bus action validated during HIRC parsing.
-        if target is None or not B.subtree_media_sounds(target, graph["children_of"], graph["sounds_by_oid"]):
-            unresolved[action] = tuple(
-                (key, graph["kinds"].get(key), graph["payloads"].get(key))
-                for key in (event, action, target)
-            )
-    return unresolved
+    return event_routes(graph, event)[1]
 
 
 def audit_audio_stack(
@@ -718,8 +732,8 @@ def audit_audio_stack(
         event_rows = {}
         moved_choices = set()
         for ev_id in sorted(ng["events"].keys() | sg["events"].keys()):
-            current = event_media_paths(ng, ev_id)
-            stock = event_media_paths(sg, ev_id)
+            current, opaque = event_routes(ng, ev_id)
+            stock, previous = event_routes(sg, ev_id)
             lvs = event_rows[ev_id] = list(current)
             moved_silence = set()
             for leaf, paths in current.items():
@@ -731,8 +745,6 @@ def audit_audio_stack(
                         if kind in (5, 6):
                             moved_choices.add((parent, child))
 
-            opaque = unresolved_plays(ng, ev_id)
-            previous = unresolved_plays(sg, ev_id)
             if opaque or previous:
                 record = dict(bank=bname, event=f"{ev_id:08x}", actions=sorted(opaque.keys() | previous.keys()))
                 if opaque != previous:
