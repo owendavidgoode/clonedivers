@@ -1328,7 +1328,22 @@ internal static class Milestone1CoreTests
               ValidJsonWithout(u0022Digest, 401, "testnonce", "0123456789abcdef"),
               "redacts multi-parameter quoted, whitespace-unquoted, JSON-escaped, \\u0022, and sibling-property Digest authorization while preserving code=401 and valid JSON");
 
-        check(!SquadReportClient.ScrubCredentials("password:\"abc[1]Canary42\"").Contains("Canary42") &&
+        var prefixedSteamJson = SquadReportClient.ScrubSensitiveText("Prefix {\"id\":76561198012345678,\"code\":401}", 1000);
+        using (var parsedPrefixedSteam = System.Text.Json.JsonDocument.Parse(prefixedSteamJson["Prefix ".Length..]))
+        {
+            check(!prefixedSteamJson.Contains("76561198012345678") &&
+                  parsedPrefixedSteam.RootElement.GetProperty("id").GetString() == "<steam-id>" &&
+                  parsedPrefixedSteam.RootElement.GetProperty("code").GetInt32() == 401,
+                  "ScrubSensitiveText preserves valid JSON on prefixed objects containing numeric Steam IDs");
+        }
+
+        check(!SquadReportClient.ScrubCredentials("Prefix {\"to\\u006ben\":\"Canary42\"}").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("Prefix {\"to\\u006ben\":\"Canary42\"}", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("payload=\"{\\\"to\\\\u006ben\\\":\\\"Canary42\\\"}\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password=\"Canary42\\").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("password=\"Canary42\\", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password=\\\"Canary42\\").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password:\"abc[1]Canary42\"").Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password:\"abc{1}Canary42\"").Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password=abc[1]Canary42").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=abc[1]Canary42", 240).Contains("Canary42") &&
@@ -1384,15 +1399,25 @@ internal static class Milestone1CoreTests
         {
             check(truncatedJson.Length <= 60, "ScrubSensitiveText keeps top-level JSON parseable even when exceeding maxLength");
         }
-        var redosSw = System.Diagnostics.Stopwatch.StartNew();
-        var adversarial = "token=\"" + new string('\\', 8000) + " Bearer \"" + new string('a', 8000)
-                        + new string('{', 8000) + string.Concat(Enumerable.Repeat("a.b.", 4000))
-                        + string.Concat(Enumerable.Repeat("https://", 4000))
-                        + string.Concat(Enumerable.Repeat("{\\\"x\\\":[", 2000));
-        var outAdv = SquadReportClient.ScrubSensitiveText(adversarial + " password=Canary42", 500000);
-        redosSw.Stop();
-        check(redosSw.ElapsedMilliseconds < 200 && !outAdv.Contains("Canary42") && outAdv.Contains("a.b.", StringComparison.Ordinal),
-              $"ScrubSensitiveText handles 86 KB malformed JSON/URL/backslash/dot input linearly without timeout fallback ({redosSw.ElapsedMilliseconds} ms)");
+        static string BuildAdversarialPayload(int unit) =>
+            "token=\"" + new string('\\', unit * 2) + " Bearer \"" + new string('a', unit * 2)
+            + new string('{', unit * 2) + string.Concat(Enumerable.Repeat("a.b.", unit))
+            + string.Concat(Enumerable.Repeat("https://", unit))
+            + string.Concat(Enumerable.Repeat("{\\\"x\\\":[", unit / 2))
+            + " password=Canary42";
+        _ = SquadReportClient.ScrubSensitiveText(BuildAdversarialPayload(64), 10000);
+        var swSmall = System.Diagnostics.Stopwatch.StartNew();
+        var outSmall = SquadReportClient.ScrubSensitiveText(BuildAdversarialPayload(1000), 500000);
+        swSmall.Stop();
+        var swLarge = System.Diagnostics.Stopwatch.StartNew();
+        var outLarge = SquadReportClient.ScrubSensitiveText(BuildAdversarialPayload(4000), 500000);
+        swLarge.Stop();
+        double smallMs = Math.Max(0.25, swSmall.Elapsed.TotalMilliseconds);
+        double largeMs = swLarge.Elapsed.TotalMilliseconds;
+        check(largeMs < 200 && largeMs <= Math.Max(15.0, smallMs * 9.0) &&
+              !outSmall.Contains("Canary42") && !outLarge.Contains("Canary42") &&
+              outLarge.Contains("a.b.", StringComparison.Ordinal),
+              $"ScrubSensitiveText scales linearly from 1x ({swSmall.Elapsed.TotalMilliseconds:F2} ms) to 4x ({largeMs:F2} ms) malformed input without timeout fallback");
         check(SquadReportClient.ScrubSensitiveText(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");

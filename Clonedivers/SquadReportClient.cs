@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -225,8 +226,8 @@ public sealed class SquadReportClient
     ];
 
     static readonly string SecretKeysPattern = string.Join("|", SecretKeySuffixes.Select(Regex.Escape));
-    const string DoubleQuoted = @"""(?:\\[\s\S]|[^""\\])*(?:""|$)";
-    const string EscapedQuoted = """\\"(?:\\\\\\\\|\\\\\\"|\\\\\\(?![\\"])|\\\\(?![\\"])|\\(?![\\"])|[^"\\])*(?:\\"|$)""";
+    const string DoubleQuoted = @"""(?:\\(?:[\s\S]|$)|[^""\\])*(?:""|$)";
+    const string EscapedQuoted = """\\"(?:\\\\\\\\|\\\\\\"|\\\\\\(?:$|(?![\\"]))|\\\\(?:$|(?![\\"]))|\\(?:$|(?![\\"]))|[^"\\])*(?:\\"|$)""";
     const string UnicodeQuoted = """(?i:\\u0022(?:\\(?!u0022)|[^\\])*(?:\\u0022|$))""";
     const string QuotedAtom = $"(?:{DoubleQuoted}|{EscapedQuoted}|{UnicodeQuoted})";
 
@@ -359,7 +360,7 @@ public sealed class SquadReportClient
                 return fullJson;
             }
         }
-        return ScrubPlainSegment(text, fullSensitive);
+        return ScrubPlainSegment(text, fullSensitive, depth);
     }
 
     static void AppendJsonString(StringBuilder sb, string value) =>
@@ -516,6 +517,49 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
+    static bool TryReadDecodedKeyName(string text, int keyStart, int qLen, out int keyEnd, out string decodedKey)
+    {
+        decodedKey = "";
+        int pos = keyStart;
+        StringBuilder? decoded = null;
+        while (pos < text.Length)
+        {
+            if (TryMatchQuoteToken(text, pos, out int closeQLen) && closeQLen == qLen)
+            {
+                keyEnd = pos;
+                if (pos == keyStart) return false;
+                decodedKey = decoded?.ToString() ?? text.Substring(keyStart, pos - keyStart);
+                return decodedKey.Length > 0;
+            }
+            char c = text[pos];
+            if (char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.')
+            {
+                decoded?.Append(c);
+                pos++;
+                continue;
+            }
+            if (c == '\\')
+            {
+                int uOff = (pos + 6 <= text.Length && text[pos + 1] is 'u' or 'U') ? 2
+                         : (pos + 7 <= text.Length && text[pos + 1] == '\\' && text[pos + 2] is 'u' or 'U') ? 3
+                         : 0;
+                if (uOff > 0 &&
+                    ushort.TryParse(text.AsSpan(pos + uOff, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ushort code) &&
+                    (char.IsAsciiLetterOrDigit((char)code) || (char)code is '_' or '-' or '.'))
+                {
+                    decoded ??= new StringBuilder(text.Substring(keyStart, pos - keyStart));
+                    decoded.Append((char)code);
+                    pos += uOff + 4;
+                    continue;
+                }
+            }
+            keyEnd = pos;
+            return false;
+        }
+        keyEnd = pos;
+        return false;
+    }
+
     static string ScrubEscapedJsonProps(string text)
     {
         StringBuilder? sb = null;
@@ -524,10 +568,7 @@ public sealed class SquadReportClient
         {
             if (!TryMatchQuoteToken(text, i, out int qLen)) continue;
             int keyStart = i + qLen;
-            int keyEnd = keyStart;
-            while (keyEnd < text.Length && (char.IsAsciiLetterOrDigit(text[keyEnd]) || text[keyEnd] is '_' or '-' or '.'))
-                keyEnd++;
-            if (keyEnd == keyStart || !TryMatchQuoteToken(text, keyEnd, out int closeQLen) || closeQLen != qLen)
+            if (!TryReadDecodedKeyName(text, keyStart, qLen, out int keyEnd, out var decodedKey))
             {
                 i = Math.Max(i + qLen - 1, keyEnd - 1);
                 continue;
@@ -541,7 +582,7 @@ public sealed class SquadReportClient
                 continue;
             }
 
-            if (!IsSecretKeyName(text.AsSpan(keyStart, keyEnd - keyStart)))
+            if (!IsSecretKeyName(decodedKey))
             {
                 i = colon;
                 continue;
@@ -621,10 +662,80 @@ public sealed class SquadReportClient
         return text.Length;
     }
 
-    static string ScrubPlainSegment(string text, bool fullSensitive)
+    static int FindBalancedJsonEnd(string text, int start, out int mismatchIdx, out bool hitEof)
+    {
+        mismatchIdx = -1;
+        hitEof = false;
+        var stack = new List<char>(16) { text[start] == '{' ? '}' : ']' };
+        bool inString = false;
+        for (int j = start + 1; j < text.Length; j++)
+        {
+            char c = text[j];
+            if (inString)
+            {
+                if (c == '\\') j++;
+                else if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') inString = true;
+            else if (c is '{' or '[') stack.Add(c == '{' ? '}' : ']');
+            else if (c is '}' or ']')
+            {
+                if (stack.Count == 0 || stack[^1] != c) { mismatchIdx = j; return -1; }
+                stack.RemoveAt(stack.Count - 1);
+                if (stack.Count == 0) return j;
+            }
+        }
+        hitEof = true;
+        return -1;
+    }
+
+    static string ScrubPlainSegment(string text, bool fullSensitive, int depth)
     {
         var s = ScrubPlainCredentials(text);
-        return fullSensitive ? ApplyNonCredentialScrubs(s) : s;
+        if (depth >= 4 || s.IndexOfAny(['{', '[']) < 0)
+            return fullSensitive ? ApplyNonCredentialScrubs(s) : s;
+
+        StringBuilder? sb = null;
+        int lastEnd = 0;
+        int attempts = 0;
+        for (int i = 0; i < s.Length && attempts < 8; i++)
+        {
+            if (TryMatchQuoteToken(s, i, out int qLen))
+            {
+                i = Math.Max(i, ScanPastQuotedLiteral(s, i, qLen, out _) - 1);
+                continue;
+            }
+            if (s[i] is not ('{' or '[')) continue;
+            attempts++;
+            int closeIdx = FindBalancedJsonEnd(s, i, out int mismatchIdx, out bool hitEof);
+            if (closeIdx < 0)
+            {
+                if (hitEof) break;
+                if (mismatchIdx > i) i = mismatchIdx;
+                continue;
+            }
+            if (TryParseAndScrubJson(s.Substring(i, closeIdx - i + 1), fullSensitive, depth, out var scrubbedSpan))
+            {
+                sb ??= new StringBuilder(s.Length);
+                if (i > lastEnd)
+                {
+                    var gap = s.Substring(lastEnd, i - lastEnd);
+                    sb.Append(fullSensitive ? ApplyNonCredentialScrubs(gap) : gap);
+                }
+                sb.Append(scrubbedSpan);
+                lastEnd = closeIdx + 1;
+                i = closeIdx;
+            }
+        }
+
+        if (sb == null) return fullSensitive ? ApplyNonCredentialScrubs(s) : s;
+        if (lastEnd < s.Length)
+        {
+            var tail = s[lastEnd..];
+            sb.Append(fullSensitive ? ApplyNonCredentialScrubs(tail) : tail);
+        }
+        return sb.ToString();
     }
 
     static string ScrubPlainCredentials(string text)
