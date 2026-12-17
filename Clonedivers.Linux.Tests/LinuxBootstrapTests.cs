@@ -42,7 +42,7 @@ internal static class LinuxBootstrapTests
         using (var array = JsonDocument.Parse(payload["payload".Length..]))
             check(payload.StartsWith("payload", StringComparison.Ordinal) && array.RootElement.GetArrayLength() == 1 &&
                 array.RootElement[0].GetString() == "[Steam ID]", "An identifier-adjacent array keeps a quoted ID marker");
-        foreach (string suffix in new[] { ".", ",", ";", ":", "!", "?", " status=401", " failed.", " disk full", " Doe: Access denied" })
+        foreach (string suffix in new[] { ".", ",", ";", ":", "!", "?", " status=401", " failed.", " disk full", " Doe: Access denied", " HTTP/1.1", " foo/bar" })
             check(LinuxSupport.Redact("/home/Alice [12345678901234567]" + suffix, otherHome) ==
                 "/home/[user] [\"[Steam ID]\"]" + suffix,
                 $"Separate JSON array stays intact after a profile before '{suffix}'");
@@ -57,6 +57,13 @@ internal static class LinuxBootstrapTests
             ("at /home/Jane [QA Team] Doe", "at /home/[user]"),
             ("at /home/Jane [1] Doe failed", "at /home/[user] failed"),
             (@"C:\Users\Jane [1] Doe: Access denied", @"C:\Users\[user]: Access denied"),
+            (@"C:\Users\Jane [1] doe: Access denied", @"C:\Users\[user]: Access denied"),
+            ("at /home/Jane [1] doe failed", "at /home/[user] failed"),
+            ("/home/Alice [1] HTTP/1.1", "/home/[user] [1] HTTP/1.1"),
+            ("/home/Alice [1] 12/17/2026", "/home/[user] [1] 12/17/2026"),
+            ("/home/Alice [1,2] foo/bar", "/home/[user] [1,2] foo/bar"),
+            ("/home/Jane [1]/logs", "/home/[user]/logs"),
+            ("/home/Jane [1] doe/logs", "/home/[user]/logs"),
             ("/home/Jane [12345678901234] Doe", "/home/[user]"),
             ("/home/Alice [123456789012345] Doe", "/home/[user] [123456789012345] Doe"),
             ("/home/Alice [1,2] Doe", "/home/[user] [1,2] Doe"),
@@ -87,11 +94,36 @@ internal static class LinuxBootstrapTests
         check(LinuxSupport.Redact("/home/Alice [12345678901234567]", otherHome) ==
             "/home/[user] [\"[Steam ID]\"]", "Linux preserves the separate JSON array after a profile path");
 
+        foreach (string number in new[] { "123456789012345", "12345678901234567" })
+        {
+            string wrapped = number;
+            for (int depth = 1; depth <= 18; depth++)
+            {
+                wrapped = JsonSerializer.Serialize(wrapped);
+                foreach (string output in new[] { LinuxSupport.Redact(wrapped, otherHome), LinuxSupport.RedactJsonDocument(wrapped, otherHome) })
+                {
+                    string decoded = output;
+                    for (int layer = 0; layer < depth; layer++)
+                    {
+                        using var wrapper = JsonDocument.Parse(decoded);
+                        decoded = wrapper.RootElement.GetString()!;
+                    }
+                    using var scalar = JsonDocument.Parse(decoded);
+                    check(depth > 16 ? scalar.RootElement.ValueKind == JsonValueKind.Null :
+                        number.Length == 17 ? scalar.RootElement.ValueEquals("[Steam ID]") :
+                        scalar.RootElement.GetRawText() == number,
+                        $"Wrapped {number.Length}-digit JSON scalar parses at every layer through depth {depth}");
+                }
+            }
+        }
+
         string deep = JsonSerializer.Serialize(new
         {
             dir = "/home/\U0001F680[1]Alice/log", log = "info [1,2] done",
             session = "/home/Alice/session[1]/log", file = @"C:\Users\Alice\file[1].log",
             child = "/Users/Alice/{}/[1].log", spaced = @"C:\Users\Alice\file [1] copy.log",
+            repeated = "/home/Jane Doe/session[1][2]/log", protocol = "/home/Alice [1] HTTP/1.1",
+            prose = "info [1] copy.log", absolute = "/tmp/captures/file [1] copy.log",
             arrays = """[12, 34] [true,null] [12345678901234] [123456789012345] [12345678901234567] ["SampleVal"] [[1]] {"x":1}"""
         });
         for (int depth = 1; depth <= 17; depth++)
@@ -109,8 +141,12 @@ internal static class LinuxBootstrapTests
                     leaf.RootElement.GetProperty("file").GetString() == @"C:\Users\[user]\file[1].log" &&
                     leaf.RootElement.GetProperty("child").GetString() == "/Users/[user]/{}/[1].log" &&
                     leaf.RootElement.GetProperty("spaced").GetString() == @"C:\Users\[user]\file [1] copy.log" &&
-                    leaf.RootElement.GetProperty("log").GetString() == "info [1,2] done" &&
-                    leaf.RootElement.GetProperty("arrays").GetString() == "[12, 34] [true,null] [12345678901234] null null null null null",
+                    leaf.RootElement.GetProperty("log").GetString() == "info null done" &&
+                    leaf.RootElement.GetProperty("repeated").GetString() == "/home/[user]/session[1][2]/log" &&
+                    leaf.RootElement.GetProperty("protocol").GetString() == "/home/[user] null HTTP/1.1" &&
+                    leaf.RootElement.GetProperty("prose").GetString() == "info null copy.log" &&
+                    leaf.RootElement.GetProperty("absolute").GetString() == "/tmp/captures/file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("arrays").GetString() == "null null null null null null null null",
                     $"Linux preserves path brackets and omits only excess JSON at wrapper depth {depth}");
             }
         }

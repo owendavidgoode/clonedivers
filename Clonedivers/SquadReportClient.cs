@@ -522,13 +522,16 @@ public sealed class SquadReportClient
     readonly record struct ScrubPolicy(bool FullSensitive, string? SupportHome = null,
         bool Diagnostic = false, bool MaskPaths = true);
 
-    internal static string ScrubCredentials(string text, bool decodedString = false, string? supportHome = null) =>
-        ScrubStructuredOrPlain(text, new(FullSensitive: false, supportHome), depth: decodedString ? 1 : 0);
+    internal static string ScrubCredentials(string text, bool decodedString = false, string? supportHome = null,
+        bool wrappedScalar = false) =>
+        ScrubStructuredOrPlain(text, new(FullSensitive: false, supportHome), depth: decodedString ? 1 : 0,
+            wrappedScalar: wrappedScalar);
 
     // Apply the limit only to parsed JSON. A decoded path can itself contain brackets.
     const int MaxJsonStringDepth = 16;
 
-    static string ScrubStructuredOrPlain(string text, ScrubPolicy policy, int depth, List<JsonSpan>? jsonSpans = null)
+    static string ScrubStructuredOrPlain(string text, ScrubPolicy policy, int depth, List<JsonSpan>? jsonSpans = null,
+        bool wrappedScalar = false)
     {
         if (string.IsNullOrEmpty(text)) return text;
 
@@ -555,10 +558,14 @@ public sealed class SquadReportClient
             }
         }
 
-        if (depth == 0 && trimmed.Length > 0 &&
+        // A standalone JSON string may wrap a numeric document. Ordinary
+        // string fields and property names already have quotes from their writer.
+        if ((depth == 0 || wrappedScalar) && trimmed.Length > 0 &&
             (trimmed[0] is '-' or (>= '0' and <= '9') || trimmed is "true" or "false" or "null") &&
-            TryScrubJsonPrimitiveScalar(trimmed, policy, out var primJson, out var primSpan))
+            TryScrubJsonPrimitiveScalar(trimmed, wrappedScalar && policy.FullSensitive ? policy with { Diagnostic = true } : policy,
+                out var primJson, out var primSpan))
         {
+            if (depth > MaxJsonStringDepth) return "null";
             jsonSpans?.Add(primSpan);
             return primJson;
         }
@@ -580,10 +587,12 @@ public sealed class SquadReportClient
                 return false;
             if (depth > MaxJsonStringDepth)
             {
-                scrubbedJson = "null";
+                // Preserve this verified string wrapper without decoding its payload.
+                decodedInner = "null";
+                scrubbedJson = "\"null\"";
                 return true;
             }
-            decodedInner = ScrubStructuredOrPlain(CleanControls(reader.GetString()!), policy, depth + 1);
+            decodedInner = ScrubStructuredOrPlain(CleanControls(reader.GetString()!), policy, depth + 1, wrappedScalar: true);
             var sb = new StringBuilder(decodedInner.Length + 8);
             AppendJsonString(sb, decodedInner);
             scrubbedJson = sb.ToString();
@@ -669,14 +678,6 @@ public sealed class SquadReportClient
 
     const int MaxShortNumberDigits = 14;
 
-    static bool IsShortJsonNumber(ReadOnlySpan<byte> number)
-    {
-        int digits = 0;
-        foreach (byte c in number)
-            if (c is >= (byte)'0' and <= (byte)'9' && ++digits > MaxShortNumberDigits) return false;
-        return true;
-    }
-
     static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, ScrubPolicy policy, int depth, out int consumedBytes, out string scrubbed, bool preserveLineBreaks)
     {
         scrubbed = "";
@@ -692,18 +693,9 @@ public sealed class SquadReportClient
             }
             if (depth > MaxJsonStringDepth)
             {
-                // Empty containers and flat arrays of short primitives require
-                // no string decoding. Preserve their spelling, including file [1] copy.log.
-                bool safe = true;
-                while (reader.Read() && reader.CurrentDepth > 0)
-                {
-                    if (reader.TokenType is JsonTokenType.True or JsonTokenType.False or JsonTokenType.Null ||
-                        (reader.TokenType == JsonTokenType.Number && IsShortJsonNumber(reader.ValueSpan))) continue;
-                    safe = false;
-                    reader.Skip();
-                }
+                reader.Skip();
                 consumedBytes = (int)reader.BytesConsumed;
-                scrubbed = safe ? Encoding.UTF8.GetString(utf8[..consumedBytes]) : "null";
+                scrubbed = "null";
                 return true;
             }
 
@@ -2876,6 +2868,35 @@ public sealed class SquadReportClient
         return p;
     }
 
+    // At the decoding limit keep a literal file index only within a path.
+    // A space before the index also needs a path continuation (file [1] copy.log).
+    static bool TryFileIndexEnd(string text, int start, ref int cursor, ref int tokenStart, out int end)
+    {
+        if (!TryPathLabelEnd(text, start, out end)) return false;
+        var label = text.AsSpan(start + 1, end - start - 2);
+        if (!label.IsEmpty && (text[start] != '[' || !IsShortIndex(label))) return false;
+
+        int before = start;
+        while (before > 0 && text[before - 1] == ' ') before--;
+        // Walk each token once even when it contains many adjacent indices.
+        while (cursor < before)
+        {
+            char c = text[cursor++];
+            if (char.IsWhiteSpace(c) || c is '"' or '\'' or '=' or '|' or ',' or ';') tokenStart = cursor;
+        }
+        if (tokenStart >= before) return false;
+        var prefix = text.AsSpan(tokenStart, before - tokenStart);
+        if (!(prefix[0] is '/' or '\\' ||
+            (prefix.Length >= 3 && char.IsAsciiLetter(prefix[0]) && prefix[1] == ':' && prefix[2] is '/' or '\\')))
+            return false;
+        if (before == start) return true;
+        int suffix = end;
+        while (suffix < text.Length && text[suffix] == ' ') suffix++;
+        while (suffix < text.Length && (char.IsLetterOrDigit(text[suffix]) || text[suffix] is '-' or '_')) suffix++;
+        return suffix < text.Length && (text[suffix] is '/' or '\\' ||
+            (text[suffix] == '.' && suffix + 1 < text.Length && char.IsLetterOrDigit(text[suffix + 1])));
+    }
+
     static string ScrubMixedText(string text, ScrubPolicy policy, int depth, List<JsonSpan>? jsonSpans)
     {
         // Keep bracketed parts of paths in the plain gap. Replacing them here
@@ -2883,6 +2904,7 @@ public sealed class SquadReportClient
         string home = policy.SupportHome ?? "";
         int homeStart = home.AsSpan().IndexOfAny('[', '{') >= 0 ? text.IndexOf(home, StringComparison.Ordinal) : -1;
         var profiles = ProfileRootRegex.EnumerateMatches(text);
+        int pathCursor = 0, pathTokenStart = 0;
         bool moreProfiles = (policy.FullSensitive || policy.Diagnostic || policy.SupportHome != null) &&
             (text.Contains("users", StringComparison.OrdinalIgnoreCase) || text.Contains("home", StringComparison.OrdinalIgnoreCase)) &&
             profiles.MoveNext();
@@ -2958,12 +2980,23 @@ public sealed class SquadReportClient
             {
                 var root = profiles.Current;
                 if (root.Index >= lastEnd)
+                {
                     profileEnd = ProfileEnd(text, root.Index, root.Index + root.Length);
+                    // Start at the child separator, even for multiword profiles.
+                    // A terminal profile cannot supply a prefix for later JSON.
+                    pathCursor = pathTokenStart = profileEnd;
+                }
                 moreProfiles = profiles.MoveNext();
             }
             if (profileEnd > i)
             {
                 i = profileEnd - 1;
+                continue;
+            }
+
+            if (depth > MaxJsonStringDepth && TryFileIndexEnd(text, i, ref pathCursor, ref pathTokenStart, out int fileEnd))
+            {
+                i = fileEnd - 1;
                 continue;
             }
 
@@ -3271,28 +3304,38 @@ public sealed class SquadReportClient
         return text[end] == '=' || drive || ProfileDiagnosticLabels.Contains(text[word..end]);
     }
 
-    static bool IsSeparateProfileJson(string text, int start, int end)
+    enum ProfileLabel { Name, NeedsChild, Separate }
+
+    static bool IsShortIndex(ReadOnlySpan<char> index) =>
+        index.Length is > 0 and <= MaxShortNumberDigits && !index.ContainsAnyExceptInRange('0', '9');
+
+    static ProfileLabel ClassifyProfileLabel(string text, int start, int end)
     {
         // Validate just the bracketed token, leaving sentence punctuation outside.
         var utf8 = Encoding.UTF8.GetBytes(text, start, end - start);
-        if (!HasValidJsonOpening(utf8)) return false;
+        if (!HasValidJsonOpening(utf8)) return ProfileLabel.Name;
         var reader = new Utf8JsonReader(utf8);
-        try { if (!reader.Read() || !reader.TrySkip()) return false; }
-        catch (JsonException) { return false; }
+        try { if (!reader.Read() || !reader.TrySkip()) return ProfileLabel.Name; }
+        catch (JsonException) { return ProfileLabel.Name; }
 
         // Only a single short unsigned index can join two parts of a name.
         // Keep long IDs and multi-value arrays available to the JSON writer.
         var index = text.AsSpan(start + 1, end - start - 2).Trim();
-        if (text[start] != '[' || index.IsEmpty || index.Length > MaxShortNumberDigits ||
-            index.ContainsAnyExceptInRange('0', '9') || end == text.Length || text[end] != ' ') return true;
+        if (text[start] != '[' || !IsShortIndex(index) || end == text.Length) return ProfileLabel.Separate;
+        if (text[end] != ' ') return ProfileLabel.NeedsChild;
 
         int word = end + 1;
         while (word < text.Length && text[word] == ' ') word++;
-        if (word == text.Length || !char.IsUpper(text[word]) || TryMatchHttpScheme(text, word, out _, out _))
-            return true;
+        if (word == text.Length) return ProfileLabel.Separate;
+        if (text[word] is '[' or '{') return ProfileLabel.NeedsChild;
+        if (!char.IsLetter(text[word]) || TryMatchHttpScheme(text, word, out _, out _)) return ProfileLabel.Separate;
         int next = ProfileWordEnd(text, word);
-        return !char.IsLetter(text[next - 1]) || IsProfileField(text, word, next) ||
-            text.AsSpan(word, next - word).Equals("failed", StringComparison.OrdinalIgnoreCase);
+        var name = text.AsSpan(word, next - word);
+        if (!char.IsLetter(text[next - 1]) || IsProfileField(text, word, next) ||
+            name.Equals("failed", StringComparison.OrdinalIgnoreCase) ||
+            (next < text.Length && text[next] == '/' && name.Equals("HTTP", StringComparison.OrdinalIgnoreCase)))
+            return ProfileLabel.Separate;
+        return ProfileLabel.Name;
     }
 
     static int ProfileEnd(string text, int root, int start)
@@ -3311,9 +3354,9 @@ public sealed class SquadReportClient
             while (word < text.Length && text[word] == ' ') word++;
             if (word < text.Length && text[word] is '[' or '{' && TryPathLabelEnd(text, word, out int labelEnd))
             {
-                // Defer the split until we know whether a child separator
-                // confirms that the entire segment belongs to the path.
-                if (terminalEnd < 0 && IsSeparateProfileJson(text, word, labelEnd)) terminalEnd = end;
+                var label = ClassifyProfileLabel(text, word, labelEnd);
+                if (label == ProfileLabel.Separate) return terminalEnd >= 0 ? terminalEnd : end;
+                if (label == ProfileLabel.NeedsChild && terminalEnd < 0) terminalEnd = end;
                 bracketedContinuation = true;
             }
             int next = ProfileWordEnd(text, word, lookingForChild: terminalEnd >= 0);

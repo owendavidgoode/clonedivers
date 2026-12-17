@@ -19,12 +19,13 @@ public static class LinuxSupport
     public static string Redact(string value, string? home = null) =>
         RedactCore(value, home, omitSensitiveLines: true);
 
-    static string RedactCore(string value, string? home, bool omitSensitiveLines, bool decodedString = false)
+    static string RedactCore(string value, string? home, bool omitSensitiveLines, int? writerDepth = null)
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         value = SquadReportClient.CleanControls(value);
         home = SquadReportClient.CleanControls(home);
-        value = SquadReportClient.ScrubCredentials(value, decodedString, supportHome: home);
+        value = SquadReportClient.ScrubCredentials(value, decodedString: writerDepth.HasValue, supportHome: home,
+            wrappedScalar: writerDepth == 0);
         if (omitSensitiveLines)
             value = OmitSensitiveLines(value);
         value = SquadReportClient.SupportIdRegex.Replace(value, "[Steam ID]");
@@ -193,7 +194,7 @@ public static class LinuxSupport
                 {
                     string name = prop.Name;
                     bool secretProp = SquadReportClient.IsSecretJsonKey(name);
-                    jw.WritePropertyName(RedactCore(name, home, omitSensitiveLines: !secretProp, decodedString: true));
+                    jw.WritePropertyName(RedactCore(name, home, omitSensitiveLines: !secretProp, writerDepth: jw.CurrentDepth));
                     WriteRedactedElement(jw, prop.Value, home, secret || secretProp);
                 }
                 jw.WriteEndObject();
@@ -208,7 +209,7 @@ public static class LinuxSupport
                 // Decode even masked strings so invalid surrogate pairs reject the document.
                 string value = el.GetString()!;
                 jw.WriteStringValue(secret ? "[redacted-credential]" :
-                    RedactCore(value, home, omitSensitiveLines: true, decodedString: true));
+                    RedactCore(value, home, omitSensitiveLines: true, writerDepth: jw.CurrentDepth));
                 break;
             case not JsonValueKind.Null when secret:
                 jw.WriteStringValue("[redacted-credential]");
