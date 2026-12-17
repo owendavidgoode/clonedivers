@@ -1424,6 +1424,7 @@ static class HellForgeTests
         foreach (var scenario in new[] { "preview", "direct", "round-trip", "three-way", "obstructed", "before-commit",
             "before-move", "after-move", "restore-before-commit", "restore-before-move", "restore-after-move", "restore-after-receipt",
             "restore-rollback", "restore-rollback-retained", "restore-rollback-replaced",
+            "restore-rollback-hashless-before", "restore-rollback-hashless-after",
             "corrupt-result", "concurrent-profile", "backup-collision", "legacy" })
             await StagedImportTests(Path.Combine(area, "journal-" + scenario), scenario, check, Reject);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-resync"), check, Reject);
@@ -1794,7 +1795,8 @@ static class HellForgeTests
             !Directory.EnumerateDirectories(Path.Combine(root, parent), ".clonedivers-*").Any());
         var rollback = scenario.StartsWith("restore-rollback", StringComparison.Ordinal);
         var priorRestore = Path.Combine(backups, "20990104-000000-000-restore.json");
-        var hasBaseline = scenario is "restore-rollback-retained" or "restore-rollback-replaced";
+        var hashlessRetained = scenario is "restore-rollback-hashless-before" or "restore-rollback-hashless-after";
+        var hasBaseline = hashlessRetained || scenario is "restore-rollback-retained" or "restore-rollback-replaced";
         if (hasBaseline) File.Copy(character, priorRestore);
         var initialDay = hasBaseline ? 5 : 3;
         Capture(initialDay);
@@ -1803,8 +1805,8 @@ static class HellForgeTests
         string staged = "", stagedSnapshot = "";
         byte[] dispatch = [];
         var beforeCommit = scenario is "before-commit" or "restore-before-commit";
-        var beforeMove = scenario is "before-move" or "restore-before-move";
-        var afterMove = rollback || scenario is "after-move" or "restore-after-move" or "restore-after-receipt" or "corrupt-result";
+        var beforeMove = scenario is "before-move" or "restore-before-move" or "restore-rollback-hashless-before";
+        var afterMove = (rollback && !beforeMove) || scenario is "after-move" or "restore-after-move" or "restore-after-receipt" or "corrupt-result";
         var now = scenario == "restore-before-move" ? Day(2) : Day(3);
         FileStream LockProfile() => File.Open(Path.Combine(profile, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var first = true;
@@ -1947,16 +1949,41 @@ static class HellForgeTests
                 if (hasBaseline)
                     check(await Open().ReadAsync() is { Captured: true, Imported: false },
                         $"{scenario}: the unchanged January 4 baseline still permits finishing publication");
-                if (scenario == "restore-rollback-replaced")
+                if (hashlessRetained || scenario == "restore-rollback-replaced")
                 {
                     // Earlier staged journals saved the baseline date alone.
                     var older = System.Text.Json.Nodes.JsonNode.Parse(committed)!.AsObject();
-                    older.Remove("RestoreSetHash");
+                    check(older.Remove("RestoreSetHash"), $"{scenario}: simulate a journal without a restore set hash");
                     committed = JsonSerializer.SerializeToUtf8Bytes(older);
                     File.WriteAllBytes(journal, committed);
-                    File.Delete(priorRestore);
+                    if (!hashlessRetained) File.Delete(priorRestore);
                 }
-                File.Copy(character, Path.Combine(backups, beforeMove || rollback ? "20990102-120000-000-restore.json" : "20990104-120000-000-restore.json"));
+                var restoreFile = Path.Combine(backups, beforeMove || rollback ? "20990102-120000-000-restore.json" : "20990104-120000-000-restore.json");
+                if (hashlessRetained)
+                {
+                    var boundary = File.ReadAllBytes(character);
+                    now = Day(6);
+                    Capture(6);
+                    File.WriteAllText(character, """{"currencies":7}""");
+                    // The baseline contains the original profile. Neither it nor a
+                    // different backup from the wrong side of the move proves this restore.
+                    async Task RefuseUnbackedChange(string reason)
+                    {
+                        bool blocked = false;
+                        try { await Open().ImportAsync(); }
+                        catch (InvalidDataException error) { blocked = error.Message.Contains("staged import or character changed"); }
+                        check(blocked && Preserved() && imports.Count == 1, $"{scenario}: {reason} cannot authorize direct profile edits");
+                    }
+                    await RefuseUnbackedChange("the retained baseline alone");
+                    var unrelated = Path.Combine(backups, "20990101-000000-000-restore.json");
+                    File.WriteAllText(unrelated, beforeMove ? """{"currencies":10}""" : spent);
+                    File.SetLastWriteTimeUtc(unrelated, Day(6).UtcDateTime);
+                    await RefuseUnbackedChange("a newer write time on an unrelated restore");
+                    File.WriteAllBytes(character, boundary);
+                    Capture(initialDay);
+                }
+                File.Copy(character, restoreFile);
+                if (hashlessRetained) File.SetLastWriteTimeUtc(restoreFile, Day(2).AddHours(12).UtcDateTime);
                 File.WriteAllText(character, """{"currencies":7}""");
                 now = Day(6);
                 check(!(await Open().ReadAsync(forSync: true)).Captured && await reject(() => Open().ImportAsync()) && Preserved(),

@@ -41,10 +41,7 @@ public sealed class HellForgeAccount
             return Absent(FileSafety.Child(account.profile, ReceiptName)) &&
                    Absent(FileSafety.Child(account.profile, PendingName)) &&
                    Absent(FileSafety.Child(account.profile, ReceiptName + ".v1.bak")) &&
-                   Absent(FileSafety.Child(account.snapshot, "snapshot.json")) &&
-                   Absent(FileSafety.Child(account.snapshot, "real-inventory.json")) &&
-                   Absent(FileSafety.Child(account.snapshot, "progression.json")) &&
-                   Absent(FileSafety.Child(account.snapshot, "seal.json")) &&
+                   SnapshotFiles.All(name => Absent(FileSafety.Child(account.snapshot, name))) &&
                    account.LatestNativeImport() == null;
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -88,7 +85,7 @@ public sealed class HellForgeAccount
         string? Stage = null, Receipt? PriorReceipt = null, string? ResultHash = null,
         Dictionary<string, string>? Backups = null, string? PolicyHash = null, string? RestoreSetHash = null);
     sealed record VerifiedCapture(string Key, string Account, DateTimeOffset CapturedUtc, DateTime SealWrittenUtc);
-    sealed record RestorePoint(DateTimeOffset Utc, DateTime WrittenUtc, string SetHash);
+    sealed record RestorePoint(DateTimeOffset Utc, DateTime WrittenUtc, string SetHash, bool BackedUpStagedProfile);
     internal Func<DateTimeOffset> UtcNow { get; init; } = () => DateTimeOffset.UtcNow;
     readonly string root, profile, snapshot;
     readonly Func<IReadOnlyList<string>, CancellationToken, Task<string>> backend;
@@ -333,9 +330,8 @@ public sealed class HellForgeAccount
     }
 
     // Exclusive lease only. Shared previews use unique names and remove only their own files.
-    Pending? CleanStaged(RestorePoint? restore)
+    Pending? CleanStaged(Pending? pending, RestorePoint? restore)
     {
-        var pending = ReadPending();
         if (pending is { Phase: "started", Stage: not null } && !RestoredSince(pending, restore))
         {
             if (ProfileHash() != pending.BeforeProfileHash || ReadReceipt() != pending.PriorReceipt)
@@ -490,14 +486,13 @@ public sealed class HellForgeAccount
         return pending;
     }
 
-    RestorePoint? LatestRestore()
+    RestorePoint? LatestRestore(Pending? pending)
     {
         var folder = FileSafety.Child(profile, "backups");
         if (!Directory.Exists(folder)) return null;
         // A clock rollback can add a restore without advancing the maximum filename date.
         // Keep that maximum for replay checks and identify the full set for staged recovery.
-        var dates = new SortedSet<DateTimeOffset>();
-        DateTime written = default;
+        var files = new SortedDictionary<DateTimeOffset, string>();
         var count = 0;
         foreach (var file in Directory.EnumerateFiles(folder, "*-restore.json"))
         {
@@ -505,10 +500,25 @@ public sealed class HellForgeAccount
             FileSafety.RejectLink(file);
             var name = Path.GetFileNameWithoutExtension(file);
             if (name.Length == 27 && DateTimeOffset.TryParseExact(name[..19], "yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var utc) && dates.Add(utc) && utc == dates.Max)
-                written = File.GetLastWriteTimeUtc(file);
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var utc))
+                files[utc] = Path.GetFileName(file);
         }
-        return dates.Count == 0 ? null : new(dates.Max, written, HashBytes(JsonSerializer.SerializeToUtf8Bytes(dates)));
+        if (files.Count == 0) return null;
+        var (latest, nameOfLatest) = files.Last();
+        var written = File.GetLastWriteTimeUtc(FileSafety.Child(folder, nameOfLatest));
+        var setHash = HashBytes(JsonSerializer.SerializeToUtf8Bytes(files.Keys));
+
+        // Older stages recorded only the maximum date. A backdated restore saves
+        // the then-live character under a different name, even if its mtime also rolled back.
+        bool backedUp = false;
+        if (pending is { Stage: not null, RestoreSetHash: null } && pending.RestoreAtStartUtc == latest &&
+            files.Count > 1 && ProfileHash() is { } live && live != pending.BeforeProfileHash && live != pending.ResultHash)
+        {
+            var moved = pending.Phase == "committed" && !File.Exists(Checked(StagePath("profiles", pending.Stage), "profile.json"));
+            var expected = moved ? pending.ResultHash : pending.BeforeProfileHash;
+            backedUp = expected != null && files.Any(file => file.Key != latest && HashFile(Checked(folder, file.Value)) == expected);
+        }
+        return new(latest, written, setHash, backedUp);
     }
     DateTimeOffset? LatestNativeImport()
     {
@@ -543,9 +553,8 @@ public sealed class HellForgeAccount
         return receipt.Capture != capture.Key && capture.CapturedUtc <= (receipt.CapturedUtc ?? receipt.ImportedUtc);
     }
 
-    // Older staged journals recorded only the maximum restore date.
     static bool RestoreChanged(Pending pending, RestorePoint? restore) =>
-        restore?.Utc != pending.RestoreAtStartUtc ||
+        restore?.Utc != pending.RestoreAtStartUtc || restore?.BackedUpStagedProfile == true ||
         pending.RestoreSetHash != null && pending.RestoreSetHash != restore?.SetHash;
 
     static bool RestoredSince(Pending pending, RestorePoint? restore)
@@ -561,7 +570,7 @@ public sealed class HellForgeAccount
     }
 
     HellForgeAccountState State(VerifiedCapture capture, Receipt? receipt, Pending? pending, bool forSync = false) =>
-        State(capture, receipt, pending, LatestRestore(), forSync);
+        State(capture, receipt, pending, LatestRestore(pending), forSync);
 
     bool UnprovenAfterInterruption(Pending pending, VerifiedCapture capture, RestorePoint? restore)
     {
@@ -736,7 +745,7 @@ public sealed class HellForgeAccount
         var receipt = ReadReceipt();
         if (receipt != pending.Receipt)
         {
-            if (receipt != pending.PriorReceipt || RestoreChanged(pending, LatestRestore()))
+            if (receipt != pending.PriorReceipt || RestoreChanged(pending, LatestRestore(pending)))
                 throw new InvalidDataException("The account or restore changed during import. Review the profile backups.");
             var source = Checked(staged, "profile.json");
             var target = Checked(profile, "profile.json");
@@ -774,8 +783,9 @@ public sealed class HellForgeAccount
         ct.ThrowIfCancellationRequested();
         using var operation = Lease();
         using var native = LockProfile();
-        var restore = LatestRestore();
-        var pendingBefore = CleanStaged(restore);
+        var pendingBefore = ReadPending();
+        var restore = LatestRestore(pendingBefore);
+        pendingBefore = CleanStaged(pendingBefore, restore);
         if (pendingBefore is { Phase: "committed", Stage: not null } && !RestoredSince(pendingBefore, restore))
         {
             FinishCommit(pendingBefore);
@@ -843,7 +853,7 @@ public sealed class HellForgeAccount
             var committed = pending with { Phase = "committed", ResultHash = HashBytes(result),
                 Backups = StageBackups(stage.ProfilePath), PolicyHash = policyHash };
             if (CaptureKey(stage.SnapshotPath, out _) != key || CaptureKey() != key ||
-                ProfileHash() != stage.BeforeHash || ReadReceipt() != receiptBefore || LatestRestore() != restore)
+                ProfileHash() != stage.BeforeHash || ReadReceipt() != receiptBefore || LatestRestore(pendingBefore) != restore)
                 throw new InvalidDataException("The character or capture changed during import. Retry after sync finishes.");
             WriteJson(PendingName, committed);
             stage.KeepResult = true;
