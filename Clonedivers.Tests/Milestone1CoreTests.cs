@@ -1551,10 +1551,15 @@ internal static class Milestone1CoreTests
             "https://example.org/cb?filter=\\u0022a\\\"b\\u0022&code=CanaryJsonUrl8 and " +
             "https://example.org/cb?ids=[1],[2]&code=CanaryJsonUrl9 and " +
             "https://example.org/cb?filters={\"a\":1},{\"b\":2}&code=CanaryJsonUrl10 and " +
+            "https://example.org/cb?ids=first,[1],last&code=CanaryJsonUrl11 and " +
             "https://example.org/cb?x=1;filter=\\u0022x\\u0022&code=CanaryJsonUrl7 and " +
-            "{https://example.org/cb?filter={\"id\":1}&code=CanaryJsonUrl5}", 1700);
+            "{https://example.org/cb?filter={\"id\":1}&code=CanaryJsonUrl5}", 1800);
         var inlineJsonUrlKeepPath = SquadReportClient.ScrubCredentials(
-            "Redirect https://example.org/cb?filter={\"id\":1}&code=CanaryKeepPathJson and https://example.org/cb?ids=[1],[2]&code=CanaryKeepPathMulti and {https://example.org/cb?code=CanaryWrappedBrace}");
+            "Redirect https://example.org/cb?filter={\"id\":1}&code=CanaryKeepPathJson and https://example.org/cb?ids=[1],[2]&code=CanaryKeepPathMulti and https://example.org/cb?ids=first,[1],last&code=CanaryKeepPathMixed and {https://example.org/cb?code=CanaryWrappedBrace}");
+        var externalSemiJsonDiag = SquadReportClient.ScrubSensitiveText(
+            "https://example.org/cb?code=CanarySemiExt,{\"error\":500}; crash: retained", 240);
+        var externalSemiJsonCred = SquadReportClient.ScrubCredentials(
+            "https://example.org/cb?code=CanarySemiExtCred,{\"error\":500}; crash: retained");
         var nbspSecrets = SquadReportClient.ScrubSensitiveText(
             "token=\u00A0CanaryNbsp1 token\u00A0=\u00A0CanaryNbsp2 \"token\":\u00A0\"CanaryNbsp3\" \"token\":\u00A0CanaryNbsp4 Authorization:\u00A0Bearer\u00A0CanaryNbsp5 Bearer\u00A0CanaryNbsp6", 600);
         var nbspCredentials = SquadReportClient.ScrubCredentials(
@@ -1585,6 +1590,14 @@ internal static class Milestone1CoreTests
             "msg=\"token=CanarySib3\" status=\"offline\"", 200);
         var filledTokenSpacedEqSibling = SquadReportClient.ScrubSensitiveText(
             "msg=\"token=CanarySib4\" status= \"offline\"", 200);
+        var emptyTokenColonValSibling = SquadReportClient.ScrubSensitiveText(
+            "msg=\"token=\" listen= \":443\"", 200);
+        var filledTokenColonValSibling = SquadReportClient.ScrubSensitiveText(
+            "msg=\"token=CanarySib5\" listen= \":443\"", 200);
+        var colonValSiblingCred = SquadReportClient.ScrubCredentials(
+            "msg=\"token=\" listen= \":443\" and msg=\"token=CanarySib6\" listen=\":443\"");
+        var foldedBase64SpacedElem = SquadReportClient.ScrubSensitiveText(
+            "{\"token\": [\"\n  YWJjZA=\", \" CanaryFoldedGap\"]}", 200);
         var crossLineFoldedQuoteReset = SquadReportClient.ScrubCredentials(
             "label=\"broken token=\n  abc msg=\"token=\" password=\"CanaryCrossRaw\"\n" +
             "label=\\\"broken token=\n  abc msg=\\\"token=\\\" password=\\\"CanaryCrossBs\\\"\n" +
@@ -1647,7 +1660,9 @@ internal static class Milestone1CoreTests
               inlineJsonUrlQuery.Contains("crash: retained_json_url1") &&
               inlineJsonUrlQuery.EndsWith("{<url-redacted>}", StringComparison.Ordinal) &&
               !inlineJsonUrlKeepPath.Contains("Canary") &&
-              inlineJsonUrlKeepPath == "Redirect https://example.org/cb?[query omitted] and https://example.org/cb?[query omitted] and {https://example.org/cb?[query omitted]}" &&
+              inlineJsonUrlKeepPath == "Redirect https://example.org/cb?[query omitted] and https://example.org/cb?[query omitted] and https://example.org/cb?[query omitted] and {https://example.org/cb?[query omitted]}" &&
+              externalSemiJsonDiag == "<url-redacted>,{\"error\":500}; crash: retained" &&
+              externalSemiJsonCred == "https://example.org/cb?[query omitted],{\"error\":500}; crash: retained" &&
               !nbspSecrets.Contains("Canary") &&
               !nbspCredentials.Contains("Canary") &&
               !embeddedQuoteSecrets.Contains("Canary") &&
@@ -1671,6 +1686,10 @@ internal static class Milestone1CoreTests
               emptyTokenSpacedEqSibling == "msg=\"token=\" status= \"offline\"" &&
               filledTokenQuotedSibling == "msg=\"[redacted-credential]\" status=\"offline\"" &&
               filledTokenSpacedEqSibling == "msg=\"[redacted-credential]\" status= \"offline\"" &&
+              emptyTokenColonValSibling == "msg=\"token=\" listen= \":443\"" &&
+              filledTokenColonValSibling == "msg=\"[redacted-credential]\" listen= \":443\"" &&
+              colonValSiblingCred == "msg=\"token=\" listen= \":443\" and msg=\"[redacted-credential]\" listen=\":443\"" &&
+              !foldedBase64SpacedElem.Contains("Canary") &&
               !crossLineFoldedQuoteReset.Contains("Canary") &&
               !embeddedQuoteCreds.Contains("Canary") &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
