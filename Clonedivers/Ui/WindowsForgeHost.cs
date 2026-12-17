@@ -41,6 +41,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     bool syncRequested;
     bool syncOnly;
     bool retryImport;
+    SetupSyncAction displayedSyncAction;
     Task<HellForgeAccountState?>? setupAccountReview;
     AccountSyncPhase? syncPhase;
     internal Func<string, IProgress<HellForgeAccountSync.Update>, CancellationToken, Task> CaptureAccountAsync { get; set; } =
@@ -1680,6 +1681,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     void AdvanceSetup()
     {
         setupGeneration++;
+        displayedSyncAction = SetupSyncAction.Check;
         setupPicking = setupPollAgain = setupReviewPending = false;
     }
 
@@ -1748,7 +1750,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         ScheduleSizeEstimate();
         SetupVisibilityChanged?.Invoke(true);
         setupTimer.Start();
-        if (syncOnly) await RunSetupStep3ActionAsync(importOnly);
+        if (syncOnly) await RunSetupStep3ActionAsync(importOnly ? SetupSyncAction.Import : SetupSyncAction.DirectSync, importOnly);
         else await RequestSetupPollAsync();
         Notify();
     }
@@ -1847,6 +1849,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             ? $"Space ({driveName}): {Pack.FormatBytes(fb)} free · {(spaceOk ? "OK" : "Low (< 70 GB)")}"
             : "Space: 70 GB required";
 
+        bool directSync = setupInstallRoot != null && HellForgeAccountSync.Available(setupInstallRoot);
         var syncSnap = AccountSyncTracker.Evaluate(
             managerOpen: syncPhase == null && HellForgeWarbonds.ManagerWindowOpen(),
             captureBlock: captureBlock,
@@ -1855,7 +1858,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             accountCaptured: lastAccount?.Captured == true,
             accountImported: lastAccount?.Imported == true,
             syncRequested: syncRequested,
-            directSync: setupInstallRoot != null && HellForgeAccountSync.Available(setupInstallRoot),
+            directSync: directSync,
             activePhase: syncPhase, syncOnly: syncOnly);
 
         var modeDesc = preferences.IsRegular
@@ -1912,6 +1915,17 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         bool canSkipSync = !syncOnly && !retryImport && !accountReviewFailed && setupStep == 3 && !setupBusy && captureBlock == null &&
             lastAccount is not { Captured: true } && setupInstallRoot != null && HellForgeAccount.CanPlayWithoutSync(setupInstallRoot);
 
+        bool enabled = ctaEnabled && !setupReviewPending && !setupPicking;
+        displayedSyncAction = setupStep != 3 || !enabled || captureBlockUnreadable ? SetupSyncAction.Check
+            : syncSnap.NeedsCleanupAction ? SetupSyncAction.Cleanup
+            : retryImport ? SetupSyncAction.Import
+            : syncSnap.Phase switch
+            {
+                AccountSyncPhase.NotStarted or AccountSyncPhase.OpenHellForge =>
+                    directSync ? SetupSyncAction.Capture : SetupSyncAction.OpenManager,
+                AccountSyncPhase.ReadyToImport or AccountSyncPhase.CloseHellForge => SetupSyncAction.Import,
+                _ => SetupSyncAction.Check
+            };
         return new ForgeSetupState(
             Step: setupStep,
             SteamReady: steamReady,
@@ -1934,7 +1948,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             Headline: headline,
             Detail: detail,
             PrimaryActionLabel: cta,
-            PrimaryActionEnabled: ctaEnabled && !setupReviewPending && !setupPicking,
+            PrimaryActionEnabled: enabled,
             ShowOfficialFallback: setupStep <= 2 && setupInstallRoot != null,
             Progress: setupProgress,
             QrRows: setupQrRows,
@@ -1990,13 +2004,17 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     {
         try
         {
-            (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
             if (root == null || HellForgeForm.InstallationMissing(root)) return;
             var status = await CreateClient(root).StatusAsync(lifetime.Token);
             if (!CurrentSetup(generation, root)) return;
             ApplySessionStatus(status);
             setupGameReady = status.GameCopyReady && status.RunnerReady && !status.Running && status.CompatibilityProblem == null;
-            if (setupStep != 3 || !setupGameReady || captureBlock != null || IsGameProcessRunning() || status.Running) return;
+            var block = ReadCaptureBlock();
+            if (setupStep != 3 || !setupGameReady || block.Block != null || IsGameProcessRunning() || status.Running)
+            {
+                (captureBlock, captureBlockUnreadable) = block;
+                return;
+            }
 
             setupAccountReview = ReviewSetupAccountAsync(generation, root, lifetime.Token);
             var review = await setupAccountReview;
@@ -2009,7 +2027,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 await FinishSetupAccountAsync();
             else if ((!syncOnly || syncRequested) && review is { Captured: true, Imported: false } &&
                 !HellForgeWarbonds.ManagerWindowOpen())
-                await RunSetupStep3ActionAsync(importOnly: true);
+                await RunSetupStep3ActionAsync(SetupSyncAction.Import, importOnly: true);
         }
         catch (OperationCanceledException) { }
         catch (Exception e)
@@ -2025,6 +2043,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     public async Task TriggerSetupPrimaryActionAsync()
     {
         if (!inSetup || disposed || setupBusy || setupReviewPending || setupPicking) return;
+        var syncAction = displayedSyncAction;
         AdvanceSetup();
         if (setupStep == 1)
         {
@@ -2060,10 +2079,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
         if (setupStep == 3)
         {
-            // Continue must never become a new capture if cleanup or a poll already found a receipt.
-            if (!syncOnly && !retryImport && captureBlock == null && lastAccount?.Imported == true)
-                await RequestSetupPollAsync();
-            else await RunSetupStep3ActionAsync();
+            if (syncAction == SetupSyncAction.Check) await RequestSetupPollAsync();
+            else await RunSetupStep3ActionAsync(syncAction);
             return;
         }
         await RunSetupStep4Async();
@@ -2165,14 +2182,16 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
         if (setupStep == 4 && !disposed) await RunSetupStep4Async();
         else if (setupStep == 3 && !disposed && lastAccount is { Captured: true, Imported: false })
-            await RunSetupStep3ActionAsync(importOnly: true);
+            await RunSetupStep3ActionAsync(SetupSyncAction.Import, importOnly: true);
     }
 
-    async Task RunSetupStep3ActionAsync(bool importOnly = false)
+    async Task RunSetupStep3ActionAsync(SetupSyncAction action, bool importOnly = false)
     {
         if (!inSetup || disposed || setupStep != 3 || setupInstallRoot is not { } root || setupBusy) return;
         WarbondOutcome? warbonds = null;
-        bool cleanupRequested = AccountSyncTracker.CleanupPending(captureBlock);
+        if (action == SetupSyncAction.DirectSync && captureBlock != null)
+            action = !captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock)
+                ? SetupSyncAction.Cleanup : SetupSyncAction.Check;
         setupBusy = true;
         setupDetail = null;
         Notify();
@@ -2193,12 +2212,15 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             if (setupAccountReview is { IsCompleted: false } pending) await pending;
             lifetime.Token.ThrowIfCancellationRequested();
             (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
-            if (captureBlock != null || cleanupRequested)
+            if (action == SetupSyncAction.Check) return false;
+            if (captureBlock != null || action == SetupSyncAction.Cleanup)
             {
-                if (importOnly || captureBlockUnreadable) return false;
+                if (action == SetupSyncAction.Import || captureBlockUnreadable) return false;
                 if (captureBlock != null)
                 {
                     if (!AccountSyncTracker.CleanupPending(captureBlock)) return false;
+                    if (action is SetupSyncAction.OpenManager or SetupSyncAction.Capture && HellForgeAccountSync.Available(root))
+                        return false;
                     setupDetail = HellForgeAccountSync.Available(root)
                         ? "Approve administrator access to restore networking." : AccountSyncTracker.ManagerCleanup;
                     Notify();
@@ -2234,7 +2256,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             }
             else if (lastAccount is not { Captured: true, Imported: false })
             {
-                if (!HellForgeAccountSync.Available(root))
+                if (action == SetupSyncAction.Import) return false;
+                if (action == SetupSyncAction.OpenManager || !HellForgeAccountSync.Available(root))
                 {
                     await CreateAccount(root).PrepareForCaptureAsync(lifetime.Token);
                     HellForgeForm.OpenManager(root);
@@ -2242,6 +2265,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                     setupDetail = HellForgeForm.SyncInstructions;
                     return false;
                 }
+                if (action is not (SetupSyncAction.Capture or SetupSyncAction.DirectSync)) return false;
                 syncPhase = AccountSyncPhase.OpenHellForge;
                 SetProgress(new("Account sync", "Checking HellForge and preparing secure capture…", IsIndeterminate: true), forSetup: true);
                 await CaptureAccountAsync(root, ScopedProgress<HellForgeAccountSync.Update>(true, update =>

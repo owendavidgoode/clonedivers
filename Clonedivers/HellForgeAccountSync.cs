@@ -9,6 +9,9 @@ using System.Text.Json;
 
 namespace Clonedivers;
 
+// A later poll may withdraw an action, but it must never turn a check or import into a new capture.
+internal enum SetupSyncAction { Check, Cleanup, Import, OpenManager, Capture, DirectSync }
+
 /// <summary>Windows coordinator for the installed official capture proxy. Never manufactures or verifies a seal itself.</summary>
 public static class HellForgeAccountSync
 {
