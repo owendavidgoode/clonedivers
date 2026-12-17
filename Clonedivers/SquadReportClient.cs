@@ -34,7 +34,11 @@ public sealed record SquadCrashReport(
     [property: JsonPropertyName("perfTier")] string? PerfTier = null,
     [property: JsonPropertyName("gpu")] string? Gpu = null,
     [property: JsonPropertyName("ramGb")] double? RamGb = null,
-    [property: JsonPropertyName("logTail")] string? LogTail = null);
+    [property: JsonPropertyName("logTail")] string? LogTail = null)
+{
+    [JsonIgnore]
+    internal string? PreselectedLogTail { get; init; }
+}
 
 /// <summary>
 /// Fire-and-forget async squad session &amp; crash uploader to https://clonedivers-telemetry.goodecraft.com/{session,crash}.
@@ -126,8 +130,13 @@ public sealed class SquadReportClient
         return await PostJsonSafeAsync("/crash", sanitized, ct).ConfigureAwait(false);
     }
 
-    public static SquadCrashReport BuildCrashReportFromSession(SquadSessionReport session, CrashTriageResult triage) =>
-        new(
+    public static SquadCrashReport BuildCrashReportFromSession(SquadSessionReport session, CrashTriageResult triage)
+    {
+        bool preselected = triage.RelevantLogLines is CrashTriage.PreselectedLogLines;
+        var logTail = triage.RelevantLogLines.Count == 0
+            ? null
+            : string.Join("\n", CrashTriage.SelectDiagnosticLines(ScrubMultilineLines(triage.RelevantLogLines), 8, preserveAllNonFrames: preselected));
+        return new(
             Player: session.Player,
             LauncherVersion: session.LauncherVersion,
             ExitCode: triage.ExitCode ?? (session.ExitCode == 0 ? 1 : session.ExitCode),
@@ -138,7 +147,11 @@ public sealed class SquadReportClient
             PerfTier: session.PerfTier,
             Gpu: session.Gpu,
             RamGb: session.RamGb,
-            LogTail: triage.RelevantLogLines.Count == 0 ? null : string.Join("\n", CrashTriage.SelectDiagnosticLines(ScrubMultilineLines(triage.RelevantLogLines), 8)));
+            LogTail: logTail)
+        {
+            PreselectedLogTail = logTail
+        };
+    }
 
     async Task<bool> PostJsonSafeAsync<T>(string relativePath, T payload, CancellationToken ct)
     {
@@ -182,8 +195,11 @@ public sealed class SquadReportClient
             StatusSummary = string.IsNullOrWhiteSpace(r.StatusSummary) ? null : ScrubSensitiveText(r.StatusSummary, 240)
         };
 
-    public static SquadCrashReport SanitizeCrashReport(SquadCrashReport r) =>
-        r with
+    public static SquadCrashReport SanitizeCrashReport(SquadCrashReport r)
+    {
+        bool preselected = r.LogTail != null && string.Equals(r.LogTail, r.PreselectedLogTail, StringComparison.Ordinal);
+        var logTail = SanitizeMultilineLogTail(r.LogTail, preselected);
+        return r with
         {
             Player = NormalizePlayer(r.Player),
             LauncherVersion = SanitizeToken(r.LauncherVersion, 32),
@@ -194,8 +210,10 @@ public sealed class SquadReportClient
             PerfTier = string.IsNullOrWhiteSpace(r.PerfTier) ? null : SanitizeToken(r.PerfTier, 24),
             Gpu = string.IsNullOrWhiteSpace(r.Gpu) ? null : ScrubSensitiveText(r.Gpu, 120),
             RamGb = CleanFinite(r.RamGb),
-            LogTail = SanitizeMultilineLogTail(r.LogTail)
+            LogTail = logTail,
+            PreselectedLogTail = logTail
         };
+    }
 
     static string NormalizePlayer(string? player)
     {
@@ -212,7 +230,7 @@ public sealed class SquadReportClient
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
-    static string? SanitizeMultilineLogTail(string? logTail)
+    static string? SanitizeMultilineLogTail(string? logTail, bool preserveAllNonFrames = false)
     {
         if (string.IsNullOrWhiteSpace(logTail)) return null;
         var normalized = NormalizeControlChars(logTail);
@@ -220,7 +238,7 @@ public sealed class SquadReportClient
         var multilineScrubbed = ScrubStructuredOrPlain(normalized, fullSensitive: true, depth: 0);
         var allLines = multilineScrubbed
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var cleanedLines = CrashTriage.SelectDiagnosticLines(allLines, 8)
+        var cleanedLines = CrashTriage.SelectDiagnosticLines(allLines, 8, preserveAllNonFrames)
             .Select(l => ScrubSensitiveText(l, 220))
             .Where(l => l.Length > 0)
             .ToList();

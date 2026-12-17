@@ -1804,6 +1804,46 @@ internal static class Milestone1CoreTests
                       outText.Contains("--- Crash report ---", StringComparison.Ordinal) &&
                       outText.Contains("at Clonedivers.Program.BannerFrame1()", StringComparison.Ordinal)),
                   "section banner headers preceding 8+ stack frames are retained instead of misclassified as frames");
+
+            var laterSixFrames = string.Join("\n", Enumerable.Range(1, 6).Select(i => $"  at Later.Frame{i}()"));
+            var nonKeywordTwoBlockLog =
+                "Loading default settings\n" +
+                "--- Backtrace ---\n" +
+                "  at Early.Frame1()\n" +
+                "System.IO.IOException: later boom\n" +
+                $"{laterSixFrames}\n";
+            File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), nonKeywordTwoBlockLog);
+            var btTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
+            var btSessionRaw = SquadReportClient.BuildCrashReportFromSession(new SquadSessionReport("Rex", "2.5.2", 1), btTriage);
+            var btSessionSanitized = SquadReportClient.SanitizeCrashReport(btSessionRaw);
+            var btDirectOnce = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
+                "Rex", "2.5.2", 1, "crash", "later boom", LogTail: nonKeywordTwoBlockLog));
+            var btDirectTwice = SquadReportClient.SanitizeCrashReport(btDirectOnce);
+            var btDiscordShortLog =
+                "Loading default settings\n" +
+                "--- Backtrace ---\n" +
+                "  at Early.Frame1()\n" +
+                "System.IO.IOException: later boom\n" +
+                "  at Later.Frame1()\n" +
+                "  at Later.Frame2()\n";
+            File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), btDiscordShortLog);
+            var btShortTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
+            var btShortDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, btShortTriage);
+            check(btTriage.RelevantLogLines.Count == 8 &&
+                  btTriage.RelevantLogLines[0] == "--- Backtrace ---" &&
+                  btSessionRaw.LogTail != null &&
+                  btSessionSanitized.LogTail != null &&
+                  btDirectOnce.LogTail != null &&
+                  btDirectTwice.LogTail != null &&
+                  new[] { btSessionRaw.LogTail, btSessionSanitized.LogTail, btDirectOnce.LogTail, btDirectTwice.LogTail }.All(tail =>
+                      !tail.Contains("Loading default settings", StringComparison.Ordinal) &&
+                      tail.StartsWith("--- Backtrace ---\nSystem.IO.IOException: later boom\n", StringComparison.Ordinal) &&
+                      tail.Split('\n').Length == 8) &&
+                  !btShortDiscord.Contains("Loading default settings", StringComparison.Ordinal) &&
+                  !btShortDiscord.Contains("at Early.Frame1()", StringComparison.Ordinal) &&
+                  btShortDiscord.Contains("--- Backtrace ---", StringComparison.Ordinal) &&
+                  btShortDiscord.Contains("System.IO.IOException: later boom", StringComparison.Ordinal),
+                  "non-keyword stack headers selected in pass 1 survive subsequent session, sanitization, and Discord passes");
         }
         finally
         {

@@ -695,10 +695,11 @@ public static class CrashTriage
         NativeExceptionCode.IsMatch(line) ||
         VramFaultPattern.IsMatch(line) ||
         ModMismatchPattern.IsMatch(line) ||
-        MissingPastaPattern.IsMatch(line) ||
         RelevantDiagnosticRegex.IsMatch(line);
 
-    internal static IReadOnlyList<string> SelectDiagnosticLines(IReadOnlyList<string> lines, int maxLines)
+    internal sealed class PreselectedLogLines(IEnumerable<string> items) : List<string>(items);
+
+    internal static IReadOnlyList<string> SelectDiagnosticLines(IReadOnlyList<string> lines, int maxLines, bool preserveAllNonFrames = false)
     {
         if (maxLines <= 0 || lines.Count == 0) return [];
         var blocks = new List<List<string>>();
@@ -712,7 +713,7 @@ public static class CrashTriage
             {
                 currentBlock?.Add(line);
             }
-            else if (IsRelevantDiagnosticLine(line) || nextIsFrame)
+            else if (preserveAllNonFrames || IsRelevantDiagnosticLine(line) || nextIsFrame)
             {
                 currentBlock = [line];
                 blocks.Add(currentBlock);
@@ -750,7 +751,7 @@ public static class CrashTriage
     {
         if (allLines.Count == 0) return [];
         var scrubbed = SquadReportClient.ScrubMultilineLines(allLines);
-        return SelectDiagnosticLines(scrubbed, maxLines).Select(SanitizeLogLine).ToList();
+        return new PreselectedLogLines(SelectDiagnosticLines(scrubbed, maxLines).Select(SanitizeLogLine));
     }
 
     public static string SanitizeLogLine(string line)

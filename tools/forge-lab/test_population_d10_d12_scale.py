@@ -83,6 +83,15 @@ class Accounting(unittest.TestCase):
         self.assertEqual((m["species"], m["starve90"], m["starve120"]), (20, 2, 1))
         self.assertEqual(series["lull_s"], [3, 12])
         self.assertEqual(series["player60"], [1, 2])
+        triple = [(0, d, 0, 0, 2, 1, 900, 50001) for d in sim.LEVELS]
+        triple_records = [" ".join(map(str, c)) + self.record()[len(" ".join(map(str, self.case))):] for c in triple]
+        summary = json.loads(json.dumps(dict(run={"reps": 1}, **sim.analyze(triple_records, triple))))
+        reconcile_summary_episodes(self, summary, triple_records, triple)
+        tampered = json.loads(json.dumps(summary))
+        first_cell = next(iter(tampered["cells"]))
+        tampered["cells"][first_cell]["live"]["mean"] += 0.5
+        with self.assertRaises(AssertionError):
+            reconcile_summary_episodes(self, tampered, triple_records, triple)
 
     def test_reject_corruption(self) -> None:
         for index in (3, 4, 5, 7, 8, 9, 16, 17, 24, 34, 75):
@@ -272,6 +281,21 @@ def assert_source_provenance(
     case.assertEqual(actual_includes, git_checked_out_digests(case, run["git"], unrecorded))
 
 
+RESULT_SECTIONS = ("difficulty", "duration", "scorecard", "comparisons", "cells")
+
+
+def reconcile_summary_episodes(
+    case: unittest.TestCase,
+    summary: dict[str, object],
+    records: list[str],
+    grid: list[sim.Case],
+) -> None:
+    recomputed = sim.analyze(records, grid)
+    for section in RESULT_SECTIONS:
+        case.assertIn(section, summary)
+        case.assertEqual(summary[section], recomputed[section])
+
+
 @unittest.skipUnless(os.getenv("SCALE_RESULTS"), "set SCALE_RESULTS for compiled integration tests")
 class Validation(unittest.TestCase):
     @classmethod
@@ -288,7 +312,14 @@ class Validation(unittest.TestCase):
             self.assertEqual(self.result["scorecard"][metric]["paired_d11_d10"]["n"], 36000)
             self.assertTrue(all(row[metric]["paired_d12_d11"]["n"] == 300
                                 for row in self.result["comparisons"].values()))
-        self.assertEqual(run["raw_sha256"], sim.digest(self.out / "episodes.txt"))
+        episodes_path = self.out / "episodes.txt"
+        self.assertEqual(run["raw_sha256"], sim.digest(episodes_path))
+        reconcile_summary_episodes(
+            self,
+            self.result,
+            episodes_path.read_text(encoding="ascii").splitlines(),
+            sim.cases(run["reps"]),
+        )
         self.assertEqual(run["exe_sha256"], sim.digest(self.out / (sim.NAME + ".exe")))
         assert_source_provenance(self, run, require_sdk=True)
         self.assertEqual((self.out / "controls.log").read_text().count("PASS "), 6)
