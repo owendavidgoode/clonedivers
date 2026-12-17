@@ -121,23 +121,23 @@ internal static class GameplayInstallTests
             "Faster Corpse Cleanup (1.0.6-clonedivers.18), VPM Compat (0.2.1-clonedivers.5), and Heavy SEAF Presence (1.2.0-clonedivers.39) are required in r25");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
-            check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == cleanExit.Version &&
+            check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == "0.3.3" && cleanExit.Version == "0.3.2" &&
                 !manifest.RootElement.GetProperty("gameplay").GetBoolean(), "Clean Exit declares gameplay false so the official runtime excludes it from co-op matching");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.LegoCompactLeafWriter.json")!)
         using (var manifest = JsonDocument.Parse(stream))
-            check(manifest.RootElement.GetProperty("id").GetString() == leafWriter.Id && manifest.RootElement.GetProperty("version").GetString() == leafWriter.Version &&
+            check(manifest.RootElement.GetProperty("id").GetString() == leafWriter.Id && manifest.RootElement.GetProperty("version").GetString() == "0.2.13" && leafWriter.Version == "0.2.12" &&
                 !manifest.RootElement.GetProperty("gameplay").GetBoolean() && manifest.RootElement.GetProperty("coop").GetString() == "per-player",
-                "LEGO Compact Leaf Writer declares 0.2.12, gameplay false and per-player co-op scope");
+                "LEGO Compact Leaf Writer declares 0.2.13, gameplay false and per-player co-op scope");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.EmpireLegoYoda.json")!)
         using (var manifest = JsonDocument.Parse(stream))
-            check(manifest.RootElement.GetProperty("id").GetString() == yoda.Id && manifest.RootElement.GetProperty("version").GetString() == yoda.Version &&
+            check(manifest.RootElement.GetProperty("id").GetString() == yoda.Id && manifest.RootElement.GetProperty("version").GetString() == "0.3.3" && yoda.Version == "0.3.2" &&
                 !manifest.RootElement.GetProperty("gameplay").GetBoolean() && manifest.RootElement.GetProperty("coop").GetString() == "per-player",
-                "Empire LEGO Yoda Death declares 0.3.1, gameplay false and per-player co-op scope");
+                "Empire LEGO Yoda Death declares 0.3.3, gameplay false and per-player co-op scope");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.EmpireTieSwitch.json")!)
         using (var manifest = JsonDocument.Parse(stream))
-            check(manifest.RootElement.GetProperty("id").GetString() == tieSwitch.Id && manifest.RootElement.GetProperty("version").GetString() == tieSwitch.Version &&
+            check(manifest.RootElement.GetProperty("id").GetString() == tieSwitch.Id && manifest.RootElement.GetProperty("version").GetString() == "0.4.7" && tieSwitch.Version == "0.4.6" &&
                 !manifest.RootElement.GetProperty("gameplay").GetBoolean() && manifest.RootElement.GetProperty("coop").GetString() == "per-player",
-                "Empire per-attack TIE switch declares 0.3.1, gameplay false and per-player co-op scope");
+                "Empire per-attack TIE switch declares 0.4.7, gameplay false and per-player co-op scope");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.DoubledStratagems.json")!)
         using (var manifest = JsonDocument.Parse(stream))
             check(manifest.RootElement.GetProperty("id").GetString() == doubled.Id && manifest.RootElement.GetProperty("version").GetString() == doubled.Version &&
@@ -152,10 +152,10 @@ internal static class GameplayInstallTests
             using (var atstManifest = JsonDocument.Parse(atstStream))
             {
                 check(atstManifest.RootElement.GetProperty("id").GetString() == atst.Id &&
-                    atstManifest.RootElement.GetProperty("version").GetString() == r8Atst.Version &&
+                    r8Atst.Version == "0.2.11" && atstManifest.RootElement.GetProperty("version").GetString() == "0.2.12" &&
                     !atstManifest.RootElement.GetProperty("gameplay").GetBoolean() &&
                     atstManifest.RootElement.GetProperty("coop").GetString() == "per-player",
-                    "Empire AT-ST Writer source manifest matches staged r8 version (0.2.2), gameplay false and per-player co-op scope");
+                    "Empire AT-ST Writer source 0.2.12 targets the r25 (0.2.11) upgrade, gameplay false and per-player co-op scope");
             }
             var r8Chaos = r8Catalog.Artifacts.Single(a => a.Id == HellForgePreset.ChaosInvasions);
             using var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.ChaosInvasions.json")!;

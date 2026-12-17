@@ -100,18 +100,17 @@ static uint32_t g_prev_game_state = 0u;
 
 static void OnSpawn(HfMod *mod, const HfEventInfo *event, void *user) {
     (void)mod;
-    (void)event;
     (void)user;
-    /* Burst-scan immediately on any unit spawn so newly dropped EXO-45/49/51/55 walkers on
-     * 126k-unit Mega City maps admit on frame 0-3 (<50 ms) instead of waiting on a 5 Hz sweep. */
-    InterlockedExchange(&g_burst_frames, 90);
+    const HfSpawnEvent *spawn = (const HfSpawnEvent *)event;
+    if (spawn && at_is_supported_atst_unit_id(spawn->resource))
+        InterlockedExchange(&g_burst_frames, 90);
 }
 
 static void OnStateChange(HfMod *mod, const HfEventInfo *event, void *user) {
     (void)mod;
     (void)user;
     const HfStateEvent *sev = (const HfStateEvent *)event;
-    if (!sev) return;
+    if (!sev || !__atomic_load_n(&g_writer.ready, __ATOMIC_ACQUIRE)) return;
     if (sev->to == HF_STATE_MISSION) {
         __atomic_store_n(&g_writer.pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
         InterlockedExchange(&g_burst_frames, 120);
@@ -126,12 +125,13 @@ static void OnMissionEnd(HfMod *mod, const HfEventInfo *event, void *user) {
     (void)mod;
     (void)event;
     (void)user;
-    at_writer_disarm_mounts(&g_writer);
+    if (__atomic_load_n(&g_writer.ready, __ATOMIC_ACQUIRE)) at_writer_disarm_mounts(&g_writer);
 }
 
 static void WriterTick(HfMod *mod, float dt, void *user) {
     (void)dt;
     (void)user;
+    if (!__atomic_load_n(&g_writer.ready, __ATOMIC_ACQUIRE)) return;
     uint32_t cur_state = HF_STATE_NONE;
     if (g_hf && g_hf->size >= offsetof(HfApi, game_state) + sizeof(g_hf->game_state) && g_hf->game_state && mod) {
         cur_state = g_hf->game_state(mod);
@@ -217,13 +217,10 @@ static void WriterTick(HfMod *mod, float dt, void *user) {
 }
 
 static void OnSessionEnd(HfMod *mod, HfEvent event, void *user) {
+    (void)mod;
     (void)event;
     (void)user;
     at_writer_shutdown(&g_writer);
-    if (g_hf && g_hf->log && mod) {
-        g_hf->log(mod, "ATST_WRITER session_end subs=%u pass=%u retired=%u",
-                  g_writer.substitutions, g_writer.passthroughs, g_writer.reg.retirements);
-    }
 }
 
 static void OnGameLoaded(HfMod *mod, HfEvent event, void *user) {
@@ -318,7 +315,7 @@ static void OnGameLoaded(HfMod *mod, HfEvent event, void *user) {
     size_t init_peer_size = (size_t)InterlockedCompareExchangePointer(
         (PVOID *)&g_writer.peer_leaf_size, NULL, NULL);
     InterlockedExchange(&g_writer.ready, 1);
-    hf->log(mod, "ATST_WRITER ready version=0.2.11 build=%s s2c_nodes=%u max_walkers=%u spawn_sub=%d step_rva=0x%X units=79E4B3D2DA5E45E3,C2D449ECF7FACAB1,7B2326F6FD9C8069,35DBF54F016F3624 engine=0x%llX peer_leaf=0x%llX peer_size=0x%llX hook_priority=%d",
+    hf->log(mod, "ATST_WRITER ready version=0.2.12 build=%s s2c_nodes=%u max_walkers=%u spawn_sub=%d step_rva=0x%X units=79E4B3D2DA5E45E3,C2D449ECF7FACAB1,7B2326F6FD9C8069,35DBF54F016F3624 engine=0x%llX peer_leaf=0x%llX peer_size=0x%llX hook_priority=%d",
             AT_EXPECTED_BUILD, AT_S2C_NODES, AT_MAX_WALKERS, spawn_sub, g_writer.step_hooked_rva,
             (unsigned long long)engine,
             (unsigned long long)init_peer_base,

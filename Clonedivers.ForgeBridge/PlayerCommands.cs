@@ -29,6 +29,8 @@ internal sealed class PlayerCommands
     string? warbondMessage;
     bool warbondsPending;
     bool companionSyncPending = true;
+    bool? requestedTheater;
+    internal bool ActiveTheater => requestedTheater ?? client.IsUltrakillHostTheaterActive();
     internal PlayerCommands(string root, IHellForgeCommands official, Action? openManager = null,
         Func<IReadOnlyList<string>, CancellationToken, Task<string>>? backend = null,
         Func<CancellationToken, Task<int>>? reviewWarbonds = null,
@@ -115,6 +117,7 @@ internal sealed class PlayerCommands
                 selection.Texture = requested.Texture; selection.EnemySkin = requested.EnemySkin;
                 selection.SquidSkin = requested.SquidSkin;
                 selection.HostTheaterPreset = requested.HostTheaterPreset;
+                requestedTheater = nowUltrakill;
                 selection.PlayWithoutAccountSync = requested.PlayWithoutAccountSync;
                 if (companionSyncPending && await SyncTheaterCompanionsIfReadyAsync(nowUltrakill, ct))
                     companionSyncPending = false;
@@ -134,7 +137,7 @@ internal sealed class PlayerCommands
             case "gameplay-status": return JsonSerializer.SerializeToElement(await client.MissingGameplayAsync(selection.IsRegular ? "regular" : selection.PackMode, ct));
             case "install-gameplay":
                 await client.InstallGameplayAsync(args[2], ct: ct, activeMode: selection.IsRegular ? "regular" : selection.PackMode);
-                var installUk = HostMutatorConfig.IsUltrakillTheater(selection.HostTheaterPreset, selection.HostChaosIntensity) || client.IsUltrakillHostTheaterActive();
+                var installUk = ActiveTheater;
                 if (await SyncTheaterCompanionsIfReadyAsync(installUk, ct))
                     companionSyncPending = false;
                 return JsonSerializer.SerializeToElement(new { installed = true });
@@ -152,7 +155,7 @@ internal sealed class PlayerCommands
                 }
                 catch { lastAccount = null; lastAccountFingerprint = null; throw; }
                 await RetryPendingWarbondsAsync(ct);
-                var playUk = HostMutatorConfig.IsUltrakillTheater(selection.HostTheaterPreset, selection.HostChaosIntensity) || client.IsUltrakillHostTheaterActive();
+                var playUk = ActiveTheater;
                 if (await SyncTheaterCompanionsIfReadyAsync(playUk, ct))
                     companionSyncPending = false;
                 return selection.IsRegular ? await client.PlayRegularAsync(ct, profile) : await client.PlayAsync(selection.Selection(), ct, profile);

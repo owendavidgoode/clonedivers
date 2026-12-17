@@ -2155,6 +2155,30 @@ int main(int argc, char **argv) {
         WriterTick(&mod, 0.016f, NULL);
         TCHECK(writer.ready == 1 && writer.unit_cap == COOP_UNIT_CAPACITY_LIMIT);
 
+        /* Fail a unit header on the first slice, then finish with clean slices. */
+        Manager sweep = coopLastMgr;
+        TCHECK(sweep.capacity == COOP_UNIT_CAPACITY_LIMIT);
+        coopScanCursor = 0;
+        PutU64(sSlots, 8u, MOCK_ENGINE + 0xA00000u);
+        coop_neg_insert(1, 2, 3, 4, 5);
+        TCHECK(coop_neg_find(1, 2, 3, 4, 5));
+        writerPollAt = 0;
+        WriterTick(&mod, 0.016f, NULL);
+        TCHECK(coopScanCursor && coopSweepFailed);
+        TCHECK(!coop_neg_find(1, 2, 3, 4, 5));
+        for (uint32_t i = COOP_SCAN_SLICE_LIMIT; i < sweep.capacity; i += COOP_SCAN_SLICE_LIMIT) {
+            writerPollAt = 0;
+            WriterTick(&mod, 0.016f, NULL);
+        }
+        TCHECK(!coopScanCursor);
+        TCHECK(!coopScanComplete && !coopSweepFailed);
+        PutU64(sSlots, 8u, 0);
+        for (uint32_t i = 0; i < sweep.capacity; i += COOP_SCAN_SLICE_LIMIT) {
+            writerPollAt = 0;
+            WriterTick(&mod, 0.016f, NULL);
+        }
+        TCHECK(coopScanComplete);
+
         MockWorld w17 = CreateMockWorld();
         static MockActor d11Player, d11Foreign;
         /* Foreign enemy mesh with 0 garments active -> 5,000 calls do EXACTLY 0 reads! */

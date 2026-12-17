@@ -13,12 +13,13 @@
 #include "clonedivers_host_options.h"
 
 #define CC_BUILD "25480438"
-#define CC_VERSION "1.0.6-clonedivers.18"
+#define CC_VERSION "1.0.6-clonedivers.19"
 #define CC_DEFAULT_ENDPOINT 120
 #define CC_DEFAULT_NATURAL_DECAY_S 15
 #define CC_THEATER_NATURAL_DECAY_S 20.0f
 #define CC_MIN_TEMPLATE_DECAY_S 4.0f
 #define CC_MIN_PHASE2_SETTLE_S 3.5f
+#define CC_PHASE2_VISUAL_SETTLE_S 2.5f
 #define CC_CRITICAL_MIN_SETTLE_S 1.75f
 #define CC_COUNT(a) (sizeof(a)/sizeof((a)[0]))
 #define CC_STRIDE 22096u
@@ -297,7 +298,7 @@ static void cc_menu(uint64_t now)
             .default_value=1,.min=0,.max=1,.step=1,.on_change=cc_menu_changed};
         CrMenuOption delay={.size=sizeof delay,.type=CR_MENU_SLIDER,.id=seconds_id,
             .mod_id=on.mod_id,.mod_name=on.mod_name,.label="Corpse cleanup delay (seconds)",
-            .description="0 requests earliest safe cleanup (clamped to 4s ragdoll floor). 1 to 119 selects seconds, counting the initial death stage. Removal waits until the game confirms a corpse and ragdoll settles. 120 restores original timers. Default: 15 seconds (20s on D12 theater).",
+            .description="0 requests earliest safe cleanup (4s template floor, 2.5s in the corpse stage except at critical capacity). 1 to 119 selects seconds, counting the initial death stage. Removal waits until the game confirms a corpse and ragdoll settles. 120 restores original timers. Default: 15 seconds (20s on D12 theater).",
             .default_value=CC_DEFAULT_NATURAL_DECAY_S,.min=0,.max=120,.step=1,.on_change=cc_menu_changed};
         CrMenuOption extra={.size=sizeof extra,.type=CR_MENU_TOGGLE,.id=extra_id,
             .mod_id=on.mod_id,.mod_name=on.mod_name,.label="Extra corpse cleanup",
@@ -351,10 +352,10 @@ static void cc_poll_host_options(void)
     uint64_t mtime=0ULL;
     int st=cd_get_file_mtime_100ns(g_host_opts_path,&mtime);
     if(st!=1||mtime==g_host_opts_mtime)return;
-    g_host_opts_mtime=mtime;
     if(cd_session_override_is_newer(mtime,g_session_menu_edit_mtime))return;
     CdHostOptions ho;
-    if(cd_load_host_options_file(g_host_opts_path,&ho)!=1)return;
+    if(cd_load_host_options_file(g_host_opts_path,&ho)!=1 || ho.mtime_100ns!=mtime)return;
+    g_host_opts_mtime=mtime;
     g_host_opts_loaded=1;
     CdTheaterPreset prev_preset=g_last_host_opts.theater_preset;
     g_last_host_opts=ho;

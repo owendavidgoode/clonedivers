@@ -215,15 +215,21 @@ public sealed class SquadReportClient
         return joined.Length <= 2000 ? joined : joined[..2000];
     }
 
+    internal static string ScrubCredentials(string text)
+    {
+        const string credentials = """(?i)"?(?:steamLoginSecure|sessionid|token|ticket|password|secret|api[_-]?key|authorization)"?\s*[:=]\s*(?:"(?:\\.|[^"\\])*(?:"|$)|\S+)""";
+        text = Regex.Replace(text, credentials, "[redacted-credential]");
+        return Regex.Replace(text, @"\b[0-9a-fA-F]{40,}\b", "<hex-redacted>");
+    }
+
     /// <summary>Strips Steam IDs, Bearer/auth tokens, hex secrets, Discord @everyone/@here mentions, URL queries, account capture files, and OS user home paths.</summary>
     public static string ScrubSensitiveText(string? value, int maxLength = 240)
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
         var s = Regex.Replace(value, @"[\r\n\t\p{C}]+", " ").Trim();
         s = Regex.Replace(s, @"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]");
-        s = Regex.Replace(s, @"(?i)(?:steamLoginSecure|sessionid|token|password|secret|apikey|api_key|authorization)\s*[:=]\s*\S+", "[redacted-credential]");
+        s = ScrubCredentials(s);
         s = Regex.Replace(s, @"\b7656119\d{10}\b", "<steam-id>");
-        s = Regex.Replace(s, @"\b[0-9a-fA-F]{40,128}\b", "<hex-redacted>");
         s = Regex.Replace(s, @"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s""']+", "$1<user>");
         s = Regex.Replace(s, @"(?i)(/(?:home|Users)/)[^/\s""']+", "$1<user>");
         s = Regex.Replace(s, @"https?://[^\s?]+\?[^\s]+", "<url-redacted>");

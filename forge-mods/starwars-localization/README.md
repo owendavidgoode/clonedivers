@@ -1,4 +1,4 @@
-# Star Wars Localization Bridge 0.2.20
+# Star Wars Localization Bridge 0.2.21
 
 Per-player runtime localization bridge `clonedivers.starwars-localization` (`gameplay: false`,
 `coop: per-player`, SDK 16-20, build `25480438`) for Clonedivers, Commandos and EmpireDivers.

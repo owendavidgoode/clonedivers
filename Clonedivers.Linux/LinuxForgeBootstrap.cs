@@ -19,7 +19,7 @@ internal static class LinuxForgeBootstrap
         if (Game.IsRunning()) throw new InvalidOperationException("End HD2 before installing the Linux setup components.");
         if (!File.Exists("/usr/bin/apt-get")) throw new InvalidOperationException(NonAptToolsMessage);
         // The desktop owns approval; neither passwords nor approval dialogs are handled here.
-        var start = new ProcessStartInfo("pkexec") { UseShellExecute = false, ArgumentList = { "/usr/bin/apt-get", "install", "-y", "iproute2", "util-linux", "procps", "passt", "python3" } };
+        var start = new ProcessStartInfo("/usr/bin/pkexec") { UseShellExecute = false, ArgumentList = { "/usr/bin/apt-get", "install", "-y", "iproute2", "util-linux", "procps", "passt", "python3" } };
         using var process = Process.Start(start) ?? throw new IOException("The desktop package approval could not open.");
         await process.WaitForExitAsync(ct);
         var missing = MissingTools();
@@ -54,13 +54,13 @@ internal static class LinuxForgeBootstrap
         try { if (Directory.Exists(folder) && new DirectoryInfo(folder).LinkTarget == null) Directory.Delete(folder, true); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { } // cleanup never masks the setup result
     }
-    internal static async Task<string> ExtractAsync(string archive, string output, CancellationToken ct)
+    internal static async Task<string> ExtractAsync(FileStream input, string output, CancellationToken ct)
     {
-        HellForgeGameplayCatalog.RejectLinks(archive); HellForgeGameplayCatalog.RejectLinks(output);
+        HellForgeGameplayCatalog.RejectLinks(output);
         if (Directory.Exists(output) || File.Exists(output)) throw new IOException("Use a fresh installer staging folder.");
         Directory.CreateDirectory(output);
         if (OperatingSystem.IsLinux()) File.SetUnixFileMode(output, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        using var input = File.OpenRead(archive); using var gzip = new GZipStream(input, CompressionMode.Decompress); using var tar = new TarReader(gzip);
+        using var gzip = new GZipStream(input, CompressionMode.Decompress, leaveOpen: true); using var tar = new TarReader(gzip);
         var names = new HashSet<string>(StringComparer.Ordinal); long bytes = 0; int count = 0;
         while (await tar.GetNextEntryAsync(copyData: false, cancellationToken: ct) is { } entry)
         {
@@ -110,8 +110,11 @@ internal static class LinuxForgeBootstrap
         }), ct);
         if (Game.IsRunning()) throw new InvalidOperationException("HD2 started during download. Close it; the verified installer is saved.");
         richProgress?.Report(new("Verifying HellForge installer", "Checking SHA-256 signature…", IsIndeterminate: true, CanCancel: false));
+        HellForgeGameplayCatalog.RejectLinks(archive);
         using var pinned = File.Open(archive, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (pinned.Length != Installer.Size || await HellForgePack.HashAsync(archive, ct) != Installer.Sha256) throw new InvalidDataException("Native installer verification failed.");
+        if (pinned.Length != Installer.Size ||
+            !Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(pinned, ct)).Equals(Installer.Sha256, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Native installer verification failed.");
+        pinned.Position = 0;
         byte[]? existingModListBytes = null;
         if (existing != null)
         {
@@ -129,7 +132,7 @@ internal static class LinuxForgeBootstrap
         try
         {
             richProgress?.Report(new("Unpacking HellForge setup", "Preparing official native installer…", IsIndeterminate: true, CanCancel: false));
-            var program = await ExtractAsync(archive, staging, ct);
+            var program = await ExtractAsync(pinned, staging, ct);
             var instruction = existing == null ? "In official setup, choose Proton and Install. Clonedivers will reconnect automatically." :
                 "In official setup, keep your existing prefix: " + PrefixFor(existing) + ". The installer keeps your game, account and mods.";
             progress?.Report(instruction);

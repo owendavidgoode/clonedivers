@@ -33,7 +33,7 @@ int main(void){
    memcpy(g_fake_queue+0x58,g_fake_queue+0x18,64);
    uint32_t competing=0x203u;memcpy(g_fake_queue+0x58+4,&competing,4);
   }
-  for(unsigned frame=0;frame<(mode==20?42u:(mode>=15?25u:320u));++frame){
+  for(unsigned frame=0;frame<(mode==20?42u:((mode==17||mode==19)?27u:(mode>=15?25u:320u)));++frame){
    if(frame==16&&mode==15){uint32_t unresolved=0x203u;memcpy(g_fake_queue+0x18+4,&unresolved,4);}
    if(frame==16&&(mode==16||mode==17||mode==19||mode==20)){
     setup_corpse_in_queue(0x101u,0x202u,2u,1u);
@@ -52,7 +52,10 @@ int main(void){
    if(mode==10)h7_manager_reads=0;
    if(mode==11)h9_map_reads=0;
    if(mode==12){h9_bucket_reads=0;h7_buckets[0x202u%64u][0]=UINT32_MAX;}
-   cc_factory_update((uintptr_t)g_fake_queue,.25f);}
+   cc_factory_update((uintptr_t)g_fake_queue,.25f);
+   if((mode==17||mode==19)&&frame==25)
+    CHECK(!g_mock_remove_calls,"wrapper still protected 2.25s after handoff");
+  }
   printf("mode%d calls%u ops%u\n",mode,g_mock_remove_calls,cc_health_ops_left);CHECK((mode==1||mode==8||mode==17||mode==19||mode==20)?g_mock_remove_calls>0:g_mock_remove_calls==0,"phase2 removes terminal or verified absent only; positive/nonterminal/mutation/error/phase1 refused");
   CHECK(cc_health_attempts_total==256,"functional policy never renews/consumes process diagnostic allowance");
  }

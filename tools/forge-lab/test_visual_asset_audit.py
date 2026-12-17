@@ -1,0 +1,85 @@
+import struct
+import unittest
+
+from visual_asset_audit import ENTRY, archive, shader_issues
+
+
+def patch(version: int, size: int = 24) -> bytes:
+    header = struct.pack('<III', 0xf0000011, 1, 1).ljust(104, b'\0')
+    row = ENTRY.pack(0xa27d943b47749d46, 0xeac0b497876adedf, 184, 0, 0, 0, 0,
+                     size, 0, 510848, 0, 0, 0)
+    return header + row + struct.pack('<6I', version, 1, 24, 136, 510848, 0)
+
+
+class ShaderAuditTests(unittest.TestCase):
+    def test_build_header(self):
+        self.assertEqual(archive(patch(0x120)), {})
+        for version in (0x11f, 0x121):
+            with self.assertRaisesRegex(ValueError, 'DX12 shader a27d943b47749d46.*expected 0x0120'):
+                archive(patch(version))
+
+    def test_reference_without_gpu_payload_is_not_a_root(self):
+        reference = bytearray(patch(0x108))
+        struct.pack_into('<I', reference, 104+64, 0)
+        with self.assertRaisesRegex(ValueError, 'inconsistent DX12 shader GPU size'):
+            archive(reference)
+        struct.pack_into('<I', reference, 184+16, 0)
+        self.assertEqual(archive(reference), {})
+
+    def test_invalid_extent(self):
+        for size in (0, 23, 25):
+            with self.assertRaisesRegex(ValueError, 'truncated DX12'):
+                archive(patch(0x120, size))
+
+    def test_only_matching_higher_patch_repairs_stale_shader(self):
+        headers = {'old': {}, 'repair': {}}
+        archive(patch(0x11f), headers['old'])
+        archive(patch(0x120), headers['repair'])
+        old = dict(name='9ba626afa44a3aa3.patch_6', modes=['clonedivers', 'commandos'], sha256='old')
+        repair = dict(old, name='9ba626afa44a3aa3.patch_52', sha256='repair')
+        self.assertEqual(shader_issues([repair, old], headers), [])
+        self.assertEqual(len(shader_issues([old], headers)), 2)
+        for change in (dict(option='droids'), dict(name='9ba626afa44a3aa3.patch_5'),
+                       dict(name='aaaaaaaaaaaaaaaa.patch_52')):
+            self.assertEqual(len(shader_issues([old, repair | change], headers)), 2)
+        issues = shader_issues([old, repair | dict(modes=['clonedivers'])], headers)
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0][:2], ['commandos', old['name']])
+        self.assertIn('0x011f', issues[0][-1])
+
+
+class WeaponTests(unittest.TestCase):
+    @staticmethod
+    def weapon(offset, value):
+        data = bytearray(416)
+        struct.pack_into('<II', data, 48, 336, 112)
+        struct.pack_into('<I', data, 112, 1)
+        struct.pack_into('<16f', data, 128, 1,0,0,0,1,0,0,0,1,0,0,0,1,1,1,0)
+        struct.pack_into('<16f', data, 192, 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)
+        struct.pack_into('<I', data, 100, 264)
+        struct.pack_into('<II', data, 264, 1, 8)
+        struct.pack_into('<II', data, 336, 1, 8)
+        struct.pack_into('<III', data, 356, 1, 0, 24)
+        for at in (280, 368):
+            struct.pack_into('<7f', data, at, 0, 0, 0, 0, 0, 0.001, 0.002)
+        struct.pack_into('<f', data, 400, 1)
+        struct.pack_into('<f', data, offset, value)
+        header = struct.pack('<III', 0xf0000011, 1, 1).ljust(104, b'\0')
+        row = ENTRY.pack(0x968211c0033dce64, 0xe0a48d0be9a7453f, 184, 0, 0, 0, 0, len(data), 0, 0, 0, 0, 0)
+        return archive(header+row+data)['968211c0033dce64']['errors']
+
+    def test_small_flat_part(self):
+        self.assertEqual(self.weapon(400, 1), [])
+
+    def test_bad_mesh_and_lod_bounds(self):
+        for at, value in [(280, float('nan')), (292, -1), (300, 0), (304, 0), (392, float('inf'))]:
+            with self.subTest(at=at):
+                self.assertIn('bounds', self.weapon(at, value)[0])
+
+    def test_equipped_scale_collapses_an_otherwise_valid_preview(self):
+        self.assertIn('collapsed transformed weapon bounds', self.weapon(232, 0.0001)[0])
+
+    def test_degenerate_local_world_and_lod_scales(self):
+        for at, value in [(176, 0), (192, 1e-12), (400, 0), (400, float('nan'))]:
+            with self.subTest(at=at):
+                self.assertIn('scale', self.weapon(at, value)[0])

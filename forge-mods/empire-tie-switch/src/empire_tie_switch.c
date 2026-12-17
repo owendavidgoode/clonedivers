@@ -1,4 +1,5 @@
 /* SDK 16 native driver using the exported bridge's raw-field ownership/replay layer.
+ * 0.4.7: Requalifies optional deliveries on return without forgetting bridge edits.
  * 0.4.6: Verifies all nine streamed aircraft/E-Web .stream payloads (part=1) and deduplicates archive opens.
  * 0.4.5: Retries a pending ownership check after a temporary lookup failure.
  * 0.4.4: Qualifies a private Empire-only E-Web effect independently of aircraft.
@@ -97,7 +98,7 @@ static void (*directReqOverride)(void*, const uint64_t*, uint32_t);
 static void (*directRelOverride)(void*, const uint64_t*, uint32_t);
 static uint8_t (*directIdleOverride)(void*);
 
-static uint32_t g_presentDeliveriesMask;
+static uint32_t g_presentDeliveriesMask, g_ownedDeliveriesMask;
 static volatile LONG verifiedMask;
 
 static int IsModDeliveryExpected(size_t i)
@@ -214,7 +215,7 @@ static int ClearAll(HfMod* mod)
     int ok = ClearEweb(mod);
     for (size_t i = 0; i < DELIVERY_COUNT; i++)
     {
-        if (deliveries[i].modEntityName && !(g_presentDeliveriesMask & (1u << i)) && !IsModDeliveryExpected(i))
+        if (deliveries[i].modEntityName && !(g_ownedDeliveriesMask & (1u << i)) && !IsModDeliveryExpected(i))
         {
             uint32_t dummy = 0;
             if (!hf || !hf->component_record || !hf->component_record(UNIT, deliveries[i].entity, &dummy))
@@ -222,7 +223,7 @@ static int ClearAll(HfMod* mod)
         }
         if (!bridgeClear(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64)) ok = 0;
     }
-    g_presentDeliveriesMask = 0;
+    g_presentDeliveriesMask = g_ownedDeliveriesMask = 0;
     hf->log(mod, "cleared bridge model edits result=%d", ok);
     return ok;
 }
@@ -265,13 +266,13 @@ static int Apply(HfMod* mod)
             (current != FLIGHT && !((applied || deliveries[i].modEntityName) && current == target)))
         { Fail(mod, "delivery model conflict or unreadable bridge field"); return 0; }
     }
-    g_presentDeliveriesMask = presentMask;
     for (size_t i = 0; i < DELIVERY_COUNT; i++)
     {
         if (!before[i].present) continue;
         uint64_t target = DeliveryModel(i);
         if (!bridgeSet(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64, 0, target, 0))
         { Fail(mod, "model assignment refused, rollback requested"); return 0; }
+        g_ownedDeliveriesMask |= 1u << i;
     }
     if (!SnapshotAll(after) || !ModelsCorrect(after))
     { Fail(mod, "model readback failed, rollback requested"); return 0; }
@@ -290,6 +291,7 @@ static int Apply(HfMod* mod)
             deliveries[i].name, (unsigned long long)deliveries[i].entity, (unsigned long long)target,
             (void*)after[i].unitAt, (void*)after[i].eagleAt);
     }
+    g_presentDeliveriesMask = presentMask;
     InterlockedExchange(&verifiedMask, (LONG)presentMask);
     applied = 1;
     SetArmed(1);
@@ -617,8 +619,14 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (!SnapshotAll(current)) { Fail(mod, "delivery model ownership lost"); return; }
     for (size_t i = 0; i < DELIVERY_COUNT; i++)
     {
-        if (deliveries[i].modEntityName && current[i].present && !(g_presentDeliveriesMask & (1u << i)))
-        { Apply(mod); return; }
+        if (!deliveries[i].modEntityName) continue;
+        uint32_t bit = 1u << i;
+        if (!current[i].present)
+        {
+            g_presentDeliveriesMask &= ~bit;
+            InterlockedAnd(&verifiedMask, (LONG)~bit);
+        }
+        else if (!(g_presentDeliveriesMask & bit)) { Apply(mod); return; }
     }
     if (!ModelsCorrect(current)) Fail(mod, "delivery model ownership lost");
 }
@@ -685,7 +693,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     hf_on_state(mod, StateChange, NULL, 0);
     ewebLogCount = 0;
     hf->log(mod, "E-Web private effect qualified=%d", ewebVerified);
-    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.6)",
+    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.7)",
         activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire");
     return 0;
 }

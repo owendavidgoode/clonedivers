@@ -11,6 +11,37 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def competing_hirc(banks, stock=None):
+    """Compare complete Action and Event definitions across winning banks only."""
+    definitions = defaultdict(dict)
+    for bid, (patch, _, _, graph) in banks.items():
+        for _, kind, oid, payload in graph["objects_list"]:
+            if kind in (3, 4):
+                definitions[kind, oid][bid] = (patch, payload)
+
+    conflicts = []
+    for (kind, oid), owners in sorted(definitions.items()):
+        if len({payload for _, payload in owners.values()}) > 1:
+            # The native v154 Play records can differ in their trailing bank
+            # reference. Require an exact per-provider match AND equal targets,
+            # properties and bank type. Never normalize an edited reference.
+            inherited = kind == 3 and stock is not None and all(
+                len(p) >= 18 and p[:2] == b"\x03\x04" and bid in stock
+                and stock[bid][2]["kinds"].get(oid) == kind
+                and stock[bid][2]["payloads"].get(oid) == p
+                for bid, (_, p) in owners.items()
+            ) and len({p[:-8] + p[-4:] for _, p in owners.values()}) == 1
+            conflicts.append({
+                "nativePlayAlias": inherited,
+                "kind": "action" if kind == 3 else "event",
+                "id": f"{oid:08x}",
+                "providers": [{"bank": f"{bid:016x}", "patch": patch,
+                               "sha256": hashlib.sha256(payload).hexdigest()}
+                              for bid, (patch, payload) in sorted(owners.items())],
+            })
+    return conflicts
+
+
 def bus_route(graph, oid):
     """Follow the same v154 NodeBaseParams parent chain used by the HIRC parser."""
     seen = set()

@@ -331,13 +331,16 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
             roots.Add(Path.Combine(xdg, "app", "com.discordapp.Discord"));
             roots.Add(Path.Combine(xdg, "snap.discord"));
         }
-        var temp = tmpDir
-            ?? Environment.GetEnvironmentVariable("TMPDIR")
-            ?? Environment.GetEnvironmentVariable("TMP")
-            ?? Environment.GetEnvironmentVariable("TEMP")
-            ?? "/tmp";
-        if (!string.IsNullOrWhiteSpace(temp))
-            roots.Add(temp);
+        else
+        {
+            var temp = tmpDir
+                ?? Environment.GetEnvironmentVariable("TMPDIR")
+                ?? Environment.GetEnvironmentVariable("TMP")
+                ?? Environment.GetEnvironmentVariable("TEMP")
+                ?? "/tmp";
+            if (!string.IsNullOrWhiteSpace(temp))
+                roots.Add(temp);
+        }
 
         var paths = new List<string>();
         foreach (var root in roots.Distinct(StringComparer.Ordinal))

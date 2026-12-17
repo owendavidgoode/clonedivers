@@ -653,8 +653,8 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     public async ValueTask DisposeAsync()
     {
         if (Disconnected) { try { await connection.DisposeAsync(); } catch (IOException) { } return; } // fault already reported; an abnormal wrapper exit is expected
-        if (OwnsSession) await EndSessionAsync();
-        await connection.DisposeAsync();
+        try { if (OwnsSession) await EndSessionAsync(); }
+        finally { await connection.DisposeAsync(); }
     }
 }
 

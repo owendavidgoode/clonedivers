@@ -258,8 +258,8 @@ static void TestFrvCounterparts(const SwLocTable* tbl, int empire) {
         CHECK(text && !strcmp(text, titles[i].text), titles[i].text);
     }
     const uint32_t uncited[] = {
-        0x08B20119u, 0x134400AFu, 0x17B118A4u, 0x29404B7Du, 0x471EACF0u,
-        0x9DD4641Bu, 0xA411751Du, 0xCCF2822Au, 0xE6BF383Fu, 0xF5796C70u
+        0x08B20119u, 0x17B118A4u, 0x29404B7Du, 0x471EACF0u,
+        0x9DD4641Bu, 0xCCF2822Au, 0xF5796C70u
     };
     for (size_t i = 0; i < sizeof uncited / sizeof uncited[0]; i++) {
         const char* text = SwLocLookup(tbl, uncited[i]);
@@ -267,6 +267,12 @@ static void TestFrvCounterparts(const SwLocTable* tbl, int empire) {
     }
     /* Build25480438 SDK20 distinguishes the Gunner, Supply and Incinerator FRVs. */
     const KvPair expected[] = {
+        { 0x134400AFu, "(Replaces Medical Supplies)" },
+        { 0xA411751Du, "(Replaces Mobile Comms Relay)" },
+        { 0xE6BF383Fu, "(Replaces LIFT-860 Hover Pack)" },
+        { 0x783B259Bu, "(Replaces Stamina Enhancement)" },
+        { 0x7B30E178u, "(Replaces EAT-17 Expendable Anti-Tank)" },
+        { 0xB72CF56Fu, "(Replaces Eagle Air-to-Air Missiles)" },
         { 0x07C64326u, "(Replaces M-102 Gunner FRV)" },
         { 0xD3A0BC9Cu, "(Replaces M-104 Incinerator FRV)" },
         { 0xD44D6BAFu, "(Replaces M-103 Supply FRV)" },
@@ -367,9 +373,9 @@ static void TestCuratedTablesInvariants(void) {
     CHECK(HasFactionLeak("AUTOMATONS!") && HasFactionLeak("Super Earth") &&
           HasFactionLeak("Federation") && HasFactionLeak("the light of Democracy") &&
           !HasFactionLeak("Flag (Replaces Super Earth Flag)"), "faction and counterpart controls");
-    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 54u,
+    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 66u,
         "Empire keeps every citation of a renamed counterpart");
-    CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 18u,
+    CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 32u,
         "Clones keeps every citation of a renamed counterpart");
     CHECK(SW_EMPIRE_CURATED_COUNT >= 100u, "Empire curated table covers DSS, TIE, E-Web, boosters, and Hellbombs");
     CHECK(SW_CLONES_CURATED_COUNT >= 20u, "Clones curated table covers Gonk Droid Hellbomb, boosters, walkers, and FRV");

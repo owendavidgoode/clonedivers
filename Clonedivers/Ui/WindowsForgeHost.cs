@@ -1578,7 +1578,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             if (!ForgeLauncherUpdate.IsOffer(app, AppInfo.Version))
                 throw new InvalidDataException("A verified Forge update is required.");
             await RequireUpdateIdleAsync(ct);
-            if (launcherReplaced) { RestartUpdatedLauncher(app!.Version); return; }
+            if (launcherReplaced) { RestartUpdatedLauncher(app!); return; }
 
             var ok = await confirmAsync(new ForgeConfirmRequest(
                 $"Update Clonedivers to v{app!.Version}?",
@@ -1607,7 +1607,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             ct.ThrowIfCancellationRequested();
             await Task.Run(() => SelfUpdate.Swap(paths.exe, paths.update, paths.old, TimeSpan.FromSeconds(30)), ct);
             launcherReplaced = true;
-            RestartUpdatedLauncher(app.Version);
+            RestartUpdatedLauncher(app);
         });
     }
 
@@ -1617,13 +1617,33 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         try { discordRpc.Dispose(); } catch { }
     }
 
-    void RestartUpdatedLauncher(string version)
+    void RestartUpdatedLauncher(AppRelease app)
     {
-        var exe = Environment.ProcessPath!;
-        PrepareForUpdatedLauncherExit();
-        Program.ReleaseSingleInstance();
-        Process.Start(new ProcessStartInfo(exe, "--updated " + version) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe) });
+        var exe = Environment.ProcessPath ?? throw new IOException("Could not locate launcher executable.");
+        StartVerifiedUpdate(exe, app, Process.Start, () =>
+        {
+            PrepareForUpdatedLauncherExit();
+            Program.ReleaseSingleInstance();
+        });
         Environment.Exit(0);
+    }
+
+    internal static void StartVerifiedUpdate(string exe, AppRelease app, Func<ProcessStartInfo, Process?> start, Action release)
+    {
+        if (!ForgeLauncherUpdate.IsOffer(app, AppInfo.Version) || !Path.IsPathFullyQualified(exe) ||
+            !string.Equals(Path.GetExtension(exe), ".exe", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("A verified Forge executable is required.");
+        FileSafety.RejectLink(exe);
+        // Deny writes and replacement through CreateProcess, including on Restart Now retries.
+        using var image = File.Open(exe, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (image.Length != app.Size || !string.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(image)),
+                app.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The installed launcher no longer matches the verified update.");
+        var info = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! };
+        info.ArgumentList.Add("--updated");
+        info.ArgumentList.Add(app.Version);
+        using var child = start(info) ?? throw new IOException("Could not start the updated launcher.");
+        release();
     }
 
     public void DismissUpdateBanner() { updateDeferred = true; updateFailed = false; Notify(); }

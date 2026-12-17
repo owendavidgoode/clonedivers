@@ -617,6 +617,16 @@ int main(int argc, char** argv)
     setup_corpse_in_queue(0x101u, 0x202u, 1u, 1u);
     for (int i = 0; i < 120; ++i) cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
     CHECK(g_mock_remove_calls == 0, "aged phase-1 entity is never removed even with host authority and cleanup enabled");
+    setup_corpse_in_queue(0x101u, 0x202u, 2u, 1u);
+    for (int i = 0; i < 10; ++i) cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+    CcFactoryLife *transition = cc_factory_life(0x101u, 0x202u);
+    CHECK(transition && transition->phase2_start > 15.f && !cc_settled(transition) &&
+          !g_mock_remove_calls, "old Phase 1 cannot spend the first 2.25s of Phase 2");
+    s_effective_delay_s = CC_CRITICAL_MIN_SETTLE_S;
+    CHECK(cc_settled(transition), "critical capacity bypasses visual settle");
+    s_effective_delay_s = 15.f;
+    transition->elapsed += 0.25f;
+    CHECK(cc_settled(transition), "eligible exactly 2.5s after transition");
     setup_corpse_in_queue(0x103u, 0x203u, 2u, 1u);
     for (int i = 0; i < 55; ++i) { /* 13.75s < 15.0s */
         cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
@@ -676,6 +686,11 @@ int main(int argc, char** argv)
     g_next_host_opts_poll = 0;
     cc_tick(self, 0.016f, NULL);
     CHECK(config.enabled == 1, "newer in-game Mod Options edit wins over older host options file");
+
+    CHECK(write_text_with_mtime(host_json, "{", t_base + 300000000ULL), "write partial config");
+    cc_poll_host_options();
+    CHECK(g_host_opts_mtime != t_base + 300000000ULL && config.enabled == 1,
+          "partial config does not consume mtime; retry repaired file at same timestamp");
 
     /* Newer Launcher Apply (t_base + 30s > t_base + 20s) overrides session edit */
     CHECK(write_text_with_mtime(
@@ -1363,6 +1378,18 @@ int main(int argc, char** argv)
             cc_factory_update((uintptr_t)g_fake_queue, 0.0f);
             CHECK(g_mock_remove_calls == before_prio + 2u && g_last_removed_entity == kFar2Eid,
                   "Tier 1 <28m forward view-cone shield preserves 10.5s near-player corpse even with spare budget=4 while reaping 50m corpse");
+
+            uint32_t w850 = 850u;
+            memcpy(g_fake_queue + 0x818u, &w850, 4u);
+            CcFactoryLife *far2 = cc_factory_life(kFar2Uid, kFar2Eid);
+            far2->retry_at = 0.f;
+            far2->requested = 0;
+            far2->last_request = -1000.f;
+            factory_credit = 4.f;
+            cc_factory_update((uintptr_t)g_fake_queue, 0.f);
+            CHECK(s_active_reaper_tier == 3u && g_mock_remove_calls == before_prio + 3u &&
+                  g_last_removed_entity == kFar2Eid, "Tier 3 shields near corpse while a far candidate exists");
+            memcpy(g_fake_queue + 0x818u, &w560, 4u);
 
             /* Also verify pure age-order fallback when PlayerManager/TransformManager are unavailable (g_mock_spatial_enabled = 0):
              * Re-add a 22.0s corpse at cursor+510 vs kNearEid (10.5s) at cursor+0 -> pure age order STILL reaps cursor+510 first! */

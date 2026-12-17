@@ -333,16 +333,23 @@ static int Life(HfMod* mod, uint32_t avatar, uint32_t* life)
         }
     }
     uint32_t found = UINT32_MAX;
-    for (uint32_t i = 0; i < count; i++)
+    uintptr_t chunk[512];
+    for (uint32_t base = 0; base < count; base += 512u)
     {
-        uintptr_t descriptor; uint32_t entity;
-        if (!Pointer(descriptors + 8u * i, &descriptor)) continue;
-        if (!Read(descriptor + 8, &entity, 4)) return 0;
-        if (entity != avatar) continue;
-        if (found != UINT32_MAX || !Read(records + 0x1B8u * i + 0x19C, life, 4)) return 0;
-        found = i;
+        uint32_t n = count - base < 512u ? count - base : 512u;
+        if (!Read(descriptors + sizeof(uintptr_t) * base, chunk, n * sizeof(uintptr_t))) return 0;
+        for (uint32_t j = 0; j < n; j++)
+        {
+            uint32_t entity;
+            if (chunk[j] < 65536) continue;
+            if (!Read(chunk[j] + 8, &entity, 4)) return 0;
+            if (entity != avatar) continue;
+            if (found != UINT32_MAX) return 0;
+            found = base + j;
+        }
     }
-    return found != UINT32_MAX && RememberLife(health, avatar, found);
+    if (found == UINT32_MAX || !Read(records + 0x1B8u * found + 0x19C, life, 4)) return 0;
+    return RememberLife(health, avatar, found);
 }
 
 /* Bounded u32 hash-map lookup matching HellForge event_polls.c EvpHash */
@@ -715,7 +722,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     }
     if (hf_on_game_loaded(mod, Loaded, NULL) || hf_on_player_down(mod, Down, NULL, 0) ||
         hf_on_state(mod, State, NULL, 0) || hf_on_game_thread(mod, Tick, NULL)) return 1;
-    hf->log(mod, "armed: version=0.3.2 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
+    hf->log(mod, "armed: version=0.3.3 yoda=%d (LEGO torso variants=%d/%zu) salute=%d (%u B)",
             ready, qualified, visualCount - YODA_RETIRED_VISUALS, saluteReady && empireReady, saluteAudioSize);
     if (empireReady)
         hf->set_status(mod, ready ? "LEGO death + reciprocal Stormtrooper salute" : "reciprocal Stormtrooper salute");

@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.empire-atst-writer",
   "name": "Empire AT-ST Film-Scale Leaf Writer",
-  "version": "0.2.11",
-  "description": "SDK-16+ visual-only S2c joint-aware leaf writer, closed-form 2-bone reverse-hock digitigrade leg IK lock, armored cab pilot seat lift, and 8-weapon chin/cheek muzzle mount convergence (0.2.11) for film-scale Patriot EXO-45 (79E4B3D2DA5E45E3), Emancipator EXO-49 (C2D449ECF7FACAB1), Lumberer EXO-51 (7B2326F6FD9C8069), and Breakthrough EXO-55 (35DBF54F016F3624) across 4 concurrent co-op walkers on Windows & Linux Proton.",
+  "version": "0.2.12",
+  "description": "SDK-16+ visual-only S2c joint-aware leaf writer, closed-form 2-bone reverse-hock digitigrade leg IK lock, armored cab pilot seat lift, and 8-weapon chin/cheek muzzle mount convergence (0.2.12) for film-scale Patriot EXO-45 (79E4B3D2DA5E45E3), Emancipator EXO-49 (C2D449ECF7FACAB1), Lumberer EXO-51 (7B2326F6FD9C8069), and Breakthrough EXO-55 (35DBF54F016F3624) across 4 concurrent co-op walkers on Windows & Linux Proton.",
   "gameplay": false,
   "coop": "per-player",
   "code": {

@@ -719,8 +719,11 @@ def audit_audio_stack(
 
         routing.bank(bid, bname, pname, ng, sound_routes, sound_state, event_rows)
 
+    differences = R.competing_hirc(parsed_banks, stock_parsed)
+    competing = [row for row in differences if not row["nativePlayAlias"]]
     passed = not (
-        dsar_errors
+        competing
+        or dsar_errors
         or stream_wrapper_errors
         or codec_or_size_errors
         or dead_events
@@ -734,12 +737,14 @@ def audit_audio_stack(
         "routing": routing.report(route_dir),
         "nativeStreamsDecoded": len(fallback),
         "crossBankMediaDecoded": len(externals),
+        "nativePlayAliases": [row["id"] for row in differences if row["nativePlayAlias"]],
         "passed": passed,
         "patchesAudited": len(patch_triplets),
         "winningBanksAudited": len(parsed_banks),
         "winningStreamsAudited": len(winning_streams),
         "uniqueWemsDecodedIncludingBaseline": len(peaks),
         "counts": {
+            "competingHirc": len(competing),
             "dsarErrors": len(dsar_errors),
             "streamWrapperErrors": len(stream_wrapper_errors),
             "codecOrSizeErrors": len(codec_or_size_errors),
@@ -750,6 +755,7 @@ def audit_audio_stack(
             "helldiverStandardVoNonCustom": len(std_vo_issues),
         },
         "samples": {
+            "competingHirc": competing[:10],
             "dsarErrors": dsar_errors[:10],
             "streamWrapperErrors": stream_wrapper_errors[:10],
             "codecOrSizeErrors": codec_or_size_errors[:10],

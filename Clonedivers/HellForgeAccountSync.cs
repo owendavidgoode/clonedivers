@@ -63,7 +63,7 @@ public static class HellForgeAccountSync
         var handles = new List<FileStream>();
         try
         {
-            using var process = StartElevated(root, CleanupStartInfo(proxy), handles, ct);
+            using var process = StartElevated(root, CleanupStartInfo(proxy), VerifyProxy(root, handles), ct);
             await WaitForProxyAsync(() => process.HasExited, CleanupTimeout);
             VerifyCleanup(process.ExitCode, HellForgeAccount.CaptureBlock());
         }
@@ -76,11 +76,12 @@ public static class HellForgeAccountSync
             throw new IOException($"Networking cleanup could not be confirmed (code {exitCode}). Retry cleanup before launching.");
     }
 
-    internal static void VerifyProxy(string root, List<FileStream> handles)
+    internal static HashSet<string> VerifyProxy(string root, List<FileStream> handles)
     {
         var folder = Path.GetDirectoryName(ProxyPath(root))!;
         var manifest = new StringBuilder();
-        foreach (var path in Directory.EnumerateFileSystemEntries(folder).Order(StringComparer.Ordinal))
+        var entries = Directory.EnumerateFileSystemEntries(folder).ToHashSet(StringComparer.Ordinal);
+        foreach (var path in entries.Order(StringComparer.Ordinal))
         {
             FileSafety.RejectLink(path);
             if (Directory.Exists(path)) throw new InvalidDataException("Unexpected capture folder. Repair HellForge before syncing.");
@@ -90,16 +91,39 @@ public static class HellForgeAccountSync
         }
         if (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.ToString()))) != CaptureManifestSha256)
             throw new InvalidDataException("The account capture files do not match HellForge 0.5.0-beta. Repair HellForge before syncing.");
+        return entries;
     }
 
-    static Process StartElevated(string root, ProcessStartInfo start, List<FileStream> handles, CancellationToken ct)
+    internal static void CheckCapturePaths(string root, HashSet<string> entries, params string[] directories)
+    {
+        foreach (var directory in directories)
+        {
+            foreach (var path in Ancestors(directory)) FileSafety.RejectLink(path);
+            if (!Directory.Exists(directory)) throw new IOException("Missing account capture directory.");
+        }
+        var folder = Path.GetDirectoryName(ProxyPath(root))!;
+        if (!entries.SetEquals(Directory.EnumerateFileSystemEntries(folder)))
+            throw new InvalidDataException("The capture directory changed during account sync. Repair HellForge before syncing.");
+    }
+
+    static Process StartElevated(string root, ProcessStartInfo start, HashSet<string> entries, CancellationToken ct, params string[] directories)
     {
         try
         {
-            VerifyProxy(root, handles);
+            CheckCapturePaths(root, entries, directories);
             start.FileName = ProxyPath(root);
             ct.ThrowIfCancellationRequested();
-            return Process.Start(start) ?? throw new IOException("The official capture did not start.");
+            var process = Process.Start(start) ?? throw new IOException("The official capture did not start.");
+            try
+            {
+                CheckCapturePaths(root, entries, directories);
+                return process;
+            }
+            catch
+            {
+                process.Dispose();
+                throw;
+            }
         }
         catch (Win32Exception e) when (e.NativeErrorCode == 1223)
         { throw new InvalidOperationException("Administrator access was cancelled. Click again to retry.", e); }
@@ -165,7 +189,8 @@ public static class HellForgeAccountSync
             var start = CaptureStartInfo(proxy, stage, evidence, FileSafety.Child(snapshots, "seal.key"), steamAccount,
                 identity.User?.Value);
             progress.Report(new(AccountSyncPhase.OpenHellForge, "Approve the Windows administrator prompt to sync your HD2 account."));
-            using var process = StartElevated(root, start, handles, ct);
+            var entries = VerifyProxy(root, handles);
+            using var process = StartElevated(root, start, entries, ct, stage, evidence);
             bool opened = false, seenGame = false;
             Exception? launchError = null;
             // Cancellation stops the Steam handoff, but the proxy still needs time to restore networking.
@@ -205,6 +230,7 @@ public static class HellForgeAccountSync
                 throw new IOException($"Account capture ended with code {exitCode}. Retry Sync. Details in {evidence}");
             if (ActiveAccount() != id) throw new InvalidOperationException("The active Steam account changed during sync. Start sync again.");
             progress.Report(new(AccountSyncPhase.VerifySeal, "Verifying your captured account with HellForge…"));
+            CheckCapturePaths(root, entries, stage, evidence);
             await PromoteAsync(root, stage, VerifyStagedAsync, CancellationToken.None);
             progress.Report(new(AccountSyncPhase.ReadyToImport, "Importing your account and opening owned Warbonds…"));
         }

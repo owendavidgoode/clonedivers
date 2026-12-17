@@ -291,6 +291,10 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
 
         ULONGLONG now_ms = GetTickCount64();
         ULONGLONG elapsed_ms = now_ms - start_ms;
+        /* A live drain can overlap a quit. Never extend a shorter deadline. */
+        if (budget_ms > BIKESHED_DRAIN_QUIT_MS && IsCleanExitQuitting())
+            budget_ms = BIKESHED_DRAIN_QUIT_MS;
+        if (elapsed_ms >= budget_ms) break;
         if (g_fn_execute_one != NULL && (elapsed_ms >= direct_delay_ms || tm == NULL || active_workers <= 0))
         {
             uintptr_t ready_heads = *(const uintptr_t*)((uintptr_t)shed + 0x140u);
@@ -303,7 +307,8 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
                 {
                     uint8_t ch = kSafeDrainChannels[ci];
                     if (((uintptr_t)ch << 6) >= heads_span) continue;
-                    while (drained_this_pass < BIKESHED_DIRECT_DRAIN_BATCH && g_fn_execute_one(shed, ch) != 0)
+                    while (drained_this_pass < BIKESHED_DIRECT_DRAIN_BATCH &&
+                           GetTickCount64() - start_ms < budget_ms && g_fn_execute_one(shed, ch) != 0)
                     {
                         ++drained_this_pass;
                         ++direct_drained;
@@ -341,12 +346,9 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
             Sleep(1);
     }
 
-    /* Fail-closed hard-timeout fallback: fills out_ids with 0xFFFFFFFFu so no downstream Bikeshed
-     * consumer (+0x626296, ReadyTasks, AddDependencies, is_task_complete) can read out-of-bounds.
-     * Tradeoff note: D3D12 resource-context submitters (+0x108FCC, +0x10BF7F, +0x10C05F) ignore a 0
-     * return from create_tasks and push out_ids[0] into the RenderDevice pending FIFO (+0x527FF0),
-     * which stalls subsequent context retirements in +0x528170 if a hard timeout is ever hit, rather
-     * than executing an immediate +0x626296 access violation or corrupting heap/stack memory. */
+    /* No task was allocated. Callers ignoring failure may enqueue the sentinel:
+     * ReadyTasks rejects it and IsTaskComplete treats it as retired. Existing
+     * Main/Render jobs remain queued for their owner, never run recursively. */
     TlsSetValue(g_drain_tls_index, NULL);
     for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
     LONG timeouts = InterlockedIncrement(&g_pool_timeouts);
@@ -551,11 +553,15 @@ static void* __fastcall Detour_TaskManager_Init(
  * Refuse a host without rollback support before installing any task callbacks. */
 static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
 {
-    if (hf == NULL || mod == NULL || exeBase == 0u) return;
+    if (hf == NULL || mod == NULL || exeBase == 0u)
+    {
+        LogBoth("ERROR BIKESHED_POOL_GUARD: installed=0 reason=missing_host_or_executable");
+        return;
+    }
     if (hf->version < 16u || hf->size < offsetof(HfApi, unhook) + sizeof(hf->unhook) ||
         hf->hook == NULL || hf->unhook == NULL)
     {
-        LogBoth("BIKESHED_POOL_GUARD: installed=0 reason=incomplete_api");
+        LogBoth("ERROR BIKESHED_POOL_GUARD: installed=0 reason=incomplete_api");
         return;
     }
 
@@ -568,7 +574,7 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
     {
         char msg[224];
         snprintf(msg, sizeof(msg),
-                 "BIKESHED_POOL_GUARD: installed=0 reason=exe_size_too_small size=0x%lX need_rva=+0x%06X",
+                 "ERROR BIKESHED_POOL_GUARD: installed=0 reason=exe_size_too_small size=0x%lX need_rva=+0x%06X",
                  (unsigned long)exeSize, (unsigned)BIKESHED_RVA_TM_SINGLETON);
         LogBoth(msg);
         return;
@@ -579,7 +585,7 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
     {
         char msg[224];
         snprintf(msg, sizeof(msg),
-                 "BIKESHED_POOL_GUARD: installed=0 reason=pin_mismatch symbol=%s rva=+0x%06X",
+                 "ERROR BIKESHED_POOL_GUARD: installed=0 reason=pin_mismatch symbol=%s rva=+0x%06X",
                  (failed_pin != NULL && failed_pin->symbol != NULL) ? failed_pin->symbol : "unknown",
                  (failed_pin != NULL) ? (unsigned)failed_pin->rva : 0u);
         LogBoth(msg);
@@ -591,7 +597,7 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
         g_drain_tls_index = TlsAlloc();
         if (g_drain_tls_index == TLS_OUT_OF_INDEXES)
         {
-            LogBoth("BIKESHED_POOL_GUARD: installed=0 reason=tls_alloc_failed");
+            LogBoth("ERROR BIKESHED_POOL_GUARD: installed=0 reason=tls_alloc_failed");
             return;
         }
     }
@@ -626,7 +632,7 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
                 (void)hf->unhook(mod, exeBase + (uintptr_t)installed_rvas[--installed_count]);
             char msg[224];
             snprintf(msg, sizeof(msg),
-                     "BIKESHED_POOL_GUARD: installed=0 reason=hook_failed symbol=%s rva=+0x%06X",
+                     "ERROR BIKESHED_POOL_GUARD: installed=0 reason=hook_failed symbol=%s rva=+0x%06X",
                      required_hooks[i].symbol, (unsigned)required_hooks[i].rva);
             LogBoth(msg);
             return;
@@ -646,8 +652,9 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
         InterlockedExchange(&g_bikeshed_guard_installed, 1);
         char msg[224];
         snprintf(msg, sizeof(msg),
-                 "BIKESHED_POOL_GUARD: installed=1 pins=10 hooks=%u tm_present=0 target_max_tasks=%u",
-                 (unsigned)installed_count, installed_count == 6u ? (unsigned)BIKESHED_MIN_UPGRADED_JOBS : 0u);
+                 "BIKESHED_POOL_GUARD: installed=1 pins=10 hooks=%u tm_present=0 target_max_tasks=%u%s",
+                 (unsigned)installed_count, installed_count == 6u ? (unsigned)BIKESHED_MIN_UPGRADED_JOBS : 0u,
+                 installed_count == 6u ? "" : " WARNING reason=hook_failed symbol=TaskManager::Init widening=disabled");
         LogBoth(msg);
     }
     else
@@ -1316,12 +1323,12 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     {
         if (hf->on(mod, HF_EVENT_GAME_LOADED, OnGameLoaded, NULL) != 0)
         {
-            LogBoth("BIKESHED_POOL_GUARD: installed=0 reason=on_game_loaded_refused");
+            LogBoth("ERROR BIKESHED_POOL_GUARD: installed=0 reason=on_game_loaded_refused");
         }
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.2: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.2 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v0.3.3: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.3 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

@@ -589,7 +589,18 @@ internal static class UltrakillPerfTests
                 return simulatedBaseFree + (49152L - stillOccupying);
             }
 
+            var warm = Directory.CreateDirectory(Path.Combine(root, "mods", "empire.bak-retained")).FullName;
+            var registry = Path.Combine(root, "mods", "hellforge-mods.json");
+            var settings = JsonSerializer.Serialize(new { disabled = new[] { HellForgePack.PackId("empire") } });
+            File.WriteAllText(registry, settings);
+            File.WriteAllText(Path.Combine(warm, HellForgePack.ReceiptName),
+                JsonSerializer.Serialize(new HellForgePack.Receipt { Selection = sampleSel }, HellForgePack.Json));
+            var payload = Path.Combine(warm, sampleSel.Files.Single().Name);
+            File.WriteAllBytes(payload, sampleBytes);
             PackArtifactEngine.EnsureStagingAndInstallCapacity(root, cache, plan, existingInstalledPackBytes: 0, DynamicFree);
+            check(File.ReadAllText(registry) == settings && File.ReadAllBytes(payload).SequenceEqual(sampleBytes) &&
+                  HellForgePack.ReadStorageReceipt(warm)?.Version == sampleSel.Version,
+                  "low space preserves the installed-disabled pack, receipt and registry");
             check(!Directory.Exists(trappedBackup) && !Directory.Exists(staleExport),
                 "PackArtifactEngine.EnsureStagingAndInstallCapacity reclaims 'State':'applied' backups and unpreserved launcher exports on low-space drives without double-counting ExportReserve");
 

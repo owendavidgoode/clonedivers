@@ -562,7 +562,7 @@ internal static class Milestone2Tests
               }),
               "forge-gameplay-build25480438-r25.json updates six 2.5.1 components on forge-mods-2026-12-16-r25, preserves the other thirteen rows and order, and computes r25-4e1d");
 
-        // Verify all 13 updated/new code-mod manifests match r24 IDs, versions, and co-op/gameplay flags
+        // Keep the released r25 catalog pinned separately from the four local upgrades.
         var expectedMods = new (string Resource, string Id, bool ExpectedGameplay, bool ExpectedOptional)[]
         {
             ("Clonedivers.Tests.CleanExit.json", HellForgePreset.CleanExit, false, true),
@@ -585,8 +585,19 @@ internal static class Milestone2Tests
             var art = r25.Artifacts.Single(a => a.Id == id);
             using var doc = JsonDocument.Parse(ReadResourceBytes(resName));
             var rootEl = doc.RootElement;
+            var sourceVersion = (id, art.Version) switch
+            {
+                (HellForgePreset.LegoCompactLeafWriter, "0.2.12") => "0.2.13",
+                (HellForgePreset.EmpireLegoYoda, "0.3.2") => "0.3.3",
+                (HellForgePreset.EmpireTieSwitch, "0.4.6") => "0.4.7",
+                (HellForgePreset.CleanExit, "0.3.2") => "0.3.3",
+                (HellForgePreset.EmpireAtstWriter, "0.2.11") => "0.2.12",
+                (HellForgePreset.StarWarsLocalization, "0.2.20") => "0.2.21",
+                (HellForgePreset.FasterCorpseCleanup, "1.0.6-clonedivers.18") => "1.0.6-clonedivers.19",
+                _ => art.Version
+            };
             check(rootEl.GetProperty("id").GetString() == id &&
-                  rootEl.GetProperty("version").GetString() == art.Version &&
+                  rootEl.GetProperty("version").GetString() == sourceVersion &&
                   rootEl.GetProperty("gameplay").GetBoolean() == expectedGameplay &&
                   art.Optional == expectedOptional &&
                   (art.Url.Contains("/releases/download/forge-mods-2026-11-22/", StringComparison.Ordinal) ||
@@ -606,7 +617,7 @@ internal static class Milestone2Tests
                   art.Bytes > 0 &&
                   FileSafety.IsSha256(art.Sha256) &&
                   FileSafety.IsSha256(art.ContentHash),
-                  $"r25 artifact '{id}' ({art.Version}) matches source, a reviewed or planned release tag and both digest formats");
+                  $"r25 artifact '{id}' ({art.Version}) matches expected source {sourceVersion}, a reviewed or planned release tag and both digest formats");
         }
 
         // SquadFingerprint client-only vs gameplay classification for r25 mods

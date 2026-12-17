@@ -200,21 +200,19 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         discordRpc.SetPresence(state, details, ForgeTacticalCopy.DiscordPresenceImageKey(preferences.Mode));
     }
 
-    void TrySyncHostMutatorFile()
+    void SyncHostMutatorFile(bool requireInstall = false)
     {
         if (preview) return;
         var root = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
-        if (string.IsNullOrWhiteSpace(root)) return;
-        try
-        {
-            if (Directory.Exists(root))
-            {
-                var opts = preferences.ToHostMutatorOptions();
-                HostMutatorConfig.Write(root, opts);
-                UltrakillRuntimeProfile.SyncEngineFiles(root, opts.IsUltrakillTheater);
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { }
+        if (!requireInstall && string.IsNullOrWhiteSpace(root)) return;
+        PersistHostOptions(root, preferences.ToHostMutatorOptions());
+    }
+
+    internal static void PersistHostOptions(string? root, HostMutatorOptions options)
+    {
+        if (!Directory.Exists(root)) throw new DirectoryNotFoundException("Cannot save host rules. Check the Forge installation folder.");
+        HostMutatorConfig.Write(root, options);
+        UltrakillRuntimeProfile.SyncEngineFiles(root, options.IsUltrakillTheater);
     }
 
     bool SyncGameProcessObserved(bool active, HellForgeStatus? status)
@@ -645,7 +643,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             preferences.Mode = mode;
             preferences.Save();
-            TrySyncHostMutatorFile();
+            SyncHostMutatorFile();
             if (player != null) await player.ApplySelectionAsync(ct);
             ScheduleSizeEstimate();
         });
@@ -698,7 +696,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             preferences.HostFasterCorpseCleanup = fasterCorpseCleanup;
             if (theaterPreset != null) preferences.HostTheaterPreset = theaterPreset;
             preferences.Save();
-            TrySyncHostMutatorFile();
+            SyncHostMutatorFile();
             var nowUltrakill = HostMutatorConfig.IsUltrakillTheater(preferences.HostTheaterPreset, preferences.HostChaosIntensity);
             if ((prevUltrakill != nowUltrakill || (theaterPreset != null && !string.Equals(prevTheater, preferences.HostTheaterPreset, StringComparison.Ordinal))) && player != null)
                 await RunOpAsync(ct => player.ApplySelectionAsync(ct));
@@ -843,7 +841,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             if (preCleaned.Count > 0)
                 LinuxSupport.Record("stale-session-cleanup", $"Cleaned {preCleaned.Count} post-crash orphaned session wrapper(s) before launch: {string.Join(", ", preCleaned)}");
         }
-        TrySyncHostMutatorFile();
+        SyncHostMutatorFile(requireInstall: true);
         SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
         await player.LaunchAsync(ct);
         ObserveRunningSession(fresh: true);
@@ -984,9 +982,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
 
         var throttler = new ProgressThrottler(p => SetProgress(p));
-        TrySyncHostMutatorFile();
+        SyncHostMutatorFile();
         await player.InstallGameplayAsync(null, ct, throttler.AsProgress());
-        TrySyncHostMutatorFile();
+        SyncHostMutatorFile();
 
         if (preferences.Mode == "regular")
         {
@@ -1072,7 +1070,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             var presetTag = SquadFingerprint.ExtractCatalogPrefix();
             throttler.Report(new("Verifying gameplay preset", $"Checking {HellForgeGameplayCatalog.Current.Artifacts.Count}-mod {presetTag} hashes and load order…", 2, 5, CanCancel: true));
             await player.InstallGameplayAsync(null, ct, throttler.AsProgress());
-            TrySyncHostMutatorFile();
+            SyncHostMutatorFile();
 
             throttler.Report(new("Verifying active pack", preferences.Mode == "regular" ? "Checking Regular configuration…" : "Checking Star Wars pack integrity…", 3, 5, CanCancel: true));
             if (preferences.Mode == "regular")
@@ -1266,9 +1264,14 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (disposed) return;
         disposed = true;
         timer.Stop();
-        await discordRpc.DisposeAsync();
-        if (player != null) await player.DisposeAsync();
-        lifetime.Cancel();
-        lifetime.Dispose();
+        try { await discordRpc.DisposeAsync(); }
+        finally
+        {
+            try { if (player != null) await player.DisposeAsync(); }
+            finally
+            {
+                using (lifetime) lifetime.Cancel();
+            }
+        }
     }
 }

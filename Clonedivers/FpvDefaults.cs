@@ -194,7 +194,24 @@ public static class FpvDefaults
             else
             {
                 // Replace atomically, preserving even a late competing writer's complete old bytes in a guarded backup.
-                File.Replace(temporary, path, backup);
+                try { File.Replace(temporary, path, backup); }
+                catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
+                {
+                    // Restricted tokens can replace a file but cannot reapply even an identical ACL.
+                    // Retry only with unchanged inputs and the same owner, group and permissions.
+                    const System.Security.AccessControl.AccessControlSections sections =
+                        System.Security.AccessControl.AccessControlSections.Access |
+                        System.Security.AccessControl.AccessControlSections.Owner |
+                        System.Security.AccessControl.AccessControlSections.Group;
+                    static string Security(string file) =>
+                        new FileInfo(file).GetAccessControl(sections).GetSecurityDescriptorSddlForm(sections);
+                    RejectLinks(path); RejectLinks(temporary); RejectLinks(backup);
+                    if (File.Exists(backup) || Security(path) != Security(temporary) ||
+                        !Read(temporary).Bytes!.AsSpan().SequenceEqual(next)) throw;
+                    File.Replace(temporary, path, backup, ignoreMetadataErrors: true);
+                    if (Security(backup) != Security(path))
+                        throw new IOException($"Options permissions changed during replacement. Review {backup} and {path}.");
+                }
                 if (!original.Same(Read(backup))) throw new IOException($"The options file changed during replacement. Launch stopped; reconcile your saved choices in {backup} with {path} before removing the seed backup.");
             }
             temporary = null;

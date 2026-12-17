@@ -1701,6 +1701,13 @@ static class Program
         var suffix = InstanceSuffix();
         var activateName = @"Local\Clonedivers.Activate" + suffix;
         single = new Mutex(true, @"Local\Clonedivers" + suffix, out bool firstInstance);
+        // A verified update starts before its parent releases the guard. Give
+        // only the updated process a bounded handoff window.
+        if (!firstInstance && args.Contains("--updated", StringComparer.Ordinal))
+        {
+            try { firstInstance = single.WaitOne(TimeSpan.FromSeconds(10)); }
+            catch (AbandonedMutexException) { firstInstance = true; }
+        }
         if (!firstInstance)
         {
             try { single.Dispose(); } catch { }

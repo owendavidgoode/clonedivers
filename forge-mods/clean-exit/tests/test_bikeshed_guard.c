@@ -647,6 +647,20 @@ static void Test2_Transient8192ExhaustionRescue(void)
 
 /* ---- Test 3: Hard Unrecoverable Exhaustion & #53 / #50 Garbage Rejection ---------------------------------------- */
 
+static void __fastcall QuitOnWake(void *tm)
+{
+    MockHelper_WakeAllWorkers(tm);
+    InterlockedExchange64(&quitMs, 1);
+}
+
+static int __fastcall MainJob(void* shed, uint32_t id, uint32_t channel, void* ctx)
+{
+    (void)shed; (void)id;
+    assert(channel == 15u);
+    ++*(unsigned*)ctx;
+    return 0;
+}
+
 static void Test3_HardExhaustionAndGarbageBoundsGuards(void)
 {
     printf("[Test 3] Hard exhaustion (0xFFFFFFFFu) & #53/#50 garbage TaskID rejection...\n");
@@ -668,6 +682,32 @@ static void Test3_HardExhaustionAndGarbageBoundsGuards(void)
     assert(failed_ids[0] == BIKESHED_INVALID_TASK_ID);
     assert(failed_ids[1] == BIKESHED_INVALID_TASK_ID);
     assert(g_pool_timeouts == 1);
+
+    assert(Detour_TaskManager_IsTaskComplete(&g_mock_tm, failed_ids[0]));
+    MockBikeshedFree(&g_arena);
+    SetupMockGuardEnvironment(4);
+    unsigned ran = 0;
+    TaskSpec main_job = { MainJob, &ran, "Main" };
+    uint32_t main_id;
+    assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &main_job, 1u, 0u, 5u, &main_id));
+    Detour_Bikeshed_ReadyTasks(g_arena.shed, 1u, &main_id);
+    for (uint32_t i = 1; i < MOCK_MAX_TASKS; ++i)
+    {
+        uint32_t id;
+        assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &spec, 1u, 1u, 3u, &id));
+    }
+    assert(!IsCleanExitQuitting());
+    g_fn_wake_workers = QuitOnWake;
+    ULONGLONG start = GetTickCount64();
+    assert(!Detour_TaskManager_CreateTasks(&g_mock_tm, &spec, 1u, 1u, 3u, failed_ids));
+    ULONGLONG elapsed = GetTickCount64() - start;
+    assert(elapsed >= BIKESHED_DRAIN_QUIT_MS && elapsed < BIKESHED_DRAIN_LIVE_MS);
+    InterlockedExchange64(&quitMs, 0);
+    assert(failed_ids[0] == BIKESHED_INVALID_TASK_ID && Detour_TaskManager_IsTaskComplete(&g_mock_tm, failed_ids[0]));
+    assert(!ran && !(g_mock_execute_one_channel_mask & (1u << 15)));
+    assert(!Detour_TaskManager_IsTaskComplete(&g_mock_tm, main_id));
+    assert(MockHelper_Bikeshed_ExecuteOne(g_arena.shed, 15) && ran == 1);
+    assert(Detour_TaskManager_IsTaskComplete(&g_mock_tm, main_id));
 
     /* Null / corrupt shed rejection & validate-before-prefill bounds (count > max_tasks must NOT overrun caller buffer!) */
     MockTaskManager bad_tm;
@@ -927,6 +967,11 @@ static void Test4_CapturePinVerificationAndStallSampler(const char* capture_arg)
         assert(g_bikeshed_guard_installed == 0 && g_fake_exe_hooks_count == 0u);
         assert(strstr(g_last_hf_log, "reason=hook_failed") != NULL);
     }
+    g_fail_registration = 6;
+    *(uintptr_t*)(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON) = 0u;
+    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+    assert(g_bikeshed_guard_installed == 1 && g_fake_exe_hooks_count == 5u);
+    assert(strstr(g_last_hf_log, "reason=hook_failed symbol=TaskManager::Init widening=disabled"));
     g_fail_registration = 0;
     g_reenter_registration = 1;
 
