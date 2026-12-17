@@ -1383,10 +1383,21 @@ internal static class Milestone1CoreTests
 
         check(!SquadReportClient.ScrubCredentials("password=abc'Canary42").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=abc'Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("token[]=Canary42").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("token[]=Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("token[0]=[ {\"v\":\"Canary42\"} ]").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("{'token':[\"Canary42\"]}").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("{'token':[']Canary42']}").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("{'token':[\"Canary42\"]}", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("\"token\"=\"Canary42\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("https://user:Canary42@example.com/path").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://user:Canary42@example.com/path", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.com/cb?name=O'Brien&code=Canary42", 240).Contains("Canary42") &&
+              SquadReportClient.ScrubSensitiveText("'https://example.com/cb?code=Canary42'", 240) == "'<url-redacted>'" &&
               !SquadReportClient.ScrubSensitiveText("https://example.com/cb?ids[]=Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("url=https://example.com/cb?ids[]=Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("https://example.com/cb?token[]=Canary42").Contains("Canary42"),
-              "redacts unquoted passwords containing apostrophes and URL query strings containing bracketed parameters");
+              "redacts apostrophe passwords, standalone bracketed assignments, single-quoted container keys, URL userinfo, and apostrophe/bracketed URL queries");
 
         check(!SquadReportClient.ScrubCredentials("Authorization: ApiKey Canary42").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("Authorization: ApiKey Canary42", 240).Contains("Canary42"),
@@ -1470,6 +1481,7 @@ internal static class Milestone1CoreTests
         static string BuildAdversarialPayload(int unit) =>
             "token=\"" + new string('\\', unit * 2) + " Bearer \"" + new string('a', unit * 2)
             + new string('{', unit * 2) + string.Concat(Enumerable.Repeat("a.b.", unit))
+            + string.Concat(Enumerable.Repeat("token[", unit))
             + string.Concat(Enumerable.Repeat("https://", unit))
             + string.Concat(Enumerable.Repeat("{\\\"x\\\":[", unit / 2))
             + " password=Canary42";
