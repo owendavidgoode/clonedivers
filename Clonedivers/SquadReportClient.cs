@@ -742,7 +742,7 @@ public sealed class SquadReportClient
             int keyStart = i + qLen;
             if (!TryReadDecodedKeyName(text, keyStart, qLen, out int keyEnd, out var decodedKey))
             {
-                i = Math.Max(i + qLen - 1, keyEnd - 1);
+                i = keyEnd - 1;
                 continue;
             }
 
@@ -916,7 +916,7 @@ public sealed class SquadReportClient
                     frames[topIdx] = frame;
                     continue;
                 }
-                noSqUntil = Math.Max(noSqUntil, sqEnd);
+                noSqUntil = sqEnd;
             }
 
             char c = text[j];
@@ -997,7 +997,9 @@ public sealed class SquadReportClient
         while (end < text.Length)
         {
             char c = text[end];
-            if (inQuery && ((openBrackets == 0 && end > minEnd && text[end - 1] == '=') || openBrackets > 0))
+            bool atQuotedValueStart = inQuery && end > minEnd &&
+                (openBrackets == 0 ? text[end - 1] == '=' : text[end - 1] is '[' or ',' or ';');
+            if (atQuotedValueStart)
             {
                 if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
                 {
@@ -1197,8 +1199,7 @@ public sealed class SquadReportClient
                 {
                     if (innerCached < 0)
                     {
-                        bracketMemos ??= new Dictionary<int, int>?[3];
-                        RecordUrlBracketFailure(ref bracketMemos[bMode], openStack);
+                        RecordUrlBracketFailure(ref bracketMemos![bMode], openStack);
                         return false;
                     }
                     j = innerCached - 1;
@@ -1217,26 +1218,30 @@ public sealed class SquadReportClient
                 if (openStack.Count == 0) return true;
                 continue;
             }
-            if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
+            bool atElementStart = text[j - 1] is '[' or ',' or ';';
+            if (atElementStart)
             {
-                int qEnd = ScanPastQuotedLiteral(text, j, 1, out bool qClosed);
-                if (!qClosed) break;
-                j = qEnd - 1;
-                continue;
-            }
-            if (c == '\'')
-            {
-                int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool sqClosed, stopAtDoubleQuote: outerRawDoubleQuoted);
-                if (!sqClosed) break;
-                j = sqEnd - 1;
-                continue;
-            }
-            if (c == '\\' && j + 1 < text.Length && text[j + 1] == '"' && !outerEscapedDoubleQuoted)
-            {
-                int eqEnd = ScanPastQuotedLiteral(text, j, 2, out bool eqClosed);
-                if (!eqClosed) break;
-                j = eqEnd - 1;
-                continue;
+                if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
+                {
+                    int qEnd = ScanPastQuotedLiteral(text, j, 1, out bool qClosed);
+                    if (!qClosed) break;
+                    j = qEnd - 1;
+                    continue;
+                }
+                if (c == '\'')
+                {
+                    int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool sqClosed, stopAtDoubleQuote: outerRawDoubleQuoted);
+                    if (!sqClosed) break;
+                    j = sqEnd - 1;
+                    continue;
+                }
+                if (c == '\\' && j + 1 < text.Length && text[j + 1] == '"' && !outerEscapedDoubleQuoted)
+                {
+                    int eqEnd = ScanPastQuotedLiteral(text, j, 2, out bool eqClosed);
+                    if (!eqClosed) break;
+                    j = eqEnd - 1;
+                    continue;
+                }
             }
             if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '\\' or '<' or '>')
                 break;
