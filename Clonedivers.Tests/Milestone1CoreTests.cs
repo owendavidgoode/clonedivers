@@ -1298,6 +1298,12 @@ internal static class Milestone1CoreTests
         double MeasureColonClauses(int count) => MeasurePreservedText(
             "msg=\"foo ticket=\" status=401 detail=\"offline\", " +
             string.Concat(Enumerable.Repeat("crash: disk full, reason=\"timeout\", ", count)) + "code=12");
+        double MeasureJsonTails(int count) => MeasurePreservedText(string.Join(",",
+            Enumerable.Repeat("\"msg=\\\"foo ticket=\\\" status=401 detail=\\\"offline\\\"\"", count)));
+        double firstTail = MeasureJsonTails(1000);
+        double lastTail = MeasureJsonTails(4000);
+        check(double.IsFinite(firstTail) && lastTail <= firstTail * 7 + 2,
+            $"JSON tails scale linearly (1000 in {firstTail:F2} ms, 4000 in {lastTail:F2} ms)");
         double shortChain = MeasureColonClauses(4000);
         double longChain = MeasureColonClauses(16000);
         check(double.IsFinite(shortChain) && longChain <= shortChain * 7 + 2,
@@ -1410,6 +1416,29 @@ internal static class Milestone1CoreTests
             string scrubbed = $"msg={q}foo [redacted-credential]";
             const string retry = ", crash: disk full, code=12, retry failed";
             const string resumed = ", crash: retry failed [0] again";
+            foreach (string firstField in new[]
+            {
+                "reason=\"timeout\"", "code=12", "\"reason\"=\"timeout\"", $"reason={q}timeout{q}",
+                $"{q}reason{q}={q}timeout{q}", "reason=\",true,\"", "\",true,\""
+            })
+            {
+                string clauseStart = ", crash: " + firstField;
+                foreach (string suffix in new[] { "", " retry failed" })
+                {
+                    string message = ticketMessage + clauseStart + suffix;
+                    ExpectLog(message, message);
+                }
+                foreach (string ending in new[] { " retry failed", " failed" })
+                {
+                    string tail = $"{clauseStart}{ending}{q} status=401";
+                    ExpectLog(hidden + tail, scrubbed + tail);
+                }
+            }
+            foreach (string prefix in new[] { "reason=", "", "retry failed", "retry failed " })
+            {
+                string tail = $", crash: {prefix}\",true,\" failed{q} status=401\"";
+                ExpectLog(hidden + tail, scrubbed + tail);
+            }
             foreach (string reason in new[]
             {
                 "\"timeout\"", "\"\"", "\"}\"", "\",\"", "\"]\"", "\":\"", "\"timeout\" ",
@@ -1436,6 +1465,25 @@ internal static class Milestone1CoreTests
             if (q.Length > 1)
             {
                 string outer = q.Length == 6 ? "\\\"" : "\"";
+                string nestedTail = $"{outer}log{outer}:{outer}{ticketMessage}{outer},{outer}next{outer}:[false,null,12],{outer}ok{outer}:true}}";
+                ExpectLog(nestedTail, nestedTail);
+                string lateClose = $", crash: retry failed{outer},true,[0],{outer} failed{q} status=401{outer}";
+                ExpectLog(hidden + lateClose, scrubbed + lateClose);
+                foreach (string literal in new[] { "true", "false", "null", "-1.25e+3", "0" })
+                {
+                    string fragment = $"{outer}log{outer}: {outer}{ticketMessage}{outer},{literal},{outer}two {q}pairs{q}{outer}]";
+                    ExpectLog(fragment, fragment);
+                    foreach (string endQuote in new[] { "", outer })
+                    {
+                        string tail = $", crash: retry failed{outer},{literal},{outer} failed{q} status=401{endQuote}";
+                        ExpectLog(hidden + tail, scrubbed + tail);
+                    }
+                }
+                foreach (string invalid in new[] { ",true,,false", ",true,]", ",true,processed", ",true,01", ",true,1.", ",true,NaN" })
+                {
+                    string tail = ", crash: retry failed" + outer + invalid;
+                    ExpectLog(hidden + tail, scrubbed + tail);
+                }
                 foreach (string close in new[] { "}", " ] }", $", {outer}next{outer}: 1", ", 42]", ", true]" })
                 {
                     string fragment = $"{outer}log{outer}: {outer}{ticketMessage}{outer}{close}";

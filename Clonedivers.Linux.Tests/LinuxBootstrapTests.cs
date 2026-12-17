@@ -115,6 +115,29 @@ internal static class LinuxBootstrapTests
             string hidden = $"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}";
             const string retry = ", crash: disk full, code=12, retry failed";
             const string resumed = ", crash: retry failed [0] again";
+            foreach (string firstField in new[]
+            {
+                "reason=\"timeout\"", "code=12", "\"reason\"=\"timeout\"", $"reason={q}timeout{q}",
+                $"{q}reason{q}={q}timeout{q}", "reason=\",true,\"", "\",true,\""
+            })
+            {
+                string clauseStart = ", crash: " + firstField;
+                foreach (string suffix in new[] { "", " retry failed" })
+                {
+                    string message = ticketMessage + clauseStart + suffix;
+                    ExpectLog(message, false);
+                }
+                foreach (string ending in new[] { " retry failed", " failed" })
+                {
+                    string tail = $"{clauseStart}{ending}{q} status=401";
+                    ExpectLog(hidden + tail, true);
+                }
+            }
+            foreach (string prefix in new[] { "reason=", "", "retry failed", "retry failed " })
+            {
+                string tail = $", crash: {prefix}\",true,\" failed{q} status=401\"";
+                ExpectLog(hidden + tail, true);
+            }
             foreach (string reason in new[]
             {
                 "\"timeout\"", "\"\"", "\"}\"", "\",\"", "\"]\"", "\":\"", "\"timeout\" ",
@@ -141,6 +164,25 @@ internal static class LinuxBootstrapTests
             if (q.Length > 1)
             {
                 string outer = q.Length == 6 ? "\\\"" : "\"";
+                string nestedTail = $"{outer}log{outer}:{outer}{ticketMessage}{outer},{outer}next{outer}:[false,null,12],{outer}ok{outer}:true}}";
+                ExpectLog(nestedTail, false);
+                string lateClose = $", crash: retry failed{outer},true,[0],{outer} failed{q} status=401{outer}";
+                ExpectLog(hidden + lateClose, true);
+                foreach (string literal in new[] { "true", "false", "null", "-1.25e+3", "0" })
+                {
+                    string fragment = $"{outer}log{outer}: {outer}{ticketMessage}{outer},{literal},{outer}two {q}pairs{q}{outer}]";
+                    ExpectLog(fragment, false);
+                    foreach (string endQuote in new[] { "", outer })
+                    {
+                        string tail = $", crash: retry failed{outer},{literal},{outer} failed{q} status=401{endQuote}";
+                        ExpectLog(hidden + tail, true);
+                    }
+                }
+                foreach (string invalid in new[] { ",true,,false", ",true,]", ",true,processed", ",true,01", ",true,1.", ",true,NaN" })
+                {
+                    string tail = ", crash: retry failed" + outer + invalid;
+                    ExpectLog(hidden + tail, true);
+                }
                 foreach (string close in new[] { "}", " ] }", $", {outer}next{outer}: 1", ", 42]", ", true]" })
                 {
                     string fragment = $"{outer}log{outer}: {outer}{ticketMessage}{outer}{close}";

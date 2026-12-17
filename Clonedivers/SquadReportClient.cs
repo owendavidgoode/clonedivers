@@ -783,6 +783,7 @@ public sealed class SquadReportClient
         public int NoSingleQuoteUntil1;
         public Dictionary<int, int>?[]? StepMemo;
         public Dictionary<int, bool>?[]? SiblingTails;
+        public Dictionary<(int Pos, int Len, int Wrapper), bool>? JsonTails;
         public Dictionary<int, int>?[]? JoinedContainers;
         public JsonContinuation? FollowingJson;
     }
@@ -935,9 +936,13 @@ public sealed class SquadReportClient
     // scrubbed separately. Each quote mode advances its own cursor across gaps.
     sealed class JsonContinuation(string source)
     {
+        public int Start;
         public int End;
         readonly int[] nextQuote = new int[4];
         ContainerScanState sourceState;
+
+        public bool IsValidJsonValue(int len, int wrapperQuoteLen) =>
+            IsValidJsonTail(source, Start, len, wrapperQuoteLen, ref sourceState, atValue: true);
 
         public bool IsValidTail(int mode, int quoteLen, bool single, bool inColonProse)
         {
@@ -959,43 +964,107 @@ public sealed class SquadReportClient
         }
     }
 
-    // A less escaped quote may open a diagnostic value instead of closing
-    // an enclosing JSON string. Check the syntax outside that string.
-    static bool IsEnclosingJsonClose(string text, int pos, int len)
-    {
-        pos += len;
-        while (true)
-        {
-            while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
-            int start = pos;
-            while (pos < text.Length && (text[pos] is '}' or ']' || IsHorizontalWhitespace(text[pos]))) pos++;
-            if (pos == text.Length || text[pos] is '\r' or '\n') return true;
-            if (len != 2 || pos == start || text[pos] != '"') break;
-            // The escaped JSON container itself ended inside a raw string.
-            len = 1;
-            pos++;
-        }
+    static readonly Regex JsonScalarToken = new(
+        @"\A(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\z",
+        RegexOptions.NonBacktracking, RegexTimeout);
 
-        if (text[pos] is not (',' or ':')) return false;
-        pos++;
-        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
-        if (pos == text.Length || text[pos] is '\r' or '\n' or '{' or '[') return true;
-        // A comma inside reason="," is not followed by another JSON member.
-        if (TryMatchQuoteToken(text, pos, out int nextLen) && nextLen == len)
+    enum JsonTail { AfterString, AfterValue, AfterContainer, Key, Colon, Value, EmptyContainer }
+
+    static bool IsValidJsonTail(string text, int pos, int len, int wrapperQuoteLen, ref ContainerScanState scanState, bool atValue = false)
+    {
+        if (scanState.JsonTails?.TryGetValue((pos, len, wrapperQuoteLen), out bool cached) == true) return cached;
+        List<(int Pos, int Len)>? visited = null;
+        bool valid = ScanJsonTail(text, atValue ? pos : pos + len, len, wrapperQuoteLen,
+            atValue ? JsonTail.Value : JsonTail.AfterString, scanState.FollowingJson, ref visited);
+        if (visited != null)
         {
-            pos = ScanPastQuotedLiteral(text, pos, len, out bool closed);
-            if (!closed) return false;
+            // Sibling strings and split containers at this depth share the suffix.
+            var tails = scanState.JsonTails ??= new(visited.Count);
+            foreach (var entry in visited) tails[(entry.Pos, entry.Len, wrapperQuoteLen)] = valid;
         }
-        else
+        return valid;
+    }
+
+    // The opening containers may precede this log fragment. Match containers
+    // opened in the tail and validate every remaining token on this line.
+    static bool ScanJsonTail(string text, int pos, int len, int wrapperQuoteLen, JsonTail state,
+        JsonContinuation? followingJson, ref List<(int Pos, int Len)>? visited)
+    {
+        Stack<char>? closers = null;
+        while (pos < text.Length && text[pos] is not ('\r' or '\n'))
         {
+            char c = text[pos];
+            if (IsHorizontalWhitespace(c)) { pos++; continue; }
+            bool inContainer = closers is { Count: > 0 };
+            bool complete = state is JsonTail.AfterString or JsonTail.AfterValue or JsonTail.AfterContainer;
+            if (c is '}' or ']')
+            {
+                if (!complete && state != JsonTail.EmptyContainer) return false;
+                if (inContainer && closers!.Pop() != c) return false;
+                state = JsonTail.AfterContainer;
+                pos++;
+                continue;
+            }
+            if (len == 2 && !inContainer && state == JsonTail.AfterContainer && c == '"')
+            {
+                // The escaped container ended inside a raw JSON string.
+                len = 1;
+                state = JsonTail.AfterString;
+                pos++;
+                continue;
+            }
+            if (c == ':')
+            {
+                if (state != JsonTail.Colon && (inContainer || state != JsonTail.AfterString)) return false;
+                state = JsonTail.Value;
+                pos++;
+                continue;
+            }
+            if (c == ',')
+            {
+                if (!complete) return false;
+                state = inContainer && closers!.Peek() == '}' ? JsonTail.Key : JsonTail.Value;
+                pos++;
+                continue;
+            }
+            if (complete || state == JsonTail.Colon) return false;
+            bool key = state == JsonTail.Key || (state == JsonTail.EmptyContainer && closers!.Peek() == '}');
+            if (TryMatchQuoteToken(text, pos, out int nextLen))
+            {
+                if (nextLen != len) return false;
+                int end = ScanPastQuotedLiteral(text, pos, len, out bool closed);
+                if (!closed) return false;
+                // A stray message close cannot hide inside a putative JSON sibling.
+                bool odd = false;
+                for (int i = pos + len; i < end - len; i++)
+                    if (text[i] == '\\' && TryMatchQuoteToken(text, i, out int innerLen) && innerLen == wrapperQuoteLen)
+                        odd = !odd;
+                if (odd) return false;
+                if (!inContainer) (visited ??= new()).Add((end - len, len));
+                state = key ? JsonTail.Colon : JsonTail.AfterString;
+                pos = end;
+                continue;
+            }
+            if (key) return false;
+            if (c is '{' or '[')
+            {
+                if (!inContainer) (visited ??= new()).Add((pos, len));
+                (closers ??= new()).Push(c == '{' ? '}' : ']');
+                state = JsonTail.EmptyContainer;
+                pos++;
+                continue;
+            }
             int start = pos;
             while (pos < text.Length && (char.IsAsciiLetterOrDigit(text[pos]) || text[pos] is '-' or '+' or '.')) pos++;
-            var token = text.AsSpan(start, pos - start);
-            if (token is not ("true" or "false" or "null") &&
-                !double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out _)) return false;
+            if (!JsonScalarToken.IsMatch(text.AsSpan(start, pos - start))) return false;
+            state = JsonTail.AfterValue;
         }
-        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
-        return pos == text.Length || text[pos] is '\r' or '\n' or ',' or ':' or '}' or ']';
+        if (closers is { Count: > 0 }) return false;
+        // A gap ending in a comma or colon can continue at a JSON value
+        // already separated for redaction. Validate it and the rest of its line.
+        if (pos == text.Length && followingJson != null)
+            return state == JsonTail.Value && followingJson.IsValidJsonValue(len, wrapperQuoteLen);
+        return state is JsonTail.AfterString or JsonTail.AfterValue or JsonTail.AfterContainer;
     }
 
     static bool IsSiblingFieldEnd(string text, int end, int wrapperQuoteLen, bool wrapperSingle,
@@ -1041,15 +1110,21 @@ public sealed class SquadReportClient
                        !IsProseQuote(text, nextQuote, pos, wrapperSingle)) nextQuote++;
                 boundary = nextQuote;
             }
-            if (wrapperQuoteLen > 1 && TryMatchQuoteToken(text, boundary, out int outerLen) && outerLen < wrapperQuoteLen)
+            // A quoted key immediately after "crash: " starts a field, even
+            // when its quotes are less escaped than the message wrapper.
+            if (wrapperQuoteLen > 1 && TryMatchQuoteToken(text, boundary, out int outerLen) && outerLen < wrapperQuoteLen &&
+                !(boundary == pos && pos > end && TryMatchQuotedKeyAssignment(text, pos, out _)))
             {
-                // An attached wrapper close disqualifies the field in the
-                // normal assignment parser. Its opening quote is still data,
-                // even if the value happens to begin with JSON punctuation.
+                // Validate the whole tail after a mixed-quote field, even
+                // when its value begins with plausible JSON separators.
                 if (FindPrecedingField(text, 0, boundary, requireSeparator: false) >= 0)
                 {
                     int valueEnd = ScanPastQuotedLiteral(text, boundary, outerLen, out bool closed);
-                    if (closed && TryMatchQuoteToken(text, valueEnd, out int len) && len == wrapperQuoteLen) break;
+                    if (closed)
+                    {
+                        end = valueEnd;
+                        continue;
+                    }
                 }
                 // A sibling message can have a different quote style. Follow
                 // its next field so a later wrapper close still invalidates it.
@@ -1059,7 +1134,7 @@ public sealed class SquadReportClient
                     end = boundary + outerLen;
                     continue;
                 }
-                if (IsEnclosingJsonClose(text, boundary, outerLen))
+                if (IsValidJsonTail(text, boundary, outerLen, wrapperQuoteLen, ref scanState))
                 {
                     valid = true;
                     break;
@@ -1099,6 +1174,11 @@ public sealed class SquadReportClient
                 while (value < text.Length && IsHorizontalWhitespace(text[value])) value++;
                 prose = text[sep] == ':' && value > sep + 1;
                 inColonProse |= prose;
+                if (prose && StartsDiagnosticField(text, value, out _))
+                {
+                    end = sep + 1;
+                    continue;
+                }
                 if (TryMatchQuoteToken(text, value, out int valQuoteLen, allowSingleQuote: true))
                 {
                     end = ScanPastQuotedLiteral(text, value, valQuoteLen, out bool closed);
@@ -2791,6 +2871,7 @@ public sealed class SquadReportClient
                 if (i > lastEnd)
                 {
                     continuation ??= new JsonContinuation(text);
+                    continuation.Start = i;
                     continuation.End = i + spanChars;
                     sb.Append(ScrubPlainGap(text.Substring(lastEnd, i - lastEnd), fullSensitive, continuation));
                 }
