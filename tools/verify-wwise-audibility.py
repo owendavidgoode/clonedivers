@@ -388,16 +388,6 @@ def event_routes(graph, event):
     return paths, unresolved
 
 
-def event_media_paths(graph, event):
-    """Retain each Play action and typed branch chain, even for a shared leaf."""
-    return event_routes(graph, event)[0]
-
-
-def unresolved_plays(graph, event):
-    """Keep opaque Play branches visible even alongside resolved siblings."""
-    return event_routes(graph, event)[1]
-
-
 def audit_audio_stack(
     label: str,
     patch_triplets: list[tuple[str, Path, Path | None, int, int | None]],
