@@ -5,5 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../Clonedivers.Linux/Clonedivers.Linux.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Clonedivers.Linux/Clonedivers.Linux.csproj" />
+    <Compile Include="../Clonedivers.Tests/SanitizerPathFixtures.cs" Link="SanitizerPathFixtures.cs" />
+  </ItemGroup>
 </Project>

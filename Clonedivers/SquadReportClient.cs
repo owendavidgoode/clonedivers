@@ -3192,30 +3192,42 @@ public sealed class SquadReportClient
     // Compact in place so log polling can reuse its pooled character buffer.
     internal static int CleanControls(Span<char> text, bool normalizeLines = false)
     {
+        static bool IsWordNonDigit(UnicodeCategory category) => category is
+            UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or UnicodeCategory.TitlecaseLetter or
+            UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter or UnicodeCategory.NonSpacingMark or
+            UnicodeCategory.ConnectorPunctuation;
+
         int used = 0;
-        for (int i = 0; i < text.Length; i++)
+        bool skipped = false;
+        UnicodeCategory previous = UnicodeCategory.OtherNotAssigned;
+        for (int i = 0; i < text.Length;)
         {
-            char c = text[i];
-            if (c is '\r' or '\n' or '\t')
+            Rune.DecodeFromUtf16(text[i..], out var rune, out int consumed);
+            i += consumed;
+            if (normalizeLines && rune.Value is '\r' or '\t')
             {
-                if (normalizeLines && c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
-                text[used++] = normalizeLines ? (c == '\t' ? ' ' : '\n') : c;
+                if (rune.Value == '\r' && i < text.Length && text[i] == '\n') i++;
+                rune = new Rune(rune.Value == '\t' ? ' ' : '\n');
             }
-            else if (c is '\v' or '\f' or '\u0085' or (>= '\u001C' and <= '\u001F'))
+            else if (rune.Value is '\v' or '\f' or '\u0085' or (>= '\u001C' and <= '\u001F'))
+                rune = new Rune(' ');
+
+            var category = Rune.GetUnicodeCategory(rune);
+            if (category is UnicodeCategory.Control or UnicodeCategory.Format && rune.Value is not ('\r' or '\n' or '\t'))
+            {
+                skipped = true;
+                continue;
+            }
+
+            // Rejoin split words and IDs, but keep a regex word boundary between them.
+            // Each skipped run freed at least one code unit for the space.
+            if (skipped && used > 0 &&
+                ((previous == UnicodeCategory.DecimalDigitNumber && IsWordNonDigit(category)) ||
+                 (category == UnicodeCategory.DecimalDigitNumber && IsWordNonDigit(previous))))
                 text[used++] = ' ';
-            else if (char.IsSurrogate(c))
-            {
-                if (i + 1 < text.Length && char.IsSurrogatePair(c, text[i + 1]))
-                {
-                    char low = text[++i];
-                    if (Rune.GetUnicodeCategory(new Rune(c, low)) == UnicodeCategory.Format) continue;
-                    text[used++] = c;
-                    text[used++] = low;
-                }
-                else text[used++] = '\uFFFD';
-            }
-            else if (!char.IsControl(c) && char.GetUnicodeCategory(c) != UnicodeCategory.Format)
-                text[used++] = c;
+            used += rune.EncodeToUtf16(text[used..]);
+            previous = category;
+            skipped = false;
         }
         return used;
     }
@@ -3361,7 +3373,7 @@ public sealed class SquadReportClient
         for (int i = tail; i < text.Length; i++)
         {
             char c = text[i];
-            if (c is '=' or ';' or '|' or '\r' or '\n' or '"' or ':') break;
+            if (c is '\r' or '\n' || (!singleQuoted && c is '=' or ';' or '|' or '"' or ':')) break;
             // Allow O'Brien and Users' Data, but stop at the path's closing quote.
             if (c == '\'')
             {
@@ -3475,7 +3487,9 @@ public sealed class SquadReportClient
         {
             if (end == text.Length || !char.IsAsciiLetterOrDigit(text[end])) return false;
             while (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] is '.' or '+' or '-')) end++;
-            if (close != '\0' && !TrySkipMediaParameters(text, ref end)) return false;
+            if (!TrySkipMediaParameters(text, ref end)) return false;
+            if (close != '\0')
+                while (end < text.Length && IsHorizontalWhitespace(text[end])) end++;
         }
         else
         {
@@ -3494,13 +3508,20 @@ public sealed class SquadReportClient
     {
         while (true)
         {
-            while (end < text.Length && IsHorizontalWhitespace(text[end])) end++;
-            if (end == text.Length || text[end] != ';') return true;
-            end++;
+            // Leave trailing whitespace for the path scan unless a parameter follows.
+            int semi = end;
+            while (semi < text.Length && IsHorizontalWhitespace(text[semi])) semi++;
+            if (semi == text.Length || text[semi] != ';') return true;
+            end = semi + 1;
             while (end < text.Length && IsHorizontalWhitespace(text[end])) end++;
             int name = end;
             while (end < text.Length && IsDiagnosticFieldChar(text[end])) end++;
-            if (end == name || end == text.Length || text[end] != '=') return false;
+            if (end == name || end == text.Length || text[end] != '=')
+            {
+                // An outer prose clause is allowed only outside a required closing delimiter.
+                end = semi;
+                return true;
+            }
             end++;
             if (end < text.Length && text[end] == '"')
             {
@@ -3524,7 +3545,12 @@ public sealed class SquadReportClient
         while (end < text.Length && IsDiagnosticPunctuation(text[end]))
         {
             char c = text[end];
-            if (singleQuoted && c == '\'' && end + 1 < text.Length && text[end + 1] == '\'') break;
+            if (singleQuoted && c == '\'')
+            {
+                if (end + 1 < text.Length && text[end + 1] == '\'') break;
+                end = text.Length;
+                return true;
+            }
             end++;
             fieldDelimiter |= c is ',' or ';' or ':' or ')' or ']' or '}' or '"' or '\'';
             stopLookahead |= c is ';' or '"' or '\'';
@@ -3538,7 +3564,7 @@ public sealed class SquadReportClient
             if (end == key || end == text.Length || text[end] != '=') return false;
             stopLookahead = true;
         }
-        if (stopLookahead) end = text.Length;
+        if (stopLookahead && !singleQuoted) end = text.Length;
         return true;
     }
 
