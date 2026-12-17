@@ -2195,8 +2195,64 @@ internal static class Milestone1CoreTests
             $"Core sanitizer fuzz {cases + 3 * numericSamples} cases in {clock.Elapsed.TotalMilliseconds:F2} ms, slowest call {worst:F2} ms");
     }
 
+    static void TestDiagnosticJson(Action<bool, string> check)
+    {
+        const string dir = "{\"dir\":\"/home/\U0001F680Alice/log\"}";
+        const string id = """{"id":12345678901234567}""";
+        foreach (bool keepUrl in new[] { false, true })
+        {
+            string Scrub(string value) => SquadReportClient.ScrubDiagnosticText(value, int.MaxValue, keepUrl);
+            using var path = JsonDocument.Parse(Scrub(dir));
+            using var number = JsonDocument.Parse(Scrub(id));
+            using var scalar = JsonDocument.Parse(Scrub("12345678901234567"));
+            check(path.RootElement.GetProperty("dir").GetString() == "/home/<user>/log" &&
+                number.RootElement.GetProperty("id").GetString() == "<steam-id>" &&
+                scalar.RootElement.GetString() == "<steam-id>",
+                $"Diagnostic JSON masks decoded paths and quotes ID replacements (keepUrl={keepUrl})");
+
+            string inner = JsonSerializer.Serialize(new { dir = "/home/\U0001F680[1]Alice/log", ids = new[] { 12345678901234567L } });
+            for (int depth = 0; depth <= 8; depth++)
+            {
+                string record = JsonSerializer.Serialize(new { log = inner });
+                string line = Scrub("info " + record + " done");
+                using var outer = JsonDocument.Parse(line[5..^5]);
+                string decoded = outer.RootElement.GetProperty("log").GetString()!;
+                for (int layer = 0; layer < depth; layer++) decoded = JsonSerializer.Deserialize<string>(decoded)!;
+                using var leaf = JsonDocument.Parse(decoded);
+                check(line.StartsWith("info ") && line.EndsWith(" done") && !line.Contains("Alice") &&
+                    leaf.RootElement.GetProperty("dir").GetString() == "/home/<user>/log" &&
+                    leaf.RootElement.GetProperty("ids")[0].GetString() == "<steam-id>",
+                    $"Embedded diagnostic JSON survives {depth} string wrappers (keepUrl={keepUrl})");
+                inner = JsonSerializer.Serialize(inner);
+            }
+        }
+        using var crash = JsonDocument.Parse(CrashTriage.SanitizeLogLine(dir));
+        using var limited = JsonDocument.Parse(SquadReportClient.ScrubDiagnosticText(id, 12));
+        check(crash.RootElement.GetProperty("dir").GetString() == "/home/<user>/log" &&
+            limited.RootElement.ValueKind == JsonValueKind.Object, "Crash and length-limited diagnostic JSON remain parseable");
+        check(SquadReportClient.ScrubDiagnosticText("/home/Alice [12345678901234567]", 240) ==
+            "/home/<user> [\"<steam-id>\"]", "A separate JSON array after a profile path keeps its own ID policy");
+
+        string deep = dir;
+        for (int depth = 0; depth < 17; depth++) deep = JsonSerializer.Serialize(deep);
+        string capped = SquadReportClient.ScrubDiagnosticText(deep, int.MaxValue);
+        for (int depth = 0; depth < 17; depth++) capped = JsonSerializer.Deserialize<string>(capped)!;
+        check(capped == "null", "Excessive string nesting omits the encoded payload and preserves all outer wrappers");
+
+        foreach (char c in "\u200B\uFEFF\u200C\u200D\u00AD\0\t\n\v\u001C\u0085\u009F")
+        {
+            string record = JsonSerializer.Serialize(new Dictionary<string, object> { ["to" + c + "ken"] = new[] { "SampleVal" } });
+            using var masked = JsonDocument.Parse(SquadReportClient.ScrubSensitiveText(record));
+            check(masked.RootElement.EnumerateObject().Single().Value[0].GetString() == "[redacted-credential]" &&
+                !SquadReportClient.ScrubDiagnosticText(record, 240).Contains("SampleVal") &&
+                !SquadReportClient.ScrubCredentials(record).Contains("SampleVal"),
+                $"Decoded JSON keys ignore invisible U+{(int)c:X4} during secret classification");
+        }
+    }
+
     internal static void TestDiscordReportFormatter(Action<bool, string> check)
     {
+        TestDiagnosticJson(check);
         TestCredentialBoundaries(check);
         var hw = new HardwarePerformanceRecommendation("NVIDIA GeForce RTX 4070", 12.0, 32.0, "ultra", "12 GB VRAM");
 

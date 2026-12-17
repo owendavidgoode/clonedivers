@@ -192,7 +192,7 @@ public static class LinuxSupport
                 foreach (var prop in el.EnumerateObject())
                 {
                     string name = prop.Name;
-                    bool secretProp = SquadReportClient.IsSecretKeyName(name);
+                    bool secretProp = SquadReportClient.IsSecretJsonKey(name);
                     jw.WritePropertyName(RedactCore(name, home, omitSensitiveLines: !secretProp, decodedString: true));
                     WriteRedactedElement(jw, prop.Value, home, secret || secretProp);
                 }

@@ -268,6 +268,16 @@ public sealed class SquadReportClient
     static readonly Regex DiscordMentionRegex = new(@"(?i)@(?:everyone|here)\b", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex AccountFileRegex = new(@"(?i)(?:real-inventory\.json|progression\.json|seal\.json|account-snapshot)", RegexOptions.Compiled, RegexTimeout);
 
+    // Compare decoded keys without invisible characters, including whitespace
+    // controls that are normally retained as separators in log values.
+    internal static bool IsSecretJsonKey(string key)
+    {
+        if (!key.AsSpan().ContainsAnyExceptInRange(' ', '~')) return IsSecretKeyName(key);
+        var buffer = key.ToCharArray();
+        int length = CleanControls(buffer.AsSpan(), stripWhitespaceControls: true);
+        return IsSecretKeyName(buffer.AsSpan(0, length));
+    }
+
     internal static bool IsSecretKeyName(ReadOnlySpan<char> key)
     {
         foreach (var suffix in SecretKeySuffixes)
@@ -501,7 +511,8 @@ public sealed class SquadReportClient
 
     readonly record struct JsonSpan(int Start, int End, char Kind, string? DecodedString = null);
 
-    readonly record struct ScrubPolicy(bool FullSensitive, string? SupportHome = null);
+    readonly record struct ScrubPolicy(bool FullSensitive, string? SupportHome = null,
+        bool Diagnostic = false, bool MaskPaths = true);
 
     internal static string ScrubCredentials(string text, bool decodedString = false, string? supportHome = null) =>
         ScrubStructuredOrPlain(text, new(FullSensitive: false, supportHome), depth: decodedString ? 1 : 0);
@@ -509,8 +520,9 @@ public sealed class SquadReportClient
     static string ScrubStructuredOrPlain(string text, ScrubPolicy policy, int depth, List<JsonSpan>? jsonSpans = null)
     {
         if (string.IsNullOrEmpty(text)) return text;
-        if (depth >= 4)
-            return ScrubPlainGap(text, policy);
+        // Bound recursive string decoding separately from JSON container depth.
+        // Omit excessive nesting instead of treating encoded JSON as plain text.
+        if (depth > 16 && text.AsSpan().IndexOfAny('"', '{', '[') >= 0) return "null";
 
         bool preserveLineBreaks = depth == 0 && jsonSpans == null;
         var trimmed = text.Trim();
@@ -537,7 +549,7 @@ public sealed class SquadReportClient
 
         if (depth == 0 && trimmed.Length > 0 &&
             (trimmed[0] is '-' or (>= '0' and <= '9') || trimmed is "true" or "false" or "null") &&
-            TryScrubJsonPrimitiveScalar(trimmed, policy.FullSensitive, out var primJson, out var primSpan))
+            TryScrubJsonPrimitiveScalar(trimmed, policy, out var primJson, out var primSpan))
         {
             jsonSpans?.Add(primSpan);
             return primJson;
@@ -572,14 +584,14 @@ public sealed class SquadReportClient
 
     // Apply the same ID policy as the subsequent text pass, before emitting a
     // bare number that could otherwise be replaced with an unquoted marker.
-    internal static string? JsonNumberMarker(string number, bool fullSensitive)
+    internal static string? JsonNumberMarker(string number, bool fullSensitive, bool diagnostic = false)
     {
-        if (fullSensitive ? ExactSteamIdRegex.IsMatch(number) : SupportIdRegex.IsMatch(number))
-            return fullSensitive ? "<steam-id>" : "[Steam ID]";
+        if (fullSensitive && !diagnostic ? ExactSteamIdRegex.IsMatch(number) : SupportIdRegex.IsMatch(number))
+            return fullSensitive || diagnostic ? "<steam-id>" : "[Steam ID]";
         return ExactLongDigitsRegex.IsMatch(number) ? "<hex-redacted>" : null;
     }
 
-    static bool TryScrubJsonPrimitiveScalar(string trimmed, bool fullSensitive, out string scrubbedJson, out JsonSpan span)
+    static bool TryScrubJsonPrimitiveScalar(string trimmed, ScrubPolicy policy, out string scrubbedJson, out JsonSpan span)
     {
         scrubbedJson = "";
         span = default;
@@ -595,7 +607,7 @@ public sealed class SquadReportClient
         {
             if (!reader.Read() || reader.TokenType != JsonTokenType.Number || (int)reader.BytesConsumed != utf8.Length)
                 return false;
-            if (JsonNumberMarker(trimmed, fullSensitive) is string marker)
+            if (JsonNumberMarker(trimmed, policy.FullSensitive, policy.Diagnostic) is string marker)
             {
                 scrubbedJson = "\"" + marker + "\"";
                 span = new JsonSpan(0, scrubbedJson.Length, '"', marker);
@@ -704,7 +716,7 @@ public sealed class SquadReportClient
                         break;
                     case JsonTokenType.PropertyName:
                         var propName = reader.GetString()!;
-                        if (secretDepth < 0 && IsSecretKeyName(propName)) secretDepth = hasItem.Count;
+                        if (secretDepth < 0 && IsSecretJsonKey(propName)) secretDepth = hasItem.Count;
                         if (hasItem[^1]) sb.Append(',');
                         if (hadNewline) sb.Append('\n');
                         hasItem[^1] = true;
@@ -719,7 +731,7 @@ public sealed class SquadReportClient
                     case JsonTokenType.Number:
                         BeforeValue(hadNewline);
                         var rawNum = Encoding.UTF8.GetString(reader.ValueSpan);
-                        if (JsonNumberMarker(rawNum, policy.FullSensitive) is string marker)
+                        if (JsonNumberMarker(rawNum, policy.FullSensitive, policy.Diagnostic) is string marker)
                             AppendJsonString(sb, marker);
                         else
                             sb.Append(rawNum);
@@ -2827,6 +2839,14 @@ public sealed class SquadReportClient
 
     static string ScrubMixedText(string text, ScrubPolicy policy, int depth, List<JsonSpan>? jsonSpans)
     {
+        // Keep bracketed parts of paths in the plain gap. Replacing them here
+        // would also rewrite still-encoded strings inside embedded JSON.
+        string home = policy.SupportHome ?? "";
+        int homeStart = home.AsSpan().IndexOfAny('[', '{') >= 0 ? text.IndexOf(home, StringComparison.Ordinal) : -1;
+        var profiles = ProfileRootRegex.EnumerateMatches(text);
+        bool moreProfiles = (policy.FullSensitive || policy.Diagnostic || policy.SupportHome != null) &&
+            (text.Contains("users", StringComparison.OrdinalIgnoreCase) || text.Contains("home", StringComparison.OrdinalIgnoreCase)) &&
+            profiles.MoveNext();
         JsonContinuation? continuation = null;
         byte[]? utf8 = null;
         int prevCharIdx = 0;
@@ -2887,6 +2907,27 @@ public sealed class SquadReportClient
 
             if (text[i] is not ('{' or '[')) continue;
 
+            while (homeStart >= 0 && homeStart + home.Length <= i)
+                homeStart = text.IndexOf(home, homeStart + home.Length, StringComparison.Ordinal);
+            if (homeStart >= 0 && homeStart <= i)
+            {
+                i = homeStart + home.Length - 1;
+                continue;
+            }
+            int profileEnd = i;
+            while (moreProfiles && profiles.Current.Index < i)
+            {
+                var root = profiles.Current;
+                if (root.Index >= lastEnd)
+                    profileEnd = ProfileEnd(text, root.Index, root.Index + root.Length);
+                moreProfiles = profiles.MoveNext();
+            }
+            if (profileEnd > i)
+            {
+                i = profileEnd - 1;
+                continue;
+            }
+
             utf8 ??= Encoding.UTF8.GetBytes(text);
             if (i > prevCharIdx)
             {
@@ -2930,7 +2971,9 @@ public sealed class SquadReportClient
     {
         text = RedactUrlQueries(text, keepOriginAndPath: !policy.FullSensitive);
         var s = ScrubPlainCredentials(text, followingJson);
-        if (policy.FullSensitive) return ApplyNonCredentialScrubs(s);
+        if (policy.FullSensitive) s = ApplyNonCredentialScrubs(s);
+        else if (policy.Diagnostic && policy.MaskPaths) s = ScrubUserPaths(s, "<user>");
+        if (policy.Diagnostic) return SupportIdRegex.Replace(s, "<steam-id>");
         // Mask paths in decoded JSON strings and plain gaps, never across JSON escape sequences.
         if (policy.SupportHome is not { } home) return s;
         if (home.Length > 0) s = s.Replace(home, "$HOME", StringComparison.Ordinal);
@@ -3044,12 +3087,13 @@ public sealed class SquadReportClient
     }
 
     // Compact in place so log polling can reuse its pooled character buffer.
-    internal static int CleanControls(Span<char> text, bool normalizeLines = false)
+    internal static int CleanControls(Span<char> text, bool normalizeLines = false, bool stripWhitespaceControls = false)
     {
         int used = 0;
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
+            if (stripWhitespaceControls && char.IsControl(c)) continue;
             if (c is '\r' or '\n' or '\t')
             {
                 if (normalizeLines && c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
@@ -3136,6 +3180,17 @@ public sealed class SquadReportClient
         while (end < text.Length)
         {
             char c = text[end];
+            if (c is '[' or '{')
+            {
+                int close = end + 1;
+                while (close < text.Length && (char.IsLetterOrDigit(text[close]) || text[close] is '_' or '-' or '.' or ',')) close++;
+                if (close == text.Length || text[close] != (c == '[' ? ']' : '}')) break;
+                // A separate array after a path is still a diagnostic payload.
+                if (end == start && start > 0 && text[start - 1] == ' ' &&
+                    (close + 1 == text.Length || char.IsWhiteSpace(text[close + 1]))) break;
+                end = close + 1;
+                continue;
+            }
             if (char.IsWhiteSpace(c) || c is '/' or '\\' or '"' or ':' or ';' or ',' or '=' or '|' or ')' or ']' or '}') break;
             if (c == '\'')
             {
@@ -3164,8 +3219,6 @@ public sealed class SquadReportClient
     static int ProfileEnd(string text, int root, int start)
     {
         int end = ProfileWordEnd(text, start);
-        // Keep an already masked Linux [user] segment intact on repeated passes.
-        if (end < text.Length && text[start] == '[' && text[end] == ']') return end + 1;
         if (end == start || end == text.Length || text[end] != ' ') return end;
 
         int firstEnd = end;
@@ -3268,32 +3321,21 @@ public sealed class SquadReportClient
     }
 
     /// <summary>Strips Steam IDs, Bearer/auth tokens, hex secrets, Discord @everyone/@here mentions, URL queries, account capture files, and OS user home paths.</summary>
-    public static string ScrubSensitiveText(string? value, int maxLength = 240)
+    public static string ScrubSensitiveText(string? value, int maxLength = 240) =>
+        ScrubSingleLine(value, maxLength, new(FullSensitive: true));
+
+    // Human-readable exports also mask non-Steam 17-digit identifiers.
+    internal static string ScrubDiagnosticText(string? value, int maxLength, bool keepUrl = false, bool maskPaths = true) =>
+        ScrubSingleLine(value, maxLength, new(FullSensitive: !keepUrl, Diagnostic: true, MaskPaths: maskPaths));
+
+    static string ScrubSingleLine(string? value, int maxLength, ScrubPolicy policy)
     {
         if (string.IsNullOrWhiteSpace(value) || maxLength <= 0) return "";
         var normalized = NormalizeControlChars(value);
         if (normalized.Length == 0) return "";
         var jsonSpans = new List<JsonSpan>(2);
-        var s = FlattenNewlines(ScrubStructuredOrPlain(normalized, new(FullSensitive: true), depth: 0, jsonSpans), jsonSpans);
+        var s = FlattenNewlines(ScrubStructuredOrPlain(normalized, policy, depth: 0, jsonSpans), jsonSpans);
         return s.Length <= maxLength ? s : TruncatePreservingJson(s, maxLength, jsonSpans);
-    }
-
-    // Human-readable exports also mask non-Steam 17-digit identifiers.
-    internal static string ScrubDiagnosticText(string? value, int maxLength, bool keepUrl = false, bool maskPaths = true)
-    {
-        if (string.IsNullOrWhiteSpace(value) || maxLength <= 0) return "";
-        string safe;
-        if (keepUrl)
-        {
-            safe = ScrubCredentials(NormalizeControlChars(value)).Replace('\n', ' ');
-            if (maskPaths) safe = ScrubUserPaths(safe, "<user>");
-        }
-        else safe = ScrubSensitiveText(value, int.MaxValue);
-        safe = SupportIdRegex.Replace(safe, "<steam-id>");
-        if (safe.Length <= maxLength) return safe;
-        int cut = maxLength;
-        if (cut > 0 && char.IsHighSurrogate(safe[cut - 1])) cut--;
-        return safe[..cut];
     }
 
     static string SanitizeToken(string? value, int maxLength)

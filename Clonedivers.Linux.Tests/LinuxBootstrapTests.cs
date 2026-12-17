@@ -5,8 +5,51 @@ using Clonedivers;
 
 internal static class LinuxBootstrapTests
 {
+    static void TestJsonHomesAndKeys(Action<bool, string> check)
+    {
+        foreach (string home in new[] { "/srv/\U0001F680[1]Alice", "/srv/\U0001F680{}Alice" })
+        {
+            string path = home + "/log";
+            string record = JsonSerializer.Serialize(new { dir = path, id = 12345678901234567L });
+            string embedded = LinuxSupport.Redact("info " + path + " " + record + " done", home);
+            const string prefix = "info $HOME/log ";
+            using var part = JsonDocument.Parse(embedded[prefix.Length..^5]);
+            using var standalone = JsonDocument.Parse(LinuxSupport.Redact(record, home));
+            check(embedded.StartsWith(prefix) && embedded.EndsWith(" done") && !embedded.Contains("Alice") &&
+                part.RootElement.GetProperty("dir").GetString() == "$HOME/log" &&
+                standalone.RootElement.GetProperty("dir").GetString() == "$HOME/log" &&
+                LinuxSupport.Redact(path, home) == "$HOME/log",
+                $"Linux keeps JSON-like HOME segments intact in plain, embedded and standalone logs ({home})");
+
+            string wrapped = record;
+            for (int depth = 1; depth <= 8; depth++)
+            {
+                wrapped = JsonSerializer.Serialize(wrapped);
+                foreach (string output in new[] { LinuxSupport.Redact(wrapped, home), LinuxSupport.RedactJsonDocument(wrapped, home) })
+                {
+                    string decoded = output;
+                    for (int layer = 0; layer < depth; layer++) decoded = JsonSerializer.Deserialize<string>(decoded)!;
+                    using var leaf = JsonDocument.Parse(decoded);
+                    check(!output.Contains("Alice") && leaf.RootElement.GetProperty("dir").GetString() == "$HOME/log" &&
+                        leaf.RootElement.GetProperty("id").GetString() == "[Steam ID]",
+                        $"Linux preserves {depth} JSON string wrappers around bracketed HOME and ID");
+                }
+            }
+        }
+
+        foreach (char c in "\u200B\uFEFF\u200C\u200D\u00AD\0\t\n\v\u001C\u0085\u009F")
+        {
+            string record = JsonSerializer.Serialize(new Dictionary<string, string> { ["to" + c + "ken"] = "SampleVal" });
+            using var masked = JsonDocument.Parse(LinuxSupport.RedactJsonDocument(record, null));
+            check(masked.RootElement.EnumerateObject().Single().Value.GetString() == "[redacted-credential]" &&
+                !LinuxSupport.Redact(record).Contains("SampleVal"),
+                $"Linux JSON log and document writers classify keys containing U+{(int)c:X4}");
+        }
+    }
+
     static void TestSanitizerParity(Action<bool, string> check)
     {
+        TestJsonHomesAndKeys(check);
         const string supplementary = "\U0001F680\U00020000";
         string customHome = "/srv/" + supplementary + "/SampleUser";
         check(LinuxSupport.Redact(customHome + "/logs " + supplementary + "\t\r\n\uD800!\uDC00", customHome) ==
