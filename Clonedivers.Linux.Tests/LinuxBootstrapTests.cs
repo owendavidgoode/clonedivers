@@ -11,6 +11,14 @@ internal static class LinuxBootstrapTests
         foreach (var key in new[] { "token", "ticket", "steamLoginSecure", "sessionid", "password", "secret", "api_key", "authorization" })
             check(!LinuxSupport.Redact($"\"{key}\": \"private value\"").Contains("value"), $"redacts JSON {key}");
         check(LinuxSupport.Redact(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
+        var linuxUrlOut = LinuxSupport.Redact("Redirect https://user:Canary42@example.org/cb?state=a)b&code=Secret99 ok");
+        var swLinuxUrl = System.Diagnostics.Stopwatch.StartNew();
+        var linuxManyUrls = LinuxSupport.Redact(string.Concat(Enumerable.Repeat("https://example.org/path,", 4000)) + " https://example.org/cb?code=Canary42");
+        swLinuxUrl.Stop();
+        check(!linuxUrlOut.Contains("Canary42") && !linuxUrlOut.Contains("Secret99") &&
+              linuxUrlOut.Contains("?[query omitted]") &&
+              !linuxManyUrls.Contains("Canary42") && swLinuxUrl.Elapsed.TotalMilliseconds < 200,
+              "LinuxSupport.Redact redacts URL userinfo and parenthesized URL queries in linear time");
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");
         var home = Path.Combine(root, "bootstrap-home");

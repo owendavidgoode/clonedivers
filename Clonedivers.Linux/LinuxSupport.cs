@@ -17,8 +17,8 @@ public static class LinuxSupport
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(home)) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
         value = Regex.Replace(value, @"(?im)^.*(?:authorization|bearer\s|password|access[_-]?token|refresh[_-]?token|api[_-]?key|invitation).*$", "[sensitive line omitted]");
+        value = SquadReportClient.RedactUrlQueries(value, keepOriginAndPath: true);
         value = SquadReportClient.ScrubCredentials(value);
-        value = Regex.Replace(value, @"(https?://[^\s?""<>]+)\?[^\s""<>]*", "$1?[query omitted]", RegexOptions.IgnoreCase);
         value = Regex.Replace(value, @"\b\d{17}\b", "[Steam ID]");
         value = Regex.Replace(value, @"/home/[^/\s""']+", "/home/[user]");
         value = Regex.Replace(value, @"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email]", RegexOptions.IgnoreCase);

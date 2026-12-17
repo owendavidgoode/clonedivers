@@ -832,6 +832,7 @@ public sealed class SquadReportClient
         int minEnd = urlStart + schemeLen;
         int end = minEnd;
         int openParens = 0;
+        int excessClosingParens = 0;
         int openBrackets = 0;
         while (end < text.Length)
         {
@@ -863,8 +864,8 @@ public sealed class SquadReportClient
             }
             else if (c == ')')
             {
-                if (openParens == 0) break;
-                openParens--;
+                if (openParens > 0) openParens--;
+                else excessClosingParens++;
             }
             else if (c == '[')
             {
@@ -882,7 +883,55 @@ public sealed class SquadReportClient
         }
         while (end > minEnd && text[end - 1] is ',' or ';' or '.')
             end--;
+        if (urlStart > 0 && text[urlStart - 1] == '(' && excessClosingParens > 0 && end > minEnd && text[end - 1] == ')')
+            end--;
         return end;
+    }
+
+    static int ScanPastDigestAuthParams(string text, int pos, int keyQuoteLen)
+    {
+        int lastParamEnd = pos;
+        while (pos < text.Length)
+        {
+            while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
+            int nameStart = pos;
+            while (pos < text.Length && (char.IsAsciiLetterOrDigit(text[pos]) || text[pos] is '_' or '-' or '.')) pos++;
+            if (pos == nameStart) break;
+            while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
+            if (pos >= text.Length || text[pos] != '=') break;
+            pos++;
+            while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
+            if (pos >= text.Length) break;
+            if (!(keyQuoteLen > 1 && text[pos] == '"') && TryMatchQuoteToken(text, pos, out int pqLen, allowSingleQuote: true))
+            {
+                pos = ScanPastQuotedLiteral(text, pos, pqLen, out _, stopAtDoubleQuote: keyQuoteLen > 1 && text[pos] == '\'');
+            }
+            else
+            {
+                int valStart = pos;
+                while (pos < text.Length)
+                {
+                    char c = text[pos];
+                    if (char.IsWhiteSpace(c) || c is ',' or ';' or '"' or '}' or ']') break;
+                    if (c == '\\' && ((pos + 1 < text.Length && text[pos + 1] == '"') || (pos + 6 <= text.Length && text.AsSpan(pos, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))))
+                        break;
+                    pos++;
+                }
+                if (pos == valStart) break;
+            }
+            lastParamEnd = pos;
+            while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
+            if (pos >= text.Length || text[pos] != ',') break;
+            int next = pos + 1;
+            while (next < text.Length && char.IsWhiteSpace(text[next])) next++;
+            int nextKeyStart = next;
+            while (next < text.Length && (char.IsAsciiLetterOrDigit(text[next]) || text[next] is '_' or '-' or '.')) next++;
+            if (next == nextKeyStart) break;
+            while (next < text.Length && char.IsWhiteSpace(text[next])) next++;
+            if (next >= text.Length || text[next] != '=') break;
+            pos++;
+        }
+        return lastParamEnd;
     }
 
     static int ScanPastPlainSecretValue(string text, ReadOnlySpan<char> key, int valStart, ref ContainerScanState scanState, int keyQuoteLen)
@@ -928,6 +977,11 @@ public sealed class SquadReportClient
             {
                 int afterScheme = valStart + scheme.Length + 1;
                 while (afterScheme < text.Length && char.IsWhiteSpace(text[afterScheme])) afterScheme++;
+                if (scheme.Equals("Digest", StringComparison.OrdinalIgnoreCase))
+                {
+                    int digestEnd = ScanPastDigestAuthParams(text, afterScheme, keyQuoteLen);
+                    if (digestEnd > afterScheme) return digestEnd;
+                }
                 if (TryMatchQuoteToken(text, afterScheme, out int sqLen, allowSingleQuote: true))
                     return ScanPastQuotedLiteral(text, afterScheme, sqLen, out _);
                 p = afterScheme;
@@ -1110,7 +1164,7 @@ public sealed class SquadReportClient
         }
     }
 
-    static string RedactUrlQueries(string text)
+    internal static string RedactUrlQueries(string text, bool keepOriginAndPath = false)
     {
         StringBuilder? sb = null;
         int lastEnd = 0;
@@ -1132,8 +1186,15 @@ public sealed class SquadReportClient
                 continue;
             }
             sb ??= new StringBuilder(text.Length);
-            if (idx > lastEnd) sb.Append(text, lastEnd, idx - lastEnd);
-            sb.Append("<url-redacted>");
+            if (keepOriginAndPath)
+            {
+                sb.Append(text, lastEnd, qMark + 1 - lastEnd).Append("[query omitted]");
+            }
+            else
+            {
+                if (idx > lastEnd) sb.Append(text, lastEnd, idx - lastEnd);
+                sb.Append("<url-redacted>");
+            }
             lastEnd = end;
             pos = end;
         }
