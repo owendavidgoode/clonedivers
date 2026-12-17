@@ -783,6 +783,8 @@ public sealed class SquadReportClient
         public int NoSingleQuoteUntil1;
         public Dictionary<int, int>?[]? StepMemo;
         public Dictionary<int, bool>?[]? SiblingTails;
+        public Dictionary<int, int>?[]? JoinedContainers;
+        public JsonContinuation? FollowingJson;
     }
 
     struct ContainerFrame(int state, int pos, int visitedStart)
@@ -869,17 +871,16 @@ public sealed class SquadReportClient
             pos + 2 >= text.Length || !IsHorizontalWhitespace(text[pos + 1])) return true;
         int word = pos + 2;
         while (word < text.Length && IsHorizontalWhitespace(text[word])) word++;
-        if (word == text.Length || !char.IsAsciiLetter(text[word]) || StartsNextAssignment(text, word)) return true;
+        if (word == text.Length || !char.IsAsciiLetter(text[word])) return true;
         // A field prefix is enough here, even when a spaced value such as
         // "status= 401" would be ambiguous to the full assignment parser.
-        int afterWord = word + 1;
-        while (afterWord < text.Length && (char.IsAsciiLetterOrDigit(text[afterWord]) || text[afterWord] is '_' or '-' or '.')) afterWord++;
-        while (afterWord < text.Length && IsHorizontalWhitespace(text[afterWord])) afterWord++;
-        if (afterWord < text.Length && text[afterWord] is '=' or ':' or '[') return true;
+        int wordEnd = word + 1;
+        while (wordEnd < text.Length && (char.IsAsciiLetterOrDigit(text[wordEnd]) || text[wordEnd] is '_' or '-' or '.')) wordEnd++;
+        if (TryFindAssignmentSeparator(text, wordEnd, out _, out _)) return true;
         return TrySkipAnd(text, ref word) && (word == text.Length || text[word] is '{' or '[');
     }
 
-    static int ScanDiagnosticProse(string text, int start, bool wrapperSingle)
+    static int ScanDiagnosticProse(string text, int start, bool wrapperSingle, ref ContainerScanState scanState)
     {
         Stack<char>? closers = null;
         int pos = start;
@@ -888,6 +889,13 @@ public sealed class SquadReportClient
             char c = text[pos];
             // A message quote still closes the wrapper inside a diagnostic note.
             if (IsProseQuote(text, pos, start, wrapperSingle)) break;
+            // The original line can contain another JSON span after the first
+            // split. Quotes inside a balanced object belong to that object.
+            if (c is '[' or '{' && TryGetClosedContainerEnd(text, pos, ref scanState.JoinedContainers, out int containerEnd, inUrl: false))
+            {
+                pos = containerEnd - 1;
+                continue;
+            }
             if (c is '(' or '[' or '{')
                 (closers ??= new()).Push(c == '(' ? ')' : c == '[' ? ']' : '}');
             else if (c is ')' or ']' or '}')
@@ -912,15 +920,47 @@ public sealed class SquadReportClient
         return pos;
     }
 
-    static bool IsSiblingFieldEnd(string text, int end, int wrapperQuoteLen, bool wrapperSingle, ref ContainerScanState scanState)
+    // Keep the original line available to the wrapper scanner while JSON is
+    // scrubbed separately. Each quote mode advances its own cursor across gaps.
+    sealed class JsonContinuation(string source)
     {
+        public int End;
+        readonly int[] nextQuote = new int[4];
+        ContainerScanState sourceState;
+
+        public bool IsValidTail(int mode, int quoteLen, bool single, bool inColonProse)
+        {
+            int pos = Math.Max(nextQuote[mode], End);
+            while (pos < source.Length && source[pos] is not ('\r' or '\n'))
+            {
+                if (!TryMatchQuoteToken(source, pos, out int len, allowSingleQuote: true))
+                {
+                    pos++;
+                    continue;
+                }
+                if (len == quoteLen && (source[pos] == '\'') == single &&
+                    (!single || IsProseQuote(source, pos, End, true))) break;
+                pos += len;
+            }
+            nextQuote[mode] = pos;
+            return pos == source.Length || source[pos] is '\r' or '\n' ||
+                   IsSiblingFieldEnd(source, End, quoteLen, single, ref sourceState, inColonProse);
+        }
+    }
+
+    static bool IsSiblingFieldEnd(string text, int end, int wrapperQuoteLen, bool wrapperSingle,
+        ref ContainerScanState scanState, bool inColonProse = false)
+    {
+        // A JSON span can interrupt a clause mid-sentence or just before a field.
+        if (inColonProse && !StartsNextAssignment(text, end))
+            end = ScanDiagnosticProse(text, end, wrapperSingle, ref scanState);
+
         // A valid first sibling can still be followed by wrapper prose. Cache the
         // result at each field start so later quotes don't rescan the same line.
         List<int>? visited = null;
         // An enclosing JSON quote can end a tail only at a deeper escape level.
         int mode = wrapperSingle ? 0 : wrapperQuoteLen == 1 ? 1 : wrapperQuoteLen == 2 ? 2 : 3;
         var tails = scanState.SiblingTails?[mode];
-        bool inColonProse = false;
         bool valid = false;
         int nextQuote = -1;
         while (true)
@@ -938,12 +978,8 @@ public sealed class SquadReportClient
                 end = pos + 1;
             }
             if (pos < text.Length && text[pos] is ',' or ';') break;
-            if (IsImmediateClosingBoundary(text, pos, wrapperQuoteLen > 1, wrapperQuoteLen == 6))
-            {
-                valid = true;
-                break;
-            }
-            if (text[pos] is '.' or '!' or '?')
+            int boundary = pos;
+            if (pos < text.Length && text[pos] is '.' or '!' or '?')
             {
                 pos++;
                 if (pos < text.Length && !char.IsWhiteSpace(text[pos])) break;
@@ -953,23 +989,31 @@ public sealed class SquadReportClient
                 nextQuote = Math.Max(nextQuote, pos);
                 while (nextQuote < text.Length && text[nextQuote] is not ('\r' or '\n') &&
                        !IsProseQuote(text, nextQuote, pos, wrapperSingle)) nextQuote++;
-                if (IsImmediateClosingBoundary(text, nextQuote, wrapperQuoteLen > 1, wrapperQuoteLen == 6))
-                {
-                    valid = true;
-                    break;
-                }
+                boundary = nextQuote;
+            }
+            if (IsImmediateClosingBoundary(text, boundary, wrapperQuoteLen > 1, wrapperQuoteLen == 6))
+            {
+                valid = boundary < text.Length || scanState.FollowingJson is not { } json ||
+                        json.IsValidTail(mode, wrapperQuoteLen, wrapperSingle, inColonProse);
+                break;
             }
             if (pos == end) break;
-            // A joined JSON object may already have been split out of this gap.
-            if (TrySkipAnd(text, ref pos) && (pos == text.Length || text[pos] is '{' or '['))
+            bool joined = TrySkipAnd(text, ref pos);
+            if (joined && pos == text.Length)
             {
-                valid = true;
-                break;
+                end = pos;
+                continue;
             }
             // A field inside a colon clause may be followed by more prose.
             // Use negative keys for that context, separate from ordinary fields.
             int memoKey = inColonProse ? ~pos : pos;
             if (tails?.TryGetValue(memoKey, out valid) == true) break;
+            if (joined && text[pos] is '{' or '[')
+            {
+                (visited ??= new()).Add(memoKey);
+                if (!TryGetClosedContainerEnd(text, pos, ref scanState.JoinedContainers, out end, inUrl: false)) break;
+                continue;
+            }
             int value;
             bool prose;
             if (TryMatchQuotedKeyAssignment(text, pos, out int sep) ||
@@ -995,7 +1039,7 @@ public sealed class SquadReportClient
                 prose = true;
             }
             if (prose)
-                end = ScanDiagnosticProse(text, value, wrapperSingle);
+                end = ScanDiagnosticProse(text, value, wrapperSingle, ref scanState);
             else
             {
                 end = value;
@@ -1120,11 +1164,11 @@ public sealed class SquadReportClient
         return true;
     }
 
-    static string ScrubPlainSecretAssignments(string text)
+    static string ScrubPlainSecretAssignments(string text, JsonContinuation? followingJson)
     {
         StringBuilder? sb = null;
         int lastEnd = 0;
-        var scanState = new ContainerScanState();
+        var scanState = new ContainerScanState { FollowingJson = followingJson };
         int rawQuoteCloseIdx = -1;
         int singleQuoteCloseIdx = -1;
         int rawUnclosedFrom = int.MaxValue;
@@ -2599,6 +2643,7 @@ public sealed class SquadReportClient
 
     static string ScrubMixedText(string text, bool fullSensitive, int depth, List<JsonSpan>? jsonSpans)
     {
+        JsonContinuation? continuation = null;
         byte[]? utf8 = null;
         int prevCharIdx = 0;
         int bytePos = 0;
@@ -2670,7 +2715,11 @@ public sealed class SquadReportClient
                 int spanChars = Encoding.UTF8.GetCharCount(utf8, bytePos, consumedBytes);
                 sb ??= new StringBuilder(text.Length);
                 if (i > lastEnd)
-                    sb.Append(ScrubPlainGap(text.Substring(lastEnd, i - lastEnd), fullSensitive));
+                {
+                    continuation ??= new JsonContinuation(text);
+                    continuation.End = i + spanChars;
+                    sb.Append(ScrubPlainGap(text.Substring(lastEnd, i - lastEnd), fullSensitive, continuation));
+                }
                 int spanStart = sb.Length;
                 sb.Append(scrubbedSpan);
                 jsonSpans?.Add(new JsonSpan(spanStart, sb.Length, scrubbedSpan[0]));
@@ -2692,10 +2741,10 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    static string ScrubPlainGap(string text, bool fullSensitive)
+    static string ScrubPlainGap(string text, bool fullSensitive, JsonContinuation? followingJson = null)
     {
         text = RedactUrlQueries(text, keepOriginAndPath: !fullSensitive);
-        var s = ScrubPlainCredentials(text);
+        var s = ScrubPlainCredentials(text, followingJson);
         return fullSensitive ? ApplyNonCredentialScrubs(s) : s;
     }
 
@@ -2743,14 +2792,14 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    static string ScrubPlainCredentials(string text)
+    static string ScrubPlainCredentials(string text, JsonContinuation? followingJson)
     {
         try
         {
             if (text.Contains('@'))
                 text = ScrubUrlUserInfo(text);
             text = ScrubEscapedJsonProps(text);
-            text = ScrubPlainSecretAssignments(text);
+            text = ScrubPlainSecretAssignments(text, followingJson);
             return HexSecretRegex.Replace(text, "<hex-redacted>");
         }
         catch (RegexMatchTimeoutException)

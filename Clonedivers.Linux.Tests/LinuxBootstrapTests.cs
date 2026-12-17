@@ -58,6 +58,15 @@ internal static class LinuxBootstrapTests
                     $"Linux support checks wrapper close in {record}");
         }
 
+        void ExpectTokenLog(string input, string expected)
+        {
+            ExpectLog(input, true);
+            check(SquadReportClient.ScrubCredentials(input) == expected &&
+                  SquadReportClient.ScrubCredentials(Log(input)) == Log(expected) &&
+                  SquadReportClient.ScrubCredentials(Outer(Log(input))) == Outer(Log(expected)),
+                  $"Linux credentials retain diagnostics and scrub JSON fields in {input}");
+        }
+
         foreach (var (tail, secret) in new[]
         {
             (", crash: disk full, code=12, retry failed", false),
@@ -104,6 +113,54 @@ internal static class LinuxBootstrapTests
             string ticketMessage = $"msg={q}foo ticket={q} status=401 detail={q}offline{q}";
             string hidden = $"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}";
             const string retry = ", crash: disk full, code=12, retry failed";
+            foreach (string note in new[]
+            {
+                "[0] again", "{\"k\":1} again", "[0] and [1]", "[0] and {\"k\":1}",
+                "[0] again, code=12, retry failed", "[0] again {\"k\":1} later"
+            })
+            {
+                string prose = ", crash: retry failed " + note;
+                string withReason = $"{prose}, reason={q}timeout{q}";
+                ExpectLog(ticketMessage + withReason, false);
+                foreach (string ending in new[] { prose, withReason + " failed" })
+                {
+                    string tail = $"{ending}{q} status=401";
+                    ExpectLog(hidden + tail, true);
+                }
+            }
+            foreach (string suffix in new[]
+            {
+                " and [1,2]", " and  [1,2]", " and {\"a\":1}", " and [1,{\"a\":[0]}]",
+                " and [1,2] and [3,4]", ", crash: retry failed [0] again, reason=\"timeout\" failed",
+                " and [1] and [2]", retry + " [0]", retry + " [0], failed", retry + " [0] again",
+                " and  [1,2]. failed", " and [1,2] reason=\"timeout\", failed", " and [1,2",
+                " and [0] and {\"a\":1}, failed", retry + " [0] requests"
+            })
+            {
+                string tail = $"{suffix}{q} status=401";
+                ExpectLog(hidden + tail, true);
+            }
+            foreach (string suffix in new[]
+            {
+                " and  [1,2]", " and [1] and [2]", retry + " [0]", retry + " [0] again",
+                ", crash: retry failed [0] again, reason=\"timeout\"",
+                $", crash: retry failed [0] reason={q}timeout{q}",
+                $", crash: retry failed [0] again; reason={q}timeout{q}",
+                ". Clients' sockets [offline]", ". Clients' sockets[0] closed", ", crash: Clients' sockets [offline]",
+                retry + " [0] Clients' sockets closed"
+            })
+            {
+                string preserved = ticketMessage + suffix;
+                ExpectLog(preserved, false);
+            }
+            const string tokenObject = "{\"token\":\"SampleVal\"}";
+            const string safeObject = "{\"token\":\"[redacted-credential]\"}";
+            foreach (string suffix in new[] { "", " status=401", $" reason={q}timeout{q}", ". Done.", ", crash: disk full" })
+                ExpectTokenLog(ticketMessage + " and  " + tokenObject + suffix, ticketMessage + " and  " + safeObject + suffix);
+            ExpectTokenLog(ticketMessage + retry + " " + tokenObject + " again", ticketMessage + retry + " " + safeObject + " again");
+            ExpectTokenLog(tokenObject + $" msg={q}unclosed", safeObject + $" msg={q}unclosed");
+            ExpectTokenLog($"msg={q}ok{q} {tokenObject} msg2={q}unclosed", $"msg={q}ok{q} {safeObject} msg2={q}unclosed");
+            ExpectTokenLog(hidden + $" and {tokenObject}{q} status=401", $"msg={q}foo [redacted-credential] and {safeObject}{q} status=401");
             foreach (string note in new[] { "(offline)", "[offline]", "{offline}", "([offline] {retry})" })
             {
                 string withNote = ticketMessage + retry + " " + note + " again";
@@ -121,7 +178,7 @@ internal static class LinuxBootstrapTests
             }
             foreach (string suffix in new[]
             {
-                "status= 401", "status = 401", "status: 401", "status : 401", "status[0]= 401", "status[0][1] = 401",
+                "status= 401", "status = 401", "status: 401", "status : 401", "status[0]= 401", "status[0] = 401", "status[0][1] = 401",
                 "'status'= 401", "and  {\"k\":1}", "and   [1,2]", "and\t {\"k\":1}"
             })
             {
