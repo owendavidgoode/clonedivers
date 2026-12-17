@@ -1423,6 +1423,7 @@ static class HellForgeTests
         await AccountLifecycleTests(Path.Combine(area, "account-lifecycle"), check, Reject).ConfigureAwait(false);
         foreach (var scenario in new[] { "preview", "direct", "round-trip", "three-way", "obstructed", "before-commit",
             "before-move", "after-move", "restore-before-commit", "restore-before-move", "restore-after-move", "restore-after-receipt",
+            "restore-rollback", "restore-rollback-retained", "restore-rollback-replaced",
             "corrupt-result", "concurrent-profile", "backup-collision", "legacy" })
             await StagedImportTests(Path.Combine(area, "journal-" + scenario), scenario, check, Reject);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-resync"), check, Reject);
@@ -1504,6 +1505,11 @@ static class HellForgeTests
         }
         // #28: DisableAutoApply flips native autoApply: true -> false while preserving all category rules, and SessionShimsActive detects fresh SDK shims.
         var importPolicyPath = Path.Combine(folder, "account-import.json");
+        File.Delete(importPolicyPath);
+        using (File.Open(Path.Combine(folder, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            check(await reject(() => account.PrepareForCaptureAsync(default)) && !File.Exists(importPolicyPath),
+                "a held profile.lock blocks sync even while the native writer has yet to create its first policy");
+        check(!account.DisableAutoApply() && !File.Exists(importPolicyPath), "an unlocked missing policy remains a no-op");
         File.WriteAllText(importPolicyPath, """{"autoApply":true,"categories":{"level":{"include":true,"rule":"Higher"},"warbondItems":{"include":true,"rule":"Merge"}}}""");
         using (File.Open(Path.Combine(folder, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
             check(await reject(() => account.PrepareForCaptureAsync(default)) && account.HasAutoApplyEnabled(),
@@ -1786,14 +1792,19 @@ static class HellForgeTests
         int Balance() => JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(character)).GetProperty("currencies").GetInt32();
         bool Clean() => new[] { "profiles", "account-snapshot" }.All(parent =>
             !Directory.EnumerateDirectories(Path.Combine(root, parent), ".clonedivers-*").Any());
-        Capture(3);
+        var rollback = scenario.StartsWith("restore-rollback", StringComparison.Ordinal);
+        var priorRestore = Path.Combine(backups, "20990104-000000-000-restore.json");
+        var hasBaseline = scenario is "restore-rollback-retained" or "restore-rollback-replaced";
+        if (hasBaseline) File.Copy(character, priorRestore);
+        var initialDay = hasBaseline ? 5 : 3;
+        Capture(initialDay);
         int previews = 0;
         List<int> imports = [];
         string staged = "", stagedSnapshot = "";
         byte[] dispatch = [];
         var beforeCommit = scenario is "before-commit" or "restore-before-commit";
         var beforeMove = scenario is "before-move" or "restore-before-move";
-        var afterMove = scenario is "after-move" or "restore-after-move" or "restore-after-receipt" or "corrupt-result";
+        var afterMove = rollback || scenario is "after-move" or "restore-after-move" or "restore-after-receipt" or "corrupt-result";
         var now = scenario == "restore-before-move" ? Day(2) : Day(3);
         FileStream LockProfile() => File.Open(Path.Combine(profile, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var first = true;
@@ -1905,7 +1916,7 @@ static class HellForgeTests
                     "held live profile.lock blocks fresh import before staging or dispatch");
         var failed = await reject(() => account.ImportAsync());
         first = false;
-        check(imports.SequenceEqual(new[] { 3 }), $"{scenario}: only A reached the backend during the first attempt");
+        check(imports.SequenceEqual(new[] { initialDay }), $"{scenario}: only A reached the backend during the first attempt");
         if (scenario == "backup-collision")
         {
             check(failed && Clean() && !File.Exists(receipt) && !File.Exists(journal) && Balance() == 0 &&
@@ -1933,17 +1944,34 @@ static class HellForgeTests
                 bool Preserved() => Balance() == 7 && File.ReadAllBytes(journal).SequenceEqual(committed) &&
                     (File.Exists(receipt) ? File.ReadAllText(receipt) : null) == prior &&
                     Directory.Exists(obsolete) && Directory.Exists(obsoleteSnapshot);
-                // Before the move, also simulate a seal dated ahead of the import and restore clocks.
-                File.Copy(character, Path.Combine(backups, beforeMove ? "20990102-120000-000-restore.json" : "20990104-120000-000-restore.json"));
+                if (hasBaseline)
+                    check(await Open().ReadAsync() is { Captured: true, Imported: false },
+                        $"{scenario}: the unchanged January 4 baseline still permits finishing publication");
+                if (scenario == "restore-rollback-replaced")
+                {
+                    // Earlier staged journals saved the baseline date alone.
+                    var older = System.Text.Json.Nodes.JsonNode.Parse(committed)!.AsObject();
+                    older.Remove("RestoreSetHash");
+                    committed = JsonSerializer.SerializeToUtf8Bytes(older);
+                    File.WriteAllBytes(journal, committed);
+                    File.Delete(priorRestore);
+                }
+                File.Copy(character, Path.Combine(backups, beforeMove || rollback ? "20990102-120000-000-restore.json" : "20990104-120000-000-restore.json"));
                 File.WriteAllText(character, """{"currencies":7}""");
                 now = Day(6);
                 check(!(await Open().ReadAsync(forSync: true)).Captured && await reject(() => Open().ImportAsync()) && Preserved(),
                     $"{scenario}: restore blocks publishing the old result or replaying its seal");
-                if (beforeMove)
+                if (beforeMove || rollback)
                 {
                     File.AppendAllText(Path.Combine(snapshot, "progression.json"), " ");
                     check(await reject(() => Open().ImportAsync()) && Preserved(),
-                        "a distinct seal at the committed watermark cannot bypass a backdated restore");
+                        $"{scenario}: a distinct capture at the committed watermark cannot bypass a backdated restore");
+                    if (hasBaseline)
+                    {
+                        Capture(4);
+                        check(await reject(() => Open().ImportAsync()) && Preserved(),
+                            $"{scenario}: January 2 restore cannot lower the January 4 cutoff");
+                    }
                 }
                 Capture(6, "2");
                 check(await reject(() => Open().ImportAsync()) && imports.Count == 1 && Preserved(),
@@ -1954,13 +1982,13 @@ static class HellForgeTests
                 Directory.CreateDirectory(journal + ".tmp");
                 try
                 {
-                    check(await reject(() => Open().ImportAsync()) && imports.SequenceEqual(new[] { 3, 6 }) && Preserved(),
+                    check(await reject(() => Open().ImportAsync()) && imports.SequenceEqual(new[] { initialDay, 6 }) && Preserved(),
                         $"{scenario}: failed replacement commit preserves the original journal and stage pair");
                 }
                 finally { Directory.Delete(journal + ".tmp"); }
                 await Open().ImportAsync();
                 await Open().ImportAsync();
-                check(Balance() == 17 && imports.SequenceEqual(new[] { 3, 6, 6 }) && Clean() &&
+                check(Balance() == 17 && imports.SequenceEqual(new[] { initialDay, 6, 6 }) && Clean() &&
                     !File.Exists(journal) && (await Open().ReadAsync()).Imported,
                     $"{scenario}: retry credits the restored balance once and removes obsolete stages");
                 return;

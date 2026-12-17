@@ -86,9 +86,9 @@ public sealed class HellForgeAccount
         string? ObservedCapture = null, DateTimeOffset? ObservedCapturedUtc = null,
         string[]? TransientCaptures = null, DateTimeOffset? UncertainSealFloorUtc = null, DateTime? UncertainWriteUtc = null,
         string? Stage = null, Receipt? PriorReceipt = null, string? ResultHash = null,
-        Dictionary<string, string>? Backups = null, string? PolicyHash = null);
+        Dictionary<string, string>? Backups = null, string? PolicyHash = null, string? RestoreSetHash = null);
     sealed record VerifiedCapture(string Key, string Account, DateTimeOffset CapturedUtc, DateTime SealWrittenUtc);
-    sealed record RestorePoint(DateTimeOffset Utc, DateTime WrittenUtc);
+    sealed record RestorePoint(DateTimeOffset Utc, DateTime WrittenUtc, string SetHash);
     internal Func<DateTimeOffset> UtcNow { get; init; } = () => DateTimeOffset.UtcNow;
     readonly string root, profile, snapshot;
     readonly Func<IReadOnlyList<string>, CancellationToken, Task<string>> backend;
@@ -194,9 +194,9 @@ public sealed class HellForgeAccount
 
     bool DisableAutoApplyCore()
     {
+        using var native = LockProfile();
         var path = Checked(profile, "account-import.json", 64 * 1024);
         if (!File.Exists(path)) return false;
-        using var native = LockProfile();
         JsonObject? obj;
         try { obj = JsonNode.Parse(File.ReadAllText(path)) as JsonObject; }
         catch (JsonException) { return false; }
@@ -476,7 +476,8 @@ public sealed class HellForgeAccount
             !FileSafety.IsSha256(pending.Receipt.Capture) || !FileSafety.IsSha256(pending.Receipt.Account) || pending.Receipt.ImportedUtc == default)
             throw new InvalidDataException("The pending account import record is incomplete. Review HellForge's profile backups before continuing.");
         var hasOutputs = pending.ResultHash != null || pending.Backups != null || pending.PolicyHash != null;
-        if (pending.Stage == null && (hasOutputs || pending.PriorReceipt != null) ||
+        if (pending.RestoreSetHash != null && (pending.Stage == null || pending.RestoreAtStartUtc == null || !FileSafety.IsSha256(pending.RestoreSetHash)) ||
+            pending.Stage == null && (hasOutputs || pending.PriorReceipt != null) ||
             pending.Stage != null && (!StageName(pending.Stage, ImportPrefix) ||
             pending.Receipt.CapturedUtc == null || pending.Receipt.Policy != "one-way-v1" ||
             pending.BeforeProfileHash != null && !FileSafety.IsSha256(pending.BeforeProfileHash) ||
@@ -493,7 +494,10 @@ public sealed class HellForgeAccount
     {
         var folder = FileSafety.Child(profile, "backups");
         if (!Directory.Exists(folder)) return null;
-        RestorePoint? latest = null;
+        // A clock rollback can add a restore without advancing the maximum filename date.
+        // Keep that maximum for replay checks and identify the full set for staged recovery.
+        var dates = new SortedSet<DateTimeOffset>();
+        DateTime written = default;
         var count = 0;
         foreach (var file in Directory.EnumerateFiles(folder, "*-restore.json"))
         {
@@ -501,10 +505,10 @@ public sealed class HellForgeAccount
             FileSafety.RejectLink(file);
             var name = Path.GetFileNameWithoutExtension(file);
             if (name.Length == 27 && DateTimeOffset.TryParseExact(name[..19], "yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var utc) && (latest == null || utc > latest.Utc))
-                latest = new(utc, File.GetLastWriteTimeUtc(file));
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var utc) && dates.Add(utc) && utc == dates.Max)
+                written = File.GetLastWriteTimeUtc(file);
         }
-        return latest;
+        return dates.Count == 0 ? null : new(dates.Max, written, HashBytes(JsonSerializer.SerializeToUtf8Bytes(dates)));
     }
     DateTimeOffset? LatestNativeImport()
     {
@@ -539,20 +543,22 @@ public sealed class HellForgeAccount
         return receipt.Capture != capture.Key && capture.CapturedUtc <= (receipt.CapturedUtc ?? receipt.ImportedUtc);
     }
 
-    // A restore used to start a retry cannot also resolve that retry if its
-    // outcome becomes uncertain, even if the machine clock moved backwards.
+    // Older staged journals recorded only the maximum restore date.
+    static bool RestoreChanged(Pending pending, RestorePoint? restore) =>
+        restore?.Utc != pending.RestoreAtStartUtc ||
+        pending.RestoreSetHash != null && pending.RestoreSetHash != restore?.SetHash;
+
     static bool RestoredSince(Pending pending, RestorePoint? restore)
     {
-        if (restore == null || restore.Utc <= pending.RestoreAtStartUtc) return false;
-        if (pending.Stage != null || pending.Phase == "committed") return restore.Utc > pending.Receipt.ImportedUtc;
+        if (restore == null) return false;
+        if (pending.Stage != null) return RestoreChanged(pending, restore);
+        if (restore.Utc <= pending.RestoreAtStartUtc) return false;
+        if (pending.Phase == "committed") return restore.Utc > pending.Receipt.ImportedUtc;
         // Older started journals may have only the import time. Never use the
         // journal file's modification time, which changes on pre-commit rollback.
         var order = pending.UncertainWriteUtc ?? (pending.UncertainSealFloorUtc ?? pending.Receipt.ImportedUtc).UtcDateTime;
         return restore.WrittenUtc > order && (pending.UncertainSealFloorUtc != null || restore.Utc > pending.Receipt.ImportedUtc);
     }
-
-    static bool RecoveredAfterRestore(Pending pending, VerifiedCapture capture, RestorePoint? restore) =>
-        pending.Receipt.Capture != capture.Key && RestoredSince(pending, restore) && capture.CapturedUtc > restore?.Utc;
 
     HellForgeAccountState State(VerifiedCapture capture, Receipt? receipt, Pending? pending, bool forSync = false) =>
         State(capture, receipt, pending, LatestRestore(), forSync);
@@ -593,7 +599,8 @@ public sealed class HellForgeAccount
             throw new InvalidDataException("The committed import journal conflicts with a newer receipt. Review your profile backups.");
         if (capture.CapturedUtc <= restored || receipt != null && Superseded(receipt, capture) ||
             pending != null && (Superseded(pending.Receipt, capture) ||
-                (restoredPending && pending.Receipt.Capture == capture.Key) || pending.ObservedCapture == capture.Key ||
+                (restoredPending && (pending.Receipt.Capture == capture.Key || capture.CapturedUtc <= pending.RestoreAtStartUtc)) ||
+                pending.ObservedCapture == capture.Key ||
                 pending.TransientCaptures?.Contains(capture.Key) == true || capture.CapturedUtc <= pending.ObservedCapturedUtc ||
                 UnprovenAfterInterruption(pending, capture, restore)))
         {
@@ -602,7 +609,7 @@ public sealed class HellForgeAccount
                 return new(false, false, stale);
             throw new InvalidDataException(stale);
         }
-        if (pending != null && !RecoveredAfterRestore(pending, capture, restore))
+        if (pending != null && !restoredPending)
         {
             // A committed journal only lacks bookkeeping, even after a newer sync; an unknown outcome is never guessed.
             if (pending.Phase == "started") throw new InvalidDataException(pending.Receipt.Capture != capture.Key
@@ -729,7 +736,7 @@ public sealed class HellForgeAccount
         var receipt = ReadReceipt();
         if (receipt != pending.Receipt)
         {
-            if (receipt != pending.PriorReceipt || LatestRestore()?.Utc != pending.RestoreAtStartUtc)
+            if (receipt != pending.PriorReceipt || RestoreChanged(pending, LatestRestore()))
                 throw new InvalidDataException("The account or restore changed during import. Review the profile backups.");
             var source = Checked(staged, "profile.json");
             var target = Checked(profile, "profile.json");
@@ -792,7 +799,7 @@ public sealed class HellForgeAccount
             if (receiptBefore?.Account == null && receiptBefore != null) BindLegacy(receiptBefore, capture);
             return; // Never reapply a stale capture over currencies spent in Forge.
         }
-        if (pendingBefore is { Phase: "committed", Stage: null } && !RecoveredAfterRestore(pendingBefore, capture, restore))
+        if (pendingBefore is { Phase: "committed", Stage: null } && !RestoredSince(pendingBefore, restore))
         {
             WriteJson(ReceiptName, pendingBefore.Receipt);
             File.Delete(Checked(profile, PendingName, 64 * 1024));
@@ -819,7 +826,8 @@ public sealed class HellForgeAccount
         File.WriteAllBytes(policy, choices);
         var policyHash = HashBytes(choices);
         var nextReceipt = new Receipt("one-way-v1", key, UtcNow(), capture.Account, capture.CapturedUtc);
-        var pending = new Pending("started", nextReceipt, stage.BeforeHash, restored, Stage: stage.Name, PriorReceipt: receiptBefore);
+        var pending = new Pending("started", nextReceipt, stage.BeforeHash, restored, Stage: stage.Name,
+            PriorReceipt: receiptBefore, RestoreSetHash: restore?.SetHash);
         // Preserve an older interrupted import's owner until a replacement is committed.
         if (pendingBefore == null) WriteJson(PendingName, pending);
         try

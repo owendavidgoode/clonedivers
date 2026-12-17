@@ -137,6 +137,7 @@ static class ForgeClarityTests
     static string CreateForgeRoot(string root)
     {
         Directory.CreateDirectory(Path.Combine(root, "app", "cli"));
+        Directory.CreateDirectory(Path.Combine(root, "profiles", HellForgeAccount.Profile));
         Directory.CreateDirectory(Path.Combine(root, "mods"));
         File.WriteAllText(Path.Combine(root, "hellforge-install.json"), "{\"schemaVersion\":1,\"buildId\":\"25480438\"}");
         File.WriteAllText(Path.Combine(root, "mods", "hellforge-mods.json"), "{\"share\":false}");
