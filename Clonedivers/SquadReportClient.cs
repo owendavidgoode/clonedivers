@@ -3339,7 +3339,7 @@ public sealed class SquadReportClient
         "CIFS", "AFP", "ISCSI", "H2", "H3", "IPV4", "IPV6", "WARC", "SRTP", "RTCP", "RTP"
     };
 
-    static bool StartsSeparateProfileToken(string text, int word, int end, char? labelSeparator)
+    static bool StartsSeparateProfileToken(string text, int word, int end, char? labelSeparator, bool singleQuoted)
     {
         if (end == text.Length) return false;
         if (text[end] == '=') return true;
@@ -3357,13 +3357,42 @@ public sealed class SquadReportClient
         for (int i = tail; i < text.Length; i++)
         {
             char c = text[i];
-            if (c is '=' or ';' or '|' or '\r' or '\n' or '"' or '\'' or ':') break;
+            if (c is '=' or ';' or '|' or '\r' or '\n' or '"' or ':') break;
+            // Allow O'Brien and Users' Data, but stop at the path's closing quote.
+            if (c == '\'' && (i == nextWord || !char.IsLetterOrDigit(text[i - 1]) ||
+                (singleQuoted && (i + 1 == text.Length || !char.IsLetterOrDigit(text[i + 1]))))) break;
             if (char.IsWhiteSpace(c)) nextWord = i + 1;
             else if (c is '/' or '\\')
-                return i == nextWord || (labelSeparator.HasValue && c != labelSeparator) ||
-                    TryReadProfileDiagnostic(text, nextWord, i, out _);
+            {
+                if (i == nextWord || (labelSeparator.HasValue && c != labelSeparator)) return true;
+                while (nextWord < i && text[nextWord] is '(' or '[' or '{') nextWord++;
+                return nextWord < i && (TryReadProfileDiagnostic(text, nextWord, i, out _) ||
+                    IsDiagnosticRatio(text, nextWord, i));
+            }
         }
         return true;
+    }
+
+    static bool IsDiagnosticPunctuation(char c) =>
+        c is ',' or ';' or ':' or '.' or '!' or '?' or ')' or ']' or '}' or '"' or '\'';
+
+    static bool IsDiagnosticRatio(string text, int word, int slash)
+    {
+        if (text[slash] != '/') return false;
+        int end = slash + 1;
+        while (end < text.Length && char.IsAsciiLetter(text[end])) end++;
+        var unit = text.AsSpan(slash + 1, end - slash - 1);
+        if (unit is "s" or "sec" or "ms" or "us" or "ns" or "min" or "hr" or "h" or "op" or "req" or "frame" or "tick")
+        {
+            for (int i = word; i < slash; i++)
+                if (!char.IsAsciiLetterOrDigit(text[i])) return false;
+        }
+        else if (text.AsSpan(word, end - word) is not ("N/A" or "n/a" or "I/O" or "i/o" or "R/W" or "r/w" or
+                 "R/O" or "r/o" or "W/O" or "w/o" or "C/O" or "c/o")) return false;
+
+        // KB/s/child still confirms a path.
+        while (end < text.Length && IsDiagnosticPunctuation(text[end])) end++;
+        return end == text.Length || char.IsWhiteSpace(text[end]);
     }
 
     static bool TryReadProfileDiagnostic(string text, int word, int end, out int tail)
@@ -3391,10 +3420,16 @@ public sealed class SquadReportClient
                 return false;
             while (after < text.Length && (char.IsAsciiDigit(text[after]) ||
                 (text[after] == '.' && after + 1 < text.Length && char.IsAsciiDigit(text[after + 1])))) after++;
+            // A response status ends path lookahead before any slashes in its reason phrase.
+            int status = after;
+            while (status < text.Length && IsHorizontalWhitespace(text[status])) status++;
+            if (status > after && text.Length - status >= 3 &&
+                !text.AsSpan(status, 3).ContainsAnyExceptInRange('0', '9') &&
+                (status + 3 == text.Length || char.IsWhiteSpace(text[status + 3]) ||
+                 IsDiagnosticPunctuation(text[status + 3]))) return true;
         }
         int marks = after;
-        while (after < text.Length && text[after] is ',' or ';' or ':' or '.' or '!' or '?' or ')' or ']' or '}' or '"' or '\'')
-            after++;
+        while (after < text.Length && IsDiagnosticPunctuation(text[after])) after++;
         if (after == text.Length) return true;
         var punctuation = text.AsSpan(marks, after - marks);
         if (char.IsWhiteSpace(text[after]))
@@ -3415,7 +3450,7 @@ public sealed class SquadReportClient
     static bool IsShortIndex(ReadOnlySpan<char> index) =>
         index.Length is > 0 and <= MaxShortNumberDigits && !index.ContainsAnyExceptInRange('0', '9');
 
-    static ProfileLabel ClassifyProfileLabel(string text, int start, int end, char separator)
+    static ProfileLabel ClassifyProfileLabel(string text, int start, int end, char separator, bool singleQuoted)
     {
         // Validate just the bracketed token, leaving sentence punctuation outside.
         var utf8 = Encoding.UTF8.GetBytes(text, start, end - start);
@@ -3437,7 +3472,7 @@ public sealed class SquadReportClient
         if (!char.IsLetterOrDigit(text[word])) return ProfileLabel.Separate;
         int next = ProfileWordEnd(text, word);
         var name = text.AsSpan(word, next - word);
-        if (!char.IsLetterOrDigit(text[next - 1]) || StartsSeparateProfileToken(text, word, next, separator) ||
+        if (!char.IsLetterOrDigit(text[next - 1]) || StartsSeparateProfileToken(text, word, next, separator, singleQuoted) ||
             name.Equals("failed", StringComparison.OrdinalIgnoreCase))
             return ProfileLabel.Separate;
         return ProfileLabel.Index;
@@ -3450,7 +3485,8 @@ public sealed class SquadReportClient
 
         int firstEnd = end;
         while (root > 0 && IsHorizontalWhitespace(text[root - 1])) root--;
-        bool quoted = root > 0 && text[root - 1] is '"' or '\'';
+        bool singleQuoted = root > 0 && text[root - 1] == '\'';
+        bool quoted = singleQuoted || (root > 0 && text[root - 1] == '"');
         int terminalEnd = -1;
         var label = ProfileLabel.None;
         while (end < text.Length && text[end] == ' ')
@@ -3459,7 +3495,7 @@ public sealed class SquadReportClient
             while (word < text.Length && text[word] == ' ') word++;
             if (word < text.Length && text[word] is '[' or '{' && TryPathLabelEnd(text, word, out int labelEnd))
             {
-                label = ClassifyProfileLabel(text, word, labelEnd, text[start - 1]);
+                label = ClassifyProfileLabel(text, word, labelEnd, text[start - 1], singleQuoted);
                 if (label == ProfileLabel.Separate) return terminalEnd >= 0 ? terminalEnd : end;
                 if (label == ProfileLabel.NeedsChild && terminalEnd < 0) terminalEnd = end;
             }
@@ -3468,7 +3504,8 @@ public sealed class SquadReportClient
             // Only a space between [1] and the next word makes the slash
             // ambiguous. Attached [1]-Doe/logs accepts mixed separators.
             char? labelSeparator = label == ProfileLabel.Index ? text[start - 1] : null;
-            if (StartsSeparateProfileToken(text, word, next, labelSeparator)) return terminalEnd >= 0 ? terminalEnd : end;
+            if (StartsSeparateProfileToken(text, word, next, labelSeparator, singleQuoted))
+                return terminalEnd >= 0 ? terminalEnd : end;
             // An unknown word before a colon may be part of the profile.
             if (next < text.Length && text[next] == ':') return terminalEnd >= 0 ? terminalEnd : next;
             if (terminalEnd < 0 && !quoted && text.AsSpan(word, next - word) is "failed") terminalEnd = end;
