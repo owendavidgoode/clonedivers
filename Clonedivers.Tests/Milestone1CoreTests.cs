@@ -1429,6 +1429,10 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubSensitiveText("password=\"Canary42\\", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password=\\\"Canary42\\").Contains("Canary42"),
               "redacts truncated quoted passwords ending in backslash");
+        var ampQuotedPwSens = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1&password='private Canary42' ok=1", 240);
+        var combinedSemiSens = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='private CanaryComb1';code=CanaryAfterSemi1\ncrash: survived_combined_semi", 500);
+        var combinedCommaSens = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"private CanaryComb2\",code=CanaryAfterComma2\ncrash: survived_combined_comma", 500);
+        var combinedEscSens = SquadReportClient.ScrubSensitiveText("{\"url\":\"https://example.org/cb?x=1;password=\\\"private CanaryEscPw\\\";code=CanaryAfterEscPw\", oops}\ncrash: survived_combined_esc", 500);
         check(!SquadReportClient.ScrubCredentials("password:\"abc[1]Canary42\"").Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password:\"abc{1}Canary42\"").Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password=abc[1]Canary42").Contains("Canary42") &&
@@ -1449,19 +1453,12 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"private Canary42\"", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='Canary42'", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='private Canary42'", 240).Contains("Canary42") &&
-              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1&password='private Canary42' ok=1", 240).Contains("Canary42") &&
-              SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1&password='private Canary42' ok=1", 240).Contains("ok=1") &&
+              !ampQuotedPwSens.Contains("Canary42") && ampQuotedPwSens.Contains("ok=1") &&
               !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1&code=\"private Canary42\" ok=1", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;code='private Canary42' ok=1", 240).Contains("Canary42") &&
-              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='private CanaryComb1';code=CanaryAfterSemi1\ncrash: survived_combined_semi", 500).Contains("CanaryComb1") &&
-              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='private CanaryComb1';code=CanaryAfterSemi1\ncrash: survived_combined_semi", 500).Contains("CanaryAfterSemi1") &&
-              SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='private CanaryComb1';code=CanaryAfterSemi1\ncrash: survived_combined_semi", 500).Contains("crash: survived_combined_semi") &&
-              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"private CanaryComb2\",code=CanaryAfterComma2\ncrash: survived_combined_comma", 500).Contains("CanaryComb2") &&
-              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"private CanaryComb2\",code=CanaryAfterComma2\ncrash: survived_combined_comma", 500).Contains("CanaryAfterComma2") &&
-              SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"private CanaryComb2\",code=CanaryAfterComma2\ncrash: survived_combined_comma", 500).Contains("crash: survived_combined_comma") &&
-              !SquadReportClient.ScrubSensitiveText("{\"url\":\"https://example.org/cb?x=1;password=\\\"private CanaryEscPw\\\";code=CanaryAfterEscPw\", oops}\ncrash: survived_combined_esc", 500).Contains("CanaryEscPw") &&
-              !SquadReportClient.ScrubSensitiveText("{\"url\":\"https://example.org/cb?x=1;password=\\\"private CanaryEscPw\\\";code=CanaryAfterEscPw\", oops}\ncrash: survived_combined_esc", 500).Contains("CanaryAfterEscPw") &&
-              SquadReportClient.ScrubSensitiveText("{\"url\":\"https://example.org/cb?x=1;password=\\\"private CanaryEscPw\\\";code=CanaryAfterEscPw\", oops}\ncrash: survived_combined_esc", 500).Contains("crash: survived_combined_esc") &&
+              !combinedSemiSens.Contains("CanaryComb1") && !combinedSemiSens.Contains("CanaryAfterSemi1") && combinedSemiSens.Contains("crash: survived_combined_semi") &&
+              !combinedCommaSens.Contains("CanaryComb2") && !combinedCommaSens.Contains("CanaryAfterComma2") && combinedCommaSens.Contains("crash: survived_combined_comma") &&
+              !combinedEscSens.Contains("CanaryEscPw") && !combinedEscSens.Contains("CanaryAfterEscPw") && combinedEscSens.Contains("crash: survived_combined_esc") &&
               !SquadReportClient.ScrubSensitiveText("password=Canary1,\"token\":\"Canary2\"", 240).Contains("Canary2") &&
               !SquadReportClient.ScrubCredentials("password=pa}ss]Canary42").Contains("Canary42"),
               "redacts quoted/unquoted bracketed, comma/semicolon, mixed-quoting adjacent, URL-adjacent, and backslash password values");
@@ -1620,6 +1617,34 @@ internal static class Milestone1CoreTests
                       outText.Contains("diagnostic_after_empty_schemes") &&
                       outText.Contains("crash: unexpected fault")),
                   "end-to-end CrashTriage, DiscordReportFormatter, and SquadReportClient scrub multiline JSON, containers, plain assignments, and all folded auth schemes while retaining diagnostic lines");
+
+            File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"),
+                "error: semi_url https://example.org/cb?x=1;password='private CanaryTriageComb1';code=CanaryTriageAfterSemi1\n" +
+                "error: comma_url https://example.org/cb?x=1,token=\"private CanaryTriageComb2\",code=CanaryTriageAfterComma2\n" +
+                "error: esc_url {\"url\":\"https://example.org/cb?x=1;password=\\\"private CanaryTriageEscPw\\\";code=CanaryTriageAfterEscPw\", oops}\n" +
+                "crash: survived_triage_url_tail\n");
+            var urlTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
+            var urlDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, urlTriage);
+            var urlCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
+                new SquadSessionReport("Rex", "2.5.2", 1), urlTriage));
+            var urlTriageJoined = string.Join("\n", urlTriage.RelevantLogLines);
+            check(urlTriage.Kind == CrashKind.UnexpectedCrash &&
+                  urlCrash.LogTail != null &&
+                  urlTriageJoined.Contains("https://example.org/cb?[query omitted]") &&
+                  urlDiscord.Contains("<url-redacted>") && !urlDiscord.Contains("[query omitted]") &&
+                  urlCrash.LogTail.Contains("<url-redacted>") && !urlCrash.LogTail.Contains("[query omitted]") &&
+                  new[] { urlTriageJoined, urlDiscord, urlCrash.LogTail }.All(outText =>
+                      !outText.Contains("CanaryTriageComb1") &&
+                      !outText.Contains("CanaryTriageAfterSemi1") &&
+                      !outText.Contains("CanaryTriageComb2") &&
+                      !outText.Contains("CanaryTriageAfterComma2") &&
+                      !outText.Contains("CanaryTriageEscPw") &&
+                      !outText.Contains("CanaryTriageAfterEscPw") &&
+                      outText.Contains("error: semi_url") &&
+                      outText.Contains("error: comma_url") &&
+                      outText.Contains("error: esc_url") &&
+                      outText.Contains("crash: survived_triage_url_tail")),
+                  "end-to-end CrashTriage, DiscordReportFormatter, and SquadReportClient redact quoted semicolon/comma/escaped-JSON URL queries and trailing query parameters while retaining all four diagnostic lines");
         }
         finally
         {

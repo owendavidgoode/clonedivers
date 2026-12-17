@@ -26,7 +26,7 @@ public static class LinuxSupport
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(home)) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
-        value = SquadReportClient.ScrubCredentials(value, redactUrlQueriesKeepPath: true);
+        value = SquadReportClient.ScrubCredentials(value);
         if (omitSensitiveLines)
             value = OmitSensitiveLines(value);
         value = SteamId17Regex.Replace(value, "[Steam ID]");
