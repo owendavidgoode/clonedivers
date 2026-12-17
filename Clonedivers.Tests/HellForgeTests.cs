@@ -1422,7 +1422,8 @@ static class HellForgeTests
         await AccountImportTests(install, check, Reject);
         await AccountLifecycleTests(Path.Combine(area, "account-lifecycle"), check, Reject).ConfigureAwait(false);
         foreach (var scenario in new[] { "preview", "direct", "round-trip", "three-way", "obstructed", "before-commit",
-            "before-move", "after-move", "corrupt-result", "concurrent-profile", "backup-collision", "legacy" })
+            "before-move", "after-move", "restore-before-commit", "restore-before-move", "restore-after-move", "restore-after-receipt",
+            "corrupt-result", "concurrent-profile", "backup-collision", "legacy" })
             await StagedImportTests(Path.Combine(area, "journal-" + scenario), scenario, check, Reject);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-resync"), check, Reject);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-restore"), check, Reject, restored: true);
@@ -1504,6 +1505,9 @@ static class HellForgeTests
         // #28: DisableAutoApply flips native autoApply: true -> false while preserving all category rules, and SessionShimsActive detects fresh SDK shims.
         var importPolicyPath = Path.Combine(folder, "account-import.json");
         File.WriteAllText(importPolicyPath, """{"autoApply":true,"categories":{"level":{"include":true,"rule":"Higher"},"warbondItems":{"include":true,"rule":"Merge"}}}""");
+        using (File.Open(Path.Combine(folder, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            check(await reject(() => account.PrepareForCaptureAsync(default)) && account.HasAutoApplyEnabled(),
+                "a held profile.lock prevents changes to the native import policy during sync preparation");
         check(account.HasAutoApplyEnabled() && account.DisableAutoApply() && !account.HasAutoApplyEnabled() && !account.DisableAutoApply(),
             "DisableAutoApply turns off HellForge native autoApply once and becomes a no-op when already off");
         using (var afterDisable = JsonDocument.Parse(File.ReadAllText(importPolicyPath)))
@@ -1787,11 +1791,22 @@ static class HellForgeTests
         List<int> imports = [];
         string staged = "", stagedSnapshot = "";
         byte[] dispatch = [];
-        var now = Day(3);
+        var beforeCommit = scenario is "before-commit" or "restore-before-commit";
+        var beforeMove = scenario is "before-move" or "restore-before-move";
+        var afterMove = scenario is "after-move" or "restore-after-move" or "restore-after-receipt" or "corrupt-result";
+        var now = scenario == "restore-before-move" ? Day(2) : Day(3);
+        FileStream LockProfile() => File.Open(Path.Combine(profile, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var first = true;
         async Task<string> Backend(IReadOnlyList<string> args, CancellationToken ct)
         {
             await Task.Yield();
+            if (scenario == "before-move" && first)
+            {
+                bool busy = false;
+                try { using var probe = LockProfile(); }
+                catch (IOException) { busy = true; }
+                check(busy, $"live profile.lock remains held during staged {args[1]}");
+            }
             staged = args[2];
             var name = Path.GetFileName(staged);
             stagedSnapshot = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(staged))!, "account-snapshot", name);
@@ -1808,9 +1823,9 @@ static class HellForgeTests
                 if (File.Exists(journal)) dispatch = File.ReadAllBytes(journal);
                 if (scenario is "direct" or "round-trip" or "three-way" or "obstructed")
                     Capture(4); // B replaces A before the backend reads any input.
-                if (scenario is "obstructed" or "before-commit") Directory.CreateDirectory(journal + ".tmp");
-                if (scenario == "before-move") Directory.CreateDirectory(Path.Combine(profile, "account-import.json.tmp"));
-                if (scenario is "after-move" or "corrupt-result") Directory.CreateDirectory(receipt + ".tmp");
+                if (scenario == "obstructed" || beforeCommit) Directory.CreateDirectory(journal + ".tmp");
+                if (beforeMove) Directory.CreateDirectory(Path.Combine(profile, "account-import.json.tmp"));
+                if (afterMove) Directory.CreateDirectory(receipt + ".tmp");
                 if (scenario == "concurrent-profile") File.WriteAllText(character, """{"currencies":7}""");
             }
             var identity = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Combine(stagedSnapshot, "seal.json")));
@@ -1883,6 +1898,11 @@ static class HellForgeTests
             check(Balance() == 10 && !File.Exists(journal) && Clean(), "fresh same-owner retry resolves the legacy journal");
             return;
         }
+        if (scenario == "before-move")
+            using (LockProfile())
+                check(await reject(() => account.ImportAsync()) && previews == 0 && imports.Count == 0 && Clean() &&
+                    Balance() == 0 && !File.Exists(journal) && !File.Exists(receipt),
+                    "held live profile.lock blocks fresh import before staging or dispatch");
         var failed = await reject(() => account.ImportAsync());
         first = false;
         check(imports.SequenceEqual(new[] { 3 }), $"{scenario}: only A reached the backend during the first attempt");
@@ -1893,13 +1913,58 @@ static class HellForgeTests
                 "a conflicting backup aborts before commit without overwriting the original");
             return;
         }
-        if (scenario is "before-move" or "after-move" or "corrupt-result")
+        if (beforeMove || afterMove)
         {
-            var beforeMove = scenario == "before-move";
             Directory.Delete(beforeMove ? Path.Combine(profile, "account-import.json.tmp") : receipt + ".tmp");
             check(failed && File.Exists(journal) && !File.Exists(receipt) && Balance() == (beforeMove ? 0 : 10) &&
                 File.Exists(Path.Combine(staged, "profile.json")) == beforeMove, $"{scenario}: committed move boundary is durable");
             var committed = File.ReadAllBytes(journal);
+            using (LockProfile())
+                check(await reject(() => Open().ImportAsync()) && File.ReadAllBytes(journal).SequenceEqual(committed) &&
+                    Balance() == (beforeMove ? 0 : 10) && !File.Exists(receipt) && File.Exists(Path.Combine(staged, "profile.json")) == beforeMove,
+                    $"{scenario}: held live profile.lock blocks committed recovery without consuming the result");
+            if (scenario.StartsWith("restore-", StringComparison.Ordinal))
+            {
+                var obsolete = staged;
+                var obsoleteSnapshot = Directory.CreateDirectory(stagedSnapshot).FullName;
+                if (scenario == "restore-after-receipt")
+                    File.WriteAllText(receipt, System.Text.Json.Nodes.JsonNode.Parse(committed)!["Receipt"]!.ToJsonString());
+                var prior = File.Exists(receipt) ? File.ReadAllText(receipt) : null;
+                bool Preserved() => Balance() == 7 && File.ReadAllBytes(journal).SequenceEqual(committed) &&
+                    (File.Exists(receipt) ? File.ReadAllText(receipt) : null) == prior &&
+                    Directory.Exists(obsolete) && Directory.Exists(obsoleteSnapshot);
+                // Before the move, also simulate a seal dated ahead of the import and restore clocks.
+                File.Copy(character, Path.Combine(backups, beforeMove ? "20990102-120000-000-restore.json" : "20990104-120000-000-restore.json"));
+                File.WriteAllText(character, """{"currencies":7}""");
+                now = Day(6);
+                check(!(await Open().ReadAsync(forSync: true)).Captured && await reject(() => Open().ImportAsync()) && Preserved(),
+                    $"{scenario}: restore blocks publishing the old result or replaying its seal");
+                if (beforeMove)
+                {
+                    File.AppendAllText(Path.Combine(snapshot, "progression.json"), " ");
+                    check(await reject(() => Open().ImportAsync()) && Preserved(),
+                        "a distinct seal at the committed watermark cannot bypass a backdated restore");
+                }
+                Capture(6, "2");
+                check(await reject(() => Open().ImportAsync()) && imports.Count == 1 && Preserved(),
+                    $"{scenario}: restored character retains the pending owner");
+                Capture(6);
+                check(await Open().ReadAsync() is { Captured: true, Imported: false },
+                    $"{scenario}: fresh same-owner capture is ready to merge");
+                Directory.CreateDirectory(journal + ".tmp");
+                try
+                {
+                    check(await reject(() => Open().ImportAsync()) && imports.SequenceEqual(new[] { 3, 6 }) && Preserved(),
+                        $"{scenario}: failed replacement commit preserves the original journal and stage pair");
+                }
+                finally { Directory.Delete(journal + ".tmp"); }
+                await Open().ImportAsync();
+                await Open().ImportAsync();
+                check(Balance() == 17 && imports.SequenceEqual(new[] { 3, 6, 6 }) && Clean() &&
+                    !File.Exists(journal) && (await Open().ReadAsync()).Imported,
+                    $"{scenario}: retry credits the restored balance once and removes obsolete stages");
+                return;
+            }
             if (beforeMove)
             {
                 var output = Path.Combine(staged, "profile.json");
@@ -1938,18 +2003,31 @@ static class HellForgeTests
         }
         else
         {
-            if (scenario is "obstructed" or "before-commit") Directory.Delete(journal + ".tmp");
+            if (scenario == "obstructed" || beforeCommit) Directory.Delete(journal + ".tmp");
             check(failed && Balance() == (scenario == "concurrent-profile" ? 7 : 0) && Clean() &&
                 !File.Exists(receipt) && !File.Exists(journal) && !Directory.EnumerateFiles(backups).Any(),
                 $"{scenario}: pre-commit failure never publishes the private result or its backups");
             if (scenario == "concurrent-profile") return;
-            if (scenario == "before-commit")
+            if (beforeCommit)
             {
                 // Recreate the dispatch-only disk state of a killed launcher.
                 File.WriteAllBytes(journal, dispatch);
                 Directory.CreateDirectory(staged);
                 Directory.CreateDirectory(stagedSnapshot);
                 File.WriteAllText(Path.Combine(staged, "profile.json"), """{"currencies":999}""");
+                if (scenario == "restore-before-commit")
+                {
+                    File.Copy(character, Path.Combine(backups, "20990104-120000-000-restore.json"));
+                    File.WriteAllText(character, """{"currencies":7}""");
+                    now = Day(6);
+                    check(await reject(() => Open().ImportAsync()) && Balance() == 7 && File.ReadAllBytes(journal).SequenceEqual(dispatch),
+                        "a restore after staged dispatch keeps the pending owner and rejects stale input");
+                    Capture(6);
+                    await Open().ImportAsync();
+                    check(imports.SequenceEqual(new[] { 3, 6 }) && Balance() == 17 && Clean() && !File.Exists(journal),
+                        "a fresh capture can merge with a restore after interrupted staged dispatch");
+                    return;
+                }
                 await Open().ImportAsync();
                 check(imports.Count == 2 && Balance() == 10 && Clean(), "restart discards an uncommitted orphan and publishes only the fresh staged result");
             }

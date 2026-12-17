@@ -196,6 +196,7 @@ public sealed class HellForgeAccount
     {
         var path = Checked(profile, "account-import.json", 64 * 1024);
         if (!File.Exists(path)) return false;
+        using var native = LockProfile();
         JsonObject? obj;
         try { obj = JsonNode.Parse(File.ReadAllText(path)) as JsonObject; }
         catch (JsonException) { return false; }
@@ -233,6 +234,10 @@ public sealed class HellForgeAccount
         try { return new FileStream(path, FileMode.OpenOrCreate, review ? FileAccess.Read : FileAccess.ReadWrite, review ? FileShare.Read : FileShare.None); }
         catch (IOException error) { throw new IOException("Another launcher is reviewing, importing or launching this Forge account. Wait for it to finish; no account changes were started here.", error); }
     }
+
+    // Take after Lease(). The staged backend locks only its private profile.
+    FileStream LockProfile() => new(FileSafety.Child(profile, "profile.lock"),
+        FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
     string Checked(string folder, string name, long limit = 64 * 1024 * 1024)
     {
@@ -328,10 +333,10 @@ public sealed class HellForgeAccount
     }
 
     // Exclusive lease only. Shared previews use unique names and remove only their own files.
-    Pending? CleanStaged()
+    Pending? CleanStaged(RestorePoint? restore)
     {
         var pending = ReadPending();
-        if (pending is { Phase: "started", Stage: not null })
+        if (pending is { Phase: "started", Stage: not null } && !RestoredSince(pending, restore))
         {
             if (ProfileHash() != pending.BeforeProfileHash || ReadReceipt() != pending.PriorReceipt)
                 throw new InvalidDataException("The character changed during an interrupted import. Review the profile backups.");
@@ -539,7 +544,7 @@ public sealed class HellForgeAccount
     static bool RestoredSince(Pending pending, RestorePoint? restore)
     {
         if (restore == null || restore.Utc <= pending.RestoreAtStartUtc) return false;
-        if (pending.Phase == "committed") return restore.Utc > pending.Receipt.ImportedUtc;
+        if (pending.Stage != null || pending.Phase == "committed") return restore.Utc > pending.Receipt.ImportedUtc;
         // Older started journals may have only the import time. Never use the
         // journal file's modification time, which changes on pre-commit rollback.
         var order = pending.UncertainWriteUtc ?? (pending.UncertainSealFloorUtc ?? pending.Receipt.ImportedUtc).UtcDateTime;
@@ -556,7 +561,7 @@ public sealed class HellForgeAccount
     {
         // A crash can leave only the dispatch record, with no observed replacement.
         // Without a restore the interrupted-import branch below blocks recovery.
-        if (pending.Phase != "started" || restore == null) return false;
+        if (pending.Stage != null || pending.Phase != "started" || restore == null) return false;
         // Moving an old seal preserves its write time. Copying the bytes changes
         // that time, but cannot advance the verified seal timestamp.
         return capture.SealWrittenUtc <= restore.WrittenUtc ||
@@ -567,12 +572,15 @@ public sealed class HellForgeAccount
     HellForgeAccountState State(VerifiedCapture capture, Receipt? receipt, Pending? pending, RestorePoint? restore, bool forSync = false)
     {
         var restored = restore?.Utc;
+        var restoredPending = pending != null && RestoredSince(pending, restore);
         if (pending is { Stage: not null })
         {
             if (pending.Receipt.Account != capture.Account || receipt != pending.PriorReceipt && receipt != pending.Receipt)
                 throw new InvalidDataException("The pending import belongs to another account or character.");
-            return new(true, false, pending.Phase == "committed" ? "Apply HD2 import to finish saving the verified character."
-                : "The staged import was interrupted. Retry import to start again.");
+            // A newer restore supersedes the staged result, but not its owner or capture watermark.
+            if (!restoredPending)
+                return new(true, false, pending.Phase == "committed" ? "Apply HD2 import to finish saving the verified character."
+                    : "The staged import was interrupted. Retry import to start again.");
         }
         if (receipt == null && pending == null && LatestNativeImport() is { } native && capture.CapturedUtc <= native)
             return new(false, false, "This character already has an official Forge import. Sync a fresh HD2 capture before linking it to Clonedivers; its earned Forge progress will be kept and an old capture will not be replayed." +
@@ -584,12 +592,13 @@ public sealed class HellForgeAccount
             (pending.Receipt.CapturedUtc ?? pending.Receipt.ImportedUtc) <= (receipt.CapturedUtc ?? receipt.ImportedUtc))
             throw new InvalidDataException("The committed import journal conflicts with a newer receipt. Review your profile backups.");
         if (capture.CapturedUtc <= restored || receipt != null && Superseded(receipt, capture) ||
-            pending != null && (Superseded(pending.Receipt, capture) || pending.ObservedCapture == capture.Key ||
+            pending != null && (Superseded(pending.Receipt, capture) ||
+                (restoredPending && pending.Receipt.Capture == capture.Key) || pending.ObservedCapture == capture.Key ||
                 pending.TransientCaptures?.Contains(capture.Key) == true || capture.CapturedUtc <= pending.ObservedCapturedUtc ||
                 UnprovenAfterInterruption(pending, capture, restore)))
         {
             const string stale = "This capture predates a restore or a newer import. Sync a fresh HD2 capture. Check your system clock if this persists.";
-            if (forSync && (pending == null || RestoredSince(pending, restore)))
+            if (forSync && (pending == null || restoredPending))
                 return new(false, false, stale);
             throw new InvalidDataException(stale);
         }
@@ -627,8 +636,7 @@ public sealed class HellForgeAccount
     }
     string MissingCaptureMessage()
     {
-        var missing = new[] { "snapshot.json", "real-inventory.json", "progression.json", "seal.json" }
-            .Where(name => !File.Exists(Checked(snapshot, name))).ToArray();
+        var missing = SnapshotFiles.Where(name => !File.Exists(Checked(snapshot, name))).ToArray();
         return "No complete HD2 capture for profile default in " + root + ". " +
             (missing.Length == 0 ? "The capture does not include verified progression. " : "Missing capture files: " + string.Join(", ", missing) + ". ") +
             "Use Sync HD2 account, then HellForge > Profile > Account sync > Sync Inventory. Pass the HD2 title screen and close the game; Clonedivers will finish the requested import after cleanup.";
@@ -758,8 +766,10 @@ public sealed class HellForgeAccount
     {
         ct.ThrowIfCancellationRequested();
         using var operation = Lease();
-        var pendingBefore = CleanStaged();
-        if (pendingBefore is { Phase: "committed", Stage: not null })
+        using var native = LockProfile();
+        var restore = LatestRestore();
+        var pendingBefore = CleanStaged(restore);
+        if (pendingBefore is { Phase: "committed", Stage: not null } && !RestoredSince(pendingBefore, restore))
         {
             FinishCommit(pendingBefore);
             RemoveStage(StagePath("account-snapshot", pendingBefore.Stage));
@@ -768,11 +778,10 @@ public sealed class HellForgeAccount
         using var stage = new Stage(this, true);
         var capture = await InspectAsync(ct, stage) ?? throw new InvalidOperationException("Sync your complete HD2 account before importing.");
         var receiptBefore = ReadReceipt();
-        var restore = LatestRestore();
         var restored = restore?.Utc;
         var state = State(capture, receiptBefore, pendingBefore, restore);
         if (!state.Captured) throw new InvalidOperationException(state.Message);
-        if (pendingBefore?.Phase == "committed" && pendingBefore.Receipt == receiptBefore)
+        if (pendingBefore is { Phase: "committed", Stage: null } && pendingBefore.Receipt == receiptBefore)
         {
             // Receipt saved; only the journal delete was lost.
             File.Delete(Checked(profile, PendingName, 64 * 1024));
@@ -783,7 +792,7 @@ public sealed class HellForgeAccount
             if (receiptBefore?.Account == null && receiptBefore != null) BindLegacy(receiptBefore, capture);
             return; // Never reapply a stale capture over currencies spent in Forge.
         }
-        if (pendingBefore?.Phase == "committed" && !RecoveredAfterRestore(pendingBefore, capture, restore))
+        if (pendingBefore is { Phase: "committed", Stage: null } && !RecoveredAfterRestore(pendingBefore, capture, restore))
         {
             WriteJson(ReceiptName, pendingBefore.Receipt);
             File.Delete(Checked(profile, PendingName, 64 * 1024));
@@ -831,6 +840,11 @@ public sealed class HellForgeAccount
             WriteJson(PendingName, committed);
             stage.KeepResult = true;
             FinishCommit(committed);
+            if (pendingBefore?.Stage is { } obsolete)
+            {
+                RemoveStage(StagePath("profiles", obsolete));
+                RemoveStage(StagePath("account-snapshot", obsolete));
+            }
         }
         catch
         {

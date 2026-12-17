@@ -481,7 +481,15 @@ internal static class PlayerReviewTests
         }
         var official = new Commands(root);
         var warbonds = new HellForgeWarbonds(root, official, new(root, Backend), processesRunning: () => false);
-        var player = new PlayerCommands(root, official, backend: Backend, reviewWarbonds: warbonds.OpenAsync)
+        bool busyDuringWarbonds = false;
+        async Task<int> ReviewWarbonds(CancellationToken ct)
+        {
+            using var locked = busyDuringWarbonds
+                ? File.Open(Path.Combine(profile, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
+                : null;
+            return await warbonds.OpenAsync(ct);
+        }
+        var player = new PlayerCommands(root, official, backend: Backend, reviewWarbonds: ReviewWarbonds)
             { CaptureBlockCheck = () => null, SteamUserProbe = () => "active:1" };
         async Task<string> Status()
         {
@@ -515,12 +523,11 @@ internal static class PlayerReviewTests
         await player.RunAsync(["account-import"], default);
         check((await Status()).Contains("No additional Warbonds") && imports == 2 && previews == prior + 4,
             "unchanged Warbond outcome for a bound account uses three preview calls without another status pass");
-        using (var locked = File.Open(Path.Combine(profile, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
-        {
-            await player.RunAsync(["account-import"], default);
-            check((await Status()).Contains("Warbonds pending") && imports == 2,
-                "a busy profile defers Warbonds without replaying the import");
-        }
+        busyDuringWarbonds = true;
+        await player.RunAsync(["account-import"], default);
+        check((await Status()).Contains("Warbonds pending") && imports == 2,
+            "a busy profile defers Warbonds without replaying the import");
+        busyDuringWarbonds = false;
         check((await Status()).Contains("No additional Warbonds") && imports == 2,
             "the first idle poll completes deferred Warbond verification");
         File.WriteAllText(catalogue, "{");
