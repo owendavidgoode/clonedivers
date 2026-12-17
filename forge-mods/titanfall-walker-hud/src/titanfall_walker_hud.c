@@ -525,18 +525,24 @@ static void TfhSnapshotAllTelemetry(TfhGameTelemetry* out_gt, TfhPoseTelemetry* 
     ReleaseSRWLockShared(&g_telLock);
 }
 
+#ifdef TFH_UNIT_TEST
 static void TfhPublishGameTelemetry(const TfhGameTelemetry* gt)
 {
     TfhPublishGameTelemetryForEpoch(gt, InterlockedCompareExchange(&g_cacheEpoch, 0, 0));
 }
+#endif
 
 /* A new mission can reuse every numeric identity before its first game tick.
  * Retire the sample and the chassis request even if no render ran on exit. */
 static void TfhRetireMissionTelemetry(void)
 {
+    AcquireSRWLockExclusive(&g_telLock);
     InterlockedIncrement(&g_cacheEpoch);
     InterlockedExchange(&g_activeWalkerEntity, 0);
-    TfhPublishGameTelemetry(NULL);
+    InterlockedExchange(&g_fpCameraActive, 0);
+    memset(g_gameTelBuf, 0, sizeof(g_gameTelBuf));
+    memset(g_poseTelBuf, 0, sizeof(g_poseTelBuf));
+    ReleaseSRWLockExclusive(&g_telLock);
 }
 
 static void TfhOnGameThread(HfMod* mod, float dt, void* user)
@@ -833,9 +839,30 @@ static void TfhSetScreenVisible(int want_open)
     ReleaseSRWLockExclusive(&g_screenLock);
 }
 
+static int TfhRenderCurrent(LONG epoch)
+{
+    return epoch == InterlockedCompareExchange(&g_cacheEpoch, 0, 0) &&
+           !InterlockedCompareExchange(&g_sessionEnded, 0, 0) &&
+           !InterlockedCompareExchange(&g_disarmed, 0, 0);
+}
+
+static int TfhWriteCamera(LONG epoch, uintptr_t world, uintptr_t unit, uint32_t ref, float pose[16])
+{
+    if (!TfhRenderCurrent(epoch)) return 0;
+    g_setLocalPose(ref, 0, pose);
+    if (!TfhRenderCurrent(epoch)) return 0;
+    g_updateUnit(world, unit);
+    return TfhRenderCurrent(epoch);
+}
+
 static void TfhPublishPoseTelemetry(const TfhPoseTelemetry* pt)
 {
     AcquireSRWLockExclusive(&g_telLock);
+    if (pt && pt->mounted && !TfhRenderCurrent(g_cam.seen_epoch)) {
+        ReleaseSRWLockExclusive(&g_telLock);
+        return;
+    }
+    InterlockedExchange(&g_fpCameraActive, pt && pt->first_person);
     LONG nxt = (g_poseTelIdx == 0) ? 1 : 0;
     if (pt) {
         g_poseTelBuf[nxt] = *pt;
@@ -883,8 +910,7 @@ static void TfhRestoreBasePoseIfNeeded(void)
                 TfhSameCamera(cur_w, g_cam.last_written_cam_ref, cu, cg, lposes) &&
                 TfhRead(lposes, cur_p, sizeof(cur_p)) &&
                 TfhPoseMatches12(cur_p, g_cam.last_written_pose)) {
-                g_setLocalPose(g_cam.last_written_cam_ref, 0, g_cam.last_base_pose);
-                g_updateUnit(cur_w, cu);
+                (void)TfhWriteCamera(g_cam.seen_epoch, cur_w, cu, g_cam.last_written_cam_ref, g_cam.last_base_pose);
             }
         }
     }
@@ -1454,8 +1480,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
             if (active_sq > 4.0f || g_cam.cam_mismatch_streak >= 2u) {
                 uint32_t stale_ref = g_cam.cam_ref;
                 if (was_unoverwritten) {
-                    g_setLocalPose(stale_ref, 0, base_pose);
-                    g_updateUnit(world, cam_unit);
+                    if (!TfhWriteCamera(epoch, world, cam_unit, stale_ref, base_pose)) return;
                 }
                 g_cam.cam_ref = 0u;
                 g_cam.cam_mismatch_streak = 0u;
@@ -1566,6 +1591,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
             float hit_buf[16];
             memset(hit_buf, 0, sizeof(hit_buf));
             int hits = g_raycast(TFH_RAYCAST_QUERY_ID, from, udir, step_len + margin, 0, hit_buf, 1);
+            if (!TfhRenderCurrent(epoch)) return;
             if (hits > 0 && (!isfinite(hit_buf[0]) || !isfinite(hit_buf[1]) || !isfinite(hit_buf[2]))) {
                 /* A collision without a usable point must not qualify the full displacement. */
                 collision_valid = 0;
@@ -1603,8 +1629,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
             fp_pose[10] = final_pos.y;
             fp_pose[11] = final_pos.z;
 
-            g_setLocalPose(g_cam.cam_ref, 0, fp_pose);
-            g_updateUnit(world, cam_unit);
+            if (!TfhWriteCamera(epoch, world, cam_unit, g_cam.cam_ref, fp_pose)) return;
 
             memcpy(g_cam.last_base_pose, base_pose, sizeof(g_cam.last_base_pose));
             memcpy(g_cam.last_written_pose, fp_pose, sizeof(g_cam.last_written_pose));
@@ -1619,11 +1644,10 @@ static void TfhApplyCameraAndTelemetryStep(void)
     }
 
     if (!applied_fp && was_unoverwritten) {
-        g_setLocalPose(g_cam.cam_ref, 0, base_pose);
-        g_updateUnit(world, cam_unit);
+        if (!TfhWriteCamera(epoch, world, cam_unit, g_cam.cam_ref, base_pose)) return;
         g_cam.has_last_written = 0;
     }
-    InterlockedExchange(&g_fpCameraActive, applied_fp ? 1 : 0);
+    if (!TfhRenderCurrent(epoch)) return;
     if (!g_cam.first_person) g_cam.first_person_refused = 0;
 
     /* Compute compass heading, pitch, and walker hull yaw for the HfScreen overlay. */
@@ -1879,8 +1903,7 @@ static void TfhOnLoadEvent(HfMod* mod, HfEvent event, void* user)
     } else if (event == HF_EVENT_SESSION_END) {
         InterlockedExchange(&g_sessionEnded, 1);
         InterlockedExchange(&g_disarmed, 1);
-        InterlockedExchange(&g_fpCameraActive, 0);
-        InterlockedIncrement(&g_cacheEpoch);
+        TfhRetireMissionTelemetry();
     }
 }
 
@@ -1916,8 +1939,7 @@ HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* api, HfMod* mod, uint32_t re
     (void)reason;
     InterlockedExchange(&g_sessionEnded, 1);
     InterlockedExchange(&g_disarmed, 1);
-    InterlockedExchange(&g_fpCameraActive, 0);
-    InterlockedIncrement(&g_cacheEpoch);
+    TfhRetireMissionTelemetry();
     if (g_hookInstalled && g_exeBase != 0u && api &&
         api->size >= offsetof(HfApi, unhook) + sizeof(void*) && api->unhook) {
         api->unhook(mod, g_exeBase + (g_hookedRva ? g_hookedRva : TFH_EXE_CAMERA_STEP));

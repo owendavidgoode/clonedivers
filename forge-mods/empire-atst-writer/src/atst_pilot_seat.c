@@ -144,6 +144,11 @@ static uint64_t p_u64(const unsigned char *p) {
     return v;
 }
 
+static int valid_subpose(const float pose[16]) {
+    for (int i = 0; i < 16; ++i) if (!isfinite(pose[i])) return 0;
+    return pose[11] != -200.0f;
+}
+
 static int pose_matches_12(const float a[16], const float b[16]) {
     for (int i = 0; i < 12; i++) {
         if (!isfinite(a[i]) || !isfinite(b[i]) || fabsf(a[i] - b[i]) > 1e-4f) return 0;
@@ -857,14 +862,16 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
                                                 float p3[16], p22[16];
                                                 if (s->read_fn(alocal + 3u * 64u, p3, sizeof(p3), s->read_user) == 0 &&
                                                     s->read_fn(alocal + 22u * 64u, p22, sizeof(p22), s->read_user) == 0 &&
-                                                    !pose_matches_12(p3, zero_sub)) {
+                                                    valid_subpose(p3) && valid_subpose(p22)) {
                                                     memcpy(wslot->last_base_pose_3, p3, sizeof(p3));
                                                     memcpy(wslot->last_base_pose_22, p22, sizeof(p22));
                                                     wslot->has_zeroed_0736 = 1u;
                                                 }
                                             }
-                                            s->pilot.set_local_pose(cref, 3, zero_sub);
-                                            s->pilot.set_local_pose(cref, 22, zero_sub);
+                                            if (wslot->has_zeroed_0736) {
+                                                s->pilot.set_local_pose(cref, 3, zero_sub);
+                                                s->pilot.set_local_pose(cref, 22, zero_sub);
+                                            }
                                         }
 
                                         s->pilot.update_unit(world, child);

@@ -751,6 +751,43 @@ static void test_keybind_parser_and_clean_thread_shutdown(const char* dir)
     g_testForceFocused = 0;
 }
 
+static void test_pending_copy_lifetime(const char* dir)
+{
+    HfMod* mod = (HfMod*)&g_mod_inst;
+    for (unsigned fault = 0; fault < 4; ++fault) {
+        SetupHarness(dir, "machete");
+        HfPlayerEvent ev = {{sizeof(ev), HF_ON_PLAYER_SPAWN, 1}, 0xAABBCCDDEEFF0011ULL, 0x9999u, 1u};
+        g_ls_pspawn(mod, (const HfEventInfo*)&ev, NULL);
+        uint8_t info[0x200] = {1};
+        uint32_t net = 0x333u, out = 0;
+        memcpy(info + 4, &net, 4);
+        SpawnReqDetour((uintptr_t)&out, 0x8D3D52A3B2F19402ULL, (uintptr_t)info, 0, 0, 0);
+        TEST_CHECK(g_avatar == 0x7001 && g_probeOriginal == 500 && g_probeEntity == 501 && !g_regDone,
+                   "first life pending attachment");
+        PutHashEntry(g_mock_es_buckets, 64u, 501u, 1u);
+        if (!fault) {
+            HfPlayerEvent down = {{sizeof(down), HF_ON_PLAYER_DOWN, 2}, 0xAABBCCDDEEFF0011ULL, 0x9999u, 1u};
+            g_ls_pdown(mod, (const HfEventInfo*)&down, NULL);
+            uint32_t next = 0x23u;
+            memcpy(g_mock_pm + PLAYERS_NET_OFF + 2 * PLAYERS_NET_STRIDE, &next, 4);
+            g_ls_pspawn(mod, (const HfEventInfo*)&ev, NULL);
+            TEST_CHECK(g_avatar == 0x7002 && !g_probeEntity && g_armed, "death before 1500ms retires old copy");
+            SpawnReqDetour((uintptr_t)&out, 0x8D3D52A3B2F19402ULL, (uintptr_t)info, 0, 0, 0);
+            TEST_CHECK(g_spawn_calls == 4 && g_probeEntity == 503 && !g_armed, "one new reinforcement copy");
+        } else {
+            if (fault >= 2) {
+                uint32_t owner = fault == 2 ? 0 : 0x7001;
+                PutHashEntry(g_mock_es_buckets, 64u, 500u, 0u);
+                memcpy(g_mock_es_records + 4, &owner, 4);
+            }
+            g_probeTick = g_copySpawnTick = GetTickCount64() - 8001ULL;
+            AttachCopy(mod);
+            TEST_CHECK(!g_probeEntity && g_armed && !g_attach_calls, "missing original, owner or inventory expires");
+        }
+        TEST_CHECK(!hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE), "pending fixture shutdown");
+    }
+}
+
 static void test_h3c_h3d_failed_spawn_and_failed_attach_recovery(const char* dir)
 {
     /* 1. H3d: When g_spawnReq returns copy == 0 on drop, mod MUST NOT permanently disarm for the mission! */
@@ -1546,6 +1583,7 @@ int main(int argc, char** argv)
             test_coop_hotjoin_authority_netid_attach_and_swap(temp_dir, i, streamed);
     for (int scenario=0;scenario<8;scenario++) test_transition_races(temp_dir, scenario);
     test_keybind_parser_and_clean_thread_shutdown(temp_dir);
+    test_pending_copy_lifetime(temp_dir);
     test_h3c_h3d_failed_spawn_and_failed_attach_recovery(temp_dir);
     test_hellforge_05_relocated_4096_entity_manager(temp_dir);
     test_wilderness_preload_and_residency_gated_deferred_spawn(temp_dir);

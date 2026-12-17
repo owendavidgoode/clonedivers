@@ -947,6 +947,10 @@ static void test_walker_profiles_atte_atst_and_parked_rejection(void)
         InitIdentityWorldMatrix(g_diver_unit.world_poses[90], 0.0f, 2.0f, 1.55f);
         EcpStepDetour(NULL);
         TEST_CHECK(g_set_pose_calls == 0, "standing under parked walker does not engage camera");
+        InitIdentityWorldMatrix(g_diver_unit.world_poses[0], 0.0f, 2.0f, 1.0f);
+        InitIdentityWorldMatrix(g_diver_unit.world_poses[90], 0.0f, 2.0f, 2.55f);
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_set_pose_calls, "uphill diver beside teammate walker stays on foot");
 
         g_diver_unit.graph.link_parent = g_walker_unit.graph.world_poses;
         EcpStepDetour(NULL);

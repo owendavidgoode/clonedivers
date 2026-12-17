@@ -266,6 +266,18 @@ static int ChaosWoundEnsureFreeSlot(uintptr_t gbase, void* mgr_ptr, uint32_t ent
         }
     }
 
+    /* A teardown or compaction during the scan invalidates every candidate. */
+    {
+        uintptr_t live_entries, live_descs, self_desc;
+        uint32_t live_count, live_eid;
+        if (!ReadMem(mgr + 0x6C8u, &live_count, 4u) || live_count != entry_count ||
+            !ReadPtr(mgr + 0x6F8u, &live_entries) || live_entries != entries ||
+            !ReadPtr(mgr + 0x6F0u, &live_descs) || live_descs != desc_ptrs ||
+            !ReadPtr(desc_ptrs + (uintptr_t)self_idx * 8u, &self_desc) ||
+            !ReadMem(self_desc + 8u, &live_eid, 4u) || live_eid != entity_id ||
+            stopped || g_phase == PHASE_ENDED) return 0;
+    }
+
     /* Priority 1: Orphaned/leaked pool slot owned by no mgr entry at all (0x7A3421 leak). */
     for (uint32_t s = 0u; s < pool_cap; ++s) {
         if (slot_table[s] != CHAOS_WOUND_SENTINEL && ((owned_mask & (1ULL << s)) == 0ULL)) {
@@ -333,7 +345,8 @@ static uint64_t __fastcall ChaosHookWoundDecalAlloc(void* mgr, uint32_t entity_i
 {
     ChaosWoundAllocFn orig = ChaosLoadOrigWoundAlloc();
     if (!orig) return 0ULL;
-    if (!ReadyPhase() || !g_wound_pool_guard.cs_init) {
+    /* Retired packages can drain during combat. Only allocator lifetime matters here. */
+    if (!mgr || !g_wound_pool_guard.cs_init || stopped || g_phase != PHASE_ACTIVE) {
         return orig(mgr, entity_id);
     }
 

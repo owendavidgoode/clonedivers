@@ -209,6 +209,18 @@ static void FillWoundBucket(uint32_t bucket, uint32_t cap)
     for (uint32_t s = 0u; s < cap; ++s) st[s] = (uint16_t)(s + 1u);
 }
 
+static void AllocateDuringRelease(void* sys, const uint64_t* ids, uint32_t count)
+{
+    CHECK(g_resetting == 1 && !stopped && g_phase == PHASE_ACTIVE && !ReadyPhase());
+    CHECK(ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 6000u) == 1ULL);
+    CHECK(g_wound_orig_saw_free_slot && g_wound_free_calls == 1u);
+    FillWoundBucket(0u, 32u);
+    memset(g_test_wound_descs_mem[0] + 8u, 0, 4u);
+    CHECK(!ChaosWoundEnsureFreeSlot(0, g_test_wound_mgr_mem, 6000u, NULL, NULL, NULL));
+    CHECK(g_wound_free_calls == 1u);
+    MockPkgRelease(sys, ids, count);
+}
+
 static void TestWoundPoolGuard52(void)
 {
     uint32_t bucket = 99u, cap = 0u;
@@ -276,17 +288,33 @@ static void TestWoundPoolGuard52(void)
     CHECK(bucket == 1u && g_wound_last_free_bucket == 1u && g_wound_free_calls == 1u);
 
     /* 6. Full detour ChaosHookWoundDecalAlloc guarantees orig observes a free 0x3FF slot. */
-    ResetWoundFixture(33u, 32u, 32u);
-    FillWoundBucket(0u, 32u);
-    SetWoundEntry(0u, 6000u, 500u, CHAOS_WOUND_SENTINEL, 0x10ULL, 0.0f);
-    for (uint32_t i = 0u; i < 32u; ++i) {
-        SetWoundEntry(i + 1u, 6001u + i, 0u, (uint16_t)i, 0x10ULL, 0.0f);
+    for (int drain = 0; drain <= 1; ++drain) {
+        ResetWoundFixture(33u, 32u, 32u);
+        FillWoundBucket(0u, 32u);
+        SetWoundEntry(0u, 6000u, 500u, CHAOS_WOUND_SENTINEL, 0x10ULL, 0.0f);
+        for (uint32_t i = 0u; i < 32u; ++i) {
+            SetWoundEntry(i + 1u, 6001u + i, 0u, (uint16_t)i, 0x10ULL, 0.0f);
+        }
+        InterlockedExchange(&g_phase, PHASE_ACTIVE);
+        g_wound_alloc_orig = MockWoundAllocOrig;
+        if (drain) {
+            stopped = 0;
+            g_pins_ok = 1;
+            g_chaos_owned_pkgs[0] = 0x5211ULL;
+            g_chaos_owned_pkg_count = g_ship_release_retries = 1;
+            g_ship_release_delay = 0;
+            MockPkgRequest(NULL, g_chaos_owned_pkgs, 1);
+            g_mock.pkg_release = AllocateDuringRelease;
+            ChaosDrainRetiredClaims(0.016f);
+            g_mock.pkg_release = MockPkgRelease;
+            CHECK(!g_resetting && !g_chaos_owned_pkg_count && g_wound_orig_calls == 1u);
+            g_pins_ok = 0;
+        } else {
+            CHECK(ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 6000u) == 1ULL);
+        }
+        CHECK(g_wound_orig_calls == 1u && g_wound_orig_saw_free_slot == 1 && g_wound_pool_guard.zombies_reclaimed == 1L);
+        g_wound_alloc_orig = NULL;
     }
-    InterlockedExchange(&g_phase, PHASE_ACTIVE);
-    g_wound_alloc_orig = MockWoundAllocOrig;
-    CHECK(ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 6000u) == 1ULL);
-    CHECK(g_wound_orig_calls == 1u && g_wound_orig_saw_free_slot == 1 && g_wound_pool_guard.zombies_reclaimed == 1L);
-    g_wound_alloc_orig = NULL;
 
     /* 7. All-NaN ages (any_idx fallback) and Priority 4 emergency slot-0 reclamation. */
     ResetWoundFixture(33u, 32u, 32u);

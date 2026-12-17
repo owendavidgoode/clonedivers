@@ -520,7 +520,6 @@ static void cc_factory_select_row(uintptr_t at,const uint8_t row[64],float dt)
     if((kind!=1&&kind!=2)||!unit||!entity||entity==UINT32_MAX)return;
     float remaining=cc_f32(row+12);
     if(!isfinite(remaining)||remaining<-3600.f||remaining>3600.f)return;
-    if(!cc_is_host_or_solo())return;
     CcFactoryLife *life=cc_factory_life(unit,entity);if(!life)return;
     if(life->stamp!=factory_stamp)
     {
@@ -783,7 +782,7 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
        cc_u32(life->row_ptr+4)!=entity||cc_u32(life->row_ptr+8)!=kind)return;
     uintptr_t descriptor=life->descriptor;
     /* Phase 1 contributes to age; only phase 2 on SOLO/HOST may request removal. */
-    if(!cc_is_host_or_solo()||!cc_extra_enabled()||!life->supported||kind!=2u||
+    if(!life->supported||kind!=2u||
        !cc_settled(life)||!native_remove_entity||!removal_budget||
        life->elapsed<life->retry_at||!(life->identity[20]&1u))return;
 
@@ -823,14 +822,21 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
     if((pending_bits[index/8]>>(index%8))&1u)
     {life->retry_at=life->elapsed+1.f;life->next_check=life->retry_at;return;}
     if(cc_stopped()||pending_state<0)return;
-    --removal_budget;
-    factory_credit=fmaxf(0.f,factory_credit-1.f);
-    ++s_removals_this_frame;
     CcKillSnapshot kill_before_request=cc_kill_snapshot(entity);
     const float request_age=life->elapsed;
     const uint32_t request_stamp=life->stamp;
     uint64_t request_tick_ms=GetTickCount64();
+    if(!cc_extra_enabled()) {
+        pending_state=-1;
+        removal_budget=0;
+        cc_clear_factory_lives();
+        factory_credit=0;
+        return;
+    }
     if(cc_stopped()||pending_state<0)return;
+    --removal_budget;
+    factory_credit=fmaxf(0.f,factory_credit-1.f);
+    ++s_removals_this_frame;
     native_remove_entity(root,entity);
     /* SESSION_END may have fired during the call. Keep all state resident,
      * without logging through the stopped host or issuing another request. */
@@ -850,7 +856,7 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
  * order when PlayerManager/TransformManager are unavailable (e.g. unit tests). */
 static void cc_factory_evict_due(uintptr_t root,uintptr_t queue,float base_delay_s)
 {
-    if(!removal_budget||!native_remove_entity||!cc_is_host_or_solo()||!cc_extra_enabled())return;
+    if(!removal_budget||!native_remove_entity)return;
 
     unsigned cand_count=0;
     for(unsigned i=cc_next_life(0);i<CC_MAX_LIVES;i=cc_next_life(i+1u))
@@ -1030,7 +1036,7 @@ static void cc_factory_before(uintptr_t queue,float dt)
     cc_queue_this_tick=0;
     factory_reads_left=2048u;factory_resolves_left=CC_RESOLVES_PER_UPDATE;pending_state=0;
     removal_budget=0;s_em_bulk_valid=0;s_removals_this_frame=0;
-    if(!cc_is_host_or_solo()||!cc_extra_enabled()||!isfinite(dt)||dt<0||dt>1||
+    if(!cc_extra_enabled()||!isfinite(dt)||dt<0||dt>1||
        !factory_game||cc_pointer(factory_game+0x346D500)!=queue)
     {cc_clear_factory_lives();factory_credit=0;return;}
     uintptr_t registry=cc_pointer(factory_game+0x346BF98);
@@ -1127,14 +1133,14 @@ static void cc_factory_before(uintptr_t queue,float dt)
     if(critical_exhaustion&&!s_was_critical_exhaustion&&factory_credit<4.f)
         factory_credit=4.f;
     s_was_critical_exhaustion=critical_exhaustion;
-    if(factory_credit>=1.f&&!cc_default_natural_decay(sampled_difficulty)&&cc_extra_enabled())
+    if(factory_credit>=1.f&&!cc_default_natural_decay(sampled_difficulty))
         removal_budget=(unsigned)factory_credit;
 
     if(++factory_stamp==0){cc_clear_factory_lives();factory_stamp=1;}
     if(!cc_factory_scan(registry,queue,raw_count,dt,base_delay_s)||cc_stopped())return;
     /* A request can return to ship or lose authority without a separate
      * inactive tick. Never carry settled rows and credit into re-entry. */
-    if(s_removals_this_frame&&(!cc_in_mission_now()||!cc_is_host_or_solo()))
+    if(!cc_extra_enabled())
     {
         cc_clear_factory_lives();
         factory_credit=0;
@@ -1184,7 +1190,7 @@ static void cc_factory_update(uintptr_t queue,float dt)
     {
         if(!cc_stopped())
         {
-            if(factory_in_mission&&cc_is_host_or_solo()&&cc_extra_enabled())
+            if(factory_in_mission)
             {cc_factory_before(queue,dt);}
             else
             {cc_clear_factory_lives();factory_credit=0;}

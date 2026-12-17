@@ -1421,10 +1421,9 @@ static EcpProfileKind EcpSelectActiveProfile(
                         }
                         float xy = ecp_xy_dist(aroot, wroot);
                         float dz = aroot.z - wroot.z;
-                        float max_dz = film_scale_atst ? 7.50f : 4.80f;
-                        /* Proximity alone also matches a diver standing under the chassis.
-                         * Retain the elevated cab fallback during link handoff. */
-                        if (!sights && xy <= 1.75f && dz >= 0.75f && dz <= max_dz) {
+                        /* Without a mount link only the raised AT-ST cab is distinct
+                         * from a diver standing uphill beside a parked chassis. */
+                        if (film_scale_atst && !sights && xy <= 1.75f && dz > 4.80f && dz <= 7.50f) {
                             local_piloting = 1;
                         }
                     }

@@ -94,6 +94,7 @@ static int g_mock_share_tur_hcd = 0;
 static int g_mock_fail_hcd_write = 0;
 static int g_mock_fail_bhv_flags_write = 0;
 static int g_mock_fail_passenger_read = 0;
+static int g_crash_fault;
 static int g_mock_fail_motion_row = -1;
 static int g_mock_fail_parent_row = -1;
 
@@ -2087,6 +2088,10 @@ static int mock_read(uintptr_t at, void* out, size_t n)
     memcpy(g_players_obj + 0x2E0u + 2u * 0x38u, &g_mock_player_life, 4);
     memcpy(g_health_rows + 1u * 0x1B8u + 0x14u, &g_mock_avatar_hp, 4);
 
+    if (g_crash_fault == 3 && at == (uintptr_t)g_transform_records + 2u * 0x84u + 0x3Cu) {
+        g_crash_fault = 0;
+        return 1;
+    }
     if (g_mock_fail_passenger_read==2 && at == (uintptr_t)g_passenger_rows+0x280u+4u*4u) return 1;
     if ((g_mock_fail_passenger_read == 4 && at == (uintptr_t)g_passenger_mgr + 0x38u) ||
         (g_mock_fail_passenger_read == 5 && at == (uintptr_t)g_ride_mgr + 0x30u)) return 1;
@@ -2141,6 +2146,7 @@ static int mock_read(uintptr_t at, void* out, size_t n)
         { (uintptr_t)g_user_obj, sizeof g_user_obj },
         { (uintptr_t)g_transform_src, sizeof g_transform_src },
         { (uintptr_t)g_transform_buckets, sizeof g_transform_buckets },
+        { (uintptr_t)g_transform_descs, sizeof g_transform_descs },
         { (uintptr_t)g_transform_rows, sizeof g_transform_rows },
         { (uintptr_t)g_transform_records, sizeof g_transform_records },
         { (uintptr_t)g_transform_sources, sizeof g_transform_sources },
@@ -4158,6 +4164,8 @@ int main(int argc, char** argv)
             }
             static void vel(void*, uint32_t, const float* v) {
                 ++s_vel_calls;
+                if (g_crash_fault == 1) g_transform_descs[2] = g_transform_descs[20];
+                if (g_crash_fault == 2) g_mock_role = HF_SESSION_JOINER;
                 if (v) memcpy(s_last_vel, v, 12u);
                 if (v && v[2] < s_min_vz) s_min_vz = v[2];
             }
@@ -4493,6 +4501,28 @@ int main(int argc, char** argv)
             int32_t held_hp = 0;
             memcpy(&held_hp, g_health_rows + 2u * 0x1B8u + 0x14u, 4u);
             CHECK(held_hp == 1, "live HealthManager HP held at 1 during crash dive so hull stays visible until impact");
+        }
+
+        for (int fault = 1; fault <= 3; ++fault) {
+            const uint8_t* original_desc = g_transform_descs[2];
+            float row[3], source[3], wp[3];
+            memcpy(row, g_transform_rows + 2u * 0xA4u, sizeof row);
+            memcpy(source, g_transform_sources + 2u * 0x2Cu, sizeof source);
+            memcpy(wp, g_bhv_rows + 0x1C4u, sizeof wp);
+            unsigned velocities = s_vel_calls, reps = s_rep_calls, faces = s_face_calls;
+            g_crash_fault = fault;
+            Tick(fake_mod, 0.016f, NULL);
+            CHECK(s_vel_calls == velocities + 1u, "velocity callback exercised");
+            CHECK(!memcmp(source, g_transform_sources + 2u * 0x2Cu, sizeof source),
+                  "unknown parent or invalidated crash cannot write motion source");
+            if (fault < 3) {
+                CHECK(!memcmp(row, g_transform_rows + 2u * 0xA4u, sizeof row) &&
+                      !memcmp(wp, g_bhv_rows + 0x1C4u, sizeof wp) && reps == s_rep_calls && faces == s_face_calls,
+                      "recycled motion descriptor or demotion cancels position and behavior commits");
+            } else CHECK(!g_crash_fault, "faulted parent read reached");
+            g_transform_descs[2] = original_desc;
+            g_mock_role = HF_SESSION_SOLO;
+            g_crash_fault = 0;
         }
 
         /* Step Stage (b) descent + verify MoveObject detour gates & transient PassengerComponent retry before hull removal */

@@ -752,9 +752,9 @@ static inline void HeavyLaatWriteMotionPos(uintptr_t motion, uint32_t midx, cons
         (void)ApiWr(mrows + (size_t)midx * 0xA4u, pos, 12u);
     }
     if (ApiRd(motion + 0x48C8u, &mrecords, 8u) && mrecords >= 0x10000u) {
-        int32_t parent = -1;
-        (void)ApiRd(mrecords + (size_t)midx * 0x84u + 0x3Cu, &parent, 4u);
-        if (parent == -1 && ApiRd(motion + 0x48D8u, &msources, 8u) && msources >= 0x10000u) {
+        int32_t parent;
+        if (ApiRd(mrecords + (size_t)midx * 0x84u + 0x3Cu, &parent, 4u) && parent == -1 &&
+            ApiRd(motion + 0x48D8u, &msources, 8u) && msources >= 0x10000u) {
             (void)ApiWr(msources + (size_t)midx * 0x2Cu, pos, 12u);
         }
     }
@@ -2221,8 +2221,33 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                     dive_vel[0] = dive_vel[1] = dive_vel[2] = 0.0f;
                 }
 
-                HeavyLaatCallSetVelocity(game, slot.entity, dive_vel);
-                if (epoch != g_wave_epoch) return;
+                /* Native callbacks can compact either component table without
+                 * changing the mission epoch. Never commit using pre-call rows. */
+                const uint32_t eid = slot.entity;
+                const uint64_t resource = slot.resource;
+                auto refresh_crash = [&]() {
+                    if (epoch != g_wave_epoch || slot.state != HEAVY_LAAT_SLOT_CRASHING ||
+                        slot.entity != eid || slot.resource != resource || !g_api->game_state ||
+                        g_api->game_state(g_mod) != HF_STATE_MISSION || !HeavyIsHostOrSolo()) return false;
+                    if (!HeavyVerifyLiveShootableLaat(game, eid, &factory, &live_res, &stage,
+                            &bhv_pflags, &bhv_rec, &bhv_info, &net_id) || live_res != resource ||
+                        !HeavyLaatReadMotion(game, eid, NULL, NULL, &midx, &motion)) return false;
+                    uint32_t count, owner;
+                    uintptr_t descriptors, desc;
+                    uint64_t model;
+                    uint8_t authority;
+                    return ApiRd(motion + 0x4880u, &count, 4u) && midx < count && count <= 65536u &&
+                           ApiRd(motion + 0x48B8u, &descriptors, 8u) && descriptors >= 0x10000u &&
+                           ApiRd(descriptors + (size_t)midx * 8u, &desc, 8u) && desc >= 0x10000u &&
+                           ApiRd(desc, &model, 8u) && model == resource &&
+                           ApiRd(desc + 8u, &owner, 4u) && owner == eid &&
+                           ApiRd(desc + 20u, &authority, 1u) && (authority & 1u) && epoch == g_wave_epoch;
+                };
+                HeavyLaatCallSetVelocity(game, eid, dive_vel);
+                if (!refresh_crash()) {
+                    HeavyLaatUnpublishCrashTable();
+                    return;
+                }
                 HeavyLaatWriteMotionPos(motion, midx, slot.crash_pos);
 
                 /* Update replicated P+0x1BC waypoint + MarkReplicated(NULL, eid, 0xE00) + spinning facing */
@@ -2233,13 +2258,20 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                         slot.ground_z
                     };
                     if (ApiWr(bhv_rec + 0x1C4u, rep_wp, 12u) && net_id != 0x7FFFu) {
-                        HeavyLaatCallMarkReplicated(game, slot.entity, 0xE00u);
-                        if (epoch != g_wave_epoch) return;
+                        HeavyLaatCallMarkReplicated(game, eid, 0xE00u);
+                        if (!refresh_crash()) {
+                            HeavyLaatUnpublishCrashTable();
+                            return;
+                        }
                     }
                     if (bhv_info >= 0x10000u) {
                         float spin_face[3] = { cosf(slot.spin_yaw_rad), sinf(slot.spin_yaw_rad), 0.0f };
                         HeavyLaatCallBehaviourFace(game, (void*)bhv_info, (uint8_t*)(bhv_rec + 8u), spin_face);
-                        if (epoch != g_wave_epoch) return;
+                        if (epoch != g_wave_epoch || g_api->game_state(g_mod) != HF_STATE_MISSION ||
+                            !HeavyIsHostOrSolo()) {
+                            HeavyLaatUnpublishCrashTable();
+                            return;
+                        }
                     }
                 }
 

@@ -483,6 +483,16 @@ static void TestPeerPlans(void)
         Point pos=Current(i);
         CHECK(pos.x==(i<7 ? 403 : 615.5f) && pos.y==-150-50*(float)((i-3)%4));
     }
+    Picks(77,0);
+    Reset();
+    const uint32_t reroll[] = {118,22,101,121};
+    for (unsigned i=0; i<4; ++i) sample.slots[i].type=reroll[i];
+    Build(6,&sample);
+    CHECK(sample.count==12);
+    FillHud(200,-50,0);
+    Hud(menu,1,2,1);
+    CHECK(!moved);
+    Picks(77,4);
     /* Eight other peers do retire the oldest plan; the HUD then stays native. */
     for (int64_t peer=79; peer<87; ++peer) Picks(peer,1);
     sample=local;

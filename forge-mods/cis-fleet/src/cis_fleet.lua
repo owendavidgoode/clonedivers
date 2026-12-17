@@ -229,10 +229,11 @@ end
 local function spawn_raw(world, id, hex, x, y, z, quat, role, active)
     local pose = s.Matrix4x4.from_quaternion_position(quat, s.Vector3(x, y, z))
     local unit = s.World.spawn_unit(world, id, pose)
-    assert(unit and s.Unit.alive(unit), 'Skybox unit spawn failed')
+  assert(unit, 'Skybox unit spawn failed')
     local row = { unit = unit, hex = hex, role = role, active = active }
     state.units[#state.units + 1] = row
     state.count = #state.units
+  assert(live_row(row), 'Skybox unit spawn failed')
     -- Lua node numbers are one-based. Native UnitNodeWorldPosition uses zero.
     assert(s.Unit.num_scene_graph_items(unit) > 0, 'Skybox unit has no root')
     return row

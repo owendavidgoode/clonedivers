@@ -283,11 +283,13 @@ static int Set(HfMod* m, const char* component, uint64_t entity, uint32_t offset
     if (clobber && i == (int)DELIVERY_COUNT-1) eagleData[0][20] ^= 1;
     return HF_APPLIES_RESPAWN;
 }
+static int refuseClear = -1;
 static int Clear(HfMod* m, const char* component, uint64_t entity, uint32_t offset, uint32_t type)
 {
     (void)component; (void)offset; (void)type;
     CHECK(m != NULL && m == bridgeMod);
     int i = Index(entity); clearCalls++;
+    if (i == refuseClear) { refuseClear = -1; return 0; }
     if (owned[i]) memcpy(unitData[i], &originals[i], 8);
     owned[i] = 0;
     return HF_APPLIES_RESPAWN;
@@ -1430,18 +1432,28 @@ int wmain(int argc, wchar_t** argv)
         /* G2: External teardown forces eagle_base unload before Mission 2 entry -> StateChange disarms, Tick re-acquires & re-arms. */
         FakeMapReleaseOne(EAGLE_PACKAGE, 1); /* refcount 1 -> 0, key removed, partState -> 0 */
         CHECK(FakeMapGetRef(EAGLE_PACKAGE) == 0ULL);
+        refuseClear = 0;
         HfStateEvent enterM2 = {{sizeof enterM2, HF_ON_STATE, 31u}, HF_STATE_SHIP, HF_STATE_MISSION};
         StateChange((HfMod*)&mod, &enterM2, NULL);
         CHECK(!IsArmed() && !applied && directResident == 0 && GetLastPackage() == HF_PACKAGE_LOADING);
         Snapshot disarmedSnap[DELIVERY_COUNT];
         CHECK(SnapshotAll(disarmedSnap));
-        for (size_t i = 0; i < DELIVERY_COUNT; i++) CHECK(Model(&disarmedSnap[i]) == FLIGHT);
+        CHECK(owned[0] && g_ownedDeliveriesMask == 1 && Model(&disarmedSnap[0]) == DeliveryModel(0));
+        for (size_t i = 1; i < DELIVERY_COUNT; i++) CHECK(Model(&disarmedSnap[i]) == FLIGHT);
 
-        /* Next Tick re-requests eagle_base (+1 refcount) while still streaming (partState == 0). */
+        uint64_t foreignModel = 0x12345678u, expectedModel = DeliveryModel(0);
+        memcpy(unitData[0], &foreignModel, 8);
+        testClockMs += 1000;
+        Tick((HfMod*)&mod, 0.016f, NULL);
+        CHECK(owned[0] && !IsArmed() && !memcmp(unitData[0], &foreignModel, 8));
+        memcpy(unitData[0], &expectedModel, 8);
+
+        /* Still streaming, clear only the remaining owned row. */
         testClockMs += 1000;
         Tick((HfMod*)&mod, 0.016f, NULL);
         CHECK(!failed && !IsArmed() && directRefHeld == 1 && directReqCalls == 3 && FakeMapGetRef(EAGLE_PACKAGE) == 1ULL);
         CHECK(GetLastPackage() == HF_PACKAGE_LOADING);
+        CHECK(!owned[0] && !g_ownedDeliveriesMask && SnapshotAll(disarmedSnap) && Model(&disarmedSnap[0]) == FLIGHT);
         /* Engine completes streaming -> next Tick verifies residency and re-arms cleanly for Mission 2. */
         Put32Mem(fakePartObj, 0x1Cu, 4u);
         testClockMs += 1000;

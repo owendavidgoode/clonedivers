@@ -112,7 +112,9 @@ static void w_u64(void *base, size_t off, uint64_t val) {
     memcpy((unsigned char *)base + off, &val, sizeof(val));
 }
 
+static uintptr_t fail_pose_read;
 static int sim_read(uintptr_t addr, void *buf, size_t sz, void *user) {
+    if (addr == fail_pose_read && sz == 64u) { fail_pose_read = 0; return -1; }
     (void)user;
     if (!buf || addr < 0x10000ULL) return -1;
     memcpy(buf, (const void *)addr, sz);
@@ -2579,8 +2581,13 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
     g_pilot_set_pose_calls = 0u;
     g_pilot_update_calls = 0u;
     float first_frame_z[8];
+    fail_pose_read = (uintptr_t)wpns[5].local_poses[22];
     for (int f = 0; f < 10; f++) {
         at_writer_step_pilots(ws, (uintptr_t)rs->world); /* Game-thread WriterTick step */
+        if (!f) {
+            TEST_ASSERT(!fail_pose_read && !memcmp(wpns[5].local_poses[3], base_id, 64u) &&
+                        !memcmp(wpns[5].local_poses[22], base_id, 64u), "failed node 22 read hides neither node");
+        }
         at_writer_step_pilots(ws, (uintptr_t)rs->world); /* Pre-render HookCameraStep step */
         if (f == 0) {
             for (unsigned idx = 0; idx < 8u; idx++) first_frame_z[idx] = wpns[idx].local_poses[0][11];

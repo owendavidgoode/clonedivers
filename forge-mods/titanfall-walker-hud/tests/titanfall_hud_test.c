@@ -298,9 +298,15 @@ static uintptr_t MockLookupUnit(uint32_t ref)
     return 0u;
 }
 static uintptr_t MockMainWorld(void) { return (uintptr_t)g_mock_world; }
+static int end_in_raycast;
 static int MockRaycast(uint32_t q, const float from[3], const float dir[3], float len, int z, float res[16], int cl)
 {
     (void)from; (void)dir; (void)len; (void)z; (void)cl;
+    if (end_in_raycast) {
+        end_in_raycast = 0;
+        TfhOnMissionEnd(g_mod, NULL, NULL);
+        return 0;
+    }
     if (g_corrupt_env_in_raycast) {
         SetLastError(0xDEADBEEFu);
         _mm_setcsr(_mm_getcsr() ^ 0x8000u);
@@ -905,6 +911,22 @@ static void TestPendingOpticsAfterCameraLoss(void)
 
 
 
+
+static void TestMissionEndInRaycast(void)
+{
+    ResetHarness(kTfhWalkerResources[1], 198u, 2.06f);
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    g_testSimulatedVkDown = 0x76u;
+    end_in_raycast = 1;
+    TfhStepDetour(NULL);
+    g_testSimulatedVkDown = 0u;
+    TfhPoseTelemetry pt;
+    TfhSnapshotAllTelemetry(NULL, &pt);
+    CHECK(!end_in_raycast && !g_set_pose_calls && !g_update_unit_calls, "retired raycast never writes camera");
+    CHECK(!pt.mounted && !hellforge_tfh_is_first_person_active(), "retired raycast never republishes");
+}
 
 static void TestDualViewFirstPersonRaycastAndRestore(void)
 {
@@ -1653,6 +1675,7 @@ int main(int argc, char** argv)
     for (int mode = 0; mode < 4; ++mode) TestRiderTurnover(mode);
     TestLateSpawnAndUnavailableReadouts();
     TestPendingOpticsAfterCameraLoss();
+    TestMissionEndInRaycast();
     TestDualViewFirstPersonRaycastAndRestore();
     TestRelocated4096EntityManagerRaycastStrideAndPeerCoexistence();
     TestConcurrentTelemetryAndCustomWalkerLocks();

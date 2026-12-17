@@ -230,7 +230,7 @@ static uintptr_t Build(uintptr_t context, Loadout* live)
     int trace = InterlockedCompareExchange(&loggedBuilds, 0, 0) < 4 &&
                 InterlockedIncrement(&loggedBuilds) <= 4;
     int initial = cd_read_live_mission_difficulty(api->read, game);
-    if (!trace && !Active(initial)) return buildOriginal(context, live);
+    /* Inactive builds may also replace a previous active peer loadout. */
     Slot picks[4];
     uint32_t before = UINT32_MAX;
     int readable = (uintptr_t)live >= 65536 &&
@@ -246,6 +246,17 @@ static uintptr_t Build(uintptr_t context, Loadout* live)
     if (!Active(diff) || initial != diff) reason = "skip: difficulty unavailable, changed or inactive";
     else if (!readable || !haveList) reason = "skip: loadout unreadable";
     else reason = Grant(live, &list, picks, before, &at, &granted);
+    /* A new native prefix supersedes this peer even when no bonus fits.
+     * Replaying an already expanded list must keep its plan. */
+    if (!granted && readable && haveList && before <= 4 && list.count >= before + 3 &&
+        list.slots[0].type == HF_STRATAGEM_REINFORCEMENT_BEACON &&
+        list.slots[1].type == HF_STRATAGEM_SOSBEACON && list.slots[2].type == HF_STRATAGEM_RESUPPLY)
+    {
+        AcquireSRWLockExclusive(&planLock);
+        for (unsigned k=0; k<8; ++k)
+            if (plans[k].peer == list.peer) memset(&plans[k], 0, sizeof plans[k]);
+        ReleaseSRWLockExclusive(&planLock);
+    }
     if (trace) LogBuild(before, haveList ? &native : NULL, diff, reason, at, granted, live);
     return result;
 }

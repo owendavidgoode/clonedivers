@@ -222,8 +222,9 @@ static int ClearAll(HfMod* mod)
                 continue;
         }
         if (!bridgeClear(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64)) ok = 0;
+        else g_ownedDeliveriesMask &= ~(1u << i);
     }
-    g_presentDeliveriesMask = g_ownedDeliveriesMask = 0;
+    g_presentDeliveriesMask = 0;
     hf->log(mod, "cleared bridge model edits result=%d", ok);
     return ok;
 }
@@ -576,6 +577,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (now - lastCheck < 1000) return;
     lastCheck = now;
 
+
     int package = 0;
     if (directPkgMode == 0)
     {
@@ -603,6 +605,21 @@ static void Tick(HfMod* mod, float dt, void* user)
         SetLastPackage(package);
     }
     if (!package) { Fail(mod, "Eagle package request failed"); return; }
+    /* A refused unload still owns its edit. Never clear over a later writer. */
+    if (!IsArmed() && g_ownedDeliveriesMask)
+    {
+        for (size_t i = 0; i < DELIVERY_COUNT; ++i)
+        {
+            uint32_t bit = 1u << i;
+            if (!(g_ownedDeliveriesMask & bit)) continue;
+            HfLuaValue live = {0};
+            if (!bridgeGet(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64, &live)) continue;
+            if (live.now_u64 != DeliveryModel(i) && live.now_u64 != FLIGHT) continue;
+            if (bridgeClear(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64))
+                g_ownedDeliveriesMask &= ~bit;
+        }
+        if (g_ownedDeliveriesMask) return;
+    }
     if (package != HF_PACKAGE_RESIDENT)
     {
         DisarmForPackageReload(mod, "Eagle package not resident");
