@@ -1167,12 +1167,60 @@ static void TestDeferredPackageRecheck(void)
     }
 }
 
+static void TestResidencySoak(void)
+{
+    int clones = activeAssets == cloneAssets;
+    CHECK(activeAssetCount == (clones ? 101u : 174u));
+    size_t missing = 0;
+    if (clones) {
+        while (missing < activeAssetCount && cloneAssets[missing].name != 0xf8c9065c6516ca4full) ++missing;
+        CHECK(missing < activeAssetCount);
+    }
+    Reset();
+    entitiesReady = 1;
+    packageState = 0;
+    for (unsigned cycle = 0; cycle < 64; ++cycle) {
+        testClockMs += 1000;
+        Tick(&mod, 0.016f, NULL);
+        CHECK(!failed && !IsArmed() && lastPackage == HF_PACKAGE_LOADING);
+        CHECK(!g_ownedDeliveriesMask && FakeMapGetRef(EAGLE_PACKAGE) == 1);
+        Put32Mem(fakePartObj, 0x1Cu, 4u);
+        testClockMs += 1000;
+        Tick(&mod, 0.016f, NULL);
+        Snapshot rows[DELIVERY_COUNT];
+        CHECK(IsArmed() && lastPackage == HF_PACKAGE_RESIDENT && SnapshotAll(rows));
+        if (clones) {
+            CHECK(ModelsCorrect(rows) && Model(&rows[0]) == CLONE_FIGHTER &&
+                  Model(&rows[2]) == CLONE_GUNSHIP && Model(&rows[9]) == CIS_FIGHTER);
+        } else CheckAllEightDeliveries(rows);
+        CHECK(directReqCalls == (int)cycle + 1);
+        FakeMapReleaseOne(EAGLE_PACKAGE, 1);
+        if (cycle & 1u) {
+            HfStateEvent leave = {{sizeof leave, HF_ON_STATE, cycle}, HF_STATE_MISSION, HF_STATE_SHIP};
+            StateChange(&mod, &leave, NULL);
+            CHECK(!IsArmed() && !g_ownedDeliveriesMask && !applied);
+        }
+    }
+    testClockMs += 1000;
+    Tick(&mod, 0.016f, NULL);
+    CHECK(!IsArmed() && !g_ownedDeliveriesMask);
+    int previous = setCalls;
+    proofs[missing].found = 0;
+    Put32Mem(fakePartObj, 0x1Cu, 4u);
+    testClockMs += 1000;
+    Tick(&mod, 0.016f, NULL);
+    CHECK(failed && !IsArmed() && !g_ownedDeliveriesMask && setCalls == previous);
+    ReleaseEagleDirect(&mod);
+    CHECK(!FakeMapGetRef(EAGLE_PACKAGE));
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     /* --profiles r66[5] r48[5] r57 r65 scratch (manifest tier order).
      * Supply independent provider directories. Only scratch is written. */
     int profiles = argc == 15 && !wcscmp(argv[1], L"--profiles");
-    if (profiles || (argc == 3 && !wcscmp(argv[1], L"--scan")))
+    int soak = argc == 3 && !wcscmp(argv[1], L"--soak");
+    if (profiles || soak || (argc == 3 && !wcscmp(argv[1], L"--scan")))
     {
         HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
         openHash = bcrypt ? (void*)GetProcAddress(bcrypt, "BCryptOpenAlgorithmProvider") : NULL;
@@ -1206,6 +1254,10 @@ int wmain(int argc, wchar_t** argv)
             return 0;
         }
         int ok = ScanAssets(argv[2]);
+        if (ok && soak) {
+            TestResidencySoak();
+            printf("Residency soak: %d checks\n", checks);
+        }
         CloseHashProvider();
         if (ok) printf("qualified staged closure parts=%zu pack=%s eweb=%d\n", activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire", ewebVerified);
         else printf("off: %s\n", assetError);

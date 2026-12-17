@@ -805,10 +805,15 @@ int wmain(int argc, wchar_t** argv)
 
     /* 0.2.0 Co-op per-slot tests: verify local death in every slot 0..3 and silent remote slots. */
     static unsigned char slotDesc[4][24];
-    for (uint32_t s = 0; s < 4; s++)
+    memcpy(proofs, candidate, sizeof proofs);
+    Reset();
+    int before = checks;
+    for (int cycle = 0; cycle < 64; ++cycle)
     {
-        memcpy(proofs, candidate, sizeof proofs);
-        Reset();
+        uint32_t s = cycle % 4;
+        state = HF_STATE_MISSION;
+        Put32(healthRecord, 0x19C, 0);
+        clockMs += 100;
         Put32(players, 0x84, 4);
         for (uint32_t k = 0; k < 4; k++)
         {
@@ -826,23 +831,30 @@ int wmain(int argc, wchar_t** argv)
         mapEntries[((100u + s) % 4u) * 2u + 1u] = 0;
         Put32(healthDesc, 8, 210u + s);
         Observe();
-        CHECK(saved.avatar == 210u + s && saved.slot == s && calls == 0);
+        CHECK(saved.avatar == 210u + s && saved.slot == s && calls == cycle);
         /* Remote peer dying must stay silent. */
         uint32_t remoteSlot = (s + 1u) % 4u;
         Put32(players, 0x2E0 + 0x38 * remoteSlot, 2);
         HfPlayerEvent remoteEv = {{sizeof remoteEv, HF_ON_PLAYER_DOWN, 1}, 1000ull + remoteSlot, 100u + remoteSlot, 0};
         Down((HfMod*)&mod, &remoteEv, NULL);
-        CHECK(calls == 0);
+        CHECK(calls == cycle);
         /* Local peer in slot s dying triggers exactly once. */
         Put32(players, 0x2E0 + 0x38 * s, 2);
         Put32(healthRecord, 0x19C, 2);
         HfPlayerEvent localEv = {{sizeof localEv, HF_ON_PLAYER_DOWN, 1}, 42ull, 100u + s, 1};
         Down((HfMod*)&mod, &localEv, NULL);
-        CHECK(calls == 1);
+        CHECK(calls == cycle + 1);
         Down((HfMod*)&mod, &localEv, NULL);
         clockMs += 100; Observe();
-        CHECK(calls == 1);
+        CHECK(calls == cycle + 1);
+        state = HF_STATE_SHIP;
+        HfStateEvent leave = {.from=HF_STATE_MISSION, .to=HF_STATE_SHIP};
+        State(&mod, &leave, NULL);
+        Observe();
+        Down((HfMod*)&mod, &localEv, NULL);
+        CHECK(!saved.avatar && calls == cycle + 1);
     }
+    printf("Death soak: %d checks\n", checks - before);
 
     /* Slot compaction survival: local peer shifts from slot 3 to slot 1 when other peers leave. */
     memcpy(proofs, candidate, sizeof proofs);

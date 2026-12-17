@@ -605,6 +605,32 @@ static void TestMixedMissionObjectiveHeadroom(void)
     CHECK(Current(15).x==403 && Current(15).y==-650);
 }
 
+static void TestMissionSoak(void)
+{
+    HfStateEvent leave={.from=HF_STATE_MISSION,.to=HF_STATE_SHIP};
+    unsigned before=checks;
+    for (unsigned i=0; i<64; ++i) {
+        difficulty=10+i%3;
+        Reset();
+        sample.peer=77+(i%2);
+        uses=0;
+        CHECK(Build(0,&sample)==42);
+        unsigned bonus=difficulty==10 ? 0 : 4;
+        CHECK(sample.count==7+bonus && uses==bonus);
+        Loadout local=sample;
+        if (bonus) Picks(79,2);
+        sample=local;
+        FillHud(200,-50,0);
+        Hud((uintptr_t)widgets,1,2,1);
+        CHECK(moved==(bonus ? 8 : 0));
+        onState(&mod,&leave.info,NULL);
+        FillHud(200,-50,0);
+        Hud((uintptr_t)widgets,1,2,1);
+        CHECK(!moved);
+    }
+    printf("Mission soak: %u checks\n", checks-before);
+}
+
 int main(void)
 {
     TestGates();
@@ -619,6 +645,7 @@ int main(void)
     TestCodes();
     TestTransitions();
     TestMixedMissionObjectiveHeadroom();
+    TestMissionSoak();
     CHECK(diagnostics==4);
     printf("PASS: %u checks, %zu pins, D1-D10 unchanged, D11/D12 bonuses and two-column HUD\n",
            checks, sizeof pins / sizeof *pins);

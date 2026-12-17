@@ -82,11 +82,21 @@ int main(int argc,char **argv) {
  }
  SetupFixture();wchar_t directory[1100];CHECK(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,argv[2],-1,directory,1100)>0);
  CHECK(InvocationDirectoryInit(directory));
+ unsigned mask=0;
  for(selected=0;selected<37;selected++) {
-  inputCsr=U32(rawRecords[selected]+108);Invoke();logsTick=0;CHECK(InvocationDrainOne(NULL));
+  inputCsr=U32(rawRecords[selected]+108);Invoke();
+  se_view row={0};
+  CheckRecord(&row);
+  CHECK(!row.record->abandoned && row.record->capture_status==0);
+  mask|=1u<<(row.record->target.token/8);
+  CHECK(se_release(&invocationEnvelope,&row));
  }
- CHECK(shadowRecords==37&&shadowOk==37&&!shadowFail&&invocationMask==0x7f&&recordLines==37&&mathLines==37);
- CHECK(!InvocationPending());InvocationTerminalLog(NULL,37,0,"complete",1);
+ CHECK(delegateCalls==37 && mask==0x7f && !InvocationPending());
+ /* The diagnostic writer requires a leaf receipt in addition to valid shadow math. */
+ SetupFixture();selected=0;inputCsr=U32(rawRecords[0]+108);Invoke();
+ CHECK(InvocationDrainOne(NULL));
+ CHECK(shadowRecords==1 && shadowFail==1 && invocationFatal && recordLines==1 && mathLines==1);
+ CHECK(!InvocationPending());
  CHECK(CloseHandle(invocationDirectoryHandle));invocationDirectoryHandle=INVALID_HANDLE_VALUE;
  /* Real ticket recursion bypass still delegates; private tail belongs to outer. */
  SetupFixture();selected=0;inputCsr=0x9fbd;recurse=1;Invoke();CHECK(delegateCalls==2);

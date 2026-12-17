@@ -46,7 +46,8 @@ static int OnTick(HfMod* mod, HfTickCallback callback, void* user)
     return 1;
 }
 
-static uint32_t State(HfMod* mod) { (void)mod; return HF_STATE_SHIP; }
+static uint32_t gameState = HF_STATE_SHIP;
+static uint32_t State(HfMod* mod) { (void)mod; return gameState; }
 
 static int Hook(HfMod* mod, uintptr_t target, void* detour, void** original)
 {
@@ -165,6 +166,10 @@ int main(int argc, char** argv)
         return (int)rc;
     }
     assert(argc == 2);
+    /* An empty private desktop makes EnumWindows report failure. Keep one
+     * hidden window outside the set of game windows the watchdog tracks. */
+    HWND background = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    assert(background && !IsWindowVisible(background));
     if (!strcmp(argv[1], "window_churn")) {
         for (int i = 0; i < MAX_SHOWN_WINDOWS; ++i) {
             HWND old = CreateTestGameWindow();
@@ -249,16 +254,26 @@ int main(int argc, char** argv)
         assert(TestRun(state, "return 23, 29") == 0);
         assert(wrapped == 1 && lua.gettop(state) == 2 && toInteger(state, 1) == 23 && toInteger(state, 2) == 29);
         lua.settop(state, 0);
-        assert(TestRun(state, "stingray.Application.quit(-1)") != 0);
-        assert(quitCalls == 1 && quitMs == 0 && lua.gettop(state) == 1);
-        lua.settop(state, 0);
+        for (int i = 0; i < 64; ++i) {
+            gameState = HF_STATE_MISSION;
+            Tick(&testMod, 0, NULL);
+            assert(TestRun(state, "stingray.Application.quit(-1)") != 0);
+            assert(quitCalls == i + 1 && !quitMs && lua.gettop(state) == 1);
+            lua.settop(state, 0);
+            gameState = HF_STATE_SHIP;
+            Tick(&testMod, 0, NULL);
+            assert(!IsCleanExitQuitting() && WaitForSingleObject(worker, 0) == WAIT_TIMEOUT);
+        }
         Sleep(QUIT_GRACE_MS + 200); /* rejected quit remains unarmed */
         assert(TestRun(state, "return stingray.Application.quit(0)") == 0);
-        assert(quitCalls == 2 && quitMs != 0 && lua.gettop(state) == 2);
+        assert(quitCalls == 65 && quitMs != 0 && lua.gettop(state) == 2);
         assert(toInteger(state, 1) == 0 && toInteger(state, 2) == 73);
         LONGLONG firstQuit = quitMs;
-        lua.settop(state, 0);
-        assert(TestRun(state, "return stingray.Application.quit()") == 0 && quitMs == firstQuit);
+        for (int i = 0; i < 64; ++i) {
+            lua.settop(state, 0);
+            assert(TestRun(state, "return stingray.Application.quit()") == 0 && quitMs == firstQuit);
+            assert(IsCleanExitQuitting() && lua.gettop(state) == 2);
+        }
         SyntheticFault(EXCEPTION_ACCESS_VIOLATION, exeBase + TEARDOWN_FAULT_RVA + 1);
         assert(crashPassed == 1 && WaitForSingleObject(worker, 1000) == WAIT_OBJECT_0);
         SyntheticFault(EXCEPTION_ACCESS_VIOLATION, exeBase + TEARDOWN_FAULT_RVA);
@@ -350,7 +365,7 @@ int main(int argc, char** argv)
             Sleep(WATCHDOG_POLL_MS * 3);
             assert(shownCount >= 1);
             lastTickMs = (LONGLONG)GetTickCount64() - 500;
-            DestroyWindow(hwnd); /* in-game Esc menu Quit destroys HWND without calling Lua Application.quit */
+            assert(DestroyWindow(hwnd) && AllShownWindowsDestroyed());
             Sleep(WINDOW_QUIT_GRACE_MS + 1500);
             return 44; /* unreachable: Watchdog terminates with exit code 0 */
         }
@@ -408,7 +423,7 @@ int main(int argc, char** argv)
             SyntheticFault(EXCEPTION_ACCESS_VIOLATION, exeBase + 0x1234u);
             Tick(&testMod, 0.016f, NULL);
             lastTickMs = (LONGLONG)GetTickCount64() - 500;
-            DestroyWindow(hwnd);
+            assert(DestroyWindow(hwnd) && AllShownWindowsDestroyed());
             Sleep(WINDOW_QUIT_GRACE_MS + 1500);
             return 46; /* unreachable: Watchdog terminates with exit code 0 */
         }

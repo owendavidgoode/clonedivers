@@ -84,14 +84,14 @@ static int b_read_code(uintptr_t at, void *out, size_t bytes) {
     return b_read(at, out, bytes);
 }
 static uintptr_t b_mod_base(const char *n, size_t *sz) {
-    if (sz) *sz = 0x02000000u;
+    if (sz) *sz = n && !strcmp(n, "game.dll") ? 0x03500000u : 0x02000000u;
     if (n && strcmp(n, "helldivers2.exe") == 0) return (uintptr_t)g_eng;
     if (n && strcmp(n, "game.dll") == 0) return (uintptr_t)g_game;
     return 0;
 }
 static const char *b_build(void) { return "25480438"; }
 static const char *b_mod_id(HfMod *m) { (void)m; return "clonedivers.lego-compact-leaf-writer"; }
-static const char *b_logs_dir(HfMod *m) { (void)m; return "D:\\ClaudeWork\\cache\\tmp\\lego-tier0-logs"; }
+static const char *b_logs_dir(HfMod *m) { (void)m; return "."; }
 static const char *b_mod_folder(HfMod *m) { (void)m; return ""; }
 static uint32_t b_load_phase(HfMod *m) { (void)m; return HF_LOAD_BOOT; }
 static void b_log(HfMod *m, const char *fmt, ...) {
@@ -246,13 +246,12 @@ static int run_lego_case(const char *label, bench_mesh *foreign, void *pool, uin
 
 int main(void) {
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-    CreateDirectoryA("D:\\ClaudeWork\\cache\\tmp\\lego-tier0-logs", NULL);
     LARGE_INTEGER freq;
     QueryPerformanceFrequency(&freq);
     g_qpf = (uint64_t)freq.QuadPart;
 
     g_eng = (uint8_t *)VirtualAlloc(NULL, 0x02000000u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    g_game = (uint8_t *)VirtualAlloc(NULL, 0x03000000u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    g_game = (uint8_t *)VirtualAlloc(NULL, 0x03500000u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     unsigned char *mgrHdr = (unsigned char *)calloc(1, 0xC0);
     uintptr_t *slots = (uintptr_t *)calloc(BENCH_UNIT_CAP, sizeof(uintptr_t));
     uint8_t *gens = (uint8_t *)calloc(BENCH_UNIT_CAP, sizeof(uint8_t));
@@ -304,10 +303,10 @@ int main(void) {
     memcpy(g_eng + 0x1689440u, "state_reflection_stream_rps", sizeof("state_reflection_stream_rps"));
 
     /* Populate minimal game globals so CoopManagerRead + OwnerRead succeed cleanly */
-    unsigned char *gameGlobals = (unsigned char *)calloc(1, 0x100);
-    unsigned char *playerRow = (unsigned char *)calloc(1, 0x200);
+    unsigned char *gameGlobals = (unsigned char *)calloc(1, 0xB0000);
+    unsigned char *playerRow = (unsigned char *)calloc(1, 0x480);
     unsigned char *ctxSlab = (unsigned char *)calloc(1, 0xC000);
-    unsigned char *entitiesSlab = (unsigned char *)calloc(1, 0x100);
+    unsigned char *entitiesSlab = (unsigned char *)calloc(1, 0xF50000);
     w_u64(g_game, 0x3326340u, (uintptr_t)gameGlobals);
     w_u64(g_game, 0x3326468u, (uintptr_t)playerRow);
     w_u64(g_game, 0x347CEF0u, (uintptr_t)ctxSlab);
