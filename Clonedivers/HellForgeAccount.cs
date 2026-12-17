@@ -86,7 +86,7 @@ public sealed class HellForgeAccount
         [property: JsonPropertyName("capturedUtc")] DateTimeOffset? CapturedUtc = null);
     sealed record Pending(string Phase, Receipt Receipt, string? BeforeProfileHash, DateTimeOffset? RestoreAtStartUtc = null,
         string? ObservedCapture = null, DateTimeOffset? ObservedCapturedUtc = null,
-        string[]? TransientCaptures = null, DateTimeOffset? UncertainSealFloorUtc = null);
+        string[]? TransientCaptures = null, DateTimeOffset? UncertainSealFloorUtc = null, DateTime? UncertainWriteUtc = null);
     sealed record VerifiedCapture(string Key, string Account, DateTimeOffset CapturedUtc, DateTime SealWrittenUtc);
     sealed record RestorePoint(DateTimeOffset Utc, DateTime WrittenUtc);
     internal Func<DateTimeOffset> UtcNow { get; init; } = () => DateTimeOffset.UtcNow;
@@ -420,7 +420,9 @@ public sealed class HellForgeAccount
             {
                 ObservedCapture = observed, ObservedCapturedUtc = time,
                 TransientCaptures = samples.Count == 0 ? null : samples.ToArray(),
-                UncertainSealFloorUtc = observed == null || observed == Key ? account.UtcNow() : null
+                // The final capture need not be the one consumed. Preserve both the
+                // seal cutoff and local file ordering across byte-for-byte rollback.
+                UncertainSealFloorUtc = account.UtcNow(), UncertainWriteUtc = DateTime.UtcNow
             };
         }
 
@@ -508,6 +510,7 @@ public sealed class HellForgeAccount
             pending.ObservedCapture != null && (pending.Phase != "started" || !FileSafety.IsSha256(pending.ObservedCapture)) ||
             pending.TransientCaptures is { } samples && (pending.Phase != "started" || samples.Length is 0 or > 64 || samples.Any(key => !FileSafety.IsSha256(key))) ||
             pending.UncertainSealFloorUtc is { } floor && (pending.Phase != "started" || floor == default) ||
+            pending.UncertainWriteUtc is { } written && (written == default || written.Kind != DateTimeKind.Utc || pending.UncertainSealFloorUtc == null) ||
             pending.ObservedCapturedUtc != null && (pending.Phase != "started" || pending.ObservedCapturedUtc == DateTimeOffset.MinValue ||
                 pending.ObservedCapture == null && pending.UncertainSealFloorUtc == null) ||
             !FileSafety.IsSha256(pending.Receipt.Capture) || !FileSafety.IsSha256(pending.Receipt.Account) || pending.Receipt.ImportedUtc == default)
@@ -567,16 +570,16 @@ public sealed class HellForgeAccount
 
     // A restore used to start a retry cannot also resolve that retry if its
     // outcome becomes uncertain, even if the machine clock moved backwards.
-    bool RestoredSince(Pending pending, RestorePoint? restore)
+    static bool RestoredSince(Pending pending, RestorePoint? restore)
     {
         if (restore == null || restore.Utc <= pending.RestoreAtStartUtc) return false;
         // A clock rollback can put a new restore before the start of import.
         // Only accept local ordering with the additional seal checks below.
-        return restore.Utc > pending.Receipt.ImportedUtc || pending.UncertainSealFloorUtc != null &&
-            restore.WrittenUtc > File.GetLastWriteTimeUtc(Checked(profile, PendingName));
+        if (pending.UncertainWriteUtc is { } order) return restore.WrittenUtc > order;
+        return restore.Utc > pending.Receipt.ImportedUtc || restore.WrittenUtc > pending.UncertainSealFloorUtc?.UtcDateTime;
     }
 
-    bool RecoveredAfterRestore(Pending pending, VerifiedCapture capture, RestorePoint? restore) =>
+    static bool RecoveredAfterRestore(Pending pending, VerifiedCapture capture, RestorePoint? restore) =>
         pending.Receipt.Capture != capture.Key && RestoredSince(pending, restore) && capture.CapturedUtc > restore?.Utc;
 
     HellForgeAccountState State(VerifiedCapture capture, Receipt? receipt, Pending? pending, bool forSync = false) =>
@@ -584,12 +587,13 @@ public sealed class HellForgeAccount
 
     bool UnprovenAfterSwap(Pending pending, VerifiedCapture capture, RestorePoint? restore)
     {
-        // Older journals recorded the original digest twice for an A -> B -> A swap.
-        if (pending.UncertainSealFloorUtc == null && pending.ObservedCapture != pending.Receipt.Capture) return false;
+        if (pending.UncertainSealFloorUtc == null && pending.ObservedCapture == null) return false;
+        // Older swap journals only have the seal cutoff or import start time.
+        var order = pending.UncertainWriteUtc ?? (pending.UncertainSealFloorUtc ?? pending.Receipt.ImportedUtc).UtcDateTime;
         // Moving an old seal preserves its write time. Copying the bytes changes
         // that time, but cannot advance the verified seal timestamp.
         return restore == null || capture.SealWrittenUtc <= restore.WrittenUtc ||
-            capture.SealWrittenUtc <= File.GetLastWriteTimeUtc(Checked(profile, PendingName)) ||
+            capture.SealWrittenUtc <= order ||
             capture.CapturedUtc <= pending.Receipt.ImportedUtc || capture.CapturedUtc <= pending.UncertainSealFloorUtc ||
             capture.CapturedUtc > UtcNow();
     }

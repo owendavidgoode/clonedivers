@@ -1423,8 +1423,9 @@ static class HellForgeTests
         await AccountLifecycleTests(Path.Combine(area, "account-lifecycle"), check, Reject).ConfigureAwait(false);
         await ImportJournalTests(Path.Combine(area, "journal-recovery"), check, Reject, recovering: true);
         await ImportJournalTests(Path.Combine(area, "journal-no-op"), check, Reject, recovering: false);
-        await ImportJournalTests(Path.Combine(area, "journal-round-trip"), check, Reject, recovering: false, roundTrip: true);
-        await ImportJournalTests(Path.Combine(area, "journal-sampled"), check, Reject, recovering: true, roundTrip: true);
+        await ImportJournalTests(Path.Combine(area, "journal-round-trip"), check, Reject, recovering: false, swap: CaptureSwap.RoundTrip);
+        await ImportJournalTests(Path.Combine(area, "journal-sampled"), check, Reject, recovering: true, swap: CaptureSwap.RoundTrip);
+        await ImportJournalTests(Path.Combine(area, "journal-three-way"), check, Reject, recovering: true, swap: CaptureSwap.ThreeWay);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-resync"), check, Reject);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-restore"), check, Reject, restored: true);
         await NativeAccountMigrationTests(Path.Combine(area, "native-account-migration"), check, Reject);
@@ -1761,9 +1762,12 @@ static class HellForgeTests
         }
     }
 
+    enum CaptureSwap { Direct, RoundTrip, ThreeWay }
+
     static async Task ImportJournalTests(string root, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject,
-        bool recovering, bool roundTrip = false)
+        bool recovering, CaptureSwap swap = CaptureSwap.Direct)
     {
+        bool roundTrip = swap == CaptureSwap.RoundTrip;
         var profile = Directory.CreateDirectory(Path.Combine(root, "profiles", "default")).FullName;
         var backups = Directory.CreateDirectory(Path.Combine(profile, "backups")).FullName;
         var snapshot = Directory.CreateDirectory(Path.Combine(root, "account-snapshot", "default")).FullName;
@@ -1875,47 +1879,49 @@ static class HellForgeTests
             b = Digest();
             now = new DateTimeOffset(2099, 1, 4, 1, 0, 0, TimeSpan.Zero);
             if (recovering) File.WriteAllText(character, credited);
-            if (roundTrip)
+            if (swap != CaptureSwap.Direct)
             {
-                if (recovering)
+                if (recovering && roundTrip)
                     check(sampled.Wait(TimeSpan.FromSeconds(5)), "the event sampler read transient B before A returned");
                 File.Move(seal, savedB);
-                File.Move(saved, seal, true);
+                if (roundTrip) File.Move(saved, seal, true);
+                else Capture("1", 3, 18); // C is newer than the restore but older than B.
                 // Make the directory change deterministic even on coarse timestamp filesystems.
                 Directory.SetLastWriteTimeUtc(snapshot, new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc));
             }
         };
-        check(await reject(() => renameAllowed.ImportAsync()) && calls == before + 1 && !File.Exists(receipt) &&
-            b == expectedB && b != a && Digest() == (roundTrip ? a : b) && File.ReadAllText(character) == (recovering ? credited : spent),
-            $"capture swap prevents receipt publication (recovery={recovering}, A-B-A={roundTrip})");
+        var refused = await reject(() => renameAllowed.ImportAsync());
+        var final = Digest();
+        check(refused && calls == before + 1 && !File.Exists(receipt) && b == expectedB && b != a &&
+            (swap == CaptureSwap.ThreeWay ? final != a && final != b : final == (roundTrip ? a : b)) &&
+            File.ReadAllText(character) == (recovering ? credited : spent),
+            $"capture swap prevents receipt publication (recovery={recovering}, swap={swap})");
         var started = File.ReadAllBytes(journal);
         using (var json = JsonDocument.Parse(started))
         {
             var pending = json.RootElement;
             check(pending.GetProperty("Phase").GetString() == "started" && pending.GetProperty("Receipt").GetProperty("capture").GetString() == a &&
                 pending.GetProperty("ObservedCapture").GetString() == Digest() &&
-                pending.GetProperty("ObservedCapturedUtc").GetDateTimeOffset().Day >= (roundTrip ? 3 : 4),
+                pending.GetProperty("ObservedCapturedUtc").GetDateTimeOffset().Day >= (swap == CaptureSwap.Direct ? 4 : 3),
                 "the uncertain journal retains A, the final digest and the highest observed seal time");
             if (roundTrip && recovering)
                 check(pending.GetProperty("TransientCaptures").EnumerateArray().Any(key => key.GetString() == b) &&
                     pending.GetProperty("ObservedCapturedUtc").GetDateTimeOffset().Day == 4,
                     "the sampled January 4 seal and digest survive a round trip");
         }
-        if (roundTrip)
+        var uncertain = System.Text.Json.Nodes.JsonNode.Parse(started)!;
+        var orderedAt = uncertain["UncertainWriteUtc"]!.GetValue<DateTime>();
+        check(uncertain["UncertainSealFloorUtc"]!.GetValue<DateTimeOffset>() == now && orderedAt.Kind == DateTimeKind.Utc,
+            $"{swap} records the seal cutoff and local ordering time before clock rollback");
+        if (roundTrip && !recovering || swap == CaptureSwap.ThreeWay)
         {
-            var uncertain = System.Text.Json.Nodes.JsonNode.Parse(started)!;
-            check(uncertain["UncertainSealFloorUtc"]!.GetValue<DateTimeOffset>() == now,
-                "an unidentified round trip records the end of backend consumption before clock rollback");
-            if (!recovering)
-            {
-                // Model a callback that saw only A, independent of OS notification scheduling.
-                uncertain["TransientCaptures"] = null;
-                uncertain["ObservedCapturedUtc"] = "2099-01-03T00:00:00Z";
-                File.WriteAllText(journal, uncertain.ToJsonString());
-                started = File.ReadAllBytes(journal);
-            }
-            account = new HellForgeAccount(root, Backend) { UtcNow = () => now };
+            // Model a callback that missed B, independent of OS notification scheduling.
+            uncertain["TransientCaptures"] = null;
+            uncertain["ObservedCapturedUtc"] = roundTrip ? "2099-01-03T00:00:00Z" : "2099-01-03T18:00:00Z";
+            File.WriteAllText(journal, uncertain.ToJsonString());
+            started = File.ReadAllBytes(journal);
         }
+        account = new HellForgeAccount(root, Backend) { UtcNow = () => now };
         File.WriteAllText(character, spent);
         using (account.Lease())
             check(await reject(() => account.RequireImportedForLaunchAsync(default)), "capture swap blocks launch until recovery");
@@ -1925,10 +1931,10 @@ static class HellForgeTests
             "retries cannot publish A's receipt or replay replacement capture B over spent currencies");
         var restore = Path.Combine(backups, "20990103-120000-000-restore.json");
         File.WriteAllText(restore, spent);
-        var writeOrder = File.GetLastWriteTimeUtc(journal).AddMinutes(1);
+        var writeOrder = orderedAt.AddMinutes(1);
         File.SetLastWriteTimeUtc(restore, writeOrder);
         now = new DateTimeOffset(2099, 1, 6, 1, 0, 0, TimeSpan.Zero);
-        if (roundTrip)
+        if (swap != CaptureSwap.Direct)
         {
             File.Move(savedB, seal, true);
             check(Digest() == b && await reject(() => account.ImportAsync()) && calls == before + 1,
@@ -1938,7 +1944,7 @@ static class HellForgeTests
         }
         check(Digest() == b && await reject(() => account.ImportAsync()) && !(await account.ReadAsync(forSync: true)).Captured &&
             calls == before + 1 && !File.Exists(receipt) && File.ReadAllText(character) == spent,
-            "a January 3 noon restore cannot replay January 4 B even with newly written bytes");
+            $"{swap}: a January 3 noon restore cannot replay January 4 B even with newly written bytes");
         Capture("1", 3, 18);
         check(await reject(() => account.ImportAsync()) && calls == before + 1,
             "a replacement newer than the restore but older than B cannot lower the recovery watermark");
@@ -1946,21 +1952,23 @@ static class HellForgeTests
         check(await reject(() => account.ImportAsync()) && calls == before + 1 && File.ReadAllBytes(journal).SequenceEqual(started),
             "the original capture A stays blocked after restore");
         Capture("1", 6);
-        if (roundTrip)
-        {
-            if (recovering)
-            {
-                File.SetLastWriteTimeUtc(restore, File.GetLastWriteTimeUtc(journal));
-                File.SetLastWriteTimeUtc(seal, writeOrder.AddMinutes(2));
-                check(await reject(() => account.ImportAsync()) && calls == before + 1,
-                    "a backdated restore must be physically newer than the uncertain journal");
-                File.SetLastWriteTimeUtc(restore, writeOrder);
-            }
-            File.SetLastWriteTimeUtc(seal, writeOrder);
-            check(await reject(() => account.ImportAsync()) && calls == before + 1,
-                "a later seal timestamp alone cannot prove the file was created after the restore");
-            File.SetLastWriteTimeUtc(seal, writeOrder.AddMinutes(2));
-        }
+        File.SetLastWriteTimeUtc(restore, orderedAt);
+        File.SetLastWriteTimeUtc(seal, writeOrder.AddMinutes(2));
+        check(await reject(() => account.ImportAsync()) && calls == before + 1,
+            $"{swap} requires a restore written after the uncertain import");
+        File.SetLastWriteTimeUtc(restore, writeOrder);
+        File.SetLastWriteTimeUtc(seal, writeOrder);
+        check(await reject(() => account.ImportAsync()) && calls == before + 1,
+            $"{swap} requires a seal written after the restore");
+        File.SetLastWriteTimeUtc(seal, writeOrder.AddMinutes(2));
+        var fresh = Digest();
+        onImport = () => throw new IOException("Transient pre-commit failure during recovery");
+        check(await reject(() => account.ImportAsync()) && calls == before + 2 && File.ReadAllBytes(journal).SequenceEqual(started) &&
+            !File.Exists(receipt) && File.ReadAllText(character) == spent,
+            $"{swap} recovery rollback preserves the original ordering evidence byte for byte");
+        // Model the rollback rewrite landing later than both the restore and fresh seal.
+        File.SetLastWriteTimeUtc(journal, writeOrder.AddMinutes(3));
+        account = new HellForgeAccount(root, Backend) { UtcNow = () => now };
         onImport = () =>
         {
             if (OperatingSystem.IsWindows() && recovering)
@@ -1983,10 +1991,11 @@ static class HellForgeTests
             File.WriteAllText(character, credited);
         };
         await account.ImportAsync();
-        check(calls == before + 2 && (await account.ReadAsync()).Imported && !File.Exists(journal),
-            "a new restore and fresh same-owner capture resolve the uncertain import exactly once");
+        check(calls == before + 3 && (await account.ReadAsync()).Imported && !File.Exists(journal) &&
+            Digest() == fresh && File.GetLastWriteTimeUtc(restore) == writeOrder && File.ReadAllText(character) == credited,
+            $"{swap} immediate retry accepts the same restore and fresh seal after a later journal rewrite");
         Capture("1", 4);
-        check(await reject(() => account.ImportAsync()) && calls == before + 2,
+        check(await reject(() => account.ImportAsync()) && calls == before + 3,
             "re-presenting B after successful recovery cannot credit the character again");
     }
 
