@@ -2,7 +2,6 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace Clonedivers;
@@ -11,18 +10,27 @@ public static class LinuxSupport
 {
     public sealed record Observation(DateTimeOffset Utc, string Event, string Detail);
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    const RegexOptions FastRegex = RegexOptions.Compiled | RegexOptions.NonBacktracking;
+    static readonly Regex SensitiveLineRegex = new(
+        @"^[^\r\n]*(?:authorization|bearer[ \t]|password|access[_-]?token|refresh[_-]?token|api[_-]?key|invitation)[^\r\n]*$",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | FastRegex);
+    static readonly Regex SteamId17Regex = new(@"\b[0-9]{17}\b", FastRegex);
+    static readonly Regex HomeUserRegex = new(@"/home/[^/\s""']+", FastRegex);
+    static readonly Regex EmailRegex = new(@"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", RegexOptions.IgnoreCase | FastRegex);
+    static readonly Regex ControlCharRegex = new(@"[\p{C}-[\r\n\t]]", FastRegex);
 
     public static string Redact(string value, string? home = null)
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(home)) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
-        value = Regex.Replace(value, @"(?im)^.*(?:authorization|bearer\s|password|access[_-]?token|refresh[_-]?token|api[_-]?key|invitation).*$", "[sensitive line omitted]");
+        value = SensitiveLineRegex.Replace(value, "[sensitive line omitted]");
         value = SquadReportClient.RedactUrlQueries(value, keepOriginAndPath: true);
         value = SquadReportClient.ScrubCredentials(value);
-        value = Regex.Replace(value, @"\b\d{17}\b", "[Steam ID]");
-        value = Regex.Replace(value, @"/home/[^/\s""']+", "/home/[user]");
-        value = Regex.Replace(value, @"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[email]", RegexOptions.IgnoreCase);
-        return Regex.Replace(value, @"[\p{C}-[\r\n\t]]", "");
+        value = SteamId17Regex.Replace(value, "[Steam ID]");
+        value = HomeUserRegex.Replace(value, "/home/[user]");
+        if (value.Contains('@'))
+            value = EmailRegex.Replace(value, "[email]");
+        return ControlCharRegex.Replace(value, "");
     }
 
     internal static string Tail(string path, int limit = 256 * 1024)
@@ -105,13 +113,49 @@ public static class LinuxSupport
         { return new { Unavailable = ex.Message }; }
     }
 
-    static JsonNode? RedactJson(JsonNode? node, string? home) => node switch
+    static string RedactJsonDocument(string content, string? home)
     {
-        JsonObject obj => new JsonObject(obj.Select(p => new KeyValuePair<string, JsonNode?>(p.Key, RedactJson(p.Value, home)))),
-        JsonArray array => new JsonArray(array.Select(x => RedactJson(x, home)).ToArray()),
-        JsonValue val when val.TryGetValue<string>(out var s) => JsonValue.Create(Redact(s, home)),
-        _ => node?.DeepClone()
-    };
+        var preScrubbed = SquadReportClient.ScrubCredentials(content);
+        using var doc = JsonDocument.Parse(preScrubbed);
+        using var ms = new MemoryStream();
+        using (var jw = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+            WriteRedactedElement(jw, doc.RootElement, home);
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    static void WriteRedactedElement(Utf8JsonWriter jw, JsonElement el, string? home)
+    {
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.Object:
+                jw.WriteStartObject();
+                foreach (var prop in el.EnumerateObject())
+                {
+                    jw.WritePropertyName(Redact(prop.Name, home));
+                    if (SquadReportClient.IsSecretKeyName(prop.Name) && prop.Value.ValueKind != JsonValueKind.Null)
+                        jw.WriteStringValue("[redacted-credential]");
+                    else
+                        WriteRedactedElement(jw, prop.Value, home);
+                }
+                jw.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                jw.WriteStartArray();
+                foreach (var item in el.EnumerateArray())
+                    WriteRedactedElement(jw, item, home);
+                jw.WriteEndArray();
+                break;
+            case JsonValueKind.String:
+                jw.WriteStringValue(Redact(el.GetString()!, home));
+                break;
+            case JsonValueKind.Number when SteamId17Regex.IsMatch(el.GetRawText()):
+                jw.WriteStringValue("[Steam ID]");
+                break;
+            default:
+                el.WriteTo(jw);
+                break;
+        }
+    }
 
     public sealed record ForgeReport(string? InstallRoot, string Mode, object? ObservedState, string? Error, object? SessionMemory = null)
     {
@@ -136,7 +180,7 @@ public static class LinuxSupport
                 using var writer = new StreamWriter(zip.CreateEntry(name, CompressionLevel.Optimal).Open(), new UTF8Encoding(false));
                 if (name.EndsWith(".json", StringComparison.Ordinal))
                 {
-                    try { writer.Write(RedactJson(JsonNode.Parse(content), home)?.ToJsonString(Json)); }
+                    try { writer.Write(RedactJsonDocument(content, home)); }
                     catch (JsonException) { writer.Write("{\"Unavailable\":\"Source metadata was invalid or exceeded the excerpt limit.\"}"); }
                 }
                 else writer.Write(Redact(content, home));

@@ -256,7 +256,11 @@ public static class HellForgeAccountSync
         }
         finally
         {
-            bool retained = DisposeOrRetainProxy(process, handles, proxy) != null;
+            bool retained = DisposeOrRetainProxy(
+                process,
+                handles,
+                proxy,
+                onConfirmedExit: () => CleanAttempts(snapshots, logs, name, exitCode, keepEvidence, keepStage: false)) != null;
             CleanAttempts(snapshots, logs, name, exitCode, keepEvidence, keepStage: retained);
         }
     }
@@ -268,7 +272,8 @@ public static class HellForgeAccountSync
     }
 
     internal static Task? DisposeOrRetainProxy(Process? process, IReadOnlyList<IDisposable> handles,
-        string? proxyPath = null, Func<bool>? proxyProbe = null, Func<string?>? blockProbe = null)
+        string? proxyPath = null, Func<bool>? proxyProbe = null, Func<string?>? blockProbe = null,
+        Action? onConfirmedExit = null)
     {
         if (process == null)
         {
@@ -284,7 +289,7 @@ public static class HellForgeAccountSync
         if (proxyAlive)
         {
             proxyProbe ??= !string.IsNullOrWhiteSpace(proxyPath) ? () => IsProxyExecutableRunning(proxyPath) : null;
-            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe: null, blockProbe, proxyProbe);
+            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe: null, blockProbe, proxyProbe, onConfirmedExit);
         }
         process.Dispose();
         foreach (var handle in handles) handle.Dispose();
@@ -315,7 +320,8 @@ public static class HellForgeAccountSync
     }
 
     internal static Task RetainUntilProxyExit(Process process, int? pid, IReadOnlyList<IDisposable> handles,
-        Func<int, bool>? pidProbe = null, Func<string?>? blockProbe = null, Func<bool>? proxyProbe = null) => Task.Run(async () =>
+        Func<int, bool>? pidProbe = null, Func<string?>? blockProbe = null, Func<bool>? proxyProbe = null,
+        Action? onConfirmedExit = null) => Task.Run(async () =>
     {
         pidProbe ??= IsPidRunning;
         blockProbe ??= HellForgeAccount.CaptureBlock;
@@ -347,6 +353,11 @@ public static class HellForgeAccountSync
             {
                 foreach (var handle in handles) handle.Dispose();
                 process.Dispose();
+                if (onConfirmedExit != null)
+                {
+                    try { onConfirmedExit(); }
+                    catch { }
+                }
             }
             else
             {

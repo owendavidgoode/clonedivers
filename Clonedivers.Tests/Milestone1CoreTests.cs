@@ -1399,6 +1399,9 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubSensitiveText("https://example.org?state=76561198012345678&code=Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("https://example.org/cb?state=a)b&code=Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("https://user:pa)ss@example.org/cb?code=Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://user:pass@[::1]/cb?code=Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("https://user:Canary42@[::1]:8080/cb?token=Canary99").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("https://user:Canary42@[::1]:8080/cb?token=Canary99").Contains("Canary99") &&
               SquadReportClient.ScrubSensitiveText("(https://example.org/cb?state=a)b&code=Canary42)", 240) == "(<url-redacted>)" &&
               !SquadReportClient.ScrubSensitiveText("{\"76561198012345678\":1}", 240).Contains("76561198012345678") &&
               SquadReportClient.ScrubSensitiveText("{\"76561198012345678\":1}", 240) == "{\"<steam-id>\":1}" &&
@@ -1458,6 +1461,10 @@ internal static class Milestone1CoreTests
               SquadReportClient.ScrubCredentials("{\\\"authorization\\\":12345}") == "{\\\"authorization\\\":\\\"[redacted-credential]\\\"}" &&
               SquadReportClient.ScrubCredentials("{\\\"authorization\\\":Bearer Canary42,\\\"code\\\":401}") == "{\\\"authorization\\\":\\\"[redacted-credential]\\\",\\\"code\\\":401}" &&
               !SquadReportClient.ScrubCredentials("\"authorization\": Digest username=\"alice\", realm=\"test\", response=\"Canary42\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("Digest username*=UTF-8''alice, response=\"Canary42\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("\"authorization\": Digest username*=UTF-8''alice, response=\"Canary42\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("{\\\"authorization\\\":Digest username*=UTF-8''alice, response=\\\"Canary42\\\", \\\"code\\\":401}").Contains("Canary42") &&
+              SquadReportClient.ScrubCredentials("{\\\"authorization\\\":Digest username*=UTF-8''alice, response=\\\"Canary42\\\", \\\"code\\\":401}").Contains("\\\"code\\\":401") &&
               !SquadReportClient.ScrubCredentials("{\\\"authorization\\\":Digest username=\\\"alice\\\", qop=auth, response=\\\"Canary42\\\", \\\"code\\\":401}").Contains("Canary42") &&
               SquadReportClient.ScrubCredentials("{\\\"authorization\\\":Digest username=\\\"alice\\\", qop=auth, response=\\\"Canary42\\\", \\\"code\\\":401}").Contains("\\\"code\\\":401"),
               "redacts backslash-escaped JSON container and authorization values while preserving closing delimiters and code=401");

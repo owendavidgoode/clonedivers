@@ -11,14 +11,42 @@ internal static class LinuxBootstrapTests
         foreach (var key in new[] { "token", "ticket", "steamLoginSecure", "sessionid", "password", "secret", "api_key", "authorization" })
             check(!LinuxSupport.Redact($"\"{key}\": \"private value\"").Contains("value"), $"redacts JSON {key}");
         check(LinuxSupport.Redact(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
-        var linuxUrlOut = LinuxSupport.Redact("Redirect https://user:Canary42@example.org/cb?state=a)b&code=Secret99 ok");
+        var linuxUrlOut = LinuxSupport.Redact("Redirect https://user:Canary42@[::1]/cb?state=a)b&code=Secret99 ok");
         var swLinuxUrl = System.Diagnostics.Stopwatch.StartNew();
-        var linuxManyUrls = LinuxSupport.Redact(string.Concat(Enumerable.Repeat("https://example.org/path,", 4000)) + " https://example.org/cb?code=Canary42");
+        var linuxManyUrls = LinuxSupport.Redact(
+            string.Concat(Enumerable.Repeat("https://example.org/path,", 4000))
+            + string.Concat(Enumerable.Repeat("a.b.", 8000)) + "@ "
+            + "https://example.org/cb?code=Canary42");
         swLinuxUrl.Stop();
         check(!linuxUrlOut.Contains("Canary42") && !linuxUrlOut.Contains("Secret99") &&
               linuxUrlOut.Contains("?[query omitted]") &&
               !linuxManyUrls.Contains("Canary42") && swLinuxUrl.Elapsed.TotalMilliseconds < 200,
-              "LinuxSupport.Redact redacts URL userinfo and parenthesized URL queries in linear time");
+              "LinuxSupport.Redact redacts IPv6 URL userinfo, parenthesized URL queries, and punctuation-heavy @ text in linear time");
+
+        var reportGameDir = Path.Combine(root, "linux-report-game");
+        var reportSessionDir = Path.Combine(reportGameDir, "mods_diagnostics", "sessions", "0123456789abcdef0123456789abcdef");
+        Directory.CreateDirectory(Path.Combine(reportSessionDir, "proton"));
+        File.WriteAllText(Path.Combine(reportSessionDir, "selection.json"),
+            "{\"token\":\"Canary42\",\"nested\":{\"api_key\":12345},\"steamId\":76561198012345678,\"email\":\"alice@example.org\",\"ok\":true}");
+        File.WriteAllText(Path.Combine(reportSessionDir, "proton", "steam-553850.log"), "ok\n");
+        var exportedZip = LinuxSupport.SaveReport(
+            reportGameDir,
+            new Settings(),
+            output: Path.Combine(root, "exported-report.zip"),
+            configDirectory: Path.Combine(root, "linux-report-cfg"),
+            home: Path.Combine(root, "linux-home"));
+        using (var za = ZipFile.OpenRead(exportedZip))
+        using (var sr = new StreamReader(za.GetEntry("session/selection.json")!.Open()))
+        {
+            var exportedJson = sr.ReadToEnd();
+            using var parsedExport = System.Text.Json.JsonDocument.Parse(exportedJson);
+            check(!exportedJson.Contains("Canary42") &&
+                  !exportedJson.Contains("12345") &&
+                  !exportedJson.Contains("76561198012345678") &&
+                  !exportedJson.Contains("alice@example.org") &&
+                  parsedExport.RootElement.GetProperty("ok").GetBoolean(),
+                  "LinuxSupport.SaveReport scrubs secret JSON properties, numeric Steam IDs, and emails in exported ZIP .json entries");
+        }
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");
         var home = Path.Combine(root, "bootstrap-home");

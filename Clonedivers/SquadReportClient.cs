@@ -234,9 +234,9 @@ public sealed class SquadReportClient
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex ExactLongDigitsRegex = new(@"^-?[0-9]{40,}$", RegexOptions.Compiled, RegexTimeout);
 
-    static readonly string DigestParamPattern = $"""[A-Za-z0-9_-]+\s*=\s*(?:{QuotedAtom}|[^,\r\n\s;"\\]+)""";
+    static readonly string DigestParamPattern = $"""[A-Za-z0-9_.*-]+\s*=\s*(?:{QuotedAtom}|[^,\r\n\s;"\\]+)""";
     static readonly Regex DigestSchemeRegex = new(
-        $"""(?i)\bDigest\s+(?=[A-Za-z0-9_-]+\s*=){DigestParamPattern}(?:\s*,\s*{DigestParamPattern})*""",
+        $"""(?i)\bDigest\s+(?=[A-Za-z0-9_.*-]+\s*=){DigestParamPattern}(?:\s*,\s*{DigestParamPattern})*""",
         RegexOptions.Compiled,
         RegexTimeout);
 
@@ -252,7 +252,7 @@ public sealed class SquadReportClient
     static readonly Regex DiscordMentionRegex = new(@"(?i)@(?:everyone|here)\b", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex AccountFileRegex = new(@"(?i)(?:real-inventory\.json|progression\.json|seal\.json|account-snapshot)", RegexOptions.Compiled, RegexTimeout);
 
-    static bool IsSecretKeyName(ReadOnlySpan<char> key)
+    internal static bool IsSecretKeyName(ReadOnlySpan<char> key)
     {
         foreach (var suffix in SecretKeySuffixes)
         {
@@ -831,6 +831,7 @@ public sealed class SquadReportClient
     {
         int minEnd = urlStart + schemeLen;
         int end = minEnd;
+        bool inAuthority = true;
         int openParens = 0;
         int excessClosingParens = 0;
         int openBrackets = 0;
@@ -842,6 +843,8 @@ public sealed class SquadReportClient
             {
                 break;
             }
+            if (c is '/' or '?' or '#')
+                inAuthority = false;
             if (c == '\\')
             {
                 if (end + 1 >= text.Length || text[end + 1] is '"' or 'n' or 'r' or 't' or ' ') break;
@@ -869,8 +872,8 @@ public sealed class SquadReportClient
             }
             else if (c == '[')
             {
-                bool ipv6Host = end == minEnd;
-                bool paramSubscript = end > minEnd && (char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']');
+                bool ipv6Host = inAuthority && (end == minEnd || text[end - 1] == '@');
+                bool paramSubscript = !inAuthority && end > minEnd && (char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']');
                 if (!ipv6Host && !paramSubscript) break;
                 openBrackets++;
             }
@@ -895,7 +898,7 @@ public sealed class SquadReportClient
         {
             while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
             int nameStart = pos;
-            while (pos < text.Length && (char.IsAsciiLetterOrDigit(text[pos]) || text[pos] is '_' or '-' or '.')) pos++;
+            while (pos < text.Length && (char.IsAsciiLetterOrDigit(text[pos]) || text[pos] is '_' or '-' or '.' or '*')) pos++;
             if (pos == nameStart) break;
             while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
             if (pos >= text.Length || text[pos] != '=') break;
@@ -922,13 +925,6 @@ public sealed class SquadReportClient
             lastParamEnd = pos;
             while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
             if (pos >= text.Length || text[pos] != ',') break;
-            int next = pos + 1;
-            while (next < text.Length && char.IsWhiteSpace(text[next])) next++;
-            int nextKeyStart = next;
-            while (next < text.Length && (char.IsAsciiLetterOrDigit(text[next]) || text[next] is '_' or '-' or '.')) next++;
-            if (next == nextKeyStart) break;
-            while (next < text.Length && char.IsWhiteSpace(text[next])) next++;
-            if (next >= text.Length || text[next] != '=') break;
             pos++;
         }
         return lastParamEnd;
