@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace Clonedivers;
 
@@ -82,7 +84,8 @@ public sealed class HellForgeAccount
         [property: JsonPropertyName("importedUtc")] DateTimeOffset ImportedUtc,
         [property: JsonPropertyName("account")] string? Account = null,
         [property: JsonPropertyName("capturedUtc")] DateTimeOffset? CapturedUtc = null);
-    sealed record Pending(string Phase, Receipt Receipt, string? BeforeProfileHash, DateTimeOffset? RestoreAtStartUtc = null);
+    sealed record Pending(string Phase, Receipt Receipt, string? BeforeProfileHash, DateTimeOffset? RestoreAtStartUtc = null,
+        string? ObservedCapture = null, DateTimeOffset? ObservedCapturedUtc = null);
     sealed record VerifiedCapture(string Key, string Account, DateTimeOffset CapturedUtc);
     readonly string root, profile, snapshot;
     readonly Func<IReadOnlyList<string>, CancellationToken, Task<string>> backend;
@@ -253,22 +256,64 @@ public sealed class HellForgeAccount
         { return null; }
     }
 
-    string? CaptureKey()
+    string? CaptureKey() => CaptureKey(out _);
+
+    string? CaptureKey(out byte[]? sealBytes)
     {
+        sealBytes = null;
         var metadata = Checked(snapshot, "snapshot.json", 64 * 1024);
         var inventory = Checked(snapshot, "real-inventory.json");
         var progression = Checked(snapshot, "progression.json");
         var seal = Checked(snapshot, "seal.json", 64 * 1024);
         if (!new[] { metadata, inventory, progression, seal }.All(File.Exists)) return null;
-        using var info = JsonDocument.Parse(File.ReadAllText(metadata));
+        using var meta = File.OpenRead(metadata);
+        using var items = File.OpenRead(inventory);
+        using var progress = File.OpenRead(progression);
+        using var identity = File.OpenRead(seal);
+        return CaptureKey(meta, items, progress, identity, out sealBytes);
+    }
+
+    static string? CaptureKey(Stream metadata, Stream inventory, Stream progression, Stream seal, out byte[]? sealBytes)
+    {
+        sealBytes = null;
+        using var info = JsonDocument.Parse(metadata);
         if (!info.RootElement.TryGetProperty("progression", out var flag) || flag.ValueKind != JsonValueKind.True) return null;
         // This identifies a capture; it never substitutes for the official backend's account/PC seal verification.
-        static byte[] Digest(string path)
+        var length = seal.Length;
+        if (length > 64 * 1024) throw new InvalidDataException("Account seal is oversized.");
+        sealBytes = new byte[length];
+        seal.ReadExactly(sealBytes);
+        return CaptureKeyFromHashes(SHA256.HashData(inventory), SHA256.HashData(progression), SHA256.HashData(sealBytes));
+    }
+
+    // FileShare.Read pins names on Windows. Linux allows renaming open files, so
+    // check the kernel event queue synchronously, even when A was put back over B.
+    static class LinuxCaptureWatch
+    {
+        [DllImport("libc", SetLastError = true)]
+        static extern SafeFileHandle inotify_init1(int flags);
+        [DllImport("libc", SetLastError = true)]
+        static extern int inotify_add_watch(SafeFileHandle fd, string path, uint mask);
+        [DllImport("libc", SetLastError = true)]
+        static extern nint read(SafeFileHandle fd, [Out] byte[] buffer, nuint length);
+
+        internal static SafeFileHandle? Open(string directory)
         {
-            using var stream = File.OpenRead(path);
-            return SHA256.HashData(stream);
+            if (!OperatingSystem.IsLinux()) return null;
+            const uint modify = 0x02, move = 0xc0, createDelete = 0x300, deleteMoveSelf = 0xc00;
+            var fd = inotify_init1(0x80000 | 0x800); // O_CLOEXEC | O_NONBLOCK
+            if (!fd.IsInvalid &&
+                inotify_add_watch(fd, Path.GetDirectoryName(directory)!, deleteMoveSelf) >= 0 &&
+                inotify_add_watch(fd, directory, modify | move | createDelete | deleteMoveSelf) >= 0)
+                return fd;
+            var error = Marshal.GetLastPInvokeError();
+            fd.Dispose();
+            throw new IOException($"Cannot monitor the HD2 snapshot for changes (Linux error {error}). Import was not started.");
         }
-        return CaptureKeyFromHashes(Digest(inventory), Digest(progression), Digest(seal));
+
+        // Only EAGAIN proves the queue is empty. Fail closed on overflow or read errors.
+        internal static bool Changed(SafeFileHandle? fd) =>
+            fd != null && (read(fd, new byte[512], 512) != -1 || Marshal.GetLastPInvokeError() != 11);
     }
 
     internal static string CaptureKeyFromHashes(byte[] inventory, byte[] progression, byte[] seal)
@@ -336,6 +381,8 @@ public sealed class HellForgeAccount
         using var stream = new MemoryStream(original, writable: false);
         var pending = JsonSerializer.Deserialize<Pending>(stream, HellForgePack.Json);
         if (pending?.Receipt == null || pending.Phase is not ("started" or "committed") || pending.Receipt.CapturedUtc == DateTimeOffset.MinValue ||
+            pending.ObservedCapture != null && (pending.Phase != "started" || !FileSafety.IsSha256(pending.ObservedCapture)) ||
+            pending.ObservedCapturedUtc != null && (pending.ObservedCapture == null || pending.ObservedCapturedUtc == DateTimeOffset.MinValue) ||
             !FileSafety.IsSha256(pending.Receipt.Capture) || !FileSafety.IsSha256(pending.Receipt.Account) || pending.Receipt.ImportedUtc == default)
             throw new InvalidDataException("The pending account import record is incomplete. Review HellForge's profile backups before continuing.");
         return pending;
@@ -413,7 +460,8 @@ public sealed class HellForgeAccount
             (pending.Receipt.CapturedUtc ?? pending.Receipt.ImportedUtc) <= (receipt.CapturedUtc ?? receipt.ImportedUtc))
             throw new InvalidDataException("The committed import journal conflicts with a newer receipt. Review your profile backups.");
         if (capture.CapturedUtc <= restored || receipt != null && Superseded(receipt, capture) ||
-            pending != null && Superseded(pending.Receipt, capture))
+            pending != null && (Superseded(pending.Receipt, capture) || pending.ObservedCapture == capture.Key ||
+                capture.CapturedUtc <= pending.ObservedCapturedUtc))
         {
             const string stale = "This capture predates a restore or a newer import. Sync a fresh HD2 capture. Check your system clock if this persists.";
             if (forSync && (pending == null || RestoredSince(pending, restored)))
@@ -517,6 +565,25 @@ public sealed class HellForgeAccount
         return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
     }
 
+    // Tests can allow rename-over on Windows to exercise POSIX replacement.
+    internal FileShare ImportSnapshotShare { get; init; } = FileShare.Read;
+
+    static DateTimeOffset? ObservedTime(byte[]? seal)
+    {
+        if (seal == null) return null;
+        try
+        {
+            // Match the BOM detection used by File.ReadAllText in InspectAsync.
+            using var reader = new StreamReader(new MemoryStream(seal, writable: false));
+            using var json = JsonDocument.Parse(reader.ReadToEnd());
+            if (json.RootElement.ValueKind == JsonValueKind.Object &&
+                json.RootElement.TryGetProperty("capturedUtc", out var time) && time.ValueKind == JsonValueKind.String &&
+                time.TryGetDateTimeOffset(out var utc) && utc != default) return utc;
+        }
+        catch (JsonException) { } // A damaged seal still has a digest to quarantine.
+        return null;
+    }
+
     public async Task ImportAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -563,7 +630,7 @@ public sealed class HellForgeAccount
         var beforeHash = ProfileHash();
         var nextReceipt = new Receipt("one-way-v1", key, DateTimeOffset.UtcNow, capture.Account, capture.CapturedUtc);
         var pending = new Pending("started", nextReceipt, beforeHash, restored);
-        bool backendSucceeded = false, policyInstalled = false;
+        bool rollbackAllowed = true, policyInstalled = false;
         WriteJson(PendingName, pending);
         try
         {
@@ -571,14 +638,37 @@ public sealed class HellForgeAccount
             File.Move(temporary, settings, true);
             policyInstalled = true;
             ct.ThrowIfCancellationRequested();
-            if (CaptureKey() != key) throw new InvalidDataException("The capture changed before import. Retry after sync finishes.");
+            using var watch = LinuxCaptureWatch.Open(snapshot);
+            var directoryTime = Directory.GetLastWriteTimeUtc(snapshot);
+            bool Changed() => LinuxCaptureWatch.Changed(watch) || Directory.GetLastWriteTimeUtc(snapshot) != directoryTime;
+            FileStream Pin(string name, long limit = 64 * 1024 * 1024) =>
+                new(Checked(snapshot, name, limit), FileMode.Open, FileAccess.Read, ImportSnapshotShare);
+            using var metadata = Pin("snapshot.json", 64 * 1024);
+            using var inventory = Pin("real-inventory.json");
+            using var progression = Pin("progression.json");
+            using var seal = Pin("seal.json", 64 * 1024);
+            if (CaptureKey(metadata, inventory, progression, seal, out _) != key || Changed())
+                throw new InvalidDataException("The capture changed before import. Retry after sync finishes.");
             var template = ReadProfileTemplate();
-            await backend(["profile", "import", profile, template], ct);
-            backendSucceeded = true;
-            // A successful exit does not say which capture the backend read.
-            // Keep "started" on any mismatch or read failure, even for a no-op import.
-            if (CaptureKey() != key)
-                throw new InvalidDataException("The capture changed during import. Restore a reviewed profile backup in HellForge, then sync a fresh capture before retrying.");
+            bool succeeded = false;
+            try
+            {
+                await backend(["profile", "import", profile, template], ct);
+                succeeded = true;
+            }
+            finally
+            {
+                // Reopen the live paths, not the pinned inodes. Even an error exit
+                // is uncertain if the backend could have consumed a different seal.
+                rollbackAllowed = false;
+                var observed = CaptureKey(out var observedSeal);
+                if (observed != key || Changed())
+                {
+                    WriteJson(PendingName, pending with { ObservedCapture = observed, ObservedCapturedUtc = ObservedTime(observedSeal) });
+                    throw new InvalidDataException("The capture changed during import. Restore a reviewed profile backup in HellForge, then sync a fresh capture before retrying.");
+                }
+                rollbackAllowed = !succeeded;
+            }
             WriteJson(PendingName, pending with { Phase = "committed" });
             WriteJson(ReceiptName, nextReceipt);
             File.Delete(Checked(profile, PendingName, 64 * 1024));
@@ -586,7 +676,7 @@ public sealed class HellForgeAccount
         catch
         {
             // Do not undo policy or replay a capture after a commit succeeded, even if bookkeeping failed.
-            if (!backendSucceeded && ProfileHash() == beforeHash)
+            if (rollbackAllowed && ProfileHash() == beforeHash)
             {
                 // On first-import recovery this may be the only record of the
                 // character's owner. Replace atomically, without a delete gap.

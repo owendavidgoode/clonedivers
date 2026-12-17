@@ -1423,6 +1423,7 @@ static class HellForgeTests
         await AccountLifecycleTests(Path.Combine(area, "account-lifecycle"), check, Reject).ConfigureAwait(false);
         await ImportJournalTests(Path.Combine(area, "journal-recovery"), check, Reject, recovering: true);
         await ImportJournalTests(Path.Combine(area, "journal-no-op"), check, Reject, recovering: false);
+        await ImportJournalTests(Path.Combine(area, "journal-round-trip"), check, Reject, recovering: false, roundTrip: true);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-resync"), check, Reject);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-restore"), check, Reject, restored: true);
         await NativeAccountMigrationTests(Path.Combine(area, "native-account-migration"), check, Reject);
@@ -1759,7 +1760,8 @@ static class HellForgeTests
         }
     }
 
-    static async Task ImportJournalTests(string root, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject, bool recovering)
+    static async Task ImportJournalTests(string root, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject,
+        bool recovering, bool roundTrip = false)
     {
         var profile = Directory.CreateDirectory(Path.Combine(root, "profiles", "default")).FullName;
         var backups = Directory.CreateDirectory(Path.Combine(profile, "backups")).FullName;
@@ -1772,18 +1774,25 @@ static class HellForgeTests
         File.WriteAllText(Path.Combine(snapshot, "snapshot.json"), """{"progression":true}""");
         File.WriteAllText(Path.Combine(snapshot, "real-inventory.json"), """{"items":[]}""");
         File.WriteAllText(Path.Combine(snapshot, "progression.json"), "{}");
-        void Capture(string owner, int day) => File.WriteAllText(Path.Combine(snapshot, "seal.json"),
-            JsonSerializer.Serialize(new { steamAccount = owner, capturedUtc = new DateTimeOffset(2099, 1, day, 0, 0, 0, TimeSpan.Zero) }));
+        var seal = Path.Combine(snapshot, "seal.json");
+        void Capture(string owner, int day, int hour = 0) => File.WriteAllText(seal,
+            JsonSerializer.Serialize(new { steamAccount = owner, capturedUtc = new DateTimeOffset(2099, 1, day, hour, 0, 0, TimeSpan.Zero) }),
+            new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: recovering && day == 4));
+        string Digest() => HellForgeAccount.CaptureKeyFromHashes(
+            SHA256.HashData(File.ReadAllBytes(Path.Combine(snapshot, "real-inventory.json"))),
+            SHA256.HashData(File.ReadAllBytes(Path.Combine(snapshot, "progression.json"))), SHA256.HashData(File.ReadAllBytes(seal)));
 
         int calls = 0;
         Action onImport = () => throw new IOException("Fixture failure before commit");
-        var account = new HellForgeAccount(root, (args, _) =>
+        async Task<string> Backend(IReadOnlyList<string> args, CancellationToken ct)
         {
-            if (args[1] == "import-preview") return Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}""");
+            if (args[1] == "import-preview") return """{"categories":{"level":{"vanilla":"1,000 XP"}}}""";
+            await Task.Yield();
             calls++;
             onImport();
-            return Task.FromResult("fixture import committed");
-        });
+            return "fixture import committed";
+        }
+        var account = new HellForgeAccount(root, Backend);
         if (recovering)
         {
             Capture("1", 1);
@@ -1810,17 +1819,36 @@ static class HellForgeTests
         }
 
         Capture("1", 3); // A passes preview and the pre-dispatch digest check.
-        byte[] started = [];
+        var a = Digest();
+        string? b = null;
         var before = calls;
+        var renameAllowed = new HellForgeAccount(root, Backend) { ImportSnapshotShare = FileShare.Read | FileShare.Delete };
         onImport = () =>
         {
-            started = File.ReadAllBytes(journal);
+            var saved = Path.Combine(root, "saved-seal.json");
+            File.Move(seal, saved);
             Capture("1", 4); // B replaces A before the backend consumes it.
+            b = Digest();
             if (recovering) File.WriteAllText(character, credited);
+            if (roundTrip)
+            {
+                File.Move(saved, seal, true);
+                // Make the directory change deterministic even on coarse timestamp filesystems.
+                Directory.SetLastWriteTimeUtc(snapshot, new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            }
         };
-        check(await reject(() => account.ImportAsync()) && calls == before + 1 && !File.Exists(receipt) &&
-            File.ReadAllBytes(journal).SequenceEqual(started) && File.ReadAllText(character) == (recovering ? credited : spent),
-            $"capture swap during successful import keeps the started journal even for unchanged bytes (recovery={recovering})");
+        check(await reject(() => renameAllowed.ImportAsync()) && calls == before + 1 && !File.Exists(receipt) &&
+            b != null && b != a && Digest() == (roundTrip ? a : b) && File.ReadAllText(character) == (recovering ? credited : spent),
+            $"capture swap prevents receipt publication (recovery={recovering}, A-B-A={roundTrip})");
+        var started = File.ReadAllBytes(journal);
+        using (var json = JsonDocument.Parse(started))
+        {
+            var pending = json.RootElement;
+            check(pending.GetProperty("Phase").GetString() == "started" && pending.GetProperty("Receipt").GetProperty("capture").GetString() == a &&
+                pending.GetProperty("ObservedCapture").GetString() == Digest() &&
+                pending.GetProperty("ObservedCapturedUtc").GetDateTimeOffset().Day == (roundTrip ? 3 : 4),
+                "the uncertain journal retains A and the exact digest and time observed after backend consumption");
+        }
         File.WriteAllText(character, spent);
         using (account.Lease())
             check(await reject(() => account.RequireImportedForLaunchAsync(default)), "capture swap blocks launch until recovery");
@@ -1828,12 +1856,47 @@ static class HellForgeTests
             await reject(() => account.ImportAsync()) && calls == before + 1 && !File.Exists(receipt) &&
             File.ReadAllBytes(journal).SequenceEqual(started) && File.ReadAllText(character) == spent,
             "retries cannot publish A's receipt or replay replacement capture B over spent currencies");
-        File.WriteAllText(Path.Combine(backups, "20990105-000000-000-restore.json"), spent);
+        File.WriteAllText(Path.Combine(backups, "20990103-120000-000-restore.json"), spent);
+        if (!roundTrip)
+        {
+            check(await reject(() => account.ImportAsync()) && !(await account.ReadAsync(forSync: true)).Captured &&
+                calls == before + 1 && !File.Exists(receipt) && File.ReadAllText(character) == spent,
+                "a January 3 noon restore cannot replay the observed January 4 capture B");
+            Capture("1", 3, 18);
+            check(await reject(() => account.ImportAsync()) && calls == before + 1,
+                "a replacement newer than the restore but older than B cannot lower the recovery watermark");
+            Capture("1", 3);
+        }
+        check(await reject(() => account.ImportAsync()) && calls == before + 1 && File.ReadAllBytes(journal).SequenceEqual(started),
+            "the original capture A stays blocked after restore");
         Capture("1", 6);
-        onImport = () => File.WriteAllText(character, credited);
+        onImport = () =>
+        {
+            if (OperatingSystem.IsWindows() && recovering)
+            {
+                static bool Blocked(Action action)
+                {
+                    try { action(); return false; }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+                }
+                foreach (var name in new[] { "snapshot.json", "real-inventory.json", "progression.json", "seal.json" })
+                {
+                    var path = Path.Combine(snapshot, name);
+                    var replacement = Path.Combine(root, name);
+                    File.WriteAllText(replacement, "{}");
+                    check(File.ReadAllBytes(path).Length > 0 && Blocked(() => File.WriteAllText(path, "{}")) &&
+                        Blocked(() => File.Move(replacement, path, true)) && Blocked(() => File.Delete(path)),
+                        $"Windows import pin allows backend reads and denies overwrite, rename-over and delete for {name}");
+                }
+            }
+            File.WriteAllText(character, credited);
+        };
         await account.ImportAsync();
         check(calls == before + 2 && (await account.ReadAsync()).Imported && !File.Exists(journal),
             "a new restore and fresh same-owner capture resolve the uncertain import exactly once");
+        Capture("1", 4);
+        check(await reject(() => account.ImportAsync()) && calls == before + 2,
+            "re-presenting B after successful recovery cannot credit the character again");
     }
 
     static async Task AccountLifecycleTests(string install, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject)
