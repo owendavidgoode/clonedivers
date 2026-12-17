@@ -371,11 +371,12 @@ public sealed class SquadReportClient
         if (depth >= 4)
             return ScrubPlainGap(text, fullSensitive);
 
+        bool preserveLineBreaks = depth == 0 && jsonSpans == null;
         var trimmed = text.Trim();
         if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
         {
             var trimmedUtf8 = Encoding.UTF8.GetBytes(trimmed);
-            if (TryScrubLeadingJson(trimmedUtf8, fullSensitive, depth, out int consumed, out var fullJson) &&
+            if (TryScrubLeadingJson(trimmedUtf8, fullSensitive, depth, out int consumed, out var fullJson, preserveLineBreaks) &&
                 consumed == trimmedUtf8.Length)
             {
                 jsonSpans?.Add(new JsonSpan(0, fullJson.Length, fullJson[0]));
@@ -496,7 +497,7 @@ public sealed class SquadReportClient
         return true;
     }
 
-    static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out int consumedBytes, out string scrubbed)
+    static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out int consumedBytes, out string scrubbed, bool preserveLineBreaks = false)
     {
         scrubbed = "";
         consumedBytes = 1;
@@ -513,12 +514,14 @@ public sealed class SquadReportClient
             var sb = new StringBuilder(Math.Min(utf8.Length, 256));
             var hasItem = new List<bool>(16);
             bool afterPropName = false;
+            int prevTokenEnd = 0;
 
-            void BeforeValue()
+            void BeforeValue(bool hadNewline)
             {
                 if (!afterPropName && hasItem.Count > 0)
                 {
                     if (hasItem[^1]) sb.Append(',');
+                    if (hadNewline) sb.Append('\n');
                     hasItem[^1] = true;
                 }
                 afterPropName = false;
@@ -526,14 +529,19 @@ public sealed class SquadReportClient
 
             while (true)
             {
+                int tokenStart = (int)reader.TokenStartIndex;
+                bool hadNewline = preserveLineBreaks && hasItem.Count > 0 && tokenStart > prevTokenEnd &&
+                    utf8.Slice(prevTokenEnd, tokenStart - prevTokenEnd).IndexOf((byte)'\n') >= 0;
+
                 switch (reader.TokenType)
                 {
                     case JsonTokenType.StartObject or JsonTokenType.StartArray:
-                        BeforeValue();
+                        BeforeValue(hadNewline);
                         sb.Append(reader.TokenType == JsonTokenType.StartObject ? '{' : '[');
                         hasItem.Add(false);
                         break;
                     case JsonTokenType.EndObject or JsonTokenType.EndArray:
+                        if (hadNewline) sb.Append('\n');
                         hasItem.RemoveAt(hasItem.Count - 1);
                         sb.Append(reader.TokenType == JsonTokenType.EndObject ? '}' : ']');
                         if (hasItem.Count == 0)
@@ -547,6 +555,7 @@ public sealed class SquadReportClient
                         var propName = reader.GetString()!;
                         bool isSecretProp = IsSecretKeyName(propName);
                         if (hasItem[^1]) sb.Append(',');
+                        if (hadNewline) sb.Append('\n');
                         hasItem[^1] = true;
                         AppendJsonString(sb, ScrubStructuredOrPlain(propName, fullSensitive, depth + 1));
                         sb.Append(':');
@@ -573,11 +582,11 @@ public sealed class SquadReportClient
                         }
                         break;
                     case JsonTokenType.String:
-                        BeforeValue();
+                        BeforeValue(hadNewline);
                         AppendJsonString(sb, ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1));
                         break;
                     case JsonTokenType.Number:
-                        BeforeValue();
+                        BeforeValue(hadNewline);
                         var rawNum = Encoding.UTF8.GetString(reader.ValueSpan);
                         if (fullSensitive && ExactSteamIdRegex.IsMatch(rawNum))
                             AppendJsonString(sb, "<steam-id>");
@@ -587,18 +596,19 @@ public sealed class SquadReportClient
                             sb.Append(rawNum);
                         break;
                     case JsonTokenType.True:
-                        BeforeValue();
+                        BeforeValue(hadNewline);
                         sb.Append("true");
                         break;
                     case JsonTokenType.False:
-                        BeforeValue();
+                        BeforeValue(hadNewline);
                         sb.Append("false");
                         break;
                     case JsonTokenType.Null:
-                        BeforeValue();
+                        BeforeValue(hadNewline);
                         sb.Append("null");
                         break;
                 }
+                prevTokenEnd = (int)reader.BytesConsumed;
                 if (!reader.Read())
                 {
                     consumedBytes = utf8.Length;
@@ -1551,7 +1561,7 @@ public sealed class SquadReportClient
                 prevCharIdx = i;
             }
 
-            if (TryScrubLeadingJson(utf8.AsSpan(bytePos), fullSensitive, depth, out int consumedBytes, out var scrubbedSpan))
+            if (TryScrubLeadingJson(utf8.AsSpan(bytePos), fullSensitive, depth, out int consumedBytes, out var scrubbedSpan, preserveLineBreaks: depth == 0 && jsonSpans == null))
             {
                 int spanChars = Encoding.UTF8.GetCharCount(utf8, bytePos, consumedBytes);
                 sb ??= new StringBuilder(text.Length);

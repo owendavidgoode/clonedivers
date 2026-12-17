@@ -1667,6 +1667,27 @@ internal static class Milestone1CoreTests
                       outText.Contains("error: esc_url") &&
                       outText.Contains("crash: survived_triage_url_tail")),
                   "end-to-end CrashTriage, DiscordReportFormatter, and SquadReportClient redact quoted semicolon/comma/escaped-JSON URL queries and trailing query parameters while retaining all four diagnostic lines");
+
+            var prettyJsonLog =
+                "{\n" +
+                "  \"description\": \"" + new string('x', 300) + "\",\n" +
+                "  \"token\": \"CanaryPrettyJsonSecret\",\n" +
+                "  \"message\": \"crash: device lost\"\n" +
+                "}\n";
+            using var parsedPrettyCred = System.Text.Json.JsonDocument.Parse(SquadReportClient.ScrubCredentials(prettyJsonLog));
+            File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), prettyJsonLog);
+            var prettyTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
+            var prettyDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, prettyTriage);
+            var prettyCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
+                new SquadSessionReport("Rex", "2.5.2", 1), prettyTriage));
+            var prettyTriageJoined = string.Join("\n", prettyTriage.RelevantLogLines);
+            check(prettyTriage.Kind == CrashKind.UnexpectedCrash &&
+                  parsedPrettyCred.RootElement.GetProperty("message").GetString() == "crash: device lost" &&
+                  prettyCrash.LogTail != null &&
+                  new[] { prettyTriageJoined, prettyDiscord, prettyCrash.LogTail }.All(outText =>
+                      !outText.Contains("CanaryPrettyJsonSecret") &&
+                      outText.Contains("crash: device lost")),
+                  "pretty-printed multiline JSON preserves line boundaries so 300-char fields do not truncate subsequent crash diagnostics");
         }
         finally
         {
