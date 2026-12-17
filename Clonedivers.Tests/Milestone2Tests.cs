@@ -589,15 +589,15 @@ internal static class Milestone2Tests
             {
                 (HellForgePreset.LegoCompactLeafWriter, "0.2.12") => "0.2.13",
                 (HellForgePreset.EmpireLegoYoda, "0.3.2") => "0.3.3",
-                (HellForgePreset.EmpireTieSwitch, "0.4.6") => "0.4.7",
+                (HellForgePreset.EmpireTieSwitch, "0.4.6") => "0.4.9",
                 (HellForgePreset.CleanExit, "0.3.2") => "0.3.3",
                 (HellForgePreset.EmpireAtstWriter, "0.2.11") => "0.2.12",
                 (HellForgePreset.EmpireCameraPullback, "0.1.11") => "0.1.12",
                 (HellForgePreset.TitanfallWalkerHud, "0.1.11") => "0.1.12",
-                (HellForgePreset.StarWarsLocalization, "0.2.20") => "0.2.21",
+                (HellForgePreset.StarWarsLocalization, "0.2.20") => "0.2.22",
                 (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.15") => "1.5.2-clonedivers.16",
                 (HellForgePreset.FasterCorpseCleanup, "1.0.6-clonedivers.18") => "1.0.6-clonedivers.19",
-                (HellForgePreset.ChaosInvasions, "0.5.93") => "0.5.94",
+                (HellForgePreset.ChaosInvasions, "0.5.93") => "0.5.99",
                 (HellForgePreset.DoubledStratagems, "0.1.4") => "0.1.5",
                 ("local.heavy-seaf-presence", "1.2.0-clonedivers.39") => "1.2.0-clonedivers.40",
                 _ => art.Version

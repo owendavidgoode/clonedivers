@@ -135,9 +135,9 @@ internal static class GameplayInstallTests
                 "Empire LEGO Yoda Death declares 0.3.3, gameplay false and per-player co-op scope");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.EmpireTieSwitch.json")!)
         using (var manifest = JsonDocument.Parse(stream))
-            check(manifest.RootElement.GetProperty("id").GetString() == tieSwitch.Id && manifest.RootElement.GetProperty("version").GetString() == "0.4.7" && tieSwitch.Version == "0.4.6" &&
+            check(manifest.RootElement.GetProperty("id").GetString() == tieSwitch.Id && manifest.RootElement.GetProperty("version").GetString() == "0.4.9" && tieSwitch.Version == "0.4.6" &&
                 !manifest.RootElement.GetProperty("gameplay").GetBoolean() && manifest.RootElement.GetProperty("coop").GetString() == "per-player",
-                "Empire per-attack TIE switch declares 0.4.7, gameplay false and per-player co-op scope");
+                "Empire per-attack TIE switch declares 0.4.9, gameplay false and per-player co-op scope");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.DoubledStratagems.json")!)
         using (var manifest = JsonDocument.Parse(stream))
             check(manifest.RootElement.GetProperty("id").GetString() == doubled.Id && manifest.RootElement.GetProperty("version").GetString() == "0.1.5" && doubled.Version == "0.1.4" &&
@@ -161,9 +161,9 @@ internal static class GameplayInstallTests
             using var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.ChaosInvasions.json")!;
             using var manifest = JsonDocument.Parse(stream);
             check(manifest.RootElement.GetProperty("id").GetString() == chaos.Id &&
-                r8Chaos.Version == "0.5.93" && manifest.RootElement.GetProperty("version").GetString() == "0.5.94" &&
+                r8Chaos.Version == "0.5.93" && manifest.RootElement.GetProperty("version").GetString() == "0.5.99" &&
                 manifest.RootElement.GetProperty("gameplay").GetBoolean(),
-                "Chaos Invasions source 0.5.94 targets the r25 (0.5.93) upgrade and declares gameplay true as a host-driven optional gameplay mod");
+                "Chaos Invasions source 0.5.99 targets the r25 (0.5.93) upgrade and declares gameplay true as a host-driven optional gameplay mod");
         }
         var clone = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(JsonSerializer.Serialize(catalog, HellForgePack.Json), HellForgePack.Json)!;
         clone.Artifacts[clone.Artifacts.FindIndex(a => a.Id == yoda.Id)] = yoda with { Optional = false };
