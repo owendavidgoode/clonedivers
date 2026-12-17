@@ -779,6 +779,7 @@ public sealed class SquadReportClient
         public int NoSingleQuoteUntil0;
         public int NoSingleQuoteUntil1;
         public Dictionary<int, int>?[]? StepMemo;
+        public Dictionary<int, bool>? SiblingTails;
     }
 
     struct ContainerFrame(int state, int pos, int visitedStart)
@@ -825,22 +826,96 @@ public sealed class SquadReportClient
         word.Equals("Negotiate", StringComparison.OrdinalIgnoreCase) ||
         word.Equals("ApiKey", StringComparison.OrdinalIgnoreCase);
 
-    static bool IsSiblingFieldEnd(string text, int end, int quoteLen)
+    static int SkipFieldSeparator(string text, int pos)
     {
-        if (IsImmediateClosingBoundary(text, end, quoteLen > 1, quoteLen == 6)) return true;
-        if (text[end] is '.' or '!' or '?')
-            return end + 1 == text.Length || char.IsWhiteSpace(text[end + 1]);
-        if (!IsHorizontalWhitespace(text[end])) return false;
-        while (end < text.Length && IsHorizontalWhitespace(text[end])) end++;
-        if (IsImmediateClosingBoundary(text, end, quoteLen > 1, quoteLen == 6)) return true;
-        // Joined log messages may end this plain-text gap before the JSON object,
-        // or include the object here when it contains folded literals.
-        if (text.AsSpan(end).StartsWith("and ", StringComparison.OrdinalIgnoreCase))
+        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
+        if (pos < text.Length && text[pos] is ',' or ';')
         {
-            end += 4;
-            if (end == text.Length || text[end] is '{' or '[') return true;
+            pos++;
+            while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
         }
-        return StartsNextAssignment(text, end);
+        return pos;
+    }
+
+    static bool IsSiblingFieldEnd(string text, int end, int quoteLen, ref ContainerScanState scanState)
+    {
+        // A valid first sibling can still be followed by wrapper prose. Cache the
+        // result at each field start so later quotes don't rescan the same line.
+        List<int>? visited = null;
+        bool valid = false;
+        while (true)
+        {
+            // A colon or parenthesis can also introduce wrapper prose before its final quote.
+            if (end + 1 < text.Length && text[end] is ':' or ')' && IsHorizontalWhitespace(text[end + 1])) end++;
+            int pos = SkipFieldSeparator(text, end);
+            if (pos < text.Length && text[pos] is ',' or ';') break;
+            if (IsImmediateClosingBoundary(text, pos, quoteLen > 1, quoteLen == 6))
+            {
+                valid = true;
+                break;
+            }
+            if (text[pos] is '.' or '!' or '?')
+            {
+                valid = pos + 1 == text.Length || char.IsWhiteSpace(text[pos + 1]);
+                break;
+            }
+            if (pos == end) break;
+            // A joined JSON object may already have been split out of this gap.
+            if (text.AsSpan(pos).StartsWith("and ", StringComparison.OrdinalIgnoreCase))
+            {
+                pos += 4;
+                if (pos == text.Length || text[pos] is '{' or '[')
+                {
+                    valid = true;
+                    break;
+                }
+            }
+            if (scanState.SiblingTails?.TryGetValue(pos, out valid) == true) break;
+            if (!TryMatchQuotedKeyAssignment(text, pos, out int sep) &&
+                !TryReadUnquotedAssignmentSeparator(text, pos, out sep)) break;
+            if (text.AsSpan(pos, sep - pos).IndexOfAny('\r', '\n') >= 0) break;
+            (visited ??= new()).Add(pos);
+            int value = sep + 1;
+            while (value < text.Length && IsHorizontalWhitespace(text[value])) value++;
+            if (TryMatchQuoteToken(text, value, out quoteLen, allowSingleQuote: true))
+            {
+                end = ScanPastQuotedLiteral(text, value, quoteLen, out bool closed);
+                if (!closed) break;
+            }
+            else
+            {
+                end = value;
+                while (end < text.Length && !IsFieldSeparator(text[end]) &&
+                       text[end] is not ('\r' or '\n' or '}' or ']' or ')') &&
+                       !TryMatchQuoteToken(text, end, out _, allowSingleQuote: true)) end++;
+                if (end == value) break;
+            }
+        }
+        if (visited != null)
+        {
+            var memo = scanState.SiblingTails ??= new(visited.Count);
+            foreach (int start in visited) memo[start] = valid;
+        }
+        return valid;
+    }
+
+    static bool HasDiagnosticScalars(string text, int pos, int limit)
+    {
+        while (pos < limit)
+        {
+            if (!TryReadUnquotedAssignmentSeparator(text, pos, out int sep) || sep >= limit ||
+                StartsUnquotedSecretAssignment(text, pos)) return false;
+            int start = sep + 1;
+            while (start < limit && IsHorizontalWhitespace(text[start])) start++;
+            int end = start;
+            while (end < limit && !IsFieldSeparator(text[end])) end++;
+            var scalar = text.AsSpan(start, end - start);
+            if (scalar.IsEmpty || (scalar.ContainsAnyExceptInRange('0', '9') &&
+                !(text.AsSpan(pos, sep - pos).TrimEnd().Equals("status", StringComparison.OrdinalIgnoreCase) &&
+                  scalar.Equals("offline", StringComparison.OrdinalIgnoreCase)))) return false;
+            pos = SkipFieldSeparator(text, end);
+        }
+        return pos == limit;
     }
 
     static bool TryFindQuotedFieldValue(string text, int start, int quote, ref int quoteLen, out int key, out int value)
@@ -858,7 +933,7 @@ public sealed class SquadReportClient
         return TryMatchQuoteToken(text, value, out quoteLen, allowSingleQuote: true);
     }
 
-    static bool OpensSiblingQuotedAssignment(string text, int candidate, int next, int innerClosePos, int quoteLen)
+    static bool OpensSiblingQuotedAssignment(string text, int candidate, int next, int innerClosePos, int quoteLen, ref ContainerScanState scanState)
     {
         if (!TryMatchQuotedKeyAssignment(text, next, out int sepPos) &&
             !TryReadUnquotedAssignmentSeparator(text, next, out sepPos)) return false;
@@ -875,25 +950,37 @@ public sealed class SquadReportClient
         bool secretPrefix = key >= 0 && StartsUnquotedSecretAssignment(text, key);
         // A truncated diagnostic can still follow a complete padded credential.
         if (!closed) return !secretPrefix && laterKey > value;
-        if (!IsSiblingFieldEnd(text, end, quoteLen)) return false;
+        if (!IsSiblingFieldEnd(text, end, quoteLen, ref scanState)) return false;
         if (!secretPrefix) return true;
 
-        // A directly quoted assignment has no intervening scalar to disambiguate.
-        if (value == innerClosePos || next == innerClosePos) return end > quote + 2 * quoteLen;
-        if (laterKey <= value || StartsUnquotedSecretAssignment(text, next)) return false;
-        if (text[laterKey - 1] == ',' && text[innerClosePos - 1] == '=' &&
-            System.Buffers.Text.Base64.IsValid(text.AsSpan(laterKey, innerClosePos - laterKey)))
-            return false;
-
-        // Even after a bare auth scheme, scalar-looking text can be the secret.
-        // Preserve the known offline status alongside numeric diagnostic codes.
-        var scalar = text.AsSpan(value, laterKey - value).TrimEnd().TrimEnd(",;").TrimEnd();
-        return !scalar.IsEmpty && (!scalar.ContainsAnyExceptInRange('0', '9') ||
-            (text.AsSpan(next, sepPos - next).TrimEnd().Equals("status", StringComparison.OrdinalIgnoreCase) &&
-             scalar.Equals("offline", StringComparison.OrdinalIgnoreCase)));
+        if (text[quote + quoteLen] is ',' or ';') return false;
+        // A padded value can look like a field name. Lowercase names such as
+        // "message" are credible after a scalar unless joined to it by a comma.
+        int field = laterKey < 0 ? next : laterKey;
+        if (field < innerClosePos && text[innerClosePos - 1] == '=' &&
+            System.Buffers.Text.Base64.IsValid(text.AsSpan(field, innerClosePos - field)))
+        {
+            int before = field;
+            while (before > next && IsHorizontalWhitespace(text[before - 1])) before--;
+            if (text[before - 1] == ',' ||
+                text.AsSpan(field, innerClosePos - field - 1).ContainsAnyExceptInRange('a', 'z')) return false;
+            if (field == next)
+            {
+                // A direct lowercase sibling like url= also needs evidence that
+                // the previous token was already the value of an auth scheme.
+                int schemeEnd = key;
+                while (schemeEnd > 0 && IsHorizontalWhitespace(text[schemeEnd - 1])) schemeEnd--;
+                int start = schemeEnd;
+                while (start > 0 && (char.IsAsciiLetterOrDigit(text[start - 1]) || text[start - 1] == '_')) start--;
+                if (schemeEnd == key || text[candidate - 1] != '=' ||
+                    !IsBareAuthScheme(text.AsSpan(start, schemeEnd - start))) return false;
+            }
+        }
+        if (field == next) return end > quote + 2 * quoteLen;
+        return HasDiagnosticScalars(text, next, field);
     }
 
-    static bool IsClosingOuterQuoteBoundary(string text, int afterCloseQuote, int quoteLen, bool allowClosingRawQuote = false, bool allowClosingBsQuote = false)
+    static bool IsClosingOuterQuoteBoundary(string text, int afterCloseQuote, int quoteLen, ref ContainerScanState scanState, bool allowClosingRawQuote = false, bool allowClosingBsQuote = false)
     {
         if (IsImmediateClosingBoundary(text, afterCloseQuote, allowClosingRawQuote, allowClosingBsQuote))
             return true;
@@ -910,7 +997,7 @@ public sealed class SquadReportClient
         if (closeQuotePos > 0 && (text[closeQuotePos - 1] is '=' or ':' || IsHorizontalWhitespace(text[closeQuotePos - 1])))
         {
             int innerEnd = ScanPastQuotedLiteral(text, closeQuotePos, quoteLen, out bool innerClosed);
-            if (innerClosed && !OpensSiblingQuotedAssignment(text, closeQuotePos, next, innerEnd - quoteLen, quoteLen))
+            if (innerClosed && !OpensSiblingQuotedAssignment(text, closeQuotePos, next, innerEnd - quoteLen, quoteLen, ref scanState))
                 return false;
         }
         return true;
@@ -966,7 +1053,7 @@ public sealed class SquadReportClient
             if (c == '\'' && i > singleQuoteCloseIdx && IsOpeningOuterQuotePosition(text, i))
             {
                 int qEnd = ScanPastQuotedLiteral(text, i, 1, out bool qClosed);
-                if (qClosed && IsClosingOuterQuoteBoundary(text, qEnd, 1, allowClosingRawQuote: true))
+                if (qClosed && IsClosingOuterQuoteBoundary(text, qEnd, 1, ref scanState, allowClosingRawQuote: true))
                     singleQuoteCloseIdx = qEnd - 1;
                 continue;
             }
@@ -977,7 +1064,7 @@ public sealed class SquadReportClient
                     int qEnd = ScanPastQuotedLiteral(text, i, 1, out bool qClosed);
                     if (!qClosed)
                         rawUnclosedFrom = i;
-                    else if (IsClosingOuterQuoteBoundary(text, qEnd, 1))
+                    else if (IsClosingOuterQuoteBoundary(text, qEnd, 1, ref scanState))
                         rawQuoteCloseIdx = qEnd - 1;
                 }
                 continue;
@@ -1010,7 +1097,7 @@ public sealed class SquadReportClient
                             int eqEnd = ScanPastQuotedLiteral(text, escStart, 2, out bool eqClosed);
                             if (!eqClosed)
                                 bsUnclosedFrom = escStart;
-                            else if (IsClosingOuterQuoteBoundary(text, eqEnd, 2, allowClosingRawQuote: true))
+                            else if (IsClosingOuterQuoteBoundary(text, eqEnd, 2, ref scanState, allowClosingRawQuote: true))
                                 bsQuoteCloseIdx = eqEnd - 2;
                         }
                     }
@@ -1030,7 +1117,7 @@ public sealed class SquadReportClient
                         int uqEnd = ScanPastQuotedLiteral(text, uStart, 6, out bool uqClosed);
                         if (!uqClosed)
                             u0022UnclosedFrom = uStart;
-                        else if (IsClosingOuterQuoteBoundary(text, uqEnd, 6, allowClosingRawQuote: true, allowClosingBsQuote: true))
+                        else if (IsClosingOuterQuoteBoundary(text, uqEnd, 6, ref scanState, allowClosingRawQuote: true, allowClosingBsQuote: true))
                             u0022QuoteCloseIdx = uqEnd - 6;
                     }
                     i = uStart + 5;
@@ -2250,8 +2337,9 @@ public sealed class SquadReportClient
                 TryFindQuotedFieldValue(text, valStart + vqLen, end - vqLen, ref vqLen, out _, out int nestedQuote))
             {
                 int nestedEnd = ScanPastQuotedLiteral(text, nestedQuote, vqLen, out bool nestedClosed, stopAtDouble);
-                if (nestedClosed && nestedEnd < text.Length && IsHorizontalWhitespace(text[nestedEnd]) &&
-                    !IsSiblingFieldEnd(text, nestedEnd, vqLen) &&
+                if (nestedClosed && nestedEnd < text.Length &&
+                    !IsSiblingFieldEnd(text, nestedEnd, vqLen, ref scanState) &&
+                    !TryMatchQuotedKeyAssignment(text, nestedEnd - vqLen, out _) &&
                     FindPrecedingField(text, nestedQuote + vqLen, nestedEnd - vqLen, requireSeparator: false) < 0)
                     return nestedEnd;
             }

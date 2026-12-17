@@ -1275,6 +1275,12 @@ internal static class Milestone1CoreTests
         double large = MeasurePaddedAuth(4000);
         check(double.IsFinite(small) && large < 50 && large <= small * 7 + 2,
             $"padded authorization tokens redact exactly and scale linearly (1000 in {small:F2} ms, 4000 in {large:F2} ms)");
+        string siblings = string.Concat(Enumerable.Repeat("msg=\"foo ticket=\" status=401 retry=0 detail=\"offline\" ", 4000));
+        var siblingTimer = System.Diagnostics.Stopwatch.StartNew();
+        string siblingOutput = SquadReportClient.ScrubCredentials(siblings);
+        siblingTimer.Stop();
+        check(siblingOutput == siblings && siblingTimer.Elapsed.TotalMilliseconds < 500,
+            $"long sibling chains preserve 4000 quoted messages without repeated suffix scans ({siblingTimer.Elapsed.TotalMilliseconds:F2} ms)");
 
         const string url = "https://example.org/cb?";
         const string omitted = url + "[query omitted]";
@@ -1318,6 +1324,43 @@ internal static class Milestone1CoreTests
                     $"msg={q}foo [redacted-credential]{suffix}{q} status=401");
             Expect($"msg={q}foo ticket={q} status=401,YWI={q}{q} status=401",
                 $"msg={q}foo [redacted-credential]{q} status=401");
+            foreach (string prefix in new[] { "", "status=401 ", "status=401, ", "status=401,\t" })
+            {
+                foreach (string token in new[] { "YWI=", "dG9rZW4=", "abc1234=" })
+                    Expect($"msg={q}foo ticket={q} {prefix}{token}{q} failed{q} status=401",
+                        $"msg={q}foo [redacted-credential] failed{q} status=401");
+                Expect($"msg={q}error Negotiate ticket={q} {prefix}YWI={q}, failed{q} status=401",
+                    $"msg={q}error Negotiate [redacted-credential], failed{q} status=401");
+            }
+            foreach (string suffix in new[] { ", failed", "; failed", ": failed", ") failed", " retry=0, failed", ", retry=0; code=3 failed" })
+                Expect($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}{suffix}{q} status=401",
+                    $"msg={q}foo [redacted-credential]{suffix}{q} status=401");
+            foreach (string prefix in new[] { "status=401, YWI=", "status=401 YWI=", "YWI=", "status=401 detail=" })
+                Expect($"msg={q}foo ticket={q} {prefix}{q}, failed{q} status=401",
+                    $"msg={q}foo [redacted-credential], failed{q} status=401");
+            foreach (string fields in new[] { "status=401 retry=0 ", "status=401, retry=0, ", "status=offline;retry=0; attempt=2 ", "status=401 retry=0 attempt=2 " })
+            {
+                string message = $"msg={q}foo ticket={q} {fields}detail={q}offline{q}";
+                Expect(message, message);
+                string chain = message + $", retry=0; {q}reason{q}={q}no network{q} code=401";
+                Expect(chain, chain);
+            }
+            foreach (string name in new[] { "details", "message", "service", "err", "url" })
+            {
+                string message = $"msg={q}foo ticket={q} status=401 {name}={q}offline{q}";
+                Expect(message, message);
+            }
+            Expect($"msg={q}foo ticket={q} status=401 retry=SampleVal detail={q} failed{q} status=401",
+                $"msg={q}foo [redacted-credential] failed{q} status=401");
+            Expect($"msg={q}foo ticket={q} status=401 password=123 detail={q} failed{q} status=401",
+                $"msg={q}foo [redacted-credential] failed{q} status=401");
+            Expect($"msg={q}foo ticket={q} status=401, url={q} failed{q} status=401",
+                $"msg={q}foo [redacted-credential] failed{q} status=401");
+            Expect($"msg={q}error Negotiate token={q} url={q}offline{q}",
+                $"msg={q}error Negotiate [redacted]{q} url={q}offline{q}");
+            Expect($"msg={q}foo ticket={q} status=401 detail={q}offline{q}; retry=0\r\nfailed{q}",
+                $"msg={q}foo ticket={q} status=401 detail={q}offline{q}; retry=0 failed{q}",
+                $"msg={q}foo ticket={q} status=401 detail={q}offline{q}; retry=0\r\nfailed{q}");
             Expect($"msg={q}foo ticket={q} status=SampleVal {q}{q} status=401",
                 $"msg={q}foo [redacted-credential]{q} status=401");
             Expect($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q} failed{q} status=401",

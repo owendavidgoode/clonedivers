@@ -70,6 +70,26 @@ internal static class LinuxBootstrapTests
                   LinuxSupport.Redact($"msg={q}foo ticket={q} status=SampleVal {q}{q} status=401") == "[sensitive line omitted]" &&
                   LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q} failed{q}") == "[sensitive line omitted]",
                   $"Linux support rejects ambiguous {q} padding, stray quotes and trailing prose");
+            foreach (string prefix in new[] { "", "status=401 ", "status=401, ", "status=401,\t" })
+                check(LinuxSupport.Redact($"msg={q}foo ticket={q} {prefix}YWI={q}, failed{q} status=401") == "[sensitive line omitted]" &&
+                      LinuxSupport.Redact($"msg={q}foo ticket={q} {prefix}dG9rZW4={q} failed{q} status=401") == "[sensitive line omitted]" &&
+                      LinuxSupport.Redact($"msg={q}error Negotiate ticket={q} {prefix}YWI={q}, failed{q} status=401") == "[sensitive line omitted]",
+                      $"Linux support protects padded values after '{prefix}' in {q} tickets");
+            check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=401, url={q} failed{q} status=401") == "[sensitive line omitted]" &&
+                  LinuxSupport.Redact($"msg={q}error Negotiate token={q} url={q}offline{q}") ==
+                      $"msg={q}error Negotiate [redacted]{q} url={q}offline{q}",
+                  $"Linux support distinguishes comma-separated padding from a direct {q} auth diagnostic");
+            foreach (string suffix in new[] { ", failed", "; failed", ": failed", ") failed", " retry=0, failed", ", retry=0; code=3 failed" })
+                check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}{suffix}{q} status=401\nok=1") ==
+                          "[sensitive line omitted]\nok=1",
+                      $"Linux support rejects a false {q} diagnostic before {suffix}");
+            foreach (string fields in new[] { "status=401 retry=0 ", "status=401, retry=0, ", "status=offline;retry=0; attempt=2 ", "status=401 retry=0 attempt=2 " })
+            {
+                string message = $"msg={q}foo ticket={q} {fields}detail={q}offline{q}";
+                string chain = message + $", retry=0; {q}reason{q}={q}no network{q} code=401";
+                check(LinuxSupport.Redact(message) == message && LinuxSupport.Redact(chain) == chain,
+                      $"Linux support preserves multiple {q} diagnostic fields after {fields}");
+            }
             foreach (string fields in new[] { $"{q} status=401 detail={q} offline{q}", $"{q} status=401 {q}detail{q}={q}offline{q} retry=0" })
                 check(LinuxSupport.Redact($"msg={q}foo ticket=" + fields) == $"msg={q}foo ticket=" + fields &&
                       LinuxSupport.Redact($"msg={q}error Negotiate token=" + fields) == $"msg={q}error Negotiate [redacted]" + fields,
