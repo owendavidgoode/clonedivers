@@ -758,7 +758,7 @@ public sealed class SquadReportClient
         }
     }
 
-    static int SkipBracketSubscripts(string text, int pos)
+    static bool TryFindAssignmentSeparator(string text, int pos, out int sep, out int afterSubscripts)
     {
         while (pos < text.Length && text[pos] == '[')
         {
@@ -771,7 +771,10 @@ public sealed class SquadReportClient
             if (close >= text.Length || text[close] != ']') break;
             pos = close + 1;
         }
-        return pos;
+        afterSubscripts = pos;
+        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
+        sep = pos;
+        return pos < text.Length && text[pos] is ':' or '=';
     }
 
     struct ContainerScanState
@@ -800,9 +803,7 @@ public sealed class SquadReportClient
         // Reject padding before an authorization value scan can consume the rest of the line.
         if (afterAuthScheme && IsAuthPadding(text, keyEnd, stopAtRawQuote, stopAtBsQuote, stopAtU0022Quote, singleQuoted))
             return false;
-        int sep = SkipBracketSubscripts(text, keyEnd);
-        while (sep < text.Length && IsHorizontalWhitespace(text[sep])) sep++;
-        if (sep >= text.Length || text[sep] is not (':' or '=')) return false;
+        if (!TryFindAssignmentSeparator(text, keyEnd, out int sep, out _)) return false;
         int valStart = SkipFoldedWhitespace(text, sep + 1);
         if (singleQuoted && valStart < text.Length && text[valStart] == '\'') return false;
         valEnd = ScanPastPlainSecretValue(text, keySpan, valStart, ref scanState, keyQuoteLen: 0, stopAtRawQuote, stopAtBsQuote, stopAtU0022Quote, singleQuoted);
@@ -845,6 +846,15 @@ public sealed class SquadReportClient
                StartsUnquotedSecretAssignment(text, field) || IsKnownPaddedFieldName(token[..^1]);
     }
 
+    static bool TrySkipAnd(string text, ref int pos)
+    {
+        if (!text.AsSpan(pos).StartsWith("and", StringComparison.OrdinalIgnoreCase) ||
+            (pos + 3 < text.Length && !IsHorizontalWhitespace(text[pos + 3]))) return false;
+        pos += 3;
+        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
+        return true;
+    }
+
     static bool IsProseQuote(string text, int pos, int start, bool wrapperSingle)
     {
         if (text[pos] != '\'') return TryMatchQuoteToken(text, pos, out _);
@@ -860,8 +870,34 @@ public sealed class SquadReportClient
         int word = pos + 2;
         while (word < text.Length && IsHorizontalWhitespace(text[word])) word++;
         if (word == text.Length || !char.IsAsciiLetter(text[word]) || StartsNextAssignment(text, word)) return true;
-        return text.AsSpan(word).StartsWith("and ", StringComparison.OrdinalIgnoreCase) &&
-               (word + 4 == text.Length || text[word + 4] is '{' or '[');
+        // A field prefix is enough here, even when a spaced value such as
+        // "status= 401" would be ambiguous to the full assignment parser.
+        int afterWord = word + 1;
+        while (afterWord < text.Length && (char.IsAsciiLetterOrDigit(text[afterWord]) || text[afterWord] is '_' or '-' or '.')) afterWord++;
+        while (afterWord < text.Length && IsHorizontalWhitespace(text[afterWord])) afterWord++;
+        if (afterWord < text.Length && text[afterWord] is '=' or ':' or '[') return true;
+        return TrySkipAnd(text, ref word) && (word == text.Length || text[word] is '{' or '[');
+    }
+
+    static int ScanDiagnosticProse(string text, int start, bool wrapperSingle)
+    {
+        Stack<char>? closers = null;
+        int pos = start;
+        for (; pos < text.Length && text[pos] is not ('\r' or '\n'); pos++)
+        {
+            char c = text[pos];
+            // A message quote still closes the wrapper inside a diagnostic note.
+            if (IsProseQuote(text, pos, start, wrapperSingle)) break;
+            if (c is '(' or '[' or '{')
+                (closers ??= new()).Push(c == '(' ? ')' : c == '[' ? ']' : '}');
+            else if (c is ')' or ']' or '}')
+            {
+                if (closers is not { Count: > 0 } || closers.Pop() != c) break;
+            }
+            else if (closers is not { Count: > 0 } &&
+                     (c == ';' || (c == ',' && StartsNextAssignment(text, pos + 1)))) break;
+        }
+        return pos;
     }
 
     static int SkipFieldSeparator(string text, int pos, out char separator)
@@ -889,10 +925,18 @@ public sealed class SquadReportClient
         int nextQuote = -1;
         while (true)
         {
-            // A colon or parenthesis can also introduce wrapper prose before its final quote.
-            if (end + 1 < text.Length && text[end] is ':' or ')' && IsHorizontalWhitespace(text[end + 1])) end++;
-            int pos = SkipFieldSeparator(text, end, out char separator);
-            if (separator == ';') inColonProse = false;
+            if (end + 1 < text.Length && text[end] == ':' && IsHorizontalWhitespace(text[end + 1])) end++;
+            // Validate the boundary after any outer containers. A same-level
+            // quote immediately after a closer is still part of the message.
+            int pos;
+            char separator;
+            while (true)
+            {
+                pos = SkipFieldSeparator(text, end, out separator);
+                if (separator == ';') inColonProse = false;
+                if (pos == text.Length || text[pos] is not (')' or ']' or '}')) break;
+                end = pos + 1;
+            }
             if (pos < text.Length && text[pos] is ',' or ';') break;
             if (IsImmediateClosingBoundary(text, pos, wrapperQuoteLen > 1, wrapperQuoteLen == 6))
             {
@@ -917,14 +961,10 @@ public sealed class SquadReportClient
             }
             if (pos == end) break;
             // A joined JSON object may already have been split out of this gap.
-            if (text.AsSpan(pos).StartsWith("and ", StringComparison.OrdinalIgnoreCase))
+            if (TrySkipAnd(text, ref pos) && (pos == text.Length || text[pos] is '{' or '['))
             {
-                pos += 4;
-                if (pos == text.Length || text[pos] is '{' or '[')
-                {
-                    valid = true;
-                    break;
-                }
+                valid = true;
+                break;
             }
             // A field inside a colon clause may be followed by more prose.
             // Use negative keys for that context, separate from ordinary fields.
@@ -954,17 +994,13 @@ public sealed class SquadReportClient
                 value = pos;
                 prose = true;
             }
-            end = value;
-            while (end < text.Length && text[end] is not ('\r' or '\n' or '}' or ']' or ')' or ';'))
+            if (prose)
+                end = ScanDiagnosticProse(text, value, wrapperSingle);
+            else
             {
-                if (prose)
-                {
-                    if (IsProseQuote(text, end, value, wrapperSingle) ||
-                        (text[end] == ',' && StartsNextAssignment(text, end + 1))) break;
-                }
-                else if (IsFieldSeparator(text[end]) || TryMatchQuoteToken(text, end, out _, allowSingleQuote: true))
-                    break;
-                end++;
+                end = value;
+                while (end < text.Length && text[end] is not ('\r' or '\n' or '}' or ']' or ')') &&
+                       !IsFieldSeparator(text[end]) && !TryMatchQuoteToken(text, end, out _, allowSingleQuote: true)) end++;
             }
             if (end == value) break;
         }
@@ -1978,10 +2014,7 @@ public sealed class SquadReportClient
         while (pos < text.Length && (char.IsAsciiLetterOrDigit(text[pos]) || text[pos] is '_' or '-' or '.')) pos++;
         if (pos == idStart) return false;
         var keySpan = text.AsSpan(idStart, pos - idStart);
-        int afterSubscripts = SkipBracketSubscripts(text, pos);
-        pos = afterSubscripts;
-        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
-        if (pos >= text.Length || text[pos] is not (':' or '=')) return false;
+        if (!TryFindAssignmentSeparator(text, pos, out pos, out int afterSubscripts)) return false;
         if (text[pos] == '=' && pos == afterSubscripts && !IsSecretKeyName(keySpan))
         {
             if (pos + 1 < text.Length && text[pos + 1] == '=')
@@ -2344,9 +2377,7 @@ public sealed class SquadReportClient
         while (idEnd < text.Length && (char.IsAsciiLetterOrDigit(text[idEnd]) || text[idEnd] is '_' or '-' or '.')) idEnd++;
         if (idEnd == pos || !IsSecretKeyName(text.AsSpan(pos, idEnd - pos)))
             return false;
-        int sep = SkipBracketSubscripts(text, idEnd);
-        while (sep < text.Length && IsHorizontalWhitespace(text[sep])) sep++;
-        return sep < text.Length && text[sep] is ':' or '=';
+        return TryFindAssignmentSeparator(text, idEnd, out _, out _);
     }
 
     static bool TryFindQuotedValueStart(string text, int pos, out int valStart)
@@ -2615,6 +2646,11 @@ public sealed class SquadReportClient
                 if (TryMatchPlainSecretAssignment(text, i, ref scanState, out int keyEnd, out int valEnd) ||
                     TryMatchBareAuthScheme(text, i, keyEnd, ref scanState, out _, out _, out valEnd))
                     i = valEnd - 1;
+                // A subscript in status[0]= 401 belongs to the field. Splitting
+                // [0] out as JSON hides the assignment from the quote scanner.
+                else if (keyEnd < text.Length && text[keyEnd] == '[' &&
+                         TryFindAssignmentSeparator(text, keyEnd, out _, out int afterSubscripts))
+                    i = afterSubscripts - 1;
                 else
                     i = keyEnd - 1;
                 continue;

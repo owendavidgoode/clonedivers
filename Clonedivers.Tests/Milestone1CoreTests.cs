@@ -1331,6 +1331,17 @@ internal static class Milestone1CoreTests
             redacted + " crash: retained " + redacted + "]", omitted + " crash: retained " + next + "[query omitted]]");
         Expect(url + "ids=[private " + next + "code=Canary]",
             redacted + " " + redacted + "]", omitted + " " + next + "[query omitted]]");
+        static string JsonField(string name, string value) =>
+            "{\"" + name + "\":\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\t", "\\t") + "\"}";
+        static string Log(string value) => JsonField("log", value);
+        static string Outer(string value) => JsonField("outer", value);
+        void ExpectLog(string input, string expected)
+        {
+            Expect(input, expected.Replace('\t', ' '), expected);
+            Expect(Log(input), Log(expected));
+            Expect(Outer(Log(input)), Outer(Log(expected)));
+        }
+
         foreach (var (tail, secret) in new[]
         {
             (", crash: disk full, code=12, retry failed", false),
@@ -1340,8 +1351,6 @@ internal static class Milestone1CoreTests
         })
         {
             string message = "msg=\"foo ticket=\" status=401 detail=\"" + (secret ? " SampleVal" : "offline") + "\"" + tail;
-            static string Log(string value) => "{\"log\":\"" + value.Replace("\"", "\\\"") + "\"}";
-            static string Outer(string value) => "{\"outer\":\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}";
             string json = Log(message);
             string nested = Outer(json.Replace("\\\"", "\\u0022"));
             // Partial records exercise the escaped wrappers before JSON decoding.
@@ -1384,6 +1393,39 @@ internal static class Milestone1CoreTests
             string ticketMessage = $"msg={q}foo ticket={q} status=401 detail={q}offline{q}";
             string hidden = $"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}";
             string scrubbed = $"msg={q}foo [redacted-credential]";
+            const string retry = ", crash: disk full, code=12, retry failed";
+            foreach (string note in new[] { "(offline)", "[offline]", "{offline}", "([offline] {retry})" })
+            {
+                string withNote = ticketMessage + retry + " " + note + " again";
+                ExpectLog(withNote, withNote);
+                string tail = $"{retry} {note}{q} status=401";
+                ExpectLog(hidden + tail, scrubbed + tail);
+            }
+            foreach (string close in new[] { ")", "]", "}", "])}" })
+            {
+                foreach (string ending in new[] { close, retry + close, retry + close + " failed" })
+                {
+                    string tail = $"{ending}{q} status=401";
+                    ExpectLog(hidden + tail, scrubbed + tail);
+                }
+            }
+            foreach (string suffix in new[]
+            {
+                "status= 401", "status = 401", "status: 401", "status : 401", "status[0]= 401", "status[0][1] = 401",
+                "'status'= 401", "and  {\"k\":1}", "and   [1,2]", "and\t {\"k\":1}"
+            })
+            {
+                string tail = $". requests{q} {suffix}";
+                ExpectLog(hidden + tail, scrubbed + tail);
+                string clauseTail = $"{retry} requests{q} {suffix}";
+                ExpectLog(hidden + clauseTail, scrubbed + clauseTail);
+            }
+            string joined = ticketMessage + " and  {\"k\":1}";
+            ExpectLog(joined, joined);
+            string unfinished = $"{retry} (failed{q} status=401";
+            ExpectLog(hidden + unfinished, scrubbed + unfinished);
+            string wrapped = "(" + ticketMessage + ") status=401";
+            ExpectLog(wrapped, wrapped);
             if (q.Length > 1)
             {
                 string outer = q.Length == 6 ? "\\\"" : "\"";

@@ -47,6 +47,17 @@ internal static class LinuxBootstrapTests
             check(LinuxSupport.Redact(callback + "name='SampleVal msg=''" + suffix) == omitted + " msg=''" + suffix &&
                   LinuxSupport.Redact(callback + "name='SampleVal still private'" + suffix) == omitted + suffix,
                   $"Linux support distinguishes empty diagnostic fields from quoted query values before {suffix}");
+        static string JsonField(string name, string value) =>
+            "{\"" + name + "\":\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\t", "\\t") + "\"}";
+        static string Log(string value) => JsonField("log", value);
+        static string Outer(string value) => JsonField("outer", value);
+        void ExpectLog(string input, bool secret)
+        {
+            foreach (string record in new[] { input, Log(input), Outer(Log(input)) })
+                check(LinuxSupport.Redact(record) == (secret ? "[sensitive line omitted]" : record),
+                    $"Linux support checks wrapper close in {record}");
+        }
+
         foreach (var (tail, secret) in new[]
         {
             (", crash: disk full, code=12, retry failed", false),
@@ -56,8 +67,6 @@ internal static class LinuxBootstrapTests
         })
         {
             string message = "msg=\"foo ticket=\" status=401 detail=\"" + (secret ? " SampleVal" : "offline") + "\"" + tail;
-            static string Log(string value) => "{\"log\":\"" + value.Replace("\"", "\\\"") + "\"}";
-            static string Outer(string value) => "{\"outer\":\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}";
             string json = Log(message);
             string nested = Outer(json.Replace("\\\"", "\\u0022"));
             // Partial records exercise the escaped wrappers before JSON decoding.
@@ -94,6 +103,39 @@ internal static class LinuxBootstrapTests
                   $"Linux support rejects ambiguous {q} padding, stray quotes and trailing prose");
             string ticketMessage = $"msg={q}foo ticket={q} status=401 detail={q}offline{q}";
             string hidden = $"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}";
+            const string retry = ", crash: disk full, code=12, retry failed";
+            foreach (string note in new[] { "(offline)", "[offline]", "{offline}", "([offline] {retry})" })
+            {
+                string withNote = ticketMessage + retry + " " + note + " again";
+                ExpectLog(withNote, false);
+                string tail = $"{retry} {note}{q} status=401";
+                ExpectLog(hidden + tail, true);
+            }
+            foreach (string close in new[] { ")", "]", "}", "])}" })
+            {
+                foreach (string ending in new[] { close, retry + close, retry + close + " failed" })
+                {
+                    string tail = $"{ending}{q} status=401";
+                    ExpectLog(hidden + tail, true);
+                }
+            }
+            foreach (string suffix in new[]
+            {
+                "status= 401", "status = 401", "status: 401", "status : 401", "status[0]= 401", "status[0][1] = 401",
+                "'status'= 401", "and  {\"k\":1}", "and   [1,2]", "and\t {\"k\":1}"
+            })
+            {
+                string tail = $". requests{q} {suffix}";
+                ExpectLog(hidden + tail, true);
+                string clauseTail = $"{retry} requests{q} {suffix}";
+                ExpectLog(hidden + clauseTail, true);
+            }
+            string joined = ticketMessage + " and  {\"k\":1}";
+            ExpectLog(joined, false);
+            string unfinished = $"{retry} (failed{q} status=401";
+            ExpectLog(hidden + unfinished, true);
+            string wrapped = "(" + ticketMessage + ") status=401";
+            ExpectLog(wrapped, false);
             if (q.Length > 1)
             {
                 string outer = q.Length == 6 ? "\\\"" : "\"";
