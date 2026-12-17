@@ -1449,8 +1449,12 @@ internal static class Milestone1CoreTests
               SquadReportClient.ScrubSensitiveText("[\"long\"]", 1) == "",
               "ScrubSensitiveText returns empty string for maxLength=1 on top-level JSON");
         check(!SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("12345") &&
-              SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("\\\"code\\\":401"),
-              "redacts backslash-escaped JSON container values while preserving code=401");
+              SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("\\\"code\\\":401") &&
+              !SquadReportClient.ScrubCredentials("{\\\"authorization\\\":12345,\\\"code\\\":401}").Contains("12345") &&
+              SquadReportClient.ScrubCredentials("{\\\"authorization\\\":12345,\\\"code\\\":401}") == "{\\\"authorization\\\":\\\"[redacted-credential]\\\",\\\"code\\\":401}" &&
+              SquadReportClient.ScrubCredentials("{\\\"authorization\\\":12345}") == "{\\\"authorization\\\":\\\"[redacted-credential]\\\"}" &&
+              SquadReportClient.ScrubCredentials("{\\\"authorization\\\":Bearer Canary42,\\\"code\\\":401}") == "{\\\"authorization\\\":\\\"[redacted-credential]\\\",\\\"code\\\":401}",
+              "redacts backslash-escaped JSON container and authorization values while preserving closing delimiters and code=401");
         check(!SquadReportClient.ScrubSensitiveText("{\\u0022token\\u0022:{\\u0022nested\\u0022:\\u0022Canary42\\u0022},\\u0022code\\u0022:401}", 1000).Contains("Canary42"),
               "redacts \\u0022-escaped JSON container values");
         check(ValidJsonWithout("{\"token\":\"Canary1\",\"token\":[\"Canary2\"],\"dup\":1,\"dup\":2,\"code\":401}", 401, "Canary1", "Canary2"),
@@ -1533,7 +1537,9 @@ internal static class Milestone1CoreTests
             + string.Concat(Enumerable.Repeat("token[", unit))
             + string.Concat(Enumerable.Repeat("https://", unit))
             + string.Concat(Enumerable.Repeat("{\\\"x\\\":[", unit / 2))
-            + " password=['" + string.Concat(Enumerable.Repeat("\\'", unit))
+            + string.Concat(Enumerable.Repeat("token=[\\'a], ", unit / 2))
+            + string.Concat(Enumerable.Repeat("\\\"token\\\":[\\'a], ", unit / 2)) + "\""
+            + " password=[\\'" + string.Concat(Enumerable.Repeat("\\'", unit))
             + " password=Canary42";
         _ = SquadReportClient.ScrubSensitiveText(BuildAdversarialPayload(64), 10000);
         var swSmall = System.Diagnostics.Stopwatch.StartNew();

@@ -172,8 +172,13 @@ MOD_TEST = {
 }
 MOD_EXTRA_TESTS = {
     "chaos-invasions": [
+        "forge-mods/chaos-invasions/tests/d12_capacity38_test.inc",
         "forge-mods/chaos-invasions/tests/diegetic_spawns53_test.c",
+        "forge-mods/chaos-invasions/tests/factory_mode_test.inc",
+        "forge-mods/chaos-invasions/tests/lifecycle35_test.inc",
         "forge-mods/chaos-invasions/tests/menu_test.py",
+        "forge-mods/chaos-invasions/tests/owned_alias_test.inc",
+        "forge-mods/chaos-invasions/tests/physical_sources.inc",
         "forge-mods/chaos-invasions/tests/population_d10_d12_scale.c",
         "forge-mods/chaos-invasions/tests/population_factory_test.c",
         "forge-mods/chaos-invasions/tests/population_queue_test.c",
@@ -345,6 +350,7 @@ def describe(path: str) -> tuple[str, list[str]]:
             "Clonedivers/HellForgeRecovery.cs": ["Clonedivers.Tests/ModeRollbackTests.cs"],
             "Clonedivers/HellForgeModels.cs": ["Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
             "Clonedivers/DiscordRpcClient.cs": ["Clonedivers.Tests/AccessibilityIntegrationTests.cs",
+                                                "Clonedivers.Tests/Milestone1CoreTests.cs",
                                                 "Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
             "Clonedivers/DiscordReportFormatter.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
                                                       "Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs"],

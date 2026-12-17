@@ -389,12 +389,9 @@ public static class HellForgeAccountSync
                 int retained = 0;
                 foreach (var dir in attempts)
                 {
-                    if (dir.Name == name)
-                    {
-                        if (liveProxyCurrent) { retained++; continue; }
-                        if (retainCurrent && dir.LastWriteTimeUtc >= cutoff && retained < 3) { retained++; continue; }
-                    }
-                    else if (dir.LastWriteTimeUtc >= cutoff && retained < 3)
+                    bool isCurrent = dir.Name == name;
+                    if (isCurrent && liveProxyCurrent) { retained++; continue; }
+                    if ((!isCurrent || retainCurrent) && dir.LastWriteTimeUtc >= cutoff && retained < 3)
                     {
                         retained++;
                         continue;

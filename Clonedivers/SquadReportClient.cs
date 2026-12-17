@@ -457,8 +457,14 @@ public sealed class SquadReportClient
             byte next = utf8[k];
             if (open == (byte)'{')
                 return next is (byte)'"' or (byte)'}';
-            if (next is (byte)']' or (byte)'"' or (byte)'-' or (>= (byte)'0' and <= (byte)'9') or (byte)'t' or (byte)'f' or (byte)'n')
+            if (next is (byte)']' or (byte)'"' or (byte)'-' or (>= (byte)'0' and <= (byte)'9'))
                 return true;
+            if (next == (byte)'t')
+                return k + 4 <= utf8.Length && utf8.Slice(k, 4).SequenceEqual("true"u8);
+            if (next == (byte)'f')
+                return k + 5 <= utf8.Length && utf8.Slice(k, 5).SequenceEqual("false"u8);
+            if (next == (byte)'n')
+                return k + 4 <= utf8.Length && utf8.Slice(k, 4).SequenceEqual("null"u8);
             if (next is not ((byte)'{' or (byte)'['))
                 return false;
         }
@@ -598,7 +604,13 @@ public sealed class SquadReportClient
         return pos;
     }
 
-    static bool TryMatchPlainSecretAssignment(string text, int start, out int keyEnd, out int valEnd)
+    struct ContainerScanState(int length)
+    {
+        public int NoSingleQuoteFrom = length;
+        public int NoSingleQuoteUntilQuote = -1;
+    }
+
+    static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd)
     {
         keyEnd = start + 1;
         while (keyEnd < text.Length && (char.IsAsciiLetterOrDigit(text[keyEnd]) || text[keyEnd] is '_' or '-' or '.'))
@@ -611,7 +623,7 @@ public sealed class SquadReportClient
         if (sep >= text.Length || text[sep] is not (':' or '=')) return false;
         int valStart = sep + 1;
         while (valStart < text.Length && char.IsWhiteSpace(text[valStart])) valStart++;
-        valEnd = ScanPastPlainSecretValue(text, keySpan, valStart);
+        valEnd = ScanPastPlainSecretValue(text, keySpan, valStart, ref scanState, keyQuoteLen: 0);
         return valEnd > valStart;
     }
 
@@ -619,10 +631,11 @@ public sealed class SquadReportClient
     {
         StringBuilder? sb = null;
         int lastEnd = 0;
+        var scanState = new ContainerScanState(text.Length);
         for (int i = 0; i < text.Length; i++)
         {
             if (!(char.IsAsciiLetterOrDigit(text[i]) || text[i] is '_' or '-' or '.')) continue;
-            if (TryMatchPlainSecretAssignment(text, i, out int keyEnd, out int valEnd))
+            if (TryMatchPlainSecretAssignment(text, i, ref scanState, out int keyEnd, out int valEnd))
             {
                 sb ??= new StringBuilder(text.Length);
                 if (i > lastEnd) sb.Append(text, lastEnd, i - lastEnd);
@@ -690,6 +703,7 @@ public sealed class SquadReportClient
     {
         StringBuilder? sb = null;
         int lastEnd = 0;
+        var scanState = new ContainerScanState(text.Length);
         for (int i = 0; i < text.Length; i++)
         {
             if (!TryMatchQuoteToken(text, i, out int qLen, allowSingleQuote: true)) continue;
@@ -733,9 +747,7 @@ public sealed class SquadReportClient
             }
             else
             {
-                valEnd = text[valStart] is '{' or '['
-                    ? ScanPastEscapedContainer(text, valStart, qLen)
-                    : ScanPastPlainSecretValue(text, decodedKey, valStart);
+                valEnd = ScanPastPlainSecretValue(text, decodedKey, valStart, ref scanState, keyQuoteLen: qLen);
                 if (valEnd <= valStart)
                 {
                     i = sep;
@@ -756,10 +768,9 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    static int ScanPastEscapedContainer(string text, int start, int keyQuoteLen)
+    static int ScanPastEscapedContainer(string text, int start, int keyQuoteLen, ref ContainerScanState scanState)
     {
         var stack = new List<char>(16) { text[start] == '{' ? '}' : ']' };
-        bool canHaveClosedSingleQuote = true;
         for (int j = start + 1; j < text.Length; j++)
         {
             if (keyQuoteLen > 1 && text[j] == '"') return j;
@@ -768,7 +779,8 @@ public sealed class SquadReportClient
                 j = Math.Max(j, ScanPastQuotedLiteral(text, j, qLen, out _) - 1);
                 continue;
             }
-            if (text[j] == '\'' && canHaveClosedSingleQuote && !char.IsAsciiLetterOrDigit(text[j - 1]))
+            if (text[j] == '\'' && !char.IsAsciiLetterOrDigit(text[j - 1]) &&
+                j < scanState.NoSingleQuoteFrom && !(keyQuoteLen > 1 && j < scanState.NoSingleQuoteUntilQuote))
             {
                 int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool closed, stopAtDoubleQuote: keyQuoteLen > 1);
                 if (closed)
@@ -776,7 +788,10 @@ public sealed class SquadReportClient
                     j = Math.Max(j, sqEnd - 1);
                     continue;
                 }
-                canHaveClosedSingleQuote = false;
+                if (sqEnd >= text.Length)
+                    scanState.NoSingleQuoteFrom = Math.Min(scanState.NoSingleQuoteFrom, j);
+                else
+                    scanState.NoSingleQuoteUntilQuote = Math.Max(scanState.NoSingleQuoteUntilQuote, sqEnd);
             }
             char c = text[j];
             if (c is '{' or '[')
@@ -870,13 +885,13 @@ public sealed class SquadReportClient
         return end;
     }
 
-    static int ScanPastPlainSecretValue(string text, ReadOnlySpan<char> key, int valStart)
+    static int ScanPastPlainSecretValue(string text, ReadOnlySpan<char> key, int valStart, ref ContainerScanState scanState, int keyQuoteLen)
     {
         if (valStart >= text.Length) return text.Length;
         if (TryMatchQuoteToken(text, valStart, out int vqLen, allowSingleQuote: true))
             return ScanPastQuotedLiteral(text, valStart, vqLen, out _);
 
-        if (key.EndsWith("authorization", StringComparison.OrdinalIgnoreCase))
+        if (keyQuoteLen == 0 && key.EndsWith("authorization", StringComparison.OrdinalIgnoreCase))
         {
             int k = valStart;
             while (k < text.Length)
@@ -898,8 +913,8 @@ public sealed class SquadReportClient
 
         if (text[valStart] is '{' or '[')
         {
-            int end = ScanPastEscapedContainer(text, valStart, keyQuoteLen: 1);
-            while (end < text.Length && !char.IsWhiteSpace(text[end]) && text[end] is not (',' or ';' or '"' or '\\'))
+            int end = ScanPastEscapedContainer(text, valStart, keyQuoteLen == 0 ? 1 : keyQuoteLen, ref scanState);
+            while (keyQuoteLen == 0 && end < text.Length && !char.IsWhiteSpace(text[end]) && text[end] is not (',' or ';' or '"' or '\\' or '}' or ']'))
                 end++;
             return end;
         }
@@ -924,7 +939,7 @@ public sealed class SquadReportClient
             char c = text[p];
             if (c is '{' or '[')
             {
-                p = ScanPastEscapedContainer(text, p, keyQuoteLen: 1);
+                p = ScanPastEscapedContainer(text, p, keyQuoteLen == 0 ? 1 : keyQuoteLen, ref scanState);
                 continue;
             }
             if (char.IsWhiteSpace(c) || c is ',' or ';' or '"' or '}' or ']') break;
@@ -942,6 +957,7 @@ public sealed class SquadReportClient
         int bytePos = 0;
         StringBuilder? sb = null;
         int lastEnd = 0;
+        var scanState = new ContainerScanState(text.Length);
 
         for (int i = 0; i < text.Length; i++)
         {
@@ -955,9 +971,7 @@ public sealed class SquadReportClient
                     {
                         int valStart = sep + 1;
                         while (valStart < text.Length && char.IsWhiteSpace(text[valStart])) valStart++;
-                        int valEnd = valStart < text.Length && text[valStart] is '{' or '['
-                            ? ScanPastEscapedContainer(text, valStart, qLen)
-                            : ScanPastPlainSecretValue(text, qKey, valStart);
+                        int valEnd = ScanPastPlainSecretValue(text, qKey, valStart, ref scanState, keyQuoteLen: qLen);
                         i = Math.Max(i, valEnd - 1);
                         continue;
                     }
@@ -975,7 +989,7 @@ public sealed class SquadReportClient
 
             if (char.IsAsciiLetterOrDigit(text[i]) || text[i] is '_' or '-' or '.')
             {
-                if (TryMatchPlainSecretAssignment(text, i, out int keyEnd, out int valEnd))
+                if (TryMatchPlainSecretAssignment(text, i, ref scanState, out int keyEnd, out int valEnd))
                     i = Math.Max(i, valEnd - 1);
                 else
                     i = keyEnd - 1;
@@ -1070,15 +1084,24 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
+    static bool ContainsAnyAuthScheme(string text) =>
+        text.Contains("bearer", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("basic", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("negotiate", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("apikey", StringComparison.OrdinalIgnoreCase);
+
     static string ScrubPlainCredentials(string text)
     {
         try
         {
-            text = ScrubUrlUserInfo(text);
+            if (text.Contains('@'))
+                text = ScrubUrlUserInfo(text);
             text = ScrubEscapedJsonProps(text);
             text = ScrubPlainSecretAssignments(text);
-            text = DigestSchemeRegex.Replace(text, "Digest [redacted]");
-            text = AuthSchemeTokenRegex.Replace(text, "$1 [redacted]");
+            if (text.Contains("digest", StringComparison.OrdinalIgnoreCase))
+                text = DigestSchemeRegex.Replace(text, "Digest [redacted]");
+            if (ContainsAnyAuthScheme(text))
+                text = AuthSchemeTokenRegex.Replace(text, "$1 [redacted]");
             return HexSecretRegex.Replace(text, "<hex-redacted>");
         }
         catch (RegexMatchTimeoutException)
@@ -1146,11 +1169,22 @@ public sealed class SquadReportClient
     {
         try
         {
-            s = SteamIdRegex.Replace(s, "<steam-id>");
-            s = WindowsUserPathRegex.Replace(s, "$1<user>");
-            s = PosixUserPathRegex.Replace(s, "$1<user>");
-            s = DiscordMentionRegex.Replace(s, "at-mention");
-            return AccountFileRegex.Replace(s, "[account-redacted]");
+            if (s.Contains("7656119", StringComparison.Ordinal))
+                s = SteamIdRegex.Replace(s, "<steam-id>");
+            if (s.Contains("users", StringComparison.OrdinalIgnoreCase))
+            {
+                s = WindowsUserPathRegex.Replace(s, "$1<user>");
+                s = PosixUserPathRegex.Replace(s, "$1<user>");
+            }
+            else if (s.Contains("/home/", StringComparison.OrdinalIgnoreCase))
+            {
+                s = PosixUserPathRegex.Replace(s, "$1<user>");
+            }
+            if (s.Contains('@'))
+                s = DiscordMentionRegex.Replace(s, "at-mention");
+            if (s.Contains(".json", StringComparison.OrdinalIgnoreCase) || s.Contains("account-snapshot", StringComparison.OrdinalIgnoreCase))
+                s = AccountFileRegex.Replace(s, "[account-redacted]");
+            return s;
         }
         catch (RegexMatchTimeoutException)
         {
