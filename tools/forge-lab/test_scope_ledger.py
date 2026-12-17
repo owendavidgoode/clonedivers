@@ -24,6 +24,12 @@ class Scope(unittest.TestCase):
         warbonds = changes["Clonedivers/HellForgeWarbonds.cs"]
         self.assertEqual(warbonds["rows"], ["R08", "C09"])
         self.assertIn("Clonedivers.Tests/WarbondTests.cs", warbonds["tests"])
+        for report_src in ("Clonedivers/CrashTriage.cs", "Clonedivers/DiscordReportFormatter.cs",
+                           "Clonedivers/SquadReportClient.cs"):
+            _, report_tests = scope.describe(report_src)
+            self.assertIn("Clonedivers.Tests/NoSessionTests.cs", report_tests)
+        _, fmt_tests = scope.describe("Clonedivers/DiscordReportFormatter.cs")
+        self.assertIn("Clonedivers.Tests/UltrakillPerfTests.cs", fmt_tests)
 
     def test_evidence_paths_include_the_tests_that_review_their_outputs(self) -> None:
         lab = "tools/forge-lab/"

@@ -42,8 +42,13 @@ internal static class LinuxBootstrapTests
             File.WriteAllText(Path.Combine(reportSessionDir, "selection.json"),
                 "{\"token\":\"Canary42\",\"invitation\":\"CanaryInvite\",\"nested\":{\"api_key\":12345},\"steamId\":76561198012345678,\"email\":\"alice@example.org\",\"ok\":true}");
             File.WriteAllText(Path.Combine(reportSessionDir, "selection-at-launch.json"), badJsonCase);
+            var protonAuthSchemes = new[] { "Bearer", "Basic", "Negotiate", "Token", "ApiKey", "Hawk" };
+            var protonFoldedBlock = string.Concat(protonAuthSchemes.Select((s, idx) =>
+                $"Authorization: {s}\r\n  CanaryMultiline_{s}\r\ncrash: diag_after_fold_{idx}\r\nAuthorization: {s}\r\ncrash: diag_after_empty_{idx}\r\n"));
             File.WriteAllText(Path.Combine(reportSessionDir, "proton", "steam-553850.log"),
-                "password =\n  correct horse CanaryMultilinePlain\nAuthorization: Bearer\r\n  CanaryMultilineBearer\nAuthorization: Digest username=\"alice\",\r\n  response=\"CanaryMultilineDigest\"\n{\n  \"access_token\":\n    \"CanaryMultilineJson\"\n}\nok\n");
+                "password =\n  correct horse CanaryMultilinePlain\n" +
+                protonFoldedBlock +
+                "Authorization: Digest username=\"alice\",\r\n  response=\"CanaryMultilineDigest\"\ncrash: diag_after_digest\n{\n  \"access_token\":\n    \"CanaryMultilineJson\"\n}\nok\n");
             var exportedZip = LinuxSupport.SaveReport(
                 reportGameDir,
                 new Settings(),
@@ -71,10 +76,15 @@ internal static class LinuxBootstrapTests
                   parsedBad.RootElement.TryGetProperty("Unavailable", out _) &&
                   !exportedProtonLog.Contains("CanaryMultilinePlain") &&
                   !exportedProtonLog.Contains("horse") &&
-                  !exportedProtonLog.Contains("CanaryMultilineBearer") &&
+                  protonAuthSchemes.Select((s, idx) => (s, idx)).All(item =>
+                      !exportedProtonLog.Contains($"CanaryMultiline_{item.s}") &&
+                      exportedProtonLog.Contains($"crash: diag_after_fold_{item.idx}") &&
+                      exportedProtonLog.Contains($"crash: diag_after_empty_{item.idx}")) &&
                   !exportedProtonLog.Contains("CanaryMultilineDigest") &&
+                  exportedProtonLog.Contains("crash: diag_after_digest") &&
+                  exportedProtonLog.Contains("\nok\n") &&
                   !exportedProtonLog.Contains("CanaryMultilineJson"),
-                  "LinuxSupport.SaveReport scrubs multiline/folded plaintext logs, secret/invitation JSON properties, and fails closed to Unavailable on malformed or lone-surrogate JSON entries");
+                  "LinuxSupport.SaveReport scrubs multiline/folded plaintext logs across all auth schemes, retains subsequent diagnostic lines, scrubs secret/invitation JSON properties, and fails closed to Unavailable on malformed or lone-surrogate JSON entries");
         }
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");

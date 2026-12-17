@@ -1451,14 +1451,43 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubCredentials("password=pa}ss]Canary42").Contains("Canary42"),
               "redacts quoted/unquoted bracketed, comma/semicolon, mixed-quoting adjacent, URL-adjacent, and backslash password values");
 
+        foreach (var scheme in new[] { "Bearer", "Basic", "Negotiate", "Token", "ApiKey", "Hawk" })
+        {
+            var foldedCred = SquadReportClient.ScrubCredentials($"Authorization: {scheme}\r\n  CanaryFold_{scheme}\r\ncrash: survived_fold_{scheme}");
+            var foldedSens = SquadReportClient.ScrubSensitiveText($"Authorization: {scheme}\r\n  CanaryFold_{scheme}\r\ncrash: survived_fold_{scheme}", 500);
+            var emptyCred = SquadReportClient.ScrubCredentials($"Authorization: {scheme}\r\ncrash: survived_empty_{scheme}");
+            var emptySens = SquadReportClient.ScrubSensitiveText($"Authorization: {scheme}\r\ncrash: survived_empty_{scheme}", 500);
+            var stackCred = SquadReportClient.ScrubCredentials($"Authorization: {scheme} CanaryInline_{scheme}\r\n  at Clonedivers.Program.Main()");
+            check(!foldedCred.Contains($"CanaryFold_{scheme}") &&
+                  foldedCred.Contains($"crash: survived_fold_{scheme}") &&
+                  !foldedSens.Contains($"CanaryFold_{scheme}") &&
+                  foldedSens.Contains($"crash: survived_fold_{scheme}") &&
+                  emptyCred.Contains($"crash: survived_empty_{scheme}") &&
+                  emptySens.Contains($"crash: survived_empty_{scheme}") &&
+                  !stackCred.Contains($"CanaryInline_{scheme}") &&
+                  stackCred.Contains("at Clonedivers.Program.Main()"),
+                  $"folded and truncated {scheme} Authorization headers redact secrets while preserving subsequent unindented diagnostics and indented stack frames");
+        }
+        var customParamFold = SquadReportClient.ScrubSensitiveText("Authorization: Hawk id=\"1\",\r\n  mac=\"CanaryHawkMac\"\r\ncrash: survived_hawk_param", 500);
+        var digestFoldDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest\r\n  username=\"alice\",\r\n  response=\"CanaryDigestFold\"\r\ncrash: survived_digest_fold", 500);
+        var emptyPwDiag = SquadReportClient.ScrubSensitiveText("password=\r\ncrash: survived_empty_pw", 500);
+        check(!customParamFold.Contains("CanaryHawkMac") && customParamFold.Contains("crash: survived_hawk_param") &&
+              !digestFoldDiag.Contains("CanaryDigestFold") && digestFoldDiag.Contains("crash: survived_digest_fold") &&
+              emptyPwDiag.Contains("crash: survived_empty_pw"),
+              "folded custom-param and Digest headers and empty assignments preserve subsequent diagnostic lines");
+
         var triageRoot = Path.Combine(Path.GetTempPath(), "clonedivers-triage-multiline-" + Guid.NewGuid().ToString("N"));
         try
         {
             var sessionDir = Path.Combine(triageRoot, "logs", "sessions", "0123456789abcdef0123456789abcdef");
             Directory.CreateDirectory(Path.Combine(sessionDir, "game"));
             File.WriteAllText(Path.Combine(sessionDir, "result.json"), "{\"gameExitCode\":1,\"status\":\"failed\"}");
+            var foldedSchemesLog = string.Concat(new[] { "Bearer", "Basic", "Negotiate", "Token", "ApiKey", "Hawk" }
+                .Select(s => $"Authorization: {s}\r\n  error_Canary{s}Fold\r\nAuthorization: {s}\r\n"));
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"),
-                "error: auth payload {\n  \"token\":\n    \"error_CanaryJson\",\n  \"code\": 401\n}\n\"api_secret\": [\n  \"error_CanaryArr1\",\n  {\"v\": \"error_CanaryArr2\"}\n]\npassword =\n  error_CanaryPlain\nAuthorization: Bearer\r\n  error_CanaryBearerFold\nAuthorization: Digest username=\"alice\",\r\n  response=\"error_CanaryDigest\"\ncrash: unexpected fault\n");
+                "error: auth payload {\n  \"token\":\n    \"error_CanaryJson\",\n  \"code\": 401\n}\n\"api_secret\": [\n  \"error_CanaryArr1\",\n  {\"v\": \"error_CanaryArr2\"}\n]\npassword =\n  error_CanaryPlain\n" +
+                foldedSchemesLog +
+                "error: diagnostic_after_empty_schemes\nAuthorization: Digest username=\"alice\",\r\n  response=\"error_CanaryDigest\"\ncrash: unexpected fault\n");
             var endToEndTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
             var endToEndDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, endToEndTriage);
             var endToEndCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
@@ -1472,8 +1501,15 @@ internal static class Milestone1CoreTests
                       !outText.Contains("CanaryArr2") &&
                       !outText.Contains("CanaryPlain") &&
                       !outText.Contains("CanaryBearerFold") &&
-                      !outText.Contains("CanaryDigest")),
-                  "end-to-end CrashTriage, DiscordReportFormatter, and SquadReportClient scrub multiline JSON, containers, plain assignments, and folded Bearer/Digest headers");
+                      !outText.Contains("CanaryBasicFold") &&
+                      !outText.Contains("CanaryNegotiateFold") &&
+                      !outText.Contains("CanaryTokenFold") &&
+                      !outText.Contains("CanaryApiKeyFold") &&
+                      !outText.Contains("CanaryHawkFold") &&
+                      !outText.Contains("CanaryDigest") &&
+                      outText.Contains("diagnostic_after_empty_schemes") &&
+                      outText.Contains("crash: unexpected fault")),
+                  "end-to-end CrashTriage, DiscordReportFormatter, and SquadReportClient scrub multiline JSON, containers, plain assignments, and all folded auth schemes while retaining diagnostic lines");
         }
         finally
         {
