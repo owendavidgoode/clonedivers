@@ -34,6 +34,13 @@ class Scope(unittest.TestCase):
         self.assertIn("Clonedivers.Tests/AppearanceCatalogTests.cs", client_tests)
         _, pack_tests = scope.describe("Clonedivers/HellForgePack.cs")
         self.assertIn("Clonedivers.Tests/UltrakillPerfTests.cs", pack_tests)
+        _, prog_tests = scope.describe("Clonedivers/Program.cs")
+        self.assertIn("Clonedivers.Tests/ExperienceTests.cs", prog_tests)
+        for loopback_src in ("Clonedivers/Ui/WindowsForgeHost.cs", "Clonedivers/HellForgeModels.cs",
+                             "Clonedivers/SquadReportClient.cs", "Clonedivers/CrashTriage.cs",
+                             "Clonedivers/DiscordRpcClient.cs"):
+            _, lb_tests = scope.describe(loopback_src)
+            self.assertIn("Clonedivers.Tests/LauncherLoopbackFixture.cs", lb_tests)
 
     def test_evidence_paths_include_the_tests_that_review_their_outputs(self) -> None:
         lab = "tools/forge-lab/"

@@ -26,8 +26,7 @@ public static class LinuxSupport
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(home)) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
-        value = SquadReportClient.RedactUrlQueries(value, keepOriginAndPath: true);
-        value = SquadReportClient.ScrubCredentials(value);
+        value = SquadReportClient.ScrubCredentials(value, redactUrlQueriesKeepPath: true);
         if (omitSensitiveLines)
             value = OmitSensitiveLines(value);
         value = SteamId17Regex.Replace(value, "[Steam ID]");
@@ -80,7 +79,9 @@ public static class LinuxSupport
             int after = idx + Marker.Length;
             bool isUrlUserInfo = after < line.Length && line[after] == '@' &&
                 ((idx >= 8 && line.Slice(idx - 8, 8).Equals("https://", StringComparison.OrdinalIgnoreCase)) ||
-                 (idx >= 7 && line.Slice(idx - 7, 7).Equals("http://", StringComparison.OrdinalIgnoreCase)));
+                 (idx >= 7 && line.Slice(idx - 7, 7).Equals("http://", StringComparison.OrdinalIgnoreCase)) ||
+                 (idx >= 10 && line.Slice(idx - 10, 10).Equals("https:\\/\\/", StringComparison.OrdinalIgnoreCase)) ||
+                 (idx >= 9 && line.Slice(idx - 9, 9).Equals("http:\\/\\/", StringComparison.OrdinalIgnoreCase)));
             if (!isUrlUserInfo)
                 return true;
             searchFrom = after;

@@ -1479,17 +1479,31 @@ internal static class Milestone1CoreTests
         }
         var customParamFold = SquadReportClient.ScrubSensitiveText("Authorization: Hawk id=\"1\",\r\n  mac=\"CanaryHawkMac==\"\r\n  at Clonedivers.Program.HawkFrame()\r\ncrash: survived_hawk_param", 500);
         var quotedCustomObj = SquadReportClient.ScrubCredentials("{\"Authorization\": Hawk\r\n  CanaryObjHawk, \"code\": 401}");
+        var unquotedAuthBrace = SquadReportClient.ScrubCredentials("{Authorization: Hawk CanaryBraceHawk}");
+        var quotedEmptyNextSecret = SquadReportClient.ScrubCredentials("\"Authorization\":\r\n  \"token\": \"CanaryAfterEmptyAuth\"");
+        var quotedEmptyUnindentedSecret = SquadReportClient.ScrubCredentials("\"Authorization\":\r\n\"token\": \"CanaryAfterUnindentedAuth\"");
+        var quotedEmptyNextCode = SquadReportClient.ScrubCredentials("\"Authorization\":\r\n  \"code\": 401");
+        var quotedEmptySameLineSecret = SquadReportClient.ScrubCredentials("\"Authorization\": \"token\": \"CanarySameLineAuth\"");
+        var foldedPaddedPw = SquadReportClient.ScrubCredentials("password =\r\n  CanaryPaddedPw==");
+        var escapedSlashUrlSens = SquadReportClient.ScrubSensitiveText("{\"url\":\"https:\\/\\/user:CanaryEscUser@example.org\\/cb?code=CanaryEscQuery\", oops}", 500);
         var digestFoldDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest\r\n  username=\"alice\",\r\n  response=\"CanaryDigestFold==\"\r\n  at Clonedivers.Program.DigestFrame()\r\ncrash: survived_digest_fold", 500);
         var digestEmptyDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest\r\ncrash: survived_empty_digest", 500);
         var digestInlineStack = SquadReportClient.ScrubCredentials("Authorization: Digest username=\"alice\", response=\"CanaryDigestInline==\"\r\n  at Clonedivers.Program.DigestInlineFrame()");
         var emptyPwDiag = SquadReportClient.ScrubSensitiveText("password=\r\ncrash: survived_empty_pw", 500);
         check(!customParamFold.Contains("CanaryHawkMac") && customParamFold.Contains("at Clonedivers.Program.HawkFrame()") && customParamFold.Contains("crash: survived_hawk_param") &&
               !quotedCustomObj.Contains("CanaryObjHawk") && quotedCustomObj.Contains("\"code\": 401") &&
+              !unquotedAuthBrace.Contains("CanaryBraceHawk") && unquotedAuthBrace == "{[redacted-credential]}" &&
+              !quotedEmptyNextSecret.Contains("CanaryAfterEmptyAuth") &&
+              !quotedEmptyUnindentedSecret.Contains("CanaryAfterUnindentedAuth") &&
+              quotedEmptyNextCode.Contains("\"code\": 401") &&
+              !quotedEmptySameLineSecret.Contains("CanarySameLineAuth") &&
+              !foldedPaddedPw.Contains("CanaryPaddedPw") &&
+              !escapedSlashUrlSens.Contains("CanaryEscUser") && !escapedSlashUrlSens.Contains("CanaryEscQuery") &&
               !digestFoldDiag.Contains("CanaryDigestFold") && digestFoldDiag.Contains("at Clonedivers.Program.DigestFrame()") && digestFoldDiag.Contains("crash: survived_digest_fold") &&
               digestEmptyDiag.Contains("crash: survived_empty_digest") &&
               !digestInlineStack.Contains("CanaryDigestInline") && digestInlineStack.Contains("at Clonedivers.Program.DigestInlineFrame()") &&
               emptyPwDiag.Contains("crash: survived_empty_pw"),
-              "folded/quoted custom-param and Digest headers (including Base64 padding, empty headers, and stack frames) and empty assignments preserve subsequent diagnostic lines");
+              "folded/quoted custom-param and Digest headers, quoted empty headers before sibling properties, unquoted container delimiters, and JSON-escaped URLs scrub secrets and preserve structure");
 
         var triageRoot = Path.Combine(Path.GetTempPath(), "clonedivers-triage-multiline-" + Guid.NewGuid().ToString("N"));
         try

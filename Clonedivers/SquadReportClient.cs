@@ -347,20 +347,20 @@ public sealed class SquadReportClient
 
     readonly record struct JsonSpan(int Start, int End, char Kind, string? DecodedString = null);
 
-    internal static string ScrubCredentials(string text) =>
-        ScrubStructuredOrPlain(text, fullSensitive: false, depth: 0);
+    internal static string ScrubCredentials(string text, bool redactUrlQueriesKeepPath = false) =>
+        ScrubStructuredOrPlain(text, fullSensitive: false, depth: 0, redactUrlQueriesKeepPath: redactUrlQueriesKeepPath);
 
-    static string ScrubStructuredOrPlain(string text, bool fullSensitive, int depth, List<JsonSpan>? jsonSpans = null)
+    static string ScrubStructuredOrPlain(string text, bool fullSensitive, int depth, List<JsonSpan>? jsonSpans = null, bool redactUrlQueriesKeepPath = false)
     {
         if (string.IsNullOrEmpty(text)) return text;
         if (depth >= 4)
-            return ScrubPlainGap(text, fullSensitive);
+            return ScrubPlainGap(text, fullSensitive, redactUrlQueriesKeepPath);
 
         var trimmed = text.Trim();
         if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
         {
             var trimmedUtf8 = Encoding.UTF8.GetBytes(trimmed);
-            if (TryScrubLeadingJson(trimmedUtf8, fullSensitive, depth, out int consumed, out var fullJson) &&
+            if (TryScrubLeadingJson(trimmedUtf8, fullSensitive, depth, out int consumed, out var fullJson, redactUrlQueriesKeepPath) &&
                 consumed == trimmedUtf8.Length)
             {
                 jsonSpans?.Add(new JsonSpan(0, fullJson.Length, fullJson[0]));
@@ -371,7 +371,7 @@ public sealed class SquadReportClient
         if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
         {
             var trimmedUtf8 = Encoding.UTF8.GetBytes(trimmed);
-            if (TryScrubJsonStringScalar(trimmedUtf8, fullSensitive, depth, out var strJson, out var decodedInner))
+            if (TryScrubJsonStringScalar(trimmedUtf8, fullSensitive, depth, out var strJson, out var decodedInner, redactUrlQueriesKeepPath))
             {
                 jsonSpans?.Add(new JsonSpan(0, strJson.Length, '"', decodedInner));
                 return strJson;
@@ -387,12 +387,12 @@ public sealed class SquadReportClient
         }
 
         if (text.IndexOfAny(['{', '[']) < 0)
-            return ScrubPlainGap(text, fullSensitive);
+            return ScrubPlainGap(text, fullSensitive, redactUrlQueriesKeepPath);
 
-        return ScrubMixedText(text, fullSensitive, depth, jsonSpans);
+        return ScrubMixedText(text, fullSensitive, depth, jsonSpans, redactUrlQueriesKeepPath);
     }
 
-    static bool TryScrubJsonStringScalar(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out string scrubbedJson, out string decodedInner)
+    static bool TryScrubJsonStringScalar(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out string scrubbedJson, out string decodedInner, bool redactUrlQueriesKeepPath = false)
     {
         scrubbedJson = "";
         decodedInner = "";
@@ -401,7 +401,7 @@ public sealed class SquadReportClient
         {
             if (!reader.Read() || reader.TokenType != JsonTokenType.String || (int)reader.BytesConsumed != utf8.Length)
                 return false;
-            decodedInner = ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1);
+            decodedInner = ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1, redactUrlQueriesKeepPath: redactUrlQueriesKeepPath);
             var sb = new StringBuilder(decodedInner.Length + 8);
             AppendJsonString(sb, decodedInner);
             scrubbedJson = sb.ToString();
@@ -481,7 +481,7 @@ public sealed class SquadReportClient
         return true;
     }
 
-    static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out int consumedBytes, out string scrubbed)
+    static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out int consumedBytes, out string scrubbed, bool redactUrlQueriesKeepPath = false)
     {
         scrubbed = "";
         consumedBytes = 1;
@@ -533,7 +533,7 @@ public sealed class SquadReportClient
                         bool isSecretProp = IsSecretKeyName(propName);
                         if (hasItem[^1]) sb.Append(',');
                         hasItem[^1] = true;
-                        AppendJsonString(sb, ScrubStructuredOrPlain(propName, fullSensitive, depth + 1));
+                        AppendJsonString(sb, ScrubStructuredOrPlain(propName, fullSensitive, depth + 1, redactUrlQueriesKeepPath: redactUrlQueriesKeepPath));
                         sb.Append(':');
                         if (isSecretProp)
                         {
@@ -559,7 +559,7 @@ public sealed class SquadReportClient
                         break;
                     case JsonTokenType.String:
                         BeforeValue();
-                        AppendJsonString(sb, ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1));
+                        AppendJsonString(sb, ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1, redactUrlQueriesKeepPath: redactUrlQueriesKeepPath));
                         break;
                     case JsonTokenType.Number:
                         BeforeValue();
@@ -740,6 +740,11 @@ public sealed class SquadReportClient
             char sepChar = text[sep];
             int valStart = SkipQuotedValueWhitespace(text, sep + 1);
             if (valStart >= text.Length) break;
+            if (StartsNextAssignment(text, valStart))
+            {
+                i = sep;
+                continue;
+            }
 
             var qStr = text.Substring(i, qLen);
             var keyStr = text.Substring(keyStart, keyEnd - keyStart);
@@ -831,6 +836,16 @@ public sealed class SquadReportClient
             schemeLen = 7;
             return true;
         }
+        if (index + 10 <= text.Length && text.AsSpan(index, 10).Equals("https:\\/\\/", StringComparison.OrdinalIgnoreCase))
+        {
+            schemeLen = 10;
+            return true;
+        }
+        if (index + 9 <= text.Length && text.AsSpan(index, 9).Equals("http:\\/\\/", StringComparison.OrdinalIgnoreCase))
+        {
+            schemeLen = 9;
+            return true;
+        }
         schemeLen = 0;
         return false;
     }
@@ -861,6 +876,7 @@ public sealed class SquadReportClient
             if (c == '\\')
             {
                 if (end + 1 >= text.Length || text[end + 1] is '"' or 'n' or 'r' or 't' or ' ') break;
+                if (text[end + 1] == '/') inAuthority = false;
                 if (end + 6 <= text.Length)
                 {
                     var uSeq = text.AsSpan(end, 6);
@@ -969,9 +985,16 @@ public sealed class SquadReportClient
         while (pos < text.Length && (char.IsAsciiLetterOrDigit(text[pos]) || text[pos] is '_' or '-' or '.')) pos++;
         if (pos == idStart) return false;
         keySpan = text.AsSpan(idStart, pos - idStart);
-        pos = SkipBracketSubscripts(text, pos);
+        int afterSubscripts = SkipBracketSubscripts(text, pos);
+        pos = afterSubscripts;
         while (pos < text.Length && text[pos] is ' ' or '\t') pos++;
         if (pos >= text.Length || text[pos] is not (':' or '=')) return false;
+        if (text[pos] == '=' && pos == afterSubscripts && !IsSecretKeyName(keySpan))
+        {
+            int padEnd = (pos + 1 < text.Length && text[pos + 1] == '=') ? pos + 2 : pos + 1;
+            if (padEnd >= text.Length || char.IsWhiteSpace(text[padEnd]) || text[padEnd] is ',' or ';' or '"' or '\'' or '}' or ']')
+                return false;
+        }
         sepPos = pos;
         return true;
     }
@@ -1036,10 +1059,9 @@ public sealed class SquadReportClient
         int folded = SkipFoldedWhitespace(text, pos);
         int raw = folded;
         while (raw < text.Length && char.IsWhiteSpace(text[raw])) raw++;
-        if (raw == folded || raw >= text.Length) return folded;
-        if (text[raw] is '{' or '[' || TryMatchQuoteToken(text, raw, out _, allowSingleQuote: true))
-            return raw;
-        return StartsNextAssignment(text, raw) ? folded : raw;
+        if (raw == folded || raw >= text.Length || StartsNextAssignment(text, raw))
+            return folded;
+        return raw;
     }
 
     static int ScanPastPlainSecretValue(string text, ReadOnlySpan<char> key, int valStart, ref ContainerScanState scanState, int keyQuoteLen)
@@ -1107,7 +1129,7 @@ public sealed class SquadReportClient
                     }
                     break;
                 }
-                if (c is ';' or '"' || (keyQuoteLen > 0 && c is '}' or ']')) break;
+                if (c is ';' or '"' or '}' or ']') break;
                 if (c == ',')
                 {
                     int next = SkipFoldedWhitespace(text, k + 1, allowEqualsAssignment: true);
@@ -1147,7 +1169,7 @@ public sealed class SquadReportClient
         return p;
     }
 
-    static string ScrubMixedText(string text, bool fullSensitive, int depth, List<JsonSpan>? jsonSpans)
+    static string ScrubMixedText(string text, bool fullSensitive, int depth, List<JsonSpan>? jsonSpans, bool redactUrlQueriesKeepPath = false)
     {
         byte[]? utf8 = null;
         int prevCharIdx = 0;
@@ -1167,8 +1189,16 @@ public sealed class SquadReportClient
                     if (sep < text.Length && text[sep] is ':' or '=')
                     {
                         int valStart = SkipQuotedValueWhitespace(text, sep + 1);
-                        int valEnd = ScanPastPlainSecretValue(text, qKey, valStart, ref scanState, keyQuoteLen: qLen);
-                        i = Math.Max(i, valEnd - 1);
+                        if (!StartsNextAssignment(text, valStart))
+                        {
+                            int valEnd = ScanPastPlainSecretValue(text, qKey, valStart, ref scanState, keyQuoteLen: qLen);
+                            if (valEnd > valStart)
+                            {
+                                i = Math.Max(i, valEnd - 1);
+                                continue;
+                            }
+                        }
+                        i = sep;
                         continue;
                     }
                 }
@@ -1201,12 +1231,12 @@ public sealed class SquadReportClient
                 prevCharIdx = i;
             }
 
-            if (TryScrubLeadingJson(utf8.AsSpan(bytePos), fullSensitive, depth, out int consumedBytes, out var scrubbedSpan))
+            if (TryScrubLeadingJson(utf8.AsSpan(bytePos), fullSensitive, depth, out int consumedBytes, out var scrubbedSpan, redactUrlQueriesKeepPath))
             {
                 int spanChars = Encoding.UTF8.GetCharCount(utf8, bytePos, consumedBytes);
                 sb ??= new StringBuilder(text.Length);
                 if (i > lastEnd)
-                    sb.Append(ScrubPlainGap(text.Substring(lastEnd, i - lastEnd), fullSensitive));
+                    sb.Append(ScrubPlainGap(text.Substring(lastEnd, i - lastEnd), fullSensitive, redactUrlQueriesKeepPath));
                 int spanStart = sb.Length;
                 sb.Append(scrubbedSpan);
                 jsonSpans?.Add(new JsonSpan(spanStart, sb.Length, scrubbedSpan[0]));
@@ -1222,16 +1252,18 @@ public sealed class SquadReportClient
             }
         }
 
-        if (sb == null) return ScrubPlainGap(text, fullSensitive);
+        if (sb == null) return ScrubPlainGap(text, fullSensitive, redactUrlQueriesKeepPath);
         if (lastEnd < text.Length)
-            sb.Append(ScrubPlainGap(text[lastEnd..], fullSensitive));
+            sb.Append(ScrubPlainGap(text[lastEnd..], fullSensitive, redactUrlQueriesKeepPath));
         return sb.ToString();
     }
 
-    static string ScrubPlainGap(string text, bool fullSensitive)
+    static string ScrubPlainGap(string text, bool fullSensitive, bool redactUrlQueriesKeepPath = false)
     {
         if (fullSensitive)
             text = RedactUrlQueries(text);
+        else if (redactUrlQueriesKeepPath)
+            text = RedactUrlQueries(text, keepOriginAndPath: true);
         var s = ScrubPlainCredentials(text);
         return fullSensitive ? ApplyNonCredentialScrubs(s) : s;
     }
@@ -1322,6 +1354,12 @@ public sealed class SquadReportClient
             }
             int end = ScanPastUrlToken(text, idx, schemeLen, singleQuotedUrl);
             int qMark = text.IndexOf('?', idx + schemeLen, end - (idx + schemeLen));
+            int u3f = text.AsSpan(idx + schemeLen, end - (idx + schemeLen)).IndexOf("\\u003f", StringComparison.OrdinalIgnoreCase);
+            if (u3f >= 0)
+            {
+                int u3fPos = idx + schemeLen + u3f;
+                if (qMark < 0 || u3fPos < qMark) qMark = u3fPos;
+            }
             if (qMark <= idx + schemeLen)
             {
                 pos = Math.Max(idx + schemeLen, end);
@@ -1330,7 +1368,7 @@ public sealed class SquadReportClient
             sb ??= new StringBuilder(text.Length);
             if (keepOriginAndPath)
             {
-                sb.Append(text, lastEnd, qMark + 1 - lastEnd).Append("[query omitted]");
+                sb.Append(text, lastEnd, qMark - lastEnd).Append("?[query omitted]");
             }
             else
             {
