@@ -1443,9 +1443,13 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubCredentials("password=Canary1,token=\"Canary2\"").Contains("Canary2") &&
               !SquadReportClient.ScrubCredentials("password=Canary1;token='Canary2'").Contains("Canary1") &&
               !SquadReportClient.ScrubCredentials("password=Canary1;token='Canary2'").Contains("Canary2") &&
+              !SquadReportClient.ScrubCredentials("password=abc,'Canary42").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("password=abc,'Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"Canary42\"", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='Canary42'", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=Canary1,\"token\":\"Canary2\"", 240).Contains("Canary2") &&
               !SquadReportClient.ScrubCredentials("password=pa}ss]Canary42").Contains("Canary42"),
-              "redacts quoted/unquoted bracketed, comma/semicolon, mixed-quoting adjacent, and backslash password values");
+              "redacts quoted/unquoted bracketed, comma/semicolon, mixed-quoting adjacent, URL-adjacent, and backslash password values");
 
         var triageRoot = Path.Combine(Path.GetTempPath(), "clonedivers-triage-multiline-" + Guid.NewGuid().ToString("N"));
         try
@@ -1454,7 +1458,7 @@ internal static class Milestone1CoreTests
             Directory.CreateDirectory(Path.Combine(sessionDir, "game"));
             File.WriteAllText(Path.Combine(sessionDir, "result.json"), "{\"gameExitCode\":1,\"status\":\"failed\"}");
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"),
-                "error: auth payload {\n  \"token\":\n    \"error_CanaryJson\",\n  \"code\": 401\n}\n\"api_secret\": [\n  \"error_CanaryArr1\",\n  {\"v\": \"error_CanaryArr2\"}\n]\npassword =\n  error_CanaryPlain\nAuthorization: Digest username=\"alice\",\r\n  response=\"error_CanaryDigest\"\ncrash: unexpected fault\n");
+                "error: auth payload {\n  \"token\":\n    \"error_CanaryJson\",\n  \"code\": 401\n}\n\"api_secret\": [\n  \"error_CanaryArr1\",\n  {\"v\": \"error_CanaryArr2\"}\n]\npassword =\n  error_CanaryPlain\nAuthorization: Bearer\r\n  error_CanaryBearerFold\nAuthorization: Digest username=\"alice\",\r\n  response=\"error_CanaryDigest\"\ncrash: unexpected fault\n");
             var endToEndTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
             var endToEndDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, endToEndTriage);
             var endToEndCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
@@ -1467,8 +1471,9 @@ internal static class Milestone1CoreTests
                       !outText.Contains("CanaryArr1") &&
                       !outText.Contains("CanaryArr2") &&
                       !outText.Contains("CanaryPlain") &&
+                      !outText.Contains("CanaryBearerFold") &&
                       !outText.Contains("CanaryDigest")),
-                  "end-to-end CrashTriage, DiscordReportFormatter, and SquadReportClient scrub multiline JSON, containers, plain assignments, and folded Digest headers");
+                  "end-to-end CrashTriage, DiscordReportFormatter, and SquadReportClient scrub multiline JSON, containers, plain assignments, and folded Bearer/Digest headers");
         }
         finally
         {

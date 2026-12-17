@@ -11,8 +11,8 @@ public static class LinuxSupport
     public sealed record Observation(DateTimeOffset Utc, string Event, string Detail);
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     const RegexOptions FastRegex = RegexOptions.Compiled | RegexOptions.NonBacktracking;
-    static readonly Regex SensitiveLineRegex = new(
-        @"[^\r\n]*(?:authorization|bearer[ \t]|password|access[_-]?token|refresh[_-]?token|api[_-]?key|invitation)[^\r\n]*",
+    static readonly Regex SensitiveKeywordRegex = new(
+        @"authorization|bearer[ \t]|password|access[_-]?token|refresh[_-]?token|api[_-]?key|invitation",
         RegexOptions.IgnoreCase | FastRegex);
     static readonly Regex SteamId17Regex = new(@"\b[0-9]{17}\b", FastRegex);
     static readonly Regex HomeUserRegex = new(@"/home/[^/\s""']+", FastRegex);
@@ -29,12 +29,63 @@ public static class LinuxSupport
         value = SquadReportClient.RedactUrlQueries(value, keepOriginAndPath: true);
         value = SquadReportClient.ScrubCredentials(value);
         if (omitSensitiveLines)
-            value = SensitiveLineRegex.Replace(value, "[sensitive line omitted]");
+            value = OmitSensitiveLines(value);
         value = SteamId17Regex.Replace(value, "[Steam ID]");
         value = HomeUserRegex.Replace(value, "/home/[user]");
         if (value.Contains('@'))
             value = EmailRegex.Replace(value, "[email]");
         return ControlCharRegex.Replace(value, "");
+    }
+
+    static string OmitSensitiveLines(string text)
+    {
+        StringBuilder? sb = null;
+        int lastCopied = 0;
+        int lineStart = 0;
+        while (lineStart <= text.Length)
+        {
+            int relEnd = text.AsSpan(lineStart).IndexOfAny('\r', '\n');
+            int lineEnd = relEnd < 0 ? text.Length : lineStart + relEnd;
+            var lineSpan = text.AsSpan(lineStart, lineEnd - lineStart);
+            if (lineSpan.Length > 0 && IsSensitiveLine(lineSpan))
+            {
+                sb ??= new StringBuilder(text.Length);
+                if (lineStart > lastCopied)
+                    sb.Append(text, lastCopied, lineStart - lastCopied);
+                sb.Append("[sensitive line omitted]");
+                lastCopied = lineEnd;
+            }
+            if (relEnd < 0) break;
+            lineStart = (lineEnd + 1 < text.Length && text[lineEnd] == '\r' && text[lineEnd + 1] == '\n')
+                ? lineEnd + 2
+                : lineEnd + 1;
+        }
+        if (sb is null) return text;
+        if (lastCopied < text.Length)
+            sb.Append(text, lastCopied, text.Length - lastCopied);
+        return sb.ToString();
+    }
+
+    static bool IsSensitiveLine(ReadOnlySpan<char> line)
+    {
+        if (SensitiveKeywordRegex.IsMatch(line))
+            return true;
+        const string Marker = "[redacted-credential]";
+        int searchFrom = 0;
+        while (searchFrom < line.Length)
+        {
+            int rel = line[searchFrom..].IndexOf(Marker, StringComparison.Ordinal);
+            if (rel < 0) break;
+            int idx = searchFrom + rel;
+            int after = idx + Marker.Length;
+            bool isUrlUserInfo = after < line.Length && line[after] == '@' &&
+                ((idx >= 8 && line.Slice(idx - 8, 8).Equals("https://", StringComparison.OrdinalIgnoreCase)) ||
+                 (idx >= 7 && line.Slice(idx - 7, 7).Equals("http://", StringComparison.OrdinalIgnoreCase)));
+            if (!isUrlUserInfo)
+                return true;
+            searchFrom = after;
+        }
+        return false;
     }
 
     internal static string Tail(string path, int limit = 256 * 1024)

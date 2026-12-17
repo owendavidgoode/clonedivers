@@ -11,7 +11,8 @@ internal static class LinuxBootstrapTests
         foreach (var key in new[] { "token", "ticket", "steamLoginSecure", "sessionid", "password", "secret", "api_key", "authorization" })
             check(!LinuxSupport.Redact($"\"{key}\": \"private value\"").Contains("value"), $"redacts JSON {key}");
         check(LinuxSupport.Redact(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
-        var linuxUrlOut = LinuxSupport.Redact("Redirect 'https://user:O'Brien@example.org/cb?ids=[1,2]&code=Secret99' and https://user:Canary42@[::1]/cb?state=a)b&code=Secret99\r\ninvitation=CanaryInvite\r\nok=1");
+        var linuxUrlOut = LinuxSupport.Redact("Redirect 'https://user:O'Brien@example.org/cb?ids=[1,2]&code=Secret99' and https://example.org/cb?x=1,token=\"CanaryUrlAdj\" and https://user:Canary42@[::1]/cb?state=a)b&code=Secret99\r\npassword=correct horse CanaryHorse\r\ninvitation=CanaryInvite\r\nok=1");
+        var linuxUrlKeepLine = LinuxSupport.Redact("Redirect https://user:Canary42@[::1]/cb?state=a)b&code=Secret99");
         var swLinuxUrl = System.Diagnostics.Stopwatch.StartNew();
         var linuxManyUrls = LinuxSupport.Redact(
             string.Concat(Enumerable.Repeat("https://example.org/path,", 4000))
@@ -20,9 +21,13 @@ internal static class LinuxBootstrapTests
         swLinuxUrl.Stop();
         check(!linuxUrlOut.Contains("Canary42") && !linuxUrlOut.Contains("Secret99") &&
               !linuxUrlOut.Contains("O'Brien") && !linuxUrlOut.Contains("CanaryInvite") &&
-              linuxUrlOut.Contains("ok=1") && linuxUrlOut.Contains("?[query omitted]") &&
+              !linuxUrlOut.Contains("CanaryUrlAdj") && !linuxUrlOut.Contains("CanaryHorse") &&
+              !linuxUrlOut.Contains("horse") &&
+              linuxUrlOut.Contains("ok=1") &&
+              !linuxUrlKeepLine.Contains("Canary42") && !linuxUrlKeepLine.Contains("Secret99") &&
+              linuxUrlKeepLine.Contains("?[query omitted]") &&
               !linuxManyUrls.Contains("Canary42") && swLinuxUrl.Elapsed.TotalMilliseconds < 200,
-              "LinuxSupport.Redact redacts single-quoted apostrophe/array URLs, IPv6 userinfo, CRLF invitation lines, and punctuation-heavy @ text in linear time");
+              "LinuxSupport.Redact redacts URL-adjacent credentials, multi-word sensitive lines, IPv6 userinfo, CRLF invitation lines, and punctuation-heavy @ text in linear time");
 
         var reportGameDir = Path.Combine(root, "linux-report-game");
         var reportSessionDir = Path.Combine(reportGameDir, "mods_diagnostics", "sessions", "0123456789abcdef0123456789abcdef");
@@ -38,7 +43,7 @@ internal static class LinuxBootstrapTests
                 "{\"token\":\"Canary42\",\"invitation\":\"CanaryInvite\",\"nested\":{\"api_key\":12345},\"steamId\":76561198012345678,\"email\":\"alice@example.org\",\"ok\":true}");
             File.WriteAllText(Path.Combine(reportSessionDir, "selection-at-launch.json"), badJsonCase);
             File.WriteAllText(Path.Combine(reportSessionDir, "proton", "steam-553850.log"),
-                "password =\n  CanaryMultilinePlain\nAuthorization: Digest username=\"alice\",\r\n  response=\"CanaryMultilineDigest\"\n{\n  \"access_token\":\n    \"CanaryMultilineJson\"\n}\nok\n");
+                "password =\n  correct horse CanaryMultilinePlain\nAuthorization: Bearer\r\n  CanaryMultilineBearer\nAuthorization: Digest username=\"alice\",\r\n  response=\"CanaryMultilineDigest\"\n{\n  \"access_token\":\n    \"CanaryMultilineJson\"\n}\nok\n");
             var exportedZip = LinuxSupport.SaveReport(
                 reportGameDir,
                 new Settings(),
@@ -65,9 +70,11 @@ internal static class LinuxBootstrapTests
                   !exportedBadJson.Contains("oops") &&
                   parsedBad.RootElement.TryGetProperty("Unavailable", out _) &&
                   !exportedProtonLog.Contains("CanaryMultilinePlain") &&
+                  !exportedProtonLog.Contains("horse") &&
+                  !exportedProtonLog.Contains("CanaryMultilineBearer") &&
                   !exportedProtonLog.Contains("CanaryMultilineDigest") &&
                   !exportedProtonLog.Contains("CanaryMultilineJson"),
-                  "LinuxSupport.SaveReport scrubs multiline plaintext logs, secret/invitation JSON properties, and fails closed to Unavailable on malformed or lone-surrogate JSON entries");
+                  "LinuxSupport.SaveReport scrubs multiline/folded plaintext logs, secret/invitation JSON properties, and fails closed to Unavailable on malformed or lone-surrogate JSON entries");
         }
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");

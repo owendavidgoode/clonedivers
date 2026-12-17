@@ -120,7 +120,7 @@ public static class CrashTriage
                 SuggestStepDown: false,
                 SuggestedTierId: null,
                 ShouldUploadCrash: false,
-                RelevantLogLines: ExtractRelevantLines(SplitLines(statusHints)));
+                RelevantLogLines: ExtractRelevantLines([statusHints]));
         }
 
         if (sessionDir == null)
@@ -128,9 +128,9 @@ public static class CrashTriage
             if (!string.IsNullOrWhiteSpace(status?.LastFailure))
             {
                 if (ModMismatchPattern.IsMatch(status.LastFailure))
-                    return BuildModMismatch(null, SplitLines(status.LastFailure), null, null);
+                    return BuildModMismatch(null, [status.LastFailure], null, null);
                 if (VramFaultPattern.IsMatch(status.LastFailure))
-                    return BuildOutOfVram(null, currentTierId, SplitLines(status.LastFailure), null, null);
+                    return BuildOutOfVram(null, currentTierId, [status.LastFailure], null, null);
 
                 return new(
                     Kind: CrashKind.UnexpectedCrash,
@@ -140,7 +140,7 @@ public static class CrashTriage
                     SuggestStepDown: false,
                     SuggestedTierId: null,
                     ShouldUploadCrash: true,
-                    RelevantLogLines: ExtractRelevantLines(SplitLines(status.LastFailure)));
+                    RelevantLogLines: ExtractRelevantLines([status.LastFailure]));
             }
 
             return new(
@@ -180,7 +180,7 @@ public static class CrashTriage
                 SuggestStepDown: false,
                 SuggestedTierId: null,
                 ShouldUploadCrash: false,
-                RelevantLogLines: ExtractRelevantLines(allSessionLines.Count > 0 ? allSessionLines : SplitLines(combinedText)),
+                RelevantLogLines: ExtractRelevantLines(allSessionLines.Count > 0 ? allSessionLines : [combinedText]),
                 SessionId: sessionId,
                 CompletedUtc: completedUtc);
         }
@@ -188,13 +188,13 @@ public static class CrashTriage
         // 2. Co-op mod mismatch (ALAMO041)
         if (!hasNativeCrash && ModMismatchPattern.IsMatch(combinedText))
         {
-            return BuildModMismatch(exitCode, allSessionLines.Count > 0 ? allSessionLines : SplitLines(combinedText), sessionId, completedUtc);
+            return BuildModMismatch(exitCode, allSessionLines.Count > 0 ? allSessionLines : [combinedText], sessionId, completedUtc);
         }
 
         // 3. Out of VRAM / D3D12 device hung / 700AFB (check before exitCode==0 so sandboxed GPU hangs with wrapper exit 0 are caught)
         if (VramFaultPattern.IsMatch(combinedText))
         {
-            return BuildOutOfVram(exitCode, currentTierId, allSessionLines.Count > 0 ? allSessionLines : SplitLines(combinedText), sessionId, completedUtc);
+            return BuildOutOfVram(exitCode, currentTierId, allSessionLines.Count > 0 ? allSessionLines : [combinedText], sessionId, completedUtc);
         }
 
         // A zero game exit cannot certify that the runner restored the session.
@@ -269,7 +269,7 @@ public static class CrashTriage
             SuggestStepDown: false,
             SuggestedTierId: null,
             ShouldUploadCrash: true,
-            RelevantLogLines: ExtractRelevantLines(allSessionLines.Count > 0 ? allSessionLines : SplitLines(combinedText)),
+            RelevantLogLines: ExtractRelevantLines(allSessionLines.Count > 0 ? allSessionLines : [combinedText]),
             SessionId: sessionId,
             CompletedUtc: completedUtc);
     }
@@ -702,14 +702,6 @@ public static class CrashTriage
 
         return scrubbed.TakeLast(maxLines).Select(SanitizeLogLine).ToList();
     }
-
-    static IReadOnlyList<string> SplitLines(string text) =>
-        string.IsNullOrWhiteSpace(text)
-            ? []
-            : SquadReportClient.ScrubMultilineLines([text])
-                .Select(SanitizeLogLine)
-                .Where(l => l.Length > 0)
-                .ToList();
 
     public static string SanitizeLogLine(string line)
     {
