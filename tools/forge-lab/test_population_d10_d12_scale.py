@@ -434,14 +434,19 @@ class Validation(unittest.TestCase):
                 self.assertGreater(d12[f"{faction}_slot_{i}"]["max"], 0)
 
     def test_mixed_order_and_bad_input(self) -> None:
+        run = self.result["run"]
         exe = self.out / (sim.NAME + ".exe")
         grid = assert_run_controls_and_grid(
             self,
-            self.result["run"],
+            run,
             (self.out / "controls.log").read_text(encoding="utf-8"),
             (self.out / "scale_controls.log").read_text(encoding="utf-8"),
         )
-        records = (self.out / "episodes.txt").read_text(encoding="ascii").splitlines()
+        assert_source_provenance(self, run, require_sdk=True)
+        self.assertEqual(run["exe_sha256"], sim.digest(exe))
+        episodes_path = self.out / "episodes.txt"
+        self.assertEqual(run["raw_sha256"], sim.digest(episodes_path))
+        records = episodes_path.read_text(encoding="ascii").splitlines()
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("CHAOS_")}
         env.update(APPDATA=str(self.out), LOCALAPPDATA=str(self.out))
         assert_recorded_replay(self, lambda batch: sim.run_batch(exe, env, batch), grid, records)
