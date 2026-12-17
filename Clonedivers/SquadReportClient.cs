@@ -255,9 +255,9 @@ public sealed class SquadReportClient
     ];
 
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
-    // Control removal can join IDs to labels. Only adjacent digits extend the number.
+    // Control removal can join IDs and emails to adjacent text. Use character-class boundaries.
     internal static readonly Regex SupportIdRegex = new(@"(?<![0-9])[0-9]{17}(?![0-9])", RegexOptions.Compiled, RegexTimeout);
-    static readonly Regex SupportEmailRegex = new(@"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+    static readonly Regex SupportEmailRegex = new(@"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.NonBacktracking);
     static readonly Regex ExactLongDigitsRegex = new(@"^-?[0-9]{40,}$", RegexOptions.Compiled, RegexTimeout);
 
@@ -3085,8 +3085,7 @@ public sealed class SquadReportClient
         if (home.Length > 0) s = s.Replace(home, "$HOME", StringComparison.Ordinal);
         s = ScrubUserPaths(s, "[user]");
         if (s.Contains('@')) s = SupportEmailRegex.Replace(s, "[email]");
-        s = SupportIdRegex.Replace(s, "[Steam ID]");
-        return s.Contains('@') ? SupportEmailRegex.Replace(s, "[email]") : s;
+        return SupportIdRegex.Replace(s, "[Steam ID]");
     }
 
     static readonly string[] AuthSchemePrefixes = ["Bearer", "Basic", "Digest", "Negotiate", "Token", "ApiKey"];

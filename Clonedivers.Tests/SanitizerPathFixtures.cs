@@ -375,6 +375,9 @@ internal static class SanitizerControlFixtures
         {
             yield return ("alice76561198012345678@example.org", "[email]", "[email]");
             yield return ("alice@example.org\076561198012345678", "[email][Steam ID]", "[email][Steam ID]");
+            yield return ("alice@example.org\0\u200c42", "[email]42", "[email]42");
+            yield return ("alice@example.org\0_next", "[email]_next", "[email]_next");
+            yield return ("\U00020000\0alice@example.org\042", "\U00020000[email]42", "\U00020000[email]42");
         }
         foreach (var (input, expected) in new[]
         {
