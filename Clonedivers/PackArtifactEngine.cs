@@ -204,7 +204,8 @@ public static class PackArtifactEngine
         IProgress<(long Done, long Total)>? bytes = null,
         CancellationToken ct = default,
         int maxParallelism = DefaultParallelism,
-        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null)
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null,
+        Action<string, long>? payloadRead = null)
     {
         long total = expectedFiles.Sum(f => f.Size);
         bytes?.Report((0, total));
@@ -258,7 +259,7 @@ public static class PackArtifactEngine
                 }
 
                 long prevFileBytes = 0;
-                var progress = bytes == null
+                var progress = bytes == null && payloadRead == null
                     ? null
                     : new SyncProgress<long>(done =>
                     {
@@ -272,6 +273,7 @@ public static class PackArtifactEngine
                     });
 
                 var actual = await HashWithMetadataCacheAsync(item.FullPath, cache, token, progress).ConfigureAwait(false);
+                if (prevFileBytes > 0) payloadRead?.Invoke(item.FullPath, prevFileBytes);
                 if (!string.Equals(actual, item.File.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Pack file changed: {item.File.Name}. Prepare the pack again.");
 
@@ -377,13 +379,11 @@ public static class PackArtifactEngine
         }
 
         var computed = await HashFileAsync(full, ct, progress).ConfigureAwait(false);
+        var after = new FileInfo(full);
+        if (!after.Exists || after.Length != size || after.LastWriteTimeUtc.Ticks != mtime || after.CreationTimeUtc.Ticks != ctime)
+            throw new InvalidDataException($"File changed during verification: {info.Name}.");
         if (cache != null && safeFromRacyWrite)
-        {
-            // Re-stat after hashing so a concurrent writer during read can never poison the cache.
-            var after = new FileInfo(full);
-            if (after.Exists && after.Length == size && after.LastWriteTimeUtc.Ticks == mtime && after.CreationTimeUtc.Ticks == ctime)
-                cache[full] = new CachedArtifactStamp(size, mtime, ctime, computed, DateTime.UtcNow.Ticks);
-        }
+            cache[full] = new CachedArtifactStamp(size, mtime, ctime, computed, DateTime.UtcNow.Ticks);
         return computed;
     }
 

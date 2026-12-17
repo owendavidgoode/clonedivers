@@ -1,6 +1,6 @@
-# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.11`)
+# AT-TE Titanfall Tactical Cockpit HUD (`clonedivers.titanfall-walker-hud` `0.1.12`)
 
-Version 0.1.11 clears cockpit readings when a rider changes or a mission ends during a telemetry update. A different rider reusing the same entity number starts with fresh readings.
+Version 0.1.12 clears cockpit readings when a rider changes or a mission ends during a telemetry update. A different rider reusing the same entity number starts with fresh readings.
 
 Version 0.1.10 stops tracking a departed walker even if the HUD was
 hidden or disabled before the camera became available. Leaving for

@@ -15,9 +15,10 @@ internal sealed record LinuxForgePlan(string Install, string Prefix, string Wind
     internal const string BridgeVersion = "0.5.0";
     internal const string GameBuild = "25480438";
     internal static bool SupportsArchitecture(Architecture architecture) => architecture == Architecture.X64;
+    internal sealed class UpgradeRequiredException() : Exception("Upgrade HellForge 0.4 to 0.5.0-beta in the existing prefix.");
     internal static readonly string[] Scripts = ["hellforge-linux.sh", "hellforge-offline.sh", "hf-inner.sh", "hf-bridge-host.sh", "allow-namespace.sh"];
 
-    internal static LinuxForgePlan StageNative(string install, string bridgeSource, string expectedBridgeHash)
+    internal static (string Root, DirectoryInfo Drive, DirectoryInfo Prefix) ValidateNativeInstall(string install)
     {
         if (!SupportsArchitecture(RuntimeInformation.ProcessArchitecture)) throw new PlatformNotSupportedException("Forge requires x86-64 Linux.");
         var root = ResolveInstall(install); RejectLinks(root);
@@ -28,14 +29,39 @@ internal sealed record LinuxForgePlan(string Install, string Prefix, string Wind
             if (parent.Name == "drive_c" && parent.Parent?.Name == "pfx") drive = parent;
         }
         if (drive?.Parent?.Parent is not { } prefix) throw new InvalidDataException("Choose Forge inside its dedicated prefix's pfx/drive_c folder.");
-        foreach (var relative in new[] { "hellforge-install.json", "app/app-build.json", "app/cli-linux/HellForge.Cli", "app/backend-linux/HellForge.LocalBackend", "app/launcher-linux/HellForge.Launcher", "app/linux/hellforge-linux.sh", "app/linux/hf-sandbox" })
-        { var file = Path.Combine(root, relative); RejectLinks(file); if (!File.Exists(file)) throw new FileNotFoundException("Upgrade through Forge setup: native 0.5 component missing: " + relative); }
-        using var build = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "app", "app-build.json")));
-        if (!HellForgeRelease.Supports(build.RootElement.GetProperty("version").GetString()) || build.RootElement.GetProperty("engine").GetString() != HellForgeRelease.Engine)
-            throw new InvalidDataException("Use Setup to upgrade this installation to official Forge 0.5.0-beta/engine 0.1.58.");
-        using var marker = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "hellforge-install.json")));
-        if (marker.RootElement.GetProperty("schemaVersion").GetInt32() != 1 || marker.RootElement.GetProperty("buildId").GetString() != GameBuild)
-            throw new InvalidDataException("Unsupported Forge installation/build.");
+        string[] components = ["app/cli-linux/HellForge.Cli", "app/backend-linux/HellForge.LocalBackend",
+            "app/launcher-linux/HellForge.Launcher", "app/linux/hellforge-linux.sh", "app/linux/hf-sandbox"];
+        foreach (var relative in components) RejectLinks(Path.Combine(root, relative));
+        var markerPath = Path.Combine(root, "hellforge-install.json");
+        var buildPath = Path.Combine(root, "app", "app-build.json");
+        RejectLinks(markerPath);
+        RejectLinks(buildPath);
+        try
+        {
+            using var marker = JsonDocument.Parse(File.ReadAllText(markerPath));
+            if (marker.RootElement.GetProperty("schemaVersion").GetInt32() != 1 || marker.RootElement.GetProperty("buildId").GetString() != GameBuild)
+                throw new InvalidDataException("Unsupported Forge installation/build.");
+            using var build = JsonDocument.Parse(File.ReadAllText(buildPath));
+            var version = build.RootElement.GetProperty("version").GetString();
+            var engine = build.RootElement.GetProperty("engine").GetString();
+            // Missing native files alone cannot identify a supported upgrade.
+            if (engine == "0.1.47" && System.Text.RegularExpressions.Regex.IsMatch(version ?? "", @"\A0\.4\.0-beta(?: \([0-9a-f]{7,40}\))?\z") &&
+                (!build.RootElement.TryGetProperty("modSdk", out var sdk) || sdk.GetInt32() == 16))
+                throw new UpgradeRequiredException();
+            if (!HellForgeRelease.Supports(version) || engine != HellForgeRelease.Engine)
+                throw new InvalidDataException("Unsupported Forge runtime. Expected 0.5.0-beta/engine 0.1.58.");
+        }
+        catch (Exception error) when (error is InvalidOperationException or KeyNotFoundException or JsonException or
+            FormatException or FileNotFoundException or DirectoryNotFoundException)
+        { throw new InvalidDataException("Missing or malformed Forge installation metadata.", error); }
+        foreach (var relative in components)
+            if (!File.Exists(Path.Combine(root, relative))) throw new InvalidDataException("Native 0.5 component missing: " + relative);
+        return (root, drive, prefix);
+    }
+
+    internal static LinuxForgePlan StageNative(string install, string bridgeSource, string expectedBridgeHash)
+    {
+        var (root, drive, prefix) = ValidateNativeInstall(install);
         try { HellForgeRelease.PatchLinuxInnerWrapper(root); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         VerifyFile(bridgeSource, expectedBridgeHash);

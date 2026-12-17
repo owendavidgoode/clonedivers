@@ -1,4 +1,4 @@
-/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.11)
+/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.12)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 16.
  *
  * Per-player third-person follow-camera pullback and dorsal-hull clearance for occupied
@@ -170,7 +170,6 @@ static struct {
     uint32_t avatar_ref;
     uint64_t avatar_res;
     int32_t head_node;
-    uintptr_t last_avatar_link;
     uintptr_t last_first_child;
     uint32_t garment_recheck_tick;
     uint32_t ship_scan_cursor;
@@ -1354,7 +1353,6 @@ static EcpProfileKind EcpSelectActiveProfile(
 
     int avatar_ok = (g_rt.avatar_unit != 0);
     uintptr_t cur_link = avatar_ok ? EcpUnitLinkParentPoses(g_rt.avatar_unit) : 0;
-    g_rt.last_avatar_link = cur_link;
 
     if (game_state == HF_STATE_MISSION && g_opts.walker_enabled) {
         EcpResolveWalkerSubject(world, cam_pos, cam_fwd, cur_link, frame_t0);
@@ -1421,10 +1419,9 @@ static EcpProfileKind EcpSelectActiveProfile(
                         }
                         float xy = ecp_xy_dist(aroot, wroot);
                         float dz = aroot.z - wroot.z;
-                        float max_dz = film_scale_atst ? 7.50f : 4.80f;
-                        /* Proximity alone also matches a diver standing under the chassis.
-                         * Retain the elevated cab fallback during link handoff. */
-                        if (!sights && xy <= 1.75f && dz >= 0.75f && dz <= max_dz) {
+                        /* Without a mount link only the raised AT-ST cab is distinct
+                         * from a diver standing uphill beside a parked chassis. */
+                        if (film_scale_atst && !sights && xy <= 1.75f && dz > 4.80f && dz <= 7.50f) {
                             local_piloting = 1;
                         }
                     }
@@ -2243,10 +2240,10 @@ static void EcpOnGameLoaded(HfMod* mod, HfEvent event, void* user)
     EcpUpdateArmForState(cur_state);
 
     if (g_opts.allow_experimental_spring_arm && g_hf->log) {
-        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.11; using verified post-solve Havok raycast clamp");
+        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.12; using verified post-solve Havok raycast clamp");
     }
     if (g_hf->log) {
-        g_hf->log(mod, "ready v0.1.11 (active-cam re-validation + film-scale AT-ST rig + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
+        g_hf->log(mod, "ready v0.1.12 (active-cam re-validation + film-scale AT-ST rig + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
             (unsigned long long)ECP_WATCHDOG_WARN_US,
             g_opts.walker_pullback_distance, g_opts.walker_lift_z,
             g_opts.atst_scaled_pullback_distance, g_opts.atst_scaled_lift_z,

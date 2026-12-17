@@ -27,6 +27,7 @@ static class WarbondTests
     {
         public string Root { get; }
         public string ProfilePath => Path.Combine(Root, "profiles", "default", "profile.json");
+        public string ReceiptPath => Path.Combine(Root, "profiles", "default", HellForgeAccount.ReceiptName);
         public string Snapshot => Path.Combine(Root, "account-snapshot", "default");
         public string Backups => Path.Combine(Root, "profiles", "default", "backups");
         public Commands Cli { get; }
@@ -46,6 +47,12 @@ static class WarbondTests
                 steamAccount = "1", capturedUtc = "2026-11-01T00:00:00Z",
                 inventorySha256 = Hash(File.ReadAllBytes(Path.Combine(Snapshot, "real-inventory.json"))),
                 progressionSha256 = Hash(File.ReadAllBytes(Path.Combine(Snapshot, "progression.json"))) }));
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            foreach (var file in new[] { "real-inventory.json", "progression.json", "seal.json" })
+                hash.AppendData(SHA256.HashData(File.ReadAllBytes(Path.Combine(Snapshot, file))));
+            File.WriteAllText(ReceiptPath, JsonSerializer.Serialize(new {
+                policy = "one-way-v2", capture = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(),
+                importedUtc = "2026-11-02T00:00:00Z", account = Hash("Clonedivers account v1:1"u8.ToArray()).ToLowerInvariant() }));
         }
         Task<string> Backend(IReadOnlyList<string> args, CancellationToken ct)
         {
@@ -58,7 +65,7 @@ static class WarbondTests
             if (StartSession) Cli.Running = true;
             return Task.FromResult("{\"categories\":{\"level\":{\"vanilla\":\"12,345 XP\"}}}");
         }
-        public Task<int> Open() => new HellForgeWarbonds(Root, Cli, Backend, () => ProcessesRunning).OpenAsync(Cancellation.Token);
+        public Task<int> Open() => new HellForgeWarbonds(Root, Cli, new(Root, Backend), () => ProcessesRunning).OpenAsync(Cancellation.Token);
     }
     sealed class Commands(string root) : IHellForgeCommands
     {
@@ -227,6 +234,21 @@ static class WarbondTests
         await Refuses("corrupt-snapshot", f => File.AppendAllText(Path.Combine(f.Snapshot, "real-inventory.json"), " "));
         await Refuses("missing-snapshot", f => File.Delete(Path.Combine(f.Snapshot, "seal.json")));
         await Refuses("untrusted-seal-or-account", f => f.RefuseSeal = true, true);
+        await Refuses("missing-character-receipt", f => File.Delete(f.ReceiptPath));
+        await Refuses("cross-user-snapshot-swap-on-retry", f =>
+        {
+            var seal = Path.Combine(f.Snapshot, "seal.json");
+            var replacement = JsonNode.Parse(File.ReadAllText(seal))!;
+            replacement["steamAccount"] = "2";
+            File.WriteAllText(seal, replacement.ToJsonString());
+        }, true);
+        await Refuses("same-user-unimported-snapshot", f =>
+        {
+            var seal = Path.Combine(f.Snapshot, "seal.json");
+            File.WriteAllText(seal, File.ReadAllText(seal).Replace("11-01", "11-03"));
+        }, true);
+        await Refuses("receipt-removed-after-verification", f =>
+            f.Cli.BeforeSecondStatus = () => File.Delete(f.ReceiptPath), true);
         await Refuses("snapshot-changed-during-verification", f => f.ChangeSnapshot = true, true);
         static string Metadata(Fixture f) => Path.Combine(Path.GetDirectoryName(f.ProfilePath)!, "launcher.json");
         await Refuses("template-changed-before-commit", f =>

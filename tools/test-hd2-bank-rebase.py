@@ -162,6 +162,56 @@ class AudibilityGateTests(unittest.TestCase):
 
 
 class BankRebaseTests(unittest.TestCase):
+    def test_batched_decoder_preserves_peaks_and_caches_by_sha(self):
+        import wave
+        from unittest.mock import patch
+        samples = [wem(payload=struct.pack('<I', i)) for i in range(1, 51)]
+
+        def run(args, cwd, capture_output):
+            self.assertEqual(args[1], '-i')
+            for name in args[2:]:
+                sample = (cwd / name).read_bytes()
+                with wave.open(str(cwd / (name + '.wav')), 'wb') as out:
+                    out.setparams((1, 2, 48000, 0, 'NONE', ''))
+                    out.writeframes(struct.pack('<h', -sample[-4]))
+            return B.subprocess.CompletedProcess(args, 0)
+
+        with tempfile.TemporaryDirectory() as root, patch.dict(B._VGMSTREAM_PEAK_CACHE, clear=True), \
+                patch.object(B, 'find_vgmstream_cli', return_value=Path('decoder.exe')), \
+                patch.object(B.subprocess, 'run', side_effect=run) as decode:
+            cache = Path(root) / 'peaks.json'
+            expected = {B.sha256_hex(raw): i for i, raw in enumerate(samples, 1)}
+            self.assertEqual(B.precompute_wem_peaks(samples, cache_path=cache), expected)
+            self.assertEqual(decode.call_count, 2)
+            B._VGMSTREAM_PEAK_CACHE.clear()
+            self.assertEqual(B.precompute_wem_peaks(samples, cache_path=cache), expected)
+            self.assertEqual(decode.call_count, 2)
+
+    def test_pcm_peak_keeps_threshold_and_signed_minimum(self):
+        for value in (0, 2, -3, -32768):
+            self.assertEqual(B._pcm16_peak(struct.pack('<hh', 0, value)), abs(value))
+
+    def test_bad_event_action_references(self):
+        for kind, body in [(3, struct.pack('<HI', 0x0403, 17)), (5, make_container_node(5, 18)[2])]:
+            hirc = struct.pack('<IBII', 2, kind, len(body)+4, 18) + body
+            hirc += struct.pack('<BIIBI', 4, 9, 19, 1, 18)
+            with self.assertRaisesRegex(ValueError, "Truncated action|non-action"):
+                B.parse_hirc_v154(hirc)
+
+    def test_regenerated_children_cannot_cycle_or_duplicate_donors(self):
+        def group(ids, samples):
+            nodes = [make_container_node(5, 50, child_ids=ids)]
+            media = {}
+            for oid, sample in zip(ids, samples, strict=True):
+                nodes.append(make_sound_node(oid, oid+100, len(sample), plugin=B.PLUGIN_PCM, parent_id=50))
+                media[oid+100] = sample
+            return build_graph_bank(nodes, media)
+        good = wem(True)
+        native = group([1, 2], [good, good])
+        for other in (good, good + bytes(8), silent_wem(True)):
+            with self.assertRaisesRegex(ValueError, "insufficient audible donors"):
+                B.rebase_bank(A, group([3, 4], [good, other]), native)
+
     def test_long_mute_is_not_assumed_audible(self):
         mute = silent_wem(pcm=True, nbytes=64000)
         loud = wem(pcm=True, payload=bytes(63998) + b'\xff\x7f')

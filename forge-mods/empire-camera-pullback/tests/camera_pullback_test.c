@@ -947,6 +947,10 @@ static void test_walker_profiles_atte_atst_and_parked_rejection(void)
         InitIdentityWorldMatrix(g_diver_unit.world_poses[90], 0.0f, 2.0f, 1.55f);
         EcpStepDetour(NULL);
         TEST_CHECK(g_set_pose_calls == 0, "standing under parked walker does not engage camera");
+        InitIdentityWorldMatrix(g_diver_unit.world_poses[0], 0.0f, 2.0f, 1.0f);
+        InitIdentityWorldMatrix(g_diver_unit.world_poses[90], 0.0f, 2.0f, 2.55f);
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_set_pose_calls, "uphill diver beside teammate walker stays on foot");
 
         g_diver_unit.graph.link_parent = g_walker_unit.graph.world_poses;
         EcpStepDetour(NULL);
@@ -2095,6 +2099,6 @@ int main(int argc, char** argv)
     test_cf775894_hellpod_drop_camera_0x00400AE0_to_0x00000001_handoff();
     test_wide_atst_rig_framing_zoom_tighten_and_hull_cylinder_skip();
 
-    printf("empire-camera-pullback v0.1.11 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
+    printf("empire-camera-pullback v0.1.12 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.11.
+/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.12.
  * Exercises:
  *   1. INI parsing, UTF-8 BOM, bounds clamping, and VK_F8 (0x77) editor collision refusal.
  *   2. Compass heading [0..360), pitch [-89..+89], and signed shortest hull-vs-look delta wrap.
@@ -298,9 +298,15 @@ static uintptr_t MockLookupUnit(uint32_t ref)
     return 0u;
 }
 static uintptr_t MockMainWorld(void) { return (uintptr_t)g_mock_world; }
+static int end_in_raycast;
 static int MockRaycast(uint32_t q, const float from[3], const float dir[3], float len, int z, float res[16], int cl)
 {
     (void)from; (void)dir; (void)len; (void)z; (void)cl;
+    if (end_in_raycast) {
+        end_in_raycast = 0;
+        TfhOnMissionEnd(g_mod, NULL, NULL);
+        return 0;
+    }
     if (g_corrupt_env_in_raycast) {
         SetLastError(0xDEADBEEFu);
         _mm_setcsr(_mm_getcsr() ^ 0x8000u);
@@ -906,6 +912,22 @@ static void TestPendingOpticsAfterCameraLoss(void)
 
 
 
+static void TestMissionEndInRaycast(void)
+{
+    ResetHarness(kTfhWalkerResources[1], 198u, 2.06f);
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    g_testSimulatedVkDown = 0x76u;
+    end_in_raycast = 1;
+    TfhStepDetour(NULL);
+    g_testSimulatedVkDown = 0u;
+    TfhPoseTelemetry pt;
+    TfhSnapshotAllTelemetry(NULL, &pt);
+    CHECK(!end_in_raycast && !g_set_pose_calls && !g_update_unit_calls, "retired raycast never writes camera");
+    CHECK(!pt.mounted && !hellforge_tfh_is_first_person_active(), "retired raycast never republishes");
+}
+
 static void TestDualViewFirstPersonRaycastAndRestore(void)
 {
     ResetHarness(kTfhWalkerResources[1], 198u, 2.06f);
@@ -1324,6 +1346,19 @@ static int MockCustomWalkerContent(HfMod* m, uint32_t idx, HfContent* out)
     return 0;
 }
 
+static DWORD WINAPI RetireWithLocksHeld(LPVOID unused)
+{
+    (void)unused;
+    TfhOnLoadEvent((HfMod*)&g_mod_obj, HF_EVENT_SESSION_END, NULL);
+    TfhGameTelemetry gt;
+    TfhSnapshotGameTelemetry(&gt);
+    TfhPublishGameTelemetry(&gt);
+    TfhPublishPoseTelemetry(NULL);
+    TfhApplyCameraAndTelemetryStep();
+    if (gt.avatar_ref) return 1;
+    return (DWORD)hellforge_mod_unload(&g_api, (HfMod*)&g_mod_obj, HF_UNLOAD_REMOVE);
+}
+
 static void TestConcurrentTelemetryAndCustomWalkerLocks(void)
 {
     const uint64_t kCustomWalker = 0xCAFE5555AAAA7777ULL;
@@ -1347,8 +1382,31 @@ static void TestConcurrentTelemetryAndCustomWalkerLocks(void)
     }
     CHECK(InterlockedCompareExchange(&g_race_failures, 0, 0) == 0,
           "Findings 8 & 9: zero torn telemetry snapshots or custom-walker race failures across 14,000+ concurrent ops");
-    CHECK(hellforge_mod_unload(&g_api, (HfMod*)&g_mod_obj, HF_UNLOAD_REMOVE) == 0,
-          "clean unload after multi-threaded SRWLOCK stress test");
+    AcquireSRWLockExclusive(&g_telLock);
+    AcquireSRWLockExclusive(&g_walkerLock);
+    AcquireSRWLockExclusive(&g_customWalkerLock);
+    AcquireSRWLockExclusive(&g_screenLock);
+    LONG epoch = g_cacheEpoch;
+    g_gameTelBuf[g_gameTelIdx & 1].avatar_ref = 99;
+    g_poseTelBuf[g_poseTelIdx & 1].mounted = 1;
+    HANDLE end = CreateThread(NULL, 0, RetireWithLocksHeld, NULL, 0, NULL);
+    DWORD wait = end ? WaitForSingleObject(end, 3000) : WAIT_FAILED;
+    ReleaseSRWLockExclusive(&g_screenLock);
+    ReleaseSRWLockExclusive(&g_customWalkerLock);
+    ReleaseSRWLockExclusive(&g_walkerLock);
+    ReleaseSRWLockExclusive(&g_telLock);
+    CHECK(wait == WAIT_OBJECT_0, "session end and unload do not wait for abandoned SRW locks");
+    DWORD rc = 1;
+    if (end) {
+        WaitForSingleObject(end, 3000);
+        GetExitCodeThread(end, &rc);
+        CloseHandle(end);
+    }
+    CHECK(!rc && g_sessionEnded && g_disarmed && epoch != g_cacheEpoch, "session atomically retired");
+    TfhGameTelemetry gt;
+    TfhPoseTelemetry pt;
+    TfhSnapshotAllTelemetry(&gt, &pt);
+    CHECK(!gt.avatar_ref && !pt.mounted, "retired telemetry invisible before buffer reset");
 }
 
 static int MockPeerPreviousPosition(uintptr_t world, uint32_t ref, float xyz[3])
@@ -1653,6 +1711,7 @@ int main(int argc, char** argv)
     for (int mode = 0; mode < 4; ++mode) TestRiderTurnover(mode);
     TestLateSpawnAndUnavailableReadouts();
     TestPendingOpticsAfterCameraLoss();
+    TestMissionEndInRaycast();
     TestDualViewFirstPersonRaycastAndRestore();
     TestRelocated4096EntityManagerRaycastStrideAndPeerCoexistence();
     TestConcurrentTelemetryAndCustomWalkerLocks();
@@ -1662,6 +1721,6 @@ int main(int argc, char** argv)
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.1.11 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.1.12 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }

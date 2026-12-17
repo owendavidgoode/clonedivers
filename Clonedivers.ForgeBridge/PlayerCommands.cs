@@ -40,12 +40,12 @@ internal sealed class PlayerCommands
             throw new ArgumentException("Specify at most one Warbond review callback.");
         this.root = root;
         this.official = official;
-        client = new(root, official) { LinuxNamespace = true };
         account = new(root, backend);
+        client = new(root, official) { LinuxNamespace = true, CreateAccount = _ => account };
         try { HellForgeRelease.PatchLinuxInnerWrapper(root); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
-        this.reviewWarbonds = reviewWarbondsWithStatus
-            ?? (reviewWarbonds != null ? async ct => (int?)await reviewWarbonds(ct) : TryOpenOwnedWarbondsOrDeferAsync);
+        this.reviewWarbonds = reviewWarbondsWithStatus ??
+            (async ct => await (reviewWarbonds ?? client.OpenOwnedWarbondsAsync)(ct));
         customOpenManager = openManager;
     }
     bool OpenOrReuseManager()
@@ -92,13 +92,23 @@ internal sealed class PlayerCommands
                 ClearAccountReview();
                 await client.SelectAccountAsync(ct, reviewCapture: false); return JsonSerializer.SerializeToElement(new { selected = "default" });
             case "account-import":
+            {
                 ClearAccountReview();
-                var opened = await client.ImportAccountAsync(ct);
-                lastAccountOwner = account.TryReviewOwner(SteamUserProbe());
-                warbondsPending = opened == 0;
-                if (opened > 0) warbondMessage = $"Opened {opened} owned Warbonds.";
-                // The frontend ignores the mutation reply and displays the following player-status account message.
-                return JsonSerializer.SerializeToElement(await account.ReadAsync(ct));
+                var owner = account.TryReviewOwner(SteamUserProbe());
+                await client.ImportProfileAsync(ct);
+                RequireSameOwner(owner);
+                await RunWarbondReviewAsync(ct);
+                var review = await client.ReviewAfterImportAsync(account, SteamUserProbe, ct);
+                RequireSameOwner(owner);
+                if (review.Fingerprint != null && review.Owner == owner && owner != null)
+                {
+                    lastAccount = review.State;
+                    lastAccountOwner = owner;
+                    lastAccountFingerprint = review.Fingerprint + "\n" + owner;
+                    lastAccountReview = UtcNow();
+                }
+                return JsonSerializer.SerializeToElement(review.State);
+            }
             case "select-mode":
                 var prevUltrakill = HostMutatorConfig.IsUltrakillTheater(selection.HostTheaterPreset, selection.HostChaosIntensity);
                 var values = args.Skip(1).Chunk(2).ToDictionary(p => p[0], p => p[1], StringComparer.Ordinal);
@@ -148,17 +158,20 @@ internal sealed class PlayerCommands
             {
                 // No direct CLI shortcut can skip the one-way account or full appearance verification unless PlayWithoutAccountSync is opted in on a 0.5+ catalogue install.
                 string profile;
+                bool starter;
                 try
                 {
-                    var ensure = EnsureAccount ?? (CanPlayWithoutSync(null) ? client.EnsureStarterOrImportedAccountAsync : client.EnsureAccountAsync);
-                    profile = await ensure(ct);
+                    (profile, starter) = EnsureAccount == null && selection.PlayWithoutAccountSync
+                        ? await client.EnsureStarterOrImportedAccountAsync(ct)
+                        : (await (EnsureAccount ?? client.EnsureAccountAsync)(ct), false);
                 }
                 catch { lastAccount = null; lastAccountFingerprint = null; throw; }
                 await RetryPendingWarbondsAsync(ct);
                 var playUk = ActiveTheater;
                 if (await SyncTheaterCompanionsIfReadyAsync(playUk, ct))
                     companionSyncPending = false;
-                return selection.IsRegular ? await client.PlayRegularAsync(ct, profile) : await client.PlayAsync(selection.Selection(), ct, profile);
+                return selection.IsRegular ? await client.PlayRegularAsync(ct, profile, starter)
+                    : await client.PlayAsync(selection.Selection(), ct, profile, null, null, starter: starter);
             }
             default:
                 if (args[0] is not ("status" or "mods" or "profiles" or "logs" or "stop") && !(args.Count == 1 && args[0] == "settings") &&
@@ -179,6 +192,7 @@ internal sealed class PlayerCommands
                 account = (object?)null, mods = (object?)null });
         var catalog = await client.ModsAsync(ct);
         HellForgeAccountState imported;
+        bool accountReviewed = false;
         var owner = account.TryReviewOwner(SteamUserProbe());
         if (owner == null || owner != lastAccountOwner) ClearAccountReview();
         try
@@ -201,6 +215,7 @@ internal sealed class PlayerCommands
                 {
                     imported = await account.ReadAsync(ct);
                     RequireSameOwner(owner);
+                    accountReviewed = true;
                     if (imported.Imported) await RunWarbondReviewAsync(ct);
                     else warbondsPending = false;
                     RequireSameOwner(owner);
@@ -220,6 +235,7 @@ internal sealed class PlayerCommands
                 else
                 {
                     imported = lastAccount;
+                    accountReviewed = true;
                     if (imported.Imported) await RetryPendingWarbondsAsync(ct);
                 }
                 imported = AccountMessage(imported);
@@ -227,6 +243,7 @@ internal sealed class PlayerCommands
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or TimeoutException)
         {
+            accountReviewed = false;
             if (HellForgeAccount.IsTransientReviewError(error, root) && owner != null &&
                 lastAccountOwner == owner && account.TryReviewOwner(SteamUserProbe()) == owner &&
                 lastAccount is { Imported: true })
@@ -259,7 +276,8 @@ internal sealed class PlayerCommands
             if (HellForgePreset.Problem(catalog) is { } preset) throw new InvalidDataException(preset);
             if (HellForgePreset.ModeCompanionProblem(catalog, selection.IsRegular ? "regular" : selection.PackMode) is { } companionIssue) throw new InvalidDataException(companionIssue);
             if (!status.Multiplayer || !status.LocalBackend) throw new InvalidDataException("Enable the official local backend and Steam multiplayer in HellForge.");
-            if (!imported.Imported && !CanPlayWithoutSync(imported)) throw new InvalidDataException(imported.Message);
+            if (!imported.Imported && !(accountReviewed && !imported.Captured && selection.PlayWithoutAccountSync &&
+                HellForgeAccount.CanPlayWithoutSync(root))) throw new InvalidDataException(imported.Message);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or JsonException or KeyNotFoundException) { problem = error.Message; }
         return JsonSerializer.SerializeToElement(new { status, mods = catalog, account = imported, ready = problem == null,
@@ -270,11 +288,6 @@ internal sealed class PlayerCommands
         var message = warbondMessage; warbondMessage = null;
         return message == null ? state : state with { Message = message + " " + state.Message };
     }
-    bool CanPlayWithoutSync(HellForgeAccountState? acct) =>
-        selection.PlayWithoutAccountSync &&
-        HellForgeAccount.CanPlayWithoutSync(root) &&
-        acct is not { Captured: true, Imported: false } &&
-        !account.HasPendingJournal();
     async Task<bool> SyncTheaterCompanionsIfReadyAsync(bool enableUltrakill, CancellationToken ct)
     {
         UltrakillRuntimeProfile.SyncEngineFiles(root, enableUltrakill);
@@ -284,20 +297,11 @@ internal sealed class PlayerCommands
         await client.SyncUltrakillCompanionOptionsAsync(enableUltrakill, ct);
         return true;
     }
-    async Task<int?> TryOpenOwnedWarbondsOrDeferAsync(CancellationToken ct)
-    {
-        try { return await client.OpenOwnedWarbondsAsync(ct); }
-        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException or JsonException or TimeoutException)
-        { return null; }
-    }
     async Task RunWarbondReviewAsync(CancellationToken ct)
     {
-        if (await reviewWarbonds(ct) is { } opened)
-        {
-            warbondsPending = false;
-            if (opened > 0) warbondMessage = $"Opened {opened} owned Warbonds.";
-        }
-        else warbondsPending = true;
+        var result = await WarbondOutcome.ReviewAsync(reviewWarbonds, ct);
+        warbondsPending = result.Status == WarbondStatus.Deferred;
+        warbondMessage = result.Message;
     }
     async Task RetryPendingWarbondsAsync(CancellationToken ct)
     {

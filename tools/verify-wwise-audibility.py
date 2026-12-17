@@ -344,6 +344,46 @@ def resolve_blob_index(needed: dict[str, int], blob_roots: list[Path]) -> dict[s
     return resolved
 
 
+def event_media_paths(graph, event):
+    """Retain each Play action and typed branch chain, even for a shared leaf."""
+    paths = defaultdict(set)
+    for action in graph["events"].get(event, ()):
+        target = graph["play_actions"].get(action)
+        if target is None:
+            continue
+        # v154 children have one direct parent. Guard cycles per action,
+        # never across actions that independently reach the same sound.
+        seen = set()
+        stack = [(target, ())]
+        while stack:
+            node, prefix = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            path = prefix + ((node, graph["kinds"].get(node)),)
+            sound = graph["sounds_by_oid"].get(node)
+            if sound is None:
+                stack.extend((child, path) for child in reversed(graph["children_of"].get(node, ())))
+            elif sound["plugin"] & 15 == 1:
+                paths[node].add((action, path))
+    return paths
+
+
+def unresolved_plays(graph, event):
+    """Keep opaque Play branches visible even alongside resolved siblings."""
+    unresolved = {}
+    for action in graph["events"].get(event, ()):
+        target = graph["play_actions"].get(action)
+        if target is None and action in graph["kinds"]:
+            continue  # Non-Play or bus action validated during HIRC parsing.
+        if target is None or not B.subtree_media_sounds(target, graph["children_of"], graph["sounds_by_oid"]):
+            unresolved[action] = tuple(
+                (key, graph["kinds"].get(key), graph["payloads"].get(key))
+                for key in (event, action, target)
+            )
+    return unresolved
+
+
 def audit_audio_stack(
     label: str,
     patch_triplets: list[tuple[str, Path, Path | None, int, int | None]],
@@ -360,6 +400,8 @@ def audit_audio_stack(
     dead_events: list[dict[str, Any]] = []
     partial_muted_van_events: list[dict[str, Any]] = []
     muted_branches: list[dict[str, Any]] = []
+    unresolved_errors = []
+    native_opaque = []
     silent_vo_events: list[dict[str, Any]] = []
     std_vo_issues: list[dict[str, Any]] = []
 
@@ -541,8 +583,16 @@ def audit_audio_stack(
             src_id = s["src_id"]
             cid = s["cache_id"]
             ek = cid if (cid != 0 and cid in nm) else src_id
+            # A native media ID can be silent without being the original route
+            # of this sound. Check event membership separately below.
+            cs = sg["sounds_by_oid"].get(oid)
+            same_source = (cs is not None and cs["plugin"] == plg and cs["stype"] == st
+                           and cs["src_id"] == src_id and (cs["bits"] & 1) == (s["bits"] & 1))
 
             if st == 0:
+                cek = ek
+                if cs:
+                    cek = cs["cache_id"] if cs["cache_id"] and cs["cache_id"] in sm else cs["src_id"]
                 if ek in nm:
                     w = nm[ek]
                     route.update(embedded=ek, sha256=sha256_bytes(w))
@@ -555,11 +605,9 @@ def audit_audio_stack(
                         codec_or_size_errors.append(
                             {"bank": bname, "patch": pname, "sound": oid, "issue": f"stype0 codec {plg:#x}!={w_plg:#x}"}
                         )
-                    cs = sg["sounds_by_oid"].get(oid)
-                    cek = (cs["cache_id"] if (cs["cache_id"] != 0 and cs["cache_id"] in sm) else cs["src_id"]) if cs else ek
                     stk_w = sm.get(cek)
                     if B.is_silent_wem(w, peaks) or (vo_bank and voice_placeholder(w, peaks[sha256_bytes(w)], stk_w)):
-                        if stk_w is not None and B.is_silent_wem(stk_w, peaks):
+                        if same_source and ek == cek and stk_w is not None and B.is_silent_wem(stk_w, peaks):
                             sound_state[oid] = "STOCK_SILENT"
                         else:
                             sound_state[oid] = "SILENT_MUTE"
@@ -582,8 +630,15 @@ def audit_audio_stack(
                     route.update(externalBanks=sorted(f"{k:016x}" for k in owners), sha256=sha256_bytes(w))
                     original = any(same_embedded_recording(w, candidate)
                                    for candidate in baseline.external_media[src_id].values())
-                    if B.is_silent_wem(w, peaks):
-                        sound_state[oid] = "STOCK_SILENT" if original else "SILENT_MUTE"
+                    placeholder = vo_bank and not original and any(
+                        voice_placeholder(w, peaks[sha256_bytes(w)], candidate)
+                        for candidate in baseline.external_media[src_id].values()
+                    )
+                    if B.is_silent_wem(w, peaks) or placeholder:
+                        native_silence = (same_source and cek not in sm and original and
+                                          all(B.is_silent_wem(raw, peaks)
+                                              for raw in baseline.external_media[src_id].values()))
+                        sound_state[oid] = "STOCK_SILENT" if native_silence else "SILENT_MUTE"
                     else:
                         sound_state[oid] = "VAN_AUD" if original else "CUST_AUD"
 
@@ -627,23 +682,23 @@ def audit_audio_stack(
 
                 route.update(stream=f"{sid:016x}", owner=winning_streams[sid][0] if is_mod_st else "native",
                              sha256=stream_hashes[sid] if is_mod_st else sha256_bytes(hdr_or_raw))
-                if not is_mod_st:
-                    sound_state[oid] = "STOCK_SILENT" if B.is_silent_wem(hdr_or_raw, peaks) else "VAN_AUD"
-                    continue
-                digest = stream_hashes[sid]
-                stk_raw = baseline.resource(sid, STREAM, 1) if baseline.has_resource(sid, STREAM) else None
-                recording = stream_recordings[sid]
-                if stk_raw is not None and (
-                    (len(stk_raw) == ext_len and sha256_bytes(stk_raw) == digest)
-                    or (recording is not None and recording == recording_sha256(stk_raw))
-                ):
-                    sound_state[oid] = "STOCK_SILENT" if peaks[digest] <= B.SILENT_PEAK_THRESHOLD else "VAN_AUD"
-                elif (peaks[digest] <= B.SILENT_PEAK_THRESHOLD
-                      or vo_bank and voice_placeholder(hdr_or_raw, peaks[digest], stk_raw)):
-                    silent_in_stock = stk_raw is not None and B.is_silent_wem(stk_raw, peaks)
+                digest = route["sha256"]
+                if is_mod_st:
+                    stk_raw = baseline.resource(sid, STREAM, 1) if baseline.has_resource(sid, STREAM) else None
+                    recording = stream_recordings[sid]
+                    original = stk_raw is not None and (
+                        (len(stk_raw) == ext_len and sha256_bytes(stk_raw) == digest)
+                        or (recording is not None and recording == recording_sha256(stk_raw))
+                    )
+                else:
+                    stk_raw = hdr_or_raw
+                    original = True
+                if (peaks[digest] <= B.SILENT_PEAK_THRESHOLD
+                        or not original and vo_bank and voice_placeholder(hdr_or_raw, peaks[digest], stk_raw)):
+                    silent_in_stock = same_source and stk_raw is not None and B.is_silent_wem(stk_raw, peaks)
                     sound_state[oid] = "STOCK_SILENT" if silent_in_stock else "SILENT_MUTE"
                 else:
-                    sound_state[oid] = "CUST_AUD"
+                    sound_state[oid] = "VAN_AUD" if original else "CUST_AUD"
 
             else:
                 raise ValueError(f"Unknown sound type {st} for {bname}/{oid}")
@@ -658,33 +713,39 @@ def audit_audio_stack(
                         {"sound": oid, "stype": s["stype"], "media": s["src_id"], "state": sound_state.get(oid)}
                     )
 
-        # A healthy sibling must not hide a dead choice inside an active
-        # random/switch container. Entire parallel layers may be muted.
-        for parent, children in ng["children_of"].items():
-            if ng["kinds"].get(parent) not in (5, 6):
-                continue
-            branches = {
-                child: {sound_state[leaf] for leaf in B.subtree_media_sounds(
-                    child, ng["children_of"], ng["sounds_by_oid"]
-                )}
-                for child in children
-            }
-            if not any(states & {"CUST_AUD", "VAN_AUD"} for states in branches.values()):
-                continue
-            for child, states in branches.items():
-                if "SILENT_MUTE" in states and "CUST_AUD" not in states:
-                    muted_branches.append({"bank": bname, "patch": pname, "container": parent, "child": child})
-
+        # Silence belongs to a route, not globally to a sound. A direct Play
+        # can coexist with a newly silent random choice on the same event.
         event_rows = {}
+        moved_choices = set()
         for ev_id in sorted(ng["events"].keys() | sg["events"].keys()):
-            lvs = B.event_media_sounds(ev_id, ng["events"], ng["play_actions"], ng["children_of"], ng["sounds_by_oid"])
+            current = event_media_paths(ng, ev_id)
+            stock = event_media_paths(sg, ev_id)
+            lvs = event_rows[ev_id] = list(current)
+            moved_silence = set()
+            for leaf, paths in current.items():
+                if sound_state[leaf] != "STOCK_SILENT":
+                    continue
+                for _, path in paths.difference(stock.get(leaf, ())):
+                    moved_silence.add(leaf)
+                    for (parent, kind), (child, _) in zip(path, path[1:]):
+                        if kind in (5, 6):
+                            moved_choices.add((parent, child))
 
-            event_rows[ev_id] = lvs
-            # Determine whether stock 25480438 event had >= 1 audible leaf
+            opaque = unresolved_plays(ng, ev_id)
+            previous = unresolved_plays(sg, ev_id)
+            if opaque or previous:
+                record = dict(bank=bname, event=f"{ev_id:08x}", actions=sorted(opaque.keys() | previous.keys()))
+                if opaque != previous:
+                    unresolved_errors.append(record)
+                else:
+                    native_opaque.append(record)
+            # Native silence is exempt only on the original event routes.
+            n_sil = len(moved_silence) + sum(sound_state[x] == "SILENT_MUTE" for x in lvs)
             if ev_id in sg["events"]:
-                c_lvs = B.event_media_sounds(ev_id, sg["events"], sg["play_actions"], sg["children_of"], sg["sounds_by_oid"])
                 stk_audible = False
-                for cs_oid in c_lvs:
+                for cs_oid in stock:
+                    if sound_state.get(cs_oid) == "STOCK_SILENT":
+                        continue  # The original media was silent. Changed paths count in n_sil.
                     cs = sg["sounds_by_oid"][cs_oid]
                     if cs["stype"] != 0:
                         stk_audible = True
@@ -693,14 +754,13 @@ def audit_audio_stack(
                     if cek not in sm or not B.is_silent_wem(sm[cek], peaks):
                         stk_audible = True
                         break
-                if not stk_audible:
+                if not stk_audible and stock.keys() >= current.keys() and not n_sil:
                     continue
             elif not lvs:
                 continue
 
             n_cust = sum(1 for x in lvs if sound_state.get(x) == "CUST_AUD")
             n_van = sum(1 for x in lvs if sound_state.get(x) == "VAN_AUD")
-            n_sil = sum(1 for x in lvs if sound_state.get(x) == "SILENT_MUTE")
 
             if n_cust + n_van == 0:
                 rec = {"bank": bname, "patch": pname, "event": f"0x{ev_id:08x}", "leaves": len(lvs), "silent": n_sil}
@@ -717,6 +777,23 @@ def audit_audio_stack(
                         {"bank": bname, "patch": pname, "event": f"0x{ev_id:08x}", "leaves": len(lvs), "silent": n_sil}
                     )
 
+        # A healthy sibling must not hide a dead choice inside an active
+        # random/switch container. Entire parallel layers may be muted.
+        for parent, children in ng["children_of"].items():
+            if ng["kinds"].get(parent) not in (5, 6):
+                continue
+            branches = {
+                child: {sound_state[leaf] for leaf in B.subtree_media_sounds(
+                    child, ng["children_of"], ng["sounds_by_oid"]
+                )}
+                for child in children
+            }
+            audible = any(states & {"CUST_AUD", "VAN_AUD"} for states in branches.values())
+            for child, states in branches.items():
+                if ((parent, child) in moved_choices or
+                        (audible and "SILENT_MUTE" in states and "CUST_AUD" not in states)):
+                    muted_branches.append({"bank": bname, "patch": pname, "container": parent, "child": child})
+
         routing.bank(bid, bname, pname, ng, sound_routes, sound_state, event_rows)
 
     differences = R.competing_hirc(parsed_banks, stock_parsed)
@@ -729,12 +806,14 @@ def audit_audio_stack(
         or dead_events
         or partial_muted_van_events
         or muted_branches
+        or unresolved_errors
         or silent_vo_events
         or std_vo_issues
     )
     return {
         "label": label,
         "routing": routing.report(route_dir),
+        "nativeOpaquePlays": native_opaque,
         "nativeStreamsDecoded": len(fallback),
         "crossBankMediaDecoded": len(externals),
         "nativePlayAliases": [row["id"] for row in differences if row["nativePlayAlias"]],
@@ -748,6 +827,7 @@ def audit_audio_stack(
             "dsarErrors": len(dsar_errors),
             "streamWrapperErrors": len(stream_wrapper_errors),
             "codecOrSizeErrors": len(codec_or_size_errors),
+            "unresolvedPlays": len(unresolved_errors),
             "deadEvents": len(dead_events),
             "partialMutedVanEvents": len(partial_muted_van_events),
             "mutedBranches": len(muted_branches),
@@ -759,6 +839,7 @@ def audit_audio_stack(
             "dsarErrors": dsar_errors[:10],
             "streamWrapperErrors": stream_wrapper_errors[:10],
             "codecOrSizeErrors": codec_or_size_errors[:10],
+            "unresolvedPlays": unresolved_errors[:10],
             "deadEvents": dead_events[:10],
             "partialMutedVanEvents": partial_muted_van_events[:10],
             "mutedBranches": muted_branches[:10],

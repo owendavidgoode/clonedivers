@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Read back all staged triplets, check graphics bindings and emit reproducible evidence."""
+import argparse
+import importlib
+import subprocess
 from collections import Counter
 from pathlib import Path
 import hashlib
@@ -12,6 +15,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parent/"empire-forge"))
 import empire_port as P
 import visual_checks_v25 as C
 import visuals_v25 as V
+
+builder = importlib.import_module('build-empire-visuals-v25')
 
 
 def stats(parts: tuple) -> list:
@@ -45,8 +50,25 @@ def stats(parts: tuple) -> list:
     return result
 
 
+def verify_streamed_cap(source, candidate, cap, floor, codec):
+    """Check an overlay against the original uncapped surface and its sampler format."""
+    before = V.check(source)
+    actual = V.check(candidate)
+    long_edge = max(before["width"], before["height"])
+    dims = tuple(max(1, round(before[d]*cap/long_edge)) for d in ("width", "height"))
+    V.require(long_edge > cap and (actual["width"], actual["height"]) == dims, "wrong cap")
+    V.require(actual["mips"] == cap.bit_length() and max(actual["resident"]) == floor,
+              "wrong resident floor or mip count")
+    V.require(actual["streamBytes"] and candidate[0][:4] == source[0][:4], "stream identity")
+    rebuilt = builder.exact_cap(source, cap, codec)
+    expected = builder.stream_chain(rebuilt, floor)
+    V.require(candidate[0] == expected[0], "rebuilt DXGI or stream header mismatch")
+    V.require(candidate[1] == expected[1], "resampled mip bytes")
+    return actual
+
+
 def inspect_triplet(path: Path, original: dict, tier: str, records: dict, actions: dict,
-                    totals: Counter) -> None:
+                    totals: Counter, codec) -> None:
     rows = V.archive(path)
     V.require(rows.keys()==original.keys(),("inventory",path))
     limit = V.TIERS[tier]
@@ -81,12 +103,24 @@ def inspect_triplet(path: Path, original: dict, tier: str, records: dict, action
             while limit and max(x,y)>limit:
                 x,y = max(1,x//2),max(1,y//2)
                 skip += 1
-            V.require((w,h,n,fmt,layers)==(x,y,master["mips"]-skip,master["dxgi"],master["layers"]),
+            expected_format = master["dxgi"]
+            levels = master["mips"]-skip
+            if skip and max(x,y) < limit:
+                long = max(master["width"],master["height"])
+                x,y = (max(1,round(master[d]*limit/long)) for d in ("width","height"))
+                levels = limit.bit_length()
+                if expected_format in (71,77):
+                    expected_format = 98
+            V.require((w,h,n,fmt,layers)==(x,y,levels,expected_format,master["layers"]),
                       ("pyramid",tier,label))
             V.require(info["chainSHA256"]==records[label]["expected"][tier],("mip bytes",tier,label))
         if tier=="ultra":
             expected = {}
             for name,cap in V.TIERS.items():
+                if cap and max(w,h)>cap and not any(max(x,y)==cap for x,y,_ in V.levels(raw)):
+                    rebuilt = builder.exact_cap(parts, cap, codec)
+                    expected[name] = V.check(rebuilt)["chainSHA256"]
+                    continue
                 level = next(i for i,(x,y,_) in enumerate(V.levels(raw)) if not cap or max(x,y)<=cap)
                 length = sum(z for _,_,z in V.levels(raw)[level:])
                 hasher = hashlib.sha256()
@@ -102,9 +136,22 @@ def inspect_triplet(path: Path, original: dict, tier: str, records: dict, action
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", type=Path, required=True)
+    args = parser.parse_args()
+    with subprocess.Popen([V.STAGE/"bc/bin/EmpireBC/release/EmpireBC.exe"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as codec:
+        try:
+            verify(args.stage, codec)
+        finally:
+            codec.stdin.write(bytes(4))
+            codec.stdin.close()
+            V.require(codec.wait()==0, "encoder failed")
+
+
+def verify(stage: Path, codec) -> None:
     paths = V.sources()
     print("Verified r65 inputs",flush=True)
-    stage = V.STAGE
     resources = {k:r for p in paths.values() for k,r in V.archive(p).items()}
     graph = C.bindings(resources)
     donors = C.donor_scan(resources)
@@ -118,7 +165,7 @@ def main() -> None:
         V.require({p.name for p in folder.iterdir()}=={name+x for name in paths for x in P.SUFFIXES},
                   ("extra or missing files",tier))
         for name,path in paths.items():
-            inspect_triplet(folder/name,V.archive(path),tier,records,actions,totals)
+            inspect_triplet(folder/name,V.archive(path),tier,records,actions,totals,codec)
             for suffix in P.SUFFIXES:
                 item = folder/(name+suffix)
                 files[item.relative_to(stage).as_posix()] = V.digest(item)

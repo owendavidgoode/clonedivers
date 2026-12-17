@@ -1,4 +1,4 @@
-/* Dedicated Melee Slot 1.5.2-clonedivers.15 (vibeslacker.dedicated-melee-slot).
+/* Dedicated Melee Slot 1.5.2-clonedivers.16 (vibeslacker.dedicated-melee-slot).
  * Original work Copyright (c) 2026 vibeslacker (MIT License, tag v1.5.2 + LoadSlotKeys from v1.6.3).
  * Clonedivers 4-player co-op & SDK-16/20 patches Copyright (c) 2026 Clonedivers Contributors (MIT License).
  *
@@ -88,6 +88,8 @@ static volatile LONG g_lostAvatar; /* SDK disappearance pending the next roster 
  * The authoritative roster may establish that ID again, or a new mission may reuse it. */
 static volatile LONG g_retiredAvatar;
 static volatile LONG g_probeEntity;
+/* Generation-bearing avatar handle, zero for a spawn ahead of roster resolution. */
+static volatile LONG g_probeAvatar;
 static volatile LONG g_probeOriginal;
 static volatile LONG g_missionOn;
 static volatile LONG g_armed;          /* 1 = ready to clone beside the next local secondary spawn */
@@ -397,6 +399,7 @@ static void EndSwap(void)
 static void DropAttachedMeleeForRespawn(const char* reason)
 {
     int had_probe = (InterlockedExchange(&g_probeEntity, 0) != 0);
+    InterlockedExchange(&g_probeAvatar, 0);
     int had_pending = (InterlockedExchange(&g_pendingSpawn, 0) != 0);
     CancelPendingSpawn();
     InterlockedExchange(&g_probeOriginal, 0);
@@ -446,19 +449,20 @@ static void SyncLocalAvatarAndRespawn(uintptr_t game)
 
     if (resolved != 0u) {
         if (prev != resolved) {
-            /* If an old melee was attached to a previous avatar (or a prior spawn failed and left g_armed == 0
-             * with no pending spawn/attach), drop and re-arm; if g_regDone == 0 && probe != 0 (or pending != 0
-             * with prev == 0), the reinforcement secondary JUST spawned on this exact avatar! */
             if (g_missionOn && prev != 0u &&
-                ((probe != 0u && reg_done != 0) || pending != 0 || (probe == 0u && armed == 0))) {
+                ((probe && (reg_done || (uint32_t)g_probeAvatar == prev)) ||
+                 pending || (!probe && !armed))) {
                 DropAttachedMeleeForRespawn("new Helldiver avatar");
             }
             InterlockedExchange(&g_avatar, (LONG)resolved);
         }
+        /* A weapon event may already have populated g_avatar. */
+        if (g_probeEntity || g_pendingSpawn) InterlockedCompareExchange(&g_probeAvatar, (LONG)resolved, 0);
     } else if (status == 0) {
         /* Local player is dead / waiting to reinforce (lifecycle != 3). */
         if (g_missionOn &&
-            ((probe != 0u && reg_done != 0) || pending != 0 || (prev != 0u && probe == 0u && armed == 0))) {
+            ((probe && (reg_done || (prev && (uint32_t)g_probeAvatar == prev))) ||
+             pending || (prev && !probe && !armed))) {
             DropAttachedMeleeForRespawn("Helldiver down");
         }
         InterlockedExchange(&g_avatar, 0);
@@ -960,6 +964,7 @@ static void ResetMissionState(int arm_mission)
     InterlockedExchange(&g_retiredAvatar, 0);
     InterlockedExchange(&g_lostAvatar, 0);
     InterlockedExchange(&g_probeEntity, 0);
+    InterlockedExchange(&g_probeAvatar, 0);
     InterlockedExchange(&g_probeOriginal, 0);
     InterlockedExchange(&g_regDone, 1);
     InterlockedExchange(&g_pkgDone, 0);
@@ -991,7 +996,9 @@ static void OnWeapon(HfMod* mod, const HfEventInfo* info, void* user)
         /* Releasing the last held item on the same avatar is not a new owner. */
         if (!w->entity && w->previous && w->avatar == w->previous_avatar) return;
         InterlockedExchange(&g_weaponEventAvatar, (LONG)w->avatar);
-        InterlockedCompareExchange(&g_avatar, (LONG)w->avatar, 0);
+        LONG prev = InterlockedCompareExchange(&g_avatar, (LONG)w->avatar, 0);
+        if ((!prev || prev == (LONG)w->avatar) && (g_probeEntity || g_pendingSpawn))
+            InterlockedCompareExchange(&g_probeAvatar, (LONG)w->avatar, 0);
     }
 }
 
@@ -1042,10 +1049,11 @@ static void OnPlayer(HfMod* mod, const HfEventInfo* info, void* user)
         LONG pending = InterlockedCompareExchange(&g_pendingSpawn, 0, 0);
         LONG reg_done = InterlockedCompareExchange(&g_regDone, 0, 0);
         LONG armed = InterlockedCompareExchange(&g_armed, 0, 0);
-        if ((probe != 0u && reg_done != 0) || pending != 0 || (probe == 0u && armed == 0)) {
+        LONG current = InterlockedCompareExchange(&g_avatar, 0, 0);
+        if ((probe && (reg_done || (current && g_probeAvatar == current))) ||
+            pending || (!probe && !armed)) {
             DropAttachedMeleeForRespawn("HF_ON_PLAYER_DOWN");
         }
-        LONG current = InterlockedCompareExchange(&g_avatar, 0, 0);
         if (current) InterlockedExchange(&g_retiredAvatar, current);
         InterlockedExchange(&g_weaponEventAvatar, 0);
         InterlockedExchange(&g_lostAvatar, 0);
@@ -1111,6 +1119,7 @@ static uint64_t SpawnReqDetour(uint64_t a, uint64_t b, uint64_t c, uint64_t d, u
     InterlockedExchange(&g_armed, 0);
     CancelPendingSpawn();
     g_secondaryRes = resource;
+    InterlockedExchange(&g_probeAvatar, InterlockedCompareExchange(&g_avatar, 0, 0));
 
     uint64_t req_pkgs[DMS_MAX_REQ_PACKAGES];
     size_t req_pkg_count = 0u;
@@ -1382,29 +1391,23 @@ static void AttachCopy(HfMod* mod)
     uint32_t avatar = (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0);
     uint32_t owner = 0u, state = 2u;
     ULONGLONG now = GetTickCount64();
-    if (InterlockedCompareExchange(&g_regDone, 0, 0) != 0 || !copy || !avatar || !g_missionOn || !g_regOk || !g_attachFn) {
+    if (InterlockedCompareExchange(&g_regDone, 0, 0) || !copy || !g_missionOn) return;
+    ULONGLONG timeout_base = g_copySpawnTick > g_probeTick ? g_copySpawnTick : g_probeTick;
+    if (now > timeout_base + 8000ULL) {
+        DropAttachedMeleeForRespawn("attachment deadline expired");
         return;
     }
-    if (now < g_probeTick + 1500ULL) return;
-    ULONGLONG timeout_base = g_copySpawnTick > g_probeTick ? g_copySpawnTick : g_probeTick;
+    if (!avatar || !g_regOk || !g_attachFn || now < g_probeTick + 1500ULL) return;
 
     uintptr_t game = hf->module_base("game.dll", NULL), tbl = 0, recs = 0, inv = 0, irec = 0;
     uint32_t index = 0u, orig = (uint32_t)InterlockedCompareExchange(&g_probeOriginal, 0, 0), oindex = 0u;
     if (!game || !Ptr(game + ENT_STATE_GLOBAL, &tbl) || !MapGet(tbl + 0x20u, copy, &index) ||
         index >= 0x100000u || !Ptr(tbl + 0x40u, &recs)) {
-        if (now > timeout_base + 8000ULL) {
-            DropAttachedMeleeForRespawn("melee entity missing from state table");
-        }
         return;
     }
-
-    /* Wait until the loadout builder assigns our Helldiver avatar as owner of the original secondary.
-     * If after 8 s a locally spawned secondary belongs to someone else (e.g. a non-player prop), re-arm cleanly! */
+    /* Wait for the original secondary to confirm local ownership. */
     if (!MapGet(tbl + 0x20u, orig, &oindex) || oindex >= 0x100000u ||
         hf->read(recs + (uintptr_t)oindex * 0x30u + 4u, &owner, 4) != 0 || owner != avatar) {
-        if (now > timeout_base + 8000ULL && owner != 0u && owner != avatar) {
-            DropAttachedMeleeForRespawn("probed secondary owned by non-local entity");
-        }
         return;
     }
     if (!InvRecord(game, avatar, &inv, &irec)) return;
@@ -2019,7 +2022,7 @@ static void GameLoaded(HfMod* mod, HfEvent event, void* user)
             EnsureMeleePackagesRequested(mod, 1);
         }
     }
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.15 hooks ready");
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.16 hooks ready");
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
@@ -2057,7 +2060,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     /* H3a: No InvThread! SyncLocalAvatarAndRespawn runs strictly on the game thread via Tick & OnPlayer. */
     g_keyThread = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL);
 #endif
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.15 loaded (weapon=%d, tick=%d)", ok, tick);
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.16 loaded (weapon=%d, tick=%d)", ok, tick);
     return 0;
 }
 

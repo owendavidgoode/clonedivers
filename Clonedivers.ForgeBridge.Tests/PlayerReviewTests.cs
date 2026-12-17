@@ -15,6 +15,7 @@ internal static class PlayerReviewTests
         Directory.CreateDirectory(snapshot); Directory.CreateDirectory(profile);
         try
         {
+            await ImportReviewCallBudgetAndWarbondOutcome(Path.Combine(root, "import-budget"), check);
             File.WriteAllText(Path.Combine(snapshot, "snapshot.json"), """{"progression":true}""");
             File.WriteAllText(Path.Combine(snapshot, "real-inventory.json"), """{"items":[]}""");
             File.WriteAllText(Path.Combine(snapshot, "progression.json"), """{"experience":12345}""");
@@ -80,11 +81,14 @@ internal static class PlayerReviewTests
             await Poll(); await Poll();
             check(backendCalls == 7 && warbondCalls == 5, "a successful idle poll primes the account cache before editing progression.json");
             File.AppendAllText(Path.Combine(snapshot, "progression.json"), " ");
+            var originalSeal = File.ReadAllText(Path.Combine(snapshot, "seal.json"));
+            File.WriteAllText(Path.Combine(snapshot, "seal.json"), originalSeal.Replace("11-01", "11-02"));
             var fresh = await Poll();
             check(backendCalls == 8 && warbondCalls == 5 && fresh.GetProperty("account").GetProperty("Captured").GetBoolean() && !fresh.GetProperty("account").GetProperty("Imported").GetBoolean(),
                 "a changed capture invalidates the primed cache, triggers backend review and waits for import before opening Warbonds");
 
             // #18: Linux Steam-user probe, switch invalidation, unknown cache miss, and play failure cache clear.
+            File.WriteAllText(Path.Combine(snapshot, "seal.json"), originalSeal);
             File.WriteAllText(Path.Combine(snapshot, "progression.json"), """{"experience":12345}""");
             await Poll(); await Poll();
             check(backendCalls == 9 && warbondCalls == 6, "restored sealed capture re-primes the account cache");
@@ -171,9 +175,9 @@ internal static class PlayerReviewTests
             check(deferredCalls == 6 && official.PlayCalls == 1, "play retries a deferred Warbond pass before starting the session");
             official.Running = false;
             var afterPlay = await playPlayer.RunAsync(["player-status"], CancellationToken.None);
-            check(backendCalls == backendBeforePlay + 1 && deferredCalls == 6 &&
+            check(backendCalls == backendBeforePlay + 2 && deferredCalls == 6 &&
                 afterPlay.GetProperty("account").GetProperty("Message").GetString()!.Contains("Opened 2 owned Warbonds."),
-                "play clearing warbondsPending refreshes the cache key and reports the opened Warbonds on the next idle status");
+                "play verifies under the launch lease and the next idle status reports opened Warbonds without another review");
             official.IncludeGameplayMods = false;
 
             var backendBeforeDefault = backendCalls;
@@ -443,9 +447,215 @@ internal static class PlayerReviewTests
             check(!official.GuardDogsSeafSafetyOn && !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn && official.Running,
                 "fresh bridge restart in Standard mode clears Guard Dogs SEAF Safety / Sentry Safety / Targeting Laser during play before preset validation");
             official.Running = false;
+            await StarterRequiresCleanAccountState(root, official, Backend, check);
             official.IncludeGameplayMods = false;
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    static async Task ImportReviewCallBudgetAndWarbondOutcome(string root, Action<bool, string> check)
+    {
+        var profile = Directory.CreateDirectory(Path.Combine(root, "profiles", "default")).FullName;
+        var snapshot = Directory.CreateDirectory(Path.Combine(root, "account-snapshot", "default")).FullName;
+        var app = Directory.CreateDirectory(Path.Combine(root, "app")).FullName;
+        var character = Path.Combine(profile, "profile.json");
+        var catalogue = Path.Combine(app, "progression-data.json");
+        var seal = Path.Combine(snapshot, "seal.json");
+        File.WriteAllText(character, """{"schemaVersion":1,"inventory":{"items":[]}}""");
+        File.WriteAllText(catalogue, """{"seasonPassDetails":{"owned":{"id32":10,"premiumTokenMixIds":[202]}}}""");
+        File.WriteAllText(Path.Combine(snapshot, "snapshot.json"), """{"progression":true}""");
+        const string inventory = """{"items":[{"mixId":202,"amount":1,"isDiscovered":true}]}""";
+        File.WriteAllText(Path.Combine(snapshot, "real-inventory.json"), inventory);
+        File.WriteAllText(Path.Combine(snapshot, "progression.json"), "{}");
+        static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        void Capture(string date) => File.WriteAllText(seal, JsonSerializer.Serialize(new {
+            steamAccount = "1", capturedUtc = date, inventorySha256 = Hash(inventory), progressionSha256 = Hash("{}") }));
+        Capture("2026-01-01T00:00:00Z");
+        int previews = 0, imports = 0;
+        Task<string> Backend(IReadOnlyList<string> args, CancellationToken ct)
+        {
+            if (args[1] == "import") { imports++; return Task.FromResult("{}"); }
+            if (args[1] != "import-preview") throw new Exception("unexpected backend command");
+            previews++;
+            return Task.FromResult("""{"categories":{"level":{"vanilla":"100 XP"}}}""");
+        }
+        var official = new Commands(root);
+        var warbonds = new HellForgeWarbonds(root, official, new(root, Backend), processesRunning: () => false);
+        bool busyDuringWarbonds = false;
+        async Task<int> ReviewWarbonds(CancellationToken ct)
+        {
+            using var locked = busyDuringWarbonds
+                ? File.Open(Path.Combine(profile, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
+                : null;
+            return await warbonds.OpenAsync(ct);
+        }
+        var player = new PlayerCommands(root, official, backend: Backend, reviewWarbonds: ReviewWarbonds)
+            { CaptureBlockCheck = () => null, SteamUserProbe = () => "active:1" };
+        async Task<string> Status()
+        {
+            var status = await player.RunAsync(["player-status"], default);
+            return status.GetProperty("account").GetProperty("Message").GetString()!;
+        }
+        await player.RunAsync(["account-import"], default);
+        check(previews == 3 && imports == 1 && File.ReadAllText(character).Contains("202"),
+            $"import used {previews} preview calls including independent Warbond verification and final review");
+        var prior = previews;
+        check((await Status()).Contains("Opened 1 owned Warbonds.") && previews == prior,
+            $"opened Warbond outcome delivered on unchanged status with {previews - prior} extra preview calls");
+        var account = new HellForgeAccount(root, Backend);
+        await account.BindLegacyReceiptAsync();
+        check(previews == prior, "already-bound receipt skips backend verification during legacy binding");
+        // Measure the removed work on the same sealed fixture: unconditional legacy
+        // inspection plus a cold status review (account and Warbonds).
+        await account.ReadAsync();
+        var cold = new PlayerCommands(root, official, backend: Backend, reviewWarbonds: warbonds.OpenAsync)
+            { CaptureBlockCheck = () => null, SteamUserProbe = () => "active:1" };
+        await cold.RunAsync(["player-status"], default);
+        check(previews - prior == 3 && imports == 1,
+            $"removed legacy inspection and cold status cost {previews - prior} extra preview calls on the same capture");
+        prior = previews;
+        var saved = File.GetLastWriteTimeUtc(seal);
+        Capture("2026-01-02T00:00:00Z");
+        File.SetLastWriteTimeUtc(seal, saved);
+        var fresh = await player.RunAsync(["player-status"], default);
+        check(!fresh.GetProperty("account").GetProperty("Imported").GetBoolean() && previews == prior + 1,
+            "same-size capture replacement with preserved timestamp immediately invalidates import review");
+        await player.RunAsync(["account-import"], default);
+        check((await Status()).Contains("No additional Warbonds") && imports == 2 && previews == prior + 4,
+            "unchanged Warbond outcome for a bound account uses three preview calls without another status pass");
+        busyDuringWarbonds = true;
+        await player.RunAsync(["account-import"], default);
+        check((await Status()).Contains("Warbonds pending") && imports == 2,
+            "a busy profile defers Warbonds without replaying the import");
+        busyDuringWarbonds = false;
+        check((await Status()).Contains("No additional Warbonds") && imports == 2,
+            "the first idle poll completes deferred Warbond verification");
+        File.WriteAllText(catalogue, "{");
+        await player.RunAsync(["account-import"], default);
+        prior = previews;
+        check((await Status()).Contains("Warbond verification failed") && imports == 2 && previews == prior,
+            "failed Warbond outcome does not replay import or retry corruption on an unchanged status");
+
+        // The retry enters with A's cached review. Switch to B after the bridge
+        // owner check, before the real unlock acquires the account lease.
+        var before = File.ReadAllBytes(character);
+        var backups = Path.Combine(profile, "backups");
+        var backupCount = Directory.GetFiles(backups, "*-warbonds.json").Length;
+        File.WriteAllText(catalogue, """{"seasonPassDetails":{"other":{"id32":11,"premiumTokenMixIds":[303]}}}""");
+        string user = "active:1";
+        int attempts = 0;
+        async Task<int?> Retry(CancellationToken ct)
+        {
+            if (++attempts == 1) return null;
+            user = "active:2";
+            var other = inventory.Replace("202", "303");
+            File.WriteAllText(Path.Combine(snapshot, "real-inventory.json"), other);
+            File.WriteAllText(seal, JsonSerializer.Serialize(new { steamAccount = "2", capturedUtc = "2026-01-03T00:00:00Z",
+                inventorySha256 = Hash(other), progressionSha256 = Hash("{}") }));
+            return await warbonds.OpenAsync(ct);
+        }
+        var retry = new PlayerCommands(root, official, backend: Backend, reviewWarbondsWithStatus: Retry)
+            { CaptureBlockCheck = () => null, SteamUserProbe = () => user };
+        await retry.RunAsync(["player-status"], default);
+        var swapped = await retry.RunAsync(["player-status"], default);
+        check(attempts == 2 && !swapped.GetProperty("account").GetProperty("Imported").GetBoolean() &&
+            File.ReadAllBytes(character).SequenceEqual(before) && Directory.GetFiles(backups, "*-warbonds.json").Length == backupCount,
+            "cross-user retry never writes B's Warbond to A's character or creates a backup");
+    }
+
+    static async Task StarterRequiresCleanAccountState(string root, Commands official,
+        Func<IReadOnlyList<string>, CancellationToken, Task<string>> backend, Action<bool, string> check)
+    {
+        var profile = Path.Combine(root, "profiles", "default");
+        var snapshot = Path.Combine(root, "account-snapshot", "default");
+        var receipt = Path.Combine(profile, "clonedivers-account-import.json");
+        var pending = Path.Combine(profile, "clonedivers-account-import.pending.json");
+        var seal = Path.Combine(snapshot, "seal.json");
+        Directory.CreateDirectory(Path.Combine(root, "app"));
+        File.WriteAllText(Path.Combine(root, "app", "catalogue-pinned.json"), "{}");
+        var original = File.ReadAllText(receipt);
+        var identity = File.ReadAllText(seal);
+        var player = new PlayerCommands(root, official, backend: backend, reviewWarbonds: _ => Task.FromResult(0))
+            { CaptureBlockCheck = () => null, SteamUserProbe = () => "active:111" };
+        await player.RunAsync(["select-mode", "--mode", "regular", "--delta", "no", "--texture", "full",
+            "--droids", "yes", "--covenant", "no", "--play-without-sync", "yes"], default);
+        async Task AssertPlay(string scenario, bool allowed)
+        {
+            var before = official.PlayCalls;
+            var status = await player.RunAsync(["player-status"], default);
+            bool refused = false;
+            try { await player.RunAsync(["play", "--profile", "default"], default); }
+            catch (Exception e) when (e is InvalidDataException or InvalidOperationException or JsonException) { refused = true; }
+            check(status.GetProperty("ready").GetBoolean() == allowed && refused != allowed &&
+                official.PlayCalls == before + (allowed ? 1 : 0), "starter readiness and launch agree for " + scenario);
+            official.Running = false;
+        }
+        await AssertPlay("verified import", true);
+        async Task RefuseChangedImport(string scenario, Action change)
+        {
+            var before = official.PlayCalls;
+            bool changed = false, rejected = false;
+            official.BeforeMods = () =>
+            {
+                using var lease = new HellForgeAccount(root, backend).Lease();
+                change();
+                changed = true;
+            };
+            try { await player.RunAsync(["play", "--profile", "default"], default); }
+            catch (Exception error) when (error is InvalidDataException or InvalidOperationException) { rejected = true; }
+            finally { official.BeforeMods = null; }
+            check(changed && rejected && official.PlayCalls == before, "imported launch refuses " + scenario + " after preflight");
+        }
+        await RefuseChangedImport("a competing started journal", () => File.WriteAllText(pending,
+            JsonSerializer.Serialize(new { Phase = "started", Receipt = JsonSerializer.Deserialize<JsonElement>(original) })));
+        File.Delete(pending);
+        await RefuseChangedImport("a different Steam owner", () => File.WriteAllText(seal, identity.Replace("\"1\"", "\"2\"")));
+        File.WriteAllText(seal, identity);
+        await RefuseChangedImport("a removed receipt", () => File.Delete(receipt));
+        File.WriteAllText(receipt, "{");
+        await AssertPlay("corrupt receipt", false);
+        File.WriteAllText(receipt, original);
+        File.WriteAllText(seal, identity.Replace("\"1\"", "\"2\""));
+        await AssertPlay("another owner", false);
+        File.WriteAllText(seal, identity);
+        File.WriteAllText(pending, JsonSerializer.Serialize(new { Phase = "started", Receipt = JsonSerializer.Deserialize<JsonElement>(original) }));
+        await AssertPlay("unknown import outcome", false);
+        File.Delete(pending);
+        File.Delete(Path.Combine(profile, "profile.json"));
+        await AssertPlay("missing imported character", false);
+        File.Delete(receipt);
+        File.Delete(seal);
+        await AssertPlay("partial capture", false);
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(original)!.AsObject();
+        legacy["policy"] = "one-way-v1";
+        legacy.Remove("account");
+        File.WriteAllText(receipt, legacy.ToJsonString());
+        bool refused = false;
+        try { await player.RunAsync(["select-account"], default); }
+        catch (InvalidDataException) { refused = true; }
+        check(refused && File.ReadAllText(receipt) == legacy.ToJsonString(), "bridge blocks manager handoff without the original legacy seal");
+        File.WriteAllText(seal, identity);
+        File.WriteAllText(Path.Combine(profile, "profile.json"), "{}");
+        await player.RunAsync(["select-account"], default);
+        check(File.ReadAllText(receipt + ".v1.bak") == legacy.ToJsonString() &&
+            JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(receipt)).GetProperty("account").GetString() ==
+            JsonSerializer.Deserialize<JsonElement>(original).GetProperty("account").GetString(),
+            "bridge links legacy receipt before manager capture");
+        File.Delete(receipt);
+        File.Delete(receipt + ".v1.bak");
+        Directory.Delete(snapshot, true);
+        await AssertPlay("first-time starter", true);
+        var plays = official.PlayCalls;
+        official.BeforeMods = () =>
+        {
+            using var lease = new HellForgeAccount(root, backend).Lease();
+            File.WriteAllText(pending, "{");
+        };
+        bool blocked = false;
+        try { await player.RunAsync(["play", "--profile", "default"], default); }
+        catch (InvalidOperationException error) when (error.Message.Contains("changed while preparing")) { blocked = true; }
+        check(blocked && File.Exists(pending) && official.PlayCalls == plays,
+            "starter launch rechecks a competing import journal under the launch lease after loadout checks");
     }
 
     sealed class Commands(string root) : IHellForgeCommands
@@ -455,6 +665,7 @@ internal static class PlayerReviewTests
         internal int FailModPackRemaining;
         internal readonly List<string> ModPackCalls = [];
         internal int Calls, StatusCalls, PlayCalls, StatusRunningOnCall;
+        internal Action? BeforeMods;
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             Calls++;
@@ -514,6 +725,7 @@ internal static class PlayerReviewTests
                 StatusCalls++;
                 if (StatusRunningOnCall > 0 && --StatusRunningOnCall == 0) statusRunning = true;
             }
+            if (args[0] == "mods") BeforeMods?.Invoke();
             object result = args[0] == "mods"
                 ? new { mods = IncludeGameplayMods ? ReadyMods() : Array.Empty<object>(), problems = Array.Empty<string>(), modlist = (string?)null }
                 : new { install = root, gameBuild = "25480438", hellforge = "0.5.0-beta", engine = "0.1.58", modSdk = 20,

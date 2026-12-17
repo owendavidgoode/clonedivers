@@ -113,9 +113,13 @@ static int Exchange(Greeting* pair, const Actor* a, const Actor* b, uint64_t ms)
     int changed = !SameActor(&a->id, &pair->last[0].id) || !SameActor(&b->id, &pair->last[1].id);
     int moved = VecDist(a->root, pair->last[0].root) > 0.00035f*delta ||
                 VecDist(b->root, pair->last[1].root) > 0.00035f*delta;
-    if (!pair->sampled || delta > 250 || changed || moved)
+    if (!pair->sampled || delta > 250 || changed || moved) {
         memset(pair->arm, 0, sizeof pair->arm);
-    if (changed || moved || !a->raised || !b->raised) { pair->consumed = 0; pair->retryAt = 0; }
+        pair->retryAt = 0;
+    }
+    /* Lowering an arm leaves its edge eligible for a staggered reply.
+     * Keep the refusal deadline for as long as those edges survive. */
+    if (changed || moved || !a->raised || !b->raised) pair->consumed = 0;
     for (int i = 0; i < 2; ++i)
     {
         SampleArm(&pair->arm[i], now[i], &pair->last[i], ms, delta * 0.001f);

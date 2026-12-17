@@ -483,6 +483,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     };
     public string Root { get; } = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
     internal bool LinuxNamespace { get; init; }
+    internal Func<string, HellForgeAccount> CreateAccount { get; init; } = path => new(path);
     public HellForgeClient(string root) : this(HellForgeCommands.ValidateRoot(root), new HellForgeCommands(root)) { }
 
     sealed class NoopDisposable : IDisposable
@@ -905,8 +906,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         var account = profiles.GetProperty("profiles").EnumerateArray().FirstOrDefault(p => Text(p, "name") == HellForgeAccount.Profile);
         if (account.ValueKind == JsonValueKind.Undefined || !HellForgeAccount.IsSupportedAccountTemplate(Text(account, "template")))
             throw new InvalidDataException("The default account profile is missing or uses a test template. Restore it in HellForge before syncing; existing characters will not be reset.");
-        if (reviewCapture) await new HellForgeAccount(Root).BindLegacyReceiptAsync(ct);
-        else new HellForgeAccount(Root).DisableAutoApply();
+        var helper = CreateAccount(Root);
+        if (reviewCapture) await helper.BindLegacyReceiptAsync(ct);
+        else await helper.PrepareForCaptureAsync(ct);
         await RequireIdleAsync(ct);
         await commands.RunAsync(["settings", "--profile", HellForgeAccount.Profile], ct);
     }
@@ -914,39 +916,54 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     public async Task<string> EnsureAccountAsync(CancellationToken ct = default)
     {
         await SelectAccountAsync(ct);
-        var account = await new HellForgeAccount(Root).ReadAsync(ct);
+        var account = await CreateAccount(Root).ReadAsync(ct);
         if (!account.Imported) throw new InvalidOperationException(account.Message);
         return HellForgeAccount.Profile;
     }
 
-    public async Task<string> EnsureStarterOrImportedAccountAsync(CancellationToken ct = default)
+    internal async Task<(string Profile, bool Starter)> EnsureStarterOrImportedAccountAsync(CancellationToken ct = default)
     {
-        var acct = new HellForgeAccount(Root);
         if (!HellForgeAccount.CanPlayWithoutSync(Root))
-            return await EnsureAccountAsync(ct);
-        if (acct.HasPendingJournal())
-        {
-            var pendingState = await acct.ReadAsync(ct);
-            if (!pendingState.Imported) throw new InvalidOperationException(pendingState.Message);
-            return HellForgeAccount.Profile;
-        }
+            return (await EnsureAccountAsync(ct), false);
         await SelectAccountAsync(ct, reviewCapture: false);
-        return HellForgeAccount.Profile;
+        if (!HellForgeAccount.CanPlayWithoutSync(Root))
+            throw new InvalidOperationException("Account data changed during starter setup. Review your HD2 account before launching.");
+        return (HellForgeAccount.Profile, true);
     }
 
-    public Task<int> OpenOwnedWarbondsAsync(CancellationToken ct = default) => new HellForgeWarbonds(Root, commands).OpenAsync(ct);
+    public Task<int> OpenOwnedWarbondsAsync(CancellationToken ct = default) => new HellForgeWarbonds(Root, commands, CreateAccount(Root)).OpenAsync(ct);
     // Best effort after an import or an idle review: an open HellForge window or a busy profile only defers it to the next review.
-    public async Task<int> TryOpenOwnedWarbondsAsync(CancellationToken ct = default)
+    internal Task<WarbondOutcome> TryOpenOwnedWarbondsAsync(CancellationToken ct = default) =>
+        WarbondOutcome.ReviewAsync(async token => await OpenOwnedWarbondsAsync(token), ct);
+
+    internal async Task<WarbondOutcome> ImportAccountAsync(CancellationToken ct = default)
     {
-        try { return await OpenOwnedWarbondsAsync(ct); }
-        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException or JsonException or TimeoutException) { return 0; }
+        await ImportProfileAsync(ct);
+        return await TryOpenOwnedWarbondsAsync(ct);
     }
 
-    public async Task<int> ImportAccountAsync(CancellationToken ct = default)
+    internal async Task ImportProfileAsync(CancellationToken ct)
     {
         await SelectAccountAsync(ct);
-        await new HellForgeAccount(Root).ImportAsync(ct);
-        return await TryOpenOwnedWarbondsAsync(ct);
+        await CreateAccount(Root).ImportAsync(ct);
+    }
+
+    // Cache only a display review bracketed by the same user, sealed bytes and profile stamps.
+    // Launch and every profile write still verify independently.
+    internal async Task<(HellForgeAccountState State, string? Owner, string? Fingerprint)> ReviewAfterImportAsync(
+        HellForgeAccount account, Func<string?> user, CancellationToken ct)
+    {
+        var owner = account.TryReviewOwner(user());
+        string? TryFingerprint()
+        {
+            try { return owner == null ? null : AccountFingerprint(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        }
+        var before = TryFingerprint();
+        var state = await account.ReadAsync(ct);
+        if (owner != account.TryReviewOwner(user()))
+            throw new InvalidDataException("The active account changed during import review. Refresh to verify it.");
+        return (state, owner, state.Imported && before != null && before == TryFingerprint() ? before : null);
     }
 
     public Task InstallPackAsync(string folder, HellForgePack.Selection selection, CancellationToken ct = default) =>
@@ -1034,12 +1051,11 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             var selected = RequireSelected(after, selection);
             ValidateModFolder(selected.Folder);
             var postVerifySpeed = new SpeedTracker();
-            await HellForgePack.VerifyAsync(selected.Folder, selection, progress == null ? null : new SyncProgress<(long Done, long Total)>(p =>
+            await HellForgePack.VerifyInstalledAsync(selected.Folder, selection, VerifyCachePath(selection), progress == null ? null : new SyncProgress<(long Done, long Total)>(p =>
             {
                 var (rate, eta) = postVerifySpeed.Update(p.Done, p.Total);
                 progress.Report(new("Verifying installed pack", null, 0, 0, p.Done, p.Total, rate, eta, CanCancel: false));
-            }), ct);
-            HellForgePack.SaveVerifiedLayout(selected.Folder, selection, VerifyCachePath(selection));
+            }), ct, forceFull: true);
             SavePackOutcome(backup, "applied");
             WritePackIntent(intent with { State = "applied" });
             PrunePackStorage(backup, after);
@@ -1457,7 +1473,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         PlayAsync(selection, ct, profile, progress: null, bytes: null, useVerifyCache: true);
 
     internal async Task<JsonElement> PlayAsync(HellForgePack.Selection selection, CancellationToken ct, string? profile,
-        IProgress<string>? progress, IProgress<(long Done, long Total)>? bytes, bool useVerifyCache = true)
+        IProgress<string>? progress, IProgress<(long Done, long Total)>? bytes, bool useVerifyCache = true, bool starter = false)
     {
         using var operation = LockPackChange();
         RequireCliQuiescent();
@@ -1477,10 +1493,10 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         var cachePath = useVerifyCache ? VerifyCachePath(selection) : null;
         await HellForgePack.VerifyForLaunchAsync(selected.Folder, selection, cachePath, bytes, ct);
         progress?.Report("Starting HellForge session…");
-        return await StartAsync(ct, profile);
+        return await StartAsync(ct, profile, starter);
     }
 
-    public async Task<JsonElement> PlayRegularAsync(CancellationToken ct = default, string? profile = null)
+    public async Task<JsonElement> PlayRegularAsync(CancellationToken ct = default, string? profile = null, bool starter = false)
     {
         using var operation = LockPackChange();
         RequireCliQuiescent();
@@ -1494,13 +1510,14 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         RequireHealthyEnabledDefaults(catalog, missing);
         if (missing.Any(a => !a.Optional)) throw new InvalidDataException("Required gameplay content changed. Use Prepare to verify and repair the preset before launching.");
         if (!catalog.Mods.Any(m => m.Id == DifficultyId && m.Enabled)) throw new InvalidDataException("Enable HellForge's bundled difficulty mod on its Mods page.");
-        return await StartAsync(ct, profile);
+        return await StartAsync(ct, profile, starter);
     }
 
-    async Task<JsonElement> StartAsync(CancellationToken ct, string? profile)
+    async Task<JsonElement> StartAsync(CancellationToken ct, string? profile, bool starter)
     {
         ct.ThrowIfCancellationRequested();
-        using var account = new HellForgeAccount(Root).Lease();
+        var account = CreateAccount(Root);
+        using var lease = account.Lease();
         RequireNoInterruptedPack();
         if (profile != null)
         {
@@ -1508,6 +1525,11 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             if (profile.Length > 64 || profile.StartsWith('-')) throw new InvalidDataException("Invalid local profile name.");
         }
         RequireReady(await StatusAsync(ct));
+        if (!starter && string.Equals(profile, HellForgeAccount.Profile, PlatformPaths.Comparison))
+            await account.RequireImportedForLaunchAsync(ct);
+        if (HellForgeAccount.CaptureBlock() is { } block) throw new InvalidOperationException(block);
+        if (starter && !HellForgeAccount.CanPlayWithoutSync(Root))
+            throw new InvalidOperationException("Account data changed while preparing to launch. Review your HD2 account before playing.");
         var started = await commands.RunAsync(profile == null ? ["play"] : ["play", "--profile", profile], ct);
         if (OptionalText(started, "event") != "started") throw new InvalidDataException("HellForge did not acknowledge starting a session. Check its logs before retrying.");
         return started;

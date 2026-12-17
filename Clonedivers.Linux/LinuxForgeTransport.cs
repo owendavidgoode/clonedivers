@@ -20,6 +20,13 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
         _ => 3
     });
     readonly SemaphoreSlim requests = new(1, 1);
+    volatile bool closing;
+    internal async Task DrainRequestsAsync()
+    {
+        closing = true;
+        await requests.WaitAsync();
+        requests.Release();
+    }
     bool connected, faulted;
     internal bool Faulted => faulted;
     long nextId;
@@ -53,7 +60,7 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
         await requests.WaitAsync(ct);
         try
         {
-            if (!connected || faulted) throw new InvalidOperationException("Forge bridge is not connected; review cleanup before reconnecting.");
+            if (closing || !connected || faulted) throw new InvalidOperationException("Forge bridge is not connected; review cleanup before reconnecting.");
             ct.ThrowIfCancellationRequested();
             var id = checked(++nextId);
             var line = JsonSerializer.Serialize(new { id, args });
@@ -156,6 +163,7 @@ internal sealed class LinuxForgeTransport : IForgeConnection
     {
         if (disposed) return;
         disposed = true;
+        await protocol.DrainRequestsAsync();
         // Frontend must await pending commands and confirm End session before disposing.
         // EOF is an additional bridge-side official cleanup safeguard after a frontend failure.
         using var cleanup = new CancellationTokenSource(TimeSpan.FromMinutes(3));

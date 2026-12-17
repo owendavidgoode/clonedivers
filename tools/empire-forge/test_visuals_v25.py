@@ -26,6 +26,63 @@ def fixture(layers: int = 1) -> tuple:
 
 
 class TextureTests(unittest.TestCase):
+    def test_exact_caps_and_constant_armor(self):
+        codec = V.STAGE/"bc/bin/EmpireBC/release/EmpireBC.exe"
+        with subprocess.Popen([codec], stdin=-1, stdout=-1) as proc:
+            try:
+                for fmt in (83, 98, 28):
+                    source = B.encode_chain(fixture()[0], Image.new("RGBA", (19, 11), (154, 70, 90, 0)), fmt, proc)
+                    for limit in (8, 4, 2):
+                        result = B.exact_cap(source, limit, proc)
+                        self.assertEqual(result, B.exact_cap(source, limit, proc))
+                        self.assertEqual(V.check(result)["width"], limit)
+                        self.assertEqual(V.check(result)["mips"], limit.bit_length())
+                        self.assertEqual(V.check(result)["dxgi"], fmt)
+                    self.assertEqual(B.exact_cap(source, 9, proc), V.cap(source, 9))
+                flat = V.resident(fixture()[0], 4, 4, 3, 71, bytes(24))
+                self.assertEqual(B.improve(flat, 1039, {V.DIFFUSE}, proc, armor_bc7=True), (flat, "resident"))
+                varied = (*flat[:2], bytes.fromhex("ffff000004000000")+bytes(16))
+                self.assertEqual(B.improve(varied, 1039, {V.DIFFUSE}, proc)[0], varied)
+                result, action = B.improve(varied, 1039, {V.DIFFUSE}, proc, armor_bc7=True)
+                self.assertEqual((action, V.check(result)["dxgi"]), ("armor_bc7", 98))
+            finally:
+                proc.stdin.write(bytes(4))
+                proc.stdin.close()
+                self.assertEqual(proc.wait(), 0)
+
+    def test_normal_filter_and_independent_mask(self):
+        image = Image.new("RGBA", (2, 1))
+        image.putdata([(255, 128, 90, 0), (128, 128, 90, 255)])
+        x, y, blue, alpha = B.scale(image, (1, 1), True).getpixel((0, 0))
+        self.assertAlmostEqual(x, 218, delta=2)
+        self.assertAlmostEqual(y, 128, delta=1)
+        self.assertEqual((blue, alpha), (90, 128))
+        self.assertEqual(B.scale(image, (1, 1), False).getpixel((0, 0)), (192, 128, 90, 128))
+
+    def test_bc3_blocks_cannot_be_relabelled_bc7(self):
+        verify = importlib.import_module("verify-empire-textures-v25")
+        source = V.resident(fixture()[0], 8, 8, 4, 77, bytes(112))
+        raw, stream, gpu = B.stream_chain(B.exact_cap(source, 4, None), 2)
+        verify.verify_streamed_cap(source, (raw, stream, gpu), 4, 2, None)
+        for offset, value in ((320, 98), (212, 16)):
+            bad = bytearray(raw)
+            struct.pack_into("<I", bad, offset, value)
+            with self.assertRaisesRegex(ValueError, "DXGI"):
+                verify.verify_streamed_cap(source, (bad, stream, gpu), 4, 2, None)
+
+    def test_streamed_overlay_readback(self):
+        verify = importlib.import_module("verify-empire-textures-v25")
+        original = B.encode_chain(fixture()[0], Image.new("RGBA", (19, 19), (0, 3, 9, 4)), 28, None)
+        parts = B.stream_chain(B.exact_cap(original, 8, None), 2)
+        self.assertEqual(verify.verify_streamed_cap(original, parts, 8, 2, None)["resident"], (2, 2))
+        bad = (parts[0], b"x"+parts[1][1:], parts[2])
+        with self.assertRaisesRegex(ValueError, "mip bytes"):
+            verify.verify_streamed_cap(original, bad, 8, 2, None)
+        with self.assertRaisesRegex(ValueError, "resident floor"):
+            verify.verify_streamed_cap(original, parts, 8, 4, None)
+        with self.assertRaisesRegex(ValueError, "single surface"):
+            B.stream_chain(fixture(2), 2)
+
     def test_array_tail_is_layer_local(self):
         raw,stream,gpu = V.cap(fixture(2),4)
         self.assertEqual(gpu,bytes(range(64,112))+bytes(range(176,224)))

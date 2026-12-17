@@ -472,4 +472,20 @@ local ok, err = pcall(update, 0.1)
 check(not ok and tostring(err):find('original callback sentinel', 1, true), 'swallowed original error')
 stingray.Unit.num_scene_graph_items = real_nodes
 
+ClonediversCisFleet = nil
+update, shutdown = function() return 'original', nil, 'marker' end, function() end
+local real_alive, throw_once = stingray.Unit.alive, true
+stingray.Unit.alive = function(unit)
+    if throw_once then throw_once = false; error('first alive read') end
+    return real_alive(unit)
+end
+before_spawn, before_destroy = spawned, destroyed
+check(dofile(source) == true, 'alive fault fixture load')
+run(40)
+check(not throw_once and spawned == before_spawn + 1 and destroyed == before_destroy + 1, 'provisional handle leaked')
+check(not next(ClonediversCisFleet.orbital_origins.friendly) and not next(ClonediversCisFleet.orbital_origins.enemy))
+shutdown()
+check(destroyed == before_destroy + 1, 'duplicate provisional destroy')
+stingray.Unit.alive = real_alive
+
 print('Isolated single-Acclamator fleet: ship+surface battle, array+hash orbital_origins, world-loss/dead-cap pruning, 30-min zero-leak pool, fallbacks, and lifecycle tests PASSED')

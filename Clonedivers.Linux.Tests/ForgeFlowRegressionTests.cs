@@ -68,9 +68,49 @@ internal static class ForgeFlowRegressionTests
             await player.RefreshAsync();
             await player.DisposeAsync();
 
+            await ImportedAccountExplicitResync(check);
             await VerifyRunHandoff(check);
         }
         finally { Game.IsRunningCheck = wasRunning; }
+    }
+
+    static async Task ImportedAccountExplicitResync(Action<bool, string> check)
+    {
+        var prefs = new LinuxForgePreferences { DiscordRpcEnabled = false };
+        var connection = new Connection { Account = new(true, true, "Imported") };
+        var player = new LinuxForgePlayer(connection, prefs);
+        await player.RefreshAsync();
+        await using var host = new LinuxForgeHost(["--forge"], prefs);
+        var field = typeof(LinuxForgeHost).GetField("player", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        field.SetValue(host, player);
+        await host.SyncAccountFromSettingsAsync();
+        await player.RefreshAsync(allowImport: false);
+        await host.SyncAccountFromSettingsAsync();
+        check(connection.Selections == 1 && connection.Managers == 1 && player.RequestedAccountSync &&
+            !player.CanLaunch && connection.Imports == 0, "Settings resync waits through the old imported status without reopening HellForge");
+        var handoff = new ForgeSyncHandoff();
+        await handoff.ReleaseAsync(player);
+        player = await handoff.ConnectAsync(() => Task.FromResult(new LinuxForgePlayer(connection, prefs)),
+            next => field.SetValue(host, next), default);
+        check(player.RequestedAccountSync && connection.Imports == 0, "reconnecting with the old receipt keeps explicit resync pending");
+        connection.Account = new(true, false, "Fresh verified capture");
+        await player.RefreshAsync(allowImport: false);
+        check(player.NeedsAccountImport && connection.Imports == 0, "background review only schedules the fresh import");
+        _ = host.GetHomeState();
+        await host.TriggerPrimaryActionAsync();
+        check(host.GetHomeState().ToastNotice == "Opened 1 owned Warbonds.", "the import outcome replaces stale sync instructions on the Linux home screen");
+        await player.RefreshAsync();
+        check(connection.Imports == 1 && !player.RequestedAccountSync && player.CanLaunch, "explicit resync imports exactly once and restores Launch");
+        await host.SyncAccountFromSettingsAsync();
+        connection.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var poll = (Task)typeof(LinuxForgeHost).GetMethod("RefreshPlayerAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(host, [true])!;
+        check(!poll.IsCompleted, "resync status is outstanding before cancellation");
+        await host.TriggerSecondaryActionAsync();
+        connection.StatusGate.SetResult();
+        await poll;
+        check(host.GetHomeState().ToastNotice?.StartsWith("Stopped waiting for sync") == true,
+            "a late poll with the old receipt preserves the Stop waiting notice");
+        check(!player.RequestedAccountSync && player.CanLaunch && connection.Imports == 1, "stop waiting leaves the previous import intact");
     }
 
     static async Task VerifyRunHandoff(Action<bool, string> check)
@@ -126,12 +166,14 @@ internal static class ForgeFlowRegressionTests
         internal Guid? ActiveRunId;
         internal int Imports, Managers, Selections;
         internal string? LastFailure, LastNotice;
-        public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
+        internal TaskCompletionSource? StatusGate;
+        public async Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             object result = new { fixture = true };
             switch (args[0])
             {
                 case "player-status":
+                    if (StatusGate != null) await StatusGate.Task;
                     result = new {
                         status = new HellForgeStatus("/fixture", "0.5.0-beta", "25480438", true, true, Running, true, true, "observed", LastFailure, LastNotice),
                         ready = Account.Imported && !Running, detail = "Fixture ready", account = Account, mods = (object?)null,
@@ -139,7 +181,7 @@ internal static class ForgeFlowRegressionTests
                     }; break;
                 case "select-account": Selections++; break;
                 case "open-manager": Managers++; break;
-                case "account-import": Imports++; Account = new(true, true, "Imported"); break;
+                case "account-import": Imports++; Account = new(true, true, "Opened 1 owned Warbonds."); break;
                 case "play":
                     Running = true;
                     ActiveRunId = Guid.NewGuid();
@@ -151,7 +193,7 @@ internal static class ForgeFlowRegressionTests
                     if (FailCleanup) { LastFailure = "sandboxCopyBackError: fixture copy-back failed"; throw new ForgeCommandException(LastFailure); }
                     result = new { @event = "ended" }; break;
             }
-            return Task.FromResult(JsonSerializer.SerializeToElement(result));
+            return JsonSerializer.SerializeToElement(result);
         }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

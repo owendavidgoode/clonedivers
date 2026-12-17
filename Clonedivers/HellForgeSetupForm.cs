@@ -579,7 +579,7 @@ internal sealed class HellForgeSetupForm : Form
                 await ImportDetectedCaptureAsync(lifetime.Token);
                 return;
             }
-            CreateAccount(InstallationRoot).DisableAutoApply();
+            await CreateAccount(InstallationRoot).PrepareForCaptureAsync(lifetime.Token);
             if (HellForgeAccountSync.Available(InstallationRoot))
             {
                 await HellForgeAccountSync.RunTrackedAsync(InstallationRoot, new Progress<HellForgeAccountSync.Update>(update =>

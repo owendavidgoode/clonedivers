@@ -168,7 +168,9 @@ public static class HellForgeAccountSync
             throw new InvalidOperationException("Recover your interrupted pack change before syncing your account.");
         if (!HellForgeForm.SteamReadyCheck()) throw new InvalidOperationException("Sign in to Steam before syncing your account.");
         if (!File.Exists(proxy)) throw new FileNotFoundException("The installed HellForge account capture is missing. Repair HellForge first.", proxy);
-        using var lease = new HellForgeAccount(root).Lease();
+        var account = new HellForgeAccount(root);
+        using var lease = account.Lease();
+        await account.BindBeforeCaptureAsync(ct);
         await HellForgeWarbonds.CloseIdleManagerAsync(root, status, ct);
         if (Game.IsRunning() || HellForgeWarbonds.ManagerWindowOpen() || HellForgeAccount.SessionShimsActive(root))
             throw new InvalidOperationException("Close HD2 and HellForge before syncing your account.");

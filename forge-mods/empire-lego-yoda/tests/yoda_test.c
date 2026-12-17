@@ -336,6 +336,20 @@ static void RunSaluteTests(const wchar_t* fixtureDir)
         clockMs += 100; Observe();
         CHECK(!pair->consumed && !pair->arm[0].held);
 
+        /* Lowering one arm leaves a valid staggered reply for three seconds.
+         * A busy audio device must still be retried at most once per second. */
+        memset(greetings, 0, sizeof greetings);
+        playback = 0;
+        for (int t = 0; t < 5; ++t) { clockMs += 100; Observe(); }
+        CHECK(saluteCalls == 6);
+        SetBindPose(worldPoses);
+        for (int t = 0; t < 9; ++t) { clockMs += 100; Observe(); }
+        CHECK(saluteCalls == 6);
+        playback = 1;
+        clockMs += 100; Observe();
+        CHECK(saluteCalls == 7);
+        SetSuperEarthSalutePose(worldPoses);
+
         /* Each client hears its own exchanges. Three peers facing the same
          * local player must consume three pairs with only one audio attempt. */
         for (unsigned i = 2; i < 4; ++i)

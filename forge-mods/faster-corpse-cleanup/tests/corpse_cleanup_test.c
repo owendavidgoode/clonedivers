@@ -123,9 +123,12 @@ static uint32_t g_mock_reloc_em_cap = 4096u;
 static uintptr_t g_fake_registry_override = 0u;
 static size_t g_fake_registry_override_size = 0u;
 
+static unsigned demote_pending_read, session_calls;
 static int mock_read(uintptr_t at, void* out, size_t n)
 {
     ++journal_reads;
+    if (demote_pending_read && at == (uintptr_t)g_fake_registry + 0xF3EF20u &&
+        !--demote_pending_read) g_mock_role = HF_SESSION_JOINER;
     if (g_mock_fail_em_bulk_snapshot && (n == 2048u * 24u || n == 4096u * 24u)) {
         return 1;
     }
@@ -251,6 +254,7 @@ static void mock_session(HfMod* m, HfSession* out)
 {
     (void)m;
     memset(out, 0, sizeof *out);
+    ++session_calls;
     out->role = g_mock_role;
     out->version = 1u;
 }
@@ -890,6 +894,19 @@ int main(int argc, char** argv)
                   "RAPID freshly settled owners remain eligible after return");
         }
 
+        g_mock_role = HF_SESSION_HOST;
+        before = g_mock_remove_calls;
+        demote_pending_read = 2;
+        cc_factory_update((uintptr_t)g_fake_queue, 1.f);
+        CHECK(!demote_pending_read && g_mock_role == HF_SESSION_JOINER && g_mock_remove_calls == before &&
+              !s_removals_this_frame && !factory_credit && cc_next_life(0) == CC_MAX_LIVES,
+              "final pending-list read demotion cancels removal and clears settled batch");
+        g_mock_role = HF_SESSION_SOLO;
+        cc_factory_update((uintptr_t)g_fake_queue, 1.f);
+        CHECK(g_mock_remove_calls == before, "re-promotion starts fresh");
+        cc_factory_update((uintptr_t)g_fake_queue, 1.f);
+        CHECK(g_mock_remove_calls == before + 4, "freshly settled removals resume");
+
         CcConfig saved=config;
         CcFactoryLife *first=cc_factory_life(0x500u,0x900u);
         before=g_mock_remove_calls;
@@ -1248,6 +1265,21 @@ int main(int argc, char** argv)
         cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
         unsigned removed_one_tick = g_mock_remove_calls - before_throttle;
         CHECK(removed_one_tick == 4u && removed_one_tick <= 4u, "Tier1 without turbo preserves hard4 cap within shared256op budget");
+
+        /* Valid repeated rows must not multiply SDK authority calls. */
+        for (unsigned k=1; k<2048; ++k)
+            memcpy(g_fake_queue+0x820u+64u*k, g_fake_queue+0x820u, 64u);
+        unsigned small_calls=0;
+        for (unsigned count=32; count<=2048; count*=64) {
+            session_calls=0;
+            removal_budget=0;
+            factory_reads_left=2048;
+            ++factory_stamp;
+            CHECK(cc_factory_scan((uintptr_t)g_fake_registry,(uintptr_t)g_fake_queue,count,0.f,10.f),
+                  "zero-budget density scan succeeded");
+            if (count==32) small_calls=session_calls;
+            CHECK(session_calls==small_calls && session_calls<=1, "zero-budget authority queries independent of row count");
+        }
 
         /* Verify Pass 1 / Pass 2 Oldest-First + Off-Screen/Far (>35m) Priority & <28m View-Cone Near-Player Shield:
          * Given a 10.5s corpse at cursor+0 (8m in front of player) and a 21.0s corpse at cursor+500 (45m behind player)

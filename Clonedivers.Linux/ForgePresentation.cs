@@ -7,7 +7,8 @@ internal sealed record ForgePresentation(string Headline, string Detail, string 
         "HellForge finishes capture cleanup once HD2 closes. Leave Apply import and auto-apply off. Keep Clonedivers open; it verifies and merges your sealed capture after cleanup.";
     internal static ForgePresentation Resolve(ForgePlayerState? state = null, bool connected = false, bool disconnected = false,
         bool active = false, bool ownsSession = false, bool canLaunch = false, bool busy = false, string? error = null,
-        string? updateVersion = null, bool updateFailed = false, bool syncing = false, ForgeAction retryAction = ForgeAction.Refresh)
+        string? updateVersion = null, bool updateFailed = false, bool syncing = false, ForgeAction retryAction = ForgeAction.Refresh,
+        Exception? connectionFailure = null)
     {
         if (busy) return new("Working…", "Keep this launcher open while the current step finishes.", "Working…", ForgeAction.None);
         if (disconnected) return new("Forge connection lost", "Reconnect to review the session and its cleanup before continuing.", "Reconnect", ForgeAction.Connect);
@@ -15,6 +16,10 @@ internal sealed record ForgePresentation(string Headline, string Detail, string 
         if (state is { Account: null, Mods: null } && state.Detail.StartsWith("Session ", StringComparison.Ordinal))
             return new("Forge session starting", state.Detail, "Check status", ForgeAction.Refresh);
         if (updateVersion != null) return new(updateFailed ? "Update couldn't open" : "Update available", updateFailed ? "Try again or review Session details in More options." : $"Launcher v{updateVersion} is ready. Open its release page to download the Linux package.", updateFailed ? "Try update again" : "View update", ForgeAction.Update);
+        if (!connected && connectionFailure is LinuxForgePlan.UpgradeRequiredException)
+            return new("Upgrade HellForge to 0.5.0", "Keep your existing prefix in official setup to preserve your game and account.", "Upgrade HellForge", ForgeAction.Setup);
+        if (!connected && connectionFailure is InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or FormatException)
+            return new("Check the Forge installation", "Review Session details or locate a compatible installation for build 25480438.", "Check installation", ForgeAction.None);
         if (error != null) return new("Couldn't finish this step", FailureSummary(error), "Try again", retryAction);
         if (!connected) return new("Let’s get you ready", "Install HellForge, or connect an existing installation in More options.", "Set up Forge", ForgeAction.Setup);
         if (state?.Status is { GameCopyReady: false } or { RunnerReady: false } or { CompatibilityProblem: not null })

@@ -1380,6 +1380,17 @@ int main(int argc, char **argv) {
     TCHECK(fullReg.last_reject == COOP_FAIL_CAPACITY);
     TCHECK(coop_retire_handle(&fullReg, MakeHandle(300u, 1u)) == 1u);
     TCHECK(coop_admit_mesh(&fullReg, &extra, NULL) == COOP_ACTOR_REMOTE_PLAYER);
+    /* The graph cache can move while the render and graph handles survive. */
+    coop_target_slot original, rebound;
+    TCHECK(coop_admit_mesh(&fullReg, &extra, &original) == COOP_ACTOR_REMOTE_PLAYER);
+    extra.normal_graph = 0xCD1000u;
+    TCHECK(coop_admit_mesh(&fullReg, &extra, &rebound) == COOP_ACTOR_REMOTE_PLAYER);
+    TCHECK(rebound.normal_graph == extra.normal_graph && rebound.admit_epoch != original.admit_epoch);
+    original = rebound;
+    ++extra.node_index;
+    TCHECK(coop_admit_mesh(&fullReg, &extra, &rebound) == COOP_ACTOR_REMOTE_PLAYER);
+    TCHECK(rebound.node_index == extra.node_index && rebound.admit_epoch != original.admit_epoch);
+    TCHECK(fullReg.active_targets == COOP_MAX_TARGETS);
 
     /* Test 9: Sub-Run 1C ship->Hellpod regression (parent_graph_handle unresolvable & nodes != 107 -> retire 28 ship meshes -> spawn 28 ground meshes). */
     ResetMockUnitsAndWorld();

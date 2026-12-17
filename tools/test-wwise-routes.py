@@ -155,6 +155,153 @@ class RoutingCases(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+    def test_new_silent_leaf_cannot_hide_under_empty_native_event(self):
+        stock = T.build_graph_bank([T.make_event_node(19, [])], {})
+        silent = T.AudibilityGateTests.voice(T.silent_wem(pcm=True))
+        result = T.AudibilityGateTests().audit(stock, silent)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["counts"]["silentVoEvents"], 1)
+
+    def test_stock_silence_is_event_specific(self):
+        sample = T.silent_wem(pcm=True)
+        nodes = [T.make_sound_node(17, 9, len(sample), plugin=T.B.PLUGIN_PCM)]
+        stock = T.build_graph_bank(nodes + [T.make_event_node(19, [])], {9: sample})
+        routed = T.AudibilityGateTests.voice(sample)
+        audit = T.AudibilityGateTests().audit
+        self.assertTrue(audit(routed, routed)["passed"])
+        result = audit(stock, routed)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["counts"]["silentVoEvents"], 1)
+        self.assertEqual(result["counts"]["deadEvents"], 1)
+
+    def test_stock_silent_action_cannot_become_a_random_choice(self):
+        media = {98: T.wem(pcm=True), 99: T.silent_wem(pcm=True)}
+
+        def bank(moved, keep_direct=False):
+            nodes = [
+                T.make_container_node(5, 11, child_ids=(12, 13) if moved else (12,)),
+                T.make_sound_node(12, 98, len(media[98]), plugin=T.B.PLUGIN_PCM, parent_id=11),
+                T.make_sound_node(13, 99, len(media[99]), plugin=T.B.PLUGIN_PCM,
+                                  parent_id=11 if moved else 0),
+                T.make_play_action_node(20, 11),
+            ]
+            actions = [20]
+            if not moved or keep_direct:
+                nodes.append(T.make_play_action_node(21, 13))
+                actions.append(21)
+            return T.build_graph_bank(nodes + [T.make_event_node(30, actions)], media)
+
+        audit = T.AudibilityGateTests().audit
+        stock = bank(False)
+        self.assertTrue(audit(stock, stock)["passed"])
+        for keep_direct in (False, True):
+            with self.subTest(keep_direct=keep_direct):
+                moved = bank(True, keep_direct)
+                self.assertTrue(audit(moved, moved)["passed"])
+                result = audit(stock, moved)
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["counts"]["mutedBranches"], 1)
+                self.assertEqual(result["samples"]["mutedBranches"][0]["child"], 13)
+                self.assertEqual(result["counts"]["silentVoEvents"], 1)
+
+    def test_stock_silence_tracks_intermediate_switch_branch(self):
+        media = {98: T.wem(pcm=True), 99: T.silent_wem(pcm=True)}
+
+        def bank(branch):
+            return T.build_graph_bank([
+                T.make_container_node(6, 11, child_ids=(12, branch)),
+                T.make_sound_node(12, 98, len(media[98]), plugin=T.B.PLUGIN_PCM, parent_id=11),
+                T.make_container_node(7, branch, parent_id=11, child_ids=(14,)),
+                T.make_container_node(7, 14, parent_id=branch, child_ids=(13,)),
+                T.make_sound_node(13, 99, len(media[99]), plugin=T.B.PLUGIN_PCM, parent_id=14),
+                T.make_play_action_node(20, 11), T.make_event_node(30, [20]),
+                T.make_play_action_node(21, 14), T.make_event_node(31, [21])], media)
+
+        # Only event 30 crosses the changed branch. Event 31 still plays 14 directly.
+        result = T.AudibilityGateTests().audit(bank(15), bank(16))
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["counts"]["mutedBranches"], 1)
+        self.assertEqual(result["samples"]["mutedBranches"][0]["child"], 16)
+        self.assertEqual(result["counts"]["silentVoEvents"], 1)
+        self.assertEqual(result["samples"]["silentVoEvents"][0]["event"], "0x0000001e")
+
+    def test_random_vo_redirect_to_silent_native_stream(self):
+        audible = T.wem(pcm=True, payload=struct.pack("<h", 4096) * 16)
+        silent = T.silent_wem(pcm=True)
+        streams = {V.murmur64("content/audio/98"): audible,
+                   V.murmur64("content/audio/99"): silent,
+                   V.murmur64("content/audio/us/99"): audible}
+
+        def bank(source, bits=0):
+            return T.build_graph_bank([
+                T.make_container_node(5, 11, child_ids=(12, 13)),
+                T.make_sound_node(12, 98, 0, plugin=T.B.PLUGIN_PCM, mode=2, parent_id=11),
+                T.make_sound_node(13, source, 0, plugin=T.B.PLUGIN_PCM, mode=2, parent_id=11, bits=bits),
+                T.make_play_action_node(20, 11), T.make_event_node(30, [20])], {})
+
+        class Baseline:
+            bank_names = {42: "content/audio/Mission_SEAF_Exertions"}
+
+            def has_resource(self, rid, kind):
+                return kind == V.STREAM and rid in streams
+
+            def resource(self, rid, kind, part):
+                if (rid, kind, part) == (42, V.BANK, 0):
+                    return self.stock
+                return streams[rid]
+
+        mod = bank(99)
+        header = struct.pack("<III", 0xf0000011, 1, 1) + bytes(60)
+        descriptor = V.P.TYPE.pack(0, 0, V.BANK, 1, 0, 0, 0)
+        row = V.ROW.pack(42, V.BANK, 256, 0, 0, 0, 0, len(mod), 0, 0, 0, 0, 0)
+        (self.root / "9ba626afa44a3aa3.patch_0").write_bytes((header + descriptor + row).ljust(256, b"\0") + mod)
+        baseline = Baseline()
+        baseline.stock = mod
+        self.assertTrue(V.verify_staged_folder(self.root, baseline, None)["passed"])
+        for source, bits in ((98, 0), (99, 1)):
+            with self.subTest(source=source, bits=bits):
+                baseline.stock = bank(source, bits)
+                result = V.verify_staged_folder(self.root, baseline, None)
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["counts"]["mutedBranches"], 1)
+                self.assertEqual(result["samples"]["mutedBranches"][0]["child"], 13)
+                self.assertEqual(result["counts"]["silentVoEvents"], 1)
+
+    def test_embedded_cache_redirect_cannot_claim_native_silence(self):
+        media = {98: T.wem(pcm=True), 99: T.silent_wem(pcm=True)}
+
+        def bank(cache):
+            return T.build_graph_bank([
+                T.make_sound_node(13, 98, len(media[cache]), plugin=T.B.PLUGIN_PCM, cache_id=cache),
+                T.make_play_action_node(20, 13), T.make_event_node(30, [20])], media)
+
+        audit = T.AudibilityGateTests().audit
+        self.assertTrue(audit(bank(99), bank(99))["passed"])
+        result = audit(bank(98), bank(99))
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["counts"]["silentVoEvents"], 1)
+
+    def test_invalid_event_actions_fail_audit(self):
+        stock = T.build_graph_bank([T.make_event_node(19, [])], {})
+        for action in [(3, 18, struct.pack('<HI', 0x0403, 17)), T.make_container_node(5, 18)]:
+            mod = T.build_graph_bank([action, T.make_event_node(19, [18])], {})
+            with self.assertRaisesRegex(ValueError, "Truncated action|non-action"):
+                T.AudibilityGateTests().audit(stock, mod)
+
+    def test_opaque_music_play_requires_native_identity(self):
+        def music(target, event=True):
+            nodes = [T.make_container_node(12, target), T.make_play_action_node(4, target)]
+            return T.build_graph_bank(nodes + ([T.make_event_node(5, [4])] if event else []), {})
+        audit = T.AudibilityGateTests().audit
+        native = music(6)
+        same = audit(native, native)
+        self.assertTrue(same["passed"])
+        self.assertEqual(len(same["nativeOpaquePlays"]), 1)
+        for altered in (music(7), music(6, False)):
+            result = audit(native, altered)
+            self.assertFalse(result["passed"])
+            self.assertEqual(result["counts"]["unresolvedPlays"], 1)
+
     def test_residual_vorbis_click_does_not_count_as_dialogue(self):
         def vorbis(frames, rate=44100):
             raw = bytearray(96)
