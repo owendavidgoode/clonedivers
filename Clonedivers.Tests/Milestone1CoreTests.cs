@@ -1337,38 +1337,88 @@ internal static class Milestone1CoreTests
                   "ScrubSensitiveText preserves valid JSON on prefixed objects containing numeric Steam IDs");
         }
 
+        var multiTagPrefix = string.Concat(Enumerable.Range(1, 12).Select(n => $"[tag{n}]")) + " ";
+        var taggedSteamJson = SquadReportClient.ScrubSensitiveText(multiTagPrefix + "{\"id\":76561198012345678,\"code\":401}", 1000);
+        using (var parsedTagged = System.Text.Json.JsonDocument.Parse(taggedSteamJson[multiTagPrefix.Length..]))
+        {
+            check(!taggedSteamJson.Contains("76561198012345678") &&
+                  parsedTagged.RootElement.GetProperty("id").GetString() == "<steam-id>" &&
+                  parsedTagged.RootElement.GetProperty("code").GetInt32() == 401,
+                  "ScrubSensitiveText preserves valid JSON after >8 preceding bracketed log tags");
+        }
+
+        var digits40 = new string('9', 42);
+        foreach (var scrubbed40 in new[]
+        {
+            SquadReportClient.ScrubCredentials($"Prefix {{\"num\":{digits40},\"code\":401}}"),
+            SquadReportClient.ScrubSensitiveText($"Prefix {{\"num\":{digits40},\"code\":401}}", 1000)
+        })
+        {
+            using var parsed40 = System.Text.Json.JsonDocument.Parse(scrubbed40["Prefix ".Length..]);
+            check(!scrubbed40.Contains(digits40) && parsed40.RootElement.GetProperty("code").GetInt32() == 401,
+                  "Prefixed JSON with 40+ digit numeric literal redacts to quoted string and preserves valid JSON");
+        }
+
+        foreach (var scrubbedPlus in new[]
+        {
+            SquadReportClient.ScrubCredentials("Prefix {\"message\":\"Bearer abc\\u002BCanary42\",\"code\":401}"),
+            SquadReportClient.ScrubSensitiveText("Prefix {\"message\":\"Bearer abc\\u002BCanary42\",\"code\":401}", 1000)
+        })
+        {
+            using var parsedPlus = System.Text.Json.JsonDocument.Parse(scrubbedPlus["Prefix ".Length..]);
+            check(!scrubbedPlus.Contains("Canary42") && parsedPlus.RootElement.GetProperty("code").GetInt32() == 401,
+                  "Prefixed JSON with \\u002B inside Bearer token redacts complete decoded credential and preserves valid JSON");
+        }
+
+        check(!SquadReportClient.ScrubCredentials("Authorization: ApiKey Canary42").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("Authorization: ApiKey Canary42", 240).Contains("Canary42"),
+              "redacts Authorization header with custom ApiKey scheme");
+        check(!SquadReportClient.ScrubCredentials("password='private Canary42'").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("password='private Canary42'", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("{'token':'Canary42'}").Contains("Canary42"),
+              "redacts single-quoted password and token values");
         check(!SquadReportClient.ScrubCredentials("Prefix {\"to\\u006ben\":\"Canary42\"}").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("Prefix {\"to\\u006ben\":\"Canary42\"}", 240).Contains("Canary42") &&
-              !SquadReportClient.ScrubCredentials("payload=\"{\\\"to\\\\u006ben\\\":\\\"Canary42\\\"}\"").Contains("Canary42") &&
-              !SquadReportClient.ScrubCredentials("password=\"Canary42\\").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("payload=\"{\\\"to\\\\u006ben\\\":\\\"Canary42\\\"}\"").Contains("Canary42"),
+              "redacts Unicode-escaped secret keys in prefixed and quoted JSON");
+        check(!SquadReportClient.ScrubCredentials("password=\"Canary42\\").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=\"Canary42\\", 240).Contains("Canary42") &&
-              !SquadReportClient.ScrubCredentials("password=\\\"Canary42\\").Contains("Canary42") &&
-              !SquadReportClient.ScrubCredentials("password:\"abc[1]Canary42\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password=\\\"Canary42\\").Contains("Canary42"),
+              "redacts truncated quoted passwords ending in backslash");
+        check(!SquadReportClient.ScrubCredentials("password:\"abc[1]Canary42\"").Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password:\"abc{1}Canary42\"").Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password=abc[1]Canary42").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=abc[1]Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password=abc\\Canary42").Contains("Canary42") &&
-              !SquadReportClient.ScrubSensitiveText("password=abc\\Canary42", 240).Contains("Canary42") &&
-              !SquadReportClient.ScrubCredentials("password=[ {\"v\":\"Canary42\"} ]").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("password=abc\\Canary42", 240).Contains("Canary42"),
+              "redacts quoted/unquoted bracketed and backslash password values");
+        check(!SquadReportClient.ScrubCredentials("password=[ {\"v\":\"Canary42\"} ]").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=[ {\"v\":\"Canary42\"} ]", 240).Contains("Canary42") &&
-              !SquadReportClient.ScrubCredentials("payload=\"{\\\"token\\\":\\\"Canary42\\\"}\"").Contains("Canary42") &&
-              !SquadReportClient.ScrubSensitiveText("payload=\"{\\\"token\\\":\\\"Canary42\\\"}\"", 240).Contains("Canary42") &&
-              !SquadReportClient.ScrubCredentials("payload=\"{\\\"token\\\":[\\\"Canary42\\\"],\\\"code\\\":401}\"").Contains("Canary42") &&
-              SquadReportClient.ScrubCredentials("payload=\"{\\\"token\\\":[\\\"Canary42\\\"],\\\"code\\\":401}\"").Contains("\\\"code\\\":401") &&
               !SquadReportClient.ScrubCredentials("password: {\"a\":\"Canary42\"}").Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password: [ {\"v\":\"Canary42\"} ]").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password: [ {\"v\":\"Canary42\"} ]", 240).Contains("Canary42") &&
-              !SquadReportClient.ScrubCredentials("token = [\"Canary42\"]").Contains("Canary42") &&
-              !SquadReportClient.ScrubSensitiveText("url=https://example.com/cb?code=Canary42", 240).Contains("Canary42") &&
-              !SquadReportClient.ScrubCredentials("{\"bad\":\"\\uD800\",\"token\":\"Canary42\"}").Contains("Canary42") &&
-              !SquadReportClient.ScrubSensitiveText("{\"bad\":\"\\uD800\",\"token\":\"Canary42\"}", 1000).Contains("Canary42") &&
-              SquadReportClient.ScrubSensitiveText("{\"message\":\"long\"}", 1) == "" &&
-              SquadReportClient.ScrubSensitiveText("[\"long\"]", 1) == "" &&
-              !SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("12345") &&
-              SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("\\\"code\\\":401") &&
-              !SquadReportClient.ScrubSensitiveText("{\\u0022token\\u0022:{\\u0022nested\\u0022:\\u0022Canary42\\u0022},\\u0022code\\u0022:401}", 1000).Contains("Canary42") &&
-              ValidJsonWithout("{\"token\":\"Canary1\",\"token\":[\"Canary2\"],\"dup\":1,\"dup\":2,\"code\":401}", 401, "Canary1", "Canary2"),
-              "redacts unspaced/spaced container assignments, backslash passwords, quoted serialized JSON, url=... queries, malformed Unicode surrogates, and duplicate JSON keys");
+              !SquadReportClient.ScrubCredentials("token = [\"Canary42\"]").Contains("Canary42"),
+              "redacts unspaced and spaced container secret assignments");
+        check(!SquadReportClient.ScrubCredentials("payload=\"{\\\"token\\\":\\\"Canary42\\\"}\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("payload=\"{\\\"token\\\":\\\"Canary42\\\"}\"", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("payload=\"{\\\"token\\\":[\\\"Canary42\\\"],\\\"code\\\":401}\"").Contains("Canary42") &&
+              SquadReportClient.ScrubCredentials("payload=\"{\\\"token\\\":[\\\"Canary42\\\"],\\\"code\\\":401}\"").Contains("\\\"code\\\":401"),
+              "redacts quoted serialized JSON secrets while preserving sibling properties");
+        check(!SquadReportClient.ScrubSensitiveText("url=https://example.com/cb?code=Canary42", 240).Contains("Canary42"),
+              "redacts url=... query parameter secrets");
+        check(!SquadReportClient.ScrubCredentials("{\"bad\":\"\\uD800\",\"token\":\"Canary42\"}").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("{\"bad\":\"\\uD800\",\"token\":\"Canary42\"}", 1000).Contains("Canary42"),
+              "redacts secrets when sibling JSON string contains lone Unicode surrogate");
+        check(SquadReportClient.ScrubSensitiveText("{\"message\":\"long\"}", 1) == "" &&
+              SquadReportClient.ScrubSensitiveText("[\"long\"]", 1) == "",
+              "ScrubSensitiveText returns empty string for maxLength=1 on top-level JSON");
+        check(!SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("12345") &&
+              SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("\\\"code\\\":401"),
+              "redacts backslash-escaped JSON container values while preserving code=401");
+        check(!SquadReportClient.ScrubSensitiveText("{\\u0022token\\u0022:{\\u0022nested\\u0022:\\u0022Canary42\\u0022},\\u0022code\\u0022:401}", 1000).Contains("Canary42"),
+              "redacts \\u0022-escaped JSON container values");
+        check(ValidJsonWithout("{\"token\":\"Canary1\",\"token\":[\"Canary2\"],\"dup\":1,\"dup\":2,\"code\":401}", 401, "Canary1", "Canary2"),
+              "redacts duplicate JSON object secret keys while preserving valid JSON");
 
         var deepJson120 = new string('[', 120) + "76561198012345678" + new string(']', 120);
         var scrubbedDeep120 = SquadReportClient.ScrubSensitiveText(deepJson120, 2000);
