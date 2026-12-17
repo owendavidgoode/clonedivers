@@ -293,7 +293,7 @@ def build_private_materials_and_textures(
         off = 136 + 4 * tcnt + 8 * i
         tid = struct.unpack_from("<Q", template_emis_mat, off)[0]
         tex_slot_offsets[k] = off
-        if k not in (0x4C567810, 0x90B84A53, 0xE67AC0C7) and tid:
+        if k not in (0x4C567810, 0xE67AC0C7) and tid:
             retained_native_deps.add((tid, TEX_T))
 
     for req_k in (0x4C567810, 0x90B84A53, 0xE67AC0C7):
@@ -360,9 +360,10 @@ def build_private_materials_and_textures(
             continue
 
         mbuf = bytearray(template_emis_mat)
-        struct.pack_into("<Q", mbuf, tex_slot_offsets[0x4C567810], albedo_tid)
-        struct.pack_into("<Q", mbuf, tex_slot_offsets[0x90B84A53], flat_normal_tid)
-        struct.pack_into("<Q", mbuf, tex_slot_offsets[0xE67AC0C7], white_mask_tid)
+        # Preserve the template's opaque-black illuminate_data (0x90B84A53).
+        # The hull no-emission texture has zero alpha and would disable tinting.
+        struct.pack_into("<Q", mbuf, tex_slot_offsets[0x4C567810], flat_normal_tid)
+        struct.pack_into("<Q", mbuf, tex_slot_offsets[0xE67AC0C7], albedo_tid)
 
         # Verified uniform offsets in 0x77d4a56077478fe3 (1408 B):
         #   1324: vec3 emissive_color (0xc985395a)
