@@ -130,6 +130,15 @@ internal static class LinuxBootstrapTests
             ("/home/Jane 12/17?backup/log", "/home/[user]/17?backup/log"),
             ("/home/Alice [1] RDP/10.0, retry", "/home/[user] [1] RDP/10.0, retry"),
             ("/home/Alice 12/17;)", "/home/[user] 12/17;)"),
+            ("/home/Jane [1] RDP/10.0)backup/log", "/home/[user]/10.0)backup/log"),
+            ("/home/Jane 12/17]backup/log", "/home/[user]/17]backup/log"),
+            ("/home/Jane 12/17}backup/log", "/home/[user]/17}backup/log"),
+            ("/home/Jane 12/17\"backup/log", "/home/[user]/17\"backup/log"),
+            ("/home/Jane 12/17'backup/log", "/home/[user]/17'backup/log"),
+            ("/home/Jane [1] RDP/10.0?!)]backup/log", "/home/[user]/10.0?!)]backup/log"),
+            ("/home/Alice [1] RDP/10.0... retry", "/home/[user] [1] RDP/10.0... retry"),
+            ("/home/Alice 12/17?!", "/home/[user] 12/17?!"),
+            ("/home/Alice 12/17?!)] retry", "/home/[user] 12/17?!)] retry"),
             ("/home/Alice [1] RDP/10.0?", "/home/[user] [1] RDP/10.0?"),
             ("/home/Jane [1] 12/17-12-17/log", "/home/[user]/17-12-17/log"),
             ("/home/Jane 12/123/log", "/home/[user]/123/log"),
@@ -227,6 +236,10 @@ internal static class LinuxBootstrapTests
             indexedVersion = "/tmp/file;v2[1].log",
             compactClause = "/tmp/run.log;info [1] copy.log",
             compactField = "/tmp/run.log;key=[1]",
+            posixToDrive = @"/tmp/a.log;D:\Build\file[1]\foo [2]\log",
+            driveToPosix = @"C:\a.log=/tmp/dir[1]/foo [2]/log",
+            posixToShare = @"/tmp/a.log=\\host\share\file[1]\foo [2]\log",
+            sameRoot = "/tmp/file;v2[1]/foo [2]/log",
             arrays = """[12, 34] [true,null] [12345678901234] [123456789012345] [12345678901234567] ["SampleVal"] [[1]] {"x":1}"""
         });
         for (int depth = 1; depth <= 17; depth++)
@@ -280,6 +293,12 @@ internal static class LinuxBootstrapTests
                     check(leaf.RootElement.GetProperty("compactClause").GetString() == "/tmp/run.log;info null copy.log" &&
                         leaf.RootElement.GetProperty("compactField").GetString() == "/tmp/run.log;key=null",
                         "Linux omits detached arrays in compact semicolon clauses at depth 16");
+                    check(leaf.RootElement.GetProperty("posixToDrive").GetString() == @"/tmp/a.log;D:\Build\file[1]\foo [2]\log" &&
+                        leaf.RootElement.GetProperty("driveToPosix").GetString() == @"C:\a.log=/tmp/dir[1]/foo [2]/log" &&
+                        leaf.RootElement.GetProperty("posixToShare").GetString() == @"/tmp/a.log=\\host\share\file[1]\foo [2]\log",
+                        "Linux follows the new path root across attached and spaced indices at depth 16");
+                    check(leaf.RootElement.GetProperty("sameRoot").GetString() == "/tmp/file;v2[1]/foo [2]/log",
+                        "Linux keeps the original path root after a semicolon inside a directory at depth 16");
                 }
             }
         }
@@ -423,6 +442,8 @@ internal static class LinuxBootstrapTests
         static string Canonical(string s) => s.Replace(origin + "?[query omitted]", "<url-redacted>")
             .Replace("[Steam ID]", "<steam-id>").Replace("[user]", "<user>");
 
+        // Reclaim the deep JSON fixtures before timing the scaling batches.
+        GC.Collect();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         double worst = 0;
         for (int i = 0; i < cases; i++)

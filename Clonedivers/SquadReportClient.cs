@@ -2896,9 +2896,10 @@ public sealed class SquadReportClient
                 // An assignment can introduce a path (arg=/tmp/...) or be
                 // part of a rooted component (/tmp/build=123/...).
                 bool rooted = RootSeparator(text.AsSpan(tokenStart, cursor - tokenStart)) != '\0';
+                bool startsNewRoot = c is '=' or ';' && RootSeparator(text.AsSpan(cursor)) != '\0';
                 bool closesQuote = c is '"' or '\'' && tokenStart > 0 && text[tokenStart - 1] == c &&
                     !char.IsLetterOrDigit(text[cursor]);
-                if (!rooted || closesQuote || cursor == before)
+                if (!rooted || startsNewRoot || closesQuote || cursor == before)
                     tokenStart = wordStart = cursor;
                 // Keep file;v2[1] attached, but separate run.log;info [1].
                 else if ((c == '=' && wordStart > tokenStart) || (c == ';' && before < start))
@@ -3371,10 +3372,9 @@ public sealed class SquadReportClient
             while (after < text.Length && (char.IsAsciiDigit(text[after]) ||
                 (text[after] == '.' && after + 1 < text.Length && char.IsAsciiDigit(text[after + 1])))) after++;
         }
-        // A clause mark ends the token only at a boundary (RDP/10.0, backup).
-        if (after < text.Length && text[after] is ',' or ';' or ':' or '.' or '!' or '?') after++;
-        return after == text.Length || char.IsWhiteSpace(text[after]) ||
-            text[after] is ')' or ']' or '}' or '"' or '\'';
+        while (after < text.Length && text[after] is ',' or ';' or ':' or '.' or '!' or '?' or ')' or ']' or '}' or '"' or '\'')
+            after++;
+        return after == text.Length || char.IsWhiteSpace(text[after]);
     }
 
     enum ProfileLabel { None, Name, Index, NeedsChild, Separate }
