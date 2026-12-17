@@ -458,48 +458,61 @@ internal static class AccountSyncTests
                 "confirmed background proxy exit deletes preserved snapshot staging and retains recent evidence regardless of exit order: " + (newerExitsFirst ? "newer-first" : "older-first"));
         }
 
-        // Foreground successful retry overlapping a delayed prior timeout callback must neither lose its active
-        // provisional directories mid-run nor cause the delayed callback to evict a 3rd committed historical log.
-        foreach (var existing in new DirectoryInfo(logs).GetDirectories())
-            Directory.Delete(existing.FullName, recursive: true);
-        var histOld = Create(4);
-        HellForgeAccountSync.CleanAttempts(snapshots, logs, histOld, 7);
-        var histMid = Create(3);
-        HellForgeAccountSync.CleanAttempts(snapshots, logs, histMid, 7);
-        var priorTimedOut = Create(2);
-        var priorAlive = true;
-        var priorTask = HellForgeAccountSync.DisposeOrRetainProxy(
-            new System.Diagnostics.Process(),
-            [],
-            proxyProbe: () => Volatile.Read(ref priorAlive),
-            blockProbe: () => null,
-            onConfirmedExit: () => HellForgeAccountSync.CleanAttempts(snapshots, logs, priorTimedOut, null, keepEvidence: true, keepStage: false),
-            stageName: priorTimedOut);
-        HellForgeAccountSync.CleanAttempts(snapshots, logs, priorTimedOut, null, keepEvidence: true, keepStage: priorTask != null);
+        foreach (var mode in new[] { "bg-first", "fg-first", "concurrent" })
+        {
+            foreach (var existing in new DirectoryInfo(logs).GetDirectories())
+                Directory.Delete(existing.FullName, recursive: true);
+            var histOld = Create(4);
+            HellForgeAccountSync.CleanAttempts(snapshots, logs, histOld, 7);
+            var histMid = Create(3);
+            HellForgeAccountSync.CleanAttempts(snapshots, logs, histMid, 7);
+            var priorTimedOut = Create(2);
+            var priorAlive = true;
+            var priorTask = HellForgeAccountSync.DisposeOrRetainProxy(
+                new System.Diagnostics.Process(),
+                [],
+                proxyProbe: () => Volatile.Read(ref priorAlive),
+                blockProbe: () => null,
+                onConfirmedExit: () => HellForgeAccountSync.CleanAttempts(snapshots, logs, priorTimedOut, null, keepEvidence: true, keepStage: false),
+                stageName: priorTimedOut);
+            HellForgeAccountSync.CleanAttempts(snapshots, logs, priorTimedOut, null, keepEvidence: true, keepStage: priorTask != null);
 
-        var fgSuccessName = "clonedivers-sync-" + Guid.NewGuid().ToString("N");
-        HellForgeAccountSync.RegisterActiveStage(fgSuccessName);
-        Directory.CreateDirectory(Path.Combine(snapshots, fgSuccessName));
-        Directory.CreateDirectory(Path.Combine(logs, fgSuccessName));
+            var fgSuccessName = "clonedivers-sync-" + Guid.NewGuid().ToString("N");
+            HellForgeAccountSync.RegisterActiveStage(fgSuccessName);
+            Directory.CreateDirectory(Path.Combine(snapshots, fgSuccessName));
+            Directory.CreateDirectory(Path.Combine(logs, fgSuccessName));
 
-        Volatile.Write(ref priorAlive, false);
-        priorTask!.GetAwaiter().GetResult();
-        check(Directory.Exists(Path.Combine(snapshots, fgSuccessName)) &&
-            Directory.Exists(Path.Combine(logs, fgSuccessName)) &&
-            !Directory.Exists(Path.Combine(snapshots, priorTimedOut)) &&
-            Directory.Exists(Path.Combine(logs, priorTimedOut)) &&
-            Directory.Exists(Path.Combine(logs, histMid)) &&
-            Directory.Exists(Path.Combine(logs, histOld)),
-            "delayed prior timeout exit protects registered foreground stage and does not count provisional foreground logs against committed quota");
+            if (mode == "bg-first")
+            {
+                Volatile.Write(ref priorAlive, false);
+                priorTask!.GetAwaiter().GetResult();
+                check(Directory.Exists(Path.Combine(snapshots, fgSuccessName)) &&
+                    Directory.Exists(Path.Combine(logs, fgSuccessName)),
+                    "delayed prior timeout exit protects registered foreground provisional directories mid-run");
+                HellForgeAccountSync.CleanAttempts(snapshots, logs, fgSuccessName, 0);
+            }
+            else if (mode == "fg-first")
+            {
+                HellForgeAccountSync.CleanAttempts(snapshots, logs, fgSuccessName, 0);
+                Volatile.Write(ref priorAlive, false);
+                priorTask!.GetAwaiter().GetResult();
+            }
+            else
+            {
+                Volatile.Write(ref priorAlive, false);
+                Parallel.Invoke(
+                    () => priorTask!.GetAwaiter().GetResult(),
+                    () => HellForgeAccountSync.CleanAttempts(snapshots, logs, fgSuccessName, 0));
+            }
 
-        HellForgeAccountSync.UnregisterActiveStage(fgSuccessName);
-        HellForgeAccountSync.CleanAttempts(snapshots, logs, fgSuccessName, 0);
-        check(!Directory.Exists(Path.Combine(snapshots, fgSuccessName)) &&
-            !Directory.Exists(Path.Combine(logs, fgSuccessName)) &&
-            Directory.GetDirectories(logs).Length == 3 &&
-            Directory.Exists(Path.Combine(logs, priorTimedOut)) &&
-            Directory.Exists(Path.Combine(logs, histMid)) &&
-            Directory.Exists(Path.Combine(logs, histOld)),
-            "successful foreground retry removes provisional logs while leaving all three committed historical failure logs intact");
+            check(!Directory.Exists(Path.Combine(snapshots, fgSuccessName)) &&
+                !Directory.Exists(Path.Combine(logs, fgSuccessName)) &&
+                !Directory.Exists(Path.Combine(snapshots, priorTimedOut)) &&
+                Directory.GetDirectories(logs).Length == 3 &&
+                Directory.Exists(Path.Combine(logs, priorTimedOut)) &&
+                Directory.Exists(Path.Combine(logs, histMid)) &&
+                Directory.Exists(Path.Combine(logs, histOld)),
+                "atomic foreground unregistration + pruning preserves all three committed historical failure logs: " + mode);
+        }
     }
 }

@@ -1434,8 +1434,29 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubCredentials("password=abc[1]Canary42").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=abc[1]Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password=abc\\Canary42").Contains("Canary42") &&
-              !SquadReportClient.ScrubSensitiveText("password=abc\\Canary42", 240).Contains("Canary42"),
-              "redacts quoted/unquoted bracketed and backslash password values");
+              !SquadReportClient.ScrubSensitiveText("password=abc\\Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password=abc,Canary42").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("password=abc,Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password=abc;Canary42").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("password=abc;Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password=pa}ss]Canary42").Contains("Canary42"),
+              "redacts quoted/unquoted bracketed, comma/semicolon, and backslash password values");
+
+        var multilineCrash = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
+            Player: "Rex",
+            LauncherVersion: "2.5.2",
+            ExitCode: 1,
+            CrashClass: "UnexpectedCrash",
+            Summary: "Crash",
+            LogTail: "{\n  \"token\":\n    \"CanaryJson\",\n  \"code\": 401\n}\n\"api_secret\": [\n  \"CanaryArr1\",\n  {\"v\": \"CanaryArr2\"}\n]\npassword =\n  CanaryPlain\nAuthorization: Digest username=\"alice\",\r\n  response=\"CanaryDigest\"\ntail ok"));
+        check(multilineCrash.LogTail != null &&
+              !multilineCrash.LogTail.Contains("CanaryJson") &&
+              !multilineCrash.LogTail.Contains("CanaryArr1") &&
+              !multilineCrash.LogTail.Contains("CanaryArr2") &&
+              !multilineCrash.LogTail.Contains("CanaryPlain") &&
+              !multilineCrash.LogTail.Contains("CanaryDigest") &&
+              multilineCrash.LogTail.Contains("tail ok"),
+              "SanitizeCrashReport scrubs multiline JSON, multiline containers, multiline plain secrets, and folded Digest headers before splitting lines");
         check(!SquadReportClient.ScrubCredentials("password=[ {\"v\":\"Canary42\"} ]").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=[ {\"v\":\"Canary42\"} ]", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password: {\"a\":\"Canary42\"}").Contains("Canary42") &&

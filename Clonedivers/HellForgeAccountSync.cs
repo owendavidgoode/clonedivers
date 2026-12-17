@@ -265,8 +265,6 @@ public static class HellForgeAccountSync
                 proxy,
                 stageName: name,
                 onConfirmedExit: () => CleanAttempts(snapshots, logs, name, exitCode, keepEvidence, keepStage: false)) != null;
-            if (!retained)
-                UnregisterActiveStage(name);
             CleanAttempts(snapshots, logs, name, exitCode, keepEvidence, keepStage: retained);
         }
     }
@@ -282,12 +280,6 @@ public static class HellForgeAccountSync
     {
         if (string.IsNullOrWhiteSpace(stageName)) return;
         lock (PruneSync) ActiveProxyStages.Add(stageName);
-    }
-
-    internal static void UnregisterActiveStage(string? stageName)
-    {
-        if (string.IsNullOrWhiteSpace(stageName)) return;
-        lock (PruneSync) ActiveProxyStages.Remove(stageName);
     }
 
     internal static Task? DisposeOrRetainProxy(Process? process, IReadOnlyList<IDisposable> handles,
@@ -373,11 +365,12 @@ public static class HellForgeAccountSync
             {
                 foreach (var handle in handles) handle.Dispose();
                 process.Dispose();
-                UnregisterActiveStage(stageName);
-                if (onConfirmedExit != null)
+                try { onConfirmedExit?.Invoke(); }
+                catch { }
+                finally
                 {
-                    try { onConfirmedExit(); }
-                    catch { }
+                    if (!string.IsNullOrWhiteSpace(stageName))
+                        lock (PruneSync) ActiveProxyStages.Remove(stageName);
                 }
             }
             else
@@ -406,6 +399,8 @@ public static class HellForgeAccountSync
     {
         lock (PruneSync)
         {
+            if (!keepStage)
+                ActiveProxyStages.Remove(name);
             Prune(snapshots, liveProxyCurrent: keepStage, retainCurrent: false);
             Prune(logs, liveProxyCurrent: keepStage, retainCurrent: keepEvidence || exitCode is not null and not 0);
         }

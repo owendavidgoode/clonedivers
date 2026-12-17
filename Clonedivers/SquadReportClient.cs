@@ -206,15 +206,16 @@ public sealed class SquadReportClient
     static string? SanitizeMultilineLogTail(string? logTail)
     {
         if (string.IsNullOrWhiteSpace(logTail)) return null;
-        var cleanedLines = logTail
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        var normalized = NormalizeControlChars(logTail, preserveNewlines: true);
+        if (normalized.Length == 0) return null;
+        var multilineScrubbed = ScrubStructuredOrPlain(normalized, fullSensitive: true, depth: 0);
+        var cleanedLines = multilineScrubbed
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .TakeLast(8)
             .Select(l => ScrubSensitiveText(l, 220))
             .Where(l => l.Length > 0)
             .ToList();
-        if (cleanedLines.Count == 0) return null;
-        var joined = string.Join("\n", cleanedLines);
-        return joined.Length <= 2000 ? joined : joined[..2000];
+        return cleanedLines.Count == 0 ? null : string.Join("\n", cleanedLines);
     }
 
     static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
@@ -943,6 +944,15 @@ public sealed class SquadReportClient
 
         if (keyQuoteLen == 0 && key.EndsWith("authorization", StringComparison.OrdinalIgnoreCase))
         {
+            if (valStart + 6 < text.Length &&
+                text.AsSpan(valStart, 6).Equals("Digest", StringComparison.OrdinalIgnoreCase) &&
+                char.IsWhiteSpace(text[valStart + 6]))
+            {
+                int afterDigest = valStart + 7;
+                while (afterDigest < text.Length && char.IsWhiteSpace(text[afterDigest])) afterDigest++;
+                int digestEnd = ScanPastDigestAuthParams(text, afterDigest, keyQuoteLen: 0);
+                if (digestEnd > afterDigest) return digestEnd;
+            }
             int k = valStart;
             while (k < text.Length)
             {
@@ -961,13 +971,8 @@ public sealed class SquadReportClient
             return k;
         }
 
-        if (text[valStart] is '{' or '[')
-        {
-            int end = ScanPastEscapedContainer(text, valStart, keyQuoteLen == 0 ? 1 : keyQuoteLen, ref scanState);
-            while (keyQuoteLen == 0 && end < text.Length && !char.IsWhiteSpace(text[end]) && text[end] is not (',' or ';' or '"' or '\\' or '}' or ']'))
-                end++;
-            return end;
-        }
+        if (keyQuoteLen > 0 && text[valStart] is '{' or '[')
+            return ScanPastEscapedContainer(text, valStart, keyQuoteLen, ref scanState);
 
         int p = valStart;
         foreach (var scheme in AuthSchemePrefixes)
@@ -997,7 +1002,7 @@ public sealed class SquadReportClient
                 p = ScanPastEscapedContainer(text, p, keyQuoteLen == 0 ? 1 : keyQuoteLen, ref scanState);
                 continue;
             }
-            if (char.IsWhiteSpace(c) || c is ',' or ';' or '"' or '}' or ']') break;
+            if (char.IsWhiteSpace(c) || c == '"' || (keyQuoteLen > 0 && c is ',' or ';' or '}' or ']')) break;
             if (c == '\\' && ((p + 1 < text.Length && text[p + 1] == '"') || (p + 6 <= text.Length && text.AsSpan(p, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))))
                 break;
             p++;
@@ -1204,13 +1209,20 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    static string NormalizeControlChars(string value)
+    static string NormalizeControlChars(string value, bool preserveNewlines = false)
     {
         var sb = new StringBuilder(value.Length);
         bool inControlRun = false;
-        foreach (char c in value)
+        for (int i = 0; i < value.Length; i++)
         {
-            if (char.IsControl(c))
+            char c = value[i];
+            if (preserveNewlines && c is '\r' or '\n')
+            {
+                if (c == '\r' && i + 1 < value.Length && value[i + 1] == '\n') i++;
+                sb.Append('\n');
+                inControlRun = false;
+            }
+            else if (char.IsControl(c))
             {
                 if (!inControlRun)
                 {

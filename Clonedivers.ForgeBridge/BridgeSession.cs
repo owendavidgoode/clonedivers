@@ -20,13 +20,8 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
     // including the final owned-run check and stop on EOF.
     internal async Task ServeAsync(TextReader input, TextWriter output, CancellationToken ct = default)
     {
-        using (input)
-        await using (output)
-            await ServeRequestsAsync(input, output, ct);
-    }
-
-    async Task ServeRequestsAsync(TextReader input, TextWriter output, CancellationToken ct = default)
-    {
+        using var ownedInput = input;
+        await using var ownedOutput = output;
         try
         {
             while (await ReadLineAsync(input, MaxRequest, ct) is { } line)
