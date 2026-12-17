@@ -2258,6 +2258,13 @@ internal static class Milestone1CoreTests
             ("/home/Alice HTTP/2", "/home/<user> HTTP/2"),
             ("/home/Alice 12/17/2026", "/home/<user> 12/17/2026"),
             ("/home/Alice 2026/1/7.", "/home/<user> 2026/1/7."),
+            ("/home/Alice 12/17. Done", "/home/<user> 12/17. Done"),
+            ("/home/Alice [1] 12/17/2026.)", "/home/<user> [1] 12/17/2026.)"),
+            ("/home/Alice [1] DTLS/1.2", "/home/<user> [1] DTLS/1.2"),
+            ("/home/Alice [1] RDP/10.0", "/home/<user> [1] RDP/10.0"),
+            ("/home/Alice DTLS/1.2", "/home/<user> DTLS/1.2"),
+            ("/home/Alice H3/1", "/home/<user> H3/1"),
+            ("/home/Alice [1] ICMPV6/2, done", "/home/<user> [1] ICMPV6/2, done"),
             ("/home/Alice 12/17, done", "/home/<user> 12/17, done"),
             ("/home/Alice X-DIAG/1.0; done", "/home/<user> X-DIAG/1.0; done"),
             ("/home/Alice [1] SMTP/2!", "/home/<user> [1] SMTP/2!"),
@@ -2299,6 +2306,11 @@ internal static class Milestone1CoreTests
             ("/home/Jane [1] TLS/2_0/log", "/home/<user>/2_0/log"),
             ("/home/Jane HTTP/3+build/log", "/home/<user>/3+build/log"),
             ("/home/Jane [1] 12/17/2026/log", "/home/<user>/17/2026/log"),
+            ("/home/Jane 12/1.2.3/log", "/home/<user>/1.2.3/log"),
+            ("/home/Jane [1] 12/1.2.3/log", "/home/<user>/1.2.3/log"),
+            ("/home/Jane 12/17.backup/log", "/home/<user>/17.backup/log"),
+            ("/home/Jane [1] 12/17/2026.rc1/log", "/home/<user>/17/2026.rc1/log"),
+            ("/home/Jane [1] DTLS/1.2/log", "/home/<user>/1.2/log"),
             ("/home/Jane [1] 12/17-12-17/log", "/home/<user>/17-12-17/log"),
             ("/home/Jane 12/123/log", "/home/<user>/123/log"),
             ("/home/Jane 12345/12/log", "/home/<user>/12/log"),
@@ -2385,6 +2397,10 @@ internal static class Milestone1CoreTests
             cmd = "cmd; /tmp/QA; Team/file [1] copy.log",
             clause = "/tmp/run.log; info [1] copy.log",
             field = "/tmp/run.log key=[1]",
+            nextDrive = @"C:\Logs\run.log arg=D:\Build\file [1] copy.log",
+            nextPath = "/var/log/a.log out=/tmp/My Captures/file [1] copy.log",
+            driveList = @"C:\Logs\run.log;D:\Build\file [1] copy.log",
+            nextRoot = @"/var/log/a.log out=D:\Build\file [1] copy.log",
             arrays = """[12, 34] [true,null] [12345678901234] [123456789012345] [12345678901234567] ["SampleVal"] [[1]] {"x":1}"""
         });
         for (int depth = 1; depth <= 17; depth++)
@@ -2423,6 +2439,12 @@ internal static class Milestone1CoreTests
                 leaf.RootElement.GetProperty("field").GetString() == "/tmp/run.log key=null" &&
                 leaf.RootElement.GetProperty("arrays").GetString() == "null null null null null null null null",
                 $"Windows preserves path brackets and omits only excess JSON at wrapper depth {depth}");
+            if (depth == 16)
+                check(leaf.RootElement.GetProperty("nextDrive").GetString() == @"C:\Logs\run.log arg=D:\Build\file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("nextPath").GetString() == "/var/log/a.log out=/tmp/My Captures/file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("driveList").GetString() == @"C:\Logs\run.log;D:\Build\file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("nextRoot").GetString() == @"/var/log/a.log out=D:\Build\file [1] copy.log",
+                    "Windows preserves file indices in a second rooted path after an assignment or semicolon at depth 16");
         }
 
         const string invisible = "\u200B\uFEFF\u200C\u200D\u00AD\0\t\n\v\u001C\u0085\u009F" +

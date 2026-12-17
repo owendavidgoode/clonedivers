@@ -2900,6 +2900,8 @@ public sealed class SquadReportClient
                     !char.IsLetterOrDigit(text[cursor]);
                 if (!rooted || closesQuote || cursor == before)
                     tokenStart = wordStart = cursor;
+                else if (c is '=' or ';')
+                    wordStart = cursor;
             }
             else if (char.IsWhiteSpace(c) || c == '|')
                 tokenStart = wordStart = cursor;
@@ -3327,7 +3329,12 @@ public sealed class SquadReportClient
     static readonly HashSet<string> ProfileProtocolTokens = new(StringComparer.Ordinal)
     {
         "HTTP", "HTTPS", "TLS", "SSL", "QUIC", "SPDY", "GRPC", "RTSP", "SIP", "SSH", "FTP", "SMTP",
-        "IMAP", "POP3", "WS", "WSS", "MQTT", "AMQP", "SMB", "NFS", "TCP", "UDP", "DNS"
+        "IMAP", "POP3", "WS", "WSS", "MQTT", "AMQP", "SMB", "NFS", "TCP", "UDP", "DNS",
+        "DTLS", "RDP", "SCTP", "SNMP", "LDAP", "LDAPS", "NTLM", "KERBEROS", "SOCKS", "SOCKS4", "SOCKS5",
+        "STUN", "TURN", "ICE", "WEBRTC", "TFTP", "SFTP", "FTPS", "SMTPS", "IMAPS", "POP3S", "COAP", "COAPS",
+        "XMPP", "IRC", "NNTP", "WEBDAV", "SOAP", "ICMP", "ICMPV6", "IGMP", "BGP", "OSPF", "DHCP", "NTP",
+        "PTP", "RADIUS", "DIAMETER", "TACACS", "SYSLOG", "NETBIOS", "WINRM", "WSMAN", "RPC", "MSRPC", "DCERPC",
+        "CIFS", "AFP", "ISCSI", "H2", "H3", "IPV4", "IPV6", "WARC", "SRTP", "RTCP", "RTP"
     };
 
     static bool StartsSeparateProfileToken(string text, int word, int end, char? labelSeparator)
@@ -3355,6 +3362,10 @@ public sealed class SquadReportClient
                 while (after < text.Length && char.IsAsciiDigit(text[after])) after++;
                 if (after - lastPart is < 1 or > 4) return false;
             }
+            // A period inside a versioned directory (12/1.2.3/log) does not end a date.
+            if (after < text.Length && text[after] == '.')
+                return after + 1 == text.Length || char.IsWhiteSpace(text[after + 1]) ||
+                    text[after + 1] is '"' or '\'' or ')' or ']' or '}';
         }
         else
         {
@@ -3363,7 +3374,7 @@ public sealed class SquadReportClient
             while (after < text.Length && (char.IsAsciiDigit(text[after]) || text[after] == '.')) after++;
         }
         return after == text.Length || char.IsWhiteSpace(text[after]) ||
-            text[after] is ',' or ';' or ':' or '.' or ')' or ']' or '}' or '!' or '?' or '"' or '\'';
+            text[after] is ',' or ';' or ':' or ')' or ']' or '}' or '!' or '?' or '"' or '\'';
     }
 
     enum ProfileLabel { None, Name, Index, NeedsChild, Separate }
