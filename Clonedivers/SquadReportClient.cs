@@ -50,6 +50,7 @@ public sealed class SquadReportClient
     public const string DefaultBaseUrl = "https://clonedivers-telemetry.goodecraft.com";
     public const int MaxPayloadBytes = 32 * 1024;
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
+    const string OmittedQueryMarker = "[query omitted]";
 
     static readonly HttpClient SharedHttp = new(new HttpClientHandler { AllowAutoRedirect = false })
     {
@@ -1188,7 +1189,6 @@ public sealed class SquadReportClient
 
     static int ScanPastUrlToken(string text, int urlStart, int schemeLen, bool stopAtSingleQuote, ref Dictionary<int, int>?[]? bracketMemos)
     {
-        const string OmittedQueryMarker = "[query omitted]";
         int minEnd = urlStart + schemeLen;
         int end = minEnd;
         bool inAuthority = true;
@@ -1462,6 +1462,8 @@ public sealed class SquadReportClient
 
     static bool IsInterQuoteDelimiterGap(string text, int innerStart, int innerEnd)
     {
+        while (innerStart < innerEnd && IsHorizontalWhitespace(text[innerStart]))
+            innerStart++;
         if (innerStart >= innerEnd || text[innerStart] is not (',' or ';' or ':'))
             return false;
         for (int k = innerStart + 1; k < innerEnd; k++)
@@ -1520,12 +1522,18 @@ public sealed class SquadReportClient
         }
         int probe = firstCloseEnd;
         bool chainedComma = false;
-        while (probe + 1 < text.Length && text[probe] is ',' or ';' && text[probe + 1] is '[' or '{')
+        while (probe + 1 < text.Length && text[probe] == ',' && text[probe + 1] is '[' or '{')
         {
             if (!TryGetClosedUrlContainerEnd(text, probe + 1, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos, out int nextCloseEnd))
+            {
+                if (chainedComma && text[end - 1] == ',')
+                {
+                    listEnd = probe;
+                    return true;
+                }
                 return false;
-            if (text[probe] == ',')
-                chainedComma = true;
+            }
+            chainedComma = true;
             probe = nextCloseEnd;
         }
         if (chainedComma && text[end - 1] == ',')
@@ -1533,8 +1541,15 @@ public sealed class SquadReportClient
             listEnd = probe;
             return true;
         }
-        if (IsUrlTerminalAfterPunctuation(text, probe, urlStart, openParens, stopAtSingleQuote) ||
-            (text[probe] is ',' or ';' && StartsUrlAdjacentAssignment(text, probe + 1, inQuery: true, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos)))
+        int semiProbe = probe;
+        while (semiProbe + 1 < text.Length && text[semiProbe] is ',' or ';' && text[semiProbe + 1] is '[' or '{')
+        {
+            if (!TryGetClosedUrlContainerEnd(text, semiProbe + 1, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos, out int nextSemiEnd))
+                return false;
+            semiProbe = nextSemiEnd;
+        }
+        if (IsUrlTerminalAfterPunctuation(text, semiProbe, urlStart, openParens, stopAtSingleQuote) ||
+            (text[semiProbe] is ',' or ';' && StartsUrlAdjacentAssignment(text, semiProbe + 1, inQuery: true, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos)))
         {
             return false;
         }
@@ -2154,7 +2169,7 @@ public sealed class SquadReportClient
             sb ??= new StringBuilder(text.Length);
             if (keepOriginAndPath)
             {
-                sb.Append(text, lastEnd, qMark - lastEnd).Append("?[query omitted]");
+                sb.Append(text, lastEnd, qMark - lastEnd).Append('?').Append(OmittedQueryMarker);
             }
             else
             {
