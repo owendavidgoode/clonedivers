@@ -120,7 +120,7 @@ class WeaponTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'overlapping bone map|bad bone count'):
             unit(bytes(overlap_bone), weapon=False)
 
-        # Two distinct UNIT entries referencing overlapping payloads in an archive
+        # Two distinct UNIT entries exceeding aggregate payload budget
         unit_payload = bytearray(256)
         struct.pack_into('<I', unit_payload, 52, 112)
         struct.pack_into('<I', unit_payload, 112, 1)
@@ -128,8 +128,11 @@ class WeaponTests(unittest.TestCase):
         start0 = 104 + 160
         row0 = ENTRY.pack(0x1111111111111111, 0xe0a48d0be9a7453f, start0, 0, 0, 0, 0, len(unit_payload), 0, 0, 0, 0, 0)
         row1 = ENTRY.pack(0x2222222222222222, 0xe0a48d0be9a7453f, start0 + 16, 0, 0, 0, 0, len(unit_payload) - 16, 0, 0, 0, 0, 0)
-        with self.assertRaisesRegex(ValueError, 'overlapping UNIT|truncated UNIT'):
+        with self.assertRaisesRegex(ValueError, 'truncated UNIT'):
             archive(hdr + row0 + row1 + unit_payload)
+        # Padded archive so aggregate size passes and check_disjoint catches the overlap
+        with self.assertRaisesRegex(ValueError, 'overlapping UNIT payload'):
+            archive(hdr + row0 + row1 + unit_payload + bytes(len(unit_payload)))
 
 
 if __name__ == '__main__':

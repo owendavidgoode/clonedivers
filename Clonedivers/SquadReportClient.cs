@@ -302,8 +302,14 @@ public sealed class SquadReportClient
             while (j < text.Length)
             {
                 char c = text[j];
-                if (stopAtDoubleQuote && c == '"') return j;
-                if (c == '\\') { j += 2; continue; }
+                if (c is '\r' or '\n' || (stopAtDoubleQuote && c == '"')) return j;
+                if (c == '\\')
+                {
+                    if (j + 1 >= text.Length) return text.Length;
+                    if (text[j + 1] is '\r' or '\n') return j + 1;
+                    j += 2;
+                    continue;
+                }
                 if (c == quoteChar) { closed = true; return j + 1; }
                 j++;
             }
@@ -314,7 +320,7 @@ public sealed class SquadReportClient
             while (j < text.Length)
             {
                 char c = text[j];
-                if (c == '"') return j;
+                if (c is '"' or '\r' or '\n') return j;
                 if (c == '\\')
                 {
                     int r = 1;
@@ -334,7 +340,7 @@ public sealed class SquadReportClient
         }
         while (j < text.Length)
         {
-            if (text[j] == '"') return j;
+            if (text[j] is '"' or '\r' or '\n') return j;
             if (text[j] == '\\' && j + 6 <= text.Length && text.AsSpan(j, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
             {
                 closed = true;
@@ -349,12 +355,6 @@ public sealed class SquadReportClient
     {
         int rel = text.AsSpan(start).IndexOfAny('\r', '\n');
         return rel < 0 ? text.Length : start + rel;
-    }
-
-    static int ScanPastSecretQuotedLiteral(string text, int quoteStart, int quoteLen, out bool closed, bool stopAtDoubleQuote = false)
-    {
-        int end = ScanPastQuotedLiteral(text, quoteStart, quoteLen, out closed, stopAtDoubleQuote);
-        return closed ? end : Math.Min(end, ClampToLineEnd(text, quoteStart));
     }
 
     readonly record struct JsonSpan(int Start, int End, char Kind, string? DecodedString = null);
@@ -629,8 +629,9 @@ public sealed class SquadReportClient
     struct ContainerScanState(int length)
     {
         public int NoSingleQuoteFrom = length;
-        public int NoSingleQuoteUntilQuote = -1;
+        public int NoSingleQuoteUntil = -1;
         public HashSet<int>? KnownUnclosed;
+        public Dictionary<int, int>? KnownUnclosedQuoted;
     }
 
     static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd)
@@ -765,7 +766,7 @@ public sealed class SquadReportClient
 
             if (TryMatchQuoteToken(text, valStart, out int vqLen, allowSingleQuote: true))
             {
-                valEnd = ScanPastSecretQuotedLiteral(text, valStart, vqLen, out bool closed);
+                valEnd = ScanPastQuotedLiteral(text, valStart, vqLen, out bool closed);
                 var vqOpen = text.Substring(valStart, vqLen);
                 var vqClose = closed ? text.Substring(valEnd - vqLen, vqLen) : "";
                 replacement = $"{qStr}{keyStr}{qStr}{sepChar}{vqOpen}[redacted-credential]{vqClose}";
@@ -812,23 +813,34 @@ public sealed class SquadReportClient
 
     static int ScanPastEscapedContainer(string text, int start, int keyQuoteLen, ref ContainerScanState scanState)
     {
-        if (keyQuoteLen <= 1 && scanState.KnownUnclosed != null && scanState.KnownUnclosed.Contains(start))
-            return ScanUnclosedContainerFallback(text, start, text.Length);
+        if (keyQuoteLen <= 1)
+        {
+            if (scanState.KnownUnclosed != null && scanState.KnownUnclosed.Contains(start))
+                return ScanUnclosedContainerFallback(text, start, text.Length);
+        }
+        else if (scanState.KnownUnclosedQuoted != null && scanState.KnownUnclosedQuoted.TryGetValue(start, out int cachedLimit))
+        {
+            return ScanUnclosedContainerFallback(text, start, cachedLimit);
+        }
 
         var stack = new List<char>(16) { text[start] == '{' ? '}' : ']' };
-        var openPos = keyQuoteLen <= 1 ? new List<int>(16) { start } : null;
+        var openPos = new List<int>(16) { start };
         for (int j = start + 1; j < text.Length; j++)
         {
             if (keyQuoteLen > 1 && text[j] == '"')
+            {
+                scanState.KnownUnclosedQuoted ??= new Dictionary<int, int>(openPos.Count);
+                foreach (int pos in openPos)
+                    scanState.KnownUnclosedQuoted[pos] = j;
                 return ScanUnclosedContainerFallback(text, start, j);
+            }
             if (TryMatchQuoteToken(text, j, out int qLen))
             {
-                int qEnd = ScanPastQuotedLiteral(text, j, qLen, out bool qClosed);
-                j = Math.Max(j, (qClosed ? qEnd : Math.Min(qEnd, ClampToLineEnd(text, j))) - 1);
+                j = Math.Max(j, ScanPastQuotedLiteral(text, j, qLen, out _) - 1);
                 continue;
             }
             if (text[j] == '\'' && !char.IsAsciiLetterOrDigit(text[j - 1]) &&
-                j < scanState.NoSingleQuoteFrom && !(keyQuoteLen > 1 && j < scanState.NoSingleQuoteUntilQuote))
+                j < scanState.NoSingleQuoteFrom && j >= scanState.NoSingleQuoteUntil)
             {
                 int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool closed, stopAtDoubleQuote: keyQuoteLen > 1);
                 if (closed)
@@ -839,29 +851,35 @@ public sealed class SquadReportClient
                 if (sqEnd >= text.Length)
                     scanState.NoSingleQuoteFrom = Math.Min(scanState.NoSingleQuoteFrom, j);
                 else
-                    scanState.NoSingleQuoteUntilQuote = Math.Max(scanState.NoSingleQuoteUntilQuote, sqEnd);
+                    scanState.NoSingleQuoteUntil = Math.Max(scanState.NoSingleQuoteUntil, sqEnd);
             }
             char c = text[j];
             if (c is '{' or '[')
             {
                 stack.Add(c == '{' ? '}' : ']');
-                openPos?.Add(j);
+                openPos.Add(j);
             }
             else if (c is '}' or ']')
             {
                 if (stack.Count > 0 && stack[^1] == c)
                 {
                     stack.RemoveAt(stack.Count - 1);
-                    openPos?.RemoveAt(openPos.Count - 1);
+                    openPos.RemoveAt(openPos.Count - 1);
                     if (stack.Count == 0) return j + 1;
                 }
             }
         }
-        if (openPos != null)
+        if (keyQuoteLen <= 1)
         {
             scanState.KnownUnclosed ??= new HashSet<int>(openPos.Count);
             foreach (int pos in openPos)
                 scanState.KnownUnclosed.Add(pos);
+        }
+        else
+        {
+            scanState.KnownUnclosedQuoted ??= new Dictionary<int, int>(openPos.Count);
+            foreach (int pos in openPos)
+                scanState.KnownUnclosedQuoted[pos] = text.Length;
         }
         return ScanUnclosedContainerFallback(text, start, text.Length);
     }
@@ -910,7 +928,7 @@ public sealed class SquadReportClient
         {
             char c = text[end];
             if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '<' or '>' or '|' or '`' or '^' ||
-                (stopAtSingleQuote && c == '\'' && IsClosingUrlSingleQuote(text, end)))
+                (stopAtSingleQuote && openBrackets == 0 && c == '\'' && IsClosingUrlSingleQuote(text, end)))
             {
                 break;
             }
@@ -933,7 +951,7 @@ public sealed class SquadReportClient
                     }
                 }
             }
-            else if (!inAuthority && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1))
+            else if (!inAuthority && openBrackets == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, stopAtSingleQuote))
             {
                 break;
             }
@@ -1055,13 +1073,13 @@ public sealed class SquadReportClient
         {
             char c = text[j];
             if (c == ']') return true;
-            if (char.IsWhiteSpace(c) || c is '"' or '\'' or '{' or '}' or '[' or '\\' or '<' or '>')
+            if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '[' or '\\' or '<' or '>')
                 return false;
         }
         return false;
     }
 
-    static bool StartsUrlAdjacentAssignment(string text, int pos)
+    static bool StartsUrlAdjacentAssignment(string text, int pos, bool stopAtSingleQuote)
     {
         if (pos >= text.Length) return false;
         if (TryMatchQuotedKeyAssignment(text, pos, out _)) return true;
@@ -1070,7 +1088,7 @@ public sealed class SquadReportClient
         int valPos = sepPos + 1;
         while (valPos < text.Length && char.IsWhiteSpace(text[valPos])) valPos++;
         if (valPos >= text.Length) return false;
-        if (text[valPos] == '{' || TryMatchQuoteToken(text, valPos, out _, allowSingleQuote: true))
+        if (text[valPos] == '{' || TryMatchQuoteToken(text, valPos, out _, allowSingleQuote: stopAtSingleQuote))
             return true;
         return text[valPos] == '[' && !IsSimpleUrlBracketValue(text, valPos);
     }
@@ -1162,7 +1180,7 @@ public sealed class SquadReportClient
     {
         if (valStart >= text.Length) return text.Length;
         if (TryMatchQuoteToken(text, valStart, out int vqLen, allowSingleQuote: true))
-            return ScanPastSecretQuotedLiteral(text, valStart, vqLen, out _);
+            return ScanPastQuotedLiteral(text, valStart, vqLen, out _);
 
         int p = valStart;
         bool matchedKnownScheme = false;
@@ -1181,7 +1199,7 @@ public sealed class SquadReportClient
                     if (digestEnd > afterScheme) return digestEnd;
                 }
                 if (TryMatchQuoteToken(text, afterScheme, out int sqLen, allowSingleQuote: true))
-                    return ScanPastSecretQuotedLiteral(text, afterScheme, sqLen, out _);
+                    return ScanPastQuotedLiteral(text, afterScheme, sqLen, out _);
                 p = afterScheme;
                 break;
             }
@@ -1206,7 +1224,7 @@ public sealed class SquadReportClient
                         inToken = true;
                         if (tokensSeen == 1) firstTokenIsScheme = false;
                     }
-                    k = ScanPastSecretQuotedLiteral(text, k, q2, out _, stopAtDoubleQuote: keyQuoteLen > 1 && text[k] == '\'');
+                    k = ScanPastQuotedLiteral(text, k, q2, out _, stopAtDoubleQuote: keyQuoteLen > 1 && text[k] == '\'');
                     prevNonWs = text[k - 1];
                     continue;
                 }
@@ -1275,7 +1293,7 @@ public sealed class SquadReportClient
             if (p > valStart && !(keyQuoteLen > 1 && c == '"') && text[p - 1] == '=' &&
                 TryMatchQuoteToken(text, p, out int eqQ, allowSingleQuote: true))
             {
-                p = ScanPastSecretQuotedLiteral(text, p, eqQ, out _, stopAtDoubleQuote: keyQuoteLen > 1 && c == '\'');
+                p = ScanPastQuotedLiteral(text, p, eqQ, out _, stopAtDoubleQuote: keyQuoteLen > 1 && c == '\'');
                 continue;
             }
             if (char.IsWhiteSpace(c) || c == '"' || (keyQuoteLen > 0 && c is ',' or ';' or '}' or ']')) break;

@@ -1489,14 +1489,19 @@ internal static class Milestone1CoreTests
         var containerPrefixSecret = SquadReportClient.ScrubCredentials("password=[abc]CanaryBracketPrefix\n\"password\": [abc]CanaryQuotedBracketPrefix, \"code\": 401\nAuthorization: [abc]CanaryAuthBracketPrefix");
         var unclosedContainerDiag = SquadReportClient.ScrubSensitiveText("password=abc[CanaryUnclosed\ncrash: survived_unclosed_bracket", 500);
         var unclosedQuoteDiag = SquadReportClient.ScrubSensitiveText("password=\"CanaryUnclosedQuote\ncrash: survived_unclosed_quote", 500);
+        var unclosedQuoteNextSecret = SquadReportClient.ScrubCredentials("password=\"CanaryUnclosedFirst\npassword=\"CanarySecondLine\"\n\"token\":\"CanaryUnclosedQuotedKey\n\"password\":\"CanarySecondQuotedKey\"");
+        var unclosedDigestDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest username=\"CanaryUnclosedDigest\ncrash: survived_unclosed_digest", 500);
         var swUnclosed = System.Diagnostics.Stopwatch.StartNew();
         var manyUnclosedOut = SquadReportClient.ScrubCredentials(
-            string.Concat(Enumerable.Repeat("password=abc[CanaryUnclosedBatch\n", 4000)) + "crash: survived_batch");
+            string.Concat(Enumerable.Repeat("password=abc[CanaryUnclosedBatch\n", 4000)) +
+            string.Concat(Enumerable.Repeat("\\\"token\\\":[CanaryEscUnclosedBatch\n", 4000)) +
+            "\"" + string.Concat(Enumerable.Repeat("\\\"token\\\":[CanaryOuterEscBatch\\n", 4000)) + "\"\n" +
+            "crash: survived_batch");
         swUnclosed.Stop();
         var quotedAssignLikeValues = SquadReportClient.ScrubCredentials("\"token\": abc=CanaryEqVal, \"password\": abc:CanaryColonVal");
         var unquotedAuthContainers = SquadReportClient.ScrubCredentials("Authorization: [\"CanaryAuthArr\"]\nAuthorization: {\"v\":\"CanaryAuthObj\"}\nAuthorization: Bearer [\"CanaryBearerArr\"]\nAuthorization: Hawk [\"CanaryHawkArr\"]");
         var semiUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;token=abc;code=CanarySemiSuffix", 500);
-        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix", 500);
+        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix and https://example.org/cb?x=1;ids=['a']&code=CanaryQuotedBracketSuffix", 500);
         var commaUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=abc,code=CanaryCommaSuffix", 500);
         var pathAdjUnquoted = SquadReportClient.ScrubCredentials("https://example.org/path,token=CanaryPathAdj");
         var emptyBearerStack = SquadReportClient.ScrubSensitiveText("Authorization: Bearer\r\n  at Clonedivers.Program.EmptyBearerFrame()", 500);
@@ -1525,14 +1530,19 @@ internal static class Milestone1CoreTests
               !containerPrefixSecret.Contains("CanaryAuthBracketPrefix") &&
               !unclosedContainerDiag.Contains("CanaryUnclosed") && unclosedContainerDiag.Contains("crash: survived_unclosed_bracket") &&
               !unclosedQuoteDiag.Contains("CanaryUnclosedQuote") && unclosedQuoteDiag.Contains("crash: survived_unclosed_quote") &&
-              !manyUnclosedOut.Contains("CanaryUnclosedBatch") && manyUnclosedOut.Contains("crash: survived_batch") &&
-              swUnclosed.Elapsed.TotalMilliseconds < 200 &&
+              !unclosedQuoteNextSecret.Contains("CanaryUnclosedFirst") && !unclosedQuoteNextSecret.Contains("CanarySecondLine") &&
+              !unclosedQuoteNextSecret.Contains("CanaryUnclosedQuotedKey") && !unclosedQuoteNextSecret.Contains("CanarySecondQuotedKey") &&
+              !unclosedDigestDiag.Contains("CanaryUnclosedDigest") && unclosedDigestDiag.Contains("crash: survived_unclosed_digest") &&
+              !manyUnclosedOut.Contains("CanaryUnclosedBatch") && !manyUnclosedOut.Contains("CanaryEscUnclosedBatch") &&
+              !manyUnclosedOut.Contains("CanaryOuterEscBatch") && manyUnclosedOut.Contains("crash: survived_batch") &&
+              swUnclosed.Elapsed.TotalMilliseconds < 250 &&
               !quotedAssignLikeValues.Contains("CanaryEqVal") && !quotedAssignLikeValues.Contains("CanaryColonVal") &&
               !unquotedAuthContainers.Contains("CanaryAuthArr") && !unquotedAuthContainers.Contains("CanaryAuthObj") &&
               !unquotedAuthContainers.Contains("CanaryBearerArr") && !unquotedAuthContainers.Contains("CanaryHawkArr") &&
               !semiUrlQuerySuffix.Contains("CanarySemiSuffix") &&
               !semiBracketUrlQuerySuffix.Contains("CanarySemiBracketSuffix") &&
               !semiBracketUrlQuerySuffix.Contains("CanaryEmptyBracketSuffix") &&
+              !semiBracketUrlQuerySuffix.Contains("CanaryQuotedBracketSuffix") &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
               !pathAdjUnquoted.Contains("CanaryPathAdj") &&
               emptyBearerStack.Contains("at Clonedivers.Program.EmptyBearerFrame()") &&
