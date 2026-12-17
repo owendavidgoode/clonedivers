@@ -1370,6 +1370,24 @@ internal static class Milestone1CoreTests
                   "Prefixed JSON with \\u002B inside Bearer token redacts complete decoded credential and preserves valid JSON");
         }
 
+        var cantParseOut = SquadReportClient.ScrubSensitiveText("Can't parse {\"message\":\"Bearer\\u0020Canary42\",\"id\":76561198012345678}", 1000);
+        var cantParseCred = SquadReportClient.ScrubCredentials("Can't parse {\"message\":\"Bearer\\u0020Canary42\",\"id\":76561198012345678}");
+        using (var parsedCant = System.Text.Json.JsonDocument.Parse(cantParseOut["Can't parse ".Length..]))
+        {
+            check(!cantParseOut.Contains("Canary42") &&
+                  !cantParseCred.Contains("Canary42") &&
+                  !cantParseOut.Contains("76561198012345678") &&
+                  parsedCant.RootElement.GetProperty("id").GetString() == "<steam-id>",
+                  "English apostrophes in prefix text do not break embedded JSON parsing or \\u0020 Bearer redaction");
+        }
+
+        check(!SquadReportClient.ScrubCredentials("password=abc'Canary42").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("password=abc'Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.com/cb?ids[]=Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("url=https://example.com/cb?ids[]=Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("https://example.com/cb?token[]=Canary42").Contains("Canary42"),
+              "redacts unquoted passwords containing apostrophes and URL query strings containing bracketed parameters");
+
         check(!SquadReportClient.ScrubCredentials("Authorization: ApiKey Canary42").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("Authorization: ApiKey Canary42", 240).Contains("Canary42"),
               "redacts Authorization header with custom ApiKey scheme");
