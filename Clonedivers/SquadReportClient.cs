@@ -222,7 +222,7 @@ public sealed class SquadReportClient
     static readonly string[] SecretKeySuffixes =
     [
         "steamLoginSecure", "sessionid", "token", "ticket", "password", "secret",
-        "apikey", "api_key", "api-key", "authorization"
+        "apikey", "api_key", "api-key", "authorization", "invitation"
     ];
 
     const string DoubleQuoted = @"""[^""\\]*(?:\\(?:[\s\S]|$)[^""\\]*)*(?:""|$)";
@@ -236,7 +236,7 @@ public sealed class SquadReportClient
 
     static readonly string DigestParamPattern = $"""[A-Za-z0-9_.*-]+\s*=\s*(?:{QuotedAtom}|[^,\r\n\s;"\\]+)""";
     static readonly Regex DigestSchemeRegex = new(
-        $"""(?i)\bDigest\s+(?=[A-Za-z0-9_.*-]+\s*=){DigestParamPattern}(?:\s*,\s*{DigestParamPattern})*""",
+        $"""(?i)\bDigest\s+{DigestParamPattern}(?:\s*,\s*{DigestParamPattern})*""",
         RegexOptions.Compiled,
         RegexTimeout);
 
@@ -827,6 +827,11 @@ public sealed class SquadReportClient
         return false;
     }
 
+    static bool IsClosingUrlSingleQuote(string text, int index) =>
+        index + 1 >= text.Length ||
+        char.IsWhiteSpace(text[index + 1]) ||
+        text[index + 1] is ',' or ';' or ')' or ']' or '}' or ':' or '"' or '<' or '>' or '|' or '`' or '^';
+
     static int ScanPastUrlToken(string text, int urlStart, int schemeLen, bool stopAtSingleQuote)
     {
         int minEnd = urlStart + schemeLen;
@@ -839,7 +844,7 @@ public sealed class SquadReportClient
         {
             char c = text[end];
             if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '<' or '>' or '|' or '`' or '^' ||
-                (stopAtSingleQuote && c == '\''))
+                (stopAtSingleQuote && c == '\'' && IsClosingUrlSingleQuote(text, end)))
             {
                 break;
             }
@@ -873,7 +878,7 @@ public sealed class SquadReportClient
             else if (c == '[')
             {
                 bool ipv6Host = inAuthority && (end == minEnd || text[end - 1] == '@');
-                bool paramSubscript = !inAuthority && end > minEnd && (char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']');
+                bool paramSubscript = !inAuthority && end > minEnd && (char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']' or '=');
                 if (!ipv6Host && !paramSubscript) break;
                 openBrackets++;
             }
@@ -1113,7 +1118,7 @@ public sealed class SquadReportClient
             {
                 char c = text[j];
                 if (char.IsWhiteSpace(c) || c is '/' or '?' or '#' or '"' or '\\' or '{' or '}' or '<' or '>' or '|' or '`' or '^' ||
-                    (singleQuotedUrl && c == '\''))
+                    (singleQuotedUrl && c == '\'' && IsClosingUrlSingleQuote(text, j)))
                 {
                     break;
                 }

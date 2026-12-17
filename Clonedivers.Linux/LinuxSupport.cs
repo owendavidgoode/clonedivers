@@ -12,18 +12,22 @@ public static class LinuxSupport
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     const RegexOptions FastRegex = RegexOptions.Compiled | RegexOptions.NonBacktracking;
     static readonly Regex SensitiveLineRegex = new(
-        @"^[^\r\n]*(?:authorization|bearer[ \t]|password|access[_-]?token|refresh[_-]?token|api[_-]?key|invitation)[^\r\n]*$",
-        RegexOptions.IgnoreCase | RegexOptions.Multiline | FastRegex);
+        @"[^\r\n]*(?:authorization|bearer[ \t]|password|access[_-]?token|refresh[_-]?token|api[_-]?key|invitation)[^\r\n]*",
+        RegexOptions.IgnoreCase | FastRegex);
     static readonly Regex SteamId17Regex = new(@"\b[0-9]{17}\b", FastRegex);
     static readonly Regex HomeUserRegex = new(@"/home/[^/\s""']+", FastRegex);
     static readonly Regex EmailRegex = new(@"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", RegexOptions.IgnoreCase | FastRegex);
     static readonly Regex ControlCharRegex = new(@"[\p{C}-[\r\n\t]]", FastRegex);
 
-    public static string Redact(string value, string? home = null)
+    public static string Redact(string value, string? home = null) =>
+        RedactCore(value, home, omitSensitiveLines: true);
+
+    static string RedactCore(string value, string? home, bool omitSensitiveLines)
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(home)) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
-        value = SensitiveLineRegex.Replace(value, "[sensitive line omitted]");
+        if (omitSensitiveLines)
+            value = SensitiveLineRegex.Replace(value, "[sensitive line omitted]");
         value = SquadReportClient.RedactUrlQueries(value, keepOriginAndPath: true);
         value = SquadReportClient.ScrubCredentials(value);
         value = SteamId17Regex.Replace(value, "[Steam ID]");
@@ -131,8 +135,9 @@ public static class LinuxSupport
                 jw.WriteStartObject();
                 foreach (var prop in el.EnumerateObject())
                 {
-                    jw.WritePropertyName(Redact(prop.Name, home));
-                    if (SquadReportClient.IsSecretKeyName(prop.Name) && prop.Value.ValueKind != JsonValueKind.Null)
+                    bool secretProp = SquadReportClient.IsSecretKeyName(prop.Name);
+                    jw.WritePropertyName(RedactCore(prop.Name, home, omitSensitiveLines: !secretProp));
+                    if (secretProp && prop.Value.ValueKind != JsonValueKind.Null)
                         jw.WriteStringValue("[redacted-credential]");
                     else
                         WriteRedactedElement(jw, prop.Value, home);
@@ -181,7 +186,10 @@ public static class LinuxSupport
                 if (name.EndsWith(".json", StringComparison.Ordinal))
                 {
                     try { writer.Write(RedactJsonDocument(content, home)); }
-                    catch (JsonException) { writer.Write("{\"Unavailable\":\"Source metadata was invalid or exceeded the excerpt limit.\"}"); }
+                    catch (Exception ex) when (ex is JsonException or InvalidOperationException or DecoderFallbackException or EncoderFallbackException)
+                    {
+                        writer.Write("{\"Unavailable\":\"Source metadata was invalid or exceeded the excerpt limit.\"}");
+                    }
                 }
                 else writer.Write(Redact(content, home));
             }

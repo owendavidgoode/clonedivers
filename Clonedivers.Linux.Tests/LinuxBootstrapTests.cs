@@ -11,7 +11,7 @@ internal static class LinuxBootstrapTests
         foreach (var key in new[] { "token", "ticket", "steamLoginSecure", "sessionid", "password", "secret", "api_key", "authorization" })
             check(!LinuxSupport.Redact($"\"{key}\": \"private value\"").Contains("value"), $"redacts JSON {key}");
         check(LinuxSupport.Redact(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
-        var linuxUrlOut = LinuxSupport.Redact("Redirect https://user:Canary42@[::1]/cb?state=a)b&code=Secret99 ok");
+        var linuxUrlOut = LinuxSupport.Redact("Redirect 'https://user:O'Brien@example.org/cb?ids=[1,2]&code=Secret99' and https://user:Canary42@[::1]/cb?state=a)b&code=Secret99\r\ninvitation=CanaryInvite\r\nok=1");
         var swLinuxUrl = System.Diagnostics.Stopwatch.StartNew();
         var linuxManyUrls = LinuxSupport.Redact(
             string.Concat(Enumerable.Repeat("https://example.org/path,", 4000))
@@ -19,15 +19,18 @@ internal static class LinuxBootstrapTests
             + "https://example.org/cb?code=Canary42");
         swLinuxUrl.Stop();
         check(!linuxUrlOut.Contains("Canary42") && !linuxUrlOut.Contains("Secret99") &&
-              linuxUrlOut.Contains("?[query omitted]") &&
+              !linuxUrlOut.Contains("O'Brien") && !linuxUrlOut.Contains("CanaryInvite") &&
+              linuxUrlOut.Contains("ok=1") && linuxUrlOut.Contains("?[query omitted]") &&
               !linuxManyUrls.Contains("Canary42") && swLinuxUrl.Elapsed.TotalMilliseconds < 200,
-              "LinuxSupport.Redact redacts IPv6 URL userinfo, parenthesized URL queries, and punctuation-heavy @ text in linear time");
+              "LinuxSupport.Redact redacts single-quoted apostrophe/array URLs, IPv6 userinfo, CRLF invitation lines, and punctuation-heavy @ text in linear time");
 
         var reportGameDir = Path.Combine(root, "linux-report-game");
         var reportSessionDir = Path.Combine(reportGameDir, "mods_diagnostics", "sessions", "0123456789abcdef0123456789abcdef");
         Directory.CreateDirectory(Path.Combine(reportSessionDir, "proton"));
         File.WriteAllText(Path.Combine(reportSessionDir, "selection.json"),
-            "{\"token\":\"Canary42\",\"nested\":{\"api_key\":12345},\"steamId\":76561198012345678,\"email\":\"alice@example.org\",\"ok\":true}");
+            "{\"token\":\"Canary42\",\"invitation\":\"CanaryInvite\",\"nested\":{\"api_key\":12345},\"steamId\":76561198012345678,\"email\":\"alice@example.org\",\"ok\":true}");
+        File.WriteAllText(Path.Combine(reportSessionDir, "selection-at-launch.json"),
+            "{\"bad\":\"\\uD800\",\"token\":\"CanarySurrogate\"}");
         File.WriteAllText(Path.Combine(reportSessionDir, "proton", "steam-553850.log"), "ok\n");
         var exportedZip = LinuxSupport.SaveReport(
             reportGameDir,
@@ -37,15 +40,22 @@ internal static class LinuxBootstrapTests
             home: Path.Combine(root, "linux-home"));
         using (var za = ZipFile.OpenRead(exportedZip))
         using (var sr = new StreamReader(za.GetEntry("session/selection.json")!.Open()))
+        using (var srBad = new StreamReader(za.GetEntry("session/selection-at-launch.json")!.Open()))
         {
             var exportedJson = sr.ReadToEnd();
+            var exportedBadJson = srBad.ReadToEnd();
             using var parsedExport = System.Text.Json.JsonDocument.Parse(exportedJson);
+            using var parsedBad = System.Text.Json.JsonDocument.Parse(exportedBadJson);
             check(!exportedJson.Contains("Canary42") &&
+                  !exportedJson.Contains("CanaryInvite") &&
                   !exportedJson.Contains("12345") &&
                   !exportedJson.Contains("76561198012345678") &&
                   !exportedJson.Contains("alice@example.org") &&
-                  parsedExport.RootElement.GetProperty("ok").GetBoolean(),
-                  "LinuxSupport.SaveReport scrubs secret JSON properties, numeric Steam IDs, and emails in exported ZIP .json entries");
+                  parsedExport.RootElement.GetProperty("invitation").GetString() == "[redacted-credential]" &&
+                  parsedExport.RootElement.GetProperty("ok").GetBoolean() &&
+                  !exportedBadJson.Contains("CanarySurrogate") &&
+                  parsedBad.RootElement.TryGetProperty("Unavailable", out _),
+                  "LinuxSupport.SaveReport scrubs secret/invitation JSON properties, preserves secret key names, and fails closed on lone-surrogate JSON entries");
         }
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");

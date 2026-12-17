@@ -1407,6 +1407,8 @@ internal static class Milestone1CoreTests
               SquadReportClient.ScrubSensitiveText("{\"76561198012345678\":1}", 240) == "{\"<steam-id>\":1}" &&
               !SquadReportClient.ScrubSensitiveText("https://example.com/cb?name=O'Brien&code=Canary42", 240).Contains("Canary42") &&
               SquadReportClient.ScrubSensitiveText("'https://example.com/cb?code=Canary42'", 240) == "'<url-redacted>'" &&
+              SquadReportClient.ScrubSensitiveText("'https://example.org/cb?name=O'Brien&code=Canary42'", 240) == "'<url-redacted>'" &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?ids=[1,2]&code=Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("https://example.com/cb?ids[]=Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("url=https://example.com/cb?ids[]=Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("https://example.com/cb?token[]=Canary42").Contains("Canary42"),

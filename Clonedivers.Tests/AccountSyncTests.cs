@@ -375,33 +375,87 @@ internal static class AccountSyncTests
             Directory.Exists(Path.Combine(logs, timedOutAtQuota)) &&
             !Directory.Exists(oldestBeforeTimeout.FullName),
             "full-quota timed-out capture retains timeout evidence and evicts the oldest surviving log");
-        var liveStage = Create(10);
-        var deferredProxyAlive = true;
-        var deferredCleanupTask = HellForgeAccountSync.DisposeOrRetainProxy(
-            new System.Diagnostics.Process(),
-            [],
-            proxyProbe: () => Volatile.Read(ref deferredProxyAlive),
-            blockProbe: () => null,
-            onConfirmedExit: () => HellForgeAccountSync.CleanAttempts(snapshots, logs, liveStage, null, keepEvidence: true, keepStage: false));
-        HellForgeAccountSync.CleanAttempts(snapshots, logs, liveStage, null, keepEvidence: true, keepStage: deferredCleanupTask != null);
-        check(Directory.Exists(Path.Combine(snapshots, liveStage)) && Directory.Exists(Path.Combine(logs, liveStage)),
-            "live-proxy exception preserves active stage and evidence directories while proxy is still running");
-        var liveRecent = Create(0);
-        var deferredRecentAlive = true;
-        var deferredRecentTask = HellForgeAccountSync.DisposeOrRetainProxy(
-            new System.Diagnostics.Process(),
-            [],
-            proxyProbe: () => Volatile.Read(ref deferredRecentAlive),
-            blockProbe: () => null,
-            onConfirmedExit: () => HellForgeAccountSync.CleanAttempts(snapshots, logs, liveRecent, null, keepEvidence: true, keepStage: false));
-        HellForgeAccountSync.CleanAttempts(snapshots, logs, liveRecent, null, keepEvidence: true, keepStage: deferredRecentTask != null);
-        Volatile.Write(ref deferredProxyAlive, false);
-        Volatile.Write(ref deferredRecentAlive, false);
-        deferredCleanupTask!.GetAwaiter().GetResult();
-        deferredRecentTask!.GetAwaiter().GetResult();
-        check(!Directory.Exists(Path.Combine(snapshots, liveStage)) &&
-            !Directory.Exists(Path.Combine(snapshots, liveRecent)) &&
-            Directory.Exists(Path.Combine(logs, liveRecent)),
-            "confirmed background proxy exit deletes preserved snapshot staging while retaining recent failure evidence");
+        foreach (bool newerExitsFirst in new[] { false, true })
+        {
+            foreach (var existing in new DirectoryInfo(logs).GetDirectories())
+                existing.LastWriteTimeUtc = DateTime.UtcNow.AddHours(-5);
+
+            var liveVeryOld = Create(10);
+            var veryOldAlive = true;
+            var veryOldTask = HellForgeAccountSync.DisposeOrRetainProxy(
+                new System.Diagnostics.Process(),
+                [],
+                proxyProbe: () => Volatile.Read(ref veryOldAlive),
+                blockProbe: () => null,
+                onConfirmedExit: () => HellForgeAccountSync.CleanAttempts(snapshots, logs, liveVeryOld, null, keepEvidence: true, keepStage: false),
+                stageName: liveVeryOld);
+            HellForgeAccountSync.CleanAttempts(snapshots, logs, liveVeryOld, null, keepEvidence: true, keepStage: veryOldTask != null);
+
+            var liveOlder = Create(1);
+            var olderAlive = true;
+            var olderTask = HellForgeAccountSync.DisposeOrRetainProxy(
+                new System.Diagnostics.Process(),
+                [],
+                proxyProbe: () => Volatile.Read(ref olderAlive),
+                blockProbe: () => null,
+                onConfirmedExit: () => HellForgeAccountSync.CleanAttempts(snapshots, logs, liveOlder, null, keepEvidence: true, keepStage: false),
+                stageName: liveOlder);
+            HellForgeAccountSync.CleanAttempts(snapshots, logs, liveOlder, null, keepEvidence: true, keepStage: olderTask != null);
+
+            var liveNewer = Create(0);
+            var newerAlive = true;
+            var newerTask = HellForgeAccountSync.DisposeOrRetainProxy(
+                new System.Diagnostics.Process(),
+                [],
+                proxyProbe: () => Volatile.Read(ref newerAlive),
+                blockProbe: () => null,
+                onConfirmedExit: () => HellForgeAccountSync.CleanAttempts(snapshots, logs, liveNewer, null, keepEvidence: true, keepStage: false),
+                stageName: liveNewer);
+            HellForgeAccountSync.CleanAttempts(snapshots, logs, liveNewer, null, keepEvidence: true, keepStage: newerTask != null);
+
+            check(Directory.Exists(Path.Combine(snapshots, liveVeryOld)) &&
+                Directory.Exists(Path.Combine(logs, liveVeryOld)) &&
+                Directory.Exists(Path.Combine(snapshots, liveOlder)) &&
+                Directory.Exists(Path.Combine(logs, liveOlder)) &&
+                Directory.Exists(Path.Combine(snapshots, liveNewer)) &&
+                Directory.Exists(Path.Combine(logs, liveNewer)),
+                "overlapping cleanup preserves all active stage and evidence directories while proxies are live");
+
+            if (newerExitsFirst)
+            {
+                Volatile.Write(ref newerAlive, false);
+                newerTask!.GetAwaiter().GetResult();
+                check(!Directory.Exists(Path.Combine(snapshots, liveNewer)) &&
+                    Directory.Exists(Path.Combine(logs, liveNewer)) &&
+                    Directory.Exists(Path.Combine(snapshots, liveOlder)) &&
+                    Directory.Exists(Path.Combine(logs, liveOlder)),
+                    "newer proxy exit cleans its staging while older still-live proxy retains stage and evidence");
+                Volatile.Write(ref olderAlive, false);
+                olderTask!.GetAwaiter().GetResult();
+            }
+            else
+            {
+                Volatile.Write(ref olderAlive, false);
+                olderTask!.GetAwaiter().GetResult();
+                check(!Directory.Exists(Path.Combine(snapshots, liveOlder)) &&
+                    Directory.Exists(Path.Combine(logs, liveOlder)) &&
+                    Directory.Exists(Path.Combine(snapshots, liveNewer)) &&
+                    Directory.Exists(Path.Combine(logs, liveNewer)),
+                    "older proxy exit cleans its staging while newer still-live proxy retains stage and evidence");
+                Volatile.Write(ref newerAlive, false);
+                newerTask!.GetAwaiter().GetResult();
+            }
+
+            Volatile.Write(ref veryOldAlive, false);
+            veryOldTask!.GetAwaiter().GetResult();
+
+            check(!Directory.Exists(Path.Combine(snapshots, liveVeryOld)) &&
+                !Directory.Exists(Path.Combine(snapshots, liveOlder)) &&
+                !Directory.Exists(Path.Combine(snapshots, liveNewer)) &&
+                Directory.Exists(Path.Combine(logs, liveOlder)) &&
+                Directory.Exists(Path.Combine(logs, liveNewer)) &&
+                Directory.GetDirectories(logs).Length == 3,
+                "confirmed background proxy exit deletes preserved snapshot staging and retains recent evidence regardless of exit order: " + (newerExitsFirst ? "newer-first" : "older-first"));
+        }
     }
 }

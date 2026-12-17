@@ -14,6 +14,8 @@ public static class HellForgeAccountSync
 {
     static readonly string[] SnapshotFiles = ["real-inventory.json", "progression.json", "seal.json", "snapshot.json"];
     static readonly ConcurrentBag<IDisposable> UnconfirmedProxyLocks = [];
+    static readonly ConcurrentDictionary<string, int> ActiveProxyStages = new(StringComparer.Ordinal);
+    static readonly object PruneSync = new();
 
     internal sealed record Update(AccountSyncPhase Phase, string Detail);
     const int TimeoutMinutes = 5;
@@ -260,6 +262,7 @@ public static class HellForgeAccountSync
                 process,
                 handles,
                 proxy,
+                stageName: name,
                 onConfirmedExit: () => CleanAttempts(snapshots, logs, name, exitCode, keepEvidence, keepStage: false)) != null;
             CleanAttempts(snapshots, logs, name, exitCode, keepEvidence, keepStage: retained);
         }
@@ -267,13 +270,30 @@ public static class HellForgeAccountSync
 
     internal static void ReleaseUnconfirmedProxyLocksForTests()
     {
+        ActiveProxyStages.Clear();
         while (UnconfirmedProxyLocks.TryTake(out var disposable))
             disposable.Dispose();
     }
 
+    static void ReleaseActiveStage(string? stageName)
+    {
+        if (string.IsNullOrWhiteSpace(stageName)) return;
+        while (ActiveProxyStages.TryGetValue(stageName, out int count))
+        {
+            if (count <= 1)
+            {
+                if (ActiveProxyStages.TryRemove(new KeyValuePair<string, int>(stageName, count))) return;
+            }
+            else if (ActiveProxyStages.TryUpdate(stageName, count - 1, count))
+            {
+                return;
+            }
+        }
+    }
+
     internal static Task? DisposeOrRetainProxy(Process? process, IReadOnlyList<IDisposable> handles,
         string? proxyPath = null, Func<bool>? proxyProbe = null, Func<string?>? blockProbe = null,
-        Action? onConfirmedExit = null)
+        Action? onConfirmedExit = null, string? stageName = null)
     {
         if (process == null)
         {
@@ -288,8 +308,10 @@ public static class HellForgeAccountSync
         catch (Exception e) when (e is InvalidOperationException or Win32Exception) { proxyAlive = true; }
         if (proxyAlive)
         {
+            if (!string.IsNullOrWhiteSpace(stageName))
+                ActiveProxyStages.AddOrUpdate(stageName, 1, (_, c) => c + 1);
             proxyProbe ??= !string.IsNullOrWhiteSpace(proxyPath) ? () => IsProxyExecutableRunning(proxyPath) : null;
-            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe: null, blockProbe, proxyProbe, onConfirmedExit);
+            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe: null, blockProbe, proxyProbe, onConfirmedExit, stageName);
         }
         process.Dispose();
         foreach (var handle in handles) handle.Dispose();
@@ -321,7 +343,7 @@ public static class HellForgeAccountSync
 
     internal static Task RetainUntilProxyExit(Process process, int? pid, IReadOnlyList<IDisposable> handles,
         Func<int, bool>? pidProbe = null, Func<string?>? blockProbe = null, Func<bool>? proxyProbe = null,
-        Action? onConfirmedExit = null) => Task.Run(async () =>
+        Action? onConfirmedExit = null, string? stageName = null) => Task.Run(async () =>
     {
         pidProbe ??= IsPidRunning;
         blockProbe ??= HellForgeAccount.CaptureBlock;
@@ -353,6 +375,7 @@ public static class HellForgeAccountSync
             {
                 foreach (var handle in handles) handle.Dispose();
                 process.Dispose();
+                ReleaseActiveStage(stageName);
                 if (onConfirmedExit != null)
                 {
                     try { onConfirmedExit(); }
@@ -383,8 +406,11 @@ public static class HellForgeAccountSync
 
     internal static void CleanAttempts(string snapshots, string logs, string name, int? exitCode, bool keepEvidence = false, bool keepStage = false)
     {
-        Prune(snapshots, liveProxyCurrent: keepStage, retainCurrent: false);
-        Prune(logs, liveProxyCurrent: keepStage, retainCurrent: keepEvidence || exitCode is not null and not 0);
+        lock (PruneSync)
+        {
+            Prune(snapshots, liveProxyCurrent: keepStage, retainCurrent: false);
+            Prune(logs, liveProxyCurrent: keepStage, retainCurrent: keepEvidence || exitCode is not null and not 0);
+        }
 
         void Prune(string parent, bool liveProxyCurrent, bool retainCurrent)
         {
@@ -401,7 +427,11 @@ public static class HellForgeAccountSync
                 foreach (var dir in attempts)
                 {
                     bool isCurrent = dir.Name == name;
-                    if (isCurrent && liveProxyCurrent) { retained++; continue; }
+                    if ((isCurrent && liveProxyCurrent) || ActiveProxyStages.ContainsKey(dir.Name))
+                    {
+                        retained++;
+                        continue;
+                    }
                     if ((!isCurrent || retainCurrent) && dir.LastWriteTimeUtc >= cutoff && retained < 3)
                     {
                         retained++;
