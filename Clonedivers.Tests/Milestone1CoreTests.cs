@@ -2232,21 +2232,45 @@ internal static class Milestone1CoreTests
             limited.RootElement.ValueKind == JsonValueKind.Object, "Crash and length-limited diagnostic JSON remain parseable");
         check(SquadReportClient.ScrubDiagnosticText("/home/Alice [12345678901234567]", 240) ==
             "/home/<user> [\"<steam-id>\"]", "A separate JSON array after a profile path keeps its own ID policy");
+        foreach (var (path, expected) in new[]
+        {
+            (@"C:\Users\Jane [1] Doe\logs", @"C:\Users\<user>\logs"),
+            ("/home/Jane{QA Team}Doe/log", "/home/<user>/log"),
+            ("/home/Jane [QA + \U0001F680] Doe/log", "/home/<user>/log"),
+            ("/Users/Jane [QA Team] Doe/log", "/Users/<user>/log")
+        })
+        {
+            string json = JsonSerializer.Serialize(new { dir = path });
+            using var masked = JsonDocument.Parse(SquadReportClient.ScrubDiagnosticText(json, 240));
+            check(SquadReportClient.ScrubSensitiveText(path) == expected &&
+                masked.RootElement.GetProperty("dir").GetString() == expected,
+                $"Windows masks bracketed profile segments in plain and JSON paths ({path})");
+        }
 
-        string deep = dir;
-        for (int depth = 0; depth < 17; depth++) deep = JsonSerializer.Serialize(deep);
-        string capped = SquadReportClient.ScrubDiagnosticText(deep, int.MaxValue);
-        for (int depth = 0; depth < 17; depth++) capped = JsonSerializer.Deserialize<string>(capped)!;
-        check(capped == "null", "Excessive string nesting omits the encoded payload and preserves all outer wrappers");
+        string deep = JsonSerializer.Serialize(new { dir = "/home/\U0001F680[1]Alice/log", log = "info [1,2] done" });
+        for (int depth = 1; depth <= 17; depth++)
+        {
+            deep = JsonSerializer.Serialize(deep);
+            if (depth < 16) continue;
+            string decoded = SquadReportClient.ScrubDiagnosticText(deep, int.MaxValue);
+            for (int layer = 0; layer < depth; layer++) decoded = JsonSerializer.Deserialize<string>(decoded)!;
+            using var leaf = JsonDocument.Parse(decoded);
+            check(depth == 17 ? decoded == "null" :
+                leaf.RootElement.GetProperty("dir").GetString() == "/home/<user>/log" &&
+                leaf.RootElement.GetProperty("log").GetString() == "info null done",
+                $"Windows preserves path brackets and omits only excess JSON at wrapper depth {depth}");
+        }
 
-        foreach (char c in "\u200B\uFEFF\u200C\u200D\u00AD\0\t\n\v\u001C\u0085\u009F")
+        const string invisible = "\u200B\uFEFF\u200C\u200D\u00AD\0\t\n\v\u001C\u0085\u009F" +
+            "\u034F\u180B\u180E\u202E\u2065\u20DD\uFE0F\uFFF8\u115F\u3164\uFFA0\U000E0001\U000E0100\U000E0FFF";
+        foreach (var c in invisible.EnumerateRunes())
         {
             string record = JsonSerializer.Serialize(new Dictionary<string, object> { ["to" + c + "ken"] = new[] { "SampleVal" } });
             using var masked = JsonDocument.Parse(SquadReportClient.ScrubSensitiveText(record));
             check(masked.RootElement.EnumerateObject().Single().Value[0].GetString() == "[redacted-credential]" &&
                 !SquadReportClient.ScrubDiagnosticText(record, 240).Contains("SampleVal") &&
                 !SquadReportClient.ScrubCredentials(record).Contains("SampleVal"),
-                $"Decoded JSON keys ignore invisible U+{(int)c:X4} during secret classification");
+                $"Decoded JSON keys ignore invisible U+{c.Value:X4} during secret classification");
         }
     }
 

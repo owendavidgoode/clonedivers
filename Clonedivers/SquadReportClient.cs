@@ -268,13 +268,21 @@ public sealed class SquadReportClient
     static readonly Regex DiscordMentionRegex = new(@"(?i)@(?:everyone|here)\b", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex AccountFileRegex = new(@"(?i)(?:real-inventory\.json|progression\.json|seal\.json|account-snapshot)", RegexOptions.Compiled, RegexTimeout);
 
-    // Compare decoded keys without invisible characters, including whitespace
-    // controls that are normally retained as separators in log values.
+    // Ignore marks only for key comparison. They can be meaningful in log values.
     internal static bool IsSecretJsonKey(string key)
     {
         if (!key.AsSpan().ContainsAnyExceptInRange(' ', '~')) return IsSecretKeyName(key);
-        var buffer = key.ToCharArray();
-        int length = CleanControls(buffer.AsSpan(), stripWhitespaceControls: true);
+        var buffer = new char[key.Length];
+        int length = 0;
+        foreach (var rune in key.EnumerateRunes())
+        {
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or
+                UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark) continue;
+            // Default-ignorable Hangul fillers and reserved code points outside those categories.
+            if (rune.Value is 0x115F or 0x1160 or 0x3164 or 0xFFA0 or 0x2065 or
+                (>= 0xFFF0 and <= 0xFFF8) or (>= 0xE0000 and <= 0xE0FFF)) continue;
+            length += rune.EncodeToUtf16(buffer.AsSpan(length));
+        }
         return IsSecretKeyName(buffer.AsSpan(0, length));
     }
 
@@ -517,12 +525,12 @@ public sealed class SquadReportClient
     internal static string ScrubCredentials(string text, bool decodedString = false, string? supportHome = null) =>
         ScrubStructuredOrPlain(text, new(FullSensitive: false, supportHome), depth: decodedString ? 1 : 0);
 
+    // Apply the limit only to parsed JSON. A decoded path can itself contain brackets.
+    const int MaxJsonStringDepth = 16;
+
     static string ScrubStructuredOrPlain(string text, ScrubPolicy policy, int depth, List<JsonSpan>? jsonSpans = null)
     {
         if (string.IsNullOrEmpty(text)) return text;
-        // Bound recursive string decoding separately from JSON container depth.
-        // Omit excessive nesting instead of treating encoded JSON as plain text.
-        if (depth > 16 && text.AsSpan().IndexOfAny('"', '{', '[') >= 0) return "null";
 
         bool preserveLineBreaks = depth == 0 && jsonSpans == null;
         var trimmed = text.Trim();
@@ -570,6 +578,11 @@ public sealed class SquadReportClient
         {
             if (!reader.Read() || reader.TokenType != JsonTokenType.String || (int)reader.BytesConsumed != utf8.Length)
                 return false;
+            if (depth > MaxJsonStringDepth)
+            {
+                scrubbedJson = "null";
+                return true;
+            }
             decodedInner = ScrubStructuredOrPlain(CleanControls(reader.GetString()!), policy, depth + 1);
             var sb = new StringBuilder(decodedInner.Length + 8);
             AppendJsonString(sb, decodedInner);
@@ -666,6 +679,13 @@ public sealed class SquadReportClient
             {
                 consumedBytes = Math.Max(1, (int)reader.BytesConsumed);
                 return false;
+            }
+            if (depth > MaxJsonStringDepth)
+            {
+                reader.Skip();
+                consumedBytes = (int)reader.BytesConsumed;
+                scrubbed = "null";
+                return true;
             }
 
             var sb = new StringBuilder(Math.Min(utf8.Length, 256));
@@ -3087,13 +3107,12 @@ public sealed class SquadReportClient
     }
 
     // Compact in place so log polling can reuse its pooled character buffer.
-    internal static int CleanControls(Span<char> text, bool normalizeLines = false, bool stripWhitespaceControls = false)
+    internal static int CleanControls(Span<char> text, bool normalizeLines = false)
     {
         int used = 0;
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
-            if (stripWhitespaceControls && char.IsControl(c)) continue;
             if (c is '\r' or '\n' or '\t')
             {
                 if (normalizeLines && c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
@@ -3182,12 +3201,12 @@ public sealed class SquadReportClient
             char c = text[end];
             if (c is '[' or '{')
             {
+                // Allow spaces and symbols in a directory label, but never
+                // cross a path separator, quoted JSON member or nested container.
                 int close = end + 1;
-                while (close < text.Length && (char.IsLetterOrDigit(text[close]) || text[close] is '_' or '-' or '.' or ',')) close++;
+                while (close < text.Length && text[close] is not ('/' or '\\' or '"' or ':' or
+                    '[' or ']' or '{' or '}' or '\r' or '\n')) close++;
                 if (close == text.Length || text[close] != (c == '[' ? ']' : '}')) break;
-                // A separate array after a path is still a diagnostic payload.
-                if (end == start && start > 0 && text[start - 1] == ' ' &&
-                    (close + 1 == text.Length || char.IsWhiteSpace(text[close + 1]))) break;
                 end = close + 1;
                 continue;
             }
@@ -3237,9 +3256,10 @@ public sealed class SquadReportClient
                 bool drive = next == word + 1 && next + 1 < text.Length && text[next + 1] is '/' or '\\';
                 return text[next] == '=' || drive || ProfileDiagnosticLabels.Contains(text[word..next]) ? end : next;
             }
-            // Defer a possible "path failed ..." diagnostic until we know
-            // whether a child separator or quotes confirm the full segment.
-            if (proseStart < 0 && text.AsSpan(word, next - word) is "failed") proseStart = end;
+            // Defer a separate array or diagnostic until a child separator
+            // or quotes confirm the full segment (e.g. Jane [1] Doe\logs).
+            if (proseStart < 0 && (text.AsSpan(word, next - word) is "failed" ||
+                (text[word] is '[' or '{' && text[next - 1] is ']' or '}'))) proseStart = end;
             end = next;
         }
 
