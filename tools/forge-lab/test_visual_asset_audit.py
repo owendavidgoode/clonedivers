@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-from visual_asset_audit import ENTRY, archive, shader_issues
+from visual_asset_audit import ENTRY, archive, shader_issues, check_draws, check_lod_steps, shader_root
 
 
 def patch(version: int, size: int = 24) -> bytes:
@@ -50,7 +50,7 @@ class ShaderAuditTests(unittest.TestCase):
 
 class WeaponTests(unittest.TestCase):
     @staticmethod
-    def weapon(offset, value):
+    def weapon(offset, value, active=True):
         data = bytearray(416)
         struct.pack_into('<II', data, 48, 336, 112)
         struct.pack_into('<I', data, 112, 1)
@@ -58,6 +58,7 @@ class WeaponTests(unittest.TestCase):
         struct.pack_into('<16f', data, 192, 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)
         struct.pack_into('<I', data, 100, 264)
         struct.pack_into('<II', data, 264, 1, 8)
+        struct.pack_into('<I', data, 272+36, int(active))
         struct.pack_into('<II', data, 336, 1, 8)
         struct.pack_into('<III', data, 356, 1, 0, 24)
         for at in (280, 368):
@@ -67,6 +68,48 @@ class WeaponTests(unittest.TestCase):
         header = struct.pack('<III', 0xf0000011, 1, 1).ljust(104, b'\0')
         row = ENTRY.pack(0x968211c0033dce64, 0xe0a48d0be9a7453f, 184, 0, 0, 0, 0, len(data), 0, 0, 0, 0, 0)
         return archive(header+row+data)['968211c0033dce64']['errors']
+
+    def test_helper_scale_only_ignored_when_inactive(self):
+        self.assertEqual(self.weapon(176, 1e-12, False), [])
+        self.assertIn('scale', self.weapon(176, 1e-12)[0])
+
+    def test_unordered_transitions(self):
+        blob = bytearray(200)
+        struct.pack_into('<I', blob, 48, 100)
+        struct.pack_into('<II', blob, 100, 1, 8)
+        struct.pack_into('<4I', blob, 120, 0, 2, 28, 40)
+        struct.pack_into('<ffIffI', blob, 136, 1, .5, 0, .5, 0, 0)
+        check_lod_steps(blob, [])
+        struct.pack_into('<f', blob, 148, .75)
+        with self.assertRaisesRegex(ValueError, 'unordered'):
+            check_lod_steps(blob, [])
+
+    def test_draw_index_and_binding(self):
+        b = bytearray(1000)
+        struct.pack_into('<3I', b, 92, 128, 0, 600)
+        struct.pack_into('<II', b, 128, 1, 8)
+        struct.pack_into('<II', b, 600, 1, 8)
+        struct.pack_into('<II', b, 136+352, 3, 12)
+        struct.pack_into('<II', b, 136+392, 3, 0)
+        struct.pack_into('<4I', b, 136+416, 0, 36, 36, 6)
+        struct.pack_into('<I', b, 608+36, 1)
+        struct.pack_into('<II', b, 608+104, 1, 128)
+        struct.pack_into('<III', b, 608+120, 1, 132, 7)
+        struct.pack_into('<6I', b, 608+132, 0, 0, 3, 0, 3, 0)
+        struct.pack_into('<I', b, 112, 800)
+        struct.pack_into('<IIQ', b, 800, 1, 7, 123)
+        self.assertEqual(check_draws(b, bytes(36)+struct.pack('<3H', 0, 1, 2)), {123})
+        with self.assertRaisesRegex(ValueError, 'index outside'):
+            check_draws(b, bytes(36)+struct.pack('<3H', 0, 1, 3))
+
+    def test_recursive_shader_parent(self):
+        ref = lambda parent: (bytes(24)+struct.pack('<Q', parent), b'')
+        materials = {1: ref(2), 2: ref(3), 3: (struct.pack('<6I', 0x120,0,0,0,1,0), b'x')}
+        self.assertEqual(shader_root(1, materials.get), 3)
+        for bad in (None, ref(1), (struct.pack('<6I', 0x11f,0,0,0,1,0), b'x')):
+            materials[3] = bad
+            with self.assertRaises(ValueError):
+                shader_root(1, materials.get)
 
     def test_small_flat_part(self):
         self.assertEqual(self.weapon(400, 1), [])

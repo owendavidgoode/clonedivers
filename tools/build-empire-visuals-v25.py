@@ -38,16 +38,57 @@ def scale(image: Image.Image, dims: tuple, normal: bool) -> Image.Image:
     # would erase RGB under transparent pixels.
     channels = [ch.resize(dims,Image.Resampling.LANCZOS) for ch in image.split()]
     if normal:
-        xy = np.stack([np.asarray(ch,dtype=np.float32) for ch in channels[:2]],axis=2)-127.5
-        xy /= np.maximum(1,np.linalg.norm(xy,axis=2,keepdims=True)/127.5)
-        for k in (0,1):
-            channels[k] = Image.fromarray(np.rint(xy[:,:,k]+127.5).astype("uint8"))
+        # Reconstruct positive Z before filtering. XY alone biases sloped surfaces.
+        xy = np.asarray(image, dtype=np.float32)[:, :, :2] / 127.5 - 1
+        z = np.sqrt(np.maximum(0, 1 - (xy * xy).sum(axis=2)))
+        xyz = np.stack([np.asarray(Image.fromarray(c).resize(dims, Image.Resampling.LANCZOS))
+                        for c in (xy[:, :, 0], xy[:, :, 1], z)], axis=2)
+        xyz[:, :, 2] = np.maximum(0, xyz[:, :, 2])
+        xyz /= np.maximum(np.linalg.norm(xyz, axis=2, keepdims=True), 1e-8)
+        for k in (0, 1):
+            channels[k] = Image.fromarray(np.rint((xyz[:, :, k]+1)*127.5).astype("uint8"))
     return Image.merge("RGBA",channels)
 
 
-def improve(parts: tuple, number: int, slots: set, proc: subprocess.Popen) -> tuple:
+def encode_chain(raw, image, target, proc):
+    w, h = image.size
+    count = max(w, h).bit_length()
+    output = bytearray()
+    for level in range(count):
+        if level:
+            image = scale(image, (max(1, image.width//2), max(1, image.height//2)), target == 83)
+        output.extend(image.tobytes() if target == 28 else encode(proc, image, target))
+    return V.resident(raw, w, h, count, target, bytes(output))
+
+
+def exact_cap(parts, limit, proc):
+    raw, stream, gpu = parts
+    w, h, _, fmt, layers = V.dimensions(raw)
+    if not limit or max(w, h) <= limit:
+        return V.cap(parts, limit)
+    chain = V.levels(raw)
+    if any(max(x, y) == limit for x, y, _ in chain):
+        return V.cap(parts, limit)
+    V.require(layers == 1 and fmt in (28, 71, 77, 83, 98), ("unsupported resample", fmt, layers))
+    # Filter the nearest larger source level, avoiding a full 8K decode.
+    j = max(i for i, (x, y, _) in enumerate(chain) if max(x, y) > limit)
+    x, y, size = chain[j]
+    pos = sum(n for _, _, n in chain[:j])
+    image = decode((stream or gpu)[pos:pos+size], x, y, fmt)
+    dims = tuple(max(1, round(d * limit / max(w, h))) for d in (w, h))
+    target = 98 if fmt in (71, 77) else fmt
+    return encode_chain(raw, scale(image, dims, fmt == 83), target, proc)
+
+
+def improve(parts: tuple, number: int, slots: set, proc: subprocess.Popen, *, armor_bc7=False) -> tuple:
     raw,stream,gpu = parts
     w,h,n,fmt,layers = V.dimensions(raw)
+    if (armor_bc7 and number == 1039 and layers == 1 and
+            (fmt, slots) in ((71, {V.DIFFUSE}), (77, {V.MASK}))):
+        image = decode(stream or gpu, w, h, fmt)
+        if any(lo != hi for lo, hi in image.getextrema()):
+            return encode_chain(raw, image, 98, proc), "armor_bc7"
+        return V.cap(parts, None), "resident"
     missing = n == 1 and min(w,h) >= 512
     surface = number < 1039 and len(slots)==1 and slots <= V.SURFACE and layers==1
     enlarge = surface and 256 <= min(w,h) and max(w,h) <= 1024
@@ -84,15 +125,21 @@ def improve(parts: tuple, number: int, slots: set, proc: subprocess.Popen) -> tu
     return V.resident(raw,width,height,count,target,bytes(output)), action
 
 
-def build(resume: bool) -> None:
+def build(resume: bool, stage: Path, armor_bc7: bool) -> None:
     paths = V.sources()
     resources = {key:r for p in paths.values() for key,r in V.archive(p).items()}
     uses = V.slots(resources)
-    stage = V.STAGE
+    stage.mkdir(parents=True, exist_ok=resume)
+    settings = stage/'build-settings.json'
+    config = dict(armorBC7=armor_bc7, exactCaps=True)
+    if resume:
+        V.require(P.read(settings) == config, 'incompatible resume settings')
+    else:
+        V.save(settings, config)
     for tier in V.TIERS:
         (stage/tier).mkdir(exist_ok=True)
     actions = {}
-    with subprocess.Popen([stage/"bc/bin/EmpireBC/release/EmpireBC.exe"],
+    with subprocess.Popen([V.STAGE/"bc/bin/EmpireBC/release/EmpireBC.exe"],
                           stdin=subprocess.PIPE,stdout=subprocess.PIPE) as codec:
         try:
             for name,path in paths.items():
@@ -112,7 +159,7 @@ def build(resume: bool) -> None:
                         continue
                     before = r.parts()
                     V.check(before)
-                    after,action = improve(before,number,uses.get(tid,set()),codec)
+                    after,action = improve(before,number,uses.get(tid,set()),codec,armor_bc7=armor_bc7)
                     V.check(after)
                     records[f"{tid:016x}"] = action
                     upgraded[tid,kind] = P.Generated(after)
@@ -123,7 +170,7 @@ def build(resume: bool) -> None:
                         for suffix in P.SUFFIXES:
                             shutil.copyfile(str(original)+suffix,str(dest)+suffix)
                     else:
-                        rows = src | {k:P.Generated(V.cap(r.parts(),limit)) for k,r in upgraded.items()}
+                        rows = src | {k:P.Generated(exact_cap(r.parts(),limit,codec)) for k,r in upgraded.items()}
                         P.write_archive(dest,head,rows,stream_alignment=64)
                 V.save(receipt,records)
                 actions.update(records)
@@ -139,4 +186,7 @@ def build(resume: bool) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resume",action="store_true",help="Reuse complete triplets from this interrupted build")
-    build(parser.parse_args().resume)
+    parser.add_argument("--out", type=Path, required=True, help="Fresh output directory")
+    parser.add_argument("--armor-bc7", action="store_true", help="Trial nonconstant 1039 diffuse and mask conversion")
+    args = parser.parse_args()
+    build(args.resume, args.out, args.armor_bc7)

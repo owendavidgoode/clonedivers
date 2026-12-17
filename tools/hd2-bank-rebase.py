@@ -99,6 +99,14 @@ def is_valid_wwise_pcm_fmt(fmt_tag: int, fmt_data: bytes) -> bool:
     return False
 
 
+def donor_identity(wem: bytes) -> tuple[bytes, str]:
+    """Ignore RIFF padding and ancillary chunks when counting distinct donors."""
+    _, fmt, samples = inspect_wem_riff(wem)
+    if not samples:
+        raise ValueError("Empty donor recording")
+    return fmt, sha256_hex(samples)
+
+
 def wem_plugin_for_payload(wem: bytes) -> int:
     """Determine Wwise PluginID (0x40001 Vorbis or 0x10001 PCM) from RIFF WAVE header."""
     fmt_tag, fmt_data, _ = inspect_wem_riff(wem)
@@ -373,7 +381,7 @@ def parse_hirc_v154(hirc: bytes) -> dict[str, Any]:
             if pos + 4 * n_act <= len(payload):
                 events[oid] = [struct.unpack_from("<I", payload, pos + 4 * i)[0] for i in range(n_act)]
             else:
-                events[oid] = []
+                raise ValueError(f'Truncated event action list {oid}')
         at = end
 
     if at != len(hirc):
@@ -686,8 +694,10 @@ def rebase_bank(
             if donor_custom_sources:
                 break
         if donor_custom_sources:
-            for idx, cid in enumerate(cur_children):
-                mid, w_plg, w = donor_custom_sources[idx % len(donor_custom_sources)]
+            distinct = {donor_identity(w) for _, _, w in donor_custom_sources}
+            if len(distinct) != len(donor_custom_sources) or len(distinct) < len(cur_children):
+                raise ValueError(f"Duplicate or insufficient audible donors for container {rid}")
+            for cid, (mid, w_plg, w) in zip(cur_children, donor_custom_sources):
                 merged[mid] = w
                 desired_sounds[cid].update(plugin=w_plg, stype=0, src_id=mid, cache_id=mid, mem_size=len(w))
                 remapped_oids.add(cid)
@@ -747,8 +757,11 @@ def rebase_bank(
                 if sound_class[c] == "SILENT_MUTE" and desired_sounds[c]["stype"] == 0
             ]
             if cust_children and mute_children:
-                for idx, m_oid in enumerate(mute_children):
-                    donor_c = desired_sounds[cust_children[idx % len(cust_children)]]
+                donors = [desired_sounds[c] for c in cust_children]
+                unique = {donor_identity(merged[_emb_key_for(s, merged)]): s for s in donors}
+                if len(unique) < len(mute_children):
+                    raise ValueError(f"Insufficient distinct sibling donors for container {rid}")
+                for m_oid, donor_c in zip(mute_children, unique.values()):
                     desired_sounds[m_oid].update(
                         plugin=donor_c["plugin"],
                         stype=0,

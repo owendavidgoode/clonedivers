@@ -344,6 +344,21 @@ def resolve_blob_index(needed: dict[str, int], blob_roots: list[Path]) -> dict[s
     return resolved
 
 
+def unresolved_plays(graph, event):
+    """Keep opaque Play branches visible even alongside resolved siblings."""
+    unresolved = {}
+    for action in graph["events"].get(event, ()):
+        target = graph["play_actions"].get(action)
+        if target is None and action in graph["kinds"]:
+            continue
+        if target is None or not B.subtree_media_sounds(target, graph["children_of"], graph["sounds_by_oid"]):
+            unresolved[action] = tuple(
+                (key, graph["kinds"].get(key), graph["payloads"].get(key))
+                for key in (event, action, target)
+            )
+    return unresolved
+
+
 def audit_audio_stack(
     label: str,
     patch_triplets: list[tuple[str, Path, Path | None, int, int | None]],
@@ -360,6 +375,8 @@ def audit_audio_stack(
     dead_events: list[dict[str, Any]] = []
     partial_muted_van_events: list[dict[str, Any]] = []
     muted_branches: list[dict[str, Any]] = []
+    unresolved_errors = []
+    native_opaque = []
     silent_vo_events: list[dict[str, Any]] = []
     std_vo_issues: list[dict[str, Any]] = []
 
@@ -582,7 +599,11 @@ def audit_audio_stack(
                     route.update(externalBanks=sorted(f"{k:016x}" for k in owners), sha256=sha256_bytes(w))
                     original = any(same_embedded_recording(w, candidate)
                                    for candidate in baseline.external_media[src_id].values())
-                    if B.is_silent_wem(w, peaks):
+                    placeholder = vo_bank and not original and any(
+                        voice_placeholder(w, peaks[sha256_bytes(w)], candidate)
+                        for candidate in baseline.external_media[src_id].values()
+                    )
+                    if B.is_silent_wem(w, peaks) or placeholder:
                         sound_state[oid] = "STOCK_SILENT" if original else "SILENT_MUTE"
                     else:
                         sound_state[oid] = "VAN_AUD" if original else "CUST_AUD"
@@ -680,6 +701,14 @@ def audit_audio_stack(
             lvs = B.event_media_sounds(ev_id, ng["events"], ng["play_actions"], ng["children_of"], ng["sounds_by_oid"])
 
             event_rows[ev_id] = lvs
+            opaque = unresolved_plays(ng, ev_id)
+            previous = unresolved_plays(sg, ev_id)
+            if opaque or previous:
+                record = dict(bank=bname, event=f"{ev_id:08x}", actions=sorted(opaque.keys() | previous.keys()))
+                if opaque != previous:
+                    unresolved_errors.append(record)
+                else:
+                    native_opaque.append(record)
             # Determine whether stock 25480438 event had >= 1 audible leaf
             if ev_id in sg["events"]:
                 c_lvs = B.event_media_sounds(ev_id, sg["events"], sg["play_actions"], sg["children_of"], sg["sounds_by_oid"])
@@ -693,7 +722,7 @@ def audit_audio_stack(
                     if cek not in sm or not B.is_silent_wem(sm[cek], peaks):
                         stk_audible = True
                         break
-                if not stk_audible:
+                if not stk_audible and not any(sound_state.get(x) == "SILENT_MUTE" for x in lvs):
                     continue
             elif not lvs:
                 continue
@@ -729,12 +758,14 @@ def audit_audio_stack(
         or dead_events
         or partial_muted_van_events
         or muted_branches
+        or unresolved_errors
         or silent_vo_events
         or std_vo_issues
     )
     return {
         "label": label,
         "routing": routing.report(route_dir),
+        "nativeOpaquePlays": native_opaque,
         "nativeStreamsDecoded": len(fallback),
         "crossBankMediaDecoded": len(externals),
         "nativePlayAliases": [row["id"] for row in differences if row["nativePlayAlias"]],
@@ -748,6 +779,7 @@ def audit_audio_stack(
             "dsarErrors": len(dsar_errors),
             "streamWrapperErrors": len(stream_wrapper_errors),
             "codecOrSizeErrors": len(codec_or_size_errors),
+            "unresolvedPlays": len(unresolved_errors),
             "deadEvents": len(dead_events),
             "partialMutedVanEvents": len(partial_muted_van_events),
             "mutedBranches": len(muted_branches),
@@ -759,6 +791,7 @@ def audit_audio_stack(
             "dsarErrors": dsar_errors[:10],
             "streamWrapperErrors": stream_wrapper_errors[:10],
             "codecOrSizeErrors": codec_or_size_errors[:10],
+            "unresolvedPlays": unresolved_errors[:10],
             "deadEvents": dead_events[:10],
             "partialMutedVanEvents": partial_muted_van_events[:10],
             "mutedBranches": muted_branches[:10],

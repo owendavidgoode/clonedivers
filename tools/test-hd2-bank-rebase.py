@@ -162,6 +162,20 @@ class AudibilityGateTests(unittest.TestCase):
 
 
 class BankRebaseTests(unittest.TestCase):
+    def test_regenerated_children_cannot_cycle_or_duplicate_donors(self):
+        def group(ids, samples):
+            nodes = [make_container_node(5, 50, child_ids=ids)]
+            media = {}
+            for oid, sample in zip(ids, samples, strict=True):
+                nodes.append(make_sound_node(oid, oid+100, len(sample), plugin=B.PLUGIN_PCM, parent_id=50))
+                media[oid+100] = sample
+            return build_graph_bank(nodes, media)
+        good = wem(True)
+        native = group([1, 2], [good, good])
+        for other in (good, good + bytes(8), silent_wem(True)):
+            with self.assertRaisesRegex(ValueError, "insufficient audible donors"):
+                B.rebase_bank(A, group([3, 4], [good, other]), native)
+
     def test_long_mute_is_not_assumed_audible(self):
         mute = silent_wem(pcm=True, nbytes=64000)
         loud = wem(pcm=True, payload=bytes(63998) + b'\xff\x7f')

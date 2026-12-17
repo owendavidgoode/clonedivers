@@ -155,6 +155,27 @@ class RoutingCases(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+    def test_new_silent_leaf_cannot_hide_under_empty_native_event(self):
+        stock = T.build_graph_bank([T.make_event_node(19, [])], {})
+        silent = T.AudibilityGateTests.voice(T.silent_wem(pcm=True))
+        result = T.AudibilityGateTests().audit(stock, silent)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["counts"]["silentVoEvents"], 1)
+
+    def test_opaque_music_play_requires_native_identity(self):
+        def music(target, event=True):
+            nodes = [T.make_container_node(12, target), T.make_play_action_node(4, target)]
+            return T.build_graph_bank(nodes + ([T.make_event_node(5, [4])] if event else []), {})
+        audit = T.AudibilityGateTests().audit
+        native = music(6)
+        same = audit(native, native)
+        self.assertTrue(same["passed"])
+        self.assertEqual(len(same["nativeOpaquePlays"]), 1)
+        for altered in (music(7), music(6, False)):
+            result = audit(native, altered)
+            self.assertFalse(result["passed"])
+            self.assertEqual(result["counts"]["unresolvedPlays"], 1)
+
     def test_residual_vorbis_click_does_not_count_as_dialogue(self):
         def vorbis(frames, rate=44100):
             raw = bytearray(96)
