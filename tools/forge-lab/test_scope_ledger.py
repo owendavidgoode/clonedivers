@@ -30,6 +30,8 @@ class Scope(unittest.TestCase):
             self.assertIn("Clonedivers.Tests/NoSessionTests.cs", report_tests)
         _, fmt_tests = scope.describe("Clonedivers/DiscordReportFormatter.cs")
         self.assertIn("Clonedivers.Tests/UltrakillPerfTests.cs", fmt_tests)
+        _, exit_tests = scope.describe("Clonedivers/ForgeExitEvidence.cs")
+        self.assertIn("Clonedivers.Tests/Milestone1CoreTests.cs", exit_tests)
         _, client_tests = scope.describe("Clonedivers/HellForgeClient.cs")
         self.assertIn("Clonedivers.Tests/AppearanceCatalogTests.cs", client_tests)
         _, pack_tests = scope.describe("Clonedivers/HellForgePack.cs")

@@ -406,6 +406,8 @@ CLIENT_EXTRA_TESTS = {
                                               "Clonedivers.Tests/Tests.cs",
                                               "Clonedivers.Tests/UltrakillPerfTests.cs",
                                               "Clonedivers.Linux.Tests/LinuxForgePlayerTests.cs"],
+    "Clonedivers/ForgeExitEvidence.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
+                                         "Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs"],
     "Clonedivers/SquadReportClient.cs": ["Clonedivers.Tests/ForgeClarityTests.cs",
                                          "Clonedivers.Tests/LauncherLoopbackFixture.cs",
                                          "Clonedivers.Tests/Milestone1CoreTests.cs",

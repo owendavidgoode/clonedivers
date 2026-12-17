@@ -613,6 +613,21 @@ internal static class Milestone1CoreTests
         CollectRetry("passed on: severe fault");
         check(Recheck().Kind == CrashKind.UnexpectedCrash, "Collected fault survives rotation independently of intervention");
         File.Delete(retryFile);
+        File.WriteAllText(guard,
+            $"{start.AddSeconds(2):O} pid=21 guard_intervention=1\n" +
+            "Authorization: Bearer\n  errorCanaryRetryFold\n" +
+            "error: Authorization: Bearer\n  errorCanaryRetryInline\n" +
+            "crash: survived_retry_fold_diag\n");
+        File.SetLastWriteTimeUtc(guard, start.AddSeconds(4).UtcDateTime);
+        _ = Recheck();
+        var scrubbedRetryJson = File.ReadAllText(retryFile);
+        File.WriteAllText(guard, "");
+        check(Recheck() is { Kind: CrashKind.AssistedStop, ShouldUploadCrash: false } &&
+              !scrubbedRetryJson.Contains("CanaryRetryFold", StringComparison.Ordinal) &&
+              !scrubbedRetryJson.Contains("CanaryRetryInline", StringComparison.Ordinal) &&
+              scrubbedRetryJson.Contains("survived_retry_fold_diag", StringComparison.Ordinal),
+              "ForgeExitEvidence scrubs multiline folded credentials before line filtering while preserving retry classification and diagnostics");
+        File.Delete(retryFile);
         FinalReceipt(21, CrashTriage.HellForgeStopExitCode);
 
         var stopWithCrashRoot = WriteSession(dir, "hf-stop-crash", CrashTriage.HellForgeStopExitCode,
@@ -1520,7 +1535,11 @@ internal static class Milestone1CoreTests
         var quotedAssignLikeValues = SquadReportClient.ScrubCredentials("\"token\": abc=CanaryEqVal, \"password\": abc:CanaryColonVal");
         var unquotedAuthContainers = SquadReportClient.ScrubCredentials("Authorization: [\"CanaryAuthArr\"]\nAuthorization: {\"v\":\"CanaryAuthObj\"}\nAuthorization: Bearer [\"CanaryBearerArr\"]\nAuthorization: Hawk [\"CanaryHawkArr\"]");
         var semiUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;token=abc;code=CanarySemiSuffix", 500);
-        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix and https://example.org/cb?x=1;ids=['a']&code=CanaryQuotedBracketSuffix and https://example.org/cb?ids=[[1,2]]&code=CanaryNestedBracketSuffix and https://example.org/cb?x=1;ids=[[1,2]]&code=CanarySemiNestedBracketSuffix", 500);
+        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix and https://example.org/cb?x=1;ids=['a']&code=CanaryQuotedBracketSuffix and https://example.org/cb?ids=[\"a\"]&code=CanaryDoubleQuotedBracketSuffix and https://example.org/cb?x=1;ids=[\"a\",\"b\"]&code=CanarySemiDoubleQuotedBracketSuffix and https://example.org/cb?scope=read,urn:example&code=CanaryUrnScopeSuffix and https://example.org/cb?ids=[[1,2]]&code=CanaryNestedBracketSuffix and https://example.org/cb?x=1;ids=[[1,2]]&code=CanarySemiNestedBracketSuffix", 700);
+        var swUnclosedUrlBrackets = System.Diagnostics.Stopwatch.StartNew();
+        var manyUnclosedUrlBrackets = SquadReportClient.ScrubSensitiveText(
+            string.Concat(Enumerable.Repeat("https://e/p?x=1;ids=[", 4000)) + " https://example.org/cb?code=CanaryUrlBatchTail", 500);
+        swUnclosedUrlBrackets.Stop();
         var commaUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=abc,code=CanaryCommaSuffix", 500);
         var pathAdjUnquoted = SquadReportClient.ScrubCredentials("https://example.org/path,token=CanaryPathAdj");
         var emptyBearerStack = SquadReportClient.ScrubSensitiveText("Authorization: Bearer\r\n  at Clonedivers.Program.EmptyBearerFrame()", 500);
@@ -1567,8 +1586,13 @@ internal static class Milestone1CoreTests
               !semiBracketUrlQuerySuffix.Contains("CanarySemiBracketSuffix") &&
               !semiBracketUrlQuerySuffix.Contains("CanaryEmptyBracketSuffix") &&
               !semiBracketUrlQuerySuffix.Contains("CanaryQuotedBracketSuffix") &&
+              !semiBracketUrlQuerySuffix.Contains("CanaryDoubleQuotedBracketSuffix") &&
+              !semiBracketUrlQuerySuffix.Contains("CanarySemiDoubleQuotedBracketSuffix") &&
+              !semiBracketUrlQuerySuffix.Contains("CanaryUrnScopeSuffix") &&
               !semiBracketUrlQuerySuffix.Contains("CanaryNestedBracketSuffix") &&
               !semiBracketUrlQuerySuffix.Contains("CanarySemiNestedBracketSuffix") &&
+              !manyUnclosedUrlBrackets.Contains("CanaryUrlBatchTail") &&
+              swUnclosedUrlBrackets.Elapsed.TotalMilliseconds < 200 &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
               !pathAdjUnquoted.Contains("CanaryPathAdj") &&
               emptyBearerStack.Contains("at Clonedivers.Program.EmptyBearerFrame()") &&

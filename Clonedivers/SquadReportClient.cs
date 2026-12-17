@@ -673,7 +673,7 @@ public sealed class SquadReportClient
                 if (i > lastEnd) sb.Append(text, lastEnd, i - lastEnd);
                 sb.Append("[redacted-credential]");
                 lastEnd = valEnd;
-                i = Math.Max(i, valEnd - 1);
+                i = valEnd - 1;
             }
             else
             {
@@ -795,7 +795,7 @@ public sealed class SquadReportClient
             if (i > lastEnd) sb.Append(text, lastEnd, i - lastEnd);
             sb.Append(replacement);
             lastEnd = valEnd;
-            i = Math.Max(i, valEnd - 1);
+            i = valEnd - 1;
         }
 
         if (sb == null) return text;
@@ -983,7 +983,7 @@ public sealed class SquadReportClient
         char.IsWhiteSpace(text[index + 1]) ||
         text[index + 1] is ',' or ';' or ')' or ']' or '}' or ':' or '"' or '<' or '>' or '|' or '`' or '^';
 
-    static int ScanPastUrlToken(string text, int urlStart, int schemeLen, bool stopAtSingleQuote)
+    static int ScanPastUrlToken(string text, int urlStart, int schemeLen, bool stopAtSingleQuote, ref Dictionary<int, int>?[]? bracketMemos)
     {
         int minEnd = urlStart + schemeLen;
         int end = minEnd;
@@ -997,16 +997,19 @@ public sealed class SquadReportClient
         while (end < text.Length)
         {
             char c = text[end];
-            if (inQuery && openBrackets == 0 && end > minEnd && text[end - 1] == '=')
+            if (inQuery && ((openBrackets == 0 && end > minEnd && text[end - 1] == '=') || openBrackets > 0))
             {
                 if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
                 {
                     end = ScanPastQuotedLiteral(text, end, 1, out _);
                     continue;
                 }
-                if (c == '\'' && !(stopAtSingleQuote && IsClosingUrlSingleQuote(text, end)))
+                if (c == '\'' && !(openBrackets == 0 && stopAtSingleQuote && IsClosingUrlSingleQuote(text, end)))
                 {
-                    end = ScanPastQuotedLiteral(text, end, 1, out _, stopAtDoubleQuote: outerRawDoubleQuoted);
+                    int sqEnd = ScanPastQuotedLiteral(text, end, 1, out bool sqClosed, stopAtDoubleQuote: outerRawDoubleQuoted);
+                    if (openBrackets > 0 && stopAtSingleQuote && !sqClosed && IsClosingUrlSingleQuote(text, end))
+                        break;
+                    end = sqEnd;
                     continue;
                 }
                 if (c == '\\' && end + 1 < text.Length && text[end + 1] == '"' && !outerEscapedDoubleQuoted)
@@ -1047,7 +1050,7 @@ public sealed class SquadReportClient
                     }
                 }
             }
-            else if (!inAuthority && openBrackets == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, inQuery, outerRawDoubleQuoted, outerEscapedDoubleQuoted))
+            else if (!inAuthority && openBrackets == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, inQuery, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos))
             {
                 break;
             }
@@ -1169,43 +1172,98 @@ public sealed class SquadReportClient
         return TryReadUnquotedAssignmentSeparator(text, pos, out int sepPos) && text[sepPos] == ':';
     }
 
-    static bool IsSimpleUrlBracketValue(string text, int pos)
+    static void RecordUrlBracketFailure(ref Dictionary<int, int>? dict, List<int> openStack)
+    {
+        dict ??= new Dictionary<int, int>(openStack.Count);
+        foreach (int openPos in openStack)
+            dict[openPos] = -1;
+    }
+
+    static bool IsSimpleUrlBracketValue(string text, int pos, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos)
     {
         if (pos >= text.Length || text[pos] != '[') return false;
-        int depth = 1;
+        int bMode = outerEscapedDoubleQuoted ? 2 : (outerRawDoubleQuoted ? 1 : 0);
+        var dict = bracketMemos?[bMode];
+        if (dict != null && dict.TryGetValue(pos, out int cached))
+            return cached > 0;
+
+        var openStack = new List<int>(8) { pos };
         for (int j = pos + 1; j < text.Length; j++)
         {
             char c = text[j];
-            if (c == '[') { depth++; continue; }
+            if (c == '[')
+            {
+                if (dict != null && dict.TryGetValue(j, out int innerCached))
+                {
+                    if (innerCached < 0)
+                    {
+                        bracketMemos ??= new Dictionary<int, int>?[3];
+                        RecordUrlBracketFailure(ref bracketMemos[bMode], openStack);
+                        return false;
+                    }
+                    j = innerCached - 1;
+                    continue;
+                }
+                openStack.Add(j);
+                continue;
+            }
             if (c == ']')
             {
-                if (--depth == 0) return true;
+                int popped = openStack[^1];
+                openStack.RemoveAt(openStack.Count - 1);
+                bracketMemos ??= new Dictionary<int, int>?[3];
+                dict = bracketMemos[bMode] ??= new Dictionary<int, int>(8);
+                dict[popped] = j + 1;
+                if (openStack.Count == 0) return true;
+                continue;
+            }
+            if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
+            {
+                int qEnd = ScanPastQuotedLiteral(text, j, 1, out bool qClosed);
+                if (!qClosed) break;
+                j = qEnd - 1;
+                continue;
+            }
+            if (c == '\'')
+            {
+                int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool sqClosed, stopAtDoubleQuote: outerRawDoubleQuoted);
+                if (!sqClosed) break;
+                j = sqEnd - 1;
+                continue;
+            }
+            if (c == '\\' && j + 1 < text.Length && text[j + 1] == '"' && !outerEscapedDoubleQuoted)
+            {
+                int eqEnd = ScanPastQuotedLiteral(text, j, 2, out bool eqClosed);
+                if (!eqClosed) break;
+                j = eqEnd - 1;
                 continue;
             }
             if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '\\' or '<' or '>')
-                return false;
+                break;
         }
+        bracketMemos ??= new Dictionary<int, int>?[3];
+        RecordUrlBracketFailure(ref bracketMemos[bMode], openStack);
         return false;
     }
 
-    static bool StartsUrlAdjacentAssignment(string text, int pos, bool inQuery, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted)
+    static bool StartsUrlAdjacentAssignment(string text, int pos, bool inQuery, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos)
     {
         if (pos >= text.Length) return false;
         if (TryMatchQuotedKeyAssignment(text, pos, out _)) return true;
         if (!TryReadUnquotedAssignmentSeparator(text, pos, out int sepPos))
             return false;
-        if (text[sepPos] == ':')
-            return true;
         int valPos = sepPos + 1;
         while (valPos < text.Length && char.IsWhiteSpace(text[valPos])) valPos++;
+        if (text[sepPos] == ':' && (!inQuery || valPos > sepPos + 1))
+            return true;
         if (valPos >= text.Length) return false;
         if (text[valPos] == '{')
             return true;
         if (text[valPos] == '[')
-            return !IsSimpleUrlBracketValue(text, valPos);
+            return !IsSimpleUrlBracketValue(text, valPos, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos);
         if (!TryMatchQuoteToken(text, valPos, out int qLen, allowSingleQuote: true))
             return false;
-        bool canConsumeInQuery = inQuery && sepPos + 1 == valPos &&
+        bool canConsumeInQuery = inQuery && text[sepPos] == '=' && sepPos + 1 == valPos &&
             ((qLen == 1 && (text[valPos] == '\'' || (!outerRawDoubleQuoted && !outerEscapedDoubleQuoted))) ||
              (qLen == 2 && !outerEscapedDoubleQuoted));
         return !canConsumeInQuery;
@@ -1434,6 +1492,7 @@ public sealed class SquadReportClient
         StringBuilder? sb = null;
         int lastEnd = 0;
         var scanState = new ContainerScanState();
+        Dictionary<int, int>?[]? urlBracketMemos = null;
 
         for (int i = 0; i < text.Length; i++)
         {
@@ -1465,7 +1524,7 @@ public sealed class SquadReportClient
 
             if (text[i] is 'h' or 'H' && TryMatchHttpScheme(text, i, out int urlSchemeLen, out bool singleQuotedUrl))
             {
-                i = ScanPastUrlToken(text, i, urlSchemeLen, singleQuotedUrl) - 1;
+                i = ScanPastUrlToken(text, i, urlSchemeLen, singleQuotedUrl, ref urlBracketMemos) - 1;
                 continue;
             }
 
@@ -1558,7 +1617,7 @@ public sealed class SquadReportClient
                 sb.Append("[redacted-credential]@");
                 lastEnd = atIdx + 1;
             }
-            pos = Math.Max(authStart, j);
+            pos = j;
         }
         if (sb == null) return text;
         if (lastEnd < text.Length) sb.Append(text, lastEnd, text.Length - lastEnd);
@@ -1591,11 +1650,12 @@ public sealed class SquadReportClient
         }
     }
 
-    static string RedactUrlQueries(string text, bool keepOriginAndPath = false)
+    static string RedactUrlQueries(string text, bool keepOriginAndPath)
     {
         StringBuilder? sb = null;
         int lastEnd = 0;
         int pos = 0;
+        Dictionary<int, int>?[]? bracketMemos = null;
         while (pos < text.Length)
         {
             int idx = text.IndexOf("http", pos, StringComparison.OrdinalIgnoreCase);
@@ -1605,7 +1665,7 @@ public sealed class SquadReportClient
                 pos = idx + 4;
                 continue;
             }
-            int end = ScanPastUrlToken(text, idx, schemeLen, singleQuotedUrl);
+            int end = ScanPastUrlToken(text, idx, schemeLen, singleQuotedUrl, ref bracketMemos);
             int qMark = text.IndexOf('?', idx + schemeLen, end - (idx + schemeLen));
             int u3f = text.AsSpan(idx + schemeLen, end - (idx + schemeLen)).IndexOf("\\u003f", StringComparison.OrdinalIgnoreCase);
             if (u3f >= 0)
@@ -1615,7 +1675,7 @@ public sealed class SquadReportClient
             }
             if (qMark <= idx + schemeLen)
             {
-                pos = Math.Max(idx + schemeLen, end);
+                pos = end;
                 continue;
             }
             sb ??= new StringBuilder(text.Length);

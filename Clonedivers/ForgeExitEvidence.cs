@@ -306,8 +306,9 @@ internal static class ForgeExitEvidence
         if (!file.Exists || file.LastWriteTimeUtc < start.UtcDateTime || file.LastWriteTimeUtc > end.UtcDateTime.AddSeconds(5)) return default;
         var text = ReadTail(source);
         if (text.Length == 0) return default;
-        var lines = text.Split('\n').Where(line => line.Contains("guard_intervention=1", StringComparison.Ordinal)
-            || line.Contains("crash: ", StringComparison.OrdinalIgnoreCase) || line.Contains("error", StringComparison.OrdinalIgnoreCase))
+        var lines = SquadReportClient.ScrubMultilineLines(text.Split('\n'))
+            .Where(line => line.Contains("guard_intervention=1", StringComparison.Ordinal)
+                || line.Contains("crash: ", StringComparison.OrdinalIgnoreCase) || line.Contains("error", StringComparison.OrdinalIgnoreCase))
             .TakeLast(8).Select(CrashTriage.SanitizeLogLine).ToArray();
         var flags = guard ? GuardFlags(text, pid, start, end) : default;
         TryPersist(receipt, new { File = name, InitialError = "SharingViolation", Recovered = true,
