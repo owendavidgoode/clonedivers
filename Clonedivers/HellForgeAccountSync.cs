@@ -68,7 +68,7 @@ public static class HellForgeAccountSync
             await WaitForProxyAsync(() => process.HasExited, CleanupTimeout);
             VerifyCleanup(process.ExitCode, HellForgeAccount.CaptureBlock());
         }
-        finally { _ = DisposeOrRetainProxy(process, handles); }
+        finally { _ = DisposeOrRetainProxy(process, handles, proxy); }
     }, ct);
 
     internal static void VerifyCleanup(int exitCode, string? block)
@@ -254,13 +254,13 @@ public static class HellForgeAccountSync
         }
         finally
         {
-            bool retained = DisposeOrRetainProxy(process, handles) != null;
-            CleanAttempts(snapshots, logs, name, exitCode, keepEvidence: retained || keepEvidence, keepStage: retained);
+            bool retained = DisposeOrRetainProxy(process, handles, proxy) != null;
+            CleanAttempts(snapshots, logs, name, exitCode, keepEvidence, keepStage: retained);
         }
     }
 
     internal static Task? DisposeOrRetainProxy(Process? process, IReadOnlyList<IDisposable> handles,
-        Func<int, bool>? pidProbe = null, Func<string?>? blockProbe = null)
+        string? proxyPath = null, Func<int, bool>? pidProbe = null, Func<bool>? proxyProbe = null, Func<string?>? blockProbe = null)
     {
         if (process == null)
         {
@@ -274,7 +274,10 @@ public static class HellForgeAccountSync
         try { proxyAlive = !process.HasExited; }
         catch (Exception e) when (e is InvalidOperationException or Win32Exception) { proxyAlive = true; }
         if (proxyAlive)
-            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe, blockProbe);
+        {
+            proxyProbe ??= !string.IsNullOrWhiteSpace(proxyPath) ? () => IsProxyExecutableRunning(proxyPath) : null;
+            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe, blockProbe, proxyProbe);
+        }
         process.Dispose();
         foreach (var handle in handles) handle.Dispose();
         return null;
@@ -284,29 +287,59 @@ public static class HellForgeAccountSync
     {
         try { using var p = Process.GetProcessById(pid); return true; }
         catch (ArgumentException) { return false; }
-        catch (InvalidOperationException) { return false; }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException) { return true; }
+    }
+
+    internal static bool IsProxyExecutableRunning(string proxyPath)
+    {
+        var stem = Path.GetFileNameWithoutExtension(proxyPath);
+        if (string.IsNullOrWhiteSpace(stem)) return true;
+        try
+        {
+            var procs = Process.GetProcessesByName(stem);
+            try { return procs.Length > 0; }
+            finally { foreach (var p in procs) p.Dispose(); }
+        }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException or PlatformNotSupportedException)
+        {
+            return true;
+        }
     }
 
     internal static Task RetainUntilProxyExit(Process process, int? pid, IReadOnlyList<IDisposable> handles,
-        Func<int, bool>? pidProbe = null, Func<string?>? blockProbe = null) => Task.Run(async () =>
+        Func<int, bool>? pidProbe = null, Func<string?>? blockProbe = null, Func<bool>? proxyProbe = null) => Task.Run(async () =>
     {
         pidProbe ??= IsPidRunning;
         blockProbe ??= HellForgeAccount.CaptureBlock;
+        bool exitConfirmed = false;
         try
         {
-            bool waitedCleanly = false;
-            try { await process.WaitForExitAsync(); waitedCleanly = true; }
+            try { await process.WaitForExitAsync(); exitConfirmed = true; }
             catch (Exception e) when (e is InvalidOperationException or Win32Exception or SystemException) { }
-            if (!waitedCleanly && pid is int targetPid)
+
+            if (!exitConfirmed && pid is int targetPid)
             {
                 while (pidProbe(targetPid)) await Task.Delay(500);
+                exitConfirmed = true;
             }
-            for (int i = 0; i < 60 && blockProbe() != null; i++) await Task.Delay(250);
+            else if (!exitConfirmed && proxyProbe != null)
+            {
+                while (proxyProbe()) await Task.Delay(500);
+                exitConfirmed = true;
+            }
+
+            if (exitConfirmed)
+            {
+                for (int i = 0; i < 60 && blockProbe() != null; i++) await Task.Delay(250);
+            }
         }
         finally
         {
-            foreach (var handle in handles) handle.Dispose();
-            process.Dispose();
+            if (exitConfirmed)
+            {
+                foreach (var handle in handles) handle.Dispose();
+                process.Dispose();
+            }
         }
     });
 

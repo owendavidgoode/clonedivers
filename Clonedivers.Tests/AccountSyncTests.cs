@@ -252,16 +252,38 @@ internal static class AccountSyncTests
         check(pidPolls == 3 && !lockStream.CanRead, "RetainUntilProxyExit falls back to PID liveness polling when WaitForExitAsync throws and disposes handles only after exit");
 
         var cleanupLockStream = File.OpenRead(lockProbePath);
+        var proxyRunning = true;
         var holdCleanupBlock = true;
         var retainedCleanup = HellForgeAccountSync.DisposeOrRetainProxy(
             new System.Diagnostics.Process(),
             [cleanupLockStream],
-            pidProbe: _ => false,
+            proxyProbe: () => proxyRunning,
             blockProbe: () => holdCleanupBlock ? "hosts active" : null);
-        check(retainedCleanup != null && cleanupLockStream.CanRead, "DisposeOrRetainProxy keeps capture file locks open when cleanup/capture proxy exit cannot yet be confirmed");
         holdCleanupBlock = false;
+        Thread.Sleep(60);
+        check(retainedCleanup != null && cleanupLockStream.CanRead,
+              "DisposeOrRetainProxy keeps capture file locks open while proxyProbe reports process running even after block clears");
+        proxyRunning = false;
         retainedCleanup!.GetAwaiter().GetResult();
-        check(!cleanupLockStream.CanRead, "DisposeOrRetainProxy releases capture file locks after proxy exit and block clear");
+        check(!cleanupLockStream.CanRead,
+              "DisposeOrRetainProxy releases capture file locks only after proxy exit is confirmed and block clears");
+
+        var unconfirmedStream = File.OpenRead(lockProbePath);
+        try
+        {
+            var unconfirmedTask = HellForgeAccountSync.DisposeOrRetainProxy(
+                new System.Diagnostics.Process(),
+                [unconfirmedStream],
+                proxyProbe: null,
+                blockProbe: () => null);
+            unconfirmedTask!.GetAwaiter().GetResult();
+            check(unconfirmedStream.CanRead,
+                  "DisposeOrRetainProxy fails closed and retains capture file locks when neither WaitForExit, PID, nor proxyProbe can confirm exit");
+        }
+        finally
+        {
+            unconfirmedStream.Dispose();
+        }
 
         var nullProcStream = File.OpenRead(lockProbePath);
         check(HellForgeAccountSync.DisposeOrRetainProxy(null, [nullProcStream]) == null && !nullProcStream.CanRead,

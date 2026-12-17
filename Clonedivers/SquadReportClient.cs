@@ -2,7 +2,6 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -218,10 +217,16 @@ public sealed class SquadReportClient
     }
 
     static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
-    static readonly JsonSerializerOptions RelaxedJsonOptions = new()
+    static readonly JsonWriterOptions RelaxedWriterOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
+
+    static readonly string[] SecretKeySuffixes =
+    [
+        "steamLoginSecure", "sessionid", "token", "ticket", "password", "secret",
+        "apikey", "api_key", "api-key", "authorization"
+    ];
 
     const string SecretKeys = "steamLoginSecure|sessionid|token|ticket|password|secret|api[_-]?key|authorization";
     const string DoubleQuoted = @"""(?:\\[\s\S]|[^""\\])*(?:""|$)";
@@ -230,28 +235,19 @@ public sealed class SquadReportClient
     const string QuotedAtom = $"(?:{DoubleQuoted}|{EscapedQuoted}|{UnicodeQuoted})";
 
     static readonly Regex ControlCharsRegex = new(@"[\r\n\t\p{C}]+", RegexOptions.Compiled, RegexTimeout);
-    static readonly Regex JsonSecretKeyRegex = new(
-        $"(?:{SecretKeys})$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.RightToLeft,
-        RegexTimeout);
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
 
-    static readonly Regex EscapedJsonPropRegex = new(
-        $"""(?i)(?<kq>\\u0022|\\"|")(?<k>[A-Za-z0-9_.-]*(?:{SecretKeys}))\k<kq>\s*:\s*(?:(?<vq1>")(?:\\[\s\S]|[^"\\])*(?<ve1>"|$)|(?<vq2>\\")(?:\\\\\\\\|\\\\\\"|\\\\\\(?![\\"])|\\\\(?![\\"])|\\(?![\\"])|[^"\\])*(?<ve2>\\"|$)|(?<vq3>\\u0022)(?:\\(?!u0022)|[^\\])*(?<ve3>\\u0022|$)|(?<prim>true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b)""",
-        RegexOptions.Compiled,
-        RegexTimeout);
-
     static readonly Regex UnquotedAuthHeaderRegex = new(
-        $"""(?i)\b[A-Za-z0-9_.-]*authorization\s*[:=]\s*(?:{QuotedAtom}|(?:Bearer|Basic|Digest|Negotiate|Token)\b(?:[\s=](?="|\\"|(?i:\\u0022)){QuotedAtom}|(?![\s=](?="|\\"|(?i:\\u0022)))[^\r\n;"\\]|\\(?!(?i:u0022)|"))*)""",
+        $"""(?i)(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*authorization\s*[:=]\s*(?:{QuotedAtom}|(?:Bearer|Basic|Digest|Negotiate|Token)\b(?:[\s=](?="|\\"|(?i:\\u0022)){QuotedAtom}|(?![\s=](?="|\\"|(?i:\\u0022)))[^\r\n;"\\]|\\(?!(?i:u0022)|"))*)""",
         RegexOptions.Compiled,
         RegexTimeout);
 
     static readonly Regex UnquotedCredentialRegex = new(
-        $$"""(?i)\b[A-Za-z0-9_.-]*(?:{{SecretKeys}})\s*[:=]\s*(?:{{QuotedAtom}}|(?:Bearer|Basic|Digest|Negotiate|Token)\s+(?:{{QuotedAtom}}|[^\s"\\,;}\]]+)|[^\s"\\,;}\]]+)""",
+        $$"""(?i)(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:{{SecretKeys}})\s*[:=]\s*(?:{{QuotedAtom}}|(?:Bearer|Basic|Digest|Negotiate|Token)\s+(?:{{QuotedAtom}}|[^\s"\\,;}\]]+)|[^\s"\\,;}\]]+)""",
         RegexOptions.Compiled,
         RegexTimeout);
 
-    static readonly string DigestParamPattern = $"""[A-Za-z0-9_-]+\s*=(?:\s+{QuotedAtom}|{QuotedAtom}|[^,\r\n\s;"\\]+)""";
+    static readonly string DigestParamPattern = $"""[A-Za-z0-9_-]+\s*=\s*(?:{QuotedAtom}|[^,\r\n\s;"\\]+)""";
     static readonly Regex DigestSchemeRegex = new(
         $"""(?i)\bDigest\s+(?=[A-Za-z0-9_-]+\s*=){DigestParamPattern}(?:\s*,\s*{DigestParamPattern})*""",
         RegexOptions.Compiled,
@@ -269,6 +265,87 @@ public sealed class SquadReportClient
     static readonly Regex UrlQueryRegex = new("""https?://[^\s?"'\\]+\?(?:(?!(?:\\"|(?i:\\u0022)|["'\s]))[^\r\n])*""", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex DiscordMentionRegex = new(@"(?i)@(?:everyone|here)\b", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex AccountFileRegex = new(@"(?i)(?:real-inventory\.json|progression\.json|seal\.json|account-snapshot)", RegexOptions.Compiled, RegexTimeout);
+
+    static bool IsSecretKeyName(ReadOnlySpan<char> key)
+    {
+        foreach (var suffix in SecretKeySuffixes)
+        {
+            if (key.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    static bool TryMatchQuoteToken(string text, int index, out int tokenLen)
+    {
+        if (index < text.Length)
+        {
+            char c = text[index];
+            if (c == '"') { tokenLen = 1; return true; }
+            if (c == '\\' && index + 1 < text.Length)
+            {
+                if (text[index + 1] == '"') { tokenLen = 2; return true; }
+                if (index + 6 <= text.Length && text.AsSpan(index, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
+                {
+                    tokenLen = 6;
+                    return true;
+                }
+            }
+        }
+        tokenLen = 0;
+        return false;
+    }
+
+    static int ScanPastQuotedLiteral(string text, int quoteStart, int quoteLen, out bool closed)
+    {
+        closed = false;
+        int j = quoteStart + quoteLen;
+        if (quoteLen == 1)
+        {
+            while (j < text.Length)
+            {
+                char c = text[j];
+                if (c == '\\') { j += 2; continue; }
+                if (c == '"') { closed = true; return j + 1; }
+                j++;
+            }
+            return text.Length;
+        }
+        if (quoteLen == 2)
+        {
+            while (j < text.Length)
+            {
+                char c = text[j];
+                if (c == '"') return j;
+                if (c == '\\')
+                {
+                    int r = 1;
+                    while (j + r < text.Length && text[j + r] == '\\') r++;
+                    if (j + r < text.Length && text[j + r] == '"')
+                    {
+                        if (r % 4 == 1) { closed = true; return j + r + 1; }
+                        j += r + 1;
+                        continue;
+                    }
+                    j += r;
+                    continue;
+                }
+                j++;
+            }
+            return text.Length;
+        }
+        while (j < text.Length)
+        {
+            if (text[j] == '"') return j;
+            if (text[j] == '\\' && j + 6 <= text.Length && text.AsSpan(j, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
+            {
+                closed = true;
+                return j + 6;
+            }
+            j++;
+        }
+        return text.Length;
+    }
 
     internal static string ScrubCredentials(string text) =>
         ScrubStructuredOrPlain(text, fullSensitive: false, depth: 0, out _);
@@ -302,11 +379,20 @@ public sealed class SquadReportClient
         int attempts = 0;
         for (int i = 0; i < text.Length && attempts < 8; i++)
         {
+            if (TryMatchQuoteToken(text, i, out int qLen))
+            {
+                i = Math.Max(i, ScanPastQuotedLiteral(text, i, qLen, out _) - 1);
+                continue;
+            }
             char open = text[i];
             if (open is not ('{' or '[')) continue;
-            int closeIdx = FindBalancedJsonEnd(text, i);
-            if (closeIdx < 0) continue;
             attempts++;
+            int closeIdx = FindBalancedJsonEnd(text, i, out bool hitEof);
+            if (closeIdx < 0)
+            {
+                if (hitEof) break;
+                continue;
+            }
             var candidate = text.Substring(i, closeIdx - i + 1);
             if (TryParseAndScrubJson(candidate, fullSensitive, depth, out var scrubbedJson))
             {
@@ -326,8 +412,9 @@ public sealed class SquadReportClient
         return true;
     }
 
-    static int FindBalancedJsonEnd(string text, int start)
+    static int FindBalancedJsonEnd(string text, int start, out bool hitEof)
     {
+        hitEof = false;
         Span<char> stack = stackalloc char[16];
         int sp = 0;
         stack[sp++] = text[start] == '{' ? '}' : ']';
@@ -353,6 +440,7 @@ public sealed class SquadReportClient
                 if (sp == 0) return j;
             }
         }
+        hitEof = true;
         return -1;
     }
 
@@ -361,10 +449,80 @@ public sealed class SquadReportClient
         scrubbed = json;
         try
         {
-            var node = JsonNode.Parse(json);
-            if (node == null) return false;
-            ScrubJsonNode(node, fullSensitive, depth);
-            scrubbed = node.ToJsonString(RelaxedJsonOptions);
+            var utf8 = Encoding.UTF8.GetBytes(json);
+            var reader = new Utf8JsonReader(utf8, new JsonReaderOptions { MaxDepth = 32 });
+            if (!reader.Read() || reader.TokenType is not (JsonTokenType.StartObject or JsonTokenType.StartArray))
+                return false;
+
+            using var ms = new MemoryStream(utf8.Length);
+            using (var writer = new Utf8JsonWriter(ms, RelaxedWriterOptions))
+            {
+                do
+                {
+                    switch (reader.TokenType)
+                    {
+                        case JsonTokenType.StartObject:
+                            writer.WriteStartObject();
+                            break;
+                        case JsonTokenType.EndObject:
+                            writer.WriteEndObject();
+                            break;
+                        case JsonTokenType.StartArray:
+                            writer.WriteStartArray();
+                            break;
+                        case JsonTokenType.EndArray:
+                            writer.WriteEndArray();
+                            break;
+                        case JsonTokenType.PropertyName:
+                            var propName = reader.GetString()!;
+                            writer.WritePropertyName(propName);
+                            if (IsSecretKeyName(propName))
+                            {
+                                if (!reader.Read()) return false;
+                                if (reader.TokenType == JsonTokenType.Null)
+                                {
+                                    writer.WriteNullValue();
+                                }
+                                else
+                                {
+                                    if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray && !reader.TrySkip())
+                                        return false;
+                                    writer.WriteStringValue("[redacted-credential]");
+                                }
+                            }
+                            break;
+                        case JsonTokenType.String:
+                            writer.WriteStringValue(ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1, out _));
+                            break;
+                        case JsonTokenType.Number:
+                            var rawNum = Encoding.UTF8.GetString(reader.ValueSpan);
+                            if (fullSensitive && ExactSteamIdRegex.IsMatch(rawNum))
+                                writer.WriteStringValue("<steam-id>");
+                            else
+                                writer.WriteRawValue(rawNum, skipInputValidation: true);
+                            break;
+                        case JsonTokenType.True:
+                            writer.WriteBooleanValue(true);
+                            break;
+                        case JsonTokenType.False:
+                            writer.WriteBooleanValue(false);
+                            break;
+                        case JsonTokenType.Null:
+                            writer.WriteNullValue();
+                            break;
+                    }
+                } while (reader.Read());
+            }
+
+            if (reader.BytesConsumed != utf8.Length)
+            {
+                for (int k = (int)reader.BytesConsumed; k < utf8.Length; k++)
+                {
+                    if (utf8[k] is not ((byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n'))
+                        return false;
+                }
+            }
+            scrubbed = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
             return true;
         }
         catch (JsonException)
@@ -373,49 +531,107 @@ public sealed class SquadReportClient
         }
     }
 
-    static void ScrubJsonNode(JsonNode node, bool fullSensitive, int depth)
+    static string ScrubEscapedJsonProps(string text)
     {
-        if (node is JsonObject obj)
+        StringBuilder? sb = null;
+        int lastEnd = 0;
+        for (int i = 0; i < text.Length; i++)
         {
-            foreach (var key in obj.Select(kv => kv.Key).ToArray())
+            if (!TryMatchQuoteToken(text, i, out int qLen)) continue;
+            int keyStart = i + qLen;
+            int keyEnd = keyStart;
+            while (keyEnd < text.Length && (char.IsAsciiLetterOrDigit(text[keyEnd]) || text[keyEnd] is '_' or '-' or '.'))
+                keyEnd++;
+            if (keyEnd == keyStart || !TryMatchQuoteToken(text, keyEnd, out int closeQLen) || closeQLen != qLen)
             {
-                var child = obj[key];
-                if (child == null) continue;
-                if (JsonSecretKeyRegex.IsMatch(key))
-                {
-                    obj[key] = "[redacted-credential]";
-                }
-                else if (child is JsonValue jv)
-                {
-                    if (jv.TryGetValue<string>(out var s))
-                        obj[key] = ScrubStructuredOrPlain(s, fullSensitive, depth + 1, out _);
-                    else if (fullSensitive && ExactSteamIdRegex.IsMatch(jv.ToJsonString()))
-                        obj[key] = "<steam-id>";
-                }
-                else
-                {
-                    ScrubJsonNode(child, fullSensitive, depth + 1);
-                }
+                i = Math.Max(i, ScanPastQuotedLiteral(text, i, qLen, out _) - 1);
+                continue;
+            }
+
+            int colon = keyEnd + qLen;
+            while (colon < text.Length && char.IsWhiteSpace(text[colon])) colon++;
+            if (colon >= text.Length || text[colon] != ':')
+            {
+                i = keyEnd + qLen - 1;
+                continue;
+            }
+
+            if (!IsSecretKeyName(text.AsSpan(keyStart, keyEnd - keyStart)))
+            {
+                i = colon;
+                continue;
+            }
+
+            int valStart = colon + 1;
+            while (valStart < text.Length && char.IsWhiteSpace(text[valStart])) valStart++;
+            if (valStart >= text.Length) break;
+
+            var qStr = text.Substring(i, qLen);
+            var keyStr = text.Substring(keyStart, keyEnd - keyStart);
+            int valEnd;
+            string replacement;
+
+            if (TryMatchQuoteToken(text, valStart, out int vqLen))
+            {
+                valEnd = ScanPastQuotedLiteral(text, valStart, vqLen, out bool closed);
+                var vqOpen = text.Substring(valStart, vqLen);
+                var vqClose = closed ? text.Substring(valEnd - vqLen, vqLen) : "";
+                replacement = $"{qStr}{keyStr}{qStr}:{vqOpen}[redacted-credential]{vqClose}";
+            }
+            else if (text[valStart] is '{' or '[')
+            {
+                valEnd = ScanPastEscapedContainer(text, valStart);
+                replacement = $"{qStr}{keyStr}{qStr}:{qStr}[redacted-credential]{qStr}";
+            }
+            else if (char.IsAsciiLetterOrDigit(text[valStart]) || text[valStart] is '-' or '+')
+            {
+                valEnd = valStart + 1;
+                while (valEnd < text.Length && (char.IsAsciiLetterOrDigit(text[valEnd]) || text[valEnd] is '.' or '_' or '-' or '+'))
+                    valEnd++;
+                replacement = $"{qStr}{keyStr}{qStr}:{qStr}[redacted-credential]{qStr}";
+            }
+            else
+            {
+                i = colon;
+                continue;
+            }
+
+            sb ??= new StringBuilder(text.Length);
+            if (i > lastEnd) sb.Append(text, lastEnd, i - lastEnd);
+            sb.Append(replacement);
+            lastEnd = valEnd;
+            i = Math.Max(i, valEnd - 1);
+        }
+
+        if (sb == null) return text;
+        if (lastEnd < text.Length) sb.Append(text, lastEnd, text.Length - lastEnd);
+        return sb.ToString();
+    }
+
+    static int ScanPastEscapedContainer(string text, int start)
+    {
+        Span<char> stack = stackalloc char[32];
+        int sp = 0;
+        stack[sp++] = text[start] == '{' ? '}' : ']';
+        for (int j = start + 1; j < text.Length; j++)
+        {
+            if (TryMatchQuoteToken(text, j, out int qLen))
+            {
+                j = Math.Max(j, ScanPastQuotedLiteral(text, j, qLen, out _) - 1);
+                continue;
+            }
+            char c = text[j];
+            if (c is '{' or '[')
+            {
+                if (sp < stack.Length) stack[sp++] = c == '{' ? '}' : ']';
+            }
+            else if (c is '}' or ']')
+            {
+                if (sp > 0 && stack[sp - 1] == c && --sp == 0)
+                    return j + 1;
             }
         }
-        else if (node is JsonArray arr)
-        {
-            for (int i = 0; i < arr.Count; i++)
-            {
-                var item = arr[i];
-                if (item is JsonValue jv)
-                {
-                    if (jv.TryGetValue<string>(out var s))
-                        arr[i] = ScrubStructuredOrPlain(s, fullSensitive, depth + 1, out _);
-                    else if (fullSensitive && ExactSteamIdRegex.IsMatch(jv.ToJsonString()))
-                        arr[i] = "<steam-id>";
-                }
-                else if (item != null)
-                {
-                    ScrubJsonNode(item, fullSensitive, depth + 1);
-                }
-            }
-        }
+        return text.Length;
     }
 
     static string ScrubPlainSegment(string text, bool fullSensitive)
@@ -426,16 +642,7 @@ public sealed class SquadReportClient
 
     static string ScrubPlainCredentials(string text)
     {
-        text = EscapedJsonPropRegex.Replace(text, static m =>
-        {
-            var kq = m.Groups["kq"].Value;
-            var k = m.Groups["k"].Value;
-            if (m.Groups["prim"].Success)
-                return $"{kq}{k}{kq}:{kq}[redacted-credential]{kq}";
-            var vq = m.Groups["vq1"].Success ? m.Groups["vq1"].Value : m.Groups["vq2"].Success ? m.Groups["vq2"].Value : m.Groups["vq3"].Value;
-            var ve = m.Groups["vq1"].Success ? m.Groups["ve1"].Value : m.Groups["vq2"].Success ? m.Groups["ve2"].Value : m.Groups["ve3"].Value;
-            return $"{kq}{k}{kq}:{vq}[redacted-credential]{ve}";
-        });
+        text = ScrubEscapedJsonProps(text);
         text = UnquotedAuthHeaderRegex.Replace(text, "[redacted-credential]");
         text = UnquotedCredentialRegex.Replace(text, "[redacted-credential]");
         text = DigestSchemeRegex.Replace(text, "Digest [redacted]");

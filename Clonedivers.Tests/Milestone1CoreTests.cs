@@ -1318,6 +1318,7 @@ internal static class Milestone1CoreTests
         check(!SquadReportClient.ScrubSensitiveText(digestSample).Contains("dcd98b71") &&
               !SquadReportClient.ScrubSensitiveText(digestSample).Contains("6629fae4") &&
               !SquadReportClient.ScrubSensitiveText(digestSample["Authorization: ".Length..]).Contains("6629fae4") &&
+              !SquadReportClient.ScrubSensitiveText("Digest username=\"alice\", algorithm= MD5, response=\"Canary42\"").Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials(digestSample).Contains("6629fae4") &&
               !SquadReportClient.ScrubCredentials("Prefix " + u0022Digest).Contains("testnonce") &&
               !SquadReportClient.ScrubCredentials("Prefix " + u0022Digest).Contains("0123456789abcdef") &&
@@ -1325,7 +1326,15 @@ internal static class Milestone1CoreTests
               ValidJsonWithout(jsonDigestSample, 401, "dcd98b71", "6629fae4") &&
               ValidJsonWithout(embeddedJsonDigest, 401, "testnonce", "0123456789abcdef") &&
               ValidJsonWithout(u0022Digest, 401, "testnonce", "0123456789abcdef"),
-              "redacts multi-parameter quoted, JSON-escaped, \\u0022, and sibling-property Digest authorization while preserving code=401 and valid JSON");
+              "redacts multi-parameter quoted, whitespace-unquoted, JSON-escaped, \\u0022, and sibling-property Digest authorization while preserving code=401 and valid JSON");
+
+        check(!SquadReportClient.ScrubCredentials("password:\"abc[1]Canary42\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password:\"abc{1}Canary42\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("12345") &&
+              SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("\\\"code\\\":401") &&
+              !SquadReportClient.ScrubSensitiveText("{\\u0022token\\u0022:{\\u0022nested\\u0022:\\u0022Canary42\\u0022},\\u0022code\\u0022:401}", 1000).Contains("Canary42") &&
+              ValidJsonWithout("{\"token\":\"Canary1\",\"token\":[\"Canary2\"],\"dup\":1,\"dup\":2,\"code\":401}", 401, "Canary1", "Canary2"),
+              "redacts quoted bracketed values, escaped container values, and duplicate JSON object keys without throwing or leaking");
 
         var numericSteamAndUrlJson = System.Text.Json.JsonSerializer.Serialize(new
         {
@@ -1349,10 +1358,12 @@ internal static class Milestone1CoreTests
             check(truncatedJson.Length <= 60, "ScrubSensitiveText keeps top-level JSON parseable even when exceeding maxLength");
         }
         var redosSw = System.Diagnostics.Stopwatch.StartNew();
-        var adversarial = "token=\"" + new string('\\', 4000) + " Bearer \"" + new string('a', 4000);
+        var adversarial = "token=\"" + new string('\\', 8000) + " Bearer \"" + new string('a', 8000)
+                        + new string('{', 8000) + string.Concat(Enumerable.Repeat("a.b.", 4000))
+                        + string.Concat(Enumerable.Repeat("{\\\"x\\\":[", 2000));
         _ = SquadReportClient.ScrubSensitiveText(adversarial, 500);
         redosSw.Stop();
-        check(redosSw.ElapsedMilliseconds < 200, $"ScrubSensitiveText handles 8 KB unclosed backslash/quote input linearly ({redosSw.ElapsedMilliseconds} ms)");
+        check(redosSw.ElapsedMilliseconds < 200, $"ScrubSensitiveText handles 54 KB malformed JSON/backslash/dot input linearly ({redosSw.ElapsedMilliseconds} ms)");
         check(SquadReportClient.ScrubSensitiveText(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");
