@@ -261,15 +261,10 @@ public static class HellForgeAccountSync
         }
     }
 
-    internal static int ReleaseUnconfirmedProxyLocksForTests()
+    internal static void ReleaseUnconfirmedProxyLocksForTests()
     {
-        int released = 0;
         while (UnconfirmedProxyLocks.TryTake(out var disposable))
-        {
             disposable.Dispose();
-            released++;
-        }
-        return released;
     }
 
     internal static Task? DisposeOrRetainProxy(Process? process, IReadOnlyList<IDisposable> handles,
@@ -329,7 +324,7 @@ public static class HellForgeAccountSync
         try
         {
             try { await process.WaitForExitAsync(); exitConfirmed = true; }
-            catch (Exception e) when (e is InvalidOperationException or Win32Exception or SystemException) { }
+            catch (SystemException) { }
 
             if (!exitConfirmed && pid is int targetPid)
             {

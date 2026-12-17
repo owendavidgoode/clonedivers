@@ -237,8 +237,9 @@ public sealed class SquadReportClient
         RegexOptions.Compiled,
         RegexTimeout);
 
+    const string UnquotedTokenAtom = """(?:[^\s",;\\]|\\(?!(?i:u0022)|"))+""";
     static readonly Regex UnquotedCredentialRegex = new(
-        $$"""(?i)(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:{{SecretKeysPattern}})\s*[:=]\s*(?:{{QuotedAtom}}|(?:Bearer|Basic|Digest|Negotiate|Token)\s+(?:{{QuotedAtom}}|[^\s"\\,;]+)|[^\s"\\,;]+)""",
+        $$"""(?i)(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:{{SecretKeysPattern}})\s*[:=]\s*(?:{{QuotedAtom}}|(?:Bearer|Basic|Digest|Negotiate|Token)\s+(?:{{QuotedAtom}}|{{UnquotedTokenAtom}})|{{UnquotedTokenAtom}})""",
         RegexOptions.Compiled,
         RegexTimeout);
 
@@ -348,100 +349,17 @@ public sealed class SquadReportClient
     {
         wasTopLevelJson = false;
         if (string.IsNullOrEmpty(text)) return text;
-        if (depth < 4 && TryScrubJsonSpans(text, fullSensitive, depth, out wasTopLevelJson, out var structured))
-            return structured;
-        return ScrubPlainSegment(text, fullSensitive);
-    }
-
-    static bool TryScrubJsonSpans(string text, bool fullSensitive, int depth, out bool wasTopLevelJson, out string result)
-    {
-        wasTopLevelJson = false;
-        result = text;
-        var trimmed = text.Trim();
-        if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
+        if (depth < 4)
         {
-            if (TryParseAndScrubJson(trimmed, fullSensitive, depth, out var fullJson))
+            var trimmed = text.Trim();
+            if (((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']'))) &&
+                TryParseAndScrubJson(trimmed, fullSensitive, depth, out var fullJson))
             {
                 wasTopLevelJson = true;
-                result = fullJson;
-                return true;
+                return fullJson;
             }
         }
-
-        StringBuilder? sb = null;
-        int lastEnd = 0;
-        int attempts = 0;
-        for (int i = 0; i < text.Length && attempts < 8; i++)
-        {
-            if (TryMatchQuoteToken(text, i, out int qLen))
-            {
-                i = Math.Max(i, ScanPastQuotedLiteral(text, i, qLen, out _) - 1);
-                continue;
-            }
-            char open = text[i];
-            if (open is not ('{' or '[')) continue;
-            if (i > 0 && !char.IsWhiteSpace(text[i - 1])) continue;
-            if (IsPrecededBySecretAssignment(text, i))
-            {
-                i = Math.Max(i, ScanPastEscapedContainer(text, i) - 1);
-                continue;
-            }
-            attempts++;
-            int closeIdx = FindBalancedJsonEnd(text, i, out bool hitEof);
-            if (closeIdx < 0)
-            {
-                if (hitEof) break;
-                continue;
-            }
-            if (closeIdx + 1 < text.Length && !char.IsWhiteSpace(text[closeIdx + 1]) && text[closeIdx + 1] is not (',' or ';' or ')'))
-                continue;
-            var candidate = text.Substring(i, closeIdx - i + 1);
-            if (TryParseAndScrubJson(candidate, fullSensitive, depth, out var scrubbedJson))
-            {
-                sb ??= new StringBuilder(text.Length);
-                if (i > lastEnd)
-                    sb.Append(ScrubPlainSegment(text.Substring(lastEnd, i - lastEnd), fullSensitive));
-                sb.Append(scrubbedJson);
-                lastEnd = closeIdx + 1;
-                i = closeIdx;
-            }
-        }
-
-        if (sb == null) return false;
-        if (lastEnd < text.Length)
-            sb.Append(ScrubPlainSegment(text[lastEnd..], fullSensitive));
-        result = sb.ToString();
-        return true;
-    }
-
-    static int FindBalancedJsonEnd(string text, int start, out bool hitEof)
-    {
-        hitEof = false;
-        var stack = new List<char>(16) { text[start] == '{' ? '}' : ']' };
-        bool inString = false;
-        for (int j = start + 1; j < text.Length; j++)
-        {
-            char c = text[j];
-            if (inString)
-            {
-                if (c == '\\') j++;
-                else if (c == '"') inString = false;
-                continue;
-            }
-            if (c == '"') inString = true;
-            else if (c is '{' or '[')
-            {
-                stack.Add(c == '{' ? '}' : ']');
-            }
-            else if (c is '}' or ']')
-            {
-                if (stack.Count == 0 || stack[^1] != c) return -1;
-                stack.RemoveAt(stack.Count - 1);
-                if (stack.Count == 0) return j;
-            }
-        }
-        hitEof = true;
-        return -1;
+        return ScrubPlainSegment(text, fullSensitive);
     }
 
     static void AppendJsonString(StringBuilder sb, string value) =>
@@ -554,39 +472,12 @@ public sealed class SquadReportClient
         }
     }
 
-    static bool IsPrecededBySecretAssignment(string text, int valueStart)
-    {
-        int p = valueStart - 1;
-        while (p >= 0 && char.IsWhiteSpace(text[p])) p--;
-        if (p < 0 || text[p] is not (':' or '=')) return false;
-        p--;
-        while (p >= 0 && char.IsWhiteSpace(text[p])) p--;
-        if (p < 0) return false;
-        if (text[p] == '"')
-        {
-            p -= (p >= 1 && text[p - 1] == '\\') ? 2 : 1;
-        }
-        else if (p >= 5 && text.AsSpan(p - 5, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
-        {
-            p -= 6;
-        }
-        int keyEnd = p + 1;
-        while (p >= 0 && (char.IsAsciiLetterOrDigit(text[p]) || text[p] is '_' or '-' or '.')) p--;
-        int keyStart = p + 1;
-        return keyEnd > keyStart && IsSecretKeyName(text.AsSpan(keyStart, keyEnd - keyStart));
-    }
-
     static string ScrubPlainAssignedContainers(string text)
     {
         StringBuilder? sb = null;
         int lastEnd = 0;
         for (int i = 0; i < text.Length; i++)
         {
-            if (TryMatchQuoteToken(text, i, out int qLen))
-            {
-                i = Math.Max(i, ScanPastQuotedLiteral(text, i, qLen, out _) - 1);
-                continue;
-            }
             if (!(char.IsAsciiLetterOrDigit(text[i]) || text[i] is '_' or '-' or '.')) continue;
             int keyStart = i;
             int keyEnd = i + 1;
@@ -611,7 +502,7 @@ public sealed class SquadReportClient
                 i = sep;
                 continue;
             }
-            int valEnd = ScanPastEscapedContainer(text, valStart);
+            int valEnd = ScanPastEscapedContainer(text, valStart, keyQuoteLen: 1);
             while (valEnd < text.Length && !char.IsWhiteSpace(text[valEnd]) && text[valEnd] is not (',' or ';' or '"' or '\\'))
                 valEnd++;
             sb ??= new StringBuilder(text.Length);
@@ -638,7 +529,7 @@ public sealed class SquadReportClient
                 keyEnd++;
             if (keyEnd == keyStart || !TryMatchQuoteToken(text, keyEnd, out int closeQLen) || closeQLen != qLen)
             {
-                i = Math.Max(i, ScanPastQuotedLiteral(text, i, qLen, out _) - 1);
+                i = Math.Max(i + qLen - 1, keyEnd - 1);
                 continue;
             }
 
@@ -674,7 +565,7 @@ public sealed class SquadReportClient
             }
             else if (text[valStart] is '{' or '[')
             {
-                valEnd = ScanPastEscapedContainer(text, valStart);
+                valEnd = ScanPastEscapedContainer(text, valStart, qLen);
                 replacement = $"{qStr}{keyStr}{qStr}:{qStr}[redacted-credential]{qStr}";
             }
             else if (char.IsAsciiLetterOrDigit(text[valStart]) || text[valStart] is '-' or '+')
@@ -702,11 +593,12 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    static int ScanPastEscapedContainer(string text, int start)
+    static int ScanPastEscapedContainer(string text, int start, int keyQuoteLen)
     {
         var stack = new List<char>(16) { text[start] == '{' ? '}' : ']' };
         for (int j = start + 1; j < text.Length; j++)
         {
+            if (keyQuoteLen > 1 && text[j] == '"') return j;
             if (TryMatchQuoteToken(text, j, out int qLen))
             {
                 j = Math.Max(j, ScanPastQuotedLiteral(text, j, qLen, out _) - 1);
