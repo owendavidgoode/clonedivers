@@ -564,7 +564,7 @@ internal sealed class HellForgeSetupForm : Form
         }
         if (block == null && InstallationRoot != null)
         {
-            try { accountState = await CreateAccount(InstallationRoot).ReadAsync(ct); }
+            try { ApplyAccountReview(await CreateAccount(InstallationRoot).ReadAsync(ct)); }
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 accountState = new(false, false, e.Message);
@@ -639,6 +639,15 @@ internal sealed class HellForgeSetupForm : Form
         }
     }
 
+    void ApplyAccountReview(HellForgeAccountState state)
+    {
+        accountState = state;
+        if (!retryImport || state.Captured) return;
+        retryImport = false;
+        progress.Visible = false;
+        detail.Text = "No verified capture is available to import. Start a new sync to continue.";
+    }
+
     async Task ImportDetectedCaptureAsync(CancellationToken ct)
     {
         retryImport = true;
@@ -646,9 +655,18 @@ internal sealed class HellForgeSetupForm : Form
         detail.Text = "Sealed HD2 capture detected! Importing your account into Forge…";
         progress.Visible = true;
         progress.Style = ProgressBarStyle.Marquee;
-        var outcome = await HellForgeForm.ImportAccountAction(client, ct);
-        accountState = (await client.ReviewAfterImportAsync(CreateAccount(InstallationRoot!), HellForgeForm.ReviewUser, ct, outcome)).State;
-        if (accountState.Imported)
+        try
+        {
+            var outcome = await HellForgeForm.ImportAccountAction(client, ct);
+            ApplyAccountReview((await client.ReviewAfterImportAsync(CreateAccount(client.Root), HellForgeForm.ReviewUser, ct, outcome)).State);
+        }
+        catch (Exception e) when (e is not OperationCanceledException &&
+            HellForgeAccount.MissingCaptureAfterFailure(client.Root) is { } missing)
+        {
+            ApplyAccountReview(missing);
+            return;
+        }
+        if (accountState?.Imported == true)
         {
             retryImport = false;
             step = WizardStep.PackAndReady;

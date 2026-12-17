@@ -21,6 +21,13 @@ public sealed class HellForgeAccount
     public static bool TemplateEarnsWarbonds(string? template) =>
         template == null || !(template.Contains("unlock-all", StringComparison.Ordinal) || template == "live-like");
 
+    // File.Exists also returns false for inaccessible files, which must not count as absent.
+    static bool Absent(string path)
+    {
+        try { File.GetAttributes(path); return false; }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return true; }
+    }
+
     public static bool CanPlayWithoutSync(string? root)
     {
         if (string.IsNullOrWhiteSpace(root)) return false;
@@ -31,13 +38,7 @@ public sealed class HellForgeAccount
             if (!File.Exists(Path.Combine(app, "catalogue-default", "progression-data.json")) &&
                 !File.Exists(Path.Combine(app, "catalogue-pinned.json"))) return false;
             var account = new HellForgeAccount(normalized);
-            // A starter is allowed only before any capture or import. File.Exists also
-            // returns false for inaccessible files, which must not count as absent.
-            static bool Absent(string path)
-            {
-                try { File.GetAttributes(path); return false; }
-                catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return true; }
-            }
+            // A starter is allowed only before any capture or import.
             return Absent(FileSafety.Child(account.profile, ReceiptName)) &&
                    Absent(FileSafety.Child(account.profile, PendingName)) &&
                    Absent(FileSafety.Child(account.profile, ReceiptName + ".v1.bak")) &&
@@ -664,6 +665,20 @@ public sealed class HellForgeAccount
         var state = State(capture, ReadReceipt(), pending);
         if (!state.Imported) throw new InvalidOperationException(state.Message);
     }
+    // After a failed import, distinguish a vanished capture from a busy profile or
+    // uncertain commit without launching another backend preview.
+    internal static HellForgeAccountState? MissingCaptureAfterFailure(string root)
+    {
+        try
+        {
+            var account = new HellForgeAccount(root);
+            using var review = account.Lease(review: true);
+            return SnapshotFiles.Any(name => Absent(FileSafety.Child(account.snapshot, name)))
+                ? new(false, false, account.MissingCaptureMessage()) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
+    }
+
     string MissingCaptureMessage()
     {
         var missing = SnapshotFiles.Where(name => !File.Exists(Checked(snapshot, name))).ToArray();

@@ -224,6 +224,7 @@ static class ForgeClarityTests
             Task.Run(() => SetupHandoffTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => SetupButtonIntentTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => HomeImportIntentTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => MissingSealClearsRetry(area, check)).GetAwaiter().GetResult();
             Task.Run(() => DirectSyncTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => ClassicSetupRetryTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => RetryAfterPromotionDoesNotRecapture(area, check)).GetAwaiter().GetResult();
@@ -531,6 +532,67 @@ static class ForgeClarityTests
         }
     }
 
+    static async Task MissingSealClearsRetry(string area, Action<bool, string> check)
+    {
+        HellForgeForm.CaptureBlockCheck = () => null;
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        foreach (var whenMissing in new[] { "before click", "before retry", "before poll" })
+        {
+            var root = CreateForgeRoot(Path.Combine(area, "seal-" + whenMissing));
+            SeedWarbondFixture(root, createReceipt: false);
+            var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
+            Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+            File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+            var commands = new FakeCommands(root);
+            int imports = 0, captures = 0, managers = 0;
+            bool busy = false, rejectedMissingSeal = false;
+            HellForgeForm.CreateCommands = _ => commands;
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) => busy
+                ? throw new IOException("Preview temporarily unavailable")
+                : Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
+            HellForgeForm.OpenManager = _ => managers++;
+            HellForgeForm.ImportAccountAction = async (client, ct) =>
+            {
+                imports++;
+                if (whenMissing != "before click") throw new IOException("Profile busy");
+                try { await HellForgeForm.CreateAccount(client.Root).ImportAsync(ct); }
+                catch (InvalidOperationException)
+                {
+                    rejectedMissingSeal = true;
+                    throw;
+                }
+                return new WarbondOutcome(WarbondStatus.Unchanged);
+            };
+            await using var host = new WindowsForgeHost(new HellForgePreferences { InstallRoot = root,
+                Mode = "regular", AutoPerformanceTier = false, DiscordRpcEnabled = false })
+            {
+                IsGameProcessRunning = () => false,
+                CaptureAccountAsync = (_, _, _) => { captures++; throw new IOException("Unexpected capture"); }
+            };
+            Task Poll() => (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", Members)!.Invoke(host, null)!;
+            await (Task)typeof(WindowsForgeHost).GetMethod("RefreshAsync", Members)!.Invoke(host, null)!;
+            check(host.GetHomeState().PrimaryActionLabel == "FINISH ACCOUNT SYNC", "Home renders verified import " + whenMissing);
+            if (whenMissing == "before click") File.Delete(seal);
+            await host.TriggerPrimaryActionAsync();
+            if (whenMissing == "before click")
+                check(rejectedMissingSeal, "the import itself detects the missing seal between Home polls");
+            else
+            {
+                busy = true;
+                await Poll();
+                check(host.GetSetupState().PrimaryActionLabel == "RETRY IMPORT", "a failed preview retains the import retry " + whenMissing);
+                busy = false;
+                File.Delete(seal);
+                if (whenMissing == "before poll") await Poll();
+                else await host.TriggerSetupPrimaryActionAsync();
+            }
+            check(host.GetSetupState() is { Step: 3, PrimaryActionLabel: "SYNC HD2 ACCOUNT", PrimaryActionEnabled: true } &&
+                typeof(WindowsForgeHost).GetField("retryImport", Members)!.GetValue(host) is false &&
+                imports == 1 && captures == 0 && managers == 0 && commands.PlayCalls == 0,
+                "missing seal " + whenMissing + " clears retry and requires explicit sync without recapture");
+        }
+    }
+
     static async Task SetupButtonIntentTests(string area, Action<bool, string> check)
     {
         HellForgeWarbonds.AnyProcessNamed = _ => false;
@@ -609,7 +671,7 @@ static class ForgeClarityTests
     {
         HellForgeForm.CaptureBlockCheck = () => null;
         HellForgeWarbonds.AnyProcessNamed = _ => false;
-        foreach (var problem in new[] { "missing", "corrupt" })
+        foreach (var problem in new[] { "missing", "corrupt", "missing during import", "missing before poll" })
         {
             var root = CreateForgeRoot(Path.Combine(area, "classic-retry-" + problem));
             SeedWarbondFixture(root, createReceipt: false);
@@ -618,7 +680,13 @@ static class ForgeClarityTests
             HellForgeForm.CreateCommands = _ => commands;
             HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) =>
                 Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
-            HellForgeForm.ImportAccountAction = (_, _) => { imports++; throw new IOException("Fixture profile busy"); };
+            var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
+            HellForgeForm.ImportAccountAction = (_, _) =>
+            {
+                imports++;
+                if (problem == "missing during import") File.Delete(seal);
+                throw new IOException("Fixture profile busy");
+            };
             HellForgeForm.OpenManager = _ => managers++;
             using var wizard = new HellForgeSetupForm(root, preferences: new HellForgePreferences { InstallRoot = root });
             SynchronizationContext.SetSynchronizationContext(null);
@@ -638,12 +706,18 @@ static class ForgeClarityTests
             await CheckStatusAsync(0, "APPLY ACCOUNT IMPORT");
             HellForgeWarbonds.AnyProcessNamed = _ => false;
             await wizard.PollAsync();
+            if (problem == "missing during import")
+            {
+                check(imports == 1 && managers == 0 && next.Text == "OPEN HELLFORGE TO SYNC",
+                    "Classic Setup retires the retry immediately when the seal disappears during import");
+                continue;
+            }
             check(imports == 1 && next.Text == "RETRY IMPORT", "Classic Setup offers import retry before " + problem + " capture");
             await CheckStatusAsync(1, "RETRY IMPORT");
-            var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
-            if (problem == "missing") File.Delete(seal);
-            else File.WriteAllText(seal, "{");
-            await wizard.ContinueAsync();
+            if (problem == "corrupt") File.WriteAllText(seal, "{");
+            else File.Delete(seal);
+            if (problem == "missing before poll") await wizard.PollAsync();
+            else await wizard.ContinueAsync();
             check(imports == 1 && managers == 0 && next.Text == "OPEN HELLFORGE TO SYNC" &&
                 detail.Text.Contains("No verified capture"), "Classic import retry stops on a " + problem + " seal without starting capture");
         }

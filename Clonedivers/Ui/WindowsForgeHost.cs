@@ -2035,7 +2035,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             if (review == null || !CurrentSetup(generation, root)) return;
             (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
             if (captureBlock != null || IsGameProcessRunning() || lastStatus != status) return;
-            lastAccount = review;
+            ApplySetupAccountReview(review, reviewed: !accountReviewFailed);
             if (retryImport) return;
             if (setupStep == 3 && review.Imported && !syncOnly)
                 await FinishSetupAccountAsync();
@@ -2199,6 +2199,17 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             await RunSetupStep3ActionAsync(SetupSyncAction.Import, importOnly: true);
     }
 
+    void ApplySetupAccountReview(HellForgeAccountState state, bool reviewed = true)
+    {
+        lastAccount = state;
+        // An unsuccessful preview also reports Captured=false. Only a completed
+        // review can retire the retry and offer a separate fresh sync click.
+        if (!retryImport || !reviewed || state.Captured) return;
+        retryImport = syncRequested = warbondsPending = false;
+        lastAccountOwner = lastAccountFingerprint = null;
+        setupDetail = null;
+    }
+
     async Task RunSetupStep3ActionAsync(SetupSyncAction action, bool importOnly = false)
     {
         if (!inSetup || disposed || setupStep != 3 || setupInstallRoot is not { } root || setupBusy) return;
@@ -2210,7 +2221,14 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         setupDetail = null;
         Notify();
         try { if (!await CompleteAccountStepAsync()) return; }
-        catch (Exception e) { setupDetail = e.Message; return; }
+        catch (Exception e)
+        {
+            setupDetail = e.Message;
+            if (retryImport && e is not OperationCanceledException &&
+                HellForgeAccount.MissingCaptureAfterFailure(root) is { } missing)
+                ApplySetupAccountReview(missing);
+            return;
+        }
         finally
         {
             (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
@@ -2251,7 +2269,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                     }
                 }
                 setupDetail = "Networking restored. Sync again if you need a new capture.";
-                lastAccount = await CreateAccount(root).ReadAsync(lifetime.Token, forSync: true);
+                ApplySetupAccountReview(await CreateAccount(root).ReadAsync(lifetime.Token, forSync: true));
                 syncRequested = lastAccount is { Captured: true, Imported: false };
                 (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
                 importOnly = true;
@@ -2271,8 +2289,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             {
                 SetProgress(new("Checking previous import", "Verifying the saved receipt and account…", IsIndeterminate: true), forSetup: true);
                 review = await client.ReviewAfterImportAsync(CreateAccount(root), HellForgeForm.ReviewUser, ct);
-                lastAccount = review.State;
-                if (!lastAccount.Captured) throw new InvalidOperationException(lastAccount.Message);
+                ApplySetupAccountReview(review.State);
+                if (!review.State.Captured) return false;
             }
             else if (lastAccount is not { Captured: true, Imported: false })
             {
@@ -2306,8 +2324,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 warbonds = await HellForgeForm.ImportAccountAction(client, ct);
                 return await client.ReviewAfterImportAsync(CreateAccount(root), HellForgeForm.ReviewUser, ct, warbonds);
             }, ct);
-            lastAccount = review.State;
-            if (lastAccount?.Imported != true) throw new InvalidOperationException(lastAccount?.Message ?? "Verify the account again.");
+            if (review.State == null) throw new InvalidOperationException("Verify the account again.");
+            ApplySetupAccountReview(review.State);
+            if (!review.State.Captured) return false;
+            if (!review.State.Imported) throw new InvalidOperationException(review.State.Message);
             lastAccountOwner = review.Owner;
             lastAccountFingerprint = review.Fingerprint == null ? null : review.Owner + "\n" + review.Fingerprint;
             lastAccountReadUtc = DateTime.UtcNow;
