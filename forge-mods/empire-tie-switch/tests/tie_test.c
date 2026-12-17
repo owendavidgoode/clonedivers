@@ -457,9 +457,9 @@ static void TestInitAndLazyBridgeRegistration(const wchar_t* stagedData, const w
     CHECK(registerCalls == 0 && fakeModCount == 2 && bridgeMod == NULL);
     CHECK(onReadyCalls == 1 && onTickCalls == 1 && onSpawnCalls == 1 && onStratagemCalls == 0);
     CHECK(registeredReady != NULL && registeredTick != NULL);
-    const char* expected = activeAssets == streamedAssets ? "qualified staged closure parts=174" :
+    const char* expected = activeAssets != assets ? "qualified staged closure parts=174" :
                                                            "qualified staged closure parts=135";
-    CHECK(strstr(lastLogLine, expected) != NULL && strstr(lastLogLine, "(v0.4.7)") != NULL);
+    CHECK(strstr(lastLogLine, expected) != NULL && strstr(lastLogLine, "(v0.4.9)") != NULL);
 
     /* 3. Tick() before Ready() must not register bridgeMod. */
     registeredTick((HfMod*)&mod, 0.016f, registeredTickUser);
@@ -710,11 +710,9 @@ static void VerifySingleByteMutationFailsAllParts(const wchar_t* compactDir)
     }
 }
 
-static void VerifyMixedTierPartFailsClosed(const wchar_t* fullDir, const wchar_t* reducedDir, const wchar_t* mixedDir)
+static void VerifyGpuSpliceRejected(const wchar_t* fullDir, const wchar_t* reducedDir,
+                                    const wchar_t* mixedDir, uint64_t targetName)
 {
-    /* Capture reduced512 part=2 (.gpu_resources) for 0x047636f1b28544e4, splice it onto a full bundle,
-     * and verify ScanAssets fails closed on cross-part tier incoherence (part=0 is full, part=2 is reduced512). */
-    const uint64_t targetName = 0x047636f1b28544e4ull;
     const uint64_t targetType = 0xcd4238c6a0c69e32ull;
 
     CHECK(ScanAssets(reducedDir));
@@ -781,6 +779,11 @@ static void VerifyMixedTierPartFailsClosed(const wchar_t* fullDir, const wchar_t
     CHECK(patchedRow == 1);
 
     CHECK(!ScanAssets(mixedDir));
+}
+
+static void VerifyMixedTierPartFailsClosed(const wchar_t* fullDir, const wchar_t* reducedDir, const wchar_t* mixedDir)
+{
+    VerifyGpuSpliceRejected(fullDir, reducedDir, mixedDir, 0x047636f1b28544e4ull);
     CHECK(strstr(assetError, "inconsistent texture tier across staged closure") != NULL);
     CHECK(strstr(assetError, "resource=047636f1b28544e4 type=cd4238c6a0c69e32 part=2") != NULL);
 }
@@ -1058,7 +1061,7 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
 
     CHECK(ScanAssets(stagedData));
     CHECK(g_activePack == TIE_PACK_EMPIRE && activeAssets == selected);
-    CHECK(activeAssetCount == (selected == streamedAssets ? STREAMED_COUNT : ASSET_COUNT));
+    CHECK(activeAssetCount == (selected == assets ? ASSET_COUNT : STREAMED_COUNT));
 }
 static uint64_t fx[2], previous;
 static unsigned fxSets, fxClears, fxMode;
@@ -1167,12 +1170,78 @@ static void TestDeferredPackageRecheck(void)
     }
 }
 
+static void TestResidencySoak(void)
+{
+    int clones = activeAssets == cloneAssets;
+    CHECK(activeAssetCount == (clones ? 101u : 174u));
+    size_t missing = 0;
+    if (clones) {
+        while (missing < activeAssetCount && cloneAssets[missing].name != 0xf8c9065c6516ca4full) ++missing;
+        CHECK(missing < activeAssetCount);
+    }
+    Reset();
+    entitiesReady = 1;
+    packageState = 0;
+    for (unsigned cycle = 0; cycle < 64; ++cycle) {
+        testClockMs += 1000;
+        Tick(&mod, 0.016f, NULL);
+        CHECK(!failed && !IsArmed() && lastPackage == HF_PACKAGE_LOADING);
+        CHECK(!g_ownedDeliveriesMask && FakeMapGetRef(EAGLE_PACKAGE) == 1);
+        Put32Mem(fakePartObj, 0x1Cu, 4u);
+        testClockMs += 1000;
+        Tick(&mod, 0.016f, NULL);
+        Snapshot rows[DELIVERY_COUNT];
+        CHECK(IsArmed() && lastPackage == HF_PACKAGE_RESIDENT && SnapshotAll(rows));
+        if (clones) {
+            CHECK(ModelsCorrect(rows) && Model(&rows[0]) == CLONE_FIGHTER &&
+                  Model(&rows[2]) == CLONE_GUNSHIP && Model(&rows[9]) == CIS_FIGHTER);
+        } else CheckAllEightDeliveries(rows);
+        CHECK(directReqCalls == (int)cycle + 1);
+        FakeMapReleaseOne(EAGLE_PACKAGE, 1);
+        if (cycle & 1u) {
+            HfStateEvent leave = {{sizeof leave, HF_ON_STATE, cycle}, HF_STATE_MISSION, HF_STATE_SHIP};
+            StateChange(&mod, &leave, NULL);
+            CHECK(!IsArmed() && !g_ownedDeliveriesMask && !applied);
+        }
+    }
+    testClockMs += 1000;
+    Tick(&mod, 0.016f, NULL);
+    CHECK(!IsArmed() && !g_ownedDeliveriesMask);
+    int previous = setCalls;
+    proofs[missing].found = 0;
+    Put32Mem(fakePartObj, 0x1Cu, 4u);
+    testClockMs += 1000;
+    Tick(&mod, 0.016f, NULL);
+    CHECK(failed && !IsArmed() && !g_ownedDeliveriesMask && setCalls == previous);
+    ReleaseEagleDirect(&mod);
+    CHECK(!FakeMapGetRef(EAGLE_PACKAGE));
+}
+
+static void TestRepairedTable(void)
+{
+    CHECK(REPAIRED_STREAMED_COUNT == 174 && STREAMED_COUNT == REPAIRED_STREAMED_COUNT);
+    for (size_t i = 0; i < STREAMED_COUNT; ++i)
+    {
+        const Asset* base = &streamedAssets[i];
+        const Asset* repaired = &repairedStreamedAssets[i];
+        CHECK(base->name == repaired->name && base->type == repaired->type && base->part == repaired->part);
+        for (unsigned t = 0; t < TIE_TIER_COUNT; ++t)
+        {
+            CHECK(repaired->hashes[t] && strlen(repaired->hashes[t]) == 64);
+            for (unsigned u = 0; u < t; ++u)
+                CHECK((!strcmp(base->hashes[t], base->hashes[u])) ==
+                      (!strcmp(repaired->hashes[t], repaired->hashes[u])));
+        }
+    }
+}
+
 int wmain(int argc, wchar_t** argv)
 {
-    /* --profiles r66[5] r48[5] r57 r65 scratch (manifest tier order).
-     * Supply independent provider directories. Only scratch is written. */
-    int profiles = argc == 15 && !wcscmp(argv[1], L"--profiles");
-    if (profiles || (argc == 3 && !wcscmp(argv[1], L"--scan")))
+    TestRepairedTable();
+    /* --profiles base[5] republic[5] legacy[2] scratch [repaired[5]] in manifest tier order. */
+    int profiles = (argc == 15 || argc == 20) && !wcscmp(argv[1], L"--profiles");
+    int soak = argc == 3 && !wcscmp(argv[1], L"--soak");
+    if (profiles || soak || (argc == 3 && !wcscmp(argv[1], L"--scan")))
     {
         HMODULE bcrypt = LoadLibraryW(L"bcrypt.dll");
         openHash = bcrypt ? (void*)GetProcAddress(bcrypt, "BCryptOpenAlgorithmProvider") : NULL;
@@ -1181,12 +1250,21 @@ int wmain(int argc, wchar_t** argv)
         CHECK(openHash && hashBytes && closeHash && openHash(&sha, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0);
         if (profiles)
         {
-            for (int pack = 0; pack < 2; ++pack)
+            const Asset* sets[] = {streamedAssets, cloneAssets, repairedStreamedAssets};
+            const unsigned first[] = {2, 7, 15};
+            for (int pack = 0; pack < (argc == 20 ? 3 : 2); ++pack)
             for (unsigned tier = 0; tier < TIE_TIER_COUNT; ++tier)
             {
-                CHECK(ScanAssets(argv[2 + pack*TIE_TIER_COUNT + tier]));
-                CHECK(activeAssets == (pack ? cloneAssets : streamedAssets));
-                CHECK(activeAssetCount == (pack ? CLONE_ASSET_COUNT : STREAMED_COUNT));
+                CHECK(ScanAssets(argv[first[pack] + tier]));
+                CHECK(activeAssets == sets[pack]);
+                CHECK(activeAssetCount == (pack == 1 ? 101u : 174u));
+                if (pack == 2)
+                {
+                    unsigned overlay = 0;
+                    for (size_t i = 0; i < activeAssetCount; ++i)
+                        if (proofs[i].index == 1066) ++overlay;
+                    CHECK(overlay == 15);
+                }
                 CHECK(AssetsUnchanged());
                 uint8_t mask = TIE_ALL_TIERS_MASK;
                 for (size_t i = 0; i < activeAssetCount; ++i)
@@ -1201,11 +1279,21 @@ int wmain(int argc, wchar_t** argv)
             }
             CHECK(CreateDirectoryW(argv[14], NULL));
             VerifyMixedTierPartFailsClosed(argv[2], argv[5], argv[14]);
+            if (argc == 20)
+            {
+                VerifyMixedTierPartFailsClosed(argv[15], argv[18], argv[14]);
+                /* One repaired full-tier GPU payload in an otherwise base profile. */
+                VerifyGpuSpliceRejected(argv[2], argv[15], argv[14], 0x1de459c393c03c23ull);
+            }
             CloseHashProvider();
             printf("%d profile checks passed\n", checks);
             return 0;
         }
         int ok = ScanAssets(argv[2]);
+        if (ok && soak) {
+            TestResidencySoak();
+            printf("Residency soak: %d checks\n", checks);
+        }
         CloseHashProvider();
         if (ok) printf("qualified staged closure parts=%zu pack=%s eweb=%d\n", activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire", ewebVerified);
         else printf("off: %s\n", assetError);

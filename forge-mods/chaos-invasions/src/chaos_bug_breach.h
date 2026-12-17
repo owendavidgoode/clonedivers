@@ -55,10 +55,6 @@ static unsigned ChaosWithdrawBreachPassengers(uint32_t id)
         if (job.breach_id == id) {
             ChaosPassengerRecord(&job, END_BREACH);
             ++withdrawn;
-            if (job.native_variety && job.row_slot < 16u) {
-                g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
-                if (g_d12_variety_total > 0u) --g_d12_variety_total;
-            }
             continue;
         }
         if (!ChaosSpawnQueuePush(&g_spawn_queue, &job))

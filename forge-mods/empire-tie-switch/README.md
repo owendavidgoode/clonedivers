@@ -1,4 +1,4 @@
-# Star Wars Per-Attack Air Wing — Empire TIE & Republic Air Wing (v0.4.7)
+# Star Wars Per-Attack Air Wing — Empire TIE & Republic Air Wing (v0.4.9)
 
 After a mission change, the next aircraft package check now retries if the ownership table is temporarily unavailable. Renderer visibility alone cannot confirm ownership.
 
@@ -9,7 +9,7 @@ On build 25480438 the E/MG-101 has a dedicated visual row (83). With the optiona
 The asset and bridge checks are offline qualification. Check the log for the verified effect and compare E-Web and ship effects in a private session in daylight, darkness, clouds and storms before approval.
 
 HellForge SDK 16 (compiled cleanly against SDK v20 with `-std=c11 -O2 -Wall -Wextra -Werror`), Helldivers 2 Steam build `25480438`.
-Client-only (`gameplay: false`, `coop: per-player`) code driver supporting both **EmpireDivers** (`r67`, with legacy `r57` fallback) and **Clonedivers** (`r49`) across all 5 performance texture tiers (`full`, `lighter`, `reduced1024`, `reduced512`, `potato256`).
+Client-only (`gameplay: false`, `coop: per-player`) code driver supporting both **EmpireDivers** (`r67` and `r68` with or without `patch_1066`, with legacy `r57` fallback) and **Clonedivers** (`r50`) across all 5 performance texture tiers (`full`, `lighter`, `reduced1024`, `reduced512`, `potato256`).
 
 ## Streamed Texture Pins
 
@@ -18,7 +18,7 @@ Verifies all nine streamed aircraft and E-Web `.stream` payloads (`part=1`) acro
 ## Existing behavior
 
 1. **Dual-Pack 5-Tier Closure Gate (`asset_gate.h`, `assets.h`, `clone_eagle_assets.h`):**
-   - Automatically detects and SHA-256-verifies either the **EmpireDivers r67** 174-part (legacy 135-part) TIE Fighter / TIE Bomber closure (`TIE_PACK_EMPIRE`) or the **Clonedivers r49** 101-part Republic air wing closure (`TIE_PACK_CLONES`) across `[0]=full`, `[1]=lighter`, `[2]=reduced1024`, `[3]=reduced512`, and `[4]=potato256` (`TIE_ALL_TIERS_MASK = 0x1Fu`).
+   - Automatically detects and SHA-256-verifies either the **EmpireDivers r67/r68** 174-part (legacy 135-part) TIE Fighter / TIE Bomber closure (`TIE_PACK_EMPIRE`) or the **Clonedivers r50** 101-part Republic air wing closure (`TIE_PACK_CLONES`) across `[0]=full`, `[1]=lighter`, `[2]=reduced1024`, `[3]=reduced512`, and `[4]=potato256` (`TIE_ALL_TIERS_MASK = 0x1Fu`).
    - Enforces cross-part texture-tier coherence, non-ambiguous archive ownership, and runtime `AssetsUnchanged()` file-handle verification. Fails closed with zero crashes or partial edits if any staged archive payload differs by even 1 byte.
 2. **Per-Attack Aircraft Routing (`empire_tie_switch.c`):**
    - **EmpireDivers (`TIE_PACK_EMPIRE`):**

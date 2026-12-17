@@ -191,8 +191,10 @@ static char g_last_bridge_seen_text[512];
 static uint64_t g_bridge_user_edit_mtime = 0ULL;
 static CdHostOptions g_host_opts;
 static int ChaosLauncherWar(void){
-    return g_host_opts.loaded_from_file && g_host_opts.theater_preset==CD_THEATER_CLONE_WARS &&
-           g_host_opts.chaos_intensity==CD_CHAOS_TOTAL_WAR;
+    if (!g_host_opts.loaded_from_file || g_host_opts.chaos_intensity == CD_CHAOS_OFF) return 0;
+    return g_host_opts.theater_preset == CD_THEATER_STANDARD ||
+           g_host_opts.theater_preset == CD_THEATER_LEVEL12_ULTRAKILL ||
+           g_host_opts.chaos_intensity == CD_CHAOS_TOTAL_WAR || g_host_opts.target_active_units > 0;
 }
 /* Retain peak squad size across deaths so a respawn cannot oscillate quotas. */
 static int g_peak_players=1;
@@ -2003,6 +2005,7 @@ static void ReleaseChaosOwnedPackages(uintptr_t gbase)
 
 static void ReportPreloadStatus(unsigned cur_state, unsigned role, int active_d12, int ready);
 static int ChaosScaledTier(int diff);
+static int ChaosTierTimer(int live_diff);
 
 static void PreloadForeignFactionPackagesPaced(
     uintptr_t gbase,
@@ -3012,7 +3015,7 @@ static int PickRoleArrayAndRowsEligible(int faction, int diff, int count, uint32
         }
         int slot = eligible_n > 0 ? eligible[ticket] : 0;
         if (ordinary) ordinary[i]=slot;
-        if (slot >= 6) heavy_used = 1; /* The original draw controls the six-ticket batch. */
+        if (slot >= 6) heavy_used = 1; /* The original draw controls this group. */
         if (available && eligible_n && !(available & (1u << slot)) &&
             !OriginalVariantKnown(faction,slot)) {
             /* Never promote light infantry to a heavy. Prefer a heavy
@@ -3078,7 +3081,7 @@ static void PickRoleArrayAndRows(int faction, int diff, int count, uint32_t role
 
 static int ChaosNormalCloneWarsPopulation(int diff)
 {
-    return diff >= 1 && diff <= 11 && g_host_opts.chaos_intensity == CD_CHAOS_CLONE_WARS;
+    return diff >= 1 && diff <= 11 && !ChaosScaledTier(diff) && g_host_opts.chaos_intensity == CD_CHAOS_CLONE_WARS;
 }
 
 static void ChaosAddPhysicalDeferredPopulation(int live[CHAOS_FACTIONS])
@@ -3908,18 +3911,17 @@ static int ResolveTransportCargoSlot(uintptr_t pass_comp, uint32_t active, uintp
     return 0;
 }
 
-static int FixTransportCargoSlot(uintptr_t gbase, int faction, uint32_t cargo_faction,
-                                 uint32_t prev_active, uint32_t ship_hint,
-                                 const int idxs[6], int sq)
+static uintptr_t ChaosTransportCargoSlot(uintptr_t gbase, int faction, uint32_t prev_active,
+                                         uint32_t ship_hint, uint32_t* slot_out, uint32_t* ship_out,
+                                         uintptr_t* seats_base)
 {
-    uintptr_t pass_comp = 0, descs = 0, cargo_base = 0, seats_base = 0;
+    uintptr_t pass_comp = 0, descs = 0, cargo_base = 0;
     uint32_t active = 0;
     if (!ReadPtr(gbase + CHAOS_PASSENGER_RVA, &pass_comp) ||
         !ReadMem(pass_comp + 0x10u, &active, sizeof active) || active == 0u || active > 256u ||
         !ReadPtr(pass_comp + 0x50u, &cargo_base))
         return 0;
     ReadPtr(pass_comp + 0x38u, &descs);
-    ReadPtr(pass_comp + 0x48u, &seats_base);
 
     uint32_t slot = 0xFFFFFFFFu, ship_eid = ship_hint;
     if (!ResolveTransportCargoSlot(pass_comp, active, descs, cargo_base, prev_active, ship_hint,
@@ -3932,7 +3934,20 @@ static int FixTransportCargoSlot(uintptr_t gbase, int faction, uint32_t cargo_fa
     if (!descs || !ReadPtr(descs + (uintptr_t)slot * 8u, &descriptor) ||
         !ReadMem(descriptor, &resource, 8u) || resource != expected ||
         ReadU32(descriptor + 8u, 0u) != ship_eid) return 0;
-    uintptr_t slot_addr = cargo_base + (uintptr_t)slot * CHAOS_CARGO_STRIDE;
+    if (seats_base) ReadPtr(pass_comp + 0x48u, seats_base);
+    if (slot_out) *slot_out = slot;
+    if (ship_out) *ship_out = ship_eid;
+    return cargo_base + (uintptr_t)slot * CHAOS_CARGO_STRIDE;
+}
+
+static int FixTransportCargoSlot(uintptr_t gbase, int faction, uint32_t cargo_faction,
+                                 uint32_t prev_active, uint32_t ship_hint,
+                                 const int idxs[6], int sq)
+{
+    uint32_t slot, ship_eid;
+    uintptr_t seats_base = 0;
+    uintptr_t slot_addr = ChaosTransportCargoSlot(gbase,faction,prev_active,ship_hint,&slot,&ship_eid,&seats_base);
+    if (!slot_addr) return 0;
     uint32_t cur_fac = ReadU32(slot_addr, 0xFFFFFFFFu);
     uint32_t kind = ReadU32(slot_addr + 0x48u, 0u);
     if ((cur_fac != 0u && cur_fac != cargo_faction) || kind != 3u) return 0;
@@ -4108,25 +4123,31 @@ static ChaosActiveDropZone* ChaosFindDropZone(uint32_t id)
     return NULL;
 }
 
+static void ChaosReleaseVariety(const ChaosSpawnJob* job)
+{
+    if (!job->native_variety || job->owner_epoch != g_mission_epoch || job->row_slot >= 12u) return;
+    uint16_t bit = (uint16_t)(1u << job->row_slot);
+    if (!(g_d12_variety_queued_mask & bit)) return;
+    g_d12_variety_queued_mask &= (uint16_t)~bit;
+    if (g_d12_variety_total) --g_d12_variety_total;
+}
+
 static void ChaosPassengerRecord(const ChaosSpawnJob* job,unsigned reason)
 {
-    if(reason) ++g_delivery_stats.queue_cancelled;
+    if (reason) {
+        ChaosReleaseVariety(job);
+        ++g_delivery_stats.queue_cancelled;
+    }
     else ++g_delivery_stats.direct_requested;
     unsigned key=job->breach_id?job->breach_id:(job->drop_zone_id?job->drop_zone_id:job->outpost_eid);
     ChaosJournalAdd(reason?'D':'V',job->faction,job->passenger_id,0,reason,job->delivery_kind,key);
-}
-static void ChaosRejectCacheJob(const ChaosSpawnJob* job)
-{
-    ChaosPassengerRecord(job,END_CACHE);
-    if (job->native_variety && job->row_slot < 16u) {
-        g_d12_variety_queued_mask &= (uint16_t)~(1u << job->row_slot);
-        if (g_d12_variety_total > 0u) --g_d12_variety_total;
-    }
 }
 static void ChaosCancelQueuedPassengers(unsigned reason)
 {
     unsigned count=g_spawn_queue.count;
     if(count){
+        for (unsigned i=0; i<count; ++i)
+            ChaosReleaseVariety(&g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP]);
         g_delivery_stats.queue_cancelled+=count;
         ChaosJournalAdd('W',0,0,0,reason,count,0);
     }
@@ -4141,10 +4162,6 @@ static unsigned ChaosPurgeDropZoneJobs(uint32_t dz_id)
         ChaosSpawnJob job;
         if (!ChaosSpawnQueuePop(&g_spawn_queue, &job)) break;
         if (job.drop_zone_id == dz_id) {
-            if (job.native_variety && job.row_slot < 16u) {
-                g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
-                if (g_d12_variety_total > 0u) --g_d12_variety_total;
-            }
             ChaosPassengerRecord(&job,END_PURGED);
             ++removed;
             continue;
@@ -4539,6 +4556,7 @@ static int FindLiveOutpostApronAnchor(uintptr_t gbase, int faction,
     return 1;
 }
 
+static int ChaosRemainingEscortSeats(uint32_t zone_id);
 static int ChaosEnqueueSpecificDiegeticJobs(int faction, const int* row_slots, int count,
                                             uint32_t flags, const float anchor[3], const float target[3],
                                             uint8_t is_wave_overflow, uint8_t native_variety,
@@ -4547,6 +4565,10 @@ static int ChaosEnqueueSpecificDiegeticJobs(int faction, const int* row_slots, i
 {
     if (faction < 0 || faction >= CHAOS_FACTIONS || !g_rosters_loaded[faction] ||
         !row_slots || count <= 0) return 0;
+    if (g_host_opts.loaded_from_file && delivery_kind == CHAOS_DELIVERY_DROPZONE_ESCORT) {
+        int seats = ChaosRemainingEscortSeats(source_id);
+        if (count > seats) count = seats;
+    }
     int enqueued = 0;
     for (int i = 0; i < count; ++i) {
         int r = row_slots[i];
@@ -4641,14 +4663,34 @@ static int ChaosSameBugOpening(const ChaosBugTicket* t, const ChaosBreachOwner* 
 
 /* Keep raw cargo choices alongside optional private escort choices.
  * A cache hint must never change mountability, hull count or manifest. */
+/* A draw group admits at most one heavy. Keep the cache mask on every draw. */
+static int ChaosDrawGroup(int diff)
+{
+    return ChaosLauncherWar() && g_d12_config_active && diff>=11 ? 4 : 6;
+}
+
+/* On solo Bug fronts both foreign factions share three hulls per minute.
+ * Stagger their launches so the first wave cannot take two at once. */
+static int ChaosHullLimit(int owned, int native)
+{
+    return owned && native == CHAOS_BUGS && ChaosLauncherWar() ? 1 : 2;
+}
+
+static int ChaosMountedLimit(int ships, int escorts)
+{
+    int reserve = ChaosLauncherWar() && g_d12_config_active ? (escorts < ships ? escorts : ships) : 0;
+    return 6 * ships - reserve;
+}
+
 static int ChaosPickPlatoonCandidatesMasked(int faction, int diff, int count, int out_rows[32],
                                            int* ordinary, unsigned available)
 {
     if (count <= 0) return 0;
     if (count > 32) count = 32;
     int total = 0;
-    for (int base = 0; base < count; base += 6) {
-        int batch = (count - base < 6) ? (count - base) : 6;
+    int group = ChaosDrawGroup(diff);
+    for (int base = 0; base < count; base += group) {
+        int batch = (count - base < group) ? (count - base) : group;
         uint32_t roles[6] = {0};
         int idxs[6] = {0};
         PickRoleArrayAndRowsMasked(faction,diff,batch,roles,idxs,1,1,available,ordinary ? ordinary+base : NULL);
@@ -4699,8 +4741,10 @@ static int ChaosRemainingEscortSeats(uint32_t zone_id)
 {
     int remaining = 4;
     ChaosActiveDropZone* dz=ChaosFindDropZone(zone_id);
-    if (ChaosLauncherWar() && dz && dz->expected_passengers>2)
-        remaining=6-(int)dz->expected_passengers;
+    if (g_host_opts.loaded_from_file) {
+        if (!dz) return 0;
+        if (dz->expected_passengers>2) remaining=6-(int)dz->expected_passengers;
+    }
     if(remaining<=0)return 0;
     for (unsigned q=0; q<g_spawn_queue.count; ++q) {
         if (g_spawn_queue.jobs[(g_spawn_queue.head+q)%UK_SPAWN_QUEUE_CAP].drop_zone_id == zone_id &&
@@ -4848,7 +4892,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
                                             int living_players,
                                             const float in_anchor[3], const float in_target[3],
                                             int allow_anchor_adjust, int is_wave_timer,
-                                            const ChaosMarchOffer* march)
+                                            const ChaosMarchOffer* march, uint16_t* mounted_variety)
 {
     if (!gbase || !Host() || faction < 0 || faction >= CHAOS_FACTIONS || requested_count <= 0) return 0;
     if (!g_rosters_loaded[faction] || !config.enabled) return 0;
@@ -5189,7 +5233,8 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
     const double fit_age = clock_state.age;
     const double previous_transport = g_last_chaos_transport_age;
     if (observe_owned && can_transport) {
-        int want_ships = (!native_variety && peek_sq >= 7 && q_transports + 1u < max_q_transports) ? 2 : 1;
+        int want_ships = (!native_variety && peek_sq >= 7 && q_transports + 1u < max_q_transports)
+                       ? ChaosHullLimit(observe_owned, g_native_faction) : 1;
         const int requested=want_ships;
         int avail = 2 - (int)g_d12_cargo_calls[faction];
         int g_avail = (int)CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS - (int)ChaosActiveGlobalCargoCalls();
@@ -5302,6 +5347,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
         int overflow_rows[32]={0};
         int escort_rows[32] = {0}, escort_cnt = 0;
 
+        int variety_seats = 0, variety_mounted = 0;
         if (native_variety && D12OwnedScope(gbase)) {
             /* In Solo D12OwnedScope, keep the exact variety rows as drop-zone touchdown escort jobs
              * so DrainTheaterSpawnQueue applies SDK17 OwnedAliasRowForJob / OriginalVariantReserve
@@ -5326,21 +5372,18 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             }
             if (fit_warp_seats && (g_native_faction!=CHAOS_BOTS ||
                 !ChaosSpareEscortScope(gbase,faction,fit_epoch))) return 0;
+            if (native_variety) variety_seats = mountable_cnt;
             if (!native_variety && mountable_cnt == 0) {
                 /* Replace one heavy with its carrier passenger within the admitted limit. */
                 --escort_cnt;
                 mountable_rows[mountable_cnt++] = first_mountable_row;
-            } else if (mountable_cnt == 0) {
-                /* Entire picked batch was heavy unmountable units: fly in a 4-troop light escort ship
-                 * and deliver the heavies inside its touchdown G-3 smoke / Warp-Beam column! */
-                for (int i = 0; i < 4; ++i) mountable_rows[mountable_cnt++] = first_mountable_row;
             } else if (native_variety && mountable_cnt < 4) {
                 while (mountable_cnt < 4) mountable_rows[mountable_cnt++] = first_mountable_row;
             }
         }
 
         int max_ships = (!native_variety && admitted >= 7 && mountable_cnt >= 7 &&
-                         q_transports + 1u < max_q_transports) ? 2 : 1;
+                         q_transports + 1u < max_q_transports) ? ChaosHullLimit(observe_owned, g_native_faction) : 1;
         if (cw_d12 || D12OwnedScope(gbase)) {
             int fac_rem = 2 - (int)fac_flights;
             int glob_rem = (int)CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS - (int)global_flights;
@@ -5351,13 +5394,11 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
 
         /* Only mounted seats consume transport reservations. No spare infantry
          * materialize on the ground when the second hull is unavailable. */
-        while(mountable_cnt>max_ships*6){
+        int mounted_limit = ChaosMountedLimit(max_ships, escort_cnt);
+        while(mountable_cnt>mounted_limit){
             --mountable_cnt;
-            if(!ChaosLauncherWar())escort_rows[escort_cnt++]=overflow_rows[mountable_cnt];
+            if(!g_host_opts.loaded_from_file)escort_rows[escort_cnt++]=overflow_rows[mountable_cnt];
         }
-        if(ChaosLauncherWar() && escort_cnt>6*max_ships-mountable_cnt)
-            escort_cnt=6*max_ships-mountable_cnt;
-        if (escort_cnt > max_ships*4) escort_cnt=max_ships*4;
 
         float spacing = 4.0f;
         ReadMem(em + 0x91Cu, &spacing, 4);
@@ -5570,7 +5611,9 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             g_tls_transport_init.active = 1;
             CallSpawnTransport(gbase, (void*)em, 0u, roles, (uint32_t)ship_n, drop_pt, spacing,
                                drop_pt, lz_target, ship_hash);
-            int hook_patched = g_tls_transport_init.patched;
+            int initialized = g_tls_transport_init.curated_count;
+            const int hook_patched = g_tls_transport_init.patched;
+            int cargo_ready = hook_patched;
             uint32_t tls_ship_eid = g_tls_transport_init.spawned_ship_eid;
             int retired = launch_epoch != g_mission_epoch;
             if (retired) {
@@ -5588,15 +5631,15 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             WriteU32(director + 0x518BCu, orig_dir_faction);
             if (retired) return 0;
 
-            if (hook_patched) cargo_patched_any = 1;
             if (faction != g_native_faction) {
                 if (FixTransportCargoSlot(gbase, faction, cargo_faction, prev_pass_active,
                                           tls_ship_eid ? tls_ship_eid : g_pending.ship_entity, idxs, ship_n)) {
-                    cargo_patched_any = 1;
+                    cargo_ready = 1;
                 }
-            } else {
-                cargo_patched_any = 1;
+            } else if (!native_variety) {
+                cargo_ready = 1;
             }
+            if (cargo_ready) cargo_patched_any = 1;
             if (dz && !dz->ship_bound) {
                 uint32_t bound_eid = tls_ship_eid ? tls_ship_eid : (ships_dispatched == 0 ? g_pending.ship_entity : 0u);
                 if (bound_eid != 0u && bound_eid != UINT32_MAX) {
@@ -5607,6 +5650,18 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
 
             if(dz)ChaosJournalAdd('T',dz->faction,dz->ship_eid,0,dz->id,ship_n,dz->ship_bound);
             g_delivery_stats.via_transport += (uint32_t)ship_n;
+            /* A failed passenger init can leave a patched ship with no troops. */
+            uintptr_t cargo = 0;
+            if (variety_seats && initialized > 0 && hook_patched)
+                cargo = ChaosTransportCargoSlot(gbase, faction, prev_pass_active, dz->ship_eid, NULL, NULL, NULL);
+            uint32_t mounted = cargo ? ReadU32(cargo+4u,0u) : 0u;
+            if (mounted > (uint32_t)ship_n) mounted = 0;
+            for (int k=0; k<(int)mounted && k<initialized && m_cursor+k<variety_seats; ++k) {
+                if (idxs[k]!=mountable_rows[m_cursor+k] ||
+                    ReadU32(cargo+8u+4u*k,UINT32_MAX)!=kCuratedRows[faction][idxs[k]]) continue;
+                if (mounted_variety) *mounted_variety |= (uint16_t)(1u << idxs[k]);
+                ++variety_mounted;
+            }
             total_mounted_dispatched += ship_n;
             m_cursor += ship_n;
             ++ships_dispatched;
@@ -5616,7 +5671,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
          * refusal must not turn it into a second draw at a different source. */
         if (!ships_dispatched && fit_warp_seats==6 && exact_manifest) return 0;
         if (ships_dispatched > 0) {
-            if(!ChaosLauncherWar()){
+            if(!g_host_opts.loaded_from_file){
                 while(m_cursor<mountable_cnt && escort_cnt<4*ships_dispatched)
                     escort_rows[escort_cnt++]=overflow_rows[m_cursor++];
             }else if(escort_cnt>ships_dispatched*6-total_mounted_dispatched)
@@ -5627,7 +5682,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             if (ships_dispatched==1 && opened_dz[0] && opened_dz[0]->expired_peer_slot)
                 opened_dz[0]->original_escort_after=g_ground_sequence;
             if (escort_cnt > 0 && opened_dz[0] != NULL) {
-                if (ships_dispatched >= 2 && opened_dz[1] != NULL && (escort_cnt >= 2 || (ChaosLauncherWar() && opened_dz[0]->expected_passengers==6))) {
+                if (ships_dispatched >= 2 && opened_dz[1] != NULL && (escort_cnt >= 2 || (g_host_opts.loaded_from_file && opened_dz[0]->expected_passengers==6))) {
                     int half = escort_cnt / 2;
                     queued_escort += ChaosEnqueueSpecificDiegeticJobs(
                         faction, escort_rows, half, 0x3Cu,
@@ -5669,11 +5724,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
                     chaos_names[faction], (unsigned long long)ship_hash, ships_dispatched, q_transports,
                     total_mounted_dispatched, queued_escort, g_pending.cargo_patched,
                     lz_anchor[0], lz_anchor[1], lz_anchor[2]);
-            int total_delivered = total_mounted_dispatched + queued_escort;
-            return native_variety
-                 ? (D12OwnedScope(gbase) ? queued_escort
-                                         : (picked_cnt < total_delivered ? picked_cnt : total_delivered))
-                 : total_delivered;
+            return (native_variety ? variety_mounted : total_mounted_dispatched) + queued_escort;
         }
     }
 
@@ -5796,7 +5847,7 @@ static int ChaosDispatchDiegeticPlatoonCore(uintptr_t gbase, uintptr_t director,
 {
     return ChaosDispatchDiegeticPlatoonFrom(gbase,director,faction,diff,requested_count,
         explicit_rows,native_variety,living_pos,avatars,living_players,
-        in_anchor,in_target,allow_anchor_adjust,is_wave_timer,NULL);
+        in_anchor,in_target,allow_anchor_adjust,is_wave_timer,NULL,NULL);
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -6998,8 +7049,9 @@ static int ChaosQueueBreachPassengers(int faction, int diff, int count, uint32_t
     if (t && !ChaosSameBugOpening(t, &claim, 0)) return 0;
     if (!roomy || is_wave_overflow || count<CHAOS_DIEGETIC_MIN_BREACH_BATCH ||
         (t && t->roll!=g_prng_state)) t=NULL;
-    for (int base = 0; base < count; base += 6) {
-        int batch = (count - base < 6) ? (count - base) : 6;
+    int group = t ? 6 : ChaosDrawGroup(diff);
+    for (int base = 0; base < count; base += group) {
+        int batch = (count - base < group) ? (count - base) : group;
         uint32_t roles[6] = {0};
         int idxs[6] = {0};
         if (t) {
@@ -7330,10 +7382,6 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             ChaosPassengerRecord(&job,END_SOURCE);
             if (!job.passenger_id || job.owner_epoch != g_mission_epoch) ++g_delivery_stats.owner_rejected;
             ++g_delivery_stats.blocked_no_source;
-            if (job.native_variety && job.row_slot < 16u) {
-                g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
-                if (g_d12_variety_total > 0u) --g_d12_variety_total;
-            }
             continue;
         }
         /* A late join between dispatch and unload changes residency.
@@ -7354,10 +7402,6 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             if (!ChaosVerifyBreachSource(gbase, breach)) {
                 ChaosPassengerRecord(&job,END_BREACH);
                 ++g_delivery_stats.blocked_no_source;
-                if (job.native_variety && job.row_slot < 16u) {
-                    g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
-                    if (g_d12_variety_total > 0u) --g_d12_variety_total;
-                }
                 continue;
             }
         }
@@ -7366,19 +7410,11 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             ChaosActiveDropZone* dz = ChaosFindDropZone(job.drop_zone_id);
             if (!dz || dz->cancelled || (isfinite(clock_state.age) && clock_state.age >= dz->expires_age)) {
                 ChaosPassengerRecord(&job,END_ZONE);
-                if (job.native_variety && job.row_slot < 16u) {
-                    g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
-                    if (g_d12_variety_total > 0u) --g_d12_variety_total;
-                }
                 continue;
             }
             if (!dz->ship_bound || !EntityAlive(dz->ship_eid, NULL)) {
                 ++g_delivery_stats.blocked_no_source;
                 dz->cancelled = 1u;
-                if (job.native_variety && job.row_slot < 16u) {
-                    g_d12_variety_queued_mask &= (uint16_t)~(1u << job.row_slot);
-                    if (g_d12_variety_total > 0u) --g_d12_variety_total;
-                }
                 ChaosPassengerRecord(&job,END_SHIP);
                 unsigned rest_cancelled = ChaosPurgeDropZoneJobs(dz->id) + 1u;
                 ChaosReleaseSingleDropZoneReservation(dz);
@@ -7521,7 +7557,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
                  * the existing D7-11 policy retains its legacy fallback. */
                 if (changed_escort || !OwnedAliasLane(gbase,(int)job.faction)) {
                     ++g_enemy_cache64.owned_refusals;
-                    ChaosRejectCacheJob(&job);
+                    ChaosPassengerRecord(&job,END_CACHE);
                     continue;
                 }
                 ++g_enemy_cache64.alias_fallbacks;
@@ -7543,7 +7579,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             uint32_t occ = 0u;
             if (!ChaosEnemyCache64Eval(gbase, u->entity_hash, 0, 0, &occ, NULL)) {
                 ++g_enemy_cache64.native_skips;
-                ChaosRejectCacheJob(&job);
+                ChaosPassengerRecord(&job,END_CACHE);
                 if (clock_state.age - g_enemy_cache64.last_skip_log_age >= 15.0 ||
                     clock_state.age < g_enemy_cache64.last_skip_log_age) {
                     g_enemy_cache64.last_skip_log_age = clock_state.age;
@@ -7909,7 +7945,7 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
                         ChaosAnchorValidRange(site,players[nearest_p],players,living,65,275,65,42);
                 }
                 int promoted=valid_site ? ChaosDispatchDiegeticPlatoonFrom(gbase,promo_dir,(int)b->faction,diff,swarm_n,
-                    NULL,0u,players,NULL,living,site,players[nearest_p],0,0,offer_scope ? &offer : NULL) : 0;
+                    NULL,0u,players,NULL,living,site,players[nearest_p],0,0,offer_scope ? &offer : NULL,NULL) : 0;
                 if (march_epoch!=g_mission_epoch || (offer_scope && !ChaosMarchCurrent(&offer))) return;
                 if (promoted > 0) {
                     if ((int)b->faction != eff_native) g_last_foreign_faction = (int)b->faction;
@@ -9765,17 +9801,27 @@ static void ServiceD12NativeVarietyPlatoon(uintptr_t gbase,uintptr_t director,in
         hf->log(self,"CHAOS_D12_NATIVE_VARIETY: native=%s missing_mask=0x%03x enqueued=0",chaos_faction_names[native],(~g_d12_seen_native_mask)&0xFFF);
         return;
     }
-    int dispatched = ChaosDispatchDiegeticPlatoonCore(gbase, director, native, diff, missing_cnt,
+    const uint32_t before = g_ground_sequence;
+    uint16_t delivered = 0;
+    int dispatched = ChaosDispatchDiegeticPlatoonFrom(gbase, director, native, diff, missing_cnt,
                                                       missing_rows, 1u, players, NULL, living,
-                                                      NULL, NULL, 1, 0);
+                                                      NULL, NULL, 1, 0, NULL, &delivered);
     if (!ChaosStreamCurrent(epoch)) return;
     if (dispatched <= 0) {
         g_d12_variety_next_age = clock_state.age + 4.0;
         return;
     }
     g_d12_variety_next_age = clock_state.age + 35.0;
+    /* Mounted rows and accepted ground jobs need not form a prefix of the draw. */
+    for (unsigned i=0; i<g_spawn_queue.count; ++i) {
+        const ChaosSpawnJob* job=&g_spawn_queue.jobs[(g_spawn_queue.head+i)%UK_SPAWN_QUEUE_CAP];
+        if (job->owner_epoch!=epoch || job->passenger_id-before-1u >= g_ground_sequence-before) continue;
+        if (job->native_variety && job->faction==native && job->row_slot<12)
+            delivered |= (uint16_t)(1u << job->row_slot);
+    }
     int recorded = 0;
-    for (int i = 0; i < missing_cnt && i < dispatched && g_d12_variety_total < 12u; ++i) {
+    for (int i = 0; i < missing_cnt && g_d12_variety_total < 12u; ++i) {
+        if (!(delivered & (1u << missing_rows[i]))) continue;
         g_d12_variety_queued_mask |= (uint16_t)(1u << missing_rows[i]);
         ++g_d12_variety_total;
         ++recorded;
@@ -9786,7 +9832,9 @@ static void ServiceD12NativeVarietyPlatoon(uintptr_t gbase,uintptr_t director,in
 static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int native, int diff,
                                     const float (*living_pos)[3], int living_players, float dt)
 {
-    if (!Host() || !landed || !ChaosIsUltrakillActiveInMission(gbase)) return;
+    if (!Host() || !landed) return;
+    int live_diff = ChaosLiveMissionDifficulty(gbase);
+    if (!cd_host_options_active_for_difficulty(&g_host_opts, live_diff)) return;
 
     if (native >= 0 && native < CHAOS_FACTIONS && !g_rosters_loaded[native]) {
         if (ResolveCuratedRosterForFaction(gbase, native)) {
@@ -9800,6 +9848,8 @@ static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int nat
     if (!ChaosStreamCurrent(variety_epoch)) return;
     UltrakillSyncMissionTheater(gbase, director, dt);
     DrainTheaterSpawnQueue(gbase, director);
+    /* Keep the patrol valve and queue active. Only the timer adds D10/D11 waves. */
+    if (live_diff <= 0 || ChaosTierTimer(live_diff)) return;
 
     int has_remote = 0;
     if (IsCoopHost()) {
@@ -9959,6 +10009,28 @@ static void Publish(void)
     }
 }
 
+static void ChaosUpdateConfig(const ChaosConfig* next)
+{
+    const int was_enabled = config.enabled;
+    config = *next;
+    if (!config.enabled) {
+        ServiceChaosDropZones(GameBase(NULL), 1);
+        ChaosCancelQueuedPassengers(END_DISABLED);
+        if (g_pending.active) {
+            ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
+            memset(&g_pending, 0, sizeof g_pending);
+        }
+    }
+    /* Mission deadlines share one clock. A promoted host keeps the shared wave deadline. */
+    if (!landed) ChaosReset(&clock_state, &config);
+    else if (!g_shared_applied || !was_enabled || !config.enabled) {
+        clock_state.next = clock_state.age + config.grace;
+        if (g_d12_config_active && clock_state.next < g_d12_ground_grace.until)
+            clock_state.next = g_d12_ground_grace.until;
+    }
+    g_shared_dirty = 1;
+}
+
 static void LoadOptions(const char* path, int session_required)
 {
     if (!path || !path[0]) return;
@@ -10041,17 +10113,7 @@ static void LoadOptions(const char* path, int session_required)
         UltrakillSyncDifficulty12();
     }
     if (memcmp(&config, &next, sizeof next) != 0) {
-        config = next;
-        if (!config.enabled) {
-            ServiceChaosDropZones(GameBase(NULL), 1);
-            ChaosCancelQueuedPassengers(END_DISABLED);
-            if (g_pending.active) {
-                ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
-                memset(&g_pending, 0, sizeof g_pending);
-            }
-        }
-        ChaosReset(&clock_state, &config);
-        g_shared_dirty = 1;
+        ChaosUpdateConfig(&next);
         hf->log(self, "CHAOS_OPTIONS: enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
                 config.enabled, config.cooldown, config.grace, config.total_cap, config.faction_cap,
                 config.squad_size, config.mission_budget);
@@ -10064,7 +10126,7 @@ static int ChaosScaledTier(int diff){
 static void ChaosScaleDefaults(ChaosConfig* cfg,int diff){
     if(!ChaosScaledTier(diff))return;
     cfg->cooldown=diff==10?25:10;
-    if(diff==11)cfg->grace=6;
+    cfg->grace=diff==10?8:6;
     cfg->squad_size=10;
     cfg->total_cap=diff==10?64:156;
     cfg->faction_cap=diff==10?40:72;
@@ -10088,25 +10150,15 @@ static void ChaosApplyEffectiveHostConfig(int live_diff, const char* log_tag)
     CdChaosIntensity eff_mode = cd_effective_chaos_for_difficulty(&g_host_opts, live_diff);
     ChaosConfig next;
     ChaosApplyHostIntensity(&next, &g_ini_config, eff_mode);
-    ChaosScaleDefaults(&next,live_diff);
     if (g_host_opts.target_active_units > 0 && cd_host_options_active_for_difficulty(&g_host_opts, live_diff)) {
         int governed = UltrakillTargetRealAiCap(&g_host_opts, 0);
         next.total_cap = governed;
         next.faction_cap = (governed * 3) / 4;
     }
+    ChaosScaleDefaults(&next,live_diff);
     UltrakillSyncDifficulty12();
     if (memcmp(&config, &next, sizeof next) != 0) {
-        config = next;
-        if (!config.enabled) {
-            ServiceChaosDropZones(GameBase(NULL), 1);
-            ChaosCancelQueuedPassengers(END_DISABLED);
-            if (g_pending.active) {
-                ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
-                memset(&g_pending, 0, sizeof g_pending);
-            }
-        }
-        ChaosReset(&clock_state, &config);
-        g_shared_dirty = 1;
+        ChaosUpdateConfig(&next);
         if (bridge[0]) Publish();
         hf->log(self, "%s: live_diff=%d intensity=%s preset=%s enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
                 log_tag, live_diff, cd_chaos_intensity_name(eff_mode), cd_theater_preset_name(g_host_opts.theater_preset),
@@ -10122,6 +10174,11 @@ static int ChaosHasActiveSessionOverride(void)
     return cd_session_override_is_newer(g_host_options_mtime, g_bridge_user_edit_mtime);
 }
 
+static int ChaosTierTimer(int live_diff)
+{
+    return ChaosScaledTier(live_diff) && !ChaosHasActiveSessionOverride();
+}
+
 static void ChaosRestoreNonD12Config(int live_diff, const char* log_tag)
 {
     int session_active = ChaosHasActiveSessionOverride();
@@ -10133,17 +10190,7 @@ static void ChaosRestoreNonD12Config(int live_diff, const char* log_tag)
     ChaosConfig target = session_active ? g_session_config : g_ini_config;
     UltrakillSyncDifficulty12();
     if (memcmp(&config, &target, sizeof target) != 0) {
-        config = target;
-        if (!config.enabled) {
-            ServiceChaosDropZones(GameBase(NULL), 1);
-            ChaosCancelQueuedPassengers(END_DISABLED);
-            if (g_pending.active) {
-                ChaosTrackerReleaseUnusedReservations(&g_tracker, g_pending.faction);
-                memset(&g_pending, 0, sizeof g_pending);
-            }
-        }
-        ChaosReset(&clock_state, &config);
-        g_shared_dirty = 1;
+        ChaosUpdateConfig(&target);
         if (bridge[0]) Publish();
         if (hf && self && hf->log) {
             hf->log(self, "%s: live_diff=%d source=%s enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
@@ -10154,23 +10201,24 @@ static void ChaosRestoreNonD12Config(int live_diff, const char* log_tag)
     }
 }
 
-static void ChaosSyncLiveDifficultyConfig(uintptr_t gbase)
+static int ChaosSyncLiveDifficultyConfig(uintptr_t gbase)
 {
     int live_diff = ChaosLiveMissionDifficulty(gbase);
-    if (live_diff == g_last_mission_live_diff) return;
+    if (live_diff <= 0) return 0;
+    if (live_diff == g_last_mission_live_diff) return 1;
     g_last_mission_live_diff = live_diff;
     if (live_diff >= 12) {
         g_d12_config_active = (g_host_opts.chaos_intensity != CD_CHAOS_OFF) ? 1 : 0;
         if (g_d12_config_active || g_host_opts.loaded_from_file) {
             ChaosApplyEffectiveHostConfig(live_diff, "CHAOS_DIFF_GATE");
         }
-        return;
+        return 1;
     }
     if (ChaosHasActiveSessionOverride()) {
         if (g_d12_config_active) {
             ChaosRestoreNonD12Config(live_diff, "CHAOS_DIFF_GATE");
         }
-        return;
+        return 1;
     }
     if (g_host_opts.loaded_from_file) {
         g_d12_config_active = 0;
@@ -10178,6 +10226,7 @@ static void ChaosSyncLiveDifficultyConfig(uintptr_t gbase)
     } else if (g_d12_config_active) {
         ChaosRestoreNonD12Config(live_diff, "CHAOS_DIFF_GATE");
     }
+    return 1;
 }
 
 static void RefreshActivePackMode(int is_poll)
@@ -10227,8 +10276,9 @@ static void LoadHostOptions(int is_poll)
     int live_diff = 0;
     if (hf && self && hf->game_state && hf->game_state(self) == HF_STATE_MISSION) {
         live_diff = ChaosLiveMissionDifficulty(GameBase(NULL));
+        if (live_diff > 0) g_last_mission_live_diff = live_diff;
+        else live_diff = g_last_mission_live_diff;
     }
-    g_last_mission_live_diff = live_diff;
     g_d12_config_active = (live_diff >= 12 && ho.chaos_intensity != CD_CHAOS_OFF) ? 1 : 0;
     ChaosApplyEffectiveHostConfig(live_diff, "CHAOS_HOST_OPTIONS");
 }
@@ -10604,7 +10654,6 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
                     g_air_runs.gunship_entities[i] = resolved;
                     g_air_runs.gunship_net_ttl_s[i] = (net_id != 0u && resolved == 0u) ? 5.0f : 0.0f;
                 }
-                g_shared_applied = 1;
             }
         }
         ReconcilePeers(GameBase(NULL));
@@ -11370,7 +11419,9 @@ static void Tick(HfMod* mod, float dt, void* user)
     ServicePendingWave(gbase, director, dt);
     ServiceChaosBugBreaches(gbase, 0);
     ServiceChaosDropZones(gbase, 0);
-    ChaosSyncLiveDifficultyConfig(gbase);
+    /* Keep the inherited deadline until the first valid host tier sync. */
+    const int tier_synced = ChaosSyncLiveDifficultyConfig(gbase);
+    if (tier_synced) g_shared_applied = 0;
 
     if (!landed && living_players > 0) {
         landed = 1;
@@ -11412,11 +11463,17 @@ static void Tick(HfMod* mod, float dt, void* user)
         PublishSharedState(g_share_poll == 2.0f);
     }
 
+    if (!tier_synced && (g_host_opts.loaded_from_file || cd_host_options_active_for_difficulty(&g_host_opts, 0))) {
+        /* Keep mission time moving without spending an unscaled wave. */
+        if (landed) clock_state.age += dt;
+        return;
+    }
     if (!ChaosDue(&clock_state, &config, dt, landed != 0)) return;
     if(ChaosD12GroundGraceActive(gbase))return;
     g_shared_dirty = 1;
 
-    int is_uk_wave = ChaosIsUltrakillActiveInMission(gbase);
+    int scaled_wave = ChaosTierTimer(g_last_mission_live_diff);
+    int is_uk_wave = !scaled_wave && ChaosIsUltrakillActiveInMission(gbase);
     int normal_population_wave = !is_uk_wave && ChaosNormalCloneWarsPopulation(diff);
     int population_wave = is_uk_wave || normal_population_wave;
     int accelerated_population_wave=normal_population_wave && diff>=7;
@@ -11446,7 +11503,7 @@ static void Tick(HfMod* mod, float dt, void* user)
          * four-unit wave can incorrectly prefer native over a one-unit foreign deficit. */
         chosen = ChoosePhysicalTheaterPopulationFaction(gbase, native, diff, normal_population_wave ? 1 : config.squad_size);
         allow_native_wave = (chosen == native);
-    } else if (ChaosScaledTier(g_last_mission_live_diff) && !ChaosHasActiveSessionOverride()) {
+    } else if (scaled_wave) {
         ChaosTierOpening(g_last_mission_live_diff,living_players);
         chosen=ChaosTierChoice(g_last_mission_live_diff,native,g_last_foreign_faction,clock_state.attempts);
         allow_native_wave=chosen==native;
@@ -11483,7 +11540,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     for (int f = 0; f < CHAOS_FACTIONS; f++) ev.live[f] = ChaosEffectiveLiveFaction(&g_tracker, f);
     ev.total_live = ChaosEffectiveLiveTotal(&g_tracker);
     ev.mission_spawned = g_tracker.mission_spawned;
-    if (normal_population_wave || ChaosScaledTier(g_last_mission_live_diff)) {
+    if (normal_population_wave || scaled_wave) {
         /* Deferred jobs consume normal/scaled owned caps/budget before they spawn. */
         ChaosReadNormalOwnedCommitments(&ev);
         if (!normal_population_wave) ev.mission_spawned += (int)g_spawn_queue.count;

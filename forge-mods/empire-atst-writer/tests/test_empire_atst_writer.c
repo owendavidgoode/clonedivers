@@ -24,8 +24,10 @@
 #include "atst_writer_core.h"
 #include "atst_clip_fixture.h"
 
+static volatile LONG assertion_count;
 #define TEST_ASSERT(cond, msg)                                                              \
     do {                                                                                    \
+        InterlockedIncrement(&assertion_count);                                              \
         if (!(cond)) {                                                                      \
             fprintf(stderr, "FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, #cond, (msg));     \
             exit(1);                                                                        \
@@ -2042,6 +2044,39 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
     TEST_ASSERT(!g_pilot_set_pose_calls && !g_pilot_update_calls && !ws->pilot.active_mount_count,
                 "retired pilot slab with changed generation is never restored");
 
+    LONG before = assertion_count;
+    for (unsigned cycle = 0; cycle < 64; ++cycle) {
+        __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
+        register_sim_child_in_um(um, 4u, (uint8_t)(6u + cycle), &avatar);
+        memcpy(avatar.local_poses[0], base_id, sizeof base_id);
+        w_u64(walker_padded, 0x1D8u, (uintptr_t)avatar.hdr);
+        w_u64(avatar.hdr, 0x1D0u, (uintptr_t)walker_padded);
+        w_u64(avatar.scene_graph, 0x18u, (uintptr_t)walker_sg_holder.world_poses);
+        at_writer_step_pilots(ws, (uintptr_t)rs->world);
+        TEST_ASSERT(ws->pilot.active_mount_count == 1 && ws->fast.pilot_mesh_count == 3, "fresh pilot mask");
+        TEST_ASSERT(fabsf(lifted_pose[11]) > 1e-4f && fabsf(avatar.local_poses[0][11] - lifted_pose[11]) < 1e-4f,
+                    "pilot reaches cab height before unlink");
+        w_u64(walker_padded, 0x1D8u, 0);
+        w_u64(avatar.hdr, 0x1D0u, 0);
+        w_u64(avatar.scene_graph, 0x18u, 0);
+        if (cycle & 1u) um->gens[4]++;
+        g_pilot_set_pose_calls = g_pilot_update_calls = 0;
+        at_writer_step_pilots(ws, (uintptr_t)rs->world);
+        if (cycle & 1u) {
+            TEST_ASSERT(!g_pilot_set_pose_calls && !g_pilot_update_calls, "retired pilot untouched");
+        } else {
+            TEST_ASSERT(fabsf(avatar.local_poses[0][11]) < 1e-5f, "pilot restored on exit");
+        }
+        unsigned char packet[8] = {0};
+        w_u32(packet, 4u, w.handle);
+        at_writer_retire_1E7CD0(ws, (uintptr_t)rs->world, packet, 0u);
+        at_writer_disarm_mounts(ws);
+        TEST_ASSERT(!ws->pilot.mounts_armed && !ws->pilot.active_mount_count &&
+                    !ws->fast.count && !ws->fast.pilot_mesh_count, "ship clears retired walker");
+        TEST_ASSERT(at_writer_tick(ws, 0u) == 1u, "readmit recycled walker");
+    }
+    printf("Pilot soak: %ld checks\n", assertion_count - before);
+
     ws->skin_next = ws->approved_skin_next = prev_skin;
     ws->pilot.unit_graph_override = NULL;
     g_pilot_avatar_mut = NULL;
@@ -2742,7 +2777,7 @@ int main(void) {
     test_digitigrade_leg_ik_hinge_lock_and_planted_stance(ws);
     test_all_8_child_weapon_mounts_and_buried_mesh_suppression(ws, um, g_render_sys);
 
-    printf("ALL C TESTS PASSED (0 failures)\n");
+    printf("ALL C TESTS PASSED (%ld checks, 0 failures)\n", assertion_count);
     free(ws);
     free(um);
     free(g_render_sys);

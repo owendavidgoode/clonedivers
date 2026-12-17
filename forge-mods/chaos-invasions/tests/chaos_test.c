@@ -241,7 +241,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.94 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.99 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -1657,13 +1657,13 @@ static void TestPerceptionMultiWay(void)
 
     /* Verify BHV_FACTIONS completely untouched */
     for (int i = 0; i < 5; i++) CHECK(g_fac_masks[i] == fmask_vals[i]);
-    /* Verify Player & Sentry/SEAF perceivers untouched */
-    CHECK(*(uint32_t*)(g_perc_records_mem + 0u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x1u);
-    CHECK(*(uint32_t*)(g_perc_records_mem + 1u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x1u);
-    /* Verify Bug (0x2), Bot (0x4), Squid (0x8) keep own faction bit + neutral 0x10, clear other enemy bits */
-    CHECK(*(uint32_t*)(g_perc_records_mem + 2u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x12u);
-    CHECK(*(uint32_t*)(g_perc_records_mem + 3u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x14u);
-    CHECK(*(uint32_t*)(g_perc_records_mem + 4u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x18u);
+    /* Player and sentry stay unchanged. Enemies keep their faction and neutral bits. */
+    const uint32_t expected_masks[] = {1u, 1u, 0x12u, 0x14u, 0x18u};
+    for (unsigned i = 0; i < 5; ++i) {
+        uint32_t mask;
+        memcpy(&mask, g_perc_records_mem + i * CHAOS_PERCEPTION_STRIDE + 0x13E8u, sizeof mask);
+        CHECK(mask == expected_masks[i]);
+    }
 
     /* Perception supplements the known-resource census, including unknown AI,
      * and must clear when enemies disappear instead of starving later waves. */
@@ -1909,6 +1909,64 @@ static void TestMidMissionHostMigration(void)
     CHECK(host_migration_logs == 1u && !g_pending.active && g_tracker.reserved[CHAOS_BOTS] == 0);
 }
 
+static void TestInvasionMissionSoak(void)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
+    role = HF_SESSION_HOST;
+    game_state = HF_STATE_SHIP;
+    ResetMockCountersAndModState();
+    config = ChaosDefaults();
+    config.grace = 10;
+    config.cooldown = 20;
+    config.bugs_weight = 0;
+    config.bots_weight = 100;
+    config.squids_weight = 0;
+    Publish();
+    uint64_t peers[4] = {1001};
+    SetMockLobbyPeers(1, peers);
+    unsigned before = checks;
+    for (unsigned i = 0; i < 64; ++i) {
+        /* Reuse the ship ID and passenger slots while the mod stays loaded. */
+        g_transport_calls = 0;
+        int native = i & 1 ? CHAOS_SQUIDS : CHAOS_BUGS;
+        uint32_t mask = ChaosDirectorMaskFromFaction(native);
+        uintptr_t roster = (uintptr_t)g_arena_game + FactionRosterRva(native);
+        memcpy(g_director_mem + 0x518BCu, &mask, sizeof mask);
+        memcpy(g_director_mem + 0x660u, &roster, sizeof roster);
+        memset(g_pass_comp_mem + 0x10u, 0, 4);
+        memset(g_pass_buckets, 0xFF, sizeof g_pass_buckets);
+        role = HF_SESSION_HOST;
+        game_state = HF_STATE_MISSION;
+        Seconds(9);
+        CHECK(landed && g_native_faction == native && !g_normal_migration_block);
+        CHECK(!g_transport_calls && !g_pending.active);
+        Seconds(1);
+        CHECK(g_transport_calls == 1 && g_pending.active && g_pending.cargo_patched);
+        CHECK(g_tracker.reserved[CHAOS_BOTS] == 4 && clock_state.attempts == 1);
+        HfSpawnEvent birth = {0};
+        birth.info.size = sizeof birth;
+        birth.info.kind = HF_ON_SPAWN;
+        birth.entity = 6000;
+        birth.resource = g_rosters[CHAOS_BOTS][0].entity_hash;
+        birth.authority = 1;
+        OnSpawn(self, &birth.info, NULL);
+        CHECK(g_tracker.live[CHAOS_BOTS] == 1 && g_tracker.reserved[CHAOS_BOTS] == 3);
+        if (i & 2) {
+            role = HF_SESSION_JOINER;
+            Tick(self, 0.016f, NULL);
+            CHECK(!g_pending.active && !g_tracker.reserved[CHAOS_BOTS] && !g_spawn_queue.count);
+        }
+        if (i & 1) OnMissionEnd(self, NULL, NULL);
+        game_state = HF_STATE_SHIP;
+        Tick(self, 0.016f, NULL);
+        CHECK(!landed && !g_pending.active && !g_spawn_queue.count && !g_tracker.total_live);
+        CHECK(!g_tracker.mission_spawned && !g_tracker.reserved[CHAOS_BOTS] && !g_em_snap.valid);
+        CHECK(!clock_state.attempts && !clock_state.age && clock_state.next == config.grace);
+        CHECK(!g_pkg_double_free_errors && !g_resetting && g_native_faction == -1);
+    }
+    printf("Invasion soak 64 missions, %u checks\n", checks - before);
+}
+
 static int WriteTextWithMtime(const char* path, const char* content, uint64_t mtime_100ns)
 {
     FILE* f = fopen(path, "wb");
@@ -1957,6 +2015,12 @@ static void TestHostOptionsPresetsAndPrecedence(HfApi* api)
         t0));
     strcpy(fixture, unpacked_mod);
     InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
+    /* The launcher timer requires a live difficulty as well as the director tier. */
+    static uint8_t world[0xAF000], level[0x3000];
+    uintptr_t ctx=(uintptr_t)world, lg=(uintptr_t)level;
+    memcpy(g_arena_game+CD_LG_CONTEXT_RVA,&ctx,sizeof ctx);
+    memcpy(world+CD_LG_CONTEXT_OFF,&lg,sizeof lg);
+    level[CD_LG_DIFFICULTY_OFF]=5;
     role = HF_SESSION_SOLO;
     game_state = HF_STATE_MISSION;
     ResetMockCountersAndModState();
@@ -1976,13 +2040,13 @@ static void TestHostOptionsPresetsAndPrecedence(HfApi* api)
           config.total_cap == 64 && config.faction_cap == 40 &&
           config.squad_size == 20 && config.mission_budget == 960 &&
           config.squids_weight == 100);
-    /* Verify 8s grace triggers a 20-unit Bot assault wave (2x 6-troop CIS HMP Dropships + 8 queued outer platoon)! */
+    /* Two full launcher ships leave no room for escorts. */
     config.bots_weight = 100; config.squids_weight = 0; Publish();
     g_bridge_user_edit_mtime = 0ULL;
     ChaosReset(&clock_state, &config);
     Seconds(8);
     CHECK(g_transport_calls == 2u && g_pending.is_transport == 1 &&
-          g_pending.squad_size == 12 && (g_spawn_queue.count + g_roster_calls) == 8u);
+          g_pending.squad_size == 12 && (g_spawn_queue.count + g_roster_calls) == 0u);
 
     /* 3. Verify mtime precedence: newer in-game Mod Options Menu edit in ChaosInvasions.values wins */
     char bridge_edit[512];
@@ -6198,7 +6262,8 @@ static uint32_t RayProbe(uint32_t world, const float* origin, const float* direc
     ++ray_calls;
     CHECK(world == 0x80000011u && filter == 4349600 && capacity == 1);
     CHECK(origin == ray_origin && direction == ray_direction && length == ray_length);
-    *(uint32_t*)hits = 123;
+    uint32_t hit = 123;
+    memcpy(hits, &hit, sizeof hit);
     return 7; /* Preserve native return value, including counts above capacity. */
 }
 
@@ -8383,6 +8448,7 @@ int main(int argc, char** argv)
     }
     TestHostClientSplitAndLateJoin(&api);
     TestMidMissionHostMigration();
+    TestInvasionMissionSoak();
     TestGroundHandoff54();
     TestHostOptionsPresetsAndPrecedence(&api);
     TestNormalCloneWarsNativeRosterInitialization();
@@ -8416,7 +8482,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.94") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.99") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);

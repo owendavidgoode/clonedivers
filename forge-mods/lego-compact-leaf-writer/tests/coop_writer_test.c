@@ -1327,6 +1327,38 @@ int main(int argc, char **argv) {
     TCHECK(afterAba && afterAba->parent_gen == 2u && afterAba->child_gen == 2u && afterAba->admit_epoch > epochBefore);
     TCHECK(writer.aba_rebinds >= 1 && writer.failed == 0 && writer.fatal == 0);
 
+    /* Reuse the remote slot and mesh through successive player generations. */
+    unsigned soakStart = testChecks;
+    for (unsigned cycle = 0; cycle < 64; ++cycle) {
+        uint8_t gen = (uint8_t)(3u + cycle);
+        uint64_t peer = cycle & 1u ? 0x3003ULL : 0x5005ULL;
+        if (cycle) {
+            InvokeActorMesh(&squad[2], 4, 2, 0, 1);
+            afterAba = coop_find_mesh(&coopReg, reusedMeshAddr);
+            TCHECK(afterAba && afterAba->parent_gen == gen - 1u);
+        }
+        epochBefore = afterAba->admit_epoch;
+        PutU8(sGens, squad[2].parentUnitIdx, gen);
+        PutU8(sGens, squad[2].childUnitIdx[4], gen);
+        squad[2].parentGen = squad[2].childGen[4] = gen;
+        SetActorSelfHandles(&squad[2]);
+        uint32_t handle = WorldRegister(&w1, squad[2].meshes[4][2], 3u, gen);
+        squad[2].meshHandles[4][2] = handle;
+        PutU32(squad[2].descs[4][2], 4u, handle);
+        SetPlayerSlot(2, peer, 12u, 3u, 0, 102u, &squad[2]);
+        writerPollAt = 0;
+        WriterTick(&mod, 0.016f, NULL);
+        InvokeActorMesh(&squad[2], 4, 2, cycle & 1u, 1);
+        afterAba = coop_find_mesh(&coopReg, reusedMeshAddr);
+        TCHECK(afterAba && afterAba->peer == peer && afterAba->admit_epoch > epochBefore);
+        TCHECK(afterAba->parent_gen == gen && afterAba->child_gen == gen && !writer.fatal);
+        PutU32(sPkt, 4u, handle);
+        _mm_setcsr(0x9F81u); SetLastError(0x1357u);
+        RenderRemoveObserved((void *)w1.rw->address, (const void *)sPkt->address, NULL);
+        TCHECK(!coop_find_mesh(&coopReg, reusedMeshAddr) && !writer.failed);
+    }
+    printf("Slot soak: %u checks\n", testChecks - soakStart);
+
     /* Test 7: Concurrent 1E7CD0 retire between resolve and capture -> clean passthrough without false GW_CAPTURE fatal */
     retirePktSlab = sPkt;
     writer.resolve_target = TestResolveWithConcurrentRetire;

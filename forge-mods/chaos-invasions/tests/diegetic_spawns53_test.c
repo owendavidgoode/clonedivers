@@ -100,6 +100,24 @@ static void SeedEntityWithTransform53(uint32_t desc_idx, uint32_t eid, uint64_t 
 /* -------------------------------------------------------------------------------------------------
  * 1. Solo (D12OwnedScope) & Co-op (D12HostCardinalityScope) Wave Coalescer, Cadence & Native Variety
  * ------------------------------------------------------------------------------------------------- */
+enum { INIT_FAILED53, EMPTY_CARGO53, UNPATCHED53, STALE_FACTION53, PATCHED53 };
+static int cargo_case53;
+static void VarietyCargo53(void* em, uint32_t eid, const uint32_t* roles, uint32_t count,
+                          const float pos[3], float spacing, const float drop[3],
+                          const float target[3], uint64_t ship)
+{
+    MockSpawnTransport(em,eid,roles,count,pos,spacing,drop,target,ship);
+    CHECK(g_tls_transport_init.curated_count==4);
+    if (cargo_case53==EMPTY_CARGO53) {
+        uint32_t active=0,zero=0;
+        memcpy(&active,g_pass_comp_mem+0x10u,4);
+        CHECK(active && active<=16u);
+        memcpy(g_pass_cargo_mem+(active-1u)*CHAOS_CARGO_STRIDE+4u,&zero,4);
+    } else if (cargo_case53==INIT_FAILED53) g_tls_transport_init.curated_count=0;
+    if (cargo_case53==STALE_FACTION53) g_native_faction=-1;
+    g_tls_transport_init.patched=cargo_case53!=UNPATCHED53 && cargo_case53!=STALE_FACTION53;
+}
+
 static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
 {
     const HfApi* saved = hf;
@@ -159,6 +177,8 @@ static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
     g_pending.active = 0;
     ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_BOTS);
 
+    /* Exercise legacy overflow and its deferred cargo accounting without a host file. */
+    g_host_opts.loaded_from_file = 0;
     /* Hull A still consumes 60s capacity after its planning window.
      * A second ship cannot recreate those six old planning promises. */
     clock_state.age=234.0;
@@ -348,10 +368,76 @@ static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
     g_d12_variety_next_age = 350.0;
     clock_state.age = 355.0;
     landed = 1u;
+    g_mock.spawn_transport=VarietyCargo53;
+    for (cargo_case53=INIT_FAILED53;cargo_case53<PATCHED53;++cargo_case53) {
+        unsigned before_failed=g_transport_calls;
+        ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BOTS,12,players,1);
+        CHECK(g_transport_calls==before_failed+1 && !g_spawn_queue.count);
+        if (cargo_case53==STALE_FACTION53) {
+            /* Slot repair succeeded without the passenger hook. */
+            CHECK(g_native_faction==-1 && g_pending.cargo_patched);
+            g_native_faction=CHAOS_BOTS;
+        }
+        CHECK(!g_d12_variety_total && !g_d12_variety_queued_mask && g_d12_variety_next_age==clock_state.age+4);
+        ServiceChaosDropZones(game,1);
+        g_pending.active=0;
+        ChaosTrackerReleaseUnusedReservations(&g_tracker,CHAOS_BOTS);
+        clock_state.age+=36;
+        Host42View(60,0,0);
+    }
     unsigned tr_var = g_transport_calls;
     ServiceD12NativeVarietyPlatoon(game, director, CHAOS_BOTS, 12, players, 1);
+    g_mock.spawn_transport=MockSpawnTransport;
     CHECK(g_transport_calls == tr_var + 1u && g_d12_variety_total == 4u);
     CHECK((g_d12_variety_queued_mask & 0x001Eu) == 0x001Eu);
+    g_host_opts.loaded_from_file=1;
+    g_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+    g_host_opts.target_active_units=820;
+    g_test_ship_meta=MockShipMeta53;
+    g_test_mount_table=MockMountTable53;
+    g_d12_seen_native_mask=0x03Fu;
+    /* Each ship mounts four filler troops and has room for two missing heavies. */
+    for (int wave=0;wave<2;++wave) {
+        ServiceChaosDropZones(game,1);
+        g_pending.active=0;
+        ChaosTrackerReleaseUnusedReservations(&g_tracker,CHAOS_BOTS);
+        clock_state.age+=36;
+        Host42View(60,0,0);
+        ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BOTS,12,players,1);
+        CHECK(g_transport_calls==tr_var+2u+wave && g_pending.squad_size==4);
+        CHECK(g_spawn_queue.count==2 && g_d12_variety_total==6u+2*wave);
+        CHECK(g_d12_variety_queued_mask==(wave?0x3DEu:0x0DEu));
+        if (wave==1) {
+            ChaosConfig enabled=config, disabled=config;
+            disabled.enabled=0;
+            ChaosSpawnJob job={.native_variety=1,.row_slot=10,.delivery_kind=CHAOS_DELIVERY_BREACH,.breach_id=17};
+            ChaosStampPassenger(&job);
+            CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));
+            job.row_slot=11;
+            job.breach_id=0;
+            job.delivery_kind=CHAOS_DELIVERY_OUTPOST;
+            ChaosStampPassenger(&job);
+            CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));
+            g_d12_variety_queued_mask|=0xC00u;
+            g_d12_variety_total+=2;
+            CHECK(ChaosWithdrawBreachPassengers(17)==1);
+            CHECK(g_spawn_queue.count==3 && g_d12_variety_total==9 && g_d12_variety_queued_mask==0xBDEu);
+            ChaosUpdateConfig(&disabled);
+            CHECK(!g_spawn_queue.count && g_d12_variety_total==6 && g_d12_variety_queued_mask==0xDEu);
+            ChaosUpdateConfig(&enabled);
+            clock_state.age+=36;
+            Host42View(60,0,0);
+            ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BOTS,12,players,1);
+            CHECK(g_spawn_queue.count==2 && g_d12_variety_total==8 && g_d12_variety_queued_mask==0x3DEu);
+        }
+        for(int j=0;j<2;++j){
+            ChaosSpawnJob job;
+            CHECK(ChaosSpawnQueuePop(&g_spawn_queue,&job));
+            CHECK(job.native_variety && job.row_slot==6+wave*2+j);
+        }
+    }
+    g_test_ship_meta=NULL;
+    g_test_mount_table=NULL;
     CHECK(g_delivery_stats.visible_bare_ground == 0u);
 
     ServiceChaosDropZones(game, 1);
@@ -1814,8 +1900,8 @@ static int TestSingleWarpFit(int tech)
     static const struct { int kind, room, count, ships, mounted, queued, entitlement; } cases[]={
         {FIT_RECENT,19,12,0,0,0}, {FIT_AUTO,20,6,1,6,0}, {FIT_AUTO,20,4,1,4,0},
         {FIT_AUTO,32,10,0,0,0}, {FIT_AUTO,32,11,0,0,0}, {FIT_AUTO,40,12,2,12,0},
-        {FIT_AUTO,50,18,2,12,6}, {FIT_ORDER,32,12}, {FIT_TIMER,32,12}, {FIT_PAIR,32,12},
-        {FIT_VARIETY,32,12,1,4,4},
+        {FIT_AUTO,50,18,2,12,0}, {FIT_ORDER,32,12}, {FIT_TIMER,32,12}, {FIT_PAIR,32,12},
+        {FIT_VARIETY,32,12,1,4,2},
         {FIT_WORLD,32,12}, {FIT_BOT,32,12}, {FIT_PRESET,32,12}, {FIT_BLOCKED,32,12},
         {FIT_TRACKER,32,12}, {FIT_QUOTA,32,12}, {FIT_COOLDOWN,32,12}, {FIT_MIXED,32,12,1,6,0},
         {FIT_QUEUE,32,12}, {FIT_DEBT,32,12}, {FIT_MISSING,32,12}, {FIT_BUSY,32,12},
@@ -2378,8 +2464,11 @@ static void TestWarpEscortArrival(void)
         g_test_enemy_cache64=table;
         int rows[24]={0};
         unsigned ships=g_transport_calls;
+        /* Keep legacy jobs across a host file reload. New ships cannot queue this many. */
+        g_host_opts.loaded_from_file=0;
         CHECK(ChaosDispatchDiegeticPlatoonCore(game,director,1,12,24,c==2?rows:NULL,0,
               players,NULL,1,anchor,players[0],0,c!=3)==10);
+        g_host_opts.loaded_from_file=1;
         CHECK(g_transport_calls==ships+1 && g_spawn_queue.count==4 && g_d12_mission_issued==6);
         ChaosSpawnJob* first=&g_spawn_queue.jobs[g_spawn_queue.head];
         ChaosActiveDropZone* dz=ChaosFindDropZone(first->drop_zone_id);
@@ -2764,9 +2853,9 @@ static void TestBugTicket(uint32_t tech,CdActiveMode mode)
     varied_checks=varied_held=0;
     for(unsigned seed=21000;seed<21256;++seed) {
         uint32_t state=0;
-        int known[18]={0};
+        int known[18]={0}, forced[18]={0};
         unsigned num=8+seed%11;
-        for(int c=0;c<10;++c){
+        for(int c=0;c<=10;++c){
             ServiceChaosBugBreaches(game,1);
             ChaosSpawnQueueReset(&g_spawn_queue);
             Ratio41View(120,30,10);
@@ -2786,7 +2875,8 @@ static void TestBugTicket(uint32_t tech,CdActiveMode mode)
             g_host_opts.active_mode=c==8 ? CD_MODE_REGULAR : mode;
             varied_fault=c==4;
             g_test_enemy_cache64_pin_fail=c==5;
-            g_host_opts.theater_preset=c==6 ? CD_THEATER_LEVEL12_ULTRAKILL : CD_THEATER_CLONE_WARS;
+            g_host_opts.theater_preset=(c==6 || c==10) ? CD_THEATER_LEVEL12_ULTRAKILL : CD_THEATER_CLONE_WARS;
+            g_host_opts.target_active_units=c==6 ? 720 : -1;
             unsigned before=g_req_entity_spawn_calls, proof=varied_checks, queued=g_spawn_queue.count;
             int added=ChaosDispatchDiegeticPlatoonCore(game,director,CHAOS_BUGS,reported,(int)num,NULL,0,
                                                        players,NULL,1,NULL,NULL,1,c==9);
@@ -2804,7 +2894,9 @@ static void TestBugTicket(uint32_t tech,CdActiveMode mode)
                 CHECK(job->breach_id==b->id && job->owner_epoch==g_mission_epoch && job->delivery_kind==CHAOS_DELIVERY_BREACH);
                 if(!c)known[i]=r;
                 if(i<6)first|=1u<<known[i];
-                if(c!=1){CHECK(r==known[i]);if(c)++protected;continue;}
+                /* Compare the two forced profiles using the same four-row groups. */
+                if(c==6){forced[i]=r;continue;}
+                if(c!=1){CHECK(r==(c==10?forced[i]:known[i]));if(c)++protected;continue;}
                 ++seats;
                 if(known[i]==r)continue;
                 CHECK(++delta==1 && i>=6 && i<12 && (first&(1u<<known[i])) && (known[i]>=6)==(r>=6));
@@ -3026,7 +3118,7 @@ static void TestExhaustedOpeningProbes(void)
         /* One original job retired before entry. The next two entered. */
         ChaosSpawnJob dropped;
         CHECK(ChaosSpawnQueuePop(&g_spawn_queue,&dropped));
-        ChaosRejectCacheJob(&dropped);
+        ChaosPassengerRecord(&dropped,END_CACHE);
         for (int j = 0; j < 2; ++j) {
             Ratio41View(80,0,0);
             DrainTheaterSpawnQueue(game,dir);
@@ -3514,6 +3606,197 @@ static void TestPromotedBugMarchProjectsGroundAnchor(void)
     ResetMissionState();
 }
 
+static void TestMissionClockChanges(void)
+{
+    const HfApi* saved=hf;
+    uintptr_t game=(uintptr_t)g_arena_game;
+    for(int scenario=0;scenario<3;++scenario){
+        int d=scenario==1 ? 11 : 10;
+        InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT,d);
+        role=HF_SESSION_JOINER;
+        game_state=HF_STATE_SHIP;
+        ResetMockCountersAndModState();
+        uintptr_t world=(uintptr_t)alias_world,level=(uintptr_t)alias_level;
+        memcpy(g_arena_game+CD_LG_CONTEXT_RVA,&world,sizeof world);
+        memcpy(alias_world+CD_LG_CONTEXT_OFF,&level,sizeof level);
+        alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)d;
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.theater_preset=CD_THEATER_STANDARD;
+        config=g_ini_config=ChaosDefaults();
+        game_state=HF_STATE_MISSION;
+        Seconds(5);
+        ChaosSharedState st={0};
+        st.magic=CHAOS_SYNC_MAGIC;st.version=CHAOS_SYNC_VERSION;
+        st.host_peer=1001;st.native_faction=CHAOS_BUGS;st.landed=1;
+        st.attempts=9;st.epoch=3;st.cooldown_rem_ms=24000;
+        ApplySharedState(&st);
+        double age=clock_state.age;
+        CHECK(age>0 && g_shared_applied && clock_state.next==age+24);
+        role=HF_SESSION_HOST;
+        if (scenario==2) {
+            /* Standard must wait even when the inherited deadline has passed. */
+            alias_level[CD_LG_DIFFICULTY_OFF]=0;
+            Seconds(25);
+            CHECK(g_shared_applied && clock_state.age==age+25 && clock_state.next==age+24);
+            CHECK(clock_state.attempts==9 && !g_transport_calls && !g_roster_calls);
+            alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)d;
+            Seconds(1);
+            CHECK(!g_shared_applied && config.total_cap==64 && clock_state.attempts==10);
+            CHECK(clock_state.next==clock_state.age+config.cooldown);
+            continue;
+        }
+        if (d==10) {
+            g_host_opts.theater_preset=CD_THEATER_LEVEL12_ULTRAKILL;
+            alias_level[CD_LG_DIFFICULTY_OFF]=0;
+            Seconds(1);
+            CHECK(g_shared_applied && clock_state.age==age+1 && clock_state.next==age+24);
+            alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)d;
+            Seconds(1);
+            CHECK(!g_shared_applied && clock_state.next==age+24 && clock_state.attempts==9);
+            Seconds(21);
+        } else Seconds(23);
+        CHECK(host_migration_logs==1 && config.total_cap==(d==10?64:156));
+        CHECK(clock_state.age==age+23 && clock_state.next==age+24 && clock_state.attempts==9);
+        CHECK(!g_transport_calls && !g_roster_calls);
+        Seconds(1);
+        CHECK(clock_state.attempts==10 && clock_state.age==age+24);
+        CHECK(!g_shared_applied);
+        g_host_opts.chaos_intensity=CD_CHAOS_OFF;
+        ChaosApplyEffectiveHostConfig(d,"off");
+        clock_state.next=clock_state.age;
+        Seconds(1);
+        CHECK(!config.enabled && clock_state.attempts==11 && clock_state.next==clock_state.age+150);
+        g_host_opts.chaos_intensity=CD_CHAOS_STANDARD;
+        ChaosApplyEffectiveHostConfig(d,"on");
+        CHECK(config.enabled && clock_state.next==clock_state.age+config.grace);
+        Seconds(config.grace-1);
+        CHECK(clock_state.attempts==11);
+        Seconds(1);
+        CHECK(clock_state.attempts==12);
+
+        g_host_opts.theater_preset=CD_THEATER_LEVEL12_ULTRAKILL;
+        ChaosApplyEffectiveHostConfig(d,"forced");
+        alias_level[CD_LG_DIFFICULTY_OFF]=0;
+        ChaosSyncLiveDifficultyConfig(game);
+        CHECK(ChaosLiveMissionDifficulty(game)==0 && g_last_mission_live_diff==d);
+        CHECK(config.total_cap==(d==10?64:156));
+        float players[1][3]={{100,200,10}};
+        g_ultrakill.surge_accum_s=2;
+        ServiceUltrakillTheater(game,(uintptr_t)g_director_mem,CHAOS_BUGS,d,players,1,1.1f);
+        CHECK(g_ultrakill.surge_accum_s==2);
+
+        char tmp[MAX_PATH];
+        CHECK(GetTempPathA(sizeof tmp,tmp) && GetTempFileNameA(tmp,"w14",0,g_host_options_path));
+        CHECK(WriteTextWithMtime(g_host_options_path,
+            "{\"theaterPreset\":\"level12-ultrakill\",\"targetActiveUnits\":720}",134409000000000000ULL));
+        g_host_options_mtime=g_bridge_user_edit_mtime=0;
+        g_host_opts.target_active_units=-1;
+        options_poll=0;
+        clock_state.next=clock_state.age;
+        unsigned attempts=clock_state.attempts;
+        Seconds(1);
+        CHECK(g_host_opts.target_active_units==720 && g_last_mission_live_diff==d);
+        CHECK(config.total_cap==(d==10?64:156) && config.cooldown==(d==10?25:10));
+        CHECK(clock_state.attempts==attempts && clock_state.next==clock_state.age-1);
+        CHECK(DeleteFileA(g_host_options_path));
+        g_host_options_path[0]=0;
+        alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)d;
+        Seconds(1);
+        CHECK(ChaosTierTimer(g_last_mission_live_diff));
+        CHECK(clock_state.attempts==attempts+1 && clock_state.next==clock_state.age+config.cooldown);
+
+        game_state=HF_STATE_SHIP;
+        Seconds(1);
+        CHECK(!g_last_mission_live_diff);
+        alias_level[CD_LG_DIFFICULTY_OFF]=0;
+        game_state=HF_STATE_MISSION;
+        Seconds(1);
+        CHECK(landed && !g_last_mission_live_diff);
+        clock_state.next=clock_state.age;
+        double due=clock_state.next;
+        attempts=clock_state.attempts;
+        Seconds(2);
+        CHECK(clock_state.age==due+2 && clock_state.next==due && clock_state.attempts==attempts);
+    }
+    D12Setup38(0);
+    landed=1;
+    g_host_opts.loaded_from_file=1;
+    clock_state=(ChaosClock){600,605,13};
+    uint32_t avatar=99;
+    ChaosUpdateD12GroundGrace(game,&avatar,1);
+    CHECK(g_d12_ground_grace.until==630 && clock_state.next==630);
+    g_d12_cargo_slot_until[0][0]=640;
+    g_d12_cargo_slot_troops[0][0]=g_d12_cargo_troops[0]=6;
+    g_d12_cargo_calls[0]=1;
+    g_host_opts.chaos_intensity=CD_CHAOS_OFF;
+    ChaosApplyEffectiveHostConfig(12,"off");
+    CHECK(!config.enabled && clock_state.age==600 && clock_state.attempts==13);
+    g_host_opts.chaos_intensity=CD_CHAOS_CLONE_WARS;
+    ChaosApplyEffectiveHostConfig(12,"on");
+    CHECK(config.enabled && clock_state.age==600 && clock_state.next==630 && clock_state.attempts==13);
+    for(int i=0;i<29;++i) CHECK(!ChaosDue(&clock_state,&config,1,1));
+    CHECK(ChaosD12GroundGraceActive(game));
+    CHECK(ChaosDue(&clock_state,&config,1,1) && !ChaosD12GroundGraceActive(game));
+    CHECK(!ChaosExpireD12CargoWindows(639) && g_d12_cargo_calls[0]==1);
+    CHECK(ChaosExpireD12CargoWindows(640) && !g_d12_cargo_calls[0]);
+    memset(&g_owned_alias,0,sizeof g_owned_alias);
+    hf=saved;
+    ResetMissionState();
+    CHECK(!clock_state.age && !clock_state.attempts);
+}
+
+static void TestLauncherTiersAndSeats(void)
+{
+    CdHostOptions saved=g_host_opts;
+    int previous=g_d12_config_active;
+    ChaosActiveDropZone zone=g_drop_zones[0];
+    g_drop_zones[0]=(ChaosActiveDropZone){.id=73};
+    for (int p=CD_THEATER_STANDARD;p<=CD_THEATER_CLONE_WARS;++p) {
+        g_host_opts=cd_host_options_defaults();
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.theater_preset=(CdTheaterPreset)p;
+        if (p!=CD_THEATER_STANDARD) g_host_opts.target_active_units=p==CD_THEATER_CLONE_WARS?820:720;
+        for (int m=CD_CHAOS_STANDARD;m<=CD_CHAOS_CLONE_WARS;++m) {
+            g_host_opts.chaos_intensity=(CdChaosIntensity)m;
+            for (int seats=2;seats<=6;++seats) {
+                g_drop_zones[0].expected_passengers=seats;
+                CHECK(ChaosRemainingEscortSeats(73)==6-seats);
+            }
+            CHECK(!ChaosScaledTier(9) && !ChaosScaledTier(12));
+            CHECK(ChaosScaledTier(10)==(m!=CD_CHAOS_OFF) && ChaosScaledTier(11)==(m!=CD_CHAOS_OFF));
+            if (m==CD_CHAOS_OFF) continue;
+            ChaosConfig a,b;
+            ChaosApplyHostIntensity(&a,NULL,cd_effective_chaos_for_difficulty(&g_host_opts,10));
+            b=a;
+            ChaosScaleDefaults(&a,10);
+            ChaosScaleDefaults(&b,11);
+            CHECK(a.cooldown==25 && b.cooldown==10 && a.total_cap==64 && b.total_cap==156);
+            CHECK(a.squad_size==10 && b.squad_size==10 && a.mission_budget<b.mission_budget);
+            g_d12_config_active=1;
+            CHECK(ChaosMountedLimit(1,0)==6 && ChaosMountedLimit(2,3)==10);
+            CHECK(ChaosDrawGroup(11)==4 && ChaosDrawGroup(12)==4);
+            CHECK(ChaosHullLimit(1,CHAOS_BUGS)==1 && ChaosHullLimit(0,CHAOS_BUGS)==2);
+        }
+        g_host_opts.loaded_from_file=0;
+        CHECK(ChaosRemainingEscortSeats(73)==4 && !ChaosScaledTier(10) && !ChaosScaledTier(11));
+    }
+    const char json[]="{\"theaterPreset\":\"level12-ultrakill\"}";
+    CHECK(cd_parse_host_options_json(json,strlen(json),&g_host_opts)==1);
+    CHECK(g_host_opts.target_active_units==-1 && g_host_opts.loaded_from_file);
+    for (int d=10;d<=12;++d) {
+        ChaosConfig cfg;
+        CdChaosIntensity intensity=cd_effective_chaos_for_difficulty(&g_host_opts,d);
+        CHECK(intensity==CD_CHAOS_ULTRAKILL && ChaosTierTimer(d)==(d<12));
+        ChaosApplyHostIntensity(&cfg,NULL,intensity);
+        ChaosScaleDefaults(&cfg,d);
+        CHECK(cfg.total_cap==(d==10?64:d==11?156:560));
+        CHECK(cfg.mission_budget==(d==10?3600:d==11?10000:25000));
+    }
+    g_drop_zones[0]=zone;
+    g_host_opts=saved;
+    g_d12_config_active=previous;
+}
+
 static void TestHoverAndDefaults(void)
 {
     ChaosActiveDropZone dz={0};
@@ -3610,6 +3893,7 @@ int main(void)
 
     InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 12u);
     ResetMockCountersAndModState();
+    TestLauncherTiersAndSeats();
     TestHoverAndDefaults();
     TestCoopAndSoloWaveCoalescerAndVariety53();
     TestD12NullPlanning53();
@@ -3641,6 +3925,7 @@ int main(void)
     TestAbortedDispatchDoesNotLeakInflightCache64();
     TestTier11LiveD12ForeignSpareEscort();
     TestPromotedBugMarchProjectsGroundAnchor();
+    TestMissionClockChanges();
     printf("PASS %u " CHAOS_MOD_VERSION " diegetic spawn delivery and physical source checks\n", checks);
     return 0;
 }

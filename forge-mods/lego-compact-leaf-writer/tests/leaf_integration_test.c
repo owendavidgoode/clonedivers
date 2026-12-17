@@ -43,11 +43,20 @@ static void FillSkins(void){
   Put(m,0x80,s->address+1024,8);Put(m,0x90,a->groups,4);Put(m,0x98,s->address+3072,8);Put(m,0xc8,out,4);
  }
 }
-static void SetActive(unsigned t,unsigned ordinal,unsigned grouped){
+static void SelectTarget(unsigned t,unsigned ordinal,unsigned grouped){
+ CHECK(t<7 && ordinal>=1 && ordinal<=4);
  activeTarget=t;activeOrdinal=ordinal;activeMode=grouped;activeMesh=meshes[t][ordinal]->address;activePool=rw->address+0x318;activeGraph=graphs[t]->address;
+}
+static void LoadPose(const unsigned char *record){
+ unsigned t=activeTarget;
+ memcpy(ivArrays[t][0]->bytes,record+256+1024,nodeCounts[t]*48);memcpy(ivArrays[t][1]->bytes,record+256+7168,nodeCounts[t]*48);
+ memcpy(ivArrays[7][0]->bytes,record+256+13312,107*48);memcpy(ivArrays[7][1]->bytes,record+256+18448,107*48);
+ activeCsr=U32(record+108);
+}
+static void SetActive(unsigned t,unsigned ordinal,unsigned grouped){
+ SelectTarget(t,ordinal,grouped);
  unsigned index=37;for(unsigned i=0;i<37;i++)if(U32(retained[i]+28)==t){index=i;break;}CHECK(index<37);
- memcpy(ivArrays[t][0]->bytes,retained[index]+256+1024,nodeCounts[t]*48);memcpy(ivArrays[t][1]->bytes,retained[index]+256+7168,nodeCounts[t]*48);
- memcpy(ivArrays[7][0]->bytes,retained[index]+256+13312,107*48);memcpy(ivArrays[7][1]->bytes,retained[index]+256+18448,107*48);activeCsr=U32(retained[index]+108);
+ LoadPose(retained[index]);
 }
 static void Invoke(void){_mm_setcsr(activeCsr);SetLastError(0x2468);CHECK(gw_dispatch(&writer,(void*)activeMesh,(void*)activePool,activeMode?(void*)activeGraph:NULL,engine+(activeMode?0x258aab:0x258e19))==1234);
  CHECK(_mm_getcsr()==0x5f81&&GetLastError()==0x13579&&!writer.fatal);}
@@ -57,8 +66,7 @@ static void Invoke(void){_mm_setcsr(activeCsr);SetLastError(0x2468);CHECK(gw_dis
 int LEAF_MAIN(int argc,char **argv){
  CHECK(argc==3);for(unsigned i=0;i<37;i++){char path[2048];snprintf(path,sizeof path,"%s/skin-invocation-%06u.bin",argv[1],i+1);FILE*f=fopen(path,"rb");CHECK(f&&fread(retained[i],1,46400,f)==46400&&fgetc(f)==EOF);fclose(f);}
  api.version=16;api.size=sizeof api;api.build_id=Build;api.mod_id=Id;api.load_phase=Phase;api.read=ReadMock;api.read_code=CodeMock;api.module_base=Module;api.on=On;api.on_game_thread=OnTick;api.logs_folder=Folder;api.log=Log;mod.api=&api;
- PoseSetup(5);static const unsigned bases[7]={14,12,15,12,15,12,17};
- for(unsigned t=0;t<7;t++){Put(descriptors[t][0],4,0xffffff,4);Put(descriptors[t][0],8,0,8);for(unsigned j=1;j<5;j++){Put(descriptors[t][j],0x98,bases[t]+j-1,4);Put(meshes[t][j],0x30,bases[t]+j-1,4);}}
+ RegisteredPoseSetup();
  FillSkins();gw_initialize(&writer,&invocationEnvelope,&shadowRig,engine,WriterCapture,NULL,WriterCompleted,NULL);writer.plan_capture=WriterPlan;
  writer.copy_sampler=SamplerCopy;
  writer.approved_next=(void*)OuterNext;*se_next_slot(&invocationEnvelope)=(void*)OuterNext;writer.leaf_next=writer.approved_leaf_next=(void*)LeafNext;

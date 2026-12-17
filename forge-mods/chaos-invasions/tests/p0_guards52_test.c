@@ -1554,8 +1554,11 @@ static void TestPrivateTier11(void)
             for(unsigned seed=21000;seed<(c?21004u:21064u);++seed){
                 int raw[6], expected[6], rows[32], cargo[32], original[6];
                 uint32_t roles[6];
+                /* Forced ULTRAKILL draws four then two, with one heavy per group. */
+                int group=c==3 ? 4 : 6;
                 g_prng_state=seed;
-                PickRoleArrayAndRows(CHAOS_BUGS,11,6,roles,raw);
+                PickRoleArrayAndRows(CHAOS_BUGS,11,group,roles,raw);
+                if(group<6) PickRoleArrayAndRows(CHAOS_BUGS,11,6-group,roles,raw+group);
                 uint32_t end=g_prng_state;
                 g_prng_state=seed;
                 PickRoleArrayAndRowsMasked(CHAOS_BUGS,11,6,roles,expected,1,1,!c&&full?mask:0,NULL);
@@ -1571,6 +1574,7 @@ static void TestPrivateTier11(void)
                     CHECK(job.breach_id==19 && job.delivery_kind==CHAOS_DELIVERY_BREACH && job.faction==CHAOS_BUGS);
                     unsigned r=job.row_slot;
                     CHECK(r<12);
+                    if(i==group) {CHECK(heavy<=1);heavy=0;}
                     heavy+=r>=6;
                     if(c) {CHECK(r==(unsigned)raw[i]);++controls;}
                     else if(!full || (mask&(1u<<raw[i]))) CHECK(r==(unsigned)raw[i]);
@@ -1588,7 +1592,8 @@ static void TestPrivateTier11(void)
                 }
                 CHECK(heavy<=1 && !g_spawn_queue.count);
                 g_prng_state=seed;
-                PickRoleArrayAndRows(CHAOS_SQUIDS,11,6,roles,original);
+                PickRoleArrayAndRows(CHAOS_SQUIDS,11,group,roles,original);
+                if(group<6) PickRoleArrayAndRows(CHAOS_SQUIDS,11,6-group,roles,original+group);
                 end=g_prng_state;
                 g_prng_state=seed;
                 CHECK(ChaosPickPlatoonCandidates(CHAOS_SQUIDS,11,6,rows,cargo)==6);

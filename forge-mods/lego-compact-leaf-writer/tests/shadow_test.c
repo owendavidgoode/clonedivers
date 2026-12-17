@@ -65,13 +65,13 @@ static DWORD WINAPI ThreadInvoke(void *p){
  if((GetCurrentThreadId()&(SE_TICKETS-1u))==excluded)return 77;
  Invoke();return 0;
 }
-static const sm_result *CheckRecord(se_view *view) {
+static void CheckRecord(se_view *view,sm_result *math) {
  CHECK(se_try_take(&invocationEnvelope,view));const se_record *r=view->record;
- const sm_result *math=(const sm_result*)(r->payload+IV_PAYLOAD_BYTES);
+ memcpy(math,r->payload+IV_PAYLOAD_BYTES,sizeof *math);
  CHECK(math->math_ok&&math->current_status==0&&math->previous_status==0);
  CHECK(math->protected_rows&&math->mesh_rows&&math->header_ok&&math->scope_verified);
  CHECK(math->restored_mxcsr==inputCsr&&r->delegate_mxcsr==inputCsr&&r->return_mxcsr==returnCsr);
- CHECK(!memcmp(r->payload,rawRecords[selected]+256,IV_PAYLOAD_BYTES));return math;
+ CHECK(!memcmp(r->payload,rawRecords[selected]+256,IV_PAYLOAD_BYTES));
 }
 int main(int argc,char **argv) {
  CHECK(argc==3);
@@ -82,15 +82,28 @@ int main(int argc,char **argv) {
  }
  SetupFixture();wchar_t directory[1100];CHECK(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,argv[2],-1,directory,1100)>0);
  CHECK(InvocationDirectoryInit(directory));
+ sm_result math;
+ unsigned mask=0;
  for(selected=0;selected<37;selected++) {
-  inputCsr=U32(rawRecords[selected]+108);Invoke();logsTick=0;CHECK(InvocationDrainOne(NULL));
+  inputCsr=U32(rawRecords[selected]+108);Invoke();
+  se_view row={0};
+  CheckRecord(&row,&math);
+  CHECK(!row.record->abandoned && row.record->capture_status==0);
+  uint64_t target=row.record->target.token/8;
+  CHECK(target<7);
+  mask|=1u<<target;
+  CHECK(se_release(&invocationEnvelope,&row));
  }
- CHECK(shadowRecords==37&&shadowOk==37&&!shadowFail&&invocationMask==0x7f&&recordLines==37&&mathLines==37);
- CHECK(!InvocationPending());InvocationTerminalLog(NULL,37,0,"complete",1);
+ CHECK(delegateCalls==37 && mask==0x7f && !InvocationPending());
+ /* The diagnostic writer requires a leaf receipt in addition to valid shadow math. */
+ SetupFixture();selected=0;inputCsr=U32(rawRecords[0]+108);Invoke();
+ CHECK(InvocationDrainOne(NULL));
+ CHECK(shadowRecords==1 && shadowFail==1 && invocationFatal && recordLines==1 && mathLines==1);
+ CHECK(!InvocationPending());
  CHECK(CloseHandle(invocationDirectoryHandle));invocationDirectoryHandle=INVALID_HANDLE_VALUE;
  /* Real ticket recursion bypass still delegates; private tail belongs to outer. */
  SetupFixture();selected=0;inputCsr=0x9fbd;recurse=1;Invoke();CHECK(delegateCalls==2);
- se_view v={0};CheckRecord(&v);CHECK(v.record->overlap_epoch_return>0);CHECK(se_release(&invocationEnvelope,&v));
+ se_view v={0};CheckRecord(&v,&math);CHECK(v.record->overlap_epoch_return>0);CHECK(se_release(&invocationEnvelope,&v));
  /* Deterministic occupied hash bucket: unchanged delegation, no observation. */
  SetupFixture();selected=0;inputCsr=0x9fa0;
  DWORD bucket=GetCurrentThreadId()&(SE_TICKETS-1u);
@@ -111,11 +124,12 @@ int main(int argc,char **argv) {
    CHECK(GetExitCodeThread(thread,&exitCode)&&exitCode==77);CloseHandle(thread);thread=NULL;
   }
   CHECK(thread&&WaitForSingleObject(entered,5000)==WAIT_OBJECT_0);
-  Invoke();const sm_result *second=CheckRecord(&v);cm_render48 expected[128];memcpy(expected,second->current,sizeof expected);
+  Invoke();CheckRecord(&v,&math);
   CHECK(v.record->active_at_entry==2&&se_release(&invocationEnvelope,&v));
   if(stop)se_stop(&invocationEnvelope);
-  SetEvent(resumeEvent);CHECK(WaitForSingleObject(thread,5000)==WAIT_OBJECT_0);CheckRecord(&v);
-  CHECK(!memcmp(expected,((const sm_result*)(v.record->payload+IV_PAYLOAD_BYTES))->current,sizeof expected));
+  SetEvent(resumeEvent);CHECK(WaitForSingleObject(thread,5000)==WAIT_OBJECT_0);
+  sm_result first;CheckRecord(&v,&first);
+  CHECK(!memcmp(math.current,first.current,sizeof math.current));
   CHECK(v.record->abandoned==stop&&se_release(&invocationEnvelope,&v));
   CloseHandle(thread);CloseHandle(entered);CloseHandle(resumeEvent);
  }

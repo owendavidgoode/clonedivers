@@ -1,5 +1,5 @@
 /* Effective staged-patch reader. A single texture tier must qualify every
- * part of one profile: Empire r66, legacy Empire, or Republic air wing. */
+ * part of one profile: base, repaired or legacy Empire, or Republic. */
 #pragma once
 #include <bcrypt.h>
 #include "streamed_assets.h"
@@ -21,7 +21,6 @@ typedef struct Proof
 } Proof;
 
 #define ASSET_COUNT (sizeof assets / sizeof assets[0])
-#define STREAMED_COUNT (sizeof streamedAssets / sizeof streamedAssets[0])
 #define MAX_ASSET_COUNT 256u
 _Static_assert(ASSET_COUNT <= MAX_ASSET_COUNT, "empire asset closure exceeds MAX_ASSET_COUNT");
 _Static_assert(STREAMED_COUNT <= MAX_ASSET_COUNT, "streamed closure exceeds MAX_ASSET_COUNT");
@@ -298,25 +297,28 @@ static int ScanAssets(const wchar_t* directory)
 
     if (empFound == ASSET_COUNT)
     {
-        /* Empty streams occur in r66 full, and r57 lighter has nonempty
-         * streams. Select by all hashes with a fresh mask per profile. */
-        const Asset* set = streamedAssets;
-        size_t count = STREAMED_COUNT;
-        size_t matched = MatchedParts(empProofs, set, count);
-        if (matched != count)
+        /* Each profile must match one tier across all of its parts. */
+        static const struct { const Asset* set; size_t count; } profiles[] = {
+            {streamedAssets, STREAMED_COUNT},
+            {repairedStreamedAssets, REPAIRED_STREAMED_COUNT},
+            {assets, ASSET_COUNT}
+        };
+        size_t best = 0;
+        char bestError[sizeof assetError];
+        for (size_t i = 0; i < sizeof profiles / sizeof profiles[0]; ++i)
         {
-            char r66Error[sizeof assetError];
-            memcpy(r66Error, assetError, sizeof r66Error);
-            set = assets;
-            count = ASSET_COUNT;
-            size_t legacy = MatchedParts(empProofs, set, count);
-            /* Keep the more specific failure for mutation diagnostics. */
-            if (legacy != count && matched >= legacy)
-                memcpy(assetError, r66Error, sizeof assetError);
-            matched = legacy;
-        }
-        if (matched == count)
-        {
+            const Asset* set = profiles[i].set;
+            size_t count = profiles[i].count;
+            size_t matched = MatchedParts(empProofs, set, count);
+            if (matched != count)
+            {
+                if (!i || matched > best)
+                {
+                    best = matched;
+                    memcpy(bestError, assetError, sizeof bestError);
+                }
+                continue;
+            }
             memcpy(proofs, empProofs, count * sizeof *proofs);
             activeAssets = set;
             activeAssetCount = count;
@@ -325,6 +327,7 @@ static int ScanAssets(const wchar_t* directory)
             assetError[0] = 0;
             return 1;
         }
+        memcpy(assetError, bestError, sizeof assetError);
         if (clnFound < CLONE_ASSET_COUNT) return 0;
     }
 

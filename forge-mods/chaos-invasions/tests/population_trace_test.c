@@ -1427,13 +1427,13 @@ static void TestPerceptionMultiWay(void)
 
     /* Verify BHV_FACTIONS completely untouched */
     for (int i = 0; i < 5; i++) CHECK(g_fac_masks[i] == fmask_vals[i]);
-    /* Verify Player & Sentry/SEAF perceivers untouched */
-    CHECK(*(uint32_t*)(g_perc_records_mem + 0u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x1u);
-    CHECK(*(uint32_t*)(g_perc_records_mem + 1u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x1u);
-    /* Verify Bug (0x2), Bot (0x4), Squid (0x8) keep own faction bit + neutral 0x10, clear other enemy bits */
-    CHECK(*(uint32_t*)(g_perc_records_mem + 2u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x12u);
-    CHECK(*(uint32_t*)(g_perc_records_mem + 3u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x14u);
-    CHECK(*(uint32_t*)(g_perc_records_mem + 4u * CHAOS_PERCEPTION_STRIDE + 0x13E8u) == 0x18u);
+    /* Player and sentry stay unchanged. Enemies keep their faction and neutral bits. */
+    const uint32_t expected_masks[] = {1u, 1u, 0x12u, 0x14u, 0x18u};
+    for (unsigned i = 0; i < 5; ++i) {
+        uint32_t mask;
+        memcpy(&mask, g_perc_records_mem + i * CHAOS_PERCEPTION_STRIDE + 0x13E8u, sizeof mask);
+        CHECK(mask == expected_masks[i]);
+    }
 
     /* Perception supplements the known-resource census, including unknown AI,
      * and must clear when enemies disappear instead of starving later waves. */
@@ -1746,13 +1746,13 @@ static void TestHostOptionsPresetsAndPrecedence(HfApi* api)
           config.total_cap == 64 && config.faction_cap == 40 &&
           config.squad_size == 20 && config.mission_budget == 960 &&
           config.squids_weight == 100);
-    /* Verify 8s grace triggers a 20-unit Bot assault wave (2x 6-troop CIS HMP Dropships + 8 queued outer platoon)! */
+    /* Two full launcher ships leave no room for escorts. */
     config.bots_weight = 100; config.squids_weight = 0; Publish();
     g_bridge_user_edit_mtime = 0ULL;
     ChaosReset(&clock_state, &config);
     Seconds(8);
     CHECK(g_transport_calls == 2u && g_pending.is_transport == 1 &&
-          g_pending.squad_size == 12 && (g_spawn_queue.count + g_roster_calls) == 8u);
+          g_pending.squad_size == 12 && (g_spawn_queue.count + g_roster_calls) == 0u);
 
     /* 3. Verify mtime precedence: newer in-game Mod Options Menu edit in ChaosInvasions.values wins */
     char bridge_edit[512];
@@ -5137,7 +5137,8 @@ static uint32_t RayProbe(uint32_t world, const float* origin, const float* direc
     ++ray_calls;
     CHECK(world == 0x80000011u && filter == 4349600 && capacity == 1);
     CHECK(origin == ray_origin && direction == ray_direction && length == ray_length);
-    *(uint32_t*)hits = 123;
+    uint32_t hit = 123;
+    memcpy(hits, &hit, sizeof hit);
     return 7; /* Preserve native return value, including counts above capacity. */
 }
 

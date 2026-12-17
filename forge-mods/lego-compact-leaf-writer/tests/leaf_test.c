@@ -5,7 +5,9 @@
 #include <string.h>
 #include "../src/writer_core.h"
 static gw_state state;static se_state binding;static cm_rig rig;
-static _Alignas(16) unsigned char files[37][46400],payload[46144],mesh[0xd0],pool[0x180],graph[56],skin[4096],subrecords[320],binds[3072],poses[2][6144],output[16384];
+static _Alignas(16) unsigned char files[37][46400],payload[46144],pool[0x180],graph[56],skin[4096],subrecords[320],binds[3072],poses[2][6144],output[16384];
+static _Alignas(16) struct { unsigned char header[0xc4]; LONG published; unsigned char tail[8]; } mesh_data;
+static unsigned char *const mesh=(unsigned char *)&mesh_data;
 static volatile LONG checks,outer_calls,leaf_calls,done,block,blocked;static HANDLE resume_event;
 static unsigned selected,mode,fault,nest,refuse_capture,refuse_recheck,alias_arrays,zero_counts;static const lp_asset *asset;
 static gw_receipt last;static uint32_t entry_csr=0x9fbd,entry_error=0x2468;
@@ -18,7 +20,7 @@ static uint32_t u32(const void *p){uint32_t x;memcpy(&x,p,4);return x;}
 static uintptr_t ptr(const void *p){uintptr_t x;memcpy(&x,p,8);return x;}
 static void set32(void *p,uint32_t v){memcpy(p,&v,4);}static void setptr(void *p,uintptr_t v){memcpy(p,&v,8);}
 static int read_fixture(uintptr_t at,void *out,size_t n,void *user){(void)user;
- const struct {const unsigned char *p;size_t n;} areas[]={{mesh,sizeof mesh},{pool,sizeof pool},{graph,sizeof graph},{skin,sizeof skin},{subrecords,sizeof subrecords},{binds,sizeof binds},{(const unsigned char*)poses,sizeof poses}};
+ const struct {const unsigned char *p;size_t n;} areas[]={{mesh,sizeof mesh_data},{pool,sizeof pool},{graph,sizeof graph},{skin,sizeof skin},{subrecords,sizeof subrecords},{binds,sizeof binds},{(const unsigned char*)poses,sizeof poses}};
  for(unsigned i=0;i<sizeof areas/sizeof areas[0];i++)if(at>=(uintptr_t)areas[i].p&&n<=areas[i].n&&at-(uintptr_t)areas[i].p<=areas[i].n-n){memcpy(out,(void*)at,n);return 1;}
  return 0;
 }
@@ -33,7 +35,7 @@ static int plan(lp_plan *p,se_record *r,int recheck,void *user){(void)user;
 static void completed(const se_record *r,void *user){(void)user;CHECK(r->call.optional_graph==(mode?(uintptr_t)graph:0));
  CHECK(r->return_mxcsr==0x5f81&&r->return_last_error==0x13579);AcquireSRWLockExclusive(&completion_lock);memcpy(&last,r->payload+GW_RECEIPT_OFFSET,sizeof last);ReleaseSRWLockExclusive(&completion_lock);InterlockedIncrement(&done);}
 static uint32_t fake_leaf(void *dst,const void *factor,const void *g,const void *bind,const uint32_t *palette,const uint32_t *map,uint32_t count){
- (void)dst;CHECK(factor&&(bind==binds||fault==5)&&(map==(uint32_t*)(skin+16)||fault==6));CHECK(palette>=((uint32_t*)skin)&&palette<(uint32_t*)(skin+sizeof skin));
+ (void)dst;CHECK(factor&&(bind==binds||fault==5)&&(map==(uint32_t*)(skin+16)||fault==6));CHECK((uintptr_t)palette>=(uintptr_t)skin&&(uintptr_t)palette<(uintptr_t)(skin+sizeof skin));
  CHECK(_mm_getcsr()==0x9fa1&&GetLastError()==0x7799);CHECK(g!=NULL);InterlockedIncrement(&leaf_calls);
  SetLastError(0x5544);_mm_setcsr(0x7f85);return count;
 }
@@ -41,7 +43,7 @@ static uint32_t changed_leaf(void *d,const void*f,const void*g,const void*b,cons
 static void invoke(void);
 static uint32_t fake_outer(void *m,void *p,void *g){
  CHECK(m==mesh&&p==pool&&g==(mode?(void*)graph:NULL));CHECK(_mm_getcsr()==entry_csr&&GetLastError()==entry_error);InterlockedIncrement(&outer_calls);
- if(!g)InterlockedExchange((volatile LONG*)(mesh+0xc4),0x10); /* Native-style early publication, before any leaf. */
+ if(!g)InterlockedExchange(&mesh_data.published,0x10); /* Native-style early publication, before any leaf. */
  if(nest&&!nested){nested=1;unsigned old=refuse_capture;refuse_capture=1;invoke();refuse_capture=old;nested=0;}
  _Alignas(16) unsigned char factor[96]={0};uintptr_t directory=(uintptr_t)skin+u32(skin+12);unsigned total=asset->groups*2;
  if(fault==8)total--;if(fault==9)total++;
@@ -56,7 +58,7 @@ static uint32_t fake_outer(void *m,void *p,void *g){
   _mm_setcsr(0x9fa1);SetLastError(0x7799);
   uint32_t result=gw_leaf_dispatch(&state,(void*)dest,factor+48*t,(void*)source,b,(uint32_t*)pal,map,n,caller);
   CHECK(result==n&&_mm_getcsr()==0x7f85&&GetLastError()==0x5544);
-  if(!g)CHECK(InterlockedCompareExchange((volatile LONG*)(mesh+0xc4),0,0)==0x10);
+  if(!g)CHECK(InterlockedCompareExchange(&mesh_data.published,0,0)==0x10);
  }
  if(block){InterlockedIncrement(&blocked);CHECK(WaitForSingleObject(resume_event,10000)==WAIT_OBJECT_0);}
  SetLastError(0x13579);_mm_setcsr(0x5f81);return 0x10;
@@ -67,7 +69,7 @@ static void setup(unsigned index,unsigned grouped){
  selected=index;mode=grouped;fault=nest=refuse_capture=refuse_recheck=block=blocked=alias_arrays=zero_counts=0;outer_calls=leaf_calls=done=0;memset(&last,0,sizeof last);
  memset(&state,0,sizeof state);memset(&binding,0,sizeof binding);memcpy(payload,files[index]+256,sizeof payload);
  unsigned target=u32(files[index]+28),ordinal=u32(files[index]+32);uint64_t resource=ptr(files[index]+64);asset=lp_asset_find(resource,ordinal);CHECK(asset);
- memset(mesh,0,sizeof mesh);memset(pool,0,sizeof pool);memset(skin,0,sizeof skin);memset(subrecords,0,sizeof subrecords);
+ memset(mesh,0,sizeof mesh_data);memset(pool,0,sizeof pool);memset(skin,0,sizeof skin);memset(subrecords,0,sizeof subrecords);
  unsigned count=u32(payload+184),node=u32(payload+112);memcpy(poses[0],payload+1024,6144);memcpy(poses[1],payload+7168,6144);
  memcpy(graph,payload+256,56);setptr(graph+24,(uintptr_t)poses[0]);setptr(graph+48,(uintptr_t)poses[1]);
  set32(mesh+0x30,node);setptr(mesh+0x38,(uintptr_t)graph);setptr(mesh+0x70,(uintptr_t)skin);setptr(mesh+0x80,(uintptr_t)binds);set32(mesh+0x90,asset->groups);setptr(mesh+0x98,(uintptr_t)subrecords);

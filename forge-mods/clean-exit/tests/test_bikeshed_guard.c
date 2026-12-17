@@ -109,6 +109,23 @@ static uint32_t* ChannelHeadPtr(MockBikeshedArena* a, uint8_t ch)
     return (uint32_t*)((uintptr_t)a->ready_heads_base + ((uintptr_t)ch << 6));
 }
 
+static uint32_t ReadMockHead(const uint8_t* bytes)
+{
+    uint32_t value;
+    memcpy(&value, bytes, sizeof value);
+    return value;
+}
+
+static void WriteMockHead(uint8_t* bytes, uint32_t value)
+{
+    memcpy(bytes, &value, sizeof value);
+}
+
+static void PutMockAddress(uint8_t* bytes, uintptr_t value)
+{
+    memcpy(bytes, &value, sizeof value);
+}
+
 static void MockBikeshedInit(MockBikeshedArena* a, uint32_t max_tasks)
 {
     memset(a, 0, sizeof(*a));
@@ -138,12 +155,12 @@ static void MockBikeshedInit(MockBikeshedArena* a, uint32_t max_tasks)
     a->tasks             = (BikeshedTask*)(a->shed + off_tasks);
     a->dep_links         = (MockDepLink*)(a->shed + off_deps);
 
-    *(uintptr_t*)(a->shed + 0x140u) = (uintptr_t)a->ready_heads_base;
-    *(uintptr_t*)(a->shed + 0x148u) = (uintptr_t)a->ready_indexes;
-    *(uintptr_t*)(a->shed + 0x150u) = (uintptr_t)a->free_next_indexes;
-    *(uintptr_t*)(a->shed + 0x158u) = (uintptr_t)a->dep_free_next;
-    *(uintptr_t*)(a->shed + 0x160u) = (uintptr_t)a->tasks;
-    *(uintptr_t*)(a->shed + 0x168u) = (uintptr_t)a->dep_links;
+    PutMockAddress(a->shed + 0x140u, (uintptr_t)a->ready_heads_base);
+    PutMockAddress(a->shed + 0x148u, (uintptr_t)a->ready_indexes);
+    PutMockAddress(a->shed + 0x150u, (uintptr_t)a->free_next_indexes);
+    PutMockAddress(a->shed + 0x158u, (uintptr_t)a->dep_free_next);
+    PutMockAddress(a->shed + 0x160u, (uintptr_t)a->tasks);
+    PutMockAddress(a->shed + 0x168u, (uintptr_t)a->dep_links);
 
     /* Populate 1-based free task list [1 .. max_tasks], terminating in 0 (EMPTY). */
     for (uint32_t i = 0u; i < max_tasks; ++i)
@@ -152,13 +169,13 @@ static void MockBikeshedInit(MockBikeshedArena* a, uint32_t max_tasks)
         a->tasks[i].task_id = ((a->generation & 0x1FFu) << 23) | (i + 1u);
         a->tasks[i].child_dep_count = 0u;
     }
-    *(volatile uint32_t*)(a->shed + 0x40u) = 1u; /* m_FreeTaskHead = slot 1 */
+    WriteMockHead(a->shed + 0x40u, 1u); /* m_FreeTaskHead = slot 1 */
 
     for (uint32_t d = 0u; d < MOCK_MAX_DEPS; ++d)
     {
         a->dep_free_next[d] = (d + 1u < MOCK_MAX_DEPS) ? (d + 2u) : 0u;
     }
-    *(volatile uint32_t*)(a->shed + 0x80u) = 1u; /* m_FreeDependencyHead = 1 */
+    WriteMockHead(a->shed + 0x80u, 1u); /* m_FreeDependencyHead = 1 */
 }
 
 static void MockBikeshedFree(MockBikeshedArena* a)
@@ -179,7 +196,7 @@ static int __fastcall MockOrig_Bikeshed_CreateTasks(
 
     assert(shed == g_arena.shed);
     /* Verify enough free slots exist before popping, matching Bikeshed's multi-pop transaction. */
-    uint32_t cur = *(volatile uint32_t*)(g_arena.shed + 0x40u) & BIKESHED_TASK_INDEX_MASK;
+    uint32_t cur = ReadMockHead(g_arena.shed + 0x40u) & BIKESHED_TASK_INDEX_MASK;
     uint32_t avail = 0u;
     while (cur != 0u && avail < count)
     {
@@ -194,10 +211,10 @@ static int __fastcall MockOrig_Bikeshed_CreateTasks(
 
     for (uint32_t i = 0u; i < count; ++i)
     {
-        uint32_t head = *(volatile uint32_t*)(g_arena.shed + 0x40u) & BIKESHED_TASK_INDEX_MASK;
+        uint32_t head = ReadMockHead(g_arena.shed + 0x40u) & BIKESHED_TASK_INDEX_MASK;
         assert(head >= 1u && head <= g_arena.max_tasks);
         uint32_t next = g_arena.free_next_indexes[head - 1u] & BIKESHED_TASK_INDEX_MASK;
-        *(volatile uint32_t*)(g_arena.shed + 0x40u) = next;
+        WriteMockHead(g_arena.shed + 0x40u, next);
 
         BikeshedTask* t = &g_arena.tasks[head - 1u];
         t->child_dep_count = 1u;
@@ -274,8 +291,8 @@ static void RetireTaskSlot(MockBikeshedArena* a, uint32_t idx1)
                 *head = p_idx1;
             }
         }
-        a->dep_free_next[dep_idx1 - 1u] = *(volatile uint32_t*)(a->shed + 0x80u);
-        *(volatile uint32_t*)(a->shed + 0x80u) = dep_idx1;
+        a->dep_free_next[dep_idx1 - 1u] = ReadMockHead(a->shed + 0x80u);
+        WriteMockHead(a->shed + 0x80u, dep_idx1);
         dep_idx1 = next_dep;
     }
 
@@ -284,9 +301,9 @@ static void RetireTaskSlot(MockBikeshedArena* a, uint32_t idx1)
     if (a->generation == 0u) a->generation = 1u;
     t->task_id = (a->generation << 23) | idx1;
 
-    uint32_t old_head = *(volatile uint32_t*)(a->shed + 0x40u) & BIKESHED_TASK_INDEX_MASK;
+    uint32_t old_head = ReadMockHead(a->shed + 0x40u) & BIKESHED_TASK_INDEX_MASK;
     a->free_next_indexes[idx1 - 1u] = old_head;
-    *(volatile uint32_t*)(a->shed + 0x40u) = idx1;
+    WriteMockHead(a->shed + 0x40u, idx1);
 }
 
 static void __fastcall MockOrig_Bikeshed_ReadyTasks(void* shed, uint32_t count, const uint32_t* ids)
@@ -338,9 +355,9 @@ static int __fastcall MockOrig_Bikeshed_AddDependencies(
             BikeshedTask* child = &g_arena.tasks[c_idx1 - 1u];
             assert(child->task_id == c_id);
 
-            uint32_t dep_head = *(volatile uint32_t*)(g_arena.shed + 0x80u);
+            uint32_t dep_head = ReadMockHead(g_arena.shed + 0x80u);
             assert(dep_head >= 1u && dep_head <= MOCK_MAX_DEPS);
-            *(volatile uint32_t*)(g_arena.shed + 0x80u) = g_arena.dep_free_next[dep_head - 1u];
+            WriteMockHead(g_arena.shed + 0x80u, g_arena.dep_free_next[dep_head - 1u]);
 
             uint32_t old_first = ((uint32_t)child->parent_dep_hi[0]) |
                                  ((uint32_t)child->parent_dep_hi[1] << 8) |
@@ -595,7 +612,7 @@ static void Test2_Transient8192ExhaustionRescue(void)
         assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &release_spec, 1u, 1u, 3u, &held_ids[i]) == 1);
     }
     /* Freelist is now 100% empty (m_FreeTaskHead == 0)! Ready 8 Channel 10 tasks alongside the 10 forbidden tasks. */
-    assert((*(volatile uint32_t*)(g_arena.shed + 0x40u) & BIKESHED_TASK_INDEX_MASK) == 0u);
+    assert((ReadMockHead(g_arena.shed + 0x40u) & BIKESHED_TASK_INDEX_MASK) == 0u);
     Detour_Bikeshed_ReadyTasks(g_arena.shed, 8u, &held_ids[0]);
     g_mock_execute_one_channel_mask = 0u;
 
@@ -627,7 +644,7 @@ static void Test2_Transient8192ExhaustionRescue(void)
         uint32_t id = 0u;
         assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &hold_spec, 1u, 1u, 3u, &id) == 1);
     }
-    assert((*(volatile uint32_t*)(g_arena.shed + 0x40u) & BIKESHED_TASK_INDEX_MASK) == 0u);
+    assert((ReadMockHead(g_arena.shed + 0x40u) & BIKESHED_TASK_INDEX_MASK) == 0u);
     Detour_Bikeshed_ReadyTasks(g_arena.shed, 1u, &reent_id);
 
     uint32_t outer_id = ISSUE_50_GARBAGE_ID;
@@ -968,7 +985,7 @@ static void Test4_CapturePinVerificationAndStallSampler(const char* capture_arg)
         assert(strstr(g_last_hf_log, "reason=hook_failed") != NULL);
     }
     g_fail_registration = 6;
-    *(uintptr_t*)(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON) = 0u;
+    PutMockAddress(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON, 0u);
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
     assert(g_bikeshed_guard_installed == 1 && g_fake_exe_hooks_count == 5u);
     assert(strstr(g_last_hf_log, "reason=hook_failed symbol=TaskManager::Init widening=disabled"));
@@ -977,7 +994,7 @@ static void Test4_CapturePinVerificationAndStallSampler(const char* capture_arg)
 
     /* 4C: OnGameLoaded when [exeBase + 0x23B0CF8] == 0 -> installs 6 hooks (including Hook #6 +0x625500)
      *     and Detour_TaskManager_Init widens max_tasks 8192 -> 32768 while preserving all 6 args! */
-    *(uintptr_t*)(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON) = 0u;
+    PutMockAddress(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON, 0u);
     g_fake_exe_hooks_count = 0u;
     InterlockedExchange(&g_bikeshed_guard_installed, 0);
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
@@ -997,7 +1014,7 @@ static void Test4_CapturePinVerificationAndStallSampler(const char* capture_arg)
     /* 4D: OnGameLoaded when [exeBase + 0x23B0CF8] != 0 -> installs 5 hooks & logs initial_max_tasks=8192 */
     MockBikeshedInit(&g_arena, 8192u);
     g_mock_tm.bikeshed = g_arena.shed;
-    *(uintptr_t*)(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON) = (uintptr_t)&g_mock_tm;
+    PutMockAddress(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON, (uintptr_t)&g_mock_tm);
     g_fake_exe_hooks_count = 0u;
     InterlockedExchange(&g_bikeshed_guard_installed, 0);
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);

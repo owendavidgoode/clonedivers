@@ -435,6 +435,28 @@ check(destroyed == destroyed_before_ship_return + 23 and ClonediversCisFleet.cou
 check(ClonediversCisFleet.scene == 'ship' and #ClonediversCisFleet.orbital_origins.friendly == 0,
     'failed to clear surface orbital_origins on return to ship')
 
+-- Recycle the same world handle after an abrupt loss on alternate missions.
+for cycle = 1, 64 do
+    local start, retired = spawned, destroyed
+    game = 4
+    run(35)
+    check(fleet.scene == 'surface' and fleet.count == 45 and spawned == start + 45)
+    check(destroyed == retired + 41 and #fleet.orbital_origins.enemy == 5)
+    if cycle % 2 == 0 then
+        worlds = {}
+        run(2)
+        check(not fleet.world and fleet.count == 0 and destroyed == retired + 41)
+        worlds = {world}
+    else
+        retired = retired + 45
+    end
+    game = 3
+    run(35)
+    check(fleet.scene == 'ship' and fleet.count == 41 and spawned == start + 86)
+    check(destroyed == retired + 41 and not next(fleet.orbital_origins.enemy)
+        and not next(fleet.orbital_origins.friendly))
+end
+
 -- 9. Shutdown cleanup and return preservation
 local total_spawned_before_shutdown = spawned
 local destroyed_before_shutdown = destroyed

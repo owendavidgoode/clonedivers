@@ -617,6 +617,36 @@ int main(int argc, char** argv)
     CHECK(current_decay.minimum == (float)CC_DEFAULT_NATURAL_DECAY_S &&
           current_decay.maximum == (float)CC_DEFAULT_NATURAL_DECAY_S, "decay set to 15.0s natural default");
     CHECK(edits[0].held == 1, "edit[0] marked held on host");
+    {
+        g_mock_state = HF_STATE_SHIP;
+        cc_tick(self, 0.016f, NULL);
+        unsigned before = g_checks;
+        for (unsigned cycle = 0; cycle < 64; ++cycle) {
+            unsigned prior = writes;
+            g_mock_state = HF_STATE_MISSION;
+            run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
+            CHECK(edits[0].held && writes == prior + 1, "one template write per mission");
+            unsigned epoch = cc_journal_epoch;
+            for (unsigned j = 0; j < 3; ++j) {
+                setup_corpse_in_queue(0x101u + j, 0x201u + j, 2u, 1u);
+                cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+                cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
+                unsigned k = cc_next_life(0);
+                CHECK(k < CC_MAX_LIVES && factory_lives[k].entity == 0x201u + j, "current corpse tracked");
+                CHECK(k < CC_MAX_LIVES && cc_next_life(k + 1) == CC_MAX_LIVES, "unseen corpse retired");
+            }
+            g_mock_state = HF_STATE_SHIP;
+            cc_tick(self, 0.016f, NULL);
+            memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
+            CHECK(cc_journal_epoch == epoch + 1 && !cc_journal.count && !factory_credit &&
+                  cc_next_life(0) == CC_MAX_LIVES, "ship closes the queue");
+            CHECK(writes == restores && !conflicts && !cc_any_held(), "all template edits restored");
+            CHECK(!memcmp(&current_decay, &cc_targets[0].native, sizeof current_decay), "native timer restored");
+        }
+        printf("Cleanup soak: %u checks\n", g_checks - before);
+        g_mock_state = HF_STATE_MISSION;
+        run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
+    }
 
     setup_corpse_in_queue(0x101u, 0x202u, 1u, 1u);
     for (int i = 0; i < 120; ++i) cc_factory_update((uintptr_t)g_fake_queue, 0.25f);
