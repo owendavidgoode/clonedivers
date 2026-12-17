@@ -51,6 +51,7 @@ class Scope(unittest.TestCase):
             _, wwise_tests = scope.describe(wwise_src)
             self.assertIn("tools/test-hd2-bank-rebase.py", wwise_tests)
             self.assertIn("tools/test-wwise-routes.py", wwise_tests)
+            self.assertIn("tools/forge-lab/test_competing_hirc.py", wwise_tests)
         tracked_mod_tests = [
             line for line in scope.git("ls-files", "forge-mods/*/tests/*").decode("utf-8").splitlines() if line
         ]

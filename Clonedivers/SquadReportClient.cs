@@ -1075,7 +1075,6 @@ public sealed class SquadReportClient
                     continue;
                 }
                 frame.Pos = childOutcome;
-                frames[topIdx] = frame;
             }
 
             int j = frame.Pos;
@@ -1286,6 +1285,17 @@ public sealed class SquadReportClient
                     continue;
                 }
                 bool ipv6Host = inAuthority && (end == minEnd || text[end - 1] == '@');
+                bool commaQueryList = inQuery && openBrackets + openBraces == 0 && end > minEnd && text[end - 1] is ',' or ';';
+                if (commaQueryList)
+                {
+                    if (TryGetClosedUrlContainerEnd(text, end, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos, out int commaBracketEnd) &&
+                        IsCommaSeparatedQueryContainer(text, minEnd, end, commaBracketEnd))
+                    {
+                        end = commaBracketEnd;
+                        continue;
+                    }
+                    break;
+                }
                 bool paramSubscript = !inAuthority && end > minEnd && (openBrackets + openBraces > 0 || char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']' or '=');
                 if (!ipv6Host && !paramSubscript) break;
                 if (paramSubscript && openBrackets + openBraces == 0 &&
@@ -1303,6 +1313,17 @@ public sealed class SquadReportClient
             }
             else if (c == '{')
             {
+                bool commaQueryList = inQuery && openBrackets + openBraces == 0 && end > minEnd && text[end - 1] is ',' or ';';
+                if (commaQueryList)
+                {
+                    if (TryGetClosedUrlContainerEnd(text, end, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos, out int commaBraceEnd) &&
+                        IsCommaSeparatedQueryContainer(text, minEnd, end, commaBraceEnd))
+                    {
+                        end = commaBraceEnd;
+                        continue;
+                    }
+                    break;
+                }
                 bool pathTemplate = !inAuthority && !inQuery && openBrackets + openBraces == 0 && end > minEnd && text[end - 1] == '/';
                 bool queryObject = inQuery && end > minEnd && (openBrackets + openBraces > 0 || text[end - 1] is '=' or '?' or '&');
                 if (!pathTemplate && !queryObject) break;
@@ -1408,7 +1429,8 @@ public sealed class SquadReportClient
             else
             {
                 int valStart = pos + 1;
-                if (valStart >= text.Length || char.IsWhiteSpace(text[valStart]) || text[valStart] is ',' or ';' or '}' or ']')
+                while (valStart < text.Length && IsHorizontalWhitespace(text[valStart])) valStart++;
+                if (valStart >= text.Length || text[valStart] is '\r' or '\n' or ',' or ';' or '}' or ']')
                     return false;
                 if (TryMatchQuoteToken(text, valStart, out int vqLen, allowSingleQuote: true))
                 {
@@ -1417,6 +1439,10 @@ public sealed class SquadReportClient
                     int vqEnd = ScanPastQuotedLiteral(text, valStart, vqLen, out bool vqClosed);
                     if (!vqClosed || (vqEnd < text.Length && !IsHorizontalWhitespace(text[vqEnd]) && !IsImmediateClosingBoundary(text, vqEnd, allowClosingRawQuote: vqLen > 1) && text[vqEnd] != '.'))
                         return false;
+                }
+                else if (valStart > pos + 1)
+                {
+                    return false;
                 }
             }
         }
@@ -1430,6 +1456,11 @@ public sealed class SquadReportClient
             return text[qSepPos] == ':';
         return TryReadUnquotedAssignmentSeparator(text, pos, out int sepPos) && text[sepPos] == ':';
     }
+
+    static bool IsCommaSeparatedQueryContainer(string text, int minEnd, int end, int closeEnd) =>
+        (end >= minEnd + 2 && text[end - 2] is ']' or '}') ||
+        (closeEnd < text.Length && text[closeEnd] is '&' or ';') ||
+        (closeEnd + 1 < text.Length && text[closeEnd] == ',' && text[closeEnd + 1] is '[' or '{');
 
     static void RecordUrlBracketFailure(ref Dictionary<int, int>? dict, List<int> openStack)
     {

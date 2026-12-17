@@ -1549,10 +1549,12 @@ internal static class Milestone1CoreTests
             "https://example.org/cb?x=1;filter={\"id\":1}&code=CanaryJsonUrl4 and " +
             "https://example.org/cb?filter=\\u0022x\\u0022&code=CanaryJsonUrl6 and " +
             "https://example.org/cb?filter=\\u0022a\\\"b\\u0022&code=CanaryJsonUrl8 and " +
+            "https://example.org/cb?ids=[1],[2]&code=CanaryJsonUrl9 and " +
+            "https://example.org/cb?filters={\"a\":1},{\"b\":2}&code=CanaryJsonUrl10 and " +
             "https://example.org/cb?x=1;filter=\\u0022x\\u0022&code=CanaryJsonUrl7 and " +
-            "{https://example.org/cb?filter={\"id\":1}&code=CanaryJsonUrl5}", 1500);
+            "{https://example.org/cb?filter={\"id\":1}&code=CanaryJsonUrl5}", 1700);
         var inlineJsonUrlKeepPath = SquadReportClient.ScrubCredentials(
-            "Redirect https://example.org/cb?filter={\"id\":1}&code=CanaryKeepPathJson and {https://example.org/cb?code=CanaryWrappedBrace}");
+            "Redirect https://example.org/cb?filter={\"id\":1}&code=CanaryKeepPathJson and https://example.org/cb?ids=[1],[2]&code=CanaryKeepPathMulti and {https://example.org/cb?code=CanaryWrappedBrace}");
         var nbspSecrets = SquadReportClient.ScrubSensitiveText(
             "token=\u00A0CanaryNbsp1 token\u00A0=\u00A0CanaryNbsp2 \"token\":\u00A0\"CanaryNbsp3\" \"token\":\u00A0CanaryNbsp4 Authorization:\u00A0Bearer\u00A0CanaryNbsp5 Bearer\u00A0CanaryNbsp6", 600);
         var nbspCredentials = SquadReportClient.ScrubCredentials(
@@ -1577,8 +1579,12 @@ internal static class Milestone1CoreTests
             "error display=27\" token=\"CanaryInch1\" and label=\"unclosed token=\"CanaryInch2\" and label=\"unclosed token=\" CanaryInch4\" and label=\"unclosed token=\" CanaryInch5\". and msg=\"token=\" password=\".CanarySib1\" and msg=\"token=\" password=\" CanarySib2\"", 900);
         var emptyTokenQuotedSibling = SquadReportClient.ScrubSensitiveText(
             "msg=\"token=\" status=\"offline\"", 200);
+        var emptyTokenSpacedEqSibling = SquadReportClient.ScrubSensitiveText(
+            "msg=\"token=\" status= \"offline\"", 200);
         var filledTokenQuotedSibling = SquadReportClient.ScrubSensitiveText(
             "msg=\"token=CanarySib3\" status=\"offline\"", 200);
+        var filledTokenSpacedEqSibling = SquadReportClient.ScrubSensitiveText(
+            "msg=\"token=CanarySib4\" status= \"offline\"", 200);
         var crossLineFoldedQuoteReset = SquadReportClient.ScrubCredentials(
             "label=\"broken token=\n  abc msg=\"token=\" password=\"CanaryCrossRaw\"\n" +
             "label=\\\"broken token=\n  abc msg=\\\"token=\\\" password=\\\"CanaryCrossBs\\\"\n" +
@@ -1641,7 +1647,7 @@ internal static class Milestone1CoreTests
               inlineJsonUrlQuery.Contains("crash: retained_json_url1") &&
               inlineJsonUrlQuery.EndsWith("{<url-redacted>}", StringComparison.Ordinal) &&
               !inlineJsonUrlKeepPath.Contains("Canary") &&
-              inlineJsonUrlKeepPath == "Redirect https://example.org/cb?[query omitted] and {https://example.org/cb?[query omitted]}" &&
+              inlineJsonUrlKeepPath == "Redirect https://example.org/cb?[query omitted] and https://example.org/cb?[query omitted] and {https://example.org/cb?[query omitted]}" &&
               !nbspSecrets.Contains("Canary") &&
               !nbspCredentials.Contains("Canary") &&
               !embeddedQuoteSecrets.Contains("Canary") &&
@@ -1662,7 +1668,9 @@ internal static class Milestone1CoreTests
               !inchMarkBeforeQuotedToken.Contains("Canary") &&
               inchMarkBeforeQuotedToken.StartsWith("error display=27\" [redacted-credential]", StringComparison.Ordinal) &&
               emptyTokenQuotedSibling == "msg=\"token=\" status=\"offline\"" &&
+              emptyTokenSpacedEqSibling == "msg=\"token=\" status= \"offline\"" &&
               filledTokenQuotedSibling == "msg=\"[redacted-credential]\" status=\"offline\"" &&
+              filledTokenSpacedEqSibling == "msg=\"[redacted-credential]\" status= \"offline\"" &&
               !crossLineFoldedQuoteReset.Contains("Canary") &&
               !embeddedQuoteCreds.Contains("Canary") &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
