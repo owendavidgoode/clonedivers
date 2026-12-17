@@ -69,6 +69,7 @@ internal static class LinuxBootstrapTests
 
         foreach (var (tail, secret) in new[]
         {
+            ("", false),
             (", crash: disk full, code=12, retry failed", false),
             (". Clients' sockets closed", false),
             (", crash: disk full, code=12, retry failed\" status=401", true),
@@ -113,6 +114,51 @@ internal static class LinuxBootstrapTests
             string ticketMessage = $"msg={q}foo ticket={q} status=401 detail={q}offline{q}";
             string hidden = $"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}";
             const string retry = ", crash: disk full, code=12, retry failed";
+            const string resumed = ", crash: retry failed [0] again";
+            foreach (string reason in new[]
+            {
+                "\"timeout\"", "\"\"", "\"}\"", "\",\"", "\"]\"", "\":\"", "\"timeout\" ",
+                "\",[1]\"", "\",true,\"", "\"}, failed\""
+            })
+            {
+                string tail = $"{resumed}, reason={reason}{q} status=401";
+                ExpectLog(hidden + tail, true);
+            }
+            foreach (string diagnosticClause in new[]
+            {
+                resumed + " reason=\"timeout\"", ", crash: disk full reason=\"timeout\"",
+                $"{resumed}  reason={q}timeout{q} retry failed", $"{resumed}\t reason={q}timeout{q}",
+                $"{resumed} code=12 retry failed reason={q}timeout{q} still offline",
+                $"{resumed} reason={q}timeout{q} retry failed", resumed + " code=12 retry failed",
+                resumed + " \"reason\"=\"timeout\" retry failed", resumed + " reason=\"timeout\" retry failed",
+                ", crash: disk full reason=\"timeout\" retry failed"
+            })
+            {
+                ExpectLog(ticketMessage + diagnosticClause, false);
+                string tail = $"{diagnosticClause} failed{q} status=401";
+                ExpectLog(hidden + tail, true);
+            }
+            if (q.Length > 1)
+            {
+                string outer = q.Length == 6 ? "\\\"" : "\"";
+                foreach (string close in new[] { "}", " ] }", $", {outer}next{outer}: 1", ", 42]", ", true]" })
+                {
+                    string fragment = $"{outer}log{outer}: {outer}{ticketMessage}{outer}{close}";
+                    ExpectLog(fragment, false);
+                }
+                if (q.Length == 6)
+                {
+                    string nestedClose = $"{outer}log{outer}: {outer}{ticketMessage}{outer}}}\"}}";
+                    ExpectLog(nestedClose, false);
+                }
+                foreach (string reason in new[] { "timeout", "", "}", ",", ", failed" })
+                {
+                    string tail = $"{resumed} reason={outer}{reason}{outer}{q} status=401";
+                    ExpectLog(hidden + tail, true);
+                }
+                string stray = $"{resumed} failed{outer}, failed{q} status=401";
+                ExpectLog(hidden + stray, true);
+            }
             foreach (string note in new[]
             {
                 "[0] again", "{\"k\":1} again", "[0] and [1]", "[0] and {\"k\":1}",
@@ -132,6 +178,7 @@ internal static class LinuxBootstrapTests
             {
                 " and [1,2]", " and  [1,2]", " and {\"a\":1}", " and [1,{\"a\":[0]}]",
                 " and [1,2] and [3,4]", ", crash: retry failed [0] again, reason=\"timeout\" failed",
+                ", crash: disk full reason=\"timeout\"", resumed + " reason=\"timeout\", failed",
                 " and [1] and [2]", retry + " [0]", retry + " [0], failed", retry + " [0] again",
                 " and  [1,2]. failed", " and [1,2] reason=\"timeout\", failed", " and [1,2",
                 " and [0] and {\"a\":1}, failed", retry + " [0] requests"

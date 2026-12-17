@@ -880,6 +880,13 @@ public sealed class SquadReportClient
         return TrySkipAnd(text, ref word) && (word == text.Length || text[word] is '{' or '[');
     }
 
+    static bool StartsDiagnosticField(string text, int pos, out int next)
+    {
+        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
+        next = pos;
+        return pos < text.Length && text[pos] is not ('\r' or '\n') && StartsNextAssignment(text, pos);
+    }
+
     static int ScanDiagnosticProse(string text, int start, bool wrapperSingle, ref ContainerScanState scanState)
     {
         Stack<char>? closers = null;
@@ -902,8 +909,12 @@ public sealed class SquadReportClient
             {
                 if (closers is not { Count: > 0 } || closers.Pop() != c) break;
             }
-            else if (closers is not { Count: > 0 } &&
-                     (c == ';' || (c == ',' && StartsNextAssignment(text, pos + 1)))) break;
+            else if (closers is not { Count: > 0 } && IsFieldSeparator(c))
+            {
+                if (c == ';') break;
+                if (StartsDiagnosticField(text, pos + 1, out int next)) break;
+                pos = next - 1;
+            }
         }
         return pos;
     }
@@ -948,11 +959,50 @@ public sealed class SquadReportClient
         }
     }
 
+    // A less escaped quote may open a diagnostic value instead of closing
+    // an enclosing JSON string. Check the syntax outside that string.
+    static bool IsEnclosingJsonClose(string text, int pos, int len)
+    {
+        pos += len;
+        while (true)
+        {
+            while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
+            int start = pos;
+            while (pos < text.Length && (text[pos] is '}' or ']' || IsHorizontalWhitespace(text[pos]))) pos++;
+            if (pos == text.Length || text[pos] is '\r' or '\n') return true;
+            if (len != 2 || pos == start || text[pos] != '"') break;
+            // The escaped JSON container itself ended inside a raw string.
+            len = 1;
+            pos++;
+        }
+
+        if (text[pos] is not (',' or ':')) return false;
+        pos++;
+        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
+        if (pos == text.Length || text[pos] is '\r' or '\n' or '{' or '[') return true;
+        // A comma inside reason="," is not followed by another JSON member.
+        if (TryMatchQuoteToken(text, pos, out int nextLen) && nextLen == len)
+        {
+            pos = ScanPastQuotedLiteral(text, pos, len, out bool closed);
+            if (!closed) return false;
+        }
+        else
+        {
+            int start = pos;
+            while (pos < text.Length && (char.IsAsciiLetterOrDigit(text[pos]) || text[pos] is '-' or '+' or '.')) pos++;
+            var token = text.AsSpan(start, pos - start);
+            if (token is not ("true" or "false" or "null") &&
+                !double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out _)) return false;
+        }
+        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
+        return pos == text.Length || text[pos] is '\r' or '\n' or ',' or ':' or '}' or ']';
+    }
+
     static bool IsSiblingFieldEnd(string text, int end, int wrapperQuoteLen, bool wrapperSingle,
         ref ContainerScanState scanState, bool inColonProse = false)
     {
         // A JSON span can interrupt a clause mid-sentence or just before a field.
-        if (inColonProse && !StartsNextAssignment(text, end))
+        if (inColonProse && !StartsDiagnosticField(text, end, out _))
             end = ScanDiagnosticProse(text, end, wrapperSingle, ref scanState);
 
         // A valid first sibling can still be followed by wrapper prose. Cache the
@@ -991,7 +1041,31 @@ public sealed class SquadReportClient
                        !IsProseQuote(text, nextQuote, pos, wrapperSingle)) nextQuote++;
                 boundary = nextQuote;
             }
-            if (IsImmediateClosingBoundary(text, boundary, wrapperQuoteLen > 1, wrapperQuoteLen == 6))
+            if (wrapperQuoteLen > 1 && TryMatchQuoteToken(text, boundary, out int outerLen) && outerLen < wrapperQuoteLen)
+            {
+                // An attached wrapper close disqualifies the field in the
+                // normal assignment parser. Its opening quote is still data,
+                // even if the value happens to begin with JSON punctuation.
+                if (FindPrecedingField(text, 0, boundary, requireSeparator: false) >= 0)
+                {
+                    int valueEnd = ScanPastQuotedLiteral(text, boundary, outerLen, out bool closed);
+                    if (closed && TryMatchQuoteToken(text, valueEnd, out int len) && len == wrapperQuoteLen) break;
+                }
+                // A sibling message can have a different quote style. Follow
+                // its next field so a later wrapper close still invalidates it.
+                else if (boundary + outerLen < text.Length && IsHorizontalWhitespace(text[boundary + outerLen]) &&
+                         StartsDiagnosticField(text, boundary + outerLen, out _))
+                {
+                    end = boundary + outerLen;
+                    continue;
+                }
+                if (IsEnclosingJsonClose(text, boundary, outerLen))
+                {
+                    valid = true;
+                    break;
+                }
+            }
+            if (IsImmediateClosingBoundary(text, boundary, allowClosingRawQuote: false))
             {
                 valid = boundary < text.Length || scanState.FollowingJson is not { } json ||
                         json.IsValidTail(mode, wrapperQuoteLen, wrapperSingle, inColonProse);
@@ -1034,7 +1108,7 @@ public sealed class SquadReportClient
             }
             else
             {
-                if (!inColonProse || separator != ',') break;
+                if (!inColonProse) break;
                 value = pos;
                 prose = true;
             }
