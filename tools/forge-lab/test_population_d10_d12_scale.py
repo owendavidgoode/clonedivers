@@ -92,6 +92,25 @@ class Accounting(unittest.TestCase):
         tampered["cells"][first_cell]["live"]["mean"] += 0.5
         with self.assertRaises(AssertionError):
             reconcile_summary_episodes(self, tampered, triple_records, triple)
+        valid_run = {"reps": 300, "missions": 108000, "replay_equal": 24, "controls_passed": 6, "arrival_controls": 3}
+        controls_ok = "\n".join(EXPECTED_G04_CONTROLS) + "\n"
+        scale_ok = "\n".join(EXPECTED_SCALE_CONTROLS) + "\n"
+        self.assertEqual(len(assert_run_controls_and_grid(self, valid_run, controls_ok, scale_ok)), 108000)
+        for bad_run in (
+            dict(valid_run, reps=10**9),
+            dict(valid_run, reps=150),
+            dict(valid_run, missions=54000),
+            dict(valid_run, controls_passed=5),
+            dict(valid_run, arrival_controls=2),
+        ):
+            with self.subTest(bad_run=bad_run), self.assertRaises(AssertionError):
+                assert_run_controls_and_grid(self, bad_run, controls_ok, scale_ok)
+        dup_controls = "\n".join((EXPECTED_G04_CONTROLS[0], *EXPECTED_G04_CONTROLS[:-1])) + "\n"
+        dup_scale = "\n".join((EXPECTED_SCALE_CONTROLS[0], EXPECTED_SCALE_CONTROLS[0], EXPECTED_SCALE_CONTROLS[1])) + "\n"
+        with self.assertRaises(AssertionError):
+            assert_run_controls_and_grid(self, valid_run, dup_controls, scale_ok)
+        with self.assertRaises(AssertionError):
+            assert_run_controls_and_grid(self, valid_run, controls_ok, dup_scale)
 
     def test_reject_corruption(self) -> None:
         for index in (3, 4, 5, 7, 8, 9, 16, 17, 24, 34, 75):
@@ -282,6 +301,35 @@ def assert_source_provenance(
 
 
 RESULT_SECTIONS = ("difficulty", "duration", "scorecard", "comparisons", "cells")
+EXPECTED_G04_CONTROLS = (
+    "PASS raw, factory moved/vanished/recycled, breach moved/dead/expired/cleared",
+    "PASS blocked anchor, pre-touchdown loss, post-touchdown loss and duplicate drain",
+    "PASS same-flight 6+2, small 2, no extra cargo/placement, shared loss and per-seat delay",
+    "PASS six/seven Bug idle threshold, solo only and alternate excluded",
+    "PASS 61/90/7200s NULL, 420/560 saturation, duplicate completion, unissued rollback, map boundary, generation and confirmed resumption",
+    "PASS 25000 confirmed retirements, exact generation retained. OPEN finite tombstone limit 49152",
+)
+EXPECTED_SCALE_CONTROLS = (
+    "PASS eight far-side jobs staggered 1.5 s and verified at emergence",
+    "PASS strict height, ordinal and LOS boundaries",
+    "PASS closed and restored D12 patrol valve",
+)
+
+
+def assert_run_controls_and_grid(
+    case: unittest.TestCase,
+    run: dict[str, object],
+    controls_text: str,
+    scale_controls_text: str,
+) -> list[sim.Case]:
+    case.assertEqual(run.get("reps"), 300)
+    case.assertEqual(run.get("missions"), 108000)
+    case.assertEqual(run.get("replay_equal"), 24)
+    case.assertEqual(run.get("controls_passed"), len(EXPECTED_G04_CONTROLS))
+    case.assertEqual(run.get("arrival_controls"), len(EXPECTED_SCALE_CONTROLS))
+    case.assertEqual(tuple(controls_text.splitlines()), EXPECTED_G04_CONTROLS)
+    case.assertEqual(tuple(scale_controls_text.splitlines()), EXPECTED_SCALE_CONTROLS)
+    return sim.cases(300)
 
 
 def reconcile_summary_episodes(
@@ -305,9 +353,12 @@ class Validation(unittest.TestCase):
 
     def test_artifacts_and_controls(self) -> None:
         run = self.result["run"]
-        self.assertEqual(run["missions"], 108000)
-        self.assertEqual(run["replay_equal"], 24)
-        self.assertEqual((self.out / "scale_controls.log").read_text().count("PASS "), 3)
+        grid = assert_run_controls_and_grid(
+            self,
+            run,
+            (self.out / "controls.log").read_text(encoding="utf-8"),
+            (self.out / "scale_controls.log").read_text(encoding="utf-8"),
+        )
         for metric in sim.MEASURES:
             self.assertEqual(self.result["scorecard"][metric]["paired_d11_d10"]["n"], 36000)
             self.assertTrue(all(row[metric]["paired_d12_d11"]["n"] == 300
@@ -318,11 +369,10 @@ class Validation(unittest.TestCase):
             self,
             self.result,
             episodes_path.read_text(encoding="ascii").splitlines(),
-            sim.cases(run["reps"]),
+            grid,
         )
         self.assertEqual(run["exe_sha256"], sim.digest(self.out / (sim.NAME + ".exe")))
         assert_source_provenance(self, run, require_sdk=True)
-        self.assertEqual((self.out / "controls.log").read_text().count("PASS "), 6)
         self.assertEqual((self.out / "tuned_report.md").read_text(encoding="utf-8"), sim.report(self.result))
 
     def test_pressure(self) -> None:

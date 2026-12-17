@@ -671,7 +671,7 @@ public sealed class SquadReportClient
         public readonly int VisitedStart = visitedStart;
     }
 
-    static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd)
+    static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd, bool stopAtRawQuote = false, bool stopAtEscapedQuote = false)
     {
         keyEnd = start + 1;
         while (keyEnd < text.Length && (char.IsAsciiLetterOrDigit(text[keyEnd]) || text[keyEnd] is '_' or '-' or '.'))
@@ -683,7 +683,7 @@ public sealed class SquadReportClient
         while (sep < text.Length && IsHorizontalWhitespace(text[sep])) sep++;
         if (sep >= text.Length || text[sep] is not (':' or '=')) return false;
         int valStart = SkipFoldedWhitespace(text, sep + 1);
-        valEnd = ScanPastPlainSecretValue(text, keySpan, valStart, ref scanState, keyQuoteLen: 0);
+        valEnd = ScanPastPlainSecretValue(text, keySpan, valStart, ref scanState, keyQuoteLen: 0, stopAtRawQuote, stopAtEscapedQuote);
         return valEnd > valStart;
     }
 
@@ -692,10 +692,46 @@ public sealed class SquadReportClient
         StringBuilder? sb = null;
         int lastEnd = 0;
         var scanState = new ContainerScanState();
+        bool inRawDQuote = false;
+        bool inEscDQuote = false;
         for (int i = 0; i < text.Length; i++)
         {
-            if (!(char.IsAsciiLetterOrDigit(text[i]) || text[i] is '_' or '-' or '.')) continue;
-            if (TryMatchPlainSecretAssignment(text, i, ref scanState, out int keyEnd, out int valEnd))
+            char c = text[i];
+            if (c is '\r' or '\n')
+            {
+                inRawDQuote = false;
+                inEscDQuote = false;
+                continue;
+            }
+            if (c == '\\')
+            {
+                int r = 1;
+                while (i + r < text.Length && text[i + r] == '\\') r++;
+                if (i + r < text.Length && text[i + r] == '"')
+                {
+                    if ((r & 1) == 0) { inRawDQuote = !inRawDQuote; inEscDQuote = false; }
+                    else if (r % 4 == 1) inEscDQuote = !inEscDQuote;
+                    i += r;
+                    continue;
+                }
+                if ((r & 1) == 1 && i + r + 5 <= text.Length &&
+                    text.AsSpan(i + r - 1, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
+                {
+                    inEscDQuote = !inEscDQuote;
+                    i += r + 4;
+                    continue;
+                }
+                i += r - 1;
+                continue;
+            }
+            if (c == '"')
+            {
+                inRawDQuote = !inRawDQuote;
+                inEscDQuote = false;
+                continue;
+            }
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.')) continue;
+            if (TryMatchPlainSecretAssignment(text, i, ref scanState, out int keyEnd, out int valEnd, inRawDQuote, inEscDQuote))
             {
                 sb ??= new StringBuilder(text.Length);
                 if (i > lastEnd) sb.Append(text, lastEnd, i - lastEnd);
@@ -1461,11 +1497,38 @@ public sealed class SquadReportClient
                !StartsNextAssignment(text, raw);
     }
 
-    static int ScanPastPlainSecretValue(string text, ReadOnlySpan<char> key, int valStart, ref ContainerScanState scanState, int keyQuoteLen)
+    static bool TryAdvancePlainBackslashes(string text, ref int pos, bool breakOnRawQuote, bool breakOnEscQuote)
+    {
+        int r = 1;
+        while (pos + r < text.Length && text[pos + r] == '\\') r++;
+        if (pos + r < text.Length && text[pos + r] == '"')
+        {
+            if ((r & 1) == 0 && breakOnRawQuote) { pos += r; return false; }
+            if ((r & 1) == 1 && r % 4 == 1 && breakOnEscQuote) { pos += r - 1; return false; }
+            pos += r + 1;
+            return true;
+        }
+        if (breakOnEscQuote && (r & 1) == 1 && pos + r + 5 <= text.Length &&
+            text.AsSpan(pos + r - 1, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
+        {
+            pos += r - 1;
+            return false;
+        }
+        pos += r;
+        return true;
+    }
+
+    static int ScanPastPlainSecretValue(string text, ReadOnlySpan<char> key, int valStart, ref ContainerScanState scanState, int keyQuoteLen, bool stopAtRawQuote = false, bool stopAtEscapedQuote = false)
     {
         if (valStart >= text.Length) return text.Length;
-        if (TryMatchQuoteToken(text, valStart, out int vqLen, allowSingleQuote: true))
+        bool breakOnRawQuote = keyQuoteLen > 0 || stopAtRawQuote;
+        bool breakOnEscQuote = keyQuoteLen > 0 || stopAtEscapedQuote;
+        if (!(stopAtRawQuote && text[valStart] == '"') &&
+            !(stopAtEscapedQuote && text[valStart] == '\\') &&
+            TryMatchQuoteToken(text, valStart, out int vqLen, allowSingleQuote: true))
+        {
             return ScanPastQuotedLiteral(text, valStart, vqLen, out _);
+        }
 
         int p = valStart;
         bool matchedKnownScheme = false;
@@ -1543,14 +1606,20 @@ public sealed class SquadReportClient
                     }
                     break;
                 }
-                if (c is ';' or '"' or '}' or ']') break;
+                if (c is ';' or '}' or ']' || (breakOnRawQuote && c == '"')) break;
                 if (c == ',')
                 {
                     int next = SkipFoldedWhitespace(text, k + 1, allowEqualsAssignment: true);
                     if (next < text.Length && StartsColonAssignment(text, next)) break;
                 }
-                if (c == '\\' && ((k + 1 < text.Length && text[k + 1] == '"') || (k + 6 <= text.Length && text.AsSpan(k, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))))
-                    break;
+                if (c == '\\')
+                {
+                    if (!TryAdvancePlainBackslashes(text, ref k, breakOnRawQuote, breakOnEscQuote)) break;
+                    if (!inToken) { tokensSeen++; inToken = true; }
+                    if (tokensSeen == 1) firstTokenIsScheme = false;
+                    prevNonWs = text[k - 1];
+                    continue;
+                }
                 if (IsHorizontalWhitespace(c))
                 {
                     inToken = false;
@@ -1581,10 +1650,13 @@ public sealed class SquadReportClient
                 p = ScanPastQuotedLiteral(text, p, eqQ, out _, stopAtDoubleQuote: keyQuoteLen > 1 && c == '\'');
                 continue;
             }
-            if (char.IsWhiteSpace(c) || c == '"' || (keyQuoteLen > 0 && c is ',' or ';' or '}' or ']')) break;
+            if (char.IsWhiteSpace(c) || (breakOnRawQuote && c == '"') || (keyQuoteLen > 0 && c is ',' or ';' or '}' or ']')) break;
             if (keyQuoteLen == 0 && c is ',' or ';' && StartsNextAssignment(text, p + 1)) break;
-            if (c == '\\' && ((p + 1 < text.Length && text[p + 1] == '"') || (p + 6 <= text.Length && text.AsSpan(p, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))))
-                break;
+            if (c == '\\')
+            {
+                if (!TryAdvancePlainBackslashes(text, ref p, breakOnRawQuote, breakOnEscQuote)) break;
+                continue;
+            }
             p++;
         }
         while (p > valStart && char.IsWhiteSpace(text[p - 1])) p--;

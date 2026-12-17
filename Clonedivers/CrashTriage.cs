@@ -686,7 +686,7 @@ public static class CrashTriage
     }
 
     static readonly Regex RelevantDiagnosticRegex = new(
-        @"(\bcrash:|freeze: (?:the game's clock has not moved|thread\b)|(?<![A-Za-z])(?:errors?|faults?|fail(?:ed|ure|s|ing)?|hung)(?![A-Za-z])|exceptions?(?![A-Za-z])|\bout\s+of\s+memory\b|\b(?:pasta|passt)\b)",
+        @"(\bcrash:|freeze: (?:the game's clock has not moved|thread\b)|(?<![A-Za-z])(?:errors?|faults?|fail(?:ed|ure|s|ing)?|hung)(?![A-Za-z])|exceptions?(?![A-Za-z])|\bout\s+of\s+memory\b|\b(?:E_OUTOFMEMORY|0x8007000e)\b|\b(?:pasta|passt)\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     internal static bool IsRelevantDiagnosticLine(string line) =>
@@ -728,22 +728,17 @@ public static class CrashTriage
         if (blocks.Count == 0)
             return lines.Count <= maxLines ? lines : lines.TakeLast(maxLines).ToList();
 
-        var chosen = new List<(List<string> Block, int Count)>();
+        var result = new List<string>(Math.Min(lines.Count, maxLines));
         int remaining = maxLines;
         for (int i = blocks.Count - 1; i >= 0 && remaining > 0; i--)
         {
-            int take = Math.Min(blocks[i].Count, remaining);
-            chosen.Add((blocks[i], take));
+            var block = blocks[i];
+            int take = Math.Min(block.Count, remaining);
+            for (int j = take - 1; j >= 0; j--)
+                result.Add(block[j]);
             remaining -= take;
         }
-
-        var result = new List<string>(maxLines - remaining);
-        for (int i = chosen.Count - 1; i >= 0; i--)
-        {
-            var (block, count) = chosen[i];
-            for (int j = 0; j < count; j++)
-                result.Add(block[j]);
-        }
+        result.Reverse();
         return result;
     }
 

@@ -1554,6 +1554,12 @@ internal static class Milestone1CoreTests
             "token=\u00A0CanaryNbsp1 token\u00A0=\u00A0CanaryNbsp2 \"token\":\u00A0\"CanaryNbsp3\" \"token\":\u00A0CanaryNbsp4 Authorization:\u00A0Bearer\u00A0CanaryNbsp5 Bearer\u00A0CanaryNbsp6", 600);
         var nbspCredentials = SquadReportClient.ScrubCredentials(
             "token=\u00A0CanaryNbsp7\nAuthorization:\u00A0Digest\u00A0username=\"alice\",\u00A0response=\"CanaryNbsp8\"");
+        var embeddedQuoteSecrets = SquadReportClient.ScrubSensitiveText(
+            "password=abc\"CanaryEmb1 password=abc\\\"CanaryEmb2 {\"token\":\"CanaryEmb4\"}\nAuthorization: Bearer abc\"CanaryEmb3", 600);
+        var embeddedQuoteOuterJson = SquadReportClient.ScrubSensitiveText(
+            "{\"msg\":\"password=abc\\\"CanaryEmb5\",\"code\":401", 600);
+        var embeddedQuoteCreds = SquadReportClient.ScrubCredentials(
+            "password=abc\"CanaryEmb6 token=abc\"def\"CanaryEmb7");
         var commaUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=abc,code=CanaryCommaSuffix", 500);
         var pathAdjUnquoted = SquadReportClient.ScrubCredentials("https://example.org/path,token=CanaryPathAdj");
         var emptyBearerStack = SquadReportClient.ScrubSensitiveText("Authorization: Bearer\r\n  at Clonedivers.Program.EmptyBearerFrame()", 500);
@@ -1613,6 +1619,11 @@ internal static class Milestone1CoreTests
               inlineJsonUrlKeepPath == "Redirect https://example.org/cb?[query omitted] and {https://example.org/cb?[query omitted]}" &&
               !nbspSecrets.Contains("Canary") &&
               !nbspCredentials.Contains("Canary") &&
+              !embeddedQuoteSecrets.Contains("Canary") &&
+              embeddedQuoteSecrets.Contains("{\"token\":\"[redacted-credential]\"}", StringComparison.Ordinal) &&
+              !embeddedQuoteOuterJson.Contains("Canary") &&
+              embeddedQuoteOuterJson.EndsWith(",\"code\":401", StringComparison.Ordinal) &&
+              !embeddedQuoteCreds.Contains("Canary") &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
               !pathAdjUnquoted.Contains("CanaryPathAdj") &&
               emptyBearerStack.Contains("at Clonedivers.Program.EmptyBearerFrame()") &&
@@ -1844,6 +1855,20 @@ internal static class Milestone1CoreTests
                   btShortDiscord.Contains("--- Backtrace ---", StringComparison.Ordinal) &&
                   btShortDiscord.Contains("System.IO.IOException: later boom", StringComparison.Ordinal),
                   "non-keyword stack headers selected in pass 1 survive subsequent session, sanitization, and Discord passes");
+
+            File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"),
+                "passt installation verified\nE_OUTOFMEMORY (0x8007000e)\n");
+            var oomTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
+            var oomDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, oomTriage);
+            var oomSessionCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
+                new SquadSessionReport("Rex", "2.5.2", 1), oomTriage));
+            check(oomTriage.Kind == CrashKind.UnexpectedCrash &&
+                  oomTriage.RelevantLogLines.Count == 2 &&
+                  oomSessionCrash.LogTail != null &&
+                  new[] { string.Join("\n", oomTriage.RelevantLogLines), oomDiscord, oomSessionCrash.LogTail }.All(outText =>
+                      outText.Contains("passt installation verified", StringComparison.Ordinal) &&
+                      outText.Contains("E_OUTOFMEMORY (0x8007000e)", StringComparison.Ordinal)),
+                  "unattributed E_OUTOFMEMORY (0x8007000e) is retained alongside prerequisite lines without changing VRAM classification");
         }
         finally
         {
