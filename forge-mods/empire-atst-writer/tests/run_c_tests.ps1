@@ -41,7 +41,7 @@ $BenchSources = @(
 
 $OldGlobal = $env:ZIG_GLOBAL_CACHE_DIR
 $OldLocal = $env:ZIG_LOCAL_CACHE_DIR
-$Cache = 'D:\ClaudeWork\cache\tmp\atst-zig-cache'
+$Cache = Join-Path $BuildDir 'stage\atst-zig-cache'
 New-Item -ItemType Directory -Force $Cache | Out-Null
 
 try {

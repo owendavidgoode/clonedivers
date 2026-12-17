@@ -1,16 +1,20 @@
-"""Read-only scan of content-addressed appearance pack UNIT dependencies."""
+"""Read-only scan of content-addressed appearance pack UNIT dependencies and DX12 root shaders."""
 from __future__ import annotations
 
 import argparse
 import collections
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import struct
 
 ROOT = Path(__file__).resolve().parents[2]
+WEAPONS = frozenset(json.loads((ROOT/'build-inputs/weapon-preview-units.json').read_bytes())['units'])
 UNIT = 0xe0a48d0be9a7453f
+DX12_SHADER = 0xeac0b497876adedf
+SHADER_VERSION = 0x0120  # build 25480438, first little-endian word in MAIN
 ENTRY = struct.Struct('<QQQQQQQIIIIII')
 HELMETS = {'de118ad3932e0a23': 'Sev', '7b23e3c0ab4cf618': 'Fixer',
            'c96cb2e72d7a0525': 'Scorch', '781134771dd69fbe': 'Boss'}
@@ -56,7 +60,70 @@ def table(blob, field):
     return [base + u32(blob, base+4+4*i) for i in range(count)]
 
 
-def unit(blob):
+def weapon_errors(blob, base, nodes, meshes):
+    """Selector framing uses mesh/LOD boxes. Equipped size also depends on the node transforms."""
+    errors = []
+
+    def bounds(offset, label):
+        values = struct.unpack_from('<7f', blob, offset)
+        spans = [values[i+3] - values[i] for i in range(3)]
+        # Flat sight planes are valid. A point or inverted box cannot frame a weapon.
+        if (not all(map(math.isfinite, values)) or min(spans) < 0 or
+                max(spans) <= 1e-6 or values[6] <= 1e-6):
+            errors.append(f'{label} invalid weapon bounds')
+            return None
+        return values
+
+    for i, start in enumerate(meshes):
+        box = bounds(start+8, f'mesh {i}')
+        node = u32(blob, start+44)
+        if box is None or node >= nodes:
+            continue  # the common reference check reports missing nodes
+        matrix = struct.unpack_from('<16f', blob, base+16+64*(nodes+node))
+        # Project the eight corners by interval arithmetic. Python doubles can
+        # represent results which would overflow a Stingray float32.
+        widths = []
+        for axis in range(3):
+            lo = hi = matrix[12+axis]
+            for j in range(3):
+                a, b = matrix[4*j+axis]*box[j], matrix[4*j+axis]*box[j+3]
+                lo += min(a, b)
+                hi += max(a, b)
+            if not (-3.4028234663852886e38 <= lo <= hi <= 3.4028234663852886e38):
+                errors.append(f'mesh {i} non-finite transformed weapon bounds')
+                break
+            widths.append(hi-lo)
+        else:
+            if max(widths) <= 1e-6:
+                errors.append(f'mesh {i} collapsed transformed weapon bounds')
+    for i, start in enumerate(table(blob, 48)):
+        count, levels = struct.unpack_from('<II', blob, start+12)
+        end = 20 + 4*(levels+count)
+        if start+end > len(blob):
+            raise ValueError('truncated weapon LOD table')
+        for j in range(count):
+            relative = u32(blob, start+20+4*(levels+j))
+            if relative < end or start+relative+40 > len(blob):
+                raise ValueError('invalid weapon LOD footer')
+            bounds(start+relative, f'LOD {i}/{j}')
+            scale, = struct.unpack_from('<f', blob, start+relative+32)
+            if not math.isfinite(scale) or scale <= 1e-6:
+                errors.append(f'LOD {i}/{j} invalid weapon scale')
+
+    for node in range(nodes):
+        offset = base+16+64*node
+        local = struct.unpack_from('<16f', blob, offset)
+        world = struct.unpack_from('<16f', blob, offset+64*nodes)
+        # Local TRS stores three signed scales after rotation and translation.
+        # World matrices carry the composed scale in the three basis vectors.
+        if (not all(map(math.isfinite, local+world)) or
+                min(map(abs, local[12:15])) <= 1e-6 or
+                any(math.hypot(*world[i:i+3]) <= 1e-6 for i in (0, 4, 8))):
+            errors.append(f'node {node} invalid weapon transform scale')
+    return errors
+
+
+def unit(blob, *, weapon=False):
     base = u32(blob, 52)
     size = u32(blob, base) if base else 0
     if size > 65535 or base+16+136*size > len(blob):
@@ -69,8 +136,9 @@ def unit(blob):
         if bones > 65535:
             raise ValueError('bad bone count')
         maps.append(list(struct.unpack_from(f'<{bones}I', blob, start+relative)))
-    refs = [list(struct.unpack_from('<2I', blob, start+44)) for start in table(blob, 100)]
-    errors = []
+    meshes = table(blob, 100)
+    refs = [list(struct.unpack_from('<2I', blob, start+44)) for start in meshes]
+    errors = weapon_errors(blob, base, size, meshes) if weapon else []
     if any(node >= size for node in parents):
         errors.append('parent')
     if any(node >= size for row in maps for node in row):
@@ -81,13 +149,33 @@ def unit(blob):
                 maps=maps, meshes=refs, errors=errors)
 
 
-def archive(data):
+def archive(data: bytes, shaders: dict[str, int] | None = None) -> dict:
+    """Standalone scans reject stale versions. A pack resolves later patches first."""
     magic, types, count = struct.unpack_from('<III', data)
     if magic != 0xf0000011 or 72+32*types+80*count > len(data):
         raise ValueError('invalid archive')
     records = {}
+    roots = {} if shaders is None else shaders
     for n in range(count):
         row = ENTRY.unpack_from(data, 72+32*types+80*n)
+        if row[1] == DX12_SHADER:
+            key = f'{row[0]:016x}'
+            start, size = row[2], row[7]
+            if start < 72+32*types+80*count or size < 24 or start+size > len(data):
+                raise ValueError('truncated DX12 shader header '+key)
+            # References share the resource type and can carry older metadata
+            # versions. Only GPU-backed roots supply compiled shaders.
+            if u32(data, start+16) != row[9]:
+                raise ValueError('inconsistent DX12 shader GPU size '+key)
+            if not row[9]:
+                continue
+            version = u32(data, start)
+            if key in roots:
+                raise ValueError('duplicate DX12 shader '+key)
+            roots[key] = version
+            if shaders is None and version != SHADER_VERSION:
+                raise ValueError(f'DX12 shader {key} version 0x{version:04x}, expected 0x{SHADER_VERSION:04x}')
+            continue
         if row[1] != UNIT:
             continue
         key = f'{row[0]:016x}'
@@ -95,16 +183,35 @@ def archive(data):
         if key in records or start+size > len(data):
             raise ValueError('duplicate or truncated UNIT '+key)
         try:
-            records[key] = unit(data[start:start+size])
+            records[key] = unit(data[start:start+size], weapon=key in WEAPONS)
         except (struct.error, ValueError) as exc:
             raise ValueError(f'{key} {size}: {exc}') from exc
     return records
+
+
+def shader_issues(entries: list[dict], headers: dict[str, dict[str, int]]) -> list[list]:
+    """An unconditional repair covers optional variants, never the reverse."""
+    covered = set()
+    issues = []
+    for entry in sorted(entries, key=lambda e: int(e['name'].split('_')[-1]), reverse=True):
+        for mode in entry['modes']:
+            for key, version in headers[entry['sha256']].items():
+                identity = (mode, entry['name'].split('.')[0], key)
+                condition = (entry.get('option'), entry.get('unlessOption'))
+                if (identity, (None, None)) in covered or (identity, condition) in covered:
+                    continue
+                covered.add((identity, condition))
+                if version != SHADER_VERSION:
+                    issues.append([mode, entry['name'], key,
+                                   f'DX12 shader version 0x{version:04x}, expected 0x{SHADER_VERSION:04x}'])
+    return issues
 
 
 def audit(directory, index, catalogs):
     directory.mkdir(parents=True, exist_ok=True)
     registry = garments()
     archives = {}
+    headers = {}
     issues = []
     report = {'coverage': [], 'issues': issues, 'compactCount': len(registry)}
     baseline = {}
@@ -120,18 +227,21 @@ def audit(directory, index, catalogs):
         for tier in pack['textureProfiles']:
             tier = tier['id']
             selected = {}
+            patches = []
             compact = {}
             for entry in pack['files']:
                 if tier not in entry.get('textureProfiles', [tier]):
                     continue
                 if not re.fullmatch(r'[a-f0-9]{16}\.patch_\d+', entry['name']):
                     continue
+                patches.append(entry)
                 key = entry['sha256']
                 if key not in archives:
                     body = Path(index[key]).read_bytes()
                     if digest(body) != key or len(body) != entry['size']:
                         raise ValueError('wrong blob '+key)
-                    archives[key] = archive(body)
+                    headers[key] = {}
+                    archives[key] = archive(body, headers[key])
                     for uid, record in archives[key].items():
                         if record['errors']:
                             issues.append([side, tier, key, uid, record['errors']])
@@ -141,6 +251,7 @@ def audit(directory, index, catalogs):
                     continue
                 for uid, row in archives[key].items():
                     selected[uid] = dict(row, patch=entry['name'], source=key)
+            issues.extend([side, tier, *issue] for issue in shader_issues(patches, headers))
             for uid, spec in expected.items():
                 row = selected.get(uid)
                 if not row or row['nodes'] != spec['node_count'] or row['maps'][-4:] != spec['maps']:

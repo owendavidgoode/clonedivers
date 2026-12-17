@@ -111,10 +111,18 @@ public static class HellForgePack
             return new CachedPinnedManifest(feed, sha, profiles);
         });
 
+    static CachedPinnedManifest PrimaryManifest(string mode) => LoadCachedPinnedManifest(
+        mode == "empire" ? "Clonedivers.HellForge.Empire.Manifest.json" : "Clonedivers.HellForge.Manifest.json");
+
+    internal static string PinnedRevision(string mode)
+    {
+        var pack = PrimaryManifest(mode).Feed.Pack ?? throw new InvalidDataException("No pack in feed.");
+        return pack.Version[(pack.Version.LastIndexOf('-') + 1)..];
+    }
+
     public static Selection PinnedSelection(string mode, string texture, IReadOnlyDictionary<string, bool>? changes = null)
     {
-        var resource = mode == "empire" ? "Clonedivers.HellForge.Empire.Manifest.json" : "Clonedivers.HellForge.Manifest.json";
-        var primary = LoadCachedPinnedManifest(resource);
+        var primary = PrimaryManifest(mode);
         CachedPinnedManifest? fallback = null;
         if (mode == "empire" && texture is "lighter" or "reduced1024" or "reduced512" or "potato256")
         {

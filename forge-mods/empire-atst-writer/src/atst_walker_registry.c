@@ -432,10 +432,11 @@ uint32_t at_registry_reconcile(
      * Slot reuse and handle teardown are already tracked via unit_gen, unit_ptr, and 1E7CD0, so
      * already-inspected non-walker units never need periodic full-table ReadProcessMemory re-probes. */
     uint32_t limit = (max_scan && max_scan < mgr.capacity) ? max_scan : mgr.capacity;
-    uint32_t start = (max_scan && max_scan < mgr.capacity) ? (reg->scan_cursor % mgr.capacity) : 0u;
+    uint32_t start = max_scan ? (reg->scan_cursor % mgr.capacity) : 0u;
     uint32_t admitted = 0;
     uint32_t scanned = 0;
     uint32_t probed_new = 0;
+    uint32_t probe_cap = (max_scan >= 16384u) ? 4096u : 512u;
     uintptr_t slot_chunk[512];
     uint8_t gen_chunk[512];
     while (scanned < limit) {
@@ -459,8 +460,7 @@ uint32_t at_registry_reconcile(
                 if (reg->scanned_slots[idx] == unit_ptr && reg->scanned_gens[idx] == unit_gen) {
                     continue;
                 }
-                uint32_t probe_cap = (max_scan >= 16384u) ? 4096u : 512u;
-                if (max_scan && max_scan < mgr.capacity && probed_new >= probe_cap) {
+                if (max_scan && probed_new >= probe_cap) {
                     break;
                 }
                 probed_new++;
@@ -484,6 +484,10 @@ uint32_t at_registry_reconcile(
                     reg->scanned_gens[idx] = unit_gen;
                     continue;
                 }
+            } else {
+                /* Charge even unreadable slots. Leave the first unattempted slot for next tick. */
+                if (max_scan && probed_new >= probe_cap) break;
+                probed_new++;
             }
             at_unit_view uv;
             if (!at_read_atst_unit(reg, &mgr, idx, read_fn, read_user, &uv)) continue;
@@ -520,7 +524,7 @@ uint32_t at_registry_reconcile(
         if (j < run) break;
     }
     int sweep_wrapped = 0;
-    if (max_scan && max_scan < mgr.capacity) {
+    if (max_scan) {
         if (start + scanned >= mgr.capacity) sweep_wrapped = 1;
         reg->scan_cursor = (start + scanned) % mgr.capacity;
     } else {

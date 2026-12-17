@@ -224,8 +224,23 @@ internal static class LinuxForgePlayerTests
         check(protocol.Faulted, "an unknown bridge outcome is visible to the frontend as a lost connection");
 
         var preferences = new LinuxForgePreferences { InstallRoot = root };
-        var connection = new Connection();
+        var broken = Path.Combine(root, "bad-host-root");
+        Directory.CreateDirectory(broken);
+        File.WriteAllText(Path.Combine(broken, "mods"), "blocked");
+        var rejected = false;
+        try { LinuxForgeHost.PersistHostOptions(broken, preferences.ToHostMutatorOptions()); }
+        catch (IOException) { rejected = true; }
+        check(rejected, "host settings persistence failure propagates before launch");
+
+        var connection = new Connection { FailStop = true };
         var player = new LinuxForgePlayer(connection, preferences);
+        await player.ApplySelectionAsync(); await player.LaunchAsync();
+        var stopFailed = false;
+        try { await player.DisposeAsync(); } catch (IOException e) when (e.Message == "stop failed") { stopFailed = true; }
+        check(stopFailed && connection.Disposed, "failed session stop still closes the transport");
+
+        connection = new Connection();
+        player = new LinuxForgePlayer(connection, preferences);
         await player.ApplySelectionAsync(); await player.LaunchAsync();
         check(player.OwnsSession && player.SessionActive, "fixture session is owned before the bridge fails");
         connection.Faulted = true; connection.FailDispose = true;
@@ -345,7 +360,7 @@ internal static class LinuxForgePlayerTests
     sealed class Connection : IForgeConnection
     {
         internal bool Activated;
-        internal bool RefuseSelect, FailDispose, Running, Disposed;
+        internal bool RefuseSelect, FailDispose, FailStop, Running, Disposed;
         internal ForgeAccountView? Account;
         public bool Faulted { get; set; }
         internal readonly List<string[]> Calls = [], Refused = [];
@@ -355,6 +370,7 @@ internal static class LinuxForgePlayerTests
             // Refused calls never reach Calls, so Calls holds only what the bridge accepted.
             if (args[0] == "select-mode" && RefuseSelect) { RefuseSelect = false; Refused.Add(args.ToArray()); throw new ForgeCommandException("Finish the running session before changing or launching Forge."); }
             Calls.Add(args.ToArray());
+            if (args[0] == "stop" && FailStop) throw new IOException("stop failed");
             object result = args[0] switch {
                 "activate-pack" => new { activated = Activated },
                 "player-status" => new ForgePlayerState(new(Path.GetTempPath(), "fixture", "25480438", !Running, true, Running, true, true, "observed", null), !Running, "Fixture ready", Account, null),

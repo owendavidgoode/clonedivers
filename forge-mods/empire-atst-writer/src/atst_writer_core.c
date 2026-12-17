@@ -304,19 +304,9 @@ static int at_fast_may_match_retire(const at_writer_state *s, uintptr_t world, u
 void at_writer_shutdown(at_writer_state *s) {
     if (!s) return;
     InterlockedExchange(&s->ready, 0);
-    AcquireSRWLockExclusive(&s->pilot_step_lock);
-    AcquireSRWLockExclusive(&s->lock);
-    at_registry_reset(&s->reg);
-    s->pilot_hide_count = 0u;
-    memset(s->pilot_hide_entries, 0, sizeof(s->pilot_hide_entries));
-    memset(s->pilot.slots, 0, sizeof(s->pilot.slots));
-    memset(s->pilot.weapon_slots, 0, sizeof(s->pilot.weapon_slots));
-    s->pilot.last_world = 0u;
-    __atomic_store_n(&s->pilot.active_mount_count, 0u, __ATOMIC_RELEASE);
+    /* SESSION_END can run under loader lock with dead lock owners. */
     __atomic_store_n(&s->pilot.mounts_armed, 0u, __ATOMIC_RELEASE);
-    at_fast_publish(s);
-    ReleaseSRWLockExclusive(&s->lock);
-    ReleaseSRWLockExclusive(&s->pilot_step_lock);
+    __atomic_store_n(&s->pilot.active_mount_count, 0u, __ATOMIC_RELEASE);
 }
 
 void at_writer_set_peer_lookup(
@@ -788,7 +778,8 @@ uint64_t at_writer_retire_1E7CD0(
     void *packet,
     uintptr_t aux) {
     if (!s) return 0;
-    if (__atomic_load_n(&s->fast.count, __ATOMIC_ACQUIRE) == 0u) {
+    if (!__atomic_load_n(&s->ready, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&s->fast.count, __ATOMIC_ACQUIRE) == 0u) {
         at_render_remove_fn fast_next = __atomic_load_n(&s->remove_next, __ATOMIC_ACQUIRE);
         return fast_next ? fast_next(world, packet, aux) : 0ULL;
     }

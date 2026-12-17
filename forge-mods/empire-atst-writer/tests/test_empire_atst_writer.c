@@ -119,6 +119,11 @@ static int sim_read(uintptr_t addr, void *buf, size_t sz, void *user) {
     return 0;
 }
 
+static int reject_bulk(uintptr_t addr, void *buf, size_t sz, void *user) {
+    if (sz == 512u * sizeof(uintptr_t)) return -1;
+    return sim_read(addr, buf, sz, user);
+}
+
 static int sim_read_code_ok(uintptr_t addr, void *buf, size_t sz) {
     memcpy(buf, (const void *)addr, sz);
     return 0;
@@ -440,7 +445,14 @@ static uint32_t mock_hf_load_phase(HfMod *mod) {
     (void)mod;
     return HF_LOAD_BOOT;
 }
+static HfListener spawn_listener;
+static HfTickCallback writer_tick;
+static unsigned manager_polls;
 static int mock_hf_read(uintptr_t address, void *buffer, size_t size) {
+    if (address == (uintptr_t)g_fake_engine + AT_RVA_UNIT_MANAGER) {
+        manager_polls++;
+        return -1;
+    }
     return sim_read(address, buffer, size, NULL);
 }
 static uintptr_t mock_hf_module_base(const char *module, size_t *size) {
@@ -468,12 +480,12 @@ static int mock_hf_subscribe(HfMod *mod, uint32_t kind, HfListener cb, void *use
     (void)mod;
     (void)user;
     (void)priority;
-    if (kind == HF_ON_SPAWN && cb != NULL) g_dll_spawn_subscribed++;
+    if (kind == HF_ON_SPAWN && cb != NULL) { spawn_listener = cb; g_dll_spawn_subscribed++; }
     return 1;
 }
 static int mock_hf_on_game_thread(HfMod *mod, HfTickCallback cb, void *user) {
     (void)mod;
-    (void)cb;
+    writer_tick = cb;
     (void)user;
     return 1;
 }
@@ -551,7 +563,22 @@ static void test_code_pins_and_dll_handshake(uint8_t *eng) {
     TEST_ASSERT(g_dll_hook_targets[3] == (uintptr_t)eng + AT_RVA_CAMERA_STEP && g_dll_hook_priorities[3] == -5,
                 "689BC0 camera step hooked at priority -5 before camera pullback");
     TEST_ASSERT(g_dll_peer_module_queries == 1u, "OnGameLoaded queried lego_compact_leaf_writer.dll module_base");
-    g_dll_session_end_cb((HfMod *)&fake_mod_slot, HF_EVENT_SESSION_END, NULL);
+    HfMod *mock = (HfMod *)&fake_mod_slot;
+    HfSpawnEvent spawn = {{sizeof spawn, HF_ON_SPAWN, 1}, 1, 1, 0xDEADBEEFULL, 1};
+    TEST_ASSERT(writer_tick && spawn_listener, "SDK callbacks captured");
+    for (unsigned i = 0; i < 120; i++) writer_tick(mock, 0.016f, NULL);
+    manager_polls = 0;
+    for (unsigned i = 0; i < 90; i++) {
+        spawn_listener(mock, (const HfEventInfo *)&spawn, NULL);
+        writer_tick(mock, 0.016f, NULL);
+    }
+    TEST_ASSERT(manager_polls < 90, "continuous infantry spawns allow steady polling");
+    spawn.resource = AT_UNIT_EXO49_RESOURCE_ID;
+    spawn_listener(mock, (const HfEventInfo *)&spawn, NULL);
+    manager_polls = 0;
+    for (unsigned i = 0; i < 90; i++) writer_tick(mock, 0.016f, NULL);
+    TEST_ASSERT(manager_polls == 90, "walker spawn triggers full discovery burst");
+    g_dll_session_end_cb(mock, HF_EVENT_SESSION_END, NULL);
 
     FreeLibrary(mod_dll);
     printf("[PASS] test_code_pins_and_dll_handshake\n");
@@ -792,9 +819,27 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
            max_hook_err, max_far_err);
 }
 
+static void reset_fixture(at_writer_state *s) {
+    AcquireSRWLockExclusive(&s->pilot_step_lock);
+    AcquireSRWLockExclusive(&s->lock);
+    at_writer_shutdown(s);
+    TEST_ASSERT(!s->ready && !s->pilot.mounts_armed && !s->pilot.active_mount_count,
+                "shutdown disarms even with both writer locks held");
+    ReleaseSRWLockExclusive(&s->lock);
+    ReleaseSRWLockExclusive(&s->pilot_step_lock);
+    /* Only the single-threaded fixture reuses a stopped writer. */
+    at_registry_reset(&s->reg);
+    s->pilot_hide_count = 0u;
+    memset(s->pilot_hide_entries, 0, sizeof(s->pilot_hide_entries));
+    memset(s->pilot.slots, 0, sizeof(s->pilot.slots));
+    memset(s->pilot.weapon_slots, 0, sizeof(s->pilot.weapon_slots));
+    s->pilot.last_world = 0u;
+    at_writer_republish_fast_locked(s);
+}
+
 static void test_four_coop_walkers_and_slot_recycling(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
     /* Reset cleanly */
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
@@ -885,7 +930,7 @@ static void test_four_coop_walkers_and_slot_recycling(at_writer_state *ws, sim_u
 }
 
 static void test_fail_closed_and_env_preservation(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
@@ -959,7 +1004,7 @@ static uintptr_t sim_peer_lookup_cb(const char *module_name, size_t *out_size, v
 }
 
 static void test_peer_hook_chaining_and_lazy_lookup(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     at_writer_set_peer_lookup(ws, NULL, NULL);
     g_custom_leaf_rets[0] = 0u;
@@ -1131,7 +1176,7 @@ static DWORD WINAPI mt_pass_worker_proc(LPVOID param) {
 }
 
 static void test_concurrent_multi_pass_and_mid_leaf_retire(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     at_writer_set_peer_lookup(ws, NULL, NULL);
     g_custom_leaf_rets[0] = 0u;
@@ -1199,7 +1244,7 @@ static int counting_read(uintptr_t addr, void *buf, size_t sz, void *user) {
 }
 
 static void test_zero_walker_and_d11_fast_path(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     at_safe_read_fn orig_read = ws->read_fn;
     ws->read_fn = counting_read;
@@ -1291,7 +1336,7 @@ static void test_zero_walker_and_d11_fast_path(at_writer_state *ws, sim_unit_mgr
 }
 
 static void test_exo49_and_mixed_variant_walkers(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
@@ -1360,7 +1405,7 @@ static void test_exo49_and_mixed_variant_walkers(at_writer_state *ws, sim_unit_m
     TEST_ASSERT(ws->reg.slots[0].occupied == 0u && ws->fast.count == 0u, "EXO-49 retired cleanly via 1E7CD0");
 
     /* 2. Mixed 4-walker co-op: EXO-45 + EXO-49 + EXO-51 + EXO-55 simultaneously active */
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
@@ -1403,7 +1448,7 @@ static void test_exo49_and_mixed_variant_walkers(at_writer_state *ws, sim_unit_m
 }
 
 static void test_stingray_4byte_topology_and_subnormal_resilience(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
@@ -1422,7 +1467,7 @@ static void test_stingray_4byte_topology_and_subnormal_resilience(at_writer_stat
     TEST_ASSERT(at_writer_tick(ws, 0u) == 1u, "4-byte {type, parent}[106] Stingray topology admitted");
 
     /* 1b. Live Pelican/Lambda dropship carrier link (type=2, parent=26) & post-unlink_unit landed state (type=0, parent=26) */
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
@@ -1513,12 +1558,17 @@ static void test_stingray_4byte_topology_and_subnormal_resilience(at_writer_stat
         big_slots[i] = (uintptr_t)dummy_prop;
         big_gens[i] = 1u;
     }
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     InterlockedExchange(&ws->ready, 1);
     w_u64(um->hdr, 0x88, (uint64_t)(uintptr_t)big_slots);
     w_u32(um->hdr, 0x98, 131072u);
     w_u64(um->hdr, 0xA0, (uint64_t)(uintptr_t)big_gens);
 
+    at_registry_reconcile(&ws->reg, reject_bulk, NULL, 4096u);
+    TEST_ASSERT(ws->reg.scan_cursor == 512u, "failed bulk reads respect steady budget");
+    at_registry_reconcile(&ws->reg, reject_bulk, NULL, 32768u);
+    TEST_ASSERT(ws->reg.scan_cursor == 4608u, "burst fallback resumes and caps at 4096");
+    ws->reg.scan_cursor = 0;
     /* Pre-warm static Mega City props during drop-in burst (32 frames * 4,096 probes = 131,072 slots cached) */
     for (int f = 0; f < 34; f++) {
         at_writer_tick(ws, 32768u);
@@ -1719,7 +1769,7 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
     at_writer_state *ws,
     sim_unit_mgr *um,
     sim_render_sys *rs) {
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);
@@ -2371,7 +2421,7 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
     at_writer_state *ws,
     sim_unit_mgr *um,
     sim_render_sys *rs) {
-    at_writer_shutdown(ws);
+    reset_fixture(ws);
     memset(um->slots, 0, sizeof(um->slots));
     memset(um->gens, 0, sizeof(um->gens));
     InterlockedExchange(&ws->ready, 1);

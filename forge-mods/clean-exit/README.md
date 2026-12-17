@@ -1,4 +1,4 @@
-# Clonedivers Clean Exit (`clonedivers.clean-exit` `0.3.2`)
+# Clonedivers Clean Exit (`clonedivers.clean-exit` `0.3.3`)
 
 The normal log closes after each append so the session runner can collect it during shutdown. The pre-opened `clean-exit.journal` beside it preserves fault records and any write that encountered a sharing violation. Read both using the current PID and run interval.
 

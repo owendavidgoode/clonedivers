@@ -330,6 +330,31 @@ internal static class StorageTests
         await HellForgePack.VerifyAsync(replan.Output, fullSelection);
         check(true, "re-planned Full export completes offline and verifies from backup previous-pack");
 
+        var inactive = Path.Combine(root, "mods", "empire-" + Guid.NewGuid().ToString("N"));
+        var empire = fullSelection with { Mode = "empire" };
+        var stagedEmpire = Path.Combine(client.CacheRoot, "exports", Path.GetFileName(inactive));
+        await HellForgePack.ExportAsync(new(empire, stagedEmpire,
+            new() { [shared.File.Sha256] = shared.Path, [fullOnly.File.Sha256] = fullOnly.Path }), false);
+        Directory.Move(stagedEmpire, inactive);
+        var disabled = new HellForgeMod(HellForgePack.PackId("empire"), "Empire", false, inactive, []);
+        commands.Mods.Add(disabled);
+        var registry = Path.Combine(root, "mods", "hellforge-mods.json");
+        var settings = JsonSerializer.Serialize(new { disabled = new[] { disabled.Id } });
+        File.WriteAllText(registry, settings);
+        using var applied = JsonDocument.Parse(File.ReadAllText(client.PackIntentPath));
+        var backup = applied.RootElement.GetProperty("Backup").GetString()!;
+        const long reserve = 32L << 30;
+        client.AvailablePackBytes = _ => reserve;
+        client.PrunePackStorage(backup, new(commands.Mods, [], null));
+        check(Directory.Exists(backup), "32 GiB free keeps the latest applied backup");
+        client.AvailablePackBytes = _ => reserve - 1;
+        client.PrunePackStorage(backup, new(commands.Mods, [], null));
+        await HellForgePack.VerifyAsync(inactive, empire);
+        check(!Directory.Exists(backup) && !Directory.Exists(replan.Output) &&
+              commands.Mods.Contains(disabled) && File.ReadAllText(registry) == settings,
+              "one byte below 32 GiB reclaims staging and backup while retaining verified disabled Empire");
+        client.AvailablePackBytes = _ => long.MaxValue;
+
         // Completed "restored" backups also contribute previous-pack reuse, while outcome-unknown backups do not.
         var restoredOnly = MakeAsset("restored.patch_2", 1792, 4);
         var unknownOnly = MakeAsset("unknown.patch_3", 1920, 5);

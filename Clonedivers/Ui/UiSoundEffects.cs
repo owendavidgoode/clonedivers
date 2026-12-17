@@ -117,20 +117,19 @@ public static class UiSoundEffects
         }
     }
 
+    static readonly Lazy<string> TempAudio = new(() => Directory.CreateTempSubdirectory("clonedivers-sfx-").FullName);
+
     static async Task PlayLinuxAsync(UiSoundKind kind, byte[] wav, CancellationToken request)
     {
         var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
         var baseDir = !string.IsNullOrWhiteSpace(runtimeDir) && Path.IsPathFullyQualified(runtimeDir) && Directory.Exists(runtimeDir)
             ? Path.Combine(runtimeDir, "clonedivers-sfx")
-            : Path.Combine(Path.GetTempPath(), $"clonedivers-sfx-{Environment.UserName}");
+            : TempAudio.Value;
 
         FileSafety.RejectLink(baseDir);
         Directory.CreateDirectory(baseDir);
         if (OperatingSystem.IsLinux())
-        {
-            try { File.SetUnixFileMode(baseDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
-            catch { }
-        }
+            File.SetUnixFileMode(baseDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
         await PlayLinuxClipAsync(baseDir, kind, wav, request, TryLinuxPlayerAsync).ConfigureAwait(false);
     }

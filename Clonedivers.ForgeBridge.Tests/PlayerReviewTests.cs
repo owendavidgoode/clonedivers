@@ -391,6 +391,20 @@ internal static class PlayerReviewTests
 
             official.ModPackCalls.Clear();
             await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no"], CancellationToken.None);
+            var optionsPath = HostMutatorConfig.GetFilePath(root);
+            var originalOptions = File.Exists(optionsPath) ? File.ReadAllBytes(optionsPath) : null;
+            try
+            {
+                HostMutatorConfig.Write(root, HostMutatorConfig.BuildOptions("standard", "standard", true, "clone-wars"));
+                await ukPlayer.RunAsync(["select-mode", "--mode", "regular", "--delta", "yes", "--texture", "full", "--droids", "yes", "--covenant", "no", "--theater", "standard"], CancellationToken.None);
+                check(HostMutatorConfig.Read(root).IsUltrakillTheater && !ukPlayer.ActiveTheater,
+                    "explicit Standard overrides stale Clone Wars settings for install and play");
+            }
+            finally
+            {
+                if (originalOptions == null) File.Delete(optionsPath);
+                else File.WriteAllBytes(optionsPath, originalOptions);
+            }
             var stdStatus = await ukPlayer.RunAsync(["player-status"], CancellationToken.None);
             check(!official.GuardDogsSeafSafetyOn &&
                   !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn &&

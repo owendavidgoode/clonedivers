@@ -16,7 +16,16 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
     static string? SessionRun(JsonElement session) =>
         session.TryGetProperty("lastRun", out var path) && path.ValueKind == JsonValueKind.String ? path.GetString() : null;
 
+    // The session owns both ends of the protocol for its entire lifetime,
+    // including the final owned-run check and stop on EOF.
     internal async Task ServeAsync(TextReader input, TextWriter output, CancellationToken ct = default)
+    {
+        using (input)
+        await using (output)
+            await ServeRequestsAsync(input, output, ct);
+    }
+
+    async Task ServeRequestsAsync(TextReader input, TextWriter output, CancellationToken ct = default)
     {
         try
         {

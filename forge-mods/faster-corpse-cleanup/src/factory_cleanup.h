@@ -5,7 +5,7 @@
  * reaping strictly above 75% EntityManager occupancy (3,072/4,096 or >=450
  * wrecks), decouples Pass 1 tracking/classification from Pass 2 Oldest +
  * Off-Screen/Far (>35m) Priority Eviction with a <28m forward view-cone
- * near-player shield in Tiers 1-2, and adds symmetric Hulk/Charger/Impaler
+ * near-player shield in Tiers 1-3, and adds symmetric Hulk/Charger/Impaler
  * heavy wreck recognition. */
 #ifndef CC_FACTORY_CLEANUP_H
 #define CC_FACTORY_CLEANUP_H
@@ -57,7 +57,7 @@ typedef struct CcFactoryLife {
     uintptr_t descriptor,row_at;
     const uint8_t *row_ptr;
     uint8_t identity[24];
-    float elapsed,last_request,next_check,retry_at,resolve_retry_at,pos_next_read;
+    float elapsed,phase2_start,last_request,next_check,retry_at,resolve_retry_at,pos_next_read;
     float pos[3];
     uint32_t checked_kind,current_kind,retry_entity,retry_kind;
     int used,classified,supported,requested,has_pos;
@@ -557,6 +557,13 @@ static void cc_factory_select_row(uintptr_t at,const uint8_t row[64],float dt)
     life->row_ptr=row;
 }
 
+static int cc_settled(const CcFactoryLife *life)
+{
+    return life->elapsed>=s_effective_delay_s&&
+        (s_effective_delay_s<=CC_CRITICAL_MIN_SETTLE_S||
+         life->elapsed-life->phase2_start>=CC_PHASE2_VISUAL_SETTLE_S);
+}
+
 static void cc_factory_classify(uintptr_t root,CcFactoryLife *life,float dt)
 {
     if(!life->row_ptr)return;
@@ -569,7 +576,7 @@ static void cc_factory_classify(uintptr_t root,CcFactoryLife *life,float dt)
     if(life->retry_entity==entity&&life->retry_kind==kind&&life->elapsed<life->resolve_retry_at)
         return;
     int changed=!life->classified||life->entity!=entity||life->checked_kind!=kind;
-    int due=kind==2&&life->supported&&(life->identity[20]&1)&&life->elapsed>=s_effective_delay_s&&life->elapsed>=life->retry_at;
+    int due=kind==2&&life->supported&&(life->identity[20]&1)&&cc_settled(life)&&life->elapsed>=life->retry_at;
     if(!changed&&life->elapsed<life->next_check&&!(due&&removal_budget))return;
 
     uintptr_t em_base=cc_em_base_for(root);
@@ -620,6 +627,8 @@ static void cc_factory_classify(uintptr_t root,CcFactoryLife *life,float dt)
     int supported=cc_factory_resource(cc_u64(identity))||wrapper;
     if(supported&&(!known||!life->supported))++factory_observed;
     if(life->entity!=entity){life->requested=0;life->retry_at=0;life->has_pos=0;life->pos_next_read=0;}
+    if(changed)
+        life->phase2_start=kind==2u?life->elapsed:0.f;
     life->classified=1;life->supported=supported;life->entity=entity;life->checked_kind=kind;
     life->descriptor=descriptor;memcpy(life->identity,identity,24);
     if(changed)cc_observe_queue(life,wrapper?"wrapper":"phase");
@@ -775,7 +784,7 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
     uintptr_t descriptor=life->descriptor;
     /* Phase 1 contributes to age; only phase 2 on SOLO/HOST may request removal. */
     if(!cc_is_host_or_solo()||!cc_extra_enabled()||!life->supported||kind!=2u||
-       life->elapsed<s_effective_delay_s||!native_remove_entity||!removal_budget||
+       !cc_settled(life)||!native_remove_entity||!removal_budget||
        life->elapsed<life->retry_at||!(life->identity[20]&1u))return;
 
     uintptr_t em_base=cc_em_base_for(root);
@@ -837,7 +846,7 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
 }
 
 /* Pass 2: Oldest + Off-Screen/Far (>35m) Priority Eviction with <28m forward
- * view-cone near-player shield in Tiers 1-2. Fails open cleanly to pure age
+ * view-cone near-player shield in Tiers 1-3. Fails open cleanly to pure age
  * order when PlayerManager/TransformManager are unavailable (e.g. unit tests). */
 static void cc_factory_evict_due(uintptr_t root,uintptr_t queue,float base_delay_s)
 {
@@ -849,7 +858,7 @@ static void cc_factory_evict_due(uintptr_t root,uintptr_t queue,float base_delay
         CcFactoryLife *life=&factory_lives[i];
         if(!life->used||life->stamp!=factory_stamp||life->row_stamp!=factory_stamp)continue;
         if(!life->classified||!life->supported||life->current_kind!=2u)continue;
-        if(!(life->identity[20]&1u)||life->elapsed<s_effective_delay_s||life->elapsed<life->retry_at)continue;
+        if(!(life->identity[20]&1u)||!cc_settled(life)||life->elapsed<life->retry_at)continue;
         if(!life->row_ptr||!life->row_at)continue;
         s_evict_cands[cand_count].life=life;
         s_evict_cands[cand_count].elapsed=life->elapsed;
@@ -865,7 +874,8 @@ static void cc_factory_evict_due(uintptr_t root,uintptr_t queue,float base_delay
     CcTransformMap tm_map;
     memset(&tm_map,0,sizeof tm_map);
     unsigned player_count=0;
-    if(cand_count>=2u||s_active_reaper_tier==1u||s_active_reaper_tier==2u)
+    int shield=s_active_reaper_tier>=1u&&s_effective_delay_s>CC_CRITICAL_MIN_SETTLE_S;
+    if(cand_count>=2u||shield)
         player_count=cc_snapshot_player_views(root,&tm_map,players);
 
     if(player_count>0u)
@@ -895,7 +905,7 @@ static void cc_factory_evict_due(uintptr_t root,uintptr_t queue,float base_delay
     }
 
     unsigned active_cands=cand_count;
-    if((s_active_reaper_tier==1u||s_active_reaper_tier==2u)&&player_count>0u)
+    if(shield&&player_count>0u)
     {
         float shield_age=fmaxf(base_delay_s,CC_MIN_PHASE2_SETTLE_S);
         int have_older_or_offscreen=0;

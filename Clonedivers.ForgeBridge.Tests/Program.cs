@@ -121,6 +121,19 @@ BridgeSession.Validate(["open-manager"]);
 Reject(() => BridgeSession.Validate(["open-manager", "--file", "C:\\arbitrary.exe"]), "manager action cannot select an arbitrary executable");
 
 var fake = new Fake(); var output = new StringWriter();
+var input = new StringReader(Request(1, "play", "--profile", "default"));
+var eofStopFailed = false;
+try
+{
+    await new BridgeSession((args, token) => args[0] == "stop" ? throw new IOException("stop failed") : fake.Execute(args, token))
+        .ServeAsync(input, output);
+}
+catch (IOException ex) when (ex.Message == "stop failed") { eofStopFailed = true; }
+var closed = 0;
+try { input.Read(); } catch (ObjectDisposedException) { closed++; }
+try { output.Write("x"); } catch (ObjectDisposedException) { closed++; }
+Check(eofStopFailed && closed == 2, "EOF stop failure closes both protocol streams");
+fake = new Fake(); output = new StringWriter();
 await new BridgeSession(fake.Execute).ServeAsync(new StringReader(Request(1, "play", "--profile", "default") + Request(2, "mods") + Request(3, "stop")), output);
 var replies = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonDocument.Parse(line)).ToArray();
 Check(replies.Length == 3 && replies.All(r => r.RootElement.GetProperty("ok").GetBoolean()), "persistent proxy serves launch, status and stop in one namespace lifetime");

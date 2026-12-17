@@ -1,4 +1,4 @@
-# LEGO Compact Leaf Writer 0.2.12
+# LEGO Compact Leaf Writer 0.2.13
 
 The compact garment fit now follows a changed local avatar even when the previous one is still visible. The existing quarter-second metadata check refreshes the list of current owners.
 

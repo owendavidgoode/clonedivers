@@ -41,6 +41,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Runtime package notices could not be verified.' }
       - name: Check Azure Trusted Signing configuration
         id: check-signing
+        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -75,7 +76,7 @@ jobs:
             throw "Partial Azure Trusted Signing secrets detected when EVENT_NAME='$($env:EVENT_NAME)' (missing: $($missing -join ', ')). Refusing to package an unsigned Clonedivers.exe; see docs/CODE-SIGNING-SETUP.md."
           }
       - name: Sign Clonedivers.exe with Azure Trusted Signing
-        if: steps.check-signing.outputs.enabled == 'true'
+        if: steps.check-signing.outputs.enabled == 'true' && github.ref == 'refs/heads/main'
         uses: Azure/trusted-signing-action@v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -91,7 +92,7 @@ jobs:
           description: Clonedivers — Forge Launcher
           description-url: https://github.com/owendavidgoode/clonedivers
       - name: Verify Authenticode signature
-        if: steps.check-signing.outputs.enabled == 'true'
+        if: steps.check-signing.outputs.enabled == 'true' && github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           $sig = Get-AuthenticodeSignature -LiteralPath artifacts/windows/Clonedivers.exe

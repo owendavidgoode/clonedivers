@@ -103,6 +103,10 @@ try {
         if (!$modHash) { throw 'Missing mod-hash.' }
     } finally { $archive.Dispose() }
     Move-Item -LiteralPath $partialZip -Destination $zipPath -Force
+    $packedHash = & $Cli mod-hash --mod $zipPath
+    if ($LASTEXITCODE -ne 0 -or ($packedHash | ConvertFrom-Json).hash -ne $modHash) {
+        throw 'Packaged Yoda ContentHash differs from the tested stage.'
+    }
     "Offline source ZIP $zipPath" | Set-Content -LiteralPath "$BuildRoot\package.log"
     Write-Output "ZIP=$zipPath"
     Write-Output "Bytes=$zipLen"

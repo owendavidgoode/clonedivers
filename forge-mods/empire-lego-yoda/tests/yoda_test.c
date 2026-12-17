@@ -529,7 +529,7 @@ static void WritePart(const wchar_t* target, const Proof* original, int gpu, int
  * number of reads; a steady four-player poll then costs seven reads per avatar. */
 static void LifeTests(void)
 {
-    enum { RECORDS = 512, CAPACITY = 8 };
+    enum { RECORDS = 16384, CAPACITY = 8 };
     static unsigned char descriptor[RECORDS][24], record[RECORDS][0x1B8];
     static uintptr_t descriptors[RECORDS];
     static const uint32_t index[5] = {100, 200, 300, 511, 400};
@@ -569,7 +569,9 @@ static void LifeTests(void)
     /* A moved record invalidates its entry, and a duplicate entity is never accepted. */
     Put32(descriptor[index[1]], 8, 5200); Put32(descriptor[201], 8, 901); Put32(record[201], 0x19C, 1);
     CHECK(Life((HfMod*)&mod, 901, &life) && life == 1);
-    Put32(descriptor[202], 8, 901);
+    reads = 0;
+    CHECK(!Life((HfMod*)&mod, 909, &life) && reads == RECORDS + 32 + 5);
+    Put32(descriptor[RECORDS - 1], 8, 901);
     memset(lifeCache, 0, sizeof lifeCache);
     CHECK(!Life((HfMod*)&mod, 901, &life) && !Life((HfMod*)&mod, 901, &life));
     Reset();
@@ -952,6 +954,6 @@ int wmain(int argc, wchar_t** argv)
     }
 
     free((void*)game);
-    printf("PASS: %d checks; 0.3.2 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
+    printf("PASS: %d checks; 0.3.3 co-op slots 0..3, compaction, Empire + Clonedivers LEGO hashes, yoda-torsos.json, Stormtrooper Salute pose & WAV verified\n", checks);
     return 0;
 }

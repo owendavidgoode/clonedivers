@@ -95,7 +95,7 @@ public static class ForgeDiskManager
                                 }
                             }
                         }
-                        else if (IsBackupName(subDir.Name) && !registeredModFolders.Contains(fullEntry))
+                        else if (IsBackupName(subDir.Name) && !registeredModFolders.Contains(fullEntry) && !IsPackFolder(subDir))
                         {
                             var sz = SumDirectoryBytes(subDir.FullName);
                             oldBackupsBytes += sz;
@@ -108,7 +108,7 @@ public static class ForgeDiskManager
                     }
                     else if (entry is FileInfo modFile)
                     {
-                        if (IsBackupName(modFile.Name) || IsStaleTempFileName(modFile.Name))
+                        if (!registeredModFolders.Contains(fullEntry) && (IsBackupName(modFile.Name) || IsStaleTempFileName(modFile.Name)))
                         {
                             oldBackupsBytes += modFile.Length;
                             reclaimableBytes += modFile.Length;
@@ -398,12 +398,12 @@ public static class ForgeDiskManager
                     if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
                     var fullEntry = Path.TrimEndingDirectorySeparator(entry.FullName);
                     if (entry is DirectoryInfo subDir && !subDir.Name.Equals(".unpacked", StringComparison.OrdinalIgnoreCase) &&
-                        IsBackupName(subDir.Name) && !registeredModFolders.Contains(fullEntry))
+                        IsBackupName(subDir.Name) && !registeredModFolders.Contains(fullEntry) && !IsPackFolder(subDir))
                     {
                         if (staleOnly && subDir.LastWriteTimeUtc >= staleCutoffUtc) continue;
                         freed += TryDeleteDirectorySafe(modsRoot, subDir.FullName);
                     }
-                    else if (entry is FileInfo modFile && (IsBackupName(modFile.Name) || IsStaleTempFileName(modFile.Name)))
+                    else if (entry is FileInfo modFile && !registeredModFolders.Contains(fullEntry) && (IsBackupName(modFile.Name) || IsStaleTempFileName(modFile.Name)))
                     {
                         if (staleOnly && modFile.LastWriteTimeUtc >= staleCutoffUtc) continue;
                         freed += TryDeleteFile(modFile);
@@ -818,6 +818,12 @@ public static class ForgeDiskManager
         }
         catch { return false; }
     }
+
+    // HellForge stores disabled IDs separately from discovered mod directories.
+    static bool IsPackFolder(DirectoryInfo dir) =>
+        File.Exists(Path.Combine(dir.FullName, "manifest.json")) ||
+        File.Exists(Path.Combine(dir.FullName, HellForgePack.ReceiptName)) ||
+        File.Exists(Path.Combine(dir.FullName, "hellforge-mod.json"));
 
     static bool IsBackupName(string name) =>
         name.Contains(".bak", StringComparison.OrdinalIgnoreCase) ||

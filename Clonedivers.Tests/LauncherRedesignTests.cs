@@ -480,6 +480,29 @@ internal static class LauncherRedesignTests
         await Milestone2Tests.RunHeadlessUiChecksAsync(area, check);
         UltrakillPerfTests.RunHeadlessUiChecks(check);
 
+        var candidate = Path.GetFullPath(Path.Combine(area, "restart-fixture.exe"));
+        File.WriteAllBytes(candidate, [1, 2, 3]);
+        var update = new AppRelease { Channel = "forge", Version = "99.1.0", Size = 3,
+            Sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(candidate))) };
+        update.Url = update.PinnedUrl;
+        int attempts = 0, releases = 0;
+        try
+        {
+            WindowsForgeHost.StartVerifiedUpdate(candidate, update, info =>
+            {
+                attempts++;
+                check(!info.UseShellExecute && info.FileName == candidate && info.ArgumentList.SequenceEqual(new[] { "--updated", update.Version }),
+                    "verified restart invokes the pinned executable directly");
+                throw new IOException("failed restart");
+            }, () => releases++);
+        }
+        catch (IOException e) when (e.Message == "failed restart") { }
+        check(attempts == 1 && releases == 0, "failed restart preserves single-instance guard and integrations");
+        File.WriteAllBytes(candidate, [3, 2, 1]);
+        try { WindowsForgeHost.StartVerifiedUpdate(candidate, update, _ => { attempts++; return null; }, () => releases++); }
+        catch (InvalidDataException) { }
+        check(attempts == 1 && releases == 0, "restart refuses same-length replacement before starting");
+
         // 15. M5 regression: DisposeTrayIcon / PrepareForUpdatedLauncherExit detaches TrayIcon from Application.Current, and Closing completes even if host.DisposeAsync() throws!
         if (Avalonia.Application.Current is { } app)
         {

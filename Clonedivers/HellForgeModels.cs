@@ -151,16 +151,19 @@ public static class HellForgeRelease
         if (info.Length <= 0 || info.Length > 512 * 1024) return false;
 
         var raw = File.ReadAllText(full, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        // Already patched by Clonedivers or fixed upstream (e.g. self_cmdline or BASHPID).
-        if (raw.Contains("self_cmdline", StringComparison.Ordinal) || raw.Contains("BASHPID", StringComparison.Ordinal))
-            return false;
-
+        const string guard = """  [ -n "${bridge_pid:-}" ] && [ "$pid" = "$bridge_pid" ] && return 1""";
+        const string ancestors = """  case " $wrapper_pids " in *" $pid "*) return 1 ;; esac""";
         var lf = raw.Replace("\r\n", "\n", StringComparison.Ordinal);
-        int idx = lf.IndexOf(UnpatchedLinuxInnerAnchor, StringComparison.Ordinal);
-        if (idx < 0)
+        var updated = lf.Replace(UnpatchedLinuxInnerAnchor, PatchedLinuxInnerReplacement, StringComparison.Ordinal);
+        var guarded = PatchedLinuxInnerReplacement.Replace(ancestors, ancestors + "\n" + guard, StringComparison.Ordinal);
+        updated = updated.Replace(PatchedLinuxInnerReplacement, guarded, StringComparison.Ordinal);
+        if (!updated.Contains(guarded, StringComparison.Ordinal))
+        {
+            if (!lf.Contains("BASHPID", StringComparison.Ordinal) || lf.Contains("bridge_pid=", StringComparison.Ordinal))
+                Console.Error.WriteLine($"Issue #44: cannot verify hf-inner.sh relay guard at {full}. Expected HellForge 0.5.0 wrapper anchor missing.");
             return false;
-
-        var updated = string.Concat(lf.AsSpan(0, idx), PatchedLinuxInnerReplacement, lf.AsSpan(idx + UnpatchedLinuxInnerAnchor.Length));
+        }
+        if (updated == lf) return false;
         var temp = full + ".clonedivers-" + Guid.NewGuid().ToString("N") + ".tmp";
         HellForgeGameplayCatalog.RejectLinks(temp);
         UnixFileMode? existingMode = null;

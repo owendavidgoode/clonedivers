@@ -255,7 +255,7 @@ public static class DiscordReportFormatter
     static string SingleLine(string? value, int maxLen)
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
-        var s = Regex.Replace(value, @"[\r\n\t\p{C}]+", " ").Trim();
+        var s = Regex.Replace(SquadReportClient.ScrubCredentials(value), @"[\r\n\t\p{C}]+", " ").Trim();
         return s.Length <= maxLen ? s : s[..maxLen] + "…";
     }
 }

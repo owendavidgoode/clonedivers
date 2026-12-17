@@ -344,7 +344,7 @@ static void ResetDataAndFlags(void)
     memset(owned, 0, sizeof owned); setCalls = clearCalls = badStride = clobber = 0;
     shared = badSet = -1; applied = failed = 0; SetArmed(0);
     optionalPresent = 1;
-    g_presentDeliveriesMask = 0;
+    g_presentDeliveriesMask = g_ownedDeliveriesMask = 0;
     InterlockedExchange(&verifiedMask, 0);
     InterlockedExchange(&entitiesReady, 0L); lastCheck = 0; SetLastPackage(-1); packageState = HF_PACKAGE_LOADING;
     lastLogLine[0] = 0; lastStatusLine[0] = 0;
@@ -452,7 +452,7 @@ static void TestInitAndLazyBridgeRegistration(const wchar_t* stagedData, const w
     CHECK(registeredReady != NULL && registeredTick != NULL);
     const char* expected = activeAssets == streamedAssets ? "qualified staged closure parts=174" :
                                                            "qualified staged closure parts=135";
-    CHECK(strstr(lastLogLine, expected) != NULL && strstr(lastLogLine, "(v0.4.6)") != NULL);
+    CHECK(strstr(lastLogLine, expected) != NULL && strstr(lastLogLine, "(v0.4.7)") != NULL);
 
     /* 3. Tick() before Ready() must not register bridgeMod. */
     registeredTick((HfMod*)&mod, 0.016f, registeredTickUser);
@@ -1027,6 +1027,17 @@ static void TestMultiTierClosureAndSingleByteMutations(const wchar_t* stagedData
     Snapshot optNowPresent[DELIVERY_COUNT];
     CHECK(SnapshotAll(optNowPresent) && ModelsCorrect(optNowPresent));
     CHECK(optNowPresent[9].present && Model(&optNowPresent[9]) == CIS_FIGHTER);
+    optionalPresent = 0;
+    testClockMs += 1000;
+    Tick((HfMod*)&mod, 0.016f, NULL);
+    CHECK(armed && !failed && !(verifiedMask & (1u << 9)) && (g_ownedDeliveriesMask & (1u << 9)));
+    uint64_t stock = FLIGHT;
+    memcpy(unitData[9], &stock, sizeof stock);
+    optionalPresent = 1;
+    testClockMs += 1000;
+    Tick((HfMod*)&mod, 0.016f, NULL);
+    CHECK(armed && !failed && (verifiedMask & (1u << 9)));
+    CHECK(SnapshotAll(optNowPresent) && Model(&optNowPresent[9]) == CIS_FIGHTER);
     {
         HfSpawnEvent sevDss = {{sizeof sevDss, HF_ON_SPAWN, 20u}, 9100u, 820u, EAGLE_STORM_ENTITY, 1u};
         HfSpawnEvent sevCis = {{sizeof sevCis, HF_ON_SPAWN, 21u}, 9101u, 821u, ENEMY_VULTURE_STRAFE_ENTITY, 1u};

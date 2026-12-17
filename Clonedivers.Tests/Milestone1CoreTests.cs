@@ -806,10 +806,9 @@ internal static class Milestone1CoreTests
         var pipeName = "clonedivers-rpc-test-" + Guid.NewGuid().ToString("N");
         var receivedFrames = new List<(int Opcode, string Json)>();
 
-        using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var server = await RpcPipe.CreateAsync(pipeName);
         var serverTask = Task.Run(async () =>
         {
-            await server.WaitForConnectionAsync();
             // Frame 1: Handshake
             var hs = await DiscordRpcClient.ReadFrameAsync(server);
             if (hs != null) receivedFrames.Add(hs.Value);
@@ -826,12 +825,7 @@ internal static class Milestone1CoreTests
             await DiscordRpcClient.WriteFrameAsync(server, DiscordRpcClient.OpcodeFrame, Ack(clr!.Value.Json));
         });
 
-        await using (var rpc = new DiscordRpcClient("123456789012345678", async ct =>
-        {
-            var clientPipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-            await clientPipe.ConnectAsync(2000, ct);
-            return clientPipe;
-        }))
+        await using (var rpc = new DiscordRpcClient("123456789012345678", _ => Task.FromResult<Stream?>(server.Peer!)))
         {
             var setOk = await rpc.SetPresenceAsync("Squad Match r7-a9c4", "Playing Clonedivers");
             var clearOk = await rpc.ClearPresenceAsync();
@@ -855,10 +849,9 @@ internal static class Milestone1CoreTests
         var serverReceivedFirstSet = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var serverReceivedFinalClear = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        using var serverM6 = new NamedPipeServerStream(pipeNameM6, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var serverM6 = await RpcPipe.CreateAsync(pipeNameM6);
         var serverM6Task = Task.Run(async () =>
         {
-            await serverM6.WaitForConnectionAsync();
             var hs = await DiscordRpcClient.ReadFrameAsync(serverM6);
             if (hs != null) m6Frames.Add(hs.Value);
             await DiscordRpcClient.WriteFrameAsync(serverM6, DiscordRpcClient.OpcodeFrame, """{"cmd":"DISPATCH","evt":"READY","data":{"v":1}}""");
@@ -877,12 +870,7 @@ internal static class Milestone1CoreTests
             serverReceivedFinalClear.TrySetResult();
         });
 
-        var rpcM6 = new DiscordRpcClient("123456789012345678", async ct =>
-        {
-            var clientPipe = new NamedPipeClientStream(".", pipeNameM6, PipeDirection.InOut, PipeOptions.Asynchronous);
-            await clientPipe.ConnectAsync(2000, ct);
-            return clientPipe;
-        });
+        var rpcM6 = new DiscordRpcClient("123456789012345678", _ => Task.FromResult<Stream?>(serverM6.Peer!));
         {
             var caller1Task = rpcM6.SetPresenceAsync("Initial Active", "In Mission");
             await serverReceivedFirstSet.Task;
@@ -911,6 +899,47 @@ internal static class Milestone1CoreTests
             // Atomic concurrent Dispose() safety
             Parallel.For(0, 4, _ => rpcM6.Dispose());
             check(!rpcM6.IsConnected, "DiscordRpcClient.Dispose is atomic and idempotent under concurrent calls (M6)");
+        }
+    }
+
+    // Two real byte-mode pipes keep IPC duplex even on restricted Windows
+    // runners where a client cannot open a pipe with write access.
+    sealed class RpcPipe(Stream input, Stream output) : Stream
+    {
+        public Stream? Peer { get; private init; }
+
+        public static async Task<RpcPipe> CreateAsync(string name)
+        {
+            static NamedPipeServerStream Sender(string id) =>
+                new(id, PipeDirection.Out, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            static async Task<Stream> Receiver(string id, NamedPipeServerStream sender)
+            {
+                var reader = new NamedPipeClientStream(".", id, PipeDirection.In, PipeOptions.Asynchronous);
+                await Task.WhenAll(sender.WaitForConnectionAsync(), reader.ConnectAsync(2000)).WaitAsync(TimeSpan.FromSeconds(3));
+                return reader;
+            }
+            var send = Sender(name);
+            var reply = Sender(name + "-reply");
+            return new RpcPipe(await Receiver(name, send), reply)
+                { Peer = new RpcPipe(await Receiver(name + "-reply", reply), send) };
+        }
+
+        public override bool CanRead => input.CanRead;
+        public override bool CanWrite => output.CanWrite;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Flush() => output.Flush();
+        public override int Read(byte[] b, int off, int len) => input.Read(b, off, len);
+        public override void Write(byte[] b, int off, int len) => output.Write(b, off, len);
+        public override ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default) => input.ReadAsync(b, ct);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> b, CancellationToken ct = default) => output.WriteAsync(b, ct);
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { input.Dispose(); output.Dispose(); Peer?.Dispose(); }
+            base.Dispose(disposing);
         }
     }
 
@@ -1240,6 +1269,11 @@ internal static class Milestone1CoreTests
         var fwdDiscord2 = DiscordReportFormatter.Format(
             "2.0.3", "r7-a9c4", "clonedivers", "mixed-droids", true, true, "auto", "full", hw,
             "/Users/MacBob/HellForge", null);
+        foreach (var key in new[] { "token", "ticket", "steamLoginSecure", "sessionid", "password", "secret", "api_key", "authorization" })
+            check(!SquadReportClient.ScrubSensitiveText($"\"{key}\": \"private value\"").Contains("value"), $"redacts JSON {key}");
+        check(SquadReportClient.ScrubSensitiveText(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
+        check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
+              DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");
         var scrubbedSquad = SquadReportClient.ScrubSensitiveText("Failed loading C:/Users/ForwardAlice/AppData and /Users/MacBob/Library");
         var scrubbedTriage = CrashTriage.SanitizeLogLine("Fault at C:/Users/ForwardAlice/HellForge and /Users/MacBob/HellForge");
         check(fwdDiscord1.Contains("C:/Users/<user>/HellForge", StringComparison.Ordinal) &&

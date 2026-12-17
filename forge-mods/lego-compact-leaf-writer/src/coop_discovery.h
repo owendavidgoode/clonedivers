@@ -182,7 +182,7 @@ static void coop_reopen_p19_probe(uintptr_t child_unit, uint8_t child_gen) {
 static CoopNegEntry coopNegCache[COOP_NEG_CACHE_LIMIT];
 static uint32_t coopNegEpoch = 1u;
 static uint32_t coopScanCursor;
-static int coopScanComplete;
+static int coopScanComplete, coopSweepFailed;
 static CoopRoster coopCachedRoster;
 static uint64_t coopLastPeers[COOP_MAX_PLAYERS];
 static uint32_t coopLastNetworks[COOP_MAX_PLAYERS], coopLastLifes[COOP_MAX_PLAYERS];
@@ -503,6 +503,7 @@ static void coop_discovery_init(void) {
     memset(coopNegCache, 0, sizeof coopNegCache);
     coopNegEpoch = 1u;
     coopScanCursor = 0u;
+    coopSweepFailed = 0;
     coopScanComplete = 0;
     memset(&coopCachedRoster, 0, sizeof coopCachedRoster);
     memset(coopLastPeers, 0, sizeof coopLastPeers);
@@ -1211,6 +1212,7 @@ static int coop_refresh_units(const Manager *m, uintptr_t preserve_mesh) {
         coopP19UnitCount = 0u;
         memset(coopP19Slots, 0, sizeof coopP19Slots);
         coopScanCursor = 0;
+        coopSweepFailed = 0;
         coopScanComplete = 0;
         coopLastMgr = *m;
         coop_neg_clear_all();
@@ -1345,10 +1347,12 @@ static int coop_refresh_units(const Manager *m, uintptr_t preserve_mesh) {
     if (slice > COOP_SCAN_SLICE_LIMIT) slice = COOP_SCAN_SLICE_LIMIT;
     if (!coop_read_chunks(m->slots + (uintptr_t)start * 8u, coopRawSlots + start, (size_t)slice * 8u) ||
         !coop_read_chunks(m->generations + start, coopRawGens + start, (size_t)slice)) {
+        coopSweepFailed = 1;
+        coopScanComplete = 0;
+        coop_neg_advance_epoch();
         if (filterDirty) coop_fast_publish();
         return 0;
     }
-    uint32_t incomplete = 0u;
     uint32_t probedNew = 0u;
     uint32_t step = 0u;
     for (; step < slice; step++) {
@@ -1370,7 +1374,7 @@ static int coop_refresh_units(const Manager *m, uintptr_t preserve_mesh) {
         if (!Read(u, uhdr, sizeof uhdr)) {
             coopScannedSlots[i] = 0;
             coopScannedGens[i] = 0;
-            incomplete++;
+            coopSweepFailed = 1;
             continue;
         }
         if (U64(uhdr) != engine + VTABLE_RVA) {
@@ -1392,7 +1396,7 @@ static int coop_refresh_units(const Manager *m, uintptr_t preserve_mesh) {
         if (!Read(resPtr, &resId, 8u)) {
             coopScannedSlots[i] = 0;
             coopScannedGens[i] = 0;
-            incomplete++;
+            coopSweepFailed = 1;
             continue;
         }
         if (resId == COOP_P19_STUD_BLASTER_RESOURCE && U32(uhdr + 0x70u) == COOP_P19_CHILD_NODES) {
@@ -1408,7 +1412,7 @@ static int coop_refresh_units(const Manager *m, uintptr_t preserve_mesh) {
                     if (coop_remove_p19_index(i)) filterDirty = 1;
                     coopScannedSlots[i] = 0;
                     coopScannedGens[i] = 0;
-                    incomplete++;
+                    coopSweepFailed = 1;
                     continue;
                 }
                 if (coop_upsert_p19_unit(i, graphHandle, g, u, assoc, pUnit, pIdx, pGen, clawUnit, clawIdx, clawGen)) {
@@ -1451,7 +1455,7 @@ static int coop_refresh_units(const Manager *m, uintptr_t preserve_mesh) {
             coop_remove_garment_index(i);
             coopScannedSlots[i] = 0;
             coopScannedGens[i] = 0;
-            incomplete++;
+            coopSweepFailed = 1;
             continue;
         }
         coop_prune_garments_if_full(m);
@@ -1481,16 +1485,19 @@ static int coop_refresh_units(const Manager *m, uintptr_t preserve_mesh) {
         coopScannedSlots[i] = u;
         coopScannedGens[i] = g;
     }
+    /* A clean final slice cannot certify an earlier unreadable unit. Late
+     * mesh resolution must also retire misses from the previous roster. */
+    if (coopSweepFailed || spawned_garment || filterDirty) coop_neg_advance_epoch();
     uint32_t nextCursor = start + step;
     if (nextCursor >= m->capacity) {
         coopScanCursor = 0u;
-        coopScanComplete = (incomplete == 0u);
+        coopScanComplete = !coopSweepFailed;
+        coopSweepFailed = 0;
     } else {
         coopScanCursor = nextCursor;
         coopScanComplete = 0;
     }
     if (__atomic_load_n(&coopFast.need_handle_probe, __ATOMIC_RELAXED) >= 2u) filterDirty = 1;
-    if (spawned_garment) coop_neg_advance_epoch();
     if (filterDirty || spawned_garment) coop_fast_publish();
     return 1;
 }
@@ -1826,7 +1833,7 @@ static int CoopResolveTarget(gw_state *s, void *mesh_ptr, void *pool_ptr, void *
                 break;
             }
         }
-        if (!isTrackedP19 && matchCount == 0u && (coopScanComplete || coopReg.player_count > 0u))
+        if (!isTrackedP19 && matchCount == 0u && coopScanComplete)
             coop_neg_insert(mesh, normal.handle, normal.cache, skin, w);
         InterlockedIncrement64(&s->rej_nomatch);
         goto out;

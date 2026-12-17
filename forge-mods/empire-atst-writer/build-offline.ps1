@@ -1,7 +1,7 @@
 param(
     [string]$Zig = 'D:\ClaudeWork\empire-forge\tie-prerequisites-astra\source\tools\zig',
     [string]$SdkRoot = 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk',
-    [string]$WorkStage = 'D:\ClaudeWork\cache\tmp\atst-hf-stage'
+    [string]$WorkStage = "$PSScriptRoot\build\stage"
 )
 
 $ErrorActionPreference = 'Stop'

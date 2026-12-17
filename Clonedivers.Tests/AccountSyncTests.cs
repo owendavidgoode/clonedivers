@@ -212,6 +212,20 @@ internal static class AccountSyncTests
             if (Directory.Exists(entry)) Directory.Delete(entry);
             if (Directory.Exists(alias)) Directory.Delete(alias);
         }
+        var expected = Directory.EnumerateFileSystemEntries(capture).ToHashSet(StringComparer.Ordinal);
+        var planted = Path.Combine(capture, "unexpected.dll");
+        File.WriteAllText(planted, "fixture");
+        try { HellForgeAccountSync.CheckCapturePaths(root, expected, target); check(false, "unexpected capture file accepted"); }
+        catch (InvalidDataException) { check(true, "new capture file during elevation blocks promotion"); }
+        File.Delete(planted);
+        try
+        {
+            check(StorageTests.TryCreateJunction(alias, target), "capture directory link fixture");
+            try { HellForgeAccountSync.CheckCapturePaths(root, expected, target, alias); check(false, "linked evidence accepted"); }
+            catch (InvalidDataException) { check(true, "linked evidence blocks promotion"); }
+        }
+        finally { if (Directory.Exists(alias)) Directory.Delete(alias); }
+
         var stockRoot = Environment.GetEnvironmentVariable("CLONEDIVERS_STOCK_HF05_ROOT");
         if (OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(stockRoot) && Directory.Exists(Path.Combine(stockRoot, "app", "capture")))
         {

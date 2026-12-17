@@ -8,6 +8,11 @@ internal static class LinuxBootstrapTests
     {
         check(LinuxForgeBootstrap.Installer.Size == 451363890 && LinuxForgeBootstrap.Installer.Sha256 == "2688d0382086839f540046cce68c1d16dd44ccf5b476f4b5d3ee80de7cf06532",
             "native Linux setup uses the released 0.5.0-beta author artifact's independent byte/hash pins");
+        foreach (var key in new[] { "token", "ticket", "steamLoginSecure", "sessionid", "password", "secret", "api_key", "authorization" })
+            check(!LinuxSupport.Redact($"\"{key}\": \"private value\"").Contains("value"), $"redacts JSON {key}");
+        check(LinuxSupport.Redact(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
+        check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
+              DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");
         var home = Path.Combine(root, "bootstrap-home");
         var install = Path.Combine(home, ".local", "share", "hellforge-prefix", "pfx", "drive_c", "users", "steamuser", "Documents", "HellForge");
         Directory.CreateDirectory(install); File.WriteAllText(Path.Combine(install, "hellforge-install.json"), "{}");
@@ -46,7 +51,8 @@ internal static class LinuxBootstrapTests
             var target = Path.Combine(root, "bootstrap-extract-" + Guid.NewGuid().ToString("N"));
             try
             {
-                var program = await LinuxForgeBootstrap.ExtractAsync(archive, target, CancellationToken.None);
+                using var input = File.OpenRead(archive);
+                var program = await LinuxForgeBootstrap.ExtractAsync(input, target, CancellationToken.None);
                 check(unsafeEntry.Length == 0 && File.Exists(program), "complete native installer stages without running any program");
                 if (OperatingSystem.IsLinux()) check((File.GetUnixFileMode(program) & UnixFileMode.UserExecute) != 0, "native installer executable mode survives archive staging");
             }
@@ -119,6 +125,29 @@ internal static class LinuxBootstrapTests
               patchedText.Contains("  parent=\"$(ps -o ppid= -p \"$parent\" 2>/dev/null | tr -d '[:space:]')\"\ndone\nself_cmdline=\"$({ tr '\\0' '\\n' < \"/proc/$$/cmdline\"; } 2>/dev/null || true)\"\nwindows_install=\"Z:${INSTALL//\\//\\\\}\"", StringComparison.Ordinal) &&
               patchedText.Contains("  text=\"$({ tr '\\0' '\\n' < \"/proc/$pid/cmdline\"; } 2>/dev/null || true)\"\n  [ -n \"$self_cmdline\" ] && [ \"$text\" = \"$self_cmdline\" ] && return 1\n  case \"$text\" in *\"$INSTALL\"*|*\"$windows_install\"*) return 0 ;; esac", StringComparison.Ordinal),
               "Issue #44: HellForgeRelease.PatchLinuxInnerWrapper idempotently patches verbatim 0.5.0-beta hf-inner.sh with LF line endings");
+
+        var stock = Environment.GetEnvironmentVariable("CLONEDIVERS_STOCK_HF05_ROOT");
+        var shipped = stock == null
+            ? patchedText.Replace("  [ -n \"${bridge_pid:-}\" ] && [ \"$pid\" = \"$bridge_pid\" ] && return 1\n", "") +
+                "\"$cliNative\" steam-bridge inner &\nbridge_pid=$!\n"
+            : File.ReadAllText(Path.Combine(stock, "app", "linux", "hf-inner.sh"));
+        File.WriteAllText(innerScript, shipped);
+        check(HellForgeRelease.PatchLinuxInnerScriptFile(innerScript) &&
+              File.ReadAllText(innerScript).Contains("  [ -n \"${bridge_pid:-}\" ] && [ \"$pid\" = \"$bridge_pid\" ] && return 1\n  text=") &&
+              File.ReadAllText(innerScript).Contains("steam-bridge inner &\nbridge_pid=$!") &&
+              !HellForgeRelease.PatchLinuxInnerScriptFile(innerScript),
+              "Issue #44: skip the child relay even when 0.5.0 already excludes self_cmdline");
+
+        File.WriteAllText(innerScript, shipped.Replace("of_this_install() {", "of_this_install(){"));
+        var stderr = Console.Error;
+        using var warning = new StringWriter();
+        try
+        {
+            Console.SetError(warning);
+            check(!HellForgeRelease.PatchLinuxInnerScriptFile(innerScript) && warning.ToString().Contains("anchor missing"),
+                "Issue #44: log a 0.5.0 wrapper anchor miss");
+        }
+        finally { Console.SetError(stderr); }
 
         var futureUpstreamScript = Path.Combine(innerRoot, "hf-inner.sh");
         const string futureUpstream = "#!/usr/bin/env bash\n# Upstream fixed with $BASHPID\n[ \"$pid\" = \"$BASHPID\" ] && return 1\n";
