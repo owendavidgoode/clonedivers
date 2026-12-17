@@ -291,14 +291,21 @@ internal sealed class ForgeWindow : Window
     async Task RefreshPlayerAsync(bool background)
     {
         if (player == null) return;
-        await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
+        if (!background && player.NeedsAccountImport) await ImportCaptureAsync(player);
+        else await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
         if (!background && ForgeWindowFlow.ShouldPrepareAfterSetup(requestedSetup, player))
         { requestedSetup = false; await PrepareAsync(); }
+    }
+    Task ImportCaptureAsync(LinuxForgePlayer current)
+    {
+        state.Text = "Importing HD2 account";
+        detail.Text = "Merging the sealed capture and checking owned Warbonds…";
+        return current.ImportAsync(lifetime.Token);
     }
     async Task FinishAccountAsync()
     {
         if (player == null) return;
-        if (player.State?.Account is { Captured: true, Imported: false }) await player.ImportAsync(lifetime.Token);
+        if (player.State?.Account is { Captured: true, Imported: false }) await ImportCaptureAsync(player);
         else if (player.State?.Account?.Imported != true)
         {
             await player.BeginAccountSyncAsync(lifetime.Token);

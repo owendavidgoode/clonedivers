@@ -24,7 +24,7 @@ internal static partial class HellForgeSetup
         else await RunSetupCommandAsync(root, ["create-install", "--root", root], null, ct);
     }
 
-    internal static async Task PrepareGameAsync(string root, IProgress<ForgeSetupProgress>? progress, CancellationToken ct,
+    internal static async Task<HellForgeStatus> PrepareGameAsync(string root, IProgress<ForgeSetupProgress>? progress, CancellationToken ct,
         HellForgeClient? client = null, Func<IReadOnlyList<string>, IProgress<ForgeSetupProgress>?, CancellationToken, Task<JsonElement>>? run = null,
         Action<string>? spaceCheck = null, string? steamRoot = null)
     {
@@ -90,11 +90,14 @@ internal static partial class HellForgeSetup
             if (!(await Idle()).GameCopyReady) throw new InvalidDataException("The game copy is incomplete. Continue to resume and verify it, or use official setup.");
         }
         // play installs/verifies the network block itself, before any game runs.
-        await Idle();
+        // Both paths just validated idle, either on entry or after the game copy.
+        ct.ThrowIfCancellationRequested();
+        if (Game.IsRunning()) throw new InvalidOperationException("End the game session before continuing setup.");
         await run(["settings", "--sandbox", "yes"], null, ct);
         var after = await Idle();
         if (after.CompatibilityProblem != null) throw new InvalidDataException(after.CompatibilityProblem);
         progress?.Report(new("Game copy ready. Windows may ask for network approval on your first launch."));
+        return after;
     }
 
     internal static void RejectGameLinks(string game, CancellationToken ct)

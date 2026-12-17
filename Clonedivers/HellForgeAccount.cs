@@ -84,7 +84,8 @@ public sealed class HellForgeAccount
         string[]? TransientCaptures = null, DateTimeOffset? UncertainSealFloorUtc = null, DateTime? UncertainWriteUtc = null,
         string? Stage = null, Receipt? PriorReceipt = null, string? ResultHash = null,
         Dictionary<string, string>? Backups = null, string? PolicyHash = null, string? RestoreSetHash = null);
-    sealed record VerifiedCapture(string Key, string Account, DateTimeOffset CapturedUtc, DateTime SealWrittenUtc);
+    internal sealed record VerifiedCapture(string Key, string Account, DateTimeOffset CapturedUtc, DateTime SealWrittenUtc,
+        string Template, string? ProfileHash, string? MetadataHash);
     sealed record RestorePoint(DateTimeOffset Utc, DateTime WrittenUtc, string SetHash, bool BackedUpStagedProfile);
     internal Func<DateTimeOffset> UtcNow { get; init; } = () => DateTimeOffset.UtcNow;
     readonly string root, profile, snapshot;
@@ -427,11 +428,12 @@ public sealed class HellForgeAccount
         if (CaptureKey() != key || CaptureKey(stage.SnapshotPath, out _) != key)
             throw new InvalidDataException("The account capture changed during verification. Retry after sync finishes.");
         var account = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("Clonedivers account v1:" + id.ToString(CultureInfo.InvariantCulture)))).ToLowerInvariant();
-        return new(key, account, utc, stage.SealWrittenUtc);
+        return new(key, account, utc, stage.SealWrittenUtc, template, stage.BeforeHash,
+            HashFile(Checked(stage.SnapshotPath, "snapshot.json", 64 * 1024)));
     }
 
     // Caller holds the exclusive account lease across verification and profile replacement.
-    internal async Task<Action> VerifyWarbondOwnerAsync(string expectedCapture, CancellationToken ct)
+    internal async Task<(Action Recheck, VerifiedCapture Capture)> VerifyWarbondOwnerAsync(string expectedCapture, CancellationToken ct)
     {
         var receipt = ReadReceipt() ?? throw new InvalidDataException("Import your HD2 account before opening owned Warbonds.");
         var capture = await InspectAsync(ct) ?? throw new InvalidDataException("Sync your complete HD2 account before opening owned Warbonds.");
@@ -441,7 +443,18 @@ public sealed class HellForgeAccount
                 throw new InvalidDataException("The verified capture does not match this character's import. Review account sync before opening Warbonds.");
         }
         RequireImportedCapture();
-        return RequireImportedCapture;
+        return (RequireImportedCapture, capture);
+    }
+
+    // Only the immediate display review may reuse the untouched Warbond preview.
+    // Re-read receipt, journal and restores under the review lease. Writes and launch always inspect independently.
+    internal HellForgeAccountState? ReviewUnchanged(VerifiedCapture capture, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var review = Lease(review: true);
+        if (capture.ProfileHash == null || capture.ProfileHash != ProfileHash() || capture.Template != ReadProfileTemplate() ||
+            capture.Key != CaptureKey() || capture.MetadataHash != HashFile(Checked(snapshot, "snapshot.json", 64 * 1024))) return null;
+        return State(capture, ReadReceipt(), ReadPending());
     }
 
     Receipt? ReadReceipt()
@@ -678,7 +691,7 @@ public sealed class HellForgeAccount
     }
 
     // Called with the exclusive account lease, before the only matching seal can be replaced.
-    internal async Task BindBeforeCaptureAsync(CancellationToken ct)
+    async Task BindBeforeCaptureAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (ReadReceipt() is not { Account: null } receipt) return;
@@ -696,6 +709,11 @@ public sealed class HellForgeAccount
     internal async Task PrepareForCaptureAsync(CancellationToken ct)
     {
         using var operation = Lease();
+        await PrepareUnderLeaseAsync(ct);
+    }
+
+    internal async Task PrepareUnderLeaseAsync(CancellationToken ct)
+    {
         await BindBeforeCaptureAsync(ct);
         DisableAutoApplyCore();
     }

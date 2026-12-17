@@ -1467,6 +1467,25 @@ static class HellForgeTests
                 "first import takes the actual account, imported onboarding and earned warbond items, never every-item unlocks");
         }
         check((await account.ReadAsync()).Imported && imports == 1, "only a successful official import records account readiness");
+        using (var receipt = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, HellForgeAccount.ReceiptName))))
+        {
+            HellForgeAccount.VerifiedCapture verified;
+            using (account.Lease())
+                verified = (await account.VerifyWarbondOwnerAsync(receipt.RootElement.GetProperty("capture").GetString()!, default)).Capture;
+            var reviews = verifications;
+            check(account.ReviewUnchanged(verified, default)?.Imported == true && verifications == reviews,
+                "immediate display review of the same profile costs zero extra preview calls");
+            foreach (var file in new[] { Path.Combine(folder, "profile.json"), Path.Combine(snapshot, "snapshot.json"),
+                         Path.Combine(snapshot, "progression.json") })
+            {
+                var bytes = File.ReadAllText(file);
+                var stamp = File.GetLastWriteTimeUtc(file);
+                File.WriteAllText(file, bytes.Replace("true", "null").Replace("1000", "1001"));
+                File.SetLastWriteTimeUtc(file, stamp);
+                check(account.ReviewUnchanged(verified, default) == null, "display review rejects same-stamp replacement of " + Path.GetFileName(file));
+                File.WriteAllText(file, bytes);
+            }
+        }
         await account.ImportAsync();
         check(imports == 1, "the same capture cannot repeatedly refill spent Forge currencies");
         refused = true;

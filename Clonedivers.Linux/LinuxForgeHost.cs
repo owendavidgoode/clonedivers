@@ -947,7 +947,14 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
     {
         if (player == null) return;
         var completed = player.CompletedImports;
-        await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
+        // The poll just verified the capture. Import rechecks the live session,
+        // owner and seal at the bridge, then refreshes the resulting player state.
+        if (!background && player.NeedsAccountImport)
+        {
+            SetProgress(new("Importing HD2 account", "Merging the sealed capture and checking owned Warbonds…", IsIndeterminate: true));
+            await player.ImportAsync(lifetime.Token);
+        }
+        else await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
         if (player.CompletedImports != completed && player.State?.Account is { Imported: true } synced)
             toastNotice = synced.Message;
         if (player.SessionActive)
@@ -976,6 +983,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
         else if (explicitResync || player.State?.Account?.Imported != true)
         {
+            SetProgress(new("Starting HD2 sync", "Selecting your Forge profile and opening Account sync…", IsIndeterminate: true));
             await player.BeginAccountSyncAsync(ct);
             toastNotice = ForgePresentation.SyncInstructions;
         }

@@ -162,15 +162,14 @@ public static class HellForgeAccountSync
     static async Task CaptureAsync(string root, int id, IProgress<Update> progress, CancellationToken ct)
     {
         var proxy = ProxyPath(root);
-        var status = await new HellForgeClient(root, HellForgeForm.CreateCommands(root)).StatusAsync(ct);
-        if (status.Running) throw new InvalidOperationException("Finish the running Forge session before syncing.");
+        var status = await new HellForgeClient(root, HellForgeForm.CreateCommands(root)).RequireIdleAsync(ct);
         if (status.RecoveryProblem != null || HellForgeSetup.UpgradeProblem(root) != null)
             throw new InvalidOperationException("Recover your interrupted pack change before syncing your account.");
         if (!HellForgeForm.SteamReadyCheck()) throw new InvalidOperationException("Sign in to Steam before syncing your account.");
         if (!File.Exists(proxy)) throw new FileNotFoundException("The installed HellForge account capture is missing. Repair HellForge first.", proxy);
-        var account = new HellForgeAccount(root);
+        var account = HellForgeForm.CreateAccount(root);
         using var lease = account.Lease();
-        await account.BindBeforeCaptureAsync(ct);
+        await account.PrepareUnderLeaseAsync(ct);
         await HellForgeWarbonds.CloseIdleManagerAsync(root, status, ct);
         if (Game.IsRunning() || HellForgeWarbonds.ManagerWindowOpen() || HellForgeAccount.SessionShimsActive(root))
             throw new InvalidOperationException("Close HD2 and HellForge before syncing your account.");
@@ -445,7 +444,7 @@ public static class HellForgeAccountSync
 
     internal static Update WaitingUpdate(TimeSpan elapsed, bool running, bool seenGame, bool failed)
     {
-        if (seenGame && !running) return new(AccountSyncPhase.WaitingForCleanup, "HD2 closed. Waiting for HellForge to restore networking…");
+        if (seenGame && !running) return new(AccountSyncPhase.WaitingForCleanup, $"HD2 closed. Waiting for HellForge to restore networking… {elapsed:m\\:ss} elapsed.");
         var hint = failed ? "Waiting for automatic cleanup. Keep the launcher open."
             : running ? "Pass the HD2 title screen. HellForge will close HD2 after capture."
             : "Waiting for HD2. Check Steam sign-in and update prompts.";

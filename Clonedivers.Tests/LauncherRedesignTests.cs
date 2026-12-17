@@ -354,6 +354,7 @@ internal static class LauncherRedesignTests
         Func<ForgeShellWindow, ForgeShellWindow> keep)
     {
         await ForgeUpgradeRoutingTests.Run(area, check);
+        await ForgeClarityTests.SyncProgressTests(area, check, keep);
         AccessibilityIntegrationTests.Keyboard(check);
         var uiHost = new PreviewForgeHost("customize");
         ForgeConfirmRequest? seenReq = null;

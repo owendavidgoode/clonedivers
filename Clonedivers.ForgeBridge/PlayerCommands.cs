@@ -15,7 +15,7 @@ internal sealed class PlayerCommands
     readonly HellForgeAccount account;
     readonly HellForgePreferences selection = new();
     readonly Action? customOpenManager;
-    readonly Func<CancellationToken, Task<int?>> reviewWarbonds;
+    readonly Func<CancellationToken, Task<int?>>? reviewWarbonds;
     internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
     internal Func<string?> CaptureBlockCheck { get; init; } = HellForgeAccount.CaptureBlock;
     internal Func<string?> SteamUserProbe { get; init; } = () => LinuxSteamUser();
@@ -44,8 +44,8 @@ internal sealed class PlayerCommands
         client = new(root, official) { LinuxNamespace = true, CreateAccount = _ => account };
         try { HellForgeRelease.PatchLinuxInnerWrapper(root); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
-        this.reviewWarbonds = reviewWarbondsWithStatus ??
-            (async ct => await (reviewWarbonds ?? client.OpenOwnedWarbondsAsync)(ct));
+        this.reviewWarbonds = reviewWarbondsWithStatus;
+        if (reviewWarbonds != null) this.reviewWarbonds = async ct => await reviewWarbonds(ct);
         customOpenManager = openManager;
     }
     bool OpenOrReuseManager()
@@ -80,7 +80,8 @@ internal sealed class PlayerCommands
     internal static ProcessStartInfo ManagerStart(string root) =>
         new(OperatingSystem.IsLinux() ? Path.Combine(root, "app", "launcher-linux", "HellForge.Launcher") : Path.Combine(root, "HellForge.exe")) {
             WorkingDirectory = root, UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
-    internal async Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct)
+    internal Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct) => RunAsync(args, ct, null);
+    internal async Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct, JsonElement? accountStatus)
     {
         switch (args[0])
         {
@@ -90,15 +91,15 @@ internal sealed class PlayerCommands
             case "account-status": return JsonSerializer.SerializeToElement(await account.ReadAsync(ct));
             case "select-account":
                 ClearAccountReview();
-                await client.SelectAccountAsync(ct, reviewCapture: false); return JsonSerializer.SerializeToElement(new { selected = "default" });
+                await client.SelectAccountAsync(ct, false, accountStatus); return JsonSerializer.SerializeToElement(new { selected = "default" });
             case "account-import":
             {
                 ClearAccountReview();
                 var owner = account.TryReviewOwner(SteamUserProbe());
-                await client.ImportProfileAsync(ct);
+                await client.ImportProfileAsync(ct, accountStatus);
                 RequireSameOwner(owner);
-                await RunWarbondReviewAsync(ct);
-                var review = await client.ReviewAfterImportAsync(account, SteamUserProbe, ct);
+                var outcome = await RunWarbondReviewAsync(ct, afterImport: true);
+                var review = await client.ReviewAfterImportAsync(account, SteamUserProbe, ct, outcome);
                 RequireSameOwner(owner);
                 if (review.Fingerprint != null && review.Owner == owner && owner != null)
                 {
@@ -297,11 +298,14 @@ internal sealed class PlayerCommands
         await client.SyncUltrakillCompanionOptionsAsync(enableUltrakill, ct);
         return true;
     }
-    async Task RunWarbondReviewAsync(CancellationToken ct)
+    async Task<WarbondOutcome> RunWarbondReviewAsync(CancellationToken ct, bool afterImport = false)
     {
-        var result = await WarbondOutcome.ReviewAsync(reviewWarbonds, ct);
+        var result = reviewWarbonds != null ? await WarbondOutcome.ReviewAsync(reviewWarbonds, ct)
+            : afterImport ? await client.ReviewImportedWarbondsAsync(SteamUserProbe, ct)
+            : await client.TryOpenOwnedWarbondsAsync(ct);
         warbondsPending = result.Status == WarbondStatus.Deferred;
         warbondMessage = result.Message;
+        return result;
     }
     async Task RetryPendingWarbondsAsync(CancellationToken ct)
     {

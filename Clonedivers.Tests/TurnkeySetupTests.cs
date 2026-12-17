@@ -49,10 +49,14 @@ internal static class TurnkeySetupTests
             return Task.FromResult(JsonSerializer.SerializeToElement(new { buildId = HellForgePack.SupportedBuild, destination = Path.Combine(root, "game") }));
         }
         fake.Sandbox = false;
-        await HellForgeSetup.PrepareGameAsync(root, null, default, Client(), Run, _ => spaces++);
-        check(downloads == 1 && settings == 1 && spaces == 1 && (await Client().StatusAsync()).CompatibilityProblem == null,
+        var prepared = await HellForgeSetup.PrepareGameAsync(root, null, default, Client(), Run, _ => spaces++);
+        check(downloads == 1 && settings == 1 && spaces == 1 && prepared.CompatibilityProblem == null && prepared.GameCopyReady,
             "fresh game download enables sandbox and reaches readiness before first-launch network approval");
-        await HellForgeSetup.PrepareGameAsync(root, null, default, Client(), Run, _ => spaces++);
+        check(fake.Calls.Count(c => c[0] == "status") == 5, "game download sync budget: five status calls including final readiness");
+        fake.Calls.Clear();
+        var ready = await HellForgeSetup.PrepareGameAsync(root, null, default, Client(), Run, _ => spaces++);
+        check(ready.GameCopyReady && ready.RunnerReady && fake.Calls.Count(c => c[0] == "status") == 2,
+            "ready setup sync budget: two status calls bracket sandbox settings");
         check(downloads == 1 && spaces == 1 && settings == 2, "ready game copies skip download and disk reservation on repeated setup");
         foreach (var reason in new[] { "active", "engine", "runner", "space", "cancel", "failure", "wrong-build", "wrong-destination", "incomplete" })
         {

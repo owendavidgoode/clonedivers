@@ -16,7 +16,7 @@ try
     if (args is not ["--install", var root]) throw new ArgumentException("Expected --install <HellForge folder>.");
     var commands = new OfficialCommands(root);
     var player = new PlayerCommands(root, commands);
-    var bridge = new BridgeSession(player.RunAsync);
+    var bridge = new BridgeSession(player);
     Console.WriteLine(JsonSerializer.Serialize(new { bridge = "clonedivers-forge", format = 1 }));
     await Console.Out.FlushAsync();
     await bridge.ServeAsync(Console.In, Console.Out);
