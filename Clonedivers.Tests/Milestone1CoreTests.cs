@@ -2311,6 +2311,20 @@ internal static class Milestone1CoreTests
             ("/home/Jane 12/17.backup/log", "/home/<user>/17.backup/log"),
             ("/home/Jane [1] 12/17/2026.rc1/log", "/home/<user>/17/2026.rc1/log"),
             ("/home/Jane [1] DTLS/1.2/log", "/home/<user>/1.2/log"),
+            ("/home/Jane [1] RDP/10.0,backup/log", "/home/<user>/10.0,backup/log"),
+            ("/home/Jane 12/17,backup/log", "/home/<user>/17,backup/log"),
+            ("/home/Jane [1] RDP/10.0;backup/log", "/home/<user>/10.0;backup/log"),
+            ("/home/Jane 12/17;backup/log", "/home/<user>/17;backup/log"),
+            ("/home/Jane [1] RDP/10.0:backup/log", "/home/<user>/10.0:backup/log"),
+            ("/home/Jane 12/17:backup/log", "/home/<user>/17:backup/log"),
+            ("/home/Jane [1] RDP/10.0.backup/log", "/home/<user>/10.0.backup/log"),
+            ("/home/Jane [1] RDP/10.0!backup/log", "/home/<user>/10.0!backup/log"),
+            ("/home/Jane 12/17!backup/log", "/home/<user>/17!backup/log"),
+            ("/home/Jane [1] RDP/10.0?backup/log", "/home/<user>/10.0?backup/log"),
+            ("/home/Jane 12/17?backup/log", "/home/<user>/17?backup/log"),
+            ("/home/Alice [1] RDP/10.0, retry", "/home/<user> [1] RDP/10.0, retry"),
+            ("/home/Alice 12/17;)", "/home/<user> 12/17;)"),
+            ("/home/Alice [1] RDP/10.0?", "/home/<user> [1] RDP/10.0?"),
             ("/home/Jane [1] 12/17-12-17/log", "/home/<user>/17-12-17/log"),
             ("/home/Jane 12/123/log", "/home/<user>/123/log"),
             ("/home/Jane 12345/12/log", "/home/<user>/12/log"),
@@ -2401,6 +2415,10 @@ internal static class Milestone1CoreTests
             nextPath = "/var/log/a.log out=/tmp/My Captures/file [1] copy.log",
             driveList = @"C:\Logs\run.log;D:\Build\file [1] copy.log",
             nextRoot = @"/var/log/a.log out=D:\Build\file [1] copy.log",
+            indexedBuild = "/tmp/build=123[1].log",
+            indexedVersion = "/tmp/file;v2[1].log",
+            compactClause = "/tmp/run.log;info [1] copy.log",
+            compactField = "/tmp/run.log;key=[1]",
             arrays = """[12, 34] [true,null] [12345678901234] [123456789012345] [12345678901234567] ["SampleVal"] [[1]] {"x":1}"""
         });
         for (int depth = 1; depth <= 17; depth++)
@@ -2440,11 +2458,19 @@ internal static class Milestone1CoreTests
                 leaf.RootElement.GetProperty("arrays").GetString() == "null null null null null null null null",
                 $"Windows preserves path brackets and omits only excess JSON at wrapper depth {depth}");
             if (depth == 16)
+            {
                 check(leaf.RootElement.GetProperty("nextDrive").GetString() == @"C:\Logs\run.log arg=D:\Build\file [1] copy.log" &&
                     leaf.RootElement.GetProperty("nextPath").GetString() == "/var/log/a.log out=/tmp/My Captures/file [1] copy.log" &&
                     leaf.RootElement.GetProperty("driveList").GetString() == @"C:\Logs\run.log;D:\Build\file [1] copy.log" &&
                     leaf.RootElement.GetProperty("nextRoot").GetString() == @"/var/log/a.log out=D:\Build\file [1] copy.log",
                     "Windows preserves file indices in a second rooted path after an assignment or semicolon at depth 16");
+                check(leaf.RootElement.GetProperty("indexedBuild").GetString() == "/tmp/build=123[1].log" &&
+                    leaf.RootElement.GetProperty("indexedVersion").GetString() == "/tmp/file;v2[1].log",
+                    "Windows keeps attached indices after filename punctuation at depth 16");
+                check(leaf.RootElement.GetProperty("compactClause").GetString() == "/tmp/run.log;info null copy.log" &&
+                    leaf.RootElement.GetProperty("compactField").GetString() == "/tmp/run.log;key=null",
+                    "Windows omits detached arrays in compact semicolon clauses at depth 16");
+            }
         }
 
         const string invisible = "\u200B\uFEFF\u200C\u200D\u00AD\0\t\n\v\u001C\u0085\u009F" +

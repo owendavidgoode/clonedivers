@@ -2900,7 +2900,8 @@ public sealed class SquadReportClient
                     !char.IsLetterOrDigit(text[cursor]);
                 if (!rooted || closesQuote || cursor == before)
                     tokenStart = wordStart = cursor;
-                else if (c is '=' or ';')
+                // Keep file;v2[1] attached, but separate run.log;info [1].
+                else if ((c == '=' && wordStart > tokenStart) || (c == ';' && before < start))
                     wordStart = cursor;
             }
             else if (char.IsWhiteSpace(c) || c == '|')
@@ -3362,19 +3363,18 @@ public sealed class SquadReportClient
                 while (after < text.Length && char.IsAsciiDigit(text[after])) after++;
                 if (after - lastPart is < 1 or > 4) return false;
             }
-            // A period inside a versioned directory (12/1.2.3/log) does not end a date.
-            if (after < text.Length && text[after] == '.')
-                return after + 1 == text.Length || char.IsWhiteSpace(text[after + 1]) ||
-                    text[after + 1] is '"' or '\'' or ')' or ']' or '}';
         }
         else
         {
             if (!token.StartsWith("X-", StringComparison.Ordinal) && !ProfileProtocolTokens.Contains(text[word..end]))
                 return false;
-            while (after < text.Length && (char.IsAsciiDigit(text[after]) || text[after] == '.')) after++;
+            while (after < text.Length && (char.IsAsciiDigit(text[after]) ||
+                (text[after] == '.' && after + 1 < text.Length && char.IsAsciiDigit(text[after + 1])))) after++;
         }
+        // A clause mark ends the token only at a boundary (RDP/10.0, backup).
+        if (after < text.Length && text[after] is ',' or ';' or ':' or '.' or '!' or '?') after++;
         return after == text.Length || char.IsWhiteSpace(text[after]) ||
-            text[after] is ',' or ';' or ':' or ')' or ']' or '}' or '!' or '?' or '"' or '\'';
+            text[after] is ')' or ']' or '}' or '"' or '\'';
     }
 
     enum ProfileLabel { None, Name, Index, NeedsChild, Separate }
