@@ -3563,14 +3563,18 @@ static void TestHoverAndDefaults(void)
         CHECK(ChaosSpawnQueuePush(&q,&j));
     }
     ChaosSpawnJob popped={0};
+    ChaosOutpostDoorTable dtbl={0};
     CHECK(ChaosSpawnQueuePopEligible(&q,1,20.0,&popped) && popped.outpost_eid==4242u);
-    ChaosAdvanceOutpostDoorSpacing(&q,popped.outpost_eid,20.0);
+    ChaosRecordOutpostDoorRelease(&dtbl,&q,popped.outpost_eid,20.0);
     CHECK(!ChaosSpawnQueuePopEligible(&q,1,20.0,&popped));
     CHECK(!ChaosSpawnQueuePopEligible(&q,1,21.4,&popped));
     CHECK(ChaosSpawnQueuePopEligible(&q,1,21.5,&popped) && popped.outpost_eid==4242u);
-    ChaosAdvanceOutpostDoorSpacing(&q,popped.outpost_eid,21.5);
+    ChaosRecordOutpostDoorRelease(&dtbl,&q,popped.outpost_eid,21.5);
     CHECK(!ChaosSpawnQueuePopEligible(&q,1,22.9,&popped));
     CHECK(ChaosSpawnQueuePopEligible(&q,1,23.0,&popped) && popped.outpost_eid==4242u);
+    ChaosRecordOutpostDoorRelease(&dtbl,&q,popped.outpost_eid,23.0);
+    /* Consecutive manifest on the same door after queue empties respects the 24.5s per-door deadline */
+    CHECK(fabs(ChaosOutpostDoorNextAge(&dtbl,4242u)-24.5)<1e-6);
 }
 
 int main(void)

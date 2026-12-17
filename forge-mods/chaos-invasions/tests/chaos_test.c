@@ -5406,14 +5406,14 @@ static void TestV230OvernightDeliverables(HfApi* api)
         CHECK(g_spawn_queue.count == 1u);
         g_host_opts.chaos_intensity = CD_CHAOS_OFF;
         g_host_opts.theater_preset = CD_THEATER_STANDARD;
-        ChaosApplyEffectiveHostConfig(5, 0, "TEST_OFF");
+        ChaosApplyEffectiveHostConfig(5, "TEST_OFF");
         CHECK(config.enabled == 0 && g_spawn_queue.count == 0u);
         FixturePushJob(&g_spawn_queue, &bug_job);
         unsigned r_before_off = g_roster_calls;
         DrainTheaterSpawnQueue((uintptr_t)g_arena_game, (uintptr_t)g_director_mem);
         CHECK(g_roster_calls == r_before_off && g_spawn_queue.count == 0u);
         g_host_opts = cd_host_options_defaults();
-        ChaosApplyEffectiveHostConfig(12, 0, "TEST_ON");
+        ChaosApplyEffectiveHostConfig(12, "TEST_ON");
 
         /* (5b) Finding 6: ReleaseChaosOwnedPackages retains unreleased entries on initial or mid-loop ReadMem failure */
         g_chaos_owned_pkg_count = 0u;

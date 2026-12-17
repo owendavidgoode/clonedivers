@@ -205,6 +205,7 @@ static ChaosEmSnapshot g_em_snap;
 /* Observation cache identity only; increment on each successful capture, even at reused ages. */
 static uint64_t g_em_capture_serial;
 static ChaosSpawnQueue g_spawn_queue;
+static ChaosOutpostDoorTable g_outpost_doors;
 static ChaosUltrakillState g_ultrakill;
 static D12NativeSlotState g_d12_slot;
 /* Process lifetime: do not restart the bounded observer on mission transitions. */
@@ -4572,7 +4573,10 @@ static int ChaosEnqueueSpecificDiegeticJobs(int faction, const int* row_slots, i
         job.breach_id = breach_id;
         if (delivery_kind == CHAOS_DELIVERY_OUTPOST) { job.outpost_eid = source_id; job.paced_door = 1u; }
         if (delivery_kind == CHAOS_DELIVERY_DROPZONE_ESCORT) job.drop_zone_id = source_id;
-        job.not_before = delivery_kind==CHAOS_DELIVERY_OUTPOST ? clock_state.age+1.5*i : not_before;
+        double door_base = (delivery_kind == CHAOS_DELIVERY_OUTPOST)
+                         ? fmax(clock_state.age, ChaosOutpostDoorNextAge(&g_outpost_doors, source_id))
+                         : 0.0;
+        job.not_before = delivery_kind==CHAOS_DELIVERY_OUTPOST ? door_base+1.5*i : not_before;
         /* Service the job immediately after validating its parent, without a
          * second (unobservable) delay in the engine's queue. */
         job.delay_s = 0.0f;
@@ -7648,7 +7652,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             ++g_delivery_stats.via_dropzone_escort;
         } else if (job.delivery_kind == CHAOS_DELIVERY_OUTPOST) {
             ++g_delivery_stats.via_outpost;
-            if (job.paced_door) ChaosAdvanceOutpostDoorSpacing(&g_spawn_queue, job.outpost_eid, clock_state.age);
+            if (job.paced_door) ChaosRecordOutpostDoorRelease(&g_outpost_doors, &g_spawn_queue, job.outpost_eid, clock_state.age);
         } else if (job.delivery_kind == CHAOS_DELIVERY_OCCLUDED_DEFILADE) {
             ++g_delivery_stats.via_occluded_defilade;
         } else {
@@ -9999,11 +10003,34 @@ static void LoadOptions(const char* path, int session_required)
         g_ini_config = next;
     } else {
         if (bm == 0ULL) cd_get_file_mtime_100ns(path, &bm);
-        if (bm != 0ULL) {
-            g_bridge_user_edit_mtime = bm;
-            g_last_bridge_seen_mtime = bm;
-        }
+        if (bm != 0ULL) g_last_bridge_seen_mtime = bm;
         snprintf(g_last_bridge_seen_text, sizeof g_last_bridge_seen_text, "%s", raw_buf);
+        const int pacing_unchanged =
+            config.enabled == next.enabled &&
+            config.cooldown == next.cooldown &&
+            config.grace == next.grace &&
+            config.total_cap == next.total_cap &&
+            config.faction_cap == next.faction_cap &&
+            config.squad_size == next.squad_size &&
+            config.mission_budget == next.mission_budget &&
+            config.bots_weight == next.bots_weight &&
+            config.squids_weight == next.squids_weight &&
+            config.bugs_weight == next.bugs_weight;
+        if (pacing_unchanged) {
+            g_ini_config.air_runs_enabled = next.air_runs_enabled;
+            g_ini_config.atte_walker_support = next.atte_walker_support;
+            if (g_has_session_config) {
+                g_session_config.air_runs_enabled = next.air_runs_enabled;
+                g_session_config.atte_walker_support = next.atte_walker_support;
+            }
+            if (memcmp(&config, &next, sizeof next) != 0) {
+                config.air_runs_enabled = next.air_runs_enabled;
+                config.atte_walker_support = next.atte_walker_support;
+                g_shared_dirty = 1;
+            }
+            return;
+        }
+        if (bm != 0ULL) g_bridge_user_edit_mtime = bm;
         g_session_config = next;
         g_has_session_config = 1;
         g_d12_config_active = 0;
@@ -10056,9 +10083,8 @@ static int ChaosTierChoice(int diff,int native,int last,unsigned attempts){
     return ChaosChooseForeignRotated(&config,native,diff,last,NextRand());
 }
 
-static void ChaosApplyEffectiveHostConfig(int live_diff, int is_poll, const char* log_tag)
+static void ChaosApplyEffectiveHostConfig(int live_diff, const char* log_tag)
 {
-    (void)is_poll;
     CdChaosIntensity eff_mode = cd_effective_chaos_for_difficulty(&g_host_opts, live_diff);
     ChaosConfig next;
     ChaosApplyHostIntensity(&next, &g_ini_config, eff_mode);
@@ -10101,7 +10127,7 @@ static void ChaosRestoreNonD12Config(int live_diff, const char* log_tag)
     int session_active = ChaosHasActiveSessionOverride();
     g_d12_config_active = 0;
     if (!session_active && g_host_opts.loaded_from_file) {
-        ChaosApplyEffectiveHostConfig(live_diff, 0, log_tag);
+        ChaosApplyEffectiveHostConfig(live_diff, log_tag);
         return;
     }
     ChaosConfig target = session_active ? g_session_config : g_ini_config;
@@ -10136,7 +10162,7 @@ static void ChaosSyncLiveDifficultyConfig(uintptr_t gbase)
     if (live_diff >= 12) {
         g_d12_config_active = (g_host_opts.chaos_intensity != CD_CHAOS_OFF) ? 1 : 0;
         if (g_d12_config_active || g_host_opts.loaded_from_file) {
-            ChaosApplyEffectiveHostConfig(live_diff, 0, "CHAOS_DIFF_GATE");
+            ChaosApplyEffectiveHostConfig(live_diff, "CHAOS_DIFF_GATE");
         }
         return;
     }
@@ -10148,7 +10174,7 @@ static void ChaosSyncLiveDifficultyConfig(uintptr_t gbase)
     }
     if (g_host_opts.loaded_from_file) {
         g_d12_config_active = 0;
-        ChaosApplyEffectiveHostConfig(live_diff, 0, "CHAOS_DIFF_GATE");
+        ChaosApplyEffectiveHostConfig(live_diff, "CHAOS_DIFF_GATE");
     } else if (g_d12_config_active) {
         ChaosRestoreNonD12Config(live_diff, "CHAOS_DIFF_GATE");
     }
@@ -10204,7 +10230,7 @@ static void LoadHostOptions(int is_poll)
     }
     g_last_mission_live_diff = live_diff;
     g_d12_config_active = (live_diff >= 12 && ho.chaos_intensity != CD_CHAOS_OFF) ? 1 : 0;
-    ChaosApplyEffectiveHostConfig(live_diff, is_poll, "CHAOS_HOST_OPTIONS");
+    ChaosApplyEffectiveHostConfig(live_diff, "CHAOS_HOST_OPTIONS");
 }
 
 static void ResetMissionState(void);
@@ -10295,6 +10321,7 @@ static void ResetMissionStateLocked(void)
     ServiceChaosDropZones(cur_gbase, 1);
     g_breach_enqueue=NULL;
     g_breach_enqueue_min_not_before=0;
+    ChaosOutpostDoorReset(&g_outpost_doors);
     ChaosCancelQueuedPassengers(END_BOUNDARY);
     FlushChaosSpawnSummary("mission_reset");
     ChaosTraceReset();
@@ -11456,7 +11483,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     for (int f = 0; f < CHAOS_FACTIONS; f++) ev.live[f] = ChaosEffectiveLiveFaction(&g_tracker, f);
     ev.total_live = ChaosEffectiveLiveTotal(&g_tracker);
     ev.mission_spawned = g_tracker.mission_spawned;
-    if (normal_population_wave || (ChaosScaledTier(g_last_mission_live_diff) && !ChaosHasActiveSessionOverride())) {
+    if (normal_population_wave || ChaosScaledTier(g_last_mission_live_diff)) {
         /* Deferred jobs consume normal/scaled owned caps/budget before they spawn. */
         ChaosReadNormalOwnedCommitments(&ev);
         if (!normal_population_wave) ev.mission_spawned += (int)g_spawn_queue.count;

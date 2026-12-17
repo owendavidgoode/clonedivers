@@ -178,6 +178,7 @@ public static class HellForgeAccountSync
         int? exitCode = null;
         bool keepEvidence = false;
         var handles = new List<FileStream>();
+        Process? process = null;
         try
         {
             Directory.CreateDirectory(stage);
@@ -187,7 +188,7 @@ public static class HellForgeAccountSync
                 identity.User?.Value);
             progress.Report(new(AccountSyncPhase.OpenHellForge, "Approve the Windows administrator prompt to sync your HD2 account."));
             var entries = VerifyProxy(root, handles);
-            using var process = StartElevated(root, start, entries, ct, stage, evidence);
+            process = StartElevated(root, start, entries, ct, stage, evidence);
             try
             {
                 CheckCapturePaths(root, entries, stage, evidence);
@@ -252,10 +253,36 @@ public static class HellForgeAccountSync
         }
         finally
         {
-            foreach (var handle in handles) handle.Dispose();
-            CleanAttempts(snapshots, logs, name, exitCode, keepEvidence);
+            bool proxyAlive = false;
+            if (process != null)
+            {
+                try { proxyAlive = !process.HasExited; }
+                catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
+            }
+            if (proxyAlive && process != null)
+            {
+                _ = RetainUntilProxyExit(process, handles);
+                CleanAttempts(snapshots, logs, name, exitCode, keepEvidence: true, keepStage: true);
+            }
+            else
+            {
+                process?.Dispose();
+                foreach (var handle in handles) handle.Dispose();
+                CleanAttempts(snapshots, logs, name, exitCode, keepEvidence);
+            }
         }
     }
+
+    internal static Task RetainUntilProxyExit(Process process, IReadOnlyList<IDisposable> handles) => Task.Run(async () =>
+    {
+        try { await process.WaitForExitAsync(); }
+        catch { }
+        finally
+        {
+            foreach (var handle in handles) handle.Dispose();
+            process.Dispose();
+        }
+    });
 
     internal static async Task WaitForTeardownAsync(Func<bool> running, Func<string?> block, CancellationToken ct,
         Func<int, CancellationToken, Task>? delay = null)
@@ -271,10 +298,10 @@ public static class HellForgeAccountSync
 
     const string StagePrefix = "clonedivers-sync-";
 
-    internal static void CleanAttempts(string snapshots, string logs, string name, int? exitCode, bool keepEvidence = false)
+    internal static void CleanAttempts(string snapshots, string logs, string name, int? exitCode, bool keepEvidence = false, bool keepStage = false)
     {
-        Prune(snapshots, keepCurrent: false);
-        Prune(logs, keepCurrent: keepEvidence || exitCode is not null and not 0);
+        Prune(snapshots, keepCurrent: keepStage);
+        Prune(logs, keepCurrent: keepEvidence || keepStage || exitCode is not null and not 0);
 
         void Prune(string parent, bool keepCurrent)
         {

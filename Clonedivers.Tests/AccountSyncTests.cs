@@ -224,6 +224,13 @@ internal static class AccountSyncTests
             () => throw new System.ComponentModel.Win32Exception(5),
             TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         check(proxyPolls >= 3, "post-elevation path failure supervises proxy until exit even when non-elevated kill is denied");
+        var liveStageName = "clonedivers-sync-" + Guid.NewGuid().ToString("N");
+        var liveSnapRoot = Path.Combine(root, "timeout-snaps");
+        var liveLogRoot = Path.Combine(root, "timeout-logs");
+        var liveStageDir = Directory.CreateDirectory(Path.Combine(liveSnapRoot, liveStageName)).FullName;
+        var liveLogDir = Directory.CreateDirectory(Path.Combine(liveLogRoot, liveStageName)).FullName;
+        HellForgeAccountSync.CleanAttempts(liveSnapRoot, liveLogRoot, liveStageName, exitCode: null, keepEvidence: true, keepStage: true);
+        check(Directory.Exists(liveStageDir) && Directory.Exists(liveLogDir), "timeout with still-running proxy preserves stage and evidence directories");
         try
         {
             check(StorageTests.TryCreateJunction(alias, target), "capture directory link fixture");
