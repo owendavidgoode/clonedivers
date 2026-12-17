@@ -686,10 +686,16 @@ public static class CrashTriage
     }
 
     static readonly Regex RelevantDiagnosticRegex = new(
-        @"(crash:|freeze: (?:the game's clock has not moved|thread\b)|error|exception|fault|fail|hung|out of memory|ALAMO041|pasta|passt|700AFB|626296)",
+        @"(\bcrash:|freeze: (?:the game's clock has not moved|thread\b)|(?<![A-Za-z])(?:errors?|faults?|fail(?:ed|ure|s|ing)?|hung)(?![A-Za-z])|exceptions?(?![A-Za-z])|\bout\s+of\s+memory\b|\b(?:pasta|passt)\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     internal static bool IsRelevantDiagnosticLine(string line) =>
+        HasEngineCrashLine(line) ||
+        HasKnownQuitLocation(line) ||
+        NativeExceptionCode.IsMatch(line) ||
+        VramFaultPattern.IsMatch(line) ||
+        ModMismatchPattern.IsMatch(line) ||
+        MissingPastaPattern.IsMatch(line) ||
         RelevantDiagnosticRegex.IsMatch(line);
 
     static IReadOnlyList<string> ExtractRelevantLines(IReadOnlyList<string> allLines, int maxLines = 8)

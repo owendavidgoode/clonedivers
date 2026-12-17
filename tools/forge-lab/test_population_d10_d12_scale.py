@@ -92,20 +92,31 @@ class Accounting(unittest.TestCase):
             sim.parse(self.record(), self.case[:-1] + (9,))
 
     def test_provenance_verifies_production_sources(self) -> None:
-        local_deps, sdk_names = transitive_includes()
-        self.assertEqual(sdk_names, set(SDK_HEADER_SHA256))
-        unrecorded = unrecorded_transitive_includes()
+        sdk_dir = resolve_sdk_dir()
+        local_deps, sdk_names = transitive_includes(sdk_dir)
+        direct_sdk = {"hellforge_mod.h", "hellforge_components.h", "hellforge_content.h"}
+        if sdk_dir is not None:
+            self.assertEqual(sdk_names, set(SDK_HEADER_SHA256))
+        else:
+            self.assertEqual(sdk_names, direct_sdk)
+        local_without_sdk, sdk_without_sdk = transitive_includes(None)
+        self.assertEqual(local_without_sdk, local_deps)
+        self.assertEqual(sdk_without_sdk, direct_sdk)
+        unrecorded = unrecorded_transitive_includes(local_deps)
         self.assertIn("forge-mods/chaos-invasions/tests/chaos_test.c", unrecorded)
         self.assertIn("forge-mods/chaos-invasions/tests/physical_sources.inc", unrecorded)
         self.assertIn("forge-mods/shared/clonedivers_em_layout.h", unrecorded)
         current = current_source_provenance()
         assert_source_provenance(self, current)
+        assert_source_provenance(self, current, sdk_dir=None)
+        with self.assertRaises(AssertionError):
+            assert_source_provenance(self, current, sdk_dir=None, require_sdk=True)
         for sdk_hdr in ("hellforge_mod.h", "hellforge_components.h", "hellforge_content.h"):
             drifted_sdk = dict(SDK_HEADER_SHA256, **{sdk_hdr: "0" * 64})
             with self.subTest(sdk_hdr=sdk_hdr), self.assertRaises(AssertionError):
                 assert_source_provenance(self, current, sdk_digests=drifted_sdk)
         with self.assertRaises(AssertionError):
-            assert_source_provenance(self, current, sdk_digests={}, require_sdk=True)
+            assert_source_provenance(self, current, sdk_digests=dict.fromkeys(direct_sdk, "0" * 64), require_sdk=True)
         for dep in ("forge-mods/chaos-invasions/tests/chaos_test.c",
                     "forge-mods/chaos-invasions/tests/physical_sources.inc",
                     "forge-mods/shared/clonedivers_em_layout.h"):
@@ -136,9 +147,8 @@ def resolve_sdk_dir() -> Path | None:
     return next((d for d in candidates if (d / "hellforge_mod.h").is_file()), None)
 
 
-def transitive_includes(sdk_dir: Path | None = None) -> tuple[set[str], set[str]]:
-    sdk = sdk_dir if sdk_dir is not None else resolve_sdk_dir()
-    roots = (sim.MOD / "tests", sim.MOD / "src", sim.MOD.parent / "shared")
+def transitive_includes(sdk_dir: Path | None) -> tuple[set[str], set[str]]:
+    local_search = (sim.MOD / "src", sim.MOD.parent / "shared")
     seen_local: set[str] = set()
     seen_sdk: set[str] = set()
     queue: list[tuple[Path, bool]] = [(sim.C_SOURCE.resolve(), False), (sim.LOCK[0].resolve(), False)]
@@ -154,31 +164,34 @@ def transitive_includes(sdk_dir: Path | None = None) -> tuple[set[str], set[str]
                 continue
             seen_local.add(rel)
         for inc in INCLUDE_RE.findall(cur.read_text(encoding="utf-8", errors="replace")):
-            inc_name = Path(inc).name
-            if inc_name in SDK_HEADER_SHA256:
-                if sdk is not None and (sdk / inc_name).is_file():
-                    queue.append(((sdk / inc_name).resolve(), True))
-                else:
-                    seen_sdk.add(inc_name)
+            # Mirror `zig cc -I sdk -I MOD/src -I shared`: the including file's own
+            # directory always takes precedence over `-I` directories.
+            same_dir = cur.parent / inc
+            if same_dir.is_file():
+                queue.append((same_dir.resolve(), is_sdk))
                 continue
-            cand = next((base / inc for base in (cur.parent, *roots) if (base / inc).is_file()), None)
-            if cand is None:
-                raise AssertionError(f"unresolved #include {inc!r} in {cur}")
-            queue.append((cand.resolve(), False))
+            if sdk_dir is not None and (sdk_dir / inc).is_file():
+                queue.append(((sdk_dir / inc).resolve(), True))
+                continue
+            local_hit = next((base / inc for base in local_search if (base / inc).is_file()), None)
+            if local_hit is not None:
+                queue.append((local_hit.resolve(), False))
+                continue
+            inc_name = Path(inc).name
+            if sdk_dir is None and inc_name in SDK_HEADER_SHA256:
+                seen_sdk.add(inc_name)
+                continue
+            raise AssertionError(f"unresolved #include {inc!r} in {cur}")
     return seen_local, seen_sdk
 
 
-def transitive_local_includes() -> set[str]:
-    return transitive_includes()[0]
-
-
-def unrecorded_transitive_includes() -> list[str]:
+def unrecorded_transitive_includes(local_deps: set[str]) -> list[str]:
     recorded = {
         sim.C_SOURCE.resolve().relative_to(sim.ROOT).as_posix(),
         *(p.resolve().relative_to(sim.ROOT).as_posix() for p in sim.LOCK),
         *(p.resolve().relative_to(sim.ROOT).as_posix() for p in (sim.MOD / "src").iterdir() if p.is_file()),
     }
-    return sorted(transitive_local_includes() - recorded)
+    return sorted(local_deps - recorded)
 
 
 def git_checked_out_digests(case: unittest.TestCase, git_rev: object, rel_paths: list[str]) -> dict[str, str]:
@@ -208,11 +221,15 @@ def current_source_provenance() -> dict[str, object]:
     }
 
 
+_UNSET = object()
+
+
 def assert_source_provenance(
     case: unittest.TestCase,
     run: dict[str, object],
     include_digests: dict[str, str] | None = None,
     sdk_digests: dict[str, str] | None = None,
+    sdk_dir: Path | None | object = _UNSET,
     require_sdk: bool = False,
 ) -> None:
     criteria_mod_sha = json.loads(sim.LOCK[2].read_text())["runtime"]["sha256"]["app/sdk/hellforge_mod.h"]
@@ -222,18 +239,21 @@ def assert_source_provenance(
         case.assertIn(key, run)
         case.assertEqual(run[key], expected[key])
     case.assertIn("git", run)
-    sdk_dir = resolve_sdk_dir()
-    _, needed_sdk = transitive_includes(sdk_dir)
+    resolved_sdk = resolve_sdk_dir() if sdk_dir is _UNSET else sdk_dir
+    local_deps, needed_sdk = transitive_includes(resolved_sdk)
+    if require_sdk:
+        case.assertIsNotNone(resolved_sdk, "HellForge SDK headers required for provenance verification")
+        case.assertEqual(needed_sdk, set(SDK_HEADER_SHA256))
     if sdk_digests is not None:
         actual_sdk = sdk_digests
-    elif sdk_dir is not None:
-        actual_sdk = {name: sim.digest(sdk_dir / name) for name in needed_sdk}
+    elif resolved_sdk is not None:
+        actual_sdk = {name: sim.digest(resolved_sdk / name) for name in needed_sdk}
     else:
         actual_sdk = None
     if require_sdk or actual_sdk is not None:
-        case.assertIsNotNone(actual_sdk, "HellForge SDK headers required for provenance verification")
-        case.assertEqual(actual_sdk, {name: SDK_HEADER_SHA256[name] for name in needed_sdk})
-    unrecorded = unrecorded_transitive_includes()
+        expected_keys = set(SDK_HEADER_SHA256) if require_sdk else needed_sdk
+        case.assertEqual(actual_sdk, {name: SDK_HEADER_SHA256[name] for name in expected_keys})
+    unrecorded = unrecorded_transitive_includes(local_deps)
     actual_includes = (
         include_digests
         if include_digests is not None

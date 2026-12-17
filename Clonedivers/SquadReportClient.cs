@@ -1033,7 +1033,7 @@ public sealed class SquadReportClient
                 }
             }
             if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '<' or '>' or '|' or '`' or '^' ||
-                (stopAtSingleQuote && openBrackets == 0 && c == '\'' && IsClosingUrlSingleQuote(text, end)))
+                (stopAtSingleQuote && c == '\'' && IsClosingUrlSingleQuote(text, end)))
             {
                 break;
             }
@@ -1064,7 +1064,7 @@ public sealed class SquadReportClient
                     }
                 }
             }
-            else if (!inAuthority && openBrackets == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, inQuery, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos))
+            else if (!inAuthority && openBrackets == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, inQuery, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos))
             {
                 break;
             }
@@ -1089,6 +1089,12 @@ public sealed class SquadReportClient
                 bool ipv6Host = inAuthority && (end == minEnd || text[end - 1] == '@');
                 bool paramSubscript = !inAuthority && end > minEnd && (openBrackets > 0 || char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']' or '=');
                 if (!ipv6Host && !paramSubscript) break;
+                if (paramSubscript && openBrackets == 0 &&
+                    TryGetSimpleUrlBracketEnd(text, end, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos, out int bracketCloseEnd))
+                {
+                    end = bracketCloseEnd;
+                    continue;
+                }
                 openBrackets++;
             }
             else if (c == ']')
@@ -1193,18 +1199,25 @@ public sealed class SquadReportClient
             dict[openPos] = -1;
     }
 
-    static bool IsSimpleUrlBracketValue(string text, int pos, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos)
+    static bool TryGetSimpleUrlBracketEnd(string text, int pos, bool stopAtSingleQuote, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos, out int closeEnd)
     {
+        closeEnd = pos;
         if (pos >= text.Length || text[pos] != '[') return false;
-        int bMode = outerEscapedDoubleQuoted ? 2 : (outerRawDoubleQuoted ? 1 : 0);
+        int bMode = (stopAtSingleQuote ? 3 : 0) + (outerEscapedDoubleQuoted ? 2 : (outerRawDoubleQuoted ? 1 : 0));
         var dict = bracketMemos?[bMode];
         if (dict != null && dict.TryGetValue(pos, out int cached))
+        {
+            closeEnd = cached;
             return cached > 0;
+        }
 
         var openStack = new List<int>(8) { pos };
+        char prevNonSpace = '[';
         for (int j = pos + 1; j < text.Length; j++)
         {
             char c = text[j];
+            if (c is ' ' or '\t')
+                continue;
             if (c == '[')
             {
                 if (dict != null && dict.TryGetValue(j, out int innerCached))
@@ -1215,22 +1228,29 @@ public sealed class SquadReportClient
                         return false;
                     }
                     j = innerCached - 1;
+                    prevNonSpace = ']';
                     continue;
                 }
                 openStack.Add(j);
+                prevNonSpace = '[';
                 continue;
             }
             if (c == ']')
             {
                 int popped = openStack[^1];
                 openStack.RemoveAt(openStack.Count - 1);
-                bracketMemos ??= new Dictionary<int, int>?[3];
+                bracketMemos ??= new Dictionary<int, int>?[6];
                 dict = bracketMemos[bMode] ??= new Dictionary<int, int>(8);
                 dict[popped] = j + 1;
-                if (openStack.Count == 0) return true;
+                if (openStack.Count == 0)
+                {
+                    closeEnd = j + 1;
+                    return true;
+                }
+                prevNonSpace = ']';
                 continue;
             }
-            bool atElementStart = text[j - 1] is '[' or ',' or ';' or '=' or ':';
+            bool atElementStart = prevNonSpace is '[' or ',' or ';' or '=' or ':';
             if (atElementStart)
             {
                 if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
@@ -1238,6 +1258,7 @@ public sealed class SquadReportClient
                     int qEnd = ScanPastQuotedLiteral(text, j, 1, out bool qClosed);
                     if (!qClosed) break;
                     j = qEnd - 1;
+                    prevNonSpace = '"';
                     continue;
                 }
                 if (c == '\'')
@@ -1245,6 +1266,7 @@ public sealed class SquadReportClient
                     int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool sqClosed, stopAtDoubleQuote: outerRawDoubleQuoted);
                     if (!sqClosed) break;
                     j = sqEnd - 1;
+                    prevNonSpace = '\'';
                     continue;
                 }
                 if (c == '\\' && j + 1 < text.Length && text[j + 1] == '"' && !outerEscapedDoubleQuoted)
@@ -1252,18 +1274,23 @@ public sealed class SquadReportClient
                     int eqEnd = ScanPastQuotedLiteral(text, j, 2, out bool eqClosed);
                     if (!eqClosed) break;
                     j = eqEnd - 1;
+                    prevNonSpace = '"';
                     continue;
                 }
             }
-            if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '\\' or '<' or '>')
+            if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '\\' or '<' or '>' ||
+                (stopAtSingleQuote && c == '\'' && IsClosingUrlSingleQuote(text, j)))
+            {
                 break;
+            }
+            prevNonSpace = c;
         }
-        bracketMemos ??= new Dictionary<int, int>?[3];
+        bracketMemos ??= new Dictionary<int, int>?[6];
         RecordUrlBracketFailure(ref bracketMemos[bMode], openStack);
         return false;
     }
 
-    static bool StartsUrlAdjacentAssignment(string text, int pos, bool inQuery, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos)
+    static bool StartsUrlAdjacentAssignment(string text, int pos, bool inQuery, bool stopAtSingleQuote, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos)
     {
         if (pos >= text.Length) return false;
         int sepPos;
@@ -1285,7 +1312,7 @@ public sealed class SquadReportClient
         if (text[valPos] == '{')
             return true;
         if (text[valPos] == '[')
-            return !IsSimpleUrlBracketValue(text, valPos, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos);
+            return !TryGetSimpleUrlBracketEnd(text, valPos, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos, out _);
         if (!TryMatchQuoteToken(text, valPos, out int qLen, allowSingleQuote: true))
             return false;
         bool canConsumeInQuery = inQuery && text[sepPos] == '=' && sepPos + 1 == valPos &&
