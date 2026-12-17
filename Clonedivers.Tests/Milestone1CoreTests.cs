@@ -1439,24 +1439,41 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubSensitiveText("password=abc,Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password=abc;Canary42").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=abc;Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password=Canary1,token=\"Canary2\"").Contains("Canary1") &&
+              !SquadReportClient.ScrubCredentials("password=Canary1,token=\"Canary2\"").Contains("Canary2") &&
+              !SquadReportClient.ScrubCredentials("password=Canary1;token='Canary2'").Contains("Canary1") &&
+              !SquadReportClient.ScrubCredentials("password=Canary1;token='Canary2'").Contains("Canary2") &&
+              !SquadReportClient.ScrubSensitiveText("password=Canary1,\"token\":\"Canary2\"", 240).Contains("Canary2") &&
               !SquadReportClient.ScrubCredentials("password=pa}ss]Canary42").Contains("Canary42"),
-              "redacts quoted/unquoted bracketed, comma/semicolon, and backslash password values");
+              "redacts quoted/unquoted bracketed, comma/semicolon, mixed-quoting adjacent, and backslash password values");
 
-        var multilineCrash = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
-            Player: "Rex",
-            LauncherVersion: "2.5.2",
-            ExitCode: 1,
-            CrashClass: "UnexpectedCrash",
-            Summary: "Crash",
-            LogTail: "{\n  \"token\":\n    \"CanaryJson\",\n  \"code\": 401\n}\n\"api_secret\": [\n  \"CanaryArr1\",\n  {\"v\": \"CanaryArr2\"}\n]\npassword =\n  CanaryPlain\nAuthorization: Digest username=\"alice\",\r\n  response=\"CanaryDigest\"\ntail ok"));
-        check(multilineCrash.LogTail != null &&
-              !multilineCrash.LogTail.Contains("CanaryJson") &&
-              !multilineCrash.LogTail.Contains("CanaryArr1") &&
-              !multilineCrash.LogTail.Contains("CanaryArr2") &&
-              !multilineCrash.LogTail.Contains("CanaryPlain") &&
-              !multilineCrash.LogTail.Contains("CanaryDigest") &&
-              multilineCrash.LogTail.Contains("tail ok"),
-              "SanitizeCrashReport scrubs multiline JSON, multiline containers, multiline plain secrets, and folded Digest headers before splitting lines");
+        var triageRoot = Path.Combine(Path.GetTempPath(), "clonedivers-triage-multiline-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var sessionDir = Path.Combine(triageRoot, "logs", "sessions", "0123456789abcdef0123456789abcdef");
+            Directory.CreateDirectory(Path.Combine(sessionDir, "game"));
+            File.WriteAllText(Path.Combine(sessionDir, "result.json"), "{\"gameExitCode\":1,\"status\":\"failed\"}");
+            File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"),
+                "error: auth payload {\n  \"token\":\n    \"error_CanaryJson\",\n  \"code\": 401\n}\n\"api_secret\": [\n  \"error_CanaryArr1\",\n  {\"v\": \"error_CanaryArr2\"}\n]\npassword =\n  error_CanaryPlain\nAuthorization: Digest username=\"alice\",\r\n  response=\"error_CanaryDigest\"\ncrash: unexpected fault\n");
+            var endToEndTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
+            var endToEndDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, endToEndTriage);
+            var endToEndCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
+                new SquadSessionReport("Rex", "2.5.2", 1), endToEndTriage));
+            var triageJoined = string.Join("\n", endToEndTriage.RelevantLogLines);
+            check(endToEndTriage.Kind == CrashKind.UnexpectedCrash &&
+                  endToEndCrash.LogTail != null &&
+                  new[] { triageJoined, endToEndDiscord, endToEndCrash.LogTail }.All(outText =>
+                      !outText.Contains("CanaryJson") &&
+                      !outText.Contains("CanaryArr1") &&
+                      !outText.Contains("CanaryArr2") &&
+                      !outText.Contains("CanaryPlain") &&
+                      !outText.Contains("CanaryDigest")),
+                  "end-to-end CrashTriage, DiscordReportFormatter, and SquadReportClient scrub multiline JSON, containers, plain assignments, and folded Digest headers");
+        }
+        finally
+        {
+            try { Directory.Delete(triageRoot, recursive: true); } catch { }
+        }
         check(!SquadReportClient.ScrubCredentials("password=[ {\"v\":\"Canary42\"} ]").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=[ {\"v\":\"Canary42\"} ]", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password: {\"a\":\"Canary42\"}").Contains("Canary42") &&

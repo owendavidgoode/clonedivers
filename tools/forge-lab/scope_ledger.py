@@ -348,6 +348,9 @@ def describe(path: str) -> tuple[str, list[str]]:
             tests = [*tests, "Clonedivers.Tests/SessionMemoryTests.cs", "Clonedivers.Linux.Tests/Program.cs"]
         extra = {
             "Clonedivers/Program.cs": ["Clonedivers.Tests/UpdateRecoveryTests.cs"],
+            "Clonedivers/CrashTriage.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
+                                           "Clonedivers.Tests/NoSessionTests.cs",
+                                           "Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs"],
             "Clonedivers/HellForgeRecovery.cs": ["Clonedivers.Tests/ModeRollbackTests.cs"],
             "Clonedivers/HellForgeClient.cs": ["Clonedivers.Tests/ForgeSetupTests.cs",
                                                "Clonedivers.Tests/StorageTests.cs",
@@ -407,7 +410,10 @@ def describe(path: str) -> tuple[str, list[str]]:
         if folder == "shared":
             return COMPONENTS[folder], [*mod_tests("chaos-invasions"), *mod_tests("faster-corpse-cleanup"),
                                         *mod_tests("heavy-seaf-presence")]
-        return COMPONENTS[folder], mod_tests(folder)
+        tests = mod_tests(folder)
+        if parts[2] == "hellforge-mod.json":
+            tests = [*tests, *CATALOG_CHECKS]
+        return COMPONENTS[folder], tests
     if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[2345]\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
     if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49)|empire-r(?:59|60|64|65|66|67))\.json", path):

@@ -26,10 +26,10 @@ public static class LinuxSupport
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(home)) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
-        if (omitSensitiveLines)
-            value = SensitiveLineRegex.Replace(value, "[sensitive line omitted]");
         value = SquadReportClient.RedactUrlQueries(value, keepOriginAndPath: true);
         value = SquadReportClient.ScrubCredentials(value);
+        if (omitSensitiveLines)
+            value = SensitiveLineRegex.Replace(value, "[sensitive line omitted]");
         value = SteamId17Regex.Replace(value, "[Steam ID]");
         value = HomeUserRegex.Replace(value, "/home/[user]");
         if (value.Contains('@'))

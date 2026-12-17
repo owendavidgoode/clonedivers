@@ -138,7 +138,7 @@ public sealed class SquadReportClient
             PerfTier: session.PerfTier,
             Gpu: session.Gpu,
             RamGb: session.RamGb,
-            LogTail: triage.RelevantLogLines.Count == 0 ? null : string.Join("\n", triage.RelevantLogLines.TakeLast(8)));
+            LogTail: triage.RelevantLogLines.Count == 0 ? null : string.Join("\n", ScrubMultilineLines(triage.RelevantLogLines).TakeLast(8)));
 
     async Task<bool> PostJsonSafeAsync<T>(string relativePath, T payload, CancellationToken ct)
     {
@@ -201,6 +201,15 @@ public sealed class SquadReportClient
     {
         var scrubbed = ScrubSensitiveText(player, 40).Trim();
         return string.IsNullOrWhiteSpace(scrubbed) ? "Anonymous" : scrubbed;
+    }
+
+    internal static IReadOnlyList<string> ScrubMultilineLines(IReadOnlyList<string>? lines)
+    {
+        if (lines == null || lines.Count == 0) return [];
+        var normalized = NormalizeControlChars(string.Join("\n", lines), preserveNewlines: true);
+        if (normalized.Length == 0) return [];
+        return ScrubStructuredOrPlain(normalized, fullSensitive: false, depth: 0)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
     static string? SanitizeMultilineLogTail(string? logTail)
@@ -936,6 +945,19 @@ public sealed class SquadReportClient
         return lastParamEnd;
     }
 
+    static bool StartsNextAssignment(string text, int pos)
+    {
+        while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
+        if (pos >= text.Length) return false;
+        if (TryMatchQuoteToken(text, pos, out _, allowSingleQuote: true)) return true;
+        int idStart = pos;
+        while (pos < text.Length && (char.IsAsciiLetterOrDigit(text[pos]) || text[pos] is '_' or '-' or '.')) pos++;
+        if (pos == idStart) return false;
+        pos = SkipBracketSubscripts(text, pos);
+        while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
+        return pos < text.Length && text[pos] is ':' or '=';
+    }
+
     static int ScanPastPlainSecretValue(string text, ReadOnlySpan<char> key, int valStart, ref ContainerScanState scanState, int keyQuoteLen)
     {
         if (valStart >= text.Length) return text.Length;
@@ -1003,6 +1025,7 @@ public sealed class SquadReportClient
                 continue;
             }
             if (char.IsWhiteSpace(c) || c == '"' || (keyQuoteLen > 0 && c is ',' or ';' or '}' or ']')) break;
+            if (keyQuoteLen == 0 && c is ',' or ';' && StartsNextAssignment(text, p + 1)) break;
             if (c == '\\' && ((p + 1 < text.Length && text[p + 1] == '"') || (p + 6 <= text.Length && text.AsSpan(p, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))))
                 break;
             p++;

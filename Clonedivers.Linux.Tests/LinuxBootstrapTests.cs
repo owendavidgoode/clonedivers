@@ -37,7 +37,8 @@ internal static class LinuxBootstrapTests
             File.WriteAllText(Path.Combine(reportSessionDir, "selection.json"),
                 "{\"token\":\"Canary42\",\"invitation\":\"CanaryInvite\",\"nested\":{\"api_key\":12345},\"steamId\":76561198012345678,\"email\":\"alice@example.org\",\"ok\":true}");
             File.WriteAllText(Path.Combine(reportSessionDir, "selection-at-launch.json"), badJsonCase);
-            File.WriteAllText(Path.Combine(reportSessionDir, "proton", "steam-553850.log"), "ok\n");
+            File.WriteAllText(Path.Combine(reportSessionDir, "proton", "steam-553850.log"),
+                "password =\n  CanaryMultilinePlain\nAuthorization: Digest username=\"alice\",\r\n  response=\"CanaryMultilineDigest\"\n{\n  \"access_token\":\n    \"CanaryMultilineJson\"\n}\nok\n");
             var exportedZip = LinuxSupport.SaveReport(
                 reportGameDir,
                 new Settings(),
@@ -47,8 +48,10 @@ internal static class LinuxBootstrapTests
             using var za = ZipFile.OpenRead(exportedZip);
             using var sr = new StreamReader(za.GetEntry("session/selection.json")!.Open());
             using var srBad = new StreamReader(za.GetEntry("session/selection-at-launch.json")!.Open());
+            using var srLog = new StreamReader(za.GetEntry("session/proton.log")!.Open());
             var exportedJson = sr.ReadToEnd();
             var exportedBadJson = srBad.ReadToEnd();
+            var exportedProtonLog = srLog.ReadToEnd();
             using var parsedExport = System.Text.Json.JsonDocument.Parse(exportedJson);
             using var parsedBad = System.Text.Json.JsonDocument.Parse(exportedBadJson);
             check(!exportedJson.Contains("Canary42") &&
@@ -60,8 +63,11 @@ internal static class LinuxBootstrapTests
                   parsedExport.RootElement.GetProperty("ok").GetBoolean() &&
                   !exportedBadJson.Contains("CanarySurrogate") &&
                   !exportedBadJson.Contains("oops") &&
-                  parsedBad.RootElement.TryGetProperty("Unavailable", out _),
-                  "LinuxSupport.SaveReport scrubs secret/invitation JSON properties and fails closed to Unavailable on malformed or lone-surrogate JSON entries");
+                  parsedBad.RootElement.TryGetProperty("Unavailable", out _) &&
+                  !exportedProtonLog.Contains("CanaryMultilinePlain") &&
+                  !exportedProtonLog.Contains("CanaryMultilineDigest") &&
+                  !exportedProtonLog.Contains("CanaryMultilineJson"),
+                  "LinuxSupport.SaveReport scrubs multiline plaintext logs, secret/invitation JSON properties, and fails closed to Unavailable on malformed or lone-surrogate JSON entries");
         }
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");

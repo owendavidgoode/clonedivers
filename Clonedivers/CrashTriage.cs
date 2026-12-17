@@ -557,7 +557,7 @@ public static class CrashTriage
     }
 
     public static IReadOnlyList<string> ReadBoundedModloaderTail(string sessionDir) =>
-        ReadBoundedModloaderEvidence(sessionDir).Select(SanitizeLogLine).ToList();
+        SquadReportClient.ScrubMultilineLines(ReadBoundedModloaderEvidence(sessionDir)).Select(SanitizeLogLine).ToList();
 
     // Classify the bounded original text before display truncation can hide a fault.
     // Raw evidence stays internal; report lines are sanitized in ExtractRelevantLines.
@@ -688,23 +688,25 @@ public static class CrashTriage
     static IReadOnlyList<string> ExtractRelevantLines(IReadOnlyList<string> allLines, int maxLines = 8)
     {
         if (allLines.Count == 0) return [];
+        var scrubbed = SquadReportClient.ScrubMultilineLines(allLines);
+        if (scrubbed.Count == 0) return [];
 
-        var prioritized = allLines
+        var prioritized = scrubbed
             .Where(l => Regex.IsMatch(l, @"(crash:|freeze: (?:the game's clock has not moved|thread\b)|error|exception|fault|fail|hung|out of memory|ALAMO041|pasta|passt|700AFB|626296)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             .TakeLast(maxLines)
             .ToList();
 
-        if (prioritized.Count >= Math.Min(3, allLines.Count) || prioritized.Count == maxLines ||
+        if (prioritized.Count >= Math.Min(3, scrubbed.Count) || prioritized.Count == maxLines ||
             prioritized.Any(line => line.Contains("freeze: the game's clock has not moved", StringComparison.OrdinalIgnoreCase)))
             return prioritized.Select(SanitizeLogLine).ToList();
 
-        return allLines.TakeLast(maxLines).Select(SanitizeLogLine).ToList();
+        return scrubbed.TakeLast(maxLines).Select(SanitizeLogLine).ToList();
     }
 
     static IReadOnlyList<string> SplitLines(string text) =>
         string.IsNullOrWhiteSpace(text)
             ? []
-            : text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            : SquadReportClient.ScrubMultilineLines([text])
                 .Select(SanitizeLogLine)
                 .Where(l => l.Length > 0)
                 .ToList();
@@ -713,6 +715,7 @@ public static class CrashTriage
     {
         if (string.IsNullOrWhiteSpace(line)) return "";
         var clean = Regex.Replace(line, @"[\r\n\t\p{C}]+", " ").Trim();
+        clean = SquadReportClient.ScrubCredentials(clean);
         clean = Regex.Replace(clean, @"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s""']+", "$1<user>");
         clean = Regex.Replace(clean, @"(?i)(/(?:home|Users)/)[^/\s""']+", "$1<user>");
         clean = Regex.Replace(clean, @"\b7656119\d{10}\b", "<steam-id>");

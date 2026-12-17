@@ -365,12 +365,18 @@ public static class HellForgeAccountSync
             {
                 foreach (var handle in handles) handle.Dispose();
                 process.Dispose();
-                try { onConfirmedExit?.Invoke(); }
-                catch { }
-                finally
+                if (onConfirmedExit != null)
                 {
-                    if (!string.IsNullOrWhiteSpace(stageName))
-                        lock (PruneSync) ActiveProxyStages.Remove(stageName);
+                    try { onConfirmedExit(); }
+                    catch
+                    {
+                        if (!string.IsNullOrWhiteSpace(stageName))
+                            lock (PruneSync) ActiveProxyStages.Remove(stageName);
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(stageName))
+                {
+                    lock (PruneSync) ActiveProxyStages.Remove(stageName);
                 }
             }
             else

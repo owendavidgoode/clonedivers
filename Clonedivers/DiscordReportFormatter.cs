@@ -73,7 +73,7 @@ public static class DiscordReportFormatter
         // Read only the session named by triage; never silently substitute a newer session.
         var collectionLines = ReadCollectionDiagnostics(input);
         var collectionSlots = collectionLines.Count == 0 ? 0 : collectionLines.Count + 1;
-        var errorLines = (input.Triage?.RelevantLogLines ?? [])
+        var errorLines = SquadReportClient.ScrubMultilineLines(input.Triage?.RelevantLogLines)
             .Select(l => SquadReportClient.ScrubSensitiveText(l, 140))
             .Where(l => !string.IsNullOrWhiteSpace(l))
             .TakeLast(MaxTailErrorLines - collectionSlots)
