@@ -3113,24 +3113,54 @@ public sealed class SquadReportClient
         return output?.Append(s, copied, s.Length - copied).ToString() ?? s;
     }
 
+    static int ProfileWordEnd(string text, int start)
+    {
+        int end = start;
+        while (end < text.Length)
+        {
+            char c = text[end];
+            if (char.IsWhiteSpace(c) || c is '/' or '\\' or '"' or ':' or ';' or ',' or '=' or '|' or ')' or ']' or '}') break;
+            if (c == '\'')
+            {
+                // A single or doubled apostrophe joins letters in a name. Leave
+                // a closing quote or a terminal possessive outside the mask.
+                int next = end + 1;
+                if (next < text.Length && text[next] == '\'') next++;
+                if (end == start || !char.IsLetter(text[end - 1]) || next == text.Length || !char.IsLetter(text[next])) break;
+                if (text[next] is 's' or 'S' && (next + 1 == text.Length || !char.IsLetterOrDigit(text[next + 1]))) break;
+                end = next;
+            }
+            end++;
+        }
+        return end;
+    }
+
     static int ProfileEnd(string text, int root, int start)
     {
-        static bool InWord(char c) => !char.IsWhiteSpace(c) &&
-            c is not ('/' or '\\' or '"' or '\'' or ':' or ';' or ',' or '=' or '|' or ')' or ']' or '}');
-        int end = start;
-        while (end < text.Length && InWord(text[end])) end++;
+        int end = ProfileWordEnd(text, start);
         // Keep an already masked Linux [user] segment intact on repeated passes.
         if (end < text.Length && text[start] == '[' && text[end] == ']') return end + 1;
         if (end == start || end == text.Length || text[end] != ' ') return end;
 
         int firstEnd = end;
+        int proseStart = -1;
         while (end < text.Length && text[end] == ' ')
         {
             int word = end + 1;
             while (word < text.Length && text[word] == ' ') word++;
-            int next = word;
-            while (next < text.Length && InWord(text[next])) next++;
-            if (next == word || (next < text.Length && text[next] is '=' or ':')) break;
+            int next = ProfileWordEnd(text, word);
+            if (next == word) break;
+            if (next < text.Length && text[next] is '=' or ':')
+            {
+                // "Doe: Access denied" ends the profile at the colon. A field
+                // such as "reason: timeout" or a new drive starts at the word.
+                if (proseStart >= 0) return proseStart;
+                bool drive = next == word + 1 && next + 1 < text.Length && text[next + 1] is '/' or '\\';
+                return text[next] == '=' || drive || char.IsLower(text[word]) ? end : next;
+            }
+            // Defer a possible "path failed ..." diagnostic until we know
+            // whether a child separator or quotes confirm the full segment.
+            if (proseStart < 0 && text.AsSpan(word, next - word) is "failed") proseStart = end;
             end = next;
         }
 
@@ -3138,6 +3168,7 @@ public sealed class SquadReportClient
         // spaces in standalone paths and field values, but retain inline prose.
         if (end < text.Length && text[end] is '/' or '\\') return end;
         while (root > 0 && IsHorizontalWhitespace(text[root - 1])) root--;
+        if (proseStart >= 0 && (root == 0 || text[root - 1] is not ('"' or '\''))) return proseStart;
         return root == 0 || text[root - 1] is '\r' or '\n' or '"' or '\'' or '=' or ':' or '(' or '[' or '{' or ',' or ';' or '|'
             ? end : firstEnd;
     }
