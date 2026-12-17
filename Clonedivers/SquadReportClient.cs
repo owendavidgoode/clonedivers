@@ -217,10 +217,13 @@ public sealed class SquadReportClient
 
     internal static string ScrubCredentials(string text)
     {
-        const string authHeader = """(?i)"?authorization"?\s*[:=]\s*(?:"(?:\\.|[^"\\])*(?:"|$)|(?:Bearer|Basic|Digest|Negotiate|Token)\b[^\r\n;"]*)""";
+        const string authHeader = """(?i)"?authorization"?\s*[:=]\s*(?:"(?:\\.|[^"\\])*(?:"|$)|(?:Bearer|Basic|Digest|Negotiate|Token)\b(?:\\.|"(?:\\.|[^"\\])*(?:"|$)|[^\r\n;"])*)""";
         const string credentials = """(?i)"?(?:steamLoginSecure|sessionid|token|ticket|password|secret|api[_-]?key|authorization)"?\s*[:=]\s*(?:"(?:\\.|[^"\\])*(?:"|$)|(?:Bearer|Basic|Digest|Negotiate|Token)\s+\S+|\S+)""";
+        const string digestScheme = """(?i)\bDigest\s+(?=[A-Za-z0-9_-]+\s*=)(?:[A-Za-z0-9_-]+\s*=\s*(?:\\?"(?:\\.|[^"\\])*(?:\\?"|$)|[^,\s;"]+)(?:\s*,\s*)?)+""";
         text = Regex.Replace(text, authHeader, "[redacted-credential]");
         text = Regex.Replace(text, credentials, "[redacted-credential]");
+        text = Regex.Replace(text, digestScheme, "Digest [redacted]");
+        text = Regex.Replace(text, @"(?i)\b(Bearer|Basic|Negotiate)\s+[A-Za-z0-9._~+/=-]+", "$1 [redacted]");
         return Regex.Replace(text, @"\b[0-9a-fA-F]{40,}\b", "<hex-redacted>");
     }
 
@@ -229,8 +232,6 @@ public sealed class SquadReportClient
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
         var s = Regex.Replace(value, @"[\r\n\t\p{C}]+", " ").Trim();
-        s = Regex.Replace(s, @"(?i)\bDigest\s+(?=[A-Za-z0-9_-]+\s*=)[^\r\n;]+", "Digest [redacted]");
-        s = Regex.Replace(s, @"(?i)\b(Bearer|Basic|Negotiate)\s+[A-Za-z0-9._~+/=-]+", "$1 [redacted]");
         s = ScrubCredentials(s);
         s = Regex.Replace(s, @"\b7656119\d{10}\b", "<steam-id>");
         s = Regex.Replace(s, @"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s""']+", "$1<user>");

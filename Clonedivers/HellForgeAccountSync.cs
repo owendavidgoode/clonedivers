@@ -253,15 +253,18 @@ public static class HellForgeAccountSync
         }
         finally
         {
-            bool proxyAlive = false;
+            bool proxyAlive = process != null;
+            int? proxyPid = null;
             if (process != null)
             {
-                try { proxyAlive = !process.HasExited; }
+                try { proxyPid = process.Id; }
                 catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
+                try { proxyAlive = !process.HasExited; }
+                catch (Exception e) when (e is InvalidOperationException or Win32Exception) { proxyAlive = true; }
             }
             if (proxyAlive && process != null)
             {
-                _ = RetainUntilProxyExit(process, handles);
+                _ = RetainUntilProxyExit(process, proxyPid, handles);
                 CleanAttempts(snapshots, logs, name, exitCode, keepEvidence: true, keepStage: true);
             }
             else
@@ -273,10 +276,29 @@ public static class HellForgeAccountSync
         }
     }
 
-    internal static Task RetainUntilProxyExit(Process process, IReadOnlyList<IDisposable> handles) => Task.Run(async () =>
+    internal static bool IsPidRunning(int pid)
     {
-        try { await process.WaitForExitAsync(); }
-        catch { }
+        try { using var p = Process.GetProcessById(pid); return true; }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    internal static Task RetainUntilProxyExit(Process process, int? pid, IReadOnlyList<IDisposable> handles,
+        Func<int, bool>? pidProbe = null, Func<string?>? blockProbe = null) => Task.Run(async () =>
+    {
+        pidProbe ??= IsPidRunning;
+        blockProbe ??= HellForgeAccount.CaptureBlock;
+        try
+        {
+            bool waitedCleanly = false;
+            try { await process.WaitForExitAsync(); waitedCleanly = true; }
+            catch (Exception e) when (e is InvalidOperationException or Win32Exception or SystemException) { }
+            if (!waitedCleanly && pid is int targetPid)
+            {
+                while (pidProbe(targetPid)) await Task.Delay(500);
+            }
+            for (int i = 0; i < 60 && blockProbe() != null; i++) await Task.Delay(250);
+        }
         finally
         {
             foreach (var handle in handles) handle.Dispose();
@@ -317,7 +339,8 @@ public static class HellForgeAccountSync
                 int retained = 0;
                 foreach (var dir in attempts)
                 {
-                    if ((dir.Name != name || keepCurrent) && dir.LastWriteTimeUtc >= cutoff && retained++ < 3) continue;
+                    if (dir.Name == name && keepCurrent) continue;
+                    if (dir.Name != name && dir.LastWriteTimeUtc >= cutoff && retained++ < 3) continue;
                     try { Directory.Delete(FileSafety.Child(parent, dir.Name), recursive: true); }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
                 }

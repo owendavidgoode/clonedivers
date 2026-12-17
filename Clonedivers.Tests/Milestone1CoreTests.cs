@@ -1273,11 +1273,15 @@ internal static class Milestone1CoreTests
             check(!SquadReportClient.ScrubSensitiveText($"\"{key}\": \"private value\"").Contains("value"), $"redacts JSON {key}");
         check(!SquadReportClient.ScrubSensitiveText("Authorization: Basic dXNlcjpwYXNz").Contains("dXNl") &&
               !SquadReportClient.ScrubSensitiveText("Basic dXNlcjpwYXNz").Contains("dXNl"), "redacts Basic authorization credentials");
-        const string digestSample = "Authorization: Digest username=\"alice\", realm=\"api\", nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", response=\"6629fae49393a05397450978507c4ef1\"";
+        const string digestSample = "Authorization: Digest username=\"alice\", realm=\"api\", uri=\"/dir;v=1/index.html\", nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", response=\"6629fae49393a05397450978507c4ef1\"";
+        const string jsonDigestSample = "{\"authorization\": \"Digest username=\\\"alice\\\", uri=\\\"/dir;v=1\\\", nonce=\\\"dcd98b7102dd2f0e8b11d0f600bfb0c093\\\", response=\\\"6629fae49393a05397450978507c4ef1\\\"\"}";
         check(!SquadReportClient.ScrubSensitiveText(digestSample).Contains("dcd98b71") &&
               !SquadReportClient.ScrubSensitiveText(digestSample).Contains("6629fae4") &&
-              !SquadReportClient.ScrubSensitiveText(digestSample["Authorization: ".Length..]).Contains("6629fae4"),
-              "redacts multi-parameter Digest authorization nonce and 32-hex response");
+              !SquadReportClient.ScrubSensitiveText(digestSample["Authorization: ".Length..]).Contains("6629fae4") &&
+              !SquadReportClient.ScrubCredentials(digestSample).Contains("6629fae4") &&
+              !SquadReportClient.ScrubCredentials(jsonDigestSample).Contains("6629fae4") &&
+              !SquadReportClient.ScrubSensitiveText(jsonDigestSample).Contains("6629fae4"),
+              "redacts multi-parameter quoted and semicolon-URI Digest authorization nonce and 32-hex response");
         check(SquadReportClient.ScrubSensitiveText(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");

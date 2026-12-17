@@ -229,8 +229,27 @@ internal static class AccountSyncTests
         var liveLogRoot = Path.Combine(root, "timeout-logs");
         var liveStageDir = Directory.CreateDirectory(Path.Combine(liveSnapRoot, liveStageName)).FullName;
         var liveLogDir = Directory.CreateDirectory(Path.Combine(liveLogRoot, liveStageName)).FullName;
+        Directory.SetLastWriteTimeUtc(liveStageDir, DateTime.UtcNow.AddDays(-3));
+        Directory.SetLastWriteTimeUtc(liveLogDir, DateTime.UtcNow.AddDays(-3));
+        for (int k = 0; k < 5; k++)
+        {
+            var newer = "clonedivers-sync-" + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(Path.Combine(liveSnapRoot, newer));
+            Directory.CreateDirectory(Path.Combine(liveLogRoot, newer));
+        }
         HellForgeAccountSync.CleanAttempts(liveSnapRoot, liveLogRoot, liveStageName, exitCode: null, keepEvidence: true, keepStage: true);
-        check(Directory.Exists(liveStageDir) && Directory.Exists(liveLogDir), "timeout with still-running proxy preserves stage and evidence directories");
+        check(Directory.Exists(liveStageDir) && Directory.Exists(liveLogDir), "timeout with still-running proxy preserves current stage and evidence even past 3-item retention and 24h cutoff");
+        var unstartedProc = new System.Diagnostics.Process();
+        var lockProbePath = Path.Combine(root, "retain-probe.bin");
+        File.WriteAllText(lockProbePath, "locked");
+        var lockStream = File.OpenRead(lockProbePath);
+        int pidPolls = 0;
+        var retainTask = HellForgeAccountSync.RetainUntilProxyExit(
+            unstartedProc, 999999, [lockStream],
+            pidProbe: _ => ++pidPolls < 3,
+            blockProbe: () => null);
+        retainTask.GetAwaiter().GetResult();
+        check(pidPolls == 3 && !lockStream.CanRead, "RetainUntilProxyExit falls back to PID liveness polling when WaitForExitAsync throws and disposes handles only after exit");
         try
         {
             check(StorageTests.TryCreateJunction(alias, target), "capture directory link fixture");
