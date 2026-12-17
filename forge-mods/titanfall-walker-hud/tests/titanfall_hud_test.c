@@ -1587,6 +1587,45 @@ static void TestRiderTurnover(int mode)
           "freshly confirmed rider can board with default view");
 }
 
+static void TestWalkerMissionSoak(void)
+{
+    HfMod* mod = (HfMod*)&g_mod_obj;
+    ResetHarness(kTfhWalkerResources[1], 198u, 2.06f);
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    int before = g_checks;
+    for (unsigned i = 0; i < 64; ++i) {
+        /* Reuse the same rider and chassis addresses across every exit. */
+        InitLocalPosePlusY(g_u_cam.local_poses[0], 0.0f, -4.5f, 3.8f);
+        HfSpawnEvent sp = {{sizeof(sp), HF_ON_SPAWN, i + 1}, 0x2002u, 0x44u, kTfhWalkerResources[1], 1u};
+        if (i) g_ev_spawn(mod, &sp, NULL);
+        g_gt_tick(mod, 0.016f, NULL);
+        TfhStepDetour(NULL);
+        g_gt_tick(mod, 0.016f, NULL);
+        CHECK(g_screen_open_state && g_cam.walker_linked && !g_fpCameraActive, "fresh third-person mount");
+        g_testSimulatedVkDown = 0x76u;
+        TfhStepDetour(NULL);
+        g_testSimulatedVkDown = 0;
+        CHECK(g_fpCameraActive && g_activeWalkerEntity && g_cam.has_last_written, "canopy rearmed");
+        int poses = g_set_pose_calls;
+        if (i & 1) {
+            g_turn_mission_during_tick = 1;
+            g_gt_tick(mod, 0.016f, NULL);
+        } else {
+            MockMissionTurn(mod);
+        }
+        TfhStepDetour(NULL);
+        TfhGameTelemetry game;
+        TfhPoseTelemetry pose;
+        TfhSnapshotAllTelemetry(&game, &pose);
+        CHECK(!game.avatar_ref && !game.walker_ref && !pose.mounted, "retired telemetry cleared");
+        CHECK(!g_activeWalkerEntity && !g_cam.walker_linked && !g_screen_open_state, "old mount stays closed");
+        CHECK(!g_fpCameraActive && !g_cam.has_last_written && poses == g_set_pose_calls, "no retired camera writes");
+        for (unsigned j = 0; j < TFH_MAX_TRACKED_WALKERS; ++j)
+            CHECK(!g_walkerSlots[j].valid, "no retained walker slots");
+    }
+    printf("Walker soak 64 missions, %d checks\n", g_checks - before);
+}
+
 static void TestRecycledMountAndRider(void)
 {
     for (int mode = 0; mode < 5; ++mode) {
@@ -1709,6 +1748,7 @@ int main(int argc, char** argv)
     TestAtteHudLifecycleTelemetryAndAtstGate();
     TestRecycledMountAndRider();
     for (int mode = 0; mode < 4; ++mode) TestRiderTurnover(mode);
+    TestWalkerMissionSoak();
     TestLateSpawnAndUnavailableReadouts();
     TestPendingOpticsAfterCameraLoss();
     TestMissionEndInRaycast();

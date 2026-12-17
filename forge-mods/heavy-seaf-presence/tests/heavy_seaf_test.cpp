@@ -3771,6 +3771,46 @@ int main(int argc, char** argv)
         CHECK(g_inflight_last_living == -1 && g_inflight_shuttles[0].remaining_troops == 0,
               "mission exit to HF_STATE_SHIP clears all in-flight Pelican reservations");
 
+        /* Keep the 42 live troops. Only one six-seat flight fits on each return. */
+        const unsigned soak_start = g_checks;
+        g_call_type = 2001;
+        for (unsigned i = 0; i < 64; ++i) {
+            g_mock_role = HF_SESSION_HOST;
+            g_mock_state = HF_STATE_MISSION;
+            g_test_now_ms_override += 8;
+            HfStateEvent edge = {{sizeof(edge), HF_ON_STATE, g_call_floor + 1}, HF_STATE_SHIP, HF_STATE_MISSION};
+            HeavyCallBoundary(fake_mod, &edge.info, nullptr);
+            Tick(fake_mod, 0.001f, nullptr);
+            unsigned flights = g_mock_orig_1401_calls;
+            Native1401SpawnDetour(0x1234u, 0u, 0u, 0u);
+            CHECK(g_mock_orig_1401_calls == flights + 1 && g_inflight_shuttles[0].remaining_troops == 6,
+                  "new mission admits its first flight");
+            Native1401SpawnDetour(0x1234u, 0u, 0u, 0u);
+            CHECK(g_mock_orig_1401_calls == flights + 1, "second flight would exceed the troop ceiling");
+            stale.info.update = edge.info.update + 1;
+            OnCallIn(fake_mod, &stale.info, nullptr);
+            CHECK(g_have_beacon && g_call_left == 2, "new call accepted despite reused thrower");
+            if (i & 1) {
+                g_mock_role = HF_SESSION_JOINER;
+                Tick(fake_mod, 0.001f, nullptr);
+                CHECK(!g_have_beacon && !g_call_left && g_inflight_last_living == -1, "demotion cancels host work");
+            }
+            g_mock_state = HF_STATE_SHIP;
+            edge.from = HF_STATE_MISSION;
+            edge.to = HF_STATE_SHIP;
+            edge.info.update = stale.info.update + 1;
+            HeavyCallBoundary(fake_mod, &edge.info, nullptr);
+            Tick(fake_mod, 0.001f, nullptr);
+            OnCallIn(fake_mod, &stale.info, nullptr);
+            CHECK(!g_have_beacon && !g_call_left && !g_landing_gate.landed && !g_custom_site_pending,
+                  "ship rejects stale beacon and clears landing work");
+            for (const auto& flight : g_inflight_shuttles)
+                CHECK(!flight.remaining_troops && !flight.bound_entity && !flight.expires_ms, "no retained flight");
+        }
+        g_call_type = saved_call_type;
+        g_mock_role = HF_SESSION_SOLO;
+        printf("SEAF soak 64 missions, %u checks\n", g_checks - soak_start);
+
         /* 4h. #82 Game-Thread Excess SEAF Culling via RemoveEntity (0xFDC310):
          *     - Spawning 54 SEAF soldiers (> 48 ceiling) triggers urgent next-frame cull of 6 newest soldiers -> 48 left!
          *     - Surging walking_ai to 705 (>= 700) culls SEAF soldiers immediately on game thread! */

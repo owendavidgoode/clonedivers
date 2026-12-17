@@ -1909,6 +1909,64 @@ static void TestMidMissionHostMigration(void)
     CHECK(host_migration_logs == 1u && !g_pending.active && g_tracker.reserved[CHAOS_BOTS] == 0);
 }
 
+static void TestInvasionMissionSoak(void)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
+    role = HF_SESSION_HOST;
+    game_state = HF_STATE_SHIP;
+    ResetMockCountersAndModState();
+    config = ChaosDefaults();
+    config.grace = 10;
+    config.cooldown = 20;
+    config.bugs_weight = 0;
+    config.bots_weight = 100;
+    config.squids_weight = 0;
+    Publish();
+    uint64_t peers[4] = {1001};
+    SetMockLobbyPeers(1, peers);
+    unsigned before = checks;
+    for (unsigned i = 0; i < 64; ++i) {
+        /* Reuse the ship ID and passenger slots while the mod stays loaded. */
+        g_transport_calls = 0;
+        int native = i & 1 ? CHAOS_SQUIDS : CHAOS_BUGS;
+        uint32_t mask = ChaosDirectorMaskFromFaction(native);
+        uintptr_t roster = (uintptr_t)g_arena_game + FactionRosterRva(native);
+        memcpy(g_director_mem + 0x518BCu, &mask, sizeof mask);
+        memcpy(g_director_mem + 0x660u, &roster, sizeof roster);
+        memset(g_pass_comp_mem + 0x10u, 0, 4);
+        memset(g_pass_buckets, 0xFF, sizeof g_pass_buckets);
+        role = HF_SESSION_HOST;
+        game_state = HF_STATE_MISSION;
+        Seconds(9);
+        CHECK(landed && g_native_faction == native && !g_normal_migration_block);
+        CHECK(!g_transport_calls && !g_pending.active);
+        Seconds(1);
+        CHECK(g_transport_calls == 1 && g_pending.active && g_pending.cargo_patched);
+        CHECK(g_tracker.reserved[CHAOS_BOTS] == 4 && clock_state.attempts == 1);
+        HfSpawnEvent birth = {0};
+        birth.info.size = sizeof birth;
+        birth.info.kind = HF_ON_SPAWN;
+        birth.entity = 6000;
+        birth.resource = g_rosters[CHAOS_BOTS][0].entity_hash;
+        birth.authority = 1;
+        OnSpawn(self, &birth.info, NULL);
+        CHECK(g_tracker.live[CHAOS_BOTS] == 1 && g_tracker.reserved[CHAOS_BOTS] == 3);
+        if (i & 2) {
+            role = HF_SESSION_JOINER;
+            Tick(self, 0.016f, NULL);
+            CHECK(!g_pending.active && !g_tracker.reserved[CHAOS_BOTS] && !g_spawn_queue.count);
+        }
+        if (i & 1) OnMissionEnd(self, NULL, NULL);
+        game_state = HF_STATE_SHIP;
+        Tick(self, 0.016f, NULL);
+        CHECK(!landed && !g_pending.active && !g_spawn_queue.count && !g_tracker.total_live);
+        CHECK(!g_tracker.mission_spawned && !g_tracker.reserved[CHAOS_BOTS] && !g_em_snap.valid);
+        CHECK(!clock_state.attempts && !clock_state.age && clock_state.next == config.grace);
+        CHECK(!g_pkg_double_free_errors && !g_resetting && g_native_faction == -1);
+    }
+    printf("Invasion soak 64 missions, %u checks\n", checks - before);
+}
+
 static int WriteTextWithMtime(const char* path, const char* content, uint64_t mtime_100ns)
 {
     FILE* f = fopen(path, "wb");
@@ -8383,6 +8441,7 @@ int main(int argc, char** argv)
     }
     TestHostClientSplitAndLateJoin(&api);
     TestMidMissionHostMigration();
+    TestInvasionMissionSoak();
     TestGroundHandoff54();
     TestHostOptionsPresetsAndPrecedence(&api);
     TestNormalCloneWarsNativeRosterInitialization();

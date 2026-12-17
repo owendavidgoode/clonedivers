@@ -375,7 +375,7 @@ static void TestCuratedTablesInvariants(void) {
           !HasFactionLeak("Flag (Replaces Super Earth Flag)"), "faction and counterpart controls");
     CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 66u,
         "Empire keeps every citation of a renamed counterpart");
-    CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 32u,
+    CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 33u,
         "Clones keeps every citation of a renamed counterpart");
     CHECK(SW_EMPIRE_CURATED_COUNT >= 100u, "Empire curated table covers DSS, TIE, E-Web, boosters, and Hellbombs");
     CHECK(SW_CLONES_CURATED_COUNT >= 20u, "Clones curated table covers Gonk Droid Hellbomb, boosters, walkers, and FRV");
@@ -538,6 +538,9 @@ static void TestSyntheticWorkflows(const char* fixture_dir) {
     DeleteFileA(p1);
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "vanilla+fc scan succeeds");
     CHECK(rep.status == SW_LOC_VANILLA_ONLY && tbl.count == 0, "Regular mode with ForgeCredits installs 0 hooks");
+    CHECK(!SwLocLookup(&tbl, 0xB5BCE4F7u), "Regular keeps the Gloom Base description");
+    CHECK(!SwLocLookup(&tbl, 0xD3C60D9Fu), "Regular keeps the extraction delay");
+    CHECK(!SwLocLookup(&tbl, 0x35BCC7BEu), "Regular keeps Eagle Storm");
     SwLocFreeTable(&tbl);
     DeleteFileA(p2);
     DeleteFileA(p3);
@@ -636,6 +639,28 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
     }
 }
 
+static void TestGloomAndFleet(const SwLocTable* tbl, int empire) {
+    char expected[256];
+    snprintf(expected, sizeof expected, "Though the nearby <i=1>Gloom Base</i> provides logistical support, "
+        "the spore cover on this planet is heavy enough to cause issues for all landing %s.\n"
+        "Extraction times are increased by <i=1>20 seconds.</i>\n", empire ? "shuttles" : "gunships");
+    const char* base = SwLocLookup(tbl, 0xB5BCE4F7u);
+    const char* delay = SwLocLookup(tbl, 0xD3C60D9Fu);
+    const char* fleet = SwLocLookup(tbl, 0x35BCC7BEu);
+    CHECK(base && !strcmp(base, expected), "Gloom Base preserves both line breaks and the 20-second effect");
+    if (empire) {
+        CHECK(delay && !strcmp(delay, "Gloom particles interfere with landing shuttles, increasing extraction times by <i=1>20 seconds.</i>"),
+              "Imperial shuttle delay");
+        CHECK(fleet && strstr(fleet, "Death Star flight decks") && strstr(fleet, "TIE/ln Fighters"), "Imperial air cover");
+    } else {
+        CHECK(!delay, "Republic keeps the pack's short Gloom description");
+        CHECK(fleet && strstr(fleet, "Republic Fleet flight decks") && strstr(fleet, "ARC-170 Fighters"), "Republic air cover");
+    }
+    CHECK(fleet && strstr(fleet, "24-hour rotating wing") && strstr(fleet, "halting enemy offensives for a short time.") &&
+          !strstr(fleet, "DSS crews") && !strstr(fleet, "Eagle Fighters") && !strstr(fleet, "Reinforcement Budget"),
+          "Fleet air cover uses the native effects");
+}
+
 static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     char p_pack[MAX_PATH], p_fc[MAX_PATH];
     snprintf(p_pack, sizeof p_pack, "%s\\9ba626afa44a3aa3.patch_38", fixture_dir);
@@ -655,6 +680,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "Clonedivers topmost scan succeeds");
     CHECK(rep.status == SW_LOC_CURATED_LOADED && rep.mode == SW_LOC_MODE_CLONES, "Clonedivers topmost loads curated overrides");
     CHECK(rep.curated_applied == SW_CLONES_CURATED_COUNT - 1, "text-only Clones omits movie override");
+    TestGloomAndFleet(&tbl, 0);
     CHECK(SwLocLookup(&tbl, 0xBBB4B0BEu) == NULL && SwLocLookup(&tbl, 0x1FD64E46u) == NULL,
           "Clones and Commandos slot 4 keep their own labels");
     const char* artillery = SwLocLookup(&tbl, 0x0DDB82A0u);
@@ -858,6 +884,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     DeleteFileA(p_fc);
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers topmost scan succeeds");
     CHECK(rep.status == SW_LOC_CURATED_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers topmost loads curated overrides");
+    TestGloomAndFleet(&tbl, 1);
     CHECK(SwLocLookup(&tbl, 0x130F2257u) != NULL && strcmp(SwLocLookup(&tbl, 0x130F2257u), "DS-1 DEATH STAR") == 0,
         "EmpireDivers topmost still serves DS-1 DEATH STAR");
     SwLocFreeTable(&tbl);

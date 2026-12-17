@@ -501,6 +501,27 @@ static void test_secondary_table_and_modded_weapons(const char* dir)
     TEST_CHECK(IsSecondaryWeaponResource(0xA8CFFB316F0B5C5FULL) == 0, "AC-8 Autocannon support rejected");
 }
 
+static void SetMeleeInventory(size_t choice)
+{
+    PutHashEntry(g_mock_es_buckets, 64u, 502u, 0u);
+    PutHashEntry(g_mock_es_buckets, 64u, 503u, 1u);
+    uint32_t owner_av = 0x7001u;
+    memcpy(g_mock_es_records + 0u * 0x30u + 4u, &owner_av, 4);
+
+    PutHashEntry(g_mock_em_buckets, 64u, 503u, 0u);
+    uint64_t chosen = kMelee[choice].resource;
+    uint32_t clone_eid = 503u, clone_unit = 0x400099u;
+    memcpy(g_mock_em + EM_DESCRIPTORS + 0u, &chosen, 8);
+    memcpy(g_mock_em + EM_DESCRIPTORS + 8u, &clone_eid, 4);
+    memcpy(g_mock_em + EM_DESCRIPTORS + 12u, &clone_unit, 4);
+
+    PutHashEntry(g_mock_inv_buckets, 64u, 0x7001u, 0u);
+    uint32_t pri_eid = 501u, sec_eid = 502u, sel = 2u;
+    memcpy(g_mock_inv_records + 0u, &pri_eid, 4);
+    memcpy(g_mock_inv_records + 4u, &sec_eid, 4);
+    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+}
+
 static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir, size_t choice, int streamed)
 {
     SetupHarnessEx(dir, kMelee[choice].name, !streamed, 1);
@@ -562,23 +583,7 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir, s
 
     /* 5. Populate EntityManager descriptor + ENT_STATE_GLOBAL ownership + InventoryRecord for avatar 0x7001,
      *    run AttachCopy, and verify ALL 4 player slots' +0x2E8 renderer words are preserved! */
-    PutHashEntry(g_mock_es_buckets, 64u, 502u, 0u);
-    PutHashEntry(g_mock_es_buckets, 64u, 503u, 1u);
-    uint32_t owner_av = 0x7001u;
-    memcpy(g_mock_es_records + 0u * 0x30u + 4u, &owner_av, 4);
-
-    PutHashEntry(g_mock_em_buckets, 64u, 503u, 0u);
-    uint64_t chosen = kMelee[choice].resource;
-    uint32_t clone_eid = 503u, clone_unit = 0x400099u;
-    memcpy(g_mock_em + EM_DESCRIPTORS + 0u, &chosen, 8);
-    memcpy(g_mock_em + EM_DESCRIPTORS + 8u, &clone_eid, 4);
-    memcpy(g_mock_em + EM_DESCRIPTORS + 12u, &clone_unit, 4);
-
-    PutHashEntry(g_mock_inv_buckets, 64u, 0x7001u, 0u);
-    uint32_t pri_eid = 501u, sec_eid = 502u, sel = 2u;
-    memcpy(g_mock_inv_records + 0u, &pri_eid, 4);
-    memcpy(g_mock_inv_records + 4u, &sec_eid, 4);
-    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+    SetMeleeInventory(choice);
 
     g_probeTick = GetTickCount64() - 2000ULL;
     g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
@@ -596,7 +601,7 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir, s
     g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
     TEST_CHECK(g_swapStage == 1 && g_injectSel == 1, "DoSwap requested holster to primary (key 1)");
 
-    sel = 1u;
+    uint32_t sel = 1u;
     memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
     g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
     uint32_t cur_sec = 0u;
@@ -1580,6 +1585,51 @@ static void test_package_hold_capacity(const char* dir)
     TEST_CHECK(hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE) == 0, "capacity fixture shutdown");
 }
 
+static void test_melee_mission_soak(const char* dir)
+{
+    SetupHarnessEx(dir, "machete", 1, 0);
+    HfMod* mod = (HfMod*)&g_mod_inst;
+    int before = g_tests_run;
+    for (unsigned i = 0; i < 64; ++i) {
+        HfEventInfo start = {sizeof(HfStateEvent), HF_ON_MISSION_START, 3*i+1};
+        HfPlayerEvent spawn = {{sizeof(spawn), HF_ON_PLAYER_SPAWN, 3*i+2}, 0xAABBCCDDEEFF0011ULL, 0x9999u, 1u};
+        HfEventInfo end = {sizeof(HfStateEvent), HF_ON_MISSION_END, 3*i+3};
+        uint32_t life = PLAYER_LIFE_SPAWNED;
+        memcpy(g_mock_pm + PLAYERS_LIFE_OFF + 2u * PLAYERS_SLOT_STRIDE, &life, 4);
+        g_ls_mstart(mod, &start, NULL);
+        g_ls_pspawn(mod, &spawn.info, NULL);
+        TEST_CHECK(g_armed && g_avatar == 0x7001 && g_pkgDone, "rearmed on reused avatar");
+        TEST_CHECK(g_sessionHeldCount == 9 && g_pkg_calls == 9, "one session hold per machete package");
+        g_next_spawn_id = 501;
+        uint8_t info[0x200] = {0};
+        uint32_t out = 0, net = 0x333;
+        memcpy(info + 4, &net, sizeof net);
+        SpawnReqDetour((uintptr_t)&out, 0x8D3D52A3B2F19402ULL, (uintptr_t)info, 0, 0, 0);
+        TEST_CHECK(!g_probeEntity && g_armed, "remote drop cannot consume the local slot");
+        info[0] = 1;
+        SpawnReqDetour((uintptr_t)&out, 0x8D3D52A3B2F19402ULL, (uintptr_t)info, 0, 0, 0);
+        TEST_CHECK(g_probeEntity == 503 && g_probeOriginal == 502, "one local melee copy");
+        SetMeleeInventory(0);
+        g_probeTick = GetTickCount64() - 2000ULL;
+        g_cb_tick(mod, 0.016f, NULL);
+        TEST_CHECK(g_regDone && g_attach_calls == (int)i + 1, "attach once per mission");
+        DoSwap(mod);
+        TEST_CHECK(g_swapStage == 1 && g_injectSel == 1, "swap starts without stale cooldown");
+        if (i & 1) {
+            life = 2;
+            memcpy(g_mock_pm + PLAYERS_LIFE_OFF + 2u * PLAYERS_SLOT_STRIDE, &life, 4);
+            g_cb_tick(mod, 0.016f, NULL);
+            TEST_CHECK(g_armed && !g_probeEntity && !g_swapStage && !g_injectSel, "death cancels pending swap");
+        }
+        g_ls_mend(mod, &end, NULL);
+        TEST_CHECK(!g_missionOn && !g_armed && !g_avatar && !g_probeAvatar && !g_probeOriginal &&
+                   !g_probeEntity && !g_pendingSpawn, "ship clears avatar and copy");
+        TEST_CHECK(!g_swapStage && !g_tapFlag && !g_injectSel && !g_copySpawnTick, "no selection survives exit");
+    }
+    TEST_CHECK(!hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE), "soak shutdown");
+    printf("Melee soak 64 missions, %d checks\n", g_tests_run - before);
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = argc > 1 ? argv[1] : NULL;
@@ -1605,6 +1655,7 @@ int main(int argc, char** argv)
         for (int scenario = 0; scenario < 6; ++scenario) test_avatar_fallback(temp_dir, i, scenario);
 
     test_package_hold_capacity(temp_dir);
+    test_melee_mission_soak(temp_dir);
     printf("dedicated-melee-slot C11 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }
