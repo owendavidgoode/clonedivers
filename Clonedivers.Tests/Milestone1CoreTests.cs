@@ -1234,6 +1234,12 @@ internal static class Milestone1CoreTests
         Expect("Negotiate CanaryToken==", "Negotiate [redacted]");
         Expect("Negotiate\r\n  CanaryToken==", "Negotiate [redacted]");
         Expect("Negotiate CanaryToken= crash: retained", "Negotiate [redacted] crash: retained");
+        Expect("Negotiate password= abc:SampleVal", "Negotiate [redacted-credential]");
+        Expect("Negotiate AAPIKEY= status=401", "Negotiate [redacted] status=401");
+        Expect("Negotiate SampleToken== status=401", "Negotiate [redacted] status=401");
+        Expect("Negotiate SampleToken= token=SampleVal", "Negotiate [redacted] [redacted-credential]");
+        Expect("Bearer password= YWJjZA==", "Bearer [redacted-credential]");
+        Expect("Bearer password= YWI=, status=401", "Bearer [redacted-credential], status=401");
         Expect("Bearer MySecret=", "Bearer [redacted]");
         Expect("Basic CanaryToken==, crash: retained", "Basic [redacted], crash: retained");
         Expect("ApiKey CanarySecret=; error: boom", "ApiKey [redacted]; error: boom");
@@ -1250,10 +1256,32 @@ internal static class Milestone1CoreTests
         Expect("Digest username=\"alice\", response=\"\n  [123]Canary\" crash: retained", "Digest [redacted] crash: retained");
         Expect("Authorization: Bearer \"\n  [123]Canary\" crash: retained", "[redacted-credential] crash: retained");
 
+        double MeasurePaddedAuth(int count)
+        {
+            string input = string.Concat(Enumerable.Repeat("Negotiate authorization== ", count));
+            string expected = string.Concat(Enumerable.Repeat("Negotiate [redacted] ", count));
+            double best = double.MaxValue;
+            for (int i = 0; i < 3; i++)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                string output = SquadReportClient.ScrubCredentials(input);
+                timer.Stop();
+                if (output != expected) return double.PositiveInfinity;
+                best = Math.Min(best, timer.Elapsed.TotalMilliseconds);
+            }
+            return best;
+        }
+        double small = MeasurePaddedAuth(1000);
+        double large = MeasurePaddedAuth(4000);
+        check(double.IsFinite(small) && large < 50 && large <= small * 7 + 2,
+            $"padded authorization tokens redact exactly and scale linearly (1000 in {small:F2} ms, 4000 in {large:F2} ms)");
+
         const string url = "https://example.org/cb?";
         const string omitted = url + "[query omitted]";
         const string redacted = "<url-redacted>";
         const string next = "https://example.org/next?";
+        Expect(url + "x=1,[1,2]", redacted + ",[1,2]", omitted + ",[1,2]");
+        Expect(url + "x=1,{\"ok\":true}", redacted + ",{\"ok\":true}", omitted + ",{\"ok\":true}");
         Expect(url + "ids=first,[A],[B],[ \"Canary", redacted, omitted);
         Expect(url + "ids=first,[A],[B],[\"one\", \"Canary Two", redacted, omitted);
         Expect(url + "filter={ \"name\":\"Canary", redacted, omitted);
@@ -1263,6 +1291,17 @@ internal static class Milestone1CoreTests
         Expect(url + "ids=[ " + next + "x=1", redacted + " " + redacted, omitted + " " + next + "[query omitted]");
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
+            Expect($"Bearer {q}\n  [123]{{{q}k{q}:1}}SampleVal{q}", "Bearer [redacted]");
+            Expect($"Negotiate {q}\r\n  [{{{q}k{q}:[{q}private{q}]}}] [123]SampleVal{q} crash: retained",
+                "Negotiate [redacted] crash: retained");
+            Expect(url + $"ids=first,[ {q}SampleVal", redacted, omitted);
+            Expect(url + $"filter=first,{{ {q}k{q}: {q}SampleVal", redacted, omitted);
+            Expect(url + $"ids=[ {q}SampleVal crash: retained " + next + $"ids=[{q}two{q}]",
+                redacted + " crash: retained " + redacted, omitted + " crash: retained " + next + "[query omitted]");
+            Expect(url + $"ids=first,[{q}SampleVal http://b/?ids=[{q}two{q}]",
+                redacted + " " + redacted, omitted + " http://b/?[query omitted]");
+            Expect(url + $"name={q}SampleVal error: boom " + next + $"name={q}two{q}",
+                redacted + " error: boom " + redacted, omitted + " error: boom " + next + "[query omitted]");
             Expect(url + $"filter={{\"id\":1, {q}name{q}: {q}Canary", redacted, omitted);
             Expect(url + $"ids=first,[A],[B],[\"one\", {q}CanaryC crash: retained " + next + "x=1",
                 redacted + " crash: retained " + redacted, omitted + " crash: retained " + next + "[query omitted]");
@@ -1270,6 +1309,9 @@ internal static class Milestone1CoreTests
                 redacted + " " + redacted, omitted + " " + next + "[query omitted]");
         }
         Expect(url + "ids=[\"Canary crash: still private\"] error: boom", redacted + " error: boom", omitted + " error: boom");
+        Expect(url + "name=\"Canary crash: still private\" error: boom", redacted + " error: boom", omitted + " error: boom");
+        Expect(url + "ids=[\"SampleVal crash: retained " + next + "ids=[\",two\"]",
+            redacted + " crash: retained " + redacted, omitted + " crash: retained " + next + "[query omitted]");
     }
 
     internal static void TestDiscordReportFormatter(Action<bool, string> check)

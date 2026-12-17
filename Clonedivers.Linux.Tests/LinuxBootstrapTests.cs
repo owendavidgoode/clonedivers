@@ -23,15 +23,33 @@ internal static class LinuxBootstrapTests
             check(output is "Negotiate [redacted]\ncrash: retained" or "Digest [redacted]\ncrash: retained" or
                 "[sensitive line omitted]\ncrash: retained", $"Linux support removes whole credential {credential.Replace("\r", "").Replace("\n", "\\n")}");
         }
+        check(LinuxSupport.Redact("Negotiate password= abc:SampleVal") == "[sensitive line omitted]" &&
+              LinuxSupport.Redact("Negotiate AAPIKEY= status=401") == "Negotiate [redacted] status=401",
+              "Linux support distinguishes spaced secret values from fields after padded tokens");
+        check(LinuxSupport.Redact(string.Concat(Enumerable.Repeat("Negotiate authorization== ", 4000))) ==
+              string.Concat(Enumerable.Repeat("Negotiate [redacted] ", 4000)),
+              "Linux support redacts each padded authorization token independently");
         const string callback = "https://example.org/cb?";
         const string nextUrl = "https://example.org/next?";
         const string omitted = callback + "[query omitted]";
+        check(LinuxSupport.Redact(callback + "x=1,[1,2]") == omitted + ",[1,2]",
+              "Linux support preserves closed adjacent JSON after a scalar query");
         check(LinuxSupport.Redact(callback + "ids=first,[A],[B],[ \"Canary") == omitted &&
               LinuxSupport.Redact(callback + "filter={ \"name\":\"Canary Two") == omitted &&
               LinuxSupport.Redact(callback + "filter={\"id\":1, error: boom") == omitted + ", error: boom",
               "Linux support keeps diagnostics outside incomplete query containers");
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
+            check(LinuxSupport.Redact($"Bearer {q}\n  [123]{{{q}k{q}:1}}SampleVal{q}\ncrash: retained") ==
+                      "[sensitive line omitted]\ncrash: retained" &&
+                  LinuxSupport.Redact($"Negotiate {q}\r\n  [{{{q}k{q}:[{q}private{q}]}}] [123]SampleVal{q}") ==
+                      "Negotiate [redacted]",
+                  $"Linux support consumes consecutive folded containers in {q} credentials");
+            check(LinuxSupport.Redact(callback + $"ids=first,[ {q}SampleVal") == omitted &&
+                  LinuxSupport.Redact(callback + $"filter=first,{{ {q}k{q}: {q}SampleVal") == omitted &&
+                  LinuxSupport.Redact(callback + $"ids=[ {q}SampleVal crash: retained " + nextUrl + $"ids=[{q}two{q}]") ==
+                      omitted + " crash: retained " + nextUrl + "[query omitted]",
+                  $"Linux support separates incomplete {q} query lists from the next quoted URL");
             check(LinuxSupport.Redact(callback + $"filter={{\"id\":1, {q}name{q}:{q}Canary") == omitted &&
                   LinuxSupport.Redact(callback + $"ids=first,[A],[B],[\"one\", {q}CanaryC crash: retained " + nextUrl + "x=1") ==
                       omitted + " crash: retained " + nextUrl + "[query omitted]",
