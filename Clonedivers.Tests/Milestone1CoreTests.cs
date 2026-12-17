@@ -1558,8 +1558,14 @@ internal static class Milestone1CoreTests
             "Redirect https://example.org/cb?filter={\"id\":1}&code=CanaryKeepPathJson and https://example.org/cb?ids=[1],[2]&code=CanaryKeepPathMulti and https://example.org/cb?ids=first,[1],last&code=CanaryKeepPathMixed and {https://example.org/cb?code=CanaryWrappedBrace}");
         var externalSemiJsonDiag = SquadReportClient.ScrubSensitiveText(
             "https://example.org/cb?code=CanarySemiExt,{\"error\":500}; crash: retained", 240);
+        var externalColonJsonDiag = SquadReportClient.ScrubSensitiveText(
+            "https://example.org/cb?code=CanaryColonExt,{\"error\":500}: crash: retained", 240);
         var externalSemiJsonCred = SquadReportClient.ScrubCredentials(
-            "https://example.org/cb?code=CanarySemiExtCred,{\"error\":500}; crash: retained");
+            "https://example.org/cb?code=CanarySemiExtCred,{\"error\":500}; crash: retained and https://example.org/cb?code=CanaryColonExtCred,{\"error\":500}: crash: retained");
+        var trailingMultiContainerEofSens = SquadReportClient.ScrubSensitiveText(
+            "https://example.org/cb?ids=first,[CanaryEofA],[CanaryEofB]", 240);
+        var trailingMultiContainerEofCred = SquadReportClient.ScrubCredentials(
+            "https://example.org/cb?ids=first,[CanaryEofCredA],[CanaryEofCredB]");
         var nbspSecrets = SquadReportClient.ScrubSensitiveText(
             "token=\u00A0CanaryNbsp1 token\u00A0=\u00A0CanaryNbsp2 \"token\":\u00A0\"CanaryNbsp3\" \"token\":\u00A0CanaryNbsp4 Authorization:\u00A0Bearer\u00A0CanaryNbsp5 Bearer\u00A0CanaryNbsp6", 600);
         var nbspCredentials = SquadReportClient.ScrubCredentials(
@@ -1597,7 +1603,9 @@ internal static class Milestone1CoreTests
         var colonValSiblingCred = SquadReportClient.ScrubCredentials(
             "msg=\"token=\" listen= \":443\" and msg=\"token=CanarySib6\" listen=\":443\"");
         var foldedBase64SpacedElem = SquadReportClient.ScrubSensitiveText(
-            "{\"token\": [\"\n  YWJjZA=\", \" CanaryFoldedGap\"]}", 200);
+            "{\"token\": [\"\n  YWJjZA=\", \" CanaryFoldedGap\"]}\n{\"token\": [\"\n  YWI=\", \" Y2Q=\"]}", 300);
+        var foldedBase64PaddedCred = SquadReportClient.ScrubCredentials(
+            "{\"token\": [\"\n  YWI=\", \" Y2Q=\"]}");
         var crossLineFoldedQuoteReset = SquadReportClient.ScrubCredentials(
             "label=\"broken token=\n  abc msg=\"token=\" password=\"CanaryCrossRaw\"\n" +
             "label=\\\"broken token=\n  abc msg=\\\"token=\\\" password=\\\"CanaryCrossBs\\\"\n" +
@@ -1662,7 +1670,10 @@ internal static class Milestone1CoreTests
               !inlineJsonUrlKeepPath.Contains("Canary") &&
               inlineJsonUrlKeepPath == "Redirect https://example.org/cb?[query omitted] and https://example.org/cb?[query omitted] and https://example.org/cb?[query omitted] and {https://example.org/cb?[query omitted]}" &&
               externalSemiJsonDiag == "<url-redacted>,{\"error\":500}; crash: retained" &&
-              externalSemiJsonCred == "https://example.org/cb?[query omitted],{\"error\":500}; crash: retained" &&
+              externalColonJsonDiag == "<url-redacted>,{\"error\":500}: crash: retained" &&
+              externalSemiJsonCred == "https://example.org/cb?[query omitted],{\"error\":500}; crash: retained and https://example.org/cb?[query omitted],{\"error\":500}: crash: retained" &&
+              trailingMultiContainerEofSens == "<url-redacted>" &&
+              trailingMultiContainerEofCred == "https://example.org/cb?[query omitted]" &&
               !nbspSecrets.Contains("Canary") &&
               !nbspCredentials.Contains("Canary") &&
               !embeddedQuoteSecrets.Contains("Canary") &&
@@ -1690,6 +1701,10 @@ internal static class Milestone1CoreTests
               filledTokenColonValSibling == "msg=\"[redacted-credential]\" listen= \":443\"" &&
               colonValSiblingCred == "msg=\"token=\" listen= \":443\" and msg=\"[redacted-credential]\" listen=\":443\"" &&
               !foldedBase64SpacedElem.Contains("Canary") &&
+              !foldedBase64SpacedElem.Contains("YWI=") &&
+              !foldedBase64SpacedElem.Contains("Y2Q=") &&
+              !foldedBase64PaddedCred.Contains("YWI=") &&
+              !foldedBase64PaddedCred.Contains("Y2Q=") &&
               !crossLineFoldedQuoteReset.Contains("Canary") &&
               !embeddedQuoteCreds.Contains("Canary") &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&

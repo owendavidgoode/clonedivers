@@ -1018,7 +1018,7 @@ public sealed class SquadReportClient
                 break;
             int content = nl;
             while (content < limit && IsHorizontalWhitespace(text[content])) content++;
-            if (content >= limit || IsDiagnosticFrameLine(text, content) || StartsSectionBanner(text, content) || StartsNextAssignment(text, content))
+            if (content >= limit || IsDiagnosticFrameLine(text, content) || StartsSectionBanner(text, content) || StartsNextAssignment(text, content, atFoldedLineStart: true))
                 break;
             lineEnd = ClampToLineEnd(text, content, limit);
         }
@@ -1188,6 +1188,7 @@ public sealed class SquadReportClient
 
     static int ScanPastUrlToken(string text, int urlStart, int schemeLen, bool stopAtSingleQuote, ref Dictionary<int, int>?[]? bracketMemos)
     {
+        const string OmittedQueryMarker = "[query omitted]";
         int minEnd = urlStart + schemeLen;
         int end = minEnd;
         bool inAuthority = true;
@@ -1274,10 +1275,10 @@ public sealed class SquadReportClient
                 if (openParens > 0) openParens--;
                 else excessClosingParens++;
             }
-            else if (c == '[' && inQuery && openBrackets + openBraces == 0 && end + "[query omitted]".Length <= text.Length &&
-                     text.AsSpan(end, "[query omitted]".Length).Equals("[query omitted]", StringComparison.Ordinal))
+            else if (c == '[' && inQuery && openBrackets + openBraces == 0 &&
+                     text.AsSpan(end).StartsWith(OmittedQueryMarker, StringComparison.Ordinal))
             {
-                end += "[query omitted]".Length;
+                end += OmittedQueryMarker.Length;
                 continue;
             }
             else if (c is '[' or '{' && inQuery && openBrackets + openBraces == 0 && end > minEnd && text[end - 1] is ',' or ';')
@@ -1394,7 +1395,7 @@ public sealed class SquadReportClient
         return true;
     }
 
-    static bool TryReadUnquotedAssignmentSeparator(string text, int pos, out int sepPos)
+    static bool TryReadUnquotedAssignmentSeparator(string text, int pos, out int sepPos, bool atFoldedLineStart = false)
     {
         sepPos = pos;
         int idStart = pos;
@@ -1425,17 +1426,20 @@ public sealed class SquadReportClient
                     int vqEnd = ScanPastQuotedLiteral(text, valStart, vqLen, out bool vqClosed);
                     if (!vqClosed || (vqEnd < text.Length && !IsHorizontalWhitespace(text[vqEnd]) && !IsImmediateClosingBoundary(text, vqEnd, allowClosingRawQuote: vqLen > 1, allowClosingBsQuote: vqLen == 6) && text[vqEnd] != '.'))
                         return false;
-                    if (valStart == pos + 1 && IsInterQuoteDelimiterGap(text, valStart + vqLen, vqEnd - vqLen))
+                    if (IsInterQuoteDelimiterGap(text, valStart + vqLen, vqEnd - vqLen))
                     {
-                        int secondEnd = ScanPastQuotedLiteral(text, vqEnd - vqLen, vqLen, out bool secondClosed);
-                        int beforeSecondClose = secondEnd - vqLen - 1;
-                        while (beforeSecondClose >= vqEnd && IsHorizontalWhitespace(text[beforeSecondClose]))
-                            beforeSecondClose--;
-                        if (secondClosed &&
-                            (beforeSecondClose < vqEnd || text[beforeSecondClose] is not ('=' or ':')) &&
-                            (secondEnd >= text.Length || IsHorizontalWhitespace(text[secondEnd]) || IsImmediateClosingBoundary(text, secondEnd, allowClosingRawQuote: vqLen > 1, allowClosingBsQuote: vqLen == 6) || text[secondEnd] == '.'))
-                        {
+                        if (atFoldedLineStart)
                             return false;
+                        if (valStart == pos + 1)
+                        {
+                            int secondEnd = ScanPastQuotedLiteral(text, vqEnd - vqLen, vqLen, out bool secondClosed);
+                            if (secondClosed &&
+                                (secondEnd >= text.Length || IsHorizontalWhitespace(text[secondEnd]) || IsImmediateClosingBoundary(text, secondEnd, allowClosingRawQuote: vqLen > 1, allowClosingBsQuote: vqLen == 6) || text[secondEnd] == '.'))
+                            {
+                                _ = ScanPastQuotedLiteral(text, secondEnd - vqLen, vqLen, out bool thirdClosed);
+                                if (!thirdClosed)
+                                    return false;
+                            }
                         }
                     }
                 }
@@ -1493,12 +1497,12 @@ public sealed class SquadReportClient
 
     static bool IsUrlTerminalAfterPunctuation(string text, int pos, int urlStart, int openParens, bool stopAtSingleQuote)
     {
-        while (pos < text.Length && text[pos] is ',' or ';' or '.')
+        while (pos < text.Length && text[pos] is ',' or ';' or '.' or ':' or '!' or '?')
             pos++;
         if (pos < text.Length && text[pos] == ')' && openParens == 0 && urlStart > 0 && text[urlStart - 1] == '(')
         {
             pos++;
-            while (pos < text.Length && text[pos] is ',' or ';' or '.')
+            while (pos < text.Length && text[pos] is ',' or ';' or '.' or ':' or '!' or '?')
                 pos++;
         }
         return pos >= text.Length || IsUrlTokenStopAt(text, pos, stopAtSingleQuote);
@@ -1515,11 +1519,19 @@ public sealed class SquadReportClient
             return true;
         }
         int probe = firstCloseEnd;
+        bool chainedComma = false;
         while (probe + 1 < text.Length && text[probe] is ',' or ';' && text[probe + 1] is '[' or '{')
         {
             if (!TryGetClosedUrlContainerEnd(text, probe + 1, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos, out int nextCloseEnd))
                 return false;
+            if (text[probe] == ',')
+                chainedComma = true;
             probe = nextCloseEnd;
+        }
+        if (chainedComma && text[end - 1] == ',')
+        {
+            listEnd = probe;
+            return true;
         }
         if (IsUrlTerminalAfterPunctuation(text, probe, urlStart, openParens, stopAtSingleQuote) ||
             (text[probe] is ',' or ';' && StartsUrlAdjacentAssignment(text, probe + 1, inQuery: true, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos)))
@@ -1673,12 +1685,12 @@ public sealed class SquadReportClient
         return !canConsumeInQuery;
     }
 
-    static bool StartsNextAssignment(string text, int pos)
+    static bool StartsNextAssignment(string text, int pos, bool atFoldedLineStart = false)
     {
         while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
         if (pos >= text.Length) return false;
         return TryMatchQuotedKeyAssignment(text, pos, out _) ||
-               TryReadUnquotedAssignmentSeparator(text, pos, out _);
+               TryReadUnquotedAssignmentSeparator(text, pos, out _, atFoldedLineStart);
     }
 
     static bool IsHorizontalWhitespace(char c) => c is not ('\r' or '\n') && char.IsWhiteSpace(c);
@@ -1725,7 +1737,7 @@ public sealed class SquadReportClient
             if (content >= text.Length || IsDiagnosticFrameLine(text, content) || StartsSectionBanner(text, content)) break;
             bool blocked = allowEqualsAssignment
                 ? StartsColonAssignment(text, content)
-                : StartsNextAssignment(text, content);
+                : StartsNextAssignment(text, content, atFoldedLineStart: true);
             if (!blocked)
                 pos = content;
             break;
@@ -1762,7 +1774,7 @@ public sealed class SquadReportClient
                text[raw] is not (',' or ';' or '}' or ']') &&
                !IsDiagnosticFrameLine(text, raw) &&
                !StartsSectionBanner(text, raw) &&
-               !StartsNextAssignment(text, raw);
+               !StartsNextAssignment(text, raw, atFoldedLineStart: true);
     }
 
     static bool TryAdvancePlainBackslashes(string text, ref int pos, bool breakOnRawQuote, bool breakOnBsQuote, bool breakOnU0022Quote)
