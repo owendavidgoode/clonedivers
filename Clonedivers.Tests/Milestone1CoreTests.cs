@@ -2254,6 +2254,16 @@ internal static class Milestone1CoreTests
             (@"C:\Users\Jane [1] doe: Access denied", @"C:\Users\<user>: Access denied"),
             ("at /home/Jane [1] doe failed", "at /home/<user> failed"),
             ("/home/Alice [1] HTTP/1.1", "/home/<user> [1] HTTP/1.1"),
+            ("/home/Alice [1] HTTP/2 200 OK", "/home/<user> [1] HTTP/2 200 OK"),
+            ("/home/Alice [1] HTTP/3", "/home/<user> [1] HTTP/3"),
+            ("/home/Alice [1] HTTP/1.0", "/home/<user> [1] HTTP/1.0"),
+            ("/home/Alice [1] HTTPS/2, retry", "/home/<user> [1] HTTPS/2, retry"),
+            ("/home/Alice [1] SSL/3.0", "/home/<user> [1] SSL/3.0"),
+            ("/home/Alice [1] QUIC/1", "/home/<user> [1] QUIC/1"),
+            ("/home/Alice [1] GRPC/2", "/home/<user> [1] GRPC/2"),
+            ("/home/Alice [1] SIP/2.0", "/home/<user> [1] SIP/2.0"),
+            ("/home/Alice [1] RTSP/1.0", "/home/<user> [1] RTSP/1.0"),
+            ("/home/Alice [1] X-TEST2/12.0;", "/home/<user> [1] X-TEST2/12.0;"),
             ("/home/Alice [1] TLS/1.3", "/home/<user> [1] TLS/1.3"),
             (@"C:\Users\Alice [1] HTTP/1.1", @"C:\Users\<user> [1] HTTP/1.1"),
             (@"C:\Users\Alice [1] 12/17/2026", @"C:\Users\<user> [1] 12/17/2026"),
@@ -2272,6 +2282,13 @@ internal static class Milestone1CoreTests
             (@"\\host\c$\Users\Jane Doe/logs", @"\\host\c$\Users\<user>/logs"),
             ("C:/Users/Jane [1] User99/logs", "C:/Users/<user>/logs"),
             ("/home/Jane [1] Doe2/logs", "/home/<user>/logs"),
+            ("/home/Jane Doe/1.2.3/log", "/home/<user>/1.2.3/log"),
+            ("/home/Jane [1] Doe/1.2.3/log", "/home/<user>/1.2.3/log"),
+            ("/home/Jane [1] DOE/1.2.3/log", "/home/<user>/1.2.3/log"),
+            ("/home/Jane DOE/1.2", "/home/<user>/1.2"),
+            (@"\\host\c$\Users\Jane [QA Team] Doe/logs", @"\\host\c$\Users\<user>/logs"),
+            (@"C:\Users\Jane [QA Team] Doe/logs", @"C:\Users\<user>/logs"),
+            (@"C:\Users\Jane {QA} Doe/logs", @"C:\Users\<user>/logs"),
             ("/home/Jane [1] user2/files", "/home/<user>/files"),
             ("/home/Jane [12345678901234] Doe", "/home/<user>"),
             ("/home/Alice [123456789012345] Doe", "/home/<user> [123456789012345] Doe"),
@@ -2332,6 +2349,11 @@ internal static class Milestone1CoreTests
             repeated = "/home/Jane Doe/session[1][2]/log", protocol = "/home/Alice [1] HTTP/1.1",
             prose = "info [1] copy.log", absolute = "/tmp/captures/file [1] copy.log",
             captures = "/tmp/My Captures/file [1] copy.log",
+            surname = @"/tmp/O'Brien Captures/file [1] copy.log",
+            team = @"/tmp/Users' Data/file [1] copy.log",
+            comma = @"C:\Program Files (x86)\App, Inc\file [1] copy.log",
+            symbols = @"/tmp/Doe, Jane + @~_-/O'Brien,log [1] copy.log",
+            closed = @"'/tmp/run.log' info [1] copy.log",
             program = @"C:\Program Files\App\file [1] copy.log",
             saved = @"C:\Users\Alice\Saved Games\file [1] copy.log",
             share = @"\\server\Shared Data\My Captures\file [1] copy.log",
@@ -2357,6 +2379,11 @@ internal static class Milestone1CoreTests
                 leaf.RootElement.GetProperty("prose").GetString() == "info null copy.log" &&
                 leaf.RootElement.GetProperty("absolute").GetString() == "/tmp/captures/file [1] copy.log" &&
                 leaf.RootElement.GetProperty("captures").GetString() == "/tmp/My Captures/file [1] copy.log" &&
+                leaf.RootElement.GetProperty("surname").GetString() == @"/tmp/O'Brien Captures/file [1] copy.log" &&
+                leaf.RootElement.GetProperty("team").GetString() == @"/tmp/Users' Data/file [1] copy.log" &&
+                leaf.RootElement.GetProperty("comma").GetString() == @"C:\Program Files (x86)\App, Inc\file [1] copy.log" &&
+                leaf.RootElement.GetProperty("symbols").GetString() == @"/tmp/Doe, Jane + @~_-/O'Brien,log [1] copy.log" &&
+                leaf.RootElement.GetProperty("closed").GetString() == @"'/tmp/run.log' info null copy.log" &&
                 leaf.RootElement.GetProperty("program").GetString() == @"C:\Program Files\App\file [1] copy.log" &&
                 leaf.RootElement.GetProperty("saved").GetString() == @"C:\Users\<user>\Saved Games\file [1] copy.log" &&
                 leaf.RootElement.GetProperty("share").GetString() == @"\\server\Shared Data\My Captures\file [1] copy.log" &&

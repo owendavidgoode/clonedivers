@@ -2891,7 +2891,17 @@ public sealed class SquadReportClient
         {
             char c = text[cursor++];
             if (c == ' ') wordStart = cursor;
-            else if (char.IsWhiteSpace(c) || c is '"' or '\'' or '=' or '|' or ',' or ';')
+            else if (c is '"' or '\'' or ',')
+            {
+                // Punctuation inside a rooted component (O'Brien, Users' Data,
+                // App, Inc) can precede the separator that confirms the directory.
+                bool rooted = RootSeparator(text.AsSpan(tokenStart, cursor - tokenStart)) != '\0';
+                bool closesQuote = c != ',' && tokenStart > 0 && text[tokenStart - 1] == c &&
+                    !char.IsLetterOrDigit(text[cursor]);
+                if (!rooted || closesQuote || cursor == before)
+                    tokenStart = wordStart = cursor;
+            }
+            else if (char.IsWhiteSpace(c) || c is '=' or '|' or ';')
                 tokenStart = wordStart = cursor;
             else if (c == ':') tokenStart = wordStart;
             else if (c is '/' or '\\' && wordStart > tokenStart)
@@ -3322,20 +3332,26 @@ public sealed class SquadReportClient
         if (text[end] == ':')
             return (end + 1 < text.Length && text[end + 1] is '/' or '\\') ||
                 ProfileDiagnosticLabels.Contains(text[word..end]);
-        if (text[end] is not ('/' or '\\')) return false;
-        // Require a matching separator to join an ambiguous bracketed label.
-        // Ordinary Windows profiles also occur with forward-slash children.
-        if (labelSeparator.HasValue && text[end] != labelSeparator) return true;
+        // Only a JSON index could instead be a separate diagnostic array.
+        // Ordinary directory names allow mixed separators and versioned children.
+        if (!labelSeparator.HasValue || text[end] is not ('/' or '\\')) return false;
+        if (text[end] != labelSeparator) return true;
         if (text[end] != '/' || end + 1 >= text.Length || !char.IsAsciiDigit(text[end + 1])) return false;
 
-        // Dates and protocol versions are separate tokens (12/17, TLS/1.3).
-        if (!text.AsSpan(word, end - word).ContainsAnyExceptInRange('0', '9')) return true;
-        int dot = end + 2;
-        while (dot < text.Length && char.IsAsciiDigit(text[dot])) dot++;
-        return char.IsAsciiLetter(text[word]) && dot + 1 < text.Length && text[dot] == '.' && char.IsAsciiDigit(text[dot + 1]);
+        var token = text.AsSpan(word, end - word);
+        if (!token.ContainsAnyExceptInRange('0', '9')) return true; // 12/17/2026
+        if (token.Length is < 2 or > 12 || !char.IsAsciiLetterUpper(token[0])) return false;
+        foreach (char c in token)
+            if (!char.IsAsciiLetterUpper(c) && !char.IsAsciiDigit(c) && c != '-') return false;
+
+        // HTTP/2 and TLS/1.3 end at a token boundary. DOE/1.2.3/log is a path.
+        int after = end + 2;
+        while (after < text.Length && (char.IsAsciiDigit(text[after]) || text[after] == '.')) after++;
+        return after == text.Length || char.IsWhiteSpace(text[after]) ||
+            (char.IsPunctuation(text[after]) && text[after] is not ('/' or '\\'));
     }
 
-    enum ProfileLabel { Name, NeedsChild, Separate }
+    enum ProfileLabel { None, Name, Index, NeedsChild, Separate }
 
     static bool IsShortIndex(ReadOnlySpan<char> index) =>
         index.Length is > 0 and <= MaxShortNumberDigits && !index.ContainsAnyExceptInRange('0', '9');
@@ -3365,7 +3381,7 @@ public sealed class SquadReportClient
         if (!char.IsLetterOrDigit(text[next - 1]) || StartsSeparateProfileToken(text, word, next, separator) ||
             name.Equals("failed", StringComparison.OrdinalIgnoreCase))
             return ProfileLabel.Separate;
-        return ProfileLabel.Name;
+        return ProfileLabel.Index;
     }
 
     static int ProfileEnd(string text, int root, int start)
@@ -3377,20 +3393,20 @@ public sealed class SquadReportClient
         while (root > 0 && IsHorizontalWhitespace(text[root - 1])) root--;
         bool quoted = root > 0 && text[root - 1] is '"' or '\'';
         int terminalEnd = -1;
-        char? labelSeparator = null;
+        var label = ProfileLabel.None;
         while (end < text.Length && text[end] == ' ')
         {
             int word = end + 1;
             while (word < text.Length && text[word] == ' ') word++;
             if (word < text.Length && text[word] is '[' or '{' && TryPathLabelEnd(text, word, out int labelEnd))
             {
-                labelSeparator = text[start - 1];
-                var label = ClassifyProfileLabel(text, word, labelEnd, labelSeparator.Value);
+                label = ClassifyProfileLabel(text, word, labelEnd, text[start - 1]);
                 if (label == ProfileLabel.Separate) return terminalEnd >= 0 ? terminalEnd : end;
                 if (label == ProfileLabel.NeedsChild && terminalEnd < 0) terminalEnd = end;
             }
             int next = ProfileWordEnd(text, word, lookingForChild: terminalEnd >= 0);
             if (next == word) break;
+            char? labelSeparator = label is ProfileLabel.Index or ProfileLabel.NeedsChild ? text[start - 1] : null;
             if (StartsSeparateProfileToken(text, word, next, labelSeparator)) return terminalEnd >= 0 ? terminalEnd : end;
             // An unknown word before a colon may be part of the profile.
             if (next < text.Length && text[next] == ':') return terminalEnd >= 0 ? terminalEnd : next;
@@ -3402,7 +3418,7 @@ public sealed class SquadReportClient
         // spaces in standalone paths and field values, but retain inline prose.
         if (end < text.Length && text[end] is '/' or '\\') return end;
         if (terminalEnd >= 0) return terminalEnd;
-        return labelSeparator.HasValue || root == 0 || text[root - 1] is '\r' or '\n' or '"' or '\'' or '=' or ':' or '(' or '[' or '{' or ',' or ';' or '|'
+        return label != ProfileLabel.None || root == 0 || text[root - 1] is '\r' or '\n' or '"' or '\'' or '=' or ':' or '(' or '[' or '{' or ',' or ';' or '|'
             ? end : firstEnd;
     }
 
