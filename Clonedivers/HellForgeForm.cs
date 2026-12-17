@@ -1205,10 +1205,7 @@ public sealed class HellForgeForm : Form
         lastStatus = await Client().EndSessionAndReadAsync(displayedRun, WorkToken);
         message.Text = "Your session ended and HellForge cleanup is complete.";
     });
-    async Task SyncAccountAsync() => await OperationAsync(async () => {
-        var client = Client();
-        await SyncAccountCoreAsync(client);
-    });
+    Task SyncAccountAsync() => OperationAsync(() => SyncAccountCoreAsync(Client()));
     async Task SyncAccountCoreAsync(HellForgeClient client, bool skipImported = false, bool allowCapture = true)
     {
         syncRequested = false;

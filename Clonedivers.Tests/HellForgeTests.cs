@@ -1729,6 +1729,41 @@ static class HellForgeTests
         legacy.Remove("account");
         legacy.Remove("capturedUtc");
         File.WriteAllText(path, legacy.ToJsonString());
+        if (!restored)
+        {
+            var prefs = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
+            var hosts = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_TEST_HOSTS");
+            var testHosts = Path.Combine(root, "fixture-hosts");
+            var policy = Path.Combine(profile, "account-import.json");
+            const string autoApply = """{"autoApply":true}""";
+            File.WriteAllText(policy, autoApply);
+            void Block() => File.WriteAllText(testHosts, "127.0.0.1 fixture # HellForge-CaptureProxy");
+            bool Untouched() => File.ReadAllText(path) == legacy.ToJsonString() && !File.Exists(path + ".v1.bak") &&
+                File.ReadAllText(policy) == autoApply;
+            try
+            {
+                Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", Path.Combine(root, "fixture-prefs.json"));
+                Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_TEST_HOSTS", testHosts);
+                Block();
+                check(await reject(() => account.PrepareForCaptureAsync(default)) && Untouched(),
+                    "pending capture cleanup blocks preparation before legacy binding and policy writes");
+                check(await reject(() => account.BindLegacyReceiptAsync()) && Untouched(),
+                    "legacy binding alone respects pending capture cleanup");
+                File.WriteAllText(testHosts, "");
+                var racing = new HellForgeAccount(root, (_, _) =>
+                {
+                    Block();
+                    return Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}""");
+                });
+                check(await reject(() => racing.PrepareForCaptureAsync(default)) && Untouched(),
+                    "capture starting during seal verification blocks both receipt and auto-apply writes");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", prefs);
+                Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_TEST_HOSTS", hosts);
+            }
+        }
         async Task Resync()
         {
             await account.PrepareForCaptureAsync(default);

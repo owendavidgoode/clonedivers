@@ -223,6 +223,7 @@ static class ForgeClarityTests
             Task.Run(() => ReviewHandoffTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => SetupHandoffTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => DirectSyncTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => ClassicSetupRetryTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => RetryAfterPromotionDoesNotRecapture(area, check)).GetAwaiter().GetResult();
         }
         finally
@@ -462,6 +463,36 @@ static class ForgeClarityTests
         }
     }
 
+    static async Task ClassicSetupRetryTests(string area, Action<bool, string> check)
+    {
+        HellForgeForm.CaptureBlockCheck = () => null;
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        foreach (var problem in new[] { "missing", "corrupt" })
+        {
+            var root = CreateForgeRoot(Path.Combine(area, "classic-retry-" + problem));
+            SeedWarbondFixture(root, createReceipt: false);
+            var commands = new FakeCommands(root);
+            int imports = 0, managers = 0;
+            HellForgeForm.CreateCommands = _ => commands;
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) =>
+                Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
+            HellForgeForm.ImportAccountAction = (_, _) => { imports++; throw new IOException("Fixture profile busy"); };
+            HellForgeForm.OpenManager = _ => managers++;
+            using var wizard = new HellForgeSetupForm(root, preferences: new HellForgePreferences { InstallRoot = root });
+            SynchronizationContext.SetSynchronizationContext(null);
+            var next = (Control)typeof(HellForgeSetupForm).GetField("next", Members)!.GetValue(wizard)!;
+            var detail = (Label)typeof(HellForgeSetupForm).GetField("detail", Members)!.GetValue(wizard)!;
+            await wizard.PollAsync();
+            check(imports == 1 && next.Text == "RETRY IMPORT", "Classic Setup offers import retry before " + problem + " capture");
+            var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
+            if (problem == "missing") File.Delete(seal);
+            else File.WriteAllText(seal, "{");
+            await wizard.ContinueAsync();
+            check(imports == 1 && managers == 0 && next.Text == "OPEN HELLFORGE TO SYNC" &&
+                detail.Text.Contains("No verified capture"), "Classic import retry stops on a " + problem + " seal without starting capture");
+        }
+    }
+
     static async Task DirectSyncTests(string area, Action<bool, string> check)
     {
         var root = CreateForgeRoot(Path.Combine(area, "sync-only"));
@@ -615,6 +646,19 @@ static class ForgeClarityTests
                     " applies the loadout and exits without extra setup clicks: " + result.Detail);
             }
 
+            File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+            calls.Clear(); visibility.Clear();
+            Put("lastAccount", null);
+            Put("lastStatus", status);
+            HellForgeForm.CaptureBlockCheck = () => "Account sync cleanup is pending.";
+            await host.EnterSetupAsync();
+            check(host.GetSetupState() is { Step: 3, PrimaryActionLabel: "CLEAN UP SYNC" } && calls.Count == 0,
+                "full Setup waits for explicit cleanup consent");
+            await host.TriggerSetupPrimaryActionAsync();
+            check(calls.SequenceEqual(["cleanup"]) && visibility.SequenceEqual([true, false]) &&
+                host.GetSetupState() is { Step: 4, PackReady: true } && commands.PlayCalls == 0,
+                "cleanup of an already imported account finishes Step 4 without a poll, recapture or reimport");
+
             // A saved capture needs neither a new proxy nor an Import click.
             File.Delete(receiptPath);
             calls.Clear(); visibility.Clear();
@@ -641,7 +685,6 @@ static class ForgeClarityTests
 
             File.Delete(receiptPath);
             Directory.Delete(Path.Combine(root, "account-snapshot", "default"), true);
-            File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
             calls.Clear(); visibility.Clear();
             Put("lastAccount", new HellForgeAccountState(false, false, "Not synced"));
             Put("lastStatus", status with { Multiplayer = false });

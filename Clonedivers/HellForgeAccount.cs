@@ -199,6 +199,7 @@ public sealed class HellForgeAccount
         try { obj = JsonNode.Parse(File.ReadAllText(path)) as JsonObject; }
         catch (JsonException) { return false; }
         if (obj == null || obj["autoApply"]?.GetValueKind() != JsonValueKind.True) return false;
+        RequireCaptureIdle();
         obj["autoApply"] = false;
         var temporary = Checked(profile, "account-import.json.tmp", 64 * 1024);
         File.WriteAllText(temporary, obj.ToJsonString(HellForgePack.Json));
@@ -690,10 +691,16 @@ public sealed class HellForgeAccount
         await BindBeforeCaptureAsync(ct);
     }
 
+    static void RequireCaptureIdle()
+    {
+        if (CaptureBlock() is { } block) throw new InvalidOperationException(block);
+    }
+
     // Called with the exclusive account lease, before the only matching seal can be replaced.
     async Task BindBeforeCaptureAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        RequireCaptureIdle();
         if (ReadReceipt() is not { Account: null } receipt) return;
         var capture = await InspectAsync(ct);
         if (capture == null || capture.Key != receipt.Capture)
@@ -719,6 +726,8 @@ public sealed class HellForgeAccount
     }
     void BindLegacy(Receipt receipt, VerifiedCapture capture)
     {
+        // The independent seal preview may have overlapped a native capture.
+        RequireCaptureIdle();
         var backup = Checked(profile, ReceiptName + ".v1.bak", 64 * 1024);
         if (!File.Exists(backup)) File.Copy(Checked(profile, ReceiptName, 64 * 1024), backup);
         // Extend the receipt without changing its import-policy tag, so the retained1.8.7 fallback still reads it.

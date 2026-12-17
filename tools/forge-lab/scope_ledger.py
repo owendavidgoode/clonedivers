@@ -140,6 +140,7 @@ CLIENT.update({
     "Clonedivers.Linux/LinuxForgeTransport.cs": "R03 R08",
     "Clonedivers.ForgeBridge/PlayerCommands.cs": "R08 L01a R03",
     "Clonedivers.ForgeBridge/BridgeSession.cs": "R03 R08",
+    "Clonedivers.ForgeBridge/Program.cs": "R03 R08",
 })
 for project in ("Clonedivers", "Clonedivers.ForgeBridge", "Clonedivers.Linux"):
     CLIENT[f"{project}/{project}.csproj"] = "A07 L01a Q03"
@@ -449,6 +450,10 @@ CLIENT_EXTRA_TESTS = {
                                                  "Clonedivers.ForgeBridge.Tests/ImportTests.cs",
                                                  "Clonedivers.ForgeBridge.Tests/NativeControlTests.cs",
                                                  "Clonedivers.ForgeBridge.Tests/Program.cs"],
+    "Clonedivers.ForgeBridge/Program.cs": ["Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
+                                           "Clonedivers.ForgeBridge.Tests/ImportTests.cs",
+                                           "Clonedivers.ForgeBridge.Tests/NativeControlTests.cs",
+                                           "Clonedivers.ForgeBridge.Tests/Program.cs"],
     "Clonedivers.ForgeBridge/PlayerCommands.cs": ["Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
                                                   "Clonedivers.ForgeBridge.Tests/Program.cs"],
 }

@@ -247,6 +247,17 @@ internal static class PlayerReviewTests
             var shimResp = await playPlayer.RunAsync(["player-status"], CancellationToken.None);
             check(backendCalls == backendBeforeShim && shimResp.GetProperty("detail").GetString()!.Contains("Session starting"),
                 "#28 active sdk-shim-originals suppresses background ownership probes during the session startup window");
+            foreach (var command in new[] { "select-account", "account-import" })
+            {
+                // A previously idle preflight cannot authorize a mutation after the SDK swap.
+                var idle = await official.RunAsync(["status"], default);
+                var calls = official.Calls;
+                bool rejected = false;
+                try { await playPlayer.RunAsync([command], default, idle); }
+                catch (InvalidOperationException error) when (error.Message.Contains("session is starting")) { rejected = true; }
+                check(rejected && official.Calls == calls && backendCalls == backendBeforeShim,
+                    command + " rejects an idle CLI status during SDK shim activation before any account work");
+            }
             Directory.Delete(shimDir, true);
             var afterShim = await playPlayer.RunAsync(["player-status"], CancellationToken.None);
             check(backendCalls == backendBeforeShim && afterShim.GetProperty("account").GetProperty("Imported").GetBoolean(),

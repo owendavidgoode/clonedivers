@@ -2060,7 +2060,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
         if (setupStep == 3)
         {
-            await RunSetupStep3ActionAsync();
+            // Continue must never become a new capture if cleanup or a poll already found a receipt.
+            if (!syncOnly && !retryImport && captureBlock == null && lastAccount?.Imported == true)
+                await RequestSetupPollAsync();
+            else await RunSetupStep3ActionAsync();
             return;
         }
         await RunSetupStep4Async();
@@ -2169,25 +2172,41 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     {
         if (!inSetup || disposed || setupStep != 3 || setupInstallRoot is not { } root || setupBusy) return;
         WarbondOutcome? warbonds = null;
+        bool cleanupRequested = AccountSyncTracker.CleanupPending(captureBlock);
         setupBusy = true;
         setupDetail = null;
         Notify();
-        try
+        try { if (!await CompleteAccountStepAsync()) return; }
+        catch (Exception e) { setupDetail = e.Message; return; }
+        finally
+        {
+            (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
+            setupBusy = false;
+            syncPhase = null;
+            SetProgress(null, forSetup: true);
+        }
+        if (!disposed && captureBlock == null) await FinishSetupAccountAsync(warbonds);
+
+        async Task<bool> CompleteAccountStepAsync()
         {
             // The click retired the poll generation, but its verifier may still hold a read lease.
             if (setupAccountReview is { IsCompleted: false } pending) await pending;
             lifetime.Token.ThrowIfCancellationRequested();
             (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
-            if (captureBlock != null)
+            if (captureBlock != null || cleanupRequested)
             {
-                if (importOnly || captureBlockUnreadable || !AccountSyncTracker.CleanupPending(captureBlock)) return;
-                setupDetail = HellForgeAccountSync.Available(root)
-                    ? "Approve administrator access to restore networking." : AccountSyncTracker.ManagerCleanup;
-                Notify();
-                if (!await CleanupAccountAsync(root, lifetime.Token))
+                if (importOnly || captureBlockUnreadable) return false;
+                if (captureBlock != null)
                 {
-                    syncRequested = true;
-                    return;
+                    if (!AccountSyncTracker.CleanupPending(captureBlock)) return false;
+                    setupDetail = HellForgeAccountSync.Available(root)
+                        ? "Approve administrator access to restore networking." : AccountSyncTracker.ManagerCleanup;
+                    Notify();
+                    if (!await CleanupAccountAsync(root, lifetime.Token))
+                    {
+                        syncRequested = true;
+                        return false;
+                    }
                 }
                 setupDetail = "Networking restored. Sync again if you need a new capture.";
                 lastAccount = await CreateAccount(root).ReadAsync(lifetime.Token, forSync: true);
@@ -2195,9 +2214,13 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
                 importOnly = true;
             }
-            if (importOnly && (captureBlock != null || !setupGameReady || lastStatus is not { RecoveryProblem: null, Running: false } ||
-                IsGameProcessRunning() || HellForgeWarbonds.ManagerWindowOpen() ||
-                lastAccount is not { Captured: true, Imported: false })) return;
+            if (importOnly)
+            {
+                if (captureBlock != null || !setupGameReady || lastStatus is not { RecoveryProblem: null, Running: false } ||
+                    IsGameProcessRunning() || HellForgeWarbonds.ManagerWindowOpen()) return false;
+                if (lastAccount?.Imported == true) return !syncOnly;
+                if (lastAccount?.Captured != true) return false;
+            }
             syncRequested = false;
             var client = CreateClient(root);
             var ct = lifetime.Token;
@@ -2217,7 +2240,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                     HellForgeForm.OpenManager(root);
                     syncRequested = true;
                     setupDetail = HellForgeForm.SyncInstructions;
-                    return;
+                    return false;
                 }
                 syncPhase = AccountSyncPhase.OpenHellForge;
                 SetProgress(new("Account sync", "Checking HellForge and preparing secure capture…", IsIndeterminate: true), forSetup: true);
@@ -2246,16 +2269,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             lastAccountReadUtc = DateTime.UtcNow;
             accountReviewFailed = false;
             warbondsPending = alreadyImported || warbonds?.Status == WarbondStatus.Deferred;
+            return true;
         }
-        catch (Exception e) { setupDetail = e.Message; return; }
-        finally
-        {
-            (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
-            setupBusy = false;
-            syncPhase = null;
-            SetProgress(null, forSetup: true);
-        }
-        if (!disposed) await FinishSetupAccountAsync(warbonds);
     }
 
     async Task FinishSetupAccountAsync(WarbondOutcome? warbonds = null)

@@ -83,6 +83,9 @@ internal sealed class PlayerCommands
     internal Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct) => RunAsync(args, ct, null);
     internal async Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct, JsonElement? accountStatus)
     {
+        // The runner can swap SDK DLLs after the last poll and before status reports a session.
+        if (args[0] is "select-account" or "account-import" && HellForgeAccount.SessionShimsActive(root, UtcNow()))
+            throw new InvalidOperationException("A HellForge session is starting. Wait for the session to end before syncing your account.");
         switch (args[0])
         {
             case "open-manager":

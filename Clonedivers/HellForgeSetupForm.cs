@@ -328,7 +328,7 @@ internal sealed class HellForgeSetupForm : Form
                 next.Text = "CHECK SYNC STATUS";
                 detail.Text = "Clonedivers could not read the hosts file to check capture cleanup. Review folder permissions or close interfering security tools, then click Check.";
             }
-            else if (accountState is { Captured: true, Imported: false })
+            else if (retryImport || accountState is { Captured: true, Imported: false })
             {
                 next.Text = retryImport ? "RETRY IMPORT" : "APPLY ACCOUNT IMPORT";
                 if (!busy && !retryImport)
@@ -370,6 +370,9 @@ internal sealed class HellForgeSetupForm : Form
     internal async Task ContinueAsync()
     {
         if (preview || busy) return;
+        // Preserve the button the player clicked, even if a pending poll changes the capture.
+        bool allowCapture = step == WizardStep.AccountSync && !retryImport && accountState?.Captured != true && captureBlock == null;
+        bool allowCleanup = step == WizardStep.AccountSync && !captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock);
         if (pollCompletion is { } pendingPoll)
         {
             busy = true;
@@ -422,7 +425,7 @@ internal sealed class HellForgeSetupForm : Form
 
         if (step == WizardStep.AccountSync)
         {
-            await RunStep3ActionAsync();
+            await RunStep3ActionAsync(allowCapture, allowCleanup);
             return;
         }
 
@@ -564,7 +567,7 @@ internal sealed class HellForgeSetupForm : Form
         }
     }
 
-    async Task RunStep3ActionAsync()
+    async Task RunStep3ActionAsync(bool allowCapture, bool allowCleanup)
     {
         if (InstallationRoot == null) return;
         busy = true;
@@ -574,7 +577,7 @@ internal sealed class HellForgeSetupForm : Form
             await RefreshAccountAndCaptureAsync(lifetime.Token);
             if (captureBlock != null)
             {
-                if (!captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock) &&
+                if (allowCleanup && !captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock) &&
                     await HellForgeAccountSync.CleanupOrOpenManagerAsync(InstallationRoot, lifetime.Token))
                 {
                     busy = false;
@@ -592,6 +595,13 @@ internal sealed class HellForgeSetupForm : Form
             if (accountState is { Captured: true, Imported: false })
             {
                 await ImportDetectedCaptureAsync(lifetime.Token);
+                return;
+            }
+            if (!allowCapture)
+            {
+                retryImport = false;
+                progress.Visible = false;
+                detail.Text = "No verified capture is available to import. " + accountState?.Message;
                 return;
             }
             if (HellForgeAccountSync.Available(InstallationRoot))
