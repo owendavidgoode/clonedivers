@@ -313,13 +313,26 @@ public sealed class SquadReportClient
         return false;
     }
 
-    static int ScanPastQuotedLiteral(string text, int quoteStart, int quoteLen, out bool closed, bool stopAtDoubleQuote = false)
+    static int ScanPastQuotedLiteral(string text, int quoteStart, int quoteLen, out bool closed, bool stopAtDoubleQuote = false, bool allowFoldedContinuation = false)
+    {
+        char quoteChar = text[quoteStart];
+        int j = quoteStart + quoteLen;
+        while (true)
+        {
+            int end = ScanLineToClosingQuote(text, j, quoteChar, quoteLen, stopAtDoubleQuote, out closed);
+            if (closed || !allowFoldedContinuation || end >= text.Length || text[end] is not ('\r' or '\n') ||
+                !CanContinueFoldedQuotedLiteral(text, end, quoteChar, quoteLen, stopAtDoubleQuote, out j))
+            {
+                return end;
+            }
+        }
+    }
+
+    static int ScanLineToClosingQuote(string text, int j, char quoteChar, int quoteLen, bool stopAtDoubleQuote, out bool closed)
     {
         closed = false;
-        int j = quoteStart + quoteLen;
         if (quoteLen == 1)
         {
-            char quoteChar = text[quoteStart];
             while (j < text.Length)
             {
                 char c = text[j];
@@ -385,6 +398,140 @@ public sealed class SquadReportClient
             j++;
         }
         return text.Length;
+    }
+
+    static bool HasPrecedingSpacedAssignment(string text, int lineContentStart, int quotePos)
+    {
+        int p = quotePos - 1;
+        while (p >= lineContentStart && IsHorizontalWhitespace(text[p])) p--;
+        if (p <= lineContentStart || text[p] is not ('=' or ':')) return false;
+        p--;
+        while (p >= lineContentStart && IsHorizontalWhitespace(text[p])) p--;
+        int idEnd = p;
+        while (p >= lineContentStart && (char.IsAsciiLetterOrDigit(text[p]) || text[p] is '_' or '-' or '.' or '[' or ']')) p--;
+        return p < idEnd && p >= lineContentStart && IsHorizontalWhitespace(text[p]);
+    }
+
+    static bool CanContinueFoldedQuotedLiteral(string text, int nlPos, char quoteChar, int quoteLen, bool stopAtDoubleQuote, out int nextPos)
+    {
+        nextPos = nlPos;
+        int scan = nlPos;
+        int content = -1;
+        while (scan < text.Length && text[scan] is '\r' or '\n')
+        {
+            int nl = scan + (text[scan] == '\r' && scan + 1 < text.Length && text[scan + 1] == '\n' ? 2 : 1);
+            if (nl >= text.Length || !IsHorizontalWhitespace(text[nl]))
+                return false;
+            int cStart = nl;
+            while (cStart < text.Length && IsHorizontalWhitespace(text[cStart])) cStart++;
+            if (cStart < text.Length && text[cStart] is '\r' or '\n')
+            {
+                scan = cStart;
+                continue;
+            }
+            content = cStart;
+            break;
+        }
+        if (content < 0 || content >= text.Length ||
+            IsDiagnosticFrameLine(text, content) ||
+            StartsSectionBanner(text, content) ||
+            StartsNextAssignment(text, content, atFoldedLineStart: true))
+        {
+            return false;
+        }
+
+        int firstCloseEnd = ScanLineToClosingQuote(text, content, quoteChar, quoteLen, stopAtDoubleQuote, out bool firstClosed);
+        if (!firstClosed)
+        {
+            nextPos = content;
+            return true;
+        }
+        if (firstCloseEnd < text.Length &&
+            !IsHorizontalWhitespace(text[firstCloseEnd]) &&
+            !IsImmediateClosingBoundary(text, firstCloseEnd, allowClosingRawQuote: quoteLen > 1, allowClosingBsQuote: quoteLen == 6) &&
+            text[firstCloseEnd] != '.')
+        {
+            return false;
+        }
+
+        int quoteCount = 1;
+        int p = firstCloseEnd;
+        int prevQuoteAfter = firstCloseEnd;
+        int lastQuoteStart = firstCloseEnd - quoteLen;
+        bool lastPairClosed = true;
+        while (p < text.Length && text[p] is not ('\r' or '\n'))
+        {
+            char c = text[p];
+            if ((quoteLen > 1 || stopAtDoubleQuote) && c == '"') break;
+            if (quoteLen == 1)
+            {
+                if (c == '\\')
+                {
+                    p += p + 1 < text.Length && text[p + 1] is not ('\r' or '\n') ? 2 : 1;
+                    continue;
+                }
+                if (c == quoteChar)
+                {
+                    prevQuoteAfter = lastQuoteStart + quoteLen;
+                    lastQuoteStart = p;
+                    quoteCount++;
+                    int pairEnd = ScanLineToClosingQuote(text, p + 1, quoteChar, 1, stopAtDoubleQuote, out lastPairClosed);
+                    if (!lastPairClosed) break;
+                    prevQuoteAfter = lastQuoteStart + 1;
+                    lastQuoteStart = pairEnd - 1;
+                    quoteCount++;
+                    p = pairEnd;
+                    continue;
+                }
+                p++;
+                continue;
+            }
+            if (c == '\\')
+            {
+                int r = 1;
+                while (p + r < text.Length && text[p + r] == '\\') r++;
+                if (quoteLen == 2 && p + r < text.Length && text[p + r] == '"' && r % 4 == 1)
+                {
+                    prevQuoteAfter = lastQuoteStart + 2;
+                    lastQuoteStart = p + r - 1;
+                    quoteCount++;
+                    int pairEnd = ScanLineToClosingQuote(text, p + r + 1, quoteChar, 2, stopAtDoubleQuote, out lastPairClosed);
+                    if (!lastPairClosed) break;
+                    prevQuoteAfter = lastQuoteStart + 2;
+                    lastQuoteStart = pairEnd - 2;
+                    quoteCount++;
+                    p = pairEnd;
+                    continue;
+                }
+                if (quoteLen == 6 && (r & 1) == 1 && p + r + 5 <= text.Length &&
+                    text.AsSpan(p + r - 1, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
+                {
+                    prevQuoteAfter = lastQuoteStart + 6;
+                    lastQuoteStart = p + r - 1;
+                    quoteCount++;
+                    int pairEnd = ScanLineToClosingQuote(text, p + r + 5, quoteChar, 6, stopAtDoubleQuote, out lastPairClosed);
+                    if (!lastPairClosed) break;
+                    prevQuoteAfter = lastQuoteStart + 6;
+                    lastQuoteStart = pairEnd - 6;
+                    quoteCount++;
+                    p = pairEnd;
+                    continue;
+                }
+                p += r + (p + r < text.Length && text[p + r] == '"' ? 1 : 0);
+                continue;
+            }
+            p++;
+        }
+
+        if ((quoteCount & 1) == 1 ||
+            (!lastPairClosed &&
+             IsInterQuoteDelimiterGap(text, prevQuoteAfter, lastQuoteStart) &&
+             !HasPrecedingSpacedAssignment(text, content, firstCloseEnd - quoteLen)))
+        {
+            nextPos = content;
+            return true;
+        }
+        return false;
     }
 
     static int ClampToLineEnd(string text, int start, int limit)
@@ -981,7 +1128,7 @@ public sealed class SquadReportClient
 
             if (TryMatchQuoteToken(text, valStart, out int vqLen, allowSingleQuote: true))
             {
-                valEnd = ScanPastQuotedLiteral(text, valStart, vqLen, out bool closed);
+                valEnd = ScanPastQuotedLiteral(text, valStart, vqLen, out bool closed, allowFoldedContinuation: true);
                 var vqOpen = text.Substring(valStart, vqLen);
                 var vqClose = closed ? text.Substring(valEnd - vqLen, vqLen) : "";
                 replacement = $"{qStr}{keyStr}{qStr}{sepChar}{vqOpen}[redacted-credential]{vqClose}";
@@ -1105,7 +1252,7 @@ public sealed class SquadReportClient
 
             if (TryMatchQuoteToken(text, j, out int qLen))
             {
-                frame.Pos = ScanPastQuotedLiteral(text, j, qLen, out _);
+                frame.Pos = ScanPastQuotedLiteral(text, j, qLen, out _, allowFoldedContinuation: true);
                 frames[topIdx] = frame;
                 continue;
             }
@@ -1114,7 +1261,7 @@ public sealed class SquadReportClient
             if (text[j] == '\'' && !char.IsAsciiLetterOrDigit(text[j - 1]) &&
                 (CountPrecedingBackslashes(text, j) & 1) == 0 && j >= noSqUntil)
             {
-                int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool sqClosed, stopAtDoubleQuote: qMode == 1);
+                int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool sqClosed, stopAtDoubleQuote: qMode == 1, allowFoldedContinuation: true);
                 if (sqClosed)
                 {
                     frame.Pos = sqEnd;
@@ -1289,6 +1436,13 @@ public sealed class SquadReportClient
                     end = listEnd;
                     continue;
                 }
+                if (text[end - 1] == ',' && (paramContainerOpen == c || (c == '[' && end + 1 < text.Length && text[end + 1] is not ('\r' or '\n'))))
+                {
+                    if (c == '[') openBrackets++;
+                    else openBraces++;
+                    end++;
+                    continue;
+                }
                 break;
             }
             else if (c == '[')
@@ -1354,7 +1508,7 @@ public sealed class SquadReportClient
             if (pos >= text.Length) break;
             if (TryMatchInnerQuoteToken(text, pos, outerRawQuote, outerBsQuote, outerU0022Quote, out int pqLen))
             {
-                pos = ScanPastQuotedLiteral(text, pos, pqLen, out _, stopAtDoubleQuote: outerRawQuote && text[pos] == '\'');
+                pos = ScanPastQuotedLiteral(text, pos, pqLen, out _, stopAtDoubleQuote: outerRawQuote && text[pos] == '\'', allowFoldedContinuation: true);
             }
             else
             {
@@ -1460,19 +1614,9 @@ public sealed class SquadReportClient
         return TryReadUnquotedAssignmentSeparator(text, pos, out int sepPos) && text[sepPos] == ':';
     }
 
-    static bool IsInterQuoteDelimiterGap(string text, int innerStart, int innerEnd)
-    {
-        while (innerStart < innerEnd && IsHorizontalWhitespace(text[innerStart]))
-            innerStart++;
-        if (innerStart >= innerEnd || text[innerStart] is not (',' or ';' or ':'))
-            return false;
-        for (int k = innerStart + 1; k < innerEnd; k++)
-        {
-            if (!IsHorizontalWhitespace(text[k]))
-                return false;
-        }
-        return true;
-    }
+    static bool IsInterQuoteDelimiterGap(string text, int innerStart, int innerEnd) =>
+        innerStart < innerEnd &&
+        text.AsSpan(innerStart, innerEnd - innerStart).Trim() is "," or ";" or ":";
 
     static bool IsUrlBackslashStop(string text, int pos)
     {
@@ -1526,7 +1670,7 @@ public sealed class SquadReportClient
         {
             if (!TryGetClosedUrlContainerEnd(text, probe + 1, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos, out int nextCloseEnd))
             {
-                if (chainedComma && text[end - 1] == ',')
+                if (text[end - 1] == ',')
                 {
                     listEnd = probe;
                     return true;
@@ -1553,7 +1697,7 @@ public sealed class SquadReportClient
         {
             return false;
         }
-        listEnd = probe;
+        listEnd = semiProbe;
         return true;
     }
 
@@ -1836,7 +1980,7 @@ public sealed class SquadReportClient
         bool breakOnU0022Quote = keyQuoteLen > 0 || outerU0022Quote;
         if (TryMatchInnerQuoteToken(text, valStart, outerRawQuote, outerBsQuote, outerU0022Quote, out int vqLen))
         {
-            return ScanPastQuotedLiteral(text, valStart, vqLen, out _, stopAtDoubleQuote: outerRawQuote && text[valStart] == '\'');
+            return ScanPastQuotedLiteral(text, valStart, vqLen, out _, stopAtDoubleQuote: outerRawQuote && text[valStart] == '\'', allowFoldedContinuation: true);
         }
 
         int p = valStart;
@@ -1856,7 +2000,7 @@ public sealed class SquadReportClient
                     if (digestEnd > afterScheme) return digestEnd;
                 }
                 if (TryMatchInnerQuoteToken(text, afterScheme, outerRawQuote, outerBsQuote, outerU0022Quote, out int sqLen))
-                    return ScanPastQuotedLiteral(text, afterScheme, sqLen, out _, stopAtDoubleQuote: outerRawQuote && text[afterScheme] == '\'');
+                    return ScanPastQuotedLiteral(text, afterScheme, sqLen, out _, stopAtDoubleQuote: outerRawQuote && text[afterScheme] == '\'', allowFoldedContinuation: true);
                 p = afterScheme;
                 break;
             }
@@ -1881,7 +2025,7 @@ public sealed class SquadReportClient
                         inToken = true;
                         if (tokensSeen == 1) firstTokenIsScheme = false;
                     }
-                    k = ScanPastQuotedLiteral(text, k, q2, out _, stopAtDoubleQuote: outerRawQuote && text[k] == '\'');
+                    k = ScanPastQuotedLiteral(text, k, q2, out _, stopAtDoubleQuote: outerRawQuote && text[k] == '\'', allowFoldedContinuation: true);
                     prevNonWs = text[k - 1];
                     continue;
                 }
@@ -1956,7 +2100,7 @@ public sealed class SquadReportClient
             if (p > valStart && text[p - 1] == '=' &&
                 TryMatchInnerQuoteToken(text, p, outerRawQuote, outerBsQuote, outerU0022Quote, out int eqQ))
             {
-                p = ScanPastQuotedLiteral(text, p, eqQ, out _, stopAtDoubleQuote: outerRawQuote && text[p] == '\'');
+                p = ScanPastQuotedLiteral(text, p, eqQ, out _, stopAtDoubleQuote: outerRawQuote && text[p] == '\'', allowFoldedContinuation: true);
                 continue;
             }
             if (char.IsWhiteSpace(c) || (breakOnRawQuote && c == '"') || (keyQuoteLen > 0 && c is ',' or ';' or '}' or ']')) break;

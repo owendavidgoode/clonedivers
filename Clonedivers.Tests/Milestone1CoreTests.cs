@@ -1567,9 +1567,13 @@ internal static class Milestone1CoreTests
         var trailingMultiContainerEofCred = SquadReportClient.ScrubCredentials(
             "https://example.org/cb?ids=first,[CanaryEofCredA],[CanaryEofCredB]");
         var truncatedChainSens = SquadReportClient.ScrubSensitiveText(
-            "https://example.org/cb?ids=first,[CanaryTruncA],[CanaryTruncB],[", 240);
+            "https://example.org/cb?ids=first,[CanaryTruncA],[CanaryTruncB],[ and https://example.org/cb?ids=first,[CanaryTruncC],[CanaryTruncD],[CanaryTruncE", 240);
         var truncatedChainCred = SquadReportClient.ScrubCredentials(
-            "https://example.org/cb?ids=first,[CanaryTruncCredA],[CanaryTruncCredB],[");
+            "https://example.org/cb?ids=first,[CanaryTruncCredA],[CanaryTruncCredB],[ and https://example.org/cb?ids=first,[CanaryTruncCredC],[CanaryTruncCredD],[CanaryTruncCredE");
+        var swSemiBracketChain = System.Diagnostics.Stopwatch.StartNew();
+        var manySemiBrackets = SquadReportClient.ScrubCredentials(
+            "https://example.org/cb?x=1" + string.Concat(Enumerable.Repeat(";[1]", 5000)) + "&code=CanarySemiChainPerf");
+        swSemiBracketChain.Stop();
         var chainThenSemiExtJsonSens = SquadReportClient.ScrubSensitiveText(
             "https://example.org/cb?ids=first,[1],[2];{\"error\":500}: crash: retained", 240);
         var chainThenSemiExtJsonCred = SquadReportClient.ScrubCredentials(
@@ -1614,6 +1618,14 @@ internal static class Milestone1CoreTests
             "{\"token\": [\"\n  YWJjZA=\", \" CanaryFoldedGap\"]}\n{\"token\": [\"\n  YWI=\", \" Y2Q=\"]}\n{\"token\": [\"\n  YWI=\" , \" Y2Q=\"]}", 400);
         var foldedBase64PaddedCred = SquadReportClient.ScrubCredentials(
             "{\"token\": [\"\n  YWI=\", \" Y2Q=\"]}\n{\"token\": [\"\n  YWI=\" , \" Y2Q=\"]}");
+        var foldedQuotedScalarSens = SquadReportClient.ScrubSensitiveText(
+            "password=\"\n  YWI=\" and \"secret\": \"\n  Y2Q=\"", 240);
+        var foldedQuotedScalarCred = SquadReportClient.ScrubCredentials(
+            "password=\"\n  YWI=\" and \"secret\": \"\n  Y2Q=\"");
+        var foldedArraySiblingSens = SquadReportClient.ScrubSensitiveText(
+            "{\"token\": [\"\n  YWI=\" , \" Y2Q=\"], \"code\":401}", 240);
+        var foldedArraySiblingCred = SquadReportClient.ScrubCredentials(
+            "{\"token\": [\"\n  YWI=\" , \" Y2Q=\"], \"code\":401}");
         var crossLineFoldedQuoteReset = SquadReportClient.ScrubCredentials(
             "label=\"broken token=\n  abc msg=\"token=\" password=\"CanaryCrossRaw\"\n" +
             "label=\\\"broken token=\n  abc msg=\\\"token=\\\" password=\\\"CanaryCrossBs\\\"\n" +
@@ -1682,8 +1694,10 @@ internal static class Milestone1CoreTests
               externalSemiJsonCred == "https://example.org/cb?[query omitted],{\"error\":500}; crash: retained and https://example.org/cb?[query omitted],{\"error\":500}: crash: retained" &&
               trailingMultiContainerEofSens == "<url-redacted>" &&
               trailingMultiContainerEofCred == "https://example.org/cb?[query omitted]" &&
-              truncatedChainSens == "<url-redacted>,[" &&
-              truncatedChainCred == "https://example.org/cb?[query omitted],[" &&
+              truncatedChainSens == "<url-redacted> and <url-redacted>" &&
+              truncatedChainCred == "https://example.org/cb?[query omitted] and https://example.org/cb?[query omitted]" &&
+              manySemiBrackets == "https://example.org/cb?[query omitted]" &&
+              swSemiBracketChain.Elapsed.TotalMilliseconds < 150 &&
               chainThenSemiExtJsonSens == "<url-redacted>;{\"error\":500}: crash: retained" &&
               chainThenSemiExtJsonCred == "https://example.org/cb?[query omitted];{\"error\":500}: crash: retained" &&
               !nbspSecrets.Contains("Canary") &&
@@ -1717,6 +1731,10 @@ internal static class Milestone1CoreTests
               !foldedBase64SpacedElem.Contains("Y2Q=") &&
               !foldedBase64PaddedCred.Contains("YWI=") &&
               !foldedBase64PaddedCred.Contains("Y2Q=") &&
+              foldedQuotedScalarSens == "[redacted-credential] and \"secret\":\"[redacted-credential]\"" &&
+              foldedQuotedScalarCred == "password=\"[redacted-credential]\" and \"secret\":\"[redacted-credential]\"" &&
+              foldedArraySiblingSens == "{\"token\":\"[redacted-credential]\", \"code\":401}" &&
+              foldedArraySiblingCred == "{\"token\":\"[redacted-credential]\", \"code\":401}" &&
               !crossLineFoldedQuoteReset.Contains("Canary") &&
               !embeddedQuoteCreds.Contains("Canary") &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
