@@ -823,7 +823,7 @@ public sealed class SquadReportClient
                 break;
             int content = nl;
             while (content < limit && IsHorizontalWhitespace(text[content])) content++;
-            if (content >= limit || IsDiagnosticFrameLine(text, content) || StartsNextAssignment(text, content))
+            if (content >= limit || IsDiagnosticFrameLine(text, content) || StartsSectionBanner(text, content) || StartsNextAssignment(text, content))
                 break;
             lineEnd = ClampToLineEnd(text, content, limit);
         }
@@ -1361,6 +1361,9 @@ public sealed class SquadReportClient
 
     static bool IsHorizontalWhitespace(char c) => c is not ('\r' or '\n') && char.IsWhiteSpace(c);
 
+    static bool StartsSectionBanner(string text, int pos) =>
+        pos + 4 <= text.Length && text.AsSpan(pos, 4).Equals("--- ", StringComparison.Ordinal);
+
     internal static bool IsDiagnosticFrameLine(string text, int pos = 0)
     {
         while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
@@ -1370,7 +1373,7 @@ public sealed class SquadReportClient
         var line = lineEnd < 0 ? text.AsSpan(pos) : text.AsSpan(pos, lineEnd);
         if (line.StartsWith("at ", StringComparison.Ordinal))
             return line[3..].IndexOfAny(['.', '(', '/', '\\', ':']) >= 0;
-        if (line.StartsWith("--- ", StringComparison.Ordinal) || line.StartsWith("File \"", StringComparison.Ordinal))
+        if (line.StartsWith("--- End of ", StringComparison.Ordinal) || line.StartsWith("File \"", StringComparison.Ordinal))
             return true;
         if (line.Length >= 3 && line[0] == '#' && char.IsAsciiDigit(line[1]))
         {
@@ -1397,7 +1400,7 @@ public sealed class SquadReportClient
                 scan = content;
                 continue;
             }
-            if (content >= text.Length || IsDiagnosticFrameLine(text, content)) break;
+            if (content >= text.Length || IsDiagnosticFrameLine(text, content) || StartsSectionBanner(text, content)) break;
             bool blocked = allowEqualsAssignment
                 ? StartsColonAssignment(text, content)
                 : StartsNextAssignment(text, content);
@@ -1436,6 +1439,7 @@ public sealed class SquadReportClient
         return raw < text.Length &&
                text[raw] is not (',' or ';' or '}' or ']') &&
                !IsDiagnosticFrameLine(text, raw) &&
+               !StartsSectionBanner(text, raw) &&
                !StartsNextAssignment(text, raw);
     }
 

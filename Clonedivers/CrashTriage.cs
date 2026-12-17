@@ -703,13 +703,16 @@ public static class CrashTriage
         if (maxLines <= 0 || lines.Count == 0) return [];
         var blocks = new List<List<string>>();
         List<string>? currentBlock = null;
-        foreach (var line in lines)
+        bool isFrame = SquadReportClient.IsDiagnosticFrameLine(lines[0]);
+        for (int idx = 0; idx < lines.Count; idx++)
         {
-            if (currentBlock != null && SquadReportClient.IsDiagnosticFrameLine(line))
+            string line = lines[idx];
+            bool nextIsFrame = idx + 1 < lines.Count && SquadReportClient.IsDiagnosticFrameLine(lines[idx + 1]);
+            if (isFrame)
             {
-                currentBlock.Add(line);
+                currentBlock?.Add(line);
             }
-            else if (!SquadReportClient.IsDiagnosticFrameLine(line) && IsRelevantDiagnosticLine(line))
+            else if (IsRelevantDiagnosticLine(line) || nextIsFrame)
             {
                 currentBlock = [line];
                 blocks.Add(currentBlock);
@@ -718,6 +721,7 @@ public static class CrashTriage
             {
                 currentBlock = null;
             }
+            isFrame = nextIsFrame;
         }
 
         if (blocks.Count == 0)

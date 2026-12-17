@@ -28,7 +28,7 @@ DEFAULT_SDK_DIRS = (
     Path(r"C:\Users\goode\Clonedivers-QA\project\HellForge\app\sdk"),
     Path(r"D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk"),
 )
-INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"\r\n]+)"', re.MULTILINE)
+INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"\r\n]+)"', re.MULTILINE)
 
 
 class Statistics(unittest.TestCase):
@@ -119,8 +119,8 @@ class Accounting(unittest.TestCase):
                 drifted_sdk = dict(baseline_sdk, **{sdk_hdr: "0" * 64})
                 with self.subTest(has_sdk=mode_sdk_dir is not None, sdk_hdr=sdk_hdr), self.assertRaises(AssertionError):
                     assert_source_provenance(self, current, sdk_digests=drifted_sdk, sdk_dir=mode_sdk_dir)
-        blank_flood = ("\n" * 50_000) + '  #  include "policy.h"\n'
-        self.assertEqual(INCLUDE_RE.findall(blank_flood), ["policy.h"])
+        blank_flood = ("\n" * 50_000) + '  #  include "policy.h"\n#include"nospace.h"\n#include_next "ignored.h"\n'
+        self.assertEqual(INCLUDE_RE.findall(blank_flood), ["policy.h", "nospace.h"])
         with self.assertRaises(AssertionError):
             assert_source_provenance(
                 self,

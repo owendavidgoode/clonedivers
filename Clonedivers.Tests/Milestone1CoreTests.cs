@@ -1785,6 +1785,25 @@ internal static class Milestone1CoreTests
                   twoDirectCrash.LogTail != null &&
                   twoDirectCrash.LogTail.StartsWith("System.InvalidOperationException: first failure\n", StringComparison.Ordinal),
                   "multiple independent diagnostics retain earlier exception headers and never leave orphaned stack frames");
+
+            var bannerFrames = string.Join("\n", Enumerable.Range(1, 8).Select(i => $"  at Clonedivers.Program.BannerFrame{i}()"));
+            var bannerStackLog = $"Loading default settings\n--- Crash report ---\n{bannerFrames}\n";
+            File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), bannerStackLog);
+            var bannerTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
+            var bannerDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, bannerTriage);
+            var bannerSessionCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
+                new SquadSessionReport("Rex", "2.5.2", 1), bannerTriage));
+            var bannerDirectCrash = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
+                "Rex", "2.5.2", 1, "crash", "banner", LogTail: bannerStackLog));
+            check(bannerTriage.RelevantLogLines.Count == 8 &&
+                  bannerTriage.RelevantLogLines[0] == "--- Crash report ---" &&
+                  bannerSessionCrash.LogTail != null &&
+                  bannerDirectCrash.LogTail != null &&
+                  new[] { string.Join("\n", bannerTriage.RelevantLogLines), bannerDiscord, bannerSessionCrash.LogTail, bannerDirectCrash.LogTail }.All(outText =>
+                      !outText.Contains("Loading default settings", StringComparison.Ordinal) &&
+                      outText.Contains("--- Crash report ---", StringComparison.Ordinal) &&
+                      outText.Contains("at Clonedivers.Program.BannerFrame1()", StringComparison.Ordinal)),
+                  "section banner headers preceding 8+ stack frames are retained instead of misclassified as frames");
         }
         finally
         {
