@@ -978,7 +978,7 @@ public sealed class SquadReportClient
         if (!atValue) visited.Add((pos, len));
         bool valid = ScanJsonTail(text, atValue ? pos : pos + len, len, wrapperQuoteLen,
             atValue ? JsonTail.Value : JsonTail.AfterString, ref scanState, visited, out int cacheBefore);
-        if (visited.Count > 0 && visited[0].Pos < cacheBefore)
+        if (pos < cacheBefore)
         {
             // Entries are in source order. Only share failures that are independent
             // of the container stack at the point where a later scan would begin.

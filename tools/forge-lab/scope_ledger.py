@@ -130,9 +130,11 @@ SOURCE_RULES = {
 }
 CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
 CLIENT.update({
+    "Clonedivers.Linux/ForgePresentation.cs": "R08 L02a R03",
     "Clonedivers.Linux/ForgeWindow.cs": "L02a R03",
     "Clonedivers.Linux/LinuxForgeBootstrap.cs": "L01a R03 R08",
     "Clonedivers.Linux/LinuxForgeHost.cs": "L02a R03 R04",
+    "Clonedivers.Linux/LinuxForgePlan.cs": "R07 R08 L01a",
     "Clonedivers.Linux/LinuxSupport.cs": "R03 R04 Q02",
     "Clonedivers.Linux/LinuxForgePlayer.cs": "R08 L02a",
     "Clonedivers.Linux/LinuxForgeTransport.cs": "R03 R08",
@@ -427,9 +429,14 @@ CLIENT_EXTRA_TESTS = {
                                            "Clonedivers.Tests/ForgeUpgradeRoutingTests.cs",
                                            "Clonedivers.Tests/LauncherLoopbackFixture.cs",
                                            "Clonedivers.Tests/UltrakillPerfTests.cs"],
+    "Clonedivers.Linux/ForgePresentation.cs": ["Clonedivers.Linux.Tests/ForgeFlowRegressionTests.cs",
+                                               "Clonedivers.Linux.Tests/ForgePolishTests.cs",
+                                               "Clonedivers.Linux.Tests/ForgePresentationTests.cs"],
     "Clonedivers.Linux/LinuxForgeBootstrap.cs": ["Clonedivers.Linux.Tests/ForgePolishTests.cs",
                                                  "Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
     "Clonedivers.Linux/LinuxForgeHost.cs": ["Clonedivers.Linux.Tests/ForgeFlowRegressionTests.cs"],
+    "Clonedivers.Linux/LinuxForgePlan.cs": ["Clonedivers.Linux.Tests/ForgeFlowRegressionTests.cs",
+                                            "Clonedivers.Linux.Tests/ForgePolishTests.cs"],
     "Clonedivers.Linux/LinuxForgePlayer.cs": ["Clonedivers.Linux.Tests/ForgeFlowRegressionTests.cs",
                                               "Clonedivers.Linux.Tests/ForgePolishTests.cs",
                                               "Clonedivers.Linux.Tests/ForgePresentationTests.cs",
