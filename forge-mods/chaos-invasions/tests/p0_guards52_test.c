@@ -322,6 +322,23 @@ static int SwapOwnersOnce52(uintptr_t address, void* out, size_t size)
     return MockRead(address, out, size);
 }
 
+static int SwapAliasOnce52(uintptr_t address, void* out, size_t size)
+{
+    /* Owners [0, 1, 0] become [0, 0, 1] after the middle row was read. */
+    if (!swapped52 && address == (uintptr_t)g_test_wound_entries_mem + 3 * CHAOS_WOUND_ENTRY_STRIDE) {
+        SetWoundEntry(2, 8353, 9, 0, 0x10, 1);
+        SetWoundEntry(3, 8352, 8, 1, 0x10, 2);
+        swapped52 = 1;
+    }
+    return MockRead(address, out, size);
+}
+
+static int FailManagerTwice52(uintptr_t address, void* out, size_t size)
+{
+    if (address == (uintptr_t)g_test_wound_mgr_mem + 0x6C8u && ++count_reads52 <= 2) return 1;
+    return MockRead(address, out, size);
+}
+
 static unsigned denied52, deny_through52;
 static int IgnoreRetirement52(uintptr_t address, const void* data, size_t size)
 {
@@ -331,6 +348,24 @@ static int IgnoreRetirement52(uintptr_t address, const void* data, size_t size)
         return 0; /* apparent success without changing the owner */
     }
     return MockWrite(address, data, size);
+}
+
+static int fallback_change52;
+static int ChangeBeforeShare52(uintptr_t address, void* out, size_t size)
+{
+    if (denied52 == 4 && address == (uintptr_t)g_test_wound_mgr_mem + 0x6C8u && ++count_reads52 == 1) {
+        if (fallback_change52 == 2) {
+            SetWoundEntry(1, 8453, 13, 0, 0x10, 5);
+        } else {
+            SetWoundEntry(2, 8452, 12, CHAOS_WOUND_SENTINEL, 0x10, 2);
+            if (fallback_change52 == 1) SetWoundEntry(0, 8450, 1, 1, 0x10, 0);
+            else {
+                uint16_t empty = CHAOS_WOUND_SENTINEL;
+                memcpy(g_test_wound_pool_mem + 10u, &empty, sizeof empty);
+            }
+        }
+    }
+    return MockRead(address, out, size);
 }
 
 static void TestWoundFaults52(void)
@@ -403,6 +438,45 @@ static void TestWoundFaults52(void)
     CHECK(ConsumeWound52(8300) == 1);
     CHECK(WoundSlot52(1) == 0 && WoundSlot52(2) == 0 && g_wound_last_free_slot == 1);
 
+    ResetWoundFixture(4, 2, 2);
+    FillWoundBucket(0, 2);
+    SetWoundEntry(0, 8350, 1, CHAOS_WOUND_SENTINEL, 0x10, 0);
+    SetWoundEntry(1, 8351, 0, 0, 0x10, 0);
+    SetWoundEntry(2, 8352, 8, 1, 0x10, 2);
+    SetWoundEntry(3, 8353, 9, 0, 0x10, 1);
+    swapped52 = 0;
+    api.read = SwapAliasOnce52;
+    CHECK(ConsumeWound52(8350) == 1);
+    api.read = MockRead;
+    CHECK(swapped52 && WoundSlot52(1) == 0 && WoundSlot52(2) == 0);
+    CHECK(WoundSlot52(3) == CHAOS_WOUND_SENTINEL && WoundOwners52(0, 0) == 2);
+    CHECK(g_wound_free_calls == 1 && g_wound_last_free_slot == 1);
+
+    /* Interrupted scans cannot authorize sharing. */
+    ResetWoundFixture(2, 2, 1);
+    FillWoundBucket(0, 1);
+    SetWoundEntry(0, 8370, 1, CHAOS_WOUND_SENTINEL, 0x10, 0);
+    SetWoundEntry(1, 8371, 11, 0, 0x10, 5);
+    count_reads52 = 0;
+    api.read = FailManagerTwice52;
+    CHECK(!ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 8370));
+    api.read = MockRead;
+    CHECK(count_reads52 == 2 && !g_wound_orig_calls && !g_wound_free_calls);
+    CHECK(WoundSlot52(0) == CHAOS_WOUND_SENTINEL && WoundOwners52(0, 0) == 1);
+    CHECK(ConsumeWound52(8370) == 1);
+
+    /* A failed readback can follow a successful retirement write. */
+    ResetWoundFixture(2, 1, 1);
+    FillWoundBucket(0, 1);
+    SetWoundEntry(0, 8380, 1, CHAOS_WOUND_SENTINEL, 0x10, 0);
+    SetWoundEntry(1, 8381, 11, 0, 0x10, 5);
+    g_mock_corrupt_readback_addr = (uintptr_t)g_test_wound_entries_mem + CHAOS_WOUND_ENTRY_STRIDE;
+    g_mock_corrupt_readback_once = 2;
+    ChaosWoundScan scan;
+    CHECK(ChaosWoundEnsureFreeSlot(0, g_test_wound_mgr_mem, 8380, &scan) == -1);
+    CHECK(!g_mock_corrupt_readback_once && WoundSlot52(1) == 0 && !g_wound_free_calls);
+    g_mock_corrupt_readback_addr = 0;
+
     /* No owner can retire. Prefer a culled unit, then the oldest unit. */
     api.write = IgnoreRetirement52;
     for (uint32_t cap = 1; cap <= 3; ++cap) {
@@ -423,14 +497,33 @@ static void TestWoundFaults52(void)
         CHECK(!g_wound_pool_guard.total_rescues && !g_wound_clear_calls);
         for (uint32_t i = 1; i <= cap; ++i) CHECK(WoundSlot52(i) == i - 1);
     }
+
+    /* A free slot, a new self assignment, or a replacement owner after both attempts. */
+    api.read = ChangeBeforeShare52;
+    for (fallback_change52 = 0; fallback_change52 < 3; ++fallback_change52) {
+        ResetWoundFixture(3, 2, 1);
+        FillWoundBucket(0, 2);
+        SetWoundEntry(0, 8450, 1, CHAOS_WOUND_SENTINEL, 0x10, 0);
+        SetWoundEntry(1, 8451, 11, 0, 0x10, 5);
+        SetWoundEntry(2, 8452, 12, 1, 0x10, 2);
+        deny_through52 = 2;
+        denied52 = count_reads52 = 0;
+        if (fallback_change52 == 2) {
+            CHECK(!ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 8450));
+            CHECK(!g_wound_orig_calls && WoundSlot52(0) == CHAOS_WOUND_SENTINEL);
+        } else {
+            CHECK(ConsumeWound52(8450) == 1);
+            CHECK(g_wound_orig_calls == 1 && g_wound_orig_saw_free_slot == (fallback_change52 == 0));
+        }
+        CHECK(count_reads52 && denied52 == 4 && !g_wound_free_calls && WoundOwners52(0, 0) == 1);
+    }
     hf = saved;
     g_wound_alloc_orig = NULL;
 }
 
 static void TestWoundPoolGuard52(void)
 {
-    uint32_t bucket = 99u, cap = 0u;
-    uint16_t freed = CHAOS_WOUND_SENTINEL;
+    ChaosWoundScan scan = {0};
 
     stopped = 0;
     InterlockedExchange(&g_phase, PHASE_ACTIVE);
@@ -439,7 +532,7 @@ static void TestWoundPoolGuard52(void)
     FillWoundBucket(0u, 31u);
     SetWoundEntry(0u, 1001u, 501u, CHAOS_WOUND_SENTINEL, 0x10ULL, 1.0f);
     SetWoundEntry(1u, 1002u, 502u, 0u, 0x10ULL, 5.0f);
-    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 1001u, &bucket, &cap, &freed) == 0);
+    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 1001u, &scan) == 0);
     CHECK(g_wound_free_calls == 0u && g_wound_clear_calls == 0u);
 
     /* 2. Orphaned/leaked pool slot (0x7A3421 bug): 32/32 full, slot 17 owned by nobody -> reclaim slot 17. */
@@ -450,8 +543,8 @@ static void TestWoundPoolGuard52(void)
         uint16_t s = (i < 18u) ? (uint16_t)(i - 1u) : (uint16_t)i;
         SetWoundEntry(i, 2000u + i, 900u + i, s, 0x10ULL, (float)i);
     }
-    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 2000u, &bucket, &cap, &freed) == 1);
-    CHECK(bucket == 0u && cap == 32u && freed == 17u);
+    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 2000u, &scan) == 1);
+    CHECK(scan.view.bucket == 0u && scan.view.cap == 32u && scan.freed == 17u);
     CHECK(g_wound_free_calls == 1u && g_wound_last_free_slot == 17u && g_wound_last_free_bucket == 0u);
     CHECK(g_wound_clear_calls == 0u && g_wound_pool_guard.orphans_reclaimed == 1L);
 
@@ -463,8 +556,8 @@ static void TestWoundPoolGuard52(void)
         uint32_t uh = (i == 5u) ? 0u : (801u + i);
         SetWoundEntry(i + 1u, 3001u + i, uh, (uint16_t)i, 0x10ULL, (float)i);
     }
-    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 3000u, &bucket, &cap, &freed) == 2);
-    CHECK(bucket == 0u && freed == 5u);
+    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 3000u, &scan) == 2);
+    CHECK(scan.view.bucket == 0u && scan.freed == 5u);
     CHECK(g_wound_free_calls == 1u && g_wound_last_free_slot == 5u && g_wound_clear_calls == 0u);
     uint16_t z_after = 0u;
     memcpy(&z_after, g_test_wound_entries_mem + 6u * CHAOS_WOUND_ENTRY_STRIDE, 2u);
@@ -478,8 +571,8 @@ static void TestWoundPoolGuard52(void)
         float neg_age = (i == 12u) ? -0.5f : (-10.0f - (float)i);
         SetWoundEntry(i + 1u, 4001u + i, 701u + i, (uint16_t)i, 0x20ULL, neg_age);
     }
-    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 4000u, &bucket, &cap, &freed) == 3);
-    CHECK(freed == 12u && g_wound_free_calls == 1u && g_wound_last_free_slot == 12u);
+    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 4000u, &scan) == 3);
+    CHECK(scan.freed == 12u && g_wound_free_calls == 1u && g_wound_last_free_slot == 12u);
     CHECK(g_wound_clear_calls == 1u && g_wound_last_clear_eid == 4013u);
     uint16_t e_after = 0u;
     memcpy(&e_after, g_test_wound_entries_mem + 13u * CHAOS_WOUND_ENTRY_STRIDE, 2u);
@@ -490,10 +583,10 @@ static void TestWoundPoolGuard52(void)
     FillWoundBucket(0u, 32u);
     SetWoundEntry(0u, 5000u, 600u, CHAOS_WOUND_SENTINEL, 0x30ULL, 0.0f);
     SetWoundEntry(1u, 5001u, 601u, 0u, 0x10ULL, 9.0f);
-    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 5000u, &bucket, &cap, &freed) == 0);
+    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 5000u, &scan) == 0);
     FillWoundBucket(1u, 32u);
-    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 5000u, &bucket, &cap, &freed) == 1);
-    CHECK(bucket == 1u && g_wound_last_free_bucket == 1u && g_wound_free_calls == 1u);
+    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 5000u, &scan) == 1);
+    CHECK(scan.view.bucket == 1u && g_wound_last_free_bucket == 1u && g_wound_free_calls == 1u);
 
     /* 6. Full detour ChaosHookWoundDecalAlloc guarantees orig observes a free 0x3FF slot. */
     for (int drain = 0; drain <= 1; ++drain) {
@@ -531,8 +624,8 @@ static void TestWoundPoolGuard52(void)
     for (uint32_t i = 0u; i < 32u; ++i) {
         SetWoundEntry(i + 1u, 7001u + i, 401u + i, (uint16_t)i, 0x10ULL, NAN);
     }
-    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 7000u, &bucket, &cap, &freed) == 3);
-    CHECK(freed == 0u && g_wound_free_calls == 1u && g_wound_clear_calls == 1u && g_wound_last_clear_eid == 7001u);
+    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 7000u, &scan) == 3);
+    CHECK(scan.freed == 0u && g_wound_free_calls == 1u && g_wound_clear_calls == 1u && g_wound_last_clear_eid == 7001u);
 
     ResetWoundFixture(1u, 1u, 1u);
     FillWoundBucket(0u, 1u);
@@ -559,8 +652,8 @@ static void TestWoundPoolGuard52(void)
             g_test_wound_ht[pos * 2u + 1u] = 0xFFFFFFFFu;
         }
     }
-    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 9000u, &bucket, &cap, &freed) == 3);
-    CHECK(freed == 7u && g_wound_free_calls == 1u && g_wound_clear_calls == 0u);
+    CHECK(ChaosWoundEnsureFreeSlot(0u, g_test_wound_mgr_mem, 9000u, &scan) == 3);
+    CHECK(scan.freed == 7u && g_wound_free_calls == 1u && g_wound_clear_calls == 0u);
     uint16_t miss_after = 0u;
     memcpy(&miss_after, g_test_wound_entries_mem + 8u * CHAOS_WOUND_ENTRY_STRIDE, 2u);
     CHECK(miss_after == CHAOS_WOUND_SENTINEL && g_wound_pool_guard.oldest_evicted == 1L);
