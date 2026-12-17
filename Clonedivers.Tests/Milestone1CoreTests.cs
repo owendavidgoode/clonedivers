@@ -1291,6 +1291,18 @@ internal static class Milestone1CoreTests
         Expect(url + "ids=[ " + next + "x=1", redacted + " " + redacted, omitted + " " + next + "[query omitted]");
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
+            Expect($"msg={q}Negotiate password= YWI={q}", $"msg={q}Negotiate [redacted-credential]{q}");
+            Expect($"msg={q}error Negotiate password= YWI={q}.", $"msg={q}error Negotiate [redacted-credential]{q}.");
+            Expect($"msg={q}error Negotiate password= YWI={q} status={q}offline{q}",
+                $"msg={q}error Negotiate [redacted-credential]{q} status={q}offline{q}");
+            Expect($"msg={q}Negotiate password= YQ=={q} status=401", $"msg={q}Negotiate [redacted-credential]{q} status=401");
+            Expect($"Negotiate SampleToken= status={q}offline{q}", $"Negotiate [redacted] status={q}offline{q}");
+            Expect($"Negotiate {q}\n  [123]{{{q}k{q}:{q}see https://example.org/path={q}}}SampleVal{q}", "Negotiate [redacted]");
+            Expect(url + $"name={q}SampleVal crash: still private{q}.", redacted + ".", omitted + ".");
+            Expect(url + $"ids=[ {q}SampleVal crash: retained " + next + $"ids=[{q}two{q}].",
+                redacted + " crash: retained " + redacted + ".", omitted + " crash: retained " + next + "[query omitted].");
+            Expect(url + $"ids=[ {q}SampleVal crash: retained msg={q}ok{q}",
+                redacted + $" crash: retained msg={q}ok{q}", omitted + $" crash: retained msg={q}ok{q}");
             Expect($"Bearer {q}\n  [123]{{{q}k{q}:1}}SampleVal{q}", "Bearer [redacted]");
             Expect($"Negotiate {q}\r\n  [{{{q}k{q}:[{q}private{q}]}}] [123]SampleVal{q} crash: retained",
                 "Negotiate [redacted] crash: retained");
@@ -1310,6 +1322,11 @@ internal static class Milestone1CoreTests
         }
         Expect(url + "ids=[\"Canary crash: still private\"] error: boom", redacted + " error: boom", omitted + " error: boom");
         Expect(url + "name=\"Canary crash: still private\" error: boom", redacted + " error: boom", omitted + " error: boom");
+        foreach (string suffix in new[] { ",", ";", ":", "!", "?", ")", "]", "}", ").", "\"", "'", "\\\"", "\\u0022" })
+            Expect(url + "name=\"SampleVal crash: still private\"" + suffix, redacted + suffix, omitted + suffix);
+        Expect(url + "name=\"SampleVal crash: still private\"&code=SampleVal", redacted, omitted);
+        Expect(url + "ids=[ \"SampleVal crash: retained msg=\".ok\"",
+            redacted + " crash: retained msg=\".ok\"", omitted + " crash: retained msg=\".ok\"");
         Expect(url + "ids=[\"SampleVal crash: retained " + next + "ids=[\",two\"]",
             redacted + " crash: retained " + redacted, omitted + " crash: retained " + next + "[query omitted]");
     }

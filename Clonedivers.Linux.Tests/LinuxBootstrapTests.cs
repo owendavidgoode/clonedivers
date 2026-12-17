@@ -40,6 +40,19 @@ internal static class LinuxBootstrapTests
               "Linux support keeps diagnostics outside incomplete query containers");
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
+            check(LinuxSupport.Redact($"msg={q}Negotiate password= YWI={q}\ncrash: retained") ==
+                      "[sensitive line omitted]\ncrash: retained" &&
+                  LinuxSupport.Redact($"Negotiate SampleToken= status={q}offline{q}") == $"Negotiate [redacted] status={q}offline{q}",
+                  $"Linux support distinguishes trailing padding from a quoted {q} status field");
+            check(LinuxSupport.Redact($"Negotiate {q}\n  [123]{{{q}k{q}:{q}see https://example.org/path={q}}}SampleVal{q}") ==
+                      "Negotiate [redacted]",
+                  $"Linux support keeps URL-like JSON strings inside folded {q} credentials");
+            check(LinuxSupport.Redact(callback + $"name={q}SampleVal crash: still private{q}.") == omitted + "." &&
+                  LinuxSupport.Redact(callback + $"ids=[ {q}SampleVal crash: retained msg={q}ok{q}") ==
+                      omitted + $" crash: retained msg={q}ok{q}" &&
+                  LinuxSupport.Redact(callback + $"ids=[ {q}SampleVal crash: retained " + nextUrl + $"ids=[{q}two{q}].") ==
+                      omitted + " crash: retained " + nextUrl + "[query omitted].",
+                  $"Linux support preserves punctuation and external diagnostics around {q} query values");
             check(LinuxSupport.Redact($"Bearer {q}\n  [123]{{{q}k{q}:1}}SampleVal{q}\ncrash: retained") ==
                       "[sensitive line omitted]\ncrash: retained" &&
                   LinuxSupport.Redact($"Negotiate {q}\r\n  [{{{q}k{q}:[{q}private{q}]}}] [123]SampleVal{q}") ==
