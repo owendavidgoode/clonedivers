@@ -100,20 +100,21 @@ static void SeedEntityWithTransform53(uint32_t desc_idx, uint32_t eid, uint64_t 
 /* -------------------------------------------------------------------------------------------------
  * 1. Solo (D12OwnedScope) & Co-op (D12HostCardinalityScope) Wave Coalescer, Cadence & Native Variety
  * ------------------------------------------------------------------------------------------------- */
-static int zero_cargo53;
-static void FailedCargo53(void* em, uint32_t eid, const uint32_t* roles, uint32_t count,
+enum { INIT_FAILED53, EMPTY_CARGO53, UNPATCHED53, PATCHED53 };
+static int cargo_case53;
+static void VarietyCargo53(void* em, uint32_t eid, const uint32_t* roles, uint32_t count,
                           const float pos[3], float spacing, const float drop[3],
                           const float target[3], uint64_t ship)
 {
     MockSpawnTransport(em,eid,roles,count,pos,spacing,drop,target,ship);
     CHECK(g_tls_transport_init.curated_count==4);
-    if (zero_cargo53) {
+    if (cargo_case53==EMPTY_CARGO53) {
         uint32_t active=0,zero=0;
         memcpy(&active,g_pass_comp_mem+0x10u,4);
         CHECK(active && active<=16u);
         memcpy(g_pass_cargo_mem+(active-1u)*CHAOS_CARGO_STRIDE+4u,&zero,4);
-    } else g_tls_transport_init.curated_count=0;
-    g_tls_transport_init.patched=1;
+    } else if (cargo_case53==INIT_FAILED53) g_tls_transport_init.curated_count=0;
+    g_tls_transport_init.patched=cargo_case53!=UNPATCHED53;
 }
 
 static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
@@ -366,8 +367,8 @@ static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
     g_d12_variety_next_age = 350.0;
     clock_state.age = 355.0;
     landed = 1u;
-    g_mock.spawn_transport=FailedCargo53;
-    for (zero_cargo53=0;zero_cargo53<2;++zero_cargo53) {
+    g_mock.spawn_transport=VarietyCargo53;
+    for (cargo_case53=INIT_FAILED53;cargo_case53<PATCHED53;++cargo_case53) {
         unsigned before_failed=g_transport_calls;
         ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BOTS,12,players,1);
         CHECK(g_transport_calls==before_failed+1 && !g_spawn_queue.count);
@@ -378,9 +379,9 @@ static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
         clock_state.age+=36;
         Host42View(60,0,0);
     }
-    g_mock.spawn_transport=MockSpawnTransport;
     unsigned tr_var = g_transport_calls;
     ServiceD12NativeVarietyPlatoon(game, director, CHAOS_BOTS, 12, players, 1);
+    g_mock.spawn_transport=MockSpawnTransport;
     CHECK(g_transport_calls == tr_var + 1u && g_d12_variety_total == 4u);
     CHECK((g_d12_variety_queued_mask & 0x001Eu) == 0x001Eu);
     g_host_opts.loaded_from_file=1;
@@ -3625,7 +3626,16 @@ static void TestMissionClockChanges(void)
         double age=clock_state.age;
         CHECK(age>0 && g_shared_applied && clock_state.next==age+24);
         role=HF_SESSION_HOST;
-        Seconds(23);
+        if (d==10) {
+            g_host_opts.theater_preset=CD_THEATER_LEVEL12_ULTRAKILL;
+            alias_level[CD_LG_DIFFICULTY_OFF]=0;
+            Seconds(1);
+            CHECK(g_shared_applied && clock_state.age==age+1 && clock_state.next==age+24);
+            alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)d;
+            Seconds(1);
+            CHECK(!g_shared_applied && clock_state.next==age+24 && clock_state.attempts==9);
+            Seconds(21);
+        } else Seconds(23);
         CHECK(host_migration_logs==1 && config.total_cap==(d==10?64:156));
         CHECK(clock_state.age==age+23 && clock_state.next==age+24 && clock_state.attempts==9);
         CHECK(!g_transport_calls && !g_roster_calls);
@@ -3655,9 +3665,38 @@ static void TestMissionClockChanges(void)
         g_ultrakill.surge_accum_s=2;
         ServiceUltrakillTheater(game,(uintptr_t)g_director_mem,CHAOS_BUGS,d,players,1,1.1f);
         CHECK(g_ultrakill.surge_accum_s==2);
+
+        char tmp[MAX_PATH];
+        CHECK(GetTempPathA(sizeof tmp,tmp) && GetTempFileNameA(tmp,"w14",0,g_host_options_path));
+        CHECK(WriteTextWithMtime(g_host_options_path,
+            "{\"theaterPreset\":\"level12-ultrakill\",\"targetActiveUnits\":720}",134409000000000000ULL));
+        g_host_options_mtime=g_bridge_user_edit_mtime=0;
+        g_host_opts.target_active_units=-1;
+        options_poll=0;
+        clock_state.next=clock_state.age;
+        unsigned attempts=clock_state.attempts;
+        Seconds(1);
+        CHECK(g_host_opts.target_active_units==720 && g_last_mission_live_diff==d);
+        CHECK(config.total_cap==(d==10?64:156) && config.cooldown==(d==10?25:10));
+        CHECK(clock_state.attempts==attempts+1 && clock_state.next==clock_state.age+config.cooldown);
+        CHECK(DeleteFileA(g_host_options_path));
+        g_host_options_path[0]=0;
         alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)d;
         ChaosSyncLiveDifficultyConfig(game);
         CHECK(ChaosTierTimer(g_last_mission_live_diff));
+
+        game_state=HF_STATE_SHIP;
+        Seconds(1);
+        CHECK(!g_last_mission_live_diff);
+        alias_level[CD_LG_DIFFICULTY_OFF]=0;
+        game_state=HF_STATE_MISSION;
+        Seconds(1);
+        CHECK(landed && !g_last_mission_live_diff);
+        clock_state.next=clock_state.age;
+        double due=clock_state.next;
+        attempts=clock_state.attempts;
+        Seconds(2);
+        CHECK(clock_state.age==due+2 && clock_state.next==due && clock_state.attempts==attempts);
     }
     D12Setup38(0);
     landed=1;

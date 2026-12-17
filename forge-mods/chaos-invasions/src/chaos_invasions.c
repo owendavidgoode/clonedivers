@@ -5635,7 +5635,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
                                           tls_ship_eid ? tls_ship_eid : g_pending.ship_entity, idxs, ship_n)) {
                     cargo_ready = 1;
                 }
-            } else {
+            } else if (!native_variety) {
                 cargo_ready = 1;
             }
             if (cargo_ready) cargo_patched_any = 1;
@@ -10200,25 +10200,24 @@ static void ChaosRestoreNonD12Config(int live_diff, const char* log_tag)
     }
 }
 
-static void ChaosSyncLiveDifficultyConfig(uintptr_t gbase)
+static int ChaosSyncLiveDifficultyConfig(uintptr_t gbase)
 {
     int live_diff = ChaosLiveMissionDifficulty(gbase);
-    /* Keep the current tier through a failed read on a forced theater. */
-    if (live_diff <= 0 && cd_host_options_active_for_difficulty(&g_host_opts, live_diff)) return;
-    if (live_diff == g_last_mission_live_diff) return;
+    if (live_diff <= 0) return 0;
+    if (live_diff == g_last_mission_live_diff) return 1;
     g_last_mission_live_diff = live_diff;
     if (live_diff >= 12) {
         g_d12_config_active = (g_host_opts.chaos_intensity != CD_CHAOS_OFF) ? 1 : 0;
         if (g_d12_config_active || g_host_opts.loaded_from_file) {
             ChaosApplyEffectiveHostConfig(live_diff, "CHAOS_DIFF_GATE");
         }
-        return;
+        return 1;
     }
     if (ChaosHasActiveSessionOverride()) {
         if (g_d12_config_active) {
             ChaosRestoreNonD12Config(live_diff, "CHAOS_DIFF_GATE");
         }
-        return;
+        return 1;
     }
     if (g_host_opts.loaded_from_file) {
         g_d12_config_active = 0;
@@ -10226,6 +10225,7 @@ static void ChaosSyncLiveDifficultyConfig(uintptr_t gbase)
     } else if (g_d12_config_active) {
         ChaosRestoreNonD12Config(live_diff, "CHAOS_DIFF_GATE");
     }
+    return 1;
 }
 
 static void RefreshActivePackMode(int is_poll)
@@ -10275,8 +10275,9 @@ static void LoadHostOptions(int is_poll)
     int live_diff = 0;
     if (hf && self && hf->game_state && hf->game_state(self) == HF_STATE_MISSION) {
         live_diff = ChaosLiveMissionDifficulty(GameBase(NULL));
+        if (live_diff > 0) g_last_mission_live_diff = live_diff;
+        else live_diff = g_last_mission_live_diff;
     }
-    g_last_mission_live_diff = live_diff;
     g_d12_config_active = (live_diff >= 12 && ho.chaos_intensity != CD_CHAOS_OFF) ? 1 : 0;
     ChaosApplyEffectiveHostConfig(live_diff, "CHAOS_HOST_OPTIONS");
 }
@@ -11417,9 +11418,8 @@ static void Tick(HfMod* mod, float dt, void* user)
     ServicePendingWave(gbase, director, dt);
     ServiceChaosBugBreaches(gbase, 0);
     ServiceChaosDropZones(gbase, 0);
-    ChaosSyncLiveDifficultyConfig(gbase);
-    /* The first host sync consumes the client deadline, even if the config matched. */
-    g_shared_applied = 0;
+    /* Keep the inherited deadline until the first valid host tier sync. */
+    if (ChaosSyncLiveDifficultyConfig(gbase)) g_shared_applied = 0;
 
     if (!landed && living_players > 0) {
         landed = 1;
@@ -11461,9 +11461,13 @@ static void Tick(HfMod* mod, float dt, void* user)
         PublishSharedState(g_share_poll == 2.0f);
     }
 
+    if (g_last_mission_live_diff <= 0 && cd_host_options_active_for_difficulty(&g_host_opts, 0)) {
+        /* Keep mission time moving without spending an unscaled wave. */
+        if (landed) clock_state.age += dt;
+        return;
+    }
     if (!ChaosDue(&clock_state, &config, dt, landed != 0)) return;
     if(ChaosD12GroundGraceActive(gbase))return;
-    if (g_last_mission_live_diff <= 0 && cd_host_options_active_for_difficulty(&g_host_opts, 0)) return;
     g_shared_dirty = 1;
 
     int scaled_wave = ChaosTierTimer(g_last_mission_live_diff);

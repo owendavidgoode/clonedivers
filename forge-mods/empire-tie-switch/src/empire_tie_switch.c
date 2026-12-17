@@ -1,4 +1,5 @@
 /* SDK 16 native driver using the exported bridge's raw-field ownership/replay layer.
+ * 0.4.8 accepts the complete patch_1066 TIE profile alongside the base and legacy profiles.
  * 0.4.7: Requalifies optional deliveries on return without forgetting bridge edits.
  * 0.4.6: Verifies all nine streamed aircraft/E-Web .stream payloads (part=1) and deduplicates archive opens.
  * 0.4.5: Retries a pending ownership check after a temporary lookup failure.
@@ -706,7 +707,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     hf_on_state(mod, StateChange, NULL, 0);
     ewebLogCount = 0;
     hf->log(mod, "E-Web private effect qualified=%d", ewebVerified);
-    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.7)",
+    hf->log(mod, "qualified staged closure parts=%zu pack=%s; waiting for Eagle package residency (v0.4.8)",
         activeAssetCount, g_activePack == TIE_PACK_CLONES ? "clones" : "empire");
     return 0;
 }
