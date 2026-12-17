@@ -667,6 +667,16 @@ public sealed class SquadReportClient
         return true;
     }
 
+    const int MaxShortNumberDigits = 14;
+
+    static bool IsShortJsonNumber(ReadOnlySpan<byte> number)
+    {
+        int digits = 0;
+        foreach (byte c in number)
+            if (c is >= (byte)'0' and <= (byte)'9' && ++digits > MaxShortNumberDigits) return false;
+        return true;
+    }
+
     static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, ScrubPolicy policy, int depth, out int consumedBytes, out string scrubbed, bool preserveLineBreaks)
     {
         scrubbed = "";
@@ -682,9 +692,18 @@ public sealed class SquadReportClient
             }
             if (depth > MaxJsonStringDepth)
             {
-                reader.Skip();
+                // Empty containers and flat arrays of short primitives require
+                // no string decoding. Preserve their spelling, including file [1] copy.log.
+                bool safe = true;
+                while (reader.Read() && reader.CurrentDepth > 0)
+                {
+                    if (reader.TokenType is JsonTokenType.True or JsonTokenType.False or JsonTokenType.Null ||
+                        (reader.TokenType == JsonTokenType.Number && IsShortJsonNumber(reader.ValueSpan))) continue;
+                    safe = false;
+                    reader.Skip();
+                }
                 consumedBytes = (int)reader.BytesConsumed;
-                scrubbed = "null";
+                scrubbed = safe ? Encoding.UTF8.GetString(utf8[..consumedBytes]) : "null";
                 return true;
             }
 
@@ -2947,14 +2966,6 @@ public sealed class SquadReportClient
                 i = profileEnd - 1;
                 continue;
             }
-            // A child directory or filename can contain a literal JSON-like subscript.
-            if (TryPathLabelEnd(text, i, out int labelEnd) &&
-                ((i > 0 && (char.IsLetterOrDigit(text[i - 1]) || text[i - 1] is '/' or '\\' or '_' or '-')) ||
-                 HasPathSuffix(text, labelEnd)))
-            {
-                i = labelEnd - 1;
-                continue;
-            }
 
             utf8 ??= Encoding.UTF8.GetBytes(text);
             if (i > prevCharIdx)
@@ -3213,11 +3224,7 @@ public sealed class SquadReportClient
         return true;
     }
 
-    static bool HasPathSuffix(string text, int end) =>
-        end < text.Length && (text[end] is '/' or '\\' ||
-            (text[end] == '.' && end + 1 < text.Length && char.IsLetterOrDigit(text[end + 1])));
-
-    static int ProfileWordEnd(string text, int start)
+    static int ProfileWordEnd(string text, int start, bool lookingForChild = false)
     {
         int end = start;
         while (end < text.Length)
@@ -3229,7 +3236,10 @@ public sealed class SquadReportClient
                 end = afterLabel;
                 continue;
             }
-            if (char.IsWhiteSpace(c) || c is '/' or '\\' or '"' or ':' or ';' or ',' or '=' or '|' or ')' or ']' or '}') break;
+            if (char.IsWhiteSpace(c) || c is '/' or '\\' or '"' or ':' or '=' or '|') break;
+            // Once a terminal boundary is saved, punctuation can still belong
+            // to a directory name. Quotes, fields and line breaks still stop us.
+            if (!lookingForChild && c is ';' or ',' or ')' or ']' or '}') break;
             if (c == '\'')
             {
                 // A single or doubled apostrophe joins letters in a name. Leave
@@ -3263,22 +3273,26 @@ public sealed class SquadReportClient
 
     static bool IsSeparateProfileJson(string text, int start, int end)
     {
-        if (HasPathSuffix(text, end)) return false;
-        int word = end;
-        while (word < text.Length && IsHorizontalWhitespace(text[word])) word++;
-        if (word < text.Length && char.IsLetterOrDigit(text[word]))
-        {
-            int next = ProfileWordEnd(text, word);
-            if (!IsProfileField(text, word, next) && text.AsSpan(word, next - word) is not "failed")
-                return false; // e.g. Jane [1] Doe: Access denied
-        }
-
         // Validate just the bracketed token, leaving sentence punctuation outside.
         var utf8 = Encoding.UTF8.GetBytes(text, start, end - start);
         if (!HasValidJsonOpening(utf8)) return false;
         var reader = new Utf8JsonReader(utf8);
-        try { return reader.Read() && reader.TrySkip(); }
+        try { if (!reader.Read() || !reader.TrySkip()) return false; }
         catch (JsonException) { return false; }
+
+        // Only a single short unsigned index can join two parts of a name.
+        // Keep long IDs and multi-value arrays available to the JSON writer.
+        var index = text.AsSpan(start + 1, end - start - 2).Trim();
+        if (text[start] != '[' || index.IsEmpty || index.Length > MaxShortNumberDigits ||
+            index.ContainsAnyExceptInRange('0', '9') || end == text.Length || text[end] != ' ') return true;
+
+        int word = end + 1;
+        while (word < text.Length && text[word] == ' ') word++;
+        if (word == text.Length || !char.IsUpper(text[word]) || TryMatchHttpScheme(text, word, out _, out _))
+            return true;
+        int next = ProfileWordEnd(text, word);
+        return !char.IsLetter(text[next - 1]) || IsProfileField(text, word, next) ||
+            text.AsSpan(word, next - word).Equals("failed", StringComparison.OrdinalIgnoreCase);
     }
 
     static int ProfileEnd(string text, int root, int start)
@@ -3287,7 +3301,9 @@ public sealed class SquadReportClient
         if (end == start || end == text.Length || text[end] != ' ') return end;
 
         int firstEnd = end;
-        int proseStart = -1;
+        while (root > 0 && IsHorizontalWhitespace(text[root - 1])) root--;
+        bool quoted = root > 0 && text[root - 1] is '"' or '\'';
+        int terminalEnd = -1;
         bool bracketedContinuation = false;
         while (end < text.Length && text[end] == ' ')
         {
@@ -3295,27 +3311,28 @@ public sealed class SquadReportClient
             while (word < text.Length && text[word] == ' ') word++;
             if (word < text.Length && text[word] is '[' or '{' && TryPathLabelEnd(text, word, out int labelEnd))
             {
-                if (IsSeparateProfileJson(text, word, labelEnd)) return proseStart >= 0 ? proseStart : end;
+                // Defer the split until we know whether a child separator
+                // confirms that the entire segment belongs to the path.
+                if (terminalEnd < 0 && IsSeparateProfileJson(text, word, labelEnd)) terminalEnd = end;
                 bracketedContinuation = true;
             }
-            int next = ProfileWordEnd(text, word);
+            int next = ProfileWordEnd(text, word, lookingForChild: terminalEnd >= 0);
             if (next == word) break;
             if (next < text.Length && text[next] is '=' or ':')
             {
                 // Keep known labels intact. An unknown word before a colon
                 // may be part of the profile, regardless of capitalization.
-                if (proseStart >= 0) return proseStart;
+                if (terminalEnd >= 0) return terminalEnd;
                 return IsProfileField(text, word, next) ? end : next;
             }
-            if (proseStart < 0 && text.AsSpan(word, next - word) is "failed") proseStart = end;
+            if (terminalEnd < 0 && !quoted && text.AsSpan(word, next - word) is "failed") terminalEnd = end;
             end = next;
         }
 
         // A child path confirms the segment. At a terminal boundary, allow
         // spaces in standalone paths and field values, but retain inline prose.
         if (end < text.Length && text[end] is '/' or '\\') return end;
-        while (root > 0 && IsHorizontalWhitespace(text[root - 1])) root--;
-        if (proseStart >= 0 && (root == 0 || text[root - 1] is not ('"' or '\''))) return proseStart;
+        if (terminalEnd >= 0) return terminalEnd;
         return bracketedContinuation || root == 0 || text[root - 1] is '\r' or '\n' or '"' or '\'' or '=' or ':' or '(' or '[' or '{' or ',' or ';' or '|'
             ? end : firstEnd;
     }

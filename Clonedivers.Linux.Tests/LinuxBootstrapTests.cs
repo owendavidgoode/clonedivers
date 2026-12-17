@@ -38,18 +38,38 @@ internal static class LinuxBootstrapTests
         }
 
         const string otherHome = "/srv/unrelated";
-        foreach (string suffix in new[] { ".", ",", ";", ":", "!", "?", " status=401" })
+        string payload = LinuxSupport.Redact("payload[12345678901234567]", otherHome);
+        using (var array = JsonDocument.Parse(payload["payload".Length..]))
+            check(payload.StartsWith("payload", StringComparison.Ordinal) && array.RootElement.GetArrayLength() == 1 &&
+                array.RootElement[0].GetString() == "[Steam ID]", "An identifier-adjacent array keeps a quoted ID marker");
+        foreach (string suffix in new[] { ".", ",", ";", ":", "!", "?", " status=401", " failed.", " disk full", " Doe: Access denied" })
             check(LinuxSupport.Redact("/home/Alice [12345678901234567]" + suffix, otherHome) ==
                 "/home/[user] [\"[Steam ID]\"]" + suffix,
                 $"Separate JSON array stays intact after a profile before '{suffix}'");
         check(LinuxSupport.Redact("""/home/Alice {"id":12345678901234567}.""", otherHome) ==
             """/home/[user] {"id":"[Steam ID]"}.""", "Separate JSON object keeps its ID policy after a profile");
+        foreach (string tail in new[] { " https://example.org/next", "\nnext/path" })
+            check(LinuxSupport.Redact("/home/Alice [1]" + tail, otherHome) == "/home/[user] [1]" + tail,
+                "A separator inside a later URL or line cannot extend the profile");
         foreach (var (path, expected) in new[]
         {
             (@"C:\Users\Jane [QA Team] Doe: Access denied", @"C:\Users\[user]: Access denied"),
             ("at /home/Jane [QA Team] Doe", "at /home/[user]"),
             ("at /home/Jane [1] Doe failed", "at /home/[user] failed"),
             (@"C:\Users\Jane [1] Doe: Access denied", @"C:\Users\[user]: Access denied"),
+            ("/home/Jane [12345678901234] Doe", "/home/[user]"),
+            ("/home/Alice [123456789012345] Doe", "/home/[user] [123456789012345] Doe"),
+            ("/home/Alice [1,2] Doe", "/home/[user] [1,2] Doe"),
+            ("/home/Alice [1] Status: 401", "/home/[user] [1] Status: 401"),
+            ("/home/Alice [1] failed.", "/home/[user] [1] failed."),
+            ("/home/Alice [1].", "/home/[user] [1]."),
+            (@"C:\Users\Jane [1]-Doe\logs", @"C:\Users\[user]\logs"),
+            (@"\\host\Users\Jane [1]-Doe\logs", @"\\host\Users\[user]\logs"),
+            ("C:/Users/Jane [1]-Doe/logs", "C:/Users/[user]/logs"),
+            ("/home/Jane [1]-Doe/logs", "/home/[user]/logs"),
+            ("/home/Jane [1], Doe/logs", "/home/[user]/logs"),
+            ("/home/Alice [1] \"next/path\"", "/home/[user] [1] \"next/path\""),
+            ("/home/Jane [1] [2]-Doe/logs", "/home/[user]/logs"),
             ("/home/Jane [QA Team]", "/home/[user]"),
             ("/Users/Jane {QA} Doe", "/Users/[user]"),
             (@"C:\Users\Jane [1] Doe\logs", @"C:\Users\[user]\logs"),
@@ -71,7 +91,8 @@ internal static class LinuxBootstrapTests
         {
             dir = "/home/\U0001F680[1]Alice/log", log = "info [1,2] done",
             session = "/home/Alice/session[1]/log", file = @"C:\Users\Alice\file[1].log",
-            child = "/Users/Alice/{}/[1].log"
+            child = "/Users/Alice/{}/[1].log", spaced = @"C:\Users\Alice\file [1] copy.log",
+            arrays = """[12, 34] [true,null] [12345678901234] [123456789012345] [12345678901234567] ["SampleVal"] [[1]] {"x":1}"""
         });
         for (int depth = 1; depth <= 17; depth++)
         {
@@ -87,7 +108,9 @@ internal static class LinuxBootstrapTests
                     leaf.RootElement.GetProperty("session").GetString() == "/home/[user]/session[1]/log" &&
                     leaf.RootElement.GetProperty("file").GetString() == @"C:\Users\[user]\file[1].log" &&
                     leaf.RootElement.GetProperty("child").GetString() == "/Users/[user]/{}/[1].log" &&
-                    leaf.RootElement.GetProperty("log").GetString() == "info null done",
+                    leaf.RootElement.GetProperty("spaced").GetString() == @"C:\Users\[user]\file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("log").GetString() == "info [1,2] done" &&
+                    leaf.RootElement.GetProperty("arrays").GetString() == "[12, 34] [true,null] [12345678901234] null null null null null",
                     $"Linux preserves path brackets and omits only excess JSON at wrapper depth {depth}");
             }
         }
