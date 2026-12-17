@@ -215,14 +215,16 @@ public sealed class SquadReportClient
         return joined.Length <= 2000 ? joined : joined[..2000];
     }
 
+    const string QuotedOrEscapedString = """(?:\\"(?:\\.|[^"\\])*(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$))""";
+    const string AuthHeaderPattern = $"""(?i)"?authorization"?\s*[:=]\s*(?:{QuotedOrEscapedString}|(?:Bearer|Basic|Digest|Negotiate|Token)\b(?:{QuotedOrEscapedString}|\\.|[^\r\n;"])*)""";
+    const string CredentialsPattern = """(?i)"?(?:steamLoginSecure|sessionid|token|ticket|password|secret|api[_-]?key|authorization)"?\s*[:=]\s*(?:"(?:\\.|[^"\\])*(?:"|$)|(?:Bearer|Basic|Digest|Negotiate|Token)\s+\S+|\S+)""";
+    const string DigestSchemePattern = $"""(?i)\bDigest\s+(?=[A-Za-z0-9_-]+\s*=)(?:[A-Za-z0-9_-]+\s*=\s*(?:{QuotedOrEscapedString}|[^,\s;"]+)(?:\s*,\s*)?)+""";
+
     internal static string ScrubCredentials(string text)
     {
-        const string authHeader = """(?i)"?authorization"?\s*[:=]\s*(?:"(?:\\.|[^"\\])*(?:"|$)|(?:Bearer|Basic|Digest|Negotiate|Token)\b(?:\\.|"(?:\\.|[^"\\])*(?:"|$)|[^\r\n;"])*)""";
-        const string credentials = """(?i)"?(?:steamLoginSecure|sessionid|token|ticket|password|secret|api[_-]?key|authorization)"?\s*[:=]\s*(?:"(?:\\.|[^"\\])*(?:"|$)|(?:Bearer|Basic|Digest|Negotiate|Token)\s+\S+|\S+)""";
-        const string digestScheme = """(?i)\bDigest\s+(?=[A-Za-z0-9_-]+\s*=)(?:[A-Za-z0-9_-]+\s*=\s*(?:\\?"(?:\\.|[^"\\])*(?:\\?"|$)|[^,\s;"]+)(?:\s*,\s*)?)+""";
-        text = Regex.Replace(text, authHeader, "[redacted-credential]");
-        text = Regex.Replace(text, credentials, "[redacted-credential]");
-        text = Regex.Replace(text, digestScheme, "Digest [redacted]");
+        text = Regex.Replace(text, AuthHeaderPattern, "[redacted-credential]");
+        text = Regex.Replace(text, CredentialsPattern, "[redacted-credential]");
+        text = Regex.Replace(text, DigestSchemePattern, "Digest [redacted]");
         text = Regex.Replace(text, @"(?i)\b(Bearer|Basic|Negotiate)\s+[A-Za-z0-9._~+/=-]+", "$1 [redacted]");
         return Regex.Replace(text, @"\b[0-9a-fA-F]{40,}\b", "<hex-redacted>");
     }
