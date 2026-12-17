@@ -213,6 +213,7 @@ static class ForgeClarityTests
             WindowActivationTests(check);
             Task.Run(() => WarbondProcessTests(area, check)).GetAwaiter().GetResult();
             States(area, check);
+            Task.Run(() => ClassicResyncAfterRestore(area, check)).GetAwaiter().GetResult();
             Task.Run(() => AsyncFlowTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => ReviewHandoffTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => SetupHandoffTests(area, check)).GetAwaiter().GetResult();
@@ -274,14 +275,14 @@ static class ForgeClarityTests
             check(HellForgeWarbonds.ManagerWindowOpen() == (proc != "helldivers2"), "ManagerWindowOpen detects only manager process " + proc);
             probes.Clear();
             bool refused = false;
-            try { await new HellForgeWarbonds(wbRoot, cmds, Backend).OpenAsync(); }
+            try { await new HellForgeWarbonds(wbRoot, cmds, new(wbRoot, Backend)).OpenAsync(); }
             catch (InvalidOperationException e) { refused = e.Message.Contains("HellForge window"); }
             check(refused, "HellForgeWarbonds AnyProcessNamed blocks opening when " + proc + " is running");
             check(probes.Count(name => name == proc) == 1 && probes[0] == "helldivers2" && cmds.StatusReads == 0,
                 "Home and launch use only the idle check, without a manager-close pass for " + proc);
         }
         HellForgeWarbonds.AnyProcessNamed = _ => false;
-        check(!HellForgeWarbonds.ManagerWindowOpen() && await new HellForgeWarbonds(wbRoot, cmds, Backend).OpenAsync() == 1,
+        check(!HellForgeWarbonds.ManagerWindowOpen() && await new HellForgeWarbonds(wbRoot, cmds, new(wbRoot, Backend)).OpenAsync() == 1,
             "closing injected process allows HellForgeWarbonds to unlock owned Warbonds");
     }
     static void States(string area, Action<bool, string> check)
@@ -855,6 +856,46 @@ static class ForgeClarityTests
         }
     }
 
+    static async Task ClassicResyncAfterRestore(string area, Action<bool, string> check)
+    {
+        var root = CreateForgeRoot(Path.Combine(area, "classic-restore"));
+        SeedWarbondFixture(root, createReceipt: true);
+        var profile = Path.Combine(root, "profiles", "default");
+        var receipt = Path.Combine(profile, HellForgeAccount.ReceiptName);
+        var legacy = JsonNode.Parse(File.ReadAllText(receipt))!.AsObject();
+        legacy.Remove("account");
+        legacy["policy"] = "one-way-v1";
+        legacy["importedUtc"] = "2026-11-01T12:00:00Z";
+        File.WriteAllText(receipt, legacy.ToJsonString());
+        var backups = Directory.CreateDirectory(Path.Combine(profile, "backups"));
+        File.WriteAllText(Path.Combine(backups.FullName, "20261102-000000-000-restore.json"), "{}");
+        var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
+        var stale = File.ReadAllText(seal);
+        var cmds = new FakeCommands(root);
+        int opened = 0, imports = 0;
+        HellForgeForm.CreateCommands = _ => cmds;
+        HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (args, _) =>
+        {
+            if (args[1] == "import") imports++;
+            return Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}""");
+        });
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        HellForgeForm.ShowPrompt = (_, _, _, _, _) => DialogResult.OK;
+        HellForgeForm.OpenManager = _ => opened++;
+        using var form = new HellForgeForm(new HellForgePreferences { InstallRoot = root, Mode = "regular" });
+        SynchronizationContext.SetSynchronizationContext(null);
+        await Invoke(form, "SyncAccountAsync");
+        check(opened == 1 && imports == 0 && Field<bool>(form, "syncRequested") &&
+            File.ReadAllText(seal) == stale && File.ReadAllText(receipt + ".v1.bak") == legacy.ToJsonString() &&
+            JsonNode.Parse(File.ReadAllText(receipt))!["account"] != null,
+            "classic resync binds the restored v1 character and opens fresh capture without replaying the old seal");
+        File.WriteAllText(seal, stale.Replace("11-01", "11-03"));
+        await Invoke(form, "RefreshAsync");
+        check(imports == 1 && opened == 1 && !Field<bool>(form, "syncRequested") &&
+            (await HellForgeForm.CreateAccount(root).ReadAsync()).Imported,
+            "classic resync imports the replacement post-restore capture exactly once");
+    }
+
     static async Task AsyncFlowTests(string area, Action<bool, string> check)
     {
         SynchronizationContext.SetSynchronizationContext(null);
@@ -879,23 +920,6 @@ static class ForgeClarityTests
         }
         HellForgeForm.CreateCommands = _ => cmds;
         HellForgeForm.CreateAccount = r => new HellForgeAccount(r, Backend);
-        HellForgeForm.SelectAccountAction = (client, ct) => client.SelectAccountAsync(ct, reviewCapture: false);
-        HellForgeForm.ImportAccountAction = async (client, ct) =>
-        {
-            await client.SelectAccountAsync(ct, reviewCapture: false);
-            await new HellForgeAccount(client.Root, Backend).ImportAsync(ct);
-            return await HellForgeForm.TryOpenWarbondsAction(client, ct);
-        };
-        HellForgeForm.TryOpenWarbondsAction = (client, ct) =>
-            WarbondOutcome.ReviewAsync(async token => await new HellForgeWarbonds(client.Root, cmds, Backend).OpenAsync(token), ct);
-        HellForgeForm.OpenWarbondsAction = (client, ct) => new HellForgeWarbonds(client.Root, cmds, Backend).OpenAsync(ct);
-        HellForgeForm.EnsureAccountAction = async (client, ct) =>
-        {
-            await client.SelectAccountAsync(ct, reviewCapture: false);
-            var acc = await new HellForgeAccount(client.Root, Backend).ReadAsync(ct);
-            if (!acc.Imported) throw new InvalidOperationException(acc.Message);
-            return HellForgeAccount.Profile;
-        };
 
         using var form = new HellForgeForm(new HellForgePreferences { InstallRoot = root, Mode = "regular" });
         SynchronizationContext.SetSynchronizationContext(null);

@@ -279,16 +279,13 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     internal ForgePlayerState? State { get; private set; }
     internal bool OwnsSession { get; private set; }
     Guid? ownedRunId;
-    internal bool RequestedAccountSync { get; private set; }
+    internal bool RequestedAccountSync => syncRequest != null;
     internal long CompletedImports { get; private set; }
     internal sealed record SyncRequest(bool SawAttempt, bool RefreshImported, string? Root);
     SyncRequest? syncRequest;
-    internal SyncRequest? PendingAccountSync => RequestedAccountSync ? syncRequest : null;
-    internal void ResumeAccountSync(SyncRequest? request)
-    {
+    internal SyncRequest? PendingAccountSync => syncRequest;
+    internal void ResumeAccountSync(SyncRequest? request) =>
         syncRequest = request?.Root == ResolvedInstallRoot ? request : null;
-        RequestedAccountSync = syncRequest != null;
-    }
     internal bool NeedsAccountImport => RequestedAccountSync && !Disconnected && !SessionActive && !Game.IsRunning() && State?.Account is { Captured: true, Imported: false };
     // A faulted bridge can neither confirm nor end a session; closing stdin hands cleanup to the bridge's EOF path, so it must not pin the window.
     internal bool Disconnected => connection.Faulted;

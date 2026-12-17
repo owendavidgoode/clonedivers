@@ -57,13 +57,13 @@ public sealed class HellForgeWarbonds
 
     public HellForgeWarbonds(string root) : this(root, new HellForgeCommands(root)) { }
     internal HellForgeWarbonds(string root, IHellForgeCommands commands,
-        Func<IReadOnlyList<string>, CancellationToken, Task<string>>? backend = null, Func<bool>? processesRunning = null)
+        HellForgeAccount? account = null, Func<bool>? processesRunning = null)
     {
         this.root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)); this.commands = commands;
         for (var directory = new DirectoryInfo(this.root); directory != null; directory = directory.Parent) FileSafety.RejectLink(directory.FullName);
         profile = FileSafety.Child(FileSafety.Child(this.root, "profiles"), HellForgeAccount.Profile);
         snapshot = FileSafety.Child(FileSafety.Child(this.root, "account-snapshot"), HellForgeAccount.Profile);
-        account = new HellForgeAccount(this.root, backend);
+        this.account = account ?? new HellForgeAccount(this.root);
         this.processesRunning = processesRunning ?? ProcessesRunning;
     }
     static bool ProcessRunningByName(string name)

@@ -1466,6 +1466,9 @@ static class HellForgeTests
         check(await reject(async () => { await account.ReadAsync(); }) && imports == 1, "the official current-account seal check still runs after an import receipt exists");
         refused = false;
         File.WriteAllText(Path.Combine(snapshot, "progression.json"), "{\"experience\":2000}");
+        check(await reject(() => account.ImportAsync()) && imports == 1,
+            "a distinct capture at the last consumed seal time cannot replay currencies");
+        File.WriteAllText(Path.Combine(snapshot, "seal.json"), """{"steamAccount":"1","capturedUtc":"2026-11-02T00:00:00Z"}""");
         check(!(await account.ReadAsync()).Imported, "a new capture needs a fresh merge rather than inheriting a stale receipt");
         await account.ImportAsync();
         using (var policy = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "account-import.json"))))
@@ -1478,6 +1481,7 @@ static class HellForgeTests
         var incomplete = new HellForgeAccount(install, (_, _) => Task.FromResult("{\"categories\":{\"level\":{\"vanilla\":\"not captured\"}}}"));
         check(await reject(async () => { await incomplete.ReadAsync(); }), "metadata alone cannot turn an incomplete official review into a ready account");
         File.WriteAllText(Path.Combine(snapshot, "progression.json"), "{\"experience\":3000}");
+        File.WriteAllText(Path.Combine(snapshot, "seal.json"), """{"steamAccount":"1","capturedUtc":"2026-11-03T00:00:00Z"}""");
         var beforePolicy = File.ReadAllText(Path.Combine(folder, "account-import.json"));
         var failing = new HellForgeAccount(install, (args, ct) => args[1] == "import" ? throw new IOException("Import failed") : Backend(args, ct));
         check(await reject(() => failing.ImportAsync()) && File.ReadAllText(Path.Combine(folder, "account-import.json")) == beforePolicy && !(await account.ReadAsync()).Imported,
@@ -1689,6 +1693,7 @@ static class HellForgeTests
         var legacy = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
         legacy["policy"] = "one-way-v1";
         legacy.Remove("account");
+        legacy.Remove("capturedUtc");
         File.WriteAllText(path, legacy.ToJsonString());
         async Task Resync()
         {
@@ -1706,6 +1711,15 @@ static class HellForgeTests
             await account.PrepareForCaptureAsync(default);
             check(File.ReadAllText(path).Contains("\"account\"") && await reject(() => account.ImportAsync()) && imports == 0,
                 "a newer profile restore allows binding the original v1 identity without replaying its stale capture");
+            File.WriteAllText(seal, original.Replace("01-01T00", "01-01T12"));
+            check(await reject(() => account.ImportAsync()) && imports == 0, "a capture exactly at the restore boundary is stale");
+            File.WriteAllText(seal, original.Replace("01-01", "01-02"));
+            var busy = new HellForgeAccount(root, (args, _) => args[1] == "import"
+                ? throw new IOException("fixture busy before commit")
+                : Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
+            check(await reject(() => busy.ImportAsync()) && !account.HasPendingJournal() &&
+                await account.ReadAsync(forSync: true) is { Captured: true, Imported: false },
+                "post-restore pre-commit failure leaves the fresh snapshot eligible for Retry import");
         }
         else
         {
@@ -1718,6 +1732,29 @@ static class HellForgeTests
         await Resync();
         check(captures == 1 && imports == 1 && (await account.ReadAsync()).Imported &&
             File.ReadAllText(path + ".v1.bak") == legacy.ToJsonString(), $"legacy receipt binds before replacement and the fresh capture merges once (restored={restored})");
+        var spent = Path.Combine(profile, "profile.json");
+        File.WriteAllText(spent, """{"currencies":0}""");
+        var savedReceipt = File.ReadAllBytes(path);
+        File.WriteAllText(seal, original);
+        check(await reject(() => account.ImportAsync()) && imports == 1 && File.ReadAllText(spent) == """{"currencies":0}""" &&
+            File.ReadAllBytes(path).SequenceEqual(savedReceipt) && !account.HasPendingJournal(),
+            $"re-presenting the superseded seal leaves spent currencies and the newer receipt intact (restored={restored})");
+        File.WriteAllText(seal, original.Replace("01-01", "01-02"));
+        check((await account.ReadAsync()).Imported && imports == 1, "the current seal remains usable after a replay attempt");
+        if (restored)
+        {
+            File.WriteAllText(seal, original.Replace("01-01T00", "01-01T23"));
+            check(await reject(() => account.ImportAsync()) && imports == 1,
+                "clock skew cannot move the consumed seal time backwards even after the restore boundary");
+            File.WriteAllText(seal, original.Replace("01-01", "01-03"));
+            var older = System.Text.Json.Nodes.JsonNode.Parse(savedReceipt)!.AsObject();
+            older["capture"] = new string('b', 64);
+            older["capturedUtc"] = "2026-01-01T23:00:00Z";
+            File.WriteAllText(Path.Combine(profile, HellForgeAccount.PendingName),
+                JsonSerializer.Serialize(new { Phase = "committed", Receipt = older }));
+            check(await reject(() => account.ImportAsync()) && File.ReadAllBytes(path).SequenceEqual(savedReceipt) &&
+                account.HasPendingJournal() && imports == 1, "an older committed journal cannot roll back the consumed seal time");
+        }
     }
 
     static async Task AccountLifecycleTests(string install, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject)
@@ -1811,6 +1848,8 @@ static class HellForgeTests
         var recoveryTime = DateTimeOffset.UtcNow;
         File.WriteAllText(Path.Combine(backups, recoveryTime.UtcDateTime.ToString("yyyyMMdd-HHmmss-fff") + "-restore.json"), committedProfile);
         File.WriteAllText(Path.Combine(folder, "profile.json"), "{\"revision\":0}");
+        // The replacement must be later than both the restore and the consumed seal (+2s above).
+        recoveryTime = recoveryTime.AddSeconds(3);
         Capture(1, recoveryTime.AddSeconds(1));
         await account.ImportAsync();
         check(imports == before + 1 && (await account.ReadAsync()).Imported && !File.Exists(pendingPath),
@@ -1822,7 +1861,9 @@ static class HellForgeTests
         check(forward.Captured && !forward.Imported && imports == before + 1 && (await account.ReadAsync()).Imported && !File.Exists(pendingPath),
             "a committed journal left beside its saved receipt does not block a later sync, which merges forward once");
         var unsaved = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(receiptPath))!.AsObject();
-        unsaved["capture"] = new string('a', 64); unsaved["importedUtc"] = DateTimeOffset.UtcNow; var unsavedText = unsaved.ToJsonString();
+        unsaved["capture"] = new string('a', 64); unsaved["importedUtc"] = DateTimeOffset.UtcNow;
+        unsaved["capturedUtc"] = recoveryTime.AddMilliseconds(2500);
+        var unsavedText = unsaved.ToJsonString();
         File.WriteAllText(pendingPath, JsonSerializer.Serialize(new { Phase = "committed", Receipt = JsonSerializer.Deserialize<JsonElement>(unsavedText), BeforeProfileHash = "fixture" }));
         Capture(1, recoveryTime.AddSeconds(3)); before = imports;
         var unfinished = await account.ReadAsync(); await account.ImportAsync();

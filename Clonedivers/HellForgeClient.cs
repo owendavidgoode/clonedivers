@@ -483,7 +483,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     };
     public string Root { get; } = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
     internal bool LinuxNamespace { get; init; }
-    internal Func<IReadOnlyList<string>, CancellationToken, Task<string>>? AccountBackend { get; init; }
+    internal Func<string, HellForgeAccount> CreateAccount { get; init; } = path => new(path);
     public HellForgeClient(string root) : this(HellForgeCommands.ValidateRoot(root), new HellForgeCommands(root)) { }
 
     sealed class NoopDisposable : IDisposable
@@ -906,7 +906,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         var account = profiles.GetProperty("profiles").EnumerateArray().FirstOrDefault(p => Text(p, "name") == HellForgeAccount.Profile);
         if (account.ValueKind == JsonValueKind.Undefined || !HellForgeAccount.IsSupportedAccountTemplate(Text(account, "template")))
             throw new InvalidDataException("The default account profile is missing or uses a test template. Restore it in HellForge before syncing; existing characters will not be reset.");
-        var helper = new HellForgeAccount(Root, AccountBackend);
+        var helper = CreateAccount(Root);
         if (reviewCapture) await helper.BindLegacyReceiptAsync(ct);
         else await helper.PrepareForCaptureAsync(ct);
         await RequireIdleAsync(ct);
@@ -916,7 +916,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     public async Task<string> EnsureAccountAsync(CancellationToken ct = default)
     {
         await SelectAccountAsync(ct);
-        var account = await new HellForgeAccount(Root, AccountBackend).ReadAsync(ct);
+        var account = await CreateAccount(Root).ReadAsync(ct);
         if (!account.Imported) throw new InvalidOperationException(account.Message);
         return HellForgeAccount.Profile;
     }
@@ -931,7 +931,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         return (HellForgeAccount.Profile, true);
     }
 
-    public Task<int> OpenOwnedWarbondsAsync(CancellationToken ct = default) => new HellForgeWarbonds(Root, commands, AccountBackend).OpenAsync(ct);
+    public Task<int> OpenOwnedWarbondsAsync(CancellationToken ct = default) => new HellForgeWarbonds(Root, commands, CreateAccount(Root)).OpenAsync(ct);
     // Best effort after an import or an idle review: an open HellForge window or a busy profile only defers it to the next review.
     internal Task<WarbondOutcome> TryOpenOwnedWarbondsAsync(CancellationToken ct = default) =>
         WarbondOutcome.ReviewAsync(async token => await OpenOwnedWarbondsAsync(token), ct);
@@ -945,7 +945,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     internal async Task ImportProfileAsync(CancellationToken ct)
     {
         await SelectAccountAsync(ct);
-        await new HellForgeAccount(Root, AccountBackend).ImportAsync(ct);
+        await CreateAccount(Root).ImportAsync(ct);
     }
 
     // Cache only a display review bracketed by the same user, sealed bytes and profile stamps.
@@ -1516,7 +1516,8 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     async Task<JsonElement> StartAsync(CancellationToken ct, string? profile, bool starter)
     {
         ct.ThrowIfCancellationRequested();
-        using var account = new HellForgeAccount(Root).Lease();
+        var account = CreateAccount(Root);
+        using var lease = account.Lease();
         RequireNoInterruptedPack();
         if (profile != null)
         {
@@ -1524,6 +1525,8 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             if (profile.Length > 64 || profile.StartsWith('-')) throw new InvalidDataException("Invalid local profile name.");
         }
         RequireReady(await StatusAsync(ct));
+        if (!starter && string.Equals(profile, HellForgeAccount.Profile, PlatformPaths.Comparison))
+            await account.RequireImportedForLaunchAsync(ct);
         if (HellForgeAccount.CaptureBlock() is { } block) throw new InvalidOperationException(block);
         if (starter && !HellForgeAccount.CanPlayWithoutSync(Root))
             throw new InvalidOperationException("Account data changed while preparing to launch. Review your HD2 account before playing.");

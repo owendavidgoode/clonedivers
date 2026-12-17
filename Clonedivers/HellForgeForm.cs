@@ -422,7 +422,7 @@ public sealed class HellForgeForm : Form
     {
         var validated = HellForgeCommands.ValidateRoot(root);
         var cmds = CreateCommands(validated);
-        var client = new HellForgeClient(validated, cmds);
+        var client = new HellForgeClient(validated, cmds) { CreateAccount = CreateAccount };
         if (cmds is not HellForgeCommands) client.RequireCliQuiescent = () => { };
         return client;
     }
@@ -536,7 +536,7 @@ public sealed class HellForgeForm : Form
                 if (account == null || accountKey == null || accountKey != lastAccountFingerprint ||
                     DateTime.UtcNow < lastAccountReadUtc || DateTime.UtcNow - lastAccountReadUtc >= TimeSpan.FromMinutes(5))
                 {
-                    (var reviewedState, var reviewed, var reviewErr) = await ReviewAccountWithErrorAsync(accountHelper, refreshToken);
+                    (var reviewedState, var reviewed, var reviewErr) = await ReviewAccountWithErrorAsync(accountHelper, refreshToken, syncRequested);
                     var transient = !reviewed && reviewErr != null &&
                         await Task.Run(() => HellForgeAccount.IsTransientReviewError(reviewErr, root), refreshToken);
                     if (!StillCurrent()) return;
@@ -612,9 +612,9 @@ public sealed class HellForgeForm : Form
         var (state, reviewed, _) = await ReviewAccountWithErrorAsync(account, ct);
         return (state, reviewed);
     }
-    internal static async Task<(HellForgeAccountState State, bool Reviewed, Exception? Error)> ReviewAccountWithErrorAsync(HellForgeAccount account, CancellationToken ct)
+    internal static async Task<(HellForgeAccountState State, bool Reviewed, Exception? Error)> ReviewAccountWithErrorAsync(HellForgeAccount account, CancellationToken ct, bool forSync = false)
     {
-        try { return (await account.ReadAsync(ct), true, null); }
+        try { return (await account.ReadAsync(ct, forSync), true, null); }
         catch (Exception error) when (error is not OperationCanceledException) { return (new(false, false, error.Message), false, error); }
     }
     bool OfferUpdate => launcherRelease != null && !updateDeferred && updates.Enabled;
@@ -1014,7 +1014,7 @@ public sealed class HellForgeForm : Form
         await PrepareCoreAsync();
         if (client.InterruptedGameplayProblem() == null && client.InterruptedPackProblem() == null &&
             preferences.AppliedSelection == preferences.SelectionKey &&
-            (await CreateAccount(client.Root).ReadAsync(WorkToken)).Imported != true)
+            (await CreateAccount(client.Root).ReadAsync(WorkToken, forSync: true)).Imported != true)
             await SyncAccountCoreAsync(client);
     }
     Progress<(long done, long total)> CreateByteProgress(string prefix, Func<bool> active) => new(p => {
@@ -1205,7 +1205,7 @@ public sealed class HellForgeForm : Form
     {
         syncRequested = false;
         await SelectAccountAction(client, WorkToken);
-        lastAccount = await CreateAccount(client.Root).ReadAsync(WorkToken);
+        lastAccount = await CreateAccount(client.Root).ReadAsync(WorkToken, forSync: true);
         if (lastAccount is not { Captured: true, Imported: false })
         {
             await CreateAccount(client.Root).PrepareForCaptureAsync(WorkToken);

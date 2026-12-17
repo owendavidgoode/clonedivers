@@ -65,7 +65,7 @@ static class WarbondTests
             if (StartSession) Cli.Running = true;
             return Task.FromResult("{\"categories\":{\"level\":{\"vanilla\":\"12,345 XP\"}}}");
         }
-        public Task<int> Open() => new HellForgeWarbonds(Root, Cli, Backend, () => ProcessesRunning).OpenAsync(Cancellation.Token);
+        public Task<int> Open() => new HellForgeWarbonds(Root, Cli, new(Root, Backend), () => ProcessesRunning).OpenAsync(Cancellation.Token);
     }
     sealed class Commands(string root) : IHellForgeCommands
     {

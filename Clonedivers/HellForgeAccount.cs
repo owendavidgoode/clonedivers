@@ -80,7 +80,8 @@ public sealed class HellForgeAccount
         [property: JsonPropertyName("policy")] string Policy,
         [property: JsonPropertyName("capture")] string Capture,
         [property: JsonPropertyName("importedUtc")] DateTimeOffset ImportedUtc,
-        [property: JsonPropertyName("account")] string? Account = null);
+        [property: JsonPropertyName("account")] string? Account = null,
+        [property: JsonPropertyName("capturedUtc")] DateTimeOffset? CapturedUtc = null);
     sealed record Pending(string Phase, Receipt Receipt, string? BeforeProfileHash);
     sealed record VerifiedCapture(string Key, string Account, DateTimeOffset CapturedUtc);
     readonly string root, profile, snapshot;
@@ -309,7 +310,7 @@ public sealed class HellForgeAccount
         using var seal = JsonDocument.Parse(File.ReadAllText(Checked(snapshot, "seal.json", 64 * 1024)));
         if (!seal.RootElement.TryGetProperty("steamAccount", out var owner) || owner.ValueKind != JsonValueKind.String ||
             !ulong.TryParse(owner.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id == 0 ||
-            !seal.RootElement.TryGetProperty("capturedUtc", out var captured) || !captured.TryGetDateTimeOffset(out var utc))
+            !seal.RootElement.TryGetProperty("capturedUtc", out var captured) || !captured.TryGetDateTimeOffset(out var utc) || utc == default)
             throw new InvalidDataException("The verified account capture has incomplete identity metadata. Sync again.");
         if (CaptureKey() != key) throw new InvalidDataException("The account capture changed during verification. Retry after sync finishes.");
         var account = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("Clonedivers account v1:" + id.ToString(CultureInfo.InvariantCulture)))).ToLowerInvariant();
@@ -335,7 +336,7 @@ public sealed class HellForgeAccount
         var path = Checked(profile, ReceiptName, 64 * 1024);
         if (!File.Exists(path)) return null;
         var receipt = JsonSerializer.Deserialize<Receipt>(File.ReadAllText(path), HellForgePack.Json);
-        if (receipt == null || !FileSafety.IsSha256(receipt.Capture) || receipt.ImportedUtc == default ||
+        if (receipt == null || !FileSafety.IsSha256(receipt.Capture) || receipt.ImportedUtc == default || receipt.CapturedUtc == DateTimeOffset.MinValue ||
             receipt.Policy is not ("one-way-v1" or "one-way-v2") ||
             receipt.Account != null && !FileSafety.IsSha256(receipt.Account) || receipt.Policy == "one-way-v2" && receipt.Account == null)
             throw new InvalidDataException("The account import receipt is incomplete. Restore its backup before continuing.");
@@ -347,7 +348,7 @@ public sealed class HellForgeAccount
         var path = Checked(profile, PendingName, 64 * 1024);
         if (!File.Exists(path)) return null;
         var pending = JsonSerializer.Deserialize<Pending>(File.ReadAllText(path), HellForgePack.Json);
-        if (pending?.Receipt == null || pending.Phase is not ("started" or "committed") ||
+        if (pending?.Receipt == null || pending.Phase is not ("started" or "committed") || pending.Receipt.CapturedUtc == DateTimeOffset.MinValue ||
             !FileSafety.IsSha256(pending.Receipt.Capture) || !FileSafety.IsSha256(pending.Receipt.Account) || pending.Receipt.ImportedUtc == default)
             throw new InvalidDataException("The pending account import record is incomplete. Review HellForge's profile backups before continuing.");
         return pending;
@@ -389,29 +390,44 @@ public sealed class HellForgeAccount
             throw new InvalidDataException("This Forge character belongs to another Steam account. Switch back to its owner; no progress will be merged or replaced.");
         if (receipt.Account == null && receipt.Capture != capture.Key)
             throw new InvalidDataException("This older import receipt must be linked using its original capture before a new capture can be merged. Restore the matching receipt/snapshot backup; no profile was changed.");
+        if (receipt.Capture == capture.Key && receipt.CapturedUtc is { } saved && saved != capture.CapturedUtc)
+            throw new InvalidDataException("The account receipt timestamp does not match its sealed capture.");
         if (!File.Exists(Checked(profile, "profile.json")))
             throw new InvalidDataException("Your imported Forge character is missing. Restore its profile backup; a starter character will not be created over it.");
     }
 
-    void RequireOwner(Receipt receipt, VerifiedCapture capture)
+    static bool Superseded(Receipt receipt, VerifiedCapture capture)
     {
-        RequireIdentity(receipt, capture);
-        if (LatestRestore() is { } restored && restored > receipt.ImportedUtc && capture.CapturedUtc <= restored)
-            throw new InvalidDataException("The profile was restored after this account import. Sync your HD2 account again before applying an import; the old capture will not be replayed.");
+        // Old bound receipts lack a seal time. Until the next verified import,
+        // require a distinct capture to postdate the recorded import.
+        return receipt.Capture != capture.Key && capture.CapturedUtc <= (receipt.CapturedUtc ?? receipt.ImportedUtc);
     }
 
-    bool RecoveredAfterRestore(Pending pending, VerifiedCapture capture) => LatestRestore() is { } restored &&
-        restored > pending.Receipt.ImportedUtc && capture.CapturedUtc > restored;
+    bool RecoveredAfterRestore(Pending pending, VerifiedCapture capture) => pending.Receipt.Capture != capture.Key &&
+        LatestRestore() is { } restored && restored > pending.Receipt.ImportedUtc && capture.CapturedUtc > restored;
 
-    HellForgeAccountState State(VerifiedCapture capture, Receipt? receipt, Pending? pending)
+    HellForgeAccountState State(VerifiedCapture capture, Receipt? receipt, Pending? pending, bool forSync = false)
     {
         if (receipt == null && pending == null && LatestNativeImport() is { } native && capture.CapturedUtc <= native)
             return new(false, false, "This character already has an official Forge import. Sync a fresh HD2 capture before linking it to Clonedivers; its earned Forge progress will be kept and an old capture will not be replayed." +
                 (HasAutoApplyEnabled() ? " HellForge auto-apply is enabled; click Sync account again and Clonedivers will turn auto-apply off before capturing." : ""));
-        if (receipt != null) RequireOwner(receipt, capture);
+        if (receipt != null) RequireIdentity(receipt, capture);
+        if (pending != null) RequireIdentity(pending.Receipt, capture);
+        // Completing bookkeeping must never move the last consumed seal backwards.
+        if (receipt != null && pending is { Phase: "committed" } && pending.Receipt != receipt &&
+            (pending.Receipt.CapturedUtc ?? pending.Receipt.ImportedUtc) <= (receipt.CapturedUtc ?? receipt.ImportedUtc))
+            throw new InvalidDataException("The committed import journal conflicts with a newer receipt. Review your profile backups.");
+        var restored = LatestRestore();
+        if (capture.CapturedUtc <= restored || receipt != null && Superseded(receipt, capture) ||
+            pending != null && Superseded(pending.Receipt, capture))
+        {
+            const string stale = "This capture predates a restore or a newer import. Sync a fresh HD2 capture. Check your system clock if this persists.";
+            if (forSync && (pending == null || restored > pending.Receipt.ImportedUtc))
+                return new(false, false, stale);
+            throw new InvalidDataException(stale);
+        }
         if (pending != null)
         {
-            RequireOwner(pending.Receipt, capture);
             if (!RecoveredAfterRestore(pending, capture))
             {
                 // A committed journal only lacks bookkeeping, even after a newer sync; an unknown outcome is never guessed.
@@ -427,12 +443,23 @@ public sealed class HellForgeAccount
         return new(true, false, "Your HD2 capture is ready. Apply the import to bring over your account; HellForge backs up the local character first.");
     }
 
-    public async Task<HellForgeAccountState> ReadAsync(CancellationToken ct = default)
+    public async Task<HellForgeAccountState> ReadAsync(CancellationToken ct = default, bool forSync = false)
     {
         ct.ThrowIfCancellationRequested();
         using var review = Lease(review: true);
-        return await InspectAsync(ct) is { } capture ? State(capture, ReadReceipt(), ReadPending())
+        return await InspectAsync(ct) is { } capture ? State(capture, ReadReceipt(), ReadPending(), forSync)
             : new(false, false, MissingCaptureMessage());
+    }
+
+    // StartAsync already holds the exclusive lease. Never use a cached display review here.
+    internal async Task RequireImportedForLaunchAsync(CancellationToken ct)
+    {
+        var capture = await InspectAsync(ct) ?? throw new InvalidDataException(MissingCaptureMessage());
+        var pending = ReadPending();
+        if (pending?.Phase == "started")
+            throw new InvalidDataException("An account import was interrupted. Review the character before launching.");
+        var state = State(capture, ReadReceipt(), pending);
+        if (!state.Imported) throw new InvalidOperationException(state.Message);
     }
     string MissingCaptureMessage()
     {
@@ -485,7 +512,7 @@ public sealed class HellForgeAccount
         var backup = Checked(profile, ReceiptName + ".v1.bak", 64 * 1024);
         if (!File.Exists(backup)) File.Copy(Checked(profile, ReceiptName, 64 * 1024), backup);
         // Extend the receipt without changing its import-policy tag, so the retained1.8.7 fallback still reads it.
-        WriteJson(ReceiptName, receipt with { Account = capture.Account });
+        WriteJson(ReceiptName, receipt with { Account = capture.Account, CapturedUtc = capture.CapturedUtc });
     }
 
     string? ProfileHash()
@@ -534,7 +561,7 @@ public sealed class HellForgeAccount
         if (Directory.Exists(backups)) foreach (var file in Directory.EnumerateFileSystemEntries(backups)) FileSafety.RejectLink(file);
         var prior = File.Exists(settings) ? File.ReadAllText(settings) : null;
         var beforeHash = ProfileHash();
-        var nextReceipt = new Receipt("one-way-v1", key, DateTimeOffset.UtcNow, capture.Account);
+        var nextReceipt = new Receipt("one-way-v1", key, DateTimeOffset.UtcNow, capture.Account, capture.CapturedUtc);
         var pending = new Pending("started", nextReceipt, beforeHash);
         bool backendSucceeded = false, journalStarted = false, policyInstalled = false;
         try

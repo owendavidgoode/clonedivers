@@ -254,7 +254,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         return true;
     }
 
-    static HellForgeClient CreateClient(string root) => new(HellForgeCommands.ValidateRoot(root), HellForgeForm.CreateCommands(root));
+    static HellForgeClient CreateClient(string root) => new(HellForgeCommands.ValidateRoot(root), HellForgeForm.CreateCommands(root))
+        { CreateAccount = HellForgeForm.CreateAccount };
     static HellForgeAccount CreateAccount(string root) => HellForgeForm.CreateAccount(root);
     void SavePrefs() => preferences.Save();
     void Notify() => StateChanged?.Invoke();

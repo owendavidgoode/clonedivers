@@ -81,11 +81,14 @@ internal static class PlayerReviewTests
             await Poll(); await Poll();
             check(backendCalls == 7 && warbondCalls == 5, "a successful idle poll primes the account cache before editing progression.json");
             File.AppendAllText(Path.Combine(snapshot, "progression.json"), " ");
+            var originalSeal = File.ReadAllText(Path.Combine(snapshot, "seal.json"));
+            File.WriteAllText(Path.Combine(snapshot, "seal.json"), originalSeal.Replace("11-01", "11-02"));
             var fresh = await Poll();
             check(backendCalls == 8 && warbondCalls == 5 && fresh.GetProperty("account").GetProperty("Captured").GetBoolean() && !fresh.GetProperty("account").GetProperty("Imported").GetBoolean(),
                 "a changed capture invalidates the primed cache, triggers backend review and waits for import before opening Warbonds");
 
             // #18: Linux Steam-user probe, switch invalidation, unknown cache miss, and play failure cache clear.
+            File.WriteAllText(Path.Combine(snapshot, "seal.json"), originalSeal);
             File.WriteAllText(Path.Combine(snapshot, "progression.json"), """{"experience":12345}""");
             await Poll(); await Poll();
             check(backendCalls == 9 && warbondCalls == 6, "restored sealed capture re-primes the account cache");
@@ -172,9 +175,9 @@ internal static class PlayerReviewTests
             check(deferredCalls == 6 && official.PlayCalls == 1, "play retries a deferred Warbond pass before starting the session");
             official.Running = false;
             var afterPlay = await playPlayer.RunAsync(["player-status"], CancellationToken.None);
-            check(backendCalls == backendBeforePlay + 1 && deferredCalls == 6 &&
+            check(backendCalls == backendBeforePlay + 2 && deferredCalls == 6 &&
                 afterPlay.GetProperty("account").GetProperty("Message").GetString()!.Contains("Opened 2 owned Warbonds."),
-                "play clearing warbondsPending refreshes the cache key and reports the opened Warbonds on the next idle status");
+                "play verifies under the launch lease and the next idle status reports opened Warbonds without another review");
             official.IncludeGameplayMods = false;
 
             var backendBeforeDefault = backendCalls;
@@ -477,7 +480,7 @@ internal static class PlayerReviewTests
             return Task.FromResult("""{"categories":{"level":{"vanilla":"100 XP"}}}""");
         }
         var official = new Commands(root);
-        var warbonds = new HellForgeWarbonds(root, official, Backend, processesRunning: () => false);
+        var warbonds = new HellForgeWarbonds(root, official, new(root, Backend), processesRunning: () => false);
         var player = new PlayerCommands(root, official, backend: Backend, reviewWarbonds: warbonds.OpenAsync)
             { CaptureBlockCheck = () => null, SteamUserProbe = () => "active:1" };
         async Task<string> Status()
@@ -581,6 +584,27 @@ internal static class PlayerReviewTests
             official.Running = false;
         }
         await AssertPlay("verified import", true);
+        async Task RefuseChangedImport(string scenario, Action change)
+        {
+            var before = official.PlayCalls;
+            bool changed = false, rejected = false;
+            official.BeforeMods = () =>
+            {
+                using var lease = new HellForgeAccount(root, backend).Lease();
+                change();
+                changed = true;
+            };
+            try { await player.RunAsync(["play", "--profile", "default"], default); }
+            catch (Exception error) when (error is InvalidDataException or InvalidOperationException) { rejected = true; }
+            finally { official.BeforeMods = null; }
+            check(changed && rejected && official.PlayCalls == before, "imported launch refuses " + scenario + " after preflight");
+        }
+        await RefuseChangedImport("a competing started journal", () => File.WriteAllText(pending,
+            JsonSerializer.Serialize(new { Phase = "started", Receipt = JsonSerializer.Deserialize<JsonElement>(original) })));
+        File.Delete(pending);
+        await RefuseChangedImport("a different Steam owner", () => File.WriteAllText(seal, identity.Replace("\"1\"", "\"2\"")));
+        File.WriteAllText(seal, identity);
+        await RefuseChangedImport("a removed receipt", () => File.Delete(receipt));
         File.WriteAllText(receipt, "{");
         await AssertPlay("corrupt receipt", false);
         File.WriteAllText(receipt, original);

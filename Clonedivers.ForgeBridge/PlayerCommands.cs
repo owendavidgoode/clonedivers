@@ -40,8 +40,8 @@ internal sealed class PlayerCommands
             throw new ArgumentException("Specify at most one Warbond review callback.");
         this.root = root;
         this.official = official;
-        client = new(root, official) { LinuxNamespace = true, AccountBackend = backend };
         account = new(root, backend);
+        client = new(root, official) { LinuxNamespace = true, CreateAccount = _ => account };
         try { HellForgeRelease.PatchLinuxInnerWrapper(root); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         this.reviewWarbonds = reviewWarbondsWithStatus ??
