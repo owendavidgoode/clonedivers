@@ -2001,6 +2001,7 @@ static void ReleaseChaosOwnedPackages(uintptr_t gbase)
 }
 
 static void ReportPreloadStatus(unsigned cur_state, unsigned role, int active_d12, int ready);
+static int ChaosScaledTier(int diff);
 
 static void PreloadForeignFactionPackagesPaced(
     uintptr_t gbase,
@@ -2045,7 +2046,7 @@ static void PreloadForeignFactionPackagesPaced(
     const int live_diff = ChaosLiveMissionDifficulty(gbase);
     const int theater = cd_host_options_active_for_difficulty(&g_host_opts, live_diff);
     const int d12 = live_diff == 12 && theater;
-    if ((theater || ChaosNormalCloneWarsPopulation(diff)) &&
+    if ((theater || ChaosNormalCloneWarsPopulation(diff) || ChaosScaledTier(live_diff)) &&
         native >= 0 && native < CHAOS_FACTIONS) {
         if (ResolveCuratedRosterForFaction(gbase, native)) {
             g_faction_resident[native] = 1;
@@ -4569,7 +4570,7 @@ static int ChaosEnqueueSpecificDiegeticJobs(int faction, const int* row_slots, i
         job.pos[2] = anchor[2];
         memcpy(job.target, target, 12);
         job.breach_id = breach_id;
-        if (delivery_kind == CHAOS_DELIVERY_OUTPOST) job.outpost_eid = source_id;
+        if (delivery_kind == CHAOS_DELIVERY_OUTPOST) { job.outpost_eid = source_id; job.paced_door = 1u; }
         if (delivery_kind == CHAOS_DELIVERY_DROPZONE_ESCORT) job.drop_zone_id = source_id;
         job.not_before = delivery_kind==CHAOS_DELIVERY_OUTPOST ? clock_state.age+1.5*i : not_before;
         /* Service the job immediately after validating its parent, without a
@@ -7647,6 +7648,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
             ++g_delivery_stats.via_dropzone_escort;
         } else if (job.delivery_kind == CHAOS_DELIVERY_OUTPOST) {
             ++g_delivery_stats.via_outpost;
+            if (job.paced_door) ChaosAdvanceOutpostDoorSpacing(&g_spawn_queue, job.outpost_eid, clock_state.age);
         } else if (job.delivery_kind == CHAOS_DELIVERY_OCCLUDED_DEFILADE) {
             ++g_delivery_stats.via_occluded_defilade;
         } else {
@@ -9283,8 +9285,8 @@ static void ServiceSkyboxOrbitalStrikes(uintptr_t gbase, int live_diff,
         if (!rd->bolts_fired && (!ChaosFindLiveHull(rd->is_friendly,rd->generation,rd->hull_id,&current) ||
             strcmp(rd->hull_kind,current.kind))) {
             rd->active=0;
-            hf->log(self,"CHAOS_SKYBOX_CANCEL: generation=%u hull=%u round=%d reason=lost_source stage=%s",
-                    rd->generation,rd->hull_id,r,rd->bolts_fired?"post_fire":"pre_fire");
+            hf->log(self,"CHAOS_SKYBOX_CANCEL: generation=%u hull=%u round=%d reason=lost_source stage=pre_fire",
+                    rd->generation,rd->hull_id,r);
             continue;
         }
         if (!rd->bolts_fired) {
@@ -10056,6 +10058,7 @@ static int ChaosTierChoice(int diff,int native,int last,unsigned attempts){
 
 static void ChaosApplyEffectiveHostConfig(int live_diff, int is_poll, const char* log_tag)
 {
+    (void)is_poll;
     CdChaosIntensity eff_mode = cd_effective_chaos_for_difficulty(&g_host_opts, live_diff);
     ChaosConfig next;
     ChaosApplyHostIntensity(&next, &g_ini_config, eff_mode);
@@ -10078,7 +10081,7 @@ static void ChaosApplyEffectiveHostConfig(int live_diff, int is_poll, const char
         }
         ChaosReset(&clock_state, &config);
         g_shared_dirty = 1;
-        if (is_poll && bridge[0]) Publish();
+        if (bridge[0]) Publish();
         hf->log(self, "%s: live_diff=%d intensity=%s preset=%s enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
                 log_tag, live_diff, cd_chaos_intensity_name(eff_mode), cd_theater_preset_name(g_host_opts.theater_preset),
                 config.enabled, config.cooldown, config.grace,
@@ -10115,6 +10118,7 @@ static void ChaosRestoreNonD12Config(int live_diff, const char* log_tag)
         }
         ChaosReset(&clock_state, &config);
         g_shared_dirty = 1;
+        if (bridge[0]) Publish();
         if (hf && self && hf->log) {
             hf->log(self, "%s: live_diff=%d source=%s enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
                     log_tag, live_diff, session_active ? "session" : "ini",
@@ -11452,9 +11456,10 @@ static void Tick(HfMod* mod, float dt, void* user)
     for (int f = 0; f < CHAOS_FACTIONS; f++) ev.live[f] = ChaosEffectiveLiveFaction(&g_tracker, f);
     ev.total_live = ChaosEffectiveLiveTotal(&g_tracker);
     ev.mission_spawned = g_tracker.mission_spawned;
-    if (normal_population_wave) {
-        /* Deferred jobs consume normal owned caps/budget before they spawn. */
+    if (normal_population_wave || (ChaosScaledTier(g_last_mission_live_diff) && !ChaosHasActiveSessionOverride())) {
+        /* Deferred jobs consume normal/scaled owned caps/budget before they spawn. */
         ChaosReadNormalOwnedCommitments(&ev);
+        if (!normal_population_wave) ev.mission_spawned += (int)g_spawn_queue.count;
     }
 
     ChaosConfig admission_config = config;

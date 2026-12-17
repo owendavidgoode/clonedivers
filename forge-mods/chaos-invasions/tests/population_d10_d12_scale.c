@@ -31,7 +31,7 @@ typedef struct {
     ChaosSpawnJob doors[128];
     int door_count;
     int expiry[LIMIT+24][4], gaps[3], longest[3], over90[3], over120[3];
-    int categories[CATEGORIES], rows[36], arrived, pop_visible, high, overflow, apron24;
+    int categories[CATEGORIES], rows[36], arrived, pop_visible, high, overflow;
     int promoted, closed, lost, peak, sum, foreign, births, deaths;
     float radius, pos[4][3];
     int delta[LIMIT+2][4][2], local[4][2];
@@ -587,9 +587,9 @@ static void episode(Case c){
         if(due && !ChaosD12GroundGraceActive(game))timer();
         sample();
     }
-    printf(" | %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %u",
+    printf(" | %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %u",
         w.sum,w.foreign,w.peak,w.births,w.arrived,w.deaths,w.total,w.issued,w.lost,w.pending,
-        w.pop_visible,w.high,w.overflow,w.apron24,w.promoted,w.closed,clock_state.attempts);
+        w.pop_visible,w.high,w.overflow,w.promoted,w.closed,clock_state.attempts);
     for(int i=0;i<CATEGORIES;i++)printf(" %d",w.categories[i]);
     for(int i=0;i<3;i++)printf(" %d %d %d",w.longest[i],w.over90[i],w.over120[i]);
     for(int i=0;i<36;i++)printf(" %d",w.rows[i]);

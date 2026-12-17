@@ -29,8 +29,12 @@ static int FixtureEnqueuePlatoonEx(int faction, int diff, int count, uint32_t fl
     int n = ChaosPickPlatoonRows(faction, diff, count, rows);
     uint32_t eid = 32029u + (unsigned)faction;
     FixtureTransform(eid, anchor);
-    return ChaosEnqueueSpecificDiegeticJobs(faction, rows, n, flags, anchor, target,
-                                           overflow, 0u, CHAOS_DELIVERY_OUTPOST, 0u, eid, 0.0);
+    uint32_t before = g_spawn_queue.count;
+    int added = ChaosEnqueueSpecificDiegeticJobs(faction, rows, n, flags, anchor, target,
+                                                 overflow, 0u, CHAOS_DELIVERY_OUTPOST, 0u, eid, 0.0);
+    for (uint32_t q = before; q < g_spawn_queue.count; ++q)
+        g_spawn_queue.jobs[(g_spawn_queue.head + q) % UK_SPAWN_QUEUE_CAP].paced_door = 0u;
+    return added;
 }
 
 static int FixtureEnqueuePlatoon(int faction, int diff, int count, uint32_t flags,

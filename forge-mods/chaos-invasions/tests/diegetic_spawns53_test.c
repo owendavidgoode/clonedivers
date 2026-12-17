@@ -3550,6 +3550,27 @@ static void TestHoverAndDefaults(void)
     ChaosScaleDefaults(&trial,11);
     CHECK(trial.cooldown==10 && trial.mission_budget==10000);
     g_host_opts=previous;
+
+    /* Post-stall factory door release enforces >= 1.5s spacing from actual release */
+    ChaosSpawnQueue q={0};
+    for(int i=0;i<3;++i){
+        ChaosSpawnJob j={0};
+        j.faction=CHAOS_BOTS;
+        j.delivery_kind=CHAOS_DELIVERY_OUTPOST;
+        j.paced_door=1u;
+        j.outpost_eid=4242u;
+        j.not_before=10.0+1.5*i;
+        CHECK(ChaosSpawnQueuePush(&q,&j));
+    }
+    ChaosSpawnJob popped={0};
+    CHECK(ChaosSpawnQueuePopEligible(&q,1,20.0,&popped) && popped.outpost_eid==4242u);
+    ChaosAdvanceOutpostDoorSpacing(&q,popped.outpost_eid,20.0);
+    CHECK(!ChaosSpawnQueuePopEligible(&q,1,20.0,&popped));
+    CHECK(!ChaosSpawnQueuePopEligible(&q,1,21.4,&popped));
+    CHECK(ChaosSpawnQueuePopEligible(&q,1,21.5,&popped) && popped.outpost_eid==4242u);
+    ChaosAdvanceOutpostDoorSpacing(&q,popped.outpost_eid,21.5);
+    CHECK(!ChaosSpawnQueuePopEligible(&q,1,22.9,&popped));
+    CHECK(ChaosSpawnQueuePopEligible(&q,1,23.0,&popped) && popped.outpost_eid==4242u);
 }
 
 int main(void)

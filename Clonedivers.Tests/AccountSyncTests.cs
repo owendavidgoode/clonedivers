@@ -218,6 +218,12 @@ internal static class AccountSyncTests
         try { HellForgeAccountSync.CheckCapturePaths(root, expected, target); check(false, "unexpected capture file accepted"); }
         catch (InvalidDataException) { check(true, "new capture file during elevation blocks promotion"); }
         File.Delete(planted);
+        int proxyPolls = 0;
+        HellForgeAccountSync.SuperviseAbortedProxyAsync(
+            () => ++proxyPolls >= 3,
+            () => throw new System.ComponentModel.Win32Exception(5),
+            TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        check(proxyPolls >= 3, "post-elevation path failure supervises proxy until exit even when non-elevated kill is denied");
         try
         {
             check(StorageTests.TryCreateJunction(alias, target), "capture directory link fixture");

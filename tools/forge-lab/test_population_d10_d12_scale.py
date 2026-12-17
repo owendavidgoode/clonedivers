@@ -44,7 +44,7 @@ class Accounting(unittest.TestCase):
     case = (0, 12, 0, 0, 2, 1, 900, 50001)
 
     def record(self, change: int | None = None) -> str:
-        fields = [9000, 3600, 30, 30, 20, 24, 6, 23, 2, 1, 10, 3, 4, 0, 4, 0, 90]
+        fields = [9000, 3600, 30, 30, 20, 24, 6, 23, 2, 1, 10, 3, 4, 4, 0, 90]
         fields += [6, 5, 5, 2, 0, 5, 1, 1, 5]
         fields += [0, 0, 0, 121, 1, 1, 91, 1, 0]
         fields += [1] * 20 + [0] * 16 + [900, 2700, 450, 1800, 3600, 900]
@@ -63,7 +63,7 @@ class Accounting(unittest.TestCase):
         self.assertEqual(series["player60"], [1, 2])
 
     def test_reject_corruption(self) -> None:
-        for index in (3, 4, 5, 7, 8, 9, 17, 18, 25, 35, 76):
+        for index in (3, 4, 5, 7, 8, 9, 16, 17, 24, 34, 75):
             with self.subTest(index=index), self.assertRaises(ValueError):
                 sim.parse(self.record(index), self.case)
         with self.assertRaises(ValueError):

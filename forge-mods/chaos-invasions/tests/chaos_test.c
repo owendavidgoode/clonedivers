@@ -7866,7 +7866,7 @@ static void TestNormalCatchupPendingAndHeavyEligibility(void)
     g_mock_headroom=0;Seconds(42);
     CHECK(g_wave_seq==1u && g_spawn_queue.count==4u && g_tracker.total_live==0);
     CHECK(ChaosReadPlannedPopulation(planned) && planned[CHAOS_BOTS]==4);
-    g_mock_headroom=1;for(int i=0;i<4;++i)DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
+    g_mock_headroom=1;for(int i=0;i<4;++i){if(i>0)clock_state.age+=1.5;DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);if(i==0)CHECK(g_spawn_queue.count==3u && g_tracker.total_live==1);}
     CHECK(g_spawn_queue.count==0u && g_tracker.total_live==4 && g_tracker.mission_spawned==4);
     SetupNormalCatchup(CHAOS_BUGS,11,100u);Seconds(3);
     for(int f=0;f<3;++f)for(int r=0;r<CHAOS_CURATED_PER_FACTION;++r){

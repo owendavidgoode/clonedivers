@@ -113,20 +113,17 @@ public static class HellForgeAccountSync
             CheckCapturePaths(root, entries, directories);
             start.FileName = ProxyPath(root);
             ct.ThrowIfCancellationRequested();
-            var process = Process.Start(start) ?? throw new IOException("The official capture did not start.");
-            try
-            {
-                CheckCapturePaths(root, entries, directories);
-                return process;
-            }
-            catch
-            {
-                process.Dispose();
-                throw;
-            }
+            return Process.Start(start) ?? throw new IOException("The official capture did not start.");
         }
         catch (Win32Exception e) when (e.NativeErrorCode == 1223)
         { throw new InvalidOperationException("Administrator access was cancelled. Click again to retry.", e); }
+    }
+
+    internal static async Task SuperviseAbortedProxyAsync(Func<bool> exited, Action? tryKill, TimeSpan timeout)
+    {
+        try { if (!exited()) tryKill?.Invoke(); }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException) { }
+        if (!exited()) await WaitForProxyAsync(exited, timeout);
     }
 
     internal static async Task WaitForProxyAsync(Func<bool> exited, TimeSpan timeout, Action<TimeSpan>? poll = null)
@@ -191,6 +188,25 @@ public static class HellForgeAccountSync
             progress.Report(new(AccountSyncPhase.OpenHellForge, "Approve the Windows administrator prompt to sync your HD2 account."));
             var entries = VerifyProxy(root, handles);
             using var process = StartElevated(root, start, entries, ct, stage, evidence);
+            try
+            {
+                CheckCapturePaths(root, entries, stage, evidence);
+            }
+            catch
+            {
+                keepEvidence = true;
+                try { await SuperviseAbortedProxyAsync(() => process.HasExited, () => process.Kill(entireProcessTree: true), CaptureTimeout); }
+                finally
+                {
+                    if (process.HasExited)
+                    {
+                        exitCode = process.ExitCode;
+                        try { await WaitForTeardownAsync(Game.IsRunning, HellForgeAccount.CaptureBlock, CancellationToken.None); }
+                        catch (IOException) { }
+                    }
+                }
+                throw;
+            }
             bool opened = false, seenGame = false;
             Exception? launchError = null;
             // Cancellation stops the Steam handoff, but the proxy still needs time to restore networking.

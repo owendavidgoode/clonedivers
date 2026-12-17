@@ -100,20 +100,20 @@ def parse(line: str, expected: Case) -> tuple[dict, dict]:
     require(tuple(data[:8]) == expected, f"case mismatch {expected}")
     duration, players = expected[6], expected[4]
     a = list(map(int, body.split()))
-    require(len(a) == 75 + 3 * players and min(a) >= 0, f"bad record {expected}")
+    require(len(a) == 74 + 3 * players and min(a) >= 0, f"bad record {expected}")
     (live, foreign, peak, births, chaos, deaths, final, issued, lost, pending,
-     visible, high, overflow, apron24, promoted, closed, due) = a[:17]
-    counts, gaps, roster = a[17:26], a[26:35], a[35:71]
+     visible, high, overflow, promoted, closed, due) = a[:16]
+    counts, gaps, roster = a[16:25], a[25:34], a[34:70]
     require(issued == lost + chaos + pending and sum(roster) == chaos and
             births == deaths + final == sum(counts) and
             births - chaos == counts[5] + counts[8], f"accounting {expected}")
     risk = counts[1] + counts[3] + counts[5]
     require(visible <= risk and max(high, overflow) <= counts[1] <= high + overflow and
-            apron24 * 24 <= counts[3] and 0 <= foreign <= live <= peak * duration,
+            0 <= foreign <= live <= peak * duration,
             f"provenance {expected}")
     walk, commit, ceiling, faults = a[-4:]
     require(peak <= walk <= commit <= ceiling <= 546 and faults == 0, "capacity")
-    viewers = [a[i:i+3] for i in range(71, len(a)-4, 3)]
+    viewers = [a[i:i+3] for i in range(70, len(a)-4, 3)]
     require(all(0 <= c <= x <= y <= live and c <= duration for x, y, c in viewers),
             f"viewer seconds {expected}")
     require(all(0 < t < duration for t in data[8:]), "invalid lull")
@@ -125,7 +125,7 @@ def parse(line: str, expected: Case) -> tuple[dict, dict]:
                    foreign_pct=100 * foreign / live, arrivals_min=births * 60 / duration,
                    chaos_min=chaos * 60 / duration, births=births, chaos=chaos, issued=issued,
                    lost=lost, pending=pending, deaths=deaths, final=final, high=high, overflow=overflow,
-                   apron24_batches=apron24, promoted=promoted, valve_closed_s=closed, timer_polls=due,
+                   promoted=promoted, valve_closed_s=closed, timer_polls=due,
                    popin=risk, popin_pct=100 * risk / births, visible=visible,
                    visible_pct=100 * visible / births, non_drop=non_drop,
                    non_drop_pct=100 * non_drop / births, species=sum(x > 0 for x in roster),
@@ -224,7 +224,7 @@ def report(summary: dict) -> str:
             "", "## Mission means", "", "| Metric | D10 | D11 | D12 |", "|---|---:|---:|---:|"]
     for name in ("live", "foreign", "near60", "near120", "duty_pct", "lull_s", "arrivals_min",
                  "chaos_min", "foreign_pct", "starve90", "starve120", "species", "births",
-                 *CATEGORIES, "high", "overflow", "apron24_batches", "popin", "popin_pct",
+                 *CATEGORIES, "high", "overflow", "popin", "popin_pct",
                  "visible_pct", "non_drop_pct", "promoted", "valve_closed_s"):
         stats = [x[name] for x in summary["difficulty"].values()]
         for stat in (("p50", "p95", "n") if name == "lull_s" else ("mean",)):

@@ -238,6 +238,7 @@ typedef struct ChaosSpawnJob {
     uint8_t is_wave_overflow;
     uint8_t native_variety;
     uint8_t delivery_kind;
+    uint8_t paced_door;
     uint32_t flags;
     float pos[3];
     float target[3];
@@ -305,6 +306,18 @@ static inline int ChaosSpawnQueuePopEligible(ChaosSpawnQueue* q, int allow_backg
         }
     }
     return 0;
+}
+
+static inline void ChaosAdvanceOutpostDoorSpacing(ChaosSpawnQueue* q, uint32_t outpost_eid, double release_age)
+{
+    if (!q || outpost_eid == 0u) return;
+    const double min_next = release_age + 1.5;
+    for (uint32_t r = 0u; r < q->count; ++r) {
+        ChaosSpawnJob* rem = &q->jobs[(q->head + r) % UK_SPAWN_QUEUE_CAP];
+        if (rem->paced_door && rem->outpost_eid == outpost_eid) {
+            if (rem->not_before < min_next) rem->not_before = min_next;
+        }
+    }
 }
 
 /* Outer-ring Virtual Battalion (0 EntityManager slots, 0 Havok ragdolls).
