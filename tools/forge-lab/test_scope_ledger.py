@@ -30,6 +30,10 @@ class Scope(unittest.TestCase):
             self.assertIn("Clonedivers.Tests/NoSessionTests.cs", report_tests)
         _, fmt_tests = scope.describe("Clonedivers/DiscordReportFormatter.cs")
         self.assertIn("Clonedivers.Tests/UltrakillPerfTests.cs", fmt_tests)
+        _, client_tests = scope.describe("Clonedivers/HellForgeClient.cs")
+        self.assertIn("Clonedivers.Tests/AppearanceCatalogTests.cs", client_tests)
+        _, pack_tests = scope.describe("Clonedivers/HellForgePack.cs")
+        self.assertIn("Clonedivers.Tests/UltrakillPerfTests.cs", pack_tests)
 
     def test_evidence_paths_include_the_tests_that_review_their_outputs(self) -> None:
         lab = "tools/forge-lab/"

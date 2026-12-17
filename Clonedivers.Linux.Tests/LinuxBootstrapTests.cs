@@ -44,11 +44,14 @@ internal static class LinuxBootstrapTests
             File.WriteAllText(Path.Combine(reportSessionDir, "selection-at-launch.json"), badJsonCase);
             var protonAuthSchemes = new[] { "Bearer", "Basic", "Negotiate", "Token", "ApiKey", "Hawk" };
             var protonFoldedBlock = string.Concat(protonAuthSchemes.Select((s, idx) =>
-                $"Authorization: {s}\r\n  CanaryMultiline_{s}\r\ncrash: diag_after_fold_{idx}\r\nAuthorization: {s}\r\ncrash: diag_after_empty_{idx}\r\n"));
+                $"Authorization: {s}\r\n  CanaryMultiline_{s}==\r\n  at Clonedivers.Program.FoldFrame{idx}()\r\ncrash: diag_after_fold_{idx}\r\n" +
+                $"\"Authorization\": {s}\r\n  CanaryQuoted_{s}==\r\ncrash: diag_after_qfold_{idx}\r\n" +
+                $"Authorization: {s} CanaryPadded_{s}==\r\n  at Clonedivers.Program.PaddedFrame{idx}()\r\n" +
+                $"Authorization: {s}\r\ncrash: diag_after_empty_{idx}\r\n"));
             File.WriteAllText(Path.Combine(reportSessionDir, "proton", "steam-553850.log"),
                 "password =\n  correct horse CanaryMultilinePlain\n" +
                 protonFoldedBlock +
-                "Authorization: Digest username=\"alice\",\r\n  response=\"CanaryMultilineDigest\"\ncrash: diag_after_digest\n{\n  \"access_token\":\n    \"CanaryMultilineJson\"\n}\nok\n");
+                "Authorization: Digest username=\"alice\",\r\n  response=\"CanaryMultilineDigest==\"\n  at Clonedivers.Program.DigestFrame()\ncrash: diag_after_digest\nAuthorization: Digest\r\ncrash: diag_after_empty_digest\n{\n  \"access_token\":\n    \"CanaryMultilineJson\"\n}\nok\n");
             var exportedZip = LinuxSupport.SaveReport(
                 reportGameDir,
                 new Settings(),
@@ -78,10 +81,17 @@ internal static class LinuxBootstrapTests
                   !exportedProtonLog.Contains("horse") &&
                   protonAuthSchemes.Select((s, idx) => (s, idx)).All(item =>
                       !exportedProtonLog.Contains($"CanaryMultiline_{item.s}") &&
+                      !exportedProtonLog.Contains($"CanaryQuoted_{item.s}") &&
+                      !exportedProtonLog.Contains($"CanaryPadded_{item.s}") &&
+                      exportedProtonLog.Contains($"at Clonedivers.Program.FoldFrame{item.idx}()") &&
+                      exportedProtonLog.Contains($"at Clonedivers.Program.PaddedFrame{item.idx}()") &&
                       exportedProtonLog.Contains($"crash: diag_after_fold_{item.idx}") &&
+                      exportedProtonLog.Contains($"crash: diag_after_qfold_{item.idx}") &&
                       exportedProtonLog.Contains($"crash: diag_after_empty_{item.idx}")) &&
                   !exportedProtonLog.Contains("CanaryMultilineDigest") &&
+                  exportedProtonLog.Contains("at Clonedivers.Program.DigestFrame()") &&
                   exportedProtonLog.Contains("crash: diag_after_digest") &&
+                  exportedProtonLog.Contains("crash: diag_after_empty_digest") &&
                   exportedProtonLog.Contains("\nok\n") &&
                   !exportedProtonLog.Contains("CanaryMultilineJson"),
                   "LinuxSupport.SaveReport scrubs multiline/folded plaintext logs across all auth schemes, retains subsequent diagnostic lines, scrubs secret/invitation JSON properties, and fails closed to Unavailable on malformed or lone-surrogate JSON entries");

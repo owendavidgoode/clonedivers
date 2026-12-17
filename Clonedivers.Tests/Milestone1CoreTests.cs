@@ -1453,28 +1453,43 @@ internal static class Milestone1CoreTests
 
         foreach (var scheme in new[] { "Bearer", "Basic", "Negotiate", "Token", "ApiKey", "Hawk" })
         {
-            var foldedCred = SquadReportClient.ScrubCredentials($"Authorization: {scheme}\r\n  CanaryFold_{scheme}\r\ncrash: survived_fold_{scheme}");
-            var foldedSens = SquadReportClient.ScrubSensitiveText($"Authorization: {scheme}\r\n  CanaryFold_{scheme}\r\ncrash: survived_fold_{scheme}", 500);
+            var foldedCred = SquadReportClient.ScrubCredentials($"Authorization: {scheme}\r\n  CanaryFold_{scheme}==\r\ncrash: survived_fold_{scheme}");
+            var foldedSens = SquadReportClient.ScrubSensitiveText($"Authorization: {scheme}\r\n  CanaryFold_{scheme}==\r\ncrash: survived_fold_{scheme}", 500);
+            var quotedFoldCred = SquadReportClient.ScrubCredentials($"\"Authorization\": {scheme}\r\n  CanaryQuotedFold_{scheme}==\r\ncrash: survived_qfold_{scheme}");
+            var quotedFoldSens = SquadReportClient.ScrubSensitiveText($"\"Authorization\": {scheme}\r\n  CanaryQuotedFold_{scheme}==\r\ncrash: survived_qfold_{scheme}", 500);
             var emptyCred = SquadReportClient.ScrubCredentials($"Authorization: {scheme}\r\ncrash: survived_empty_{scheme}");
             var emptySens = SquadReportClient.ScrubSensitiveText($"Authorization: {scheme}\r\ncrash: survived_empty_{scheme}", 500);
-            var stackCred = SquadReportClient.ScrubCredentials($"Authorization: {scheme} CanaryInline_{scheme}\r\n  at Clonedivers.Program.Main()");
+            var stackCred = SquadReportClient.ScrubCredentials($"Authorization: {scheme} CanaryPadded_{scheme}==\r\n  at Clonedivers.Program.Main()");
+            var stackSens = SquadReportClient.ScrubSensitiveText($"Authorization: {scheme} CanaryPadded_{scheme}=\r\n  at Clonedivers.Program.Main()", 500);
             check(!foldedCred.Contains($"CanaryFold_{scheme}") &&
                   foldedCred.Contains($"crash: survived_fold_{scheme}") &&
                   !foldedSens.Contains($"CanaryFold_{scheme}") &&
                   foldedSens.Contains($"crash: survived_fold_{scheme}") &&
+                  !quotedFoldCred.Contains($"CanaryQuotedFold_{scheme}") &&
+                  quotedFoldCred.Contains($"crash: survived_qfold_{scheme}") &&
+                  !quotedFoldSens.Contains($"CanaryQuotedFold_{scheme}") &&
+                  quotedFoldSens.Contains($"crash: survived_qfold_{scheme}") &&
                   emptyCred.Contains($"crash: survived_empty_{scheme}") &&
                   emptySens.Contains($"crash: survived_empty_{scheme}") &&
-                  !stackCred.Contains($"CanaryInline_{scheme}") &&
-                  stackCred.Contains("at Clonedivers.Program.Main()"),
-                  $"folded and truncated {scheme} Authorization headers redact secrets while preserving subsequent unindented diagnostics and indented stack frames");
+                  !stackCred.Contains($"CanaryPadded_{scheme}") &&
+                  stackCred.Contains("at Clonedivers.Program.Main()") &&
+                  !stackSens.Contains($"CanaryPadded_{scheme}") &&
+                  stackSens.Contains("at Clonedivers.Program.Main()"),
+                  $"quoted/unquoted folded, Base64-padded, and truncated {scheme} Authorization headers redact secrets while preserving diagnostics and stack frames");
         }
-        var customParamFold = SquadReportClient.ScrubSensitiveText("Authorization: Hawk id=\"1\",\r\n  mac=\"CanaryHawkMac\"\r\ncrash: survived_hawk_param", 500);
-        var digestFoldDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest\r\n  username=\"alice\",\r\n  response=\"CanaryDigestFold\"\r\ncrash: survived_digest_fold", 500);
+        var customParamFold = SquadReportClient.ScrubSensitiveText("Authorization: Hawk id=\"1\",\r\n  mac=\"CanaryHawkMac==\"\r\n  at Clonedivers.Program.HawkFrame()\r\ncrash: survived_hawk_param", 500);
+        var quotedCustomObj = SquadReportClient.ScrubCredentials("{\"Authorization\": Hawk\r\n  CanaryObjHawk, \"code\": 401}");
+        var digestFoldDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest\r\n  username=\"alice\",\r\n  response=\"CanaryDigestFold==\"\r\n  at Clonedivers.Program.DigestFrame()\r\ncrash: survived_digest_fold", 500);
+        var digestEmptyDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest\r\ncrash: survived_empty_digest", 500);
+        var digestInlineStack = SquadReportClient.ScrubCredentials("Authorization: Digest username=\"alice\", response=\"CanaryDigestInline==\"\r\n  at Clonedivers.Program.DigestInlineFrame()");
         var emptyPwDiag = SquadReportClient.ScrubSensitiveText("password=\r\ncrash: survived_empty_pw", 500);
-        check(!customParamFold.Contains("CanaryHawkMac") && customParamFold.Contains("crash: survived_hawk_param") &&
-              !digestFoldDiag.Contains("CanaryDigestFold") && digestFoldDiag.Contains("crash: survived_digest_fold") &&
+        check(!customParamFold.Contains("CanaryHawkMac") && customParamFold.Contains("at Clonedivers.Program.HawkFrame()") && customParamFold.Contains("crash: survived_hawk_param") &&
+              !quotedCustomObj.Contains("CanaryObjHawk") && quotedCustomObj.Contains("\"code\": 401") &&
+              !digestFoldDiag.Contains("CanaryDigestFold") && digestFoldDiag.Contains("at Clonedivers.Program.DigestFrame()") && digestFoldDiag.Contains("crash: survived_digest_fold") &&
+              digestEmptyDiag.Contains("crash: survived_empty_digest") &&
+              !digestInlineStack.Contains("CanaryDigestInline") && digestInlineStack.Contains("at Clonedivers.Program.DigestInlineFrame()") &&
               emptyPwDiag.Contains("crash: survived_empty_pw"),
-              "folded custom-param and Digest headers and empty assignments preserve subsequent diagnostic lines");
+              "folded/quoted custom-param and Digest headers (including Base64 padding, empty headers, and stack frames) and empty assignments preserve subsequent diagnostic lines");
 
         var triageRoot = Path.Combine(Path.GetTempPath(), "clonedivers-triage-multiline-" + Guid.NewGuid().ToString("N"));
         try

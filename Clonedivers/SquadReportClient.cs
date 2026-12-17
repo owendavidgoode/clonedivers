@@ -946,12 +946,14 @@ public sealed class SquadReportClient
         return lastParamEnd;
     }
 
-    static bool TryMatchQuotedKeyAssignment(string text, int pos, out bool matchedQuote, out char sepChar)
+    static bool TryMatchQuotedKeyAssignment(string text, int pos, out char sepChar)
     {
         sepChar = '\0';
-        matchedQuote = TryMatchQuoteToken(text, pos, out int qLen, allowSingleQuote: true);
-        if (!matchedQuote || !TryReadDecodedKeyName(text, pos + qLen, qLen, out int qKeyEnd, out _))
+        if (!TryMatchQuoteToken(text, pos, out int qLen, allowSingleQuote: true) ||
+            !TryReadDecodedKeyName(text, pos + qLen, qLen, out int qKeyEnd, out _))
+        {
             return false;
+        }
         int qSep = qKeyEnd + qLen;
         while (qSep < text.Length && char.IsWhiteSpace(text[qSep])) qSep++;
         if (qSep >= text.Length || text[qSep] is not (':' or '=')) return false;
@@ -976,16 +978,16 @@ public sealed class SquadReportClient
 
     static bool StartsColonAssignment(string text, int pos)
     {
-        if (TryMatchQuotedKeyAssignment(text, pos, out bool matchedQuote, out char qSep))
+        if (TryMatchQuotedKeyAssignment(text, pos, out char qSep))
             return qSep == ':';
-        return !matchedQuote && TryReadUnquotedAssignmentSeparator(text, pos, out _, out int sepPos) && text[sepPos] == ':';
+        return TryReadUnquotedAssignmentSeparator(text, pos, out _, out int sepPos) && text[sepPos] == ':';
     }
 
     static bool StartsUrlAdjacentAssignment(string text, int pos)
     {
         if (pos >= text.Length) return false;
-        if (TryMatchQuotedKeyAssignment(text, pos, out bool matchedQuote, out _)) return true;
-        if (matchedQuote || !TryReadUnquotedAssignmentSeparator(text, pos, out var keySpan, out int sepPos))
+        if (TryMatchQuotedKeyAssignment(text, pos, out _)) return true;
+        if (!TryReadUnquotedAssignmentSeparator(text, pos, out var keySpan, out int sepPos))
             return false;
         if (IsSecretKeyName(keySpan)) return true;
         int valPos = sepPos + 1;
@@ -998,8 +1000,8 @@ public sealed class SquadReportClient
     {
         while (pos < text.Length && char.IsWhiteSpace(text[pos])) pos++;
         if (pos >= text.Length) return false;
-        if (TryMatchQuotedKeyAssignment(text, pos, out bool matchedQuote, out _)) return true;
-        return !matchedQuote && TryReadUnquotedAssignmentSeparator(text, pos, out _, out _);
+        return TryMatchQuotedKeyAssignment(text, pos, out _) ||
+               TryReadUnquotedAssignmentSeparator(text, pos, out _, out _);
     }
 
     static int SkipFoldedWhitespace(string text, int pos, bool allowEqualsAssignment = false)
@@ -1072,7 +1074,7 @@ public sealed class SquadReportClient
             }
         }
 
-        if (keyQuoteLen == 0 && key.EndsWith("authorization", StringComparison.OrdinalIgnoreCase))
+        if (key.EndsWith("authorization", StringComparison.OrdinalIgnoreCase))
         {
             int k = p;
             int tokensSeen = matchedKnownScheme ? 1 : 0;
@@ -1080,10 +1082,12 @@ public sealed class SquadReportClient
             char prevNonWs = '\0';
             while (k < text.Length)
             {
-                if (k > valStart && (char.IsWhiteSpace(text[k - 1]) || text[k - 1] == '=') && TryMatchQuoteToken(text, k, out int q2, allowSingleQuote: true))
+                if (k > valStart && !(keyQuoteLen > 1 && text[k] == '"') &&
+                    (char.IsWhiteSpace(text[k - 1]) || text[k - 1] == '=') &&
+                    TryMatchQuoteToken(text, k, out int q2, allowSingleQuote: true))
                 {
                     if (!inToken) { tokensSeen++; inToken = true; }
-                    k = ScanPastQuotedLiteral(text, k, q2, out _);
+                    k = ScanPastQuotedLiteral(text, k, q2, out _, stopAtDoubleQuote: keyQuoteLen > 1 && text[k] == '\'');
                     prevNonWs = text[k - 1];
                     continue;
                 }
@@ -1091,7 +1095,7 @@ public sealed class SquadReportClient
                 if (c is '\r' or '\n')
                 {
                     inToken = false;
-                    bool canFold = tokensSeen <= 1 || prevNonWs is ',' or '=';
+                    bool canFold = tokensSeen <= 1 || (!matchedKnownScheme && prevNonWs == ',');
                     if (canFold)
                     {
                         int folded = SkipFoldedWhitespace(text, k, allowEqualsAssignment: true);
@@ -1103,7 +1107,12 @@ public sealed class SquadReportClient
                     }
                     break;
                 }
-                if (c is ';' or '"') break;
+                if (c is ';' or '"' || (keyQuoteLen > 0 && c is '}' or ']')) break;
+                if (c == ',')
+                {
+                    int next = SkipFoldedWhitespace(text, k + 1, allowEqualsAssignment: true);
+                    if (next < text.Length && StartsColonAssignment(text, next)) break;
+                }
                 if (c == '\\' && ((k + 1 < text.Length && text[k + 1] == '"') || (k + 6 <= text.Length && text.AsSpan(k, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))))
                     break;
                 if (c is ' ' or '\t')
