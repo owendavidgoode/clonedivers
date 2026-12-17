@@ -1484,12 +1484,19 @@ internal static class Milestone1CoreTests
         var quotedEmptyUnindentedSecret = SquadReportClient.ScrubCredentials("\"Authorization\":\r\n\"token\": \"CanaryAfterUnindentedAuth\"");
         var quotedEmptyNextCode = SquadReportClient.ScrubCredentials("\"Authorization\":\r\n  \"code\": 401");
         var quotedEmptySameLineSecret = SquadReportClient.ScrubCredentials("\"Authorization\": \"token\": \"CanarySameLineAuth\"");
+        var quotedSameLineUnquotedSibling = SquadReportClient.ScrubCredentials("\"token\": password=\"CanarySameLineUnquotedPw\" and \"token\": password=CanarySameLinePlainPw and \"token\": k=\"CanaryQuotedEqVal\"");
         var quotedEmptyIndentedEqSecret = SquadReportClient.ScrubCredentials("\"token\":\r\n  password=\"CanaryIndentedEqSibling\"");
         var containerPrefixSecret = SquadReportClient.ScrubCredentials("password=[abc]CanaryBracketPrefix\n\"password\": [abc]CanaryQuotedBracketPrefix, \"code\": 401\nAuthorization: [abc]CanaryAuthBracketPrefix");
+        var unclosedContainerDiag = SquadReportClient.ScrubSensitiveText("password=abc[CanaryUnclosed\ncrash: survived_unclosed_bracket", 500);
+        var unclosedQuoteDiag = SquadReportClient.ScrubSensitiveText("password=\"CanaryUnclosedQuote\ncrash: survived_unclosed_quote", 500);
+        var swUnclosed = System.Diagnostics.Stopwatch.StartNew();
+        var manyUnclosedOut = SquadReportClient.ScrubCredentials(
+            string.Concat(Enumerable.Repeat("password=abc[CanaryUnclosedBatch\n", 4000)) + "crash: survived_batch");
+        swUnclosed.Stop();
         var quotedAssignLikeValues = SquadReportClient.ScrubCredentials("\"token\": abc=CanaryEqVal, \"password\": abc:CanaryColonVal");
         var unquotedAuthContainers = SquadReportClient.ScrubCredentials("Authorization: [\"CanaryAuthArr\"]\nAuthorization: {\"v\":\"CanaryAuthObj\"}\nAuthorization: Bearer [\"CanaryBearerArr\"]\nAuthorization: Hawk [\"CanaryHawkArr\"]");
         var semiUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;token=abc;code=CanarySemiSuffix", 500);
-        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix", 500);
+        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix", 500);
         var commaUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=abc,code=CanaryCommaSuffix", 500);
         var pathAdjUnquoted = SquadReportClient.ScrubCredentials("https://example.org/path,token=CanaryPathAdj");
         var emptyBearerStack = SquadReportClient.ScrubSensitiveText("Authorization: Bearer\r\n  at Clonedivers.Program.EmptyBearerFrame()", 500);
@@ -1508,15 +1515,25 @@ internal static class Milestone1CoreTests
               !quotedEmptyUnindentedSecret.Contains("CanaryAfterUnindentedAuth") &&
               quotedEmptyNextCode.Contains("\"code\": 401") &&
               !quotedEmptySameLineSecret.Contains("CanarySameLineAuth") &&
+              !quotedSameLineUnquotedSibling.Contains("CanarySameLineUnquotedPw") &&
+              !quotedSameLineUnquotedSibling.Contains("CanarySameLinePlainPw") &&
+              !quotedSameLineUnquotedSibling.Contains("CanaryQuotedEqVal") &&
               !quotedEmptyIndentedEqSecret.Contains("CanaryIndentedEqSibling") &&
               !containerPrefixSecret.Contains("CanaryBracketPrefix") &&
               !containerPrefixSecret.Contains("CanaryQuotedBracketPrefix") &&
               containerPrefixSecret.Contains("\"code\": 401") &&
               !containerPrefixSecret.Contains("CanaryAuthBracketPrefix") &&
+              !unclosedContainerDiag.Contains("CanaryUnclosed") && unclosedContainerDiag.Contains("crash: survived_unclosed_bracket") &&
+              !unclosedQuoteDiag.Contains("CanaryUnclosedQuote") && unclosedQuoteDiag.Contains("crash: survived_unclosed_quote") &&
+              !manyUnclosedOut.Contains("CanaryUnclosedBatch") && manyUnclosedOut.Contains("crash: survived_batch") &&
+              swUnclosed.Elapsed.TotalMilliseconds < 200 &&
               !quotedAssignLikeValues.Contains("CanaryEqVal") && !quotedAssignLikeValues.Contains("CanaryColonVal") &&
               !unquotedAuthContainers.Contains("CanaryAuthArr") && !unquotedAuthContainers.Contains("CanaryAuthObj") &&
               !unquotedAuthContainers.Contains("CanaryBearerArr") && !unquotedAuthContainers.Contains("CanaryHawkArr") &&
-              !semiUrlQuerySuffix.Contains("CanarySemiSuffix") && !semiBracketUrlQuerySuffix.Contains("CanarySemiBracketSuffix") && !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
+              !semiUrlQuerySuffix.Contains("CanarySemiSuffix") &&
+              !semiBracketUrlQuerySuffix.Contains("CanarySemiBracketSuffix") &&
+              !semiBracketUrlQuerySuffix.Contains("CanaryEmptyBracketSuffix") &&
+              !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
               !pathAdjUnquoted.Contains("CanaryPathAdj") &&
               emptyBearerStack.Contains("at Clonedivers.Program.EmptyBearerFrame()") &&
               emptyHawkStack.Contains("at Clonedivers.Program.EmptyHawkFrame()") &&
@@ -1540,7 +1557,7 @@ internal static class Milestone1CoreTests
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"),
                 "error: auth payload {\n  \"token\":\n    \"error_CanaryJson\",\n  \"code\": 401\n}\n\"api_secret\": [\n  \"error_CanaryArr1\",\n  {\"v\": \"error_CanaryArr2\"}\n]\npassword =\n  error_CanaryPlain\n" +
                 foldedSchemesLog +
-                "error: diagnostic_after_empty_schemes\nAuthorization: Digest username=\"alice\",\r\n  response=\"error_CanaryDigest\"\ncrash: unexpected fault\n");
+                "error: diagnostic_after_empty_schemes\npassword=abc[error_CanaryUnclosedTriage\nAuthorization: Digest username=\"alice\",\r\n  response=\"error_CanaryDigest\"\ncrash: unexpected fault\n");
             var endToEndTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
             var endToEndDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, endToEndTriage);
             var endToEndCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
@@ -1560,6 +1577,7 @@ internal static class Milestone1CoreTests
                       !outText.Contains("CanaryApiKeyFold") &&
                       !outText.Contains("CanaryHawkFold") &&
                       !outText.Contains("CanaryDigest") &&
+                      !outText.Contains("CanaryUnclosedTriage") &&
                       outText.Contains("diagnostic_after_empty_schemes") &&
                       outText.Contains("crash: unexpected fault")),
                   "end-to-end CrashTriage, DiscordReportFormatter, and SquadReportClient scrub multiline JSON, containers, plain assignments, and all folded auth schemes while retaining diagnostic lines");

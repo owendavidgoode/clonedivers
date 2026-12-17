@@ -183,16 +183,20 @@ def unit(blob, *, weapon=False):
 def archive(data: bytes, shaders: dict[str, int] | None = None) -> dict:
     """Standalone scans reject stale versions. A pack resolves later patches first."""
     magic, types, count = struct.unpack_from('<III', data)
-    if magic != 0xf0000011 or 72+32*types+80*count > len(data):
+    header_end = 72 + 32 * types + 80 * count
+    if magic != 0xf0000011 or header_end > len(data):
         raise ValueError('invalid archive')
     records = {}
     roots = {} if shaders is None else shaders
+    unit_entries = []
+    unit_spans = []
+    unit_bytes = 0
     for n in range(count):
         row = ENTRY.unpack_from(data, 72+32*types+80*n)
         if row[1] == DX12_SHADER:
             key = f'{row[0]:016x}'
             start, size = row[2], row[7]
-            if start < 72+32*types+80*count or size < 24 or start+size > len(data):
+            if start < header_end or size < 24 or start+size > len(data):
                 raise ValueError('truncated DX12 shader header '+key)
             # References share the resource type and can carry older metadata
             # versions. Only GPU-backed roots supply compiled shaders.
@@ -211,8 +215,14 @@ def archive(data: bytes, shaders: dict[str, int] | None = None) -> dict:
             continue
         key = f'{row[0]:016x}'
         start, size = row[2], row[7]
-        if key in records or start+size > len(data):
+        unit_bytes += size
+        if key in records or start < header_end or start+size > len(data) or unit_bytes > len(data) - header_end:
             raise ValueError('duplicate or truncated UNIT '+key)
+        records[key] = None
+        unit_spans.append((start, start+size))
+        unit_entries.append((key, start, size))
+    check_disjoint(unit_spans, len(data), 'overlapping UNIT payload')
+    for key, start, size in unit_entries:
         try:
             records[key] = unit(data[start:start+size], weapon=key in WEAPONS)
         except (struct.error, ValueError) as exc:
