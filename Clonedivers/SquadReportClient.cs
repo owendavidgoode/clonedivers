@@ -629,11 +629,18 @@ public sealed class SquadReportClient
         return pos;
     }
 
-    struct ContainerScanState(int length)
+    struct ContainerScanState
     {
-        public int NoSingleQuoteFrom = length;
-        public int NoSingleQuoteUntil = -1;
-        public Dictionary<int, int>?[]? DeadDepth1;
+        public int NoSingleQuoteUntil0;
+        public int NoSingleQuoteUntil1;
+        public Dictionary<int, int>?[]? StepMemo;
+    }
+
+    struct ContainerFrame(int state, int pos, int visitedStart)
+    {
+        public readonly int State = state;
+        public int Pos = pos;
+        public readonly int VisitedStart = visitedStart;
     }
 
     static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd)
@@ -656,7 +663,7 @@ public sealed class SquadReportClient
     {
         StringBuilder? sb = null;
         int lastEnd = 0;
-        var scanState = new ContainerScanState(text.Length);
+        var scanState = new ContainerScanState();
         for (int i = 0; i < text.Length; i++)
         {
             if (!(char.IsAsciiLetterOrDigit(text[i]) || text[i] is '_' or '-' or '.')) continue;
@@ -728,7 +735,7 @@ public sealed class SquadReportClient
     {
         StringBuilder? sb = null;
         int lastEnd = 0;
-        var scanState = new ContainerScanState(text.Length);
+        var scanState = new ContainerScanState();
         for (int i = 0; i < text.Length; i++)
         {
             if (!TryMatchQuoteToken(text, i, out int qLen, allowSingleQuote: true)) continue;
@@ -813,76 +820,135 @@ public sealed class SquadReportClient
         return lineEnd;
     }
 
-    static int FailUnclosedContainer(ref ContainerScanState state, int mode, List<int> depth1Visited, List<int> remainingOpen, string text, int start, int limit)
+    static int CountPrecedingBackslashes(string text, int index)
     {
-        state.DeadDepth1 ??= new Dictionary<int, int>?[4];
-        var dict = state.DeadDepth1[mode] ??= new Dictionary<int, int>(depth1Visited.Count + remainingOpen.Count);
-        foreach (int pos in depth1Visited)
-            dict[pos] = limit;
-        int quoteBit = mode & 2;
-        foreach (int pos in remainingOpen)
-        {
-            int openMode = quoteBit + (text[pos] == '{' ? 1 : 0);
-            var openDict = state.DeadDepth1[openMode] ??= new Dictionary<int, int>(remainingOpen.Count);
-            openDict[pos] = limit;
-        }
-        return ScanUnclosedContainerFallback(text, start, limit);
+        int count = 0;
+        for (int k = index - 1; k >= 0 && text[k] == '\\'; k--)
+            count++;
+        return count;
+    }
+
+    static void RecordContainerMemo(ref ContainerScanState scanState, int state, List<int> visitedPool, int visitedStart, int encodedOutcome)
+    {
+        int count = visitedPool.Count - visitedStart;
+        if (count <= 0) return;
+        scanState.StepMemo ??= new Dictionary<int, int>?[4];
+        var dict = scanState.StepMemo[state] ??= new Dictionary<int, int>(count);
+        for (int k = visitedStart; k < visitedPool.Count; k++)
+            dict[visitedPool[k]] = encodedOutcome;
+        visitedPool.RemoveRange(visitedStart, count);
     }
 
     static int ScanPastEscapedContainer(string text, int start, int keyQuoteLen, ref ContainerScanState scanState)
     {
-        int mode = (keyQuoteLen > 1 ? 2 : 0) + (text[start] == '{' ? 1 : 0);
-        var modeDead = scanState.DeadDepth1?[mode];
-        if (modeDead != null && modeDead.TryGetValue(start, out int cachedLimit))
-            return ScanUnclosedContainerFallback(text, start, cachedLimit);
+        if (start + 1 >= text.Length)
+            return ScanUnclosedContainerFallback(text, start, text.Length);
 
-        var openPos = new List<int>(16) { start };
-        var depth1Visited = new List<int>(32) { start };
-        for (int j = start + 1; j < text.Length; j++)
+        int qMode = keyQuoteLen > 1 ? 1 : 0;
+        int rootState = (qMode << 1) | (text[start] == '{' ? 1 : 0);
+        var rootDict = scanState.StepMemo?[rootState];
+        if (rootDict != null && rootDict.TryGetValue(start + 1, out int rootCached))
+            return rootCached >= 0 ? rootCached : ScanUnclosedContainerFallback(text, start, -1 - rootCached);
+
+        var visitedPool = new List<int>(64) { start + 1 };
+        var frames = new List<ContainerFrame>(16) { new(rootState, start + 1, 0) };
+        int childOutcome = 0;
+        bool hasChildOutcome = false;
+
+        while (frames.Count > 0)
         {
-            if (openPos.Count == 1)
+            int topIdx = frames.Count - 1;
+            var frame = frames[topIdx];
+
+            if (hasChildOutcome)
             {
-                if (modeDead != null && modeDead.TryGetValue(j, out int hitLimit))
-                    return FailUnclosedContainer(ref scanState, mode, depth1Visited, openPos, text, start, hitLimit);
-                depth1Visited.Add(j);
-            }
-            if (keyQuoteLen > 1 && text[j] == '"')
-                return FailUnclosedContainer(ref scanState, mode, depth1Visited, openPos, text, start, j);
-            if (TryMatchQuoteToken(text, j, out int qLen))
-            {
-                j = Math.Max(j, ScanPastQuotedLiteral(text, j, qLen, out _) - 1);
-                continue;
-            }
-            if (text[j] == '\'' && !char.IsAsciiLetterOrDigit(text[j - 1]) &&
-                j < scanState.NoSingleQuoteFrom && j >= scanState.NoSingleQuoteUntil)
-            {
-                int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool closed, stopAtDoubleQuote: keyQuoteLen > 1);
-                if (closed)
+                hasChildOutcome = false;
+                if (childOutcome < 0)
                 {
-                    j = Math.Max(j, sqEnd - 1);
+                    RecordContainerMemo(ref scanState, frame.State, visitedPool, frame.VisitedStart, childOutcome);
+                    frames.RemoveAt(topIdx);
+                    hasChildOutcome = true;
                     continue;
                 }
-                if (sqEnd >= text.Length)
-                    scanState.NoSingleQuoteFrom = Math.Min(scanState.NoSingleQuoteFrom, j);
-                else
-                    scanState.NoSingleQuoteUntil = Math.Max(scanState.NoSingleQuoteUntil, sqEnd);
+                frame.Pos = childOutcome;
+                frames[topIdx] = frame;
             }
+
+            int j = frame.Pos;
+            var stateDict = scanState.StepMemo?[frame.State];
+            if (stateDict != null && stateDict.TryGetValue(j, out int cached))
+            {
+                RecordContainerMemo(ref scanState, frame.State, visitedPool, frame.VisitedStart, cached);
+                frames.RemoveAt(topIdx);
+                childOutcome = cached;
+                hasChildOutcome = true;
+                continue;
+            }
+
+            if (j >= text.Length || (qMode == 1 && text[j] == '"'))
+            {
+                int dead = -1 - Math.Min(j, text.Length);
+                RecordContainerMemo(ref scanState, frame.State, visitedPool, frame.VisitedStart, dead);
+                frames.RemoveAt(topIdx);
+                childOutcome = dead;
+                hasChildOutcome = true;
+                continue;
+            }
+
+            if (visitedPool.Count == frame.VisitedStart || visitedPool[^1] != j)
+                visitedPool.Add(j);
+
+            if (TryMatchQuoteToken(text, j, out int qLen))
+            {
+                frame.Pos = Math.Max(j + 1, ScanPastQuotedLiteral(text, j, qLen, out _));
+                frames[topIdx] = frame;
+                continue;
+            }
+
+            ref int noSqUntil = ref (qMode == 1 ? ref scanState.NoSingleQuoteUntil1 : ref scanState.NoSingleQuoteUntil0);
+            if (text[j] == '\'' && !char.IsAsciiLetterOrDigit(text[j - 1]) &&
+                (CountPrecedingBackslashes(text, j) & 1) == 0 && j >= noSqUntil)
+            {
+                int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool sqClosed, stopAtDoubleQuote: qMode == 1);
+                if (sqClosed)
+                {
+                    frame.Pos = Math.Max(j + 1, sqEnd);
+                    frames[topIdx] = frame;
+                    continue;
+                }
+                noSqUntil = Math.Max(noSqUntil, sqEnd);
+            }
+
             char c = text[j];
             if (c is '{' or '[')
             {
-                openPos.Add(j);
+                int innerState = (qMode << 1) | (c == '{' ? 1 : 0);
+                int innerStart = j + 1;
+                frames[topIdx] = frame;
+                int poolIdx = visitedPool.Count;
+                visitedPool.Add(innerStart);
+                frames.Add(new ContainerFrame(innerState, innerStart, poolIdx));
+                continue;
             }
-            else if (c is '}' or ']')
+
+            char expectedCloser = (frame.State & 1) != 0 ? '}' : ']';
+            if (c == expectedCloser)
             {
-                char expected = text[openPos[^1]] == '{' ? '}' : ']';
-                if (expected == c)
-                {
-                    openPos.RemoveAt(openPos.Count - 1);
-                    if (openPos.Count == 0) return j + 1;
-                }
+                int closedEnd = j + 1;
+                RecordContainerMemo(ref scanState, frame.State, visitedPool, frame.VisitedStart, closedEnd);
+                frames.RemoveAt(topIdx);
+                childOutcome = closedEnd;
+                hasChildOutcome = true;
+                continue;
             }
+
+            frame.Pos = j + 1;
+            frames[topIdx] = frame;
         }
-        return FailUnclosedContainer(ref scanState, mode, depth1Visited, openPos, text, start, text.Length);
+
+        return childOutcome >= 0
+            ? childOutcome
+            : ScanUnclosedContainerFallback(text, start, -1 - childOutcome);
     }
 
     static bool TryMatchHttpScheme(string text, int index, out int schemeLen, out bool singleQuoted)
@@ -922,19 +988,37 @@ public sealed class SquadReportClient
         int minEnd = urlStart + schemeLen;
         int end = minEnd;
         bool inAuthority = true;
+        bool inQuery = false;
+        bool outerDoubleQuoted = urlStart > 0 && text[urlStart - 1] == '"';
         int openParens = 0;
         int excessClosingParens = 0;
         int openBrackets = 0;
         while (end < text.Length)
         {
             char c = text[end];
+            if (inQuery && openBrackets == 0 && end > minEnd && text[end - 1] == '=')
+            {
+                if (c == '"' && !outerDoubleQuoted)
+                {
+                    end = ScanPastQuotedLiteral(text, end, 1, out _);
+                    continue;
+                }
+                if (c == '\'' && !(stopAtSingleQuote && IsClosingUrlSingleQuote(text, end)))
+                {
+                    end = ScanPastQuotedLiteral(text, end, 1, out _, stopAtDoubleQuote: outerDoubleQuoted);
+                    continue;
+                }
+            }
             if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '<' or '>' or '|' or '`' or '^' ||
                 (stopAtSingleQuote && openBrackets == 0 && c == '\'' && IsClosingUrlSingleQuote(text, end)))
             {
                 break;
             }
             if (c is '/' or '?' or '#')
+            {
                 inAuthority = false;
+                if (c == '?') inQuery = true;
+            }
             if (c == '\\')
             {
                 if (end + 1 >= text.Length || text[end + 1] is '"' or 'n' or 'r' or 't' or ' ') break;
@@ -942,17 +1026,22 @@ public sealed class SquadReportClient
                 if (end + 6 <= text.Length)
                 {
                     var uSeq = text.AsSpan(end, 6);
-                    if (uSeq.Equals("\\u0022", StringComparison.OrdinalIgnoreCase) ||
-                        uSeq.Equals("\\u0020", StringComparison.OrdinalIgnoreCase) ||
-                        uSeq.Equals("\\u0009", StringComparison.OrdinalIgnoreCase) ||
-                        uSeq.Equals("\\u000a", StringComparison.OrdinalIgnoreCase) ||
-                        uSeq.Equals("\\u000d", StringComparison.OrdinalIgnoreCase))
+                    if (uSeq.Equals("\\u003f", StringComparison.OrdinalIgnoreCase))
+                    {
+                        inAuthority = false;
+                        inQuery = true;
+                    }
+                    else if (uSeq.Equals("\\u0022", StringComparison.OrdinalIgnoreCase) ||
+                             uSeq.Equals("\\u0020", StringComparison.OrdinalIgnoreCase) ||
+                             uSeq.Equals("\\u0009", StringComparison.OrdinalIgnoreCase) ||
+                             uSeq.Equals("\\u000a", StringComparison.OrdinalIgnoreCase) ||
+                             uSeq.Equals("\\u000d", StringComparison.OrdinalIgnoreCase))
                     {
                         break;
                     }
                 }
             }
-            else if (!inAuthority && openBrackets == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, stopAtSingleQuote))
+            else if (!inAuthority && openBrackets == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1))
             {
                 break;
             }
@@ -1086,7 +1175,7 @@ public sealed class SquadReportClient
         return false;
     }
 
-    static bool StartsUrlAdjacentAssignment(string text, int pos, bool stopAtSingleQuote)
+    static bool StartsUrlAdjacentAssignment(string text, int pos)
     {
         if (pos >= text.Length) return false;
         if (TryMatchQuotedKeyAssignment(text, pos, out _)) return true;
@@ -1095,7 +1184,7 @@ public sealed class SquadReportClient
         int valPos = sepPos + 1;
         while (valPos < text.Length && char.IsWhiteSpace(text[valPos])) valPos++;
         if (valPos >= text.Length) return false;
-        if (text[valPos] == '{' || TryMatchQuoteToken(text, valPos, out _, allowSingleQuote: stopAtSingleQuote))
+        if (text[valPos] == '{' || TryMatchQuoteToken(text, valPos, out _, allowSingleQuote: true))
             return true;
         return text[valPos] == '[' && !IsSimpleUrlBracketValue(text, valPos);
     }
@@ -1110,6 +1199,8 @@ public sealed class SquadReportClient
 
     static bool IsDiagnosticFrameLine(string text, int pos)
     {
+        if (pos + 2 >= text.Length || text[pos] is not ('a' or '-' or 'F' or '#'))
+            return false;
         int lineEnd = text.AsSpan(pos).IndexOfAny('\r', '\n');
         var line = lineEnd < 0 ? text.AsSpan(pos) : text.AsSpan(pos, lineEnd);
         if (line.StartsWith("at ", StringComparison.Ordinal))
@@ -1320,7 +1411,7 @@ public sealed class SquadReportClient
         int bytePos = 0;
         StringBuilder? sb = null;
         int lastEnd = 0;
-        var scanState = new ContainerScanState(text.Length);
+        var scanState = new ContainerScanState();
 
         for (int i = 0; i < text.Length; i++)
         {

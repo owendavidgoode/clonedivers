@@ -1446,7 +1446,13 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubCredentials("password=abc,'Canary42").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=abc,'Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"Canary42\"", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"private Canary42\"", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='Canary42'", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='private Canary42'", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1&password='private Canary42' ok=1", 240).Contains("Canary42") &&
+              SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1&password='private Canary42' ok=1", 240).Contains("ok=1") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1&code=\"private Canary42\" ok=1", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;code='private Canary42' ok=1", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("password=Canary1,\"token\":\"Canary2\"", 240).Contains("Canary2") &&
               !SquadReportClient.ScrubCredentials("password=pa}ss]Canary42").Contains("Canary42"),
               "redacts quoted/unquoted bracketed, comma/semicolon, mixed-quoting adjacent, URL-adjacent, and backslash password values");
@@ -1499,6 +1505,9 @@ internal static class Milestone1CoreTests
             string.Concat(Enumerable.Repeat("\\u0022token\\u0022:[CanaryU0022UnclosedBatch\n", 4000)) +
             string.Concat(Enumerable.Repeat("\\\"token\\\":[CanarySingleLineEsc\"", 4000)) + "\n" +
             string.Concat(Enumerable.Repeat("\"token=[\"\n", 4000)) +
+            string.Concat(Enumerable.Repeat("\"password=[[\"\n", 4000)) +
+            string.Concat(Enumerable.Repeat("\"password=[[{[{\"\n", 4000)) +
+            "password=" + new string('[', 8000) + "CanaryDeepUnclosed\n" +
             "\"" + string.Concat(Enumerable.Repeat("\\\"token\\\":[CanaryOuterEscBatch\\n", 4000)) + "\"\n" +
             "crash: survived_batch");
         swUnclosed.Stop();
@@ -1542,6 +1551,7 @@ internal static class Milestone1CoreTests
               bareUnclosedSchemeDiag.Contains("crash: survived_bare_empty_bearer") &&
               !manyUnclosedOut.Contains("CanaryUnclosedBatch") && !manyUnclosedOut.Contains("CanaryEscUnclosedBatch") &&
               !manyUnclosedOut.Contains("CanaryU0022UnclosedBatch") && !manyUnclosedOut.Contains("CanarySingleLineEsc") &&
+              !manyUnclosedOut.Contains("CanaryDeepUnclosed") &&
               !manyUnclosedOut.Contains("CanaryOuterEscBatch") && manyUnclosedOut.Contains("crash: survived_batch") &&
               swUnclosed.Elapsed.TotalMilliseconds < 300 &&
               !quotedAssignLikeValues.Contains("CanaryEqVal") && !quotedAssignLikeValues.Contains("CanaryColonVal") &&
