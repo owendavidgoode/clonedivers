@@ -53,6 +53,22 @@ internal static class LinuxBootstrapTests
                       "[sensitive line omitted]\ncrash: retained" &&
                   LinuxSupport.Redact($"msg={q}foo ticket={q} status=Canary YWI={q}{q}") == "[sensitive line omitted]",
                   $"Linux support consumes inner {q} secrets containing assignment-like text");
+            check(LinuxSupport.Redact($"msg={q}foo password={q} status=SampleVal,YWI={q} failed{q} status=401\ncrash: retained") ==
+                      "[sensitive line omitted]\ncrash: retained" &&
+                  LinuxSupport.Redact($"msg={q}foo ticket={q} status=SampleVal,YWI={q} failed{q} status=401") == "[sensitive line omitted]",
+                  $"Linux support hides inner {q} secrets before trailing message text");
+            string emptyDetail = $"{q} status=401 detail={q}{q}";
+            check(LinuxSupport.Redact($"msg={q}foo ticket=" + emptyDetail) == $"msg={q}foo ticket=" + emptyDetail &&
+                  LinuxSupport.Redact($"msg={q}error Negotiate token=" + emptyDetail) == $"msg={q}error Negotiate [redacted]" + emptyDetail &&
+                  LinuxSupport.Redact($"msg={q}error Negotiate token={q} status=offline detail={q}{q}") ==
+                      $"msg={q}error Negotiate [redacted]{q} status=offline detail={q}{q}" &&
+                  LinuxSupport.Redact($"msg={q}error Basic token==" + emptyDetail) == $"msg={q}error Basic [redacted]" + emptyDetail,
+                  $"Linux support preserves empty {q} diagnostic siblings after an empty field or padded token");
+            string inner = q == "'" ? "\"" : "'";
+            foreach (string quote in new[] { inner, q })
+                check(LinuxSupport.Redact($"msg={q}GET https://a/?ids=[{quote}see https://b/p YWI={quote}]{q} status=401") ==
+                          $"msg={q}GET https://a/?[query omitted]{q} status=401",
+                      $"Linux support keeps the {q} wrapper after a balanced {quote} query element");
             foreach (string separator in new[] { ",", ";", " " })
             {
                 string tail = $"{q} status=401{separator}detail={q}offline{q}";

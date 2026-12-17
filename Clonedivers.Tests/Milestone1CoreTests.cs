@@ -1306,6 +1306,28 @@ internal static class Milestone1CoreTests
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
             Expect($"msg={q}foo password={q} status=Canary YWI={q}{q}", $"msg={q}foo [redacted-credential]{q}");
+            Expect($"msg={q}foo password={q} status=SampleVal,YWI={q} failed{q} status=401",
+                $"msg={q}foo [redacted-credential] failed{q} status=401");
+            Expect($"msg={q}foo password={q} status=SampleVal YWI={q}{q}", $"msg={q}foo [redacted-credential]{q}");
+            string emptyDetail = $"{q} status=401 detail={q}{q}";
+            Expect($"msg={q}foo password=" + emptyDetail, $"msg={q}foo password=" + emptyDetail);
+            Expect($"msg={q}token={q} password={q} Canary{q}", $"msg={q}token={q} [redacted-credential]");
+            Expect($"msg={q}error Negotiate token={q} status=offline detail={q}{q}",
+                $"msg={q}error Negotiate [redacted]{q} status=offline detail={q}{q}");
+            foreach (string scheme in new[] { "Negotiate", "Bearer", "Basic", "ApiKey" })
+            {
+                Expect($"msg={q}error {scheme} token=" + emptyDetail, $"msg={q}error {scheme} [redacted]" + emptyDetail);
+                Expect($"msg={q}error {scheme} token==" + emptyDetail, $"msg={q}error {scheme} [redacted]" + emptyDetail);
+            }
+            string inner = q == "'" ? "\"" : "'";
+            foreach (string quote in new[] { inner, q })
+            {
+                string query = $"ids=[{quote}see https://b/p YWI={quote}]";
+                Expect($"msg={q}GET https://a/?" + query + $"{q} status=401",
+                    $"msg={q}GET {redacted}{q} status=401", $"msg={q}GET https://a/?[query omitted]{q} status=401");
+                Expect($"msg={q}GET https://a/?" + query + $"{q}.",
+                    $"msg={q}GET {redacted}{q}.", $"msg={q}GET https://a/?[query omitted]{q}.");
+            }
             Expect($"msg={q}password={q} status=Canary YWI={q}{q}", $"msg={q}[redacted-credential]{q}");
             Expect($"msg={q}error Negotiate password= YWI={q} status=401,detail={q}{q}",
                 $"msg={q}error Negotiate [redacted-credential]{q} status=401,detail={q}{q}");
