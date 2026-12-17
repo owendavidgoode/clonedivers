@@ -1290,6 +1290,8 @@ internal static class Milestone1CoreTests
         Expect(url + "filter={\"id\":1, error: boom", redacted + ", error: boom", omitted + ", error: boom");
         Expect(url + "ids=[ " + next + "x=1", redacted + " " + redacted, omitted + " " + next + "[query omitted]");
         Expect("msg=\"foo password=\"bar\"\"", "msg=\"foo [redacted-credential]\"");
+        Expect("msg=\"token=\" listen= \":443\" and {\"token\":\"Canary\"}",
+            "msg=\"token=\" listen= \":443\" and {\"token\":\"[redacted-credential]\"}");
         Expect("msg=\"foo password=\" status=SampleVal\"\"", "msg=\"foo [redacted-credential]\"");
         Expect("msg=\"foo password=\" private YWI=\"\"", "msg=\"foo [redacted-credential]\"");
         Expect("msg=\"error Negotiate password= YWI=\" status=401 \"detail\":\"offline\"",
@@ -1309,6 +1311,31 @@ internal static class Milestone1CoreTests
             Expect($"msg={q}foo password={q} status=SampleVal,YWI={q} failed{q} status=401",
                 $"msg={q}foo [redacted-credential] failed{q} status=401");
             Expect($"msg={q}foo password={q} status=SampleVal YWI={q}{q}", $"msg={q}foo [redacted-credential]{q}");
+            Expect($"msg={q}error Negotiate password={q} status=SampleVal,YWI={q}{q} status=401",
+                $"msg={q}error Negotiate [redacted-credential]{q} status=401");
+            foreach (string suffix in new[] { ", failed", "; failed", ". Fault", "!" })
+                Expect($"msg={q}foo ticket={q} status=SampleVal,YWI={q}{suffix}{q} status=401",
+                    $"msg={q}foo [redacted-credential]{suffix}{q} status=401");
+            Expect($"msg={q}foo ticket={q} status=401,YWI={q}{q} status=401",
+                $"msg={q}foo [redacted-credential]{q} status=401");
+            Expect($"msg={q}foo ticket={q} status=SampleVal {q}{q} status=401",
+                $"msg={q}foo [redacted-credential]{q} status=401");
+            Expect($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q} failed{q} status=401",
+                $"msg={q}foo [redacted-credential] failed{q} status=401");
+            foreach (string tail in new[] { "", ".", "!", "?", " retry=0", ",code=401" })
+            {
+                string fields = $"{q} status=401 detail={q} offline{q}" + tail;
+                Expect($"msg={q}foo ticket=" + fields, $"msg={q}foo ticket=" + fields);
+                Expect($"msg={q}error Negotiate token=" + fields, $"msg={q}error Negotiate [redacted]" + fields);
+            }
+            foreach (string sep in new[] { "=", ": " })
+            {
+                string fields = $"{q} status=401 {q}detail{q}{sep}{q}offline{q} retry=0";
+                Expect($"msg={q}error Negotiate password= YWI=" + fields, $"msg={q}error Negotiate [redacted-credential]" + fields);
+                Expect($"msg={q}foo ticket=" + fields, $"msg={q}foo ticket=" + fields);
+                Expect($"msg={q}foo ticket={q} status=401 {q}detail{q}{sep}{q} SampleVal{q} failed{q}",
+                    $"msg={q}foo [redacted-credential] failed{q}");
+            }
             string emptyDetail = $"{q} status=401 detail={q}{q}";
             Expect($"msg={q}foo password=" + emptyDetail, $"msg={q}foo password=" + emptyDetail);
             Expect($"msg={q}token={q} password={q} Canary{q}", $"msg={q}token={q} [redacted-credential]");

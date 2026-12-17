@@ -825,53 +825,72 @@ public sealed class SquadReportClient
         word.Equals("Negotiate", StringComparison.OrdinalIgnoreCase) ||
         word.Equals("ApiKey", StringComparison.OrdinalIgnoreCase);
 
-    static bool IsPrecededByBareAuthScheme(string text, int keyStart)
+    static bool IsSiblingFieldEnd(string text, int end, int quoteLen)
     {
-        int end = keyStart;
-        while (end > 0 && IsHorizontalWhitespace(text[end - 1])) end--;
-        if (end == keyStart) return false;
-        int start = end;
-        while (start > 0 && (char.IsAsciiLetterOrDigit(text[start - 1]) || text[start - 1] == '_')) start--;
-        return IsBareAuthScheme(text.AsSpan(start, end - start));
+        if (IsImmediateClosingBoundary(text, end, quoteLen > 1, quoteLen == 6)) return true;
+        if (text[end] is '.' or '!' or '?')
+            return end + 1 == text.Length || char.IsWhiteSpace(text[end + 1]);
+        if (!IsHorizontalWhitespace(text[end])) return false;
+        while (end < text.Length && IsHorizontalWhitespace(text[end])) end++;
+        if (IsImmediateClosingBoundary(text, end, quoteLen > 1, quoteLen == 6)) return true;
+        // Joined log messages may end this plain-text gap before the JSON object,
+        // or include the object here when it contains folded literals.
+        if (text.AsSpan(end).StartsWith("and ", StringComparison.OrdinalIgnoreCase))
+        {
+            end += 4;
+            if (end == text.Length || text[end] is '{' or '[') return true;
+        }
+        return StartsNextAssignment(text, end);
+    }
+
+    static bool TryFindQuotedFieldValue(string text, int start, int quote, ref int quoteLen, out int key, out int value)
+    {
+        value = quote;
+        key = FindPrecedingField(text, start, quote);
+        if (key >= 0) return true;
+        // A separator alone doesn't make a stray quote a field. For a quoted
+        // key, validate the end of its value rather than the end of its name.
+        if (quote != start && !IsFieldSeparator(text[quote - 1])) return false;
+        if (!TryMatchQuotedKeyAssignment(text, quote, out int sep)) return false;
+        key = quote;
+        value = sep + 1;
+        while (value < text.Length && IsHorizontalWhitespace(text[value])) value++;
+        return TryMatchQuoteToken(text, value, out quoteLen, allowSingleQuote: true);
     }
 
     static bool OpensSiblingQuotedAssignment(string text, int candidate, int next, int innerClosePos, int quoteLen)
     {
-        bool firstField = TryMatchQuotedKeyAssignment(text, next, out int sepPos) ||
-                          TryReadUnquotedAssignmentSeparator(text, next, out sepPos);
-        int laterKey = FindPrecedingField(text, next, innerClosePos);
-        bool laterField = laterKey >= 0;
-        if (!firstField && !laterField) return false;
+        if (!TryMatchQuotedKeyAssignment(text, next, out int sepPos) &&
+            !TryReadUnquotedAssignmentSeparator(text, next, out sepPos)) return false;
 
-        // The next pair can close a secret and then its wrapper, with prose between them.
-        // A padded scheme token already has a value, unlike a standalone password= prefix.
-        int end = ScanPastQuotedLiteral(text, innerClosePos, quoteLen, out bool thirdClosed);
-        int afterInner = innerClosePos + quoteLen;
-        bool adjacent = thirdClosed && end == afterInner + quoteLen;
-        if (adjacent || (thirdClosed && laterField && IsHorizontalWhitespace(text[afterInner])))
-        {
-            if (!firstField) return false;
-            int key = FindPrecedingField(text, 0, candidate, requireSeparator: false);
-            if (key >= 0 && StartsUnquotedSecretAssignment(text, key) &&
-                !(text[candidate - 1] == '=' && IsPrecededByBareAuthScheme(text, key)))
-            {
-                // Prefer redaction on ambiguity. A numeric diagnostic followed by an
-                // empty quoted field (status=401 detail="") is a complete sibling pair.
-                if (!adjacent || laterKey <= sepPos || StartsUnquotedSecretAssignment(text, next)) return false;
-                var scalar = text.AsSpan(sepPos + 1, laterKey - sepPos - 1).Trim().TrimEnd(",;").TrimEnd();
-                if (scalar.IsEmpty || scalar.ContainsAnyExceptInRange('0', '9')) return false;
-            }
-        }
-        if (firstField)
-        {
-            int valPos = sepPos + 1;
-            while (valPos < text.Length && IsHorizontalWhitespace(text[valPos])) valPos++;
-            // A complete scalar such as status=401 can precede a quoted key or value.
-            if (valPos < innerClosePos && (laterField || IsFieldSeparator(text[innerClosePos - 1])))
-                return true;
-            if (valPos != innerClosePos) return false;
-        }
-        return thirdClosed;
+        int value = sepPos + 1;
+        while (value < text.Length && IsHorizontalWhitespace(text[value])) value++;
+        int laterKey = -1;
+        int quote = innerClosePos;
+        if (value != innerClosePos && !TryFindQuotedFieldValue(text, next, innerClosePos, ref quoteLen, out laterKey, out quote))
+            return false;
+
+        int end = ScanPastQuotedLiteral(text, quote, quoteLen, out bool closed);
+        int key = FindPrecedingField(text, 0, candidate, requireSeparator: false);
+        bool secretPrefix = key >= 0 && StartsUnquotedSecretAssignment(text, key);
+        // A truncated diagnostic can still follow a complete padded credential.
+        if (!closed) return !secretPrefix && laterKey > value;
+        if (!IsSiblingFieldEnd(text, end, quoteLen)) return false;
+        if (!secretPrefix) return true;
+
+        // A directly quoted assignment has no intervening scalar to disambiguate.
+        if (value == innerClosePos || next == innerClosePos) return end > quote + 2 * quoteLen;
+        if (laterKey <= value || StartsUnquotedSecretAssignment(text, next)) return false;
+        if (text[laterKey - 1] == ',' && text[innerClosePos - 1] == '=' &&
+            System.Buffers.Text.Base64.IsValid(text.AsSpan(laterKey, innerClosePos - laterKey)))
+            return false;
+
+        // Even after a bare auth scheme, scalar-looking text can be the secret.
+        // Preserve the known offline status alongside numeric diagnostic codes.
+        var scalar = text.AsSpan(value, laterKey - value).TrimEnd().TrimEnd(",;").TrimEnd();
+        return !scalar.IsEmpty && (!scalar.ContainsAnyExceptInRange('0', '9') ||
+            (text.AsSpan(next, sepPos - next).TrimEnd().Equals("status", StringComparison.OrdinalIgnoreCase) &&
+             scalar.Equals("offline", StringComparison.OrdinalIgnoreCase)));
     }
 
     static bool IsClosingOuterQuoteBoundary(string text, int afterCloseQuote, int quoteLen, bool allowClosingRawQuote = false, bool allowClosingBsQuote = false)
@@ -2223,7 +2242,20 @@ public sealed class SquadReportClient
         bool breakOnU0022Quote = keyQuoteLen > 0 || outerU0022Quote;
         if (TryMatchInnerQuoteToken(text, valStart, outerRawQuote, outerBsQuote, outerU0022Quote, out int vqLen))
         {
-            return ScanPastQuotedLiteral(text, valStart, vqLen, out _, stopAtDoubleQuote: outerRawQuote && text[valStart] == '\'', allowFoldedContinuation: true);
+            bool stopAtDouble = outerRawQuote && text[valStart] == '\'';
+            int end = ScanPastQuotedLiteral(text, valStart, vqLen, out bool closed, stopAtDouble, allowFoldedContinuation: true);
+            // If wrapper prose follows a nested field, its opening quote was not
+            // the end of the secret. Include that field's value in the replacement.
+            if (closed && keyQuoteLen == 0 &&
+                TryFindQuotedFieldValue(text, valStart + vqLen, end - vqLen, ref vqLen, out _, out int nestedQuote))
+            {
+                int nestedEnd = ScanPastQuotedLiteral(text, nestedQuote, vqLen, out bool nestedClosed, stopAtDouble);
+                if (nestedClosed && nestedEnd < text.Length && IsHorizontalWhitespace(text[nestedEnd]) &&
+                    !IsSiblingFieldEnd(text, nestedEnd, vqLen) &&
+                    FindPrecedingField(text, nestedQuote + vqLen, nestedEnd - vqLen, requireSeparator: false) < 0)
+                    return nestedEnd;
+            }
+            return end;
         }
 
         int p = valStart;

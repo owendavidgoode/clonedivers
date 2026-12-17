@@ -57,6 +57,23 @@ internal static class LinuxBootstrapTests
                       "[sensitive line omitted]\ncrash: retained" &&
                   LinuxSupport.Redact($"msg={q}foo ticket={q} status=SampleVal,YWI={q} failed{q} status=401") == "[sensitive line omitted]",
                   $"Linux support hides inner {q} secrets before trailing message text");
+            check(LinuxSupport.Redact($"msg={q}error Negotiate password={q} status=SampleVal,YWI={q}{q} status=401") ==
+                      "[sensitive line omitted]" &&
+                  LinuxSupport.Redact($"msg={q}error Negotiate ticket={q} status=SampleVal,YWI={q}{q} status=401") ==
+                      "[sensitive line omitted]",
+                  $"Linux support protects inner {q} assignments after an auth scheme");
+            foreach (string suffix in new[] { ", failed", "; failed", ". Fault", "!" })
+                check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=SampleVal,YWI={q}{suffix}{q} status=401\ncrash: retained") ==
+                          "[sensitive line omitted]\ncrash: retained",
+                      $"Linux support protects inner {q} tickets before {suffix}");
+            check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=401,YWI={q}{q} status=401") == "[sensitive line omitted]" &&
+                  LinuxSupport.Redact($"msg={q}foo ticket={q} status=SampleVal {q}{q} status=401") == "[sensitive line omitted]" &&
+                  LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q} failed{q}") == "[sensitive line omitted]",
+                  $"Linux support rejects ambiguous {q} padding, stray quotes and trailing prose");
+            foreach (string fields in new[] { $"{q} status=401 detail={q} offline{q}", $"{q} status=401 {q}detail{q}={q}offline{q} retry=0" })
+                check(LinuxSupport.Redact($"msg={q}foo ticket=" + fields) == $"msg={q}foo ticket=" + fields &&
+                      LinuxSupport.Redact($"msg={q}error Negotiate token=" + fields) == $"msg={q}error Negotiate [redacted]" + fields,
+                      $"Linux support preserves complete diagnostic fields {fields}");
             string emptyDetail = $"{q} status=401 detail={q}{q}";
             check(LinuxSupport.Redact($"msg={q}foo ticket=" + emptyDetail) == $"msg={q}foo ticket=" + emptyDetail &&
                   LinuxSupport.Redact($"msg={q}error Negotiate token=" + emptyDetail) == $"msg={q}error Negotiate [redacted]" + emptyDetail &&
