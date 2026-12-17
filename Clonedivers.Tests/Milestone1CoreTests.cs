@@ -1453,6 +1453,15 @@ internal static class Milestone1CoreTests
               SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1&password='private Canary42' ok=1", 240).Contains("ok=1") &&
               !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1&code=\"private Canary42\" ok=1", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;code='private Canary42' ok=1", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='private CanaryComb1';code=CanaryAfterSemi1\ncrash: survived_combined_semi", 500).Contains("CanaryComb1") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='private CanaryComb1';code=CanaryAfterSemi1\ncrash: survived_combined_semi", 500).Contains("CanaryAfterSemi1") &&
+              SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;password='private CanaryComb1';code=CanaryAfterSemi1\ncrash: survived_combined_semi", 500).Contains("crash: survived_combined_semi") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"private CanaryComb2\",code=CanaryAfterComma2\ncrash: survived_combined_comma", 500).Contains("CanaryComb2") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"private CanaryComb2\",code=CanaryAfterComma2\ncrash: survived_combined_comma", 500).Contains("CanaryAfterComma2") &&
+              SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=\"private CanaryComb2\",code=CanaryAfterComma2\ncrash: survived_combined_comma", 500).Contains("crash: survived_combined_comma") &&
+              !SquadReportClient.ScrubSensitiveText("{\"url\":\"https://example.org/cb?x=1;password=\\\"private CanaryEscPw\\\";code=CanaryAfterEscPw\", oops}\ncrash: survived_combined_esc", 500).Contains("CanaryEscPw") &&
+              !SquadReportClient.ScrubSensitiveText("{\"url\":\"https://example.org/cb?x=1;password=\\\"private CanaryEscPw\\\";code=CanaryAfterEscPw\", oops}\ncrash: survived_combined_esc", 500).Contains("CanaryAfterEscPw") &&
+              SquadReportClient.ScrubSensitiveText("{\"url\":\"https://example.org/cb?x=1;password=\\\"private CanaryEscPw\\\";code=CanaryAfterEscPw\", oops}\ncrash: survived_combined_esc", 500).Contains("crash: survived_combined_esc") &&
               !SquadReportClient.ScrubSensitiveText("password=Canary1,\"token\":\"Canary2\"", 240).Contains("Canary2") &&
               !SquadReportClient.ScrubCredentials("password=pa}ss]Canary42").Contains("Canary42"),
               "redacts quoted/unquoted bracketed, comma/semicolon, mixed-quoting adjacent, URL-adjacent, and backslash password values");

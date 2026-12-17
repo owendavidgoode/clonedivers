@@ -69,6 +69,38 @@ class Accounting(unittest.TestCase):
         with self.assertRaises(ValueError):
             sim.parse(self.record(), self.case[:-1] + (9,))
 
+    def test_provenance_verifies_production_sources(self) -> None:
+        current = current_source_provenance()
+        assert_source_provenance(self, current)
+        drifted = dict(current, production=dict(current["production"], **{"policy.h": "0" * 64}))
+        with self.assertRaises(AssertionError):
+            assert_source_provenance(self, drifted)
+        missing_file = dict(current, production={k: v for k, v in current["production"].items() if k != "policy.h"})
+        with self.assertRaises(AssertionError):
+            assert_source_provenance(self, missing_file)
+        extra_file = dict(current, production=dict(current["production"], **{"extra.h": "f" * 64}))
+        with self.assertRaises(AssertionError):
+            assert_source_provenance(self, extra_file)
+        missing_section = {k: v for k, v in current.items() if k != "production"}
+        with self.assertRaises(AssertionError):
+            assert_source_provenance(self, missing_section)
+
+
+def current_source_provenance() -> dict[str, object]:
+    return {
+        "simulator_sha256": sim.digest(sim.C_SOURCE),
+        "runner_sha256": sim.digest(Path(sim.__file__)),
+        "locked": {str(p.relative_to(sim.ROOT)): sim.digest(p) for p in sim.LOCK},
+        "production": {p.name: sim.digest(p) for p in (sim.MOD / "src").iterdir() if p.is_file()},
+    }
+
+
+def assert_source_provenance(case: unittest.TestCase, run: dict[str, object]) -> None:
+    expected = current_source_provenance()
+    for key, value in expected.items():
+        case.assertIn(key, run)
+        case.assertEqual(run[key], value)
+
 
 @unittest.skipUnless(os.getenv("SCALE_RESULTS"), "set SCALE_RESULTS for compiled integration tests")
 class Validation(unittest.TestCase):
@@ -88,9 +120,7 @@ class Validation(unittest.TestCase):
                                 for row in self.result["comparisons"].values()))
         self.assertEqual(run["raw_sha256"], sim.digest(self.out / "episodes.txt"))
         self.assertEqual(run["exe_sha256"], sim.digest(self.out / (sim.NAME + ".exe")))
-        self.assertEqual(run["simulator_sha256"], sim.digest(sim.C_SOURCE))
-        self.assertEqual(run["runner_sha256"], sim.digest(Path(sim.__file__)))
-        self.assertEqual(run["locked"], {str(p.relative_to(sim.ROOT)): sim.digest(p) for p in sim.LOCK})
+        assert_source_provenance(self, run)
         self.assertEqual((self.out / "controls.log").read_text().count("PASS "), 6)
         self.assertEqual((self.out / "tuned_report.md").read_text(encoding="utf-8"), sim.report(self.result))
 

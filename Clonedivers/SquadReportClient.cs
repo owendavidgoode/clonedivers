@@ -900,7 +900,7 @@ public sealed class SquadReportClient
 
             if (TryMatchQuoteToken(text, j, out int qLen))
             {
-                frame.Pos = Math.Max(j + 1, ScanPastQuotedLiteral(text, j, qLen, out _));
+                frame.Pos = ScanPastQuotedLiteral(text, j, qLen, out _);
                 frames[topIdx] = frame;
                 continue;
             }
@@ -912,7 +912,7 @@ public sealed class SquadReportClient
                 int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool sqClosed, stopAtDoubleQuote: qMode == 1);
                 if (sqClosed)
                 {
-                    frame.Pos = Math.Max(j + 1, sqEnd);
+                    frame.Pos = sqEnd;
                     frames[topIdx] = frame;
                     continue;
                 }
@@ -989,7 +989,8 @@ public sealed class SquadReportClient
         int end = minEnd;
         bool inAuthority = true;
         bool inQuery = false;
-        bool outerDoubleQuoted = urlStart > 0 && text[urlStart - 1] == '"';
+        bool outerEscapedDoubleQuoted = urlStart >= 2 && text[urlStart - 2] == '\\' && text[urlStart - 1] == '"';
+        bool outerRawDoubleQuoted = urlStart > 0 && text[urlStart - 1] == '"' && !outerEscapedDoubleQuoted;
         int openParens = 0;
         int excessClosingParens = 0;
         int openBrackets = 0;
@@ -998,14 +999,19 @@ public sealed class SquadReportClient
             char c = text[end];
             if (inQuery && openBrackets == 0 && end > minEnd && text[end - 1] == '=')
             {
-                if (c == '"' && !outerDoubleQuoted)
+                if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
                 {
                     end = ScanPastQuotedLiteral(text, end, 1, out _);
                     continue;
                 }
                 if (c == '\'' && !(stopAtSingleQuote && IsClosingUrlSingleQuote(text, end)))
                 {
-                    end = ScanPastQuotedLiteral(text, end, 1, out _, stopAtDoubleQuote: outerDoubleQuoted);
+                    end = ScanPastQuotedLiteral(text, end, 1, out _, stopAtDoubleQuote: outerRawDoubleQuoted);
+                    continue;
+                }
+                if (c == '\\' && end + 1 < text.Length && text[end + 1] == '"' && !outerEscapedDoubleQuoted)
+                {
+                    end = ScanPastQuotedLiteral(text, end, 2, out _);
                     continue;
                 }
             }
@@ -1041,7 +1047,7 @@ public sealed class SquadReportClient
                     }
                 }
             }
-            else if (!inAuthority && openBrackets == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1))
+            else if (!inAuthority && openBrackets == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, inQuery, outerRawDoubleQuoted, outerEscapedDoubleQuoted))
             {
                 break;
             }
@@ -1175,18 +1181,27 @@ public sealed class SquadReportClient
         return false;
     }
 
-    static bool StartsUrlAdjacentAssignment(string text, int pos)
+    static bool StartsUrlAdjacentAssignment(string text, int pos, bool inQuery, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted)
     {
         if (pos >= text.Length) return false;
         if (TryMatchQuotedKeyAssignment(text, pos, out _)) return true;
         if (!TryReadUnquotedAssignmentSeparator(text, pos, out int sepPos))
             return false;
+        if (text[sepPos] == ':')
+            return true;
         int valPos = sepPos + 1;
         while (valPos < text.Length && char.IsWhiteSpace(text[valPos])) valPos++;
         if (valPos >= text.Length) return false;
-        if (text[valPos] == '{' || TryMatchQuoteToken(text, valPos, out _, allowSingleQuote: true))
+        if (text[valPos] == '{')
             return true;
-        return text[valPos] == '[' && !IsSimpleUrlBracketValue(text, valPos);
+        if (text[valPos] == '[')
+            return !IsSimpleUrlBracketValue(text, valPos);
+        if (!TryMatchQuoteToken(text, valPos, out int qLen, allowSingleQuote: true))
+            return false;
+        bool canConsumeInQuery = inQuery && sepPos + 1 == valPos &&
+            ((qLen == 1 && (text[valPos] == '\'' || (!outerRawDoubleQuoted && !outerEscapedDoubleQuoted))) ||
+             (qLen == 2 && !outerEscapedDoubleQuoted));
+        return !canConsumeInQuery;
     }
 
     static bool StartsNextAssignment(string text, int pos)
