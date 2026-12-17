@@ -1215,7 +1215,7 @@ public sealed class HellForgeForm : Form
         lastAccount = await CreateAccount(client.Root).ReadAsync(WorkToken);
         if (lastAccount is not { Captured: true, Imported: false })
         {
-            CreateAccount(client.Root).DisableAutoApply();
+            await CreateAccount(client.Root).PrepareForCaptureAsync(WorkToken);
             if (!HellForgeAccountSync.Available(client.Root))
             {
                 ShowPrompt(this, SyncInstructions, "Sync HD2 account", MessageBoxButtons.OK, MessageBoxIcon.Information);

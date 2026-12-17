@@ -584,6 +584,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
         var secondaryLabel = isPreWindowLaunch && ownsActiveSession
             ? ForgeTacticalCopy.CancelLaunchButton
+            : !working && !active && player?.RequestedAccountSync == true ? "Stop waiting for sync"
             : !working && player == null && !preview ? "Locate Existing…" : null;
 
         return new ForgeHomeState(
@@ -627,7 +628,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             MinimizeToTray: preferences.MinimizeToTray,
             SquidSkin: preferences.SquidSkin,
             HostTheaterPreset: preferences.HostTheaterPreset,
-            PlayWithoutAccountSync: preferences.PlayWithoutAccountSync,
+            PlayWithoutAccountSync: preferences.PlayWithoutAccountSync && player?.CanLaunch == true && viewState?.Account?.Imported == false,
             GalacticWar: viewState?.Status.GalacticWar ?? preferences.GalacticWar ?? "hellforge",
             DiagnosticsRevision: diagnostics.Observe(null, viewState?.Account?.Captured, viewState?.Account?.Message,
                 viewState?.Status, lastTriage?.SessionId, operations.FailureDetail ?? failureDetail ?? operations.Error ?? player?.Error,
@@ -874,6 +875,13 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             });
             return;
         }
+        if (player is { RequestedAccountSync: true, SessionActive: false })
+        {
+            player.ResumeAccountSync(null);
+            toastNotice = "Stopped waiting for sync. Finish any active capture and cleanup in HellForge.";
+            Notify();
+            return;
+        }
         await LocateInstallAsync();
     }
 
@@ -951,7 +959,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
     }
 
-    async Task FinishAccountAsync(CancellationToken ct)
+    async Task FinishAccountAsync(CancellationToken ct, bool explicitResync = false)
     {
         if (player == null) return;
         if (player.State?.Account is { Captured: true, Imported: false })
@@ -960,7 +968,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             await player.ImportAsync(ct);
             UiSoundEffects.PlayCompletion();
         }
-        else if (player.State?.Account?.Imported != true)
+        else if (explicitResync || player.State?.Account?.Imported != true)
         {
             await player.BeginAccountSyncAsync(ct);
             toastNotice = ForgePresentation.SyncInstructions;
@@ -1138,7 +1146,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
     public async Task SyncAccountFromSettingsAsync()
     {
         if (preview || operations.Busy || player == null) return;
-        await RunOpAsync(FinishAccountAsync);
+        await RunOpAsync(ct => FinishAccountAsync(ct, explicitResync: true));
     }
 
     public Task CheckUpdatesAsync() => CheckUpdatesCoreAsync(interactive: true);

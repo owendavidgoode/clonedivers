@@ -40,7 +40,7 @@ internal sealed class PlayerCommands
             throw new ArgumentException("Specify at most one Warbond review callback.");
         this.root = root;
         this.official = official;
-        client = new(root, official) { LinuxNamespace = true };
+        client = new(root, official) { LinuxNamespace = true, AccountBackend = backend };
         account = new(root, backend);
         try { HellForgeRelease.PatchLinuxInnerWrapper(root); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
@@ -150,7 +150,7 @@ internal sealed class PlayerCommands
                 string profile;
                 try
                 {
-                    var ensure = EnsureAccount ?? (CanPlayWithoutSync(null) ? client.EnsureStarterOrImportedAccountAsync : client.EnsureAccountAsync);
+                    var ensure = EnsureAccount ?? (selection.PlayWithoutAccountSync ? client.EnsureStarterOrImportedAccountAsync : client.EnsureAccountAsync);
                     profile = await ensure(ct);
                 }
                 catch { lastAccount = null; lastAccountFingerprint = null; throw; }
@@ -179,6 +179,7 @@ internal sealed class PlayerCommands
                 account = (object?)null, mods = (object?)null });
         var catalog = await client.ModsAsync(ct);
         HellForgeAccountState imported;
+        bool accountReviewed = false;
         var owner = account.TryReviewOwner(SteamUserProbe());
         if (owner == null || owner != lastAccountOwner) ClearAccountReview();
         try
@@ -201,6 +202,7 @@ internal sealed class PlayerCommands
                 {
                     imported = await account.ReadAsync(ct);
                     RequireSameOwner(owner);
+                    accountReviewed = true;
                     if (imported.Imported) await RunWarbondReviewAsync(ct);
                     else warbondsPending = false;
                     RequireSameOwner(owner);
@@ -220,6 +222,7 @@ internal sealed class PlayerCommands
                 else
                 {
                     imported = lastAccount;
+                    accountReviewed = true;
                     if (imported.Imported) await RetryPendingWarbondsAsync(ct);
                 }
                 imported = AccountMessage(imported);
@@ -227,6 +230,7 @@ internal sealed class PlayerCommands
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or TimeoutException)
         {
+            accountReviewed = false;
             if (HellForgeAccount.IsTransientReviewError(error, root) && owner != null &&
                 lastAccountOwner == owner && account.TryReviewOwner(SteamUserProbe()) == owner &&
                 lastAccount is { Imported: true })
@@ -259,7 +263,8 @@ internal sealed class PlayerCommands
             if (HellForgePreset.Problem(catalog) is { } preset) throw new InvalidDataException(preset);
             if (HellForgePreset.ModeCompanionProblem(catalog, selection.IsRegular ? "regular" : selection.PackMode) is { } companionIssue) throw new InvalidDataException(companionIssue);
             if (!status.Multiplayer || !status.LocalBackend) throw new InvalidDataException("Enable the official local backend and Steam multiplayer in HellForge.");
-            if (!imported.Imported && !CanPlayWithoutSync(imported)) throw new InvalidDataException(imported.Message);
+            if (!imported.Imported && !(accountReviewed && !imported.Captured && selection.PlayWithoutAccountSync &&
+                HellForgeAccount.CanPlayWithoutSync(root))) throw new InvalidDataException(imported.Message);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or JsonException or KeyNotFoundException) { problem = error.Message; }
         return JsonSerializer.SerializeToElement(new { status, mods = catalog, account = imported, ready = problem == null,
@@ -270,11 +275,6 @@ internal sealed class PlayerCommands
         var message = warbondMessage; warbondMessage = null;
         return message == null ? state : state with { Message = message + " " + state.Message };
     }
-    bool CanPlayWithoutSync(HellForgeAccountState? acct) =>
-        selection.PlayWithoutAccountSync &&
-        HellForgeAccount.CanPlayWithoutSync(root) &&
-        acct is not { Captured: true, Imported: false } &&
-        !account.HasPendingJournal();
     async Task<bool> SyncTheaterCompanionsIfReadyAsync(bool enableUltrakill, CancellationToken ct)
     {
         UltrakillRuntimeProfile.SyncEngineFiles(root, enableUltrakill);

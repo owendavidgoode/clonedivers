@@ -68,9 +68,40 @@ internal static class ForgeFlowRegressionTests
             await player.RefreshAsync();
             await player.DisposeAsync();
 
+            await ImportedAccountExplicitResync(check);
             await VerifyRunHandoff(check);
         }
         finally { Game.IsRunningCheck = wasRunning; }
+    }
+
+    static async Task ImportedAccountExplicitResync(Action<bool, string> check)
+    {
+        var prefs = new LinuxForgePreferences { DiscordRpcEnabled = false };
+        var connection = new Connection { Account = new(true, true, "Imported") };
+        var player = new LinuxForgePlayer(connection, prefs);
+        await player.RefreshAsync();
+        await using var host = new LinuxForgeHost(["--forge"], prefs);
+        var field = typeof(LinuxForgeHost).GetField("player", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        field.SetValue(host, player);
+        await host.SyncAccountFromSettingsAsync();
+        await player.RefreshAsync(allowImport: false);
+        await host.SyncAccountFromSettingsAsync();
+        check(connection.Selections == 1 && connection.Managers == 1 && player.RequestedAccountSync &&
+            !player.CanLaunch && connection.Imports == 0, "Settings resync waits through the old imported status without reopening HellForge");
+        var handoff = new ForgeSyncHandoff();
+        await handoff.ReleaseAsync(player);
+        player = await handoff.ConnectAsync(() => Task.FromResult(new LinuxForgePlayer(connection, prefs)),
+            next => field.SetValue(host, next), default);
+        check(player.RequestedAccountSync && connection.Imports == 0, "reconnecting with the old receipt keeps explicit resync pending");
+        connection.Account = new(true, false, "Fresh verified capture");
+        await player.RefreshAsync(allowImport: false);
+        check(player.NeedsAccountImport && connection.Imports == 0, "background review only schedules the fresh import");
+        await player.RefreshAsync();
+        await player.RefreshAsync();
+        check(connection.Imports == 1 && !player.RequestedAccountSync && player.CanLaunch, "explicit resync imports exactly once and restores Launch");
+        await host.SyncAccountFromSettingsAsync();
+        await host.TriggerSecondaryActionAsync();
+        check(!player.RequestedAccountSync && player.CanLaunch && connection.Imports == 1, "stop waiting leaves the previous import intact");
     }
 
     static async Task VerifyRunHandoff(Action<bool, string> check)

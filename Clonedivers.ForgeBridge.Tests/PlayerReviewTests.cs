@@ -443,9 +443,73 @@ internal static class PlayerReviewTests
             check(!official.GuardDogsSeafSafetyOn && !official.GuardDogsSentrySafetyOn && !official.GuardDogsTargetingLaserOn && official.Running,
                 "fresh bridge restart in Standard mode clears Guard Dogs SEAF Safety / Sentry Safety / Targeting Laser during play before preset validation");
             official.Running = false;
+            await StarterRequiresCleanAccountState(root, official, Backend, check);
             official.IncludeGameplayMods = false;
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    static async Task StarterRequiresCleanAccountState(string root, Commands official,
+        Func<IReadOnlyList<string>, CancellationToken, Task<string>> backend, Action<bool, string> check)
+    {
+        var profile = Path.Combine(root, "profiles", "default");
+        var snapshot = Path.Combine(root, "account-snapshot", "default");
+        var receipt = Path.Combine(profile, "clonedivers-account-import.json");
+        var pending = Path.Combine(profile, "clonedivers-account-import.pending.json");
+        var seal = Path.Combine(snapshot, "seal.json");
+        Directory.CreateDirectory(Path.Combine(root, "app"));
+        File.WriteAllText(Path.Combine(root, "app", "catalogue-pinned.json"), "{}");
+        var original = File.ReadAllText(receipt);
+        var identity = File.ReadAllText(seal);
+        var player = new PlayerCommands(root, official, backend: backend, reviewWarbonds: _ => Task.FromResult(0))
+            { CaptureBlockCheck = () => null, SteamUserProbe = () => "active:111" };
+        await player.RunAsync(["select-mode", "--mode", "regular", "--delta", "no", "--texture", "full",
+            "--droids", "yes", "--covenant", "no", "--play-without-sync", "yes"], default);
+        async Task AssertPlay(string scenario, bool allowed)
+        {
+            var before = official.PlayCalls;
+            var status = await player.RunAsync(["player-status"], default);
+            bool refused = false;
+            try { await player.RunAsync(["play", "--profile", "default"], default); }
+            catch (Exception e) when (e is InvalidDataException or InvalidOperationException or JsonException) { refused = true; }
+            check(status.GetProperty("ready").GetBoolean() == allowed && refused != allowed &&
+                official.PlayCalls == before + (allowed ? 1 : 0), "starter readiness and launch agree for " + scenario);
+            official.Running = false;
+        }
+        await AssertPlay("verified import", true);
+        File.WriteAllText(receipt, "{");
+        await AssertPlay("corrupt receipt", false);
+        File.WriteAllText(receipt, original);
+        File.WriteAllText(seal, identity.Replace("\"1\"", "\"2\""));
+        await AssertPlay("another owner", false);
+        File.WriteAllText(seal, identity);
+        File.WriteAllText(pending, JsonSerializer.Serialize(new { Phase = "started", Receipt = JsonSerializer.Deserialize<JsonElement>(original) }));
+        await AssertPlay("unknown import outcome", false);
+        File.Delete(pending);
+        File.Delete(Path.Combine(profile, "profile.json"));
+        await AssertPlay("missing imported character", false);
+        File.Delete(receipt);
+        File.Delete(seal);
+        await AssertPlay("partial capture", false);
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(original)!.AsObject();
+        legacy["policy"] = "one-way-v1";
+        legacy.Remove("account");
+        File.WriteAllText(receipt, legacy.ToJsonString());
+        bool refused = false;
+        try { await player.RunAsync(["select-account"], default); }
+        catch (InvalidDataException) { refused = true; }
+        check(refused && File.ReadAllText(receipt) == legacy.ToJsonString(), "bridge blocks manager handoff without the original legacy seal");
+        File.WriteAllText(seal, identity);
+        File.WriteAllText(Path.Combine(profile, "profile.json"), "{}");
+        await player.RunAsync(["select-account"], default);
+        check(File.ReadAllText(receipt + ".v1.bak") == legacy.ToJsonString() &&
+            JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(receipt)).GetProperty("account").GetString() ==
+            JsonSerializer.Deserialize<JsonElement>(original).GetProperty("account").GetString(),
+            "bridge links legacy receipt before manager capture");
+        File.Delete(receipt);
+        File.Delete(receipt + ".v1.bak");
+        Directory.Delete(snapshot, true);
+        await AssertPlay("first-time starter", true);
     }
 
     sealed class Commands(string root) : IHellForgeCommands

@@ -28,10 +28,26 @@ public sealed class HellForgeAccount
         {
             var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
             var app = Path.Combine(normalized, "app");
-            return File.Exists(Path.Combine(app, "catalogue-default", "progression-data.json")) ||
-                   File.Exists(Path.Combine(app, "catalogue-pinned.json"));
+            if (!File.Exists(Path.Combine(app, "catalogue-default", "progression-data.json")) &&
+                !File.Exists(Path.Combine(app, "catalogue-pinned.json"))) return false;
+            var account = new HellForgeAccount(normalized);
+            // A starter is allowed only before any capture or import. File.Exists also
+            // returns false for inaccessible files, which must not count as absent.
+            static bool Absent(string path)
+            {
+                try { File.GetAttributes(path); return false; }
+                catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return true; }
+            }
+            return Absent(FileSafety.Child(account.profile, ReceiptName)) &&
+                   Absent(FileSafety.Child(account.profile, PendingName)) &&
+                   Absent(FileSafety.Child(account.profile, ReceiptName + ".v1.bak")) &&
+                   Absent(FileSafety.Child(account.snapshot, "snapshot.json")) &&
+                   Absent(FileSafety.Child(account.snapshot, "real-inventory.json")) &&
+                   Absent(FileSafety.Child(account.snapshot, "progression.json")) &&
+                   Absent(FileSafety.Child(account.snapshot, "seal.json")) &&
+                   account.LatestNativeImport() == null;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return false;
         }
@@ -182,9 +198,13 @@ public sealed class HellForgeAccount
     /// <summary>Turns off HellForge's native autoApply before Clonedivers opens Sync so native imports cannot race ahead of Clonedivers' freshness check.</summary>
     public bool DisableAutoApply()
     {
-        var path = Checked(profile, "account-import.json", 64 * 1024);
-        if (!File.Exists(path)) return false;
         using var operation = Lease();
+        return DisableAutoApplyCore();
+    }
+
+    bool DisableAutoApplyCore()
+    {
+        var path = Checked(profile, "account-import.json", 64 * 1024);
         if (!File.Exists(path)) return false;
         JsonObject? obj;
         try { obj = JsonNode.Parse(File.ReadAllText(path)) as JsonObject; }
@@ -418,6 +438,24 @@ public sealed class HellForgeAccount
         var receipt = ReadReceipt();
         if (!State(capture, receipt, ReadPending()).Imported || receipt == null || receipt.Account != null) return;
         BindLegacy(receipt, capture);
+    }
+
+    // Called with the exclusive account lease, before the only matching seal can be replaced.
+    internal async Task BindBeforeCaptureAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (ReadReceipt() is not { Account: null } receipt) return;
+        var capture = await InspectAsync(ct);
+        if (capture == null || !State(capture, receipt, ReadPending()).Imported)
+            throw new InvalidDataException("Restore the original verified HD2 snapshot to link this older receipt before syncing again.");
+        BindLegacy(receipt, capture);
+    }
+
+    internal async Task PrepareForCaptureAsync(CancellationToken ct)
+    {
+        using var operation = Lease();
+        await BindBeforeCaptureAsync(ct);
+        DisableAutoApplyCore();
     }
     void BindLegacy(Receipt receipt, VerifiedCapture capture)
     {

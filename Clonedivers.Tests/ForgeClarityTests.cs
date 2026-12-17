@@ -217,6 +217,7 @@ static class ForgeClarityTests
             Task.Run(() => ReviewHandoffTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => SetupHandoffTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => DirectSyncTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => RetryAfterPromotionDoesNotRecapture(area, check)).GetAwaiter().GetResult();
         }
         finally
         {
@@ -336,6 +337,70 @@ static class ForgeClarityTests
         check(detState.Text == "Ready to launch" && detDetail.Text == "Forge is now the default launcher.",
             "startup notice also survives initial Detect transition from Let's get you ready to first live headline");
     }
+    static async Task RetryAfterPromotionDoesNotRecapture(string area, Action<bool, string> check)
+    {
+        var root = CreateForgeRoot(Path.Combine(area, "retry-import"));
+        Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+        File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture");
+        var commands = new FakeCommands(root);
+        HellForgeForm.CreateCommands = _ => commands;
+        const string preview = """{"categories":{"level":{"vanilla":"1,000 XP"}}}""";
+        TaskCompletionSource<string>? gate = null;
+        HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) => gate?.Task ?? Task.FromResult(preview));
+        await using var host = new WindowsForgeHost(new HellForgePreferences { InstallRoot = root, DiscordRpcEnabled = false })
+            { IsGameProcessRunning = () => false };
+        typeof(WindowsForgeHost).GetField("refreshing", Members)!.SetValue(host, true);
+        int captures = 0, imports = 0;
+        host.CaptureAccountAsync = (_, _, _) =>
+        {
+            captures++;
+            SeedWarbondFixture(root, false);
+            return Task.CompletedTask;
+        };
+        HellForgeForm.ImportAccountAction = (_, _) =>
+        {
+            if (++imports == 1) throw new IOException("profile busy");
+            SeedWarbondFixture(root, true);
+            return Task.FromResult(0);
+        };
+        await host.SyncAccountFromSettingsAsync();
+        check(host.GetSetupState() is { PrimaryActionLabel: "RETRY IMPORT", Detail: "profile busy" },
+            "successful promotion offers import retry without another proxy");
+        gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var poll = (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", Members)!.Invoke(host, null)!;
+        var retry = host.TriggerSetupPrimaryActionAsync();
+        check(!poll.IsCompleted && !retry.IsCompleted && imports == 1 && captures == 1,
+            "foreground retry waits for the stale review lease");
+        gate.SetResult(preview);
+        await Task.WhenAll(poll, retry);
+        check(imports == 2 && captures == 1 && host.GetHomeState().AccountImported,
+            "retry after promotion imports once more without repeating Steam capture");
+
+        var profile = Path.Combine(root, "profiles", "default");
+        var receipt = File.ReadAllText(Path.Combine(profile, HellForgeAccount.ReceiptName));
+        HellForgeForm.ImportAccountAction = (_, _) =>
+        {
+            imports++;
+            SeedWarbondFixture(root, true);
+            throw new IOException("reply lost after commit");
+        };
+        await host.SyncAccountFromSettingsAsync();
+        await host.TriggerSetupPrimaryActionAsync();
+        check(imports == 3 && captures == 2 && host.GetHomeState().AccountImported,
+            "retry verifies an already committed import without replaying it");
+        HellForgeForm.ImportAccountAction = (_, _) =>
+        {
+            imports++;
+            File.WriteAllText(Path.Combine(profile, HellForgeAccount.PendingName),
+                JsonSerializer.Serialize(new { Phase = "started", Receipt = JsonSerializer.Deserialize<JsonElement>(receipt) }));
+            throw new IOException("unknown commit");
+        };
+        await host.SyncAccountFromSettingsAsync();
+        await host.TriggerSetupPrimaryActionAsync();
+        check(imports == 4 && captures == 3 && host.GetSetupState().Detail.Contains("interrupted"),
+            "uncertain commit requires recovery without replaying import or capture");
+    }
+
     static async Task DirectSyncTests(string area, Action<bool, string> check)
     {
         var root = CreateForgeRoot(Path.Combine(area, "sync-only"));
@@ -438,6 +503,9 @@ static class ForgeClarityTests
             check(visibility.Count == 0 && host.GetHomeState().ToastNotice?.Contains("interrupted HellForge upgrade") == true,
                 "interrupted upgrades also block Settings sync");
             File.Delete(upgrade);
+            // Skip is only offered before the first capture. Retire the prior sync fixture.
+            File.Delete(Path.Combine(root, "profiles", "default", HellForgeAccount.ReceiptName));
+            Directory.Delete(Path.Combine(root, "account-snapshot", "default"), true);
             Put("inSetup", true);
             Put("lastAccount", null);
             prefs.PlayWithoutAccountSync = false;

@@ -1421,6 +1421,7 @@ static class HellForgeTests
         check(await Reject(async () => { await client.EnsureAccountAsync(); }), "launch cannot proceed with an uncaptured account");
         await AccountImportTests(install, check, Reject);
         await AccountLifecycleTests(Path.Combine(area, "account-lifecycle"), check, Reject).ConfigureAwait(false);
+        await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-resync"), check, Reject);
         await NativeAccountMigrationTests(Path.Combine(area, "native-account-migration"), check, Reject);
         await FormLifecycleTests(check).ConfigureAwait(false);
         FormLayoutTests(check);
@@ -1662,6 +1663,47 @@ static class HellForgeTests
         Capture(imported.AddMinutes(1)); await account.ImportAsync();
         check(calls == 1 && (await account.ReadAsync()).Imported && File.ReadAllText(Path.Combine(profile, "profile.json")).Contains("existingNativeProgress"),
             "a fresh verified capture links the native character without creating or resetting its profile");
+    }
+
+    static async Task ResyncBindsLegacyBeforeReplacement(string root, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject)
+    {
+        var profile = Directory.CreateDirectory(Path.Combine(root, "profiles", "default")).FullName;
+        var snapshot = Directory.CreateDirectory(Path.Combine(root, "account-snapshot", "default")).FullName;
+        File.WriteAllText(Path.Combine(profile, "profile.json"), "{}");
+        File.WriteAllText(Path.Combine(snapshot, "snapshot.json"), """{"progression":true}""");
+        File.WriteAllText(Path.Combine(snapshot, "real-inventory.json"), """{"items":[]}""");
+        File.WriteAllText(Path.Combine(snapshot, "progression.json"), "{}");
+        var seal = Path.Combine(snapshot, "seal.json");
+        const string original = """{"steamAccount":"1","capturedUtc":"2026-01-01T00:00:00Z"}""";
+        File.WriteAllText(seal, original);
+        int imports = 0, captures = 0;
+        var account = new HellForgeAccount(root, (args, _) =>
+        {
+            if (args[1] == "import") imports++;
+            return Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}""");
+        });
+        await account.ImportAsync();
+        imports = 0;
+        var path = Path.Combine(profile, HellForgeAccount.ReceiptName);
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        legacy["policy"] = "one-way-v1";
+        legacy.Remove("account");
+        File.WriteAllText(path, legacy.ToJsonString());
+        async Task Resync()
+        {
+            await account.PrepareForCaptureAsync(default);
+            captures++;
+            File.WriteAllText(seal, original.Replace("01-01", "01-02"));
+            await account.ImportAsync();
+        }
+        File.Delete(seal);
+        check(await reject(Resync) && captures == 0, "missing original capture blocks legacy resync");
+        File.WriteAllText(seal, original.Replace("\"1\"", "\"2\""));
+        check(await reject(Resync) && captures == 0 && imports == 0, "different owner cannot replace the original legacy snapshot");
+        File.WriteAllText(seal, original);
+        await Resync();
+        check(captures == 1 && imports == 1 && (await account.ReadAsync()).Imported &&
+            File.ReadAllText(path + ".v1.bak") == legacy.ToJsonString(), "legacy receipt binds before replacement and the fresh capture merges once");
     }
 
     static async Task AccountLifecycleTests(string install, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject)

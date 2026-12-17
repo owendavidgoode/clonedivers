@@ -483,6 +483,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     };
     public string Root { get; } = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
     internal bool LinuxNamespace { get; init; }
+    internal Func<IReadOnlyList<string>, CancellationToken, Task<string>>? AccountBackend { get; init; }
     public HellForgeClient(string root) : this(HellForgeCommands.ValidateRoot(root), new HellForgeCommands(root)) { }
 
     sealed class NoopDisposable : IDisposable
@@ -905,8 +906,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         var account = profiles.GetProperty("profiles").EnumerateArray().FirstOrDefault(p => Text(p, "name") == HellForgeAccount.Profile);
         if (account.ValueKind == JsonValueKind.Undefined || !HellForgeAccount.IsSupportedAccountTemplate(Text(account, "template")))
             throw new InvalidDataException("The default account profile is missing or uses a test template. Restore it in HellForge before syncing; existing characters will not be reset.");
-        if (reviewCapture) await new HellForgeAccount(Root).BindLegacyReceiptAsync(ct);
-        else new HellForgeAccount(Root).DisableAutoApply();
+        var helper = new HellForgeAccount(Root, AccountBackend);
+        if (reviewCapture) await helper.BindLegacyReceiptAsync(ct);
+        else await helper.PrepareForCaptureAsync(ct);
         await RequireIdleAsync(ct);
         await commands.RunAsync(["settings", "--profile", HellForgeAccount.Profile], ct);
     }
@@ -914,23 +916,18 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     public async Task<string> EnsureAccountAsync(CancellationToken ct = default)
     {
         await SelectAccountAsync(ct);
-        var account = await new HellForgeAccount(Root).ReadAsync(ct);
+        var account = await new HellForgeAccount(Root, AccountBackend).ReadAsync(ct);
         if (!account.Imported) throw new InvalidOperationException(account.Message);
         return HellForgeAccount.Profile;
     }
 
     public async Task<string> EnsureStarterOrImportedAccountAsync(CancellationToken ct = default)
     {
-        var acct = new HellForgeAccount(Root);
         if (!HellForgeAccount.CanPlayWithoutSync(Root))
             return await EnsureAccountAsync(ct);
-        if (acct.HasPendingJournal())
-        {
-            var pendingState = await acct.ReadAsync(ct);
-            if (!pendingState.Imported) throw new InvalidOperationException(pendingState.Message);
-            return HellForgeAccount.Profile;
-        }
         await SelectAccountAsync(ct, reviewCapture: false);
+        if (!HellForgeAccount.CanPlayWithoutSync(Root))
+            throw new InvalidOperationException("Account data changed during starter setup. Review your HD2 account before launching.");
         return HellForgeAccount.Profile;
     }
 

@@ -280,18 +280,21 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     internal bool OwnsSession { get; private set; }
     Guid? ownedRunId;
     internal bool RequestedAccountSync { get; private set; }
-    internal sealed record SyncRequest(bool SawAttempt);
+    internal sealed record SyncRequest(bool SawAttempt, bool RefreshImported, string? Root);
     SyncRequest? syncRequest;
     internal SyncRequest? PendingAccountSync => RequestedAccountSync ? syncRequest : null;
     internal void ResumeAccountSync(SyncRequest? request)
-    { syncRequest = request; RequestedAccountSync = request != null; }
+    {
+        syncRequest = request?.Root == ResolvedInstallRoot ? request : null;
+        RequestedAccountSync = syncRequest != null;
+    }
     internal bool NeedsAccountImport => RequestedAccountSync && !Disconnected && !SessionActive && !Game.IsRunning() && State?.Account is { Captured: true, Imported: false };
     // A faulted bridge can neither confirm nor end a session; closing stdin hands cleanup to the bridge's EOF path, so it must not pin the window.
     internal bool Disconnected => connection.Faulted;
     internal bool SessionActive => !Disconnected && (OwnsSession || State?.Status.Running == true);
     internal string? Error { get; private set; }
     bool errorFromPoll;
-    internal bool CanLaunch => !SessionActive && !Disconnected && Error == null && State?.Ready == true;
+    internal bool CanLaunch => !RequestedAccountSync && !SessionActive && !Disconnected && Error == null && State?.Ready == true;
 
     internal static async Task<LinuxForgePlayer> ConnectAsync(LinuxForgePreferences preferences, string resourceDirectory, CancellationToken ct = default)
     {
@@ -346,9 +349,12 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
                 (SessionActive || gameRunning)) syncRequest = request with { SawAttempt = true };
             if (RequestedAccountSync && !SessionActive && !gameRunning)
             {
-                if (State.Account is { Imported: true } || State.Account is { NeedsFreshCapture: true } && syncRequest?.SawAttempt == true) ResumeAccountSync(null);
+                // A resync starts with an imported receipt. Only a verified capture that
+                // differs from that receipt can advance it to the import step.
+                if (State.Account is { Imported: true } && syncRequest?.RefreshImported != true ||
+                    State.Account is { NeedsFreshCapture: true } && syncRequest?.SawAttempt == true) ResumeAccountSync(null);
                 else if (allowImport && State.Account is { Captured: true, Imported: false })
-                { ResumeAccountSync(null); await ImportAsync(ct); }
+                    await ImportAsync(ct);
             }
             if (keepForegroundError && Error == null) { Error = previousError; errorFromPoll = false; }
         }
@@ -426,6 +432,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         try
         {
         if (SessionActive) throw new InvalidOperationException("End the current session before importing your account.");
+        ResumeAccountSync(null);
         await connection.RunAsync(["account-import"], ct);
         await RefreshAsync(ct);
         }
@@ -478,7 +485,8 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     async Task BeginAccountSyncCoreAsync(CancellationToken ct)
     {
         if (SessionActive) throw new InvalidOperationException("End the session before syncing your account.");
-        var request = new SyncRequest(false);
+        if (RequestedAccountSync) return;
+        var request = new SyncRequest(false, State?.Account?.Imported == true, ResolvedInstallRoot);
         await connection.RunAsync(["select-account"], ct);
         await connection.RunAsync(["open-manager"], ct);
         ResumeAccountSync(request);
