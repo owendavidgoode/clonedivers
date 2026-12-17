@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -216,16 +217,85 @@ public sealed class SquadReportClient
     }
 
     const string SecretKeys = "steamLoginSecure|sessionid|token|ticket|password|secret|api[_-]?key|authorization";
-    const string BalancedQuoted = """(?:\\"(?:\\.|[^"\\])*(?:\\"|$)|"(?:\\.|[^"\\])*")""";
-    const string JsonCredentialPropPattern = $"""(?i)"(?<k>{SecretKeys})"\s*:\s*"(?:\\.|[^"\\])*(?:"|$)""";
-    const string UnquotedAuthHeaderPattern = $"""(?i)\bauthorization\s*[:=]\s*(?:{BalancedQuoted}|(?:Bearer|Basic|Digest|Negotiate|Token)\b(?:{BalancedQuoted}|\\.|[^\r\n;"])*)""";
-    const string UnquotedCredentialPattern = $"""(?i)\b(?:{SecretKeys})\s*[:=]\s*(?:{BalancedQuoted}|(?:Bearer|Basic|Digest|Negotiate|Token)\s+(?:{BalancedQuoted}|[^\s"]+)|[^\s"]+)""";
-    const string DigestSchemePattern = $"""(?i)\bDigest\s+(?=[A-Za-z0-9_-]+\s*=)(?:[A-Za-z0-9_-]+\s*=\s*(?:{BalancedQuoted}|[^,\s;"]+)(?:\s*,\s*)?)+""";
-    const string AuthSchemeTokenPattern = $"""(?i)\b(Bearer|Basic|Negotiate)\s+(?:{BalancedQuoted}|[A-Za-z0-9._~+/=-]+)""";
+    static readonly Regex ExactSecretKeyRegex = new($"^(?:{SecretKeys})$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    const string DelimitedArg = """(?<=[\s=])(?<aq>(?i:\\u0022)|\\"|")(?:(?!\k<aq>)(?:\\.|.))*(?:\k<aq>|$)""";
+    const string EscapedJsonPropPattern = $"""(?i)(?<kq>(?i:\\u0022)|\\"|")(?<k>{SecretKeys})\k<kq>\s*:\s*(?<vq>(?i:\\u0022)|\\"|")(?:(?!\k<vq>)(?:\\.|.))*(?<ve>\k<vq>|$)""";
+    const string UnquotedAuthHeaderPattern = $"""(?i)\bauthorization\s*[:=]\s*(?:{DelimitedArg}|(?:Bearer|Basic|Digest|Negotiate|Token)\b(?:{DelimitedArg}|[^\r\n;"\\]|\\(?!(?i:u0022)|"))*)""";
+    const string UnquotedCredentialPattern = $"""(?i)\b(?:{SecretKeys})\s*[:=]\s*(?:{DelimitedArg}|(?:Bearer|Basic|Digest|Negotiate|Token)\s+(?:{DelimitedArg}|[^\s"\\]+)|[^\s"\\]+)""";
+    const string DigestSchemePattern = $"""(?i)\bDigest\s+(?=[A-Za-z0-9_-]+\s*=)(?:[A-Za-z0-9_-]+\s*=\s*(?:{DelimitedArg}|[^,\s;"\\]+)(?:\s*,\s*)?)+""";
+    const string AuthSchemeTokenPattern = $"""(?i)\b(Bearer|Basic|Negotiate)\s+(?:{DelimitedArg}|[A-Za-z0-9._~+/=-]+)""";
 
-    internal static string ScrubCredentials(string text)
+    internal static string ScrubCredentials(string text) => ScrubCredentialsCore(text, 0);
+
+    static string ScrubCredentialsCore(string text, int depth)
     {
-        text = Regex.Replace(text, JsonCredentialPropPattern, "\"${k}\":\"[redacted-credential]\"");
+        if (string.IsNullOrEmpty(text)) return text;
+        if (depth < 4 && TryScrubEmbeddedJson(text, depth, out var structured))
+            return structured;
+        return ScrubPlainCredentials(text);
+    }
+
+    static bool TryScrubEmbeddedJson(string text, int depth, out string result)
+    {
+        result = text;
+        var trimmed = text.Trim();
+        if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
+        {
+            try
+            {
+                var node = JsonNode.Parse(trimmed);
+                if (node != null)
+                {
+                    ScrubJsonNode(node, depth);
+                    result = node.ToJsonString();
+                    return true;
+                }
+            }
+            catch (JsonException) { }
+        }
+        return false;
+    }
+
+    static void ScrubJsonNode(JsonNode node, int depth)
+    {
+        if (node is JsonObject obj)
+        {
+            foreach (var key in obj.Select(kv => kv.Key).ToArray())
+            {
+                var child = obj[key];
+                if (child == null) continue;
+                if (ExactSecretKeyRegex.IsMatch(key))
+                {
+                    if (child is JsonObject or JsonArray) ScrubJsonNode(child, depth + 1);
+                    else obj[key] = "[redacted-credential]";
+                }
+                else if (child is JsonValue jv && jv.TryGetValue<string>(out var s))
+                {
+                    obj[key] = ScrubCredentialsCore(s, depth + 1);
+                }
+                else
+                {
+                    ScrubJsonNode(child, depth + 1);
+                }
+            }
+        }
+        else if (node is JsonArray arr)
+        {
+            for (int i = 0; i < arr.Count; i++)
+            {
+                var item = arr[i];
+                if (item is JsonValue jv && jv.TryGetValue<string>(out var s))
+                    arr[i] = ScrubCredentialsCore(s, depth + 1);
+                else if (item != null)
+                    ScrubJsonNode(item, depth + 1);
+            }
+        }
+    }
+
+    static string ScrubPlainCredentials(string text)
+    {
+        text = Regex.Replace(text, EscapedJsonPropPattern, m =>
+            $"{m.Groups["kq"].Value}{m.Groups["k"].Value}{m.Groups["kq"].Value}:{m.Groups["vq"].Value}[redacted-credential]{m.Groups["ve"].Value}");
         text = Regex.Replace(text, UnquotedAuthHeaderPattern, "[redacted-credential]");
         text = Regex.Replace(text, UnquotedCredentialPattern, "[redacted-credential]");
         text = Regex.Replace(text, DigestSchemePattern, "Digest [redacted]");
@@ -242,7 +312,7 @@ public sealed class SquadReportClient
         s = Regex.Replace(s, @"\b7656119\d{10}\b", "<steam-id>");
         s = Regex.Replace(s, @"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s""']+", "$1<user>");
         s = Regex.Replace(s, @"(?i)(/(?:home|Users)/)[^/\s""']+", "$1<user>");
-        s = Regex.Replace(s, @"https?://[^\s?]+\?[^\s]+", "<url-redacted>");
+        s = Regex.Replace(s, @"https?://[^\s?""\\]+\?[^\s""\\]+", "<url-redacted>");
         s = Regex.Replace(s, @"(?i)@(?:everyone|here)\b", "at-mention");
         s = Regex.Replace(s, @"(?i)(?:real-inventory\.json|progression\.json|seal\.json|account-snapshot)", "[account-redacted]");
         return s.Length <= maxLength ? s : s[..maxLength];
