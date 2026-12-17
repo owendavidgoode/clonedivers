@@ -100,6 +100,22 @@ static void SeedEntityWithTransform53(uint32_t desc_idx, uint32_t eid, uint64_t 
 /* -------------------------------------------------------------------------------------------------
  * 1. Solo (D12OwnedScope) & Co-op (D12HostCardinalityScope) Wave Coalescer, Cadence & Native Variety
  * ------------------------------------------------------------------------------------------------- */
+static int zero_cargo53;
+static void FailedCargo53(void* em, uint32_t eid, const uint32_t* roles, uint32_t count,
+                          const float pos[3], float spacing, const float drop[3],
+                          const float target[3], uint64_t ship)
+{
+    MockSpawnTransport(em,eid,roles,count,pos,spacing,drop,target,ship);
+    CHECK(g_tls_transport_init.curated_count==4);
+    if (zero_cargo53) {
+        uint32_t active=0,zero=0;
+        memcpy(&active,g_pass_comp_mem+0x10u,4);
+        CHECK(active && active<=16u);
+        memcpy(g_pass_cargo_mem+(active-1u)*CHAOS_CARGO_STRIDE+4u,&zero,4);
+    } else g_tls_transport_init.curated_count=0;
+    g_tls_transport_init.patched=1;
+}
+
 static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
 {
     const HfApi* saved = hf;
@@ -350,6 +366,19 @@ static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
     g_d12_variety_next_age = 350.0;
     clock_state.age = 355.0;
     landed = 1u;
+    g_mock.spawn_transport=FailedCargo53;
+    for (zero_cargo53=0;zero_cargo53<2;++zero_cargo53) {
+        unsigned before_failed=g_transport_calls;
+        ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BOTS,12,players,1);
+        CHECK(g_transport_calls==before_failed+1 && !g_spawn_queue.count);
+        CHECK(!g_d12_variety_total && !g_d12_variety_queued_mask && g_d12_variety_next_age==clock_state.age+4);
+        ServiceChaosDropZones(game,1);
+        g_pending.active=0;
+        ChaosTrackerReleaseUnusedReservations(&g_tracker,CHAOS_BOTS);
+        clock_state.age+=36;
+        Host42View(60,0,0);
+    }
+    g_mock.spawn_transport=MockSpawnTransport;
     unsigned tr_var = g_transport_calls;
     ServiceD12NativeVarietyPlatoon(game, director, CHAOS_BOTS, 12, players, 1);
     CHECK(g_transport_calls == tr_var + 1u && g_d12_variety_total == 4u);
@@ -371,6 +400,29 @@ static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
         CHECK(g_transport_calls==tr_var+2u+wave && g_pending.squad_size==4);
         CHECK(g_spawn_queue.count==2 && g_d12_variety_total==6u+2*wave);
         CHECK(g_d12_variety_queued_mask==(wave?0x3DEu:0x0DEu));
+        if (wave==1) {
+            ChaosConfig enabled=config, disabled=config;
+            disabled.enabled=0;
+            ChaosSpawnJob job={.native_variety=1,.row_slot=10,.delivery_kind=CHAOS_DELIVERY_BREACH,.breach_id=17};
+            ChaosStampPassenger(&job);
+            CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));
+            job.row_slot=11;
+            job.breach_id=0;
+            job.delivery_kind=CHAOS_DELIVERY_OUTPOST;
+            ChaosStampPassenger(&job);
+            CHECK(ChaosSpawnQueuePush(&g_spawn_queue,&job));
+            g_d12_variety_queued_mask|=0xC00u;
+            g_d12_variety_total+=2;
+            CHECK(ChaosWithdrawBreachPassengers(17)==1);
+            CHECK(g_spawn_queue.count==3 && g_d12_variety_total==9 && g_d12_variety_queued_mask==0xBDEu);
+            ChaosUpdateConfig(&disabled);
+            CHECK(!g_spawn_queue.count && g_d12_variety_total==6 && g_d12_variety_queued_mask==0xDEu);
+            ChaosUpdateConfig(&enabled);
+            clock_state.age+=36;
+            Host42View(60,0,0);
+            ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BOTS,12,players,1);
+            CHECK(g_spawn_queue.count==2 && g_d12_variety_total==8 && g_d12_variety_queued_mask==0x3DEu);
+        }
         for(int j=0;j<2;++j){
             ChaosSpawnJob job;
             CHECK(ChaosSpawnQueuePop(&g_spawn_queue,&job));
@@ -3059,7 +3111,7 @@ static void TestExhaustedOpeningProbes(void)
         /* One original job retired before entry. The next two entered. */
         ChaosSpawnJob dropped;
         CHECK(ChaosSpawnQueuePop(&g_spawn_queue,&dropped));
-        ChaosRejectCacheJob(&dropped);
+        ChaosPassengerRecord(&dropped,END_CACHE);
         for (int j = 0; j < 2; ++j) {
             Ratio41View(80,0,0);
             DrainTheaterSpawnQueue(game,dir);
@@ -3579,6 +3631,33 @@ static void TestMissionClockChanges(void)
         CHECK(!g_transport_calls && !g_roster_calls);
         Seconds(1);
         CHECK(clock_state.attempts==10 && clock_state.age==age+24);
+        CHECK(!g_shared_applied);
+        g_host_opts.chaos_intensity=CD_CHAOS_OFF;
+        ChaosApplyEffectiveHostConfig(d,"off");
+        clock_state.next=clock_state.age;
+        Seconds(1);
+        CHECK(!config.enabled && clock_state.attempts==11 && clock_state.next==clock_state.age+150);
+        g_host_opts.chaos_intensity=CD_CHAOS_STANDARD;
+        ChaosApplyEffectiveHostConfig(d,"on");
+        CHECK(config.enabled && clock_state.next==clock_state.age+config.grace);
+        Seconds(config.grace-1);
+        CHECK(clock_state.attempts==11);
+        Seconds(1);
+        CHECK(clock_state.attempts==12);
+
+        g_host_opts.theater_preset=CD_THEATER_LEVEL12_ULTRAKILL;
+        ChaosApplyEffectiveHostConfig(d,"forced");
+        alias_level[CD_LG_DIFFICULTY_OFF]=0;
+        ChaosSyncLiveDifficultyConfig(game);
+        CHECK(ChaosLiveMissionDifficulty(game)==0 && g_last_mission_live_diff==d);
+        CHECK(config.total_cap==(d==10?64:156));
+        float players[1][3]={{100,200,10}};
+        g_ultrakill.surge_accum_s=2;
+        ServiceUltrakillTheater(game,(uintptr_t)g_director_mem,CHAOS_BUGS,d,players,1,1.1f);
+        CHECK(g_ultrakill.surge_accum_s==2);
+        alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)d;
+        ChaosSyncLiveDifficultyConfig(game);
+        CHECK(ChaosTierTimer(g_last_mission_live_diff));
     }
     D12Setup38(0);
     landed=1;

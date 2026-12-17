@@ -1,4 +1,4 @@
-# Chaos Invasions 0.5.96
+# Chaos Invasions 0.5.97
 
 ## Launcher Total War with Clone Wars theater
 
