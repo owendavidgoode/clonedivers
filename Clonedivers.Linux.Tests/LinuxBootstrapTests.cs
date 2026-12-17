@@ -60,6 +60,13 @@ internal static class LinuxBootstrapTests
             (@"C:\Users\Jane [1] doe: Access denied", @"C:\Users\[user]: Access denied"),
             ("at /home/Jane [1] doe failed", "at /home/[user] failed"),
             ("/home/Alice [1] HTTP/1.1", "/home/[user] [1] HTTP/1.1"),
+            ("/home/Alice HTTP/1.1 200 OK", "/home/[user] HTTP/1.1 200 OK"),
+            ("/home/Alice HTTP/2", "/home/[user] HTTP/2"),
+            ("/home/Alice 12/17/2026", "/home/[user] 12/17/2026"),
+            ("/home/Alice 2026/1/7.", "/home/[user] 2026/1/7."),
+            ("/home/Alice 12/17, done", "/home/[user] 12/17, done"),
+            ("/home/Alice X-DIAG/1.0; done", "/home/[user] X-DIAG/1.0; done"),
+            ("/home/Alice [1] SMTP/2!", "/home/[user] [1] SMTP/2!"),
             ("/home/Alice [1] HTTP/2 200 OK", "/home/[user] [1] HTTP/2 200 OK"),
             ("/home/Alice [1] HTTP/3", "/home/[user] [1] HTTP/3"),
             ("/home/Alice [1] HTTP/1.0", "/home/[user] [1] HTTP/1.0"),
@@ -91,6 +98,20 @@ internal static class LinuxBootstrapTests
             ("/home/Jane Doe/1.2.3/log", "/home/[user]/1.2.3/log"),
             ("/home/Jane [1] Doe/1.2.3/log", "/home/[user]/1.2.3/log"),
             ("/home/Jane [1] DOE/1.2.3/log", "/home/[user]/1.2.3/log"),
+            ("/home/Jane [1] DOE/2026-12-17/log", "/home/[user]/2026-12-17/log"),
+            ("/home/Jane [1] DOE/1.2.0-rc1/log", "/home/[user]/1.2.0-rc1/log"),
+            ("/home/Jane [1] DOE/1.2", "/home/[user]/1.2"),
+            ("/home/Jane [1] HTTP/1.2.0-rc1/log", "/home/[user]/1.2.0-rc1/log"),
+            ("/home/Jane [1] TLS/2_0/log", "/home/[user]/2_0/log"),
+            ("/home/Jane HTTP/3+build/log", "/home/[user]/3+build/log"),
+            ("/home/Jane [1] 12/17/2026/log", "/home/[user]/17/2026/log"),
+            ("/home/Jane [1] 12/17-12-17/log", "/home/[user]/17-12-17/log"),
+            ("/home/Jane 12/123/log", "/home/[user]/123/log"),
+            ("/home/Jane 12345/12/log", "/home/[user]/12/log"),
+            (@"C:\Users\Jane [1]-Doe/logs", @"C:\Users\[user]/logs"),
+            (@"\\host\Users\Jane [1]-Doe/logs", @"\\host\Users\[user]/logs"),
+            (@"C:\Users\Jane [1]/logs", @"C:\Users\[user]/logs"),
+            (@"/home/Jane [1]-Doe\logs", @"/home/[user]\logs"),
             ("/home/Jane DOE/1.2", "/home/[user]/1.2"),
             (@"\\host\c$\Users\Jane [QA Team] Doe/logs", @"\\host\c$\Users\[user]/logs"),
             (@"C:\Users\Jane [QA Team] Doe/logs", @"C:\Users\[user]/logs"),
@@ -166,6 +187,12 @@ internal static class LinuxBootstrapTests
             saved = @"C:\Users\Alice\Saved Games\file [1] copy.log",
             share = @"\\server\Shared Data\My Captures\file [1] copy.log",
             detached = "/tmp/run.log info [1] copy.log",
+            build = "/tmp/build=123/file [1] copy.log",
+            qa = "/tmp/QA; Team/file [1] copy.log",
+            arg = "arg=/tmp/build=123/file [1] copy.log",
+            cmd = "cmd; /tmp/QA; Team/file [1] copy.log",
+            clause = "/tmp/run.log; info [1] copy.log",
+            field = "/tmp/run.log key=[1]",
             arrays = """[12, 34] [true,null] [12345678901234] [123456789012345] [12345678901234567] ["SampleVal"] [[1]] {"x":1}"""
         });
         for (int depth = 1; depth <= 17; depth++)
@@ -198,6 +225,12 @@ internal static class LinuxBootstrapTests
                     leaf.RootElement.GetProperty("saved").GetString() == @"C:\Users\[user]\Saved Games\file [1] copy.log" &&
                     leaf.RootElement.GetProperty("share").GetString() == @"\\server\Shared Data\My Captures\file [1] copy.log" &&
                     leaf.RootElement.GetProperty("detached").GetString() == "/tmp/run.log info null copy.log" &&
+                    leaf.RootElement.GetProperty("build").GetString() == "/tmp/build=123/file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("qa").GetString() == "/tmp/QA; Team/file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("arg").GetString() == "arg=/tmp/build=123/file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("cmd").GetString() == "cmd; /tmp/QA; Team/file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("clause").GetString() == "/tmp/run.log; info null copy.log" &&
+                    leaf.RootElement.GetProperty("field").GetString() == "/tmp/run.log key=null" &&
                     leaf.RootElement.GetProperty("arrays").GetString() == "null null null null null null null null",
                     $"Linux preserves path brackets and omits only excess JSON at wrapper depth {depth}");
             }

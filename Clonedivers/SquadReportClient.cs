@@ -2891,17 +2891,17 @@ public sealed class SquadReportClient
         {
             char c = text[cursor++];
             if (c == ' ') wordStart = cursor;
-            else if (c is '"' or '\'' or ',')
+            else if (c is '"' or '\'' or ',' or '=' or ';')
             {
-                // Punctuation inside a rooted component (O'Brien, Users' Data,
-                // App, Inc) can precede the separator that confirms the directory.
+                // An assignment can introduce a path (arg=/tmp/...) or be
+                // part of a rooted component (/tmp/build=123/...).
                 bool rooted = RootSeparator(text.AsSpan(tokenStart, cursor - tokenStart)) != '\0';
-                bool closesQuote = c != ',' && tokenStart > 0 && text[tokenStart - 1] == c &&
+                bool closesQuote = c is '"' or '\'' && tokenStart > 0 && text[tokenStart - 1] == c &&
                     !char.IsLetterOrDigit(text[cursor]);
                 if (!rooted || closesQuote || cursor == before)
                     tokenStart = wordStart = cursor;
             }
-            else if (char.IsWhiteSpace(c) || c is '=' or '|' or ';')
+            else if (char.IsWhiteSpace(c) || c == '|')
                 tokenStart = wordStart = cursor;
             else if (c == ':') tokenStart = wordStart;
             else if (c is '/' or '\\' && wordStart > tokenStart)
@@ -3324,6 +3324,12 @@ public sealed class SquadReportClient
         "level", "category", "context", "info", "note", "warning", "warn", "fatal", "exception", "crash"
     };
 
+    static readonly HashSet<string> ProfileProtocolTokens = new(StringComparer.Ordinal)
+    {
+        "HTTP", "HTTPS", "TLS", "SSL", "QUIC", "SPDY", "GRPC", "RTSP", "SIP", "SSH", "FTP", "SMTP",
+        "IMAP", "POP3", "WS", "WSS", "MQTT", "AMQP", "SMB", "NFS", "TCP", "UDP", "DNS"
+    };
+
     static bool StartsSeparateProfileToken(string text, int word, int end, char? labelSeparator)
     {
         if (end == text.Length) return false;
@@ -3332,23 +3338,32 @@ public sealed class SquadReportClient
         if (text[end] == ':')
             return (end + 1 < text.Length && text[end + 1] is '/' or '\\') ||
                 ProfileDiagnosticLabels.Contains(text[word..end]);
-        // Only a JSON index could instead be a separate diagnostic array.
-        // Ordinary directory names allow mixed separators and versioned children.
-        if (!labelSeparator.HasValue || text[end] is not ('/' or '\\')) return false;
-        if (text[end] != labelSeparator) return true;
+        if (text[end] is not ('/' or '\\')) return false;
+        if (labelSeparator.HasValue && text[end] != labelSeparator) return true;
         if (text[end] != '/' || end + 1 >= text.Length || !char.IsAsciiDigit(text[end + 1])) return false;
 
+        // Dates and protocol versions must end at a clause boundary. A further
+        // path separator or a suffix such as "-rc1" belongs to a child directory.
         var token = text.AsSpan(word, end - word);
-        if (!token.ContainsAnyExceptInRange('0', '9')) return true; // 12/17/2026
-        if (token.Length is < 2 or > 12 || !char.IsAsciiLetterUpper(token[0])) return false;
-        foreach (char c in token)
-            if (!char.IsAsciiLetterUpper(c) && !char.IsAsciiDigit(c) && c != '-') return false;
-
-        // HTTP/2 and TLS/1.3 end at a token boundary. DOE/1.2.3/log is a path.
         int after = end + 2;
-        while (after < text.Length && (char.IsAsciiDigit(text[after]) || text[after] == '.')) after++;
+        if (token.Length <= 4 && !token.ContainsAnyExceptInRange('0', '9'))
+        {
+            if (after < text.Length && char.IsAsciiDigit(text[after])) after++;
+            if (after < text.Length && text[after] == '/')
+            {
+                int lastPart = ++after;
+                while (after < text.Length && char.IsAsciiDigit(text[after])) after++;
+                if (after - lastPart is < 1 or > 4) return false;
+            }
+        }
+        else
+        {
+            if (!token.StartsWith("X-", StringComparison.Ordinal) && !ProfileProtocolTokens.Contains(text[word..end]))
+                return false;
+            while (after < text.Length && (char.IsAsciiDigit(text[after]) || text[after] == '.')) after++;
+        }
         return after == text.Length || char.IsWhiteSpace(text[after]) ||
-            (char.IsPunctuation(text[after]) && text[after] is not ('/' or '\\'));
+            text[after] is ',' or ';' or ':' or '.' or ')' or ']' or '}' or '!' or '?' or '"' or '\'';
     }
 
     enum ProfileLabel { None, Name, Index, NeedsChild, Separate }
@@ -3406,7 +3421,9 @@ public sealed class SquadReportClient
             }
             int next = ProfileWordEnd(text, word, lookingForChild: terminalEnd >= 0);
             if (next == word) break;
-            char? labelSeparator = label is ProfileLabel.Index or ProfileLabel.NeedsChild ? text[start - 1] : null;
+            // Only a space between [1] and the next word makes the slash
+            // ambiguous. Attached [1]-Doe/logs accepts mixed separators.
+            char? labelSeparator = label == ProfileLabel.Index ? text[start - 1] : null;
             if (StartsSeparateProfileToken(text, word, next, labelSeparator)) return terminalEnd >= 0 ? terminalEnd : end;
             // An unknown word before a colon may be part of the profile.
             if (next < text.Length && text[next] == ':') return terminalEnd >= 0 ? terminalEnd : next;
