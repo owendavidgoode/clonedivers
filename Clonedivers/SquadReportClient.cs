@@ -3349,6 +3349,26 @@ public sealed class SquadReportClient
                 ProfileDiagnosticLabels.Contains(text[word..end]);
         if (text[end] is not ('/' or '\\')) return false;
         if (labelSeparator.HasValue && text[end] != labelSeparator) return true;
+        if (!TryReadProfileDiagnostic(text, word, end, out int tail)) return false;
+
+        // A spaced suffix can still be part of the child directory (10.0 (old)/log).
+        // Inspect only the first separator, stopping at a new field or rooted path.
+        int nextWord = tail;
+        for (int i = tail; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c is '=' or ';' or '|' or '\r' or '\n' or '"' or '\'' or ':') break;
+            if (char.IsWhiteSpace(c)) nextWord = i + 1;
+            else if (c is '/' or '\\')
+                return i == nextWord || (labelSeparator.HasValue && c != labelSeparator) ||
+                    TryReadProfileDiagnostic(text, nextWord, i, out _);
+        }
+        return true;
+    }
+
+    static bool TryReadProfileDiagnostic(string text, int word, int end, out int tail)
+    {
+        tail = text.Length;
         if (text[end] != '/' || end + 1 >= text.Length || !char.IsAsciiDigit(text[end + 1])) return false;
 
         // Dates and protocol versions must end at a clause boundary. A further
@@ -3372,9 +3392,22 @@ public sealed class SquadReportClient
             while (after < text.Length && (char.IsAsciiDigit(text[after]) ||
                 (text[after] == '.' && after + 1 < text.Length && char.IsAsciiDigit(text[after + 1])))) after++;
         }
+        int marks = after;
         while (after < text.Length && text[after] is ',' or ';' or ':' or '.' or '!' or '?' or ')' or ']' or '}' or '"' or '\'')
             after++;
-        return after == text.Length || char.IsWhiteSpace(text[after]);
+        if (after == text.Length) return true;
+        var punctuation = text.AsSpan(marks, after - marks);
+        if (char.IsWhiteSpace(text[after]))
+        {
+            if (!punctuation.ContainsAny(';', '"', '\'')) tail = after;
+            return true;
+        }
+
+        // A compact field can follow a closing delimiter without whitespace.
+        if (!punctuation.ContainsAny(",;:)]}\"'")) return false;
+        int key = after;
+        while (after < text.Length && (char.IsAsciiLetterOrDigit(text[after]) || text[after] is '_' or '-' or '.')) after++;
+        return after > key && after < text.Length && text[after] == '=';
     }
 
     enum ProfileLabel { None, Name, Index, NeedsChild, Separate }

@@ -138,6 +138,27 @@ internal static class LinuxBootstrapTests
             ("/home/Jane [1] RDP/10.0?!)]backup/log", "/home/[user]/10.0?!)]backup/log"),
             ("/home/Alice [1] RDP/10.0... retry", "/home/[user] [1] RDP/10.0... retry"),
             ("/home/Alice 12/17?!", "/home/[user] 12/17?!"),
+            ("/home/Jane [1] RDP/10.0 (old)/log", "/home/[user]/10.0 (old)/log"),
+            ("/home/Jane 12/17, backup/log", "/home/[user]/17, backup/log"),
+            ("/home/Jane [1] RDP/10.0. archive folder/log", "/home/[user]/10.0. archive folder/log"),
+            ("/home/Jane 12/17 backup\\log", "/home/[user]/17 backup\\log"),
+            ("/home/Jane [1] RDP/10.0)backup/log=1", "/home/[user]/10.0)backup/log=1"),
+            ("/home/Jane 12/17]backup/log=1", "/home/[user]/17]backup/log=1"),
+            ("/home/Alice [1] RDP/10.0);retry=1", "/home/[user] [1] RDP/10.0);retry=1"),
+            ("/home/Alice 12/17];status=ok", "/home/[user] 12/17];status=ok"),
+            ("/home/Alice [1] RDP/10.0;path=/var/log", "/home/[user] [1] RDP/10.0;path=/var/log"),
+            ("/home/Alice [1] RDP/10.0;backup=1/log", "/home/[user] [1] RDP/10.0;backup=1/log"),
+            ("/home/Alice 12/17,detail_1.ok-test=1", "/home/[user] 12/17,detail_1.ok-test=1"),
+            ("/home/Alice [1] HTTP/1.1 GET /api/v1", "/home/[user] [1] HTTP/1.1 GET /api/v1"),
+            ("/home/Alice 12/17 report path=/var/log", "/home/[user] 12/17 report path=/var/log"),
+            ("/home/Alice [1] RDP/10.0; backup/log", "/home/[user] [1] RDP/10.0; backup/log"),
+            ("/home/Alice [1] RDP/10.0 | backup/log", "/home/[user] [1] RDP/10.0 | backup/log"),
+            ("/home/Alice 12/17 \"backup/log\"", "/home/[user] 12/17 \"backup/log\""),
+            ("/home/Alice 12/17 D:\\backup\\log", "/home/[user] 12/17 D:\\backup\\log"),
+            ("/home/Alice 12/17 file://host/share", "/home/[user] 12/17 file://host/share"),
+            ("/home/Alice [1] HTTP/1.1 TLS/1.3", "/home/[user] [1] HTTP/1.1 TLS/1.3"),
+            ("/home/Alice 12/17 next 2026/1/1", "/home/[user] 12/17 next 2026/1/1"),
+            ("/home/Alice [1] RDP/10.0 backup\\log", "/home/[user] [1] RDP/10.0 backup\\log"),
             ("/home/Alice 12/17?!)] retry", "/home/[user] 12/17?!)] retry"),
             ("/home/Alice [1] RDP/10.0?", "/home/[user] [1] RDP/10.0?"),
             ("/home/Jane [1] 12/17-12-17/log", "/home/[user]/17-12-17/log"),
@@ -442,7 +463,23 @@ internal static class LinuxBootstrapTests
         static string Canonical(string s) => s.Replace(origin + "?[query omitted]", "<url-redacted>")
             .Replace("[Steam ID]", "<steam-id>").Replace("[user]", "<user>");
 
-        // Reclaim the deep JSON fixtures before timing the scaling batches.
+        // Exercise each hot path before timing, independently of the seeded cases.
+        const string warmJson = """{"status":401,"path":"/home/SampleUser/log","url":"https://example.org/cb?code=SampleVal","id":76561198012345678}""";
+        const string warmStructured = """[{"token":[{"value":"SampleVal"}],"detail":"offline"}]""";
+        string warmPlain = string.Join("\n", Enumerable.Repeat(
+            "crash: Clients' sockets status=401 /home/SampleUser/log 76561198012345678 https://example.org/cb?code=SampleVal\npassword=SampleVal", 64));
+        for (int i = 0; i < 40; i++)
+        {
+            LinuxSupport.RedactJsonDocument(warmStructured, null);
+            LinuxSupport.Redact(warmJson);
+            LinuxSupport.Redact(warmPlain);
+            SquadReportClient.ScrubSensitiveText(warmStructured, int.MaxValue);
+            SquadReportClient.ScrubSensitiveText(warmJson, int.MaxValue);
+            SquadReportClient.ScrubSensitiveText(warmPlain, int.MaxValue);
+        }
+        // Reclaim the deep JSON fixtures and warmup batches before timing.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
         GC.Collect();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         double worst = 0;
