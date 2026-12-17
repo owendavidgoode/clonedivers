@@ -14,8 +14,8 @@
  *   Serialize inspection through native assignment. Existing assignments and
  *   free capacity bypass eviction. At capacity prefer unowned cells, culled
  *   entries, then the oldest non-self entry. Verify retirement before free.
- *   On teardown or refused free transfer only an exclusively unowned cell.
- *   Never write a stale entry on lookup failure or manufacture shared slots. */
+ *   On teardown or refused free transfer only an unowned cell.
+ *   After both attempts fail, keep the caller in range with an occupied slot. */
 #ifndef CHAOS_WOUND_POOL_GUARD_H
 #define CHAOS_WOUND_POOL_GUARD_H
 
@@ -229,8 +229,10 @@ typedef struct ChaosWoundOwner {
     int rank;
 } ChaosWoundOwner;
 
-static int ChaosWoundOwners(const ChaosWoundView* v, ChaosWoundOwner* owners)
+static int ChaosWoundOwners(const ChaosWoundView* v, ChaosWoundOwner* owners, uint64_t* digest)
 {
+    memset(owners, 0, v->cap * sizeof *owners);
+    *digest = 14695981039346656037ULL;
     for (uint32_t i = 0; i < v->count; ++i) {
         uintptr_t entry = v->entries + (uintptr_t)i * CHAOS_WOUND_ENTRY_STRIDE;
         uint16_t slot;
@@ -239,6 +241,8 @@ static int ChaosWoundOwners(const ChaosWoundView* v, ChaosWoundOwner* owners)
         if (slot >= v->cap) continue;
         if (!ReadMem(entry + 0x110u, &type, sizeof type)) return 0;
         if ((type > 0x29ULL) != v->bucket) continue;
+        /* Include every row in this bucket, even duplicate owners. */
+        *digest = (*digest ^ ((uint64_t)i << 16) ^ slot) * 1099511628211ULL;
         ChaosWoundOwner* o = &owners[slot];
         if (o->rank || entry == v->self_entry) {
             o->rank = -1;
@@ -256,6 +260,27 @@ static int ChaosWoundOwners(const ChaosWoundView* v, ChaosWoundOwner* owners)
     return 1;
 }
 
+/* A row swap can hide an owner without changing the entry count. */
+static int ChaosWoundConfirmOrphan(const ChaosWoundView* v, ChaosWoundOwner* owners,
+                                   uint16_t slot, uint64_t digest)
+{
+    uint64_t again;
+    return !owners[slot].rank && ChaosWoundOwners(v, owners, &again) &&
+           !owners[slot].rank && again == digest;
+}
+
+static uint16_t ChaosWoundPickSlot(const ChaosWoundOwner* owners, const uint16_t* slots, uint32_t cap)
+{
+    uint16_t slot = CHAOS_WOUND_SENTINEL;
+    for (uint16_t s = 0; s < cap; ++s) {
+        if (slots[s] == CHAOS_WOUND_SENTINEL || owners[s].rank < 0) continue;
+        if (slot == CHAOS_WOUND_SENTINEL || owners[s].rank < owners[slot].rank ||
+            (owners[s].rank == 3 && owners[slot].rank == 3 && owners[s].age > owners[slot].age))
+            slot = s;
+    }
+    return slot;
+}
+
 /* 0 already owned/free, 1 orphan, 2 culled owner, 3 oldest owner,
  * 4 exclusive transfer without native allocation, -1 restart from scratch. */
 static int ChaosWoundEnsureFreeSlot(uintptr_t gbase, void* mgr_ptr, uint32_t entity_id,
@@ -270,25 +295,21 @@ static int ChaosWoundEnsureFreeSlot(uintptr_t gbase, void* mgr_ptr, uint32_t ent
     for (uint32_t s = 0; s < v.cap; ++s)
         if (slots[s] == CHAOS_WOUND_SENTINEL) return 0;
 
-    ChaosWoundOwner owners[CHAOS_WOUND_MAX_POOL_CAP] = {0};
-    if (!ChaosWoundOwners(&v, owners)) return -1;
+    ChaosWoundOwner owners[CHAOS_WOUND_MAX_POOL_CAP];
+    uint64_t digest;
+    if (!ChaosWoundOwners(&v, owners, &digest)) return -1;
     if (out_bucket) *out_bucket = v.bucket;
     if (out_cap) *out_cap = v.cap;
 
     /* At most cap choices from one scan. Skip a protected or unwritable owner. */
     for (;;) {
-        uint16_t slot = CHAOS_WOUND_SENTINEL;
-        for (uint16_t s = 0; s < v.cap; ++s) {
-            if (owners[s].rank < 0) continue;
-            if (slot == CHAOS_WOUND_SENTINEL || owners[s].rank < owners[slot].rank ||
-                (owners[s].rank == 3 && owners[slot].rank == 3 && owners[s].age > owners[slot].age))
-                slot = s;
-        }
+        uint16_t slot = ChaosWoundPickSlot(owners, slots, v.cap);
         if (slot == CHAOS_WOUND_SENTINEL) return -1;
         ChaosWoundOwner* o = &owners[slot];
         int action = o->rank ? o->rank : 1;
         uintptr_t cell = table + slot * 2u;
         uint16_t tag;
+        if (!o->rank && !ChaosWoundConfirmOrphan(&v, owners, slot, digest)) return -1;
         if (!ChaosWoundStillCurrent(gbase, &v) || !ReadMem(cell, &tag, sizeof tag) ||
             tag != slots[slot]) return -1;
         if (o->rank) {
@@ -313,13 +334,9 @@ static int ChaosWoundEnsureFreeSlot(uintptr_t gbase, void* mgr_ptr, uint32_t ent
                        ChaosWoundCallFree(gbase, v.pool, slot, v.bucket);
         if (!ChaosWoundStillCurrent(gbase, &v)) return -1;
         if (!released) {
-            /* RAX cannot protect the caller's unchecked 0x13A82A0 access.
-             * Borrowing slot zero would also let either destroy path free the
-             * other's decal. Only take over an unchanged, still occupied cell
-             * after proving it has NO remaining owner, even after reentry.
-             * Its old visual may persist until the caller updates it. */
-            memset(owners, 0, sizeof owners);
-            if (!ChaosWoundOwners(&v, owners) || owners[slot].rank ||
+            /* A failed free can reenter the allocator. Check ownership again. */
+            if (!ChaosWoundOwners(&v, owners, &digest) ||
+                !ChaosWoundConfirmOrphan(&v, owners, slot, digest) ||
                 !ChaosWoundStillCurrent(gbase, &v) || !ReadMem(cell, &tag, sizeof tag) ||
                 tag != slots[slot] || !ChaosWoundWriteChecked(v.self_entry, slot)) return -1;
             action = 4;
@@ -342,6 +359,31 @@ static int ChaosWoundEnsureFreeSlot(uintptr_t gbase, void* mgr_ptr, uint32_t ent
     }
 }
 
+/* Callers index the pool even on failure. Share an occupied slot only after
+ * both attempts fail, leaving its owner and pool cell intact. */
+static void ChaosWoundShareOccupiedSlot(uintptr_t gbase, uintptr_t mgr, uint32_t id)
+{
+    ChaosWoundView v;
+    if (!ChaosWoundReadView(gbase, mgr, id, &v) || v.slot < v.cap) return;
+    uintptr_t table = v.pool + v.bucket * CHAOS_WOUND_BUCKET_STRIDE + 8u;
+    uint16_t slots[CHAOS_WOUND_MAX_POOL_CAP];
+    if (!ReadMem(table, slots, v.cap * sizeof *slots)) return;
+
+    ChaosWoundOwner owners[CHAOS_WOUND_MAX_POOL_CAP];
+    uint64_t digest;
+    uint16_t slot = CHAOS_WOUND_SENTINEL;
+    if (ChaosWoundOwners(&v, owners, &digest))
+        slot = ChaosWoundPickSlot(owners, slots, v.cap);
+    if (slot == CHAOS_WOUND_SENTINEL) {
+        for (slot = 0; slot < v.cap && slots[slot] == CHAOS_WOUND_SENTINEL; ++slot) {}
+        if (slot == v.cap) return;
+    }
+    uint16_t tag;
+    if (ChaosWoundStillCurrent(gbase, &v) &&
+        ReadMem(table + slot * 2u, &tag, sizeof tag) && tag == slots[slot])
+        ChaosWoundWriteChecked(v.self_entry, slot);
+}
+
 static uint64_t __fastcall ChaosHookWoundDecalAlloc(void* mgr, uint32_t entity_id)
 {
     ChaosWoundAllocFn orig = ChaosLoadOrigWoundAlloc();
@@ -358,6 +400,7 @@ static uint64_t __fastcall ChaosHookWoundDecalAlloc(void* mgr, uint32_t entity_i
     int action = -1;
     for (int attempt = 0; attempt < 2 && action < 0; ++attempt)
         action = ChaosWoundEnsureFreeSlot(gbase, mgr, entity_id, &bucket, &cap, &freed_slot);
+    if (action < 0) ChaosWoundShareOccupiedSlot(gbase, (uintptr_t)mgr, entity_id);
     uint64_t rc = action >= 0 && action != 4 ? orig(mgr, entity_id) : 0ULL;
     LeaveCriticalSection(&g_wound_pool_guard.cs);
 
