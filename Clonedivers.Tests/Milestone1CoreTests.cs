@@ -1575,6 +1575,10 @@ internal static class Milestone1CoreTests
             "{\\u0022url\\u0022:\\u0022https://example.org/cb?filter==\\u0022,\\u0022code\\u0022:401", 600);
         var inchMarkBeforeQuotedToken = SquadReportClient.ScrubSensitiveText(
             "error display=27\" token=\"CanaryInch1\" and label=\"unclosed token=\"CanaryInch2\" and label=\"unclosed token=\" CanaryInch4\" and label=\"unclosed token=\" CanaryInch5\". and msg=\"token=\" password=\".CanarySib1\" and msg=\"token=\" password=\" CanarySib2\"", 900);
+        var emptyTokenQuotedSibling = SquadReportClient.ScrubSensitiveText(
+            "msg=\"token=\" status=\"offline\"", 200);
+        var filledTokenQuotedSibling = SquadReportClient.ScrubSensitiveText(
+            "msg=\"token=CanarySib3\" status=\"offline\"", 200);
         var crossLineFoldedQuoteReset = SquadReportClient.ScrubCredentials(
             "label=\"broken token=\n  abc msg=\"token=\" password=\"CanaryCrossRaw\"\n" +
             "label=\\\"broken token=\n  abc msg=\\\"token=\\\" password=\\\"CanaryCrossBs\\\"\n" +
@@ -1657,6 +1661,8 @@ internal static class Milestone1CoreTests
               u0022OuterUrlJson.EndsWith(",\\u0022code\\u0022:401", StringComparison.Ordinal) &&
               !inchMarkBeforeQuotedToken.Contains("Canary") &&
               inchMarkBeforeQuotedToken.StartsWith("error display=27\" [redacted-credential]", StringComparison.Ordinal) &&
+              emptyTokenQuotedSibling == "msg=\"token=\" status=\"offline\"" &&
+              filledTokenQuotedSibling == "msg=\"[redacted-credential]\" status=\"offline\"" &&
               !crossLineFoldedQuoteReset.Contains("Canary") &&
               !embeddedQuoteCreds.Contains("Canary") &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&

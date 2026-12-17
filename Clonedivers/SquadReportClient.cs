@@ -1128,7 +1128,6 @@ public sealed class SquadReportClient
             {
                 int innerState = (qMode << 1) | (c == '{' ? 1 : 0);
                 int innerStart = j + 1;
-                frames[topIdx] = frame;
                 int poolIdx = visitedPool.Count;
                 visitedPool.Add(innerStart);
                 frames.Add(new ContainerFrame(innerState, innerStart, poolIdx));
@@ -1399,9 +1398,27 @@ public sealed class SquadReportClient
         if (pos >= text.Length || text[pos] is not (':' or '=')) return false;
         if (text[pos] == '=' && pos == afterSubscripts && !IsSecretKeyName(keySpan))
         {
-            int padEnd = (pos + 1 < text.Length && text[pos + 1] == '=') ? pos + 2 : pos + 1;
-            if (padEnd >= text.Length || char.IsWhiteSpace(text[padEnd]) || text[padEnd] is ',' or ';' or '"' or '\'' or '}' or ']')
-                return false;
+            if (pos + 1 < text.Length && text[pos + 1] == '=')
+            {
+                int pad2 = pos + 2;
+                if (pad2 >= text.Length || char.IsWhiteSpace(text[pad2]) || text[pad2] is ',' or ';' or '"' or '\'' or '}' or ']' ||
+                    (text[pad2] == '\\' && TryMatchQuoteToken(text, pad2, out _)))
+                    return false;
+            }
+            else
+            {
+                int valStart = pos + 1;
+                if (valStart >= text.Length || char.IsWhiteSpace(text[valStart]) || text[valStart] is ',' or ';' or '}' or ']')
+                    return false;
+                if (TryMatchQuoteToken(text, valStart, out int vqLen, allowSingleQuote: true))
+                {
+                    if (IsImmediateClosingBoundary(text, valStart + vqLen, allowClosingRawQuote: vqLen > 1))
+                        return false;
+                    int vqEnd = ScanPastQuotedLiteral(text, valStart, vqLen, out bool vqClosed);
+                    if (!vqClosed || (vqEnd < text.Length && !IsHorizontalWhitespace(text[vqEnd]) && !IsImmediateClosingBoundary(text, vqEnd, allowClosingRawQuote: vqLen > 1) && text[vqEnd] != '.'))
+                        return false;
+                }
+            }
         }
         sepPos = pos;
         return true;

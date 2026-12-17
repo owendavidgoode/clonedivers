@@ -47,6 +47,10 @@ class Scope(unittest.TestCase):
         self.assertIn("forge-mods/chaos-invasions/tools/verify-deterministic-package.ps1", chaos_tests)
         self.assertIn("forge-mods/chaos-invasions/tests/population_matrix.c", chaos_tests)
         self.assertIn("forge-mods/chaos-invasions/tests/carbon51_test.c", chaos_tests)
+        for wwise_src in ("tools/verify-wwise-audibility.py", "tools/hd2-bank-rebase.py", "tools/test-hd2-bank-rebase.py"):
+            _, wwise_tests = scope.describe(wwise_src)
+            self.assertIn("tools/test-hd2-bank-rebase.py", wwise_tests)
+            self.assertIn("tools/test-wwise-routes.py", wwise_tests)
         tracked_mod_tests = [
             line for line in scope.git("ls-files", "forge-mods/*/tests/*").decode("utf-8").splitlines() if line
         ]

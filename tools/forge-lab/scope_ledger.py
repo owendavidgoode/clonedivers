@@ -608,8 +608,8 @@ def describe(path: str) -> tuple[str, list[str]]:
             "wwise-routing-r30-r59.json", "wwise-routing-r31-r60.json", "build-wwise-audio-packs.py", "hd2-bank-rebase.py",
             "rebase-player-audio.py", "repair-extraction-voices.py", "test-hd2-bank-rebase.py", "test-wwise-routes.py",
             "verify-wwise-audibility.py", "wwise-audio-packs.md", "wwise_routes.py"}:
-        return APPEARANCE_OWNERS, [*APPEARANCE_CHECKS, "tools/test-wwise-routes.py",
-                                   "tools/forge-lab/test_competing_hirc.py"]
+        return APPEARANCE_OWNERS, [*APPEARANCE_CHECKS, "tools/test-hd2-bank-rebase.py",
+                                   "tools/test-wwise-routes.py", "tools/forge-lab/test_competing_hirc.py"]
     if path in {"tools/qa-d12-session.py", "tools/test-qa-d12-session.py"}:
         return "A02 R06", ["tools/test-qa-d12-session.py"]
     raise ValueError(f"unowned change {path}")
