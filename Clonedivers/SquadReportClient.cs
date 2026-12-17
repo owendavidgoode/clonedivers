@@ -3349,7 +3349,7 @@ public sealed class SquadReportClient
                 ProfileDiagnosticLabels.Contains(text[word..end]);
         if (text[end] is not ('/' or '\\')) return false;
         if (labelSeparator.HasValue && text[end] != labelSeparator) return true;
-        if (!TryReadProfileDiagnostic(text, word, end, out int tail)) return false;
+        if (!TryReadProfileDiagnostic(text, word, end, singleQuoted, out int tail)) return false;
 
         // A spaced suffix can still be part of the child directory (10.0 (old)/log).
         // Skip complete diagnostic tokens, but keep looking for a child separator.
@@ -3372,10 +3372,10 @@ public sealed class SquadReportClient
                 if (i == nextWord || (labelSeparator.HasValue && c != labelSeparator)) return true;
                 while (nextWord < i && text[nextWord] is '(' or '[' or '{') nextWord++;
                 if (nextWord == i) return false;
-                bool diagnostic = TryReadProfileDiagnostic(text, nextWord, i, out int after) ||
-                    TryReadDiagnosticRatio(text, nextWord, i, out after) ||
+                bool diagnostic = TryReadProfileDiagnostic(text, nextWord, i, singleQuoted, out int after) ||
+                    TryReadDiagnosticRatio(text, nextWord, i, singleQuoted, out after) ||
                     (text.AsSpan(word, end - word) is "HTTP" or "HTTPS" &&
-                     TryReadHttpErrorReason(text, tail, nextWord, i, out after));
+                     TryReadHttpErrorReason(text, tail, nextWord, i, singleQuoted, out after));
                 if (!diagnostic) return false;
                 i = after - 1;
             }
@@ -3406,7 +3406,7 @@ public sealed class SquadReportClient
         return RateUnits.Contains(text[unit..slash]);
     }
 
-    static bool TryReadDiagnosticRatio(string text, int word, int slash, out int end)
+    static bool TryReadDiagnosticRatio(string text, int word, int slash, bool singleQuoted, out int end)
     {
         end = slash + 1;
         if (text[slash] != '/' || end == text.Length) return false;
@@ -3427,33 +3427,73 @@ public sealed class SquadReportClient
             else if (text.AsSpan(word, end - word) is not ("N/A" or "n/a" or "I/O" or "i/o" or "R/W" or "r/w" or
                      "R/O" or "r/o" or "W/O" or "w/o" or "C/O" or "c/o")) return false;
         }
-        return TryFinishDiagnostic(text, ref end);
+        return TryFinishDiagnostic(text, singleQuoted, ref end);
     }
 
-    // Preserve a complete HTTP reason such as "404 missing/page". A status
-    // alone cannot establish that the rest of the line is diagnostic prose.
-    static bool TryReadHttpErrorReason(string text, int tail, int word, int slash, out int end)
+    static readonly HashSet<string> MediaTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "application", "audio", "example", "font", "haptics", "image", "message", "model", "multipart", "text", "video"
+    };
+
+    static bool TryReadHttpErrorReason(string text, int tail, int word, int slash, bool singleQuoted, out int end)
     {
         end = slash + 1;
-        var status = text.AsSpan(tail, word - tail).Trim();
-        if (text[slash] != '/' || status.Length != 3 || status[0] is not ('4' or '5') ||
-            status.ContainsAnyExceptInRange('0', '9')) return false;
+        var prefix = text.AsSpan(tail, word - tail).TrimStart();
+        if (text[slash] != '/' || prefix.Length < 4 || prefix[0] is < '1' or > '5' ||
+            prefix[..3].ContainsAnyExceptInRange('0', '9') || !IsHorizontalWhitespace(prefix[3])) return false;
+
+        // Only reason words may separate the status and the first slash token.
+        char close = prefix[^1] switch { '(' => ')', '[' => ']', '{' => '}', _ => '\0' };
+        if (close != '\0') prefix = prefix[..^1];
+        foreach (char c in prefix[3..])
+            if (!IsHorizontalWhitespace(c) && !char.IsAsciiLetter(c)) return false;
         for (int i = word; i < slash; i++)
             if (!char.IsAsciiLetter(text[i])) return false;
-        while (end < text.Length && char.IsAsciiLetter(text[end])) end++;
-        return end > slash + 1 && TryFinishDiagnostic(text, ref end);
+
+        if (MediaTypes.Contains(text[word..slash]))
+        {
+            if (end == text.Length || !char.IsAsciiLetterOrDigit(text[end])) return false;
+            while (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] is '.' or '+' or '-')) end++;
+        }
+        else
+        {
+            // A free-form pair such as missing/page is only diagnostic for errors.
+            if (prefix[0] < '4') return false;
+            while (end < text.Length && char.IsAsciiLetter(text[end])) end++;
+            if (end == slash + 1) return false;
+        }
+        if (close != '\0' && (end == text.Length || text[end] != close)) return false;
+        return TryFinishDiagnostic(text, singleQuoted, ref end);
     }
 
-    static bool TryFinishDiagnostic(string text, ref int end)
+    static bool TryFinishDiagnostic(string text, bool singleQuoted, ref int end)
     {
-        int marks = end;
-        while (end < text.Length && IsDiagnosticPunctuation(text[end])) end++;
-        if (end < text.Length && !char.IsWhiteSpace(text[end])) return false;
-        if (text.AsSpan(marks, end - marks).ContainsAny(';', '"', '\'')) end = text.Length;
+        bool fieldDelimiter = false, stopLookahead = false;
+        while (end < text.Length && IsDiagnosticPunctuation(text[end]))
+        {
+            char c = text[end++];
+            if (singleQuoted && c == '\'' && end < text.Length && text[end] == '\'')
+            {
+                end++;
+                continue;
+            }
+            fieldDelimiter |= c is ',' or ';' or ':' or ')' or ']' or '}' or '"' or '\'';
+            stopLookahead |= c is ';' or '"' or '\'';
+        }
+        if (end < text.Length && !char.IsWhiteSpace(text[end]))
+        {
+            // A compact field can follow a closing delimiter without whitespace.
+            if (!fieldDelimiter) return false;
+            int key = end;
+            while (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] is '_' or '-' or '.')) end++;
+            if (end == key || end == text.Length || text[end] != '=') return false;
+            stopLookahead = true;
+        }
+        if (stopLookahead) end = text.Length;
         return true;
     }
 
-    static bool TryReadProfileDiagnostic(string text, int word, int end, out int tail)
+    static bool TryReadProfileDiagnostic(string text, int word, int end, bool singleQuoted, out int tail)
     {
         tail = text.Length;
         if (text[end] != '/' || end + 1 >= text.Length || !char.IsAsciiDigit(text[end + 1])) return false;
@@ -3479,18 +3519,8 @@ public sealed class SquadReportClient
             while (after < text.Length && (char.IsAsciiDigit(text[after]) ||
                 (text[after] == '.' && after + 1 < text.Length && char.IsAsciiDigit(text[after + 1])))) after++;
         }
-        int marks = after;
-        if (TryFinishDiagnostic(text, ref after))
-        {
-            tail = after;
-            return true;
-        }
-
-        // A compact field can follow a closing delimiter without whitespace.
-        if (!text.AsSpan(marks, after - marks).ContainsAny(",;:)]}\"'")) return false;
-        int key = after;
-        while (after < text.Length && (char.IsAsciiLetterOrDigit(text[after]) || text[after] is '_' or '-' or '.')) after++;
-        return after > key && after < text.Length && text[after] == '=';
+        tail = after;
+        return TryFinishDiagnostic(text, singleQuoted, ref tail);
     }
 
     enum ProfileLabel { None, Name, Index, NeedsChild, Separate }
