@@ -454,10 +454,10 @@ static void SyncLocalAvatarAndRespawn(uintptr_t game)
                  pending || (!probe && !armed))) {
                 DropAttachedMeleeForRespawn("new Helldiver avatar");
             }
-            /* Bind a pre-roster spawn to its first confirmed avatar. */
-            if (!prev && (probe || pending)) InterlockedCompareExchange(&g_probeAvatar, (LONG)resolved, 0);
             InterlockedExchange(&g_avatar, (LONG)resolved);
         }
+        /* A weapon event may already have populated g_avatar. */
+        if (g_probeEntity || g_pendingSpawn) InterlockedCompareExchange(&g_probeAvatar, (LONG)resolved, 0);
     } else if (status == 0) {
         /* Local player is dead / waiting to reinforce (lifecycle != 3). */
         if (g_missionOn &&
@@ -996,7 +996,9 @@ static void OnWeapon(HfMod* mod, const HfEventInfo* info, void* user)
         /* Releasing the last held item on the same avatar is not a new owner. */
         if (!w->entity && w->previous && w->avatar == w->previous_avatar) return;
         InterlockedExchange(&g_weaponEventAvatar, (LONG)w->avatar);
-        InterlockedCompareExchange(&g_avatar, (LONG)w->avatar, 0);
+        LONG prev = InterlockedCompareExchange(&g_avatar, (LONG)w->avatar, 0);
+        if ((!prev || prev == (LONG)w->avatar) && (g_probeEntity || g_pendingSpawn))
+            InterlockedCompareExchange(&g_probeAvatar, (LONG)w->avatar, 0);
     }
 }
 

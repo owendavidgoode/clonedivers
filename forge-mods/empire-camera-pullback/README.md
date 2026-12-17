@@ -24,7 +24,7 @@ only request camera data from the current mission.
 - **Occupied Walker Dorsal-Hull Clearance (`AT-TE` & Film-Scale `AT-ST`):**
   - Detects when the local player is actively piloting an `EXO-45 Patriot`, `EXO-49 Emancipator`, `EXO-51 Lumberer`, or `EXO-55 Breakthrough` walker (`+4.80 m` pullback, `+2.40 m` Z lift over the `3.90 m` AT-TE dorsal hull).
   - Recognizes the 106-node film-scale AT-ST even when the shared skeleton uses the original height. The raised cab view is capped at 12.40 m above the walker root.
-  - Uses the local rider link first. When the link is missing, the camera only considers a nearby, elevated rider (at least 0.75 m above the root). Walking under a parked walker or stepping downhill on exit no longer engages the walker view.
+  - Uses the local rider link first. Without a link, only a film-scale AT-ST qualifies. The camera must face the walker or cab. The rider must be outside sights mode, within 1.75 m horizontally, and above the root by more than 4.80 m and at most 7.50 m. Walking under a parked walker or stepping downhill on exit no longer engages the walker view.
 - **Compact LEGO 3P Framing Preset:**
   - Checks up to 32 direct children of the local avatar for one of 20 compact torso variants and its exact scene graph node count. Independent helmets and full-size Empire hips that reuse Clone garment identifiers leave the camera unchanged.
 - **Havok Wall, Ceiling & Bulkhead Collision Clamping:**

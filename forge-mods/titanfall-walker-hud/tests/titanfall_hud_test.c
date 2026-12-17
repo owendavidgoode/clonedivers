@@ -1346,6 +1346,19 @@ static int MockCustomWalkerContent(HfMod* m, uint32_t idx, HfContent* out)
     return 0;
 }
 
+static DWORD WINAPI RetireWithLocksHeld(LPVOID unused)
+{
+    (void)unused;
+    TfhOnLoadEvent((HfMod*)&g_mod_obj, HF_EVENT_SESSION_END, NULL);
+    TfhGameTelemetry gt;
+    TfhSnapshotGameTelemetry(&gt);
+    TfhPublishGameTelemetry(&gt);
+    TfhPublishPoseTelemetry(NULL);
+    TfhApplyCameraAndTelemetryStep();
+    if (gt.avatar_ref) return 1;
+    return (DWORD)hellforge_mod_unload(&g_api, (HfMod*)&g_mod_obj, HF_UNLOAD_REMOVE);
+}
+
 static void TestConcurrentTelemetryAndCustomWalkerLocks(void)
 {
     const uint64_t kCustomWalker = 0xCAFE5555AAAA7777ULL;
@@ -1369,8 +1382,31 @@ static void TestConcurrentTelemetryAndCustomWalkerLocks(void)
     }
     CHECK(InterlockedCompareExchange(&g_race_failures, 0, 0) == 0,
           "Findings 8 & 9: zero torn telemetry snapshots or custom-walker race failures across 14,000+ concurrent ops");
-    CHECK(hellforge_mod_unload(&g_api, (HfMod*)&g_mod_obj, HF_UNLOAD_REMOVE) == 0,
-          "clean unload after multi-threaded SRWLOCK stress test");
+    AcquireSRWLockExclusive(&g_telLock);
+    AcquireSRWLockExclusive(&g_walkerLock);
+    AcquireSRWLockExclusive(&g_customWalkerLock);
+    AcquireSRWLockExclusive(&g_screenLock);
+    LONG epoch = g_cacheEpoch;
+    g_gameTelBuf[g_gameTelIdx & 1].avatar_ref = 99;
+    g_poseTelBuf[g_poseTelIdx & 1].mounted = 1;
+    HANDLE end = CreateThread(NULL, 0, RetireWithLocksHeld, NULL, 0, NULL);
+    DWORD wait = end ? WaitForSingleObject(end, 3000) : WAIT_FAILED;
+    ReleaseSRWLockExclusive(&g_screenLock);
+    ReleaseSRWLockExclusive(&g_customWalkerLock);
+    ReleaseSRWLockExclusive(&g_walkerLock);
+    ReleaseSRWLockExclusive(&g_telLock);
+    CHECK(wait == WAIT_OBJECT_0, "session end and unload do not wait for abandoned SRW locks");
+    DWORD rc = 1;
+    if (end) {
+        WaitForSingleObject(end, 3000);
+        GetExitCodeThread(end, &rc);
+        CloseHandle(end);
+    }
+    CHECK(!rc && g_sessionEnded && g_disarmed && epoch != g_cacheEpoch, "session atomically retired");
+    TfhGameTelemetry gt;
+    TfhPoseTelemetry pt;
+    TfhSnapshotAllTelemetry(&gt, &pt);
+    CHECK(!gt.avatar_ref && !pt.mounted, "retired telemetry invisible before buffer reset");
 }
 
 static int MockPeerPreviousPosition(uintptr_t world, uint32_t ref, float xyz[3])

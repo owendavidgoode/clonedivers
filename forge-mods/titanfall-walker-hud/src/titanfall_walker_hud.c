@@ -495,8 +495,10 @@ static int TfhReadEntityDescByNet(uintptr_t em, uint32_t net_id, TfhEntityDescri
 
 static void TfhPublishGameTelemetryForEpoch(const TfhGameTelemetry* gt, LONG epoch)
 {
+    if (InterlockedCompareExchange(&g_sessionEnded, 0, 0)) return;
     AcquireSRWLockExclusive(&g_telLock);
-    if (epoch != InterlockedCompareExchange(&g_cacheEpoch, 0, 0)) {
+    if (epoch != InterlockedCompareExchange(&g_cacheEpoch, 0, 0) ||
+        InterlockedCompareExchange(&g_sessionEnded, 0, 0)) {
         ReleaseSRWLockExclusive(&g_telLock);
         return;
     }
@@ -510,19 +512,33 @@ static void TfhPublishGameTelemetryForEpoch(const TfhGameTelemetry* gt, LONG epo
     ReleaseSRWLockExclusive(&g_telLock);
 }
 
-static void TfhSnapshotGameTelemetry(TfhGameTelemetry* out_gt)
-{
-    AcquireSRWLockShared(&g_telLock);
-    if (out_gt) *out_gt = g_gameTelBuf[g_gameTelIdx & 1];
-    ReleaseSRWLockShared(&g_telLock);
-}
-
 static void TfhSnapshotAllTelemetry(TfhGameTelemetry* out_gt, TfhPoseTelemetry* out_pt)
 {
-    AcquireSRWLockShared(&g_telLock);
-    if (out_gt) *out_gt = g_gameTelBuf[g_gameTelIdx & 1];
-    if (out_pt) *out_pt = g_poseTelBuf[g_poseTelIdx & 1];
-    ReleaseSRWLockShared(&g_telLock);
+    if (!InterlockedCompareExchange(&g_sessionEnded, 0, 0)) {
+        AcquireSRWLockShared(&g_telLock);
+        if (out_gt) *out_gt = g_gameTelBuf[g_gameTelIdx & 1];
+        if (out_pt) *out_pt = g_poseTelBuf[g_poseTelIdx & 1];
+        ReleaseSRWLockShared(&g_telLock);
+        if (!InterlockedCompareExchange(&g_sessionEnded, 0, 0)) return;
+    }
+    if (out_gt) memset(out_gt, 0, sizeof *out_gt);
+    if (out_pt) memset(out_pt, 0, sizeof *out_pt);
+}
+
+static void TfhSnapshotGameTelemetry(TfhGameTelemetry* out_gt)
+{
+    TfhSnapshotAllTelemetry(out_gt, NULL);
+}
+
+/* Session end can run under loader lock after a lock owner has died.
+ * Leave buffers and walker lists inaccessible until normal initialization. */
+static void TfhRetireSession(void)
+{
+    InterlockedExchange(&g_sessionEnded, 1);
+    InterlockedExchange(&g_disarmed, 1);
+    InterlockedIncrement(&g_cacheEpoch);
+    InterlockedExchange(&g_activeWalkerEntity, 0);
+    InterlockedExchange(&g_fpCameraActive, 0);
 }
 
 #ifdef TFH_UNIT_TEST
@@ -857,8 +873,10 @@ static int TfhWriteCamera(LONG epoch, uintptr_t world, uintptr_t unit, uint32_t 
 
 static void TfhPublishPoseTelemetry(const TfhPoseTelemetry* pt)
 {
+    if (InterlockedCompareExchange(&g_sessionEnded, 0, 0)) return;
     AcquireSRWLockExclusive(&g_telLock);
-    if (pt && pt->mounted && !TfhRenderCurrent(g_cam.seen_epoch)) {
+    if (InterlockedCompareExchange(&g_sessionEnded, 0, 0) ||
+        (pt && pt->mounted && !TfhRenderCurrent(g_cam.seen_epoch))) {
         ReleaseSRWLockExclusive(&g_telLock);
         return;
     }
@@ -1255,10 +1273,9 @@ static void TfhLeaveWalker(void)
 
 static void TfhApplyCameraAndTelemetryStep(void)
 {
-    if (!g_opts.enabled) return;
+    if (!g_opts.enabled || InterlockedCompareExchange(&g_sessionEnded, 0, 0)) return;
     LONG epoch = InterlockedCompareExchange(&g_cacheEpoch, 0, 0);
-    if (InterlockedCompareExchange(&g_sessionEnded, 0, 0) != 0 ||
-        InterlockedCompareExchange(&g_disarmed, 0, 0) != 0) {
+    if (InterlockedCompareExchange(&g_disarmed, 0, 0) != 0) {
         if (g_cam.seen_epoch != epoch || TfhScreenRequested() || g_cam.has_last_written) {
             g_cam.seen_epoch = epoch;
             TfhResetCameraCache();
@@ -1901,9 +1918,7 @@ static void TfhOnLoadEvent(HfMod* mod, HfEvent event, void* user)
         TfhRefreshCustomWalkers();
         TfhTryInstallHooks();
     } else if (event == HF_EVENT_SESSION_END) {
-        InterlockedExchange(&g_sessionEnded, 1);
-        InterlockedExchange(&g_disarmed, 1);
-        TfhRetireMissionTelemetry();
+        TfhRetireSession();
     }
 }
 
@@ -1937,9 +1952,7 @@ static void tfh_test_bind_engine(
 HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* api, HfMod* mod, uint32_t reason)
 {
     (void)reason;
-    InterlockedExchange(&g_sessionEnded, 1);
-    InterlockedExchange(&g_disarmed, 1);
-    TfhRetireMissionTelemetry();
+    TfhRetireSession();
     if (g_hookInstalled && g_exeBase != 0u && api &&
         api->size >= offsetof(HfApi, unhook) + sizeof(void*) && api->unhook) {
         api->unhook(mod, g_exeBase + (g_hookedRva ? g_hookedRva : TFH_EXE_CAMERA_STEP));
@@ -1949,10 +1962,8 @@ HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* api, HfMod* mod, uint32_t re
     g_origStep = NULL;
     g_origSubStep = NULL;
     if (g_screenId > 0 && api && api->size >= offsetof(HfApi, screen_show) + sizeof(void*) && api->screen_show) {
-        TfhSetScreenVisible(0);
+        if (InterlockedExchange(&g_screenRequested, 0)) api->screen_show(mod, g_screenId, 0);
     }
-    TfhClearWalkers();
-    TfhClearCustomWalkers();
     return 0;
 }
 
@@ -1985,9 +1996,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     g_raycastState = 0;
     g_raycast = NULL;
     TfhInvalidateEmLayout();
-    InterlockedExchange(&g_sessionEnded, 0);
     InterlockedExchange(&g_disarmed, 1);
-    InterlockedExchange(&g_cacheEpoch, 1);
+    InterlockedIncrement(&g_cacheEpoch);
     InterlockedExchange(&g_activeWalkerEntity, 0);
     InterlockedExchange(&g_fpCameraActive, 0);
     memset(&g_cam, 0, sizeof(g_cam));
@@ -2001,6 +2011,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     ReleaseSRWLockExclusive(&g_telLock);
     TfhClearWalkers();
     TfhClearCustomWalkers();
+    InterlockedExchange(&g_sessionEnded, 0);
 
     tfh_options_defaults(&g_opts);
     if (api->mod_folder) {

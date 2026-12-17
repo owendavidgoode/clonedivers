@@ -754,18 +754,29 @@ static void test_keybind_parser_and_clean_thread_shutdown(const char* dir)
 static void test_pending_copy_lifetime(const char* dir)
 {
     HfMod* mod = (HfMod*)&g_mod_inst;
-    for (unsigned fault = 0; fault < 4; ++fault) {
+    for (unsigned fault = 0; fault < 5; ++fault) {
         SetupHarness(dir, "machete");
         HfPlayerEvent ev = {{sizeof(ev), HF_ON_PLAYER_SPAWN, 1}, 0xAABBCCDDEEFF0011ULL, 0x9999u, 1u};
-        g_ls_pspawn(mod, (const HfEventInfo*)&ev, NULL);
+        if (fault != 4) g_ls_pspawn(mod, (const HfEventInfo*)&ev, NULL);
         uint8_t info[0x200] = {1};
         uint32_t net = 0x333u, out = 0;
         memcpy(info + 4, &net, 4);
         SpawnReqDetour((uintptr_t)&out, 0x8D3D52A3B2F19402ULL, (uintptr_t)info, 0, 0, 0);
+        if (fault == 4) {
+            TEST_CHECK(!g_avatar && !g_probeAvatar && g_probeEntity == 501, "pre-roster secondary pending");
+            HfWeaponEvent weapon = {0};
+            weapon.info.kind = HF_ON_WEAPON;
+            weapon.avatar = 0x7001;
+            weapon.entity = 500;
+            g_ls_weapon(mod, (const HfEventInfo*)&weapon, NULL);
+            TEST_CHECK(g_avatar == 0x7001 && g_probeAvatar == g_avatar, "weapon event binds pending copy");
+            SyncLocalAvatarAndRespawn((uintptr_t)g_mock_game);
+            TEST_CHECK(g_probeAvatar == 0x7001, "same roster avatar keeps binding");
+        }
         TEST_CHECK(g_avatar == 0x7001 && g_probeOriginal == 500 && g_probeEntity == 501 && !g_regDone,
                    "first life pending attachment");
         PutHashEntry(g_mock_es_buckets, 64u, 501u, 1u);
-        if (!fault) {
+        if (!fault || fault == 4) {
             HfPlayerEvent down = {{sizeof(down), HF_ON_PLAYER_DOWN, 2}, 0xAABBCCDDEEFF0011ULL, 0x9999u, 1u};
             g_ls_pdown(mod, (const HfEventInfo*)&down, NULL);
             uint32_t next = 0x23u;

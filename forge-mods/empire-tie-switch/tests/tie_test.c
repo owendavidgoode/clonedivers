@@ -273,11 +273,15 @@ static HfMod* FakeBridgeRegister(const char* name)
     return (HfMod*)&luaBridgeMod;
 }
 static int Package(HfMod* m, uint64_t id) { (void)m; CHECK(id == EAGLE_PACKAGE); return packageState; }
+static uint64_t editDuringFailure;
 static int Set(HfMod* m, const char* component, uint64_t entity, uint32_t offset, uint32_t type, double number, uint64_t value, uint32_t flags)
 {
     (void)number; CHECK(m != NULL && m == bridgeMod && !strcmp(component, UNIT) && !offset && type == HF_TYPE_U64 && !flags);
     int i = Index(entity); setCalls++;
-    if (badSet == i) return 0;
+    if (badSet == i) {
+        if (editDuringFailure) memcpy(unitData[0], &editDuringFailure, 8);
+        return 0;
+    }
     if (!owned[i]) memcpy(&originals[i], unitData[i], 8);
     owned[i] = 1; memcpy(unitData[i], &value, 8);
     if (clobber && i == (int)DELIVERY_COUNT-1) eagleData[0][20] ^= 1;
@@ -344,6 +348,7 @@ static void ResetDataAndFlags(void)
         uint64_t model = FLIGHT; memcpy(unitData[i], &model, 8);
     }
     memset(owned, 0, sizeof owned); setCalls = clearCalls = badStride = clobber = 0;
+    editDuringFailure = 0;
     shared = badSet = -1; applied = failed = 0; SetArmed(0);
     optionalPresent = 1;
     g_presentDeliveriesMask = g_ownedDeliveriesMask = 0;
@@ -1230,13 +1235,25 @@ int wmain(int argc, wchar_t** argv)
     for (size_t i = 0; i < DELIVERY_COUNT; i++) CHECK(Model(&after[i]) == FLIGHT);
     for (int at = 0; at < (int)DELIVERY_COUNT; at++)
     {
-        Reset(); badSet = at; CHECK(!Apply((HfMod*)&mod)); CHECK(failed && !armed && clearCalls == DELIVERY_COUNT);
+        Reset(); badSet = at; CHECK(!Apply((HfMod*)&mod)); CHECK(failed && !armed && clearCalls == at);
         CHECK(SnapshotAll(after));
         for (size_t i = 0; i < DELIVERY_COUNT; i++) CHECK(Model(&after[i]) == FLIGHT && !owned[i]);
         Reset(); shared = at; CHECK(!Apply((HfMod*)&mod)); CHECK(!setCalls && !armed);
     }
     Reset(); uint64_t conflict = 0x1122334455667788ull; memcpy(unitData[3], &conflict, 8);
     CHECK(!Apply((HfMod*)&mod)); CHECK(failed && !setCalls); CHECK(!memcmp(unitData[3], &conflict, 8));
+    Reset(); badSet = 3; editDuringFailure = conflict;
+    CHECK(!Apply((HfMod*)&mod) && failed && !armed);
+    CHECK(!memcmp(unitData[0], &conflict, 8) && g_ownedDeliveriesMask == 1 && clearCalls == 2);
+    Reset(); CHECK(Apply((HfMod*)&mod));
+    memcpy(unitData[3], &conflict, 8);
+    DisarmForPackageReload((HfMod*)&mod, "external edit");
+    CHECK(!memcmp(unitData[3], &conflict, 8) && g_ownedDeliveriesMask == (1u << 3));
+    CHECK(!armed && clearCalls == DELIVERY_COUNT - 1);
+    Reset(); CHECK(Apply((HfMod*)&mod));
+    memcpy(unitData[3], &conflict, 8);
+    CHECK(!hellforge_mod_unload(&api, (HfMod*)&mod, HF_UNLOAD_REMOVE));
+    CHECK(!memcmp(unitData[3], &conflict, 8) && clearCalls == DELIVERY_COUNT - 1);
     Reset(); badStride = 1; CHECK(!Apply((HfMod*)&mod)); CHECK(!setCalls);
     Reset(); clobber = 1; CHECK(!Apply((HfMod*)&mod)); CHECK(failed && !armed);
     unsigned index;
@@ -1257,6 +1274,8 @@ int wmain(int argc, wchar_t** argv)
     lastCheck = 0; Tick((HfMod*)&mod, 0, NULL); CHECK(setCalls == DELIVERY_COUNT && armed);
     memcpy(unitData[3], &conflict, 8); lastCheck = 0;
     Tick((HfMod*)&mod, 0, NULL); CHECK(failed && !armed);
+
+    CHECK(!memcmp(unitData[3], &conflict, 8) && g_ownedDeliveriesMask == (1u << 3));
 
     /* 0.3.0: stock 0.4.0-beta kRefPackages miss (load_package == 0) with mismatched pin fails closed safely. */
     Reset(); entitiesReady = 1; packageState = 0; badPinIndex = 0;

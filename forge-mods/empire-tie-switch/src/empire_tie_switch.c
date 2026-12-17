@@ -99,6 +99,7 @@ static void (*directRelOverride)(void*, const uint64_t*, uint32_t);
 static uint8_t (*directIdleOverride)(void*);
 
 static uint32_t g_presentDeliveriesMask, g_ownedDeliveriesMask;
+static uint64_t ownedTarget[DELIVERY_COUNT], ownedOriginal[DELIVERY_COUNT];
 static volatile LONG verifiedMask;
 
 static int IsModDeliveryExpected(size_t i)
@@ -208,22 +209,29 @@ static void UpdateEweb(HfMod* mod, int assetsIntact)
     }
 }
 
+/* The bridge restores its saved original unconditionally. A refused clear
+ * stays pending until the row is readable and safe to restore again. */
+static int ClearDeliveries(void)
+{
+    for (size_t i = 0; i < DELIVERY_COUNT; ++i)
+    {
+        uint32_t bit = 1u << i;
+        if (!(g_ownedDeliveriesMask & bit)) continue;
+        HfLuaValue live = {0};
+        if (!bridgeGet(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64, &live)) continue;
+        if (live.now_u64 != ownedTarget[i] && live.now_u64 != ownedOriginal[i]) continue;
+        if (bridgeClear(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64))
+            g_ownedDeliveriesMask &= ~bit;
+    }
+    return !g_ownedDeliveriesMask;
+}
+
 static int ClearAll(HfMod* mod)
 {
     InterlockedExchange(&verifiedMask, 0);
-    if (!bridgeMod || !bridgeClear) return 1;
+    if (!bridgeMod || !bridgeClear || !bridgeGet) return !g_ownedDeliveriesMask;
     int ok = ClearEweb(mod);
-    for (size_t i = 0; i < DELIVERY_COUNT; i++)
-    {
-        if (deliveries[i].modEntityName && !(g_ownedDeliveriesMask & (1u << i)) && !IsModDeliveryExpected(i))
-        {
-            uint32_t dummy = 0;
-            if (!hf || !hf->component_record || !hf->component_record(UNIT, deliveries[i].entity, &dummy))
-                continue;
-        }
-        if (!bridgeClear(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64)) ok = 0;
-        else g_ownedDeliveriesMask &= ~(1u << i);
-    }
+    if (!ClearDeliveries()) ok = 0;
     g_presentDeliveriesMask = 0;
     hf->log(mod, "cleared bridge model edits result=%d", ok);
     return ok;
@@ -273,6 +281,8 @@ static int Apply(HfMod* mod)
         uint64_t target = DeliveryModel(i);
         if (!bridgeSet(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64, 0, target, 0))
         { Fail(mod, "model assignment refused, rollback requested"); return 0; }
+        if (!(g_ownedDeliveriesMask & (1u << i))) ownedOriginal[i] = Model(&before[i]);
+        ownedTarget[i] = target;
         g_ownedDeliveriesMask |= 1u << i;
     }
     if (!SnapshotAll(after) || !ModelsCorrect(after))
@@ -605,21 +615,7 @@ static void Tick(HfMod* mod, float dt, void* user)
         SetLastPackage(package);
     }
     if (!package) { Fail(mod, "Eagle package request failed"); return; }
-    /* A refused unload still owns its edit. Never clear over a later writer. */
-    if (!IsArmed() && g_ownedDeliveriesMask)
-    {
-        for (size_t i = 0; i < DELIVERY_COUNT; ++i)
-        {
-            uint32_t bit = 1u << i;
-            if (!(g_ownedDeliveriesMask & bit)) continue;
-            HfLuaValue live = {0};
-            if (!bridgeGet(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64, &live)) continue;
-            if (live.now_u64 != DeliveryModel(i) && live.now_u64 != FLIGHT) continue;
-            if (bridgeClear(bridgeMod, UNIT, deliveries[i].entity, 0, HF_TYPE_U64))
-                g_ownedDeliveriesMask &= ~bit;
-        }
-        if (g_ownedDeliveriesMask) return;
-    }
+    if (!IsArmed() && g_ownedDeliveriesMask && !ClearDeliveries()) return;
     if (package != HF_PACKAGE_RESIDENT)
     {
         DisarmForPackageReload(mod, "Eagle package not resident");

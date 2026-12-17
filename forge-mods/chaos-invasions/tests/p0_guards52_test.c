@@ -138,6 +138,7 @@ static uint64_t __fastcall MockWoundAllocOrig(void* mgr, uint32_t eid)
             break;
         }
     }
+    CHECK(g_wound_orig_saw_free_slot);
     return 1ULL;
 }
 
@@ -214,10 +215,28 @@ static void AllocateDuringRelease(void* sys, const uint64_t* ids, uint32_t count
     CHECK(g_resetting == 1 && !stopped && g_phase == PHASE_ACTIVE && !ReadyPhase());
     CHECK(ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 6000u) == 1ULL);
     CHECK(g_wound_orig_saw_free_slot && g_wound_free_calls == 1u);
+    /* One free slot during drain must still take the normal native path. */
+    CHECK(ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 6000u) == 1ULL);
+    CHECK(g_wound_orig_calls == 2u && g_wound_free_calls == 1u);
     FillWoundBucket(0u, 32u);
+    /* Restore the first victim as well, so the next scan selects a zombie. */
+    SetWoundEntry(1u, 6001u, 0u, 0u, 0x10ULL, 0.0f);
+    g_mock_fail_read_addr = (uintptr_t)g_test_wound_mgr_mem + 0x6C8u;
+    g_mock_fail_read_countdown = 1; /* abort on count revalidation */
+    CHECK(ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 6000u) == 0ULL);
+    g_mock_fail_read_addr = 0;
+    g_mock_fail_read_countdown = -1;
+    g_test_wound_free_fn = NULL; /* native free refused */
+    CHECK(ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 6000u) == 0ULL);
+    uint16_t owner_slot;
+    memcpy(&owner_slot, g_test_wound_entries_mem + CHAOS_WOUND_ENTRY_STRIDE, sizeof owner_slot);
+    CHECK(owner_slot == 0 && g_wound_pool_guard.total_rescues == 1);
+    g_test_wound_free_fn = MockWoundFree;
     memset(g_test_wound_descs_mem[0] + 8u, 0, 4u);
-    CHECK(!ChaosWoundEnsureFreeSlot(0, g_test_wound_mgr_mem, 6000u, NULL, NULL, NULL));
-    CHECK(g_wound_free_calls == 1u);
+    CHECK(ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 6000u) == 0ULL);
+    memset(g_test_wound_mgr_mem + 0x6C8u, 0, 4u);
+    CHECK(ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 6000u) == 0ULL);
+    CHECK(g_wound_free_calls == 1u && g_wound_orig_calls == 2u);
     MockPkgRelease(sys, ids, count);
 }
 
@@ -226,6 +245,8 @@ static void TestWoundPoolGuard52(void)
     uint32_t bucket = 99u, cap = 0u;
     uint16_t freed = CHAOS_WOUND_SENTINEL;
 
+    stopped = 0;
+    InterlockedExchange(&g_phase, PHASE_ACTIVE);
     /* 1. Fast path: 31/32 occupied -> 0 rescues, 0 frees. */
     ResetWoundFixture(2u, 32u, 32u);
     FillWoundBucket(0u, 31u);
@@ -307,12 +328,12 @@ static void TestWoundPoolGuard52(void)
             g_mock.pkg_release = AllocateDuringRelease;
             ChaosDrainRetiredClaims(0.016f);
             g_mock.pkg_release = MockPkgRelease;
-            CHECK(!g_resetting && !g_chaos_owned_pkg_count && g_wound_orig_calls == 1u);
+            CHECK(!g_resetting && !g_chaos_owned_pkg_count && g_wound_orig_calls == 2u);
             g_pins_ok = 0;
         } else {
             CHECK(ChaosHookWoundDecalAlloc(g_test_wound_mgr_mem, 6000u) == 1ULL);
         }
-        CHECK(g_wound_orig_calls == 1u && g_wound_orig_saw_free_slot == 1 && g_wound_pool_guard.zombies_reclaimed == 1L);
+        CHECK(g_wound_orig_calls == (drain ? 2u : 1u) && g_wound_orig_saw_free_slot == 1 && g_wound_pool_guard.zombies_reclaimed == 1L);
         g_wound_alloc_orig = NULL;
     }
 

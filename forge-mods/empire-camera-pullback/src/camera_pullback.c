@@ -170,7 +170,6 @@ static struct {
     uint32_t avatar_ref;
     uint64_t avatar_res;
     int32_t head_node;
-    uintptr_t last_avatar_link;
     uintptr_t last_first_child;
     uint32_t garment_recheck_tick;
     uint32_t ship_scan_cursor;
@@ -1354,7 +1353,6 @@ static EcpProfileKind EcpSelectActiveProfile(
 
     int avatar_ok = (g_rt.avatar_unit != 0);
     uintptr_t cur_link = avatar_ok ? EcpUnitLinkParentPoses(g_rt.avatar_unit) : 0;
-    g_rt.last_avatar_link = cur_link;
 
     if (game_state == HF_STATE_MISSION && g_opts.walker_enabled) {
         EcpResolveWalkerSubject(world, cam_pos, cam_fwd, cur_link, frame_t0);

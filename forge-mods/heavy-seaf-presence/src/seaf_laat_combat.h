@@ -254,7 +254,8 @@ static inline int HeavyVerifyLaatBehaviour(uintptr_t game, uint32_t eid,
         return 0;
     }
 
-    if (ApiRd(bm + 0x58u, &binfos, 8u) && binfos >= 0x10000u) {
+    if (!ApiRd(bm + 0x58u, &binfos, 8u) || (binfos && binfos < 0x10000u)) return 0;
+    if (binfos) {
         uintptr_t info_ptr = 0u;
         uint32_t owner_eid = 0u;
         if (!ApiRd(binfos + (size_t)bidx * 8u, &info_ptr, 8u) || info_ptr < 0x10000u ||
