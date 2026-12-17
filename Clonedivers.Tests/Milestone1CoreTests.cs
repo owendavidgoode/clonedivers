@@ -2232,8 +2232,20 @@ internal static class Milestone1CoreTests
             limited.RootElement.ValueKind == JsonValueKind.Object, "Crash and length-limited diagnostic JSON remain parseable");
         check(SquadReportClient.ScrubDiagnosticText("/home/Alice [12345678901234567]", 240) ==
             "/home/<user> [\"<steam-id>\"]", "A separate JSON array after a profile path keeps its own ID policy");
+        foreach (string suffix in new[] { ".", ",", ";", ":", "!", "?", " status=401" })
+            check(SquadReportClient.ScrubDiagnosticText("/home/Alice [12345678901234567]" + suffix, 240) ==
+                "/home/<user> [\"<steam-id>\"]" + suffix,
+                $"Separate JSON array stays intact after a profile before '{suffix}'");
+        check(SquadReportClient.ScrubDiagnosticText("""/home/Alice {"id":12345678901234567}.""", 240) ==
+            """/home/<user> {"id":"<steam-id>"}.""", "Separate JSON object keeps its ID policy after a profile");
         foreach (var (path, expected) in new[]
         {
+            (@"C:\Users\Jane [QA Team] Doe: Access denied", @"C:\Users\<user>: Access denied"),
+            ("at /home/Jane [QA Team] Doe", "at /home/<user>"),
+            ("at /home/Jane [1] Doe failed", "at /home/<user> failed"),
+            (@"C:\Users\Jane [1] Doe: Access denied", @"C:\Users\<user>: Access denied"),
+            ("/home/Jane [QA Team]", "/home/<user>"),
+            ("/Users/Jane {QA} Doe", "/Users/<user>"),
             (@"C:\Users\Jane [1] Doe\logs", @"C:\Users\<user>\logs"),
             ("/home/Jane{QA Team}Doe/log", "/home/<user>/log"),
             ("/home/Jane [QA + \U0001F680] Doe/log", "/home/<user>/log"),
@@ -2247,7 +2259,12 @@ internal static class Milestone1CoreTests
                 $"Windows masks bracketed profile segments in plain and JSON paths ({path})");
         }
 
-        string deep = JsonSerializer.Serialize(new { dir = "/home/\U0001F680[1]Alice/log", log = "info [1,2] done" });
+        string deep = JsonSerializer.Serialize(new
+        {
+            dir = "/home/\U0001F680[1]Alice/log", log = "info [1,2] done",
+            session = "/home/Alice/session[1]/log", file = @"C:\Users\Alice\file[1].log",
+            child = "/Users/Alice/{}/[1].log"
+        });
         for (int depth = 1; depth <= 17; depth++)
         {
             deep = JsonSerializer.Serialize(deep);
@@ -2257,12 +2274,15 @@ internal static class Milestone1CoreTests
             using var leaf = JsonDocument.Parse(decoded);
             check(depth == 17 ? decoded == "null" :
                 leaf.RootElement.GetProperty("dir").GetString() == "/home/<user>/log" &&
+                leaf.RootElement.GetProperty("session").GetString() == "/home/<user>/session[1]/log" &&
+                leaf.RootElement.GetProperty("file").GetString() == @"C:\Users\<user>\file[1].log" &&
+                leaf.RootElement.GetProperty("child").GetString() == "/Users/<user>/{}/[1].log" &&
                 leaf.RootElement.GetProperty("log").GetString() == "info null done",
                 $"Windows preserves path brackets and omits only excess JSON at wrapper depth {depth}");
         }
 
         const string invisible = "\u200B\uFEFF\u200C\u200D\u00AD\0\t\n\v\u001C\u0085\u009F" +
-            "\u034F\u180B\u180E\u202E\u2065\u20DD\uFE0F\uFFF8\u115F\u3164\uFFA0\U000E0001\U000E0100\U000E0FFF";
+            "\u034F\u0903\u180B\u180E\u202E\u2065\u20DD\uFE0F\uFFF8\u115F\u3164\uFFA0\U000E0001\U000E0100\U000E0FFF";
         foreach (var c in invisible.EnumerateRunes())
         {
             string record = JsonSerializer.Serialize(new Dictionary<string, object> { ["to" + c + "ken"] = new[] { "SampleVal" } });
