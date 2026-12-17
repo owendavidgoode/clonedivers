@@ -21,6 +21,13 @@ public sealed class HellForgeAccount
     public static bool TemplateEarnsWarbonds(string? template) =>
         template == null || !(template.Contains("unlock-all", StringComparison.Ordinal) || template == "live-like");
 
+    // File.Exists also returns false for inaccessible files, which must not count as absent.
+    static bool Absent(string path)
+    {
+        try { File.GetAttributes(path); return false; }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return true; }
+    }
+
     public static bool CanPlayWithoutSync(string? root)
     {
         if (string.IsNullOrWhiteSpace(root)) return false;
@@ -31,13 +38,7 @@ public sealed class HellForgeAccount
             if (!File.Exists(Path.Combine(app, "catalogue-default", "progression-data.json")) &&
                 !File.Exists(Path.Combine(app, "catalogue-pinned.json"))) return false;
             var account = new HellForgeAccount(normalized);
-            // A starter is allowed only before any capture or import. File.Exists also
-            // returns false for inaccessible files, which must not count as absent.
-            static bool Absent(string path)
-            {
-                try { File.GetAttributes(path); return false; }
-                catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return true; }
-            }
+            // A starter is allowed only before any capture or import.
             return Absent(FileSafety.Child(account.profile, ReceiptName)) &&
                    Absent(FileSafety.Child(account.profile, PendingName)) &&
                    Absent(FileSafety.Child(account.profile, ReceiptName + ".v1.bak")) &&
@@ -84,7 +85,8 @@ public sealed class HellForgeAccount
         string[]? TransientCaptures = null, DateTimeOffset? UncertainSealFloorUtc = null, DateTime? UncertainWriteUtc = null,
         string? Stage = null, Receipt? PriorReceipt = null, string? ResultHash = null,
         Dictionary<string, string>? Backups = null, string? PolicyHash = null, string? RestoreSetHash = null);
-    sealed record VerifiedCapture(string Key, string Account, DateTimeOffset CapturedUtc, DateTime SealWrittenUtc);
+    internal sealed record VerifiedCapture(string Key, string Account, DateTimeOffset CapturedUtc, DateTime SealWrittenUtc,
+        string Template, string? ProfileHash, string? MetadataHash);
     sealed record RestorePoint(DateTimeOffset Utc, DateTime WrittenUtc, string SetHash, bool BackedUpStagedProfile);
     internal Func<DateTimeOffset> UtcNow { get; init; } = () => DateTimeOffset.UtcNow;
     readonly string root, profile, snapshot;
@@ -198,6 +200,7 @@ public sealed class HellForgeAccount
         try { obj = JsonNode.Parse(File.ReadAllText(path)) as JsonObject; }
         catch (JsonException) { return false; }
         if (obj == null || obj["autoApply"]?.GetValueKind() != JsonValueKind.True) return false;
+        RequireCaptureIdle();
         obj["autoApply"] = false;
         var temporary = Checked(profile, "account-import.json.tmp", 64 * 1024);
         File.WriteAllText(temporary, obj.ToJsonString(HellForgePack.Json));
@@ -282,12 +285,14 @@ public sealed class HellForgeAccount
     {
         sealBytes = null;
         using var info = JsonDocument.Parse(metadata);
-        if (info.RootElement.ValueKind != JsonValueKind.Object ||
-            !info.RootElement.TryGetProperty("progression", out var flag) || flag.ValueKind != JsonValueKind.True) return null;
+        if (!HasProgression(info.RootElement)) return null;
         // This identifies a capture; it never substitutes for the official backend's account/PC seal verification.
         sealBytes = ReadSeal(seal);
         return CaptureKeyFromHashes(SHA256.HashData(inventory), SHA256.HashData(progression), SHA256.HashData(sealBytes));
     }
+
+    static bool HasProgression(JsonElement metadata) => metadata.ValueKind == JsonValueKind.Object &&
+        metadata.TryGetProperty("progression", out var flag) && flag.ValueKind == JsonValueKind.True;
 
     static byte[] ReadSeal(Stream seal)
     {
@@ -403,6 +408,29 @@ public sealed class HellForgeAccount
         return JsonDocument.Parse(reader.ReadToEnd());
     }
 
+    // JsonDocument can accept an unpaired surrogate escape and throw only when
+    // the identity or a payload hash is decoded.
+    static bool IsSealDecodingError(Exception e) =>
+        e is InvalidOperationException or DecoderFallbackException or FormatException;
+
+    static (ulong Id, DateTimeOffset Utc) SealIdentity(JsonElement seal)
+    {
+        try
+        {
+            if (seal.ValueKind != JsonValueKind.Object ||
+                !seal.TryGetProperty("steamAccount", out var owner) || owner.ValueKind != JsonValueKind.String ||
+                !ulong.TryParse(owner.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id == 0 ||
+                !seal.TryGetProperty("capturedUtc", out var captured) || captured.ValueKind != JsonValueKind.String ||
+                !captured.TryGetDateTimeOffset(out var utc) || utc == default)
+                throw new InvalidDataException("The verified account capture has incomplete identity metadata. Sync again.");
+            return (id, utc);
+        }
+        catch (Exception e) when (IsSealDecodingError(e))
+        {
+            throw new InvalidDataException("The account seal contains invalid identity data. Sync again.", e);
+        }
+    }
+
     async Task<VerifiedCapture?> InspectAsync(CancellationToken ct, Stage? import = null)
     {
         Checked(profile, "profile.json");
@@ -420,18 +448,16 @@ public sealed class HellForgeAccount
             throw new InvalidDataException("HellForge returned an incomplete account review. Sync again to capture progression.");
         // The identity and timestamp must come from the same bytes as the reviewed digest.
         using var seal = ParseSeal(bytes);
-        if (!seal.RootElement.TryGetProperty("steamAccount", out var owner) || owner.ValueKind != JsonValueKind.String ||
-            !ulong.TryParse(owner.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id == 0 ||
-            !seal.RootElement.TryGetProperty("capturedUtc", out var captured) || !captured.TryGetDateTimeOffset(out var utc) || utc == default)
-            throw new InvalidDataException("The verified account capture has incomplete identity metadata. Sync again.");
+        var (id, utc) = SealIdentity(seal.RootElement);
         if (CaptureKey() != key || CaptureKey(stage.SnapshotPath, out _) != key)
             throw new InvalidDataException("The account capture changed during verification. Retry after sync finishes.");
         var account = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("Clonedivers account v1:" + id.ToString(CultureInfo.InvariantCulture)))).ToLowerInvariant();
-        return new(key, account, utc, stage.SealWrittenUtc);
+        return new(key, account, utc, stage.SealWrittenUtc, template, stage.BeforeHash,
+            HashFile(Checked(stage.SnapshotPath, "snapshot.json", 64 * 1024)));
     }
 
     // Caller holds the exclusive account lease across verification and profile replacement.
-    internal async Task<Action> VerifyWarbondOwnerAsync(string expectedCapture, CancellationToken ct)
+    internal async Task<(Action Recheck, VerifiedCapture Capture)> VerifyWarbondOwnerAsync(string expectedCapture, CancellationToken ct)
     {
         var receipt = ReadReceipt() ?? throw new InvalidDataException("Import your HD2 account before opening owned Warbonds.");
         var capture = await InspectAsync(ct) ?? throw new InvalidDataException("Sync your complete HD2 account before opening owned Warbonds.");
@@ -441,7 +467,18 @@ public sealed class HellForgeAccount
                 throw new InvalidDataException("The verified capture does not match this character's import. Review account sync before opening Warbonds.");
         }
         RequireImportedCapture();
-        return RequireImportedCapture;
+        return (RequireImportedCapture, capture);
+    }
+
+    // Only the immediate display review may reuse the untouched Warbond preview.
+    // Re-read receipt, journal and restores under the review lease. Writes and launch always inspect independently.
+    internal HellForgeAccountState? ReviewUnchanged(VerifiedCapture capture, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var review = Lease(review: true);
+        if (capture.ProfileHash == null || capture.ProfileHash != ProfileHash() || capture.Template != ReadProfileTemplate() ||
+            capture.Key != CaptureKey() || capture.MetadataHash != HashFile(Checked(snapshot, "snapshot.json", 64 * 1024))) return null;
+        return State(capture, ReadReceipt(), ReadPending());
     }
 
     Receipt? ReadReceipt()
@@ -650,6 +687,51 @@ public sealed class HellForgeAccount
         var state = State(capture, ReadReceipt(), pending);
         if (!state.Imported) throw new InvalidOperationException(state.Message);
     }
+
+    // Retry routing only. Intact files still require official verification. If another
+    // operation holds the lease, leave retry available until we can inspect the files.
+    internal static Task<HellForgeAccountState?> UnusableCaptureAfterFailureAsync(string root) => Task.Run<HellForgeAccountState?>(() =>
+    {
+        try
+        {
+            var account = new HellForgeAccount(root);
+            using var review = account.Lease(review: true);
+            if (account.LocalCaptureIntact()) return null;
+            return new(false, false, "No verified capture is available to import. Start a new sync to continue.");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
+    });
+
+    bool LocalCaptureIntact()
+    {
+        try
+        {
+            using var metadata = JsonDocument.Parse(File.ReadAllBytes(Checked(snapshot, "snapshot.json", 64 * 1024)));
+            if (!HasProgression(metadata.RootElement)) return false;
+            using var seal = ParseSeal(File.ReadAllBytes(Checked(snapshot, "seal.json", 64 * 1024)));
+            SealIdentity(seal.RootElement);
+            return Matches("real-inventory.json", "inventorySha256", inventory: true) &&
+                   Matches("progression.json", "progressionSha256", inventory: false);
+
+            bool Matches(string name, string hashField, bool inventory)
+            {
+                if (!seal.RootElement.TryGetProperty(hashField, out var hash) || hash.ValueKind != JsonValueKind.String)
+                    return false;
+                var bytes = File.ReadAllBytes(Checked(snapshot, name));
+                if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(hash.GetString(), StringComparison.OrdinalIgnoreCase))
+                    return false;
+                using var payload = JsonDocument.Parse(bytes);
+                return payload.RootElement.ValueKind == JsonValueKind.Object &&
+                       (!inventory || payload.RootElement.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException ||
+                                  IsSealDecodingError(e))
+        {
+            return false;
+        }
+    }
+
     string MissingCaptureMessage()
     {
         var missing = SnapshotFiles.Where(name => !File.Exists(Checked(snapshot, name))).ToArray();
@@ -677,10 +759,16 @@ public sealed class HellForgeAccount
         await BindBeforeCaptureAsync(ct);
     }
 
+    static void RequireCaptureIdle()
+    {
+        if (CaptureBlock() is { } block) throw new InvalidOperationException(block);
+    }
+
     // Called with the exclusive account lease, before the only matching seal can be replaced.
-    internal async Task BindBeforeCaptureAsync(CancellationToken ct)
+    async Task BindBeforeCaptureAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        RequireCaptureIdle();
         if (ReadReceipt() is not { Account: null } receipt) return;
         var capture = await InspectAsync(ct);
         if (capture == null || capture.Key != receipt.Capture)
@@ -696,11 +784,18 @@ public sealed class HellForgeAccount
     internal async Task PrepareForCaptureAsync(CancellationToken ct)
     {
         using var operation = Lease();
+        await PrepareUnderLeaseAsync(ct);
+    }
+
+    internal async Task PrepareUnderLeaseAsync(CancellationToken ct)
+    {
         await BindBeforeCaptureAsync(ct);
         DisableAutoApplyCore();
     }
     void BindLegacy(Receipt receipt, VerifiedCapture capture)
     {
+        // The independent seal preview may have overlapped a native capture.
+        RequireCaptureIdle();
         var backup = Checked(profile, ReceiptName + ".v1.bak", 64 * 1024);
         if (!File.Exists(backup)) File.Copy(Checked(profile, ReceiptName, 64 * 1024), backup);
         // Extend the receipt without changing its import-policy tag, so the retained1.8.7 fallback still reads it.

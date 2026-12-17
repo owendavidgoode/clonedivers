@@ -29,10 +29,11 @@ internal sealed class HellForgeSetupForm : Form
     HellForgeAccountState? accountState;
     string? captureBlock;
     bool captureBlockUnreadable;
+    SetupSyncAction displayedSyncAction;
     HellForgePack.Plan? pendingPackPlan;
     string? step4Notice;
     WizardStep step = WizardStep.Preflight;
-    bool busy, polling, managerOpened, gameReady, packReady, disposed, canPause, step4Checked;
+    bool busy, polling, managerOpened, gameReady, packReady, disposed, canPause, step4Checked, retryImport;
     TaskCompletionSource? pollCompletion;
     Process? manager;
     internal string? InstallationRoot { get; private set; }
@@ -201,7 +202,7 @@ internal sealed class HellForgeSetupForm : Form
             var selected = existing ? HellForgeCommands.ValidateRoot(picker.SelectedPath) : HellForgeSetup.ValidateTarget(Path.Combine(picker.SelectedPath, "HellForge"));
             folder.Text = selected;
             InstallationRoot = existing ? selected : null;
-            status = null; accountState = null; gameReady = packReady = managerOpened = step4Checked = false;
+        status = null; accountState = null; gameReady = packReady = managerOpened = step4Checked = retryImport = false;
             pendingPackPlan = null;
             step = WizardStep.Preflight;
             if (InstallationRoot != null) Connected?.Invoke(InstallationRoot);
@@ -263,6 +264,7 @@ internal sealed class HellForgeSetupForm : Form
         bool onStep1 = step == WizardStep.Preflight;
         bool onStep2 = step == WizardStep.ForgeAndGame;
         bool onStep3 = step == WizardStep.AccountSync;
+        displayedSyncAction = SetupSyncAction.Check;
         bool onStep4 = step == WizardStep.PackAndReady;
 
         intro.Visible = onStep1;
@@ -318,6 +320,7 @@ internal sealed class HellForgeSetupForm : Form
             if (captureBlock != null && !captureBlockUnreadable)
             {
                 bool cleanup = AccountSyncTracker.CleanupPending(captureBlock);
+                if (cleanup) displayedSyncAction = HellForgeAccountSync.CleanupAction(direct);
                 next.Text = !cleanup ? "CHECK SYNC STATUS" : direct ? "CLEAN UP SYNC" : "OPEN HELLFORGE TO CLEAN UP";
                 detail.Text = cleanup && direct ? "Approve administrator access to restore networking." : cleanup
                     ? "An interrupted sync left a hosts redirect behind. Click OPEN HELLFORGE TO CLEAN UP, then in HellForge choose Profile > Account sync > Clean up."
@@ -328,13 +331,16 @@ internal sealed class HellForgeSetupForm : Form
                 next.Text = "CHECK SYNC STATUS";
                 detail.Text = "Clonedivers could not read the hosts file to check capture cleanup. Review folder permissions or close interfering security tools, then click Check.";
             }
-            else if (accountState is { Captured: true, Imported: false })
+            else if (retryImport || accountState is { Captured: true, Imported: false })
             {
-                next.Text = "APPLY ACCOUNT IMPORT";
-                detail.Text = "Sealed HD2 capture found! Click APPLY ACCOUNT IMPORT to import it into Forge.";
+                displayedSyncAction = SetupSyncAction.Import;
+                next.Text = retryImport ? "RETRY IMPORT" : "APPLY ACCOUNT IMPORT";
+                if (!busy && !retryImport)
+                    detail.Text = "Sealed capture found. Close HD2 and HellForge to finish the import automatically.";
             }
             else
             {
+                displayedSyncAction = direct ? SetupSyncAction.Capture : SetupSyncAction.OpenManager;
                 next.Text = direct ? "SYNC HD2 ACCOUNT" : "OPEN HELLFORGE TO SYNC";
                 if (!busy && string.IsNullOrWhiteSpace(detail.Text))
                     detail.Text = "Waiting for your sealed HD2 capture. Account sync is required before first launch.";
@@ -369,6 +375,8 @@ internal sealed class HellForgeSetupForm : Form
     internal async Task ContinueAsync()
     {
         if (preview || busy) return;
+        // Preserve the button the player clicked, even if a pending poll changes the capture.
+        var syncAction = displayedSyncAction;
         if (pollCompletion is { } pendingPoll)
         {
             busy = true;
@@ -421,7 +429,8 @@ internal sealed class HellForgeSetupForm : Form
 
         if (step == WizardStep.AccountSync)
         {
-            await RunStep3ActionAsync();
+            if (syncAction == SetupSyncAction.Check) await PollAsync();
+            else await RunStep3ActionAsync(syncAction);
             return;
         }
 
@@ -477,8 +486,7 @@ internal sealed class HellForgeSetupForm : Form
             }
             if (ManagerRunning(InstallationRoot!))
                 throw new InvalidOperationException("Close the HellForge window before downloading here, or finish with Official setup.");
-            await HellForgeSetup.PrepareGameAsync(InstallationRoot!, updates, workCts.Token, client: CreateClient(InstallationRoot!));
-            status = await CreateClient(InstallationRoot!).StatusAsync(workCts.Token);
+            status = await HellForgeSetup.PrepareGameAsync(InstallationRoot!, updates, workCts.Token, client: CreateClient(InstallationRoot!));
             gameReady = status.GameCopyReady && status.RunnerReady && !status.Running && status.CompatibilityProblem == null;
             if (gameReady)
             {
@@ -518,43 +526,62 @@ internal sealed class HellForgeSetupForm : Form
     async Task AdvanceStep3Or4Async()
     {
         if (InstallationRoot == null || IsDisposed) return;
-        await RefreshAccountAndCaptureAsync(lifetime.Token);
-        if (accountState?.Imported == true && captureBlock == null)
-        {
-            step = WizardStep.PackAndReady;
-            UpdateView();
-            await RunStep4PackAsync(allowDownload: false);
-            return;
-        }
+        busy = true;
         UpdateView();
+        try
+        {
+            await RefreshAccountAndCaptureAsync(lifetime.Token);
+            if (IsDisposed || captureBlock != null || !gameReady || Game.IsRunning()) return;
+            if (CanAutoImport)
+                await ImportDetectedCaptureAsync(lifetime.Token);
+            else if (accountState?.Imported == true)
+            {
+                step = WizardStep.PackAndReady;
+                busy = false;
+                await RunStep4PackAsync(allowDownload: false);
+            }
+        }
+        catch (Exception e) { if (!IsDisposed) detail.Text = e.Message; }
+        finally
+        {
+            busy = false;
+            if (!IsDisposed) UpdateView();
+        }
     }
 
     async Task RefreshAccountAndCaptureAsync(CancellationToken ct)
     {
+        string? block;
         try
         {
-            captureBlock = HellForgeForm.CaptureBlockCheck();
-            captureBlockUnreadable = false;
+            block = HellForgeForm.CaptureBlockCheck();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             captureBlock = e.ToString();
             captureBlockUnreadable = true;
+            return;
         }
-        if (captureBlock != null || InstallationRoot == null) return;
-        try
+        if (block == null && InstallationRoot != null)
         {
-            accountState = await CreateAccount(InstallationRoot).ReadAsync(ct);
+            try { ApplyAccountReview(await CreateAccount(InstallationRoot).ReadAsync(ct)); }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                accountState = new(false, false, e.Message);
+                if (retryImport && await HellForgeAccount.UnusableCaptureAfterFailureAsync(InstallationRoot) is { } unusable)
+                    ApplyAccountReview(unusable);
+            }
         }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            accountState = new(false, false, e.Message);
-        }
+        captureBlock = block;
+        captureBlockUnreadable = false;
     }
 
-    async Task RunStep3ActionAsync()
+    bool CanAutoImport => !retryImport && accountState is { Captured: true, Imported: false } && !HellForgeWarbonds.ManagerWindowOpen();
+
+    async Task RunStep3ActionAsync(SetupSyncAction action)
     {
         if (InstallationRoot == null) return;
+        if (action == SetupSyncAction.Import) retryImport = true;
         busy = true;
         UpdateView();
         try
@@ -563,8 +590,11 @@ internal sealed class HellForgeSetupForm : Form
             if (captureBlock != null)
             {
                 if (!captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock) &&
-                    await HellForgeAccountSync.CleanupOrOpenManagerAsync(InstallationRoot, lifetime.Token))
-                    await RefreshAccountAndCaptureAsync(lifetime.Token);
+                    await HellForgeAccountSync.CleanupOrOpenManagerAsync(InstallationRoot, action, lifetime.Token))
+                {
+                    busy = false;
+                    await AdvanceStep3Or4Async();
+                }
                 return;
             }
             if (accountState?.Imported == true)
@@ -574,13 +604,23 @@ internal sealed class HellForgeSetupForm : Form
                 await RunStep4PackAsync(allowDownload: false);
                 return;
             }
+            if (action is SetupSyncAction.ManagerCleanup or SetupSyncAction.ElevatedCleanup)
+            {
+                if (gameReady && !Game.IsRunning() && CanAutoImport) await ImportDetectedCaptureAsync(lifetime.Token);
+                return;
+            }
             if (accountState is { Captured: true, Imported: false })
             {
                 await ImportDetectedCaptureAsync(lifetime.Token);
                 return;
             }
-            await CreateAccount(InstallationRoot).PrepareForCaptureAsync(lifetime.Token);
-            if (HellForgeAccountSync.Available(InstallationRoot))
+            if (action is not (SetupSyncAction.Capture or SetupSyncAction.OpenManager))
+            {
+                progress.Visible = false;
+                if (retryImport) detail.Text = "Could not verify your capture. Retry import. " + accountState?.Message;
+                return;
+            }
+            if (action == SetupSyncAction.Capture && HellForgeAccountSync.Available(InstallationRoot))
             {
                 await HellForgeAccountSync.RunTrackedAsync(InstallationRoot, new Progress<HellForgeAccountSync.Update>(update =>
                 {
@@ -589,6 +629,7 @@ internal sealed class HellForgeSetupForm : Form
                 await ImportDetectedCaptureAsync(lifetime.Token);
                 return;
             }
+            await CreateAccount(InstallationRoot).PrepareForCaptureAsync(lifetime.Token);
             HellForgeForm.OpenManager(InstallationRoot);
             detail.Text = "HellForge opened. Choose Profile > Account sync > Sync Inventory (default), pass HD2's title screen, then close HD2 and HellForge.";
         }
@@ -600,16 +641,37 @@ internal sealed class HellForgeSetupForm : Form
         }
     }
 
+    void ApplyAccountReview(HellForgeAccountState state)
+    {
+        accountState = state;
+        if (!retryImport || state.Captured) return;
+        retryImport = false;
+        progress.Visible = false;
+        detail.Text = "No verified capture is available to import. Start a new sync to continue.";
+    }
+
     async Task ImportDetectedCaptureAsync(CancellationToken ct)
     {
+        retryImport = true;
         var client = CreateClient(InstallationRoot!);
         detail.Text = "Sealed HD2 capture detected! Importing your account into Forge…";
         progress.Visible = true;
         progress.Style = ProgressBarStyle.Marquee;
-        await HellForgeForm.ImportAccountAction(client, ct);
-        accountState = await CreateAccount(InstallationRoot!).ReadAsync(ct);
-        if (accountState.Imported)
+        try
         {
+            var outcome = await HellForgeForm.ImportAccountAction(client, ct);
+            ApplyAccountReview((await client.ReviewAfterImportAsync(CreateAccount(client.Root), HellForgeForm.ReviewUser, ct, outcome)).State);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            progress.Visible = false;
+            if (await HellForgeAccount.UnusableCaptureAfterFailureAsync(client.Root) is not { } unusable) throw;
+            ApplyAccountReview(unusable);
+            return;
+        }
+        if (accountState?.Imported == true)
+        {
+            retryImport = false;
             step = WizardStep.PackAndReady;
             detail.Text = "";
             progress.Visible = false;
@@ -910,7 +972,7 @@ internal sealed class HellForgeSetupForm : Form
                         step = WizardStep.PackAndReady;
                         detail.Text = "";
                     }
-                    else if (accountState is { Captured: true, Imported: false })
+                    else if (!busy && CanAutoImport)
                     {
                         polling = false;
                         completed.TrySetResult();

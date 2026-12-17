@@ -25,12 +25,15 @@ static class ForgeClarityTests
         public bool Running;
         public string? LastRun;
         public int StatusReads;
+        public int ProfileReads, ProfileSelections;
         public int ModReads;
         public Action? DuringModRead;
         public List<HellForgeMod> Mods { get; } = BuildReadyMods(root);
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
+            if (args[0] == "profiles") ProfileReads++;
+            if (args[0] == "settings" && args.Contains("--profile")) ProfileSelections++;
             if (args[0] == "status")
             {
                 StatusReads++;
@@ -215,10 +218,17 @@ static class ForgeClarityTests
             Task.Run(() => WarbondProcessTests(area, check)).GetAwaiter().GetResult();
             States(area, check);
             Task.Run(() => ClassicResyncAfterRestore(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => WindowsImportBudget(area, check)).GetAwaiter().GetResult();
             Task.Run(() => AsyncFlowTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => ReviewHandoffTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => SetupHandoffTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => SetupButtonIntentTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => HomeImportIntentTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => MissingSealClearsRetry(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => LocalCaptureUsabilityTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => SetupRetryUsabilityTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => DirectSyncTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => ClassicSetupRetryTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => RetryAfterPromotionDoesNotRecapture(area, check)).GetAwaiter().GetResult();
         }
         finally
@@ -319,8 +329,11 @@ static class ForgeClarityTests
             "blocked account capture offers HellForge and explains the close-window fallback");
         string? opened = null; int steamOpens = 0;
         HellForgeForm.OpenManager = path => opened = path; HellForgeForm.OpenSteamClient = () => steamOpens++;
+        Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+        File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
         typeof(Button).GetMethod("OnClick", Members)!.Invoke(primary, [EventArgs.Empty]);
-        check(opened == root, "the capture-block primary action actually opens or activates the selected Forge manager");
+        check(opened == root, "Classic Home opens the selected manager even when the proxy appears after render");
+        File.Delete(HellForgeAccountSync.ProxyPath(root));
         HellForgeForm.OpenManager = _ => throw new InvalidOperationException("Cannot activate fixture window");
         typeof(Button).GetMethod("OnClick", Members)!.Invoke(primary, [EventArgs.Empty]);
         check(detail.Text == "Close the HellForge window, then try account sync again.", "failed manager activation gives an actionable close-window instruction");
@@ -387,6 +400,7 @@ static class ForgeClarityTests
             throw new IOException("reply lost after commit");
         };
         await host.SyncAccountFromSettingsAsync();
+        check(host.GetSetupState().PrimaryActionLabel == "RETRY IMPORT", "lost reply offers import retry");
         await host.TriggerSetupPrimaryActionAsync();
         check(imports == 3 && captures == 2 && host.GetHomeState().AccountImported,
             "retry verifies an already committed import without replaying it");
@@ -398,9 +412,444 @@ static class ForgeClarityTests
             throw new IOException("unknown commit");
         };
         await host.SyncAccountFromSettingsAsync();
+        check(host.GetSetupState().PrimaryActionLabel == "RETRY IMPORT", "unknown commit offers verification before retry");
         await host.TriggerSetupPrimaryActionAsync();
         check(imports == 4 && captures == 3 && host.GetSetupState().Detail.Contains("interrupted"),
             "uncertain commit requires recovery without replaying import or capture");
+    }
+
+    internal static async Task SyncProgressTests(string area, Action<bool, string> check, Func<ForgeShellWindow, ForgeShellWindow> keep)
+    {
+        var root = CreateForgeRoot(Path.Combine(area, "sync-progress"));
+        Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+        File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture");
+        var commands = new FakeCommands(root);
+        var original = (HellForgeForm.CreateCommands, HellForgeForm.ImportAccountAction, HellForgeForm.CaptureBlockCheck);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            HellForgeForm.CreateCommands = _ => commands;
+            HellForgeForm.CaptureBlockCheck = () => null;
+            HellForgeForm.ImportAccountAction = async (_, ct) =>
+            {
+                started.TrySetResult();
+                await finish.Task.WaitAsync(ct);
+                throw new IOException("fixture import paused");
+            };
+            await using var host = new WindowsForgeHost(new HellForgePreferences { InstallRoot = root, Mode = "regular",
+                DiscordRpcEnabled = false, AutoPerformanceTier = false }) { IsGameProcessRunning = () => false };
+            typeof(WindowsForgeHost).GetField("refreshing", Members)!.SetValue(host, true);
+            var shell = keep(new ForgeShellWindow(new PreviewForgeHost("customize")));
+            bool Visible(string text)
+            {
+                var state = host.GetSetupState();
+                typeof(ForgeShellWindow).GetMethod("RefreshSetup", Members)!.Invoke(shell, [state]);
+                var label = (Avalonia.Controls.TextBlock)typeof(ForgeShellWindow).GetField("setupProgressStage", Members)!.GetValue(shell)!;
+                return state.Progress?.SubStep?.Contains(text) == true && label.Text?.Contains(text) == true;
+            }
+            host.CaptureAccountAsync = async (_, report, _) =>
+            {
+                foreach (var running in new[] { true, false })
+                {
+                    var update = HellForgeAccountSync.WaitingUpdate(TimeSpan.FromSeconds(73), running, true, false);
+                    report.Report(update);
+                    await Task.Yield();
+                    LauncherRedesignTests.FlushDispatcher();
+                    check(update.Detail.Contains("1:13") && Visible(update.Detail), "sync progress substep shows " + update.Detail);
+                }
+            };
+            var sync = host.SyncAccountFromSettingsAsync();
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            check(Visible("Warbonds"), "import progress substep replaces the capture timer with the Warbond step");
+            finish.TrySetResult();
+            await sync;
+            check(host.GetSetupState().Progress == null, "failed import retires all progress before retry");
+        }
+        finally
+        {
+            finish.TrySetResult();
+            (HellForgeForm.CreateCommands, HellForgeForm.ImportAccountAction, HellForgeForm.CaptureBlockCheck) = original;
+        }
+    }
+
+    static async Task HomeImportIntentTests(string area, Action<bool, string> check)
+    {
+        HellForgeForm.CaptureBlockCheck = () => null;
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        foreach (var surface in new[] { "Modern Home", "Classic Home", "Classic menu" })
+        {
+            var root = CreateForgeRoot(Path.Combine(area, surface));
+            SeedWarbondFixture(root, createReceipt: false);
+            Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+            File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+            var commands = new FakeCommands(root);
+            var ready = await commands.RunAsync(["status"]);
+            int captures = 0, managers = 0, imports = 0;
+            Task Capture(string path, IProgress<HellForgeAccountSync.Update> progress, CancellationToken ct)
+            {
+                captures++;
+                throw new InvalidOperationException("Unexpected retail capture");
+            }
+            HellForgeForm.CreateCommands = _ => commands;
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) =>
+                Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
+            HellForgeForm.OpenManager = _ => managers++;
+            HellForgeForm.ImportAccountAction = (_, _) => { imports++; throw new IOException("Unexpected import"); };
+            var prefs = new HellForgePreferences { InstallRoot = root, Mode = "regular", AutoPerformanceTier = false, DiscordRpcEnabled = false };
+            await using var host = surface == "Modern Home" ? new WindowsForgeHost(prefs)
+                { IsGameProcessRunning = () => false, CaptureAccountAsync = Capture } : null;
+            using var form = host == null ? new HellForgeForm(prefs) { CaptureAccountAsync = Capture } : null;
+            SynchronizationContext.SetSynchronizationContext(null);
+            object ui = (object?)host ?? form!;
+            Task Refresh() => (Task)ui.GetType().GetMethod("RefreshAsync", Members)!.Invoke(ui, null)!;
+            await Refresh();
+            var launch = form == null ? null : Field<Button>(form, "launch");
+            var menu = form == null ? null : Field<ToolStripMenuItem>(form, "accountSync");
+            check((host?.GetHomeState().PrimaryActionLabel ?? launch!.Text) == "FINISH ACCOUNT SYNC" &&
+                (menu == null || menu.Text == "APPLY HD2 IMPORT"), surface + " renders import only");
+
+            var gate = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            commands.PendingStatus = gate.Task;
+            var poll = Refresh();
+            Task click;
+            if (host != null) click = host.TriggerPrimaryActionAsync();
+            else
+            {
+                var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                launch!.TextChanged += (_, _) => {
+                    if (!Field<bool>(form!, "working") && launch.Text == "SYNC HD2 ACCOUNT") rendered.TrySetResult();
+                };
+                if (surface == "Classic menu") menu!.PerformClick();
+                else typeof(Button).GetMethod("OnClick", Members)!.Invoke(launch, [EventArgs.Empty]);
+                click = rendered.Task;
+            }
+            check(!poll.IsCompleted && !click.IsCompleted, surface + " waits for the outstanding refresh");
+            File.Delete(Path.Combine(root, "account-snapshot", "default", "seal.json"));
+            gate.SetResult(ready);
+            await Task.WhenAll(poll, click).WaitAsync(TimeSpan.FromSeconds(10));
+            check(captures == 0 && managers == 0 && imports == 0 && commands.PlayCalls == 0 &&
+                (host?.GetSetupState().PrimaryActionLabel ?? launch!.Text) == "SYNC HD2 ACCOUNT",
+                surface + " losing the seal during refresh requires a separate capture click");
+        }
+    }
+
+    static async Task MissingSealClearsRetry(string area, Action<bool, string> check)
+    {
+        HellForgeForm.CaptureBlockCheck = () => null;
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        foreach (var whenMissing in new[] { "before click", "before retry", "before poll" })
+        {
+            var root = CreateForgeRoot(Path.Combine(area, "seal-" + whenMissing));
+            SeedWarbondFixture(root, createReceipt: false);
+            var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
+            Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+            File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+            var commands = new FakeCommands(root);
+            int imports = 0, captures = 0, managers = 0;
+            bool busy = false, rejectedMissingSeal = false;
+            HellForgeForm.CreateCommands = _ => commands;
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) => busy
+                ? throw new IOException("Preview temporarily unavailable")
+                : Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
+            HellForgeForm.OpenManager = _ => managers++;
+            HellForgeForm.ImportAccountAction = async (client, ct) =>
+            {
+                imports++;
+                if (whenMissing != "before click") throw new IOException("Profile busy");
+                try { await HellForgeForm.CreateAccount(client.Root).ImportAsync(ct); }
+                catch (InvalidOperationException)
+                {
+                    rejectedMissingSeal = true;
+                    throw;
+                }
+                return new WarbondOutcome(WarbondStatus.Unchanged);
+            };
+            await using var host = new WindowsForgeHost(new HellForgePreferences { InstallRoot = root,
+                Mode = "regular", AutoPerformanceTier = false, DiscordRpcEnabled = false })
+            {
+                IsGameProcessRunning = () => false,
+                CaptureAccountAsync = (_, _, _) => { captures++; throw new IOException("Unexpected capture"); }
+            };
+            Task Poll() => (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", Members)!.Invoke(host, null)!;
+            await (Task)typeof(WindowsForgeHost).GetMethod("RefreshAsync", Members)!.Invoke(host, null)!;
+            check(host.GetHomeState().PrimaryActionLabel == "FINISH ACCOUNT SYNC", "Home renders verified import " + whenMissing);
+            if (whenMissing == "before click") File.Delete(seal);
+            await host.TriggerPrimaryActionAsync();
+            if (whenMissing == "before click")
+                check(rejectedMissingSeal, "the import itself detects the missing seal between Home polls");
+            else
+            {
+                busy = true;
+                await Poll();
+                check(host.GetSetupState().PrimaryActionLabel == "RETRY IMPORT", "a failed preview retains the import retry " + whenMissing);
+                busy = false;
+                File.Delete(seal);
+                if (whenMissing == "before poll") await Poll();
+                else await host.TriggerSetupPrimaryActionAsync();
+            }
+            check(host.GetSetupState() is { Step: 3, PrimaryActionLabel: "SYNC HD2 ACCOUNT", PrimaryActionEnabled: true } &&
+                typeof(WindowsForgeHost).GetField("retryImport", Members)!.GetValue(host) is false &&
+                imports == 1 && captures == 0 && managers == 0 && commands.PlayCalls == 0,
+                "missing seal " + whenMissing + " clears retry and requires explicit sync without recapture");
+        }
+    }
+
+    static void WriteUnpairedSurrogate(string seal, string field)
+    {
+        var fields = JsonNode.Parse(File.ReadAllText(seal))!;
+        fields[field] = "invalid-escape";
+        // Write the literal JSON escape after serialization so it isn't sanitized.
+        File.WriteAllText(seal, fields.ToJsonString().Replace("invalid-escape", @"\uD800"));
+    }
+
+    static async Task LocalCaptureUsabilityTests(string area, Action<bool, string> check)
+    {
+        var root = CreateForgeRoot(Path.Combine(area, "local-capture-check"));
+        var snapshot = Path.Combine(root, "account-snapshot", "default");
+        var seal = Path.Combine(snapshot, "seal.json");
+        SeedWarbondFixture(root, false);
+        async Task Check(bool unusable, string reason) =>
+            check((await HellForgeAccount.UnusableCaptureAfterFailureAsync(root) != null) == unusable,
+                "local retry check " + reason);
+        await Check(false, "keeps an intact capture");
+        using (File.Open(seal, FileMode.Open, FileAccess.Read, FileShare.None))
+            await Check(true, "rejects an unreadable seal");
+        File.WriteAllText(seal, "");
+        using (new HellForgeAccount(root).Lease())
+            await Check(false, "defers to the active account operation");
+        await Check(true, "rejects an empty seal");
+        foreach (var field in new[] { "steamAccount", "capturedUtc", "inventorySha256", "progressionSha256" })
+        {
+            SeedWarbondFixture(root, false);
+            var fields = JsonNode.Parse(File.ReadAllText(seal))!.AsObject();
+            fields.Remove(field);
+            File.WriteAllText(seal, fields.ToJsonString());
+            await Check(true, "rejects a seal without " + field);
+            SeedWarbondFixture(root, false);
+            WriteUnpairedSurrogate(seal, field);
+            await Check(true, "rejects an unpaired surrogate in " + field);
+        }
+        SeedWarbondFixture(root, false);
+        WriteUnpairedSurrogate(seal, "steamAccount");
+        var account = new HellForgeAccount(root, (_, _) =>
+            Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
+        bool rejected = false;
+        try { await account.ReadAsync(); }
+        catch (InvalidDataException) { rejected = true; }
+        check(rejected, "an unpaired surrogate in the Steam identity is reported as corrupt account data");
+        foreach (var (name, text, hashField) in new[]
+        {
+            ("snapshot.json", """{"progression":false}""", ""),
+            ("real-inventory.json", """{"items":[]}""", ""),
+            ("progression.json", """{"experience":999}""", ""),
+            ("real-inventory.json", """{"items":{}}""", "inventorySha256"),
+            ("progression.json", "[]", "progressionSha256"),
+            ("progression.json", "{", "progressionSha256")
+        })
+        {
+            SeedWarbondFixture(root, false);
+            var path = Path.Combine(snapshot, name);
+            File.WriteAllText(path, text);
+            if (hashField != "")
+            {
+                var fields = JsonNode.Parse(File.ReadAllText(seal))!;
+                fields[hashField] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+                File.WriteAllText(seal, fields.ToJsonString());
+            }
+            await Check(true, "rejects invalid " + name + " with " + text);
+        }
+    }
+
+    static async Task SetupRetryUsabilityTests(string area, Action<bool, string> check)
+    {
+        HellForgeForm.CaptureBlockCheck = () => null;
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        foreach (var classic in new[] { false, true })
+        foreach (var poll in new[] { false, true })
+        foreach (var damage in new[] { "truncated JSON", "unpaired surrogate" })
+        {
+            var label = (classic ? "Classic" : "Modern") + (poll ? " poll " : " retry click ") + damage;
+            var root = CreateForgeRoot(Path.Combine(area, label));
+            SeedWarbondFixture(root, createReceipt: false);
+            Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+            File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+            var commands = new FakeCommands(root);
+            int imports = 0, captures = 0, managers = 0, previews = 0;
+            bool timeout = false;
+            HellForgeForm.CreateCommands = _ => commands;
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) =>
+            {
+                previews++;
+                if (timeout) throw new TimeoutException("Fixture preview timed out");
+                return Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}""");
+            });
+            HellForgeForm.ImportAccountAction = (_, _) => { imports++; throw new IOException("Profile busy"); };
+            HellForgeForm.OpenManager = _ => managers++;
+            var prefs = new HellForgePreferences { InstallRoot = root, Mode = "regular", AutoPerformanceTier = false, DiscordRpcEnabled = false };
+            await using var host = classic ? null : new WindowsForgeHost(prefs)
+            {
+                IsGameProcessRunning = () => false,
+                CaptureAccountAsync = (_, _, _) => { captures++; throw new IOException("Unexpected capture"); }
+            };
+            using var wizard = classic ? new HellForgeSetupForm(root, preferences: prefs) : null;
+            SynchronizationContext.SetSynchronizationContext(null);
+            string Button() => host?.GetSetupState().PrimaryActionLabel ??
+                ((Control)typeof(HellForgeSetupForm).GetField("next", Members)!.GetValue(wizard)!).Text;
+            Task Review() => wizard != null ? (poll ? wizard.PollAsync() : wizard.ContinueAsync()) :
+                poll ? (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", Members)!.Invoke(host, null)! :
+                host!.TriggerSetupPrimaryActionAsync();
+            if (wizard != null) await wizard.PollAsync();
+            else
+            {
+                await (Task)typeof(WindowsForgeHost).GetMethod("RefreshAsync", Members)!.Invoke(host, null)!;
+                _ = host!.GetHomeState();
+                await host.TriggerPrimaryActionAsync();
+            }
+            check(Button() == "RETRY IMPORT" && imports == 1, label + " starts with a retryable import");
+            int before = previews;
+            timeout = true;
+            await Review();
+            check(Button() == "RETRY IMPORT" && previews == before + 1 && imports == 1,
+                label + " preserves retry after a transient preview timeout without another preview");
+            timeout = false;
+            var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
+            if (damage == "truncated JSON") File.WriteAllText(seal, "{");
+            else WriteUnpairedSurrogate(seal, "steamAccount");
+            await Review();
+            check(Button() == "SYNC HD2 ACCOUNT" && imports == 1 && captures == 0 && managers == 0 && commands.PlayCalls == 0,
+                label + " requires an explicit fresh sync for a corrupt seal");
+        }
+    }
+
+    static async Task SetupButtonIntentTests(string area, Action<bool, string> check)
+    {
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        foreach (var unreadable in new[] { false, true })
+        {
+            var root = CreateForgeRoot(Path.Combine(area, unreadable ? "check-click" : "cleanup-click"));
+            Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+            File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+            var commands = new FakeCommands(root);
+            var ready = await commands.RunAsync(["status"]);
+            HellForgeForm.CreateCommands = _ => commands;
+            bool cleared = false;
+            HellForgeForm.CaptureBlockCheck = () => cleared ? null : unreadable
+                ? throw new IOException("hosts unreadable") : "Account sync cleanup is pending.";
+            var label = unreadable ? "CHECK SYNC STATUS" : "CLEAN UP SYNC";
+            int captures = 0, cleanups = 0, managers = 0;
+            HellForgeForm.OpenManager = _ => managers++;
+            await using var host = new WindowsForgeHost(new HellForgePreferences { InstallRoot = root, Mode = "regular",
+                AutoPerformanceTier = false, DiscordRpcEnabled = false }) { IsGameProcessRunning = () => false };
+            typeof(WindowsForgeHost).GetField("refreshing", Members)!.SetValue(host, true);
+            typeof(WindowsForgeHost).GetField("lastStatus", Members)!.SetValue(host, await new HellForgeClient(root, commands).StatusAsync());
+            host.CaptureAccountAsync = (_, _, _) => { captures++; throw new IOException("fixture stops before elevation"); };
+            host.CleanupAccountAsync = (_, _) => { cleanups++; return Task.CompletedTask; };
+            await host.EnterSetupAsync();
+            var rendered = host.GetSetupState();
+            check(rendered.PrimaryActionEnabled && rendered.PrimaryActionLabel == label, "Step 3 renders " + label);
+            cleared = true;
+            var gate = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            commands.PendingStatus = gate.Task;
+            var poll = (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", Members)!.Invoke(host, null)!;
+            check(!poll.IsCompleted, label + " remains displayed while status is outstanding");
+            var click = host.TriggerSetupPrimaryActionAsync();
+            gate.SetResult(ready);
+            await Task.WhenAll(click, poll);
+            check(captures == 0 && cleanups == 0 && managers == 0 && commands.PlayCalls == 0 &&
+                host.GetSetupState().PrimaryActionLabel == "SYNC HD2 ACCOUNT",
+                label + " cannot start capture when the block clears during a poll");
+            await host.TriggerSetupPrimaryActionAsync();
+            check(captures == 1, "only a separate click on the newly rendered Sync starts capture after " + label);
+            host.ExitSetup();
+
+            // Classic Setup can also be between reading hosts and finishing import-preview.
+            File.Delete(HellForgeAccountSync.ProxyPath(root));
+            SeedWarbondFixture(root, createReceipt: false);
+            var preview = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) => preview.Task);
+            cleared = false;
+            using var wizard = new HellForgeSetupForm(root, preferences: new HellForgePreferences { InstallRoot = root });
+            SynchronizationContext.SetSynchronizationContext(null);
+            var next = (Control)typeof(HellForgeSetupForm).GetField("next", Members)!.GetValue(wizard)!;
+            await wizard.PollAsync();
+            var classicLabel = unreadable ? label : "OPEN HELLFORGE TO CLEAN UP";
+            if (!unreadable)
+            {
+                check(next.Text == classicLabel, "Classic Setup renders manager cleanup without a proxy");
+                File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+                await wizard.ContinueAsync();
+                check(managers == 1 && next.Text == "CLEAN UP SYNC",
+                    "Classic Setup opens the manager when the proxy appears and reserves elevation for the next click");
+                managers = 0;
+                File.Delete(HellForgeAccountSync.ProxyPath(root));
+                await wizard.PollAsync();
+            }
+            cleared = true;
+            poll = wizard.PollAsync();
+            check(!poll.IsCompleted && next.Text == classicLabel, "Classic Setup keeps " + classicLabel + " during preview");
+            click = wizard.ContinueAsync();
+            preview.SetException(new InvalidDataException("capture no longer valid"));
+            await Task.WhenAll(click, poll);
+            check(managers == 0 && next.Text == "OPEN HELLFORGE TO SYNC",
+                "Classic " + classicLabel + " never starts a new sync after an unsuccessful review");
+        }
+    }
+
+    static async Task ClassicSetupRetryTests(string area, Action<bool, string> check)
+    {
+        HellForgeForm.CaptureBlockCheck = () => null;
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        foreach (var problem in new[] { "missing", "corrupt", "missing during import", "missing before poll" })
+        {
+            var root = CreateForgeRoot(Path.Combine(area, "classic-retry-" + problem));
+            SeedWarbondFixture(root, createReceipt: false);
+            var commands = new FakeCommands(root);
+            int imports = 0, managers = 0;
+            HellForgeForm.CreateCommands = _ => commands;
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) =>
+                Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
+            var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
+            HellForgeForm.ImportAccountAction = (_, _) =>
+            {
+                imports++;
+                if (problem == "missing during import") File.Delete(seal);
+                throw new IOException("Fixture profile busy");
+            };
+            HellForgeForm.OpenManager = _ => managers++;
+            using var wizard = new HellForgeSetupForm(root, preferences: new HellForgePreferences { InstallRoot = root });
+            SynchronizationContext.SetSynchronizationContext(null);
+            var next = (Control)typeof(HellForgeSetupForm).GetField("next", Members)!.GetValue(wizard)!;
+            var detail = (Label)typeof(HellForgeSetupForm).GetField("detail", Members)!.GetValue(wizard)!;
+            async Task CheckStatusAsync(int expectedImports, string expectedLabel)
+            {
+                HellForgeForm.CaptureBlockCheck = () => throw new IOException("hosts unreadable");
+                await wizard.PollAsync();
+                check(next.Text == "CHECK SYNC STATUS", "Classic Setup shows Check for unreadable hosts before " + expectedLabel);
+                HellForgeForm.CaptureBlockCheck = () => null;
+                await wizard.ContinueAsync();
+                check(imports == expectedImports && managers == 0 && next.Text == expectedLabel,
+                    "Classic Check respects " + (expectedImports == 0 ? "an open manager" : "a failed import awaiting retry"));
+            }
+            HellForgeWarbonds.AnyProcessNamed = name => name == "HellForge.Launcher";
+            await CheckStatusAsync(0, "APPLY ACCOUNT IMPORT");
+            HellForgeWarbonds.AnyProcessNamed = _ => false;
+            await wizard.PollAsync();
+            if (problem == "missing during import")
+            {
+                check(imports == 1 && managers == 0 && next.Text == "OPEN HELLFORGE TO SYNC",
+                    "Classic Setup retires the retry immediately when the seal disappears during import");
+                continue;
+            }
+            check(imports == 1 && next.Text == "RETRY IMPORT", "Classic Setup offers import retry before " + problem + " capture");
+            await CheckStatusAsync(1, "RETRY IMPORT");
+            if (problem == "corrupt") File.WriteAllText(seal, "{");
+            else File.Delete(seal);
+            if (problem == "missing before poll") await wizard.PollAsync();
+            else await wizard.ContinueAsync();
+            check(imports == 1 && managers == 0 && next.Text == "OPEN HELLFORGE TO SYNC" &&
+                detail.Text.Contains("No verified capture"), "Classic import retry stops on a " + problem + " seal without starting capture");
+        }
     }
 
     static async Task DirectSyncTests(string area, Action<bool, string> check)
@@ -487,9 +936,35 @@ static class ForgeClarityTests
         await host.TriggerSetupPrimaryActionAsync();
         check(host.GetSetupState() is { PrimaryActionLabel: "OPEN HELLFORGE TO CLEAN UP", Detail: AccountSyncTracker.ManagerCleanup }
             && calls.SequenceEqual(["retry", "manager", "manager"]), "missing proxy cleanup routes to the manager");
-        HellForgeForm.CaptureBlockCheck = () => null;
-        Put("captureBlock", null);
+        calls.Clear();
+        host.CleanupAccountAsync = (_, _) => { calls.Add("elevated"); return Task.CompletedTask; };
+        File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+        await host.TriggerSetupPrimaryActionAsync();
+        check(calls.SequenceEqual(["manager"]), "Step 3 manager cleanup never elevates when the proxy appears after render");
         host.ExitSetup();
+        File.Delete(HellForgeAccountSync.ProxyPath(root));
+        calls.Clear();
+        check(host.GetHomeState().PrimaryActionLabel == "OPEN HELLFORGE TO CLEAN UP", "Home renders manager cleanup");
+        File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+        check(host.GetHomeState().PrimaryActionLabel == "OPEN HELLFORGE TO CLEAN UP", "Home click validation preserves manager cleanup");
+        await host.TriggerPrimaryActionAsync();
+        check(calls.SequenceEqual(["manager"]), "Home manager cleanup never elevates when the proxy appears after render");
+        Put("captureBlock", null);
+
+        var receiptPath = Path.Combine(root, "profiles", "default", HellForgeAccount.ReceiptName);
+        File.Delete(receiptPath);
+        calls.Clear(); visibility.Clear();
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        HellForgeForm.CaptureBlockCheck = () => "Account sync cleanup is pending.";
+        host.CleanupAccountAsync = (_, _) =>
+        {
+            calls.Add("cleanup");
+            HellForgeForm.CaptureBlockCheck = () => null;
+            return Task.CompletedTask;
+        };
+        await host.SyncAccountFromSettingsAsync();
+        check(calls.SequenceEqual(["cleanup", "import"]) && visibility.SequenceEqual([true, false]),
+            "verified cleanup imports a waiting sealed account without another click or a new capture");
 
         var saved = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
         Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", Path.Combine(area, "quick-setup-prefs.json"));
@@ -534,12 +1009,73 @@ static class ForgeClarityTests
                 Put("lastAccount", skip ? null : new HellForgeAccountState(true, false, "verified"));
                 prefs.PlayWithoutAccountSync = false;
                 if (skip) await host.SkipSetupAccountSyncAsync();
-                else await host.TriggerSetupPrimaryActionAsync();
+                else
+                {
+                    check(host.GetSetupState().PrimaryActionLabel == "APPLY ACCOUNT IMPORT", "Step 3 offers the saved import");
+                    await host.TriggerSetupPrimaryActionAsync();
+                }
                 var result = host.GetSetupState();
                 check(visibility.SequenceEqual([false]) && result.PackReady && prefs.AppliedSelection == prefs.SelectionKey &&
                     prefs.PlayWithoutAccountSync == skip, (skip ? "Skip" : "Verified import") +
                     " applies the loadout and exits without extra setup clicks: " + result.Detail);
             }
+
+            calls.Clear(); visibility.Clear();
+            Put("lastAccount", null);
+            Put("lastStatus", status);
+            HellForgeForm.CaptureBlockCheck = () => "Account sync cleanup is pending.";
+            await host.EnterSetupAsync();
+            check(host.GetSetupState() is { Step: 3, PrimaryActionLabel: "CLEAN UP SYNC" } && calls.Count == 0,
+                "full Setup waits for explicit cleanup consent");
+            await host.TriggerSetupPrimaryActionAsync();
+            check(calls.SequenceEqual(["cleanup"]) && visibility.SequenceEqual([true, false]) &&
+                host.GetSetupState() is { Step: 4, PackReady: true } && commands.PlayCalls == 0,
+                "cleanup of an already imported account finishes Step 4 without a poll, recapture or reimport");
+
+            // A saved capture needs neither a new proxy nor an Import click.
+            File.Delete(receiptPath);
+            calls.Clear(); visibility.Clear();
+            Put("lastAccount", null);
+            Put("lastStatus", status);
+            HellForgeWarbonds.AnyProcessNamed = name => name == "HellForge.Launcher";
+            await host.EnterSetupAsync();
+            check(calls.Count == 0 && host.GetSetupState().Step == 3, "Setup waits for the manager before automatic import");
+            HellForgeWarbonds.AnyProcessNamed = _ => false;
+            await (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", Members)!.Invoke(host, null)!;
+            check(visibility.SequenceEqual([true, false]) && calls.SequenceEqual(["import"]) && host.GetSetupState().PackReady,
+                "Setup auto-imports the sealed capture on manager close and finishes without capture or a click: " + host.GetSetupState().Detail);
+
+            File.Delete(receiptPath);
+            calls.Clear(); visibility.Clear();
+            Put("lastAccount", null);
+            Put("inSetup", true);
+            Put("setupStep", 2);
+            Put("setupGameReady", true);
+            Put("setupPackReady", false);
+            await host.TriggerSetupPrimaryActionAsync();
+            check(calls.SequenceEqual(["import"]) && visibility.SequenceEqual([false]) && host.GetSetupState().PackReady,
+                "ready Step 2 completes the sealed import and Step 4 without a Step 3 click");
+
+            File.Delete(receiptPath);
+            Directory.Delete(Path.Combine(root, "account-snapshot", "default"), true);
+            calls.Clear(); visibility.Clear();
+            Put("lastAccount", new HellForgeAccountState(false, false, "Not synced"));
+            Put("lastStatus", status with { Multiplayer = false });
+            Put("lastMods", await client.ModsAsync());
+            Put("refreshing", false);
+            HellForgeForm.SteamReadyCheck = () => true;
+            host.CaptureAccountAsync = (_, _, _) => { calls.Add("capture"); return Task.CompletedTask; };
+            check(host.GetHomeState().PrimaryActionLabel.Contains("SYNC"), "Home discloses sync before applying the loadout");
+            commands.PendingStatus = Task.FromCanceled<JsonElement>(new CancellationToken(true));
+            await host.TriggerPrimaryActionAsync();
+            check(calls.Count == 0 && visibility.Count == 0, "cancelled loadout preparation never opens sync or requests elevation");
+            commands.PendingStatus = null;
+            Put("lastError", null);
+            Put("lastMods", await client.ModsAsync());
+            Put("lastStatus", status with { Multiplayer = false });
+            await host.TriggerPrimaryActionAsync();
+            check(calls.SequenceEqual(["capture", "import"]) && visibility.SequenceEqual([true, false]) && commands.PlayCalls == 0,
+                "Home applies the mode and syncs in a single click without launching: " + host.GetHomeState().ToastNotice);
         }
         finally { Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", saved); }
     }
@@ -897,6 +1433,36 @@ static class ForgeClarityTests
             "classic resync imports the replacement post-restore capture exactly once");
     }
 
+    static async Task WindowsImportBudget(string area, Action<bool, string> check)
+    {
+        var root = CreateForgeRoot(Path.Combine(area, "sync-budget"));
+        SeedWarbondFixture(root, createReceipt: false);
+        var commands = new FakeCommands(root);
+        var backend = new List<string>();
+        var account = new HellForgeAccount(root, (args, _) =>
+        {
+            backend.Add(args[1]);
+            return Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}""");
+        });
+        var client = new HellForgeClient(root, commands) { CreateAccount = _ => account };
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
+        foreach (var expected in new[] { WarbondStatus.Opened, WarbondStatus.Unchanged })
+        {
+            bool writes = expected == WarbondStatus.Opened;
+            if (!writes) File.WriteAllText(seal, File.ReadAllText(seal).Replace("11-01", "11-02"));
+            commands.StatusReads = commands.ProfileReads = commands.ProfileSelections = 0;
+            backend.Clear();
+            var outcome = await client.ImportAccountAsync(default, HellForgeForm.ReviewUser);
+            var review = await client.ReviewAfterImportAsync(account, HellForgeForm.ReviewUser, default, outcome);
+            check(outcome.Status == expected && review.State.Imported && review.Fingerprint != null &&
+                commands.StatusReads == (writes ? 4 : 3) && commands.ProfileReads == 1 && commands.ProfileSelections == 1 &&
+                backend.SequenceEqual(writes ? ["import-preview", "import", "import-preview", "import-preview"]
+                    : new[] { "import-preview", "import", "import-preview" }),
+                $"Windows sync budget after promotion ({outcome.Status}): {commands.StatusReads + commands.ProfileReads + commands.ProfileSelections} CLI, {backend.Count} backend");
+        }
+    }
+
     static async Task AsyncFlowTests(string area, Action<bool, string> check)
     {
         SynchronizationContext.SetSynchronizationContext(null);
@@ -929,7 +1495,7 @@ static class ForgeClarityTests
         message.Parent!.Controls.Remove(message);
         using var detached = message;
 
-        // 1. #13: Sync prompt appears BEFORE OpenManager when capture is absent/not yet imported
+        // Manager fallback keeps the instructions inline instead of blocking on a modal.
         var snapshotMeta = Path.Combine(root, "account-snapshot", "default", "snapshot.json");
         var savedSnapshotMeta = File.ReadAllText(snapshotMeta);
         File.WriteAllText(snapshotMeta, """{"progression":false}""");
@@ -939,8 +1505,8 @@ static class ForgeClarityTests
         HellForgeForm.ShowPrompt = (_, _, _, _, _) => { syncOrder.Add("prompt"); return DialogResult.OK; };
         HellForgeForm.OpenManager = _ => syncOrder.Add("open-manager");
         await Invoke(form, "SyncAccountAsync");
-        check(syncOrder.SequenceEqual(new[] { "prompt", "open-manager" }),
-            "sync instructions prompt precedes OpenManager so the modal dialog never covers the restored HellForge window");
+        check(syncOrder.SequenceEqual(new[] { "open-manager" }) && Field<bool>(form, "syncRequested"),
+            "sync opens the manager immediately and waits for a verified capture without an extra OK click");
         File.WriteAllText(snapshotMeta, savedSnapshotMeta);
         Set(form, "syncRequested", false);
         await Invoke(form, "RefreshAsync");
@@ -948,7 +1514,10 @@ static class ForgeClarityTests
 
         // 2. #6: Import while HellForge.Launcher is open defers Warbonds, reports it, blocks Launch, and retries on Refresh when window closes
         HellForgeWarbonds.AnyProcessNamed = name => name == "HellForge.Launcher";
+        int selections = cmds.ProfileSelections, profiles = cmds.ProfileReads, statuses = cmds.StatusReads;
         await Invoke(form, "SyncAccountAsync");
+        check(cmds.ProfileSelections == selections + 1 && cmds.ProfileReads == profiles + 1 && cmds.StatusReads == statuses + 3,
+            $"classic sealed sync budget: {cmds.StatusReads - statuses} status calls including refresh, one profiles read and one selection");
         check(state.Text == "Ready to launch" && Field<bool>(form, "warbondsPending") && !message.Visible &&
             detail.Text == "Account imported. Close the HellForge window to unlock your owned Warbonds.",
             "deferred Warbonds during import preserve headline-changing message telling player to close HellForge");

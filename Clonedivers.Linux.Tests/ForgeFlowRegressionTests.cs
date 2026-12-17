@@ -69,9 +69,38 @@ internal static class ForgeFlowRegressionTests
             await player.DisposeAsync();
 
             await ImportedAccountExplicitResync(check);
+            await HomeImportDuringPoll(check);
             await VerifyRunHandoff(check);
         }
         finally { Game.IsRunningCheck = wasRunning; }
+    }
+
+    static async Task HomeImportDuringPoll(Action<bool, string> check)
+    {
+        var prefs = new LinuxForgePreferences { DiscordRpcEnabled = false };
+        var connection = new Connection { Account = new(true, false, "Verified capture") };
+        var player = new LinuxForgePlayer(connection, prefs);
+        await player.RefreshAsync();
+        await using var host = new LinuxForgeHost(["--forge"], prefs);
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(LinuxForgeHost).GetField("player", fields)!.SetValue(host, player);
+        var operations = (ForgeOperations)typeof(LinuxForgeHost).GetField("operations", fields)!.GetValue(host)!;
+        check(host.GetHomeState().PrimaryActionLabel == "FINISH ACCOUNT SYNC", "Linux Home offers import only");
+        connection.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var poll = operations.RefreshAsync(() => player.RefreshAsync(allowImport: false), () => { });
+        var click = host.TriggerPrimaryActionAsync();
+        check(!poll.IsCompleted && !click.IsCompleted, "Linux import click waits for background status");
+        connection.Account = new(false, false, "Missing capture");
+        connection.StatusGate.SetResult();
+        await Task.WhenAll(poll, click);
+        check(connection.Imports == 0 && connection.Managers == 0 && connection.Selections == 0 &&
+            !player.RequestedAccountSync && host.GetHomeState().PrimaryActionLabel == "SYNC ACCOUNT",
+            "Linux Home requires a new click to open sync after losing the seal");
+        connection.Account = new(true, false, "Verified capture");
+        await player.RefreshAsync();
+        _ = host.GetHomeState();
+        await host.TriggerPrimaryActionAsync();
+        check(connection.Imports == 1 && connection.Managers == 0, "Linux Home still imports a verified capture once");
     }
 
     static async Task ImportedAccountExplicitResync(Action<bool, string> check)
@@ -96,8 +125,11 @@ internal static class ForgeFlowRegressionTests
         connection.Account = new(true, false, "Fresh verified capture");
         await player.RefreshAsync(allowImport: false);
         check(player.NeedsAccountImport && connection.Imports == 0, "background review only schedules the fresh import");
-        _ = host.GetHomeState();
-        await host.TriggerPrimaryActionAsync();
+        var reads = connection.StatusReads;
+        var foreground = (Task)typeof(LinuxForgeHost).GetMethod("RefreshPlayerAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(host, [false])!;
+        await foreground;
+        check(connection.StatusReads == reads + 1 && connection.Imports == 1,
+            "Linux poll sync budget: foreground escalation imports once and requests only post-import status");
         check(host.GetHomeState().ToastNotice == "Opened 1 owned Warbonds.", "the import outcome replaces stale sync instructions on the Linux home screen");
         await player.RefreshAsync();
         check(connection.Imports == 1 && !player.RequestedAccountSync && player.CanLaunch, "explicit resync imports exactly once and restores Launch");
@@ -111,6 +143,13 @@ internal static class ForgeFlowRegressionTests
         check(host.GetHomeState().ToastNotice?.StartsWith("Stopped waiting for sync") == true,
             "a late poll with the old receipt preserves the Stop waiting notice");
         check(!player.RequestedAccountSync && player.CanLaunch && connection.Imports == 1, "stop waiting leaves the previous import intact");
+        await host.SyncAccountFromSettingsAsync();
+        connection.Account = new(true, false, "Another verified capture");
+        await player.RefreshAsync(allowImport: false);
+        _ = host.GetHomeState();
+        await host.TriggerPrimaryActionAsync();
+        check(player.CanLaunch && connection.Imports == 2 && !player.RequestedAccountSync,
+            "manual Linux sync completion also imports exactly once");
     }
 
     static async Task VerifyRunHandoff(Action<bool, string> check)
@@ -164,7 +203,7 @@ internal static class ForgeFlowRegressionTests
         internal bool Running, FailCleanup, ReplaceAfterStop;
         internal int Stops;
         internal Guid? ActiveRunId;
-        internal int Imports, Managers, Selections;
+        internal int Imports, Managers, Selections, StatusReads;
         internal string? LastFailure, LastNotice;
         internal TaskCompletionSource? StatusGate;
         public async Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
@@ -173,6 +212,7 @@ internal static class ForgeFlowRegressionTests
             switch (args[0])
             {
                 case "player-status":
+                    StatusReads++;
                     if (StatusGate != null) await StatusGate.Task;
                     result = new {
                         status = new HellForgeStatus("/fixture", "0.5.0-beta", "25480438", true, true, Running, true, true, "observed", LastFailure, LastNotice),

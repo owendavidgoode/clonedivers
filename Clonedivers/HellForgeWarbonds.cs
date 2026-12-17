@@ -9,6 +9,7 @@ internal enum WarbondStatus { Opened, Unchanged, Deferred, Failed }
 
 internal sealed record WarbondOutcome(WarbondStatus Status, int Count = 0, string? Error = null)
 {
+    internal (string Owner, HellForgeAccount.VerifiedCapture Capture)? UnchangedReview { get; init; }
     internal string Message => Status switch
     {
         WarbondStatus.Opened => $"Opened {Count} owned Warbonds.",
@@ -175,7 +176,9 @@ public sealed class HellForgeWarbonds
         return FileSafety.Child(appDir, "progression-data.json");
     }
 
-    public async Task<int> OpenAsync(CancellationToken ct = default)
+    public Task<int> OpenAsync(CancellationToken ct = default) => OpenAsync(ct, null);
+
+    internal async Task<int> OpenAsync(CancellationToken ct, Action<HellForgeAccount.VerifiedCapture>? unchanged)
     {
         await RequireIdleAsync(ct);
         using var operation = account.Lease(); // excludes this launcher's imports, reviews and launches
@@ -196,14 +199,18 @@ public sealed class HellForgeWarbonds
             throw new InvalidDataException("The account snapshot is incomplete or corrupt. Sync your HD2 account again.");
         // The official verifier checks the machine seal and signed-in Steam account, and validates the saved profile.
         var key = HellForgeAccount.CaptureKeyFromHashes(inventoryHash, progressionHash, SHA256.HashData(captured["seal.json"]));
-        var requireImportedCapture = await account.VerifyWarbondOwnerAsync(key, ct);
+        var (requireImportedCapture, verified) = await account.VerifyWarbondOwnerAsync(key, ct);
         var dataPath = ResolveCatalogueDataPath(FileSafety.Child(root, "app"));
         var dataBytes = Read(dataPath);
         using var data = JsonDocument.Parse(dataBytes);
         using var inventory = JsonDocument.Parse(captured["real-inventory.json"]);
         var updated = JsonNode.Parse(original) as JsonObject ?? throw new InvalidDataException("Invalid Forge profile.");
         var added = AddOwned(updated, inventory.RootElement, data.RootElement);
-        if (added == 0) return 0;
+        if (added == 0)
+        {
+            unchanged?.Invoke(verified);
+            return 0;
+        }
         await RequireIdleAsync(ct);
         void RequireSameSource()
         {

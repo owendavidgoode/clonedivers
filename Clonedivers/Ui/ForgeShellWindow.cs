@@ -2030,6 +2030,8 @@ public sealed class ForgeShellWindow : Window
         setupStage4Panel.Children.Add(setupStep4ConsentBox);
 
         var progTop = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
+        AutomationProperties.SetAutomationId(setupProgressStage, "SetupProgressStage");
+        setupProgressStage.TextWrapping = TextWrapping.Wrap;
         progTop.Children.Add(setupProgressStage);
         Grid.SetColumn(setupProgressMetrics, 1);
         progTop.Children.Add(setupProgressMetrics);
@@ -3119,6 +3121,8 @@ public sealed class ForgeShellWindow : Window
         stepper.IsVisible = !st.SyncOnly;
         setupHeadline.Text = st.Headline;
         setupDetail.Text = st.Detail;
+        // Live sync instructions stay in the fixed progress card, even when the checklist scrolls.
+        setupDetail.IsVisible = st.Step != 3 || !st.IsBusy || st.Progress?.SubStep != st.Detail;
 
         for (int i = 0; i < 4; i++)
         {

@@ -25,6 +25,7 @@ internal sealed class ForgeWindow : Window
     readonly ForgeSyncHandoff syncHandoff = new();
     bool checkingLauncherUpdate, updateDeferred, updateFailed;
     ForgeAction primaryAction, retryAction = ForgeAction.Setup;
+    bool displayedImportOnly;
     readonly string? renderOutput;
     internal string PreviewName => previewState + "-" + preferences.Mode;
     LauncherUpdateStatus? launcherUpdate;
@@ -150,7 +151,10 @@ internal sealed class ForgeWindow : Window
             var output = LinuxSupport.SaveReport(null, new Settings(), forge: new LinuxSupport.ForgeReport(preferences.InstallRoot, preferences.Mode, player?.State, operations.FailureDetail ?? failureDetail ?? lastError ?? player?.Error));
             reportPath = output; moreOptions.IsExpanded = sessionDetails.IsExpanded = true; return Task.CompletedTask;
         });
-        Import.Click += (_, _) => Begin(FinishAccountAsync);
+        Import.Click += (_, _) => {
+            var importOnly = displayedImportOnly;
+            Begin(() => FinishAccountAsync(importOnly));
+        };
         Prepare.Click += (_, _) => Begin(PrepareAsync);
         Launch.Click += (_, _) => {
             var action = primaryAction;
@@ -164,6 +168,7 @@ internal sealed class ForgeWindow : Window
                 case ForgeAction.Launch: await player!.LaunchAsync(lifetime.Token); break;
                 case ForgeAction.Manager: await player!.OpenManagerAsync(lifetime.Token); break;
                 case ForgeAction.Prepare: await PrepareAsync(); break;
+                case ForgeAction.Import: await FinishAccountAsync(importOnly: true); break;
                 case ForgeAction.Sync: await FinishAccountAsync(); break;
                 case ForgeAction.Refresh: if (player == null) await ConnectAsync(); else await RefreshPlayerAsync(); break;
                 case ForgeAction.Update:
@@ -291,15 +296,22 @@ internal sealed class ForgeWindow : Window
     async Task RefreshPlayerAsync(bool background)
     {
         if (player == null) return;
-        await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
+        if (!background && player.NeedsAccountImport) await ImportCaptureAsync(player);
+        else await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
         if (!background && ForgeWindowFlow.ShouldPrepareAfterSetup(requestedSetup, player))
         { requestedSetup = false; await PrepareAsync(); }
     }
-    async Task FinishAccountAsync()
+    Task ImportCaptureAsync(LinuxForgePlayer current)
+    {
+        state.Text = "Importing HD2 account";
+        detail.Text = "Merging the sealed capture and checking owned Warbonds…";
+        return current.ImportAsync(lifetime.Token);
+    }
+    async Task FinishAccountAsync(bool importOnly = false)
     {
         if (player == null) return;
-        if (player.State?.Account is { Captured: true, Imported: false }) await player.ImportAsync(lifetime.Token);
-        else if (player.State?.Account?.Imported != true)
+        if (player.State?.Account is { Captured: true, Imported: false }) await ImportCaptureAsync(player);
+        else if (!importOnly && player.State?.Account?.Imported != true)
         {
             await player.BeginAccountSyncAsync(lifetime.Token);
             message.Text = ForgePresentation.SyncInstructions;
@@ -372,7 +384,8 @@ internal sealed class ForgeWindow : Window
         Prepare.Content = "Set up selected mode";
         if (player?.State?.Status.RecoveryProblem is { } recovery) Prepare.Content = recovery.StartsWith("Gameplay", StringComparison.Ordinal) ? "Recover gameplay preset" : "Recover previous appearance";
         Import.IsEnabled = !busy && !active && !lost && player?.State?.Status is { GameCopyReady: true, RunnerReady: true, RecoveryProblem: null, CompatibilityProblem: null } && !preview;
-        Import.Content = player?.State?.Account is { Captured: true, Imported: false } ? "Finish account sync" : "Sync HD2 account";
+        displayedImportOnly = player?.State?.Account is { Captured: true, Imported: false };
+        Import.Content = displayedImportOnly ? "Finish account sync" : "Sync HD2 account";
         var version = !updateDeferred ? launcherUpdate?.Available?.Version : null;
         if (preview && previewState is "update-available" or "update-failed") version = "1.0.0";
         var viewState = player?.State;

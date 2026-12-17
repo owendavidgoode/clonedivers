@@ -6,6 +6,8 @@ namespace Clonedivers.ForgeBridge;
 /// <summary>A persistent Windows-side CLI proxy so Linux never re-enters another namespace for status/stop.</summary>
 internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToken, Task<JsonElement>> execute)
 {
+    readonly PlayerCommands? player;
+    internal BridgeSession(PlayerCommands player) : this(player.RunAsync) => this.player = player;
     internal const int MaxRequest = 16 * 1024;
     internal const string Build = HellForgePack.SupportedBuild;
     string? ownedRun;
@@ -36,6 +38,7 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
                     var args = request.RootElement.GetProperty("args").EnumerateArray().Select(a => a.GetString()
                         ?? throw new InvalidDataException("Command arguments must be strings.")).ToArray();
                     Validate(args);
+                    JsonElement? accountStatus = null;
                     if (args[0] is not ("status" or "mods" or "profiles" or "settings" or "logs" or "account-status" or "player-status" or "gameplay-status") || args.Length > 1)
                     {
                         var status = await execute(["status"], ct);
@@ -58,8 +61,10 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
                             reply = new { id, ok = true, result = await StopOwnedAsync(ownedRun, ct) }; await WriteAsync(output, reply, ct); continue;
                         }
                         else if (running) throw new InvalidOperationException("Finish the running session before changing or launching Forge.");
+                        if (args[0] is "select-account" or "account-import") accountStatus = status;
                     }
-                    var result = await execute(args, ct);
+                    var result = player != null && accountStatus.HasValue
+                        ? await player.RunAsync(args, ct, accountStatus) : await execute(args, ct);
                     if (args[0] == "play")
                     {
                         if (result.GetProperty("event").GetString() != "started" || result.GetProperty("run").GetString() is not { Length: > 0 } run)

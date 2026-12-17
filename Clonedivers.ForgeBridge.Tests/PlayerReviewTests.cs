@@ -247,6 +247,17 @@ internal static class PlayerReviewTests
             var shimResp = await playPlayer.RunAsync(["player-status"], CancellationToken.None);
             check(backendCalls == backendBeforeShim && shimResp.GetProperty("detail").GetString()!.Contains("Session starting"),
                 "#28 active sdk-shim-originals suppresses background ownership probes during the session startup window");
+            foreach (var command in new[] { "select-account", "account-import" })
+            {
+                // A previously idle preflight cannot authorize a mutation after the SDK swap.
+                var idle = await official.RunAsync(["status"], default);
+                var calls = official.Calls;
+                bool rejected = false;
+                try { await playPlayer.RunAsync([command], default, idle); }
+                catch (InvalidOperationException error) when (error.Message.Contains("session is starting")) { rejected = true; }
+                check(rejected && official.Calls == calls && backendCalls == backendBeforeShim,
+                    command + " rejects an idle CLI status during SDK shim activation before any account work");
+            }
             Directory.Delete(shimDir, true);
             var afterShim = await playPlayer.RunAsync(["player-status"], CancellationToken.None);
             check(backendCalls == backendBeforeShim && afterShim.GetProperty("account").GetProperty("Imported").GetBoolean(),
@@ -523,6 +534,21 @@ internal static class PlayerReviewTests
         await player.RunAsync(["account-import"], default);
         check((await Status()).Contains("No additional Warbonds") && imports == 2 && previews == prior + 4,
             "unchanged Warbond outcome for a bound account uses three preview calls without another status pass");
+        var production = new PlayerCommands(root, official, backend: Backend)
+            { CaptureBlockCheck = () => null, SteamUserProbe = () => "active:1" };
+        async Task CheckSyncBudget(int expectedImports)
+        {
+            var before = (previews, imports);
+            official.StatusCalls = official.Calls = 0;
+            using var reply = new StringWriter();
+            await new BridgeSession(production).ServeAsync(new StringReader(
+                "{\"id\":1,\"args\":[\"select-account\"]}\n{\"id\":2,\"args\":[\"account-import\"]}\n"), reply);
+            var replies = reply.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            check(replies.Length == 2 && replies.All(line => JsonSerializer.Deserialize<JsonElement>(line).GetProperty("ok").GetBoolean()) &&
+                official.StatusCalls == 5 && official.Calls == 9 && imports == before.imports + expectedImports && previews == before.previews + 2,
+                $"bridge sync budget: {official.Calls} CLI ({official.StatusCalls} status), {previews - before.previews} previews, {imports - before.imports} imports");
+        }
+        await CheckSyncBudget(0);
         busyDuringWarbonds = true;
         await player.RunAsync(["account-import"], default);
         check((await Status()).Contains("Warbonds pending") && imports == 2,
@@ -535,6 +561,9 @@ internal static class PlayerReviewTests
         prior = previews;
         check((await Status()).Contains("Warbond verification failed") && imports == 2 && previews == prior,
             "failed Warbond outcome does not replay import or retry corruption on an unchanged status");
+        File.WriteAllText(catalogue, """{"seasonPassDetails":{"owned":{"id32":10,"premiumTokenMixIds":[202]}}}""");
+        Capture("2026-01-02T12:00:00Z");
+        await CheckSyncBudget(1);
 
         // The retry enters with A's cached review. Switch to B after the bridge
         // owner check, before the real unlock acquires the account lease.

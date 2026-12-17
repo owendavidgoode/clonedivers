@@ -511,9 +511,11 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             ct);
     }
 
-    public async Task<HellForgeStatus> StatusAsync(CancellationToken ct = default)
+    public async Task<HellForgeStatus> StatusAsync(CancellationToken ct = default) =>
+        ParseStatus(await commands.RunAsync(["status"], ct));
+
+    HellForgeStatus ParseStatus(JsonElement json)
     {
-        var json = await commands.RunAsync(["status"], ct);
         var returned = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Text(json, "install")));
         if (!returned.Equals(Root, RecoveryPathComparison)) throw new InvalidDataException("HellForge reported a different installation.");
         var ready = json.GetProperty("ready"); var session = json.GetProperty("session"); var settings = json.GetProperty("settings");
@@ -773,14 +775,15 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         if (status.Build != HellForgePack.SupportedBuild) throw new InvalidDataException(UnsupportedGameBuildMessage);
         if (!status.GameCopyReady || !status.RunnerReady) throw new InvalidDataException("Finish setup in HellForge before playing.");
     }
-    async Task RequireIdleAsync(CancellationToken ct)
+    internal async Task<HellForgeStatus> RequireIdleAsync(CancellationToken ct, JsonElement? preflight = null)
     {
         if (InterruptedGameplayProblem() is { } gameplay) throw new InvalidOperationException(gameplay);
         if (Game.IsRunning()) throw new InvalidOperationException("Keep your game open; finish this step after you close it.");
-        var status = await StatusAsync(ct);
+        var status = preflight is { } raw ? ParseStatus(raw) : await StatusAsync(ct);
         if (status.Running) throw new InvalidOperationException("A HellForge session is already running.");
         if (status.CompatibilityProblem != null) throw new InvalidDataException(status.CompatibilityProblem);
         if (status.Build != HellForgePack.SupportedBuild) throw new InvalidDataException("HellForge and the pack target different game builds.");
+        return status;
     }
 
     internal static string? StartedRun(JsonElement started) => OptionalText(started, "run");
@@ -897,20 +900,29 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         return name;
     }
 
-    public async Task SelectAccountAsync(CancellationToken ct = default, bool reviewCapture = true)
+    public Task SelectAccountAsync(CancellationToken ct = default, bool reviewCapture = true) =>
+        SelectAccountAsync(ct, reviewCapture, null);
+
+    internal async Task SelectAccountAsync(CancellationToken ct, bool reviewCapture, JsonElement? preflight)
     {
-        await RequireIdleAsync(ct);
+        // A bridge request has just obtained pinned status. Recheck after profiles/binding before the settings write.
+        await RequireIdleAsync(ct, preflight);
         RequireNoInterruptedPack();
         if (HellForgeAccount.CaptureBlock() is { } capture) throw new InvalidOperationException(capture);
-        var profiles = await commands.RunAsync(["profiles"], ct);
-        var account = profiles.GetProperty("profiles").EnumerateArray().FirstOrDefault(p => Text(p, "name") == HellForgeAccount.Profile);
-        if (account.ValueKind == JsonValueKind.Undefined || !HellForgeAccount.IsSupportedAccountTemplate(Text(account, "template")))
-            throw new InvalidDataException("The default account profile is missing or uses a test template. Restore it in HellForge before syncing; existing characters will not be reset.");
+        await RequireAccountProfileAsync(ct);
         var helper = CreateAccount(Root);
         if (reviewCapture) await helper.BindLegacyReceiptAsync(ct);
         else await helper.PrepareForCaptureAsync(ct);
         await RequireIdleAsync(ct);
         await commands.RunAsync(["settings", "--profile", HellForgeAccount.Profile], ct);
+    }
+
+    internal async Task RequireAccountProfileAsync(CancellationToken ct)
+    {
+        var profiles = await commands.RunAsync(["profiles"], ct);
+        var account = profiles.GetProperty("profiles").EnumerateArray().FirstOrDefault(p => Text(p, "name") == HellForgeAccount.Profile);
+        if (account.ValueKind == JsonValueKind.Undefined || !HellForgeAccount.IsSupportedAccountTemplate(Text(account, "template")))
+            throw new InvalidDataException("The default account profile is missing or uses a test template. Restore it in HellForge before syncing; existing characters will not be reset.");
     }
 
     public async Task<string> EnsureAccountAsync(CancellationToken ct = default)
@@ -936,22 +948,33 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     internal Task<WarbondOutcome> TryOpenOwnedWarbondsAsync(CancellationToken ct = default) =>
         WarbondOutcome.ReviewAsync(async token => await OpenOwnedWarbondsAsync(token), ct);
 
-    internal async Task<WarbondOutcome> ImportAccountAsync(CancellationToken ct = default)
+    internal async Task<WarbondOutcome> ImportAccountAsync(CancellationToken ct = default, Func<string?>? user = null)
     {
         await ImportProfileAsync(ct);
-        return await TryOpenOwnedWarbondsAsync(ct);
+        return await ReviewImportedWarbondsAsync(user, ct);
     }
 
-    internal async Task ImportProfileAsync(CancellationToken ct)
+    internal async Task<WarbondOutcome> ReviewImportedWarbondsAsync(Func<string?>? user, CancellationToken ct)
     {
-        await SelectAccountAsync(ct);
+        var account = CreateAccount(Root);
+        var owner = account.TryReviewOwner(user?.Invoke());
+        HellForgeAccount.VerifiedCapture? unchanged = null;
+        var outcome = await WarbondOutcome.ReviewAsync(async token =>
+            await new HellForgeWarbonds(Root, commands, account).OpenAsync(token, capture => unchanged = capture), ct);
+        return owner != null && unchanged != null && outcome.Status == WarbondStatus.Unchanged
+            ? outcome with { UnchangedReview = (owner, unchanged) } : outcome;
+    }
+
+    internal async Task ImportProfileAsync(CancellationToken ct, JsonElement? preflight = null)
+    {
+        await SelectAccountAsync(ct, true, preflight);
         await CreateAccount(Root).ImportAsync(ct);
     }
 
     // Cache only a display review bracketed by the same user, sealed bytes and profile stamps.
     // Launch and every profile write still verify independently.
     internal async Task<(HellForgeAccountState State, string? Owner, string? Fingerprint)> ReviewAfterImportAsync(
-        HellForgeAccount account, Func<string?> user, CancellationToken ct)
+        HellForgeAccount account, Func<string?> user, CancellationToken ct, WarbondOutcome? outcome = null)
     {
         var owner = account.TryReviewOwner(user());
         string? TryFingerprint()
@@ -960,7 +983,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
         }
         var before = TryFingerprint();
-        var state = await account.ReadAsync(ct);
+        var state = outcome?.UnchangedReview is { } review && review.Owner == owner
+            ? account.ReviewUnchanged(review.Capture, ct) : null;
+        state ??= await account.ReadAsync(ct);
         if (owner != account.TryReviewOwner(user()))
             throw new InvalidDataException("The active account changed during import review. Refresh to verify it.");
         return (state, owner, state.Imported && before != null && before == TryFingerprint() ? before : null);
