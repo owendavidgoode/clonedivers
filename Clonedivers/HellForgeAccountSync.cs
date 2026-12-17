@@ -261,9 +261,20 @@ public static class HellForgeAccountSync
         }
     }
 
+    internal static int ReleaseUnconfirmedProxyLocksForTests()
+    {
+        int released = 0;
+        while (UnconfirmedProxyLocks.TryTake(out var disposable))
+        {
+            disposable.Dispose();
+            released++;
+        }
+        return released;
+    }
+
     internal static Task? DisposeOrRetainProxy(Process? process, IReadOnlyList<IDisposable> handles,
         string? proxyPath = null, Func<int, bool>? pidProbe = null, Func<bool>? proxyProbe = null,
-        Func<string?>? blockProbe = null, Action<IDisposable>? retainPermanently = null)
+        Func<string?>? blockProbe = null)
     {
         if (process == null)
         {
@@ -279,7 +290,7 @@ public static class HellForgeAccountSync
         if (proxyAlive)
         {
             proxyProbe ??= !string.IsNullOrWhiteSpace(proxyPath) ? () => IsProxyExecutableRunning(proxyPath) : null;
-            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe, blockProbe, proxyProbe, retainPermanently);
+            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe, blockProbe, proxyProbe);
         }
         process.Dispose();
         foreach (var handle in handles) handle.Dispose();
@@ -310,8 +321,7 @@ public static class HellForgeAccountSync
     }
 
     internal static Task RetainUntilProxyExit(Process process, int? pid, IReadOnlyList<IDisposable> handles,
-        Func<int, bool>? pidProbe = null, Func<string?>? blockProbe = null, Func<bool>? proxyProbe = null,
-        Action<IDisposable>? retainPermanently = null) => Task.Run(async () =>
+        Func<int, bool>? pidProbe = null, Func<string?>? blockProbe = null, Func<bool>? proxyProbe = null) => Task.Run(async () =>
     {
         pidProbe ??= IsPidRunning;
         blockProbe ??= HellForgeAccount.CaptureBlock;
@@ -346,9 +356,8 @@ public static class HellForgeAccountSync
             }
             else
             {
-                var sink = retainPermanently ?? UnconfirmedProxyLocks.Add;
-                foreach (var handle in handles) sink(handle);
-                sink(process);
+                foreach (var handle in handles) UnconfirmedProxyLocks.Add(handle);
+                UnconfirmedProxyLocks.Add(process);
             }
         }
     });

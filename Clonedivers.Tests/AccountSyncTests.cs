@@ -272,32 +272,30 @@ internal static class AccountSyncTests
         check(!cleanupLockStream.CanRead,
               "DisposeOrRetainProxy releases capture file locks only after proxy exit is confirmed and block clears");
 
-        var rootedSink = new List<IDisposable>();
         try
         {
-            static Task LaunchUnconfirmedWithoutLocalRef(string probePath, List<IDisposable> sink)
+            static Task LaunchUnconfirmedWithoutLocalRef(string probePath)
             {
                 var stream = File.OpenRead(probePath);
                 return HellForgeAccountSync.DisposeOrRetainProxy(
                     new System.Diagnostics.Process(),
                     [stream],
                     proxyProbe: null,
-                    blockProbe: () => null,
-                    retainPermanently: sink.Add)!;
+                    blockProbe: () => null)!;
             }
-            LaunchUnconfirmedWithoutLocalRef(lockProbePath, rootedSink).GetAwaiter().GetResult();
+            LaunchUnconfirmedWithoutLocalRef(lockProbePath).GetAwaiter().GetResult();
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
             bool writeBlocked = false;
             try { using var _ = File.Open(lockProbePath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite); }
             catch (IOException) { writeBlocked = true; }
-            check(rootedSink.Count == 2 && writeBlocked,
-                  "DisposeOrRetainProxy permanently roots unconfirmed proxy file locks against GC so writes stay denied");
+            check(writeBlocked,
+                  "DisposeOrRetainProxy permanently roots unconfirmed proxy file locks in the production static bag against GC so writes stay denied");
         }
         finally
         {
-            foreach (var d in rootedSink) d.Dispose();
+            HellForgeAccountSync.ReleaseUnconfirmedProxyLocksForTests();
         }
 
         var nullProcStream = File.OpenRead(lockProbePath);
