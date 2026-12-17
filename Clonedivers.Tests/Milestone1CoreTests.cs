@@ -1574,7 +1574,11 @@ internal static class Milestone1CoreTests
         var u0022OuterUrlJson = SquadReportClient.ScrubSensitiveText(
             "{\\u0022url\\u0022:\\u0022https://example.org/cb?filter==\\u0022,\\u0022code\\u0022:401", 600);
         var inchMarkBeforeQuotedToken = SquadReportClient.ScrubSensitiveText(
-            "error display=27\" token=\"CanaryInch1\" and label=\"unclosed token=\"CanaryInch2\" and label=\"unclosed token=\" CanaryInch4\" and label=\"unclosed token=\" CanaryInch5\".", 700);
+            "error display=27\" token=\"CanaryInch1\" and label=\"unclosed token=\"CanaryInch2\" and label=\"unclosed token=\" CanaryInch4\" and label=\"unclosed token=\" CanaryInch5\". and msg=\"token=\" password=\".CanarySib1\" and msg=\"token=\" password=\" CanarySib2\"", 900);
+        var crossLineFoldedQuoteReset = SquadReportClient.ScrubCredentials(
+            "label=\"broken token=\n  abc msg=\"token=\" password=\"CanaryCrossRaw\"\n" +
+            "label=\\\"broken token=\n  abc msg=\\\"token=\\\" password=\\\"CanaryCrossBs\\\"\n" +
+            "label=\\u0022broken token=\n  abc msg=\\u0022token=\\u0022 password=\\u0022CanaryCrossU0022\\u0022");
         var embeddedQuoteCreds = SquadReportClient.ScrubCredentials(
             "password=abc\"CanaryEmb6 token=abc\"def\"CanaryEmb7\nerror display=27\" token=\"CanaryInch3\"");
         var commaUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=abc,code=CanaryCommaSuffix", 500);
@@ -1653,6 +1657,7 @@ internal static class Milestone1CoreTests
               u0022OuterUrlJson.EndsWith(",\\u0022code\\u0022:401", StringComparison.Ordinal) &&
               !inchMarkBeforeQuotedToken.Contains("Canary") &&
               inchMarkBeforeQuotedToken.StartsWith("error display=27\" [redacted-credential]", StringComparison.Ordinal) &&
+              !crossLineFoldedQuoteReset.Contains("Canary") &&
               !embeddedQuoteCreds.Contains("Canary") &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
               !pathAdjUnquoted.Contains("CanaryPathAdj") &&
