@@ -191,6 +191,7 @@ public sealed class HellForgeForm : Form
     string? lastAccountOwner;
     DateTime lastAccountReadUtc;
     string? captureBlock;
+    SetupSyncAction displayedCleanup;
     bool captureBlockUnreadable, warbondsPending;
     bool syncRequested;
     bool working, refreshing, initializing = true, resourcesDisposed, retryStatus, detailsAction;
@@ -359,9 +360,9 @@ public sealed class HellForgeForm : Form
             else if (!SteamReadyCheck()) await LaunchAsync();
             else if (captureBlock != null && !captureBlockUnreadable)
             {
-                if (!AccountSyncTracker.CleanupPending(captureBlock)) await RefreshAsync();
-                else if (!HellForgeAccountSync.Available(preferences.InstallRoot)) OpenHellForge();
-                else await OperationAsync(async () =>
+                if (displayedCleanup == SetupSyncAction.Check || !AccountSyncTracker.CleanupPending(captureBlock)) await RefreshAsync();
+                else if (displayedCleanup == SetupSyncAction.ManagerCleanup || !HellForgeAccountSync.Available(preferences.InstallRoot)) OpenHellForge();
+                else if (displayedCleanup == SetupSyncAction.ElevatedCleanup) await OperationAsync(async () =>
                 {
                     message.Text = "Approve administrator access to restore networking.";
                     await HellForgeAccountSync.CleanupAsync(preferences.InstallRoot, WorkToken);
@@ -672,6 +673,7 @@ public sealed class HellForgeForm : Form
     }
     void UpdateState()
     {
+        displayedCleanup = SetupSyncAction.Check;
         retryStatus = detailsAction = false;
         locateMissing.Visible = !working && installationMissing;
         activity.Visible = working || !string.IsNullOrWhiteSpace(message.Text) || Cancellable;
@@ -827,7 +829,8 @@ public sealed class HellForgeForm : Form
                 state.Text = "Account sync in progress"; detail.Text = captureBlock;
                 launch.Text = "CHECK SYNC STATUS"; launch.Enabled = true; return;
             }
-            if (HellForgeAccountSync.Available(preferences.InstallRoot))
+            displayedCleanup = HellForgeAccountSync.CleanupAction(HellForgeAccountSync.Available(preferences.InstallRoot));
+            if (displayedCleanup == SetupSyncAction.ElevatedCleanup)
             {
                 state.Text = "Restore normal networking"; detail.Text = "Approve administrator access to clean up the interrupted sync.";
                 launch.Text = "CLEAN UP SYNC"; launch.Enabled = true; return;

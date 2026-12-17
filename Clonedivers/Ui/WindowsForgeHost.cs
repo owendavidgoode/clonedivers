@@ -42,12 +42,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     bool syncOnly;
     bool retryImport;
     SetupSyncAction displayedSyncAction;
+    SetupSyncAction? homeCleanupAction;
     Task<HellForgeAccountState?>? setupAccountReview;
     AccountSyncPhase? syncPhase;
     internal Func<string, IProgress<HellForgeAccountSync.Update>, CancellationToken, Task> CaptureAccountAsync { get; set; } =
         HellForgeAccountSync.RunTrackedAsync;
-    internal Func<string, CancellationToken, Task<bool>> CleanupAccountAsync { get; set; } =
-        HellForgeAccountSync.CleanupOrOpenManagerAsync;
+    internal Func<string, CancellationToken, Task> CleanupAccountAsync { get; set; } = HellForgeAccountSync.CleanupAsync;
     bool installationMissing;
     bool working;
     bool refreshing;
@@ -677,6 +677,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             lastModsRead = modsRead;
             lastStatus = status; lastMods = modsRead.Value; lastAccount = account;
             captureBlock = block; captureBlockUnreadable = blockUnreadable;
+            homeCleanupAction = null;
             lastError = null;
             ScheduleSizeEstimate();
         }
@@ -861,7 +862,11 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (captureBlock != null)
         {
             bool cleanup = !captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock);
-            bool manager = cleanup && preferences.InstallRoot is { } root && !HellForgeAccountSync.Available(root);
+            // The shell also reads Home state during click dispatch. Keep the rendered
+            // choice until the next review publishes a new state.
+            if (cleanup) homeCleanupAction ??= HellForgeAccountSync.CleanupAction(
+                preferences.InstallRoot is { } root && HellForgeAccountSync.Available(root));
+            bool manager = cleanup && homeCleanupAction == SetupSyncAction.ManagerCleanup;
             return ("Sync Pending", ForgeHeroTone.Warning, cleanup ? "Restore normal networking" : "Check account sync",
                 captureBlockUnreadable ? "Couldn't read hosts file to verify cleanup. Check Settings → Diagnostics."
                     : manager ? AccountSyncTracker.ManagerCleanup
@@ -1184,14 +1189,17 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             catch (Exception e) { toastNotice = e.Message; Notify(); }
             return;
         }
-        if (captureBlock != null)
+        if (captureBlock != null || homeCleanupAction != null)
         {
             bool cleaned = false;
-            if (captureBlockUnreadable || !AccountSyncTracker.CleanupPending(captureBlock)) await RefreshAsync();
+            if (homeCleanupAction is not { } action || captureBlockUnreadable || !AccountSyncTracker.CleanupPending(captureBlock))
+                await RefreshAsync();
             else await RunWorkAsync(async ct =>
             {
+                var (block, unreadable) = ReadCaptureBlock();
+                if (unreadable || !AccountSyncTracker.CleanupPending(block)) return;
                 SetProgress(new("Restoring networking", "Checking sync cleanup…", IsIndeterminate: true));
-                cleaned = await CleanupAccountAsync(preferences.InstallRoot!, ct);
+                cleaned = await HellForgeAccountSync.CleanupOrOpenManagerAsync(preferences.InstallRoot!, action, ct, CleanupAccountAsync);
                 if (cleaned)
                     toastNotice = "Account sync cleanup verified.";
             });
@@ -1682,6 +1690,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     {
         setupGeneration++;
         displayedSyncAction = SetupSyncAction.Check;
+        homeCleanupAction = null;
         setupPicking = setupPollAgain = setupReviewPending = false;
     }
 
@@ -1917,7 +1926,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
         bool enabled = ctaEnabled && !setupReviewPending && !setupPicking;
         displayedSyncAction = setupStep != 3 || !enabled || captureBlockUnreadable ? SetupSyncAction.Check
-            : syncSnap.NeedsCleanupAction ? SetupSyncAction.Cleanup
+            : syncSnap.NeedsCleanupAction ? HellForgeAccountSync.CleanupAction(directSync)
             : retryImport ? SetupSyncAction.Import
             : syncSnap.Phase switch
             {
@@ -2191,7 +2200,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         WarbondOutcome? warbonds = null;
         if (action == SetupSyncAction.DirectSync && captureBlock != null)
             action = !captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock)
-                ? SetupSyncAction.Cleanup : SetupSyncAction.Check;
+                ? HellForgeAccountSync.CleanupAction(HellForgeAccountSync.Available(root)) : SetupSyncAction.Check;
         setupBusy = true;
         setupDetail = null;
         Notify();
@@ -2213,19 +2222,25 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             lifetime.Token.ThrowIfCancellationRequested();
             (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
             if (action == SetupSyncAction.Check) return false;
-            if (captureBlock != null || action == SetupSyncAction.Cleanup)
+            if (captureBlock != null || action is SetupSyncAction.ManagerCleanup or SetupSyncAction.ElevatedCleanup)
             {
                 if (action == SetupSyncAction.Import || captureBlockUnreadable) return false;
                 if (captureBlock != null)
                 {
                     if (!AccountSyncTracker.CleanupPending(captureBlock)) return false;
-                    if (action is SetupSyncAction.OpenManager or SetupSyncAction.Capture && HellForgeAccountSync.Available(root))
-                        return false;
-                    setupDetail = HellForgeAccountSync.Available(root)
+                    if (action == SetupSyncAction.DirectSync)
+                        action = HellForgeAccountSync.CleanupAction(HellForgeAccountSync.Available(root));
+                    if (action is SetupSyncAction.OpenManager or SetupSyncAction.Capture)
+                    {
+                        if (HellForgeAccountSync.Available(root)) return false;
+                        action = SetupSyncAction.ManagerCleanup;
+                    }
+                    setupDetail = action == SetupSyncAction.ElevatedCleanup && HellForgeAccountSync.Available(root)
                         ? "Approve administrator access to restore networking." : AccountSyncTracker.ManagerCleanup;
                     Notify();
-                    if (!await CleanupAccountAsync(root, lifetime.Token))
+                    if (!await HellForgeAccountSync.CleanupOrOpenManagerAsync(root, action, lifetime.Token, CleanupAccountAsync))
                     {
+                        setupDetail = null;
                         syncRequested = true;
                         return false;
                     }

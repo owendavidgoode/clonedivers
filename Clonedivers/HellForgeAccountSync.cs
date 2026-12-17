@@ -10,7 +10,7 @@ using System.Text.Json;
 namespace Clonedivers;
 
 // A later poll may withdraw an action, but it must never turn a check or import into a new capture.
-internal enum SetupSyncAction { Check, Cleanup, Import, OpenManager, Capture, DirectSync }
+internal enum SetupSyncAction { Check, ManagerCleanup, ElevatedCleanup, Import, OpenManager, Capture, DirectSync }
 
 /// <summary>Windows coordinator for the installed official capture proxy. Never manufactures or verifies a seal itself.</summary>
 public static class HellForgeAccountSync
@@ -43,10 +43,16 @@ public static class HellForgeAccountSync
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { return true; }
     }
 
-    internal static async Task<bool> CleanupOrOpenManagerAsync(string root, CancellationToken ct)
+    internal static SetupSyncAction CleanupAction(bool direct) =>
+        direct ? SetupSyncAction.ElevatedCleanup : SetupSyncAction.ManagerCleanup;
+
+    internal static async Task<bool> CleanupOrOpenManagerAsync(string root, SetupSyncAction action, CancellationToken ct,
+        Func<string, CancellationToken, Task>? cleanup = null)
     {
-        if (!Available(root)) { HellForgeForm.OpenManager(root); return false; }
-        await CleanupAsync(root, ct);
+        // A missing proxy can downgrade an elevated action. Its appearance cannot grant consent.
+        if (action is not (SetupSyncAction.ManagerCleanup or SetupSyncAction.ElevatedCleanup)) return false;
+        if (action == SetupSyncAction.ManagerCleanup || !Available(root)) { HellForgeForm.OpenManager(root); return false; }
+        await (cleanup ?? CleanupAsync)(root, ct);
         return true;
     }
 

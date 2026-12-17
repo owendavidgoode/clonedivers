@@ -325,8 +325,11 @@ static class ForgeClarityTests
             "blocked account capture offers HellForge and explains the close-window fallback");
         string? opened = null; int steamOpens = 0;
         HellForgeForm.OpenManager = path => opened = path; HellForgeForm.OpenSteamClient = () => steamOpens++;
+        Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+        File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
         typeof(Button).GetMethod("OnClick", Members)!.Invoke(primary, [EventArgs.Empty]);
-        check(opened == root, "the capture-block primary action actually opens or activates the selected Forge manager");
+        check(opened == root, "Classic Home opens the selected manager even when the proxy appears after render");
+        File.Delete(HellForgeAccountSync.ProxyPath(root));
         HellForgeForm.OpenManager = _ => throw new InvalidOperationException("Cannot activate fixture window");
         typeof(Button).GetMethod("OnClick", Members)!.Invoke(primary, [EventArgs.Empty]);
         check(detail.Text == "Close the HellForge window, then try account sync again.", "failed manager activation gives an actionable close-window instruction");
@@ -488,7 +491,7 @@ static class ForgeClarityTests
             typeof(WindowsForgeHost).GetField("refreshing", Members)!.SetValue(host, true);
             typeof(WindowsForgeHost).GetField("lastStatus", Members)!.SetValue(host, await new HellForgeClient(root, commands).StatusAsync());
             host.CaptureAccountAsync = (_, _, _) => { captures++; throw new IOException("fixture stops before elevation"); };
-            host.CleanupAccountAsync = (_, _) => { cleanups++; return Task.FromResult(true); };
+            host.CleanupAccountAsync = (_, _) => { cleanups++; return Task.CompletedTask; };
             await host.EnterSetupAsync();
             var rendered = host.GetSetupState();
             check(rendered.PrimaryActionEnabled && rendered.PrimaryActionLabel == label, "Step 3 renders " + label);
@@ -518,6 +521,17 @@ static class ForgeClarityTests
             var next = (Control)typeof(HellForgeSetupForm).GetField("next", Members)!.GetValue(wizard)!;
             await wizard.PollAsync();
             var classicLabel = unreadable ? label : "OPEN HELLFORGE TO CLEAN UP";
+            if (!unreadable)
+            {
+                check(next.Text == classicLabel, "Classic Setup renders manager cleanup without a proxy");
+                File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+                await wizard.ContinueAsync();
+                check(managers == 1 && next.Text == "CLEAN UP SYNC",
+                    "Classic Setup opens the manager when the proxy appears and reserves elevation for the next click");
+                managers = 0;
+                File.Delete(HellForgeAccountSync.ProxyPath(root));
+                await wizard.PollAsync();
+            }
             cleared = true;
             poll = wizard.PollAsync();
             check(!poll.IsCompleted && next.Text == classicLabel, "Classic Setup keeps " + classicLabel + " during preview");
@@ -548,8 +562,22 @@ static class ForgeClarityTests
             SynchronizationContext.SetSynchronizationContext(null);
             var next = (Control)typeof(HellForgeSetupForm).GetField("next", Members)!.GetValue(wizard)!;
             var detail = (Label)typeof(HellForgeSetupForm).GetField("detail", Members)!.GetValue(wizard)!;
+            async Task CheckStatusAsync(int expectedImports, string expectedLabel)
+            {
+                HellForgeForm.CaptureBlockCheck = () => throw new IOException("hosts unreadable");
+                await wizard.PollAsync();
+                check(next.Text == "CHECK SYNC STATUS", "Classic Setup shows Check for unreadable hosts before " + expectedLabel);
+                HellForgeForm.CaptureBlockCheck = () => null;
+                await wizard.ContinueAsync();
+                check(imports == expectedImports && managers == 0 && next.Text == expectedLabel,
+                    "Classic Check respects " + (expectedImports == 0 ? "an open manager" : "a failed import awaiting retry"));
+            }
+            HellForgeWarbonds.AnyProcessNamed = name => name == "HellForge.Launcher";
+            await CheckStatusAsync(0, "APPLY ACCOUNT IMPORT");
+            HellForgeWarbonds.AnyProcessNamed = _ => false;
             await wizard.PollAsync();
             check(imports == 1 && next.Text == "RETRY IMPORT", "Classic Setup offers import retry before " + problem + " capture");
+            await CheckStatusAsync(1, "RETRY IMPORT");
             var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
             if (problem == "missing") File.Delete(seal);
             else File.WriteAllText(seal, "{");
@@ -643,9 +671,20 @@ static class ForgeClarityTests
         await host.TriggerSetupPrimaryActionAsync();
         check(host.GetSetupState() is { PrimaryActionLabel: "OPEN HELLFORGE TO CLEAN UP", Detail: AccountSyncTracker.ManagerCleanup }
             && calls.SequenceEqual(["retry", "manager", "manager"]), "missing proxy cleanup routes to the manager");
-        HellForgeForm.CaptureBlockCheck = () => null;
-        Put("captureBlock", null);
+        calls.Clear();
+        host.CleanupAccountAsync = (_, _) => { calls.Add("elevated"); return Task.CompletedTask; };
+        File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+        await host.TriggerSetupPrimaryActionAsync();
+        check(calls.SequenceEqual(["manager"]), "Step 3 manager cleanup never elevates when the proxy appears after render");
         host.ExitSetup();
+        File.Delete(HellForgeAccountSync.ProxyPath(root));
+        calls.Clear();
+        check(host.GetHomeState().PrimaryActionLabel == "OPEN HELLFORGE TO CLEAN UP", "Home renders manager cleanup");
+        File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+        check(host.GetHomeState().PrimaryActionLabel == "OPEN HELLFORGE TO CLEAN UP", "Home click validation preserves manager cleanup");
+        await host.TriggerPrimaryActionAsync();
+        check(calls.SequenceEqual(["manager"]), "Home manager cleanup never elevates when the proxy appears after render");
+        Put("captureBlock", null);
 
         var receiptPath = Path.Combine(root, "profiles", "default", HellForgeAccount.ReceiptName);
         File.Delete(receiptPath);
@@ -656,7 +695,7 @@ static class ForgeClarityTests
         {
             calls.Add("cleanup");
             HellForgeForm.CaptureBlockCheck = () => null;
-            return Task.FromResult(true);
+            return Task.CompletedTask;
         };
         await host.SyncAccountFromSettingsAsync();
         check(calls.SequenceEqual(["cleanup", "import"]) && visibility.SequenceEqual([true, false]),
@@ -716,7 +755,6 @@ static class ForgeClarityTests
                     " applies the loadout and exits without extra setup clicks: " + result.Detail);
             }
 
-            File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
             calls.Clear(); visibility.Clear();
             Put("lastAccount", null);
             Put("lastStatus", status);

@@ -320,7 +320,7 @@ internal sealed class HellForgeSetupForm : Form
             if (captureBlock != null && !captureBlockUnreadable)
             {
                 bool cleanup = AccountSyncTracker.CleanupPending(captureBlock);
-                if (cleanup) displayedSyncAction = SetupSyncAction.Cleanup;
+                if (cleanup) displayedSyncAction = HellForgeAccountSync.CleanupAction(direct);
                 next.Text = !cleanup ? "CHECK SYNC STATUS" : direct ? "CLEAN UP SYNC" : "OPEN HELLFORGE TO CLEAN UP";
                 detail.Text = cleanup && direct ? "Approve administrator access to restore networking." : cleanup
                     ? "An interrupted sync left a hosts redirect behind. Click OPEN HELLFORGE TO CLEAN UP, then in HellForge choose Profile > Account sync > Clean up."
@@ -429,7 +429,8 @@ internal sealed class HellForgeSetupForm : Form
 
         if (step == WizardStep.AccountSync)
         {
-            await RunStep3ActionAsync(syncAction);
+            if (syncAction == SetupSyncAction.Check) await PollAsync();
+            else await RunStep3ActionAsync(syncAction);
             return;
         }
 
@@ -531,7 +532,7 @@ internal sealed class HellForgeSetupForm : Form
         {
             await RefreshAccountAndCaptureAsync(lifetime.Token);
             if (IsDisposed || captureBlock != null || !gameReady || Game.IsRunning()) return;
-            if (!retryImport && accountState is { Captured: true, Imported: false } && !HellForgeWarbonds.ManagerWindowOpen())
+            if (CanAutoImport)
                 await ImportDetectedCaptureAsync(lifetime.Token);
             else if (accountState?.Imported == true)
             {
@@ -573,6 +574,8 @@ internal sealed class HellForgeSetupForm : Form
         captureBlockUnreadable = false;
     }
 
+    bool CanAutoImport => !retryImport && accountState is { Captured: true, Imported: false } && !HellForgeWarbonds.ManagerWindowOpen();
+
     async Task RunStep3ActionAsync(SetupSyncAction action)
     {
         if (InstallationRoot == null) return;
@@ -583,8 +586,8 @@ internal sealed class HellForgeSetupForm : Form
             await RefreshAccountAndCaptureAsync(lifetime.Token);
             if (captureBlock != null)
             {
-                if (action == SetupSyncAction.Cleanup && !captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock) &&
-                    await HellForgeAccountSync.CleanupOrOpenManagerAsync(InstallationRoot, lifetime.Token))
+                if (!captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock) &&
+                    await HellForgeAccountSync.CleanupOrOpenManagerAsync(InstallationRoot, action, lifetime.Token))
                 {
                     busy = false;
                     await AdvanceStep3Or4Async();
@@ -596,6 +599,11 @@ internal sealed class HellForgeSetupForm : Form
                 step = WizardStep.PackAndReady;
                 busy = false;
                 await RunStep4PackAsync(allowDownload: false);
+                return;
+            }
+            if (action is SetupSyncAction.ManagerCleanup or SetupSyncAction.ElevatedCleanup)
+            {
+                if (gameReady && !Game.IsRunning() && CanAutoImport) await ImportDetectedCaptureAsync(lifetime.Token);
                 return;
             }
             if (accountState is { Captured: true, Imported: false })
@@ -943,7 +951,7 @@ internal sealed class HellForgeSetupForm : Form
                         step = WizardStep.PackAndReady;
                         detail.Text = "";
                     }
-                    else if (!busy && !retryImport && accountState is { Captured: true, Imported: false } && !HellForgeWarbonds.ManagerWindowOpen())
+                    else if (!busy && CanAutoImport)
                     {
                         polling = false;
                         completed.TrySetResult();
