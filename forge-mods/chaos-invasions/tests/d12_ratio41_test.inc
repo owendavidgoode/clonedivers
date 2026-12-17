@@ -22,6 +22,9 @@ static void TestLivingBotChoices(void)
         {{18, 5, 6},{18, 5, 6},{0,15,14},CHAOS_BOTS}, /* low population */
         {{59,22,19},{59,22,19},{0,10,11},CHAOS_BOTS}  /* below the ceiling */
     };
+    /* Forced ULTRAKILL uses the larger foreign floor even without a target. */
+    static const int forced[]={CHAOS_SQUIDS,CHAOS_SQUIDS,CHAOS_BUGS,CHAOS_BUGS,
+                               CHAOS_SQUIDS,CHAOS_SQUIDS,CHAOS_BUGS};
     unsigned excess=0,wrong=0,controls=0,choices=0;
     for (unsigned i=0;i<sizeof cases/sizeof *cases;++i) for(int mode=0;mode<2;++mode)
     for(int tech=11;tech<=12;++tech) for(int c=0;c<=5;++c) {
@@ -42,7 +45,7 @@ static void TestLivingBotChoices(void)
         }
         unsigned before=CdAliasOutstanding(&g_owned_alias);
         int chosen=ChoosePhysicalTheaterPopulationFaction((uintptr_t)g_arena_game,CHAOS_BOTS,tech,24);
-        int expected=c==0 ? cases[i].expected : CHAOS_BOTS;
+        int expected=c==0 ? cases[i].expected : c==4 ? forced[i] : CHAOS_BOTS;
         if (chosen!=expected) {
             if (c || i>4) ++controls;
             else if (chosen==CHAOS_BOTS) ++excess;

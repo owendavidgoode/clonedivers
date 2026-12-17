@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.chaos-invasions",
   "name": "Chaos Invasions",
-  "version": "0.5.95",
-  "description": "Chaos Invasions 0.5.95 for build 25480438 and SDK 20. Solo and co-op ground reinforcements use dropships, warp ships, active breaches and live outposts. Faction-aware Star Wars HUD air-support inbound banners, same-mission DestroyEntity retirements release despawned owned-alias slots with full generation/descriptor verification while preserving prior-mission reservations, promoted Bug virtual marches project onto playable terrain, and transport receipts retire across respawn grace.",
+  "version": "0.5.96",
+  "description": "Chaos Invasions 0.5.96 for build 25480438 and SDK 20. Solo and co-op ground reinforcements use dropships, warp ships, active breaches and live outposts. Faction-aware Star Wars HUD air-support inbound banners, same-mission DestroyEntity retirements release despawned owned-alias slots with full generation/descriptor verification while preserving prior-mission reservations, promoted Bug virtual marches project onto playable terrain, and transport receipts retire across respawn grace.",
   "gameplay": true,
   "code": {
     "dll": "chaos_invasions.dll",
