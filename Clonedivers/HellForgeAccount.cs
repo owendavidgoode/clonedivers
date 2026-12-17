@@ -511,12 +511,12 @@ public sealed class HellForgeAccount
         // Older stages recorded only the maximum date. A backdated restore saves
         // the then-live character under a different name, even if its mtime also rolled back.
         bool backedUp = false;
-        if (pending is { Stage: not null, RestoreSetHash: null } && pending.RestoreAtStartUtc == latest &&
-            files.Count > 1 && ProfileHash() is { } live && live != pending.BeforeProfileHash && live != pending.ResultHash)
+        if (pending is { Stage: not null, RestoreSetHash: null } && pending.RestoreAtStartUtc == latest && files.Count > 1)
         {
             var moved = pending.Phase == "committed" && !File.Exists(Checked(StagePath("profiles", pending.Stage), "profile.json"));
             var expected = moved ? pending.ResultHash : pending.BeforeProfileHash;
-            backedUp = expected != null && files.Any(file => file.Key != latest && HashFile(Checked(folder, file.Value)) == expected);
+            backedUp = expected != null && ProfileHash() is { } live && live != expected &&
+                files.Any(file => file.Key != latest && HashFile(Checked(folder, file.Value)) == expected);
         }
         return new(latest, written, setHash, backedUp);
     }
