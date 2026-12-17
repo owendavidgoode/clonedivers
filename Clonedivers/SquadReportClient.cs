@@ -235,23 +235,25 @@ public sealed class SquadReportClient
         "apikey", "api_key", "api-key", "authorization", "invitation"
     ];
 
-    const string DoubleQuoted = @"""[^""\\]*(?:\\(?:[\s\S]|$)[^""\\]*)*(?:""|$)";
-    const string SingleQuoted = @"'[^'\\]*(?:\\(?:[\s\S]|$)[^'\\]*)*(?:'|$)";
-    const string EscapedQuoted = """\\"(?:\\\\\\\\|\\\\\\"|\\\\\\(?:$|(?![\\"]))|\\\\(?:$|(?![\\"]))|\\(?:$|(?![\\"]))|[^"\\])*(?:\\"|$)""";
-    const string UnicodeQuoted = """(?i:\\u0022(?:\\(?!u0022)|[^\\])*(?:\\u0022|$))""";
+    const string DoubleQuoted = @"""[^""\\\r\n]*(?:\\(?:[^\r\n]|$)[^""\\\r\n]*)*(?:""|(?=\r|\n|$))";
+    const string SingleQuoted = @"'[^'\\\r\n]*(?:\\(?:[^\r\n]|$)[^'\\\r\n]*)*(?:'|(?=\r|\n|$))";
+    const string EscapedQuoted = """\\"(?:\\\\\\\\|\\\\\\"|\\\\\\(?:(?=\r|\n|$)|(?![\\"\r\n]))|\\\\(?:(?=\r|\n|$)|(?![\\"\r\n]))|\\(?:(?=\r|\n|$)|(?![\\"\r\n]))|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))""";
+    const string UnicodeQuoted = """(?i:\\u0022(?:\\(?!u0022)[^\r\n]|[^\\\r\n])*(?:\\u0022|(?=\r|\n|$)))""";
     const string QuotedAtom = $"(?:{DoubleQuoted}|{SingleQuoted}|{EscapedQuoted}|{UnicodeQuoted})";
+    const string FoldedWs = @"(?:[ \t]+|(?:\r?\n[ \t]+)+(?!at [^\r\n]*[.()/\\:]|--- |File ""|#[0-9]+[ \t]|[A-Za-z0-9_.-]+[ \t]*:))";
+    const string OptionalFoldedWs = @"(?:[ \t]*|(?:\r?\n[ \t]+)+(?!at [^\r\n]*[.()/\\:]|--- |File ""|#[0-9]+[ \t]|[A-Za-z0-9_.-]+[ \t]*:))";
 
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex ExactLongDigitsRegex = new(@"^-?[0-9]{40,}$", RegexOptions.Compiled, RegexTimeout);
 
-    static readonly string DigestParamPattern = $"""[A-Za-z0-9_.*-]+\s*=\s*(?:{QuotedAtom}|[^,\r\n\s;"\\]+)""";
+    static readonly string DigestParamPattern = $"""[A-Za-z0-9_.*-]+[ \t]*={OptionalFoldedWs}(?:{QuotedAtom}|[^,\r\n\s;"\\]+)""";
     static readonly Regex DigestSchemeRegex = new(
-        $"""(?i)\bDigest\s+{DigestParamPattern}(?:\s*,\s*{DigestParamPattern})*""",
+        $"""(?i)\bDigest{FoldedWs}{DigestParamPattern}(?:[ \t]*,{OptionalFoldedWs}{DigestParamPattern})*""",
         RegexOptions.Compiled,
         RegexTimeout);
 
     static readonly Regex AuthSchemeTokenRegex = new(
-        $"""(?i)\b(Bearer|Basic|Negotiate|ApiKey)(?:\s+|(?:\\u00(?:20|09))+)(?:{QuotedAtom}|(?:[A-Za-z0-9._~+/=-]|\\u00(?!(?:22|20|09|0a|0d))[0-9a-f]{2})+)""",
+        $"""(?i)\b(Bearer|Basic|Negotiate|ApiKey)(?:{FoldedWs}|(?:\\u00(?:20|09))+)(?:{QuotedAtom}|(?:[A-Za-z0-9._~+/=-]|\\u00(?!(?:22|20|09|0a|0d))[0-9a-f]{2})+)""",
         RegexOptions.Compiled,
         RegexTimeout);
 
@@ -351,10 +353,11 @@ public sealed class SquadReportClient
         return text.Length;
     }
 
-    static int ClampToLineEnd(string text, int start)
+    static int ClampToLineEnd(string text, int start, int limit)
     {
-        int rel = text.AsSpan(start).IndexOfAny('\r', '\n');
-        return rel < 0 ? text.Length : start + rel;
+        if (start >= limit) return limit;
+        int rel = text.AsSpan(start, limit - start).IndexOfAny('\r', '\n');
+        return rel < 0 ? limit : start + rel;
     }
 
     readonly record struct JsonSpan(int Start, int End, char Kind, string? DecodedString = null);
@@ -630,8 +633,7 @@ public sealed class SquadReportClient
     {
         public int NoSingleQuoteFrom = length;
         public int NoSingleQuoteUntil = -1;
-        public HashSet<int>? KnownUnclosed;
-        public Dictionary<int, int>? KnownUnclosedQuoted;
+        public Dictionary<int, int>?[]? DeadDepth1;
     }
 
     static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd)
@@ -796,7 +798,7 @@ public sealed class SquadReportClient
 
     static int ScanUnclosedContainerFallback(string text, int start, int limit)
     {
-        int lineEnd = Math.Min(limit, ClampToLineEnd(text, start));
+        int lineEnd = ClampToLineEnd(text, start, limit);
         while (lineEnd < limit)
         {
             int nl = lineEnd + (text[lineEnd] == '\r' && lineEnd + 1 < limit && text[lineEnd + 1] == '\n' ? 2 : 1);
@@ -806,34 +808,46 @@ public sealed class SquadReportClient
             while (content < limit && text[content] is ' ' or '\t') content++;
             if (content >= limit || IsDiagnosticFrameLine(text, content) || StartsNextAssignment(text, content))
                 break;
-            lineEnd = Math.Min(limit, ClampToLineEnd(text, content));
+            lineEnd = ClampToLineEnd(text, content, limit);
         }
         return lineEnd;
     }
 
+    static int FailUnclosedContainer(ref ContainerScanState state, int mode, List<int> depth1Visited, List<int> remainingOpen, string text, int start, int limit)
+    {
+        state.DeadDepth1 ??= new Dictionary<int, int>?[4];
+        var dict = state.DeadDepth1[mode] ??= new Dictionary<int, int>(depth1Visited.Count + remainingOpen.Count);
+        foreach (int pos in depth1Visited)
+            dict[pos] = limit;
+        int quoteBit = mode & 2;
+        foreach (int pos in remainingOpen)
+        {
+            int openMode = quoteBit + (text[pos] == '{' ? 1 : 0);
+            var openDict = state.DeadDepth1[openMode] ??= new Dictionary<int, int>(remainingOpen.Count);
+            openDict[pos] = limit;
+        }
+        return ScanUnclosedContainerFallback(text, start, limit);
+    }
+
     static int ScanPastEscapedContainer(string text, int start, int keyQuoteLen, ref ContainerScanState scanState)
     {
-        if (keyQuoteLen <= 1)
-        {
-            if (scanState.KnownUnclosed != null && scanState.KnownUnclosed.Contains(start))
-                return ScanUnclosedContainerFallback(text, start, text.Length);
-        }
-        else if (scanState.KnownUnclosedQuoted != null && scanState.KnownUnclosedQuoted.TryGetValue(start, out int cachedLimit))
-        {
+        int mode = (keyQuoteLen > 1 ? 2 : 0) + (text[start] == '{' ? 1 : 0);
+        var modeDead = scanState.DeadDepth1?[mode];
+        if (modeDead != null && modeDead.TryGetValue(start, out int cachedLimit))
             return ScanUnclosedContainerFallback(text, start, cachedLimit);
-        }
 
-        var stack = new List<char>(16) { text[start] == '{' ? '}' : ']' };
         var openPos = new List<int>(16) { start };
+        var depth1Visited = new List<int>(32) { start };
         for (int j = start + 1; j < text.Length; j++)
         {
-            if (keyQuoteLen > 1 && text[j] == '"')
+            if (openPos.Count == 1)
             {
-                scanState.KnownUnclosedQuoted ??= new Dictionary<int, int>(openPos.Count);
-                foreach (int pos in openPos)
-                    scanState.KnownUnclosedQuoted[pos] = j;
-                return ScanUnclosedContainerFallback(text, start, j);
+                if (modeDead != null && modeDead.TryGetValue(j, out int hitLimit))
+                    return FailUnclosedContainer(ref scanState, mode, depth1Visited, openPos, text, start, hitLimit);
+                depth1Visited.Add(j);
             }
+            if (keyQuoteLen > 1 && text[j] == '"')
+                return FailUnclosedContainer(ref scanState, mode, depth1Visited, openPos, text, start, j);
             if (TryMatchQuoteToken(text, j, out int qLen))
             {
                 j = Math.Max(j, ScanPastQuotedLiteral(text, j, qLen, out _) - 1);
@@ -856,32 +870,19 @@ public sealed class SquadReportClient
             char c = text[j];
             if (c is '{' or '[')
             {
-                stack.Add(c == '{' ? '}' : ']');
                 openPos.Add(j);
             }
             else if (c is '}' or ']')
             {
-                if (stack.Count > 0 && stack[^1] == c)
+                char expected = text[openPos[^1]] == '{' ? '}' : ']';
+                if (expected == c)
                 {
-                    stack.RemoveAt(stack.Count - 1);
                     openPos.RemoveAt(openPos.Count - 1);
-                    if (stack.Count == 0) return j + 1;
+                    if (openPos.Count == 0) return j + 1;
                 }
             }
         }
-        if (keyQuoteLen <= 1)
-        {
-            scanState.KnownUnclosed ??= new HashSet<int>(openPos.Count);
-            foreach (int pos in openPos)
-                scanState.KnownUnclosed.Add(pos);
-        }
-        else
-        {
-            scanState.KnownUnclosedQuoted ??= new Dictionary<int, int>(openPos.Count);
-            foreach (int pos in openPos)
-                scanState.KnownUnclosedQuoted[pos] = text.Length;
-        }
-        return ScanUnclosedContainerFallback(text, start, text.Length);
+        return FailUnclosedContainer(ref scanState, mode, depth1Visited, openPos, text, start, text.Length);
     }
 
     static bool TryMatchHttpScheme(string text, int index, out int schemeLen, out bool singleQuoted)
@@ -967,7 +968,7 @@ public sealed class SquadReportClient
             else if (c == '[')
             {
                 bool ipv6Host = inAuthority && (end == minEnd || text[end - 1] == '@');
-                bool paramSubscript = !inAuthority && end > minEnd && (char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']' or '=');
+                bool paramSubscript = !inAuthority && end > minEnd && (openBrackets > 0 || char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']' or '=');
                 if (!ipv6Host && !paramSubscript) break;
                 openBrackets++;
             }
@@ -1069,11 +1070,17 @@ public sealed class SquadReportClient
     static bool IsSimpleUrlBracketValue(string text, int pos)
     {
         if (pos >= text.Length || text[pos] != '[') return false;
+        int depth = 1;
         for (int j = pos + 1; j < text.Length; j++)
         {
             char c = text[j];
-            if (c == ']') return true;
-            if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '[' or '\\' or '<' or '>')
+            if (c == '[') { depth++; continue; }
+            if (c == ']')
+            {
+                if (--depth == 0) return true;
+                continue;
+            }
+            if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '\\' or '<' or '>')
                 return false;
         }
         return false;

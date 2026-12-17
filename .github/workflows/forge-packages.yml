@@ -52,11 +52,6 @@ jobs:
           AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         run: |
-          if ($env:EVENT_NAME -eq 'pull_request') {
-            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Host "Skipping Windows Authenticode signing on pull_request event; CI stays green."
-            exit 0
-          }
           $required = @(
             'AZURE_TENANT_ID',
             'AZURE_CLIENT_ID',

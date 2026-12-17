@@ -1491,17 +1491,21 @@ internal static class Milestone1CoreTests
         var unclosedQuoteDiag = SquadReportClient.ScrubSensitiveText("password=\"CanaryUnclosedQuote\ncrash: survived_unclosed_quote", 500);
         var unclosedQuoteNextSecret = SquadReportClient.ScrubCredentials("password=\"CanaryUnclosedFirst\npassword=\"CanarySecondLine\"\n\"token\":\"CanaryUnclosedQuotedKey\n\"password\":\"CanarySecondQuotedKey\"");
         var unclosedDigestDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest username=\"CanaryUnclosedDigest\ncrash: survived_unclosed_digest", 500);
+        var bareUnclosedSchemeDiag = SquadReportClient.ScrubSensitiveText("Digest username=\"CanaryBareUnclosedDigest\ncrash: survived_bare_digest\nBearer \"CanaryBareUnclosedBearer\ncrash: survived_bare_bearer\nBearer\r\ncrash: survived_bare_empty_bearer", 500);
         var swUnclosed = System.Diagnostics.Stopwatch.StartNew();
         var manyUnclosedOut = SquadReportClient.ScrubCredentials(
             string.Concat(Enumerable.Repeat("password=abc[CanaryUnclosedBatch\n", 4000)) +
             string.Concat(Enumerable.Repeat("\\\"token\\\":[CanaryEscUnclosedBatch\n", 4000)) +
+            string.Concat(Enumerable.Repeat("\\u0022token\\u0022:[CanaryU0022UnclosedBatch\n", 4000)) +
+            string.Concat(Enumerable.Repeat("\\\"token\\\":[CanarySingleLineEsc\"", 4000)) + "\n" +
+            string.Concat(Enumerable.Repeat("\"token=[\"\n", 4000)) +
             "\"" + string.Concat(Enumerable.Repeat("\\\"token\\\":[CanaryOuterEscBatch\\n", 4000)) + "\"\n" +
             "crash: survived_batch");
         swUnclosed.Stop();
         var quotedAssignLikeValues = SquadReportClient.ScrubCredentials("\"token\": abc=CanaryEqVal, \"password\": abc:CanaryColonVal");
         var unquotedAuthContainers = SquadReportClient.ScrubCredentials("Authorization: [\"CanaryAuthArr\"]\nAuthorization: {\"v\":\"CanaryAuthObj\"}\nAuthorization: Bearer [\"CanaryBearerArr\"]\nAuthorization: Hawk [\"CanaryHawkArr\"]");
         var semiUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;token=abc;code=CanarySemiSuffix", 500);
-        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix and https://example.org/cb?x=1;ids=['a']&code=CanaryQuotedBracketSuffix", 500);
+        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix and https://example.org/cb?x=1;ids=['a']&code=CanaryQuotedBracketSuffix and https://example.org/cb?ids=[[1,2]]&code=CanaryNestedBracketSuffix and https://example.org/cb?x=1;ids=[[1,2]]&code=CanarySemiNestedBracketSuffix", 500);
         var commaUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=abc,code=CanaryCommaSuffix", 500);
         var pathAdjUnquoted = SquadReportClient.ScrubCredentials("https://example.org/path,token=CanaryPathAdj");
         var emptyBearerStack = SquadReportClient.ScrubSensitiveText("Authorization: Bearer\r\n  at Clonedivers.Program.EmptyBearerFrame()", 500);
@@ -1533,9 +1537,13 @@ internal static class Milestone1CoreTests
               !unclosedQuoteNextSecret.Contains("CanaryUnclosedFirst") && !unclosedQuoteNextSecret.Contains("CanarySecondLine") &&
               !unclosedQuoteNextSecret.Contains("CanaryUnclosedQuotedKey") && !unclosedQuoteNextSecret.Contains("CanarySecondQuotedKey") &&
               !unclosedDigestDiag.Contains("CanaryUnclosedDigest") && unclosedDigestDiag.Contains("crash: survived_unclosed_digest") &&
+              !bareUnclosedSchemeDiag.Contains("CanaryBareUnclosedDigest") && bareUnclosedSchemeDiag.Contains("crash: survived_bare_digest") &&
+              !bareUnclosedSchemeDiag.Contains("CanaryBareUnclosedBearer") && bareUnclosedSchemeDiag.Contains("crash: survived_bare_bearer") &&
+              bareUnclosedSchemeDiag.Contains("crash: survived_bare_empty_bearer") &&
               !manyUnclosedOut.Contains("CanaryUnclosedBatch") && !manyUnclosedOut.Contains("CanaryEscUnclosedBatch") &&
+              !manyUnclosedOut.Contains("CanaryU0022UnclosedBatch") && !manyUnclosedOut.Contains("CanarySingleLineEsc") &&
               !manyUnclosedOut.Contains("CanaryOuterEscBatch") && manyUnclosedOut.Contains("crash: survived_batch") &&
-              swUnclosed.Elapsed.TotalMilliseconds < 250 &&
+              swUnclosed.Elapsed.TotalMilliseconds < 300 &&
               !quotedAssignLikeValues.Contains("CanaryEqVal") && !quotedAssignLikeValues.Contains("CanaryColonVal") &&
               !unquotedAuthContainers.Contains("CanaryAuthArr") && !unquotedAuthContainers.Contains("CanaryAuthObj") &&
               !unquotedAuthContainers.Contains("CanaryBearerArr") && !unquotedAuthContainers.Contains("CanaryHawkArr") &&
@@ -1543,6 +1551,8 @@ internal static class Milestone1CoreTests
               !semiBracketUrlQuerySuffix.Contains("CanarySemiBracketSuffix") &&
               !semiBracketUrlQuerySuffix.Contains("CanaryEmptyBracketSuffix") &&
               !semiBracketUrlQuerySuffix.Contains("CanaryQuotedBracketSuffix") &&
+              !semiBracketUrlQuerySuffix.Contains("CanaryNestedBracketSuffix") &&
+              !semiBracketUrlQuerySuffix.Contains("CanarySemiNestedBracketSuffix") &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
               !pathAdjUnquoted.Contains("CanaryPathAdj") &&
               emptyBearerStack.Contains("at Clonedivers.Program.EmptyBearerFrame()") &&

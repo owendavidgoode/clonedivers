@@ -43,6 +43,15 @@ class Scope(unittest.TestCase):
             self.assertIn("Clonedivers.Tests/LauncherLoopbackFixture.cs", lb_tests)
         _, chaos_tests = scope.describe("forge-mods/chaos-invasions/build-offline.ps1")
         self.assertIn("forge-mods/chaos-invasions/tools/verify-deterministic-package.ps1", chaos_tests)
+        self.assertIn("forge-mods/chaos-invasions/tests/population_matrix.c", chaos_tests)
+        self.assertIn("forge-mods/chaos-invasions/tests/carbon51_test.c", chaos_tests)
+        tracked_mod_tests = [
+            line for line in scope.git("ls-files", "forge-mods/*/tests/*").decode("utf-8").splitlines() if line
+        ]
+        for mod_test_file in tracked_mod_tests:
+            folder = mod_test_file.split("/")[1]
+            if folder in scope.MOD_TEST:
+                self.assertIn(mod_test_file, scope.mod_tests(folder))
 
     def test_evidence_paths_include_the_tests_that_review_their_outputs(self) -> None:
         lab = "tools/forge-lab/"
