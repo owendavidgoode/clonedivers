@@ -212,6 +212,13 @@ static int ChaosWoundSameTarget(const ChaosWoundView* v, const ChaosWoundView* n
            now->pool == v->pool && now->bucket == v->bucket && now->cap == v->cap;
 }
 
+/* Only owner scans depend on the rest of the table staying in place. */
+static int ChaosWoundSelfCurrent(uintptr_t gbase, const ChaosWoundView* v)
+{
+    ChaosWoundView now;
+    return ChaosWoundReadView(gbase, v->mgr, v->id, &now) && ChaosWoundSameTarget(v, &now);
+}
+
 static int ChaosWoundStillCurrent(uintptr_t gbase, const ChaosWoundView* v)
 {
     ChaosWoundView now;
@@ -315,18 +322,25 @@ typedef struct ChaosWoundScan {
     uint16_t freed;
 } ChaosWoundScan;
 
-/* 0 lets the game reuse or allocate a slot, 1 means full, -1 means unreadable. */
+/* 0 means a free cell, 1 means full, -1 means the check was interrupted. */
+static int ChaosWoundReadBucket(const ChaosWoundView* v, uint16_t* slots)
+{
+    uintptr_t table = v->pool + v->bucket * CHAOS_WOUND_BUCKET_STRIDE + 8u;
+    if (!ReadMem(table, slots, v->cap * sizeof *slots)) return -1;
+    for (uint16_t s = 0; s < v->cap; ++s)
+        if (slots[s] == CHAOS_WOUND_SENTINEL) return 0;
+    return 1;
+}
+
 static int ChaosWoundReadCapacity(uintptr_t gbase, uintptr_t mgr, uint32_t id,
                                   ChaosWoundView* v, uint16_t* slots)
 {
     if (!ChaosWoundReadView(gbase, mgr, id, v)) return -1;
     if (v->slot < v->cap) return 0;
-    uintptr_t table = v->pool + v->bucket * CHAOS_WOUND_BUCKET_STRIDE + 8u;
-    if (!ReadMem(table, slots, v->cap * sizeof *slots)) return -1;
-    for (uint16_t s = 0; s < v->cap; ++s)
-        if (slots[s] == CHAOS_WOUND_SENTINEL)
-            return ChaosWoundCellCurrent(gbase, v, s, CHAOS_WOUND_SENTINEL) ? 0 : -1;
-    return 1;
+    int full = ChaosWoundReadBucket(v, slots);
+    if (full != 0) return full;
+    /* A different cell may be free by the time self is confirmed. */
+    return ChaosWoundSelfCurrent(gbase, v) ? ChaosWoundReadBucket(v, slots) : -1;
 }
 
 #define CHAOS_WOUND_EXHAUSTED (-2)
@@ -405,8 +419,9 @@ static int ChaosWoundEnsureFreeSlot(uintptr_t gbase, void* mgr_ptr, uint32_t ent
 /* Other rows may be unreadable. Use them only to prefer a culled or older unit. */
 static int ChaosWoundShareOccupiedSlot(uintptr_t gbase, uintptr_t mgr, uint32_t id)
 {
-    for (int check = 0; check < 2; ++check) {
-        ChaosWoundView v, now;
+    int writes = 0;
+    for (int check = 0; check < 3 && writes < 2; ++check) {
+        ChaosWoundView v;
         uint16_t slots[CHAOS_WOUND_MAX_POOL_CAP];
         int full = ChaosWoundReadCapacity(gbase, mgr, id, &v, slots);
         if (!full) return 0;
@@ -421,10 +436,13 @@ static int ChaosWoundShareOccupiedSlot(uintptr_t gbase, uintptr_t mgr, uint32_t 
 
         /* Recheck capacity and the selected cell. Other rows can move. */
         uint16_t tag = slots[slot];
-        full = ChaosWoundReadCapacity(gbase, mgr, id, &now, slots);
+        if (!ChaosWoundSelfCurrent(gbase, &v)) continue;
+        full = ChaosWoundReadBucket(&v, slots);
         if (!full) return 0;
-        if (full < 0 || !ChaosWoundSameTarget(&v, &now) || slots[slot] != tag) continue;
-        if (ChaosWoundWriteChecked(now.self_entry, slot)) return CHAOS_WOUND_EXHAUSTED;
+        /* Retry a changed tag once. Sharing only needs the cell to stay occupied. */
+        if (full < 0 || (check == 0 && slots[slot] != tag)) continue;
+        ++writes;
+        if (ChaosWoundWriteChecked(v.self_entry, slot)) return CHAOS_WOUND_EXHAUSTED;
     }
     return -1;
 }
@@ -439,10 +457,12 @@ static uint64_t __fastcall ChaosHookWoundDecalAlloc(void* mgr, uint32_t entity_i
     EnterCriticalSection(&g_wound_pool_guard.cs);
     ChaosWoundScan scan;
     uintptr_t gbase = g_wound_pool_guard.cached_gbase ? g_wound_pool_guard.cached_gbase : GameBase(NULL);
-    /* Retry interrupted scans. A full pass already tried every candidate. */
-    int action = -1;
-    for (int attempt = 0; attempt < 8 && action == -1; ++attempt)
+    /* Retry a refused retirement once within the eight-scan limit. */
+    int action = -1, exhausted = 0;
+    for (int attempt = 0; attempt < 8 && action < 0 && exhausted < 2; ++attempt) {
         action = ChaosWoundEnsureFreeSlot(gbase, mgr, entity_id, &scan);
+        if (action == CHAOS_WOUND_EXHAUSTED) ++exhausted;
+    }
     if (action < 0) action = ChaosWoundShareOccupiedSlot(gbase, (uintptr_t)mgr, entity_id);
     uint64_t rc = action >= 0 && action != 4 ? orig(mgr, entity_id) : 0ULL;
     LeaveCriticalSection(&g_wound_pool_guard.cs);
