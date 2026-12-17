@@ -354,17 +354,27 @@ internal static class AccountSyncTests
         check(!Directory.Exists(Path.Combine(snapshots, stale)) && !Directory.Exists(Path.Combine(logs, stale)) && unrelated.Exists,
             "24-hour cleanup preserves unrelated folders");
         var oldest = Create(6);
-        var third = Create(5); Create(4); Create(3);
+        Create(5); Create(4);
+        var survivingOldestLog = Create(3);
         HellForgeAccountSync.CleanAttempts(snapshots, logs, Create(0), 0);
         check(Directory.GetDirectories(snapshots).Length == 4 && Directory.GetDirectories(logs).Length == 3 &&
+            Directory.Exists(Path.Combine(logs, survivingOldestLog)) &&
             !Directory.Exists(Path.Combine(snapshots, oldest)) && !Directory.Exists(Path.Combine(logs, oldest)),
             "pruning keeps at most three recent sync directories in each parent");
         var failedCurrent = Create(0);
         HellForgeAccountSync.CleanAttempts(snapshots, logs, failedCurrent, 7);
         check(Directory.GetDirectories(logs).Length == 3 &&
             Directory.Exists(Path.Combine(logs, failedCurrent)) &&
-            !Directory.Exists(Path.Combine(logs, third)),
-            "failed capture counts retained current evidence toward the three-directory limit");
+            !Directory.Exists(Path.Combine(logs, survivingOldestLog)),
+            "failed capture counts retained current evidence toward the three-directory limit and evicts the oldest surviving log");
+        var oldestBeforeTimeout = new DirectoryInfo(logs).GetDirectories().OrderBy(d => d.LastWriteTimeUtc).First();
+        oldestBeforeTimeout.LastWriteTimeUtc = DateTime.UtcNow.AddHours(-2);
+        var timedOutAtQuota = Create(0);
+        HellForgeAccountSync.CleanAttempts(snapshots, logs, timedOutAtQuota, null, keepEvidence: true);
+        check(Directory.GetDirectories(logs).Length == 3 &&
+            Directory.Exists(Path.Combine(logs, timedOutAtQuota)) &&
+            !Directory.Exists(oldestBeforeTimeout.FullName),
+            "full-quota timed-out capture retains timeout evidence and evicts the oldest surviving log");
         var liveStage = Create(10);
         HellForgeAccountSync.CleanAttempts(snapshots, logs, liveStage, null, keepStage: true);
         check(Directory.Exists(Path.Combine(snapshots, liveStage)) && Directory.Exists(Path.Combine(logs, liveStage)),

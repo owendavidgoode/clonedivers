@@ -170,6 +170,30 @@ MOD_TEST = {
     "titanfall-walker-hud": "titanfall_hud_test.c", "vpm-compat": "colors_disable_test.c",
     "doubled-stratagems": "doubled_test.c",
 }
+MOD_EXTRA_TESTS = {
+    "chaos-invasions": [
+        "forge-mods/chaos-invasions/tests/diegetic_spawns53_test.c",
+        "forge-mods/chaos-invasions/tests/menu_test.py",
+        "forge-mods/chaos-invasions/tests/population_d10_d12_scale.c",
+        "forge-mods/chaos-invasions/tests/population_factory_test.c",
+        "forge-mods/chaos-invasions/tests/population_queue_test.c",
+        "forge-mods/chaos-invasions/tests/population_trace_test.c",
+        "tools/forge-lab/test_population_d10_d12_scale.py",
+    ],
+    "clean-exit": [
+        "forge-mods/clean-exit/tests/test_bikeshed_guard.c",
+    ],
+    "empire-atst-writer": [
+        "forge-mods/empire-atst-writer/tests/run_c_tests.ps1",
+    ],
+    "faster-corpse-cleanup": [
+        "forge-mods/faster-corpse-cleanup/tests/live_protection_test.c",
+    ],
+}
+
+
+def mod_tests(folder: str) -> list[str]:
+    return [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}", *MOD_EXTRA_TESTS.get(folder, ())]
 # Reviewed gameplay catalog membership changes against the published and
 # control presets. Any other addition, removal or reordering still fails.
 # An addition also names the ID it follows in the reviewed load order and
@@ -353,9 +377,9 @@ def describe(path: str) -> tuple[str, list[str]]:
     if path.startswith("forge-mods/") and len(parts) >= 3 and parts[1] in COMPONENTS:
         folder = parts[1]
         if folder == "shared":
-            return COMPONENTS[folder], ["forge-mods/chaos-invasions/tests/chaos_test.c",
-                                        "forge-mods/heavy-seaf-presence/tests/heavy_seaf_test.cpp"]
-        return COMPONENTS[folder], [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"]
+            return COMPONENTS[folder], [*mod_tests("chaos-invasions"), *mod_tests("faster-corpse-cleanup"),
+                                        *mod_tests("heavy-seaf-presence")]
+        return COMPONENTS[folder], mod_tests(folder)
     if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[2345]\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
     if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49)|empire-r(?:59|60|64|65|66|67))\.json", path):
@@ -494,12 +518,12 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
     for mid, entry in MEMBERSHIP.items():
         folder = entry["folder"]
         membership[mid] = {"change": entry["change"], "reason": entry["reason"], "rows": COMPONENTS[folder].split(),
-                           "tests": [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"] + CATALOG_CHECKS}
+                           "tests": mod_tests(folder) + CATALOG_CHECKS}
     for mid, art in mods[2].items():
         if mid in added:
             folder = added[mid]["folder"]
             mod_plan[mid] = {"artifact": art, "previous": [], "rows": COMPONENTS[folder].split(),
-                             "tests": [f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"] + CATALOG_CHECKS,
+                             "tests": mod_tests(folder) + CATALOG_CHECKS,
                              "fromControl": True, "fromProduction": True}
             continue
         prior = [m[mid] for m in mods]
@@ -514,7 +538,7 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
         changed = art != prior[0]
         require(not changed or folder in MOD_TEST, f"unowned archive {mid}")
         owners = COMPONENTS[folder].split() if folder else ["L01a"]
-        tests = ([f"forge-mods/{folder}/tests/{MOD_TEST[folder]}"] if folder else []) + CATALOG_CHECKS
+        tests = (mod_tests(folder) if folder else []) + CATALOG_CHECKS
         mod_plan[mid] = {"artifact": art, "previous": [x["Sha256"] for x in prior[:2]], "rows": owners,
                          "tests": tests, "fromControl": art != prior[1], "fromProduction": changed}
     appearance_plan = {}

@@ -1390,8 +1390,15 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubCredentials("{'token':[']Canary42']}").Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("{'token':[\"Canary42\"]}", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("\"token\"=\"Canary42\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("\"password\"=abc/Canary42").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("\"password\"=abc/Canary42", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("https://user:Canary42@example.com/path").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("https://user:pa(ss)Canary42,;@example.org/path").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://user:pa(ss)Canary42,;@example.org/path", 240).Contains("Canary42") &&
               !SquadReportClient.ScrubSensitiveText("https://user:Canary42@example.com/path", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("https://example.org?state=76561198012345678&code=Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("{\"76561198012345678\":1}", 240).Contains("76561198012345678") &&
+              SquadReportClient.ScrubSensitiveText("{\"76561198012345678\":1}", 240) == "{\"<steam-id>\":1}" &&
               !SquadReportClient.ScrubSensitiveText("https://example.com/cb?name=O'Brien&code=Canary42", 240).Contains("Canary42") &&
               SquadReportClient.ScrubSensitiveText("'https://example.com/cb?code=Canary42'", 240) == "'<url-redacted>'" &&
               !SquadReportClient.ScrubSensitiveText("https://example.com/cb?ids[]=Canary42", 240).Contains("Canary42") &&
@@ -1526,6 +1533,7 @@ internal static class Milestone1CoreTests
             + string.Concat(Enumerable.Repeat("token[", unit))
             + string.Concat(Enumerable.Repeat("https://", unit))
             + string.Concat(Enumerable.Repeat("{\\\"x\\\":[", unit / 2))
+            + " password=['" + string.Concat(Enumerable.Repeat("\\'", unit))
             + " password=Canary42";
         _ = SquadReportClient.ScrubSensitiveText(BuildAdversarialPayload(64), 10000);
         var swSmall = System.Diagnostics.Stopwatch.StartNew();
