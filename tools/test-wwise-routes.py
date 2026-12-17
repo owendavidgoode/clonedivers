@@ -162,6 +162,25 @@ class RoutingCases(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertEqual(result["counts"]["silentVoEvents"], 1)
 
+    def test_stock_silence_is_event_specific(self):
+        sample = T.silent_wem(pcm=True)
+        nodes = [T.make_sound_node(17, 9, len(sample), plugin=T.B.PLUGIN_PCM)]
+        stock = T.build_graph_bank(nodes + [T.make_event_node(19, [])], {9: sample})
+        routed = T.AudibilityGateTests.voice(sample)
+        audit = T.AudibilityGateTests().audit
+        self.assertTrue(audit(routed, routed)["passed"])
+        result = audit(stock, routed)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["counts"]["silentVoEvents"], 1)
+        self.assertEqual(result["counts"]["deadEvents"], 1)
+
+    def test_invalid_event_actions_fail_audit(self):
+        stock = T.build_graph_bank([T.make_event_node(19, [])], {})
+        for action in [(3, 18, struct.pack('<HI', 0x0403, 17)), T.make_container_node(5, 18)]:
+            mod = T.build_graph_bank([action, T.make_event_node(19, [18])], {})
+            with self.assertRaisesRegex(ValueError, "Truncated action|non-action"):
+                T.AudibilityGateTests().audit(stock, mod)
+
     def test_opaque_music_play_requires_native_identity(self):
         def music(target, event=True):
             nodes = [T.make_container_node(12, target), T.make_play_action_node(4, target)]

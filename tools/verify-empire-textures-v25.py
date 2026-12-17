@@ -60,10 +60,10 @@ def verify_streamed_cap(source, candidate, cap, floor, codec):
     V.require(actual["mips"] == cap.bit_length() and max(actual["resident"]) == floor,
               "wrong resident floor or mip count")
     V.require(actual["streamBytes"] and candidate[0][:4] == source[0][:4], "stream identity")
-    V.require(before["dxgi"] == actual["dxgi"] or
-              (before["dxgi"] in (71, 77) and actual["dxgi"] == 98), "changed sampler")
-    expected = builder.exact_cap(source, cap, codec)
-    V.require(candidate[1] == expected[2], "resampled mip bytes")
+    rebuilt = builder.exact_cap(source, cap, codec)
+    expected = builder.stream_chain(rebuilt, floor)
+    V.require(candidate[0] == expected[0], "rebuilt DXGI or stream header mismatch")
+    V.require(candidate[1] == expected[1], "resampled mip bytes")
     return actual
 
 

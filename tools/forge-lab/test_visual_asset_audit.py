@@ -73,6 +73,33 @@ class WeaponTests(unittest.TestCase):
         self.assertEqual(self.weapon(176, 1e-12, False), [])
         self.assertIn('scale', self.weapon(176, 1e-12)[0])
 
+    def test_disabled_bounds_must_be_finite(self):
+        for value in (float('nan'), float('inf')):
+            self.assertIn('bounds', self.weapon(280, value, False)[0])
+
+    def test_disabled_parent_and_palette_scales(self):
+        from visual_asset_audit import unit
+        for dependency in ('child', 'palette'):
+            data = bytearray(640)
+            struct.pack_into('<I', data, 52, 112)
+            struct.pack_into('<I', data, 112, 2)
+            struct.pack_into('<I', data, 100, 400)
+            struct.pack_into('<II', data, 400, 1, 8)
+            if dependency == 'palette':
+                struct.pack_into('<H', data, 390, 1)
+                struct.pack_into('<I', data, 88, 480)
+                struct.pack_into('<7I', data, 480, 1, 8, 1, 0, 16, 0, 0)
+            self.assertIn('node 0 invalid weapon transform scale', unit(data, weapon=True)['errors'])
+
+    def test_transition_cannot_alias_footer(self):
+        from visual_asset_audit import unit
+        data = bytearray(256)
+        struct.pack_into('<I', data, 48, 128)
+        struct.pack_into('<II', data, 128, 1, 8)
+        struct.pack_into('<4I', data, 148, 1, 1, 28, 28)
+        with self.assertRaisesRegex(ValueError, 'overlapping weapon LOD'):
+            unit(data, weapon=True)
+
     def test_unordered_transitions(self):
         blob = bytearray(200)
         struct.pack_into('<I', blob, 48, 100)

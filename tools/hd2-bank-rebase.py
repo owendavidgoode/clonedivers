@@ -117,6 +117,18 @@ def wem_plugin_for_payload(wem: bytes) -> int:
     raise ValueError(f"Unsupported WEM format tag 0x{fmt_tag:04x} (fmt_len={len(fmt_data)})")
 
 
+def _pcm16_peak(data: bytes) -> int:
+    if not data:
+        return 0
+    try:
+        import numpy as np
+    except ImportError:
+        samples = memoryview(data).cast("h")
+        return max(max(samples), -min(samples))
+    samples = np.frombuffer(data, dtype="<i2")
+    return max(int(samples.max()), -int(samples.min()))
+
+
 def decode_wem_peak(wem: bytes, vgmstream_cli: Path | None = None) -> int | None:
     """Decode max absolute 16-bit PCM sample amplitude [0..32768] for a WEM.
 
@@ -131,11 +143,7 @@ def decode_wem_peak(wem: bytes, vgmstream_cli: Path | None = None) -> int | None
     except ValueError:
         return None
     if is_valid_wwise_pcm_fmt(fmt_tag, fmt_data) and data_payload is not None:
-        n_samples = len(data_payload) // 2
-        if n_samples == 0:
-            return 0
-        samples = memoryview(data_payload)[:n_samples*2].cast("h")
-        return max(max(samples), -min(samples))
+        return _pcm16_peak(data_payload)
     if fmt_tag == 0xFFFF and data_payload is not None and len(data_payload) > 0 and not any(data_payload):
         return 0
 
@@ -160,8 +168,7 @@ def decode_wem_peak(wem: bytes, vgmstream_cli: Path | None = None) -> int | None
             if wf.getsampwidth() != 2 or len(frames) < 2:
                 return None
             else:
-                vals = memoryview(frames).cast("h")
-                peak = max(max(vals), -min(vals))
+                peak = _pcm16_peak(frames)
         _VGMSTREAM_PEAK_CACHE[digest] = peak
         return peak
 
@@ -195,9 +202,7 @@ def precompute_wem_peaks(
             try:
                 fmt_tag, fmt_data, data_payload = inspect_wem_riff(w)
                 if is_valid_wwise_pcm_fmt(fmt_tag, fmt_data) and data_payload is not None:
-                    ns = len(data_payload) // 2
-                    samples = memoryview(data_payload)[:ns*2].cast("h")
-                    pk = max(max(samples), -min(samples)) if ns else 0
+                    pk = _pcm16_peak(data_payload)
                     _VGMSTREAM_PEAK_CACHE[h] = pk
                     results[h] = pk
                     continue
@@ -214,29 +219,40 @@ def precompute_wem_peaks(
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
 
-            def _decode_item(item: tuple[int, str, bytes]) -> tuple[str, int | None]:
-                idx, digest, raw = item
-                in_p = td_path / f"{idx}.wem"
-                out_p = td_path / f"{idx}.wav"
-                in_p.write_bytes(raw)
-                proc = subprocess.run([str(cli), "-i", "-o", str(out_p), str(in_p)], capture_output=True)
-                in_p.unlink()
-                if proc.returncode != 0 or not out_p.is_file():
-                    return digest, None
-                with wave.open(str(out_p), "rb") as wf:
-                    frames = wf.readframes(wf.getnframes())
-                    if wf.getsampwidth() != 2 or len(frames) < 2:
-                        return digest, None
-                out_p.unlink()
-                samples = memoryview(frames).cast("h")
-                return digest, max(max(samples), -min(samples))
+            def decode_batch(batch):
+                # vgmstream writes <input>.wav for each input. Short relative
+                # names keep Windows command lines bounded even under long TEMP paths.
+                names = [f"{idx}.wem" for idx, _, _ in batch]
+                for name, (_, _, raw) in zip(names, batch):
+                    (td_path / name).write_bytes(raw)
+                proc = subprocess.run([str(cli.resolve()), "-i", *names],
+                                      cwd=td_path, capture_output=True)
+                try:
+                    if proc.returncode:
+                        return []
+                    decoded = []
+                    for name, (_, digest, _) in zip(names, batch):
+                        output = td_path / (name + ".wav")
+                        if not output.is_file():
+                            continue
+                        with wave.open(str(output), "rb") as wf:
+                            frames = wf.readframes(wf.getnframes())
+                            if (wf.getsampwidth() != 2 or not frames or
+                                    len(frames) != 2 * wf.getnchannels() * wf.getnframes()):
+                                continue
+                        decoded.append((digest, _pcm16_peak(frames)))
+                    return decoded
+                finally:
+                    for name in names:
+                        (td_path / name).unlink()
+                        (td_path / (name + ".wav")).unlink(missing_ok=True)
 
             items = [(idx, h, raw) for idx, (h, raw) in enumerate(todo.items())]
+            batches = (items[i:i+48] for i in range(0, len(items), 48))
             with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-                for digest, pk in ex.map(_decode_item, items):
-                    if pk is not None:
-                        _VGMSTREAM_PEAK_CACHE[digest] = pk
-                        results[digest] = pk
+                for decoded in ex.map(decode_batch, batches):
+                    _VGMSTREAM_PEAK_CACHE.update(decoded)
+                    results.update(decoded)
 
     if cache_path is not None:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -370,12 +386,14 @@ def parse_hirc_v154(hirc: bytes) -> dict[str, Any]:
                 "mem_size": mem_sz,
                 "bits": bits,
             }
-        elif kind == 3 and len(payload) >= 7:
-            atype, target_id = struct.unpack_from("<HI", payload, 0)
-            b_is_bus = payload[6] & 1
-            if (atype >> 8) == 0x04 and not b_is_bus:
-                play_actions[oid] = target_id
-        elif kind == 4 and len(payload) >= 1:
+        elif kind == 3:
+            if len(payload) < 2 or (payload[1] == 4 and len(payload) < 7):
+                raise ValueError(f"Truncated action or Play target {oid}")
+            if payload[1] == 4 and not payload[6] & 1:
+                play_actions[oid] = struct.unpack_from("<I", payload, 2)[0]
+        elif kind == 4:
+            if not payload:
+                raise ValueError(f"Truncated event action list {oid}")
             # Support synthetic 4-byte empty event payloads in legacy unit tests (`bytes(4)` -> n_act=0)
             n_act, pos = read_wwise_var_count(payload, 0)
             if pos + 4 * n_act <= len(payload):
@@ -386,6 +404,11 @@ def parse_hirc_v154(hirc: bytes) -> dict[str, Any]:
 
     if at != len(hirc):
         raise ValueError("Hierarchy source metadata count mismatch")
+
+    for event, actions in events.items():
+        for action in actions:
+            if action in kinds and kinds[action] != 3:
+                raise ValueError(f"Event {event} references non-action {action}")
 
     for _, kind, oid, payload in objects_list:
         if kind not in (2, 5, 6, 7, 9, 10, 11, 12, 13):

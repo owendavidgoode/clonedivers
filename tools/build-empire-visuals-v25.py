@@ -36,7 +36,7 @@ def encode(proc: subprocess.Popen, image: Image.Image, fmt: int) -> bytes:
 def scale(image: Image.Image, dims: tuple, normal: bool) -> Image.Image:
     # Alpha is an independent mask. Pillow's premultiplied RGBA resize
     # would erase RGB under transparent pixels.
-    channels = [ch.resize(dims,Image.Resampling.LANCZOS) for ch in image.split()]
+    channels = []
     if normal:
         # Reconstruct positive Z before filtering. XY alone biases sloped surfaces.
         xy = np.asarray(image, dtype=np.float32)[:, :, :2] / 127.5 - 1
@@ -46,7 +46,8 @@ def scale(image: Image.Image, dims: tuple, normal: bool) -> Image.Image:
         xyz[:, :, 2] = np.maximum(0, xyz[:, :, 2])
         xyz /= np.maximum(np.linalg.norm(xyz, axis=2, keepdims=True), 1e-8)
         for k in (0, 1):
-            channels[k] = Image.fromarray(np.rint((xyz[:, :, k]+1)*127.5).astype("uint8"))
+            channels.append(Image.fromarray(np.rint((xyz[:, :, k]+1)*127.5).astype("uint8")))
+    channels.extend(ch.resize(dims, Image.Resampling.LANCZOS) for ch in image.split()[len(channels):])
     return Image.merge("RGBA",channels)
 
 

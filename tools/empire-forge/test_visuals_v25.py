@@ -59,6 +59,17 @@ class TextureTests(unittest.TestCase):
         self.assertEqual((blue, alpha), (90, 128))
         self.assertEqual(B.scale(image, (1, 1), False).getpixel((0, 0)), (192, 128, 90, 128))
 
+    def test_bc3_blocks_cannot_be_relabelled_bc7(self):
+        verify = importlib.import_module("verify-empire-textures-v25")
+        source = V.resident(fixture()[0], 8, 8, 4, 77, bytes(112))
+        raw, stream, gpu = B.stream_chain(B.exact_cap(source, 4, None), 2)
+        verify.verify_streamed_cap(source, (raw, stream, gpu), 4, 2, None)
+        for offset, value in ((320, 98), (212, 16)):
+            bad = bytearray(raw)
+            struct.pack_into("<I", bad, offset, value)
+            with self.assertRaisesRegex(ValueError, "DXGI"):
+                verify.verify_streamed_cap(source, (bad, stream, gpu), 4, 2, None)
+
     def test_streamed_overlay_readback(self):
         verify = importlib.import_module("verify-empire-textures-v25")
         original = B.encode_chain(fixture()[0], Image.new("RGBA", (19, 19), (0, 3, 9, 4)), 28, None)

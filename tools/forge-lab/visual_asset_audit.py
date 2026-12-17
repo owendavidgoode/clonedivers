@@ -78,11 +78,31 @@ def check_disjoint(spans, limit, message):
 
 
 def check_lod_steps(blob, meshes):
-    for start in table(blob, 48):
+    spans = []
+    footer_offsets = []
+    unordered = False
+    remaining = len(blob)
+    starts = table(blob, 48)
+    if starts:
+        root = u32(blob, 48)
+        spans.append((root, root+4+4*len(starts)))
+    for i, start in enumerate(starts):
+        if start+20 > len(blob):
+            raise ValueError('truncated weapon LOD table')
         footers, levels = struct.unpack_from('<II', blob, start+12)
         header = 20 + 4*(levels+footers)
         if start+header > len(blob) or levels > 10000:
             raise ValueError('invalid LOD transition table')
+        remaining -= header + 40*footers + 12*levels
+        if remaining < 0:
+            raise ValueError('truncated or overlapping weapon LOD table')
+        spans.append((start, start+header))
+        for j in range(footers):
+            at = start + u32(blob, start+20+4*(levels+j))
+            if at < start+header or at+40 > len(blob):
+                raise ValueError('invalid weapon LOD footer')
+            spans.append((at, at+40))
+            footer_offsets.append((i, j, at))
         previous = math.inf
         for j in range(levels):
             rel = u32(blob, start+20+4*j)
@@ -90,12 +110,18 @@ def check_lod_steps(blob, meshes):
                 raise ValueError('invalid LOD transition offset')
             high, low, count = struct.unpack_from('<ffI', blob, start+rel)
             if not (math.isfinite(high) and 0 <= low <= high <= previous):
-                raise ValueError('unordered LOD transition')
+                unordered = True
             previous = low
-            if count > 10000 or start+rel+12+4*count > len(blob):
+            remaining -= 4*count
+            if remaining < 0 or count > 10000 or start+rel+12+4*count > len(blob):
                 raise ValueError('truncated LOD descriptors')
             if any(u32(blob, start+rel+12+4*i) >= len(meshes) for i in range(count)):
                 raise ValueError('invalid LOD mesh')
+            spans.append((start+rel, start+rel+12+4*count))
+    check_disjoint(spans, len(blob), 'overlapping weapon LOD spans')
+    if unordered:
+        raise ValueError('unordered LOD transition')
+    return footer_offsets
 
 
 def check_draws(blob, gpu):
@@ -212,9 +238,7 @@ def verify_geometry(entries, index, native):
             blob, gpu = parts(*owner)
             if struct.unpack_from('<Q', blob, 16)[0]:
                 raise ValueError('external geometry requires provider review')
-            base = u32(blob, 52)
-            nodes = u32(blob, base) if base else 0
-            for issue in weapon_errors(blob, base, nodes, table(blob, 100)):
+            for issue in unit(blob, weapon=True)['errors']:
                 if f'{uid:016x}' in WEAPONS or 'scale' in issue or 'collapsed' in issue:
                     errors.append([f'{uid:016x}', issue])
             for mid in sorted(check_draws(blob, gpu) - checked):
@@ -225,7 +249,7 @@ def verify_geometry(entries, index, native):
     return errors
 
 
-def weapon_errors(blob, base, nodes, meshes):
+def weapon_errors(blob, base, nodes, meshes, parents, maps):
     """Selector framing uses mesh/LOD boxes. Equipped size also depends on the node transforms."""
     errors = []
 
@@ -243,8 +267,13 @@ def weapon_errors(blob, base, nodes, meshes):
     # node remains subject to all scale checks if any enabled mesh uses it.
     inactive = {u32(blob, s+44) for s in meshes if not u32(blob, s+36)}
     inactive -= {u32(blob, s+44) for s in meshes if u32(blob, s+36)}
+    inactive.difference_update(parent for child, parent in enumerate(parents) if child != parent)
+    for palette in maps:
+        inactive.difference_update(palette)
     for i, start in enumerate(meshes):
         if not u32(blob, start+36):
+            if not all(map(math.isfinite, struct.unpack_from('<7f', blob, start+8))):
+                errors.append(f'mesh {i} non-finite weapon bounds')
             continue
         box = bounds(start+8, f'mesh {i}')
         node = u32(blob, start+44)
@@ -267,27 +296,11 @@ def weapon_errors(blob, base, nodes, meshes):
         else:
             if max(widths) <= 1e-6:
                 errors.append(f'mesh {i} collapsed transformed weapon bounds')
-    lod_spans = []
-    lod_bytes = 0
-    for i, start in enumerate(table(blob, 48)):
-        if start + 20 > len(blob):
-            raise ValueError('truncated weapon LOD table')
-        count, levels = struct.unpack_from('<II', blob, start+12)
-        end = 20 + 4*(levels+count)
-        lod_bytes += end + 40 * count
-        if start+end > len(blob) or lod_bytes > len(blob):
-            raise ValueError('truncated or overlapping weapon LOD table')
-        lod_spans.append((start, start+end))
-        for j in range(count):
-            relative = u32(blob, start+20+4*(levels+j))
-            if relative < end or start+relative+40 > len(blob):
-                raise ValueError('invalid weapon LOD footer')
-            lod_spans.append((start+relative, start+relative+40))
-            bounds(start+relative, f'LOD {i}/{j}')
-            scale, = struct.unpack_from('<f', blob, start+relative+32)
-            if not math.isfinite(scale) or scale <= 1e-6:
-                errors.append(f'LOD {i}/{j} invalid weapon scale')
-    check_disjoint(lod_spans, len(blob), 'overlapping weapon LOD footer')
+    for i, j, at in check_lod_steps(blob, meshes):
+        bounds(at, f'LOD {i}/{j}')
+        scale, = struct.unpack_from('<f', blob, at+32)
+        if not math.isfinite(scale) or scale <= 1e-6:
+            errors.append(f'LOD {i}/{j} invalid weapon scale')
 
     for node in range(nodes):
         offset = base+16+64*node
@@ -328,9 +341,7 @@ def unit(blob, *, weapon=False):
     meshes = table(blob, 100)
     check_disjoint([(start, start + 52) for start in meshes], len(blob), 'overlapping mesh header')
     refs = [list(struct.unpack_from('<2I', blob, start+44)) for start in meshes]
-    errors = weapon_errors(blob, base, size, meshes) if weapon else []
-    if weapon:
-        check_lod_steps(blob, meshes)
+    errors = weapon_errors(blob, base, size, meshes, parents, maps) if weapon else []
     if any(node >= size for node in parents):
         errors.append('parent')
     if any(node >= size for row in maps for node in row):

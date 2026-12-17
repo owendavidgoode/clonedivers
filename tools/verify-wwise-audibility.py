@@ -349,8 +349,11 @@ def unresolved_plays(graph, event):
     unresolved = {}
     for action in graph["events"].get(event, ()):
         target = graph["play_actions"].get(action)
-        if target is None and action in graph["kinds"]:
-            continue
+        if action in graph["kinds"]:
+            if graph["kinds"][action] != 3:
+                raise ValueError(f"Event {event} references non-action {action}")
+            if target is None:  # Non-Play or bus action validated during HIRC parsing.
+                continue
         if target is None or not B.subtree_media_sounds(target, graph["children_of"], graph["sounds_by_oid"]):
             unresolved[action] = tuple(
                 (key, graph["kinds"].get(key), graph["payloads"].get(key))
@@ -709,9 +712,11 @@ def audit_audio_stack(
                     unresolved_errors.append(record)
                 else:
                     native_opaque.append(record)
-            # Determine whether stock 25480438 event had >= 1 audible leaf
+            # Native silence is exempt only on the original event routes.
+            stock_leaves = set()
             if ev_id in sg["events"]:
                 c_lvs = B.event_media_sounds(ev_id, sg["events"], sg["play_actions"], sg["children_of"], sg["sounds_by_oid"])
+                stock_leaves.update(c_lvs)
                 stk_audible = False
                 for cs_oid in c_lvs:
                     cs = sg["sounds_by_oid"][cs_oid]
@@ -722,14 +727,16 @@ def audit_audio_stack(
                     if cek not in sm or not B.is_silent_wem(sm[cek], peaks):
                         stk_audible = True
                         break
-                if not stk_audible and not any(sound_state.get(x) == "SILENT_MUTE" for x in lvs):
+                if (not stk_audible and stock_leaves.issuperset(lvs)
+                        and not any(sound_state.get(x) == "SILENT_MUTE" for x in lvs)):
                     continue
             elif not lvs:
                 continue
 
             n_cust = sum(1 for x in lvs if sound_state.get(x) == "CUST_AUD")
             n_van = sum(1 for x in lvs if sound_state.get(x) == "VAN_AUD")
-            n_sil = sum(1 for x in lvs if sound_state.get(x) == "SILENT_MUTE")
+            n_sil = sum(1 for x in lvs if sound_state.get(x) == "SILENT_MUTE" or
+                        (x not in stock_leaves and sound_state.get(x) == "STOCK_SILENT"))
 
             if n_cust + n_van == 0:
                 rec = {"bank": bname, "patch": pname, "event": f"0x{ev_id:08x}", "leaves": len(lvs), "silent": n_sil}
