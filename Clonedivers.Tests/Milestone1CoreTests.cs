@@ -1269,10 +1269,24 @@ internal static class Milestone1CoreTests
         var fwdDiscord2 = DiscordReportFormatter.Format(
             "2.0.3", "r7-a9c4", "clonedivers", "mixed-droids", true, true, "auto", "full", hw,
             "/Users/MacBob/HellForge", null);
+        static bool ValidJsonWithout(string rawJson, params string[] forbidden)
+        {
+            foreach (var scrubbed in new[] { SquadReportClient.ScrubCredentials(rawJson), SquadReportClient.ScrubSensitiveText(rawJson, 1000) })
+            {
+                if (forbidden.Any(f => scrubbed.Contains(f, StringComparison.OrdinalIgnoreCase))) return false;
+                using var _ = System.Text.Json.JsonDocument.Parse(scrubbed);
+            }
+            return true;
+        }
         foreach (var key in new[] { "token", "ticket", "steamLoginSecure", "sessionid", "password", "secret", "api_key", "authorization" })
-            check(!SquadReportClient.ScrubSensitiveText($"\"{key}\": \"private value\"").Contains("value"), $"redacts JSON {key}");
-        check(!SquadReportClient.ScrubSensitiveText("Authorization: Basic dXNlcjpwYXNz").Contains("dXNl") &&
-              !SquadReportClient.ScrubSensitiveText("Basic dXNlcjpwYXNz").Contains("dXNl"), "redacts Basic authorization credentials");
+            check(ValidJsonWithout($"{{\"{key}\": \"private value\"}}", "value"), $"redacts JSON {key} while preserving valid JSON");
+        foreach (var scheme in new[] { "Bearer", "Basic", "Negotiate" })
+        {
+            check(!SquadReportClient.ScrubSensitiveText($"{scheme} \"quotedSecret99\"").Contains("quotedSecret99") &&
+                  ValidJsonWithout($"{{\"authorization\": \"{scheme} secretToken99\"}}", "secretToken99") &&
+                  ValidJsonWithout($"{{\"msg\": \"{scheme} \\\"quotedSecret99\\\"\"}}", "quotedSecret99"),
+                  $"redacts quoted and JSON {scheme} credentials while preserving valid JSON");
+        }
         const string digestSample = "Authorization: Digest username=\"alice\", realm=\"api\", uri=\"/dir;v=1/index.html\", nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", response=\"6629fae49393a05397450978507c4ef1\"";
         const string jsonDigestSample = "{\"authorization\": \"Digest username=\\\"alice\\\", uri=\\\"/dir;v=1\\\", nonce=\\\"dcd98b7102dd2f0e8b11d0f600bfb0c093\\\", response=\\\"6629fae49393a05397450978507c4ef1\\\"\"}";
         const string embeddedJsonDigest = "{\"message\":\"Authorization: Digest uri=\\\"/a;b\\\", nonce=\\\"testnonce\\\", response=\\\"0123456789abcdef0123456789abcdef\\\"\"}";
@@ -1280,13 +1294,9 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubSensitiveText(digestSample).Contains("6629fae4") &&
               !SquadReportClient.ScrubSensitiveText(digestSample["Authorization: ".Length..]).Contains("6629fae4") &&
               !SquadReportClient.ScrubCredentials(digestSample).Contains("6629fae4") &&
-              !SquadReportClient.ScrubCredentials(jsonDigestSample).Contains("6629fae4") &&
-              !SquadReportClient.ScrubSensitiveText(jsonDigestSample).Contains("6629fae4") &&
-              !SquadReportClient.ScrubCredentials(embeddedJsonDigest).Contains("testnonce") &&
-              !SquadReportClient.ScrubCredentials(embeddedJsonDigest).Contains("0123456789abcdef") &&
-              !SquadReportClient.ScrubSensitiveText(embeddedJsonDigest).Contains("testnonce") &&
-              !SquadReportClient.ScrubSensitiveText(embeddedJsonDigest).Contains("0123456789abcdef"),
-              "redacts multi-parameter quoted, JSON-escaped, and semicolon-URI Digest authorization nonce and 32-hex response");
+              ValidJsonWithout(jsonDigestSample, "dcd98b71", "6629fae4") &&
+              ValidJsonWithout(embeddedJsonDigest, "testnonce", "0123456789abcdef"),
+              "redacts multi-parameter quoted, JSON-escaped, and semicolon-URI Digest authorization while preserving valid JSON");
         check(SquadReportClient.ScrubSensitiveText(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");

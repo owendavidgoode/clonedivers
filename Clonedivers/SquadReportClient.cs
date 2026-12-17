@@ -215,17 +215,21 @@ public sealed class SquadReportClient
         return joined.Length <= 2000 ? joined : joined[..2000];
     }
 
-    const string QuotedOrEscapedString = """(?:\\"(?:\\.|[^"\\])*(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$))""";
-    const string AuthHeaderPattern = $"""(?i)"?authorization"?\s*[:=]\s*(?:{QuotedOrEscapedString}|(?:Bearer|Basic|Digest|Negotiate|Token)\b(?:{QuotedOrEscapedString}|\\.|[^\r\n;"])*)""";
-    const string CredentialsPattern = """(?i)"?(?:steamLoginSecure|sessionid|token|ticket|password|secret|api[_-]?key|authorization)"?\s*[:=]\s*(?:"(?:\\.|[^"\\])*(?:"|$)|(?:Bearer|Basic|Digest|Negotiate|Token)\s+\S+|\S+)""";
-    const string DigestSchemePattern = $"""(?i)\bDigest\s+(?=[A-Za-z0-9_-]+\s*=)(?:[A-Za-z0-9_-]+\s*=\s*(?:{QuotedOrEscapedString}|[^,\s;"]+)(?:\s*,\s*)?)+""";
+    const string SecretKeys = "steamLoginSecure|sessionid|token|ticket|password|secret|api[_-]?key|authorization";
+    const string BalancedQuoted = """(?:\\"(?:\\.|[^"\\])*(?:\\"|$)|"(?:\\.|[^"\\])*")""";
+    const string JsonCredentialPropPattern = $"""(?i)"(?<k>{SecretKeys})"\s*:\s*"(?:\\.|[^"\\])*(?:"|$)""";
+    const string UnquotedAuthHeaderPattern = $"""(?i)\bauthorization\s*[:=]\s*(?:{BalancedQuoted}|(?:Bearer|Basic|Digest|Negotiate|Token)\b(?:{BalancedQuoted}|\\.|[^\r\n;"])*)""";
+    const string UnquotedCredentialPattern = $"""(?i)\b(?:{SecretKeys})\s*[:=]\s*(?:{BalancedQuoted}|(?:Bearer|Basic|Digest|Negotiate|Token)\s+(?:{BalancedQuoted}|[^\s"]+)|[^\s"]+)""";
+    const string DigestSchemePattern = $"""(?i)\bDigest\s+(?=[A-Za-z0-9_-]+\s*=)(?:[A-Za-z0-9_-]+\s*=\s*(?:{BalancedQuoted}|[^,\s;"]+)(?:\s*,\s*)?)+""";
+    const string AuthSchemeTokenPattern = $"""(?i)\b(Bearer|Basic|Negotiate)\s+(?:{BalancedQuoted}|[A-Za-z0-9._~+/=-]+)""";
 
     internal static string ScrubCredentials(string text)
     {
-        text = Regex.Replace(text, AuthHeaderPattern, "[redacted-credential]");
-        text = Regex.Replace(text, CredentialsPattern, "[redacted-credential]");
+        text = Regex.Replace(text, JsonCredentialPropPattern, "\"${k}\":\"[redacted-credential]\"");
+        text = Regex.Replace(text, UnquotedAuthHeaderPattern, "[redacted-credential]");
+        text = Regex.Replace(text, UnquotedCredentialPattern, "[redacted-credential]");
         text = Regex.Replace(text, DigestSchemePattern, "Digest [redacted]");
-        text = Regex.Replace(text, @"(?i)\b(Bearer|Basic|Negotiate)\s+[A-Za-z0-9._~+/=-]+", "$1 [redacted]");
+        text = Regex.Replace(text, AuthSchemeTokenPattern, "$1 [redacted]");
         return Regex.Replace(text, @"\b[0-9a-fA-F]{40,}\b", "<hex-redacted>");
     }
 
